@@ -1,0 +1,105 @@
+# ЦЕЛЬ DEEP RESEARCH АУДИТА
+
+Провести жёсткий, прагматичный системно-архитектурный аудит **технологического стека, серверного/клиентского рантайма и конвергенции двух существующих полюсов экосистемы Axioma** для платформы **AiFina 2.0**:
+- **Полюс 1 (Реализованное учётное ядро `packages/erp-sdk`):** `Dart ^3.13.0` + `Flutter 3.47.3` + `Drift 2.34` (`SQLite v3` + `PostgreSQL`) — 49 191 LOC готового и покрытого на 91–95.7% кода (`axioma_finance`, `axioma_tax`, `axioma_regcontent`, `axioma_authz`, `axioma_ui` AXF, `axioma_sync`, `axioma_mcp`, `axioma_assistant`).
+- **Полюс 2 (Реализованная облачная SaaS-экосистема `packages/*` + `FlexCRM` + `Edufy`):** `PHP 8.6.0` + `Laravel 13.44` + `PostgreSQL 19.0` + `Redis 7` + `Node 26.13.1` + `Rust 1.99 agenthub` + `Python 3.12 knowkit` (`Billium`, `Tariffler`, `ControLLM`, `Vaulter*`, `AzGuard`, `Tenant`, `Proxyma`, `Loqum`).
+
+Исследование должно закрыть критические развилки `DF-01`, `DF-02`, `DF-03`, `DF-11`, `DF-12`, `DF-15`, `DF-16` и противоречия `C-02`, `C-03`, `C-04`, `C-06`, `C-07`, `C-17`, `C-18`, `C-22`:
+1. Вынести обоснованный архитектурный вердикт по топологии `aifina-server` (Cloud + On-Prem) и границе между Dart-ядром и готовыми облачными сервисами/сайдкарами экосистемы Axioma без переписывания 49k LOC `erp-sdk` и без потери автономного `Standalone` / `On-Prem AOT` бинарника.
+2. Провести ревизию **Serverpod 3.4+** против чистого модульного HTTP/WS-сервера на **Dart `Relic` / `Shelf` / `dart_frog`** поверх уже существующего `CommandBus` и `Drift` из `erp-sdk`.
+3. Устранить обнаруженные низкоуровневые протокольные несовместимости между `erp-sdk` и PHP/PG19-экосистемой:
+   - расхождение канонизации JSON (`CanonicalJson` UTF-8 byte sort в `axioma_utils` vs строгий **RFC 8785 JCS UTF-16BE** в `Billium` / `FlexCRM` / `billium_contracts`);
+   - расхождение первичных ключей (строковый `ULID` `TEXT` в `erp-sdk` vs нативный `UUIDv7` `uuid` в PostgreSQL 19);
+   - совместимость `drift_postgres` + `postgres v3` с **PostgreSQL 19.0** (`pgvector:pg19`, пулинг PgBouncer transaction mode, `SET LOCAL` RLS GUCs);
+   - выравнивание `axioma_mcp` со **Stateless HTTP MCP `2026-07-28`** (`knowkit/mcp-bridge`).
+4. Спроектировать технологический контур **3 режимов развёртывания из одной кодовой базы** (`Standalone Desktop SQLite`, `Local Server On-Prem AOT/Docker`, `Cloud SaaS`), включая выбор at-rest шифрования SQLite (`OQ-3`: `sqlite3mc` vs `SQLCipher`), кроссплатформенную генерацию строгих PDF/XLSX (замена отклонённого платного Syncfusion через `Typst` + стриминговый OOXML), федеративное встраивание веб-экранов в `FlexCRM` и подписанный auto-update десктоп-приложений.
+
+---
+
+# КОНТЕКСТ ПРОЕКТА AIFINA И ЭКОСИСТЕМЫ AXIOMA
+
+## 1. Фактическое состояние `~/projects/packages/erp-sdk` (на 02.12.2026)
+- **Пакеты (16 core + 5 contracts):**
+  - `contracts/`: `axioma_contracts`, `axioma_module_api`, `axioma_dev_runtime`, `axioma_cli`, `axioma_dev_sdk`.
+  - `packages/`: `axioma_utils`, `axioma_events`, `axioma_core`, `axioma_data` (12 117 LOC — единственный владелец SQL, разделён по ADR-110 на `CommandStore`, `WorkPersistence`, `ReportingPersistence`, `DeploymentPersistence`), `axioma_tax` (4 568 LOC, 95.72% cov), `axioma_finance` (2 277 LOC, 92.94% cov), `axioma_regcontent` (Ed25519 4-role TUF + pure-Dart streaming ZIP), `axioma_authz` (3 152 LOC, PDP p99 = 2 мкс AOT + генератор PG `FORCE RLS`), `axioma_sync`, `axioma_plugins`, `axioma_mcp`, `axioma_assistant`, `axioma_router`, `axioma_ui` (AXF v1 → `reactive_forms`, DTCG 2025.10 токены, MIT `trina_grid` + `fl_chart`), `axioma_fiscal`, `axioma_receipt`.
+- **Тулчейн и ограничения:** Dart `^3.13.0`, Flutter `3.47.3`, `melos ^8.9.0`, 0 кодогенераторов `build_runner`/`Freezed` в основном цикле (D78), отдельный нативный плагин анализатора `tools/axioma_lints` (`analyzer 14.4.0` вне корневого pub workspace по `33-P1.6`), запрет компиляции ядра в `dart2js` (допустимы только native AOT/JIT и **`dart2wasm`**, где `int` = настоящий 64-битный знаковый `int64`!).
+- **Важная деталь по `Serverpod 3` из ранних доков:** в старом плане предлагался `Serverpod 3.4.x`, но: (а) Serverpod ORM был принудительно отключён (`enableMigrations: false`, т.к. схемой единолично владеет `Drift`); (б) у Serverpod нет нативной мультитенантности, нет DLQ у `future calls` и нет интеграции с OpenTelemetry; (в) REST `/api/v1` всё равно планировалось поднимать на встроенном HTTP-сервере `Relic` / `Shelf`.
+
+## 2. Фактическое состояние облачной экосистемы Axioma (`~/projects/packages/*` + `flexcrm`)
+- **Готовые сервисы и сайдкары:**
+  - `apps/control-plane` (`FlexCRM` / центральное облако на PG 19): Global Identity `H1–H4`, `Tariffler` (`slot = 'app:accounting'`, Ed25519 `EntitlementSnapshot`), `Billium` (152 таблицы AR + экспорт `billium.accounting.fact.v1` + готовый Dart-пакет `billium/packages/contracts-dart` на Dart `^3.13.0`!), `ControLLM` (учёт AI-кредитов).
+  - `Vaulter*` (CAS + `XChaCha20-Poly1305` + ClamAV + 402-ФЗ Legal Hold `423` + Node 26 Univer Sheets + Typst/OOXML шаблонизатор).
+  - `KnowKit` (Python 3.12 Docling + Tesseract RU/EN OCR + `pgvector` RAG + эталонный протокол Stateless MCP `2026-07-28`).
+  - `AgentHub` (Rust 1.99 Axum + `bwrap --unshare-net` безопасный парсер огромных `.xlsx/.xls/.xlsb/.xml` через `calamine`).
+  - `Proxyma` (управляемый внешний HTTP egress с GCRA, SSRF IP-pinning и ГОСТ mTLS).
+  - `Loqum` (аудио/STT шлюз).
+- **Требования `FlexCRM` к `AiFina` (`FederatedModuleContract`):** `AiFina` подключается как `first_party_sibling` (отдельный процесс со своей БД), отдаёт UI-слоты `aifina.nav.accounting` и `aifina.deal.invoices`, общается по подписанному HTTP Wire (RFC 8785 JCS + дедлайны + W3C `traceparent`) и публикует удалённые MCP-тулы с JCS SHA-256 пиннингом схем.
+
+## 3. Обнаруженные технические коллизии, требующие точного решения
+1. **Коллизия `C-03` (`CanonicalJson` vs RFC 8785 JCS):** в `erp-sdk/packages/axioma_utils` реализована побайтовая UTF-8 сортировка ключей JSON (для внутренних `facts_hash` и `DecisionTrace`), тогда как RFC 8785 (JCS), используемый в `billium_contracts`, `flex-wire`, `Tariffler` и `pinnedMcpTools`, требует сортировки по **UTF-16 code units** (расхождение возникает на символах вне BMP `U+10000+` vs `U+E000..U+FFFF`).
+2. **Коллизия `C-04` (`ULID` vs `UUIDv7`):** все таблицы `erp-sdk` используют 26-символьный текстовый `ULID` (сортируемый, единый на SQLite и PG), а экосистема PG 19 использует нативный 128-битный `uuid` (`DEFAULT uuidv7()`).
+3. **Коллизия `C-07` (`Flutter Web skwasm` внутри веб-оболочки `FlexCRM`):** как встроить раздел бухгалтерии и лёгкую вкладку счетов сделки внутрь Vue/Web-оболочки `FlexCRM` без загрузки 15 МБ WASM-движка на каждое открытие карточки сделки и без потери SSO/темы?
+4. **Коллизия `C-17` / `OQ-3` (Шифрование SQLite Standalone):** выбор между `SQLCipher` (BSD, но требует сборки с OpenSSL/libtomcrypt на Windows/Linux/macOS) и **`sqlite3mc` (SQLite3MultipleCiphers)** (амальгамация без зависимости от внешнего OpenSSL, нативная поддержка `ChaCha20-Poly1305` / `AES-256-GCM`, совместимость с Dart FFI `sqlite3 ^3.5.0`).
+5. **Коллизия `C-18` (PDF / XLSX без Syncfusion + bus-factor `trina_grid`):** нужен единый быстрый, zero-AGPL / zero-royalty стек генерации многостраничных строгих форм РФ (УПД 5.03 с рамками до миллиметра, КУДиР на 500 страниц, QR-счета) и Excel-книг с формулами как на сервере, так и в офлайн Standalone-десктопе!
+
+---
+
+# ОБЯЗАТЕЛЬНЫЙ ТЕХНОЛОГИЧЕСКИЙ БЕНЧМАРК (2026 SOTA)
+
+Провести объективную инженерную сверку актуального состояния технологий (на конец 2026 года, с отсевом мёртвых/маркетинговых пакетов):
+1. **Dart Backend 2026:** `Serverpod 3.4+` vs чистый `Relic` (новый HTTP-движок команды Serverpod без ORM) vs `Shelf` (`shelf_router` + `shelf_web_socket`) vs `Dart Frog` — производительность AOT, потребление памяти, graceful shutdown (`SIGTERM`/`SIGQUIT`), streaming, WebSocket, отсутствие скрытых глобальных синглтонов.
+2. **Dart PostgreSQL 19 & Pooling:** `postgres` v3.x + `drift_postgres` поверх **PostgreSQL 19** и **PgBouncer (`pool_mode = transaction`)** — поддержка extended query protocol vs simple/unnamed statements, `SET LOCAL` внутри транзакций, binary protocol, `pg_try_advisory_xact_lock`, поведение при обрыве коннекта.
+3. **Flutter Web (`dart2wasm` / `skwasm`) & Multi-View Embedding (Flutter 3.24→3.47):** `FlutterEngine` multi-view / custom element embedding в существующее SPA-приложение, размер бандла `skwasm`, cold-start кэширование, работа `SharedArrayBuffer` / COOP+COEP заголовков, буфер обмена, горячие клавиши и печать в браузере.
+4. **SQLite Encryption & Desktop Distribution в Dart:** `sqlite3` Dart FFI (`hooks` / native assets Dart 3.13) + `SQLite3MultipleCiphers (sqlite3mc)` vs `SQLCipher 4.6+`; блокировка файлов и надёжная детекция сетевых ФС (`statfs` `f_type` на Linux CIFS/NFS/FUSE, `GetVolumeInformation` / `FILE_REMOTE_DEVICE` на Windows, `statfs` `MNT_LOCAL` на macOS); подписанный auto-update десктоп-приложений на базе TUF / Ed25519 (Linux `.deb`/AppImage/Flatpak, Windows MSIX/InnoSetup, macOS notarized `.dmg`).
+5. **Генерация строгих отчётов PDF и XLSX:** **Typst** (нативный Rust CLI / FFI бинарник: скорость рендера 500 страниц за миллисекунды против секунд/минут у LibreOffice/Chromium!) vs Dart `pdf` пакет; стриминговая генерация `.xlsx` (OOXML ZIP stream без удержания DOM в RAM на 200k строк!).
+
+---
+
+# КОНКРЕТНЫЕ ВОПРОСЫ И ОБЯЗАТЕЛЬНЫЕ ВЫХОДНЫЕ АРТЕФАКТЫ
+
+## Блок 1. Архитектурное решение по стеку и топологии (Опции A vs B vs C)
+- Сравнить по 12 инженерно-экономическим критериям три варианта из контекста (Pure Dart с собственными велосипедами vs **Федеративный Гибрид: Dart Core/Server/Client + Axioma Cloud Sidecars & Control Plane** vs переписывание облака на PHP) и зафиксировать эталонную схему взаимодействия компонентов в каждом из **3 контуров (`Standalone`, `Local Server On-Prem`, `Cloud SaaS`)**.
+- Дать однозначный ответ по **`DF-01` (`Serverpod 3` vs тонкий модульный сервер на `Relic`/`Shelf`)**: нужно ли тащить весь фреймворк Serverpod ради транспорта, если ORM, миграции, AuthZ, идемпотентность и джобы (`WorkPersistence`) уже реализованы в `erp-sdk`? Спроектировать чистую архитектуру `aifina-server` (HTTP OpenAPI 3.1 + Stateless MCP `2026-07-28` + WS + воркеры `WorkPersistence` + AOT-компиляция в одиночный Linux/Windows бинарник для On-Prem!).
+- *Артефакт:* Матрица решений + Mermaid `flowchart TB` для всех 3 контуров с адаптерами портов (`FileCustodyPort`, `OcrPort`, `TabularParserPort`, `EntitlementPort`, `EgressPort`: что подставляется в Cloud, On-Prem и Standalone).
+
+## Блок 2. Протокольное выравнивание `erp-sdk` ↔ Экосистема Axioma (`C-03`, `C-04`, `C-06`)
+- **Единый стандарт JCS (`C-03`):** спроектировать безопасную миграцию/расширение `axioma_utils` на строгий **RFC 8785 (UTF-16 code unit key ordering)** с кросс-языковым вектором тестов (совместимым байт-в-байт с PHP `packages/wire` и `billium/packages/contracts-dart`), не сломав обратную совместимость уже записанных внутренних трейсов `erp-sdk`.
+- **Канон идентификаторов (`C-04`):** правила сосуществования `ULID` (внутренние PK таблиц `erp-sdk`) и `UUIDv7` / внешних строковых `ref` на границах с `FlexCRM`, `Billium` (`BIGINT` legal doc ID, `sourceFactRef`), `Tariffler` и `Vaulter` (канонический 128-битный бинарный мост или раздельные типизированные колонки `external_identity_id` / `vaulter_node_id`).
+- **PostgreSQL 19 + PgBouncer (`drift_postgres`):** чеклист настроек драйвера `postgres` v3 в Dart для безопасной работы через PgBouncer `transaction` mode на PG 19 (запрет сессионных prepared statements при пулинге или `protocol: PostgresProtocol.Change`, порядок `BEGIN → SET LOCAL axioma.org_id → SQL → COMMIT`, обработка `57P01`/`08006`, Docker-маунт PG 19 `/var/lib/postgresql`).
+- *Артефакт:* Спецификация `[UPSTREAM PR]` в `packages/erp-sdk` + таблица типов и wire-заголовков межсервисного взаимодействия.
+
+## Блок 3. Федеративное встраивание в `FlexCRM` (`C-07`, `DF-12`) и стратегия клиента
+- Спроектировать идеальную архитектуру встраивания `AiFina` как `first_party_sibling` в веб-оболочку Цифрового офиса `FlexCRM`:
+  - Различить два совершенно разных сценария: (а) полноэкранный переход в модуль «Бухгалтерия / Финансы» (`aifina.nav.accounting`) и (б) встраивание микровкладки «Счета, оплаты и УПД сделки» прямо внутрь карточки сделки `FlexCRM` (`aifina.deal.invoices`)!
+  - Сравнить: multi-view `skwasm` Flutter Web vs лёгкий headless Web Component / JSON-schema рендерер для узкой вкладки сделки (читающий REST/Wire контракт AiFina за `< 50 мс` без старта второго WASM-движка!), SSO обмен короткоживущим токеном сессии и синхронизация светлой/тёмной темы через общие DTCG-токены `Themeon` / `axioma_ui`.
+- Спроектировать защиту от `bus factor = 1` у грида `trina_grid` (`DF-16`): архитектура адаптера `AxDataGrid`, вендоринг, виртуализация 100k+ строк с фиксированными колонками итогов ОСВ и keyboard-first навигацией.
+
+## Блок 4. Standalone & On-Prem Инженерия (`OQ-3` шифрование, детектор сетевых ФС, инсталлятор и Auto-Update)
+- Дать окончательный инженерный вердикт по **`OQ-3`**: `sqlite3mc` vs `SQLCipher` для Dart `sqlite3` FFI через механизм **Dart Build Hooks (Native Assets)** на Windows x64, Linux x64/ARM64 и macOS Universal (управление ключом через OS Keychain / DPAPI / libsecret + мастер-пароль пользователя + recovery key!).
+- Дать точный системный код/спецификацию **блокировки запуска SQLite на сетевых дисках и облачных синхронизаторах** (SMB/CIFS, NFS, WebDAV, OneDrive/Dropbox/Yandex.Disk папки — частая ошибка бухгалтеров, убивающая WAL!) и межпроцессного эксклюзивного `flock` / `LockFileEx`.
+- Спроектировать криптографически защищённый (TUF Ed25519) канал доставки обновлений десктопного клиента и On-Prem сервера (включая офлайн-обновление из подписанного архива в закрытом контуре и атомарный откат при падении `health-check` миграции).
+
+## Блок 5. Кросс-контурный движок печати и экспорта PDF / XLSX (`C-18`, `DF-11`)
+- Спроектировать единый контур рендеринга строгих государственных бланков РФ (УПД 5.03 с альбомной сеткой и штрихкодами, Счёт на оплату с логотипом/печатью/подписью и ГОСТ QR-кодом СБП/реквизитов СТ00012!, КУДиР, БФО, ОСВ) в **PDF** и **XLSX**, работающий одинаково быстро (< 100 мс на документ, < 3 сек на 100k строк ОСВ) в Cloud, On-Prem и полностью офлайновом Standalone:
+  - связка **Typst** (шаблоны как часть `.atcp` пакета!) + потоковый генератор **OOXML `.xlsx`** с типами ячеек, денежными форматами и формулами `SUM`/`SUBTOTAL`.
+
+## Блок 6. Изоляция сторонних плагинов и надёжный `Kill-Switch` (`C-22`, `DF-20`)
+- Закрыть открытые дыры `ADR-025 / 030 / 034 / 036`: как устроена граница между скомпилированными в образ first-party конфигурациями (мгновенно отключаемыми через `CommandBus` и `PDP` capability-gate на уровне каждого маршрута/тула/джоба) и будущими сторонними серверными расширениями (out-of-process gRPC в `bwrap` / WASM без доступа к памяти и сокетам ядра), плюс key-based подпись пакетов для air-gap взамен облачного keyless Sigstore.
+
+---
+
+# ЖЁСТКИЕ ТРЕБОВАНИЯ К ФОРМАТУ ОТЧЁТА (СТРОГО ДЛЯ ИИ-АГЕНТА)
+
+1. **Потребитель отчёта — ИИ-агент-архитектор Сессии 2**, формирующий финальные спецификации `Phase 00` и `Phase 01`.
+2. **СТРОГО ТОЛЬКО чистый GitHub-Flavored Markdown и валидный Mermaid** (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram` — все метки узлов со скобками/спецсимволами обязательно в двойных кавычках `""`, 0 HTML-тегов).
+3. **АБСОЛЮТНЫЙ ЗАПРЕТ на интерактивную графику**, HTML/JS-виджеты, SVG и декоративные элементы.
+4. **НОЛЬ ВОДЫ:** никаких общих обзоров языка Dart или плюсов Flutter. Только точные архитектурные решения, таблицы компромиссов, сигнатуры портов, FFI/SQL/HTTP-контракты, системные вызовы ОС и граничные случаи отказов.
+5. **Точная маркировка:** `[EXISTING SDK]`, `[AXIOMA PACKAGE]`, `[UPSTREAM PR]`, `[NEW IN AIFINA]`.
+6. **Обязательная структура ответа:**
+   - `## 1. Архитектурный вердикт по стеку: Dart Core + Axioma Sidecars и выбор HTTP-хоста (Serverpod vs Relic/Shelf)`
+   - `## 2. Матрица портов и адаптеров для 3 контуров (Standalone / On-Prem / Cloud)`
+   - `## 3. Протокольное выравнивание (RFC 8785 JCS, ULID↔UUIDv7, PG 19 + PgBouncer, Stateless MCP 2026-07-28)`
+   - `## 4. Архитектура клиента, встраивание в FlexCRM (first_party_sibling) и защита грида AxDataGrid`
+   - `## 5. Инженерия Standalone/On-Prem: вердикт OQ-3 (sqlite3mc vs SQLCipher), защита от NFS/SMB и TUF Auto-Update`
+   - `## 6. Единый контур генерации строгих бланков PDF (Typst + ГОСТ QR) и стримингового XLSX`
+   - `## 7. Изоляция конфигураций/плагинов, Kill-Switch и перечень обязательных Upstream PR в Phase 00`
