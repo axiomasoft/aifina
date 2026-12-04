@@ -312,6 +312,7 @@ CREATE TABLE finbridge_inbox_fact (
     id                          TEXT COLLATE "C" PRIMARY KEY,
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     source_fact_ref             TEXT COLLATE "C" NOT NULL CHECK (source_fact_ref ~ '^sha256:[0-9a-f]{64}$'), -- sha256(Rfc8785Jcs({aggregateRef, environment, factType, installationRef, revision, sellerRef}))
+    economic_content_sha256     TEXT COLLATE "C" NOT NULL CHECK (economic_content_sha256 ~ '^sha256:[0-9a-f]{64}$'), -- sha256(Rfc8785Jcs(envelope \ {cursorSeq, digest})): отличает легитимный ретрай (== -> noopAlreadyApplied) от конфликта (!= -> PAYLOAD_CONFLICT_SAME_FACT_REF)
     cursor_seq                  BIGINT           NOT NULL,
     fact_kind                   TEXT COLLATE "C" NOT NULL
         CHECK (fact_kind IN (
@@ -329,20 +330,21 @@ CREATE TABLE finbridge_inbox_fact (
 );
 
 -- =============================================================================
--- 2. Неблокирующий карантин аномальных фактов (курсор идёт дальше, но Hard Close блокируется!)
+-- 2. Неблокирующий карантин аномальных и конфликтующих фактов (курсор идёт дальше, но Hard Close блокируется!)
 -- =============================================================================
 CREATE TABLE finbridge_quarantine (
     id                          TEXT COLLATE "C" PRIMARY KEY,
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     source_fact_ref             TEXT COLLATE "C" NOT NULL,
+    economic_content_sha256     TEXT COLLATE "C" NOT NULL CHECK (economic_content_sha256 ~ '^sha256:[0-9a-f]{64}$'),
     cursor_seq                  BIGINT           NOT NULL,
     raw_envelope_jcs            TEXT COLLATE "C" NOT NULL,
-    quarantine_reason_code      TEXT COLLATE "C" NOT NULL, -- 'UNKNOWN_SCHEMA_V2' | 'MISSING_ORIGINAL_FACT_REF'
+    quarantine_reason_code      TEXT COLLATE "C" NOT NULL, -- 'PAYLOAD_CONFLICT_SAME_FACT_REF' | 'UNKNOWN_SCHEMA_V2' | 'MISSING_ORIGINAL_FACT_REF'
     status                      TEXT COLLATE "C" NOT NULL DEFAULT 'OPEN'
         CHECK (status IN ('OPEN', 'REPLAYED_RESOLVED')),   -- Пока есть хотя бы 1 строка 'OPEN', Hard Close периода запрещён!
     created_at                  BIGINT           NOT NULL,
     resolved_at                 BIGINT,
-    UNIQUE (org_id, source_fact_ref)
+    UNIQUE (org_id, source_fact_ref, economic_content_sha256)
 );
 CREATE INDEX finbridge_quarantine_open_idx ON finbridge_quarantine (org_id, status) WHERE status = 'OPEN';
 

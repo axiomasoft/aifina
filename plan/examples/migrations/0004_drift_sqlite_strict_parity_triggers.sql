@@ -338,8 +338,6 @@ CREATE TABLE fin_journal_line (
     amount_minor            INTEGER NOT NULL,
     base_amount_minor       INTEGER NOT NULL,
     nu_amount_minor         INTEGER NOT NULL DEFAULT 0,
-    pr_amount_minor         INTEGER NOT NULL DEFAULT 0,
-    vr_amount_minor         INTEGER NOT NULL DEFAULT 0,
     qty_micro               INTEGER NOT NULL DEFAULT 0,
     party_id                TEXT,
     contract_id             TEXT,
@@ -356,6 +354,11 @@ CREATE TABLE fin_journal_line (
         )),
     pbu18_origin            TEXT    NOT NULL DEFAULT 'pnl_99'
         CHECK (pbu18_origin IN ('pnl_99', 'oci_83', 'equity_84')),
+    tax_diff_code           TEXT
+        CHECK (tax_diff_code IS NULL OR tax_diff_code IN (
+            'PERM_ART270_NONDED', 'PERM_ART264_CAP_EXCESS', 'PERM_ART54_PRIOR_YEAR_RATE',
+            'PERM_ART251_EXEMPT', 'TEMP_CARRYING_DIFF'
+        )),
     tax_calculation_id      TEXT,
     is_sensitive_entry      INTEGER NOT NULL DEFAULT 0 CHECK (is_sensitive_entry IN (0, 1)),
     ext                     TEXT    NOT NULL DEFAULT '{}' CHECK (json_valid(ext) = 1),
@@ -379,6 +382,7 @@ CREATE TABLE fin_journal_line (
     )
 ) STRICT;
 
+-- Read-only compatibility alias; all writes target physical table `fin_journal_line`
 CREATE VIEW fin_posting_line AS SELECT * FROM fin_journal_line;
 
 -- Tier 1 & Tier 3 SKD 2.0 Rollup Cubes (`STRICT, WITHOUT ROWID` parity, ADR-052)
@@ -676,8 +680,6 @@ BEGIN
                   (o.base_amount_minor >= 0 AND NEW.base_amount_minor > 0)
                   OR (o.amount_minor >= 0 AND NEW.amount_minor > 0)
                   OR (o.nu_amount_minor >= 0 AND NEW.nu_amount_minor > 0)
-                  OR (o.pr_amount_minor >= 0 AND NEW.pr_amount_minor > 0)
-                  OR (o.vr_amount_minor >= 0 AND NEW.vr_amount_minor > 0)
                   OR (o.qty_micro >= 0 AND NEW.qty_micro > 0)
               )
         )
@@ -710,24 +712,6 @@ BEGIN
             ), 0) + ABS(NEW.nu_amount_minor)
         ) > ABS((
             SELECT o.nu_amount_minor FROM fin_journal_line o
-            WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id
-        ))
-        OR (
-            COALESCE((
-                SELECT SUM(ABS(s.pr_amount_minor)) FROM fin_journal_line s
-                WHERE s.org_id = NEW.org_id AND s.storno_of_line_id = NEW.storno_of_line_id
-            ), 0) + ABS(NEW.pr_amount_minor)
-        ) > ABS((
-            SELECT o.pr_amount_minor FROM fin_journal_line o
-            WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id
-        ))
-        OR (
-            COALESCE((
-                SELECT SUM(ABS(s.vr_amount_minor)) FROM fin_journal_line s
-                WHERE s.org_id = NEW.org_id AND s.storno_of_line_id = NEW.storno_of_line_id
-            ), 0) + ABS(NEW.vr_amount_minor)
-        ) > ABS((
-            SELECT o.vr_amount_minor FROM fin_journal_line o
             WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id
         ))
         OR (

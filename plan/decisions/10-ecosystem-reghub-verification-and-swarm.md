@@ -13,12 +13,14 @@
 Accepted
 
 ### Context
-В экосистеме Axioma биллинговое ядро `Billium` (`PHP ^8.6`, `152` таблицы AR-субкниги и клиентский пакет `billium/packages/contracts-dart` со схемой ревизии `'2026-12'`) ведёт подписки, тарифные периоды, эквайринг и аллокации платежей, но намеренно не содержит плана счетов РСБУ и налоговых регистров. Классический двусторонний обмен по образцу «1С:УТ ↔ 1С:БП» приводит к рассинхронизации сальдо счёта `62` при встречных ручных правках и копеечным разрывам НДС на авансах (`76.АВ`) при частичных зачётах одного платежа на несколько отгрузок, а также не решает проблему прихода УКД за закрытый (`Hard Close`) квартал или неизвестной будущей версии схемы факта.
+В экосистеме Axioma биллинговое ядро `Billium` (`PHP ^8.6`, `152` таблицы AR-субкниги и клиентский пакет `billium/packages/contracts-dart` с поддержкой ревизий схемы `specRevision IN ('2026-10', '2026-12', '2027-01')`) ведёт подписки, тарифные периоды, эквайринг и аллокации платежей, но намеренно не содержит плана счетов РСБУ и налоговых регистров. Классический двусторонний обмен по образцу «1С:УТ ↔ 1С:БП» приводит к рассинхронизации сальдо счёта `62` при встречных ручных правках и копеечным разрывам НДС на авансах (`76.АВ`) при частичных зачётах одного платежа на несколько отгрузок, а также не решает проблему повторной доставки одного `sourceFactRef` с другим курсором против ошибочной подмены суммы/покупателя в той же ревизии, прихода УКД за закрытый (`Hard Close`) квартал или неизвестной будущей версии схемы факта.
 
 ### Decision
-1. **Однонаправленный поток иммутабельных фактов `FinBridge` (`Billium AR → AiFina GL`, `0` прямого межбазового SQL):**
-   - На стороне `Billium` маппер `AccountingFactMapper::toFinBridge()` принудительно очищает любые номера счетов из метаданных и пишет канонизированные по `Rfc8785Jcs` (`ADR-003`) пакеты `billium.accounting.fact.v1` в таблицу `billing.cp_aifina_facts` с монотонным `cursor_seq` и `snapshotDigest`.
-   - На стороне `AiFina` адаптер `SubledgerIngressPort` комбинирует асинхронный сигнал пробуждения `billing.aifina.fact_emitted` (`aifina_gl_push`) с упорядоченным курсорным вычитыванием `GET /api/v1/aifina/facts` (`aifina_gl_primary`, в Air-Gap контуре — через подписанный Ed25519 пакет `.jcs.ndjson` `SignedFileBatchIngressAdapter`), дедуплицируя записи по `UNIQUE (org_id, source_fact_ref)` в `finbridge_inbox_fact` и связывая `BIGINT`-идентификаторы `billium_document_legal.id` через реестр `ext_identity_link` (`ADR-004`).
+1. **Однонаправленный поток иммутабельных фактов `FinBridge` (`Billium AR → AiFina GL`, `0` прямого межбазового SQL) и сверка `economicContentSha256`:**
+   - На стороне `Billium` маппер `AccountingFactMapper::toFinBridge()` принудительно очищает любые номера счетов из метаданных и пишет канонизированные по `Rfc8785Jcs` (`ADR-003`) пакеты `billium.accounting.fact.v1` (`specRevision: '2026-10' | '2026-12' | '2027-01'`) в таблицу `billing.cp_aifina_facts` с монотонным `cursorSeq`, ключом идентичности `sourceFactRef = sha256(Rfc8785Jcs({aggregateRef, environment, factType, installationRef, revision, sellerRef}))` и транспортным дайджестом конверта `digest = sha256(Rfc8785Jcs(envelopeWithoutRootDigest))`.
+   - На стороне `AiFina` сервис `FinBridgeIngressService` (`SubledgerIngressPort`) комбинирует асинхронный сигнал пробуждения `billing.aifina.fact_emitted` (`aifina_gl_push`) с упорядоченным курсорным вычитыванием `GET /api/v1/aifina/facts` (`aifina_gl_primary`, в Air-Gap контуре — через подписанный Ed25519 пакет `.jcs.ndjson` `SignedFileBatchIngressAdapter`), связывает `BIGINT`-идентификаторы `billium_document_legal.id` через реестр `ext_identity_link` (`ADR-004`) и вместе с `UNIQUE (org_id, source_fact_ref)` сохраняет в `finbridge_inbox_fact` **не зависящий от курсора хеш экономического содержания `economicContentSha256 = sha256(Rfc8785Jcs(envelope \ {cursorSeq, digest}))`**:
+     - если факт с уже записанным `(org_id, sourceFactRef)` доставлен повторно (в том числе с новым `cursorSeq` и, соответственно, новым транспортным `digest`) и **`economicContentSha256` совпадает** с первой принятой записью — возвращается идемпотентный статус **`noopAlreadyApplied`** (`0` дублирующих проводок, курсор подтверждается);
+     - если же при том же `(org_id, sourceFactRef)` (и том же `revision`) **`economicContentSha256` отличается** (например, расхождение на 1 копейку в `money.amount` или другой `buyerPartyRef`), `FinBridgeIngressService` не проводит дубль и не игнорирует расхождение молча, а паркует конфликтный пакет в `finbridge_quarantine` со статусом **`quarantinedConflict`** и кодом причины **`PAYLOAD_CONFLICT_SAME_FACT_REF`** (легитимное исправление хозяйственного факта в `Billium` всегда обязано выпускать `revision + 1` либо корректирующий факт `credit_note.issued`).
 2. **Бухгалтерско-налоговая матрица всех 10 видов фактов `billium.accounting.fact.v1` (РФ 2026+):**
    - Денежные факты корреспондируют строго со счётом **`62.02`**, факты начисления дебиторки — строго со счётом **`62.01`**, смыкаясь исключительно через некассовые аллокации:
      1. `payment.captured` (`cash_in`): `Дт 51 (57.03) Кт 62.02 = minor`, НДС с аванса `Дт 76.АВ Кт 68.02` по расчётной ставке `.atcp` (`22/122`, `10/110`, `5/105`, `7/107`), Книга продаж **КВО `02`**, в КУДиР УСН доход `+ (minor - vat_adv)` датой поступления;
@@ -34,7 +36,7 @@ Accepted
 3. **Признание длящихся SaaS-подписок через доходы будущих периодов (счёт `98.01`):**
    - В модели разового закрывающего акта на годовую/квартальную лицензию (`UPFRONT_ACT_DEFERRED_98_01`) на дату `invoice.issued` формируются `Дт 62.01 Кт 98.01 = minor` и 100% начисление НДС в бюджет квартала выставления УПД `Дт 98.01 Кт 68.02 = vat_inv` (**КВО `01`**). Оставшаяся нетто-сумма без НДС регистрируется в графике `gl_deferred_revenue_schedules` и ежемесячно при закрытии периода равномерно по календарным дням признаётся проводкой `Дт 98.01 Кт 90.01.1` идентично в БУ и НУ (п. 2 ст. 271 НК РФ, `0` временных разниц ПБУ 18/02).
 4. **Неблокирующий карантин (`QuarantinedFactRecord`) и математическая сверка счёта `62` (`Δ === 0`):**
-   - Если в потоке встречена неизвестная схема (например, `billium.accounting.fact.v2` до апгрейда хоста) или отсутствует `originalFactRef`, запись паркуется в `finbridge_quarantine` (`status = 'OPEN'`), а курсор `POST /api/v1/aifina/cursors/ack` **сдвигается вперёд без остановки потока соседних фактов**. Однако наличие хотя бы одной открытой записи в карантине или отставание курсора (`SUBLEDGER_SYNC_STALE`) жёстко блокирует `PeriodCloseService.hardClose()` до штатного перепроигрывания через `ReplayQuarantinedFactsJob`.
+   - Если в потоке встречена неизвестная схема (например, `billium.accounting.fact.v2` до апгрейда хоста), отсутствует `originalFactRef` или обнаружен конфликт содержания при том же `sourceFactRef` (`PAYLOAD_CONFLICT_SAME_FACT_REF`), запись паркуется в `finbridge_quarantine` (`status = 'OPEN'`), а курсор `POST /api/v1/aifina/cursors/ack` **сдвигается вперёд без остановки потока соседних фактов**. Однако наличие хотя бы одной открытой записи в карантине или отставание курсора (`SUBLEDGER_SYNC_STALE`) жёстко блокирует `PeriodCloseService.hardClose()` до разбора конфликта и штатного перепроигрывания через `ReplayQuarantinedFactsJob`.
    - Ежедневно и перед закрытием месяца `Account62ReconciliationPort` (`GET /api/v1/aifina/reconciliation/account-62`) проверяет на едином `cursor_seq` два целочисленных тождества в копейках:
      - `Delta_62_01 = Billium_Open_AR_minor - (GL_Saldo_Dt_62_01_minor - GL_Net_FX_Reval_RUB_62_01_minor) === 0`;
      - `Delta_62_02 = Billium_Unapplied_Cash_minor - GL_Saldo_Kt_62_02_minor === 0`.
@@ -42,19 +44,19 @@ Accepted
 ```mermaid
 flowchart LR
     B_OUT["Billium: cp_aifina_facts (0 счетов ГК, JCS sha256)"]
-    ING["AiFina: finbridge_inbox_fact (UNIQUE source_fact_ref)"]
-    Q_GATE{"Схема и ссылки валидны?"}
+    ING["AiFina: finbridge_inbox_fact (sourceFactRef + economicContentSha256)"]
+    Q_GATE{"Схема валидна и нет PAYLOAD_CONFLICT_SAME_FACT_REF?"}
     QUAR["finbridge_quarantine (курсор идёт дальше, Hard Close заблокирован)"]
     POST["FinBridgePostingEngine (10 фактов + 98.01 + VatLotTracker + ПБУ 22/2010)"]
     RECON["Account62ReconciliationPort (Delta 62.01 === 0 и Delta 62.02 === 0)"]
 
     B_OUT -->|"Wake-up + Pull"| ING --> Q_GATE
     Q_GATE -->|"Нет"| QUAR
-    Q_GATE -->|"Да"| POST --> RECON
+    Q_GATE -->|"Да (или noopAlreadyApplied)"| POST --> RECON
 ```
 
 ### Real-Code Verification / Constraints
-- Проверено по `plan/artifacts/05-github-packages-rust-and-code-signatures-audit.md` (§5): в `billium/packages/contracts-dart` реализованы `Codec` (`specRevision = '2026-12'`, проверка I-JSON `abs(minor) <= 9007199254740991`), `Money`, `MoneyMath.allocate`, `ProblemCode`, `CapabilitiesNegotiator`; в `flexcrm` присутствуют таблицы `billing.cp_aifina_facts`, `cp_aifina_export_cursors`, `cp_aifina_reconciliation_runs` и порты `AiFinaExportPort`, `Account62ReconciliationPort`.
+- Проверено по `plan/artifacts/05-github-packages-rust-and-code-signatures-audit.md` (§5): в `billium/packages/contracts-dart` реализованы `Codec` (`specRevision IN ('2026-10', '2026-12', '2027-01')`, проверка I-JSON `abs(minor) <= 9007199254740991`), `Money`, `MoneyMath.allocate`, `ProblemCode`, `CapabilitiesNegotiator`; в `flexcrm` присутствуют таблицы `billing.cp_aifina_facts`, `cp_aifina_export_cursors`, `cp_aifina_reconciliation_runs` и порты `AiFinaExportPort`, `Account62ReconciliationPort`.
 
 ### Rejected Alternatives
 - **Передача готовых номеров счетов Дт/Кт из `Billium`:** отвергнута — размывает учётную политику организации и налоговые правила `.atcp` между двумя системами.
@@ -76,7 +78,7 @@ Accepted
 
 ### Decision
 1. **Криптографический контекст `X-Flex-Sibling-Token` (`Ed25519 + JCS`) и гибридное UI-встраивание:**
-   - В соответствии с `ADR-001` микровкладка сделки `aifina.deal.invoices` монтируется как изолированный Shadow DOM Web Component (`remoteEntry.js`, `<= 20–30 КБ` Brotli, `0 МБ` WASM, первый рендер `< 50–200 мс`, каскадное наследование дизайн-токенов W3C DTCG 2025.10 `--ax-*`), а полноэкранный раздел `aifina.nav.accounting` — как `Flutter Web 3.47.3` (`dart2wasm` + `skwasm`).
+   - В соответствии с `ADR-001` и `ADR-057` микровкладка сделки `aifina.deal.invoices` монтируется из пакета **`apps/aifina-web-embed`** (`remoteEntry.js`) как изолированный Shadow DOM Web Component **`<aifina-deal-invoices>`** (запрашивающий `GET /api/v1/seams/flexcrm/deals/{dealUuid}/invoices`, `0 МБ` WASM, `BigInt`, каскадное наследование дизайн-токенов W3C DTCG 2025.10 `--ax-*`) с единым двухуровневым бюджетом: **целевой ориентир `<= 20 KiB` Brotli и warm TTI `<= 50 мс`; жёсткий блокирующий потолок CI `<= 25 KiB` (`25 600 B`) Brotli и Playwright cold TTI `<= 100 мс`**, а полноэкранный раздел `aifina.nav.accounting` — как `Flutter Web 3.47.3` (`dart2wasm` + `skwasm`).
    - При каждом обращении виджета или межсервисной шины оболочка `FlexCRM` выпускает короткоживущий (`TTL = 45 с`, окно анти-replay кэша `jti = 60 с`) заголовок **`X-Flex-Sibling-Token`**, подписанный ключом **Ed25519** над `Rfc8785Jcs`-конвертом `SiblingLaunchContext {account_id, company_id, active_role_id, policy_epoch, traceparent}`. Серверный фильтр `FlexWireAuthGuard` в `AiFina` проверяет подпись и сверяет `policy_epoch` с эпохой `axioma_authz` PDP (при отставании синхронно обновляя срез прав или возвращая `409 PolicyEpochStale`), после чего выставляет `SET LOCAL` контекст для PostgreSQL 19 `FORCE RLS`.
 2. **Аппаратно-реестровая блокировка прямых учётных мутаций CRM-ботом (`CF-22`, `ADR-N24`):**
    - В `FlexCRM CanonicalToolRegistry.php` все инструменты префикса `aifina.*` жёстко закреплены через JCS-манифест `pinnedMcpTools()`. Прямые пишущие инструменты Главной книги, банка и проведения ЭДО (`aifina_gl_*`, `aifina_bank_*`, `aifina_edo_post_*`) **физически исключены** из каталога общего CRM-агента.
@@ -345,7 +347,7 @@ Accepted
 
 ---
 
-## ADR-073: Statutory Golden Harness (300+ эталонных векторов НК РФ/ФСБУ + офлайн XSD и КС ФНС валидатор aifina-xml-xsd в CI)
+## ADR-073: Statutory Golden Harness (300+ эталонных векторов НК РФ/ФСБУ + офлайн XSD `aifina-xml-xsd` и Dart-вычислитель КС ФНС в CI)
 
 ### Status
 Accepted
@@ -361,10 +363,10 @@ Accepted
      2. **Контур УСН 2026+ (425-ФЗ и 228-ФЗ):** порог освобождения от НДС **`20 млн ₽`** (зафиксированный на 2026–2029 гг. по 228-ФЗ), спецставки НДС **`5%`** (`20–272,5 млн ₽`) и **`7%`** (`272,5–490,5 млн ₽`) без вычета входного НДС (с включением входного НДС в стоимость) против общей ставки `22%`, кассовый КУДиР, 3 одновременных условия списания товаров на УСН 15% + минимальный налог `1%`;
      3. **Зарплата, НДФЛ и Взносы:** 5-ступенчатая шкала НДФЛ (`13 / 15 / 18 / 20 / 22%`) отдельно от 2-ступенчатой северной шкалы РК/СН (`13 / 15%`, код `2006`), вычеты до `450 000 ₽`, ЕПБ `2 979 000 ₽`, отраслевой тариф МСП (`30%` до `1,5 × МРОТ = 40 639,50 ₽` при МРОТ `27 093 ₽` и `15%` сверх по перечню № 4125-р), тариф ИТ (`15% / 7,6%`) и вменённая база директора из МРОТ;
      4. **ФСБУ и ПБУ:** ФСБУ 6/2020 (амортизация с ликвидационной стоимостью), ФСБУ 25/2018 (дисконтирование ППА/ОА и процентный расход `76.07`), ФСБУ 28/2023 (инвентаризация), ФСБУ 4/2023 (БФО), ПБУ 18/02 (`25%` балансовым методом) и ПБУ 2/2008 (`46.02`).
-2. **Офлайн-валидатор XSD и Контрольных соотношений (КС) ФНС РФ на базе `crates/aifina-xml-xsd` в CI:**
+2. **Раздельная офлайн-валидация XSD (`crates/aifina-xml-xsd`) и Контрольных соотношений КС ФНС (`StatutoryKsValidationService` в Dart) в CI:**
    - В репозиторий вендорится пиннингованное офлайн-зеркало официальных `.xsd`-схем ФНС и СФР с контрольными SHA-256 хешами (`ON_NSCHFDOPPR` УПД `5.03`, УКД `5.02`, декларации по НДС, УСН, Налогу на прибыль, 6-НДФЛ, РСВ, ЕФС-1, БФО).
-   - На каждом прогоне CI нативный Rust-крейт `crates/aifina-xml-xsd` (`ADR-002`: `quick-xml 0.37` + `encoding_rs` `windows-1251`/`UTF-8` + XSD-валидатор, **`0` сетевых запросов в Интернет**) проверяет 100% сгенерированных эталонными тестами XML-файлов на соответствие XSD и исполняет декларативный граф **внутридокументных и междокументных Контрольных соотношений (КС) ФНС** из пакета `.atcp` v2 (включая сверку Декларации НДС ↔ Книги продаж, 6-НДФЛ ↔ РСВ, БФО ↔ ОСВ).
-   - Внутри `axioma_regcontent` (`RegulatoryClient`) при установке любого нового пакета `.atcp` транзакция `supersede()` обязана предварительно прогнать встроенный golden-набор КС в режиме dry-run (`regc_apply_log.golden_passed == true`), автоматически откатывая дефектный контент-пакет до его попадания в расчёт.
+   - На каждом прогоне CI нативный Rust-крейт `crates/aifina-xml-xsd` (`ADR-002`: `aifina_rs_validate_xml_xsd`, `quick-xml 0.37` + `encoding_rs` `windows-1251`/`UTF-8` + структурный XSD-валидатор, **`0` сетевых запросов в Интернет и `0%` логики КС в Rust**) проверяет 100% сгенерированных эталонными тестами XML-файлов на соответствие XSD, а единый доменный вычислитель в Dart (`StatutoryKsValidationService` / `KsAstEvaluator` на `BigInt`) прогоняет декларативный граф **внутридокументных и междокументных Контрольных соотношений (`KsRuleAst`)** из пакета `.atcp` v2 (включая сверку Декларации НДС ↔ Книги продаж, 6-НДФЛ ↔ РСВ, БФО ↔ ОСВ).
+   - Внутри `axioma_regcontent` (`RegulatoryClient`) при установке любого нового пакета `.atcp` транзакция `supersede()` обязана предварительно прогнать встроенный golden-набор и правила КС внутри `SAVEPOINT` (`regc_apply_log.golden_passed == true`), автоматически откатывая дефектный контент-пакет до его попадания в расчёт.
 
 ```mermaid
 flowchart LR
@@ -372,7 +374,7 @@ flowchart LR
     ENG["Расчёт в ядре AiFina (axioma_tax + axioma_finance + .atcp v2)"]
     ASSERT["Копеечная сверка сумм, проводок и строк КУДиР / Книг НДС"]
     XML["Генератор XML (УПД 5.03, НДС, УСН, 6-НДФЛ, РСВ, ЕФС-1, БФО)"]
-    XSD["crates/aifina-xml-xsd: офлайн XSD ФНС + прогон формул КС ФНС"]
+    XSD["crates/aifina-xml-xsd (офлайн XSD) + Dart StatutoryKsValidationService (KsRuleAst)"]
 
     VEC --> ENG --> ASSERT --> XML --> XSD
 ```

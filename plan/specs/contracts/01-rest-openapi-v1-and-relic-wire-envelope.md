@@ -151,7 +151,7 @@ flowchart LR
 | `GET` | `/api/v1/tax/obligations` | `tax.register.read` | `TaxCalendarObligationsQuery` | Налоговый календарь `tax_obligation` (ЕНС `25/28`, НДФЛ `3/5` и `30.12`, СФР `15`, АУСН `25`) |
 | `POST` | `/api/v1/tax/calculations/run` | `tax.calculation.run` | `CalculatePeriodTaxesCommand` | Битемпоральный расчёт налогов периода по правилам `.atcp` v2 (`tax_calculation` + `facts_hash`) |
 | `GET` | `/api/v1/tax/vat/books` | `tax.register.read` | `VatBooksQuery` | Книга покупок и Книга продаж 2026+ (ставка `22%`, `5%/7%`, графы `7а / 11а / 14а / 17а`, доп. листы) |
-| `GET` | `/api/v1/tax/usn/kudir` | `tax.register.read` | `UsnKudirQuery` | КУДиР по коммутативной решётке 3 условий и монитор порога `20 млн ₽` (228-ФЗ) |
+| `GET` | `/api/v1/tax/usn/kudir` | `tax.register.read` | `UsnKudirQuery` | КУДиР по коммутативной решётке 3 условий и монитор порога `20 млн ₽` (`425-ФЗ` с 2026 г.; пролонгация 2027–2029 по `228-ФЗ`) |
 | `POST` | `/api/v1/tax/returns/generate` | `tax.ens_notification.prepare` | `GenerateStatutoryReturnCommand` | Сборка XML декларации / уведомления `КНД 1110355` + офлайн-проверка XSD и `KsRuleAst` |
 | `POST` | `/api/v1/tax/returns/{returnId}/submit` | `tax.declaration.sign_submit` (`ai_forbidden`) | `SubmitTaxReturnTksCommand` | Отправка подписанного клиентом транспортного контейнера ТКС через `TaxSubmissionPort` |
 | `GET` | `/api/v1/tax/ens/state` | `tax.register.read` | `EnsStateAndReconciliationQuery` | Сальдо `68.90` (свободное) и `68.90.R` (резерв) + результаты сверки `КНД 1160082 / 1120502` |
@@ -181,7 +181,7 @@ flowchart LR
 | `POST` | `/api/v1/reports/semantic/describe` | `report.mgmt.read` | `SemanticDescribeQuery` | Метаданные доступных мер, измерений и обязательств `ReportingObligations` |
 | `POST` | `/api/v1/reports/semantic/query` | `report.statutory.read` | `ExecuteSemanticQuery` | Выполнение `SemanticQuery` (`rpt_rollup` + Lambda Tail Merge / `aifina-olap`, `p95 <= 150 мс`) |
 | `GET` | `/api/v1/reports/drilldown/{traceId}` | `report.statutory.read` | `ReportDrilldownQuery` | Сквозная расшифровка любого показателя до проводки `fin_journal_entry` и скана в `Vaulter` |
-| `POST` | `/api/v1/reports/export/xlsx` | `report.export.download` | `StreamReportXlsxCommand` | Потоковая генерация `ZIP64 OOXML .xlsx` (`O(1)` `1.58 MiB` RAM, живые `SUBTOTAL(9, ...)`) |
+| `POST` | `/api/v1/reports/export/xlsx` | `report.export.download` | `StreamReportXlsxCommand` | Потоковая генерация `ZIP64 OOXML .xlsx` батчами через `AifinaRsXlsxWriter` (`O(1)` сквозной `RSS <= 32 MiB`, живые `SUBTOTAL(9, ...)`) |
 | `POST` | `/api/v1/reports/what-if/simulate` | `ai.copilot.query` | `SimulateWhatIfScenarioQuery` | Эфемерное CoW-моделирование `ScenarioSandboxEngine` (`0` записей в БД, матрица налоговых режимов) |
 
 ### 2.11 Группа 10: Конструктор `AiFina Studio` и `AxiomaIR v2.0` (`/api/v1/studio/*`)
@@ -292,7 +292,7 @@ flowchart LR
 }
 ```
 
-### 3.4 Полный каталог канонических кодов ошибок (`aifina.<domain>.<reason>`)
+### 3.4 Полный каталог 40 канонических кодов ошибок (`aifina.<domain>.<reason>`)
 
 | Код ошибки (`code`) | HTTP | Класс `Failure` в `erp-sdk` | `retryable` | Условие возникновения |
 |---|---|---|---|---|
@@ -326,9 +326,11 @@ flowchart LR
 | `aifina.treasury.earmarked_igk_violation` | `422` | `ValidationFailure` | `false` | Попытка коммерческого платежа с целевого спецсчёта госконтракта `55.ИГК` |
 | `aifina.edo.mchd_invalid_or_revoked` | `422` | `ValidationFailure` | `false` | МЧД `003` не прошла 7-шаговую проверку ЦПРР ФНС или отозвана (`REVOKED`) |
 | `aifina.tax.ks_critical_refusal` | `422` | `ValidationFailure` | `false` | Сработало блокирующее контрольное соотношение `KsRuleAst` (`critical_refusal`) или XSD |
+| `aifina.tax.unverified_territory_coverage` | `422` | `ValidationFailure` | `false` | Для территории/ОКТМО статус покрытия в `coverage_registry.json` равен `UNVERIFIED_NO_PACK_COVERAGE` (отсутствует региональный оверлей `.atcp`) |
 | `aifina.marking.fbs_kiz_scan_required` | `422` | `ValidationFailure` | `false` | Отгрузка FBS/DBS по маркируемой группе без валидного `kiz_full_gs1_crypto` (`inv_marking_unit`) |
 | `aifina.construction.netting_gen_fee_prohibited` | `422` | `ValidationFailure` | `false` | Попытка сальдировать генподрядный процент внутри `КС-2` вместо встречного УПД `5.03` и акта зачёта |
-| `aifina.regcontent.pack_rejected` | `422` | `ContentPackRejected` | `false` | Нарушение подписи TUF, инварианта `P9` (код в архиве) или падение `golden_tests` `.atcp` |
+| `aifina.regcontent.pack_rejected` | `422` | `ContentPackRejected` | `false` | Нарушение подписи TUF, откат версии, инвариант `P9` (код в архиве) или падение `golden_tests` `.atcp` |
+| `aifina.regcontent.sdk_upgrade_required` | `422` | `ContentPackRejected` | `false` | Пакет `.atcp` v2 требует обновления ядра (`manifest.minSdkVersion > currentSdkVersion`) |
 | `aifina.plugin.incompatible_or_parked` | `503` | `PluginIncompatible` | `true` | Плагин остановлен 4-барьерным `Kill-Switch` (`PARKED_BY_KILL_SWITCH`) или не прошёл `CompatGate` |
 | `aifina.query.missing_index_or_budget` | `422` | `ValidationFailure` | `false` | `QueryCostGuard` отклонил запрос без покрывающего индекса с лидирующим `org_id` |
 | `aifina.infra.storage_unsafe_fs` | `503` | `InfraFailure` | `false` | `StorageSafetyGate` заблокировал открытие SQLite на сетевой/облачной ФС (`SMB/NFS/OneDrive/Яндекс.Диск`) |
@@ -380,9 +382,9 @@ stateDiagram-v2
 
 ## 6. Единый контракт Dart <-> Rust `crates/aifina-rs` (`RustComputePort`)
 
-В соответствии с `ADR-002` все 5 функциональных Rust-крейтов (`aifina-render`, `aifina-xml-xsd`, `aifina-crypto-gost`, `aifina-wasm-host`, `aifina-olap`; `Edition 2024`, `rustc 1.99.1`, `unwrap_used = "deny"`) закрыты единым портом `RustComputePort` в `packages/aifina_ports`. Доменный код Dart не знает, в каком контуре он запущен:
-- **Контуры `Standalone Desktop` и `Local Server On-Prem`:** адаптер `FfiRustComputeAdapter` вызывает `crates/aifina-ffi` (`libaifina_rs.{so,dll,dylib}`) через Dart `@Native` FFI (`hook/build.dart`) внутри выделенного пула рабочих `Isolate` (`0` блокировок UI-потока и `event loop` Relic).
-- **Контур `Cloud SaaS`:** адаптер `SidecarRustComputeAdapter` обращается по локальному Unix domain socket `/run/aifina/sidecar.sock` (HTTP/2 over UDS с бинарными телами `application/vnd.apache.arrow.stream` / `application/cbor` / `application/json`) к сервису `crates/aifina-sidecar` (`Axum 0.8`), запускающему разбор недоверенных входов внутри ядерной песочницы `bwrap --die-with-parent --new-session --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run`.
+В соответствии с `ADR-002` все 5 функциональных Rust-крейтов (`aifina-render`, `aifina-xml-xsd`, `aifina-crypto-gost`, `aifina-wasm-host`, `aifina-olap`; `Edition 2024`, `rustc 1.99.1`, `unwrap_used = "deny"`, `arrow = "54.2"` с `features = ["ipc", "ipc_compression"]`, `[profile.release] panic = "unwind"`) закрыты единым портом `RustComputePort` в `packages/aifina_ports` (`0%` бухгалтерской, налоговой или `KsRuleAst` логики в Rust!). Доменный код Dart не знает, в каком контуре он запущен:
+- **Контуры `Standalone Desktop` и `Local Server On-Prem`:** адаптер `FfiRustComputeAdapter` вызывает `crates/aifina-ffi` (`libaifina_rs.{so,dll,dylib}`, `15` экспортируемых C11-символов) через Dart `@Native` FFI (`hook/build.dart`) внутри выделенного пула рабочих `Isolate` (`0` блокировок UI-потока и `event loop` Relic). За счёт обязательного `[profile.release] panic = "unwind"` любая непредвиденная паника в транзитивных крейтах перехватывается `std::panic::catch_unwind` на границе `extern "C"` и возвращается кодом `AIFINA_RS_ERR_PANIC_CAUGHT (255)` без аварийного завершения хост-процесса.
+- **Контур `Cloud SaaS`:** адаптер `SidecarRustComputeAdapter` обращается по локальному Unix domain socket `/run/aifina/sidecar.sock` (HTTP/2 over UDS с бинарными телами `application/vnd.apache.arrow.stream` / `application/cbor` / `application/json` и `CatchPanicLayer -> 255`) к сервису `crates/aifina-sidecar` (`Axum 0.8`), запускающему разбор недоверенных входов внутри ядерной песочницы `bwrap --die-with-parent --new-session --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run`.
 
 ### 6.1 Канонический Dart-интерфейс `RustComputePort` (9 методов)
 
@@ -392,16 +394,18 @@ abstract interface class RustComputePort {
   /// в PDF/A-2u или гибридный PDF/A-3u со вшитым XML через Typst 0.15.1 (< 30 мс p99).
   Future<Result<RenderedPdfArtifact>> renderTypstPdfA(TypstRenderRequest request);
 
-  /// 2. Однопроходная потоковая генерация ZIP64 OOXML .xlsx (O(1) 1.58 MiB RAM на 200k+ строк,
-  /// Data Descriptor 0x08074b50, живые формулы SUBTOTAL(9, ...)).
+  /// 2. Чанковая потоковая генерация ZIP64 OOXML .xlsx через сессионный дескриптор AifinaRsXlsxWriter
+  /// (aifina_rs_xlsx_begin / push_batch / finish / abort, батчи <= 256 KiB / 1 000 строк NDJSON,
+  /// сквозной пик Dart+Rust RSS <= 32 MiB на 350 000+ строках, живые формулы SUBTOTAL(9, ...)).
   Stream<Uint8List> streamXlsxZip64(XlsxStreamSpec spec, Stream<XlsxRowBatch> rows);
 
-  /// 3. Офлайн-валидация XML ФНС/СФР/ЭДО (windows-1251 / UTF-8) по государственным XSD из .atcp v2
-  /// и проверка детерминированных правил KsRuleAst.
-  Future<Result<XmlXsdValidationReport>> validateXsdAndKs(XmlXsdValidationRequest request);
+  /// 3. Чистая офлайн-валидация структуры и кодировки XML ФНС/СФР/ЭДО (windows-1251 / UTF-8,
+  /// запрет XXE/DOCTYPE) по государственным XSD из .atcp v2. Контрольные соотношения KsRuleAst
+  /// исполняются исключительно в Dart (StatutoryKsValidationService, ADR-002).
+  Future<Result<XmlXsdValidationReport>> validateXmlXsd(XmlXsdValidationRequest request);
 
   /// 4. Потоковая распаковка и нормализация контейнеров 1С V8 (.afmig, EnterpriseData,
-  /// 1CClientBankExchange 1.03 с байтовым автодетектом кодировки, .xlsx через calamine 0.26.1).
+  /// 1CClientBankExchange 1.03 с байтовым автодетектом кодировки, .xlsx через calamine =0.26.1).
   Stream<Unpacked1cRecordBatch> unpack1cContainer(Unpack1cRequest request);
 
   /// 5. Серверное дообогащение клиентской откреплённой подписи ГОСТ 34.10-2012 CAdES-BES
@@ -420,15 +424,15 @@ abstract interface class RustComputePort {
   /// fuel <= 10M инструкций, RAM <= 16 MiB, epoch <= 15 мс, 0 ФС и сети).
   Future<Result<WasmHookOutput>> runWasmHook(WasmHookInvocation invocation);
 
-  /// 9. Векторизованный аналитический запрос и 3-Gate сверка миграции на Apache Arrow / DuckDB
+  /// 9. Векторизованный аналитический запрос и 3-Gate сверка миграции на Apache Arrow 54.2 / DuckDB
   /// поверх колоночных срезов (> 10M строк проводок, арифметика строго i64 / Decimal128).
   Future<Result<ArrowIpcBatchResult>> queryArrowOlap(ArrowOlapQueryRequest request);
 }
 ```
 
-### 6.2 Бинарный протокол FFI C-ABI и сопоставление с `Axum 0.8` Sidecar
+### 6.2 Бинарный протокол FFI C-ABI (`15` C11-символов) и сопоставление с `Axum 0.8` Sidecar
 
-В `crates/aifina-rs/crates/aifina-ffi` передача буферов между Dart `Isolate` и Rust организована через единый **32-байтовый на 64-bit (`LP64`/`LLP64`) дескриптор `AifinaRsBuffer`** без копирования входных `Uint8List` (`AifinaRsSlice` заимствует память read-only на время вызова) и со строгим освобождением выходного буфера аллокатором Rust (`aifina_rs_free_buffer`), исключая утечки памяти и двойной `free` (полный эталон заголовка с типизированными C11-точками входа и унифицированным диспетчером: [`examples/rust/aifina_rs_ffi.h`](../../examples/rust/aifina_rs_ffi.h)):
+В `crates/aifina-rs/crates/aifina-ffi` передача буферов между Dart `Isolate` и Rust организована через единый **32-байтовый на 64-bit (`LP64`/`LLP64`) дескриптор `AifinaRsBuffer`** без копирования входных `Uint8List` (`AifinaRsSlice` заимствует память read-only на время вызова), со строгим освобождением выходного буфера аллокатором Rust (`aifina_rs_free_buffer`) и потоковым хэндлом `AifinaRsXlsxWriter` (привязанным к Dart `NativeFinalizer` через `aifina_rs_xlsx_abort` для защиты от утечек при отмене стрима). Полный эталон заголовка из **15 экспортируемых C11-функций** зафиксирован в [`examples/rust/aifina_rs_ffi.h`](../../examples/rust/aifina_rs_ffi.h):
 
 ```c
 // C-ABI заголовок crates/aifina-rs/crates/aifina-ffi/include/aifina_rs_ffi.h
@@ -441,9 +445,19 @@ typedef struct AifinaRsBuffer {
   uint8_t* ptr;
   size_t   len;
   size_t   cap;
-  int32_t  status_code; // 0 = OK, >0 = канонический код отказа AifinaRsStatus
+  int32_t  status_code; // 0 = OK, >0 = AifinaRsStatus (255 = AIFINA_RS_ERR_PANIC_CAUGHT при catch_unwind)
   uint32_t _reserved;   // Явное выравнивание: sizeof(AifinaRsBuffer) == 32 на 64-bit
 } AifinaRsBuffer;
+
+typedef struct AifinaRsXlsxWriter AifinaRsXlsxWriter;
+
+int32_t aifina_rs_xlsx_begin(AifinaRsSlice workbook_spec_jcs, const char* nullable_output_utf8_path,
+                             AifinaRsXlsxWriter** out_writer, AifinaRsBuffer* out_diagnostic_jcs);
+int32_t aifina_rs_xlsx_push_batch(AifinaRsXlsxWriter* writer, AifinaRsSlice rows_ndjson_batch, AifinaRsBuffer* out_zip_chunk);
+int32_t aifina_rs_xlsx_finish(AifinaRsXlsxWriter* writer, AifinaRsBuffer* out_final_zip_chunk, AifinaRsBuffer* out_stats_jcs);
+void    aifina_rs_xlsx_abort(AifinaRsXlsxWriter* writer);
+
+int32_t aifina_rs_validate_xml_xsd(AifinaRsSlice xml_bytes, AifinaRsSlice xsd_catalog_pack, AifinaRsBuffer* out_report_jcs);
 
 int32_t aifina_rs_call_unary(
     uint16_t op_code, AifinaRsSlice req_jcs, AifinaRsSlice req_blob,
@@ -451,14 +465,14 @@ int32_t aifina_rs_call_unary(
 void aifina_rs_free_buffer(AifinaRsBuffer buffer);
 ```
 
-| № | Метод `RustComputePort` | `op_code` FFI | Маршрут `aifina-sidecar` (`Axum 0.8`) | Крейт-владелец | Формат Wire / Потолок ресурсов |
-|---|---|---|---|---|---|
-| 1 | `renderTypstPdfA` | `0x0101` | `POST /v1/render/typst-pdfa` | `aifina-render` | JCS метаданные + `.atcp` RAM кэш -> `PDF/A-2u` или `PDF/A-3u` (`SLA < 30 ms p99`) |
-| 2 | `streamXlsxZip64` (`+ parseCalamineSheet`) | `0x0102` (`0x0103`) | `POST /v1/render/xlsx-stream` (`/calamine-parse`) | `aifina-render` | Поток Arrow IPC `Int64` копеек -> поток чанков `ZIP64 .xlsx` (`RAM <= 1.58 MiB`) |
-| 3 | `validateXsdAndKs` | `0x0201` | `POST /v1/xml/validate-xsd-ks` | `aifina-xml-xsd` | Сырые байты `windows-1251`/`UTF-8` + ID схемы `.atcp` (`bwrap` для внешних файлов) |
-| 4 | `unpack1cContainer` | `0x0202` | `POST /v1/xml/unpack-1c` | `aifina-xml-xsd` | Поток архива (`<= 128 MiB` анти-Zip-bomb в `bwrap`) -> NDJSON / Arrow батчи |
-| 5 | `enhanceCadesXLong` | `0x0301` | `POST /v1/crypto/cades-enhance` | `aifina-crypto-gost` | Detached CMS `CAdES-BES` + TSP/OCSP ответы -> `CAdES-X Long Type 1` / `CAdES-A` |
-| 6 | `validateMchd003` | `0x0302` | `POST /v1/crypto/mchd-validate` | `aifina-crypto-gost` | `EMCHD_1.xml` + `.sig` + `T_sig` -> `MchdCryptoVerdict` (`zeroize`, `forbid(unsafe_code)`) |
-| 7 | `checkStorageSafety` | `0x0303` | Локальный FFI (N/A в Cloud) | `aifina-ffi` | Путь к `.aifina` -> `statfs` / `CfGetSyncRootInfoByPath` / `flock` (до `sqlite3_open_v2`) |
-| 8 | `runWasmHook` | `0x0401` | `POST /v1/wasm/run-hook` | `aifina-wasm-host` | Снимок `prefetch` JCS + `module_hooks.wasm` (`fuel <= 10M`, `RAM <= 16 MiB`, `<= 15 ms`) |
-| 9 | `queryArrowOlap` | `0x0501` | `POST /v1/olap/query-arrow` | `aifina-olap` | План `AxiomaQueryCompiler` -> поток `Arrow IPC Stream` (`Decimal128(38, 2)` / `Int64`, `0 f64`) |
+| № | Метод `RustComputePort` | `op_code` FFI (`AifinaRsOpCode`) | C11-символ(ы) `aifina-ffi` | Маршрут `aifina-sidecar` (`Axum 0.8`) | Крейт-владелец | Формат Wire / Потолок ресурсов |
+|---|---|---|---|---|---|---|
+| 1 | `renderTypstPdfA` | `0x0101` (`AIFINA_OP_RENDER_TYPST_PDFA`) | `aifina_rs_render_typst_pdfa` | `POST /v1/render/typst-pdfa` | `aifina-render` | JCS метаданные + `.atcp` RAM кэш -> `PDF/A-2u` или `PDF/A-3u` (`SLA < 30 ms p99`) |
+| 2 | `streamXlsxZip64` (`+ parseCalamineSheet`) | `0x0102` (`0x0103`) | `aifina_rs_xlsx_{begin,push_batch,finish,abort}` (`+ parse_calamine_sheet`) | `POST /v1/render/xlsx-stream` (`/calamine-parse`) | `aifina-render` | Чанки NDJSON `<= 256 KiB` -> `ZIP64 .xlsx` (сквозной `RSS <= 32 MiB`, архиватор `<= 1.58 MiB`) |
+| 3 | `validateXmlXsd` | `0x0201` (`AIFINA_OP_VALIDATE_XML_XSD`) | `aifina_rs_validate_xml_xsd` | `POST /v1/xml/validate-xml-xsd` | `aifina-xml-xsd` | Только XML/кодировка/XSD (`0` логики КС в Rust; `KsRuleAst` в Dart; `bwrap` для внешних файлов) |
+| 4 | `unpack1cContainer` | `0x0202` (`AIFINA_OP_UNPACK_1C_CONTAINER`) | `aifina_rs_unpack_1c_container` | `POST /v1/xml/unpack-1c` | `aifina-xml-xsd` | Поток архива (`<= 128 MiB`, анти-Zip-bomb `<= 50x` в `bwrap`) -> NDJSON / Arrow батчи |
+| 5 | `enhanceCadesXLong` | `0x0301` (`AIFINA_OP_ENHANCE_CADES_X_LONG`) | `aifina_rs_enhance_cades_x_long` | `POST /v1/crypto/cades-enhance` | `aifina-crypto-gost` | Detached CMS `CAdES-BES` + TSP/OCSP ответы -> `CAdES-X Long Type 1` / `CAdES-A` |
+| 6 | `validateMchd003` | `0x0302` (`AIFINA_OP_VALIDATE_MCHD_003`) | `aifina_rs_validate_mchd_003` | `POST /v1/crypto/mchd-validate` | `aifina-crypto-gost` | `EMCHD_1.xml` + `.sig` + `T_sig` -> `MchdCryptoVerdict` (`zeroize`, `forbid(unsafe_code)`) |
+| 7 | `checkStorageSafety` | `0x0303` (`AIFINA_OP_STORAGE_SAFETY_CHECK`) | `aifina_rs_check_storage_safety` | Локальный FFI (N/A в Cloud) | `aifina-ffi` | Путь к `.aifina` -> `statfs` / `CfGetSyncRootInfoByPath` / `flock` (до `sqlite3_open_v2`) |
+| 8 | `runWasmHook` | `0x0401` (`AIFINA_OP_WASM_EVAL_HOOK`) | `aifina_rs_run_wasm_hook` | `POST /v1/wasm/run-hook` | `aifina-wasm-host` | Снимок `prefetch` JCS + `module_hooks.wasm` (`wasm32-wasip2`, `fuel <= 10M`, `RAM <= 16 MiB`, `<= 15 ms`) |
+| 9 | `queryArrowOlap` | `0x0501` (`AIFINA_OP_QUERY_ARROW_OLAP`) | `aifina_rs_query_arrow_olap` | `POST /v1/olap/query-arrow` | `aifina-olap` | План `AxiomaQueryCompiler` -> `Arrow 54.2 IPC Stream` (`ipc_compression`, `Decimal128` / `Int64`, `0 f64`) |

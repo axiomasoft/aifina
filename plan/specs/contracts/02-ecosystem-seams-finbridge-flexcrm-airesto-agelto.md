@@ -17,7 +17,7 @@
 
 ## 2. Шов `Billium <-> AiFina` (`FinBridge`, `ADR-066`)
 
-Интеграция опирается на живой клиентский пакет `billium/packages/contracts-dart` (`package:billium_contracts`, `specRevision = '2026-12'`, `Codec`, `Money`, `MoneyMath.allocate`, `ProblemCode`). `Billium` (`PHP ^8.6`, 152 таблицы AR-субкниги) выступает единственным владельцем операционной дебиторки биллинга, а `AiFina` — единственным владельцем Главной книги и регистров НДС/КУДиР.
+Интеграция опирается на живой клиентский пакет `billium/packages/contracts-dart` (`package:billium_contracts`, `specRevision` `['2026-10', '2026-12', '2027-01']`, `Codec`, `Money`, `MoneyMath.allocate`, `ProblemCode`). `Billium` (`PHP ^8.6`, 152 таблицы AR-субкниги) выступает единственным владельцем операционной дебиторки биллинга, а `AiFina` — единственным владельцем Главной книги и регистров НДС/КУДиР.
 
 ### 2.1 JSON Schema 2020-12 конверта `billium.accounting.fact.v1`
 
@@ -49,7 +49,7 @@
   ],
   "properties": {
     "schema": { "const": "billium.accounting.fact.v1" },
-    "specRevision": { "enum": ["2026-10", "2026-12"] },
+    "specRevision": { "enum": ["2026-10", "2026-12", "2027-01"] },
     "cursorSeq": { "type": "string", "pattern": "^[1-9][0-9]{0,18}$" },
     "sourceFactRef": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
     "installationRef": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -101,7 +101,11 @@
       "additionalProperties": false,
       "required": ["amount", "currency"],
       "properties": {
-        "amount": { "type": "string", "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]{1,4})?$" },
+        "amount": {
+          "type": "string",
+          "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]{1,4})?$",
+          "not": { "pattern": "^-0(\\.0+)?$" }
+        },
         "currency": { "type": "string", "pattern": "^[A-Z]{3}$" }
       }
     },
@@ -133,12 +137,18 @@
 }
 ```
 
-### 2.2 Детерминированное вычисление `sourceFactRef` и `digest`
+### 2.2 Детерминированное вычисление `sourceFactRef`, `digest`, `economicContentSha256` и 3-путевая сверка реплеев
 
-1. **Идентификатор идемпотентности факта `sourceFactRef`:** вычисляется одинаково в `Billium` (`PHP 8.6`) и `AiFina` (`Dart 3.13`) над каноническим ключевым кортежем, не зависящим от транспортного номера курсора `cursorSeq`:
+1. **Идентификатор идемпотентности факта `sourceFactRef`:** вычисляется одинаково в `Billium` (`PHP 8.6`) и `AiFina` (`Dart 3.13`) над каноническим 6-полевым ключевым кортежем, не зависящим от транспортного номера курсора `cursorSeq`:
    `sourceFactRef = "sha256:" + sha256Hex(utf8.encode(Rfc8785Jcs({"aggregateRef": aggregateRef, "environment": environment, "factType": factType, "installationRef": installationRef, "revision": revision, "sellerRef": sellerRef})))`.
-2. **Контрольная сумма целостности конверта `digest`:** полностью соответствует методу `Codec.digestJson` в `billium_contracts` — из корневого JSON-объекта удаляется верхнеуровневое поле `digest` (вложенные поля `digest`, если они появятся в дочерних структурах, сохраняются на месте), после чего вычисляется `"sha256:" + sha256Hex(utf8.encode(Rfc8785Jcs(envelopeWithoutRootDigest)))`.
-3. В таблице `finbridge_inbox_fact` установлен индекс `UNIQUE (org_id, source_fact_ref)`. Повторная доставка того же факта при переоткрытии курсора завершается за `O(1)` со статусом `NOOP_ALREADY_APPLIED`.
+2. **Контрольная сумма целостности конверта `digest`:** полностью соответствует методу `Codec.digestJson` в `billium_contracts` — из корневого JSON-объекта удаляется верхнеуровневое поле `digest` (вложенные поля `digest` в дочерних структурах сохраняются), после чего вычисляется `"sha256:" + sha256Hex(utf8.encode(Rfc8785Jcs(envelopeWithoutRootDigest)))`.
+3. **Курсоронезависимый дайджест экономического содержания `economicContentSha256`:** поскольку при перевыгрузке курсора в `Billium` изменяется `cursorSeq` (и, следовательно, внешний транспортный `digest`), `FinBridgeIngressService` вычисляет дайджест всех экономических полей за вычетом пары `{cursorSeq, digest}`:
+   `economicContentSha256 = "sha256:" + sha256Hex(utf8.encode(Rfc8785Jcs(envelope \ {cursorSeq, digest})))`
+   и сохраняет его в `finbridge_inbox_fact.economic_content_sha256` (эталонный вектор `JCS-FINBRIDGE-SOURCE-FACT-REF-009` в [`examples/golden-vectors/rfc8785-jcs-and-source-fact-ref-vectors.json`](../../examples/golden-vectors/rfc8785-jcs-and-source-fact-ref-vectors.json)).
+4. **Трёхпутевая машина обработки повторной доставки (`3-Way Replay Check`):**
+   - **Ветка 1 (`sourceFactRef` отсутствует в `finbridge_inbox_fact`):** атомарная запись в `finbridge_inbox_fact` (`UNIQUE (org_id, source_fact_ref)`) + проведение в ГК;
+   - **Ветка 2 (`sourceFactRef` уже есть И `incoming.economicContentSha256 == stored.economic_content_sha256`):** легитимный повтор курсора завершается за `O(1)` со статусом **`noopAlreadyApplied`** без дублирования проводок;
+   - **Ветка 3 (`sourceFactRef` уже есть, НО `incoming.economicContentSha256 != stored.economic_content_sha256`):** обнаружена мутация суммы/дат под тем же `sourceFactRef`! Конверт изолируется со статусом **`quarantinedConflict`** в `finbridge_quarantine` (`quarantine_reason_code = 'PAYLOAD_CONFLICT_SAME_FACT_REF'`, `UNIQUE (org_id, source_fact_ref, economic_content_sha256)`), курсор не блокируется, но `PeriodCloseService.hardClose()` жёстко запрещён до разрешения конфликта.
 
 ### 2.3 Бухгалтерско-налоговая матрица всех 10 типов фактов `billium.accounting.fact.v1`
 
@@ -169,10 +179,12 @@ sequenceDiagram
     B->>W: "POST /api/v1/seams/finbridge/wakeup (cursorSeq = 10450)"
     W->>B: "GET /api/v1/aifina/facts?afterCursor=10400&limit=100"
     B-->>W: "Батч фактов 10401..10450 (Rfc8785Jcs)"
-    alt "Факт 10412: неизвестная схема v2 или сирота originalFactRef"
-        W->>Q: "INSERT finbridge_quarantine (status='OPEN', raw_envelope_jcs)"
+    alt "Факт 10412: неизвестная схема, сирота originalFactRef или PAYLOAD_CONFLICT_SAME_FACT_REF"
+        W->>Q: "INSERT finbridge_quarantine (status='OPEN', economic_content_sha256)"
         Note over W,Q: "Поток НЕ блокируется: факты 10413..10450 проводятся штатно"
-    else "Валидные факты"
+    else "Повтор sourceFactRef с тем же economicContentSha256"
+        Note over W,G: "O(1) noopAlreadyApplied (0 дублей проводок)"
+    else "Новые валидные факты"
         W->>G: "Проводки 62.01 / 62.02 / 76.АВ / 98.01 в одной TX с finbridge_inbox_fact"
     end
     W->>B: "POST /api/v1/aifina/cursors/ack (ackedCursorSeq = 10450)"
@@ -180,7 +192,7 @@ sequenceDiagram
     R->>G: "Проверка Delta_62_01 === 0 и Delta_62_02 === 0 (при OPEN в Q -> блок Hard Close)"
 ```
 
-1. **Правило карантина без Head-of-Line Blocking:** при ошибке схемы (`ProblemCode.schemaUnsupported`) или отсутствии родительского факта `originalFactRef` пакет сохраняется в `finbridge_quarantine` (`id`, `org_id`, `cursor_seq`, `source_fact_ref`, `quarantine_reason_code`, `raw_envelope_jcs`, `status = 'OPEN'`), после чего курсор `ackedCursorSeq` штатно сдвигается вперёд. Пока в `finbridge_quarantine` есть хотя бы одна строка со `status = 'OPEN'`, метод `PeriodCloseService.hardClose()` возвращает `409 aifina.ledger.period_closed` (`reason: "finbridge_quarantine_non_empty"`).
+1. **Правило карантина без Head-of-Line Blocking:** при ошибке схемы (`ProblemCode.schemaUnsupported`), отсутствии родительского факта `originalFactRef` или конфликте полезной нагрузки по существующему `sourceFactRef` (`PAYLOAD_CONFLICT_SAME_FACT_REF`, `economicContentSha256 != stored`) пакет сохраняется в `finbridge_quarantine` (`id`, `org_id`, `cursor_seq`, `source_fact_ref`, `economic_content_sha256`, `quarantine_reason_code`, `raw_envelope_jcs`, `status = 'OPEN'`, `UNIQUE (org_id, source_fact_ref, economic_content_sha256)`), после чего курсор `ackedCursorSeq` штатно сдвигается вперёд. Пока в `finbridge_quarantine` есть хотя бы одна строка со `status = 'OPEN'`, метод `PeriodCloseService.hardClose()` возвращает `409 aifina.ledger.period_closed` (`reason: "finbridge_quarantine_non_empty"`).
 2. **Контракт ежедневной сверки счёта `62` (`Δ === 0`):** на согласованном срезе `atCursorSeq` проверяются два строгих равенства в минорных единицах:
    - `Delta_62_01 = Billium_Open_AR_minor - (GL_Saldo_Dt_62_01_minor - GL_Net_FX_Reval_RUB_62_01_minor) -Quarantine_AR_Delta_minor === 0`;
    - `Delta_62_02 = Billium_Unapplied_Cash_minor - GL_Saldo_Kt_62_02_minor - Quarantine_Cash_Delta_minor === 0`.
@@ -220,7 +232,7 @@ sequenceDiagram
 В рамках `FederatedModuleContract` поддерживаются два строго разведённых UI-контура:
 
 1. **Микровкладка карточки сделки `aifina.deal.invoices` — Custom Element `<aifina-deal-invoices>` (`remoteEntry.js`):**
-   - Бюджет бандла: `<= 20 KiB` сжатого Brotli JS+CSS, `0 B` WASM, `TTI <= 50 мс`, изоляция стилей через `attachShadow({ mode: 'open' })` с наследованием CSS Custom Properties дизайн-токенов W3C DTCG `--ax-*`.
+   - Бюджет бандла и отклика: целевой ориентир (`target`) `<= 20 KiB` сжатого Brotli JS+CSS и `warm TTI <= 50 мс`; жёсткий блокирующий CI-гейт (`hard CI gate`) `<= 25 KiB` (`25 600` байт) сжатого Brotli и `cold TTI <= 100 мс`; `0 B` WASM; изоляция стилей через `attachShadow({ mode: 'open' })` с наследованием CSS Custom Properties дизайн-токенов W3C DTCG `--ax-*`.
    - **Защита `int64` через `ES2020 BigInt`:** все суммы в DOM-атрибутах передаются десятичными строками копеек, а в JS-свойствах и `CustomEvent.detail` — нативным типом `BigInt` (`typeof detail.totalGrossMinor === 'bigint'`), полностью исключая `Number` (`2^53 - 1`):
 
 ```ts

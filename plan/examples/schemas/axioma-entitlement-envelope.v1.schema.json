@@ -2,8 +2,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.axioma.dev/licensing/axioma-entitlement-envelope.v1.schema.json",
   "title": "Axioma 3-Plane Cryptographic Entitlement Envelope v1 (.axlic)",
-  "description": "Strict JSON Schema Draft 2020-12 for AxiomaEntitlementEnvelope v1 (.axlic) unifying Plane A (Instance & K=3/5 HW Quorum), Plane B (Regulatory Cloud .atcp v2 & TKS), and Plane C (Tariffler Orthogonal Slots & ControLLM Quotas) across Cloud SaaS, Local Server On-Prem Air-Gap, and Standalone Desktop (ADR-003, ADR-014, ADR-065, S04.03). Test Ed25519 Public Key (raw 32 bytes, standard Base64, keyId='axioma-lic-ed25519-2026-q4'): IF2iaT6zBovR4wF+GLLrsQSRE6IMxLwVZICPgqpDeZs= . Verification rule: decode signatureEd25519 from Base64 (64 bytes) and verify PureEdDSA Ed25519 over the exact UTF-8 byte stream of RFC 8785 JCS canonicalization of the 'payload' object.",
-  "$comment": "ed25519_test_public_key_base64=IF2iaT6zBovR4wF+GLLrsQSRE6IMxLwVZICPgqpDeZs=",
+  "description": "Strict JSON Schema Draft 2020-12 for AxiomaEntitlementEnvelope v1 (.axlic) unifying Plane A (Instance & K=3/5 HW Quorum), Plane B (Regulatory Cloud .atcp v2 & TKS), and Plane C (Tariffler Orthogonal Slots & ControLLM Quotas) across Cloud SaaS, Local Server On-Prem Air-Gap, and Standalone Desktop (ADR-003, ADR-014, ADR-065, S04.03). Compiled and signed exclusively by apps/control-plane (AxlicIssuerService) consuming Plane C SignedSnapshot from Tariffler. Test Ed25519 Public Key (raw 32 bytes, standard Base64, keyId='axioma-lic-ed25519-2026-q4', derived from SHA-256('axioma-lic-ed25519-2026-q4-test-seed-v1')): F9Hg7VbhXvAxW3kvhHR79vCTn16ZQqgtNS7CN2biCnE= . Verification rule: decode signatureEd25519 from Base64 (64 bytes) and verify PureEdDSA Ed25519 over the exact UTF-8 byte stream of RFC 8785 JCS canonicalization of the 'payload' object.",
+  "$comment": "ed25519_test_seed_utf8=axioma-lic-ed25519-2026-q4-test-seed-v1; ed25519_test_public_key_base64=F9Hg7VbhXvAxW3kvhHR79vCTn16ZQqgtNS7CN2biCnE=",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -26,6 +26,7 @@
       "required": [
         "schema",
         "envelopeId",
+        "envelopeSeq",
         "accountId",
         "issuedAt",
         "planeAInstance",
@@ -40,6 +41,12 @@
           "type": "string",
           "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
         },
+        "envelopeSeq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "Strictly monotonic revision per (accountId, planeAInstance.instanceId) enforced independently of wall-clock issuedAt (rejects < stored, idempotent NOOP on == with matching payload hash)."
+        },
         "accountId": {
           "type": "string",
           "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
@@ -53,6 +60,7 @@
           "additionalProperties": false,
           "required": [
             "contour",
+            "instanceId",
             "leaseMode",
             "expiresAt",
             "graceDays",
@@ -69,6 +77,13 @@
                 "partner_b2b2c",
                 "onprem_enterprise"
               ]
+            },
+            "instanceId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^inst_[0-9A-HJKMNP-TV-Z]{26}$"
             },
             "leaseMode": {
               "enum": [
@@ -153,6 +168,9 @@
               },
               "then": {
                 "properties": {
+                  "instanceId": {
+                    "type": "string"
+                  },
                   "hwBinding": {
                     "type": "object"
                   }
@@ -212,6 +230,7 @@
           "additionalProperties": false,
           "required": [
             "assignmentRevisionId",
+            "tarifflerPolicyEpoch",
             "fundingMode",
             "activeSlots",
             "airgapLocalAiEd25519Pub",
@@ -221,6 +240,12 @@
             "assignmentRevisionId": {
               "type": "string",
               "pattern": "^trf_rev_[0-9A-HJKMNP-TV-Z]{26}$"
+            },
+            "tarifflerPolicyEpoch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "description": "Commercial policy_epoch from Tariffler SignedSnapshotExporter (entitlement.snapshot.v1)."
             },
             "fundingMode": {
               "enum": [
@@ -282,7 +307,7 @@
     "signatureEd25519": {
       "type": "string",
       "pattern": "^[A-Za-z0-9+/]{86}==$",
-      "description": "Raw 64-byte PureEdDSA Ed25519 signature in Base64 over UTF-8 bytes of Rfc8785Jcs(payload). Test public key Base64: IF2iaT6zBovR4wF+GLLrsQSRE6IMxLwVZICPgqpDeZs="
+      "description": "Raw 64-byte PureEdDSA Ed25519 signature in Base64 over UTF-8 bytes of Rfc8785Jcs(payload). Test public key Base64: F9Hg7VbhXvAxW3kvhHR79vCTn16ZQqgtNS7CN2biCnE="
     }
   },
   "examples": [
@@ -292,10 +317,12 @@
       "payload": {
         "schema": "axioma.entitlement.envelope.v1",
         "envelopeId": "01JEC9P0A4B8C2D6E1F5G9H3JM",
+        "envelopeSeq": 8,
         "accountId": "01JEC9M4R8W2X7K5N3P6Q1V8YZ",
         "issuedAt": "2026-12-03T18:00:00Z",
         "planeAInstance": {
           "contour": "partner_b2b2c",
+          "instanceId": null,
           "leaseMode": "partner_wholesale_pool",
           "expiresAt": "2027-12-03T23:59:59Z",
           "graceDays": 14,
@@ -320,6 +347,7 @@
         },
         "planeCTariffler": {
           "assignmentRevisionId": "trf_rev_01JEC9N8Z1A2B3C4D5E6F7G8H9",
+          "tarifflerPolicyEpoch": 12,
           "fundingMode": "hybrid_partner_sponsored",
           "activeSlots": [
             "app:accounting",
@@ -337,7 +365,7 @@
           }
         }
       },
-      "signatureEd25519": "yn0C9ib/xuslmY4JFMqXJ/X01k8CSGv9+YOKWndrAzPe45jGNJYYkzW1D8jwt6rUpI13fgnL8T2LT+RhdrMMCg=="
+      "signatureEd25519": "lSAwkJhckSVmqFhduVII5p7qbuc46CP0cfQ9QXPT/EyzQ72zgVwJ+P4hKnr+ois1GoJUOnwpDCU/VLM8j+hOAQ=="
     },
     {
       "envelopeVersion": 1,
@@ -345,10 +373,12 @@
       "payload": {
         "schema": "axioma.entitlement.envelope.v1",
         "envelopeId": "01JEC9P0A4B8C2D6E1F5G9H3JK",
+        "envelopeSeq": 5,
         "accountId": "01JEC9Q7K1M4N8P2R6S9T3V5WX",
         "issuedAt": "2026-12-03T18:00:00Z",
         "planeAInstance": {
           "contour": "onprem_enterprise",
+          "instanceId": "inst_01JEC9Q7K1M4N8P2R6S9T3V5WX",
           "leaseMode": "annual_subscription",
           "expiresAt": "2027-12-03T23:59:59Z",
           "graceDays": 14,
@@ -383,6 +413,7 @@
         },
         "planeCTariffler": {
           "assignmentRevisionId": "trf_rev_01JEC9R2T5V8W1X4Y7Z0A3B6C9",
+          "tarifflerPolicyEpoch": 4,
           "fundingMode": "direct",
           "activeSlots": [
             "app:accounting",
@@ -401,7 +432,7 @@
           }
         }
       },
-      "signatureEd25519": "q3npyYKFCylfSt4b8rSlydtQtzFU6KKzESOiPkHcgubnZZURvNtO+0Cq7gZhS1kfM0hueF7bfE2ef6nfDzJ1CQ=="
+      "signatureEd25519": "npkqnnIeUF0TJSK0uMoliQm5HsHls0FiWUk6JdnN4BF7moezgsvWZCyJiFqIBAUlJtIOFz6UknzoMCNqM9XrBg=="
     }
   ]
 }

@@ -56,9 +56,9 @@ sequenceDiagram
 
 #### Мультикнижные проводки Главной книги (`fin_journal_entry` + `fin_journal_line`)
 
-| Группа / Мост `recon_bridge_code` | `book_code` | Счёт и `account_class` | `side` | `base_amount_minor` (БУ / УУ, коп.) | `nu_amount_minor` (НУ, коп.) | Горячие слоты и `dim_set_id` |
+| Группа / Мост `recon_bridge_code` | `book_code` | Счёт и `account_class` | `side` | `base_amount_minor` (БУ / УУ, коп.) | `nu_amount_minor` (НУ, коп.) | Горячие слоты, `dimension_set_id` и `tax_diff_code` |
 | :--- | :--- | :--- | :--- | ---: | ---: | :--- |
-| `PG-01A` (`IDENTICAL`) | `RSBU` | `41.01` (`balance`) | `debit` | `10000000` | `10000000` | `dim_set_id = BLAKE3(SKU-01, WH-MAIN, LOT-01)` |
+| `PG-01A` (`IDENTICAL`) | `RSBU` | `41.01` (`balance`) | `debit` | `10000000` | `10000000` | `dimension_set_id = BLAKE3(SKU-01, WH-MAIN, LOT-01)` |
 | `PG-01A` (`IDENTICAL`) | `RSBU` | `19.03` (`balance`) | `debit` | `2200000` | `0` | `party_id = SUP-1, contract_id = C-SUP-1` |
 | `PG-01A` (`IDENTICAL`) | `RSBU` | `60.01` (`balance`) | `credit` | `12200000` | `0` | `party_id = SUP-1, contract_id = C-SUP-1` |
 | `PG-01A` (`IDENTICAL`) | `RSBU` | `68.02` (`balance`) | `debit` | `2200000` | `0` | `article_id = VAT_DED_01` |
@@ -76,10 +76,10 @@ sequenceDiagram
 | `PG-01B-REV` (`VAT_EXTRACTION_BRIDGE`) | `MGMT` | `M.REV` (`balance`) | `credit` | `6000000` | `0` | `direction_id = DIR-TRADE` |
 | `PG-01B-REV` (`VAT_EXTRACTION_BRIDGE`) | `MGMT` | `M.VAT_PAY` (`balance`) | `credit` | `1320000` | `0` | `direction_id = DIR-TRADE` |
 | `PG-01B-COGS` (`IDENTICAL`) | `RSBU` | `90.02.1` (`balance`) | `debit` | `4000000` | `4000000` | `direction_id = DIR-TRADE` |
-| `PG-01B-COGS` (`IDENTICAL`) | `RSBU` | `41.01` (`balance`) | `credit` | `4000000` | `4000000` | `dim_set_id = BLAKE3(SKU-01, WH-MAIN, LOT-01)` |
+| `PG-01B-COGS` (`IDENTICAL`) | `RSBU` | `41.01` (`balance`) | `credit` | `4000000` | `4000000` | `dimension_set_id = BLAKE3(SKU-01, WH-MAIN, LOT-01)` |
 | `PG-01B-COGS` (`IDENTICAL`) | `MGMT` | `M.COGS` (`balance`) | `debit` | `4000000` | `0` | `direction_id = DIR-TRADE` |
 | `PG-01B-COGS` (`IDENTICAL`) | `MGMT` | `M.INV` (`balance`) | `credit` | `4000000` | `0` | `direction_id = DIR-TRADE` |
-| `PG-01C` (`TAX_NON_DEDUCTIBLE_PERM`) | `RSBU` | `26` (`balance`) | `debit` | `1500000` | `0` | `article_id = REP_GIFT_NONDED` |
+| `PG-01C` (`TAX_NON_DEDUCTIBLE_PERM`) | `RSBU` | `26` (`balance`) | `debit` | `1500000` | `0` | `article_id = REP_GIFT_NONDED, tax_diff_code = 'PERM_ART270_NONDED'` |
 | `PG-01C` (`TAX_NON_DEDUCTIBLE_PERM`) | `RSBU` | `60.01` (`balance`) | `credit` | `1500000` | `0` | `party_id = SUP-2, contract_id = C-SUP-2` |
 | `PG-01C` (`TAX_NON_DEDUCTIBLE_PERM`) | `MGMT` | `M.OPEX` (`balance`) | `debit` | `1500000` | `0` | `article_id = REP_GIFT_NONDED` |
 | `PG-01C` (`TAX_NON_DEDUCTIBLE_PERM`) | `MGMT` | `M.AP` (`balance`) | `credit` | `1500000` | `0` | `party_id = SUP-2, contract_id = C-SUP-2` |
@@ -207,7 +207,7 @@ flowchart TD
 - **Вычет НДС `20%`:** 3-летний срок с ноября 2024 г. не истёк (`2026-05-18 <= 2027-11-30`), поэтому НДС по ставке `20%` (`2000000` коп.) штатно принимается к вычету в **`main` листе Книги покупок за Q2 2026 г.** (КВО `01`).
 
 **Вариант А1 (несущественная сумма / МСП, п. 14 ПБУ 22/2010) на `2026-05-18`:**
-- `Дт 91.02 Кт 60.01`: `base_amount_minor = 10000000`, **`nu_amount_minor = 0`** (`pbu18_origin = 'pnl_99'`, постоянная разница ПБУ 18/02, так как вычет по прибыли реализуется через уточнёнку 2024 г.).
+- `Дт 91.02 Кт 60.01`: `base_amount_minor = 10000000`, **`nu_amount_minor = 0`** (`pbu18_origin = 'pnl_99'`, `tax_diff_code = 'PERM_ART54_PRIOR_YEAR_RATE'`, постоянная разница ПБУ 18/02, так как вычет по прибыли реализуется через уточнёнку 2024 г.).
 - `Дт 19.04 Кт 60.01`: `base_amount_minor = 2000000`, `nu_amount_minor = 0` -> `Дт 68.02 Кт 19.04 = 2000000` (`vat_period = '2026-Q2'`, `vat_sheet_kind = 'main'`).
 - Запись в `fin_tax_amended_delta`: `err_fiscal_year = 2024`, `base_delta_minor = -10000000`, `tax_rate_bps = 2000`, `tax_delta_minor = -2000000` коп. (к уменьшению в уточнённой декларации по прибыли за 2024 г.) -> при подаче уточнёнки начисляется `Дт 68.04.1 Кт 99.01.1 (или 84) = 2000000` коп.
 
@@ -254,8 +254,8 @@ flowchart TD
 | **`Stage 9`** (`ПБУ 18/02 № 121н: equity_84`) | Канал `equity_84`: вычитаемая разница в капитале `TD = -4000000` -> ОНА `1000000` коп. напрямую в ОИК. | `Дт 09 Кт 84.02` | `1000000` | `0` |
 | **`Stage 10`** (`SOFT_CLOSED`) | Проверка тождества ПБУ 18/02 и перевод периода `2026-03` в `SOFT_CLOSED` с фиксацией `input_fingerprint`. | Статус в `fin_period_close` | `0` | `0` |
 
-**Контрольное тождество `Stage 9` (`Pbu18BalanceService`):**
-- Условный расход + ПНР: `divRounded((EBT_BU + Perm_Diff) * 2500, 10000, halfUp) = divRounded((10500000 + 1500000) * 2500, 10000) = 3000000` коп. (`30 000,00 ₽`).
+**Контрольное тождество `Stage 9` (`Pbu18BalanceService`, нетавтологический сбор `Perm_Diff` по `tax_diff_code` и пообъектный срез `tax_deferred_item_snap`):**
+- Условный расход + явный ПНР (`Perm_Diff` собирается строго по строкам `tax_diff_code = 'PERM_ART270_NONDED'`, а пообъектные ВР станка `FA_ASSET` и валютной позиции `OPEN_ITEM_FX` фиксируются в `tax_deferred_item_snap`): `divRounded((EBT_BU + Perm_Diff) * 2500, 10000, halfUp) = divRounded((10500000 + 1500000) * 2500, 10000) = 3000000` коп. (`30 000,00 ₽`).
 - Фактический расход по налогу на прибыль в ОФР (`pnl_99`): `Current_Tax_68_04 (2375000) + Delta_77_pnl99 (1000000 - 375000 = +625000) - Delta_09_pnl99 (0) = 3000000` коп.
 - Расхождение: **`3000000 - 3000000 == 0` копеек**! Чистая прибыль марта в ОФР (`стр. 2400`) = `10500000 - 3000000 = 7500000` коп. (`75 000,00 ₽`).
 

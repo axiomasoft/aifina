@@ -130,7 +130,7 @@ flowchart LR
     G2["Step 2 (< 15 с): Write Set Lock (0 правок векторов!) + dep_graph_check (17 pkg) + ast-facts SHA-256"]
     G3["Step 3 (< 45 с): dart analyze + cargo clippy (--deny warnings, unwrap_used=deny) + dart_apitool ABI"]
     G4["Step 4 (< 90 с): Dual-DB Tests (SQLite 3 STRICT + PG 19 FORCE RLS, 0 skipped) + rls_ci_diff M1-M12"]
-    G5["Step 5 (< 60 с): Stateful Property (kiri_check) + Statutory Golden Vectors + aifina-xml-xsd XSD/КС"]
+    G5["Step 5 (< 60 с): Stateful Property (kiri_check) + Statutory Golden Vectors + aifina-xml-xsd XSD + Dart KsRuleAst"]
     G6["Step 6 (Full Gate): VOPR 10k Traces + Chaos Suite F01..F15 + Money/Tax Mutation >= 90% + H10 Coverage >= 90%"]
 
     G1 --> G2 --> G3 --> G4 --> G5 --> G6

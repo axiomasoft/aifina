@@ -57,7 +57,7 @@ flowchart TB
 ## 3. Единый конверт лицензирования `AxiomaEntitlementEnvelope v1` (`.axlic`) и `RuntimeAuthority` (`ADR-014`, `ADR-015`)
 
 ### Трёхплоскостное лицензирование (`PureEdDSA Ed25519 + Rfc8785Jcs`, `ADR-014`)
-Все три контура используют единый подписанный конверт **`AxiomaEntitlementEnvelope v1` (`.axlic`)** поверх `Ed25519LicenseVerifier`, `OfflineLease` и `EntitlementStateMachine` из `axioma_core`:
+Все три контура используют единый конверт **`AxiomaEntitlementEnvelope v1` (`.axlic`, монотонная ревизия `envelopeSeq` + `tarifflerPolicyEpoch`)**, единолично компилируемый и подписываемый сервисом **`apps/control-plane` (`AxlicIssuerService`)** на основе подписанного среза Плоскости C из `Tariffler`, поверх `Ed25519LicenseVerifier`, `OfflineLease` и `EntitlementStateMachine` из `axioma_core`:
 
 | Плоскость конверта `.axlic` | Область ответственности | Cloud SaaS | Standalone / On-Prem (вкл. Air-Gap) | Поведение при истечении / даунгрейде (`INV-BILL-2`) |
 |---|---|---|---|---|
@@ -69,7 +69,7 @@ flowchart TB
 Для предотвращения повторной отправки уже исполненных платёжек в банк, чеков 54-ФЗ и пакетов ЭДО после PITR-восстановления БД или копирования файла `.aifina` на флешке расширен живой механизм `axioma_data.RuntimeAuthority` (`sync_authority` + `sys_runtime_lineage`):
 - в **Cloud SaaS** монотонный счётчик `expected_writer_epoch` и `high_water_effect_seq` хранится вне подов в таблице `cp_runtime_authority_ledger` (`aifina_cp`) и выдаёт краткоживущий `RuntimeAuthorityToken v1` (`TTL = 180 с`);
 - в **On-Prem / Standalone** анкер хранится в системном сейфе ОС (`DPAPI` / `Keychain` / `libsecret`) и подписанном файле `seal.jcs`;
-- при обнаружении отката БД ядро блокирует старт внешних воркеров, переводит базу в **`FENCED_RECONCILIATION_MODE`**, сверяет карантин исходящих очередей с внешними API по детерминированному `idempotency_key` (`SENT_EXTERNAL_RECONCILED`), а скопированный на чужой ПК файл `.aifina` открывает строго в безопасном режиме **`CLONED_INSTANCE_READ_ONLY`**.
+- при обнаружении отката БД или развороте комплекта восстановления `.aifina-backup` на новом ПК ядро блокирует старт внешних воркеров (`CLONED_INSTANCE_READ_ONLY -> FENCED_RECONCILIATION_MODE`), сверяет карантин исходящих очередей с Банком/ЭДО/ТКС по неизменяемому ключу идемпотентности на базе `origin_lineage_id` (`SENT_EXTERNAL_RECONCILED`), а прежний ПК при появлении в сети переводит в `READ_ONLY` ответом `409 WRITER_SUPERSEDED_BY_RECOVERY`.
 
 ---
 

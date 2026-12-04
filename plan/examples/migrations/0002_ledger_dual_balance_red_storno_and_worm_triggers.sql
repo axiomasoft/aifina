@@ -279,12 +279,11 @@ CREATE TABLE public.fin_journal_line (
     side                    TEXT COLLATE "C" NOT NULL CHECK (side IN ('debit', 'credit')),
     account_version_id      TEXT COLLATE "C" NOT NULL,
     -- Zero-Float signed int64 minor units (kopecks) & micro-quantities (10^6)
+    -- ADR-018 & ADR-024: 0 physical PR/VR columns on journal lines; balance-sheet PBU 18/02 (Order 121n)
     currency                TEXT COLLATE "C" NOT NULL REFERENCES public.ref_currency (code),
     amount_minor            BIGINT           NOT NULL,
     base_amount_minor       BIGINT           NOT NULL,
     nu_amount_minor         BIGINT           NOT NULL DEFAULT 0,
-    pr_amount_minor         BIGINT           NOT NULL DEFAULT 0,
-    vr_amount_minor         BIGINT           NOT NULL DEFAULT 0,
     qty_micro               BIGINT           NOT NULL DEFAULT 0,
     -- 4 Hot Typed Subkonto Slots (>95% OSV without JOIN) + BLAKE3 Dimension Set
     party_id                TEXT COLLATE "C",
@@ -303,6 +302,11 @@ CREATE TABLE public.fin_journal_line (
         )),
     pbu18_origin            TEXT COLLATE "C" NOT NULL DEFAULT 'pnl_99'
         CHECK (pbu18_origin IN ('pnl_99', 'oci_83', 'equity_84')),
+    tax_diff_code           TEXT COLLATE "C"
+        CHECK (tax_diff_code IS NULL OR tax_diff_code IN (
+            'PERM_ART270_NONDED', 'PERM_ART264_CAP_EXCESS', 'PERM_ART54_PRIOR_YEAR_RATE',
+            'PERM_ART251_EXEMPT', 'TEMP_CARRYING_DIFF'
+        )),
     tax_calculation_id      TEXT COLLATE "C",
     is_sensitive_entry      BOOLEAN          NOT NULL DEFAULT FALSE,
     ext                     TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK (ext::jsonb IS NOT NULL),
@@ -471,8 +475,6 @@ DECLARE
     v_cum_base  NUMERIC;
     v_cum_amt   NUMERIC;
     v_cum_nu    NUMERIC;
-    v_cum_pr    NUMERIC;
-    v_cum_vr    NUMERIC;
     v_cum_qty   NUMERIC;
 BEGIN
     IF NEW.storno_of_line_id IS NULL THEN
@@ -483,7 +485,7 @@ BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended(NEW.org_id || ':storno:' || NEW.storno_of_line_id, 0));
 
     SELECT id, book_code, side, account_version_id, is_red_storno,
-           amount_minor, base_amount_minor, nu_amount_minor, pr_amount_minor, vr_amount_minor, qty_micro
+           amount_minor, base_amount_minor, nu_amount_minor, qty_micro
     INTO v_orig
     FROM public.fin_journal_line
     WHERE org_id = NEW.org_id AND id = NEW.storno_of_line_id;
@@ -510,8 +512,6 @@ BEGIN
         (v_orig.base_amount_minor >= 0 AND NEW.base_amount_minor > 0)
         OR (v_orig.amount_minor >= 0 AND NEW.amount_minor > 0)
         OR (v_orig.nu_amount_minor >= 0 AND NEW.nu_amount_minor > 0)
-        OR (v_orig.pr_amount_minor >= 0 AND NEW.pr_amount_minor > 0)
-        OR (v_orig.vr_amount_minor >= 0 AND NEW.vr_amount_minor > 0)
         OR (v_orig.qty_micro >= 0 AND NEW.qty_micro > 0)
     ) THEN
         RAISE EXCEPTION 'I3_RED_STORNO_SIGN_VIOLATION: red storno % must have non-positive deltas against non-negative original %',
@@ -523,10 +523,8 @@ BEGIN
         COALESCE(SUM(ABS(base_amount_minor)), 0),
         COALESCE(SUM(ABS(amount_minor)), 0),
         COALESCE(SUM(ABS(nu_amount_minor)), 0),
-        COALESCE(SUM(ABS(pr_amount_minor)), 0),
-        COALESCE(SUM(ABS(vr_amount_minor)), 0),
         COALESCE(SUM(ABS(qty_micro)), 0)
-    INTO v_cum_base, v_cum_amt, v_cum_nu, v_cum_pr, v_cum_vr, v_cum_qty
+    INTO v_cum_base, v_cum_amt, v_cum_nu, v_cum_qty
     FROM public.fin_journal_line
     WHERE org_id = NEW.org_id
       AND storno_of_line_id = v_orig.id;
@@ -534,12 +532,10 @@ BEGIN
     IF v_cum_base > ABS(v_orig.base_amount_minor)
        OR v_cum_amt > ABS(v_orig.amount_minor)
        OR v_cum_nu > ABS(v_orig.nu_amount_minor)
-       OR v_cum_pr > ABS(v_orig.pr_amount_minor)
-       OR v_cum_vr > ABS(v_orig.vr_amount_minor)
        OR v_cum_qty > ABS(v_orig.qty_micro)
     THEN
-        RAISE EXCEPTION 'I3_STORNO_OVERFLOW: cumulative storno (base=%, amt=%, nu=%, pr=%, vr=%, qty=%) exceeds original line %',
-            v_cum_base, v_cum_amt, v_cum_nu, v_cum_pr, v_cum_vr, v_cum_qty, v_orig.id
+        RAISE EXCEPTION 'I3_STORNO_OVERFLOW: cumulative storno (base=%, amt=%, nu=%, qty=%) exceeds original line %',
+            v_cum_base, v_cum_amt, v_cum_nu, v_cum_qty, v_orig.id
             USING ERRCODE = '23514';
     END IF;
 

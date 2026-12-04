@@ -2,12 +2,14 @@
 type: roadmap
 project: AiFina
 created: 2026-06-11
-updated: 2026-06-11
+updated: 2026-12-04
 ---
 
 # Product Roadmap — AiFina
 
-> Соответствует этапу 3 [[Technical_Roadmap (AxiomaErpSdk)]] (AiFina MVP); блокируется контрактом очереди AiResto (фиксируется в этапе 2) и решением [[ADR-003 Dual Backend Serverpod-Shelf]]. Приоритеты фич — [[BRD (AiFina)]].
+> **Примечание об эволюции архитектуры (декабрь 2026):** Разделы `v1.0 – v2.0` ниже сохраняют историческую продуктовую декомпозицию июня 2026 года (управленческий MVP; упоминание `Serverpod` в строке ниже заменено в финальной архитектуре на модульный хост **`Relic ^2.0.1` + `crates/aifina-rs`** по `ADR-001` / `ADR-002`). Актуальная дорожная карта полной учётной платформы **`AiFina 2.0`** (`Phase 00..12`, эшелоны `M0.5 Thin Statutory Pilot → M1 Core → M2 Seams → M3 Trade/ZUP → M4 GA`) зафиксирована в [`plan/05-MASTER-ROADMAP-SKELETON-AND-OPEN-DECISIONS.md`](../../plan/05-MASTER-ROADMAP-SKELETON-AND-OPEN-DECISIONS.md).
+>
+> *(Архивная привязка июня 2026)*: Соответствует этапу 3 [[Technical_Roadmap (AxiomaErpSdk)]] (AiFina MVP); блокируется контрактом очереди AiResto (фиксируется в этапе 2) и историческим [[ADR-003 Dual Backend Serverpod-Shelf]]. Приоритеты фич — [[BRD (AiFina)]].
 
 ## North Star Metric
 

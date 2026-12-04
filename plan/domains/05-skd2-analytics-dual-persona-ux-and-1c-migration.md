@@ -17,12 +17,12 @@
 | **`crates/aifina-olap`** | `crates/aifina-rs/crates/aifina-olap/` (`Rust 2024`, `rustc 1.99.1`) | Исполнение `AnalyticalEnginePort` свыше `50M` строк (`DuckDB` по Parquet через FFI в On-Prem/Desktop; `ClickHouse` `ArrowStream` в Cloud) и векторная 3-Gate сверка ОСВ миграции (`i64` / `rust_decimal 1.36`) | `Zero Accounting Logic in Rust`: `0` правил 94н, налоговых ставок и PDP; `unwrap_used = "deny"`, `expect_used = "deny"` |
 | **`crates/aifina-xml-xsd`** | `crates/aifina-rs/crates/aifina-xml-xsd/` | `O(1)` распаковка `.afmig` (анти-Zip-bomb `<= 50x`), потоковый XML/XSD (`quick-xml 0.37`), `.xlsx` с раскрытием `merge_cells` (`calamine =0.26.1`), санация ложной `CP1251` (`encoding_rs 0.8`), XSD БФО `0710099` и Акта сверки `5.01` | В Cloud — песочница `bwrap --die-with-parent --new-session --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run`; в Desktop/On-Prem — FFI в рабочем `Isolate` |
 | **`tools/1c-extractor/`** | `tools/1c-extractor/` (`.xml` + `.bsl`) + `modules/migration-1c/` | Открытая обработка `AiFina_Extractor.epf` (УФ + ОФ), пакетный CLI `aifina-batch-dump` (50–500 баз), адаптеры `.afmig` / `EnterpriseData` / `Zero-EPF`, двойной счёт `000`, `AiCoaMapper`, `ParallelRunDeltaSync`, `OnecDiffEngine` | `0` вызовов `Выполнить()`, `Вычислить()`, `COMОбъект` (профиль `БезопасныйРежим = Истина` для `1С:Фреш`); запись в ГК строго через `Ledger.post` / `Ledger.reverse` |
-| **`<aifina-deal-invoices>`** | `apps/aifina_deal_widget/` (TS ES2022) + `apps/aifina_web_host/` | Слот `aifina.deal.invoices` (`ShadowRoot`, `<= 25 КБ` Brotli, `BigInt`) и Multi-View хост `Flutter 3.47.3 dart2wasm + skwasm` для `/app/accounting/*` (`aifina.nav.accounting`) | Тройной физический бан `dart2js` (`D28`); `0` `Number` на денежных полях в TS |
+| **`<aifina-deal-invoices>`** | `apps/aifina-web-embed/` (`remoteEntry.js`, TS ES2022 + Multi-View хост) | Слот `aifina.deal.invoices` (`ShadowRoot`, цель `<= 20 KiB` / `50 мс`, потолок CI `<= 25 KiB` / `100 мс`, `BigInt`) и Multi-View хост `Flutter 3.47.3 dart2wasm + skwasm` для `/app/accounting/*` (`aifina.nav.accounting`) | Тройной физический бан `dart2js` (`D28`); `0` `Number` на денежных полях в TS |
 
 ```mermaid
 flowchart TB
     subgraph UX["Поверхность UX и Федерация FlexCRM"]
-        WC["Custom Element aifina-deal-invoices (<=25 KB Brotli, BigInt)"]
+        WC["Custom Element aifina-deal-invoices (<=20 KiB цель / <=25 KiB CI, BigInt)"]
         Shell["AxiomaShell AXF v1 (Owner <=10s / Chief Accountant Keyboard-First)"]
         Grid["AxDataGrid (trina_grid_lean editableSheet + TableView analyticalPivot)"]
         Shell --> Grid
@@ -45,7 +45,7 @@ flowchart TB
     end
 
     M1C -->|"Ledger.post / red_negative"| Cubes
-    WC -->|"GET /api/v1/crm-bridge/deals/:uuid/financials"| SQ
+    WC -->|"GET /api/v1/seams/flexcrm/deals/{dealUuid}/invoices"| SQ
 ```
 
 ---
@@ -54,9 +54,9 @@ flowchart TB
 
 ### 2.1. `SemanticQuery` v2 и инвариант `INV-SEM-1`
 
-Инвариант **`INV-SEM-1`** запрещает прямые аналитические SQL-запросы к `fin_journal_line` из UI, экспортеров и ИИ-агентов ([01-formal-accounting-and-tax-invariants.md](../specs/safety/01-formal-accounting-and-tax-invariants.md)). Все потребители — виджеты `AXF v1`, генератор БФО, печать `Typst` / `StreamingOoxmlWriter` и `registerSemanticTools` (`packages/axioma_mcp`) — исполняют единый контракт `SemanticQuery` (`describe / validate / run`):
+Инвариант **`INV-SEM-1`** запрещает прямые аналитические SQL-запросы к `fin_journal_line` из UI, экспортеров и ИИ-агентов ([01-formal-accounting-and-tax-invariants.md](../specs/safety/01-formal-accounting-and-tax-invariants.md)). Все потребители — виджеты `AXF v1`, генератор БФО, печать `Typst` / `AifinaRsXlsxWriter` (`StreamingOoxmlWriter`) и `registerSemanticTools` (`packages/axioma_mcp`) — исполняют единый контракт `SemanticQuery` (`describe / validate / run`):
 - **Архетипы метрик:** `simple`, `cumulative`, `ratio`, `derived` и бухгалтерский **`period_balance`** (входящее сальдо, обороты Дт/Кт, исходящее сальдо).
-- **Вектор учётных слоёв:** `accounting_layers IN ('BU', 'NU', 'PR', 'VR', 'CHECK', 'QTY', 'CUR')` с автоматической проверкой тождества ПБУ 18/02 `CHECK = BU - (NU + PR + VR) === 0 коп.` на каждом узле группировки.
+- **Вектор учётных слоёв:** `accounting_layers IN ('BU', 'NU', 'PR', 'VR', 'CHECK', 'QTY', 'CUR')` (при `0` физических колонок ПР/ВР в `fin_journal_line` по `ADR-018` слой `PR` выводится из `tax_diff_code`, а `VR` — из балансовых снимков `tax_deferred_item_snap` с проверкой `CHECK = BU - (NU + PR + VR) === 0 коп.`).
 - **2D Pivot без 1:N fan-out:** матрица `row_groupings × col_groupings` агрегирует независимые регистры (например, бюджет и факт) в изолированных CTE до слияния по `IS NOT DISTINCT FROM`, исключая мультипликативное задвоение оборотов.
 - **Адаптивное дерево и `AxfExpr`:** выборки до `5 000` узлов отдаются целиком (`eager`), свыше `5 000` узлов — поуровневой подгрузкой `lazy_children` на зафиксированном `pinned_watermark = head_ledger_seq`. Вычисляемые колонки (`safe_div`, `lod_total`) исполняются пост-агрегационно в `Decimal` (`axioma_utils`).
 
@@ -69,14 +69,14 @@ flowchart TB
    - для строго активных (`active`: `01, 10, 41, 50, 51, 62.01, 60.02, 76.АВ`) и пассивных (`passive`: `02, 60.01, 62.02, 66, 76.ВА, 80`) счетов разворот запрещён; уход знака в противоположную сторону сохраняется на родной стороне со знаком минус и помечается флагом `SYS_ACTIVE_RED_SALDO` / `SYS_PASSIVE_RED_SALDO`.
 3. **`Rollup` (аддитивная свёртка вверх):** пары $(\text{Dr}, \text{Cr})$ линейно суммируются вверх по субконто, субсчетам и строкам Баланса с гарантией $\sum \text{Dr} \equiv \sum \text{Cr}$ до копейки.
 
-### 2.3. Инкрементальные кубы `rpt_rollup*` и Lambda Tail Merge (`p95 <= 150 мс`)
+### 2.3. Инкрементальные кубы `rpt_rollup*`, двухуровневый SLO (`150 мс` движок / `300 мс` E2E) и протокол бенчмарка против 1С 8.3
 
 Транзакция `Ledger.post` не блокирует строки итогов горячих счетов `51`/`62`, а пишет дельту в append-only очередь `rpt_rollup_delta_queue` и сдвигает `head_ledger_seq` в `rpt_watermark` ([S01-database-schema-parity-and-rls-matrix.md](../specs/S01-database-schema-parity-and-rls-matrix.md), [00-conventions-types-triggers-and-rls-templates.md](../specs/ddl/00-conventions-types-triggers-and-rls-templates.md)). Фоновый `RollupBuilder` пачками по `50 мс` обновляет 3 куба (`~219 МБ` суммарно на **10 млн строк проводок** за 3 года) и сдвигает `materialized_seq`:
 - **`rpt_rollup_account_day` (Tier 1, `WITHOUT ROWID` в SQLite):** подневные обороты счетов `(org_id, book_code, account_id, posting_date)` для Общей ОСВ за произвольные даты и графика ДС.
 - **`rpt_rollup_analytic_month` (Tier 2, `PARTITION BY RANGE (period_month)` в PG 19):** помесячные `open_net_*` и обороты по `(account_id, settlement_grain_hash)` и `dim1..dim4`. При проводке задним числом сдвигаются только затронутые ключи `open_net_*` последующих месяцев за $O(\text{months})$ обращений по PK.
 - **`rpt_rollup_corr_month` (Tier 3, `WITHOUT ROWID` в SQLite):** помесячные атомарные корреспонденции `(dr_account_id, cr_account_id, article_id)` для Шахматки, Анализа счёта и косвенного ДДС.
 
-При чтении в момент `head_ledger_seq > materialized_seq` компилятор выполняет **Lambda Tail Merge**: `Rollup(<= materialized_seq) UNION ALL fin_journal_line(materialized_seq + 1 .. head_ledger_seq)`, обеспечивая мгновенный `read-your-writes` и **`p95 <= 150 мс`** на 10M проводок в PG 19 и SQLite WAL.
+При чтении в момент `head_ledger_seq > materialized_seq` компилятор выполняет **Lambda Tail Merge**: `Rollup(<= materialized_seq) UNION ALL fin_journal_line(materialized_seq + 1 .. head_ledger_seq)`, обеспечивая мгновенный `read-your-writes` на 10M проводок в PG 19 и SQLite WAL с раздельным контролем: **внутренний SLO движка `SemanticQuery` `p95 <= 150 мс`** и **сквозной `E2E click-to-grid paint` SLO `p95 <= 300 мс`** (включая транспорт и первый кадр `AxDataGrid`). Сравнительная приёмка против **1С:Предприятие 8.3** проводится на едином стенде Windows x64 (`1M` и `10M` строк, `1 / 5 / 20` конкурентных пользователей, холодный/прогретый кэш: файловая 1С vs AiFina SQLite vs AiFina Turnkey Windows PG 19 для одиночного места; клиент-серверная 1С + PG vs AiFina PG 19 для офиса) по 4 сценариям (проведение 100 строк при импорте выписки, ОСВ + drill-down, закрытие месяца и повтор с расширением `Studio`).
 
 ### 2.4. Шов `AnalyticalEnginePort` → `aifina-olap` и защита `INV-SEM-2`
 
@@ -129,14 +129,14 @@ flowchart TB
 ### 3.4. Двухрежимная федерация в `FlexCRM` (`first_party_sibling`, `ADR-057`)
 
 По контракту `FederatedModuleContract` ([02-ecosystem-seams-finbridge-flexcrm-airesto-agelto.md](../specs/contracts/02-ecosystem-seams-finbridge-flexcrm-airesto-agelto.md), [01-rest-openapi-v1-and-relic-wire-envelope.md](../specs/contracts/01-rest-openapi-v1-and-relic-wire-envelope.md)):
-1. **Слот сделки `aifina.deal.invoices`:** безфреймворковый TS Custom Element **`<aifina-deal-invoices>`** (`ShadowRoot`, сжатый бандл **`<= 25 КБ` Brotli**, `0` WASM, `TTI <= 100 мс`), наследующий `--ax-*` токены, авторизуемый `ViewToken` (`TTL 300 с`, `RFC 8785 JCS`), суммирующий строковые копейки строго в нативном **`BigInt`** и освобождающий ресурсы через `AbortController.abort()` в `disconnectedCallback()`.
+1. **Слот сделки `aifina.deal.invoices` (`apps/aifina-web-embed`):** безфреймворковый TS Custom Element **`<aifina-deal-invoices>`** (`ShadowRoot`, `0` WASM, двухуровневый бюджет: **целевой `<= 20 KiB` Brotli / warm TTI `<= 50 мс`; жёсткий потолок CI `<= 25 KiB` (`25 600 B`) Brotli / Playwright cold TTI `<= 100 мс`**), наследующий `--ax-*` токены, авторизуемый `ViewToken` / `X-Flex-Sibling-Token` (`RFC 8785 JCS`), читающий `GET /api/v1/seams/flexcrm/deals/{dealUuid}/invoices`, суммирующий строковые копейки строго в нативном **`BigInt`** и освобождающий ресурсы через `AbortController.abort()` в `disconnectedCallback()`.
 2. **Полноэкранный слот `/app/accounting/*` (`aifina.nav.accounting`):** единый прогретый инстанс **`Flutter 3.47.3 dart2wasm + skwasm`** (`multiViewEnabled: true`, `addView`/`removeView`, `COOP/COEP` с фоллбэком `forceSingleThreadedSkwasm: true`), защищённый **тройным физическим баном `dart2js` (`D28`)**: (1) явный `wasmAllowList` (`blink/webkit/gecko`), (2) физическое удаление `main.dart.js` в CI и (3) ассерт `if (!const bool.fromEnvironment('dart.tool.dart2wasm')) throw StateError(...)` в `main()`.
 
 ```mermaid
 sequenceDiagram
     participant CRM as "FlexCRM Web Shell"
-    participant Entry as "aifina remoteEntry.js"
-    participant WC as "TS Custom Element aifina-deal-invoices (<=25 KB)"
+    participant Entry as "apps/aifina-web-embed (remoteEntry.js)"
+    participant WC as "TS Custom Element aifina-deal-invoices (<=20 KiB / CI <=25 KiB)"
     participant Wasm as "Flutter 3.47.3 dart2wasm + skwasm (0 dart2js)"
     participant API as "aifina-server (Relic 2.0.1 + RFC 8785 JCS)"
 
@@ -144,8 +144,8 @@ sequenceDiagram
     API-->>CRM: "ViewToken (TTL 300s) + --ax-* tokens"
     alt "Вкладка сделки (aifina.deal.invoices)"
         CRM->>Entry: "mountDealTab(hostEl, dealUuid, viewToken)"
-        Entry->>WC: "ShadowRoot + BigInt (TTI <= 100 ms)"
-        WC->>API: "GET /api/v1/crm-bridge/deals/:dealUuid/financials"
+        Entry->>WC: "ShadowRoot + BigInt (warm <= 50 ms, cold CI <= 100 ms)"
+        WC->>API: "GET /api/v1/seams/flexcrm/deals/{dealUuid}/invoices"
         API-->>WC: "Счета, оплаты, статус ЭДО УПД 5.03, ГОСТ QR PDF"
     else "Раздел /app/accounting/* (aifina.nav.accounting)"
         CRM->>Entry: "mountAccountingApp(hostEl, route, viewToken)"
@@ -166,7 +166,7 @@ sequenceDiagram
 - **`OPERATIONAL_ONLY`:** одиночные **УНФ 3.0 / УТ 11.5** без плана счетов — `OperationalFirstSynthesizer` синтезирует стартовую ОСВ 94н из операционных регистров остатков.
 
 **Открытая BSL-обработка `AiFina_Extractor.epf` (`tools/1c-extractor/`, УФ + ОФ + пакетный раннер `aifina-batch-dump` на 50–500 баз):**
-1. Динамически инспектирует `Метаданные` (ресурсы `СуммаНУ`/`СуммаВР`/`ВалютнаяСумма`, кастомные субсчета и `ВидыСубконто`), исключая падения на переписанных базах без снятия 1С с поддержки.
+1. Динамически инспектирует `Метаданные` (ресурсы `СуммаНУ`, **`СуммаПР`**, **`СуммаВР`**, `ВалютнаяСумма`, кастомные субсчета и `ВидыСубконто`), исключая падения на переписанных базах без снятия 1С с поддержки. Сырые оценки `СуммаПР`/`СуммаВР` выгружаются в `control_osv.jsonl` (`debit_pr_minor_str`/`credit_pr_minor_str`, `debit_vr_minor_str`/`credit_vr_minor_str`) и загружаются в staging-таблицу **`imp_onec_osv_staging`** (`0` колонок ПР/ВР в `fin_journal_line`) для проверки `БУ == НУ + ПР + ВР` донора и выверки счетов **`09` / `77`** с балансовыми снимками `tax_deferred_item_snap`.
 2. Защищает сервер `rphost` от OOM ключевыми курсорами **`ВЫБРАТЬ ПЕРВЫЕ 2000 ... ГДЕ Ссылка > &Курсор`** и снимает остатки на точную границу **`Новый Граница(КонецДня(ДатаПерехода - 86400), ВидГраницы.Включая)`** (`23:59:59 Включая`, захватывая регламентное `ЗакрытиеМесяца`).
 3. Проходит аудит **`1С:Фреш` (`БезопасныйРежим = Истина`)**: `0` вызовов `Выполнить()`, `Вычислить()`, `COMОбъект` и сети; стримит `.jsonl` с суммами в `int64` копейках и `SHA-256` в потоковый архив **`.afmig`**.
 

@@ -9,53 +9,65 @@
 
 Подписанный контейнер **Axioma Tax & Compliance Pack v2 (`.atcp`)** расширяет живой пакет `packages/axioma_regcontent` (`BoundedZipReader`, `ParserLimits`, `ContentManifest`, `TufVerifier`, таблицы `regc_package`, `regc_apply_log`, `regc_tuf_state`, `regc_channel_subscription`), полностью заменяя монолитные обновления кода в стиле «1С:БРО» поставкой чистых данных (`Rules-as-Data`, `AxiomaNoTaxLiterals`).
 
-### 1.1 Физическая структура архива, `ParserLimits` и инвариант `P9`
+### 1.1 Ацикличная физическая структура `.atcp` и внешнего транспортного `.atcp-bundle`, `ParserLimits` и инвариант `P9`
 
 Архив читается потоковым `BoundedZipReader` со следующими жёсткими барьерами до распаковки в память:
 1. **Лимиты архива (`ParserLimits`):** сжатый размер `<= 16 MiB` (`16 777 216` байт), распакованный суммарный объём `<= 64 MiB`, число файлов `<= 2048`, максимальная глубина JSON и выражений `<= 24`.
 2. **Инвариант `P9` (`Zero Executable Code`):** разрешены исключительно расширения `.json` (канонизированные по `Rfc8785Jcs`), `.xsd` (с физическим запретом `DOCTYPE`, внешних `xs:import schemaLocation="http..."` и `XSLT`), `.typ` (чистые декларативные макеты `Typst 0.15.1` под `PackagePolicy::deny_all()`) и `.ttf`/`.otf` в каталоге `fonts/`. Вхождение любого `.wasm`, `.js`, `.lua`, `.dll`, `.so`, симлинка или пути с `..` немедленно прерывает чтение с ошибкой `ContentPackRejected`.
-3. **Этический закон `INV-REGC-9`:** истечение коммерческой подписки Плоскости B (`regc_channel_subscription.entitlement_until`) останавливает только скачивание будущих релизов `N+1`, но **никогда** не блокирует расчёт налогов, печать или экспорт XML по уже установленным пакетам в `regc_package`.
+3. **Разрыв цикла `SHA-256` между `.atcp` и метаданными TUF:** поскольку роль `targets` (`4.targets.json` / `2.targets.ru-*.json`) подписывает криптографический дайджест `SHA-256` готового архива `.atcp`, внутри самого `.atcp` и его `manifest.json` **физически отсутствуют каталог `tuf/` и поле `tufRoleDigests`** (эталонная схема: [`examples/schemas/atcp-v2-manifest.schema.json`](../../examples/schemas/atcp-v2-manifest.schema.json)). Метаданные TUF поставляются в онлайн-репозитории либо во внешнем транспортном контейнере Air-Gap **`.atcp-bundle`**.
+4. **Этический закон `INV-REGC-9`:** истечение коммерческой подписки Плоскости B (`regc_channel_subscription.entitlement_until`) останавливает только скачивание будущих релизов `N+1`, но **никогда** не блокирует расчёт налогов, печать или экспорт XML по уже установленным пакетам в `regc_package` (выпущенные декларации помечаются честным флагом `exported_stale_pack = true`).
 
 ```text
-ru-federal-2026.20260401.atcp (ZIP DEFLATE, <= 16 MiB)
-├── manifest.json                             # RFC 8785 JCS манифест пакета (contentPackVersion: 2)
-├── tuf/                                      # Цепочка 4 ролей TUF PureEdDSA Ed25519
+# 1. Внешний транспортный контейнер Air-Gap (.atcp-bundle): несёт цепочку TUF и неизменяемые .atcp
+ru-regcloud-2026-q2.atcp-bundle (ZIP STORE/DEFLATE)
+├── bundle_envelope.json                        # RFC 8785 JCS + Ed25519 (exportedAtUtc, bundleId)
+├── tuf/                                        # Внешняя цепочка 4 ролей TUF PureEdDSA Ed25519
 │   ├── 1.root.json
-│   ├── 4.targets.json
+│   ├── 4.targets.json                          # Подписывает SHA-256 файлов packs/*.atcp!
 │   ├── 2.targets.ru-federal.json
 │   ├── 18.snapshot.json
 │   └── 95.timestamp.json
+└── packs/
+    ├── ru-federal-2026.20260401.atcp
+    └── ru-reg-77-2026.20260401.atcp
+
+# 2. Внутренний ацикличный регуляторный пакет (.atcp, <= 16 MiB, 0 tuf/ внутри!)
+ru-federal-2026.20260401.atcp
+├── manifest.json                               # RFC 8785 JCS манифест пакета (contentPackVersion: 2)
 ├── tax_rules/
-│   ├── schedules/ndfl_2026.json              # MarginalSchedule (5 ступеней 13..22% + РК/СН 13..15%)
-│   ├── schedules/rsv_2026.json               # SplitBaseSchedule (ЕПБ 2.979M, 1.5 МРОТ = 40 639,50 ₽)
-│   ├── schedules/vat_2026.json               # Ставки 22%, 22/122, 10%, 5%, 7%, 0% (425-ФЗ)
-│   └── deductions/standard_ndfl_2026.json    # Вычеты на детей (лимит дохода 450 000 ₽)
+│   ├── schedules/ndfl_2026.json                # MarginalSchedule (5 ступеней 13..22% + РК/СН 13..15%)
+│   ├── schedules/rsv_2026.json                 # SplitBaseSchedule (ЕПБ 2.979M, 1.5 МРОТ = 40 639,50 ₽)
+│   ├── schedules/vat_2026.json                 # Ставки 22%, 22/122, 10%, 5%, 7%, 0% (425-ФЗ)
+│   └── deductions/standard_ndfl_2026.json      # Вычеты на детей (лимит дохода 450 000 ₽)
 ├── catalogs/
-│   ├── coa_rsbu_94n.json                     # План счетов 94н + забаланс 001..011
-│   ├── kbk_2026_70n.json                     # 20-значные КБК (ЕНП, НДФЛ ступени, СФР травматизм)
-│   ├── kvo_vat_01_61.json                    # Коды видов операций НДС 01..61
-│   ├── okved2_msp_4125r.json                 # 54 льготных класса ОКВЭД2 МСП (15% > 1.5 МРОТ)
-│   ├── payment_58n_rules.json                # Правила полей 101..109 Приказа Минфина № 58н
-│   └── calendars/ru_prod_tax_2026_2027.json  # Производственный и налоговый календарь (25/28, 3/5, 30.12)
+│   ├── coverage_registry.json                  # Реестр покрытия регионов/ОКТМО (4 состояния TerritoryTaxCoverageState)
+│   ├── coa_rsbu_94n.json                       # План счетов 94н + забаланс 001..011 + 000.OB
+│   ├── kbk_2026_70n.json                       # 20-значные КБК (ЕНП, НДФЛ ступени, СФР травматизм)
+│   ├── kvo_vat_01_61.json                      # Коды видов операций НДС 01..61
+│   ├── okved2_msp_4125r.json                   # 54 льготных класса ОКВЭД2 МСП (15% > 1.5 МРОТ)
+│   ├── rksn_federal_districts_2026.json        # Федеральный справочник северных районов РК/СН (вкл. Мурманск 51)
+│   └── payment_58n_rules.json                  # Правила полей 101..109 Приказа Минфина № 58н
+├── calendars/
+│   └── ru_prod_tax_2026_2027.json              # Производственный и налоговый календарь (25/28, 3/5, 30.12)
 ├── schemas/
-│   ├── fns/NO_NDS_1_512_00_05_12_01.xsd      # Декларация НДС v5.12 (КНД 1151001)
-│   ├── fns/ON_NSCHFDOPPR_1_997_01_05_03.xsd  # УПД v5.03 со строкой 5б
-│   ├── fns/ON_NKORSCHFDOPPR_05_02.xsd        # УКД v5.02
-│   ├── fns/UT_UVEDISCHSUM_05_03.xsd          # Уведомление ЕНП КНД 1110355 v5.03
-│   └── fns/ON_DOCNPNO_05_03.xsd              # Опись по ст. 93 НК РФ КНД 1165086 v5.03
+│   ├── fns/NO_NDS_1_512_00_05_12_01.xsd        # Декларация НДС v5.12 (КНД 1151001)
+│   ├── fns/ON_NSCHFDOPPR_1_997_01_05_03.xsd    # УПД v5.03 со строкой 5б
+│   ├── fns/ON_NKORSCHFDOPPR_05_02.xsd          # УКД v5.02
+│   ├── fns/UT_UVEDISCHSUM_05_03.xsd            # Уведомление ЕНП КНД 1110355 v5.03
+│   └── fns/ON_DOCNPNO_05_03.xsd                # Опись по ст. 93 НК РФ КНД 1165086 v5.03
 ├── forms/
 │   └── fns/1151001_5.12/
-│       ├── mapping.json                      # Декларативный маппинг SemanticQuery -> XSD узлы
-│       └── print_pdf417.json                 # Спецификация машиночитаемого бланка с PDF417
+│       ├── mapping.json                        # Декларативный маппинг SemanticQuery -> XSD узлы
+│       └── print_pdf417.json                   # Спецификация машиночитаемого бланка с PDF417
 ├── ks_rules/
-│   ├── fns_1151001_5.12_ks.json              # Тотальный AST КС (critical_refusal + audit_risk_warning)
-│   └── fns_1110355_5.03_ks.json              # Блокирующие КС Приказа ФНС № ЕД-7-15/19@
-├── templates/typst/                          # Герметичные шаблоны upd_503.typ, ukd_502.typ, invoice_qr.typ
-├── fonts/                                    # PT Sans, PT Serif, Liberation Sans
-└── golden_tests/                             # Обязательные провенансные тесты для проверки в SAVEPOINT
+│   ├── fns_1151001_5.12_ks.json                # Тотальный AST КС (critical_refusal + audit_risk_warning)
+│   └── fns_1110355_5.03_ks.json                # Блокирующие КС Приказа ФНС № ЕД-7-15/19@
+├── templates/typst/                            # Герметичные шаблоны upd_503.typ, ukd_502.typ, invoice_qr.typ
+├── fonts/                                      # PT Sans, PT Serif, Liberation Sans
+└── golden_tests/                               # Обязательные провенансные тесты для проверки в SAVEPOINT
 ```
 
-### 1.2 Четырёхролевая модель TUF Ed25519 и офлайн-профиль `.atcp-bundle`
+### 1.2 Четырёхролевая модель TUF Ed25519, `TrustedImportClock` (`90d`), 4-случайная матрица версий и раздельные экраны совместимости
 
 | Роль TUF | Алгоритм | Срок действия (`expires`) | Порог и хранение ключей | Защищаемая угроза и таблицы `regc_tuf_state` |
 |---|---|---|---|---|
@@ -64,11 +76,23 @@ ru-federal-2026.20260401.atcp (ZIP DEFLATE, <= 16 MiB)
 | `snapshot` | PureEdDSA `Ed25519` | `14` дней | `1-of-1` онлайн Cloud KMS / HSM | Mix-and-match атака несовместимых версий `federal_base` и `regional_overlay` |
 | `timestamp` | PureEdDSA `Ed25519` | `3` дня (`72 ч`) | `1-of-1` онлайн Cloud KMS / HSM | Freeze-атака (удержание клиента на устаревшем релизе при открытой сети) |
 
-Для закрытых контуров (`Air-Gap`) профиль `OfflineBundleTufVerification` проверяет срок годности `timestamp`/`snapshot` относительно подписанной метки экспорта `exportedAtUtc` внутри `.atcp-bundle`, срок `targets/ru-*` (`90` дней) — относительно системных часов сервера и сверяет строгое возрастание `version > regc_tuf_state.version` (защита от rollback-атаки с флешки).
+1. **Доверенные часы импорта `TrustedImportClock` для закрытых контуров (`Air-Gap`):**
+   - `MonotonicClockGuard` хранит персистентный монотонный ориентир `max_observed_utc = max(os_utc_now, regc_tuf_state.verified_at, fin_journal_entry.max_posted_at, lic_state.monotonic_clock_anchor, bundle_envelope.exportedAtUtc)` и отвергает импорт при сдвиге системных часов назад (`403 aifina.license.clock_rollback_detected`);
+   - Внутри `.atcp-bundle` короткоживущие роли `timestamp` (`3 дн.`) и `snapshot` (`14 дн.`) проверяются на момент подписанной метки выгрузки `bundle_envelope.exportedAtUtc`, а транспортное окно доставки с флешки/диска ограничено **`90` календарными сутками** (`0 <= max_observed_utc - exportedAtUtc <= 90 days`, согласовано со сроком жизни `targets/ru-*`);
+   - В шапке налогового рабочего места и при экспорте деклараций постоянно отображается честный информационный баннер **`«Проверено <дата>»`** (дата последней верификации пакета / `exportedAtUtc` и версия `.atcp`), чтобы главбух на изолированном заводе видел точную актуальность нормативной базы.
+2. **Четырёхслучайная матрица установки версий `.atcp` по паре `(packId, channel)`:**
+   - `incoming.version < installed.version` -> **жёсткий отказ защиты от отката** (`422 aifina.regcontent.pack_rejected`, `ERR_ATCP_ROLLBACK_FORBIDDEN`);
+   - `incoming.version == installed.version` **И** `incoming.manifestSha256 == installed.manifest_hash` -> идемпотентный повтор **`noopAlreadyInstalled`** (`200 OK`, `0` записей в БД);
+   - `incoming.version == installed.version` **И** `incoming.manifestSha256 != installed.manifest_hash` -> **блокирующий конфликт целостности `409 ERR_ATCP_VERSION_HASH_CONFLICT`** (запрет перевыпуска изменённого архива под старым номером версии);
+   - `incoming.version > installed.version` -> транзакционный прогон внутри **`SAVEPOINT sp_atcp_apply`** (проверка `minSdkVersion`, проверка диапазона `parentBaseVersionRange` для оверлея, распаковка `BoundedZipReader` и исполнение встроенных `golden_tests`; фиксация только при `golden_passed == true`, иначе `ROLLBACK TO SAVEPOINT`).
+3. **Раздельные проверки и UI-экраны совместимости для `.atcp`, `.aup` и `.axlic`:**
+   - **`.atcp` / `.atcp-bundle` (нормативный контент):** сверяет `manifest.minSdkVersion <= currentSdkVersion`; при `minSdkVersion > currentSdkVersion` возвращает `422 aifina.regcontent.sdk_upgrade_required` и показывает неразрушающий экран «Требуется обновление приложения `.aup` до версии `>= minSdkVersion`», сохраняя 100% работоспособность уже установленных пакетов `.atcp`;
+   - **`.aup` (обновление бинарного ядра `Slot A / Slot B`):** проверяет платформенный target triple ОС/CPU, подпись TUF релиза, прямую совместимость миграций БД и 30-секундную пробу `KernelReadiness` с автооткатом на `Slot A` при сбое;
+   - **`.axlic` (конверт лицензии `AxiomaEntitlementEnvelope v1`):** проверяет `envelopeVersion == 1`, подпись Ed25519 по `keyId`, привязку `planeAInstance.instanceId` / `3/5` железа и монотонность `payload.envelopeSeq` независимо от версий `.atcp` и `.aup`.
 
-### 1.3 Манифест `federal_base` + `regional_overlay` (`manifest.json`)
+### 1.3 Манифест `federal_base` + `regional_overlay` (`manifest.json`), `parentBaseVersionRange` и `revocationAdvisory`
 
-Региональный пакет `ru-reg-{regionCode}-{year}` может заполнять **только** явно открытые слоты `extensionSlots` федерального базового пакета (попытка переопределить федеральную ставку НДС `22%` или XSD-схему отклоняется `PayloadValidator`):
+Региональный пакет `ru-reg-{regionCode}-{year}` обязан явно указывать диапазон совместимых версий базового федерального пакета **`parentBaseVersionRange`** (например `">=2026.4.0 <2027.0.0"`) при `parentBasePackId` и может заполнять **только** открытые слоты `extensionSlots` (попытка переопределить федеральную ставку НДС `22%` или XSD-схему отклоняется `PayloadValidator`). Для отзыва ошибочных прошлых выпусков законодательства без удаления истории поддерживается опциональный блок **`revocationAdvisory`** (`remediationAction`: `RECOMPUTE_OPEN_DRAFTS_ONLY` | `STAGE_AMENDED_RETURN_AND_ALERT` | `INFO_PROVENANCE_ONLY`):
 
 ```json
 {
@@ -100,13 +124,24 @@ ru-federal-2026.20260401.atcp (ZIP DEFLATE, <= 16 MiB)
     "maxAstDepth": 24,
     "executableCodeForbiddenP9": true
   },
-  "tufRoleDigests": {
-    "rootVersion": 1,
-    "targetsVersion": 4,
-    "targetsSha256": "969d6a6a582745b6030a4b14bf781868fe11f0748cd103cb8cee7b18acb646d4",
-    "snapshotVersion": 18
+  "revocationAdvisory": {
+    "revokesVersions": ["2026.4.0"],
+    "reasonRu": "Уточнение кода ОКТМО в справочнике муниципальных образований",
+    "affectedSlotOrFormIds": ["transport_land.municipal_rates_oktmo"],
+    "remediationAction": "RECOMPUTE_OPEN_DRAFTS_ONLY"
+  },
+  "cleanRoomProvenance": {
+    "govSourcesOnlyArt1259Gk": true,
+    "shadowPolygonProfilesRun": 500,
+    "hitlQueueTier": "QUEUE_A_DUAL_AUDITOR"
   },
   "files": [
+    {
+      "path": "catalogs/coverage_registry.json",
+      "layer": "L2_CATALOGS_CALENDARS",
+      "sha256": "84e6f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0",
+      "bytes": 12288
+    },
     {
       "path": "tax_rules/schedules/vat_2026.json",
       "layer": "L1_TAX_SCHEDULES",
@@ -116,6 +151,17 @@ ru-federal-2026.20260401.atcp (ZIP DEFLATE, <= 16 MiB)
   ]
 }
 ```
+
+### 1.3a Четырёхстатусная модель территориального покрытия налогов `TerritoryTaxCoverageState` (`catalogs/coverage_registry.json`)
+
+Чтобы исключить тихую подстановку максимальной федеральной ставки при отсутствии регионального/муниципального закона или наоборот — пропуск минимального туристического налога при нулевой ставке муниципалитета, файл `catalogs/coverage_registry.json` задаёт для каждой пары `(taxSlot, regionOrOktmo, period)` ровно одно из **4 детерминированных состояний `TerritoryTaxCoverageState`**:
+
+| Статус `TerritoryTaxCoverageState` | Юридический смысл провенанса | Поведение налогового вычислителя `axioma_tax` |
+|---|---|---|
+| `VERIFIED_NOT_INTRODUCED` | Проверено по официальному перечню НПА: налог (например, туристический гл. 33.1 НК РФ или торговый сбор) в данном муниципалитете/регионе **не введён** | Детерминированный расчёт `0` коп. без формирования декларации и без предупреждений |
+| `VERIFIED_RATE_ACTIVE` | Подтверждена действующая ставка и шкала (включая федеральный справочник северных районов РК/СН в `ru-federal-2026.atcp` и муниципальные ставки туристического налога) | Штатный расчёт; для туристического налога по **п. 1 ст. 418.7 НК РФ** даже при установленной ставке `0%` или малой базе императивно применяется минимальный налог **`0% -> 100 ₽/сутки`** (`max(round(base * rate), 10000 * суток)`) |
+| `CONDITIONAL_EXEMPTION` | Пониженная региональная ставка УСН (ст. 346.20 НК РФ / № 4176-р) или льгота действует при выполнении условий доли ОКВЭД2, численности, ЗП и 3-летнего карантина переезда п. 2 ст. 346.21 НК РФ | Автопроверка всех предикатов в `tax_calc_step`; при невыполнении условий — прозрачный переход на базовую ставку с объяснением в трассе |
+| `UNVERIFIED_NO_PACK_COVERAGE` | Для региона/ОКТМО плательщика не установлен соответствующий `regional_overlay` `.atcp` или срез муниципалитета ещё не верифицирован | **Fail-closed отказ `422 aifina.tax.unverified_territory_coverage`** с запросом установки `ru-reg-{code}-{year}.atcp` (тихий fallback запрещён!) |
 
 ### 1.4 Схемы таблиц ставок, вычетов, КБК и декларативного XSD-маппинга
 
@@ -176,13 +222,17 @@ KsRule         ::= "{" '"ksId":' String "," '"normRef":' String ","
                        '"messageRu":' String "}" ;
 Severity       ::= '"critical_refusal"' | '"audit_risk_warning"' ;
 
-BoolExpr       ::= CompareExpr
+BoolExpr       ::= ConstBool
+                 | CompareExpr
                  | '{"op":"and","args":[' BoolExpr ("," BoolExpr)+ ']}'
                  | '{"op":"or","args":[' BoolExpr ("," BoolExpr)+ ']}'
                  | '{"op":"not","arg":' BoolExpr '}'
+                 | InSetExpr
                  | DocflowExists ;
 
+ConstBool      ::= '{"op":"const_bool","value":' ('true'|'false') '}' ;
 CompareExpr    ::= '{"op":' ('"eq"'|'"ne"'|'"lt"'|'"le"'|'"gt"'|'"ge"') ',"left":' ValueExpr ',"right":' ValueExpr '}' ;
+InSetExpr      ::= '{"op":"in_set","expr":' ValueExpr ',"values":[' String ("," String)* ']}' ;
 
 ValueExpr      ::= '{"op":"const_minor","value":' IntString '}'
                  | '{"op":"const_str","value":' String '}'
@@ -194,11 +244,11 @@ ValueExpr      ::= '{"op":"const_minor","value":' IntString '}'
                  | PrevPeriodCell
                  | CatalogLookup ;
 
-(* 5 специализированных конечных доменных операторов ADR-029 *)
+(* 5 специализированных конечных доменных операторов ADR-029 — идентичны atcp-v2-xsd-mapping.schema.json *)
 CellLookup     ::= '{"op":"cell","section":' String ',"line":' String '}' ;
-SumRows        ::= '{"op":"sum_rows","collection":' String ',"field":' String ',"whereKvoIn":[' (String ("," String)*)? ']}' ;
+SumRows        ::= '{"op":"sum_rows","collection":' String ',"field":' String (',"whereKvoIn":[' String ("," String)* ']')? '}' ;
 PrevPeriodCell ::= '{"op":"prev_period","offsetQuarters":' ('1'|'2'|'3'|'4') ',"section":' String ',"line":' String '}' ;
-CatalogLookup  ::= '{"op":"catalog_lookup","catalog":' ('"kbk"'|'"oktmo"'|'"kvo"'|'"okved_msp"') ',"keyExpr":' ValueExpr '}' ;
+CatalogLookup  ::= '{"op":"catalog_lookup","catalog":' ('"kbk"'|'"oktmo"'|'"kvo"'|'"okved_msp"') ',"keyExpr":' ValueExpr ',"attr":' String '}' ;
 DocflowExists  ::= '{"op":"docflow_exists","knd":' String ',"periodKeyExpr":' ValueExpr ',"states":[' String ("," String)* ']}' ;
 ```
 
@@ -246,9 +296,9 @@ DocflowExists  ::= '{"op":"docflow_exists","knd":' String ',"periodKeyExpr":' Va
 - Смена `symbol` при неизменном `UUIDv7` -> миграция переименования метаданных без потери данных.
 - Удаление узла в коде при наличии `UUIDv7` в `ir_keys.json` и `is_posted_lock = 1` в `cst_ref_edges` -> перевод в `deprecated_readonly` (запрет разрушительного `DROP COLUMN`).
 
-### 2.3 WIT ABI песочницы `module_hooks.wasm` (WASI 0.2 Component Model)
+### 2.3 WIT ABI песочницы `module_hooks.wasm` (WASI 0.2 Component Model, Rust `wasm32-wasip2`)
 
-Пользовательские и маркетплейсные хуки `module_hooks.wasm` компилируются под интерфейс WIT `axioma:hooks@2.0.0` и исполняются в `crates/aifina-wasm-host` (`wasmtime`) **строго внутри `SAVEPOINT sp_module_hook`** транзакции `CommandBus`:
+Пользовательские и маркетплейсные вычислительные хуки `module_hooks.wasm` компилируются инструментарием **`axioma plugin build` из исходного кода Rust под таргет `wasm32-wasip2`** (`wit-bindgen`, `#![forbid(unsafe_code)]`, `0` плавающей точки — поскольку `dart compile wasm` генерирует браузерный WebAssembly GC, а не серверные компоненты WASI 0.2) под интерфейс WIT `axioma:hooks@2.0.0` и исполняются в `crates/aifina-wasm-host` (`wasmtime`) **строго внутри `SAVEPOINT sp_module_hook`** транзакции `CommandBus`:
 
 ```wit
 package axioma:hooks@2.0.0;

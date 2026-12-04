@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:billium:spec:2026-12:aifina/accounting.fact.v1.json",
   "title": "Billium FinBridge Immutable Accounting Fact Envelope v1",
-  "description": "Strict JSON Schema Draft 2020-12 for unidirectional AR subledger facts from Billium (PHP 8.6) to AiFina 2.0 (Dart 3.13) over flex-wire (ADR-003, ADR-004, ADR-066, S03.02 §2.1). Zero GL account numbers on wire, exact string MoneyWire (no float, no +0/-0.00), deterministic RFC 8785 JCS SHA-256 sourceFactRef and envelope digest.",
+  "description": "Strict JSON Schema Draft 2020-12 for unidirectional AR subledger facts from Billium (PHP 8.6) to AiFina 2.0 (Dart 3.13) over flex-wire (ADR-003, ADR-004, ADR-066, S03.02 §2.1). Zero GL account numbers on wire, exact string MoneyWire (no float, no +0/-0.00), deterministic RFC 8785 JCS SHA-256 sourceFactRef, transport envelope digest, and cursor-independent economicContentSha256 = sha256(Rfc8785Jcs(envelope \\ {cursorSeq, digest})) used by FinBridgeIngressService to distinguish valid replay (noopAlreadyApplied) from payload conflict (quarantinedConflict).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -30,7 +30,8 @@
     "specRevision": {
       "enum": [
         "2026-10",
-        "2026-12"
+        "2026-12",
+        "2027-01"
       ]
     },
     "cursorSeq": {

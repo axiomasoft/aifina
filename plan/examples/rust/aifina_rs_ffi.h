@@ -71,13 +71,13 @@ _Static_assert(sizeof(AifinaRsBuffer) == 3 * sizeof(size_t) + 8, "AifinaRsBuffer
 #endif
 
 /**
- * Canonical 9-operation op_code table (`RustComputePort` parity with Cloud Sidecar).
+ * Canonical 10-operation op_code table (`RustComputePort` parity with Cloud Sidecar).
  */
 typedef enum AifinaRsOpCode {
     AIFINA_OP_RENDER_TYPST_PDFA      = 0x0101,
     AIFINA_OP_STREAM_ZIP64_XLSX      = 0x0102,
     AIFINA_OP_PARSE_CALAMINE_SHEET   = 0x0103,
-    AIFINA_OP_VALIDATE_XSD_AND_KS    = 0x0201,
+    AIFINA_OP_VALIDATE_XML_XSD       = 0x0201, /* Pure XML/encoding/XSD; KsRuleAst runs in Dart (ADR-002) */
     AIFINA_OP_UNPACK_1C_CONTAINER    = 0x0202,
     AIFINA_OP_ENHANCE_CADES_X_LONG   = 0x0301,
     AIFINA_OP_VALIDATE_MCHD_003      = 0x0302,
@@ -110,11 +110,11 @@ typedef enum AifinaRsStatus {
     AIFINA_RS_ERR_XLSX_STREAM_IO_FAILED         = 22,
     AIFINA_RS_ERR_XLSX_LIMIT_EXCEEDED           = 23,
 
-    /* 30..39: Offline FNS/SFR XSD, Control Ratios (KS) & Zip-Bomb Guard (`ADR-029`, `ADR-073`) */
+    /* 30..39: Offline FNS/SFR XSD, GNIVC Lexical Types & Zip-Bomb Guard (`ADR-029`, `ADR-073`) */
     AIFINA_RS_ERR_ZIP_BOMB_OR_PATH_TRAVERSAL    = 30,
     AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING     = 31,
     AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION          = 32,
-    AIFINA_RS_ERR_KS_CONTROL_RATIO_VIOLATION    = 33,
+    AIFINA_RS_ERR_RESERVED_33                   = 33, /* Reserved; KsRuleAst evaluated solely in Dart */
 
     /* 40..49: GOST R 34.10/34.11, CAdES-X Long Type 1 / CAdES-A & MChD 003 (`ADR-035`) */
     AIFINA_RS_ERR_GOST_SIGNATURE_INVALID        = 40,
@@ -201,31 +201,66 @@ AIFINA_FFI_EXPORT int32_t aifina_rs_render_typst_pdfa(
 );
 
 /**
- * Streams an arbitrarily large tabular report (`200,000+` OSV / General Ledger
- * rows supplied as NDJSON with integer minor units) into a valid `ZIP64` OOXML
- * `.xlsx` file at `output_utf8_path` with bounded `O(1)` (`<= 1.58 MiB`) RAM.
+ * Opaque streaming ZIP64 OOXML `.xlsx` session handle owned by Rust and driven
+ * in bounded row batches (`<= 256 KiB` / `1,000` rows per call) from Dart so
+ * end-to-end Dart+Rust peak RSS stays `O(1)` (`<= 32 MiB`) even on `350,000+` rows.
+ * Must be closed via `aifina_rs_xlsx_finish` or `aifina_rs_xlsx_abort` (bound to
+ * Dart `NativeFinalizer` for leak-free cancellation).
  */
-AIFINA_FFI_EXPORT int32_t aifina_rs_stream_xlsx_zip64(
-    const char     *output_utf8_path,
-    AifinaRsSlice   workbook_spec_jcs,
-    AifinaRsSlice   rows_ndjson_stream,
-    AifinaRsBuffer *out_stats_jcs
+typedef struct AifinaRsXlsxWriter AifinaRsXlsxWriter;
+
+/**
+ * Opens a streaming ZIP64 `.xlsx` writer. If `nullable_output_utf8_path != NULL`,
+ * compressed chunks stream directly to that file; if `NULL`, chunks are returned
+ * in `out_zip_chunk` buffers for zero-disk HTTP streaming.
+ */
+AIFINA_FFI_EXPORT int32_t aifina_rs_xlsx_begin(
+    AifinaRsSlice        workbook_spec_jcs,
+    const char          *nullable_output_utf8_path,
+    AifinaRsXlsxWriter **out_writer,
+    AifinaRsBuffer      *out_diagnostic_jcs
 );
 
+/**
+ * Appends a bounded batch of NDJSON rows (`int64` minor units formatted via
+ * sign + `unsigned_abs()` decomposition; IEEE-754 `<v>` guard at `10^15 - 1`).
+ */
+AIFINA_FFI_EXPORT int32_t aifina_rs_xlsx_push_batch(
+    AifinaRsXlsxWriter *writer,
+    AifinaRsSlice       rows_ndjson_batch,
+    AifinaRsBuffer     *out_zip_chunk
+);
+
+/**
+ * Flushes remaining sheet XML, writes ZIP64 Central Directory + EOCD, frees
+ * `writer`, and returns final bytes (if in-memory mode) and JCS statistics.
+ */
+AIFINA_FFI_EXPORT int32_t aifina_rs_xlsx_finish(
+    AifinaRsXlsxWriter *writer,
+    AifinaRsBuffer     *out_final_zip_chunk,
+    AifinaRsBuffer     *out_stats_jcs
+);
+
+/**
+ * Aborts an in-progress XLSX export, closes descriptors, unlinks any partial
+ * output file, and frees `writer`. Safe no-op if `writer == NULL`.
+ */
+AIFINA_FFI_EXPORT void aifina_rs_xlsx_abort(AifinaRsXlsxWriter *writer);
+
 /* ----------------------------------------------------------------------------
- * 4. Offline FNS/SFR XSD & Statutory Control Ratios (`ADR-029`, `ADR-073`)
+ * 4. Offline FNS/SFR XML & XSD Structural Validator (`ADR-002`, `ADR-029`)
  * ---------------------------------------------------------------------------- */
 
 /**
- * Validates `xml_bytes` (`windows-1251` or `UTF-8`, `0` network access) against
- * the pinned `.atcp` XSD catalog (`ON_NSCHFDOPPR` 5.03, `ON_NKORSCHFDOPPR` 5.02,
- * NDS 5.12, 6-NDFL, RSV, EFS-1, BFO 5.11, `ON_DOCNPNO` 5.03) and evaluates
- * intra-/inter-form FNS Control Ratios (`ks_rules_jcs`).
+ * Validates `xml_bytes` (`windows-1251` or `UTF-8`, `0` network access, XXE/DOCTYPE
+ * forbidden) against the pinned `.atcp` XSD catalog (`ON_NSCHFDOPPR` 5.03,
+ * `ON_NKORSCHFDOPPR` 5.02, NDS 5.12, 6-NDFL, RSV, EFS-1, BFO 5.11, `ON_DOCNPNO` 5.03)
+ * and extracts canonical cell coordinates if requested. Statutory Control Ratios
+ * (`KsRuleAst`) are evaluated exclusively in Dart (`StatutoryKsValidationService`).
  */
-AIFINA_FFI_EXPORT int32_t aifina_rs_validate_xsd_and_ks(
+AIFINA_FFI_EXPORT int32_t aifina_rs_validate_xml_xsd(
     AifinaRsSlice   xml_bytes,
     AifinaRsSlice   xsd_catalog_pack,
-    AifinaRsSlice   ks_rules_jcs,
     AifinaRsBuffer *out_report_jcs
 );
 
@@ -320,7 +355,7 @@ AIFINA_FFI_EXPORT int32_t aifina_rs_query_arrow_olap(
 );
 
 /**
- * Unified unary dispatcher (`RustComputePort`) multiplexing all 9 `AifinaRsOpCode`
+ * Unified unary dispatcher (`RustComputePort`) multiplexing `AifinaRsOpCode`
  * operations (`0x0101..0x0501`) with identical wire semantics to `crates/aifina-sidecar`.
  */
 AIFINA_FFI_EXPORT int32_t aifina_rs_call_unary(

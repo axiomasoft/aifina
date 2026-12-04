@@ -111,7 +111,9 @@ wasmtime-wasi = "29.0"
 
 # 5. `aifina-olap`: Vectorized Arrow / Parquet & feature-gated DuckDB accelerator
 #    (`> 10M..50M` posting lines, 3-Gate `INV-MIG-3` 1C OSV reconciliation, VGO)
-arrow        = { version = "54.2", default-features = false, features = ["ipc", "compute"] }
+#    Note: in `arrow-rs` 54.x, `arrow-arith` / `arrow-ord` / `arrow-select` compute kernels
+#    are unconditional re-exports; there is no separate `"compute"` Cargo feature.
+arrow        = { version = "54.2", default-features = false, features = ["ipc", "ipc_compression"] }
 parquet      = { version = "54.2", default-features = false, features = ["arrow", "zstd"] }
 # Feature-gated in `crates/aifina-olap/Cargo.toml` via `[features] duckdb-engine = ["dep:duckdb"]`
 duckdb       = { version = "1.1", default-features = false }
@@ -122,7 +124,7 @@ axum               = { version = "0.8", features = ["multipart", "ws", "macros"]
 tokio              = { version = "1.43", features = ["full"] }
 tokio-util         = { version = "0.7", features = ["rt", "io"] }
 tower              = "0.5"
-tower-http         = { version = "0.6", features = ["trace", "limit", "request-id"] }
+tower-http         = { version = "0.6", features = ["trace", "limit", "request-id", "catch-panic"] }
 nix                = { version = "0.29", features = ["process", "signal", "fs"] }
 libc               = "0.2"
 
@@ -150,10 +152,14 @@ aifina-sidecar     = ["bwrap-mandatory-args = [\"--die-with-parent\", \"--new-se
 # -----------------------------------------------------------------------------
 # Hardened Production Release Profile (AOT Native Assets & `FROM scratch` Sidecar)
 # -----------------------------------------------------------------------------
+# `panic = "unwind"` is MANDATORY so `std::panic::catch_unwind` at every `extern "C"`
+# boundary in `crates/aifina-ffi` and `CatchPanicLayer` in `crates/aifina-sidecar`
+# intercept unexpected transitive crate panics and return `AIFINA_RS_ERR_PANIC_CAUGHT (255)`
+# without aborting the host Flutter Desktop or `aifina-server` process.
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-panic = "abort"
+panic = "unwind"
 strip = "symbols"
 overflow-checks = true

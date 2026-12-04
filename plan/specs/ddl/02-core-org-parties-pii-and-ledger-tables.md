@@ -380,12 +380,13 @@ CREATE INDEX doc_header_org_econ_date_idx
 
 ```mermaid
 erDiagram
-    fin_account_version ||--o{ fin_posting_line : "classifies (94n + 001..011 + 000.OB)"
-    fin_journal_entry ||--|{ fin_posting_line : "contains >=2 balanced legs (I1a + I1b)"
-    fin_dimension_set ||--o{ fin_posting_line : "deduplicates dims 5..N via BLAKE3"
+    fin_account_version ||--o{ fin_journal_line : "classifies (94n + 001..011 + 000.OB)"
+    fin_journal_entry ||--|{ fin_journal_line : "contains >=2 balanced legs (I1a + I1b)"
+    fin_dimension_set ||--o{ fin_journal_line : "deduplicates dims 5..N via BLAKE3"
     fin_open_item ||--o{ fin_settlement_allocation : "clears AR/AP & 76.AB/76.BA (0 kopeck drift)"
     fin_month_close_run ||--o{ fin_journal_entry : "emits Stage 0..11 entries"
     fin_month_close_run ||--o{ tax_deferred_balance_snap : "computes 3-channel PBU 18/02 (121n)"
+    fin_month_close_run ||--o{ tax_deferred_item_snap : "tracks object-level 09/77 TD lifecycle"
 ```
 
 ### 2.1 План счетов РСБУ 94н + Забаланс `001..011` + Мост `000.OB` (`fin_account_version`)
@@ -430,9 +431,9 @@ CREATE INDEX fin_account_version_active_idx
     WHERE superseded_by_id IS NULL;
 ```
 
-### 2.2 Универсальный Журнал `fin_journal_entry`, Дедуплицированные субконто `fin_dimension_set` и Строки `fin_posting_line`
+### 2.2 Универсальный Журнал `fin_journal_entry`, Дедуплицированные субконто `fin_dimension_set` и Строки `fin_journal_line`
 
-В физическом слое SDK `packages/axioma_finance` таблица строк проводки зарегистрирована как `fin_journal_line` (`FinanceTablePolicy.line`); в канонической целевой схеме `AiFina 2.0` она расширяется до полной структуры `fin_posting_line` (с обратно совместимым `VIEW` для ранних вызовов SDK).
+Канонической физической таблицей строк проводки во всех контурах (`PostgreSQL 19.0`, `SQLite 3 STRICT` и `packages/axioma_finance` `FinanceTablePolicy.line`) является **`fin_journal_line`** (`0` физических колонок `pr_amount_minor`/`vr_amount_minor`), а для обратной совместимости запросов предоставляется представление-алиас **`fin_posting_line`** (`WITH (security_invoker = true)` в PG 19 / read-only `VIEW` в SQLite `STRICT`).
 
 ```sql
 -- =============================================================================
@@ -527,9 +528,10 @@ CREATE INDEX fin_dim_entry_reverse_lookup_idx
     ON fin_dimension_set_entry (org_id, dim_type_code, target_ulid, dimension_set_id);
 
 -- =============================================================================
--- 3. Строки проводок Главной книги fin_posting_line (4 горячих слота + BLAKE3 dim_set + НУ)
+-- 3. Строки проводок Главной книги fin_journal_line (4 горячих слота + BLAKE3 dim_set + НУ + tax_diff_code)
+-- ADR-018 & ADR-024: 0 физических колонок pr_amount_minor / vr_amount_minor!
 -- =============================================================================
-CREATE TABLE fin_posting_line (
+CREATE TABLE fin_journal_line (
     id                      TEXT COLLATE "C" NOT NULL,
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     entry_id                TEXT COLLATE "C" NOT NULL,
@@ -538,11 +540,11 @@ CREATE TABLE fin_posting_line (
     line_no                 BIGINT           NOT NULL CHECK (line_no >= 1),
     side                    TEXT COLLATE "C" NOT NULL CHECK (side IN ('debit', 'credit')),
     account_version_id      TEXT COLLATE "C" NOT NULL,
-    -- Суммы и количества (0 float!):
+    -- Суммы и количества (0 float, 0 PR/VR колонок!):
     currency                TEXT COLLATE "C" NOT NULL REFERENCES ref_currency (code),
     amount_minor            BIGINT           NOT NULL,    -- Сумма в валюте операции (может быть 0 при переоценке FX)
     base_amount_minor       BIGINT           NOT NULL,    -- Сумма БУ / MGMT в функциональной валюте (копейки RUB)
-    nu_amount_minor         BIGINT           NOT NULL DEFAULT 0, -- Налоговая оценка гл. 25 НУ (без ПР/ВР колонок!)
+    nu_amount_minor         BIGINT           NOT NULL DEFAULT 0, -- Налоговая оценка гл. 25 НУ (0 физических колонок ПР/ВР!)
     qty_micro               BIGINT           NOT NULL DEFAULT 0, -- Натуральный учёт (масштаб 10^6)
     exchange_rate_id        TEXT COLLATE "C" REFERENCES ref_exchange_rate (id),
     -- 4 горячих строго типизированных слота субконто (>95% ОСВ без JOIN):
@@ -552,12 +554,22 @@ CREATE TABLE fin_posting_line (
     article_id              TEXT COLLATE "C",
     -- Ссылка на кортеж измерений 5..N:
     dimension_set_id        TEXT COLLATE "C",
-    -- Сторно, мост P&L, ПБУ 18/02 и защита зарплатной тайны:
+    -- Сторно, мост P&L, 3-канальный ПБУ 18/02, нетавтологический код разницы и зарплатная тайна:
     is_red_storno           BOOLEAN          NOT NULL DEFAULT FALSE,
     storno_of_line_id       TEXT COLLATE "C",
-    recon_bridge_code       TEXT COLLATE "C" NOT NULL DEFAULT 'IDENTICAL',
+    recon_bridge_code       TEXT COLLATE "C" NOT NULL DEFAULT 'IDENTICAL'
+        CHECK (recon_bridge_code IN (
+            'IDENTICAL', 'VAT_EXTRACTION_BRIDGE', 'TIMING_ACCRUAL_DIFF',
+            'VALUATION_POLICY_DIFF', 'SCOPE_MGMT_ONLY', 'TAX_NON_DEDUCTIBLE_PERM',
+            'CURRENT_PROFIT_TAX', 'TAX_TEMPORARY_DIFF', 'INTERCOMPANY_ELIMINATION'
+        )),
     pbu18_origin            TEXT COLLATE "C" NOT NULL DEFAULT 'pnl_99'
         CHECK (pbu18_origin IN ('pnl_99', 'oci_83', 'equity_84')),
+    tax_diff_code           TEXT COLLATE "C"
+        CHECK (tax_diff_code IS NULL OR tax_diff_code IN (
+            'PERM_ART270_NONDED', 'PERM_ART264_CAP_EXCESS', 'PERM_ART54_PRIOR_YEAR_RATE',
+            'PERM_ART251_EXEMPT', 'TEMP_CARRYING_DIFF'
+        )),
     tax_calculation_id      TEXT COLLATE "C",
     is_sensitive_entry      BOOLEAN          NOT NULL DEFAULT FALSE, -- TRUE на ОБЕИХ ногах проводки ФОТ!
     ext                     TEXT             NOT NULL DEFAULT '{}',
@@ -572,7 +584,7 @@ CREATE TABLE fin_posting_line (
     FOREIGN KEY (org_id, direction_id)       REFERENCES ref_direction       (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, article_id)         REFERENCES ref_article         (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, dimension_set_id)   REFERENCES fin_dimension_set   (org_id, id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, storno_of_line_id)  REFERENCES fin_posting_line    (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, storno_of_line_id)  REFERENCES fin_journal_line    (org_id, id) ON DELETE RESTRICT,
     -- Знаковый инвариант Красного сторно (ADR-020):
     CHECK (
         (NOT is_red_storno AND amount_minor >= 0 AND base_amount_minor >= 0 AND nu_amount_minor >= 0
@@ -583,14 +595,19 @@ CREATE TABLE fin_posting_line (
     )
 );
 CREATE INDEX fin_line_account_covering_idx
-    ON fin_posting_line (org_id, book_code, account_version_id, side)
+    ON fin_journal_line (org_id, book_code, account_version_id, side)
     INCLUDE (base_amount_minor, nu_amount_minor, party_id, contract_id, direction_id, article_id);
 CREATE INDEX fin_line_party_contract_idx
-    ON fin_posting_line (org_id, book_code, party_id, contract_id)
+    ON fin_journal_line (org_id, book_code, party_id, contract_id)
     WHERE party_id IS NOT NULL;
 CREATE INDEX fin_line_storno_target_idx
-    ON fin_posting_line (org_id, storno_of_line_id)
+    ON fin_journal_line (org_id, storno_of_line_id)
     WHERE storno_of_line_id IS NOT NULL;
+
+-- Совместимый алиас представления (PG 19 security_invoker / SQLite STRICT read-only VIEW):
+CREATE OR REPLACE VIEW fin_posting_line
+    WITH (security_invoker = true)
+    AS SELECT * FROM fin_journal_line;
 ```
 
 ---
@@ -728,6 +745,60 @@ CREATE TABLE tax_deferred_balance_snap (
     FOREIGN KEY (org_id, close_run_id)    REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry   (org_id, id) ON DELETE RESTRICT
 );
+
+-- =============================================================================
+-- 5a. Пообъектный снапшот временных разниц 09/77 от возникновения до погашения (ADR-024, п. 20 ПБУ 18/02)
+-- Связывает каждую временную разницу (TD = CV_BU - CV_NU: >0 ОНО 77, <0 ОНА 09) с конкретным
+-- объектом ОС, договором лизинга, валютной позицией или налоговым убытком ст. 283 НК РФ!
+-- =============================================================================
+CREATE TABLE tax_deferred_item_snap (
+    id                      TEXT COLLATE "C" PRIMARY KEY,
+    org_id                  TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    close_run_id            TEXT COLLATE "C" NOT NULL,
+    pbu18_category          TEXT COLLATE "C" NOT NULL,
+    pbu18_origin            TEXT COLLATE "C" NOT NULL
+        CHECK (pbu18_origin IN ('pnl_99', 'oci_83', 'equity_84')),
+    object_kind             TEXT COLLATE "C" NOT NULL
+        CHECK (object_kind IN (
+            'FA_ASSET', 'LEASE_CONTRACT', 'OPEN_ITEM_FX', 'DOUBTFUL_DEBT',
+            'WIP_CONTRACT_PBU2', 'LOSS_LOT_283', 'PROVISION_96', 'INVENTORY_LOT'
+        )),
+    object_ulid             TEXT COLLATE "C" NOT NULL CHECK (length(object_ulid) = 26),
+    opening_td_minor        BIGINT           NOT NULL DEFAULT 0,
+    originated_td_minor     BIGINT           NOT NULL DEFAULT 0,
+    settled_td_minor        BIGINT           NOT NULL DEFAULT 0,
+    closing_td_minor        BIGINT           NOT NULL
+        CHECK (opening_td_minor + originated_td_minor - settled_td_minor = closing_td_minor),
+    source_document_id      TEXT COLLATE "C",
+    created_at              BIGINT           NOT NULL,
+    UNIQUE (org_id, close_run_id, pbu18_category, pbu18_origin, object_kind, object_ulid),
+    FOREIGN KEY (org_id, close_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT
+);
+CREATE INDEX tax_deferred_item_object_idx
+    ON tax_deferred_item_snap (org_id, object_kind, object_ulid, close_run_id);
+
+-- Парная политика PG 19 ENABLE + FORCE RLS (WORM-снапшот закрытия месяца):
+ALTER TABLE tax_deferred_item_snap OWNER TO aifina_owner;
+GRANT SELECT, INSERT ON tax_deferred_item_snap TO axioma_app;
+ALTER TABLE tax_deferred_item_snap ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tax_deferred_item_snap FORCE ROW LEVEL SECURITY;
+CREATE POLICY axg_tenant ON tax_deferred_item_snap
+    AS RESTRICTIVE FOR ALL TO axioma_app
+    USING (org_id = (SELECT public.app_org_id()))
+    WITH CHECK (org_id = (SELECT public.app_org_id()));
+CREATE POLICY axg_scope_select ON tax_deferred_item_snap
+    AS PERMISSIVE FOR SELECT TO axioma_app
+    USING ((SELECT public.app_actor_id()) IS NOT NULL);
+CREATE POLICY axg_scope_insert ON tax_deferred_item_snap
+    AS PERMISSIVE FOR INSERT TO axioma_app
+    WITH CHECK (
+        (SELECT public.app_actor_id()) IS NOT NULL
+        AND (SELECT public.app_active_persona()) IN ('owner', 'cfo', 'chief_accountant', 'primary_accountant')
+    );
+CREATE POLICY axg_scope_update ON tax_deferred_item_snap
+    AS PERMISSIVE FOR UPDATE TO axioma_app USING (FALSE) WITH CHECK (FALSE);
+CREATE POLICY axg_scope_delete ON tax_deferred_item_snap
+    AS PERMISSIVE FOR DELETE TO axioma_app USING (FALSE);
 
 -- =============================================================================
 -- 6. Инкрементальные аналитические кубы СКД 2.0 (Lambda Tail Merge p95 <= 150 мс, ADR-052)

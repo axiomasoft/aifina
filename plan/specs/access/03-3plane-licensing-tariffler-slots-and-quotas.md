@@ -7,10 +7,14 @@
 
 ## 1. Единый криптографический стандарт `AxiomaEntitlementEnvelope v1` (`.axlic`)
 
-Для ликвидации зоопарка несовместимых лицензионных форматов (`C-21` — упразднение `RS256 JWT` и онлайн-пингов активации) все три контура развёртывания (`Cloud SaaS`, `Local Server On-Prem`, `Standalone Desktop`) используют единый самодостаточный конверт **`AxiomaEntitlementEnvelope v1` (`.axlic`)** ([ADR-014](../../decisions/02-tenancy-access-licensing-and-whitelabel.md)):
+Для ликвидации зоопарка несовместимых лицензионных форматов (`C-21` — упразднение `RS256 JWT` и онлайн-пингов активации) все три контура развёртывания (`Cloud SaaS`, `Local Server On-Prem`, `Standalone Desktop`) используют единый самодостаточный конверт **`AxiomaEntitlementEnvelope v1` (`.axlic`)** ([ADR-014](../../decisions/02-tenancy-access-licensing-and-whitelabel.md), эталонная схема [`examples/schemas/axioma-entitlement-envelope.v1.schema.json`](../../examples/schemas/axioma-entitlement-envelope.v1.schema.json)):
 
-- **Канонизация и подпись:** полезная нагрузка `payload` сериализуется строго по **RFC 8785 JCS (`Rfc8785Jcs`, [ADR-003](../../decisions/01-platform-stack-rust-and-3-contours.md))** (сортировка ключей по кодовым единицам UTF-16BE, запрет `float`, целые свыше `2^53 - 1` передаются точными десятичными строками) и подписывается алгоритмом **`PureEdDSA Ed25519`** с поддержкой ротации корневых ключей вендора по `key_id`.
-- **Опора на живое ядро `packages/erp-sdk`:** верификация и хранение работают напрямую поверх классов `LicenseVerifier`, `Ed25519LicenseVerifier` (`packages/axioma_core/lib/src/licensing/license_verifier.dart`), `OfflineLease` (`offline_lease.dart`), `EntitlementStateMachine` (`entitlement_state_machine.dart`), `EntitlementGate` (`packages/axioma_plugins`), а также физических таблиц `lic_state` (`sys_schema.dart`) и `regc_channel_subscription` (`regc_schema.dart`). В Cloud SaaS порт `EntitlementPort` реализуется адаптером `TarifflerCloudAdapter` (выпускающим свежий подписанный срез из `trf_*`), а в On-Prem / Air-Gap / Standalone — локальным файловым стором `.axlic`.
+- **Единственный эмитент и подписант `.axlic`:** компиляция трёх плоскостей и наложение подписи `PureEdDSA Ed25519` выполняются **исключительно в `apps/control-plane` (`AxlicIssuerService`)**, который потребляет подписанный срез Плоскости C `SignedSnapshot` (`entitlement.snapshot.v1` с коммерческим `policy_epoch`) из `Tariffler` (`SignedSnapshotExporter`), соединяя его с привязкой экземпляра Плоскости A (`instanceId`, `3/5` `hwBinding`) и подпиской Плоскости B (`regc_channel_subscription`). Сам сервис `Tariffler` остаётся продуктово-нейтральным и не выпускает файлы `.axlic` напрямую.
+- **Канонизация и подпись:** полезная нагрузка `payload` сериализуется строго по **RFC 8785 JCS (`Rfc8785Jcs`, [ADR-003](../../decisions/01-platform-stack-rust-and-3-contours.md))** (сортировка ключей по кодовым единицам UTF-16BE, запрет `float`, целые свыше `2^53 - 1` передаются точными десятичными строками) и подписывается **`PureEdDSA Ed25519`** (тестовый открытый ключ `keyId = "axioma-lic-ed25519-2026-q4"` в Base64: `F9Hg7VbhXvAxW3kvhHR79vCTn16ZQqgtNS7CN2biCnE=`).
+- **Монотонный анти-откат `envelopeSeq` (порядок `7 -> 8 -> 7`):** каждое обновление прав инкрементирует `payload.envelopeSeq >= 1` для пары `(accountId, planeAInstance.instanceId)`, а верификатор хранит `last_accepted_envelope_seq` (в `cp_entitlement_cache` и `lic_state`):
+  1. Сверяется подпись Ed25519 над `Rfc8785Jcs(payload)` и совпадение `planeAInstance.instanceId` с локальным идентификатором инстанса (блокирует перенос `.axlic` между серверами);
+  2. Сценарий `7 -> 8 -> 7`: после приёма `envelopeSeq = 7` и затем обновлённого конверта `envelopeSeq = 8` (например, с отзывом слота или снижением квоты) попытка повторно загрузить старый валидно подписанный файл с `envelopeSeq = 7 < 8` **детерминированно отклоняется** (`ERR_AXLIC_SEQ_ROLLBACK` / `403`) независимо от системных часов и поля `issuedAt`; повторная подача `envelopeSeq == 8` с тем же `SHA-256(JCS(payload))` обрабатывается как идемпотентный `NOOP`, а с иным хешем — переводит узел в `TAMPER_FAIL_CLOSED`.
+- **Опора на живое ядро `packages/erp-sdk`:** верификация и хранение работают напрямую поверх классов `LicenseVerifier`, `Ed25519LicenseVerifier` (`packages/axioma_core/lib/src/licensing/license_verifier.dart`), `OfflineLease` (`offline_lease.dart`), `EntitlementStateMachine` (`entitlement_state_machine.dart`), `EntitlementGate` (`packages/axioma_plugins`), а также таблиц `lic_state` (`sys_schema.dart`), `cp_entitlement_cache` и `regc_channel_subscription` (`regc_schema.dart`).
 
 ### Каноническая JSON-структура конверта `.axlic`
 
@@ -19,28 +23,31 @@
   "envelopeVersion": 1,
   "keyId": "axioma-lic-ed25519-2026-q4",
   "payload": {
-    "accountId": "01JEC9M4R8W2X7K5N3P6Q1V8YZ",
+    "schema": "axioma.entitlement.envelope.v1",
     "envelopeId": "01JEC9P0A4B8C2D6E1F5G9H3JK",
+    "envelopeSeq": 5,
+    "accountId": "01JEC9Q7K1M4N8P2R6S9T3V5WX",
     "issuedAt": "2026-12-03T18:00:00Z",
     "planeAInstance": {
       "contour": "onprem_enterprise",
+      "instanceId": "inst_01JEC9Q7K1M4N8P2R6S9T3V5WX",
+      "leaseMode": "annual_subscription",
       "expiresAt": "2027-12-03T23:59:59Z",
       "graceDays": 14,
+      "warnBeforeDays": 14,
+      "monotonicClockAnchorEpochSec": 1796320800,
       "hwBinding": {
         "installSaltHex": "9f86d081884c7d659a2feaa0c55ad015",
         "thresholdK": 3,
         "totalN": 5,
         "traitDigests": [
-          "os_machine_id:sha256:...",
-          "smbios_uuid:sha256:...",
-          "cpu_topology:sha256:...",
-          "boot_volume_uuid:sha256:...",
-          "primary_nic_pcie:sha256:..."
+          "os_machine_id:sha256:9f867d75b99dac5910637772fe33ab4eb9936501a28f7363a5a8f2257e8aa053",
+          "smbios_uuid:sha256:fa224747238eaed025103740eaf82a51d3da4e6c4c8c54553c3f2058ac407963",
+          "cpu_topology:sha256:3a5e55179105221b1d016bf92d5f32f54b1f3e8fa70a4f1f1d926b009c5b3f3d",
+          "boot_volume_uuid:sha256:764be05e143f104258aa97ae67a90d06664721afb3bcca82fdb971b0b79a95b1",
+          "primary_nic_pcie:sha256:47a1169885a6bb27ec2b6fb556bf9078dd3060c07a9dd6f5de36afb1e76054f5"
         ]
-      },
-      "leaseMode": "annual_subscription",
-      "monotonicClockAnchorEpochSec": 1796320800,
-      "warnBeforeDays": 14
+      }
     },
     "planeBRegcontent": {
       "channels": [
@@ -50,32 +57,34 @@
         "edo-fns-5-03",
         "cbr-classifiers"
       ],
+      "updatesUntil": "2027-12-03T23:59:59Z",
       "lawWatchDeltasEnabled": true,
-      "tksSubmissionOrgsQuota": 5,
-      "tksSubmissionProvider": "astral_oem_primary",
-      "updatesUntil": "2027-12-03T23:59:59Z"
+      "tksSubmissionProvider": "offline_xml_pdf417_only",
+      "tksSubmissionOrgsQuota": 10,
+      "stalePackReadWriteAllowed": true
     },
     "planeCTariffler": {
+      "assignmentRevisionId": "trf_rev_01JEC9R2T5V8W1X4Y7Z0A3B6C9",
+      "tarifflerPolicyEpoch": 4,
+      "fundingMode": "direct",
       "activeSlots": [
         "app:accounting",
         "conf:trade_warehouse",
         "conf:payroll_zup",
+        "conf:construction",
         "conf:holding_vgo",
         "addon:local_ai_airgap"
       ],
-      "airgapLocalAiEd25519Pub": "base64url:...",
-      "assignmentRevisionId": "trf_rev_01JEC9N8Z1...",
-      "fundingMode": "direct",
+      "airgapLocalAiEd25519Pub": "F+f/1VMF/CdnWY6flYpC7QEVLwKNaEO6vS8RIaugFV0=",
       "quotas": {
         "maxActiveOrgs": 10,
         "maxConcurrentSeats": 25,
         "maxStorageBytes": "107374182400",
-        "monthlyAiCreditsMinor": "5000000"
+        "monthlyAiCreditsMinor": "0"
       }
-    },
-    "schema": "axioma.entitlement.envelope.v1"
+    }
   },
-  "signatureEd25519": "base64url:..."
+  "signatureEd25519": "npkqnnIeUF0TJSK0uMoliQm5HsHls0FiWUk6JdnN4BF7moezgsvWZCyJiFqIBAUlJtIOFz6UknzoMCNqM9XrBg=="
 }
 ```
 
@@ -114,7 +123,7 @@
 Плоскость B заменяет концепцию «1С:ИТС» чистой моделью `Rules-as-Data` поверх верификатора 4-ролевого Ed25519 TUF `RegulatoryClient` (`packages/axioma_regcontent`, таблица `regc_channel_subscription`):
 
 1. **Контент активной подписки (`updatesUntil >= package.publishedAt`):**
-   - федеральный базовый канал **`ru-federal-2026+`** (ставки НДС **22%** / `22/122` по 425-ФЗ, строка `5б` СФ/УПД `5.03` по ПП № 26, порог УСН **20 млн ₽** по 228-ФЗ и ставки `5%/7%`, 5-ступенчатый НДФЛ `13–22%` + северная база код `2006`, тарифы взносов МСП № 4125-р, производственные календари, XSD-маппинги и полный AST контрольных соотношений ФНС `KsRuleAst`, [ADR-029](../../decisions/04-tax-fsbu-regcloud-and-ens.md));
+   - федеральный базовый канал **`ru-federal-2026+`** (ставки НДС **22%** / `22/122` по 425-ФЗ, строка `5б` СФ/УПД `5.03` по ПП № 26, порог УСН **20 млн ₽** по 425-ФЗ / 176-ФЗ с 2026 г. с пролонгацией на 2027–2029 гг. по 228-ФЗ и ставки `5%/7%`, 5-ступенчатый НДФЛ `13–22%` + северная база код `2006`, тарифы взносов МСП № 4125-р, производственные календари, XSD-маппинги и полный AST контрольных соотношений ФНС `KsRuleAst`, [ADR-029](../../decisions/04-tax-fsbu-regcloud-and-ens.md));
    - региональные оверлеи **`ru-regional-<code_77..>`** (пониженные ставки УСН субъектов РФ, стоимость патентов ПСН, региональные прожиточные минимумы для удержаний ФССП по 229-ФЗ и коэффициенты РК/СН);
    - оперативные Clean-Room дельты **`Law Watch Agent`** (проверенные на `500-Profile Shadow Polygon` и подписанные аппаратным `YubiKey Ed25519`, [ADR-030](../../decisions/04-tax-fsbu-regcloud-and-ens.md));
    - облачный канал сдачи отчётности **`TaxSubmissionPort`** (квота подключённых ИНН `tksSubmissionOrgsQuota` через OEM `Astral.Platform` и резервный `Контур.Экстерн` со сторожевыми таймерами `6 + 5` р.д., [ADR-031](../../decisions/04-tax-fsbu-regcloud-and-ens.md)).
@@ -126,7 +135,7 @@
 
 ## 4. Плоскость C (`plane_c_tariffler`): Ортогональные слоты `Tariffler`, конфигурации `RegHub` и биллинг `ControLLM`
 
-Коммерческая матрица в облаке управляется битемпоральным ядром `packages/tariffler` (репозиторий из `37` таблиц `trf_*` на диапазонах `tstzrange` + `int8range`, ревизии назначений `trf_assignment_revisions`, счётчики `SeatOccupancy` и `StorageGauge`, конечные гранты `FiniteGrants`) с компиляцией детерминированного среза в `planeCTariffler` конверта `.axlic`.
+Коммерческая матрица в облаке управляется битемпоральным ядром `packages/tariffler` (репозиторий из `37` таблиц `trf_*` на диапазонах `tstzrange` + `int8range`, ревизии назначений `trf_assignment_revisions`, счётчики `SeatOccupancy` и `StorageGauge`, конечные гранты `FiniteGrants`), экспортирующим канонический срез `SignedSnapshotExporter` (`entitlement.snapshot.v1` с монотонным `policy_epoch`), который сервис `AxlicIssuerService` в `apps/control-plane` компилирует в блок `planeCTariffler` (`tarifflerPolicyEpoch`) подписанного конверта `.axlic`.
 
 ### 4.1 Полная матрица ортогональных слотов `Tariffler`
 

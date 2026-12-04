@@ -15,7 +15,11 @@ erDiagram
     tax_vat_invoice ||--o{ tax_vat_sales_book : "col 11a (line 5b) & 14a/17a"
     tax_vat_invoice ||--o{ tax_vat_purchase_book : "col 7a (advance 76.AB) & 3y window"
     tax_usn_kudir_lot_lattice ||--o{ tax_usn_kudir_entry : "emits GOODS_COST + separate INPUT_VAT"
+    tax_declaration_snapshot ||--|{ tax_declaration_file : "packs NO_NDS + NO_NDS.8/9/81/91 (prizn_sved)"
+    tax_declaration_snapshot ||--o{ tax_ks_finding : "records KsRuleAst verdicts"
     tax_declaration_snapshot ||--o{ tax_submission_outbox : "transmits via Astral / Kontur / PDF417"
+    tax_declaration_snapshot ||--o{ tks_docflow : "tracks PDO -> FNS -> AIS Nalog-3"
+    tks_docflow ||--o{ tks_demand : "monitors 6wd receipt & 5wd ON_OTTRNDS 5.04"
     ens_ledger_6890 }o--|| ens_reconciliation_run : "4-pass bipartite match (1160082 + 1120502)"
 ```
 
@@ -176,33 +180,145 @@ CREATE TABLE tax_usn_kudir_entry (
 CREATE INDEX tax_usn_kudir_year_date_idx ON tax_usn_kudir_entry (org_id, book_section, tax_year, operation_date, id);
 
 -- =============================================================================
--- 6. Запечатанный снимок декларации / расчёта ФНС, СФР и БФО (ADR-029, ADR-073)
+-- 6. Иммутабельная WORM-квитанция запечатанной декларации ФНС, СФР и БФО (ADR-029, ADR-073)
+-- Фиксирует полный крипто-провенанс расчёта: федеральный пакет + стек региональных оверлеев,
+-- версии движка/XSD/KS AST, точку отсечения знаний, дайджест входов, ячейки и ручные правки!
 -- =============================================================================
 CREATE TABLE tax_declaration_snapshot (
+    id                           TEXT COLLATE "C" NOT NULL,
+    org_id                       TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    knd_code                     TEXT COLLATE "C" NOT NULL, -- '1151001' (НДС 5.12), '1152017' (УСН), '1151006', '1151100', '1151111', '1110355', '1169010', '0710099' (БФО 5.11), 'EFS1'
+    xsd_version                  TEXT COLLATE "C" NOT NULL,
+    period_code                  TEXT COLLATE "C" NOT NULL,
+    correction_no                INTEGER          NOT NULL DEFAULT 0 CHECK (correction_no >= 0),
+    base_snapshot_id             TEXT COLLATE "C",          -- Ссылка на первичный снимок при уточнённой декларации (correction_no > 0)
+    federal_pack_id              TEXT COLLATE "C" NOT NULL REFERENCES regc_package (id),
+    federal_pack_sha256          TEXT COLLATE "C" NOT NULL CHECK (federal_pack_sha256 ~ '^[0-9a-f]{64}$'),
+    regional_overlays_jcs        TEXT COLLATE "C" NOT NULL DEFAULT '[]', -- Отсортированный RFC 8785 JCS массив [{packId, version, manifestSha256, populatedSlots}]
+    engine_version               TEXT COLLATE "C" NOT NULL, -- SemVer вычислителя DeclarativeXmlEngine / erp-sdk
+    xsd_sha256                   TEXT COLLATE "C" NOT NULL CHECK (xsd_sha256 ~ '^[0-9a-f]{64}$'),
+    ks_ast_sha256                TEXT COLLATE "C" NOT NULL CHECK (ks_ast_sha256 ~ '^[0-9a-f]{64}$'),
+    knowledge_cutoff_at          BIGINT           NOT NULL, -- Битемпоральный срез НПА и учётных данных (unix_epoch_ms)
+    input_snapshot_sha256        TEXT COLLATE "C" NOT NULL CHECK (input_snapshot_sha256 ~ '^[0-9a-f]{64}$'),
+    computed_cells_jcs           TEXT COLLATE "C" NOT NULL DEFAULT '{}', -- Рассчитанные строки по данным учёта
+    manual_overrides_jcs         TEXT COLLATE "C" NOT NULL DEFAULT '[]', -- Аудиторский след ручных корректировок ячеек с автором и причиной
+    exported_stale_pack          BOOLEAN          NOT NULL DEFAULT FALSE, -- TRUE при выпуске после updatesUntil по INV-REGC-9
+    ks_critical_refusal_count    INTEGER          NOT NULL DEFAULT 0 CHECK (ks_critical_refusal_count >= 0),
+    ks_warnings_jcs              TEXT COLLATE "C" NOT NULL DEFAULT '[]',
+    xml_win1251_vaulter_ref      TEXT COLLATE "C",          -- Проверено в crates/aifina-xml-xsd (обязателен вне DRAFT)
+    xml_sha256_hex               TEXT COLLATE "C",
+    pdf417_print_vaulter_ref     TEXT COLLATE "C",          -- Сформировано в crates/aifina-render (Typst)
+    signed_container_vaulter_ref TEXT COLLATE "C",          -- Запечатанный транспортный контейнер ТКС с ГОСТ УКЭП в Vaulter
+    status                       TEXT COLLATE "C" NOT NULL DEFAULT 'DRAFT'
+        CHECK (status IN ('DRAFT', 'DRAFT_CHECKED', 'READY_FOR_SIGN', 'SIGNED_QUEUED', 'ACCEPTED_BY_AUTHORITY', 'REJECTED')),
+    created_at                   BIGINT           NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE (org_id, id),
+    FOREIGN KEY (org_id, base_snapshot_id) REFERENCES tax_declaration_snapshot (org_id, id) ON DELETE RESTRICT,
+    CHECK (correction_no = 0 OR base_snapshot_id IS NOT NULL),
+    CHECK (status = 'DRAFT' OR (xml_win1251_vaulter_ref IS NOT NULL AND xml_sha256_hex IS NOT NULL)),
+    -- Подписание физически запрещено при наличии критических ошибок КС ФНС (Приказы № 164@ / № 19@):
+    CHECK (status IN ('DRAFT', 'DRAFT_CHECKED', 'REJECTED') OR ks_critical_refusal_count = 0)
+);
+
+-- WORM-замок квитанции декларации после выхода из 'DRAFT' (запрет любых DELETE и запрет мутации расчётных/провенанс-полей):
+CREATE OR REPLACE FUNCTION fn_worm_freeze_tax_declaration_snapshot()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'ERR_WORM_IMMUTABLE: DELETE on tax_declaration_snapshot is strictly prohibited'
+            USING ERRCODE = '55000';
+    END IF;
+    IF OLD.status <> 'DRAFT' AND (
+        NEW.status = 'DRAFT'
+        OR NEW.federal_pack_id <> OLD.federal_pack_id
+        OR NEW.federal_pack_sha256 <> OLD.federal_pack_sha256
+        OR NEW.regional_overlays_jcs <> OLD.regional_overlays_jcs
+        OR NEW.engine_version <> OLD.engine_version
+        OR NEW.xsd_sha256 <> OLD.xsd_sha256
+        OR NEW.ks_ast_sha256 <> OLD.ks_ast_sha256
+        OR NEW.knowledge_cutoff_at <> OLD.knowledge_cutoff_at
+        OR NEW.input_snapshot_sha256 <> OLD.input_snapshot_sha256
+        OR NEW.computed_cells_jcs <> OLD.computed_cells_jcs
+        OR NEW.manual_overrides_jcs <> OLD.manual_overrides_jcs
+        OR NEW.exported_stale_pack <> OLD.exported_stale_pack
+        OR COALESCE(NEW.xml_sha256_hex, '') <> COALESCE(OLD.xml_sha256_hex, '')
+        OR COALESCE(NEW.base_snapshot_id, '') <> COALESCE(OLD.base_snapshot_id, '')
+    ) THEN
+        RAISE EXCEPTION 'ERR_WORM_IMMUTABLE: tax_declaration_snapshot % is WORM-frozen once status <> DRAFT', OLD.id
+            USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_worm_tax_declaration_snapshot
+    BEFORE UPDATE OR DELETE ON tax_declaration_snapshot
+    FOR EACH ROW EXECUTE FUNCTION fn_worm_freeze_tax_declaration_snapshot();
+
+-- =============================================================================
+-- 6a. Многофайловый состав декларации (НДС 5.12: NO_NDS + NO_NDS.8/9/81/91 с ПризнСвед, ADR-029)
+-- =============================================================================
+CREATE TABLE tax_declaration_file (
     id                          TEXT COLLATE "C" NOT NULL,
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
-    knd_code                    TEXT COLLATE "C" NOT NULL, -- '1151001' (НДС 5.12), '1152017' (УСН), '1151006', '1151100', '1151111', '1110355', '1169010', '0710099' (БФО 5.11), 'EFS1'
-    xsd_version                 TEXT COLLATE "C" NOT NULL,
-    period_code                 TEXT COLLATE "C" NOT NULL,
-    correction_no               INTEGER          NOT NULL DEFAULT 0 CHECK (correction_no >= 0),
-    atcp_package_id             TEXT COLLATE "C" NOT NULL REFERENCES regc_package (id),
-    knowledge_at                BIGINT           NOT NULL,
-    ks_critical_refusal_count   INTEGER          NOT NULL DEFAULT 0,
-    ks_warnings_jcs             TEXT COLLATE "C" NOT NULL DEFAULT '[]',
-    xml_win1251_vaulter_ref     TEXT COLLATE "C" NOT NULL, -- Проверено в crates/aifina-xml-xsd
-    xml_sha256_hex              TEXT COLLATE "C" NOT NULL,
-    pdf417_print_vaulter_ref    TEXT COLLATE "C",          -- Сформировано в crates/aifina-render (Typst)
-    status                      TEXT COLLATE "C" NOT NULL
-        CHECK (status IN ('DRAFT_CHECKED', 'READY_FOR_SIGN', 'SIGNED_QUEUED', 'ACCEPTED_BY_AUTHORITY', 'REJECTED')),
+    snapshot_id                 TEXT COLLATE "C" NOT NULL,
+    file_role                   TEXT COLLATE "C" NOT NULL
+        CHECK (file_role IN (
+            'MAIN_NO_NDS', 'SEC8_PURCHASE_BOOK', 'SEC81_PURCHASE_ADD_SHEET',
+            'SEC9_SALES_BOOK', 'SEC91_SALES_ADD_SHEET', 'SEC10_JOURNAL_ISSUED',
+            'SEC11_JOURNAL_RECEIVED', 'SEC12_NON_PAYER_173_5', 'SINGLE_RETURN_XML'
+        )),
+    file_id_prefix              TEXT COLLATE "C" NOT NULL, -- 'NO_NDS', 'NO_NDS.8', 'NO_NDS.9', 'NO_NDS.81', 'NO_NDS.91', 'NO_USN', 'UT_UVEDISCHSUM'
+    fns_file_id                 TEXT COLLATE "C" NOT NULL, -- Канонический ИдФайл ФНС (до 255 симв. без расширения)
+    encoding                    TEXT COLLATE "C" NOT NULL DEFAULT 'windows-1251'
+        CHECK (encoding IN ('windows-1251', 'UTF-8')),
+    xsd_path                    TEXT COLLATE "C" NOT NULL,
+    xsd_sha256                  TEXT COLLATE "C" NOT NULL CHECK (xsd_sha256 ~ '^[0-9a-f]{64}$'),
+    prizn_sved                  TEXT COLLATE "C"
+        CHECK (prizn_sved IS NULL OR prizn_sved IN ('0', '1')), -- ПризнСвед8/81/9/91 на уточнёнке: '1' = ранее представлены, '0' = актуальная выгрузка
+    row_count                   BIGINT           NOT NULL DEFAULT 0 CHECK (row_count >= 0),
+    xml_bytes_size              BIGINT           NOT NULL CHECK (xml_bytes_size > 0),
+    xml_sha256_hex              TEXT COLLATE "C" NOT NULL CHECK (xml_sha256_hex ~ '^[0-9a-f]{64}$'),
+    xml_vaulter_ref             TEXT COLLATE "C" NOT NULL,
+    xsd_validated_at            BIGINT           NOT NULL,
     created_at                  BIGINT           NOT NULL,
     PRIMARY KEY (id),
     UNIQUE (org_id, id),
-    -- Подписание физически запрещено при наличии критических ошибок КС ФНС (Приказы № 164@ / № 19@):
-    CHECK (status IN ('DRAFT_CHECKED', 'REJECTED') OR ks_critical_refusal_count = 0)
+    UNIQUE (org_id, snapshot_id, fns_file_id),
+    FOREIGN KEY (org_id, snapshot_id) REFERENCES tax_declaration_snapshot (org_id, id) ON DELETE RESTRICT
 );
+CREATE INDEX tax_decl_file_snapshot_idx ON tax_declaration_file (org_id, snapshot_id, file_role);
 
 -- =============================================================================
--- 7. Очередь отправки отчётности и сторожевых таймеров требований ТКС (ADR-031)
+-- 6b. Детальный протокол проверки контрольных соотношений KsRuleAst в Dart (ADR-029, ADR-073)
+-- =============================================================================
+CREATE TABLE tax_ks_finding (
+    id                          TEXT COLLATE "C" PRIMARY KEY,
+    org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    snapshot_id                 TEXT COLLATE "C" NOT NULL,
+    ks_id                       TEXT COLLATE "C" NOT NULL, -- e.g. 'KS-NDS-1_27-R3-EQ-R9', 'KS-ENS-19-NO-DUP-DECL'
+    norm_ref                    TEXT             NOT NULL,
+    severity                    TEXT COLLATE "C" NOT NULL
+        CHECK (severity IN ('critical_refusal', 'audit_risk_warning')),
+    verdict                     TEXT COLLATE "C" NOT NULL
+        CHECK (verdict IN ('PASSED', 'VIOLATED', 'SKIPPED_WHEN_FALSE')),
+    left_value_minor            BIGINT,
+    right_value_minor           BIGINT,
+    abs_delta_minor             BIGINT,
+    tolerance_minor             BIGINT           NOT NULL DEFAULT 0 CHECK (tolerance_minor >= 0),
+    cell_refs_jcs               TEXT COLLATE "C" NOT NULL DEFAULT '[]',
+    message_ru                  TEXT             NOT NULL,
+    evaluated_at                BIGINT           NOT NULL,
+    UNIQUE (org_id, snapshot_id, ks_id),
+    FOREIGN KEY (org_id, snapshot_id) REFERENCES tax_declaration_snapshot (org_id, id) ON DELETE RESTRICT
+);
+CREATE INDEX tax_ks_finding_violated_idx
+    ON tax_ks_finding (org_id, snapshot_id, severity)
+    WHERE verdict = 'VIOLATED';
+
+-- =============================================================================
+-- 7. Очередь отправки отчётности ТКС (ADR-031)
 -- =============================================================================
 CREATE TABLE tax_submission_outbox (
     id                          TEXT COLLATE "C" PRIMARY KEY,
@@ -230,6 +346,90 @@ CREATE TABLE tax_submission_outbox (
 );
 CREATE INDEX tax_submission_sla_idx
     ON tax_submission_outbox (org_id, tks_status, sla_receipt_6wd_due_on);
+
+-- =============================================================================
+-- 7a. Юридический журнал электронного документооборота ТКС (SENT_PDO -> ACCEPTED_BY_FNS -> ENTERED_AIS_NALOG3)
+-- Используется предикатом KsRuleAst docflow_exists(knd, periodKeyExpr, states) по Приказу № ЕД-7-15/19@!
+-- =============================================================================
+CREATE TABLE tks_docflow (
+    id                          TEXT COLLATE "C" NOT NULL,
+    org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    snapshot_id                 TEXT COLLATE "C",
+    submission_outbox_id        TEXT COLLATE "C",
+    knd_code                    TEXT COLLATE "C" NOT NULL,
+    period_key                  TEXT COLLATE "C" NOT NULL, -- '2026-Q1', '2026-M03', '2026-Y'
+    correction_no               INTEGER          NOT NULL DEFAULT 0 CHECK (correction_no >= 0),
+    adapter_code                TEXT COLLATE "C" NOT NULL
+        CHECK (adapter_code IN ('ASTRAL_PLATFORM', 'KONTUR_EXTERN', 'STANDALONE_XML_PDF417')),
+    authority_kind              TEXT COLLATE "C" NOT NULL
+        CHECK (authority_kind IN ('FNS', 'SFR', 'ROSSTAT')),
+    authority_code              TEXT COLLATE "C" NOT NULL,
+    external_docflow_id         TEXT COLLATE "C",
+    docflow_state               TEXT COLLATE "C" NOT NULL
+        CHECK (docflow_state IN (
+            'STAGED', 'SENT_PDO', 'ACCEPTED_BY_FNS',
+            'REJECTED_BY_FNS', 'ENTERED_AIS_NALOG3', 'EXPORTED_OFFLINE'
+        )),
+    pdo_confirmed_at            BIGINT,                    -- Квитанция ПДО спецоператора (юридический факт представления до 23:59)
+    receipt_accepted_at         BIGINT,                    -- Квитанция о приёме / Уведомление об отказе
+    entered_ais_at              BIGINT,                    -- Извещение о вводе в АИС «Налог-3»
+    rejection_codes_jcs         TEXT COLLATE "C" NOT NULL DEFAULT '[]',
+    mchd_guid                   TEXT COLLATE "C",
+    ukep_signature_id           TEXT COLLATE "C",
+    transport_archive_vaulter_ref TEXT COLLATE "C" NOT NULL, -- Legal Hold >= 6 лет в Vaulter
+    created_at                  BIGINT           NOT NULL,
+    updated_at                  BIGINT           NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE (org_id, id),
+    FOREIGN KEY (org_id, snapshot_id) REFERENCES tax_declaration_snapshot (org_id, id) ON DELETE RESTRICT
+);
+CREATE INDEX tks_docflow_ks_lookup_idx
+    ON tks_docflow (org_id, knd_code, period_key, docflow_state);
+
+-- =============================================================================
+-- 7b. Входящие Требования ФНС (КНД 1165050): сторожевой таймер 6 р.д. квитанции и 5/10 р.д. ответа ON_OTTRNDS 5.04
+-- =============================================================================
+CREATE TABLE tks_demand (
+    id                          TEXT COLLATE "C" NOT NULL,
+    org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    docflow_id                  TEXT COLLATE "C",
+    related_snapshot_id         TEXT COLLATE "C",
+    demand_knd                  TEXT COLLATE "C" NOT NULL DEFAULT '1165050',
+    demand_number               TEXT COLLATE "C" NOT NULL,
+    demand_date                 TEXT COLLATE "C" NOT NULL CHECK (length(demand_date) = 10),
+    legal_basis_kind            TEXT COLLATE "C" NOT NULL
+        CHECK (legal_basis_kind IN ('ART88_VAT_GAP', 'ART88_CAMERAL_OTHER', 'ART93_DOCS_AUDIT', 'ART93_1_COUNTER_CHECK')),
+    vat_discrepancy_codes_jcs   TEXT COLLATE "C" NOT NULL DEFAULT '[]', -- Коды ошибок АСК НДС-2 1..9 (вкл. 4(а,б))
+    received_via_tks_at         BIGINT           NOT NULL,
+    receipt_6wd_due_on          TEXT COLLATE "C" NOT NULL CHECK (length(receipt_6wd_due_on) = 10), -- п. 5.1 ст. 23 НК РФ (защита от блока счёта ст. 76 НК РФ!)
+    receipt_acked_at            BIGINT,
+    answer_due_on               TEXT COLLATE "C" NOT NULL CHECK (length(answer_due_on) = 10),     -- 5 р.д. п. 3 ст. 88 / 10 р.д. ст. 93 НК РФ
+    extension_1125045_sent_at   BIGINT,
+    response_format             TEXT COLLATE "C"
+        CHECK (response_format IS NULL OR response_format IN ('ON_OTTRNDS_504_1160200', 'ON_DOCNPNO_503', 'AMENDED_RETURN_CORR')),
+    demand_state                TEXT COLLATE "C" NOT NULL DEFAULT 'RECEIVED_PENDING_RECEIPT_6WD'
+        CHECK (demand_state IN (
+            'RECEIVED_PENDING_RECEIPT_6WD', 'RECEIPT_SENT_PREPARING_ANSWER',
+            'ANSWER_SENT_COMPLETED', 'OVERDUE_RISK_76NK'
+        )),
+    demand_pdf_xml_vaulter_ref  TEXT COLLATE "C" NOT NULL,
+    answer_vaulter_ref          TEXT COLLATE "C",
+    created_at                  BIGINT           NOT NULL,
+    updated_at                  BIGINT           NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE (org_id, id),
+    FOREIGN KEY (org_id, docflow_id)          REFERENCES tks_docflow              (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, related_snapshot_id) REFERENCES tax_declaration_snapshot (org_id, id) ON DELETE RESTRICT
+);
+CREATE INDEX tks_demand_sla_watchdog_idx
+    ON tks_demand (org_id, demand_state, receipt_6wd_due_on, answer_due_on);
+
+-- Парные политики PG 19 ENABLE + FORCE RLS (axg_tenant AS RESTRICTIVE + axg_scope_* AS PERMISSIVE, DDL 00 §4):
+CALL axioma.install_paired_force_rls('public', 'tax_declaration_snapshot', 'org_id', NULL, NULL, FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'tax_declaration_file',     'org_id', NULL, NULL, TRUE,  FALSE);
+CALL axioma.install_paired_force_rls('public', 'tax_ks_finding',           'org_id', NULL, NULL, TRUE,  FALSE);
+CALL axioma.install_paired_force_rls('public', 'tks_docflow',              'org_id', NULL, NULL, FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'tks_demand',               'org_id', NULL, NULL, FALSE, FALSE);
 
 -- =============================================================================
 -- 8. Двухсубсчётный регистр ЕНС: свободное сальдо 68.90 и резерв 68.90.R (ADR-032)

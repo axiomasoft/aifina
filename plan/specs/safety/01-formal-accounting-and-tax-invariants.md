@@ -27,10 +27,10 @@
 | **`I1a`** | Партиционированный баланс балансовых счетов (`01..99`) | $\forall (e, b) \in \text{Entry} \times \{\text{RSBU}, \text{MGMT}, \text{MGMT\_ELIM}\}$: $\sum_{l \in \text{Dr}(e,b), \text{cls}=\text{bal}} l.\text{base\_minor} \equiv \sum_{l \in \text{Cr}(e,b), \text{cls}=\text{bal}} l.\text{base\_minor}$ | `Ledger.post` (`BigInt`) + PG 19 `CONSTRAINT TRIGGER ... DEFERRABLE INITIALLY DEFERRED` + SQLite `fin_entry_seal` |
 | **`I1b`** | Изолированный баланс забалансовых счетов (`001..011` + `000.OB`) | $\forall (e, b)$: $\sum_{l \in \text{Dr}(e,b), \text{cls}=\text{off}} l.\text{base\_minor} \equiv \sum_{l \in \text{Cr}(e,b), \text{cls}=\text{off}} l.\text{base\_minor}$ | Запрет корреспонденции `balance ↔ off_balance`; односторонний забаланс идёт строго в паре со счётом-мостом `000.OB` |
 | **`I2`** | `100% Append-Only` WORM-иммутабельность журнала и закрытых периодов | $\forall t_2 > t_1$: $\text{Rows}_{t_1}(T) \subseteq \text{Rows}_{t_2}(T)$ побайтово для $T \in \{\text{fin\_journal\_*}, \text{sys\_audit\_record}, \text{agt\_events}\}$; $\text{status}(p) = \text{BFO\_APPROVED\_SEALED} \implies \neg \exists \text{Reopen}(p)$ | SQLite `BEFORE UPDATE/DELETE RAISE(ABORT)`, PG 19 `REVOKE UPDATE, DELETE FROM axioma_app` + триггер `ERR_LEDGER_IMMUTABLE` |
-| **`I3`** | Единственность полного сторно и потолок частичных Красных сторно (`is_red_storno`) | (а) $|\{s \in \text{Storno} \mid s.\text{reversal\_of\_id} = e.\text{id}\}| \le 1$; (б) $\forall l_0 \text{ (orig)}$: $\sum_{s.\text{storno\_of}=l_0} |s.\text{base\_minor}| \le l_0.\text{base\_minor}$; (в) $l.\text{is\_red\_storno} \implies l.\text{base\_minor} \le 0 \land l.\text{side} = l_0.\text{side}$ | Частичный индекс `UNIQUE (org_id, book_code, reversal_of_id)`, `CHECK` знака по `is_red_storno` и триггер `I3_STORNO_OVERFLOW` |
+| **`I3`** | Единственность полного сторно и 4-колонный потолок частичных Красных сторно (`is_red_storno`) | (а) $|\{s \in \text{Storno} \mid s.\text{reversal\_of\_id} = e.\text{id}\}| \le 1$; (б) $\forall l_0 \text{ (orig)}, \forall q \in \{\text{amount\_minor}, \text{base\_amount\_minor}, \text{nu\_amount\_minor}, \text{qty\_micro}\}$: $\sum_{s.\text{storno\_of}=l_0} |s.q| \le |l_0.q|$; (в) $l.\text{is\_red\_storno} \implies l.\text{base\_minor} \le 0 \land l.\text{side} = l_0.\text{side}$ (`0` колонок `pr_amount_minor`/`vr_amount_minor`!) | Частичный индекс `UNIQUE (org_id, book_code, reversal_of_id)`, `CHECK` знака по `is_red_storno` и 4-колонный триггер `I3_STORNO_OVERFLOW` |
 | **`INV-FIN-03`** | Копеечный мост сверки `MGMT P&L ↔ RSBU P&L` по 9 кодам `recon_bridge_code` | $\Delta\text{PnL}(g) = \text{PnL}_{\text{MGMT}}(g) - \text{PnL}_{\text{RSBU}}(g) \neq 0 \implies g.\text{recon\_bridge\_code} \notin \{\text{IDENTICAL}, \text{VAT\_EXTRACTION\_BRIDGE}\}$; $\text{PnL}_{\text{MGMT}} - \text{PnL}_{\text{RSBU}} - \sum_{c=3}^{9} \Delta_c \equiv 0$ | Синхронный гейт `PostingPipeline` (`ERR_RECON_BRIDGE_VIOLATION`) + отчёт `fin.profit_reconciliation_bridge` |
 | **`INV-CLOSE-IDEMP`** | Идемпотентность и конвергентность `MonthCloseDAG` (`Stage 0..11`) | $\text{Close}(S, h) = \text{NOOP}$ при $h = h_{\text{prev}}$; при $h' \neq h_{\text{prev}}$: $\text{NetEffect}(\text{Run}_{\text{prev}} \cup \text{RedStorno}(\text{Run}_{\text{prev}}) \cup \text{Run}_{\text{new}}) \equiv \text{FreshClose}(S')$; сальдо `25, 26, 90.09, 91.09` после `Stage 7` $\equiv 0$ | Отпечаток `input_fingerprint` в `fin_period_close_run`, пакетное `is_red_storno = true` в одной ACID-транзакции |
-| **`INV-PBU18-BAL`** | 3-канальное балансовое тождество ПБУ 18/02 (Приказ Минфина № 121н) | $\forall g, c \in \{\text{pnl\_99}, \text{oci\_83}, \text{equity\_84}\}$: $\text{TD}_{g,c} = \text{CV}^{\text{BU}}_{g,c} - \text{CV}^{\text{NU}}_{g,c}$; $\left| \lfloor(\text{EBT}_{\text{BU}} + \text{PermDiff}) \cdot r\rceil - (\text{Tax}_{68.04} + \Delta\text{ONO}_{99} - \Delta\text{ONA}_{99}) \right| \le 1\text{ коп.}$ | `Pbu18BalanceService` на `Stage 9` `MonthCloseDAG` и снапшот `tax_deferred_balance_snap` |
+| **`INV-PBU18-BAL`** | 3-канальное нетавтологическое балансовое тождество ПБУ 18/02 (Приказ Минфина № 121н) | (1) $\text{PermDiff}_{\text{explicit}} = \sum_{l.\text{tax\_diff\_code} \in \text{PERM\_*}} \text{sign}(l)(l.\text{base\_minor} - l.\text{nu\_minor})$ (запрет остаточного плага!); (2) $\forall \text{obj} \in \text{tax\_deferred\_item\_snap}$: $\text{TD}_{\text{open}} + \text{TD}_{\text{orig}} - \text{TD}_{\text{settl}} \equiv \text{TD}_{\text{close}}$ и $\sum_{\text{obj}} \text{TD}_{\text{close}} \equiv \text{TD}_{g,c}$; (3) $\left| \lfloor(\text{EBT}_{\text{BU}} + \text{PermDiff}_{\text{explicit}}) \cdot r\rceil - (\text{Tax}_{68.04} + \Delta\text{ONO}_{99} - \Delta\text{ONA}_{99}) \right| \le 1\text{ коп.}$ | Явная классификация `fin_journal_line.tax_diff_code` + пообъектный снапшот `tax_deferred_item_snap` + сводный `tax_deferred_balance_snap` на `Stage 9` |
 
 ### 2.2 Исполняемые SQL и Dart предикаты контура Главной книги
 
@@ -57,7 +57,7 @@ BEGIN
   IF v_bal_dr <> v_bal_cr THEN RAISE EXCEPTION 'I1a_BALANCE_MISMATCH: dr=% cr=% entry=%', v_bal_dr, v_bal_cr, NEW.id; END IF;
   IF v_off_dr <> v_off_cr THEN RAISE EXCEPTION 'I1b_OFFBALANCE_MISMATCH: dr=% cr=% entry=%', v_off_dr, v_off_cr, NEW.id; END IF;
 
-  -- Проверка потолка частичных красных сторно I3 (base, amount, nu, pr, vr, qty_micro)
+  -- Проверка 4-колонного потолка частичных красных сторно I3 (amount_minor, base_amount_minor, nu_amount_minor, qty_micro; 0 PR/VR колонок!)
   SELECT COUNT(*) INTO v_storno_overflow
   FROM fin_journal_line st
   JOIN fin_journal_line orig ON orig.org_id = st.org_id AND orig.id = st.storno_of_line_id
@@ -66,8 +66,6 @@ BEGIN
       (SELECT COALESCE(SUM(ABS(s2.base_amount_minor)), 0) FROM fin_journal_line s2 WHERE s2.org_id = orig.org_id AND s2.storno_of_line_id = orig.id) > ABS(orig.base_amount_minor)
       OR (SELECT COALESCE(SUM(ABS(s2.amount_minor)), 0) FROM fin_journal_line s2 WHERE s2.org_id = orig.org_id AND s2.storno_of_line_id = orig.id) > ABS(orig.amount_minor)
       OR (SELECT COALESCE(SUM(ABS(s2.nu_amount_minor)), 0) FROM fin_journal_line s2 WHERE s2.org_id = orig.org_id AND s2.storno_of_line_id = orig.id) > ABS(orig.nu_amount_minor)
-      OR (SELECT COALESCE(SUM(ABS(s2.pr_amount_minor)), 0) FROM fin_journal_line s2 WHERE s2.org_id = orig.org_id AND s2.storno_of_line_id = orig.id) > ABS(orig.pr_amount_minor)
-      OR (SELECT COALESCE(SUM(ABS(s2.vr_amount_minor)), 0) FROM fin_journal_line s2 WHERE s2.org_id = orig.org_id AND s2.storno_of_line_id = orig.id) > ABS(orig.vr_amount_minor)
       OR (SELECT COALESCE(SUM(ABS(s2.qty_micro)), 0) FROM fin_journal_line s2 WHERE s2.org_id = orig.org_id AND s2.storno_of_line_id = orig.id) > ABS(orig.qty_micro)
     );
   IF v_storno_overflow > 0 THEN RAISE EXCEPTION 'I3_STORNO_OVERFLOW: entry=%', NEW.id; END IF;
@@ -103,6 +101,38 @@ void assertReconBridgeInvariant({
     throw StateError(
       'ERR_RECON_BRIDGE_VIOLATION: bridge=$bridgeCode requires pre-tax delta=0, got $delta',
     );
+  }
+}
+
+/// Нетавтологическая проверка контрольного тождества п. 20 ПБУ 18/02 (INV-PBU18-BAL):
+/// 1) Perm_Diff собирается СТРОГО по явно размеченным строкам tax_diff_code IN ('PERM_*'),
+///    а НЕ остаточным вычитанием (EBT_NU - EBT_BU), чтобы любая пропущенная в НУ проводка
+///    гарантированно ломала тождество на Stage 9!
+/// 2) Временные разницы 09/77 сверяются пообъектно через tax_deferred_item_snap (ОС, лизинг,
+///    открытая валютная позиция, убыток ст. 283 НК) от возникновения до погашения.
+void assertNonTautologicalPbu18Identity({
+  required BigInt ebtBuMinor,
+  required BigInt explicitPermDiffMinor, // сумма только по PERM_ART270_NONDED / PERM_ART264_CAP_EXCESS / PERM_ART54_PRIOR_YEAR_RATE / PERM_ART251_EXEMPT
+  required int unclassifiedBuNuPnlLinesCount,
+  required BigInt itemSnapClosingTdSumMinor,
+  required BigInt categoryBalanceTdMinor,
+  required BigInt currentTax6804Minor,
+  required BigInt deltaOnoPnl99Minor,
+  required BigInt deltaOnaPnl99Minor,
+  required int profitTaxRateBps,
+}) {
+  if (unclassifiedBuNuPnlLinesCount > 0) {
+    throw StateError('ERR_UNCLASSIFIED_BU_NU_DIFF: $unclassifiedBuNuPnlLinesCount P&L lines lack tax_diff_code');
+  }
+  if (itemSnapClosingTdSumMinor != categoryBalanceTdMinor) {
+    throw StateError('ERR_PBU18_ITEM_SNAP_MISMATCH: items=$itemSnapClosingTdSumMinor != balance=$categoryBalanceTdMinor');
+  }
+  final expectedTaxExpense = BigInt.from(
+    divRounded((ebtBuMinor + explicitPermDiffMinor) * BigInt.from(profitTaxRateBps), BigInt.from(10000), RoundingMode.halfUp),
+  );
+  final actualTaxExpense = currentTax6804Minor + deltaOnoPnl99Minor - deltaOnaPnl99Minor;
+  if ((expectedTaxExpense - actualTaxExpense).abs() > BigInt.one) {
+    throw StateError('ERR_PBU18_IDENTITY_BROKEN: expected=$expectedTaxExpense actual=$actualTaxExpense');
   }
 }
 ```
@@ -195,11 +225,11 @@ void assertReconBridgeInvariant({
 
 | Код | Формальное правило лицензирования, биллинга и авторитета записи | Предикат верификации |
 |---|---|---|
-| **`INV-BILL-1`** | **Единый конверт 3 плоскостей `.axlic` (`AxiomaEntitlementEnvelope v1`):** 100% отказ от `RS256 JWT` в пользу `PureEdDSA Ed25519` поверх `Rfc8785Jcs` для Плоскостей `A` (экземпляр), `B` (`.atcp`) и `C` (`Tariffler`) | `Ed25519.verify(pubKey, utf8.encode(Rfc8785Jcs.encode(payload)), sig) == true` идентично в Cloud, On-Prem и Air-Gap Desktop |
+| **`INV-BILL-1`** | **Единый конверт 3 плоскостей `.axlic` (`AxiomaEntitlementEnvelope v1`):** выпускается исключительно `AxlicIssuerService` (`apps/control-plane`) поверх `PureEdDSA Ed25519` + `Rfc8785Jcs` с защитой от отката `envelopeSeq` (`7 -> 8 -> 7`) | `Ed25519.verify(pubKey, utf8.encode(Rfc8785Jcs.encode(payload)), sig) == true` $\land$ `envelopeSeq >= last_accepted_envelope_seq` $\land$ `planeAInstance.instanceId == localInstanceId` |
 | **`INV-BILL-2`** | **Этика суверенитета данных (`Grace -> Read-Only`):** истечение подписки, даунгрейд квот или смена железа никогда не блокируют открытие БД, чтение, печать ОСВ/первички и полный экспорт `ModeMigration` | Переход `VALID -> GRACE (14d) -> READ_ONLY_*` разрешает 100% `SELECT`, рендер `aifina-render` и `ModeMigration.exportSnapshot()`; `TAMPER_FAIL_CLOSED` срабатывает только при криптографически доказанной подделке подписи/бинаря |
 | **`INV-BILL-3`** | **Неотчуждаемость установленного законодательства (`INV-REGC-9`):** окончание подписки Плоскости `B` останавливает скачивание новых `.atcp`, но никогда не отключает уже установленные пакеты | $\forall t > \text{entitlement\_until}$: установленные записи `tax_rule` / `regc_package` остаются активными с маркировкой `exported_stale_pack` |
 | **`INV-BILL-4`** | **Толерантная привязка железа `K=3 из N=5` и монотонность часов:** плановая замена до 2 компонентов ПК не сбивает лицензию; открутка системных часов назад перехватывается | $|\{i \in 1..5 \mid \text{HMAC}(s, \text{hw}_i) = \text{lic}_i\}| \ge 3 \land t_{\text{os}} \ge \max(t_{\text{tpm}}, \max(\text{fin\_journal\_entry.posted\_at}), t_{\text{hwm}}) - 300\text{s}$ |
-| **`INV-BILL-5`** | **Однонаправленность и неблокирующий карантин `FinBridge`:** `Billium` никогда не передаёт номера счетов РСБУ; невалидный или `v2`-факт паркуется в карантин без остановки курсора, но блокирует `Hard Close` | `finbridge_quarantine(status='OPEN') > 0 => PeriodCloseService.hardClose() == Err(PeriodCloseBlockedByQuarantine)` |
+| **`INV-BILL-5`** | **Однонаправленность, 3-путевая сверка `economicContentSha256` и карантин `FinBridge`:** `==` даёт `noopAlreadyApplied`, `!=` паркуется в `finbridge_quarantine` (`PAYLOAD_CONFLICT_SAME_FACT_REF`) без остановки курсора, блокируя `Hard Close` | `finbridge_quarantine(status='OPEN') > 0 => PeriodCloseService.hardClose() == Err(PeriodCloseBlockedByQuarantine)` |
 | **`INV-BILL-6`** | **Копеечная сверка счёта `62` между `Billium` и `AiFina` (`Δ === 0`):** ежедневное и предзакрытийное равенство открытой ДЗ и незачтённых авансов на едином `cursor_seq` | $\Delta_{62.01} = \text{BilliumOpenAR} - (\text{SaldoDr}_{62.01} - \text{NetFxReval}_{62.01}) \equiv 0 \;\land\; \Delta_{62.02} = \text{BilliumUnappliedCash} - \text{SaldoCr}_{62.02} \equiv 0$ |
 | **`INV-BILL-7`** | **Безутечный 2-раундовый биллинг токенов `ControLLM`:** скользящее резервирование на 2 раунда (`reserve_v2 -> capture_v2 + release_v2`) без зависших резервов при обрыве сети | После прогона `AssistantRecoveryReconciler`: $\sum \text{Captured} \le \sum \text{Reserved} \land \text{OpenOrphanHolds}(t > \text{TTL}) \equiv 0$ |
 | **`INV-AUTH-FENCE-BEFORE-EFFECT`** | **Внешний анкер `RuntimeAuthority` против PITR Split-Brain и клонирования `.aifina`:** ни один внешний эффект (Банк, 54-ФЗ, ЭДО) не исполняется без подтверждения монотонности эпохи во внешнем якоре | Перед запуском воркеров `DurableJobStorage`: `db_writer_epoch == anchor_epoch && db_effect_seq == anchor_high_water_seq` (`cp_runtime_authority_ledger` в Cloud / OS Keychain + `seal.jcs` в On-Prem & Desktop); иначе мгновенный `FENCED_RECONCILIATION_MODE` |

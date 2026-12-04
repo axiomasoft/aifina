@@ -37,7 +37,7 @@ flowchart LR
     subgraph Phase01["Phase 01: Монорепозиторий, crates/aifina-rs, Relic и Anti-Decay CI (parallel = 1)"]
         P11["P1.1 Monorepo Workspace, Skeleton & packages/aifina_ports"]
         P12["P1.2 Rust Workspace + aifina-render (Typst 0.15.1 PDF/A & O(1) ZIP64 XLSX)"]
-        P13["P1.3 aifina-xml-xsd + aifina-crypto-gost (XSD/KS, CAdES-X, MChD 003, StorageSafetyGate)"]
+        P13["P1.3 aifina-xml-xsd + aifina-crypto-gost (XSD/GNIVC, CAdES-X, MChD 003, StorageSafetyGate)"]
         P14["P1.4 aifina-wasm-host + aifina-olap + aifina-ffi Build Hooks + Axum bwrap Sidecar"]
         P15["P1.5 apps/aifina-server: Relic ^2.0.1, 8-Middleware, RFC 9457, Idempotency & WS"]
         P16["P1.6 Standalone Desktop: sqlite3mc 2.7.1, 3-Slot Keystore, VACUUM INTO & TUF Slot A/B"]

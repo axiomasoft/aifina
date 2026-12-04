@@ -254,11 +254,16 @@ Accepted (2026-12-03) — закрывает `C-21`.
 Ревизия ранней документации вскрыла три несовместимых формата лицензирования (`C-21`): `RS256 JWT` в черновике локального ИИ (`offline-llm-mcp.md`), локальный `OfflineLease` в `erp-sdk` и `EntitlementSnapshot` в облачном `Tariffler`. Одновременно бизнес-модель AiFina требует независимого управления тремя разными продуктовыми сущностями (сам экземпляр программы, подписка на обновления законодательства `.atcp` по аналогии с 1С:ИТС и тарифные квоты/конфигурации) при безусловном соблюдении этического закона владения данными `INV-BILL-2` (данные клиента никогда не берутся в заложники при окончании подписки или апгрейде железа сервера).
 
 ### Decision
-1. **Единый конверт `AxiomaEntitlementEnvelope v1` (`.axlic`):** все три механизма сводятся в единый JSON-контракт, канонизируемый строго по **`Rfc8785Jcs` (`ADR-003`)** и подписываемый алгоритмом **`PureEdDSA Ed25519`** (`RS256 JWT` полностью упраздняется). Конверт верифицируется одними и теми же примитивами в Cloud (выпускается `Tariffler`), On-Prem и Standalone (импортируется файлом `.axlic` при полном отсутствии интернета).
+1. **Единственный владелец выпуска `.axlic` (`AxlicIssuerService`) и монотонная ревизия `envelopeSeq`:**
+   - **Разделение ролей коммерческого каталога и подписанта конверта:** сервис `Tariffler` (`packages/tariffler`) владеет коммерческим каталогом тарифов, ревизиями назначений `trf_assignment_revisions` и экспортером Плоскости C `SignedSnapshotExporter` (`entitlement.snapshot.v1` с монотонным `policy_epoch`), но **не подписывает `.axlic` напрямую**. **Единственным компилятором и криптографическим подписантом** полного 3-плоскостного конверта `AxiomaEntitlementEnvelope v1` (`.axlic`) является `apps/control-plane` (**`AxlicIssuerService`**, алгоритм **`PureEdDSA Ed25519`** над точным UTF-8 потоком **`Rfc8785Jcs(payload)`** по `ADR-003`, ротируемый `keyId` вида `axioma-lic-ed25519-YYYY-qN`, эталонный тестовый публичный ключ `F9Hg7VbhXvAxW3kvhHR79vCTn16ZQqgtNS7CN2biCnE=`; `RS256 JWT` полностью упраздняется).
+   - **Детерминированная защита от переупорядочивания (`envelopeSeq >= 1`):** внутри подписанного `payload` фиксируется строго монотонный счётчик ревизии конверта **`envelopeSeq`** в разрезе `(accountId, planeAInstance.instanceId)`, проверяемый клиентом (`Cloud`, `On-Prem`, `Standalone`) независимо от системных часов `issuedAt` (включая сценарий доставки не по порядку `7 -> 8 -> 7`):
+     - при `incoming.envelopeSeq < stored.envelopeSeq` — детерминированный отказ применения устаревшего конверта (`StaleEnvelopeSeqRejected`, возврат на ревизию `7` после `8` возможен только через выпуск новой ревизии `envelopeSeq = 9`);
+     - при `incoming.envelopeSeq == stored.envelopeSeq` — идемпотентный `NOOP`, если `SHA-256(Rfc8785Jcs(payload))` совпадает с уже применённым, иначе аварийный отказ `TAMPER_FAIL_CLOSED` / конфликт ревизии;
+     - при `incoming.envelopeSeq > stored.envelopeSeq` — атомарное применение конверта и сдвиг `lic_state.envelope_seq`.
 2. **Три ортогональные плоскости внутри `payload` конверта:**
-   - **Плоскость A (`plane_a_instance` — Лицензия экземпляра и толерантная привязка железа `K-of-N`):** задаёт контур (`cloud_saas | on_prem_server | standalone_desktop`), срок аренды (или `perpetual`), `grace_days = 14`, `monotonic_clock_anchor` против открутки системных часов назад и вектор аппаратной привязки **`threshold_k = 3` из `total_n = 5`** солёных отпечатков `HMAC-SHA256(install_salt, trait)` (`OS Machine ID`, `SMBIOS UUID`, `CPU Topology`, `Boot Volume UUID`, `Primary NIC/PCIe Layout`). Плановый апгрейд диска или сетевой карты сохраняет `>= 3/5` совпадений и не сбивает активацию.
-   - **Плоскость B (`plane_b_regcontent` — Подписка на обновления законодательства `.atcp`):** определяет разрешённые TUF-каналы (`rf_tax_2026`, `fsbu_pack`, `edo_fns_5_03`, `cbr_classifiers`) и дату `updates_until`. Действует незыблемый инвариант **`INV-REGC-9`**: истечение подписки останавливает загрузку будущих пакетов `.atcp` и зажигает честный индикатор устаревания норм, но **никогда не удаляет и не отключает уже установленные правила** — учёт и пересчёт прошлых периодов продолжают работать бессрочно.
-   - **Плоскость C (`plane_c_tariffler` — Тарифный план, конфигурации и квоты):** несёт скомпилированный срез ревизии `trf_assignment_revisions` (`slot = 'app:accounting'`, подключённые конфигурации `conf:warehouse`, `conf:payroll`, `conf:consolidation`, `conf:construction`, `funding_mode`, квоты `max_active_orgs`, `max_concurrent_seats`, `max_storage_bytes`, `monthly_ai_credits` для `ControLLM` и публичный ключ `airgap_local_ai_ed25519_pub` для локального On-Prem AI-пакета).
+   - **Плоскость A (`planeAInstance` — Лицензия экземпляра, `instanceId` и толерантная привязка железа `K-of-N`):** задаёт контур (`standalone_solo | smb_team | corp_holding | partner_b2b2c | onprem_enterprise`), идентификатор экземпляра **`instanceId`** (`inst_<ULID>`, обязательный для `standalone_solo` и `onprem_enterprise`, `null` для облачных контуров), режим аренды (`expiresAt` или `perpetual`), `graceDays = 14`, `monotonicClockAnchorEpochSec` против открутки системных часов назад и вектор аппаратной привязки **`thresholdK = 3` из `totalN = 5`** солёных отпечатков `SHA-256` с `installSaltHex` (`os_machine_id`, `smbios_uuid`, `cpu_topology`, `boot_volume_uuid`, `primary_nic_pcie`). Плановый апгрейд диска или сетевой карты сохраняет `>= 3/5` совпадений и не сбивает активацию.
+   - **Плоскость B (`planeBRegcontent` — Подписка на обновления законодательства `.atcp` и ТКС):** определяет разрешённые TUF-каналы (`ru-federal-2026+`, `ru-regional-*`, `fsbu-pack-2025-2027`, `edo-fns-5-03`, `cbr-classifiers`), дату `updatesUntil` и квоту `tksSubmissionOrgsQuota`. Действует незыблемый инвариант **`INV-REGC-9`** (`stalePackReadWriteAllowed: true`): истечение подписки останавливает загрузку будущих пакетов `.atcp` и зажигает честный индикатор устаревания норм, но **никогда не удаляет и не отключает уже установленные правила** — учёт и пересчёт прошлых периодов продолжают работать бессрочно.
+   - **Плоскость C (`planeCTariffler` — Тарифный план, `tarifflerPolicyEpoch`, конфигурации и квоты):** несёт скомпилированный срез ревизии `assignmentRevisionId` (`trf_rev_<ULID>`) и коммерческую эпоху **`tarifflerPolicyEpoch >= 0`** из `SignedSnapshotExporter`, `fundingMode`, активные слоты `activeSlots` (`app:accounting`, `conf:trade_warehouse`, `conf:marketplace_sellers`, `conf:payroll_zup`, `conf:construction`, `conf:holding_vgo`, `conf:resto`, `addon:ai_autopilot`, `addon:local_ai_airgap`, `reghub:plg_*`), квоты `quotas` (`maxActiveOrgs`, `maxConcurrentSeats`, `maxStorageBytes`, `monthlyAiCreditsMinor` для `ControLLM`) и публичный ключ `airgapLocalAiEd25519Pub` для локального On-Prem AI-пакета.
 3. **Машина состояний деградации `INV-BILL-2`:**
    - при истечении срочной лицензии экземпляр переходит `VALID -> GRACE (14 дней полной работы) -> READ_ONLY_EXPIRED`;
    - при замене материнской платы с процессором и диском (`< 3 из 5` признаков железа) — в `DRIFT_READ_ONLY` до офлайн-импорта перепривязанного `.axlic`;
@@ -273,7 +278,7 @@ Accepted (2026-12-03) — закрывает `C-21`.
 - **Блокировка открытия базы или экспорта данных при неоплате подписки:** категорически отвергнута как нарушение базовой этики продукта (`INV-BILL-2`).
 
 ### Affected Modules & Phases
-- `erp-sdk/packages/axioma_core` (`OfflineLease` / `Ed25519LicenseVerifier`), `packages/aifina_ports` (`EntitlementPort`), `modules/ecosystem-bridges` (`TarifflerCloudAdapter`).
+- `apps/control-plane` (`AxlicIssuerService`), `packages/tariffler` (`SignedSnapshotExporter`), `erp-sdk/packages/axioma_core` (`OfflineLease` / `Ed25519LicenseVerifier`), `packages/aifina_ports` (`EntitlementPort`), `modules/ecosystem-bridges` (`TarifflerCloudAdapter`).
 - Фазы: `Phase 02` (конверт `.axlic`, `K-of-N` fingerprint и `EntitlementStateMachine`), `Phase 08` (квоты `ControLLM` и Air-Gap AI ключ).
 
 ---
@@ -288,34 +293,34 @@ Accepted (2026-12-03) — закрывает `DF-18`.
 
 ### Decision
 Поверх существующего механизма `RuntimeAuthority` в `axioma_data` вводится обязательный внешний криптографический анкер эпохи записи и водяного знака внешних эффектов (**`INV-AUTH-FENCE-BEFORE-EFFECT`**):
-1. **Сцепка внутреннего следа БД и внешнего анкера:**
-   - внутри каждой БД ведётся таблица `sys_runtime_lineage` (`lineage_id UUID`, `db_writer_epoch BIGINT`, `last_external_effect_seq BIGINT`, `high_water_hlc`, `fenced_read_only`) наряду с существующей таблицей `sync_authority` (`RuntimeAuthoritySchemaModule`);
+1. **Сцепка внутреннего следа БД, неизменяемого `origin_lineage_id` на командах и внешнего анкера:**
+   - внутри каждой БД ведётся таблица `sys_runtime_lineage` (`lineage_id UUID` — текущий активный писатель экземпляра, `db_writer_epoch BIGINT`, `last_external_effect_seq BIGINT`, `high_water_hlc`, `fenced_read_only`) наряду с существующей таблицей `sync_authority` (`RuntimeAuthoritySchemaModule`); при этом каждая внешняя команда в `sync_outbox` / `fiscal_job` / ТКС в момент постановки в очередь сохраняет **неизменяемый идентификатор породившей линии `origin_lineage_id`**, благодаря чему детерминированный ключ идемпотентности внешнего эффекта **`ExternalEffectIdempotencyKey = sha256('$originLineageId:$orgId:$cmdUlid')`** никогда не меняется при ротации активного `lineage_id` на новом компьютере после утраты старого ПК;
    - в **Cloud SaaS** авторитетный счётчик хранится вне подов Data Plane — в таблице `cp_runtime_authority_ledger` кластера `aifina_cp`, выдающей воркерам краткоживущий подписанный токен **`RuntimeAuthorityToken v1`** (`TTL = 180 с`, Ed25519 + `Rfc8785Jcs`). Любой оркестратор PITR-восстановления первым шагом атомарно инкрементирует `expected_writer_epoch + 1` в `aifina_cp`;
    - в **Local Server On-Prem** и **Standalone Desktop** внешний анкер хранится вне каталога СУБД одновременно в системном хранилище ключей ОС (`DPAPI` / `macOS Keychain` / `libsecret`) и в подписанном файле состояния `/var/lib/aifina-authority/seal.jcs` (или профиле ОС десктопа).
-2. **Барьер старта и режим `FENCED_RECONCILIATION_MODE`:**
-   - при запуске ядра все фоновые воркеры внешних эффектов (Банк, 54-ФЗ, ЭДО, `SyncStorage`) жёстко остановлены до прохождения проверки `RuntimeAuthority`;
-   - если обнаружено отставание базы от внешнего анкера (`db_writer_epoch < expected_writer_epoch` или `last_external_effect_seq < high_water_effect_seq`), база мгновенно переводится в **`FENCED_RECONCILIATION_MODE`** (`fenced_read_only = TRUE`, карантин исходящих очередей);
-   - сервис сверки опрашивает внешние API банков, ОФД и ЭДО строго в режиме чтения по детерминированным ключам идемпотентности `sha256(lineage_id || ':' || org_id || ':' || cmd_ulid)`, помечает фактически исполненные операции статусом `SENT_EXTERNAL_RECONCILED`, формирует акт расхождений для главбуха/администратора и только после явного подтверждения выпускает новую эпоху `writer_epoch + 1`;
-   - если файловая база `.aifina` скопирована на другой компьютер, в сейфе ОС которого отсутствует данный `lineage_id`, она открывается строго в безопасном режиме **`CLONED_INSTANCE_READ_ONLY`** без запуска интеграционных воркеров до явной процедуры перевыпуска нового `lineage_id` со сбросом очереди неотправленных команд.
+2. **Барьер старта и двухэтапное восстановление писателя после утраты ПК (`CLONED_INSTANCE_READ_ONLY -> FENCED_RECONCILIATION_MODE -> ACTIVE_WRITER`):**
+   - при запуске ядра все фоновые воркеры внешних эффектов (Банк, 54-ФЗ, ЭДО, ТКС, `SyncStorage`) жёстко остановлены до прохождения проверки `RuntimeAuthority`;
+   - если обнаружено отставание базы от внешнего анкера (`db_writer_epoch < expected_writer_epoch` или `last_external_effect_seq < high_water_effect_seq`), база мгновенно переводится в **`FENCED_RECONCILIATION_MODE`** (`fenced_read_only = TRUE`, карантин исходящих очередей): сервис сверки в режиме чтения опрашивает API банков, ОФД, ЭДО и ТКС по неизменяемому `ExternalEffectIdempotencyKey = sha256('$originLineageId:$orgId:$cmdUlid')`, помечает фактически исполненные операции статусом `SENT_EXTERNAL_RECONCILED`, формирует акт расхождений для главбуха/администратора и только после явного подтверждения выпускает новую эпоху `writer_epoch + 1`;
+   - если комплект `.aifina-backup` развёрнут на новом компьютере после поломки/утраты старого ПК (или скопирован файл `.aifina`), в сейфе ОС которого отсутствует активный `lineage_id`, база открывается строго в безопасном режиме **`CLONED_INSTANCE_READ_ONLY`** (100% офлайн-чтение, проверка `SHA-256` вложений `cas/sha256/*` и воспроизведение отчётов доступны сразу, все воркеры отправки выключены). Передача роли единственного писателя выполняется **без слепого сброса неотправленной очереди** двухшаговой командой **`ClaimDisasterRecoveryWriterCommand`**:
+     1. шаг `CLONED_INSTANCE_READ_ONLY -> FENCED_RECONCILIATION_MODE` отзывает egress-лизу старой («зомби») машины в `aifina_cp` / `Proxyma` (при случайном включении старого ПК любая его попытка внешнего обмена отвергается кодом **`409 WRITER_SUPERSEDED_BY_RECOVERY`**) и сверяет внешние квитанции Банка, ЭДО, ОФД и ТКС начиная с отсечки `external-receipts-ledger.jcs.json` по ключу `sha256('$originLineageId:$orgId:$cmdUlid')`;
+     2. шаг `FENCED_RECONCILIATION_MODE -> ACTIVE_WRITER` маркирует подтверждённые провайдерами операции `SENT_EXTERNAL_RECONCILED`, переводит неподтверждённые черновики в явный реестр ручного решения главбуха (`0` дублирующих списаний и `0` тихой потери команд) и запечатывает новый активный `lineage_id` с `writer_epoch + 1` в сейфе ОС нового ПК.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Boot as "Ядро aifina-server / Desktop"
-    participant DB as "Восстановленная БД (epoch=5, seq=110)"
-    participant Anchor as "Внешний анкер (aifina_cp / OS Keychain: epoch=6, seq=165)"
-    participant Ext as "Внешние шлюзы (Банк API / Диадок / ОФД)"
+    participant Boot as "Ядро aifina-server / Новый ПК DR"
+    participant DB as "Восстановленная БД (origin_lineage_id, epoch=5)"
+    participant Anchor as "Внешний анкер / Proxyma Lease (epoch=6)"
+    participant Ext as "Шлюзы (Банк / Диадок / ОФД / ТКС)"
 
-    Boot->>DB: "Чтение sys_runtime_lineage (lineage_id, epoch=5, seq=110)"
-    Boot->>Anchor: "Запрос допуска RuntimeAuthorityToken"
-    Anchor-->>Boot: "ОТКАЗ: обнаружен откат PITR (ожидался epoch=6, high_water_seq=165)"
-    Boot->>DB: "Включение FENCED_RECONCILIATION_MODE + карантин очередей Outbox/Fiscal"
-    Boot->>Ext: "Read-only сверка операций seq 111..165 по детерминированному idempotency_key"
-    Ext-->>Boot: "Фактические статусы: 15 платёжек ИСПОЛНЕНО, 40 УПД ДОСТАВЛЕНО"
-    Boot->>DB: "Маркировка SENT_EXTERNAL_RECONCILED + отчёт расхождений"
-    Boot->>Anchor: "Подтверждение сверки -> выпуск новой эпохи writer_epoch=7"
-    Anchor-->>Boot: "Выдача подписанного Ed25519 RuntimeAuthorityToken (epoch=7, TTL=180s)"
-    Boot->>DB: "Снятие fenced_read_only и штатный запуск воркеров"
+    Boot->>DB: "Открытие .aifina-backup без локального seal -> CLONED_INSTANCE_READ_ONLY"
+    Boot->>Anchor: "ClaimDisasterRecoveryWriterCommand (отзыв лизы старого ПК -> 409 WRITER_SUPERSEDED_BY_RECOVERY)"
+    Boot->>DB: "Переход в FENCED_RECONCILIATION_MODE + карантин очередей Outbox/Fiscal/TKS"
+    Boot->>Ext: "Read-only сверка с отсечки бэкапа по sha256(originLineageId:orgId:cmdUlid)"
+    Ext-->>Boot: "Фактические квитанции: 15 платёжек ИСПОЛНЕНО, 40 УПД ДОСТАВЛЕНО"
+    Boot->>DB: "Маркировка SENT_EXTERNAL_RECONCILED + акт неисполненных команд для главбуха"
+    Boot->>Anchor: "Подтверждение акта -> выпуск нового lineage_id и writer_epoch=7"
+    Anchor-->>Boot: "Подписанный Ed25519 RuntimeAuthorityToken / локальный seal.jcs (epoch=7)"
+    Boot->>DB: "Переход в ACTIVE_WRITER и штатный запуск воркеров"
 ```
 
 ### Real-Code Verification / Constraints

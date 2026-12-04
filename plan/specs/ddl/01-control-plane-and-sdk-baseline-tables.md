@@ -228,17 +228,22 @@ CREATE INDEX cp_partner_radar_board_covering_idx
     ON aifina_cp.cp_partner_client_radar (partner_firm_id, is_archived, urgency_score DESC, org_id);
 
 -- =============================================================================
--- 8. Внешний крипто-анкер RuntimeAuthority против PITR Split-Brain (ADR-015, ADR-071)
+-- 8. Внешний крипто-анкер RuntimeAuthority против PITR Split-Brain и DR-зомби (ADR-015, ADR-071)
+-- При DR-промоушене нового писателя Control Plane атомарно меняет active_writer_lineage_id
+-- и инкрементирует expected_writer_epoch + 1: старый «зомби»-инстанс мгновенно отсекается
+-- по несовпадению пары (active_writer_lineage_id, expected_writer_epoch) в RuntimeAuthorityToken!
 -- =============================================================================
 CREATE TABLE aifina_cp.cp_runtime_authority_ledger (
     org_id                      TEXT COLLATE "C" PRIMARY KEY
         REFERENCES aifina_cp.cp_org_placement (org_id) ON DELETE RESTRICT,
-    lineage_id                  TEXT COLLATE "C" NOT NULL,    -- UUID линии жизни БД
+    active_writer_lineage_id    TEXT COLLATE "C" NOT NULL,    -- Активный UUID линии жизни БД писателя (отсекает зомби-инстансы при DR!)
+    previous_writer_lineage_id  TEXT COLLATE "C",             -- Предыдущий lineage_id до DR writer promotion / перевыпуска клона
     expected_writer_epoch       BIGINT           NOT NULL DEFAULT 1 CHECK (expected_writer_epoch >= 1),
     high_water_effect_seq       BIGINT           NOT NULL DEFAULT 0 CHECK (high_water_effect_seq >= 0),
     high_water_journal_seq      BIGINT           NOT NULL DEFAULT 0 CHECK (high_water_journal_seq >= 0),
     high_water_hlc              TEXT COLLATE "C" NOT NULL,
     fenced_pitr_quarantine      BOOLEAN          NOT NULL DEFAULT FALSE,
+    last_dr_promoted_at         TIMESTAMPTZ,
     last_token_issued_at        TIMESTAMPTZ      NOT NULL DEFAULT now(),
     updated_at                  TIMESTAMPTZ      NOT NULL DEFAULT now()
 );
@@ -251,6 +256,7 @@ CREATE TABLE aifina_cp.cp_entitlement_cache (
         REFERENCES aifina_cp.cp_org_placement (org_id) ON DELETE CASCADE,
     tenant_account_id           TEXT COLLATE "C" NOT NULL
         REFERENCES aifina_cp.cp_tenant_account (id) ON DELETE CASCADE,
+    last_accepted_envelope_seq  BIGINT           NOT NULL DEFAULT 0 CHECK (last_accepted_envelope_seq >= 0), -- Строгий анти-откат payload.envelopeSeq (отказ при <, NOOP при == с тем же хешем)
     envelope_jcs                TEXT COLLATE "C" NOT NULL,    -- Канонический RFC 8785 JCS конверт
     ed25519_signature_hex       TEXT COLLATE "C" NOT NULL,
     plane_a_state               TEXT COLLATE "C" NOT NULL
@@ -378,7 +384,7 @@ GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA aifina_cp TO aifina_cp_runt
 |---|---|---|---|---|---|
 | F01 | `fin_account` | `axioma_finance` (`FinSchemaModule`) | `true` (`FORCE RLS`) | `id:text, org_id:text, created_at:int64, code:text, kind:text, currency:text, opened_on:text, closed_on:text?` | База Плана счетов 94н + забаланс `001..011` + мост `000.OB` (`ADR-019`) |
 | F02 | `fin_journal_entry` | `axioma_finance` (`FinSchemaModule`, `FinanceTablePolicy.entry`) | `true` (`FORCE RLS` + `WORM`) | `id:text, org_id:text, created_at:int64, document_id:text?, occurred_on:text, posted_at:int64, description:text, reversal_of_id:text?, origin:text, posted_by:text, idempotency_key:text?, sequence:int64, group_count:int64, request_hash:text, functional_currency:text, classification_version:int64, exact_emissions:text` | `+ book_code:text, posting_group_id:text, recon_bridge_code:text, storno_mode:text, entry_kind:text, economic_date:text, doc_signed_on:text?, posting_period:text, tax_period_nu:text?, vat_period:text?, vat_sheet_kind:text?, close_run_id:text?` (`ddl/02`, `ADR-018..024`) |
-| F03 | `fin_journal_line` | `axioma_finance` (`FinSchemaModule`, `FinanceTablePolicy.line`) | `true` (`FORCE RLS` + `WORM`) | `id:text, org_id:text, created_at:int64, entry_id:text, line_no:int64, side:text, account_version_id:text, amount_minor:int64, currency:text, base_amount_minor:int64, exchange_rate_id:text?, article_id:text?, direction_id:text?, party_id:text?, tax_calculation_id:text?, ext:text` | Расширяется до канонической модели `fin_posting_line` (`ddl/02`): `+ contract_id:text?, dimension_set_id:text?, nu_amount_minor:int64, qty_micro:int64, is_red_storno:boolean, storno_of_line_id:text?, pbu18_origin:text?, is_sensitive_entry:boolean` |
+| F03 | `fin_journal_line` | `axioma_finance` (`FinSchemaModule`, `FinanceTablePolicy.line`) | `true` (`FORCE RLS` + `WORM`) | `id:text, org_id:text, created_at:int64, entry_id:text, line_no:int64, side:text, account_version_id:text, amount_minor:int64, currency:text, base_amount_minor:int64, exchange_rate_id:text?, article_id:text?, direction_id:text?, party_id:text?, tax_calculation_id:text?, ext:text` | Каноническая физическая таблица строк Главной книги (`ddl/02`, с `VIEW fin_posting_line`; `0` колонок `pr_amount_minor`/`vr_amount_minor`): `+ book_code:text, contract_id:text?, dimension_set_id:text?, nu_amount_minor:int64, qty_micro:int64, is_red_storno:boolean, storno_of_line_id:text?, recon_bridge_code:text, pbu18_origin:text, tax_diff_code:text?, is_sensitive_entry:boolean` |
 | F04 | `fin_posting_group` | `axioma_finance` (`FinSchemaModule`, `FinanceTablePolicy.group`) | `true` (`FORCE RLS` + `WORM`) | `id:text, org_id:text, created_at:int64, entry_id:text, sequence:int64, effective_date:text, payload:text` | Сквозная связка `posting_group_id` между `RSBU`, `MGMT` и `MGMT_ELIM` (`INV-FIN-03`) |
 | F05 | `fin_period_close` | `axioma_finance` (`FinSchemaModule`, `FinanceTablePolicy.period`) | `true` (`FORCE RLS`) | `id:text, org_id:text, created_at:int64, period_end:text, kind:text, closed_by:text, closed_at:int64, reopened_by_id:text?` | `+ book_code:text, lock_status:text ('OPEN' \| 'SOFT_CLOSED' \| 'HARD_STATUTORY_CLOSED' \| 'BFO_APPROVED_SEALED')` (`ddl/02` `fin_period_lock`, `ADR-022`) |
 | F06 | `rpt_semantic_model` | `axioma_data` (`RptSchemaModule`) | `false` (temporal content) | `id:text, valid_from:int64, valid_to:int64?, recorded_at:int64, superseded_by_id:text?, model_key:text, base_relation:text, primary_time_dim:text, default_grouping:text` | Ядро СКД 2.0 и `MandatorySecurityRewriter` (`ADR-052`, `ADR-060`) |
@@ -390,7 +396,7 @@ GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA aifina_cp TO aifina_cp_runt
 | F12 | `rpt_rollup` | `axioma_data` (`RptSchemaModule`) | `true` (`FORCE RLS`) | `id:text, org_id:text, metric_key:text, dims_hash:text, grain:text, period:text, value_minor:int64?, currency:text?, watermark:int64, built_at:int64, payload:text, versions:text` | Дополняется 3 специализированными кубами ОСВ `rpt_rollup_account_day`, `rpt_rollup_analytic_month`, `rpt_rollup_corr_month` (`ddl/02`) |
 | F13 | `sys_setting` | `axioma_data` (`SysSchemaModule`) | `false` (instance setting) | `id:text, created_at:int64, key:text, value:text, value_type:text, declaration_version:int64, updated_at:int64` | Без изменений схемы |
 | F14 | `org_setting` | `axioma_data` (`SysSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, org_id:text, key:text, value:text, value_type:text, declaration_version:int64, updated_at:int64` | Настройки `sod_enforcement`, `treasury_mode`, учётной политики |
-| F15 | `regc_package` | `axioma_regcontent` (`RegcSchemaModule`) | `false` (global `.atcp`) | `id:text, created_at:int64, version:text, channel:text, scope:text, content_schema_version:int64, signature_meta:text, manifest_hash:text` | `+ pack_kind:text ('federal_base' \| 'regional_overlay'), parent_base_version:text?` (`.atcp v2` `ADR-029`) |
+| F15 | `regc_package` | `axioma_regcontent` (`RegcSchemaModule`) | `false` (global `.atcp`) | `id:text, created_at:int64, version:text, channel:text, scope:text, content_schema_version:int64, signature_meta:text, manifest_hash:text` | `+ pack_kind:text ('federal_base' \| 'regional_overlay'), parent_base_pack_id:text?, parent_base_version_range:text?` (`.atcp v2` `ADR-029`) |
 | F16 | `regc_coa_template` | `axioma_regcontent` (`RegcSchemaModule`) | `false` (global 94н) | `id:text, created_at:int64, package_id:text, code:text, payload:text` | Шаблон `RU_94N_2026` + `001..011` + `000.OB` |
 | F17 | `regc_apply_log` | `axioma_regcontent` (`RegcSchemaModule`) | `false` (audit log) | `id:text, created_at:int64, package_id:text, applied_at:int64, sdk_version:text, items_applied:int64, golden_passed:boolean, status:text, accepted_metadata:text, error:text?, supersedes_log_id:text?` | Гейт `golden_passed == true` внутри `SAVEPOINT` (`ADR-029`, `ADR-073`) |
 | F18 | `regc_tuf_state` | `axioma_regcontent` (`RegcSchemaModule`) | `false` (TUF anti-rollback) | `id:text, created_at:int64, jurisdiction:text, channel:text, role:text, version:int64, raw_meta:text, expires_at:int64, verified_at:int64` | Поддержка офлайн `.atcp-bundle` (`ADR-030`) |

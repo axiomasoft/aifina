@@ -230,10 +230,22 @@
       },
       "expectedEnvelopeJcs": "{\"advancePaymentRefs\":[],\"aggregateRef\":\"inv_01JEF955K6L7M8N9P0Q1R2S3T4\",\"billiumLegalDocId\":\"9007199254741299\",\"buyerPartyRef\":\"party_01963a80_7c10_7000_8000_aabbccddeeff\",\"contractRef\":\"contract_saas_2026_0042\",\"cursorSeq\":\"10450\",\"economicDate\":\"2026-01-01\",\"environment\":\"prod\",\"factType\":\"invoice.issued\",\"installationRef\":\"inst_axioma_cloud_ru1\",\"money\":{\"amount\":\"146400.00\",\"currency\":\"RUB\"},\"occurredAt\":\"2026-01-01T08:00:00Z\",\"originalFactRef\":null,\"revenueRecognitionPolicy\":\"UPFRONT_ACT_DEFERRED_98_01\",\"revision\":1,\"schema\":\"billium.accounting.fact.v1\",\"sellerRef\":\"seller_axioma_ooo\",\"servicePeriod\":{\"endDate\":\"2026-12-31\",\"startDate\":\"2026-01-01\"},\"settlementChannel\":\"none\",\"sourceFactRef\":\"sha256:2ff95b1dbbcece1a2d74848e877115ef17993c141f3100dcfa655be45e0f5426\",\"specRevision\":\"2026-12\",\"taxContext\":{\"priceIncludesVat\":true,\"taxabilityClass\":\"STANDARD_TAXABLE\"}}",
       "expectedEnvelopeDigest": "sha256:2c578f3897ab38b3528e995b437cf62a4b4408a0834882a22dbc82635afa0adf",
+      "expectedEconomicContentSha256": "sha256:a317e3903cb8aac44a062439b3e41cfbd59985af9ee2baf79a036b312fb73d65",
       "redeliveredAtCursor99012": {
         "cursorSeq": "99012",
         "expectedSourceFactRefUnchanged": "sha256:2ff95b1dbbcece1a2d74848e877115ef17993c141f3100dcfa655be45e0f5426",
-        "expectedNewEnvelopeDigest": "sha256:b16188ec21f4222fcefb9d4972677c15a7de944b14f0b536ebac6d36485f91b1"
+        "expectedEconomicContentSha256Unchanged": "sha256:a317e3903cb8aac44a062439b3e41cfbd59985af9ee2baf79a036b312fb73d65",
+        "expectedNewEnvelopeDigest": "sha256:b16188ec21f4222fcefb9d4972677c15a7de944b14f0b536ebac6d36485f91b1",
+        "expectedIngestOutcome": "noopAlreadyApplied"
+      },
+      "conflictingPayloadSameFactRefAtCursor99013": {
+        "cursorSeq": "99013",
+        "mutatedMoneyAmount": "146400.01",
+        "expectedSourceFactRefUnchanged": "sha256:2ff95b1dbbcece1a2d74848e877115ef17993c141f3100dcfa655be45e0f5426",
+        "expectedValidEnvelopeDigest": "sha256:59f17c36dad52d78adacbafdff79bcbcbe3c6e1a4a492fcdd9446bafcf92938a",
+        "expectedConflictingEconomicContentSha256": "sha256:e913d6ddb856d4d682f78a165fefa711826d699e10af2ffd54d2897cd361f57c",
+        "expectedIngestOutcome": "quarantinedConflict",
+        "expectedQuarantineReasonCode": "PAYLOAD_CONFLICT_SAME_FACT_REF"
       }
     },
     {

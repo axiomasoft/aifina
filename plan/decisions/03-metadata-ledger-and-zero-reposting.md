@@ -94,9 +94,10 @@ Accepted
    - Каждая книга внутри `fin_journal_entry` является полноправной замкнутой книгой двойной записи (`Full Parallel Book`): инвариант баланса `SUM(debit) == SUM(credit)` проверяется независимо внутри каждой пары `(entry_id, book_code)`.
    - `RSBU` — регламентированный бухгалтерский учёт ЮЛ/ИП по Плану счетов № 94н; `MGMT` — управленческий учёт операционных единиц и собственника; `MGMT_ELIM` — выделенная книга консолидационных элиминаций внутригрупповых оборотов (ВГО) холдинга, не затрагивающая юридические балансы отдельных ООО.
 
-2. **Хранение налоговой оценки НУ (`nu_amount_minor`) на строках `RSBU` без колонок ПР/ВР:**
-   - Вместо выделения дублирующей третьей книги `tax_nu` для каждой стандартной проводки и вместо устаревших колонок `СуммаПР` / `СуммаВР` (порождающих в 1С разрывы `БУ != НУ + ПР + ВР`), на строках `fin_journal_line` книги `RSBU` хранится строго знаковое целочисленное поле `nu_amount_minor` (`int64` копеек НУ по гл. 25 НК РФ, для не отслеживаемых в НУ счетов `51`, `60`, `62.01 RUB`, `68`, `19` равное `0` либо совпадающее на счетах `is_tax_tracked_nu = true`).
-   - Если операция формирует движение только в БУ (например, нереализованная курсовая разница на конец месяца по счёту `62.21` или начисление оценочного обязательства `96.01` без налогового резерва), строка несет `base_amount_minor = +49_500, nu_amount_minor = 0`. Если операция реализует отложенный доход/расход только в НУ (погашение валютного долга), выпускается строка с `base_amount_minor = 0, nu_amount_minor = +9_000`. Временные разницы ПБУ 18/02 вычисляются строго балансовым методом на конец периода (`ADR-024`).
+2. **Физическая таблица `fin_journal_line` (+ совместимый `VIEW fin_posting_line`), `nu_amount_minor` и классификатор `tax_diff_code` (`0` колонок `pr_amount_minor` / `vr_amount_minor`):**
+   - Канонической физической таблицей строк Главной книги во всех миграциях PostgreSQL 19 (`0002`) и SQLite `STRICT` (`0004`) утверждается **`fin_journal_line`** (поверх которой создаётся `security_invoker` представление совместимости **`fin_posting_line`**, тогда как запись идёт исключительно в `fin_journal_line`). В физическом DDL **строго `0` колонок `pr_amount_minor` и `vr_amount_minor`** (устраняя устаревшие ресурсные поля `СуммаПР` / `СуммаВР`, порождающие в 1С разрывы `БУ != НУ + ПР + ВР`).
+   - На строках `fin_journal_line` книги `RSBU` хранятся знаковые целочисленные поля `amount_minor`, `base_amount_minor`, `nu_amount_minor` (`int64` копеек НУ по гл. 25 НК РФ, для не отслеживаемых в НУ счетов `51`, `60`, `62.01 RUB`, `68`, `19` равное `0` либо совпадающее на счетах `is_tax_tracked_nu = true`), количество в микроединицах **`qty_micro`** (`10^6`) и опциональный типизированный классификатор налоговой разницы **`tax_diff_code`** (`NULL` при `base_amount_minor == nu_amount_minor` либо один из 5 канонических кодов: `'PERM_ART270_NONDED'`, `'PERM_ART264_CAP_EXCESS'`, `'PERM_ART54_PRIOR_YEAR_RATE'`, `'PERM_ART251_EXEMPT'`, `'TEMP_CARRYING_DIFF'`).
+   - Если операция формирует движение только в БУ (например, нереализованная курсовая разница на конец месяца по счёту `62.21` или начисление оценочного обязательства `96.01` без налогового резерва), строка несёт `base_amount_minor = +49_500, nu_amount_minor = 0, tax_diff_code = 'TEMP_CARRYING_DIFF'`. Если операция отражает постоянный непринимаемый расход ст. 270 НК РФ или сверхнорматив ст. 264 НК РФ — `tax_diff_code = 'PERM_ART270_NONDED'` / `'PERM_ART264_CAP_EXCESS'`, что позволяет нетавтологично доказать величину постоянных разниц `Perm_Diff` до первичного документа без хранения ПР/ВР в каждой строке, тогда как временные разницы ПБУ 18/02 и их погашение вычисляются строго балансовым методом на конец периода (`ADR-024`).
 
 3. **Математический копеечный мост сверки прибылей `MGMT <-> RSBU` (9 кодов `recon_bridge_code`):**
    - Один `PostingPipeline` в рамках одной транзакции записывает из первичного документа записи в `MGMT` и `RSBU` с общим `posting_group_id` и одним из 9 исчерпывающих кодов `recon_bridge_code`:
@@ -131,7 +132,7 @@ flowchart TB
 
 ### Real-Code Verification / Constraints
 - В `packages/axioma_finance/lib/src/infrastructure/schema/fin_schema.dart` уже объявлены таблицы `fin_journal_entry`, `fin_journal_line` и `fin_posting_group` с политиками `FinanceTablePolicy.entry`, `FinanceTablePolicy.line`, `FinanceTablePolicy.group` в `DdlPolicy` (`packages/axioma_data/lib/src/schema/ddl_policy.dart`).
-- Обязательные поля `DdlPolicy` (`sequence`, `group_count`, `classification_version`, `functional_currency` на `fin_journal_entry` и `side`, `amount_minor`, `base_amount_minor`, `entry_id` на `fin_journal_line`) сохраняются неприкосновенными; добавление `book_code`, `posting_group_id`, `recon_bridge_code` и `nu_amount_minor` выполняется расширением `FinSchemaModule` и `PostRequest` / `PostLeg` через `[UPSTREAM PR]` в `axioma_finance`.
+- Обязательные поля `DdlPolicy` (`sequence`, `group_count`, `classification_version`, `functional_currency` на `fin_journal_entry` и `side`, `amount_minor`, `base_amount_minor`, `entry_id` на `fin_journal_line`) сохраняются неприкосновенными; добавление `book_code`, `posting_group_id`, `recon_bridge_code`, `nu_amount_minor`, `qty_micro`, `dimension_set_id` и `tax_diff_code` (а также `VIEW fin_posting_line`) выполняется расширением `FinSchemaModule` и `PostRequest` / `PostLeg` через `[UPSTREAM PR]` в `axioma_finance`.
 - Метрика водопада сверки регистрируется в `MetricRegistry` (`rpt_metric` пакета `axioma_data`) с флагом `statutory_safe: true`.
 
 ### Rejected Alternatives
@@ -177,12 +178,12 @@ Accepted
      3. `direction_id` -> `ref_direction(org_id, id)` (ЦФО / Подразделение / Точка / Проект);
      4. `article_id` -> `ref_article(org_id, id)` (Статья доходов/расходов / ДДС).
    - Эти 4 слота покрывают >95% запросов ОСВ по счетам `50/51/60/62/76/20/26/44/90/91`, сверку `Billium` / `FlexCRM` и управленческий P&L/CF без единого `JOIN`.
-   - Все измерения `5..N` (номенклатура `item_id`, склад `warehouse_id`, партия `cost_lot_id`, основное средство `fa_asset_id`, кабинет селлера `mp_cabinet_id`, объект стройки `cst_project_object_id`, открытая позиция `open_item_id`) упаковываются в иммутабельный дедуплицированный кортеж `fin_dimension_set` (`id`, `org_id`, `canonical_hash` — 32-байтный `BLAKE3` от канонически отсортированных пар `dim_type_code = target_id`, дочерние элементы в `fin_dimension_set_entry`), на который строка проводки ссылается одним полем `dim_set_id`.
+   - Все измерения `5..N` (номенклатура `item_id`, склад `warehouse_id`, партия `cost_lot_id`, основное средство `fa_asset_id`, кабинет селлера `mp_cabinet_id`, объект стройки `cst_project_object_id`, открытая позиция `open_item_id`) упаковываются в иммутабельный дедуплицированный кортеж `fin_dimension_set` (`id`, `org_id`, `canonical_blake3_hex` — 64-символьный hex 32-байтного `BLAKE3` от канонически отсортированного JCS `dims_jcs`, дочерние элементы в `fin_dimension_set_entry` по ключу `dimension_set_id`), на который строка проводки `fin_journal_line` ссылается одним полем **`dimension_set_id`**.
    - `DimensionRegistry` валидирует битовую маску обязательных субконто `required_dim_mask` и флаг `turnovers_only` из `fin_account_version.subkonto_schema` до коммита проводки. Объём 50 млн строк проводок с индексами сокращается с ~35.39 ГиБ (`ANYREF`) до **~11.36 ГиБ** при 100% паритете индексов PostgreSQL 19 и SQLite.
 
 ### Real-Code Verification / Constraints
 - В живом `packages/axioma_finance/lib/src/infrastructure/schema/fin_schema.dart` таблица `fin_journal_line` уже содержит типизированные колонки `party_id` (-> `party_party`), `direction_id` (-> `ref_direction`), `article_id` (-> `ref_article`), `account_version_id` (-> `fin_account_version`, где `temporalKey: ['org_id', 'account_id']`) и `tax_calculation_id` (-> `tax_calculation`).
-- Добавление 4-го горячего слота `contract_id` и ссылки `dim_set_id` на `fin_dimension_set`, а также метаданных `account_class`, `account_kind`, `is_postable`, `disallow_negative_balance`, `fx_reval_mode`, `pbu18_category`, `subkonto_schema` в `fin_account_version` ложится прямо в существующую схему `FinSchemaModule` и `AccountVersion` без ломки обратных контрактов.
+- Добавление 4-го горячего слота `contract_id` и ссылки `dimension_set_id` на `fin_dimension_set`, а также метаданных `account_class`, `account_kind`, `is_postable`, `disallow_negative_balance`, `fx_reval_mode`, `pbu18_category`, `subkonto_schema` в `fin_account_version` ложится прямо в существующую схему `FinSchemaModule` и `AccountVersion` без ломки обратных контрактов.
 - Канонический шаблон плана счетов РСБУ 94н поставляется через существующую таблицу `regc_coa_template` (`packages/axioma_regcontent`).
 
 ### Rejected Alternatives
@@ -209,9 +210,9 @@ Accepted
 ### Decision
 1. **Поддержка двух режимов сторнирования с дефолтом `red_negative` для РФ:**
    - В `ReverseRequest` и `fin_journal_entry` вводится атрибут `storno_mode IN ('red_negative', 'counter_entry')` (для `RU_94N_2026` по умолчанию `'red_negative'`), а в `fin_journal_line` — булев флаг `is_red_storno BOOLEAN NOT NULL DEFAULT FALSE` и ссылка на сторнируемую строку `storno_of_line_id`.
-   - Знаковый `CHECK`-инвариант на `fin_journal_line`:
-     - при `is_red_storno = false`: `amount_minor >= 0 AND base_amount_minor >= 0 AND nu_amount_minor >= 0` (и хотя бы одна величина или `quantity_micro` строго `> 0`);
-     - при `is_red_storno = true`: исходная сторона `side` (`'debit'` или `'credit'`) и `account_version_id` сохраняются **неизменными**, а суммы и количество строго неположительны (`amount_minor <= 0 AND base_amount_minor <= 0 AND nu_amount_minor <= 0`, и хотя бы одна величина строго `< 0`).
+   - Знаковый `CHECK`-инвариант на `fin_journal_line` по всем 4 числовым величинам `(amount_minor, base_amount_minor, nu_amount_minor, qty_micro)`:
+     - при `is_red_storno = false`: `amount_minor >= 0 AND base_amount_minor >= 0 AND nu_amount_minor >= 0 AND (base_amount_minor > 0 OR nu_amount_minor > 0 OR amount_minor > 0 OR qty_micro > 0)`;
+     - при `is_red_storno = true`: исходная сторона `side` (`'debit'` или `'credit'`) и `account_version_id` сохраняются **неизменными**, а суммы и количество строго неположительны (`amount_minor <= 0 AND base_amount_minor <= 0 AND nu_amount_minor <= 0 AND (base_amount_minor < 0 OR nu_amount_minor < 0 OR amount_minor < 0 OR qty_micro < 0)`).
 
 2. **Тождественное сохранение балансового инварианта `I1a`/`I1b` и чистых оборотов ОСВ:**
    - Поскольку и дебетовые, и кредитовые ноги сторнируемой проводки меняют знак на противоположный при сохранении принадлежности множествам `debit` и `credit`, равенство `SUM(debit.base_amount_minor) == SUM(credit.base_amount_minor)` выполняется тождественно (`-S == -S`) как при полном сторно, так и при частичном красном сторно (например, уменьшение цены по УКД на `-18 300 000` коп.: `Дт 62.01 Кт 90.01.1 (-18 300 000)` и `Дт 90.03 Кт 19.09 (-3 300 000)` + вычет `Дт 68.02 Кт 19.09 (+3 300 000)`).
@@ -221,11 +222,13 @@ Accepted
      - `Closing_Signed = Opening_Signed + Turnover_Dr - Turnover_Cr`
      Благодаря этому красное сторно вычитает ошибочную сумму из оборота исходной стороны, не засоряя противоположную сторону.
 
-3. **Инвариант `I3` (защита от двойного и избыточного частичного сторно):**
+3. **Четырёхколоночный инвариант `I3` (защита от двойного и избыточного частичного сторно при `0` колонок ПР/ВР):**
    - Частичный уникальный индекс `UNIQUE (org_id, book_code, reversal_of_id) WHERE entry_kind = 'storno' AND reversal_of_id IS NOT NULL` блокирует повторное полное сторнирование проводки при конкурентных кликах.
-   - Отложенный триггер БД и валидатор `Ledger` проверяют потолок кумулятивных частичных сторно (`I3_STORNO_OVERFLOW`) для каждой исходной строки `orig` (`is_red_storno = false`):
-     - `SUM(ABS(st.base_amount_minor) WHERE st.storno_of_line_id = orig.id) <= orig.base_amount_minor`
-     - `SUM(ABS(st.amount_minor) WHERE st.storno_of_line_id = orig.id) <= orig.amount_minor`
+   - Отложенный триггер БД (`fn_enforce_red_storno_ceiling_i3` под `pg_advisory_xact_lock` в PG 19 и `trg_sqlite_fin_journal_line_storno_i3` в SQLite `STRICT`) и валидатор `Ledger` проверяют потолок кумулятивных частичных сторно (`I3_STORNO_OVERFLOW`) по **всем 4 физическим колонкам** `(amount_minor, base_amount_minor, nu_amount_minor, qty_micro)` для каждой исходной строки `orig` (`is_red_storno = false`):
+     - `SUM(ABS(st.base_amount_minor) WHERE st.storno_of_line_id = orig.id) <= ABS(orig.base_amount_minor)`
+     - `SUM(ABS(st.amount_minor) WHERE st.storno_of_line_id = orig.id) <= ABS(orig.amount_minor)`
+     - `SUM(ABS(st.nu_amount_minor) WHERE st.storno_of_line_id = orig.id) <= ABS(orig.nu_amount_minor)`
+     - `SUM(ABS(st.qty_micro) WHERE st.storno_of_line_id = orig.id) <= ABS(orig.qty_micro)`
 
 ### Real-Code Verification / Constraints
 - В `packages/axioma_finance/lib/src/domain/journal.dart` расширяются классы `PostLeg`, `ReverseRequest`, `JournalLine` и `JournalEntry`; `BalanceProjection` (`packages/axioma_finance/lib/src/infrastructure/projections/balance_projection.dart`) уже оперирует знаковыми `int` суммами в минорных единицах и естественным образом агрегирует отрицательные слагаемые на той же стороне `PostingSide`.
@@ -347,7 +350,7 @@ stateDiagram-v2
    - **Опоздавшая первичка текущего года при `HARD_STATUTORY_CLOSED` исходного месяца:** в `RSBU` проводится датой получения в открытом месяце (`Дт 20/26/44 Кт 60.01`, п. 5 ПБУ 22/2010), в НУ включается в нарастающий итог текущего года (при единой ставке `25%`), вычет НДС по ТРУ идёт в `main` лист текущего квартала (перенос в пределах 3 лет по п. 1.1 ст. 172 НК РФ; если СФ получен до 25-го числа после квартала и квартал НДС ещё открыт — вычет доступен в истекшем квартале).
    - **Опоздавшая первичка и ошибки прошлых лет после `BFO_APPROVED_SEALED` + барьер ст. 54 НК РФ (20% -> 25%):**
      - В `RSBU` отражается строго в текущем открытом периоде: несущественная величина — через `91.01` / `91.02` (п. 14 ПБУ 22/2010); существенная — через `84.01` / `84.02` с проставлением `retro_bfo_restatement_year` для автоматического ретроспективного пересчёта сравнительных граф текущей БФО без изменения старой БФО (п. 9–10 ПБУ 22/2010).
-     - **Императивный барьер п. 1 ст. 54 НК РФ (в ред. 425-ФЗ с 01.01.2026):** уменьшение текущей налоговой базы по налогу на прибыль разрешено **только если** `(year_err прибылен) AND (year_curr прибылен) AND (tax_rate(year_curr) <= tax_rate(year_err))`. Поэтому забытый расход 2024 года (ставка `20%`) категорически запрещено включать в базу 2026–2027 гг. (ставка `25%`): в `RSBU` строка получает `nu_amount_minor = 0`, а налоговая дельта автоматически направляется в `fin_tax_amended_delta` для формирования уточнённой декларации за 2024 год по ставке `20%`!
+     - **Императивный барьер п. 1 ст. 54 НК РФ (в ред. 425-ФЗ с 01.01.2026):** уменьшение текущей налоговой базы по налогу на прибыль разрешено **только если** `(year_err прибылен) AND (year_curr прибылен) AND (tax_rate(year_curr) <= tax_rate(year_err))`. Поэтому забытый расход 2024 года (ставка `20%`) категорически запрещено включать в базу 2026–2027 гг. (ставка `25%`): в `RSBU` строка получает `nu_amount_minor = 0` и `tax_diff_code = 'PERM_ART54_PRIOR_YEAR_RATE'`, а налоговая дельта автоматически направляется в `fin_tax_amended_delta` для формирования уточнённой декларации за 2024 год по ставке `20%`!
    - **Жёсткое разграничение УКД/КСФ против ИСФ:**
      - **УКД / КСФ** (согласованное изменение цены/объёма) — новый факт хозяйственной жизни: всегда отражается в **текущем квартале** (`vat_sheet_kind = 'main'`, КВО `18` на уменьшение / КВО `01` на увеличение) **без уточнёнки НДС** и **без Доп. листов**, при этом ставка НДС берётся по дате исходной отгрузки через `taxPointDateOverride` (`20%` для отгрузок 2025 г., `22%` для отгрузок 2026+ г.).
      - **ИСФ / Исправленный УПД** (исправление ошибки) к закрытому кварталу — в БУ проводится в открытом периоде, а в НДС формирует иммутабельные записи `vat_sheet_kind = 'additional_sheet'` (аннулирование старого СФ со знаком минус + регистрация ИСФ со знаком плюс) в Дополнительном листе исходного квартала для подачи уточнённой декларации.
@@ -464,12 +467,12 @@ flowchart LR
      1. **`pnl_99`** (амортизация и обесценение ОС/НМА, аренда ФСБУ 25, резервы `14`/`63`/`96`, курсовые разницы расчётов, налоговые убытки): `09 <-> 99.02.О` и `99.02.О <-> 77` (формирует строку `2412` ОФР).
      2. **`oci_83`** (дооценка ОС/НМА сверх первоначальной стоимости по ФСБУ 6/14, курсовые разницы чистой инвестиции в зарубежную деятельность п. 19 ПБУ 3): `09 <-> 83.09` и `83.09 <-> 77` (формирует строку `2530` совокупного финрезультата ОФР, не искажая чистую прибыль!).
      3. **`equity_84`** (ретроспективный пересчёт нераспределённой прибыли при смене учётной политики / переходе на ФСБУ 10/2026 и исправление существенных ошибок прошлых лет после утверждения БФО по п. 9 ПБУ 22/2010): `09 <-> 84.01/.02` и `84.01/.02 <-> 77` (капитал вне ОФР).
-   - В конце `Stage 9` проверяется фундаментальное контрольное тождество п. 20 ПБУ 18/02 с допуском округления `<= 1` копейки:
-     `ABS((EBT_BU * rate + Perm_Diff_BU_NU * rate) - (Current_Tax_68_04 + Delta_ONO_pnl99 - Delta_ONA_pnl99)) <= 1`.
+   - В конце `Stage 9` проверяется фундаментальное контрольное тождество п. 20 ПБУ 18/02 (где сумма постоянных разниц `Perm_Diff_BU_NU` собирается нетавтологично по строкам P&L с явным `tax_diff_code IN ('PERM_ART270_NONDED', 'PERM_ART264_CAP_EXCESS', 'PERM_ART54_PRIOR_YEAR_RATE', 'PERM_ART251_EXEMPT')`, а пообъектная трасса каждого актива/обязательства/убытка от первичного документа до полного погашения на счетах `09` и `77` фиксируется в `tax_deferred_item_snap`) с допуском округления `<= N_groups` копеек (`<= 1` коп. на группу):
+     `ABS(divRounded((EBT_BU + Perm_Diff_BU_NU) * tax_rate_bps, 10000, halfUp) - (Current_Tax_68_04 + Delta_ONO_pnl99 - Delta_ONA_pnl99)) <= N_groups`.
 
 ### Real-Code Verification / Constraints
 - Распределение Хамильтона опирается на `MoneyAllocation` (`packages/axioma_utils/lib/src/money/allocation.dart`), расширяя детерминированный tie-break сортировкой по `(-r_i, -w_i, key ASC)`.
-- Снапшот расчёта отложенных налогов фиксируется в `tax_deferred_balance_snap`, а запуск графа оркестрируется через `CommandBus` (`axioma_core`) и `PeriodCloseService` (`axioma_finance`).
+- Сводный групповой снапшот отложенных налогов фиксируется в `tax_deferred_balance_snap`, пообъектная расшифровка разниц (`CV_BU`, `CV_NU`, `TD`, `origin_doc_id`, `object_kind`, `object_id`) — в `tax_deferred_item_snap`, а запуск графа оркестрируется через `CommandBus` (`axioma_core`) и `PeriodCloseService` (`axioma_finance`).
 
 ### Rejected Alternatives
 - **Перезапись или удаление старых регламентных проводок при перезапуске закрытия месяца:** отвергнуто, так как нарушает `Append-Only` триггеры `fin_journal_entry` и `fin_journal_line`.
@@ -477,6 +480,6 @@ flowchart LR
 - **Искусственный технический счёт `01.К` для выравнивания ПБУ 18/02 по лизингу (костыль 1С:БП 3.0):** отвергнуто — сравнение свёрнутой балансовой группы `LEASE_NET_PPA_OA` (`(01.03 - 02.03) - OA_net_76_07`) напрямую с `0` в НУ даёт точную ВВР и ОНА на счёте `09` без фиктивных счетов.
 
 ### Affected Modules & Phases
-- **Пакеты SDK (`[UPSTREAM PR]`):** `packages/axioma_finance` (`PeriodCloseService`, `pbu18_origin` на `fin_journal_line`), `packages/axioma_utils` (`MoneyAllocation`).
-- **Новые модули AiFina (`[NEW]`):** `modules/ledger-accounting` (`MonthCloseDAG`, `Pbu18BalanceService`, `fin_period_close_run`, `tax_deferred_balance_snap`), `modules/fixed-assets-lease`.
+- **Пакеты SDK (`[UPSTREAM PR]`):** `packages/axioma_finance` (`PeriodCloseService`, `pbu18_origin` и `tax_diff_code` на `fin_journal_line`), `packages/axioma_utils` (`MoneyAllocation`).
+- **Новые модули AiFina (`[NEW]`):** `modules/ledger-accounting` (`MonthCloseDAG`, `Pbu18BalanceService`, `fin_period_close_run`, `tax_deferred_balance_snap`, `tax_deferred_item_snap`), `modules/fixed-assets-lease`.
 - **Фазы дорожной карты:** `Phase 03`, `Phase 04`, `Phase 06`, `Phase 08` (AI Month-Close Co-Pilot).

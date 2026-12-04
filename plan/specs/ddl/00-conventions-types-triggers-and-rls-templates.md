@@ -350,23 +350,25 @@ CREATE POLICY axg_scope_delete ON public."<table_name>"
 
 ### 4.3 Шаблон B — Неизменяемая `WORM Append-Only` таблица с защитой `is_sensitive` (на обе ноги проводки)
 
+Каноническое физическое имя таблицы строк Главной книги — **`public.fin_journal_line`** (`FinanceTablePolicy.line`); для обратной совместимости читателей и ранних вызовов создаётся `security_invoker` представление `public.fin_posting_line` (в SQLite `STRICT` — read-only `CREATE VIEW fin_posting_line AS SELECT * FROM fin_journal_line;`).
+
 ```sql
-ALTER TABLE public.fin_posting_line OWNER TO aifina_owner;
+ALTER TABLE public.fin_journal_line OWNER TO aifina_owner;
 -- На уровне GRANT роли приложения физически лишены UPDATE и DELETE:
-GRANT SELECT, INSERT ON public.fin_posting_line TO axioma_app;
-REVOKE UPDATE, DELETE, TRUNCATE ON public.fin_posting_line FROM axioma_app, aifina_runtime, aifina_worker;
+GRANT SELECT, INSERT ON public.fin_journal_line TO axioma_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON public.fin_journal_line FROM axioma_app, aifina_runtime, aifina_worker;
 
-ALTER TABLE public.fin_posting_line ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.fin_posting_line FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.fin_journal_line ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.fin_journal_line FORCE ROW LEVEL SECURITY;
 
-CREATE POLICY axg_tenant ON public.fin_posting_line
+CREATE POLICY axg_tenant ON public.fin_journal_line
     AS RESTRICTIVE FOR ALL TO axioma_app
     USING (org_id = (SELECT public.app_org_id()))
     WITH CHECK (org_id = (SELECT public.app_org_id()));
 
 -- Если любая нога проводки помечена is_sensitive = TRUE (счёт 70 / ФОТ топ-менеджмента),
 -- скрывается ВСЯ проводка целиком (обе ноги Дт и Кт), исключая атаку вычитанием (ADR-012, ADR-060)!
-CREATE POLICY axg_scope_select ON public.fin_posting_line
+CREATE POLICY axg_scope_select ON public.fin_journal_line
     AS PERMISSIVE FOR SELECT TO axioma_app
     USING (
         (SELECT public.app_actor_id()) IS NOT NULL
@@ -377,20 +379,27 @@ CREATE POLICY axg_scope_select ON public.fin_posting_line
         )
     );
 
-CREATE POLICY axg_scope_insert ON public.fin_posting_line
+CREATE POLICY axg_scope_insert ON public.fin_journal_line
     AS PERMISSIVE FOR INSERT TO axioma_app
     WITH CHECK (
         (SELECT public.app_actor_id()) IS NOT NULL
         AND (SELECT public.app_active_persona()) IN ('owner', 'cfo', 'chief_accountant', 'primary_accountant', 'hr_payroll')
     );
 
-CREATE POLICY axg_scope_update ON public.fin_posting_line
+CREATE POLICY axg_scope_update ON public.fin_journal_line
     AS PERMISSIVE FOR UPDATE TO axioma_app
     USING (FALSE) WITH CHECK (FALSE);
 
-CREATE POLICY axg_scope_delete ON public.fin_posting_line
+CREATE POLICY axg_scope_delete ON public.fin_journal_line
     AS PERMISSIVE FOR DELETE TO axioma_app
     USING (FALSE);
+
+-- Совместимый security_invoker алиас (наследует FORCE RLS базовой fin_journal_line):
+CREATE OR REPLACE VIEW public.fin_posting_line
+    WITH (security_invoker = true)
+    AS SELECT * FROM public.fin_journal_line;
+ALTER VIEW public.fin_posting_line OWNER TO aifina_owner;
+GRANT SELECT, INSERT ON public.fin_posting_line TO axioma_app;
 ```
 
 ---
@@ -420,31 +429,31 @@ BEGIN
         COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'debit'),  0),
         COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'credit'), 0)
     INTO v_line_count, v_synthetic_count, v_bal_dr, v_bal_cr, v_off_dr, v_off_cr
-    FROM public.fin_posting_line l
+    FROM public.fin_journal_line l
     JOIN public.fin_account_version av
       ON av.org_id = l.org_id AND av.id = l.account_version_id
     WHERE l.org_id = NEW.org_id
-      AND l.entry_id = NEW.id;
+      AND l.entry_id = NEW.entry_id;
 
     IF v_line_count < 2 THEN
-        RAISE EXCEPTION 'ERR_LEDGER_MIN_LINES: entry % has % lines (min 2 required)', NEW.id, v_line_count
+        RAISE EXCEPTION 'ERR_LEDGER_MIN_LINES: entry % has % lines (min 2 required)', NEW.entry_id, v_line_count
             USING ERRCODE = '23514';
     END IF;
 
     IF v_synthetic_count > 0 THEN
-        RAISE EXCEPTION 'SYNTHETIC_ACCOUNT_POSTING: entry % posts to non-postable group account (60/62/76/90/91)', NEW.id
+        RAISE EXCEPTION 'SYNTHETIC_ACCOUNT_POSTING: entry % posts to non-postable group account (60/62/76/90/91)', NEW.entry_id
             USING ERRCODE = '23514';
     END IF;
 
     -- Инвариант I1a: замкнутый баланс балансовых счетов (01..99)
     IF v_bal_dr <> v_bal_cr THEN
-        RAISE EXCEPTION 'ERR_I1A_BALANCE_MISMATCH: entry % balance Dr=% <> Cr=%', NEW.id, v_bal_dr, v_bal_cr
+        RAISE EXCEPTION 'ERR_I1A_BALANCE_MISMATCH: entry % balance Dr=% <> Cr=%', NEW.entry_id, v_bal_dr, v_bal_cr
             USING ERRCODE = '23514';
     END IF;
 
     -- Инвариант I1b: замкнутый баланс забалансовых счетов (001..011 через мост 000.OB)
     IF v_off_dr <> v_off_cr THEN
-        RAISE EXCEPTION 'ERR_I1B_OFFBALANCE_MISMATCH: entry % off_balance Dr=% <> Cr=%', NEW.id, v_off_dr, v_off_cr
+        RAISE EXCEPTION 'ERR_I1B_OFFBALANCE_MISMATCH: entry % off_balance Dr=% <> Cr=%', NEW.entry_id, v_off_dr, v_off_cr
             USING ERRCODE = '23514';
     END IF;
 
@@ -495,13 +504,13 @@ BEFORE INSERT ON fin_entry_seal
 FOR EACH ROW
 BEGIN
     SELECT CASE
-        WHEN (SELECT COUNT(*) FROM fin_posting_line WHERE org_id = NEW.org_id AND entry_id = NEW.entry_id) < 2
+        WHEN (SELECT COUNT(*) FROM fin_journal_line WHERE org_id = NEW.org_id AND entry_id = NEW.entry_id) < 2
         THEN RAISE(ABORT, 'ERR_LEDGER_MIN_LINES')
     END;
 
     SELECT CASE
         WHEN EXISTS (
-            SELECT 1 FROM fin_posting_line l
+            SELECT 1 FROM fin_journal_line l
             JOIN fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id
             WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND av.is_postable = 0
         )
@@ -512,7 +521,7 @@ BEGIN
     SELECT CASE
         WHEN COALESCE((
             SELECT SUM(CASE WHEN l.side = 'debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END)
-            FROM fin_posting_line l
+            FROM fin_journal_line l
             JOIN fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id
             WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND av.account_class = 'balance'
         ), 0) <> 0
@@ -523,7 +532,7 @@ BEGIN
     SELECT CASE
         WHEN COALESCE((
             SELECT SUM(CASE WHEN l.side = 'debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END)
-            FROM fin_posting_line l
+            FROM fin_journal_line l
             JOIN fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id
             WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND av.account_class = 'off_balance'
         ), 0) <> 0
@@ -534,7 +543,9 @@ END;
 
 ---
 
-### 5.2 Потолок частичного и полного Красного сторно `I3` (`ADR-020`)
+### 5.2 Потолок частичного и полного Красного сторно `I3` по всем 4 величинам `(amount_minor, base_amount_minor, nu_amount_minor, qty_micro)` (`ADR-020`)
+
+На физическом уровне в `fin_journal_line` отсутствуют вычисляемые колонки `pr_amount_minor` / `vr_amount_minor` (`0` физических ПР/ВР колонок, балансовый ПБУ 18/02 № 121н), поэтому инвариант потолка `I3` проверяет ровно **4 хранимые величины** `(amount_minor, base_amount_minor, nu_amount_minor, qty_micro)`.
 
 #### PostgreSQL 19
 
@@ -542,9 +553,11 @@ END;
 CREATE OR REPLACE FUNCTION public.fn_enforce_red_storno_ceiling_i3()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
-    v_orig RECORD;
+    v_orig     RECORD;
     v_cum_base NUMERIC;
     v_cum_amt  NUMERIC;
+    v_cum_nu   NUMERIC;
+    v_cum_qty  NUMERIC;
 BEGIN
     IF NEW.storno_of_line_id IS NULL THEN
         RETURN NULL;
@@ -553,9 +566,10 @@ BEGIN
     -- Сериализация конкурентных частичных сторно одной и той же исходной строки
     PERFORM pg_advisory_xact_lock(hashtextextended(NEW.org_id || ':storno:' || NEW.storno_of_line_id, 0));
 
-    SELECT id, side, account_version_id, is_red_storno, amount_minor, base_amount_minor
+    SELECT id, book_code, side, account_version_id, is_red_storno,
+           amount_minor, base_amount_minor, nu_amount_minor, qty_micro
     INTO v_orig
-    FROM public.fin_posting_line
+    FROM public.fin_journal_line
     WHERE org_id = NEW.org_id AND id = NEW.storno_of_line_id;
 
     IF NOT FOUND OR v_orig.is_red_storno THEN
@@ -563,21 +577,42 @@ BEGIN
             NEW.id, NEW.storno_of_line_id USING ERRCODE = '23514';
     END IF;
 
+    IF NEW.book_code <> v_orig.book_code THEN
+        RAISE EXCEPTION 'I3_STORNO_BOOK_MISMATCH: storno line % book % <> original book %',
+            NEW.id, NEW.book_code, v_orig.book_code USING ERRCODE = '23514';
+    END IF;
+
     IF NEW.is_red_storno AND (NEW.side <> v_orig.side OR NEW.account_version_id <> v_orig.account_version_id) THEN
         RAISE EXCEPTION 'I3_RED_STORNO_SIDE_MUTATION: red storno % must preserve original side and account',
             NEW.id USING ERRCODE = '23514';
     END IF;
 
+    IF NEW.is_red_storno AND (
+        (v_orig.base_amount_minor >= 0 AND NEW.base_amount_minor > 0)
+        OR (v_orig.amount_minor >= 0 AND NEW.amount_minor > 0)
+        OR (v_orig.nu_amount_minor >= 0 AND NEW.nu_amount_minor > 0)
+        OR (v_orig.qty_micro >= 0 AND NEW.qty_micro > 0)
+    ) THEN
+        RAISE EXCEPTION 'I3_RED_STORNO_SIGN_VIOLATION: red storno % must have non-positive deltas against non-negative original %',
+            NEW.id, v_orig.id USING ERRCODE = '23514';
+    END IF;
+
     SELECT
         COALESCE(SUM(ABS(base_amount_minor)), 0),
-        COALESCE(SUM(ABS(amount_minor)), 0)
-    INTO v_cum_base, v_cum_amt
-    FROM public.fin_posting_line
+        COALESCE(SUM(ABS(amount_minor)), 0),
+        COALESCE(SUM(ABS(nu_amount_minor)), 0),
+        COALESCE(SUM(ABS(qty_micro)), 0)
+    INTO v_cum_base, v_cum_amt, v_cum_nu, v_cum_qty
+    FROM public.fin_journal_line
     WHERE org_id = NEW.org_id AND storno_of_line_id = v_orig.id;
 
-    IF v_cum_base > v_orig.base_amount_minor OR v_cum_amt > v_orig.amount_minor THEN
-        RAISE EXCEPTION 'I3_STORNO_OVERFLOW: cumulative storno (base=%, amt=%) exceeds original line % (base=%, amt=%)',
-            v_cum_base, v_cum_amt, v_orig.id, v_orig.base_amount_minor, v_orig.amount_minor
+    IF v_cum_base > ABS(v_orig.base_amount_minor)
+       OR v_cum_amt > ABS(v_orig.amount_minor)
+       OR v_cum_nu > ABS(v_orig.nu_amount_minor)
+       OR v_cum_qty > ABS(v_orig.qty_micro)
+    THEN
+        RAISE EXCEPTION 'I3_STORNO_OVERFLOW: cumulative storno (base=%, amt=%, nu=%, qty=%) exceeds original line %',
+            v_cum_base, v_cum_amt, v_cum_nu, v_cum_qty, v_orig.id
             USING ERRCODE = '23514';
     END IF;
 
@@ -585,8 +620,8 @@ BEGIN
 END;
 $$;
 
-CREATE CONSTRAINT TRIGGER trg_fin_posting_line_storno_i3
-    AFTER INSERT ON public.fin_posting_line
+CREATE CONSTRAINT TRIGGER trg_fin_journal_line_storno_i3
+    AFTER INSERT ON public.fin_journal_line
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW
     EXECUTE FUNCTION public.fn_enforce_red_storno_ceiling_i3();
@@ -595,33 +630,72 @@ CREATE CONSTRAINT TRIGGER trg_fin_posting_line_storno_i3
 #### SQLite 3 `STRICT`
 
 ```sql
-CREATE TRIGGER trg_sqlite_fin_posting_line_storno_i3
-BEFORE INSERT ON fin_posting_line
+CREATE TRIGGER trg_sqlite_fin_journal_line_storno_i3
+BEFORE INSERT ON fin_journal_line
 FOR EACH ROW
 WHEN NEW.storno_of_line_id IS NOT NULL
 BEGIN
     SELECT CASE
         WHEN NOT EXISTS (
-            SELECT 1 FROM fin_posting_line o
-            WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id AND o.is_red_storno = 0
-              AND (NEW.is_red_storno = 0 OR (o.side = NEW.side AND o.account_version_id = NEW.account_version_id))
+            SELECT 1 FROM fin_journal_line o
+            WHERE o.org_id = NEW.org_id
+              AND o.id = NEW.storno_of_line_id
+              AND o.book_code = NEW.book_code
+              AND o.is_red_storno = 0
         )
         THEN RAISE(ABORT, 'I3_INVALID_STORNO_TARGET')
     END;
 
     SELECT CASE
+        WHEN NEW.is_red_storno = 1 AND NOT EXISTS (
+            SELECT 1 FROM fin_journal_line o
+            WHERE o.org_id = NEW.org_id
+              AND o.id = NEW.storno_of_line_id
+              AND o.side = NEW.side
+              AND o.account_version_id = NEW.account_version_id
+        )
+        THEN RAISE(ABORT, 'I3_RED_STORNO_SIDE_MUTATION')
+    END;
+
+    SELECT CASE
+        WHEN NEW.is_red_storno = 1 AND EXISTS (
+            SELECT 1 FROM fin_journal_line o
+            WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id
+              AND (
+                  (o.base_amount_minor >= 0 AND NEW.base_amount_minor > 0)
+                  OR (o.amount_minor >= 0 AND NEW.amount_minor > 0)
+                  OR (o.nu_amount_minor >= 0 AND NEW.nu_amount_minor > 0)
+                  OR (o.qty_micro >= 0 AND NEW.qty_micro > 0)
+              )
+        )
+        THEN RAISE(ABORT, 'I3_RED_STORNO_SIGN_VIOLATION')
+    END;
+
+    SELECT CASE
         WHEN (
-            COALESCE((SELECT SUM(ABS(s.base_amount_minor)) FROM fin_posting_line s
+            COALESCE((SELECT SUM(ABS(s.base_amount_minor)) FROM fin_journal_line s
                       WHERE s.org_id = NEW.org_id AND s.storno_of_line_id = NEW.storno_of_line_id), 0)
             + ABS(NEW.base_amount_minor)
-        ) > (SELECT o.base_amount_minor FROM fin_posting_line o
-             WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id)
+        ) > ABS((SELECT o.base_amount_minor FROM fin_journal_line o
+                 WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id))
         OR (
-            COALESCE((SELECT SUM(ABS(s.amount_minor)) FROM fin_posting_line s
+            COALESCE((SELECT SUM(ABS(s.amount_minor)) FROM fin_journal_line s
                       WHERE s.org_id = NEW.org_id AND s.storno_of_line_id = NEW.storno_of_line_id), 0)
             + ABS(NEW.amount_minor)
-        ) > (SELECT o.amount_minor FROM fin_posting_line o
-             WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id)
+        ) > ABS((SELECT o.amount_minor FROM fin_journal_line o
+                 WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id))
+        OR (
+            COALESCE((SELECT SUM(ABS(s.nu_amount_minor)) FROM fin_journal_line s
+                      WHERE s.org_id = NEW.org_id AND s.storno_of_line_id = NEW.storno_of_line_id), 0)
+            + ABS(NEW.nu_amount_minor)
+        ) > ABS((SELECT o.nu_amount_minor FROM fin_journal_line o
+                 WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id))
+        OR (
+            COALESCE((SELECT SUM(ABS(s.qty_micro)) FROM fin_journal_line s
+                      WHERE s.org_id = NEW.org_id AND s.storno_of_line_id = NEW.storno_of_line_id), 0)
+            + ABS(NEW.qty_micro)
+        ) > ABS((SELECT o.qty_micro FROM fin_journal_line o
+                 WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id))
         THEN RAISE(ABORT, 'I3_STORNO_OVERFLOW')
     END;
 END;
@@ -631,7 +705,7 @@ END;
 
 ### 5.3 Защита неизменяемости `WORM Append-Only` (`INV-FIN-01`, 402-ФЗ)
 
-Навешивается на все таблицы Главной книги (`fin_journal_entry`, `fin_posting_line`, `fin_posting_group`, `fin_entry_seal`), аудита (`sys_audit_record`, `authz_read_audit`), журнала ИИ (`agt_events`) и актов уничтожения ПДн (`pii_destruction_act`):
+Навешивается на все таблицы Главной книги (`fin_journal_entry`, `fin_journal_line` [с представлением-алиасом `fin_posting_line`], `fin_posting_group`, `fin_entry_seal`), аудита (`sys_audit_record`, `authz_read_audit`), журнала ИИ (`agt_events`) и актов уничтожения ПДн (`pii_destruction_act`):
 
 ```sql
 -- PostgreSQL 19:
@@ -648,8 +722,8 @@ CREATE TRIGGER trg_worm_fin_journal_entry
     BEFORE UPDATE OR DELETE ON public.fin_journal_entry
     FOR EACH ROW EXECUTE FUNCTION public.fn_worm_append_only_guard();
 
-CREATE TRIGGER trg_worm_fin_posting_line
-    BEFORE UPDATE OR DELETE ON public.fin_posting_line
+CREATE TRIGGER trg_worm_fin_journal_line
+    BEFORE UPDATE OR DELETE ON public.fin_journal_line
     FOR EACH ROW EXECUTE FUNCTION public.fn_worm_append_only_guard();
 
 CREATE TRIGGER trg_worm_sys_audit_record
@@ -657,16 +731,16 @@ CREATE TRIGGER trg_worm_sys_audit_record
     FOR EACH ROW EXECUTE FUNCTION public.fn_worm_append_only_guard();
 
 -- SQLite 3 STRICT (шаблон для каждой WORM-таблицы):
-CREATE TRIGGER trg_sqlite_worm_upd_fin_posting_line
-BEFORE UPDATE ON fin_posting_line
+CREATE TRIGGER trg_sqlite_worm_upd_fin_journal_line
+BEFORE UPDATE ON fin_journal_line
 BEGIN
-    SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE: UPDATE on fin_posting_line is prohibited');
+    SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE: UPDATE on fin_journal_line is prohibited');
 END;
 
-CREATE TRIGGER trg_sqlite_worm_del_fin_posting_line
-BEFORE DELETE ON fin_posting_line
+CREATE TRIGGER trg_sqlite_worm_del_fin_journal_line
+BEFORE DELETE ON fin_journal_line
 BEGIN
-    SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE: DELETE on fin_posting_line is prohibited');
+    SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE: DELETE on fin_journal_line is prohibited');
 END;
 ```
 

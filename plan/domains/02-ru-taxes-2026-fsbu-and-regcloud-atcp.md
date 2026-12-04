@@ -16,7 +16,7 @@
 | **`packages/axioma_tax`** (`[EXISTING SDK]` + `[UPSTREAM PR]`) | `TaxRuleResolver`, `LruRulesetCache`, `FactDates`, `TaxFacts` (`+taxPointDateOverride`), `Applicability`, `Formula` (`PercentOfBase`, `BracketApply`, `SubtractDeduction`, `MinCap`, `MaxCap`, `MultiplyParam`), `MarginalSchedule`, `SwitchSchedule`, `SplitBaseSchedule`, `JurisdictionIndex`, `Rounding` (`RoundingScope.perPayerPeriod`), `PayerStateRepository` (`tax_payer_state`), `TaxCalculationRepository` (`tax_calculation`, `tax_calc_step`), `TaxSchemaModule`, `RefTaxSchemaModule` | Темпоральный резолвинг правил по иерархии юрисдикций (`РФ -> Субъект -> Муниципалитет ОКТМО`), исполнение шкал и формул без `float`, самостабилизирующееся округление нарастающим итогом и трасса расчёта `EvaluationTrace`. |
 | **`packages/axioma_regcontent`** (`[EXISTING SDK]` + `[UPSTREAM PR]`) | `BoundedZipReader`, `ParserLimits`, `ContentManifest`, `ContentPackParser`, `PayloadValidator`, `TufVerifier`, `RegulatoryClient`, `RegulatorySubscriptions`, `RegcSchemaModule` (`regc_package`, `regc_coa_template`, `regc_apply_log`, `regc_tuf_state`, `regc_channel_subscription`) | Приём недоверенных архивов `.atcp` v2, криптопроверка подписей TUF `Ed25519` (онлайн и Air-Gap `.atcp-bundle`), композиция `federal_base` + `regional_overlay` и атомарная установка с прогоном `golden_tests` внутри `SAVEPOINT`. |
 | **`packages/aifina_tax_ru`** (`[NEW]` прикладной пакет: `tax-statutory-ru` + `fixed-assets-lease`) | `VatBookService`, `SeparateVatService`, `FiscalToInvoiceReconciler`, `UsnKudirLotEngine`, `AusnBankMarkupService`, `TouristTaxCalculator`, `AssetRevisionService`, `LeaseDiscountingEngine`, `InventoryFsbu28Service`, `BfoFsbu4Generator`, `DeclarativeXmlEngine`, `KsAstEvaluator`, `VatDemandExplanationBuilder`, `EnsCalendarEngine`, `EnsReconciliationEngine` | Регистры НДС № 1137, партионная решётка КУДиР УСН 15%, патенты ПСН, графики ФСБУ 6/14/25/26/28, БФО ФСБУ 4/2023, сборка XML отчётности, проверка КС ФНС и 4-проходная автосверка ЕНС. |
-| **`crates/aifina-xml-xsd`** (`[NEW]` Rust Edition 2024, `rustc 1.99.1`, `quick-xml 0.37`, `encoding_rs 0.8`, `calamine =0.26.1`) | Вызывается через FFI (`crates/aifina-ffi` `libaifina_rs`) в Desktop/On-Prem и через `crates/aifina-sidecar` (`Axum 0.8` + `bwrap --unshare-net --tmpfs /run`) в Cloud SaaS | Потоковая перекодировка `UTF-8 <-> windows-1251`, проверка типов ГНИВЦ (`N(19.2)`, `T(=20)`), масок `@ИдФайл` и XSD-схем ФНС/СФР/ЭДО за `2..8 мс` (`0` налоговой логики в Rust). |
+| **`crates/aifina-xml-xsd`** (`[NEW]` Rust Edition 2024, `rustc 1.99.1`, `quick-xml 0.37`, `encoding_rs 0.8`, `calamine =0.26.1`) | Вызывается через FFI (`crates/aifina-ffi` `libaifina_rs`, `aifina_rs_validate_xml_xsd` / `0x0201` с `catch_unwind`) в Desktop/On-Prem и через `crates/aifina-sidecar` (`Axum 0.8` + `bwrap --unshare-net --tmpfs /run`) в Cloud SaaS | Потоковая перекодировка `UTF-8 <-> windows-1251`, проверка типов ГНИВЦ (`N(19.2)`, `T(=20)`), масок `@ИдФайл` и XSD-схем ФНС/СФР/ЭДО за `2..8 мс` (`0%` налоговой логики и `0%` вычисления `KsRuleAst` в Rust). |
 | **`TaxSubmissionPort`** (`packages/aifina_ports` + адаптеры в `aifina_tax_ru`) | `AstralPlatformAdapter`, `KonturExternAdapter`, `StandaloneXmlPdf417Adapter` + таблицы `tks_docflow`, `tks_demand` поверх ГОСТ-шлюза `Proxyma` и `Vaulter` | Юридически чистая сдача ТКС по ПП РФ № 313 (`0` клиентских закрытых ключей на сервере SaaS), поддержка МЧД 5.03 / 003 / СФР 2.0 и сторожевые таймеры требований ФНС. |
 
 **Закон `Rules-as-Data` (`AxiomaNoTaxLiterals`), пиннинг `D58` и `INV-REGC-9`:** в коде Dart и Rust запрещены любые зашитые налоговые ставки, лимиты доходов, дефляторы, МРОТ, ЕПБ, 20-значные КБК, КВО и переходные даты — 100% нормативных величин поставляется в `.atcp` v2. При проведении первички `VatCalculator` через `_PinnedPort` фиксирует сработавший `rule_version_id` в `tax_calculation_id` строки проводки (`D58`), защищая историю от мутаций при обновлении пакетов. После истечения подписки `Regulatory Cloud` ранее установленные пакеты `.atcp` работают бессрочно (`INV-REGC-9`, экспорт маркируется информационным флагом `exported_stale_pack`).
@@ -27,10 +27,10 @@
 
 | Контур | Живые таблицы `erp-sdk` | Целевые таблицы расширения `aifina_tax_ru` |
 | :--- | :--- | :--- |
-| **Ядро `axioma_tax` / `regcontent`** | `tax_tax`, `tax_regime`, `tax_rule`, `tax_rate_schedule`, `tax_bracket`, `tax_payer_state`, `tax_calculation`, `tax_calc_step`, `tax_deadline_rule`, `tax_obligation`, `ref_index_coefficient`, `ref_activity_set`, `ref_production_calendar`, `regc_package`, `regc_coa_template`, `regc_apply_log`, `regc_tuf_state`, `regc_channel_subscription` | `tax_return_instance`, `tax_return_file`, `tax_ks_finding` |
-| **НДС, УСН, ПСН** | — | `tax_vat_sales_book_line`, `tax_vat_purchase_book_line`, `tax_vat_invoice_journal`, `tax_vat_advance_ledger`, `tax_vat_separate_prop`, `tax_usn_goods_lot`, `tax_usn_lot_settlement`, `tax_usn_kudir_entry`, `tax_patent_registry` |
-| **ФСБУ 6/14/25/28** | `rpt_definition`, `rpt_definition_line`, `rpt_definition_mapping` (`RptSchemaModule`) | `fa_asset`, `fa_asset_revision`, `fa_depreciation_entry`, `fa_lease_contract`, `fa_lease_schedule_line`, `inv_stocktake_act`, `inv_stocktake_line` |
-| **ТКС и ЕНС** | — | `tks_docflow`, `tks_demand`, `ens_ledger_movement`, `ens_reconciliation_run`, `ens_discrepancy_item` |
+| **Ядро `axioma_tax` / `regcontent`** | `tax_tax`, `tax_regime`, `tax_rule`, `tax_rate_schedule`, `tax_bracket`, `tax_payer_state`, `tax_calculation`, `tax_calc_step`, `tax_deadline_rule`, `tax_obligation`, `ref_index_coefficient`, `ref_activity_set`, `ref_production_calendar`, `regc_package`, `regc_coa_template`, `regc_apply_log`, `regc_tuf_state`, `regc_channel_subscription` | `tax_declaration_snapshot`, `tax_declaration_file`, `tax_ks_finding` |
+| **НДС, УСН, ПСН** | — | `tax_vat_sales_book_line` (`tax_vat_sales_book`), `tax_vat_purchase_book_line` (`tax_vat_purchase_book`), `tax_vat_invoice_journal` (`tax_vat_invoice`), `tax_vat_advance_ledger`, `tax_vat_separate_prop`, `tax_usn_goods_lot` (`tax_usn_kudir_lot_lattice`), `tax_usn_lot_settlement`, `tax_usn_kudir_entry`, `tax_patent_registry` |
+| **ФСБУ 6/14/25/28** | `rpt_definition`, `rpt_definition_line`, `rpt_definition_mapping` (`RptSchemaModule`) | `fa_asset`, `fa_asset_revision`, `fa_depreciation_entry`, `fa_lease_contract`, `fa_lease_schedule_line` (`fa_lease_schedule`), `inv_stocktake_act` (`inv_stocktake_doc`), `inv_stocktake_line` |
+| **ТКС и ЕНС** | — | `tks_docflow` (`tax_submission_outbox`), `tks_demand`, `ens_ledger_6890`, `ens_reconciliation_run`, `ens_discrepancy_item` |
 
 ---
 
@@ -54,10 +54,10 @@
 
 ## §3. УСН 2026–2029 (20М + КУДиР), ОСНО 25%, АУСН, ПСН и Турналог (`ADR-026`, `ADR-027`)
 
-### 3.1. Пороги УСН 2026–2029 (`228-ФЗ`), НДС 5%/7% и коммутативная решётка КУДиР 3 условий
+### 3.1. Пороги УСН 2026–2029 (`425-ФЗ` и `228-ФЗ`), НДС 5%/7% и коммутативная решётка КУДиР 3 условий
 
 1. **Автомат лимитов и ставок УСН (`SwitchSchedule` + `ref_index_coefficient`):**
-   - **Федеральный закон от 04.07.2026 № 228-ФЗ** заморозил порог освобождения от НДС ст. 145 НК РФ для УСН на уровне **`20,00 млн ₽`** на весь период **`2026–2029` гг.** (не индексируется дефлятором; снижение до `15 млн ₽` в 2030 г. и `10 млн ₽` с 2031 г.).
+   - Порог освобождения от НДС по ст. 145 НК РФ для УСН на уровне **`20,00 млн ₽`** с `01.01.2026` установлен **Федеральным законом от 28.11.2025 № 425-ФЗ** (в ред. изменений к `176-ФЗ от 12.07.2024`), а **Федеральный закон от 04.07.2026 № 228-ФЗ** заморозил порог **`20,00 млн ₽`** на **`2027–2029` гг.** (не индексируется дефлятором; снижение перенесено до `15 млн ₽` в 2030 г. и `10 млн ₽` с 2031 г., что гарантирует строгую хронологическую достоверность ссылок `legalProvenance` как для пакетов `.atcp` весны 2026 г., так и для пакетов после 04.07.2026).
    - Коридоры спецставок с учётом дефлятора УСН (`1.090` в 2026 г., `1.153` в 2027 г.): **`5%`** — свыше `20,00` до **`272,50 млн ₽`** (`288,25 млн ₽` в 2027 г.); **`7%`** и предел права на УСН — до **`490,50 млн ₽`** (`518,85 млн ₽` в 2027 г., ОС `<= 218,0` / `230,6 млн ₽`, штат `<= 130` чел.).
    - Якоря переходов: пробой `20 млн ₽` или `272,5 млн ₽` переключает ставку с **`NEXT_MONTH_START`** (`TemporalRepository.supersede()`); пробой `490,5 млн ₽` переводит на ОСНО `22%` с **`CURRENT_MONTH_START`** (выпуск ИСФ с 1-го числа месяца нарушения без мутации прошлых проводок). Спецставка `5%/7%` удерживается **12 последовательных кварталов**, но впервые перешедшие в 2026+ г. вправе однократно перейти на `22%` со следующего квартала в течение первых **4 кварталов** (425-ФЗ, `special_vat_quarters_elapsed` в `tax_payer_state`).
    - Региональные ставки УСН (`1..6%` / `5..15%`) проверяются по Перечню Правительства РФ № 4176-р и 3-летнему антимиграционному карантину при переезде (п. 2 ст. 346.21 НК РФ). Фиксированные взносы ИП (`57 390 ₽` в 2026 г., `61 154 ₽` в 2027 г.) уменьшают УСН 6% по начислению, а взнос `1%` свыше `300 000 ₽` ведётся через остаток `ip_1pct_unclaimed_minor`.
@@ -76,7 +76,7 @@
 - **ОСНО 25%:** эмиссии `8%` ФБ + `17%` РБ (аккредитованные ИТ — `5%` ФБ + `0%` РБ), амортизационная премия `10%/30%`, лимит переноса убытков прошлых лет **`<= 50%`** текущей базы по `2030-12-31` (п. 2.1 ст. 283 НК РФ) и распределение региональной базы по обособленным подразделениям (Прил. 5 к Листу 02 `1151006` v5.13/5.14) методом Хамильтона.
 - **АУСН (`8%` Доходы / `20%` Д-Р, мин. `3%`, лимит `60 млн ₽`, без НДС и с взносами `0%` кроме фикс. травматизма СФР):** `AusnBankMarkupService` классифицирует банковские операции и чеки и передаёт подтверждённую разметку по OpenAPI уполномоченных банков через ГОСТ-шлюз `Proxyma` **строго до `7-го` числа следующего месяца**, сверяя расчёт ФНС к `15-му` числу и формируя уплату до `25-го` числа.
 - **ПСН (`6%` ПВД, `tax_patent_registry`):** в отличие от УСН, кросс-лимит кассовых доходов **УСН + ПСН** по п. 6 ст. 346.45 НК РФ снижается ступенчато: **`<= 20,00 млн ₽`** в 2026 г., **`<= 15,00 млн ₽`** в 2027 г. (включая проверку по итогам 2026 г.!) и **`<= 10,00 млн ₽`** с 2028 г. При пробое патент переходит в `LOST_RIGHT_RETRO_USN` с ретро-пересчётом по УСН с `PATENT_START` и зачётом уплаченной стоимости патента.
-- **Туристический налог (гл. 33.1 НК РФ, `КНД 1153008`):** рассчитывается по муниципальной ставке `r_mun_bps` оверлея `.atcp` (`<= 2%` в 2026, `<= 3%` в 2027, `<= 4%` в 2028, `<= 5%` с 2029) от цены проживания без НДС с нижним порогом **`100 ₽/сутки`**: `max(divRounded((G_stay - V_stay) * r_mun_bps, 10000, halfUp), 10_000 * N_days)` коп. По имущественным налогам ЮЛ с `2027-01-01` ведётся проверочное начисление под сроки `28.05 / 28.08 / 28.11 / 28.03` со сверкой Сообщений ФНС.
+- **Туристический налог (гл. 33.1 НК РФ, `КНД 1153008`) и 4-статусный реестр покрытия территорий `catalogs/coverage_registry.json` (`TerritoryTaxCoverageState`):** по каждой паре `(taxCode, regionOrOktmo, validRange)` проверяется статус покрытия: (1) `VERIFIED_NOT_INTRODUCED` (`0 ₽` с подтверждённым НПА); (2) `VERIFIED_RATE_ACTIVE` — расчёт по муниципальной ставке `r_mun_bps` оверлея `.atcp` (`<= 2%` в 2026, `<= 3%` в 2027, `<= 4%` в 2028, `<= 5%` с 2029) от цены проживания без НДС с нижним порогом **`100 ₽/сутки`**, где даже при муниципальной ставке `munRateBps = 0` (`0%`) начисляется минимальный налог `10_000 * N_days` коп. по ст. 418.7 НК РФ и Письму ФНС России **`№ ЕА-4-3/1451@`**: `max(divRounded((G_stay - V_stay) * r_mun_bps, 10000, halfUp), 10_000 * N_days)`; (3) `CONDITIONAL_EXEMPTION` — облачный предикат условия отделён от локальных подтверждений организации (документы льготных категорий гостей ст. 418.4 НК РФ хранятся только в БД тенанта без передачи первички в `RegCloud`); (4) `UNVERIFIED_NO_PACK_COVERAGE` — детерминированный `fail-closed` отказ только по непокрытому налогу с показом ОКТМО и маршрута запроса методологу (**строго без тихого `0 ₽`**). По имущественным налогам ЮЛ с `2027-01-01` ведётся проверочное начисление под сроки `28.05 / 28.08 / 28.11 / 28.03` со сверкой Сообщений ФНС.
 
 ---
 
@@ -97,28 +97,59 @@
 
 ## §5. Контейнер `.atcp` v2, валидатор `aifina-xml-xsd` и конвейер `Law Watch Agent` (`ADR-029`, `ADR-030`)
 
-1. **Спецификация `.atcp` v2 (`contentPackVersion: 2`) и закон `P9`:**
-   - Потоковый `BoundedZipReader` (`<= 16 МБ` сжатый, `<= 64 МБ` в RAM, `<= 2048` файлов, глубина AST `<= 24`) принимает **только** RFC 8785 JCS `.json` и `.xsd` без внешних импортов/XXE; любой код, скрипт или WASM отвергается с `ContentPackRejected` (**закон `P9`**). Композиция делится на `federal_base` (`ru-federal-{year}`) и региональные оверлеи `regional_overlay` (`ru-reg-{code}-{year}`, ограниченные слотами `extensionSlots`).
-   - **5 слоёв пакета:** (1) `tax_rules/schedules/*.json` (НДФЛ 5 ступ. `13..22%` + РК/СН `13..15%`, РСВ `30%/15.1%/7.6%` с `1.5 МРОТ = 40 639,50 ₽` и ЕПБ `2 979 000` / `3 311 000 ₽`, `SwitchSchedule`); (2) `catalogs/*.json`, `calendars/*.json` (план 94н, КБК № 70н, ОКТМО ГАР, 54 ОКВЭД2 МСП № 4125-р, КВО `01..61`, коды НДФЛ ЕД-1-11/360@ с `01.01.2027`, календарь ПП № 1466/1187); (3) `forms/{agency}/{knd}_{vers}/mapping.json`, `print_pdf417.json`, `schemas/{agency}/*.xsd` (НДС `1151001` v5.12, УСН `1152017` v5.08/5.09, Прибыль `1151006` v5.13/5.14, 6-НДФЛ `1151100`, РСВ `1151111` v5.08, ЕНП `1110355` v5.03, БФО `0710099` v5.11, ЕФС-1, Росстат `metaForm`); (4) `ks_rules/*_ks.json` — тотальный `O(N)` AST **`KsRuleAst`** поверх `AxfExpr` с 5 операторами (`cell`, `sum_rows`, `prev_period`, `catalog_lookup`, `docflow_exists`) и уровнями `critical_refusal` (Приказы № ЕД-7-3/164@, № ЕД-7-15/19@) и `audit_risk_warning` (Письмо № СД-36-3/1314@); (5) `golden_tests/*.json` (**270+ векторов**, прогоняемых внутри транзакционного **`SAVEPOINT`** при установке в `RegulatoryClient` — откат при расхождении `>= 1` коп.). Сгенерированный XML (`windows-1251`) валидируется офлайн нативным Rust-крейтом **`crates/aifina-xml-xsd`**.
+1. **Ацикличная спецификация `.atcp` v2 (`contentPackVersion: 2`), закон `P9`, `parentBaseVersionRange` и `revocationAdvisory`:**
+   - Потоковый `BoundedZipReader` (`<= 16 МБ` сжатый, `<= 64 МБ` в RAM, `<= 2048` файлов, глубина AST `<= 24`) принимает **исключительно** белый список расширений **`{.json, .xsd, .typ, .ttf, .otf}`**: RFC 8785 JCS `.json`, `.xsd` без внешних импортов/XXE, декларативные шаблоны `Typst 0.15.1` `.typ` (`PackagePolicy::deny_all()`) и шрифты `.ttf`/`.otf`; любой код, скрипт или WASM отвергается с `ContentPackRejected` (**закон `P9`**). Внутренний архив `.atcp` и его `manifest.json` ацикличны (**не содержат `tuf/` и `tufRoleDigests`** — подписи TUF живут во внешнем `.atcp-bundle` / TUF-репозитории и подписывают готовый файл `.atcp`). Композиция делится на `federal_base` (`ru-federal-{year}`) и региональные оверлеи `regional_overlay` (`ru-reg-{code}-{year}`, обязанные декларировать совместимый диапазон **`parentBaseVersionRange`** и заполнять только слоты `extensionSlots`).
+   - **4-случайная матрица версий и мягкий отзыв (`0 DELETE` в `regc_package`):** `ver > installed` устанавливается внутри `SAVEPOINT`; повторная доставка `ver == installed` с тем же `SHA-256` возвращает идемпотентный **`noopAlreadyInstalled`**; несовпадение `SHA-256` или `ver < installed` отвергается. При отзыве ошибочной нормы ранее установленные строки `regc_package` никогда не удаляются (`0 DELETE`), а пакет `N+1` несёт блок **`revocationAdvisory`** (`revokesVersions`, `reasonRu`, `affectedSlotOrFormIds`, `remediationAction`), сохраняя неизменность сданных WORM-снимков **`tax_declaration_snapshot`** (расширенных `knowledge_at`, `installed_at`, хешами базового и регионального `.atcp`, версиями формы/XSD/КС и `input_facts_hash`).
+   - **5 слоёв пакета:** (1) `tax_rules/schedules/*.json` (НДФЛ 5 ступ. `13..22%` + РК/СН `13..15%`, РСВ `30%/15.1%/7.6%` с `1.5 МРОТ = 40 639,50 ₽` и ЕПБ `2 979 000` / `3 311 000 ₽`, `SwitchSchedule`); (2) `catalogs/*.json` (включая **`catalogs/coverage_registry.json`**), `calendars/*.json` (план 94н, КБК № 70н, ОКТМО ГАР, 54 ОКВЭД2 МСП № 4125-р, КВО `01..61`, коды НДФЛ ЕД-1-11/360@ с `01.01.2027`, календарь ПП № 1466/1187); (3) `forms/{agency}/{knd}_{vers}/mapping.json`, `print_pdf417.json`, `schemas/{agency}/*.xsd`, `templates/typst/*.typ`, `fonts/*.{ttf,otf}` (НДС `1151001` v5.12, УСН `1152017` v5.08/5.09, Прибыль `1151006` v5.13/5.14, 6-НДФЛ `1151100`, РСВ `1151111` v5.08, ЕНП `1110355` v5.03, БФО `0710099` v5.11, ЕФС-1, Росстат `metaForm`); (4) `ks_rules/*_ks.json` — тотальный `O(N)` AST **`KsRuleAst`** поверх `AxfExpr` с 5 операторами (`cell`, `sum_rows`, `prev_period`, `catalog_lookup`, `docflow_exists`), исполняемый **исключительно в Dart** (`StatutoryKsValidationService` / `KsAstEvaluator`, запись находок в `tax_ks_finding`) с уровнями `critical_refusal` (Приказы № ЕД-7-3/164@, № ЕД-7-15/19@) и `audit_risk_warning` (Письмо № СД-36-3/1314@); (5) `golden_tests/*.json` (**270+ векторов**, прогоняемых внутри транзакционного **`SAVEPOINT`** при установке в `RegulatoryClient` — откат при расхождении `>= 1` коп.). Сгенерированный XML (`windows-1251` в `tax_declaration_file`) структурно валидируется офлайн нативным Rust-крейтом **`crates/aifina-xml-xsd`** (`aifina_rs_validate_xml_xsd`, `0%` логики КС в Rust).
 
 ```json
 {
   "contentPackVersion": 2,
   "packId": "ru-federal-2026",
   "packKind": "federal_base",
-  "extensionSlots": ["usn_regional_rates", "psn_potential_income", "tourist_tax_municipal_rates"],
+  "extensionSlots": [
+    "usn.regional_reduced_rates_art346_20",
+    "psn.regional_potential_income",
+    "tourist_tax.municipal_rates"
+  ],
   "sampleKsRule": {
-    "ruleId": "KS-ENP-1110355-NO-RSV-M3",
-    "severity": "critical_refusal",
+    "ksId": "KS-ENP-1110355-NO-RSV-M3",
     "normRef": "Приказ ФНС России № ЕД-7-15/19@",
-    "expr": {
-      "op": "not",
-      "arg": {
-        "op": "and",
-        "left": { "op": "in", "left": { "op": "cell", "section": "СвУвед", "col": "КодОтчПер" }, "right": ["21/03", "31/03", "33/03", "34/03"] },
-        "right": { "op": "eq", "left": { "op": "catalog_lookup", "catalog": "kbk_2026", "keyCol": "КБК", "field": "taxKind" }, "right": "INSURANCE_UNIFIED" }
-      }
-    }
+    "severity": "critical_refusal",
+    "when": {
+      "op": "eq",
+      "left": {
+        "op": "catalog_lookup",
+        "catalog": "kbk",
+        "keyExpr": { "op": "cell", "section": "UVED_ROW", "line": "kbk" },
+        "attr": "taxKind"
+      },
+      "right": { "op": "const_str", "value": "INSURANCE_UNIFIED" }
+    },
+    "assert": {
+      "op": "and",
+      "args": [
+        {
+          "op": "not",
+          "arg": {
+            "op": "in_set",
+            "expr": { "op": "cell", "section": "UVED_ROW", "line": "period_code" },
+            "values": ["21/03", "31/03", "33/03", "34/03"]
+          }
+        },
+        {
+          "op": "not",
+          "arg": {
+            "op": "docflow_exists",
+            "knd": "1151111",
+            "periodKeyExpr": { "op": "cell", "section": "UVED_ROW", "line": "period_code" },
+            "states": ["SENT_PDO", "ACCEPTED_BY_FNS", "ENTERED_AIS_NALOG3"]
+          }
+        }
+      ]
+    },
+    "toleranceMinor": "0",
+    "messageRu": "Запрещена подача Уведомления ЕНП КНД 1110355 по страховым взносам за 3-й месяц квартала либо после отправки расчёта РСВ."
   }
 }
 ```
@@ -137,7 +168,7 @@ flowchart LR
     S1 --> S2 --> S3 --> S4 --> S5 --> S6
 ```
 
-   Домены коммерческих СПС заблокированы на `Proxyma`; сбор идёт только из 6 официальных госканалов РФ. Изолированные семейства моделей (`Extractor != Adversarial Verifier`) синтезируют патч и встречные граничные тесты, которые проверяются на **500 синтетических профилях** в `bwrap --unshare-net`, проходят `Side-by-Side HITL` (circuit-breaker при `> 5%` отказов) и подписываются на аппаратных `YubiKey 5 FIPS (Ed25519)` (`root 2-of-3`, `targets 1-of-2 -> 2-of-3`, офлайн-профиль `OfflineBundleTufVerification` `.atcp-bundle` с защитой от rollback в `regc_tuf_state` и `RetroactiveImpactAnalyzer` по п. 4 ст. 5 НК РФ).
+   Домены коммерческих СПС заблокированы на `Proxyma`; сбор идёт только из 6 официальных госканалов РФ. Изолированные семейства моделей (`Extractor != Adversarial Verifier`) синтезируют патч и встречные граничные тесты, которые проверяются на **500 синтетических профилях** в `bwrap --unshare-net`, проходят `Side-by-Side HITL` (circuit-breaker при `> 5%` отказов) и подписываются на аппаратных `YubiKey 5 FIPS (Ed25519)` (`root 2-of-3`, `targets 1-of-2 -> 2-of-3`, офлайн-профиль `OfflineBundleTufVerification` `.atcp-bundle` с персистентными часами **`TrustedImportClock` / `MonotonicClockGuard`**, `90`-дневным окном пригодности носителя, индикатором «Проверено `<дата>`», защитой от rollback в `regc_tuf_state` и `RetroactiveImpactAnalyzer` по п. 4 ст. 5 НК РФ).
 
 ---
 
@@ -151,7 +182,7 @@ flowchart LR
 
 ### 6.2. Двухсубсчётная модель ЕНС (`68.90` + `68.90.R`), календарь `КНД 1110355` и 4-проходная автосверка
 
-1. **Счета `68.90`, `68.90.R` и `ens_ledger_movement`:**
+1. **Счета `68.90`, `68.90.R` и `ens_ledger_6890`:**
    - Свободное сальдо ЕНС ведётся на **`68.90`** (`Дт 68.90 Кт 51` при уплате ЕНП; перенос `Дт 68.xx / 69.09 Кт 68.90` строго **на дату срока уплаты НК РФ**, для НДС — по `1/3` на `28-е` числа трёх месяцев; взносы на травматизм СФР `69.11` изолированы от ЕНС).
    - Отложенная переплата в резерве предстоящих платежей (по `КНД 1150057` или досрочным уведомлениям) ведётся на **`68.90.R`** (`Дт 68.90.R Кт 68.90` -> на срок уплаты `Дт 68.xx Кт 68.90.R`), обеспечивая инвариант: `Saldo(68.90) == Free_Saldo_1160082` и `Saldo(68.90.R) == Reserved_Upcoming_1160082`.
 2. **Календарь `EnsCalendarEngine` (`КНД 1110355` v5.03) 2026–2027:**
