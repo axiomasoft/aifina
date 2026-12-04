@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.axioma.dev/regcontent/atcp-v2-xsd-mapping.schema.json",
-  "title": "ATCP v2 Declarative XSD Form Mapping & Non-Turing-Complete KsRuleAst",
-  "description": "Strict JSON Schema Draft 2020-12 for forms/{agency}/{knd}_{vers}/mapping.json and total O(N) KsRuleAst control-ratio rules inside .atcp v2 packages (ADR-029, ADR-073, S03.03 §1.4-1.5). Zero executable code (P9), zero float money.",
+  "title": "ATCP v2 Declarative Multi-File XSD Form Mapping & Non-Turing-Complete KsRuleAst",
+  "description": "Strict JSON Schema Draft 2020-12 for forms/{agency}/{knd}_{vers}/mapping.json and total O(N) KsRuleAst control-ratio rules inside .atcp v2 packages (ADR-029, ADR-073, S03.03 §1.4-1.5). Supports both single-file forms (e.g. ENP 1110355) and multi-file statutory packages (e.g. NDS 5.12 NO_NDS + NO_NDS.8..NO_NDS.12 via `files[]`). Canonical scale law: all `KsRuleAst` money expressions evaluate in exact int64 minor units (kopecks); `FULL_RUB_HALF_UP` cells evaluate as `roundHalfUp(minor, 100) * 100` so cross-section comparisons against `KOPECKS_DEC2` book rows share an identical minor-unit scale. Zero executable code (P9), zero float money.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -11,12 +11,36 @@
     "formKnd",
     "formatVersion",
     "encoding",
-    "xsdPath",
-    "xsdSha256",
     "externalEntitiesForbidden",
-    "fileIdTemplate",
-    "sections",
     "ksRules"
+  ],
+  "oneOf": [
+    {
+      "required": [
+        "files"
+      ],
+      "not": {
+        "anyOf": [
+          { "required": ["xsdPath"] },
+          { "required": ["xsdSha256"] },
+          { "required": ["fileIdTemplate"] },
+          { "required": ["sections"] }
+        ]
+      }
+    },
+    {
+      "required": [
+        "xsdPath",
+        "xsdSha256",
+        "fileIdTemplate",
+        "sections"
+      ],
+      "not": {
+        "required": [
+          "files"
+        ]
+      }
+    }
   ],
   "properties": {
     "schema": {
@@ -45,6 +69,18 @@
         "UTF-8"
       ]
     },
+    "externalEntitiesForbidden": {
+      "const": true
+    },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/fileUnitMapping"
+      },
+      "description": "Multi-file statutory package topology (e.g. NDS 5.12 main file NO_NDS + separate XML books NO_NDS.8..NO_NDS.12 with independent XSD schemas and PriznSved8..12 suppression flags)."
+    },
     "xsdPath": {
       "type": "string",
       "pattern": "^schemas/(fns|sfr|rosstat|cbr)/[A-Za-z0-9_.-]+\\.xsd$"
@@ -52,9 +88,6 @@
     "xsdSha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
-    },
-    "externalEntitiesForbidden": {
-      "const": true
     },
     "fileIdTemplate": {
       "type": "string",
@@ -82,15 +115,15 @@
         },
         "taxAccount": {
           "type": "string",
-          "pattern": "^[0-9]{2}(\\.[0-9A-Za-zА-Яа-я]+)*$"
+          "pattern": "^[0-9]{2,3}(\\.[0-9A-Za-zА-Яа-я]+)*$"
         },
         "gainAccount": {
           "type": "string",
-          "pattern": "^[0-9]{2}(\\.[0-9A-Za-zА-Яа-я]+)*$"
+          "pattern": "^[0-9]{2,3}(\\.[0-9A-Za-zА-Яа-я]+)*$"
         },
         "lossAccount": {
           "type": "string",
-          "pattern": "^[0-9]{2}(\\.[0-9A-Za-zА-Яа-я]+)*$"
+          "pattern": "^[0-9]{2,3}(\\.[0-9A-Za-zА-Яа-я]+)*$"
         },
         "maxAbsDeltaMinor": {
           "type": "integer",
@@ -118,6 +151,55 @@
     "int64MinorString": {
       "type": "string",
       "pattern": "^-?(0|[1-9][0-9]{0,18})$"
+    },
+    "fileUnitMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fileRole",
+        "xsdPath",
+        "xsdSha256",
+        "fileIdTemplate",
+        "sections"
+      ],
+      "properties": {
+        "fileRole": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{1,63}$"
+        },
+        "xsdPath": {
+          "type": "string",
+          "pattern": "^schemas/(fns|sfr|rosstat|cbr)/[A-Za-z0-9_.-]+\\.xsd$"
+        },
+        "xsdSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "fileIdTemplate": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 256
+        },
+        "priznSvedSource": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128,
+          "description": "Metric/attribute resolving PriznSved8..12 ('0' unchanged vs '1' re-submitted) on amended multi-file declarations."
+        },
+        "emitWhenRowsNonEmpty": {
+          "type": "boolean",
+          "default": false
+        },
+        "sections": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/sectionMapping"
+          }
+        }
+      }
     },
     "sectionMapping": {
       "type": "object",
@@ -394,6 +476,65 @@
               }
             }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "collection",
+            "where",
+            "assert"
+          ],
+          "properties": {
+            "op": {
+              "const": "for_each_row"
+            },
+            "collection": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "where": {
+              "$ref": "#/$defs/boolExpr"
+            },
+            "assert": {
+              "$ref": "#/$defs/boolExpr"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "collection",
+            "groupBy",
+            "assert"
+          ],
+          "properties": {
+            "op": {
+              "const": "for_each_group"
+            },
+            "collection": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "groupBy": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "assert": {
+              "$ref": "#/$defs/boolExpr"
+            }
+          }
         }
       ]
     },
@@ -480,6 +621,15 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 1000000
+            },
+            "rounding": {
+              "enum": [
+                "HALF_UP",
+                "HALF_EVEN",
+                "FLOOR",
+                "TRUNC"
+              ],
+              "default": "HALF_UP"
             }
           }
         },
@@ -528,6 +678,42 @@
           "additionalProperties": false,
           "required": [
             "op",
+            "field"
+          ],
+          "properties": {
+            "op": {
+              "const": "row_field"
+            },
+            "field": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "field"
+          ],
+          "properties": {
+            "op": {
+              "const": "group_sum"
+            },
+            "field": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
             "collection",
             "field"
           ],
@@ -551,6 +737,14 @@
                 "type": "string",
                 "pattern": "^[0-9]{2}$"
               }
+            },
+            "whereRateCodeIn": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              }
             }
           }
         },
@@ -571,6 +765,101 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 4
+            },
+            "section": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "line": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "grain",
+            "offset",
+            "section",
+            "line"
+          ],
+          "properties": {
+            "op": {
+              "const": "period_shift"
+            },
+            "grain": {
+              "enum": [
+                "M",
+                "Q",
+                "Y"
+              ]
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 36
+            },
+            "section": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "line": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "mapping",
+            "arg"
+          ],
+          "properties": {
+            "op": {
+              "const": "period_map"
+            },
+            "mapping": {
+              "enum": [
+                "ens_window_to_rsv_period",
+                "ens_window_to_ndfl_quarter",
+                "month_to_quarter"
+              ]
+            },
+            "arg": {
+              "$ref": "#/$defs/valueExpr"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "knd",
+            "periodKeyExpr",
+            "section",
+            "line"
+          ],
+          "properties": {
+            "op": {
+              "const": "peer_cell"
+            },
+            "knd": {
+              "type": "string",
+              "pattern": "^([0-9]{7}|ON_[A-Z0-9_]+|EFS_1)$"
+            },
+            "periodKeyExpr": {
+              "$ref": "#/$defs/valueExpr"
             },
             "section": {
               "type": "string",
@@ -625,10 +914,7 @@
       "formKnd": "1151001",
       "formatVersion": "5.12",
       "encoding": "windows-1251",
-      "xsdPath": "schemas/fns/NO_NDS_1_512_00_05_12_01.xsd",
-      "xsdSha256": "c9c614b2732b1fa11fc59ead8a9be3c126b3382d8f27fac9b7c82f6f2f7241f3",
       "externalEntitiesForbidden": true,
-      "fileIdTemplate": "NO_NDS_{ifnsCode}_{ifnsCode}_{inn}{kpp}_{yyyymmdd}_{uuidv4}",
       "roundingPlugPolicy": {
         "legalBasis": "п. 6 ст. 52 НК РФ",
         "taxAccount": "68.02",
@@ -636,72 +922,92 @@
         "lossAccount": "91.02",
         "maxAbsDeltaMinor": 50
       },
-      "sections": [
+      "files": [
         {
-          "sectionId": "R3",
-          "xmlPath": "/Файл/Документ/НДС/СумНалПред/Раздел3",
-          "repeatOver": null,
-          "cells": [
+          "fileRole": "MAIN_NO_NDS",
+          "xsdPath": "schemas/fns/NO_NDS_1_512_00_05_12_01.xsd",
+          "xsdSha256": "c9c614b2732b1fa11fc59ead8a9be3c126b3382d8f27fac9b7c82f6f2f7241f3",
+          "fileIdTemplate": "NO_NDS_{ifnsCode}_{ifnsCode}_{inn}{kpp}_{yyyymmdd}_{uuidv4}",
+          "priznSvedSource": null,
+          "emitWhenRowsNonEmpty": false,
+          "sections": [
             {
-              "lineCode": "010_gr3",
-              "xmlTargetKind": "attribute",
-              "xmlTarget": "@НалБаза22",
-              "sourceKind": "semantic_metric",
-              "sourceRef": "tax.vat.sales_base_22",
-              "unitScale": "FULL_RUB_HALF_UP",
-              "gnivcType": "N(15)"
-            },
-            {
-              "lineCode": "010_gr5",
-              "xmlTargetKind": "attribute",
-              "xmlTarget": "@СумНал22",
-              "sourceKind": "semantic_metric",
-              "sourceRef": "tax.vat.sales_tax_22",
-              "unitScale": "FULL_RUB_HALF_UP",
-              "gnivcType": "N(15)"
-            },
-            {
-              "lineCode": "118_gr5",
-              "xmlTargetKind": "attribute",
-              "xmlTarget": "@СумНалИтогоНачисл",
-              "sourceKind": "semantic_metric",
-              "sourceRef": "tax.vat.section3_accrued_total",
-              "unitScale": "FULL_RUB_HALF_UP",
-              "gnivcType": "N(15)"
+              "sectionId": "R3",
+              "xmlPath": "/Файл/Документ/НДС/СумНалПред/Раздел3",
+              "repeatOver": null,
+              "cells": [
+                {
+                  "lineCode": "010_gr3",
+                  "xmlTargetKind": "attribute",
+                  "xmlTarget": "@НалБаза22",
+                  "sourceKind": "semantic_metric",
+                  "sourceRef": "tax.vat.sales_base_22",
+                  "unitScale": "FULL_RUB_HALF_UP",
+                  "gnivcType": "N(15)"
+                },
+                {
+                  "lineCode": "010_gr5",
+                  "xmlTargetKind": "attribute",
+                  "xmlTarget": "@СумНал22",
+                  "sourceKind": "semantic_metric",
+                  "sourceRef": "tax.vat.sales_tax_22",
+                  "unitScale": "FULL_RUB_HALF_UP",
+                  "gnivcType": "N(15)"
+                },
+                {
+                  "lineCode": "118_gr5",
+                  "xmlTargetKind": "attribute",
+                  "xmlTarget": "@СумНалИтогоНачисл",
+                  "sourceKind": "semantic_metric",
+                  "sourceRef": "tax.vat.section3_accrued_total",
+                  "unitScale": "FULL_RUB_HALF_UP",
+                  "gnivcType": "N(15)"
+                }
+              ]
             }
           ]
         },
         {
-          "sectionId": "R9_LINE",
-          "xmlPath": "/Файл/Документ/НДС/КнигаПрод/КнПродСтр",
-          "repeatOver": "tax.vat.sales_book_rows",
-          "cells": [
+          "fileRole": "BOOK_9_SALES",
+          "xsdPath": "schemas/fns/NO_NDS.9_1_512_09_05_12_01.xsd",
+          "xsdSha256": "8d41c6b7094e22b18f35a9e1c47d6b0291a3f5c8e70412d6b9a8345701ef2390",
+          "fileIdTemplate": "NO_NDS.9_{ifnsCode}_{ifnsCode}_{inn}{kpp}_{yyyymmdd}_{uuidv4}",
+          "priznSvedSource": "tax.vat.prizn_sved_9",
+          "emitWhenRowsNonEmpty": true,
+          "sections": [
             {
-              "lineCode": "gr2_kvo",
-              "xmlTargetKind": "element",
-              "xmlTarget": "КодВидОпер",
-              "sourceKind": "row_field",
-              "sourceRef": "kvoCode",
-              "unitScale": "STRING_EXACT",
-              "gnivcType": "T(=2)"
-            },
-            {
-              "lineCode": "gr11a_adv_sf",
-              "xmlTargetKind": "element",
-              "xmlTarget": "СвПродПер/НомСчФПродАв",
-              "sourceKind": "row_field",
-              "sourceRef": "line5bAdvanceSfNo",
-              "unitScale": "STRING_EXACT",
-              "gnivcType": "T(1-1000)"
-            },
-            {
-              "lineCode": "gr17_vat22",
-              "xmlTargetKind": "attribute",
-              "xmlTarget": "@СумНДСПрод22",
-              "sourceKind": "row_field",
-              "sourceRef": "vat22Minor",
-              "unitScale": "KOPECKS_DEC2",
-              "gnivcType": "N(19.2)"
+              "sectionId": "R9_LINE",
+              "xmlPath": "/Файл/Документ/КнигаПрод/КнПродСтр",
+              "repeatOver": "tax.vat.sales_book_rows",
+              "cells": [
+                {
+                  "lineCode": "gr2_kvo",
+                  "xmlTargetKind": "element",
+                  "xmlTarget": "КодВидОпер",
+                  "sourceKind": "row_field",
+                  "sourceRef": "kvoCode",
+                  "unitScale": "STRING_EXACT",
+                  "gnivcType": "T(=2)"
+                },
+                {
+                  "lineCode": "gr11a_adv_sf",
+                  "xmlTargetKind": "element",
+                  "xmlTarget": "СвПродПер/НомСчФПродАв",
+                  "sourceKind": "row_field",
+                  "sourceRef": "line5bAdvanceSfNo",
+                  "unitScale": "STRING_EXACT",
+                  "gnivcType": "T(1-1000)"
+                },
+                {
+                  "lineCode": "gr17_vat22",
+                  "xmlTargetKind": "attribute",
+                  "xmlTarget": "@СумНДСПрод22",
+                  "sourceKind": "row_field",
+                  "sourceRef": "vat22Minor",
+                  "unitScale": "KOPECKS_DEC2",
+                  "gnivcType": "N(19.2)"
+                }
+              ]
             }
           ]
         }
@@ -802,63 +1108,72 @@
           "normRef": "Приказ ФНС России № ЕД-7-15/19@",
           "severity": "critical_refusal",
           "when": {
-            "op": "eq",
-            "left": {
-              "op": "catalog_lookup",
-              "catalog": "kbk",
-              "keyExpr": {
-                "op": "cell",
-                "section": "UVED_ROW",
-                "line": "kbk"
-              },
-              "attr": "taxKind"
-            },
-            "right": {
-              "op": "const_str",
-              "value": "INSURANCE_UNIFIED"
-            }
+            "op": "const_bool",
+            "value": true
           },
           "assert": {
-            "op": "and",
-            "args": [
-              {
-                "op": "not",
-                "arg": {
-                  "op": "in_set",
-                  "expr": {
-                    "op": "cell",
-                    "section": "UVED_ROW",
-                    "line": "period_code"
-                  },
-                  "values": [
-                    "21/03",
-                    "31/03",
-                    "33/03",
-                    "34/03"
-                  ]
-                }
+            "op": "for_each_row",
+            "collection": "UVED_ROW",
+            "where": {
+              "op": "eq",
+              "left": {
+                "op": "catalog_lookup",
+                "catalog": "kbk",
+                "keyExpr": {
+                  "op": "row_field",
+                  "field": "kbk"
+                },
+                "attr": "taxKind"
               },
-              {
-                "op": "not",
-                "arg": {
-                  "op": "docflow_exists",
-                  "knd": "1151111",
-                  "periodKeyExpr": {
-                    "op": "cell",
-                    "section": "UVED_ROW",
-                    "line": "period_code"
-                  },
-                  "states": [
-                    "SENT_PDO",
-                    "ACCEPTED_BY_FNS",
-                    "ENTERED_AIS_NALOG3"
-                  ]
-                }
+              "right": {
+                "op": "const_str",
+                "value": "INSURANCE_UNIFIED"
               }
-            ]
+            },
+            "assert": {
+              "op": "and",
+              "args": [
+                {
+                  "op": "not",
+                  "arg": {
+                    "op": "in_set",
+                    "expr": {
+                      "op": "row_field",
+                      "field": "ensWindowCode"
+                    },
+                    "values": [
+                      "21/03",
+                      "31/03",
+                      "33/03",
+                      "34/03"
+                    ]
+                  }
+                },
+                {
+                  "op": "not",
+                  "arg": {
+                    "op": "docflow_exists",
+                    "knd": "1151111",
+                    "periodKeyExpr": {
+                      "op": "period_map",
+                      "mapping": "ens_window_to_rsv_period",
+                      "arg": {
+                        "op": "row_field",
+                        "field": "ensWindowCode"
+                      }
+                    },
+                    "states": [
+                      "SENT_PDO",
+                      "ACCEPTED_BY_FNS",
+                      "ENTERED_AIS_NALOG3"
+                    ]
+                  }
+                }
+              ]
+            }
           },
           "toleranceMinor": "0",
-          "messageRu": "Запрещена подача Уведомления ЕНП КНД 1110355 по страховым взносам за 3-й месяц квартала либо после отправки расчёта РСВ."
+          "messageRu": "Запрещена подача Уведомления ЕНП КНД 1110355 по страховым взносам за 3-й месяц квартала либо после отправки расчёта РСВ за соответствующий отчётный период."
         }
       ]
     }

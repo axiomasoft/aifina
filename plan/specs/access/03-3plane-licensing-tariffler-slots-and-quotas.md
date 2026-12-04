@@ -11,9 +11,10 @@
 
 - **Единственный эмитент и подписант `.axlic`:** компиляция трёх плоскостей и наложение подписи `PureEdDSA Ed25519` выполняются **исключительно в `apps/control-plane` (`AxlicIssuerService`)**, который потребляет подписанный срез Плоскости C `SignedSnapshot` (`entitlement.snapshot.v1` с коммерческим `policy_epoch`) из `Tariffler` (`SignedSnapshotExporter`), соединяя его с привязкой экземпляра Плоскости A (`instanceId`, `3/5` `hwBinding`) и подпиской Плоскости B (`regc_channel_subscription`). Сам сервис `Tariffler` остаётся продуктово-нейтральным и не выпускает файлы `.axlic` напрямую.
 - **Канонизация и подпись:** полезная нагрузка `payload` сериализуется строго по **RFC 8785 JCS (`Rfc8785Jcs`, [ADR-003](../../decisions/01-platform-stack-rust-and-3-contours.md))** (сортировка ключей по кодовым единицам UTF-16BE, запрет `float`, целые свыше `2^53 - 1` передаются точными десятичными строками) и подписывается **`PureEdDSA Ed25519`** (тестовый открытый ключ `keyId = "axioma-lic-ed25519-2026-q4"` в Base64: `F9Hg7VbhXvAxW3kvhHR79vCTn16ZQqgtNS7CN2biCnE=`).
-- **Монотонный анти-откат `envelopeSeq` (порядок `7 -> 8 -> 7`):** каждое обновление прав инкрементирует `payload.envelopeSeq >= 1` для пары `(accountId, planeAInstance.instanceId)`, а верификатор хранит `last_accepted_envelope_seq` (в `cp_entitlement_cache` и `lic_state`):
-  1. Сверяется подпись Ed25519 над `Rfc8785Jcs(payload)` и совпадение `planeAInstance.instanceId` с локальным идентификатором инстанса (блокирует перенос `.axlic` между серверами);
-  2. Сценарий `7 -> 8 -> 7`: после приёма `envelopeSeq = 7` и затем обновлённого конверта `envelopeSeq = 8` (например, с отзывом слота или снижением квоты) попытка повторно загрузить старый валидно подписанный файл с `envelopeSeq = 7 < 8` **детерминированно отклоняется** (`ERR_AXLIC_SEQ_ROLLBACK` / `403`) независимо от системных часов и поля `issuedAt`; повторная подача `envelopeSeq == 8` с тем же `SHA-256(JCS(payload))` обрабатывается как идемпотентный `NOOP`, а с иным хешем — переводит узел в `TAMPER_FAIL_CLOSED`.
+- **Монотонный анти-откат `envelopeSeq` на уровне аккаунта (`cp_account_entitlement`) и защита `maxActiveOrgs`:** каждое обновление прав инкрементирует `payload.envelopeSeq >= 1` для пары `(accountId, planeAInstance.instanceId)`, а верификатор хранит `last_accepted_envelope_seq` на уровне аккаунта в таблице **`cp_account_entitlement (account_id, instance_id)`** (и в `lic_state` на On-Prem/Desktop, исключая рассинхрон кэшей отдельных `org_id`):
+  1. Сверяется подпись Ed25519 над `Rfc8785Jcs(payload)` (при неверной подписи — жёсткий отказ **`403 INVALID_SIGNATURE`** и переход в `TAMPER_FAIL_CLOSED`) и совпадение `planeAInstance.instanceId` с локальным идентификатором инстанса;
+  2. Сценарий `7 -> 8 -> 7`: после приёма `envelopeSeq = 8` запоздавший сетевой ретрай или повторная подача валидно подписанного старого конверта `envelopeSeq = 7 < 8` отклоняется со статусом **`409 STALE_ENVELOPE_SEQ`** (без ложного обвинения клиента во взломе `TAMPER`!); повтор `envelopeSeq == 8` с тем же `SHA-256(JCS(payload))` возвращает идемпотентный `200 NOOP`, а мутация полезной нагрузки под тем же `envelopeSeq == 8` блокируется как `403 INVALID_SIGNATURE` (`TAMPER_FAIL_CLOSED`).
+  3. **Бесконфликтный контроль квоты `maxActiveOrgs`:** создание и активация организаций выполняются под рядным замком `SELECT ... FOR UPDATE` строки `cp_account_entitlement`; при снижении тарифа активными детерминированно остаются первые `maxActiveOrgs` организаций по явному рангу владельца `(license_priority_rank ASC, created_at ASC, id ASC)`, а сверхлимитные базы переходят в `LEGACY_STATUTORY_COMPLETION` / `EXPIRED_READ_EXPORT_ONLY`.
 - **Опора на живое ядро `packages/erp-sdk`:** верификация и хранение работают напрямую поверх классов `LicenseVerifier`, `Ed25519LicenseVerifier` (`packages/axioma_core/lib/src/licensing/license_verifier.dart`), `OfflineLease` (`offline_lease.dart`), `EntitlementStateMachine` (`entitlement_state_machine.dart`), `EntitlementGate` (`packages/axioma_plugins`), а также таблиц `lic_state` (`sys_schema.dart`), `cp_entitlement_cache` и `regc_channel_subscription` (`regc_schema.dart`).
 
 ### Каноническая JSON-структура конверта `.axlic`
@@ -33,6 +34,7 @@
       "instanceId": "inst_01JEC9Q7K1M4N8P2R6S9T3V5WX",
       "leaseMode": "annual_subscription",
       "expiresAt": "2027-12-03T23:59:59Z",
+      "paidThroughPeriod": "2027-12",
       "graceDays": 14,
       "warnBeforeDays": 14,
       "monotonicClockAnchorEpochSec": 1796320800,
@@ -75,6 +77,13 @@
         "conf:holding_vgo",
         "addon:local_ai_airgap"
       ],
+      "slotPaidThrough": {
+        "app:accounting": "2027-12",
+        "conf:trade_warehouse": "2027-12",
+        "conf:payroll_zup": "2027-12",
+        "conf:construction": "2027-12",
+        "conf:holding_vgo": "2027-12"
+      },
       "airgapLocalAiEd25519Pub": "F+f/1VMF/CdnWY6flYpC7QEVLwKNaEO6vS8RIaugFV0=",
       "quotas": {
         "maxActiveOrgs": 10,
@@ -108,13 +117,13 @@
 
 1. **Толерантный кворум железа `3/5` для ядра On-Prem / Standalone:**
    - При первичной активации формируется вектор из `N = 5` солёных дайджестов `HMAC-SHA256(install_salt, canonical_trait)`: (1) `OS Machine ID / TPM EK`, (2) `SMBIOS Motherboard UUID`, (3) `CPU Model & Core Topology`, (4) `Boot Volume UUID`, (5) `Primary NIC MAC / PCIe Topology`.
-   - Проверка успешна при совпадении минимум **`K = 3` из `5`** признаков: плановая замена сгоревшего NVMe-диска и сетевой карты (`3/5` совпадают) проходит абсолютно бесшовно без слёта активации. Падение ниже `3/5` переводит инстанс в мягкий режим `DRIFT_READ_ONLY` до загрузки перепривязанного `.axlic`.
+   - Проверка успешна при совпадении минимум **`K = 3` из `5`** признаков: плановая замена сгоревшего NVMe-диска и сетевой карты (`3/5` совпадают) проходит абсолютно бесшовно без слёта активации. При капитальной замене сервера/материнской платы (`< 3/5` совпадений) инстанс переходит в безопасный режим чтения/экспорта (`EXPIRED_READ_EXPORT_ONLY` с причиной `HW_DRIFT`), администратор выгружает подписанный `HwRebindRequest` (`instanceId`, `lastAcceptedEnvelopeSeq`) и импортирует перепривязанный конверт `.axlic` (`envelopeSeq + 1`) из ЛК или техподдержки без потери данных.
 2. **Криптографическое разделение секрета Шамира `3/5` над `GF(2^256 + 297)` для `addon:local_ai_airgap`:**
    - В автономном Air-Gap AI пакете ([ADR-065](../../decisions/09-studio-sdk-agentools-and-ai.md)) токен `AxiomaOfflineLeaseToken` (подписанный ключом `airgapLocalAiEd25519Pub` из Плоскости C) хранит 5 долей Шамира, зашифрованных на 5 аппаратных признаках узла (`CPU`, `DMI_BOARD`, `TPM_OR_OSGUID`, `BOOT_DISK`, `GPU_OR_NIC`).
-   - Любые `>= 3` совпавших признака восстанавливают в невыгружаемой `mlock()`-памяти ключ `DEK_rag`, расшифровывающий на лету 4 КБ страницы локальной базы НК РФ/ФСБУ (`KnowKit`).
+   - Любые `>= 3` совпавших признака восстанавливают в невыгружаемой `mlock()`-памяти ключ `DEK_rag`, расшифровывающий на лету 4 КБ страницы локальной базы НК РФ/ФСБУ (`KnowKit`) *(модель угроз: защита базы знаний at-rest от офлайн-копирования диска/контейнера на чужое железо, без ложных обещаний защиты от `root`-атаки `ptrace` в живой ОЗУ хоста заказчика)*.
 3. **Защита от открутки системных часов (`MonotonicClockGuard`) и клонирования БД (`RuntimeAuthority`):**
-   - Текущее время проверяется неравенством `os_now >= max(tpm_nv_counter, fin_journal_entry.max_posted_at, lic_state.updated_at, signed_hwm) - 300s`: перевод часов сервера назад на год для обхода `expiresAt` мгновенно переводит систему в `READ_ONLY_DETERMINISTIC`.
-   - Скопированный на другой ПК файл `.aifina` без совпадающего анкера `lineage_id` в системном сейфе ОС (`DPAPI / Keychain / libsecret`) открывается строго в `CLONED_INSTANCE_READ_ONLY` без запуска банковских и фискальных воркеров ([ADR-015](../../decisions/02-tenancy-access-licensing-and-whitelabel.md)).
+   - Текущее время проверяется неравенством `os_now >= max(tpm_nv_counter, fin_journal_entry.max_posted_at, lic_state.updated_at, signed_hwm) - 300s`: перевод часов сервера назад на год для обхода `expiresAt` мгновенно блокирует мутации с `403 aifina.license.clock_rollback_detected`.
+   - Скопированный на другой ПК файл `.aifina` без совпадающего анкера `lineage_id` в системном сейфе ОС (`DPAPI / Keychain / libsecret`) открывается строго в `EXPIRED_READ_EXPORT_ONLY` (`CLONED_INSTANCE`) без запуска банковских и фискальных воркеров ([ADR-015](../../decisions/02-tenancy-access-licensing-and-whitelabel.md)).
 
 ---
 
@@ -153,44 +162,40 @@
 
 ### 4.2 Биллинг токенов `ControLLM` и гибридное спонсирование квот
 
-1. **Двухфазный скользящий биллинг `ControLLM` (`ControLlmBillingModelTransport`, [ADR-065](../../decisions/09-studio-sdk-agentools-and-ai.md)):**
+1. **Двухфазный crash-safe журнал квот `ControLLM` (`RESERVE -> SETTLE | EXPIRE_RELEASE`, [ADR-065](../../decisions/09-studio-sdk-agentools-and-ai.md)):**
    - Тарификация вызовов облачных LLM, STT `Loqum` (`ceilMs(durationMs)`) и пакетного OCR `KnowKit` (слайсами по `20` страниц) ведётся в `ControLLM` по Ed25519 тарифным картам строго в целочисленной арифметике (`BCMath` / `BigInt`, **`0` `float`**).
-   - Вместо заморозки лимита на все 8 итераций агента сразу, декоратор резервирует кредиты из `Tariffler FiniteGrants` скользящими окнами по **2 раунда** (`reserve_v2` с `OutputClampingCalculator`), по завершении стрима списывает точный факт с разделением `cached / uncached` токенов (`capture_v2`) и мгновенно разблокирует неиспользованный остаток окна (`release_v2`).
-   - Перед предложением платного `overage` сверх включённого пакета вызывается `CapabilitiesNegotiator.checkTokenOverage` из `billium_contracts` (`specRevision = '2026-12'`, стратегия `per_unit@2`, проверка целочисленности токенов `BC-ENV-45`). При обрыве сети `AssistantRecoveryReconciler` сверяет `cmd_receipt` и `cllm_metering_records` по `UUIDv5(planId, step)`, исключая зависшие холды.
+   - Учёт баланса в `cllm_quota_ledger` строится как неизменяемый двухфазный журнал переходов **`RESERVE -> SETTLE | EXPIRE_RELEASE`** под рядным замком `SELECT ... FOR UPDATE` гранта `FiniteGrants` (исключающим параллельный увод остатка кредитов ниже `0`): скользящее окно на **2 раунда** агента создаёт запись `RESERVE` (`OutputClampingCalculator`), по завершении стрима фиксирует точный факт с разделением `cached / uncached` токенов (`SETTLE`) и возвращает остаток, а при крэше воркера или обрыве сети просроченные холды детерминированно освобождаются задачей `AssistantRecoveryReconciler` со статусом **`EXPIRE_RELEASE`** по ключу `UUIDv5(planId, step)`.
+   - Перед предложением платного `overage` сверх включённого пакета вызывается `CapabilitiesNegotiator.checkTokenOverage` из `billium_contracts` (`specRevision = '2026-12'`, стратегия `per_unit@2`, проверка целочисленности токенов `BC-ENV-45`).
 2. **Гибридное финансирование (`direct` + `self_pay`):** в канале B2B2C бухфирма `L0` оплачивает базовый `app:accounting` из оптового пакета (`fundingMode = 'direct'`), тогда как сам клиент `L1` может независимо докупить со своей карты `conf:marketplace_sellers` или пакет токенов `addon:ai_autopilot` (`fundingMode = 'self_pay'`).
 
 ---
 
-## 5. Честная машина состояний деградации `EntitlementStateMachine` (`INV-BILL-2`)
+## 5. Пятифазная машина состояний `EntitlementStateMachine` (`INV-BILL-2` и `LEGACY_STATUTORY_COMPLETION`)
 
-В `AiFina 2.0` действует абсолютный этический запрет на захват бухгалтерских данных клиента в заложники при окончании подписки (**`INV-BILL-2`**):
+В `AiFina 2.0` действует абсолютный этический запрет на захват бухгалтерских данных клиента в заложники и на блокировку сдачи отчётности за уже оплаченные налоговые периоды (**`INV-BILL-2`**). Лицензионный допуск длительных регламентных процедур (`MonthCloseDAG`) пиннингуется на момент старта `close_run_id`, чтобы истечение срока подписки посреди расчёта никогда не оборвало закрытие месяца на полпути:
 
 ```mermaid
 stateDiagram-v2
-    [*] --> VALID: "Подпись Ed25519 валидна, кворум железа >= 3/5, срок активен"
-    VALID --> EXPIRING_WARN: "До истечения срока <= 14 суток (ненавязчивый баннер продления)"
-    EXPIRING_WARN --> VALID: "Автопродление в Tariffler или импорт свежего .axlic"
-    EXPIRING_WARN --> GRACE_14D: "Наступило expiresAt (либо выполнен 1-клик Client Handover)"
-    GRACE_14D --> VALID: "Оплата подписки или привязка нового .axlic"
-    GRACE_14D --> READ_ONLY_DETERMINISTIC: "Истекли 14 календарных дней полного RW-доступа"
-    READ_ONLY_DETERMINISTIC --> VALID: "Возобновление подписки в любой момент без потери данных"
+    [*] --> ACTIVE: "Подпись Ed25519 валидна, кворум железа >= 3/5, срок активен"
+    ACTIVE --> WARN_EXPIRING: "До истечения срока <= 14 суток (ненавязчивый баннер продления)"
+    WARN_EXPIRING --> ACTIVE: "Автопродление в Tariffler или импорт свежего .axlic"
+    WARN_EXPIRING --> GRACE_FULL_ACCESS: "Наступило expiresAt (либо выполнен 1-клик Client Handover)"
+    GRACE_FULL_ACCESS --> ACTIVE: "Оплата подписки или привязка нового .axlic"
+    GRACE_FULL_ACCESS --> LEGACY_STATUTORY_COMPLETION: "Истекли 14 дней грейса (или отозван слот conf:* при paidThroughPeriod)"
+    LEGACY_STATUTORY_COMPLETION --> EXPIRED_READ_EXPORT_ONLY: "Все периоды <= paidThroughPeriod закрыты и сданы (либо дрейф < 3/5 HW)"
+    LEGACY_STATUTORY_COMPLETION --> ACTIVE: "Возобновление подписки"
+    EXPIRED_READ_EXPORT_ONLY --> ACTIVE: "Возобновление подписки или импорт перепривязанного .axlic"
 
-    VALID --> DRIFT_READ_ONLY: "Аппаратный дрейф < 3/5 признаков железа на On-Prem / Desktop"
-    DRIFT_READ_ONLY --> VALID: "Импорт перепривязанного .axlic от поддержки / кабинета"
-
-    VALID --> READ_ONLY_OVER_QUOTA: "Даунгрейд квоты maxActiveOrgs (только для сверхлимитных org_id)"
-    READ_ONLY_OVER_QUOTA --> VALID: "Расширение тарифа или архивация лишних баз"
-
-    VALID --> TAMPER_FAIL_CLOSED: "Подделка подписи Ed25519 конверта .axlic или патч бинарного кода"
+    ACTIVE --> TAMPER_FAIL_CLOSED: "Подделка подписи Ed25519 (403 INVALID_SIGNATURE) или откат часов"
 ```
 
-### Нормативная матрица доступности операций по состояниям `EntitlementStateMachine`
+### Нормативная матрица доступности операций по 5 фазам `EntitlementStateMachine`
 
-| Операционный контур | `VALID` / `EXPIRING_WARN` | `GRACE_14D` (`14` сут.) | `READ_ONLY_DETERMINISTIC` / `DRIFT_READ_ONLY` / `OVER_QUOTA` | `TAMPER_FAIL_CLOSED` (взлом) |
-| :--- | :---: | :---: | :---: | :---: |
-| **Просмотр 100% исторических проводок, карточек счетов и первички** | Разрешено | Разрешено | **Разрешено НАВСЕГДА** | Заблокировано |
-| **Формирование и печать ОСВ, БФО ФСБУ 4/2023, Книг НДС и КУДиР** | Разрешено | Разрешено | **Разрешено НАВСЕГДА** (`PDF/A` и `ZIP64 .xlsx`) | Заблокировано |
-| **Ретроспективная консолидация Холдинга за закрытые периоды** | Разрешено | Разрешено | **Разрешено НАВСЕГДА** | Заблокировано |
-| **Полная выгрузка архива (`ModeMigration`, XML ЮЗЭДО `Vaulter`, `1C EnterpriseData`)** | Разрешено | Разрешено | **Разрешено НАВСЕГДА (`0` ограничений offboarding)** | Только CLI-экспорт сырой БД с ключом владельца |
-| **Запись новых документов и проводок в открытые периоды** | Разрешено | **Разрешено (100% RW)** | Заблокировано (`HTTP 402 lic.read_only_expired`) | Заблокировано |
-| **Облачный AI-ассистент (`ControLLM`) и загрузка свежих `.atcp` дельт** | Разрешено | Разрешено (в рамках остатка квот) | Отключено (работают установленные `.atcp` правила) | Заблокировано |
+| Операционный контур | `ACTIVE` / `WARN_EXPIRING` | `GRACE_FULL_ACCESS` (`14` сут.) | `LEGACY_STATUTORY_COMPLETION` (`period <= paidThroughPeriod`) | `EXPIRED_READ_EXPORT_ONLY` (вкл. `< 3/5` HW и `OVER_QUOTA`) | `TAMPER_FAIL_CLOSED` (`403`) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Просмотр 100% исторических проводок, карточек счетов и первички** | Разрешено | Разрешено | **Разрешено НАВСЕГДА** | **Разрешено НАВСЕГДА** | Заблокировано |
+| **Формирование и печать ОСВ, БФО ФСБУ 4/2023, Книг НДС и КУДиР** | Разрешено | Разрешено | **Разрешено НАВСЕГДА** | **Разрешено НАВСЕГДА** (`PDF/A`, `.xlsx`) | Заблокировано |
+| **Закрытие месяца `MonthCloseDAG`, исправительные проводки и сдача деклараций/РСВ/6-НДФЛ/БФО за уже оплаченные периоды (`<= paidThroughPeriod` / `slotPaidThrough`)** | Разрешено | Разрешено | **Разрешено (завершение отчётности оплаченного квартала/года!)** | Только экспорт готовых XML/PDF417 | Заблокировано |
+| **Полная выгрузка архива (`ModeMigration`, XML ЮЗЭДО `Vaulter`, `1C EnterpriseData`)** | Разрешено | Разрешено | **Разрешено НАВСЕГДА** | **Разрешено НАВСЕГДА (`0` ограничений)** | Только CLI-экспорт сырой БД с ключом владельца |
+| **Запись новой первички и проводок в неоплаченные будущие периоды (`> paidThroughPeriod`)** | Разрешено | **Разрешено (100% RW)** | Заблокировано (`HTTP 402 aifina.license.read_only_grace_expired`) | Заблокировано (`HTTP 402`) | Заблокировано (`HTTP 403`) |
+| **Облачный AI-ассистент (`ControLLM`) и загрузка свежих `.atcp` дельт** | Разрешено | Разрешено (в пределах остатка квот) | Отключено (работают установленные `.atcp` правила) | Отключено (работают установленные `.atcp`) | Заблокировано |

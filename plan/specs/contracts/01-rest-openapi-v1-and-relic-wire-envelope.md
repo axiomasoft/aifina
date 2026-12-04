@@ -11,22 +11,24 @@
 
 ### 1.1 Детерминированный конвейер Middleware (`RelicPipeline`)
 
-Каждый входящий HTTP-запрос проходит строго упорядоченный конвейер из 8 барьеров до диспетчеризации в `CommandBusImpl` или `SemanticQuery`:
+Каждый входящий HTTP-запрос (и транспорт `POST /mcp/v1`) проходит строго упорядоченный конвейер из **9 барьеров** до диспетчеризации в `CommandBusImpl` или `SemanticQuery`:
 
 ```mermaid
 flowchart LR
-    Req["HTTP/1.1, HTTP/2 или WS Upgrade"] --> M1["1. OtelTraceMiddleware (W3C traceparent + CorrelationId)"]
-    M1 --> M2["2. DeadlineAndSizeMiddleware (Body <= 4 MiB JSON, Timeout <= 25s)"]
-    M2 --> M3["3. KillSwitchGuard (RegHub < 5 ms кэш + модуль-изолятор)"]
-    M3 --> M4["4. AuthnContextMiddleware (OAuth 2.1 Bearer / X-Flex-Sibling-Token)"]
-    M4 --> M5["5. PersonaAndEntitlementGuard (|active_persona| = 1 + .axlic / Tariffler)"]
-    M5 --> M6["6. PdpAndRlsPrologue (axioma_authz PDP 2 us + PG 19 8-GUC SET LOCAL)"]
-    M6 --> M7["7. IdempotencyMiddleware (Idempotency-Key + JCS sha256 -> cmd_receipt)"]
-    M7 --> M8["8. Handler (CommandBusImpl / SemanticQuery / McpDartTransport)"]
+    Req["HTTP/1.1, HTTP/2, WS или MCP"] --> M1["1. OtelTrace + 2. DeadlineAndSize (<= 4 MiB, <= 25s)"]
+    M1 --> M3["3. AuthnContext (OAuth 2.1 / X-Flex-Sibling-Token)"]
+    M3 --> M4["4. PersonaContext (|active_persona| = 1)"]
+    M4 --> M5["5. PdpAndRlsPrologue (axioma_authz PDP + 8-GUC SET LOCAL)"]
+    M5 --> M6["6. IdempotencyReplayProbe (read-only повтор completed квитанции!)"]
+    M6 --> M7["7. KillSwitchAndLicenseGate (RegHub < 5 ms + 5-фазный .axlic / Tariffler)"]
+    M7 --> M8["8. IdempotencyClaim (TX1 lease_token + fingerprint JCS)"]
+    M8 --> M9["9. Handler (CommandBusImpl / SemanticQuery / McpDartTransport)"]
 ```
 
+> **Почему `IdempotencyReplayProbe` (шаг 6) стоит строго ДО `KillSwitchAndLicenseGate` (шаг 7):** если мутирующая операция успешно зафиксировалась в БД за секунду до перехода лицензии в `EXPIRED_READ_EXPORT_ONLY` или парковки плагина по `Kill-Switch`, сетевой ретрай клиента с тем же `Idempotency-Key` и совпадающим `fingerprint` обязан вернуть уже сохранённую квитанцию (`200/201`, `idempotencyReplayed: true`), а не ложный отказ `402`/`503`. Новые же команды (`miss` на шаге 6) блокируются на шаге 7 до захвата `TX1` на шаге 8.
+
 1. **Запрет контекста в теле/query (`Boundary-Free Payload Law`):** ни один клиентский маршрут `/api/v1/*` (кроме маршрута выбора активной организации `/api/v1/org/switch` и мультиклиентского радара бухфирмы `/api/v1/partner/*`) не принимает `org_id` или `tenant_id` из JSON-тела. Активный `OrgId` (`26`-символьный Crockford Base32 `ULID`) извлекается исключительно из верифицированного сессионного токена либо заголовка `X-Axioma-Org-Id`, сверенного с матрицей членства `Pdp`.
-2. **1-RTT пролог PostgreSQL 19 `FORCE RLS` (`ADR-010`):** перед выполнением SQL внутри транзакции `axioma_data` адаптер соединения выполняет пролог `SET LOCAL statement_timeout = '15000ms'` и 8 локальных параметров: `SELECT set_config('axioma.tenant_id', $1, true), set_config('axioma.org_id', $2, true), set_config('axioma.actor_id', $3, true), set_config('axioma.active_persona', $4, true), set_config('axioma.visible_direction_ids', $5, true), set_config('axioma.read_sensitive', $6, true), set_config('axioma.sandbox', $7, true), set_config('axioma.placement_epoch', $8, true);`.
+2. **1-RTT пролог PostgreSQL 19 `FORCE RLS` (`ADR-010`) и freeze-буфер вебхуков (`<= 4 с`):** перед выполнением SQL внутри транзакции `axioma_data` адаптер соединения выполняет пролог `SET LOCAL statement_timeout = '15000ms'` и 8 локальных параметров: `SELECT set_config('axioma.tenant_id', $1, true), set_config('axioma.org_id', $2, true), set_config('axioma.actor_id', $3, true), set_config('axioma.active_persona', $4, true), set_config('axioma.visible_direction_ids', $5, true), set_config('axioma.read_sensitive', $6, true), set_config('axioma.sandbox', $7, true), set_config('axioma.placement_epoch', $8, true);`. На время короткого окна переноса тенанта между шардами (`placement_epoch` cutover `<= 4 с`) входящие вебхуки (`/api/v1/webhooks/bank/*`, `/api/v1/seams/*`) буферизуются в edge-спуле либо получают `503 Service Unavailable` с `Retry-After: 5` без потери событий. Криптографические challenge подписания (`prepare-sign` / `GostSignerPort`) используют раздельный TTL: **`60 с`** для локального токена WebAuthn / Рутокен УКЭП и **`24 ч`** для асинхронного мобильного пуша МП «Госключ».
 3. **Протокол Graceful Shutdown:** сигнал `SIGTERM` переводит `/readyz` в `503 Service Unavailable`, вызывает `relicServer.close(grace: Duration(seconds: 20))`, дренирует активные транзакции `WorkPersistence` (`10 с`), сбрасывает OTLP-буферы и закрывает пул БД (в SQLite-режиме On-Prem исполняет `PRAGMA wal_checkpoint(TRUNCATE)`).
 
 ---
@@ -54,7 +56,7 @@ flowchart LR
 | `GET` | `/api/v1/org/current` | `org.profile.read` | `OrgProfileQuery` | Профиль текущей `core_organization`, налоговый режим, активные слоты `.axlic` |
 | `POST` | `/api/v1/org/switch` | `org.session.switch` | `SwitchActiveOrgCommand` | Атомарное переключение активной организации в сессии и ротация `8-GUC` контекста |
 | `PATCH` | `/api/v1/org/accounting-policy` | `org.profile.update` | `UpdateAccountingPolicyCommand` | Темпоральное обновление учётной политики (`FIFO/AVCO`, лимит ОС, УСН `5%/7%/22%`) |
-| `GET` | `/api/v1/org/entitlements` | `lic.envelope.read` | `EntitlementStatusQuery` | Снимок 3 плоскостей лицензирования (`EntitlementState`: `active`, `grace`, `read_only`) |
+| `GET` | `/api/v1/org/entitlements` | `lic.envelope.read` | `EntitlementStatusQuery` | Снимок 3 плоскостей и 5 фаз лицензии (`ACTIVE`, `WARN_EXPIRING`, `GRACE_FULL_ACCESS`, `LEGACY_STATUTORY_COMPLETION`, `EXPIRED_READ_EXPORT_ONLY`) |
 | `POST` | `/api/v1/org/entitlements/activate-axlic` | `lic.envelope.override` (`ai_forbidden`) | `ActivateAxlicEnvelopeCommand` | Офлайн-загрузка подписанного конверта `.axlic` (`AxiomaEntitlementEnvelope v1`) |
 | `GET` | `/api/v1/org/parties` | `org.party.read` | `PartyListQuery` | Keyset-пагинация контрагентов `party_party` + `party_identifier` (ИНН/КПП/ЭДО ID) |
 | `POST` | `/api/v1/org/parties` | `org.party.upsert` | `CreatePartyCommand` | Создание контрагента с автообогащением ЕГРЮЛ/ЕГРИП через `Proxyma` |
@@ -154,7 +156,7 @@ flowchart LR
 | `GET` | `/api/v1/tax/usn/kudir` | `tax.register.read` | `UsnKudirQuery` | КУДиР по коммутативной решётке 3 условий и монитор порога `20 млн ₽` (`425-ФЗ` с 2026 г.; пролонгация 2027–2029 по `228-ФЗ`) |
 | `POST` | `/api/v1/tax/returns/generate` | `tax.ens_notification.prepare` | `GenerateStatutoryReturnCommand` | Сборка XML декларации / уведомления `КНД 1110355` + офлайн-проверка XSD и `KsRuleAst` |
 | `POST` | `/api/v1/tax/returns/{returnId}/submit` | `tax.declaration.sign_submit` (`ai_forbidden`) | `SubmitTaxReturnTksCommand` | Отправка подписанного клиентом транспортного контейнера ТКС через `TaxSubmissionPort` |
-| `GET` | `/api/v1/tax/ens/state` | `tax.register.read` | `EnsStateAndReconciliationQuery` | Сальдо `68.90` (свободное) и `68.90.R` (резерв) + результаты сверки `КНД 1160082 / 1120502` |
+| `GET` | `/api/v1/tax/ens/state` | `tax.register.read` | `EnsStateAndReconciliationQuery` | Сальдо `68.90` (свободное), `68.90.R` (резерв) и `68.90.P` (камеральный карантин) + сверка `КНД 1160082 / 1120502` |
 | `POST` | `/api/v1/tax/ens/reconcile` | `tax.calculation.run` | `RunEnsReconciliationCommand` | Запуск 4-проходного `EnsReconciliationEngine` по ИОН-ответу ФНС |
 | `GET` | `/api/v1/tax/demands` | `tax.register.read` | `FnsDemandsListQuery` | Требования ИФНС (`КНД 1165050`) со сторожевыми таймерами `6 + 5` и `10` рабочих дней |
 | `POST` | `/api/v1/tax/demands/{demandId}/build-package` | `doc.archive.export_93nk` | `BuildArt93PackageCommand` | Автосборка ответа `ON_OTTRNDS 5.04` или архива ст. 93 НК РФ с описью `ON_DOCNPNO 5.03` |
@@ -308,9 +310,9 @@ flowchart LR
 | `aifina.auth.policy_epoch_stale` | `409` | `ConflictFailure` | `true` | `policy_epoch` или `staff_epoch` клиента отстал от актуального состояния PDP |
 | `aifina.auth.partner_staff_revoked` | `403` | `PermissionFailure` | `false` | Сотрудник бухфирмы `L0` отозван инкрементом `staff_epoch` (`< 1 с` на всех клиентских базах) |
 | `aifina.auth.tax_hygiene_cross_inn_ban` | `403` | `PermissionFailure` | `false` | Сработал неотключаемый запрет ст. 86 НК РФ на пакетную подпись по разным ИНН (`SOD-08`) |
-| `aifina.license.read_only_grace_expired` | `402` | `PermissionFailure` | `false` | Лицензия `.axlic` / слот `Tariffler` перешёл в этический режим `READ_ONLY` (чтение и экспорт открыты) |
-| `aifina.license.slot_not_entitled` | `402` | `PermissionFailure` | `false` | Целевая модульная конфигурация (`conf:*` / `addon:*`) не входит в активные слоты `planeCTariffler` |
-| `aifina.license.clock_rollback_detected` | `403` | `PermissionFailure` | `false` | `MonotonicClockGuard` зафиксировал обратный сдвиг системных часов хоста относительно `monotonic_clock_anchor` |
+| `aifina.license.read_only_grace_expired` | `402` | `PermissionFailure` | `false` | Коммерческая лицензия `.axlic` / `Tariffler` или квота перешла в `LEGACY_STATUTORY_COMPLETION` (для новой первички) либо `EXPIRED_READ_EXPORT_ONLY` (`GET` и экспорт `.xlsx`/XML остаются `200 OK`; коды `403` зарезервированы строго под RBAC/SoD/отзыв/подделку подписи) |
+| `aifina.license.slot_not_entitled` | `402` | `PermissionFailure` | `false` | Целевая модульная конфигурация (`conf:*` / `addon:*`) или квота `ControLLM` не покрыта коммерческим планом `planeCTariffler` |
+| `aifina.license.clock_rollback_detected` | `403` | `PermissionFailure` | `false` | `MonotonicClockGuard` зафиксировал откат системных часов или подделку подписи `.axlic` (`TAMPER_FAIL_CLOSED`) |
 | `aifina.sys.fenced_reconciliation` | `423` | `ConflictFailure` | `false` | Карантин `RuntimeAuthority` при обнаружении PITR-отката БД относительно внешнего анкера (`F06`) |
 | `aifina.resource.not_found` | `404` | `NotFoundFailure` | `false` | Целевой агрегат отсутствует или скрыт политикой `FORCE RLS` |
 | `aifina.archive.legal_hold_locked` | `423` | `ConflictFailure` | `false` | Попытка удаления объекта под защитой 402-ФЗ `Legal Hold` (`retention_until > today`) |
@@ -331,7 +333,7 @@ flowchart LR
 | `aifina.construction.netting_gen_fee_prohibited` | `422` | `ValidationFailure` | `false` | Попытка сальдировать генподрядный процент внутри `КС-2` вместо встречного УПД `5.03` и акта зачёта |
 | `aifina.regcontent.pack_rejected` | `422` | `ContentPackRejected` | `false` | Нарушение подписи TUF, откат версии, инвариант `P9` (код в архиве) или падение `golden_tests` `.atcp` |
 | `aifina.regcontent.sdk_upgrade_required` | `422` | `ContentPackRejected` | `false` | Пакет `.atcp` v2 требует обновления ядра (`manifest.minSdkVersion > currentSdkVersion`) |
-| `aifina.plugin.incompatible_or_parked` | `503` | `PluginIncompatible` | `true` | Плагин остановлен 4-барьерным `Kill-Switch` (`PARKED_BY_KILL_SWITCH`) или не прошёл `CompatGate` |
+| `aifina.plugin.incompatible_or_parked` | `503` | `PluginIncompatible` | `true` | Плагин остановлен 4-барьерным `Kill-Switch` (`PARKED_BY_KILL_SWITCH`; при `SECURITY_REVOKED` `retryable: false`) или не прошёл `CompatGate` |
 | `aifina.query.missing_index_or_budget` | `422` | `ValidationFailure` | `false` | `QueryCostGuard` отклонил запрос без покрывающего индекса с лидирующим `org_id` |
 | `aifina.infra.storage_unsafe_fs` | `503` | `InfraFailure` | `false` | `StorageSafetyGate` заблокировал открытие SQLite на сетевой/облачной ФС (`SMB/NFS/OneDrive/Яндекс.Диск`) |
 | `aifina.infra.upstream_unavailable` | `502` | `InfraFailure` | `true` | Внешний шлюз ОЭД / Банка / ЦПРР недоступен (сработал Circuit Breaker `Proxyma`) |
@@ -339,27 +341,32 @@ flowchart LR
 
 ---
 
-## 4. Протокол идемпотентности мутаций (`Idempotency-Key` + `cmd_receipt`)
+## 4. Протокол идемпотентности мутаций (`Idempotency-Key` + `lease_token` CAS + `streaming_artifact`)
 
-Идемпотентность всех HTTP-мутаций опирается на живую таблицу `cmd_receipt` (`CommandSchemaModule` в `packages/axioma_data`: уникальный индекс `cmd_receipt_identity (org_id, command_key, idempotency_key)`).
+Идемпотентность всех HTTP-мутаций и MCP-вызовов опирается на таблицу `cmd_receipt` (`CommandSchemaModule` в `packages/axioma_data`: уникальный индекс `cmd_receipt_identity (org_id, command_key, idempotency_key)`) и расширение OpenAPI `x-aifina-idempotency: unary | streaming_artifact | saga_step | wire_event`.
 
-1. **Формат заголовка:** `Idempotency-Key: <ascii_printable_16..128>` (рекомендуется `ULID` или `UUIDv7`).
-2. **Детерминированный дайджест тела:** сервер канонизирует JSON-тело запроса через `Rfc8785Jcs` и вычисляет `payload_sha256 = sha256Hex(utf8.encode(jcsBody))`, сохраняя его в колонку `cmd_receipt.fingerprint`.
-3. **Машина состояний `IdempotencyMiddleware`:**
+1. **Формат ключа (REST и MCP):** в HTTP передаётся заголовок `Idempotency-Key: <ascii_printable_16..128>` (`ULID` / `UUIDv7`); на проводе `POST /mcp/v1` передаётся эквивалентный блок `_meta["com.axioma/idempotency"] = {"key": "<16..128>", "phase": "prepare" | "commit"}`, обрабатываемый единым координатором.
+2. **Полный 6-компонентный дайджест запроса (`Request Tuple Fingerprint`):** во избежание коллизий при переиспользовании ключа на другом URL или с другими параметрами сервер вычисляет отпечаток над всеми значимыми компонентами запроса в алфавитном порядке ключей RFC 8785 JCS:
+   `fingerprint = sha256Hex(utf8.encode(Rfc8785Jcs({"b": parsedBodyOrNull, "m": httpMethod, "o": orgId, "p": routeTemplate, "q": canonicalSortedQuery, "r": routePathParams})))`
+   и сохраняет его в `cmd_receipt.fingerprint`.
+3. **Защита от гонок по `lease_token` CAS и потоковый реплей `streaming_artifact`:**
+   - **Монотонный `lease_token`:** на шаге `IdempotencyClaim` (`TX1`) запись захватывается с уникальным `lease_token = nextUlid()` и `lease_expires_at = now + 30s` (продлеваемым heartbeat для тяжёлых батчей). Пока аренда активна (`now < lease_expires_at`), параллельный дубликат немедленно получает **`409 aifina.idempotency.command_in_progress`** с заголовком `Retry-After: 2` (никогда не блокируя пул потоков ожидания БД). Фиксация бизнес-транзакции `TX2` выполняет `UPDATE cmd_receipt SET state = 'completed', result = $res WHERE org_id = $o AND command_key = $c AND idempotency_key = $k AND lease_token = $claimed_token` — если аренда истекла и была перехвачена другим воркером, `ROW_COUNT == 0` принудительно откатывает `TX2` (`0` двойных проводок!).
+   - **Реплей больших выгрузок `streaming_artifact` (`> 1 MiB`):** для потоковых генераторов (`POST /api/v1/reports/export/xlsx`, `render-pdf`) тело не буферизуется в JSON-колонке `cmd_receipt.result`; вместо этого поток пишется в `Vaulter` CAS, в `cmd_receipt.result` сохраняется дескриптор `{blobRef: "vault://sha256/...", sha256, contentLength, pinnedWatermark}`, а повторный запрос с тем же `Idempotency-Key` отдаёт байты напрямую из CAS со сквозным `RSS <= 32 MiB`.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> LookupReceipt: "POST/PUT/PATCH/DELETE + Idempotency-Key"
-    LookupReceipt --> ClaimInProgress: "Записи нет -> INSERT state='in_progress' (TX1)"
-    LookupReceipt --> Conflict409: "state == 'in_progress' и lease < 30s"
-    LookupReceipt --> Mismatch422: "fingerprint != payload_sha256"
-    LookupReceipt --> ReplayStored: "state == 'completed' и fingerprint == payload_sha256"
-    ClaimInProgress --> CommitCompleted: "TX2 Co-Commit: бизнес-проводки + state='completed' + result"
-    ClaimInProgress --> ReleaseOnTransientErr: "Rollback TX2 при 5xx / ValidationFailure"
-    Conflict409 --> [*]: "HTTP 409 aifina.idempotency.command_in_progress (Retry-After: 1)"
+    [*] --> ReplayProbe: "Шаг 6 конвейера (до KillSwitch/License)"
+    ReplayProbe --> ReplayStored: "state == 'completed' & fingerprint == match"
+    ReplayProbe --> Mismatch422: "fingerprint != request_jcs_sha256"
+    ReplayProbe --> GateCheck: "Записи нет или in_progress -> Шаг 7 LicenseGate"
+    GateCheck --> ClaimLease: "Шаг 8 TX1: INSERT/STEAL expired с новым lease_token"
+    GateCheck --> Conflict409: "state == 'in_progress' & now < lease_expires_at"
+    ClaimLease --> CommitCas: "TX2 Co-Commit: бизнес-проводки + UPDATE WHERE lease_token == claimed"
+    ClaimLease --> ReleaseOnTransientErr: "Rollback TX2 и освобождение lease при 5xx / ValidationFailure"
+    Conflict409 --> [*]: "HTTP 409 aifina.idempotency.command_in_progress (Retry-After: 2)"
     Mismatch422 --> [*]: "HTTP 422 aifina.idempotency.fingerprint_mismatch"
-    ReplayStored --> [*]: "HTTP 200/201 из cmd_receipt.result (idempotencyReplayed: true)"
-    CommitCompleted --> [*]: "HTTP 200/201 (idempotencyReplayed: false)"
+    ReplayStored --> [*]: "HTTP 200/201 из cmd_receipt / Vaulter CAS (idempotencyReplayed: true)"
+    CommitCas --> [*]: "HTTP 200/201 (idempotencyReplayed: false)"
 ```
 
 ---
@@ -383,7 +390,7 @@ stateDiagram-v2
 ## 6. Единый контракт Dart <-> Rust `crates/aifina-rs` (`RustComputePort`)
 
 В соответствии с `ADR-002` все 5 функциональных Rust-крейтов (`aifina-render`, `aifina-xml-xsd`, `aifina-crypto-gost`, `aifina-wasm-host`, `aifina-olap`; `Edition 2024`, `rustc 1.99.1`, `unwrap_used = "deny"`, `arrow = "54.2"` с `features = ["ipc", "ipc_compression"]`, `[profile.release] panic = "unwind"`) закрыты единым портом `RustComputePort` в `packages/aifina_ports` (`0%` бухгалтерской, налоговой или `KsRuleAst` логики в Rust!). Доменный код Dart не знает, в каком контуре он запущен:
-- **Контуры `Standalone Desktop` и `Local Server On-Prem`:** адаптер `FfiRustComputeAdapter` вызывает `crates/aifina-ffi` (`libaifina_rs.{so,dll,dylib}`, `15` экспортируемых C11-символов) через Dart `@Native` FFI (`hook/build.dart`) внутри выделенного пула рабочих `Isolate` (`0` блокировок UI-потока и `event loop` Relic). За счёт обязательного `[profile.release] panic = "unwind"` любая непредвиденная паника в транзитивных крейтах перехватывается `std::panic::catch_unwind` на границе `extern "C"` и возвращается кодом `AIFINA_RS_ERR_PANIC_CAUGHT (255)` без аварийного завершения хост-процесса.
+- **Контуры `Standalone Desktop` и `Local Server On-Prem` (Linux, Windows, macOS):** адаптер `FfiRustComputeAdapter` вызывает `crates/aifina-ffi` (`libaifina_rs.{so,dll,dylib}`, `15` экспортируемых C11-символов) через Dart `@Native` FFI (`hook/build.dart`) внутри выделенного пула рабочих `Isolate` (`0` блокировок UI-потока и `event loop` Relic). Песочница `wasmtime` (`module_hooks.wasm` WASI 0.2 с квотами fuel `<= 10M` и памяти `<= 16 MiB`) и memory-safe парсеры (`#![forbid(unsafe_code)]`, `BoundedZipReader <= 50x`) работают идентично на всех 3 ОС; при этом `bwrap` (`bubblewrap` Linux namespaces) применяется строго на Linux (`Cloud SaaS` / Linux `On-Prem`, без ложного заявления `bwrap` на Windows/macOS). За счёт обязательного `[profile.release] panic = "unwind"` любая непредвиденная паника в транзитивных крейтах перехватывается `std::panic::catch_unwind` на границе `extern "C"` и возвращается кодом `AIFINA_RS_ERR_PANIC_CAUGHT (255)` без аварийного завершения хост-процесса.
 - **Контур `Cloud SaaS`:** адаптер `SidecarRustComputeAdapter` обращается по локальному Unix domain socket `/run/aifina/sidecar.sock` (HTTP/2 over UDS с бинарными телами `application/vnd.apache.arrow.stream` / `application/cbor` / `application/json` и `CatchPanicLayer -> 255`) к сервису `crates/aifina-sidecar` (`Axum 0.8`), запускающему разбор недоверенных входов внутри ядерной песочницы `bwrap --die-with-parent --new-session --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run`.
 
 ### 6.1 Канонический Dart-интерфейс `RustComputePort` (9 методов)

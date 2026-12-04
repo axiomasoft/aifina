@@ -168,42 +168,85 @@ ru-federal-2026.20260401.atcp
 1. **Таблицы шкал ставок (`tax_rules/schedules/*.json`):** все пороги хранятся в целых копейках `int64` строками, все доли ставок — в `rateNano` (`10^9`, где `22% = "220000000"`) либо точных рациональных дробях (`numerator: 22, denominator: 122` для расчётной ставки НДС с авансов):
    - `MarginalSchedule` (НДФЛ 2026+): массив ступеней `[{"upToMinor": "240000000", "rateNano": "130000000", "kbk": "18210102010011000110"}, {"upToMinor": "500000000", "rateNano": "150000000", "kbk": "18210102080011000110"}, ...]` до `22%` (`> 50 млн ₽`), отдельно 2-ступенчатая шкала РК/СН (`13%` до `5 млн ₽` / `15%` свыше, выделение доли среднего заработка код `2006`).
    - `SplitBaseSchedule` (РСВ МСП по перечню № 4125-р): `monthlySliceThresholdMinor = "4063950"` (`1.5 × МРОТ 27 093 ₽`), `annualCapMinor = "297900000"` (`2 979 000 ₽`), тарифы `300000000` (`30%` в пределах `1.5 МРОТ`) и `150000000` (`15%` свыше в пределах ЕПБ).
-2. **Декларативный XSD-маппинг строк деклараций (`forms/{agency}/{knd}_{vers}/mapping.json`):** связывает сертифицированные меры `SemanticQuery {statutory_safe: true}` с XML-узлами и правилами округления ФНС (полные рубли `HALF_UP` для разделов 1–7 НДС и точные рубли с копейками `N(19.2)` для Разделов 8–9 и Уведомления ЕНП `1110355`):
+2. **Декларативный мультифайловый XSD-маппинг строк деклараций (`forms/{agency}/{knd}_{vers}/mapping.json`, эталон: [`examples/schemas/atcp-v2-xsd-mapping.schema.json`](../../examples/schemas/atcp-v2-xsd-mapping.schema.json)):** поддерживает как однофайловые расчёты (`1110355`, `1152017`, `1151111`, `1151100`), так и мультифайловые пакеты `files[]` декларации по НДС `1151001` v5.12 (`MAIN_NO_NDS` + `BOOK_8_PURCHASES` + `BOOK_9_SALES` + опциональные доп. листы `ADD_SHEET_81`/`ADD_SHEET_91` с признаком актуальности `priznSvedSource` по `base_snapshot_id` для уточнённых деклараций):
 
 ```json
 {
+  "schema": "axioma.regcontent.xsd_mapping.v2",
   "formKnd": "1151001",
   "formatVersion": "5.12",
   "encoding": "windows-1251",
-  "xsdPath": "schemas/fns/NO_NDS_1_512_00_05_12_01.xsd",
-  "fileIdTemplate": "NO_NDS_{ifnsCode}_{ifnsCode}_{inn}{kpp}_{yyyymmdd}_{uuidv4}",
-  "sections": [
+  "files": [
     {
-      "sectionId": "R3",
-      "xmlPath": "/Файл/Документ/НДС/СумНалПред/Раздел3",
-      "cells": [
+      "fileRole": "MAIN_NO_NDS",
+      "xsdPath": "schemas/fns/NO_NDS_1_512_00_05_12_01.xsd",
+      "xsdSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "fileIdTemplate": "NO_NDS.1_{ifnsCode}_{ifnsCode}_{inn}{kpp}_{yyyymmdd}_{uuidv4}",
+      "sections": [
         {
-          "lineCode": "010_gr3",
-          "xmlAttr": "@НалБаза22",
-          "sourceMetric": "tax.vat.sales_base_22",
-          "unitScale": "FULL_RUB_HALF_UP"
-        },
-        {
-          "lineCode": "010_gr5",
-          "xmlAttr": "@СумНал22",
-          "sourceMetric": "tax.vat.sales_tax_22",
-          "unitScale": "FULL_RUB_HALF_UP"
+          "sectionId": "R3",
+          "xmlPath": "/Файл/Документ/НДС/СумНалПред/Раздел3",
+          "cells": [
+            {
+              "lineCode": "010_gr3",
+              "xmlTargetKind": "attribute",
+              "xmlTarget": "НалБаза22",
+              "sourceKind": "semantic_metric",
+              "sourceRef": "tax.vat.sales_base_22",
+              "unitScale": "FULL_RUB_HALF_UP",
+              "gnivcType": "N(15)"
+            },
+            {
+              "lineCode": "010_gr5",
+              "xmlTargetKind": "attribute",
+              "xmlTarget": "СумНал22",
+              "sourceKind": "semantic_metric",
+              "sourceRef": "tax.vat.sales_tax_22",
+              "unitScale": "FULL_RUB_HALF_UP",
+              "gnivcType": "N(15)"
+            }
+          ]
         }
       ]
     },
     {
-      "sectionId": "R9_LINE",
-      "xmlPath": "/Файл/Документ/НДС/КнигаПрод/КнПродСтр",
-      "repeatOver": "tax.vat.sales_book_rows",
-      "cells": [
-        { "lineCode": "gr2_kvo", "xmlPath": "КодВидОпер", "field": "kvoCode" },
-        { "lineCode": "gr11a_adv_sf", "xmlPath": "СвПродПер/НомСчФПродАв", "field": "line5bAdvanceSfNo" },
-        { "lineCode": "gr14_base22", "xmlAttr": "@СтоимПродСФБезНДС22", "field": "netMinor", "unitScale": "KOPECKS_DEC2" }
+      "fileRole": "BOOK_9_SALES",
+      "xsdPath": "schemas/fns/NO_NDS.9_1_519_00_05_12_01.xsd",
+      "xsdSha256": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "fileIdTemplate": "NO_NDS.9_{ifnsCode}_{ifnsCode}_{inn}{kpp}_{yyyymmdd}_{uuidv4}",
+      "priznSvedSource": "tax.vat.book9_prizn_sved",
+      "emitWhenRowsNonEmpty": "tax.vat.sales_book_rows",
+      "sections": [
+        {
+          "sectionId": "R9_LINE",
+          "xmlPath": "/Файл/Документ/КнигаПрод/КнПродСтр",
+          "repeatOver": "tax.vat.sales_book_rows",
+          "cells": [
+            {
+              "lineCode": "gr2_kvo",
+              "xmlTargetKind": "element",
+              "xmlTarget": "КодВидОпер",
+              "sourceKind": "row_field",
+              "sourceRef": "kvoCode"
+            },
+            {
+              "lineCode": "gr11a_adv_sf",
+              "xmlTargetKind": "element",
+              "xmlTarget": "СвПродПер/НомСчФПродАв",
+              "sourceKind": "row_field",
+              "sourceRef": "line5bAdvanceSfNo"
+            },
+            {
+              "lineCode": "gr14_base22",
+              "xmlTargetKind": "attribute",
+              "xmlTarget": "СтоимПродСФБезНДС22",
+              "sourceKind": "row_field",
+              "sourceRef": "netMinor",
+              "unitScale": "KOPECKS_DEC2",
+              "gnivcType": "N(19.2)"
+            }
+          ]
+        }
       ]
     }
   ]
@@ -212,10 +255,10 @@ ru-federal-2026.20260401.atcp
 
 ### 1.5 Грамматика тотального AST контрольных соотношений `KsRuleAst` (0 Тьюринг-полноты)
 
-Движок `KsRuleEvaluator` расширяет `AxfExpr` (`packages/axioma_utils`) строго конечной грамматикой без циклов `while/for`, без рекурсии и без пользовательских функций. Время вычисления каждого правила ограничено `O(N)` от числа строк декларации, глубина дерева — `<= 24`:
+Движок `KsRuleEvaluator` расширяет `AxfExpr` (`packages/axioma_utils`) строго конечной грамматикой без `while`/рекурсии и на 100% соответствует схеме [`examples/schemas/atcp-v2-xsd-mapping.schema.json`](../../examples/schemas/atcp-v2-xsd-mapping.schema.json). Все денежные узлы `ValueExpr` вычисляются в **единой шкале целых копеек `int64`**: ячейка с `unitScale: "FULL_RUB_HALF_UP"` нормализуется как `roundHalfUp(minor, 100) * 100` (`1 000 ₽ -> 100000` коп.), а `KOPECKS_DEC2` остаётся в точных копейках (`1 000,40 ₽ -> 100040` коп.), что исключает `100`-кратную ошибку размерности при сверке Раздела 3 с Разделами 8/9:
 
 ```ebnf
-KsRuleSet      ::= "{" '"formKnd":' String "," '"rules":' "[" KsRule ("," KsRule)* "]" "}" ;
+KsRuleSet      ::= "{" '"schema":"axioma.regcontent.ks_rules.v2",' '"formKnd":' String "," '"rules":' "[" KsRule ("," KsRule)* "]" "}" ;
 KsRule         ::= "{" '"ksId":' String "," '"normRef":' String ","
                        '"severity":' Severity "," '"when":' BoolExpr ","
                        '"assert":' BoolExpr "," '"toleranceMinor":' IntString ","
@@ -228,28 +271,34 @@ BoolExpr       ::= ConstBool
                  | '{"op":"or","args":[' BoolExpr ("," BoolExpr)+ ']}'
                  | '{"op":"not","arg":' BoolExpr '}'
                  | InSetExpr
-                 | DocflowExists ;
+                 | DocflowExists
+                 | ForEachRow
+                 | ForEachGroup ;
 
 ConstBool      ::= '{"op":"const_bool","value":' ('true'|'false') '}' ;
 CompareExpr    ::= '{"op":' ('"eq"'|'"ne"'|'"lt"'|'"le"'|'"gt"'|'"ge"') ',"left":' ValueExpr ',"right":' ValueExpr '}' ;
 InSetExpr      ::= '{"op":"in_set","expr":' ValueExpr ',"values":[' String ("," String)* ']}' ;
+ForEachRow     ::= '{"op":"for_each_row","collection":' String (',"where":' BoolExpr)? ',"assert":' BoolExpr '}' ;
+ForEachGroup   ::= '{"op":"for_each_group","collection":' String ',"groupBy":[' String ("," String)* '],"assert":' BoolExpr '}' ;
 
 ValueExpr      ::= '{"op":"const_minor","value":' IntString '}'
                  | '{"op":"const_str","value":' String '}'
                  | '{"op":' ('"add"'|'"sub"') ',"left":' ValueExpr ',"right":' ValueExpr '}'
-                 | '{"op":"mul_ratio","arg":' ValueExpr ',"num":' Int ',"den":' PositiveInt '}'
+                 | '{"op":"mul_ratio","arg":' ValueExpr ',"num":' Int ',"den":' PositiveInt (',"rounding":' ('"HALF_UP"'|'"FLOOR"'|'"TRUNC"'))? '}'
                  | '{"op":"abs","arg":' ValueExpr '}'
-                 | CellLookup
-                 | SumRows
-                 | PrevPeriodCell
-                 | CatalogLookup ;
+                 | CellLookup | PeerCellLookup | SumRows | RowField | GroupSum
+                 | PrevPeriodCell | PeriodShiftCell | PeriodMapExpr | CatalogLookup ;
 
-(* 5 специализированных конечных доменных операторов ADR-029 — идентичны atcp-v2-xsd-mapping.schema.json *)
-CellLookup     ::= '{"op":"cell","section":' String ',"line":' String '}' ;
-SumRows        ::= '{"op":"sum_rows","collection":' String ',"field":' String (',"whereKvoIn":[' String ("," String)* ']')? '}' ;
-PrevPeriodCell ::= '{"op":"prev_period","offsetQuarters":' ('1'|'2'|'3'|'4') ',"section":' String ',"line":' String '}' ;
-CatalogLookup  ::= '{"op":"catalog_lookup","catalog":' ('"kbk"'|'"oktmo"'|'"kvo"'|'"okved_msp"') ',"keyExpr":' ValueExpr ',"attr":' String '}' ;
-DocflowExists  ::= '{"op":"docflow_exists","knd":' String ',"periodKeyExpr":' ValueExpr ',"states":[' String ("," String)* ']}' ;
+CellLookup      ::= '{"op":"cell","section":' String ',"line":' String '}' ;
+PeerCellLookup  ::= '{"op":"peer_cell","knd":' String ',"periodKeyExpr":' ValueExpr ',"section":' String ',"line":' String '}' ;
+SumRows         ::= '{"op":"sum_rows","collection":' String ',"field":' String (',"whereKvoIn":[' String* ']')? (',"whereRateCodeIn":[' String* ']')? '}' ;
+RowField        ::= '{"op":"row_field","field":' String '}' ;
+GroupSum        ::= '{"op":"group_sum","field":' String '}' ;
+PrevPeriodCell  ::= '{"op":"prev_period","offsetQuarters":' ('1'..'12') ',"section":' String ',"line":' String '}' ;
+PeriodShiftCell ::= '{"op":"period_shift","grain":' ('"M"'|'"Q"'|'"Y"') ',"offset":' ('1'..'12') ',"section":' String ',"line":' String '}' ;
+PeriodMapExpr   ::= '{"op":"period_map","mapping":' ('"ens_window_to_rsv_period"'|'"ens_window_to_ndfl_quarter"'|'"month_to_quarter"') ',"arg":' ValueExpr '}' ;
+CatalogLookup   ::= '{"op":"catalog_lookup","catalog":' ('"kbk"'|'"oktmo"'|'"kvo"'|'"okved_msp"'|'"rate_code"'|'"mrot"'|'"key_rate_cbr"') ',"keyExpr":' ValueExpr ',"attr":' String '}' ;
+DocflowExists   ::= '{"op":"docflow_exists","knd":' String ',"periodKeyExpr":' ValueExpr ',"states":[' String ("," String)* ']}' ;
 ```
 
 - **`severity = "critical_refusal"`** (Приказы ФНС № ЕД-7-3/164@ и № ЕД-7-15/19@, например подача `КНД 1110355` после сдачи декларации по `docflow_exists` или за 3-й месяц квартала РСВ `21/03`): физически блокирует вызов `TaxSubmissionPort` кодом `422 aifina.tax.ks_critical_refusal`.
@@ -261,40 +310,42 @@ DocflowExists  ::= '{"op":"docflow_exists","knd":' String ',"periodKeyExpr":' Va
 
 ### 2.1 Девять канонических примитивов `AxiomaIR v2.0` (`contracts/axioma_ir`)
 
-Иерархия `sealed class AxiomaIrNode` обеспечивает 100% обратимый (lossless) обмен между визуальным холстом `AiFina Studio`, ИИ-генератором `StudioVibeAgent` и типизированным кодом `axioma_dev_sdk 2.0`:
+Иерархия `sealed class AxiomaIrNode` (эталон схемы: [`examples/schemas/axioma-ir-v2.schema.json`](../../examples/schemas/axioma-ir-v2.schema.json), `storageTier: zero_ddl_cst | dual_write_promoting | plugin_physical`) обеспечивает 100% обратимый обмен между визуальным холстом `AiFina Studio`, `StudioVibeAgent` и типизированным кодом `axioma_dev_sdk 2.0`. Публикация пакета требует не просто булевых флагов `publishGates`, а криптографической квитанции верификатора **`publishGates.attestation`** (`{verifierId, bundleAstSha256, verifiedAt, signatureEd25519}` по JCS-дайджесту AST без блока `publishGates`). При промоушене `cst_* -> plg_*` имя физической таблицы выводится детерминированно из неизменяемого `irUid` по формуле **`^plg_[a-z0-9_]{1,46}_[0-9a-f]{8}$`** (`<= 63` байт `NAMEDATALEN` PostgreSQL, иммунитет к переименованию `symbol`!):
 
-| № | Примитив `AxiomaIrNode` | Назначение и ключевые свойства JCS-схемы | Физическая проекция (`cst_*` vs `plg_*`) |
+| № | Примитив `AxiomaIrNode` | Назначение и ключевые свойства JCS-схемы | Физическая проекция (`cst_*` vs `plg_<short>_<uid8>`) |
 |---|---|---|---|
-| 1 | `CatalogSpec` | Справочник (`irUid`, `key`, `temporalMode: none \| effectiveDated`, `codePolicy`, `hierarchyMode`, `fields`, `crudPerms`) | Строки в `cst_records` или таблица `plg_<pkg>_cat_<key>` |
-| 2 | `DocumentSpec` | Первичный документ (`irUid`, `key`, `numeratorPolicy`, `threeDatesMode`, `headerFields`, `lineCollections`, `postingRules`, `hooks`, `typstTemplates`) | Строки в `cst_records` + `doc_document` или `plg_<pkg>_doc_<key>` |
-| 3 | `LineCollectionSpec` | Табличная часть документа (`irUid`, `key`, `maxRows`, `fields`, `totalsCheckedMinor`) — изолируется в `.withChildAggregates()` против fan-out | Строки в `cst_lines` или `plg_<pkg>_line_<key>` |
-| 4 | `FieldSpec` | Типизированный реквизит (`irUid`, `key`, `kind: text \| int64 \| money \| qty11 \| rateNano \| date \| bool \| ref`, `refTarget`, `indexed`, `isSensitive`, `defaultExpr: AxfUiExpression`) | Нативные слоты / `data_json` с `CREATE INDEX CONCURRENTLY` |
-| 5 | `RegisterSpec` | Регистр накопления (`irUid`, `key`, `registerKind: balances \| turnovers`, `dimensions`, `resources`, `checkpointGrain: month`) | `cst_reg_movements` или пара `plg_<pkg>_reg_<key>_{movements,checkpoints}` |
-| 6 | `AxfPageSpec` | Экран интерфейса (`irUid`, `route`, `layout: detailSplit \| list \| dashboard`, `slots`, `visibleWhen: AxfUiExpression`) с проверкой 2D-бюджета `AxfCompiler` | Скомпилированный `CompiledAxf` без модального стекинга |
+| 1 | `CatalogSpec` | Справочник (`irUid`, `key`, `temporalMode: none \| effective_dated_scd2`, `codePolicy`, `hierarchyMode`, `fields`, `crudPerms`) | Строки в `cst_records` или таблица `plg_<short>_<uid8>` |
+| 2 | `DocumentSpec` | Первичный документ (`irUid`, `key`, `numeratorPolicy`, `threeDatesMode`, `headerFields`, `lineCollections`, `postingRules`, `hooks`, `typstTemplates`) | Строки в `cst_records` + `doc_document` или `plg_<short>_<uid8>` |
+| 3 | `LineCollectionSpec` | Табличная часть документа (`irUid`, `key`, `maxRows`, `fields`, `totalsCheckedMinor`) — изолируется в `.withChildAggregates()` против fan-out | Строки в `cst_lines` или `plg_<short>_<uid8>` |
+| 4 | `FieldSpec` | Типизированный реквизит (`irUid`, `key`, `kind: text \| int64 \| money_minor \| qty_scaled_11 \| rate_nano \| iso_date \| utc_timestamp \| bool \| enum_code \| ref_ulid`, типизированный `ref: {targetKind, targetModule, targetKey, onDelete: "restrict"}`, `readOnly`, `indexed`, `isSensitive`, `defaultExpr`) | Нативные слоты / `data_json` с `CREATE INDEX CONCURRENTLY` (`kind == "ref_ulid" <=> ref != null`) |
+| 5 | `RegisterSpec` | Регистр накопления (`irUid`, `key`, `registerKind: balances \| turnovers`, `dimensions`, `resources`, `checkpointGrain: month`) | `cst_reg_movements` или таблицы `plg_<short>_<uid8>` |
+| 6 | `AxfPageSpec` | Экран интерфейса (`irUid`, `route`, `layout: detail_split \| list \| dashboard`, `slots`, `visibleWhen: AxfUiExpression`) с проверкой 2D-бюджета `AxfCompiler` | Скомпилированный `CompiledAxf` без модального стекинга |
 | 7 | `SemanticReportSpec` | Аналитический отчёт СКД 2.0 (`irUid`, `key`, `queryAst: AxiomaQueryDsl`, `pivotLayout`, `drilldownTarget`) под защитой `MandatorySecurityRewriter` | Регистрация в `MetricRegistry` и `SemanticQuery` |
-| 8 | `ScenarioSpec` | Многошаговая сага `ScenarioRunner` (`irUid`, `key`, `steps[<=64]`, `compensateTool`, `predicates`) | Исполнение в `axioma_agentools` (`agt_scenario_runs`) |
-| 9 | `DeclarativePostingRule` | Декларативный шаблон проводки (`irUid`, `whenExpr`, `bookCode`, `debitAccount`, `creditAccount`, `amountExpr`, `subkontoMap`, `registerMovements`) | Проверка `GL Balance Gate` (`ΣДт == ΣКт`) до публикации |
+| 8 | `ScenarioSpec` | Многошаговая сага `ScenarioRunner` (`irUid`, `key`, `compensationPeriodPolicy: same_or_next_open_period`, `steps[<=64]` с `stepSemantics: compensable \| pivot \| retriable`, запрет `ai_forbidden`) | Исполнение в `axioma_agentools` (`agt_scenario_runs`) |
+| 9 | `DeclarativePostingRule` | Декларативный шаблон проводки (`irUid`, `bookCode`, 2/3-значные счета `debitAccount`/`creditAccount`, `amountMinorExpr`, `nuPolicy`, `roundingMode`, `reconBridgeCode`, `taxDiffCode`, `dimensions`) | Проверка `GL Balance Gate` (`ΣДт == ΣКт`) до публикации |
 
-Узлы продвинутой кодовой логики отражаются внутри `DocumentSpec.hooks` неизменяемой ссылкой `ProCodeHookRef {hookUid, dartSymbol, wasmExport, sha256Wasm, maxFuel: 10000000}` и отображаются в `AiFina Studio` как защищённые от перезаписи блоки.
+Узлы продвинутой кодовой логики отражаются внутри `DocumentSpec.hooks` неизменяемой ссылкой `ProCodeHookRef {hookUid, dartSymbol, wasmExport, sha256Wasm, savepointRequired: true, maxFuel: 10000000, maxMemoryMiB: 16, epochTimeoutMs: 15, timeoutOutcome: "INFRA_RETRYABLE"}` и отображаются в `AiFina Studio` как защищённые от перезаписи блоки.
 
 ### 2.2 Реестр идентичности `ir_keys.json` (`IrKeyLedger`)
 
-Файл `ir_keys.json` хранит каноническое отображение стабильных `UUIDv7` идентификаторов узлов на текущие программные имена в коде Dart, устраняя потерю колонок при рефакторинге:
+Секция `keyLedger` (`ir_keys.json`) хранит биективное отображение **100% `UUIDv7` узлов бандла** (всех 13 видов `kind`, включая `posting_rule`, `hook` и `line_collection`) на текущие программные имена в коде Dart, устраняя потерю колонок при рефакторинге:
 
 ```json
 {
   "schema": "axioma.ir.keys.v2",
-  "moduleKey": "conf_logistics_fleet",
+  "moduleKey": "acme.fleet",
   "entries": {
-    "01963a90-1100-7000-8000-000000000001": { "kind": "catalog", "symbol": "waybillVehicle", "state": "active" },
-    "01963a90-1100-7000-8000-000000000002": { "kind": "field", "parentUid": "01963a90-1100-7000-8000-000000000001", "symbol": "fuelNormScaled11", "state": "active" },
-    "01963a90-1100-7000-8000-000000000003": { "kind": "field", "parentUid": "01963a90-1100-7000-8000-000000000001", "symbol": "legacyDispatcherNote", "state": "deprecated_readonly" }
+    "01963a90-1100-7000-8000-000000000001": { "kind": "catalog", "symbol": "vehicle", "state": "dual_write_promoting", "physicalTableName": "plg_acme_fleet_vehicle_00000001" },
+    "01963a90-1100-7000-8000-000000000002": { "kind": "field", "parentUid": "01963a90-1100-7000-8000-000000000001", "symbol": "plate_no", "state": "active" },
+    "01963a90-1100-7000-8000-000000000003": { "kind": "field", "parentUid": "01963a90-1100-7000-8000-000000000001", "symbol": "legacy_dispatcher_note", "state": "deprecated_readonly" },
+    "01963a90-1100-7000-8000-000000000008": { "kind": "posting_rule", "parentUid": "01963a90-1100-7000-8000-000000000004", "symbol": "post_fuel_writeoff_rsbu", "state": "active" }
   }
 }
 ```
 
-- Смена `symbol` при неизменном `UUIDv7` -> миграция переименования метаданных без потери данных.
-- Удаление узла в коде при наличии `UUIDv7` в `ir_keys.json` и `is_posted_lock = 1` в `cst_ref_edges` -> перевод в `deprecated_readonly` (запрет разрушительного `DROP COLUMN`).
+- **Неизменность `kind`:** смена `kind` у ранее зарегистрированного `UUIDv7` (например, превращение `field` в `catalog`) жёстко запрещена валидатором IR.
+- Смена `symbol` при неизменном `UUIDv7` и `kind` -> миграция переименования метаданных без потери данных и без переименования физической таблицы `plg_*`.
+- Жизненный цикл `state`: `active -> dual_write_promoting -> deprecated_readonly (`readOnly: true` при наличии ссылок `is_posted_lock = 1`) -> retired_tombstone` (запрет разрушительного `DROP COLUMN`).
 
 ### 2.3 WIT ABI песочницы `module_hooks.wasm` (WASI 0.2 Component Model, Rust `wasm32-wasip2`)
 
@@ -342,7 +393,7 @@ world posting-contributor-sandbox {
 }
 ```
 
-**Жёсткие квоты `aifina-wasm-host`:** (1) `consume_fuel <= 10 000 000` инструкций; (2) линейная память `<= 16 MiB` (`256` страниц WASM по `64 KiB`); (3) сторожевой таймер `epoch_interruption <= 15 мс`; (4) при любом `Trap`, превышении топлива или невязке `Σ debit != Σ credit` ядро выполняет `ROLLBACK TO SAVEPOINT sp_module_hook`.
+**Жёсткие квоты и атомарность `aifina-wasm-host`:** (1) `consume_fuel <= 10 000 000` инструкций (детерминированный отказ при превышении); (2) линейная память `<= 16 MiB` (`256` страниц WASM по `64 KiB`); (3) сторожевой таймер настенного времени `epoch_interruption <= 15 мс` с `timeoutOutcome = "INFRA_RETRYABLE"` (`HTTP 503` с повтором при внешнем спайке CPU хоста); (4) при любом `Trap`, превышении топлива, `hook-rejection` или невязке `Σ debit != Σ credit` ядро выполняет `ROLLBACK TO SAVEPOINT sp_module_hook` **и аварийно прерывает всю родительскую команду `CommandBus`** (частичный коммит документа без обязательного хука модуля физически исключён).
 
 ---
 
@@ -411,6 +462,10 @@ abstract interface class EdoProviderPort {
 
   /// Отправка технологического ответа по политике DualReceiptUntilCutoff (отсечка 2027-01-11):
   /// до 2027-01-11 — пара ИоП/УоУ + УС; с 2027-01-11 — только безподписной XML УС (1999, 2007, 2999, 3999).
+  /// Инвариант МЧД 003: УС 2007 отправляется ТОЛЬКО при криптографически подтверждённом нарушении
+  /// `valid_from <= T_sig <= valid_to AND NOT (revoked_effective_at <= T_sig)` (при интервальной неопределённости
+  /// `[t_precheck, T_tsp]` -> `MCHD_INTERVAL_AMBIGUOUS`, а при HTTP 503/таймауте ЦПРР ФНС -> очередь ретраев
+  /// `IN_PENDING_CPRR_RETRY` без ложного юридического отказа!).
   Future<Result<EdoDispatchReceipt>> sendUniversalMessage({
     required OrgId orgId,
     required Ulid idempotencyUuid,
@@ -445,8 +500,10 @@ abstract interface class TaxSubmissionPort {
     required Uint8List clientDetachedCadesBes,
   });
 
-  /// Опрос квитанций ТКС (ПДО -> Квитанция о приёме -> Извещение о вводе) и входящих Требований КНД 1165050
-  /// с автозапуском сторожевых таймеров 6 р.д. (п. 5.1 ст. 23 НК) и 5/10 р.д. (ст. 88 / ст. 93 НК).
+  /// Опрос единого автомата `tks_docflow` (`QUEUED -> SENT -> DELIVERED_OPERATOR -> RECEIVED_FNS ->
+  /// ACCEPTED | REJECTED | CLARIFICATION_REQUESTED`) и входящих Требований КНД 1165050 с автозапуском
+  /// раздельных таймеров: `6 р.д.` на квитанцию приёма (п. 5.1 ст. 23 НК, эскалация `ART76_BLOCK_RISK`),
+  /// `10 р.д.` по проверке налогоплательщика (ст. 93 НК) и `5 р.д.` по встречной проверке (п. 5 ст. 93.1 НК).
   Future<Result<TksDocflowDelta>> pollDocflowAndDemands({
     required OrgId orgId,
     required String cursorToken,
@@ -471,11 +528,13 @@ abstract interface class GostSignerPort {
 
   /// Вычисление базовой откреплённой подписи CAdES-BES строго внутри аппаратного неизвлекаемого ключа
   /// (0 сетевых запросов к TSP/OCSP с клиента; дообогащение до CAdES-X Long Type 1 выполняет RustComputePort).
+  /// TTL одноразового challenge: `60 с` для локальных `webMv3OrBridge / desktopPkcs11Ffi / mobileNfc`
+  /// и `24 ч` для асинхронного мобильного пуша `gosklyuchPush`.
   Future<Result<DetachedCadesBesSignature>> signDetachedCadesBes({
     required String certThumbprintStribog,
     required Uint8List exactPayloadBytes,
     required SigningSurface surface, // webMv3OrBridge, desktopPkcs11Ffi, mobileNfc, gosklyuchPush
-    required OneTimeSignChallenge challengeJws60s,
+    required OneTimeSignChallenge challengeJws,
   });
 }
 ```
@@ -485,7 +544,7 @@ abstract interface class GostSignerPort {
 ```dart
 abstract interface class BankConnectorPort {
   /// Выгрузка банковской выписки (интрадей PENDING_HOLD и закрытый опердень POSTED_SETTLED)
-  /// для подачи в 3-уровневый дедупликатор StatementDedup.
+  /// для подачи в 5-уровневый дедупликатор StatementDedup (L0..L4, постраничный occurrence_seq в БД).
   Future<Result<RawBankStatementBatch>> fetchStatement({
     required OrgId orgId,
     required BankConnectionId connectionId,
