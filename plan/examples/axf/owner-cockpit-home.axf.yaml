@@ -1,0 +1,178 @@
+# =============================================================================
+# AiFina 2.0 — Reference AXF v1 Screen: Owner Cockpit (`<= 10s` Comprehension)
+# Path: `modules/aifina-cockpit/axf/owner-cockpit-home.axf.yaml`
+# Normative Sources: ADR-012, ADR-032, ADR-040, ADR-052, ADR-053, ADR-069, ADR-074
+# =============================================================================
+# 2D Composition & Token Hygiene Guarantees (`AxiomaAxfCompositionBudget`):
+#   - Root `layout` sections: 4 (`<= 7` budget)
+#   - Max section nesting depth: 2 (`<= 2` budget)
+#   - Modal stack ceiling: 1 (`0` nested modals; inline drawer/panel only)
+#   - Raw colors / px / visual literals: `0` (100% W3C DTCG 2025.10 `{ax.*}` refs)
+#   - Exactly 1 `primary` action across screen (`approve_payment_registry`)
+# =============================================================================
+
+axf: 1
+
+screen:
+  id: aifina.cockpit.owner_home
+  kind: dashboard
+  persona: owner
+  density_token: "{ax.density.comfortable}"
+  nav_rail_slot: aifina.nav.cockpit
+  comprehension_budget_sec: 10
+  composition_budget:
+    max_sections: 7
+    max_section_depth: 2
+    max_modal_depth: 1
+    nav_rail_max_items: 5
+  semantic_catalog_scope:
+    default_book: MGMT
+    partial_scope_policy: reject_on_partial
+    money_unit: minor_int64
+
+layout:
+  # Section 1/4: Authoritative 10-Second Executive Narrative (What / Why / Check)
+  - narrative:
+      id: owner_morning_brief
+      surface_token: "{ax.color.surface.raised}"
+      text_token: "{ax.color.onSurface}"
+      what: "@catalog/cockpit.narrative.free_cash_and_runway_what"
+      why: "@catalog/cockpit.narrative.ens_and_forecast_why"
+      check: "@catalog/cockpit.narrative.pending_approvals_check"
+      i18n:
+        ru:
+          title: "Пульс бизнеса на сегодня"
+
+  # Section 2/4: 5 Certified Executive Signals (`signal-strip` budget: 5 <= 7)
+  - signal-strip:
+      id: owner_five_core_signals
+      children:
+        # Signal 1/5: Free Liquid Cash (strictly excludes 55.ИГК & 55.03 earmarked deposits!)
+        - signal-card:
+            id: sig_free_cash_b0
+            metric_key: treasury.free_liquid_cash_minor
+            value: "@metric/treasury.free_liquid_cash_minor"
+            comparison: "@metric/treasury.free_liquid_cash_delta_7d"
+            intent_token: "{ax.color.fin.income}"
+            exclusion_invariant:
+              excluded_subaccounts:
+                - "55.ИГК"
+                - "55.03"
+                - "55.04"
+              deducted_reserves:
+                - "68.90.R_ENS_PIGGYBANK"
+                - "PROTECTED_PAYROLL_NET"
+            label:
+              ru: "Свободные деньги (без 55.ИГК и депозитов 55.03)"
+
+        # Signal 2/5: 30/90-Day Quantile Cash-Gap Forecast (P10 / P50 / P90)
+        - signal-card:
+            id: sig_cash_gap_p10_p50_p90
+            metric_key: treasury.cash_gap_min_p10_p50_p90_minor
+            value: "@metric/treasury.cash_gap_p50_min_30d_minor"
+            comparison: "@metric/treasury.cash_gap_p10_p90_band_90d"
+            intent_token: "{ax.color.onSurface}"
+            negative_breach_token: "{ax.color.fin.negativeAlert}"
+            quantiles:
+              - P10
+              - P50
+              - P90
+            horizon_days:
+              - 30
+              - 90
+            label:
+              ru: "Прогноз разрывов 30/90 дн. (P10 / P50 / P90)"
+
+        # Signal 3/5: ENS Tax Piggybank (25th Notification / 28th Payment — NEUTRAL color token!)
+        - signal-card:
+            id: sig_ens_tax_piggybank_25_28
+            metric_key: tax.ens_piggybank_due_25_28_minor
+            value: "@metric/tax.ens_piggybank_reserved_minor"
+            comparison: "@metric/tax.ens_piggybank_coverage_ratio_25_28"
+            # ADR-053 Color Hygiene: scheduled statutory taxes use neutral expense token, NEVER red danger!
+            intent_token: "{ax.color.fin.expense}"
+            semantic_tone: neutral
+            statutory_windows:
+              notification_day: 25
+              payment_day: 28
+              ndfl_second_window: "03/05"
+            label:
+              ru: "Налоговая копилка ЕНС (к 25 / 28 числу)"
+
+        # Signal 4/5: MGMT Net Profit MTD (with 0-kopeck Recon Bridge to RSBU)
+        - signal-card:
+            id: sig_mgmt_net_profit_mtd
+            metric_key: fin.mgmt_net_profit_mtd_minor
+            book_code: MGMT
+            value: "@metric/fin.mgmt_net_profit_mtd_minor"
+            comparison: "@metric/fin.mgmt_net_profit_vs_plan_and_prev_month"
+            intent_token: "{ax.color.fin.income}"
+            negative_breach_token: "{ax.color.fin.negativeAlert}"
+            drilldown_query: fin.profit_reconciliation_bridge
+            label:
+              ru: "Чистая прибыль MGMT (месяц к плану)"
+
+        # Signal 5/5: Payment Approval Queue (Human-Only Sign-Off, `ai_forbidden: true`)
+        - signal-card:
+            id: sig_payment_approval_queue
+            metric_key: treasury.pending_approval_registry_minor
+            value: "@metric/treasury.pending_approval_registry_minor"
+            comparison: "@metric/treasury.pending_approval_count_and_cfo_limits"
+            intent_token: "{ax.color.primary}"
+            safety_gate:
+              ai_forbidden: true
+              dual_control_supported: true
+            label:
+              ru: "Очередь одобрения платежей"
+
+  # Section 3/4: Daily Cash Runway & Quantile Band Chart (FlChartAdapter)
+  - chart:
+      id: chart_cash_runway_quantiles_30_90d
+      series_key: treasury.daily_cash_balance_p10_p50_p90
+      positive_token: "{ax.color.primary}"
+      zero_floor_breach_token: "{ax.color.fin.negativeAlert}"
+      earmarked_excluded: true
+      label:
+        ru: "Подневный прогноз свободного остатка ДС (коридор P10–P90, без 55.ИГК)"
+
+  # Section 4/4: 1-Tap Payment Sign-Off & Drill-Down Action Center (depth <= 2)
+  - action-center:
+      id: owner_payment_action_center
+      surface_token: "{ax.color.surface}"
+      children:
+        - action-bar:
+            id: owner_primary_actions
+            children:
+              - action_button:
+                  action: act_approve_payment_registry
+                  role: primary
+              - action_button:
+                  action: act_open_mgmt_rsbu_bridge
+                  role: secondary
+              - action_button:
+                  action: act_open_payment_calendar
+                  role: secondary
+
+actions:
+  - action:
+      id: act_approve_payment_registry
+      command: treasury.payment_registry.approve_human
+      ai_forbidden: true
+      enabledIf: "caps.can_approve_payments == true"
+      shortcut: "Mod+Enter"
+      label:
+        ru: "Одобрить реестр к оплате"
+
+  - action:
+      id: act_open_mgmt_rsbu_bridge
+      command: ui.navigate.profit_recon_bridge
+      shortcut: "G+P"
+      label:
+        ru: "Мост прибыли MGMT ↔ РСБУ (9 кодов)"
+
+  - action:
+      id: act_open_payment_calendar
+      command: ui.navigate.payment_calendar
+      shortcut: "G+C"
+      label:
+        ru: "Платёжный календарь 30/90 дн."

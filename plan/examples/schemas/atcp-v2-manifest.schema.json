@@ -1,0 +1,475 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.axioma.dev/regcontent/atcp-v2-manifest.schema.json",
+  "title": "Axioma Regulatory Content Pack Manifest v2 (.atcp)",
+  "description": "Strict JSON Schema Draft 2020-12 for manifest.json inside signed .atcp v2 regulatory containers (ADR-029, ADR-030, S03.03). Enforces Invariant P9 (zero executable code: only .json, .xsd, .typ, .ttf, .otf), BoundedZipReader ParserLimits, 4-role TUF Ed25519 metadata binding, and federal_base vs regional_overlay slot discipline.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "contentPackVersion",
+    "packId",
+    "packKind",
+    "jurisdiction",
+    "channel",
+    "version",
+    "minSdkVersion",
+    "publishedAt",
+    "effectiveRange",
+    "relocationQuarantineYears",
+    "parserLimits",
+    "tufRoleDigests",
+    "files"
+  ],
+  "properties": {
+    "schema": {
+      "const": "axioma.regcontent.atcp.manifest.v2"
+    },
+    "contentPackVersion": {
+      "const": 2
+    },
+    "packId": {
+      "type": "string",
+      "pattern": "^ru-(federal-[0-9]{4}|reg-[0-9]{2,3}-[0-9]{4})$",
+      "maxLength": 64
+    },
+    "packKind": {
+      "enum": [
+        "federal_base",
+        "regional_overlay"
+      ]
+    },
+    "jurisdiction": {
+      "const": "RU"
+    },
+    "channel": {
+      "enum": [
+        "stable",
+        "rc",
+        "law_watch_delta"
+      ]
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]{4}\\.[0-9]+\\.[0-9]+$",
+      "maxLength": 32
+    },
+    "minSdkVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "maxLength": 32
+    },
+    "publishedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "effectiveRange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "validFrom",
+        "validTo"
+      ],
+      "properties": {
+        "validFrom": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "validTo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        }
+      }
+    },
+    "extensionSlots": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/extensionSlotKey"
+      }
+    },
+    "parentBasePackId": {
+      "type": "string",
+      "pattern": "^ru-federal-[0-9]{4}$"
+    },
+    "targetRegionCode": {
+      "type": "string",
+      "pattern": "^[0-9]{2,3}$"
+    },
+    "populatedSlots": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/extensionSlotKey"
+      }
+    },
+    "relocationQuarantineYears": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10,
+      "description": "Anti-migration quarantine window under Art. 346.21 p. 2 NK RF (3 years)."
+    },
+    "parserLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "maxCompressedBytes",
+        "maxUnpackedBytes",
+        "maxFiles",
+        "maxAstDepth",
+        "executableCodeForbiddenP9"
+      ],
+      "properties": {
+        "maxCompressedBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 16777216
+        },
+        "maxUnpackedBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 67108864
+        },
+        "maxFiles": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "maxAstDepth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24
+        },
+        "executableCodeForbiddenP9": {
+          "const": true
+        }
+      }
+    },
+    "tufRoleDigests": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rootVersion",
+        "targetsVersion",
+        "targetsSha256",
+        "snapshotVersion"
+      ],
+      "properties": {
+        "rootVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "targetsVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "targetsSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "snapshotVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "cleanRoomProvenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "govSourcesOnlyArt1259Gk",
+        "shadowPolygonProfilesRun",
+        "hitlQueueTier"
+      ],
+      "properties": {
+        "govSourcesOnlyArt1259Gk": {
+          "const": true
+        },
+        "shadowPolygonProfilesRun": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 100000
+        },
+        "hitlQueueTier": {
+          "enum": [
+            "QUEUE_A_DUAL_AUDITOR",
+            "QUEUE_B_SINGLE_AUDITOR",
+            "QUEUE_C_METHODOLOGIST"
+          ]
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2048,
+      "items": {
+        "$ref": "#/$defs/packFileEntry"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "packKind": {
+            "const": "federal_base"
+          }
+        },
+        "required": [
+          "packKind"
+        ]
+      },
+      "then": {
+        "required": [
+          "extensionSlots"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "parentBasePackId"
+              ]
+            },
+            {
+              "required": [
+                "targetRegionCode"
+              ]
+            },
+            {
+              "required": [
+                "populatedSlots"
+              ]
+            }
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "parentBasePackId",
+          "targetRegionCode",
+          "populatedSlots"
+        ],
+        "not": {
+          "required": [
+            "extensionSlots"
+          ]
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "extensionSlotKey": {
+      "type": "string",
+      "enum": [
+        "usn.regional_reduced_rates_art346_20",
+        "psn.regional_potential_income",
+        "property_tax.regional_cadastre_rates",
+        "transport_land.municipal_rates_oktmo",
+        "tourist_tax.municipal_rates",
+        "catering_art149.rosstat_okved56_monthly_wage",
+        "fssp_art99.regional_subsistence_minimum",
+        "payroll.regional_rk_sn_coefficients"
+      ]
+    },
+    "packFileEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "layer",
+        "sha256",
+        "bytes"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^(tax_rules|catalogs|calendars|schemas|forms|ks_rules|templates/typst|fonts|golden_tests|tuf)/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*\\.(json|xsd|typ|ttf|otf)$",
+          "not": {
+            "pattern": "(^\\.|/\\.|\\.\\.)"
+          }
+        },
+        "layer": {
+          "enum": [
+            "L1_TAX_SCHEDULES",
+            "L2_CATALOGS_CALENDARS",
+            "L3_FORMS_XSD",
+            "L4_KS_AST",
+            "L5_GOLDEN_TESTS",
+            "TUF_METADATA",
+            "PRINT_ASSETS"
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema": "axioma.regcontent.atcp.manifest.v2",
+      "contentPackVersion": 2,
+      "packId": "ru-federal-2026",
+      "packKind": "federal_base",
+      "jurisdiction": "RU",
+      "channel": "stable",
+      "version": "2026.4.1",
+      "minSdkVersion": "0.2.0",
+      "publishedAt": "2026-03-25T12:00:00Z",
+      "effectiveRange": {
+        "validFrom": "2026-01-01",
+        "validTo": "2027-01-01"
+      },
+      "extensionSlots": [
+        "usn.regional_reduced_rates_art346_20",
+        "psn.regional_potential_income",
+        "property_tax.regional_cadastre_rates",
+        "transport_land.municipal_rates_oktmo",
+        "tourist_tax.municipal_rates",
+        "catering_art149.rosstat_okved56_monthly_wage",
+        "fssp_art99.regional_subsistence_minimum",
+        "payroll.regional_rk_sn_coefficients"
+      ],
+      "relocationQuarantineYears": 3,
+      "parserLimits": {
+        "maxCompressedBytes": 16777216,
+        "maxUnpackedBytes": 67108864,
+        "maxFiles": 2048,
+        "maxAstDepth": 24,
+        "executableCodeForbiddenP9": true
+      },
+      "tufRoleDigests": {
+        "rootVersion": 1,
+        "targetsVersion": 4,
+        "targetsSha256": "969d6a6a582745b6030a4b14bf781868fe11f0748cd103cb8cee7b18acb646d4",
+        "snapshotVersion": 18
+      },
+      "cleanRoomProvenance": {
+        "govSourcesOnlyArt1259Gk": true,
+        "shadowPolygonProfilesRun": 500,
+        "hitlQueueTier": "QUEUE_A_DUAL_AUDITOR"
+      },
+      "files": [
+        {
+          "path": "tax_rules/schedules/vat_2026.json",
+          "layer": "L1_TAX_SCHEDULES",
+          "sha256": "ced5210e7aca9d71ce05bcd653c1805be8170c775231cabc36515c89dfff6234",
+          "bytes": 4120
+        },
+        {
+          "path": "tax_rules/schedules/ndfl_2026.json",
+          "layer": "L1_TAX_SCHEDULES",
+          "sha256": "1d7c9a6964eab922c6c7d441eb9e3665c231c4389a69f0b1a5a2044e86780081",
+          "bytes": 5840
+        },
+        {
+          "path": "tax_rules/schedules/rsv_2026.json",
+          "layer": "L1_TAX_SCHEDULES",
+          "sha256": "21b3ffcd622b2d8b254b7ae9e950d44c33a4f4de5698c8b3525b575a87195980",
+          "bytes": 4912
+        },
+        {
+          "path": "catalogs/kbk_2026_70n.json",
+          "layer": "L2_CATALOGS_CALENDARS",
+          "sha256": "59b6fbe78ea7820868d3b3430a6fd1d495ad8ae7438f6daffa75b8c5958a4b84",
+          "bytes": 38912
+        },
+        {
+          "path": "schemas/fns/NO_NDS_1_512_00_05_12_01.xsd",
+          "layer": "L3_FORMS_XSD",
+          "sha256": "c9c614b2732b1fa11fc59ead8a9be3c126b3382d8f27fac9b7c82f6f2f7241f3",
+          "bytes": 194560
+        },
+        {
+          "path": "forms/fns/1151001_5.12/mapping.json",
+          "layer": "L3_FORMS_XSD",
+          "sha256": "226b10931c11bb4d28bb59fc0de9854d8341ec96aa388d3fef93a475b8a9fc0f",
+          "bytes": 16384
+        },
+        {
+          "path": "ks_rules/fns_1151001_5.12_ks.json",
+          "layer": "L4_KS_AST",
+          "sha256": "1c3f5700a48bf71f70bba4b73f1f0fdbee2f73dd45cfe3e42b76f1074c6f2077",
+          "bytes": 24576
+        },
+        {
+          "path": "golden_tests/vat_2026_transition_suite.json",
+          "layer": "L5_GOLDEN_TESTS",
+          "sha256": "43e2af992b320d02cd35a8a1ce2eb27195fe51ffd4a9a01163fcc17968a83fdd",
+          "bytes": 51200
+        }
+      ]
+    },
+    {
+      "schema": "axioma.regcontent.atcp.manifest.v2",
+      "contentPackVersion": 2,
+      "packId": "ru-reg-77-2026",
+      "packKind": "regional_overlay",
+      "jurisdiction": "RU",
+      "channel": "stable",
+      "version": "2026.4.1",
+      "minSdkVersion": "0.2.0",
+      "publishedAt": "2026-03-25T12:30:00Z",
+      "effectiveRange": {
+        "validFrom": "2026-01-01",
+        "validTo": "2027-01-01"
+      },
+      "parentBasePackId": "ru-federal-2026",
+      "targetRegionCode": "77",
+      "populatedSlots": [
+        "usn.regional_reduced_rates_art346_20",
+        "catering_art149.rosstat_okved56_monthly_wage",
+        "fssp_art99.regional_subsistence_minimum"
+      ],
+      "relocationQuarantineYears": 3,
+      "parserLimits": {
+        "maxCompressedBytes": 1048576,
+        "maxUnpackedBytes": 4194304,
+        "maxFiles": 128,
+        "maxAstDepth": 24,
+        "executableCodeForbiddenP9": true
+      },
+      "tufRoleDigests": {
+        "rootVersion": 1,
+        "targetsVersion": 2,
+        "targetsSha256": "e2e462aaff71ff5766150159e4bc3db347da6fe4384f64f0a7f5dc1aae6fd4ee",
+        "snapshotVersion": 18
+      },
+      "cleanRoomProvenance": {
+        "govSourcesOnlyArt1259Gk": true,
+        "shadowPolygonProfilesRun": 500,
+        "hitlQueueTier": "QUEUE_B_SINGLE_AUDITOR"
+      },
+      "files": [
+        {
+          "path": "tax_rules/schedules/usn_reg77_2026.json",
+          "layer": "L1_TAX_SCHEDULES",
+          "sha256": "23f0c017ccff7e9a5a959cf906a4a684ff84e7d9bed02c5b609d82347b2c506f",
+          "bytes": 3210
+        },
+        {
+          "path": "catalogs/rosstat_okved56_wage_reg77_2026.json",
+          "layer": "L2_CATALOGS_CALENDARS",
+          "sha256": "95e350ba9e730178d117df9c410c05000bb57e01fb88f7119eead1477f5197d7",
+          "bytes": 1480
+        }
+      ]
+    }
+  ]
+}

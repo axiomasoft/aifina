@@ -1,0 +1,264 @@
+{
+  "schema": "aifina.conformance.jcs_suite.v1",
+  "suiteId": "12_cross_lang_rfc8785_jcs_and_source_fact_ref",
+  "title": "Межъязыковой Conformance корпус RFC 8785 JCS (Dart 3.13 ↔ PHP 8.6 ↔ Rust 1.99.1) и детерминированные SHA-256 ключи Billium FinBridge sourceFactRef / AgenTools ScenarioRunner",
+  "legalProvenance": [
+    {
+      "actKind": "IETF_RFC",
+      "number": "RFC 8785",
+      "date": "2020-06-01",
+      "clause": "JSON Canonicalization Scheme (JCS) §3.2.2–3.2.3 (UTF-16 code unit key sorting, string escaping, -0.0 -> 0)"
+    },
+    {
+      "actKind": "IETF_RFC",
+      "number": "RFC 7493",
+      "date": "2015-03-01",
+      "clause": "I-JSON §2.2 exact IEEE-754 integer boundary [-(2^53-1), +(2^53-1)] = [-9007199254740991, +9007199254740991]"
+    },
+    {
+      "actKind": "AXIOMA_ADR",
+      "number": "ADR-003, ADR-066, ADR-072",
+      "date": "2026-12-03",
+      "clause": "Единый канонизатор внешних швов Rfc8785Jcs и идемпотентный ключ Billium sourceFactRef"
+    }
+  ],
+  "vectors": [
+    {
+      "vectorId": "JCS-UTF16-SURROGATE-VS-E000-001",
+      "category": "UTF16_KEY_ORDER_INVERSION",
+      "legalProvenance": [
+        {
+          "actKind": "IETF_RFC_ADR",
+          "number": "RFC 8785 / ADR-003",
+          "date": "2020-06-01",
+          "clause": "RFC 8785 §3.2.3 (UTF-16 code units sorting)"
+        }
+      ],
+      "expectedOutcome": "ACCEPT",
+      "description": "Инверсия порядка UTF-8 байтов и UTF-16 code units: U+1F600 ('😀', суррогатная пара [0xD83D, 0xDE00], UTF-8 F0 9F 98 80) обязан идти ДО U+E000 ([0xE000], UTF-8 EE 80 80) и ДО U+FFE0 ('￠', [0xFFE0], UTF-8 EF BF A0)",
+      "inputJsonText": "{\"\\uffe0\": 1, \"\\ue000\": 2, \"\\ud83d\\ude00\": 3, \"\\u00e9\": 4, \"a\": 5, \"\": 6}",
+      "expectedCanonicalJcs": "{\"\":6,\"a\":5,\"é\":4,\"😀\":3,\"\":2,\"￠\":1}",
+      "expectedUtf8Hex": "7b22223a362c2261223a352c22c3a9223a342c22f09f9880223a332c22ee8080223a322c22efbfa0223a317d",
+      "expectedSha256": "78763af12edfb6b55954ce0b20aa1eb14a072ae61222dcfc1ab60f9adda4659a"
+    },
+    {
+      "vectorId": "JCS-RFC8785-SEC323-SORT-002",
+      "category": "RFC8785_CANONICAL_SORTING",
+      "legalProvenance": [
+        {
+          "actKind": "IETF_RFC_ADR",
+          "number": "RFC 8785 / ADR-003",
+          "date": "2020-06-01",
+          "clause": "RFC 8785 §3.2.3Sorting Example"
+        }
+      ],
+      "expectedOutcome": "ACCEPT",
+      "description": "Эталонная сортировка ключей по §3.2.3 RFC 8785 (управляющий \\r, лексикографическое '10' перед '9', Latin-1, суррогатная пара U+1F600, PUA U+E000)",
+      "inputJsonText": "{\"\\r\": \"cr\", \"1\": \"one\", \"10\": \"ten\", \"9\": \"nine\", \"\": \"empty\", \"\": \"c1\", \"ö\": \"o_umlaut\", \"😀\": \"grin\", \"\": \"pua\"}",
+      "expectedCanonicalJcs": "{\"\":\"empty\",\"\\r\":\"cr\",\"1\":\"one\",\"10\":\"ten\",\"9\":\"nine\",\"\":\"c1\",\"ö\":\"o_umlaut\",\"😀\":\"grin\",\"\":\"pua\"}",
+      "expectedUtf8Hex": "7b22223a22656d707479222c225c72223a226372222c2231223a226f6e65222c223130223a2274656e222c2239223a226e696e65222c22c280223a226331222c22c3b6223a226f5f756d6c617574222c22f09f9880223a226772696e222c22ee8080223a22707561227d",
+      "expectedSha256": "9b344fa587a3f4168d6fc446f5f0b2791234621e375b07bf493580936e59c981"
+    },
+    {
+      "vectorId": "JCS-ESCAPING-CONTROL-AND-SLASH-003",
+      "category": "STRING_ESCAPING_RULES",
+      "legalProvenance": [
+        {
+          "actKind": "IETF_RFC_ADR",
+          "number": "RFC 8785 / ADR-003",
+          "date": "2020-06-01",
+          "clause": "RFC 8785 §3.2.2.2 String Serialization"
+        }
+      ],
+      "expectedOutcome": "ACCEPT",
+      "description": "Экранирование 0x00..0x1F (\\b, \\t, \\n, \\f, \\r и \\u00xx в нижнем регистре), кавычек, обратного слэша, прямой слэш '/' НЕ экранируется, кириллица передаётся сырым UTF-8",
+      "inputJsonText": "{\n  \"cyrillic\": \"УПД № 5б — НДС 22% (122 000,00 ₽)\",\n  \"slash\": \"https:\\/\\/aifina.ru\\/api\\/v1\\/seams\\/finbridge\",\n  \"controls\": \"\\u0000\\b\\t\\n\\f\\r\\u001F\\\"\\\\\"\n}",
+      "expectedCanonicalJcs": "{\"controls\":\"\\u0000\\b\\t\\n\\f\\r\\u001f\\\"\\\\\",\"cyrillic\":\"УПД № 5б — НДС 22% (122 000,00 ₽)\",\"slash\":\"https://aifina.ru/api/v1/seams/finbridge\"}",
+      "expectedUtf8Hex": "7b22636f6e74726f6c73223a225c75303030305c625c745c6e5c665c725c75303031665c225c5c222c22637972696c6c6963223a22d0a3d09fd09420e284962035d0b120e2809420d09dd094d0a1203232252028313232203030302c303020e282bd29222c22736c617368223a2268747470733a2f2f616966696e612e72752f6170692f76312f7365616d732f66696e627269646765227d",
+      "expectedSha256": "0b0aceb6f4d9b9b51b58e826ca448b24cc9f6a3cab108d5b7c1fb045bbea5ace"
+    },
+    {
+      "vectorId": "JCS-NEGATIVE-ZERO-NORMALIZATION-004",
+      "category": "NUMBER_NORMALIZATION",
+      "legalProvenance": [
+        {
+          "actKind": "IETF_RFC_ADR",
+          "number": "RFC 8785 / ADR-003",
+          "date": "2020-06-01",
+          "clause": "RFC 8785 §3.2.2.3 & ECMA-262 (-0.0 -> '0')"
+        }
+      ],
+      "expectedOutcome": "ACCEPT",
+      "description": "Нормализация знакового нуля IEEE-754 (-0.0 и -0 -> '0') и удаление пробелов во вложенных массивах",
+      "inputJsonText": "{\"negZeroFloat\": -0.0, \"posZero\": -0, \"arr\": [ -0.0 , 0.0 , -1 , 42 ]}",
+      "expectedCanonicalJcs": "{\"arr\":[0,0,-1,42],\"negZeroFloat\":0,\"posZero\":0}",
+      "expectedUtf8Hex": "7b22617272223a5b302c302c2d312c34325d2c226e65675a65726f466c6f6174223a302c22706f735a65726f223a307d",
+      "expectedSha256": "aa2b71e0dc994b04e0bef58c1541ba045fcbe3c536f9f33c1d5a5902494e51e0"
+    },
+    {
+      "vectorId": "JCS-SAFE-INT53-BOUNDARY-ACCEPT-005",
+      "category": "IJSON_SAFE_INT_ACCEPT",
+      "legalProvenance": [
+        {
+          "actKind": "IETF_RFC_ADR",
+          "number": "RFC 8785 / ADR-003",
+          "date": "2020-06-01",
+          "clause": "RFC 7493 §2.2 & ADR-003 (±9007199254740991)"
+        }
+      ],
+      "expectedOutcome": "ACCEPT",
+      "description": "Граничные допустимые целые числа I-JSON ±(2^53 - 1) = ±9007199254740991 как JSON integer и полные 64-битные копейки int64 max строкой",
+      "inputJsonText": "{\"maxSafeInt\": 9007199254740991, \"minSafeInt\": -9007199254740991, \"int64MaxMinorStr\": \"9223372036854775807\", \"int64MinMinorStr\": \"-9223372036854775808\"}",
+      "expectedCanonicalJcs": "{\"int64MaxMinorStr\":\"9223372036854775807\",\"int64MinMinorStr\":\"-9223372036854775808\",\"maxSafeInt\":9007199254740991,\"minSafeInt\":-9007199254740991}",
+      "expectedUtf8Hex": "7b22696e7436344d61784d696e6f72537472223a2239323233333732303336383534373735383037222c22696e7436344d696e4d696e6f72537472223a222d39323233333732303336383534373735383038222c226d617853616665496e74223a393030373139393235343734303939312c226d696e53616665496e74223a2d393030373139393235343734303939317d",
+      "expectedSha256": "01f593351207e77ae535dbb20fa5e902e673fd5c72c6ed6e9513c5f2e87bcbb2"
+    },
+    {
+      "vectorId": "JCS-UNSAFE-INT53-OVERFLOW-REJECT-006",
+      "category": "IJSON_UNSAFE_INT_REJECT",
+      "legalProvenance": [
+        {
+          "actKind": "IETF_RFC_ADR",
+          "number": "RFC 7493 §2.2 / ADR-003",
+          "date": "2026-12-03",
+          "clause": "Отказ JcsUnsafeIntegerException за пределами ±(2^53 - 1)"
+        }
+      ],
+      "expectedOutcome": "REJECT",
+      "expectedErrorCode": "JcsUnsafeIntegerException",
+      "billiumProblemCode": "billium.validation.invalid",
+      "description": "Строгий отказ сериализации/парсинга целого числа за пределом ±(2^53 - 1): +9007199254740992 (2^53) и -9007199254740992 (-2^53)",
+      "invalidInputsJsonText": [
+        "{\"unsafePos\":9007199254740992}",
+        "{\"unsafeNeg\":-9007199254740992}"
+      ]
+    },
+    {
+      "vectorId": "JCS-LONE-UTF16-SURROGATE-REJECT-007",
+      "category": "LONE_SURROGATE_REJECT",
+      "legalProvenance": [
+        {
+          "actKind": "IETF_RFC_ADR",
+          "number": "RFC 8785 §3.2.2.2 / ADR-003",
+          "date": "2026-12-03",
+          "clause": "Отказ JcsLoneSurrogateException на неспаренных суррогатах 0xD800..0xDFFF"
+        }
+      ],
+      "expectedOutcome": "REJECT",
+      "expectedErrorCode": "JcsLoneSurrogateException",
+      "billiumProblemCode": "billium.validation.invalid",
+      "description": "Строгий отказ на одиночных (неспаренных) суррогатах UTF-16 U+D800 и U+DEAD без тихой замены на U+FFFD",
+      "invalidInputsJsonText": [
+        "{\"badHighSurrogate\":\"\\ud800\"}",
+        "{\"badLowSurrogate\":\"\\udead\"}",
+        "{\"\\ud83d\":\"unpairedKey\"}"
+      ]
+    },
+    {
+      "vectorId": "JCS-PHP-EMPTY-OBJECT-VS-LIST-008",
+      "category": "STRUCTURAL_PARITY_PHP_DART_RUST",
+      "legalProvenance": [
+        {
+          "actKind": "IETF_RFC_ADR",
+          "number": "RFC 8785 / ADR-003",
+          "date": "2020-06-01",
+          "clause": "ADR-003 & ADR-072 (PHP 8.6 stdClass vs Dart Map)"
+        }
+      ],
+      "expectedOutcome": "ACCEPT",
+      "description": "Различение пустого объекта {} (stdClass в PHP 8.6) и пустого массива [] во вложенных конвертах",
+      "inputJsonText": "{\"emptyMap\": {}, \"emptyList\": [], \"nested\": {\"z\": [{}], \"a\": {\"k\": []}}}",
+      "expectedCanonicalJcs": "{\"emptyList\":[],\"emptyMap\":{},\"nested\":{\"a\":{\"k\":[]},\"z\":[{}]}}",
+      "expectedUtf8Hex": "7b22656d7074794c697374223a5b5d2c22656d7074794d6170223a7b7d2c226e6573746564223a7b2261223a7b226b223a5b5d7d2c227a223a5b7b7d5d7d7d",
+      "expectedSha256": "871ace0602b98af139e99c5a5482d402060e7d1660719aa92d5e90283cfcc5b4"
+    },
+    {
+      "vectorId": "JCS-FINBRIDGE-SOURCE-FACT-REF-009",
+      "category": "FINBRIDGE_DIGEST_AND_IDEMPOTENCY",
+      "legalProvenance": [
+        {
+          "actKind": "AXIOMA_ADR",
+          "number": "ADR-066 / S03.02 §2.2",
+          "date": "2026-12-03",
+          "clause": "sourceFactRef и Codec.digestJson конверта billium.accounting.fact.v1"
+        }
+      ],
+      "expectedOutcome": "ACCEPT",
+      "description": "Детерминированный расчёт sourceFactRef (независимо от транспортного cursorSeq) и контрольной суммы конверта Codec.digestJson для billium.accounting.fact.v1",
+      "sourceFactKeyTuple": {
+        "aggregateRef": "inv_01JEF955K6L7M8N9P0Q1R2S3T4",
+        "environment": "prod",
+        "factType": "invoice.issued",
+        "installationRef": "inst_axioma_cloud_ru1",
+        "revision": 1,
+        "sellerRef": "seller_axioma_ooo"
+      },
+      "expectedSourceFactTupleJcs": "{\"aggregateRef\":\"inv_01JEF955K6L7M8N9P0Q1R2S3T4\",\"environment\":\"prod\",\"factType\":\"invoice.issued\",\"installationRef\":\"inst_axioma_cloud_ru1\",\"revision\":1,\"sellerRef\":\"seller_axioma_ooo\"}",
+      "expectedSourceFactRef": "sha256:2ff95b1dbbcece1a2d74848e877115ef17993c141f3100dcfa655be45e0f5426",
+      "envelopeWithoutRootDigest": {
+        "schema": "billium.accounting.fact.v1",
+        "specRevision": "2026-12",
+        "cursorSeq": "10450",
+        "sourceFactRef": "sha256:2ff95b1dbbcece1a2d74848e877115ef17993c141f3100dcfa655be45e0f5426",
+        "installationRef": "inst_axioma_cloud_ru1",
+        "environment": "prod",
+        "sellerRef": "seller_axioma_ooo",
+        "buyerPartyRef": "party_01963a80_7c10_7000_8000_aabbccddeeff",
+        "billiumLegalDocId": "9007199254741299",
+        "contractRef": "contract_saas_2026_0042",
+        "factType": "invoice.issued",
+        "aggregateRef": "inv_01JEF955K6L7M8N9P0Q1R2S3T4",
+        "originalFactRef": null,
+        "advancePaymentRefs": [],
+        "revision": 1,
+        "economicDate": "2026-01-01",
+        "occurredAt": "2026-01-01T08:00:00Z",
+        "money": {
+          "amount": "146400.00",
+          "currency": "RUB"
+        },
+        "settlementChannel": "none",
+        "revenueRecognitionPolicy": "UPFRONT_ACT_DEFERRED_98_01",
+        "servicePeriod": {
+          "startDate": "2026-01-01",
+          "endDate": "2026-12-31"
+        },
+        "taxContext": {
+          "taxabilityClass": "STANDARD_TAXABLE",
+          "priceIncludesVat": true
+        }
+      },
+      "expectedEnvelopeJcs": "{\"advancePaymentRefs\":[],\"aggregateRef\":\"inv_01JEF955K6L7M8N9P0Q1R2S3T4\",\"billiumLegalDocId\":\"9007199254741299\",\"buyerPartyRef\":\"party_01963a80_7c10_7000_8000_aabbccddeeff\",\"contractRef\":\"contract_saas_2026_0042\",\"cursorSeq\":\"10450\",\"economicDate\":\"2026-01-01\",\"environment\":\"prod\",\"factType\":\"invoice.issued\",\"installationRef\":\"inst_axioma_cloud_ru1\",\"money\":{\"amount\":\"146400.00\",\"currency\":\"RUB\"},\"occurredAt\":\"2026-01-01T08:00:00Z\",\"originalFactRef\":null,\"revenueRecognitionPolicy\":\"UPFRONT_ACT_DEFERRED_98_01\",\"revision\":1,\"schema\":\"billium.accounting.fact.v1\",\"sellerRef\":\"seller_axioma_ooo\",\"servicePeriod\":{\"endDate\":\"2026-12-31\",\"startDate\":\"2026-01-01\"},\"settlementChannel\":\"none\",\"sourceFactRef\":\"sha256:2ff95b1dbbcece1a2d74848e877115ef17993c141f3100dcfa655be45e0f5426\",\"specRevision\":\"2026-12\",\"taxContext\":{\"priceIncludesVat\":true,\"taxabilityClass\":\"STANDARD_TAXABLE\"}}",
+      "expectedEnvelopeDigest": "sha256:2c578f3897ab38b3528e995b437cf62a4b4408a0834882a22dbc82635afa0adf",
+      "redeliveredAtCursor99012": {
+        "cursorSeq": "99012",
+        "expectedSourceFactRefUnchanged": "sha256:2ff95b1dbbcece1a2d74848e877115ef17993c141f3100dcfa655be45e0f5426",
+        "expectedNewEnvelopeDigest": "sha256:b16188ec21f4222fcefb9d4972677c15a7de944b14f0b536ebac6d36485f91b1"
+      }
+    },
+    {
+      "vectorId": "JCS-AGENTOOLS-SCENARIO-STEP-KEY-010",
+      "category": "CROSS_RUNTIME_SAGA_STEP_IDEMPOTENCY",
+      "legalProvenance": [
+        {
+          "actKind": "AXIOMA_ADR",
+          "number": "ADR-064 / AgenTools spec/v1",
+          "date": "2026-12-03",
+          "clause": "Межъязыковой ключ шага федеративной саги ScenarioRunner"
+        }
+      ],
+      "expectedOutcome": "ACCEPT",
+      "description": "Побайтовый паритет ключа идемпотентности шага федеративной саги ScenarioRunner между FlexCRM (PHP 8.6) и AiFina (Dart 3.13)",
+      "stepKeyTuple": {
+        "phase": "execute",
+        "run_id": "019afe12-8b40-7d10-9a11-001122334455",
+        "scenario_id": "federated_crm_deal_to_invoice_v1",
+        "spec_rev": "v1",
+        "step_id": "step_02_ar_invoice"
+      },
+      "expectedCanonicalJcs": "{\"phase\":\"execute\",\"run_id\":\"019afe12-8b40-7d10-9a11-001122334455\",\"scenario_id\":\"federated_crm_deal_to_invoice_v1\",\"spec_rev\":\"v1\",\"step_id\":\"step_02_ar_invoice\"}",
+      "expectedSha256": "04644aa6f32fbaf37f5183ca856a48b8b984f17f36b1eb454e94b5d92f9969d5",
+      "expectedPrefixedIdempotencyKey": "agt_step_04644aa6f32fbaf37f5183ca856a48b8b984f17f36b1eb454e94b5d92f9969d5"
+    }
+  ]
+}

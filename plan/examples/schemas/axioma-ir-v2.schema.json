@@ -1,0 +1,1127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.axioma.dev/ir/axioma-ir-v2.schema.json",
+  "title": "AxiomaIR v2.0 Bidirectional Application Bundle",
+  "description": "Strict JSON Schema Draft 2020-12 for lossless round-trip between AiFina Visual Studio, StudioVibeAgent, and axioma_dev_sdk 2.0 (ADR-058..061, S03.03 §2). Enforces UUIDv7 IrKeyLedger stability, zero-float money/quantities, AXF 2D composition budget, .withChildAggregates() fan-out ban, and WASI 0.2 <=10M fuel sandbox limits for module_hooks.wasm.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "irVersion",
+    "moduleKey",
+    "version",
+    "title",
+    "storageTier",
+    "keyLedger",
+    "publishGates",
+    "catalogs",
+    "documents",
+    "accumulationRegisters",
+    "infoRegisters",
+    "calculationRegisters",
+    "reports",
+    "roles",
+    "pages",
+    "scenarios"
+  ],
+  "properties": {
+    "schema": {
+      "const": "axioma.ir.bundle.v2"
+    },
+    "irVersion": {
+      "const": "2.0"
+    },
+    "moduleKey": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.]*[a-z0-9]$",
+      "maxLength": 64
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "storageTier": {
+      "enum": [
+        "zero_ddl_cst",
+        "plugin_physical"
+      ]
+    },
+    "keyLedger": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "entries"
+      ],
+      "properties": {
+        "schema": {
+          "const": "axioma.ir.keys.v2"
+        },
+        "entries": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "symbol",
+                "state"
+              ],
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "catalog",
+                    "document",
+                    "line_collection",
+                    "field",
+                    "accumulation_register",
+                    "info_register",
+                    "calculation_register",
+                    "report",
+                    "role",
+                    "page",
+                    "scenario",
+                    "hook"
+                  ]
+                },
+                "symbol": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+                },
+                "parentUid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                },
+                "state": {
+                  "enum": [
+                    "active",
+                    "deprecated_readonly"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "publishGates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "axf2dBudgetVerified",
+        "referenceLockChecked",
+        "glBalanceZeroDeltaVerified",
+        "queryCostLeadingOrgIndexVerified"
+      ],
+      "properties": {
+        "axf2dBudgetVerified": {
+          "const": true
+        },
+        "referenceLockChecked": {
+          "const": true
+        },
+        "glBalanceZeroDeltaVerified": {
+          "const": true
+        },
+        "queryCostLeadingOrgIndexVerified": {
+          "const": true
+        }
+      }
+    },
+    "catalogs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/catalogSpec"
+      }
+    },
+    "documents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/documentSpec"
+      }
+    },
+    "accumulationRegisters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/accumulationRegisterSpec"
+      }
+    },
+    "infoRegisters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/infoRegisterSpec"
+      }
+    },
+    "calculationRegisters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/calculationRegisterSpec"
+      }
+    },
+    "reports": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/semanticReportSpec"
+      }
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/roleSpec"
+      }
+    },
+    "pages": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/axfPageSpec"
+      }
+    },
+    "scenarios": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/scenarioSpec"
+      }
+    }
+  },
+  "$defs": {
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "identKey": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,62}$"
+    },
+    "fieldSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "kind",
+        "required",
+        "indexed",
+        "isSensitive"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "kind": {
+          "enum": [
+            "text",
+            "int64",
+            "money_minor",
+            "qty_scaled11",
+            "rate_nano",
+            "business_date",
+            "boolean",
+            "ref_ulid"
+          ]
+        },
+        "refTarget": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "indexed": {
+          "type": "boolean"
+        },
+        "isSensitive": {
+          "type": "boolean"
+        },
+        "defaultAxfExpr": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        }
+      }
+    },
+    "catalogSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "temporalMode",
+        "hierarchyMode",
+        "codePolicy",
+        "fields"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "temporalMode": {
+          "enum": [
+            "none",
+            "effectiveDated"
+          ]
+        },
+        "hierarchyMode": {
+          "enum": [
+            "flat",
+            "groups_and_items"
+          ]
+        },
+        "codePolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "prefix",
+            "digits"
+          ],
+          "properties": {
+            "prefix": {
+              "type": "string",
+              "maxLength": 16
+            },
+            "digits": {
+              "type": "integer",
+              "minimum": 3,
+              "maximum": 12
+            }
+          }
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/fieldSpec"
+          }
+        }
+      }
+    },
+    "lineCollectionSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "maxRows",
+        "fields"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "maxRows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/fieldSpec"
+          }
+        }
+      }
+    },
+    "declarativePostingRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "bookCode",
+        "debitAccount",
+        "creditAccount",
+        "amountMinorExpr"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "whenAxfExpr": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
+        "bookCode": {
+          "enum": [
+            "RSBU",
+            "MGMT",
+            "MGMT_ELIM"
+          ]
+        },
+        "debitAccount": {
+          "type": "string",
+          "pattern": "^[0-9]{2}(\\.[0-9A-Za-zА-Яа-я]+)*$"
+        },
+        "creditAccount": {
+          "type": "string",
+          "pattern": "^[0-9]{2}(\\.[0-9A-Za-zА-Яа-я]+)*$"
+        },
+        "amountMinorExpr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
+    },
+    "proCodeHookRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hookUid",
+        "hookId",
+        "dartSymbol",
+        "wasmExport",
+        "wasiWorld",
+        "sha256Wasm",
+        "maxInstructions",
+        "maxLinearMemoryBytes",
+        "epochTimeoutMs",
+        "savepointRequired"
+      ],
+      "properties": {
+        "hookUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "hookId": {
+          "$ref": "#/$defs/identKey"
+        },
+        "dartSymbol": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Za-z0-9_]{1,63}$"
+        },
+        "wasmExport": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{1,63}$"
+        },
+        "wasiWorld": {
+          "const": "axioma:hooks/posting-contributor-sandbox@2.0.0"
+        },
+        "sha256Wasm": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "maxInstructions": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 10000000
+        },
+        "maxLinearMemoryBytes": {
+          "type": "integer",
+          "minimum": 65536,
+          "maximum": 16777216
+        },
+        "epochTimeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 15
+        },
+        "savepointRequired": {
+          "const": true
+        }
+      }
+    },
+    "printTemplateSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "typstSourcePath",
+        "pdfProfile"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "typstSourcePath": {
+          "type": "string",
+          "pattern": "^templates/[A-Za-z0-9_/-]+\\.typ$"
+        },
+        "pdfProfile": {
+          "enum": [
+            "PDF_A_2U",
+            "PDF_A_3U_WITH_XML"
+          ]
+        }
+      }
+    },
+    "documentSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "numeratorPolicy",
+        "headerFields",
+        "lineCollections",
+        "postingRules",
+        "proCodeHooks",
+        "printTemplates"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "numeratorPolicy": {
+          "enum": [
+            "late_bound_gapless_year",
+            "late_bound_gapless_month"
+          ]
+        },
+        "headerFields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fieldSpec"
+          }
+        },
+        "lineCollections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/lineCollectionSpec"
+          }
+        },
+        "postingRules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/declarativePostingRule"
+          }
+        },
+        "proCodeHooks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/proCodeHookRef"
+          }
+        },
+        "printTemplates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/printTemplateSpec"
+          }
+        }
+      }
+    },
+    "registerDimension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "refTarget"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "refTarget": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "registerResource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "kind"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "kind": {
+          "enum": [
+            "money_minor",
+            "qty_scaled11"
+          ]
+        }
+      }
+    },
+    "accumulationRegisterSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "registerKind",
+        "checkpointGrain",
+        "dimensions",
+        "resources"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "registerKind": {
+          "enum": [
+            "balances",
+            "turnovers"
+          ]
+        },
+        "checkpointGrain": {
+          "const": "month"
+        },
+        "dimensions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/registerDimension"
+          }
+        },
+        "resources": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/registerResource"
+          }
+        }
+      }
+    },
+    "infoRegisterSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "periodicity",
+        "bitemporal",
+        "dimensions",
+        "fields"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "periodicity": {
+          "enum": [
+            "non_periodic",
+            "day",
+            "month"
+          ]
+        },
+        "bitemporal": {
+          "const": true
+        },
+        "dimensions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/registerDimension"
+          }
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/fieldSpec"
+          }
+        }
+      }
+    },
+    "calculationRegisterSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "dualPeriodActionRegistration",
+        "displacingCalcTypes"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "dualPeriodActionRegistration": {
+          "const": true
+        },
+        "displacingCalcTypes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identKey"
+          }
+        }
+      }
+    },
+    "semanticReportSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "rootEntity",
+        "childAggregateBranches",
+        "measures",
+        "mandatoryTwoLegSensitiveMask"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "rootEntity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "childAggregateBranches": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "measures": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/identKey"
+          }
+        },
+        "mandatoryTwoLegSensitiveMask": {
+          "const": true
+        }
+      }
+    },
+    "roleSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "personaBinding",
+        "abilities",
+        "sodMode"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "personaBinding": {
+          "enum": [
+            "owner",
+            "chief_accountant",
+            "accountant_primary",
+            "treasurer",
+            "hr_payroll",
+            "warehouse_manager",
+            "sales_manager",
+            "external_auditor"
+          ]
+        },
+        "abilities": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "sodMode": {
+          "enum": [
+            "advisory",
+            "strict"
+          ]
+        }
+      }
+    },
+    "axfPageSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "route",
+        "layout",
+        "maxNestingDepth",
+        "primaryActionCount",
+        "slots",
+        "visibleRules"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "route": {
+          "type": "string",
+          "pattern": "^/[a-z0-9_/-]+$"
+        },
+        "layout": {
+          "enum": [
+            "list",
+            "detailSplit",
+            "dashboard"
+          ]
+        },
+        "maxNestingDepth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2
+        },
+        "primaryActionCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "slots": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "#ext_fields",
+              "#plugin_tabs",
+              "header.actions"
+            ]
+          }
+        },
+        "visibleRules": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,62}$": {
+              "type": "string",
+              "maxLength": 256
+            }
+          }
+        }
+      }
+    },
+    "scenarioSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "specRev",
+        "steps"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "specRev": {
+          "const": "v1"
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "stepId",
+              "tool"
+            ],
+            "properties": {
+              "stepId": {
+                "$ref": "#/$defs/identKey"
+              },
+              "tool": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9]*(_[a-z0-9]+)+$",
+                "maxLength": 64
+              },
+              "whenExpr": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 256
+              },
+              "compensateTool": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[a-z][a-z0-9]*(_[a-z0-9]+)+$",
+                "maxLength": 64
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema": "axioma.ir.bundle.v2",
+      "irVersion": "2.0",
+      "moduleKey": "acme.fleet",
+      "version": "2.1.0",
+      "title": "Учёт автопарка и путевых листов",
+      "storageTier": "zero_ddl_cst",
+      "keyLedger": {
+        "schema": "axioma.ir.keys.v2",
+        "entries": {
+          "01963a90-1100-7000-8000-000000000001": {
+            "kind": "catalog",
+            "symbol": "vehicle",
+            "parentUid": null,
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-000000000002": {
+            "kind": "field",
+            "symbol": "plateNo",
+            "parentUid": "01963a90-1100-7000-8000-000000000001",
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-000000000003": {
+            "kind": "field",
+            "symbol": "legacyDispatcherNote",
+            "parentUid": "01963a90-1100-7000-8000-000000000001",
+            "state": "deprecated_readonly"
+          },
+          "01963a90-1100-7000-8000-000000000004": {
+            "kind": "document",
+            "symbol": "waybill",
+            "parentUid": null,
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-000000000005": {
+            "kind": "hook",
+            "symbol": "WaybillPostingContributor",
+            "parentUid": "01963a90-1100-7000-8000-000000000004",
+            "state": "active"
+          }
+        }
+      },
+      "publishGates": {
+        "axf2dBudgetVerified": true,
+        "referenceLockChecked": true,
+        "glBalanceZeroDeltaVerified": true,
+        "queryCostLeadingOrgIndexVerified": true
+      },
+      "catalogs": [
+        {
+          "irUid": "01963a90-1100-7000-8000-000000000001",
+          "key": "vehicle",
+          "temporalMode": "effectiveDated",
+          "hierarchyMode": "flat",
+          "codePolicy": {
+            "prefix": "VEH-",
+            "digits": 5
+          },
+          "fields": [
+            {
+              "irUid": "01963a90-1100-7000-8000-000000000002",
+              "key": "plate_no",
+              "kind": "text",
+              "refTarget": null,
+              "required": true,
+              "indexed": true,
+              "isSensitive": false,
+              "defaultAxfExpr": null
+            }
+          ]
+        }
+      ],
+      "documents": [
+        {
+          "irUid": "01963a90-1100-7000-8000-000000000004",
+          "key": "waybill",
+          "numeratorPolicy": "late_bound_gapless_year",
+          "headerFields": [
+            {
+              "irUid": "01963a90-1100-7000-8000-000000000006",
+              "key": "vehicle_id",
+              "kind": "ref_ulid",
+              "refTarget": "acme.fleet.vehicle",
+              "required": true,
+              "indexed": true,
+              "isSensitive": false,
+              "defaultAxfExpr": null
+            },
+            {
+              "irUid": "01963a90-1100-7000-8000-000000000007",
+              "key": "fuel_cost_minor",
+              "kind": "money_minor",
+              "refTarget": null,
+              "required": true,
+              "indexed": false,
+              "isSensitive": false,
+              "defaultAxfExpr": "0"
+            }
+          ],
+          "lineCollections": [
+            {
+              "irUid": "01963a90-1100-7000-8000-000000000008",
+              "key": "routes",
+              "maxRows": 500,
+              "fields": [
+                {
+                  "irUid": "01963a90-1100-7000-8000-000000000009",
+                  "key": "distance_km_scaled11",
+                  "kind": "qty_scaled11",
+                  "refTarget": null,
+                  "required": true,
+                  "indexed": false,
+                  "isSensitive": false,
+                  "defaultAxfExpr": null
+                }
+              ]
+            }
+          ],
+          "postingRules": [
+            {
+              "irUid": "01963a90-1100-7000-8000-00000000000a",
+              "whenAxfExpr": "doc.fuel_cost_minor > 0",
+              "bookCode": "RSBU",
+              "debitAccount": "26",
+              "creditAccount": "10.03",
+              "amountMinorExpr": "doc.fuel_cost_minor"
+            }
+          ],
+          "proCodeHooks": [
+            {
+              "hookUid": "01963a90-1100-7000-8000-000000000005",
+              "hookId": "waybill_post_v1",
+              "dartSymbol": "WaybillPostingContributor",
+              "wasmExport": "contribute-posting",
+              "wasiWorld": "axioma:hooks/posting-contributor-sandbox@2.0.0",
+              "sha256Wasm": "2d9b2a6abb917f02d65a611427fecedfd5dfa34f8543352aea7657dd87a98843",
+              "maxInstructions": 10000000,
+              "maxLinearMemoryBytes": 16777216,
+              "epochTimeoutMs": 15,
+              "savepointRequired": true
+            }
+          ],
+          "printTemplates": [
+            {
+              "key": "waybill_form_4p",
+              "typstSourcePath": "templates/waybill_4p.typ",
+              "pdfProfile": "PDF_A_2U"
+            }
+          ]
+        }
+      ],
+      "accumulationRegisters": [
+        {
+          "irUid": "01963a90-1100-7000-8000-00000000000b",
+          "key": "fuel_tank_balance",
+          "registerKind": "balances",
+          "checkpointGrain": "month",
+          "dimensions": [
+            {
+              "key": "vehicle_id",
+              "refTarget": "acme.fleet.vehicle"
+            }
+          ],
+          "resources": [
+            {
+              "key": "liters_scaled11",
+              "kind": "qty_scaled11"
+            },
+            {
+              "key": "cost_minor",
+              "kind": "money_minor"
+            }
+          ]
+        }
+      ],
+      "infoRegisters": [],
+      "calculationRegisters": [],
+      "reports": [
+        {
+          "irUid": "01963a90-1100-7000-8000-00000000000c",
+          "key": "fleet_fuel_burn_report",
+          "rootEntity": "acme.fleet.waybill",
+          "childAggregateBranches": [
+            "routes"
+          ],
+          "measures": [
+            "fuel_cost_minor",
+            "distance_km_scaled11"
+          ],
+          "mandatoryTwoLegSensitiveMask": true
+        }
+      ],
+      "roles": [
+        {
+          "irUid": "01963a90-1100-7000-8000-00000000000d",
+          "key": "fleet_dispatcher",
+          "personaBinding": "warehouse_manager",
+          "abilities": [
+            "acme.fleet.waybill.draft",
+            "acme.fleet.vehicle.read"
+          ],
+          "sodMode": "advisory"
+        }
+      ],
+      "pages": [
+        {
+          "irUid": "01963a90-1100-7000-8000-00000000000e",
+          "route": "/fleet/waybills",
+          "layout": "detailSplit",
+          "maxNestingDepth": 2,
+          "primaryActionCount": 1,
+          "slots": [
+            "#ext_fields",
+            "#plugin_tabs"
+          ],
+          "visibleRules": {
+            "winter_coeff": "month(doc.date) in [11,12,1,2,3]"
+          }
+        }
+      ],
+      "scenarios": [
+        {
+          "irUid": "01963a90-1100-7000-8000-00000000000f",
+          "key": "close_monthly_waybills_saga",
+          "specRev": "v1",
+          "steps": [
+            {
+              "stepId": "s01_post_waybill",
+              "tool": "plg_acme_fleet_doc_post_waybill",
+              "whenExpr": null,
+              "compensateTool": "plg_acme_fleet_doc_storno_waybill"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

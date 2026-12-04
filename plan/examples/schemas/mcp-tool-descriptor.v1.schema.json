@@ -1,0 +1,573 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.axioma.dev/mcp/mcp-tool-descriptor.v1.schema.json",
+  "title": "Stateless HTTP MCP 2026-07-28 & AgenTools L3 ToolDescriptor v1",
+  "description": "Strict JSON Schema Draft 2020-12 for AiFina 2.0 MCP tool descriptors synthesized by AxiomaDescriptorSynthesizer (ADR-062, ADR-063, ADR-065). Enforces <=64-char snake_case tool names, 4-line AgenTools description grammar, ForbiddenContextArgumentGuard (zero org_id/tenant_id/actor_id in inputSchema), zero float money arguments, p6.2-admission write/irreversible -> confirm rule, and RFC 8785 JCS schemaPin.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "description",
+    "inputSchema",
+    "annotations",
+    "_meta"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9]*(_[a-z0-9]+)+$"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 40,
+      "maxLength": 2048,
+      "pattern": "^Purpose: [^\\r\\n\\t]+\\nCall when: [^\\r\\n\\t]+\\nRequired arguments: [^\\r\\n\\t]+\\nExample: \\{[^\\r\\n\\t]*\\}$"
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "$schema",
+        "type",
+        "additionalProperties",
+        "required",
+        "properties"
+      ],
+      "properties": {
+        "$schema": {
+          "const": "https://json-schema.org/draft/2020-12/schema"
+        },
+        "type": {
+          "const": "object"
+        },
+        "additionalProperties": {
+          "const": false
+        },
+        "required": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "not": {
+              "enum": [
+                "orgId",
+                "org_id",
+                "tenantId",
+                "tenant_id",
+                "actorId",
+                "actor_id",
+                "activeRoleId",
+                "subjectId",
+                "rlsContext",
+                "trusted"
+              ]
+            }
+          }
+        },
+        "properties": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]{0,62}$",
+            "not": {
+              "enum": [
+                "orgId",
+                "org_id",
+                "tenantId",
+                "tenant_id",
+                "actorId",
+                "actor_id",
+                "activeRoleId",
+                "subjectId",
+                "rlsContext",
+                "trusted"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,62}$": {
+              "$ref": "#/$defs/argPropertySchema"
+            }
+          }
+        }
+      }
+    },
+    "annotations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "readOnlyHint",
+        "destructiveHint",
+        "idempotentHint",
+        "openWorldHint"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140
+        },
+        "readOnlyHint": {
+          "type": "boolean"
+        },
+        "destructiveHint": {
+          "type": "boolean"
+        },
+        "idempotentHint": {
+          "type": "boolean"
+        },
+        "openWorldHint": {
+          "type": "boolean"
+        }
+      }
+    },
+    "_meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dev.agentools/action",
+        "com.axioma/security",
+        "com.axioma/schemaPin"
+      ],
+      "properties": {
+        "dev.agentools/action": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sideEffect",
+            "confirmation",
+            "idempotentCommit"
+          ],
+          "properties": {
+            "sideEffect": {
+              "enum": [
+                "read",
+                "draft",
+                "write",
+                "irreversible"
+              ]
+            },
+            "confirmation": {
+              "enum": [
+                "none",
+                "confirm"
+              ]
+            },
+            "idempotentCommit": {
+              "const": true
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "sideEffect": {
+                    "enum": [
+                      "write",
+                      "irreversible"
+                    ]
+                  }
+                },
+                "required": [
+                  "sideEffect"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "confirmation": {
+                    "const": "confirm"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "com.axioma/security": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "aiForbidden",
+            "allowWhenTaintedByUntrustedData",
+            "tier3Eligible",
+            "requiredAbility",
+            "maxArgsBytes",
+            "maxResultBytes"
+          ],
+          "properties": {
+            "aiForbidden": {
+              "const": false,
+              "description": "INV-ASSIST-1: Operations with ai_forbidden=true (payment execution, UKÉP tax submission) are excluded from MCP catalog."
+            },
+            "allowWhenTaintedByUntrustedData": {
+              "type": "boolean"
+            },
+            "tier3Eligible": {
+              "type": "boolean"
+            },
+            "requiredAbility": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_.]{2,127}$"
+            },
+            "maxArgsBytes": {
+              "const": 262144
+            },
+            "maxResultBytes": {
+              "const": 1048576
+            }
+          }
+        },
+        "com.axioma/schemaPin": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "com.axioma/ir": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entityFqn",
+            "irRevision",
+            "sourceOrigin"
+          ],
+          "properties": {
+            "entityFqn": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 128
+            },
+            "irRevision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "sourceOrigin": {
+              "enum": [
+                "core",
+                "sdk_module",
+                "studio_custom"
+              ]
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "dev.agentools/action": {
+                "properties": {
+                  "sideEffect": {
+                    "const": "irreversible"
+                  }
+                },
+                "required": [
+                  "sideEffect"
+                ]
+              }
+            },
+            "required": [
+              "dev.agentools/action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "com.axioma/security": {
+                "properties": {
+                  "tier3Eligible": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "argPropertySchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "boolean",
+            "array",
+            "object"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "pattern": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "format": {
+          "enum": [
+            "date",
+            "date-time",
+            "uuid"
+          ]
+        },
+        "enum": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": [
+              "string",
+              "integer",
+              "boolean"
+            ]
+          }
+        },
+        "minLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 262144
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 262144
+        },
+        "minimum": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "maximum": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "minItems": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "maxItems": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "items": {
+          "$ref": "#/$defs/argPropertySchema"
+        },
+        "additionalProperties": {
+          "const": false
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "properties": {
+          "type": "object",
+          "propertyNames": {
+            "not": {
+              "enum": [
+                "orgId",
+                "org_id",
+                "tenantId",
+                "tenant_id",
+                "actorId",
+                "actor_id",
+                "activeRoleId",
+                "subjectId",
+                "rlsContext",
+                "trusted"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,62}$": {
+              "$ref": "#/$defs/argPropertySchema"
+            }
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "name": "aifina_skd_close_semantic_query_execute",
+      "description": "Purpose: Исполняет сертифицированный аналитический запрос SemanticQuery по книгам RSBU/MGMT с возвратом сумм в копейках и трассы fact_refs.\nCall when: Пользователь запрашивает ОСВ, финансовые показатели, остатки счетов или расшифровку статей отчётности.\nRequired arguments: book_code (RSBU|MGMT|MGMT_ELIM), metric_ids (массив метрик), as_of_date (YYYY-MM-DD), limit (1..500).\nExample: {\"as_of_date\":\"2026-04-30\",\"book_code\":\"RSBU\",\"limit\":200,\"metric_ids\":[\"fin.osv.closing_debit_minor\",\"fin.osv.closing_credit_minor\"]}",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "book_code",
+          "metric_ids",
+          "as_of_date",
+          "limit"
+        ],
+        "properties": {
+          "book_code": {
+            "type": "string",
+            "enum": [
+              "RSBU",
+              "MGMT",
+              "MGMT_ELIM"
+            ]
+          },
+          "metric_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_.]{2,63}$"
+            }
+          },
+          "as_of_date": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 512
+          }
+        }
+      },
+      "annotations": {
+        "title": "Выполнить аналитический запрос СКД 2.0 (SemanticQuery)",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "dev.agentools/action": {
+          "sideEffect": "read",
+          "confirmation": "none",
+          "idempotentCommit": true
+        },
+        "com.axioma/security": {
+          "aiForbidden": false,
+          "allowWhenTaintedByUntrustedData": true,
+          "tier3Eligible": false,
+          "requiredAbility": "report.mgmt.read",
+          "maxArgsBytes": 262144,
+          "maxResultBytes": 1048576
+        },
+        "com.axioma/ir": {
+          "entityFqn": "core.reporting.SemanticQuery",
+          "irRevision": 1,
+          "sourceOrigin": "core"
+        },
+        "com.axioma/schemaPin": "sha256:621d637cbb496e455b2760a6b7ac2b6c51e474ac7d0c23d83283811ebd063cb8"
+      }
+    },
+    {
+      "name": "aifina_edo_post_primary_doc",
+      "description": "Purpose: Подготавливает и проводит входящий УПД 5.03 поставщика в Главной книге с выделением НДС 22% (425-ФЗ) на счёт 19.04.\nCall when: Бухгалтер просит провести проверенный черновик входящего УПД поставщика в открытом учётном периоде.\nRequired arguments: doc_ulid (ULID черновика), accounting_date (YYYY-MM-DD), cost_account, gross_minor (копейки строкой), vat_minor (копейки строкой), vat_rate_code, expected_revision.\nExample: {\"accounting_date\":\"2026-04-19\",\"cost_account\":\"44.01\",\"doc_ulid\":\"01JEF9C1D2E3F4G5H6J7K8L9M0\",\"expected_revision\":1,\"gross_minor\":\"12200000\",\"vat_minor\":\"2200000\",\"vat_rate_code\":\"VAT_22\"}",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "doc_ulid",
+          "accounting_date",
+          "cost_account",
+          "gross_minor",
+          "vat_minor",
+          "vat_rate_code",
+          "expected_revision"
+        ],
+        "properties": {
+          "doc_ulid": {
+            "type": "string",
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+          },
+          "accounting_date": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "cost_account": {
+            "type": "string",
+            "enum": [
+              "20.01",
+              "25",
+              "26",
+              "44.01"
+            ]
+          },
+          "gross_minor": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$"
+          },
+          "vat_minor": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "vat_rate_code": {
+            "type": "string",
+            "enum": [
+              "VAT_22",
+              "VAT_10",
+              "VAT_7",
+              "VAT_5",
+              "VAT_0",
+              "VAT_EXEMPT"
+            ]
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "vaulter_blob_ref": {
+            "type": "string",
+            "pattern": "^vault://sha256/[0-9a-f]{64}$"
+          }
+        }
+      },
+      "annotations": {
+        "title": "Провести входящий УПД 5.03 поставщика",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "dev.agentools/action": {
+          "sideEffect": "write",
+          "confirmation": "confirm",
+          "idempotentCommit": true
+        },
+        "com.axioma/security": {
+          "aiForbidden": false,
+          "allowWhenTaintedByUntrustedData": false,
+          "tier3Eligible": true,
+          "requiredAbility": "doc.primary.post",
+          "maxArgsBytes": 262144,
+          "maxResultBytes": 1048576
+        },
+        "com.axioma/ir": {
+          "entityFqn": "core.docs.SupplierUpd503",
+          "irRevision": 4,
+          "sourceOrigin": "core"
+        },
+        "com.axioma/schemaPin": "sha256:85940219e36b6cb89290447601f31dbbf3ecbc5890f2873dce2a3dbbf5507ad2"
+      }
+    }
+  ]
+}

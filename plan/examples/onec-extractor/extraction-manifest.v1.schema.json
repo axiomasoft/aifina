@@ -1,0 +1,432 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.axiomasoft.ru/aifina/onec-extractor/extraction-manifest.v1.schema.json",
+  "title": "AiFina 2.0 1C Migration Package Manifest (.afmig v1)",
+  "description": "Strict JSON Schema Draft 2020-12 contract for `manifest.json` inside an `.afmig` archive produced by `AiFina_Extractor.epf` (ADR-055, ADR-056, E2E-17). Enforces RFC 7493 stringified int64 minor units (kopecks), inclusive 23:59:59 slice boundary, SafeMode attestation, and SHA-256 digests across NSI, Control OSV, and all 7 subledgers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "package_format",
+    "extraction_id",
+    "extracted_at_utc",
+    "extractor_version",
+    "donor_infobase",
+    "cutoff_boundary",
+    "control_totals",
+    "files"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0",
+      "description": "Semantic version of the extraction manifest schema."
+    },
+    "package_format": {
+      "const": "afmig/1",
+      "description": "Canonical container identifier verified by `crates/aifina-xml-xsd`."
+    },
+    "extraction_id": {
+      "type": "string",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-7][0-9A-HJKMNP-TV-Z]{25})$",
+      "description": "Unique 1C UUID or 26-char Crockford Base32 ULID of the extraction run."
+    },
+    "extracted_at_utc": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{3})?Z$",
+      "description": "ISO-8601 UTC timestamp when `manifest.json` was sealed."
+    },
+    "extractor_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Release version of `AiFina_Extractor.epf`."
+    },
+    "donor_infobase": {
+      "$ref": "#/$defs/donorInfobase"
+    },
+    "cutoff_boundary": {
+      "$ref": "#/$defs/cutoffBoundary"
+    },
+    "control_totals": {
+      "$ref": "#/$defs/controlTotals"
+    },
+    "files": {
+      "type": "array",
+      "minItems": 9,
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/fileDescriptor"
+      },
+      "description": "Inventory of JSONL slices inside `.afmig` with SHA-256 digests and integer kopeck control sums."
+    }
+  },
+  "$defs": {
+    "signedMinorStr": {
+      "type": "string",
+      "pattern": "^-?(0|[1-9][0-9]{0,18})$",
+      "description": "Exact signed int64 minor units (kopecks) encoded as base-10 string without grouping (RFC 7493 / ADR-003)."
+    },
+    "donorInfobase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "config_name",
+        "config_version",
+        "platform_version",
+        "form_paradigm",
+        "safe_mode_compatible",
+        "cursor_page_size",
+        "donor_topology",
+        "organization"
+      ],
+      "properties": {
+        "config_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "1C Metadata name, e.g. `БухгалтерияПредприятия`, `БухгалтерияПредприятияКОРП`, `УправлениеТорговлей`, `ЗарплатаИУправлениеПерсоналом`, `УправлениеПроизводственнымПредприятием`."
+        },
+        "config_version": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "platform_version": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 32
+        },
+        "form_paradigm": {
+          "type": "string",
+          "enum": [
+            "MANAGED_UF",
+            "ORDINARY_OF",
+            "HEADLESS_BATCH"
+          ]
+        },
+        "safe_mode_compatible": {
+          "const": true,
+          "description": "Attests 0 `Выполнить()` / `Вычислить()` / `COMОбъект` calls (1C:Fresh SafeMode compliant)."
+        },
+        "cursor_page_size": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 5000,
+          "const": 2000
+        },
+        "donor_topology": {
+          "type": "string",
+          "enum": [
+            "ACCOUNTING_SINGLE",
+            "COMPOSITE_MULTI_BASE",
+            "OPERATIONAL_ONLY"
+          ]
+        },
+        "organization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "guid_1c",
+            "name",
+            "inn",
+            "tax_regime_target_2026"
+          ],
+          "properties": {
+            "guid_1c": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "inn": {
+              "type": "string",
+              "pattern": "^(\\d{10}|\\d{12})$"
+            },
+            "kpp": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^\\d{9}$"
+            },
+            "ogrn": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^(\\d{13}|\\d{15})$"
+            },
+            "tax_regime_target_2026": {
+              "type": "string",
+              "enum": [
+                "OSNO",
+                "USN_INCOME",
+                "USN_NET",
+                "AUSN_8",
+                "AUSN_20",
+                "PSN"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "cutoffBoundary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transition_date",
+        "opening_entry_date",
+        "balance_slice_local_iso",
+        "boundary_mode",
+        "includes_month_close_and_reformation"
+      ],
+      "properties": {
+        "transition_date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "First operational day in AiFina 2.0 (e.g. `2026-01-01`)."
+        },
+        "opening_entry_date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "`transition_date - 1 day` (e.g. `2025-12-31`)."
+        },
+        "balance_slice_local_iso": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T23:59:59$",
+          "description": "Exact end-of-day timestamp passed to `Новый Граница(..., ВидГраницы.Включая)`."
+        },
+        "boundary_mode": {
+          "const": "INCLUSIVE"
+        },
+        "includes_month_close_and_reformation": {
+          "type": "boolean"
+        }
+      }
+    },
+    "controlTotals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "functional_currency",
+        "control_osv_debit_minor_str",
+        "control_osv_credit_minor_str",
+        "historical_imbalance_minor_str"
+      ],
+      "properties": {
+        "functional_currency": {
+          "type": "string",
+          "const": "RUB"
+        },
+        "control_osv_debit_minor_str": {
+          "$ref": "#/$defs/signedMinorStr"
+        },
+        "control_osv_credit_minor_str": {
+          "$ref": "#/$defs/signedMinorStr"
+        },
+        "historical_imbalance_minor_str": {
+          "$ref": "#/$defs/signedMinorStr",
+          "description": "`0` for clean 1C balances; non-zero blocks Gate 1 of `INV-MIG-3` unless signed `HistoricalImbalanceResolutionAct` is attached."
+        }
+      }
+    },
+    "fileDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "archive_path",
+        "role",
+        "row_count",
+        "uncompressed_bytes",
+        "sha256",
+        "sum_debit_minor_str",
+        "sum_credit_minor_str"
+      ],
+      "properties": {
+        "archive_path": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+(/[a-z0-9_]+)?\\.jsonl$"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "COA_CUSTOM",
+            "NSI_COUNTERPARTIES",
+            "NSI_CONTRACTS",
+            "NSI_ITEMS",
+            "NSI_WAREHOUSES",
+            "CONTROL_OSV",
+            "SUBLEDGER_01_AR_AP_OPEN_ITEMS",
+            "SUBLEDGER_02_VAT_ADVANCE_76AB_76VA",
+            "SUBLEDGER_03_INVENTORY_FIFO_LOTS",
+            "SUBLEDGER_04_USN_KUDIR_PAID_LOTS",
+            "SUBLEDGER_05_FA_AND_FSBU25_LEASES",
+            "SUBLEDGER_06_HR_AVG_12M_AND_96",
+            "SUBLEDGER_07_TAX_YTD_ENS_EQUITY"
+          ]
+        },
+        "row_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uncompressed_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sum_debit_minor_str": {
+          "$ref": "#/$defs/signedMinorStr"
+        },
+        "sum_credit_minor_str": {
+          "$ref": "#/$defs/signedMinorStr"
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema_version": "1.0.0",
+      "package_format": "afmig/1",
+      "extraction_id": "9f4b2c10-d83a-4e19-9a77-51c208e4b001",
+      "extracted_at_utc": "2026-01-02T08:15:42.120Z",
+      "extractor_version": "2.0.0",
+      "donor_infobase": {
+        "config_name": "БухгалтерияПредприятия",
+        "config_version": "3.0.190.18",
+        "platform_version": "8.3.26.1521",
+        "form_paradigm": "MANAGED_UF",
+        "safe_mode_compatible": true,
+        "cursor_page_size": 2000,
+        "donor_topology": "ACCOUNTING_SINGLE",
+        "organization": {
+          "guid_1c": "3d77a900-41bc-11ee-8b42-00155d010a02",
+          "name": "ООО «Вектор Логистик»",
+          "inn": "7707083893",
+          "kpp": "770701001",
+          "ogrn": "1027700132195",
+          "tax_regime_target_2026": "OSNO"
+        }
+      },
+      "cutoff_boundary": {
+        "transition_date": "2026-01-01",
+        "opening_entry_date": "2025-12-31",
+        "balance_slice_local_iso": "2025-12-31T23:59:59",
+        "boundary_mode": "INCLUSIVE",
+        "includes_month_close_and_reformation": true
+      },
+      "control_totals": {
+        "functional_currency": "RUB",
+        "control_osv_debit_minor_str": "157000000",
+        "control_osv_credit_minor_str": "157000000",
+        "historical_imbalance_minor_str": "0"
+      },
+      "files": [
+        {
+          "archive_path": "coa_custom.jsonl",
+          "role": "COA_CUSTOM",
+          "row_count": 268,
+          "uncompressed_bytes": 54120,
+          "sha256": "a1c2e3f405162738495a6b7c8d9e0f102132435465768798a9bacbdcedfe0101",
+          "sum_debit_minor_str": "0",
+          "sum_credit_minor_str": "0"
+        },
+        {
+          "archive_path": "nsi/counterparties.jsonl",
+          "role": "NSI_COUNTERPARTIES",
+          "row_count": 412,
+          "uncompressed_bytes": 128940,
+          "sha256": "b2d3f405162738495a6b7c8d9e0f102132435465768798a9bacbdcedfe010202",
+          "sum_debit_minor_str": "0",
+          "sum_credit_minor_str": "0"
+        },
+        {
+          "archive_path": "nsi/contracts.jsonl",
+          "role": "NSI_CONTRACTS",
+          "row_count": 530,
+          "uncompressed_bytes": 146200,
+          "sha256": "c3e405162738495a6b7c8d9e0f102132435465768798a9bacbdcedfe01020303",
+          "sum_debit_minor_str": "0",
+          "sum_credit_minor_str": "0"
+        },
+        {
+          "archive_path": "control_osv.jsonl",
+          "role": "CONTROL_OSV",
+          "row_count": 14,
+          "uncompressed_bytes": 3840,
+          "sha256": "d4f5162738495a6b7c8d9e0f102132435465768798a9bacbdcedfe0102030404",
+          "sum_debit_minor_str": "157000000",
+          "sum_credit_minor_str": "157000000"
+        },
+        {
+          "archive_path": "opening_balances/01_ar_ap_open_items.jsonl",
+          "role": "SUBLEDGER_01_AR_AP_OPEN_ITEMS",
+          "row_count": 47,
+          "uncompressed_bytes": 19450,
+          "sha256": "e5062738495a6b7c8d9e0f102132435465768798a9bacbdcedfe010203040505",
+          "sum_debit_minor_str": "30000000",
+          "sum_credit_minor_str": "37000000"
+        },
+        {
+          "archive_path": "opening_balances/02_vat_advance_76ab_76va.jsonl",
+          "role": "SUBLEDGER_02_VAT_ADVANCE_76AB_76VA",
+          "row_count": 6,
+          "uncompressed_bytes": 2910,
+          "sha256": "f61738495a6b7c8d9e0f102132435465768798a9bacbdcedfe01020304050606",
+          "sum_debit_minor_str": "2000000",
+          "sum_credit_minor_str": "0"
+        },
+        {
+          "archive_path": "opening_balances/03_inventory_fifo_lots.jsonl",
+          "role": "SUBLEDGER_03_INVENTORY_FIFO_LOTS",
+          "row_count": 85,
+          "uncompressed_bytes": 34200,
+          "sha256": "0728495a6b7c8d9e0f102132435465768798a9bacbdcedfe0102030405060707",
+          "sum_debit_minor_str": "30000000",
+          "sum_credit_minor_str": "0"
+        },
+        {
+          "archive_path": "opening_balances/04_usn_kudir_paid_lots.jsonl",
+          "role": "SUBLEDGER_04_USN_KUDIR_PAID_LOTS",
+          "row_count": 0,
+          "uncompressed_bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "sum_debit_minor_str": "0",
+          "sum_credit_minor_str": "0"
+        },
+        {
+          "archive_path": "opening_balances/05_fixed_assets_and_fsbu25_leases.jsonl",
+          "role": "SUBLEDGER_05_FA_AND_FSBU25_LEASES",
+          "row_count": 12,
+          "uncompressed_bytes": 8760,
+          "sha256": "18395a6b7c8d9e0f102132435465768798a9bacbdcedfe010203040506070808",
+          "sum_debit_minor_str": "40000000",
+          "sum_credit_minor_str": "12250000"
+        },
+        {
+          "archive_path": "opening_balances/06_hr_avg_earnings_12m_and_96.jsonl",
+          "role": "SUBLEDGER_06_HR_AVG_12M_AND_96",
+          "row_count": 18,
+          "uncompressed_bytes": 11400,
+          "sha256": "294a6b7c8d9e0f102132435465768798a9bacbdcedfe01020304050607080909",
+          "sum_debit_minor_str": "0",
+          "sum_credit_minor_str": "8000000"
+        },
+        {
+          "archive_path": "opening_balances/07_tax_payer_ytd_and_ens_capital.jsonl",
+          "role": "SUBLEDGER_07_TAX_YTD_ENS_EQUITY",
+          "row_count": 9,
+          "uncompressed_bytes": 4180,
+          "sha256": "3a5b7c8d9e0f102132435465768798a9bacbdcedfe0102030405060708090a0a",
+          "sum_debit_minor_str": "55000000",
+          "sum_credit_minor_str": "99750000"
+        }
+      ]
+    }
+  ]
+}

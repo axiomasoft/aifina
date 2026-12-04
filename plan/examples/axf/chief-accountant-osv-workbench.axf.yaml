@@ -1,0 +1,221 @@
+# =============================================================================
+# AiFina 2.0 — Reference AXF v1 Screen: Chief Accountant OSV & Detail-Split
+# Path: `modules/aifina-accounting-ui/axf/chief-accountant-osv-workbench.axf.yaml`
+# Normative Sources: ADR-018..020, ADR-024, ADR-052..054, ADR-074
+# =============================================================================
+# Architectural Guarantees:
+#   - 100% Keyboard-First (`AxShortcutRouter`: Ins, F2, F4, F5, F8, F9, Ctrl+K, Ctrl+Enter)
+#   - `AxDataGrid` in `analyticalPivot` mode (`Expand-Bifurcate-Rollup`, <= 600 rows RAM)
+#   - Inline `detail-split` (left: Vaulter PDF/Scan + KnowKit OCR boxes; right: Dr/Cr lines)
+#   - `0` modal stacking (`max_modal_depth: 1`), `sections: 5 <= 7`, `depth <= 2`
+#   - Live `MonthCloseDAG` (`Stage 0..11`) indicator & PBU 18/02 `CHECK === 0`
+#   - `0` raw colors / px literals (strictly W3C DTCG 2025.10 `{ax.*}` tokens)
+# =============================================================================
+
+axf: 1
+
+screen:
+  id: aifina.accounting.chief_osv_workbench
+  kind: report
+  persona: chief_accountant
+  density_token: "{ax.density.compact}"
+  nav_rail_slot: aifina.nav.accounting
+  composition_budget:
+    max_sections: 7
+    max_section_depth: 2
+    max_modal_depth: 1
+    nav_rail_max_items: 7
+  keyboard_map:
+    command_palette: "Mod+K"
+    create_entry: "Insert"
+    copy_entry: "F9"
+    drilldown_or_edit: "F2"
+    lookup_subkonto_inn: "F4"
+    refresh_semantic_query: "F5"
+    reverse_red_storno: "F8"
+    batch_reclassify_subkonto: "Mod+Shift+M"
+    post_and_advance_prefetch: "Mod+Enter"
+
+layout:
+  # Section 1/5: Mandatory Report Narrative (PBU 18/02 Check & Sealed Contour Status)
+  - narrative:
+      id: osv_integrity_narrative
+      surface_token: "{ax.color.surface.raised}"
+      text_token: "{ax.color.onSurface}"
+      what: "@catalog/osv.narrative.trial_balance_equality_what"
+      why: "@catalog/osv.narrative.pbu18_check_bu_minus_nu_pr_vr_why"
+      check: "@catalog/osv.narrative.preclose_anomalies_check"
+      i18n:
+        ru:
+          title: "Контроль сходимости ОСВ РСБУ (План счетов 94н и ПБУ 18/02 № 121н)"
+
+  # Section 2/5: Live `MonthCloseDAG` (`Stage 0..11`) & Period Lock Indicator
+  - async-status:
+      id: month_close_dag_stage_indicator
+      status: "@runtime/month_close.current_stage_and_lock_status"
+      eta: "@runtime/month_close.estimated_completion"
+      history:
+        - "Stage 0: Precheck Audit (36 инвариантов, 62.01/62.02, 76.АВ, 57.01)"
+        - "Stages 1A..1D: Амортизация ФСБУ 6/25, РБП/ДБП 97/98.01, резерв 96.01, AVCO"
+        - "Stages 2..4: Переоценка валюты (363-ФЗ), резерв 63, нормирование НУ 4%/1%"
+        - "Stages 5..7: Закрытие 20/23/25/26/44 (Хамильтон) и 90.09/91.09 -> 99.01.1"
+        - "Stages 8..11: Налог 25%/УСН -> 68.90, 3-канальный ПБУ 18/02 (121н), SOFT_CLOSED / Реформация 84"
+      dag_contract:
+        stage_min: 0
+        stage_max: 11
+        idempotency_source: fin_month_close_run.input_fingerprint
+        re_run_mode: red_negative_storno
+
+  # Section 3/5: Filter Strip (Period, Book, Accounting Layers — Depth <= 2)
+  - section:
+      id: osv_filter_strip
+      surface_token: "{ax.color.surface.sunken}"
+      children:
+        - field:
+            bind: posting_period
+            widget: period_month
+            label:
+              ru: "Период (ГГГГ-ММ)"
+        - field:
+            bind: book_code
+            widget: enum_select
+            label:
+              ru: "Книга учёта (RSBU / MGMT / MGMT_ELIM)"
+        - field:
+            bind: subkonto_expand_mode
+            widget: enum_select
+            label:
+              ru: "Разворот активно-пассивных 60/62/68/76"
+
+  # Section 4/5: `AxDataGrid` in `analyticalPivot` Mode (`AxiomaNoDirectTrinaGrid`)
+  - section:
+      id: osv_analytical_pivot_grid
+      surface_token: "{ax.color.table.surface}"
+      text_token: "{ax.color.table.text}"
+      grid_facade:
+        component: AxDataGrid
+        engine_mode: analyticalPivot
+        semantic_query_id: fin.osv_general_and_subkonto_v2
+        rollup_algorithm: Expand-Bifurcate-Rollup
+        off_balance_bridge_hidden: "000.OB"
+        windowed_source:
+          adapter: AxWindowedGridSource
+          page_rows: 200
+          max_resident_rows: 600
+        sticky_totals:
+          adapter: AxStickyTotalsSpec
+          server_side_sql_only: true
+        accounting_layers:
+          - BU
+          - NU
+          - PR
+          - VR
+          - CHECK
+        semantic_tokens:
+          debit_credit_text: "{ax.color.table.text}"
+          red_storno_value: "{ax.color.fin.storno}"
+          active_passive_red_saldo: "{ax.color.fin.negativeAlert}"
+          ai_draft_badge: "{ax.color.fin.draftAi}"
+      children:
+        - kpi-tile:
+            id: osv_sticky_check_delta
+            value: "@metric/fin.osv_pbu18_identity_residual_minor"
+            comparison: "@metric/fin.osv_active_red_saldo_count"
+            intent_token: "{ax.color.onSurfaceMuted}"
+            label:
+              ru: "Контрольное тождество ΣДт === ΣКт и БУ − (НУ + ПР + ВР)"
+
+  # Section 5/5: Inline `detail-split` Scan & Dr/Cr Inspector (Zero Modal Stacking!)
+  - section:
+      id: osv_inline_detail_split
+      archetype: detail-split
+      modal_stacking: forbidden
+      prefetch_ring_buffer_depth: 3
+      prefetch_switch_budget_ms: 50
+      left_pane_scan_viewer:
+        custody_port: FileCustodyPort
+        ocr_overlay_source: KnowKitBoundingBoxes
+        highlight_token: "{ax.color.primary}"
+        click_box_focuses_field: true
+      right_pane_ledger_inspector:
+        shows_four_hot_subkonto:
+          - party_id
+          - contract_id
+          - direction_id
+          - article_id
+        shows_blake3_dimension_set: true
+        shows_upd_503_line_5b: true
+        red_storno_token: "{ax.color.fin.storno}"
+      children:
+        - table:
+            bind: selected_entry_lines
+            columns:
+              - field:
+                  bind: side
+                  readonly: true
+                  label:
+                    ru: "Дт / Кт"
+              - field:
+                  bind: account_code
+                  label:
+                    ru: "Счёт 94н"
+              - field:
+                  bind: party_and_contract
+                  label:
+                    ru: "Контрагент / Договор (F4)"
+              - field:
+                  bind: base_amount_minor
+                  widget: money
+                  label:
+                    ru: "Сумма БУ (коп.)"
+              - field:
+                  bind: nu_amount_minor
+                  widget: money
+                  label:
+                    ru: "Сумма НУ (коп.)"
+        - action-bar:
+            id: chief_workbench_actions
+            children:
+              - action_button:
+                  action: act_run_month_close_dag
+                  role: primary
+              - action_button:
+                  action: act_post_and_next_prefetch
+                  role: secondary
+              - action_button:
+                  action: act_export_osv_xlsx_zip64
+                  role: secondary
+              - action_button:
+                  action: act_reverse_selected_red_storno
+                  role: destructive
+
+actions:
+  - action:
+      id: act_run_month_close_dag
+      command: fin.month_close_dag.execute_idempotent
+      shortcut: "Mod+Shift+C"
+      enabledIf: "caps.can_close_period == true"
+      label:
+        ru: "Выполнить закрытие месяца (Stage 0..11)"
+
+  - action:
+      id: act_post_and_next_prefetch
+      command: doc.primary.post_and_advance_ring_buffer
+      shortcut: "Mod+Enter"
+      label:
+        ru: "Провести и следующий документ (<= 50 мс)"
+
+  - action:
+      id: act_export_osv_xlsx_zip64
+      command: reporting.osv.stream_xlsx_zip64
+      shortcut: "Mod+E"
+      label:
+        ru: "Выгрузить ОСВ в XLSX (ZIP64 O(1))"
+
+  - action:
+      id: act_reverse_selected_red_storno
+      command: fin.ledger.reverse_red_negative
+      shortcut: "F8"
+      enabledIf: "caps.can_post_ledger == true"
+      label:
+        ru: "Красное сторно проводки (is_red_storno)"

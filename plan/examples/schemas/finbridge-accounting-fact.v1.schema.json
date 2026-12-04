@@ -1,0 +1,352 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:billium:spec:2026-12:aifina/accounting.fact.v1.json",
+  "title": "Billium FinBridge Immutable Accounting Fact Envelope v1",
+  "description": "Strict JSON Schema Draft 2020-12 for unidirectional AR subledger facts from Billium (PHP 8.6) to AiFina 2.0 (Dart 3.13) over flex-wire (ADR-003, ADR-004, ADR-066, S03.02 §2.1). Zero GL account numbers on wire, exact string MoneyWire (no float, no +0/-0.00), deterministic RFC 8785 JCS SHA-256 sourceFactRef and envelope digest.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "specRevision",
+    "cursorSeq",
+    "sourceFactRef",
+    "installationRef",
+    "environment",
+    "sellerRef",
+    "buyerPartyRef",
+    "factType",
+    "aggregateRef",
+    "revision",
+    "economicDate",
+    "occurredAt",
+    "money",
+    "taxContext",
+    "digest"
+  ],
+  "properties": {
+    "schema": {
+      "const": "billium.accounting.fact.v1"
+    },
+    "specRevision": {
+      "enum": [
+        "2026-10",
+        "2026-12"
+      ]
+    },
+    "cursorSeq": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$"
+    },
+    "sourceFactRef": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "sha256(Rfc8785Jcs({aggregateRef, environment, factType, installationRef, revision, sellerRef}))"
+    },
+    "installationRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "environment": {
+      "enum": [
+        "prod",
+        "stage",
+        "test"
+      ]
+    },
+    "sellerRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "buyerPartyRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "billiumLegalDocId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[1-9][0-9]{0,18}$",
+      "description": "64-bit signed BIGINT legal document ID encoded as string (ADR-003 / ADR-004)."
+    },
+    "contractRef": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 128
+    },
+    "factType": {
+      "enum": [
+        "payment.captured",
+        "refund.succeeded",
+        "invoice.issued",
+        "credit_note.issued",
+        "write_off.recorded",
+        "allocation.applied",
+        "allocation.reversed",
+        "exposure.over_refund",
+        "exposure.over_capture",
+        "exposure.discrepancy"
+      ]
+    },
+    "aggregateRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "originalFactRef": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "advancePaymentRefs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      }
+    },
+    "settledAdvanceRefs": {
+      "type": "array",
+      "description": "Settled advance invoice metadata for populating UPD 5.03 line 5b and Sales Book column 11a (PP RF No. 26).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "docNo",
+          "docDate",
+          "vatRateCode",
+          "settledGrossMinor"
+        ],
+        "properties": {
+          "docNo": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "docDate": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "vatRateCode": {
+            "enum": [
+              "VAT_22_122",
+              "VAT_20_120_ARCHIVE_2025",
+              "VAT_10_110",
+              "VAT_7_107",
+              "VAT_5_105"
+            ]
+          },
+          "settledGrossMinor": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$"
+          },
+          "sourceFactRef": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "economicDate": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "money": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "amount",
+        "currency"
+      ],
+      "properties": {
+        "amount": {
+          "type": "string",
+          "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]{1,4})?$",
+          "not": {
+            "pattern": "^-0(\\.0+)?$"
+          }
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        }
+      }
+    },
+    "settlementChannel": {
+      "enum": [
+        "bank_wire",
+        "card_acquiring",
+        "sbp",
+        "none"
+      ]
+    },
+    "revenueRecognitionPolicy": {
+      "enum": [
+        "IMMEDIATE_ON_ISSUE",
+        "UPFRONT_ACT_DEFERRED_98_01",
+        "NOT_APPLICABLE"
+      ]
+    },
+    "servicePeriod": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "startDate",
+        "endDate"
+      ],
+      "properties": {
+        "startDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "endDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        }
+      }
+    },
+    "taxContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "taxabilityClass",
+        "priceIncludesVat"
+      ],
+      "properties": {
+        "taxabilityClass": {
+          "enum": [
+            "STANDARD_TAXABLE",
+            "IT_REGISTRY_EXEMPT_149",
+            "EXPORT_ZERO"
+          ]
+        },
+        "priceIncludesVat": {
+          "type": "boolean"
+        },
+        "vatRateCode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "VAT_22",
+            "VAT_22_122",
+            "VAT_20_ARCHIVE_2025",
+            "VAT_20_120_ARCHIVE_2025",
+            "VAT_10",
+            "VAT_10_110",
+            "VAT_7",
+            "VAT_7_107",
+            "VAT_5",
+            "VAT_5_105",
+            "VAT_0",
+            "VAT_EXEMPT",
+            null
+          ]
+        }
+      }
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Codec.digestJson: sha256(Rfc8785Jcs(envelopeWithoutRootDigest))."
+    }
+  },
+  "examples": [
+    {
+      "schema": "billium.accounting.fact.v1",
+      "specRevision": "2026-12",
+      "cursorSeq": "10401",
+      "installationRef": "inst_axioma_cloud_ru1",
+      "environment": "prod",
+      "sellerRef": "seller_axioma_ooo",
+      "buyerPartyRef": "party_01963a80_7c10_7000_8000_aabbccddeeff",
+      "billiumLegalDocId": "9007199254741205",
+      "contractRef": "contract_saas_2026_0042",
+      "factType": "payment.captured",
+      "aggregateRef": "pay_01JEF901A2B3C4D5E6F7G8H9J0",
+      "originalFactRef": null,
+      "advancePaymentRefs": [],
+      "settledAdvanceRefs": [],
+      "revision": 1,
+      "economicDate": "2026-04-02",
+      "occurredAt": "2026-04-02T09:14:22Z",
+      "money": {
+        "amount": "146400.00",
+        "currency": "RUB"
+      },
+      "settlementChannel": "bank_wire",
+      "revenueRecognitionPolicy": "NOT_APPLICABLE",
+      "servicePeriod": null,
+      "taxContext": {
+        "taxabilityClass": "STANDARD_TAXABLE",
+        "priceIncludesVat": true
+      },
+      "sourceFactRef": "sha256:b6c83d493165032ba355c5a102262987fde80c741e21fff7febe31fdfae8924c",
+      "digest": "sha256:7db299f994e9a128be9fe12f6b34041c4cbb05b2bce6f89e35c48f3793600198"
+    },
+    {
+      "schema": "billium.accounting.fact.v1",
+      "specRevision": "2026-12",
+      "cursorSeq": "10402",
+      "installationRef": "inst_axioma_cloud_ru1",
+      "environment": "prod",
+      "sellerRef": "seller_axioma_ooo",
+      "buyerPartyRef": "party_01963a80_7c10_7000_8000_aabbccddeeff",
+      "billiumLegalDocId": "9007199254741299",
+      "contractRef": "contract_saas_2026_0042",
+      "factType": "invoice.issued",
+      "aggregateRef": "inv_01JEF955K6L7M8N9P0Q1R2S3T4",
+      "originalFactRef": null,
+      "advancePaymentRefs": [
+        "sha256:b6c83d493165032ba355c5a102262987fde80c741e21fff7febe31fdfae8924c"
+      ],
+      "settledAdvanceRefs": [
+        {
+          "docNo": "АВ-2026/0401",
+          "docDate": "2026-04-02",
+          "vatRateCode": "VAT_22_122",
+          "settledGrossMinor": "14640000"
+        }
+      ],
+      "revision": 1,
+      "economicDate": "2026-04-05",
+      "occurredAt": "2026-04-05T10:00:00Z",
+      "money": {
+        "amount": "146400.00",
+        "currency": "RUB"
+      },
+      "settlementChannel": "none",
+      "revenueRecognitionPolicy": "UPFRONT_ACT_DEFERRED_98_01",
+      "servicePeriod": {
+        "startDate": "2026-04-01",
+        "endDate": "2027-03-31"
+      },
+      "taxContext": {
+        "taxabilityClass": "STANDARD_TAXABLE",
+        "priceIncludesVat": true
+      },
+      "sourceFactRef": "sha256:2ff95b1dbbcece1a2d74848e877115ef17993c141f3100dcfa655be45e0f5426",
+      "digest": "sha256:c5691ae5b91fe8149c3a9e85cc4b1f64a5503cccb6a4d3237951d5f7caa42b24"
+    }
+  ]
+}

@@ -1,0 +1,1384 @@
+{
+  "schema": "aifina.statutory.vector_suite.v1",
+  "suiteId": "06_07_ndfl_2026_5step_rksn_and_sme_insurance",
+  "title": "НДФЛ 2026 (5 ступеней 13/15/18/20/22% + РК/СН код 2006 13/15% + детский вычет до 450 000 ₽ + окно 34/13) и страховые взносы МСП (30% <= 1.5 МРОТ 40 639,50 ₽ и 15% свыше при МРОТ 27 093 ₽ и ЕПБ 2 979 000 ₽)",
+  "atcpPackRef": "ru-federal-2026@2026.4.1",
+  "statutoryConstants2026": {
+    "mrotMinor": 2709300,
+    "smeSlice15MrotMinor": 4063950,
+    "epbUnifiedMinor": 297900000,
+    "childDeductionIncomeCapMinor": 45000000,
+    "child1DeductionMinor": 140000,
+    "child2DeductionMinor": 280000
+  },
+  "vectors": [
+    {
+      "vectorId": "NDFL-2026-5STEP-NORTH-001",
+      "title": "Годовая траектория северного руководителя (12 месяцев): переход через все 5 ступеней НДФЛ (13/15/18/20/22%), изолированная 2-ступенчатая база РК/СН код 2006 (13/15% вокруг 5 млн ₽, бифуркация отпускных ПП № 540), детский вычет до 450 000 ₽ и декабрьское окно ЕНС 34/13",
+      "legalProvenance": [
+        {
+          "actKind": "NK_RF",
+          "number": "ст. 210 п. 6.2, ст. 224 п. 1 и п. 1.2",
+          "date": "2026-01-01",
+          "clause": "5-ступенчатая шкала основной базы (13%/15%/18%/20%/22%) и выделенная 2-ступенчатая шкала РК/СН код 2006 (13% до 5 млн ₽, 15% свыше 5 млн ₽), включая долю среднего заработка (425-ФЗ)"
+        },
+        {
+          "actKind": "NK_RF",
+          "number": "ст. 218 п. 1 пп. 4",
+          "date": "2026-01-01",
+          "clause": "Стандартный вычет на детей (1 400 ₽ на 1-го, 2 800 ₽ на 2-го) предоставляется до месяца, в котором основная налоговая база превысила 450 000 ₽ (без включения северной базы 2006)"
+        },
+        {
+          "actKind": "NK_RF",
+          "number": "ст. 58 п. 9, ст. 226 п. 6",
+          "date": "2026-01-01",
+          "clause": "Два окна уведомлений ЕНС (1..22 -> 25/28; 23..конец -> 3/5) и особое декабрьское окно 23.12..31.12 код 34/13 со сроком не позднее последнего рабочего дня года (30.12.2026)"
+        }
+      ],
+      "orgProfile": {
+        "taxRegime": "OSNO",
+        "regionCode": "51",
+        "rkStatutoryBps": 14000,
+        "snStatutoryBps": 8000,
+        "employeeChildrenCount": 2,
+        "currency": "RUB"
+      },
+      "inputEvents": [
+        {
+          "month": "2026-01",
+          "payoutDate": "2026-01-20",
+          "ensWindowCode": "21/01",
+          "ensPaymentDueDate": "2026-01-28",
+          "mainIncomeCode": "2000",
+          "mainGrossMonthMinor": 40000000,
+          "rksnCode2006MonthMinor": 48000000,
+          "childDeductionAppliedMinor": 420000,
+          "mainGrossYtdMinor": 40000000,
+          "mainNetBaseYtdMinor": 39580000,
+          "rksnBaseYtdMinor": 48000000,
+          "withheldMainByKbkMinor": {
+            "18210102010011000110": 5145400
+          },
+          "withheldRksnByKbkMinor": {
+            "18210102210011000110": 6240000
+          },
+          "totalWithheldMonthMinor": 11385400,
+          "netPayoutToEmployeeMinor": 76614600
+        },
+        {
+          "month": "2026-02",
+          "payoutDate": "2026-02-20",
+          "ensWindowCode": "21/02",
+          "ensPaymentDueDate": "2026-03-02",
+          "mainIncomeCode": "2000",
+          "mainGrossMonthMinor": 40000000,
+          "rksnCode2006MonthMinor": 48000000,
+          "childDeductionAppliedMinor": 0,
+          "mainGrossYtdMinor": 80000000,
+          "mainNetBaseYtdMinor": 79580000,
+          "rksnBaseYtdMinor": 96000000,
+          "withheldMainByKbkMinor": {
+            "18210102010011000110": 5200000
+          },
+          "withheldRksnByKbkMinor": {
+            "18210102210011000110": 6240000
+          },
+          "totalWithheldMonthMinor": 11440000,
+          "netPayoutToEmployeeMinor": 76560000
+        },
+        {
+          "month": "2026-03",
+          "payoutDate": "2026-03-25",
+          "ensWindowCode": "21/13",
+          "ensPaymentDueDate": "2026-04-06",
+          "mainIncomeCode": "2000",
+          "mainGrossMonthMinor": 200000000,
+          "rksnCode2006MonthMinor": 48000000,
+          "childDeductionAppliedMinor": 0,
+          "mainGrossYtdMinor": 280000000,
+          "mainNetBaseYtdMinor": 279580000,
+          "rksnBaseYtdMinor": 144000000,
+          "withheldMainByKbkMinor": {
+            "18210102010011000110": 20854600,
+            "18210102080011000110": 5937000
+          },
+          "withheldRksnByKbkMinor": {
+            "18210102210011000110": 6240000
+          },
+          "totalWithheldMonthMinor": 33031600,
+          "netPayoutToEmployeeMinor": 214968400
+        },
+        {
+          "month": "2026-04",
+          "payoutDate": "2026-04-20",
+          "ensWindowCode": "31/01",
+          "ensPaymentDueDate": "2026-04-28",
+          "mainIncomeCode": "2000",
+          "mainGrossMonthMinor": 150000000,
+          "rksnCode2006MonthMinor": 48000000,
+          "childDeductionAppliedMinor": 0,
+          "mainGrossYtdMinor": 430000000,
+          "mainNetBaseYtdMinor": 429580000,
+          "rksnBaseYtdMinor": 192000000,
+          "withheldMainByKbkMinor": {
+            "18210102080011000110": 22500000
+          },
+          "withheldRksnByKbkMinor": {
+            "18210102210011000110": 6240000
+          },
+          "totalWithheldMonthMinor": 28740000,
+          "netPayoutToEmployeeMinor": 169260000
+        },
+        {
+          "month": "2026-05",
+          "payoutDate": "2026-05-20",
+          "ensWindowCode": "31/02",
+          "ensPaymentDueDate": "2026-05-28",
+          "mainIncomeCode": "2000",
+          "mainGrossMonthMinor": 150000000,
+          "rksnCode2006MonthMinor": 48000000,
+          "childDeductionAppliedMinor": 0,
+          "mainGrossYtdMinor": 580000000,
+          "mainNetBaseYtdMinor": 579580000,
+          "rksnBaseYtdMinor": 240000000,
+          "withheldMainByKbkMinor": {
+            "18210102080011000110": 10563000,
+            "18210102150011000110": 14324400
+          },
+          "withheldRksnByKbkMinor": {
+            "18210102210011000110": 6240000
+          },
+          "totalWithheldMonthMinor": 31127400,
+          "netPayoutToEmployeeMinor": 166872600
+        },
+        {
+          "month": "2026-06",
+          "payoutDate": "2026-06-20",
+          "ensWindowCode": "31/03",
+          "ensPaymentDueDate": "2026-06-29",
+          "mainIncomeCode": "2000",
+          "mainGrossMonthMinor": 600000000,
+          "rksnCode2006MonthMinor": 60000000,
+          "childDeductionAppliedMinor": 0,
+          "mainGrossYtdMinor": 1180000000,
+          "mainNetBaseYtdMinor": 1179580000,
+          "rksnBaseYtdMinor": 300000000,
+          "withheldMainByKbkMinor": {
+            "18210102150011000110": 108000000
+          },
+          "withheldRksnByKbkMinor": {
+            "18210102210011000110": 7800000
+          },
+          "totalWithheldMonthMinor": 115800000,
+          "netPayoutToEmployeeMinor": 544200000
+        },
+        {
+          "month": "2026-07",
+          "payoutDate": "2026-07-20",
+          "ensWindowCode": "33/01",
+          "ensPaymentDueDate": "2026-07-28",
+          "mainIncomeCode": "2000",
+          "mainGrossMonthMinor": 600000000,
+          "rksnCode2006MonthMinor": 60000000,
+          "childDeductionAppliedMinor": 0,
+          "mainGrossYtdMinor": 1780000000,
+          "mainNetBaseYtdMinor": 1779580000,
+          "rksnBaseYtdMinor": 360000000,
+          "withheldMainByKbkMinor": {
+            "18210102150011000110": 108000000
+          },
+          "withheldRksnByKbkMinor": {
+            "18210102210011000110": 7800000
+          },
+          "totalWithheldMonthMinor": 115800000,
+          "netPayoutToEmployeeMinor": 544200000
+        },
+        {
+          "month": "2026-08",
+          "payoutDate": "2026-08-20",
+          "ensWindowCode": "33/02",
+          "ensPaymentDueDate": "2026-08-28",
+          "mainIncomeCode": "2000",
+          "mainGrossMonthMinor": 600000000,
+          "rksnCode2006MonthMinor": 60000000,
+          "childDeductionAppliedMinor": 0,
+          "mainGrossYtdMinor": 2380000000,
+          "mainNetBaseYtdMinor": 2379580000,
+          "rksnBaseYtdMinor": 420000000,
+          "withheldMainByKbkMinor": {
+            "18210102150011000110": 39675600,
+            "18210102160011000110": 75916000
+          },
+          "withheldRksnByKbkMinor": {
+            "18210102210011000110": 7800000
+          },
+          "totalWithheldMonthMinor": 123391600,
+          "netPayoutToEmployeeMinor": 536608400
+        },
+        {
+          "month": "2026-09",
+          "payoutDate": "2026-09-15",
+          "ensWindowCode": "33/03",
+          "ensPaymentDueDate": "2026-09-28",
+          "mainIncomeCode": "2012",
+          "mainGrossMonthMinor": 50000000,
+          "rksnCode2006MonthMinor": 60000000,
+          "childDeductionAppliedMinor": 0,
+          "mainGrossYtdMinor": 2430000000,
+          "mainNetBaseYtdMinor": 2429580000,
+          "rksnBaseYtdMinor": 480000000,
+          "withheldMainByKbkMinor": {
+            "18210102160011000110": 10000000
+          },
+          "withheldRksnByKbkMinor": {
+            "18210102210011000110": 7800000
+          },
+          "totalWithheldMonthMinor": 17800000,
+          "netPayoutToEmployeeMinor": 92200000
+        },
+        {
+          "month": "2026-10",
+          "payoutDate": "2026-10-20",
+          "ensWindowCode": "34/01",
+          "ensPaymentDueDate": "2026-10-28",
+          "mainIncomeCode": "2000",
+          "mainGrossMonthMinor": 1500000000,
+          "rksnCode2006MonthMinor": 50000000,
+          "childDeductionAppliedMinor": 0,
+          "mainGrossYtdMinor": 3930000000,
+          "mainNetBaseYtdMinor": 3929580000,
+          "rksnBaseYtdMinor": 530000000,
+          "withheldMainByKbkMinor": {
+            "18210102160011000110": 300000000
+          },
+          "withheldRksnByKbkMinor": {
+            "18210102210011000110": 2600000,
+            "18210102230011000110": 4500000
+          },
+          "totalWithheldMonthMinor": 307100000,
+          "netPayoutToEmployeeMinor": 1242900000
+        },
+        {
+          "month": "2026-11",
+          "payoutDate": "2026-11-20",
+          "ensWindowCode": "34/02",
+          "ensPaymentDueDate": "2026-11-30",
+          "mainIncomeCode": "2000",
+          "mainGrossMonthMinor": 1300000000,
+          "rksnCode2006MonthMinor": 30000000,
+          "childDeductionAppliedMinor": 0,
+          "mainGrossYtdMinor": 5230000000,
+          "mainNetBaseYtdMinor": 5229580000,
+          "rksnBaseYtdMinor": 560000000,
+          "withheldMainByKbkMinor": {
+            "18210102160011000110": 214084000,
+            "18210102170011000110": 50507600
+          },
+          "withheldRksnByKbkMinor": {
+            "18210102230011000110": 4500000
+          },
+          "totalWithheldMonthMinor": 269091600,
+          "netPayoutToEmployeeMinor": 1060908400
+        },
+        {
+          "month": "2026-12",
+          "payoutDate": "2026-12-28",
+          "ensWindowCode": "34/13",
+          "ensPaymentDueDate": "2026-12-30",
+          "mainIncomeCode": "2000",
+          "mainGrossMonthMinor": 270420000,
+          "rksnCode2006MonthMinor": 40000000,
+          "childDeductionAppliedMinor": 0,
+          "mainGrossYtdMinor": 5500420000,
+          "mainNetBaseYtdMinor": 5500000000,
+          "rksnBaseYtdMinor": 600000000,
+          "withheldMainByKbkMinor": {
+            "18210102170011000110": 59492400
+          },
+          "withheldRksnByKbkMinor": {
+            "18210102230011000110": 6000000
+          },
+          "totalWithheldMonthMinor": 65492400,
+          "netPayoutToEmployeeMinor": 244927600
+        }
+      ],
+      "postings": [
+        {
+          "entrySeq": 1,
+          "economicDate": "2026-01-20",
+          "docRef": "ВЕД-2026-01",
+          "description": "Начисление, кассовое удержание НДФЛ и выплата за 2026-01",
+          "totalDebitMinor": 176000000,
+          "totalCreditMinor": 176000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 88000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-01"
+            },
+            {
+              "side": "CR",
+              "account": "70",
+              "amountMinor": 88000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-01"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 5145400,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102010011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 5145400,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102010011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 6240000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 6240000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 76614600,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-01"
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 76614600,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-01"
+            }
+          ]
+        },
+        {
+          "entrySeq": 2,
+          "economicDate": "2026-02-20",
+          "docRef": "ВЕД-2026-02",
+          "description": "Начисление, кассовое удержание НДФЛ и выплата за 2026-02",
+          "totalDebitMinor": 176000000,
+          "totalCreditMinor": 176000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 88000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-02"
+            },
+            {
+              "side": "CR",
+              "account": "70",
+              "amountMinor": 88000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-02"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 5200000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102010011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 5200000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102010011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 6240000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 6240000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 76560000,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-02"
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 76560000,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-02"
+            }
+          ]
+        },
+        {
+          "entrySeq": 3,
+          "economicDate": "2026-03-25",
+          "docRef": "ВЕД-2026-03",
+          "description": "Начисление, кассовое удержание НДФЛ и выплата за 2026-03",
+          "totalDebitMinor": 496000000,
+          "totalCreditMinor": 496000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 248000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-03"
+            },
+            {
+              "side": "CR",
+              "account": "70",
+              "amountMinor": 248000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-03"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 20854600,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102010011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 20854600,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102010011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 5937000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102080011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 5937000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102080011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 6240000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 6240000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 214968400,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-03"
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 214968400,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-03"
+            }
+          ]
+        },
+        {
+          "entrySeq": 4,
+          "economicDate": "2026-04-20",
+          "docRef": "ВЕД-2026-04",
+          "description": "Начисление, кассовое удержание НДФЛ и выплата за 2026-04",
+          "totalDebitMinor": 396000000,
+          "totalCreditMinor": 396000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 198000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-04"
+            },
+            {
+              "side": "CR",
+              "account": "70",
+              "amountMinor": 198000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-04"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 22500000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102080011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 22500000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102080011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 6240000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 6240000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 169260000,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-04"
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 169260000,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-04"
+            }
+          ]
+        },
+        {
+          "entrySeq": 5,
+          "economicDate": "2026-05-20",
+          "docRef": "ВЕД-2026-05",
+          "description": "Начисление, кассовое удержание НДФЛ и выплата за 2026-05",
+          "totalDebitMinor": 396000000,
+          "totalCreditMinor": 396000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 198000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-05"
+            },
+            {
+              "side": "CR",
+              "account": "70",
+              "amountMinor": 198000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-05"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 10563000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102080011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 10563000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102080011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 14324400,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102150011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 14324400,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102150011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 6240000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 6240000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 166872600,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-05"
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 166872600,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-05"
+            }
+          ]
+        },
+        {
+          "entrySeq": 6,
+          "economicDate": "2026-06-20",
+          "docRef": "ВЕД-2026-06",
+          "description": "Начисление, кассовое удержание НДФЛ и выплата за 2026-06",
+          "totalDebitMinor": 1320000000,
+          "totalCreditMinor": 1320000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 660000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-06"
+            },
+            {
+              "side": "CR",
+              "account": "70",
+              "amountMinor": 660000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-06"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 108000000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102150011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 108000000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102150011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 7800000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 7800000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 544200000,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-06"
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 544200000,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-06"
+            }
+          ]
+        },
+        {
+          "entrySeq": 7,
+          "economicDate": "2026-07-20",
+          "docRef": "ВЕД-2026-07",
+          "description": "Начисление, кассовое удержание НДФЛ и выплата за 2026-07",
+          "totalDebitMinor": 1320000000,
+          "totalCreditMinor": 1320000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 660000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-07"
+            },
+            {
+              "side": "CR",
+              "account": "70",
+              "amountMinor": 660000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-07"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 108000000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102150011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 108000000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102150011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 7800000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 7800000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 544200000,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-07"
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 544200000,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-07"
+            }
+          ]
+        },
+        {
+          "entrySeq": 8,
+          "economicDate": "2026-08-20",
+          "docRef": "ВЕД-2026-08",
+          "description": "Начисление, кассовое удержание НДФЛ и выплата за 2026-08",
+          "totalDebitMinor": 1320000000,
+          "totalCreditMinor": 1320000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 660000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-08"
+            },
+            {
+              "side": "CR",
+              "account": "70",
+              "amountMinor": 660000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-08"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 39675600,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102150011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 39675600,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102150011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 75916000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102160011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 75916000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102160011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 7800000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 7800000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 536608400,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-08"
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 536608400,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-08"
+            }
+          ]
+        },
+        {
+          "entrySeq": 9,
+          "economicDate": "2026-09-15",
+          "docRef": "ВЕД-2026-09",
+          "description": "Начисление, кассовое удержание НДФЛ и выплата за 2026-09",
+          "totalDebitMinor": 220000000,
+          "totalCreditMinor": 220000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 110000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-09"
+            },
+            {
+              "side": "CR",
+              "account": "70",
+              "amountMinor": 110000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-09"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 10000000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102160011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 10000000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102160011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 7800000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 7800000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 92200000,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-09"
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 92200000,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-09"
+            }
+          ]
+        },
+        {
+          "entrySeq": 10,
+          "economicDate": "2026-10-20",
+          "docRef": "ВЕД-2026-10",
+          "description": "Начисление, кассовое удержание НДФЛ и выплата за 2026-10",
+          "totalDebitMinor": 3100000000,
+          "totalCreditMinor": 3100000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 1550000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-10"
+            },
+            {
+              "side": "CR",
+              "account": "70",
+              "amountMinor": 1550000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-10"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 300000000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102160011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 300000000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102160011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 2600000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 2600000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102210011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 4500000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102230011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 4500000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102230011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 1242900000,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-10"
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 1242900000,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-10"
+            }
+          ]
+        },
+        {
+          "entrySeq": 11,
+          "economicDate": "2026-11-20",
+          "docRef": "ВЕД-2026-11",
+          "description": "Начисление, кассовое удержание НДФЛ и выплата за 2026-11",
+          "totalDebitMinor": 2660000000,
+          "totalCreditMinor": 2660000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 1330000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-11"
+            },
+            {
+              "side": "CR",
+              "account": "70",
+              "amountMinor": 1330000000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-11"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 214084000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102160011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 214084000,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102160011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 50507600,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102170011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 50507600,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102170011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 4500000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102230011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 4500000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102230011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 1060908400,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-11"
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 1060908400,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-11"
+            }
+          ]
+        },
+        {
+          "entrySeq": 12,
+          "economicDate": "2026-12-28",
+          "docRef": "ВЕД-2026-12",
+          "description": "Начисление, кассовое удержание НДФЛ и выплата за 2026-12",
+          "totalDebitMinor": 620840000,
+          "totalCreditMinor": 620840000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 310420000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-12"
+            },
+            {
+              "side": "CR",
+              "account": "70",
+              "amountMinor": 310420000,
+              "memo": "Начисление оплаты труда и РК/СН 2026-12"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 59492400,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102170011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 59492400,
+              "memo": "Удержание НДФЛ осн. база КБК 18210102170011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 6000000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102230011000110"
+            },
+            {
+              "side": "CR",
+              "account": "68.01.00110",
+              "amountMinor": 6000000,
+              "memo": "Удержание НДФЛ РК/СН 2006 КБК 18210102230011000110"
+            },
+            {
+              "side": "DR",
+              "account": "70",
+              "amountMinor": 244927600,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-12"
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 244927600,
+              "memo": "Выплата зарплаты за вычетом НДФЛ 2026-12"
+            }
+          ]
+        }
+      ],
+      "expectedRegistersAndDeclarations": {
+        "annualMainGrossMinor": 5500420000,
+        "annualChildDeductionsMinor": 420000,
+        "annualMainNetBaseMinor": 5500000000,
+        "annualRksn2006BaseMinor": 600000000,
+        "form6Ndfl2026Section2PagesByKbk": [
+          {
+            "kbk": "18210102010011000110",
+            "scale": "MAIN_STEP1_13PCT",
+            "line120IncomeMinor": 240420000,
+            "line130DeductionsMinor": 420000,
+            "line131TaxBaseMinor": 240000000,
+            "line140TaxRubMinor": 31200000
+          },
+          {
+            "kbk": "18210102080011000110",
+            "scale": "MAIN_STEP2_15PCT",
+            "line131TaxBaseMinor": 260000000,
+            "line140TaxRubMinor": 39000000
+          },
+          {
+            "kbk": "18210102150011000110",
+            "scale": "MAIN_STEP3_18PCT",
+            "line131TaxBaseMinor": 1500000000,
+            "line140TaxRubMinor": 270000000
+          },
+          {
+            "kbk": "18210102160011000110",
+            "scale": "MAIN_STEP4_20PCT",
+            "line131TaxBaseMinor": 3000000000,
+            "line140TaxRubMinor": 600000000
+          },
+          {
+            "kbk": "18210102170011000110",
+            "scale": "MAIN_STEP5_22PCT",
+            "line131TaxBaseMinor": 500000000,
+            "line140TaxRubMinor": 110000000
+          },
+          {
+            "kbk": "18210102210011000110",
+            "scale": "RKSN_2006_STEP1_13PCT",
+            "line131TaxBaseMinor": 500000000,
+            "line140TaxRubMinor": 65000000
+          },
+          {
+            "kbk": "18210102230011000110",
+            "scale": "RKSN_2006_STEP2_15PCT",
+            "line131TaxBaseMinor": 100000000,
+            "line140TaxRubMinor": 15000000
+          }
+        ],
+        "totalAnnualNdflWithheldMinor": 1130200000,
+        "closing70Minor": 0
+      }
+    },
+    {
+      "vectorId": "SV-2026-SME-4125R-002",
+      "title": "Страховые взносы приоритетного МСП (перечень № 4125-р, код тарифа 32, категории НР/ПВ): WindowedSliceSchedule 30% <= 1.5 МРОТ (40 639,50 ₽) и 15% свыше при МРОТ 27 093 ₽ и пересечении ЕПБ 2 979 000 ₽ (КС СВ 1.152) + изоляция 69.11",
+      "legalProvenance": [
+        {
+          "actKind": "FZ",
+          "number": "425-ФЗ",
+          "date": "2025-11-28",
+          "clause": "п. 2.4 и п. 13.3 ст. 427 НК РФ (пониженный тариф МСП 15% свыше 1.5 × МРОТ в месяц только для приоритетных ОКВЭД при доле дохода >= 70%)"
+        },
+        {
+          "actKind": "GOV_ORDER",
+          "number": "4125-р",
+          "date": "2025-12-27",
+          "clause": "Перечень приоритетных видов экономической деятельности ОКВЭД2 для применения тарифа МСП 15% с 01.01.2026 (код тарифа РСВ 32, категория ЗЛ ПВ)"
+        },
+        {
+          "actKind": "FNS_LETTER",
+          "number": "БС-36-11/1367@",
+          "date": "2026-02-24",
+          "clause": "КС РСВ СВ 0.2–0.4 и СВ 1.152: приоритетное исчерпание остатка ЕПБ 2 979 000 ₽ нижним месячным срезом <= 40 639,50 ₽"
+        }
+      ],
+      "orgProfile": {
+        "taxRegime": "OSNO",
+        "rsvTariffCode": "32",
+        "primaryOkved": "26.20",
+        "priorityOkvedIncomeShareBps": 8400,
+        "sfrTraumaRateBps": 20,
+        "currency": "RUB"
+      },
+      "inputEvents": [
+        {
+          "seq": 1,
+          "date": "2026-01-31",
+          "scenario": "BELOW_1_5_MROT",
+          "calc": {
+            "ytdPrevMinor": 0,
+            "monthBaseMinor": 3500000,
+            "ytdAfterMinor": 3500000,
+            "remainingEpbBeforeMonthMinor": 297900000,
+            "b01InEpb30PctBaseMinor": 3500000,
+            "b01OverEpb15_1PctBaseMinor": 0,
+            "b32InEpb15PctBaseMinor": 0,
+            "b32OverEpb15PctBaseMinor": 0,
+            "contrib30PctMinor": 1050000,
+            "contrib15_1PctMinor": 0,
+            "contrib15PctInEpbMinor": 0,
+            "contrib15PctOverEpbMinor": 0,
+            "totalUnified69_09Minor": 1050000,
+            "sfrTrauma69_11Minor": 7000
+          }
+        },
+        {
+          "seq": 2,
+          "date": "2026-02-28",
+          "scenario": "ABOVE_1_5_MROT_WITHIN_EPB",
+          "calc": {
+            "ytdPrevMinor": 3500000,
+            "monthBaseMinor": 10000000,
+            "ytdAfterMinor": 13500000,
+            "remainingEpbBeforeMonthMinor": 294400000,
+            "b01InEpb30PctBaseMinor": 4063950,
+            "b01OverEpb15_1PctBaseMinor": 0,
+            "b32InEpb15PctBaseMinor": 5936050,
+            "b32OverEpb15PctBaseMinor": 0,
+            "contrib30PctMinor": 1219185,
+            "contrib15_1PctMinor": 0,
+            "contrib15PctInEpbMinor": 890408,
+            "contrib15PctOverEpbMinor": 0,
+            "totalUnified69_09Minor": 2109593,
+            "sfrTrauma69_11Minor": 20000
+          }
+        },
+        {
+          "seq": 3,
+          "date": "2026-11-30",
+          "scenario": "CROSSING_EPB_2_979M_IN_MONTH",
+          "calc": {
+            "ytdPrevMinor": 295000000,
+            "monthBaseMinor": 10000000,
+            "ytdAfterMinor": 305000000,
+            "remainingEpbBeforeMonthMinor": 2900000,
+            "b01InEpb30PctBaseMinor": 2900000,
+            "b01OverEpb15_1PctBaseMinor": 1163950,
+            "b32InEpb15PctBaseMinor": 0,
+            "b32OverEpb15PctBaseMinor": 5936050,
+            "contrib30PctMinor": 870000,
+            "contrib15_1PctMinor": 175756,
+            "contrib15PctInEpbMinor": 0,
+            "contrib15PctOverEpbMinor": 890408,
+            "totalUnified69_09Minor": 1936164,
+            "sfrTrauma69_11Minor": 20000
+          }
+        },
+        {
+          "seq": 4,
+          "date": "2026-12-31",
+          "scenario": "ABOVE_EPB_2_979M",
+          "calc": {
+            "ytdPrevMinor": 305000000,
+            "monthBaseMinor": 10000000,
+            "ytdAfterMinor": 315000000,
+            "remainingEpbBeforeMonthMinor": 0,
+            "b01InEpb30PctBaseMinor": 0,
+            "b01OverEpb15_1PctBaseMinor": 4063950,
+            "b32InEpb15PctBaseMinor": 0,
+            "b32OverEpb15PctBaseMinor": 5936050,
+            "contrib30PctMinor": 0,
+            "contrib15_1PctMinor": 613656,
+            "contrib15PctInEpbMinor": 0,
+            "contrib15PctOverEpbMinor": 890408,
+            "totalUnified69_09Minor": 1504064,
+            "sfrTrauma69_11Minor": 20000
+          }
+        }
+      ],
+      "postings": [
+        {
+          "entrySeq": 1,
+          "economicDate": "2026-01-31",
+          "docRef": "СВ-2026/01",
+          "description": "Январь (база 35 000 ₽ <= 40 639,50 ₽): 30% на 69.09 + 0,2% травматизм 69.11",
+          "totalDebitMinor": 1057000,
+          "totalCreditMinor": 1057000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "20.01",
+              "amountMinor": 1050000
+            },
+            {
+              "side": "CR",
+              "account": "69.09",
+              "amountMinor": 1050000
+            },
+            {
+              "side": "DR",
+              "account": "20.01",
+              "amountMinor": 7000
+            },
+            {
+              "side": "CR",
+              "account": "69.11",
+              "amountMinor": 7000
+            }
+          ]
+        },
+        {
+          "entrySeq": 2,
+          "economicDate": "2026-02-28",
+          "docRef": "СВ-2026/02",
+          "description": "Февраль (база 100 000 ₽ до ЕПБ): 40 639,50 × 30% (12 191,85 ₽) + 59 360,50 × 15% (8 904,08 ₽) = 21 095,93 ₽",
+          "totalDebitMinor": 2129593,
+          "totalCreditMinor": 2129593,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "20.01",
+              "amountMinor": 2109593
+            },
+            {
+              "side": "CR",
+              "account": "69.09",
+              "amountMinor": 2109593
+            },
+            {
+              "side": "DR",
+              "account": "20.01",
+              "amountMinor": 20000
+            },
+            {
+              "side": "CR",
+              "account": "69.11",
+              "amountMinor": 20000
+            }
+          ]
+        },
+        {
+          "entrySeq": 3,
+          "economicDate": "2026-11-30",
+          "docRef": "СВ-2026/11",
+          "description": "Ноябрь (пересечение ЕПБ 2 979 000 ₽ при YTD_prev = 2 950 000 ₽ и базе 100 000 ₽): 29 000 × 30% + 11 639,50 × 15,1% + 59 360,50 × 15% = 19 361,64 ₽",
+          "totalDebitMinor": 1956164,
+          "totalCreditMinor": 1956164,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "20.01",
+              "amountMinor": 1936164
+            },
+            {
+              "side": "CR",
+              "account": "69.09",
+              "amountMinor": 1936164
+            },
+            {
+              "side": "DR",
+              "account": "20.01",
+              "amountMinor": 20000
+            },
+            {
+              "side": "CR",
+              "account": "69.11",
+              "amountMinor": 20000
+            }
+          ]
+        },
+        {
+          "entrySeq": 4,
+          "economicDate": "2026-12-31",
+          "docRef": "СВ-2026/12",
+          "description": "Декабрь (сверх ЕПБ 2 979 000 ₽, база 100 000 ₽): 40 639,50 × 15,1% (6 136,56 ₽) + 59 360,50 × 15% (8 904,08 ₽) = 15 040,64 ₽",
+          "totalDebitMinor": 1524064,
+          "totalCreditMinor": 1524064,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "20.01",
+              "amountMinor": 1504064
+            },
+            {
+              "side": "CR",
+              "account": "69.09",
+              "amountMinor": 1504064
+            },
+            {
+              "side": "DR",
+              "account": "20.01",
+              "amountMinor": 20000
+            },
+            {
+              "side": "CR",
+              "account": "69.11",
+              "amountMinor": 20000
+            }
+          ]
+        }
+      ],
+      "expectedRegistersAndDeclarations": {
+        "novemberCrossingRsvSection3Card": {
+          "categoryNR": {
+            "line140TotalMinor": 4063950,
+            "line150BaseWithinEpbMinor": 2900000,
+            "baseOverEpbMinor": 1163950,
+            "line170ContribWithinEpbMinor": 870000,
+            "contribOverEpb15_1PctMinor": 175756
+          },
+          "categoryPV_Tariff32": {
+            "line140TotalMinor": 5936050,
+            "line150BaseWithinEpbMinor": 0,
+            "baseOverEpbMinor": 5936050,
+            "line170ContribWithinEpbMinor": 0,
+            "contribOverEpb15PctMinor": 890408
+          },
+          "ksSv1_152Verified": true,
+          "ksSv0_2ExactMatchSubsec1Line061": true
+        },
+        "sfrTraumaIsolation2026": {
+          "account": "69.11",
+          "kbk": "79710212000061000160",
+          "transferredToEns68_90": false
+        }
+      }
+    }
+  ]
+}

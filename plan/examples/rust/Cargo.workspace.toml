@@ -1,0 +1,159 @@
+# =============================================================================
+# AiFina 2.0 — Reference Rust Cargo Workspace (`crates/aifina-rs/Cargo.toml`)
+# Normative Sources: ADR-002, ADR-005, ADR-007, ADR-029, ADR-035, ADR-055,
+#                    ADR-058, ADR-070, ADR-073 & `packages/agenthub/Cargo.toml`
+# =============================================================================
+# Architectural Iron Law (ADR-001, ADR-002):
+#   0% accounting, ledger, tax-bracket, or PDP authorization logic lives in Rust.
+#   100% of business rules remain in Dart ^3.13.0 (`packages/erp-sdk`).
+#   This workspace provides deterministic, zero-float (`i64` minor units / JCS)
+#   compute, typography, XML/XSD, GOST cryptography, WASI 0.2 sandboxing, and
+#   columnar OLAP engines delivered via TWO unified shells:
+#     1. `crates/aifina-ffi`     — C11 Native Assets (`hook/build.dart`) in Isolate
+#                                  for Standalone Desktop & Local Server On-Prem.
+#     2. `crates/aifina-sidecar` — Stateless Axum 0.8 + `bwrap --unshare-net --tmpfs /run`
+#                                  service for Cloud SaaS alongside `packages/agenthub`.
+# =============================================================================
+
+[workspace]
+resolver = "3"
+members = [
+    # --- 5 Pure Compute & Cryptographic Domain Library Crates (`unsafe_code = "forbid"`) ---
+    "crates/aifina-render",
+    "crates/aifina-xml-xsd",
+    "crates/aifina-crypto-gost",
+    "crates/aifina-wasm-host",
+    "crates/aifina-olap",
+    # --- 2 Delivery Shell Crates ---
+    "crates/aifina-ffi",
+    "crates/aifina-sidecar",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+license = "Apache-2.0"
+authors = ["Axioma Platform Team <platform@axiomasoft.ru>"]
+repository = "https://github.com/axiomasoft/aifina"
+publish = false
+
+# -----------------------------------------------------------------------------
+# Workspace-Wide Safety & Zero-Panic Lints
+# -----------------------------------------------------------------------------
+# Every library crate (`aifina-render`, `aifina-xml-xsd`, `aifina-crypto-gost`,
+# `aifina-wasm-host`, `aifina-olap`) and `aifina-sidecar` inherits `[lints] workspace = true`
+# (`unsafe_code = "forbid"`).
+# ONLY `crates/aifina-ffi/Cargo.toml` overrides `unsafe_code = "deny"` to permit
+# narrowly-scoped `#[expect(unsafe_code, reason = "C11 ABI, OS statfs/fcntl StorageSafetyGate & PKCS#11 dlopen")]`
+# blocks with mandatory `// SAFETY:` invariants and `catch_unwind` FFI guards.
+# `aifina-crypto-gost` remains 100% pure Rust (`unsafe_code = "forbid"`).
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+float_arithmetic = "deny"
+lossy_float_literal = "deny"
+todo = "warn"
+undocumented_unsafe_blocks = "deny"
+
+# -----------------------------------------------------------------------------
+# Pinned Workspace Dependency Graph (Aligned with `packages/agenthub/Cargo.toml`)
+# -----------------------------------------------------------------------------
+[workspace.dependencies]
+# 0. Internal workspace crates
+aifina-render      = { path = "crates/aifina-render", default-features = false }
+aifina-xml-xsd     = { path = "crates/aifina-xml-xsd", default-features = false }
+aifina-crypto-gost = { path = "crates/aifina-crypto-gost", default-features = false }
+aifina-wasm-host   = { path = "crates/aifina-wasm-host", default-features = false }
+aifina-olap        = { path = "crates/aifina-olap", default-features = false }
+
+# 1. `aifina-render`: Typst 0.15.1 PDF/A-2u & PDF/A-3u (#pdf.attach XML), GOST QR
+#    ST00012 / PDF417, O(1) 1.58 MiB streaming ZIP64 OOXML `.xlsx` & `calamine`
+typst     = "0.15.1"
+typst-pdf = "0.15.1"
+# Exact pin `=0.26.1` verified in `packages/agenthub` (`worksheet_merge_cells` / `merged_regions_by_sheet`)
+calamine  = "=0.26.1"
+zip       = { version = "2.2", default-features = false, features = ["deflate"] }
+qrcode    = { version = "0.14", default-features = false, features = ["svg"] }
+
+# 2. `aifina-xml-xsd`: Streaming XML/XSD validator (UPD 5.03, UKD 5.02, NDS 5.12,
+#    6-NDFL, RSV, EFS-1, BFO 5.11, ON_DOCNPNO 5.03, EnterpriseData 1.5..1.20, .afmig)
+quick-xml   = { version = "0.37", features = ["serialize"] }
+encoding_rs = "0.8"
+
+# 3. `aifina-crypto-gost` (`unsafe_code = "forbid"`): pure-Rust GOST R 34.10-2012 /
+#    34.11-2012 (Streebog), CAdES-BES -> CAdES-X Long Type 1 / CAdES-A (ATSHashIndexV3),
+#    and MChD 003 verification. OS syscalls (`StorageSafetyGate`) and PKCS#11 `cryptoki`
+#    dynamic loading live in `crates/aifina-ffi` (`unsafe_code = "deny"` with `// SAFETY:`).
+gost3410          = "0.2"
+streebog          = "0.10"
+zeroize           = { version = "1.8", features = ["derive"] }
+cryptoki          = "0.7"
+chacha20poly1305  = "0.10"
+argon2            = "0.5"
+blake3            = "1.5"
+ed25519-dalek     = { version = "2.1", default-features = false, features = ["std"] }
+cms               = "0.2"
+der               = { version = "0.7", features = ["alloc", "oid"] }
+x509-cert         = "0.2"
+
+# 4. `aifina-wasm-host`: Deterministic WASI 0.2 sandbox (`fuel <= 10M`, `RAM <= 16 MiB`,
+#    epoch interruption `<= 15 ms`, `0` host FS / network) for Studio & RegHub hooks
+wasmtime      = { version = "29.0", default-features = false, features = ["cranelift", "component-model", "async"] }
+wasmtime-wasi = "29.0"
+
+# 5. `aifina-olap`: Vectorized Arrow / Parquet & feature-gated DuckDB accelerator
+#    (`> 10M..50M` posting lines, 3-Gate `INV-MIG-3` 1C OSV reconciliation, VGO)
+arrow        = { version = "54.2", default-features = false, features = ["ipc", "compute"] }
+parquet      = { version = "54.2", default-features = false, features = ["arrow", "zstd"] }
+# Feature-gated in `crates/aifina-olap/Cargo.toml` via `[features] duckdb-engine = ["dep:duckdb"]`
+duckdb       = { version = "1.1", default-features = false }
+rust_decimal = { version = "1.36", features = ["serde-with-str", "maths"] }
+
+# 6. `aifina-ffi` & `aifina-sidecar`: C11 ABI + Stateless Cloud Sidecar (`Axum 0.8` + `bwrap`)
+axum               = { version = "0.8", features = ["multipart", "ws", "macros"] }
+tokio              = { version = "1.43", features = ["full"] }
+tokio-util         = { version = "0.7", features = ["rt", "io"] }
+tower              = "0.5"
+tower-http         = { version = "0.6", features = ["trace", "limit", "request-id"] }
+nix                = { version = "0.29", features = ["process", "signal", "fs"] }
+libc               = "0.2"
+
+# 7. Shared Serialization, RFC 8785 JCS, Digest & Observability Primitives
+serde              = { version = "1.0", features = ["derive"] }
+serde_json         = { version = "1.0", features = ["preserve_order"] }
+serde_jcs          = "0.1"
+sha2               = "0.10"
+hmac               = "0.12"
+hex                = "0.4"
+subtle             = "2.6"
+thiserror          = "2.0"
+tracing            = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# -----------------------------------------------------------------------------
+# Crate Feature-Gate & Sandbox Matrix Metadata (Read by CI `cargo_matrix_gate`)
+# -----------------------------------------------------------------------------
+[workspace.metadata.aifina.feature_gates]
+aifina-olap        = ["default = []", "duckdb-engine = [\"dep:duckdb\"]"]
+aifina-crypto-gost = ["default = []"]
+aifina-ffi         = ["default = [\"storage-safety-gate\"]", "pkcs11-hardware = [\"dep:cryptoki\"]"]
+aifina-sidecar     = ["bwrap-mandatory-args = [\"--die-with-parent\", \"--new-session\", \"--unshare-all\", \"--unshare-net\", \"--cap-drop\", \"ALL\", \"--tmpfs\", \"/tmp\", \"--tmpfs\", \"/run\"]"]
+
+# -----------------------------------------------------------------------------
+# Hardened Production Release Profile (AOT Native Assets & `FROM scratch` Sidecar)
+# -----------------------------------------------------------------------------
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+overflow-checks = true

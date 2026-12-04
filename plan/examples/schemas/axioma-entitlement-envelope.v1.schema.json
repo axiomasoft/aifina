@@ -1,0 +1,407 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.axioma.dev/licensing/axioma-entitlement-envelope.v1.schema.json",
+  "title": "Axioma 3-Plane Cryptographic Entitlement Envelope v1 (.axlic)",
+  "description": "Strict JSON Schema Draft 2020-12 for AxiomaEntitlementEnvelope v1 (.axlic) unifying Plane A (Instance & K=3/5 HW Quorum), Plane B (Regulatory Cloud .atcp v2 & TKS), and Plane C (Tariffler Orthogonal Slots & ControLLM Quotas) across Cloud SaaS, Local Server On-Prem Air-Gap, and Standalone Desktop (ADR-003, ADR-014, ADR-065, S04.03). Test Ed25519 Public Key (raw 32 bytes, standard Base64, keyId='axioma-lic-ed25519-2026-q4'): IF2iaT6zBovR4wF+GLLrsQSRE6IMxLwVZICPgqpDeZs= . Verification rule: decode signatureEd25519 from Base64 (64 bytes) and verify PureEdDSA Ed25519 over the exact UTF-8 byte stream of RFC 8785 JCS canonicalization of the 'payload' object.",
+  "$comment": "ed25519_test_public_key_base64=IF2iaT6zBovR4wF+GLLrsQSRE6IMxLwVZICPgqpDeZs=",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "envelopeVersion",
+    "keyId",
+    "payload",
+    "signatureEd25519"
+  ],
+  "properties": {
+    "envelopeVersion": {
+      "const": 1
+    },
+    "keyId": {
+      "type": "string",
+      "pattern": "^axioma-lic-ed25519-[0-9]{4}-q[1-4]$"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "envelopeId",
+        "accountId",
+        "issuedAt",
+        "planeAInstance",
+        "planeBRegcontent",
+        "planeCTariffler"
+      ],
+      "properties": {
+        "schema": {
+          "const": "axioma.entitlement.envelope.v1"
+        },
+        "envelopeId": {
+          "type": "string",
+          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+        },
+        "accountId": {
+          "type": "string",
+          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+        },
+        "issuedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "planeAInstance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "contour",
+            "leaseMode",
+            "expiresAt",
+            "graceDays",
+            "warnBeforeDays",
+            "monotonicClockAnchorEpochSec",
+            "hwBinding"
+          ],
+          "properties": {
+            "contour": {
+              "enum": [
+                "standalone_solo",
+                "smb_team",
+                "corp_holding",
+                "partner_b2b2c",
+                "onprem_enterprise"
+              ]
+            },
+            "leaseMode": {
+              "enum": [
+                "perpetual",
+                "annual_subscription",
+                "monthly_cloud_slice",
+                "partner_wholesale_pool"
+              ]
+            },
+            "expiresAt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "graceDays": {
+              "type": "integer",
+              "minimum": 14,
+              "maximum": 30
+            },
+            "warnBeforeDays": {
+              "type": "integer",
+              "minimum": 7,
+              "maximum": 30
+            },
+            "monotonicClockAnchorEpochSec": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "hwBinding": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "required": [
+                "installSaltHex",
+                "thresholdK",
+                "totalN",
+                "traitDigests"
+              ],
+              "properties": {
+                "installSaltHex": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{32}$"
+                },
+                "thresholdK": {
+                  "const": 3
+                },
+                "totalN": {
+                  "const": 5
+                },
+                "traitDigests": {
+                  "type": "array",
+                  "minItems": 5,
+                  "maxItems": 5,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(os_machine_id|smbios_uuid|cpu_topology|boot_volume_uuid|primary_nic_pcie):sha256:[0-9a-f]{64}$"
+                  }
+                }
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "contour": {
+                    "enum": [
+                      "standalone_solo",
+                      "onprem_enterprise"
+                    ]
+                  }
+                },
+                "required": [
+                  "contour"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "hwBinding": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "planeBRegcontent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "channels",
+            "updatesUntil",
+            "lawWatchDeltasEnabled",
+            "tksSubmissionProvider",
+            "tksSubmissionOrgsQuota",
+            "stalePackReadWriteAllowed"
+          ],
+          "properties": {
+            "channels": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_+-]{1,63}$"
+              }
+            },
+            "updatesUntil": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "lawWatchDeltasEnabled": {
+              "type": "boolean"
+            },
+            "tksSubmissionProvider": {
+              "enum": [
+                "astral_oem_primary",
+                "kontur_extern_failover",
+                "offline_xml_pdf417_only"
+              ]
+            },
+            "tksSubmissionOrgsQuota": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000
+            },
+            "stalePackReadWriteAllowed": {
+              "const": true,
+              "description": "INV-REGC-9: installed .atcp packs continue operating indefinitely after updatesUntil."
+            }
+          }
+        },
+        "planeCTariffler": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "assignmentRevisionId",
+            "fundingMode",
+            "activeSlots",
+            "airgapLocalAiEd25519Pub",
+            "quotas"
+          ],
+          "properties": {
+            "assignmentRevisionId": {
+              "type": "string",
+              "pattern": "^trf_rev_[0-9A-HJKMNP-TV-Z]{26}$"
+            },
+            "fundingMode": {
+              "enum": [
+                "direct",
+                "self_pay",
+                "hybrid_partner_sponsored"
+              ]
+            },
+            "activeSlots": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^(app:accounting|conf:(trade_warehouse|marketplace_sellers|payroll_zup|construction|holding_vgo|resto)|addon:(ai_autopilot|local_ai_airgap)|reghub:plg_[a-z0-9_]+)$"
+              }
+            },
+            "airgapLocalAiEd25519Pub": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[A-Za-z0-9+/]{43}=$"
+            },
+            "quotas": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "maxActiveOrgs",
+                "maxConcurrentSeats",
+                "maxStorageBytes",
+                "monthlyAiCreditsMinor"
+              ],
+              "properties": {
+                "maxActiveOrgs": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100000
+                },
+                "maxConcurrentSeats": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100000
+                },
+                "maxStorageBytes": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,18}$"
+                },
+                "monthlyAiCreditsMinor": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]{0,18})$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "signatureEd25519": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{86}==$",
+      "description": "Raw 64-byte PureEdDSA Ed25519 signature in Base64 over UTF-8 bytes of Rfc8785Jcs(payload). Test public key Base64: IF2iaT6zBovR4wF+GLLrsQSRE6IMxLwVZICPgqpDeZs="
+    }
+  },
+  "examples": [
+    {
+      "envelopeVersion": 1,
+      "keyId": "axioma-lic-ed25519-2026-q4",
+      "payload": {
+        "schema": "axioma.entitlement.envelope.v1",
+        "envelopeId": "01JEC9P0A4B8C2D6E1F5G9H3JM",
+        "accountId": "01JEC9M4R8W2X7K5N3P6Q1V8YZ",
+        "issuedAt": "2026-12-03T18:00:00Z",
+        "planeAInstance": {
+          "contour": "partner_b2b2c",
+          "leaseMode": "partner_wholesale_pool",
+          "expiresAt": "2027-12-03T23:59:59Z",
+          "graceDays": 14,
+          "warnBeforeDays": 14,
+          "monotonicClockAnchorEpochSec": 1796320800,
+          "hwBinding": null
+        },
+        "planeBRegcontent": {
+          "channels": [
+            "ru-federal-2026+",
+            "ru-regional-77",
+            "ru-regional-78",
+            "fsbu-pack-2025-2027",
+            "edo-fns-5-03",
+            "cbr-classifiers"
+          ],
+          "updatesUntil": "2027-12-03T23:59:59Z",
+          "lawWatchDeltasEnabled": true,
+          "tksSubmissionProvider": "astral_oem_primary",
+          "tksSubmissionOrgsQuota": 500,
+          "stalePackReadWriteAllowed": true
+        },
+        "planeCTariffler": {
+          "assignmentRevisionId": "trf_rev_01JEC9N8Z1A2B3C4D5E6F7G8H9",
+          "fundingMode": "hybrid_partner_sponsored",
+          "activeSlots": [
+            "app:accounting",
+            "conf:trade_warehouse",
+            "conf:marketplace_sellers",
+            "conf:payroll_zup",
+            "addon:ai_autopilot"
+          ],
+          "airgapLocalAiEd25519Pub": null,
+          "quotas": {
+            "maxActiveOrgs": 500,
+            "maxConcurrentSeats": 40,
+            "maxStorageBytes": "549755813888",
+            "monthlyAiCreditsMinor": "25000000"
+          }
+        }
+      },
+      "signatureEd25519": "yn0C9ib/xuslmY4JFMqXJ/X01k8CSGv9+YOKWndrAzPe45jGNJYYkzW1D8jwt6rUpI13fgnL8T2LT+RhdrMMCg=="
+    },
+    {
+      "envelopeVersion": 1,
+      "keyId": "axioma-lic-ed25519-2026-q4",
+      "payload": {
+        "schema": "axioma.entitlement.envelope.v1",
+        "envelopeId": "01JEC9P0A4B8C2D6E1F5G9H3JK",
+        "accountId": "01JEC9Q7K1M4N8P2R6S9T3V5WX",
+        "issuedAt": "2026-12-03T18:00:00Z",
+        "planeAInstance": {
+          "contour": "onprem_enterprise",
+          "leaseMode": "annual_subscription",
+          "expiresAt": "2027-12-03T23:59:59Z",
+          "graceDays": 14,
+          "warnBeforeDays": 14,
+          "monotonicClockAnchorEpochSec": 1796320800,
+          "hwBinding": {
+            "installSaltHex": "9f86d081884c7d659a2feaa0c55ad015",
+            "thresholdK": 3,
+            "totalN": 5,
+            "traitDigests": [
+              "os_machine_id:sha256:9f867d75b99dac5910637772fe33ab4eb9936501a28f7363a5a8f2257e8aa053",
+              "smbios_uuid:sha256:fa224747238eaed025103740eaf82a51d3da4e6c4c8c54553c3f2058ac407963",
+              "cpu_topology:sha256:3a5e55179105221b1d016bf92d5f32f54b1f3e8fa70a4f1f1d926b009c5b3f3d",
+              "boot_volume_uuid:sha256:764be05e143f104258aa97ae67a90d06664721afb3bcca82fdb971b0b79a95b1",
+              "primary_nic_pcie:sha256:47a1169885a6bb27ec2b6fb556bf9078dd3060c07a9dd6f5de36afb1e76054f5"
+            ]
+          }
+        },
+        "planeBRegcontent": {
+          "channels": [
+            "ru-federal-2026+",
+            "ru-regional-77",
+            "fsbu-pack-2025-2027",
+            "edo-fns-5-03",
+            "cbr-classifiers"
+          ],
+          "updatesUntil": "2027-12-03T23:59:59Z",
+          "lawWatchDeltasEnabled": true,
+          "tksSubmissionProvider": "offline_xml_pdf417_only",
+          "tksSubmissionOrgsQuota": 10,
+          "stalePackReadWriteAllowed": true
+        },
+        "planeCTariffler": {
+          "assignmentRevisionId": "trf_rev_01JEC9R2T5V8W1X4Y7Z0A3B6C9",
+          "fundingMode": "direct",
+          "activeSlots": [
+            "app:accounting",
+            "conf:trade_warehouse",
+            "conf:payroll_zup",
+            "conf:construction",
+            "conf:holding_vgo",
+            "addon:local_ai_airgap"
+          ],
+          "airgapLocalAiEd25519Pub": "F+f/1VMF/CdnWY6flYpC7QEVLwKNaEO6vS8RIaugFV0=",
+          "quotas": {
+            "maxActiveOrgs": 10,
+            "maxConcurrentSeats": 25,
+            "maxStorageBytes": "107374182400",
+            "monthlyAiCreditsMinor": "0"
+          }
+        }
+      },
+      "signatureEd25519": "q3npyYKFCylfSt4b8rSlydtQtzFU6KKzESOiPkHcgubnZZURvNtO+0Cq7gZhS1kfM0hueF7bfE2ef6nfDzJ1CQ=="
+    }
+  ]
+}

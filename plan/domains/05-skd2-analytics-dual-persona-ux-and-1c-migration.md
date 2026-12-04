@@ -1,0 +1,216 @@
+# Домен 05: Аналитическое ядро СКД 2.0, Двуликий UX (AXF v1 + AxDataGrid), Федерация в FlexCRM и Бесшовная миграция из 1С
+
+> **Статус:** `Frozen Wave 2 Domain Specification`
+> **Замороженные решения:** `ADR-052 .. ADR-057` ([08-skd2-ux-and-1c-migration.md](../decisions/08-skd2-ux-and-1c-migration.md)), `ADR-001 .. ADR-004` ([01-platform-stack-rust-and-3-contours.md](../decisions/01-platform-stack-rust-and-3-contours.md)), `ADR-017 .. ADR-020` ([03-metadata-ledger-and-zero-reposting.md](../decisions/03-metadata-ledger-and-zero-reposting.md)), реестр [DECISIONS.md](../DECISIONS.md).
+> **Сквозные спецификации:** [S01-database-schema-parity-and-rls-matrix.md](../specs/S01-database-schema-parity-and-rls-matrix.md), [S02-e2e-accounting-tax-and-ecosystem-flows.md](../specs/S02-e2e-accounting-tax-and-ecosystem-flows.md), [S03-contracts-rest-wire-mcp-atcp-and-finbridge.md](../specs/S03-contracts-rest-wire-mcp-atcp-and-finbridge.md), [S04-access-personas-sod-and-3plane-licensing.md](../specs/S04-access-personas-sod-and-3plane-licensing.md), [S05-formal-invariants-golden-tax-and-upstream-prs.md](../specs/S05-formal-invariants-golden-tax-and-upstream-prs.md).
+> **Инварианты:** `INV-SEM-1`, `INV-SEM-2`, `INV-DRILL-1`, `INV-MIG-1 .. INV-MIG-6`, `INV-FIN-03`, `D28`, `D73`, `AxiomaNoRawSql`, `AxiomaNoDoubleMoney`, `AxiomaNoDirectTrinaGrid`.
+
+---
+
+## §1. Владение модулей и границы ответственности
+
+| Модуль / Артефакт | Физический контур | Зона владения | Жёсткие архитектурные ограничения |
+| :--- | :--- | :--- | :--- |
+| **`axioma_reporting`** | Подсистема `packages/axioma_data/lib/src/reporting/` + `RptSchemaModule` (`rpt_schema.dart`) + `axioma_mcp` (`registerSemanticTools`) | Компилятор `SemanticQuery` v2 (`describe / validate / run`), `MetricRegistry`, `RollupBuilder`, `ReportingPersistence`, `AnalyticalEnginePort`, таблицы `rpt_rollup*`, `rpt_watermark`, `INV-SEM-2` | Сохраняет `expectedCorePackages = 16` в `dep_graph_check`; `0` сырого SQL вне `axioma_data` (`AxiomaNoRawSql`); `0` `text-to-SQL` в MCP |
+| **`axioma_ui`** | `packages/erp-sdk/packages/axioma_ui/` | Оболочка `AxiomaShell`, слоты `HostUiRegistry` (`ShellPersona`), `AxfCompiler` (2D-бюджет), блоки `AxfSignalData`/`AxfNarrativeData`, `AxfFormView`, `AxShortcutRouter`, `PrefetchRingBuffer`, публичный фасад `AxDataGrid<TRow>`, `AxWindowedGridSource`, `AxTokens` (`DTCG 2025.10`) | Скрывает `TrinaGridAdapter` в `lib/src/grid_adapter/` ([03-upstream-packages-pr-blueprint.md](../specs/safety/03-upstream-packages-pr-blueprint.md)); `0` клиентского суммирования сальдо |
+| **`trina_grid_lean`** | `third_party/trina_grid_lean/` | Очищенный вендоринг MIT-ядра `trina_grid 2.4.0` для режима `editableSheet` со связкой цветов/отступов через `AxTokens` | Вырезаны `pdf`, `rxdart`, `shadcn_ui`; прямой импорт вне `grid_adapter/` блокируется правилом `AxiomaNoDirectTrinaGrid` в `tools/axioma_lints` |
+| **`crates/aifina-olap`** | `crates/aifina-rs/crates/aifina-olap/` (`Rust 2024`, `rustc 1.99.1`) | Исполнение `AnalyticalEnginePort` свыше `50M` строк (`DuckDB` по Parquet через FFI в On-Prem/Desktop; `ClickHouse` `ArrowStream` в Cloud) и векторная 3-Gate сверка ОСВ миграции (`i64` / `rust_decimal 1.36`) | `Zero Accounting Logic in Rust`: `0` правил 94н, налоговых ставок и PDP; `unwrap_used = "deny"`, `expect_used = "deny"` |
+| **`crates/aifina-xml-xsd`** | `crates/aifina-rs/crates/aifina-xml-xsd/` | `O(1)` распаковка `.afmig` (анти-Zip-bomb `<= 50x`), потоковый XML/XSD (`quick-xml 0.37`), `.xlsx` с раскрытием `merge_cells` (`calamine =0.26.1`), санация ложной `CP1251` (`encoding_rs 0.8`), XSD БФО `0710099` и Акта сверки `5.01` | В Cloud — песочница `bwrap --die-with-parent --new-session --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run`; в Desktop/On-Prem — FFI в рабочем `Isolate` |
+| **`tools/1c-extractor/`** | `tools/1c-extractor/` (`.xml` + `.bsl`) + `modules/migration-1c/` | Открытая обработка `AiFina_Extractor.epf` (УФ + ОФ), пакетный CLI `aifina-batch-dump` (50–500 баз), адаптеры `.afmig` / `EnterpriseData` / `Zero-EPF`, двойной счёт `000`, `AiCoaMapper`, `ParallelRunDeltaSync`, `OnecDiffEngine` | `0` вызовов `Выполнить()`, `Вычислить()`, `COMОбъект` (профиль `БезопасныйРежим = Истина` для `1С:Фреш`); запись в ГК строго через `Ledger.post` / `Ledger.reverse` |
+| **`<aifina-deal-invoices>`** | `apps/aifina_deal_widget/` (TS ES2022) + `apps/aifina_web_host/` | Слот `aifina.deal.invoices` (`ShadowRoot`, `<= 25 КБ` Brotli, `BigInt`) и Multi-View хост `Flutter 3.47.3 dart2wasm + skwasm` для `/app/accounting/*` (`aifina.nav.accounting`) | Тройной физический бан `dart2js` (`D28`); `0` `Number` на денежных полях в TS |
+
+```mermaid
+flowchart TB
+    subgraph UX["Поверхность UX и Федерация FlexCRM"]
+        WC["Custom Element aifina-deal-invoices (<=25 KB Brotli, BigInt)"]
+        Shell["AxiomaShell AXF v1 (Owner <=10s / Chief Accountant Keyboard-First)"]
+        Grid["AxDataGrid (trina_grid_lean editableSheet + TableView analyticalPivot)"]
+        Shell --> Grid
+    end
+
+    subgraph SKD2["Аналитическое ядро СКД 2.0 (axioma_reporting)"]
+        MCP["axioma_mcp: registerSemanticTools (INV-SEM-1)"]
+        SQ["SemanticQuery v2 (period_balance + Expand-Bifurcate-Rollup + 2D Pivot)"]
+        SCP["axioma_authz + INV-SEM-2 (reject_on_partial / SCP __SEALED__ k>=3)"]
+        Cubes["rpt_rollup_account_day / analytic_month / corr_month + Tail Merge"]
+        Olap["AnalyticalEnginePort (>50M) -> crates/aifina-olap (DuckDB / ClickHouse)"]
+        Shell & MCP --> SQ --> SCP --> Cubes & Olap
+    end
+
+    subgraph Mig["Бесшовная миграция из зоопарка 1С"]
+        EPF["AiFina_Extractor.epf (ПЕРВЫЕ 2000, Граница 23:59:59 Включая)"]
+        XSD["crates/aifina-xml-xsd (bwrap --unshare-net: .afmig / ED / calamine)"]
+        M1C["modules/migration-1c (000.BAL + 000.UNM, 7 субкниг, 3-Gate INV-MIG-3, DiffEngine)"]
+        EPF --> XSD --> M1C
+    end
+
+    M1C -->|"Ledger.post / red_negative"| Cubes
+    WC -->|"GET /api/v1/crm-bridge/deals/:uuid/financials"| SQ
+```
+
+---
+
+## §2. Аналитическое ядро СКД 2.0 (`ADR-052`)
+
+### 2.1. `SemanticQuery` v2 и инвариант `INV-SEM-1`
+
+Инвариант **`INV-SEM-1`** запрещает прямые аналитические SQL-запросы к `fin_journal_line` из UI, экспортеров и ИИ-агентов ([01-formal-accounting-and-tax-invariants.md](../specs/safety/01-formal-accounting-and-tax-invariants.md)). Все потребители — виджеты `AXF v1`, генератор БФО, печать `Typst` / `StreamingOoxmlWriter` и `registerSemanticTools` (`packages/axioma_mcp`) — исполняют единый контракт `SemanticQuery` (`describe / validate / run`):
+- **Архетипы метрик:** `simple`, `cumulative`, `ratio`, `derived` и бухгалтерский **`period_balance`** (входящее сальдо, обороты Дт/Кт, исходящее сальдо).
+- **Вектор учётных слоёв:** `accounting_layers IN ('BU', 'NU', 'PR', 'VR', 'CHECK', 'QTY', 'CUR')` с автоматической проверкой тождества ПБУ 18/02 `CHECK = BU - (NU + PR + VR) === 0 коп.` на каждом узле группировки.
+- **2D Pivot без 1:N fan-out:** матрица `row_groupings × col_groupings` агрегирует независимые регистры (например, бюджет и факт) в изолированных CTE до слияния по `IS NOT DISTINCT FROM`, исключая мультипликативное задвоение оборотов.
+- **Адаптивное дерево и `AxfExpr`:** выборки до `5 000` узлов отдаются целиком (`eager`), свыше `5 000` узлов — поуровневой подгрузкой `lazy_children` на зафиксированном `pinned_watermark = head_ledger_seq`. Вычисляемые колонки (`safe_div`, `lod_total`) исполняются пост-агрегационно в `Decimal` (`axioma_utils`).
+
+### 2.2. Алгоритм `Expand-Bifurcate-Rollup` для активно-пассивных счетов
+
+На активно-пассивных счетах (`60, 62, 68, 69, 71, 75, 76`) функция развёрнутого сальдо нелинейна: $\max(\text{net}_a + \text{net}_b, 0) \neq \max(\text{net}_a, 0) + \max(\text{net}_b, 0)$. Компилятор исполняет `period_balance` в три фазы:
+1. **`Expand` (сведение на каноническом нижнем зерне зачёта `settlement_grain`):** чистое знаковое сальдо $\text{net}(g) = \text{net}_{\text{open}}(g) + \text{turn}_{\text{dr}}(g) - \text{turn}_{\text{cr}}(g)$ вычисляется строго на атомарном ключе аналитики: `(account_id, party_id, contract_id, settlement_doc_id)` для `60/62/76`, `(account_id, tax_code, kbk, oktmo)` для `68/69`, `(account_id, person_id)` для `70/71/73`.
+2. **`Bifurcate` (расщепление по полярности `account_kind`):**
+   - для `active_passive` счетов и синтетических групп: $\text{Dr}(g) = \max(\text{net}(g), 0)$, $\text{Cr}(g) = \max(-\text{net}(g), 0)$;
+   - для строго активных (`active`: `01, 10, 41, 50, 51, 62.01, 60.02, 76.АВ`) и пассивных (`passive`: `02, 60.01, 62.02, 66, 76.ВА, 80`) счетов разворот запрещён; уход знака в противоположную сторону сохраняется на родной стороне со знаком минус и помечается флагом `SYS_ACTIVE_RED_SALDO` / `SYS_PASSIVE_RED_SALDO`.
+3. **`Rollup` (аддитивная свёртка вверх):** пары $(\text{Dr}, \text{Cr})$ линейно суммируются вверх по субконто, субсчетам и строкам Баланса с гарантией $\sum \text{Dr} \equiv \sum \text{Cr}$ до копейки.
+
+### 2.3. Инкрементальные кубы `rpt_rollup*` и Lambda Tail Merge (`p95 <= 150 мс`)
+
+Транзакция `Ledger.post` не блокирует строки итогов горячих счетов `51`/`62`, а пишет дельту в append-only очередь `rpt_rollup_delta_queue` и сдвигает `head_ledger_seq` в `rpt_watermark` ([S01-database-schema-parity-and-rls-matrix.md](../specs/S01-database-schema-parity-and-rls-matrix.md), [00-conventions-types-triggers-and-rls-templates.md](../specs/ddl/00-conventions-types-triggers-and-rls-templates.md)). Фоновый `RollupBuilder` пачками по `50 мс` обновляет 3 куба (`~219 МБ` суммарно на **10 млн строк проводок** за 3 года) и сдвигает `materialized_seq`:
+- **`rpt_rollup_account_day` (Tier 1, `WITHOUT ROWID` в SQLite):** подневные обороты счетов `(org_id, book_code, account_id, posting_date)` для Общей ОСВ за произвольные даты и графика ДС.
+- **`rpt_rollup_analytic_month` (Tier 2, `PARTITION BY RANGE (period_month)` в PG 19):** помесячные `open_net_*` и обороты по `(account_id, settlement_grain_hash)` и `dim1..dim4`. При проводке задним числом сдвигаются только затронутые ключи `open_net_*` последующих месяцев за $O(\text{months})$ обращений по PK.
+- **`rpt_rollup_corr_month` (Tier 3, `WITHOUT ROWID` в SQLite):** помесячные атомарные корреспонденции `(dr_account_id, cr_account_id, article_id)` для Шахматки, Анализа счёта и косвенного ДДС.
+
+При чтении в момент `head_ledger_seq > materialized_seq` компилятор выполняет **Lambda Tail Merge**: `Rollup(<= materialized_seq) UNION ALL fin_journal_line(materialized_seq + 1 .. head_ledger_seq)`, обеспечивая мгновенный `read-your-writes` и **`p95 <= 150 мс`** на 10M проводок в PG 19 и SQLite WAL.
+
+### 2.4. Шов `AnalyticalEnginePort` → `aifina-olap` и защита `INV-SEM-2`
+
+- **Масштабирование `> 50M` строк (`AnalyticalEnginePort` → `crates/aifina-olap`):** свыше 50 млн проводок исполнение плана прозрачно делегируется в нативный крейт `aifina-olap`: встроенный **DuckDB** через FFI над закрытыми годами в Parquet (`On-Prem` / `Standalone`) либо **ClickHouse** (`ReplicatedSummingMergeTree` с отдачей `ArrowStream` в `Cloud SaaS`) — с `0` изменений в коде отчётов и MCP.
+- **Защита от тихого усечения `INV-SEM-2` ([02-sod-rules-is-sensitive-and-partner-conveyor.md](../specs/access/02-sod-rules-is-sensitive-and-partner-conveyor.md)):**
+  - `reject_on_partial` (глобальные KPI, БФО, все вызовы `axioma_mcp`): при отсутствии доступа к закрытому контуру (`EXEC_COMP`) запрос детерминированно отклоняется с `SemanticReject('ERR_SCOPE_PARTIAL_RESTRICTED')`.
+  - `sealed_contour_partial` (**Sealed Contour Projection, SCP** в рабочей ОСВ рядового бухгалтера): затронутые итоги маркируются бейджем `scope: partial`, скрытые проводки сворачиваются в балансирующую строку **`__SEALED__`** ($\sum \text{Дт} \equiv \sum \text{Кт}$), а при числе скрытых лиц $m < 3$ алгоритм добирает $(3 - m)$ записей смежной когорты по `HMAC_SHA256`, обеспечивая **`k >= 3`** защиту от вычисления оклада директора вычитанием.
+
+### 2.5. Стандартные бухгалтерские и управленческие отчёты со сквозным `INV-DRILL-1`
+
+Каждая ячейка любого отчёта несёт URI `INV-DRILL-1` для мгновенного перехода к Карточке счёта, первичному документу `doc_document` и скану в `Vaulter`:
+1. **Бухгалтерский контур (`RSBU`):**
+   - **Общая ОСВ**, **ОСВ по счёту** (произвольная группировка `dim1..dim4` и `fin_dimension_set`), **Карточка счёта** (оконное бегущее сальдо через `AxWindowedGridSource`), **Анализ счёта**, **Шахматка**, официальная **Главная книга** (`PDF/A-2u` через `aifina-render`) и **Акт сверки** (включая ЭДО XML `5.01` по Приказу ФНС № ЕД-7-26/405@).
+   - **БФО по ФСБУ 4/2023 (в ред. Приказа Минфина № 159н, КНД `0710099` v5.10):** автоматическая нетто-оценка без регулирующих счетов (`02, 05, 14, 42, 59, 63`), очистка авансов стр. `1230`/`1520` от НДС (`76.ВА`/`76.АВ`), реклассификация сроков погашения `<= 12` vs `> 12` мес. и блокирующие межформенные КС ГИР БО (`1600 === 1700`, Баланс `1300` ↔ ОИК `3300/3201/3101` ↔ ОФР `2400`, Баланс `1250` ↔ ОДДС `4500` — [02-statutory-golden-vectors-and-xsd-ks-harness.md](../specs/safety/02-statutory-golden-vectors-and-xsd-ks-harness.md)).
+2. **Управленческий триумвират и аналитика (`MGMT` + `MGMT_ELIM`):**
+   - **Каскадный P&L** (`Revenue → CM1 → CM2 → EBITDA → EBIT → Net Profit`) со встроенным копеечным мостом `MGMT ↔ RSBU` (`fin.profit_reconciliation_bridge` по 9 кодам `recon_bridge_code`, `INV-FIN-03`).
+   - **Управленческий Баланс** (замкнутая двойная запись `Assets === Liabilities + Equity` + элиминация ВГО холдинга).
+   - **ДДС прямой === косвенный до копейки:** косвенный метод по `rpt_rollup_corr_month` автоматически исключает неденежные взаимозачёты (`Дт 60 Кт 62`), неоплаченный CapEx (`Дт 08 Кт 60`) и выделяет курсовые разницы счёта `52` в стр. `4490`.
+   - **План-Факт (БДР/БДДС)** со сценариями и pre-spend контролем лимитов заявок, **Unit-экономика** по когортам клиентов, сделкам `FlexCRM`, точкам `AiResto` и артикулам маркетплейсов.
+
+---
+
+## §3. Двуликий UX `AXF v1`, фасад `AxDataGrid` и Федерация в `FlexCRM` (`ADR-053`, `ADR-054`, `ADR-057`)
+
+### 3.1. 2D-бюджет композиции `AXF v1` и запрет модального стекинга
+
+Оболочка `AxiomaShell` вычисляет раскладку по формуле `visibility = eligibility ∩ PDP-allow ∩ persona ∩ budget` ([01-abilities-roles-and-active-persona-matrix.md](../specs/access/01-abilities-roles-and-active-persona-matrix.md)) и переключает плотность токенов `AxTokens` (`AxDensity.comfortable` `44px` для Владельца vs `AxDensity.compact` `28px` для Главбуха) без перезагрузки сессии. Компилятор `AxfCompiler` статически блокирует визуальную перегрузку:
+- **Горизонтально-секционный бюджет:** **`<= 7±2` секций** на экран (макс. `9` секций, `<= 25` виджетов дашборда; корневой `NAV-RAIL <= 5` разделов у Владельца и `<= 7` у Главбуха).
+- **Глубина композиции:** максимальная вложенность контейнеров/вкладок **`<= 2`**.
+- **Нулевой модальный ад (`0` modal-on-modal):** максимальная глубина диалога подтверждения `<= 1`; любой подбор контрагента, договора или номенклатуры решается inline-автокомплитом (`F4`) или боковой панелью без потери фокуса формы.
+
+### 3.2. Кокпит Владельца за `<= 10 сек` vs Keyboard-First пульт Главбуха
+
+1. **Кокпит Владельца (`<= 10 секунд`):** открывается шаблонной сводкой `AxfNarrativeData` и полосой из **5 карточек `AxfSignalData`** с обязательным `comparison`:
+   - *(1) Свободные деньги (`Free Cash` = ДС `50/51/52/55_экв` − Налоговый резерв ЕНП − Защищённый ФОТ)*;
+   - *(2) Налоговый резерв ЕНП (`5 / 25 / 28` число с `%` покрытия деньгами)*;
+   - *(3) Чистая прибыль MTD (`MGMT` к плану и прошлому месяцу)*;
+   - *(4) Прогноз минимума ДС (`30 / 90` дней)*;
+   - *(5) Просроченная ДЗ (`62.01` с динамикой за 7 дней)*.
+   - **Нейтральная семантика штатных налоговых оттоков:** регулярное резервирование и плановая уплата налогов ЕНП и операционных бюджетов окрашиваются нейтральным токеном (`intent: neutral`), тогда как красный `intent: danger` зарезервирован строго для кассовых разрывов `< 0 ₽`, непокрытых налогов за `<= 3` дня до дедлайна, чистого убытка, просрочки и учётной «красноты». Ниже выводятся график кассовых разрывов (`FlChartAdapter`) и `Action-Center` одобрения платежей в 1 тап.
+2. **Keyboard-First рабочее место Главбуха:**
+   - Маршрутизатор `AxShortcutRouter` разделяет `GridNavMode` и `CellEditMode`: глобальная палитра **`Ctrl+K`** (переход к счёту/ИНН/отчёту/MCP), хорды разделов `G + O/B/D/R/T`, создание/копирование `Ins / F9`, правка/drill-down `F2 / Enter`, inline-подбор `F4`, пересчёт `F5`, красное сторно `Del / F8`, пакетная переклассификация `Ctrl+Shift+M` и живые агрегаты выделенных ячеек (`Сумма / Среднее / Кол-во`) в `STATUS-STRIP`.
+   - Конвейер первички ЭДО/OCR и выписок построен в архетипе **`detail-split`**: слева — скан/PDF из `Vaulter` с кликабельными OCR-рамками (`KnowKit`), справа — шапка (`AxfFormView`), табличная часть и живой предпросмотр проводок `Дт/Кт` (`RSBU` + `MGMT`). Нажатие **`Ctrl+Enter`** проводит документ в фоне и за **`<= 50 мс`** подаёт следующий черновик из кольцевого буфера **`PrefetchRingBuffer(depth: 3)`**.
+
+### 3.3. Фасад `AxDataGrid` (`trina_grid_lean` + `AxWindowedGridSource` + `AxiomaNoDirectTrinaGrid`)
+
+- Из публичного барреля `axioma_ui.dart` скрывается `TrinaGridAdapter`; наружу экспортируется антикоррупционный фасад **`AxDataGrid<TRow>`** с двумя движками: `editableSheet` (поверх очищенного `third_party/trina_grid_lean` без `pdf`/`shadcn_ui`) для табличных частей ввода и `analyticalPivot` (поверх `flutter/two_dimensional_scrollables` `TableView` с колоночными буферами `Int64List` копеек и `Int32List` иерархии, `0` `Map` на ячейку) для многоэтажных шапок СКД 2.0 `БУ/НУ/ПР/ВР`.
+- На журналах и Карточках счёта `100 000+` строк курсорный источник **`AxWindowedGridSource`** подгружает окна `LIMIT 200` и держит в LRU-памяти клиента **`<= 3` окон (`<= 600` строк)**, а точные итоги БД закрепляются в `AxStickyTotalsSpec`. Линт **`AxiomaNoDirectTrinaGrid`** блокирует любой обход фасада в CI.
+
+### 3.4. Двухрежимная федерация в `FlexCRM` (`first_party_sibling`, `ADR-057`)
+
+По контракту `FederatedModuleContract` ([02-ecosystem-seams-finbridge-flexcrm-airesto-agelto.md](../specs/contracts/02-ecosystem-seams-finbridge-flexcrm-airesto-agelto.md), [01-rest-openapi-v1-and-relic-wire-envelope.md](../specs/contracts/01-rest-openapi-v1-and-relic-wire-envelope.md)):
+1. **Слот сделки `aifina.deal.invoices`:** безфреймворковый TS Custom Element **`<aifina-deal-invoices>`** (`ShadowRoot`, сжатый бандл **`<= 25 КБ` Brotli**, `0` WASM, `TTI <= 100 мс`), наследующий `--ax-*` токены, авторизуемый `ViewToken` (`TTL 300 с`, `RFC 8785 JCS`), суммирующий строковые копейки строго в нативном **`BigInt`** и освобождающий ресурсы через `AbortController.abort()` в `disconnectedCallback()`.
+2. **Полноэкранный слот `/app/accounting/*` (`aifina.nav.accounting`):** единый прогретый инстанс **`Flutter 3.47.3 dart2wasm + skwasm`** (`multiViewEnabled: true`, `addView`/`removeView`, `COOP/COEP` с фоллбэком `forceSingleThreadedSkwasm: true`), защищённый **тройным физическим баном `dart2js` (`D28`)**: (1) явный `wasmAllowList` (`blink/webkit/gecko`), (2) физическое удаление `main.dart.js` в CI и (3) ассерт `if (!const bool.fromEnvironment('dart.tool.dart2wasm')) throw StateError(...)` в `main()`.
+
+```mermaid
+sequenceDiagram
+    participant CRM as "FlexCRM Web Shell"
+    participant Entry as "aifina remoteEntry.js"
+    participant WC as "TS Custom Element aifina-deal-invoices (<=25 KB)"
+    participant Wasm as "Flutter 3.47.3 dart2wasm + skwasm (0 dart2js)"
+    participant API as "aifina-server (Relic 2.0.1 + RFC 8785 JCS)"
+
+    CRM->>API: "POST /internal/wire/v1/sso/ticket (H1 + H2 UUIDv7)"
+    API-->>CRM: "ViewToken (TTL 300s) + --ax-* tokens"
+    alt "Вкладка сделки (aifina.deal.invoices)"
+        CRM->>Entry: "mountDealTab(hostEl, dealUuid, viewToken)"
+        Entry->>WC: "ShadowRoot + BigInt (TTI <= 100 ms)"
+        WC->>API: "GET /api/v1/crm-bridge/deals/:dealUuid/financials"
+        API-->>WC: "Счета, оплаты, статус ЭДО УПД 5.03, ГОСТ QR PDF"
+    else "Раздел /app/accounting/* (aifina.nav.accounting)"
+        CRM->>Entry: "mountAccountingApp(hostEl, route, viewToken)"
+        Entry->>Wasm: "dart2wasm guard -> app.addView(hostEl)"
+        Wasm->>API: "CommandBus / SemanticQuery (int64 копеек)"
+    end
+```
+
+---
+
+## §4. Бесшовная миграция из зоопарка 1С и квартальный `Parallel Run` (`ADR-055`, `ADR-056`)
+
+### 4.1. Зоопарк доноров, `AiFina_Extractor.epf` и приёмник `aifina-xml-xsd`
+
+Подсистема `modules/migration-1c` ([03-bank-sbp-acquiring-edo-upd503-and-1c-migration.md](../specs/flows/03-bank-sbp-acquiring-edo-upd503-and-1c-migration.md)) закрывает весь спектр инсталляций 1С в трёх топологиях `donor_topology`:
+- **`ACCOUNTING_SINGLE`:** **БП 3.0 ПРОФ / КОРП** (включая нетиповые с кастомными субсчетами), **УПП 1.3 / БП 2.0** (обычные формы) и облако **1С:Фреш**.
+- **`COMPOSITE_MULTI_BASE`:** синхронная сшивка **БП 3.0 + УТ 11.5 (КА 2.5 / ERP 2.5) + ЗУП 3.1** одного ЮЛ по `(ИНН, КПП, СНИЛС)` с автосверкой межбазовых расхождений.
+- **`OPERATIONAL_ONLY`:** одиночные **УНФ 3.0 / УТ 11.5** без плана счетов — `OperationalFirstSynthesizer` синтезирует стартовую ОСВ 94н из операционных регистров остатков.
+
+**Открытая BSL-обработка `AiFina_Extractor.epf` (`tools/1c-extractor/`, УФ + ОФ + пакетный раннер `aifina-batch-dump` на 50–500 баз):**
+1. Динамически инспектирует `Метаданные` (ресурсы `СуммаНУ`/`СуммаВР`/`ВалютнаяСумма`, кастомные субсчета и `ВидыСубконто`), исключая падения на переписанных базах без снятия 1С с поддержки.
+2. Защищает сервер `rphost` от OOM ключевыми курсорами **`ВЫБРАТЬ ПЕРВЫЕ 2000 ... ГДЕ Ссылка > &Курсор`** и снимает остатки на точную границу **`Новый Граница(КонецДня(ДатаПерехода - 86400), ВидГраницы.Включая)`** (`23:59:59 Включая`, захватывая регламентное `ЗакрытиеМесяца`).
+3. Проходит аудит **`1С:Фреш` (`БезопасныйРежим = Истина`)**: `0` вызовов `Выполнить()`, `Вычислить()`, `COMОбъект` и сети; стримит `.jsonl` с суммами в `int64` копейках и `SHA-256` в потоковый архив **`.afmig`**.
+
+**Трёхканальный приёмник (`MigrationSourceAdapter`) и `crates/aifina-xml-xsd`:**
+Оригинал пакета фиксируется в `Vaulter` CAS, после чего внутри песочницы **`bwrap --unshare-net` (`--tmpfs /run`)** крейт `aifina-xml-xsd` в памяти `O(1)` разбирает: (1) архивы **`.afmig`** (лимит сжатия `<= 50x`), (2) потоки **`EnterpriseData 1.5..1.20`** (`quick-xml` + конечный автомат автодетекта обманчивой `CP1251` под шапкой `UTF-8` через `encoding_rs`) и (3) пакеты **`Zero-EPF`** для `1С:Фреш Базовый` (`EnterpriseData.xml` + штатные ведомости `.xlsx` с раскрытием `merge_cells` на `calamine` / `data_dump.zip`) в идемпотентные таблицы `imp_batch` и `imp_row` (`(org_id, dedup_hash)`).
+
+### 4.2. Двойной счёт `000`, сходимость 7 субкниг и `AiCoaMapper` (`Tier <= 1`)
+
+Конвейер `INGEST → VALIDATE → NORMALIZE → MAP → POST → RECONCILE` (`INV-MIG-1`, живой дашборд за первые 15 минут онбординга по `D73`) проводит остатки датой `cutoff_date - 1 день`:
+1. **Двойной вспомогательный счёт `000` (`INV-MIG-2`):** разделён на **`suspense_balancing`** (контр-нога подтверждённых правил, обязана схлопнуться в `Balance === 0 коп.`) и **`suspense_unmapped`** (карантин незамапленных счетов, где требуется `Balance === 0` **И** `active_row_count === 0`, исключая взаимное погашение равных Дт и Кт забытых счетов). Валютные счета (`52, 60.21, 62.21`) переносятся с исторической рублёвой оценкой из 1С без переоценки на дату среза.
+2. **Синхронное заселение 7 субкниг с копеечным равенством ГК:**
+   - *(1) Открытые позиции расчётов* `ar_ap_open_item` по документам расчётов `60/62/76`;
+   - *(2) Авансовые СФ* `vat_advance_ledger` (`76.АВ / 76.ВА`, строка `5б`, ставки `20/120`, `22/122`, `5/105`, `7/107` в сцепке с `62.02/60.02`);
+   - *(3) Складские партии FIFO* `inv_lot` (`10/41/43/45`, РНПТ/ГТД);
+   - *(4) Партии оплаты УСН* `tax_usn_inventory_lot` (`PAID_UNSOLD`, `UNPAID_UNSOLD`, `PARTIALLY_PAID_UNSOLD`, `SOLD_UNPAID_BY_BUYER`);
+   - *(5) Карточки ОС/НМА и аренды ППА ФСБУ 6/25* `fa_asset` + `lease_contract` (`01, 02, 04, 08, 76.07`);
+   - *(6) Кадровые остатки отпусков, резерв `96.01` и 12-мес. база среднего заработка* `hr_avg_earnings_12m` (с выделением доли РК/СН под код `2006`);
+   - *(7) Входящие YTD-накопители* `tax_payer_state` (доход УСН `20M ₽`, базы НДФЛ `450k` и ЕПБ `2.979M ₽` + обороты `90/91/99` при переходе внутри года).
+3. **Дедупликация НСИ (`INV-MIG-4`) и `AiCoaMapper` (`Tier <= 1`):** контрагенты сливаются по валидному `ru.inn` в `party_party` с выделением филиалов по `ru.kpp` в `party_branch` (`imp_identity_map`), а учётные дефекты 1С («краснота» склада, незакрытые `26/90`) перехватываются в `imp_anomaly`. Сервис **`AiCoaMapper`** (`ToolTier <= 1`, `0` ПДн и `0` сумм в промпте) предлагает маппинг кастомных субсчетов и `ВидыСубконто` в `.atcp` и `ext_field_def`, вступающий в силу строго после утверждения главбухом в `ConfirmationPackage`.
+
+### 4.3. Блокирующая 3-Gate сверка `INV-MIG-3` и квартальный `Parallel Run` (`OnecDiffEngine`)
+
+Финализация миграции физически заблокирована до прохождения трёх гейтов **`INV-MIG-3`** в `crates/aifina-olap` с выпуском сертификата `0,00 ₽` в `Vaulter`:
+- **Gate 1 (Suspense & Unmapped Zero):** `Balance(suspense_balancing) === 0 коп.` $\land$ `RowCount(suspense_unmapped) === 0`.
+- **Gate 2 (Forward-OSV & 7-Subledger Parity):** по каждому счёту сальдо ГК AiFina до `0 коп.` равно агрегации `control_osv.jsonl` через `imp_account_map`, и суммы всех 7 субкниг равны синтетике своих счетов ГК.
+- **Gate 3 (Source Integrity & FSBU 4/2023 Class Guard):** совпадение `SHA-256`/`row_count` манифеста, $\sum \text{Дт}_{1\text{C}} \equiv \sum \text{Кт}_{1\text{C}}$ (иначе требуется подписанный `HistoricalImbalanceResolutionAct`) и совпадение экономического класса строки Баланса ФСБУ 4/2023 (`source_econ_class == target_econ_class`, блокирующее маппинг обязательств или запасов в деньги без `ReclassificationAct`).
+
+**Квартальный `Parallel Run`:** сервис `ParallelRunDeltaSync` принимает инкрементальные L2-дельты из 1С (`imp_doc_sync_state`). Изменённые задним числом документы 1С автоматически проводятся через **красное сторно** (`Ledger.reverse(stornoMode: 'red_negative')`, не раздувающее обороты ОСВ!) и повторный `Ledger.post`. Ревизор **`OnecDiffEngine`** сверяет ОСВ, Книгу покупок/продаж и КУДиР 1С против AiFina до `0,01 ₽`, а `EnterpriseDataExporter` выгружает первичку обратно в 1С (`EnterpriseData 1.20`).
+
+```mermaid
+stateDiagram-v2
+    state "INGEST & VALIDATE (Vaulter CAS + aifina-xml-xsd bwrap)" as S_VAL
+    state "NORMALIZE (Дедуп ru.inn + ru.kpp, карантин imp_anomaly)" as S_NORM
+    state "MAP (AiCoaMapper Tier <= 1 -> ConfirmationPackage)" as S_MAP
+    state "POST (000.BAL / 000.UNM + синхронная запись 7 субкниг)" as S_POST
+    state "RECONCILE INV-MIG-3 (Gate 1..3 + FSBU 4 Guard == 0 коп.)" as S_REC
+    state "PARALLEL RUN (L2 дельты, red_negative сторно, OnecDiffEngine)" as S_PAR
+
+    [*] --> S_VAL
+    S_VAL --> S_NORM
+    S_NORM --> S_MAP
+    S_MAP --> S_POST
+    S_POST --> S_REC
+    S_REC --> S_MAP : "Провал Gate 1..3"
+    S_REC --> S_PAR : "Сертификат 0.00 руб. в Vaulter"
+    S_PAR --> [*] : "Cutover (OnecDiffEngine == 0.00 руб.)"
+```

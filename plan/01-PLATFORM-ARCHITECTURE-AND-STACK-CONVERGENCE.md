@@ -1,138 +1,185 @@
-# 01. Гипотезы системной архитектуры, три контура развёртывания и конвергенция стеков
+# 01. Системная архитектура, три контура развёртывания и конвергенция стеков AiFina 2.0
 
-> **Статус:** `Pre-Research Synthesis` — фиксирует архитектурный каркас, реальные активы репозиториев Axioma и ключевые развилки, разблокируемые промптами [`research/01`](research/01-platform-benchmark-1c-vs-global-erp-and-metadata-kernel.txt), [`research/02`](research/02-stack-convergence-dart-erp-sdk-vs-php-cloud-and-3-deploy-modes.txt), [`research/10`](research/10-multitenancy-whitelabel-accounting-firms-and-holding-consolidation.txt) и [`research/13`](research/13-ecosystem-seams-flexcrm-billium-airesto-and-vertical-configurations.txt).
+> **Статус:** `Finalized Architecture (Session 2 — Locked in ADR-001..ADR-009)` — нормативная архитектура платформы, зафиксированная по итогам глубокого аудита и верификации реального кода репозиториев экосистемы Axioma.
+> **Связанные документы:** мастер-реестр [`DECISIONS.md`](DECISIONS.md), кластеры [`decisions/01-platform-stack-rust-and-3-contours.md`](decisions/01-platform-stack-rust-and-3-contours.md) и [`decisions/02-tenancy-access-licensing-and-whitelabel.md`](decisions/02-tenancy-access-licensing-and-whitelabel.md), сквозные спецификации [`specs/S01`](specs/S01-database-schema-parity-and-rls-matrix.md) .. [`specs/S05`](specs/S05-formal-invariants-golden-tax-and-upstream-prs.md).
 
 ---
 
-## 1. Макро-формула платформы AiFina («1С:Предприятие нового поколения»)
+## 1. Макро-формула платформы AiFina 2.0 («1С:Предприятие нового поколения»)
 
-В отличие от узких SaaS-сервисов («только управленка» или «онлайн-бухгалтерия только для ИП на УСН 6% без сотрудников»), AiFina проектируется по **платформенной формуле 1С**, очищенной от её 25-летнего технического долга:
+В соответствии с **ADR-001 (`C-01`)**, AiFina 2.0 проектируется не как узкая управленческая надстройка, а как полноценная AI-native учётная и налоговая платформа по формуле «1С:Предприятие», очищенной от её 25-летнего технического долга:
 
-$$\text{AiFina Ecosystem} = \underbrace{\text{Core Engine (Метаданные + Регистры + Налоги + UI/MCP)}}_{\text{Платформа (аналог 1С:Предприятие 8)}} + \underbrace{\text{Configurations (БП/УНФ + ЗУП + Торговля + Отрасли)}}_{\text{Прикладные решения без снятия с поддержки}} + \underbrace{\text{Regulatory Cloud (.atcp)}}_{\text{Замена 1С:ИТС данными}} + \underbrace{\text{Axioma Cloud Bridges}}_{\text{FlexCRM · Billium · AiResto · Vaulter}}$$
+$$\text{AiFina Ecosystem} = \underbrace{\text{Core Engine (Метаданные + Регистры + Налоги + UI/MCP)}}_{\text{Dart erp-sdk (17 core + 8 contracts) + crates/aifina-rs}} + \underbrace{\text{Configurations (БП/УНФ + ЗУП + Торговля + Отрасли)}}_{\text{Прикладные решения без снятия с поддержки}} + \underbrace{\text{Regulatory Cloud (.atcp)}}_{\text{Замена 1С:ИТС данными}} + \underbrace{\text{Axioma Cloud Bridges}}_{\text{FlexCRM · Billium · AiResto · Vaulter}}$$
 
 ```mermaid
 flowchart TB
     subgraph Clients["Единая кроссплатформенная клиентская поверхность"]
-        WEB["Web App / BFF\n(Кокпит Владельца + Рабочее место Главбуха)"]
-        DESK["Desktop App (Linux / Windows / macOS)\nStandalone SQLite | On-Prem Client"]
-        MOB["Mobile App (iOS / Android)\nOwner Cockpit · Push · Скан первички · AI-голос"]
-        FCRM_UI["Федеративные слоты внутри FlexCRM\n(aifina.nav.accounting · aifina.deal.invoices)"]
-        EXT_MCP["Внешние и внутренние AI-агенты\n(Stateless MCP 2026-07-28)"]
+        WEB["Web App (Flutter 3.47.3 dart2wasm + skwasm, 0 dart2js)"]
+        DESK["Desktop App (Linux / Windows / macOS: Standalone SQLite | On-Prem Client)"]
+        MOB["Mobile App (iOS / Android: Кокпит Владельца, Скан первички, Госключ)"]
+        FCRM_NAV["Слот FlexCRM aifina.nav.accounting (skwasm Multi-View)"]
+        FCRM_DEAL["Слот FlexCRM aifina.deal.invoices (Web Component Shadow DOM, TTI до 50 мс)"]
+        EXT_MCP["Внешние и внутренние AI-агенты (Stateless MCP 2026-07-28)"]
     end
 
-    subgraph Core["Ядро платформы AiFina (16+5 пакетов erp-sdk + прикладные модули)"]
-        SHELL["UI Composition Host & AXF v1\n(2D-бюджет · DTCG токены · trina_grid 100k)"]
-        BUS["CommandBus + Idempotency + Correlation\n(Единый write-path)"]
-        PDP["Unified PDP (axioma_authz)\nRBAC + ABAC + Active Persona + RLS Compiler"]
-        META["Движок прикладных метаданных\n(Справочники · Документы · Субконто · Проведение)"]
-        BOOKS["Трёхконтурное ядро регистров\n1. Операционные субкниги (ДЗ/КЗ, FIFO, ЗП)\n2. Управленческая книга (CF, P&L, Бюджеты)\n3. РСБУ (94н) + НУ (ПБУ 18/02, Книги НДС, КУДиР)"]
-        TAX["Битемпоральный налоговый движок (axioma_tax)\n+ Установщик TUF-пакетов (axioma_regcontent)"]
-        SKD["СКД 2.0 (SemanticQuery + Fluent Query DSL)\nЕдиный движок отчётов и выборок без SQL"]
-        STUDIO["AiFina Studio + AxiomaIR\nВизуальный/AI конструктор ↔ axioma_dev_sdk 2.0"]
-        ORCH["AgenTools Runtime (spec/v1 L3)\nConfirmationProtocol (edit) · ScenarioRunner · MCP 2026-07-28"]
+    subgraph Core["Ядро платформы AiFina (Dart ^3.13.0 + Relic ^2.0.1 + 17+8 пакетов erp-sdk)"]
+        HOST["HTTP / WS / MCP Хост Relic ^2.0.1 (relic_io / relic_native, 0 Serverpod)"]
+        SHELL["UI Composition Host & AXF v1 (DTCG 2025.10, AxDataGrid + TrinaGridAdapter)"]
+        BUS["CommandBusImpl + IdempotencyMiddleware (cmd_receipt, RFC 8785 JCS)"]
+        PDP["Unified PDP (axioma_authz, p99 = 2 мкс AOT) + Active Persona + RLS Compiler"]
+        META["Движок прикладных метаданных и Трёхконтурный Ledger (Субкниги + MGMT + RSBU 94н / НУ)"]
+        TAX["Битемпоральный налоговый движок (axioma_tax) + TUF-установщик (axioma_regcontent)"]
+        SKD["СКД 2.0 (SemanticQuery + Fluent Query DSL + rpt_rollup)"]
+        ORCH["AgenTools L3 Мост (axioma_agentools: ConfirmationService edit + ScenarioRunner)"]
+        PORTS["6 гексагональных портов (packages/aifina_ports)"]
     end
 
-    subgraph Sidecars["Инфраструктурные сервисы и экосистема Axioma"]
-        REGC["Regulatory Cloud (axioma_regcloud)\nLaw Watch Agent + HITL + .atcp TUF Publisher"]
-        CP["Control Plane экосистемы\nGlobal Identity H1–H4 · Tariffler · Billium · ControLLM"]
-        VAULT["Vaulter* + Типографика\nCAS 402-ФЗ Hold · Univer Sheets · PDF/XLSX/УПД 5.03"]
-        AI_INFRA["AgentHub (Rust bwrap calamine) +\nKnowKit (Docling OCR + pgvector RAG) + Loqum (STT)"]
-        EGRESS["Proxyma (ГОСТ mTLS / SSRF)\nБанки API · Операторы ЭДО/ФНС · Маркетплейсы WB/Ozon"]
+    subgraph RustCore["Единый вычислительно-криптографический каркас crates/aifina-rs (Rust 1.99.1)"]
+        RS_FFI["Оболочка crates/aifina-ffi (libaifina_rs via Native Assets в рабочем Isolate)"]
+        RS_SIDE["Оболочка crates/aifina-sidecar (Axum 0.8 + bwrap --unshare-net --tmpfs /run)"]
+        RS_CRATES["5 крейтов: aifina-render (Typst 0.15.1 + XLSX) · aifina-xml-xsd · aifina-crypto-gost · aifina-wasm-host · aifina-olap"]
     end
 
-    WEB & DESK & MOB & FCRM_UI --> SHELL
-    EXT_MCP --> ORCH
-    SHELL --> BUS & SKD & ORCH
+    subgraph Sidecars["Облачная инфраструктура и экосистема Axioma"]
+        PG_TIER["Tiered PostgreSQL 19.0 (aifina_cp + Shared Pods + Dedicated DBs + Odyssey 1.3+)"]
+        REGC["Regulatory Cloud (.atcp v2 и .aup Ed25519 TUF Publisher)"]
+        CP["Control Plane: Global Identity H1-H4 · Tariffler · Billium · ControLLM"]
+        ECO["Vaulter (CAS 402-ФЗ) · KnowKit (Docling OCR) · AgentHub · Proxyma (ГОСТ mTLS)"]
+    end
+
+    WEB & DESK & MOB & FCRM_NAV & FCRM_DEAL --> SHELL
+    SHELL --> HOST
+    EXT_MCP --> HOST
+    HOST --> BUS & SKD & ORCH
     ORCH --> BUS & SKD
-    BUS --> PDP --> META --> BOOKS
-    META --> TAX
-    REGC -. "Подписанные .atcp пакеты (HTTPS / Air-Gap файл)" .-> TAX
-    CP -. "Ed25519 EntitlementSnapshot + FinBridge факты" .-> Core
-    Core <--> VAULT & AI_INFRA & EGRESS
+    BUS --> PDP --> META --> TAX
+    META --> PORTS
+    PORTS -->|"Standalone и On-Prem"| RS_FFI --> RS_CRATES
+    PORTS -->|"Cloud SaaS"| RS_SIDE --> RS_CRATES
+    PORTS -->|"Cloud SaaS"| ECO
+    Core --> PG_TIER
+    REGC -.->|"Подписанные .atcp и .aup (HTTPS / Air-Gap)"| TAX
+    CP -.->|"AxiomaEntitlementEnvelope v1 (.axlic) + FinBridge"| Core
 ```
 
 ---
 
-## 2. Главная архитектурная развилка стека (Конвергенция `Dart erp-sdk` ↔ `PHP 8.6 / PG 19 / Rust`)
+## 2. Утверждённый технологический стек и конвергенция полюсов (`ADR-001 .. ADR-008`)
 
-На 2 декабря 2026 года в нашем распоряжении находятся **два мощных, но написанных на разных языках актива**:
-1. **`~/projects/packages/erp-sdk` (Dart `^3.13`, Flutter `3.47`, Drift SQLite/PG):** 49 191 строк готового и отлаженного кода (809 зелёных тестов, >91–95% coverage), включая `axioma_finance`, `axioma_tax`, `axioma_regcontent`, `axioma_authz`, `axioma_sync`, `axioma_ui`, `axioma_mcp`, `axioma_assistant` + готовый пакет `billium/packages/contracts-dart`.
-2. **Облачная экосистема `~/projects/packages/*` + `flexcrm` + `edufy` (PHP `8.6`, Laravel `13.44`, PG `19`, Node `26`, Rust `agenthub`, Python `knowkit`):** готовый Control Plane (`Tariffler`, `Billium`, `ControLLM`, Global Identity), готовый юридический архив и таблицы (`Vaulter*`), готовый OCR и RAG (`KnowKit`), готовый изолированный парсер тяжёлых файлов (`AgentHub`), готовый управляемый внешний шлюз (`Proxyma`).
+Стресс-тест закрыл архитектурные развилки `DF-01`, `DF-02`, `DF-03`, `DF-11`, `DF-12`, `DF-16`, `DF-23` в пользу **Федеративного Гибрида (Опция B)**:
 
-### Три архитектурные опции для глубокого аудита в `research/02`:
-
-| Опция | Описание | Сильные стороны | Слабые места и риски |
-|---|---|---|---|
-| **Вариант A: Pure Dart Full-Stack (`erp-sdk` везде + Serverpod 3 / Relic в облаке)** | Облачный сервер AiFina целиком на Dart (`Serverpod 3` / `Relic`), свой HTTP/Outbox мост к PHP Control Plane (`Tariffler`/`Billium`) и сайдкарам (`AgentHub`, `KnowKit`, `Vaulter`) | • 100% переиспользование `erp-sdk` без портирования логики.<br>• Гарантированный побайтовый паритет `Standalone (SQLite) == On-Prem == Cloud (PG)`.<br>• Нативный AOT бинарник для On-Prem коробок (защита IP без открытого PHP-исходника!). | • В Serverpod 3 слабее готовая инфраструктура multi-DB tenancy, очередей, OTel и интеграций с РФ ЭДО/банками.<br>• Требуется выровнять `drift_postgres` с PG 19, JCS RFC 8785, Stateless MCP `2026-07-28` и встраивание в веб-шелл `FlexCRM`. |
-| **Вариант B: Федеративный Гибрид («Dart Accounting/Client Core + Axioma Sidecars & Control Plane»)** ⭐ *Базовая гипотеза* | Ядро учёта, налогов, регистров, TUF-контента, Standalone/On-Prem сервера (на лёгком предсказуемом Dart `Relic`/`Shelf` без магии Serverpod ORM!) и кроссплатформенный клиент остаются на **Dart (`erp-sdk`)**, а облачный Control Plane (Identity, `Tariffler`, `Billium`, `ControLLM`), хранение файлов 402-ФЗ (`Vaulter`), OCR/RAG (`KnowKit`), парсинг Excel/XML (`AgentHub`) и внешний egress (`Proxyma`) подключаются как **готовые сервисы экосистемы по контрактам** | • Сохраняет 100% инвестиций в `erp-sdk` и уникальный козырь **Standalone («файловая 1С») + компилируемый AOT On-Prem без раскрытия кода**!<br>• Избавляет Dart-команду/агентов от переписывания `Vaulter`, `Tariffler`, `Billium`, `KnowKit`, `AgentHub`, `Proxyma`.<br>• Убирает лишнюю прослойку Serverpod ORM (всё равно отключённую флагом `enableMigrations: false`), опираясь на чистый `Drift` + OpenAPI 3.1 + Stateless MCP. | • Требует идеально чёткого контракта деградации для `Standalone / Air-Gap On-Prem` (где облачных `Vaulter`/`KnowKit` нет и работают локальные адаптеры ФС + локальный OCR/Ollama). |
-| **Вариант C: Cloud Backend на PHP 8.6 / Laravel 13, а Dart только для POS/Standalone** | Переписать облачный сервер AiFina на PHP 8.6 в одном стеке с `FlexCRM`, оставив `erp-sdk` только для `AiResto` POS | • Максимальное единообразие с `FlexCRM` и пакетами PHP. | • **Огромная потеря:** выбрасывает/дублирует 49k LOC уже отлаженного и покрытого на 95% `axioma_tax`/`axioma_finance`/`axioma_regcontent`; убивает единый бинарник для On-Prem (PHP отдаёт исходники клиенту!) и ломает паритет `Standalone ↔ Cloud`. |
-
-> **Предварительный вектор владельца и архитектора (проверить стресс-тестом в `research/02`):** **Вариант B** выглядит стратегически сильнейшим — особенно для On-Premise и Standalone рынка РФ, где компилируемый в нативный машинный код AOT-сервер/десктоп Dart защищает интеллектуальную собственность платформы не хуже бинарника 1С, при этом в облаке не изобретает заново `Tariffler`, `Billium`, `Vaulter`, `KnowKit` и `AgentHub`. При этом в `research/02` нужно жёстко проверить вопрос: **оставлять ли `Serverpod 3` в `aifina_server` или заменить его на тонкий модульный HTTP/WS-хост на `Relic` / `Shelf` поверх уже готового `CommandBus` из `erp-sdk`?**
-
----
-
-## 3. Три контура развёртывания и их архитектурный паритет
-
-Прямое наследие успеха 1С — возможность начать на ноутбуке одного бухгалтера и вырасти до облачного кластера или защищённого корпоративного контура без смены программы:
-
-| Характеристика | Контур 1: **Standalone («Файловая 1С 2.0»)** | Контур 2: **Local Server (On-Premise / Enterprise Box)** | Контур 3: **Cloud SaaS (`finup.ru` / `aifina`)** |
-|---|---|---|---|
-| **Целевой сегмент** | Микро-ИП, фриланс-бухгалтеры с локальными базами, полная автономность без интернета | Компании 2–200 чел., заводы, оборонка/госсектор, закрытые контуры ИБ (вкл. Air-Gap) | Основной МСБ, сети `AiResto`, клиенты `FlexCRM`, облачные бухфирмы-аутсорсеры |
-| **Процессная топология** | 1 процесс: Flutter Desktop + embedded Dart kernel | Нативный AOT-бинарник `aifina-server` (или `docker compose`) + Desktop / Web клиенты по LAN | Горизонтально масштабируемые stateless-воркеры + Control Plane экосистемы |
-| **СУБД** | Локальный **SQLite 3 (WAL)** + шифрование (`SQLCipher` / `sqlite3mc`) + жёсткий запрет NFS/SMB + PID-lock | Локальный **PostgreSQL 19** (или SQLite до 3 юзеров) | **PostgreSQL 19** в РФ ЦОД (152-ФЗ), гибридная/выделенная изоляция + `FORCE RLS` |
-| **Файлы и архив первички** | Локальный зашифрованный CAS-каталог рядом с базой | Локальный SeaweedFS / S3 или встроенный `Vaulter` | Облачный `Vaulter` + Zero-AGPL S3 (`If-None-Match: "*"`, Legal Hold 402-ФЗ) |
-| **AI и OCR** | Опционально: облачный API по ключу ИЛИ локальный `Ollama` (`Qwen3`) + детерминированный L2 режим без сети | Облачный шлюз РФ LLM ИЛИ **Air-Gapped AI Pack** (`Ollama`/`vLLM` + `Whisper`/`Loqum` + локальный Docling OCR + зашифрованный RAG) | Полный контур `AgentHub` + `KnowKit` + `ControLLM` + РФ LLM / BYO ключи |
-| **Доставка законов (`.atcp`)** | Автозагрузка по HTTPS при наличии сети ИЛИ ручной импорт `.atcp`-файла с флешки (Air-Gap) | HTTPS TUF-пул ИЛИ ручной импорт `.atcp` с проверкой 4-ролевой Ed25519 TUF-цепочки | Централизованная дистрибуция из `Regulatory Cloud` |
-| **Лицензирование** | Подписанный Ed25519 офлайн-токен (perpetual бинарь + подписка на обновления `.atcp`) | Ed25519 офлайн-лицензия с привязкой к fingerprint (`K из N`) + `Grace → Read-Only` | Централизованный `Tariffler` (`EntitlementSnapshot` Ed25519) + `Billium` |
-| **Переезд между контурами** | `ModeMigration` ETL → Local Server / Cloud (сохранение ID, версий, хэшей и проверка `Σд = Σк`) | Двусторонний переезд `On-Prem ↔ Cloud` (fenced tenant snapshot + сверка контрольных сумм) | Полный offboarding-экспорт в Standalone-контейнер / `EnterpriseData` (0 lock-in!) |
+1. **100% учётного, финансового и налогового ядра — на `Dart ^3.13.0` (`packages/erp-sdk`):**
+   - полностью сохраняются отлаженные пакеты `axioma_finance`, `axioma_tax`, `axioma_regcontent`, `axioma_authz`, `axioma_data` (`Drift 2.34.4`, `72` таблицы `SchemaTable` в `18` модулях `SchemaModule`, `809` зелёных тестов, покрытие критических пакетов `91–95.7%`);
+   - в состав core-пакетов `erp-sdk` вводится 17-й пакет **`axioma_agentools`** (мост уровня `L3` на `213/213` векторов `spec/v1` поверх `axioma_data` взамен прототипа `agentools_bridge`) с синхронным обновлением `expectedCorePackages = 17` в `dep_graph_check.dart` и обеих матриц прямых зависимостей в `dep_graph_check.dart` и `dep_matrix.dart` (**ADR-008**);
+   - все деньги представляются строго целыми минорными единицами `int64` (`Money.amountMinor`), ставки — в `nano` (`10^9`); тихий откат веб-клиента `Flutter 3.47.3` с `dart2wasm` (`skwasm`) на `dart2js` физически заблокирован.
+2. **Модульный серверный хост `Relic ^2.0.1` и сборка `dart build cli` (`ADR-001`):**
+   - монолитный фреймворк `Serverpod 3/4` отвергнут из-за нарушения запрета на кодогенерацию (`D78`) и дублирования ORM/очередей;
+   - сервер `apps/aifina-server` работает на чистом типизированном HTTP/WS-хосте **`Relic ^2.0.1`** (`relic_io` по умолчанию, опциональный Zig-адаптер `relic_native`) напрямую поверх `CommandBusImpl`, `axioma_authz` и `AxiomaDatabase` (`enableMigrations: false` на воркерах) и экспортирует безсессионный **Stateless Streamable HTTP MCP `2026-07-28`** (`POST /mcp/v1`);
+   - ввиду использования Native Assets (`hook/build.dart` в `sqlite3` и `aifina-ffi`) серверные и CLI-бинари собираются строго командой **`dart build cli`** (`bundle/bin/` + `bundle/lib/`) вместо несовместимой `dart compile exe`.
+3. **Единый вычислительно-криптографический каркас Rust `crates/aifina-rs` (`ADR-002`, `ADR-007`):**
+   - в Rust вынесены исключительно системные, парсинговые, типографические, криптографические и песочные задачи (`0` дублирования плана счетов, проводок или налоговых ставок!);
+   - каркас построен по стандарту `packages/agenthub`: **Rust Edition 2024, `rustc 1.99.1`, `Apache-2.0`, `unwrap_used = "deny"`, `expect_used = "deny"`** и включает **5 функциональных крейтов**:
+     - `aifina-render`: встроенный библиотечный компилятор **`Typst 0.15.1`** (`PDF/A-2u`, `PDF/A-3u` с `#pdf.attach` для УПД 5.03, ГОСТ Р 56042-2014 и СБП QR, PDF417) + однопроходный потоковый генератор **`ZIP64 OOXML .xlsx`** с константной памятью `O(1)` (`1.58 MiB` RAM на `200 000+` строк);
+     - `aifina-xml-xsd`: потоковый разбор `.xlsx/.xls/.xlsb` (`calamine =0.26.1`), `quick-xml 0.37` (`windows-1251` <-> `UTF-8`) и детерминированная XSD-валидация деклараций ФНС/СФР/ЭДО;
+     - `aifina-crypto-gost`: ГОСТ Р 34.10-2012 / 34.11-2012, `Split CAdES Enhancement` до `CAdES-X Long Type 1`, верификация МЧД 003 и локальный `PKCS#11` бридж;
+     - `aifina-wasm-host`: песочница `wasmtime` (`WASI 0.2`, `32 MiB` памяти, `fuel <= 100 мс`, `0` сети и ФС) для сторонних расширений `RegHub`;
+     - `aifina-olap`: векторная сверка многомиллионных ОСВ (включая миграцию из 1С) и колоночный Arrow/DuckDB шов;
+   - доставка 5 крейтов унифицирована в **двух оболочках**: **`crates/aifina-ffi`** (`libaifina_rs` через Native Assets в рабочем `Isolate` для `Standalone Desktop` и `Local Server On-Prem` без внешних демонов) и **`crates/aifina-sidecar`** (`Axum 0.8` + ядерная песочница `bwrap --unshare-net --tmpfs /run` для `Cloud SaaS` рядом с `agenthub`).
+4. **Протокольное выравнивание швов экосистемы (`ADR-003`, `ADR-004`):**
+   - все внешние и криптографические швы (`flex-wire`, `billium_contracts`, `.axlic`, `RuntimeAuthorityToken`, `pinnedMcpTools`, `axioma_agentools`) используют строгий **`Rfc8785Jcs`** (сортировка ключей по 16-битным UTF-16 code units, запрет одиночных суррогатов, строковая передача целых за пределами `±(2^53 - 1)`), а исторические внутренние хеши `facts_hash` и `CanonicalDecisionTrace` сохраняют `CanonicalJsonUtf8V1`;
+   - внутренние PK/FK остаются **26-символьными строками Crockford Base32 ULID** (`TEXT COLLATE "C"` в PG 19 / `TEXT` в SQLite без бинарного кастинга в `UUIDv7`), а внешние `UUIDv7` и `BIGINT` связываются через реестр **`ext_identity_link`** и типизированные внешние колонки.
 
 ---
 
-## 4. Декомпозиция монорепозитория AiFina (Целевой эскиз до Deep Research)
+## 3. Паритет трёх контуров развёртывания (`ADR-001`, `ADR-005`, `ADR-006`, `ADR-009`)
 
-Чтобы избежать превращения самого продукта `aifina` в новый монолитный комбайн (главный порок типовых конфигураций 1С БП/ERP), кодовая база продукта должна строиться как набор изолированных доменных модулей поверх `erp-sdk`:
+Все три контура исполняют один и тот же доменный код `erp-sdk` + `modules/*`, переключая инфраструктуру исключительно через адаптеры 6 портов `packages/aifina_ports`:
+
+| Характеристика | Контур 1: **Standalone Desktop («Файловая 1С 2.0»)** | Контур 2: **Local Server On-Prem (Enterprise / Air-Gap Box)** | Контур 3: **Cloud SaaS РФ (`152-ФЗ`)** |
+|---|---|---|---|
+| **Целевой сегмент** | Микро-ИП, фриланс-бухгалтеры с локальными сейфами, 100% офлайн | Компании 2–500 чел., заводы, госсектор и закрытые контуры ИБ (Air-Gap) | Основной МСБ, селлеры, бухфирмы-аутсорсеры (`50–500` баз), холдинги, клиенты `FlexCRM` / `AiResto` |
+| **Топология рантайма** | Единый процесс `Flutter Desktop` + in-process ядро + `libaifina_rs` FFI в рабочем `Isolate` | Бандл `dart build cli` (`aifina-server` на `Relic ^2.0.1` + `libaifina_rs` FFI) или `docker compose` | Stateless-воркеры `aifina-server` (`api` / `worker`) + `aifina-sidecar` (`Axum 0.8 + bwrap`) |
+| **СУБД и пулинг** | Локальный **SQLite 3 WAL + `sqlite3mc 2.7.1` (`ChaCha20-Poly1305`)** + 3-слотовый `DEK` (`OS Keychain` / `Argon2id 64 MiB` / `Recovery Key`) + 4-шаговый барьер **`StorageSafetyGate`** против NFS/SMB/Cloud-Sync + `.aifina.lock` | Локальный **PostgreSQL 19.0** (`FORCE RLS`, том `/var/lib/postgresql`) + `Odyssey` / `PgBouncer`; до 3–5 мест допустим SQLite WAL (`sqlite3mc 2.7.1`) | **Tiered PostgreSQL 19.0**: `aifina_cp` + **Shared Pods** (`2500–4000` орг. / `150M` строк, Partner Affinity) + **Dedicated DBs** (`aifina_acc_<hex>`, Holding Affinity) за **Yandex Odyssey 1.3+** (`transaction` + `pool_reserve_prepared_statement yes`) |
+| **Резервное копирование** | Консистентный зашифрованный снимок **`VACUUM INTO`** (прямой запуск `Litestream v0.5` поверх зашифрованного WAL запрещён) | `pg_basebackup` / WAL-G для PG 19 (либо `VACUUM INTO` для SQLite; `Litestream v0.5` допустим только на шифрованном LUKS2-разделе Linux) | Непрерывный архив WAL в S3 РФ ЦОД + PITR со страховкой внешнего анкера `RuntimeAuthority` (`cp_runtime_authority_ledger`) |
+| **Файлы (402-ФЗ) и печать** | Локальный зашифрованный `LocalVaultCasAdapter` + триггер 423 + `aifina-render` FFI | Локальный S3/MinIO или встроенный `Vaulter` + PG триггер 423 + `aifina-render` FFI | Облачный `Vaulter` (CAS + ClamAV + Legal Hold 423) + `aifina-sidecar` (`aifina-render`) |
+| **AI, OCR и парсинг таблиц** | Локальный `aifina-xml-xsd` FFI + локальный декодер QR + опциональный `Ollama` / облачный API | Облачный шлюз РФ LLM ИЛИ **Air-Gapped AI Pack** (`Ollama`/`vLLM` + локальный `KnowKit` Docling + `Loqum`) | Полный контур `axioma_agentools` + `AgentHub` + `KnowKit` + `ControLLM` + `Proxyma` |
+| **Обновления и законы** | Автообновление `Slot A / Slot B` (`<= 15 с` self-test) и `.atcp` по Ed25519 TUF (HTTPS или Air-Gap `.aup`/`.atcp`) | Автообновление `Slot A / Slot B` (`--migrate-and-selftest`, `/readyz <= 30 с`, автооткат БД) + `.atcp`/`.aup` | Централизованный раскат контейнеров и дистрибуция из `Regulatory Cloud` |
+| **Лицензии и переезд** | Подписанный конверт `AxiomaEntitlementEnvelope v1` (`.axlic`, `K-of-N = 3/5`, `Grace -> Read-Only`) + двусторонний `ModeMigration` | Офлайн-конверт `.axlic` (`3/5` HW fingerprint, `INV-BILL-2`) + двусторонний `ModeMigration` с передачей `RuntimeAuthority` | `Tariffler` (`slot='app:accounting'`) + `Billium` + 4-секундная онлайн-эвакуация `Shared Pod -> Dedicated DB` и экспорт `0 lock-in` |
+
+---
+
+## 4. Финализированная структура монорепозитория `aifina`
 
 ```text
 aifina/
+├── pubspec.yaml                      # Корень Dart Pub Workspace (вкл. hooks: sqlite3: source: sqlite3mc)
 ├── apps/
-│   ├── aifina-server/            # Серверный composition root (Cloud + On-Prem AOT binary)
-│   ├── aifina-client/            # Единый Flutter клиент (Web WASM + Desktop Linux/Win/macOS + Mobile iOS/Android)
-│   ├── aifina-web-embed/         # Лёгкий федеративный адаптер слотов для встраивания в FlexCRM shell
-│   └── regcloud-publisher/       # (Или отдельный репо Этапа X) Конвейер Law Watch Agent + HITL + .atcp signer
-├── modules/                      # Базовые прикладные домены («Ядро БП 3.0 + УНФ + Управленка»)
-│   ├── core-org-parties/         # Организации, Юрлица/ИП, Холдинги, Контрагенты (ЕГРЮЛ/ИНН/КПП), Договоры
-│   ├── ledger-accounting/        # План счетов РСБУ (94н) + Управленческий план, Субконто, Проведение, Сторно, Закрытие месяца
-│   ├── bank-treasury/            # Расчётные счета, Выписки CSV/1С/OpenAPI банков, Платёжки, Касса, Платёжный календарь, Прогноз разрывов
-│   ├── sales-purchases-edo/      # Счета, Реализации, Поступления, УПД 5.03/УКД, Счета-фактуры, Акты сверки, ЮЗЭДО + УКЭП/МЧД, OCR-инбокс
-│   ├── tax-statutory-ru/         # Страновой пакет RU: НДС 22% (Книги покупок/продаж), УСН 5/7/20М (КУДиР), ОСНО, АУСН, ПСН, ЕНС, XML-отчётность ФНС
-│   ├── fixed-assets-lease/       # ОС, НМА, Капвложения и Аренда (ФСБУ 6/2020, 26/2020, 25/2018 ППА/ОА)
-│   ├── analytics-budgeting/      # СКД 2.0 отчёты (ОСВ, CF, P&L, Баланс ФСБУ 4/2023), Бюджетирование ЦФО, Кокпит Владельца
-│   ├── migration-1c/             # Конвейер миграции из 1С (EnterpriseData, ОСВ, генератор/приёмник .epf, 3-гейтовая сверка)
-│   ├── studio-customization/     # AiFina Studio: визуальный и AI конструктор страниц/справочников/документов (AxiomaIR, cst_*)
-│   ├── partner-whitelabel/       # B2B2C кабинет бухфирмы-аутсорсера (мультибаза на 50–500 клиентов, светофор дедлайнов, White-Label)
-│   └── ecosystem-bridges/        # Швы: Billium FinBridge (ADR-065), FlexCRM Wire/Commerce/Attendance, AiResto Sync, AgenTools PHP↔Dart
-├── configurations/               # Подключаемые функциональные и отраслевые пакеты (на axioma_dev_sdk 2.0 / RegHub)
-│   ├── conf-trade-warehouse/     # Складской и партионный учёт (FIFO/Средняя, резервы, комплектация, инвентаризация ФСБУ 28/2023)
-│   ├── conf-marketplace-sellers/ # Селлер-учёт Wildberries, Ozon, Яндекс.Маркет (отчёты комиссионера, логистика, УСН/НДС селлера)
-│   ├── conf-payroll-hr/          # Кадры и Зарплата (ЗУП-модуль: штатка, табель, оклады/отпуска/больничные, НДФЛ 5 ступеней, взносы, 6-НДФЛ/РСВ/ЕФС-1)
-│   ├── conf-construction/        # Бухучёт строительства (ПБУ 2/2008, КС-2/КС-3 из FlexCRM vert_construction, давальческое сырьё М-15)
-│   └── conf-holding-ifrs/        # Элиминация ВГО группы компаний, консолидированная отчётность и трансформация МСФО
+│   ├── aifina-server/                # Серверный хост на Relic ^2.0.1 (Cloud SaaS + On-Prem dart build cli AOT)
+│   ├── aifina-client/                # Единый Flutter 3.47.3 клиент (Web skwasm + Desktop Win/Linux/macOS + iOS/Android)
+│   ├── control-plane/                # Control Plane PG 19 (11 таблиц aifina_cp, Partner/Holding Affinity, REPACK)
+│   ├── aifina-web-embed/             # Федеративный модуль remoteEntry.js для FlexCRM (Multi-View + <aifina-deal-invoices>)
+│   ├── aifina-launcher/              # Атомарный загрузчик обновлений Slot A / Slot B с откатом БД
+│   ├── aifina-dev-mcp/               # Stateless Dev MCP сервер для конструктора AiFina Studio и SDK 2.0
+│   ├── aifina-cli/                   # Административный и девелоперский CLI (axioma studio promote, миграции)
+│   └── regcloud-publisher/           # Конвейер Law Watch Agent + HITL + издатель подписанных пакетов .atcp v2 и .aup
+├── crates/
+│   └── aifina-rs/                    # Единый Rust Workspace (Edition 2024, rustc 1.99.1, unwrap_used = "deny")
+│       ├── Cargo.toml
+│       └── crates/
+│           ├── aifina-render/        # Typst 0.15.1 (PDF/A-2u, PDF/A-3u #pdf.attach, ГОСТ QR, PDF417) + O(1) XLSX (1.58 MiB)
+│           ├── aifina-xml-xsd/       # calamine =0.26.1 + quick-xml 0.37 (windows-1251) + XSD-валидатор ФНС/СФР/ЭДО
+│           ├── aifina-crypto-gost/   # Чистый Rust (forbid unsafe): ГОСТ Р 34.10/34.11, Split CAdES-X Long Type 1 / CAdES-A, МЧД 003
+│           ├── aifina-wasm-host/     # Песочница WASI 0.2 (wasmtime: fuel <= 10M, RAM <= 16 MiB, epoch <= 15 ms) для Studio & RegHub
+│           ├── aifina-olap/          # Векторная сверка многомиллионных ОСВ (1С 3-Gate) + колоночный Arrow/DuckDB шов
+│           ├── aifina-ffi/           # Оболочка Native Assets (libaifina_rs) + StorageSafetyGate + PKCS#11 бридж для Desktop и On-Prem
+│           └── aifina-sidecar/       # Оболочка Cloud SaaS (Axum 0.8 + bwrap --unshare-net --tmpfs /run)
+├── packages/
+│   ├── aifina_ports/                 # Чистые гексагональные порты (6 инфра-портов + 9-методный RustComputePort + 4 доменных порта РФ)
+│   ├── aifina_rust_bridge/           # Двухрежимный Dart-адаптер RustComputePort (FFI Native Assets | HTTP Sidecar)
+│   ├── aifina_seams/                 # Канонические адаптеры и конверты швов FinBridge, FlexCRM, AiResto, Agelto и биллинга MoR
+│   ├── aifina_copilots/              # 5 автономных AI-агентов учёта, KnowKit R0SubstringGuard и светофор ст. 54.1 НК РФ
+│   ├── aifina_mcp_catalog/           # Каталог 128 бизнес-тулов + 6 федеративных фасадов Stateless MCP 2026-07-28
+│   ├── aifina_reporting/             # СКД 2.0 (SemanticQuery, инкрементальные rpt_rollup*, ОСВ, Шахматка, Cash Flow)
+│   ├── aifina_grid/                  # Виртуализированный грид AxDataGrid на 100k+ строк (поверх вендорированного trina_grid)
+│   ├── aifina_ui_cockpit/            # 10-секундный Кокпит Владельца (AXF 2D бюджет <= 7 разделов, глубина <= 2)
+│   └── aifina_ui_workbench/          # Профессиональное рабочее место Главбуха и аутсорсера без модального ада
+├── modules/                          # Базовые прикладные домены поверх 17 core + 8 contracts пакетов erp-sdk
+│   ├── core-org-parties/             # Организации (core_organization), Холдинги, Контрагенты (party_party), PII Vault 152-ФЗ, ext_identity_link
+│   ├── licensing-entitlements/       # Трёхплоскостные лицензии .axlic Ed25519 (3/5 HW), Tariffler и этика Grace -> Read-Only
+│   ├── ledger-accounting/            # План счетов РСБУ (94н) + MGMT + Субкниги, Субконто, Проведение, Сторно, Soft/Hard Close
+│   ├── bank-treasury/                # Выписки 1С/CSV/OpenAPI банков, Платёжки 58н, СБП, Эквайринг 57.03, Календарь и Прогноз разрывов
+│   ├── sales-purchases-edo/          # Счета, Реализации, УПД 5.03 (5б)/УКД 5.02, ЮЗЭДО (Диадок/СБИС), УКЭП + МЧД 003, OCR, Архив 402-ФЗ
+│   ├── tax-statutory-ru/             # НДС 22% (Книги покупок/продаж, 76.АВ), УСН 5/7/20М (КУДиР), ОСНО 25%, АУСН, ПСН, ЕНС, XML ФНС
+│   ├── fixed-assets-lease/           # ОС, НМА, Капвложения, Инвентаризация и Аренда ППА/ОА (ФСБУ 6, 14, 26, 28, 25, БФО ФСБУ 4 v5.11)
+│   ├── analytics-budgeting/          # Финансовая аналитика, Бюджеты ЦФО и консолидированный фасад SemanticQuery
+│   ├── migration-1c/                 # AiFina_Extractor.epf (BSL), EnterpriseData, AI-маппер субконто, 3-гейтовая сверка ОСВ
+│   ├── studio-customization/         # AiFina Studio: визуальный и AI конструктор (AxiomaIR <-> axioma_dev_sdk 2.0, cst_*, Promote plg_*)
+│   ├── partner-whitelabel/           # B2B2C кабинет бухфирмы (L0..L3, cp_partner_client_radar на 500 баз, Handover, DTCG oklch)
+│   ├── ecosystem-bridges/            # Оркестрация межпродуктовых мостов экосистемы Axioma (Billium, FlexCRM, AiResto, Agelto)
+│   └── reghub/                       # Маркетплейс конфигураций RegHub (4-ролевой TUF, WASI 0.2 / bwrap --tmpfs /run, 4-барьерный Kill-Switch)
+├── configurations/                   # Подключаемые тиражируемые конфигурации (axioma_dev_sdk 2.0 / RegHub)
+│   ├── conf-trade-warehouse/         # Ордерный склад, партии FIFO/AVCO с доп. расходами (ZQC-01), Честный ЗНАК, РНПТ, ФСБУ 28/2023
+│   ├── conf-marketplace-sellers/     # Селлер-учёт Wildberries, Ozon, Яндекс.Маркет (FBO 00005/FBS, отчёты комиссионера, СПП/баллы, ЕАЭС)
+│   ├── conf-payroll-hr/              # Кадры и Зарплата M1 Lite + ЗУП Stage 2 (ШР GiST, вытеснение, 5-ступ. НДФЛ, МСП 15%, 6-НДФЛ/РСВ/ЕФС-1)
+│   ├── conf-construction/            # Строительство ПБУ 2/2008 (46.02), КС-2/КС-3 из FlexCRM vert_construction, удержания ГУ, давальческое М-15
+│   ├── conf-holding-vgo/             # Консолидация Холдинга (Elimination_Entity MGMT_ELIM, ICMR, 5 классов ВГО, 91.02.VGO_VAT, URP FIFO)
+│   └── conf-resto/                   # Общепит и шов AiResto (смены 23:59:55, ТТК фудкост, инвентаризация ФСБУ 28, монитор ст. 149 НК <= 3 млрд ₽)
 ├── content-packs/
-│   └── ru-baseline-2026/         # Исходники и golden-корпус базового регуляторного пакета РФ (.atcp)
-├── contracts/                    # OpenAPI 3.1, AsyncAPI 3.0, FinBridge JSON Schema, Stateless MCP 2026-07-28 манифесты
-└── tools/                        # AST-линты, RLS-diff гейт, statutory XSD валидаторы ФНС, генератор 1С .epf, swarm-gates
+│   └── ru-baseline-2026/             # Исходники, шаблоны Typst, XSD-маппинги, КС и golden-корпус пакета .atcp v2 РФ
+├── contracts/                        # OpenAPI 3.1, FinBridge, AxiomaEntitlementEnvelope v1, Stateless MCP 2026-07-28 схемы
+└── tools/                            # pooler_tx_lint, pii_ledger_leak_gate, rls_mutation_suite, canary_lint_gate, vopr_sim, chaos_suite и конвейер ИИ-роя
 ```
 
 ---
 
-## 5. Швы роста (Trigger-Gated — закладываются интерфейсно, не раздувают старт)
+## 5. Контрактные швы роста (Trigger-Gated Extensions)
 
-По проверенному принципу из `Edufy` и `FlexCRM`, тяжёлая инфраструктура не тащится в первый день, но получает чистый контрактный шов:
+Тяжёлая внешняя инфраструктура изолирована за стабильными интерфейсами с первого дня и активируется строго по измеримым эксплуатационным триггерам (см. [`specs/S01`](specs/S01-database-schema-parity-and-rls-matrix.md), [`specs/S03`](specs/S03-contracts-rest-wire-mcp-atcp-and-finbridge.md) и [`specs/S05`](specs/S05-formal-invariants-golden-tax-and-upstream-prs.md)):
 
-| Технология / Контур | Интерфейсный шов с Дня 1 | Чёткий триггер активации |
+| Технология / Контур | Зафиксированный шов с Дня 1 | Измеримый триггер активации |
 |---|---|---|
-| **OLAP-движок (`ClickHouse` / `DuckDB`)** | Вся аналитика изолирована за `SemanticQuery` + материализованными `rpt_rollup` в PG/SQLite | Объём журнала одного холдинга `> 10–50 млн` строк проводок или P95 сложных многомерных ОСВ `> 1.5 сек` |
-| **Брокер событий (`NATS JetStream` / `Kafka`)** | Transactional Outbox / `SyncQueue` + идемпотентные курсоры (`cp_aifina_export_cursors`) | Входящий поток `> 500 финансовых фактов/сек` от внешних биллингов/касс |
-| **Изоляция сторонних серверных плагинов (`WASM` / `bwrap` subprocess gRPC)** | Первые официальные конфигурации компилируются статически (battery-included) под контролем `Tariffler`/`ShellCapabilities` | Открытие `RegHub` для загрузки серверного кода независимых внешних вендоров |
-| **Прямой шлюз оператора ЭДО/Отчётности ФНС** | Единый порт `EdoProviderPort` / `TaxSubmissionPort` через API спецоператоров (Диадок / СБИС / Контур / Астрал) | Набор критической массы клиентов для получения собственного статуса оператора ЭДО/отчётности (при экономической целесообразности) |
-| **Мультистрановые пакеты СНГ (`KZ`, `BY`, `UZ`)** | Ядро на 100% страно-нейтрально (`country-pack-as-content`, ISO 6523 `party_identifier`, IAS 21 валюты, `.atcp` по `jurisdiction`) | Подтверждённый коммерческий спрос после захвата целевого сегмента в РФ |
+| **Внешний колоночный OLAP (`DuckDB` / `ClickHouse`)** | Вся аналитика идёт через `SemanticQuery` + инкрементальные `rpt_rollup` в PG 19 / SQLite + крейт `crates/aifina-rs/crates/aifina-olap` | Объём журнала одного холдинга `> 10–50 млн` строк `fin_journal_line` или `p95` многомерной ОСВ `> 1.5 с` |
+| **Выделенный брокер событий (`NATS JetStream`)** | Транзакционный Outbox (`sync_outbox` / `cp_aifina_export_cursors`) + коалесценция сигналов `org.radar.signal.v1` | Входящий поток `> 500` финансовых фактов/сек от внешних касс и биллингов |
+| **Песочницы сторонних вендоров `RegHub` (`WASI 0.2` / `bwrap`)** | 4-рубежный `KillSwitchSnapshot` (`< 5 мс`) + крейт `aifina-wasm-host` и `aifina-sidecar` (`bwrap --unshare-net --tmpfs /run`) | Открытие маркетплейса `RegHub` для загрузки серверного кода независимых внешних разработчиков (Phase 12) |
+| **Прямой статус оператора ЭДО / Отчётности ФНС** | Единые порты интеграции со спецоператорами (Диадок / СБИС / Контур / Астрал) и крейт `aifina-crypto-gost` | Достижение коммерчески оправданной базы подписчиков для собственной операторской аккредитации ФНС |
+| **Страновые пакеты ЕАЭС/СНГ (`KZ`, `BY`, `UZ`)** | 100% страно-нейтральное ядро (`no_tax_literals`, `ref_jurisdiction`, `party_identifier`, IAS 21 валюты, `.atcp` по юрисдикции) | Подтверждённый коммерческий спрос после релиза базового эшелона `M1` в РФ |

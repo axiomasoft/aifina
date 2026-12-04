@@ -1,0 +1,794 @@
+{
+  "schema": "aifina.statutory.vector_suite.v1",
+  "suiteId": "02_usn_15pct_3condition_fifo_lattice",
+  "title": "УСН «Доходы минус расходы» 15% (228-ФЗ порог 20 млн ₽, коммутативная BigInt-решётка 3 условий min(P_cum/G_tot, S_cum/Q_rec) и раздельные строки КУДиР при НДС 5%)",
+  "atcpPackRef": "ru-federal-2026@2026.4.1",
+  "commutativityProofSummary": {
+    "lotQtyMicro": 100000000,
+    "lotNetCostMinor": 33333333,
+    "partialPayment60PctMinor": 20000000,
+    "soldQty70PcsMicro": 70000000,
+    "permARecognizedExpenseMinor": 20000000,
+    "permBRecognizedExpenseMinor": 20000000,
+    "commutativityDifferenceMinor": 0
+  },
+  "vectors": [
+    {
+      "vectorId": "USN15-LAT-PERM-A-001",
+      "title": "Перестановка A: Приход партии 100 шт. (333 333,33 ₽) -> Частичная оплата поставщику 60% (200 000,00 ₽) -> Реализация 70 шт.",
+      "legalProvenance": [
+        {
+          "actKind": "FZ",
+          "number": "228-ФЗ",
+          "date": "2026-07-04",
+          "clause": "ст. 145 НК РФ: порог освобождения от НДС на УСН зафиксирован на уровне 20 000 000 ₽ на 2026–2029 гг."
+        },
+        {
+          "actKind": "NK_RF",
+          "number": "ст. 346.16 п. 1 пп. 23, ст. 346.17 п. 2 пп. 2",
+          "date": "2026-01-01",
+          "clause": "Признание расходов на покупные товары по мере пересечения 3 условий: оприходование, оплата поставщику и реализация покупателю"
+        }
+      ],
+      "orgProfile": {
+        "taxRegime": "USN_INCOME_MINUS_EXPENSE_15",
+        "vatMode": "EXEMPT_ART145_20M",
+        "currency": "RUB"
+      },
+      "inputEvents": [
+        {
+          "seq": 1,
+          "date": "2026-03-05",
+          "kind": "RECEIPT",
+          "docNo": "ТОРГ12-101",
+          "qtyMicro": 100000000,
+          "costMinor": 33333333
+        },
+        {
+          "seq": 2,
+          "date": "2026-03-10",
+          "kind": "PAY_SUPPLIER",
+          "docNo": "ПП-310",
+          "amountMinor": 20000000
+        },
+        {
+          "seq": 3,
+          "date": "2026-03-18",
+          "kind": "SELL_GOODS",
+          "docNo": "УПД-501",
+          "qtyMicro": 70000000,
+          "saleGrossMinor": 35000000
+        }
+      ],
+      "postings": [
+        {
+          "entrySeq": 1,
+          "economicDate": "2026-03-05",
+          "docRef": "ТОРГ12-101",
+          "description": "Оприходование партии 100 шт. по цене 3 333,3333 ₽/шт.",
+          "totalDebitMinor": 33333333,
+          "totalCreditMinor": 33333333,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "41.01",
+              "amountMinor": 33333333
+            },
+            {
+              "side": "CR",
+              "account": "60.01",
+              "amountMinor": 33333333
+            }
+          ]
+        },
+        {
+          "entrySeq": 2,
+          "economicDate": "2026-03-10",
+          "docRef": "ПП-310",
+          "description": "Частичная постоплата поставщику 60% (200 000,00 ₽)",
+          "totalDebitMinor": 20000000,
+          "totalCreditMinor": 20000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "60.01",
+              "amountMinor": 20000000
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 20000000
+            }
+          ]
+        },
+        {
+          "entrySeq": 3,
+          "economicDate": "2026-03-18",
+          "docRef": "УПД-501",
+          "description": "Реализация 70 шт. покупателю и кассовая оплата 350 000,00 ₽",
+          "totalDebitMinor": 93333333,
+          "totalCreditMinor": 93333333,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "62.01",
+              "amountMinor": 35000000
+            },
+            {
+              "side": "CR",
+              "account": "90.01.1",
+              "amountMinor": 35000000
+            },
+            {
+              "side": "DR",
+              "account": "90.02.1",
+              "amountMinor": 23333333
+            },
+            {
+              "side": "CR",
+              "account": "41.01",
+              "amountMinor": 23333333
+            },
+            {
+              "side": "DR",
+              "account": "51",
+              "amountMinor": 35000000
+            },
+            {
+              "side": "CR",
+              "account": "62.01",
+              "amountMinor": 35000000
+            }
+          ]
+        }
+      ],
+      "expectedRegistersAndDeclarations": {
+        "latticeStepTrace": [
+          {
+            "eventSeq": 1,
+            "date": "2026-03-05",
+            "triggerDoc": "ТОРГ12-101",
+            "limitingFactor": "SUPPLIER_PAYMENT",
+            "pCumMinor": 0,
+            "sCumMicro": 0,
+            "deltaGoodsCostMinor": 0,
+            "deltaInputVatMinor": 0
+          },
+          {
+            "eventSeq": 2,
+            "date": "2026-03-10",
+            "triggerDoc": "ПП-310",
+            "limitingFactor": "CUSTOMER_REALIZATION",
+            "pCumMinor": 20000000,
+            "sCumMicro": 0,
+            "deltaGoodsCostMinor": 0,
+            "deltaInputVatMinor": 0
+          },
+          {
+            "eventSeq": 3,
+            "date": "2026-03-18",
+            "triggerDoc": "УПД-501",
+            "limitingFactor": "SUPPLIER_PAYMENT",
+            "pCumMinor": 20000000,
+            "sCumMicro": 70000000,
+            "deltaGoodsCostMinor": 20000000,
+            "deltaInputVatMinor": 0
+          }
+        ],
+        "kudirSection1": [
+          {
+            "date": "2026-03-18",
+            "docRef": "УПД-501 / ПП-вх",
+            "col4IncomeMinor": 35000000,
+            "col5ExpenseMinor": 0,
+            "expenseKind": null
+          },
+          {
+            "date": "2026-03-18",
+            "docRef": "УПД-501 (партия ТОРГ12-101, оплата ПП-310)",
+            "col4IncomeMinor": 0,
+            "col5ExpenseMinor": 20000000,
+            "expenseKind": "GOODS_COST_ART346_16_P23"
+          }
+        ],
+        "cumulativeRecognizedExpenseMinor": 20000000,
+        "unrecognizedPaidOrSoldRemainderMinor": 13333333
+      }
+    },
+    {
+      "vectorId": "USN15-LAT-PERM-B-002",
+      "title": "Перестановка B (коммутативная пара к A): Аванс поставщику 60% (200 000,00 ₽) -> Приход партии 100 шт. (333 333,33 ₽) -> Реализация 70 шт.",
+      "legalProvenance": [
+        {
+          "actKind": "FZ",
+          "number": "228-ФЗ",
+          "date": "2026-07-04",
+          "clause": "ст. 145 НК РФ (освобождение от НДС при доходе <= 20 млн ₽)"
+        },
+        {
+          "actKind": "NK_RF",
+          "number": "ст. 346.16 п. 1 пп. 23, ст. 346.17 п. 2 пп. 2",
+          "date": "2026-01-01",
+          "clause": "Инвариантность итогового расхода КУДиР относительно перестановки аванса и оприходования без перепроведения"
+        }
+      ],
+      "orgProfile": {
+        "taxRegime": "USN_INCOME_MINUS_EXPENSE_15",
+        "vatMode": "EXEMPT_ART145_20M",
+        "currency": "RUB"
+      },
+      "inputEvents": [
+        {
+          "seq": 1,
+          "date": "2026-03-02",
+          "kind": "PAY_SUPPLIER",
+          "docNo": "ПП-302-АВ",
+          "amountMinor": 20000000
+        },
+        {
+          "seq": 2,
+          "date": "2026-03-05",
+          "kind": "RECEIPT",
+          "docNo": "ТОРГ12-101",
+          "qtyMicro": 100000000,
+          "costMinor": 33333333
+        },
+        {
+          "seq": 3,
+          "date": "2026-03-18",
+          "kind": "SELL_GOODS",
+          "docNo": "УПД-501",
+          "qtyMicro": 70000000,
+          "saleGrossMinor": 35000000
+        }
+      ],
+      "postings": [
+        {
+          "entrySeq": 1,
+          "economicDate": "2026-03-02",
+          "docRef": "ПП-302-АВ",
+          "description": "Перечислен аванс поставщику 60% (200 000,00 ₽)",
+          "totalDebitMinor": 20000000,
+          "totalCreditMinor": 20000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "60.02",
+              "amountMinor": 20000000
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 20000000
+            }
+          ]
+        },
+        {
+          "entrySeq": 2,
+          "economicDate": "2026-03-05",
+          "docRef": "ТОРГ12-101",
+          "description": "Приход партии 100 шт. (333 333,33 ₽) и зачёт выданного аванса 60.02 -> 60.01",
+          "totalDebitMinor": 53333333,
+          "totalCreditMinor": 53333333,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "41.01",
+              "amountMinor": 33333333
+            },
+            {
+              "side": "CR",
+              "account": "60.01",
+              "amountMinor": 33333333
+            },
+            {
+              "side": "DR",
+              "account": "60.01",
+              "amountMinor": 20000000
+            },
+            {
+              "side": "CR",
+              "account": "60.02",
+              "amountMinor": 20000000
+            }
+          ]
+        },
+        {
+          "entrySeq": 3,
+          "economicDate": "2026-03-18",
+          "docRef": "УПД-501",
+          "description": "Реализация 70 шт. покупателю и кассовая оплата 350 000,00 ₽",
+          "totalDebitMinor": 93333333,
+          "totalCreditMinor": 93333333,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "62.01",
+              "amountMinor": 35000000
+            },
+            {
+              "side": "CR",
+              "account": "90.01.1",
+              "amountMinor": 35000000
+            },
+            {
+              "side": "DR",
+              "account": "90.02.1",
+              "amountMinor": 23333333
+            },
+            {
+              "side": "CR",
+              "account": "41.01",
+              "amountMinor": 23333333
+            },
+            {
+              "side": "DR",
+              "account": "51",
+              "amountMinor": 35000000
+            },
+            {
+              "side": "CR",
+              "account": "62.01",
+              "amountMinor": 35000000
+            }
+          ]
+        }
+      ],
+      "expectedRegistersAndDeclarations": {
+        "latticeStepTrace": [
+          {
+            "eventSeq": 1,
+            "date": "2026-03-02",
+            "triggerDoc": "ПП-302-АВ",
+            "limitingFactor": "AWAITING_GOODS_RECEIPT",
+            "pCumMinor": 20000000,
+            "sCumMicro": 0,
+            "deltaGoodsCostMinor": 0,
+            "deltaInputVatMinor": 0
+          },
+          {
+            "eventSeq": 2,
+            "date": "2026-03-05",
+            "triggerDoc": "ТОРГ12-101",
+            "limitingFactor": "CUSTOMER_REALIZATION",
+            "pCumMinor": 20000000,
+            "sCumMicro": 0,
+            "deltaGoodsCostMinor": 0,
+            "deltaInputVatMinor": 0
+          },
+          {
+            "eventSeq": 3,
+            "date": "2026-03-18",
+            "triggerDoc": "УПД-501",
+            "limitingFactor": "SUPPLIER_PAYMENT",
+            "pCumMinor": 20000000,
+            "sCumMicro": 70000000,
+            "deltaGoodsCostMinor": 20000000,
+            "deltaInputVatMinor": 0
+          }
+        ],
+        "kudirSection1": [
+          {
+            "date": "2026-03-18",
+            "docRef": "УПД-501 / ПП-вх",
+            "col4IncomeMinor": 35000000,
+            "col5ExpenseMinor": 0,
+            "expenseKind": null
+          },
+          {
+            "date": "2026-03-18",
+            "docRef": "УПД-501 (партия ТОРГ12-101, аванс ПП-302-АВ)",
+            "col4IncomeMinor": 0,
+            "col5ExpenseMinor": 20000000,
+            "expenseKind": "GOODS_COST_ART346_16_P23"
+          }
+        ],
+        "cumulativeRecognizedExpenseMinor": 20000000,
+        "exactMatchWithPermADeltaMinor": 0
+      }
+    },
+    {
+      "vectorId": "USN15-VAT5-SEPARATE-LINES-003",
+      "title": "УСН 15% со спецставкой НДС 5% (доход > 20 млн ₽ по 228-ФЗ): покупка у поставщика на ОСНО с входным НДС 22% и эмиссия двух раздельных строк (товар пп. 23 + входной НДС пп. 8) в Графе 5 КУДиР",
+      "legalProvenance": [
+        {
+          "actKind": "FZ",
+          "number": "228-ФЗ",
+          "date": "2026-07-04",
+          "clause": "Переход на НДС 5% с 1-го числа месяца, следующего за месяцем превышения порога 20 000 000 ₽"
+        },
+        {
+          "actKind": "FZ",
+          "number": "425-ФЗ",
+          "date": "2025-11-28",
+          "clause": "п. 8 ст. 164, пп. 3 п. 2 ст. 170, пп. 8 и пп. 23 п. 1 ст. 346.16 НК РФ (невозмещаемый входной НДС 22% при спецставке 5% отражается отдельной строкой расходов КУДиР по мере реализации и оплаты товаров)"
+        }
+      ],
+      "orgProfile": {
+        "taxRegime": "USN_INCOME_MINUS_EXPENSE_15",
+        "vatMode": "USN_SPECIAL_5PCT",
+        "currency": "RUB"
+      },
+      "inputEvents": [
+        {
+          "seq": 1,
+          "date": "2026-08-03",
+          "kind": "RECEIPT",
+          "docNo": "УПД-ВХ-801",
+          "qtyMicro": 100000000
+        },
+        {
+          "seq": 2,
+          "date": "2026-08-06",
+          "kind": "PAY_SUPPLIER",
+          "docNo": "ПП-806",
+          "amountMinor": 7320000
+        },
+        {
+          "seq": 3,
+          "date": "2026-08-14",
+          "kind": "SELL_GOODS",
+          "docNo": "УПД-ИСХ-814",
+          "qtyMicro": 40000000
+        },
+        {
+          "seq": 4,
+          "date": "2026-08-21",
+          "kind": "SELL_GOODS",
+          "docNo": "УПД-ИСХ-821",
+          "qtyMicro": 30000000
+        },
+        {
+          "seq": 5,
+          "date": "2026-08-28",
+          "kind": "PAY_SUPPLIER",
+          "docNo": "ПП-828",
+          "amountMinor": 4880000
+        },
+        {
+          "seq": 6,
+          "date": "2026-08-31",
+          "kind": "SELL_GOODS",
+          "docNo": "УПД-ИСХ-831",
+          "qtyMicro": 30000000
+        }
+      ],
+      "postings": [
+        {
+          "entrySeq": 1,
+          "economicDate": "2026-08-03",
+          "docRef": "УПД-ВХ-801",
+          "description": "Приход 100 шт. (нетто 100 000 ₽ + невозмещаемый НДС 22% 22 000 ₽ = 122 000 ₽ в себестоимость ФСБУ 5)",
+          "totalDebitMinor": 12200000,
+          "totalCreditMinor": 12200000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "41.01",
+              "amountMinor": 12200000
+            },
+            {
+              "side": "CR",
+              "account": "60.01",
+              "amountMinor": 12200000
+            }
+          ]
+        },
+        {
+          "entrySeq": 2,
+          "economicDate": "2026-08-06",
+          "docRef": "ПП-806",
+          "description": "Частичная оплата поставщику 60% (73 200,00 ₽)",
+          "totalDebitMinor": 7320000,
+          "totalCreditMinor": 7320000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "60.01",
+              "amountMinor": 7320000
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 7320000
+            }
+          ]
+        },
+        {
+          "entrySeq": 3,
+          "economicDate": "2026-08-14",
+          "docRef": "УПД-ИСХ-814",
+          "description": "Реализация 40 шт. за 84 000,00 ₽ (в т.ч. НДС 5% = 4 000,00 ₽) с оплатой",
+          "totalDebitMinor": 22080000,
+          "totalCreditMinor": 22080000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "62.01",
+              "amountMinor": 8400000
+            },
+            {
+              "side": "CR",
+              "account": "90.01.1",
+              "amountMinor": 8400000
+            },
+            {
+              "side": "DR",
+              "account": "90.03",
+              "amountMinor": 400000
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 400000
+            },
+            {
+              "side": "DR",
+              "account": "90.02.1",
+              "amountMinor": 4880000
+            },
+            {
+              "side": "CR",
+              "account": "41.01",
+              "amountMinor": 4880000
+            },
+            {
+              "side": "DR",
+              "account": "51",
+              "amountMinor": 8400000
+            },
+            {
+              "side": "CR",
+              "account": "62.01",
+              "amountMinor": 8400000
+            }
+          ]
+        },
+        {
+          "entrySeq": 4,
+          "economicDate": "2026-08-21",
+          "docRef": "УПД-ИСХ-821",
+          "description": "Реализация 30 шт. за 63 000,00 ₽ (в т.ч. НДС 5% = 3 000,00 ₽) с оплатой",
+          "totalDebitMinor": 16560000,
+          "totalCreditMinor": 16560000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "62.01",
+              "amountMinor": 6300000
+            },
+            {
+              "side": "CR",
+              "account": "90.01.1",
+              "amountMinor": 6300000
+            },
+            {
+              "side": "DR",
+              "account": "90.03",
+              "amountMinor": 300000
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 300000
+            },
+            {
+              "side": "DR",
+              "account": "90.02.1",
+              "amountMinor": 3660000
+            },
+            {
+              "side": "CR",
+              "account": "41.01",
+              "amountMinor": 3660000
+            },
+            {
+              "side": "DR",
+              "account": "51",
+              "amountMinor": 6300000
+            },
+            {
+              "side": "CR",
+              "account": "62.01",
+              "amountMinor": 6300000
+            }
+          ]
+        },
+        {
+          "entrySeq": 5,
+          "economicDate": "2026-08-28",
+          "docRef": "ПП-828",
+          "description": "Окончательная доплата поставщику 40% (48 800,00 ₽)",
+          "totalDebitMinor": 4880000,
+          "totalCreditMinor": 4880000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "60.01",
+              "amountMinor": 4880000
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 4880000
+            }
+          ]
+        },
+        {
+          "entrySeq": 6,
+          "economicDate": "2026-08-31",
+          "docRef": "УПД-ИСХ-831",
+          "description": "Реализация оставшихся 30 шт. за 63 000,00 ₽ (в т.ч. НДС 5% = 3 000,00 ₽) с оплатой",
+          "totalDebitMinor": 16560000,
+          "totalCreditMinor": 16560000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "62.01",
+              "amountMinor": 6300000
+            },
+            {
+              "side": "CR",
+              "account": "90.01.1",
+              "amountMinor": 6300000
+            },
+            {
+              "side": "DR",
+              "account": "90.03",
+              "amountMinor": 300000
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 300000
+            },
+            {
+              "side": "DR",
+              "account": "90.02.1",
+              "amountMinor": 3660000
+            },
+            {
+              "side": "CR",
+              "account": "41.01",
+              "amountMinor": 3660000
+            },
+            {
+              "side": "DR",
+              "account": "51",
+              "amountMinor": 6300000
+            },
+            {
+              "side": "CR",
+              "account": "62.01",
+              "amountMinor": 6300000
+            }
+          ]
+        }
+      ],
+      "expectedRegistersAndDeclarations": {
+        "latticeStepTrace": [
+          {
+            "eventSeq": 1,
+            "date": "2026-08-03",
+            "triggerDoc": "УПД-ВХ-801",
+            "limitingFactor": "SUPPLIER_PAYMENT",
+            "pCumMinor": 0,
+            "sCumMicro": 0,
+            "deltaGoodsCostMinor": 0,
+            "deltaInputVatMinor": 0
+          },
+          {
+            "eventSeq": 2,
+            "date": "2026-08-06",
+            "triggerDoc": "ПП-806",
+            "limitingFactor": "CUSTOMER_REALIZATION",
+            "pCumMinor": 7320000,
+            "sCumMicro": 0,
+            "deltaGoodsCostMinor": 0,
+            "deltaInputVatMinor": 0
+          },
+          {
+            "eventSeq": 3,
+            "date": "2026-08-14",
+            "triggerDoc": "УПД-ИСХ-814",
+            "limitingFactor": "CUSTOMER_REALIZATION",
+            "pCumMinor": 7320000,
+            "sCumMicro": 40000000,
+            "deltaGoodsCostMinor": 4000000,
+            "deltaInputVatMinor": 880000
+          },
+          {
+            "eventSeq": 4,
+            "date": "2026-08-21",
+            "triggerDoc": "УПД-ИСХ-821",
+            "limitingFactor": "SUPPLIER_PAYMENT",
+            "pCumMinor": 7320000,
+            "sCumMicro": 70000000,
+            "deltaGoodsCostMinor": 2000000,
+            "deltaInputVatMinor": 440000
+          },
+          {
+            "eventSeq": 5,
+            "date": "2026-08-28",
+            "triggerDoc": "ПП-828",
+            "limitingFactor": "CUSTOMER_REALIZATION",
+            "pCumMinor": 12200000,
+            "sCumMicro": 70000000,
+            "deltaGoodsCostMinor": 1000000,
+            "deltaInputVatMinor": 220000
+          },
+          {
+            "eventSeq": 6,
+            "date": "2026-08-31",
+            "triggerDoc": "УПД-ИСХ-831",
+            "limitingFactor": "SUPPLIER_PAYMENT",
+            "pCumMinor": 12200000,
+            "sCumMicro": 100000000,
+            "deltaGoodsCostMinor": 3000000,
+            "deltaInputVatMinor": 660000
+          }
+        ],
+        "kudirGraph5SeparateLines": [
+          {
+            "date": "2026-08-14",
+            "lineKind": "GOODS_COST",
+            "clause": "пп. 23 п. 1 ст. 346.16 НК РФ",
+            "col5ExpenseMinor": 4000000
+          },
+          {
+            "date": "2026-08-14",
+            "lineKind": "INPUT_VAT",
+            "clause": "пп. 8 п. 1 ст. 346.16 НК РФ",
+            "col5ExpenseMinor": 880000
+          },
+          {
+            "date": "2026-08-21",
+            "lineKind": "GOODS_COST",
+            "clause": "пп. 23 п. 1 ст. 346.16 НК РФ",
+            "col5ExpenseMinor": 2000000
+          },
+          {
+            "date": "2026-08-21",
+            "lineKind": "INPUT_VAT",
+            "clause": "пп. 8 п. 1 ст. 346.16 НК РФ",
+            "col5ExpenseMinor": 440000
+          },
+          {
+            "date": "2026-08-28",
+            "lineKind": "GOODS_COST",
+            "clause": "пп. 23 п. 1 ст. 346.16 НК РФ",
+            "col5ExpenseMinor": 1000000
+          },
+          {
+            "date": "2026-08-28",
+            "lineKind": "INPUT_VAT",
+            "clause": "пп. 8 п. 1 ст. 346.16 НК РФ",
+            "col5ExpenseMinor": 220000
+          },
+          {
+            "date": "2026-08-31",
+            "lineKind": "GOODS_COST",
+            "clause": "пп. 23 п. 1 ст. 346.16 НК РФ",
+            "col5ExpenseMinor": 3000000
+          },
+          {
+            "date": "2026-08-31",
+            "lineKind": "INPUT_VAT",
+            "clause": "пп. 8 п. 1 ст. 346.16 НК РФ",
+            "col5ExpenseMinor": 660000
+          }
+        ],
+        "totalsVerification": {
+          "kudirCol4NetIncomeExclVat5Minor": 20000000,
+          "kudirCol5TotalGoodsCostMinor": 10000000,
+          "kudirCol5TotalInputVatMinor": 2200000,
+          "kudirTaxBase15PctMinor": 7800000,
+          "usn15TaxPayableMinor": 1170000,
+          "vat5Payable68_02Minor": 1000000,
+          "closing41_01Minor": 0,
+          "closing60_01Minor": 0
+        }
+      }
+    }
+  ]
+}

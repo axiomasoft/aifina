@@ -1,0 +1,400 @@
+# Домен 04: Первичные документы РФ 2026+, ЮЗЭДО, ГОСТ УКЭП, МЧД 003, OCR/Анти-BEC и архив 402-ФЗ
+
+> **Кластер решений:** `ADR-033 .. ADR-037` (см. [05-edo-ukep-archive-and-bank-treasury.md](../decisions/05-edo-ukep-archive-and-bank-treasury.md), [01-platform-stack-rust-and-3-contours.md](../decisions/01-platform-stack-rust-and-3-contours.md), [DECISIONS.md](../DECISIONS.md))
+> **Связанные спецификации:** [S01-database-schema-parity-and-rls-matrix.md](../specs/S01-database-schema-parity-and-rls-matrix.md), [03-tax-fsbu-ens-bank-and-edo-tables.md](../specs/ddl/03-tax-fsbu-ens-bank-and-edo-tables.md), [03-bank-sbp-acquiring-edo-upd503-and-1c-migration.md](../specs/flows/03-bank-sbp-acquiring-edo-upd503-and-1c-migration.md), [03-atcp-v2-axioma-ir-and-tks-edo-ports.md](../specs/contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md), [01-abilities-roles-and-active-persona-matrix.md](../specs/access/01-abilities-roles-and-active-persona-matrix.md), [01-formal-accounting-and-tax-invariants.md](../specs/safety/01-formal-accounting-and-tax-invariants.md), [02-statutory-golden-vectors-and-xsd-ks-harness.md](../specs/safety/02-statutory-golden-vectors-and-xsd-ks-harness.md)
+> **Закрываемые развилки и коллизии:** `DF-02`, `DF-10`, `DF-11`, `DF-14`, `C-01`, `C-14`, `C-16`, `C-18`.
+
+---
+
+## 1. Владение модулей, архитектура 3 контуров и модель данных домена
+
+### 1.1. Границы ответственности пакетов (`axioma_docs`, `axioma_edo`, `aifina-rs`, `Vaulter`, `KnowKit`/`AgentHub`)
+
+Подсистема первичных учётных документов РФ 2026+, мультиоператорного юридически значимого электронного документооборота (ЮЗЭДО), квалифицированной электронной подписи ГОСТ, машиночитаемых доверенностей МЧД `003`, потокового распознавания сканов и архива 402-ФЗ построена на строгом разделении доменного учёта в Dart (`^3.13.0`) и детерминированных системных крейтов `crates/aifina-rs/` (`ADR-001`, `ADR-002`):
+
+| Контур / Пакет | Статус | Зона владения и живые точки интеграции |
+|---|---|---|
+| `packages/axioma_docs` (`modules/sales-purchases-edo`: слой первички и архива) | `[NEW]` | Каноническая модель 17 видов первичных документов РФ, паттерн `Recorder` с тремя датами ФСБУ 27/2021 (`document_date`, `economic_date`, `posted_at`), правило стыка кварталов НДС, контроль прослеживаемости РНПТ и маркировки Честный ЗНАК, детерминированные пост-фильтры OCR (`ArithmeticIntegrityChecker`, `AntiFraudEngine`, `SupplierItemMatcher`, `DedupEngine`), `RetentionPolicyCalculator`, суррогатный `PII Vault` (152-ФЗ) и автоответчик по ст. 93 НК РФ `TaxDemandResponder`. |
+| `packages/axioma_edo` (`modules/sales-purchases-edo`: слой ЮЗЭДО, УКЭП и МЧД) | `[NEW]` | Адаптеры мультиоператорного шлюза `DiadocAdapter` (v3/v4/v8), `SabyAdapter` (JSON-RPC 2.0 с 4-компонентным курсором), `EpdAdapter` (ГИС ЭПД ЭТрН `Т1–Т6`) и `OfflinePackageEdoAdapter` (Air-Gap ZIP); политика переходных окон ФНС (`2026-01-01` и `2027-01-11`), клиентские реализации `GostSignerPort` (Web MV3 / Desktop FFI PKCS#11 / Mobile NFC / Госключ / Cloud DSS) и 7-шаговый `MchdValidatorService`. |
+| `packages/aifina_ports` (`DocumentRenderPort`, `EdoProviderPort`, `GostSignerPort`, `CadesEnhancerPort`, `FileCustodyPort`, `OcrPort`, `TabularParserPort`, `EgressPort`) | `[NEW]` | Чистые доменные контракты без платформенных зависимостей (`0` `dart:ffi` и `0` `if (isCloud)` внутри бизнес-правил), обеспечивающие 100% расчётный паритет между `Cloud SaaS`, `Local Server On-Prem` и `Standalone Desktop` (`sqlite3mc 2.7.1`). |
+| `crates/aifina-render` (`Rust 1.99.1`, Edition 2024) | `[NEW]` | Библиотечный компилятор `Typst 0.15.1` (`AifinaTypstWorld` в RAM со шрифтами и шаблонами `.typ` из `.atcp`, профили `PDF/A-2u` и гибридный `PDF/A-3u` со вложенным XML, барьер `RenderSignaturePolicyGuard`, генератор векторных QR ГОСТ `ST00012` / СБП / `PDF417`, нормализатор 8-bit grayscale сканов `<= 60 МБ` для ИФНС) + однопроходный потоковый упаковщик `StreamingOoxmlWriter` (ZIP64 `.xlsx` в `1.58 MiB` RAM `O(1)`). |
+| `crates/aifina-xml-xsd` (`Rust 1.99.1`, Edition 2024) | `[NEW]` | Детерминированная сериализация и XSD-валидация форматов ФНС в кодировке `windows-1251` (`quick-xml = "0.37"` + `encoding_rs = "0.8"`): УПД `5.03` со строкой `5б`, УКД `5.02` / `5.01`, Счёт `5.01`, ЭТрН `Т1–Т6`, Универсальные сообщения `1999..4003`, МЧД `003` (`EMCHD_1`), опись `ON_DOCNPNO 5.03` и транспортный контейнер КНД `1184076`; безопасный разбор прайсов/накладных `.xlsx/.xls/.xlsb` на `calamine = "=0.26.1"`. |
+| `crates/aifina-crypto-gost` (`Rust 1.99.1`, Edition 2024) | `[NEW]` | Реализация и обвязка ГОСТ Р 34.10-2012 (256/512 бит) и ГОСТ Р 34.11-2012 («Стрибог», OID ТК26 по RFC 9215), серверное доусиление `CadesEnhancerService` (`CAdES-BES -> CAdES-X Long Type 1`), плановая архивная перештамповка `ArchivalRestamperJob` (`CAdES-X Long Type 1 -> CAdES-A`), криптопроверка `EMCHD_1.xml` и локальный мост к `PKCS#11` (`librtpkcs11ecp` / КриптоПро CSP) + демон `aifina-crypto-bridge`. |
+| `packages/vaulter` (`76` таблиц `v_*`) | `[EXISTING SDK]` + `[UPSTREAM PR]` | Контентно-адресуемое хранилище CAS с шифрованием чанков `XChaCha20-Poly1305`, потоковым антивирусом ClamAV `>= 1.5.5`, неизменяемой записью S3 `If-None-Match: "*"` и сервисом **WORM Legal Hold `NodeDeletionGuard`**, возвращающим `HTTP 423 Locked` на любую попытку удаления до истечения `retention_until` (в On-Prem и Standalone — зеркальные адаптеры CAS с триггером БД `BEFORE DELETE`). |
+| `packages/knowkit` + `packages/agenthub` + `packages/proxyma` | `[EXISTING SDK]` + `[UPSTREAM PR]` | В `knowkit` (`64` таблицы): конвейер `Docling` (`docling-layout-heron` + `TableFormer ACCURATE`) + `Tesseract 5 RU/EN` + векторный индекс номенклатуры `pgvector` (расширяется фильтром скрытых PDF-спанов и HSV-фильтром синих печатей). В `agenthub`: изолированная песочница `bwrap --unshare-net --tmpfs /run` и маршрутизация VLM-моделей. В `proxyma`: ГОСТ TLS/mTLS, GCRA и SSRF IP-pinning к шлюзам Диадока, СБИС, ГИС ЭПД, ГИС МТ и ЦПРР ФНС. |
+| `packages/erp-sdk` (`axioma_data`, `axioma_finance`, `axioma_tax`, `axioma_regcontent`, `axioma_authz`, `axioma_mcp`, `axioma_agentools`) | `[EXISTING SDK]` | Живые таблицы `doc_document`, `doc_line`, `doc_draft_entry`, `doc_attachment`, `party_party`, `party_identifier` (`edo.participant_id`), `fin_journal_entry` / `fin_journal_line`, `VatCalculator`, пакеты `.atcp` (`ContentPackService`), аудит чтения ПДн `authz_read_audit`, воркеры `DurableJobStorage` (`sync_authority`) и двухшаговое утверждение `ConfirmationPackage` / `ConfirmationService`. |
+
+```mermaid
+flowchart TB
+    subgraph Inputs["Входящие и исходящие каналы первички"]
+        Edo["Операторы ЮЗЭДО (Диадок v8, СБИС 4-tuple, ГИС ЭПД, Роуминг)"]
+        Ocr["Сканы PDF / Фото / XLSX (Почта, Мессенджеры, Мобильное приложение)"]
+        Eco["Швы экосистемы: FlexCRM (aifina.deal.invoices) и Billium"]
+    end
+
+    subgraph DomainDart["packages/axioma_docs + packages/axioma_edo (Dart ^3.13.0)"]
+        Hdr["Каноническое ядро doc_primary_* (3 даты ФСБУ 27/2021, N 26.11, int64 копейки)"]
+        Guard["Post-OCR Verifiers: BigInt 10^11 + AntiFraud BEC + DedupEngine"]
+        Mchd["7-шаговый MchdValidatorService (ЦПРР 3-tuple, TTL=0 для ACTIVE)"]
+        Arc["RetentionPolicyCalculator (5-75 лет) + PII Vault 152-ФЗ + TaxDemandResponder"]
+    end
+
+    subgraph RustCrates["crates/aifina-rs (FFI в Desktop/On-Prem | Axum Sidecar bwrap в Cloud)"]
+        RXml["aifina-xml-xsd (windows-1251: УПД 5.03 стр. 5б, УКД 5.02, УС 1999..4003, ON_DOCNPNO 5.03)"]
+        RRnd["aifina-render (Typst 0.15.1 PDF/A-2u и PDF/A-3u + O(1) ZIP64 XLSX)"]
+        RGost["aifina-crypto-gost (CAdES-BES -> CAdES-X Long Type 1 -> CAdES-A)"]
+    end
+
+    subgraph Storage["Хранение и Учётные книги"]
+        Vault["Vaulter CAS (XChaCha20-Poly1305 + WORM HTTP 423 Legal Hold)"]
+        Ledger["axioma_finance (fin_journal_entry) + axioma_tax (Книги НДС гр. 11а / КУДиР)"]
+    end
+
+    Edo --> Mchd & RXml
+    Ocr --> Guard --> Hdr
+    Eco --> Hdr
+    Hdr --> RXml & RRnd & RGost
+    RXml --> Hdr
+    Hdr --> Ledger
+    Hdr --> Arc --> Vault
+    RGost --> Vault
+```
+
+### 1.2. Контракты доменных портов (`packages/aifina_ports`)
+
+```dart
+enum GostKeySource {
+  webCadesPlugin, webLocalBridge, desktopPkcs11, desktopCsp,
+  mobileRutokenNfc, mobileGoskey, cloudDss,
+}
+enum UniversalMsgCode {
+  receipt1999, poaQuery2007, clarification2999, rejection3999, info4002, structured4003,
+}
+enum SignatureStampMode { none, facsimileAllowedOnlyNonTax, blueEsigStamp }
+
+abstract interface class GostSignerPort {
+  Future<List<SignerCertificateInfo>> listQualifiedCertificates();
+  Future<Uint8List> signDetachedBes({
+    required String operationId,
+    required Uint8List exactContentBytes, // байты windows-1251 XML или PDF/A без перекодирования
+    required String certId,
+    required GostKeySource source,
+    required HumanActorProof humanActorProof,
+  });
+}
+
+abstract interface class CadesEnhancerPort {
+  Future<EnhancedCmsResult> enhanceBesToXLongType1({
+    required Uint8List exactContentBytes,
+    required Uint8List detachedBesCms,
+    MchdThreeTupleRef? mchdRef, // (mchdGuid, issuerInn, representativeInn)
+    required String expectedOrgInn,
+    required String requiredEsnsiCode,
+    required int documentAmountKopecks,
+  });
+  Future<Uint8List> appendArchiveTimestampCadesA({
+    required Uint8List currentXlt1OrCadesA,
+    required Uint8List exactContentBytes,
+  });
+}
+
+abstract interface class EdoProviderPort {
+  Future<PreflightRoutingStatus> checkCounterpartyRouting({
+    required String boxId,
+    required String counterpartyInn,
+    String? counterpartyKpp,
+  });
+  Future<EdoEnvelopeReceipt> sendSellerTitle({
+    required String idempotencyUlid,
+    required String fromBoxId,
+    required String toParticipantId,
+    required String xmlFileName,
+    required Uint8List windows1251Xml,
+    required Uint8List cadesXLongSig,
+    MchdThreeTupleRef? mchdRef,
+  });
+  Future<EdoPatchReceipt> sendBuyerTitle({
+    required String idempotencyUlid,
+    required String boxId,
+    required String externalMessageId,
+    required String parentEntityId,
+    required String xmlFileName,
+    required Uint8List buyerWindows1251Xml,
+    required Uint8List cadesXLongSig,
+    MchdThreeTupleRef? mchdRef,
+    DiscrepancyAttachment? torg2Act,
+  });
+  Future<EdoPatchReceipt> sendUniversalMessage({
+    required String idempotencyUlid,
+    required String boxId,
+    required String externalMessageId,
+    required String parentEntityId,
+    required UniversalMsgCode code,
+    String? textPayload,
+  });
+  Future<EdoEventBatch> pollEvents({
+    required String boxId,
+    required Map<String, Object?> cursorState,
+    int pageSize = 50,
+  });
+}
+
+abstract interface class DocumentRenderPort {
+  Future<RenderedPdfArtifact> renderPdf({
+    required String atcpTemplateId,
+    required Map<String, Object?> canonicalInputsJson,
+    required SignatureStampMode stampMode,
+  });
+  Stream<Uint8List> streamXlsx({
+    required XlsxWorkbookSpec workbookSpec,
+    required Stream<List<XlsxCellValue>> rowsStream,
+  });
+}
+```
+
+### 1.3. Каталог таблиц домена (`SchemaModule('doc_edo')` и `SchemaModule('pii_vault')`)
+
+Все таблицы следуют стандарту `ADR-004` и [00-conventions-types-triggers-and-rls-templates.md](../specs/ddl/00-conventions-types-triggers-and-rls-templates.md): первичные и внутренние внешние ключи — **26-символьные строки Crockford Base32 ULID** (`TEXT COLLATE "C" NOT NULL` в PostgreSQL 19.0 / `TEXT NOT NULL` в SQLite 3 WAL), тенантный столбец `org_id TEXT COLLATE "C" NOT NULL REFERENCES core_organization(id)` защищён `FORCE ROW LEVEL SECURITY` (`current_setting('axioma.org_id', true)`), денежные суммы — строго `BIGINT` копеек, а количества и цены табличной части — целые числа масштаба **`10^11`** (`NUMERIC(28,0)` в PG 19 / строковый `BigInt` в SQLite, покрывающий формат ФНС `N(26.11)` без переполнения `int64` при промежуточном произведении `10^22`). Полный DDL приведён в [03-tax-fsbu-ens-bank-and-edo-tables.md](../specs/ddl/03-tax-fsbu-ens-bank-and-edo-tables.md).
+
+| Таблица | Ключевые колонки и инварианты | Назначение и связь с `erp-sdk` |
+|---|---|---|
+| `doc_primary_header` | `id`, `org_id`, `doc_document_id` (FK `doc_document`), `direction`, `doc_kind` (17 типов), `upd_status` (`1`, `2`), `fns_function`, `fns_format_version` (`5.03`, `5.02`, `5.01`), `document_date`, `economic_date`, `posted_at`, `party_id` (FK `party_party`), `total_net_kopecks`, `total_vat_kopecks`, `total_gross_kopecks` (`CHECK net + vat = gross`), `buyer_accept_code` (`1..3`), `deal_fingerprint`, `journal_entry_id`, `retention_category`, `retention_until`, `litigation_hold` | Единый заголовок первичных документов с разделением трёх дат ФСБУ 27/2021 и горизонтом архивного удержания. |
+| `doc_primary_line` | `id`, `org_id`, `doc_id`, `line_no`, `okei_code`, `qty_scaled_11`, `price_scaled_11`, `before_qty_scaled_11`, `before_price_scaled_11`, `net_kopecks`, `vat_rate_code` (`22%`, `20%`, `10%`, `7%`, `5%`, `0%`, `22/122`, `10/110`, `7/107`, `5/105`, `NONE`), `vat_kopecks`, `gross_kopecks`, `vat_treatment` (`DEDUCTIBLE`, `INCLUDED_IN_COST`, `PROPORTIONAL`, `NOT_APPLICABLE`), `gl_account_code`, `kkt_receipt_meta`, `ocr_bbox_json` | Строки ТМЦ/работ/услуг с точной целочисленной арифметикой `10^11`, авторежимом НДС для УСН 5%/7% и координатами подсветки на скане. |
+| `doc_advance_invoice_link` | `id`, `org_id`, `shipment_doc_id`, `advance_sf_doc_id`, `payment_doc_number`, `payment_doc_date`, `adv_sf_number`, `adv_sf_date`, `adv_sf_rev_no`, `adv_sf_rev_date`, `offset_gross_kopecks`, `offset_vat_kopecks` | Связка `M:N` отгрузочного УПД `5.03` со статусом `1` и зачтённых авансовых счетов-фактур для заполнения обязательной **строки `5б`** и графы `11а` Книги продаж. |
+| `doc_line_marking_trace` | `id`, `org_id`, `doc_line_id`, `rnpt_number` (гр. 11), `trace_okei_code` (гр. 12), `trace_qty_scaled_11` (гр. 13), `trace_net_kopecks` (гр. 14 в рублях и копейках!), `gtin`, `cis_kiz`, `transport_pack_sscc`, `osu_marked_qty`, `prod_batch_code` | Налоговая прослеживаемость импортных товаров (РНПТ) и коды маркировки ГИС МТ «Честный ЗНАК» (поэкземплярный и объёмно-сортовой режимы). |
+| `doc_edo_sync_cursor` | `id`, `org_id`, `provider` (`DIADOC`, `SABY`, `GIS_EPD`), `box_id`, `cursor_state_json`, `universal_msg_cutoff` (`DEFAULT '2027-01-11'`), `UNIQUE(org_id, provider, box_id)` | Персистентное состояние безпотерьного чтения ленты событий оператора ЭДО и флаг отсечки перехода на УС. |
+| `doc_edo_envelope` | `id`, `org_id`, `doc_id`, `provider`, `box_id`, `external_message_id`, `external_entity_id`, `is_roaming`, `roaming_operator_code`, `edo_workflow_state`, `seller_xml_vaulter_uuid`, `buyer_xml_vaulter_uuid`, `last_us_code` (`1999..4003`) | Иммутабельный транспортный конверт ЮЗЭДО / ГИС ЭПД с защитой от дублей `UNIQUE(org_id, provider, box_id, external_message_id, external_entity_id)`. |
+| `doc_edo_signature` | `id`, `org_id`, `envelope_id`, `title_side` (`SELLER`, `BUYER`, `ANNULMENT`, `DEMAND_REPLY`), `cades_profile` (`CADES_BES_STAGED`, `CADES_X_LONG_1`, `CADES_A`), `cert_serial_hex`, `cert_thumbprint_sha1`, `signer_inn`, `signer_pii_id`, `mchd_guid`, `tsp_gen_time`, `tsp_cert_expires_at`, `cms_vaulter_uuid`, `verification_report_json` | Реестр криптографических контейнеров УКЭП с индексом по `tsp_cert_expires_at` для упреждающей перештамповки в `CAdES-A`. |
+| `local_cades_enhance_queue` | `id`, `org_id`, `edo_signature_id`, `content_vaulter_uuid`, `cert_not_after`, `status` (`PENDING_NETWORK`, `ENHANCED`, `EXPIRED_ERROR`) | Офлайн-очередь Standalone/On-Prem для автоматического дообогащения `CAdES-BES` штампами TSP/OCSP при появлении сети без повторного ввода PIN. |
+| `doc_mchd_registry` | `id` (ULID), `org_id`, `mchd_guid` (36-симв. UUID ЦПРР), `issuer_inn`, `issuer_kpp`, `representative_inn`, `representative_snils_hash`, `representative_pii_id`, `format_version` (`'003'`), `valid_from`, `valid_to`, `cprr_status` (`ACTIVE`, `REVOCATION_PENDING`, `REVOKED`, `EXPIRED`), `revocation_filed_at`, `esnsi_authority_codes_json`, `max_amount_kopecks`, `xml_vaulter_uuid`, `sig_vaulter_uuid` | Реестр машиночитаемых доверенностей формата `003` (`EMCHD_1`) с индексацией по 3-кортежу `(mchd_guid, issuer_inn, representative_inn)`. |
+| `doc_archive_manifest` | `id`, `org_id`, `doc_id` (`UNIQUE`), `vaulter_root_node_uuid`, `manifest_blake3`, `artifacts_json`, `retention_until`, `last_fns_submitted_at`, `last_fns_demand_ref` | Юридический манифест архивного пакета в `Vaulter` и учёт ранее представленных в ИФНС документов (п. 5 ст. 93 НК РФ). |
+| `doc_supplier_item_map` | `id`, `org_id`, `supplier_party_id`, `supplier_sku_norm`, `raw_name_blake3`, `mapped_item_id`, `gl_account_code`, `vat_treatment`, `confirmations_count` | Самообучающийся словарь привязки номенклатуры поставщика к справочнику ТМЦ и счетам учёта РСБУ. |
+| `pii_vault_key` и `pii_vault_subject` | `id`, `org_id`, `party_id` (`UNIQUE`), `wrapped_dek_xchacha`, `pii_state` (`ACTIVE`, `RESTRICTED_LEGAL_HOLD`, `SHREDDED`), `ciphertext_core_pii`, `ciphertext_opt_pii`, `effective_retain_till`, `destruction_act_no` | Изолированный сейф персональных данных ФЛ/ИП для разрешения коллизии ст. 21 152-ФЗ и ст. 29 402-ФЗ методом Crypto-Shredding. |
+
+---
+
+## 2. Первичные документы РФ 2026+, маркировка/прослеживаемость и рендеринг `Typst 0.15.1` + `O(1)` `.xlsx`
+
+### 2.1. Спецификация документов 2026+ (Счёт, УПД 5.03 со строкой `5б`, УКД 5.02, ТОРГ-12/Акт, ЭТрН, РНПТ и Честный ЗНАК)
+
+Каждое проведение первичного документа через `Recorder` строго разделяет три темпоральные координаты п. 8 ФСБУ 27/2021 ([03-metadata-ledger-and-zero-reposting.md](../decisions/03-metadata-ledger-and-zero-reposting.md)): `document_date` (дата составления), `economic_date` (реальная дата отгрузки у продавца либо фактического оприходования `ДатаПрин` у покупателя) и `posted_at` (системный штамп записи в `fin_journal_entry`), синхронно обновляя РСБУ, Управленческую книгу и налоговые регистры ([04-tax-fsbu-regcloud-and-ens.md](../decisions/04-tax-fsbu-regcloud-and-ens.md)).
+
+1. **Счёт на оплату (`INVOICE` и XML `ON_CHETOP` 5.01, КНД `1110379`, Приказ ФНС № ЕД-7-26/29@):**
+   - Синхронно экспонируется в карточку сделки `FlexCRM` (`aifina.deal.invoices`) через идемпотентный `CommandStore` (`cmd_receipt`).
+   - На печатном бланке и в карточке клиента кодируются два векторных QR-кода: (а) межбанковский реквизитный код по п. 5.2 ГОСТ Р 56042-2014 `ST00012|Name=...|PersonalAcc=...|BankName=...|BIC=...|CorrespAcc=...|Sum={total_gross_kopecks}|PayeeINN=...|KPP=...|Purpose=...` (поле `Sum` передаётся строго целым числом копеек из `Money.amountMinor`); (б) динамическая ссылка НСПК СБП (`sbp_qrc_id`, освобождённая от НДС эквайринга по пп. 3 п. 3 ст. 149 НК РФ).
+
+2. **УПД версии 5.03 (`ON_NSCHFDOPPR` + `ON_NSCHFDOPPOK`, КНД `1115132`, Приказ ФНС № ЕД-7-26/970@ в ред. № ЕД-7-26/1032@) и обязательная строка `5б`:**
+   - Файл сериализуется крейтом `aifina-xml-xsd` строго в кодировке **`windows-1251`** с каноническим именем `ON_NSCHFDOPPR_A_O_GGGGMMDD_N1_N2_N3_N4_N5_N6_N7.xml`.
+   - **Обязательные реквизиты авансового счёта-фактуры в строке `5б` (ПП РФ от 23.01.2026 № 26, 425-ФЗ и Письмо ФНС № ЕА-4-26/11336@, обязательно с `2026-04-01`):** при выставлении отгрузочного УПД со статусом `1` (`Функция="СЧФДОП"` или `"СЧФ"`), засчитывающего ранее полученную предоплату из `doc_advance_invoice_link`, в дополнение к строке `5` (`СвПРД`: номер и дата платёжного поручения) каждый зачтённый авансовый счёт-фактура выгружается в повторяющийся узел `СвСчФакт/ДопСвФХЖ1/СопрДокФХЖ/РеквДокТип` с константой **`РеквНаимДок="АСЧФ"`**, атрибутами `РеквНомерДок`, `РеквДатаДок` и (если к авансовому СФ выпускалось исправление) `РеквДопСведДок="ИспАСЧФ №{rev_no} от {DD.MM.YYYY}"`. Эти реквизиты автоматически переносятся в новую графу **`11а` Книги продаж** продавца. На УПД со статусом `2` (`ДОП`), авансовые и корректировочные СФ правило строки `5б` не распространяется; у покупателя отсутствие строки `5б` во входящем УПД поставщика вычет НДС не блокирует.
+   - **Реквизиты ИП и ставки НДС 2026+:** устаревшие реквизиты свидетельства ИП заменены на `ОГРНИП` + `ДатаОГРНИП` (таблица 5.36 формата № 970). Поддерживается полная сетка ставок 425-ФЗ из пакета `.atcp`: базовая **`22%`** (расчётная `22/122` / `18,03%`), льготная `10%` (`10/110`), спецставки УСН **`7%`** (`7/107`) и **`5%`** (`5/105`), экспортная/льготная `0%` и `Без НДС` (`NONE`). Если покупатель применяет УСН со ставками `5%` / `7%` или освобождён от НДС по ст. 145 НК РФ (доход `<= 20 млн ₽`), входящий НДС `22%` поставщика автоматически получает `vat_treatment = 'INCLUDED_IN_COST'` и включается в себестоимость ТМЦ/расходов без счёта `19`.
+
+```xml
+<?xml version="1.0" encoding="windows-1251"?>
+<Файл ИдФайл="ON_NSCHFDOPPR_2BM-7701_2BE-7702_20260415_8f14e45f-ceea-467a-9538-1234567890ab_1_1_0_0_0_00"
+      ВерсФорм="5.03" ВерсПрог="AiFina 2.0">
+  <Документ Функция="СЧФДОП" ПоФактХЖ="Документ об отгрузке товаров (выполнении работ)"
+            НаимДокОпр="Универсальный передаточный документ" ДатаИнфПр="15.04.2026" ВремИнфПр="14.20.00">
+    <СвСчФакт НомерДок="412" ДатаДок="15.04.2026">
+      <СвПРД НомерПРД="88" ДатаПРД="10.03.2026"/>
+      <ДопСвФХЖ1 НаимОКВ="Российский рубль" КодОКВ="643">
+        <СопрДокФХЖ>
+          <РеквДокТип РеквНаимДок="АСЧФ" РеквНомерДок="105" РеквДатаДок="10.03.2026"/>
+        </СопрДокФХЖ>
+      </ДопСвФХЖ1>
+    </СвСчФакт>
+  </Документ>
+</Файл>
+```
+
+3. **УКД 5.02 (`ON_NKORSCHFDOPPR`, Приказ ФНС № ЕД-1-26/29@) и частичная приёмка с расхождениями:**
+   - В переходном окне до `2027-03-31` соблюдается симметрия версий: если продавец выставил УКД в формате `5.01` до `2027-03-31`, ответный титул покупателя формируется строго в `5.01` даже при подписании после `2027-04-01`; все новые корректировки с `2027-04-01` создаются исключительно в формате `5.02`.
+   - При выявлении недостачи/брака на складе покупателя (например, принято `92` из `100` шт.) исходный УПД `5.03` не отклоняется: покупатель подписывает титул `ON_NSCHFDOPPOK` с `КодИтога="2"` и ссылкой на электронный акт `ТОРГ-2` в `РеквДокРасх`, оприходует в `fin_journal_entry` и Книге покупок ровно `92` шт. (непринятые `8` шт. — на забалансовый счёт `002`), а система продавца автоматически выпускает **УКД `5.02`** на дельту `-8` шт. с вычетом разницы НДС в Книге покупок продавца (`Дт 68.02 Кт 90.03`).
+
+4. **Бумажные ТОРГ-12 и Акты, Касса, АО-1 и ТТН/ЭТрН ГИС ЭПД:**
+   - Бумажные `PAPER_TORG12`, `PAPER_ACT` и строительные `KS2_KS3` сохраняют юридическую силу при собственноручном подписании и парсятся конвейером §5. В кассовых ордерах `CASH_PKO` / `CASH_RKO` детерминированно блокируется превышение лимита расчётов наличными **`100 000 ₽`** по одному договору между ЮЛ/ИП (Указание ЦБ РФ № 3210-У). В авансовом отчёте `ADVANCE_REPORT` (`АО-1`) QR чека ККТ верифицируется через Мастер-токен организации в ФНС / JSON API ОФД с автозагрузкой товарных строк.
+   - По Федеральному закону № 140-ФЗ с `2026-09-01` перевозки оформляются электронными транспортными накладными (**ЭТрН**) через аккредитованных операторов ИС ЭПД в **ГИС ЭПД** (`EpdAdapter`): логистические титулы `Т1` (грузоотправитель), `Т2` (приём груза перевозчиком), `Т3` (выдача грузополучателю) и `Т4` (перевозчик о сдаче) формируют доказательственную базу реальности сделки по ст. 54.1, 172 и 252 НК РФ, а финансовые титулы стоимости перевозки `Т5` (`ON_TRNACLGROT`) и `Т6` генерируют проводку транспортных расходов `Дт 44 / 26 / 10 Кт 60.01`.
+
+5. **Налоговая прослеживаемость (РНПТ) и маркировка ГИС МТ «Честный ЗНАК»:**
+   - При наличии в документе хотя бы одной прослеживаемой позиции в имени файла выставляется флаг `N2="1"`, заполняются графы `11–13` (`НомТовПрослеж`, `ЕдИзмПрослеж`, `КолВЕдПрослеж`), а графа `14` (`СтТовБезНДСПрослеж`) по ПП РФ № 26 выгружается **строго с рублями и копейками** (для непрослеживаемых товаров на бумажном бланке графы `12–14` не печатаются).
+   - Для маркированных товаров Честный ЗНАК выставляется флаг `N3="1"` и поддерживаются оба нормативных режима Таблицы 5.18 формата № 970: **поэкземплярный учёт** (выгрузка индивидуальных `КИЗ` потребительской упаковки в узел `КИЗ` либо кодов агрегированной транспортной упаковки SSCC в узлы `ИдентТрансУпак` / `НомУпак`) и **объёмно-сортовой учёт (ОСУ)** (`ГТИН` 14 цифр + количество `КолВедМарк` + партия `ПрПартМарк`). Перед отправкой исходящего УПД префлайт-проверка в ГИС МТ сверяет статус `INTRODUCED` и принадлежность кодов `КИЗ` ИНН продавца, предотвращая отказ оператора ЭДО.
+
+6. **Разрешение стыка кварталов (`30 марта` отгрузка vs `3 апреля` приёмка в ЭДО):**
+   - У **Продавца** при отгрузке `2026-03-30` обязанность начислить НДС 22% по п. 1 ст. 167 НК РФ фиксируется строго в **I квартале** (`economic_date = 2026-03-30`, Книга продаж Q1) независимо от апрельской подписи покупателя (если договор предусматривает переход права собственности при приёмке на складе покупателя, `30.03` формируются `Дт 45 Кт 41` и `Дт 76.ОТ Кт 68.02`, а выручка `Дт 62.01 Кт 90.01` признаётся `03.04` по `ДатаПрин`).
+   - У **Покупателя** фактическое поступление товара на склад `2026-04-03` устанавливает в титуле `ON_NSCHFDOPPOK` `ДатаПрин="03.04.2026"` и `economic_date = 2026-04-03` (II квартал). Программный гейт **блокирует** перенос вычета НДС в I квартал по абз. 2 п. 1.1 ст. 172 НК РФ, если `economic_date` оприходования относится ко II кварталу (перенос «до 25 апреля» разрешён только тогда, когда сам товар оприходован на склад до `31 марта` включительно, а электронный УПД подписан до `25 апреля`).
+
+### 2.2. Печатные формы `Typst 0.15.1` (`PDF/A-2u`, гибридный `PDF/A-3u`) и потоковый ZIP64 `.xlsx` в `aifina-render`
+
+Отказ от коммерческого Syncfusion (`D43`) и тяжёлых демонов LibreOffice / Chromium реализован нативным крейтом `crates/aifina-rs/crates/aifina-render` (`ADR-007`):
+- **Герметичный компилятор `Typst 0.15.1` (`SLA < 30 мс p99`):** виртуальное окружение `AifinaTypstWorld` работает целиком в RAM (`PackagePolicy::deny_all()`, `ignore_system_fonts = true`, `0` обращений к ФС и сети). Версионированные шаблоны (`upd_503_pp26.typ`, `ukd_502.typ`, `invoice_qr.typ`, `torg12.typ`, `act.typ`, `ks2_ks3.typ`, `ko1_ko2_ko4.typ`, `ao1.typ`, `kudir_816.typ`, `bfo_fsbu4_2023.typ`) и метрически совместимые кириллические шрифты (`PT Sans`, `PT Serif`, `Liberation Sans`, `JetBrains Mono`) загружаются из подписанного TUF-пакета `.atcp`, а предрассчитанные из `int64` суммы передаются через `sys.inputs` с побайтовым детерминизмом `BLAKE3`.
+- **Два архивных стандарта ISO 19005 (`PDF/A-2u` и гибридный `PDF/A-3u`):** бумажные и внутренние отчёты компилируются в `PDF/A-2u` (полное встраивание глифов и таблиц ToUnicode). Для визуализации документов ЮЗЭДО и гибридных договоров (Приказ ФНС № ЕД-7-26/236@) выпускается контейнер **`PDF/A-3u`**, внутрь которого вызовом `#pdf.attach("ON_NSCHFDOPPR_....xml", mime-type: "application/xml", relationship: "source")` вшиваются точный исходный XML `windows-1251` и откреплённые подписи `.sig`.
+- **Барьер `RenderSignaturePolicyGuard`:** режим `FacsimileAllowed` разрешён исключительно для коммерческого `INVOICE`, а на всех первичных, кассовых и налоговых формах (ст. 169 НК РФ, ст. 9 402-ФЗ) факсимиле физически заблокировано — рендерится синий штамп визуализации `BlueEsigStamp` с серийным номером УКЭП, временем штампа TSP и 36-символьным GUID **МЧД `003`**.
+- **Однопроходный потоковый генератор `StreamingOoxmlWriter` (`ZIP64 .xlsx`, `1.58 MiB` RAM `O(1)`):** выгружает реестры документов, Книги покупок/продаж, КУДиР и ОСВ на `200 000+` строк без построения DOM в памяти. В `Local File Header` (`0x04034b50`) выставляются `Version Needed = 45` и бит `0x0008`, за потоком DEFLATE пишется 24-байтовый `Data Descriptor` с сигнатурой `0x08074b50`, `crc32` и 64-битными размерами; повторяющиеся коды счетов/ставок кэшируются в `LRU(8192)` для `sharedStrings.xml`, а произвольные строки контрагентов пишутся напрямую в узлы `inlineStr` (`is/t`), что структурно исключает CSV/Formula Injection (`=CMD|...`), сохраняя живые иерархические формулы `SUBTOTAL(9, ...)` с предрассчитанным кэшем значений листа.
+
+---
+
+## 3. Мультипровайдерный ЮЗЭДО (`EdoProviderPort`), отмена ТОРГ-12/Акт XML и переход на УС (`2027-01-11`)
+
+### 3.1. Архитектура `EdoProviderPort`: Диадок API, СБИС API и межоператорский роуминг
+
+Для защиты бизнеса от простоев отдельных операторов и исключения платного роуминга при наличии у компании ящиков в обоих сервисах порт `EdoProviderPort` ([03-atcp-v2-axioma-ir-and-tks-edo-ports.md](../specs/contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md)) унифицирует асимметричные протоколы Контур.Диадок и СБИС (Saby) поверх `EgressPort` (`Proxyma` в Cloud SaaS / прямой пиннинг сертификатов Минцифры в On-Prem и Standalone):
+
+| Аспект интеграции | `DiadocAdapter` (Контур.Диадок REST / Protobuf) | `SabyAdapter` (СБИС / Saby JSON-RPC 2.0) | Межоператорский роуминг и `OfflinePackageEdoAdapter` |
+|---|---|---|---|
+| **Модель сущностей и идемпотентность** | Иммутабельные `PostMessage V3` + дописываемые патчи `PostMessagePatch V4`; внутренний ULID команды передаётся в `operationId`; файлы `> 500 КБ` загружаются через `Shelf`. | Граф редакций и действий (`СБИС.ЗаписатьДокумент` -> `СБИС.ПодготовитьДействие` -> `СБИС.ВыполнитьДействие`); ULID передаётся в `Документ.Идентификатор` и `Редакция.Идентификатор`. | В Air-Gap контуре `OfflinePackageEdoAdapter` обменивается криптопакетами `.zip` (`XML windows-1251 + .sig CAdES-X Long + EMCHD_1.xml`). |
+| **Курсор безпотерьного чтения (`EdoSyncWorker`)** | Линейный `GET /V8/GetNewEvents?boxId=...&limit=250&afterIndexKey=...` + `GetDocflows_V4` (`DocflowV5`) + `GetEntityContent V4`. При `HTTP 410 Gone` с `X-Diadoc-ErrorCode` (карантин антивируса оператора) конверт помечается `QUARANTINED_BY_OPERATOR` без зависания курсора. | Метод `СБИС.СписокИзменений` (`РазмерСтраницы = "50"`) со строгим **4-компонентным курсором**: `(ИдентификаторСобытия, ИдентификаторДокумента, ДатаВремяС, НашаОрганизация{ИНН, КПП, КодФилиала})`. По окончании страниц `ДатаВремяС` сдвигается на `ДатаВремяПо - 60 сек.` с дедупликацией по `uq_edo_entity`. | Префлайт `checkCounterpartyRouting` по `party_identifier` (`edo.participant_id`: `2BM-...`, `2BE-...`). При `is_roaming = true` жёстко действует правило **`1 юридический комплект (УПД / УКД) = 1 транспортный конверт`** (исключает отказ роумингового хаба Тензор/Контур при разных статусах документов в пакете). |
+| **Защита от истечения ссылок и асимметрии квитанций** | Все тела XML и `.sig` записываются в `Vaulter` до коммита сдвига `afterIndexKey` в `doc_edo_sync_cursor`. | Временные URL `Вложение.Файл.Ссылка` в СБИС протухают ровно через **30 дней** — воркер скачивает и фиксирует артефакты в `Vaulter` синхронно в момент чтения события. | Учитывается роуминговая асимметрия СБИС: на Титул 1 УС `1999` формируется всегда, на Титул 2 — по флагу запроса внешнего оператора роуминга. |
+
+### 3.2. Деплой переходных регуляторных окон 2026–2027 гг. (отмена ТОРГ-12/Акт XML и отмена ИоП/УоУ)
+
+Конфигурация регуляторных гейтов в `packages/axioma_edo` поставляется из пакета `.atcp` без перекомпиляции бинарников и управляет двумя критическими переходными окнами ФНС России:
+
+1. **Переходное окно отмены XML-форматов ТОРГ-12 и Акта (Приказ ФНС № ЕД-7-26/28@ и переходные регламенты завершения документооборота Приказ № ЕД-7-26/36@):**
+   - С `2026-01-01` утратили силу электронные XML-форматы товарной накладной ТОРГ-12 (Приказ № ММВ-7-10/551@) и акта о выполнении работ/услуг (Приказ № ММВ-7-10/552@).
+   - **Исходящий контур (`OutboundHardGate`):** создание новых исходящих формализованных XML `DP_TOVTORGPR` (`551@`) и `DP_REZRUISP` (`552@`) с датой документа `>= 2026-01-01` заблокировано — система автоматически формирует канонический **УПД `5.03`** со статусом `2` (`Функция="ДОП"`, передаточный документ без счёта-фактуры) либо со статусом `1` (`Функция="СЧФДОП"`). Неформализованные PDF/A-3 акты остаются допустимыми для сделок, не требующих счёта-фактуры и прослеживаемости.
+   - **Входящий и переходный контур (`TransitionalInboundWindow`):** для сделок, отгруженных продавцом до отсечки отмены форматов (или находящихся в незавершённом роуминговом транзите и архивных выгрузках прошлых лет), парсер `aifina-xml-xsd` сохраняет полную поддержку чтения, XSD-валидации, формирования второго титула завершения переходного пакета и выгрузки в ИФНС по ст. 93 НК РФ. Входящий XML `551@`/`552@` с датой составления после закрытия переходного окна переводится в карантин `DEPRECATED_FNS_FORMAT` с автопредложением отправить поставщику запрос уточнения УС `2999` на перевыставление в формате УПД `5.03`.
+
+2. **Отмена подписываемых технологических извещений ИоП/УоУ и переход на Универсальные сообщения с `DualReceiptUntilCutoff = 2027-01-11` (Приказ ФНС № ЕД-7-26/546@):**
+   - Подписываемые УКЭП извещения о получении (`ИоП`) и уведомления об уточнении (`УоУ`) заменяются безподписными транспортабельными XML **Универсальными сообщениями (УС)**, что снимает с бухгалтера ручное подписание технических квитанций токеном.
+   - Параметр `doc_edo_sync_cursor.universal_msg_cutoff` по умолчанию равен **`2027-01-11`** (и может быть сдвинут раньше для конкретного ящика при получении динамического флага `UniversalMessagesStartDate` из `GetDocumentTypes V3` оператора):
+     - **Режим `DUAL_RECEIPT` (`CURRENT_DATE < 2027-01-11`):** при приёме/уточнении документа адаптер формирует совместимую пару `классическое ИоП/УоУ + безподписной XML УС`, гарантируя приём квитанции старыми учётными системами контрагентов в роуминге.
+     - **Режим `US_ONLY` (`CURRENT_DATE >= 2027-01-11`):** генерация устаревших `ИоП` и `УоУ` полностью отключается; обмен служебными статусами идёт исключительно безподписными XML УС: код **`1999`** (подтверждение получения), **`2007`** (запрос/ошибка полномочий МЧД `003`), **`2999`** (требование уточнения реквизитов/цены), **`3999`** (мотивированный отказ от подписания внутри РФ; для трансграничного ЭДО с Республикой Беларусь сохраняется служебное сообщение `BLRAPN`), **`4002`** и **`4003`** (внепроцессные информационные сообщения).
+
+```mermaid
+stateDiagram-v2
+    state "IN_RECEIVED_RAW (Чтение курсора Диадок V8 / СБИС 4-tuple)" as Raw
+    state "IN_ACK_1999 (Запись в Vaulter + УС 1999 [до 2027-01-11 дубль с ИоП])" as Ack
+    state "IN_CRYPTO_MCHD (Проверка CAdES-X Long + 7 шагов МЧД 003 в ЦПРР)" as Check
+    state "IN_HOLD_2007 (Карантин МЧД -> отправка УС 2007, 0 проводок ГК)" as Hold2007
+    state "IN_MATCH_STAGING (Сверка договора, цен N 26.11, РНПТ/КИЗ и Dedup со сканом)" as Match
+    state "IN_CLARIFY_2999 (Расхождение цены/формата -> отправка УС 2999)" as Clarify
+    state "IN_REJECT_3999 (Отказ приёмки -> УС 3999 или Титул КодИтога=3)" as Reject
+    state "IN_POSTED_LEDGER (Подпись ON_NSCHFDOPPOK КодИтога 1 или 2 -> ГК и Книга покупок)" as Posted
+
+    [*] --> Raw
+    Raw --> Ack
+    Ack --> Check
+    Check --> Hold2007 : "МЧД отозвана / просрочена / нет кода ЕСНСИ"
+    Check --> Match : "CAdES-X Long и МЧД 003 валидны"
+    Match --> Clarify : "Ошибка реквизитов или старый XML 551@/552@"
+    Match --> Reject : "Отказ от поставки"
+    Match --> Posted : "Складская приёмка ДатаПрин + УКЭП покупателя"
+```
+
+---
+
+## 4. Split-архитектура ГОСТ УКЭП (`GostSignerPort` → `aifina-crypto-gost`) и 7-шаговый валидатор МЧД `003`
+
+### 4.1. Двухступенчатое подписание УКЭП без передачи закрытого ключа на сервер (`ADR-035`)
+
+Попытка собирать архивную подпись `CAdES-X Long Type 1` на клиентском ПК падает из-за отсутствия клиентских лицензий КриптоПро TSP/OCSP (`0xc2110140`) и блокировки OCSP-портов корпоративными прокси, а хранение голого `CAdES-BES` делает документ неверифицируемым через 15 месяцев после истечения сертификата директора. В AiFina 2.0 утверждена архитектура **`Split CAdES Enhancement`** (при этом все операции вызова УКЭП несут флаг `ai_forbidden = true` в `axioma_authz`):
+
+1. **Ступень 1 — Клиентский `GostSignerPort` (строго откреплённый `CAdES-BES`, `0` сети на клиенте, закрытый ключ никогда не покидает токен/устройство):**
+   - **Браузер (`Flutter Web WASM`):** адаптер к `cadesplugin_api.js` (расширение Chromium **Manifest V3** `nmcades` Native Messaging) + резервный локальный мост `aifina-crypto-bridge` на `127.0.0.1` (проверяет белый список `Origin`, одноразовый серверный JWS-токен `TTL = 60 с` со связанным хэшем Стрибог-256 документа и запрашивает PIN-код в системном окне ОС вне DOM браузера для защиты от XSS/CSRF).
+   - **Настольный клиент (Linux / Astra Linux / Windows / macOS):** прямой вызов из рабочего изолята Dart через `dart:ffi` библиотек **PKCS#11** (`librtpkcs11ecp.so` / `rtPKCS11ECP.dll` / `librtpkcs11ecp.dylib` для сертифицированных ФСБ токенов **Рутокен ЭЦП 3.0** с неизвлекаемым ключом `CKA_TOKEN = TRUE`) и провайдера **КриптоПро CSP 5.0 R3** (`CAPI` / `libssp`). В полностью офлайновом ноутбуке Standalone подпись сохраняется в `local_cades_enhance_queue` со статусом `CADES_BES_STAGED` и автоматически доусиливается при выходе в сеть до наступления `cert_not_after` без повторного ввода PIN (с алертом за 14 суток до истечения сертификата).
+   - **Мобильный контур (`iOS 13+ / Android 7+`) и безтокенные сценарии руководителя:** (а) локальное касание смартфона токеном **Рутокен ЭЦП 3.0 NFC** по ISO 7816 через `MethodChannel` -> `RtPcsc` + `rtpkcs11ecp` (с принудительным занулением буфера PIN в `finally` и поддержкой Рутокен VCR для iPad); (б) приложение **«Госключ»** по REST API ЕПГУ (пуш-запрос по СНИЛС / OID ЕСИА, подписанный обезличенной КЭП ИС с `TTL = 60 с`, окно подписи на смартфоне `24 ч`); (в) **облачный КриптоПро DSS** аккредитованного УЦ / оператора ЭДО с двухфакторным подтверждением на мобильном устройстве владельца ключа (закрытый ключ хранится в HSM УЦ и никогда не передаётся в AiFina).
+
+2. **Ступень 2 — Серверное доусиление `CAdES-BES -> CAdES-X Long Type 1` в `crates/aifina-rs/crates/aifina-crypto-gost`:**
+   - Сервис `CadesEnhancerService` проверяет математическую подпись ГОСТ Р 34.10-2012 (256/512 бит, OID ТК26 `1.2.643.7.1.1.1.1/2` и Стрибог `1.2.643.7.1.1.2.2` по RFC 9215) над точным байтовым массивом `windows-1251` без перекодирования символов.
+   - Через `EgressPort` запрашивает штамп времени RFC 3161 у аккредитованного **TSP**-сервера (`signature-time-stamp`, фиксирующий доверенный момент `T_sig`), собирает цепочку сертификатов по AIA (до 8 звеньев) и подписанные ответы **OCSP / CRL** УЦ ФНС, Казначейства и Минцифры, монтируя полный набор неподписанных атрибутов `.21–.25` ветки `id-aa-ets-*` (ссылки, штамп `CAdES-C`, тела сертификатов и доказательства неотзыва).
+   - **Запрет тихой деградации:** неполный профиль (например, наличие ссылок `.21–.24` без штампа `.25` или недоступность OCSP) жёстко отклоняется ошибкой без понижения до `CAdES-T`; результат на 100% верифицируется эталонной командой `cryptcp -verify -xlongtype1`.
+
+### 4.2. Семишаговый детерминированный валидатор МЧД `003` (`EMCHD_1` ЦПРР ФНС)
+
+Машиночитаемые доверенности обрабатываются в едином формате **версии `003`** (схема `EMCHD_1`, Приказ ФНС № ЕД-7-26/648@ с обязательным составом сведений представителя по Приказу Минцифры № 1001 с `2026-02-01`). На каждом входящем и исходящем подписании `MchdValidatorService` исполняет 7 обязательных шагов:
+
+1. **Верификация контейнера документа:** проверка `CAdES-X Long Type 1` подписи документа, извлечение доверенного штампа времени `T_sig` и атрибутов субъекта сертификата (`ИННФЛ`, `СНИЛС`, при наличии — `ИННЮЛ`).
+2. **Разрешение роли подписанта:** если сертификат принадлежит лицу, действующему без доверенности по ЕГРЮЛ (ЕИО) либо самому ИП, доверенность не требуется; для любого иного физлица наличие МЧД `003` строго обязательно.
+3. **Онлайн-запрос в ЦПРР ФНС по 3-кортежу с `TTL = 0` для `ACTIVE`:** обращение к распределённому реестру `m4d.nalog.gov.ru` / узлу ОЭД выполняется со строгой передачей **трёх обязательных с `2025-06-01` параметров** `(mchd_guid, issuer_inn, representative_inn)`. Активный статус `ACTIVE` **никогда не кэшируется (`TTL = 0`)**, что защищает от приёма документа по доверенности, отозванной за 15 минут до сделки; бессрочно кэшируется только терминальный статус `REVOKED`.
+4. **Криптопроверка самой доверенности:** математическая проверка откреплённой УКЭП ЕИО доверителя (либо УКЭП нотариуса в порядке передоверия ст. 187 ГК РФ) над файлом `EMCHD_1.xml`.
+5. **Сверка субъектов:** побайтовое совпадение `ИННФЛ` и `СНИЛС` сертификата подписанта со сведениями о представителе в `EMCHD_1` (ПДн представителя связываются с `pii_vault_subject`), а также `ИННЮЛ` доверителя — со стороной документа (при смене КПП организации из-за переезда МЧД сохраняет силу, если полномочия не ограничены конкретной старой ИФНС).
+6. **Проверка окна действия и отсутствия отзыва:** контроль `valid_from <= T_sig <= valid_to` и проверка `revocation_filed_at`: если `T_sig >= revocation_filed_at` или статус в ЦПРР равен `REVOCATION_PENDING` / `REVOKED`, исходящее подписание немедленно блокируется ошибкой `MchdRevokedError`, а входящий конверт изолируется в карантине `IN_HOLD_MCHD_2007` с автоотправкой контрагенту УС `2007` и нулевой записью в `fin_journal_entry`.
+7. **Контроль полномочий ЕСНСИ и лимитов сделки:** сверка машиночитаемых кодов полномочий классификатора ЕСНСИ (включая связку кодов **`03, 21, 22`** для сдачи описей и ответов на требования ИФНС без нотариальной доверенности) и проверка суммового потолка `max_amount_kopecks >= total_gross_kopecks`.
+
+---
+
+## 5. Потоковый OCR/VLM конвейер первички (Docling / `AgentHub` Vision, арифметика НДС, анти-BEC и анти-инъекция)
+
+### 5.1. Изоляция недоверенного входа (`taint_source = untrusted_external`), фильтрация печатей и разбор таблиц
+
+Любой входящий PDF-счёт, фото бумажного УПД/ТОРГ-12 из мессенджера или книга `.xlsx` является недоверенным входом (`taint_source = untrusted_external`). Обработка строится по принципу эшелонированной обороны (`ADR-037`):
+1. **Заморозка полномочий строго до чтения первого байта файла:** после проверки чанков в `Vaulter` антивирусом ClamAV `>= 1.5.5` оркестратор `axioma_assistant` фиксирует мандат сессии `write_scope = {doc_draft_entry:create}` (`ToolTier 1`): у воркера физически отсутствуют инструменты записи в `party_party`, банковские счета `bnk_account` и платёжные поручения `bnk_payment_order`, а VLM/LLM вызывается исключительно в режиме Constrained JSON Decoding (`tools = []`).
+2. **Быстрый обход OCR по штрихкоду:** если на скане счёта или чека обнаружен валидный двумерный код ГОСТ `ST00012` или фискальный QR ККТ, реквизиты и сумма в копейках извлекаются напрямую без нейросетевых искажений.
+3. **Защита от скрытого Prompt Injection и синих оттисков печатей в `KnowKit` (`OcrPort`):**
+   - *Санитайзер PDF-слоёв:* сопоставляет текстовый слой PDF с растровым рендером страницы и вырезает невидимые спаны (белый текст по белому фону, `opacity == 0`, кегль `< 3 pt`, координаты за пределами `CropBox`) с записью инцидента `PROMPT_INJECTION_ATTEMPT` в `sys_audit_record`.
+   - *Спектральное удаление синих/фиолетовых печатей в HSV:* классическая бинаризация Оцу превращает круглую печать поверх таблицы в чёрное пятно и уничтожает цифры цены; препроцессор переводит скан в HSV и заменяет пиксели `H ∈ [195°, 265°], S > 0.28, V > 0.25` на белый цвет, на 100% сохраняя чёрный тонер цифр под оттиском (`V <= 0.25`).
+   - *Структурное извлечение таблиц:* связка `Docling` (`docling-layout-heron` + `TableFormer ACCURATE`) + `Tesseract 5 RU/EN` (с резервным мультимодальным разбором сложных мятых фото через `AgentHub` Vision под замком `tools = []`) возвращает строки с координатами рамок `ocr_bbox_json` (`[page, x0, y0, x1, y1]`) для синхронной подсветки ячеек в split-screen UI бухгалтера.
+4. **Песочница табличных файлов (`TabularParserPort`):** книги `.xlsx/.xls/.xlsb` разбираются в `AgentHub` / `aifina-sidecar` внутри ядерного контейнера `bwrap --die-with-parent --new-session --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run` крейтом `calamine = "=0.26.1"` с жёстким лимитом распаковки `128 MiB` и `500 000` ячеек против Zip-bomb.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant V as "Vaulter + ClamAV >= 1.5.5"
+    participant A as "axioma_assistant (Frozen Scope, tools = [])"
+    participant K as "KnowKit Docling (PDF Sanitizer + HSV фильтр печатей) / AgentHub Vision"
+    participant R as "Rust/Dart Verifiers (BigInt 10^11 + AntiFraud BEC + Dedup)"
+    participant U as "doc_draft_entry + ConfirmationPackage(facts_hash)"
+
+    V->>A: "Входящий скан PDF / фото УПД / прайс XLSX (taint_source = untrusted_external)"
+    A->>A: "Фиксация write_scope = {doc_draft_entry:create} ДО чтения байтов"
+    A->>K: "Вырезание скрытых спанов + HSV снятие синей печати + разбор таблицы"
+    K-->>R: "Структурированный JSON строк + ocr_bbox_json"
+    R->>R: "Проверка BigInt 10^11 и ставок НДС 22%/20%/10%/7%/5%/0% (0 коп. невязки итога)"
+    R->>R: "Сверка БИК/р/с с историей Дт 60 Кт 51 (BEC-барьер) и deal_fingerprint (Скан <-> ЭДО)"
+    R->>U: "Черновик (или бесшовная склейка со сканом) под человеческое утверждение"
+```
+
+### 5.2. Четыре детерминированных пост-валидатора (арифметика НДС, анти-BEC и склейка `Скан ↔ ЭДО`)
+
+Выход модели никогда не пишется напрямую в учёт и проходит четыре строгих алгоритмических барьера на Rust / Dart:
+1. **Кросс-проверка арифметики строк и ставок НДС (`ArithmeticIntegrityChecker`):**
+   - Количество и цена каждой строки переводятся в `BigInt` масштаба `10^11`: проверяется строковое тождество `calc_net = (qty_scaled_11 * price_scaled_11 + 5 * 10^19) ~/ 10^20` (допуск округления поставщика на одной строке `<= ±1 коп.`).
+   - Проверяется сумма НДС по полному справочнику ставок **22% / 20% / 10% / 7% / 5% / 0% / Без НДС** (плюс расчётные `22/122`, `10/110`, `7/107`, `5/105`): для любого документа с `document_date >= 2026-01-01`, где распознана старая ставка **`20%`** (кроме исправлений/корректировок к отгрузкам 2025 года), поднимается блокирующий флаг **`LEGACY_VAT_20_IN_2026`**; вертикальные итоги по документу обязаны сойтись с точностью **0 копеек** (`Σ net_kopecks + Σ vat_kopecks == Σ gross_kopecks == total_gross_kopecks`).
+2. **Анти-BEC защита от подмены банковских реквизитов (`AntiFraudEngine`):**
+   - Проверяет контрольный ключ 20-значного р/с по БИК ЦБ РФ (Письмо ЦБ № 515) и сопоставляет пару `(БИК, р/с)` на счёте с верифицированными реквизитами контрагента и фактической историей прошлых оплат **`Дт 60 Кт 51` в `fin_journal_entry`**.
+   - Если по известному ИНН поставщика из неформализованного источника (email/скан без УКЭП) пришёл новый БИК или расчётный счёт, документ помечается критическим карантином **`BEC_BANK_ACCOUNT_MISMATCH`** (`ToolTier 3`): создание заявки на оплату и платёжного поручения аппаратно заблокировано до получения подписанного УКЭП письма в ЮЗЭДО либо двухфакторного подтверждения CFO/казначеем.
+3. **Автоматчинг номенклатуры (`SupplierItemMatcher`):** каскад `(supplier_party_id, supplier_sku_norm / GTIN)` -> `BLAKE3(lower_trim(raw_name))` в `doc_supplier_item_map` -> семантический поиск `pgvector` в `KnowKit` строго внутри совместимой группы единиц ОКЕИ. Утверждение черновика человеком защищено от подмены данных между показом и кликом хэшем `ConfirmationPackage(facts_hash)`.
+4. **Антидубль `Скан ↔ ЭДО` (`DedupEngine`):** по ключу `deal_fingerprint = SHA256(org_id || '|' || seller_inn || '|' || buyer_inn || '|' || norm_doc_no || '|' || doc_date || '|' || total_gross_kopecks)` (и окну `±3 дня`) приход электронного УПД `5.03` поверх ранее проведённого бумажного скана со склада переводит документ в режим `AttachEdoOriginalToExistingRecord` — **без второй проводки в Главной книге**, с переносом реальной складской даты приёмки `economic_date` в `ДатаПрин` титула покупателя и объединением скана и `XML + .sig` в одном `doc_archive_manifest`.
+
+---
+
+## 6. Архив 402-ФЗ (`Vaulter` WORM Legal Hold, `CAdES-A`, 152-ФЗ) и выгрузка по ст. 93 НК РФ / Налоговому мониторингу (`ON_DOCNPNO` 5.03)
+
+### 6.1. Матрица сроков хранения `Vaulter` WORM Legal Hold (`HTTP 423 Locked`) и крипто-шреддинг 152-ФЗ
+
+По ч. 1 ст. 29 402-ФЗ и п. 24 ФСБУ 27/2021 электронные первичные документы хранятся исключительно в исходном формате `XML + .sig` (бумажная копия не заменяет электронный оригинал). При закрытии документа создаётся неизменяемый манифест `doc_archive_manifest` (`manifest_blake3`), а все узлы в `Vaulter` берутся под защиту `NodeDeletionGuard` с возвратом **`HTTP 423 Locked`** (в On-Prem и Standalone — триггер `BEFORE DELETE` в PG 19 / SQLite, выбрасывающий `LegalHoldLockedException`). Сервис `RetentionPolicyCalculator` автоматически рассчитывает и событийно продлевает `retention_until`:
+
+| Категория хранения | Законное основание РФ | Формула расчёта и событийного продления `retention_until` |
+|---|---|---|
+| **`STD_5Y` (5 лет — бухучёт)** | Ч. 1 ст. 29 402-ФЗ, пп. 8 п. 1 ст. 23 НК РФ, Перечень Росархива № 236 (ст. 277, 317) | `31.12.(год_последнего_использования + 5)` (при погашении долгосрочной ДЗ/КЗ или зачёте аванса пересчитывается от года закрытия долга; для КУДиР опциональный профиль 10 лет). |
+| **`INSURANCE_6Y` (6 лет — НУ и страховые взносы)** | Пп. 6 п. 3.4 ст. 23 НК РФ, ст. 295, 308 Перечня № 236 | `31.12.(отчётный_год + 6)` для всех первичных документов и актов ГПХ с лицевыми счетами, формирующих базу исчисления и уплаты налогов и страховых взносов. |
+| **`FIXED_ASSET_5Y_POST_EXIT` (ОС и НМА)** | Ст. 29 402-ФЗ, ст. 23 НК РФ, ст. 323 Перечня № 236 | Открытый холд `9999-12-31` на весь период эксплуатации и амортизации -> после выбытия/ликвидации инвентарного объекта переводится в `31.12.(год_выбытия + 5)`. |
+| **`TAX_LOSS_CARRY_5Y` (до 15 лет — перенос убытка НУ)** | П. 2, 4 ст. 283 НК РФ (прибыль), п. 7 ст. 346.18 НК РФ (УСН 15%) | Весь период переноса налогового убытка (до 10 лет) плюс **5 лет** после года полного списания остатка убытка. |
+| **`HR_50Y` (50 / 75 лет — кадры и личный состав)** | Ст. 22.1 125-ФЗ, ст. 434–445, 553 Перечня № 236, КЭДО | **`+50 лет`** после года прекращения договора для документов, созданных с `2003-01-01` включительно, и **`+75 лет`** для документов до 2003 г. (включая договоры/акты ГПХ без лицевых счетов). |
+| **`PDN_CONSENT_3Y` и `litigation_hold`** | Ст. 21 152-ФЗ, Перечень № 236; АПК / ГПК РФ | Согласия на ПДн хранятся `+3 года` после отзыва; флаг судебного спора `litigation_hold = true` замораживает удаление поверх любой даты до ручного снятия юристом/главбухом. |
+
+**Разрешение правовой коллизии 152-ФЗ vs 402-ФЗ (`PII Vault`):** в таблицах леджера `fin_journal_entry` и документах `doc_primary_header` хранятся только суррогатные ULID `party_id`, а ФИО, СНИЛС и паспорт субъекта зашифрованы `XChaCha20-Poly1305` индивидуальным ключом `K_subject` в `pii_vault_subject` (`wrapped_dek_xchacha` в `pii_vault_key`). При отзыве согласия физлицом **до истечения** законных 5/6/50 лет субъект переводится в `RESTRICTED_LEGAL_HOLD` (обработка продолжается без согласия строго по **п. 2 ч. 1 ст. 6 и ч. 5 ст. 21 152-ФЗ**): маркетинговые поля `ciphertext_opt_pii` стираются мгновенно, субъект исключается из поиска, `FlexCRM` и промптов ИИ, а чтение `ciphertext_core_pii` доступно только ролям `CHIEF_ACCOUNTANT` / `TAX_AUDITOR` под запись в `authz_read_audit`. По истечении `effective_retain_till` ключ `K_subject` затирается шумом и удаляется (**`SHREDDED`**) с выпуском Акта об уничтожении ПДн — шифротекст становится необратимым даже в старых бэкапах без изменения ни единого байта в неизменяемой Главной книге (`ΣДт == ΣКт`).
+
+### 6.2. Архивная перештамповка `CAdES-A` и выгрузка в ИФНС по ст. 93 НК РФ / Налоговому мониторингу (`ON_DOCNPNO` 5.03)
+
+1. **Периодическая архивная перештамповка `CAdES-X Long Type 1 -> CAdES-A` (`ArchivalRestamperJob`):**
+   - Квалифицированный ГОСТ-сертификат самого сервера штампов времени TSP имеет конечный срок жизни (обычно 15 месяцев — 3 года), тогда как налоговая проверка или кадровый спор могут состояться через 4–50 лет.
+   - Ежесуточный фоновый джоб сканирует индекс `doc_edo_signature.tsp_cert_expires_at` и **за 90 дней до истечения сертификата текущего штампа TSP** вызывает `CadesEnhancerPort.appendArchiveTimestampCadesA` в `crates/aifina-rs/crates/aifina-crypto-gost`.
+   - Движок строит канонический индекс `ATSHashIndexV3` (`certificatesHashIndex`, `crlsHashIndex`, `unsignedAttrValuesHashIndex`), вычисляет хэш Стрибог-256 от сцепки `(eContentType || H(content) || SignerInfo_без_unsignedAttrs || DER(ATSHashIndexV3))` и монтирует новый архивный штамп `archive-time-stamp-v3` от свежего сертификата аккредитованного TSP, проверяя строгое возрастание `genTime` и совместимость с `cryptcp -verify -cadesa`. Старый контейнер сохраняется исторической версией, а новая ревизия записывается в `Vaulter` CAS.
+
+2. **Пакетная выгрузка по требованию ФНС (ст. 93 / 93.1 НК РФ) и в контуре Налогового мониторинга (ст. 105.26 НК РФ):**
+   - Сервис `TaxDemandResponder` разбирает входящее требование ИФНС, контролирует императивный срок ответа **10 рабочих дней** (и дедлайн подачи уведомления о продлении не позднее следующего рабочего дня по п. 3 ст. 93 НК РФ), а для участников **Налогового мониторинга** обеспечивает витринный и пакетный доступ к первичке и регистрам с прямой навигацией `Проводка ГК -> Первичный документ -> Архивный контейнер УКЭП` (Приказ ФНС № ЕД-7-23/757@).
+   - **Отсечка повторного истребования (п. 5 ст. 93 НК РФ):** документы с заполненным `doc_archive_manifest.last_fns_submitted_at` автоматически исключаются из повторной пересылки с формированием формализованного уведомления со ссылкой на номер и дату прежней описи и код ИФНС.
+   - **Двухпоточная подготовка вложений:** (а) электронные документы (`УПД 5.03`, `УКД 5.02`, `Счёт 5.01`, `ЭТрН`, `PDF/A-3u`) выгружаются из `Vaulter` побайтово в исходном виде `XML + .sig` без распечатки и перекодирования; (б) бумажные сканы нормализуются в `crates/aifina-rs/crates/aifina-render`: перевод в **8-bit grayscale (`256` градаций серого)**, плотность **`150–300 DPI`**, длина имени файла `<= 100` символов и автоматическая нарезка многостраничных PDF/TIFF свыше **`60 МБ`** (Приказ ФНС № ММВ-7-6/535@) на отдельные подписываемые тома.
+   - **Генерация XML-описи `ON_DOCNPNO` версии 5.03 и транспортного контейнера:** крейт `aifina-xml-xsd` формирует формализованную XML-опись **`ON_DOCNPNO` версии `5.03` (КНД `1165086`**, схема `ON_DOCNPNO_1_886_00_05_03_xx.xsd` актуального реестра форматов ФНС: введена взамен отменённых форматов № 16@ / № 263@ Приказом ФНС № ЕД-7-26/535@ с учётом актуальных редакций реестра представлений Приказ № ЕД-7-26/691@) с привязкой каждого файла к пункту требования ИФНС и упаковывает опись вместе со вложениями в транспортный ТКС-контейнер **КНД `1184076`** (до `10 ГБ` на контейнер и до `8 ГБ` на файл, Приказ ФНС № ЕА-7-26/1024@, запретивший неформализованные письма с вложениями). Пакет подписывается УКЭП ЕИО либо представителя с МЧД `003` (коды полномочий ЕСНСИ `03, 21, 22`).
+
+### 6.3. Закрытые развилки, риски и формальные инварианты домена
+
+Полный набор формальных проверок и XSD/КС-стендов зафиксирован в [01-formal-accounting-and-tax-invariants.md](../specs/safety/01-formal-accounting-and-tax-invariants.md) и [02-statutory-golden-vectors-and-xsd-ks-harness.md](../specs/safety/02-statutory-golden-vectors-and-xsd-ks-harness.md):
+
+- **`INV-DOC-01 (Exact N 26.11 & Kopeck Conservation)`:** в каждой строке `doc_primary_line` количества и цены хранятся в целых числах масштаба `10^11`, выполняется `net_kopecks + vat_kopecks == gross_kopecks`, а сумма строк по документу строго равна `total_gross_kopecks` с погрешностью **0 копеек**.
+- **`INV-DOC-02 (Quarter-Boundary VAT Gate)`:** вычет входного НДС у покупателя в квартале `Q` физически невозможен, если дата фактического принятия ТМЦ на учёт `economic_date` (`ДатаПрин`) принадлежит кварталу `Q + 1`; у продавца начисление НДС 22% при отгрузке всегда фиксируется в квартале физической отгрузки.
+- **`INV-DOC-03 (Line 5b & Traceability XSD Compliance)`:** любой исходящий XML `ON_NSCHFDOPPR` 5.03 со статусом `1` при наличии зачтённой предоплаты содержит узлы `СопрДокФХЖ/РеквДокТип[@РеквНаимДок="АСЧФ"]`, графу `14` РНПТ с копейками и проходит 100% валидацию по официальной XSD ФНС в кодировке `windows-1251`.
+- **`INV-DOC-04 (No Facsimile on Tax/Primary Docs)`:** попытка рендеринга любого документа, кроме коммерческого `INVOICE`, с режимом `FacsimileAllowed` детерминированно прерывается исключением `RenderSignaturePolicyGuard`.
+- **`INV-EDO-01 (Split CAdES & Zero-TTL Active MChD)`:** ни один документ ЮЗЭДО не переходит в статус проведённого без валидного контейнера `CAdES-X Long Type 1` (или `CAdES-A`) и онлайн-подтверждения МЧД `003` в ЦПРР ФНС по 3-кортежу `(mchd_guid, issuer_inn, representative_inn)` с `TTL = 0` на статус `ACTIVE`.
+- **`INV-EDO-02 (Lossless Saby/Diadoc Cursor)`:** сдвиг курсора в `doc_edo_sync_cursor` никогда не коммитится раньше успешной записи всех скачанных тел `XML` и `.sig` в `Vaulter` CAS (нулевой риск утраты протухающих через 30 дней ссылок СБИС).
+- **`INV-ARC-01 (WORM Legal Hold & Ledger-Safe Crypto-Shredding)`:** ни один артефакт в `Vaulter` с `CURRENT_DATE <= retention_until OR litigation_hold = true` не может быть удалён (`HTTP 423 Locked`), причём за 90 суток до истечения сертификата TSP контейнер автоматически перештамповывается в `CAdES-A`, а уничтожение ключа `K_subject` по ст. 21 152-ФЗ после истечения срока хранения не изменяет ни одного байта в `fin_journal_entry` и `sys_audit_record`.

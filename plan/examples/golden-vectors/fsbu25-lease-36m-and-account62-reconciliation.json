@@ -1,0 +1,1148 @@
+{
+  "schema": "aifina.statutory.vector_suite.v1",
+  "suiteId": "05_12_fsbu25_lease_36m_and_account62_reconciliation",
+  "title": "ФСБУ 25/2018 (полный 36-месячный график дисконтирования аренды в копейках без float) и ежедневная сверка счёта 62 Billium ↔ AiFina (Δ === 0 с учётом РБП 98.01 и 76.АВ)",
+  "atcpPackRef": "ru-federal-2026@2026.4.1",
+  "vectors": [
+    {
+      "vectorId": "FSBU25-36M-DISCOUNT-001",
+      "title": "Аренда офиса на 36 месяцев (122 000,00 ₽/мес., в т.ч. НДС 22% = 22 000,00 ₽, ставка дисконтирования 18% годовых / 1,5% в мес.): точное схождение ППА 01.03 и субсчетов 76.07.1 / 76.07.5 / 76.07.9 в 0 копеек",
+      "legalProvenance": [
+        {
+          "actKind": "FSBU",
+          "number": "ФСБУ 25/2018",
+          "date": "2018-10-16",
+          "clause": "п. 14, 15, 17, 18–20 (приведённая стоимость обязательства по аренде без НДС, равномерная амортизация ППА и начисление процентного расхода)"
+        },
+        {
+          "actKind": "FZ",
+          "number": "425-ФЗ",
+          "date": "2025-11-28",
+          "clause": "п. 3 ст. 164 НК РФ (ставка НДС 22% в арендных платежах 2026–2028 гг.)"
+        }
+      ],
+      "orgProfile": {
+        "taxRegime": "OSNO",
+        "vatMode": "STANDARD_22",
+        "currency": "RUB"
+      },
+      "leaseContractParameters": {
+        "termMonths": 36,
+        "startDate": "2026-01-01",
+        "endDate": "2028-12-31",
+        "paymentTiming": "END_OF_MONTH",
+        "monthlyGrossMinor": 12200000,
+        "monthlyNetMinor": 10000000,
+        "monthlyVat22Minor": 2200000,
+        "annualNominalDiscountRateNano": "180000000",
+        "monthlyDiscountRateDecimal": "0.015",
+        "presentValueOa0Minor": 276606843,
+        "initialUnamortizedDiscount76_07_5Minor": 83393157,
+        "initialFutureVat76_07_9Minor": 79200000,
+        "initialGrossLiability76_07_1Minor": 439200000
+      },
+      "inputEvents": [
+        {
+          "seq": 1,
+          "date": "2026-01-01",
+          "event": "lease.recognize_initial_ppa_and_oa",
+          "oa0Minor": 276606843
+        },
+        {
+          "seq": 2,
+          "date": "2028-12-31",
+          "event": "lease.execute_36_monthly_accruals_and_payments",
+          "monthsCount": 36
+        }
+      ],
+      "schedule36Months": [
+        {
+          "monthNo": 1,
+          "paymentDate": "2026-01-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 276606843,
+          "interestExpense91_02Minor": 4149103,
+          "principalReductionMinor": 5850897,
+          "closingNetLiabilityMinor": 270755946,
+          "closing76_07_1Minor": 427000000,
+          "closing76_07_5Minor": 79244054,
+          "closing76_07_9Minor": 77000000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 268923320
+        },
+        {
+          "monthNo": 2,
+          "paymentDate": "2026-02-28",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 270755946,
+          "interestExpense91_02Minor": 4061339,
+          "principalReductionMinor": 5938661,
+          "closingNetLiabilityMinor": 264817285,
+          "closing76_07_1Minor": 414800000,
+          "closing76_07_5Minor": 75182715,
+          "closing76_07_9Minor": 74800000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 261239797
+        },
+        {
+          "monthNo": 3,
+          "paymentDate": "2026-03-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 264817285,
+          "interestExpense91_02Minor": 3972259,
+          "principalReductionMinor": 6027741,
+          "closingNetLiabilityMinor": 258789544,
+          "closing76_07_1Minor": 402600000,
+          "closing76_07_5Minor": 71210456,
+          "closing76_07_9Minor": 72600000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 253556274
+        },
+        {
+          "monthNo": 4,
+          "paymentDate": "2026-04-30",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 258789544,
+          "interestExpense91_02Minor": 3881843,
+          "principalReductionMinor": 6118157,
+          "closingNetLiabilityMinor": 252671387,
+          "closing76_07_1Minor": 390400000,
+          "closing76_07_5Minor": 67328613,
+          "closing76_07_9Minor": 70400000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 245872751
+        },
+        {
+          "monthNo": 5,
+          "paymentDate": "2026-05-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 252671387,
+          "interestExpense91_02Minor": 3790071,
+          "principalReductionMinor": 6209929,
+          "closingNetLiabilityMinor": 246461458,
+          "closing76_07_1Minor": 378200000,
+          "closing76_07_5Minor": 63538542,
+          "closing76_07_9Minor": 68200000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 238189228
+        },
+        {
+          "monthNo": 6,
+          "paymentDate": "2026-06-30",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 246461458,
+          "interestExpense91_02Minor": 3696922,
+          "principalReductionMinor": 6303078,
+          "closingNetLiabilityMinor": 240158380,
+          "closing76_07_1Minor": 366000000,
+          "closing76_07_5Minor": 59841620,
+          "closing76_07_9Minor": 66000000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 230505705
+        },
+        {
+          "monthNo": 7,
+          "paymentDate": "2026-07-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 240158380,
+          "interestExpense91_02Minor": 3602376,
+          "principalReductionMinor": 6397624,
+          "closingNetLiabilityMinor": 233760756,
+          "closing76_07_1Minor": 353800000,
+          "closing76_07_5Minor": 56239244,
+          "closing76_07_9Minor": 63800000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 222822181
+        },
+        {
+          "monthNo": 8,
+          "paymentDate": "2026-08-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 233760756,
+          "interestExpense91_02Minor": 3506411,
+          "principalReductionMinor": 6493589,
+          "closingNetLiabilityMinor": 227267167,
+          "closing76_07_1Minor": 341600000,
+          "closing76_07_5Minor": 52732833,
+          "closing76_07_9Minor": 61600000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 215138658
+        },
+        {
+          "monthNo": 9,
+          "paymentDate": "2026-09-30",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 227267167,
+          "interestExpense91_02Minor": 3409008,
+          "principalReductionMinor": 6590992,
+          "closingNetLiabilityMinor": 220676175,
+          "closing76_07_1Minor": 329400000,
+          "closing76_07_5Minor": 49323825,
+          "closing76_07_9Minor": 59400000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 207455134
+        },
+        {
+          "monthNo": 10,
+          "paymentDate": "2026-10-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 220676175,
+          "interestExpense91_02Minor": 3310143,
+          "principalReductionMinor": 6689857,
+          "closingNetLiabilityMinor": 213986318,
+          "closing76_07_1Minor": 317200000,
+          "closing76_07_5Minor": 46013682,
+          "closing76_07_9Minor": 57200000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 199771611
+        },
+        {
+          "monthNo": 11,
+          "paymentDate": "2026-11-30",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 213986318,
+          "interestExpense91_02Minor": 3209795,
+          "principalReductionMinor": 6790205,
+          "closingNetLiabilityMinor": 207196113,
+          "closing76_07_1Minor": 305000000,
+          "closing76_07_5Minor": 42803887,
+          "closing76_07_9Minor": 55000000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 192088087
+        },
+        {
+          "monthNo": 12,
+          "paymentDate": "2026-12-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 207196113,
+          "interestExpense91_02Minor": 3107942,
+          "principalReductionMinor": 6892058,
+          "closingNetLiabilityMinor": 200304055,
+          "closing76_07_1Minor": 292800000,
+          "closing76_07_5Minor": 39695945,
+          "closing76_07_9Minor": 52800000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 184404564
+        },
+        {
+          "monthNo": 13,
+          "paymentDate": "2027-01-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 200304055,
+          "interestExpense91_02Minor": 3004561,
+          "principalReductionMinor": 6995439,
+          "closingNetLiabilityMinor": 193308616,
+          "closing76_07_1Minor": 280600000,
+          "closing76_07_5Minor": 36691384,
+          "closing76_07_9Minor": 50600000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 176721040
+        },
+        {
+          "monthNo": 14,
+          "paymentDate": "2027-02-28",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 193308616,
+          "interestExpense91_02Minor": 2899629,
+          "principalReductionMinor": 7100371,
+          "closingNetLiabilityMinor": 186208245,
+          "closing76_07_1Minor": 268400000,
+          "closing76_07_5Minor": 33791755,
+          "closing76_07_9Minor": 48400000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 169037517
+        },
+        {
+          "monthNo": 15,
+          "paymentDate": "2027-03-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 186208245,
+          "interestExpense91_02Minor": 2793124,
+          "principalReductionMinor": 7206876,
+          "closingNetLiabilityMinor": 179001369,
+          "closing76_07_1Minor": 256200000,
+          "closing76_07_5Minor": 30998631,
+          "closing76_07_9Minor": 46200000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 161353993
+        },
+        {
+          "monthNo": 16,
+          "paymentDate": "2027-04-30",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 179001369,
+          "interestExpense91_02Minor": 2685021,
+          "principalReductionMinor": 7314979,
+          "closingNetLiabilityMinor": 171686390,
+          "closing76_07_1Minor": 244000000,
+          "closing76_07_5Minor": 28313610,
+          "closing76_07_9Minor": 44000000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 153670470
+        },
+        {
+          "monthNo": 17,
+          "paymentDate": "2027-05-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 171686390,
+          "interestExpense91_02Minor": 2575296,
+          "principalReductionMinor": 7424704,
+          "closingNetLiabilityMinor": 164261686,
+          "closing76_07_1Minor": 231800000,
+          "closing76_07_5Minor": 25738314,
+          "closing76_07_9Minor": 41800000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 145986946
+        },
+        {
+          "monthNo": 18,
+          "paymentDate": "2027-06-30",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 164261686,
+          "interestExpense91_02Minor": 2463925,
+          "principalReductionMinor": 7536075,
+          "closingNetLiabilityMinor": 156725611,
+          "closing76_07_1Minor": 219600000,
+          "closing76_07_5Minor": 23274389,
+          "closing76_07_9Minor": 39600000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 138303423
+        },
+        {
+          "monthNo": 19,
+          "paymentDate": "2027-07-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 156725611,
+          "interestExpense91_02Minor": 2350884,
+          "principalReductionMinor": 7649116,
+          "closingNetLiabilityMinor": 149076495,
+          "closing76_07_1Minor": 207400000,
+          "closing76_07_5Minor": 20923505,
+          "closing76_07_9Minor": 37400000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 130619899
+        },
+        {
+          "monthNo": 20,
+          "paymentDate": "2027-08-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 149076495,
+          "interestExpense91_02Minor": 2236147,
+          "principalReductionMinor": 7763853,
+          "closingNetLiabilityMinor": 141312642,
+          "closing76_07_1Minor": 195200000,
+          "closing76_07_5Minor": 18687358,
+          "closing76_07_9Minor": 35200000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 122936376
+        },
+        {
+          "monthNo": 21,
+          "paymentDate": "2027-09-30",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 141312642,
+          "interestExpense91_02Minor": 2119690,
+          "principalReductionMinor": 7880310,
+          "closingNetLiabilityMinor": 133432332,
+          "closing76_07_1Minor": 183000000,
+          "closing76_07_5Minor": 16567668,
+          "closing76_07_9Minor": 33000000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 115252852
+        },
+        {
+          "monthNo": 22,
+          "paymentDate": "2027-10-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 133432332,
+          "interestExpense91_02Minor": 2001485,
+          "principalReductionMinor": 7998515,
+          "closingNetLiabilityMinor": 125433817,
+          "closing76_07_1Minor": 170800000,
+          "closing76_07_5Minor": 14566183,
+          "closing76_07_9Minor": 30800000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 107569329
+        },
+        {
+          "monthNo": 23,
+          "paymentDate": "2027-11-30",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 125433817,
+          "interestExpense91_02Minor": 1881507,
+          "principalReductionMinor": 8118493,
+          "closingNetLiabilityMinor": 117315324,
+          "closing76_07_1Minor": 158600000,
+          "closing76_07_5Minor": 12684676,
+          "closing76_07_9Minor": 28600000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 99885805
+        },
+        {
+          "monthNo": 24,
+          "paymentDate": "2027-12-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 117315324,
+          "interestExpense91_02Minor": 1759730,
+          "principalReductionMinor": 8240270,
+          "closingNetLiabilityMinor": 109075054,
+          "closing76_07_1Minor": 146400000,
+          "closing76_07_5Minor": 10924946,
+          "closing76_07_9Minor": 26400000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 92202282
+        },
+        {
+          "monthNo": 25,
+          "paymentDate": "2028-01-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 109075054,
+          "interestExpense91_02Minor": 1636126,
+          "principalReductionMinor": 8363874,
+          "closingNetLiabilityMinor": 100711180,
+          "closing76_07_1Minor": 134200000,
+          "closing76_07_5Minor": 9288820,
+          "closing76_07_9Minor": 24200000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 84518758
+        },
+        {
+          "monthNo": 26,
+          "paymentDate": "2028-02-29",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 100711180,
+          "interestExpense91_02Minor": 1510668,
+          "principalReductionMinor": 8489332,
+          "closingNetLiabilityMinor": 92221848,
+          "closing76_07_1Minor": 122000000,
+          "closing76_07_5Minor": 7778152,
+          "closing76_07_9Minor": 22000000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 76835235
+        },
+        {
+          "monthNo": 27,
+          "paymentDate": "2028-03-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 92221848,
+          "interestExpense91_02Minor": 1383328,
+          "principalReductionMinor": 8616672,
+          "closingNetLiabilityMinor": 83605176,
+          "closing76_07_1Minor": 109800000,
+          "closing76_07_5Minor": 6394824,
+          "closing76_07_9Minor": 19800000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 69151711
+        },
+        {
+          "monthNo": 28,
+          "paymentDate": "2028-04-30",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 83605176,
+          "interestExpense91_02Minor": 1254078,
+          "principalReductionMinor": 8745922,
+          "closingNetLiabilityMinor": 74859254,
+          "closing76_07_1Minor": 97600000,
+          "closing76_07_5Minor": 5140746,
+          "closing76_07_9Minor": 17600000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 61468188
+        },
+        {
+          "monthNo": 29,
+          "paymentDate": "2028-05-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 74859254,
+          "interestExpense91_02Minor": 1122889,
+          "principalReductionMinor": 8877111,
+          "closingNetLiabilityMinor": 65982143,
+          "closing76_07_1Minor": 85400000,
+          "closing76_07_5Minor": 4017857,
+          "closing76_07_9Minor": 15400000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 53784664
+        },
+        {
+          "monthNo": 30,
+          "paymentDate": "2028-06-30",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 65982143,
+          "interestExpense91_02Minor": 989732,
+          "principalReductionMinor": 9010268,
+          "closingNetLiabilityMinor": 56971875,
+          "closing76_07_1Minor": 73200000,
+          "closing76_07_5Minor": 3028125,
+          "closing76_07_9Minor": 13200000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 46101141
+        },
+        {
+          "monthNo": 31,
+          "paymentDate": "2028-07-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 56971875,
+          "interestExpense91_02Minor": 854578,
+          "principalReductionMinor": 9145422,
+          "closingNetLiabilityMinor": 47826453,
+          "closing76_07_1Minor": 61000000,
+          "closing76_07_5Minor": 2173547,
+          "closing76_07_9Minor": 11000000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 38417617
+        },
+        {
+          "monthNo": 32,
+          "paymentDate": "2028-08-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 47826453,
+          "interestExpense91_02Minor": 717397,
+          "principalReductionMinor": 9282603,
+          "closingNetLiabilityMinor": 38543850,
+          "closing76_07_1Minor": 48800000,
+          "closing76_07_5Minor": 1456150,
+          "closing76_07_9Minor": 8800000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 30734094
+        },
+        {
+          "monthNo": 33,
+          "paymentDate": "2028-09-30",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 38543850,
+          "interestExpense91_02Minor": 578158,
+          "principalReductionMinor": 9421842,
+          "closingNetLiabilityMinor": 29122008,
+          "closing76_07_1Minor": 36600000,
+          "closing76_07_5Minor": 877992,
+          "closing76_07_9Minor": 6600000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 23050570
+        },
+        {
+          "monthNo": 34,
+          "paymentDate": "2028-10-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 29122008,
+          "interestExpense91_02Minor": 436830,
+          "principalReductionMinor": 9563170,
+          "closingNetLiabilityMinor": 19558838,
+          "closing76_07_1Minor": 24400000,
+          "closing76_07_5Minor": 441162,
+          "closing76_07_9Minor": 4400000,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 15367047
+        },
+        {
+          "monthNo": 35,
+          "paymentDate": "2028-11-30",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 19558838,
+          "interestExpense91_02Minor": 293383,
+          "principalReductionMinor": 9706617,
+          "closingNetLiabilityMinor": 9852221,
+          "closing76_07_1Minor": 12200000,
+          "closing76_07_5Minor": 147779,
+          "closing76_07_9Minor": 2200000,
+          "rouDepreciation02_03Minor": 7683524,
+          "rouRemainingNbvMinor": 7683523
+        },
+        {
+          "monthNo": 36,
+          "paymentDate": "2028-12-31",
+          "grossPaymentMinor": 12200000,
+          "netPaymentMinor": 10000000,
+          "vat22Minor": 2200000,
+          "openingNetLiabilityMinor": 9852221,
+          "interestExpense91_02Minor": 147779,
+          "principalReductionMinor": 9852221,
+          "closingNetLiabilityMinor": 0,
+          "closing76_07_1Minor": 0,
+          "closing76_07_5Minor": 0,
+          "closing76_07_9Minor": 0,
+          "rouDepreciation02_03Minor": 7683523,
+          "rouRemainingNbvMinor": 0
+        }
+      ],
+      "postings": [
+        {
+          "entrySeq": 1,
+          "economicDate": "2026-01-01",
+          "docRef": "ДОГ-АР-01/ПРИЗН",
+          "description": "Первоначальное признание ППА (01.03) и обязательства по аренде на субсчетах 76.07 (ФСБУ 25/2018 п. 14–15)",
+          "totalDebitMinor": 715806843,
+          "totalCreditMinor": 715806843,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "08.04.2",
+              "amountMinor": 276606843,
+              "memo": "Приведённая стоимость ППА"
+            },
+            {
+              "side": "DR",
+              "account": "76.07.5",
+              "amountMinor": 83393157,
+              "memo": "Неамортизированный процентный дисконт"
+            },
+            {
+              "side": "DR",
+              "account": "76.07.9",
+              "amountMinor": 79200000,
+              "memo": "Будущий НДС 22% в арендных платежах"
+            },
+            {
+              "side": "CR",
+              "account": "76.07.1",
+              "amountMinor": 439200000,
+              "memo": "Валовое обязательство по аренде (36 × 122 000 ₽)"
+            },
+            {
+              "side": "DR",
+              "account": "01.03",
+              "amountMinor": 276606843,
+              "memo": "Ввод ППА в эксплуатацию"
+            },
+            {
+              "side": "CR",
+              "account": "08.04.2",
+              "amountMinor": 276606843,
+              "memo": "Ввод ППА в эксплуатацию"
+            }
+          ]
+        },
+        {
+          "entrySeq": 2,
+          "economicDate": "2026-01-31",
+          "docRef": "АР-2026-01",
+          "description": "Месяц 1: процентный расход, амортизация ППА, УПД арендодателя (НДС 22%) и оплата",
+          "totalDebitMinor": 40632626,
+          "totalCreditMinor": 40632626,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "91.02",
+              "amountMinor": 4149103,
+              "memo": "Процентный расход мес. 1"
+            },
+            {
+              "side": "CR",
+              "account": "76.07.5",
+              "amountMinor": 4149103,
+              "memo": "Процентный расход мес. 1"
+            },
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 7683523,
+              "memo": "Амортизация ППА мес. 1"
+            },
+            {
+              "side": "CR",
+              "account": "02.03",
+              "amountMinor": 7683523,
+              "memo": "Амортизация ППА мес. 1"
+            },
+            {
+              "side": "DR",
+              "account": "76.07.1",
+              "amountMinor": 12200000,
+              "memo": "Начислен арендный платёж мес. 1"
+            },
+            {
+              "side": "CR",
+              "account": "60.01",
+              "amountMinor": 12200000,
+              "memo": "Начислен арендный платёж мес. 1"
+            },
+            {
+              "side": "DR",
+              "account": "19.04",
+              "amountMinor": 2200000,
+              "memo": "Принят входной НДС 22%"
+            },
+            {
+              "side": "CR",
+              "account": "76.07.9",
+              "amountMinor": 2200000,
+              "memo": "Принят входной НДС 22%"
+            },
+            {
+              "side": "DR",
+              "account": "68.02",
+              "amountMinor": 2200000,
+              "memo": "Вычет НДС 22% по аренде"
+            },
+            {
+              "side": "CR",
+              "account": "19.04",
+              "amountMinor": 2200000,
+              "memo": "Вычет НДС 22% по аренде"
+            },
+            {
+              "side": "DR",
+              "account": "60.01",
+              "amountMinor": 12200000,
+              "memo": "Оплата аренды мес. 1"
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 12200000,
+              "memo": "Оплата аренды мес. 1"
+            }
+          ]
+        },
+        {
+          "entrySeq": 3,
+          "economicDate": "2028-11-30",
+          "docRef": "АР-2028-02..35-СВОД",
+          "description": "Сводные обороты месяцев 2..35 по графику ФСБУ 25",
+          "totalDebitMinor": 1319536072,
+          "totalCreditMinor": 1319536072,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "91.02",
+              "amountMinor": 79096275
+            },
+            {
+              "side": "CR",
+              "account": "76.07.5",
+              "amountMinor": 79096275
+            },
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 261239797
+            },
+            {
+              "side": "CR",
+              "account": "02.03",
+              "amountMinor": 261239797
+            },
+            {
+              "side": "DR",
+              "account": "76.07.1",
+              "amountMinor": 414800000
+            },
+            {
+              "side": "CR",
+              "account": "60.01",
+              "amountMinor": 414800000
+            },
+            {
+              "side": "DR",
+              "account": "19.04",
+              "amountMinor": 74800000
+            },
+            {
+              "side": "CR",
+              "account": "76.07.9",
+              "amountMinor": 74800000
+            },
+            {
+              "side": "DR",
+              "account": "68.02",
+              "amountMinor": 74800000
+            },
+            {
+              "side": "CR",
+              "account": "19.04",
+              "amountMinor": 74800000
+            },
+            {
+              "side": "DR",
+              "account": "60.01",
+              "amountMinor": 414800000
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 414800000
+            }
+          ]
+        },
+        {
+          "entrySeq": 4,
+          "economicDate": "2028-12-31",
+          "docRef": "АР-2028-36-ФИНАЛ",
+          "description": "Месяц 36 (терминальный): обнуление 76.07.1, 76.07.5, 76.07.9 и списание полностью самортизированного ППА 01.03/02.03 в 0 коп.",
+          "totalDebitMinor": 313238145,
+          "totalCreditMinor": 313238145,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "91.02",
+              "amountMinor": 147779,
+              "memo": "Терминальный процент мес. 36"
+            },
+            {
+              "side": "CR",
+              "account": "76.07.5",
+              "amountMinor": 147779,
+              "memo": "Терминальный процент мес. 36"
+            },
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 7683523,
+              "memo": "Финальная амортизация ППА мес. 36"
+            },
+            {
+              "side": "CR",
+              "account": "02.03",
+              "amountMinor": 7683523,
+              "memo": "Финальная амортизация ППА мес. 36"
+            },
+            {
+              "side": "DR",
+              "account": "76.07.1",
+              "amountMinor": 12200000,
+              "memo": "Финальный платёж мес. 36"
+            },
+            {
+              "side": "CR",
+              "account": "60.01",
+              "amountMinor": 12200000,
+              "memo": "Финальный платёж мес. 36"
+            },
+            {
+              "side": "DR",
+              "account": "19.04",
+              "amountMinor": 2200000,
+              "memo": "Финальный НДС 22%"
+            },
+            {
+              "side": "CR",
+              "account": "76.07.9",
+              "amountMinor": 2200000,
+              "memo": "Финальный НДС 22%"
+            },
+            {
+              "side": "DR",
+              "account": "68.02",
+              "amountMinor": 2200000,
+              "memo": "Вычет НДС мес. 36"
+            },
+            {
+              "side": "CR",
+              "account": "19.04",
+              "amountMinor": 2200000,
+              "memo": "Вычет НДС мес. 36"
+            },
+            {
+              "side": "DR",
+              "account": "60.01",
+              "amountMinor": 12200000,
+              "memo": "Оплата мес. 36"
+            },
+            {
+              "side": "CR",
+              "account": "51",
+              "amountMinor": 12200000,
+              "memo": "Оплата мес. 36"
+            },
+            {
+              "side": "DR",
+              "account": "02.03",
+              "amountMinor": 276606843,
+              "memo": "Списание ППА по окончании договора аренды"
+            },
+            {
+              "side": "CR",
+              "account": "01.03",
+              "amountMinor": 276606843,
+              "memo": "Списание ППА по окончании договора аренды"
+            }
+          ]
+        }
+      ],
+      "expectedRegistersAndDeclarations": {
+        "sumPrincipalReductionMinor": 276606843,
+        "sumInterestExpenseMinor": 83393157,
+        "sumPrincipalPlusInterestMinor": 360000000,
+        "sumNetLeasePaymentsMinor": 360000000,
+        "sumGrossLeasePaymentsMinor": 439200000,
+        "sumRouDepreciationMinor": 276606843,
+        "exactIdentityPrincipalPlusInterestEqNetPayments": true,
+        "closingBalancesAfterMonth36Minor": {
+          "01.03": 0,
+          "02.03": 0,
+          "76.07.1": 0,
+          "76.07.5": 0,
+          "76.07.9": 0
+        }
+      }
+    },
+    {
+      "vectorId": "SEAM-BIL-ACC62-RECON-002",
+      "title": "Ежедневная сверка счёта 62 между Billium и AiFina на курсоре 10450: годовая подписка РБП 98.01 (146 400 ₽), аванс 100 000 ₽ (76.АВ 22/122), частичный зачёт 61 000 ₽ и нулевая дельта Δ_62_01 === 0, Δ_62_02 === 0",
+      "legalProvenance": [
+        {
+          "actKind": "NK_RF",
+          "number": "ст. 167 п. 1, ст. 171 п. 8, ст. 271 п. 2",
+          "date": "2026-01-01",
+          "clause": "100% начисление НДС 22% в квартале выставления УПД по годовой лицензии при равномерном признании выручки РБП 98.01 по календарным дням и вычет НДС с зачтённой части аванса"
+        },
+        {
+          "actKind": "PBU",
+          "number": "ПБУ 9/99 п. 12, Инструкция к Плану счетов 94н (счета 62, 76.АВ, 98.01)",
+          "date": "2026-01-01",
+          "clause": "Раздельный учёт дебиторской задолженности 62.01, незачтённых авансов 62.02 и доходов будущих периодов 98.01"
+        }
+      ],
+      "orgProfile": {
+        "taxRegime": "OSNO",
+        "vatMode": "STANDARD_22",
+        "currency": "RUB"
+      },
+      "inputEvents": [
+        {
+          "seq": 1,
+          "cursorSeq": "10448",
+          "date": "2026-01-01",
+          "factType": "payment.captured",
+          "docNo": "АВ-2026/001",
+          "grossMinor": 10000000,
+          "vat22_122Minor": 1803279
+        },
+        {
+          "seq": 2,
+          "cursorSeq": "10449",
+          "date": "2026-01-01",
+          "factType": "invoice.issued",
+          "revenueRecognitionPolicy": "UPFRONT_ACT_DEFERRED_98_01",
+          "servicePeriod": {
+            "startDate": "2026-01-01",
+            "endDate": "2026-12-31",
+            "totalDays": 365
+          },
+          "docNo": "УПД-2026/001-РБП",
+          "grossMinor": 14640000,
+          "netDeferred98_01Minor": 12000000,
+          "vat22Minor": 2640000
+        },
+        {
+          "seq": 3,
+          "cursorSeq": "10450",
+          "date": "2026-01-01",
+          "factType": "allocation.applied",
+          "allocatedGrossMinor": 6100000,
+          "vatLotDeducted76AvMinor": 1100000
+        },
+        {
+          "seq": 4,
+          "date": "2026-01-31",
+          "event": "month_close.recognize_deferred_revenue_98_01",
+          "daysInMonth": 31,
+          "recognizedNetRevenueMinor": 1019178
+        }
+      ],
+      "postings": [
+        {
+          "entrySeq": 1,
+          "economicDate": "2026-01-01",
+          "docRef": "АВ-2026/001",
+          "description": "payment.captured: аванс 100 000 ₽ и НДС 22/122 (18 032,79 ₽)",
+          "totalDebitMinor": 11803279,
+          "totalCreditMinor": 11803279,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "51",
+              "amountMinor": 10000000
+            },
+            {
+              "side": "CR",
+              "account": "62.02",
+              "amountMinor": 10000000
+            },
+            {
+              "side": "DR",
+              "account": "76.АВ",
+              "amountMinor": 1803279
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 1803279
+            }
+          ]
+        },
+        {
+          "entrySeq": 2,
+          "economicDate": "2026-01-01",
+          "docRef": "УПД-2026/001-РБП",
+          "description": "invoice.issued (UPFRONT_ACT_DEFERRED_98_01): годовая подписка 146 400 ₽ на счёт 98.01 и 100% НДС 22% (26 400 ₽) сразу в бюджет",
+          "totalDebitMinor": 17280000,
+          "totalCreditMinor": 17280000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "62.01",
+              "amountMinor": 14640000
+            },
+            {
+              "side": "CR",
+              "account": "98.01",
+              "amountMinor": 14640000
+            },
+            {
+              "side": "DR",
+              "account": "98.01",
+              "amountMinor": 2640000
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 2640000
+            }
+          ]
+        },
+        {
+          "entrySeq": 3,
+          "economicDate": "2026-01-01",
+          "docRef": "ЗАЧ-10450",
+          "description": "allocation.applied: частичный зачёт аванса 61 000 ₽ и вычет НДС с 76.АВ (11 000 ₽)",
+          "totalDebitMinor": 7200000,
+          "totalCreditMinor": 7200000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "62.02",
+              "amountMinor": 6100000
+            },
+            {
+              "side": "CR",
+              "account": "62.01",
+              "amountMinor": 6100000
+            },
+            {
+              "side": "DR",
+              "account": "68.02",
+              "amountMinor": 1100000
+            },
+            {
+              "side": "CR",
+              "account": "76.АВ",
+              "amountMinor": 1100000
+            }
+          ]
+        },
+        {
+          "entrySeq": 4,
+          "economicDate": "2026-01-31",
+          "docRef": "РБП-2026-01",
+          "description": "Признание выручки января по подписке (31/365 дн. от 120 000 ₽ = 10 191,78 ₽)",
+          "totalDebitMinor": 1019178,
+          "totalCreditMinor": 1019178,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "98.01",
+              "amountMinor": 1019178
+            },
+            {
+              "side": "CR",
+              "account": "90.01.1",
+              "amountMinor": 1019178
+            }
+          ]
+        }
+      ],
+      "expectedRegistersAndDeclarations": {
+        "atCursorSeq": "10450",
+        "billiumSubledgerSnapshot": {
+          "openArMinor": 8540000,
+          "unappliedCashMinor": 3900000,
+          "quarantineArDeltaMinor": 0,
+          "quarantineCashDeltaMinor": 0
+        },
+        "aifinaGlSnapshot": {
+          "saldoDt62_01Minor": 8540000,
+          "netFxReval62_01Minor": 0,
+          "saldoKt62_02Minor": 3900000,
+          "saldoDt76_AVMinor": 703279,
+          "saldoKt98_01Minor": 10980822,
+          "recognized90_01_1Minor": 1019178,
+          "netVatPayable68_02Minor": 3343279
+        },
+        "reconciliationResult": {
+          "delta62_01Minor": 0,
+          "delta62_02Minor": 0,
+          "status": "MATCHED_ZERO_DELTA"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,1109 @@
+{
+  "schema": "aifina.statutory.vector_suite.v1",
+  "suiteId": "01_vat_22pct_and_2025_2026_transition",
+  "title": "НДС РФ 2026+ (425-ФЗ 22% / 22/122, ПП РФ № 26 строка 5б УПД 5.03, переход 2025↔2026 и правило 5% ст. 170 НК РФ)",
+  "atcpPackRef": "ru-federal-2026@2026.4.1",
+  "vectors": [
+    {
+      "vectorId": "VAT-2026-BASE-001",
+      "title": "Базовая реализация товаров в 2026 г. по основной ставке НДС 22% и постоплата покупателя",
+      "legalProvenance": [
+        {
+          "actKind": "FZ",
+          "number": "425-ФЗ",
+          "date": "2025-11-28",
+          "clause": "п. 3 ст. 164 НК РФ (основная ставка НДС 22% с 01.01.2026)"
+        },
+        {
+          "actKind": "FNS_ORDER",
+          "number": "ЕД-7-3/1227@",
+          "date": "2025-12-18",
+          "clause": "Формат декларации по НДС v5.12 (КНД 1151001, Раздел 3 стр. 010 и Раздел 9)"
+        }
+      ],
+      "orgProfile": {
+        "taxRegime": "OSNO",
+        "vatMode": "STANDARD_22",
+        "currency": "RUB"
+      },
+      "inputEvents": [
+        {
+          "seq": 1,
+          "date": "2026-02-10",
+          "event": "sales.post_upd_5_03",
+          "docNo": "УПД-2026/001",
+          "netMinor": 50000000,
+          "vatRateCode": "VAT_22",
+          "vatMinor": 11000000,
+          "grossMinor": 61000000
+        },
+        {
+          "seq": 2,
+          "date": "2026-02-18",
+          "event": "bank.receive_postpayment",
+          "docNo": "ПП-2026/114",
+          "grossMinor": 61000000
+        }
+      ],
+      "postings": [
+        {
+          "entrySeq": 1,
+          "economicDate": "2026-02-10",
+          "docRef": "УПД-2026/001",
+          "description": "Выручка от реализации с НДС 22%",
+          "totalDebitMinor": 72000000,
+          "totalCreditMinor": 72000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "62.01",
+              "amountMinor": 61000000,
+              "memo": "Выручка брутто"
+            },
+            {
+              "side": "CR",
+              "account": "90.01.1",
+              "amountMinor": 61000000,
+              "memo": "Выручка брутто"
+            },
+            {
+              "side": "DR",
+              "account": "90.03",
+              "amountMinor": 11000000,
+              "memo": "Начислен НДС 22%"
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 11000000,
+              "memo": "Начислен НДС 22%"
+            }
+          ]
+        },
+        {
+          "entrySeq": 2,
+          "economicDate": "2026-02-18",
+          "docRef": "ПП-2026/114",
+          "description": "Поступление постоплаты от покупателя",
+          "totalDebitMinor": 61000000,
+          "totalCreditMinor": 61000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "51",
+              "amountMinor": 61000000,
+              "memo": "Погашение ДЗ покупателя"
+            },
+            {
+              "side": "CR",
+              "account": "62.01",
+              "amountMinor": 61000000,
+              "memo": "Погашение ДЗ покупателя"
+            }
+          ]
+        }
+      ],
+      "expectedRegistersAndDeclarations": {
+        "upd503Line5b": null,
+        "salesBookQ1_2026": [
+          {
+            "kvo": "01",
+            "docNo": "УПД-2026/001",
+            "docDate": "2026-02-10",
+            "col11aAdvanceSf": null,
+            "col14Net22Minor": 50000000,
+            "col17Vat22Minor": 11000000
+          }
+        ],
+        "purchaseBookQ1_2026": [],
+        "vatDeclaration512Section3": {
+          "line010BaseRub": 500000,
+          "line010TaxRub": 110000,
+          "line200PayableRub": 110000
+        },
+        "closingBalancesMinor": {
+          "62.01": 0,
+          "68.02": -11000000
+        }
+      }
+    },
+    {
+      "vectorId": "VAT-2026-ADV-5B-002",
+      "title": "Аванс 100 000,00 ₽ (расчётная ставка 22/122 = 18 032,79 ₽) и телескопический зачёт 76.АВ на 3 отгрузки со строкой 5б УПД 5.03 и графами 11а / 7а",
+      "legalProvenance": [
+        {
+          "actKind": "FZ",
+          "number": "425-ФЗ",
+          "date": "2025-11-28",
+          "clause": "п. 4 ст. 164 НК РФ (расчётная ставка 22/122 с сумм предоплаты)"
+        },
+        {
+          "actKind": "PP_RF",
+          "number": "26",
+          "date": "2026-01-23",
+          "clause": "Изменения в ПП РФ № 1137 с 01.04.2026: строка 5б счёта-фактуры/УПД 5.03, графа 11а Книги продаж и графа 7а Книги покупок"
+        },
+        {
+          "actKind": "NK_RF",
+          "number": "ст. 171 п. 8, ст. 172 п. 6",
+          "date": "2026-01-01",
+          "clause": "Вычет НДС, исчисленного с аванса, в размере налога, относящегося к отгруженным товарам"
+        }
+      ],
+      "orgProfile": {
+        "taxRegime": "OSNO",
+        "vatMode": "STANDARD_22",
+        "currency": "RUB"
+      },
+      "inputEvents": [
+        {
+          "seq": 1,
+          "date": "2026-04-05",
+          "event": "bank.capture_advance",
+          "docNo": "ПП-401",
+          "advanceSfNo": "АВ-2026/045",
+          "grossMinor": 10000000,
+          "vatRateCode": "VAT_22_122",
+          "expectedVatMinor": 1803279
+        },
+        {
+          "seq": 2,
+          "date": "2026-04-15",
+          "event": "sales.post_upd_5_03_partial",
+          "docNo": "УПД-2026/101",
+          "netMinor": 2732240,
+          "vatMinor": 601093,
+          "grossMinor": 3333333
+        },
+        {
+          "seq": 3,
+          "date": "2026-04-22",
+          "event": "sales.post_upd_5_03_partial",
+          "docNo": "УПД-2026/102",
+          "netMinor": 2732240,
+          "vatMinor": 601093,
+          "grossMinor": 3333333
+        },
+        {
+          "seq": 4,
+          "date": "2026-04-29",
+          "event": "sales.post_upd_5_03_partial",
+          "docNo": "УПД-2026/103",
+          "netMinor": 2732241,
+          "vatMinor": 601093,
+          "grossMinor": 3333334
+        }
+      ],
+      "postings": [
+        {
+          "entrySeq": 1,
+          "economicDate": "2026-04-05",
+          "docRef": "АВ-2026/045",
+          "description": "Получен аванс 100 000,00 ₽ и исчислен НДС 22/122 (18 032,79 ₽)",
+          "totalDebitMinor": 11803279,
+          "totalCreditMinor": 11803279,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "51",
+              "amountMinor": 10000000
+            },
+            {
+              "side": "CR",
+              "account": "62.02",
+              "amountMinor": 10000000
+            },
+            {
+              "side": "DR",
+              "account": "76.АВ",
+              "amountMinor": 1803279
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 1803279
+            }
+          ]
+        },
+        {
+          "entrySeq": 2,
+          "economicDate": "2026-04-15",
+          "docRef": "УПД-2026/101",
+          "description": "Частичная отгрузка №1 (33 333,33 ₽) и пропорциональный зачёт аванса",
+          "totalDebitMinor": 7868852,
+          "totalCreditMinor": 7868852,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "62.01",
+              "amountMinor": 3333333
+            },
+            {
+              "side": "CR",
+              "account": "90.01.1",
+              "amountMinor": 3333333
+            },
+            {
+              "side": "DR",
+              "account": "90.03",
+              "amountMinor": 601093
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 601093
+            },
+            {
+              "side": "DR",
+              "account": "62.02",
+              "amountMinor": 3333333
+            },
+            {
+              "side": "CR",
+              "account": "62.01",
+              "amountMinor": 3333333
+            },
+            {
+              "side": "DR",
+              "account": "68.02",
+              "amountMinor": 601093
+            },
+            {
+              "side": "CR",
+              "account": "76.АВ",
+              "amountMinor": 601093
+            }
+          ]
+        },
+        {
+          "entrySeq": 3,
+          "economicDate": "2026-04-22",
+          "docRef": "УПД-2026/102",
+          "description": "Частичная отгрузка №2 (33 333,33 ₽) и телескопический зачёт остатка",
+          "totalDebitMinor": 7868852,
+          "totalCreditMinor": 7868852,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "62.01",
+              "amountMinor": 3333333
+            },
+            {
+              "side": "CR",
+              "account": "90.01.1",
+              "amountMinor": 3333333
+            },
+            {
+              "side": "DR",
+              "account": "90.03",
+              "amountMinor": 601093
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 601093
+            },
+            {
+              "side": "DR",
+              "account": "62.02",
+              "amountMinor": 3333333
+            },
+            {
+              "side": "CR",
+              "account": "62.01",
+              "amountMinor": 3333333
+            },
+            {
+              "side": "DR",
+              "account": "68.02",
+              "amountMinor": 601093
+            },
+            {
+              "side": "CR",
+              "account": "76.АВ",
+              "amountMinor": 601093
+            }
+          ]
+        },
+        {
+          "entrySeq": 4,
+          "economicDate": "2026-04-29",
+          "docRef": "УПД-2026/103",
+          "description": "Финальная отгрузка №3 (33 333,34 ₽) и терминальное закрытие 76.АВ в 0 коп.",
+          "totalDebitMinor": 7868854,
+          "totalCreditMinor": 7868854,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "62.01",
+              "amountMinor": 3333334
+            },
+            {
+              "side": "CR",
+              "account": "90.01.1",
+              "amountMinor": 3333334
+            },
+            {
+              "side": "DR",
+              "account": "90.03",
+              "amountMinor": 601093
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 601093
+            },
+            {
+              "side": "DR",
+              "account": "62.02",
+              "amountMinor": 3333334
+            },
+            {
+              "side": "CR",
+              "account": "62.01",
+              "amountMinor": 3333334
+            },
+            {
+              "side": "DR",
+              "account": "68.02",
+              "amountMinor": 601093
+            },
+            {
+              "side": "CR",
+              "account": "76.АВ",
+              "amountMinor": 601093
+            }
+          ]
+        }
+      ],
+      "expectedRegistersAndDeclarations": {
+        "upd503Line5bForAllThree": {
+          "advanceSfNo": "АВ-2026/045",
+          "advanceSfDate": "2026-04-05",
+          "paymentDocNo": "ПП-401"
+        },
+        "salesBookQ2_2026": [
+          {
+            "kvo": "02",
+            "docNo": "АВ-2026/045",
+            "docDate": "2026-04-05",
+            "col11aAdvanceSf": null,
+            "grossMinor": 10000000,
+            "col17Vat22Minor": 1803279
+          },
+          {
+            "kvo": "01",
+            "docNo": "УПД-2026/101",
+            "docDate": "2026-04-15",
+            "col11aAdvanceSf": "АВ-2026/045 от 05.04.2026",
+            "col14Net22Minor": 2732240,
+            "col17Vat22Minor": 601093
+          },
+          {
+            "kvo": "01",
+            "docNo": "УПД-2026/102",
+            "docDate": "2026-04-22",
+            "col11aAdvanceSf": "АВ-2026/045 от 05.04.2026",
+            "col14Net22Minor": 2732240,
+            "col17Vat22Minor": 601093
+          },
+          {
+            "kvo": "01",
+            "docNo": "УПД-2026/103",
+            "docDate": "2026-04-29",
+            "col11aAdvanceSf": "АВ-2026/045 от 05.04.2026",
+            "col14Net22Minor": 2732241,
+            "col17Vat22Minor": 601093
+          }
+        ],
+        "purchaseBookQ2_2026": [
+          {
+            "kvo": "22",
+            "docNo": "АВ-2026/045",
+            "col7aShippingUpd": "УПД-2026/101 от 15.04.2026",
+            "vatDeductedMinor": 601093
+          },
+          {
+            "kvo": "22",
+            "docNo": "АВ-2026/045",
+            "col7aShippingUpd": "УПД-2026/102 от 22.04.2026",
+            "vatDeductedMinor": 601093
+          },
+          {
+            "kvo": "22",
+            "docNo": "АВ-2026/045",
+            "col7aShippingUpd": "УПД-2026/103 от 29.04.2026",
+            "vatDeductedMinor": 601093
+          }
+        ],
+        "closingBalancesMinor": {
+          "62.01": 0,
+          "62.02": 0,
+          "76.АВ": 0,
+          "68.02": -1803279
+        }
+      }
+    },
+    {
+      "vectorId": "VAT-2026-TR-TOPUP-003",
+      "title": "Переход 2025->2026 С ДОПЛАТОЙ 2% НДС: аванс 120 000 ₽ в декабре 2025 (20/120 = 20 000 ₽) -> доплата 2 000 ₽ в январе 2026 (КСФ) -> отгрузка 122 000 ₽ под 22%",
+      "legalProvenance": [
+        {
+          "actKind": "FZ",
+          "number": "425-ФЗ",
+          "date": "2025-11-28",
+          "clause": "Переходные положения по ставке НДС 22% для отгрузок с 01.01.2026"
+        },
+        {
+          "actKind": "FNS_LETTER",
+          "number": "СД-4-3/11802@",
+          "date": "2025-12-15",
+          "clause": "Квалификация доплаты 2% НДС в 2026 году как доплаты суммы налога (КСФ к авансовому СФ 2025 г.) и вычет 22 000 ₽ при отгрузке"
+        }
+      ],
+      "orgProfile": {
+        "taxRegime": "OSNO",
+        "vatMode": "STANDARD_22",
+        "currency": "RUB"
+      },
+      "inputEvents": [
+        {
+          "seq": 1,
+          "date": "2025-12-20",
+          "event": "bank.capture_advance_2025",
+          "docNo": "ПП-814",
+          "advanceSfNo": "АВ-2025/88",
+          "grossMinor": 12000000,
+          "vatRateCode": "VAT_20_120_ARCHIVE",
+          "vatMinor": 2000000
+        },
+        {
+          "seq": 2,
+          "date": "2026-01-14",
+          "event": "bank.capture_vat_rate_topup_2pct",
+          "docNo": "ПП-019",
+          "ksfNo": "КСФ-2026/03",
+          "parentAdvanceSfNo": "АВ-2025/88",
+          "topupTaxMinor": 200000
+        },
+        {
+          "seq": 3,
+          "date": "2026-01-22",
+          "event": "sales.post_upd_5_03",
+          "docNo": "УПД-2026/015",
+          "netMinor": 10000000,
+          "vatRateCode": "VAT_22",
+          "vatMinor": 2200000,
+          "grossMinor": 12200000
+        }
+      ],
+      "postings": [
+        {
+          "entrySeq": 1,
+          "economicDate": "2025-12-20",
+          "docRef": "АВ-2025/88",
+          "description": "Аванс декабря 2025 (120 000 ₽, НДС 20/120 = 20 000 ₽)",
+          "totalDebitMinor": 14000000,
+          "totalCreditMinor": 14000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "51",
+              "amountMinor": 12000000
+            },
+            {
+              "side": "CR",
+              "account": "62.02",
+              "amountMinor": 12000000
+            },
+            {
+              "side": "DR",
+              "account": "76.АВ",
+              "amountMinor": 2000000
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 2000000
+            }
+          ]
+        },
+        {
+          "entrySeq": 2,
+          "economicDate": "2026-01-14",
+          "docRef": "КСФ-2026/03",
+          "description": "Доплата 2% НДС (2 000 ₽) по допсоглашению до отгрузки (RATE_TOPUP_2026)",
+          "totalDebitMinor": 400000,
+          "totalCreditMinor": 400000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "51",
+              "amountMinor": 200000
+            },
+            {
+              "side": "CR",
+              "account": "62.02",
+              "amountMinor": 200000
+            },
+            {
+              "side": "DR",
+              "account": "76.АВ",
+              "amountMinor": 200000
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 200000
+            }
+          ]
+        },
+        {
+          "entrySeq": 3,
+          "economicDate": "2026-01-22",
+          "docRef": "УПД-2026/015",
+          "description": "Отгрузка января 2026 (122 000 ₽, НДС 22% = 22 000 ₽) и полный зачёт аванса и 76.АВ",
+          "totalDebitMinor": 28800000,
+          "totalCreditMinor": 28800000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "62.01",
+              "amountMinor": 12200000
+            },
+            {
+              "side": "CR",
+              "account": "90.01.1",
+              "amountMinor": 12200000
+            },
+            {
+              "side": "DR",
+              "account": "90.03",
+              "amountMinor": 2200000
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 2200000
+            },
+            {
+              "side": "DR",
+              "account": "62.02",
+              "amountMinor": 12200000
+            },
+            {
+              "side": "CR",
+              "account": "62.01",
+              "amountMinor": 12200000
+            },
+            {
+              "side": "DR",
+              "account": "68.02",
+              "amountMinor": 2200000
+            },
+            {
+              "side": "CR",
+              "account": "76.АВ",
+              "amountMinor": 2200000
+            }
+          ]
+        }
+      ],
+      "expectedRegistersAndDeclarations": {
+        "salesBookQ4_2025": [
+          {
+            "kvo": "02",
+            "docNo": "АВ-2025/88",
+            "vat20Minor": 2000000
+          }
+        ],
+        "upd503Line5b": [
+          {
+            "advanceSfNo": "АВ-2025/88",
+            "advanceSfDate": "2025-12-20"
+          },
+          {
+            "advanceSfNo": "КСФ-2026/03",
+            "advanceSfDate": "2026-01-14"
+          }
+        ],
+        "salesBookQ1_2026": [
+          {
+            "kvo": "02",
+            "docNo": "КСФ-2026/03",
+            "col11aAdvanceSf": null,
+            "col17Vat22Minor": 200000
+          },
+          {
+            "kvo": "01",
+            "docNo": "УПД-2026/015",
+            "col11aAdvanceSf": "АВ-2025/88 от 20.12.2025; КСФ-2026/03 от 14.01.2026",
+            "col14Net22Minor": 10000000,
+            "col17Vat22Minor": 2200000
+          }
+        ],
+        "purchaseBookQ1_2026": [
+          {
+            "kvo": "22",
+            "docNo": "АВ-2025/88 + КСФ-2026/03",
+            "col7aShippingUpd": "УПД-2026/015 от 22.01.2026",
+            "vatDeductedMinor": 2200000
+          }
+        ],
+        "closingBalancesMinor": {
+          "62.01": 0,
+          "62.02": 0,
+          "76.АВ": 0,
+          "netVatQ1_2026Minor": 200000
+        }
+      }
+    },
+    {
+      "vectorId": "VAT-2026-TR-NOTOPUP-FIXED-004A",
+      "title": "Переход 2025->2026 БЕЗ ДОПЛАТЫ покупателя (вариант А — твёрдая брутто-цена договора 120 000 ₽: аванс 20/120 = 20 000 ₽ в 2025 г. -> отгрузка 22/122 = 21 639,34 ₽ в 2026 г. с вычетом ровно 20 000 ₽)",
+      "legalProvenance": [
+        {
+          "actKind": "FZ",
+          "number": "425-ФЗ",
+          "date": "2025-11-28",
+          "clause": "п. 3 ст. 164 и п. 6 ст. 172 НК РФ (вычет фактически исчисленного с аванса 2025 г. НДС 20/120 при отгрузке в 2026 г.)"
+        },
+        {
+          "actKind": "FNS_LETTER",
+          "number": "СД-4-3/11802@",
+          "date": "2025-12-15",
+          "clause": "Твёрдая цена договора с НДС без доплаты 2%: выделение НДС 22/122 из договорной цены 120 000 ₽ и вычет 20 000 ₽ с 76.АВ"
+        }
+      ],
+      "orgProfile": {
+        "taxRegime": "OSNO",
+        "vatMode": "STANDARD_22",
+        "currency": "RUB"
+      },
+      "inputEvents": [
+        {
+          "seq": 1,
+          "date": "2025-12-20",
+          "event": "bank.capture_advance_2025",
+          "docNo": "ПП-815",
+          "advanceSfNo": "АВ-2025/99",
+          "grossMinor": 12000000,
+          "vatRateCode": "VAT_20_120_ARCHIVE",
+          "vatMinor": 2000000
+        },
+        {
+          "seq": 2,
+          "date": "2026-01-19",
+          "event": "sales.post_upd_5_03_fixed_gross",
+          "docNo": "УПД-2026/019",
+          "grossMinor": 12000000,
+          "netMinor": 9836066,
+          "vatMinor": 2163934
+        }
+      ],
+      "postings": [
+        {
+          "entrySeq": 1,
+          "economicDate": "2025-12-20",
+          "docRef": "АВ-2025/99",
+          "description": "Аванс декабря 2025 (120 000 ₽, НДС 20/120 = 20 000 ₽)",
+          "totalDebitMinor": 14000000,
+          "totalCreditMinor": 14000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "51",
+              "amountMinor": 12000000
+            },
+            {
+              "side": "CR",
+              "account": "62.02",
+              "amountMinor": 12000000
+            },
+            {
+              "side": "DR",
+              "account": "76.АВ",
+              "amountMinor": 2000000
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 2000000
+            }
+          ]
+        },
+        {
+          "entrySeq": 2,
+          "economicDate": "2026-01-19",
+          "docRef": "УПД-2026/019",
+          "description": "Отгрузка в январе 2026 по твёрдой цене 120 000 ₽ (выручка без НДС 98 360,66 ₽, НДС 22% = 21 639,34 ₽) и вычет фактического остатка 76.АВ (20 000 ₽)",
+          "totalDebitMinor": 28163934,
+          "totalCreditMinor": 28163934,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "62.01",
+              "amountMinor": 12000000
+            },
+            {
+              "side": "CR",
+              "account": "90.01.1",
+              "amountMinor": 12000000
+            },
+            {
+              "side": "DR",
+              "account": "90.03",
+              "amountMinor": 2163934
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 2163934
+            },
+            {
+              "side": "DR",
+              "account": "62.02",
+              "amountMinor": 12000000
+            },
+            {
+              "side": "CR",
+              "account": "62.01",
+              "amountMinor": 12000000
+            },
+            {
+              "side": "DR",
+              "account": "68.02",
+              "amountMinor": 2000000
+            },
+            {
+              "side": "CR",
+              "account": "76.АВ",
+              "amountMinor": 2000000
+            }
+          ]
+        }
+      ],
+      "expectedRegistersAndDeclarations": {
+        "upd503Line5b": {
+          "advanceSfNo": "АВ-2025/99",
+          "advanceSfDate": "2025-12-20"
+        },
+        "salesBookQ1_2026": [
+          {
+            "kvo": "01",
+            "docNo": "УПД-2026/019",
+            "col11aAdvanceSf": "АВ-2025/99 от 20.12.2025",
+            "col14Net22Minor": 9836066,
+            "col17Vat22Minor": 2163934
+          }
+        ],
+        "purchaseBookQ1_2026": [
+          {
+            "kvo": "22",
+            "docNo": "АВ-2025/99",
+            "col7aShippingUpd": "УПД-2026/019 от 19.01.2026",
+            "vatDeductedMinor": 2000000
+          }
+        ],
+        "closingBalancesMinor": {
+          "62.01": 0,
+          "62.02": 0,
+          "76.АВ": 0,
+          "netVatQ1_2026Minor": 163934
+        }
+      }
+    },
+    {
+      "vectorId": "VAT-2026-TR-NOTOPUP-OPENAR-004B",
+      "title": "Переход 2025->2026 БЕЗ ДОПЛАТЫ аванса до отгрузки (вариант Б — цена 100 000 ₽ + НДС: аванс 120 000 ₽ в декабре 2025 [20/120 = 20 000 ₽] -> отгрузка 122 000 ₽ в январе 2026 [22% = 22 000 ₽], вычет 20 000 ₽ с 76.АВ и остаток ДЗ 62.01 = 2 000 ₽)",
+      "legalProvenance": [
+        {
+          "actKind": "FZ",
+          "number": "425-ФЗ",
+          "date": "2025-11-28",
+          "clause": "п. 3 ст. 164 НК РФ (ставка 22% при отгрузке с 01.01.2026)"
+        },
+        {
+          "actKind": "PP_RF",
+          "number": "26",
+          "date": "2026-01-23",
+          "clause": "Строка 5б УПД 5.03 и графы 7а / 11а Постановления № 1137"
+        },
+        {
+          "actKind": "FNS_LETTER",
+          "number": "СД-4-3/11802@",
+          "date": "2025-12-15",
+          "clause": "Пример 2 переходных положений 20% -> 22% при доплате после отгрузки"
+        }
+      ],
+      "orgProfile": {
+        "taxRegime": "OSNO",
+        "vatMode": "STANDARD_22",
+        "currency": "RUB"
+      },
+      "inputEvents": [
+        {
+          "seq": 1,
+          "date": "2025-12-20",
+          "event": "bank.capture_advance_2025",
+          "docNo": "ПП-816",
+          "advanceSfNo": "АВ-2025/100",
+          "grossMinor": 12000000,
+          "vatRateCode": "VAT_20_120_ARCHIVE",
+          "vatMinor": 2000000
+        },
+        {
+          "seq": 2,
+          "date": "2026-01-19",
+          "event": "sales.post_upd_5_03",
+          "docNo": "УПД-2026/020",
+          "netMinor": 10000000,
+          "vatRateCode": "VAT_22",
+          "vatMinor": 2200000,
+          "grossMinor": 12200000
+        }
+      ],
+      "postings": [
+        {
+          "entrySeq": 1,
+          "economicDate": "2025-12-20",
+          "docRef": "АВ-2025/100",
+          "description": "Аванс декабря 2025 (120 000 ₽, НДС 20/120 = 20 000 ₽)",
+          "totalDebitMinor": 14000000,
+          "totalCreditMinor": 14000000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "51",
+              "amountMinor": 12000000
+            },
+            {
+              "side": "CR",
+              "account": "62.02",
+              "amountMinor": 12000000
+            },
+            {
+              "side": "DR",
+              "account": "76.АВ",
+              "amountMinor": 2000000
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 2000000
+            }
+          ]
+        },
+        {
+          "entrySeq": 2,
+          "economicDate": "2026-01-19",
+          "docRef": "УПД-2026/020",
+          "description": "Отгрузка в январе 2026 на 122 000 ₽ (НДС 22% = 22 000 ₽), зачёт аванса 120 000 ₽ и вычет 20 000 ₽ с 76.АВ",
+          "totalDebitMinor": 28400000,
+          "totalCreditMinor": 28400000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "62.01",
+              "amountMinor": 12200000
+            },
+            {
+              "side": "CR",
+              "account": "90.01.1",
+              "amountMinor": 12200000
+            },
+            {
+              "side": "DR",
+              "account": "90.03",
+              "amountMinor": 2200000
+            },
+            {
+              "side": "CR",
+              "account": "68.02",
+              "amountMinor": 2200000
+            },
+            {
+              "side": "DR",
+              "account": "62.02",
+              "amountMinor": 12000000
+            },
+            {
+              "side": "CR",
+              "account": "62.01",
+              "amountMinor": 12000000
+            },
+            {
+              "side": "DR",
+              "account": "68.02",
+              "amountMinor": 2000000
+            },
+            {
+              "side": "CR",
+              "account": "76.АВ",
+              "amountMinor": 2000000
+            }
+          ]
+        }
+      ],
+      "expectedRegistersAndDeclarations": {
+        "upd503Line5b": {
+          "advanceSfNo": "АВ-2025/100",
+          "advanceSfDate": "2025-12-20"
+        },
+        "salesBookQ1_2026": [
+          {
+            "kvo": "01",
+            "docNo": "УПД-2026/020",
+            "col11aAdvanceSf": "АВ-2025/100 от 20.12.2025",
+            "col14Net22Minor": 10000000,
+            "col17Vat22Minor": 2200000
+          }
+        ],
+        "purchaseBookQ1_2026": [
+          {
+            "kvo": "22",
+            "docNo": "АВ-2025/100",
+            "col7aShippingUpd": "УПД-2026/020 от 19.01.2026",
+            "vatDeductedMinor": 2000000
+          }
+        ],
+        "closingBalancesMinor": {
+          "62.01": 200000,
+          "62.02": 0,
+          "76.АВ": 0,
+          "netVatQ1_2026Minor": 200000
+        }
+      }
+    },
+    {
+      "vectorId": "VAT-2026-SEP-5PCT-005",
+      "title": "Правило 5% раздельного учёта п. 4 ст. 170 НК РФ в ppm: R_exp_ppm = 48 000 ppm <= 50 000 ppm (100% вычет ОХР НДС) vs R_exp_ppm = 52 000 ppm > 50 000 ppm (пропорциональное списание 20% НДС на счёт 26)",
+      "legalProvenance": [
+        {
+          "actKind": "NK_RF",
+          "number": "ст. 170 п. 4 абз. 7",
+          "date": "2026-01-01",
+          "clause": "Право не применять пропорцию вычета при доле совокупных расходов на необлагаемые операции не более 5 процентов (50 000 ppm)"
+        },
+        {
+          "actKind": "FZ",
+          "number": "425-ФЗ",
+          "date": "2025-11-28",
+          "clause": "Входной НДС 22% по общехозяйственным расходам счёта 26 на субсчёте 19.04"
+        }
+      ],
+      "orgProfile": {
+        "taxRegime": "OSNO",
+        "vatMode": "SEPARATE_ACCOUNTING_170",
+        "currency": "RUB"
+      },
+      "inputEvents": [
+        {
+          "seq": 1,
+          "date": "2026-03-31",
+          "event": "vat.evaluate_5pct_barrier_subcase_under",
+          "subcaseId": "UNDER_5PCT_48000_PPM",
+          "taxableRevenueNetMinor": 1600000000,
+          "exemptRevenueMinor": 400000000,
+          "directTaxableExpMinor": 900000000,
+          "directExemptExpMinor": 35000000,
+          "sharedGaExp26Minor": 65000000,
+          "sharedInputVat22On1904Minor": 14300000
+        },
+        {
+          "seq": 2,
+          "date": "2026-06-30",
+          "event": "vat.evaluate_5pct_barrier_subcase_over",
+          "subcaseId": "OVER_5PCT_52000_PPM",
+          "taxableRevenueNetMinor": 1600000000,
+          "exemptRevenueMinor": 400000000,
+          "directTaxableExpMinor": 896000000,
+          "directExemptExpMinor": 39000000,
+          "sharedGaExp26Minor": 65000000,
+          "sharedInputVat22On1904Minor": 14300000
+        }
+      ],
+      "postings": [
+        {
+          "entrySeq": 1,
+          "economicDate": "2026-03-31",
+          "docRef": "СПР-170-Q1",
+          "description": "Q1 (48 000 ppm <= 50 000 ppm): 100% входного НДС ОХР (143 000,00 ₽) принято к вычету",
+          "totalDebitMinor": 14300000,
+          "totalCreditMinor": 14300000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "68.02",
+              "amountMinor": 14300000,
+              "memo": "Вычет 100% пула DISTRIBUTABLE при соблюдении правила 5%"
+            },
+            {
+              "side": "CR",
+              "account": "19.04",
+              "amountMinor": 14300000,
+              "memo": "Вычет 100% пула DISTRIBUTABLE при соблюдении правила 5%"
+            }
+          ]
+        },
+        {
+          "entrySeq": 2,
+          "economicDate": "2026-06-30",
+          "docRef": "СПР-170-Q2",
+          "description": "Q2 (52 000 ppm > 50 000 ppm): 80% НДС (114 400,00 ₽) к вычету и 20% (28 600,00 ₽) включено в расходы счёта 26",
+          "totalDebitMinor": 14300000,
+          "totalCreditMinor": 14300000,
+          "lines": [
+            {
+              "side": "DR",
+              "account": "68.02",
+              "amountMinor": 11440000,
+              "memo": "Вычет пропорционально облагаемой выручке 80%"
+            },
+            {
+              "side": "CR",
+              "account": "19.04",
+              "amountMinor": 11440000,
+              "memo": "Вычет пропорционально облагаемой выручке 80%"
+            },
+            {
+              "side": "DR",
+              "account": "26",
+              "amountMinor": 2860000,
+              "memo": "Cost Adjustment Entry на необлагаемую долю 20%"
+            },
+            {
+              "side": "CR",
+              "account": "19.04",
+              "amountMinor": 2860000,
+              "memo": "Cost Adjustment Entry на необлагаемую долю 20%"
+            }
+          ]
+        }
+      ],
+      "expectedRegistersAndDeclarations": {
+        "q1Under5Pct": {
+          "sharedExemptAllocatedMinor": 13000000,
+          "totalExemptExpMinor": 48000000,
+          "totalExpMinor": 1000000000,
+          "rExpPpm": 48000,
+          "barrier50000PpmPassed": true,
+          "vatDeducted68_02Minor": 14300000,
+          "vatToCost26Minor": 0,
+          "closing19_04Minor": 0
+        },
+        "q2Over5Pct": {
+          "sharedExemptAllocatedMinor": 13000000,
+          "totalExemptExpMinor": 52000000,
+          "totalExpMinor": 1000000000,
+          "rExpPpm": 52000,
+          "barrier50000PpmPassed": false,
+          "taxableRevenueRatioNano": 800000000,
+          "vatDeducted68_02Minor": 11440000,
+          "vatToCost26Minor": 2860000,
+          "closing19_04Minor": 0
+        }
+      }
+    }
+  ]
+}
