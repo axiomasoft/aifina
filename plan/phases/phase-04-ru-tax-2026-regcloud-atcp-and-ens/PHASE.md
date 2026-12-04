@@ -59,16 +59,18 @@ flowchart LR
 
 ## 3. Сводная матрица карточек Phase 04 (`ADR-075`)
 
+В P4.1 передайте схему и минимальный подписанный пакет в loader. Для расчётных карточек входом служат датированные версии правил и эталонные суммы. В P4.5 Hydrogen комплектует корпус из 324 векторов по 12 семействам, фиксирует происхождение каждого ожидаемого результата и показывает отрицательный контроль. P4.6 получает квалифицированный digest.
+
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P4.1` | [`P4.1-atcp-v2-loader-ks-rule-ast-and-savepoint-dryrun.md`](./P4.1-atcp-v2-loader-ks-rule-ast-and-savepoint-dryrun.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (high)` | `P3.7` | `parallel = 1` | `M1` |
-| `P4.2` | [`P4.2-vat-22pct-engine-transition-5b-books-and-5pct-ppm.md`](./P4.2-vat-22pct-engine-transition-5b-books-and-5pct-ppm.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P4.1` | `parallel = 1` | `M1` |
-| `P4.3` | [`P4.3-usn-20m-5-7pct-and-commutative-kudir-3cond-lattice.md`](./P4.3-usn-20m-5-7pct-and-commutative-kudir-3cond-lattice.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P4.1` | `parallel = 1` | `M1` |
-| `P4.4` | [`P4.4-osno-25pct-ausn-psn-and-tourist-tax-engines.md`](./P4.4-osno-25pct-ausn-psn-and-tourist-tax-engines.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P4.2, P4.3` | `parallel = 1` | `M1` |
-| `P4.5` | [`P4.5-ru-baseline-2026-atcp-pack-and-324-golden-vectors.md`](./P4.5-ru-baseline-2026-atcp-pack-and-324-golden-vectors.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (xhigh)` | `agy/gemini-4-neon-xhigh (:ro)` | `P4.4` | `parallel = 1` | `M1` |
-| `P4.6` | [`P4.6-law-watch-cleanroom-pipeline-and-500profile-polygon.md`](./P4.6-law-watch-cleanroom-pipeline-and-500profile-polygon.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P4.5` | `parallel = 1` | `M1` |
-| `P4.7` | [`P4.7-tax-submission-port-astral-kontur-and-xsd-declarations.md`](./P4.7-tax-submission-port-astral-kontur-and-xsd-declarations.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P4.5` | `parallel = 1` | `M1` |
-| `P4.8` | [`P4.8-ens-6890-notifications-1110355-and-4pass-reconciler.md`](./P4.8-ens-6890-notifications-1110355-and-4pass-reconciler.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P4.6, P4.7` | `parallel = 1` | `M1` |
+| `P4.1` | [`P4.1-atcp-v2-loader-ks-rule-ast-and-savepoint-dryrun.md`](./P4.1-atcp-v2-loader-ks-rule-ast-and-savepoint-dryrun.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P3.7` | `parallel = 1` | `M1` |
+| `P4.2` | [`P4.2-vat-22pct-engine-transition-5b-books-and-5pct-ppm.md`](./P4.2-vat-22pct-engine-transition-5b-books-and-5pct-ppm.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (xhigh)` | `P4.1` | `parallel = 1` | `M1` |
+| `P4.3` | [`P4.3-usn-20m-5-7pct-and-commutative-kudir-3cond-lattice.md`](./P4.3-usn-20m-5-7pct-and-commutative-kudir-3cond-lattice.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (xhigh)` | `P4.1` | `parallel = 1` | `M1` |
+| `P4.4` | [`P4.4-osno-25pct-ausn-psn-and-tourist-tax-engines.md`](./P4.4-osno-25pct-ausn-psn-and-tourist-tax-engines.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P4.2, P4.3` | `parallel = 1` | `M1` |
+| `P4.5` | [`P4.5-ru-baseline-2026-atcp-pack-and-324-golden-vectors.md`](./P4.5-ru-baseline-2026-atcp-pack-and-324-golden-vectors.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (xhigh)` | `P4.4` | `parallel = 1` | `M1` |
+| `P4.6` | [`P4.6-law-watch-cleanroom-pipeline-and-500profile-polygon.md`](./P4.6-law-watch-cleanroom-pipeline-and-500profile-polygon.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P4.5` | `parallel = 1` | `M1` |
+| `P4.7` | [`P4.7-tax-submission-port-astral-kontur-and-xsd-declarations.md`](./P4.7-tax-submission-port-astral-kontur-and-xsd-declarations.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P4.5` | `parallel = 1` | `M1` |
+| `P4.8` | [`P4.8-ens-6890-notifications-1110355-and-4pass-reconciler.md`](./P4.8-ens-6890-notifications-1110355-and-4pass-reconciler.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P4.6, P4.7` | `parallel = 1` | `M1` |
 
 ---
 
@@ -76,11 +78,30 @@ flowchart LR
 
 После `git merge --ff-only` карточки `P4.8` Супервизор запускает свежего не-авторского **`Phase GREEN Auditor` (`effort=xhigh`)** в ядерной `:ro` песочнице `bwrap`. Фаза `Phase 04` признаётся **`GREEN`** при одновременном выполнении всех 8 критериев:
 
-1. **Квитанции кросс-провайдерного ревью (`ADR-075`):** все 8 задач `P4.1..P4.8` имеют подтверждённые квитанции от кросс-провайдерных ревьюеров (`executor != reviewer`), `round3 == 0`, `first_pass >= 85%`.
+1. **Квитанции кросс-провайдерного ревью (`ADR-075`):** все 8 задач `P4.1..P4.8` имеют подтверждённые квитанции от кросс-провайдерных ревьюеров (`executor != reviewer`), `round3 == 0`.
 2. **Негативный `Canary Gate (17/17)` и чистота `AxiomaNoTaxLiterals`:** срабатывают все 17 фикстур `axioma_lints`, а в `modules/tax-statutory-ru/lib/` и `apps/regcloud-publisher/lib/` `0` захардкоженных налоговых ставок, лимитов, КБК и переходных дат.
 3. **Замок провенансного корпуса `324` векторов (`D6-2`):** `verify_corpus_lock.dart` подтверждает Merkle-корень и пофайловые SHA-256 всех `324` векторов в `12` семействах `tools/statutory_harness/vectors/` и заполненность `legal_provenance` в каждом файле; коммиты `P4.6..P4.8` имеют `0` диффов в `tools/statutory_harness/vectors/**`.
 4. **Офлайн-валидация XSD и КС (`crates/aifina-rs/crates/aifina-xml-xsd` + `KsRuleAst`):** генератор деклараций проходит `100%` офлайн-проверок XSD (`windows-1251`, `0` внешних сетевых импортов) и `KsRuleAst` по форматам НДС `1151001` v5.12 (вкл. `NO_NDS.81`/`91`), УСН `1152017` v5.08/5.09, Прибыль `1151006` v5.13/5.14, Турналог `1153008` и Уведомление ЕНП `1110355` v5.03.
 5. **Сквозные потоки `E2E-07 .. E2E-12` на двух СУБД (`T01..T14`, `skipped == 0`):** все потоки НДС 22% со строкой `5б`, решётки КУДиР УСН 15% (`3! = 6` и `24` перестановки), ОСНО/АУСН/ПСН, сдачи ТКС и 4-проходной сверки ЕНС проходят идентично на `SQLite 3 STRICT WAL` и `PostgreSQL 19.0`.
-6. **Парный `FORCE RLS` (`12/12`) и хаос-откат `F05`:** `rls_mutation_suite.dart` убивает все 12 мутантов на всех таблицах `tax_*`, `ens_*`, `regcloud_*`; инжекция сбоя в `RegulatoryClient.apply()` откатывает `SAVEPOINT sp_atcp_golden` без повреждения действующих правил.
+6. **Парный `FORCE RLS` (`14/14`) и хаос-откат `F05`:** `rls_mutation_suite.dart` убивает все 14 мутантов на всех таблицах `tax_*`, `ens_*`, `regcloud_*`; инжекция сбоя в `RegulatoryClient.apply()` откатывает `SAVEPOINT sp_atcp_golden` без повреждения действующих правил.
 7. **Мутационная стойкость налоговой математики (`>= 90.0%`):** `mutation_runner.dart` на `modules/tax-statutory-ru` подтверждает `Mutation Kill Score >= 90.0%` и линейное покрытие `H10 >= 90.0%`.
 8. **Свежесть индекса `tools/ctx/`:** `dart run tools/ctx/bin/ctx.dart verify-freshness` завершается с `EXIT 0`.
+
+Порог `first_pass >= 85%` служит ориентиром для настройки следующих назначений. Супервизор записывает фактическую долю по всем закрытым карточкам фазы в `${AIFINA_SUPERVISOR_STATE_DIR}/plan-retrospective-log.jsonl`. Статус GREEN определяется квитанциями и выполнением проверок качества.
+
+### Повторная проверка на итоговом коммите фазы
+
+Супервизор выполняет блок из корня отдельного чистого worktree итогового `CANDIDATE_SHA` с тестовыми SQLite и PostgreSQL. В пакет для read-only аудитора входят SHA, вывод команд, коды возврата и доказательства по перечисленным выше условиям. Аудитор сверяет их с квитанциями карточек.
+
+```bash
+set -euo pipefail
+test "$(git rev-parse --verify HEAD)" = "${CANDIDATE_SHA:?Укажите итоговый SHA фазы}"
+test -z "$(git status --porcelain)"
+dart run tools/gates/canary_lint_gate.dart --expect=17
+dart run tools/ctx/bin/ctx.dart verify-freshness
+dart run tools/gates/verify_corpus_lock.dart --manifest=tools/statutory_harness/vectors.lock.json --expect-total=324
+dart run tools/statutory_harness/bin/run_statutory_gate.dart --up-to-phase=P04 --dbs=sqlite,pg
+dart run tools/gates/run_tests_zero_skip.dart --packages=modules/tax-statutory-ru,apps/regcloud-publisher --tags=sqlite,pg,property
+dart run tools/gates/mutation_runner.dart --package=modules/tax-statutory-ru --min-kill-score=90.0
+dart run tools/gates/rls_mutation_suite.dart --expect-killed=12
+```

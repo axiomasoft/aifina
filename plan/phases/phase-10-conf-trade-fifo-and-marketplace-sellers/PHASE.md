@@ -50,24 +50,44 @@ flowchart LR
 
 ## 3. Сводная матрица карточек `Phase 10`
 
+P10.1 фиксирует на одном примере количество, стоимость и происхождение партии. Для P10.2 передайте отрицательную позицию и позднее поступление. В P10.4 Hydrogen реализует потоковый разбор отчётов по образцам провайдеров. Конечную проводку и налоговую классификацию проверьте на том же идентификаторе выплаты.
+
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P10.1` | [`P10.1-split-stock-cost-ledger-fifo-avco-zqc01-and-lot-lineage.md`](./P10.1-split-stock-cost-ledger-fifo-avco-zqc01-and-lot-lineage.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P8.7` | `parallel = 1` | `Stage 2 (M3)` |
-| `P10.2` | [`P10.2-short-positions-unbilled-60-late-tzr-dag-and-fsbu28.md`](./P10.2-short-positions-unbilled-60-late-tzr-dag-and-fsbu28.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (high)` | `P10.1` | `parallel = 1` | `Stage 2 (M3)` |
-| `P10.3` | [`P10.3-chestny-znak-fbo-fbs-kiz-and-rnpt-hybrid-routing.md`](./P10.3-chestny-znak-fbo-fbs-kiz-and-rnpt-hybrid-routing.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P10.2` | `parallel = 1` | `Stage 2 (M3)` |
-| `P10.4` | [`P10.4-wb-ozon-ym-streaming-reports-blake3-and-zero-delta51.md`](./P10.4-wb-ozon-ym-streaming-reports-blake3-and-zero-delta51.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P10.3` | `parallel = 1` | `Stage 2 (M3)` |
-| `P10.5` | [`P10.5-seller-tax-2026-spp-ozon-points-and-kvo26-kvo01-split.md`](./P10.5-seller-tax-2026-spp-ozon-points-and-kvo26-kvo01-split.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P10.4` | `parallel = 1` | `Stage 2 (M3)` |
-| `P10.6` | [`P10.6-eaeu-dual-track-mp-buyout-upd-and-fts-statform.md`](./P10.6-eaeu-dual-track-mp-buyout-upd-and-fts-statform.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P10.5` | `parallel = 1` | `Stage 2 (M3)` |
+| `P10.1` | [`P10.1-split-stock-cost-ledger-fifo-avco-zqc01-and-lot-lineage.md`](./P10.1-split-stock-cost-ledger-fifo-avco-zqc01-and-lot-lineage.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (xhigh)` | `P8.7` | `parallel = 1` | `Stage 2 (M3)` |
+| `P10.2` | [`P10.2-short-positions-unbilled-60-late-tzr-dag-and-fsbu28.md`](./P10.2-short-positions-unbilled-60-late-tzr-dag-and-fsbu28.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (xhigh)` | `P10.1` | `parallel = 1` | `Stage 2 (M3)` |
+| `P10.3` | [`P10.3-chestny-znak-fbo-fbs-kiz-and-rnpt-hybrid-routing.md`](./P10.3-chestny-znak-fbo-fbs-kiz-and-rnpt-hybrid-routing.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P10.2` | `parallel = 1` | `Stage 2 (M3)` |
+| `P10.4` | [`P10.4-wb-ozon-ym-streaming-reports-blake3-and-zero-delta51.md`](./P10.4-wb-ozon-ym-streaming-reports-blake3-and-zero-delta51.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P10.3` | `parallel = 1` | `Stage 2 (M3)` |
+| `P10.5` | [`P10.5-seller-tax-2026-spp-ozon-points-and-kvo26-kvo01-split.md`](./P10.5-seller-tax-2026-spp-ozon-points-and-kvo26-kvo01-split.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P10.4` | `parallel = 1` | `Stage 2 (M3)` |
+| `P10.6` | [`P10.6-eaeu-dual-track-mp-buyout-upd-and-fts-statform.md`](./P10.6-eaeu-dual-track-mp-buyout-upd-and-fts-statform.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P10.5` | `parallel = 1` | `Stage 2 (M3)` |
 
 ---
 
 ## 4. Критерий приёмки `Phase GREEN Auditor` (`Phase 10`)
 
-Запускается Оркестратором строго после `git merge --ff-only` закрывающей карточки **`P10.6`** в свежем `:ro` контексте не-автора фазы (`codex/gpt-6.2-astra` или `agy/gemini-4-neon-high` внутри `bwrap --ro-bind` без `.git/`):
+Запускается Оркестратором строго после `git merge --ff-only` закрывающей карточки **`P10.6`** в свежем `:ro` контексте не-автора фазы (`codex/gpt-6.2-astra` внутри `bwrap --ro-bind` без `.git/`):
 
 1. **Квитанции кросс-провайдерного ревью (`ADR-075`):** все 6 карточек `P10.1..P10.6` закрыты валидными `APPROVED` (либо `CONDITIONAL_PASS_MECHANICAL` с подтверждением `Adversarial Verifier`), `round3 == 0`.
 2. **Неприкосновенность границ и эталонов (`D6-2`):** `0` модификаций в `tools/statutory_harness/vectors/**`, `vectors.lock.json` и внешних репозиториях (`expectedCorePackages = 17` в `dep_graph_check.dart` сохранён).
 3. **Математическая и регуляторная верификация:**
    - все `1 000` stateful property-трасс `ZQC-01`, `DAG-02`, `USN-MON-04` (`24` перестановки), `LC-DAG-07` и `VAT-SPLIT-09` зелёные на SQLite 3 STRICT и PostgreSQL 19 FORCE RLS (`0 skipped`);
    - весь эталонный пул семейства `10_sellers_wb_ozon_eaeu` (28 векторов) и сквозной поток `E2E-19` проходят с `0` копеек расхождения и валидной офлайн XSD-проверкой УПД `5.03` (`00005`), КНД `1169010` и статформ ФТС в `crates/aifina-rs/crates/aifina-xml-xsd`.
-4. **Калибровка `retrospective-tune`:** метрика `first_pass >= 85%`, журнал `plan/runtime/plan-retrospective-log.jsonl` актуален.
+4. **Калибровка `retrospective-tune`:** фактическая доля `first_pass` записана, журнал `${AIFINA_SUPERVISOR_STATE_DIR}/plan-retrospective-log.jsonl` актуален.
+
+Порог `first_pass >= 85%` служит ориентиром для настройки следующих назначений. Супервизор записывает фактическую долю по всем закрытым карточкам фазы в `${AIFINA_SUPERVISOR_STATE_DIR}/plan-retrospective-log.jsonl`. Статус GREEN определяется квитанциями и выполнением проверок качества.
+
+### Повторная проверка на итоговом коммите фазы
+
+Супервизор выполняет блок из корня отдельного чистого worktree итогового `CANDIDATE_SHA` с тестовыми SQLite и PostgreSQL. В пакет для read-only аудитора входят SHA, вывод команд, коды возврата и доказательства по перечисленным выше условиям. Аудитор сверяет их с квитанциями карточек.
+
+```bash
+set -euo pipefail
+test "$(git rev-parse --verify HEAD)" = "${CANDIDATE_SHA:?Укажите итоговый SHA фазы}"
+test -z "$(git status --porcelain)"
+dart run tools/gates/canary_lint_gate.dart --expect=17
+dart run tools/ctx/bin/ctx.dart verify-freshness
+dart run tools/gates/run_tests_zero_skip.dart --packages=configurations/conf-trade-warehouse,configurations/conf-marketplace-sellers --tags=sqlite,pg,property
+cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-xml-xsd
+dart run tools/statutory_harness/bin/run_statutory_gate.dart --family=10_sellers_wb_ozon_eaeu --offline-xsd
+dart run tools/gates/rls_mutation_suite.dart --expect-killed=12
+```

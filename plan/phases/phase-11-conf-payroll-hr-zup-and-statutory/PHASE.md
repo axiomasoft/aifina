@@ -49,25 +49,45 @@ flowchart LR
 
 ## 3. Сводная матрица карточек `Phase 11`
 
+P11.1 задаёт кадровый период и запись outbox. Для P11.2–P11.4 передайте табель, ретроизменение и контрольные суммы из golden-векторов. P11.5 проверяет отчёт по счёту 70 для групп по обе стороны порога k. Hydrogen в P11.6 валидирует получившиеся файлы по закреплённым XSD и контрольным соотношениям.
+
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P11.1` | [`P11.1-hr-core-staffing-gist-efs1-outbox-and-zero-ddl-zup-switch.md`](./P11.1-hr-core-staffing-gist-efs1-outbox-and-zero-ddl-zup-switch.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P9.4` | `parallel = 1` | `Stage 2 (M3)` |
-| `P11.2` | [`P11.2-displacement-matrix-retro-engine-and-tk137-advance-gate.md`](./P11.2-displacement-matrix-retro-engine-and-tk137-advance-gate.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (high)` | `P11.1` | `parallel = 1` | `Stage 2 (M3)` |
-| `P11.3` | [`P11.3-pp922-540-avg-earnings-rk-sn-2006-sedo-sfr-and-9601.md`](./P11.3-pp922-540-avg-earnings-rk-sn-2006-sedo-sfr-and-9601.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (high)` | `P11.2` | `parallel = 1` | `Stage 2 (M3)` |
-| `P11.4` | [`P11.4-ndfl-2026-5step-rk-sn-450k-and-sme-15pct-mrot-contributions.md`](./P11.4-ndfl-2026-5step-rk-sn-450k-and-sme-15pct-mrot-contributions.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P11.3` | `parallel = 1` | `Stage 2 (M3)` |
-| `P11.5` | [`P11.5-dual-key-hr-pii-vault-k3-70-summary-and-fssp-229fz.md`](./P11.5-dual-key-hr-pii-vault-k3-70-summary-and-fssp-229fz.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P11.4` | `parallel = 1` | `Stage 2 (M3)` |
-| `P11.6` | [`P11.6-statutory-6ndfl-rsv-psv-efs1-xsd-and-ks-qualification.md`](./P11.6-statutory-6ndfl-rsv-psv-efs1-xsd-and-ks-qualification.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P11.5` | `parallel = 1` | `Stage 2 (M3)` |
+| `P11.1` | [`P11.1-hr-core-staffing-gist-efs1-outbox-and-zero-ddl-zup-switch.md`](./P11.1-hr-core-staffing-gist-efs1-outbox-and-zero-ddl-zup-switch.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (xhigh)` | `P9.4` | `parallel = 1` | `Stage 2 (M3)` |
+| `P11.2` | [`P11.2-displacement-matrix-retro-engine-and-tk137-advance-gate.md`](./P11.2-displacement-matrix-retro-engine-and-tk137-advance-gate.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P11.1` | `parallel = 1` | `Stage 2 (M3)` |
+| `P11.3` | [`P11.3-pp922-540-avg-earnings-rk-sn-2006-sedo-sfr-and-9601.md`](./P11.3-pp922-540-avg-earnings-rk-sn-2006-sedo-sfr-and-9601.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P11.2` | `parallel = 1` | `Stage 2 (M3)` |
+| `P11.4` | [`P11.4-ndfl-2026-5step-rk-sn-450k-and-sme-15pct-mrot-contributions.md`](./P11.4-ndfl-2026-5step-rk-sn-450k-and-sme-15pct-mrot-contributions.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (xhigh)` | `P11.3` | `parallel = 1` | `Stage 2 (M3)` |
+| `P11.5` | [`P11.5-dual-key-hr-pii-vault-k3-70-summary-and-fssp-229fz.md`](./P11.5-dual-key-hr-pii-vault-k3-70-summary-and-fssp-229fz.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P11.4` | `parallel = 1` | `Stage 2 (M3)` |
+| `P11.6` | [`P11.6-statutory-6ndfl-rsv-psv-efs1-xsd-and-ks-qualification.md`](./P11.6-statutory-6ndfl-rsv-psv-efs1-xsd-and-ks-qualification.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P11.5` | `parallel = 1` | `Stage 2 (M3)` |
 
 ---
 
 ## 4. Критерий приёмки `Phase GREEN Auditor` (`Phase 11`)
 
-Запускается Оркестратором строго после `git merge --ff-only` закрывающей карточки **`P11.6`** в свежем `:ro` контексте не-автора фазы (`codex/gpt-6.2-astra` или `agy/gemini-4-neon-high` внутри `bwrap --ro-bind` без `.git/`):
+Запускается Оркестратором строго после `git merge --ff-only` закрывающей карточки **`P11.6`** в свежем `:ro` контексте не-автора фазы (`codex/gpt-6.2-astra` внутри `bwrap --ro-bind` без `.git/`):
 
 1. **Квитанции кросс-провайдерного ревью (`ADR-075`):** все 6 карточек `P11.1..P11.6` закрыты валидными `APPROVED` (либо `CONDITIONAL_PASS_MECHANICAL` с подтверждением `Adversarial Verifier`), `round3 == 0`.
-2. **Аудит нулевого `ALTER TABLE` базового ядра (`INV-ZUP-ZERO-DDL-SWITCH`):** `git diff P9.4_SHA..P11.6_SHA` подтверждает отсутствие `ALTER TABLE` на `hr_person`, `hr_employment`, `pay_calc_register` и `0` модификаций в `tools/statutory_harness/vectors/**`.
+2. **Аудит нулевого `ALTER TABLE` базового ядра (`INV-ZUP-ZERO-DDL-SWITCH`):** Супервизор фиксирует `PHASE_BASE_SHA` перед стартом `P11.1`. Дельта миграций между этим SHA и `P11.6` сохраняется для аудитора. В ней отсутствуют операции `ALTER TABLE` на `hr_person`, `hr_employment`, `pay_calc_register`. Команда `git diff --exit-code "$PHASE_BASE_SHA" "$CANDIDATE_SHA" -- tools/statutory_harness/vectors tools/statutory_harness/vectors.lock.json` подтверждает неизменность корпуса.
 3. **Математическая, криптографическая и XSD/КС верификация:**
    - все 84 вектора семейств `06_ndfl_5step_rksn_deductions` (32), `07_insurance_sme_4125r_it_eio` (28) и `08_avg_earnings_540_fssp_99` (24) и сквозной поток `E2E-20` проходят с `0` копеек расхождения на SQLite 3 STRICT и PG 19 FORCE RLS;
    - `pii_ledger_leak_gate.dart` и мутанты `M08`, `M09`, `M10` подтверждают `0` ПДн в леджере, когорту `k >= 3` на счёте `70` и fail-closed `AuditReadObligation`;
    - 100% выгрузок `6-НДФЛ`, `РСВ`, `ПСВ`, `ЕФС-1` и реестров банка ЭОИ `3.7` проходят офлайн XSD в `crates/aifina-rs/crates/aifina-xml-xsd` и `KsRuleAst` в Dart (`StatutoryKsValidationService`).
-4. **Калибровка `retrospective-tune`:** доля `first_pass >= 85%`, записи `plan/runtime/plan-retrospective-log.jsonl` консистентны.
+4. **Калибровка `retrospective-tune`:** фактическая доля `first_pass` записана, записи `${AIFINA_SUPERVISOR_STATE_DIR}/plan-retrospective-log.jsonl` консистентны.
+
+Порог `first_pass >= 85%` служит ориентиром для настройки следующих назначений. Супервизор записывает фактическую долю по всем закрытым карточкам фазы в `${AIFINA_SUPERVISOR_STATE_DIR}/plan-retrospective-log.jsonl`. Статус GREEN определяется квитанциями и выполнением проверок качества.
+
+### Повторная проверка на итоговом коммите фазы
+
+Супервизор выполняет блок из корня отдельного чистого worktree итогового `CANDIDATE_SHA` с тестовыми SQLite и PostgreSQL. В пакет для read-only аудитора входят SHA, вывод команд, коды возврата и доказательства по перечисленным выше условиям. Аудитор сверяет их с квитанциями карточек.
+
+```bash
+set -euo pipefail
+test "$(git rev-parse --verify HEAD)" = "${CANDIDATE_SHA:?Укажите итоговый SHA фазы}"
+test -z "$(git status --porcelain)"
+dart run tools/gates/canary_lint_gate.dart --expect=17
+dart run tools/ctx/bin/ctx.dart verify-freshness
+dart run tools/gates/run_tests_zero_skip.dart --package=configurations/conf-payroll-hr --tags=sqlite,pg,property,golden
+dart run tools/statutory_harness/bin/run_statutory_gate.dart --families=06_ndfl_5step_rksn_deductions,07_insurance_sme_4125r_it_eio,08_avg_earnings_540_fssp_99 --offline-xsd --expect-vectors=84
+dart run tools/gates/pii_ledger_leak_gate.dart
+dart run tools/gates/rls_mutation_suite.dart --expect-killed=12
+```

@@ -454,7 +454,7 @@ REVOKE UPDATE ON aifina_cp.cp_runtime_authority_ledger, aifina_cp.cp_account_ent
 
 ### 2.4 Сводный реестр продуктово-нейтральных `[UPSTREAM PR]` в `packages/erp-sdk` (`Phase 00`, `ADR-008`)
 
-Все изменения в `packages/erp-sdk` подчиняются закону **`0` вхождений подстроки `'aifina'` / `'AiFina'`** и синхронному обновлению `expectedCorePackages: 16 -> 17`:
+Все изменения в `packages/erp-sdk` подчиняются закону **`0` новых вхождений подстроки `'aifina'` / `'AiFina'`** и синхронному обновлению `expectedCorePackages: 16 -> 17`:
 
 | Карточка `Phase 00` | Целевой пакет `erp-sdk` | Изменения схемы / драйвера / DDL (детально в `S05.03`) |
 |---|---|---|

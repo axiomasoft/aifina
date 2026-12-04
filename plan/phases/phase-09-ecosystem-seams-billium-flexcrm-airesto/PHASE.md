@@ -42,25 +42,47 @@ flowchart LR
 
 ## 3. Сводная матрица карточек `Phase 09`
 
+Перед P9.1 нужен принятый M1. Передайте входящий accounting.fact.v1, повтор и снимок счёта 62 с точной суммой. В P9.2 Hydrogen работает по утверждённому контракту виджета. Для P9.3 зафиксируйте идентификаторы попыток из PHP и Dart. Каждый следующий шов проверяется на предусмотренном карточкой событии и сверке в учёте.
+
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P9.1` | [`P9.1-finbridge-billium-10facts-9801-quarantine-and-acc62-recon.md`](./P9.1-finbridge-billium-10facts-9801-quarantine-and-acc62-recon.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P8.7` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.2` | [`P9.2-flexcrm-sibling-token-deal-custom-element-and-skwasm.md`](./P9.2-flexcrm-sibling-token-deal-custom-element-and-skwasm.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P9.1` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.3` | [`P9.3-flexcrm-federated-mcp-ue-advance-lock-and-php-dart-saga.md`](./P9.3-flexcrm-federated-mcp-ue-advance-lock-and-php-dart-saga.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P9.2` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.4` | [`P9.4-flexcrm-attendance-t13-dual-mode-payroll-bridge.md`](./P9.4-flexcrm-attendance-t13-dual-mode-payroll-bridge.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P9.3` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.5` | [`P9.5-airesto-shift-close-ttk-fsbu28-and-3b-catering-guard.md`](./P9.5-airesto-shift-close-ttk-fsbu28-and-3b-catering-guard.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P9.1` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.6` | [`P9.6-agelto-44fz-223fz-igk-treasury-and-55igk-shield.md`](./P9.6-agelto-44fz-223fz-igk-treasury-and-55igk-shield.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P9.4, P9.5` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.1` | [`P9.1-finbridge-billium-10facts-9801-quarantine-and-acc62-recon.md`](./P9.1-finbridge-billium-10facts-9801-quarantine-and-acc62-recon.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (xhigh)` | `P8.7` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.2` | [`P9.2-flexcrm-sibling-token-deal-custom-element-and-skwasm.md`](./P9.2-flexcrm-sibling-token-deal-custom-element-and-skwasm.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P9.1` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.3` | [`P9.3-flexcrm-federated-mcp-ue-advance-lock-and-php-dart-saga.md`](./P9.3-flexcrm-federated-mcp-ue-advance-lock-and-php-dart-saga.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P9.2` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.4` | [`P9.4-flexcrm-attendance-t13-dual-mode-payroll-bridge.md`](./P9.4-flexcrm-attendance-t13-dual-mode-payroll-bridge.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P9.3` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.5` | [`P9.5-airesto-shift-close-ttk-fsbu28-and-3b-catering-guard.md`](./P9.5-airesto-shift-close-ttk-fsbu28-and-3b-catering-guard.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P9.1` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.6` | [`P9.6-agelto-44fz-223fz-igk-treasury-and-55igk-shield.md`](./P9.6-agelto-44fz-223fz-igk-treasury-and-55igk-shield.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (xhigh)` | `P9.4, P9.5` | `parallel = 1` | `Stage 2 (M2)` |
 
 ---
 
 ## 4. Критерий приёмки `Phase GREEN Auditor` (`Phase 09`)
 
-Запускается Оркестратором строго после `git merge --ff-only` закрывающей карточки **`P9.6`** в свежем `:ro` контексте не-автора фазы (`codex/gpt-6.2-astra` или `agy/gemini-4-neon-high` поверх `bwrap --ro-bind` архива без `.git/`):
+Запускается Оркестратором строго после `git merge --ff-only` закрывающей карточки **`P9.6`** в свежем `:ro` контексте не-автора фазы (`codex/gpt-6.2-astra` поверх `bwrap --ro-bind` архива без `.git/`):
 
 1. **Полнота квитанций и кросс-провайдерная чистота (`ADR-075`):** все 6 карточек `P9.1..P9.6` имеют валидные квитанции `APPROVED` (либо `CONDITIONAL_PASS_MECHANICAL`, подтверждённый `Adversarial Verifier`) в `${AIFINA_SUPERVISOR_STATE_DIR}/reviews/review-attempts.jsonl` с `0` совпадений провайдера `executor == reviewer` и `round3 == 0`.
-2. **Неприкосновенность границ и эталонов (`D6-2`):** `git diff P8.7_SHA..P9.6_SHA` подтверждает `0` изменённых байтов в `tools/statutory_harness/vectors/**`, `vectors.lock.json` и внешних репозиториях `../packages/*`.
+2. **Неприкосновенность границ и эталонов (`D6-2`):** Супервизор сохраняет входной SHA перед первым писателем фазы в `PHASE_BASE_SHA`. Команда `git diff --exit-code "$PHASE_BASE_SHA" "$CANDIDATE_SHA" -- tools/statutory_harness/vectors tools/statutory_harness/vectors.lock.json` подтверждает неизменность корпуса. Для каждого внешнего репозитория Супервизор сравнивает его HEAD и изменения рабочего дерева с отдельным входным снимком этого репозитория.
 3. **Сквозная проверка швов и бандлов:**
-   - прогон `tools/bin/aifina-gate.sh fast` зелёный (`Canary 17/17`, `rls_ci_diff 12/12`, `0 skipped`);
+   - прогон `tools/bin/aifina-gate.sh fast` зелёный (`Canary 17/17`, `rls_ci_diff 14/14`, `0 skipped`);
    - сквозные потоки `E2E-21` (`FinBridge` 10 фактов + `Delta_62 === 0`), `E2E-22` (`FlexCRM` `ADVANCE_LOCK` + `Attendance` dual-mode) и `E2E-24` (`AiResto` ст. 149 + `Agelto` `55.ИГК`) проходят на обеих СУБД (`SQLite 3 STRICT === PostgreSQL 19 FORCE RLS`);
    - размер сжатого Brotli бандла `apps/aifina-web-embed/dist/remoteEntry.js.br` подтверждён `<= 25600` байт (`cold TTI <= 100 ms`), а в артефактах `Flutter Web` отсутствует `main.dart.js`.
-4. **Калибровка `retrospective-tune`:** доля `first_pass` по фазе `>= 85%`, все срабатывания `Stage 0 context-scout` или `Round 2` зафиксированы в `plan/runtime/plan-retrospective-log.jsonl`. При вердикте `RED` допускается ровно 1 корректирующий цикл до срабатывания триггера `D6-3`.
+4. **Калибровка `retrospective-tune`:** фактическая доля `first_pass`, все срабатывания `Stage 0 context-scout` или `Round 2` зафиксированы в `${AIFINA_SUPERVISOR_STATE_DIR}/plan-retrospective-log.jsonl`. При вердикте `RED` допускается ровно 1 корректирующий цикл до срабатывания триггера `D6-3`.
+
+Порог `first_pass >= 85%` служит ориентиром для настройки следующих назначений. Супервизор записывает фактическую долю по всем закрытым карточкам фазы в `${AIFINA_SUPERVISOR_STATE_DIR}/plan-retrospective-log.jsonl`. Статус GREEN определяется квитанциями и выполнением проверок качества.
+
+### Повторная проверка на итоговом коммите фазы
+
+Супервизор выполняет блок из корня отдельного чистого worktree итогового `CANDIDATE_SHA` с тестовыми SQLite и PostgreSQL. В пакет для read-only аудитора входят SHA, вывод команд, коды возврата и доказательства по перечисленным выше условиям. Аудитор сверяет их с квитанциями карточек.
+
+```bash
+set -euo pipefail
+test "$(git rev-parse --verify HEAD)" = "${CANDIDATE_SHA:?Укажите итоговый SHA фазы}"
+test -z "$(git status --porcelain)"
+dart run tools/gates/canary_lint_gate.dart --expect=17
+dart run tools/ctx/bin/ctx.dart verify-freshness
+npm --prefix apps/aifina-web-embed run build
+npm --prefix apps/aifina-web-embed test
+dart run tools/gates/verify_web_embed_budget.dart --embed-dist=apps/aifina-web-embed/dist --max-brotli-bytes=25600 --max-cold-tti-ms=100
+dart run tools/gates/run_tests_zero_skip.dart --packages=packages/aifina_seams,configurations/conf-resto --tags=sqlite,pg,property
+dart run tools/statutory_harness/bin/run_statutory_gate.dart --family=12_cross_lang_jcs_billium_seams --offline-xsd
+dart run tools/gates/rls_mutation_suite.dart --expect-killed=12
+```

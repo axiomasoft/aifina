@@ -397,7 +397,7 @@ flowchart LR
 
 ---
 
-## ADR-074: 17 статических AST-правил tools/axioma_lints, негативный Canary Gate (Premortem К1), мутационный rls_ci_diff M1–M12 и защита от тест-театральности
+## ADR-074: 17 статических AST-правил tools/axioma_lints, негативный Canary Gate (Premortem К1), мутационный rls_ci_diff M01–M14 и защита от тест-театральности
 
 ### Status
 Accepted
@@ -415,8 +415,8 @@ Accepted
 2. **Блокирующий `Canary Gate` на негативных фикстурах (`Premortem К1`, время прогона `< 10 с`):**
    - В `tools/axioma_lints_fixtures/` поддерживаются преднамеренно нарушающие код фикстуры для **каждого из 17 правил** с точной картой ожидаемых срабатываний `(rule_name, file, line)`.
    - Первым шагом любого CI и локального гейта скрипт `tools/gates/canary_lint_gate.dart --expect=17` запускает `dart analyze --format=json tools/axioma_lints_fixtures` и проверяет биективное совпадение выданных диагностик со списком всех 17 правил: если хотя бы одно правило промолчало (или плагин не подхватился), сборка мгновенно падает с `exit 1`. Дополнительно гейт проверяет отсутствие артефактов `dart2js` и const-инвариант 64-битного `int` `(1 << 53) + 1 != (1 << 53)`.
-3. **Двусторонний мутационный гейт `rls_ci_diff` (`M1–M12`, `Premortem К4`):**
-   - Утилита `rls_ci_diff` (`axioma_data/rls_tools.dart` + `axioma_authz` `rls_compiler.dart`) проверяет на живом PostgreSQL 19 не только покрытие 100% тенантных таблиц политиками `ENABLE + FORCE ROW LEVEL SECURITY` под непривилегированной ролью `axioma_app` (без `BYPASSRLS`), но и автоматическое **убийство всех 12 канонических мутантов `M1–M12`** (снятие `FORCE RLS`, подмена `AS RESTRICTIVE` на `PERMISSIVE`, пропуск `org_id` во внутреннем CTE или `JOIN`, снятие фильтра `is_sensitive` со второй ноги проводки, протухший `Snapshot` кэша PDP, пустой `current_setting` и др.).
+3. **Двусторонний мутационный гейт `rls_ci_diff` (`M01–M14`, `Premortem К4`):**
+   - Утилита `rls_ci_diff` (`axioma_data/rls_tools.dart` + `axioma_authz` `rls_compiler.dart`) проверяет на живом PostgreSQL 19 не только покрытие 100% тенантных таблиц политиками `ENABLE + FORCE ROW LEVEL SECURITY` под непривилегированной ролью `axioma_app` (без `BYPASSRLS`), но и автоматическое **убийство всех 14 канонических мутантов `M01–M14`** (снятие `FORCE RLS`, подмена `AS RESTRICTIVE` на `PERMISSIVE`, пропуск `org_id` во внутреннем CTE или `JOIN`, снятие фильтра `is_sensitive` со второй ноги проводки, протухший `Snapshot` кэша PDP, пустой `current_setting` и др.).
 4. **Железные барьеры против тест-театральности ИИ (`Premortem К5`):**
    - Запуск всех тестовых лейнов строго с флагом отказа при наличии пропущенных тестов (`skipped != pass`);
    - Контроль неизменности SHA-256 исходников во время сбора покрытия (`H10`, порог `>= 90%` на ядровых финансовых, налоговых и AuthZ пакетах);
@@ -427,7 +427,7 @@ Accepted
 flowchart TB
     L1["Уровень 1 (< 10 с): Canary Gate на 17 негативных фикстурах tools/axioma_lints + блок dart2js"]
     L2["Уровень 2: AST DAG модулей + проверка git diff против заблокированного Write Set карточки"]
-    L3["Уровень 3: Мутационный rls_ci_diff (M1–M12 на PG 19 FORCE RLS под axioma_app)"]
+    L3["Уровень 3: Мутационный rls_ci_diff (M01–M14 на PG 19 FORCE RLS под axioma_app)"]
     L4["Уровень 4: Dual-DB Parity (T01..T14) + Stateful Property (kiri_check) + Statutory XSD/КС"]
     L5["Уровень 5: Anti-Theater Gate (0 skipped + H10 Coverage >= 90% + Money/Tax Mutation >= 90%)"]
 
@@ -443,7 +443,7 @@ flowchart TB
 
 ### Affected Modules & Phases
 - **Модули:** `erp-sdk/tools/axioma_lints`, `erp-sdk/tools/axioma_lints_fixtures`, `erp-sdk/tools/dep_graph_check`, `tools/gates/` (`canary_lint_gate.dart`, `mutation_runner.dart`, `rls_mutation_suite.dart`).
-- **Фазы:** `Phase 01` (развёртывание всех 17 правил, `Canary Gate`, `rls_ci_diff M1–M12` и анти-театрального раннера до старта доменных фаз `Phase 02..12`).
+- **Фазы:** `Phase 01` (развёртывание всех 17 правил, `Canary Gate`, `tools/ctx` и раннера проверок), `Phase 02` (мутационный набор M01–M14 в P2.2).
 
 ---
 
@@ -462,17 +462,17 @@ Accepted
 ### Decision
 1. **Шестисекционный контракт механической карточки `PX.Y-<slug>.md` и прогрессивный контекст `context-scout` (`tools/ctx/` `L0–L3`):**
    - Каждая задача плана оформляется самодостаточной карточкой из 6 обязательных секций: `§1 Minimal Starting Reads` → `§2 Exact Locked Write Set [Create / Modify / DO NOT TOUCH]` → `§3 Step-by-Step Mechanical Instructions` → `§4 Mandatory Property, Parity, Statutory & Negative Tests` → `§5 Child-Process Acceptance Gate Script` (`Fast Local Gate < 4 мин` на карточку vs `Full Phase Gate`) → `§6 Binary P0/P1 Independent Reviewer Checklist`.
-   - Инструмент `tools/ctx/` строит по `Dart analyzer` и схемам `SchemaModule` верифицируемый SHA-256 индекс `architecture/generated/ast-facts.json`, обслуживая 4 уровня контекста: `L0` (`AGENTS.md <= 2 КБ`), `L1` (`ctx locate <query>` `1–2.5 КБ`), `L2` (`ctx slice <module>` `5–12 КБ` за `< 150 мс`: публичные баррели, `CommandSpec`, таблицы и RLS, `AbilityKey`, `ToolDescriptor`, слоты `AXF`, граф зависимостей) и `L3` (точечные чтения строк). Перед запуском сложной карточки легковесный read-only агент **`context-scout`** собирает точный минимальный срез сигнатур и инвариантов, исключая блуждание исполнителя по монорепозиторию.
+   - Инструмент `tools/ctx/` строит по `Dart analyzer` и схемам `SchemaModule` верифицируемый SHA-256 индекс `architecture/generated/ast-facts.json`, обслуживая 4 уровня контекста: `L0` (`AGENTS.md <= 2 КБ`), `L1` (`ctx locate <query>` `1–2.5 КБ`), `L2` (`ctx slice <module>` `5–12 КБ` за `< 150 мс`: публичные баррели, `CommandSpec`, таблицы и RLS, `AbilityKey`, `ToolDescriptor`, слоты `AXF`, граф зависимостей) и `L3` (точечные чтения строк). Stage 0 запускается на Hydrogen Low для каждой карточки. До приёмки P1.7 scout извлекает сигнатуры с помощью Git и `rg`. Бриф содержит SHA исходников и зависимостей. При смене SHA оркестратор перепроверяет затронутые ссылки до выдачи задания.
 2. **Аппаратно защищённый кросс-провайдерный закон `executor != reviewer` в OS `:ro` песочнице `bwrap`:**
-   - **Разные семейства моделей:** `Independent Reviewer` в 100% случаев назначается из **другого провайдера/семейства моделей**, чем `Executor` карточки (например, `Claude` ↔ `GPT/Codex` ↔ `Gemini` ↔ `Grok` через пул `AgentHub`).
-   - **Физическая невозможность записи и чтения истории (`EROFS` поверх `git archive`):** оркестратор экспортирует чистый слепок коммита `git archive CANDIDATE_SHA` во временную директорию **без каталога `.git/`** и запускает ревьюера внутри ядерной Linux-песочницы **`bwrap --ro-bind <archive_dir> /workspace --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run`**. Любая попытка ревьюера модифицировать исходник блокируется ядром ОС (`EROFS: Read-only file system`), а отсутствие `.git` исключает предвзятость от чтения истории коммитов и логов исполнителя.
+   - Оркестратор выбирает Antigravity Hydrogen, Neon или Carbon для реализации по [ростеру](../EXECUTION-ROSTER-AND-ORCHESTRATOR-PROMPT.md). Первичное ревью ведёт другой провайдер. Все подписанты работают в свежем контексте. Перед ревью оркестратор проверяет историю авторов, включая исправления и замены модели.
+   - Ревьюер получает архив конкретного `CANDIDATE_SHA`, дифф от базы, §6 карточки и результаты §5. Снимок монтируется в `/workspace` через `bwrap --ro-bind`, рабочие checkout, `.git` и состояние супервизора недоступны. Сетевой транспорт для запроса модели и чтение запечатанных файлов подключаются по инструкции в ростере.
 3. **Анти-зацикливание `MAX_REVIEW_ROUNDS = 1`, фильтр `Adversarial Verifier` и петля `retrospective-tune`:**
-   - Устанавливается жёсткий потолок **`MAX_REVIEW_ROUNDS = 1`** (не более одного раунда исправлений после первичного ревью; если карточка не проходит гейт или ревью со второй попытки, оркестратор выполняет автоматическую эскалацию на `Senior Executor` со сменой ревьюера вместо бесконечного пинг-понга).
+   - `MAX_REVIEW_ROUNDS = 1` означает одну возможность доработки после первичного ревью. Повторный отказ после этой доработки завершает попытку по D6-1. При изменении SHA оркестратор повторяет гейты и собирает подтверждение исправлений для нового кандидата.
    - Каждое замечание уровня `Blocker` или `Major` от ревьюера перед возвратом исполнителю проходит через арбитра **`Adversarial Verifier`**, который сверяет претензию с реальными строками кода и законами `L0 / S05` (`isReal: true | false`), отбрасывая галлюцинации и вредные требования (например, требование добавить дефолтный `RoundingMode.halfUp`, нарушающее `AxiomaExplicitRoundingMode`).
    - По завершении каждой фазы запускается шаг **`retrospective-tune`**: аналитик сбоев агрегирует причины всех откатов локальных гейтов и отклонённых замечаний фазы и вносит точечные улучшения в `AGENTS.md`, правила `axioma_lints` и шаблоны следующих карточек (не трогая закрытый продуктовый код).
 4. **Обязательный `Double Review`, `Phase GREEN Auditor` и дисциплина неизменяемого `CANDIDATE_SHA`:**
-   - На всех 87 линейных карточках действует кросс-провайдерное одиночное `xhigh`/`high` ревью в `:ro` `bwrap` + фазовый барьер `Phase GREEN Auditor`, а на двух рубежных квалификационных гейтах **`P8.7` (`M1 Core`)** и **`P12.6` (`Full Platform GA`)** (а также при любых внеплановых `statutory_corpus_update` после `P4.5`) действует протокол **`Mandatory Double Review`**: карточка обязана получить `APPROVED` сразу от **двух независимых ревьюеров из разных модельных семейств параллельно** (`agy/gemini-4-neon-xhigh (:ro)` + `codex/gpt-6.2-astra (xhigh)`) с полным запретом `CONDITIONAL_PASS_MECHANICAL`.
-   - Оркестратор никогда не пишет продуктовый код руками, запрещает `git commit --amend` / `rebase` проверенных коммитов и вливает принятый `CANDIDATE_SHA` строго через `git merge --ff-only` после прохождения `Acceptance Gate` в дочернем процессе. На границе закрытия каждой фазы чистый **`Phase GREEN Auditor`** перепрогоняет полный `Full Qualification Gate` и сверяет матрицу трассируемости с `DECISIONS.md` и `specs/S01..S05`. При нарушении любого из 5 безусловных стоп-триггеров (попытка ослабить тест/линт, пробой `Write Set`, расхождение баланса в `Statutory Golden Harness`, отказ `Canary Gate` или 2 неуспешные эскалации подряд) выполнение останавливается с эскалацией владельцу.
+   - На всех 87 линейных карточках действует кросс-провайдерное одиночное `xhigh`/`high` ревью в `:ro` `bwrap` + фазовый барьер `Phase GREEN Auditor`, а на двух рубежных квалификационных гейтах **`P8.7` (`M1 Core`)** и **`P12.6` (`Full Platform GA`)** (а также при любых внеплановых `statutory_corpus_update` после `P4.5`) действует протокол **`Mandatory Double Review`**: карточка обязана получить `APPROVED` сразу от **двух независимых ревьюеров из разных модельных семейств параллельно** (первичный Astra и дополнительный Neon по ростеру, обе подписи на одинаковые SHA и дайджест) с полным запретом `CONDITIONAL_PASS_MECHANICAL`.
+   - Оркестратор никогда не пишет продуктовый код руками, запрещает `git commit --amend` / `rebase` проверенных коммитов и вливает принятый `CANDIDATE_SHA` строго через `git merge --ff-only` после прохождения `Acceptance Gate` в дочернем процессе. На границе закрытия каждой фазы чистый **`Phase GREEN Auditor`** перепрогоняет полный `Full Qualification Gate` и сверяет матрицу трассируемости с `DECISIONS.md` и `specs/S01..S05`. При срабатывании D6-1..D6-5 оркестратор следует §3 ростера и сохраняет доказательства в состоянии супервизора.
 
 ```mermaid
 sequenceDiagram
@@ -488,7 +488,7 @@ sequenceDiagram
     Sup->>Scout: "Сборка минимального контекста карточки PX.Y (5-12 КБ)"
     Scout-->>Exec: "Верифицированный срез сигнатур и инвариантов"
     Exec->>Sup: "Коммит CANDIDATE_SHA внутри заблокированного Write Set"
-    Sup->>Gate: "Прогон Canary + Lints + Dual-DB + Property + Statutory"
+    Sup->>Gate: "Гейты текущей карточки на CANDIDATE_SHA, Canary с P1.7"
     Gate-->>Sup: "EXIT 0 (PASS)"
     Sup->>Rev: "git archive CANDIDATE_SHA (без .git) в bwrap --ro-bind (Double Review на P8.7 и P12.6)"
     Rev-->>Adv: "Список находок Blocker / Major"
@@ -498,7 +498,7 @@ sequenceDiagram
 ```
 
 ### Real-Code Verification / Constraints
-- Проверено по `plan/artifacts/05-github-packages-rust-and-code-signatures-audit.md` (§1, §3): в `packages/agenthub` уже реализованы мультипровайдерный пул CLI-раннеров (`agy`, `codex`, `grok`, `claude`, `gemini` в `crates/agenthub-runners`), профили read-only песочницы `DocRead` (`/workspace` строго `RO`, без сети `--unshare-net` в `crates/agenthub-sandbox`) и квотный планировщик `pamws` (`crates/agenthub-core`).
+- Проверено по `plan/artifacts/05-github-packages-rust-and-code-signatures-audit.md` (§1, §3): в `packages/agenthub` уже реализованы мультипровайдерный пул CLI-раннеров (`agy`, `codex`, `grok`, `claude`, `gemini` в `crates/agenthub-runners`), профили read-only песочницы `DocRead` (`/workspace` смонтирован для чтения, сетевой транспорт доступен процессу модели в `crates/agenthub-sandbox/src/bwrap_cmd.rs`) и квотный планировщик `pamws` (`crates/agenthub-core`).
 
 ### Rejected Alternatives
 - **Ревью тем же провайдером модели или передача ревьюеру обычного каталога репозитория с флагом «пожалуйста, ничего не меняй»:** отвергнуто — программные инструкции в промпте не дают физической гарантии неизменности дерева файлов (`EROFS`) и не скрывают `.git`.

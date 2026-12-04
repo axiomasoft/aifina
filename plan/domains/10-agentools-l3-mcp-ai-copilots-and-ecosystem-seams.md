@@ -120,7 +120,7 @@ flowchart LR
 
 ### 4.1. `(a)` `Billium <-> AiFina` (`FinBridge`: 10 фактов, `VatLotTracker` `76.АВ`, строка `5б`, РБП `98.01`, карантин и `Δ_62 === 0`)
 
-Однонаправленный поток JCS-пакетов `billium.accounting.fact.v1` (`finbridge-accounting-fact.v1.schema.json`, `specRevision IN ('2026-10', '2026-12', '2027-01')`, строгий UTC-суффикс **`Z`** в `occurredAt`, `0` номеров счетов из `Billium`) принимается `FinBridgeIngressService` в `finbridge_inbox_fact` (`UNIQUE (org_id, source_fact_ref)` + нормализованный хеш экономического содержания `economicContentSha256 = sha256(Rfc8785Jcs(envelope \ {cursorSeq, digest}))`, а массив `settledAdvanceRefs` заполняет строку `5б` УПД 5.03 / графу `11а` Книги продаж):
+Однонаправленный поток JCS-пакетов `billium.accounting.fact.v1` (`finbridge-accounting-fact.v1.schema.json`, `specRevision IN ('2026-10', '2026-12', '2027-01')`, строгий UTC-суффикс **`Z`** в `occurredAt`, `0` номеров счетов из `Billium`) принимается `FinBridgeIngressService` в `finbridge_inbox_fact` (`UNIQUE (org_id, source_fact_ref)` + нормализованный хеш экономического содержания `economicContentSha256 = sha256(Rfc8785Jcs(projection))`, проекция по белому списку и Money в минорных единицах определены в S03.02 §2.2, а массив `settledAdvanceRefs` заполняет строку `5б` УПД 5.03 / графу `11а` Книги продаж):
 
 | № | Факт `billium.accounting.fact.v1` | Проводки РСБУ и налоговые регистры РФ 2026+ |
 | :--- | :--- | :--- |
