@@ -51,12 +51,12 @@
     },
     "files": {
       "type": "array",
-      "minItems": 9,
+      "minItems": 4,
       "maxItems": 64,
       "items": {
         "$ref": "#/$defs/fileDescriptor"
       },
-      "description": "Inventory of JSONL slices inside `.afmig` with SHA-256 digests and integer kopeck control sums."
+      "description": "Inventory of JSONL slices inside `.afmig` with SHA-256 digests, adapter_status, and integer kopeck control sums (`minItems=4` supports `OPERATIONAL_ONLY` donors without RSBU CoA; `ACCOUNTING_SINGLE` requires full CoA + Control OSV + 7 subledgers)."
     }
   },
   "$defs": {
@@ -265,8 +265,19 @@
             "SUBLEDGER_04_USN_KUDIR_PAID_LOTS",
             "SUBLEDGER_05_FA_AND_FSBU25_LEASES",
             "SUBLEDGER_06_HR_AVG_12M_AND_96",
+            "SUBLEDGER_06B_HR_PII_SUBJECTS",
             "SUBLEDGER_07_TAX_YTD_ENS_EQUITY"
           ]
+        },
+        "adapter_status": {
+          "type": "string",
+          "enum": [
+            "EXTRACTED",
+            "NOT_APPLICABLE",
+            "UNIMPLEMENTED_ADAPTER"
+          ],
+          "default": "EXTRACTED",
+          "description": "Distinguishes genuine zero balance (`EXTRACTED` / `NOT_APPLICABLE`) from a stubbed configuration adapter (`UNIMPLEMENTED_ADAPTER`, which hard-blocks Gate 2 when control OSV has non-zero balance)."
         },
         "row_count": {
           "type": "integer",

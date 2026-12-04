@@ -15,10 +15,10 @@
 
 1. **Патчинг черновика (`DRAFT`):** команда `PatchDocumentLinesDiffCommand` под защитой `expected_draft_revision` (OCC) выполняет точечные `INSERT`/`UPDATE`/`DELETE` строк `doc_line` при `doc_document.number IS NULL`.
 2. **Вход в `Single Command Write Path` (`CommandBusImpl`):** проверка `IdempotencyMiddleware` (`cmd_receipt`) и `AuthzMiddleware` (`PDP.can()`), открытие транзакции БД с 8-GUC прологом `set_config('axioma.org_id', ...)`.
-3. **Проверка периода и расчёт налогов:** `PeriodCloseService` проверяет статус периода по 5-мерному вектору дат документа; `VatCalculator` через `_PinnedPort` разрешает правила `.atcp` v2 и сохраняет `tax_calculation` (`rule_version_id`).
-4. **Бездедлоковый контроль остатков (`StripedBalanceGuard`):** сортировка ключей `(scope_kind ASC, location_id ASC, resource_id ASC)` и резервирование полосы `s = xxhash64(idempotency_key || ':' || resource_id) mod 16` в `inv_availability_slot` (`Fast Path`, фоллбэк на `Slow Path` по полосам `0..15`).
-5. **Чистая генерация движений и проверка `INV-FIN-03`:** детерминированные `DocumentPostingContributor` (`0` I/O) формируют движения субкниг и пакет проводок под общим `posting_group_id` в книги `RSBU` (с налоговой оценкой `nu_amount_minor`) и `MGMT` (по `economic_date`). Верификатор проверяет в `BigInt` равенство `PnlImpact(MGMT) == PnlImpact(RSBU)` для кодов `IDENTICAL`, `VAT_EXTRACTION_BRIDGE` и `TAX_NON_DEDUCTIBLE_PERM`.
-6. **Поздняя нумерация и запись (`LateBoundNumerator` -> `Ledger.post`):** непосредственно перед `COMMIT` атомарно выделяется номер из `doc_number_sequence`, фиксируются строки `fin_journal_entry` / `fin_journal_line` с проверкой `I1a + I1b` (триггер `DEFERRABLE` в PG 19 / `fin_entry_seal` в SQLite) и сдвигается `rpt_watermark.head_ledger_seq`.
+3. **Проверка многомерного замка периода и расчёт налогов:** `PeriodCloseService` и триггер БД `trg_fin_entry_period_lock_guard` (под `SELECT ... FOR SHARE` роли `axioma_ledger_guard`, `NOBYPASSRLS`) проверяют 5-мерный вектор дат шапки `fin_journal_entry` (`economic_date`, `doc_signed_on`, `occurred_on`, `posting_period = substring(occurred_on, 1, 7)`, `tax_period_nu`, `vat_period`, `vat_sheet_kind`) одновременно по бухгалтерскому замку `fin_period_lock` (`OPEN | SOFT_CLOSED | HARD_CLOSED | BFO_APPROVED_SEALED`) и налоговому замку `tax_period_lock` (`OPEN | DECLARATION_FILED | CAMERAL_CLOSED_SEALED`: при закрытом квартале НДС запись с `vat_sheet_kind = 'main'` блокируется кодом `ERR_TAX_PERIOD_MAIN_SHEET_LOCKED`); `VatCalculator` через `_PinnedPort` разрешает правила `.atcp` v2 и сохраняет `tax_calculation` (`rule_version_id`).
+4. **Бездедлоковый контроль остатков (`StripedBalanceGuard`):** сортировка ключей `(scope_kind ASC, location_id ASC, resource_id ASC)` и резервирование полосы `s = xxhash64(idempotency_key || ':' || resource_id) mod 16` в `inv_availability_slot` (`Fast Path`, двухфазный фоллбэк `Slow Path` строго по возрастанию полос `0..15` исключает ложный дефицит, `OPUS-Z4-03`).
+5. **Чистая генерация движений, пар корреспонденций и проверка `INV-FIN-03`:** детерминированные `DocumentPostingContributor` (`0` I/O) формируют движения субкниг, явные пары корреспонденций `fin_journal_corr_pair` (устраняющие неоднозначность `N-ко-M` проводок для шахматки `rpt_rollup_corr_month`, `OPUS-Z8-17`) и пакет проводок под общим `posting_group_id` в книги `RSBU` (с налоговой оценкой `nu_amount_minor`) и `MGMT` (по `economic_date`). Верификатор построчно проверяет в `BigInt` равенство `PnlImpact(MGMT) == PnlImpact(RSBU)` для кодов `IDENTICAL`, `VAT_EXTRACTION_BRIDGE` и `TAX_NON_DEDUCTIBLE_PERM` (а ретроспективные исправления прошлых лет по ПБУ 22/2010 через капитал `84` маркируются кодом `PRIOR_PERIOD_RESTATEMENT_84`).
+6. **Поздняя нумерация и запись (`LateBoundNumerator` -> `Ledger.post`):** непосредственно перед `COMMIT` атомарно выделяется номер из `doc_number_sequence`, фиксируются строки `fin_journal_entry` / `fin_journal_line` / `fin_journal_corr_pair` + `fin_entry_seal` с проверкой `I1a + I1b` (отложенный триггер `SECURITY DEFINER` под ролью `axioma_ledger_guard`, видящей все направления и чувствительные ноги внутри `org_id`, в PG 19 / `fin_entry_seal` в SQLite) и обновляется снимок видимости кубов `rpt_rollup_watermark` (`pg_snapshot_xmin` / `commit_lsn`, `OPUS-Z8-16`).
 
 ```mermaid
 sequenceDiagram
@@ -69,7 +69,7 @@ sequenceDiagram
 | `PG-01A` (`IDENTICAL`) | `MGMT` | `M.VAT_REC` (`balance`) | `debit` | `2200000` | `0` | `direction_id = DIR-TRADE` |
 | `PG-01A` (`IDENTICAL`) | `MGMT` | `M.AP` (`balance`) | `credit` | `12200000` | `0` | `party_id = SUP-1, contract_id = C-SUP-1` |
 | `PG-01B-REV` (`VAT_EXTRACTION_BRIDGE`) | `RSBU` | `62.01` (`balance`) | `debit` | `7320000` | `0` | `party_id = BUY-1, contract_id = C-BUY-1` |
-| `PG-01B-REV` (`VAT_EXTRACTION_BRIDGE`) | `RSBU` | `90.01.1` (`balance`) | `credit` | `7320000` | `6000000` | `direction_id = DIR-TRADE` |
+| `PG-01B-REV` (`VAT_EXTRACTION_BRIDGE`) | `RSBU` | `90.01.1` (`balance`) | `credit` | `7320000` | `6000000` | `direction_id = DIR-TRADE, tax_diff_code = 'STRUCT_VAT_EXTRACTION'` |
 | `PG-01B-REV` (`VAT_EXTRACTION_BRIDGE`) | `RSBU` | `90.03` (`balance`) | `debit` | `1320000` | `0` | `direction_id = DIR-TRADE` |
 | `PG-01B-REV` (`VAT_EXTRACTION_BRIDGE`) | `RSBU` | `68.02` (`balance`) | `credit` | `1320000` | `0` | `article_id = VAT_OUT_01` |
 | `PG-01B-REV` (`VAT_EXTRACTION_BRIDGE`) | `MGMT` | `M.AR` (`balance`) | `debit` | `7320000` | `0` | `party_id = BUY-1, contract_id = C-BUY-1` |
@@ -93,19 +93,25 @@ sequenceDiagram
 
 ## 2. `E2E-02` — Нативное Красное сторно (`is_red_storno = true`) и потолок частичного сторно `I3` без раздувания ОСВ
 
-### 2.1. Механика `Ledger.reverse(stornoMode: 'red_negative')`
+### 2.1. Механика `Ledger.reverse(stornoMode: 'red_negative', stornoScope: 'full' | 'partial')`, аналитическое равенство и O(1) потолок `fin_storno_ceiling`
 
-Обратная («чёрная») проводка `Дт 60.01 Кт 26` запрещена как способ исправления ошибки: она искусственно завышает дебетовый оборот счёта `60.01` и кредитовый оборот счёта `26` в ОСВ. При `storno_mode = 'red_negative'` каждая сторнирующая нога сохраняет исходный `account_version_id`, исходный `side` (`'debit'` или `'credit'`) и ссылку `storno_of_line_id`, но записывает строго отрицательные копейки (`amount_minor <= 0`, `base_amount_minor < 0`, `nu_amount_minor <= 0`).
+Обратная («чёрная») проводка на произвольные счета запрещена как способ исправления ошибки: она искусственно завышает обороты ОСВ и размывает аналитику. В `fin_journal_entry` сторнирующая запись маркируется `entry_kind = 'storno'`, `reversal_of_id = <orig_entry_id>` и обязательным масштабом **`storno_scope IN ('full', 'partial')`**:
+1. **Полное vs частичное сторно (`OPUS-Z1-04`):** частичный уникальный индекс `fin_entry_full_storno_once_uq` на `(org_id, book_code, reversal_of_id) WHERE entry_kind = 'storno' AND storno_scope = 'full'` гарантирует не более одного полного сторно (с проверкой полного насыщения суммы оригинала `v_storno_abs_sum == v_orig_abs_sum` при запечатывании `fin_entry_seal`), тогда как серия частичных сторно (`storno_scope = 'partial'`) ограничена по каждой строке кумулятивным потолком `I3`.
+2. **Строгое аналитическое и полярное тождество `I3` (`OPUS-Z1-05, Z1-06, Z1-18`):** триггер `fn_enforce_red_storno_ceiling_i3` (исполняется от имени роли-гаранта `axioma_ledger_guard`, поэтому потолок считается по всем строкам организации независимо от RLS-среза подразделений и `is_sensitive` текущего актора, `OPUS-Z1-03`) проверяет:
+   - при `storno_mode = 'red_negative'` (`is_red_storno = true`): сохранение исходного `side` (`'debit'`/`'credit'`) и `account_version_id` (разрешено сторнировать даже уже архивированную темпоральную версию счёта) со строго неположительными компонентами `(amount_minor <= 0, base_amount_minor <= 0, nu_amount_minor <= 0, qty_micro <= 0)`;
+   - при `storno_mode = 'counter_entry'` (`is_red_storno = false`): строго противоположный `side` на **том же самом** `account_version_id` (`I3_COUNTER_ENTRY_SIDE_VIOLATION`);
+   - неизменность `book_code`, `currency`, `is_sensitive_entry` и всех измерений субконто `party_id`, `contract_id`, `direction_id`, `article_id`, `dimension_set_id` (`IS NOT DISTINCT FROM` -> отказ `I3_STORNO_ANALYTIC_MUTATION` при попытке подменить ЦФО, контрагента или чувствительность).
+3. **Рядный O(1) счётчик `fin_storno_ceiling` (`OPUS-Z1-07/17`):** вместо O(K) пересканирования истории и коллизий хеш-замков на уровне изоляции `REPEATABLE READ` триггер выполняет атомарный `INSERT INTO fin_storno_ceiling ... ON CONFLICT (org_id, orig_line_id) DO UPDATE RETURNING`, проверяя по всем 4 координатам `(cum_amount_minor, cum_base_minor, cum_nu_minor, cum_qty_micro) <= ABS(orig.*)` за `O(1)`.
 
-### 2.2. Числовой прогон: полное сторно и серия частичных сторно с барьером `I3`
+### 2.2. Числовой прогон: полное сторно (`storno_scope = 'full'`) и серия частичных сторно (`storno_scope = 'partial'`) с барьером `I3`
 
 1. **Исходный акт консультационных услуг (`DOC-ERR-01` от `2026-03-06`):** `36 600,00 ₽` (`3660000` коп.), в т.ч. без НДС `3000000` коп., НДС `22%` = `660000` коп.
-2. **Сценарий А — Полное сторно ошибочного дубля (`reversal_of_id = ENTRY-ERR-01`):**
-   - Триггер уникальности `(org_id, book_code, reversal_of_id)` гарантирует невозможность повторного полного сторно.
-3. **Сценарий Б — Две волны УКД на уменьшение стоимости (`partial_storno`) к отдельному акту `DOC-ACT-02` на ту же сумму `3660000` коп.:**
-   - **УКД № 1 (`-12 200,00 ₽` = `-1220000` коп., база `-1000000`, НДС `-220000`):** проходит проверку `I3` (`1000000 <= 3000000`).
-   - **УКД № 2 (`-24 400,00 ₽` = `-2440000` коп., база `-2000000`, НДС `-440000`):** проходит проверку `I3` (`1000000 + 2000000 = 3000000 <= 3000000`).
-   - **Попытка провести УКД № 3 на `-0,01 ₽` (`-1` коп.):** триггер БД `check_i3_storno_ceiling` вычисляет `SUM(ABS(st.base_amount_minor)) = 3000001 > 3000000` и откатывает транзакцию с кодом `I3_STORNO_OVERFLOW`.
+2. **Сценарий А — Полное сторно ошибочного дубля (`reversal_of_id = ENTRY-ERR-01`, `storno_scope = 'full'`):**
+   - Индекс `fin_entry_full_storno_once_uq` блокирует повторное полное сторно, а `fin_storno_ceiling` насыщается на `100%` по строкам `L-01..L-03`.
+3. **Сценарий Б — Две волны УКД на уменьшение стоимости (`storno_scope = 'partial'`) к отдельному акту `DOC-ACT-02` на ту же сумму `3660000` коп.:**
+   - **УКД № 1 (`-12 200,00 ₽` = `-1220000` коп., база `-1000000`, НДС `-220000`):** проходит проверку `I3` (`cum_base_minor = 1000000 <= 3000000`).
+   - **УКД № 2 (`-24 400,00 ₽` = `-2440000` коп., база `-2000000`, НДС `-440000`):** проходит проверку `I3` (`cum_base_minor = 1000000 + 2000000 = 3000000 <= 3000000`).
+   - **Попытка провести УКД № 3 на `-0,01 ₽` (`-1` коп.):** триггер `fn_enforce_red_storno_ceiling_i3` в `fin_storno_ceiling` получает `cum_base_minor = 3000001 > 3000000` и немедленно откатывает транзакцию с кодом `I3_STORNO_OVERFLOW`.
 
 | Событие (`book_code = 'RSBU'`) | `is_red_storno` | Счёт | `side` | `base_amount_minor` | `nu_amount_minor` | `storno_of_line_id` |
 | :--- | :---: | :--- | :--- | ---: | ---: | :--- |
@@ -125,18 +131,23 @@ sequenceDiagram
 
 ## 3. `E2E-03` — Клиринг авансов `SettlementAllocationEngine` (`60.01/60.02` и `62.01/62.02`) в 3 режимах и телескопическая пропорция `76.АВ`/`76.ВА`
 
-### 3.1. Блокировка одного договора и 3 режима без перепроведения
+### 3.1. Упорядоченный мультизамок договоров, N-арная схема `fin_settlement_batch` + `fin_settlement_leg` и барьер `UNALLOCATION`
 
-Перед чтением открытых позиций `fin_open_item` транзакция захватывает изолированный замок договора:
-`SELECT pg_advisory_xact_lock(hashtextextended(:org_id || ':' || :party_id || ':' || :contract_id, 0))` (параллельные проведения по другим договорам этого же контрагента не блокируются).
+1. **Бездедлоковый мультизамок (`OPUS-Z2-16`):** перед чтением `fin_open_item` ключи `(org_id, party_id, contract_id)` всех участвующих в расчёте или взаимозачёте (ст. 410 ГК РФ) договоров сортируются лексикографически в `COLLATE "C"` и блокируются в цикле `pg_advisory_xact_lock(hashtextextended(org_id || ':' || party_id || ':' || contract_id, 0))` (параллельные операции по непересекающимся договорам не ждут друг друга).
+2. **N-арное клиринговое ядро (`fin_settlement_batch` + `fin_settlement_leg`, `OPUS-Z1-09, Z2-04, Z2-07`):**
+   - Вместо парной таблицы все зачёты (`1-к-N`, `N-к-1`, `N-к-M`, трёхсторонний зачёт ст. 410 ГК РФ `TRIPARTITE_NETTING`, корректировки `UKD_ADJUSTMENT`, списание `WRITE_OFF` и разаллокация `UNALLOCATION`) записываются неизменяемыми WORM-пакетами `fin_settlement_batch` (`allocation_mode IN ('direct_on_pay', 'clearing_entry', 'retro_reclass', 'tripartite_410gk', 'unallocation_storno')`) и строками `fin_settlement_leg` (`leg_role IN ('DEBIT_OBLIGATION', 'CREDIT_SETTLEMENT')`; для обратной совместимости отчётов публикуется `VIEW fin_settlement_allocation`).
+   - Прямой `UPDATE` остатков `fin_open_item` у приложения отозван: триггер `fn_apply_settlement_leg_delta` атомарно применяет относительные знаковые дельты по всем **4 компонентам телескопического вектора** `(delta_amount_minor, delta_bu_base_minor, delta_nu_base_minor, delta_vat_minor)`, гарантируя `CHECK`: при `status <> 'OPEN'` все четыре остатка одновременно равны `0` коп., а триггер `fn_verify_settlement_batch_conservation` блокирует смешение агентских позиций (`agency_principal_party_id IS NOT NULL`) с собственными `60/62` (`ERR_AGENCY_OWN_NETTING_FORBIDDEN`).
+   - **Обязательная разаллокация `UNALLOCATION` перед сторно (`trg_fin_line_02_storno_unalloc_guard`):** попытка сторнировать выписку аванса или накладную, чья позиция `fin_open_item` уже частично или полностью зачтена (`open_amount_minor < orig_amount_minor`), блокируется кодом `ERR_STORNO_REQUIRES_UNALLOCATION`. В рамках транзакции сначала проводится пакет `batch_kind = 'UNALLOCATION'` (`allocation_mode = 'unallocation_storno'`, положительные `delta_*` возвращают позицию в `OPEN` и восстанавливают НДС `76.АВ / 76.ВА` по КВО `21`/сторно), и только затем выполняется сторно исходной проводки.
+3. **Договоры в валюте и У.Е. (`contract_driven` / `UE_CONTRACT_RATE`, `OPUS-Z2-05, Z2-06`):** на счетах `60.01/62.01/76.*` установлен `fx_reval_mode = 'contract_driven'`, делегирующий правила в `fin_open_item.fx_settlement_mode` (`NONE | MONETARY_SPOT | ADVANCE_HISTORICAL_LOCKED | UE_CONTRACT_RATE`). Авансы замораживают рублёвую оценку строго при хронологии `adv.economic_date <= inv.economic_date`; неоплаченная часть отгрузки в У.Е. определяет базу НДС по курсу на дату отгрузки, а курсовые разницы при последующей постоплате относятся на `91.01 / 91.02` (`fx_realized_entry_id`) **без пересчёта начисленного НДС продавца (`68.02 / 90.03`) согласно п. 4 ст. 153 НК РФ**.
 
 ```mermaid
 flowchart TD
-    InDoc["Документ оплаты или отгрузки/приёмки по договору C"] --> Lock["pg_advisory_xact_lock(org:party:contract)"]
-    Lock --> Mode{"Хронология и тип события?"}
+    InDoc["Документ оплаты или отгрузки/приёмки по договору C"] --> Lock["Мультизамок pg_advisory_xact_lock(org:party:contract) в порядке COLLATE C"]
+    Lock --> Mode{"Хронология и статус периода d_adv?"}
     Mode -->|"1. Оплата d_pay >= d_inv (есть долг 62.01 / 60.01)"| M1["direct_on_pay: прямое гашение 62.01 / 60.01, остаток -> аванс 62.02 / 60.02 + 76.АВ / 76.ВА"]
-    Mode -->|"2. Отгрузка d_inv > d_adv (висит аванс 62.02 / 60.02)"| M2["clearing_entry: Дт 62.02 Кт 62.01 + телескопический вычет Дт 68.02 Кт 76.АВ"]
-    Mode -->|"3. Опоздавшая накладная d_inv <= d_adv после оплаты в OPEN"| M3["retro_reclass на d_adv: 4 ноги (-аванс red_storno / +долг) + красное сторно мнимого 76.АВ / 76.ВА"]
+    Mode -->|"2. Отгрузка d_inv > d_adv (висит аванс 62.02 / 60.02)"| M2["clearing_entry: fin_settlement_batch CLEARING + телескопический вычет Дт 68.02 Кт 76.АВ"]
+    Mode -->|"3а. Поздняя накладная d_inv <= d_adv и период d_adv OPEN"| M3["retro_reclass на d_adv: 4 ноги (header.is_red_storno=false, строки 1-2 storno_of_line_id) + сторно 76.АВ"]
+    Mode -->|"3б. Поздняя накладная d_inv <= d_adv, но d_adv закрыт (HARD/FILED)"| M4["ReclassDateRouter на first_open_date: 2 ноги Дт 62.02 Кт 62.01 + additional_sheet НДС"]
 ```
 
 ### 3.2. Режим 1 (`direct_on_pay`): постоплата с переходом остатка в аванс
@@ -171,7 +182,9 @@ flowchart TD
    - *(Зеркально у покупателя при оплате поставщику: `Дт 60.02 Кт 51 = +12200000` и вычет по авансовому СФ `Дт 68.02 Кт 76.ВА = +2200000` коп.)*
 2. Затем `2026-03-20` бухгалтер проводит опоздавший документ реализации/поступления с экономической датой **`2026-03-10`** на `122 000,00 ₽` (`12200000` коп.). Экономически на дату платежа `15.03` долг уже существовал, поэтому аванса `15.03` никогда не возникало!
 
-**Проводки без мутации банковской выписки от `15.03` (`entry_kind = 'settlement_reclass'` на дату `2026-03-15`):**
+**Проводки без мутации банковской выписки от `15.03` (`entry_kind = 'settlement_reclass'` на дату `2026-03-15`, где шапка имеет `header.is_red_storno = false`, `reversal_of_id = NULL`, `storno_scope = NULL`, а отрицательные строки 1–2 несут `line.is_red_storno = true` и ссылку `storno_of_line_id` на ноги исходной выписки `0002.sql`):**
+
+> **Маршрутизация закрытого периода (`ReclassDateRouter` и `DRMD`, `OPUS-Z2-01, Z2-03`):** 4-ногий `retro_reclass` на `d_adv` выполняется, только когда период `d_adv` открыт в обоих замках (`fin_period_lock = 'OPEN'` и `tax_period_lock = 'OPEN'`). Если `d_adv` уже в `HARD_CLOSED` или декларация НДС сдана (`DECLARATION_FILED`), `ReclassDateRouter` проводит двуногий зачёт `Дт 62.02 Кт 62.01` на `first_open_date` (`0` записей в закрытом месяце), аннулируя мнимый авансовый СФ через `additional_sheet` исходного квартала; при частично израсходованном авансе применяется политика `OPEN_REMAINDER_ONLY` (при сданном квартале) либо `REWIND_FULL` (в открытом периоде).
 
 | Контур стороны | Дата проводки | `is_red_storno` | Счёт | `side` | `base_amount_minor` (коп.) | Экономический смысл |
 | :--- | :--- | :---: | :--- | :--- | ---: | :--- |
@@ -197,8 +210,8 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | **`OPEN`** | Проводится на `economic_date` в `RSBU`, `НУ` и `MGMT`. | Проводится датой подписания УКД; НДС в `main` листе текущего квартала. | При открытом квартале заменяет запись в `main` листе исходного квартала. |
 | **`SOFT_CLOSED`** | Роль `primary_accountant` -> перенос в первый `OPEN` период (`TIMING_ACCRUAL_DIFF` если в `MGMT` был `accrual`); роль `chief_accountant` с `ReasonRequiredObligation` -> проведение в `SOFT_CLOSED` с автоперезапуском `MonthCloseDAG`. | Всегда в текущем открытом периоде подписания УКД (`main` лист). | Если декларация НДС ещё не сдана — запись в исходный квартал; после сдачи — `additional_sheet`. |
-| **`HARD_STATUTORY_CLOSED`** (внутри текущего фин. года, сдан НДС Q1) | `RSBU`: на `first_open_date` (апрель) `Дт 20/26/44/90.02.1 Кт 60.01` (п. 5 ПБУ 22/2010). `НУ`: в нарастающий итог 2026 г. (`25%`). Вычет НДС: в `main` листе Q2 (п. 1.1 ст. 172 НК РФ, `0` уточнёнок за Q1). | `RSBU` и `НУ` (п. 10 ст. 154 НК РФ): в периоде подписания УКД. НДС: строго `main` лист текущего квартала (КВО `18` / `01`), **ставка резолвится по `taxPointDateOverride` исходной отгрузки** (`20%` для 2025 г., `22%` для 2026 г.). | `RSBU`: в открытом месяце. НДС: строго **`additional_sheet` исходного квартала Q1** (`NO_NDS.81`/`91`: аннулирование старого СФ со знаком `-` + регистрация ИСФ со знаком `+`) -> уточнённая декларация НДС за Q1. |
-| **`BFO_APPROVED_SEALED`** (прошлый год закрыт и БФО утверждена — вечная печать!) | `RSBU`: несущественная ошибка / МСП -> `Дт 91.02 Кт 60.01` (п. 14 ПБУ 22); существенная ошибка -> **`Дт 84.02 Кт 60.01`** + `retro_bfo_restatement_year` (п. 9 ПБУ 22, канал `equity_84`). **`НУ`: барьер п. 1 ст. 54 НК РФ** (запрет включения в текущий год при росте ставки `20% -> 25%` или убытке!). | `RSBU`: `91.02` / `91.01` (доходы/расходы прошлых лет, выявленные по согласованию). НДС: `main` лист текущего квартала по ставке исходной отгрузки (`20%` если отгрузка была в 2024–2025 гг.). | `RSBU`: `91` или `84`. `НУ`: при занижении налога или росте ставки `20% -> 25%` -> `fin_tax_amended_delta(err_year)`. НДС: `additional_sheet` квартала исходной отгрузки. |
+| **`HARD_CLOSED`** (`HARD_STATUTORY_CLOSED`, внутри текущего фин. года, сдан НДС Q1) | `RSBU`: `occurred_on = first_open_date` (`posting_period = substr(occurred_on, 1, 7)`, апрель) `Дт 20/26/44/90.02.1 Кт 60.01` (п. 5 ПБУ 22/2010). `НУ`: в нарастающий итог 2026 г. (`25%`). **Асимметрия НДС:** у **покупателя** вычет входного НДС — в `main` листе Q2 в пределах **3-летнего окна п. 1.1 ст. 172 НК РФ** (`0` уточнёнок за Q1); у **продавца** забытая реализация Q1 требует **`additional_sheet` Книги продаж Q1 (`NO_NDS.91`) и уточнённой декларации по п. 1 ст. 81 НК РФ**! | `RSBU` и `НУ` (п. 10 ст. 154 НК РФ): в периоде подписания УКД. НДС: строго `main` лист текущего квартала (КВО `18` / `01`), **ставка резолвится по `taxPointDateOverride` исходной отгрузки** (`20%` для 2025 г., `22%` для 2026 г.). | `RSBU`: в открытом месяце. НДС: строго **`additional_sheet` исходного квартала Q1** (`NO_NDS.81`/`91`: аннулирование старого СФ со знаком `-` + регистрация ИСФ со знаком `+`) -> уточнённая декларация НДС за Q1. |
+| **`BFO_APPROVED_SEALED`** (прошлый год закрыт и БФО утверждена — вечная печать!) | `RSBU`: несущественная ошибка / МСП -> `Дт 91.02 Кт 60.01` (п. 14 ПБУ 22, `pbu18_origin = 'pnl_99'`); существенная ошибка -> **`Дт 84.02 Кт 60.01`** + **`recon_bridge_code = 'PRIOR_PERIOD_RESTATEMENT_84'`** + `retro_bfo_restatement_year` (п. 9 ПБУ 22, канал `equity_84`). **`НУ`: барьер п. 1 ст. 54 НК РФ** (запрет включения в текущий год при росте ставки `20% -> 25%` или убытке!). **НДС:** покупатель заявляет вычет в `main` листе в пределах **3 лет (п. 1.1 ст. 172 НК РФ)**; продавец формирует `additional_sheet` прошлого года по **ст. 81 НК РФ**. | `RSBU`: `91.02` / `91.01` (доходы/расходы прошлых лет, выявленные по согласованию). НДС: `main` лист текущего квартала по ставке исходной отгрузки (`20%` если отгрузка была в 2024–2025 гг.). | `RSBU`: `91` или `84` (`PRIOR_PERIOD_RESTATEMENT_84`). `НУ`: при занижении налога или росте ставки `20% -> 25%` -> `fin_tax_amended_delta(err_year)`. НДС: `additional_sheet` квартала исходной отгрузки. |
 
 ### 4.2. Копеечный кейс А: Опоздавший акт за ноябрь 2024 г. (`120 000,00 ₽`, в т.ч. НДС `20%`), полученный `2026-05-18` после `BFO_APPROVED_SEALED` (барьер п. 1 ст. 54 НК РФ `20% -> 25%`)
 
@@ -211,8 +224,8 @@ flowchart TD
 - `Дт 19.04 Кт 60.01`: `base_amount_minor = 2000000`, `nu_amount_minor = 0` -> `Дт 68.02 Кт 19.04 = 2000000` (`vat_period = '2026-Q2'`, `vat_sheet_kind = 'main'`).
 - Запись в `fin_tax_amended_delta`: `err_fiscal_year = 2024`, `base_delta_minor = -10000000`, `tax_rate_bps = 2000`, `tax_delta_minor = -2000000` коп. (к уменьшению в уточнённой декларации по прибыли за 2024 г.) -> при подаче уточнёнки начисляется `Дт 68.04.1 Кт 99.01.1 (или 84) = 2000000` коп.
 
-**Вариант А2 (существенная ошибка крупного предприятия, п. 9 ПБУ 22/2010) на `2026-05-18`:**
-- `Дт 84.02 Кт 60.01`: `base_amount_minor = 10000000`, `nu_amount_minor = 0` (`pbu18_origin = 'equity_84'`, `retro_bfo_restatement_year = 2024` для автоматического пересчёта сравнительной графы «На 31.12.2024» в БФО за 2026 г. без затрагивания ОФР 2026 г.).
+**Вариант А2 (существенная ошибка крупного предприятия, п. 9 ПБУ 22/2010) на `2026-05-18` (`occurred_on = '2026-05-18'`, `posting_period = '2026-05'`):**
+- `Дт 84.02 Кт 60.01`: `base_amount_minor = 10000000`, `nu_amount_minor = 0` (`pbu18_origin = 'equity_84'`, **`recon_bridge_code = 'PRIOR_PERIOD_RESTATEMENT_84'`** — объясняет мост `INV-FIN-03` между `RSBU` на сч. `84` с нулевым влиянием на текущий ОФР и `MGMT` на историческую `economic_date = '2024-11-30'`, плюс `retro_bfo_restatement_year = 2024` для автоматического пересчёта сравнительной графы «На 31.12.2024» в БФО за 2026 г.).
 
 ### 4.3. Копеечный кейс Б: Разведение УКД (`main`) и ИСФ (`additional_sheet`) + `DeltaCostingEngine` опоздавших ТЗР
 
@@ -222,7 +235,7 @@ flowchart TD
 2. **Опоздавшие ТЗР (`DeltaCostingEngine`, `0` перепроведений):** `2026-05-20` поступил акт фрахта за март на `500 000,00 ₽` без НДС (`50000000` коп.) к импортной партии `1 000 шт.`, из которой на `20.05` `500 шт.` лежат на собственном складе (`41.01`), `300 шт.` переданы на FBO маркетплейса (`45.01`), а `200 шт.` уже проданы в марте (`HARD_STATUTORY_CLOSED`). Обход графа `inv_lot_lineage` и распределение `MoneyAllocation` формируют единую проводку от `2026-05-20`:
    - `Дт 41.01 Кт 60.01 = 25000000` коп. (`nu_amount_minor = 25000000`, дооценка живого остатка на складе);
    - `Дт 45.01 Кт 60.01 = 15000000` коп. (`nu_amount_minor = 15000000`, дооценка остатка на FBO);
-   - `Дт 90.02.1 Кт 60.01 = 10000000` коп. (`nu_amount_minor = 10000000`, догоняющее списание доли проданных `200 шт.` в открытом мае).
+   - `Дт 90.02.1 Кт 60.01 = 10000000` коп. (`nu_amount_minor = 10000000`, догоняющее списание доли проданных `200 шт.` в открытом мае; если часть проданных единиц относится к прошлому `BFO_APPROVED_SEALED` году, возвращена покупателем или списана через `94`, `DeltaCostingEngine` распределяет ТЗР методом Хамильтона `MoneyAllocation` по всем конечным корзинам `inv_lot_lineage` и маршрутизирует закрытые периоды через `LateDocumentRouter` с поддержкой среднего процента ТЗР в НУ по ст. 320 НК РФ, `OPUS-Z2-14`).
 
 ---
 
@@ -254,8 +267,9 @@ flowchart TD
 | **`Stage 9`** (`ПБУ 18/02 № 121н: equity_84`) | Канал `equity_84`: вычитаемая разница в капитале `TD = -4000000` -> ОНА `1000000` коп. напрямую в ОИК. | `Дт 09 Кт 84.02` | `1000000` | `0` |
 | **`Stage 10`** (`SOFT_CLOSED`) | Проверка тождества ПБУ 18/02 и перевод периода `2026-03` в `SOFT_CLOSED` с фиксацией `input_fingerprint`. | Статус в `fin_period_close` | `0` | `0` |
 
-**Контрольное тождество `Stage 9` (`Pbu18BalanceService`, нетавтологический сбор `Perm_Diff` по `tax_diff_code` и пообъектный срез `tax_deferred_item_snap`):**
-- Условный расход + явный ПНР (`Perm_Diff` собирается строго по строкам `tax_diff_code = 'PERM_ART270_NONDED'`, а пообъектные ВР станка `FA_ASSET` и валютной позиции `OPEN_ITEM_FX` фиксируются в `tax_deferred_item_snap`): `divRounded((EBT_BU + Perm_Diff) * 2500, 10000, halfUp) = divRounded((10500000 + 1500000) * 2500, 10000) = 3000000` коп. (`30 000,00 ₽`).
+**Контрольное тождество `Stage 9` (`Pbu18BalanceService`, знак по `balance_nature`, распределение агрегата по Хамильтону и расширенный `tax_diff_code`, `OPUS-Z2-08..10`):**
+- В `tax_deferred_item_snap` знак временной разницы определяется природой статьи `balance_nature IN ('ASSET', 'LIABILITY', 'CONTRA_ASSET')`: для активов `TD = carrying_bu_minor - carrying_nu_minor`, а для обязательств (`96.01`, `76.07.1`) и контрактивов (`63`, `14`) — **`TD = carrying_nu_minor - carrying_bu_minor`** (`БУ > НУ` на резерве `96.01` даёт `TD < 0` -> ОНА `09`, а не ОНО `77`). Целевые суммы `09` и `77` округляются сначала на уровне агрегата группы `(pbu18_origin, tax_rate_bps, sign)` и распределяются вниз по объектам методом Хамильтона (`MoneyAllocation`), исключая накопление пообъектной ошибки округления (`|residual| <= ceil(k / 2)`).
+- В примере марта условный расход + явный ПНР (`Perm_Diff` собирается со знаком по кодам `PERM_ART270_NONDED`, `PERM_ART264_CAP_EXCESS`, `PERM_ART251_EXEMPT` / `PERM_ART251_INCOME_EXEMPT_NEG`, а переоценка при смене ставки и 50%-й лимит переноса убытков ст. 283 НК РФ отслеживаются кодами `RATE_CHANGE_REMEASURE` и `TEMP_LOSS_283`): `divRounded((EBT_BU + Perm_Diff) * 2500, 10000, halfUp) = divRounded((10500000 + 1500000) * 2500, 10000) = 3000000` коп. (`30 000,00 ₽`).
 - Фактический расход по налогу на прибыль в ОФР (`pnl_99`): `Current_Tax_68_04 (2375000) + Delta_77_pnl99 (1000000 - 375000 = +625000) - Delta_09_pnl99 (0) = 3000000` коп.
 - Расхождение: **`3000000 - 3000000 == 0` копеек**! Чистая прибыль марта в ОФР (`стр. 2400`) = `10500000 - 3000000 = 7500000` коп. (`75 000,00 ₽`).
 
@@ -272,7 +286,7 @@ flowchart TD
 
 После завершения `Stage 10` декабря (накопленные за год сальдо субсчетов условного примера: `Кт 90.01.1 = 240000000`, `Дт 90.03 = 43278689`, `Дт 90.02.1 = 120000000`, `Дт 90.08.1 = 24000000`, `Дт 90.09 = 52721311`; `Кт 91.01 = 18000000`, `Дт 91.02 = 8000000`, `Дт 91.09 = 10000000`; `Кт 99.01.1 = 62721311`, `Дт 99.02.Т = 14500000`, `Дт 99.02.О = 1500000`) запускается `Stage 11`:
 
-| Шаг реформации (`2026-12-31 23:59:59`, `entry_kind = 'year_end_reformation'`) | Проводка `RSBU` (`Дт` / `Кт`) | `base_amount_minor` (коп.) | Остаток субсчёта после шага |
+| Шаг реформации (`2026-12-31 23:59:59`, `entry_kind = 'year_reformation'`) | Проводка `RSBU` (`Дт` / `Кт`) | `base_amount_minor` (коп.) | Остаток субсчёта после шага |
 | :--- | :--- | ---: | ---: |
 | 1. Закрытие выручки `90.01.1` на `90.09` | `Дт 90.01.1 Кт 90.09` | `240000000` | `Saldo(90.01.1) == 0` |
 | 2. Закрытие НДС с продаж `90.03` на `90.09` | `Дт 90.09 Кт 90.03` | `43278689` | `Saldo(90.03) == 0` |

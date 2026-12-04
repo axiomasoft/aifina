@@ -1,8 +1,9 @@
 -- =============================================================================
 -- AiFina 2.0 — Reference Migration 0002 (PostgreSQL 19.0)
--- Multi-Book Universal Journal, BLAKE3 Subkonto Dimensions, Dual Balance
--- (I1a + I1b via 000.OB), Red Storno Ceiling (I3) & WORM Append-Only Guards
--- Normative Sources: ADR-004, ADR-018, ADR-019, ADR-020, DDL 00 (§5), DDL 02 (§2)
+-- Multi-Book Universal Journal, Period Locks, BLAKE3 Subkonto Dimensions,
+-- Correspondence Pairs, Dual Balance (I1a + I1b via 000.OB), O(1) Red Storno
+-- Ceiling (`fin_storno_ceiling`, I3) & WORM Append-Only Guards
+-- Normative Sources: ADR-004, ADR-018..024, DDL 00 (§5), DDL 02 (§2)
 -- =============================================================================
 
 BEGIN;
@@ -73,8 +74,8 @@ CREATE TABLE IF NOT EXISTS public.cat_contract (
             'LOAN_ISSUED', 'LOAN_RECEIVED', 'LEASE_FSBU25', 'CONSTRUCTION_PBU2', 'GOV_IGK_44_223'
         )),
     number                  TEXT             NOT NULL,
-    signed_on               TEXT COLLATE "C" NOT NULL CHECK (length(signed_on) = 10),
-    valid_to                TEXT COLLATE "C" CHECK (valid_to IS NULL OR length(valid_to) = 10),
+    signed_on               TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(signed_on)),
+    valid_to                TEXT COLLATE "C" CHECK (valid_to IS NULL OR axioma.is_valid_iso_date(valid_to)),
     contract_currency       TEXT COLLATE "C" NOT NULL REFERENCES public.ref_currency (code),
     settlement_currency     TEXT COLLATE "C" NOT NULL REFERENCES public.ref_currency (code),
     fx_clause_mode          TEXT COLLATE "C" NOT NULL DEFAULT 'NONE'
@@ -108,6 +109,86 @@ CREATE TABLE IF NOT EXISTS public.sys_audit_record (
 CREATE INDEX IF NOT EXISTS sys_audit_org_created_idx ON public.sys_audit_record (org_id, created_at, id);
 
 -- -----------------------------------------------------------------------------
+-- 1.5 Multidimensional Period Lock Tables (`fin_period_lock` & `tax_period_lock`)
+--     (ADR-022: 4-state GL lock + independent statutory declaration main-sheet lock)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.fin_period_lock (
+    org_id                      TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
+    book_code                   TEXT COLLATE "C" NOT NULL CHECK (book_code IN ('RSBU', 'MGMT', 'MGMT_ELIM')),
+    period_id                   TEXT COLLATE "C" NOT NULL CHECK (period_id ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
+    lock_status                 TEXT COLLATE "C" NOT NULL DEFAULT 'OPEN'
+        CHECK (lock_status IN ('OPEN', 'SOFT_CLOSED', 'HARD_CLOSED', 'BFO_APPROVED_SEALED')),
+    lock_epoch                  BIGINT           NOT NULL DEFAULT 1 CHECK (lock_epoch >= 1),
+    dual_control_reopen_token   TEXT COLLATE "C",
+    updated_by                  TEXT COLLATE "C" NOT NULL,
+    updated_at                  BIGINT           NOT NULL,
+    PRIMARY KEY (org_id, book_code, period_id)
+);
+
+CREATE TABLE IF NOT EXISTS public.tax_period_lock (
+    org_id                      TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
+    tax_regime                  TEXT COLLATE "C" NOT NULL
+        CHECK (tax_regime IN ('VAT', 'PROFIT_TAX', 'USN', 'NDFL_RSV', 'PROPERTY_LAND_TRANSPORT')),
+    period_id                   TEXT COLLATE "C" NOT NULL
+        CHECK (period_id ~ '^[0-9]{4}-(0[1-9]|1[0-2]|Q[1-4]|Y)$'),
+    lock_status                 TEXT COLLATE "C" NOT NULL DEFAULT 'OPEN'
+        CHECK (lock_status IN ('OPEN', 'DECLARATION_FILED', 'CAMERAL_CLOSED_SEALED')),
+    base_snapshot_id            TEXT COLLATE "C",
+    lock_epoch                  BIGINT           NOT NULL DEFAULT 1 CHECK (lock_epoch >= 1),
+    updated_by                  TEXT COLLATE "C" NOT NULL,
+    updated_at                  BIGINT           NOT NULL,
+    PRIMARY KEY (org_id, tax_regime, period_id)
+);
+
+CREATE OR REPLACE FUNCTION axioma.fn_guard_period_lock_transitions()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NEW.lock_epoch < OLD.lock_epoch THEN
+        RAISE EXCEPTION 'ERR_PERIOD_LOCK_EPOCH_ROLLBACK: lock_epoch cannot decrease (% -> %)',
+            OLD.lock_epoch, NEW.lock_epoch
+            USING ERRCODE = '55000';
+    END IF;
+
+    IF TG_TABLE_NAME = 'fin_period_lock' THEN
+        IF OLD.lock_status = 'BFO_APPROVED_SEALED' AND NEW.lock_status <> 'BFO_APPROVED_SEALED' THEN
+            RAISE EXCEPTION 'ERR_PERIOD_BFO_SEALED_IRREVERSIBLE: BFO-approved period % (%) cannot be reopened (PBU 22/2010)',
+                OLD.period_id, OLD.book_code
+                USING ERRCODE = '55000';
+        END IF;
+
+        IF OLD.lock_status = 'HARD_CLOSED' AND NEW.lock_status IN ('OPEN', 'SOFT_CLOSED')
+           AND (NEW.dual_control_reopen_token IS NULL OR NEW.dual_control_reopen_token = '') THEN
+            RAISE EXCEPTION 'ERR_PERIOD_REOPEN_DUAL_CONTROL_REQUIRED: reopening HARD_CLOSED period % requires DualControl token',
+                OLD.period_id
+                USING ERRCODE = '55000';
+        END IF;
+    END IF;
+
+    IF TG_TABLE_NAME = 'tax_period_lock' THEN
+        IF OLD.lock_status = 'CAMERAL_CLOSED_SEALED' AND NEW.lock_status <> 'CAMERAL_CLOSED_SEALED' THEN
+            RAISE EXCEPTION 'ERR_TAX_PERIOD_SEALED_IRREVERSIBLE: cameral-sealed period % (%) requires amended declaration',
+                OLD.period_id, OLD.tax_regime
+                USING ERRCODE = '55000';
+        END IF;
+    END IF;
+
+    NEW.lock_epoch := GREATEST(NEW.lock_epoch, OLD.lock_epoch + 1);
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION axioma.fn_guard_period_lock_transitions() OWNER TO aifina_owner;
+
+CREATE TRIGGER trg_fin_period_lock_transitions
+    BEFORE UPDATE ON public.fin_period_lock
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_period_lock_transitions();
+
+CREATE TRIGGER trg_tax_period_lock_transitions
+    BEFORE UPDATE ON public.tax_period_lock
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_period_lock_transitions();
+
+-- -----------------------------------------------------------------------------
 -- 2. Chart of Accounts Identity & Bitemporal Version Slice (94n + 001..011 + 000.OB)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.fin_account (
@@ -138,19 +219,22 @@ CREATE TABLE IF NOT EXISTS public.fin_account_version (
     is_tax_tracked_nu           BOOLEAN          NOT NULL DEFAULT FALSE,
     fx_reval_mode               TEXT COLLATE "C" NOT NULL DEFAULT 'none'
         CHECK (fx_reval_mode IN (
-            'none', 'monetary_spot', 'monetary_deferred_nu',
+            'none', 'monetary_spot', 'monetary_deferred_nu', 'contract_driven',
             'net_foreign_investment', 'non_monetary_historical'
         )),
     pbu18_category              TEXT COLLATE "C" NOT NULL DEFAULT 'excluded',
     subkonto_schema             TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK (subkonto_schema::jsonb IS NOT NULL),
-    valid_from                  TEXT COLLATE "C" NOT NULL CHECK (length(valid_from) = 10),
-    valid_to                    TEXT COLLATE "C" CHECK (valid_to IS NULL OR length(valid_to) = 10),
+    valid_from                  TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to                    TEXT COLLATE "C" CHECK (valid_to IS NULL OR axioma.is_valid_iso_date(valid_to)),
     recorded_at                 BIGINT           NOT NULL,
-    superseded_by_id            TEXT COLLATE "C" REFERENCES public.fin_account_version (id) DEFERRABLE INITIALLY DEFERRED,
+    superseded_at               BIGINT,
+    superseded_by_id            TEXT COLLATE "C",
     created_at                  BIGINT           NOT NULL,
     PRIMARY KEY (id),
     UNIQUE (org_id, id),
-    FOREIGN KEY (org_id, account_id) REFERENCES public.fin_account (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, account_id)       REFERENCES public.fin_account         (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES public.fin_account_version (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
     CHECK (valid_to IS NULL OR valid_to > valid_from),
     CHECK (
         (account_kind = 'off_balance_bridge' AND code = '000.OB' AND account_class = 'off_balance' AND is_postable = TRUE)
@@ -185,7 +269,8 @@ CREATE INDEX fin_dim_entry_reverse_lookup_idx
     ON public.fin_dimension_set_entry (org_id, dim_type_code, target_ulid, dimension_set_id);
 
 -- -----------------------------------------------------------------------------
--- 4. Multi-Book Universal Journal Header `fin_journal_entry` & Lines `fin_journal_line`
+-- 4. Multi-Book Universal Journal Header `fin_journal_entry`, Lines `fin_journal_line`,
+--    Correspondence Pairs `fin_journal_corr_pair` & O(1) `fin_storno_ceiling`
 -- -----------------------------------------------------------------------------
 CREATE TABLE public.fin_journal_entry (
     id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
@@ -198,7 +283,8 @@ CREATE TABLE public.fin_journal_entry (
         CHECK (recon_bridge_code IN (
             'IDENTICAL', 'VAT_EXTRACTION_BRIDGE', 'TIMING_ACCRUAL_DIFF',
             'VALUATION_POLICY_DIFF', 'SCOPE_MGMT_ONLY', 'TAX_NON_DEDUCTIBLE_PERM',
-            'CURRENT_PROFIT_TAX', 'TAX_TEMPORARY_DIFF', 'INTERCOMPANY_ELIMINATION'
+            'CURRENT_PROFIT_TAX', 'TAX_TEMPORARY_DIFF', 'INTERCOMPANY_ELIMINATION',
+            'PRIOR_PERIOD_RESTATEMENT_84'
         )),
     entry_kind              TEXT COLLATE "C" NOT NULL DEFAULT 'regular'
         CHECK (entry_kind IN (
@@ -208,15 +294,18 @@ CREATE TABLE public.fin_journal_entry (
         )),
     storno_mode             TEXT COLLATE "C" NOT NULL DEFAULT 'red_negative'
         CHECK (storno_mode IN ('red_negative', 'counter_entry')),
+    storno_scope            TEXT COLLATE "C"
+        CHECK (storno_scope IS NULL OR storno_scope IN ('full', 'partial')),
     is_red_storno           BOOLEAN          NOT NULL DEFAULT FALSE,
     reversal_of_id          TEXT COLLATE "C",
     document_id             TEXT COLLATE "C",
     close_run_id            TEXT COLLATE "C",
-    -- 5-dimensional BusinessDate vector (ADR-022, T09: strict 'YYYY-MM-DD' without UTC drift)
-    economic_date           TEXT COLLATE "C" NOT NULL CHECK (length(economic_date) = 10),
-    doc_signed_on           TEXT COLLATE "C" CHECK (doc_signed_on IS NULL OR length(doc_signed_on) = 10),
-    occurred_on             TEXT COLLATE "C" NOT NULL CHECK (length(occurred_on) = 10),
-    posting_period          TEXT COLLATE "C" NOT NULL CHECK (posting_period ~ '^[0-9]{4}-[0-9]{2}$'),
+    -- 5-dimensional BusinessDate vector (ADR-022, T09: strict ISO calendar dates without UTC drift)
+    economic_date           TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(economic_date)),
+    doc_signed_on           TEXT COLLATE "C" CHECK (doc_signed_on IS NULL OR axioma.is_valid_iso_date(doc_signed_on)),
+    occurred_on             TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(occurred_on)),
+    posting_period          TEXT COLLATE "C" NOT NULL
+        CHECK (posting_period ~ '^[0-9]{4}-(0[1-9]|1[0-2])$' AND posting_period = substring(occurred_on, 1, 7)),
     tax_period_nu           TEXT COLLATE "C",
     vat_period              TEXT COLLATE "C",
     vat_sheet_kind          TEXT COLLATE "C"
@@ -236,17 +325,26 @@ CREATE TABLE public.fin_journal_entry (
     created_at              BIGINT           NOT NULL,
     PRIMARY KEY (id),
     UNIQUE (org_id, id),
+    UNIQUE (org_id, id, book_code),
     UNIQUE (org_id, book_code, sequence),
-    FOREIGN KEY (org_id, reversal_of_id) REFERENCES public.fin_journal_entry (org_id, id) ON DELETE RESTRICT
+    FOREIGN KEY (org_id, reversal_of_id, book_code) REFERENCES public.fin_journal_entry (org_id, id, book_code) ON DELETE RESTRICT,
+    CHECK (
+        (entry_kind = 'storno' AND reversal_of_id IS NOT NULL AND storno_scope IS NOT NULL
+            AND ((storno_mode = 'red_negative' AND is_red_storno = TRUE)
+              OR (storno_mode = 'counter_entry' AND is_red_storno = FALSE)))
+        OR
+        (entry_kind <> 'storno' AND reversal_of_id IS NULL AND storno_scope IS NULL AND is_red_storno = FALSE)
+    )
 );
 
 CREATE UNIQUE INDEX fin_entry_idempotency_uq
     ON public.fin_journal_entry (org_id, book_code, idempotency_key)
     WHERE idempotency_key IS NOT NULL;
 
+-- Full storno is at-most-once per original entry; partial stornos are bounded by `fin_storno_ceiling` (I3)
 CREATE UNIQUE INDEX fin_entry_full_storno_once_uq
     ON public.fin_journal_entry (org_id, book_code, reversal_of_id)
-    WHERE entry_kind = 'storno' AND reversal_of_id IS NOT NULL;
+    WHERE entry_kind = 'storno' AND storno_scope = 'full' AND reversal_of_id IS NOT NULL;
 
 CREATE INDEX fin_entry_org_book_period_idx
     ON public.fin_journal_entry (org_id, book_code, posting_period, occurred_on, id);
@@ -261,8 +359,6 @@ CREATE TABLE public.fin_entry_seal (
     PRIMARY KEY (org_id, entry_id),
     FOREIGN KEY (org_id, entry_id) REFERENCES public.fin_journal_entry (org_id, id) ON DELETE RESTRICT
 );
-ALTER TABLE public.fin_entry_seal OWNER TO aifina_owner;
-GRANT SELECT, INSERT ON public.fin_entry_seal TO axioma_app;
 
 ALTER TABLE public.fin_journal_entry
     ADD CONSTRAINT fk_fin_entry_requires_seal
@@ -275,22 +371,23 @@ CREATE TABLE public.fin_journal_line (
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     entry_id                TEXT COLLATE "C" NOT NULL,
     book_code               TEXT COLLATE "C" NOT NULL CHECK (book_code IN ('RSBU', 'MGMT', 'MGMT_ELIM')),
-    line_no                 BIGINT           NOT NULL CHECK (line_no >= 1),
+    line_no                 BIGINT           NOT NULL CHECK (line_no BETWEEN 1 AND 9000),
     side                    TEXT COLLATE "C" NOT NULL CHECK (side IN ('debit', 'credit')),
     account_version_id      TEXT COLLATE "C" NOT NULL,
-    -- Zero-Float signed int64 minor units (kopecks) & micro-quantities (10^6)
-    -- ADR-018 & ADR-024: 0 physical PR/VR columns on journal lines; balance-sheet PBU 18/02 (Order 121n)
+    -- Zero-Float signed int64 minor units (kopecks) & micro-quantities (10^6), bounded to +-(10^15 - 1)
+    -- ADR-018 & ADR-024: 0 physical PBU 18 diff-amount columns on journal lines; balance-sheet PBU 18/02 (Order 121n)
     currency                TEXT COLLATE "C" NOT NULL REFERENCES public.ref_currency (code),
-    amount_minor            BIGINT           NOT NULL,
-    base_amount_minor       BIGINT           NOT NULL,
-    nu_amount_minor         BIGINT           NOT NULL DEFAULT 0,
-    qty_micro               BIGINT           NOT NULL DEFAULT 0,
-    -- 4 Hot Typed Subkonto Slots (>95% OSV without JOIN) + BLAKE3 Dimension Set
+    amount_minor            BIGINT           NOT NULL CHECK (amount_minor BETWEEN -999999999999999 AND 999999999999999),
+    base_amount_minor       BIGINT           NOT NULL CHECK (base_amount_minor BETWEEN -999999999999999 AND 999999999999999),
+    nu_amount_minor         BIGINT           NOT NULL DEFAULT 0 CHECK (nu_amount_minor BETWEEN -999999999999999 AND 999999999999999),
+    qty_micro               BIGINT           NOT NULL DEFAULT 0 CHECK (qty_micro BETWEEN -999999999999999 AND 999999999999999),
+    -- 4 Hot Typed Subkonto Slots (>95% OSV without JOIN) + BLAKE3 Dimension Set + Open-Item Trace
     party_id                TEXT COLLATE "C",
     contract_id             TEXT COLLATE "C",
     direction_id            TEXT COLLATE "C",
     article_id              TEXT COLLATE "C",
     dimension_set_id        TEXT COLLATE "C",
+    open_item_id            TEXT COLLATE "C",
     -- Native Red Storno, P&L Recon Bridge, 3-Channel PBU 18/02 (Order 121n) & Sensitivity
     is_red_storno           BOOLEAN          NOT NULL DEFAULT FALSE,
     storno_of_line_id       TEXT COLLATE "C",
@@ -298,14 +395,16 @@ CREATE TABLE public.fin_journal_line (
         CHECK (recon_bridge_code IN (
             'IDENTICAL', 'VAT_EXTRACTION_BRIDGE', 'TIMING_ACCRUAL_DIFF',
             'VALUATION_POLICY_DIFF', 'SCOPE_MGMT_ONLY', 'TAX_NON_DEDUCTIBLE_PERM',
-            'CURRENT_PROFIT_TAX', 'TAX_TEMPORARY_DIFF', 'INTERCOMPANY_ELIMINATION'
+            'CURRENT_PROFIT_TAX', 'TAX_TEMPORARY_DIFF', 'INTERCOMPANY_ELIMINATION',
+            'PRIOR_PERIOD_RESTATEMENT_84'
         )),
     pbu18_origin            TEXT COLLATE "C" NOT NULL DEFAULT 'pnl_99'
         CHECK (pbu18_origin IN ('pnl_99', 'oci_83', 'equity_84')),
     tax_diff_code           TEXT COLLATE "C"
         CHECK (tax_diff_code IS NULL OR tax_diff_code IN (
             'PERM_ART270_NONDED', 'PERM_ART264_CAP_EXCESS', 'PERM_ART54_PRIOR_YEAR_RATE',
-            'PERM_ART251_EXEMPT', 'TEMP_CARRYING_DIFF'
+            'PERM_ART251_EXEMPT', 'PERM_ART251_INCOME_EXEMPT_NEG', 'STRUCT_VAT_EXTRACTION',
+            'TEMP_CARRYING_DIFF', 'TEMP_LOSS_283', 'RATE_CHANGE_REMEASURE'
         )),
     tax_calculation_id      TEXT COLLATE "C",
     is_sensitive_entry      BOOLEAN          NOT NULL DEFAULT FALSE,
@@ -314,20 +413,22 @@ CREATE TABLE public.fin_journal_line (
     PRIMARY KEY (id),
     UNIQUE (org_id, id),
     UNIQUE (org_id, entry_id, line_no),
-    FOREIGN KEY (org_id, entry_id)           REFERENCES public.fin_journal_entry   (org_id, id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, account_version_id) REFERENCES public.fin_account_version (org_id, id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, party_id)           REFERENCES public.party_party         (org_id, id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, contract_id)        REFERENCES public.cat_contract        (org_id, id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, direction_id)       REFERENCES public.ref_direction       (org_id, id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, article_id)         REFERENCES public.ref_article         (org_id, id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, dimension_set_id)   REFERENCES public.fin_dimension_set   (org_id, id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, storno_of_line_id)  REFERENCES public.fin_journal_line    (org_id, id) ON DELETE RESTRICT,
-    -- Signed Red Storno Polarity Invariant (ADR-020):
+    FOREIGN KEY (org_id, entry_id, book_code) REFERENCES public.fin_journal_entry   (org_id, id, book_code) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, account_version_id)  REFERENCES public.fin_account_version (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, party_id)            REFERENCES public.party_party         (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, contract_id)         REFERENCES public.cat_contract        (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id)        REFERENCES public.ref_direction       (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, article_id)          REFERENCES public.ref_article         (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, dimension_set_id)    REFERENCES public.fin_dimension_set   (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, storno_of_line_id)   REFERENCES public.fin_journal_line    (org_id, id) ON DELETE RESTRICT,
+    -- Red-storno lines (including negative legs inside 4-leg `settlement_reclass`) MUST point to their target line
+    CHECK (NOT is_red_storno OR storno_of_line_id IS NOT NULL),
+    -- Signed Red Storno Polarity Invariant across all 4 measures (ADR-020):
     CHECK (
-        (NOT is_red_storno AND amount_minor >= 0 AND base_amount_minor >= 0 AND nu_amount_minor >= 0
+        (NOT is_red_storno AND amount_minor >= 0 AND base_amount_minor >= 0 AND nu_amount_minor >= 0 AND qty_micro >= 0
             AND (base_amount_minor > 0 OR nu_amount_minor > 0 OR amount_minor > 0 OR qty_micro > 0))
         OR
-        (is_red_storno AND amount_minor <= 0 AND base_amount_minor <= 0 AND nu_amount_minor <= 0
+        (is_red_storno AND amount_minor <= 0 AND base_amount_minor <= 0 AND nu_amount_minor <= 0 AND qty_micro <= 0
             AND (base_amount_minor < 0 OR nu_amount_minor < 0 OR amount_minor < 0 OR qty_micro < 0))
     )
 );
@@ -344,6 +445,44 @@ CREATE INDEX fin_line_storno_target_idx
     ON public.fin_journal_line (org_id, storno_of_line_id)
     WHERE storno_of_line_id IS NOT NULL;
 
+-- Explicit Dr<->Cr Correspondence Pair Artifact (`fin_journal_corr_pair`, OPUS-Z8-17/18):
+-- Eliminates N-to-M heuristic ambiguity for Tier 1 `rpt_rollup_corr_month` and Order 62n Section 3.
+CREATE TABLE public.fin_journal_corr_pair (
+    org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
+    entry_id                TEXT COLLATE "C" NOT NULL,
+    pair_no                 INTEGER          NOT NULL CHECK (pair_no BETWEEN 1 AND 9000),
+    book_code               TEXT COLLATE "C" NOT NULL CHECK (book_code IN ('RSBU', 'MGMT', 'MGMT_ELIM')),
+    debit_line_no           BIGINT           NOT NULL,
+    credit_line_no          BIGINT           NOT NULL,
+    debit_account_ver_id    TEXT COLLATE "C" NOT NULL,
+    credit_account_ver_id   TEXT COLLATE "C" NOT NULL,
+    base_amount_minor       BIGINT           NOT NULL CHECK (base_amount_minor BETWEEN -999999999999999 AND 999999999999999 AND base_amount_minor <> 0),
+    nu_amount_minor         BIGINT           NOT NULL DEFAULT 0 CHECK (nu_amount_minor BETWEEN -999999999999999 AND 999999999999999),
+    is_sensitive_entry      BOOLEAN          NOT NULL DEFAULT FALSE,
+    created_at              BIGINT           NOT NULL,
+    PRIMARY KEY (org_id, entry_id, pair_no),
+    FOREIGN KEY (org_id, entry_id, book_code)      REFERENCES public.fin_journal_entry   (org_id, id, book_code) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, entry_id, debit_line_no)  REFERENCES public.fin_journal_line    (org_id, entry_id, line_no) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, entry_id, credit_line_no) REFERENCES public.fin_journal_line    (org_id, entry_id, line_no) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, debit_account_ver_id)     REFERENCES public.fin_account_version (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, credit_account_ver_id)    REFERENCES public.fin_account_version (org_id, id) ON DELETE RESTRICT
+);
+
+-- O(1) Row-Locked Cumulative Storno Ceiling (`fin_storno_ceiling`, OPUS-Z1-07/17):
+-- Mutated exclusively by `axioma_ledger_guard` inside `fn_enforce_red_storno_ceiling_i3`.
+CREATE TABLE public.fin_storno_ceiling (
+    org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
+    orig_line_id            TEXT COLLATE "C" NOT NULL,
+    book_code               TEXT COLLATE "C" NOT NULL CHECK (book_code IN ('RSBU', 'MGMT', 'MGMT_ELIM')),
+    cum_amount_minor        BIGINT           NOT NULL DEFAULT 0 CHECK (cum_amount_minor >= 0),
+    cum_base_minor          BIGINT           NOT NULL DEFAULT 0 CHECK (cum_base_minor >= 0),
+    cum_nu_minor            BIGINT           NOT NULL DEFAULT 0 CHECK (cum_nu_minor >= 0),
+    cum_qty_micro           BIGINT           NOT NULL DEFAULT 0 CHECK (cum_qty_micro >= 0),
+    updated_at              BIGINT           NOT NULL,
+    PRIMARY KEY (org_id, orig_line_id),
+    FOREIGN KEY (org_id, orig_line_id) REFERENCES public.fin_journal_line (org_id, id) ON DELETE RESTRICT
+);
+
 -- Updatable security-invoker view alias `fin_posting_line` (DDL 02 §2.2 compatibility)
 CREATE OR REPLACE VIEW public.fin_posting_line
     WITH (security_invoker = true)
@@ -352,16 +491,89 @@ ALTER VIEW public.fin_posting_line OWNER TO aifina_owner;
 GRANT SELECT, INSERT ON public.fin_posting_line TO axioma_app;
 
 -- -----------------------------------------------------------------------------
--- 5. Deferred Dual-Balance Invariant Trigger (I1a Balance + I1b Off-Balance 000.OB)
+-- 5. Period-Lock & Write-Admission Guard on `fin_journal_entry` (`axioma_ledger_guard`)
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION axioma.fn_enforce_entry_period_lock()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+    v_lock_status   TEXT;
+    v_vat_status    TEXT;
+BEGIN
+    PERFORM axioma.assert_write_admission(NEW.org_id);
+
+    -- Ensure lock row exists (prevents FOR SHARE lock-nothing race on first posting of a period)
+    INSERT INTO public.fin_period_lock (
+        org_id, book_code, period_id, lock_status, lock_epoch, updated_by, updated_at
+    ) VALUES (
+        NEW.org_id, NEW.book_code, NEW.posting_period, 'OPEN', 1, NEW.posted_by, NEW.created_at
+    )
+    ON CONFLICT (org_id, book_code, period_id) DO NOTHING;
+
+    SELECT lock_status INTO v_lock_status
+    FROM public.fin_period_lock
+    WHERE org_id = NEW.org_id
+      AND book_code = NEW.book_code
+      AND period_id = NEW.posting_period
+    FOR SHARE;
+
+    IF v_lock_status IN ('HARD_CLOSED', 'BFO_APPROVED_SEALED') THEN
+        RAISE EXCEPTION 'ERR_PERIOD_CLOSED: book % period % is %',
+            NEW.book_code, NEW.posting_period, v_lock_status
+            USING ERRCODE = '55000';
+    END IF;
+
+    IF v_lock_status = 'SOFT_CLOSED'
+       AND NEW.entry_kind NOT IN ('month_close', 'year_reformation')
+       AND NEW.close_run_id IS NULL THEN
+        RAISE EXCEPTION 'ERR_PERIOD_SOFT_CLOSED: regular posting into SOFT_CLOSED period % (%) requires close_run_id',
+            NEW.posting_period, NEW.book_code
+            USING ERRCODE = '55000';
+    END IF;
+
+    -- Statutory VAT main-sheet lock (Art. 81 NK RF: filed quarter requires `additional_sheet`)
+    IF NEW.vat_period IS NOT NULL AND COALESCE(NEW.vat_sheet_kind, 'main') = 'main' THEN
+        SELECT lock_status INTO v_vat_status
+        FROM public.tax_period_lock
+        WHERE org_id = NEW.org_id
+          AND tax_regime = 'VAT'
+          AND period_id = NEW.vat_period
+        FOR SHARE;
+
+        IF v_vat_status IN ('DECLARATION_FILED', 'CAMERAL_CLOSED_SEALED') THEN
+            RAISE EXCEPTION 'ERR_TAX_PERIOD_MAIN_SHEET_LOCKED: VAT period % is %; post via additional_sheet',
+                NEW.vat_period, v_vat_status
+                USING ERRCODE = '55000';
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION axioma.fn_enforce_entry_period_lock() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_enforce_entry_period_lock() FROM PUBLIC;
+
+CREATE TRIGGER trg_fin_entry_period_lock_guard
+    BEFORE INSERT ON public.fin_journal_entry
+    FOR EACH ROW
+    EXECUTE FUNCTION axioma.fn_enforce_entry_period_lock();
+
+-- -----------------------------------------------------------------------------
+-- 6. Deferred Dual-Balance Invariant Trigger (`axioma_ledger_guard`, I1a + I1b)
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION axioma.fn_enforce_journal_entry_dual_balance()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
 AS $$
 DECLARE
     v_org_id            TEXT := COALESCE(NEW.org_id, OLD.org_id);
-    v_entry_id          TEXT := CASE WHEN TG_TABLE_NAME = 'fin_journal_entry' THEN NEW.id ELSE NEW.entry_id END;
-    v_entry_book        TEXT;
+    v_entry_id          TEXT := NEW.entry_id;
+    v_entry             RECORD;
     v_line_count        BIGINT;
     v_book_mismatch     BIGINT;
     v_synthetic_count   BIGINT;
@@ -371,25 +583,31 @@ DECLARE
     v_bal_cr            NUMERIC;
     v_off_dr            NUMERIC;
     v_off_cr            NUMERIC;
+    v_orig_abs_sum      NUMERIC;
+    v_storno_abs_sum    NUMERIC;
+    v_pair_count        BIGINT;
+    v_pair_sum          NUMERIC;
 BEGIN
-    SELECT book_code INTO v_entry_book
+    SELECT id, book_code, entry_kind, storno_scope, reversal_of_id
+    INTO v_entry
     FROM public.fin_journal_entry
     WHERE org_id = v_org_id AND id = v_entry_id;
 
     SELECT
         COUNT(*),
-        COUNT(*) FILTER (WHERE l.book_code <> v_entry_book),
+        COUNT(*) FILTER (WHERE l.book_code <> v_entry.book_code),
         COUNT(*) FILTER (WHERE NOT av.is_postable),
         COUNT(*) FILTER (WHERE l.is_sensitive_entry),
         COUNT(*) FILTER (WHERE NOT l.is_sensitive_entry),
         COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'balance'     AND l.side = 'debit'),  0),
         COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'balance'     AND l.side = 'credit'), 0),
         COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'debit'),  0),
-        COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'credit'), 0)
+        COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'credit'), 0),
+        COALESCE(SUM(ABS(l.base_amount_minor)), 0)
     INTO
         v_line_count, v_book_mismatch, v_synthetic_count,
         v_sens_true_count, v_sens_false_count,
-        v_bal_dr, v_bal_cr, v_off_dr, v_off_cr
+        v_bal_dr, v_bal_cr, v_off_dr, v_off_cr, v_storno_abs_sum
     FROM public.fin_journal_line l
     JOIN public.fin_account_version av
       ON av.org_id = l.org_id AND av.id = l.account_version_id
@@ -429,14 +647,43 @@ BEGIN
             USING ERRCODE = '23514';
     END IF;
 
+    -- Full-storno completeness check (OPUS-Z1-04)
+    IF v_entry.entry_kind = 'storno' AND v_entry.storno_scope = 'full' THEN
+        SELECT COALESCE(SUM(ABS(o.base_amount_minor)), 0)
+        INTO v_orig_abs_sum
+        FROM public.fin_journal_line o
+        WHERE o.org_id = v_org_id AND o.entry_id = v_entry.reversal_of_id;
+
+        IF v_storno_abs_sum <> v_orig_abs_sum THEN
+            RAISE EXCEPTION 'ERR_FULL_STORNO_INCOMPLETE: full storno % sum % <> original entry % sum %',
+                v_entry_id, v_storno_abs_sum, v_entry.reversal_of_id, v_orig_abs_sum
+                USING ERRCODE = '23514';
+        END IF;
+    END IF;
+
+    -- Correspondence-pair conservation check when explicit pairs are present (OPUS-Z8-17)
+    SELECT COUNT(*), COALESCE(SUM(p.base_amount_minor), 0)
+    INTO v_pair_count, v_pair_sum
+    FROM public.fin_journal_corr_pair p
+    WHERE p.org_id = v_org_id AND p.entry_id = v_entry_id;
+
+    IF v_pair_count > 0 AND v_pair_sum <> (v_bal_dr + v_off_dr) THEN
+        RAISE EXCEPTION 'ERR_CORR_PAIR_SUM_MISMATCH: entry % corr_pair sum % <> debit turnover %',
+            v_entry_id, v_pair_sum, (v_bal_dr + v_off_dr)
+            USING ERRCODE = '23514';
+    END IF;
+
     RETURN NULL;
 END;
 $$;
-ALTER FUNCTION axioma.fn_enforce_journal_entry_dual_balance() OWNER TO aifina_owner;
+ALTER FUNCTION axioma.fn_enforce_journal_entry_dual_balance() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_enforce_journal_entry_dual_balance() FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION axioma.fn_forbid_line_append_after_seal()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
 AS $$
 BEGIN
     IF EXISTS (
@@ -449,10 +696,16 @@ BEGIN
     RETURN NEW;
 END;
 $$;
-ALTER FUNCTION axioma.fn_forbid_line_append_after_seal() OWNER TO aifina_owner;
+ALTER FUNCTION axioma.fn_forbid_line_append_after_seal() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_forbid_line_append_after_seal() FROM PUBLIC;
 
-CREATE TRIGGER trg_fin_line_no_post_after_seal
+CREATE TRIGGER trg_fin_line_01_no_post_after_seal
     BEFORE INSERT ON public.fin_journal_line
+    FOR EACH ROW
+    EXECUTE FUNCTION axioma.fn_forbid_line_append_after_seal();
+
+CREATE TRIGGER trg_fin_corr_pair_no_post_after_seal
+    BEFORE INSERT ON public.fin_journal_corr_pair
     FOR EACH ROW
     EXECUTE FUNCTION axioma.fn_forbid_line_append_after_seal();
 
@@ -464,27 +717,55 @@ CREATE CONSTRAINT TRIGGER trg_fin_journal_entry_balance_i1
     EXECUTE FUNCTION axioma.fn_enforce_journal_entry_dual_balance();
 
 -- -----------------------------------------------------------------------------
--- 6. Partial & Full Red Storno Ceiling Trigger `I3` (ADR-020)
+-- 7. Immediate O(1) Red & Counter Storno Ceiling + Account Slice Trigger `I3`
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION axioma.fn_enforce_red_storno_ceiling_i3()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
 AS $$
 DECLARE
+    v_entry     RECORD;
+    v_av        RECORD;
     v_orig      RECORD;
-    v_cum_base  NUMERIC;
-    v_cum_amt   NUMERIC;
-    v_cum_nu    NUMERIC;
-    v_cum_qty   NUMERIC;
+    v_cum_amt   BIGINT;
+    v_cum_base  BIGINT;
+    v_cum_nu    BIGINT;
+    v_cum_qty   BIGINT;
 BEGIN
+    SELECT id, entry_kind, storno_mode, reversal_of_id, occurred_on
+    INTO v_entry
+    FROM public.fin_journal_entry
+    WHERE org_id = NEW.org_id AND id = NEW.entry_id;
+
+    SELECT id, valid_from, valid_to
+    INTO v_av
+    FROM public.fin_account_version
+    WHERE org_id = NEW.org_id AND id = NEW.account_version_id;
+
+    -- Regular lines must post into an account version active at `entry.occurred_on` (OPUS-Z1-18);
+    -- storno lines are permitted to reverse an archived historical version (ADR-020).
     IF NEW.storno_of_line_id IS NULL THEN
-        RETURN NULL;
+        IF v_entry.entry_kind = 'storno' THEN
+            RAISE EXCEPTION 'I3_STORNO_LINE_MISSING_TARGET: line % in storno entry % must set storno_of_line_id',
+                NEW.id, NEW.entry_id
+                USING ERRCODE = '23514';
+        END IF;
+
+        IF v_entry.occurred_on < v_av.valid_from
+           OR (v_av.valid_to IS NOT NULL AND v_entry.occurred_on >= v_av.valid_to) THEN
+            RAISE EXCEPTION 'ERR_ACCOUNT_VERSION_OUT_OF_RANGE: occurred_on % outside [% , %) for account_version %',
+                v_entry.occurred_on, v_av.valid_from, COALESCE(v_av.valid_to, 'infinity'), NEW.account_version_id
+                USING ERRCODE = '23514';
+        END IF;
+
+        RETURN NEW;
     END IF;
 
-    -- Serialize concurrent partial storno attempts targeting the same original line
-    PERFORM pg_advisory_xact_lock(hashtextextended(NEW.org_id || ':storno:' || NEW.storno_of_line_id, 0));
-
-    SELECT id, book_code, side, account_version_id, is_red_storno,
+    SELECT id, entry_id, book_code, side, account_version_id, currency,
+           party_id, contract_id, direction_id, article_id, dimension_set_id,
+           is_sensitive_entry, is_red_storno,
            amount_minor, base_amount_minor, nu_amount_minor, qty_micro
     INTO v_orig
     FROM public.fin_journal_line
@@ -496,38 +777,65 @@ BEGIN
             USING ERRCODE = '23514';
     END IF;
 
+    IF v_entry.entry_kind = 'storno' AND v_orig.entry_id <> v_entry.reversal_of_id THEN
+        RAISE EXCEPTION 'I3_STORNO_HEADER_LINE_MISMATCH: storno line % targets entry % <> header reversal_of_id %',
+            NEW.id, v_orig.entry_id, v_entry.reversal_of_id
+            USING ERRCODE = '23514';
+    END IF;
+
     IF NEW.book_code <> v_orig.book_code THEN
         RAISE EXCEPTION 'I3_STORNO_BOOK_MISMATCH: storno line % book % <> original book %',
             NEW.id, NEW.book_code, v_orig.book_code
             USING ERRCODE = '23514';
     END IF;
 
-    IF NEW.is_red_storno AND (NEW.side <> v_orig.side OR NEW.account_version_id <> v_orig.account_version_id) THEN
-        RAISE EXCEPTION 'I3_RED_STORNO_SIDE_MUTATION: red storno % must preserve original side (%) and account (%)',
-            NEW.id, v_orig.side, v_orig.account_version_id
-            USING ERRCODE = '23514';
-    END IF;
-
-    IF NEW.is_red_storno AND (
-        (v_orig.base_amount_minor >= 0 AND NEW.base_amount_minor > 0)
-        OR (v_orig.amount_minor >= 0 AND NEW.amount_minor > 0)
-        OR (v_orig.nu_amount_minor >= 0 AND NEW.nu_amount_minor > 0)
-        OR (v_orig.qty_micro >= 0 AND NEW.qty_micro > 0)
-    ) THEN
-        RAISE EXCEPTION 'I3_RED_STORNO_SIGN_VIOLATION: red storno % must have non-positive deltas against non-negative original %',
+    -- Analytic, currency & sensitivity identity (OPUS-Z1-05: blocks subkonto / direction / FLS laundering)
+    IF NEW.currency <> v_orig.currency
+       OR NEW.is_sensitive_entry <> v_orig.is_sensitive_entry
+       OR NEW.party_id IS DISTINCT FROM v_orig.party_id
+       OR NEW.contract_id IS DISTINCT FROM v_orig.contract_id
+       OR NEW.direction_id IS DISTINCT FROM v_orig.direction_id
+       OR NEW.article_id IS DISTINCT FROM v_orig.article_id
+       OR NEW.dimension_set_id IS DISTINCT FROM v_orig.dimension_set_id THEN
+        RAISE EXCEPTION 'I3_STORNO_ANALYTIC_MUTATION: storno line % must preserve currency, sensitivity and subkonto analytics of %',
             NEW.id, v_orig.id
             USING ERRCODE = '23514';
     END IF;
 
-    SELECT
-        COALESCE(SUM(ABS(base_amount_minor)), 0),
-        COALESCE(SUM(ABS(amount_minor)), 0),
-        COALESCE(SUM(ABS(nu_amount_minor)), 0),
-        COALESCE(SUM(ABS(qty_micro)), 0)
-    INTO v_cum_base, v_cum_amt, v_cum_nu, v_cum_qty
-    FROM public.fin_journal_line
-    WHERE org_id = NEW.org_id
-      AND storno_of_line_id = v_orig.id;
+    IF NEW.is_red_storno THEN
+        IF NEW.side <> v_orig.side OR NEW.account_version_id <> v_orig.account_version_id THEN
+            RAISE EXCEPTION 'I3_RED_STORNO_SIDE_MUTATION: red storno % must preserve original side (%) and account (%)',
+                NEW.id, v_orig.side, v_orig.account_version_id
+                USING ERRCODE = '23514';
+        END IF;
+    ELSE
+        -- Black `counter_entry` storno must post positive reversal on the opposite side of the SAME account (OPUS-Z1-06)
+        IF v_entry.entry_kind <> 'storno'
+           OR v_entry.storno_mode <> 'counter_entry'
+           OR NEW.side = v_orig.side
+           OR NEW.account_version_id <> v_orig.account_version_id THEN
+            RAISE EXCEPTION 'I3_COUNTER_ENTRY_SIDE_VIOLATION: counter_entry storno % must use opposite side on original account %',
+                NEW.id, v_orig.account_version_id
+                USING ERRCODE = '23514';
+        END IF;
+    END IF;
+
+    -- Row-locked O(1) ceiling increment (OPUS-Z1-07/17: zero hash-lock collisions, zero O(K) rescan)
+    INSERT INTO public.fin_storno_ceiling (
+        org_id, orig_line_id, book_code,
+        cum_amount_minor, cum_base_minor, cum_nu_minor, cum_qty_micro, updated_at
+    ) VALUES (
+        NEW.org_id, v_orig.id, NEW.book_code,
+        ABS(NEW.amount_minor), ABS(NEW.base_amount_minor), ABS(NEW.nu_amount_minor), ABS(NEW.qty_micro), NEW.created_at
+    )
+    ON CONFLICT (org_id, orig_line_id) DO UPDATE SET
+        cum_amount_minor = public.fin_storno_ceiling.cum_amount_minor + EXCLUDED.cum_amount_minor,
+        cum_base_minor   = public.fin_storno_ceiling.cum_base_minor   + EXCLUDED.cum_base_minor,
+        cum_nu_minor     = public.fin_storno_ceiling.cum_nu_minor     + EXCLUDED.cum_nu_minor,
+        cum_qty_micro    = public.fin_storno_ceiling.cum_qty_micro    + EXCLUDED.cum_qty_micro,
+        updated_at       = EXCLUDED.updated_at
+    RETURNING cum_amount_minor, cum_base_minor, cum_nu_minor, cum_qty_micro
+    INTO v_cum_amt, v_cum_base, v_cum_nu, v_cum_qty;
 
     IF v_cum_base > ABS(v_orig.base_amount_minor)
        OR v_cum_amt > ABS(v_orig.amount_minor)
@@ -539,19 +847,21 @@ BEGIN
             USING ERRCODE = '23514';
     END IF;
 
-    RETURN NULL;
+    RETURN NEW;
 END;
 $$;
-ALTER FUNCTION axioma.fn_enforce_red_storno_ceiling_i3() OWNER TO aifina_owner;
+ALTER FUNCTION axioma.fn_enforce_red_storno_ceiling_i3() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_enforce_red_storno_ceiling_i3() FROM PUBLIC;
 
-CREATE CONSTRAINT TRIGGER trg_fin_journal_line_storno_i3
+-- Note trigger fires AFTER INSERT so `fin_storno_ceiling.orig_line_id` FK is satisfied even if
+-- a batch references an earlier line; PostgreSQL still aborts the statement immediately on overflow.
+CREATE TRIGGER trg_fin_journal_line_storno_i3
     AFTER INSERT ON public.fin_journal_line
-    DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW
     EXECUTE FUNCTION axioma.fn_enforce_red_storno_ceiling_i3();
 
 -- -----------------------------------------------------------------------------
--- 7. WORM Append-Only Guard (INV-FIN-01, 402-FZ Statutory Immutability)
+-- 8. WORM Append-Only Guard (INV-FIN-01, 402-FZ Statutory Immutability)
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION axioma.fn_worm_append_only_guard()
 RETURNS TRIGGER
@@ -581,21 +891,37 @@ CREATE TRIGGER trg_worm_fin_journal_line_trunc
     BEFORE TRUNCATE ON public.fin_journal_line
     FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+CREATE TRIGGER trg_worm_fin_journal_corr_pair
+    BEFORE UPDATE OR DELETE ON public.fin_journal_corr_pair
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+CREATE TRIGGER trg_worm_fin_journal_corr_pair_trunc
+    BEFORE TRUNCATE ON public.fin_journal_corr_pair
+    FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE TRIGGER trg_worm_fin_entry_seal
     BEFORE UPDATE OR DELETE ON public.fin_entry_seal
     FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+CREATE TRIGGER trg_worm_fin_entry_seal_trunc
+    BEFORE TRUNCATE ON public.fin_entry_seal
+    FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE TRIGGER trg_worm_fin_dimension_set
     BEFORE UPDATE OR DELETE ON public.fin_dimension_set
     FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
-CREATE TRIGGER trg_worm_fin_entry_seal
-    BEFORE UPDATE OR DELETE ON public.fin_entry_seal
-    FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE TRIGGER trg_worm_fin_dimension_set_trunc
+    BEFORE TRUNCATE ON public.fin_dimension_set
+    FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE TRIGGER trg_worm_fin_dimension_set_entry
     BEFORE UPDATE OR DELETE ON public.fin_dimension_set_entry
     FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+CREATE TRIGGER trg_worm_fin_dimension_set_entry_trunc
+    BEFORE TRUNCATE ON public.fin_dimension_set_entry
+    FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE TRIGGER trg_worm_sys_audit_record
     BEFORE UPDATE OR DELETE ON public.sys_audit_record
@@ -606,19 +932,26 @@ CREATE TRIGGER trg_worm_sys_audit_record_trunc
     FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 -- -----------------------------------------------------------------------------
--- 8. Install Paired RESTRICTIVE + PERMISSIVE FORCE RLS on All Tenant Tables
+-- 9. Install Paired RESTRICTIVE + PERMISSIVE FORCE RLS on All Tenant Tables
 -- -----------------------------------------------------------------------------
-CALL axioma.install_paired_force_rls('public', 'ref_direction',           'org_id', 'id',           NULL,                 FALSE, FALSE);
-CALL axioma.install_paired_force_rls('public', 'ref_article',             'org_id', NULL,           'is_sensitive',       FALSE, FALSE);
-CALL axioma.install_paired_force_rls('public', 'party_party',             'org_id', NULL,           NULL,                 FALSE, FALSE);
-CALL axioma.install_paired_force_rls('public', 'cat_contract',            'org_id', NULL,           NULL,                 FALSE, FALSE);
-CALL axioma.install_paired_force_rls('public', 'fin_account',             'org_id', NULL,           NULL,                 FALSE, FALSE);
-CALL axioma.install_paired_force_rls('public', 'fin_account_version',     'org_id', NULL,           NULL,                 FALSE, FALSE);
-CALL axioma.install_paired_force_rls('public', 'fin_dimension_set',       'org_id', NULL,           NULL,                 TRUE,  FALSE);
-CALL axioma.install_paired_force_rls('public', 'fin_dimension_set_entry', 'org_id', NULL,           NULL,                 TRUE,  FALSE);
-CALL axioma.install_paired_force_rls('public', 'fin_journal_entry',       'org_id', NULL,           NULL,                 TRUE,  FALSE);
-CALL axioma.install_paired_force_rls('public', 'fin_entry_seal',          'org_id', NULL,           NULL,                 TRUE,  FALSE);
-CALL axioma.install_paired_force_rls('public', 'fin_journal_line',        'org_id', 'direction_id', 'is_sensitive_entry', TRUE,  FALSE);
-CALL axioma.install_paired_force_rls('public', 'sys_audit_record',        'org_id', NULL,           NULL,                 TRUE,  FALSE);
+CALL axioma.install_paired_force_rls('public', 'ref_direction',           'org_id', 'id',           NULL,                 FALSE, FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'ref_article',             'org_id', NULL,           'is_sensitive',       FALSE, FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'party_party',             'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'cat_contract',            'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'fin_period_lock',         'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'tax_period_lock',         'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'fin_account',             'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'fin_account_version',     'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'fin_dimension_set',       'org_id', NULL,           NULL,                 TRUE,  FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'fin_dimension_set_entry', 'org_id', NULL,           NULL,                 TRUE,  FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'fin_journal_entry',       'org_id', NULL,           NULL,                 TRUE,  FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'fin_entry_seal',          'org_id', NULL,           NULL,                 TRUE,  FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'fin_journal_line',        'org_id', 'direction_id', 'is_sensitive_entry', TRUE,  FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'fin_journal_corr_pair',   'org_id', NULL,           'is_sensitive_entry', TRUE,  FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'fin_storno_ceiling',      'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'sys_audit_record',        'org_id', NULL,           NULL,                 TRUE,  FALSE, FALSE);
+
+-- Lock down direct client writes to `fin_storno_ceiling` (read-only to `axioma_app`, writable to `axioma_ledger_guard`)
+REVOKE INSERT, UPDATE, DELETE ON TABLE public.fin_storno_ceiling FROM axioma_app;
 
 COMMIT;

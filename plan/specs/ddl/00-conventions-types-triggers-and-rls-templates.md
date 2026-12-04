@@ -1,11 +1,12 @@
-# DDL 00: Конвенции физической схемы, паритет типов, прагмы `sqlite3mc`, роли PG 19, шаблоны `FORCE RLS` и триггеры инвариантов
+# DDL 00: Конвенции физической схемы, кодогенерация `SchemaTable`, прагмы `sqlite3mc`, роли PG 19 (`axioma_ledger_guard`), шаблоны `FORCE RLS` и триггеры инвариантов
 
 > **Ось спецификации:** [S01 — Матрица паритета схем БД и RLS](../S01-database-schema-parity-and-rls-matrix.md)
-> **Нормативные источники:** [DECISIONS.md](../../DECISIONS.md), [Кластер 01 (`ADR-003..005`)](../../decisions/01-platform-stack-rust-and-3-contours.md), [Кластер 02 (`ADR-009..010`, `ADR-013`)](../../decisions/02-tenancy-access-licensing-and-whitelabel.md), [Кластер 03 (`ADR-017..020`)](../../decisions/03-metadata-ledger-and-zero-reposting.md), [Кластер 05 (`ADR-033`)](../../decisions/05-edo-ukep-archive-and-bank-treasury.md), [Кластер 10 (`ADR-072`, `ADR-074`)](../../decisions/10-ecosystem-reghub-verification-and-swarm.md).
+> **Эталонные миграции:** [0001_pg19_roles_gucs_and_paired_rls_helpers.sql](../../examples/migrations/0001_pg19_roles_gucs_and_paired_rls_helpers.sql) · [0002_ledger_dual_balance_red_storno_and_worm_triggers.sql](../../examples/migrations/0002_ledger_dual_balance_red_storno_and_worm_triggers.sql) · [0003_bitemporal_gist_open_items_and_pii_vault.sql](../../examples/migrations/0003_bitemporal_gist_open_items_and_pii_vault.sql) · [0004_drift_sqlite_strict_parity_triggers.sql](../../examples/migrations/0004_drift_sqlite_strict_parity_triggers.sql)
+> **Нормативные источники:** [DECISIONS.md](../../DECISIONS.md), [Кластер 01 (`ADR-003..005`)](../../decisions/01-platform-stack-rust-and-3-contours.md), [Кластер 02 (`ADR-009..010`, `ADR-013`)](../../decisions/02-tenancy-access-licensing-and-whitelabel.md), [Кластер 03 (`ADR-017..024`)](../../decisions/03-metadata-ledger-and-zero-reposting.md), [Кластер 05 (`ADR-033`)](../../decisions/05-edo-ukep-archive-and-bank-treasury.md), [Кластер 10 (`ADR-072`, `ADR-074`)](../../decisions/10-ecosystem-reghub-verification-and-swarm.md).
 
 ---
 
-## 1. Канонический маппинг типов `Drift 2.34` (`SQLite 3 STRICT`) ↔ `PostgreSQL 19.0`
+## 1. Канонический маппинг типов `Drift 2.34` (`SQLite 3 STRICT`) ↔ `PostgreSQL 19.0` и Single-Source кодогенерация
 
 Все физические таблицы ядра `packages/erp-sdk` (`StorageType` в `packages/axioma_data/lib/src/schema/schema_module.dart`) и модулей `AiFina 2.0` подчиняются закону **нулевой потери точности (`Zero-Float`)** и **побайтового расчётного паритета** между локальной файловой БД `SQLite 3.45+ STRICT WAL` и облачным/серверным кластером `PostgreSQL 19.0`.
 
@@ -13,13 +14,13 @@
 
 | Доменный профиль | Dart / SDK тип | SQLite 3 (`STRICT`) | PostgreSQL 19.0 | Ограничения (`CHECK`) и правила сериализации |
 |---|---|---|---|---|
-| **Внутренний PK / FK (`ULID`)** | `Ulid` / `OrgId` (`String`, 26 симв.) | `TEXT NOT NULL` | `TEXT COLLATE "C" NOT NULL` | Crockford Base32 uppercase `^[0-7][0-9A-HJKMNP-TV-Z]{25}$`; `0` бинарного кастинга в `UUIDv7` (`ADR-004`). Внешние `UUIDv7`/`BIGINT` маппятся исключительно через `ext_identity_link`. |
-| **Деньги (`Money`)** | `int` (`StorageType.int64`) / `BigInt` в промежуточных делениях | `INTEGER NOT NULL` | `BIGINT NOT NULL` | Знаковые `int64` минорные единицы (копейки для `RUB`, `10^minor_exponent`); `0 REAL / FLOAT / DOUBLE PRECISION / NUMERIC` в леджере и регистрах (`AxiomaNoDoubleMoney`, `Premortem К2`). В JCS JSON значения за пределами `±(2^53 - 1)` сериализуются строками (`ADR-003`). |
-| **Складские количества (`qty_micro`)** | `Quantity` (`int`, `10^6`) | `INTEGER NOT NULL` | `BIGINT NOT NULL` | Фиксированный масштаб `10^6` (`1 шт. = 1000000`, `0.325 кг = 325000`); в базовой `doc_line` SDK сохранён `qty_nano` (`10^9`). |
+| **Внутренний PK / FK (`ULID`)** | `Ulid` / `OrgId` (`String`, 26 симв.) | `TEXT NOT NULL CHECK (length(id) = 26)` | `TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$')` | Crockford Base32 uppercase; `0` бинарного кастинга в `UUIDv7` (`ADR-004`). Внешние `UUIDv7`/`BIGINT` маппятся исключительно через `ext_identity_link`. |
+| **Деньги (`Money`)** | `int` (`StorageType.int64`) / `BigInt` в промежуточных делениях | `INTEGER NOT NULL` | `BIGINT NOT NULL` | Знаковые `int64` минорные единицы (копейки для `RUB`, `10^minor_exponent`); на строках ГК жёсткий предел `BETWEEN -999999999999999 AND 999999999999999` (`±(10^15 - 1)`, `OPUS-Z1-13`) и `line_no BETWEEN 1 AND 9000`, исключающий переполнение промежуточного `SUM` и `ABS(INT64_MIN)`. `0 REAL / FLOAT / DOUBLE PRECISION` (`AxiomaNoDoubleMoney`). В JCS JSON значения вне `±(2^53 - 1)` сериализуются строками (`ADR-003`). |
+| **Складские количества (`qty_micro`)** | `Quantity` (`int`, `10^6`) | `INTEGER NOT NULL` | `BIGINT NOT NULL` | Фиксированный масштаб `10^6` (`1 шт. = 1000000`, `0.325 кг = 325000`), предел строки ГК `BETWEEN -999999999999999 AND 999999999999999` с полярностью знака по `is_red_storno` (`OPUS-Z1-18`); в базовой `doc_line` SDK сохранён `qty_nano` (`10^9`). |
 | **Налоговые ставки и курсы ЦБ (`rate_nano`)** | `int` (`StorageType.int64`, `10^9`) | `INTEGER NOT NULL` | `BIGINT NOT NULL` | Фиксированный масштаб `10^9` (`1.0 = 1000000000`, ставка НДС `22% = 220000000`, курс `98.4512 ₽ = 98451200000`). Доли ставок штата и удержаний — `bps BIGINT` (`10^4`, `100% = 10000`). |
 | **Цены и количества первички ФНС (`N(26.11)`)** | `BigInt` (масштаб `10^11`) | `TEXT NOT NULL` | `NUMERIC(28, 0) NOT NULL` | Точное целое в масштабе `10^11` под формат Таблицы ФНС № 970 (`ADR-033`, до 11 знаков после запятой без `float`). В SQLite `STRICT` хранится канонической знаковой строкой `^-?(0|[1-9][0-9]{0,27})$`, проверяется в `BigInt`; итоговые суммы строки (`net_minor`, `vat_minor`, `gross_minor`) хранятся строго в `BIGINT` копеек. |
-| **Календарная учётная дата (`BusinessDate`)** | `BusinessDate` (`String`) | `TEXT NOT NULL` | `TEXT COLLATE "C" NOT NULL` | Строгий формат ISO `'YYYY-MM-DD'` (`CHECK (length(col) = 10)`). Вызов `.toUtc()` запрещён для защиты от сдвига даты на границах часовых поясов РФ `UTC+2..UTC+12` (ловушка `T09`). |
-| **Системная метка времени (SDK `int64` / CP ISO UTC)** | `int` (`unix_ms`) / `Instant` | `INTEGER NOT NULL` (SDK) / `TEXT NOT NULL` (ISO-8601 UTC) | `BIGINT NOT NULL` (SDK) / `TIMESTAMPTZ NOT NULL` (`aifina_cp`) | В 72 таблицах `erp-sdk` и Data Plane — `unix_epoch_ms` (`BIGINT`) для 100% паритета `ModeMigration`; в таблицах `aifina_cp` — `TIMESTAMPTZ` при сессионном `TimeZone = 'UTC'`; в текстовых протоколах — `'YYYY-MM-DDTHH:MM:SS.sssZ'`. |
+| **Календарная учётная дата (`BusinessDate`)** | `BusinessDate` (`String`) | `TEXT NOT NULL CHECK (length(col) = 10 AND date(col, '+0 days') IS col)` | `TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(col))` | Строгий валидатор реальной календарной даты ISO `'YYYY-MM-DD'` (`1900..2999`, високосные годы, `OPUS-Z1-12`). Вызов `.toUtc()` запрещён для защиты от сдвига даты на границах часовых поясов РФ `UTC+2..UTC+12` (ловушка `T09`). |
+| **Системная метка времени (SDK `int64` / CP ISO UTC)** | `int` (`unix_ms`) / `Instant` | `INTEGER NOT NULL` (SDK) | `BIGINT NOT NULL` (SDK) / `TIMESTAMPTZ NOT NULL` (`aifina_cp`) | В таблицах `erp-sdk` и Data Plane — `unix_epoch_ms` (`BIGINT`) для 100% паритета `ModeMigration` (включая `superseded_at BIGINT`); в таблицах `aifina_cp` — `TIMESTAMPTZ` при сессионном `TimeZone = 'UTC'`. |
 | **Логический флаг (`Boolean`)** | `bool` (`StorageType.boolean`) | `INTEGER NOT NULL CHECK (col IN (0, 1))` | `BOOLEAN NOT NULL` | Драйвер Drift прозрачно маппит `0/1` ↔ `false/true`. |
 | **Канонический JSON (подписываемый JCS)** | `String` (`Rfc8785Jcs` / `CanonicalJsonUtf8V1`) | `TEXT NOT NULL CHECK (json_valid(col) = 1)` | `TEXT COLLATE "C" NOT NULL CHECK (col::jsonb IS NOT NULL)` | Используется для полей под крипто-дайджестом (`facts_snapshot`, `result_jcs`, `raw_meta`), где `JSONB` нарушил бы порядок ключей UTF-16BE (ловушка `T06`). |
 | **Индексируемый JSON документа (`Studio` / `ext`)** | `Map<String, Object?>` | `TEXT NOT NULL CHECK (json_valid(col) = 1)` | `JSONB NOT NULL` | В PG 19 `default_toast_compression = lz4` + `GIN (data_json jsonb_path_ops)`; в SQLite — частичные индексы по `json_extract(data_json, '$.field')`. |
@@ -31,28 +32,39 @@
 
 | Код | Именная ловушка | Суть расхождения диалектов | Физическая блокировка в DDL и `axioma_data` |
 |---|---|---|---|
-| `T01` | **Strict Affinity** | Обычный SQLite молча сохраняет строку `'100'` или `REAL` в колонку `INTEGER`. | Все таблицы SQLite эмитируются строго с суффиксом `) STRICT;`; `DdlPolicy` отвергает любые сырые DDL без типизированного `SchemaTable`. |
-| `T02` | **Int64 Sum Overflow** | В SQLite `SUM(BIGINT)` при переполнении `int64` бросает `integer overflow`, а PG 19 расширяет `SUM(bigint)` до `NUMERIC`. | Контроль границ `±9_223_372_036_854_775_807` на входе `Money` и промежуточная агрегация/пропорции больших пулов через `BigInt` в Dart (`MoneyAllocation`, `divRounded`). |
-| `T03` | **Negative Div / Mod** | Различия округления целочисленного `/` и знака `%` на отрицательных суммах Красного сторно. | Полный запрет деления денег/количеств в SQL; все пропорции и НДС `22/122` считаются в Dart (`divRounded` с явным `RoundingMode`, линт `AxiomaExplicitRoundingMode`). |
+| `T01` | **Strict Affinity** | Обычный SQLite молча сохраняет строку `'100'` или `REAL` в колонку `INTEGER`. | Все таблицы SQLite эмитируются строго с суффиксом `) STRICT;` (а составные без суррогатного `id` — `) STRICT, WITHOUT ROWID;`); `DdlPolicy` отвергает любые сырые DDL без типизированного `SchemaTable`. |
+| `T02` | **Int64 Sum Overflow** | В SQLite `SUM(BIGINT)` при переполнении `int64` бросает `integer overflow`, а PG 19 расширяет `SUM(bigint)` до `NUMERIC`; `ABS(INT64_MIN)` переполняет оба диалекта. | Построчный барьер `BETWEEN -999999999999999 AND 999999999999999` (`±(10^15 - 1)`) и `line_no BETWEEN 1 AND 9000` (`9000 * 10^15 < 2^63 - 1`, `OPUS-Z1-13`) + пропорции в Dart через `BigInt` (`MoneyAllocation`, `divRounded`). |
+| `T03` | **Negative Div / Mod** | Различия округления целочисленного `/` и знака `%` на отрицательных суммах Красного сторно и строк БФО. | Полный запрет деления денег/количеств в SQL; все пропорции и НДС считаются в Dart через `MoneyAllocation` (евклидов остаток `m % U` + пол `(m - rem) ~/ U` + `HALF_AWAY_FROM_ZERO`, `OPUS-Z6-12`). |
 | `T04` | **Cyrillic & ULID Collation** | В PG локали ICU сортируют строки иначе, чем побайтовый `BINARY` в SQLite, сдвигая курсоры пагинации. | Все `ULID`, коды счетов, КБК, артикулы и ключи сортировки в PG 19 объявляются как `TEXT COLLATE "C"`; человекочитаемый порядок идёт по предвычисленному `name_sort_key TEXT COLLATE "C"`. |
 | `T05` | **NULL Ordering & Tie-Break** | В SQLite `NULL` меньше всех значений (`ASC` = `NULLS FIRST`), в PG `ASC` = `NULLS LAST`; равные `created_at` дают плавающий порядок. | Явное указание `NULLS FIRST` / `NULLS LAST` в компиляторе запросов и обязательный уникальный доводчик `, id ASC` во всех `ORDER BY`. |
 | `T06` | **JSON1 vs JSONB** | `JSONB` в PG 19 удаляет пробелы, нормализует числа и сортирует ключи по длине, ломая подписи Ed25519/HMAC. | Поля с крипто-подписями хранятся в `TEXT COLLATE "C"` (канонизированном через `Rfc8785Jcs` до записи); `JSONB` используется только для поисковых мешков `cst_record.data_json`. |
 | `T07` | **Bind Placeholders & Limits** | Позиционные параметры `?1..?N` и потолок `SQLITE_MAX_VARIABLE_NUMBER = 32766` против `$1..$65535` в PG 19. | Трансляция параметров внутри `drift_postgres` и автоматическое разбиение пакетных `INSERT`/`IN` чанками `<= 500` строк (`<= 16000` параметров). |
-| `T08` | **Locking Semantics** | Файловая сериализация писателей в SQLite против гранулярных строковых и рекомендательных блокировок PG 19. | В SQLite запись открывает `BEGIN IMMEDIATE` при `busy_timeout = 5000` с идемпотентным ретраем на `SQLITE_BUSY (5/517)`; в PG 19 — `pg_advisory_xact_lock(fnv1a64(...))` и `WorkPersistence.lockOrderedKeys()`. |
-| `T09` | **Calendar BusinessDate** | Конвертация `DateTime` в UTC сдвигает `2026-04-01 00:30 +03` на `2026-03-31` (чужой квартал НДС!). | Учётные даты (`economic_date`, `occurred_on`, `doc_signed_on`) хранятся как `TEXT` `'YYYY-MM-DD'` без часового пояса (`BusinessDate`). |
-| `T10` | **Partial Unique Indexes** | Множественные `NULL` в `UNIQUE` не блокируют дубликаты активных срезов при `superseded_by_id IS NULL`. | Для всех темпоральных и идемпотентных таблиц создаются явные частичные уникальные индексы `CREATE UNIQUE INDEX ... WHERE superseded_by_id IS NULL` (и `NULLS NOT DISTINCT` не требуется). |
-| `T11` | **Temporal Non-Overlap** | В PG 19 работает `EXCLUDE USING gist`, отсутствующий в SQLite. | В PG 19 `SQLSTATE '23P01'` и в SQLite триггеры `BEFORE INSERT / UPDATE` полуинтервалов `[valid_from, valid_to)` отображаются диалектным адаптером в единый `OverlapViolation`. |
-| `T12` | **Deferred Balance Triggers** | В SQLite нет `CREATE CONSTRAINT TRIGGER ... DEFERRABLE INITIALLY DEFERRED` для построчной вставки проводки. | В PG 19 баланс `I1a/I1b` проверяется отложенным constraint-триггером на коммите; в SQLite — триггером на записи запечатывания `fin_entry_seal` + отложенным `FOREIGN KEY ... DEFERRABLE INITIALLY DEFERRED`. |
+| `T08` | **Locking Semantics** | Файловая сериализация писателей в SQLite против гранулярных строковых и рекомендательных блокировок PG 19. | В SQLite запись открывает `BEGIN IMMEDIATE` при `busy_timeout = 5000`; в PG 19 — `WorkPersistence.lockOrderedKeys()` и строковые блокировки (`fin_storno_ceiling`, `fin_period_lock FOR SHARE`) вместо нестабильных под `REPEATABLE READ` advisory-замков (`OPUS-Z1-07`). |
+| `T09` | **Calendar BusinessDate** | Конвертация `DateTime` в UTC сдвигает `2026-04-01 00:30 +03` на `2026-03-31` (чужой квартал НДС!). | Учётные даты (`economic_date`, `occurred_on`, `doc_signed_on`) хранятся как `TEXT` `'YYYY-MM-DD'` с календарной валидацией `axioma.is_valid_iso_date` / `date(col, '+0 days') IS col`. |
+| `T10` | **Partial Unique Indexes** | Множественные `NULL` в `UNIQUE` не блокируют дубликаты активных срезов при `superseded_by_id IS NULL`. | Для всех темпоральных и идемпотентных таблиц создаются явные частичные уникальные индексы `CREATE UNIQUE INDEX ... WHERE superseded_by_id IS NULL`. |
+| `T11` | **Temporal Non-Overlap** | В PG 19 работает `EXCLUDE USING gist`, отсутствующий в SQLite; приведение `text::date` в PG `STABLE`, а сентинел `'9999-12-31'` даёт off-by-one коллизии. | Без-сентинельные `daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)')` / `int8range(valid_from, valid_to, '[)')` в PG 19 (`23P01`) и триггеры `(existing.valid_to IS NULL OR NEW.valid_from < existing.valid_to) AND (NEW.valid_to IS NULL OR existing.valid_from < NEW.valid_to)` в SQLite (`OPUS-Z1-12`). |
+| `T12` | **Deferred Balance Triggers** | В SQLite нет `CREATE CONSTRAINT TRIGGER ... DEFERRABLE INITIALLY DEFERRED` для построчной вставки проводки. | В обоих диалектах баланс `I1a/I1b` проверяется триггером на таблице запечатывания `fin_entry_seal` + отложенным обратным ключом `FOREIGN KEY (org_id, seal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED`, а потолок `I3` — немедленным O(1) инкрементом `fin_storno_ceiling`. |
 | `T13` | **Transaction Pooling** | Сессионные `SET`, `LISTEN/NOTIFY`, `TEMP TABLE` без `ON COMMIT DROP` и голые `PREPARE` отравляют соседние транзакции пула. | Только транзакционный `set_config(..., true)` за 1 RTT, `pool_reserve_prepared_statement yes` в Odyssey 1.3+ и статический гейт `pooler_tx_lint.dart`. |
-| `T14` | **Idempotent Upsert under RLS** | В PG `ON CONFLICT DO NOTHING` не возвращает существующую строку и под `FORCE RLS` иначе ведёт себя на конфликтах. | В PG 19 применяется нативный `INSERT ... ON CONFLICT (...) DO SELECT FOR UPDATE RETURNING *` (нулевые dead tuples); в SQLite — `INSERT OR IGNORE` + `SELECT` внутри `BEGIN IMMEDIATE`. |
+| `T14` | **Idempotent Upsert under RLS** | В PG `ON CONFLICT DO NOTHING` не возвращает существующую строку и под `FORCE RLS` иначе ведёт себя на конфликтах. | В PG 19 применяется нативный `INSERT ... ON CONFLICT (...) DO SELECT FOR UPDATE RETURNING *` + `lease_token` фенсинг (`OPUS-Z8-14`); в SQLite — `INSERT OR IGNORE` + `SELECT` внутри `BEGIN IMMEDIATE`. |
 
 ---
 
-## 2. Крипто-пролог `sqlite3mc 2.7.1` и системный барьер `StorageSafetyGate` (`ADR-005`)
+### 1.3 Единый декларативный источник DDL в `erp-sdk` (`SchemaTable` -> `_TemporalDialect` / `_FinanceDialect` -> `schema_export`, Idea #2)
+
+Для физического устранения ручного дрейфа паритета между PostgreSQL 19 (`0001..0003.sql`) и SQLite `STRICT` (`0004.sql`) (`OPUS-Z1-11`, `OPUS-Z1-12`) в платформе **категорически запрещено** вводить дублирующий YAML-DSL схемы поверх живого ядра `erp-sdk`:
+1. **Единственный источник истины — `SchemaTable` / `SchemaModule` в `packages/axioma_data`:** все колонки, типы `StorageType`, составные тенантные ключи `(org_id, <fk>)`, политики `TemporalTablePolicy` и `FinanceTablePolicy` описываются один раз в Dart-модулях схемы.
+2. **Детерминированная диалектная компиляция (`_TemporalDialect` и `_FinanceDialect`):**
+   - `_TemporalDialect` автоматически генерирует для каждой таблицы с `TemporalColumns` пару `(superseded_at, superseded_by_id)`, отложенный составной FK `FOREIGN KEY (org_id, superseded_by_id) REFERENCES <table> (org_id, id) DEFERRABLE INITIALLY DEFERRED`, без-сентинельный `EXCLUDE USING gist` в PG 19 и **полноколонный `WHEN ... IS NOT OLD.<col>` триггер `*_supersede_only`** в SQLite (обходя все колонки `SchemaTable.columns` кроме `superseded_by_id` и `superseded_at` — `0` забытых бизнес-полей!).
+   - `_FinanceDialect` генерирует WORM-триггеры (`BEFORE UPDATE OR DELETE` + `BEFORE TRUNCATE` в PG 19 и пару `BEFORE UPDATE` / `BEFORE DELETE` в SQLite), запечатывание `fin_entry_seal` и O(1) счётчик `fin_storno_ceiling`.
+3. **Блокирующий CI-гейт `tools/schema_export`:** CLI-экспортёр рендерит эталонные SQL-артефакты обоих диалектов и проверяет `git diff --exit-code` — любая ручная правка SQL-миграции в обход `SchemaTable` роняет сборку.
+
+---
+
+## 2. Крипто-пролог `sqlite3mc 2.7.1` и 3 барьера `StorageSafetyGate` (`ADR-005`, `OPUS-Z1-17г`)
 
 В контуре **Standalone Desktop** и малых инсталляциях **Local Server On-Prem (SQLite mode)** используется стабильная сборка **`sqlite3mc 2.7.1`** (`hooks.user_defines.sqlite3.source: sqlite3mc` в корневом `pubspec.yaml` всего Pub Workspace). До вызова `sqlite3_open_v2` нативный модуль `StorageSafetyGate` (`crates/aifina-crypto-gost` через FFI) канонизирует путь (`realpath` / `GetFinalPathNameByHandleW`), блокирует сетевые/облачные ФС (`SMB/CIFS`, `NFS`, `WebDAV`, `OneDrive`, `Dropbox`, `Яндекс.Диск`, `iCloud`), и захватывает межпроцессный замок `<db>.aifina.lock`.
 
-### 2.1 Обязательная последовательность SQL-прагм при открытии соединения
+### 2.1 Обязательная последовательность SQL-прагм и 3 Fail-Closed барьера соединения
 
 ```sql
 -- Шаг 1. Инициализация шифра ChaCha20-Poly1305 (256-bit DEK из 3-слотового .aifina.keystore; KDF слота пароля: Argon2id 64 MiB, t=3, p=4)
@@ -75,14 +87,21 @@ PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA wal_autocheckpoint = 1000;
 PRAGMA foreign_keys = ON;
+
+-- Шаг 5. Fail-Closed Барьер 3 (OPUS-Z1-17г): без включённых внешних ключей отложенная связка
+-- fin_journal_entry -> fin_entry_seal не сработает и проводка закоммитится без проверки баланса I1!
+SELECT foreign_keys FROM pragma_foreign_keys;
+-- Ожидается строго 1; иначе немедленный отказ открытия пула! (В health-check дополнительно: PRAGMA foreign_key_check).
+
 PRAGMA defer_foreign_keys = OFF;
 PRAGMA busy_timeout = 5000;
 PRAGMA locking_mode = EXCLUSIVE;
+-- Все пишущие транзакции открываются строго через BEGIN IMMEDIATE (исключает SQLITE_BUSY_SNAPSHOT).
 ```
 
 ### 2.2 Онлайн-бэкап зашифрованной БД (`Premortem К6`)
 
-Использование `Litestream v0.5` поверх зашифрованного `sqlite3mc` файла физически запрещено (порча шифрованных кадров WAL). Горячее резервное копирование выполняется без остановки читателей:
+Использование `Litestream v0.5` поверх зашифрованного `sqlite3mc` файла физически запрещено (порча шифрованных кадров WAL). Горячее резервное копирование выполняется без остановки читателей (без копирования внешних ключей корзин `retention-keyring` для соблюдения крипто-шреддинга в бэкапах, `OPUS-Z7-10`):
 
 ```sql
 VACUUM INTO 'file:/var/lib/aifina/staging/backup_01J9Z8K4M2N6P8Q0R2S4T6V8W0.aifina.bak?cipher=chacha20&hexkey=/* 64_HEX_BACKUP_DEK */';
@@ -90,48 +109,47 @@ VACUUM INTO 'file:/var/lib/aifina/staging/backup_01J9Z8K4M2N6P8Q0R2S4T6V8W0.aifi
 
 ---
 
-## 3. Роли кластера PostgreSQL 19.0, 1-RTT 8-GUC пролог и пулинг `Yandex Odyssey 1.3+` (`ADR-009`, `ADR-010`)
+## 3. Двухролевая модель доверия PostgreSQL 19.0 (`axioma_app` vs `axioma_ledger_guard`), 1-RTT 8-GUC пролог и `Yandex Odyssey 1.3+` (`ADR-009`, `ADR-010`, Idea #1)
 
 ```mermaid
 flowchart LR
     App["apps/aifina-server (Relic ^2.0.1)"] -->|"OLTP (pool_size=48)"| Ody["Yandex Odyssey 1.3+ (transaction + reserve_prepared_statement)"]
     Wrk["Background Workers & MonthCloseDAG"] -->|"Batch (pool_size=8)"| Ody
     Mig["Migration Coordinator (CLI)"] -->|"Direct TCP :5432 (DDL & REPACK CONCURRENTLY)"| PG19["PostgreSQL 19.0 Pod / Dedicated DB"]
-    Ody -->|"1-RTT 5-GUC Prologue (aifina_runtime / aifina_worker NOBYPASSRLS)"| PG19
+    Ody -->|"1-RTT 8-GUC + Shared Org Lock (aifina_runtime / aifina_worker -> axioma_app)"| PG19
+    PG19 -->|"SECURITY DEFINER Invariant Triggers (axioma_ledger_guard NOBYPASSRLS)"| PG19
     App -->|"Routing & Radar (aifina_cp_runtime)"| CP["Control Plane PG 19 (aifina_cp)"]
     PG19 -->|"Streaming WAL (aifina_replicator + WAIT FOR LSN)"| Standby["HA Standby Replica"]
 ```
 
-### 3.1 DDL инициализации 7 ролей кластера PostgreSQL 19.0
+### 3.1 Архитектурное разделение видимости (`axioma_app`) и инвариантов (`axioma_ledger_guard`, `OPUS-Z1-02/03`)
 
-Ни один прикладной сервис не подключается под `SUPERUSER` или владельцем таблиц: владение схемой и исполнение запросов жёстко разделены, чтобы директива `FORCE ROW LEVEL SECURITY` действовала безотказно.
+Если триггеры инвариантов (`I1`, `I3`, замок периода, клиринг) исполняются как `SECURITY INVOKER` под ролью `axioma_app`, их `SELECT` видит только RLS-срез вызывающего актора (`visible_direction_ids`, `read_sensitive`), что позволяет скрыть несбалансированную ногу ФОТ или превысить потолок сторно на `200%`. Напротив, наивный перевод функции в `SECURITY DEFINER` под владельцем таблицы `aifina_owner` при включённом `FORCE ROW LEVEL SECURITY` без политик для `aifina_owner` возвращает `0` строк и блокирует все проводки, а выдача `BYPASSRLS` создаёт риск межтенантной утечки.
+
+Каноническое решение (Эталонная миграция `0001`, Idea #1) вводит выделенную бесправную на вход роль-гарант **`axioma_ledger_guard`** (`NOLOGIN NOSUPERUSER NOBYPASSRLS`):
+- владеет функциями `SECURITY DEFINER SET search_path = pg_catalog` (`fn_enforce_entry_period_lock`, `fn_enforce_journal_entry_dual_balance`, `fn_forbid_line_append_after_seal`, `fn_enforce_red_storno_ceiling_i3`, `fn_apply_settlement_leg_delta`, `fn_verify_settlement_batch_conservation`, `fn_guard_storno_allocated_open_item`, `fn_guard_pii_shredding_under_legal_hold`, `assert_write_admission`);
+- связана собственной парой политик **`axg_guard_tenant` (`RESTRICTIVE FOR ALL`) + `axg_guard_scope` (`PERMISSIVE FOR ALL`)**, которая жёстко запирает доступ внутри активного `axioma.current_org_id()`, но игнорирует `direction_id` и `is_sensitive_entry`, делая вердикт инвариантов 100% инвариантным к правам видимости актора и подмене GUC перед `COMMIT`.
 
 ```sql
 -- =============================================================================
--- 1. Владельцы схем (NOLOGIN: прямое подключение из сети невозможно)
+-- Кластерные роли Data Plane PostgreSQL 19.0 (синхронизировано с 0001.sql)
 -- =============================================================================
-CREATE ROLE aifina_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-CREATE ROLE aifina_cp_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE aifina_owner        NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE aifina_cp_owner     NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE axioma_app          NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE axioma_ledger_guard NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 
--- =============================================================================
--- 2. Координатор миграций Data Plane (прямой порт 5432 в обход Odyssey)
--- =============================================================================
-CREATE ROLE aifina_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
-    PASSWORD 'SCRAM-SHA-256$4096:/* provisioned_by_vault */';
-GRANT aifina_owner TO aifina_migrator;
-ALTER ROLE aifina_migrator SET lock_timeout = '5s';
-ALTER ROLE aifina_migrator SET statement_timeout = '300s';
-ALTER ROLE aifina_migrator SET TimeZone = 'UTC';
+CREATE ROLE aifina_migrator   LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE aifina_runtime    LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE aifina_worker     LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE aifina_replicator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE REPLICATION   NOBYPASSRLS;
 
--- =============================================================================
--- 3. OLTP-рантайм Data Plane (NOBYPASSRLS + Noisy Neighbor Shield)
--- Совместимый групповой алиас axioma_app сохраняется для генератора rls_compiler.dart
--- =============================================================================
-CREATE ROLE axioma_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT aifina_owner        TO aifina_migrator;
+GRANT axioma_ledger_guard TO aifina_migrator;
+GRANT axioma_app          TO aifina_runtime;
+GRANT axioma_app          TO aifina_worker;
 
-CREATE ROLE aifina_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
-    PASSWORD 'SCRAM-SHA-256$4096:/* provisioned_by_vault */';
-GRANT axioma_app TO aifina_runtime;
+-- Noisy Neighbor Shield (ADR-010 §3)
 ALTER ROLE aifina_runtime SET TimeZone = 'UTC';
 ALTER ROLE aifina_runtime SET jit = 'off';
 ALTER ROLE aifina_runtime SET transaction_timeout = '15s';
@@ -139,13 +157,8 @@ ALTER ROLE aifina_runtime SET statement_timeout = '5s';
 ALTER ROLE aifina_runtime SET idle_in_transaction_session_timeout = '10s';
 ALTER ROLE aifina_runtime SET lock_timeout = '2s';
 ALTER ROLE aifina_runtime SET temp_file_limit = '256MB';
+ALTER ROLE aifina_runtime SET search_path = public, axioma, ext;
 
--- =============================================================================
--- 4. Пакетный воркер Data Plane (NOBYPASSRLS: выписки, селлеры, MonthCloseDAG)
--- =============================================================================
-CREATE ROLE aifina_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
-    PASSWORD 'SCRAM-SHA-256$4096:/* provisioned_by_vault */';
-GRANT axioma_app TO aifina_worker;
 ALTER ROLE aifina_worker SET TimeZone = 'UTC';
 ALTER ROLE aifina_worker SET jit = 'off';
 ALTER ROLE aifina_worker SET transaction_timeout = '120s';
@@ -153,97 +166,151 @@ ALTER ROLE aifina_worker SET statement_timeout = '30s';
 ALTER ROLE aifina_worker SET idle_in_transaction_session_timeout = '15s';
 ALTER ROLE aifina_worker SET lock_timeout = '2s';
 ALTER ROLE aifina_worker SET temp_file_limit = '512MB';
+ALTER ROLE aifina_worker SET search_path = public, axioma, ext;
 
--- =============================================================================
--- 5. Рантайм Control Plane (схема aifina_cp)
--- =============================================================================
-CREATE ROLE aifina_cp_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
-    PASSWORD 'SCRAM-SHA-256$4096:/* provisioned_by_vault */';
-ALTER ROLE aifina_cp_runtime SET TimeZone = 'UTC';
-ALTER ROLE aifina_cp_runtime SET transaction_timeout = '10s';
-ALTER ROLE aifina_cp_runtime SET statement_timeout = '3s';
-ALTER ROLE aifina_cp_runtime SET lock_timeout = '2s';
+-- Изолированные схемы расширений и системных функций
+CREATE SCHEMA IF NOT EXISTS ext    AUTHORIZATION aifina_owner;
+CREATE SCHEMA IF NOT EXISTS axioma AUTHORIZATION aifina_owner;
+CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA ext;
+CREATE EXTENSION IF NOT EXISTS pg_trgm    WITH SCHEMA ext;
 
--- =============================================================================
--- 6. Репликатор HA-кластера и стендбаев чтения (WAIT FOR LSN в PG 19)
--- =============================================================================
-CREATE ROLE aifina_replicator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE REPLICATION NOBYPASSRLS
-    PASSWORD 'SCRAM-SHA-256$4096:/* provisioned_by_vault */';
-
--- Расширения и параметры базы Data Plane (PGDATA=/var/lib/postgresql/19/docker)
-CREATE EXTENSION IF NOT EXISTS btree_gist;
-CREATE EXTENSION IF NOT EXISTS vector;
-ALTER DATABASE CURRENT SET default_toast_compression = 'lz4';
-ALTER DATABASE CURRENT SET TimeZone = 'UTC';
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-GRANT USAGE ON SCHEMA public TO axioma_app, aifina_runtime, aifina_worker;
+GRANT USAGE ON SCHEMA public, ext, axioma TO axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker, aifina_migrator;
 ```
 
-### 3.2 Атомарный 1-RTT пролог транзакции (8 локальных GUC) и `STABLE`-аксессоры `InitPlan`
+### 3.2 Атомарный 1-RTT пролог транзакции (8 GUC + разделяемый замок `org_id`), функции `InitPlan`, `IMMUTABLE`-даты и `assert_write_admission`
 
-Каждая транзакция `Pool.runTx` (`postgres: ^3.5.19+`) открывается параметризованным прологом с `is_local = true`, гарантирующим автоматическую очистку контекста ядром PostgreSQL при `COMMIT` или `ROLLBACK` в транзакционном пуле:
+Каждая транзакция `Pool.runTx` (`postgres: ^3.5.19+`) открывается 1-RTT прологом с `is_local = true`. Для пишущих транзакций (`$9 = true`) в том же `SELECT` берётся **разделяемый рекомендательный замок организации** `pg_advisory_xact_lock_shared(hashtextextended('org:' || $2, 0))` (`OPUS-Z7-01`): обычные писатели организации не блокируют друг друга, но оркестратор `Online ModeMigration` при финальном cutover берёт эксклюзивный `pg_advisory_xact_lock`, гарантированно дожидаясь завершения всех начатых транзакций до снятия `pg_current_wal_insert_lsn()`.
+
+Все GUC-аксессоры помечены `STABLE PARALLEL SAFE` (**без** небезопасного `LEAKPROOF`, недоступного под `NOSUPERUSER`) и оборачиваются в RLS-политиках в некоррелированные скалярные подзапросы `(SELECT axioma.current_org_id())` / `(SELECT axioma.visible_direction_ids())`, заставляя планировщик PostgreSQL 19 вычислять GUC ровно один раз на запрос через `InitPlan` (`OPUS-Z1-15`).
 
 ```sql
--- Исполняется первым прологом внутри BEGIN ... COMMIT:
+-- 1-RTT пролог транзакции внутри BEGIN ... COMMIT:
 SET LOCAL statement_timeout = '15000ms';
 SELECT
-    set_config('axioma.tenant_id',             $1, true), -- L1 Client Account / Holding ULID
-    set_config('axioma.org_id',                $2, true), -- L2 Legal Entity core_organization.id ULID
-    set_config('axioma.actor_id',              $3, true), -- Субъект core_user.id или partner_staff ULID
-    set_config('axioma.active_persona',        $4, true), -- Единственная персона сессии (|active_persona| = 1)
-    set_config('axioma.visible_direction_ids', $5, true), -- '*' (все ЦФО) либо CSV отсортированных ULID '01J...,01K...'
-    set_config('axioma.read_sensitive',        $6, true), -- 'true' | 'false' (вычисляется PDP из персоны, кастомных ролей и грантов)
-    set_config('axioma.sandbox',               $7, true), -- 'true' | 'false' (контур OverlaySandbox Studio, мутант M12)
-    set_config('axioma.placement_epoch',       $8, true); -- Монотонная эпоха размещения против split-brain Online ModeMigration
-```
+    set_config('axioma.tenant_id',             $1, true),
+    set_config('axioma.org_id',                $2, true),
+    set_config('axioma.actor_id',              $3, true),
+    set_config('axioma.active_persona',        $4, true),
+    set_config('axioma.visible_direction_ids', $5, true),
+    set_config('axioma.read_sensitive',        $6, true),
+    set_config('axioma.sandbox',               $7, true),
+    set_config('axioma.placement_epoch',       $8, true),
+    CASE WHEN $9::boolean THEN pg_advisory_xact_lock_shared(hashtextextended('org:' || $2, 0)) END;
 
-Функции-аксессоры с пометкой `STABLE PARALLEL SAFE` вызываются внутри политик RLS через скалярный подзапрос `(SELECT app_org_id())`, что заставляет оптимизатор PostgreSQL 19 вычислить GUC ровно один раз на запрос (`InitPlan`), а не на каждую строку сканирования индекса:
-
-```sql
-CREATE OR REPLACE FUNCTION public.app_tenant_id()
-RETURNS TEXT LANGUAGE sql STABLE PARALLEL SAFE AS $$
-    SELECT NULLIF(current_setting('axioma.tenant_id', true), '');
+CREATE OR REPLACE FUNCTION axioma.current_tenant_id() RETURNS TEXT LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT NULLIF(current_setting('axioma.tenant_id', true), '') COLLATE "C";
 $$;
-
-CREATE OR REPLACE FUNCTION public.app_org_id()
-RETURNS TEXT LANGUAGE sql STABLE PARALLEL SAFE AS $$
-    SELECT NULLIF(current_setting('axioma.org_id', true), '');
+CREATE OR REPLACE FUNCTION axioma.current_org_id() RETURNS TEXT LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT NULLIF(current_setting('axioma.org_id', true), '') COLLATE "C";
 $$;
-
-CREATE OR REPLACE FUNCTION public.app_actor_id()
-RETURNS TEXT LANGUAGE sql STABLE PARALLEL SAFE AS $$
-    SELECT NULLIF(current_setting('axioma.actor_id', true), '');
+CREATE OR REPLACE FUNCTION axioma.current_actor_id() RETURNS TEXT LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT NULLIF(current_setting('axioma.actor_id', true), '') COLLATE "C";
 $$;
-
-CREATE OR REPLACE FUNCTION public.app_active_persona()
-RETURNS TEXT LANGUAGE sql STABLE PARALLEL SAFE AS $$
-    SELECT NULLIF(current_setting('axioma.active_persona', true), '');
+CREATE OR REPLACE FUNCTION axioma.current_active_persona() RETURNS TEXT LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT NULLIF(current_setting('axioma.active_persona', true), '') COLLATE "C";
 $$;
-
-CREATE OR REPLACE FUNCTION public.app_direction_allowed(p_direction_id TEXT)
-RETURNS BOOLEAN LANGUAGE sql STABLE PARALLEL SAFE AS $$
+CREATE OR REPLACE FUNCTION axioma.visible_direction_ids() RETURNS TEXT[] LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT COALESCE(
+        ARRAY(
+            SELECT btrim(tok) COLLATE "C"
+            FROM unnest(string_to_array(COALESCE(current_setting('axioma.visible_direction_ids', true), ''), ',')) AS tok
+            WHERE btrim(tok) <> ''
+        ),
+        ARRAY[]::TEXT[]
+    );
+$$;
+CREATE OR REPLACE FUNCTION axioma.scope_all_directions() RETURNS BOOLEAN LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT ('*' COLLATE "C") = ANY(axioma.visible_direction_ids());
+$$;
+CREATE OR REPLACE FUNCTION axioma.direction_allowed(p_direction_id TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE PARALLEL SAFE AS $$
     SELECT CASE
         WHEN p_direction_id IS NULL THEN TRUE
-        WHEN current_setting('axioma.visible_direction_ids', true) = '*' THEN TRUE
-        WHEN NULLIF(current_setting('axioma.visible_direction_ids', true), '') IS NULL THEN FALSE
-        ELSE p_direction_id = ANY(string_to_array(current_setting('axioma.visible_direction_ids', true), ','))
+        WHEN axioma.scope_all_directions() THEN TRUE
+        ELSE (p_direction_id COLLATE "C") = ANY(axioma.visible_direction_ids())
+    END;
+$$;
+CREATE OR REPLACE FUNCTION axioma.can_read_sensitive() RETURNS BOOLEAN LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT COALESCE(NULLIF(btrim(current_setting('axioma.read_sensitive', true)), ''), 'false') = 'true';
+$$;
+CREATE OR REPLACE FUNCTION axioma.is_sandbox() RETURNS BOOLEAN LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT COALESCE(NULLIF(btrim(current_setting('axioma.sandbox', true)), ''), 'false') = 'true';
+$$;
+CREATE OR REPLACE FUNCTION axioma.current_placement_epoch() RETURNS BIGINT LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT CASE
+        WHEN COALESCE(NULLIF(btrim(current_setting('axioma.placement_epoch', true)), ''), '0') ~ '^[0-9]{1,18}$'
+            THEN COALESCE(NULLIF(btrim(current_setting('axioma.placement_epoch', true)), ''), '0')::BIGINT
+        ELSE 0::BIGINT
     END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.app_can_read_sensitive()
-RETURNS BOOLEAN LANGUAGE sql STABLE PARALLEL SAFE AS $$
-    SELECT COALESCE(NULLIF(current_setting('axioma.read_sensitive', true), ''), 'false') = 'true';
+-- Чистые IMMUTABLE STRICT функции валидации и парсинга ISO-дат (text::date в PG STABLE из-за DateStyle и запрещён в GiST!):
+CREATE OR REPLACE FUNCTION axioma.is_valid_iso_date(p_val TEXT) RETURNS BOOLEAN
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+    SELECT CASE
+        WHEN p_val !~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$' THEN FALSE
+        ELSE (
+            WITH parts AS (
+                SELECT substring(p_val, 1, 4)::INTEGER AS y,
+                       substring(p_val, 6, 2)::INTEGER AS m,
+                       substring(p_val, 9, 2)::INTEGER AS d
+            )
+            SELECT CASE
+                WHEN y < 1900 OR y > 2999 THEN FALSE
+                WHEN m IN (4, 6, 9, 11) AND d > 30 THEN FALSE
+                WHEN m = 2 AND d > CASE WHEN (y % 4 = 0 AND y % 100 <> 0) OR (y % 400 = 0) THEN 29 ELSE 28 END THEN FALSE
+                ELSE TRUE
+            END FROM parts
+        )
+    END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.app_is_sandbox()
-RETURNS BOOLEAN LANGUAGE sql STABLE PARALLEL SAFE AS $$
-    SELECT COALESCE(NULLIF(current_setting('axioma.sandbox', true), ''), 'false') = 'true';
+CREATE OR REPLACE FUNCTION axioma.parse_iso_date(p_val TEXT) RETURNS DATE
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+    SELECT make_date(
+        substring(p_val, 1, 4)::INTEGER,
+        substring(p_val, 6, 2)::INTEGER,
+        substring(p_val, 9, 2)::INTEGER
+    );
 $$;
 
-CREATE OR REPLACE FUNCTION public.app_placement_epoch()
-RETURNS BIGINT LANGUAGE sql STABLE PARALLEL SAFE AS $$
-    SELECT COALESCE(NULLIF(current_setting('axioma.placement_epoch', true), ''), '0')::BIGINT;
+-- Алиасы совместимости с пакетами erp-sdk в схеме public:
+CREATE OR REPLACE FUNCTION public.app_tenant_id()               RETURNS TEXT    LANGUAGE sql STABLE PARALLEL SAFE AS $$ SELECT axioma.current_tenant_id(); $$;
+CREATE OR REPLACE FUNCTION public.app_org_id()                  RETURNS TEXT    LANGUAGE sql STABLE PARALLEL SAFE AS $$ SELECT axioma.current_org_id(); $$;
+CREATE OR REPLACE FUNCTION public.app_actor_id()                RETURNS TEXT    LANGUAGE sql STABLE PARALLEL SAFE AS $$ SELECT axioma.current_actor_id(); $$;
+CREATE OR REPLACE FUNCTION public.app_active_persona()          RETURNS TEXT    LANGUAGE sql STABLE PARALLEL SAFE AS $$ SELECT axioma.current_active_persona(); $$;
+CREATE OR REPLACE FUNCTION public.app_direction_allowed(p TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE PARALLEL SAFE AS $$ SELECT axioma.direction_allowed(p); $$;
+CREATE OR REPLACE FUNCTION public.app_can_read_sensitive()      RETURNS BOOLEAN LANGUAGE sql STABLE PARALLEL SAFE AS $$ SELECT axioma.can_read_sensitive(); $$;
+CREATE OR REPLACE FUNCTION public.app_is_sandbox()              RETURNS BOOLEAN LANGUAGE sql STABLE PARALLEL SAFE AS $$ SELECT axioma.is_sandbox(); $$;
+CREATE OR REPLACE FUNCTION public.app_placement_epoch()         RETURNS BIGINT  LANGUAGE sql STABLE PARALLEL SAFE AS $$ SELECT axioma.current_placement_epoch(); $$;
+
+-- Единый допуск к записи в БД (Idea #6, OPUS-Z1-14, OPUS-Z7-03): проверяет песочницу, write_fence_state и placement_epoch
+CREATE OR REPLACE FUNCTION axioma.assert_write_admission(p_org_id TEXT)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+    v_state     TEXT;
+    v_org_epoch BIGINT;
+    v_guc_epoch BIGINT := axioma.current_placement_epoch();
+BEGIN
+    IF axioma.is_sandbox() THEN
+        RAISE EXCEPTION 'ERR_SANDBOX_WRITE_FORBIDDEN: production write rejected in sandbox session' USING ERRCODE = '42501';
+    END IF;
+    SELECT write_fence_state, placement_epoch INTO v_state, v_org_epoch
+    FROM public.core_organization WHERE id = p_org_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'ERR_ORG_NOT_FOUND_OR_TENANT_MISMATCH: org %', p_org_id USING ERRCODE = '42501';
+    END IF;
+    IF v_state <> 'ACTIVE' THEN
+        RAISE EXCEPTION 'ERR_WRITE_FENCE_CLOSED: org % write_fence_state is %', p_org_id, v_state USING ERRCODE = '55000';
+    END IF;
+    IF v_guc_epoch > 0 AND v_guc_epoch <> v_org_epoch THEN
+        RAISE EXCEPTION 'ERR_PLACEMENT_EPOCH_STALE: session epoch % <> org epoch %', v_guc_epoch, v_org_epoch USING ERRCODE = '55000';
+    END IF;
+END;
 $$;
+ALTER FUNCTION axioma.assert_write_admission(TEXT) OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.assert_write_admission(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.assert_write_admission(TEXT) TO axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 ```
 
 ### 3.3 Эталонный фрагмент конфигурации `Yandex Odyssey 1.3+`
@@ -279,504 +346,468 @@ database "aifina_pod_0001" {
 
 ---
 
-## 4. Канонический SQL-шаблон парного PG 19 `ENABLE + FORCE RLS` (`ADR-010`, `Premortem К4`)
+## 4. Канонический установщик парного PG 19 `ENABLE + FORCE RLS` (`axioma.install_paired_force_rls`, `Premortem К4`, `OPUS-Z1-02/03/14/15`)
 
-### 4.1 Физика ловушки `Premortem К4`
+### 4.1 Физика булевой формулы RLS и критическое правило `FOR ALL TO axioma_ledger_guard`
 
-В PostgreSQL итоговый предикат доступа строки вычисляется по булевой формуле:
-`ROW_VISIBLE = (P_1 OR P_2 OR ... OR P_m) AND (R_1 AND R_2 AND ... AND R_k)`,
-где `P_i` — политики `AS PERMISSIVE`, а `R_j` — политики `AS RESTRICTIVE`.
-1. **Дефект одиночной `RESTRICTIVE`-политики (`Premortem К4`):** если создать на таблице только `axg_tenant AS RESTRICTIVE` и забыть `AS PERMISSIVE`, дизъюнкция пустого множества `PERMISSIVE`-политик равна `FALSE`, и таблица молча возвращает **`0` строк** на любой `SELECT` и отвергает любой `INSERT`!
-2. **Дефект одиночных `PERMISSIVE`-политик:** если кодировать `org_id = ...` внутри `PERMISSIVE`-политики без `RESTRICTIVE`-рамки, любая дополнительная `PERMISSIVE`-политика, добавленная плагином с забытым `org_id`, склеивается через `OR` и мгновенно открывает чтение чужих тенантов.
+В PostgreSQL итоговый предикат доступа строки вычисляется по формуле:
+`ROW_VISIBLE = (P_1 OR P_2 OR ... OR P_m) AND (R_1 AND R_2 AND ... AND R_k)`.
 
-Поэтому компилятор `rls_compiler.dart` (`renderRls`) генерирует **исключительно неразрывную пару**: одну рамку `axg_tenant AS RESTRICTIVE FOR ALL` + четыре командные политики `axg_scope_select / insert / update / delete AS PERMISSIVE`, проверяемые в CI мутационным гейтом `rls_ci_diff M1..M12`.
+1. **Защита от `Premortem К4` и межтенантного `OR`:** на каждую тенантную таблицу для `axioma_app` атомарно ставятся `axg_tenant AS RESTRICTIVE FOR ALL` и 4 командные политики `axg_scope_{select,insert,update,delete} AS PERMISSIVE`.
+2. **Вертикальная симметрия `v_sens_predicate` на запись (`OPUS-Z1-02`):** предикат чувствительности `(NOT %I OR (SELECT axioma.can_read_sensitive()))` включается не только в `SELECT`, но и в `INSERT WITH CHECK`, `UPDATE USING` и `UPDATE WITH CHECK`. Актор с `read_sensitive = false` физически не может вставить скрытую от самого себя ногу проводки или снять флаг чувствительности обновлением.
+3. **Индексный `InitPlan` для направлений ЦФО (`OPUS-Z1-15`):** вместо построчного вызова `direction_allowed(col)` генерируется предикат `(%I IS NULL OR (SELECT axioma.scope_all_directions()) OR %I = ANY ((SELECT axioma.visible_direction_ids())::TEXT[]))` с явным приведением `::TEXT[]`.
+4. **Барьер песочницы `p_allow_in_sandbox` (8-й параметр, `OPUS-Z1-14`):** по умолчанию `p_allow_in_sandbox = FALSE` внедряет `NOT (SELECT axioma.is_sandbox())` во все пишущие политики боевых таблиц; `TRUE` передаётся только для `cst_record` (где действует собственная колонка `is_sandbox`).
+5. **Почему `PERMISSIVE FOR ALL TO axioma_ledger_guard` строго обязателен в PostgreSQL (`OPUS-Z1-03`, `OPUS-Z1-08`):** когда триггер `SECURITY DEFINER` под ролью `axioma_ledger_guard` выполняет **`SELECT ... FOR SHARE`** (на `fin_period_lock` и `tax_period_lock`) или **`INSERT ... ON CONFLICT DO UPDATE`** (на `fin_storno_ceiling`), ядро PostgreSQL проверяет политики RLS **одновременно для `SELECT` и для `UPDATE`**! Если бы политика `axg_guard_scope` была объявлена `FOR SELECT` (а не `FOR ALL`), то для операции `UPDATE` у роли `axioma_ledger_guard` оказалось бы **`0` `PERMISSIVE`-политик**, и `SELECT lock_status ... FOR SHARE` молча возвращал бы **`0` строк (`v_lock_status = NULL`)**, открывая запись в закрытый период (**fail-open**)! Поэтому обе политики гаранта (`axg_guard_tenant` и `axg_guard_scope`) объявляются строго **`FOR ALL TO axioma_ledger_guard`**, а на не-WORM таблицы роли `axioma_ledger_guard` выдаётся `GRANT SELECT, INSERT, UPDATE`.
 
-### 4.2 Шаблон A — Стандартная мутабельная тенантная таблица со скоупом ЦФО (`direction_id`)
-
-```sql
-ALTER TABLE public."<table_name>" OWNER TO aifina_owner;
-GRANT SELECT, INSERT, UPDATE, DELETE ON public."<table_name>" TO axioma_app;
-
-ALTER TABLE public."<table_name>" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public."<table_name>" FORCE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS axg_tenant       ON public."<table_name>";
-DROP POLICY IF EXISTS axg_scope_select ON public."<table_name>";
-DROP POLICY IF EXISTS axg_scope_insert ON public."<table_name>";
-DROP POLICY IF EXISTS axg_scope_update ON public."<table_name>";
-DROP POLICY IF EXISTS axg_scope_delete ON public."<table_name>";
-
--- 1. Непробиваемая тенантная рамка (при пустом GUC сравнение org_id = NULL даёт UNKNOWN -> FALSE)
-CREATE POLICY axg_tenant ON public."<table_name>"
-    AS RESTRICTIVE
-    FOR ALL
-    TO axioma_app
-    USING (org_id = (SELECT public.app_org_id()))
-    WITH CHECK (org_id = (SELECT public.app_org_id()));
-
--- 2. Командные PERMISSIVE-политики (скомпилированные из TableSpec в rls_compiler.dart)
-CREATE POLICY axg_scope_select ON public."<table_name>"
-    AS PERMISSIVE FOR SELECT TO axioma_app
-    USING (
-        (SELECT public.app_actor_id()) IS NOT NULL
-        AND public.app_direction_allowed(direction_id)
-    );
-
-CREATE POLICY axg_scope_insert ON public."<table_name>"
-    AS PERMISSIVE FOR INSERT TO axioma_app
-    WITH CHECK (
-        (SELECT public.app_actor_id()) IS NOT NULL
-        AND (SELECT public.app_active_persona()) <> 'external_auditor'
-        AND public.app_direction_allowed(direction_id)
-    );
-
-CREATE POLICY axg_scope_update ON public."<table_name>"
-    AS PERMISSIVE FOR UPDATE TO axioma_app
-    USING (
-        (SELECT public.app_actor_id()) IS NOT NULL
-        AND (SELECT public.app_active_persona()) <> 'external_auditor'
-        AND public.app_direction_allowed(direction_id)
-    )
-    WITH CHECK (
-        org_id = (SELECT public.app_org_id())
-        AND public.app_direction_allowed(direction_id)
-    );
-
--- Физическое удаление справочников и первички запрещено (мягкая архивация is_active = false)
-CREATE POLICY axg_scope_delete ON public."<table_name>"
-    AS PERMISSIVE FOR DELETE TO axioma_app
-    USING (FALSE);
-```
-
-### 4.3 Шаблон B — Неизменяемая `WORM Append-Only` таблица с защитой `is_sensitive` (на обе ноги проводки)
-
-Каноническое физическое имя таблицы строк Главной книги — **`public.fin_journal_line`** (`FinanceTablePolicy.line`); для обратной совместимости читателей и ранних вызовов создаётся `security_invoker` представление `public.fin_posting_line` (в SQLite `STRICT` — read-only `CREATE VIEW fin_posting_line AS SELECT * FROM fin_journal_line;`).
+### 4.2 Эталонная процедура `axioma.install_paired_force_rls` (8 параметров, из `0001.sql`)
 
 ```sql
-ALTER TABLE public.fin_journal_line OWNER TO aifina_owner;
--- На уровне GRANT роли приложения физически лишены UPDATE и DELETE:
-GRANT SELECT, INSERT ON public.fin_journal_line TO axioma_app;
-REVOKE UPDATE, DELETE, TRUNCATE ON public.fin_journal_line FROM axioma_app, aifina_runtime, aifina_worker;
+CREATE OR REPLACE PROCEDURE axioma.install_paired_force_rls(
+    p_schema_name       TEXT,
+    p_table_name        TEXT,
+    p_org_column        TEXT    DEFAULT 'org_id',
+    p_direction_column  TEXT    DEFAULT NULL,
+    p_sensitive_column  TEXT    DEFAULT NULL,
+    p_worm_append_only  BOOLEAN DEFAULT FALSE,
+    p_allow_delete      BOOLEAN DEFAULT FALSE,
+    p_allow_in_sandbox  BOOLEAN DEFAULT FALSE
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_fqn               TEXT := format('%I.%I', p_schema_name, p_table_name);
+    v_org_col           TEXT := format('%I', p_org_column);
+    v_dir_predicate     TEXT := 'TRUE';
+    v_sens_predicate    TEXT := 'TRUE';
+    v_sandbox_write_ok  TEXT := 'NOT (SELECT axioma.is_sandbox())';
+    v_select_using      TEXT;
+    v_insert_check      TEXT;
+    v_update_using      TEXT;
+    v_update_check      TEXT;
+    v_delete_using      TEXT;
+BEGIN
+    IF p_direction_column IS NOT NULL THEN
+        v_dir_predicate := format(
+            '(%I IS NULL OR (SELECT axioma.scope_all_directions()) OR %I = ANY ((SELECT axioma.visible_direction_ids())::TEXT[]))',
+            p_direction_column, p_direction_column
+        );
+    END IF;
 
-ALTER TABLE public.fin_journal_line ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.fin_journal_line FORCE ROW LEVEL SECURITY;
+    IF p_sensitive_column IS NOT NULL THEN
+        v_sens_predicate := format('(NOT %I OR (SELECT axioma.can_read_sensitive()))', p_sensitive_column);
+    END IF;
 
-CREATE POLICY axg_tenant ON public.fin_journal_line
-    AS RESTRICTIVE FOR ALL TO axioma_app
-    USING (org_id = (SELECT public.app_org_id()))
-    WITH CHECK (org_id = (SELECT public.app_org_id()));
+    IF p_allow_in_sandbox THEN
+        v_sandbox_write_ok := 'TRUE';
+    END IF;
 
--- Если любая нога проводки помечена is_sensitive = TRUE (счёт 70 / ФОТ топ-менеджмента),
--- скрывается ВСЯ проводка целиком (обе ноги Дт и Кт), исключая атаку вычитанием (ADR-012, ADR-060)!
-CREATE POLICY axg_scope_select ON public.fin_journal_line
-    AS PERMISSIVE FOR SELECT TO axioma_app
-    USING (
-        (SELECT public.app_actor_id()) IS NOT NULL
-        AND public.app_direction_allowed(direction_id)
-        AND (
-            NOT is_sensitive_entry
-            OR (SELECT public.app_can_read_sensitive())
-        )
+    EXECUTE format('ALTER TABLE %s OWNER TO aifina_owner', v_fqn);
+    EXECUTE format('REVOKE ALL ON TABLE %s FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker', v_fqn);
+
+    IF p_worm_append_only THEN
+        EXECUTE format('GRANT SELECT, INSERT ON TABLE %s TO axioma_app', v_fqn);
+        EXECUTE format('GRANT SELECT ON TABLE %s TO axioma_ledger_guard', v_fqn);
+    ELSE
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO axioma_app', v_fqn);
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE ON TABLE %s TO axioma_ledger_guard', v_fqn);
+    END IF;
+
+    EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', v_fqn);
+    EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', v_fqn);
+
+    EXECUTE format('DROP POLICY IF EXISTS bootstrap_scope_all ON %s', v_fqn);
+    EXECUTE format('DROP POLICY IF EXISTS tenant_scope        ON %s', v_fqn);
+    EXECUTE format('DROP POLICY IF EXISTS axg_tenant          ON %s', v_fqn);
+    EXECUTE format('DROP POLICY IF EXISTS axg_scope_select    ON %s', v_fqn);
+    EXECUTE format('DROP POLICY IF EXISTS axg_scope_insert    ON %s', v_fqn);
+    EXECUTE format('DROP POLICY IF EXISTS axg_scope_update    ON %s', v_fqn);
+    EXECUTE format('DROP POLICY IF EXISTS axg_scope_delete    ON %s', v_fqn);
+    EXECUTE format('DROP POLICY IF EXISTS axg_guard_tenant    ON %s', v_fqn);
+    EXECUTE format('DROP POLICY IF EXISTS axg_guard_scope     ON %s', v_fqn);
+
+    -- 1. Прикладной контур видимости (`axioma_app`)
+    EXECUTE format(
+        'CREATE POLICY axg_tenant ON %s AS RESTRICTIVE FOR ALL TO axioma_app '
+        'USING (%s = (SELECT axioma.current_org_id())) '
+        'WITH CHECK (%s = (SELECT axioma.current_org_id()))',
+        v_fqn, v_org_col, v_org_col
     );
 
-CREATE POLICY axg_scope_insert ON public.fin_journal_line
-    AS PERMISSIVE FOR INSERT TO axioma_app
-    WITH CHECK (
-        (SELECT public.app_actor_id()) IS NOT NULL
-        AND (SELECT public.app_active_persona()) IN ('owner', 'cfo', 'chief_accountant', 'primary_accountant', 'hr_payroll')
+    v_select_using := format(
+        '(SELECT axioma.current_actor_id()) IS NOT NULL AND %s AND %s',
+        v_dir_predicate, v_sens_predicate
+    );
+    v_insert_check := format(
+        '(SELECT axioma.current_actor_id()) IS NOT NULL '
+        'AND COALESCE((SELECT axioma.current_active_persona()), '''') <> ''external_auditor'' '
+        'AND %s AND %s AND %s',
+        v_sandbox_write_ok, v_dir_predicate, v_sens_predicate
     );
 
-CREATE POLICY axg_scope_update ON public.fin_journal_line
-    AS PERMISSIVE FOR UPDATE TO axioma_app
-    USING (FALSE) WITH CHECK (FALSE);
+    IF p_worm_append_only THEN
+        v_update_using := 'FALSE';
+        v_update_check := 'FALSE';
+        v_delete_using := 'FALSE';
+    ELSE
+        v_update_using := format(
+            '(SELECT axioma.current_actor_id()) IS NOT NULL '
+            'AND COALESCE((SELECT axioma.current_active_persona()), '''') <> ''external_auditor'' '
+            'AND %s AND %s AND %s',
+            v_sandbox_write_ok, v_dir_predicate, v_sens_predicate
+        );
+        v_update_check := format(
+            '%s = (SELECT axioma.current_org_id()) AND %s AND %s AND %s',
+            v_org_col, v_sandbox_write_ok, v_dir_predicate, v_sens_predicate
+        );
+        v_delete_using := CASE WHEN p_allow_delete THEN v_update_using ELSE 'FALSE' END;
+    END IF;
 
-CREATE POLICY axg_scope_delete ON public.fin_journal_line
-    AS PERMISSIVE FOR DELETE TO axioma_app
-    USING (FALSE);
+    EXECUTE format('CREATE POLICY axg_scope_select ON %s AS PERMISSIVE FOR SELECT TO axioma_app USING (%s)', v_fqn, v_select_using);
+    EXECUTE format('CREATE POLICY axg_scope_insert ON %s AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK (%s)', v_fqn, v_insert_check);
+    EXECUTE format('CREATE POLICY axg_scope_update ON %s AS PERMISSIVE FOR UPDATE TO axioma_app USING (%s) WITH CHECK (%s)', v_fqn, v_update_using, v_update_check);
+    EXECUTE format('CREATE POLICY axg_scope_delete ON %s AS PERMISSIVE FOR DELETE TO axioma_app USING (%s)', v_fqn, v_delete_using);
 
--- Совместимый security_invoker алиас (наследует FORCE RLS базовой fin_journal_line):
-CREATE OR REPLACE VIEW public.fin_posting_line
-    WITH (security_invoker = true)
-    AS SELECT * FROM public.fin_journal_line;
-ALTER VIEW public.fin_posting_line OWNER TO aifina_owner;
-GRANT SELECT, INSERT ON public.fin_posting_line TO axioma_app;
+    -- 2. Инвариантный контур гаранта (`axioma_ledger_guard`): FOR ALL обязателен для SELECT ... FOR SHARE!
+    EXECUTE format(
+        'CREATE POLICY axg_guard_tenant ON %s AS RESTRICTIVE FOR ALL TO axioma_ledger_guard '
+        'USING (%s = (SELECT axioma.current_org_id())) '
+        'WITH CHECK (%s = (SELECT axioma.current_org_id()))',
+        v_fqn, v_org_col, v_org_col
+    );
+    EXECUTE format(
+        'CREATE POLICY axg_guard_scope ON %s AS PERMISSIVE FOR ALL TO axioma_ledger_guard '
+        'USING ((SELECT axioma.current_org_id()) IS NOT NULL) '
+        'WITH CHECK (%s = (SELECT axioma.current_org_id()))',
+        v_fqn, v_org_col
+    );
+END;
+$$;
 ```
 
 ---
 
-## 5. Канонические SQL-триггеры инвариантов (PostgreSQL 19 ↔ SQLite 3 `STRICT`)
+## 5. Канонические закалённые SQL-триггеры инвариантов (PostgreSQL 19 ↔ SQLite 3 `STRICT`)
 
-### 5.1 Двойной баланс `I1a (balance)` + `I1b (off_balance через 000.OB)` и запрет синтетики (`ADR-019`, `T12`)
+### 5.0 Многомерный замок периода (`fin_period_lock` + `tax_period_lock`, Idea #4, `OPUS-Z1-08`, `OPUS-Z2-02`, `OPUS-Z3-07`)
 
-#### PostgreSQL 19 (`DEFERRABLE INITIALLY DEFERRED CONSTRAINT TRIGGER`)
+Каждая вставка в `fin_journal_entry` под `axioma_ledger_guard` (`SECURITY DEFINER SET search_path = pg_catalog`) проверяет `assert_write_admission(NEW.org_id)`, атомарно инициализирует открытый слот `fin_period_lock` (`ON CONFLICT DO NOTHING` против гонки lock-nothing на первой проводке месяца) и берёт **`FOR SHARE`** на `fin_period_lock` и (для основного листа НДС) на `tax_period_lock`.
 
 ```sql
-CREATE OR REPLACE FUNCTION public.fn_enforce_journal_entry_invariants()
-RETURNS TRIGGER LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION axioma.fn_enforce_entry_period_lock()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
-    v_line_count       BIGINT;
-    v_synthetic_count  BIGINT;
-    v_bal_dr           NUMERIC;
-    v_bal_cr           NUMERIC;
-    v_off_dr           NUMERIC;
-    v_off_cr           NUMERIC;
+    v_lock_status TEXT;
+    v_vat_status  TEXT;
 BEGIN
+    PERFORM axioma.assert_write_admission(NEW.org_id);
+
+    INSERT INTO public.fin_period_lock (org_id, book_code, period_id, lock_status, lock_epoch, updated_by, updated_at)
+    VALUES (NEW.org_id, NEW.book_code, NEW.posting_period, 'OPEN', 1, NEW.posted_by, NEW.created_at)
+    ON CONFLICT (org_id, book_code, period_id) DO NOTHING;
+
+    SELECT lock_status INTO v_lock_status
+    FROM public.fin_period_lock
+    WHERE org_id = NEW.org_id AND book_code = NEW.book_code AND period_id = NEW.posting_period
+    FOR SHARE;
+
+    IF v_lock_status IN ('HARD_CLOSED', 'BFO_APPROVED_SEALED') THEN
+        RAISE EXCEPTION 'ERR_PERIOD_CLOSED: book % period % is %', NEW.book_code, NEW.posting_period, v_lock_status
+            USING ERRCODE = '55000';
+    END IF;
+
+    IF v_lock_status = 'SOFT_CLOSED'
+       AND NEW.entry_kind NOT IN ('month_close', 'year_reformation')
+       AND NEW.close_run_id IS NULL THEN
+        RAISE EXCEPTION 'ERR_PERIOD_SOFT_CLOSED: regular posting into SOFT_CLOSED period % (%) requires close_run_id',
+            NEW.posting_period, NEW.book_code USING ERRCODE = '55000';
+    END IF;
+
+    IF NEW.vat_period IS NOT NULL AND COALESCE(NEW.vat_sheet_kind, 'main') = 'main' THEN
+        SELECT lock_status INTO v_vat_status
+        FROM public.tax_period_lock
+        WHERE org_id = NEW.org_id AND tax_regime = 'VAT' AND period_id = NEW.vat_period
+        FOR SHARE;
+
+        IF v_vat_status IN ('DECLARATION_FILED', 'CAMERAL_CLOSED_SEALED') THEN
+            RAISE EXCEPTION 'ERR_TAX_PERIOD_MAIN_SHEET_LOCKED: VAT period % is %; post via additional_sheet',
+                NEW.vat_period, v_vat_status USING ERRCODE = '55000';
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION axioma.fn_enforce_entry_period_lock() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_enforce_entry_period_lock() FROM PUBLIC;
+```
+
+---
+
+### 5.1 Двойной баланс `I1a + I1b` (`000.OB`), симметрия `is_sensitive_entry`, полнота `full`-сторно и пары `fin_journal_corr_pair` (`0002.sql` ↔ `0004.sql`)
+
+#### PostgreSQL 19 (`axioma_ledger_guard`, `DEFERRABLE INITIALLY DEFERRED` на `fin_entry_seal`)
+
+```sql
+CREATE OR REPLACE FUNCTION axioma.fn_enforce_journal_entry_dual_balance()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+    v_org_id            TEXT := COALESCE(NEW.org_id, OLD.org_id);
+    v_entry_id          TEXT := NEW.entry_id;
+    v_entry             RECORD;
+    v_line_count        BIGINT;
+    v_book_mismatch     BIGINT;
+    v_synthetic_count   BIGINT;
+    v_sens_true_count   BIGINT;
+    v_sens_false_count  BIGINT;
+    v_bal_dr            NUMERIC;
+    v_bal_cr            NUMERIC;
+    v_off_dr            NUMERIC;
+    v_off_cr            NUMERIC;
+    v_orig_abs_sum      NUMERIC;
+    v_storno_abs_sum    NUMERIC;
+    v_pair_count        BIGINT;
+    v_pair_sum          NUMERIC;
+BEGIN
+    SELECT id, book_code, entry_kind, storno_scope, reversal_of_id
+    INTO v_entry FROM public.fin_journal_entry WHERE org_id = v_org_id AND id = v_entry_id;
+
     SELECT
         COUNT(*),
+        COUNT(*) FILTER (WHERE l.book_code <> v_entry.book_code),
         COUNT(*) FILTER (WHERE NOT av.is_postable),
+        COUNT(*) FILTER (WHERE l.is_sensitive_entry),
+        COUNT(*) FILTER (WHERE NOT l.is_sensitive_entry),
         COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'balance'     AND l.side = 'debit'),  0),
         COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'balance'     AND l.side = 'credit'), 0),
         COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'debit'),  0),
-        COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'credit'), 0)
-    INTO v_line_count, v_synthetic_count, v_bal_dr, v_bal_cr, v_off_dr, v_off_cr
+        COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'credit'), 0),
+        COALESCE(SUM(ABS(l.base_amount_minor)), 0)
+    INTO v_line_count, v_book_mismatch, v_synthetic_count, v_sens_true_count, v_sens_false_count,
+         v_bal_dr, v_bal_cr, v_off_dr, v_off_cr, v_storno_abs_sum
     FROM public.fin_journal_line l
-    JOIN public.fin_account_version av
-      ON av.org_id = l.org_id AND av.id = l.account_version_id
-    WHERE l.org_id = NEW.org_id
-      AND l.entry_id = NEW.entry_id;
+    JOIN public.fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id
+    WHERE l.org_id = v_org_id AND l.entry_id = v_entry_id;
 
     IF v_line_count < 2 THEN
-        RAISE EXCEPTION 'ERR_LEDGER_MIN_LINES: entry % has % lines (min 2 required)', NEW.entry_id, v_line_count
-            USING ERRCODE = '23514';
+        RAISE EXCEPTION 'ERR_LEDGER_MIN_LINES: entry % has % lines', v_entry_id, v_line_count USING ERRCODE = '23514';
     END IF;
-
+    IF v_book_mismatch > 0 THEN
+        RAISE EXCEPTION 'ERR_LEDGER_BOOK_MISMATCH: entry %', v_entry_id USING ERRCODE = '23514';
+    END IF;
     IF v_synthetic_count > 0 THEN
-        RAISE EXCEPTION 'SYNTHETIC_ACCOUNT_POSTING: entry % posts to non-postable group account (60/62/76/90/91)', NEW.entry_id
-            USING ERRCODE = '23514';
+        RAISE EXCEPTION 'SYNTHETIC_ACCOUNT_POSTING: entry %', v_entry_id USING ERRCODE = '23514';
     END IF;
-
-    -- Инвариант I1a: замкнутый баланс балансовых счетов (01..99)
+    IF v_sens_true_count > 0 AND v_sens_false_count > 0 THEN
+        RAISE EXCEPTION 'ERR_SENSITIVE_ASYMMETRY: entry % mixes sensitive and non-sensitive legs', v_entry_id USING ERRCODE = '23514';
+    END IF;
     IF v_bal_dr <> v_bal_cr THEN
-        RAISE EXCEPTION 'ERR_I1A_BALANCE_MISMATCH: entry % balance Dr=% <> Cr=%', NEW.entry_id, v_bal_dr, v_bal_cr
-            USING ERRCODE = '23514';
+        RAISE EXCEPTION 'ERR_I1A_BALANCE_MISMATCH: entry % Dr=% <> Cr=%', v_entry_id, v_bal_dr, v_bal_cr USING ERRCODE = '23514';
+    END IF;
+    IF v_off_dr <> v_off_cr THEN
+        RAISE EXCEPTION 'ERR_I1B_OFFBALANCE_MISMATCH: entry % Dr=% <> Cr=%', v_entry_id, v_off_dr, v_off_cr USING ERRCODE = '23514';
     END IF;
 
-    -- Инвариант I1b: замкнутый баланс забалансовых счетов (001..011 через мост 000.OB)
-    IF v_off_dr <> v_off_cr THEN
-        RAISE EXCEPTION 'ERR_I1B_OFFBALANCE_MISMATCH: entry % off_balance Dr=% <> Cr=%', NEW.entry_id, v_off_dr, v_off_cr
-            USING ERRCODE = '23514';
+    IF v_entry.entry_kind = 'storno' AND v_entry.storno_scope = 'full' THEN
+        SELECT COALESCE(SUM(ABS(o.base_amount_minor)), 0) INTO v_orig_abs_sum
+        FROM public.fin_journal_line o WHERE o.org_id = v_org_id AND o.entry_id = v_entry.reversal_of_id;
+        IF v_storno_abs_sum <> v_orig_abs_sum THEN
+            RAISE EXCEPTION 'ERR_FULL_STORNO_INCOMPLETE: storno % sum % <> orig %', v_entry_id, v_storno_abs_sum, v_orig_abs_sum USING ERRCODE = '23514';
+        END IF;
+    END IF;
+
+    SELECT COUNT(*), COALESCE(SUM(p.base_amount_minor), 0) INTO v_pair_count, v_pair_sum
+    FROM public.fin_journal_corr_pair p WHERE p.org_id = v_org_id AND p.entry_id = v_entry_id;
+    IF v_pair_count > 0 AND v_pair_sum <> (v_bal_dr + v_off_dr) THEN
+        RAISE EXCEPTION 'ERR_CORR_PAIR_SUM_MISMATCH: entry % pair sum % <> debit %', v_entry_id, v_pair_sum, (v_bal_dr + v_off_dr) USING ERRCODE = '23514';
     END IF;
 
     RETURN NULL;
 END;
 $$;
-
--- Запрет дозаписи строк в уже запечатанную проводку (O(N) проверка ровно 1 раз при INSERT INTO fin_entry_seal):
-CREATE OR REPLACE FUNCTION public.fn_forbid_line_append_after_seal()
-RETURNS TRIGGER LANGUAGE plpgsql AS $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM public.fin_entry_seal s WHERE s.org_id = NEW.org_id AND s.entry_id = NEW.entry_id) THEN
-        RAISE EXCEPTION 'ERR_ENTRY_ALREADY_SEALED: cannot append lines to sealed entry %', NEW.entry_id USING ERRCODE = '55000';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER trg_fin_line_no_post_after_seal
-    BEFORE INSERT ON public.fin_journal_line
-    FOR EACH ROW EXECUTE FUNCTION public.fn_forbid_line_append_after_seal();
-
-CREATE CONSTRAINT TRIGGER trg_fin_journal_entry_balance_i1
-    AFTER INSERT ON public.fin_entry_seal
-    DEFERRABLE INITIALLY DEFERRED
-    FOR EACH ROW
-    EXECUTE FUNCTION public.fn_enforce_journal_entry_invariants();
+ALTER FUNCTION axioma.fn_enforce_journal_entry_dual_balance() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_enforce_journal_entry_dual_balance() FROM PUBLIC;
 ```
 
-#### SQLite 3 `STRICT` (Паттерн запечатывания `fin_entry_seal` + `DEFERRABLE` FK, `T12`)
-
-В SQLite отсутствует `CONSTRAINT TRIGGER ... DEFERRABLE`, но нативно поддерживаются `DEFERRABLE INITIALLY DEFERRED` внешние ключи. Каждая шапка `fin_journal_entry` ссылается отложенным FK на запись `fin_entry_seal(org_id, entry_id)`, которая вставляется `Ledger.post()` последним шагом пакета и запускает синхронную проверку всех уже вставленных строк:
-
-```sql
-CREATE TABLE fin_entry_seal (
-    org_id      TEXT    NOT NULL,
-    entry_id    TEXT    NOT NULL,
-    sealed_at   INTEGER NOT NULL,
-    PRIMARY KEY (org_id, entry_id),
-    FOREIGN KEY (org_id, entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT
-) STRICT;
-
--- В таблице fin_journal_entry объявляется обратный отложенный ключ:
--- FOREIGN KEY (org_id, seal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED
-
-CREATE TRIGGER trg_sqlite_fin_entry_seal_i1
-BEFORE INSERT ON fin_entry_seal
-FOR EACH ROW
-BEGIN
-    SELECT CASE
-        WHEN (SELECT COUNT(*) FROM fin_journal_line WHERE org_id = NEW.org_id AND entry_id = NEW.entry_id) < 2
-        THEN RAISE(ABORT, 'ERR_LEDGER_MIN_LINES')
-    END;
-
-    SELECT CASE
-        WHEN EXISTS (
-            SELECT 1 FROM fin_journal_line l
-            JOIN fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id
-            WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND av.is_postable = 0
-        )
-        THEN RAISE(ABORT, 'SYNTHETIC_ACCOUNT_POSTING')
-    END;
-
-    -- Инвариант I1a (balance)
-    SELECT CASE
-        WHEN COALESCE((
-            SELECT SUM(CASE WHEN l.side = 'debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END)
-            FROM fin_journal_line l
-            JOIN fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id
-            WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND av.account_class = 'balance'
-        ), 0) <> 0
-        THEN RAISE(ABORT, 'ERR_I1A_BALANCE_MISMATCH')
-    END;
-
-    -- Инвариант I1b (off_balance через 000.OB)
-    SELECT CASE
-        WHEN COALESCE((
-            SELECT SUM(CASE WHEN l.side = 'debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END)
-            FROM fin_journal_line l
-            JOIN fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id
-            WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND av.account_class = 'off_balance'
-        ), 0) <> 0
-        THEN RAISE(ABORT, 'ERR_I1B_OFFBALANCE_MISMATCH')
-    END;
-END;
-```
+В SQLite 3 `STRICT` (`0004.sql` §5.1–§5.2) идентичный набор проверок (`ERR_LEDGER_MIN_LINES`, `ERR_LEDGER_BOOK_MISMATCH`, `SYNTHETIC_ACCOUNT_POSTING`, `ERR_SENSITIVE_ASYMMETRY`, `ERR_I1A_BALANCE_MISMATCH`, `ERR_I1B_OFFBALANCE_MISMATCH`, `ERR_FULL_STORNO_INCOMPLETE`, `ERR_CORR_PAIR_SUM_MISMATCH`) исполняется триггером `BEFORE INSERT ON fin_entry_seal` в паре с запретом дозаписи строк и пар корреспонденции после печати (`trg_sqlite_fin_line_no_post_after_seal`, `trg_sqlite_fin_corr_pair_no_post_after_seal`).
 
 ---
 
-### 5.2 Потолок частичного и полного Красного сторно `I3` по всем 4 величинам `(amount_minor, base_amount_minor, nu_amount_minor, qty_micro)` (`ADR-020`)
+### 5.2 Немедленный O(1) потолок Красного и Чёрного сторно `I3` на `fin_storno_ceiling` (`OPUS-Z1-04..07, 17, 18`)
 
-На физическом уровне в `fin_journal_line` отсутствуют вычисляемые колонки `pr_amount_minor` / `vr_amount_minor` (`0` физических ПР/ВР колонок, балансовый ПБУ 18/02 № 121н), поэтому инвариант потолка `I3` проверяет ровно **4 хранимые величины** `(amount_minor, base_amount_minor, nu_amount_minor, qty_micro)`.
-
-#### PostgreSQL 19
+Вместо нестабильного под `REPEATABLE READ` рекомендательного замка и `O(N)` пересчёта `SUM(ABS(...))` по истории оба диалекта используют строковый счётчик **`fin_storno_ceiling`** (`REVOKE INSERT, UPDATE, DELETE FROM axioma_app` — мутируется исключительно `axioma_ledger_guard` через `ON CONFLICT (org_id, orig_line_id) DO UPDATE`, корректно сериализуясь через `EvalPlanQual` в `READ COMMITTED` и `40001` в `REPEATABLE READ`):
 
 ```sql
-CREATE OR REPLACE FUNCTION public.fn_enforce_red_storno_ceiling_i3()
-RETURNS TRIGGER LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION axioma.fn_enforce_red_storno_ceiling_i3()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
-    v_orig     RECORD;
-    v_cum_base NUMERIC;
-    v_cum_amt  NUMERIC;
-    v_cum_nu   NUMERIC;
-    v_cum_qty  NUMERIC;
+    v_entry     RECORD;
+    v_av        RECORD;
+    v_orig      RECORD;
+    v_cum_amt   BIGINT;
+    v_cum_base  BIGINT;
+    v_cum_nu    BIGINT;
+    v_cum_qty   BIGINT;
 BEGIN
+    SELECT id, entry_kind, storno_mode, reversal_of_id, occurred_on
+    INTO v_entry FROM public.fin_journal_entry WHERE org_id = NEW.org_id AND id = NEW.entry_id;
+
+    SELECT id, valid_from, valid_to
+    INTO v_av FROM public.fin_account_version WHERE org_id = NEW.org_id AND id = NEW.account_version_id;
+
+    -- Обычные строки обязаны попадать в активный интервал версии счёта [valid_from, valid_to);
+    -- строки сторно вправе разворачивать архивную историческую версию счёта (OPUS-Z1-18):
     IF NEW.storno_of_line_id IS NULL THEN
-        RETURN NULL;
+        IF v_entry.entry_kind = 'storno' THEN
+            RAISE EXCEPTION 'I3_STORNO_LINE_MISSING_TARGET: line % in storno entry %', NEW.id, NEW.entry_id USING ERRCODE = '23514';
+        END IF;
+        IF v_entry.occurred_on < v_av.valid_from OR (v_av.valid_to IS NOT NULL AND v_entry.occurred_on >= v_av.valid_to) THEN
+            RAISE EXCEPTION 'ERR_ACCOUNT_VERSION_OUT_OF_RANGE: occurred_on % outside [%, %)',
+                v_entry.occurred_on, v_av.valid_from, COALESCE(v_av.valid_to, 'infinity') USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
     END IF;
 
-    -- Сериализация конкурентных частичных сторно одной и той же исходной строки
-    PERFORM pg_advisory_xact_lock(hashtextextended(NEW.org_id || ':storno:' || NEW.storno_of_line_id, 0));
-
-    SELECT id, book_code, side, account_version_id, is_red_storno,
+    SELECT id, entry_id, book_code, side, account_version_id, currency,
+           party_id, contract_id, direction_id, article_id, dimension_set_id,
+           is_sensitive_entry, is_red_storno,
            amount_minor, base_amount_minor, nu_amount_minor, qty_micro
-    INTO v_orig
-    FROM public.fin_journal_line
-    WHERE org_id = NEW.org_id AND id = NEW.storno_of_line_id;
+    INTO v_orig FROM public.fin_journal_line WHERE org_id = NEW.org_id AND id = NEW.storno_of_line_id;
 
+    -- Единый код отказа до FK исключает оракул существования чужих чувствительных ULID (OPUS-Z1-17а):
     IF NOT FOUND OR v_orig.is_red_storno THEN
-        RAISE EXCEPTION 'I3_INVALID_STORNO_TARGET: line % cannot reference missing or storno line %',
-            NEW.id, NEW.storno_of_line_id USING ERRCODE = '23514';
+        RAISE EXCEPTION 'I3_INVALID_STORNO_TARGET: line % -> %', NEW.id, NEW.storno_of_line_id USING ERRCODE = '23514';
     END IF;
-
+    IF v_entry.entry_kind = 'storno' AND v_orig.entry_id <> v_entry.reversal_of_id THEN
+        RAISE EXCEPTION 'I3_STORNO_HEADER_LINE_MISMATCH: % <> %', v_orig.entry_id, v_entry.reversal_of_id USING ERRCODE = '23514';
+    END IF;
     IF NEW.book_code <> v_orig.book_code THEN
-        RAISE EXCEPTION 'I3_STORNO_BOOK_MISMATCH: storno line % book % <> original book %',
-            NEW.id, NEW.book_code, v_orig.book_code USING ERRCODE = '23514';
+        RAISE EXCEPTION 'I3_STORNO_BOOK_MISMATCH: % <> %', NEW.book_code, v_orig.book_code USING ERRCODE = '23514';
     END IF;
 
-    IF NEW.is_red_storno AND (NEW.side <> v_orig.side OR NEW.account_version_id <> v_orig.account_version_id) THEN
-        RAISE EXCEPTION 'I3_RED_STORNO_SIDE_MUTATION: red storno % must preserve original side and account',
-            NEW.id USING ERRCODE = '23514';
+    -- Запрет подмены валюты, чувствительности и аналитических субконто при сторно (OPUS-Z1-05):
+    IF NEW.currency <> v_orig.currency
+       OR NEW.is_sensitive_entry <> v_orig.is_sensitive_entry
+       OR NEW.party_id IS DISTINCT FROM v_orig.party_id
+       OR NEW.contract_id IS DISTINCT FROM v_orig.contract_id
+       OR NEW.direction_id IS DISTINCT FROM v_orig.direction_id
+       OR NEW.article_id IS DISTINCT FROM v_orig.article_id
+       OR NEW.dimension_set_id IS DISTINCT FROM v_orig.dimension_set_id THEN
+        RAISE EXCEPTION 'I3_STORNO_ANALYTIC_MUTATION: line % -> %', NEW.id, v_orig.id USING ERRCODE = '23514';
     END IF;
 
-    IF NEW.is_red_storno AND (
-        (v_orig.base_amount_minor >= 0 AND NEW.base_amount_minor > 0)
-        OR (v_orig.amount_minor >= 0 AND NEW.amount_minor > 0)
-        OR (v_orig.nu_amount_minor >= 0 AND NEW.nu_amount_minor > 0)
-        OR (v_orig.qty_micro >= 0 AND NEW.qty_micro > 0)
-    ) THEN
-        RAISE EXCEPTION 'I3_RED_STORNO_SIGN_VIOLATION: red storno % must have non-positive deltas against non-negative original %',
-            NEW.id, v_orig.id USING ERRCODE = '23514';
+    IF NEW.is_red_storno THEN
+        IF NEW.side <> v_orig.side OR NEW.account_version_id <> v_orig.account_version_id THEN
+            RAISE EXCEPTION 'I3_RED_STORNO_SIDE_MUTATION: line %', NEW.id USING ERRCODE = '23514';
+        END IF;
+    ELSE
+        -- Обратная проводка counter_entry обязана идти на противоположную сторону того же счёта (OPUS-Z1-06):
+        IF v_entry.entry_kind <> 'storno' OR v_entry.storno_mode <> 'counter_entry'
+           OR NEW.side = v_orig.side OR NEW.account_version_id <> v_orig.account_version_id THEN
+            RAISE EXCEPTION 'I3_COUNTER_ENTRY_SIDE_VIOLATION: line %', NEW.id USING ERRCODE = '23514';
+        END IF;
     END IF;
 
-    SELECT
-        COALESCE(SUM(ABS(base_amount_minor)), 0),
-        COALESCE(SUM(ABS(amount_minor)), 0),
-        COALESCE(SUM(ABS(nu_amount_minor)), 0),
-        COALESCE(SUM(ABS(qty_micro)), 0)
-    INTO v_cum_base, v_cum_amt, v_cum_nu, v_cum_qty
-    FROM public.fin_journal_line
-    WHERE org_id = NEW.org_id AND storno_of_line_id = v_orig.id;
+    INSERT INTO public.fin_storno_ceiling (
+        org_id, orig_line_id, book_code, cum_amount_minor, cum_base_minor, cum_nu_minor, cum_qty_micro, updated_at
+    ) VALUES (
+        NEW.org_id, v_orig.id, NEW.book_code,
+        ABS(NEW.amount_minor), ABS(NEW.base_amount_minor), ABS(NEW.nu_amount_minor), ABS(NEW.qty_micro), NEW.created_at
+    )
+    ON CONFLICT (org_id, orig_line_id) DO UPDATE SET
+        cum_amount_minor = public.fin_storno_ceiling.cum_amount_minor + EXCLUDED.cum_amount_minor,
+        cum_base_minor   = public.fin_storno_ceiling.cum_base_minor   + EXCLUDED.cum_base_minor,
+        cum_nu_minor     = public.fin_storno_ceiling.cum_nu_minor     + EXCLUDED.cum_nu_minor,
+        cum_qty_micro    = public.fin_storno_ceiling.cum_qty_micro    + EXCLUDED.cum_qty_micro,
+        updated_at       = EXCLUDED.updated_at
+    RETURNING cum_amount_minor, cum_base_minor, cum_nu_minor, cum_qty_micro
+    INTO v_cum_amt, v_cum_base, v_cum_nu, v_cum_qty;
 
     IF v_cum_base > ABS(v_orig.base_amount_minor)
        OR v_cum_amt > ABS(v_orig.amount_minor)
        OR v_cum_nu > ABS(v_orig.nu_amount_minor)
-       OR v_cum_qty > ABS(v_orig.qty_micro)
-    THEN
-        RAISE EXCEPTION 'I3_STORNO_OVERFLOW: cumulative storno (base=%, amt=%, nu=%, qty=%) exceeds original line %',
-            v_cum_base, v_cum_amt, v_cum_nu, v_cum_qty, v_orig.id
-            USING ERRCODE = '23514';
+       OR v_cum_qty > ABS(v_orig.qty_micro) THEN
+        RAISE EXCEPTION 'I3_STORNO_OVERFLOW: line % -> %', NEW.id, v_orig.id USING ERRCODE = '23514';
     END IF;
 
-    RETURN NULL;
+    RETURN NEW;
 END;
 $$;
+ALTER FUNCTION axioma.fn_enforce_red_storno_ceiling_i3() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_enforce_red_storno_ceiling_i3() FROM PUBLIC;
 
-CREATE CONSTRAINT TRIGGER trg_fin_journal_line_storno_i3
+CREATE TRIGGER trg_fin_journal_line_storno_i3
     AFTER INSERT ON public.fin_journal_line
-    DEFERRABLE INITIALLY DEFERRED
-    FOR EACH ROW
-    EXECUTE FUNCTION public.fn_enforce_red_storno_ceiling_i3();
-```
-
-#### SQLite 3 `STRICT`
-
-```sql
-CREATE TRIGGER trg_sqlite_fin_journal_line_storno_i3
-BEFORE INSERT ON fin_journal_line
-FOR EACH ROW
-WHEN NEW.storno_of_line_id IS NOT NULL
-BEGIN
-    SELECT CASE
-        WHEN NOT EXISTS (
-            SELECT 1 FROM fin_journal_line o
-            WHERE o.org_id = NEW.org_id
-              AND o.id = NEW.storno_of_line_id
-              AND o.book_code = NEW.book_code
-              AND o.is_red_storno = 0
-        )
-        THEN RAISE(ABORT, 'I3_INVALID_STORNO_TARGET')
-    END;
-
-    SELECT CASE
-        WHEN NEW.is_red_storno = 1 AND NOT EXISTS (
-            SELECT 1 FROM fin_journal_line o
-            WHERE o.org_id = NEW.org_id
-              AND o.id = NEW.storno_of_line_id
-              AND o.side = NEW.side
-              AND o.account_version_id = NEW.account_version_id
-        )
-        THEN RAISE(ABORT, 'I3_RED_STORNO_SIDE_MUTATION')
-    END;
-
-    SELECT CASE
-        WHEN NEW.is_red_storno = 1 AND EXISTS (
-            SELECT 1 FROM fin_journal_line o
-            WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id
-              AND (
-                  (o.base_amount_minor >= 0 AND NEW.base_amount_minor > 0)
-                  OR (o.amount_minor >= 0 AND NEW.amount_minor > 0)
-                  OR (o.nu_amount_minor >= 0 AND NEW.nu_amount_minor > 0)
-                  OR (o.qty_micro >= 0 AND NEW.qty_micro > 0)
-              )
-        )
-        THEN RAISE(ABORT, 'I3_RED_STORNO_SIGN_VIOLATION')
-    END;
-
-    SELECT CASE
-        WHEN (
-            COALESCE((SELECT SUM(ABS(s.base_amount_minor)) FROM fin_journal_line s
-                      WHERE s.org_id = NEW.org_id AND s.storno_of_line_id = NEW.storno_of_line_id), 0)
-            + ABS(NEW.base_amount_minor)
-        ) > ABS((SELECT o.base_amount_minor FROM fin_journal_line o
-                 WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id))
-        OR (
-            COALESCE((SELECT SUM(ABS(s.amount_minor)) FROM fin_journal_line s
-                      WHERE s.org_id = NEW.org_id AND s.storno_of_line_id = NEW.storno_of_line_id), 0)
-            + ABS(NEW.amount_minor)
-        ) > ABS((SELECT o.amount_minor FROM fin_journal_line o
-                 WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id))
-        OR (
-            COALESCE((SELECT SUM(ABS(s.nu_amount_minor)) FROM fin_journal_line s
-                      WHERE s.org_id = NEW.org_id AND s.storno_of_line_id = NEW.storno_of_line_id), 0)
-            + ABS(NEW.nu_amount_minor)
-        ) > ABS((SELECT o.nu_amount_minor FROM fin_journal_line o
-                 WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id))
-        OR (
-            COALESCE((SELECT SUM(ABS(s.qty_micro)) FROM fin_journal_line s
-                      WHERE s.org_id = NEW.org_id AND s.storno_of_line_id = NEW.storno_of_line_id), 0)
-            + ABS(NEW.qty_micro)
-        ) > ABS((SELECT o.qty_micro FROM fin_journal_line o
-                 WHERE o.org_id = NEW.org_id AND o.id = NEW.storno_of_line_id))
-        THEN RAISE(ABORT, 'I3_STORNO_OVERFLOW')
-    END;
-END;
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_red_storno_ceiling_i3();
 ```
 
 ---
 
-### 5.3 Защита неизменяемости `WORM Append-Only` (`INV-FIN-01`, 402-ФЗ)
+### 5.3 Защита неизменяемости `WORM Append-Only` (`BEFORE UPDATE OR DELETE` + `BEFORE TRUNCATE`, `OPUS-Z1-01`)
 
-Навешивается на все таблицы Главной книги (`fin_journal_entry`, `fin_journal_line` [с представлением-алиасом `fin_posting_line`], `fin_posting_group`, `fin_entry_seal`), аудита (`sys_audit_record`, `authz_read_audit`), журнала ИИ (`agt_events`) и актов уничтожения ПДн (`pii_destruction_act`):
+На каждой WORM-таблице (`fin_journal_entry`, `fin_journal_line`, `fin_journal_corr_pair`, `fin_entry_seal`, `fin_dimension_set`, `fin_dimension_set_entry`, `fin_settlement_batch`, `fin_settlement_leg`, `sys_audit_record`, `authz_read_audit`, `agt_events`, `pii_vault_destruction_act`) в PostgreSQL 19 устанавливается пара уникально именованных триггеров `BEFORE UPDATE OR DELETE FOR EACH ROW` и **`BEFORE TRUNCATE FOR EACH STATEMENT`**, а в SQLite `STRICT` — пара `BEFORE UPDATE` и `BEFORE DELETE`:
 
 ```sql
--- PostgreSQL 19:
-CREATE OR REPLACE FUNCTION public.fn_worm_append_only_guard()
+CREATE OR REPLACE FUNCTION axioma.fn_worm_append_only_guard()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
-    RAISE EXCEPTION 'ERR_WORM_IMMUTABLE: % on append-only table %.% is prohibited',
-        TG_OP, TG_TABLE_SCHEMA, TG_TABLE_NAME
-        USING ERRCODE = '55000';
+    RAISE EXCEPTION 'ERR_WORM_IMMUTABLE: % on append-only table %.% is strictly prohibited (402-FZ / INV-FIN-01)',
+        TG_OP, TG_TABLE_SCHEMA, TG_TABLE_NAME USING ERRCODE = '55000';
 END;
 $$;
+ALTER FUNCTION axioma.fn_worm_append_only_guard() OWNER TO aifina_owner;
 
 CREATE TRIGGER trg_worm_fin_journal_entry
     BEFORE UPDATE OR DELETE ON public.fin_journal_entry
-    FOR EACH ROW EXECUTE FUNCTION public.fn_worm_append_only_guard();
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
-CREATE TRIGGER trg_worm_fin_journal_line
-    BEFORE UPDATE OR DELETE ON public.fin_journal_line
-    FOR EACH ROW EXECUTE FUNCTION public.fn_worm_append_only_guard();
-
-CREATE TRIGGER trg_worm_sys_audit_record
-    BEFORE UPDATE OR DELETE ON public.sys_audit_record
-    FOR EACH ROW EXECUTE FUNCTION public.fn_worm_append_only_guard();
-
--- SQLite 3 STRICT (шаблон для каждой WORM-таблицы):
-CREATE TRIGGER trg_sqlite_worm_upd_fin_journal_line
-BEFORE UPDATE ON fin_journal_line
-BEGIN
-    SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE: UPDATE on fin_journal_line is prohibited');
-END;
-
-CREATE TRIGGER trg_sqlite_worm_del_fin_journal_line
-BEFORE DELETE ON fin_journal_line
-BEGIN
-    SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE: DELETE on fin_journal_line is prohibited');
-END;
+CREATE TRIGGER trg_worm_fin_journal_entry_trunc
+    BEFORE TRUNCATE ON public.fin_journal_entry
+    FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 ```
-
-Для шапок первичных документов (`doc_header` / `doc_primary_header`) действует монотонный замок проведённого состояния: после `status = 'POSTED'` запрещено любое изменение сумм, дат, контрагента или возврат в `'DRAFT'` — разрешён только однократный переход статуса в `'REVERSED'` или `'SUPERSEDED_BY_ADJUSTMENT'`.
 
 ---
 
-### 5.4 Битемпоральная целостность полуинтервалов `[valid_from, valid_to)` (`GiST EXCLUDE` ↔ SQLite `T11`)
+### 5.4 Без-сентинельная битемпоральная целостность `[valid_from, valid_to)` (`superseded_at` + `superseded_by_id`, `0003.sql` ↔ `0004.sql`)
 
-Все темпоральные таблицы (`TemporalColumns`: `id`, `valid_from`, `valid_to`, `recorded_at`, `superseded_by_id`) объявляют внешний ключ **`superseded_by_id REFERENCES <table>(id) DEFERRABLE INITIALLY DEFERRED`** и обновляются исключительно операцией `TemporalRepository.supersede()` в детерминированном порядке **без дедлока**: (1) `UPDATE <table> SET superseded_by_id = :new_ulid WHERE id = :old_ulid AND superseded_by_id IS NULL` (`V1` немедленно покидает частичный индекс `WHERE superseded_by_id IS NULL`, а отложенный FK ждёт `COMMIT`), затем (2) `INSERT INTO <table> (id, ..., superseded_by_id) VALUES (:new_ulid, ..., NULL)`, затем (3) `COMMIT` (мутация бизнес-колонок запрещена линтом `AxiomaNoTemporalUpdate`).
+Все темпоральные таблицы (`TemporalColumns`) несут согласованную пару **`superseded_by_id TEXT`** (для совместимости с `erp-sdk`) и **`superseded_at BIGINT`** (точная метка вытеснения для реконструкции состояния знаний `knowledge_at`, `OPUS-Z1-10`) с инвариантом `CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL))` и **составным тенантным отложенным ключом** `FOREIGN KEY (org_id, superseded_by_id) REFERENCES <table> (org_id, id) DEFERRABLE INITIALLY DEFERRED` (`OPUS-Z3-18`).
 
-#### PostgreSQL 19 (`btree_gist` `EXCLUDE` + `DEFERRABLE INITIALLY DEFERRED` FK)
+Порядок `TemporalRepository.supersede()` без дедлока:
+1. `UPDATE <table> SET superseded_by_id = :v2_id, superseded_at = :now_ms WHERE org_id = :org_id AND id = :v1_id AND superseded_by_id IS NULL` (`V1` немедленно покидает частичный индекс `WHERE superseded_by_id IS NULL`, отложенный FK ждёт `COMMIT`).
+2. `INSERT INTO <table> (..., superseded_at, superseded_by_id) VALUES (..., NULL, NULL)` (при расщеплении интервала вставляются `V1_head` и `V2_tail`, а `V1.superseded_by_id` указывает на ведущий узел `V2_tail`).
+3. `COMMIT`.
+
+#### PostgreSQL 19 (Без-сентинельный `daterange` / `int8range` через `axioma.parse_iso_date` + `to_jsonb` supersede guard)
 
 ```sql
--- Календарная темпоральная ось YYYY-MM-DD (совпадает с живым erp-sdk StorageType.text в fin_account_version и fa_asset_revision):
+-- Передача NULL верхним пределом daterange создаёт нативный открытый луч [valid_from,) без сентинела '9999-12-31':
 ALTER TABLE public.fin_account_version
     ADD CONSTRAINT excl_fin_account_version_active_slice
     EXCLUDE USING gist (
         org_id WITH =,
         account_id WITH =,
-        daterange(valid_from::date, COALESCE(valid_to::date, 'infinity'::date), '[)') WITH &&
+        daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&
     )
     WHERE (superseded_by_id IS NULL);
 
--- Пример для календарной битемпоральной таблицы ревизий ОС (ФСБУ 6/2020):
-ALTER TABLE public.fa_asset_revision
-    ADD CONSTRAINT excl_fa_asset_revision_active_slice
-    EXCLUDE USING gist (
-        org_id WITH =,
-        asset_id WITH =,
-        daterange(valid_from::date, COALESCE(valid_to::date, 'infinity'::date), '[)') WITH &&
-    )
-    WHERE (superseded_by_id IS NULL);
+CREATE OR REPLACE FUNCTION axioma.fn_enforce_temporal_supersede_only()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE
+    v_old_stripped JSONB := (to_jsonb(OLD) - 'superseded_by_id') - 'superseded_at';
+    v_new_stripped JSONB := (to_jsonb(NEW) - 'superseded_by_id') - 'superseded_at';
+BEGIN
+    IF OLD.superseded_by_id IS NOT NULL
+       OR NEW.superseded_by_id IS NULL
+       OR NEW.superseded_at IS NULL
+       OR v_old_stripped <> v_new_stripped THEN
+        RAISE EXCEPTION 'ERR_TEMPORAL_UPDATE_FORBIDDEN: only superseded_by_id + superseded_at (NULL -> value) may change on %.%',
+            TG_TABLE_SCHEMA, TG_TABLE_NAME USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END;
+$$;
 ```
 
-#### SQLite 3 `STRICT` (Триггер полуинтервалов `[valid_from, valid_to)` + `DEFERRABLE INITIALLY DEFERRED` FK)
+#### SQLite 3 `STRICT` (Без-сентинельная проверка `IS NULL OR <` + полноколонный `IS NOT` из `_TemporalDialect`, `OPUS-Z1-11/12`)
 
 ```sql
 CREATE TRIGGER trg_sqlite_fin_account_version_no_overlap
@@ -785,34 +816,42 @@ FOR EACH ROW
 WHEN NEW.superseded_by_id IS NULL
 BEGIN
     SELECT CASE
-        WHEN NEW.valid_to IS NOT NULL AND NEW.valid_to <= NEW.valid_from
-        THEN RAISE(ABORT, 'ERR_TEMPORAL_INVALID_INTERVAL')
-    END;
-
-    SELECT CASE
         WHEN EXISTS (
             SELECT 1 FROM fin_account_version existing
             WHERE existing.org_id = NEW.org_id
               AND existing.account_id = NEW.account_id
               AND existing.superseded_by_id IS NULL
-              AND NEW.valid_from < COALESCE(existing.valid_to, '9999-12-31')
-              AND existing.valid_from < COALESCE(NEW.valid_to, '9999-12-31')
+              AND (existing.valid_to IS NULL OR NEW.valid_from < existing.valid_to)
+              AND (NEW.valid_to IS NULL OR existing.valid_from < NEW.valid_to)
         )
         THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01')
     END;
 END;
 
--- Разрешено обновлять ТОЛЬКО колонку superseded_by_id с NULL на ненулевой ULID при supersede():
-CREATE TRIGGER trg_sqlite_fin_account_version_immutable_cols
+CREATE TRIGGER trg_sqlite_fin_account_version_supersede_only
 BEFORE UPDATE ON fin_account_version
 FOR EACH ROW
 WHEN OLD.superseded_by_id IS NOT NULL
   OR NEW.superseded_by_id IS NULL
-  OR NEW.org_id <> OLD.org_id
-  OR NEW.account_id <> OLD.account_id
-  OR NEW.valid_from <> OLD.valid_from
-  OR COALESCE(NEW.valid_to, '') <> COALESCE(OLD.valid_to, '')
-  OR NEW.name_i18n <> OLD.name_i18n
+  OR NEW.superseded_at IS NULL
+  OR NEW.id IS NOT OLD.id
+  OR NEW.org_id IS NOT OLD.org_id
+  OR NEW.account_id IS NOT OLD.account_id
+  OR NEW.code IS NOT OLD.code
+  OR NEW.name_i18n IS NOT OLD.name_i18n
+  OR NEW.parent_path IS NOT OLD.parent_path
+  OR NEW.account_class IS NOT OLD.account_class
+  OR NEW.account_kind IS NOT OLD.account_kind
+  OR NEW.is_postable IS NOT OLD.is_postable
+  OR NEW.disallow_negative_balance IS NOT OLD.disallow_negative_balance
+  OR NEW.is_tax_tracked_nu IS NOT OLD.is_tax_tracked_nu
+  OR NEW.fx_reval_mode IS NOT OLD.fx_reval_mode
+  OR NEW.pbu18_category IS NOT OLD.pbu18_category
+  OR NEW.subkonto_schema IS NOT OLD.subkonto_schema
+  OR NEW.valid_from IS NOT OLD.valid_from
+  OR NEW.valid_to IS NOT OLD.valid_to
+  OR NEW.recorded_at IS NOT OLD.recorded_at
+  OR NEW.created_at IS NOT OLD.created_at
 BEGIN
     SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN');
 END;

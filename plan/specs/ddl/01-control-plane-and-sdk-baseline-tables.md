@@ -12,24 +12,24 @@
 ```mermaid
 erDiagram
     cp_partner_firm ||--o{ cp_partner_staff : "employs (staff_epoch <1s revoke)"
-    cp_partner_staff ||--o{ cp_partner_pool_assignment : "assigned to 4 conveyor pools"
-    cp_partner_firm ||--o{ cp_partner_client_grant : "sponsors / services (L0 -> L1/L2)"
+    cp_partner_staff ||--o{ cp_partner_pool_assignment : "conveyor pools (assignment_epoch)"
+    cp_partner_firm ||--o{ cp_partner_client_grant : "services (engagement_epoch handover)"
     cp_partner_firm ||--o{ cp_partner_client_radar : "aggregates 500 orgs (<80ms p95)"
-    cp_tenant_account ||--o{ cp_org_placement : "owns L2 orgs"
-    cp_pod_catalog ||--o{ cp_org_placement : "hosts"
-    cp_org_placement ||--o{ cp_mode_migration_job : "evacuates (1.5-4s fence)"
-    cp_org_placement ||--|| cp_runtime_authority_ledger : "fences PITR"
-    cp_org_placement ||--|| cp_entitlement_cache : "caches .axlic 3-plane"
+    cp_tenant_account ||--|| cp_account_entitlement : "tracks .axlic seq & paid_through_period"
+    cp_tenant_account ||--o{ cp_tenant_placement : "owns L2 orgs (placement_epoch)"
+    cp_pod_catalog ||--o{ cp_tenant_placement : "hosts"
+    cp_tenant_placement ||--o{ cp_mode_migration_job : "evacuates (WAL LSN + XOR digest <=4s)"
+    cp_tenant_placement ||--|| cp_runtime_authority_ledger : "fences PITR & doc HWM"
 ```
 
-### 1.1 DDL всех 11 таблиц схемы `aifina_cp`
+### 1.1 DDL всех 11 таблиц схемы `aifina_cp` и монотонные триггеры эпох (`OPUS-Z7-01..18`)
 
 ```sql
 CREATE SCHEMA IF NOT EXISTS aifina_cp AUTHORIZATION aifina_cp_owner;
 GRANT USAGE ON SCHEMA aifina_cp TO aifina_cp_runtime;
 
 -- =============================================================================
--- 1. L1 Client Account / Holding (граница владения бизнеса и консолидации)
+-- 1. L1 Client Account / Holding (граница владения бизнеса, квот и консолидации)
 -- =============================================================================
 CREATE TABLE aifina_cp.cp_tenant_account (
     id                          TEXT COLLATE "C" PRIMARY KEY, -- 26-char ULID
@@ -39,8 +39,6 @@ CREATE TABLE aifina_cp.cp_tenant_account (
     tier_plan                   TEXT COLLATE "C" NOT NULL
         CHECK (tier_plan IN ('START', 'STANDARD', 'PRO', 'HOLDING', 'ENTERPRISE')),
     holding_affinity_hex        TEXT COLLATE "C",             -- Ключ колокации всех ЮЛ холдинга в одной БД aifina_acc_<hex>
-    status                      TEXT COLLATE "C" NOT NULL
-        CHECK (status IN ('ACTIVE', 'GRACE_RW', 'READ_ONLY_EXPIRED', 'SUSPENDED')),
     created_at                  TIMESTAMPTZ      NOT NULL DEFAULT now(),
     updated_at                  TIMESTAMPTZ      NOT NULL DEFAULT now()
 );
@@ -66,9 +64,10 @@ CREATE TABLE aifina_cp.cp_pod_catalog (
 );
 
 -- =============================================================================
--- 3. Маршрутизация организаций L2 (core_organization.id -> Pod + placement_epoch)
+-- 3. Маршрутизация и фенсинг организаций L2 (cp_tenant_placement + алиас cp_org_placement, OPUS-Z7-01..03, 17)
+-- Единственная точка линеаризации переезда: CAS по placement_epoch через SECURITY DEFINER cp_cas_placement()!
 -- =============================================================================
-CREATE TABLE aifina_cp.cp_org_placement (
+CREATE TABLE aifina_cp.cp_tenant_placement (
     org_id                      TEXT COLLATE "C" PRIMARY KEY, -- Равен core_organization.id (26-char ULID)
     tenant_account_id           TEXT COLLATE "C" NOT NULL
         REFERENCES aifina_cp.cp_tenant_account (id) ON DELETE RESTRICT,
@@ -76,23 +75,30 @@ CREATE TABLE aifina_cp.cp_org_placement (
         REFERENCES aifina_cp.cp_pod_catalog (pod_id) ON DELETE RESTRICT,
     db_name                     TEXT COLLATE "C" NOT NULL,
     affinity_bucket             INTEGER          NOT NULL DEFAULT 0 CHECK (affinity_bucket BETWEEN 0 AND 1023),
+    quota_rank                  INTEGER          NOT NULL DEFAULT 100 CHECK (quota_rank >= 1), -- Детерминированный выбор при даунгрейде maxActiveOrgs (OPUS-Z7-17)
     placement_epoch             BIGINT           NOT NULL DEFAULT 1 CHECK (placement_epoch >= 1),
-    placement_state             TEXT COLLATE "C" NOT NULL
-        CHECK (placement_state IN ('ACTIVE', 'MIGRATING_FENCED', 'EVACUATED', 'ARCHIVED')),
+    freeze_state                TEXT COLLATE "C" NOT NULL DEFAULT 'ACTIVE'
+        CHECK (freeze_state IN ('ACTIVE', 'MIGRATING_FENCED', 'EVACUATED', 'ARCHIVED')),
     approx_fin_lines            BIGINT           NOT NULL DEFAULT 0,
     approx_storage_bytes        BIGINT           NOT NULL DEFAULT 0,
     updated_at                  TIMESTAMPTZ      NOT NULL DEFAULT now()
 );
-CREATE INDEX cp_org_placement_tenant_idx ON aifina_cp.cp_org_placement (tenant_account_id, org_id);
-CREATE INDEX cp_org_placement_pod_idx    ON aifina_cp.cp_org_placement (pod_id, placement_state);
+CREATE INDEX cp_tenant_placement_acct_idx ON aifina_cp.cp_tenant_placement (tenant_account_id, quota_rank, org_id);
+CREATE INDEX cp_tenant_placement_pod_idx  ON aifina_cp.cp_tenant_placement (pod_id, freeze_state);
+
+-- Представление совместимости cp_org_placement:
+CREATE OR REPLACE VIEW aifina_cp.cp_org_placement AS
+SELECT org_id, tenant_account_id, pod_id, db_name, affinity_bucket, quota_rank,
+       placement_epoch, freeze_state AS placement_state, approx_fin_lines, approx_storage_bytes, updated_at
+FROM aifina_cp.cp_tenant_placement;
 
 -- =============================================================================
--- 4. Журнал онлайн-эвакуации тенантов (Online ModeMigration, окно заморозки <= 4 с)
+-- 4. Журнал онлайн-эвакуации тенантов (Online ModeMigration <= 4 с: WAL LSN + XOR digest, OPUS-Z7-01..03)
 -- =============================================================================
 CREATE TABLE aifina_cp.cp_mode_migration_job (
     id                          TEXT COLLATE "C" PRIMARY KEY,
     org_id                      TEXT COLLATE "C" NOT NULL
-        REFERENCES aifina_cp.cp_org_placement (org_id) ON DELETE RESTRICT,
+        REFERENCES aifina_cp.cp_tenant_placement (org_id) ON DELETE RESTRICT,
     migration_kind              TEXT COLLATE "C" NOT NULL
         CHECK (migration_kind IN (
             'SHARED_TO_DEDICATED', 'DEDICATED_TO_SHARED',
@@ -102,7 +108,8 @@ CREATE TABLE aifina_cp.cp_mode_migration_job (
     target_pod_id               TEXT COLLATE "C" REFERENCES aifina_cp.cp_pod_catalog (pod_id),
     source_epoch                BIGINT           NOT NULL,
     target_epoch                BIGINT           NOT NULL CHECK (target_epoch = source_epoch + 1),
-    snapshot_digest             TEXT COLLATE "C",             -- SHA-256 канонического конверта mode-migration/1
+    snapshot_digest             TEXT COLLATE "C",             -- Инкрементальный XOR-коммутативный SHA-256 (O(1) сверка в окне <=4 с!)
+    cutoff_wal_lsn              TEXT COLLATE "C",             -- pg_current_wal_insert_lsn() под эксклюзивным pg_advisory_xact_lock('org:'||org_id)
     cutoff_cdc_seq              BIGINT,
     ledger_dr_cr_verified       BOOLEAN          NOT NULL DEFAULT FALSE,
     state                       TEXT COLLATE "C" NOT NULL
@@ -112,6 +119,10 @@ CREATE TABLE aifina_cp.cp_mode_migration_job (
     completed_at                TIMESTAMPTZ,
     error_detail                TEXT
 );
+-- Исключает запуск двух конкурирующих оркестраторов на одну организацию (OPUS-Z7-03):
+CREATE UNIQUE INDEX cp_mode_migration_one_active_uq
+    ON aifina_cp.cp_mode_migration_job (org_id)
+    WHERE state IN ('SEEDING', 'CDC_CATCHUP', 'WRITE_FENCED_CUTOVER');
 CREATE INDEX cp_mode_migration_org_idx ON aifina_cp.cp_mode_migration_job (org_id, started_at DESC);
 
 -- =============================================================================
@@ -126,7 +137,7 @@ CREATE TABLE aifina_cp.cp_partner_firm (
     dtcg_brand_tokens_jcs       TEXT COLLATE "C" NOT NULL DEFAULT '{}', -- Проверенные WCAG AA oklch токены
     wholesale_tariffler_sub_id  TEXT COLLATE "C",
     affinity_bucket             INTEGER          NOT NULL CHECK (affinity_bucket BETWEEN 0 AND 1023),
-    staff_epoch                 BIGINT           NOT NULL DEFAULT 1 CHECK (staff_epoch >= 1), -- < 1s глобальный отзыв уволенного бухгалтера
+    staff_epoch                 BIGINT           NOT NULL DEFAULT 1 CHECK (staff_epoch >= 1), -- Атомарный staff_epoch + 1 (< 1s глобальный отзыв)
     status                      TEXT COLLATE "C" NOT NULL
         CHECK (status IN ('ACTIVE', 'SUSPENDED', 'TERMINATED')),
     created_at                  TIMESTAMPTZ      NOT NULL DEFAULT now(),
@@ -134,7 +145,7 @@ CREATE TABLE aifina_cp.cp_partner_firm (
 );
 
 -- =============================================================================
--- 5a. Штатные сотрудники бухфирмы L0 и пуловые назначения 4 участков (ADR-011, S04.01 §4)
+-- 5a. Штатные сотрудники L0 и пуловые назначения с assignment_epoch (OPUS-Z5-20, OPUS-Z7-08)
 -- =============================================================================
 CREATE TABLE aifina_cp.cp_partner_staff (
     id                          TEXT COLLATE "C" PRIMARY KEY,
@@ -143,6 +154,7 @@ CREATE TABLE aifina_cp.cp_partner_staff (
     identity_id                 TEXT COLLATE "C" NOT NULL,
     conveyor_role               TEXT COLLATE "C" NOT NULL
         CHECK (conveyor_role IN ('PRIMARY_OPERATOR', 'PAYROLL_SPECIALIST', 'TAX_REVIEWER', 'LEAD_ACCOUNTANT')),
+    assignment_epoch            BIGINT           NOT NULL DEFAULT 1 CHECK (assignment_epoch >= 1), -- Инкрементируется при переводе между пулами без увольнения!
     status                      TEXT COLLATE "C" NOT NULL DEFAULT 'ACTIVE'
         CHECK (status IN ('ACTIVE', 'SUSPENDED', 'TERMINATED')),
     revoked_at                  TIMESTAMPTZ,
@@ -160,16 +172,19 @@ CREATE TABLE aifina_cp.cp_partner_pool_assignment (
         REFERENCES aifina_cp.cp_partner_staff (id) ON DELETE CASCADE,
     pool_code                   TEXT COLLATE "C" NOT NULL, -- Пул клиентских баз (1..500 org_id) без дублирования в authz_user_role
     client_org_id               TEXT COLLATE "C"
-        REFERENCES aifina_cp.cp_org_placement (org_id) ON DELETE CASCADE,
+        REFERENCES aifina_cp.cp_tenant_placement (org_id) ON DELETE CASCADE,
     conveyor_role               TEXT COLLATE "C" NOT NULL
         CHECK (conveyor_role IN ('PRIMARY_OPERATOR', 'PAYROLL_SPECIALIST', 'TAX_REVIEWER', 'LEAD_ACCOUNTANT')),
+    assignment_epoch            BIGINT           NOT NULL DEFAULT 1 CHECK (assignment_epoch >= 1),
+    engagement_epoch            BIGINT           NOT NULL DEFAULT 1 CHECK (engagement_epoch >= 1), -- Связка с cp_partner_client_grant для погашения прав при Handover
+    is_active                   BOOLEAN          NOT NULL DEFAULT TRUE,
     created_at                  TIMESTAMPTZ      NOT NULL DEFAULT now()
 );
 CREATE INDEX cp_partner_pool_staff_org_idx
-    ON aifina_cp.cp_partner_pool_assignment (partner_firm_id, staff_id, client_org_id);
+    ON aifina_cp.cp_partner_pool_assignment (partner_firm_id, staff_id, is_active, client_org_id);
 
 -- =============================================================================
--- 6. Контракт обслуживания L0 -> L1/L2, МЧД уполномоченной бухгалтерии и 1-клик Handover
+-- 6. Контракт обслуживания L0 -> L1/L2, МЧД и 1-клик Client Handover (engagement_epoch, OPUS-Z5-22)
 -- =============================================================================
 CREATE TABLE aifina_cp.cp_partner_client_grant (
     id                          TEXT COLLATE "C" PRIMARY KEY,
@@ -178,18 +193,18 @@ CREATE TABLE aifina_cp.cp_partner_client_grant (
     tenant_account_id           TEXT COLLATE "C" NOT NULL
         REFERENCES aifina_cp.cp_tenant_account (id) ON DELETE RESTRICT,
     org_id                      TEXT COLLATE "C" NOT NULL
-        REFERENCES aifina_cp.cp_org_placement (org_id) ON DELETE RESTRICT,
+        REFERENCES aifina_cp.cp_tenant_placement (org_id) ON DELETE RESTRICT,
     workspace_mode              TEXT COLLATE "C" NOT NULL
         CHECK (workspace_mode IN ('COLLABORATIVE', 'DIRECTOR_READONLY', 'OUTSOURCER_ONLY')),
     funding_mode                TEXT COLLATE "C" NOT NULL
         CHECK (funding_mode IN ('direct', 'self_pay')),
-    mchd_registry_guid          TEXT COLLATE "C",             -- Обязателен для отправки ТКС с шлюза L0 (ст. 86 НК РФ)
-    conveyor_pools_json         JSONB            NOT NULL DEFAULT '{}'::jsonb, -- PRIMARY_OPERATOR / PAYROLL_SPECIALIST / TAX_REVIEWER / LEAD_ACCOUNTANT
-    engagement_epoch            BIGINT           NOT NULL DEFAULT 1 CHECK (engagement_epoch >= 1),
+    mchd_registry_guid          TEXT COLLATE "C",             -- При Handover создаёт задачу MCHD_REVOKE_PENDING у владельца!
+    conveyor_pools_json         JSONB            NOT NULL DEFAULT '{}'::jsonb,
+    engagement_epoch            BIGINT           NOT NULL DEFAULT 1 CHECK (engagement_epoch >= 1), -- Инкремент при Handover мгновенно гасит agt_autonomy_grants и токены TX2!
     staff_epoch_snapshot        BIGINT           NOT NULL DEFAULT 1,
     status                      TEXT COLLATE "C" NOT NULL
         CHECK (status IN ('ACTIVE', 'TERMINATED_BY_CLIENT_HANDOVER', 'TERMINATED_BY_PARTNER')),
-    handover_grace_until        TIMESTAMPTZ,                  -- +14 дней GRACE_RW при одностороннем разрыве клиентом
+    handover_grace_until        TIMESTAMPTZ,                  -- +14 дней GRACE при одностороннем разрыве клиентом
     created_at                  TIMESTAMPTZ      NOT NULL DEFAULT now(),
     terminated_at               TIMESTAMPTZ
 );
@@ -200,27 +215,27 @@ CREATE INDEX cp_partner_grant_firm_idx
     ON aifina_cp.cp_partner_client_grant (partner_firm_id, status, org_id);
 
 -- =============================================================================
--- 7. Межбазовая Read-проекция «Радар 500 клиентов» (SLA p95 < 80 мс, ~210 КБ на 500 баз)
+-- 7. Межбазовая Read-проекция «Радар 500 клиентов» (SLA p95 < 80 мс, 0 сырых ПДн)
 -- =============================================================================
 CREATE TABLE aifina_cp.cp_partner_client_radar (
     partner_firm_id             TEXT COLLATE "C" NOT NULL
         REFERENCES aifina_cp.cp_partner_firm (id) ON DELETE CASCADE,
     org_id                      TEXT COLLATE "C" NOT NULL
-        REFERENCES aifina_cp.cp_org_placement (org_id) ON DELETE CASCADE,
+        REFERENCES aifina_cp.cp_tenant_placement (org_id) ON DELETE CASCADE,
     org_display_name            TEXT             NOT NULL,
     tax_regime_code             TEXT COLLATE "C" NOT NULL,
     is_archived                 BOOLEAN          NOT NULL DEFAULT FALSE,
     urgency_score               INTEGER          NOT NULL DEFAULT 0,
-    source_hlc                  TEXT COLLATE "C" NOT NULL,    -- Защита от переупорядочивания outbox-сигналов
+    source_hlc                  TEXT COLLATE "C" NOT NULL,
     bank_statement_lag_days     INTEGER          NOT NULL DEFAULT 0,
     ens_free_saldo_minor        BIGINT           NOT NULL DEFAULT 0,
     unposted_edo_ocr_count      INTEGER          NOT NULL DEFAULT 0,
-    payroll_next_ens_due_on     TEXT COLLATE "C",             -- YYYY-MM-DD (окна 25/28, 3/5, 34/13)
-    fns_demand_min_workdays     INTEGER,                      -- Счётчик 6 р.д. квитанции п. 5.1 ст. 23 НК РФ
-    usn_20m_threshold_bps       INTEGER          NOT NULL DEFAULT 0, -- 7500 = жёлтый (15M), 9000 = красный (18M из 20M ₽)
+    payroll_next_ens_due_on     TEXT COLLATE "C",
+    fns_demand_min_workdays     INTEGER,
+    usn_20m_threshold_bps       INTEGER          NOT NULL DEFAULT 0,
     preclose_light              TEXT COLLATE "C" NOT NULL DEFAULT 'GREEN'
         CHECK (preclose_light IN ('GREEN', 'YELLOW', 'RED')),
-    mtd_uho_count               INTEGER          NOT NULL DEFAULT 0, -- Хозяйственные операции месяца для биллинга аутсорсера
+    mtd_uho_count               INTEGER          NOT NULL DEFAULT 0,
     updated_at                  TIMESTAMPTZ      NOT NULL DEFAULT now(),
     PRIMARY KEY (partner_firm_id, org_id)
 );
@@ -228,19 +243,21 @@ CREATE INDEX cp_partner_radar_board_covering_idx
     ON aifina_cp.cp_partner_client_radar (partner_firm_id, is_archived, urgency_score DESC, org_id);
 
 -- =============================================================================
--- 8. Внешний крипто-анкер RuntimeAuthority против PITR Split-Brain и DR-зомби (ADR-015, ADR-071)
--- При DR-промоушене нового писателя Control Plane атомарно меняет active_writer_lineage_id
--- и инкрементирует expected_writer_epoch + 1: старый «зомби»-инстанс мгновенно отсекается
--- по несовпадению пары (active_writer_lineage_id, expected_writer_epoch) в RuntimeAuthorityToken!
+-- 8. Внешний крипто-анкер RuntimeAuthority против PITR Split-Brain, фантомных подов и отката нумераторов (OPUS-Z7-04..06)
 -- =============================================================================
 CREATE TABLE aifina_cp.cp_runtime_authority_ledger (
     org_id                      TEXT COLLATE "C" PRIMARY KEY
-        REFERENCES aifina_cp.cp_org_placement (org_id) ON DELETE RESTRICT,
-    active_writer_lineage_id    TEXT COLLATE "C" NOT NULL,    -- Активный UUID линии жизни БД писателя (отсекает зомби-инстансы при DR!)
-    previous_writer_lineage_id  TEXT COLLATE "C",             -- Предыдущий lineage_id до DR writer promotion / перевыпуска клона
+        REFERENCES aifina_cp.cp_tenant_placement (org_id) ON DELETE RESTRICT,
+    pod_id                      TEXT COLLATE "C" NOT NULL
+        REFERENCES aifina_cp.cp_pod_catalog (pod_id) ON DELETE RESTRICT,
+    placement_epoch             BIGINT           NOT NULL DEFAULT 1 CHECK (placement_epoch >= 1), -- Блокирует выдачу токенов на PITR-восстановленном старом поде (OPUS-Z7-05)!
+    active_writer_lineage_id    TEXT COLLATE "C" NOT NULL,
+    previous_writer_lineage_id  TEXT COLLATE "C",
     expected_writer_epoch       BIGINT           NOT NULL DEFAULT 1 CHECK (expected_writer_epoch >= 1),
+    effect_lease_epoch          BIGINT           NOT NULL DEFAULT 1 CHECK (effect_lease_epoch >= 1), -- Инкрементируется перед WRITE_FENCED_CUTOVER (OPUS-Z7-04)
     high_water_effect_seq       BIGINT           NOT NULL DEFAULT 0 CHECK (high_water_effect_seq >= 0),
     high_water_journal_seq      BIGINT           NOT NULL DEFAULT 0 CHECK (high_water_journal_seq >= 0),
+    high_water_doc_number_jcs   TEXT COLLATE "C" NOT NULL DEFAULT '{}', -- Верхняя марка номеров УПД/СФ/ПП по (doc_type, fiscal_year) против дублей при DR (OPUS-Z7-06)!
     high_water_hlc              TEXT COLLATE "C" NOT NULL,
     fenced_pitr_quarantine      BOOLEAN          NOT NULL DEFAULT FALSE,
     last_dr_promoted_at         TIMESTAMPTZ,
@@ -249,28 +266,45 @@ CREATE TABLE aifina_cp.cp_runtime_authority_ledger (
 );
 
 -- =============================================================================
--- 9. Кэш 3 плоскостей лицензирования AxiomaEntitlementEnvelope v1 (.axlic, ADR-014)
+-- 9. Аккаунтный реестр лицензирования cp_account_entitlement (.axlic v1: paid_through_period + slot_paid_through_jcs, OPUS-Z7-14..18)
+-- Уровень аккаунта L1 исключает обход envelopeSeq между организациями A и B!
 -- =============================================================================
-CREATE TABLE aifina_cp.cp_entitlement_cache (
-    org_id                      TEXT COLLATE "C" PRIMARY KEY
-        REFERENCES aifina_cp.cp_org_placement (org_id) ON DELETE CASCADE,
-    tenant_account_id           TEXT COLLATE "C" NOT NULL
+CREATE TABLE aifina_cp.cp_account_entitlement (
+    tenant_account_id           TEXT COLLATE "C" PRIMARY KEY
         REFERENCES aifina_cp.cp_tenant_account (id) ON DELETE CASCADE,
-    last_accepted_envelope_seq  BIGINT           NOT NULL DEFAULT 0 CHECK (last_accepted_envelope_seq >= 0), -- Строгий анти-откат payload.envelopeSeq (отказ при <, NOOP при == с тем же хешем)
-    envelope_jcs                TEXT COLLATE "C" NOT NULL,    -- Канонический RFC 8785 JCS конверт
+    last_accepted_envelope_seq  BIGINT           NOT NULL DEFAULT 0 CHECK (last_accepted_envelope_seq >= 0), -- Монотонный анти-откат на уровне аккаунта (OPUS-Z7-16)
+    payload_sha256              TEXT COLLATE "C" NOT NULL CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'),
+    envelope_jcs                TEXT COLLATE "C" NOT NULL,
     ed25519_signature_hex       TEXT COLLATE "C" NOT NULL,
     plane_a_state               TEXT COLLATE "C" NOT NULL
-        CHECK (plane_a_state IN ('VALID', 'GRACE', 'READ_ONLY_EXPIRED', 'READ_ONLY_OVER_QUOTA', 'TAMPER_FAIL_CLOSED')),
+        CHECK (plane_a_state IN (
+            'VALID', 'EXPIRING_WARN', 'GRACE', 'LEGACY_STATUTORY_COMPLETION',
+            'READ_ONLY_EXPIRED', 'READ_ONLY_OVER_QUOTA', 'ENVELOPE_CONFLICT_QUARANTINE', 'TAMPER_FAIL_CLOSED'
+        )),
+    paid_through_period         TEXT COLLATE "C" CHECK (paid_through_period IS NULL OR paid_through_period ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'), -- Разрешает закрытие/отчётность/УКД за оплаченные периоды <= paid_through_period (OPUS-Z7-14)!
+    slot_paid_through_jcs       TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK (slot_paid_through_jcs::jsonb IS NOT NULL), -- По-слотовый горизонт {"conf:trade_warehouse":"2026-03"}
     plane_b_updates_until       TEXT COLLATE "C",             -- YYYY-MM-DD (INV-REGC-9: установленные .atcp работают вечно)
     plane_c_active_slots_json   JSONB            NOT NULL DEFAULT '["app:accounting"]'::jsonb,
-    max_active_orgs             INTEGER          NOT NULL DEFAULT 1,
-    max_concurrent_seats        INTEGER          NOT NULL DEFAULT 1,
-    monthly_ai_credits_minor    BIGINT           NOT NULL DEFAULT 0,
+    tariffler_policy_epoch      BIGINT           NOT NULL DEFAULT 0 CHECK (tariffler_policy_epoch >= 0),
+    max_active_orgs             INTEGER          NOT NULL DEFAULT 1 CHECK (max_active_orgs >= 1),
+    max_concurrent_seats        INTEGER          NOT NULL DEFAULT 1 CHECK (max_concurrent_seats >= 1),
+    monthly_ai_credits_minor    BIGINT           NOT NULL DEFAULT 0 CHECK (monthly_ai_credits_minor >= 0),
     grace_until                 TIMESTAMPTZ,
     verified_at                 TIMESTAMPTZ      NOT NULL DEFAULT now()
 );
 
+-- По-организационное представление совместимости cp_entitlement_cache:
+CREATE OR REPLACE VIEW aifina_cp.cp_entitlement_cache AS
+SELECT p.org_id, e.*
+FROM aifina_cp.cp_tenant_placement p
+JOIN aifina_cp.cp_account_entitlement e ON e.tenant_account_id = p.tenant_account_id;
+
+-- Защита монотонности эпох в СУБД (OPUS-Z7-09): прямой UPDATE эпох отозван у aifina_cp_runtime,
+-- переходы выполняются через SECURITY DEFINER функции cp_cas_placement / cp_bump_writer_epoch + триггер запрета отката!
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA aifina_cp TO aifina_cp_runtime;
+REVOKE UPDATE (placement_epoch) ON aifina_cp.cp_tenant_placement FROM aifina_cp_runtime;
+REVOKE UPDATE (staff_epoch)     ON aifina_cp.cp_partner_firm     FROM aifina_cp_runtime;
+REVOKE UPDATE ON aifina_cp.cp_runtime_authority_ledger, aifina_cp.cp_account_entitlement FROM aifina_cp_runtime;
 ```
 
 ---
@@ -297,6 +331,8 @@ GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA aifina_cp TO aifina_cp_runt
 
 ### 2.2 Реестр всех 72 литеральных `SchemaTable(...)` из §6.1 аудита `erp-sdk` и расширения `Phase 00`
 
+> **Канон темпоральных колонок `TemporalColumns` (`OPUS-Z1-10..12`, `OPUS-Z3-18`):** во всех темпоральных таблицах ядра (`#21 party_identifier`, `#23 party_status`, `#24 party_registration`, `#29 ext_field_def`, `#55 fin_account_version`, `#56..#62 ref_*`, `#67..#68 tax_*`, `F06..F09 rpt_*`) `Phase 00` добавляет колонку **`superseded_at:int64?`** в пару к `superseded_by_id:text?` (`CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL))`), переводит тенантные таблицы на составной отложенный ключ `FOREIGN KEY (org_id, superseded_by_id) REFERENCES <table> (org_id, id) DEFERRABLE INITIALLY DEFERRED`, генерирует без-сентинельный `EXCLUDE USING gist (daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)'))` / `int8range(valid_from, valid_to, '[)')` в PG 19 и полноколонный `IS NOT` триггер `*_supersede_only` + `(valid_to IS NULL OR ...)` в SQLite `STRICT`.
+
 В таблице ниже перечислены **строго все 72 декларации `SchemaTable(...)` (`#01..#72`)** в точном соответствии с §6.1 ревизии кода (позиции `#56..#62` — темпоральные переопределения `RefTaxSchemaModule` для `#35, #37, #44..#48`).
 
 | № | Живое имя `SchemaTable` | Пакет / Модуль `erp-sdk` | `tenant` (PG RLS) | Живые колонки в `erp-sdk` (`StorageType`) | Аддитивные расширения `Phase 00` (`[UPSTREAM PR]`) |
@@ -306,22 +342,22 @@ GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA aifina_cp TO aifina_cp_runt
 | 03 | `authz_role_ability` | `axioma_authz` (`AuthzSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, version:int64, org_id:text, role_id:text, ability_id:text, condition_axf:text?` | Без изменений схемы |
 | 04 | `authz_user_role` | `axioma_authz` (`AuthzSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, version:int64, org_id:text, user_id:text, role_id:text, valid_from:int64, valid_to:int64?, granted_by:text, grant_reason:text` | Без изменений схемы |
 | 05 | `authz_policy` | `axioma_authz` (`AuthzSchemaModule`) | `false` (`org_id` nullable) | `id:text, created_at:int64, version:int64, org_id:text?, target_kind:text, target_key:text, condition_axf:text, effect:text, obligations:text, priority:int64, source:text` | Без изменений схемы |
-| 06 | `authz_delegation` | `axioma_authz` (`AuthzSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, version:int64, org_id:text, from_user_id:text, to_user_id:text, scope_kind:text, role_id:text?, ability_id:text?, resource_ref:text?, expires_at:int64, granted_at:int64, reason:text, revoked_at:int64?, revoked_by:text?` | Каскадное погашение через `PartnerStaffEpochCache` по `from_user_id` (`ADR-011`) |
+| 06 | `authz_delegation` | `axioma_authz` (`AuthzSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, version:int64, org_id:text, from_user_id:text, to_user_id:text, scope_kind:text, role_id:text?, ability_id:text?, resource_ref:text?, expires_at:int64, granted_at:int64, reason:text, revoked_at:int64?, revoked_by:text?` | `+ re_delegable:boolean DEFAULT false` (`max_depth = 1`), каскадное погашение по `(staff_epoch, assignment_epoch, engagement_epoch)` (`OPUS-Z5-20`) |
 | 07 | `authz_resource_grant` | `axioma_authz` (`AuthzSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, version:int64, org_id:text, subject_user_id:text, edge_kind:text, resource_type:text, resource_id:text, ability_id:text, granted_by:text, valid_to:int64?` | Используется для грантов `executive_payroll` (`ADR-051`) |
-| 08 | `authz_sod_rule` | `axioma_authz` (`AuthzSchemaModule`) | `false` (`org_id` nullable) | `id:text, created_at:int64, version:int64, org_id:text?, ability_a_id:text, ability_b_id:text, severity:text, scope:text, rationale:text, source:text` | Сидирование правил `sod.tax_hygiene.no_batch_cross_inn_sign` (`ADR-010`, `ADR-012`) |
+| 08 | `authz_sod_rule` | `axioma_authz` (`AuthzSchemaModule`) | `false` (`org_id` nullable) | `id:text, created_at:int64, version:int64, org_id:text?, ability_a_id:text, ability_b_id:text, severity:text, scope:text, rationale:text, source:text` | Статический SoD над `∪ abilities(user)`, динамический по `principal = coalesce(on_behalf_of, initiator, actor)` (`OPUS-Z5-19`) |
 | 09 | `authz_role_review` | `axioma_authz` (`AuthzSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, version:int64, org_id:text, role_id:text, user_role_id:text, reviewed_by:text, reviewed_at:int64, verdict:text, next_due:int64` | Без изменений схемы |
-| 10 | `authz_read_audit` | `axioma_authz` (`AuthzSchemaModule`) | `true` (`FORCE RLS` + `WORM`) | `id:text, created_at:int64, version:int64, org_id:text, user_id:text, actor_kind:text, initiator_user_id:text?, resource_type:text, resource_id:text, sensitivity:text, occurred_at:int64, channel:text, count:int64` | WORM-триггер запрета `UPDATE/DELETE` (`ADR-013`, `ADR-051`) |
-| 11 | `authz_approval` | `axioma_authz` (`AuthzSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, version:int64, org_id:text, resource_type:text, resource_id:text, ability_id:text, first_approver_id:text, first_approved_at:int64, required_count:int64, status:text, reason:text?` | Без изменений схемы (`dualControl` «4 глаза» для реестров платежей `ADR-040`) |
-| 12 | `authz_rules_version` | `axioma_authz` (`AuthzSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, version:int64, org_id:text, subject_user_id:text?, bumped_at:int64, cause:text` | Синхронизация `policy_epoch` с `X-Flex-Sibling-Token` (`ADR-067`) |
-| 13 | `mode_migration_run` | `axioma_data` (`ModeMigrationSchemaModule`) | `false` (host ETL) | `id:text, created_at:int64, org_id:text, source_installation:text, snapshot_digest:text, snapshot:text, state:text, checkpoint:text` | `+ placement_epoch:int64?, pii_vault_bundle:text?` (`UP-03`: `Online ModeMigration` `ADR-009`, `ADR-013`) |
-| 14 | `sync_authority` | `axioma_data` (`RuntimeAuthoritySchemaModule`) | `true` (`FORCE RLS`) | `id:text, org_id:text, resource:text, node_id:text, token:text` | `+ writer_epoch:int64, high_water_effect_seq:int64` (`UP-03`: сцепка с внешним анкером `ADR-015`) |
-| 15 | `cmd_receipt` | `axioma_data` (`CommandSchemaModule`) | `true` (`FORCE RLS`) | `id:text, org_id:text, created_at:int64, command_key:text, idempotency_key:text, fingerprint:text, receipt_version:int64, state:text, result:text?` | Поддержка `INSERT ... ON CONFLICT DO SELECT FOR UPDATE` в PG 19 (`T14`, `ADR-062`) |
-| 16 | `core_organization` | `axioma_data` (`CoreSchemaModule`) | `false` (root entity; PG RLS по `id = app_org_id()`) | `id:text, created_at:int64, name:text, country_jurisdiction_id:text, functional_currency:text, self_party_id:text?, settings:text, period_locked_until:int64?, deleted_at:int64?` | `+ org_kind:text ('LEGAL_ENTITY' \| 'SOLE_PROPRIETOR' \| 'VIRTUAL_ELIMINATION'), tenant_account_id:text?` (`ADR-011`, `ADR-016`) |
+| 10 | `authz_read_audit` | `axioma_authz` (`AuthzSchemaModule`) | `true` (`FORCE RLS` + `WORM`) | `id:text, created_at:int64, version:int64, org_id:text, user_id:text, actor_kind:text, initiator_user_id:text?, resource_type:text, resource_id:text, sensitivity:text, occurred_at:int64, channel:text, count:int64` | WORM-триггер запрета `UPDATE/DELETE/TRUNCATE` (`ADR-013`, `ADR-051`) |
+| 11 | `authz_approval` | `axioma_authz` (`AuthzSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, version:int64, org_id:text, resource_type:text, resource_id:text, ability_id:text, first_approver_id:text, first_approved_at:int64, required_count:int64, status:text, reason:text?` | `+ first_approver_staff_epoch:int64?` (финальная подпись перепроверяет живость первого аппрувера против `REVOKED_BY_STAFF_EPOCH`, `OPUS-Z7-08`) |
+| 12 | `authz_rules_version` | `axioma_authz` (`AuthzSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, version:int64, org_id:text, subject_user_id:text?, bumped_at:int64, cause:text` | Разделение `crm_policy_epoch` и `aifina_epoch_min` на шве `FlexCRM` (`OPUS-Z5-14`) |
+| 13 | `mode_migration_run` | `axioma_data` (`ModeMigrationSchemaModule`) | `false` (host ETL) | `id:text, created_at:int64, org_id:text, source_installation:text, snapshot_digest:text, snapshot:text, state:text, checkpoint:text` | `+ placement_epoch:int64?, pii_vault_bundle:text?, xor_table_digest:text?` (`Online ModeMigration` `ADR-009`, `OPUS-Z7-02`) |
+| 14 | `sync_authority` | `axioma_data` (`RuntimeAuthoritySchemaModule`) | `true` (`FORCE RLS`) | `id:text, org_id:text, resource:text, node_id:text, token:text` | `+ writer_epoch:int64, placement_epoch:int64, high_water_effect_seq:int64` (сцепка с внешним анкером `ADR-015`, `OPUS-Z7-04..05`) |
+| 15 | `cmd_receipt` | `axioma_data` (`CommandSchemaModule`) | `true` (`FORCE RLS`) | `id:text, org_id:text, created_at:int64, command_key:text, idempotency_key:text, fingerprint:text, receipt_version:int64, state:text, result:text?` | `+ lease_token:text?, lease_until:int64?` (CAS по `lease_token` при TX2 Co-Commit + fingerprint `{m,r,p,q,b,o}`, `OPUS-Z8-13..15`) |
+| 16 | `core_organization` | `axioma_data` (`CoreSchemaModule`) | `false` (root entity; PG RLS по `id = current_org_id()`) | `id:text, created_at:int64, name:text, country_jurisdiction_id:text, functional_currency:text, self_party_id:text?, settings:text, period_locked_until:int64?, deleted_at:int64?` | `+ org_kind:text, tenant_account_id:text?, placement_epoch:int64 DEFAULT 1, write_fence_state:text DEFAULT 'ACTIVE'` + монотонный триггер `period_locked_until` и `placement_epoch` (`0001.sql`) |
 | 17 | `core_user` | `axioma_data` (`CoreSchemaModule`) | `false` (instance user) | `id:text, created_at:int64, email:text, password_hash:text?, name:text, status:text` | `+ external_identity_uuid:text?` (связка с `H1` Global Identity `ADR-004`) |
 | 18 | `core_membership` | `axioma_data` (`CoreSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, org_id:text, user_id:text, role:text, direction_scope:text?` | `+ last_active_persona:text?` (`ADR-012`) |
 | 19 | `party_party` | `axioma_data` (`CoreSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, org_id:text, kind:text, name:text, name_sort_key:text, ext:text, is_active:boolean` | `+ is_folder:boolean, parent_id:text?, hierarchy_path:text, pii_subject_id:text?, dedup_fingerprint:text?` (`ADR-013`, `ADR-017`) |
 | 20 | `party_identifier_scheme` | `axioma_data` (`CoreSchemaModule`) | `false` (global ISO 6523) | `id:text, created_at:int64, scheme_key:text, validation:text` | Сидирование `ru.inn`, `ru.kpp`, `ru.ogrn`, `ru.ogrnip`, `ru.snils`, `edo.participant_id`, `1c.guid` |
-| 21 | `party_identifier` | `axioma_data` (`CoreSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, org_id:text, party_id:text, scheme_id:text, value:text, source:text, valid_from:int64, valid_to:int64?, recorded_at:int64, superseded_by_id:text?` | GiST `EXCLUDE` в PG 19 + триггер `[valid_from, valid_to)` в SQLite (`T11`) |
+| 21 | `party_identifier` | `axioma_data` (`CoreSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, org_id:text, party_id:text, scheme_id:text, value:text, source:text, valid_from:int64, valid_to:int64?, recorded_at:int64, superseded_by_id:text?` | `+ superseded_at:int64?`, составной отложенный FK `(org_id, superseded_by_id)`, без-сентинельный GiST `int8range` / SQLite `IS NULL OR <` + полноколонный `IS NOT` (`0003/0004.sql`) |
 | 22 | `party_industry_code` | `axioma_data` (`CoreSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, org_id:text, party_id:text, scheme_id:text, code:text` | `+ is_primary:boolean` (основной ОКВЭД2 для льготы МСП № 4125-р `ADR-050`) |
 | 23 | `party_status` | `axioma_data` (`CoreSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, org_id:text, party_id:text, status_kind_id:text, source:text, valid_from:int64, valid_to:int64?, recorded_at:int64, superseded_by_id:text?` | Светофор ст. 54.1 НК РФ (`GREEN / YELLOW / RED`, `ADR-064`) |
 | 24 | `party_registration` | `axioma_data` (`CoreSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, org_id:text, party_id:text, jurisdiction_id:text, valid_from:int64, valid_to:int64?, recorded_at:int64, superseded_by_id:text?` | Контроль 3-летнего антимиграционного карантина УСН п. 2 ст. 346.21 НК (`ADR-026`) |
@@ -333,8 +369,8 @@ GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA aifina_cp TO aifina_cp_runt
 | 30 | `ext_plugin` | `axioma_data` (`ExtSchemaModule`) | `false` (global registry) | `id:text, created_at:int64, plugin_key:text, version:text, min_sdk_version:text, manifest:text, status:text` | `+ execution_tier:text ('first_party' \| 'third_party_wasm' \| 'third_party_isolated_proc'), kill_switch_revoked:boolean` (`ADR-070`) |
 | 31 | `ext_plugin_schema_version` | `axioma_data` (`ExtSchemaModule`) | `false` (global DDL ledger) | `id:text, created_at:int64, plugin_key:text, schema_version:int64, applied_at:int64, migration_hash:text` | Валидатор `ZeroDowntimeSqlLint` для `plg_<key>_*` (`ADR-061`) |
 | 32 | `ext_plugin_org` | `axioma_data` (`ExtSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, org_id:text, plugin_key:text, enabled:boolean` | `+ activated_by:text?, config_jcs:text?` |
-| 33 | `imp_batch` | `axioma_data` (`ImpSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, org_id:text, source:text, status:text` | `+ archive_vaulter_ref:text?, total_rows:int64?` (миграция `.afmig` из 1С `ADR-055`) |
-| 34 | `imp_row` | `axioma_data` (`ImpSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, org_id:text, batch_id:text, raw:text, dedup_hash:text, bank_transaction_id:text?` | Без изменений схемы |
+| 33 | `imp_batch` | `axioma_data` (`ImpSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, org_id:text, source:text, status:text` | `+ archive_vaulter_ref:text?, total_rows:int64?, donor_profile_jcs:text?` (`0` сырых ПДн в staging: ПДн ЗУП/ИП из 1С выгружаются в отдельный зашифрованный поток напрямую в `pii_vault_*`, `OPUS-Z7-12`) |
+| 34 | `imp_row` | `axioma_data` (`ImpSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, org_id:text, batch_id:text, raw:text, dedup_hash:text, bank_transaction_id:text?` | `+ is_sensitive:boolean DEFAULT false` (`0` открытых ФИО/СНИЛС/паспортов в `raw` — хранятся только `subject_ulid`; чувствительные реестры ЗП наследуют `is_sensitive`, `OPUS-Z5-21`, `OPUS-Z7-12`) |
 | 35 | `ref_jurisdiction` *(базовая)* | `axioma_data` (`RefSchemaModule`) | `false` (global ref) | `id:text, created_at:int64, parent_id:text?, kind:text, code:text, path:text, name_i18n:text, valid_from:int64, valid_to:int64?, recorded_at:int64, superseded_by_id:text?` | Вытесняется композицией `#56` (`RefTaxSchemaModule`) |
 | 36 | `ref_currency` | `axioma_data` (`RefSchemaModule`) | `false` (global ISO 4217) | `id:text, created_at:int64, code:text, numeric_code:text, minor_exponent:int64, rounding_mode_amount:text, rounding_mode_price:text, override_source:text?` | Без изменений схемы |
 | 37 | `ref_legal_source` *(базовая)* | `axioma_data` (`RefSchemaModule`) | `false` (global ref) | `id:text, created_at:int64, kind:text, number:text, title_i18n:text, published_at:int64, effective_at:int64?, eo_number:text?, url:text?` | Вытесняется композицией `#57` (`RefTaxSchemaModule`) |
@@ -355,7 +391,7 @@ GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA aifina_cp TO aifina_cp_runt
 | 52 | `sys_audit_record` | `axioma_data` (`SysSchemaModule`) | `true` (`FORCE RLS` + `WORM`) | `id:text, created_at:int64, org_id:text, actor_kind:text, actor_id:text, initiator_user_id:text?, action:text, object_type:text, object_id:text, old_json:text?, new_json:text?, reason:text?, correlation_id:text` | `+ prev_record_hash:text?, record_hash:text?` (хеш-цепочка 402-ФЗ и WORM-триггер `ADR-013`) |
 | 53 | `lic_state` | `axioma_data` (`SysSchemaModule`) | `false` (instance lease) | `id:text, created_at:int64, lease:text?, verification_state:text, updated_at:int64` | `+ hw_fingerprint_salts_json:text?, monotonic_clock_anchor:int64?` (`.axlic` v1 `3/5` K-of-N `ADR-014`) |
 | 54 | `sys_projection_state` | `axioma_data` (`SysSchemaModule`) | `true` (`FORCE RLS`) | `id:text, created_at:int64, org_id:text, projection_key:text, version:int64, state:text, watermark:int64, valid:boolean, updated_at:int64` | Без изменений схемы |
-| 55 | `fin_account_version` | `axioma_finance` (`FinSchemaModule`) | `true` (`FORCE RLS`) | `id:text, valid_from:text, valid_to:text?, recorded_at:int64, superseded_by_id:text?, created_at:int64, org_id:text, account_id:text, name_i18n:text, parent_path:text` | `+ account_class:text, account_kind:text, is_postable:boolean, disallow_negative_balance:boolean, is_tax_tracked_nu:boolean, fx_reval_mode:text, pbu18_category:text, subkonto_schema:text` (`ADR-019`, `ADR-023`, `ADR-024`) |
+| 55 | `fin_account_version` | `axioma_finance` (`FinSchemaModule`) | `true` (`FORCE RLS`) | `id:text, valid_from:text, valid_to:text?, recorded_at:int64, superseded_by_id:text?, created_at:int64, org_id:text, account_id:text, name_i18n:text, parent_path:text` | `+ superseded_at:int64?, code:text, account_class:text, account_kind:text, is_postable:boolean, disallow_negative_balance:boolean, is_tax_tracked_nu:boolean, fx_reval_mode:text (вкл. 'contract_driven'), pbu18_category:text, subkonto_schema:text` (`0002..0004.sql`) |
 | 56 | `ref_jurisdiction` *(active)* | `axioma_tax` (`RefTaxSchemaModule`) | `false` (temporal `['path']`) | `id:text, valid_from:text, valid_to:text?, recorded_at:int64, superseded_by_id:text?, created_at:int64, parent_id:text?, kind:text, code:text, path:text, name_i18n:text` | Каскад `РФ -> Регион -> ОКТМО` (`ADR-027`, `ADR-029`) |
 | 57 | `ref_legal_source` *(active)* | `axioma_tax` (`RefTaxSchemaModule`) | `false` (global НПА) | `id:text, created_at:int64, kind:text, number:text, title_i18n:text, published_at:text, effective_at:text, eo_number:text, url:text` | Юридический провенанс `300+` векторов `Statutory Golden Harness` (`ADR-073`) |
 | 58 | `ref_activity_set` *(active)* | `axioma_tax` (`RefTaxSchemaModule`) | `false` (temporal `['set_key']`) | `id:text, valid_from:text, valid_to:text?, recorded_at:int64, superseded_by_id:text?, created_at:int64, set_key:text` | Наборы ОКВЭД № 4125-р (`МСП 15%`), № 3689-р (`7.6%`), № 4176-р (`УСН регионы`) |
@@ -383,10 +419,10 @@ GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA aifina_cp TO aifina_cp_runt
 | № | Живое имя фабричной `SchemaTable` | Пакет / Модуль `erp-sdk` | `tenant` (PG RLS) | Живые колонки в `erp-sdk` | Статус и аддитивные расширения `Phase 00` |
 |---|---|---|---|---|---|
 | F01 | `fin_account` | `axioma_finance` (`FinSchemaModule`) | `true` (`FORCE RLS`) | `id:text, org_id:text, created_at:int64, code:text, kind:text, currency:text, opened_on:text, closed_on:text?` | База Плана счетов 94н + забаланс `001..011` + мост `000.OB` (`ADR-019`) |
-| F02 | `fin_journal_entry` | `axioma_finance` (`FinSchemaModule`, `FinanceTablePolicy.entry`) | `true` (`FORCE RLS` + `WORM`) | `id:text, org_id:text, created_at:int64, document_id:text?, occurred_on:text, posted_at:int64, description:text, reversal_of_id:text?, origin:text, posted_by:text, idempotency_key:text?, sequence:int64, group_count:int64, request_hash:text, functional_currency:text, classification_version:int64, exact_emissions:text` | `+ book_code:text, posting_group_id:text, recon_bridge_code:text, storno_mode:text, entry_kind:text, economic_date:text, doc_signed_on:text?, posting_period:text, tax_period_nu:text?, vat_period:text?, vat_sheet_kind:text?, close_run_id:text?` (`ddl/02`, `ADR-018..024`) |
-| F03 | `fin_journal_line` | `axioma_finance` (`FinSchemaModule`, `FinanceTablePolicy.line`) | `true` (`FORCE RLS` + `WORM`) | `id:text, org_id:text, created_at:int64, entry_id:text, line_no:int64, side:text, account_version_id:text, amount_minor:int64, currency:text, base_amount_minor:int64, exchange_rate_id:text?, article_id:text?, direction_id:text?, party_id:text?, tax_calculation_id:text?, ext:text` | Каноническая физическая таблица строк Главной книги (`ddl/02`, с `VIEW fin_posting_line`; `0` колонок `pr_amount_minor`/`vr_amount_minor`): `+ book_code:text, contract_id:text?, dimension_set_id:text?, nu_amount_minor:int64, qty_micro:int64, is_red_storno:boolean, storno_of_line_id:text?, recon_bridge_code:text, pbu18_origin:text, tax_diff_code:text?, is_sensitive_entry:boolean` |
+| F02 | `fin_journal_entry` | `axioma_finance` (`FinSchemaModule`, `FinanceTablePolicy.entry`) | `true` (`FORCE RLS` + `WORM`) | `id:text, org_id:text, created_at:int64, document_id:text?, occurred_on:text, posted_at:int64, description:text, reversal_of_id:text?, origin:text, posted_by:text, idempotency_key:text?, sequence:int64, group_count:int64, request_hash:text, functional_currency:text, classification_version:int64, exact_emissions:text` | `+ seal_entry_id:text, book_code:text, posting_group_id:text, recon_bridge_code:text (10 кодов вкл. PRIOR_PERIOD_RESTATEMENT_84), storno_mode:text, storno_scope:text? ('full'\|'partial'), is_red_storno:boolean, entry_kind:text, economic_date:text, doc_signed_on:text?, posting_period:text (= substr(occurred_on,1,7)), tax_period_nu:text?, vat_period:text?, vat_sheet_kind:text?, close_run_id:text?`, `UNIQUE (org_id, id, book_code)` (`0002.sql`) |
+| F03 | `fin_journal_line` | `axioma_finance` (`FinSchemaModule`, `FinanceTablePolicy.line`) | `true` (`FORCE RLS` + `WORM`) | `id:text, org_id:text, created_at:int64, entry_id:text, line_no:int64, side:text, account_version_id:text, amount_minor:int64, currency:text, base_amount_minor:int64, exchange_rate_id:text?, article_id:text?, direction_id:text?, party_id:text?, tax_calculation_id:text?, ext:text` | Каноническая таблица строк ГК (`VIEW fin_posting_line`, `0` колонок ПР/ВР, `line_no BETWEEN 1 AND 9000`, предел `±999999999999999`): `+ book_code:text, contract_id:text?, dimension_set_id:text?, open_item_id:text?, nu_amount_minor:int64, qty_micro:int64, is_red_storno:boolean, storno_of_line_id:text?, recon_bridge_code:text, pbu18_origin:text, tax_diff_code:text?, is_sensitive_entry:boolean` + таблицы `fin_journal_corr_pair` и `fin_storno_ceiling` (`0002.sql`) |
 | F04 | `fin_posting_group` | `axioma_finance` (`FinSchemaModule`, `FinanceTablePolicy.group`) | `true` (`FORCE RLS` + `WORM`) | `id:text, org_id:text, created_at:int64, entry_id:text, sequence:int64, effective_date:text, payload:text` | Сквозная связка `posting_group_id` между `RSBU`, `MGMT` и `MGMT_ELIM` (`INV-FIN-03`) |
-| F05 | `fin_period_close` | `axioma_finance` (`FinSchemaModule`, `FinanceTablePolicy.period`) | `true` (`FORCE RLS`) | `id:text, org_id:text, created_at:int64, period_end:text, kind:text, closed_by:text, closed_at:int64, reopened_by_id:text?` | `+ book_code:text, lock_status:text ('OPEN' \| 'SOFT_CLOSED' \| 'HARD_STATUTORY_CLOSED' \| 'BFO_APPROVED_SEALED')` (`ddl/02` `fin_period_lock`, `ADR-022`) |
+| F05 | `fin_period_close` | `axioma_finance` (`FinSchemaModule`, `FinanceTablePolicy.period`) | `true` (`FORCE RLS`) | `id:text, org_id:text, created_at:int64, period_end:text, kind:text, closed_by:text, closed_at:int64, reopened_by_id:text?` | Дополняется многомерными замками БД `fin_period_lock` (`OPEN \| SOFT_CLOSED \| HARD_CLOSED \| BFO_APPROVED_SEALED` с DualControl reopen token) и `tax_period_lock` (`0002.sql`, `ADR-022`) |
 | F06 | `rpt_semantic_model` | `axioma_data` (`RptSchemaModule`) | `false` (temporal content) | `id:text, valid_from:int64, valid_to:int64?, recorded_at:int64, superseded_by_id:text?, model_key:text, base_relation:text, primary_time_dim:text, default_grouping:text` | Ядро СКД 2.0 и `MandatorySecurityRewriter` (`ADR-052`, `ADR-060`) |
 | F07 | `rpt_metric` | `axioma_data` (`RptSchemaModule`) | `false` (temporal content) | `id:text, valid_from:int64, valid_to:int64?, recorded_at:int64, superseded_by_id:text?, metric_key:text, model_id:text, type:text, expression:text, filter_expr:text?, grain:text, currency_role:text, statutory_safe:boolean, scope_semantics:text, row_scoped_allowed:boolean, numerator_metric_id:text?, denominator_metric_id:text?, window_spec:text?, format_role:text` | Метрики БФО, КС ФНС и моста `fin.profit_reconciliation_bridge` |
 | F08 | `rpt_dimension` | `axioma_data` (`RptSchemaModule`) | `false` (temporal content) | `id:text, valid_from:int64, valid_to:int64?, recorded_at:int64, superseded_by_id:text?, dim_key:text, model_id:text, expr:text, kind:text, data_type:text` | Поддержка субконто `fin_dimension_set` |
@@ -422,7 +458,7 @@ GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA aifina_cp TO aifina_cp_runt
 
 | Карточка `Phase 00` | Целевой пакет `erp-sdk` | Изменения схемы / драйвера / DDL (детально в `S05.03`) |
 |---|---|---|
-| `P0.1` | `packages/axioma_utils` + `axioma_core` + `axioma_data` (`ExtSchemaModule`) | Двухкодековая канонизация: `Rfc8785Jcs` (UTF-16BE + строгий барьер `±(2^53-1)` + запрет одиночных суррогатов) и сохранение `CanonicalJsonUtf8V1`; tie-break Хамильтона в `MoneyAllocation`; `TufVerifierPort`, `.axlic` `AxiomaEntitlementEnvelope` и таблица `ext_identity_link` в `ext_schema.dart`. |
-| `P0.2` | `packages/axioma_data` + `axioma_authz` + `tools/perf` | Подъём `postgres: ^3.5.19` во всех 3 манифестах и `sqlite3: ^3.9.0` (`sqlite3mc 2.7.1`); 1-RTT 8-GUC пролог; `WorkPersistence.lockOrderedKeys()`; `INSERT ... ON CONFLICT DO SELECT FOR UPDATE` (PG 19 `T14`); `sys_runtime_lineage` (`PARKED_BY_KILL_SWITCH`); `CstSchemaModule` (`cst_*`); `MandatorySecurityRewriter` + `QueryCostGuard`. |
-| `P0.3` | `packages/axioma_finance` + `axioma_tax` + `axioma_regcontent` + `axioma_fiscal` | Мультикнижность `book_code`, `posting_group_id`, `recon_bridge_code`; двойной баланс `I1a/I1b` (`000.OB`) и `fin_dimension_set` (`BLAKE3`); нативное Красное сторно `is_red_storno` + `I3`; 5-мерные даты и 4 статуса периода (`bfo_approved_sealed`, `resolveAdjustmentTarget`); `FxRevaluation` и `pbu18_origin`; `WindowedSliceSchedule`, `taxPointDateOverride`, `applyMonotonicCapDelta`, `.atcp v2` (`KsRuleAst`) и ФФД 1.2 тег `1199 = 7..12`. |
-| `P0.4` | `packages/axioma_agentools` + `axioma_mcp` + `axioma_assistant` + `axioma_ui` + `contracts/*` | 17-й ядровый пакет `axioma_agentools` (`L3`, `AgtSchemaModule`), удаление `agentools_bridge` и `AssistantQueueSchemaModule`/`ConfirmationPackage`, Stateless MCP `2026-07-28` (`POST /mcp/v1`), `axioma_ir`, `axioma_query_dsl`, `axioma_dev_sdk 2.0`, `axioma_dev_mcp`, `AxDataGrid` и `KillSwitchSnapshot`. |
+| `P0.1` | `packages/axioma_utils` + `axioma_core` + `axioma_data` (`ExtSchemaModule`) | Двухкодековая канонизация: `Rfc8785Jcs` (UTF-16BE + строгий барьер `±(2^53-1)` + запрет одиночных суррогатов) и сохранение `CanonicalJsonUtf8V1`; евклидов Largest-Remainder `MoneyAllocation` (`HALF_AWAY_FROM_ZERO`, tie-break `(-remainder, -weight, key ASC)`); `TufVerifierPort`, `.axlic` `AxiomaEntitlementEnvelope` (`paidThroughPeriod`, `slotPaidThrough`, `ENVELOPE_CONFLICT_QUARANTINE`) и таблица `ext_identity_link` (+ `ext_identity_alias`) в `ext_schema.dart`. |
+| `P0.2` | `packages/axioma_data` + `axioma_authz` + `tools/perf` + `tools/schema_export` | Подъём `postgres: ^3.5.19` во всех 3 манифестах и `sqlite3: ^3.9.0` (`sqlite3mc 2.7.1` + Barrier 3 `pragma_foreign_keys`); 1-RTT 8-GUC пролог + разделяемый замок `org_id`; роль `axioma_ledger_guard` (`FOR ALL`) и 8-параметрический `install_paired_force_rls` в `rls_compiler.dart`; `_TemporalDialect` (`superseded_at`, без-сентинельный `daterange`/`int8range`, полноколонный `IS NOT`) + `_FinanceDialect` + CI-гейт `schema_export`; `cmd_receipt` с `lease_token`; `CstSchemaModule` (`cst_*` + `plg_module_epoch`). |
+| `P0.3` | `packages/axioma_finance` + `axioma_tax` + `axioma_regcontent` + `axioma_fiscal` | Мультикнижность `book_code`, `posting_group_id`, `recon_bridge_code` (10 кодов); двойной баланс `I1a/I1b` (`000.OB`), `fin_journal_corr_pair`, O(1) `fin_storno_ceiling` (`storno_scope`), `CumulativeTargetPoster`; n-арный клиринг `fin_settlement_batch` + `fin_settlement_leg` (4-компонентный закрывающий `CHECK`); многомерные `fin_period_lock` & `tax_period_lock`; `fx_reval_mode = 'contract_driven'`; расширенный `.atcp v2` (`files[]`, `for_each_row`, `for_each_group`, `peer_cell`, `period_shift`, `period_map`). |
+| `P0.4` | `packages/axioma_agentools` + `axioma_mcp` + `axioma_assistant` + `axioma_ui` + `contracts/*` | 17-й ядровый пакет `axioma_agentools` (`L3`, `AgtSchemaModule`), токенный `ForbiddenContextArgumentGuard`, `x-provenance` на аргументах и канон порядка блокировок `TX2`; удаление `agentools_bridge` и `AssistantQueueSchemaModule`; Stateless MCP `2026-07-28`, `axioma_ir` (`PublishAttestation`, `plg_<short>_<uid8>`), `axioma_query_dsl`, `AxDataGrid` и `KillSwitchSnapshot`. |

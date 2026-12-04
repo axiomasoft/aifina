@@ -10,7 +10,7 @@
 Все межпродуктовые швы между `AiFina 2.0` (`Dart ^3.13.0`) и продуктами экосистемы Axioma (`Billium`, `FlexCRM`, `AiResto`, `Agelto`) подчиняются четырём архитектурным законам:
 1. **Нулевой межбазовый SQL (`Zero Cross-DB SQL`):** прямое чтение чужих таблиц PostgreSQL категорически запрещено. Обмен выполняется исключительно через иммутабельные подписанные конверты поверх курсорного Outbox/Pull или идемпотентного HTTP Push (`/api/v1/seams/*`).
 2. **Единый канонизатор `Rfc8785Jcs` (`ADR-003`):** все межсистемные пакеты канонизируются по RFC 8785 (сортировка ключей по 16-битным UTF-16 code units, отказ на одиночных суррогатах и на `int` вне `±(2^53 - 1)`) и скрепляются заголовком `X-Axioma-Wire-Signature: ed25519;kid=<key_id>;sig=<base64url>`.
-3. **Изоляция идентификаторов (`ADR-004`):** внешние `UUIDv7` (`FlexCRM`, `Vaulter`, `Agelto`) и знаковые `BIGINT` (`billium_document_legal.id`, передаваемые строго строками) никогда не записываются во внутренние первичные ключи таблиц `AiFina`, а транслируются в 26-символьный Crockford Base32 `ULID` через реестр `ext_identity_link` (`UNIQUE (org_id, external_system, entity_kind, external_id)`).
+3. **Изоляция идентификаторов и редирект при слиянии карточек (`ADR-004`, `ext_identity_alias`):** внешние `UUIDv7` (`FlexCRM`, `Vaulter`, `Agelto`) и знаковые `BIGINT` (`billium_document_legal.id`, передаваемые строго строками) никогда не записываются во внутренние первичные ключи таблиц `AiFina`, а транслируются в 26-символьный Crockford Base32 `ULID` через реестр `ext_identity_link` (`UNIQUE (org_id, external_system, entity_kind, external_id)`). При дедупликации/слиянии контрагентов в `FlexCRM` или `Billium` (`party.merged.v1`) старая внешняя ссылка не удаляется, а атомарно записывается в таблицу редиректов **`ext_identity_alias`** (`old_external_id -> canonical_external_id, merged_into_party_id`), благодаря чему исторические ретраи, УКД и сверки по прежнему `external_id` разрешаются без сирот и дублей.
 4. **План счетов и налоги принадлежат исключительно `AiFina`:** ни `Billium`, ни `FlexCRM`, ни `AiResto`, ни `Agelto` никогда не передают номера счетов РСБУ (`62.01`, `90.01.1`, `76.АВ`) или захардкоженные налоговые ставки — маппинг выполняется внутри `AiFina` по учётной политике тенанта и активному пакету `.atcp` v2.
 
 ---
@@ -95,7 +95,11 @@
     },
     "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
     "economicDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
-    "occurredAt": { "type": "string", "format": "date-time" },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"
+    },
     "money": {
       "type": "object",
       "additionalProperties": false,
@@ -129,7 +133,24 @@
       "properties": {
         "taxabilityClass": { "enum": ["STANDARD_TAXABLE", "IT_REGISTRY_EXEMPT_149", "EXPORT_ZERO"] },
         "priceIncludesVat": { "type": "boolean" },
-        "vatRateCode": { "type": ["string", "null"] }
+        "vatRateCode": {
+          "type": ["string", "null"],
+          "enum": [
+            "VAT_22",
+            "VAT_22_122",
+            "VAT_20_ARCHIVE_2025",
+            "VAT_20_120_ARCHIVE_2025",
+            "VAT_10",
+            "VAT_10_110",
+            "VAT_7",
+            "VAT_7_107",
+            "VAT_5",
+            "VAT_5_105",
+            "VAT_0",
+            "VAT_EXEMPT",
+            null
+          ]
+        }
       }
     },
     "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
@@ -144,7 +165,7 @@
 2. **Контрольная сумма целостности конверта `digest`:** полностью соответствует методу `Codec.digestJson` в `billium_contracts` — из корневого JSON-объекта удаляется верхнеуровневое поле `digest` (вложенные поля `digest` в дочерних структурах сохраняются), после чего вычисляется `"sha256:" + sha256Hex(utf8.encode(Rfc8785Jcs(envelopeWithoutRootDigest)))`.
 3. **Курсоронезависимый дайджест экономического содержания `economicContentSha256`:** поскольку при перевыгрузке курсора в `Billium` изменяется `cursorSeq` (и, следовательно, внешний транспортный `digest`), `FinBridgeIngressService` вычисляет дайджест всех экономических полей за вычетом пары `{cursorSeq, digest}`:
    `economicContentSha256 = "sha256:" + sha256Hex(utf8.encode(Rfc8785Jcs(envelope \ {cursorSeq, digest})))`
-   и сохраняет его в `finbridge_inbox_fact.economic_content_sha256` (эталонный вектор `JCS-FINBRIDGE-SOURCE-FACT-REF-009` в [`examples/golden-vectors/rfc8785-jcs-and-source-fact-ref-vectors.json`](../../examples/golden-vectors/rfc8785-jcs-and-source-fact-ref-vectors.json)).
+   и сохраняет его вместе с принятой `spec_revision` в `finbridge_inbox_fact` (`spec_revision`, `economic_content_sha256`; эталонный вектор `JCS-FINBRIDGE-SOURCE-FACT-REF-009` в [`examples/golden-vectors/rfc8785-jcs-and-source-fact-ref-vectors.json`](../../examples/golden-vectors/rfc8785-jcs-and-source-fact-ref-vectors.json)).
 4. **Трёхпутевая машина обработки повторной доставки (`3-Way Replay Check`):**
    - **Ветка 1 (`sourceFactRef` отсутствует в `finbridge_inbox_fact`):** атомарная запись в `finbridge_inbox_fact` (`UNIQUE (org_id, source_fact_ref)`) + проведение в ГК;
    - **Ветка 2 (`sourceFactRef` уже есть И `incoming.economicContentSha256 == stored.economic_content_sha256`):** легитимный повтор курсора завершается за `O(1)` со статусом **`noopAlreadyApplied`** без дублирования проводок;
@@ -193,10 +214,10 @@ sequenceDiagram
 ```
 
 1. **Правило карантина без Head-of-Line Blocking:** при ошибке схемы (`ProblemCode.schemaUnsupported`), отсутствии родительского факта `originalFactRef` или конфликте полезной нагрузки по существующему `sourceFactRef` (`PAYLOAD_CONFLICT_SAME_FACT_REF`, `economicContentSha256 != stored`) пакет сохраняется в `finbridge_quarantine` (`id`, `org_id`, `cursor_seq`, `source_fact_ref`, `economic_content_sha256`, `quarantine_reason_code`, `raw_envelope_jcs`, `status = 'OPEN'`, `UNIQUE (org_id, source_fact_ref, economic_content_sha256)`), после чего курсор `ackedCursorSeq` штатно сдвигается вперёд. Пока в `finbridge_quarantine` есть хотя бы одна строка со `status = 'OPEN'`, метод `PeriodCloseService.hardClose()` возвращает `409 aifina.ledger.period_closed` (`reason: "finbridge_quarantine_non_empty"`).
-2. **Контракт ежедневной сверки счёта `62` (`Δ === 0`):** на согласованном срезе `atCursorSeq` проверяются два строгих равенства в минорных единицах:
-   - `Delta_62_01 = Billium_Open_AR_minor - (GL_Saldo_Dt_62_01_minor - GL_Net_FX_Reval_RUB_62_01_minor) -Quarantine_AR_Delta_minor === 0`;
-   - `Delta_62_02 = Billium_Unapplied_Cash_minor - GL_Saldo_Kt_62_02_minor - Quarantine_Cash_Delta_minor === 0`.
-   При `Delta_62_01 != 0` или `Delta_62_02 != 0` создаётся критический инцидент `cp_aifina_reconciliation_runs.status = 'DRIFT_DETECTED'` и блокируется закрытие месяца.
+2. **Контракт ежедневной сверки счёта `62` (`finbridge_acc62_recon`, `Δ === 0`):** на согласованном срезе `atCursorSeq` выборка Главной книги фильтруется **строго по источнику `origin = 'finbridge'` и водяному знаку `cursor_seq <= atCursorSeq`** (чтобы прямые ЭДО/маркетплейс/ручные проводки на `62.01/62.02` вне `Billium` не создавали ложного дрейфа), проверяя два равенства в минорных единицах:
+   - `Delta_62_01 = Billium_Open_AR_minor - (GL_Saldo_Dt_62_01_minor[origin='finbridge', cursor<=atCursorSeq] - GL_Net_FX_Reval_RUB_62_01_minor[origin='finbridge']) - Quarantine_AR_Delta_minor === 0`;
+   - `Delta_62_02 = Billium_Unapplied_Cash_minor - GL_Saldo_Kt_62_02_minor[origin='finbridge', cursor<=atCursorSeq] - Quarantine_Cash_Delta_minor === 0`.
+   При `Delta_62_01 != 0` или `Delta_62_02 != 0` создаётся критический инцидент `finbridge_acc62_recon.status = 'DRIFT_DETECTED'` (`cp_aifina_reconciliation_runs`) и блокируется закрытие месяца.
 
 ---
 
@@ -219,13 +240,14 @@ sequenceDiagram
   "company_id": "01963a80-7c10-7000-8000-aabbccddeeff",
   "subject_id": "01963a80-7c10-7000-8000-998877665544",
   "active_role_id": "sales_manager",
-  "policy_epoch": 19,
+  "crm_policy_epoch": 19,
+  "aifina_policy_epoch": 42,
   "actor_kind": "human",
   "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 }
 ```
 
-- **Правила верификации в `FlexWireAuthGuard`:** (1) `exp - iat <= 45` секунд (допуск рассинхрона часов `±5 с`); (2) защита от реплея `jti` в 60-секундном скользящем фильтре; (3) трансляция `(account_id, company_id)` через `ext_identity_link` во внутренний `OrgId` (`ULID`); (4) сверка `policy_epoch` с актуальной эпохой `Pdp` (при отставании — `409 aifina.auth.policy_epoch_stale`).
+- **Правила верификации в `FlexWireAuthGuard`:** (1) `exp - iat <= 45` секунд (допуск рассинхрона часов `±5 с`); (2) защита от реплея `jti` в **общем кластерном/БД хранилище `authz_jti_replay_guard` с `TTL = 60 с`** (`INSERT ... ON CONFLICT DO NOTHING`, исключающем повтор токена на соседней реплике сервера); (3) трансляция `(account_id, company_id)` через `ext_identity_link` / `ext_identity_alias` во внутренний `OrgId` (`ULID`); (4) раздельная проверка `crm_policy_epoch` (актуальность прав на сделку в CRM) и опционального `aifina_policy_epoch` с текущей эпохой `Pdp` `AiFina` (при отставании — `409 aifina.auth.policy_epoch_stale`).
 
 ### 3.2 Контракт микрофронтенда `<aifina-deal-invoices>` и полноэкранного `Flutter dart2wasm`
 
@@ -252,7 +274,9 @@ export interface AifinaInvoiceCreatedDetail {
   sbpQrPayload: string | null;
   vaulterPdfNodeUuid: string;
 }
-// События наружу (bubbles: true, composed: true):
+// События наружу (bubbles: true, composed: true — только для оптимистичного обновления UI;
+// источником истины при закрытии вкладки или потере вебхука служит подписанный outbox
+// aifina.invoice.created.v1 / aifina.invoice.payment_settled.v1):
 // - 'aifina:invoice-created'  -> CustomEvent<AifinaInvoiceCreatedDetail>
 // - 'aifina:payment-settled'  -> CustomEvent<{ dealUuid: string; paidMinor: bigint; status: 'PARTIAL' | 'PAID' }>
 // - 'aifina:open-full-ledger' -> CustomEvent<{ route: string; orgUlid: string }>
@@ -325,10 +349,21 @@ export interface AifinaInvoiceCreatedDetail {
   "economicDate": "2026-06-14",
   "salesCateringOwnMinor": "48500000",
   "salesRetailResaleMinor": "3200000",
-  "refundsMinor": "150000",
+  "refunds": [
+    {
+      "tender": "CARD",
+      "origRrn": "616400112233",
+      "saleKind": "CATERING_OWN",
+      "grossMinor": "150000"
+    }
+  ],
+  "ffd12Settlements": {
+    "prepaymentOffset1215Minor": "500000",
+    "creditTransfer1216Minor": "0"
+  },
   "tenders": {
     "cashMinor": "8550000",
-    "cardAcquiringMinor": "31000000",
+    "cardAcquiringMinor": "30500000",
     "sbpMinor": "12000000"
   },
   "slips": [
@@ -339,12 +374,12 @@ export interface AifinaInvoiceCreatedDetail {
 }
 ```
 
-- **Проводки и сверка `57.03`:** наличная выручка проводится `Дт 50.02 Кт 90.01.1`, карты и СБП — `Дт 57.03 Кт 90.01.1` (**КВО `26`**). `AcquiringReconciliationEngine` сводит слипы со счётом `51`, выделяя входной **НДС `22%` (`19.04`)** на комиссию карточного эквайринга (425-ФЗ) и оставляя без НДС банковскую комиссию СБП (пп. 3 п. 3 ст. 149 НК РФ). Разузлованный по ТТК расход ингредиентов списывается партионным движком `FIFO/AVCO` (`Дт 20.01 Кт 10.01`), а инвентаризация кухни проводится через счёт `94` по ФСБУ 28/2023.
-- **Счётчик льготы общепита пп. 38 п. 3 ст. 149 НК РФ (`CateringTaxMonitor`):** по каждому `airesto.shift_close.v1` обновляется накопитель годовой выручки `tax_payer_state`:
-  1. Совокупный доход ЮЛ/ИП **`<= 300 000 000 000` копеек (`3 млрд ₽`)**;
+- **Проводки, ночной разрез смены и сверка `57.03`:** кассовые смены, пересекающие полночь `00:00`, автоматически разрезаются по штампу времени каждого фискального чека; возвраты учитываются структурно в `refunds[]` по способу оплаты, `origRrn` и виду реализации (`CATERING_OWN` vs `RETAIL_RESALE`), а зачёт банкетных депозитов и постоплата отражаются по тегам ФФД 1.2 `1215` (`62.02 -> 62.01`) и `1216`. Наличная выручка проводится `Дт 50.02 Кт 90.01.1`, карты и СБП — `Дт 57.03 Кт 90.01.1` (**КВО `26`**). `AcquiringReconciliationEngine` сводит слипы со счётом `51`, выделяя входной **НДС `22%` (`19.04`)** на комиссию карточного эквайринга (425-ФЗ) и оставляя без НДС банковскую комиссию СБП (пп. 3 п. 3 ст. 149 НК РФ). Разузлованный по ТТК расход ингредиентов списывается партионным движком `FIFO/AVCO` (`Дт 20.01 Кт 10.01`), а инвентаризация кухни проводится через счёт `94` по ФСБУ 28/2023.
+- **Счётчик льготы общепита пп. 38 п. 3 ст. 149 НК РФ (`CateringTaxMonitor`):** критерии освобождения оцениваются строго **по итогам предшествующего календарного года** (`Y - 1`):
+  1. Совокупный доход ЮЛ/ИП за год `Y - 1` **`<= 300 000 000 000` копеек (`3 млрд ₽`)**;
   2. Доля `salesCateringOwnMinor / totalIncomeMinor >= 70%` (`700_000_000 nano`);
-  3. Среднемесячная зарплата по РСВ `>=` региональной отраслевой норме Росстата по классу `ОКВЭД 56` из `.atcp` v2.
-  При нарушении условий (или пробое порога УСН `20 млн ₽` без льготы ст. 149) `GET /api/v1/seams/airesto/tax-delta` выдаёт команду смены налоговой группы тега `1199` ФФД 1.2 строго после принудительного закрытия смены в `23:59:55`.
+  3. Среднемесячная зарплата по РСВ за `Y - 1` `>=` региональной отраслевой норме Росстата по классу `ОКВЭД 56` из `.atcp` v2.
+  Если условия за год `Y - 1` выполнены, льгота по ст. 149 НК РФ сохраняется **до 31 декабря текущего года `Y` включительно** даже при превышении `3 млрд ₽` внутри года `Y` (Письмо Минфина России № 03-07-07/63241), а `GET /api/v1/seams/airesto/tax-delta` планирует переключение тега `1199` ФФД 1.2 с `00:00:00` 1 января года `Y + 1` (на УСН без льготы ст. 149 при пробое порога `20 млн ₽` — с 1-го числа следующего месяца после закрытия смены в `23:59:55`).
 
 ### 4.3 Казначейский контракт госконтрактов `44-ФЗ / 223-ФЗ` с `Agelto` (`agelto.igk_contract.v1`)
 
@@ -365,9 +400,16 @@ export interface AifinaInvoiceCreatedDetail {
   "advanceTargetMinor": "2550000000",
   "bidSecurityMinor": "170000000",
   "bidSecurityKind": "INDEPENDENT_GUARANTEE_008",
-  "allowedExpenseArticles": ["DIRECT_MATERIALS", "DIRECT_PAYROLL", "APPROVED_SUBCONTRACT"]
+  "allowedExpenseArticles": [
+    "DIRECT_MATERIALS",
+    "DIRECT_PAYROLL",
+    "APPROVED_SUBCONTRACT",
+    "TAXES_ON_CONTRACT",
+    "BANK_FEES",
+    "POST_EIS_PROFIT_SWEEP"
+  ]
 }
 ```
 
-1. **Обособление спецсчетов `55.ИГК` и защита `B_0^free`:** банковский счёт открывается на субсчёте **`55.ИГК`** с атрибутом `is_earmarked_igk = true`. Остаток `55.ИГК` и целевые авансы заказчика **на 100% исключаются** из показателя свободных денег собственника `B_0^free` в `CashGapForecastEngine`.
-2. **Барьер целевого расходования и сквозной `ИГК`:** `CommandBusImpl` отклоняет с кодом `422 aifina.treasury.earmarked_igk_violation` любое платёжное поручение со счёта `55.ИГК`, если статья расхода не входит в `allowedExpenseArticles` или не заполнено поле `22` (`igkCode`/УИН). Затраты по контракту ведутся на `20.01` строго в разрезе аналитики `igkCode` без котлового смешения, а при приходе события `EIS_ACCEPTANCE_SIGNED` код `igkCode` автоматически записывается в строку `8` электронного УПД `5.03`.
+1. **Обособление спецсчетов `55.ИГК`, неуникальный индекс `igkCode` и защита `B_0^free`:** банковский счёт открывается на субсчёте **`55.ИГК`** с атрибутом `is_earmarked_igk = true`, а аналитика `igk_code` индексируется неуникальным индексом `(org_id, igk_code)` (так как единый 20/25-значный ИГК проходит сквозным образом по договорам всей цепочки кооперации генподрядчик–субподрядчики). Остаток `55.ИГК` и целевые авансы заказчика **на 100% исключаются** из показателя свободных денег собственника `B_0^free` в `CashGapForecastEngine`.
+2. **Барьер целевого расходования и детектор банковской выписки `55.ИГК`:** `CommandBusImpl` отклоняет с кодом `422 aifina.treasury.earmarked_igk_violation` любое платёжное поручение со счёта `55.ИГК`, если статья расхода не входит в `allowedExpenseArticles` (включая налоги, РКО банка и перевод прибыли `POST_EIS_PROFIT_SWEEP` строго после полной приёмки в ЕИС), не заполнено поле `22` (`igkCode`/УИН) или предпринята попытка изменить согласованное назначение платежа (`PAYMENT_PURPOSE_MUTATION`). При импорте банковской выписки со счёта `55.ИГК` детектор `IgkStatementComplianceDetector` проверяет все списания, отправленные напрямую через ДБО мимо `AiFina`: при нарушении режима спецсчёта создаётся блокирующий инцидент `IGK_EXTERNAL_VIOLATION` (автопилот разноски и `Hard Close` останавливаются). Затраты по контракту ведутся на `20.01` строго в разрезе `igkCode`, а при приходе `EIS_ACCEPTANCE_SIGNED` код `igkCode` автоматически записывается в строку `8` электронного УПД `5.03`.

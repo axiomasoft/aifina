@@ -166,7 +166,9 @@
     },
     "occurredAt": {
       "type": "string",
-      "format": "date-time"
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$",
+      "description": "Strict UTC ISO-8601 timestamp ending in 'Z' (non-UTC offsets rejected to preserve deterministic JCS digesting across PHP and Dart)."
     },
     "money": {
       "type": "object",

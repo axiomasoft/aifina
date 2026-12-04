@@ -100,6 +100,14 @@
               ],
               "format": "date-time"
             },
+            "paidThroughPeriod": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+              "description": "Optional statutory completion horizon (LEGACY_STATUTORY_COMPLETION): permits closing/reconciling/exporting already-paid historical periods <= paidThroughPeriod after subscription expiry while blocking operational writes in later periods."
+            },
             "graceDays": {
               "type": "integer",
               "minimum": 14,
@@ -263,6 +271,17 @@
                 "pattern": "^(app:accounting|conf:(trade_warehouse|marketplace_sellers|payroll_zup|construction|holding_vgo|resto)|addon:(ai_autopilot|local_ai_airgap)|reghub:plg_[a-z0-9_]+)$"
               }
             },
+            "slotPaidThrough": {
+              "type": "object",
+              "description": "Per-slot statutory completion horizon (`YYYY-MM`) allowing historical period close/reporting on deactivated configuration slots (OPUS-Z7-14).",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^(app:accounting|conf:(trade_warehouse|marketplace_sellers|payroll_zup|construction|holding_vgo|resto)|reghub:plg_[a-z0-9_]+)$": {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+                }
+              }
+            },
             "airgapLocalAiEd25519Pub": {
               "type": [
                 "string",
@@ -325,6 +344,7 @@
           "instanceId": null,
           "leaseMode": "partner_wholesale_pool",
           "expiresAt": "2027-12-03T23:59:59Z",
+          "paidThroughPeriod": "2027-12",
           "graceDays": 14,
           "warnBeforeDays": 14,
           "monotonicClockAnchorEpochSec": 1796320800,
@@ -365,7 +385,7 @@
           }
         }
       },
-      "signatureEd25519": "lSAwkJhckSVmqFhduVII5p7qbuc46CP0cfQ9QXPT/EyzQ72zgVwJ+P4hKnr+ois1GoJUOnwpDCU/VLM8j+hOAQ=="
+      "signatureEd25519": "j43aofOOgmAknyYNwQaNdA6RdNMKve/uYr6Zu/Dejg9Rolg1AbzIWmVNtJKHUJe9SIysyZWwIzMs3/suWfAgBA=="
     },
     {
       "envelopeVersion": 1,

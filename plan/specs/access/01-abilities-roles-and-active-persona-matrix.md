@@ -13,7 +13,7 @@
 
 | Логический атрибут спеки | Физическое хранение в `axioma_authz` | Допустимые значения и семантика исполнения в `Pdp` / `AxiomaToolCoordinator` |
 | :--- | :--- | :--- |
-| **`key`** | `authz_ability.key` (`TEXT UNIQUE`) | Иерархический идентификатор `<domain>.<resource>.<verb>` (`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){2}$`). |
+| **`key`** | `authz_ability.key` (`TEXT UNIQUE`) | Иерархический идентификатор `<domain>.<resource>.[<subresource>.]<verb>` (`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){2,3}$`). |
 | **`write_tier`** | `authz_ability.risk_class` (`TEXT`) + `ToolTier` (`axioma_mcp`) | `0` (`tier_0_read`) — чтение, расчёт без мутаций, `explain`; `1` (`tier_1_draft`) — обратимые черновики, парсинг и стейджинг без проводок ГК; `2` (`tier_2_commit`) — проведение в ГК/субкниги, мутация справочников (в MCP требует `prepare -> approve -> commit` либо 9 гейтов `Tier 3`); `3` (`tier_3_critical`) — необратимые внешние эффекты, подпись УКЭП/банка, замки периодов, права и крипто-шреддинг. |
 | **`sensitivity`** | `authz_ability.sensitivity` (`TEXT`) | `public`, `internal`, `commercial`, `sensitive_article` (`ref_article.is_sensitive`), `pii_subject` (`pii_vault_*`), `executive_payroll` (пофамильный ФОТ и группа руководства; принудительно включает `AuditReadObligation`). |
 | **`ai_forbidden`** | `authz_ability.ai_forbidden` (`BOOLEAN NOT NULL`) | При `true` привилегия жестко исключается из `PDP.effectiveAbilities` для `ActorKind.ai` и любых сессий с `delegated_by_ai == true`, вырезается на Ступени 0 `ProgressiveDisclosureRouter` и блокируется в `AxiomaPdpCommitAuthorizer`. |
@@ -34,17 +34,17 @@
 | `org.article.manage` | `ref_article` | `2` | `sensitive_article` | `false` | `false` | Управление статьями ДДС/БДР, включая установку флага `is_sensitive = true`. |
 | `org.party.read` | `party_party` | `0` | `internal` | `false` | `false` | Чтение карточек контрагентов ЮЛ/ИП, договоров и светофора ст. 54.1 НК РФ. |
 | `org.party.upsert` | `party_party` | `2` | `internal` | `false` | `false` | Создание и актуализация контрагента и договоров (блокируется при `session.isTainted`). |
-| `org.party.bank_account.upsert` | `party_bank_account` | `2` | `commercial` | `false` | `true` | Добавление/смена БИК и р/сч контрагента (`allowWhenTaintedByUntrustedData = false`, подлежит `SOD-01`). |
+| `org.party.bank_account.upsert` | `party_bank_account` | `2` | `commercial` | `false` | `true` | Добавление/смена БИК и р/сч контрагента (`allowWhenTaintedByUntrustedData = false`; активирует защёлку `SOD-01` на первый платёж по новому IBAN). |
 | `org.migration.execute` | `mode_migration_run` | `3` | `commercial` | `false` | `true` | Запуск импорта из 1С (`.afmig`), ввод начальных остатков счёта `000` и выгрузка `ModeMigration`. |
 | `authz.role.read` | `authz_role` | `0` | `internal` | `false` | `false` | Просмотр матрицы ролей, персон, назначений `authz_user_role`, делегирований, `authz_approval`, `ws-ticket` и `DecisionTrace`. |
 | `authz.persona.switch` | `SessionImpl` | `0` | `internal` | `false` | `false` | Переключение единственной Активной Персоны сессии (`\|active_persona\| = 1`) внутри назначенных пользователю ролей. |
 | `authz.approval.decide` | `authz_approval` | `2` | `commercial` | `false` | `true` | Акцепт или отклонение запроса двухключевого контроля `DualControlObligation` вторым лицом (`actor != first_approver_id`). |
 | `authz.role.clone_edit` | `authz_role` | `3` | `internal` | `false` | `true` | Клонирование системных ролей (`cloned_from_role_id`) и редактирование ABAC-условий `condition_axf`. |
-| **`authz.role.grant`** | `authz_user_role` | `3` | `internal` | **`true`** | `true` | Назначение и отзыв ролей, `authz_resource_grant`, `authz_delegation` и переключение режима `SoD`. |
+| **`authz.role.grant`** | `authz_user_role` | `3` | `internal` | **`true`** | `true` | Назначение и отзыв ролей (статический `SoD` по объединению всех ролей субъекта в `org_id`), `authz_resource_grant`, `authz_delegation` (`max_depth = 1`) и режим `SoD`. |
 | `pii.subject.read` | `pii_vault_subject` | `0` | `pii_subject` | `false` | `false` | Расшифровка операционных ПДн физлица (`DEK_OP`) с синхронной записью в `authz_read_audit`. |
 | `pii.statutory_archive.read` | `pii_vault_subject` | `0` | `pii_subject` | `false` | `true` | Доступ к архивным карточкам `RESTRICTED_LEGAL_HOLD` (50/75 лет 125-ФЗ / 402-ФЗ) строго для отчётности ФНС/СФР под `auditRead`. |
 | **`pii.subject.shred`** | `pii_vault_subject` | `3` | `pii_subject` | **`true`** | `true` | Необратимый крипто-шреддинг `DEK_subject` по истечении `max(retain_until)` с выпуском Акта РКН № 179. |
-| `lic.envelope.read` | `lic_state` | `0` | `internal` | `false` | `false` | Чтение статуса `.axlic`, слотов `Tariffler` и остатка кредитов `ControLLM`. |
+| `lic.envelope.read` | `lic_state` | `0` | `internal` | `false` | `false` | Чтение 5 фаз статуса `.axlic` (`cp_account_entitlement`), слотов `Tariffler` и остатка кредитов `ControLLM`. |
 | **`lic.envelope.override`** | `lic_state` | `3` | `internal` | **`true`** | `true` | Загрузка офлайн-конверта `.axlic`, перепривязка `RuntimeAuthority` `lineage_id` и подтверждение акта PITR-сверки. |
 
 ### 2.2 Главная книга и закрытие периодов (`ledger.*`)
@@ -117,7 +117,7 @@
 | :--- | :--- | :---: | :--- | :---: | :---: | :--- |
 | `hr.employee.read` | `hr_employment` | `0` | `pii_subject` | `false` | `false` | Чтение штатного расписания, договоров `hr_employment` и табелей `pay_timesheet_t13` (под `AuditReadObligation`). |
 | `hr.order.manage` | `hr_order` | `2` | `pii_subject` | `false` | `false` | Оформление кадровых приказов приёма/перевода/увольнения/отпуска и генерация очереди `hr_efs1_outbox`. |
-| `payroll.summary.read` | `fin_journal_line` | `0` | `commercial` | `false` | `false` | Чтение обезличенного сводного оборота ФОТ (`SUMMARY`, `k >= 3`) без раскрытия ФИО и окладов. |
+| `payroll.summary.read` | `fin_journal_line` | `0` | `commercial` | `false` | `false` | Чтение обезличенного сводного оборота ФОТ (`SUMMARY`, `k >= 3` и доля топ-1 `<= 50%`) без раскрытия ФИО и окладов. |
 | `payroll.sensitive.read` | `pay_gl_subledger_link` | `0` | `executive_payroll` | `false` | `true` | Пофамильное чтение ведомостей `Т-51/Т-54`, окладов и статей `is_sensitive = true` (строго под `authz_read_audit`; группа руководства требует `authz_resource_grant`). |
 | `payroll.run.calculate` | `pay_calc_register` | `2` | `executive_payroll` | `false` | `false` | Расчёт зарплаты, авансов, среднего заработка ПП № 540, проактивных ЭЛН СЭДО СФР (`10110`), НДФЛ, взносов и удержаний ФССП (`SOD-03`). |
 | `payroll.run.post` | `pay_calc_register` | `2` | `executive_payroll` | `false` | `true` | Утверждение расчётной ведомости, сводный постинг счёта `70` и формирование неподписанного реестра банка (`762-П`). |
@@ -131,7 +131,7 @@
 | `plugin.org.enable` | `ext_plugin_org` | `3` | `internal` | `false` | `true` | Активация/деактивация модуля `RegHub` в организации и управление песочницами `WASI 0.2` / `bwrap` (`SOD-05`). |
 | `partner.radar.read` | `cp_partner_client_radar` | `0` | `commercial` | `false` | `false` | Доступ сотрудника `L0` к межбазовому «Радару 500 клиентов» строго в пределах назначенного пула `cp_partner_pool_assignment`. |
 | `partner.pool.manage` | `cp_partner_pool_assignment` | `3` | `internal` | `false` | `true` | Управление штатом бухфирмы `cp_partner_staff`, пулами клиентов, сублицензиями `Tariffler` и `oklch` брендом. |
-| `partner.engagement.handover` | `cp_partner_engagement` | `3` | `commercial` | `false` | `true` | Односторонний 1-клик разрыв договора бухобслуживания собственником `L1` с активацией `14d GRACE_RW`. |
+| `partner.engagement.handover` | `cp_partner_engagement` | `3` | `commercial` | `false` | `true` | Односторонний 1-клик разрыв договора бухобслуживания собственником `L1` с отзывом ИИ-грантов партнёра и переходом в `14d GRACE_FULL_ACCESS`. |
 | `ai.copilot.query` | `agt_events` | `0` | `internal` | `false` | `false` | Обращение к `AI CFO Narrator`, правовому RAG `KnowKit R0/R1/R2` и эфемерному моделированию `What-If`. |
 | `ai.proposal.review` | `agt_confirmation_tokens` | `2` | `commercial` | `false` | `false` | Подтверждение, правка (`editAndCommit`) или отклонение предложений ИИ-агентов (в пределах собственных прав в `PDP`). |
 | `ai.autonomy.grant` | `agt_autonomy_grants` | `3` | `commercial` | `false` | `true` | Выдача и отзыв opt-in мандата `StandingAuthorization` для 9-гейтового автопилота `Tier 3` (кроме `ai_forbidden`). |
@@ -225,12 +225,12 @@ sequenceDiagram
    - В `axioma_authz` отсутствуют отрицательные пользовательские правила (`Effect.deny` зарезервирован только для системных инвариантов барьеров `ai_forbidden`, закрытых периодов, лицензий и `SoD`). Права складываются монотонно через объединение позитивных `authz_role_ability`, что гарантирует 100% прозрачность объяснения `Authz.explain(decisionRef)` (`CanonicalDecisionTrace`) и точное понижение предикатов в SQL (`RLS-allow >= PDP-allow`).
 2. **Клонирование ролей (`authz_role.cloned_from_role_id`):**
    - Встроенные роли (`kind = 'builtin'`, `org_id IS NULL`) неизменяемы. Для тонкой настройки под регламент компании администратор вызывает `RoleRepository.cloneRole(sourceRoleId, orgId, newKey, title)`, создавая тенантную запись в `authz_role` (`kind = 'custom'`, `org_id = current_org`, `cloned_from_role_id = sourceRoleId`) и копируя набор `authz_role_ability`.
-   - При сохранении кастомной роли в режиме `CONTROLLED_MATRIX` синхронно запускается статический валидатор `authz_sod_rule` (`scope = 'role_assignment'`): попытка объединить в одной кастомной роли несовместимую пару способностей (например, `org.party.bank_account.upsert` и `bank.payment.sign_send`) отклоняется с `HTTP 409 authz.sod_role_conflict`.
+   - При сохранении кастомной роли **и при выдаче любой дополнительной роли пользователю (`authz.role.grant`)** в режиме `CONTROLLED_MATRIX` синхронно запускается статический валидатор `authz_sod_rule` (`scope = 'role_assignment'`) **по объединению всех назначенных пользователю ролей в данной `org_id`** (`∪_{r ∈ assignedRoles(user, org_id)} abilities(r)`), а не только внутри одной роли или текущей активной персоны! Попытка разнести токсичную пару (например, `org.party.bank_account.upsert` и `bank.payment.sign_send`) по двум разным ролям одного и того же сотрудника детерминированно отклоняется с `HTTP 409 authz.sod_role_conflict`.
 3. **Типизированные ABAC-ограничения на `AxfExpr` (`authz_role_ability.condition_axf`):**
    - Каждая связка роли и привилегии может нести каноническое AST-выражение `AxfExpr` из `axioma_utils` (`Attr`, `Lit`, `Binary`, `Not`, `Ternary`) над словарём атрибутов `attr_dictionary.dart`:
      - суммовой потолок: `resource.amount_minor <= 50000000` (`500 000,00 ₽`; если для лимитируемой способности атрибут потолка не задан и не установлен явный строковый сентинел `'unlimited'`, предикат возвращает `false` — fail-closed!);
      - скоуп подразделения/ЦФО: `resource.direction_id == subject.direction_scope`;
      - авторство и статус: `resource.created_by == subject.id && resource.status == 'DRAFT'`;
      - ограничение книги учёта: `resource.book_code == 'MGMT'`.
-4. **Транзакционная инвалидация `Snapshot` без временного окна уязвимости (`0 TTL`):**
-   - Любая мутация таблиц `authz_role_ability`, `authz_user_role`, `authz_delegation` или `authz_resource_grant` в той же БД-транзакции атомарно инкрементирует строку в `authz_rules_version(org_id, subject_user_id, version + 1, bumped_at, cause)`. Движок `Pdp` сверяет версию снапшота и мгновенно пересобирает `Snapshot` субъекта при первом же обращении без секундных задержек протухания TTL-кэшей.
+4. **Транзакционная инвалидация `Snapshot` без TTL, глубина делегирования `max_depth = 1` и фоновые задачи `run_as`:**
+   - Любая мутация таблиц `authz_role_ability`, `authz_user_role`, `authz_delegation` или `authz_resource_grant` в той же БД-транзакции атомарно инкрементирует строку в `authz_rules_version(org_id, subject_user_id, version + 1, bumped_at, cause)`. Движок `Pdp` мгновенно пересобирает `Snapshot` при первом же обращении (`0 TTL`). Временное делегирование `authz_delegation` ограничено глубиной **`max_delegation_depth = 1`** (передоверие делегированных прав запрещено), а отложенные задания `DurableJobStorage` (`run_as`) повторно проверяют живой `Snapshot`, `staff_epoch` и `placement_epoch` непосредственно перед исполнением и в `TX2` коммита.

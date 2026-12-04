@@ -63,7 +63,7 @@ flowchart LR
   2. **Tier 2 (Горяче-устанавливаемый `module_hooks.wasm` на WASI 0.2 Component Model):** кастомные расчётные хуки (`ProCodeHookRef`), монтируемые в уже выпущенное приложение (`Studio` / `RegHub`), собираются **исключительно из Rust (`cargo build --target wasm32-wasip2` + `wit-bindgen`)** под мир WIT `axioma:hooks/posting-contributor-sandbox@2.0.0` (`axioma:hooks@2.0.0`) — **не через `dart2wasm`**, нацеленный на браузерный WasmGC! На холсте `Visual Studio` узлы `ProCodeHookRef` отображаются как защищённые read-only блоки.
   3. **Tier 3 (Нативный Dart `axioma_dev_sdk 2.0` `PostingContributor<TDoc>`):** внутрипроцессные доменные контрибьюторы, компилируемые AOT вместе с циклом релиза хоста (first-party `conf-*` и физические модули `plg_*` после `P12.3`).
   Сериализация `AxiomaIR` в `Rfc8785Jcs` опускает дефолтные свойства, давая минимальные Git-диффы. При вызове `axioma studio pull` патчер `StudioAstPatcher` (`package:analyzer`) точечно обновляет только изменённые аргументы `CatalogDef`/`DocumentDef`/`PageDef` под `Dart ^3.13.0`, не трогая комментарии, импорты и соседние функции.
-- **Стабильная идентичность `IrKeyLedger` (`ir_keys.json`):** узлы метаданных несут неизменяемый `IrUid` (`UUIDv7`), тогда как строки в БД используют 26-символьный `Ulid` ([ADR-004](../decisions/01-platform-stack-rust-and-3-contours.md)). Переименование поля в коде распознаётся как безопасный `RENAME`; удаление поля при наличии проведённых ссылок в `cst_ref_edges` (`is_posted_lock = 1`) переводит его в `deprecated_readonly` вместо `DROP`. Публикацию контролируют 4 гейта `PublishGatekeeper` (`AXF Budget`, `RefLock`, `GL Balance`, `QueryCostGuard`).
+- **Замкнутая идентичность `IrKeyLedger` (`ir_keys.json`), имена `plg_<short>_<uid8>` и криптоаттестация `publishGates.attestation`:** узлы метаданных несут неизменяемый `IrUid` (`UUIDv7`) и **строго неизменяемый `kind`** (проверяемый правилом `irKeyLedgerClosure`, состояния `active | dual_write_promoting | deprecated_readonly | retired_tombstone`; `DeclarativePostingRule` задаёт явные `roundingMode`, `nuPolicy` и `taxDiffCode`, `ProCodeHookRef` — `timeoutOutcome: INFRA_RETRYABLE`, а шаги саг `ScenarioSpec` — `stepSemantics: compensable | pivot | retriable` + `compensationPeriodPolicy`). Физические таблицы промоутированных модулей получают детерминированные имена **`plg_<short>_<uid8>`** (`^plg_[a-z0-9_]{1,46}_[0-9a-f]{8}$`, **`<= 63` байт**). Публикацию контролируют 4 гейта `PublishGatekeeper`, результат которых подписывается сервером в блоке **`publishGates.attestation`** (`verifierId`, `bundleAstSha256`, `signatureEd25519`).
 
 **Эталонная декларация модуля на `axioma_dev_sdk 2.0` (`Dart ^3.13.0`, 0 `build_runner`):**
 
@@ -122,18 +122,18 @@ final fleetModule = AxiomaModuleBuilder(
 - Ключевые поисковые и темпоральные поля (`org_id`, `entity_key`, `id`, `is_sandbox`, `code`, `doc_number`, `business_date`, `status`, `is_sensitive`, `valid_from`, `valid_to`, `amount_minor`) вынесены в нативные колонки с B-Tree индексами, а пользовательские реквизиты лежат в `data_json`.
 - В **PostgreSQL 19.0** фильтрация сразу работает по `GIN (data_json jsonb_path_ops)`, а для полей с `indexed: true` фоновый воркер `StudioIndexManager` по очереди `studio_index_jobs` строит частичный функциональный индекс `CREATE INDEX CONCURRENTLY ... ON cst_records (org_id, entity_key, ((data_json ->> 'field')))` с барьером `SET lock_timeout = '2s'` (учитывая отсутствие B-Tree по `VIRTUAL GENERATED` в PG 18/19). В **SQLite 3 (`STRICT`)** мгновенно создаётся индекс по `json_extract(data_json, '$.field')`.
 
-### 3.2. Детерминированная кнопка `Promote to Module` (`cst_* -> plg_<vendor>_<module>_*`)
+### 3.2. Детерминированная кнопка `Promote to Module` (`zero_ddl_cst -> dual_write_promoting -> plugin_physical`)
 
 ```mermaid
 stateDiagram-v2
     [*] --> ZeroDdl: "Работа в cst_* (storage_tier = zero_ddl_cst, 0 ALTER TABLE)"
-    ZeroDdl --> Expand: "Promote to Module -> генерация пакета SDK 2.0 + таблиц plg_<vendor>_<module>_* + FORCE RLS"
+    ZeroDdl --> Expand: "Promote to Module -> таблицы plg_{short}_{uid8} (<= 63B) + storage_tier = dual_write_promoting"
     Expand --> Backfill: "Phase 1 Dual-Write в CommandBus -> Phase 2 Batch Backfill по 1000 строк (сохранение Ulid)"
     Backfill --> Cutover: "Phase 3 Atomic Cutover (storage_tier = plugin_physical) после сверки копеек и count(*)"
     Cutover --> [*]
 ```
 
-Сервис `PromoteToModuleService` (`axioma studio promote`) генерирует из `AxiomaIrBundle` строго типизированный пакет `axioma_dev_sdk 2.0` с физическими таблицами `plg_<vendor>_<module>_*` (`PluginMigrator` + `ZeroDowntimeSqlLint`), парными политиками PG 19 `FORCE RLS` и переносит накопленные данные онлайн в 3 фазы (`Dual-Write` -> батчевый бэкфилл со **100% сохранением первичных `Ulid`** и всех ссылок `fin_journal_entry` / `cst_ref_edges` -> атомарное переключение `storage_tier = 'plugin_physical'`).
+Сервис `PromoteToModuleService` (`axioma studio promote`) генерирует из `AxiomaIrBundle` строго типизированный пакет `axioma_dev_sdk 2.0` с физическими таблицами **`plg_<short>_<uid8>`** (`<= 63` байт, `PluginMigrator` + `ZeroDowntimeSqlLint`), парными политиками PG 19 `FORCE RLS` и переносит накопленные данные онлайн через персистентное состояние **`dual_write_promoting`** (`Dual-Write` -> батчевый бэкфилл со **100% сохранением первичных `Ulid`** и всех ссылок `fin_journal_entry` / `cst_ref_edges` -> атомарное переключение `storage_tier = 'plugin_physical'`).
 
 ---
 
@@ -232,7 +232,7 @@ WHERE d.org_id = $1 AND d.doc_date >= $3 AND d.doc_date < $4;
 
 Перехваты `&Вместо` (1С) и `_inherit` (Odoo) запрещены ([ADR-058](../decisions/09-studio-sdk-agentools-and-ai.md), [ADR-059](../decisions/09-studio-sdk-agentools-and-ai.md)). Расширения используют только 4 типизированных контракта:
 1. **`beforeValidate`** — чистая предвалидация и расчёт производных полей черновика до открытия пишущей транзакции БД.
-2. **`augmentPostingLines`** — двухфазный `PostingContributor` (пакетный `prefetch` с **`0` N+1 SQL** + детерминированный `contribute`) под защитой `SAVEPOINT sp_module_hook`: модуль может добавить движения собственных регистров и сбалансированные аналитические проводки, но не может удалить базовые проводки РСБУ ядра; при нарушении `Σ debit == Σ credit` или панике исполняется `ROLLBACK TO SAVEPOINT sp_module_hook`.
+2. **`augmentPostingLines`** — двухфазный `PostingContributor` (пакетный `prefetch` с **`0` N+1 SQL** + детерминированный `contribute`): `SAVEPOINT sp_module_hook` защищает пулированное соединение, а при любом нарушении `Σ debit == Σ credit`, превышении `fuel` или панике хука **откатывается вся транзакция проведения документа целиком (`ROLLBACK`, без частичного коммита документа без движений расширения)** с кодом `timeoutOutcome = INFRA_RETRYABLE`.
 3. **`afterCommit`** (`AfterCommittedEvent`) — внешние вызовы и вебхуки строго за пределами транзакции БД через `DurableJobStorage` (`Transactional Outbox`) + `Circuit Breaker`.
 4. **`augmentsForm`** — декларативный вклад в слоты `AXF v1` (`#ext_fields`, `#plugin_tabs`, `header.actions`, `.slideOver`) на выражениях `AxfUiExpression` в рамках `AXF 2D Composition Budget`.
 

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.axioma.dev/ir/axioma-ir-v2.schema.json",
   "title": "AxiomaIR v2.0 Bidirectional Application Bundle",
-  "description": "Strict JSON Schema Draft 2020-12 for lossless round-trip between AiFina Visual Studio, StudioVibeAgent, and axioma_dev_sdk 2.0 (ADR-058..061, S03.03 §2). Enforces UUIDv7 IrKeyLedger stability, zero-float money/quantities, AXF 2D composition budget, .withChildAggregates() fan-out ban, and WASI 0.2 <=10M fuel sandbox limits for module_hooks.wasm.",
+  "description": "Strict JSON Schema Draft 2020-12 for lossless round-trip between AiFina Visual Studio, StudioVibeAgent, and axioma_dev_sdk 2.0 (ADR-058..061, S03.03 §2). Enforces bijective UUIDv7 IrKeyLedger closure (`kind` is immutable across bundle revisions; promoted physical tables derive deterministic <=63B names `plg_<short>_<uid8>`), zero-float money/quantities, AXF 2D composition budget, .withChildAggregates() fan-out ban, CI/signed PublishAttestation, and WASI 0.2 <=10M fuel sandbox limits for module_hooks.wasm.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -48,6 +48,7 @@
     "storageTier": {
       "enum": [
         "zero_ddl_cst",
+        "dual_write_promoting",
         "plugin_physical"
       ]
     },
@@ -77,11 +78,13 @@
               ],
               "properties": {
                 "kind": {
+                  "description": "Immutable across all versions of this UUIDv7.",
                   "enum": [
                     "catalog",
                     "document",
                     "line_collection",
                     "field",
+                    "posting_rule",
                     "accumulation_register",
                     "info_register",
                     "calculation_register",
@@ -106,8 +109,36 @@
                 "state": {
                   "enum": [
                     "active",
-                    "deprecated_readonly"
+                    "dual_write_promoting",
+                    "deprecated_readonly",
+                    "retired_tombstone"
                   ]
+                },
+                "promotion": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": false,
+                  "required": [
+                    "phase",
+                    "physicalTableName"
+                  ],
+                  "properties": {
+                    "phase": {
+                      "enum": [
+                        "phase1_expand_dual_write",
+                        "phase2_backfill_verified",
+                        "phase3_cutover_complete"
+                      ]
+                    },
+                    "physicalTableName": {
+                      "type": "string",
+                      "maxLength": 63,
+                      "pattern": "^plg_[a-z0-9_]{1,46}_[0-9a-f]{8}$",
+                      "description": "Deterministic <=63-byte PostgreSQL identifier derived from stable `irUid` (never renamed when `symbol` changes)."
+                    }
+                  }
                 }
               }
             }
@@ -122,7 +153,8 @@
         "axf2dBudgetVerified",
         "referenceLockChecked",
         "glBalanceZeroDeltaVerified",
-        "queryCostLeadingOrgIndexVerified"
+        "queryCostLeadingOrgIndexVerified",
+        "attestation"
       ],
       "properties": {
         "axf2dBudgetVerified": {
@@ -136,6 +168,37 @@
         },
         "queryCostLeadingOrgIndexVerified": {
           "const": true
+        },
+        "attestation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "verifierId",
+            "bundleAstSha256",
+            "verifiedAt"
+          ],
+          "properties": {
+            "verifierId": {
+              "type": "string",
+              "pattern": "^(axioma_ir_gate_v2|reghub_notary_v2)$"
+            },
+            "bundleAstSha256": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "description": "SHA-256 of RFC 8785 JCS of the IR bundle excluding `publishGates.attestation`; server re-verifies before activating any bundle."
+            },
+            "verifiedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "signatureEd25519": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[A-Za-z0-9+/]{86}==$"
+            }
+          }
         }
       }
     },
@@ -238,10 +301,47 @@
             "string",
             "null"
           ],
+          "pattern": "^[a-z][a-z0-9_.]*\\.[a-z][a-z0-9_]*$",
           "maxLength": 128
+        },
+        "ref": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "targetKind",
+            "targetModule",
+            "targetKey",
+            "onDelete"
+          ],
+          "properties": {
+            "targetKind": {
+              "enum": [
+                "catalog",
+                "document",
+                "core_entity"
+              ]
+            },
+            "targetModule": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_.]*$"
+            },
+            "targetKey": {
+              "$ref": "#/$defs/identKey"
+            },
+            "onDelete": {
+              "const": "restrict"
+            }
+          }
         },
         "required": {
           "type": "boolean"
+        },
+        "readOnly": {
+          "type": "boolean",
+          "default": false
         },
         "indexed": {
           "type": "boolean"
@@ -256,7 +356,38 @@
           ],
           "maxLength": 256
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "ref_ulid"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "refTarget": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "refTarget"
+            ]
+          },
+          "else": {
+            "properties": {
+              "refTarget": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
     },
     "catalogSpec": {
       "type": "object",
@@ -376,16 +507,107 @@
         },
         "debitAccount": {
           "type": "string",
-          "pattern": "^[0-9]{2}(\\.[0-9A-Za-zА-Яа-я]+)*$"
+          "pattern": "^[0-9]{2,3}(\\.[0-9A-Za-zА-Яа-я]+)*$"
         },
         "creditAccount": {
           "type": "string",
-          "pattern": "^[0-9]{2}(\\.[0-9A-Za-zА-Яа-я]+)*$"
+          "pattern": "^[0-9]{2,3}(\\.[0-9A-Za-zА-Яа-я]+)*$"
         },
         "amountMinorExpr": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256
+        },
+        "nuPolicy": {
+          "enum": [
+            "same_as_bu",
+            "explicit_expr",
+            "non_deductible_perm",
+            "temporary_diff"
+          ],
+          "default": "same_as_bu"
+        },
+        "nuAmountMinorExpr": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
+        "roundingMode": {
+          "enum": [
+            "halfUp",
+            "halfEven",
+            "floor"
+          ],
+          "default": "halfUp"
+        },
+        "reconBridgeCode": {
+          "enum": [
+            "IDENTICAL",
+            "VAT_EXTRACTION_BRIDGE",
+            "TIMING_ACCRUAL_DIFF",
+            "VALUATION_POLICY_DIFF",
+            "SCOPE_MGMT_ONLY",
+            "TAX_NON_DEDUCTIBLE_PERM",
+            "CURRENT_PROFIT_TAX",
+            "TAX_TEMPORARY_DIFF",
+            "INTERCOMPANY_ELIMINATION",
+            "PRIOR_PERIOD_RESTATEMENT_84"
+          ],
+          "default": "IDENTICAL"
+        },
+        "taxDiffCode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "PERM_ART270_NONDED",
+            "PERM_ART264_CAP_EXCESS",
+            "PERM_ART54_PRIOR_YEAR_RATE",
+            "PERM_ART251_EXEMPT",
+            "PERM_ART251_INCOME_EXEMPT_NEG",
+            "STRUCT_VAT_EXTRACTION",
+            "TEMP_CARRYING_DIFF",
+            "TEMP_LOSS_283",
+            "RATE_CHANGE_REMEASURE",
+            null
+          ]
+        },
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "partyExpr": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "contractExpr": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "directionExpr": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "articleExpr": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            }
+          }
         }
       }
     },
@@ -440,6 +662,14 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 15
+        },
+        "timeoutOutcome": {
+          "enum": [
+            "INFRA_RETRYABLE",
+            "DOMAIN_REJECT"
+          ],
+          "default": "INFRA_RETRYABLE",
+          "description": "Wall-clock epoch interruptions map to INFRA_RETRYABLE (503) rather than permanent domain rejection; fuel exhaustion (>10M instructions) is deterministic."
         },
         "savepointRequired": {
           "const": true
@@ -541,7 +771,8 @@
         },
         "refTarget": {
           "type": "string",
-          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9_.]*\\.[a-z][a-z0-9_]*$",
+          "minLength": 3,
           "maxLength": 128
         }
       }
@@ -845,6 +1076,13 @@
         "specRev": {
           "const": "v1"
         },
+        "compensationPeriodPolicy": {
+          "enum": [
+            "same_or_next_open_period",
+            "require_open_original_period"
+          ],
+          "default": "same_or_next_open_period"
+        },
         "steps": {
           "type": "array",
           "minItems": 1,
@@ -859,6 +1097,15 @@
             "properties": {
               "stepId": {
                 "$ref": "#/$defs/identKey"
+              },
+              "stepSemantics": {
+                "enum": [
+                  "compensable",
+                  "pivot",
+                  "retriable"
+                ],
+                "default": "compensable",
+                "description": "Saga taxonomy: compensable steps appear before the pivot and require `compensateTool`; retriable steps appear after the pivot and cannot be rolled back (`aiForbidden=false` enforced across all scenario tools)."
               },
               "tool": {
                 "type": "string",
@@ -905,13 +1152,13 @@
           },
           "01963a90-1100-7000-8000-000000000002": {
             "kind": "field",
-            "symbol": "plateNo",
+            "symbol": "plate_no",
             "parentUid": "01963a90-1100-7000-8000-000000000001",
             "state": "active"
           },
           "01963a90-1100-7000-8000-000000000003": {
             "kind": "field",
-            "symbol": "legacyDispatcherNote",
+            "symbol": "legacy_dispatcher_note",
             "parentUid": "01963a90-1100-7000-8000-000000000001",
             "state": "deprecated_readonly"
           },
@@ -926,6 +1173,66 @@
             "symbol": "WaybillPostingContributor",
             "parentUid": "01963a90-1100-7000-8000-000000000004",
             "state": "active"
+          },
+          "01963a90-1100-7000-8000-000000000006": {
+            "kind": "field",
+            "symbol": "vehicle_id",
+            "parentUid": "01963a90-1100-7000-8000-000000000004",
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-000000000007": {
+            "kind": "field",
+            "symbol": "fuel_cost_minor",
+            "parentUid": "01963a90-1100-7000-8000-000000000004",
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-000000000008": {
+            "kind": "line_collection",
+            "symbol": "routes",
+            "parentUid": "01963a90-1100-7000-8000-000000000004",
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-000000000009": {
+            "kind": "field",
+            "symbol": "distance_km_scaled11",
+            "parentUid": "01963a90-1100-7000-8000-000000000008",
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-00000000000a": {
+            "kind": "posting_rule",
+            "symbol": "waybill_fuel_writeoff_26_1003",
+            "parentUid": "01963a90-1100-7000-8000-000000000004",
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-00000000000b": {
+            "kind": "accumulation_register",
+            "symbol": "fuel_tank_balance",
+            "parentUid": null,
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-00000000000c": {
+            "kind": "report",
+            "symbol": "fleet_fuel_burn_report",
+            "parentUid": null,
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-00000000000d": {
+            "kind": "role",
+            "symbol": "fleet_dispatcher",
+            "parentUid": null,
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-00000000000e": {
+            "kind": "page",
+            "symbol": "fleet_waybills_page",
+            "parentUid": null,
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-00000000000f": {
+            "kind": "scenario",
+            "symbol": "close_monthly_waybills_saga",
+            "parentUid": null,
+            "state": "active"
           }
         }
       },
@@ -933,7 +1240,13 @@
         "axf2dBudgetVerified": true,
         "referenceLockChecked": true,
         "glBalanceZeroDeltaVerified": true,
-        "queryCostLeadingOrgIndexVerified": true
+        "queryCostLeadingOrgIndexVerified": true,
+        "attestation": {
+          "verifierId": "axioma_ir_gate_v2",
+          "bundleAstSha256": "sha256:2646f7c2358df26c20375775607274746c5b748a16934bb779ec2bee06470847",
+          "verifiedAt": "2026-12-04T12:00:00Z",
+          "signatureEd25519": null
+        }
       },
       "catalogs": [
         {
@@ -952,7 +1265,19 @@
               "kind": "text",
               "refTarget": null,
               "required": true,
+              "readOnly": false,
               "indexed": true,
+              "isSensitive": false,
+              "defaultAxfExpr": null
+            },
+            {
+              "irUid": "01963a90-1100-7000-8000-000000000003",
+              "key": "legacy_dispatcher_note",
+              "kind": "text",
+              "refTarget": null,
+              "required": false,
+              "readOnly": true,
+              "indexed": false,
               "isSensitive": false,
               "defaultAxfExpr": null
             }
@@ -970,7 +1295,14 @@
               "key": "vehicle_id",
               "kind": "ref_ulid",
               "refTarget": "acme.fleet.vehicle",
+              "ref": {
+                "targetKind": "catalog",
+                "targetModule": "acme.fleet",
+                "targetKey": "vehicle",
+                "onDelete": "restrict"
+              },
               "required": true,
+              "readOnly": false,
               "indexed": true,
               "isSensitive": false,
               "defaultAxfExpr": null
@@ -981,6 +1313,7 @@
               "kind": "money_minor",
               "refTarget": null,
               "required": true,
+              "readOnly": false,
               "indexed": false,
               "isSensitive": false,
               "defaultAxfExpr": "0"
@@ -998,6 +1331,7 @@
                   "kind": "qty_scaled11",
                   "refTarget": null,
                   "required": true,
+                  "readOnly": false,
                   "indexed": false,
                   "isSensitive": false,
                   "defaultAxfExpr": null
@@ -1012,7 +1346,10 @@
               "bookCode": "RSBU",
               "debitAccount": "26",
               "creditAccount": "10.03",
-              "amountMinorExpr": "doc.fuel_cost_minor"
+              "amountMinorExpr": "doc.fuel_cost_minor",
+              "nuPolicy": "same_as_bu",
+              "roundingMode": "halfUp",
+              "reconBridgeCode": "IDENTICAL"
             }
           ],
           "proCodeHooks": [
@@ -1026,6 +1363,7 @@
               "maxInstructions": 10000000,
               "maxLinearMemoryBytes": 16777216,
               "epochTimeoutMs": 15,
+              "timeoutOutcome": "INFRA_RETRYABLE",
               "savepointRequired": true
             }
           ],
@@ -1112,9 +1450,11 @@
           "irUid": "01963a90-1100-7000-8000-00000000000f",
           "key": "close_monthly_waybills_saga",
           "specRev": "v1",
+          "compensationPeriodPolicy": "same_or_next_open_period",
           "steps": [
             {
               "stepId": "s01_post_waybill",
+              "stepSemantics": "compensable",
               "tool": "plg_acme_fleet_doc_post_waybill",
               "whenExpr": null,
               "compensateTool": "plg_acme_fleet_doc_storno_waybill"

@@ -1,6 +1,7 @@
-// Read-only structural, mathematical, cryptographic, and link checks of the AiFina 2.0 plan.
+// Read-only structural, mathematical, cryptographic, SQLite runtime, and link checks of the AiFina 2.0 plan.
 // Uses Node.js standard modules only (`node "plan/аудит/verify.mjs"`).
 import crypto from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 
 const suitesDir = "examples/golden-vectors/";
 const baseline = {
@@ -12,6 +13,8 @@ const baseline = {
   decisions: 75,
   closed: 42,
   round2ResolvedRows: 28,
+  opusResolvedRows: 146,
+  opusDrResolvedRows: 5,
   reviewerSheetAnswered: 32,
   researchTasks: 17,
   researchReports: 20,
@@ -26,6 +29,8 @@ const baseline = {
   rustReleaseUnwind: true,
   axlicEd25519Verified: 2,
   finbridgeConflictVectorVerified: true,
+  sqliteStrictParityVerified: true,
+  opusMigrationsAndSchemasVerified: true,
   brokenRelativeLinks: 0,
   caseCollisions: 0
 };
@@ -59,6 +64,22 @@ function canonicalizeJcs(v) {
     return a.length - b.length;
   });
   return "{" + keys.map(k => JSON.stringify(k) + ":" + canonicalizeJcs(v[k])).join(",") + "}";
+}
+
+function expectThrows(fn, substring, label) {
+  let threw = false;
+  try {
+    fn();
+  } catch (err) {
+    threw = true;
+    const msg = String(err?.message || err);
+    if (substring && !msg.includes(substring)) {
+      throw new Error(`${label}: expected error containing "${substring}", got "${msg}"`);
+    }
+  }
+  if (!threw) {
+    throw new Error(`${label}: expected exception (${substring}), but statement succeeded`);
+  }
 }
 
 function inspectGraph(files) {
@@ -169,6 +190,238 @@ function inspectChronology(files) {
   return { package: suite.atcpPackRef, published, lateUsnReferences: lateReferences.length, lateReferences };
 }
 
+function inspectSqliteStrictParity(files) {
+  const sq0004 = documentText(files, "examples/migrations/0004_drift_sqlite_strict_parity_triggers.sql");
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("PRAGMA trusted_schema = OFF; PRAGMA cell_size_check = ON; PRAGMA foreign_keys = ON;");
+    db.exec(sq0004);
+
+    db.exec(`
+      INSERT INTO ref_currency VALUES ('cur_rub', 'RUB', '643', 2, 'halfUp', 'halfUp', 1000);
+      INSERT INTO core_organization (id, created_at, name, country_jurisdiction_id, functional_currency)
+      VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 1000, 'OOO Test', 'RU', 'RUB');
+      INSERT INTO ref_direction VALUES
+        ('01ARZ3NDEKTSV4RRFFQ69G5FD1', '01ARZ3NDEKTSV4RRFFQ69G5FAV', NULL, '/d1', 'Dir 1', 'dir1', NULL, NULL, 1, 1000),
+        ('01ARZ3NDEKTSV4RRFFQ69G5FD2', '01ARZ3NDEKTSV4RRFFQ69G5FAV', NULL, '/d2', 'Dir 2', 'dir2', NULL, NULL, 1, 1000);
+      INSERT INTO party_party VALUES
+        ('01ARZ3NDEKTSV4RRFFQ69G5FP1', '01ARZ3NDEKTSV4RRFFQ69G5FAV', 'org', 0, NULL, '/', 'Buyer', 'buyer', NULL, NULL, '{}', 1, 1000);
+      INSERT INTO cat_contract VALUES
+        ('01ARZ3NDEKTSV4RRFFQ69G5FC1', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FP1', 'BUYER', 'D-1', '2026-01-10', NULL, 'RUB', 'RUB', 'NONE', 0, NULL, 1, 1000);
+      INSERT INTO fin_account VALUES
+        ('01ARZ3NDEKTSV4RRFFQ69G5FA1', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '51',    'RSBU', 1000),
+        ('01ARZ3NDEKTSV4RRFFQ69G5FA2', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '62.01', 'RSBU', 1000);
+      INSERT INTO fin_account_version VALUES
+        ('01ARZ3NDEKTSV4RRFFQ69G5FV1', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FA1', '51',    '{"ru":"Р/с"}', '/51', 'balance', 'active', 1, 0, 0, 'none', 'excluded', '{}', '2026-01-01', NULL, 1000, NULL, NULL, 1000),
+        ('01ARZ3NDEKTSV4RRFFQ69G5FV2', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FA2', '62.01', '{"ru":"Покупатели"}', '/62/01', 'balance', 'active_passive', 1, 0, 1, 'none', 'excluded', '{}', '2026-01-01', NULL, 1000, NULL, NULL, 1000);
+    `);
+
+    // 1. Reject invalid ISO date '2026-02-29' (OPUS-Z1-12)
+    expectThrows(() => {
+      db.exec(`
+        INSERT INTO cat_contract VALUES
+          ('01ARZ3NDEKTSV4RRFFQ69G5FC9', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FP1', 'BUYER', 'D-Bad', '2026-02-29', NULL, 'RUB', 'RUB', 'NONE', 0, NULL, 1, 1000);
+      `);
+    }, "CHECK constraint failed", "SQLite invalid ISO date check");
+
+    // 2. Post balanced entry + seal (`I1a` passes)
+    db.exec(`
+      BEGIN;
+      PRAGMA defer_foreign_keys = ON;
+      INSERT INTO fin_journal_entry VALUES
+        ('01ARZ3NDEKTSV4RRFFQ69G5FE1', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FE1', 'RSBU', '01ARZ3NDEKTSV4RRFFQ69G5FG1', 'IDENTICAL', 'regular', 'red_negative', NULL, 0, NULL, NULL, NULL, '2026-03-15', '2026-03-15', '2026-03-15', '2026-03', '2026-Q1', '2026-Q1', 'main', 1000, 'u1', 'doc', 'Оплата', 'idem-1', 1, 1, 'h1', 'RUB', 1, '[]', 1000);
+      INSERT INTO fin_journal_line VALUES
+        ('01ARZ3NDEKTSV4RRFFQ69G5FN1', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FE1', 'RSBU', 1, 'debit',  '01ARZ3NDEKTSV4RRFFQ69G5FV1', 'RUB', 12200, 12200, 0, 0, '01ARZ3NDEKTSV4RRFFQ69G5FP1', '01ARZ3NDEKTSV4RRFFQ69G5FC1', '01ARZ3NDEKTSV4RRFFQ69G5FD1', NULL, NULL, NULL, 0, NULL, 'IDENTICAL', 'pnl_99', NULL, NULL, 0, '{}', 1000),
+        ('01ARZ3NDEKTSV4RRFFQ69G5FN2', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FE1', 'RSBU', 2, 'credit', '01ARZ3NDEKTSV4RRFFQ69G5FV2', 'RUB', 12200, 12200, 0, 0, '01ARZ3NDEKTSV4RRFFQ69G5FP1', '01ARZ3NDEKTSV4RRFFQ69G5FC1', '01ARZ3NDEKTSV4RRFFQ69G5FD2', NULL, NULL, NULL, 0, NULL, 'IDENTICAL', 'pnl_99', NULL, NULL, 0, '{}', 1000);
+      INSERT INTO fin_entry_seal VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FE1', 1000);
+      COMMIT;
+    `);
+
+    // 3. Partial Red Storno + reject analytic mutation + reject ceiling overflow (OPUS-Z1-05, Z1-07)
+    db.exec(`
+      BEGIN;
+      PRAGMA defer_foreign_keys = ON;
+      INSERT INTO fin_journal_entry VALUES
+        ('01ARZ3NDEKTSV4RRFFQ69G5FE2', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FE2', 'RSBU', '01ARZ3NDEKTSV4RRFFQ69G5FG2', 'IDENTICAL', 'storno', 'red_negative', 'partial', 1, '01ARZ3NDEKTSV4RRFFQ69G5FE1', NULL, NULL, '2026-03-16', '2026-03-16', '2026-03-16', '2026-03', '2026-Q1', '2026-Q1', 'main', 1100, 'u1', 'doc', 'Частичное сторно', 'idem-2', 2, 1, 'h2', 'RUB', 1, '[]', 1100);
+      INSERT INTO fin_journal_line VALUES
+        ('01ARZ3NDEKTSV4RRFFQ69G5FN3', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FE2', 'RSBU', 1, 'debit',  '01ARZ3NDEKTSV4RRFFQ69G5FV1', 'RUB', -5000, -5000, 0, 0, '01ARZ3NDEKTSV4RRFFQ69G5FP1', '01ARZ3NDEKTSV4RRFFQ69G5FC1', '01ARZ3NDEKTSV4RRFFQ69G5FD1', NULL, NULL, NULL, 1, '01ARZ3NDEKTSV4RRFFQ69G5FN1', 'IDENTICAL', 'pnl_99', NULL, NULL, 0, '{}', 1100),
+        ('01ARZ3NDEKTSV4RRFFQ69G5FN4', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FE2', 'RSBU', 2, 'credit', '01ARZ3NDEKTSV4RRFFQ69G5FV2', 'RUB', -5000, -5000, 0, 0, '01ARZ3NDEKTSV4RRFFQ69G5FP1', '01ARZ3NDEKTSV4RRFFQ69G5FC1', '01ARZ3NDEKTSV4RRFFQ69G5FD2', NULL, NULL, NULL, 1, '01ARZ3NDEKTSV4RRFFQ69G5FN2', 'IDENTICAL', 'pnl_99', NULL, NULL, 0, '{}', 1100);
+      INSERT INTO fin_entry_seal VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FE2', 1100);
+      COMMIT;
+    `);
+
+    expectThrows(() => {
+      db.exec(`
+        BEGIN;
+        PRAGMA defer_foreign_keys = ON;
+        INSERT INTO fin_journal_entry VALUES
+          ('01ARZ3NDEKTSV4RRFFQ69G5FE3', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FE3', 'RSBU', '01ARZ3NDEKTSV4RRFFQ69G5FG3', 'IDENTICAL', 'storno', 'red_negative', 'partial', 1, '01ARZ3NDEKTSV4RRFFQ69G5FE1', NULL, NULL, '2026-03-17', '2026-03-17', '2026-03-17', '2026-03', '2026-Q1', '2026-Q1', 'main', 1200, 'u1', 'doc', 'Подмена аналитики', 'idem-3', 3, 1, 'h3', 'RUB', 1, '[]', 1200);
+        INSERT INTO fin_journal_line VALUES
+          ('01ARZ3NDEKTSV4RRFFQ69G5FN5', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FE3', 'RSBU', 1, 'debit',  '01ARZ3NDEKTSV4RRFFQ69G5FV1', 'RUB', -1000, -1000, 0, 0, '01ARZ3NDEKTSV4RRFFQ69G5FP1', '01ARZ3NDEKTSV4RRFFQ69G5FC1', '01ARZ3NDEKTSV4RRFFQ69G5FD2', NULL, NULL, NULL, 1, '01ARZ3NDEKTSV4RRFFQ69G5FN1', 'IDENTICAL', 'pnl_99', NULL, NULL, 0, '{}', 1200);
+      `);
+    }, "I3_STORNO_ANALYTIC_MUTATION", "SQLite I3 analytic mutation guard");
+    db.exec("ROLLBACK;");
+
+    expectThrows(() => {
+      db.exec(`
+        BEGIN;
+        PRAGMA defer_foreign_keys = ON;
+        INSERT INTO fin_journal_entry VALUES
+          ('01ARZ3NDEKTSV4RRFFQ69G5FE4', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FE4', 'RSBU', '01ARZ3NDEKTSV4RRFFQ69G5FG4', 'IDENTICAL', 'storno', 'red_negative', 'partial', 1, '01ARZ3NDEKTSV4RRFFQ69G5FE1', NULL, NULL, '2026-03-18', '2026-03-18', '2026-03-18', '2026-03', '2026-Q1', '2026-Q1', 'main', 1300, 'u1', 'doc', 'Переполнение потолка', 'idem-4', 4, 1, 'h4', 'RUB', 1, '[]', 1300);
+        INSERT INTO fin_journal_line VALUES
+          ('01ARZ3NDEKTSV4RRFFQ69G5FN6', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FE4', 'RSBU', 1, 'debit',  '01ARZ3NDEKTSV4RRFFQ69G5FV1', 'RUB', -8000, -8000, 0, 0, '01ARZ3NDEKTSV4RRFFQ69G5FP1', '01ARZ3NDEKTSV4RRFFQ69G5FC1', '01ARZ3NDEKTSV4RRFFQ69G5FD1', NULL, NULL, NULL, 1, '01ARZ3NDEKTSV4RRFFQ69G5FN1', 'IDENTICAL', 'pnl_99', NULL, NULL, 0, '{}', 1300);
+      `);
+    }, "I3_STORNO_OVERFLOW", "SQLite I3 ceiling overflow guard");
+    db.exec("ROLLBACK;");
+
+    // 4. Reject silent column mutation during temporal supersede (OPUS-Z1-11)
+    expectThrows(() => {
+      db.exec(`
+        UPDATE fin_account_version
+        SET superseded_by_id = '01ARZ3NDEKTSV4RRFFQ69G5FV9', superseded_at = 2000, fx_reval_mode = 'monetary_spot'
+        WHERE id = '01ARZ3NDEKTSV4RRFFQ69G5FV1';
+      `);
+    }, "ERR_TEMPORAL_UPDATE_FORBIDDEN", "SQLite full-column supersede_only guard");
+
+    // 5. Reject posting into HARD_CLOSED period & reopening BFO_APPROVED_SEALED (OPUS-Z1-08)
+    db.exec(`
+      UPDATE fin_period_lock SET lock_status = 'HARD_CLOSED', updated_at = 2000
+      WHERE org_id = '01ARZ3NDEKTSV4RRFFQ69G5FAV' AND book_code = 'RSBU' AND period_id = '2026-03';
+    `);
+    expectThrows(() => {
+      db.exec(`
+        INSERT INTO fin_journal_entry VALUES
+          ('01ARZ3NDEKTSV4RRFFQ69G5FE5', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FE5', 'RSBU', '01ARZ3NDEKTSV4RRFFQ69G5FG5', 'IDENTICAL', 'regular', 'red_negative', NULL, 0, NULL, NULL, NULL, '2026-03-20', '2026-03-20', '2026-03-20', '2026-03', '2026-Q1', '2026-Q1', 'main', 2100, 'u1', 'doc', 'В закрытый март', 'idem-5', 5, 1, 'h5', 'RUB', 1, '[]', 2100);
+      `);
+    }, "ERR_PERIOD_CLOSED", "SQLite fin_period_lock HARD_CLOSED guard");
+
+    // 6. Reject incomplete PII shredding when DEK is still ACTIVE (OPUS-Z1-16)
+    db.exec(`
+      INSERT INTO pii_vault_subject VALUES
+        ('01ARZ3NDEKTSV4RRFFQ69G5FS1', '01ARZ3NDEKTSV4RRFFQ69G5FAV', NULL, 'CANDIDATE', 'ACTIVE', 'CANDIDATE_30D', '2020-01-01', 0, 0, 1000, NULL, 1000);
+      INSERT INTO pii_vault_key VALUES
+        ('01ARZ3NDEKTSV4RRFFQ69G5FK1', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FS1', 'OPT_OPERATIONAL_DEK', 1, X'01020304', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 'ACTIVE', 1000, NULL);
+    `);
+    expectThrows(() => {
+      db.exec(`
+        UPDATE pii_vault_subject
+        SET vault_status = 'CRYPTO_SHREDDED', shredded_at = 3000
+        WHERE id = '01ARZ3NDEKTSV4RRFFQ69G5FS1';
+      `);
+    }, "ERR_SHREDDING_INCOMPLETE", "SQLite PII shredding completeness guard");
+
+    return true;
+  } finally {
+    db.close();
+  }
+}
+
+function collectIrUids(node, out = new Set()) {
+  if (!node || typeof node !== "object") return out;
+  if (Array.isArray(node)) {
+    for (const item of node) collectIrUids(item, out);
+    return out;
+  }
+  for (const [k, v] of Object.entries(node)) {
+    if (k === "keyLedger") continue;
+    if ((k === "irUid" || k === "hookUid") && typeof v === "string") out.add(v);
+    collectIrUids(v, out);
+  }
+  return out;
+}
+
+function inspectOpusMigrationsAndSchemas(files) {
+  const pg0001 = documentText(files, "examples/migrations/0001_pg19_roles_gucs_and_paired_rls_helpers.sql");
+  const pg0002 = documentText(files, "examples/migrations/0002_ledger_dual_balance_red_storno_and_worm_triggers.sql");
+  const pg0003 = documentText(files, "examples/migrations/0003_bitemporal_gist_open_items_and_pii_vault.sql");
+
+  // 1. No duplicate trigger definitions in 0002/0003 (OPUS-Z1-01)
+  for (const [name, sql] of [["0002.sql", pg0002], ["0003.sql", pg0003]]) {
+    const trgs = [...sql.matchAll(/CREATE\s+(?:CONSTRAINT\s+)?TRIGGER\s+([A-Za-z0-9_]+)/g)].map(m => m[1]);
+    if (trgs.length !== new Set(trgs).size) {
+      throw new Error("Duplicate trigger name in " + name);
+    }
+  }
+
+  // 2. Guard role, FOR ALL policies, InitPlan ::TEXT[] cast & IMMUTABLE parse_iso_date
+  if (
+    !pg0001.includes("CREATE ROLE axioma_ledger_guard") ||
+    !pg0001.includes("axg_guard_scope ON %s AS PERMISSIVE FOR ALL TO axioma_ledger_guard") ||
+    !pg0001.includes("::TEXT[]") ||
+    !pg0001.includes("axioma.parse_iso_date") ||
+    !pg0002.includes("fin_storno_ceiling") ||
+    !pg0002.includes("fin_period_lock") ||
+    !pg0002.includes("fin_journal_corr_pair") ||
+    !pg0003.includes("fin_settlement_batch") ||
+    !pg0003.includes("pii_vault_retention_hold")
+  ) {
+    throw new Error("Missing mandatory Round 3 DDL structures in 0001..0003.sql");
+  }
+
+  // 3. MCP ToolDescriptor schemaPins & token-boundary forbiddenContextArgName (OPUS-Z5-09..11)
+  const mcp = JSON.parse(documentText(files, "examples/schemas/mcp-tool-descriptor.v1.schema.json"));
+  const forbiddenRe = new RegExp(mcp.$defs.forbiddenContextArgName.pattern);
+  if (
+    !forbiddenRe.test("org_id") ||
+    !forbiddenRe.test("company_id") ||
+    !forbiddenRe.test("on_behalf_of") ||
+    !forbiddenRe.test("placement_epoch") ||
+    forbiddenRe.test("cost_account") ||
+    forbiddenRe.test("accounting_date")
+  ) {
+    throw new Error("MCP forbiddenContextArgName regex failed boundary check");
+  }
+  for (const ex of mcp.examples || []) {
+    const clone = structuredClone(ex);
+    const pin = clone._meta?.["com.axioma/schemaPin"];
+    delete clone._meta["com.axioma/schemaPin"];
+    const expectedPin = "sha256:" + crypto.createHash("sha256").update(canonicalizeJcs(clone), "utf8").digest("hex");
+    if (pin !== expectedPin) throw new Error("MCP schemaPin mismatch on " + ex.name);
+  }
+
+  // 4. AxiomaIR v2 bijective keyLedger closure & attestation hash (OPUS-Z5-01..05)
+  const ir = JSON.parse(documentText(files, "examples/schemas/axioma-ir-v2.schema.json"));
+  for (const ex of ir.examples || []) {
+    const astUids = collectIrUids(ex);
+    const ledgerUids = new Set(Object.keys(ex.keyLedger.entries));
+    if (astUids.size !== ledgerUids.size || [...astUids].some(u => !ledgerUids.has(u))) {
+      throw new Error("AxiomaIR keyLedger <-> AST bijection violated in example " + ex.moduleKey);
+    }
+    const clone = structuredClone(ex);
+    const attHash = clone.publishGates?.attestation?.bundleAstSha256;
+    delete clone.publishGates.attestation;
+    const expectedHash = "sha256:" + crypto.createHash("sha256").update(canonicalizeJcs(clone), "utf8").digest("hex");
+    if (attHash !== expectedHash) throw new Error("AxiomaIR bundleAstSha256 mismatch on " + ex.moduleKey);
+  }
+
+  // 5. Multi-file XSD mapping & O(N) KsRuleAst (OPUS-Z3-03..04)
+  const xsdMap = JSON.parse(documentText(files, "examples/schemas/atcp-v2-xsd-mapping.schema.json"));
+  if (
+    !Array.isArray(xsdMap.examples?.[0]?.files) ||
+    xsdMap.examples[0].files.length < 2 ||
+    xsdMap.examples?.[1]?.ksRules?.[0]?.assert?.op !== "for_each_row"
+  ) {
+    throw new Error("atcp-v2-xsd-mapping examples missing multi-file or for_each_row coverage");
+  }
+
+  // 6. 1C BSL Extractor core compilation/runtime invariants (OPUS-Z7-19..21)
+  const bsl = documentText(files, "examples/onec-extractor/AiFina_Extractor_Spec_and_BSL_Core.md");
+  if (
+    bsl.includes("СуммаКонечныйОстаток") ||
+    bsl.includes("КодировкаHex") ||
+    !bsl.includes("СуммаОстатокДт") ||
+    !bsl.includes("СуммаРазвернутыйОстатокДт") ||
+    !bsl.includes("ЗапретитьИспользоватьВПроводках") ||
+    !bsl.includes("ПолучитьHexСтрокуИзДвоичныхДанных") ||
+    !bsl.includes("Функция ЗаписатьМанифестПакета(") ||
+    !bsl.includes("Функция ВыгрузитьПланСчетовДонора(")
+  ) {
+    throw new Error("1C BSL Extractor spec violated Round 3 compilation/Gate invariants");
+  }
+
+  return true;
+}
+
 function inspectRemediationInvariants(files) {
   const pg0002 = documentText(files, "examples/migrations/0002_ledger_dual_balance_red_storno_and_worm_triggers.sql");
   const sq0004 = documentText(files, "examples/migrations/0004_drift_sqlite_strict_parity_triggers.sql");
@@ -235,7 +488,9 @@ function inspectRemediationInvariants(files) {
     acyclicAtcpSchema,
     rustReleaseUnwind,
     axlicEd25519Verified,
-    finbridgeConflictVectorVerified
+    finbridgeConflictVectorVerified,
+    sqliteStrictParityVerified: inspectSqliteStrictParity(files),
+    opusMigrationsAndSchemasVerified: inspectOpusMigrationsAndSchemas(files)
   };
 }
 
@@ -250,7 +505,7 @@ function inspectLinksAndCollisions(allFiles) {
   let brokenRelativeLinks = 0;
   const brokenDetails = [];
   for (const [path, text] of allFiles) {
-    if (!path.endsWith(".md") || path.startsWith("research/output/")) continue;
+    if (!path.endsWith(".md") || path.startsWith("research/output/") || path.startsWith("аудит-opus/")) continue;
     const withoutCode = text.replace(/```[\s\S]*?```/g, "").replace(/`[^`\r\n]*`/g, "CODE");
     const linkRe = /(?<!!)\[(?:[^\[\]\x60\r\n])+\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
     let m;
@@ -300,12 +555,20 @@ export function inspectPlan(files, auditFiles = new Map()) {
   const decisions = documentText(files, "DECISIONS.md")
     .split(/\r?\n/)
     .filter(line => line.startsWith("|") && line.includes("Accepted") && /ADR-\d{3}/.test(line));
-  const ledger = documentText(files, "AUDIT-CLOSURE-LEDGER.md")
+  const ledgerText = documentText(files, "AUDIT-CLOSURE-LEDGER.md");
+  const ledger = ledgerText
     .split(/\r?\n/)
     .filter(line => /^\|\s*\*\*[\x60]L[1-4]-\d{2}[\x60]\*\*\s*\|/.test(line) && line.includes("CLOSED"));
-  const round2 = documentText(files, "AUDIT-CLOSURE-LEDGER.md")
+  const round2 = ledgerText
     .split(/\r?\n/)
     .filter(line => /^\|\s*\*\*[\x60]A2-[^\x60]+[\x60]\*\*\s*\|/.test(line) && line.includes("RESOLVED"));
+  const opusRows = ledgerText
+    .split(/\r?\n/)
+    .filter(line => /^\|\s*\*\*[\x60]OPUS-Z[1-8]-\d{2}[\x60]\*\*\s*\|/.test(line) && line.includes("RESOLVED"));
+  const opusUniqueIds = new Set(opusRows.map(line => /OPUS-Z[1-8]-\d{2}/.exec(line)[0]));
+  const opusDrRows = ledgerText
+    .split(/\r?\n/)
+    .filter(line => /^\|\s*\*\*[\x60]DR-[1-5][\x60]\*\*\s*\|/.test(line) && line.includes("RESOLVED"));
 
   const reviewerText = auditFiles.get("аудит/ЗАДАНИЕ-РЕЦЕНЗЕНТУ.md") || "";
   const reviewerAnswered = reviewerText
@@ -322,6 +585,8 @@ export function inspectPlan(files, auditFiles = new Map()) {
     decisions: decisions.length,
     closed: ledger.length,
     round2ResolvedRows: round2.length,
+    opusResolvedRows: opusRows.length === opusUniqueIds.size ? opusUniqueIds.size : -1,
+    opusDrResolvedRows: opusDrRows.length,
     reviewerSheetAnswered: reviewerAnswered.length,
     researchTasks: paths.filter(path => /^research\/\d{2}-[^/]+\.txt$/.test(path)).length,
     researchReports: paths.filter(path => /^research\/output\/[^/]+\.md$/.test(path)).length,
