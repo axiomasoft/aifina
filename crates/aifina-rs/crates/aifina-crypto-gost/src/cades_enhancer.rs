@@ -65,6 +65,74 @@ pub const OID_DEFAULT_TSA_POLICY: &str = "1.2.643.7.1.0.2";
 pub const OID_OCSP_BASIC: &str = "1.3.6.1.5.5.7.48.1.1";
 /// SHA-256 OID (permitted in RFC 6960 `CertID.hashAlgorithm`): `2.16.840.1.101.3.4.2.1`.
 const OID_SHA256: &str = "2.16.840.1.101.3.4.2.1";
+/// SHA-1 OID (standard RFC 6960 §4.2.1 key/issuer identifier hash): `1.3.14.3.2.26`.
+const OID_SHA1: &str = "1.3.14.3.2.26";
+
+/// Pure-Rust FIPS 180-4 SHA-1 digest used ONLY for RFC 6960 OCSP `ResponderID.byKey` (20-byte
+/// `KeyHash`) and `CertID` key/issuer lookup — NEVER for signature verification.
+pub(crate) fn sha1_digest(data: &[u8]) -> [u8; 20] {
+    let mut h0: u32 = 0x6745_2301;
+    let mut h1: u32 = 0xEFCD_AB89;
+    let mut h2: u32 = 0x98BA_DCFE;
+    let mut h3: u32 = 0x1032_5476;
+    let mut h4: u32 = 0xC3D2_E1F0;
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity(data.len() + 72);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut w = [0u32; 80];
+    for chunk in padded.as_chunks::<64>().0 {
+        for (i, slot) in w.iter_mut().enumerate().take(16) {
+            let off = i * 4;
+            *slot =
+                u32::from_be_bytes([chunk[off], chunk[off + 1], chunk[off + 2], chunk[off + 3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+
+        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC_u32),
+                _ => (b ^ c ^ d, 0xCA62_C1D6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+
+        h0 = h0.wrapping_add(a);
+        h1 = h1.wrapping_add(b);
+        h2 = h2.wrapping_add(c);
+        h3 = h3.wrapping_add(d);
+        h4 = h4.wrapping_add(e);
+    }
+
+    let mut out = [0u8; 20];
+    out[0..4].copy_from_slice(&h0.to_be_bytes());
+    out[4..8].copy_from_slice(&h1.to_be_bytes());
+    out[8..12].copy_from_slice(&h2.to_be_bytes());
+    out[12..16].copy_from_slice(&h3.to_be_bytes());
+    out[16..20].copy_from_slice(&h4.to_be_bytes());
+    out
+}
 
 /// Target archival profile (`AifinaRsCadesProfile`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -566,6 +634,170 @@ pub fn build_rfc6960_ocsp_response_der(
     let resp_bytes_tagged = encode_tlv(0xA0, &resp_bytes_der);
 
     // OCSPResponseStatus ::= ENUMERATED { successful(0) } -> 0x0A 0x01 0x00
+    let mut ocsp_resp_body = vec![0x0A, 0x01, 0x00];
+    ocsp_resp_body.extend_from_slice(&resp_bytes_tagged);
+    Ok(encode_tlv(0x30, &ocsp_resp_body))
+}
+
+/// Builds a standards-compliant signed RFC 6960 `OCSPResponse` whose `ResponderID` uses
+/// `byKey [2] KeyHash` with the standard 20-byte RFC 6960 §4.2.1 SHA-1 hash of the responder's
+/// `subjectPublicKey` bit-string content (while signing the response with GOST R 34.10-2012).
+#[allow(clippy::too_many_arguments)]
+pub fn build_rfc6960_ocsp_response_by_key_sha1_der(
+    signer_cert_der: &[u8],
+    issuer_cert_der: &[u8],
+    responder_cert_der: &[u8],
+    responder_keypair: &GostKeyPair,
+    status: OcspCertStatus,
+    this_update_unix: u64,
+    next_update_unix: u64,
+    produced_at_unix: u64,
+) -> Result<Vec<u8>, CryptoGostError> {
+    let signer_cert = Certificate::from_der(signer_cert_der).map_err(|e| {
+        CryptoGostError::CadesTspOcspInvalid(format!("invalid signer cert DER for OCSP: {e}"))
+    })?;
+    let issuer_cert = Certificate::from_der(issuer_cert_der).map_err(|e| {
+        CryptoGostError::CadesTspOcspInvalid(format!("invalid issuer cert DER for OCSP: {e}"))
+    })?;
+    let responder_cert = Certificate::from_der(responder_cert_der).map_err(|e| {
+        CryptoGostError::CadesTspOcspInvalid(format!("invalid OCSP responder cert DER: {e}"))
+    })?;
+
+    let issuer_name_der = signer_cert.tbs_certificate.issuer.to_der().map_err(|e| {
+        CryptoGostError::CadesTspOcspInvalid(format!("OCSP issuer name DER error: {e}"))
+    })?;
+    let issuer_key_bytes = issuer_cert
+        .tbs_certificate
+        .subject_public_key_info
+        .subject_public_key
+        .raw_bytes();
+
+    let cert_id = OcspCertId {
+        hash_algorithm: AlgorithmIdentifierOwned {
+            oid: parse_oid(OID_SHA1)?,
+            parameters: None,
+        },
+        issuer_name_hash: OctetString::new(sha1_digest(&issuer_name_der).to_vec()).map_err(
+            |e| CryptoGostError::CadesTspOcspInvalid(format!("OCSP issuerNameHash error: {e}")),
+        )?,
+        issuer_key_hash: OctetString::new(sha1_digest(issuer_key_bytes).to_vec()).map_err(|e| {
+            CryptoGostError::CadesTspOcspInvalid(format!("OCSP issuerKeyHash error: {e}"))
+        })?,
+        serial_number: signer_cert.tbs_certificate.serial_number.clone(),
+    };
+    let cert_id_der = cert_id
+        .to_der()
+        .map_err(|e| CryptoGostError::CadesTspOcspInvalid(format!("OCSP CertID DER error: {e}")))?;
+
+    let cert_status_der: Vec<u8> = match status {
+        OcspCertStatus::Good => vec![0x80, 0x00],
+        OcspCertStatus::Revoked => {
+            let rev_time =
+                GeneralizedTime::from_unix_duration(Duration::from_secs(this_update_unix))
+                    .map_err(|e| {
+                        CryptoGostError::CadesTspOcspInvalid(format!(
+                            "OCSP revocationTime error: {e}"
+                        ))
+                    })?
+                    .to_der()
+                    .map_err(|e| {
+                        CryptoGostError::CadesTspOcspInvalid(format!(
+                            "OCSP revocationTime DER: {e}"
+                        ))
+                    })?;
+            encode_tlv(0xA1, &rev_time)
+        }
+        OcspCertStatus::Unknown => vec![0x82, 0x00],
+    };
+
+    let this_upd_der = GeneralizedTime::from_unix_duration(Duration::from_secs(this_update_unix))
+        .map_err(|e| CryptoGostError::CadesTspOcspInvalid(format!("OCSP thisUpdate error: {e}")))?
+        .to_der()
+        .map_err(|e| CryptoGostError::CadesTspOcspInvalid(format!("OCSP thisUpdate DER: {e}")))?;
+
+    let next_upd_inner = GeneralizedTime::from_unix_duration(Duration::from_secs(next_update_unix))
+        .map_err(|e| CryptoGostError::CadesTspOcspInvalid(format!("OCSP nextUpdate error: {e}")))?
+        .to_der()
+        .map_err(|e| CryptoGostError::CadesTspOcspInvalid(format!("OCSP nextUpdate DER: {e}")))?;
+    let next_upd_der = encode_tlv(0xA0, &next_upd_inner);
+
+    let mut single_resp_body = Vec::new();
+    single_resp_body.extend_from_slice(&cert_id_der);
+    single_resp_body.extend_from_slice(&cert_status_der);
+    single_resp_body.extend_from_slice(&this_upd_der);
+    single_resp_body.extend_from_slice(&next_upd_der);
+    let single_resp_der = encode_tlv(0x30, &single_resp_body);
+    let responses_seq_der = encode_tlv(0x30, &single_resp_der);
+
+    // responderID: byKey [2] EXPLICIT OCTET STRING (20-byte SHA-1 of responder SPKI raw bytes)
+    let responder_raw_pk = responder_cert
+        .tbs_certificate
+        .subject_public_key_info
+        .subject_public_key
+        .raw_bytes();
+    let key_hash_oct = OctetString::new(sha1_digest(responder_raw_pk).to_vec())
+        .map_err(|e| CryptoGostError::CadesTspOcspInvalid(format!("OCSP KeyHash oct: {e}")))?
+        .to_der()
+        .map_err(|e| CryptoGostError::CadesTspOcspInvalid(format!("OCSP KeyHash DER: {e}")))?;
+    let responder_id_der = encode_tlv(0xA2, &key_hash_oct);
+
+    let produced_at_der =
+        GeneralizedTime::from_unix_duration(Duration::from_secs(produced_at_unix))
+            .map_err(|e| {
+                CryptoGostError::CadesTspOcspInvalid(format!("OCSP producedAt error: {e}"))
+            })?
+            .to_der()
+            .map_err(|e| {
+                CryptoGostError::CadesTspOcspInvalid(format!("OCSP producedAt DER: {e}"))
+            })?;
+
+    let mut tbs_body = Vec::new();
+    tbs_body.extend_from_slice(&responder_id_der);
+    tbs_body.extend_from_slice(&produced_at_der);
+    tbs_body.extend_from_slice(&responses_seq_der);
+    let tbs_response_data_der = encode_tlv(0x30, &tbs_body);
+
+    let curve = responder_keypair.public.curve;
+    let tbs_digest: Vec<u8> = if curve.coord_bytes() == 64 {
+        streebog_512(&tbs_response_data_der).to_vec()
+    } else {
+        streebog_256(&tbs_response_data_der).to_vec()
+    };
+    let sig_bytes = responder_keypair.sign_digest_deterministic(&tbs_digest)?;
+
+    let sig_alg_der = AlgorithmIdentifierOwned {
+        oid: parse_oid(curve.signature_alg_oid())?,
+        parameters: None,
+    }
+    .to_der()
+    .map_err(|e| CryptoGostError::CadesTspOcspInvalid(format!("OCSP sigAlg DER: {e}")))?;
+
+    let sig_bs_der = BitString::from_bytes(&sig_bytes)
+        .map_err(|e| CryptoGostError::CadesTspOcspInvalid(format!("OCSP sig BitString: {e}")))?
+        .to_der()
+        .map_err(|e| CryptoGostError::CadesTspOcspInvalid(format!("OCSP sig DER: {e}")))?;
+
+    let certs_seq_der = encode_tlv(0x30, responder_cert_der);
+    let certs_tagged_der = encode_tlv(0xA0, &certs_seq_der);
+
+    let mut basic_body = Vec::new();
+    basic_body.extend_from_slice(&tbs_response_data_der);
+    basic_body.extend_from_slice(&sig_alg_der);
+    basic_body.extend_from_slice(&sig_bs_der);
+    basic_body.extend_from_slice(&certs_tagged_der);
+    let basic_ocsp_der = encode_tlv(0x30, &basic_body);
+
+    let resp_bytes = OcspResponseBytes {
+        response_type: parse_oid(OID_OCSP_BASIC)?,
+        response: OctetString::new(basic_ocsp_der).map_err(|e| {
+            CryptoGostError::CadesTspOcspInvalid(format!("OCSP responseBytes oct error: {e}"))
+        })?,
+    };
+    let resp_bytes_der = resp_bytes.to_der().map_err(|e| {
+        CryptoGostError::CadesTspOcspInvalid(format!("OCSP responseBytes DER: {e}"))
+    })?;
+    let resp_bytes_tagged = encode_tlv(0xA0, &resp_bytes_der);
+
     let mut ocsp_resp_body = vec![0x0A, 0x01, 0x00];
     ocsp_resp_body.extend_from_slice(&resp_bytes_tagged);
     Ok(encode_tlv(0x30, &ocsp_resp_body))
@@ -1096,6 +1328,7 @@ fn compute_ocsp_hash(alg_oid: &str, data: &[u8]) -> Result<Vec<u8>, CryptoGostEr
         OID_STREEBOG_256 => Ok(streebog_256(data).to_vec()),
         OID_STREEBOG_512 => Ok(streebog_512(data).to_vec()),
         OID_SHA256 => Ok(Sha256::digest(data).to_vec()),
+        OID_SHA1 => Ok(sha1_digest(data).to_vec()),
         other => Err(CryptoGostError::CadesTspOcspInvalid(format!(
             "unsupported OCSP CertID hash algorithm OID '{other}'"
         ))),
@@ -1223,8 +1456,12 @@ fn verify_signed_rfc6960_ocsp(
                     .subject_public_key_info
                     .subject_public_key
                     .raw_bytes();
-                streebog_256(raw_pk).as_slice() == key_hash.as_slice()
-                    || Sha256::digest(raw_pk).as_slice() == key_hash.as_slice()
+                let sha1_h = sha1_digest(raw_pk);
+                let sb256_h = streebog_256(raw_pk);
+                let sha256_h = Sha256::digest(raw_pk);
+                bool::from(sha1_h.as_slice().ct_eq(key_hash.as_slice()))
+                    || bool::from(sb256_h.as_slice().ct_eq(key_hash.as_slice()))
+                    || bool::from(sha256_h.as_slice().ct_eq(key_hash.as_slice()))
             }
         };
         if is_match {
@@ -1531,7 +1768,61 @@ pub fn enhance_cades(
             t_sig_unix,
         )?;
 
-        // Extract & verify preserved ESC timestamp.
+        // Collect existing certificates (signer + existing certValues) and full pool (+ new chain certs).
+        let mut existing_certs_der = vec![verified.signer_cert_der.clone()];
+        if let Some(cv_attr) = unsigned_list
+            .iter()
+            .find(|a| a.oid.to_string() == OID_CERT_VALUES)
+        {
+            let cv_bytes = extract_attr_value_bytes(cv_attr)?;
+            for c in unpack_length_prefixed(&cv_bytes) {
+                if !existing_certs_der.contains(&c) {
+                    existing_certs_der.push(c);
+                }
+            }
+        }
+        all_certs_der = existing_certs_der.clone();
+        for c in &chain_certs_der {
+            if !all_certs_der.contains(c) {
+                all_certs_der.push(c.clone());
+            }
+        }
+
+        // Verify preserved certificateRefs and revocationRefs bind to existing certValues & OCSP.
+        let cert_refs_attr = unsigned_list
+            .iter()
+            .find(|a| a.oid.to_string() == OID_COMPLETE_CERT_REFS)
+            .ok_or_else(|| {
+                CryptoGostError::CadesTspOcspInvalid(
+                    "existing CAdES container missing completeCertificateRefs".to_owned(),
+                )
+            })?;
+        let cert_refs_bytes = extract_attr_value_bytes(cert_refs_attr)?;
+        let expected_cert_refs = build_hash_list_octets(&existing_certs_der);
+        if !bool::from(cert_refs_bytes.as_slice().ct_eq(&expected_cert_refs)) {
+            return Err(CryptoGostError::CadesTspOcspInvalid(
+                "existing completeCertificateRefs does not match embedded certValues".to_owned(),
+            ));
+        }
+
+        let rev_refs_attr = unsigned_list
+            .iter()
+            .find(|a| a.oid.to_string() == OID_COMPLETE_REVOCATION_REFS)
+            .ok_or_else(|| {
+                CryptoGostError::CadesTspOcspInvalid(
+                    "existing CAdES container missing completeRevocationRefs".to_owned(),
+                )
+            })?;
+        let rev_refs_bytes = extract_attr_value_bytes(rev_refs_attr)?;
+        let expected_rev_refs = streebog_256(&latest_revocation_der);
+        if !bool::from(rev_refs_bytes.as_slice().ct_eq(&expected_rev_refs)) {
+            return Err(CryptoGostError::CadesTspOcspInvalid(
+                "existing completeRevocationRefs does not match embedded revocationValues"
+                    .to_owned(),
+            ));
+        }
+
+        // Extract & verify preserved ESC timestamp (signature, chronology, AND exact messageImprint!).
         let esc_attr = unsigned_list
             .iter()
             .find(|a| a.oid.to_string() == OID_ESC_TIMESTAMP)
@@ -1547,12 +1838,54 @@ pub fn enhance_cades(
             &trusted_roots_der,
             "existing esc-time-stamp",
         )?;
+        if verified_esc
+            .tst_info
+            .message_imprint
+            .hash_algorithm
+            .oid
+            .to_string()
+            != OID_STREEBOG_256
+        {
+            return Err(CryptoGostError::CadesTspOcspInvalid(
+                "existing esc-time-stamp messageImprint algorithm must be Streebog-256".to_owned(),
+            ));
+        }
+        let expected_esc_imprint = compute_esc_timestamp_imprint(
+            &verified.signature_value,
+            &verified_sig_ts.token_der,
+            &cert_refs_bytes,
+            &rev_refs_bytes,
+        );
+        if !bool::from(
+            verified_esc
+                .tst_info
+                .message_imprint
+                .hashed_message
+                .as_bytes()
+                .ct_eq(&expected_esc_imprint),
+        ) {
+            return Err(CryptoGostError::CadesTspOcspInvalid(
+                "existing esc-time-stamp messageImprint does not match (signature || sigTS || certRefs || revRefs)"
+                    .to_owned(),
+            ));
+        }
+        if verified_esc.gen_time_unix < t_sig_unix {
+            return Err(CryptoGostError::CadesTspOcspInvalid(
+                "existing esc-time-stamp genTime precedes signature-time-stamp genTime".to_owned(),
+            ));
+        }
         latest_prev_ts_unix = verified_esc.gen_time_unix;
 
-        // Inspect ALL previously embedded archive-time-stamp-v3 attributes to ensure strict
-        // chronological ordering across archival renewals.
+        // Verify ALL previously embedded archive-time-stamp-v3 + ATSHashIndexV3 pairs in strict
+        // chronological order, cryptographically binding every prior archive stamp's messageImprint
+        // to the document content, certificates, revocation proof, and exact prior unsigned attrs!
+        let mut base_attrs: Vec<Attribute> = Vec::new();
+        let mut prev_arch_entries: Vec<(Attribute, VerifiedTspToken)> = Vec::new();
+        let mut prev_ats_entries: Vec<(Attribute, Vec<u8>, bool)> = Vec::new();
+
         for attr in &unsigned_list {
-            if attr.oid.to_string() == OID_ARCHIVE_TIMESTAMP_V3 {
+            let oid = attr.oid.to_string();
+            if oid == OID_ARCHIVE_TIMESTAMP_V3 {
                 let prev_arch_bytes = extract_attr_value_bytes(attr)?;
                 let prev_arch = verify_signed_rfc3161_token(
                     &prev_arch_bytes,
@@ -1560,30 +1893,167 @@ pub fn enhance_cades(
                     &trusted_roots_der,
                     "previous archive-time-stamp-v3",
                 )?;
-                if prev_arch.gen_time_unix > latest_prev_ts_unix {
-                    latest_prev_ts_unix = prev_arch.gen_time_unix;
-                }
-                existing_archive_count = existing_archive_count.saturating_add(1);
+                prev_arch_entries.push((attr.clone(), prev_arch));
+            } else if oid == OID_ATS_HASH_INDEX_V3 {
+                let ats_bytes = extract_attr_value_bytes(attr)?;
+                prev_ats_entries.push((attr.clone(), ats_bytes, false));
+            } else {
+                base_attrs.push(attr.clone());
             }
         }
 
-        // Collect all certificates (signer + existing certValues + newly supplied chain certs).
-        all_certs_der = vec![verified.signer_cert_der.clone()];
-        if let Some(cv_attr) = unsigned_list
-            .iter()
-            .find(|a| a.oid.to_string() == OID_CERT_VALUES)
-        {
-            let cv_bytes = extract_attr_value_bytes(cv_attr)?;
-            for c in unpack_length_prefixed(&cv_bytes) {
-                if !all_certs_der.contains(&c) {
-                    all_certs_der.push(c);
+        if prev_arch_entries.len() != prev_ats_entries.len() {
+            return Err(CryptoGostError::CadesTspOcspInvalid(format!(
+                "mismatch between previous archive-time-stamp-v3 count ({}) and ATSHashIndexV3 count ({})",
+                prev_arch_entries.len(),
+                prev_ats_entries.len()
+            )));
+        }
+
+        prev_arch_entries.sort_by_key(|(_, tok)| tok.gen_time_unix);
+
+        let content_digest = streebog_256(content_bytes);
+        let signer_cert_hash = streebog_256(&verified.signer_cert_der);
+        let rev_hash = streebog_256(&latest_revocation_der);
+        let mut known_cert_hashes: Vec<[u8; 32]> =
+            all_certs_der.iter().map(|c| streebog_256(c)).collect();
+        if let Some(ref embedded) = verified.signed_data.certificates {
+            for choice in embedded.0.iter() {
+                if let CertificateChoices::Certificate(c) = choice
+                    && let Ok(c_der) = c.to_der()
+                {
+                    let h = streebog_256(&c_der);
+                    if !known_cert_hashes.contains(&h) {
+                        known_cert_hashes.push(h);
+                    }
                 }
             }
         }
-        for c in &chain_certs_der {
-            if !all_certs_der.contains(c) {
-                all_certs_der.push(c.clone());
+
+        let mut accumulated_attrs = base_attrs;
+        for (arch_attr, prev_arch) in prev_arch_entries {
+            if prev_arch.gen_time_unix <= latest_prev_ts_unix {
+                return Err(CryptoGostError::CadesTspOcspInvalid(format!(
+                    "previous archive-time-stamp-v3 genTime={} is not strictly after prior timestamp={latest_prev_ts_unix}",
+                    prev_arch.gen_time_unix
+                )));
             }
+            if prev_arch
+                .tst_info
+                .message_imprint
+                .hash_algorithm
+                .oid
+                .to_string()
+                != OID_STREEBOG_256
+            {
+                return Err(CryptoGostError::CadesTspOcspInvalid(
+                    "previous archive-time-stamp-v3 messageImprint algorithm must be Streebog-256"
+                        .to_owned(),
+                ));
+            }
+
+            let mut prior_set = SetOfVec::new();
+            for a in &accumulated_attrs {
+                prior_set.insert(a.clone()).map_err(|e| {
+                    CryptoGostError::CadesTspOcspInvalid(format!(
+                        "prior unsignedAttrs sort error: {e}"
+                    ))
+                })?;
+            }
+            let expected_prior_ua_hashes: Vec<[u8; 32]> = prior_set
+                .iter()
+                .map(|a| {
+                    a.to_der().map(|b| streebog_256(&b)).map_err(|e| {
+                        CryptoGostError::CadesTspOcspInvalid(format!(
+                            "prior attr DER encode error: {e}"
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+
+            let mut matched_idx: Option<usize> = None;
+            for (idx, (_, ats_bytes, used)) in prev_ats_entries.iter().enumerate() {
+                if *used {
+                    continue;
+                }
+                let mut combined = Vec::with_capacity(32 + ats_bytes.len());
+                combined.extend_from_slice(&content_digest);
+                combined.extend_from_slice(ats_bytes);
+                let candidate_imprint = streebog_256(&combined);
+                if bool::from(
+                    prev_arch
+                        .tst_info
+                        .message_imprint
+                        .hashed_message
+                        .as_bytes()
+                        .ct_eq(&candidate_imprint),
+                ) {
+                    matched_idx = Some(idx);
+                    break;
+                }
+            }
+
+            let ats_idx = matched_idx.ok_or_else(|| {
+                CryptoGostError::CadesTspOcspInvalid(
+                    "previous archive-time-stamp-v3 messageImprint does not match any ATSHashIndexV3 for this document"
+                        .to_owned(),
+                )
+            })?;
+
+            let (ats_attr, ats_bytes, used) = &mut prev_ats_entries[ats_idx];
+            let ats_parsed = AtsHashIndexV3Der::from_der(ats_bytes).map_err(|e| {
+                CryptoGostError::CadesTspOcspInvalid(format!(
+                    "malformed previous ATSHashIndexV3 DER: {e}"
+                ))
+            })?;
+            if ats_parsed.hash_ind_algorithm.oid.to_string() != OID_STREEBOG_256 {
+                return Err(CryptoGostError::CadesTspOcspInvalid(
+                    "previous ATSHashIndexV3 hashIndAlgorithm must be Streebog-256".to_owned(),
+                ));
+            }
+            let has_signer_hash = ats_parsed
+                .certificates_hash_index
+                .iter()
+                .any(|o| bool::from(o.as_bytes().ct_eq(&signer_cert_hash)));
+            let all_certs_known = ats_parsed.certificates_hash_index.iter().all(|o| {
+                known_cert_hashes
+                    .iter()
+                    .any(|kh| bool::from(o.as_bytes().ct_eq(kh)))
+            });
+            if !has_signer_hash || !all_certs_known {
+                return Err(CryptoGostError::CadesTspOcspInvalid(
+                    "previous ATSHashIndexV3 certificatesHashIndex does not match container certificates"
+                        .to_owned(),
+                ));
+            }
+            let has_rev_hash = ats_parsed
+                .crls_hash_index
+                .iter()
+                .any(|o| bool::from(o.as_bytes().ct_eq(&rev_hash)));
+            if !has_rev_hash {
+                return Err(CryptoGostError::CadesTspOcspInvalid(
+                    "previous ATSHashIndexV3 crlsHashIndex does not match container revocationValues"
+                        .to_owned(),
+                ));
+            }
+            if ats_parsed.unsigned_attrs_hash_index.len() != expected_prior_ua_hashes.len()
+                || !ats_parsed
+                    .unsigned_attrs_hash_index
+                    .iter()
+                    .zip(expected_prior_ua_hashes.iter())
+                    .all(|(actual, expected)| bool::from(actual.as_bytes().ct_eq(expected)))
+            {
+                return Err(CryptoGostError::CadesTspOcspInvalid(
+                    "previous ATSHashIndexV3 unsignedAttrsHashIndex does not match prior unsigned attributes"
+                        .to_owned(),
+                ));
+            }
+
+            *used = true;
+            accumulated_attrs.push(ats_attr.clone());
+            accumulated_attrs.push(arch_attr);
+            latest_prev_ts_unix = prev_arch.gen_time_unix;
+            existing_archive_count = existing_archive_count.saturating_add(1);
         }
     } else {
         // --------------------------------------------------------------------
@@ -1652,6 +2122,18 @@ pub fn enhance_cades(
             &trusted_roots_der,
             "esc-time-stamp",
         )?;
+        if verified_esc
+            .tst_info
+            .message_imprint
+            .hash_algorithm
+            .oid
+            .to_string()
+            != OID_STREEBOG_256
+        {
+            return Err(CryptoGostError::CadesTspOcspInvalid(
+                "ESC timestamp messageImprint algorithm must be Streebog-256".to_owned(),
+            ));
+        }
         let esc_imprint = compute_esc_timestamp_imprint(
             &verified.signature_value,
             &verified_sig_ts.token_der,
@@ -1745,6 +2227,19 @@ pub fn enhance_cades(
             &prev_attrs_der,
         )?;
 
+        if verified_arch
+            .tst_info
+            .message_imprint
+            .hash_algorithm
+            .oid
+            .to_string()
+            != OID_STREEBOG_256
+        {
+            return Err(CryptoGostError::CadesTspOcspInvalid(
+                "CAdES-A archive-time-stamp-v3 messageImprint algorithm must be Streebog-256"
+                    .to_owned(),
+            ));
+        }
         if !bool::from(
             verified_arch
                 .tst_info
@@ -1920,4 +2415,27 @@ fn unpack_length_prefixed(raw: &[u8]) -> Vec<Vec<u8>> {
         pos += len;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sha1_digest;
+
+    #[test]
+    fn sha1_matches_fips_180_4_test_vectors() {
+        assert_eq!(
+            hex::encode(sha1_digest(b"")),
+            "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+        );
+        assert_eq!(
+            hex::encode(sha1_digest(b"abc")),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+        assert_eq!(
+            hex::encode(sha1_digest(
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+            )),
+            "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+        );
+    }
 }

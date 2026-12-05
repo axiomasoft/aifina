@@ -557,6 +557,28 @@ fn afmig_streaming_unpack_verifies_v1_schema_digests_symlink_guard_and_rollback(
         );
     }
 
+    // Round 2 Major 4: `require_manifest: false` MUST be rejected unconditionally (never commit unmanifested!).
+    let mut unmanifested_buf = Cursor::new(Vec::new());
+    {
+        let mut w = ZipWriter::new(&mut unmanifested_buf);
+        w.start_file("opening_balances/osv.jsonl", SimpleFileOptions::default())
+            .map_err(|e| e.to_string())?;
+        w.write_all(jsonl).map_err(|e| e.to_string())?;
+        w.finish().map_err(|e| e.to_string())?;
+    }
+    let unmanifested_zip = unmanifested_buf.into_inner();
+    let bypass_policy = AfmigUnpackPolicy {
+        require_manifest: false,
+        ..AfmigUnpackPolicy::default()
+    };
+    let unman_err = unpack_afmig_bytes(&unmanifested_zip, &bypass_policy)
+        .err()
+        .ok_or_else(|| "require_manifest=false must be rejected".to_owned())?;
+    assert_eq!(
+        unman_err.ffi_status_code(),
+        AIFINA_RS_ERR_AFMIG_CONTAINER_INVALID
+    );
+
     // Major 9: Sub-64KiB high-ratio ZIP bomb (32 KiB zeros -> ~60 bytes) MUST be rejected with
     // status 30, AND an inflated caller policy (u64::MAX / usize::MAX / 999_999) MUST be clamped!
     let small_bomb = build_forged_zip_bomb(32 * 1024, 128)?;
@@ -564,7 +586,7 @@ fn afmig_streaming_unpack_verifies_v1_schema_digests_symlink_guard_and_rollback(
         max_unpacked_bytes: u64::MAX,
         max_compression_ratio: 999_999,
         max_entries: usize::MAX,
-        require_manifest: false,
+        require_manifest: true,
     };
     let bomb_err = unpack_afmig_bytes(&small_bomb, &inflated_policy)
         .err()
@@ -701,6 +723,109 @@ fn offline_xsd_compiler_enforces_named_types_refs_restrictions_max_occurs_and_un
         .ok_or_else(|| "expected simpleType fractionDigits violation".to_owned())?;
     assert_eq!(
         err_amt.ffi_status_code(),
+        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
+    );
+
+    // Round 2 Major 3: Required xs:choice rejects empty element; nested xs:choice inside
+    // xs:sequence preserves parent sequence ordering AND required sibling checks!
+    let choice_xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="Order">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="Head" minOccurs="1" maxOccurs="1"/>
+        <xs:choice minOccurs="1" maxOccurs="1">
+          <xs:element name="Org" minOccurs="1" maxOccurs="1"/>
+          <xs:element name="Person" minOccurs="1" maxOccurs="1"/>
+        </xs:choice>
+        <xs:element name="Tail" minOccurs="1" maxOccurs="1"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let choice_schema = compile_raw_xsd_bytes(choice_xsd).map_err(|e| e.to_string())?;
+    let mut choice_cat = XsdCatalogPack::default();
+    choice_cat
+        .schemas
+        .insert("CHOICE@1.0".to_owned(), choice_schema);
+    let choice_opts = XsdValidationOptions {
+        schema_key: Some("CHOICE@1.0".to_owned()),
+        extract_cells: false,
+    };
+
+    // Valid order with one choice branch -> OK.
+    let ok_choice = br#"<?xml version="1.0" encoding="UTF-8"?><Order><Head/><Org/><Tail/></Order>"#;
+    let rep_ok =
+        validate_xml_xsd(ok_choice, &choice_cat, &choice_opts).map_err(|e| e.to_string())?;
+    assert!(rep_ok.valid);
+
+    // Missing required xs:choice (neither Org nor Person) -> status 32 CHOICE_VIOLATION!
+    let empty_choice = br#"<?xml version="1.0" encoding="UTF-8"?><Order><Head/><Tail/></Order>"#;
+    let err_empty_choice = validate_xml_xsd(empty_choice, &choice_cat, &choice_opts)
+        .err()
+        .ok_or_else(|| "missing required xs:choice branch must fail".to_owned())?;
+    assert_eq!(
+        err_empty_choice.ffi_status_code(),
+        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
+    );
+
+    // Both branches present -> status 32 CHOICE_VIOLATION!
+    let both_choice =
+        br#"<?xml version="1.0" encoding="UTF-8"?><Order><Head/><Org/><Person/><Tail/></Order>"#;
+    let err_both_choice = validate_xml_xsd(both_choice, &choice_cat, &choice_opts)
+        .err()
+        .ok_or_else(|| "multiple mutually exclusive xs:choice branches must fail".to_owned())?;
+    assert_eq!(
+        err_both_choice.ffi_status_code(),
+        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
+    );
+
+    // Parent sequence out-of-order (Tail before Org) MUST STILL fail despite nested xs:choice!
+    let bad_seq = br#"<?xml version="1.0" encoding="UTF-8"?><Order><Head/><Tail/><Org/></Order>"#;
+    let err_bad_seq = validate_xml_xsd(bad_seq, &choice_cat, &choice_opts)
+        .err()
+        .ok_or_else(|| "out-of-order sibling after nested xs:choice must fail".to_owned())?;
+    assert_eq!(
+        err_bad_seq.ffi_status_code(),
+        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
+    );
+
+    // Missing required sibling Head MUST STILL fail despite nested xs:choice!
+    let missing_head = br#"<?xml version="1.0" encoding="UTF-8"?><Order><Org/><Tail/></Order>"#;
+    let err_missing_head = validate_xml_xsd(missing_head, &choice_cat, &choice_opts)
+        .err()
+        .ok_or_else(|| {
+            "missing required sibling alongside nested xs:choice must fail".to_owned()
+        })?;
+    assert_eq!(
+        err_missing_head.ffi_status_code(),
+        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
+    );
+
+    // Top-level required xs:choice with completely empty element -> status 32!
+    let top_choice_xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="Pick">
+    <xs:complexType>
+      <xs:choice>
+        <xs:element name="Left"/>
+        <xs:element name="Right"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let top_schema = compile_raw_xsd_bytes(top_choice_xsd).map_err(|e| e.to_string())?;
+    let mut top_cat = XsdCatalogPack::default();
+    top_cat.schemas.insert("TOP@1.0".to_owned(), top_schema);
+    let top_opts = XsdValidationOptions {
+        schema_key: Some("TOP@1.0".to_owned()),
+        extract_cells: false,
+    };
+    let err_top_empty = validate_xml_xsd(b"<?xml version=\"1.0\"?><Pick/>", &top_cat, &top_opts)
+        .err()
+        .ok_or_else(|| "empty element must fail required top-level xs:choice".to_owned())?;
+    assert_eq!(
+        err_top_empty.ffi_status_code(),
         AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
     );
 
@@ -868,5 +993,198 @@ fn calamine_parses_exact_decimal_mantissa_blocks_sparse_oom_and_macros() -> Resu
         err.ffi_status_code(),
         AIFINA_RS_ERR_ZIP_BOMB_OR_PATH_TRAVERSAL
     );
+
+    // Round 2 Major 8: Long fractional mantissa (> 28 digits) MUST NOT be silently rounded by
+    // Decimal::from_str; exact original value must be preserved verbatim (and huge exponent rejected).
+    let long_mantissa_xlsx = build_xlsx_with_sheet_xml(
+        br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1"><v>0.123456789012345678901234567899</v></c>
+      <c r="B1"><v>1.5e-30</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#,
+        false,
+    )?;
+    let lm_parsed = parse_calamine_bytes(&long_mantissa_xlsx, &CalamineParseOptions::default())
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        lm_parsed.sheets[0].rows[0].cells[0].value,
+        CellValue::Decimal {
+            decimal_str: "0.123456789012345678901234567899".to_owned(),
+            minor_units_i64: None,
+        }
+    );
+    assert_eq!(
+        lm_parsed.sheets[0].rows[0].cells[1].value,
+        CellValue::Decimal {
+            decimal_str: "0.0000000000000000000000000000015".to_owned(),
+            minor_units_i64: None,
+        }
+    );
+    let absurd_exp_xlsx = build_xlsx_with_sheet_xml(
+        br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1"><v>1.5e-500</v></c></row>
+  </sheetData>
+</worksheet>"#,
+        false,
+    )?;
+    let absurd_err = parse_calamine_bytes(&absurd_exp_xlsx, &CalamineParseOptions::default())
+        .err()
+        .ok_or_else(|| {
+            "extreme scientific exponent must fail instead of rounding to 0".to_owned()
+        })?;
+    assert_eq!(
+        absurd_err.ffi_status_code(),
+        AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING
+    );
+
+    // Round 2 Major 7: Sparse `.xls` (OLE2 + BIFF8) with only 2 cells at (0,0) and (65535,255)
+    // (16_777_216 rectangular cells, even with a falsified tiny DIMENSIONS record!) MUST abort
+    // with status 30 BEFORE `calamine::worksheet_range` materializes a dense grid!
+    let sparse_xls = build_synthetic_ole2_biff8_xls(65_535, 255);
+    let xls_err = parse_calamine_bytes(&sparse_xls, &CalamineParseOptions::default())
+        .err()
+        .ok_or_else(|| {
+            "sparse .xls OOM bomb must be rejected before dense allocation".to_owned()
+        })?;
+    assert_eq!(
+        xls_err.ffi_status_code(),
+        AIFINA_RS_ERR_ZIP_BOMB_OR_PATH_TRAVERSAL
+    );
+
     Ok(())
+}
+
+/// Builds a minimal valid OLE2/CFB + BIFF8 `.xls` containing 1 worksheet with 2 RK cells at
+/// `(0, 0)` and `(far_row, far_col)` and a tiny deceptive `DIMENSIONS` record (`1x1`).
+fn build_synthetic_ole2_biff8_xls(far_row: u16, far_col: u16) -> Vec<u8> {
+    fn push_rec(buf: &mut Vec<u8>, id: u16, payload: &[u8]) {
+        buf.extend_from_slice(&id.to_le_bytes());
+        buf.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        buf.extend_from_slice(payload);
+    }
+
+    // Build BIFF8 Workbook stream: Globals substream + Worksheet substream.
+    let mut globals = Vec::new();
+    // BOF (0x0809): version BIFF8 (0x0600), type WorkbookGlobals (0x0005)
+    let bof_globals: [u8; 16] = [
+        0x00, 0x06, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00,
+        0x00,
+    ];
+    push_rec(&mut globals, 0x0809, &bof_globals);
+
+    // Reserve BoundSheet8 (0x0085): 4-byte lbPlyPos + 2-byte flags + 1-byte len + 1-byte flags + "S1"
+    let bs_offset_pos = globals.len() + 4;
+    let bs_payload: [u8; 10] = [0, 0, 0, 0, 0x00, 0x00, 2, 0x00, b'S', b'1'];
+    push_rec(&mut globals, 0x0085, &bs_payload);
+    // EOF (0x000A)
+    push_rec(&mut globals, 0x000A, &[]);
+
+    let ws_offset = globals.len() as u32;
+    globals[bs_offset_pos..bs_offset_pos + 4].copy_from_slice(&ws_offset.to_le_bytes());
+
+    let mut biff = globals;
+    // Worksheet BOF (0x0809): type Worksheet (0x0010)
+    let bof_ws: [u8; 16] = [
+        0x00, 0x06, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00,
+        0x00,
+    ];
+    push_rec(&mut biff, 0x0809, &bof_ws);
+    // Deceptive small DIMENSIONS (0x0200): rwMic=0, rwMac=1, colMic=0, colMac=1
+    let mut dim = [0u8; 14];
+    dim[4..8].copy_from_slice(&1u32.to_le_bytes());
+    dim[10..12].copy_from_slice(&1u16.to_le_bytes());
+    push_rec(&mut biff, 0x0200, &dim);
+    // Cell 1: RK (0x027E) at (0, 0)
+    let mut rk1 = [0u8; 10];
+    rk1[6..10].copy_from_slice(&((1i32 << 2) | 0x02).to_le_bytes());
+    push_rec(&mut biff, 0x027E, &rk1);
+    // Cell 2: RK (0x027E) at (far_row, far_col)
+    let mut rk2 = [0u8; 10];
+    rk2[0..2].copy_from_slice(&far_row.to_le_bytes());
+    rk2[2..4].copy_from_slice(&far_col.to_le_bytes());
+    rk2[6..10].copy_from_slice(&((2i32 << 2) | 0x02).to_le_bytes());
+    push_rec(&mut biff, 0x027E, &rk2);
+    // EOF (0x000A)
+    push_rec(&mut biff, 0x000A, &[]);
+
+    // Pad Workbook stream to >= 4096 bytes so it uses regular FAT sectors (8 sectors of 512 bytes).
+    let wb_len = biff.len().max(4096);
+    biff.resize(wb_len, 0);
+    let wb_sectors = wb_len.div_ceil(512);
+
+    // Wrap in valid OLE2/CFB v3 (512-byte sectors):
+    // Sector 0 = FAT, Sector 1 = Directory, Sectors 2..(2 + wb_sectors) = Workbook stream.
+    let mut cfb = vec![0u8; (1 + 2 + wb_sectors) * 512];
+    // Header
+    cfb[0..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+    cfb[24..26].copy_from_slice(&0x003Eu16.to_le_bytes()); // minor version
+    cfb[26..28].copy_from_slice(&0x0003u16.to_le_bytes()); // major version 3
+    cfb[28..30].copy_from_slice(&0xFFFEu16.to_le_bytes()); // little-endian BOM
+    cfb[30..32].copy_from_slice(&9u16.to_le_bytes()); // sector shift = 512
+    cfb[32..34].copy_from_slice(&6u16.to_le_bytes()); // mini sector shift = 64
+    cfb[44..48].copy_from_slice(&1u32.to_le_bytes()); // 1 FAT sector
+    cfb[48..52].copy_from_slice(&1u32.to_le_bytes()); // first dir sector = 1
+    cfb[56..60].copy_from_slice(&4096u32.to_le_bytes()); // mini stream cutoff
+    cfb[60..64].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes()); // no mini FAT
+    cfb[68..72].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes()); // no extra DIFAT
+    // DIFAT[0] = sector 0, rest FREESECT
+    cfb[76..80].copy_from_slice(&0u32.to_le_bytes());
+    for i in 1..109 {
+        cfb[76 + i * 4..80 + i * 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    }
+
+    // Sector 0 (offset 512): FAT
+    let fat_off = 512;
+    for i in 0..128 {
+        cfb[fat_off + i * 4..fat_off + i * 4 + 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    }
+    cfb[fat_off..fat_off + 4].copy_from_slice(&0xFFFF_FFFDu32.to_le_bytes()); // FATSECT
+    cfb[fat_off + 4..fat_off + 8].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes()); // dir ENDOFCHAIN
+    for s in 0..wb_sectors {
+        let sid = 2 + s;
+        let next = if s + 1 < wb_sectors {
+            (sid + 1) as u32
+        } else {
+            0xFFFF_FFFEu32
+        };
+        cfb[fat_off + sid * 4..fat_off + sid * 4 + 4].copy_from_slice(&next.to_le_bytes());
+    }
+
+    // Sector 1 (offset 1024): Directory (Entry 0 = Root Entry, Entry 1 = Workbook)
+    let dir_off = 1024;
+    let write_dir_name = |buf: &mut [u8], name: &str| {
+        let utf16: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        for (i, u) in utf16.iter().enumerate() {
+            buf[i * 2..i * 2 + 2].copy_from_slice(&u.to_le_bytes());
+        }
+        let byte_len = (utf16.len() * 2) as u16;
+        buf[64..66].copy_from_slice(&byte_len.to_le_bytes());
+    };
+    write_dir_name(&mut cfb[dir_off..dir_off + 128], "Root Entry");
+    cfb[dir_off + 66] = 5; // Root Storage
+    cfb[dir_off + 67] = 1; // black
+    cfb[dir_off + 68..dir_off + 72].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    cfb[dir_off + 72..dir_off + 76].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    cfb[dir_off + 76..dir_off + 80].copy_from_slice(&1u32.to_le_bytes()); // child = Entry 1
+    cfb[dir_off + 116..dir_off + 120].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes());
+
+    let wb_dir_off = dir_off + 128;
+    write_dir_name(&mut cfb[wb_dir_off..wb_dir_off + 128], "Workbook");
+    cfb[wb_dir_off + 66] = 2; // Stream
+    cfb[wb_dir_off + 67] = 1;
+    cfb[wb_dir_off + 68..wb_dir_off + 72].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    cfb[wb_dir_off + 72..wb_dir_off + 76].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    cfb[wb_dir_off + 76..wb_dir_off + 80].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    cfb[wb_dir_off + 116..wb_dir_off + 120].copy_from_slice(&2u32.to_le_bytes()); // start sector = 2
+    cfb[wb_dir_off + 120..wb_dir_off + 124].copy_from_slice(&(wb_len as u32).to_le_bytes());
+
+    // Sectors 2..: Workbook stream
+    cfb[1536..1536 + biff.len()].copy_from_slice(&biff);
+    cfb
 }

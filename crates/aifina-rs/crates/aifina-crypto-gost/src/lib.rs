@@ -62,7 +62,7 @@ impl CryptoGostError {
 pub use cades_enhancer::{
     CadesEnhancementAudit, CadesTargetProfile, EnhancedCadesResult, OcspCertStatus,
     TspOcspEvidenceBundle, build_rfc3161_timestamp_token_der, build_rfc3161_tst_info_der,
-    build_rfc6960_ocsp_response_der, enhance_cades,
+    build_rfc6960_ocsp_response_by_key_sha1_der, build_rfc6960_ocsp_response_der, enhance_cades,
 };
 pub use gost_verify::{
     GostCertExtensions, GostCurve, GostKeyPair, GostPublicKey, GostSecretKey, GostSubjectIdentity,

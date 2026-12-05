@@ -137,6 +137,31 @@ pub struct XsdAttributeSpec {
     pub gnivc_type: Option<GnivcType>,
 }
 
+/// Single mutually exclusive branch inside an `<xs:choice>` compositor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct XsdChoiceBranch {
+    /// Direct child element names belonging to this branch.
+    pub elements: Vec<String>,
+    /// Required child element names when this branch is selected (`minOccurs >= 1` within branch).
+    #[serde(default)]
+    pub required_when_selected: Vec<String>,
+    /// Whether this branch can match empty content (e.g. `<xs:element minOccurs="0"/>`).
+    #[serde(default)]
+    pub emptiable: bool,
+}
+
+/// Compiled `<xs:choice>` compositor constraint (top-level or nested inside `<xs:sequence>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct XsdChoiceGroup {
+    /// Minimum occurrences required for the `<xs:choice>` group (`minOccurs`, default `1`).
+    pub min_occurs: usize,
+    /// Maximum occurrences permitted for the `<xs:choice>` group (`maxOccurs`, default `Some(1)`).
+    #[serde(default)]
+    pub max_occurs: Option<usize>,
+    /// Mutually exclusive branches of this `<xs:choice>`.
+    pub branches: Vec<XsdChoiceBranch>,
+}
+
 /// Element specification inside a compiled offline XSD schema.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct XsdElementSpec {
@@ -146,6 +171,10 @@ pub struct XsdElementSpec {
     pub required_children: Vec<String>,
     /// Ordered sequence constraint for direct children when non-empty.
     pub sequence_order: Vec<String>,
+    /// Sequence slot index per child element name (supports nested `<xs:choice>` inside `<xs:sequence>`
+    /// where all branches of a nested choice share the choice's slot while sibling ordering stays enforced).
+    #[serde(default)]
+    pub sequence_slots: BTreeMap<String, usize>,
     /// Allowed direct child particles with `minOccurs` / `maxOccurs` bounds.
     #[serde(default)]
     pub allowed_children: Vec<XsdChildSpec>,
@@ -155,9 +184,12 @@ pub struct XsdElementSpec {
     /// Reject any attribute not listed in `attributes` (excluding `xmlns`/`xsi:*`).
     #[serde(default)]
     pub strict_attributes: bool,
-    /// Whether direct children form an `<xs:choice>` compositor.
+    /// Whether direct children form a top-level `<xs:choice>` compositor.
     #[serde(default)]
     pub is_choice: bool,
+    /// Compiled `<xs:choice>` groups (top-level or nested inside `<xs:sequence>`).
+    #[serde(default)]
+    pub choice_groups: Vec<XsdChoiceGroup>,
     /// Attribute rules for this element.
     pub attributes: Vec<XsdAttributeSpec>,
     /// Optional GNIVC lexical type for element text content.
@@ -1339,7 +1371,10 @@ struct ChildParticle<'a> {
 struct ResolvedComplex<'a> {
     children: Vec<ChildParticle<'a>>,
     ordered_sequence: bool,
+    next_seq_slot: usize,
+    sequence_slots: BTreeMap<String, usize>,
     is_choice: bool,
+    choice_groups: Vec<XsdChoiceGroup>,
     allow_any_child: bool,
     allow_any_attr: bool,
     attributes: Vec<XsdAttributeSpec>,
@@ -1353,11 +1388,82 @@ fn mul_max_occurs(a: Option<usize>, b: Option<usize>) -> Option<usize> {
     }
 }
 
+/// Collects direct element names and required-when-selected element names from one branch of an
+/// `<xs:choice>` compositor, returning `(elements, required_when_selected, emptiable)`.
+fn inspect_choice_branch(branch_node: &XsdNode, depth: usize) -> (Vec<String>, Vec<String>, bool) {
+    if depth >= MAX_XML_DEPTH {
+        return (Vec::new(), Vec::new(), true);
+    }
+    let min_occ = parse_occurs_min(&branch_node.attrs);
+    match branch_node.tag.as_str() {
+        "element" => {
+            let name_opt = if let Some(ref_qname) = branch_node.attrs.get("ref") {
+                Some(strip_qname_prefix(ref_qname).to_owned())
+            } else {
+                branch_node.attrs.get("name").cloned()
+            };
+            let Some(name) = name_opt else {
+                return (Vec::new(), Vec::new(), true);
+            };
+            let req = if min_occ >= 1 {
+                vec![name.clone()]
+            } else {
+                Vec::new()
+            };
+            (vec![name], req, min_occ == 0)
+        }
+        "sequence" | "all" => {
+            let mut elems = Vec::new();
+            let mut reqs = Vec::new();
+            let mut all_children_emptiable = true;
+            for child in &branch_node.children {
+                let (c_elems, c_reqs, c_empty) = inspect_choice_branch(child, depth + 1);
+                for e in c_elems {
+                    if !elems.contains(&e) {
+                        elems.push(e);
+                    }
+                }
+                if min_occ >= 1 {
+                    for r in c_reqs {
+                        if !reqs.contains(&r) {
+                            reqs.push(r);
+                        }
+                    }
+                }
+                if !c_empty {
+                    all_children_emptiable = false;
+                }
+            }
+            let emptiable = min_occ == 0 || all_children_emptiable;
+            (elems, reqs, emptiable)
+        }
+        "choice" => {
+            let mut elems = Vec::new();
+            let mut any_emptiable = min_occ == 0;
+            for child in &branch_node.children {
+                let (c_elems, _, c_empty) = inspect_choice_branch(child, depth + 1);
+                for e in c_elems {
+                    if !elems.contains(&e) {
+                        elems.push(e);
+                    }
+                }
+                if c_empty {
+                    any_emptiable = true;
+                }
+            }
+            (elems, Vec::new(), any_emptiable)
+        }
+        "any" => (Vec::new(), Vec::new(), min_occ == 0),
+        _ => (Vec::new(), Vec::new(), true),
+    }
+}
+
 fn collect_compositor_particles<'a>(
     node: &'a XsdNode,
     env: &XsdEnv<'a>,
     outer_min: usize,
     outer_max: Option<usize>,
+    in_ordered_seq: bool,
     out: &mut ResolvedComplex<'a>,
     depth: usize,
 ) {
@@ -1369,21 +1475,81 @@ fn collect_compositor_particles<'a>(
 
     match node.tag.as_str() {
         "sequence" => {
-            out.ordered_sequence = true;
+            let ordered_here = this_max == Some(1);
+            if ordered_here {
+                out.ordered_sequence = true;
+            }
             for child in &node.children {
-                collect_compositor_particles(child, env, this_min, this_max, out, depth + 1);
+                collect_compositor_particles(
+                    child,
+                    env,
+                    this_min,
+                    this_max,
+                    in_ordered_seq || ordered_here,
+                    out,
+                    depth + 1,
+                );
             }
         }
         "all" => {
             for child in &node.children {
-                collect_compositor_particles(child, env, this_min, this_max, out, depth + 1);
+                collect_compositor_particles(child, env, this_min, this_max, false, out, depth + 1);
             }
         }
         "choice" => {
-            out.is_choice = true;
+            if !in_ordered_seq {
+                out.is_choice = true;
+            }
+            let base_slot = out.next_seq_slot;
+            let mut max_end_slot = base_slot;
+            let mut branches = Vec::new();
+            let choice_is_non_repeating = this_max == Some(1);
+
             for child in &node.children {
-                // Inside choice, each individual branch has effective min=0 unless enforced as choice group.
-                collect_compositor_particles(child, env, 0, this_max, out, depth + 1);
+                if !matches!(
+                    child.tag.as_str(),
+                    "element" | "sequence" | "choice" | "all" | "any"
+                ) {
+                    continue;
+                }
+                let (branch_elems, branch_reqs, branch_emptiable) =
+                    inspect_choice_branch(child, depth + 1);
+                if !branch_elems.is_empty() {
+                    branches.push(XsdChoiceBranch {
+                        elements: branch_elems,
+                        required_when_selected: branch_reqs,
+                        emptiable: branch_emptiable,
+                    });
+                }
+
+                // Every branch inside a non-repeating nested choice starts at `base_slot` so
+                // parent sequence ordering BEFORE and AFTER the choice remains strictly enforced.
+                out.next_seq_slot = base_slot;
+                // Inside choice, each individual branch particle gets min=0 in flat `children`
+                // while cardinality & mutual exclusion are enforced by `XsdChoiceGroup`.
+                collect_compositor_particles(
+                    child,
+                    env,
+                    0,
+                    this_max,
+                    in_ordered_seq && choice_is_non_repeating,
+                    out,
+                    depth + 1,
+                );
+                if out.next_seq_slot > max_end_slot {
+                    max_end_slot = out.next_seq_slot;
+                }
+            }
+
+            if in_ordered_seq {
+                out.next_seq_slot = max_end_slot.max(base_slot.saturating_add(1));
+            }
+            if !branches.is_empty() {
+                out.choice_groups.push(XsdChoiceGroup {
+                    min_occurs: this_min,
+                    max_occurs: this_max,
+                    branches,
+                });
             }
         }
         "element" => {
@@ -1396,6 +1562,11 @@ fn collect_compositor_particles<'a>(
             } else {
                 return;
             };
+            if in_ordered_seq {
+                let slot = out.next_seq_slot;
+                out.sequence_slots.entry(name.clone()).or_insert(slot);
+                out.next_seq_slot = out.next_seq_slot.saturating_add(1);
+            }
             out.children.push(ChildParticle {
                 name,
                 min_occurs: this_min,
@@ -1466,7 +1637,15 @@ fn resolve_complex_type_node<'a>(
     for child in &ct_node.children {
         match child.tag.as_str() {
             "sequence" | "all" | "choice" => {
-                collect_compositor_particles(child, env, 1, Some(1), &mut resolved, depth + 1);
+                collect_compositor_particles(
+                    child,
+                    env,
+                    1,
+                    Some(1),
+                    false,
+                    &mut resolved,
+                    depth + 1,
+                );
             }
             "complexContent" => {
                 for cc in &child.children {
@@ -1479,7 +1658,10 @@ fn resolve_complex_type_node<'a>(
                                 let base_res = resolve_complex_type_node(base_ct, env, depth + 1);
                                 resolved.children.extend(base_res.children);
                                 resolved.ordered_sequence |= base_res.ordered_sequence;
+                                resolved.next_seq_slot = base_res.next_seq_slot;
+                                resolved.sequence_slots.extend(base_res.sequence_slots);
                                 resolved.is_choice |= base_res.is_choice;
+                                resolved.choice_groups.extend(base_res.choice_groups);
                                 resolved.allow_any_child |= base_res.allow_any_child;
                                 resolved.allow_any_attr |= base_res.allow_any_attr;
                                 resolved.attributes.extend(base_res.attributes);
@@ -1495,6 +1677,7 @@ fn resolve_complex_type_node<'a>(
                                     env,
                                     1,
                                     Some(1),
+                                    resolved.ordered_sequence,
                                     &mut resolved,
                                     depth + 1,
                                 );
@@ -1601,10 +1784,13 @@ fn materialize_xsd_element<'a>(
     let mut allowed_children = Vec::new();
 
     for p in &resolved.children {
-        if p.min_occurs >= 1 && !resolved.is_choice && !required_children.contains(&p.name) {
+        if p.min_occurs >= 1 && !required_children.contains(&p.name) {
             required_children.push(p.name.clone());
         }
-        if resolved.ordered_sequence && !resolved.is_choice && !sequence_order.contains(&p.name) {
+        if resolved.ordered_sequence
+            && resolved.choice_groups.is_empty()
+            && !sequence_order.contains(&p.name)
+        {
             sequence_order.push(p.name.clone());
         }
         if let Some(existing) = allowed_children
@@ -1631,10 +1817,12 @@ fn materialize_xsd_element<'a>(
             path: path.to_owned(),
             required_children,
             sequence_order,
+            sequence_slots: resolved.sequence_slots,
             allowed_children,
             strict_children: !resolved.allow_any_child,
             strict_attributes: !resolved.allow_any_attr,
             is_choice: resolved.is_choice,
+            choice_groups: resolved.choice_groups,
             attributes: resolved.attributes,
             text_type: resolved.text_type,
         },
@@ -2053,9 +2241,15 @@ fn handle_element_open(
                 });
             }
 
-            if !parent_spec.is_choice
-                && !parent_spec.sequence_order.is_empty()
-                && let Some(idx_in_seq) = parent_spec.sequence_order.iter().position(|n| n == &tag)
+            let seq_pos = if !parent_spec.sequence_slots.is_empty() {
+                parent_spec.sequence_slots.get(&tag).copied()
+            } else if !parent_spec.is_choice && !parent_spec.sequence_order.is_empty() {
+                parent_spec.sequence_order.iter().position(|n| n == &tag)
+            } else {
+                None
+            };
+
+            if let Some(idx_in_seq) = seq_pos
                 && let Some(last_pos) = child_seq_pos.last_mut()
             {
                 if idx_in_seq < *last_pos {
@@ -2228,19 +2422,83 @@ fn close_element(
                 message: msg,
             });
         }
-        if spec.is_choice && !spec.allowed_children.is_empty() {
+        if !spec.choice_groups.is_empty() {
+            for group in &spec.choice_groups {
+                let mut distinct_selected: usize = 0;
+                let mut total_selections: usize = 0;
+                let any_emptiable = group.branches.iter().any(|b| b.emptiable);
+
+                for branch in &group.branches {
+                    let branch_hits = branch
+                        .elements
+                        .iter()
+                        .map(|e| counts.get(e).copied().unwrap_or(0))
+                        .max()
+                        .unwrap_or(0);
+                    if branch_hits > 0 {
+                        distinct_selected = distinct_selected.saturating_add(1);
+                        total_selections = total_selections.saturating_add(branch_hits);
+                        for req_in_branch in &branch.required_when_selected {
+                            if counts.get(req_in_branch).copied().unwrap_or(0) == 0 {
+                                violations.push(XsdViolation {
+                                    xml_path: current_path.clone(),
+                                    target: req_in_branch.clone(),
+                                    code: "MISSING_REQUIRED_CHILD".to_owned(),
+                                    message: format!(
+                                        "selected xs:choice branch requires child '<{req_in_branch}>' under '{current_path}'"
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                }
+
+                if group.min_occurs >= 1 && !any_emptiable && total_selections < group.min_occurs {
+                    violations.push(XsdViolation {
+                        xml_path: current_path.clone(),
+                        target: end_name.to_owned(),
+                        code: "CHOICE_VIOLATION".to_owned(),
+                        message: format!(
+                            "required xs:choice under '{current_path}' selected {total_selections} time(s), expected >= {}",
+                            group.min_occurs
+                        ),
+                    });
+                }
+                if group.max_occurs == Some(1) && distinct_selected > 1 {
+                    violations.push(XsdViolation {
+                        xml_path: current_path.clone(),
+                        target: end_name.to_owned(),
+                        code: "CHOICE_VIOLATION".to_owned(),
+                        message: format!(
+                            "multiple mutually exclusive xs:choice branches present under '{current_path}'"
+                        ),
+                    });
+                } else if let Some(max_occ) = group.max_occurs
+                    && total_selections > max_occ
+                {
+                    violations.push(XsdViolation {
+                        xml_path: current_path.clone(),
+                        target: end_name.to_owned(),
+                        code: "CHOICE_VIOLATION".to_owned(),
+                        message: format!(
+                            "xs:choice under '{current_path}' selected {total_selections} time(s), exceeding maxOccurs={max_occ}"
+                        ),
+                    });
+                }
+            }
+        } else if spec.is_choice && !spec.allowed_children.is_empty() {
             let distinct_chosen = spec
                 .allowed_children
                 .iter()
                 .filter(|c| counts.get(&c.name).copied().unwrap_or(0) > 0)
                 .count();
-            if distinct_chosen > 1 {
+            if distinct_chosen != 1 {
                 violations.push(XsdViolation {
                     xml_path: current_path.clone(),
                     target: end_name.to_owned(),
                     code: "CHOICE_VIOLATION".to_owned(),
                     message: format!(
-                        "multiple mutually exclusive xs:choice branches present under '{current_path}'"
+                        "xs:choice under '{current_path}' requires exactly 1 branch, found {distinct_chosen}"
                     ),
                 });
             }
@@ -2303,10 +2561,12 @@ fn elem(
             path: path.to_owned(),
             required_children: required_children.iter().map(|s| (*s).to_owned()).collect(),
             sequence_order: sequence_order.iter().map(|s| (*s).to_owned()).collect(),
+            sequence_slots: BTreeMap::new(),
             allowed_children: Vec::new(),
             strict_children: false,
             strict_attributes: false,
             is_choice: false,
+            choice_groups: Vec::new(),
             attributes,
             text_type,
         },

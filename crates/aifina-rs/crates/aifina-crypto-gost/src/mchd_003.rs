@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::CryptoGostError;
-use crate::gost_verify::{verify_cades_bes_detached, verify_cert_chain_gost};
+use crate::gost_verify::{OID_EKU_NOTARY_FNP, verify_cades_bes_detached, verify_cert_chain_gost};
 
 /// Maximum permitted sub-delegation chain depth (Art. 187 GK RF).
 pub const MAX_DELEGATION_DEPTH: usize = 3;
@@ -66,13 +66,12 @@ pub struct MchdValidationRequest {
     pub trusted_roots_der: Vec<Vec<u8>>,
     /// Intermediate CA certificates DER (optional).
     pub intermediates_der: Vec<Vec<u8>>,
-    /// Representative's individual INN from the document signer's certificate.
-    /// When `None` (together with `signer_snils: None`), Step 3 validates that `<СведУпПред>`
-    /// carries a well-formed 12-digit INN FL and 11-digit SNILS (standalone MChD verification).
-    /// When `Some`, Step 3 requires an exact non-empty match.
-    pub signer_inn_fl: Option<String>,
-    /// Representative's SNILS from the document signer's certificate.
-    pub signer_snils: Option<String>,
+    /// Representative's individual INN (12 digits) from the document signer's certificate.
+    /// Mandatory: Step 3 strictly requires an exact non-empty match against `<СведУпПред>`.
+    pub signer_inn_fl: String,
+    /// Representative's SNILS (11 digits) from the document signer's certificate.
+    /// Mandatory: Step 3 strictly requires an exact non-empty match against `<СведУпПред>`.
+    pub signer_snils: String,
     /// Start of trusted signing interval (`t_precheck` UTC ISO-8601 `YYYY-MM-DDTHH:MM:SSZ`).
     pub t_precheck_utc_iso: String,
     /// Trusted TSP timestamp (`T_tsp` / `T_sig` UTC ISO-8601 `YYYY-MM-DDTHH:MM:SSZ`).
@@ -260,72 +259,43 @@ pub fn validate_mchd_003(
 
     // ------------------------------------------------------------------------
     // Step 3: Representative SNILS and INN FL match <СведУпПред>
+    //         (Mandatory: document signer identity MUST always be proven!)
     // ------------------------------------------------------------------------
     let xml_rep_inn = parsed.rep_inn_fl.as_deref().unwrap_or("").trim();
-    let step3 = match (&req.signer_inn_fl, &req.signer_snils) {
-        (Some(req_inn), Some(req_snils)) => {
-            let req_snils_norm = normalize_digits(req_snils);
-            if !rep_snils_norm.is_empty()
-                && rep_snils_norm == req_snils_norm
-                && !xml_rep_inn.is_empty()
-                && xml_rep_inn == req_inn.trim()
-            {
-                MchdStepResult {
-                    step: 3,
-                    name: "representative_identity_match".to_owned(),
-                    passed: true,
-                    code: "OK".to_owned(),
-                    detail: format!(
-                        "representative INN={} SNILS={} matched <СведУпПред>",
-                        req_inn.trim(),
-                        req_snils_norm
-                    ),
-                }
-            } else {
-                MchdStepResult {
-                    step: 3,
-                    name: "representative_identity_match".to_owned(),
-                    passed: false,
-                    code: "MCHD_REPRESENTATIVE_MISMATCH".to_owned(),
-                    detail: format!(
-                        "document signer INN='{}' SNILS='{}' does not match <СведУпПред> INN='{}' SNILS='{}'",
-                        req_inn, req_snils_norm, xml_rep_inn, rep_snils_norm
-                    ),
-                }
-            }
+    let req_inn = req.signer_inn_fl.trim();
+    let req_snils_norm = normalize_digits(&req.signer_snils);
+    let step3 = if req_inn.is_empty() || req_snils_norm.is_empty() {
+        MchdStepResult {
+            step: 3,
+            name: "representative_identity_match".to_owned(),
+            passed: false,
+            code: "MCHD_SIGNER_IDENTITY_MISSING".to_owned(),
+            detail: "document signer INN FL and SNILS are mandatory and cannot be empty".to_owned(),
         }
-        (None, None) => {
-            let inn_ok = xml_rep_inn.len() == 12 && xml_rep_inn.bytes().all(|b| b.is_ascii_digit());
-            let snils_ok = rep_snils_norm.len() == 11;
-            if inn_ok && snils_ok {
-                MchdStepResult {
-                    step: 3,
-                    name: "representative_identity_match".to_owned(),
-                    passed: true,
-                    code: "OK".to_owned(),
-                    detail: format!(
-                        "standalone MChD check: <СведУпПред> INN={xml_rep_inn} SNILS={rep_snils_norm} well-formed"
-                    ),
-                }
-            } else {
-                MchdStepResult {
-                    step: 3,
-                    name: "representative_identity_match".to_owned(),
-                    passed: false,
-                    code: "MCHD_REPRESENTATIVE_MISMATCH".to_owned(),
-                    detail: format!(
-                        "<СведУпПред> missing or malformed INN='{xml_rep_inn}' / SNILS='{rep_snils_norm}'"
-                    ),
-                }
-            }
+    } else if !rep_snils_norm.is_empty()
+        && rep_snils_norm == req_snils_norm
+        && !xml_rep_inn.is_empty()
+        && xml_rep_inn == req_inn
+    {
+        MchdStepResult {
+            step: 3,
+            name: "representative_identity_match".to_owned(),
+            passed: true,
+            code: "OK".to_owned(),
+            detail: format!(
+                "representative INN={req_inn} SNILS={req_snils_norm} matched <СведУпПред>"
+            ),
         }
-        _ => MchdStepResult {
+    } else {
+        MchdStepResult {
             step: 3,
             name: "representative_identity_match".to_owned(),
             passed: false,
             code: "MCHD_REPRESENTATIVE_MISMATCH".to_owned(),
-            detail: "both signer_inn_fl and signer_snils must be supplied together".to_owned(),
-        },
+            detail: format!(
+                "document signer INN='{req_inn}' SNILS='{req_snils_norm}' does not match <СведУпПред> INN='{xml_rep_inn}' SNILS='{rep_snils_norm}'"
+            ),
+        }
     };
 
     // ------------------------------------------------------------------------
@@ -409,11 +379,40 @@ pub fn validate_mchd_003(
     })
 }
 
+/// Verifies cryptographic notary authority from the CA-signed X.509 certificate:
+/// 1. MUST carry the Federal Notary Chamber (ФНП) notary `ExtendedKeyUsage` OID (`1.2.643.6.3.1.1`).
+///    Free-text subject `Title` alone NEVER confers notary authority.
+/// 2. If a subject `Title` (`2.5.4.12`) is present, subordinate roles (e.g. `помощник нотариуса`,
+///    `стажер`, `assistant`, `intern`, `clerk`, `deputy`) are strictly rejected.
 fn is_notary_signer(id: &crate::gost_verify::GostSubjectIdentity) -> bool {
-    id.title.as_deref().is_some_and(|t| {
-        let lower = t.to_lowercase();
-        lower.contains("нотариус") || lower.contains("notary")
-    })
+    let has_notary_eku = id
+        .extended_key_usages
+        .iter()
+        .any(|oid| oid == OID_EKU_NOTARY_FNP);
+    if !has_notary_eku {
+        return false;
+    }
+    if let Some(title) = id.title.as_deref() {
+        let lower = title.to_lowercase();
+        const FORBIDDEN_SUBORDINATE_ROLES: &[&str] = &[
+            "помощник",
+            "стажер",
+            "стажёр",
+            "секретарь",
+            "консультант",
+            "assistant",
+            "intern",
+            "clerk",
+            "deputy",
+        ];
+        if FORBIDDEN_SUBORDINATE_ROLES
+            .iter()
+            .any(|word| lower.contains(word))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn verify_step1(

@@ -345,7 +345,8 @@ fn ffi_mchd_003_validates_plain_and_full_jcs_context_plus_unary_and_streaming_af
         len: ca_cert.len(),
     };
 
-    // Blocker 2a: Plain 6-arg C11 FFI call MUST succeed (0) on a valid MChD (not reject with 42!).
+    // Round 2 Blocker 1: Plain 6-arg C11 FFI call WITHOUT signer identity, [t_precheck, T_tsp],
+    // or CPRR evidence MUST FAIL CLOSED (status 42), never returning VALID (0)!
     let c_as_of = CString::new("2026-04-01T10:00:05Z").map_err(|e| e.to_string())?;
     let c_auth = CString::new("03").map_err(|e| e.to_string())?;
     let mut out_plain = AifinaRsBuffer::empty(-1);
@@ -357,8 +358,23 @@ fn ffi_mchd_003_validates_plain_and_full_jcs_context_plus_unary_and_streaming_af
         c_auth.as_ptr(),
         &raw mut out_plain,
     );
-    assert_eq!(rc_plain, AIFINA_RS_OK);
+    assert_eq!(rc_plain, AIFINA_RS_ERR_MCHD_003_VALIDATION_FAILED);
     aifina_rs_free_buffer(out_plain);
+
+    // Partial JSON context omitting signer_inn_fl / signer_snils / cprr_evidence MUST also fail!
+    let partial_ctx =
+        CString::new(r#"{"required_authority_code":"03"}"#).map_err(|e| e.to_string())?;
+    let mut out_partial = AifinaRsBuffer::empty(-1);
+    let rc_partial = aifina_rs_validate_mchd_003(
+        xml_slice,
+        sig_slice,
+        roots_slice,
+        c_as_of.as_ptr(),
+        partial_ctx.as_ptr(),
+        &raw mut out_partial,
+    );
+    assert_ne!(rc_partial, AIFINA_RS_OK);
+    aifina_rs_free_buffer(out_partial);
 
     // Blocker 2b: Full JSON context preserves signer INN/SNILS, [t_precheck, T_tsp], deal limit & CPRR!
     let full_ctx_ok = CString::new(
@@ -490,6 +506,38 @@ fn ffi_mchd_003_validates_plain_and_full_jcs_context_plus_unary_and_streaming_af
     assert_eq!(rc_afmig, AIFINA_RS_OK);
     assert!(staging_dir.join("control_osv.jsonl").exists());
     aifina_rs_free_buffer(out_manifest);
+
+    // Round 2 Major 4: FFI `aifina_rs_unpack_1c_container` with `require_manifest=false` on an
+    // unmanifested archive MUST fail closed and NEVER commit files to staging!
+    let unmanifested_file = tmp_dir.join("unmanifested.afmig");
+    let unmanifested_staging = tmp_dir.join("staging_unmanifested");
+    {
+        let f = fs::File::create(&unmanifested_file).map_err(|e| e.to_string())?;
+        let mut zw = ZipWriter::new(f);
+        zw.start_file("control_osv.jsonl", SimpleFileOptions::default())
+            .map_err(|e| e.to_string())?;
+        zw.write_all(payload).map_err(|e| e.to_string())?;
+        zw.finish().map_err(|e| e.to_string())?;
+    }
+    let c_unman_container =
+        CString::new(unmanifested_file.to_string_lossy().as_ref()).map_err(|e| e.to_string())?;
+    let c_unman_staging =
+        CString::new(unmanifested_staging.to_string_lossy().as_ref()).map_err(|e| e.to_string())?;
+    let bypass_policy = br#"{"require_manifest":false}"#;
+    let mut out_bypass = AifinaRsBuffer::empty(-1);
+    let rc_bypass = aifina_rs_unpack_1c_container(
+        c_unman_container.as_ptr(),
+        c_unman_staging.as_ptr(),
+        AifinaRsSlice {
+            ptr: bypass_policy.as_ptr(),
+            len: bypass_policy.len(),
+        },
+        &raw mut out_bypass,
+    );
+    assert_ne!(rc_bypass, AIFINA_RS_OK);
+    assert!(!unmanifested_staging.join("control_osv.jsonl").exists());
+    aifina_rs_free_buffer(out_bypass);
+
     let _ = fs::remove_dir_all(&tmp_dir);
 
     Ok(())

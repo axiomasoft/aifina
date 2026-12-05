@@ -11,9 +11,11 @@
 //!   Art. 187 GK RF notary sub-delegation (valid linked chain + unrelated parent rejections).
 
 use cms::content_info::ContentInfo;
-use cms::signed_data::SignedData;
-use der::{Decode, Encode};
+use cms::signed_data::{SignedData, SignerInfos};
+use der::asn1::SetOfVec;
+use der::{Any, Decode, Encode};
 use encoding_rs::WINDOWS_1251;
+use x509_cert::attr::Attribute;
 
 use aifina_crypto_gost::{
     AIFINA_RS_ERR_CADES_TSP_OCSP_INVALID, AIFINA_RS_ERR_GOST_SIGNATURE_INVALID, CadesTargetProfile,
@@ -21,10 +23,10 @@ use aifina_crypto_gost::{
     MchdDelegationLink, MchdValidationRequest, MchdVerdictKind, OcspCertStatus,
     TspOcspEvidenceBundle, build_cades_bes_detached, build_gost_x509_cert,
     build_gost_x509_cert_with_ext, build_rfc3161_timestamp_token_der, build_rfc3161_tst_info_der,
-    build_rfc6960_ocsp_response_der,
+    build_rfc6960_ocsp_response_by_key_sha1_der, build_rfc6960_ocsp_response_der,
     cades_enhancer::{
-        OID_ARCHIVE_TIMESTAMP_V3, OID_ATS_HASH_INDEX_V3, compute_ats_hash_index_v3_imprint,
-        compute_esc_timestamp_imprint,
+        OID_ARCHIVE_TIMESTAMP_V3, OID_ATS_HASH_INDEX_V3, OID_ESC_TIMESTAMP,
+        compute_ats_hash_index_v3_imprint, compute_esc_timestamp_imprint,
     },
     enhance_cades,
     gost_verify::{
@@ -700,6 +702,178 @@ fn cades_bes_to_x_long_type_1_and_cades_a_restamp_with_signed_tsp_ocsp() -> Resu
     assert_eq!(arch_attr_count, 2);
     assert_eq!(ats_attr_count, 2);
 
+    // 7. Round 2 Major 1: RFC 6960 OCSPResponse with standard 20-byte SHA-1 `ResponderID.byKey`
+    //    (signed with GOST R 34.10-2012) MUST be accepted cleanly (no status 41)!
+    let ocsp_by_key_sha1 = build_rfc6960_ocsp_response_by_key_sha1_der(
+        &leaf_cert,
+        &ca_cert,
+        &ocsp_cert,
+        &ocsp_kp,
+        OcspCertStatus::Good,
+        t_sig_unix - 60,
+        t_sig_unix + 3600,
+        t_sig_unix,
+    )
+    .map_err(|e| e.to_string())?;
+    let rev_refs_sha1 = streebog_256(&ocsp_by_key_sha1);
+    let esc_imprint_sha1 = compute_esc_timestamp_imprint(
+        &verified.signature_value,
+        &sig_tsp_der,
+        &cert_refs_bytes,
+        &rev_refs_sha1,
+    );
+    let esc_tsp_sha1 = build_rfc3161_timestamp_token_der(
+        &esc_imprint_sha1,
+        1099,
+        t_sig_unix + 5,
+        &tsa_cert,
+        &tsa_kp,
+        &[],
+    )
+    .map_err(|e| e.to_string())?;
+    let sha1_key_bundle = TspOcspEvidenceBundle {
+        signature_tsp_der_hex: hex::encode(&sig_tsp_der),
+        ocsp_response_der_hex: hex::encode(&ocsp_by_key_sha1),
+        chain_certs_der_hex: vec![hex::encode(&ca_cert)],
+        trusted_roots_der_hex: vec![hex::encode(&ca_cert)],
+        esc_tsp_der_hex: hex::encode(&esc_tsp_sha1),
+        archive_tsp_der_hex: None,
+    };
+    let xlong_sha1_key = enhance_cades(
+        &doc_win1251,
+        &cades_bes_der,
+        &sha1_key_bundle,
+        CadesTargetProfile::CadesXLongType1,
+    )
+    .map_err(|e| e.to_string())?;
+    assert_eq!(xlong_sha1_key.audit.ocsp_status, OcspCertStatus::Good);
+
+    // 8. Round 2 Blocker 2: Archival renewal MUST reject a container whose existing ESC timestamp
+    //    OR previous archive-time-stamp-v3 was swapped with a validly TSA-signed foreign token!
+    let replace_unsigned_attr =
+        |cades_der: &[u8], target_oid: &str, new_token_der: &[u8]| -> Result<Vec<u8>, String> {
+            let ci = ContentInfo::from_der(cades_der).map_err(|e| e.to_string())?;
+            let mut sd = SignedData::from_der(&ci.content.to_der().map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+            let mut new_signers = SetOfVec::new();
+            for mut si in sd.signer_infos.0.into_vec() {
+                if let Some(uas) = si.unsigned_attrs.take() {
+                    let mut new_uas = SetOfVec::new();
+                    for attr in uas.into_vec() {
+                        if attr.oid.to_string() == target_oid {
+                            let val = Any::from_der(new_token_der).map_err(|e| e.to_string())?;
+                            let mut set = SetOfVec::new();
+                            set.insert(val).map_err(|e| e.to_string())?;
+                            new_uas
+                                .insert(Attribute {
+                                    oid: attr.oid,
+                                    values: set,
+                                })
+                                .map_err(|e| e.to_string())?;
+                        } else {
+                            new_uas.insert(attr).map_err(|e| e.to_string())?;
+                        }
+                    }
+                    si.unsigned_attrs = Some(new_uas);
+                }
+                new_signers.insert(si).map_err(|e| e.to_string())?;
+            }
+            sd.signer_infos = SignerInfos(new_signers);
+            let sd_der = sd.to_der().map_err(|e| e.to_string())?;
+            ContentInfo {
+                content_type: ci.content_type,
+                content: Any::from_der(&sd_der).map_err(|e| e.to_string())?,
+            }
+            .to_der()
+            .map_err(|e| e.to_string())
+        };
+
+    // 8a. Swap existing escTimeStamp with a foreign validly TSA-signed token (wrong messageImprint).
+    let foreign_imprint = streebog_256(b"completely unrelated document or signature");
+    let foreign_esc = build_rfc3161_timestamp_token_der(
+        &foreign_imprint,
+        3001,
+        t_sig_unix + 10,
+        &tsa_cert,
+        &tsa_kp,
+        &[],
+    )
+    .map_err(|e| e.to_string())?;
+    let tampered_esc_xlong =
+        replace_unsigned_attr(&xlong.enhanced_cades_der, OID_ESC_TIMESTAMP, &foreign_esc)?;
+    let prev_attrs_t1 = extract_unsigned_ders(&tampered_esc_xlong)?;
+    let (_, ats_t1_imprint) =
+        compute_ats_hash_index_v3_imprint(&doc_win1251, &all_certs, &ocsp_der, &prev_attrs_t1)
+            .map_err(|e| e.to_string())?;
+    let fresh_arch_for_t1 = build_rfc3161_timestamp_token_der(
+        &ats_t1_imprint,
+        3002,
+        arch_ts_1_unix,
+        &tsa_cert,
+        &tsa_kp,
+        &[],
+    )
+    .map_err(|e| e.to_string())?;
+    let mut bundle_t1 = renewal_bundle_2.clone();
+    bundle_t1.archive_tsp_der_hex = Some(hex::encode(&fresh_arch_for_t1));
+    let err_foreign_esc = enhance_cades(
+        &doc_win1251,
+        &tampered_esc_xlong,
+        &bundle_t1,
+        CadesTargetProfile::CadesAArchiveV3,
+    )
+    .err()
+    .ok_or_else(|| "archival renewal with foreign escTimeStamp must fail".to_owned())?;
+    assert_eq!(
+        err_foreign_esc.ffi_status_code(),
+        AIFINA_RS_ERR_CADES_TSP_OCSP_INVALID
+    );
+
+    // 8b. Swap previous archive-time-stamp-v3 in CAdES-A v1 with a foreign validly TSA-signed token.
+    let foreign_prev_arch = build_rfc3161_timestamp_token_der(
+        &foreign_imprint,
+        3003,
+        arch_ts_1_unix,
+        &tsa_cert,
+        &tsa_kp,
+        &[],
+    )
+    .map_err(|e| e.to_string())?;
+    let tampered_arch_v1 = replace_unsigned_attr(
+        &cades_a_v1.enhanced_cades_der,
+        OID_ARCHIVE_TIMESTAMP_V3,
+        &foreign_prev_arch,
+    )?;
+    let prev_attrs_t2 = extract_unsigned_ders(&tampered_arch_v1)?;
+    let (_, ats_t2_imprint) =
+        compute_ats_hash_index_v3_imprint(&doc_win1251, &all_certs, &ocsp_der, &prev_attrs_t2)
+            .map_err(|e| e.to_string())?;
+    let fresh_arch_for_t2 = build_rfc3161_timestamp_token_der(
+        &ats_t2_imprint,
+        3004,
+        arch_ts_2_unix,
+        &tsa_cert,
+        &tsa_kp,
+        &[],
+    )
+    .map_err(|e| e.to_string())?;
+    let mut bundle_t2 = renewal_bundle_2;
+    bundle_t2.archive_tsp_der_hex = Some(hex::encode(&fresh_arch_for_t2));
+    let err_foreign_arch = enhance_cades(
+        &doc_win1251,
+        &tampered_arch_v1,
+        &bundle_t2,
+        CadesTargetProfile::CadesAArchiveV3,
+    )
+    .err()
+    .ok_or_else(|| {
+        "archival renewal with foreign previous archive-time-stamp-v3 must fail".to_owned()
+    })?;
+    assert_eq!(
+        err_foreign_arch.ffi_status_code(),
+        AIFINA_RS_ERR_CADES_TSP_OCSP_INVALID
+    );
+
     Ok(())
 }
 
@@ -779,8 +953,8 @@ fn mchd_003_all_7_steps_positive_historical_revocation_ambiguous_and_negative_ca
         mchd_detached_sig_der: mchd_sig.clone(),
         trusted_roots_der: vec![ca_cert.clone()],
         intermediates_der: vec![],
-        signer_inn_fl: Some("770712345678".to_owned()),
-        signer_snils: Some("11223344595".to_owned()),
+        signer_inn_fl: "770712345678".to_owned(),
+        signer_snils: "11223344595".to_owned(),
         t_precheck_utc_iso: "2026-04-01T10:00:00Z".to_owned(),
         t_tsp_utc_iso: "2026-04-01T10:00:05Z".to_owned(),
         required_authority_code: "03".to_owned(),
@@ -840,10 +1014,19 @@ fn mchd_003_all_7_steps_positive_historical_revocation_ambiguous_and_negative_ca
 
     // 6. Negative: wrong representative SNILS -> REJECT.
     let mut bad_snils = base_req.clone();
-    bad_snils.signer_snils = Some("99988877766".to_owned());
+    bad_snils.signer_snils = "99988877766".to_owned();
     let v_snils = validate_mchd_003(&bad_snils).map_err(|e| e.to_string())?;
     assert_eq!(v_snils.verdict, MchdVerdictKind::Reject);
     assert_eq!(v_snils.reason_code, "MCHD_REPRESENTATIVE_MISMATCH");
+
+    // 6b. Round 2 Blocker 1: Empty/missing document signer identity MUST REJECT (never VALID!).
+    let mut missing_signer = base_req.clone();
+    missing_signer.signer_inn_fl = String::new();
+    missing_signer.signer_snils = String::new();
+    let v_missing_signer = validate_mchd_003(&missing_signer).map_err(|e| e.to_string())?;
+    assert_eq!(v_missing_signer.verdict, MchdVerdictKind::Reject);
+    assert_eq!(v_missing_signer.reason_code, "MCHD_SIGNER_IDENTITY_MISSING");
+    assert!(!v_missing_signer.step_results[2].passed);
 
     // 7. Negative: T_sig > СрокДейст (ДатаКон) -> REJECT.
     let mut expired = base_req.clone();
@@ -914,7 +1097,7 @@ fn mchd_003_all_7_steps_positive_historical_revocation_ambiguous_and_negative_ca
         (OID_TITLE, "Нотариус г. Москвы"),
         (OID_INN_FL, "770199988877"),
     ];
-    let notary_cert = build_gost_x509_cert(
+    let notary_cert = build_gost_x509_cert_with_ext(
         &notary_attrs,
         &ca_attrs,
         &[0x03],
@@ -922,6 +1105,7 @@ fn mchd_003_all_7_steps_positive_historical_revocation_ambiguous_and_negative_ca
         1_900_000_000,
         &notary_kp.public,
         &ca_kp,
+        &GostCertExtensions::notary(),
     )
     .map_err(|e| e.to_string())?;
 
@@ -946,10 +1130,10 @@ fn mchd_003_all_7_steps_positive_historical_revocation_ambiguous_and_negative_ca
     let sub_sig_notary = build_cades_bes_detached(&sub_xml, &notary_cert, &notary_kp, &[])
         .map_err(|e| e.to_string())?;
     let mut sub_req = base_req.clone();
-    sub_req.mchd_xml_bytes = sub_xml;
+    sub_req.mchd_xml_bytes = sub_xml.clone();
     sub_req.mchd_detached_sig_der = sub_sig_notary;
-    sub_req.signer_inn_fl = Some("770798765432".to_owned());
-    sub_req.signer_snils = Some("22334455667".to_owned());
+    sub_req.signer_inn_fl = "770798765432".to_owned();
+    sub_req.signer_snils = "22334455667".to_owned();
     sub_req.deal_amount_minor_i64 = Some(50_000_000);
     sub_req.delegation_chain = vec![MchdDelegationLink {
         xml_bytes: mchd_xml.clone(),
@@ -959,6 +1143,73 @@ fn mchd_003_all_7_steps_positive_historical_revocation_ambiguous_and_negative_ca
     }];
     let v_sub = validate_mchd_003(&sub_req).map_err(|e| e.to_string())?;
     assert_eq!(v_sub.verdict, MchdVerdictKind::Valid);
+
+    // 12d. Round 2 Major 2: Title containing "помощник нотариуса" (even with notary EKU) OR
+    //      "Нотариус" without cryptographic FNP notary EKU `1.2.643.6.3.1.1` MUST be REJECTED!
+    let assistant_attrs = [
+        (OID_COMMON_NAME, "Сидоров В.В."),
+        (OID_TITLE, "Помощник нотариуса г. Москвы"),
+        (OID_INN_FL, "770199988866"),
+    ];
+    let assistant_cert_no_eku = build_gost_x509_cert(
+        &assistant_attrs,
+        &ca_attrs,
+        &[0x04],
+        1_700_000_000,
+        1_900_000_000,
+        &notary_kp.public,
+        &ca_kp,
+    )
+    .map_err(|e| e.to_string())?;
+    let assistant_sig = build_cades_bes_detached(&sub_xml, &assistant_cert_no_eku, &notary_kp, &[])
+        .map_err(|e| e.to_string())?;
+    let mut assistant_req = sub_req.clone();
+    assistant_req.mchd_detached_sig_der = assistant_sig;
+    let v_asst = validate_mchd_003(&assistant_req).map_err(|e| e.to_string())?;
+    assert_eq!(v_asst.verdict, MchdVerdictKind::Reject);
+    assert!(!v_asst.step_results[5].passed);
+    assert_eq!(v_asst.step_results[5].code, "MCHD_NOTARY_UKEP_REQUIRED");
+
+    let assistant_cert_with_eku = build_gost_x509_cert_with_ext(
+        &assistant_attrs,
+        &ca_attrs,
+        &[0x05],
+        1_700_000_000,
+        1_900_000_000,
+        &notary_kp.public,
+        &ca_kp,
+        &GostCertExtensions::notary(),
+    )
+    .map_err(|e| e.to_string())?;
+    let assistant_sig_eku =
+        build_cades_bes_detached(&sub_xml, &assistant_cert_with_eku, &notary_kp, &[])
+            .map_err(|e| e.to_string())?;
+    let mut assistant_req_eku = sub_req.clone();
+    assistant_req_eku.mchd_detached_sig_der = assistant_sig_eku;
+    let v_asst_eku = validate_mchd_003(&assistant_req_eku).map_err(|e| e.to_string())?;
+    assert_eq!(v_asst_eku.verdict, MchdVerdictKind::Reject);
+    assert_eq!(v_asst_eku.step_results[5].code, "MCHD_NOTARY_UKEP_REQUIRED");
+
+    let fake_notary_no_eku = build_gost_x509_cert(
+        &notary_attrs,
+        &ca_attrs,
+        &[0x06],
+        1_700_000_000,
+        1_900_000_000,
+        &notary_kp.public,
+        &ca_kp,
+    )
+    .map_err(|e| e.to_string())?;
+    let fake_notary_sig = build_cades_bes_detached(&sub_xml, &fake_notary_no_eku, &notary_kp, &[])
+        .map_err(|e| e.to_string())?;
+    let mut fake_notary_req = sub_req.clone();
+    fake_notary_req.mchd_detached_sig_der = fake_notary_sig;
+    let v_fake_notary = validate_mchd_003(&fake_notary_req).map_err(|e| e.to_string())?;
+    assert_eq!(v_fake_notary.verdict, MchdVerdictKind::Reject);
+    assert_eq!(
+        v_fake_notary.step_results[5].code,
+        "MCHD_NOTARY_UKEP_REQUIRED"
+    );
 
     // 12a. Unrelated parent MChD granting DIFFERENT authority ("99" instead of "03") -> REJECT!
     let wrong_auth_parent_xml = build_sample_mchd_xml(

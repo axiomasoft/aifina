@@ -138,27 +138,165 @@ fn decimal_to_cell_value(dec: Decimal) -> CellValue {
     }
 }
 
-/// Parses an OOXML numeric `<v>` string directly into exact `rust_decimal::Decimal` WITHOUT
-/// passing through IEEE-754 `f64`, preserving full 28-29 digit decimal mantissa precision.
+/// Maximum canonical decimal string length allowed when expanding exact scientific/high-precision
+/// literals without rounding (`256` characters — prevents scientific-notation memory DoS).
+const MAX_EXACT_DECIMAL_CHARS: usize = 256;
+
+/// Canonicalizes a decimal or scientific numeric literal into an exact non-scientific decimal
+/// string using pure integer/string manipulation (zero float arithmetic, zero silent rounding).
+fn canonicalize_decimal_literal(raw: &str) -> Result<String, XmlXsdError> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err(XmlXsdError::XmlMalformedOrEncoding(
+            "empty numeric literal".to_owned(),
+        ));
+    }
+    let (negative, rest) = if let Some(r) = s.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = s.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, s)
+    };
+
+    let (mantissa, exp): (&str, i64) = if let Some(e_idx) = rest.find(['e', 'E']) {
+        let m = &rest[..e_idx];
+        let exp_str = &rest[e_idx + 1..];
+        if exp_str.is_empty() {
+            return Err(XmlXsdError::XmlMalformedOrEncoding(format!(
+                "invalid scientific numeric cell '{s}': empty exponent"
+            )));
+        }
+        let parsed_exp: i64 = exp_str.parse().map_err(|err| {
+            XmlXsdError::XmlMalformedOrEncoding(format!(
+                "invalid scientific exponent in numeric cell '{s}': {err}"
+            ))
+        })?;
+        if parsed_exp.abs() > 1_000 {
+            return Err(XmlXsdError::XmlMalformedOrEncoding(format!(
+                "numeric cell '{s}' exponent exceeds exact decimal precision bounds without rounding"
+            )));
+        }
+        (m, parsed_exp)
+    } else {
+        (rest, 0)
+    };
+
+    let (int_part, frac_part) = match mantissa.split_once('.') {
+        Some((i, f)) => {
+            if f.contains('.') {
+                return Err(XmlXsdError::XmlMalformedOrEncoding(format!(
+                    "invalid decimal numeric cell '{s}': multiple decimal points"
+                )));
+            }
+            (i, f)
+        }
+        None => (mantissa, ""),
+    };
+
+    if (int_part.is_empty() && frac_part.is_empty())
+        || !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(XmlXsdError::XmlMalformedOrEncoding(format!(
+            "invalid decimal numeric cell '{s}'"
+        )));
+    }
+
+    let mut digits = String::with_capacity(int_part.len() + frac_part.len());
+    digits.push_str(int_part);
+    digits.push_str(frac_part);
+
+    let mut point_pos = i64::try_from(int_part.len())
+        .map_err(|_| {
+            XmlXsdError::XmlMalformedOrEncoding("numeric literal length overflow".to_owned())
+        })?
+        .saturating_add(exp);
+
+    let leading_zeros = digits.bytes().take_while(|&b| b == b'0').count();
+    if leading_zeros == digits.len() {
+        return Ok("0".to_owned());
+    }
+    let mut sig = digits[leading_zeros..].to_owned();
+    point_pos = point_pos.saturating_sub(i64::try_from(leading_zeros).unwrap_or(i64::MAX));
+
+    // Strip trailing fractional zeros (never strip integer zeros before the decimal point).
+    while i64::try_from(sig.len()).unwrap_or(i64::MAX) > point_pos && sig.ends_with('0') {
+        let _ = sig.pop();
+    }
+
+    let sign_len = usize::from(negative);
+    let rendered_len = if point_pos <= 0 {
+        let leading_frac_zeros = usize::try_from(-point_pos).unwrap_or(usize::MAX);
+        sign_len
+            .saturating_add(2)
+            .saturating_add(leading_frac_zeros)
+            .saturating_add(sig.len())
+    } else {
+        let p_usize = usize::try_from(point_pos).unwrap_or(usize::MAX);
+        if p_usize >= sig.len() {
+            sign_len.saturating_add(p_usize)
+        } else {
+            sign_len.saturating_add(sig.len()).saturating_add(1)
+        }
+    };
+    if rendered_len > MAX_EXACT_DECIMAL_CHARS {
+        return Err(XmlXsdError::XmlMalformedOrEncoding(format!(
+            "numeric cell '{s}' exceeds exact decimal representation ceiling ({MAX_EXACT_DECIMAL_CHARS} chars) without rounding"
+        )));
+    }
+
+    let mut out = String::with_capacity(rendered_len);
+    if negative {
+        out.push('-');
+    }
+    if point_pos <= 0 {
+        out.push_str("0.");
+        let zeros = usize::try_from(-point_pos).unwrap_or(0);
+        for _ in 0..zeros {
+            out.push('0');
+        }
+        out.push_str(&sig);
+    } else {
+        let p_usize = usize::try_from(point_pos).unwrap_or(sig.len());
+        if p_usize >= sig.len() {
+            out.push_str(&sig);
+            for _ in 0..(p_usize - sig.len()) {
+                out.push('0');
+            }
+        } else {
+            out.push_str(&sig[..p_usize]);
+            out.push('.');
+            out.push_str(&sig[p_usize..]);
+        }
+    }
+    Ok(out)
+}
+
+/// Parses an OOXML numeric `<v>` string into exact `CellValue::Decimal` WITHOUT passing through
+/// IEEE-754 `f64` AND WITHOUT silent `rust_decimal::Decimal` rounding on long fractional mantissas.
+///
+/// Numbers representable losslessly in `Decimal` are verified by exact round-trip comparison and
+/// populate `minor_units_i64` when `scale <= 2` and within `i64`. Numbers with longer fractional
+/// mantissas (> 28 digits) preserve their exact canonical decimal representation verbatim with
+/// `minor_units_i64: None` instead of returning a silently rounded value.
 fn parse_ooxml_numeric_exact(raw: &str) -> Result<CellValue, XmlXsdError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(CellValue::Empty);
     }
-    let dec = if trimmed.contains('e') || trimmed.contains('E') {
-        Decimal::from_scientific(trimmed).map_err(|err| {
-            XmlXsdError::XmlMalformedOrEncoding(format!(
-                "invalid scientific numeric cell '{trimmed}': {err}"
-            ))
-        })?
-    } else {
-        Decimal::from_str(trimmed).map_err(|err| {
-            XmlXsdError::XmlMalformedOrEncoding(format!(
-                "invalid decimal numeric cell '{trimmed}': {err}"
-            ))
-        })?
-    };
-    Ok(decimal_to_cell_value(dec))
+    let exact_canonical = canonicalize_decimal_literal(trimmed)?;
+    if let Ok(dec) = Decimal::from_str(&exact_canonical) {
+        let normalized = dec.normalize();
+        if normalized.to_string() == exact_canonical {
+            return Ok(decimal_to_cell_value(normalized));
+        }
+    }
+    // Decimal overflowed or silently rounded excess fractional digits -> preserve exact original!
+    Ok(CellValue::Decimal {
+        decimal_str: exact_canonical,
+        minor_units_i64: None,
+    })
 }
 
 /// Parses an A1-style OOXML cell reference (`A1`, `XFD1048576`) into 0-based `(row, col)`.
@@ -990,6 +1128,629 @@ fn convert_cell(cell: &Data) -> Result<CellValue, XmlXsdError> {
     }
 }
 
+/// Checks if raw bytes start with an OLE2 / Compound File Binary (`.xls`) signature.
+fn is_ole2_magic(bytes: &[u8]) -> bool {
+    bytes.len() >= 8 && bytes[..8] == [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]
+}
+
+/// Checks if raw bytes start with a bare BIFF2/3/4/5/8 BOF record (non-OLE2 legacy `.xls`).
+fn is_raw_biff_magic(bytes: &[u8]) -> bool {
+    if bytes.len() < 4 {
+        return false;
+    }
+    let rec_id = u16::from_le_bytes([bytes[0], bytes[1]]);
+    matches!(rec_id, 0x0809 | 0x0409 | 0x0209 | 0x0009)
+}
+
+fn read_u16_le(buf: &[u8], off: usize) -> Option<u16> {
+    let s = buf.get(off..off.checked_add(2)?)?;
+    Some(u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
+    let s = buf.get(off..off.checked_add(4)?)?;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn read_u64_le(buf: &[u8], off: usize) -> Option<u64> {
+    let s = buf.get(off..off.checked_add(8)?)?;
+    Some(u64::from_le_bytes([
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+    ]))
+}
+
+fn cfb_sector_slice(bytes: &[u8], sector_size: usize, sid: u32) -> Option<&[u8]> {
+    let idx = usize::try_from(sid).ok()?;
+    let offset = idx.checked_add(1)?.checked_mul(sector_size)?;
+    let end = offset.checked_add(sector_size)?;
+    bytes.get(offset..end)
+}
+
+fn read_cfb_fat_stream(
+    bytes: &[u8],
+    fat: &[u32],
+    sector_size: usize,
+    start_sid: u32,
+    max_len: usize,
+) -> Result<Vec<u8>, XmlXsdError> {
+    const ENDOFCHAIN: u32 = 0xFFFF_FFFE;
+    const FREESECT: u32 = 0xFFFF_FFFF;
+
+    let capped_max = max_len.min(bytes.len());
+    let mut out = Vec::with_capacity(capped_max.min(64 * 1024));
+    let mut cur = start_sid;
+    let max_steps = (bytes.len() / sector_size).saturating_add(2);
+    let mut steps = 0usize;
+
+    while cur != ENDOFCHAIN && cur != FREESECT {
+        if steps >= max_steps {
+            return Err(XmlXsdError::ZipBombOrPathTraversal(
+                "cyclic or runaway OLE2 FAT chain in .xls workbook".to_owned(),
+            ));
+        }
+        steps += 1;
+        let Some(sec) = cfb_sector_slice(bytes, sector_size, cur) else {
+            break;
+        };
+        let remaining = capped_max.saturating_sub(out.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = sec.len().min(remaining);
+        out.extend_from_slice(&sec[..take]);
+        if out.len() >= capped_max {
+            break;
+        }
+        let next_idx = usize::try_from(cur).unwrap_or(usize::MAX);
+        cur = fat.get(next_idx).copied().unwrap_or(ENDOFCHAIN);
+    }
+    Ok(out)
+}
+
+fn read_cfb_mini_stream(
+    mini_container: &[u8],
+    mini_fat: &[u32],
+    mini_sector_size: usize,
+    start_sid: u32,
+    stream_len: usize,
+) -> Result<Vec<u8>, XmlXsdError> {
+    const ENDOFCHAIN: u32 = 0xFFFF_FFFE;
+    const FREESECT: u32 = 0xFFFF_FFFF;
+
+    let capped_max = stream_len.min(mini_container.len());
+    let mut out = Vec::with_capacity(capped_max.min(64 * 1024));
+    let mut cur = start_sid;
+    let max_steps = (mini_container.len() / mini_sector_size.max(1)).saturating_add(2);
+    let mut steps = 0usize;
+
+    while cur != ENDOFCHAIN && cur != FREESECT {
+        if steps >= max_steps {
+            return Err(XmlXsdError::ZipBombOrPathTraversal(
+                "cyclic or runaway OLE2 mini-FAT chain in .xls workbook".to_owned(),
+            ));
+        }
+        steps += 1;
+        let Some(off) = usize::try_from(cur)
+            .ok()
+            .and_then(|i| i.checked_mul(mini_sector_size))
+        else {
+            break;
+        };
+        let end = off
+            .saturating_add(mini_sector_size)
+            .min(mini_container.len());
+        if off >= end {
+            break;
+        }
+        let remaining = capped_max.saturating_sub(out.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = (end - off).min(remaining);
+        out.extend_from_slice(&mini_container[off..off + take]);
+        if out.len() >= capped_max {
+            break;
+        }
+        let next_idx = usize::try_from(cur).unwrap_or(usize::MAX);
+        cur = mini_fat.get(next_idx).copied().unwrap_or(ENDOFCHAIN);
+    }
+    Ok(out)
+}
+
+fn decode_cfb_dir_name(entry: &[u8]) -> String {
+    let raw_len = usize::from(read_u16_le(entry, 64).unwrap_or(0)).min(64);
+    let mut units = Vec::with_capacity(raw_len / 2);
+    let mut i = 0usize;
+    while i + 1 < raw_len {
+        let u = u16::from_le_bytes([entry[i], entry[i + 1]]);
+        if u == 0 {
+            break;
+        }
+        units.push(u);
+        i += 2;
+    }
+    String::from_utf16_lossy(&units)
+}
+
+fn extract_ole2_workbook_stream(
+    bytes: &[u8],
+    forbid_macros: bool,
+) -> Result<Option<Vec<u8>>, XmlXsdError> {
+    const ENDOFCHAIN: u32 = 0xFFFF_FFFE;
+    const FREESECT: u32 = 0xFFFF_FFFF;
+
+    if bytes.len() < 512 {
+        return Ok(None);
+    }
+    let sector_shift = read_u16_le(bytes, 30).unwrap_or(9);
+    if sector_shift != 9 && sector_shift != 12 {
+        return Ok(None);
+    }
+    let sector_size = 1usize << usize::from(sector_shift);
+    let mini_shift = read_u16_le(bytes, 32).unwrap_or(6).min(sector_shift);
+    let mini_sector_size = 1usize << usize::from(mini_shift);
+    let first_dir_sector = read_u32_le(bytes, 48).unwrap_or(ENDOFCHAIN);
+    let mini_cutoff = read_u32_le(bytes, 56).unwrap_or(4096);
+    let first_mini_fat_sector = read_u32_le(bytes, 60).unwrap_or(ENDOFCHAIN);
+    let first_difat_sector = read_u32_le(bytes, 68).unwrap_or(ENDOFCHAIN);
+    let num_difat_sectors = read_u32_le(bytes, 72).unwrap_or(0);
+
+    let max_sectors = bytes.len() / sector_size + 1;
+    let mut fat_sids: Vec<u32> = Vec::new();
+    for i in 0..109usize {
+        if let Some(sid) = read_u32_le(bytes, 76 + i * 4)
+            && sid != FREESECT
+            && sid != ENDOFCHAIN
+        {
+            fat_sids.push(sid);
+        }
+    }
+
+    let mut cur_difat = first_difat_sector;
+    let mut difat_steps = 0u32;
+    while cur_difat != ENDOFCHAIN
+        && cur_difat != FREESECT
+        && difat_steps < num_difat_sectors.min(u32::try_from(max_sectors).unwrap_or(u32::MAX))
+    {
+        difat_steps += 1;
+        let Some(sec) = cfb_sector_slice(bytes, sector_size, cur_difat) else {
+            break;
+        };
+        let entries_in_sec = (sector_size / 4).saturating_sub(1);
+        for i in 0..entries_in_sec {
+            if let Some(sid) = read_u32_le(sec, i * 4)
+                && sid != FREESECT
+                && sid != ENDOFCHAIN
+            {
+                fat_sids.push(sid);
+            }
+        }
+        cur_difat = read_u32_le(sec, entries_in_sec * 4).unwrap_or(ENDOFCHAIN);
+    }
+
+    let mut fat: Vec<u32> = Vec::new();
+    for sid in fat_sids.into_iter().take(max_sectors) {
+        let Some(sec) = cfb_sector_slice(bytes, sector_size, sid) else {
+            continue;
+        };
+        for chunk in sec.as_chunks::<4>().0 {
+            fat.push(u32::from_le_bytes(*chunk));
+        }
+    }
+
+    let dir_bytes = read_cfb_fat_stream(bytes, &fat, sector_size, first_dir_sector, bytes.len())?;
+    let mut root_entry: Option<(u32, usize)> = None;
+    let mut wb_entry: Option<(u32, usize)> = None;
+
+    for entry in dir_bytes.as_chunks::<128>().0 {
+        let obj_type = entry[66];
+        if obj_type == 0 {
+            continue;
+        }
+        let name = decode_cfb_dir_name(entry);
+        let lower = name.to_ascii_lowercase();
+        if forbid_macros
+            && matches!(
+                lower.as_str(),
+                "vba" | "_vba_project_cur" | "_vba_project" | "macros"
+            )
+        {
+            return Err(XmlXsdError::ZipBombOrPathTraversal(format!(
+                "VBA macro storage '{name}' is forbidden in XLS workbook"
+            )));
+        }
+        let start_sid = read_u32_le(entry, 116).unwrap_or(ENDOFCHAIN);
+        let size_u64 = if sector_size == 512 {
+            u64::from(read_u32_le(entry, 120).unwrap_or(0))
+        } else {
+            read_u64_le(entry, 120).unwrap_or(0)
+        };
+        let size = usize::try_from(size_u64)
+            .unwrap_or(bytes.len())
+            .min(bytes.len());
+
+        if obj_type == 5 && root_entry.is_none() {
+            root_entry = Some((start_sid, size));
+        } else if obj_type == 2 && (lower == "workbook" || lower == "book") && wb_entry.is_none() {
+            wb_entry = Some((start_sid, size));
+        }
+    }
+
+    let Some((wb_sid, wb_size)) = wb_entry else {
+        return Ok(None);
+    };
+    if wb_size == 0 {
+        return Ok(Some(Vec::new()));
+    }
+
+    if wb_size < usize::try_from(mini_cutoff).unwrap_or(4096)
+        && let Some((root_sid, root_size)) = root_entry
+        && root_size > 0
+        && first_mini_fat_sector != ENDOFCHAIN
+        && first_mini_fat_sector != FREESECT
+    {
+        let mini_fat_bytes =
+            read_cfb_fat_stream(bytes, &fat, sector_size, first_mini_fat_sector, bytes.len())?;
+        let mut mini_fat = Vec::with_capacity(mini_fat_bytes.len() / 4);
+        for c in mini_fat_bytes.as_chunks::<4>().0 {
+            mini_fat.push(u32::from_le_bytes(*c));
+        }
+        let mini_container = read_cfb_fat_stream(bytes, &fat, sector_size, root_sid, root_size)?;
+        let stream = read_cfb_mini_stream(
+            &mini_container,
+            &mini_fat,
+            mini_sector_size,
+            wb_sid,
+            wb_size,
+        )?;
+        return Ok(Some(stream));
+    }
+
+    let stream = read_cfb_fat_stream(bytes, &fat, sector_size, wb_sid, wb_size)?;
+    Ok(Some(stream))
+}
+
+#[derive(Default)]
+struct BiffSheetBounds {
+    dim_rows: usize,
+    dim_cols: usize,
+    min_row: Option<usize>,
+    max_row: Option<usize>,
+    min_col: Option<usize>,
+    max_col: Option<usize>,
+    populated_cells: usize,
+}
+
+impl BiffSheetBounds {
+    fn observe_coord(
+        &mut self,
+        row: usize,
+        col: usize,
+        max_rows: usize,
+        max_cells: usize,
+    ) -> Result<(), XmlXsdError> {
+        self.min_row = Some(self.min_row.map_or(row, |m| m.min(row)));
+        self.max_row = Some(self.max_row.map_or(row, |m| m.max(row)));
+        self.min_col = Some(self.min_col.map_or(col, |m| m.min(col)));
+        self.max_col = Some(self.max_col.map_or(col, |m| m.max(col)));
+        let (height, width) = self.effective_size();
+        if height > max_rows {
+            return Err(XmlXsdError::ZipBombOrPathTraversal(format!(
+                "XLS worksheet row span {height} exceeds ceiling {max_rows} before materialization"
+            )));
+        }
+        let rect = height.saturating_mul(width);
+        if rect > max_cells {
+            return Err(XmlXsdError::ZipBombOrPathTraversal(format!(
+                "XLS sparse worksheet span {height}x{width}={rect} exceeds cell ceiling {max_cells} before materialization"
+            )));
+        }
+        Ok(())
+    }
+
+    fn effective_size(&self) -> (usize, usize) {
+        let actual_h = match (self.min_row, self.max_row) {
+            (Some(lo), Some(hi)) => hi.saturating_sub(lo).saturating_add(1),
+            _ => 0,
+        };
+        let actual_w = match (self.min_col, self.max_col) {
+            (Some(lo), Some(hi)) => hi.saturating_sub(lo).saturating_add(1),
+            _ => 0,
+        };
+        (self.dim_rows.max(actual_h), self.dim_cols.max(actual_w))
+    }
+}
+
+fn prescreen_biff_worksheet(
+    biff: &[u8],
+    start_offset: usize,
+    max_rows: usize,
+    max_cells: usize,
+) -> Result<(usize, usize), XmlXsdError> {
+    let mut bounds = BiffSheetBounds::default();
+    let mut off = start_offset;
+    let mut saw_bof = false;
+
+    while off + 4 <= biff.len() {
+        let rec_id = u16::from_le_bytes([biff[off], biff[off + 1]]);
+        let rec_len = usize::from(u16::from_le_bytes([biff[off + 2], biff[off + 3]]));
+        let data_start = off + 4;
+        let Some(data_end) = data_start.checked_add(rec_len) else {
+            break;
+        };
+        if data_end > biff.len() {
+            break;
+        }
+        let payload = &biff[data_start..data_end];
+        off = data_end;
+
+        match rec_id {
+            0x0809 | 0x0409 | 0x0209 | 0x0009 => {
+                if saw_bof {
+                    // Nested substream (e.g. embedded chart); skip until its EOF.
+                    let mut nested = 1usize;
+                    while nested > 0 && off + 4 <= biff.len() {
+                        let nid = u16::from_le_bytes([biff[off], biff[off + 1]]);
+                        let nlen = usize::from(u16::from_le_bytes([biff[off + 2], biff[off + 3]]));
+                        off = off.saturating_add(4).saturating_add(nlen);
+                        if matches!(nid, 0x0809 | 0x0409 | 0x0209 | 0x0009) {
+                            nested += 1;
+                        } else if nid == 0x000A {
+                            nested -= 1;
+                        }
+                    }
+                } else {
+                    saw_bof = true;
+                }
+            }
+            0x000A => break, // EOF of worksheet substream
+            0x0200 => {
+                // DIMENSIONS record (BIFF8: 14 bytes u32 rows; BIFF5: 10 bytes u16 rows)
+                let (r_span, c_span) = if payload.len() >= 14 {
+                    let rw_mic = usize::try_from(read_u32_le(payload, 0).unwrap_or(0)).unwrap_or(0);
+                    let rw_mac = usize::try_from(read_u32_le(payload, 4).unwrap_or(0)).unwrap_or(0);
+                    let col_mic = usize::from(read_u16_le(payload, 8).unwrap_or(0));
+                    let col_mac = usize::from(read_u16_le(payload, 10).unwrap_or(0));
+                    (
+                        rw_mac.saturating_sub(rw_mic),
+                        col_mac.saturating_sub(col_mic),
+                    )
+                } else if payload.len() >= 10 {
+                    let rw_mic = usize::from(read_u16_le(payload, 0).unwrap_or(0));
+                    let rw_mac = usize::from(read_u16_le(payload, 2).unwrap_or(0));
+                    let col_mic = usize::from(read_u16_le(payload, 4).unwrap_or(0));
+                    let col_mac = usize::from(read_u16_le(payload, 6).unwrap_or(0));
+                    (
+                        rw_mac.saturating_sub(rw_mic),
+                        col_mac.saturating_sub(col_mic),
+                    )
+                } else {
+                    (0, 0)
+                };
+                bounds.dim_rows = bounds.dim_rows.max(r_span);
+                bounds.dim_cols = bounds.dim_cols.max(c_span);
+                let (h, w) = bounds.effective_size();
+                if h > max_rows {
+                    return Err(XmlXsdError::ZipBombOrPathTraversal(format!(
+                        "XLS DIMENSIONS row span {h} exceeds ceiling {max_rows} before materialization"
+                    )));
+                }
+                let rect = h.saturating_mul(w);
+                if rect > max_cells {
+                    return Err(XmlXsdError::ZipBombOrPathTraversal(format!(
+                        "XLS DIMENSIONS span {h}x{w}={rect} exceeds cell ceiling {max_cells} before materialization"
+                    )));
+                }
+            }
+            // Single-cell records: BLANK, NUMBER, LABEL, BOOLERR, RK, LABELSST, RSTRING, FORMULA
+            0x0201 | 0x0203 | 0x0204 | 0x0205 | 0x027E | 0x00FD | 0x00D6 | 0x0006 | 0x0406 => {
+                if payload.len() >= 4 {
+                    let rw = usize::from(read_u16_le(payload, 0).unwrap_or(0));
+                    let col = usize::from(read_u16_le(payload, 2).unwrap_or(0));
+                    bounds.populated_cells = bounds.populated_cells.saturating_add(1);
+                    if bounds.populated_cells > max_cells {
+                        return Err(XmlXsdError::ZipBombOrPathTraversal(format!(
+                            "XLS populated cell count exceeds ceiling {max_cells} before materialization"
+                        )));
+                    }
+                    bounds.observe_coord(rw, col, max_rows, max_cells)?;
+                }
+            }
+            // Multi-column records: MULRK (0x00BD), MULBLANK (0x00BE)
+            0x00BD | 0x00BE => {
+                if payload.len() >= 6 {
+                    let rw = usize::from(read_u16_le(payload, 0).unwrap_or(0));
+                    let col_first = usize::from(read_u16_le(payload, 2).unwrap_or(0));
+                    let col_last =
+                        usize::from(read_u16_le(payload, payload.len() - 2).unwrap_or(0));
+                    bounds.observe_coord(rw, col_first, max_rows, max_cells)?;
+                    bounds.observe_coord(rw, col_last, max_rows, max_cells)?;
+                }
+            }
+            // MERGECELLS (0x00E5)
+            0x00E5 if payload.len() >= 2 => {
+                let count = usize::from(read_u16_le(payload, 0).unwrap_or(0));
+                for idx in 0..count {
+                    let base = 2 + idx * 8;
+                    if base + 8 > payload.len() {
+                        break;
+                    }
+                    let r0 = usize::from(read_u16_le(payload, base).unwrap_or(0));
+                    let r1 = usize::from(read_u16_le(payload, base + 2).unwrap_or(0));
+                    let c0 = usize::from(read_u16_le(payload, base + 4).unwrap_or(0));
+                    let c1 = usize::from(read_u16_le(payload, base + 6).unwrap_or(0));
+                    bounds.observe_coord(r0, c0, max_rows, max_cells)?;
+                    bounds.observe_coord(r1, c1, max_rows, max_cells)?;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(bounds.effective_size())
+}
+
+fn prescreen_biff_stream(
+    biff: &[u8],
+    max_rows: usize,
+    max_cells: usize,
+) -> Result<(), XmlXsdError> {
+    let mut sheet_offsets: Vec<usize> = Vec::new();
+    let mut off = 0usize;
+
+    // Scan workbook globals substream for BoundSheet (0x0085) offsets.
+    while off + 4 <= biff.len() {
+        let rec_id = u16::from_le_bytes([biff[off], biff[off + 1]]);
+        let rec_len = usize::from(u16::from_le_bytes([biff[off + 2], biff[off + 3]]));
+        let data_start = off + 4;
+        let Some(data_end) = data_start.checked_add(rec_len) else {
+            break;
+        };
+        if data_end > biff.len() {
+            break;
+        }
+        let payload = &biff[data_start..data_end];
+        off = data_end;
+
+        if rec_id == 0x0085 && payload.len() >= 6 {
+            let lb_ply_pos = usize::try_from(read_u32_le(payload, 0).unwrap_or(0)).unwrap_or(0);
+            let sheet_type = payload[5];
+            // 0x00 = Worksheet or dialog sheet
+            if sheet_type == 0x00 && lb_ply_pos < biff.len() {
+                sheet_offsets.push(lb_ply_pos);
+            }
+        } else if rec_id == 0x000A {
+            break;
+        }
+    }
+
+    // Fallback for bare BIFF2/3/4 single-sheet streams without BoundSheet records.
+    if sheet_offsets.is_empty() && is_raw_biff_magic(biff) {
+        sheet_offsets.push(0);
+    }
+
+    let mut total_rows: usize = 0;
+    let mut total_rect_cells: usize = 0;
+    for ws_off in sheet_offsets {
+        let (h, w) = prescreen_biff_worksheet(biff, ws_off, max_rows, max_cells)?;
+        total_rows = total_rows.saturating_add(h);
+        if total_rows > max_rows {
+            return Err(XmlXsdError::ZipBombOrPathTraversal(format!(
+                "XLS cumulative row span {total_rows} exceeds ceiling {max_rows} before materialization"
+            )));
+        }
+        let rect = h.saturating_mul(w);
+        total_rect_cells = total_rect_cells.saturating_add(rect);
+        if total_rect_cells > max_cells {
+            return Err(XmlXsdError::ZipBombOrPathTraversal(format!(
+                "XLS cumulative cell span {total_rect_cells} exceeds ceiling {max_cells} before materialization"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Pre-screens legacy binary `.xls` workbooks (OLE2/CFB + BIFF5/BIFF8 and raw BIFF) BEFORE
+/// `calamine` opens the workbook or materializes dense `Range<Data>` grids, blocking sparse OOM
+/// sheets with `ZipBombOrPathTraversal` (`status 30`).
+fn prescreen_xls_limits(
+    workbook_bytes: &[u8],
+    options: &CalamineParseOptions,
+    max_rows: usize,
+    max_cells: usize,
+) -> Result<(), XmlXsdError> {
+    if is_ole2_magic(workbook_bytes) {
+        if let Some(biff_stream) =
+            extract_ole2_workbook_stream(workbook_bytes, options.forbid_macros)?
+        {
+            prescreen_biff_stream(&biff_stream, max_rows, max_cells)?;
+        }
+    } else if is_raw_biff_magic(workbook_bytes) {
+        prescreen_biff_stream(workbook_bytes, max_rows, max_cells)?;
+    }
+    Ok(())
+}
+
+/// Pre-screens `.xlsb` (BIFF12 inside ZIP) worksheet dimension records (`BrtWsDim = 0x0094`)
+/// BEFORE `calamine` allocates dense ranges.
+fn prescreen_xlsb_limits(
+    workbook_bytes: &[u8],
+    max_rows: usize,
+    max_cells: usize,
+) -> Result<(), XmlXsdError> {
+    let mut archive = ZipArchive::new(Cursor::new(workbook_bytes)).map_err(|e| {
+        XmlXsdError::ZipBombOrPathTraversal(format!("invalid XLSB ZIP container: {e}"))
+    })?;
+    let mut total_rows: usize = 0;
+    let mut total_rect_cells: usize = 0;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| XmlXsdError::ZipBombOrPathTraversal(format!("invalid XLSB entry: {e}")))?;
+        let lower = entry.name().to_ascii_lowercase();
+        if !lower.starts_with("xl/worksheets/") || !lower.ends_with(".bin") {
+            continue;
+        }
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).map_err(|e| {
+            XmlXsdError::XmlMalformedOrEncoding(format!("failed reading XLSB worksheet: {e}"))
+        })?;
+        // Scan BIFF12 variable-length records for BrtWsDim (record id 0x0094, 16-byte RfX).
+        let mut pos = 0usize;
+        while pos < data.len() {
+            // Decode BIFF12 record id (1 or 2 bytes)
+            let b0 = data[pos];
+            pos += 1;
+            let rec_id: u16 = if (b0 & 0x80) != 0 && pos < data.len() {
+                let b1 = data[pos];
+                pos += 1;
+                u16::from(b0 & 0x7F) | (u16::from(b1 & 0x7F) << 7)
+            } else {
+                u16::from(b0)
+            };
+            // Decode BIFF12 record length (1..=4 bytes base-128 varint)
+            let mut rec_len: usize = 0;
+            for shift in [0u32, 7, 14, 21] {
+                if pos >= data.len() {
+                    break;
+                }
+                let lb = data[pos];
+                pos += 1;
+                rec_len |= usize::from(lb & 0x7F) << shift;
+                if (lb & 0x80) == 0 {
+                    break;
+                }
+            }
+            let Some(end) = pos.checked_add(rec_len) else {
+                break;
+            };
+            if end > data.len() {
+                break;
+            }
+            if rec_id == 0x0094 && rec_len >= 16 {
+                let r0 = usize::try_from(read_u32_le(&data[pos..end], 0).unwrap_or(0)).unwrap_or(0);
+                let r1 = usize::try_from(read_u32_le(&data[pos..end], 4).unwrap_or(0)).unwrap_or(0);
+                let c0 = usize::try_from(read_u32_le(&data[pos..end], 8).unwrap_or(0)).unwrap_or(0);
+                let c1 =
+                    usize::try_from(read_u32_le(&data[pos..end], 12).unwrap_or(0)).unwrap_or(0);
+                let h = r1.saturating_sub(r0).saturating_add(1);
+                let w = c1.saturating_sub(c0).saturating_add(1);
+                total_rows = total_rows.saturating_add(h);
+                let rect = h.saturating_mul(w);
+                total_rect_cells = total_rect_cells.saturating_add(rect);
+                if total_rows > max_rows || total_rect_cells > max_cells {
+                    return Err(XmlXsdError::ZipBombOrPathTraversal(format!(
+                        "XLSB worksheet span {h}x{w} exceeds ceiling before materialization"
+                    )));
+                }
+            }
+            pos = end;
+        }
+    }
+    Ok(())
+}
+
 /// Parses an `.xlsx`/`.xls`/`.ods` workbook in-memory with Zip-bomb pre-screening, pre-allocation
 /// row/cell/span ceilings, merged-cell propagation, and exact `rust_decimal` number conversion
 /// (zero `f64` mantissa loss for OOXML `.xlsx`).
@@ -1020,6 +1781,14 @@ pub fn parse_calamine_bytes(
         if summary.entries.iter().any(|e| e.name == "content.xml") {
             prescreen_ods_limits(workbook_bytes, max_rows, max_cells)?;
         }
+
+        // Pre-screen `.xlsb` BIFF12 worksheets BEFORE calamine materializes dense ranges.
+        if summary.entries.iter().any(|e| e.name == "xl/workbook.bin") {
+            prescreen_xlsb_limits(workbook_bytes, max_rows, max_cells)?;
+        }
+    } else {
+        // Pre-screen binary `.xls` (OLE2/CFB + BIFF5/BIFF8) BEFORE calamine materializes dense ranges!
+        prescreen_xls_limits(workbook_bytes, options, max_rows, max_cells)?;
     }
 
     let mut workbook = open_workbook_auto_from_rs(Cursor::new(workbook_bytes)).map_err(|err| {

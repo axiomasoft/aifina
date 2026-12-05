@@ -64,6 +64,9 @@ pub const OID_EXT_EXTENDED_KEY_USAGE: &str = "2.5.29.37";
 pub const OID_EKU_TIME_STAMPING: &str = "1.3.6.1.5.5.7.3.8";
 /// Extended Key Usage `id-kp-OCSPSigning` (RFC 6960 §4.2.2.2): `1.3.6.1.5.5.7.3.9`.
 pub const OID_EKU_OCSP_SIGNING: &str = "1.3.6.1.5.5.7.3.9";
+/// Extended Key Usage for Russian Federal Notary Chamber (ФНП) qualified notary UKEP:
+/// `1.2.643.6.3.1.1` (required by Art. 187 GK RF for sub-delegated MChD notarization).
+pub const OID_EKU_NOTARY_FNP: &str = "1.2.643.6.3.1.1";
 
 /// Russian OGRN certificate subject attribute: `1.2.643.100.1`.
 pub const OID_OGRN: &str = "1.2.643.100.1";
@@ -1113,13 +1116,27 @@ pub struct GostSubjectIdentity {
     pub not_before_unix: u64,
     /// Certificate `notAfter` Unix timestamp (seconds).
     pub not_after_unix: u64,
+    /// CA-signed X.509 `ExtendedKeyUsage` (`2.5.29.37`) OID strings present on the certificate.
+    #[serde(default)]
+    pub extended_key_usages: Vec<String>,
 }
 
-/// Extracts Russian Mintcifry/TK26 subject attributes (INN FL/UL, OGRN, SNILS, CN, Title) from
-/// an X.509 certificate.
+/// Extracts Russian Mintcifry/TK26 subject attributes (INN FL/UL, OGRN, SNILS, CN, Title) and
+/// CA-signed `ExtendedKeyUsage` OIDs from an X.509 certificate.
 pub fn extract_subject_identity(
     cert: &Certificate,
 ) -> Result<GostSubjectIdentity, CryptoGostError> {
+    let extended_key_usages = if let Some(ext) = find_extension(cert, OID_EXT_EXTENDED_KEY_USAGE) {
+        let eku = ExtKeyUsageExt::from_der(ext.extn_value.as_bytes()).map_err(|err| {
+            CryptoGostError::GostSignatureInvalid(format!(
+                "malformed ExtendedKeyUsage extension: {err}"
+            ))
+        })?;
+        eku.iter().map(ToString::to_string).collect()
+    } else {
+        Vec::new()
+    };
+
     let mut id = GostSubjectIdentity {
         common_name: None,
         title: None,
@@ -1140,6 +1157,7 @@ pub fn extract_subject_identity(
             .not_after
             .to_unix_duration()
             .as_secs(),
+        extended_key_usages,
     };
 
     for rdn in &cert.tbs_certificate.subject.0 {
@@ -1812,6 +1830,22 @@ impl GostCertExtensions {
             path_len_constraint: None,
             key_usage_bits: Some(vec![KEY_USAGE_DIGITAL_SIGNATURE]),
             extended_key_usage_oids: vec![OID_EKU_OCSP_SIGNING.to_owned()],
+            include_spki_digest_param: false,
+        }
+    }
+
+    /// Russian Federal Notary Chamber (ФНП) qualified notary UKEP extensions
+    /// (`OID_EKU_NOTARY_FNP` `1.2.643.6.3.1.1`, `digitalSignature | contentCommitment`).
+    #[must_use]
+    pub fn notary() -> Self {
+        Self {
+            is_ca: Some(false),
+            path_len_constraint: None,
+            key_usage_bits: Some(vec![
+                KEY_USAGE_DIGITAL_SIGNATURE,
+                KEY_USAGE_CONTENT_COMMITMENT,
+            ]),
+            extended_key_usage_oids: vec![OID_EKU_NOTARY_FNP.to_owned()],
             include_spki_digest_param: false,
         }
     }

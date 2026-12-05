@@ -29,8 +29,10 @@ use crate::zip_bomb_guard::{ZipGuardPolicy, stream_zip_reader, validate_archive_
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 /// Maximum allowed `manifest.json` size (`4 MiB`).
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
-/// Maximum single XML event / tag buffer size (`4 MiB`, guards against gigantic tag DoS).
-const MAX_XML_EVENT_BYTES: usize = 4 * 1024 * 1024;
+/// Hard single XML event / tag byte ceiling enforced BEFORE filling the event buffer (`256 KiB`).
+const MAX_XML_EVENT_BYTES: usize = 256 * 1024;
+/// Maximum JSON nesting depth allowed in streaming NDJSON validation.
+const MAX_JSON_DEPTH: usize = 128;
 /// Header peek buffer size for encoding detection (`4 KiB`).
 const XML_ENCODING_PEEK_BYTES: usize = 4 * 1024;
 
@@ -468,16 +470,91 @@ impl<R: Read> Read for StreamingXml1cReader<R> {
     }
 }
 
+/// `BufRead` adapter that enforces a hard per-event byte budget BEFORE `quick-xml` can grow its
+/// internal event buffer beyond `max_event_bytes` (strict O(1) peak RAM regardless of chunk size).
+struct BoundedEventBufRead<B> {
+    inner: B,
+    bytes_in_event: usize,
+    max_event_bytes: usize,
+}
+
+impl<B> BoundedEventBufRead<B> {
+    fn new(inner: B, max_event_bytes: usize) -> Self {
+        Self {
+            inner,
+            bytes_in_event: 0,
+            max_event_bytes,
+        }
+    }
+
+    fn reset_event_budget(&mut self) {
+        self.bytes_in_event = 0;
+    }
+
+    fn into_inner(self) -> B {
+        self.inner
+    }
+}
+
+impl<B: Read> Read for BoundedEventBufRead<B> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.bytes_in_event > self.max_event_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "EnterpriseData XML event exceeds hard 256 KiB ceiling",
+            ));
+        }
+        let remain = self
+            .max_event_bytes
+            .saturating_sub(self.bytes_in_event)
+            .saturating_add(1);
+        let cap = buf.len().min(remain);
+        let n = self.inner.read(&mut buf[..cap])?;
+        self.bytes_in_event = self.bytes_in_event.saturating_add(n);
+        if self.bytes_in_event > self.max_event_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "EnterpriseData XML event exceeds hard 256 KiB ceiling",
+            ));
+        }
+        Ok(n)
+    }
+}
+
+impl<B: BufRead> BufRead for BoundedEventBufRead<B> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.bytes_in_event > self.max_event_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "EnterpriseData XML event exceeds hard 256 KiB ceiling",
+            ));
+        }
+        let buf = self.inner.fill_buf()?;
+        let remain = self
+            .max_event_bytes
+            .saturating_sub(self.bytes_in_event)
+            .saturating_add(1);
+        Ok(&buf[..buf.len().min(remain)])
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.inner.consume(amt);
+        self.bytes_in_event = self.bytes_in_event.saturating_add(amt);
+    }
+}
+
 /// Inspects an `EnterpriseData 1.5..1.20` XML stream in strict `O(1)` memory via `quick-xml`
 /// streaming, handling UTF-8/CP1251 auto-detection & control-byte sanitization while rejecting
-/// `<!DOCTYPE` and `<!ENTITY`.
+/// `<!DOCTYPE`, `<!ENTITY`, and single XML events exceeding `MAX_XML_EVENT_BYTES` BEFORE buffer
+/// growth.
 pub fn inspect_enterprise_data_xml_reader<R: Read>(
     source: R,
 ) -> Result<EnterpriseDataSummary, XmlXsdError> {
     let xml_stream = StreamingXml1cReader::new(source)?;
     let detected_encoding = xml_stream.encoding.as_label().to_owned();
     let buf_reader = BufReader::with_capacity(STREAM_CHUNK_BYTES, xml_stream);
-    let mut reader = Reader::from_reader(buf_reader);
+    let bounded_reader = BoundedEventBufRead::new(buf_reader, MAX_XML_EVENT_BYTES);
+    let mut reader = Reader::from_reader(bounded_reader);
     reader.config_mut().trim_text(true);
 
     let mut event_buf = Vec::with_capacity(4096);
@@ -490,9 +567,18 @@ pub fn inspect_enterprise_data_xml_reader<R: Read>(
 
     loop {
         event_buf.clear();
+        if event_buf.capacity() > STREAM_CHUNK_BYTES {
+            event_buf.shrink_to(4096);
+        }
+        reader.get_mut().reset_event_budget();
         let ev = reader.read_event_into(&mut event_buf).map_err(|err| {
             XmlXsdError::XmlMalformedOrEncoding(format!("malformed EnterpriseData XML: {err}"))
         })?;
+        if reader.get_ref().bytes_in_event > MAX_XML_EVENT_BYTES {
+            return Err(XmlXsdError::XmlMalformedOrEncoding(
+                "EnterpriseData XML event exceeds hard 256 KiB ceiling".to_owned(),
+            ));
+        }
         match ev {
             Event::Start(ref e) => {
                 depth += 1;
@@ -587,14 +673,13 @@ pub fn inspect_enterprise_data_xml_reader<R: Read>(
             Event::Eof => break,
             _ => {}
         }
-        if event_buf.len() > MAX_XML_EVENT_BYTES {
-            return Err(XmlXsdError::XmlMalformedOrEncoding(
-                "EnterpriseData XML event exceeds 4 MiB ceiling".to_owned(),
-            ));
-        }
     }
 
-    let sanitized_control_bytes = reader.into_inner().into_inner().sanitized_control_bytes;
+    let sanitized_control_bytes = reader
+        .into_inner()
+        .into_inner()
+        .into_inner()
+        .sanitized_control_bytes;
 
     let version = format_version.ok_or_else(|| {
         XmlXsdError::AfmigContainerInvalid(
@@ -673,13 +758,452 @@ fn verify_no_symlink_escape(staging_root: &Path, rel_path: &str) -> Result<PathB
     Ok(cur)
 }
 
+/// True `O(1)`-memory streaming RFC 8259 NDJSON validator (zero line buffering, zero DOM
+/// allocation): validates UTF-8 and strict RFC 8259 grammar on fixed-size byte chunks while
+/// counting non-empty JSONL records.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JsonContainer {
+    Array,
+    Object,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JsonNumState {
+    AfterMinus,
+    LeadingZero,
+    IntDigits,
+    AfterDot,
+    FracDigits,
+    AfterExp,
+    AfterExpSign,
+    ExpDigits,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JsonStreamState {
+    LineStart,
+    ExpectValue,
+    ArrayStart,
+    ObjectStart,
+    ObjectKey,
+    ObjectColon,
+    AfterValue,
+    InString { is_key: bool },
+    InStringEscape { is_key: bool },
+    InStringUnicode { is_key: bool, rem: u8 },
+    InNumber(JsonNumState),
+    InKeyword { target: &'static [u8], pos: usize },
+}
+
+struct StreamingNdjsonValidator {
+    state: JsonStreamState,
+    stack: Vec<JsonContainer>,
+    utf8_carry: [u8; 4],
+    utf8_carry_len: usize,
+    record_count: u64,
+}
+
+impl StreamingNdjsonValidator {
+    fn new() -> Self {
+        Self {
+            state: JsonStreamState::LineStart,
+            stack: Vec::with_capacity(16),
+            utf8_carry: [0u8; 4],
+            utf8_carry_len: 0,
+            record_count: 0,
+        }
+    }
+
+    fn validate_utf8_chunk(
+        &mut self,
+        mut chunk: &[u8],
+        entry_name: &str,
+    ) -> Result<(), XmlXsdError> {
+        if self.utf8_carry_len > 0 {
+            let mut combined = [0u8; 8];
+            let carry_len = self.utf8_carry_len;
+            combined[..carry_len].copy_from_slice(&self.utf8_carry[..carry_len]);
+            let take = (4usize.saturating_sub(carry_len)).min(chunk.len());
+            combined[carry_len..carry_len + take].copy_from_slice(&chunk[..take]);
+            let total = carry_len + take;
+            match std::str::from_utf8(&combined[..total]) {
+                Ok(_) => {
+                    self.utf8_carry_len = 0;
+                    chunk = &chunk[take..];
+                }
+                Err(err) => {
+                    if err.valid_up_to() > 0 {
+                        let consumed_from_chunk = err.valid_up_to().saturating_sub(carry_len);
+                        self.utf8_carry_len = 0;
+                        chunk = &chunk[consumed_from_chunk..];
+                    } else if err.error_len().is_none() {
+                        // Still incomplete multi-byte character (chunk was tiny).
+                        self.utf8_carry[..total].copy_from_slice(&combined[..total]);
+                        self.utf8_carry_len = total;
+                        return Ok(());
+                    } else {
+                        return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                            "non-UTF-8 NDJSON byte sequence in '{entry_name}'"
+                        )));
+                    }
+                }
+            }
+        }
+
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            match std::str::from_utf8(rest) {
+                Ok(_) => break,
+                Err(err) => {
+                    if err.error_len().is_some() {
+                        return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                            "non-UTF-8 NDJSON byte sequence in '{entry_name}'"
+                        )));
+                    }
+                    let tail = &rest[err.valid_up_to()..];
+                    if tail.len() > 4 {
+                        return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                            "non-UTF-8 NDJSON byte sequence in '{entry_name}'"
+                        )));
+                    }
+                    self.utf8_carry[..tail.len()].copy_from_slice(tail);
+                    self.utf8_carry_len = tail.len();
+                    rest = &[];
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn start_value(&mut self, b: u8, entry_name: &str) -> Result<(), XmlXsdError> {
+        match b {
+            b'{' => {
+                if self.stack.len() >= MAX_JSON_DEPTH {
+                    return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                        "NDJSON nesting depth exceeds {MAX_JSON_DEPTH} in '{entry_name}'"
+                    )));
+                }
+                self.stack.push(JsonContainer::Object);
+                self.state = JsonStreamState::ObjectStart;
+                Ok(())
+            }
+            b'[' => {
+                if self.stack.len() >= MAX_JSON_DEPTH {
+                    return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                        "NDJSON nesting depth exceeds {MAX_JSON_DEPTH} in '{entry_name}'"
+                    )));
+                }
+                self.stack.push(JsonContainer::Array);
+                self.state = JsonStreamState::ArrayStart;
+                Ok(())
+            }
+            b'"' => {
+                self.state = JsonStreamState::InString { is_key: false };
+                Ok(())
+            }
+            b'-' => {
+                self.state = JsonStreamState::InNumber(JsonNumState::AfterMinus);
+                Ok(())
+            }
+            b'0' => {
+                self.state = JsonStreamState::InNumber(JsonNumState::LeadingZero);
+                Ok(())
+            }
+            b'1'..=b'9' => {
+                self.state = JsonStreamState::InNumber(JsonNumState::IntDigits);
+                Ok(())
+            }
+            b't' => {
+                self.state = JsonStreamState::InKeyword {
+                    target: b"true",
+                    pos: 1,
+                };
+                Ok(())
+            }
+            b'f' => {
+                self.state = JsonStreamState::InKeyword {
+                    target: b"false",
+                    pos: 1,
+                };
+                Ok(())
+            }
+            b'n' => {
+                self.state = JsonStreamState::InKeyword {
+                    target: b"null",
+                    pos: 1,
+                };
+                Ok(())
+            }
+            _ => Err(XmlXsdError::AfmigContainerInvalid(format!(
+                "invalid JSONL record in '{entry_name}': unexpected token byte 0x{b:02x}"
+            ))),
+        }
+    }
+
+    fn handle_after_value(&mut self, b: u8, entry_name: &str) -> Result<(), XmlXsdError> {
+        match b {
+            b' ' | b'\t' | b'\r' => Ok(()),
+            b'\n' => {
+                if self.stack.is_empty() {
+                    self.record_count = self.record_count.saturating_add(1);
+                    self.state = JsonStreamState::LineStart;
+                    Ok(())
+                } else {
+                    Err(XmlXsdError::AfmigContainerInvalid(format!(
+                        "invalid JSONL record in '{entry_name}': unclosed container at newline"
+                    )))
+                }
+            }
+            b',' => match self.stack.last() {
+                Some(JsonContainer::Array) => {
+                    self.state = JsonStreamState::ExpectValue;
+                    Ok(())
+                }
+                Some(JsonContainer::Object) => {
+                    self.state = JsonStreamState::ObjectKey;
+                    Ok(())
+                }
+                None => Err(XmlXsdError::AfmigContainerInvalid(format!(
+                    "invalid JSONL record in '{entry_name}': unexpected trailing comma"
+                ))),
+            },
+            b']' => {
+                if self.stack.last() == Some(&JsonContainer::Array) {
+                    let _ = self.stack.pop();
+                    self.state = JsonStreamState::AfterValue;
+                    Ok(())
+                } else {
+                    Err(XmlXsdError::AfmigContainerInvalid(format!(
+                        "invalid JSONL record in '{entry_name}': mismatched ']'"
+                    )))
+                }
+            }
+            b'}' => {
+                if self.stack.last() == Some(&JsonContainer::Object) {
+                    let _ = self.stack.pop();
+                    self.state = JsonStreamState::AfterValue;
+                    Ok(())
+                } else {
+                    Err(XmlXsdError::AfmigContainerInvalid(format!(
+                        "invalid JSONL record in '{entry_name}': mismatched '}}'"
+                    )))
+                }
+            }
+            _ => Err(XmlXsdError::AfmigContainerInvalid(format!(
+                "invalid JSONL record in '{entry_name}': trailing token byte 0x{b:02x}"
+            ))),
+        }
+    }
+
+    fn feed(&mut self, chunk: &[u8], entry_name: &str) -> Result<(), XmlXsdError> {
+        self.validate_utf8_chunk(chunk, entry_name)?;
+        for &b in chunk {
+            match self.state {
+                JsonStreamState::LineStart => match b {
+                    b' ' | b'\t' | b'\r' | b'\n' => {}
+                    _ => self.start_value(b, entry_name)?,
+                },
+                JsonStreamState::ExpectValue => match b {
+                    b' ' | b'\t' | b'\r' => {}
+                    b'\n' => {
+                        return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                            "invalid JSONL record in '{entry_name}': unexpected newline expecting value"
+                        )));
+                    }
+                    _ => self.start_value(b, entry_name)?,
+                },
+                JsonStreamState::ArrayStart => match b {
+                    b' ' | b'\t' | b'\r' => {}
+                    b']' => {
+                        let _ = self.stack.pop();
+                        self.state = JsonStreamState::AfterValue;
+                    }
+                    b'\n' => {
+                        return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                            "invalid JSONL record in '{entry_name}': unclosed array at newline"
+                        )));
+                    }
+                    _ => self.start_value(b, entry_name)?,
+                },
+                JsonStreamState::ObjectStart => match b {
+                    b' ' | b'\t' | b'\r' => {}
+                    b'}' => {
+                        let _ = self.stack.pop();
+                        self.state = JsonStreamState::AfterValue;
+                    }
+                    b'"' => self.state = JsonStreamState::InString { is_key: true },
+                    _ => {
+                        return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                            "invalid JSONL record in '{entry_name}': expected object key or '}}'"
+                        )));
+                    }
+                },
+                JsonStreamState::ObjectKey => match b {
+                    b' ' | b'\t' | b'\r' => {}
+                    b'"' => self.state = JsonStreamState::InString { is_key: true },
+                    _ => {
+                        return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                            "invalid JSONL record in '{entry_name}': expected object key string"
+                        )));
+                    }
+                },
+                JsonStreamState::ObjectColon => match b {
+                    b' ' | b'\t' | b'\r' => {}
+                    b':' => self.state = JsonStreamState::ExpectValue,
+                    _ => {
+                        return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                            "invalid JSONL record in '{entry_name}': expected ':' after object key"
+                        )));
+                    }
+                },
+                JsonStreamState::AfterValue => self.handle_after_value(b, entry_name)?,
+                JsonStreamState::InString { is_key } => match b {
+                    b'"' => {
+                        self.state = if is_key {
+                            JsonStreamState::ObjectColon
+                        } else {
+                            JsonStreamState::AfterValue
+                        };
+                    }
+                    b'\\' => self.state = JsonStreamState::InStringEscape { is_key },
+                    0x00..=0x1F => {
+                        return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                            "invalid JSONL record in '{entry_name}': unescaped control char in string"
+                        )));
+                    }
+                    _ => {}
+                },
+                JsonStreamState::InStringEscape { is_key } => match b {
+                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {
+                        self.state = JsonStreamState::InString { is_key };
+                    }
+                    b'u' => {
+                        self.state = JsonStreamState::InStringUnicode { is_key, rem: 4 };
+                    }
+                    _ => {
+                        return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                            "invalid JSONL record in '{entry_name}': invalid string escape"
+                        )));
+                    }
+                },
+                JsonStreamState::InStringUnicode { is_key, rem } => {
+                    if !b.is_ascii_hexdigit() {
+                        return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                            "invalid JSONL record in '{entry_name}': invalid \\uXXXX escape"
+                        )));
+                    }
+                    if rem <= 1 {
+                        self.state = JsonStreamState::InString { is_key };
+                    } else {
+                        self.state = JsonStreamState::InStringUnicode {
+                            is_key,
+                            rem: rem - 1,
+                        };
+                    }
+                }
+                JsonStreamState::InKeyword { target, pos } => {
+                    if pos < target.len() && b == target[pos] {
+                        if pos + 1 == target.len() {
+                            self.state = JsonStreamState::AfterValue;
+                        } else {
+                            self.state = JsonStreamState::InKeyword {
+                                target,
+                                pos: pos + 1,
+                            };
+                        }
+                    } else {
+                        return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                            "invalid JSONL record in '{entry_name}': malformed literal"
+                        )));
+                    }
+                }
+                JsonStreamState::InNumber(ns) => match (ns, b) {
+                    (JsonNumState::AfterMinus, b'0') => {
+                        self.state = JsonStreamState::InNumber(JsonNumState::LeadingZero);
+                    }
+                    (JsonNumState::AfterMinus, b'1'..=b'9') => {
+                        self.state = JsonStreamState::InNumber(JsonNumState::IntDigits);
+                    }
+                    (JsonNumState::LeadingZero, b'.') | (JsonNumState::IntDigits, b'.') => {
+                        self.state = JsonStreamState::InNumber(JsonNumState::AfterDot);
+                    }
+                    (JsonNumState::LeadingZero, b'e' | b'E')
+                    | (JsonNumState::IntDigits, b'e' | b'E')
+                    | (JsonNumState::FracDigits, b'e' | b'E') => {
+                        self.state = JsonStreamState::InNumber(JsonNumState::AfterExp);
+                    }
+                    (JsonNumState::IntDigits, b'0'..=b'9') => {}
+                    (JsonNumState::AfterDot, b'0'..=b'9')
+                    | (JsonNumState::FracDigits, b'0'..=b'9') => {
+                        self.state = JsonStreamState::InNumber(JsonNumState::FracDigits);
+                    }
+                    (JsonNumState::AfterExp, b'+' | b'-') => {
+                        self.state = JsonStreamState::InNumber(JsonNumState::AfterExpSign);
+                    }
+                    (JsonNumState::AfterExp, b'0'..=b'9')
+                    | (JsonNumState::AfterExpSign, b'0'..=b'9')
+                    | (JsonNumState::ExpDigits, b'0'..=b'9') => {
+                        self.state = JsonStreamState::InNumber(JsonNumState::ExpDigits);
+                    }
+                    (
+                        JsonNumState::LeadingZero
+                        | JsonNumState::IntDigits
+                        | JsonNumState::FracDigits
+                        | JsonNumState::ExpDigits,
+                        _,
+                    ) => {
+                        self.state = JsonStreamState::AfterValue;
+                        self.handle_after_value(b, entry_name)?;
+                    }
+                    _ => {
+                        return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                            "invalid JSONL record in '{entry_name}': malformed number"
+                        )));
+                    }
+                },
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self, entry_name: &str) -> Result<u64, XmlXsdError> {
+        if self.utf8_carry_len > 0 {
+            return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                "truncated UTF-8 sequence at EOF in '{entry_name}'"
+            )));
+        }
+        if !self.stack.is_empty() {
+            return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                "invalid JSONL record in '{entry_name}': unclosed container at EOF"
+            )));
+        }
+        match self.state {
+            JsonStreamState::LineStart => Ok(self.record_count),
+            JsonStreamState::AfterValue
+            | JsonStreamState::InNumber(
+                JsonNumState::LeadingZero
+                | JsonNumState::IntDigits
+                | JsonNumState::FracDigits
+                | JsonNumState::ExpDigits,
+            ) => Ok(self.record_count.saturating_add(1)),
+            _ => Err(XmlXsdError::AfmigContainerInvalid(format!(
+                "invalid JSONL record in '{entry_name}': truncated value at EOF"
+            ))),
+        }
+    }
+}
+
 /// Atomic staging transaction: writes streamed chunks into a private temporary directory inside
-/// `staging_root` via `create_new(true)`, automatically deletes everything on drop unless
-/// `commit()` is called after 100% of manifest & digest verifications pass.
+/// `staging_root` via `create_new(true)`. On `commit()`, performs two-phase validation, backs up
+/// any pre-existing destination files into `tmp_dir/.backup`, and rolls back ALL previously
+/// published files (restoring backups and removing newly created files/dirs) if ANY step fails,
+/// preventing a half-old / half-new staging state.
 struct StagingTxn<'a> {
     staging_root: &'a Path,
     tmp_dir: PathBuf,
     staged_pairs: Vec<(PathBuf, String)>,
+    published: Vec<(PathBuf, Option<PathBuf>)>,
+    created_dirs: Vec<PathBuf>,
     committed: bool,
 }
 
@@ -698,6 +1222,8 @@ impl<'a> StagingTxn<'a> {
             staging_root,
             tmp_dir,
             staged_pairs: Vec::new(),
+            published: Vec::new(),
+            created_dirs: Vec::new(),
             committed: false,
         })
     }
@@ -721,27 +1247,87 @@ impl<'a> StagingTxn<'a> {
         Ok(file)
     }
 
-    fn commit(mut self) -> Result<(), XmlXsdError> {
-        for (temp_path, rel_path) in &self.staged_pairs {
-            let final_dest = verify_no_symlink_escape(self.staging_root, rel_path)?;
-            if let Some(parent) = final_dest.parent() {
-                fs::create_dir_all(parent).map_err(|err| {
-                    XmlXsdError::AfmigContainerInvalid(format!(
-                        "failed to create staging parent for '{rel_path}': {err}"
-                    ))
-                })?;
-                let canon_parent = fs::canonicalize(parent).map_err(|err| {
-                    XmlXsdError::AfmigContainerInvalid(format!(
-                        "failed to canonicalize staging parent for '{rel_path}': {err}"
-                    ))
-                })?;
-                if !canon_parent.starts_with(self.staging_root) {
-                    return Err(XmlXsdError::ZipBombOrPathTraversal(format!(
-                        "staging escape blocked for '{rel_path}'"
+    fn ensure_parent_dirs_tracked(
+        &mut self,
+        parent: &Path,
+        rel_path: &str,
+    ) -> Result<(), XmlXsdError> {
+        let Ok(rel_parent) = parent.strip_prefix(self.staging_root) else {
+            return Err(XmlXsdError::ZipBombOrPathTraversal(format!(
+                "staging escape blocked for '{rel_path}'"
+            )));
+        };
+        let mut cur = self.staging_root.to_path_buf();
+        for comp in rel_parent.components() {
+            cur.push(comp);
+            match fs::symlink_metadata(&cur) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return Err(XmlXsdError::ZipBombOrPathTraversal(format!(
+                            "staging parent '{}' is a symlink or non-directory",
+                            cur.display()
+                        )));
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    fs::create_dir(&cur).map_err(|e| {
+                        XmlXsdError::AfmigContainerInvalid(format!(
+                            "failed to create staging parent '{}': {e}",
+                            cur.display()
+                        ))
+                    })?;
+                    self.created_dirs.push(cur.clone());
+                }
+                Err(err) => {
+                    return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                        "failed to stat staging parent '{}': {err}",
+                        cur.display()
                     )));
                 }
             }
-            // Re-verify final target is not a symlink right before rename.
+        }
+        let canon_parent = fs::canonicalize(parent).map_err(|err| {
+            XmlXsdError::AfmigContainerInvalid(format!(
+                "failed to canonicalize staging parent for '{rel_path}': {err}"
+            ))
+        })?;
+        if !canon_parent.starts_with(self.staging_root) {
+            return Err(XmlXsdError::ZipBombOrPathTraversal(format!(
+                "staging escape blocked for '{rel_path}'"
+            )));
+        }
+        Ok(())
+    }
+
+    fn rollback(&mut self) {
+        while let Some((final_dest, backup_opt)) = self.published.pop() {
+            match backup_opt {
+                Some(backup_path) => {
+                    let _ = fs::rename(&backup_path, &final_dest);
+                }
+                None => {
+                    let _ = fs::remove_file(&final_dest);
+                }
+            }
+        }
+        while let Some(dir) = self.created_dirs.pop() {
+            let _ = fs::remove_dir(&dir);
+        }
+        let _ = fs::remove_dir_all(&self.tmp_dir);
+    }
+
+    fn commit(mut self) -> Result<(), XmlXsdError> {
+        // Phase 0: Pre-validate EVERY destination path before touching any existing file.
+        let mut planned: Vec<(PathBuf, PathBuf, String)> =
+            Vec::with_capacity(self.staged_pairs.len());
+        let mut seen_dests: BTreeSet<PathBuf> = BTreeSet::new();
+        for (temp_path, rel_path) in &self.staged_pairs {
+            let final_dest = verify_no_symlink_escape(self.staging_root, rel_path)?;
+            if !seen_dests.insert(final_dest.clone()) {
+                return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                    "duplicate staging destination '{rel_path}'"
+                )));
+            }
             if let Ok(meta) = fs::symlink_metadata(&final_dest)
                 && (meta.file_type().is_symlink() || meta.is_dir())
             {
@@ -750,12 +1336,67 @@ impl<'a> StagingTxn<'a> {
                     final_dest.display()
                 )));
             }
-            fs::rename(temp_path, &final_dest).map_err(|err| {
-                XmlXsdError::AfmigContainerInvalid(format!(
-                    "failed to atomically commit '{rel_path}' into staging: {err}"
-                ))
-            })?;
+            planned.push((temp_path.clone(), final_dest, rel_path.clone()));
         }
+
+        let backup_dir = self.tmp_dir.join(".backup");
+        fs::create_dir(&backup_dir).map_err(|err| {
+            XmlXsdError::AfmigContainerInvalid(format!(
+                "failed to create atomic staging backup dir: {err}"
+            ))
+        })?;
+
+        // Phase 1: Backup pre-existing files and rename staged files into place. Any failure
+        // immediately rolls back ALL previously published files to their exact prior state.
+        for (idx, (temp_path, final_dest, rel_path)) in planned.into_iter().enumerate() {
+            if let Some(parent) = final_dest.parent()
+                && let Err(err) = self.ensure_parent_dirs_tracked(parent, &rel_path)
+            {
+                self.rollback();
+                return Err(err);
+            }
+
+            let backup_path = match fs::symlink_metadata(&final_dest) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || meta.is_dir() {
+                        self.rollback();
+                        return Err(XmlXsdError::ZipBombOrPathTraversal(format!(
+                            "refusing to overwrite symlink or directory at '{}'",
+                            final_dest.display()
+                        )));
+                    }
+                    let bak = backup_dir.join(format!("orig_{idx}.bak"));
+                    if let Err(err) = fs::rename(&final_dest, &bak) {
+                        self.rollback();
+                        return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                            "failed to back up existing '{rel_path}' during atomic commit: {err}"
+                        )));
+                    }
+                    Some(bak)
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+                Err(err) => {
+                    self.rollback();
+                    return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                        "failed to stat destination '{rel_path}' during atomic commit: {err}"
+                    )));
+                }
+            };
+
+            if let Err(err) = fs::rename(&temp_path, &final_dest) {
+                if let Some(ref bak) = backup_path {
+                    let _ = fs::rename(bak, &final_dest);
+                }
+                self.rollback();
+                return Err(XmlXsdError::AfmigContainerInvalid(format!(
+                    "failed to atomically commit '{rel_path}' into staging: {err}"
+                )));
+            }
+
+            self.published.push((final_dest, backup_path));
+        }
+
+        // Phase 2: All files published cleanly — discard backups and temp directory.
         self.committed = true;
         let _ = fs::remove_dir_all(&self.tmp_dir);
         Ok(())
@@ -765,7 +1406,7 @@ impl<'a> StagingTxn<'a> {
 impl Drop for StagingTxn<'_> {
     fn drop(&mut self) {
         if !self.committed {
-            let _ = fs::remove_dir_all(&self.tmp_dir);
+            self.rollback();
         }
     }
 }
@@ -877,6 +1518,12 @@ fn unpack_afmig_reader_internal<R: Read + Seek>(
     policy: &AfmigUnpackPolicy,
     staging_root: Option<&Path>,
 ) -> Result<AfmigUnpackReport, XmlXsdError> {
+    if !policy.require_manifest {
+        return Err(XmlXsdError::AfmigContainerInvalid(
+            "require_manifest=false is forbidden: .afmig containers unconditionally require manifest.json with verified digests"
+                .to_owned(),
+        ));
+    }
     // Major 9: Strictly clamp caller policy to hard .afmig ceilings (128 MiB / 4096 entries / 50:1).
     let zip_policy = policy.to_clamped_zip_policy();
 
@@ -942,11 +1589,10 @@ fn unpack_afmig_reader_internal<R: Read + Seek>(
         let mut enterprise_data_version: Option<String> = None;
 
         if lower.ends_with(".jsonl") || lower.ends_with(".ndjson") {
-            let mut buf_reader = BufReader::with_capacity(STREAM_CHUNK_BYTES, entry_reader);
-            let mut line_buf = Vec::new();
+            let mut validator = StreamingNdjsonValidator::new();
+            let mut chunk = [0u8; STREAM_CHUNK_BYTES];
             loop {
-                line_buf.clear();
-                let n = buf_reader.read_until(b'\n', &mut line_buf).map_err(|err| {
+                let n = entry_reader.read(&mut chunk).map_err(|err| {
                     XmlXsdError::AfmigContainerInvalid(format!(
                         "I/O error streaming NDJSON '{}': {err}",
                         meta.name
@@ -955,10 +1601,11 @@ fn unpack_afmig_reader_internal<R: Read + Seek>(
                 if n == 0 {
                     break;
                 }
-                sha256_hasher.update(&line_buf);
-                blake3_hasher.update(&line_buf);
+                let slice = &chunk[..n];
+                sha256_hasher.update(slice);
+                blake3_hasher.update(slice);
                 if let Some(f) = out_file.as_mut() {
-                    f.write_all(&line_buf).map_err(|err| {
+                    f.write_all(slice).map_err(|err| {
                         XmlXsdError::AfmigContainerInvalid(format!(
                             "failed to write staged NDJSON '{}': {err}",
                             meta.name
@@ -966,25 +1613,9 @@ fn unpack_afmig_reader_internal<R: Read + Seek>(
                     })?;
                 }
                 total_bytes = total_bytes.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
-
-                let trimmed = std::str::from_utf8(&line_buf)
-                    .map_err(|err| {
-                        XmlXsdError::AfmigContainerInvalid(format!(
-                            "non-UTF-8 NDJSON line in '{}': {err}",
-                            meta.name
-                        ))
-                    })?
-                    .trim();
-                if !trimmed.is_empty() {
-                    let _: serde_json::Value = serde_json::from_str(trimmed).map_err(|err| {
-                        XmlXsdError::AfmigContainerInvalid(format!(
-                            "invalid JSONL record in '{}': {err}",
-                            meta.name
-                        ))
-                    })?;
-                    record_count = record_count.saturating_add(1);
-                }
+                validator.feed(slice, &meta.name)?;
             }
+            record_count = validator.finish(&meta.name)?;
         } else if lower.ends_with(".xml") {
             // Major 8: Stream XML directly through TeeHashStageReader + StreamingXml1cReader in O(1) RAM!
             let tee = TeeHashStageReader {
@@ -1097,12 +1728,11 @@ fn unpack_afmig_reader_internal<R: Read + Seek>(
             }
             schema_label
         }
-        None if policy.require_manifest => {
+        None => {
             return Err(XmlXsdError::AfmigContainerInvalid(
                 "missing required manifest.json in .afmig container".to_owned(),
             ));
         }
-        None => "unmanifested".to_owned(),
     };
 
     // Only commit verified files into staging_root after ALL checks succeeded!
@@ -1116,4 +1746,143 @@ fn unpack_afmig_reader_internal<R: Read + Seek>(
         entry_count: summary.entry_count,
         chunks,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staging_txn_commit_rolls_back_all_published_files_on_mid_commit_failure()
+    -> Result<(), String> {
+        let seq = STAGING_TXN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "aifina_staging_rollback_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let canon_root = fs::canonicalize(&root).map_err(|e| e.to_string())?;
+
+        // Pre-existing file `existing.jsonl` that must be restored verbatim if commit fails on file #3.
+        let existing_path = canon_root.join("existing.jsonl");
+        fs::write(&existing_path, b"OLD_DATA_V1\n").map_err(|e| e.to_string())?;
+
+        let mut txn = StagingTxn::begin(&canon_root).map_err(|e| e.to_string())?;
+        {
+            let mut f1 = txn
+                .create_temp_file("existing.jsonl")
+                .map_err(|e| e.to_string())?;
+            f1.write_all(b"NEW_DATA_V2\n").map_err(|e| e.to_string())?;
+            let mut f2 = txn
+                .create_temp_file("sub/brand_new.jsonl")
+                .map_err(|e| e.to_string())?;
+            f2.write_all(b"BRAND_NEW\n").map_err(|e| e.to_string())?;
+            let mut f3 = txn
+                .create_temp_file("third_fails.jsonl")
+                .map_err(|e| e.to_string())?;
+            f3.write_all(b"THIRD\n").map_err(|e| e.to_string())?;
+        }
+
+        // Sabotage the 3rd staged temp file so Phase 1 succeeds on files #1 and #2, then fails on #3!
+        let third_temp = txn.staged_pairs[2].0.clone();
+        fs::remove_file(&third_temp).map_err(|e| e.to_string())?;
+
+        let err = txn
+            .commit()
+            .err()
+            .ok_or_else(|| "commit must fail when 3rd rename fails".to_owned())?;
+        assert!(matches!(err, XmlXsdError::AfmigContainerInvalid(_)));
+
+        // File #1 MUST still contain OLD_DATA_V1 (rolled back from backup), NOT NEW_DATA_V2!
+        let restored = fs::read(&existing_path).map_err(|e| e.to_string())?;
+        assert_eq!(restored, b"OLD_DATA_V1\n");
+        // File #2 and its newly created parent directory MUST be completely gone!
+        assert!(!canon_root.join("sub/brand_new.jsonl").exists());
+        assert!(!canon_root.join("sub").exists());
+        assert!(!canon_root.join("third_fails.jsonl").exists());
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_xml_rejects_oversized_event_before_consuming_full_stream() -> Result<(), String> {
+        struct CountingGiantXml {
+            pos: usize,
+            bytes_read: usize,
+        }
+        impl Read for CountingGiantXml {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                const PREFIX: &[u8] =
+                    b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><Message><Format>1.16</Format><Body><Big>";
+                const TOTAL_A: usize = 4 * 1024 * 1024;
+                let mut written = 0;
+                while written < buf.len() {
+                    if self.pos < PREFIX.len() {
+                        buf[written] = PREFIX[self.pos];
+                        self.pos += 1;
+                        written += 1;
+                    } else if self.pos < PREFIX.len() + TOTAL_A {
+                        buf[written] = b'A';
+                        self.pos += 1;
+                        written += 1;
+                    } else {
+                        break;
+                    }
+                }
+                self.bytes_read += written;
+                Ok(written)
+            }
+        }
+
+        let mut src = CountingGiantXml {
+            pos: 0,
+            bytes_read: 0,
+        };
+        let err = inspect_enterprise_data_xml_reader(&mut src)
+            .err()
+            .ok_or_else(|| "4 MiB single XML event must be rejected".to_owned())?;
+        assert!(matches!(err, XmlXsdError::XmlMalformedOrEncoding(_)));
+        // Must abort right around MAX_XML_EVENT_BYTES + BufReader chunk, well below the 4 MiB payload!
+        assert!(
+            src.bytes_read < 512 * 1024,
+            "stream consumed {} bytes instead of aborting early at MAX_XML_EVENT_BYTES",
+            src.bytes_read
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_ndjson_validates_large_line_in_constant_memory_and_rejects_malformed()
+    -> Result<(), String> {
+        let mut v = StreamingNdjsonValidator::new();
+        v.feed(b"{\"id\":1,\"name\":\"\xD0\x9E\xD0\x9E\xD0\x9E ", "a.jsonl")
+            .map_err(|e| e.to_string())?;
+        // Split a 2-byte UTF-8 Cyrillic char across chunk boundary (`\xD0` | `\x90` = 'А').
+        v.feed(b"\xD0", "a.jsonl").map_err(|e| e.to_string())?;
+        v.feed(
+            b"\x90\",\"amt\":-12.5e+2,\"ok\":true,\"n\":null}\n",
+            "a.jsonl",
+        )
+        .map_err(|e| e.to_string())?;
+        // 2nd record: 1 MiB single JSON string fed in 16 KiB slices (O(1) RAM!).
+        v.feed(b"{\"blob\":\"", "a.jsonl")
+            .map_err(|e| e.to_string())?;
+        let slice_a = [b'x'; 16 * 1024];
+        for _ in 0..64 {
+            v.feed(&slice_a, "a.jsonl").map_err(|e| e.to_string())?;
+        }
+        v.feed(b"\"}\n", "a.jsonl").map_err(|e| e.to_string())?;
+        let count = v.finish("a.jsonl").map_err(|e| e.to_string())?;
+        assert_eq!(count, 2);
+
+        // Trailing garbage on line rejected.
+        let mut bad = StreamingNdjsonValidator::new();
+        assert!(bad.feed(b"{\"a\":1} {\"b\":2}\n", "bad.jsonl").is_err());
+        // Invalid UTF-8 rejected.
+        let mut bad_utf8 = StreamingNdjsonValidator::new();
+        assert!(bad_utf8.feed(b"{\"a\":\"\xFF\"}\n", "bad.jsonl").is_err());
+        Ok(())
+    }
 }
