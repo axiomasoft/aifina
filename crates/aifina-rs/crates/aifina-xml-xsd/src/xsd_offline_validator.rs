@@ -145,6 +145,12 @@ pub struct XsdChoiceBranch {
     /// Required child element names when this branch is selected (`minOccurs >= 1` within branch).
     #[serde(default)]
     pub required_when_selected: Vec<String>,
+    /// Minimum occurrences of each child element per single selection of this branch.
+    #[serde(default)]
+    pub element_min_occurs: BTreeMap<String, usize>,
+    /// Maximum occurrences of each child element per single selection of this branch (`None` = `unbounded`).
+    #[serde(default)]
+    pub element_max_occurs: BTreeMap<String, Option<usize>>,
     /// Whether this branch can match empty content (e.g. `<xs:element minOccurs="0"/>`).
     #[serde(default)]
     pub emptiable: bool,
@@ -1388,13 +1394,48 @@ fn mul_max_occurs(a: Option<usize>, b: Option<usize>) -> Option<usize> {
     }
 }
 
-/// Collects direct element names and required-when-selected element names from one branch of an
-/// `<xs:choice>` compositor, returning `(elements, required_when_selected, emptiable)`.
-fn inspect_choice_branch(branch_node: &XsdNode, depth: usize) -> (Vec<String>, Vec<String>, bool) {
+struct ChoiceBranchInfo {
+    elements: Vec<String>,
+    required_when_selected: Vec<String>,
+    element_min_occurs: BTreeMap<String, usize>,
+    element_max_occurs: BTreeMap<String, Option<usize>>,
+    emptiable: bool,
+}
+
+impl ChoiceBranchInfo {
+    fn empty(emptiable: bool) -> Self {
+        Self {
+            elements: Vec::new(),
+            required_when_selected: Vec::new(),
+            element_min_occurs: BTreeMap::new(),
+            element_max_occurs: BTreeMap::new(),
+            emptiable,
+        }
+    }
+}
+
+fn add_max_occurs(a: Option<usize>, b: Option<usize>) -> Option<usize> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.saturating_add(y)),
+        _ => None,
+    }
+}
+
+fn max_of_max_occurs(a: Option<usize>, b: Option<usize>) -> Option<usize> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        _ => None,
+    }
+}
+
+/// Collects direct element names, per-selection occurrence bounds, and required-when-selected
+/// element names from one branch of an `<xs:choice>` compositor.
+fn inspect_choice_branch(branch_node: &XsdNode, depth: usize) -> ChoiceBranchInfo {
     if depth >= MAX_XML_DEPTH {
-        return (Vec::new(), Vec::new(), true);
+        return ChoiceBranchInfo::empty(true);
     }
     let min_occ = parse_occurs_min(&branch_node.attrs);
+    let max_occ = parse_occurs_max(&branch_node.attrs);
     match branch_node.tag.as_str() {
         "element" => {
             let name_opt = if let Some(ref_qname) = branch_node.attrs.get("ref") {
@@ -1403,58 +1444,104 @@ fn inspect_choice_branch(branch_node: &XsdNode, depth: usize) -> (Vec<String>, V
                 branch_node.attrs.get("name").cloned()
             };
             let Some(name) = name_opt else {
-                return (Vec::new(), Vec::new(), true);
+                return ChoiceBranchInfo::empty(true);
             };
             let req = if min_occ >= 1 {
                 vec![name.clone()]
             } else {
                 Vec::new()
             };
-            (vec![name], req, min_occ == 0)
+            let mut element_min_occurs = BTreeMap::new();
+            element_min_occurs.insert(name.clone(), min_occ);
+            let mut element_max_occurs = BTreeMap::new();
+            element_max_occurs.insert(name.clone(), max_occ);
+            ChoiceBranchInfo {
+                elements: vec![name],
+                required_when_selected: req,
+                element_min_occurs,
+                element_max_occurs,
+                emptiable: min_occ == 0,
+            }
         }
         "sequence" | "all" => {
             let mut elems = Vec::new();
             let mut reqs = Vec::new();
+            let mut element_min_occurs: BTreeMap<String, usize> = BTreeMap::new();
+            let mut element_max_occurs: BTreeMap<String, Option<usize>> = BTreeMap::new();
             let mut all_children_emptiable = true;
             for child in &branch_node.children {
-                let (c_elems, c_reqs, c_empty) = inspect_choice_branch(child, depth + 1);
-                for e in c_elems {
+                let c = inspect_choice_branch(child, depth + 1);
+                for e in c.elements {
                     if !elems.contains(&e) {
                         elems.push(e);
                     }
                 }
+                for (k, c_min) in c.element_min_occurs {
+                    let scaled_min = min_occ.saturating_mul(c_min);
+                    element_min_occurs
+                        .entry(k)
+                        .and_modify(|v| *v = v.saturating_add(scaled_min))
+                        .or_insert(scaled_min);
+                }
+                for (k, c_max) in c.element_max_occurs {
+                    let scaled_max = mul_max_occurs(max_occ, c_max);
+                    element_max_occurs
+                        .entry(k)
+                        .and_modify(|v| *v = add_max_occurs(*v, scaled_max))
+                        .or_insert(scaled_max);
+                }
                 if min_occ >= 1 {
-                    for r in c_reqs {
+                    for r in c.required_when_selected {
                         if !reqs.contains(&r) {
                             reqs.push(r);
                         }
                     }
                 }
-                if !c_empty {
+                if !c.emptiable {
                     all_children_emptiable = false;
                 }
             }
             let emptiable = min_occ == 0 || all_children_emptiable;
-            (elems, reqs, emptiable)
+            ChoiceBranchInfo {
+                elements: elems,
+                required_when_selected: reqs,
+                element_min_occurs,
+                element_max_occurs,
+                emptiable,
+            }
         }
         "choice" => {
             let mut elems = Vec::new();
+            let mut element_max_occurs: BTreeMap<String, Option<usize>> = BTreeMap::new();
             let mut any_emptiable = min_occ == 0;
             for child in &branch_node.children {
-                let (c_elems, _, c_empty) = inspect_choice_branch(child, depth + 1);
-                for e in c_elems {
+                let c = inspect_choice_branch(child, depth + 1);
+                for e in c.elements {
                     if !elems.contains(&e) {
                         elems.push(e);
                     }
                 }
-                if c_empty {
+                for (k, c_max) in c.element_max_occurs {
+                    let scaled_max = mul_max_occurs(max_occ, c_max);
+                    element_max_occurs
+                        .entry(k)
+                        .and_modify(|v| *v = max_of_max_occurs(*v, scaled_max))
+                        .or_insert(scaled_max);
+                }
+                if c.emptiable {
                     any_emptiable = true;
                 }
             }
-            (elems, Vec::new(), any_emptiable)
+            ChoiceBranchInfo {
+                elements: elems,
+                required_when_selected: Vec::new(),
+                element_min_occurs: BTreeMap::new(),
+                element_max_occurs,
+                emptiable: any_emptiable,
+            }
         }
-        "any" => (Vec::new(), Vec::new(), min_occ == 0),
-        _ => (Vec::new(), Vec::new(), true),
+        "any" => ChoiceBranchInfo::empty(min_occ == 0),
+        _ => ChoiceBranchInfo::empty(true),
     }
 }
 
@@ -1512,13 +1599,14 @@ fn collect_compositor_particles<'a>(
                 ) {
                     continue;
                 }
-                let (branch_elems, branch_reqs, branch_emptiable) =
-                    inspect_choice_branch(child, depth + 1);
-                if !branch_elems.is_empty() {
+                let branch_info = inspect_choice_branch(child, depth + 1);
+                if !branch_info.elements.is_empty() {
                     branches.push(XsdChoiceBranch {
-                        elements: branch_elems,
-                        required_when_selected: branch_reqs,
-                        emptiable: branch_emptiable,
+                        elements: branch_info.elements,
+                        required_when_selected: branch_info.required_when_selected,
+                        element_min_occurs: branch_info.element_min_occurs,
+                        element_max_occurs: branch_info.element_max_occurs,
+                        emptiable: branch_info.emptiable,
                     });
                 }
 
@@ -2425,27 +2513,81 @@ fn close_element(
         if !spec.choice_groups.is_empty() {
             for group in &spec.choice_groups {
                 let mut distinct_selected: usize = 0;
-                let mut total_selections: usize = 0;
+                let mut total_min_selections: usize = 0;
+                let mut total_max_selections: usize = 0;
                 let any_emptiable = group.branches.iter().any(|b| b.emptiable);
 
                 for branch in &group.branches {
-                    let branch_hits = branch
+                    let branch_present = branch
                         .elements
                         .iter()
-                        .map(|e| counts.get(e).copied().unwrap_or(0))
-                        .max()
-                        .unwrap_or(0);
-                    if branch_hits > 0 {
+                        .any(|e| counts.get(e).copied().unwrap_or(0) > 0);
+                    if branch_present {
                         distinct_selected = distinct_selected.saturating_add(1);
-                        total_selections = total_selections.saturating_add(branch_hits);
+
+                        // A single selection of this branch permits each element `e` up to
+                        // `per_branch_max` times; only repetitions beyond `per_branch_max`
+                        // require additional selections of the enclosing `xs:choice`.
+                        let mut branch_min_sel: usize = 1;
+                        for e in &branch.elements {
+                            let c = counts.get(e).copied().unwrap_or(0);
+                            if c > 0 {
+                                let per_branch_max =
+                                    branch.element_max_occurs.get(e).copied().unwrap_or(Some(1));
+                                let needed = match per_branch_max {
+                                    Some(0) => c,
+                                    Some(limit) => c.div_ceil(limit),
+                                    None => 1,
+                                };
+                                if needed > branch_min_sel {
+                                    branch_min_sel = needed;
+                                }
+                            }
+                        }
+                        total_min_selections = total_min_selections.saturating_add(branch_min_sel);
+
+                        let branch_max_sel: usize = if branch.required_when_selected.is_empty() {
+                            branch
+                                .elements
+                                .iter()
+                                .map(|e| counts.get(e).copied().unwrap_or(0))
+                                .sum::<usize>()
+                                .max(branch_min_sel)
+                        } else {
+                            branch
+                                .required_when_selected
+                                .iter()
+                                .map(|req| {
+                                    let c = counts.get(req).copied().unwrap_or(0);
+                                    let per_branch_min = branch
+                                        .element_min_occurs
+                                        .get(req)
+                                        .copied()
+                                        .unwrap_or(1)
+                                        .max(1);
+                                    c / per_branch_min
+                                })
+                                .min()
+                                .unwrap_or(0)
+                        };
+                        total_max_selections = total_max_selections.saturating_add(branch_max_sel);
+
                         for req_in_branch in &branch.required_when_selected {
-                            if counts.get(req_in_branch).copied().unwrap_or(0) == 0 {
+                            let per_branch_min = branch
+                                .element_min_occurs
+                                .get(req_in_branch)
+                                .copied()
+                                .unwrap_or(1)
+                                .max(1);
+                            let required_total = per_branch_min.saturating_mul(branch_min_sel);
+                            let actual = counts.get(req_in_branch).copied().unwrap_or(0);
+                            if actual < required_total {
                                 violations.push(XsdViolation {
                                     xml_path: current_path.clone(),
                                     target: req_in_branch.clone(),
                                     code: "MISSING_REQUIRED_CHILD".to_owned(),
                                     message: format!(
-                                        "selected xs:choice branch requires child '<{req_in_branch}>' under '{current_path}'"
+                                        "selected xs:choice branch requires child '<{req_in_branch}>' ({actual} < {required_total}) under '{current_path}'"
                                     ),
                                 });
                             }
@@ -2453,13 +2595,16 @@ fn close_element(
                     }
                 }
 
-                if group.min_occurs >= 1 && !any_emptiable && total_selections < group.min_occurs {
+                if group.min_occurs >= 1
+                    && !any_emptiable
+                    && total_max_selections < group.min_occurs
+                {
                     violations.push(XsdViolation {
                         xml_path: current_path.clone(),
                         target: end_name.to_owned(),
                         code: "CHOICE_VIOLATION".to_owned(),
                         message: format!(
-                            "required xs:choice under '{current_path}' selected {total_selections} time(s), expected >= {}",
+                            "required xs:choice under '{current_path}' selected {total_max_selections} time(s), expected >= {}",
                             group.min_occurs
                         ),
                     });
@@ -2474,14 +2619,14 @@ fn close_element(
                         ),
                     });
                 } else if let Some(max_occ) = group.max_occurs
-                    && total_selections > max_occ
+                    && total_min_selections > max_occ
                 {
                     violations.push(XsdViolation {
                         xml_path: current_path.clone(),
                         target: end_name.to_owned(),
                         code: "CHOICE_VIOLATION".to_owned(),
                         message: format!(
-                            "xs:choice under '{current_path}' selected {total_selections} time(s), exceeding maxOccurs={max_occ}"
+                            "xs:choice under '{current_path}' selected {total_min_selections} time(s), exceeding maxOccurs={max_occ}"
                         ),
                     });
                 }

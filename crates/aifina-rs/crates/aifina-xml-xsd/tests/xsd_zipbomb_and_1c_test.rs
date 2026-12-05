@@ -829,6 +829,61 @@ fn offline_xsd_compiler_enforces_named_types_refs_restrictions_max_occurs_and_un
         AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
     );
 
+    // Round 3 Major 2: xs:choice with maxOccurs="1" whose selected branch allows maxOccurs="2"
+    // MUST accept two <A/> elements in a row while still rejecting <A/><A/><A/> and <A/><B/>.
+    let repeat_branch_xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="PickRepeat">
+    <xs:complexType>
+      <xs:choice minOccurs="1" maxOccurs="1">
+        <xs:element name="A" type="xs:string" minOccurs="1" maxOccurs="2"/>
+        <xs:element name="B" type="xs:string" minOccurs="1" maxOccurs="1"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let rep_schema = compile_raw_xsd_bytes(repeat_branch_xsd).map_err(|e| e.to_string())?;
+    let mut rep_cat = XsdCatalogPack::default();
+    rep_cat
+        .schemas
+        .insert("PICK_REPEAT@1.0".to_owned(), rep_schema);
+    let rep_opts = XsdValidationOptions {
+        schema_key: Some("PICK_REPEAT@1.0".to_owned()),
+        extract_cells: false,
+    };
+
+    let two_a = validate_xml_xsd(
+        b"<?xml version=\"1.0\"?><PickRepeat><A>1</A><A>2</A></PickRepeat>",
+        &rep_cat,
+        &rep_opts,
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(two_a.valid);
+
+    let three_a = validate_xml_xsd(
+        b"<?xml version=\"1.0\"?><PickRepeat><A>1</A><A>2</A><A>3</A></PickRepeat>",
+        &rep_cat,
+        &rep_opts,
+    )
+    .err()
+    .ok_or_else(|| "three <A/> elements must violate branch maxOccurs=2".to_owned())?;
+    assert_eq!(
+        three_a.ffi_status_code(),
+        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
+    );
+
+    let mixed_ab = validate_xml_xsd(
+        b"<?xml version=\"1.0\"?><PickRepeat><A>1</A><B>2</B></PickRepeat>",
+        &rep_cat,
+        &rep_opts,
+    )
+    .err()
+    .ok_or_else(|| "mixing <A/> and <B/> must violate choice maxOccurs=1".to_owned())?;
+    assert_eq!(
+        mixed_ab.ffi_status_code(),
+        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
+    );
+
     Ok(())
 }
 

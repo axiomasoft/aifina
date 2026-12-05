@@ -1205,6 +1205,7 @@ struct StagingTxn<'a> {
     published: Vec<(PathBuf, Option<PathBuf>)>,
     created_dirs: Vec<PathBuf>,
     committed: bool,
+    preserve_tmp_dir: bool,
 }
 
 impl<'a> StagingTxn<'a> {
@@ -1225,6 +1226,7 @@ impl<'a> StagingTxn<'a> {
             published: Vec::new(),
             created_dirs: Vec::new(),
             committed: false,
+            preserve_tmp_dir: false,
         })
     }
 
@@ -1303,7 +1305,11 @@ impl<'a> StagingTxn<'a> {
         while let Some((final_dest, backup_opt)) = self.published.pop() {
             match backup_opt {
                 Some(backup_path) => {
-                    let _ = fs::rename(&backup_path, &final_dest);
+                    if fs::rename(&backup_path, &final_dest).is_err() {
+                        // Preserve `tmp_dir` and its `.backup` contents so the original file is
+                        // never destroyed if the reverse rename fails.
+                        self.preserve_tmp_dir = true;
+                    }
                 }
                 None => {
                     let _ = fs::remove_file(&final_dest);
@@ -1313,7 +1319,9 @@ impl<'a> StagingTxn<'a> {
         while let Some(dir) = self.created_dirs.pop() {
             let _ = fs::remove_dir(&dir);
         }
-        let _ = fs::remove_dir_all(&self.tmp_dir);
+        if !self.preserve_tmp_dir {
+            let _ = fs::remove_dir_all(&self.tmp_dir);
+        }
     }
 
     fn commit(mut self) -> Result<(), XmlXsdError> {
@@ -1384,12 +1392,22 @@ impl<'a> StagingTxn<'a> {
             };
 
             if let Err(err) = fs::rename(&temp_path, &final_dest) {
-                if let Some(ref bak) = backup_path {
-                    let _ = fs::rename(bak, &final_dest);
+                if let Some(ref bak) = backup_path
+                    && fs::rename(bak, &final_dest).is_err()
+                {
+                    self.preserve_tmp_dir = true;
                 }
                 self.rollback();
+                let backup_note = if self.preserve_tmp_dir {
+                    format!(
+                        " (rollback restore failed; backup preserved in '{}')",
+                        self.tmp_dir.display()
+                    )
+                } else {
+                    String::new()
+                };
                 return Err(XmlXsdError::AfmigContainerInvalid(format!(
-                    "failed to atomically commit '{rel_path}' into staging: {err}"
+                    "failed to atomically commit '{rel_path}' into staging: {err}{backup_note}"
                 )));
             }
 
@@ -1883,6 +1901,53 @@ mod tests {
         // Invalid UTF-8 rejected.
         let mut bad_utf8 = StreamingNdjsonValidator::new();
         assert!(bad_utf8.feed(b"{\"a\":\"\xFF\"}\n", "bad.jsonl").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn staging_txn_rollback_preserves_tmp_dir_backup_when_restore_rename_fails()
+    -> Result<(), String> {
+        let base = std::env::temp_dir().join(format!(
+            "afmig_rollback_preserve_test_{}_{}",
+            std::process::id(),
+            STAGING_TXN_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+        let orig_dir = base.join("sub");
+        fs::create_dir_all(&orig_dir).map_err(|e| e.to_string())?;
+        let final_dest = orig_dir.join("data.jsonl");
+        let original_payload = b"{\"original\":true}\n";
+        fs::write(&final_dest, original_payload).map_err(|e| e.to_string())?;
+
+        let (tmp_dir_path, backup_path) = {
+            let mut txn = StagingTxn::begin(&base).map_err(|e| e.to_string())?;
+            let backup_dir = txn.tmp_dir.join(".backup");
+            fs::create_dir(&backup_dir).map_err(|e| e.to_string())?;
+            let bak = backup_dir.join("orig_0.bak");
+            fs::rename(&final_dest, &bak).map_err(|e| e.to_string())?;
+            // Simulate a non-empty directory occupying `final_dest` so reverse `fs::rename` fails.
+            fs::create_dir(&final_dest).map_err(|e| e.to_string())?;
+            fs::write(final_dest.join("blocker"), b"x").map_err(|e| e.to_string())?;
+            txn.published.push((final_dest.clone(), Some(bak.clone())));
+
+            let saved_tmp = txn.tmp_dir.clone();
+            txn.rollback();
+            assert!(
+                txn.preserve_tmp_dir,
+                "rollback must record failure when backup rename fails"
+            );
+            (saved_tmp, bak)
+            // `txn` drops here and calls `rollback()` a second time; backup MUST still survive!
+        };
+
+        assert!(
+            tmp_dir_path.exists(),
+            "tmp_dir with backup must NOT be deleted when rollback rename fails"
+        );
+        let recovered = fs::read(&backup_path).map_err(|e| e.to_string())?;
+        assert_eq!(recovered.as_slice(), original_payload);
+
+        let _ = fs::remove_dir_all(&base);
         Ok(())
     }
 }

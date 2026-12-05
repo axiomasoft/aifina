@@ -1611,12 +1611,20 @@ fn verify_signed_rfc6960_ocsp(
 // ============================================================================
 
 fn extract_attr_value_bytes(attr: &Attribute) -> Result<Vec<u8>, CryptoGostError> {
-    let first = attr.values.iter().next().ok_or_else(|| {
+    let mut iter = attr.values.iter();
+    let first = iter.next().ok_or_else(|| {
         CryptoGostError::CadesTspOcspInvalid(format!(
             "unsigned attribute {} has no value",
             attr.oid
         ))
     })?;
+    if iter.next().is_some() {
+        return Err(CryptoGostError::CadesTspOcspInvalid(format!(
+            "unsigned attribute {} must have a unique value, found {}",
+            attr.oid,
+            attr.values.len()
+        )));
+    }
     let der_bytes = first.to_der().map_err(|e| {
         CryptoGostError::CadesTspOcspInvalid(format!("unsigned attribute DER error: {e}"))
     })?;
@@ -1626,6 +1634,54 @@ fn extract_attr_value_bytes(attr: &Attribute) -> Result<Vec<u8>, CryptoGostError
     } else {
         Ok(der_bytes)
     }
+}
+
+fn find_unique_attr<'a>(
+    attrs: &'a [Attribute],
+    oid: &str,
+    label: &str,
+) -> Result<&'a Attribute, CryptoGostError> {
+    let mut matches = attrs.iter().filter(|a| a.oid.to_string() == oid);
+    let first = matches.next().ok_or_else(|| {
+        CryptoGostError::CadesTspOcspInvalid(format!("existing CAdES container missing {label}"))
+    })?;
+    if matches.next().is_some() {
+        return Err(CryptoGostError::CadesTspOcspInvalid(format!(
+            "existing CAdES container contains duplicate {label} ({oid}) attributes"
+        )));
+    }
+    Ok(first)
+}
+
+fn find_optional_unique_attr<'a>(
+    attrs: &'a [Attribute],
+    oid: &str,
+    label: &str,
+) -> Result<Option<&'a Attribute>, CryptoGostError> {
+    let mut matches = attrs.iter().filter(|a| a.oid.to_string() == oid);
+    let Some(first) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.next().is_some() {
+        return Err(CryptoGostError::CadesTspOcspInvalid(format!(
+            "existing CAdES container contains duplicate {label} ({oid}) attributes"
+        )));
+    }
+    Ok(Some(first))
+}
+
+fn is_cades_proof_oid(oid: &str) -> bool {
+    matches!(
+        oid,
+        OID_SIGNATURE_TIMESTAMP_TOKEN
+            | OID_COMPLETE_CERT_REFS
+            | OID_COMPLETE_REVOCATION_REFS
+            | OID_CERT_VALUES
+            | OID_REVOCATION_VALUES
+            | OID_ESC_TIMESTAMP
+            | OID_ARCHIVE_TIMESTAMP_V3
+            | OID_ATS_HASH_INDEX_V3
+    )
 }
 
 /// Verifies a client detached `CAdES-BES` (or already-enhanced `CAdES-X Long Type 1` / `CAdES-A`)
@@ -1714,15 +1770,12 @@ pub fn enhance_cades(
         // --------------------------------------------------------------------
         unsigned_list = existing_unsigned_attrs.clone();
 
-        // Extract and verify the preserved signatureTimeStampToken.
-        let sig_ts_attr = unsigned_list
-            .iter()
-            .find(|a| a.oid.to_string() == OID_SIGNATURE_TIMESTAMP_TOKEN)
-            .ok_or_else(|| {
-                CryptoGostError::CadesTspOcspInvalid(
-                    "existing CAdES container missing signatureTimeStampToken".to_owned(),
-                )
-            })?;
+        // Extract and verify the unique preserved signatureTimeStampToken.
+        let sig_ts_attr = find_unique_attr(
+            &unsigned_list,
+            OID_SIGNATURE_TIMESTAMP_TOKEN,
+            "signatureTimeStampToken",
+        )?;
         let sig_ts_bytes = extract_attr_value_bytes(sig_ts_attr)?;
         let verified_sig_ts = verify_signed_rfc3161_token(
             &sig_ts_bytes,
@@ -1749,15 +1802,8 @@ pub fn enhance_cades(
             ))
         })?;
 
-        // Extract & verify preserved OCSP revocation value.
-        let rev_attr = unsigned_list
-            .iter()
-            .find(|a| a.oid.to_string() == OID_REVOCATION_VALUES)
-            .ok_or_else(|| {
-                CryptoGostError::CadesTspOcspInvalid(
-                    "existing CAdES container missing revocationValues".to_owned(),
-                )
-            })?;
+        // Extract & verify the unique preserved OCSP revocation value.
+        let rev_attr = find_unique_attr(&unsigned_list, OID_REVOCATION_VALUES, "revocationValues")?;
         latest_revocation_der = extract_attr_value_bytes(rev_attr)?;
         ocsp_status = verify_signed_rfc6960_ocsp(
             &latest_revocation_der,
@@ -1768,11 +1814,10 @@ pub fn enhance_cades(
             t_sig_unix,
         )?;
 
-        // Collect existing certificates (signer + existing certValues) and full pool (+ new chain certs).
+        // Collect existing certificates (signer + optional unique existing certValues) and full pool (+ new chain certs).
         let mut existing_certs_der = vec![verified.signer_cert_der.clone()];
-        if let Some(cv_attr) = unsigned_list
-            .iter()
-            .find(|a| a.oid.to_string() == OID_CERT_VALUES)
+        if let Some(cv_attr) =
+            find_optional_unique_attr(&unsigned_list, OID_CERT_VALUES, "certValues")?
         {
             let cv_bytes = extract_attr_value_bytes(cv_attr)?;
             for c in unpack_length_prefixed(&cv_bytes) {
@@ -1788,15 +1833,12 @@ pub fn enhance_cades(
             }
         }
 
-        // Verify preserved certificateRefs and revocationRefs bind to existing certValues & OCSP.
-        let cert_refs_attr = unsigned_list
-            .iter()
-            .find(|a| a.oid.to_string() == OID_COMPLETE_CERT_REFS)
-            .ok_or_else(|| {
-                CryptoGostError::CadesTspOcspInvalid(
-                    "existing CAdES container missing completeCertificateRefs".to_owned(),
-                )
-            })?;
+        // Verify unique preserved certificateRefs and revocationRefs bind to existing certValues & OCSP.
+        let cert_refs_attr = find_unique_attr(
+            &unsigned_list,
+            OID_COMPLETE_CERT_REFS,
+            "completeCertificateRefs",
+        )?;
         let cert_refs_bytes = extract_attr_value_bytes(cert_refs_attr)?;
         let expected_cert_refs = build_hash_list_octets(&existing_certs_der);
         if !bool::from(cert_refs_bytes.as_slice().ct_eq(&expected_cert_refs)) {
@@ -1805,14 +1847,11 @@ pub fn enhance_cades(
             ));
         }
 
-        let rev_refs_attr = unsigned_list
-            .iter()
-            .find(|a| a.oid.to_string() == OID_COMPLETE_REVOCATION_REFS)
-            .ok_or_else(|| {
-                CryptoGostError::CadesTspOcspInvalid(
-                    "existing CAdES container missing completeRevocationRefs".to_owned(),
-                )
-            })?;
+        let rev_refs_attr = find_unique_attr(
+            &unsigned_list,
+            OID_COMPLETE_REVOCATION_REFS,
+            "completeRevocationRefs",
+        )?;
         let rev_refs_bytes = extract_attr_value_bytes(rev_refs_attr)?;
         let expected_rev_refs = streebog_256(&latest_revocation_der);
         if !bool::from(rev_refs_bytes.as_slice().ct_eq(&expected_rev_refs)) {
@@ -1822,15 +1861,9 @@ pub fn enhance_cades(
             ));
         }
 
-        // Extract & verify preserved ESC timestamp (signature, chronology, AND exact messageImprint!).
-        let esc_attr = unsigned_list
-            .iter()
-            .find(|a| a.oid.to_string() == OID_ESC_TIMESTAMP)
-            .ok_or_else(|| {
-                CryptoGostError::CadesTspOcspInvalid(
-                    "existing CAdES container missing escTimeStamp".to_owned(),
-                )
-            })?;
+        // Extract & verify unique preserved ESC timestamp (attribute uniqueness, value uniqueness,
+        // signature, chronology, AND exact messageImprint!).
+        let esc_attr = find_unique_attr(&unsigned_list, OID_ESC_TIMESTAMP, "escTimeStamp")?;
         let esc_bytes = extract_attr_value_bytes(esc_attr)?;
         let verified_esc = verify_signed_rfc3161_token(
             &esc_bytes,
@@ -2161,6 +2194,16 @@ pub fn enhance_cades(
         latest_prev_ts_unix = verified_esc.gen_time_unix;
         latest_revocation_der = ocsp_der;
 
+        // Reject any pre-existing CAdES proof unsigned attributes on the fresh enhancement path so
+        // unverified or duplicate proof attributes can never be sealed alongside newly added proofs.
+        for existing in &existing_unsigned_attrs {
+            let oid = existing.oid.to_string();
+            if is_cades_proof_oid(&oid) {
+                return Err(CryptoGostError::CadesTspOcspInvalid(format!(
+                    "fresh CAdES enhancement input already contains conflicting proof attribute {oid}"
+                )));
+            }
+        }
         // Preserve any non-conflicting existing unsigned attrs and add `.14`, `.21`, `.22`, `.23`, `.24`, `.25`.
         unsigned_list = existing_unsigned_attrs;
         unsigned_list.push(make_raw_der_attr(

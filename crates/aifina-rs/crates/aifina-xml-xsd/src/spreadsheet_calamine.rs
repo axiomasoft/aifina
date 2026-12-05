@@ -172,7 +172,7 @@ fn canonicalize_decimal_literal(raw: &str) -> Result<String, XmlXsdError> {
                 "invalid scientific exponent in numeric cell '{s}': {err}"
             ))
         })?;
-        if parsed_exp.abs() > 1_000 {
+        if parsed_exp.unsigned_abs() > 1_000 {
             return Err(XmlXsdError::XmlMalformedOrEncoding(format!(
                 "numeric cell '{s}' exponent exceeds exact decimal precision bounds without rounding"
             )));
@@ -227,7 +227,7 @@ fn canonicalize_decimal_literal(raw: &str) -> Result<String, XmlXsdError> {
 
     let sign_len = usize::from(negative);
     let rendered_len = if point_pos <= 0 {
-        let leading_frac_zeros = usize::try_from(-point_pos).unwrap_or(usize::MAX);
+        let leading_frac_zeros = usize::try_from(point_pos.unsigned_abs()).unwrap_or(usize::MAX);
         sign_len
             .saturating_add(2)
             .saturating_add(leading_frac_zeros)
@@ -252,7 +252,7 @@ fn canonicalize_decimal_literal(raw: &str) -> Result<String, XmlXsdError> {
     }
     if point_pos <= 0 {
         out.push_str("0.");
-        let zeros = usize::try_from(-point_pos).unwrap_or(0);
+        let zeros = usize::try_from(point_pos.unsigned_abs()).unwrap_or(0);
         for _ in 0..zeros {
             out.push('0');
         }
@@ -1614,9 +1614,10 @@ fn prescreen_biff_stream(
 
         if rec_id == 0x0085 && payload.len() >= 6 {
             let lb_ply_pos = usize::try_from(read_u32_le(payload, 0).unwrap_or(0)).unwrap_or(0);
-            let sheet_type = payload[5];
-            // 0x00 = Worksheet or dialog sheet
-            if sheet_type == 0x00 && lb_ply_pos < biff.len() {
+            // `calamine` iterates every recognized BoundSheet type (0x00 Worksheet, 0x01 MacroSheet,
+            // 0x02 ChartSheet, 0x06 Vba) and reserves memory on `DIMENSIONS` (0x0200) before
+            // returning control; prescreen every BoundSheet offset regardless of sheet type.
+            if lb_ply_pos < biff.len() {
                 sheet_offsets.push(lb_ply_pos);
             }
         } else if rec_id == 0x000A {
@@ -1928,4 +1929,70 @@ pub fn parse_calamine_to_ndjson(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push_biff_rec(buf: &mut Vec<u8>, rec_id: u16, payload: &[u8]) {
+        buf.extend_from_slice(&rec_id.to_le_bytes());
+        buf.extend_from_slice(&(u16::try_from(payload.len()).unwrap_or(0)).to_le_bytes());
+        buf.extend_from_slice(payload);
+    }
+
+    #[test]
+    fn canonicalize_decimal_rejects_i64_min_exponent_without_panic() -> Result<(), String> {
+        let literal = format!("1e{}", i64::MIN);
+        let err = canonicalize_decimal_literal(&literal)
+            .err()
+            .ok_or_else(|| {
+                "i64::MIN exponent must return import error rather than panic".to_owned()
+            })?;
+        assert!(matches!(err, XmlXsdError::XmlMalformedOrEncoding(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn prescreen_biff_checks_dimensions_for_all_bound_sheet_types() -> Result<(), String> {
+        for sheet_type in [0x00u8, 0x01u8, 0x02u8, 0x06u8] {
+            let mut biff = Vec::new();
+            // Workbook globals BOF (0x0809, BIFF8)
+            push_biff_rec(&mut biff, 0x0809, &[0x00, 0x06, 0x05, 0x00, 0, 0, 0, 0]);
+            // Placeholder BoundSheet8 (0x0085): 4-byte offset + 1-byte vis + 1-byte sheet_type + short name "S"
+            let bs_offset_pos = biff.len() + 4;
+            push_biff_rec(
+                &mut biff,
+                0x0085,
+                &[0, 0, 0, 0, 0x00, sheet_type, 0x01, 0x00, b'S'],
+            );
+            // Globals EOF (0x000A)
+            push_biff_rec(&mut biff, 0x000A, &[]);
+
+            // Patch BoundSheet lbPlyPos to the sheet substream offset.
+            let sheet_start = u32::try_from(biff.len()).unwrap_or(0);
+            biff[bs_offset_pos..bs_offset_pos + 4].copy_from_slice(&sheet_start.to_le_bytes());
+
+            // Sheet substream BOF + oversized DIMENSIONS (60_000 rows x 100 cols = 6_000_000 cells) + EOF
+            push_biff_rec(&mut biff, 0x0809, &[0x00, 0x06, 0x10, 0x00, 0, 0, 0, 0]);
+            let mut dim = [0u8; 14];
+            dim[0..4].copy_from_slice(&0u32.to_le_bytes());
+            dim[4..8].copy_from_slice(&60_000u32.to_le_bytes());
+            dim[8..10].copy_from_slice(&0u16.to_le_bytes());
+            dim[10..12].copy_from_slice(&100u16.to_le_bytes());
+            push_biff_rec(&mut biff, 0x0200, &dim);
+            push_biff_rec(&mut biff, 0x000A, &[]);
+
+            let err = prescreen_biff_stream(&biff, 1_000, 10_000)
+                .err()
+                .ok_or_else(|| {
+                    "oversized DIMENSIONS must be rejected for every BoundSheet type".to_owned()
+                })?;
+            assert!(
+                matches!(err, XmlXsdError::ZipBombOrPathTraversal(_)),
+                "sheet_type=0x{sheet_type:02x} returned unexpected error: {err:?}"
+            );
+        }
+        Ok(())
+    }
 }

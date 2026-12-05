@@ -13,6 +13,7 @@
 use cms::content_info::ContentInfo;
 use cms::signed_data::{SignedData, SignerInfos};
 use der::asn1::SetOfVec;
+use der::oid::ObjectIdentifier;
 use der::{Any, Decode, Encode};
 use encoding_rs::WINDOWS_1251;
 use x509_cert::attr::Attribute;
@@ -871,6 +872,127 @@ fn cades_bes_to_x_long_type_1_and_cades_a_restamp_with_signed_tsp_ocsp() -> Resu
     })?;
     assert_eq!(
         err_foreign_arch.ffi_status_code(),
+        AIFINA_RS_ERR_CADES_TSP_OCSP_INVALID
+    );
+
+    // 8c. Round 3 Blocker: Duplicate ESC attribute (valid ESC + unverified extra ESC attribute)
+    //     MUST be rejected before archival renewal so the unverified stamp is never sealed.
+    let dup_esc_xlong = {
+        let ci = ContentInfo::from_der(&xlong.enhanced_cades_der).map_err(|e| e.to_string())?;
+        let mut sd = SignedData::from_der(&ci.content.to_der().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let mut new_signers = SetOfVec::new();
+        for mut si in sd.signer_infos.0.into_vec() {
+            if let Some(uas) = si.unsigned_attrs.take() {
+                let mut new_uas = SetOfVec::new();
+                for attr in uas.into_vec() {
+                    new_uas.insert(attr).map_err(|e| e.to_string())?;
+                }
+                let val = Any::from_der(&foreign_esc).map_err(|e| e.to_string())?;
+                let mut set = SetOfVec::new();
+                set.insert(val).map_err(|e| e.to_string())?;
+                new_uas
+                    .insert(Attribute {
+                        oid: ObjectIdentifier::new_unwrap(OID_ESC_TIMESTAMP),
+                        values: set,
+                    })
+                    .map_err(|e| e.to_string())?;
+                si.unsigned_attrs = Some(new_uas);
+            }
+            new_signers.insert(si).map_err(|e| e.to_string())?;
+        }
+        sd.signer_infos = SignerInfos(new_signers);
+        let sd_der = sd.to_der().map_err(|e| e.to_string())?;
+        ContentInfo {
+            content_type: ci.content_type,
+            content: Any::from_der(&sd_der).map_err(|e| e.to_string())?,
+        }
+        .to_der()
+        .map_err(|e| e.to_string())?
+    };
+    let prev_attrs_dup = extract_unsigned_ders(&dup_esc_xlong)?;
+    let (_, ats_dup_imprint) =
+        compute_ats_hash_index_v3_imprint(&doc_win1251, &all_certs, &ocsp_der, &prev_attrs_dup)
+            .map_err(|e| e.to_string())?;
+    let fresh_arch_dup = build_rfc3161_timestamp_token_der(
+        &ats_dup_imprint,
+        3005,
+        arch_ts_1_unix,
+        &tsa_cert,
+        &tsa_kp,
+        &[],
+    )
+    .map_err(|e| e.to_string())?;
+    let mut bundle_dup = bundle_t1.clone();
+    bundle_dup.archive_tsp_der_hex = Some(hex::encode(&fresh_arch_dup));
+    let err_dup_esc = enhance_cades(
+        &doc_win1251,
+        &dup_esc_xlong,
+        &bundle_dup,
+        CadesTargetProfile::CadesAArchiveV3,
+    )
+    .err()
+    .ok_or_else(|| "archival renewal with duplicate escTimeStamp attribute must fail".to_owned())?;
+    assert_eq!(
+        err_dup_esc.ffi_status_code(),
+        AIFINA_RS_ERR_CADES_TSP_OCSP_INVALID
+    );
+
+    // 8d. Round 3 Blocker: Multi-valued ESC attribute (valid ESC + extra unverified value in SET)
+    //     MUST be rejected before archival renewal.
+    let multival_esc_xlong = {
+        let ci = ContentInfo::from_der(&xlong.enhanced_cades_der).map_err(|e| e.to_string())?;
+        let mut sd = SignedData::from_der(&ci.content.to_der().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let mut new_signers = SetOfVec::new();
+        for mut si in sd.signer_infos.0.into_vec() {
+            if let Some(uas) = si.unsigned_attrs.take() {
+                let mut new_uas = SetOfVec::new();
+                for mut attr in uas.into_vec() {
+                    if attr.oid.to_string() == OID_ESC_TIMESTAMP {
+                        let extra = Any::from_der(&foreign_esc).map_err(|e| e.to_string())?;
+                        attr.values.insert(extra).map_err(|e| e.to_string())?;
+                    }
+                    new_uas.insert(attr).map_err(|e| e.to_string())?;
+                }
+                si.unsigned_attrs = Some(new_uas);
+            }
+            new_signers.insert(si).map_err(|e| e.to_string())?;
+        }
+        sd.signer_infos = SignerInfos(new_signers);
+        let sd_der = sd.to_der().map_err(|e| e.to_string())?;
+        ContentInfo {
+            content_type: ci.content_type,
+            content: Any::from_der(&sd_der).map_err(|e| e.to_string())?,
+        }
+        .to_der()
+        .map_err(|e| e.to_string())?
+    };
+    let prev_attrs_mv = extract_unsigned_ders(&multival_esc_xlong)?;
+    let (_, ats_mv_imprint) =
+        compute_ats_hash_index_v3_imprint(&doc_win1251, &all_certs, &ocsp_der, &prev_attrs_mv)
+            .map_err(|e| e.to_string())?;
+    let fresh_arch_mv = build_rfc3161_timestamp_token_der(
+        &ats_mv_imprint,
+        3006,
+        arch_ts_1_unix,
+        &tsa_cert,
+        &tsa_kp,
+        &[],
+    )
+    .map_err(|e| e.to_string())?;
+    let mut bundle_mv = bundle_t1;
+    bundle_mv.archive_tsp_der_hex = Some(hex::encode(&fresh_arch_mv));
+    let err_mv_esc = enhance_cades(
+        &doc_win1251,
+        &multival_esc_xlong,
+        &bundle_mv,
+        CadesTargetProfile::CadesAArchiveV3,
+    )
+    .err()
+    .ok_or_else(|| "archival renewal with multi-valued escTimeStamp must fail".to_owned())?;
+    assert_eq!(
+        err_mv_esc.ffi_status_code(),
         AIFINA_RS_ERR_CADES_TSP_OCSP_INVALID
     );
 
