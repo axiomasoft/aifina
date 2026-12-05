@@ -97,5 +97,5 @@ dart run tools/gates/verify_corpus_lock.dart --manifest=tools/statutory_harness/
 dart run tools/gates/run_tests_zero_skip.dart --packages=modules/sales-purchases-edo,modules/fixed-assets-lease,modules/tax-statutory-ru --tags=unit,sqlite,pg,property
 cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-xml-xsd -p aifina-render -p aifina-crypto-gost
 dart run tools/statutory_harness/bin/run_statutory_gate.dart --family=05_fsbu25_lease_fsbu6_28_4 --offline-xsd
-dart run tools/gates/rls_mutation_suite.dart --module=doc_edo,fa_lease,tax_ru --expect-killed=12
+dart run tools/gates/rls_mutation_suite.dart --module=doc_edo,fa_lease,tax_ru --expect-killed=14
 ```

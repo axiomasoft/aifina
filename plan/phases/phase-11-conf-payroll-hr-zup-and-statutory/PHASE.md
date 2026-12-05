@@ -89,5 +89,5 @@ dart run tools/ctx/bin/ctx.dart verify-freshness
 dart run tools/gates/run_tests_zero_skip.dart --package=configurations/conf-payroll-hr --tags=sqlite,pg,property,golden
 dart run tools/statutory_harness/bin/run_statutory_gate.dart --families=06_ndfl_5step_rksn_deductions,07_insurance_sme_4125r_it_eio,08_avg_earnings_540_fssp_99 --offline-xsd --expect-vectors=84
 dart run tools/gates/pii_ledger_leak_gate.dart
-dart run tools/gates/rls_mutation_suite.dart --expect-killed=12
+dart run tools/gates/rls_mutation_suite.dart --expect-killed=14
 ```

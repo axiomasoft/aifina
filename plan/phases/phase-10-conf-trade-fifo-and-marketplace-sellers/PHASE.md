@@ -89,5 +89,5 @@ dart run tools/ctx/bin/ctx.dart verify-freshness
 dart run tools/gates/run_tests_zero_skip.dart --packages=configurations/conf-trade-warehouse,configurations/conf-marketplace-sellers --tags=sqlite,pg,property
 cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-xml-xsd
 dart run tools/statutory_harness/bin/run_statutory_gate.dart --family=10_sellers_wb_ozon_eaeu --offline-xsd
-dart run tools/gates/rls_mutation_suite.dart --expect-killed=12
+dart run tools/gates/rls_mutation_suite.dart --expect-killed=14
 ```

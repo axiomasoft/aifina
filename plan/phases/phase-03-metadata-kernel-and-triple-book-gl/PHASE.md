@@ -92,5 +92,5 @@ test -z "$(git status --porcelain)"
 dart run tools/gates/canary_lint_gate.dart --expect=17
 dart run tools/ctx/bin/ctx.dart verify-freshness
 dart run tools/gates/run_tests_zero_skip.dart --packages=modules/core-org-parties,modules/ledger-accounting,configurations/conf-payroll-hr --tags=sqlite,pg,property
-dart run tools/gates/rls_mutation_suite.dart --expect-killed=12
+dart run tools/gates/rls_mutation_suite.dart --expect-killed=14
 ```

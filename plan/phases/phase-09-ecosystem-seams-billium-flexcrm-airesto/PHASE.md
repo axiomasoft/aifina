@@ -84,5 +84,5 @@ npm --prefix apps/aifina-web-embed test
 dart run tools/gates/verify_web_embed_budget.dart --embed-dist=apps/aifina-web-embed/dist --max-brotli-bytes=25600 --max-cold-tti-ms=100
 dart run tools/gates/run_tests_zero_skip.dart --packages=packages/aifina_seams,configurations/conf-resto --tags=sqlite,pg,property
 dart run tools/statutory_harness/bin/run_statutory_gate.dart --family=12_cross_lang_jcs_billium_seams --offline-xsd
-dart run tools/gates/rls_mutation_suite.dart --expect-killed=12
+dart run tools/gates/rls_mutation_suite.dart --expect-killed=14
 ```

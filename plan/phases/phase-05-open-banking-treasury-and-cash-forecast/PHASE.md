@@ -94,5 +94,5 @@ dart run tools/gates/verify_corpus_lock.dart --manifest=tools/statutory_harness/
 cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-xml-xsd --test bank_1c_and_iso20022_tests
 dart run tools/gates/run_tests_zero_skip.dart --package=modules/bank-treasury --tags=unit,sqlite,pg,property
 dart run tools/statutory_harness/bin/run_statutory_gate.dart --family=09_acquiring_57_03_vat22_sbp --offline-xsd
-dart run tools/gates/rls_mutation_suite.dart --module=bnk_trs --expect-killed=12
+dart run tools/gates/rls_mutation_suite.dart --module=bnk_trs --expect-killed=14
 ```

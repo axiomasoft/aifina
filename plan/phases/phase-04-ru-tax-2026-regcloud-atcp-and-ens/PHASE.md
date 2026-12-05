@@ -103,5 +103,5 @@ dart run tools/gates/verify_corpus_lock.dart --manifest=tools/statutory_harness/
 dart run tools/statutory_harness/bin/run_statutory_gate.dart --up-to-phase=P04 --dbs=sqlite,pg
 dart run tools/gates/run_tests_zero_skip.dart --packages=modules/tax-statutory-ru,apps/regcloud-publisher --tags=sqlite,pg,property
 dart run tools/gates/mutation_runner.dart --package=modules/tax-statutory-ru --min-kill-score=90.0
-dart run tools/gates/rls_mutation_suite.dart --expect-killed=12
+dart run tools/gates/rls_mutation_suite.dart --expect-killed=14
 ```
