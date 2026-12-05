@@ -240,13 +240,8 @@ struct ZipEntryRecord {
 }
 
 enum OutputTarget {
-    File {
-        writer: BufWriter<File>,
-        path: PathBuf,
-    },
-    InMemory {
-        chunk: Vec<u8>,
-    },
+    File { writer: BufWriter<File> },
+    InMemory { chunk: Vec<u8> },
 }
 
 struct CountingSink {
@@ -255,8 +250,8 @@ struct CountingSink {
 }
 
 impl CountingSink {
-    fn new_file(path: PathBuf) -> Result<Self, RenderError> {
-        let file = File::create(&path).map_err(|err| {
+    fn new_file(path: &Path) -> Result<Self, RenderError> {
+        let file = File::create(path).map_err(|err| {
             RenderError::XlsxStreamIoFailed(format!(
                 "failed to create output file '{}': {err}",
                 path.display()
@@ -265,7 +260,6 @@ impl CountingSink {
         Ok(Self {
             target: OutputTarget::File {
                 writer: BufWriter::with_capacity(FILE_BUF_CAP, file),
-                path,
             },
             bytes_written: 0,
         })
@@ -320,13 +314,6 @@ impl CountingSink {
         match &self.target {
             OutputTarget::File { writer, .. } => writer.capacity(),
             OutputTarget::InMemory { chunk } => chunk.capacity(),
-        }
-    }
-
-    fn cleanup_on_abort(self) {
-        if let OutputTarget::File { writer, path } = self.target {
-            drop(writer);
-            let _ = remove_file(path);
         }
     }
 }
@@ -400,6 +387,7 @@ pub struct AifinaRsXlsxWriter {
     entries: Vec<ZipEntryRecord>,
     sheet_local_header_offset: u64,
     sheet_stream: Option<HashedDeflateStream>,
+    abort_unlink_path: Option<PathBuf>,
     current_excel_row: u32,
     rows_written: u64,
     row_scratch: String,
@@ -421,11 +409,30 @@ impl AifinaRsXlsxWriter {
             .map_err(|err| RenderError::InvalidJcsInput(format!("invalid workbook spec: {err}")))?;
         validate_workbook_spec(&spec)?;
 
-        let mut sink = match nullable_output_path {
-            Some(path) => CountingSink::new_file(path.to_path_buf())?,
-            None => CountingSink::new_in_memory(),
+        let (sink, abort_unlink_path) = match nullable_output_path {
+            Some(path) => {
+                let sink = CountingSink::new_file(path)?;
+                (sink, Some(path.to_path_buf()))
+            }
+            None => (CountingSink::new_in_memory(), None),
         };
 
+        match Self::begin_with_sink(spec, sink, abort_unlink_path.clone()) {
+            Ok(result) => Ok(result),
+            Err(err) => {
+                if let Some(path) = abort_unlink_path {
+                    let _ = remove_file(path);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    fn begin_with_sink(
+        spec: WorkbookSpec,
+        mut sink: CountingSink,
+        abort_unlink_path: Option<PathBuf>,
+    ) -> Result<(Self, Vec<u8>), RenderError> {
         let mut entries = Vec::with_capacity(6);
         let styles_xml = build_styles_xml();
         let styles_bytes_len = styles_xml.len();
@@ -466,15 +473,17 @@ impl AifinaRsXlsxWriter {
             styles_xml.as_bytes(),
         )?;
 
-        // Open streaming `xl/worksheets/sheet1.xml` with Local File Header (Version Needed = 45, GPBF = 0x0008).
+        // Open streaming `xl/worksheets/sheet1.xml` with ZIP64 Local File Header
+        // (`Version Needed = 45`, `GPBF = 0x0008`, `0xFFFF_FFFF` sizes + `0x0001` extra field).
         let sheet_local_header_offset = sink.bytes_written;
         write_local_file_header(
             &mut sink,
             "xl/worksheets/sheet1.xml",
             ZIP_FLAG_DATA_DESCRIPTOR,
             0,
-            0,
-            0,
+            u32::MAX,
+            u32::MAX,
+            true,
         )?;
 
         let mut stream = HashedDeflateStream::start(sink);
@@ -499,6 +508,7 @@ impl AifinaRsXlsxWriter {
             entries,
             sheet_local_header_offset,
             sheet_stream: Some(stream),
+            abort_unlink_path,
             current_excel_row: 2,
             rows_written: 0,
             row_scratch,
@@ -630,6 +640,7 @@ impl AifinaRsXlsxWriter {
         write_eocd(&mut sink, entry_count, cd_size, cd_offset)?;
 
         sink.flush()?;
+        self.abort_unlink_path = None;
         let buf_now = self.compute_buffer_footprint(sink.buffer_bytes());
         if buf_now > self.peak_buffer_bytes {
             self.peak_buffer_bytes = buf_now;
@@ -649,12 +660,15 @@ impl AifinaRsXlsxWriter {
         ))
     }
 
-    /// Aborts an in-progress XLSX export, closes buffers, and unlinks any partial file on disk.
+    /// Aborts an in-progress XLSX export, closes buffers, and unconditionally unlinks any partial file on disk.
     pub fn abort(mut self) {
-        if let Some(stream) = self.sheet_stream.take()
-            && let Ok(adapter) = stream.encoder.finish()
-        {
-            adapter.sink.cleanup_on_abort();
+        self.cleanup_partial_file();
+    }
+
+    fn cleanup_partial_file(&mut self) {
+        drop(self.sheet_stream.take());
+        if let Some(path) = self.abort_unlink_path.take() {
+            let _ = remove_file(path);
         }
     }
 
@@ -696,6 +710,12 @@ impl AifinaRsXlsxWriter {
     }
 }
 
+impl Drop for AifinaRsXlsxWriter {
+    fn drop(&mut self) {
+        self.cleanup_partial_file();
+    }
+}
+
 fn validate_workbook_spec(spec: &WorkbookSpec) -> Result<(), RenderError> {
     let trimmed = spec.sheet_name.trim();
     if trimmed.is_empty() || trimmed.chars().count() > 31 {
@@ -732,6 +752,27 @@ fn format_header_row(headers: &[String], out: &mut String) {
     out.push_str("</row>");
 }
 
+fn write_inline_str_cell(
+    out: &mut String,
+    col_idx: usize,
+    excel_row: u32,
+    style: Option<&str>,
+    escaped_text: &str,
+) {
+    out.push_str("<c r=\"");
+    push_excel_col_ref(col_idx, out);
+    push_u32(out, excel_row);
+    out.push_str("\" t=\"inlineStr\"");
+    if let Some(s) = style {
+        out.push_str(" s=\"");
+        out.push_str(s);
+        out.push('"');
+    }
+    out.push_str("><is><t>");
+    out.push_str(escaped_text);
+    out.push_str("</t></is></c>");
+}
+
 fn format_cell(
     excel_row: u32,
     col_idx: usize,
@@ -744,15 +785,8 @@ fn format_cell(
         XlsxCell::Empty => Ok(()),
         XlsxCell::Text { value } => {
             let safe = escape_xml_text(&sanitize_xml_chars(&sanitize_formula_injection(value)));
-            out.push_str("<c r=\"");
-            push_excel_col_ref(col_idx, out);
-            push_u32(out, excel_row);
             let style = if is_summary { "3" } else { "0" };
-            out.push_str("\" t=\"inlineStr\" s=\"");
-            out.push_str(style);
-            out.push_str("\"><is><t>");
-            out.push_str(&safe);
-            out.push_str("</t></is></c>");
+            write_inline_str_cell(out, col_idx, excel_row, Some(style), &safe);
             Ok(())
         }
         XlsxCell::MoneyMinor { minor } => {
@@ -766,14 +800,7 @@ fn format_cell(
                         )));
                     }
                     OverflowPolicy::InlineStrExact => {
-                        out.push_str("<c r=\"");
-                        push_excel_col_ref(col_idx, out);
-                        push_u32(out, excel_row);
-                        out.push_str("\" t=\"inlineStr\" s=\"");
-                        out.push_str(style);
-                        out.push_str("\"><is><t>");
-                        out.push_str(&formatted);
-                        out.push_str("</t></is></c>");
+                        write_inline_str_cell(out, col_idx, excel_row, Some(style), &formatted);
                         return Ok(());
                     }
                 }
@@ -797,12 +824,7 @@ fn format_cell(
                         )));
                     }
                     OverflowPolicy::InlineStrExact => {
-                        out.push_str("<c r=\"");
-                        push_excel_col_ref(col_idx, out);
-                        push_u32(out, excel_row);
-                        out.push_str("\" t=\"inlineStr\"><is><t>");
-                        push_i64(out, *value);
-                        out.push_str("</t></is></c>");
+                        write_inline_str_cell(out, col_idx, excel_row, None, &value.to_string());
                         return Ok(());
                     }
                 }
@@ -826,12 +848,18 @@ fn format_cell(
                 )));
             }
             let cached_str = format_minor_kopecks(*cached_minor);
-            if cached_minor.unsigned_abs() > MAX_SAFE_EXCEL_MINOR
-                && overflow_policy == OverflowPolicy::FailClosed
-            {
-                return Err(RenderError::XlsxLimitExceeded(format!(
-                    "subtotal cached value {cached_minor} exceeds 10^15 - 1 IEEE-754 limit"
-                )));
+            if cached_minor.unsigned_abs() > MAX_SAFE_EXCEL_MINOR {
+                match overflow_policy {
+                    OverflowPolicy::FailClosed => {
+                        return Err(RenderError::XlsxLimitExceeded(format!(
+                            "subtotal cached value {cached_minor} exceeds 10^15 - 1 IEEE-754 limit"
+                        )));
+                    }
+                    OverflowPolicy::InlineStrExact => {
+                        write_inline_str_cell(out, col_idx, excel_row, Some("3"), &cached_str);
+                        return Ok(());
+                    }
+                }
             }
             let mut col_ref = String::with_capacity(4);
             push_excel_col_ref(col_idx, &mut col_ref);
@@ -890,6 +918,7 @@ fn write_static_deflate_entry(
         crc32,
         u32::try_from(compressed_size).unwrap_or(u32::MAX),
         u32::try_from(uncompressed_size).unwrap_or(u32::MAX),
+        false,
     )?;
     sink.write_all(&compressed)?;
 
@@ -911,10 +940,12 @@ fn write_local_file_header(
     crc32: u32,
     compressed_size: u32,
     uncompressed_size: u32,
+    include_zip64_extra: bool,
 ) -> Result<(), RenderError> {
     let name_bytes = name.as_bytes();
     let name_len = u16::try_from(name_bytes.len())
         .map_err(|_| RenderError::XlsxLimitExceeded("ZIP entry name too long".to_owned()))?;
+    let extra_len: u16 = if include_zip64_extra { 20 } else { 0 };
 
     let mut hdr = [0u8; 30];
     hdr[0..4].copy_from_slice(&ZIP_LFH_SIG.to_le_bytes());
@@ -928,10 +959,21 @@ fn write_local_file_header(
     hdr[18..22].copy_from_slice(&compressed_size.to_le_bytes());
     hdr[22..26].copy_from_slice(&uncompressed_size.to_le_bytes());
     hdr[26..28].copy_from_slice(&name_len.to_le_bytes());
-    hdr[28..30].copy_from_slice(&0u16.to_le_bytes());
+    hdr[28..30].copy_from_slice(&extra_len.to_le_bytes());
 
     sink.write_all(&hdr)?;
-    sink.write_all(name_bytes)
+    sink.write_all(name_bytes)?;
+    if include_zip64_extra {
+        // PKWARE APPNOTE.TXT §4.5.3: LFH Zip64 Extended Information Extra Field (0x0001)
+        // must accompany 24-byte ZIP64 Data Descriptor (uncompressed_size=0, compressed_size=0).
+        let mut extra = [0u8; 20];
+        extra[0..2].copy_from_slice(&ZIP64_EXTRA_TAG.to_le_bytes());
+        extra[2..4].copy_from_slice(&16u16.to_le_bytes());
+        extra[4..12].copy_from_slice(&0u64.to_le_bytes());
+        extra[12..20].copy_from_slice(&0u64.to_le_bytes());
+        sink.write_all(&extra)?;
+    }
+    Ok(())
 }
 
 fn write_zip64_data_descriptor(
@@ -961,7 +1003,8 @@ fn write_central_directory_header(
         0
     };
 
-    let needs_zip64 = entry.uncompressed_size >= u64::from(u32::MAX)
+    let needs_zip64 = entry.used_data_descriptor
+        || entry.uncompressed_size >= u64::from(u32::MAX)
         || entry.compressed_size >= u64::from(u32::MAX)
         || entry.local_header_offset >= u64::from(u32::MAX);
 

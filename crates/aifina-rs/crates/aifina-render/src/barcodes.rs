@@ -44,6 +44,20 @@ pub struct GostSt00012Payload {
     pub extra: BTreeMap<String, String>,
 }
 
+const RESERVED_ST00012_KEYS: &[&str] = &[
+    "Name",
+    "PersonalAcc",
+    "BankName",
+    "BIC",
+    "CorrespAcc",
+    "Sum",
+    "PayeeINN",
+    "KPP",
+    "Purpose",
+    "CBC",
+    "OKTMO",
+];
+
 impl GostSt00012Payload {
     /// Builds the canonical `ST00012|...` payload string after validating all fields.
     pub fn to_st00012_string(&self) -> Result<String, RenderError> {
@@ -81,16 +95,36 @@ impl GostSt00012Payload {
         append_optional(&mut out, "OKTMO", self.oktmo.as_deref())?;
 
         for (key, value) in &self.extra {
-            validate_field("extra_key", key, true)?;
-            validate_field(key, value, false)?;
+            validate_extra_key(key)?;
+            let trimmed_key = key.trim();
+            validate_field(trimmed_key, value, false)?;
             out.push('|');
-            out.push_str(key.trim());
+            out.push_str(trimmed_key);
             out.push('=');
             out.push_str(value.trim());
         }
 
         Ok(out)
     }
+}
+
+fn validate_extra_key(key: &str) -> Result<(), RenderError> {
+    validate_field("extra_key", key, true)?;
+    let trimmed = key.trim();
+    if trimmed.contains('=') {
+        return Err(RenderError::InvalidBarcodeInput(format!(
+            "ST00012 extra key '{trimmed}' must not contain '='"
+        )));
+    }
+    if RESERVED_ST00012_KEYS
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(trimmed))
+    {
+        return Err(RenderError::InvalidBarcodeInput(format!(
+            "ST00012 extra key '{trimmed}' cannot override standard field"
+        )));
+    }
+    Ok(())
 }
 
 fn append_optional(out: &mut String, key: &str, value: Option<&str>) -> Result<(), RenderError> {

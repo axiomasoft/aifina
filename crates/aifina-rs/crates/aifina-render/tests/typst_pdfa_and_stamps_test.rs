@@ -233,6 +233,119 @@ fn pdfa_3u_upd_503_deterministic_blake3_speed_and_xml_attachment() {
 }
 
 #[test]
+fn pdfa_3u_auto_attaches_xml_without_template_pdf_attach_and_requires_xml_and_hashes_virtual_files()
+{
+    // 1. Pdfa3uHybridXml without embedded_xml_win1251 must fail closed.
+    let missing_xml_err = compile_pdfa(&RenderTypstPdfaRequest {
+        doc_id: "01JFNOXML00000000000000001".to_owned(),
+        revision: 1,
+        doc_kind: DocKind::Upd,
+        stamp_mode: StampMode::None,
+        profile: PdfaProfile::Pdfa3uHybridXml,
+        template_bundle: TypstTemplateBundle {
+            main_typ: "= УПД без вложения".to_owned(),
+            virtual_files: BTreeMap::new(),
+            custom_fonts: None,
+        },
+        inputs_jcs: b"{}".to_vec(),
+        embedded_xml_win1251: None,
+    })
+    .expect_err("PDF/A-3u without embedded_xml_win1251 must fail closed");
+    assert!(matches!(
+        missing_xml_err,
+        RenderError::PdfaConformanceFailed(_)
+    ));
+
+    // 2. Template without manual `#pdf.attach(...)` still embeds XML automatically in PDF/A-3u.
+    let raw_xml = sample_win1251_xml();
+    let fns_name = "ON_NSCHFDOPPR_2BM-7707083893_20261206_0001.xml";
+    let mut vf_v1 = BTreeMap::new();
+    vf_v1.insert(
+        "stamp.svg".to_owned(),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#.to_vec(),
+    );
+
+    let plain_typ = r#"#set text(font: "Liberation Sans", lang: "ru")
+= УПД без ручного pdf.attach
+#image("stamp.svg", width: 10mm)"#
+        .to_owned();
+
+    let artifact_v1 = compile_pdfa(&RenderTypstPdfaRequest {
+        doc_id: "01JFAUTOATTACH000000000001".to_owned(),
+        revision: 1,
+        doc_kind: DocKind::Upd,
+        stamp_mode: StampMode::None,
+        profile: PdfaProfile::Pdfa3uHybridXml,
+        template_bundle: TypstTemplateBundle {
+            main_typ: plain_typ.clone(),
+            virtual_files: vf_v1,
+            custom_fonts: None,
+        },
+        inputs_jcs: b"{}".to_vec(),
+        embedded_xml_win1251: Some(EmbeddedXmlAttachment {
+            filename: fns_name.to_owned(),
+            bytes: raw_xml.clone(),
+        }),
+    })
+    .expect("PDF/A-3u must auto-attach embedded_xml_win1251");
+
+    assert_eq!(artifact_v1.page_count, 1);
+    let (xmp_list, attached) = extract_embedded_files_and_xmp(&artifact_v1.pdf_bytes);
+    assert!(xmp_list.join("\n").contains("pdfaid:part"));
+    assert_eq!(
+        attached
+            .get(fns_name)
+            .expect("auto-attached XML must exist in PDF/A-3u")
+            .as_slice(),
+        raw_xml.as_slice()
+    );
+
+    // Verify AFRelationship is Alternative.
+    let doc = Document::load_mem(&artifact_v1.pdf_bytes).expect("parse auto-attached PDF");
+    let has_alternative_rel = doc.objects.values().any(|obj| match obj {
+        Object::Dictionary(d) => d
+            .get(b"AFRelationship")
+            .ok()
+            .and_then(|v| v.as_name().ok())
+            .is_some_and(|n| n == b"Alternative"),
+        _ => false,
+    });
+    assert!(
+        has_alternative_rel,
+        "auto-attached XML must have AFRelationship /Alternative"
+    );
+
+    // 3. Updating virtual_files without changing main_typ must change deterministic_ident_hex.
+    let mut vf_v2 = BTreeMap::new();
+    vf_v2.insert(
+        "stamp.svg".to_owned(),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>"#.to_vec(),
+    );
+    let artifact_v2 = compile_pdfa(&RenderTypstPdfaRequest {
+        doc_id: "01JFAUTOATTACH000000000001".to_owned(),
+        revision: 1,
+        doc_kind: DocKind::Upd,
+        stamp_mode: StampMode::None,
+        profile: PdfaProfile::Pdfa3uHybridXml,
+        template_bundle: TypstTemplateBundle {
+            main_typ: plain_typ,
+            virtual_files: vf_v2,
+            custom_fonts: None,
+        },
+        inputs_jcs: b"{}".to_vec(),
+        embedded_xml_win1251: Some(EmbeddedXmlAttachment {
+            filename: fns_name.to_owned(),
+            bytes: raw_xml,
+        }),
+    })
+    .expect("updated virtual_files must compile");
+    assert_ne!(
+        artifact_v1.deterministic_ident_hex, artifact_v2.deterministic_ident_hex,
+        "template_hash must include virtual_files"
+    );
+}
+
+#[test]
 fn sandbox_blocks_preview_packages_and_path_traversal() {
     let base_req = |main_typ: &str| RenderTypstPdfaRequest {
         doc_id: "01JFSANDBOXTEST00000000001".to_owned(),
@@ -397,6 +510,30 @@ fn gost_st00012_sbp_and_pdf417_cmyk_edge_cases() {
         extra: BTreeMap::new(),
     };
     assert!(render_gost_st00012_qr_svg(&neg_payload).is_err());
+
+    // Extra keys must reject '=' and reserved standard ST00012 keys
+    let mut eq_extra = BTreeMap::new();
+    eq_extra.insert("Foo=Bar".to_owned(), "123".to_owned());
+    let eq_payload = GostSt00012Payload {
+        extra: eq_extra,
+        sum_minor: Some(100),
+        ..neg_payload.clone()
+    };
+    assert!(render_gost_st00012_qr_svg(&eq_payload).is_err());
+
+    for reserved in ["Sum", "sum", "PersonalAcc", "PayeeINN"] {
+        let mut res_extra = BTreeMap::new();
+        res_extra.insert(reserved.to_owned(), "999".to_owned());
+        let res_payload = GostSt00012Payload {
+            extra: res_extra,
+            sum_minor: Some(100),
+            ..neg_payload.clone()
+        };
+        assert!(
+            render_gost_st00012_qr_svg(&res_payload).is_err(),
+            "extra key '{reserved}' must be rejected"
+        );
+    }
 
     // SBP NSPK CRC16 validation
     let base_url = "https://qr.nspk.ru/AD100004BAL7227F901234567890ABCD?type=02&bank=100000000004&sum=10050&cur=RUB";

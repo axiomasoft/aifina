@@ -6,7 +6,9 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use sha2_or_blake3_helper as digest;
 use typst::diag::SourceDiagnostic;
-use typst::foundations::{Datetime, Smart};
+use typst::foundations::{Datetime, NativeElement, Smart};
+use typst::introspection::Introspector;
+use typst::pdf::AttachElem;
 use typst_layout::PagedDocument;
 use typst_pdf::{PdfOptions, PdfStandard, PdfStandards, Timestamp};
 
@@ -116,8 +118,13 @@ pub fn compile_pdfa(req: &RenderTypstPdfaRequest) -> Result<RenderedPdfaArtifact
     RenderSignaturePolicyGuard::validate(req.doc_kind, &req.stamp_mode)?;
 
     // 2. Enforce PDF/A profile vs embedded XML rules.
+    if req.profile == PdfaProfile::Pdfa3uHybridXml && req.embedded_xml_win1251.is_none() {
+        return Err(RenderError::PdfaConformanceFailed(
+            "PdfaProfile::Pdfa3uHybridXml (PDF/A-3u) requires embedded_xml_win1251".to_owned(),
+        ));
+    }
     let mut virtual_files = req.template_bundle.virtual_files.clone();
-    if let Some(xml) = &req.embedded_xml_win1251 {
+    let expected_attach = if let Some(xml) = &req.embedded_xml_win1251 {
         if req.profile != PdfaProfile::Pdfa3uHybridXml {
             return Err(RenderError::PdfaConformanceFailed(
                 "embedded XML attachments require PdfaProfile::Pdfa3uHybridXml (PDF/A-3u)"
@@ -132,11 +139,25 @@ pub fn compile_pdfa(req: &RenderTypstPdfaRequest) -> Result<RenderedPdfaArtifact
                 xml.filename
             )));
         }
-        virtual_files.insert(norm_xml, xml.bytes.clone());
-    }
+        virtual_files.insert(norm_xml.clone(), xml.bytes.clone());
+        Some((norm_xml, key, xml.bytes.as_slice()))
+    } else {
+        None
+    };
 
     // 3. Derive deterministic BLAKE3 metadata (ident & UTC datetime).
-    let template_hash = blake3::hash(req.template_bundle.main_typ.as_bytes());
+    let mut template_hasher = blake3::Hasher::new();
+    let main_bytes = req.template_bundle.main_typ.as_bytes();
+    template_hasher.update(&(main_bytes.len() as u64).to_le_bytes());
+    template_hasher.update(main_bytes);
+    for (vpath, vbytes) in &req.template_bundle.virtual_files {
+        let pbytes = vpath.as_bytes();
+        template_hasher.update(&(pbytes.len() as u64).to_le_bytes());
+        template_hasher.update(pbytes);
+        template_hasher.update(&(vbytes.len() as u64).to_le_bytes());
+        template_hasher.update(vbytes);
+    }
+    let template_hash = template_hasher.finalize();
     let mut hasher = blake3::Hasher::new();
     hasher.update(req.doc_id.as_bytes());
     hasher.update(&req.revision.to_le_bytes());
@@ -150,7 +171,7 @@ pub fn compile_pdfa(req: &RenderTypstPdfaRequest) -> Result<RenderedPdfaArtifact
     let det_datetime = derive_deterministic_datetime(det_bytes)?;
 
     // 4. Construct isolated AifinaTypstWorld and compile.
-    let world = AifinaTypstWorld::new(
+    let mut document = compile_world(
         &req.template_bundle.main_typ,
         &virtual_files,
         &req.inputs_jcs,
@@ -158,13 +179,39 @@ pub fn compile_pdfa(req: &RenderTypstPdfaRequest) -> Result<RenderedPdfaArtifact
         det_datetime,
     )?;
 
-    let warned = typst::compile::<PagedDocument>(&world);
-    let document = match warned.output {
-        Ok(doc) => doc,
-        Err(diagnostics) => {
-            return Err(classify_typst_diagnostics(&diagnostics));
+    // 4a. For PDF/A-3u, guarantee the XML attachment is present in `PagedDocument`
+    //     (auto-attaching without user-string interpolation if the template omitted `#pdf.attach`),
+    //     and fail closed if no matching `AttachElem` is present before PDF export.
+    if let Some((norm_xml, expected_rel_path, expected_bytes)) = expected_attach {
+        match inspect_attachment(&document, &expected_rel_path, expected_bytes)? {
+            AttachmentPresence::PresentMatching => {}
+            AttachmentPresence::Missing => {
+                let meta_vpath = next_internal_virtual_path(&virtual_files);
+                virtual_files.insert(meta_vpath.clone(), norm_xml.into_bytes());
+                let mut augmented_main = req.template_bundle.main_typ.clone();
+                augmented_main.push_str("\n#pdf.attach(read(\"");
+                augmented_main.push_str(&meta_vpath);
+                augmented_main.push_str(
+                    "\"), relationship: \"alternative\", mime-type: \"application/xml\", description: \"Embedded FNS XML\")\n",
+                );
+                document = compile_world(
+                    &augmented_main,
+                    &virtual_files,
+                    &req.inputs_jcs,
+                    req.template_bundle.custom_fonts.as_deref(),
+                    det_datetime,
+                )?;
+                if !matches!(
+                    inspect_attachment(&document, &expected_rel_path, expected_bytes)?,
+                    AttachmentPresence::PresentMatching
+                ) {
+                    return Err(RenderError::PdfaConformanceFailed(format!(
+                        "PDF/A-3u export missing embedded XML attachment '{expected_rel_path}'"
+                    )));
+                }
+            }
         }
-    };
+    }
 
     // 5. Export strictly conforming PDF/A-2u or PDF/A-3u via typst-pdf.
     let standard = match req.profile {
@@ -206,6 +253,65 @@ pub fn compile_pdfa(req: &RenderTypstPdfaRequest) -> Result<RenderedPdfaArtifact
         profile: req.profile,
         elapsed_micros,
     })
+}
+
+fn compile_world(
+    main_typ: &str,
+    virtual_files: &BTreeMap<String, Vec<u8>>,
+    inputs_jcs: &[u8],
+    custom_fonts: Option<&[FontBlob]>,
+    det_datetime: Datetime,
+) -> Result<PagedDocument, RenderError> {
+    let world = AifinaTypstWorld::new(
+        main_typ,
+        virtual_files,
+        inputs_jcs,
+        custom_fonts,
+        det_datetime,
+    )?;
+    let warned = typst::compile::<PagedDocument>(&world);
+    match warned.output {
+        Ok(doc) => Ok(doc),
+        Err(diagnostics) => Err(classify_typst_diagnostics(&diagnostics)),
+    }
+}
+
+enum AttachmentPresence {
+    Missing,
+    PresentMatching,
+}
+
+fn inspect_attachment(
+    document: &PagedDocument,
+    expected_rel_path: &str,
+    expected_bytes: &[u8],
+) -> Result<AttachmentPresence, RenderError> {
+    let elements = document.introspector().query(&AttachElem::ELEM.select());
+    for elem in &elements {
+        if let Some(attach) = elem.to_packed::<AttachElem>()
+            && attach.path.derived.as_str() == expected_rel_path
+        {
+            if attach.data.as_slice() != expected_bytes {
+                return Err(RenderError::PdfaConformanceFailed(format!(
+                    "embedded attachment '{expected_rel_path}' bytes mismatch"
+                )));
+            }
+            return Ok(AttachmentPresence::PresentMatching);
+        }
+    }
+    Ok(AttachmentPresence::Missing)
+}
+
+fn next_internal_virtual_path(virtual_files: &BTreeMap<String, Vec<u8>>) -> String {
+    let mut idx = 0usize;
+    loop {
+        let candidate = format!("/__aifina_attach_path_{idx}.txt");
+        let rel = candidate.trim_start_matches('/');
+        if !virtual_files.contains_key(&candidate) && !virtual_files.contains_key(rel) {
+            return candidate;
+        }
+        idx += 1;
+    }
 }
 
 fn derive_deterministic_datetime(hash_bytes: &[u8; 32]) -> Result<Datetime, RenderError> {

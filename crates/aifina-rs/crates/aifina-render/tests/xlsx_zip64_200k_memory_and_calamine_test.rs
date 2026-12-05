@@ -141,9 +141,101 @@ fn streaming_zip64_200k_rows_o1_memory_data_descriptor_and_calamine_roundtrip() 
         stats.peak_buffer_bytes
     );
 
-    // Inspect raw ZIP64 framing: Local File Header (Version Needed = 45, GPBF = 0x0008) &
-    // 24-byte ZIP64 Data Descriptor (0x08074b50, crc32, u64 compressed_size, u64 uncompressed_size).
+    // Inspect raw ZIP64 framing: Local File Header (Version Needed = 45, GPBF = 0x0008,
+    // 0xFFFF_FFFF sizes + 20-byte 0x0001 Zip64 Extra Field), 24-byte ZIP64 Data Descriptor
+    // (0x08074b50, crc32, u64 compressed_size, u64 uncompressed_size), and Central Directory
+    // 28-byte 0x0001 Zip64 Extra Field.
     let raw_bytes = std::fs::read(&out_path).expect("read generated xlsx");
+    let sheet_name_bytes = b"xl/worksheets/sheet1.xml";
+    let mut lfh_pos = None;
+    let mut cd_pos = None;
+    let mut search_from = 0usize;
+    while let Some(rel) = find_subslice(&raw_bytes[search_from..], sheet_name_bytes) {
+        let name_idx = search_from + rel;
+        if name_idx >= 30
+            && raw_bytes[name_idx - 30..name_idx - 26] == 0x0403_4b50_u32.to_le_bytes()
+        {
+            lfh_pos = Some(name_idx - 30);
+        } else if name_idx >= 46
+            && raw_bytes[name_idx - 46..name_idx - 42] == 0x0201_4b50_u32.to_le_bytes()
+        {
+            cd_pos = Some(name_idx - 46);
+        }
+        search_from = name_idx + sheet_name_bytes.len();
+    }
+    let lfh_offset = lfh_pos.expect("sheet1.xml Local File Header must exist");
+    assert_eq!(
+        u16::from_le_bytes(
+            raw_bytes[lfh_offset + 4..lfh_offset + 6]
+                .try_into()
+                .unwrap()
+        ),
+        45
+    );
+    assert_eq!(
+        u16::from_le_bytes(
+            raw_bytes[lfh_offset + 6..lfh_offset + 8]
+                .try_into()
+                .unwrap()
+        ),
+        0x0008
+    );
+    assert_eq!(
+        u32::from_le_bytes(
+            raw_bytes[lfh_offset + 18..lfh_offset + 22]
+                .try_into()
+                .unwrap()
+        ),
+        u32::MAX
+    );
+    assert_eq!(
+        u32::from_le_bytes(
+            raw_bytes[lfh_offset + 22..lfh_offset + 26]
+                .try_into()
+                .unwrap()
+        ),
+        u32::MAX
+    );
+    let lfh_extra_len = u16::from_le_bytes(
+        raw_bytes[lfh_offset + 28..lfh_offset + 30]
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(lfh_extra_len, 20);
+    let lfh_extra_start = lfh_offset + 30 + sheet_name_bytes.len();
+    assert_eq!(
+        u16::from_le_bytes(
+            raw_bytes[lfh_extra_start..lfh_extra_start + 2]
+                .try_into()
+                .unwrap()
+        ),
+        0x0001
+    );
+    assert_eq!(
+        u16::from_le_bytes(
+            raw_bytes[lfh_extra_start + 2..lfh_extra_start + 4]
+                .try_into()
+                .unwrap()
+        ),
+        16
+    );
+    assert_eq!(
+        u64::from_le_bytes(
+            raw_bytes[lfh_extra_start + 4..lfh_extra_start + 12]
+                .try_into()
+                .unwrap()
+        ),
+        0
+    );
+    assert_eq!(
+        u64::from_le_bytes(
+            raw_bytes[lfh_extra_start + 12..lfh_extra_start + 20]
+                .try_into()
+                .unwrap()
+        ),
+        0
+    );
+
     let dd_sig = 0x0807_4b50_u32.to_le_bytes();
     let dd_pos = find_subslice(&raw_bytes, &dd_sig)
         .expect("24-byte ZIP64 Data Descriptor 0x08074b50 must exist");
@@ -152,6 +244,81 @@ fn streaming_zip64_200k_rows_o1_memory_data_descriptor_and_calamine_roundtrip() 
         u64::from_le_bytes(raw_bytes[dd_pos + 16..dd_pos + 24].try_into().unwrap());
     assert_eq!(dd_compressed, stats.compressed_sheet_bytes);
     assert_eq!(dd_uncompressed, stats.uncompressed_sheet_bytes);
+
+    let cd_offset = cd_pos.expect("sheet1.xml Central Directory header must exist");
+    assert_eq!(
+        u32::from_le_bytes(
+            raw_bytes[cd_offset + 20..cd_offset + 24]
+                .try_into()
+                .unwrap()
+        ),
+        u32::MAX
+    );
+    assert_eq!(
+        u32::from_le_bytes(
+            raw_bytes[cd_offset + 24..cd_offset + 28]
+                .try_into()
+                .unwrap()
+        ),
+        u32::MAX
+    );
+    assert_eq!(
+        u16::from_le_bytes(
+            raw_bytes[cd_offset + 30..cd_offset + 32]
+                .try_into()
+                .unwrap()
+        ),
+        28
+    );
+    assert_eq!(
+        u32::from_le_bytes(
+            raw_bytes[cd_offset + 42..cd_offset + 46]
+                .try_into()
+                .unwrap()
+        ),
+        u32::MAX
+    );
+    let cd_extra_start = cd_offset + 46 + sheet_name_bytes.len();
+    assert_eq!(
+        u16::from_le_bytes(
+            raw_bytes[cd_extra_start..cd_extra_start + 2]
+                .try_into()
+                .unwrap()
+        ),
+        0x0001
+    );
+    assert_eq!(
+        u16::from_le_bytes(
+            raw_bytes[cd_extra_start + 2..cd_extra_start + 4]
+                .try_into()
+                .unwrap()
+        ),
+        24
+    );
+    assert_eq!(
+        u64::from_le_bytes(
+            raw_bytes[cd_extra_start + 4..cd_extra_start + 12]
+                .try_into()
+                .unwrap()
+        ),
+        stats.uncompressed_sheet_bytes
+    );
+    assert_eq!(
+        u64::from_le_bytes(
+            raw_bytes[cd_extra_start + 12..cd_extra_start + 20]
+                .try_into()
+                .unwrap()
+        ),
+        stats.compressed_sheet_bytes
+    );
+    assert_eq!(
+        u64::from_le_bytes(
+            raw_bytes[cd_extra_start + 20..cd_extra_start + 28]
+                .try_into()
+                .unwrap()
+        ),
+        u64::try_from(lfh_offset).unwrap()
+    );
 
     // Inspect sheet1.xml via ZipArchive to verify outlinePr + SUBTOTAL(9, ...).
     {
@@ -245,6 +412,21 @@ fn abort_unlinks_partial_file_on_disk() {
         !out_path.exists(),
         "abort() must unlink partial output file"
     );
+
+    // Early Drop (e.g. `?` return on push_batch error) must also unlink partial output file.
+    let drop_path = unique_temp_xlsx_path("drop_cleanup");
+    {
+        let (mut drop_writer, _) =
+            AifinaRsXlsxWriter::begin(&spec_jcs, Some(&drop_path)).expect("begin drop writer");
+        drop_writer
+            .push_batch(batch.as_bytes())
+            .expect("push batch");
+        assert!(drop_path.exists(), "partial file must exist before drop");
+    }
+    assert!(
+        !drop_path.exists(),
+        "Drop must unlink partial output file when finish() was not called"
+    );
 }
 
 #[test]
@@ -334,7 +516,8 @@ fn signed_kopeck_vectors_ieee754_guard_and_inline_str_exact_policy() {
         assert_eq!(err.ffi_status_code(), 23);
     }
 
-    // InlineStrExact serializes i64::MIN into exact string node "-92233720368547758.08".
+    // InlineStrExact serializes i64::MIN in MoneyMinor and Subtotal9 into exact string nodes
+    // "-92233720368547758.08" without numeric `<v>`.
     let spec_exact = make_osv_spec(OverflowPolicy::InlineStrExact);
     let (mut w_exact, mut exact_zip) = AifinaRsXlsxWriter::begin(&spec_exact, None).unwrap();
     let min_row = XlsxRow {
@@ -344,7 +527,11 @@ fn signed_kopeck_vectors_ieee754_guard_and_inline_str_exact_policy() {
             },
             XlsxCell::Empty,
             XlsxCell::MoneyMinor { minor: i64::MIN },
-            XlsxCell::Empty,
+            XlsxCell::Subtotal9 {
+                start_row: 2,
+                end_row: 2,
+                cached_minor: i64::MIN,
+            },
         ],
         outline_level: None,
         is_summary: false,
@@ -354,10 +541,27 @@ fn signed_kopeck_vectors_ieee754_guard_and_inline_str_exact_policy() {
     let (tail, _) = w_exact.finish().unwrap();
     exact_zip.extend_from_slice(&tail);
 
+    {
+        let mut zip = ZipArchive::new(Cursor::new(&exact_zip)).expect("exact memory ZIP64");
+        let mut sheet_xml = String::new();
+        zip.by_name("xl/worksheets/sheet1.xml")
+            .unwrap()
+            .read_to_string(&mut sheet_xml)
+            .unwrap();
+        assert!(
+            !sheet_xml.contains("<v>-92233720368547758.08</v>"),
+            "Subtotal9 overflow under InlineStrExact must not emit numeric <v>"
+        );
+    }
+
     let mut wb: Xlsx<_> = calamine::Reader::new(Cursor::new(exact_zip)).expect("calamine memory");
     let range = wb.worksheet_range("ОСВ 200к").unwrap();
     assert_eq!(
         range.get((1, 2)),
+        Some(&Data::String("-92233720368547758.08".to_owned()))
+    );
+    assert_eq!(
+        range.get((1, 3)),
         Some(&Data::String("-92233720368547758.08".to_owned()))
     );
 }
