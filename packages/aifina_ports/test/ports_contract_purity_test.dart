@@ -307,16 +307,37 @@ void main() {
         expect(res, isA<Err<EgressResponse>>(), reason: 'Should block $blockedUrl');
       }
 
-      final signPathRes = await egress.sendSignedOrPinnedRequest(
+      for (final blockedPath in [
+        'https://api.example.ru/payments/sign',
+        'https://api.example.ru/payments/execute',
+        'https://api.example.ru/payments/confirm-otp',
+        'https://api.example.ru/payments/confirm',
+        'https://api.example.ru/payments/execute-payment',
+      ]) {
+        final signPathRes = await egress.sendSignedOrPinnedRequest(
+          EgressRequest(
+            orgId: orgId,
+            connectorKey: 'bank',
+            method: EgressHttpMethod.post,
+            targetUri: Uri.parse(blockedPath),
+            enforceDraftOnlyPayloadGuard: true,
+          ),
+        );
+        expect(signPathRes, isA<Err<EgressResponse>>(), reason: 'Should block $blockedPath');
+      }
+
+      final malformedRes = await egress.sendSignedOrPinnedRequest(
         EgressRequest(
           orgId: orgId,
           connectorKey: 'bank',
           method: EgressHttpMethod.post,
-          targetUri: Uri.parse('https://api.example.ru/payments/sign'),
+          targetUri: Uri.parse('https://api.example.ru/payments/draft'),
           enforceDraftOnlyPayloadGuard: true,
+          bodyBytes: Uint8List.fromList(utf8.encode('not-json{')),
         ),
       );
-      expect(signPathRes, isA<Err<EgressResponse>>());
+      expect(malformedRes, isA<Err<EgressResponse>>());
+      expect(egress.recordedRequests, isEmpty);
 
       final draftRes = await egress.sendSignedOrPinnedRequest(
         EgressRequest(

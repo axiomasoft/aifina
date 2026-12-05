@@ -297,6 +297,8 @@ final class InMemoryEgressPort implements EgressPort {
     'sign',
     'execute',
     'confirm-otp',
+    'confirm',
+    'execute-payment',
   };
 
   static const Set<String> _forbiddenPayloadKeysLower = {
@@ -347,18 +349,26 @@ final class InMemoryEgressPort implements EgressPort {
       final bodyBytes = request.bodyBytes;
       if (bodyBytes != null && bodyBytes.isNotEmpty) {
         final sanitized = _stripSignatureFieldsIfJson(bodyBytes);
-        if (sanitized != null) {
-          effectiveRequest = EgressRequest(
-            orgId: request.orgId,
-            connectorKey: request.connectorKey,
-            method: request.method,
-            targetUri: request.targetUri,
-            headers: request.headers,
-            bodyBytes: sanitized,
-            enforceDraftOnlyPayloadGuard: request.enforceDraftOnlyPayloadGuard,
-            tlsPinSha256: request.tlsPinSha256,
+        if (sanitized == null) {
+          return Err<EgressResponse>(
+            PermissionFailure(
+              message:
+                  'DraftOnlyPayloadGuard rejected non-JSON payload',
+              action: 'egress.send',
+              resource: request.targetUri.toString(),
+            ),
           );
         }
+        effectiveRequest = EgressRequest(
+          orgId: request.orgId,
+          connectorKey: request.connectorKey,
+          method: request.method,
+          targetUri: request.targetUri,
+          headers: request.headers,
+          bodyBytes: sanitized,
+          enforceDraftOnlyPayloadGuard: request.enforceDraftOnlyPayloadGuard,
+          tlsPinSha256: request.tlsPinSha256,
+        );
       }
     }
 
