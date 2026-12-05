@@ -120,13 +120,22 @@
 - **`L2` (`ctx slice <module>` -> `5–12 КБ` за `< 150 мс`):** публичный баррель, сигнатуры `CommandSpec`, схемы таблиц и статус парного RLS, входящие/исходящие рёбра DAG без тел приватных методов (собирается агентом `context-scout` перед стартом исполнителя);
 - **`L3` (точечные чтения строк):** только файлы внутри `Minimal Starting Reads` и `Write Set` карточки `PX.Y`.
 
-**Аппаратный барьер кросс-провайдерного ревью (`Premortem К5`):**
-1. Исполнитель (`Provider A`) коммитит `CANDIDATE_SHA` строго внутри `[Create / Modify]` своей карточки.
-2. Оркестратор выгружает чистый архив `git archive --format=tar CANDIDATE_SHA | tar -x -C "$RO_DIR"` (**каталог `.git/` физически отсутствует**) и запускает ревьюера из **другого модельного семейства (`Provider B`, а на рубежных гейтах `P8.7` и `P12.6` — параллельный `Mandatory Double Review` `Provider B + Provider C`)** в ядерной Linux-песочнице:
-   `bwrap --ro-bind "$RO_DIR" /workspace --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run`.
-3. Любая попытка ревьюера изменить байт кода завершается ядерным `EROFS`. Находки проходят фильтр `Adversarial Verifier` (`MAX_REVIEW_ROUNDS = 1`), после чего оркестратор выполняет строго `git merge --ff-only "$CANDIDATE_SHA"`.
+До приёмки `P1.7` scout читает исходники и §1 карточки по путям и символам на закреплённой ревизии. Кэш AST применяется к тому репозиторию и SHA, для которых его построили.
+
+Супервизор запечатывает архив кандидата без `.git`. Порядок выдачи read-only материала рецензенту, разделение провайдеров, получение подписей и проверка `CANDIDATE_SHA` перед FF определены в [пульте оркестратора](../../EXECUTION-ROSTER-AND-ORCHESTRATOR-PROMPT.md).
 
 ### 5.2 Канонический скрипт приёмки `tools/bin/aifina-gate.sh` (`Fast Gate < 4 мин` vs `Full Gate`)
+
+Супервизор сверяет принятые SHA с деревом кандидата и передаёт `AIFINA_ACCEPTED_CARDS` из своих квитанций. Значение — ID через один пробел, например `P0.1 P0.5 P0.6 P0.7` для промежуточного состояния фазы 00. В `AIFINA_GATE_CARD` передаётся текущий ID, включая отслеживаемый кандидатом собственный результат. Для фазового аудита супервизор дополнительно проверяет, что приняты все карточки фазы, и указывает её замыкающий ID. До `P1.7` действуют собственные §5 карточек. С `P1.7` отсутствие обязательного инструмента, квитанции предка или доверенного входа завершает общий gate ошибкой.
+
+Набор `target_phase` определяется поставщиками конкретных нормативных семей в `P4.5 §3`. `P4.5` активирует P04, `P5.4` — P05 (эквайринг), `P6.8` — P06, `P9.1` — P09 (FinBridge), `P10.6` — P10, `P11.6` — P11, `P12.2` — P12. До приёмки `P4.5` corpus runner требуется только на её собственном кандидате. Например, `P5.1` с базой `P3.7` начинает работу со своими банковскими проверками; при уже принятой `P4.5` тот же gate дополнительно исполняет P04. Два независимых направления P09 и P10 могут войти в набор в любом порядке. На `P8.7` обязательны P04, P05 и P06, на `P12.6` обязательны все семь тегов и 324/324 исходов.
+| С какого кандидата | Обязательное доказательство |
+|---|---|
+| `P1.7` | 17 канареек, нейтральность SDK, начальный замок корпуса, проверка AST/DDL/ABI и JSON-схем, dual-DB и property-тесты доступных пакетов |
+| `P2.2` | 14 убитых RLS-мутантов на изолированной базе PG |
+| `P4.5` | Целостность 324 эталонов и исполнение каждой активной семьи по выданному множеству тегов на SQLite и PG |
+| `P8.7` | `--profile=m1-core` добавляет три контура M1, тесты отказов M1 и квитанции этой поставки по карточке |
+| `P12.5` | Full gate требует VOPR 10k, F01..F15, Mutation и H10. На `P12.6` к ним добавляются квитанции GA |
 
 ```mermaid
 flowchart LR
@@ -142,41 +151,48 @@ flowchart LR
 
 ```bash
 #!/usr/bin/env bash
-# tools/bin/aifina-gate.sh — Единый детерминированный гейт приёмки карточки PX.Y и фаз Phase 00..12
+# Выполняется в корне checkout проверяемого кандидата AiFina.
 set -euo pipefail
 
-MODE="${1:-fast}"            # fast (< 4 мин на карточку) | full (Phase GREEN Qualification Gate)
-CARD_MANIFEST="${2:-}"       # Опциональный путь к манифесту заблокированного Write Set карточки PX.Y
-
-# 3-веточная проверка отсутствия запрещённых паттернов (rc=0 -> найден матч FAIL; rc=1 -> чисто OK; rc>1 -> ошибка пути FAIL)
-assert_no_matches() {
-  local pattern="$1"
-  shift
-  local rc=0
-  rg -i --no-messages "$pattern" "$@" >/dev/null || rc=$?
-  if [[ "$rc" -eq 0 ]]; then
-    echo "FATAL: Forbidden pattern '$pattern' matched in target paths!" >&2
-    exit 21
-  elif [[ "$rc" -gt 1 ]]; then
-    echo "FATAL: rg error or missing target path while checking '$pattern' (rc=$rc)!" >&2
-    exit 22
-  fi
-}
+MODE="${1:-fast}"
+CARD_MANIFEST="${2:-}"
+case "$MODE" in
+  fast|full) ;;
+  *) exit 2 ;;
+esac
+task="${AIFINA_GATE_CARD:?supervisor must identify the card}"
+shopt -s nullglob
+read -r -a accepted <<< "${AIFINA_ACCEPTED_CARDS:?supervisor receipt list required}"
+declare -A available=()
+for id in "${accepted[@]}" "$task"; do
+  [[ "$id" =~ ^P([0-9]|1[012])\.([1-8])$ ]] || exit 2
+  cards=("${AIFINA_PLAN_DIR:?}"/phases/phase-*/"$id"-*.md)
+  [[ ${#cards[@]} -eq 1 ]] || exit 2
+  available[$id]="${cards[0]}"
+done
+ready() { [[ -n "${available[$1]:-}" ]]; }
+for id in "${!available[@]}"; do
+  row=$(rg -m1 '^\| \*\*Concrete Dependencies\*\* \|' "${available[$id]}")
+  while [[ "$row" =~ (P[0-9]+\.[0-9]+) ]]; do
+    dep="${BASH_REMATCH[1]}"
+    ready "$dep" || { echo "$id missing accepted parent $dep" >&2; exit 2; }
+    row="${row#*"$dep"}"
+  done
+done
+ready P1.7 || exit 2
+sdk="${AIFINA_PACKAGES_DIR:?}/erp-sdk"
 
 echo "[1/6] Canary Gate (17 AST rules negative fixtures < 10s) & Zero-Workaround SDK check..."
 dart run tools/gates/canary_lint_gate.dart --expect=17
-assert_no_matches '\baifina\b' \
-  ../packages/erp-sdk/packages \
-  ../packages/erp-sdk/contracts \
-  ../packages/erp-sdk/tools
+python3 "$AIFINA_PLAN_DIR/аудит/check-sdk-neutrality.py" "$sdk"
 
 echo "[2/6] Write Set Lock, Single-Source DDL Parity (schema_export), JSON Schemas & Package DAG..."
 dart run tools/gates/verify_corpus_lock.dart --manifest=tools/statutory_harness/vectors.lock.json
 if [[ -n "$CARD_MANIFEST" ]]; then
   dart run tools/gates/verify_write_set.dart --card="$CARD_MANIFEST"
 fi
-dart run ../packages/erp-sdk/tools/dep_graph_check/bin/check.dart
-dart run ../packages/erp-sdk/tools/schema_export/bin/verify_parity.dart --check-idempotent
+(cd "$sdk" && dart run tools/dep_graph_check/bin/dep_graph_check.dart)
+(cd "$sdk" && dart run tools/schema_export/bin/verify_parity.dart --check-idempotent)
 dart run tools/gates/json_schema_gate.dart
 dart run tools/ctx/bin/ctx.dart verify-freshness
 
@@ -187,13 +203,24 @@ dart run tools/gates/abi_compat_gate.dart
 
 echo "[4/6] Dual-DB Parity (SQLite 3 WAL STRICT === PostgreSQL 19 FORCE RLS) & RLS Mutants M01..M14..."
 dart run tools/gates/run_tests_zero_skip.dart --preset="${MODE}" --tags="sqlite,pg"
-dart run tools/gates/rls_mutation_suite.dart --expect-killed=14
+if ready P2.2; then
+  dart run tools/gates/rls_mutation_suite.dart --mutations=M01..M14 --expect-killed=14
+fi
 
 echo "[5/6] Stateful Property Suite (kiri_check) & Statutory Golden Harness (files[] XSD + KsRuleAst)..."
 dart run tools/gates/run_tests_zero_skip.dart --preset="${MODE}" --tags="property"
-dart run tools/statutory_harness/bin/run_statutory_gate.dart --mode="${MODE}" --offline-xsd
+if ready P4.5; then
+  targets=P04
+  if ready P5.4; then targets+=,P05; fi
+  if ready P6.8; then targets+=,P06; fi
+  if ready P9.1; then targets+=,P09; fi
+  if ready P10.6; then targets+=,P10; fi
+  if ready P11.6; then targets+=,P11; fi
+  if ready P12.2; then targets+=,P12; fi
+  dart run tools/statutory_harness/bin/run_statutory_gate.dart --target-phases="$targets" --mode="${MODE}" --offline-xsd
+fi
 
-if [[ "$MODE" == "full" ]]; then
+if [[ "$MODE" == "full" ]] && ready P12.5; then
   echo "[6/6] Full Qualification: VOPR 10 000 traces + Chaos F01..F15 + Mutation >= 90% + H10 Coverage..."
   dart run tools/vopr_sim/bin/run_vopr.dart --traces=10000 --steps=500
   dart run tools/chaos_suite/bin/run_chaos_f01_f15.dart
@@ -201,5 +228,5 @@ if [[ "$MODE" == "full" ]]; then
   dart run tools/gates/h10_coverage_gate.dart --min-coverage=0.90
 fi
 
-echo "AIFINA GATE [${MODE^^}]: ALL INVARIANTS VERIFIED (EXIT 0)"
+echo "AIFINA GATE $task [${MODE^^}]: REQUIRED CHECKS PASSED (EXIT 0)"
 ```

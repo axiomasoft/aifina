@@ -57,27 +57,29 @@ flowchart LR
 
 ## 3. Сводная матрица карточек `Phase 01`
 
+В P1.1 Hydrogen собирает манифесты и порты по перечню файлов. Зафиксируйте зелёный запуск минимального workspace перед FFI и sidecar. Для передачи в P1.3/P1.4 сохраните сборку Rust и ABI-фикстуру, а для P1.7 — команду и фактическую диагностику каждой канарейки.
+
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P1.1` | [`P1.1-monorepo-workspace-manifests-and-aifina-ports.md`](./P1.1-monorepo-workspace-manifests-and-aifina-ports.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P0.4, P0.6, P0.7` | `parallel = 1` | `M1` |
-| `P1.2` | [`P1.2-rust-workspace-render-typst-pdfa-and-xlsx-zip64.md`](./P1.2-rust-workspace-render-typst-pdfa-and-xlsx-zip64.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (xhigh)` | `agy/gemini-4-neon-high (:ro)` | `P1.1` | `parallel = 1` | `M1` |
-| `P1.3` | [`P1.3-rust-xml-xsd-gost-cades-mchd-and-storage-gate.md`](./P1.3-rust-xml-xsd-gost-cades-mchd-and-storage-gate.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P1.2` | `parallel = 1` | `M1` |
-| `P1.4` | [`P1.4-rust-wasm-host-olap-ffi-hooks-and-axum-sidecar.md`](./P1.4-rust-wasm-host-olap-ffi-hooks-and-axum-sidecar.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (xhigh)` | `agy/gemini-4-neon-xhigh (:ro)` | `P1.3` | `parallel = 1` | `M1` |
-| `P1.5` | [`P1.5-relic-server-host-wire-jcs-idempotency-and-ws.md`](./P1.5-relic-server-host-wire-jcs-idempotency-and-ws.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P1.4` | `parallel = 1` | `M1` |
-| `P1.6` | [`P1.6-sqlite3mc-standalone-client-and-tuf-autoupdate.md`](./P1.6-sqlite3mc-standalone-client-and-tuf-autoupdate.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P1.4` | `parallel = 1` | `M1` |
-| `P1.7` | [`P1.7-anti-decay-ci-17-lints-canary-parity-and-ctx.md`](./P1.7-anti-decay-ci-17-lints-canary-parity-and-ctx.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (xhigh)` | `agy/gemini-4-neon-xhigh (:ro)` | `P1.5, P1.6` | `parallel = 1` | `M1` |
+| `P1.1` | [`P1.1-monorepo-workspace-manifests-and-aifina-ports.md`](./P1.1-monorepo-workspace-manifests-and-aifina-ports.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P0.4, P0.6, P0.7` | `parallel = 1` | `M1` |
+| `P1.2` | [`P1.2-rust-workspace-render-typst-pdfa-and-xlsx-zip64.md`](./P1.2-rust-workspace-render-typst-pdfa-and-xlsx-zip64.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P1.1` | `parallel = 1` | `M1` |
+| `P1.3` | [`P1.3-rust-xml-xsd-gost-cades-mchd-and-storage-gate.md`](./P1.3-rust-xml-xsd-gost-cades-mchd-and-storage-gate.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P1.2` | `parallel = 1` | `M1` |
+| `P1.4` | [`P1.4-rust-wasm-host-olap-ffi-hooks-and-axum-sidecar.md`](./P1.4-rust-wasm-host-olap-ffi-hooks-and-axum-sidecar.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P1.3` | `parallel = 1` | `M1` |
+| `P1.5` | [`P1.5-relic-server-host-wire-jcs-idempotency-and-ws.md`](./P1.5-relic-server-host-wire-jcs-idempotency-and-ws.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (xhigh)` | `P1.4` | `parallel = 1` | `M1` |
+| `P1.6` | [`P1.6-sqlite3mc-standalone-client-and-tuf-autoupdate.md`](./P1.6-sqlite3mc-standalone-client-and-tuf-autoupdate.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (xhigh)` | `P1.4` | `parallel = 1` | `M1` |
+| `P1.7` | [`P1.7-anti-decay-ci-17-lints-canary-parity-and-ctx.md`](./P1.7-anti-decay-ci-17-lints-canary-parity-and-ctx.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P1.5, P1.6` | `parallel = 1` | `M1` |
 
 ---
 
 ## 4. Критерий приёмки `Phase GREEN Auditor` (`Phase 01`)
 
-После слияния `P1.7` Оркестратор запускает свежего не-авторского **`Phase GREEN Auditor`** (`codex/gpt-6.2-astra` или `agy/gemini-4-neon-high` в `:ro` песочнице без `.git`), который проверяет квитанции `P1.1..P1.7` и выполняет квалификационный прогон:
+После слияния `P1.7` Оркестратор запускает свежего не-авторского **`Phase GREEN Auditor`** (`codex/gpt-6.2-astra` в `:ro` песочнице без `.git`), который проверяет квитанции `P1.1..P1.7` и выполняет квалификационный прогон:
 
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_DIR="/home/vostrikov/projects/aifina"
+REPO_DIR="${AIFINA_REPO_DIR:?candidate checkout required}"
 
 assert_no_matches() {
   local repo_dir="$1"

@@ -82,36 +82,150 @@ function expectThrows(fn, substring, label) {
   }
 }
 
+const rosterPath = "EXECUTION-ROSTER-AND-ORCHESTRATOR-PROMPT.md";
+
+function routingRows(files, path) {
+  const rows = new Map();
+  for (const line of documentText(files, path).split(/\r?\n/)) {
+    const cells = line.split("|").slice(1, -1).map(cell => cell.trim());
+    const match = /^`(P\d+\.\d+)`$/.exec(cells[0]);
+    if (!match) continue;
+    if (cells.length !== 9 || rows.has(match[1])) {
+      throw new Error("Invalid or duplicate routing row for " + match[1] + " in " + path);
+    }
+    rows.set(match[1], cells);
+  }
+  return rows;
+}
+
+function modelIds(field) {
+  return [...field.matchAll(/`((?:agy|codex)\/[^`]+)`/g)].map(match => match[1]);
+}
+
+function checkCardRoute(id, fields, row) {
+  function check(field, column, expected) {
+    const actual = modelIds(fields.get(field) || "");
+    if (actual.length !== expected.length ||
+        actual.some((value, i) => !expected[i].test(value)) ||
+        actual.join("|") !== modelIds(row[column]).join("|")) {
+      throw new Error(id + ": invalid or inconsistent " + field + " (" + fields.get(field) + " vs " + row[column] + ")");
+    }
+    return actual;
+  }
+  check("Context Scout", 3, [/^agy\/gemini-4-hydrogen-low$/]);
+  const [writer] = check("Executor", 4, [/^agy\/gemini-4-(?:hydrogen-high|carbon-high|neon-(?:high|xhigh))$/]);
+  const release = id === "P8.7" || id === "P12.6";
+  const reviewers = release
+    ? [/^codex\/gpt-6\.2-astra \(xhigh\)$/, /^agy\/gemini-4-neon-xhigh \(:ro\)$/]
+    : [/^codex\/gpt-6\.2-astra \((?:high|xhigh)\)$/];
+  check("Independent Reviewer", 5, reviewers);
+  if (release && writer.includes("-neon-")) throw new Error(id + ": writer and second reviewer share a model family");
+  return writer;
+}
+
+function checkGateScript(content, path, section) {
+  const sectionStart = new RegExp("^## " + section + "\\.", "m").exec(content);
+  if (!sectionStart) throw new Error("Missing acceptance section in " + path);
+  const gate = content.slice(sectionStart.index + sectionStart[0].length).split(/^## /m, 1)[0];
+  const blocks = [...gate.matchAll(/^```bash\s*\n([\s\S]*?)^```/gm)];
+  if (!blocks.length) throw new Error("Missing Bash acceptance gate in " + path);
+  for (const [, commands] of blocks) {
+    if (/\bdart\s+--directory(?:=|\s)/.test(commands)) {
+      throw new Error(path + ": run dart in the target directory using cd");
+    }
+    if (/rls_mutation_suite\.dart[^\n]*--expect-killed=(?!14\b)\d+/.test(commands)) {
+      throw new Error(path + ": RLS mutation gate must require 14 killed mutants (--expect-killed=14)");
+    }
+  }
+}
+
 function inspectGraph(files) {
   const cards = new Map();
-  const phases = new Set();
+  const phases = new Map();
+  const roster = routingRows(files, rosterPath);
+  const executorRoutes = {};
   for (const [path, content] of files) {
-    const m = /^phases\/([^/]+)\/(P(\d+)\.\d+)-[^/]+\.md$/.exec(path);
+    const m = /^(phases\/phase-(\d+)-[^/]+)\/(P(\d+)\.\d+)-[^/]+\.md$/.exec(path);
     if (!m) continue;
-    if (cards.has(m[2])) throw new Error("Duplicate task " + m[2]);
-    phases.add(m[1]);
-    const row = content.split(/\r?\n/).find(line => line.includes("**Concrete Dependencies**"));
-    if (!row) throw new Error("Missing dependency field in " + path);
-    const field = row.split("|")[2];
-    if (field === undefined) throw new Error("Invalid dependency field in " + path);
-    cards.set(m[2], new Set(field.match(/\bP\d+\.\d+\b/g) || []));
+    const [, dir, phaseNumber, id, cardPhase] = m;
+    if (cards.has(id) || Number(phaseNumber) !== Number(cardPhase)) throw new Error("Misplaced or duplicate task " + path);
+    checkGateScript(content, path, 5);
+    if (!phases.has(dir)) {
+      const index = dir + "/PHASE.md";
+      checkGateScript(documentText(files, index), index, 4);
+      phases.set(dir, routingRows(files, index));
+    }
+    const phaseRows = phases.get(dir);
+    const phaseRow = phaseRows.get(id);
+    const row = roster.get(id);
+    if (!phaseRow || !row) throw new Error("Missing phase or roster routing row for " + id);
+    if (!row[1].endsWith("](" + path + ")") ||
+        !phaseRow[1].endsWith("](./" + path.slice(dir.length + 1) + ")")) {
+      throw new Error("Wrong routing link for " + id);
+    }
+    if (phaseRow.slice(2).some((cell, index) => cell !== row[index + 2])) {
+      throw new Error("Phase and roster routing rows differ for " + id);
+    }
+    const fields = new Map();
+    const header = content.split(/\r?\n---\r?\n/, 1)[0];
+    for (const match of header.matchAll(/^\| \*\*([^*\r\n]+)\*\* \| (.+) \|\r?$/gm)) {
+      if (fields.has(match[1])) throw new Error("Duplicate " + match[1] + " in " + path);
+      fields.set(match[1], match[2]);
+    }
+    if (fields.get("Task ID") !== "`" + id + "`") throw new Error("Wrong task ID in " + path);
+    const writer = checkCardRoute(id, fields, row);
+    executorRoutes[writer] = (executorRoutes[writer] || 0) + 1;
+    const field = fields.get("Concrete Dependencies") || "";
+    const parents = new Set(field.match(/\bP\d+\.\d+\b/g) || []);
+    const rowParents = new Set(row[6].match(/\bP\d+\.\d+\b/g) || []);
+    if ((parents.size === 0 && (field !== "`—`" || row[6] !== "`—`")) ||
+        parents.size !== rowParents.size || [...parents].some(parent => !rowParents.has(parent))) {
+      throw new Error("Invalid or inconsistent dependencies for " + id);
+    }
+    cards.set(id, parents);
+    phaseRows.delete(id);
+    roster.delete(id);
   }
-  const done = new Set();
+  for (const rows of [roster, ...phases.values()]) {
+    if (rows.size) throw new Error("Routing rows without matching task cards: " + [...rows.keys()].join(", "));
+  }
+  for (const family of ["hydrogen", "neon", "carbon"]) {
+    if (!Object.keys(executorRoutes).some(route => route.startsWith("agy/gemini-4-" + family + "-"))) {
+      throw new Error("Missing executor assignments for " + family);
+    }
+  }
+  const ancestors = new Map();
   const stack = new Set();
   function visit(id) {
     if (!cards.has(id)) throw new Error("Unknown dependency " + id);
     if (stack.has(id)) throw new Error("Cycle via " + [...stack, id].join(" -> "));
-    if (done.has(id)) return;
+    if (ancestors.has(id)) return ancestors.get(id);
     stack.add(id);
-    for (const parent of cards.get(id)) visit(parent);
+    const required = new Set([id]);
+    for (const parent of cards.get(id)) {
+      for (const task of visit(parent)) required.add(task);
+    }
     stack.delete(id);
-    done.add(id);
+    ancestors.set(id, required);
+    return required;
   }
   for (const id of cards.keys()) visit(id);
+  const m1 = [...cards.keys()].filter(id => Number(id.slice(1).split(".")[0]) <= 8);
+  for (const [gate, scope] of [["P8.7", m1], ["P12.6", [...cards.keys()]]]) {
+    const required = visit(gate);
+    const missing = scope.filter(id => !required.has(id));
+    if (missing.length || required.size !== scope.length) {
+      throw new Error(gate + ": incomplete or out-of-profile dependency closure; missing " + missing.join(", "));
+    }
+  }
+  const ready = [...cards.keys()].filter(id => !cards.get(id).size).sort();
+  if (ready.join(",") !== "P0.1,P0.5,P0.6,P0.7") throw new Error("Unexpected initial queue: " + ready.join(", "));
   return {
     phases: phases.size,
     tasks: cards.size,
-    m1: [...cards.keys()].filter(id => Number(id.slice(1).split(".")[0]) <= 8).length,
+    m1: m1.length,
+    executorRoutes,
+    initialReady: ready,
     edges: [...cards.values()].reduce((sum, parents) => sum + parents.size, 0)
   };
 }
@@ -422,6 +536,74 @@ function inspectOpusMigrationsAndSchemas(files) {
   return true;
 }
 
+// Reference calculation for the RUB wire examples in vector 009.
+function finbridgeDigests(envelope) {
+  function digest(value) {
+    return "sha256:" + crypto.createHash("sha256").update(canonicalizeJcs(value), "utf8").digest("hex");
+  }
+  const tuple = {};
+  for (const key of ["aggregateRef", "environment", "factType", "installationRef", "revision", "sellerRef"]) {
+    tuple[key] = envelope[key];
+  }
+  const { currency, amount } = envelope.money;
+  const rub = /^(-?)(0|[1-9]\d*)(?:\.(\d{1,4}))?$/.exec(amount);
+  if (currency !== "RUB" || !rub) throw new Error("Expected RUB MoneyWire in FinBridge vector 009");
+  const fraction = rub[3] ?? "";
+  if (/[1-9]/.test(fraction.slice(2))) throw new Error("Fractional kopeck in FinBridge vector");
+  const minorUnits = BigInt(rub[1] + rub[2] + fraction.slice(0, 2).padEnd(2, "0")).toString();
+  const settlements = (envelope.settledAdvanceRefs ?? []).map(ref => canonicalizeJcs({
+    docNo: ref.docNo, docDate: ref.docDate, settledGrossMinor: ref.settledGrossMinor,
+    sourceFactRef: ref.sourceFactRef ?? null
+  })).sort();
+  const projection = {
+    ...tuple,
+    buyerPartyRef: envelope.buyerPartyRef,
+    billiumLegalDocId: envelope.billiumLegalDocId ?? null,
+    contractRef: envelope.contractRef ?? null,
+    originalFactRef: envelope.originalFactRef ?? null,
+    economicDate: envelope.economicDate,
+    settlementChannel: envelope.settlementChannel ?? null,
+    revenueRecognitionPolicy: envelope.revenueRecognitionPolicy ?? null,
+    servicePeriod: envelope.servicePeriod ?? null,
+    money: {currency, minorUnits},
+    taxContext: {
+      taxabilityClass: envelope.taxContext.taxabilityClass,
+      priceIncludesVat: envelope.taxContext.priceIncludesVat
+    },
+    advancePaymentRefs: [...(envelope.advancePaymentRefs ?? [])].sort(),
+    settledAdvanceRefs: settlements.map(text => JSON.parse(text))
+  };
+  return { ref: digest(tuple), transport: digest(envelope), economic: digest(projection), minorUnits };
+}
+
+function checkFinbridgeReplay(vector) {
+  const base = vector.envelopeWithoutRootDigest;
+  const replay = vector.redeliveredAtCursor99012;
+  const conflict = vector.conflictingPayloadSameFactRefAtCursor99013;
+  const first = finbridgeDigests(base);
+  const second = finbridgeDigests({
+    ...base, cursorSeq: replay.cursorSeq, specRevision: replay.specRevision, occurredAt: replay.occurredAt,
+    money: {...base.money, amount: replay.moneyAmount}
+  });
+  const third = finbridgeDigests({
+    ...base, cursorSeq: conflict.cursorSeq, money: {...base.money, amount: conflict.mutatedMoneyAmount}
+  });
+  return first.ref === base.sourceFactRef && first.ref === vector.expectedSourceFactRef &&
+    second.ref === first.ref && second.ref === replay.expectedSourceFactRefUnchanged &&
+    third.ref === first.ref && third.ref === conflict.expectedSourceFactRefUnchanged &&
+    first.transport === vector.expectedEnvelopeDigest &&
+    second.transport === replay.expectedNewEnvelopeDigest && third.transport === conflict.expectedValidEnvelopeDigest &&
+    new Set([first.transport, second.transport, third.transport]).size === 3 &&
+    replay.specRevision !== base.specRevision && replay.cursorSeq !== base.cursorSeq &&
+    replay.occurredAt !== base.occurredAt && replay.moneyAmount !== base.money.amount &&
+    first.economic === vector.expectedEconomicContentSha256 && first.minorUnits === vector.expectedMinorUnits &&
+    second.economic === first.economic && second.economic === replay.expectedEconomicContentSha256Unchanged &&
+    third.economic !== first.economic && third.economic === conflict.expectedConflictingEconomicContentSha256 &&
+    third.minorUnits === conflict.expectedMinorUnits && BigInt(third.minorUnits) === BigInt(first.minorUnits) + 1n &&
+    replay.expectedIngestOutcome === "noopAlreadyApplied" && conflict.expectedIngestOutcome === "quarantinedConflict" &&
+    conflict.expectedQuarantineReasonCode === "PAYLOAD_CONFLICT_SAME_FACT_REF";
+}
+
 function inspectRemediationInvariants(files) {
   const pg0002 = documentText(files, "examples/migrations/0002_ledger_dual_balance_red_storno_and_worm_triggers.sql");
   const sq0004 = documentText(files, "examples/migrations/0004_drift_sqlite_strict_parity_triggers.sql");
@@ -475,13 +657,7 @@ function inspectRemediationInvariants(files) {
 
   const jcsSuite = JSON.parse(documentText(files, suitesDir + "rfc8785-jcs-and-source-fact-ref-vectors.json"));
   const v9 = jcsSuite.vectors.find(v => v.vectorId === "JCS-FINBRIDGE-SOURCE-FACT-REF-009");
-  const econObj = structuredClone(v9.envelopeWithoutRootDigest);
-  delete econObj.cursorSeq;
-  const computedEcon =
-    "sha256:" + crypto.createHash("sha256").update(canonicalizeJcs(econObj), "utf8").digest("hex");
-  const finbridgeConflictVectorVerified =
-    computedEcon === v9.expectedEconomicContentSha256 &&
-    v9.conflictingPayloadSameFactRefAtCursor99013?.expectedIngestOutcome === "quarantinedConflict";
+  const finbridgeConflictVectorVerified = checkFinbridgeReplay(v9);
 
   return {
     zeroPrVrInMigrations,
@@ -619,7 +795,7 @@ async function runCli() {
       const path = relative(root, file).split(sep).join("/");
       if (item.isDirectory()) {
         if (path !== "research/output/images") await visit(file);
-      } else if (item.isFile() && /\.(md|json|txt|sql|toml|h|yaml|mjs)$/.test(path)) {
+      } else if (item.isFile() && /\.(md|json|txt|sql|toml|h|yaml|mjs|py)$/.test(path)) {
         const text = await readFile(file, "utf8");
         if (path.startsWith("аудит/")) {
           auditFiles.set(path, text);

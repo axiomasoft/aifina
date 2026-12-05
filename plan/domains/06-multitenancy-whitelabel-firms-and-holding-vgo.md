@@ -213,7 +213,7 @@ flowchart LR
 
 | Инвариант ([S05](../specs/safety/01-formal-accounting-and-tax-invariants.md)) | Критерий приёмки | Автоматический гейт |
 | :--- | :--- | :--- |
-| **`INV-RLS-PAIR-FORCE`** | 100% таблиц `tenant: true` несут `ENABLE + FORCE RLS` и пару `axg_tenant AS RESTRICTIVE` + `axg_scope_* AS PERMISSIVE`; `0` сессионных `SET`. | `rls_tools.dart` (`M1..M12`) + `bin/pooler_tx_lint.dart` |
+| **`INV-RLS-PAIR-FORCE`** | 100% таблиц `tenant: true` несут `ENABLE + FORCE RLS` и пару `axg_tenant AS RESTRICTIVE` + `axg_scope_* AS PERMISSIVE`; `0` сессионных `SET`. | `rls_tools.dart` (`M01..M14`) + `bin/pooler_tx_lint.dart` |
 | **`INV-MIGR-4S` & `INV-AUTH-FENCE`** | Онлайн-переезд контуров удерживает запись `<= 4 с` (`0` простоя чтения, `SHA-256` паритет); PITR-откат переводит очереди в `FENCED_RECONCILIATION_MODE`. | `online_mode_migration_cutover_test.dart` + PITR chaos test |
 | **`INV-PARTNER-REVOKE-1S`** | Инкремент `staff_epoch` при увольнении гасит доступ и транзитивные `authz_delegation` на 500 базах за `< 1 с` с `0` SQL к подам; Handover даёт `14` дней `GRACE_RW`. | `partner_500_orgs_revoke_latency_test.dart` |
 | **`INV-PII-ZERO` & `INV-BILL-2`** | `0` ПДн в проводках/аудите, Акт РКН № 179 и блокировка при Legal Hold; конверт `.axlic` (`3-of-5`) гарантирует вечное чтение и экспорт при истечении. | `bin/pii_ledger_leak_gate.dart` + `axlic_3plane_test.dart` |

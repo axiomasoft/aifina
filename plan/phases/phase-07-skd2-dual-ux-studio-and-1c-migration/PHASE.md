@@ -54,16 +54,18 @@ flowchart TD
 
 ## 3. Сводная матрица карточек `Phase 07` (`ADR-075`)
 
+P7.1 передаёт типизированный SemanticQuery и набор строк с известной ОСВ. Hydrogen использует их в стандартном отчёте, гриде и макетах обеих персон. Для P7.5/P7.6 зафиксируйте ввод расширения и контроль отката. P7.7 подготавливает манифест выгрузки, P7.8 сравнивает обороты, остатки и миграционный счёт на одном наборе.
+
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P7.1` | [`P7.1-skd2-semantic-query-rpt-rollups-and-aifina-olap.md`](./P7.1-skd2-semantic-query-rpt-rollups-and-aifina-olap.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (high)` | `P6.8` | `parallel = 1` | `M1` |
-| `P7.2` | [`P7.2-statutory-and-mgmt-reports-osv-chess-cf-and-drilldown.md`](./P7.2-statutory-and-mgmt-reports-osv-chess-cf-and-drilldown.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P7.1` | `parallel = 1` | `M1` |
-| `P7.3` | [`P7.3-trina-grid-lean-vendor-and-axdatagrid-100k-virtualized.md`](./P7.3-trina-grid-lean-vendor-and-axdatagrid-100k-virtualized.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P7.1` | `parallel = 1` | `M1` |
-| `P7.4` | [`P7.4-dual-persona-axf-owner-10s-cockpit-and-chief-workbench.md`](./P7.4-dual-persona-axf-owner-10s-cockpit-and-chief-workbench.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P7.2, P7.3` | `parallel = 1` | `M1` |
-| `P7.5` | [`P7.5-aifina-studio-ir-v2-zero-ddl-cst-and-overlay-sandbox.md`](./P7.5-aifina-studio-ir-v2-zero-ddl-cst-and-overlay-sandbox.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (high)` | `P7.4` | `parallel = 1` | `M1` |
-| `P7.6` | [`P7.6-studio-wasm-hooks-savepoint-and-ast-patcher.md`](./P7.6-studio-wasm-hooks-savepoint-and-ast-patcher.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P7.5` | `parallel = 1` | `M1` |
-| `P7.7` | [`P7.7-onec-extractor-epf-afmig-unpacker-and-enterprisedata.md`](./P7.7-onec-extractor-epf-afmig-unpacker-and-enterprisedata.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P7.2, P7.6` | `parallel = 1` | `M1` |
-| `P7.8` | [`P7.8-migration-dual-000-ai-coa-mapper-3gate-and-parallel-run.md`](./P7.8-migration-dual-000-ai-coa-mapper-3gate-and-parallel-run.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (high)` | `P7.6, P7.7` | `parallel = 1` | `M1` |
+| `P7.1` | [`P7.1-skd2-semantic-query-rpt-rollups-and-aifina-olap.md`](./P7.1-skd2-semantic-query-rpt-rollups-and-aifina-olap.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P6.8` | `parallel = 1` | `M1` |
+| `P7.2` | [`P7.2-statutory-and-mgmt-reports-osv-chess-cf-and-drilldown.md`](./P7.2-statutory-and-mgmt-reports-osv-chess-cf-and-drilldown.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P7.1` | `parallel = 1` | `M1` |
+| `P7.3` | [`P7.3-trina-grid-lean-vendor-and-axdatagrid-100k-virtualized.md`](./P7.3-trina-grid-lean-vendor-and-axdatagrid-100k-virtualized.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P7.1` | `parallel = 1` | `M1` |
+| `P7.4` | [`P7.4-dual-persona-axf-owner-10s-cockpit-and-chief-workbench.md`](./P7.4-dual-persona-axf-owner-10s-cockpit-and-chief-workbench.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P7.2, P7.3` | `parallel = 1` | `M1` |
+| `P7.5` | [`P7.5-aifina-studio-ir-v2-zero-ddl-cst-and-overlay-sandbox.md`](./P7.5-aifina-studio-ir-v2-zero-ddl-cst-and-overlay-sandbox.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P7.4` | `parallel = 1` | `M1` |
+| `P7.6` | [`P7.6-studio-wasm-hooks-savepoint-and-ast-patcher.md`](./P7.6-studio-wasm-hooks-savepoint-and-ast-patcher.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P7.5` | `parallel = 1` | `M1` |
+| `P7.7` | [`P7.7-onec-extractor-epf-afmig-unpacker-and-enterprisedata.md`](./P7.7-onec-extractor-epf-afmig-unpacker-and-enterprisedata.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P7.2, P7.6` | `parallel = 1` | `M1` |
+| `P7.8` | [`P7.8-migration-dual-000-ai-coa-mapper-3gate-and-parallel-run.md`](./P7.8-migration-dual-000-ai-coa-mapper-3gate-and-parallel-run.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (xhigh)` | `P7.6, P7.7` | `parallel = 1` | `M1` |
 
 ---
 
@@ -71,7 +73,7 @@ flowchart TD
 
 Свежий read-only контекст `Phase GREEN Auditor` (не-автор карточек фазы внутри ядерной `bwrap --ro-bind` без `.git`) обязан подтвердить `GREEN` по всем 7 контрольным пунктам до запуска `P8.1`:
 
-1. **Кросс-провайдерные квитанции ревью:** в `${AIFINA_SUPERVISOR_STATE_DIR:-/var/lib/aifina-supervisor}/reviews/review-attempts.jsonl` зафиксированы валидные квитанции `APPROVED` (либо закрытые `Adversarial Verifier` единичные `CONDITIONAL_PASS_MECHANICAL`) для всех `8` задач `P7.1..P7.8` с соблюдением `executor_provider != reviewer_provider` и `round <= 2` (`round3 == 0`).
+1. **Кросс-провайдерные квитанции ревью:** в `${AIFINA_SUPERVISOR_STATE_DIR}/reviews/review-attempts.jsonl` зафиксированы валидные квитанции `APPROVED` (либо закрытые `Adversarial Verifier` единичные `CONDITIONAL_PASS_MECHANICAL`) для всех `8` задач `P7.1..P7.8` с соблюдением `executor_provider != reviewer_provider` и `round <= 2` (`round3 == 0`).
 2. **Неизменность эталонного корпуса и изоляция SDK:** `tools/gates/verify_corpus_lock.dart` подтверждает совпадение Merkle-корня `tools/statutory_harness/vectors.lock.json`, а в `../packages/erp-sdk` отсутствует строка `aifina`.
 3. **Инварианты СКД 2.0 и отчётности (`P7.1`, `P7.2`):** зелёный прогон метаморфических тестов `Lambda Tail Merge === Raw fin_journal_line`, разворота `Expand-Bifurcate-Rollup`, моста `MGMT <-> RSBU` (`INV-FIN-03`), тождества прямого и косвенного ДДС до `0` копеек, защиты `INV-SEM-2` (`SCP k >= 3`) и `ZIP64 .xlsx` в `crates/aifina-rs/crates/aifina-render`.
 4. **Чистота `AxDataGrid`, 2D-бюджета `AXF v1` и тройной бан `dart2js` (`P7.3`, `P7.4`):** `0` импортов `trina_grid` вне `third_party/trina_grid_lean` и приватного адаптера, `<= 600` строк в LRU-кэше на выборке `100 000` строк, `0` артефактов `*.dart.js` в сборке `Flutter 3.47.3 dart2wasm + skwasm`.
@@ -82,6 +84,7 @@ flowchart TD
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
+cd "${AIFINA_REPO_DIR:?candidate checkout required}"
 
 assert_no_matches() {
   local pattern="$1"

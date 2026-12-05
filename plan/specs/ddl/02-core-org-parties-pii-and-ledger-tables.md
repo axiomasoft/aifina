@@ -206,8 +206,13 @@ CREATE TABLE ext_identity_link (
     superseded_by_link_id   TEXT COLLATE "C",             -- Заполняется при слиянии/разделении дублей в CRM/Billium без мутации WORM ГК!
     valid_to                BIGINT,
     created_at              BIGINT           NOT NULL,
-    UNIQUE (org_id, external_system, entity_kind, external_id)
+    UNIQUE (org_id, id),
+    FOREIGN KEY (org_id, superseded_by_link_id)
+        REFERENCES ext_identity_link (org_id, id) DEFERRABLE INITIALLY DEFERRED
 );
+CREATE UNIQUE INDEX ext_identity_link_uq
+    ON ext_identity_link (org_id, external_system, entity_kind, external_id)
+    WHERE superseded_by_link_id IS NULL;
 CREATE INDEX ext_identity_internal_idx ON ext_identity_link (org_id, entity_kind, internal_ulid);
 ```
 

@@ -35,7 +35,7 @@ flowchart LR
     P66["P6.6 ФСБУ 6/14/26: темпоральные ревизии ОС/НМА и амортизация без перепроведения"]
     P67["P6.7 ФСБУ 25/2018: дисконтирование ППА 01.03 и ОА 76.07 строго в Decimal"]
     P68["P6.8 ФСБУ 4/2023 (ред. 159н): БФО КНД 0710099 XSD 5.11 и балансировщик тыс. руб."]
-    AUD["Phase 06 GREEN Auditor (Свежий :ro контекст Astra / Neon, effort=xhigh)"]
+    AUD["Phase 06 GREEN Auditor (Свежий :ro контекст Astra, effort=xhigh)"]
 
     P48 --> P61
     P56 --> P61
@@ -55,26 +55,47 @@ flowchart LR
 
 ## 3. Сводная матрица карточек `Phase 06` (`ADR-075`)
 
+В P6.1 Hydrogen переносит утверждённые поля УПД в валидируемый документ и печатную форму. Передайте тот же документ в ЭДО, подпись и архив с его контрольной суммой. В P6.3 и P6.5 проверьте просроченную доверенность и удержание архива негативными тестами карточек. На выходе БФО сверьте округлённые итоги с исходными регистрами.
+
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P6.1` | [`P6.1-primary-docs-upd503-5b-ukd502-etrn-and-typst-forms.md`](./P6.1-primary-docs-upd503-5b-ukd502-etrn-and-typst-forms.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P4.8, P5.6` | `parallel = 1` | `M1` |
-| `P6.2` | [`P6.2-edo-provider-port-diadoc-sbis-roaming-and-us-cutoff.md`](./P6.2-edo-provider-port-diadoc-sbis-roaming-and-us-cutoff.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P6.1` | `parallel = 1` | `M1` |
-| `P6.3` | [`P6.3-split-gost-ukep-cades-x-long-and-7step-mchd003.md`](./P6.3-split-gost-ukep-cades-x-long-and-7step-mchd003.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P6.2` | `parallel = 1` | `M1` |
-| `P6.4` | [`P6.4-xpia-safe-ocr-pipeline-docling-hsv-and-bec-antifraud.md`](./P6.4-xpia-safe-ocr-pipeline-docling-hsv-and-bec-antifraud.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (high)` | `P6.1` | `parallel = 1` | `M1` |
-| `P6.5` | [`P6.5-vaulter-402fz-legal-hold-cades-a-and-art93-on-docnpno.md`](./P6.5-vaulter-402fz-legal-hold-cades-a-and-art93-on-docnpno.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P6.3, P6.4` | `parallel = 1` | `M1` |
-| `P6.6` | [`P6.6-fsbu-6-14-26-temporal-asset-revisions-and-depreciation.md`](./P6.6-fsbu-6-14-26-temporal-asset-revisions-and-depreciation.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P6.1` | `parallel = 1` | `M1` |
-| `P6.7` | [`P6.7-fsbu-25-lease-discounting-rou-liability-zero-float.md`](./P6.7-fsbu-25-lease-discounting-rou-liability-zero-float.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (high)` | `P6.6` | `parallel = 1` | `M1` |
-| `P6.8` | [`P6.8-fsbu-4-2023-bfo-xsd511-and-thousand-rub-balancer.md`](./P6.8-fsbu-4-2023-bfo-xsd511-and-thousand-rub-balancer.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P6.5, P6.7` | `parallel = 1` | `M1` |
+| `P6.1` | [`P6.1-primary-docs-upd503-5b-ukd502-etrn-and-typst-forms.md`](./P6.1-primary-docs-upd503-5b-ukd502-etrn-and-typst-forms.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P4.8, P5.6` | `parallel = 1` | `M1` |
+| `P6.2` | [`P6.2-edo-provider-port-diadoc-sbis-roaming-and-us-cutoff.md`](./P6.2-edo-provider-port-diadoc-sbis-roaming-and-us-cutoff.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (xhigh)` | `P6.1` | `parallel = 1` | `M1` |
+| `P6.3` | [`P6.3-split-gost-ukep-cades-x-long-and-7step-mchd003.md`](./P6.3-split-gost-ukep-cades-x-long-and-7step-mchd003.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P6.2` | `parallel = 1` | `M1` |
+| `P6.4` | [`P6.4-xpia-safe-ocr-pipeline-docling-hsv-and-bec-antifraud.md`](./P6.4-xpia-safe-ocr-pipeline-docling-hsv-and-bec-antifraud.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (xhigh)` | `P6.1` | `parallel = 1` | `M1` |
+| `P6.5` | [`P6.5-vaulter-402fz-legal-hold-cades-a-and-art93-on-docnpno.md`](./P6.5-vaulter-402fz-legal-hold-cades-a-and-art93-on-docnpno.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P6.3, P6.4` | `parallel = 1` | `M1` |
+| `P6.6` | [`P6.6-fsbu-6-14-26-temporal-asset-revisions-and-depreciation.md`](./P6.6-fsbu-6-14-26-temporal-asset-revisions-and-depreciation.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P6.1` | `parallel = 1` | `M1` |
+| `P6.7` | [`P6.7-fsbu-25-lease-discounting-rou-liability-zero-float.md`](./P6.7-fsbu-25-lease-discounting-rou-liability-zero-float.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (xhigh)` | `P6.6` | `parallel = 1` | `M1` |
+| `P6.8` | [`P6.8-fsbu-4-2023-bfo-xsd511-and-thousand-rub-balancer.md`](./P6.8-fsbu-4-2023-bfo-xsd511-and-thousand-rub-balancer.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P6.5, P6.7` | `parallel = 1` | `M1` |
 
 ---
 
 ## 4. Критерий приёмки фазы (`Phase 06 GREEN Auditor`, `effort=xhigh`)
 
-Строго после `git merge --ff-only` закрывающей карточки `P6.8` Супервизор запускает независимого **`Phase GREEN Auditor`** в свежем `:ro` контексте `bwrap --unshare-all --ro-bind` не-автора (`Astra` или `Neon`) с повышенным уровнем верификации **`effort=xhigh`** (обязателен для фаз `02, 03, 04, 06, 08, 12` по `ADR-075`). Вердикт **`GREEN`** выставляется при одновременном выполнении всех 6 условий:
+Строго после `git merge --ff-only` закрывающей карточки `P6.8` Супервизор запускает независимого **`Phase GREEN Auditor`** в свежем `:ro` контексте `bwrap --unshare-all --ro-bind` не-автора (`Astra`) с повышенным уровнем верификации **`effort=xhigh`** (обязателен для фаз `02, 03, 04, 06, 08, 12` по `ADR-075`). Вердикт **`GREEN`** выставляется при одновременном выполнении всех 6 условий:
 
-1. **Кросс-провайдерные квитанции `P6.1 .. P6.8`:** для всех 8 карточек в `${AIFINA_SUPERVISOR_STATE_DIR}/reviews/review-attempts.jsonl` зафиксированы валидные квитанции `APPROVED` (`executor_provider != reviewer_provider`, `round3 == 0`, `first_pass >= 85%`).
+1. **Кросс-провайдерные квитанции `P6.1 .. P6.8`:** для всех 8 карточек в `${AIFINA_SUPERVISOR_STATE_DIR}/reviews/review-attempts.jsonl` зафиксированы валидные квитанции `APPROVED` (`executor_provider != reviewer_provider`, `round3 == 0`).
 2. **Неизменность `vectors.lock.json` и `xsd_mirror/` (`D6-2`):** ни один байт в `tools/statutory_harness/vectors/**` (включая семейства `01_vat_2026_transition` и `05_fsbu25_lease_fsbu6_28_4`) и `tools/statutory_harness/xsd_mirror/` не был модифицирован исполнителями.
 3. **Негативная канарейка 17/17 и статическая чистота (`D6-3`):** `canary_lint_gate.dart --expect=17` зелёный за `< 10 с` (включая `AxiomaNoDoubleMoney`, `AxiomaNoTemporalUpdate`, `AxiomaAiForbiddenGuard`, `AxiomaTaintedInputIsolation`, `AxiomaPairedRlsRequired`, `AxiomaPiiZeroLedger`), `dart analyze` и `cargo clippy -- -D warnings` чистые во всех крейтах `aifina-render`, `aifina-xml-xsd`, `aifina-crypto-gost`.
 4. **Офлайн XSD ФНС и Golden-векторы НДС / ФСБУ (`D6-5`):** 100% валидация сгенерированных XML в кодировке `windows-1251` (`ON_NSCHFDOPPR 5.03` со строкой `5б`, `ON_NKORSCHFDOPPR 5.02`, `ON_CHETOP 5.01`, `EMCHD_1 003`, `ON_DOCNPNO 5.03`, БФО `0710099` XSD `5.11`) крейтом `aifina-xml-xsd`, `0` копеек расхождения на всех 30 эталонных векторах семейства `05_fsbu25_lease_fsbu6_28_4` и сценариях `E2E-10`, `E2E-15`, `E2E-16`.
 5. **Криптографическая, XPIA и WORM верификация:** контейнеры `CAdES-X Long Type 1` и `CAdES-A` содержат полные атрибуты `.21–.25` и `ATSHashIndexV3` без деградации до `CAdES-T`, ЦПРР МЧД `003` никогда не кэширует `ACTIVE`, хаос-сценарий `F15` (скрытый PDF Prompt Injection + Zip-bomb `.xlsx`) нейтрализован, а `Vaulter` возвращает `HTTP 423 Locked` на защищённые 402-ФЗ узлы.
-6. **Парный `FORCE RLS` и вход в `Phase 07` (`P7.1`):** все таблицы `doc_*` и `fa_*` убивают `12/12` мутантов `M01..M12` на PostgreSQL 19.0 и идентичны на `SQLite 3 WAL STRICT`, открывая построение СКД 2.0, `AxDataGrid` и миграции 7 субкниг из 1С в `Phase 07`.
+6. **Парный `FORCE RLS` и вход в `Phase 07` (`P7.1`):** все таблицы `doc_*` и `fa_*` убивают `14/14` мутантов `M01..M14` на PostgreSQL 19.0 и идентичны на `SQLite 3 WAL STRICT`, открывая построение СКД 2.0, `AxDataGrid` и миграции 7 субкниг из 1С в `Phase 07`.
+
+Порог `first_pass >= 85%` служит ориентиром для настройки следующих назначений. Супервизор записывает фактическую долю по всем закрытым карточкам фазы в `${AIFINA_SUPERVISOR_STATE_DIR}/plan-retrospective-log.jsonl`. Статус GREEN определяется квитанциями и выполнением проверок качества.
+
+### Повторная проверка на итоговом коммите фазы
+
+Супервизор выполняет блок из корня отдельного чистого worktree итогового `CANDIDATE_SHA` с тестовыми SQLite и PostgreSQL. В пакет для read-only аудитора входят SHA, вывод команд, коды возврата и доказательства по перечисленным выше условиям. Аудитор сверяет их с квитанциями карточек.
+
+```bash
+set -euo pipefail
+test "$(git rev-parse --verify HEAD)" = "${CANDIDATE_SHA:?Укажите итоговый SHA фазы}"
+test -z "$(git status --porcelain)"
+dart run tools/gates/canary_lint_gate.dart --expect=17
+dart run tools/ctx/bin/ctx.dart verify-freshness
+dart run tools/gates/verify_corpus_lock.dart --manifest=tools/statutory_harness/vectors.lock.json
+dart run tools/gates/run_tests_zero_skip.dart --packages=modules/sales-purchases-edo,modules/fixed-assets-lease,modules/tax-statutory-ru --tags=unit,sqlite,pg,property
+cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-xml-xsd -p aifina-render -p aifina-crypto-gost
+dart run tools/statutory_harness/bin/run_statutory_gate.dart --family=05_fsbu25_lease_fsbu6_28_4 --offline-xsd
+dart run tools/gates/rls_mutation_suite.dart --module=doc_edo,fa_lease,tax_ru --expect-killed=14
+```

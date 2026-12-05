@@ -53,15 +53,17 @@ flowchart LR
 
 ## 3. Сводная матрица карточек Phase 03 (`ADR-075`)
 
+P3.1 фиксирует типы метаданных и правила ключей. На P3.2 Hydrogen кодирует план счетов по утверждённому перечню. Для P3.3 сохраните идентификатор факта и одинаковый набор сумм для трёх книг. Повтор факта и красное сторно проверьте на том же наборе до передачи результата закрытию месяца.
+
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P3.1` | [`P3.1-metadata-6primitives-gapless-num-and-16slot-guard.md`](./P3.1-metadata-6primitives-gapless-num-and-16slot-guard.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (high)` | `P2.7` | `parallel = 1` | `M1` |
-| `P3.2` | [`P3.2-coa-94n-offbalance-000ob-and-blake3-dimensions.md`](./P3.2-coa-94n-offbalance-000ob-and-blake3-dimensions.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P3.1` | `parallel = 1` | `M1` |
-| `P3.3` | [`P3.3-multibook-universal-journal-recon-bridge-and-storno.md`](./P3.3-multibook-universal-journal-recon-bridge-and-storno.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P3.2` | `parallel = 1` | `M1` |
-| `P3.4` | [`P3.4-settlement-allocation-engine-60-62-and-76av-clearing.md`](./P3.4-settlement-allocation-engine-60-62-and-76av-clearing.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P3.3` | `parallel = 1` | `M1` |
-| `P3.5` | [`P3.5-5date-period-locks-pbu22-art54-and-ukd-isf-routing.md`](./P3.5-5date-period-locks-pbu22-art54-and-ukd-isf-routing.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P3.4` | `parallel = 1` | `M1` |
-| `P3.6` | [`P3.6-multimode-fx-revaluation-pbu3-363fz-and-usn-spread.md`](./P3.6-multimode-fx-revaluation-pbu3-363fz-and-usn-spread.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P3.4` | `parallel = 1` | `M1` |
-| `P3.7` | [`P3.7-month-close-dag-pbu18-3channel-and-m1-hr-lite.md`](./P3.7-month-close-dag-pbu18-3channel-and-m1-hr-lite.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P3.5, P3.6` | `parallel = 1` | `M1` |
+| `P3.1` | [`P3.1-metadata-6primitives-gapless-num-and-16slot-guard.md`](./P3.1-metadata-6primitives-gapless-num-and-16slot-guard.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P2.7` | `parallel = 1` | `M1` |
+| `P3.2` | [`P3.2-coa-94n-offbalance-000ob-and-blake3-dimensions.md`](./P3.2-coa-94n-offbalance-000ob-and-blake3-dimensions.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P3.1` | `parallel = 1` | `M1` |
+| `P3.3` | [`P3.3-multibook-universal-journal-recon-bridge-and-storno.md`](./P3.3-multibook-universal-journal-recon-bridge-and-storno.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P3.2` | `parallel = 1` | `M1` |
+| `P3.4` | [`P3.4-settlement-allocation-engine-60-62-and-76av-clearing.md`](./P3.4-settlement-allocation-engine-60-62-and-76av-clearing.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (xhigh)` | `P3.3` | `parallel = 1` | `M1` |
+| `P3.5` | [`P3.5-5date-period-locks-pbu22-art54-and-ukd-isf-routing.md`](./P3.5-5date-period-locks-pbu22-art54-and-ukd-isf-routing.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P3.4` | `parallel = 1` | `M1` |
+| `P3.6` | [`P3.6-multimode-fx-revaluation-pbu3-363fz-and-usn-spread.md`](./P3.6-multimode-fx-revaluation-pbu3-363fz-and-usn-spread.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P3.4` | `parallel = 1` | `M1` |
+| `P3.7` | [`P3.7-month-close-dag-pbu18-3channel-and-m1-hr-lite.md`](./P3.7-month-close-dag-pbu18-3channel-and-m1-hr-lite.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P3.5, P3.6` | `parallel = 1` | `M1` |
 
 ---
 
@@ -69,10 +71,26 @@ flowchart LR
 
 Сразу после `git merge --ff-only` карточки `P3.7` Супервизор запускает свежего не-авторского **`Phase GREEN Auditor` (`effort=xhigh`)** поверх `:ro` архива `bwrap --unshare-all --ro-bind` (`0 .git`). Фаза `Phase 03` получает статус **`GREEN`** тогда и только тогда, когда выполнены все 7 условий:
 
-1. **Кросс-провайдерная чистота квитанций (`ADR-075`):** в `${AIFINA_SUPERVISOR_STATE_DIR}/reviews/review-attempts.jsonl` присутствуют валидные квитанции `APPROVED` (или верифицированные `CONDITIONAL_PASS_MECHANICAL` с `0` открытых замечаний) для всех 7 задач `P3.1..P3.7`; для каждой пары соблюдено `executor_provider != reviewer_provider`, `round3 == 0` и целевой KPI `first_pass >= 85%`.
+1. **Кросс-провайдерная чистота квитанций (`ADR-075`):** в `${AIFINA_SUPERVISOR_STATE_DIR}/reviews/review-attempts.jsonl` присутствуют валидные квитанции `APPROVED` (или верифицированные `CONDITIONAL_PASS_MECHANICAL` с `0` открытых замечаний) для всех 7 задач `P3.1..P3.7`; для каждой пары соблюдено `executor_provider != reviewer_provider`, `round3 == 0`.
 2. **Негативная канарейка и линтеры (`17/17`):** `dart run tools/gates/canary_lint_gate.dart --expect=17` подтверждает срабатывание всех 17 правил `axioma_lints` (`AxiomaNoDoubleMoney`, `AxiomaNoTaxLiterals`, `AxiomaNoTemporalUpdate`, `AxiomaPairedRlsRequired`, `AxiomaPiiZeroLedger` и др.), а `dart analyze --fatal-infos --fatal-warnings` на всём workspace возвращает `0` предупреждений.
 3. **Неприкосновенность эталонов и SDK:** `tools/statutory_harness/vectors/**` и `../packages/erp-sdk/**` не имеют несанкционированных диффов относительно базового коммита фазы; в `erp-sdk` `0` вхождений идентификатора `aifina`.
-4. **Двусторонний паритет СУБД (`T01..T14`) и мутации RLS (`M01..M12`):** все интеграционные и сквозные потоки `E2E-01 .. E2E-06` (`PostingPipeline`, `Red Storno`, `SettlementAllocationEngine`, `LateDocumentRouter`, `FxRevaluation`, `MonthCloseDAG`, `Pbu18BalanceService`, `M1 HR Lite`) проходят с `skipped == 0` идентично на `SQLite 3 STRICT WAL` и `PostgreSQL 19.0` под ролью `axioma_app (NOBYPASSRLS)`; `rls_mutation_suite.dart` убивает все `12/12` мутантов на новых таблицах `party_*`, `doc_*`, `inv_availability_slot`, `fin_*`, `tax_deferred_balance_snap`, `hr_*`, `pay_*`.
+4. **Двусторонний паритет СУБД (`T01..T14`) и мутации RLS (`M01..M14`):** все интеграционные и сквозные потоки `E2E-01 .. E2E-06` (`PostingPipeline`, `Red Storno`, `SettlementAllocationEngine`, `LateDocumentRouter`, `FxRevaluation`, `MonthCloseDAG`, `Pbu18BalanceService`, `M1 HR Lite`) проходят с `skipped == 0` идентично на `SQLite 3 STRICT WAL` и `PostgreSQL 19.0` под ролью `axioma_app (NOBYPASSRLS)`; `rls_mutation_suite.dart` убивает все `14/14` мутантов на новых таблицах `party_*`, `doc_*`, `inv_availability_slot`, `fin_*`, `tax_deferred_balance_snap`, `hr_*`, `pay_*`.
 5. **Алгебраическая сходимость `StatefulPropertyTest` (`kiri_check`):** не менее `1 000` случайных последовательностей по `200` команд подтверждают закон `online_projection === rebuild_from_genesis`, обратимость Красного сторно, отсутствие дедлоков на 16-полосном `inv_availability_slot` и замках договоров (`F01..F03`), а также нулевое зависание копеек на `76.АВ`/`76.ВА` и при распределении Хамильтона.
 6. **Актуальность AST-индекса контекста:** `dart run tools/ctx/bin/ctx.dart verify-freshness` подтверждает побайтовое совпадение `architecture/generated/ast-facts.json` с текущим деревом модулей.
 7. **Покрытие ядра (`H10 >= 90%`):** линейное покрытие `modules/core-org-parties`, `modules/ledger-accounting` и Stage 1 контура `configurations/conf-payroll-hr` составляет `>= 90.0%` при неизменном SHA-256 дерева исходников до и после прогона.
+
+Порог `first_pass >= 85%` служит ориентиром для настройки следующих назначений. Супервизор записывает фактическую долю по всем закрытым карточкам фазы в `${AIFINA_SUPERVISOR_STATE_DIR}/plan-retrospective-log.jsonl`. Статус GREEN определяется квитанциями и выполнением проверок качества.
+
+### Повторная проверка на итоговом коммите фазы
+
+Супервизор выполняет блок из корня отдельного чистого worktree итогового `CANDIDATE_SHA` с тестовыми SQLite и PostgreSQL. В пакет для read-only аудитора входят SHA, вывод команд, коды возврата и доказательства по перечисленным выше условиям. Аудитор сверяет их с квитанциями карточек.
+
+```bash
+set -euo pipefail
+test "$(git rev-parse --verify HEAD)" = "${CANDIDATE_SHA:?Укажите итоговый SHA фазы}"
+test -z "$(git status --porcelain)"
+dart run tools/gates/canary_lint_gate.dart --expect=17
+dart run tools/ctx/bin/ctx.dart verify-freshness
+dart run tools/gates/run_tests_zero_skip.dart --packages=modules/core-org-parties,modules/ledger-accounting,configurations/conf-payroll-hr --tags=sqlite,pg,property
+dart run tools/gates/rls_mutation_suite.dart --expect-killed=14
+```

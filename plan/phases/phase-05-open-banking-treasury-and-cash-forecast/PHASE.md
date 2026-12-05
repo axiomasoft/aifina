@@ -35,7 +35,7 @@ flowchart LR
     P54["P5.4 Сверка эквайринга и СБП на 57.03 (subset-sum и НДС 22% 425-ФЗ)"]
     P55["P5.5 Заявки Казначейства, матрица SoD и 3D Платёжный календарь"]
     P56["P5.6 6-слойный квантильный прогноз ДДС 30/90 дн. и Налоговая копилка ЕНС"]
-    AUD["Phase 05 GREEN Auditor (Свежий :ro контекст Astra / Neon)"]
+    AUD["Phase 05 GREEN Auditor (Свежий :ro контекст Astra)"]
 
     P37 --> P51
     P51 --> P52
@@ -54,24 +54,45 @@ flowchart LR
 
 ## 3. Сводная матрица карточек `Phase 05` (`ADR-075`)
 
+P5.1 фиксирует API и тестовую транспортную границу банков. Для P5.2 Hydrogen получает входную выписку с дубликатом и ожидаемую единственную операцию. Для P5.3 отдельно покажите отказ AI до передачи поручения банковскому адаптеру. P5.6 использует принятые денежные ряды и результат календаря, сохраняя исходные суммы.
+
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P5.1` | [`P5.1-openapi-top6-ru-banks-proxyma-gost-and-fencing.md`](./P5.1-openapi-top6-ru-banks-proxyma-gost-and-fencing.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P3.7` | `parallel = 1` | `M1` |
-| `P5.2` | [`P5.2-statement-dedup-4level-1c-txt-and-tainted-categorizer.md`](./P5.2-statement-dedup-4level-1c-txt-and-tainted-categorizer.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P5.1` | `parallel = 1` | `M1` |
-| `P5.3` | [`P5.3-order-58n-payment-builder-and-3barrier-ai-money-ban.md`](./P5.3-order-58n-payment-builder-and-3barrier-ai-money-ban.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P4.5, P5.2` | `parallel = 1` | `M1` |
-| `P5.4` | [`P5.4-acquiring-sbp-5703-subset-sum-and-22pct-fee-vat.md`](./P5.4-acquiring-sbp-5703-subset-sum-and-22pct-fee-vat.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P4.5, P5.2` | `parallel = 1` | `M1` |
-| `P5.5` | [`P5.5-treasury-payment-requests-sod-and-payment-calendar.md`](./P5.5-treasury-payment-requests-sod-and-payment-calendar.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `codex/gpt-6.2-sol (high)` | `agy/gemini-4-neon-high (:ro)` | `P5.3, P5.4` | `parallel = 1` | `M1` |
-| `P5.6` | [`P5.6-quantile-cash-forecast-30-90d-and-ens-tax-reserve.md`](./P5.6-quantile-cash-forecast-30-90d-and-ens-tax-reserve.md) | `aifina` | `gpt-6.1-terra (m) / H-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P4.8, P5.5` | `parallel = 1` | `M1` |
+| `P5.1` | [`P5.1-openapi-top6-ru-banks-proxyma-gost-and-fencing.md`](./P5.1-openapi-top6-ru-banks-proxyma-gost-and-fencing.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P3.7` | `parallel = 1` | `M1` |
+| `P5.2` | [`P5.2-statement-dedup-4level-1c-txt-and-tainted-categorizer.md`](./P5.2-statement-dedup-4level-1c-txt-and-tainted-categorizer.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P5.1` | `parallel = 1` | `M1` |
+| `P5.3` | [`P5.3-order-58n-payment-builder-and-3barrier-ai-money-ban.md`](./P5.3-order-58n-payment-builder-and-3barrier-ai-money-ban.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P4.5, P5.2` | `parallel = 1` | `M1` |
+| `P5.4` | [`P5.4-acquiring-sbp-5703-subset-sum-and-22pct-fee-vat.md`](./P5.4-acquiring-sbp-5703-subset-sum-and-22pct-fee-vat.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (xhigh)` | `P4.5, P5.2` | `parallel = 1` | `M1` |
+| `P5.5` | [`P5.5-treasury-payment-requests-sod-and-payment-calendar.md`](./P5.5-treasury-payment-requests-sod-and-payment-calendar.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P5.3, P5.4` | `parallel = 1` | `M1` |
+| `P5.6` | [`P5.6-quantile-cash-forecast-30-90d-and-ens-tax-reserve.md`](./P5.6-quantile-cash-forecast-30-90d-and-ens-tax-reserve.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P4.8, P5.5` | `parallel = 1` | `M1` |
 
 ---
 
 ## 4. Критерий приёмки фазы (`Phase 05 GREEN Auditor`)
 
-Строго после `git merge --ff-only` закрывающей карточки `P5.6` Супервизор запускает независимого **`Phase GREEN Auditor`** в свежем `:ro` контексте `bwrap --unshare-all --ro-bind` не-автора (`Astra` или `Neon`, `effort=high`) поверх чистого экспорта `git archive HEAD` (`0 .git`). Фаза `Phase 05` получает вердикт **`GREEN`** тогда и только тогда, когда одновременно подтверждены все 6 условий:
+Строго после `git merge --ff-only` закрывающей карточки `P5.6` Супервизор запускает независимого **`Phase GREEN Auditor`** в свежем `:ro` контексте `bwrap --unshare-all --ro-bind` не-автора (`Astra`, `effort=high`) поверх чистого экспорта `git archive HEAD` (`0 .git`). Фаза `Phase 05` получает вердикт **`GREEN`** тогда и только тогда, когда одновременно подтверждены все 6 условий:
 
-1. **Полнота и кросс-провайдерная чистота квитанций (`ADR-075`):** в `${AIFINA_SUPERVISOR_STATE_DIR}/reviews/review-attempts.jsonl` присутствуют подписанные квитанции `APPROVED` (либо валидированный `CONDITIONAL_PASS_MECHANICAL`) для всех 6 задач `P5.1 .. P5.6`, во всех парах соблюдено `executor_provider != reviewer_provider`, `round3 == 0`, а доля принятия с первого прохода `first_pass >= 85%`.
-2. **Неприкосновенность эталонов и границ (`D6-2`):** хеш-манифест `tools/statutory_harness/vectors.lock.json` и весь корпус `tools/statutory_harness/vectors/**` (включая семейство `09_acquiring_57_03_vat22_sbp`) побайтово совпадают с `preflight-baseline.json`, а вне `/home/vostrikov/projects/aifina` нет ни одного изменённого файла.
+1. **Полнота и кросс-провайдерная чистота квитанций (`ADR-075`):** в `${AIFINA_SUPERVISOR_STATE_DIR}/reviews/review-attempts.jsonl` присутствуют подписанные квитанции `APPROVED` (либо валидированный `CONDITIONAL_PASS_MECHANICAL`) для всех 6 задач `P5.1 .. P5.6`, во всех парах соблюдено `executor_provider != reviewer_provider`, `round3 == 0`.
+2. **Неприкосновенность эталонов и границ (`D6-2`):** хеш-манифест `tools/statutory_harness/vectors.lock.json` и весь корпус `tools/statutory_harness/vectors/**` (включая семейство `09_acquiring_57_03_vat22_sbp`) побайтово совпадают с принятым корпусом `P4.5` на входном SHA фазы. Супервизор сравнивает HEAD и изменение рабочего дерева каждого закреплённого upstream с его собственным входным снимком.
 3. **Негативная канарейка и 17 AST-правил (`D6-3`):** `dart run tools/gates/canary_lint_gate.dart --expect=17` завершается за `< 10 с` со строгой биекцией всех 17 правил (включая `AxiomaNoDoubleMoney`, `AxiomaNoTaxLiterals`, `AxiomaAiForbiddenGuard`, `AxiomaTaintedInputIsolation`, `AxiomaPairedRlsRequired`), а `dart analyze --fatal-infos --fatal-warnings` и `cargo clippy --manifest-path crates/aifina-rs/Cargo.toml --all-targets -- -D warnings` возвращают `0` предупреждений.
-4. **Двухдиалектный паритет и RLS-мутанты (`D6-5`):** все unit, integration и property тесты `modules/bank-treasury` и `crates/aifina-rs/crates/aifina-xml-xsd` проходят на `SQLite 3 WAL STRICT` и `PostgreSQL 19.0 FORCE RLS` при `skipped == 0`, а `rls_mutation_suite.dart` убивает `12/12` мутантов `M01..M12` на всех таблицах `bnk_*` и `trs_*`.
+4. **Двухдиалектный паритет и RLS-мутанты (`D6-5`):** все unit, integration и property тесты `modules/bank-treasury` и `crates/aifina-rs/crates/aifina-xml-xsd` проходят на `SQLite 3 WAL STRICT` и `PostgreSQL 19.0 FORCE RLS` при `skipped == 0`, а `rls_mutation_suite.dart` убивает `14/14` мутантов `M01..M14` на всех таблицах `bnk_*` и `trs_*`.
 5. **Сквозные потоки `E2E-13`, `E2E-14` и Golden-векторы `09_acquiring_57_03_vat22_sbp`:** полностью зелёный прогон гибридного банковского дня (`E2E-13`), пятнично-понедельничной сверки эквайринга/СБП (`E2E-14`), всех 18 эталонных векторов семейства `09_acquiring_57_03_vat22_sbp` с точностью `0` копеек и хаос-сценариев `F06` (PITR-анкер без двойного списания) и `F09` (обрыв связи со шлюзом банка без дублей).
 6. **Готовность входа для `Phase 06` (`P6.1`):** в реестре `OpenAPI 3.1.0` активны все 15 маршрутов групп `/api/v1/bank/*` и `/api/v1/treasury/*`, генератор динамических QR СБП и ГОСТ `ST00012` доступен для первичных счетов `5.01`, а снимок прогноза ДДС `trs_cash_forecast_snap` готов принимать графики аренды ФСБУ 25/2018.
+
+Порог `first_pass >= 85%` служит ориентиром для настройки следующих назначений. Супервизор записывает фактическую долю по всем закрытым карточкам фазы в `${AIFINA_SUPERVISOR_STATE_DIR}/plan-retrospective-log.jsonl`. Статус GREEN определяется квитанциями и выполнением проверок качества.
+
+### Повторная проверка на итоговом коммите фазы
+
+Супервизор выполняет блок из корня отдельного чистого worktree итогового `CANDIDATE_SHA` с тестовыми SQLite и PostgreSQL. В пакет для read-only аудитора входят SHA, вывод команд, коды возврата и доказательства по перечисленным выше условиям. Аудитор сверяет их с квитанциями карточек.
+
+```bash
+set -euo pipefail
+test "$(git rev-parse --verify HEAD)" = "${CANDIDATE_SHA:?Укажите итоговый SHA фазы}"
+test -z "$(git status --porcelain)"
+dart run tools/gates/canary_lint_gate.dart --expect=17
+dart run tools/ctx/bin/ctx.dart verify-freshness
+dart run tools/gates/verify_corpus_lock.dart --manifest=tools/statutory_harness/vectors.lock.json
+cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-xml-xsd --test bank_1c_and_iso20022_tests
+dart run tools/gates/run_tests_zero_skip.dart --package=modules/bank-treasury --tags=unit,sqlite,pg,property
+dart run tools/statutory_harness/bin/run_statutory_gate.dart --family=09_acquiring_57_03_vat22_sbp --offline-xsd
+dart run tools/gates/rls_mutation_suite.dart --module=bnk_trs --expect-killed=14
+```
