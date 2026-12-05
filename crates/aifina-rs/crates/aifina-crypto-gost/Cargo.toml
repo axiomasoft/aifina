@@ -8,5 +8,23 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+streebog   = { workspace = true }
+cms        = { workspace = true }
+der        = { workspace = true }
+x509-cert  = { workspace = true }
+quick-xml  = { workspace = true }
+encoding_rs = { workspace = true }
+zeroize    = { workspace = true }
+subtle     = { workspace = true }
+sha2       = { workspace = true }
+blake3     = { workspace = true }
+hex        = { workspace = true }
+serde      = { workspace = true }
+serde_json = { workspace = true }
+serde_jcs  = { workspace = true }
+thiserror  = { workspace = true }
+tracing    = { workspace = true }
+
 [lints]
 workspace = true

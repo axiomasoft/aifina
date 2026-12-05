@@ -8,6 +8,24 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["storage-safety-gate"]
+storage-safety-gate = []
+pkcs11-hardware = ["dep:cryptoki"]
+
+[dependencies]
+aifina-xml-xsd     = { workspace = true }
+aifina-crypto-gost = { workspace = true }
+cryptoki           = { workspace = true, optional = true }
+nix                = { workspace = true }
+libc               = { workspace = true }
+zeroize            = { workspace = true }
+serde              = { workspace = true }
+serde_json         = { workspace = true }
+serde_jcs          = { workspace = true }
+thiserror          = { workspace = true }
+tracing            = { workspace = true }
+
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
