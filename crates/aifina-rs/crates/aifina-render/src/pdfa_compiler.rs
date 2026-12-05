@@ -1,0 +1,245 @@
+//! Deterministic `PDF/A-2u` and hybrid `PDF/A-3u` compiler built over `typst 0.15.1` and `typst-pdf 0.15.1`.
+
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+use sha2_or_blake3_helper as digest;
+use typst::diag::SourceDiagnostic;
+use typst::foundations::{Datetime, Smart};
+use typst_layout::PagedDocument;
+use typst_pdf::{PdfOptions, PdfStandard, PdfStandards, Timestamp};
+
+use crate::RenderError;
+use crate::signature_guard::{DocKind, RenderSignaturePolicyGuard, StampMode};
+use crate::typst_world::{AifinaTypstWorld, FontBlob, normalize_safe_virtual_path};
+
+mod sha2_or_blake3_helper {
+    pub(super) fn blake3_hex(bytes: &[u8]) -> String {
+        blake3::hash(bytes).to_hex().to_string()
+    }
+}
+
+/// ISO 19005 archival PDF/A conformance profile (`examples/rust/aifina_rs_ffi.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum PdfaProfile {
+    /// `PDF/A-2u` (`AIFINA_RS_PDFA_2U_ARCHIVAL = 2`) — archival printed forms (invoices, KUDiR, OSV, BFO).
+    Pdfa2uArchival = 2,
+    /// `PDF/A-3u` (`AIFINA_RS_PDFA_3U_HYBRID_XML = 3`) — hybrid EDO forms (UPD 5.03 / UKD 5.02 + XML).
+    Pdfa3uHybridXml = 3,
+}
+
+impl PdfaProfile {
+    /// Converts raw FFI profile discriminant (`2` or `3`) into `PdfaProfile`.
+    pub const fn from_ffi_u8(raw: u8) -> Result<Self, RenderError> {
+        match raw {
+            2 => Ok(Self::Pdfa2uArchival),
+            3 => Ok(Self::Pdfa3uHybridXml),
+            _ => Err(RenderError::PdfaConformanceFailed(String::new())),
+        }
+    }
+
+    /// Canonical uppercase label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Pdfa2uArchival => "PDF/A-2u",
+            Self::Pdfa3uHybridXml => "PDF/A-3u",
+        }
+    }
+}
+
+/// In-memory template bundle passed into `compile_pdfa`.
+#[derive(Debug, Clone)]
+pub struct TypstTemplateBundle {
+    /// Main `.typ` source code (UTF-8).
+    pub main_typ: String,
+    /// Additional immutable virtual files (e.g., partial `.typ` modules, SVG barcodes/stamps).
+    pub virtual_files: BTreeMap<String, Vec<u8>>,
+    /// Optional custom `.atcp` font pack (`None` uses the pre-warmed embedded Liberation Cyrillic pack).
+    pub custom_fonts: Option<Vec<FontBlob>>,
+}
+
+/// Raw `windows-1251` (or UTF-8) FNS XML payload embedded into `PDF/A-3u` via `#pdf.attach`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedXmlAttachment {
+    /// Virtual attachment filename (e.g., `"ON_NSCHFDOPPR_5_03.xml"`).
+    pub filename: String,
+    /// Exact raw signed XML bytes (preserved byte-for-byte, e.g., `windows-1251`).
+    pub bytes: Vec<u8>,
+}
+
+/// Request to render a deterministic PDF/A-2u or PDF/A-3u artifact.
+#[derive(Debug, Clone)]
+pub struct RenderTypstPdfaRequest {
+    /// Stable document identifier (used only for deterministic BLAKE3 metadata derivation).
+    pub doc_id: String,
+    /// Monotonic document revision number.
+    pub revision: u64,
+    /// Legal/commercial document kind for `RenderSignaturePolicyGuard`.
+    pub doc_kind: DocKind,
+    /// Visual stamp mode (`None`, `Facsimile`, or `BlueEsigStamp`).
+    pub stamp_mode: StampMode,
+    /// Target archival standard (`PDF/A-2u` or `PDF/A-3u`).
+    pub profile: PdfaProfile,
+    /// Sandboxed Typst template bundle.
+    pub template_bundle: TypstTemplateBundle,
+    /// Canonical RFC 8785 JCS JSON bytes exposed as `sys.inputs`.
+    pub inputs_jcs: Vec<u8>,
+    /// Optional XML attachment (allowed ONLY with `PdfaProfile::Pdfa3uHybridXml`).
+    pub embedded_xml_win1251: Option<EmbeddedXmlAttachment>,
+}
+
+/// Rendered deterministic PDF/A output artifact.
+#[derive(Debug, Clone)]
+pub struct RenderedPdfaArtifact {
+    /// Raw PDF/A-2u or PDF/A-3u file bytes.
+    pub pdf_bytes: Vec<u8>,
+    /// BLAKE3 digest of `pdf_bytes` (hex).
+    pub blake3_hex: String,
+    /// Deterministic PDF document identity digest derived from `(doc_id, revision, template, stamp_mode)`.
+    pub deterministic_ident_hex: String,
+    /// Number of rendered pages.
+    pub page_count: usize,
+    /// Target profile produced.
+    pub profile: PdfaProfile,
+    /// Wall-clock compilation duration in microseconds (telemetry only, never baked into PDF bytes).
+    pub elapsed_micros: u64,
+}
+
+/// Compiles a sandboxed Typst template into deterministic `PDF/A-2u` or `PDF/A-3u`.
+pub fn compile_pdfa(req: &RenderTypstPdfaRequest) -> Result<RenderedPdfaArtifact, RenderError> {
+    let started = Instant::now();
+
+    // 1. Enforce statutory signature policy guard (blocks Facsimile on all statutory docs).
+    RenderSignaturePolicyGuard::validate(req.doc_kind, &req.stamp_mode)?;
+
+    // 2. Enforce PDF/A profile vs embedded XML rules.
+    let mut virtual_files = req.template_bundle.virtual_files.clone();
+    if let Some(xml) = &req.embedded_xml_win1251 {
+        if req.profile != PdfaProfile::Pdfa3uHybridXml {
+            return Err(RenderError::PdfaConformanceFailed(
+                "embedded XML attachments require PdfaProfile::Pdfa3uHybridXml (PDF/A-3u)"
+                    .to_owned(),
+            ));
+        }
+        let norm_xml = normalize_safe_virtual_path(&xml.filename)?;
+        let key = norm_xml.trim_start_matches('/').to_owned();
+        if virtual_files.contains_key(&norm_xml) || virtual_files.contains_key(&key) {
+            return Err(RenderError::PdfaConformanceFailed(format!(
+                "duplicate virtual attachment path '{}'",
+                xml.filename
+            )));
+        }
+        virtual_files.insert(norm_xml, xml.bytes.clone());
+    }
+
+    // 3. Derive deterministic BLAKE3 metadata (ident & UTC datetime).
+    let template_hash = blake3::hash(req.template_bundle.main_typ.as_bytes());
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(req.doc_id.as_bytes());
+    hasher.update(&req.revision.to_le_bytes());
+    hasher.update(template_hash.as_bytes());
+    hasher.update(req.stamp_mode.canonical_fingerprint().as_bytes());
+    hasher.update(&[req.profile as u8]);
+    let det_hash = hasher.finalize();
+    let det_bytes = det_hash.as_bytes();
+    let deterministic_ident_hex = det_hash.to_hex().to_string();
+
+    let det_datetime = derive_deterministic_datetime(det_bytes)?;
+
+    // 4. Construct isolated AifinaTypstWorld and compile.
+    let world = AifinaTypstWorld::new(
+        &req.template_bundle.main_typ,
+        &virtual_files,
+        &req.inputs_jcs,
+        req.template_bundle.custom_fonts.as_deref(),
+        det_datetime,
+    )?;
+
+    let warned = typst::compile::<PagedDocument>(&world);
+    let document = match warned.output {
+        Ok(doc) => doc,
+        Err(diagnostics) => {
+            return Err(classify_typst_diagnostics(&diagnostics));
+        }
+    };
+
+    // 5. Export strictly conforming PDF/A-2u or PDF/A-3u via typst-pdf.
+    let standard = match req.profile {
+        PdfaProfile::Pdfa2uArchival => PdfStandard::A_2u,
+        PdfaProfile::Pdfa3uHybridXml => PdfStandard::A_3u,
+    };
+    let standards = PdfStandards::new(&[standard]).map_err(|err| {
+        RenderError::PdfaConformanceFailed(format!("failed to initialize PDF/A standards: {err:?}"))
+    })?;
+
+    let pdf_options = PdfOptions {
+        ident: Smart::Custom(deterministic_ident_hex.clone()),
+        creator: Smart::Custom(Some("AiFina Render Engine (Typst 0.15.1)".to_owned())),
+        timestamp: Some(Timestamp::new_utc(det_datetime)),
+        page_ranges: None,
+        standards,
+        tagged: true,
+        pretty: false,
+    };
+
+    let pdf_bytes = typst_pdf::pdf(&document, &pdf_options).map_err(|diagnostics| {
+        let joined = diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        RenderError::PdfaConformanceFailed(format!("PDF/A export failed: {joined}"))
+    })?;
+
+    let blake3_hex = digest::blake3_hex(&pdf_bytes);
+    let page_count = document.pages().len();
+    let elapsed_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+
+    Ok(RenderedPdfaArtifact {
+        pdf_bytes,
+        blake3_hex,
+        deterministic_ident_hex,
+        page_count,
+        profile: req.profile,
+        elapsed_micros,
+    })
+}
+
+fn derive_deterministic_datetime(hash_bytes: &[u8; 32]) -> Result<Datetime, RenderError> {
+    let year = 2026i32;
+    let month = (hash_bytes[0] % 12) + 1;
+    let day = (hash_bytes[1] % 28) + 1;
+    let hour = hash_bytes[2] % 24;
+    let minute = hash_bytes[3] % 60;
+    let second = hash_bytes[4] % 60;
+
+    Datetime::from_ymd_hms(year, month, day, hour, minute, second).ok_or_else(|| {
+        RenderError::TypstCompileFailed("failed to construct deterministic UTC datetime".to_owned())
+    })
+}
+
+fn classify_typst_diagnostics(diagnostics: &[SourceDiagnostic]) -> RenderError {
+    let mut messages = Vec::with_capacity(diagnostics.len());
+    let mut is_sandbox = false;
+    for diag in diagnostics {
+        let msg = diag.message.as_str();
+        let lower = msg.to_ascii_lowercase();
+        if lower.contains("access denied")
+            || lower.contains("escape")
+            || lower.contains("package")
+            || lower.contains("@preview")
+        {
+            is_sandbox = true;
+        }
+        messages.push(msg.to_owned());
+    }
+    let joined = messages.join("; ");
+    if is_sandbox {
+        RenderError::SandboxAccessDenied(joined)
+    } else {
+        RenderError::TypstCompileFailed(joined)
+    }
+}

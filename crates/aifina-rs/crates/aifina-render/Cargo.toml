@@ -1,0 +1,33 @@
+[package]
+name = "aifina-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+typst        = { workspace = true }
+typst-layout = { workspace = true }
+typst-pdf    = { workspace = true }
+qrcode      = { workspace = true }
+rxing       = { workspace = true }
+flate2      = { workspace = true }
+crc32fast   = { workspace = true }
+blake3      = { workspace = true }
+serde       = { workspace = true }
+serde_json  = { workspace = true }
+serde_jcs   = { workspace = true }
+thiserror   = { workspace = true }
+tracing     = { workspace = true }
+hex         = { workspace = true }
+
+[dev-dependencies]
+calamine    = { workspace = true }
+lopdf       = { workspace = true }
+zip         = { workspace = true }
+
+[lints]
+workspace = true

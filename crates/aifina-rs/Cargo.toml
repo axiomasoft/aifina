@@ -1,0 +1,130 @@
+# =============================================================================
+# AiFina 2.0 — Reference Rust Cargo Workspace (`crates/aifina-rs/Cargo.toml`)
+# Normative Sources: ADR-002, ADR-005, ADR-007, ADR-029, ADR-035, ADR-055,
+#                    ADR-058, ADR-070, ADR-073 & `packages/agenthub/Cargo.toml`
+# =============================================================================
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/*",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+license = "Apache-2.0"
+authors = ["Axioma Platform Team <platform@axiomasoft.ru>"]
+repository = "https://github.com/axiomasoft/aifina"
+publish = false
+
+# -----------------------------------------------------------------------------
+# Workspace-Wide Safety & Zero-Panic Lints
+# -----------------------------------------------------------------------------
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+float_arithmetic = "deny"
+lossy_float_literal = "deny"
+todo = "warn"
+undocumented_unsafe_blocks = "deny"
+
+# -----------------------------------------------------------------------------
+# Pinned Workspace Dependency Graph (Aligned with `packages/agenthub/Cargo.toml`)
+# -----------------------------------------------------------------------------
+[workspace.dependencies]
+# 0. Internal workspace crates
+aifina-render      = { path = "crates/aifina-render", default-features = false }
+aifina-xml-xsd     = { path = "crates/aifina-xml-xsd", default-features = false }
+aifina-crypto-gost = { path = "crates/aifina-crypto-gost", default-features = false }
+aifina-wasm-host   = { path = "crates/aifina-wasm-host", default-features = false }
+aifina-olap        = { path = "crates/aifina-olap", default-features = false }
+
+# 1. `aifina-render`: Typst 0.15.1 PDF/A-2u & PDF/A-3u (#pdf.attach XML), GOST QR
+#    ST00012 / PDF417, O(1) 1.58 MiB streaming ZIP64 OOXML `.xlsx` & `calamine`
+typst        = "0.15.1"
+typst-layout = "0.15.1"
+typst-pdf    = "0.15.1"
+calamine     = "=0.26.1"
+zip          = { version = "~2.2.0", default-features = false, features = ["deflate"] }
+qrcode       = { version = "0.14", default-features = false, features = ["svg"] }
+flate2       = "1.0"
+crc32fast    = "1.4"
+rxing        = { version = "0.9", default-features = false, features = ["encoders", "pdf417", "encoding_rs"] }
+lopdf        = "0.35"
+
+# 2. `aifina-xml-xsd`: Streaming XML/XSD validator
+quick-xml   = { version = "0.37", features = ["serialize"] }
+encoding_rs = "0.8"
+
+# 3. `aifina-crypto-gost` (`unsafe_code = "forbid"`): pure-Rust GOST R 34.10-2012 / 34.11-2012
+gost3410          = "0.2"
+streebog          = "0.10"
+zeroize           = { version = "1.8", features = ["derive"] }
+cryptoki          = "0.7"
+chacha20poly1305  = "0.10"
+argon2            = "0.5"
+blake3            = "1.5"
+ed25519-dalek     = { version = "2.1", default-features = false, features = ["std"] }
+cms               = "0.2"
+der               = { version = "0.7", features = ["alloc", "oid"] }
+x509-cert         = "0.2"
+
+# 4. `aifina-wasm-host`: Deterministic WASI 0.2 sandbox
+wasmtime      = { version = "29.0", default-features = false, features = ["cranelift", "component-model", "async"] }
+wasmtime-wasi = "29.0"
+
+# 5. `aifina-olap`: Vectorized Arrow / Parquet & feature-gated DuckDB accelerator
+arrow        = { version = "54.2", default-features = false, features = ["ipc", "ipc_compression"] }
+parquet      = { version = "54.2", default-features = false, features = ["arrow", "zstd"] }
+duckdb       = { version = "1.1", default-features = false }
+rust_decimal = { version = "1.36", features = ["serde-with-str", "maths"] }
+
+# 6. `aifina-ffi` & `aifina-sidecar`: C11 ABI + Stateless Cloud Sidecar (`Axum 0.8` + `bwrap`)
+axum               = { version = "0.8", features = ["multipart", "ws", "macros"] }
+tokio              = { version = "1.43", features = ["full"] }
+tokio-util         = { version = "0.7", features = ["rt", "io"] }
+tower              = "0.5"
+tower-http         = { version = "0.6", features = ["trace", "limit", "request-id", "catch-panic"] }
+nix                = { version = "0.29", features = ["process", "signal", "fs"] }
+libc               = "0.2"
+
+# 7. Shared Serialization, RFC 8785 JCS, Digest & Observability Primitives
+serde              = { version = "1.0", features = ["derive"] }
+serde_json         = { version = "1.0", features = ["preserve_order"] }
+serde_jcs          = "0.1"
+sha2               = "0.10"
+hmac               = "0.12"
+hex                = "0.4"
+subtle             = "2.6"
+thiserror          = "2.0"
+tracing            = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# -----------------------------------------------------------------------------
+# Crate Feature-Gate & Sandbox Matrix Metadata (Read by CI `cargo_matrix_gate`)
+# -----------------------------------------------------------------------------
+[workspace.metadata.aifina.feature_gates]
+aifina-olap        = ["default = []", "duckdb-engine = [\"dep:duckdb\"]"]
+aifina-crypto-gost = ["default = []"]
+aifina-ffi         = ["default = [\"storage-safety-gate\"]", "pkcs11-hardware = [\"dep:cryptoki\"]"]
+aifina-sidecar     = ["bwrap-mandatory-args = [\"--die-with-parent\", \"--new-session\", \"--unshare-all\", \"--unshare-net\", \"--cap-drop\", \"ALL\", \"--tmpfs\", \"/tmp\", \"--tmpfs\", \"/run\"]"]
+
+# -----------------------------------------------------------------------------
+# Hardened Production Release Profile (AOT Native Assets & `FROM scratch` Sidecar)
+# -----------------------------------------------------------------------------
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"
+overflow-checks = true
