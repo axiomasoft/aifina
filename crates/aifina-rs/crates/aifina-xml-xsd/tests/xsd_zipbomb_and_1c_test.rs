@@ -5,7 +5,10 @@
 //! - `1CClientBankExchange 1.03` autodetect across `windows-1251`, `CP866`, and `UTF-8`
 //! - `.afmig` streaming unpacker (SHA-256/BLAKE3 + `EnterpriseData 1.16`) & `calamine` `.xlsx`
 
+use std::fs;
 use std::io::{Cursor, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use encoding_rs::{IBM866, WINDOWS_1251};
 use sha2::{Digest, Sha256};
@@ -18,9 +21,19 @@ use aifina_xml_xsd::{
     AfmigUnpackPolicy, CalamineParseOptions, CellValue, DetectedEncoding, XmlXsdError,
     XsdCatalogPack, XsdValidationOptions, ZipGuardPolicy, decode_client_bank_1c, decode_fns_xml,
     decode_xml_1c_lenient, inspect_enterprise_data_xml, inspect_zip_archive, parse_calamine_bytes,
-    parse_client_bank_1c, unpack_afmig_bytes, validate_xml_xsd, validate_xml_xsd_with_report,
+    parse_client_bank_1c, unpack_afmig_bytes, unpack_afmig_file_to_staging_dir,
+    unpack_afmig_to_staging_dir, validate_xml_xsd, validate_xml_xsd_with_report,
     xsd_offline_validator::compile_raw_xsd_bytes,
 };
+
+static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn make_temp_test_dir(label: &str) -> Result<PathBuf, String> {
+    let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("aifina_xml_{label}_{}_{seq}", std::process::id()));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
 
 /// Builds a synthetic ZIP archive containing `total_unpacked_bytes` of zeros and then patches
 /// both the Local File Header and Central Directory `uncompressed_size` fields to `forged_size`
@@ -349,7 +362,8 @@ fn client_bank_1c_autodetects_win1251_cp866_and_utf8() -> Result<(), String> {
 }
 
 #[test]
-fn afmig_streaming_unpack_verifies_digests_and_enterprise_data() -> Result<(), String> {
+fn afmig_streaming_unpack_verifies_v1_schema_digests_symlink_guard_and_rollback()
+-> Result<(), String> {
     let jsonl = b"{\"account\":\"51\",\"debit_minor\":100000,\"credit_minor\":0}\n{\"account\":\"62.01\",\"debit_minor\":50000,\"credit_minor\":0}\n";
     let ed_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <Message xmlns:msg="http://www.1c.ru/SSL/Exchange/Message">
@@ -376,42 +390,78 @@ fn afmig_streaming_unpack_verifies_digests_and_enterprise_data() -> Result<(), S
     let jsonl_b3 = blake3::hash(jsonl).to_hex().to_string();
     let xml_sha = hex::encode(Sha256::digest(ed_xml));
 
+    // Blocker 4: Canonical `extraction-manifest.v1.schema.json` format!
     let manifest = format!(
         r#"{{
-  "schema": "aifina.afmig.v1",
-  "donor_topology": "ACCOUNTING_SINGLE",
+  "schema_version": "1.0.0",
+  "package_format": "afmig/1",
+  "extraction_id": "9f4b2c10-d83a-4e19-9a77-51c208e4b001",
+  "extracted_at_utc": "2026-01-02T08:15:42.120Z",
+  "extractor_version": "2.0.0",
+  "donor_infobase": {{
+    "config_name": "БухгалтерияПредприятия",
+    "donor_topology": "ACCOUNTING_SINGLE"
+  }},
   "files": [
-    {{ "path": "opening_balances/osv.jsonl", "sha256": "{jsonl_sha}", "blake3": "{jsonl_b3}", "bytes": {} }},
-    {{ "path": "enterprise/ed.xml", "sha256": "{xml_sha}", "bytes": {} }}
+    {{
+      "archive_path": "opening_balances/osv.jsonl",
+      "role": "CONTROL_OSV",
+      "row_count": 2,
+      "uncompressed_bytes": {},
+      "sha256": "{jsonl_sha}",
+      "blake3": "{jsonl_b3}",
+      "sum_debit_minor_str": "150000",
+      "sum_credit_minor_str": "0"
+    }},
+    {{
+      "archive_path": "enterprise/ed.xml",
+      "role": "NSI_COUNTERPARTIES",
+      "row_count": 2,
+      "uncompressed_bytes": {},
+      "sha256": "{xml_sha}",
+      "sum_debit_minor_str": "0",
+      "sum_credit_minor_str": "0"
+    }}
   ]
 }}"#,
         jsonl.len(),
         ed_xml.len()
     );
 
-    let mut cursor = Cursor::new(Vec::new());
-    {
-        let mut writer = ZipWriter::new(&mut cursor);
-        writer
-            .start_file("manifest.json", SimpleFileOptions::default())
-            .map_err(|e| e.to_string())?;
-        writer
-            .write_all(manifest.as_bytes())
-            .map_err(|e| e.to_string())?;
-        writer
-            .start_file("opening_balances/osv.jsonl", SimpleFileOptions::default())
-            .map_err(|e| e.to_string())?;
-        writer.write_all(jsonl).map_err(|e| e.to_string())?;
-        writer
-            .start_file("enterprise/ed.xml", SimpleFileOptions::default())
-            .map_err(|e| e.to_string())?;
-        writer.write_all(ed_xml).map_err(|e| e.to_string())?;
-        writer.finish().map_err(|e| e.to_string())?;
-    }
+    let build_zip =
+        |manifest_str: &str, extra_undeclared: Option<(&str, &[u8])>| -> Result<Vec<u8>, String> {
+            let mut cursor = Cursor::new(Vec::new());
+            {
+                let mut writer = ZipWriter::new(&mut cursor);
+                writer
+                    .start_file("manifest.json", SimpleFileOptions::default())
+                    .map_err(|e| e.to_string())?;
+                writer
+                    .write_all(manifest_str.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                writer
+                    .start_file("opening_balances/osv.jsonl", SimpleFileOptions::default())
+                    .map_err(|e| e.to_string())?;
+                writer.write_all(jsonl).map_err(|e| e.to_string())?;
+                writer
+                    .start_file("enterprise/ed.xml", SimpleFileOptions::default())
+                    .map_err(|e| e.to_string())?;
+                writer.write_all(ed_xml).map_err(|e| e.to_string())?;
+                if let Some((extra_name, extra_bytes)) = extra_undeclared {
+                    writer
+                        .start_file(extra_name, SimpleFileOptions::default())
+                        .map_err(|e| e.to_string())?;
+                    writer.write_all(extra_bytes).map_err(|e| e.to_string())?;
+                }
+                writer.finish().map_err(|e| e.to_string())?;
+            }
+            Ok(cursor.into_inner())
+        };
 
-    let report = unpack_afmig_bytes(cursor.get_ref(), &AfmigUnpackPolicy::default())
-        .map_err(|e| e.to_string())?;
-    assert_eq!(report.manifest_schema, "aifina.afmig.v1");
+    let good_zip = build_zip(&manifest, None)?;
+    let report =
+        unpack_afmig_bytes(&good_zip, &AfmigUnpackPolicy::default()).map_err(|e| e.to_string())?;
+    assert_eq!(report.manifest_schema, "afmig/1@1.0.0");
     assert_eq!(report.chunks.len(), 2);
     assert_eq!(report.chunks[0].record_count, 2);
     assert_eq!(report.chunks[1].record_count, 2);
@@ -420,42 +470,245 @@ fn afmig_streaming_unpack_verifies_digests_and_enterprise_data() -> Result<(), S
         Some("1.16")
     );
 
-    // Tampered manifest digest -> status 61
+    // Major 8: Streaming directly from file path (`unpack_afmig_file_to_staging_dir`) works cleanly!
+    let tmp_base = make_temp_test_dir("afmig_file_stream")?;
+    let archive_path = tmp_base.join("export.afmig");
+    let staging_ok = tmp_base.join("staging_ok");
+    fs::write(&archive_path, &good_zip).map_err(|e| e.to_string())?;
+    let file_report =
+        unpack_afmig_file_to_staging_dir(&archive_path, &staging_ok, &AfmigUnpackPolicy::default())
+            .map_err(|e| e.to_string())?;
+    assert_eq!(file_report.chunks.len(), 2);
+    assert!(staging_ok.join("opening_balances/osv.jsonl").exists());
+
+    // Major 6a: Tampered manifest digest -> status 61 AND staging_dir MUST remain clean (atomic rollback)!
     let bad_manifest = manifest.replace(
         &jsonl_sha,
         "0000000000000000000000000000000000000000000000000000000000000000",
     );
-    let mut bad_cursor = Cursor::new(Vec::new());
-    {
-        let mut writer = ZipWriter::new(&mut bad_cursor);
-        writer
-            .start_file("manifest.json", SimpleFileOptions::default())
-            .map_err(|e| e.to_string())?;
-        writer
-            .write_all(bad_manifest.as_bytes())
-            .map_err(|e| e.to_string())?;
-        writer
-            .start_file("opening_balances/osv.jsonl", SimpleFileOptions::default())
-            .map_err(|e| e.to_string())?;
-        writer.write_all(jsonl).map_err(|e| e.to_string())?;
-        writer
-            .start_file("enterprise/ed.xml", SimpleFileOptions::default())
-            .map_err(|e| e.to_string())?;
-        writer.write_all(ed_xml).map_err(|e| e.to_string())?;
-        writer.finish().map_err(|e| e.to_string())?;
-    }
-    let bad_err = unpack_afmig_bytes(bad_cursor.get_ref(), &AfmigUnpackPolicy::default())
-        .err()
-        .ok_or_else(|| "expected SHA-256 mismatch error".to_owned())?;
+    let bad_zip = build_zip(&bad_manifest, None)?;
+    let staging_rollback = tmp_base.join("staging_rollback");
+    let bad_err =
+        unpack_afmig_to_staging_dir(&bad_zip, &staging_rollback, &AfmigUnpackPolicy::default())
+            .err()
+            .ok_or_else(|| "expected SHA-256 mismatch error".to_owned())?;
     assert_eq!(
         bad_err.ffi_status_code(),
         AIFINA_RS_ERR_AFMIG_CONTAINER_INVALID
     );
+    assert!(
+        !staging_rollback.join("opening_balances/osv.jsonl").exists(),
+        "failed digest verification must leave zero unverified files in staging"
+    );
+
+    // Major 6b: Undeclared extra file in archive -> rejected with status 61!
+    let undeclared_zip = build_zip(&manifest, Some(("sneaky/undeclared.jsonl", b"{}\n")))?;
+    let und_err = unpack_afmig_bytes(&undeclared_zip, &AfmigUnpackPolicy::default())
+        .err()
+        .ok_or_else(|| "expected undeclared file rejection".to_owned())?;
+    assert_eq!(
+        und_err.ffi_status_code(),
+        AIFINA_RS_ERR_AFMIG_CONTAINER_INVALID
+    );
+
+    // Major 6c: Manifest entry without ANY digest (neither sha256 nor blake3) -> rejected with status 61!
+    let no_hash_manifest = format!(
+        r#"{{
+  "schema_version": "1.0.0",
+  "package_format": "afmig/1",
+  "files": [
+    {{ "archive_path": "opening_balances/osv.jsonl", "uncompressed_bytes": {} }},
+    {{ "archive_path": "enterprise/ed.xml", "sha256": "{xml_sha}" }}
+  ]
+}}"#,
+        jsonl.len()
+    );
+    let no_hash_zip = build_zip(&no_hash_manifest, None)?;
+    let no_hash_err = unpack_afmig_bytes(&no_hash_zip, &AfmigUnpackPolicy::default())
+        .err()
+        .ok_or_else(|| "expected missing digest rejection".to_owned())?;
+    assert_eq!(
+        no_hash_err.ffi_status_code(),
+        AIFINA_RS_ERR_AFMIG_CONTAINER_INVALID
+    );
+
+    // Major 7: Pre-existing symlink at target filename inside staging_dir -> blocked with status 30
+    // and victim file outside staging MUST remain untouched!
+    #[cfg(unix)]
+    {
+        let victim_file = tmp_base.join("outside_victim.txt");
+        fs::write(&victim_file, b"DO_NOT_OVERWRITE").map_err(|e| e.to_string())?;
+        let staging_sym = tmp_base.join("staging_symlink");
+        fs::create_dir_all(staging_sym.join("opening_balances")).map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(&victim_file, staging_sym.join("opening_balances/osv.jsonl"))
+            .map_err(|e| e.to_string())?;
+
+        let sym_err =
+            unpack_afmig_to_staging_dir(&good_zip, &staging_sym, &AfmigUnpackPolicy::default())
+                .err()
+                .ok_or_else(|| "expected symlink target escape rejection".to_owned())?;
+        assert_eq!(
+            sym_err.ffi_status_code(),
+            AIFINA_RS_ERR_ZIP_BOMB_OR_PATH_TRAVERSAL
+        );
+        assert_eq!(
+            fs::read(&victim_file).map_err(|e| e.to_string())?,
+            b"DO_NOT_OVERWRITE"
+        );
+    }
+
+    // Major 9: Sub-64KiB high-ratio ZIP bomb (32 KiB zeros -> ~60 bytes) MUST be rejected with
+    // status 30, AND an inflated caller policy (u64::MAX / usize::MAX / 999_999) MUST be clamped!
+    let small_bomb = build_forged_zip_bomb(32 * 1024, 128)?;
+    let inflated_policy = AfmigUnpackPolicy {
+        max_unpacked_bytes: u64::MAX,
+        max_compression_ratio: 999_999,
+        max_entries: usize::MAX,
+        require_manifest: false,
+    };
+    let bomb_err = unpack_afmig_bytes(&small_bomb, &inflated_policy)
+        .err()
+        .ok_or_else(|| {
+            "expected sub-64KiB high-ratio bomb rejection despite inflated policy".to_owned()
+        })?;
+    assert_eq!(
+        bomb_err.ffi_status_code(),
+        AIFINA_RS_ERR_ZIP_BOMB_OR_PATH_TRAVERSAL
+    );
+
+    let _ = fs::remove_dir_all(&tmp_base);
     Ok(())
 }
 
-/// Builds a minimal valid `.xlsx` workbook in memory, optionally injecting `xl/vbaProject.bin`.
-fn build_minimal_xlsx(include_vba_macro: bool) -> Result<Vec<u8>, String> {
+#[test]
+fn offline_xsd_compiler_enforces_named_types_refs_restrictions_max_occurs_and_unknown_children()
+-> Result<(), String> {
+    // Major 4: XSD with named complexType, named simpleType restriction, element type/ref,
+    // required attribute on named root type, maxOccurs="1" child, and strict children.
+    let raw_xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="InnType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="\d{10}"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="AmountType">
+    <xs:restriction base="xs:decimal">
+      <xs:totalDigits value="10"/>
+      <xs:fractionDigits value="2"/>
+      <xs:minInclusive value="0.00"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="Header" type="HeaderType"/>
+  <xs:complexType name="HeaderType">
+    <xs:attribute name="Inn" type="InnType" use="required"/>
+  </xs:complexType>
+  <xs:complexType name="RootDocType">
+    <xs:sequence>
+      <xs:element ref="Header" minOccurs="1" maxOccurs="1"/>
+      <xs:element name="Amount" type="AmountType" minOccurs="1" maxOccurs="1"/>
+    </xs:sequence>
+    <xs:attribute name="DocVersion" use="required">
+      <xs:simpleType>
+        <xs:restriction base="xs:string">
+          <xs:enumeration value="5.03"/>
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:attribute>
+  </xs:complexType>
+  <xs:element name="RootDoc" type="RootDocType"/>
+</xs:schema>"#;
+
+    let catalog = XsdCatalogPack::from_bytes(raw_xsd).map_err(|e| e.to_string())?;
+    let opts = XsdValidationOptions::default();
+
+    // 1. Valid XML passes.
+    let valid_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<RootDoc DocVersion="5.03">
+  <Header Inn="7707083893"/>
+  <Amount>1250.50</Amount>
+</RootDoc>"#;
+    let ok_rep = validate_xml_xsd(valid_xml, &catalog, &opts).map_err(|e| e.to_string())?;
+    assert!(ok_rep.valid);
+
+    // 2. Missing required attribute from named root complexType -> status 32!
+    let missing_root_attr = br#"<?xml version="1.0" encoding="UTF-8"?>
+<RootDoc>
+  <Header Inn="7707083893"/>
+  <Amount>1250.50</Amount>
+</RootDoc>"#;
+    let err1 = validate_xml_xsd(missing_root_attr, &catalog, &opts)
+        .err()
+        .ok_or_else(|| "expected missing named-type root attr violation".to_owned())?;
+    assert_eq!(err1.ffi_status_code(), AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION);
+
+    // 3. Unknown child element -> status 32!
+    let unknown_child = br#"<?xml version="1.0" encoding="UTF-8"?>
+<RootDoc DocVersion="5.03">
+  <Header Inn="7707083893"/>
+  <Amount>1250.50</Amount>
+  <SneakyExtra/>
+</RootDoc>"#;
+    let rep_unknown =
+        validate_xml_xsd_with_report(unknown_child, &catalog, &opts).map_err(|e| e.to_string())?;
+    assert!(!rep_unknown.valid);
+    assert!(
+        rep_unknown
+            .violations
+            .iter()
+            .any(|v| v.code == "UNEXPECTED_CHILD")
+    );
+
+    // 4. Repeated element violating maxOccurs="1" -> status 32!
+    let dup_child = br#"<?xml version="1.0" encoding="UTF-8"?>
+<RootDoc DocVersion="5.03">
+  <Header Inn="7707083893"/>
+  <Header Inn="7707083893"/>
+  <Amount>1250.50</Amount>
+</RootDoc>"#;
+    let rep_dup =
+        validate_xml_xsd_with_report(dup_child, &catalog, &opts).map_err(|e| e.to_string())?;
+    assert!(!rep_dup.valid);
+    assert!(
+        rep_dup
+            .violations
+            .iter()
+            .any(|v| v.code == "MAX_OCCURS_EXCEEDED")
+    );
+
+    // 5. SimpleType restriction violation on ref'd element attribute (`Inn` pattern `\d{10}`) -> status 32!
+    let bad_inn = br#"<?xml version="1.0" encoding="UTF-8"?>
+<RootDoc DocVersion="5.03">
+  <Header Inn="ABC"/>
+  <Amount>1250.50</Amount>
+</RootDoc>"#;
+    let err_inn = validate_xml_xsd(bad_inn, &catalog, &opts)
+        .err()
+        .ok_or_else(|| "expected simpleType pattern violation".to_owned())?;
+    assert_eq!(
+        err_inn.ffi_status_code(),
+        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
+    );
+
+    // 6. SimpleType fractionDigits violation on element text (`1250.555`) -> status 32!
+    let bad_amt = br#"<?xml version="1.0" encoding="UTF-8"?>
+<RootDoc DocVersion="5.03">
+  <Header Inn="7707083893"/>
+  <Amount>1250.555</Amount>
+</RootDoc>"#;
+    let err_amt = validate_xml_xsd(bad_amt, &catalog, &opts)
+        .err()
+        .ok_or_else(|| "expected simpleType fractionDigits violation".to_owned())?;
+    assert_eq!(
+        err_amt.ffi_status_code(),
+        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
+    );
+
+    Ok(())
+}
+
+/// Builds a minimal valid `.xlsx` workbook in memory with custom `<sheetData>` XML.
+fn build_xlsx_with_sheet_xml(sheet_xml: &[u8], include_vba_macro: bool) -> Result<Vec<u8>, String> {
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut w = ZipWriter::new(&mut cursor);
@@ -507,18 +760,7 @@ fn build_minimal_xlsx(include_vba_macro: bool) -> Result<Vec<u8>, String> {
 
         w.start_file("xl/worksheets/sheet1.xml", opts)
             .map_err(|e| e.to_string())?;
-        w.write_all(
-            br#"<?xml version="1.0" encoding="UTF-8"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <sheetData>
-    <row r="1">
-      <c r="A1" t="inlineStr"><is><t>Account</t></is></c>
-      <c r="B1"><v>12345.67</v></c>
-    </row>
-  </sheetData>
-</worksheet>"#,
-        )
-        .map_err(|e| e.to_string())?;
+        w.write_all(sheet_xml).map_err(|e| e.to_string())?;
 
         if include_vba_macro {
             w.start_file("xl/vbaProject.bin", opts)
@@ -532,8 +774,23 @@ fn build_minimal_xlsx(include_vba_macro: bool) -> Result<Vec<u8>, String> {
     Ok(cursor.into_inner())
 }
 
+fn build_minimal_xlsx(include_vba_macro: bool) -> Result<Vec<u8>, String> {
+    build_xlsx_with_sheet_xml(
+        br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>Account</t></is></c>
+      <c r="B1"><v>12345.67</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#,
+        include_vba_macro,
+    )
+}
+
 #[test]
-fn calamine_parses_exact_decimal_minor_units_and_blocks_macros() -> Result<(), String> {
+fn calamine_parses_exact_decimal_mantissa_blocks_sparse_oom_and_macros() -> Result<(), String> {
     let xlsx = build_minimal_xlsx(false)?;
     let parsed =
         parse_calamine_bytes(&xlsx, &CalamineParseOptions::default()).map_err(|e| e.to_string())?;
@@ -546,6 +803,61 @@ fn calamine_parses_exact_decimal_minor_units_and_blocks_macros() -> Result<(), S
             decimal_str: "12345.67".to_owned(),
             minor_units_i64: Some(1_234_567),
         }
+    );
+
+    // Major 11: Two decimal values beyond f64 53-bit precision that collide when rounded to f64
+    // (`12345678901234567.01` vs `12345678901234567.02`) MUST stay distinct with exact kopecks!
+    let high_prec_xlsx = build_xlsx_with_sheet_xml(
+        br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1"><v>12345678901234567.01</v></c>
+      <c r="B1"><v>12345678901234567.02</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#,
+        false,
+    )?;
+    let hp_parsed = parse_calamine_bytes(&high_prec_xlsx, &CalamineParseOptions::default())
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        hp_parsed.sheets[0].rows[0].cells[0].value,
+        CellValue::Decimal {
+            decimal_str: "12345678901234567.01".to_owned(),
+            minor_units_i64: Some(1_234_567_890_123_456_701),
+        }
+    );
+    assert_eq!(
+        hp_parsed.sheets[0].rows[0].cells[1].value,
+        CellValue::Decimal {
+            decimal_str: "12345678901234567.02".to_owned(),
+            minor_units_i64: Some(1_234_567_890_123_456_702),
+        }
+    );
+    assert_ne!(
+        hp_parsed.sheets[0].rows[0].cells[0].value,
+        hp_parsed.sheets[0].rows[0].cells[1].value
+    );
+
+    // Major 10: Sparse OOM bomb with only 2 populated cells at A1 and XFD1048576 (no <dimension>!)
+    // MUST abort immediately with status 30 BEFORE allocating a rectangular range!
+    let sparse_bomb = build_xlsx_with_sheet_xml(
+        br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1"><v>1</v></c></row>
+    <row r="1048576"><c r="XFD1048576"><v>2</v></c></row>
+  </sheetData>
+</worksheet>"#,
+        false,
+    )?;
+    let sparse_err = parse_calamine_bytes(&sparse_bomb, &CalamineParseOptions::default())
+        .err()
+        .ok_or_else(|| "expected sparse OOM bomb rejection".to_owned())?;
+    assert_eq!(
+        sparse_err.ffi_status_code(),
+        AIFINA_RS_ERR_ZIP_BOMB_OR_PATH_TRAVERSAL
     );
 
     let macro_xlsx = build_minimal_xlsx(true)?;

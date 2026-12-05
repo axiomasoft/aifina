@@ -49,6 +49,16 @@ pub const LINUX_V9FS_MAGIC: u64 = 0x0102_1997;
 pub const WIN32_REPARSE_TAG_CLOUD_MIN: u32 = 0x9000_001A;
 /// Windows Cloud Files API reparse tag range end (`IO_REPARSE_TAG_CLOUD_6`).
 pub const WIN32_REPARSE_TAG_CLOUD_MAX: u32 = 0x9000_601A;
+/// Windows `GetDriveTypeW` return value for network/remote drives (`DRIVE_REMOTE`).
+pub const WIN32_DRIVE_REMOTE: u32 = 4;
+/// Windows `FILE_ATTRIBUTE_REPARSE_POINT` (`0x0400`).
+pub const WIN32_FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+/// Windows `FILE_ATTRIBUTE_RECALL_ON_OPEN` (`0x00040000`, cloud placeholder).
+pub const WIN32_FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+/// Windows `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` (`0x00400000`, OneDrive/CFAPI dehydrated file).
+pub const WIN32_FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+/// macOS `MNT_LOCAL` mount flag (`0x00001000`, set only on local filesystems).
+pub const MACOS_MNT_LOCAL: u32 = 0x0000_1000;
 
 /// Blocked network/cloud filesystem type names from `/proc/self/mountinfo` (or macOS `statfs`).
 const BLOCKED_MOUNT_FS_TYPES: &[&str] = &[
@@ -170,6 +180,88 @@ pub const fn blocked_linux_fs_magic_name(magic: u64) -> Option<&'static str> {
 #[must_use]
 pub const fn is_blocked_windows_cloud_reparse_tag(tag: u32) -> bool {
     tag >= WIN32_REPARSE_TAG_CLOUD_MIN && tag <= WIN32_REPARSE_TAG_CLOUD_MAX
+}
+
+/// Returns `true` if a Windows `GetDriveTypeW` result indicates a remote/network drive (`DRIVE_REMOTE`).
+#[must_use]
+pub const fn is_blocked_windows_drive_type(drive_type: u32) -> bool {
+    drive_type == WIN32_DRIVE_REMOTE
+}
+
+/// Returns `true` if Windows file attributes + reparse tag indicate a CFAPI / OneDrive cloud-synced
+/// directory or dehydrated placeholder file.
+#[must_use]
+pub const fn is_blocked_windows_cloud_attributes(file_attrs: u32, reparse_tag: u32) -> bool {
+    let cfapi_reparse = (file_attrs & WIN32_FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        && is_blocked_windows_cloud_reparse_tag(reparse_tag);
+    let cloud_recall = (file_attrs
+        & (WIN32_FILE_ATTRIBUTE_RECALL_ON_OPEN | WIN32_FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS))
+        != 0;
+    cfapi_reparse || cloud_recall
+}
+
+/// Classification of a Windows path string (distinguishing local verbatim `\\?\C:\...` paths from
+/// UNC network paths `\\server\share` / `\\?\UNC\server\share`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowsPathKind {
+    /// UNC network share (`\\server\share`, `//server/share`, `\\?\UNC\...`, `\\.\UNC\...`).
+    UncNetwork,
+    /// Local or mapped drive letter root (e.g. `C:\`) requiring `GetDriveTypeW` verification.
+    DriveRoot(String),
+    /// Relative or non-drive path without UNC prefix.
+    Other,
+}
+
+/// Classifies a Windows path string accurately so `std::fs::canonicalize`'s verbatim local prefix
+/// (`\\?\C:\...`) is NOT misclassified as a UNC network share (`\\server\share`).
+#[must_use]
+pub fn classify_windows_path(path_str: &str) -> WindowsPathKind {
+    let trimmed = path_str.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| trimmed.strip_prefix(r"\\.\"))
+    {
+        if rest.len() >= 4
+            && rest[..3].eq_ignore_ascii_case("UNC")
+            && (rest.as_bytes()[3] == b'\\' || rest.as_bytes()[3] == b'/')
+        {
+            return WindowsPathKind::UncNetwork;
+        }
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            let letter = char::from(b[0].to_ascii_uppercase());
+            return WindowsPathKind::DriveRoot(format!("{letter}:\\"));
+        }
+        return WindowsPathKind::Other;
+    }
+
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return WindowsPathKind::UncNetwork;
+    }
+
+    let b = trimmed.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        let letter = char::from(b[0].to_ascii_uppercase());
+        return WindowsPathKind::DriveRoot(format!("{letter}:\\"));
+    }
+
+    WindowsPathKind::Other
+}
+
+/// Evaluates macOS `statfs` filesystem name and `f_flags` (`MNT_LOCAL`), returning `Some(reason)`
+/// if the volume is a blocked network filesystem or lacks `MNT_LOCAL`.
+#[must_use]
+pub fn detect_blocked_macos_fs(fs_type_name: &str, f_flags: u32) -> Option<String> {
+    let lower = fs_type_name.trim().to_ascii_lowercase();
+    if BLOCKED_MOUNT_FS_TYPES.contains(&lower.as_str()) {
+        return Some(format!("macOS blocked network FS '{lower}'"));
+    }
+    if (f_flags & MACOS_MNT_LOCAL) == 0 {
+        return Some(format!(
+            "macOS non-local volume '{lower}' lacks MNT_LOCAL flag (f_flags=0x{f_flags:X})"
+        ));
+    }
+    None
 }
 
 /// Parses Linux `/proc/self/mountinfo` text, locates the most specific mountpoint covering
@@ -366,22 +458,19 @@ fn check_kernel_filesystem(canonical_path: &Path) -> Result<String, StorageSafet
                 canonical_path.display()
             )));
         }
-        let stat = nix::sys::statfs::statfs(&probe_path).map_err(|err| {
-            StorageSafetyError::StorageIo(format!(
-                "statfs('{}') failed: {err}",
-                probe_path.display()
-            ))
-        })?;
-        let fs_name = stat.filesystem_type_name().to_ascii_lowercase();
-        if BLOCKED_MOUNT_FS_TYPES.contains(&fs_name.as_str()) {
-            return Err(StorageSafetyError::NetworkFsBlocked(format!(
-                "macOS blocked network FS '{fs_name}'"
-            )));
+        let (fs_name, f_flags) = macos_statfs_info(&probe_path)?;
+        if let Some(reason) = detect_blocked_macos_fs(&fs_name, f_flags) {
+            return Err(StorageSafetyError::NetworkFsBlocked(reason));
         }
-        Ok(fs_name)
+        Ok(format!("{fs_name} (f_flags=0x{f_flags:X})"))
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        windows_check_kernel_fs(&probe_path, canonical_path)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let s = probe_path.to_string_lossy();
         if s.starts_with("\\\\") || s.starts_with("//") {
@@ -391,6 +480,236 @@ fn check_kernel_filesystem(canonical_path: &Path) -> Result<String, StorageSafet
         }
         Ok("local".to_owned())
     }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn macos_statfs_info(probe_path: &Path) -> Result<(String, u32), StorageSafetyError> {
+    use std::ffi::{CStr, CString};
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = CString::new(probe_path.as_os_str().as_bytes()).map_err(|err| {
+        StorageSafetyError::StorageIo(format!("path contains interior NUL byte: {err}"))
+    })?;
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c_path` is a valid NUL-terminated path and `stat` is valid writable storage for `libc::statfs`.
+    let rc = unsafe { libc::statfs(c_path.as_ptr(), &raw mut stat) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        return Err(StorageSafetyError::StorageIo(format!(
+            "macOS statfs('{}') failed: {err}",
+            probe_path.display()
+        )));
+    }
+    // SAFETY: `f_fstypename` is a NUL-terminated char array populated by macOS `statfs(2)`.
+    let fs_name = unsafe { CStr::from_ptr(stat.f_fstypename.as_ptr()) }
+        .to_string_lossy()
+        .into_owned();
+    Ok((fs_name, stat.f_flags))
+}
+
+#[cfg(target_os = "windows")]
+mod win32_native {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+
+    use super::{
+        StorageSafetyError, WindowsPathKind, classify_windows_path,
+        is_blocked_windows_cloud_attributes, is_blocked_windows_drive_type,
+    };
+
+    const INVALID_HANDLE_VALUE: isize = -1;
+    const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x0000_0001;
+    const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
+    const ERROR_LOCK_VIOLATION: u32 = 33;
+    const ERROR_IO_PENDING: u32 = 997;
+
+    #[repr(C)]
+    struct FileTime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+
+    #[repr(C)]
+    struct Win32FindDataW {
+        dw_file_attributes: u32,
+        ft_creation_time: FileTime,
+        ft_last_access_time: FileTime,
+        ft_last_write_time: FileTime,
+        n_file_size_high: u32,
+        n_file_size_low: u32,
+        dw_reserved0: u32,
+        dw_reserved1: u32,
+        c_file_name: [u16; 260],
+        c_alternate_file_name: [u16; 14],
+    }
+
+    #[repr(C)]
+    pub(super) struct Win32Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        h_event: isize,
+    }
+
+    impl Win32Overlapped {
+        pub(super) const fn zeroed() -> Self {
+            Self {
+                internal: 0,
+                internal_high: 0,
+                offset: 0,
+                offset_high: 0,
+                h_event: 0,
+            }
+        }
+    }
+
+    #[allow(unsafe_code)]
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+        fn FindFirstFileW(
+            lp_file_name: *const u16,
+            lp_find_file_data: *mut Win32FindDataW,
+        ) -> isize;
+        fn FindClose(h_find_file: isize) -> i32;
+        fn LockFileEx(
+            h_file: isize,
+            dw_flags: u32,
+            dw_reserved: u32,
+            n_number_of_bytes_to_lock_low: u32,
+            n_number_of_bytes_to_lock_high: u32,
+            lp_overlapped: *mut Win32Overlapped,
+        ) -> i32;
+        fn UnlockFileEx(
+            h_file: isize,
+            dw_reserved: u32,
+            n_number_of_bytes_to_unlock_low: u32,
+            n_number_of_bytes_to_unlock_high: u32,
+            lp_overlapped: *mut Win32Overlapped,
+        ) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    fn to_wide_nul(s: &std::ffi::OsStr) -> Vec<u16> {
+        let mut wide: Vec<u16> = s.encode_wide().collect();
+        wide.push(0);
+        wide
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn check_kernel_fs(
+        probe_path: &Path,
+        canonical_path: &Path,
+    ) -> Result<String, StorageSafetyError> {
+        let path_str = probe_path.to_string_lossy();
+        let drive_label = match classify_windows_path(&path_str) {
+            WindowsPathKind::UncNetwork => {
+                return Err(StorageSafetyError::NetworkFsBlocked(format!(
+                    "Windows UNC network path blocked: '{}'",
+                    canonical_path.display()
+                )));
+            }
+            WindowsPathKind::DriveRoot(root) => {
+                let wide_root = to_wide_nul(std::ffi::OsStr::new(&root));
+                // SAFETY: `wide_root` is a valid NUL-terminated UTF-16 drive root string (e.g. `C:\`).
+                let drive_type = unsafe { GetDriveTypeW(wide_root.as_ptr()) };
+                if is_blocked_windows_drive_type(drive_type) {
+                    return Err(StorageSafetyError::NetworkFsBlocked(format!(
+                        "Windows mapped network drive '{root}' blocked (DRIVE_REMOTE)"
+                    )));
+                }
+                format!("win32_drive (root={root}, type={drive_type})")
+            }
+            WindowsPathKind::Other => "win32_local".to_owned(),
+        };
+
+        // Check CFAPI reparse tags (`0x9000001A..=0x9000601A`) and OneDrive recall attributes on
+        // the target path and every ancestor directory up to the drive root.
+        for ancestor in probe_path.ancestors() {
+            if ancestor.file_name().is_none() {
+                break;
+            }
+            let wide_path = to_wide_nul(ancestor.as_os_str());
+            let mut find_data: Win32FindDataW = unsafe { std::mem::zeroed() };
+            // SAFETY: `wide_path` is NUL-terminated UTF-16 and `find_data` is valid writable storage.
+            let handle = unsafe { FindFirstFileW(wide_path.as_ptr(), &raw mut find_data) };
+            if handle != INVALID_HANDLE_VALUE {
+                // SAFETY: `handle` is a valid search handle returned by `FindFirstFileW`.
+                unsafe {
+                    let _ = FindClose(handle);
+                }
+                if is_blocked_windows_cloud_attributes(
+                    find_data.dw_file_attributes,
+                    find_data.dw_reserved0,
+                ) {
+                    return Err(StorageSafetyError::CloudSyncBlocked(format!(
+                        "Windows CFAPI/OneDrive cloud placeholder blocked at '{}' (attrs=0x{:X}, reparse_tag=0x{:X})",
+                        ancestor.display(),
+                        find_data.dw_file_attributes,
+                        find_data.dw_reserved0
+                    )));
+                }
+            }
+        }
+
+        Ok(drive_label)
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn lock_file_exclusive_nonblock(
+        file: &std::fs::File,
+        lock_path: &Path,
+    ) -> Result<(), StorageSafetyError> {
+        let mut overlapped = Win32Overlapped::zeroed();
+        let handle = file.as_raw_handle() as isize;
+        // SAFETY: `handle` is an open Win32 file handle owned by `file` and `overlapped` is initialized.
+        let ok = unsafe {
+            LockFileEx(
+                handle,
+                LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                0,
+                u32::MAX,
+                u32::MAX,
+                &raw mut overlapped,
+            )
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+        // SAFETY: `GetLastError` reads the calling thread's Win32 error code.
+        let code = unsafe { GetLastError() };
+        if code == ERROR_LOCK_VIOLATION || code == ERROR_IO_PENDING {
+            Err(StorageSafetyError::LockContention(
+                lock_path.display().to_string(),
+            ))
+        } else {
+            Err(StorageSafetyError::StorageIo(format!(
+                "Win32 LockFileEx failed on '{}' with error {code}",
+                lock_path.display()
+            )))
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn unlock_file(file: &std::fs::File) {
+        let mut overlapped = Win32Overlapped::zeroed();
+        let handle = file.as_raw_handle() as isize;
+        // SAFETY: `handle` is an open Win32 file handle previously locked by `LockFileEx`.
+        unsafe {
+            let _ = UnlockFileEx(handle, 0, u32::MAX, u32::MAX, &raw mut overlapped);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_check_kernel_fs(
+    probe_path: &Path,
+    canonical_path: &Path,
+) -> Result<String, StorageSafetyError> {
+    win32_native::check_kernel_fs(probe_path, canonical_path)
 }
 
 fn existing_probe_path(canonical_path: &Path) -> Result<PathBuf, StorageSafetyError> {
@@ -475,7 +794,19 @@ struct HeldLock {
     _flock: nix::fcntl::Flock<File>,
 }
 
-#[cfg(not(unix))]
+#[cfg(target_os = "windows")]
+struct HeldLock {
+    file: File,
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        win32_native::unlock_file(&self.file);
+    }
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
 struct HeldLock {
     _file: File,
 }
@@ -548,7 +879,13 @@ fn acquire_exclusive_lock_file(canonical_db_path: &Path) -> Result<PathBuf, Stor
         }
     };
 
-    #[cfg(not(unix))]
+    #[cfg(target_os = "windows")]
+    let held = {
+        win32_native::lock_file_exclusive_nonblock(&file, &lock_path)?;
+        HeldLock { file }
+    };
+
+    #[cfg(not(any(unix, target_os = "windows")))]
     let held = HeldLock { _file: file };
 
     reg.insert(lock_path.clone(), held);

@@ -8,7 +8,7 @@
 //! - Immediate rejection of `..`, leading `/` or `\`, drive letters, NUL bytes, symlinks,
 //!   and optional macro payloads (`vbaProject.bin`).
 
-use std::io::{self, Cursor, Read};
+use std::io::{self, Cursor, Read, Seek};
 use std::path::{Component, Path};
 
 use zip::ZipArchive;
@@ -23,10 +23,6 @@ pub const DEFAULT_MAX_COMPRESSION_RATIO: u64 = 100;
 pub const AFMIG_MAX_COMPRESSION_RATIO: u64 = 50;
 /// Default maximum entry count per archive.
 pub const DEFAULT_MAX_ENTRIES: usize = 4096;
-
-/// Minimum decompressed bytes before compression-ratio enforcement activates, preventing false
-/// positives on tiny metadata entries (e.g., 128-byte XML files).
-const RATIO_CHECK_MIN_BYTES: u64 = 64 * 1024;
 
 /// POSIX `S_IFMT` mask for file type bits in external attributes.
 const POSIX_FILE_TYPE_MASK: u32 = 0o170_000;
@@ -82,6 +78,18 @@ impl ZipGuardPolicy {
             max_compression_ratio: AFMIG_MAX_COMPRESSION_RATIO,
             max_entries: DEFAULT_MAX_ENTRIES,
             forbid_macros: true,
+        }
+    }
+
+    /// Clamps every limit in `self` so it can never exceed the hard ceilings in `hard`.
+    #[must_use]
+    pub fn clamped_to(self, hard: Self) -> Self {
+        Self {
+            max_unpacked_bytes: self.max_unpacked_bytes.min(hard.max_unpacked_bytes),
+            max_single_entry_bytes: self.max_single_entry_bytes.min(hard.max_single_entry_bytes),
+            max_compression_ratio: self.max_compression_ratio.min(hard.max_compression_ratio),
+            max_entries: self.max_entries.min(hard.max_entries),
+            forbid_macros: self.forbid_macros || hard.forbid_macros,
         }
     }
 }
@@ -250,7 +258,7 @@ impl<'a, R: Read> BoundedZipEntryReader<'a, R> {
             ));
         }
 
-        if self.entry_bytes_read >= RATIO_CHECK_MIN_BYTES {
+        if self.entry_bytes_read > 0 {
             let max_allowed_by_entry_ratio = self
                 .compressed_denominator
                 .saturating_mul(self.policy.max_compression_ratio);
@@ -270,7 +278,7 @@ impl<'a, R: Read> BoundedZipEntryReader<'a, R> {
             }
         }
 
-        if *self.total_bytes_read >= RATIO_CHECK_MIN_BYTES {
+        if *self.total_bytes_read > 0 {
             let max_allowed_by_archive_ratio = self
                 .archive_len_denominator
                 .saturating_mul(self.policy.max_compression_ratio);
@@ -313,19 +321,19 @@ impl<R: Read> Read for BoundedZipEntryReader<'_, R> {
     }
 }
 
-/// Streams every entry of a ZIP archive through a counting anti-Zip-bomb reader in O(1) memory,
-/// invoking `on_entry` for each validated non-directory entry.
-pub fn stream_zip_entries<F>(
-    archive_bytes: &[u8],
+/// Streams every entry of a seekable ZIP reader (`File`, `Cursor`, etc.) through a counting
+/// anti-Zip-bomb reader in O(1) memory, invoking `on_entry` for each validated non-directory entry.
+pub fn stream_zip_reader<R, F>(
+    reader: R,
+    archive_len: u64,
     policy: &ZipGuardPolicy,
     mut on_entry: F,
 ) -> Result<ZipArchiveSummary, XmlXsdError>
 where
+    R: Read + Seek,
     F: FnMut(&ZipEntryMeta, &mut dyn Read) -> Result<(), XmlXsdError>,
 {
-    let archive_len = u64::try_from(archive_bytes.len()).unwrap_or(u64::MAX);
-    let cursor = Cursor::new(archive_bytes);
-    let mut archive = ZipArchive::new(cursor).map_err(|err| {
+    let mut archive = ZipArchive::new(reader).map_err(|err| {
         XmlXsdError::ZipBombOrPathTraversal(format!("invalid ZIP container: {err}"))
     })?;
 
@@ -423,6 +431,20 @@ where
         total_unpacked_bytes,
         entries,
     })
+}
+
+/// Streams every entry of an in-memory ZIP byte slice through a counting anti-Zip-bomb reader in
+/// O(1) memory, invoking `on_entry` for each validated non-directory entry.
+pub fn stream_zip_entries<F>(
+    archive_bytes: &[u8],
+    policy: &ZipGuardPolicy,
+    on_entry: F,
+) -> Result<ZipArchiveSummary, XmlXsdError>
+where
+    F: FnMut(&ZipEntryMeta, &mut dyn Read) -> Result<(), XmlXsdError>,
+{
+    let archive_len = u64::try_from(archive_bytes.len()).unwrap_or(u64::MAX);
+    stream_zip_reader(Cursor::new(archive_bytes), archive_len, policy, on_entry)
 }
 
 /// Inspects an entire ZIP archive by streaming all entries through `BoundedZipEntryReader` in

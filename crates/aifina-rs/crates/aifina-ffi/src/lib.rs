@@ -15,13 +15,14 @@ use std::path::Path;
 use std::ptr;
 
 use aifina_crypto_gost::{
-    CadesTargetProfile, CprrStatus, CprrStatusEvidence, MchdValidationRequest, MchdVerdictKind,
-    TspOcspEvidenceBundle, enhance_cades, validate_mchd_003,
+    CadesTargetProfile, CprrStatus, CprrStatusEvidence, MchdDelegationLink, MchdValidationRequest,
+    MchdVerdictKind, TspOcspEvidenceBundle, enhance_cades, validate_mchd_003,
 };
 use aifina_xml_xsd::{
     AfmigUnpackPolicy, CalamineParseOptions, XsdCatalogPack, XsdValidationOptions,
-    parse_calamine_to_ndjson, unpack_afmig_to_staging_dir, validate_xml_xsd_with_report,
+    parse_calamine_to_ndjson, unpack_afmig_file_to_staging_dir, validate_xml_xsd_with_report,
 };
+use serde::Deserialize;
 use zeroize::Zeroize;
 
 /// Crate identifier.
@@ -352,7 +353,144 @@ pub extern "C" fn aifina_rs_enhance_cades_x_long(
     .unwrap_or(AIFINA_RS_ERR_PANIC_CAUGHT)
 }
 
+/// Hex-encoded parent MChD link supplied over JSON/JCS FFI.
+#[derive(Debug, Clone, Deserialize)]
+struct MchdDelegationLinkHex {
+    xml_bytes_hex: String,
+    detached_sig_der_hex: String,
+    #[serde(default)]
+    notarized: bool,
+    #[serde(default)]
+    cprr_evidence: Option<CprrStatusEvidence>,
+}
+
+/// Optional rich JSON/JCS context accepted by `aifina_rs_validate_mchd_003` (inside
+/// `required_authority_code` or `as_of_utc_iso` when starting with `{`) and by
+/// `aifina_rs_call_unary(AIFINA_OP_VALIDATE_MCHD_003 = 0x0302)`.
+#[derive(Debug, Clone, Deserialize)]
+struct MchdFfiContext {
+    #[serde(default)]
+    required_authority_code: Option<String>,
+    #[serde(default)]
+    signer_inn_fl: Option<String>,
+    #[serde(default)]
+    signer_snils: Option<String>,
+    #[serde(default)]
+    t_precheck_utc_iso: Option<String>,
+    #[serde(default)]
+    t_tsp_utc_iso: Option<String>,
+    #[serde(default)]
+    deal_amount_minor_i64: Option<i64>,
+    #[serde(default)]
+    cprr_evidence: Option<CprrStatusEvidence>,
+    #[serde(default)]
+    intermediates_der_hex: Vec<String>,
+    #[serde(default)]
+    delegation_chain: Vec<MchdDelegationLinkHex>,
+}
+
+fn decode_mchd_ffi_request(
+    xml: &[u8],
+    sig: &[u8],
+    roots: &[u8],
+    as_of: &str,
+    auth_code: &str,
+) -> Result<MchdValidationRequest, i32> {
+    let as_of_trim = as_of.trim();
+    let auth_trim = auth_code.trim();
+
+    let (ctx_opt, plain_as_of, plain_auth) = if auth_trim.starts_with('{') {
+        let parsed: MchdFfiContext =
+            serde_json::from_str(auth_trim).map_err(|_| AIFINA_RS_ERR_INVALID_JCS_INPUT)?;
+        (Some(parsed), as_of_trim, "")
+    } else if as_of_trim.starts_with('{') {
+        let parsed: MchdFfiContext =
+            serde_json::from_str(as_of_trim).map_err(|_| AIFINA_RS_ERR_INVALID_JCS_INPUT)?;
+        (Some(parsed), "", auth_trim)
+    } else {
+        (None, as_of_trim, auth_trim)
+    };
+
+    if let Some(ctx) = ctx_opt {
+        let t_tsp = ctx
+            .t_tsp_utc_iso
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| plain_as_of.to_owned());
+        let t_precheck = ctx
+            .t_precheck_utc_iso
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| t_tsp.clone());
+        let req_auth = ctx
+            .required_authority_code
+            .unwrap_or_else(|| plain_auth.to_owned());
+        let cprr = ctx.cprr_evidence.unwrap_or(CprrStatusEvidence {
+            status: CprrStatus::Active,
+            revoked_effective_at_utc_iso: None,
+            evidence_raw_bytes: Vec::new(),
+        });
+
+        let mut intermediates_der = Vec::with_capacity(ctx.intermediates_der_hex.len());
+        for hex_cert in &ctx.intermediates_der_hex {
+            let bytes = hex::decode(hex_cert).map_err(|_| AIFINA_RS_ERR_INVALID_JCS_INPUT)?;
+            intermediates_der.push(bytes);
+        }
+
+        let mut delegation_chain = Vec::with_capacity(ctx.delegation_chain.len());
+        for link in &ctx.delegation_chain {
+            let xml_bytes =
+                hex::decode(&link.xml_bytes_hex).map_err(|_| AIFINA_RS_ERR_INVALID_JCS_INPUT)?;
+            let detached_sig_der = hex::decode(&link.detached_sig_der_hex)
+                .map_err(|_| AIFINA_RS_ERR_INVALID_JCS_INPUT)?;
+            delegation_chain.push(MchdDelegationLink {
+                xml_bytes,
+                detached_sig_der,
+                notarized: link.notarized,
+                cprr_evidence: link.cprr_evidence.clone(),
+            });
+        }
+
+        return Ok(MchdValidationRequest {
+            mchd_xml_bytes: xml.to_vec(),
+            mchd_detached_sig_der: sig.to_vec(),
+            trusted_roots_der: split_der_concatenated(roots),
+            intermediates_der,
+            signer_inn_fl: ctx.signer_inn_fl,
+            signer_snils: ctx.signer_snils,
+            t_precheck_utc_iso: t_precheck,
+            t_tsp_utc_iso: t_tsp,
+            required_authority_code: req_auth,
+            deal_amount_minor_i64: ctx.deal_amount_minor_i64,
+            cprr_evidence: cprr,
+            delegation_chain,
+        });
+    }
+
+    Ok(MchdValidationRequest {
+        mchd_xml_bytes: xml.to_vec(),
+        mchd_detached_sig_der: sig.to_vec(),
+        trusted_roots_der: split_der_concatenated(roots),
+        intermediates_der: Vec::new(),
+        signer_inn_fl: None,
+        signer_snils: None,
+        t_precheck_utc_iso: plain_as_of.to_owned(),
+        t_tsp_utc_iso: plain_as_of.to_owned(),
+        required_authority_code: plain_auth.to_owned(),
+        deal_amount_minor_i64: None,
+        cprr_evidence: CprrStatusEvidence {
+            status: CprrStatus::Active,
+            revoked_effective_at_utc_iso: None,
+            evidence_raw_bytes: Vec::new(),
+        },
+        delegation_chain: Vec::new(),
+    })
+}
+
 /// C11 FFI entrypoint for 7-step `MChD 003` (`EMCHD_1`) validation.
+///
+/// Accepts either plain `(as_of_utc_iso, required_authority_code)` arguments for standalone MChD
+/// verification, OR a JSON/JCS `MchdFfiContext` object in `required_authority_code` (or
+/// `as_of_utc_iso`) carrying `signer_inn_fl`, `signer_snils`, `t_precheck_utc_iso`, `t_tsp_utc_iso`,
+/// `deal_amount_minor_i64`, `cprr_evidence`, `intermediates_der_hex`, and `delegation_chain`.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn aifina_rs_validate_mchd_003(
@@ -385,23 +523,12 @@ pub extern "C" fn aifina_rs_validate_mchd_003(
             Err(code) => return code,
         };
 
-        let req = MchdValidationRequest {
-            mchd_xml_bytes: xml.to_vec(),
-            mchd_detached_sig_der: sig.to_vec(),
-            trusted_roots_der: split_der_concatenated(roots),
-            intermediates_der: Vec::new(),
-            signer_inn_fl: String::new(),
-            signer_snils: String::new(),
-            t_precheck_utc_iso: as_of.to_owned(),
-            t_tsp_utc_iso: as_of.to_owned(),
-            required_authority_code: auth_code.to_owned(),
-            deal_amount_minor_i64: None,
-            cprr_evidence: CprrStatusEvidence {
-                status: CprrStatus::Active,
-                revoked_effective_at_utc_iso: None,
-                evidence_raw_bytes: Vec::new(),
-            },
-            delegation_chain: Vec::new(),
+        let req = match decode_mchd_ffi_request(xml, sig, roots, as_of, auth_code) {
+            Ok(r) => r,
+            Err(code) => {
+                write_out_buffer(out_verdict_jcs, AifinaRsBuffer::empty(code));
+                return code;
+            }
         };
 
         match validate_mchd_003(&req) {
@@ -500,12 +627,11 @@ pub extern "C" fn aifina_rs_unpack_1c_container(
             }
         };
 
-        let archive_bytes = match std::fs::read(container_path) {
-            Ok(b) => b,
-            Err(_) => return aifina_xml_xsd::AIFINA_RS_ERR_AFMIG_CONTAINER_INVALID,
-        };
-
-        match unpack_afmig_to_staging_dir(&archive_bytes, Path::new(staging_dir), &policy) {
+        match unpack_afmig_file_to_staging_dir(
+            Path::new(container_path),
+            Path::new(staging_dir),
+            &policy,
+        ) {
             Ok(report) => {
                 write_jcs_out(out_manifest_jcs, &report, AIFINA_RS_OK);
                 AIFINA_RS_OK
@@ -515,6 +641,142 @@ pub extern "C" fn aifina_rs_unpack_1c_container(
                 let err_obj = serde_json::json!({ "error": err.to_string(), "status_code": code });
                 write_jcs_out(out_manifest_jcs, &err_obj, code);
                 code
+            }
+        }
+    }))
+    .unwrap_or(AIFINA_RS_ERR_PANIC_CAUGHT)
+}
+
+/// Unary JCS request envelope for `AIFINA_OP_VALIDATE_MCHD_003` (`0x0302`).
+#[derive(Debug, Clone, Deserialize)]
+struct UnaryMchdRequest {
+    mchd_detached_sig_der_hex: String,
+    trusted_roots_der_hex: Vec<String>,
+    #[serde(default)]
+    intermediates_der_hex: Vec<String>,
+    #[serde(default)]
+    signer_inn_fl: Option<String>,
+    #[serde(default)]
+    signer_snils: Option<String>,
+    t_precheck_utc_iso: String,
+    t_tsp_utc_iso: String,
+    required_authority_code: String,
+    #[serde(default)]
+    deal_amount_minor_i64: Option<i64>,
+    cprr_evidence: CprrStatusEvidence,
+    #[serde(default)]
+    delegation_chain: Vec<MchdDelegationLinkHex>,
+}
+
+/// Unified unary C11 FFI dispatcher (`aifina_rs_ffi.h` §7, `AifinaRsOpCode`) supporting P1.3
+/// operations (`0x0103`, `0x0201`, `0x0202`, `0x0301`, `0x0302`, `0x0303`).
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn aifina_rs_call_unary(
+    op_code: u16,
+    req_jcs: AifinaRsSlice,
+    req_blob: AifinaRsSlice,
+    out_resp_jcs: *mut AifinaRsBuffer,
+    out_resp_blob: *mut AifinaRsBuffer,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let jcs_bytes = match slice_from_ffi(req_jcs) {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let blob = match slice_from_ffi(req_blob) {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        write_out_buffer(out_resp_blob, AifinaRsBuffer::empty(AIFINA_RS_OK));
+
+        match op_code {
+            // AIFINA_OP_VALIDATE_MCHD_003 = 0x0302 (req_blob = raw EMCHD_1 XML bytes)
+            0x0302 => {
+                let parsed: UnaryMchdRequest = match serde_json::from_slice(jcs_bytes) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        write_out_buffer(
+                            out_resp_jcs,
+                            AifinaRsBuffer::empty(AIFINA_RS_ERR_INVALID_JCS_INPUT),
+                        );
+                        return AIFINA_RS_ERR_INVALID_JCS_INPUT;
+                    }
+                };
+                let Ok(sig) = hex::decode(&parsed.mchd_detached_sig_der_hex) else {
+                    return AIFINA_RS_ERR_INVALID_JCS_INPUT;
+                };
+                let Ok(trusted_roots_der) = parsed
+                    .trusted_roots_der_hex
+                    .iter()
+                    .map(hex::decode)
+                    .collect::<Result<Vec<_>, _>>()
+                else {
+                    return AIFINA_RS_ERR_INVALID_JCS_INPUT;
+                };
+                let Ok(intermediates_der) = parsed
+                    .intermediates_der_hex
+                    .iter()
+                    .map(hex::decode)
+                    .collect::<Result<Vec<_>, _>>()
+                else {
+                    return AIFINA_RS_ERR_INVALID_JCS_INPUT;
+                };
+                let mut delegation_chain = Vec::with_capacity(parsed.delegation_chain.len());
+                for link in &parsed.delegation_chain {
+                    let Ok(xml_bytes) = hex::decode(&link.xml_bytes_hex) else {
+                        return AIFINA_RS_ERR_INVALID_JCS_INPUT;
+                    };
+                    let Ok(detached_sig_der) = hex::decode(&link.detached_sig_der_hex) else {
+                        return AIFINA_RS_ERR_INVALID_JCS_INPUT;
+                    };
+                    delegation_chain.push(MchdDelegationLink {
+                        xml_bytes,
+                        detached_sig_der,
+                        notarized: link.notarized,
+                        cprr_evidence: link.cprr_evidence.clone(),
+                    });
+                }
+
+                let req = MchdValidationRequest {
+                    mchd_xml_bytes: blob.to_vec(),
+                    mchd_detached_sig_der: sig,
+                    trusted_roots_der,
+                    intermediates_der,
+                    signer_inn_fl: parsed.signer_inn_fl,
+                    signer_snils: parsed.signer_snils,
+                    t_precheck_utc_iso: parsed.t_precheck_utc_iso,
+                    t_tsp_utc_iso: parsed.t_tsp_utc_iso,
+                    required_authority_code: parsed.required_authority_code,
+                    deal_amount_minor_i64: parsed.deal_amount_minor_i64,
+                    cprr_evidence: parsed.cprr_evidence,
+                    delegation_chain,
+                };
+                match validate_mchd_003(&req) {
+                    Ok(verdict) => {
+                        let code = if verdict.verdict == MchdVerdictKind::Valid {
+                            AIFINA_RS_OK
+                        } else {
+                            AIFINA_RS_ERR_MCHD_003_VALIDATION_FAILED
+                        };
+                        write_jcs_out(out_resp_jcs, &verdict, code);
+                        code
+                    }
+                    Err(err) => {
+                        let code = err.ffi_status_code();
+                        let err_obj =
+                            serde_json::json!({ "error": err.to_string(), "status_code": code });
+                        write_jcs_out(out_resp_jcs, &err_obj, code);
+                        code
+                    }
+                }
+            }
+            _ => {
+                write_out_buffer(
+                    out_resp_jcs,
+                    AifinaRsBuffer::empty(AIFINA_RS_ERR_INVALID_JCS_INPUT),
+                );
+                AIFINA_RS_ERR_INVALID_JCS_INPUT
             }
         }
     }))

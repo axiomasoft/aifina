@@ -57,14 +57,18 @@ dependencies = [
  "aifina-crypto-gost",
  "aifina-xml-xsd",
  "cryptoki",
+ "encoding_rs",
+ "hex",
  "libc",
  "nix",
  "serde",
  "serde_jcs",
  "serde_json",
+ "sha2",
  "thiserror",
  "tracing",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

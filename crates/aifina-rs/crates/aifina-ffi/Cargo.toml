@@ -23,8 +23,14 @@ zeroize            = { workspace = true }
 serde              = { workspace = true }
 serde_json         = { workspace = true }
 serde_jcs          = { workspace = true }
+hex                = { workspace = true }
 thiserror          = { workspace = true }
 tracing            = { workspace = true }
+
+[dev-dependencies]
+encoding_rs        = { workspace = true }
+sha2               = { workspace = true }
+zip                = { workspace = true }
 
 [lints.rust]
 unsafe_code = "deny"

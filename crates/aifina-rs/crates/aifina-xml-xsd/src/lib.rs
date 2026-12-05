@@ -69,8 +69,9 @@ impl XmlXsdError {
 }
 
 pub use afmig_unpacker::{
-    AfmigChunkReport, AfmigManifest, AfmigUnpackPolicy, AfmigUnpackReport, EnterpriseDataSummary,
-    inspect_enterprise_data_xml, unpack_afmig_bytes, unpack_afmig_to_staging_dir,
+    AfmigChunkReport, AfmigManifest, AfmigManifestFile, AfmigUnpackPolicy, AfmigUnpackReport,
+    EnterpriseDataSummary, inspect_enterprise_data_xml, inspect_enterprise_data_xml_reader,
+    unpack_afmig_bytes, unpack_afmig_file_to_staging_dir, unpack_afmig_to_staging_dir,
 };
 pub use encoding_1c::{
     ClientBankDocument, ClientBankExchangeDoc, DecodedText, DetectedEncoding,
@@ -81,12 +82,13 @@ pub use spreadsheet_calamine::{
     ParsedRow, ParsedSheet, ParsedSpreadsheet, parse_calamine_bytes, parse_calamine_to_ndjson,
 };
 pub use xsd_offline_validator::{
-    ExtractedXmlCell, GnivcType, OfflineXsdSchema, XsdCatalogPack, XsdValidationOptions,
-    XsdValidationReport, XsdViolation, validate_gnivc_lexical, validate_xml_xsd,
-    validate_xml_xsd_with_report,
+    ExtractedXmlCell, GnivcType, OfflineXsdSchema, XsdCatalogPack, XsdChildSpec,
+    XsdValidationOptions, XsdValidationReport, XsdViolation, validate_gnivc_lexical,
+    validate_xml_xsd, validate_xml_xsd_with_report,
 };
 pub use zip_bomb_guard::{
     AFMIG_MAX_COMPRESSION_RATIO, BoundedZipEntryReader, DEFAULT_MAX_COMPRESSION_RATIO,
     DEFAULT_MAX_ENTRIES, DEFAULT_MAX_UNPACKED_BYTES, ZipArchiveSummary, ZipEntryMeta,
-    ZipGuardPolicy, inspect_zip_archive, stream_zip_entries, validate_archive_entry_path,
+    ZipGuardPolicy, inspect_zip_archive, stream_zip_entries, stream_zip_reader,
+    validate_archive_entry_path,
 };

@@ -45,12 +45,25 @@ pub const OID_GOST3410_2012_512_SIG: &str = "1.2.643.7.1.1.3.3";
 
 /// Curve `id-tc26-gost-3410-12-256-paramSetA`: `1.2.643.7.1.2.1.1.1`.
 pub const OID_TC26_256_PARAM_A: &str = "1.2.643.7.1.2.1.1.1";
+/// Curve `id-tc26-gost-3410-12-256-paramSetB`: `1.2.643.7.1.2.1.1.2` (RFC 9215 alias of CryptoPro-A).
+pub const OID_TC26_256_PARAM_B: &str = "1.2.643.7.1.2.1.1.2";
 /// Curve `id-GostR3410-2001-CryptoPro-A-ParamSet` / `paramSetB`: `1.2.643.2.2.35.1`.
 pub const OID_CRYPTOPRO_256_PARAM_A: &str = "1.2.643.2.2.35.1";
 /// Curve `id-tc26-gost-3410-12-512-paramSetA`: `1.2.643.7.1.2.1.2.1`.
 pub const OID_TC26_512_PARAM_A: &str = "1.2.643.7.1.2.1.2.1";
 /// Test curve OID for RFC 7091 §A.1 test vector (`1.2.643.2.2.35.0`).
 pub const OID_RFC7091_TEST_256: &str = "1.2.643.2.2.35.0";
+
+/// X.509 `keyUsage` extension OID: `2.5.29.15`.
+pub const OID_EXT_KEY_USAGE: &str = "2.5.29.15";
+/// X.509 `basicConstraints` extension OID: `2.5.29.19`.
+pub const OID_EXT_BASIC_CONSTRAINTS: &str = "2.5.29.19";
+/// X.509 `extKeyUsage` extension OID: `2.5.29.37`.
+pub const OID_EXT_EXTENDED_KEY_USAGE: &str = "2.5.29.37";
+/// Extended Key Usage `id-kp-timeStamping` (RFC 3161 §2.3): `1.3.6.1.5.5.7.3.8`.
+pub const OID_EKU_TIME_STAMPING: &str = "1.3.6.1.5.5.7.3.8";
+/// Extended Key Usage `id-kp-OCSPSigning` (RFC 6960 §4.2.2.2): `1.3.6.1.5.5.7.3.9`.
+pub const OID_EKU_OCSP_SIGNING: &str = "1.3.6.1.5.5.7.3.9";
 
 /// Russian OGRN certificate subject attribute: `1.2.643.100.1`.
 pub const OID_OGRN: &str = "1.2.643.100.1";
@@ -547,7 +560,7 @@ impl GostCurve {
         match oid {
             OID_RFC7091_TEST_256 => Some(Self::Rfc7091Test256),
             OID_TC26_256_PARAM_A => Some(Self::Tc26Gost3410_2012_256ParamSetA),
-            OID_CRYPTOPRO_256_PARAM_A => Some(Self::CryptoPro256ParamSetA),
+            OID_CRYPTOPRO_256_PARAM_A | OID_TC26_256_PARAM_B => Some(Self::CryptoPro256ParamSetA),
             OID_TC26_512_PARAM_A => Some(Self::Tc26Gost3410_2012_512ParamSetA),
             _ => None,
         }
@@ -1033,12 +1046,38 @@ pub fn verify_gost_digest_signature(
 // ASN.1 Helpers for GOST Public Key Parameters & CAdES `signing-certificate-v2`
 // ============================================================================
 
-/// GOST R 34.10-2012 public key parameters (`SEQUENCE { publicKeyParamSet OID, digestParamSet OID }`).
+/// GOST R 34.10-2012 public key parameters (`SEQUENCE { publicKeyParamSet OID, digestParamSet OID OPTIONAL }`).
+/// Per RFC 9215 §4.2, `digestParamSet` is OPTIONAL and omitted for `id-tc26-gost-3410-12-256-paramSetA`
+/// and 512-bit curves.
 #[derive(Clone, Debug, PartialEq, Eq, Sequence)]
 struct Gost3410PublicKeyParams {
     public_key_param_set: ObjectIdentifier,
-    digest_param_set: ObjectIdentifier,
+    digest_param_set: Option<ObjectIdentifier>,
 }
+
+fn default_false() -> bool {
+    false
+}
+
+/// X.509 `BasicConstraints` extension (`2.5.29.19`, RFC 5280 §4.2.1.9).
+#[derive(Clone, Debug, PartialEq, Eq, Sequence)]
+struct BasicConstraintsExt {
+    #[asn1(default = "default_false")]
+    is_ca: bool,
+    path_len_constraint: Option<u32>,
+}
+
+/// X.509 `ExtKeyUsageSyntax` (`SEQUENCE OF KeyPurposeId`, `2.5.29.37`).
+type ExtKeyUsageExt = Vec<ObjectIdentifier>;
+
+/// KeyUsage bit index for `digitalSignature` (bit 0).
+pub const KEY_USAGE_DIGITAL_SIGNATURE: usize = 0;
+/// KeyUsage bit index for `contentCommitment` / `nonRepudiation` (bit 1).
+pub const KEY_USAGE_CONTENT_COMMITMENT: usize = 1;
+/// KeyUsage bit index for `keyCertSign` (bit 5).
+pub const KEY_USAGE_KEY_CERT_SIGN: usize = 5;
+/// KeyUsage bit index for `cRLSign` (bit 6).
+pub const KEY_USAGE_CRL_SIGN: usize = 6;
 
 /// RFC 5035 `ESSCertIDv2` (`SEQUENCE { hashAlgorithm AlgorithmIdentifier OPTIONAL, certHash OCTET STRING }`).
 #[derive(Clone, Debug, PartialEq, Eq, Sequence)]
@@ -1156,6 +1195,27 @@ pub(crate) fn extract_gost_public_key(
             ))
         })?;
 
+    let expected_coord_bytes = if alg_oid == OID_GOST3410_2012_512 {
+        64
+    } else {
+        32
+    };
+    if curve.coord_bytes() != expected_coord_bytes {
+        return Err(CryptoGostError::GostSignatureInvalid(format!(
+            "GOST SPKI algorithm OID '{alg_oid}' incompatible with curve '{}'",
+            gost_params.public_key_param_set
+        )));
+    }
+    if let Some(ref digest_oid) = gost_params.digest_param_set {
+        let d_str = digest_oid.to_string();
+        if d_str != curve.digest_oid() {
+            return Err(CryptoGostError::GostSignatureInvalid(format!(
+                "GOST SPKI digestParamSet '{d_str}' incompatible with curve (expected '{}')",
+                curve.digest_oid()
+            )));
+        }
+    }
+
     let bit_bytes = spki.subject_public_key.raw_bytes();
     // Per RFC 4491 / RFC 9215, BIT STRING contains an OCTET STRING of `x_le || y_le`.
     let raw_le_xy = if let Ok(oct) = OctetString::from_der(bit_bytes) {
@@ -1167,13 +1227,154 @@ pub(crate) fn extract_gost_public_key(
     Ok(GostPublicKey { curve, raw_le_xy })
 }
 
+fn find_extension<'a>(
+    cert: &'a Certificate,
+    oid_str: &str,
+) -> Option<&'a x509_cert::ext::Extension> {
+    let exts = cert.tbs_certificate.extensions.as_ref()?;
+    exts.iter().find(|ext| ext.extn_id.to_string() == oid_str)
+}
+
+fn parse_basic_constraints(
+    cert: &Certificate,
+) -> Result<Option<BasicConstraintsExt>, CryptoGostError> {
+    let Some(ext) = find_extension(cert, OID_EXT_BASIC_CONSTRAINTS) else {
+        return Ok(None);
+    };
+    let bc = BasicConstraintsExt::from_der(ext.extn_value.as_bytes()).map_err(|err| {
+        CryptoGostError::GostSignatureInvalid(format!(
+            "malformed BasicConstraints extension: {err}"
+        ))
+    })?;
+    Ok(Some(bc))
+}
+
+/// Checks whether a certificate's `KeyUsage` extension (`2.5.29.15`) has `bit_index` set.
+/// Returns `Ok(None)` if the `KeyUsage` extension is absent.
+pub(crate) fn cert_has_key_usage_bit(
+    cert: &Certificate,
+    bit_index: usize,
+) -> Result<Option<bool>, CryptoGostError> {
+    let Some(ext) = find_extension(cert, OID_EXT_KEY_USAGE) else {
+        return Ok(None);
+    };
+    let bs = BitString::from_der(ext.extn_value.as_bytes()).map_err(|err| {
+        CryptoGostError::GostSignatureInvalid(format!("malformed KeyUsage extension: {err}"))
+    })?;
+    let bytes = bs.raw_bytes();
+    let total_bits = bytes
+        .len()
+        .saturating_mul(8)
+        .saturating_sub(usize::from(bs.unused_bits()));
+    if bit_index >= total_bits {
+        return Ok(Some(false));
+    }
+    let byte = bytes[bit_index / 8];
+    let mask = 0x80u8 >> (bit_index % 8);
+    Ok(Some((byte & mask) != 0))
+}
+
+/// Checks whether a certificate's `ExtendedKeyUsage` extension (`2.5.29.37`) contains `target_oid`.
+pub(crate) fn cert_has_eku(cert: &Certificate, target_oid: &str) -> Result<bool, CryptoGostError> {
+    let Some(ext) = find_extension(cert, OID_EXT_EXTENDED_KEY_USAGE) else {
+        return Ok(false);
+    };
+    let eku = ExtKeyUsageExt::from_der(ext.extn_value.as_bytes()).map_err(|err| {
+        CryptoGostError::GostSignatureInvalid(format!(
+            "malformed ExtendedKeyUsage extension: {err}"
+        ))
+    })?;
+    Ok(eku.iter().any(|oid| oid.to_string() == target_oid))
+}
+
+fn check_cert_validity_at(
+    cert: &Certificate,
+    at_time_unix: u64,
+    role: &str,
+) -> Result<(), CryptoGostError> {
+    let not_before = cert
+        .tbs_certificate
+        .validity
+        .not_before
+        .to_unix_duration()
+        .as_secs();
+    let not_after = cert
+        .tbs_certificate
+        .validity
+        .not_after
+        .to_unix_duration()
+        .as_secs();
+    if not_before > not_after || at_time_unix < not_before || at_time_unix > not_after {
+        return Err(CryptoGostError::GostSignatureInvalid(format!(
+            "{role} certificate not valid at T_sig={at_time_unix} (valid {not_before}..={not_after})"
+        )));
+    }
+    Ok(())
+}
+
+fn check_ca_constraints(
+    ca_cert: &Certificate,
+    intermediates_below: usize,
+    require_explicit_key_usage: bool,
+    role: &str,
+) -> Result<(), CryptoGostError> {
+    let bc = parse_basic_constraints(ca_cert)?.ok_or_else(|| {
+        CryptoGostError::GostSignatureInvalid(format!(
+            "{role} certificate missing mandatory BasicConstraints extension"
+        ))
+    })?;
+    if !bc.is_ca {
+        return Err(CryptoGostError::GostSignatureInvalid(format!(
+            "{role} certificate BasicConstraints cA is false (not authorized to sign certificates)"
+        )));
+    }
+    if let Some(max_len) = bc.path_len_constraint
+        && intermediates_below > usize::try_from(max_len).unwrap_or(usize::MAX)
+    {
+        return Err(CryptoGostError::GostSignatureInvalid(format!(
+            "{role} certificate pathLenConstraint={max_len} violated (intermediates below={intermediates_below})"
+        )));
+    }
+
+    match cert_has_key_usage_bit(ca_cert, KEY_USAGE_KEY_CERT_SIGN)? {
+        Some(true) => Ok(()),
+        Some(false) => Err(CryptoGostError::GostSignatureInvalid(format!(
+            "{role} certificate KeyUsage lacks keyCertSign bit"
+        ))),
+        None if require_explicit_key_usage => Err(CryptoGostError::GostSignatureInvalid(format!(
+            "{role} certificate missing KeyUsage extension with keyCertSign"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Verifies that `leaf_cert_der` is cryptographically signed by one of `trusted_roots_der`
-/// (either directly as a trusted self-signed root or via an intermediate chain).
+/// (either directly as a trusted self-signed root or via an intermediate chain) at trusted
+/// timestamp `at_time_unix`, enforcing validity windows, `BasicConstraints` (`cA == true`,
+/// `pathLenConstraint`), and `KeyUsage` (`keyCertSign`) on every issuing CA in the chain.
 pub fn verify_cert_chain_gost(
     leaf_cert_der: &[u8],
     intermediates_der: &[Vec<u8>],
     trusted_roots_der: &[Vec<u8>],
+    at_time_unix: u64,
 ) -> Result<GostSubjectIdentity, CryptoGostError> {
+    let (id, _) = verify_cert_chain_gost_with_issuer(
+        leaf_cert_der,
+        intermediates_der,
+        trusted_roots_der,
+        at_time_unix,
+    )?;
+    Ok(id)
+}
+
+/// Same as `verify_cert_chain_gost`, additionally returning the DER bytes of the leaf
+/// certificate's direct issuing CA (used by RFC 6960 OCSP `CertID` verification).
+pub(crate) fn verify_cert_chain_gost_with_issuer(
+    leaf_cert_der: &[u8],
+    intermediates_der: &[Vec<u8>],
+    trusted_roots_der: &[Vec<u8>],
+    at_time_unix: u64,
+) -> Result<(GostSubjectIdentity, Vec<u8>), CryptoGostError> {
     if trusted_roots_der.is_empty() {
         return Err(CryptoGostError::GostSignatureInvalid(
             "trusted roots list is empty".to_owned(),
@@ -1183,6 +1384,7 @@ pub fn verify_cert_chain_gost(
     let leaf = Certificate::from_der(leaf_cert_der).map_err(|err| {
         CryptoGostError::GostSignatureInvalid(format!("invalid leaf X.509 DER: {err}"))
     })?;
+    check_cert_validity_at(&leaf, at_time_unix, "leaf")?;
 
     let mut roots = Vec::with_capacity(trusted_roots_der.len());
     for root_bytes in trusted_roots_der {
@@ -1197,45 +1399,83 @@ pub fn verify_cert_chain_gost(
         let cert = Certificate::from_der(inter_bytes).map_err(|err| {
             CryptoGostError::GostSignatureInvalid(format!("invalid intermediate cert DER: {err}"))
         })?;
-        inters.push(cert);
+        inters.push((inter_bytes.as_slice(), cert));
     }
 
     // Walk chain up to 8 links (per ADR-035 AIA ceiling).
     let mut current = leaf.clone();
     let mut current_der = leaf_cert_der.to_vec();
-    for _depth in 0..8 {
-        // Direct match against trusted root (pinned root cert).
+    let mut visited: Vec<Vec<u8>> = vec![leaf_cert_der.to_vec()];
+    let mut direct_issuer_der: Option<Vec<u8>> = None;
+    let mut last_rejection_reason: Option<String> = None;
+
+    for depth in 0..8usize {
+        // Check trusted roots.
         for (root_der, root_cert) in &roots {
             if current_der.as_slice() == *root_der {
+                check_cert_validity_at(root_cert, at_time_unix, "trusted root")?;
                 verify_x509_cert_signature(&current, root_cert)?;
-                return extract_subject_identity(&leaf);
+                if depth > 0 {
+                    check_ca_constraints(root_cert, depth - 1, false, "trusted root CA")?;
+                }
+                let issuer_der = direct_issuer_der.unwrap_or_else(|| (*root_der).to_vec());
+                return Ok((extract_subject_identity(&leaf)?, issuer_der));
             }
             if current.tbs_certificate.issuer == root_cert.tbs_certificate.subject
                 && verify_x509_cert_signature(&current, root_cert).is_ok()
             {
-                return extract_subject_identity(&leaf);
+                if let Err(err) = check_cert_validity_at(root_cert, at_time_unix, "trusted root") {
+                    last_rejection_reason = Some(err.to_string());
+                    continue;
+                }
+                if let Err(err) = check_ca_constraints(root_cert, depth, false, "trusted root CA") {
+                    last_rejection_reason = Some(err.to_string());
+                    continue;
+                }
+                let issuer_der = direct_issuer_der.unwrap_or_else(|| (*root_der).to_vec());
+                return Ok((extract_subject_identity(&leaf)?, issuer_der));
             }
         }
 
-        // Otherwise find issuer in intermediates.
-        let next = inters.iter().find(|cand| {
-            cand.tbs_certificate.subject == current.tbs_certificate.issuer
-                && verify_x509_cert_signature(&current, cand).is_ok()
-        });
-        match next {
-            Some(parent) => {
-                current_der = parent.to_der().map_err(|err| {
-                    CryptoGostError::GostSignatureInvalid(format!(
-                        "failed to re-encode parent cert: {err}"
-                    ))
-                })?;
-                current = parent.clone();
+        // Otherwise find a valid issuing CA in intermediates.
+        let mut chosen: Option<(Vec<u8>, Certificate)> = None;
+        for (cand_der, cand_cert) in &inters {
+            if visited.iter().any(|v| v.as_slice() == *cand_der) {
+                continue;
+            }
+            if cand_cert.tbs_certificate.subject != current.tbs_certificate.issuer {
+                continue;
+            }
+            if verify_x509_cert_signature(&current, cand_cert).is_err() {
+                continue;
+            }
+            if let Err(err) = check_cert_validity_at(cand_cert, at_time_unix, "intermediate CA") {
+                last_rejection_reason = Some(err.to_string());
+                continue;
+            }
+            if let Err(err) = check_ca_constraints(cand_cert, depth, true, "intermediate CA") {
+                last_rejection_reason = Some(err.to_string());
+                continue;
+            }
+            chosen = Some(((*cand_der).to_vec(), cand_cert.clone()));
+            break;
+        }
+
+        match chosen {
+            Some((parent_der, parent)) => {
+                if direct_issuer_der.is_none() {
+                    direct_issuer_der = Some(parent_der.clone());
+                }
+                visited.push(parent_der.clone());
+                current_der = parent_der;
+                current = parent;
             }
             None => {
-                return Err(CryptoGostError::GostSignatureInvalid(
+                let reason = last_rejection_reason.unwrap_or_else(|| {
                     "certificate chain does not terminate at any trusted Mintcifry/FNS root"
-                        .to_owned(),
-                ));
+                        .to_owned()
+                });
+                return Err(CryptoGostError::GostSignatureInvalid(reason));
             }
         }
     }
@@ -1473,7 +1713,7 @@ pub fn verify_cades_bes_detached(
     })
 }
 
-fn find_signer_certificate(
+pub(crate) fn find_signer_certificate(
     signed_data: &SignedData,
     signer_info: &SignerInfo,
 ) -> Result<Certificate, CryptoGostError> {
@@ -1505,8 +1745,82 @@ fn find_signer_certificate(
     ))
 }
 
+/// Extension options when constructing a GOST X.509 v3 certificate.
+#[derive(Debug, Clone)]
+pub struct GostCertExtensions {
+    /// Whether `BasicConstraints` sets `cA = true` (`None` omits `BasicConstraints` extension).
+    pub is_ca: Option<bool>,
+    /// Optional `pathLenConstraint` inside `BasicConstraints`.
+    pub path_len_constraint: Option<u32>,
+    /// Optional `KeyUsage` bit indices to set (e.g. `KEY_USAGE_KEY_CERT_SIGN`).
+    pub key_usage_bits: Option<Vec<usize>>,
+    /// Optional `ExtendedKeyUsage` OID strings (e.g. `OID_EKU_TIME_STAMPING`).
+    pub extended_key_usage_oids: Vec<String>,
+    /// Whether to include explicit `digestParamSet` in SPKI parameters (`false` omits it per
+    /// RFC 9215 §4.2 for `256-paramSetA` and 512-bit curves).
+    pub include_spki_digest_param: bool,
+}
+
+impl GostCertExtensions {
+    /// Standard CA certificate extensions (`BasicConstraints(cA=true)`, `KeyUsage(keyCertSign | cRLSign)`).
+    #[must_use]
+    pub fn ca(path_len_constraint: Option<u32>) -> Self {
+        Self {
+            is_ca: Some(true),
+            path_len_constraint,
+            key_usage_bits: Some(vec![KEY_USAGE_KEY_CERT_SIGN, KEY_USAGE_CRL_SIGN]),
+            extended_key_usage_oids: Vec::new(),
+            include_spki_digest_param: false,
+        }
+    }
+
+    /// Standard end-entity UKEP signer extensions (`BasicConstraints(cA=false)`, `digitalSignature | contentCommitment`).
+    #[must_use]
+    pub fn end_entity() -> Self {
+        Self {
+            is_ca: Some(false),
+            path_len_constraint: None,
+            key_usage_bits: Some(vec![
+                KEY_USAGE_DIGITAL_SIGNATURE,
+                KEY_USAGE_CONTENT_COMMITMENT,
+            ]),
+            extended_key_usage_oids: Vec::new(),
+            include_spki_digest_param: false,
+        }
+    }
+
+    /// RFC 3161 TSA certificate extensions (`id-kp-timeStamping` EKU).
+    #[must_use]
+    pub fn tsa() -> Self {
+        Self {
+            is_ca: Some(false),
+            path_len_constraint: None,
+            key_usage_bits: Some(vec![
+                KEY_USAGE_DIGITAL_SIGNATURE,
+                KEY_USAGE_CONTENT_COMMITMENT,
+            ]),
+            extended_key_usage_oids: vec![OID_EKU_TIME_STAMPING.to_owned()],
+            include_spki_digest_param: false,
+        }
+    }
+
+    /// RFC 6960 OCSP responder certificate extensions (`id-kp-OCSPSigning` EKU).
+    #[must_use]
+    pub fn ocsp_responder() -> Self {
+        Self {
+            is_ca: Some(false),
+            path_len_constraint: None,
+            key_usage_bits: Some(vec![KEY_USAGE_DIGITAL_SIGNATURE]),
+            extended_key_usage_oids: vec![OID_EKU_OCSP_SIGNING.to_owned()],
+            include_spki_digest_param: false,
+        }
+    }
+}
+
 /// Builds an X.509 v3 certificate signed with a GOST R 34.10-2012 issuer keypair (useful for
 /// deterministic self-contained tests and CA chains without external OpenSSL/CryptoPro).
+/// Self-signed certificates (`subject_attrs == issuer_attrs`) automatically receive CA extensions;
+/// issued certificates receive end-entity extensions.
 #[allow(clippy::too_many_arguments)]
 pub fn build_gost_x509_cert(
     subject_attrs: &[(&str, &str)],
@@ -1517,12 +1831,51 @@ pub fn build_gost_x509_cert(
     subject_pubkey: &GostPublicKey,
     issuer_keypair: &GostKeyPair,
 ) -> Result<Vec<u8>, CryptoGostError> {
+    let ext = if subject_attrs == issuer_attrs {
+        GostCertExtensions::ca(None)
+    } else {
+        GostCertExtensions::end_entity()
+    };
+    build_gost_x509_cert_with_ext(
+        subject_attrs,
+        issuer_attrs,
+        serial_bytes,
+        not_before_unix,
+        not_after_unix,
+        subject_pubkey,
+        issuer_keypair,
+        &ext,
+    )
+}
+
+/// Builds an X.509 v3 GOST R 34.10-2012 certificate with explicit X.509 v3 extensions and
+/// RFC 9215 SPKI parameter encoding control.
+#[allow(clippy::too_many_arguments)]
+pub fn build_gost_x509_cert_with_ext(
+    subject_attrs: &[(&str, &str)],
+    issuer_attrs: &[(&str, &str)],
+    serial_bytes: &[u8],
+    not_before_unix: u64,
+    not_after_unix: u64,
+    subject_pubkey: &GostPublicKey,
+    issuer_keypair: &GostKeyPair,
+    ext_opts: &GostCertExtensions,
+) -> Result<Vec<u8>, CryptoGostError> {
     let subject = build_x509_name(subject_attrs)?;
     let issuer = build_x509_name(issuer_attrs)?;
 
+    let include_digest = ext_opts.include_spki_digest_param
+        || matches!(
+            subject_pubkey.curve,
+            GostCurve::Rfc7091Test256 | GostCurve::CryptoPro256ParamSetA
+        );
     let params_der = Gost3410PublicKeyParams {
         public_key_param_set: parse_oid(subject_pubkey.curve.param_oid())?,
-        digest_param_set: parse_oid(subject_pubkey.curve.digest_oid())?,
+        digest_param_set: if include_digest {
+            Some(parse_oid(subject_pubkey.curve.digest_oid())?)
+        } else {
+            None
+        },
     }
     .to_der()
     .map_err(|e| CryptoGostError::GostSignatureInvalid(format!("SPKI params encode error: {e}")))?;
@@ -1564,6 +1917,66 @@ pub fn build_gost_x509_cert(
         CryptoGostError::GostSignatureInvalid(format!("invalid serial number: {e}"))
     })?;
 
+    let mut exts: Vec<x509_cert::ext::Extension> = Vec::new();
+    if let Some(is_ca) = ext_opts.is_ca {
+        let bc_der = BasicConstraintsExt {
+            is_ca,
+            path_len_constraint: ext_opts.path_len_constraint,
+        }
+        .to_der()
+        .map_err(|e| {
+            CryptoGostError::GostSignatureInvalid(format!("BasicConstraints DER encode error: {e}"))
+        })?;
+        exts.push(x509_cert::ext::Extension {
+            extn_id: parse_oid(OID_EXT_BASIC_CONSTRAINTS)?,
+            critical: is_ca,
+            extn_value: OctetString::new(bc_der).map_err(|e| {
+                CryptoGostError::GostSignatureInvalid(format!("BasicConstraints oct error: {e}"))
+            })?,
+        });
+    }
+    if let Some(ref bits) = ext_opts.key_usage_bits {
+        let max_bit = bits.iter().copied().max().unwrap_or(0);
+        let num_bytes = (max_bit / 8) + 1;
+        let mut raw = vec![0u8; num_bytes];
+        for &b in bits {
+            raw[b / 8] |= 0x80u8 >> (b % 8);
+        }
+        let unused_bits = u8::try_from(7 - (max_bit % 8)).unwrap_or(0);
+        let ku_bs = BitString::new(unused_bits, raw).map_err(|e| {
+            CryptoGostError::GostSignatureInvalid(format!("KeyUsage BitString error: {e}"))
+        })?;
+        let ku_der = ku_bs.to_der().map_err(|e| {
+            CryptoGostError::GostSignatureInvalid(format!("KeyUsage DER encode error: {e}"))
+        })?;
+        exts.push(x509_cert::ext::Extension {
+            extn_id: parse_oid(OID_EXT_KEY_USAGE)?,
+            critical: true,
+            extn_value: OctetString::new(ku_der).map_err(|e| {
+                CryptoGostError::GostSignatureInvalid(format!("KeyUsage oct error: {e}"))
+            })?,
+        });
+    }
+    if !ext_opts.extended_key_usage_oids.is_empty() {
+        let mut oids = Vec::with_capacity(ext_opts.extended_key_usage_oids.len());
+        for s in &ext_opts.extended_key_usage_oids {
+            oids.push(parse_oid(s)?);
+        }
+        let eku_der = oids.to_der().map_err(|e| {
+            CryptoGostError::GostSignatureInvalid(format!("EKU DER encode error: {e}"))
+        })?;
+        exts.push(x509_cert::ext::Extension {
+            extn_id: parse_oid(OID_EXT_EXTENDED_KEY_USAGE)?,
+            critical: ext_opts
+                .extended_key_usage_oids
+                .iter()
+                .any(|o| o == OID_EKU_TIME_STAMPING),
+            extn_value: OctetString::new(eku_der).map_err(|e| {
+                CryptoGostError::GostSignatureInvalid(format!("EKU oct error: {e}"))
+            })?,
+        });
+    }
+
     let tbs = x509_cert::certificate::TbsCertificate {
         version: x509_cert::certificate::Version::V3,
         serial_number: serial,
@@ -1577,7 +1990,7 @@ pub fn build_gost_x509_cert(
         subject_public_key_info: spki,
         issuer_unique_id: None,
         subject_unique_id: None,
-        extensions: None,
+        extensions: if exts.is_empty() { None } else { Some(exts) },
     };
 
     let tbs_der = tbs

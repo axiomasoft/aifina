@@ -10,9 +10,11 @@
 //! - Optional extraction of canonical XML cell coordinates for downstream Dart evaluation.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::str::FromStr;
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -68,6 +70,57 @@ pub enum GnivcType {
         /// Allowed literal values.
         values: Vec<String>,
     },
+    /// Boolean lexical type (`true`, `false`, `1`, `0`).
+    Bool,
+    /// General compiled XSD simpleType restriction facets (zero float arithmetic; exact `Decimal`).
+    XsdRestriction {
+        /// Base XSD primitive (`string`, `decimal`, `integer`, `date`, `boolean`).
+        base: String,
+        /// Optional exact length (`xs:length`).
+        #[serde(default)]
+        exact_length: Option<usize>,
+        /// Optional minimum length (`xs:minLength`).
+        #[serde(default)]
+        min_length: Option<usize>,
+        /// Optional maximum length (`xs:maxLength`).
+        #[serde(default)]
+        max_length: Option<usize>,
+        /// Optional `xs:totalDigits`.
+        #[serde(default)]
+        total_digits: Option<u8>,
+        /// Optional `xs:fractionDigits`.
+        #[serde(default)]
+        fraction_digits: Option<u8>,
+        /// Optional inclusive lower bound as decimal string (`xs:minInclusive`).
+        #[serde(default)]
+        min_inclusive: Option<String>,
+        /// Optional inclusive upper bound as decimal string (`xs:maxInclusive`).
+        #[serde(default)]
+        max_inclusive: Option<String>,
+        /// Optional allowed enumeration values (`xs:enumeration`).
+        #[serde(default)]
+        enumerations: Vec<String>,
+        /// Optional XSD lexical pattern (`xs:pattern`).
+        #[serde(default)]
+        pattern: Option<String>,
+    },
+}
+
+fn default_one() -> usize {
+    1
+}
+
+/// Child element particle rule (`minOccurs` / `maxOccurs`) inside a compiled XSD element.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct XsdChildSpec {
+    /// Child element local name.
+    pub name: String,
+    /// Minimum required occurrences (`xs:element/@minOccurs`, default `1`).
+    #[serde(default = "default_one")]
+    pub min_occurs: usize,
+    /// Maximum allowed occurrences (`None` means `unbounded`; default `Some(1)` in XSD).
+    #[serde(default)]
+    pub max_occurs: Option<usize>,
 }
 
 /// Attribute specification inside a compiled offline XSD element rule.
@@ -77,6 +130,9 @@ pub struct XsdAttributeSpec {
     pub name: String,
     /// Whether this attribute is mandatory (`use="required"`).
     pub required: bool,
+    /// Whether this attribute is forbidden (`use="prohibited"`).
+    #[serde(default)]
+    pub prohibited: bool,
     /// Optional GNIVC lexical type constraint.
     pub gnivc_type: Option<GnivcType>,
 }
@@ -90,6 +146,18 @@ pub struct XsdElementSpec {
     pub required_children: Vec<String>,
     /// Ordered sequence constraint for direct children when non-empty.
     pub sequence_order: Vec<String>,
+    /// Allowed direct child particles with `minOccurs` / `maxOccurs` bounds.
+    #[serde(default)]
+    pub allowed_children: Vec<XsdChildSpec>,
+    /// Reject any child element not listed in `allowed_children`.
+    #[serde(default)]
+    pub strict_children: bool,
+    /// Reject any attribute not listed in `attributes` (excluding `xmlns`/`xsi:*`).
+    #[serde(default)]
+    pub strict_attributes: bool,
+    /// Whether direct children form an `<xs:choice>` compositor.
+    #[serde(default)]
+    pub is_choice: bool,
     /// Attribute rules for this element.
     pub attributes: Vec<XsdAttributeSpec>,
     /// Optional GNIVC lexical type for element text content.
@@ -381,7 +449,443 @@ pub fn validate_gnivc_lexical(value: &str, expected: &GnivcType) -> Result<(), S
                 ))
             }
         }
+        GnivcType::Bool => {
+            if matches!(value, "true" | "false" | "1" | "0") {
+                Ok(())
+            } else {
+                Err(format!("invalid xs:boolean lexical value '{value}'"))
+            }
+        }
+        GnivcType::XsdRestriction {
+            base,
+            exact_length,
+            min_length,
+            max_length,
+            total_digits,
+            fraction_digits,
+            min_inclusive,
+            max_inclusive,
+            enumerations,
+            pattern,
+        } => validate_xsd_restriction_lexical(
+            value,
+            base,
+            *exact_length,
+            *min_length,
+            *max_length,
+            *total_digits,
+            *fraction_digits,
+            min_inclusive.as_deref(),
+            max_inclusive.as_deref(),
+            enumerations,
+            pattern.as_deref(),
+        ),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_xsd_restriction_lexical(
+    value: &str,
+    base: &str,
+    exact_length: Option<usize>,
+    min_length: Option<usize>,
+    max_length: Option<usize>,
+    total_digits: Option<u8>,
+    fraction_digits: Option<u8>,
+    min_inclusive: Option<&str>,
+    max_inclusive: Option<&str>,
+    enumerations: &[String],
+    pattern: Option<&str>,
+) -> Result<(), String> {
+    if !enumerations.is_empty() && !enumerations.iter().any(|e| e == value) {
+        return Err(format!(
+            "value '{value}' not in XSD enumeration {enumerations:?}"
+        ));
+    }
+
+    let char_len = value.chars().count();
+    if let Some(exact) = exact_length
+        && char_len != exact
+    {
+        return Err(format!(
+            "value '{value}' length {char_len} != xs:length({exact})"
+        ));
+    }
+    if let Some(min_l) = min_length
+        && char_len < min_l
+    {
+        return Err(format!(
+            "value '{value}' length {char_len} < xs:minLength({min_l})"
+        ));
+    }
+    if let Some(max_l) = max_length
+        && char_len > max_l
+    {
+        return Err(format!(
+            "value '{value}' length {char_len} > xs:maxLength({max_l})"
+        ));
+    }
+
+    match base {
+        "boolean" => {
+            if !matches!(value, "true" | "false" | "1" | "0") {
+                return Err(format!("invalid xs:boolean value '{value}'"));
+            }
+        }
+        "date" => {
+            validate_date_iso(value)?;
+        }
+        "integer" | "int" | "long" | "short" | "byte" | "nonNegativeInteger"
+        | "positiveInteger" | "unsignedInt" | "unsignedLong" | "decimal" => {
+            let is_int = base != "decimal";
+            let eff_frac = if is_int {
+                0
+            } else {
+                fraction_digits.unwrap_or(28)
+            };
+            let eff_total = total_digits.unwrap_or(28);
+            let allow_neg = !matches!(
+                base,
+                "nonNegativeInteger" | "positiveInteger" | "unsignedInt" | "unsignedLong"
+            );
+            validate_numeric_lexical(value, eff_total, eff_frac, allow_neg)?;
+            let dec = Decimal::from_str(value)
+                .map_err(|e| format!("invalid decimal value '{value}': {e}"))?;
+            if base == "positiveInteger" && dec <= Decimal::ZERO {
+                return Err(format!("xs:positiveInteger must be > 0, got '{value}'"));
+            }
+            if let Some(min_str) = min_inclusive
+                && let Ok(min_d) = Decimal::from_str(min_str)
+                && dec < min_d
+            {
+                return Err(format!("value '{value}' < xs:minInclusive({min_str})"));
+            }
+            if let Some(max_str) = max_inclusive
+                && let Ok(max_d) = Decimal::from_str(max_str)
+                && dec > max_d
+            {
+                return Err(format!("value '{value}' > xs:maxInclusive({max_str})"));
+            }
+        }
+        _ => {}
+    }
+
+    if let Some(pat) = pattern
+        && !match_xsd_pattern(pat, value)
+    {
+        return Err(format!("value '{value}' does not match xs:pattern '{pat}'"));
+    }
+
+    Ok(())
+}
+
+/// Deterministic, step-bounded matcher for XSD `<xs:pattern>` regular expressions (anchored full
+/// match per XML Schema Part 2 §F, supporting literals, `\d`, `\w`, `\s`, `.`, `[...]`, `[^...]`,
+/// `(a|b)`, `?`, `*`, `+`, `{m}`, `{m,n}`, `{m,}`).
+fn match_xsd_pattern(pattern: &str, text: &str) -> bool {
+    let p = pattern
+        .strip_prefix('^')
+        .unwrap_or(pattern)
+        .strip_suffix('$')
+        .unwrap_or(pattern);
+    let chars: Vec<char> = text.chars().collect();
+    let mut budget = 20_000usize;
+    match_pat_alts(p, &chars, 0, &mut budget).contains(&chars.len())
+}
+
+fn split_top_level_alts(pat: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth_paren = 0usize;
+    let mut in_bracket = false;
+    let mut escaped = false;
+    let mut start = 0usize;
+    for (idx, ch) in pat.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '[' if !in_bracket => in_bracket = true,
+            ']' if in_bracket => in_bracket = false,
+            '(' if !in_bracket => depth_paren += 1,
+            ')' if !in_bracket => depth_paren = depth_paren.saturating_sub(1),
+            '|' if !in_bracket && depth_paren == 0 => {
+                out.push(&pat[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&pat[start..]);
+    out
+}
+
+fn match_pat_alts(pat: &str, chars: &[char], pos: usize, budget: &mut usize) -> BTreeSet<usize> {
+    let mut results = BTreeSet::new();
+    for alt in split_top_level_alts(pat) {
+        for end_pos in match_pat_seq(alt, chars, pos, budget) {
+            results.insert(end_pos);
+        }
+    }
+    results
+}
+
+#[derive(Clone)]
+enum PatAtom<'a> {
+    Any,
+    Digit,
+    Word,
+    Space,
+    Literal(char),
+    Class { negated: bool, spec: &'a str },
+    Group(&'a str),
+}
+
+fn parse_pat_tokens(seq: &str) -> Vec<(PatAtom<'_>, usize, Option<usize>)> {
+    let mut tokens = Vec::new();
+    let bytes = seq.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let atom = match bytes[i] {
+            b'\\' if i + 1 < bytes.len() => {
+                let next_ch = seq[i + 1..].chars().next().unwrap_or('\\');
+                i += 1 + next_ch.len_utf8();
+                match next_ch {
+                    'd' => PatAtom::Digit,
+                    'w' => PatAtom::Word,
+                    's' => PatAtom::Space,
+                    c => PatAtom::Literal(c),
+                }
+            }
+            b'.' => {
+                i += 1;
+                PatAtom::Any
+            }
+            b'[' => {
+                let start = i + 1;
+                let mut j = start;
+                let mut esc = false;
+                while j < bytes.len() {
+                    if esc {
+                        esc = false;
+                    } else if bytes[j] == b'\\' {
+                        esc = true;
+                    } else if bytes[j] == b']' && j > start {
+                        break;
+                    }
+                    j += 1;
+                }
+                let raw_spec = &seq[start..j.min(bytes.len())];
+                i = (j + 1).min(bytes.len());
+                if let Some(rest) = raw_spec.strip_prefix('^') {
+                    PatAtom::Class {
+                        negated: true,
+                        spec: rest,
+                    }
+                } else {
+                    PatAtom::Class {
+                        negated: false,
+                        spec: raw_spec,
+                    }
+                }
+            }
+            b'(' => {
+                let start = i + 1;
+                let mut depth = 1usize;
+                let mut j = start;
+                let mut esc = false;
+                let mut in_br = false;
+                while j < bytes.len() && depth > 0 {
+                    if esc {
+                        esc = false;
+                    } else {
+                        match bytes[j] {
+                            b'\\' => esc = true,
+                            b'[' if !in_br => in_br = true,
+                            b']' if in_br => in_br = false,
+                            b'(' if !in_br => depth += 1,
+                            b')' if !in_br => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                    if depth > 0 {
+                        j += 1;
+                    }
+                }
+                let inner = &seq[start..j.min(bytes.len())];
+                i = (j + 1).min(bytes.len());
+                PatAtom::Group(inner)
+            }
+            _ => {
+                let ch = seq[i..].chars().next().unwrap_or('\0');
+                i += ch.len_utf8();
+                PatAtom::Literal(ch)
+            }
+        };
+
+        // Parse optional quantifier (`?`, `*`, `+`, `{m}`, `{m,n}`, `{m,}`).
+        let (min_q, max_q) = if i < bytes.len() {
+            match bytes[i] {
+                b'?' => {
+                    i += 1;
+                    (0, Some(1))
+                }
+                b'*' => {
+                    i += 1;
+                    (0, None)
+                }
+                b'+' => {
+                    i += 1;
+                    (1, None)
+                }
+                b'{' => {
+                    if let Some(rel_end) = seq[i + 1..].find('}') {
+                        let body = &seq[i + 1..i + 1 + rel_end];
+                        let parsed = if let Some((a, b)) = body.split_once(',') {
+                            let lo = a.trim().parse::<usize>().ok();
+                            let hi = if b.trim().is_empty() {
+                                Some(None)
+                            } else {
+                                b.trim().parse::<usize>().ok().map(Some)
+                            };
+                            lo.zip(hi)
+                        } else {
+                            body.trim().parse::<usize>().ok().map(|n| (n, Some(n)))
+                        };
+                        if let Some((lo, hi)) = parsed {
+                            i = i + 1 + rel_end + 1;
+                            (lo, hi)
+                        } else {
+                            (1, Some(1))
+                        }
+                    } else {
+                        (1, Some(1))
+                    }
+                }
+                _ => (1, Some(1)),
+            }
+        } else {
+            (1, Some(1))
+        };
+
+        tokens.push((atom, min_q, max_q));
+    }
+    tokens
+}
+
+fn char_matches_class(ch: char, negated: bool, spec: &str) -> bool {
+    let sc: Vec<char> = spec.chars().collect();
+    let mut k = 0usize;
+    let mut matched = false;
+    while k < sc.len() {
+        if sc[k] == '\\' && k + 1 < sc.len() {
+            let hit = match sc[k + 1] {
+                'd' => ch.is_ascii_digit(),
+                'w' => ch.is_alphanumeric() || ch == '_',
+                's' => ch.is_whitespace(),
+                lit => ch == lit,
+            };
+            if hit {
+                matched = true;
+                break;
+            }
+            k += 2;
+        } else if k + 2 < sc.len() && sc[k + 1] == '-' {
+            if ch >= sc[k] && ch <= sc[k + 2] {
+                matched = true;
+                break;
+            }
+            k += 3;
+        } else {
+            if ch == sc[k] {
+                matched = true;
+                break;
+            }
+            k += 1;
+        }
+    }
+    if negated { !matched } else { matched }
+}
+
+fn match_atom_once(
+    atom: &PatAtom<'_>,
+    chars: &[char],
+    pos: usize,
+    budget: &mut usize,
+) -> BTreeSet<usize> {
+    if *budget == 0 {
+        return BTreeSet::new();
+    }
+    *budget = budget.saturating_sub(1);
+    let mut out = BTreeSet::new();
+    match atom {
+        PatAtom::Group(inner) => return match_pat_alts(inner, chars, pos, budget),
+        PatAtom::Any => {
+            if pos < chars.len() && chars[pos] != '\n' {
+                out.insert(pos + 1);
+            }
+        }
+        PatAtom::Digit => {
+            if pos < chars.len() && chars[pos].is_ascii_digit() {
+                out.insert(pos + 1);
+            }
+        }
+        PatAtom::Word => {
+            if pos < chars.len() && (chars[pos].is_alphanumeric() || chars[pos] == '_') {
+                out.insert(pos + 1);
+            }
+        }
+        PatAtom::Space => {
+            if pos < chars.len() && chars[pos].is_whitespace() {
+                out.insert(pos + 1);
+            }
+        }
+        PatAtom::Literal(c) => {
+            if pos < chars.len() && chars[pos] == *c {
+                out.insert(pos + 1);
+            }
+        }
+        PatAtom::Class { negated, spec } => {
+            if pos < chars.len() && char_matches_class(chars[pos], *negated, spec) {
+                out.insert(pos + 1);
+            }
+        }
+    }
+    out
+}
+
+fn match_pat_seq(seq: &str, chars: &[char], start: usize, budget: &mut usize) -> BTreeSet<usize> {
+    let tokens = parse_pat_tokens(seq);
+    let mut states = BTreeSet::new();
+    states.insert(start);
+
+    for (atom, min_q, max_q) in tokens {
+        if states.is_empty() || *budget == 0 {
+            return BTreeSet::new();
+        }
+        let mut next_states = BTreeSet::new();
+        for s in states {
+            let mut cur = BTreeSet::new();
+            cur.insert(s);
+            let limit = max_q.unwrap_or(chars.len().saturating_sub(s) + 1);
+            for rep in 0..=limit {
+                if rep >= min_q {
+                    next_states.extend(cur.iter().copied());
+                }
+                if rep == limit || cur.is_empty() || *budget == 0 {
+                    break;
+                }
+                let mut step_next = BTreeSet::new();
+                for p in cur {
+                    step_next.extend(match_atom_once(&atom, chars, p, budget));
+                }
+                cur = step_next;
+            }
+        }
+        states = next_states;
+    }
+    states
 }
 
 fn validate_numeric_lexical(
@@ -541,47 +1045,70 @@ fn local_name_str(raw: &[u8]) -> Result<String, XmlXsdError> {
     Ok(s.rsplit_once(':').map_or(s, |(_, local)| local).to_owned())
 }
 
-/// Compiles a raw offline `.xsd` XML document into `OfflineXsdSchema`, rejecting `DOCTYPE`,
-/// `ENTITY`, and external `xs:import` / `xs:include` URIs (`P9`).
-pub fn compile_raw_xsd_bytes(xsd_bytes: &[u8]) -> Result<OfflineXsdSchema, XmlXsdError> {
-    let decoded = decode_fns_xml(xsd_bytes)?;
-    scan_forbidden_xml_constructs(&decoded.decoded_utf8)?;
+/// Lightweight AST node parsed from a raw `.xsd` document (Pass 1 of offline XSD compiler).
+#[derive(Debug, Clone)]
+struct XsdNode {
+    tag: String,
+    attrs: BTreeMap<String, String>,
+    children: Vec<XsdNode>,
+}
 
-    let mut reader = Reader::from_str(&decoded.decoded_utf8);
+/// Strips optional XML namespace prefix (`xs:decimal` -> `decimal`, `tns:MyType` -> `MyType`).
+fn strip_qname_prefix(qname: &str) -> &str {
+    let trimmed = qname.trim();
+    trimmed.rsplit_once(':').map_or(trimmed, |(_, local)| local)
+}
+
+fn parse_occurs_min(attrs: &BTreeMap<String, String>) -> usize {
+    attrs
+        .get("minOccurs")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(1)
+}
+
+/// Parses XSD `maxOccurs` (`"unbounded"` -> `None`, omitted -> `Some(1)`).
+fn parse_occurs_max(attrs: &BTreeMap<String, String>) -> Option<usize> {
+    match attrs.get("maxOccurs").map(|s| s.trim()) {
+        None => Some(1),
+        Some("unbounded") => None,
+        Some(v) => v.parse::<usize>().ok().or(Some(1)),
+    }
+}
+
+fn parse_xsd_dom(xml_text: &str) -> Result<XsdNode, XmlXsdError> {
+    let mut reader = Reader::from_str(xml_text);
     reader.config_mut().trim_text(true);
 
-    let mut elements: BTreeMap<String, XsdElementSpec> = BTreeMap::new();
-    let mut element_stack: Vec<String> = Vec::new();
-    let mut root_element: Option<String> = None;
+    let mut stack: Vec<XsdNode> = Vec::new();
+    let mut root: Option<XsdNode> = None;
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
-                let tag = local_name_str(e.name().as_ref())?;
-                inspect_xsd_start_tag(
-                    &tag,
-                    e,
-                    &mut element_stack,
-                    &mut root_element,
-                    &mut elements,
-                    false,
-                )?;
+                if stack.len() >= MAX_XML_DEPTH {
+                    return Err(XmlXsdError::XmlMalformedOrEncoding(format!(
+                        "XSD nesting depth exceeded {MAX_XML_DEPTH}"
+                    )));
+                }
+                let node = build_xsd_node(e)?;
+                stack.push(node);
             }
             Ok(Event::Empty(ref e)) => {
-                let tag = local_name_str(e.name().as_ref())?;
-                inspect_xsd_start_tag(
-                    &tag,
-                    e,
-                    &mut element_stack,
-                    &mut root_element,
-                    &mut elements,
-                    true,
-                )?;
+                let node = build_xsd_node(e)?;
+                if let Some(parent) = stack.last_mut() {
+                    parent.children.push(node);
+                } else {
+                    root = Some(node);
+                }
             }
-            Ok(Event::End(ref e)) => {
-                let tag = local_name_str(e.name().as_ref())?;
-                if tag == "element" {
-                    let _ = element_stack.pop();
+            Ok(Event::End(_)) => {
+                let finished = stack.pop().ok_or_else(|| {
+                    XmlXsdError::XmlMalformedOrEncoding("unbalanced closing tag in .xsd".to_owned())
+                })?;
+                if let Some(parent) = stack.last_mut() {
+                    parent.children.push(finished);
+                } else {
+                    root = Some(finished);
                 }
             }
             Ok(Event::DocType(_)) => {
@@ -599,22 +1126,11 @@ pub fn compile_raw_xsd_bytes(xsd_bytes: &[u8]) -> Result<OfflineXsdSchema, XmlXs
         }
     }
 
-    Ok(OfflineXsdSchema {
-        schema_id: "CUSTOM_XSD".to_owned(),
-        format_version: "1.0".to_owned(),
-        root_element: root_element.unwrap_or_else(|| "Файл".to_owned()),
-        elements,
-    })
+    root.ok_or_else(|| XmlXsdError::XmlMalformedOrEncoding("empty .xsd schema document".to_owned()))
 }
 
-fn inspect_xsd_start_tag(
-    tag: &str,
-    e: &BytesStart<'_>,
-    element_stack: &mut Vec<String>,
-    root_element: &mut Option<String>,
-    elements: &mut BTreeMap<String, XsdElementSpec>,
-    is_empty: bool,
-) -> Result<(), XmlXsdError> {
+fn build_xsd_node(e: &BytesStart<'_>) -> Result<XsdNode, XmlXsdError> {
+    let tag = local_name_str(e.name().as_ref())?;
     let mut attrs = BTreeMap::new();
     for attr_res in e.attributes() {
         let attr = attr_res.map_err(|err| {
@@ -630,87 +1146,599 @@ fn inspect_xsd_start_tag(
         attrs.insert(key, val);
     }
 
-    if tag == "import" || tag == "include" || tag == "redefine" {
-        if let Some(loc) = attrs.get("schemaLocation")
-            && is_forbidden_external_uri(loc)
-        {
-            return Err(XmlXsdError::XmlMalformedOrEncoding(format!(
-                "external xs:{tag} schemaLocation '{loc}' is strictly forbidden (P9 offline law)"
-            )));
-        }
-        return Ok(());
+    if matches!(tag.as_str(), "import" | "include" | "redefine")
+        && let Some(loc) = attrs.get("schemaLocation")
+        && is_forbidden_external_uri(loc)
+    {
+        return Err(XmlXsdError::XmlMalformedOrEncoding(format!(
+            "external xs:{tag} schemaLocation '{loc}' is strictly forbidden (P9 offline law)"
+        )));
     }
 
-    if tag == "element"
-        && let Some(name) = attrs.get("name")
-    {
-        if element_stack.is_empty() && root_element.is_none() {
-            *root_element = Some(name.clone());
+    Ok(XsdNode {
+        tag,
+        attrs,
+        children: Vec::new(),
+    })
+}
+
+struct XsdEnv<'a> {
+    top_elements: BTreeMap<String, &'a XsdNode>,
+    complex_types: BTreeMap<String, &'a XsdNode>,
+    simple_types: BTreeMap<String, &'a XsdNode>,
+    top_attributes: BTreeMap<String, &'a XsdNode>,
+    attr_groups: BTreeMap<String, &'a XsdNode>,
+}
+
+#[derive(Default, Clone)]
+struct SimpleFacetAcc {
+    base: Option<String>,
+    exact_length: Option<usize>,
+    min_length: Option<usize>,
+    max_length: Option<usize>,
+    total_digits: Option<u8>,
+    fraction_digits: Option<u8>,
+    min_inclusive: Option<String>,
+    max_inclusive: Option<String>,
+    enumerations: Vec<String>,
+    pattern: Option<String>,
+}
+
+impl SimpleFacetAcc {
+    fn is_constrained(&self) -> bool {
+        self.exact_length.is_some()
+            || self.min_length.is_some()
+            || self.max_length.is_some()
+            || self.total_digits.is_some()
+            || self.fraction_digits.is_some()
+            || self.min_inclusive.is_some()
+            || self.max_inclusive.is_some()
+            || !self.enumerations.is_empty()
+            || self.pattern.is_some()
+            || self.base.as_deref().is_some_and(|b| {
+                matches!(
+                    b,
+                    "boolean"
+                        | "date"
+                        | "integer"
+                        | "int"
+                        | "long"
+                        | "short"
+                        | "byte"
+                        | "nonNegativeInteger"
+                        | "positiveInteger"
+                        | "unsignedInt"
+                        | "unsignedLong"
+                        | "decimal"
+                )
+            })
+    }
+
+    fn into_gnivc_type(self) -> Option<GnivcType> {
+        if !self.is_constrained() {
+            return None;
         }
-        let parent_path = if element_stack.is_empty() {
-            None
-        } else {
-            Some(format!("/{}", element_stack.join("/")))
+        Some(GnivcType::XsdRestriction {
+            base: self.base.unwrap_or_else(|| "string".to_owned()),
+            exact_length: self.exact_length,
+            min_length: self.min_length,
+            max_length: self.max_length,
+            total_digits: self.total_digits,
+            fraction_digits: self.fraction_digits,
+            min_inclusive: self.min_inclusive,
+            max_inclusive: self.max_inclusive,
+            enumerations: self.enumerations,
+            pattern: self.pattern,
+        })
+    }
+}
+
+fn resolve_simple_type_by_name(name: &str, env: &XsdEnv<'_>, depth: usize) -> SimpleFacetAcc {
+    if depth >= MAX_XML_DEPTH {
+        return SimpleFacetAcc::default();
+    }
+    let local = strip_qname_prefix(name);
+    if let Some(st_node) = env.simple_types.get(local) {
+        return resolve_simple_type_node(st_node, env, depth + 1);
+    }
+    SimpleFacetAcc {
+        base: Some(local.to_owned()),
+        ..SimpleFacetAcc::default()
+    }
+}
+
+fn resolve_simple_type_node(node: &XsdNode, env: &XsdEnv<'_>, depth: usize) -> SimpleFacetAcc {
+    if depth >= MAX_XML_DEPTH {
+        return SimpleFacetAcc::default();
+    }
+    let Some(restr) = node.children.iter().find(|c| c.tag == "restriction") else {
+        return SimpleFacetAcc::default();
+    };
+    let mut acc = if let Some(base_attr) = restr.attrs.get("base") {
+        resolve_simple_type_by_name(base_attr, env, depth + 1)
+    } else if let Some(inline_st) = restr.children.iter().find(|c| c.tag == "simpleType") {
+        resolve_simple_type_node(inline_st, env, depth + 1)
+    } else {
+        SimpleFacetAcc::default()
+    };
+
+    for facet in &restr.children {
+        let Some(val) = facet.attrs.get("value") else {
+            continue;
         };
-        let min_occurs = attrs.get("minOccurs").map_or("1", String::as_str);
-        if let Some(parent) = parent_path {
-            let parent_spec = elements
-                .entry(parent.clone())
-                .or_insert_with(|| XsdElementSpec {
-                    path: parent,
-                    required_children: Vec::new(),
-                    sequence_order: Vec::new(),
-                    attributes: Vec::new(),
-                    text_type: None,
-                });
-            if min_occurs != "0" && !parent_spec.required_children.contains(name) {
-                parent_spec.required_children.push(name.clone());
-            }
-            if !parent_spec.sequence_order.contains(name) {
-                parent_spec.sequence_order.push(name.clone());
-            }
+        match facet.tag.as_str() {
+            "length" => acc.exact_length = val.trim().parse().ok(),
+            "minLength" => acc.min_length = val.trim().parse().ok(),
+            "maxLength" => acc.max_length = val.trim().parse().ok(),
+            "totalDigits" => acc.total_digits = val.trim().parse().ok(),
+            "fractionDigits" => acc.fraction_digits = val.trim().parse().ok(),
+            "minInclusive" => acc.min_inclusive = Some(val.trim().to_owned()),
+            "maxInclusive" => acc.max_inclusive = Some(val.trim().to_owned()),
+            "enumeration" => acc.enumerations.push(val.clone()),
+            "pattern" => acc.pattern = Some(val.clone()),
+            _ => {}
         }
+    }
+    acc
+}
 
-        element_stack.push(name.clone());
-        let current_path = format!("/{}", element_stack.join("/"));
-        elements
-            .entry(current_path.clone())
-            .or_insert_with(|| XsdElementSpec {
-                path: current_path,
-                required_children: Vec::new(),
-                sequence_order: Vec::new(),
-                attributes: Vec::new(),
-                text_type: None,
+fn compile_attribute_node(
+    attr_node: &XsdNode,
+    env: &XsdEnv<'_>,
+    depth: usize,
+) -> Option<XsdAttributeSpec> {
+    if let Some(ref_qname) = attr_node.attrs.get("ref") {
+        let ref_local = strip_qname_prefix(ref_qname);
+        let mut base_spec = env
+            .top_attributes
+            .get(ref_local)
+            .and_then(|n| compile_attribute_node(n, env, depth + 1))
+            .unwrap_or(XsdAttributeSpec {
+                name: ref_local.to_owned(),
+                required: false,
+                prohibited: false,
+                gnivc_type: None,
             });
-        if is_empty {
-            let _ = element_stack.pop();
+        if let Some(use_val) = attr_node.attrs.get("use") {
+            base_spec.required = use_val == "required";
+            base_spec.prohibited = use_val == "prohibited";
         }
-        return Ok(());
+        return Some(base_spec);
     }
 
-    if tag == "attribute"
-        && let Some(attr_name) = attrs.get("name")
-        && !element_stack.is_empty()
+    let name = attr_node.attrs.get("name")?.clone();
+    let use_val = attr_node.attrs.get("use").map(String::as_str);
+    let required = use_val == Some("required");
+    let prohibited = use_val == Some("prohibited");
+
+    let gnivc_type =
+        if let Some(inline_st) = attr_node.children.iter().find(|c| c.tag == "simpleType") {
+            resolve_simple_type_node(inline_st, env, depth + 1).into_gnivc_type()
+        } else if let Some(t_qname) = attr_node.attrs.get("type") {
+            resolve_simple_type_by_name(t_qname, env, depth + 1).into_gnivc_type()
+        } else {
+            None
+        };
+
+    Some(XsdAttributeSpec {
+        name,
+        required,
+        prohibited,
+        gnivc_type,
+    })
+}
+
+struct ChildParticle<'a> {
+    name: String,
+    min_occurs: usize,
+    max_occurs: Option<usize>,
+    decl_node: &'a XsdNode,
+}
+
+#[derive(Default)]
+struct ResolvedComplex<'a> {
+    children: Vec<ChildParticle<'a>>,
+    ordered_sequence: bool,
+    is_choice: bool,
+    allow_any_child: bool,
+    allow_any_attr: bool,
+    attributes: Vec<XsdAttributeSpec>,
+    text_type: Option<GnivcType>,
+}
+
+fn mul_max_occurs(a: Option<usize>, b: Option<usize>) -> Option<usize> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.saturating_mul(y)),
+        _ => None,
+    }
+}
+
+fn collect_compositor_particles<'a>(
+    node: &'a XsdNode,
+    env: &XsdEnv<'a>,
+    outer_min: usize,
+    outer_max: Option<usize>,
+    out: &mut ResolvedComplex<'a>,
+    depth: usize,
+) {
+    if depth >= MAX_XML_DEPTH {
+        return;
+    }
+    let this_min = outer_min.saturating_mul(parse_occurs_min(&node.attrs));
+    let this_max = mul_max_occurs(outer_max, parse_occurs_max(&node.attrs));
+
+    match node.tag.as_str() {
+        "sequence" => {
+            out.ordered_sequence = true;
+            for child in &node.children {
+                collect_compositor_particles(child, env, this_min, this_max, out, depth + 1);
+            }
+        }
+        "all" => {
+            for child in &node.children {
+                collect_compositor_particles(child, env, this_min, this_max, out, depth + 1);
+            }
+        }
+        "choice" => {
+            out.is_choice = true;
+            for child in &node.children {
+                // Inside choice, each individual branch has effective min=0 unless enforced as choice group.
+                collect_compositor_particles(child, env, 0, this_max, out, depth + 1);
+            }
+        }
+        "element" => {
+            let (name, decl_node) = if let Some(ref_qname) = node.attrs.get("ref") {
+                let ref_local = strip_qname_prefix(ref_qname);
+                let target = env.top_elements.get(ref_local).copied().unwrap_or(node);
+                (ref_local.to_owned(), target)
+            } else if let Some(n) = node.attrs.get("name") {
+                (n.clone(), node)
+            } else {
+                return;
+            };
+            out.children.push(ChildParticle {
+                name,
+                min_occurs: this_min,
+                max_occurs: this_max,
+                decl_node,
+            });
+        }
+        "any" => {
+            out.allow_any_child = true;
+        }
+        _ => {}
+    }
+}
+
+fn collect_attributes_from_container(
+    container: &XsdNode,
+    env: &XsdEnv<'_>,
+    out: &mut Vec<XsdAttributeSpec>,
+    allow_any_attr: &mut bool,
+    depth: usize,
+) {
+    if depth >= MAX_XML_DEPTH {
+        return;
+    }
+    for child in &container.children {
+        match child.tag.as_str() {
+            "attribute" => {
+                if let Some(spec) = compile_attribute_node(child, env, depth + 1) {
+                    if let Some(existing) = out.iter_mut().find(|a| a.name == spec.name) {
+                        *existing = spec;
+                    } else {
+                        out.push(spec);
+                    }
+                }
+            }
+            "attributeGroup" => {
+                if let Some(ref_qname) = child.attrs.get("ref") {
+                    let local = strip_qname_prefix(ref_qname);
+                    if let Some(grp_node) = env.attr_groups.get(local) {
+                        collect_attributes_from_container(
+                            grp_node,
+                            env,
+                            out,
+                            allow_any_attr,
+                            depth + 1,
+                        );
+                    }
+                }
+            }
+            "anyAttribute" => {
+                *allow_any_attr = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn resolve_complex_type_node<'a>(
+    ct_node: &'a XsdNode,
+    env: &XsdEnv<'a>,
+    depth: usize,
+) -> ResolvedComplex<'a> {
+    let mut resolved = ResolvedComplex::default();
+    if depth >= MAX_XML_DEPTH {
+        return resolved;
+    }
+
+    for child in &ct_node.children {
+        match child.tag.as_str() {
+            "sequence" | "all" | "choice" => {
+                collect_compositor_particles(child, env, 1, Some(1), &mut resolved, depth + 1);
+            }
+            "complexContent" => {
+                for cc in &child.children {
+                    if matches!(cc.tag.as_str(), "extension" | "restriction") {
+                        if cc.tag == "extension"
+                            && let Some(base_qname) = cc.attrs.get("base")
+                        {
+                            let base_local = strip_qname_prefix(base_qname);
+                            if let Some(base_ct) = env.complex_types.get(base_local) {
+                                let base_res = resolve_complex_type_node(base_ct, env, depth + 1);
+                                resolved.children.extend(base_res.children);
+                                resolved.ordered_sequence |= base_res.ordered_sequence;
+                                resolved.is_choice |= base_res.is_choice;
+                                resolved.allow_any_child |= base_res.allow_any_child;
+                                resolved.allow_any_attr |= base_res.allow_any_attr;
+                                resolved.attributes.extend(base_res.attributes);
+                                if resolved.text_type.is_none() {
+                                    resolved.text_type = base_res.text_type;
+                                }
+                            }
+                        }
+                        for inner in &cc.children {
+                            if matches!(inner.tag.as_str(), "sequence" | "all" | "choice") {
+                                collect_compositor_particles(
+                                    inner,
+                                    env,
+                                    1,
+                                    Some(1),
+                                    &mut resolved,
+                                    depth + 1,
+                                );
+                            }
+                        }
+                        collect_attributes_from_container(
+                            cc,
+                            env,
+                            &mut resolved.attributes,
+                            &mut resolved.allow_any_attr,
+                            depth + 1,
+                        );
+                    }
+                }
+            }
+            "simpleContent" => {
+                for sc in &child.children {
+                    if matches!(sc.tag.as_str(), "extension" | "restriction") {
+                        if let Some(base_qname) = sc.attrs.get("base") {
+                            let base_local = strip_qname_prefix(base_qname);
+                            if let Some(base_ct) = env.complex_types.get(base_local) {
+                                let base_res = resolve_complex_type_node(base_ct, env, depth + 1);
+                                resolved.attributes.extend(base_res.attributes);
+                                resolved.text_type = base_res.text_type;
+                            } else {
+                                resolved.text_type =
+                                    resolve_simple_type_by_name(base_qname, env, depth + 1)
+                                        .into_gnivc_type();
+                            }
+                        }
+                        if sc.tag == "restriction" {
+                            let fake_st = XsdNode {
+                                tag: "simpleType".to_owned(),
+                                attrs: BTreeMap::new(),
+                                children: vec![sc.clone()],
+                            };
+                            let restr_type = resolve_simple_type_node(&fake_st, env, depth + 1)
+                                .into_gnivc_type();
+                            if restr_type.is_some() {
+                                resolved.text_type = restr_type;
+                            }
+                        }
+                        collect_attributes_from_container(
+                            sc,
+                            env,
+                            &mut resolved.attributes,
+                            &mut resolved.allow_any_attr,
+                            depth + 1,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    collect_attributes_from_container(
+        ct_node,
+        env,
+        &mut resolved.attributes,
+        &mut resolved.allow_any_attr,
+        depth + 1,
+    );
+
+    resolved
+}
+
+fn materialize_xsd_element<'a>(
+    path: &str,
+    elem_node: &'a XsdNode,
+    env: &XsdEnv<'a>,
+    out_elements: &mut BTreeMap<String, XsdElementSpec>,
+    depth: usize,
+) {
+    if depth >= MAX_XML_DEPTH {
+        return;
+    }
+
+    let resolved: ResolvedComplex<'a> =
+        if let Some(inline_ct) = elem_node.children.iter().find(|c| c.tag == "complexType") {
+            resolve_complex_type_node(inline_ct, env, depth + 1)
+        } else if let Some(inline_st) = elem_node.children.iter().find(|c| c.tag == "simpleType") {
+            ResolvedComplex {
+                text_type: resolve_simple_type_node(inline_st, env, depth + 1).into_gnivc_type(),
+                ..ResolvedComplex::default()
+            }
+        } else if let Some(type_qname) = elem_node.attrs.get("type") {
+            let local = strip_qname_prefix(type_qname);
+            if let Some(named_ct) = env.complex_types.get(local) {
+                resolve_complex_type_node(named_ct, env, depth + 1)
+            } else {
+                ResolvedComplex {
+                    text_type: resolve_simple_type_by_name(type_qname, env, depth + 1)
+                        .into_gnivc_type(),
+                    ..ResolvedComplex::default()
+                }
+            }
+        } else {
+            ResolvedComplex::default()
+        };
+
+    let mut required_children = Vec::new();
+    let mut sequence_order = Vec::new();
+    let mut allowed_children = Vec::new();
+
+    for p in &resolved.children {
+        if p.min_occurs >= 1 && !resolved.is_choice && !required_children.contains(&p.name) {
+            required_children.push(p.name.clone());
+        }
+        if resolved.ordered_sequence && !resolved.is_choice && !sequence_order.contains(&p.name) {
+            sequence_order.push(p.name.clone());
+        }
+        if let Some(existing) = allowed_children
+            .iter_mut()
+            .find(|c: &&mut XsdChildSpec| c.name == p.name)
+        {
+            existing.min_occurs = existing.min_occurs.saturating_add(p.min_occurs);
+            existing.max_occurs = match (existing.max_occurs, p.max_occurs) {
+                (Some(a), Some(b)) => Some(a.saturating_add(b)),
+                _ => None,
+            };
+        } else {
+            allowed_children.push(XsdChildSpec {
+                name: p.name.clone(),
+                min_occurs: p.min_occurs,
+                max_occurs: p.max_occurs,
+            });
+        }
+    }
+
+    out_elements.insert(
+        path.to_owned(),
+        XsdElementSpec {
+            path: path.to_owned(),
+            required_children,
+            sequence_order,
+            allowed_children,
+            strict_children: !resolved.allow_any_child,
+            strict_attributes: !resolved.allow_any_attr,
+            is_choice: resolved.is_choice,
+            attributes: resolved.attributes,
+            text_type: resolved.text_type,
+        },
+    );
+
+    for p in &resolved.children {
+        let child_path = format!("{path}/{}", p.name);
+        if !out_elements.contains_key(&child_path) {
+            materialize_xsd_element(&child_path, p.decl_node, env, out_elements, depth + 1);
+        }
+    }
+}
+
+fn collect_referenced_element_names(node: &XsdNode, out: &mut BTreeSet<String>) {
+    if node.tag == "element"
+        && let Some(ref_qname) = node.attrs.get("ref")
     {
-        let current_path = format!("/{}", element_stack.join("/"));
-        let required = attrs.get("use").is_some_and(|u| u == "required");
-        let spec = elements
-            .entry(current_path.clone())
-            .or_insert_with(|| XsdElementSpec {
-                path: current_path,
-                required_children: Vec::new(),
-                sequence_order: Vec::new(),
-                attributes: Vec::new(),
-                text_type: None,
-            });
-        spec.attributes.push(XsdAttributeSpec {
-            name: attr_name.clone(),
-            required,
-            gnivc_type: None,
-        });
+        out.insert(strip_qname_prefix(ref_qname).to_owned());
+    }
+    for child in &node.children {
+        collect_referenced_element_names(child, out);
+    }
+}
+
+/// Compiles a raw offline `.xsd` XML document into `OfflineXsdSchema`, supporting named
+/// `xs:complexType`, named/inline `xs:simpleType` restrictions, `type`/`ref` references,
+/// `xs:extension`, `xs:attributeGroup`, `minOccurs`/`maxOccurs`, and strict child/attribute
+/// enforcement while rejecting `DOCTYPE`, `ENTITY`, and external `xs:import`/`xs:include` (`P9`).
+pub fn compile_raw_xsd_bytes(xsd_bytes: &[u8]) -> Result<OfflineXsdSchema, XmlXsdError> {
+    let decoded = decode_fns_xml(xsd_bytes)?;
+    scan_forbidden_xml_constructs(&decoded.decoded_utf8)?;
+
+    let schema_node = parse_xsd_dom(&decoded.decoded_utf8)?;
+
+    let mut env = XsdEnv {
+        top_elements: BTreeMap::new(),
+        complex_types: BTreeMap::new(),
+        simple_types: BTreeMap::new(),
+        top_attributes: BTreeMap::new(),
+        attr_groups: BTreeMap::new(),
+    };
+    let mut top_element_order: Vec<String> = Vec::new();
+
+    for child in &schema_node.children {
+        match child.tag.as_str() {
+            "element" => {
+                if let Some(name) = child.attrs.get("name") {
+                    top_element_order.push(name.clone());
+                    env.top_elements.insert(name.clone(), child);
+                }
+            }
+            "complexType" => {
+                if let Some(name) = child.attrs.get("name") {
+                    env.complex_types.insert(name.clone(), child);
+                }
+            }
+            "simpleType" => {
+                if let Some(name) = child.attrs.get("name") {
+                    env.simple_types.insert(name.clone(), child);
+                }
+            }
+            "attribute" => {
+                if let Some(name) = child.attrs.get("name") {
+                    env.top_attributes.insert(name.clone(), child);
+                }
+            }
+            "attributeGroup" => {
+                if let Some(name) = child.attrs.get("name") {
+                    env.attr_groups.insert(name.clone(), child);
+                }
+            }
+            _ => {}
+        }
     }
 
-    Ok(())
+    let mut referenced_elems = BTreeSet::new();
+    collect_referenced_element_names(&schema_node, &mut referenced_elems);
+
+    let root_name = if env.top_elements.contains_key("Файл") {
+        "Файл".to_owned()
+    } else if let Some(unreferenced) = top_element_order
+        .iter()
+        .find(|name| !referenced_elems.contains(*name))
+    {
+        unreferenced.clone()
+    } else {
+        top_element_order
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "Файл".to_owned())
+    };
+
+    let mut elements: BTreeMap<String, XsdElementSpec> = BTreeMap::new();
+    if let Some(root_node) = env.top_elements.get(&root_name) {
+        let root_path = format!("/{root_name}");
+        materialize_xsd_element(&root_path, root_node, &env, &mut elements, 0);
+    }
+
+    Ok(OfflineXsdSchema {
+        schema_id: "CUSTOM_XSD".to_owned(),
+        format_version: "1.0".to_owned(),
+        root_element: root_name,
+        elements,
+    })
 }
 
 /// Validates an XML document offline against an `XsdCatalogPack`, returning a structured report
@@ -758,8 +1786,9 @@ pub fn validate_xml_xsd_with_report(
     reader.config_mut().trim_text(true);
 
     let mut path_stack: Vec<String> = Vec::new();
-    let mut child_sets: Vec<BTreeSet<String>> = Vec::new();
+    let mut child_counts: Vec<BTreeMap<String, usize>> = Vec::new();
     let mut child_seq_pos: Vec<usize> = Vec::new();
+    let mut saw_text_stack: Vec<bool> = Vec::new();
 
     loop {
         match reader.read_event() {
@@ -769,8 +1798,9 @@ pub fn validate_xml_xsd_with_report(
                     schema,
                     options.extract_cells,
                     &mut path_stack,
-                    &mut child_sets,
+                    &mut child_counts,
                     &mut child_seq_pos,
+                    &mut saw_text_stack,
                     &mut violations,
                     &mut extracted_cells,
                     false,
@@ -782,8 +1812,9 @@ pub fn validate_xml_xsd_with_report(
                     schema,
                     options.extract_cells,
                     &mut path_stack,
-                    &mut child_sets,
+                    &mut child_counts,
                     &mut child_seq_pos,
+                    &mut saw_text_stack,
                     &mut violations,
                     &mut extracted_cells,
                     true,
@@ -800,6 +1831,9 @@ pub fn validate_xml_xsd_with_report(
                         })?
                         .into_owned();
                     if !text_val.is_empty() {
+                        if let Some(flag) = saw_text_stack.last_mut() {
+                            *flag = true;
+                        }
                         let current_path = format!("/{}", path_stack.join("/"));
                         if let Some(spec) = schema.elements.get(&current_path)
                             && let Some(ref gtype) = spec.text_type
@@ -828,8 +1862,9 @@ pub fn validate_xml_xsd_with_report(
                     &end_name,
                     schema,
                     &mut path_stack,
-                    &mut child_sets,
+                    &mut child_counts,
                     &mut child_seq_pos,
+                    &mut saw_text_stack,
                     &mut violations,
                 )?;
             }
@@ -951,14 +1986,22 @@ fn probe_xml_root_metadata(
     }
 }
 
+fn is_xml_meta_attribute(raw_key: &str) -> bool {
+    raw_key == "xmlns"
+        || raw_key.starts_with("xmlns:")
+        || raw_key.starts_with("xsi:")
+        || raw_key.starts_with("xml:")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_element_open(
     e: &BytesStart<'_>,
     schema: &OfflineXsdSchema,
     extract_cells: bool,
     path_stack: &mut Vec<String>,
-    child_sets: &mut Vec<BTreeSet<String>>,
+    child_counts: &mut Vec<BTreeMap<String, usize>>,
     child_seq_pos: &mut Vec<usize>,
+    saw_text_stack: &mut Vec<bool>,
     violations: &mut Vec<XsdViolation>,
     extracted_cells: &mut Vec<ExtractedXmlCell>,
     is_empty: bool,
@@ -971,40 +2014,81 @@ fn handle_element_open(
 
     let tag = local_name_str(e.name().as_ref())?;
 
-    // Check parent sequence & record observed child.
+    // Check parent allowed children, maxOccurs, and sequence order.
     if !path_stack.is_empty() {
         let parent_path = format!("/{}", path_stack.join("/"));
-        if let Some(seen) = child_sets.last_mut() {
-            seen.insert(tag.clone());
-        }
-        if let Some(parent_spec) = schema.elements.get(&parent_path)
-            && !parent_spec.sequence_order.is_empty()
-            && let Some(idx_in_seq) = parent_spec.sequence_order.iter().position(|n| n == &tag)
-            && let Some(last_pos) = child_seq_pos.last_mut()
-        {
-            if idx_in_seq < *last_pos {
+        let count_after = if let Some(counts) = child_counts.last_mut() {
+            let c = counts.entry(tag.clone()).or_insert(0);
+            *c = c.saturating_add(1);
+            *c
+        } else {
+            1
+        };
+
+        if let Some(parent_spec) = schema.elements.get(&parent_path) {
+            let matching_child_spec = parent_spec.allowed_children.iter().find(|c| c.name == tag);
+
+            if parent_spec.strict_children && matching_child_spec.is_none() {
                 violations.push(XsdViolation {
-                    xml_path: parent_path,
+                    xml_path: parent_path.clone(),
                     target: tag.clone(),
-                    code: "SEQUENCE_ORDER".to_owned(),
-                    message: format!("child element '{tag}' appeared out of XSD sequence order"),
+                    code: "UNEXPECTED_CHILD".to_owned(),
+                    message: format!(
+                        "unexpected child element '<{tag}>' is not permitted under '{parent_path}'"
+                    ),
                 });
-            } else {
-                *last_pos = idx_in_seq;
+            }
+
+            if let Some(cs) = matching_child_spec
+                && let Some(max_occ) = cs.max_occurs
+                && count_after > max_occ
+            {
+                violations.push(XsdViolation {
+                    xml_path: parent_path.clone(),
+                    target: tag.clone(),
+                    code: "MAX_OCCURS_EXCEEDED".to_owned(),
+                    message: format!(
+                        "child element '<{tag}>' occurred {count_after} time(s), exceeding maxOccurs={max_occ}"
+                    ),
+                });
+            }
+
+            if !parent_spec.is_choice
+                && !parent_spec.sequence_order.is_empty()
+                && let Some(idx_in_seq) = parent_spec.sequence_order.iter().position(|n| n == &tag)
+                && let Some(last_pos) = child_seq_pos.last_mut()
+            {
+                if idx_in_seq < *last_pos {
+                    violations.push(XsdViolation {
+                        xml_path: parent_path,
+                        target: tag.clone(),
+                        code: "SEQUENCE_ORDER".to_owned(),
+                        message: format!(
+                            "child element '{tag}' appeared out of XSD sequence order"
+                        ),
+                    });
+                } else {
+                    *last_pos = idx_in_seq;
+                }
             }
         }
     }
 
     path_stack.push(tag.clone());
-    child_sets.push(BTreeSet::new());
+    child_counts.push(BTreeMap::new());
     child_seq_pos.push(0);
+    saw_text_stack.push(false);
 
     let current_path = format!("/{}", path_stack.join("/"));
 
     let mut observed_attrs: BTreeMap<String, String> = BTreeMap::new();
+    let mut observed_non_meta_attrs: Vec<String> = Vec::new();
     for attr_res in e.attributes() {
         let attr = attr_res.map_err(|err| {
             XmlXsdError::XmlMalformedOrEncoding(format!("malformed XML attribute: {err}"))
+        })?;
+        let raw_key = std::str::from_utf8(attr.key.as_ref()).map_err(|err| {
+            XmlXsdError::XmlMalformedOrEncoding(format!("invalid UTF-8 XML attribute key: {err}"))
         })?;
         let key = local_name_str(attr.key.as_ref())?;
         let val = attr
@@ -1022,19 +2106,33 @@ fn handle_element_open(
             )));
         }
 
-        if extract_cells {
-            extracted_cells.push(ExtractedXmlCell {
-                xml_path: current_path.clone(),
-                target: key.clone(),
-                value: val.clone(),
-            });
+        if !is_xml_meta_attribute(raw_key) {
+            observed_non_meta_attrs.push(key.clone());
+            if extract_cells {
+                extracted_cells.push(ExtractedXmlCell {
+                    xml_path: current_path.clone(),
+                    target: key.clone(),
+                    value: val.clone(),
+                });
+            }
+            observed_attrs.insert(key, val);
         }
-        observed_attrs.insert(key, val);
     }
 
     if let Some(spec) = schema.elements.get(&current_path) {
         for attr_spec in &spec.attributes {
             match observed_attrs.get(&attr_spec.name) {
+                Some(_) if attr_spec.prohibited => {
+                    violations.push(XsdViolation {
+                        xml_path: current_path.clone(),
+                        target: attr_spec.name.clone(),
+                        code: "PROHIBITED_ATTR".to_owned(),
+                        message: format!(
+                            "prohibited attribute '{}' present on '{current_path}'",
+                            attr_spec.name
+                        ),
+                    });
+                }
                 Some(actual) => {
                     if let Some(ref gtype) = attr_spec.gnivc_type
                         && let Err(msg) = validate_gnivc_lexical(actual, gtype)
@@ -1044,7 +2142,7 @@ fn handle_element_open(
                             target: attr_spec.name.clone(),
                             code: "GNIVC_LEXICAL".to_owned(),
                             message: format!(
-                                "attribute '{}' failed GNIVC validation: {msg}",
+                                "attribute '{}' failed GNIVC/XSD lexical validation: {msg}",
                                 attr_spec.name
                             ),
                         });
@@ -1064,6 +2162,21 @@ fn handle_element_open(
                 None => {}
             }
         }
+
+        if spec.strict_attributes {
+            for attr_name in &observed_non_meta_attrs {
+                if !spec.attributes.iter().any(|a| &a.name == attr_name) {
+                    violations.push(XsdViolation {
+                        xml_path: current_path.clone(),
+                        target: attr_name.clone(),
+                        code: "UNEXPECTED_ATTR".to_owned(),
+                        message: format!(
+                            "unexpected attribute '{attr_name}' is not declared on '{current_path}'"
+                        ),
+                    });
+                }
+            }
+        }
     }
 
     if is_empty {
@@ -1071,8 +2184,9 @@ fn handle_element_open(
             &tag,
             schema,
             path_stack,
-            child_sets,
+            child_counts,
             child_seq_pos,
+            saw_text_stack,
             violations,
         )?;
     }
@@ -1084,8 +2198,9 @@ fn close_element(
     end_name: &str,
     schema: &OfflineXsdSchema,
     path_stack: &mut Vec<String>,
-    child_sets: &mut Vec<BTreeSet<String>>,
+    child_counts: &mut Vec<BTreeMap<String, usize>>,
     child_seq_pos: &mut Vec<usize>,
+    saw_text_stack: &mut Vec<bool>,
     violations: &mut Vec<XsdViolation>,
 ) -> Result<(), XmlXsdError> {
     let current_path = format!("/{}", path_stack.join("/"));
@@ -1097,18 +2212,54 @@ fn close_element(
             "mismatched closing tag '</{end_name}>', expected '</{expected}>'"
         )));
     }
-    let seen = child_sets.pop().unwrap_or_default();
+    let counts = child_counts.pop().unwrap_or_default();
     let _ = child_seq_pos.pop();
+    let saw_text = saw_text_stack.pop().unwrap_or(false);
 
     if let Some(spec) = schema.elements.get(&current_path) {
+        if !saw_text
+            && let Some(ref gtype) = spec.text_type
+            && let Err(msg) = validate_gnivc_lexical("", gtype)
+        {
+            violations.push(XsdViolation {
+                xml_path: current_path.clone(),
+                target: "#text".to_owned(),
+                code: "GNIVC_LEXICAL".to_owned(),
+                message: msg,
+            });
+        }
+        if spec.is_choice && !spec.allowed_children.is_empty() {
+            let distinct_chosen = spec
+                .allowed_children
+                .iter()
+                .filter(|c| counts.get(&c.name).copied().unwrap_or(0) > 0)
+                .count();
+            if distinct_chosen > 1 {
+                violations.push(XsdViolation {
+                    xml_path: current_path.clone(),
+                    target: end_name.to_owned(),
+                    code: "CHOICE_VIOLATION".to_owned(),
+                    message: format!(
+                        "multiple mutually exclusive xs:choice branches present under '{current_path}'"
+                    ),
+                });
+            }
+        }
+
         for req_child in &spec.required_children {
-            if !seen.contains(req_child) {
+            let min_occ = spec
+                .allowed_children
+                .iter()
+                .find(|c| &c.name == req_child)
+                .map_or(1, |c| c.min_occurs);
+            let actual = counts.get(req_child).copied().unwrap_or(0);
+            if actual < min_occ {
                 violations.push(XsdViolation {
                     xml_path: current_path.clone(),
                     target: req_child.clone(),
                     code: "MISSING_REQUIRED_CHILD".to_owned(),
                     message: format!(
-                        "required child element '<{req_child}>' missing under '{current_path}'"
+                        "required child element '<{req_child}>' occurred {actual} time(s), expected >= {min_occ} under '{current_path}'"
                     ),
                 });
             }
@@ -1125,6 +2276,7 @@ fn attr_req(name: &str, gnivc_type: Option<GnivcType>) -> XsdAttributeSpec {
     XsdAttributeSpec {
         name: name.to_owned(),
         required: true,
+        prohibited: false,
         gnivc_type,
     }
 }
@@ -1133,6 +2285,7 @@ fn attr_opt(name: &str, gnivc_type: Option<GnivcType>) -> XsdAttributeSpec {
     XsdAttributeSpec {
         name: name.to_owned(),
         required: false,
+        prohibited: false,
         gnivc_type,
     }
 }
@@ -1150,6 +2303,10 @@ fn elem(
             path: path.to_owned(),
             required_children: required_children.iter().map(|s| (*s).to_owned()).collect(),
             sequence_order: sequence_order.iter().map(|s| (*s).to_owned()).collect(),
+            allowed_children: Vec::new(),
+            strict_children: false,
+            strict_attributes: false,
+            is_choice: false,
             attributes,
             text_type,
         },

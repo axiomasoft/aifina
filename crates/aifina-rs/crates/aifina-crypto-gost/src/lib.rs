@@ -61,12 +61,14 @@ impl CryptoGostError {
 
 pub use cades_enhancer::{
     CadesEnhancementAudit, CadesTargetProfile, EnhancedCadesResult, OcspCertStatus,
-    TspOcspEvidenceBundle, build_ocsp_evidence_der, build_rfc3161_tst_info_der, enhance_cades,
+    TspOcspEvidenceBundle, build_rfc3161_timestamp_token_der, build_rfc3161_tst_info_der,
+    build_rfc6960_ocsp_response_der, enhance_cades,
 };
 pub use gost_verify::{
-    GostCurve, GostKeyPair, GostPublicKey, GostSecretKey, GostSubjectIdentity, VerifiedCadesBes,
-    build_cades_bes_detached, build_gost_x509_cert, extract_subject_identity, streebog_256,
-    streebog_512, verify_cades_bes_detached, verify_cert_chain_gost, verify_gost_digest_signature,
+    GostCertExtensions, GostCurve, GostKeyPair, GostPublicKey, GostSecretKey, GostSubjectIdentity,
+    VerifiedCadesBes, build_cades_bes_detached, build_gost_x509_cert,
+    build_gost_x509_cert_with_ext, extract_subject_identity, streebog_256, streebog_512,
+    verify_cades_bes_detached, verify_cert_chain_gost, verify_gost_digest_signature,
 };
 pub use mchd_003::{
     CprrStatus, CprrStatusEvidence, MchdCryptoVerdict, MchdDelegationLink, MchdStepResult,
