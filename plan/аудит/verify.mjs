@@ -133,7 +133,7 @@ function checkGateScript(content, path, section) {
     if (/\bdart\s+--directory(?:=|\s)/.test(commands)) {
       throw new Error(path + ": run dart in the target directory using cd");
     }
-    if (/rls_mutation_suite\.dart[^\n]*--expect-killed=12\b/.test(commands)) {
+    if (/rls_mutation_suite\.dart[^\n]*--expect-killed=(?!14\b)\d+/.test(commands)) {
       throw new Error(path + ": RLS mutation gate must require 14 killed mutants (--expect-killed=14)");
     }
   }
