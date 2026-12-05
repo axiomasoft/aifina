@@ -6,9 +6,9 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use sha2_or_blake3_helper as digest;
 use typst::diag::SourceDiagnostic;
-use typst::foundations::{Datetime, NativeElement, Smart};
+use typst::foundations::{Datetime, NativeElement, Smart, StyleChain};
 use typst::introspection::Introspector;
-use typst::pdf::AttachElem;
+use typst::pdf::{AttachElem, AttachedFileRelationship};
 use typst_layout::PagedDocument;
 use typst_pdf::{PdfOptions, PdfStandard, PdfStandards, Timestamp};
 
@@ -294,6 +294,19 @@ fn inspect_attachment(
             if attach.data.as_slice() != expected_bytes {
                 return Err(RenderError::PdfaConformanceFailed(format!(
                     "embedded attachment '{expected_rel_path}' bytes mismatch"
+                )));
+            }
+            let style = StyleChain::default();
+            let relationship = attach.relationship.get(style);
+            if relationship != Some(AttachedFileRelationship::Alternative) {
+                return Err(RenderError::PdfaConformanceFailed(format!(
+                    "embedded attachment '{expected_rel_path}' must have /AFRelationship /Alternative, got {relationship:?}"
+                )));
+            }
+            let mime_type = attach.mime_type.get_ref(style);
+            if mime_type.as_deref() != Some("application/xml") {
+                return Err(RenderError::PdfaConformanceFailed(format!(
+                    "embedded attachment '{expected_rel_path}' must have mime-type 'application/xml', got {mime_type:?}"
                 )));
             }
             return Ok(AttachmentPresence::PresentMatching);

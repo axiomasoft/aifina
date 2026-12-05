@@ -346,6 +346,67 @@ fn pdfa_3u_auto_attaches_xml_without_template_pdf_attach_and_requires_xml_and_ha
 }
 
 #[test]
+fn pdfa_3u_rejects_mismatched_attachment_relationship_or_mime_type() {
+    let raw_xml = sample_win1251_xml();
+    let fns_name = "ON_NSCHFDOPPR_5_03.xml";
+
+    let compile_with_attach = |attach_expr: &str| {
+        let main_typ = format!(
+            r#"#set text(font: "Liberation Sans", lang: "ru")
+{attach_expr}
+= УПД 5.03"#
+        );
+        compile_pdfa(&RenderTypstPdfaRequest {
+            doc_id: "01JFBADATTACH0000000000001".to_owned(),
+            revision: 1,
+            doc_kind: DocKind::Upd,
+            stamp_mode: StampMode::None,
+            profile: PdfaProfile::Pdfa3uHybridXml,
+            template_bundle: TypstTemplateBundle {
+                main_typ,
+                virtual_files: BTreeMap::new(),
+                custom_fonts: None,
+            },
+            inputs_jcs: b"{}".to_vec(),
+            embedded_xml_win1251: Some(EmbeddedXmlAttachment {
+                filename: fns_name.to_owned(),
+                bytes: raw_xml.clone(),
+            }),
+        })
+    };
+
+    // 1. Relationship mismatch (and omitted relationship) with valid mime-type: "application/xml"
+    for bad_relationship_attach in [
+        r#"#pdf.attach("ON_NSCHFDOPPR_5_03.xml", relationship: "supplement", mime-type: "application/xml")"#,
+        r#"#pdf.attach("ON_NSCHFDOPPR_5_03.xml", relationship: "data", mime-type: "application/xml")"#,
+        r#"#pdf.attach("ON_NSCHFDOPPR_5_03.xml", mime-type: "application/xml")"#,
+    ] {
+        let err = compile_with_attach(bad_relationship_attach)
+            .expect_err("PDF/A-3u must reject non-alternative attachment relationship");
+        assert!(
+            matches!(err, RenderError::PdfaConformanceFailed(_)),
+            "expected PdfaConformanceFailed for `{bad_relationship_attach}`, got {err:?}"
+        );
+        assert_eq!(err.ffi_status_code(), 21);
+    }
+
+    // 2. Mime-type mismatch (and omitted mime-type) with valid relationship: "alternative"
+    for bad_mime_attach in [
+        r#"#pdf.attach("ON_NSCHFDOPPR_5_03.xml", relationship: "alternative", mime-type: "text/plain")"#,
+        r#"#pdf.attach("ON_NSCHFDOPPR_5_03.xml", relationship: "alternative", mime-type: "text/xml")"#,
+        r#"#pdf.attach("ON_NSCHFDOPPR_5_03.xml", relationship: "alternative")"#,
+    ] {
+        let err = compile_with_attach(bad_mime_attach)
+            .expect_err("PDF/A-3u must reject non-application/xml attachment mime-type");
+        assert!(
+            matches!(err, RenderError::PdfaConformanceFailed(_)),
+            "expected PdfaConformanceFailed for `{bad_mime_attach}`, got {err:?}"
+        );
+        assert_eq!(err.ffi_status_code(), 21);
+    }
+}
+
+#[test]
 fn sandbox_blocks_preview_packages_and_path_traversal() {
     let base_req = |main_typ: &str| RenderTypstPdfaRequest {
         doc_id: "01JFSANDBOXTEST00000000001".to_owned(),
