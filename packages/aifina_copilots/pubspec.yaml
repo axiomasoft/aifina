@@ -1,0 +1,19 @@
+name: aifina_copilots
+description: "AiFina workspace package aifina_copilots."
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  agentools:
+    path: ../../../packages/agentools/dart/agentools
+  agentools_mcp_dart:
+    path: ../../../packages/agentools/dart/agentools_mcp_dart
+  aifina_ports: ^0.1.0
+  axioma_contracts:
+    path: ../../../packages/erp-sdk/contracts/axioma_contracts
+  axioma_core:
+    path: ../../../packages/erp-sdk/packages/axioma_core

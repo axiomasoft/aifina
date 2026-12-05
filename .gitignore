@@ -1,3 +1,5 @@
 plan/**/*.docx
 .swissknifeman
 plans/
+.dart_tool/
+build/

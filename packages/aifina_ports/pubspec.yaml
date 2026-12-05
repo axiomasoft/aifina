@@ -1,0 +1,18 @@
+name: aifina_ports
+description: "Pure abstract interface ports and DTOs for AiFina (infra, Rust compute, and RU regulatory/bank domains)."
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  axioma_contracts:
+    path: ../../../packages/erp-sdk/contracts/axioma_contracts
+  axioma_utils:
+    path: ../../../packages/erp-sdk/packages/axioma_utils
+  meta: any
+
+dev_dependencies:
+  test: any
