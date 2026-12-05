@@ -26,13 +26,19 @@ final class HumanActorProof {
   /// Unix epoch seconds when the human confirmation was issued.
   final int issuedAtEpochSeconds;
 
-  /// Maximum allowed proof age in seconds (default 300s).
+  /// Hard ceiling on proof age in seconds (300s).
+  static const int hardMaxAgeSeconds = 300;
+
+  /// Maximum allowed proof age in seconds (default 300s, clamped to 300s).
   final int maxAgeSeconds;
 
   /// Returns true when the token is non-empty and not expired at `nowEpochSeconds`.
   bool isValidAt(int nowEpochSeconds) {
     if (proofToken.trim().isEmpty) return false;
+    if (maxAgeSeconds <= 0) return false;
+    final effectiveMaxAge =
+        maxAgeSeconds > hardMaxAgeSeconds ? hardMaxAgeSeconds : maxAgeSeconds;
     final age = nowEpochSeconds - issuedAtEpochSeconds;
-    return age >= 0 && age <= maxAgeSeconds;
+    return age >= 0 && age <= effectiveMaxAge;
   }
 }

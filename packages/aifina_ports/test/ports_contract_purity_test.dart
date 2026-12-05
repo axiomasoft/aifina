@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -165,11 +166,50 @@ void main() {
   });
 
   group('3. Workspace resolution, AGENTS.md budget & sqlite3mc hook', () {
-    test('root pubspec.yaml declares sqlite3mc hook and AGENTS.md <= 2048 bytes', () {
-      final rootPubspec = File('${repoRoot.path}/pubspec.yaml').readAsStringSync();
+    test('root pubspec.yaml declares hooks.user_defines.sqlite3.source=sqlite3mc, workspace globs, and AGENTS.md <= 2048 bytes', () {
+      final rootPubspecLines = File('${repoRoot.path}/pubspec.yaml').readAsLinesSync();
+      final rootPubspec = rootPubspecLines.join('\n');
+
+      // Verify nested path hooks -> user_defines -> sqlite3 -> source: sqlite3mc.
+      var inHooks = false;
+      var inUserDefines = false;
+      var inSqlite3 = false;
+      var hasSqlite3mcSource = false;
+      var inWorkspace = false;
+      final workspaceGlobs = <String>{};
+
+      for (final rawLine in rootPubspecLines) {
+        final trimmed = rawLine.trim();
+        if (trimmed.isEmpty || trimmed.startsWith('#')) continue;
+        final indent = rawLine.length - rawLine.trimLeft().length;
+
+        if (indent == 0) {
+          inHooks = trimmed == 'hooks:';
+          inUserDefines = false;
+          inSqlite3 = false;
+          inWorkspace = trimmed == 'workspace:';
+          continue;
+        }
+        if (inHooks) {
+          if (indent == 2) {
+            inUserDefines = trimmed == 'user_defines:';
+            inSqlite3 = false;
+          } else if (inUserDefines && indent == 4) {
+            inSqlite3 = trimmed == 'sqlite3:';
+          } else if (inSqlite3 && indent == 6) {
+            if (RegExp(r'^source:\s*sqlite3mc\s*$').hasMatch(trimmed)) {
+              hasSqlite3mcSource = true;
+            }
+          }
+        } else if (inWorkspace && indent == 2 && trimmed.startsWith('- ')) {
+          workspaceGlobs.add(trimmed.substring(2).trim());
+        }
+      }
+
+      expect(hasSqlite3mcSource, isTrue);
       expect(
-        RegExp(r'source:\s*sqlite3mc').hasMatch(rootPubspec),
-        isTrue,
+        workspaceGlobs,
+        containsAll(const ['apps/*', 'packages/*', 'modules/*', 'configurations/*']),
       );
       expect(rootPubspec.contains('tools/axioma_lints'), isFalse);
 
@@ -225,6 +265,161 @@ void main() {
       for (final pkg in pkgDeps.keys) {
         expect(hasCycle(pkg), isFalse, reason: 'Cycle detected at $pkg');
       }
+    });
+  });
+
+  group('4. Security ceilings, immutability, and port fake invariants', () {
+    test('HumanActorProof clamps maxAgeSeconds > 300s to hard 300s ceiling', () {
+      final proof = HumanActorProof(
+        actorUserId: Ulid.parse('01ARZ3NDEKTSV4RRFFQ69G5FAV'),
+        sessionId: Ulid.parse('01ARZ3NDEKTSV4RRFFQ69G5FAV'),
+        proofToken: 'mfa-ok',
+        issuedAtEpochSeconds: 1000,
+        maxAgeSeconds: 600,
+      );
+      expect(proof.isValidAt(1300), isTrue);
+      expect(proof.isValidAt(1301), isFalse);
+    });
+
+    test('InMemoryEgressPort blocks all RFC1918/loopback/link-local and enforces DraftOnlyPayloadGuard', () async {
+      final egress = InMemoryEgressPort();
+      final orgId = OrgId(Ulid.parse('01ARZ3NDEKTSV4RRFFQ69G5FAV'));
+
+      for (final blockedUrl in [
+        'https://127.0.0.2/api',
+        'https://172.16.0.1/api',
+        'https://172.31.255.254/api',
+        'https://10.20.30.40/api',
+        'https://192.168.1.1/api',
+        'https://169.254.169.254/latest/meta-data',
+        'https://[::1]/api',
+        'https://[fe80::1]/api',
+        'https://[::ffff:127.0.0.1]/api',
+      ]) {
+        final res = await egress.sendSignedOrPinnedRequest(
+          EgressRequest(
+            orgId: orgId,
+            connectorKey: 'bank',
+            method: EgressHttpMethod.post,
+            targetUri: Uri.parse(blockedUrl),
+          ),
+        );
+        expect(res, isA<Err<EgressResponse>>(), reason: 'Should block $blockedUrl');
+      }
+
+      final signPathRes = await egress.sendSignedOrPinnedRequest(
+        EgressRequest(
+          orgId: orgId,
+          connectorKey: 'bank',
+          method: EgressHttpMethod.post,
+          targetUri: Uri.parse('https://api.example.ru/payments/sign'),
+          enforceDraftOnlyPayloadGuard: true,
+        ),
+      );
+      expect(signPathRes, isA<Err<EgressResponse>>());
+
+      final draftRes = await egress.sendSignedOrPinnedRequest(
+        EgressRequest(
+          orgId: orgId,
+          connectorKey: 'bank',
+          method: EgressHttpMethod.post,
+          targetUri: Uri.parse('https://api.example.ru/payments/draft'),
+          enforceDraftOnlyPayloadGuard: true,
+          bodyBytes: Uint8List.fromList(
+            utf8.encode(
+              '{"amount":"100.00","digestSignatures":["sig"],"nested":{"cmsSignature":"x","keep":1}}',
+            ),
+          ),
+        ),
+      );
+      expect(draftRes, isA<Ok<EgressResponse>>());
+      expect(egress.recordedRequests.length, 1);
+      final recordedBody = utf8.decode(egress.recordedRequests.single.bodyBytes!);
+      expect(recordedBody.contains('digestSignatures'), isFalse);
+      expect(recordedBody.contains('cmsSignature'), isFalse);
+      expect(recordedBody.contains('"keep":1'), isTrue);
+    });
+
+    test('InMemoryTabularParserPort rejects limits above 128 MiB / 500,000 rows', () async {
+      final parser = InMemoryTabularParserPort();
+      final orgId = OrgId(Ulid.parse('01ARZ3NDEKTSV4RRFFQ69G5FAV'));
+      final blobRef = CustodyBlobRef('vault://sha256/${'a' * 64}');
+
+      final overRows = await parser
+          .streamSpreadsheetRows(
+            TabularParseRequest(
+              orgId: orgId,
+              blobRef: blobRef,
+              limits: const TabularParseLimits(maxRows: 500001),
+            ),
+          )
+          .toList();
+      expect(overRows.single, isA<Err<TabularRow>>());
+
+      final overBytes = await parser
+          .streamSpreadsheetRows(
+            TabularParseRequest(
+              orgId: orgId,
+              blobRef: blobRef,
+              limits: const TabularParseLimits(
+                maxCompressedBytes: 128 * 1024 * 1024 + 1,
+              ),
+            ),
+          )
+          .toList();
+      expect(overBytes.single, isA<Err<TabularRow>>());
+    });
+
+    test('InMemoryGostSignerPort enforces single-use challengeId and TTL', () async {
+      final signer = InMemoryGostSignerPort(nowEpochSeconds: 1000);
+      final challenge = OneTimeSignChallenge(
+        challengeId: Ulid.parse('01ARZ3NDEKTSV4RRFFQ69G5FAV'),
+        jwsCompact: 'eyJhbGciOiJHT1NUIn0.e30.sig',
+        issuedAtEpochSeconds: 950,
+        ttlSeconds: 60,
+      );
+
+      final first = await signer.signDetachedCadesBes(
+        certThumbprintStribog: 'ABCDEF0123456789',
+        exactPayloadBytes: Uint8List.fromList([1, 2, 3]),
+        surface: SigningSurface.desktopPkcs11Ffi,
+        challengeJws: challenge,
+      );
+      expect(first, isA<Ok<DetachedCadesBesSignature>>());
+
+      final replay = await signer.signDetachedCadesBes(
+        certThumbprintStribog: 'ABCDEF0123456789',
+        exactPayloadBytes: Uint8List.fromList([1, 2, 3]),
+        surface: SigningSurface.desktopPkcs11Ffi,
+        challengeJws: challenge,
+      );
+      expect(replay, isA<Err<DetachedCadesBesSignature>>());
+
+      final expired = await signer.signDetachedCadesBes(
+        certThumbprintStribog: 'ABCDEF0123456789',
+        exactPayloadBytes: Uint8List.fromList([1, 2, 3]),
+        surface: SigningSurface.desktopPkcs11Ffi,
+        challengeJws: OneTimeSignChallenge(
+          challengeId: Ulid.parse('01ARZ3NDEKTSV4RRFFQ69G5FAW'),
+          jwsCompact: 'eyJhbGciOiJHT1NUIn0.e30.sig',
+          issuedAtEpochSeconds: 900, // age 100s > 60s
+          ttlSeconds: 60,
+        ),
+      );
+      expect(expired, isA<Err<DetachedCadesBesSignature>>());
+    });
+
+    test('RenderedPdfArtifact exposes an unmodifiable pdfBytes view', () {
+      final raw = Uint8List.fromList([0x25, 0x50, 0x44, 0x46]);
+      final artifact = RenderedPdfArtifact(
+        pdfBytes: raw,
+        sha256Hex: 'deadbeef',
+        pageCount: 1,
+        elapsedMicros: 10,
+      );
+      raw[0] = 0x00;
+      expect(artifact.pdfBytes[0], equals(0x25));
+      expect(() => artifact.pdfBytes[0] = 0x00, throwsUnsupportedError);
     });
   });
 }

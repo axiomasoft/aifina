@@ -171,10 +171,24 @@ final class InMemoryTabularParserPort implements TabularParserPort {
   Stream<Result<TabularRow>> streamSpreadsheetRows(
     TabularParseRequest request,
   ) async* {
-    if (cannedRows.length > request.limits.maxRows) {
+    if (request.limits.maxCompressedBytes >
+            TabularParseLimits.hardMaxCompressedBytes ||
+        request.limits.maxRows > TabularParseLimits.hardMaxRows) {
       yield Err<TabularRow>(
         ValidationFailure(
-          message: 'Row count exceeds limit ${request.limits.maxRows}',
+          message:
+              'Requested limits exceed hard ceiling '
+              '(${TabularParseLimits.hardMaxCompressedBytes} bytes / '
+              '${TabularParseLimits.hardMaxRows} rows)',
+        ),
+      );
+      return;
+    }
+    final maxRows = request.limits.effectiveMaxRows;
+    if (cannedRows.length > maxRows) {
+      yield Err<TabularRow>(
+        ValidationFailure(
+          message: 'Row count exceeds limit $maxRows',
         ),
       );
       return;
@@ -279,6 +293,22 @@ final class InMemoryEntitlementPort implements EntitlementPort {
 
 /// Deterministic in-memory fake for [EgressPort] with RFC 1918 / loopback SSRF guard.
 final class InMemoryEgressPort implements EgressPort {
+  static const Set<String> _blockedSigningSegments = {
+    'sign',
+    'execute',
+    'confirm-otp',
+  };
+
+  static const Set<String> _forbiddenPayloadKeysLower = {
+    'digestsignatures',
+    'cmssignature',
+    'cadesbes',
+    'signature',
+    'signatures',
+    'autoexecute',
+    'execute',
+  };
+
   /// Recorded outbound requests for test assertions.
   final List<EgressRequest> recordedRequests = [];
 
@@ -287,12 +317,7 @@ final class InMemoryEgressPort implements EgressPort {
     EgressRequest request,
   ) async {
     final host = request.targetUri.host.toLowerCase();
-    if (host == 'localhost' ||
-        host == '127.0.0.1' ||
-        host == '::1' ||
-        host.startsWith('10.') ||
-        host.startsWith('192.168.') ||
-        host.startsWith('169.254.')) {
+    if (_isPrivateOrLoopbackHost(host)) {
       return Err<EgressResponse>(
         PermissionFailure(
           message: 'SSRF blocked for private/loopback host: $host',
@@ -301,7 +326,43 @@ final class InMemoryEgressPort implements EgressPort {
         ),
       );
     }
-    recordedRequests.add(request);
+
+    var effectiveRequest = request;
+    if (request.enforceDraftOnlyPayloadGuard) {
+      final hasBlockedSegment = request.targetUri.pathSegments.any(
+        (segment) => _blockedSigningSegments.contains(segment.toLowerCase()),
+      );
+      if (hasBlockedSegment) {
+        return Err<EgressResponse>(
+          PermissionFailure(
+            message:
+                'DraftOnlyPayloadGuard blocked signing/execution path: '
+                '${request.targetUri.path}',
+            action: 'egress.send',
+            resource: request.targetUri.toString(),
+          ),
+        );
+      }
+
+      final bodyBytes = request.bodyBytes;
+      if (bodyBytes != null && bodyBytes.isNotEmpty) {
+        final sanitized = _stripSignatureFieldsIfJson(bodyBytes);
+        if (sanitized != null) {
+          effectiveRequest = EgressRequest(
+            orgId: request.orgId,
+            connectorKey: request.connectorKey,
+            method: request.method,
+            targetUri: request.targetUri,
+            headers: request.headers,
+            bodyBytes: sanitized,
+            enforceDraftOnlyPayloadGuard: request.enforceDraftOnlyPayloadGuard,
+            tlsPinSha256: request.tlsPinSha256,
+          );
+        }
+      }
+    }
+
+    recordedRequests.add(effectiveRequest);
     return Ok<EgressResponse>(
       EgressResponse(
         statusCode: 200,
@@ -309,6 +370,106 @@ final class InMemoryEgressPort implements EgressPort {
         bodyBytes: Uint8List.fromList(utf8.encode('{"ok":true}')),
       ),
     );
+  }
+
+  static bool _isPrivateOrLoopbackHost(String host) {
+    if (host.isEmpty ||
+        host == 'localhost' ||
+        host.endsWith('.localhost')) {
+      return true;
+    }
+
+    try {
+      final ipv4 = Uri.parseIPv4Address(host);
+      return _isRestrictedIpv4(ipv4);
+    } on FormatException {
+      // Not an IPv4 literal.
+    }
+
+    try {
+      final ipv6 = Uri.parseIPv6Address(host);
+      return _isRestrictedIpv6(ipv6);
+    } on FormatException {
+      // Not an IPv6 literal.
+    }
+
+    return false;
+  }
+
+  static bool _isRestrictedIpv4(List<int> b) {
+    if (b.length != 4) return false;
+    final b0 = b[0];
+    final b1 = b[1];
+    // 0.0.0.0/8 (unspecified), 10.0.0.0/8 (RFC 1918), 127.0.0.0/8 (loopback)
+    if (b0 == 0 || b0 == 10 || b0 == 127) return true;
+    // 169.254.0.0/16 (link-local)
+    if (b0 == 169 && b1 == 254) return true;
+    // 172.16.0.0/12 (RFC 1918)
+    if (b0 == 172 && b1 >= 16 && b1 <= 31) return true;
+    // 192.168.0.0/16 (RFC 1918)
+    if (b0 == 192 && b1 == 168) return true;
+    return false;
+  }
+
+  static bool _isRestrictedIpv6(List<int> b) {
+    if (b.length != 16) return false;
+    // :: (unspecified) and ::1 (loopback)
+    var prefixZero = true;
+    for (var i = 0; i < 15; i++) {
+      if (b[i] != 0) {
+        prefixZero = false;
+        break;
+      }
+    }
+    if (prefixZero && (b[15] == 0 || b[15] == 1)) return true;
+
+    // ::ffff:0:0/96 (IPv4-mapped IPv6)
+    var isIpv4Mapped = true;
+    for (var i = 0; i < 10; i++) {
+      if (b[i] != 0) {
+        isIpv4Mapped = false;
+        break;
+      }
+    }
+    if (isIpv4Mapped && b[10] == 0xff && b[11] == 0xff) {
+      return _isRestrictedIpv4(b.sublist(12, 16));
+    }
+
+    // fe80::/10 (link-local)
+    if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return true;
+
+    // fc00::/7 (unique local address, RFC 4193)
+    if ((b[0] & 0xfe) == 0xfc) return true;
+
+    return false;
+  }
+
+  static Uint8List? _stripSignatureFieldsIfJson(Uint8List bodyBytes) {
+    try {
+      final decoded = jsonDecode(utf8.decode(bodyBytes));
+      final sanitized = _stripNode(decoded);
+      return Uint8List.fromList(utf8.encode(jsonEncode(sanitized)));
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static Object? _stripNode(Object? node) {
+    if (node is Map) {
+      final out = <String, Object?>{};
+      for (final entry in node.entries) {
+        final key = entry.key.toString();
+        if (_forbiddenPayloadKeysLower.contains(key.toLowerCase())) {
+          continue;
+        }
+        out[key] = _stripNode(entry.value);
+      }
+      return out;
+    }
+    if (node is List) {
+      return node.map(_stripNode).toList();
+    }
+    return node;
   }
 }
 
@@ -648,6 +809,14 @@ final class InMemoryTaxSubmissionPort implements TaxSubmissionPort {
 
 /// Deterministic in-memory fake for [GostSignerPort].
 final class InMemoryGostSignerPort implements GostSignerPort {
+  /// Creates an in-memory GOST signer port with configurable clock epoch.
+  InMemoryGostSignerPort({this.nowEpochSeconds = 1767225600});
+
+  /// Current simulated Unix epoch seconds.
+  int nowEpochSeconds;
+
+  final Set<String> _usedChallengeIds = <String>{};
+
   @override
   Future<Result<List<GostCertificateSummary>>> listAvailableCertificates() async {
     return const Ok<List<GostCertificateSummary>>([
@@ -669,11 +838,45 @@ final class InMemoryGostSignerPort implements GostSignerPort {
     required SigningSurface surface,
     required OneTimeSignChallenge challengeJws,
   }) async {
+    if (challengeJws.jwsCompact.trim().isEmpty || challengeJws.ttlSeconds <= 0) {
+      return Err<DetachedCadesBesSignature>(
+        ValidationFailure(message: 'Invalid OneTimeSignChallenge'),
+      );
+    }
+    final challengeKey = challengeJws.challengeId.toString();
+    if (_usedChallengeIds.contains(challengeKey)) {
+      return Err<DetachedCadesBesSignature>(
+        PermissionFailure(
+          message: 'OneTimeSignChallenge already used: $challengeKey',
+          action: 'gost.sign',
+          resource: challengeKey,
+        ),
+      );
+    }
+    final maxSurfaceTtl =
+        surface == SigningSurface.gosklyuchPush ? 86400 : 60;
+    final effectiveTtl = challengeJws.ttlSeconds > maxSurfaceTtl
+        ? maxSurfaceTtl
+        : challengeJws.ttlSeconds;
+    final age = nowEpochSeconds - challengeJws.issuedAtEpochSeconds;
+    if (age < 0 || age > effectiveTtl) {
+      return Err<DetachedCadesBesSignature>(
+        PermissionFailure(
+          message:
+              'OneTimeSignChallenge expired or not yet valid '
+              '(age=$age, ttl=$effectiveTtl)',
+          action: 'gost.sign',
+          resource: challengeKey,
+        ),
+      );
+    }
+
+    _usedChallengeIds.add(challengeKey);
     return Ok<DetachedCadesBesSignature>(
       DetachedCadesBesSignature(
         cmsBytes: Uint8List.fromList(utf8.encode('CMS-BES:$certThumbprintStribog')),
         certThumbprintStribog: certThumbprintStribog,
-        signedAtEpochSeconds: challengeJws.issuedAtEpochSeconds,
+        signedAtEpochSeconds: nowEpochSeconds,
       ),
     );
   }

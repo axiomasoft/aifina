@@ -40,7 +40,6 @@ linter:
     - use_super_parameters
     - valid_regexps
 
-# TODO(P1.7): Enable native axioma_lints plugin once tools/axioma_lints is added:
-# plugins:
-#   axioma_lints:
-#     path: tools/axioma_lints
+plugins:
+  axioma_lints:
+    path: ../packages/erp-sdk/tools/axioma_lints

@@ -30,15 +30,15 @@ final class TypstRenderRequest {
 /// Rendered PDF/A artifact produced by `aifina-render`.
 @immutable
 final class RenderedPdfArtifact {
-  /// Creates a rendered PDF artifact.
-  const RenderedPdfArtifact({
-    required this.pdfBytes,
+  /// Creates a rendered PDF artifact with an unmodifiable byte view.
+  RenderedPdfArtifact({
+    required Uint8List pdfBytes,
     required this.sha256Hex,
     required this.pageCount,
     required this.elapsedMicros,
-  });
+  }) : pdfBytes = Uint8List.fromList(pdfBytes).asUnmodifiableView();
 
-  /// Raw PDF/A-2u or PDF/A-3u bytes.
+  /// Raw PDF/A-2u or PDF/A-3u bytes (unmodifiable).
   final Uint8List pdfBytes;
 
   /// SHA-256 hex digest of `pdfBytes`.
