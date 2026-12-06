@@ -9,8 +9,10 @@
 //!   KBK, KVO, line `5б` `НомСчФПродАв`/`ДатаСчФПродАв`) with deterministic `status 32`.
 //! - Optional extraction of canonical XML cell coordinates for downstream Dart evaluation.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
+use std::sync::Arc;
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -2641,12 +2643,146 @@ fn visit_valid_branch_ends(
     }
 }
 
-enum BelowMinCounts {
-    Empty,
-    One(usize),
-    Many(HashSet<usize>),
+fn push_merged_interval(out: &mut Vec<(usize, usize)>, lo: usize, hi: usize) {
+    if let Some((_, prev_hi)) = out.last_mut()
+        && lo <= prev_hi.saturating_add(1)
+    {
+        *prev_hi = (*prev_hi).max(hi);
+        return;
+    }
+    out.push((lo, hi));
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum BelowMinCounts {
+    Empty,
+    /// Single contiguous inclusive interval `[lo, hi]` with `lo <= hi < min_k_needed`.
+    Range(usize, usize),
+    /// Sorted, disjoint, non-adjacent inclusive intervals `(lo, hi)` (`prev.1 + 1 < next.0`).
+    /// Shared via `Arc` so broadcasting the same count set across many branch end positions
+    /// avoids copying Θ(n) state per end position.
+    Intervals(Arc<Vec<(usize, usize)>>),
+}
+
+impl BelowMinCounts {
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    fn from_normalized(intervals: Vec<(usize, usize)>) -> Self {
+        match intervals.len() {
+            0 => Self::Empty,
+            1 => Self::Range(intervals[0].0, intervals[0].1),
+            _ => Self::Intervals(Arc::new(intervals)),
+        }
+    }
+
+    fn insert_range(&mut self, lo: usize, hi: usize) {
+        match self {
+            Self::Empty => *self = Self::Range(lo, hi),
+            Self::Range(a, b) => {
+                if lo <= b.saturating_add(1) && *a <= hi.saturating_add(1) {
+                    *a = (*a).min(lo);
+                    *b = (*b).max(hi);
+                } else if hi < *a {
+                    *self = Self::Intervals(Arc::new(vec![(lo, hi), (*a, *b)]));
+                } else {
+                    *self = Self::Intervals(Arc::new(vec![(*a, *b), (lo, hi)]));
+                }
+            }
+            Self::Intervals(arc) => {
+                let idx = arc.partition_point(|&(a, _)| a <= lo);
+                if let Some(prev) = idx.checked_sub(1)
+                    && arc[prev].0 <= lo
+                    && hi <= arc[prev].1
+                {
+                    return;
+                }
+                let mut merged = Vec::with_capacity(arc.len() + 1);
+                let mut inserted = false;
+                for &(a, b) in arc.iter() {
+                    if !inserted && lo <= a {
+                        push_merged_interval(&mut merged, lo, hi);
+                        inserted = true;
+                    }
+                    push_merged_interval(&mut merged, a, b);
+                }
+                if !inserted {
+                    push_merged_interval(&mut merged, lo, hi);
+                }
+                *self = Self::from_normalized(merged);
+            }
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        match other {
+            Self::Empty => {}
+            Self::Range(lo, hi) => self.insert_range(*lo, *hi),
+            Self::Intervals(other_arc) => match self {
+                Self::Empty => *self = Self::Intervals(Arc::clone(other_arc)),
+                Self::Range(a, b) => {
+                    let (ra, rb) = (*a, *b);
+                    *self = Self::Intervals(Arc::clone(other_arc));
+                    self.insert_range(ra, rb);
+                }
+                Self::Intervals(self_arc) => {
+                    if Arc::ptr_eq(self_arc, other_arc) {
+                        return;
+                    }
+                    let mut merged = Vec::with_capacity(self_arc.len() + other_arc.len());
+                    let mut i = 0;
+                    let mut j = 0;
+                    while i < self_arc.len() && j < other_arc.len() {
+                        if self_arc[i].0 <= other_arc[j].0 {
+                            push_merged_interval(&mut merged, self_arc[i].0, self_arc[i].1);
+                            i += 1;
+                        } else {
+                            push_merged_interval(&mut merged, other_arc[j].0, other_arc[j].1);
+                            j += 1;
+                        }
+                    }
+                    for &(lo, hi) in &self_arc[i..] {
+                        push_merged_interval(&mut merged, lo, hi);
+                    }
+                    for &(lo, hi) in &other_arc[j..] {
+                        push_merged_interval(&mut merged, lo, hi);
+                    }
+                    *self = Self::from_normalized(merged);
+                }
+            },
+        }
+    }
+
+    fn prune_below(&mut self, min_viable: usize) {
+        if min_viable == 0 {
+            return;
+        }
+        match self {
+            Self::Empty => {}
+            Self::Range(lo, hi) => {
+                if *hi < min_viable {
+                    *self = Self::Empty;
+                } else if *lo < min_viable {
+                    *lo = min_viable;
+                }
+            }
+            Self::Intervals(arc) => {
+                let idx = arc.partition_point(|&(_, hi)| hi < min_viable);
+                if idx == 0 && arc[0].0 >= min_viable {
+                    return;
+                }
+                let mut pruned = Vec::with_capacity(arc.len().saturating_sub(idx));
+                for &(lo, hi) in &arc[idx..] {
+                    pruned.push((lo.max(min_viable), hi));
+                }
+                *self = Self::from_normalized(pruned);
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 struct SparseChoiceCounts {
     /// Reachable selection counts strictly less than `min_k_needed`.
     below_min: BelowMinCounts,
@@ -2664,62 +2800,85 @@ impl SparseChoiceCounts {
         }
     }
 
-    fn insert(&mut self, k: usize, min_k_needed: usize, effective_max: usize) {
-        if k > effective_max {
+    fn is_empty(&self) -> bool {
+        self.below_min.is_empty() && self.min_valid.is_none()
+    }
+
+    fn cheap_eq(&self, other: &Self) -> bool {
+        self.min_valid == other.min_valid
+            && match (&self.below_min, &other.below_min) {
+                (BelowMinCounts::Empty, BelowMinCounts::Empty) => true,
+                (BelowMinCounts::Range(a, b), BelowMinCounts::Range(c, d)) => a == c && b == d,
+                (BelowMinCounts::Intervals(a), BelowMinCounts::Intervals(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
+
+    fn insert_range(&mut self, lo: usize, hi: usize, min_k_needed: usize, effective_max: usize) {
+        if lo > hi || lo > effective_max {
             return;
         }
-        if k >= min_k_needed {
-            self.min_valid = Some(self.min_valid.map_or(k, |cur| cur.min(k)));
-            return;
+        let hi = hi.min(effective_max);
+        if hi >= min_k_needed {
+            let valid_lo = lo.max(min_k_needed);
+            self.min_valid = Some(self.min_valid.map_or(valid_lo, |cur| cur.min(valid_lo)));
         }
-        match &mut self.below_min {
-            BelowMinCounts::Empty => self.below_min = BelowMinCounts::One(k),
-            BelowMinCounts::One(existing) => {
-                if *existing != k {
-                    let mut set = HashSet::with_capacity(4);
-                    set.insert(*existing);
-                    set.insert(k);
-                    self.below_min = BelowMinCounts::Many(set);
-                }
-            }
-            BelowMinCounts::Many(set) => {
-                set.insert(k);
-            }
+        if lo < min_k_needed {
+            let below_hi = hi.min(min_k_needed - 1);
+            self.below_min.insert_range(lo, below_hi);
         }
     }
 
     fn can_advance(&self, effective_max: usize) -> bool {
-        !matches!(self.below_min, BelowMinCounts::Empty)
-            || matches!(self.min_valid, Some(k) if k < effective_max)
+        !self.below_min.is_empty() || matches!(self.min_valid, Some(k) if k < effective_max)
     }
 
-    fn merge_shifted(
-        &mut self,
-        src: &Self,
-        delta: usize,
-        min_k_needed: usize,
-        effective_max: usize,
-    ) {
-        match &src.below_min {
-            BelowMinCounts::Empty => {}
-            BelowMinCounts::One(k) => {
-                if let Some(next_k) = k.checked_add(delta) {
-                    self.insert(next_k, min_k_needed, effective_max);
-                }
-            }
-            BelowMinCounts::Many(set) => {
-                for &k in set {
-                    if let Some(next_k) = k.checked_add(delta) {
-                        self.insert(next_k, min_k_needed, effective_max);
-                    }
-                }
-            }
-        }
-        if let Some(k) = src.min_valid
+    fn shifted_by(&self, delta: usize, min_k_needed: usize, effective_max: usize) -> Self {
+        let mut out = Self::empty();
+        if let Some(k) = self.min_valid
             && let Some(next_k) = k.checked_add(delta)
         {
-            self.insert(next_k, min_k_needed, effective_max);
+            out.insert_range(next_k, next_k, min_k_needed, effective_max);
         }
+        match &self.below_min {
+            BelowMinCounts::Empty => {}
+            BelowMinCounts::Range(lo, hi) => {
+                if let Some(next_lo) = lo.checked_add(delta) {
+                    let next_hi = hi.saturating_add(delta);
+                    out.insert_range(next_lo, next_hi, min_k_needed, effective_max);
+                }
+            }
+            BelowMinCounts::Intervals(arc) => {
+                let mut shifted_intervals = Vec::with_capacity(arc.len());
+                for &(lo, hi) in arc.iter() {
+                    let Some(next_lo) = lo.checked_add(delta) else {
+                        continue;
+                    };
+                    if next_lo > effective_max {
+                        break;
+                    }
+                    let next_hi = hi.saturating_add(delta).min(effective_max);
+                    if next_hi >= min_k_needed {
+                        let valid_lo = next_lo.max(min_k_needed);
+                        out.min_valid =
+                            Some(out.min_valid.map_or(valid_lo, |cur| cur.min(valid_lo)));
+                    }
+                    if next_lo < min_k_needed {
+                        let below_hi = next_hi.min(min_k_needed - 1);
+                        shifted_intervals.push((next_lo, below_hi));
+                    }
+                }
+                out.below_min = BelowMinCounts::from_normalized(shifted_intervals);
+            }
+        }
+        out
+    }
+
+    fn merge_from(&mut self, other: &Self) {
+        if let Some(k) = other.min_valid {
+            self.min_valid = Some(self.min_valid.map_or(k, |cur| cur.min(k)));
+        }
+        self.below_min.merge(&other.below_min);
     }
 }
 
@@ -2755,10 +2914,13 @@ fn choice_group_matches(group: &XsdChoiceGroup, observed_children: &[String]) ->
     };
 
     if unbounded_or_non_binding_max {
+        let required_k = if any_emptiable { 0 } else { group.min_occurs };
+        if required_k > total_in_group {
+            return false;
+        }
         let mut active: BTreeMap<usize, usize> = BTreeMap::from([(0, 0)]);
         while let Some((pos, cur_max)) = active.pop_first() {
             if pos == n {
-                let required_k = if any_emptiable { 0 } else { group.min_occurs };
                 return cur_max >= required_k;
             }
             if !in_group[pos] {
@@ -2784,36 +2946,73 @@ fn choice_group_matches(group: &XsdChoiceGroup, observed_children: &[String]) ->
     let Some(max_occ) = group.max_occurs else {
         unreachable!();
     };
-    let effective_max = max_occ.min(n);
+    let effective_max = max_occ.min(total_in_group);
     let min_k_needed = if any_emptiable { 0 } else { group.min_occurs };
     if min_k_needed > effective_max {
         return false;
     }
 
+    let mut rem_in_group = vec![0usize; n + 1];
+    for i in (0..n).rev() {
+        rem_in_group[i] = rem_in_group[i + 1] + usize::from(in_group[i]);
+    }
+
     let mut init = SparseChoiceCounts::empty();
-    init.insert(0, min_k_needed, effective_max);
+    init.insert_range(0, 0, min_k_needed, effective_max);
     let mut active: BTreeMap<usize, SparseChoiceCounts> = BTreeMap::from([(0, init)]);
 
-    while let Some((pos, counts_at_pos)) = active.pop_first() {
+    while let Some((pos, mut counts_at_pos)) = active.pop_first() {
         if pos == n {
             return counts_at_pos.min_valid.is_some();
         }
+        if min_k_needed > 0 {
+            let min_viable = min_k_needed.saturating_sub(rem_in_group[pos]);
+            counts_at_pos.below_min.prune_below(min_viable);
+            if counts_at_pos.is_empty() {
+                continue;
+            }
+        }
         if !in_group[pos] {
-            active
-                .entry(pos + 1)
-                .or_insert_with(SparseChoiceCounts::empty)
-                .merge_shifted(&counts_at_pos, 0, min_k_needed, effective_max);
+            match active.entry(pos + 1) {
+                Entry::Vacant(v) => {
+                    v.insert(counts_at_pos);
+                }
+                Entry::Occupied(mut occ) => {
+                    occ.get_mut().merge_from(&counts_at_pos);
+                }
+            }
             continue;
         }
         if max_occ == 0 || !counts_at_pos.can_advance(effective_max) {
             continue;
         }
+        let shifted = counts_at_pos.shifted_by(1, min_k_needed, effective_max);
+        if shifted.is_empty() {
+            continue;
+        }
+        let mut last_merge: Option<(SparseChoiceCounts, SparseChoiceCounts)> = None;
         for branch in &prepared {
             visit_valid_branch_ends(branch, observed_children, pos, &mut counts, |end| {
-                active
-                    .entry(end)
-                    .or_insert_with(SparseChoiceCounts::empty)
-                    .merge_shifted(&counts_at_pos, 1, min_k_needed, effective_max);
+                match active.entry(end) {
+                    Entry::Vacant(v) => {
+                        v.insert(shifted.clone());
+                    }
+                    Entry::Occupied(mut occ) => {
+                        let target = occ.get_mut();
+                        if target.cheap_eq(&shifted) {
+                            return;
+                        }
+                        if let Some((cached_prev, cached_next)) = &last_merge
+                            && target.cheap_eq(cached_prev)
+                        {
+                            *target = cached_next.clone();
+                            return;
+                        }
+                        let prev = target.clone();
+                        target.merge_from(&shifted);
+                        last_merge = Some((prev, target.clone()));
+                    }
+                }
             });
         }
     }
