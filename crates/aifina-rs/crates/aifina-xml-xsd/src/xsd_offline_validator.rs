@@ -2879,8 +2879,7 @@ impl SparseChoiceCounts {
         }
         if lo < min_k_needed {
             let below_hi = hi.min(min_k_needed - 1);
-            self.below_min
-                .insert_range(lo, below_hi, interval_budget)?;
+            self.below_min.insert_range(lo, below_hi, interval_budget)?;
         }
         Ok(())
     }
@@ -2900,13 +2899,7 @@ impl SparseChoiceCounts {
         if let Some(k) = self.min_valid
             && let Some(next_k) = k.checked_add(delta)
         {
-            out.insert_range(
-                next_k,
-                next_k,
-                min_k_needed,
-                effective_max,
-                interval_budget,
-            )?;
+            out.insert_range(next_k, next_k, min_k_needed, effective_max, interval_budget)?;
         }
         match &self.below_min {
             BelowMinCounts::Empty => {}

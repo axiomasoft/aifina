@@ -1037,9 +1037,7 @@ fn xs_choice_dp_accepts_abab_and_rejects_aabb() -> Result<(), String> {
 </xs:schema>"#;
     let schema = compile_raw_xsd_bytes(xsd).map_err(|e| e.to_string())?;
     let mut catalog = XsdCatalogPack::default();
-    catalog
-        .schemas
-        .insert("CHOICE_ABAB@1.0".to_owned(), schema);
+    catalog.schemas.insert("CHOICE_ABAB@1.0".to_owned(), schema);
     let opts = XsdValidationOptions {
         schema_key: Some("CHOICE_ABAB@1.0".to_owned()),
         extract_cells: false,
@@ -1167,8 +1165,8 @@ fn xs_choice_sparse_dp_handles_100k_elements_without_oom_and_preserves_count_gap
         xml_100k.push_str("<A/>");
     }
     xml_100k.push_str("</BigSingle>");
-    let rep_100k = validate_xml_xsd(xml_100k.as_bytes(), &catalog, &opts_100k)
-        .map_err(|e| e.to_string())?;
+    let rep_100k =
+        validate_xml_xsd(xml_100k.as_bytes(), &catalog, &opts_100k).map_err(|e| e.to_string())?;
     assert!(rep_100k.valid);
 
     // 2. Non-contiguous reachable count gap: for `<A/><B/><C/>`, reachable counts are {1, 3} (no 2).
