@@ -1,0 +1,37 @@
+[package]
+name = "aifina-launcher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "aifina-launcher"
+path = "src/main.rs"
+
+[dependencies]
+aifina-core = { workspace = true }
+aifina-store-sqlite = { workspace = true }
+tough = { workspace = true }
+rustix = { workspace = true }
+zip = { workspace = true }
+ed25519-dalek = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+semver = { workspace = true }
+url = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_json_canonicalizer = { workspace = true }
+jiff = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+futures-util = { workspace = true }
+zeroize = { workspace = true }
+
+[lints]
+workspace = true

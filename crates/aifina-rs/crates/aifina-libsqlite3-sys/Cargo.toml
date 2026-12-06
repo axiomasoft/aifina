@@ -1,0 +1,43 @@
+[package]
+name = "libsqlite3-sys"
+version = "0.40.0"
+edition = "2024"
+rust-version = "1.99.1"
+license = "MIT"
+links = "sqlite3"
+build = "build.rs"
+publish = false
+
+[features]
+default = ["modern_sqlite", "sqlite3mc"]
+modern_sqlite = []
+# Primary production profile: sqlite3mc 2.7.1 + SQLite 3.54.1 (ChaCha20-Poly1305, 0 OpenSSL)
+sqlite3mc = ["dep:sqlite3mc-src"]
+# Fallback profile (strictly per v2/05 §1.1 trigger): SQLCipher 4.21.0 + LibTomCrypt 1.18.2
+# Takes strict precedence over `sqlite3mc` in build.rs due to Cargo feature unification.
+fallback-sqlcipher = ["dep:sqlcipher-src"]
+# Compatibility pass-through features required by rusqlite = "=0.43.0"
+bundled_bindings = []
+backup = []
+blob = []
+collation = []
+column_decltype = []
+column_metadata = []
+functions = []
+hooks = []
+limits = []
+loadable_extension = []
+preupdate_hook = []
+serialize = []
+sqlcipher = []
+unlock_notify = []
+vtab = []
+
+[build-dependencies]
+cc = { version = "1.2", features = ["parallel"] }
+sha2 = "0.10"
+sqlite3mc-src = { version = "=207.1.0", optional = true }
+sqlcipher-src = { version = "=421.0.0", optional = true }
+
+[lints.rust]
+unsafe_code = "deny"

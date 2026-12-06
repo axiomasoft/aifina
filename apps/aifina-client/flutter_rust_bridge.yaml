@@ -1,0 +1,8 @@
+rust_input: crate::api
+rust_root: ../../crates/aifina-rs/crates/aifina-client-bridge
+dart_output: packages/aifina_bridge/lib/src/rust
+dart_entrypoint_class_name: AifinaRustLib
+full_dep: true
+web: false
+stop_on_error: true
+dart_collection_deep_equality: true

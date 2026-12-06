@@ -13,6 +13,10 @@ members = [
     "crates/aifina-ports",
 
     # --- Layer 1: Infrastructure Runtime & Thin Adapters (<=250 LOC per wrapper) ---
+    "crates/aifina-libsqlite3-sys",
+    "crates/aifina-store-sqlite",
+    "crates/aifina-launcher",
+    "crates/aifina-client-bridge",
     "crates/aifina-api",
     "crates/aifina-server",
     "crates/aifina-wasm-host",
@@ -21,7 +25,6 @@ members = [
     "crates/aifina-xml-xsd",
     "crates/aifina-crypto-gost",
     "crates/aifina-olap",
-    "crates/aifina-ffi",
 
     # --- Layer 2B: Platform Modules ---
     "crates/aifina-migration",
@@ -35,6 +38,12 @@ license = "Apache-2.0"
 authors = ["Axioma Platform Team <platform@axiomasoft.ru>"]
 repository = "https://github.com/axiomasoft/aifina"
 publish = false
+
+# -----------------------------------------------------------------------------
+# Single `links = "sqlite3"` Owner Patch (`sqlite3mc 2.7.1` over SQLite `3.54.1`)
+# -----------------------------------------------------------------------------
+[patch.crates-io]
+libsqlite3-sys = { path = "crates/aifina-libsqlite3-sys" }
 
 # -----------------------------------------------------------------------------
 # Workspace-Wide Safety & Zero-Panic / Zero-Float Lints
@@ -62,6 +71,8 @@ undocumented_unsafe_blocks = "deny"
 # 0. Internal workspace crates
 aifina-core           = { path = "crates/aifina-core", default-features = false }
 aifina-ports          = { path = "crates/aifina-ports", default-features = false }
+aifina-store-sqlite   = { path = "crates/aifina-store-sqlite", default-features = false }
+aifina-client-bridge  = { path = "crates/aifina-client-bridge", default-features = false }
 aifina-api            = { path = "crates/aifina-api", default-features = false }
 aifina-wasm-host      = { path = "crates/aifina-wasm-host", default-features = false }
 aifina-parser-sandbox = { path = "crates/aifina-parser-sandbox", default-features = false }
@@ -143,20 +154,42 @@ thiserror                = "2.0"
 tracing                  = "0.1"
 tracing-subscriber       = { version = "0.3", features = ["env-filter", "json"] }
 
-# 8. OS Sandboxing (`aifina-parser-sandbox`), Keyring & Determinism
-nix                = { version = "0.29", features = ["process", "signal", "fs"] }
-seccompiler        = "0.5"
-libc               = "0.2"
-rand_chacha        = "0.9"
-getrandom          = "0.3"
-windows-sys        = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory"] }
+# 8. OS Sandboxing (`aifina-parser-sandbox`), Keyring, SQLite3MC, FRB & TUF Launcher
+nix                          = { version = "0.29", features = ["process", "signal", "fs"] }
+seccompiler                  = "0.5"
+libc                         = "0.2"
+rand_chacha                  = "0.9"
+getrandom                    = "0.3"
+windows-sys                  = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory"] }
+apple-native-keyring-store   = { version = "1.0.3", features = ["protected", "keychain"] }
+security-framework           = "3.7.0"
+oo7                          = { version = "0.7.0", default-features = false, features = ["tokio", "native_crypto"] }
+linux-keyutils-keyring-store = "1.0.0"
+android-native-keyring-store = "1.0.0"
+ndk-context                  = "=0.1.1"
+jni                          = "=0.21.1"
+rusqlite                     = { version = "=0.43.0", default-features = false, features = ["functions", "vtab", "backup", "blob", "limits", "modern_sqlite"] }
+libsqlite3-sys               = { version = "=0.40.0", default-features = false }
+sqlite3mc-src                = "=207.1.0"
+sqlcipher-src                = "=421.0.0"
+sea-query                    = "1.0.2"
+hkdf                         = "0.12"
+bip39                        = { version = "3.0.0", default-features = false, features = ["std", "zeroize"] }
+flutter_rust_bridge          = { version = "=2.13.0", default-features = false, features = ["rust-async", "thread-pool", "backtrace", "log"] }
+tough                        = "0.24.0"
+semver                       = "1.0"
+url                          = "2.5"
+log                          = "0.4"
 
 # -----------------------------------------------------------------------------
 # Crate Feature-Gate & Sandbox Matrix Metadata
 # -----------------------------------------------------------------------------
 [workspace.metadata.aifina.feature_gates]
+libsqlite3-sys        = ["default = [\"sqlite3mc\"]", "fallback-sqlcipher = [\"dep:sqlcipher-src\"]"]
+aifina-store-sqlite   = ["default = [\"storage-safety-gate\"]"]
 aifina-crypto-gost    = ["default = [\"rustcrypto-inspect\"]", "pkcs11-hardware = [\"dep:cryptoki\"]", "cryptopro-libcades = []"]
 aifina-xml-xsd        = ["default = [\"libxml2-sandboxed\"]", "ci-shadow-uppsala = [\"dep:uppsala\"]"]
+aifina-client-bridge  = ["default = [\"native-c-abi\"]"]
 aifina-parser-sandbox = ["bwrap-mandatory-args = [\"--die-with-parent\", \"--new-session\", \"--unshare-all\", \"--unshare-net\", \"--cap-drop\", \"ALL\", \"--tmpfs\", \"/tmp\", \"--tmpfs\", \"/run\"]"]
 banned_crates         = ["serde_jcs", "chrono", "duckdb", "gost3410", "sea-orm", "rquickjs", "cel-interpreter", "serde_yaml", "serde_yml"]
 

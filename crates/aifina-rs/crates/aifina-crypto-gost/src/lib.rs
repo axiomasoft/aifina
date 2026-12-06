@@ -7,6 +7,7 @@
 
 pub mod libcades_ffi;
 pub mod mchd_003;
+pub mod pkcs11_bridge;
 
 use aifina_core::{BusinessDate, ProblemDetails};
 use aifina_ports::{

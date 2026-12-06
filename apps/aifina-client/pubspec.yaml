@@ -1,15 +1,33 @@
 name: aifina_client
-description: "AiFina workspace package aifina_client."
+description: "Thin Flutter Native Desktop & Mobile client for AiFina 2.0 (0% business logic, 0% direct DB, 0% Flutter Web)."
 version: 0.1.0
 publish_to: none
-resolution: workspace
 
 environment:
-  sdk: ^3.13.0
+  sdk: ^3.14.0
+  flutter: ">=3.47.0 <4.0.0"
+
+workspace:
+  - packages/aifina_contracts
+  - packages/aifina_ui
+  - packages/aifina_bridge
+
+hooks:
+  user_defines:
+    aifina_bridge:
+      prebuilt_lib_dir: null
+      build_mode: release
+      build_from_source: false
 
 dependencies:
-  aifina_ports: ^0.1.0
-  axioma_contracts:
-    path: ../../../packages/erp-sdk/contracts/axioma_contracts
-  axioma_core:
-    path: ../../../packages/erp-sdk/packages/axioma_core
+  flutter:
+    sdk: flutter
+  aifina_contracts: any
+  aifina_ui: any
+  aifina_bridge: any
+  two_dimensional_scrollables: ^0.5.7
+  window_manager: ^0.7.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

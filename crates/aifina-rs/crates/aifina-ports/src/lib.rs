@@ -33,6 +33,7 @@ pub mod egress;
 pub mod entitlement;
 pub mod human_proof;
 pub mod ocr;
+pub mod os_secret_store;
 pub mod render;
 pub mod tabular;
 pub mod tax_submission;
@@ -70,6 +71,7 @@ pub use ocr::{
     OcrCellBox, OcrExtractedCell, OcrExtractionRequest, OcrExtractionResult, OcrPort,
     OcrSecurityFlag,
 };
+pub use os_secret_store::{OsSecretError, OsSecretStorePort};
 pub use render::{
     DocumentRenderPort, StatutoryFormTemplate, StatutoryPdfArtifact, StatutoryPdfRenderRequest,
     TabularExportSpec,

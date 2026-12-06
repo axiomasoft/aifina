@@ -1,0 +1,8 @@
+name: aifina_contracts
+description: "Pure Dart wire DTOs (MoneyDto, RFC 9457 ProblemDetails, UiSchemaV2, ClientCatalogGuard) with zero DB or build hooks."
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.14.0

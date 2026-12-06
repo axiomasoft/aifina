@@ -1,0 +1,14 @@
+//! Native Rust ↔ Flutter bridge (`flutter_rust_bridge = "=2.13.0"`, Desktop & Mobile ONLY).
+//!
+//! Sole owner of `frb_generated` (`#![deny(unsafe_code)]`, with `#[allow(unsafe_code)]` scoped
+//! strictly to `mod frb_generated;`). Zero `chrono`, zero Flutter Web WASM.
+
+#![deny(unsafe_code)]
+
+pub mod api;
+pub(crate) mod core;
+#[allow(unsafe_code, clippy::all, missing_docs, unreachable_pub)]
+mod frb_generated;
+
+/// Crate identifier.
+pub const CRATE_NAME: &str = "aifina-client-bridge";

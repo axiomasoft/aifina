@@ -1,0 +1,32 @@
+//! Standalone encrypted SQLite storage engine (`sqlite3mc 2.7.1` on SQLite `3.54.1`) for AiFina 2.0.
+//!
+//! Provides:
+//! - [`storage_safety_gate`]: 4-step OS-level network/cloud FS & `.aifina.lock` guard executed
+//!   strictly before opening SQLite (`ADR-005`, `Premortem К6`).
+//! - [`os_secret_store`]: 5-OS [`aifina_ports::OsSecretStorePort`] backends (`SLOT_1_OS_VAULT`).
+//! - [`three_slot_keystore`]: 3-slot canonical RFC 8785 JCS `<db>.aifina.keystore`
+//!   (`XChaCha20-Poly1305` + AAD + `Argon2id` + 24-word BIP-39) and `ExternalRetentionKeyringPort`.
+//! - [`standalone_db_opener`]: `sqlite3_key_v2` opener (closing `rusqlite #1923/#1924`) with 3
+//!   fail-closed barriers, `BEGIN IMMEDIATE` writer transactions, `shutdown_graceful` and
+//!   Mobile `suspend_storage` (`0xdead10cc` guard).
+//! - [`local_authority_anchor`]: External Ed25519-signed `seal.jcs` anti-clone & DR reconciliation.
+//! - [`local_vault_cas_adapter`]: Local encrypted `FileCustodyPort` with `HKDF-SHA256`,
+//!   `XChaCha20-Poly1305`, `org_id` isolation, and HTTP `423 Locked` WORM/legal-hold enforcement.
+//! - [`encrypted_vacuum_backup`]: Self-contained `.aifina-backup` (`VACUUM INTO`, 0 `retention-keyring`,
+//!   Zip-Slip guard, and `BACKUP_CAS_BLOB_MISSING_OR_CORRUPT` verification).
+
+#![deny(unsafe_code)]
+
+pub mod encrypted_vacuum_backup;
+pub mod local_authority_anchor;
+pub mod local_vault_cas_adapter;
+pub mod os_secret_store;
+pub mod standalone_db_opener;
+pub mod storage_safety_gate;
+pub mod three_slot_keystore;
+
+/// Re-exported `rusqlite` crate linked against patched `sqlite3mc 2.7.1`.
+pub use rusqlite;
+
+/// Crate identifier.
+pub const CRATE_NAME: &str = "aifina-store-sqlite";

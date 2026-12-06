@@ -3,3 +3,4 @@ plan/**/*.docx
 plans/
 .dart_tool/
 build/
+node_modules/
