@@ -9,15 +9,40 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-wasmtime   = { workspace = true }
-serde      = { workspace = true }
+wasmtime = { workspace = true }
+wasmtime-wasi = { workspace = true }
+wasmparser = { workspace = true }
+aifina-core = { workspace = true }
+arc-swap = { workspace = true }
+blake3 = { workspace = true }
+ed25519-dalek = { workspace = true }
+sha2 = { workspace = true }
+rand_chacha = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
-serde_jcs  = { workspace = true }
-thiserror  = { workspace = true }
-tracing    = { workspace = true }
+serde_json_canonicalizer = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
-wasm-encoder = "0.221.3"
+wasm-encoder = "0.228"
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+float_arithmetic = "deny"
+lossy_float_literal = "deny"
+result_large_err = "allow"
+todo = "warn"
+undocumented_unsafe_blocks = "deny"

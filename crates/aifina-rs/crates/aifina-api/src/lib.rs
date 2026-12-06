@@ -1,0 +1,46 @@
+//! Unified Rust HTTP/WS/MCP host (`Axum 0.8 + axum-range 1.0 + utoipa 6 + rmcp =3.12.1`).
+//!
+//! Enforces `#![forbid(unsafe_code)]`, 9-barrier Tower pipeline (`IdempotencyReplayProbe` strictly
+//! before `KillSwitchAndLicenseGate`), RFC 8785 JCS on all external JSON seams, RFC 9457 Problem
+//! Details with `hint`, `{b,m,o,p,q,r}` + `lease_token` CAS + `streaming_artifact`, and two-step
+//! ticketed WebSocket `/ws/v1/intents`.
+
+#![forbid(unsafe_code)]
+
+pub mod idempotency;
+pub mod mcp;
+pub mod middleware;
+pub mod openapi;
+pub mod router;
+pub mod wire;
+pub mod ws;
+
+pub use idempotency::{
+    DEFAULT_LEASE_TTL_SECONDS, IN_PROGRESS_RETRY_AFTER_SECONDS, IdempotencyCoordinator,
+    ReplayProbeResult, RequestTupleFingerprint, StoredReceiptOutcome, StreamingArtifactDescriptor,
+    compute_request_fingerprint, parse_single_byte_range, validate_idempotency_key,
+};
+pub use mcp::{
+    McpJsonRpcRequest, McpJsonRpcResponse, dispatch_stateless_mcp, mcp_method_not_allowed_response,
+    rmcp_server_descriptor,
+};
+pub use middleware::{
+    DEFAULT_REQUEST_DEADLINE_SECS, KillSwitchSnapshot, MAX_HTTP_BODY_BYTES, PipelineRequestContext,
+    RlsPrologue8Guc,
+};
+pub use openapi::{
+    AifinaOpenApi, MoneyDto, build_canonical_openapi_document, build_canonical_openapi_jcs,
+};
+pub use router::{ApiConfig, ApiState, BearerSession, InMemoryFileCustody, build_router};
+pub use wire::{
+    JtiReplayStore, ResponseMeta, SiblingJwsClaims, SiblingJwsHeader, SuccessEnvelope,
+    check_boundary_free_json, check_boundary_free_query, jcs_json_response, jcs_problem_response,
+    parse_json_body_strict, verify_axioma_wire_signature, verify_flex_sibling_token,
+};
+pub use ws::{
+    IntentEvent, WS_CLOSE_GOING_AWAY, WS_CLOSE_POLICY_VIOLATION, WS_CLOSE_STAFF_EPOCH_REVOKED,
+    WS_INTENTS_SUBPROTOCOL, WS_TICKET_TTL_SECONDS, WsIntentHub,
+};
+
+/// Crate identifier.
+pub const CRATE_NAME: &str = "aifina-api";

@@ -1,0 +1,352 @@
+//! End-to-end OS sandbox isolation & AFSB v1 IPC tests (`aifina-parser-sandbox`, Material #25 §5):
+//! - `test_ipc_frame_roundtrip_and_oversize`: 0B, 1B, 1 MiB, 64 MiB+1, header > 64 KiB, bad magic,
+//!   unsupported version, non-zero reserved bytes (all checked strictly BEFORE allocation)
+//! - `test_sandbox_profile_and_contract_hardening`: Linux `bwrap` mandatory flags, macOS Seatbelt
+//!   `(deny default)` profile, Windows `AppContainer + JobObject` contract
+//! - Live Linux `bwrap` + 2-stage `seccomp-bpf` (`aifina-parser-worker` via `CARGO_BIN_EXE`):
+//!   - `PreflightProbe` succeeds inside isolated `--unshare-all --unshare-net --as-pid-1` namespace
+//!   - `test_sandbox_kills_network_and_fork_syscalls`: `socket` and `fork` killed by kernel (`SIGSYS`)
+//!   - `test_sandbox_enforces_512mib_and_5s_limits`: `oom_600mib` fails under `RLIMIT_AS=512MiB`,
+//!     `cpu_loop` killed by `RLIMIT_CPU`/watchdog (`504` problem code), zero zombie processes
+//!   - Live sandboxed `libxml2 2.15.4` XSD validation (valid XML, invalid XML, XXE DOCTYPE rejected)
+//!     and live sandboxed `calamine 0.39` `.xlsx` parsing via `TabularParserPort`.
+
+use std::ffi::OsString;
+use std::io::{Cursor, Write};
+use std::path::PathBuf;
+
+use aifina_parser_sandbox::{
+    IPC_MAGIC, IPC_VERSION, MACOS_SEATBELT_PROFILE, MAX_IPC_FRAME_BYTES, MAX_IPC_HEADER_BYTES,
+    SandboxedParserHost, WorkerRequest, assert_bwrap_argv_hardened,
+    assert_seatbelt_profile_hardened, read_frame, windows_contract_for_quota, write_frame,
+};
+use aifina_ports::{SandboxQuota, TabularInputFormat, TabularParserPort};
+use zip::write::{SimpleFileOptions, ZipWriter};
+
+fn default_quota() -> SandboxQuota {
+    SandboxQuota {
+        max_memory_bytes: 512 * 1024 * 1024,
+        max_cpu_seconds: 5,
+        max_uncompressed_bytes: 50 * 1024 * 1024,
+        max_zip_ratio: 50,
+        max_cells: 100_000,
+    }
+}
+
+fn worker_host() -> SandboxedParserHost {
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_aifina-parser-worker"));
+    SandboxedParserHost::new(bin, None)
+}
+
+#[test]
+fn test_ipc_frame_roundtrip_and_oversize() -> Result<(), String> {
+    // 1. Roundtrip for 0B, 1B, and 1 MiB payloads.
+    for size in [0usize, 1usize, 1024 * 1024usize] {
+        let body = vec![0xA5u8; size];
+        let req = WorkerRequest::PreflightProbe;
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &req, &body).map_err(|e| e.to_string())?;
+        let (decoded_req, decoded_body): (WorkerRequest, Vec<u8>) =
+            read_frame(&mut Cursor::new(&wire)).map_err(|e| e.to_string())?;
+        assert_eq!(decoded_req, req);
+        assert_eq!(decoded_body.len(), size);
+        assert_eq!(decoded_body, body);
+    }
+
+    // 2. Oversize body (64 MiB + 1) rejected strictly BEFORE allocation on read_frame!
+    let mut bad_body_len = [0u8; 16];
+    bad_body_len[0..4].copy_from_slice(&IPC_MAGIC);
+    bad_body_len[4..6].copy_from_slice(&IPC_VERSION.to_le_bytes());
+    bad_body_len[8..12].copy_from_slice(&2u32.to_le_bytes());
+    let over_body = u32::try_from(MAX_IPC_FRAME_BYTES + 1).map_err(|e| e.to_string())?;
+    bad_body_len[12..16].copy_from_slice(&over_body.to_le_bytes());
+    assert!(read_frame::<_, WorkerRequest>(&mut Cursor::new(&bad_body_len)).is_err());
+
+    // 3. Oversize header (64 KiB + 1) rejected strictly BEFORE allocation!
+    let mut bad_hdr_len = [0u8; 16];
+    bad_hdr_len[0..4].copy_from_slice(&IPC_MAGIC);
+    bad_hdr_len[4..6].copy_from_slice(&IPC_VERSION.to_le_bytes());
+    let over_hdr = u32::try_from(MAX_IPC_HEADER_BYTES + 1).map_err(|e| e.to_string())?;
+    bad_hdr_len[8..12].copy_from_slice(&over_hdr.to_le_bytes());
+    assert!(read_frame::<_, WorkerRequest>(&mut Cursor::new(&bad_hdr_len)).is_err());
+
+    // 4. Bad magic, unsupported version, and non-zero reserved bytes rejected!
+    let mut bad_magic = [0u8; 16];
+    bad_magic[0..4].copy_from_slice(b"NOPE");
+    bad_magic[4..6].copy_from_slice(&IPC_VERSION.to_le_bytes());
+    assert!(read_frame::<_, WorkerRequest>(&mut Cursor::new(&bad_magic)).is_err());
+
+    let mut bad_ver = [0u8; 16];
+    bad_ver[0..4].copy_from_slice(&IPC_MAGIC);
+    bad_ver[4..6].copy_from_slice(&99u16.to_le_bytes());
+    assert!(read_frame::<_, WorkerRequest>(&mut Cursor::new(&bad_ver)).is_err());
+
+    let mut bad_reserved = [0u8; 16];
+    bad_reserved[0..4].copy_from_slice(&IPC_MAGIC);
+    bad_reserved[4..6].copy_from_slice(&IPC_VERSION.to_le_bytes());
+    bad_reserved[6..8].copy_from_slice(&[0x01, 0x00]);
+    bad_reserved[8..12].copy_from_slice(&2u32.to_le_bytes());
+    assert!(read_frame::<_, WorkerRequest>(&mut Cursor::new(&bad_reserved)).is_err());
+
+    Ok(())
+}
+
+#[test]
+fn test_cross_platform_sandbox_profiles_hardened() -> Result<(), String> {
+    assert_seatbelt_profile_hardened(MACOS_SEATBELT_PROFILE)?;
+
+    let win = windows_contract_for_quota(&default_quota());
+    assert_eq!(win.proc_thread_attribute_count, 4);
+    assert_eq!(win.active_process_limit, 1);
+    assert_eq!(win.memory_limit_bytes, 512 * 1024 * 1024);
+
+    let sample_argv: Vec<OsString> = [
+        "--die-with-parent",
+        "--new-session",
+        "--clearenv",
+        "--unshare-all",
+        "--unshare-user",
+        "--disable-userns",
+        "--unshare-net",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--as-pid-1",
+        "--cap-drop",
+        "ALL",
+        "--tmpfs",
+        "/tmp",
+        "--tmpfs",
+        "/run",
+        "--chdir",
+        "/",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    assert_bwrap_argv_hardened(&sample_argv)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_sandbox_preflight_xsd_and_tabular_calamine_live() -> Result<(), String> {
+    let host = worker_host();
+    let quota = default_quota();
+
+    // 1. PreflightProbe inside live Linux bwrap + 2-stage seccomp
+    let outcome = host
+        .execute_raw(&quota, &WorkerRequest::PreflightProbe, &[])
+        .map_err(|e| e.detail)?;
+    assert!(
+        outcome.terminating_signal.is_none(),
+        "preflight killed by signal {:?}; stderr={}",
+        outcome.terminating_signal,
+        outcome.stderr_capped
+    );
+    let resp = outcome.response.ok_or_else(|| {
+        format!(
+            "missing preflight response; stderr={}",
+            outcome.stderr_capped
+        )
+    })?;
+    assert!(resp.ok, "preflight failed: {:?}", resp.detail);
+
+    // 2. Live sandboxed libxml2 2.15.4 XSD validation (valid, invalid, XXE rejected)
+    let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="Doc">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="Amount" type="xs:decimal"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+
+    let ok_rep = host
+        .validate_xml_inline_xsd(
+            br#"<?xml version="1.0" encoding="UTF-8"?><Doc><Amount>1250.50</Amount></Doc>"#,
+            "TEST_DOC",
+            xsd,
+        )
+        .map_err(|e| e.detail)?;
+    assert!(ok_rep.valid, "violations: {:?}", ok_rep.violations);
+    assert_eq!(ok_rep.engine, "libxml2-2.15.4-patched");
+
+    let bad_rep = host
+        .validate_xml_inline_xsd(
+            br#"<?xml version="1.0" encoding="UTF-8"?><Doc><Amount>NOT_A_NUMBER</Amount></Doc>"#,
+            "TEST_DOC",
+            xsd,
+        )
+        .map_err(|e| e.detail)?;
+    assert!(!bad_rep.valid);
+
+    let xxe_err = host
+        .validate_xml_inline_xsd(
+            br#"<?xml version="1.0"?><!DOCTYPE a [<!ENTITY x SYSTEM "file:///etc/passwd">]><Doc><Amount>&x;</Amount></Doc>"#,
+            "TEST_DOC",
+            xsd,
+        )
+        .err()
+        .ok_or_else(|| "XXE DOCTYPE must be rejected inside sandbox".to_owned())?;
+    assert_eq!(xxe_err.code, "aifina.parser.doctype_forbidden");
+
+    // 3. Live sandboxed calamine 0.39 `.xlsx` parsing via TabularParserPort
+    let mut xlsx_buf = Cursor::new(Vec::new());
+    {
+        let mut w = ZipWriter::new(&mut xlsx_buf);
+        let opts = SimpleFileOptions::default();
+        w.start_file("[Content_Types].xml", opts)
+            .map_err(|e| e.to_string())?;
+        w.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#,
+        )
+        .map_err(|e| e.to_string())?;
+        w.start_file("_rels/.rels", opts)
+            .map_err(|e| e.to_string())?;
+        w.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+        )
+        .map_err(|e| e.to_string())?;
+        w.start_file("xl/workbook.xml", opts)
+            .map_err(|e| e.to_string())?;
+        w.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#,
+        )
+        .map_err(|e| e.to_string())?;
+        w.start_file("xl/_rels/workbook.xml.rels", opts)
+            .map_err(|e| e.to_string())?;
+        w.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#,
+        )
+        .map_err(|e| e.to_string())?;
+        w.start_file("xl/worksheets/sheet1.xml", opts)
+            .map_err(|e| e.to_string())?;
+        w.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Hello</t></is></c><c r="B1"><v>42.50</v></c></row></sheetData>
+</worksheet>"#,
+        )
+        .map_err(|e| e.to_string())?;
+        w.finish().map_err(|e| e.to_string())?;
+    }
+    let sheets = host
+        .parse_sandboxed(TabularInputFormat::Xlsx, xlsx_buf.get_ref(), &quota)
+        .map_err(|e| e.detail)?;
+    assert_eq!(sheets.len(), 1);
+    assert_eq!(sheets[0].name, "Sheet1");
+    assert_eq!(sheets[0].rows.len(), 1);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_sandbox_kills_network_and_fork_syscalls() -> Result<(), String> {
+    let host = worker_host();
+    let quota = default_quota();
+
+    // 1. Attempting `socket()` inside Stage-2 seccomp MUST be killed with SIGSYS (31)!
+    let sock_out = host
+        .execute_raw(
+            &quota,
+            &WorkerRequest::SandboxSelfTest {
+                action: "socket".to_owned(),
+            },
+            &[],
+        )
+        .map_err(|e| e.detail)?;
+    assert_eq!(
+        sock_out.terminating_signal,
+        Some(31),
+        "socket() must be killed by seccomp SIGSYS (31), got exit={:?} sig={:?} stderr={}",
+        sock_out.exit_code,
+        sock_out.terminating_signal,
+        sock_out.stderr_capped
+    );
+
+    // 2. Attempting `fork()` / `clone()` inside Stage-2 seccomp MUST be killed with SIGSYS (31)!
+    let fork_out = host
+        .execute_raw(
+            &quota,
+            &WorkerRequest::SandboxSelfTest {
+                action: "fork".to_owned(),
+            },
+            &[],
+        )
+        .map_err(|e| e.detail)?;
+    assert_eq!(
+        fork_out.terminating_signal,
+        Some(31),
+        "fork() must be killed by seccomp SIGSYS (31), got exit={:?} sig={:?} stderr={}",
+        fork_out.exit_code,
+        fork_out.terminating_signal,
+        fork_out.stderr_capped
+    );
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_sandbox_enforces_512mib_and_5s_limits() -> Result<(), String> {
+    let host = worker_host();
+
+    // 1. `oom_600mib` under 512 MiB RLIMIT_AS MUST abort / fail without returning ok=true!
+    let oom_out = host
+        .execute_raw(
+            &default_quota(),
+            &WorkerRequest::SandboxSelfTest {
+                action: "oom_600mib".to_owned(),
+            },
+            &[],
+        )
+        .map_err(|e| e.detail)?;
+    assert!(
+        oom_out.terminating_signal.is_some()
+            || oom_out.exit_code != Some(0)
+            || oom_out.response.as_ref().is_none_or(|r| !r.ok),
+        "600 MiB allocation must fail under 512 MiB RLIMIT_AS, got {oom_out:?}"
+    );
+
+    // 2. `cpu_loop` under 1s quota MUST be killed by RLIMIT_CPU (SIGXCPU=24 / SIGKILL=9) or watchdog!
+    let short_quota = SandboxQuota {
+        max_memory_bytes: 512 * 1024 * 1024,
+        max_cpu_seconds: 1,
+        max_uncompressed_bytes: 50 * 1024 * 1024,
+        max_zip_ratio: 50,
+        max_cells: 100_000,
+    };
+    let cpu_out = host
+        .execute_raw(
+            &short_quota,
+            &WorkerRequest::SandboxSelfTest {
+                action: "cpu_loop".to_owned(),
+            },
+            &[],
+        )
+        .map_err(|e| e.detail)?;
+    assert!(
+        cpu_out.watchdog_killed || cpu_out.terminating_signal.is_some(),
+        "infinite CPU loop must be killed by RLIMIT_CPU or watchdog, got {cpu_out:?}"
+    );
+    Ok(())
+}

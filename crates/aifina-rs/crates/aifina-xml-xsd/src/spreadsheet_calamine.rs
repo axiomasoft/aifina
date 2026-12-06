@@ -409,11 +409,13 @@ fn parse_xlsx_streaming_exact(
                         let mut target = None;
                         for attr in e.attributes().flatten() {
                             let k = local_xml_name(attr.key.as_ref())?;
-                            let v = attr.unescape_value().map_err(|err| {
-                                XmlXsdError::XmlMalformedOrEncoding(format!(
-                                    "malformed rels attribute: {err}"
-                                ))
-                            })?;
+                            let v = attr
+                                .normalized_value(quick_xml::XmlVersion::default())
+                                .map_err(|err| {
+                                    XmlXsdError::XmlMalformedOrEncoding(format!(
+                                        "malformed rels attribute: {err}"
+                                    ))
+                                })?;
                             if k == "Id" {
                                 id = Some(v.into_owned());
                             } else if k == "Target" {
@@ -458,11 +460,13 @@ fn parse_xlsx_streaming_exact(
                         let mut rid = None;
                         for attr in e.attributes().flatten() {
                             let k = local_xml_name(attr.key.as_ref())?;
-                            let v = attr.unescape_value().map_err(|err| {
-                                XmlXsdError::XmlMalformedOrEncoding(format!(
-                                    "malformed workbook sheet attr: {err}"
-                                ))
-                            })?;
+                            let v = attr
+                                .normalized_value(quick_xml::XmlVersion::default())
+                                .map_err(|err| {
+                                    XmlXsdError::XmlMalformedOrEncoding(format!(
+                                        "malformed workbook sheet attr: {err}"
+                                    ))
+                                })?;
                             if k == "name" {
                                 name = Some(v.into_owned());
                             } else if k == "id" {
@@ -530,9 +534,14 @@ fn parse_xlsx_streaming_exact(
                     }
                 }
                 Ok(Event::Text(ref t)) if in_si && in_t => {
-                    let s = t.unescape().map_err(|e| {
+                    let raw_s = t.xml10_content().map_err(|e| {
                         XmlXsdError::XmlMalformedOrEncoding(format!(
                             "malformed sharedStrings text: {e}"
+                        ))
+                    })?;
+                    let s = quick_xml::escape::unescape(&raw_s).map_err(|e| {
+                        XmlXsdError::XmlMalformedOrEncoding(format!(
+                            "malformed sharedStrings entity: {e}"
                         ))
                     })?;
                     cur_str.push_str(&s);
@@ -620,11 +629,13 @@ fn parse_xlsx_streaming_exact(
                             let mut explicit_r = None;
                             for attr in e.attributes().flatten() {
                                 if local_xml_name(attr.key.as_ref())? == "r" {
-                                    let v = attr.unescape_value().map_err(|err| {
-                                        XmlXsdError::XmlMalformedOrEncoding(format!(
-                                            "malformed row r attr: {err}"
-                                        ))
-                                    })?;
+                                    let v = attr
+                                        .normalized_value(quick_xml::XmlVersion::default())
+                                        .map_err(|err| {
+                                            XmlXsdError::XmlMalformedOrEncoding(format!(
+                                                "malformed row r attr: {err}"
+                                            ))
+                                        })?;
                                     if let Ok(r1) = v.trim().parse::<usize>()
                                         && r1 > 0
                                     {
@@ -645,11 +656,13 @@ fn parse_xlsx_streaming_exact(
                             let mut explicit_coord = None;
                             for attr in e.attributes().flatten() {
                                 let k = local_xml_name(attr.key.as_ref())?;
-                                let v = attr.unescape_value().map_err(|err| {
-                                    XmlXsdError::XmlMalformedOrEncoding(format!(
-                                        "malformed cell attr: {err}"
-                                    ))
-                                })?;
+                                let v = attr
+                                    .normalized_value(quick_xml::XmlVersion::default())
+                                    .map_err(|err| {
+                                        XmlXsdError::XmlMalformedOrEncoding(format!(
+                                            "malformed cell attr: {err}"
+                                        ))
+                                    })?;
                                 if k == "r" {
                                     explicit_coord = Some(parse_cell_ref(&v)?);
                                 } else if k == "t" {
@@ -697,11 +710,13 @@ fn parse_xlsx_streaming_exact(
                     } else if tag == "mergeCell" {
                         for attr in e.attributes().flatten() {
                             if local_xml_name(attr.key.as_ref())? == "ref" {
-                                let v = attr.unescape_value().map_err(|err| {
-                                    XmlXsdError::XmlMalformedOrEncoding(format!(
-                                        "malformed mergeCell ref: {err}"
-                                    ))
-                                })?;
+                                let v = attr
+                                    .normalized_value(quick_xml::XmlVersion::default())
+                                    .map_err(|err| {
+                                        XmlXsdError::XmlMalformedOrEncoding(format!(
+                                            "malformed mergeCell ref: {err}"
+                                        ))
+                                    })?;
                                 let (s, end_pos) = parse_cell_range(&v)?;
                                 let mh = end_pos.0.saturating_sub(s.0).saturating_add(1);
                                 let mw = end_pos.1.saturating_sub(s.1).saturating_add(1);
@@ -717,11 +732,13 @@ fn parse_xlsx_streaming_exact(
                         // Empty `<c r="..."/>` still occupies coordinate in sparse bounding check!
                         for attr in e.attributes().flatten() {
                             if local_xml_name(attr.key.as_ref())? == "r" {
-                                let v = attr.unescape_value().map_err(|err| {
-                                    XmlXsdError::XmlMalformedOrEncoding(format!(
-                                        "malformed empty cell r attr: {err}"
-                                    ))
-                                })?;
+                                let v = attr
+                                    .normalized_value(quick_xml::XmlVersion::default())
+                                    .map_err(|err| {
+                                        XmlXsdError::XmlMalformedOrEncoding(format!(
+                                            "malformed empty cell r attr: {err}"
+                                        ))
+                                    })?;
                                 let coord = parse_cell_ref(&v)?;
                                 update_and_check_span_bounds(
                                     coord,
@@ -739,9 +756,14 @@ fn parse_xlsx_streaming_exact(
                     }
                 }
                 Ok(Event::Text(ref t)) if in_cell && (in_v || (in_is && in_t)) => {
-                    let text = t.unescape().map_err(|e| {
+                    let raw_text = t.xml10_content().map_err(|e| {
                         XmlXsdError::XmlMalformedOrEncoding(format!(
                             "malformed XLSX cell text: {e}"
+                        ))
+                    })?;
+                    let text = quick_xml::escape::unescape(&raw_text).map_err(|e| {
+                        XmlXsdError::XmlMalformedOrEncoding(format!(
+                            "malformed XLSX cell entity: {e}"
                         ))
                     })?;
                     cell_text_acc.push_str(&text);
@@ -889,9 +911,11 @@ fn check_xlsx_dimension_attr(
 ) -> Result<(), XmlXsdError> {
     for attr in e.attributes().flatten() {
         if local_xml_name(attr.key.as_ref())? == "ref" {
-            let val = attr.unescape_value().map_err(|err| {
-                XmlXsdError::XmlMalformedOrEncoding(format!("malformed dimension ref: {err}"))
-            })?;
+            let val = attr
+                .normalized_value(quick_xml::XmlVersion::default())
+                .map_err(|err| {
+                    XmlXsdError::XmlMalformedOrEncoding(format!("malformed dimension ref: {err}"))
+                })?;
             let (s, end_pos) = parse_cell_range(&val)?;
             let h = end_pos.0.saturating_sub(s.0).saturating_add(1);
             let w = end_pos.1.saturating_sub(s.1).saturating_add(1);
@@ -1034,7 +1058,7 @@ fn prescreen_ods_limits(
                     let mut rep = 1usize;
                     for attr in e.attributes().flatten() {
                         if local_xml_name(attr.key.as_ref())? == "number-rows-repeated"
-                            && let Ok(v) = attr.unescape_value()
+                            && let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::default())
                             && let Ok(n) = v.trim().parse::<usize>()
                         {
                             rep = n.max(1);
@@ -1051,7 +1075,7 @@ fn prescreen_ods_limits(
                     let mut rep = 1usize;
                     for attr in e.attributes().flatten() {
                         if local_xml_name(attr.key.as_ref())? == "number-columns-repeated"
-                            && let Ok(v) = attr.unescape_value()
+                            && let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::default())
                             && let Ok(n) = v.trim().parse::<usize>()
                         {
                             rep = n.max(1);
@@ -1689,7 +1713,12 @@ fn prescreen_xlsb_limits(
         let mut entry = archive
             .by_index(i)
             .map_err(|e| XmlXsdError::ZipBombOrPathTraversal(format!("invalid XLSB entry: {e}")))?;
-        let lower = entry.name().to_ascii_lowercase();
+        let lower = entry
+            .name()
+            .map_err(|e| {
+                XmlXsdError::ZipBombOrPathTraversal(format!("invalid XLSB entry name: {e}"))
+            })?
+            .to_ascii_lowercase();
         if !lower.starts_with("xl/worksheets/") || !lower.ends_with(".bin") {
             continue;
         }
@@ -1831,7 +1860,7 @@ pub fn parse_calamine_bytes(
 
         let merged_regions: Vec<((u32, u32), (u32, u32))> = if options.expand_merged_cells {
             if let Ok(xls) = Xls::new(Cursor::new(workbook_bytes))
-                && let Some(regions) = xls.worksheet_merge_cells(&sheet_name)
+                && let Ok(regions) = xls.merge_cells_by_sheet_name(&sheet_name)
             {
                 regions.into_iter().map(|d| (d.start, d.end)).collect()
             } else {
@@ -1921,7 +1950,7 @@ pub fn parse_calamine_to_ndjson(
     let mut out = String::new();
     for sheet in &parsed.sheets {
         for row in &sheet.rows {
-            let line = serde_jcs::to_string(row).map_err(|err| {
+            let line = aifina_core::canonicalize_jcs_string(row).map_err(|err| {
                 XmlXsdError::InvalidInput(format!("failed to serialize row as JCS NDJSON: {err}"))
             })?;
             out.push_str(&line);

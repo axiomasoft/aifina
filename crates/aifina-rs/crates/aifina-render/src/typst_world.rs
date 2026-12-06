@@ -268,7 +268,7 @@ fn parse_jcs_to_typst_dict(inputs_jcs: &[u8]) -> Result<Dict, RenderError> {
         .map_err(|err| RenderError::InvalidJcsInput(format!("JSON parse error: {err}")))?;
 
     // Verify canonical RFC 8785 JCS serialization succeeds cleanly.
-    let _canonical = serde_jcs::to_vec(&parsed)
+    let _canonical = aifina_core::canonicalize_jcs_bytes(&parsed)
         .map_err(|err| RenderError::InvalidJcsInput(format!("RFC 8785 JCS error: {err}")))?;
 
     let JsonValue::Object(map) = parsed else {

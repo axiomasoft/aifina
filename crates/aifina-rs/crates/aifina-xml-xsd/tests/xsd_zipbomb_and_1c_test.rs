@@ -15,15 +15,14 @@ use sha2::{Digest, Sha256};
 use zip::CompressionMethod;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
+use aifina_ports::XsdValidator;
 use aifina_xml_xsd::{
     AIFINA_RS_ERR_AFMIG_CONTAINER_INVALID, AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
-    AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION, AIFINA_RS_ERR_ZIP_BOMB_OR_PATH_TRAVERSAL,
-    AfmigUnpackPolicy, CalamineParseOptions, CellValue, DetectedEncoding, XmlXsdError,
-    XsdCatalogPack, XsdValidationOptions, ZipGuardPolicy, decode_client_bank_1c, decode_fns_xml,
-    decode_xml_1c_lenient, inspect_enterprise_data_xml, inspect_zip_archive, parse_calamine_bytes,
-    parse_client_bank_1c, unpack_afmig_bytes, unpack_afmig_file_to_staging_dir,
-    unpack_afmig_to_staging_dir, validate_xml_xsd, validate_xml_xsd_with_report,
-    xsd_offline_validator::compile_raw_xsd_bytes,
+    AIFINA_RS_ERR_ZIP_BOMB_OR_PATH_TRAVERSAL, AfmigUnpackPolicy, CalamineParseOptions, CellValue,
+    DetectedEncoding, Libxml2XsdValidator, XmlXsdError, ZipGuardPolicy, decode_client_bank_1c,
+    decode_fns_xml, decode_xml_1c_lenient, inspect_enterprise_data_xml, inspect_zip_archive,
+    parse_calamine_bytes, parse_client_bank_1c, transcode_cp1251_xml, unpack_afmig_bytes,
+    unpack_afmig_file_to_staging_dir, unpack_afmig_to_staging_dir,
 };
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -160,69 +159,96 @@ fn zip_path_traversal_and_symlink_rejected_with_status_30() -> Result<(), String
 }
 
 #[test]
-fn xxe_doctype_entity_and_external_schema_location_rejected_with_status_31() -> Result<(), String> {
-    let catalog = XsdCatalogPack::builtin_fns_sfr_baseline();
-    let opts = XsdValidationOptions::default();
+fn libxml2_precheck_rejects_xxe_doctype_entity_utf16_and_embedded_nul() -> Result<(), String> {
+    let simple_xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="Root" type="xs:string"/>
+</xs:schema>"#;
 
-    let xxe_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    // 1. XXE DOCTYPE / ENTITY rejected pre-FFI with aifina.parser.doctype_forbidden
+    let xxe_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
-<Файл ИдФайл="ON_NSCHFDOPPR_TEST" ВерсФорм="5.03">&xxe;</Файл>"#
-        .as_bytes();
-    let err = validate_xml_xsd(xxe_xml, &catalog, &opts)
+<Root>&xxe;</Root>"#;
+    let err = Libxml2XsdValidator::validate_with_xsd_bytes(xxe_xml, simple_xsd, "TEST")
         .err()
         .ok_or_else(|| "expected XXE DOCTYPE rejection".to_owned())?;
-    assert_eq!(
-        err.ffi_status_code(),
-        AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING
-    );
+    assert_eq!(err.code, "aifina.parser.doctype_forbidden");
 
-    let ext_loc_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
-<Файл xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-      xsi:schemaLocation="http://evil.example/schema.xsd"
-      ИдФайл="ON_NSCHFDOPPR_TEST" ВерсФорм="5.03"/>"#
-        .as_bytes();
-    let ext_err = validate_xml_xsd(ext_loc_xml, &catalog, &opts)
+    // 2. Embedded NUL byte (libxml2 #1213 regression) rejected fail-closed pre-FFI
+    let nul_xml = b"<?xml version=\"1.0\"?><Root>abc\0def</Root>";
+    let nul_err = Libxml2XsdValidator::validate_with_xsd_bytes(nul_xml, simple_xsd, "TEST")
         .err()
-        .ok_or_else(|| "expected external schemaLocation rejection".to_owned())?;
-    assert_eq!(
-        ext_err.ffi_status_code(),
-        AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING
-    );
+        .ok_or_else(|| "expected NUL byte rejection".to_owned())?;
+    assert_eq!(nul_err.code, "aifina.parser.doctype_forbidden");
 
-    let ext_xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-  <xs:import namespace="urn:evil" schemaLocation="https://evil.example/import.xsd"/>
-</xs:schema>"#;
-    let xsd_err = compile_raw_xsd_bytes(ext_xsd)
+    // 3. UTF-16 LE BOM rejected pre-FFI (prevents ASCII DOCTYPE scanner bypass)
+    let utf16_bom = b"\xFF\xFE<\x00R\x00o\x00o\x00t\x00/\x00>\x00";
+    let utf16_err = Libxml2XsdValidator::validate_with_xsd_bytes(utf16_bom, simple_xsd, "TEST")
         .err()
-        .ok_or_else(|| "expected external xs:import rejection".to_owned())?;
-    assert_eq!(
-        xsd_err.ffi_status_code(),
-        AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING
-    );
+        .ok_or_else(|| "expected UTF-16 BOM rejection".to_owned())?;
+    assert_eq!(utf16_err.code, "aifina.parser.doctype_forbidden");
+
+    // 4. CVE-like deeply nested XML (> 256 levels) rejected cleanly without crash (#1097)
+    let mut deep = String::from("<?xml version=\"1.0\"?>");
+    for _ in 0..300 {
+        deep.push_str("<A>");
+    }
+    for _ in 0..300 {
+        deep.push_str("</A>");
+    }
+    let deep_res =
+        Libxml2XsdValidator::validate_with_xsd_bytes(deep.as_bytes(), simple_xsd, "DEEP");
+    assert!(deep_res.is_err() || matches!(deep_res, Ok(ref r) if !r.valid));
     Ok(())
 }
 
 #[test]
-fn valid_upd_503_and_nds_512_win1251_pass_and_gnivc_violations_return_status_32()
--> Result<(), String> {
-    let catalog = XsdCatalogPack::builtin_fns_sfr_baseline();
-    let opts = XsdValidationOptions::default();
+fn libxml2_validates_win1251_transcoded_xml_and_catches_xsd_violations() -> Result<(), String> {
+    let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="InnType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9]{10}"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="AmountType">
+    <xs:restriction base="xs:decimal">
+      <xs:totalDigits value="10"/>
+      <xs:fractionDigits value="2"/>
+      <xs:minInclusive value="0.00"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="Файл">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="СвПрод">
+          <xs:complexType>
+            <xs:attribute name="ИННЮЛ" type="InnType" use="required"/>
+            <xs:attribute name="Наим" type="xs:string" use="required"/>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="Сумма" type="AmountType"/>
+      </xs:sequence>
+      <xs:attribute name="ВерсФорм" use="required">
+        <xs:simpleType>
+          <xs:restriction base="xs:string">
+            <xs:enumeration value="5.03"/>
+          </xs:restriction>
+        </xs:simpleType>
+      </xs:attribute>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#
+        .as_bytes();
 
-    // 1. Valid УПД 5.03 in windows-1251 (with line 5б `НомСчФПродАв`/`ДатаСчФПродАв`)
+    let mut validator = Libxml2XsdValidator::new();
+    validator.register_schema("UPD_503", xsd.to_vec());
+
+    // 1. Valid windows-1251 XML -> transcoded cleanly & passes patched libxml2 2.15.4
     let upd_utf8 = r#"<?xml version="1.0" encoding="windows-1251"?>
-<Файл ИдФайл="ON_NSCHFDOPPR_2BM-123_2BM-456_20260401_GUID" ВерсФорм="5.03">
-  <Документ КНД="1115131" Функция="СЧФДОП" ДатаИнфПр="01.04.2026">
-    <СвСчФакт НомерДок="42" ДатаДок="01.04.2026" КодОКВ="643">
-      <СвПрод><ИдСв><СвЮЛУч ИННЮЛ="7707083893" КПП="773601001"/></ИдСв></СвПрод>
-      <СвПокуп><ИдСв><СвЮЛУч ИННЮЛ="7702070139" КПП="770201001"/></ИдСв></СвПокуп>
-      <СвАвСчФ НомСчФПродАв="АВ-100" ДатаСчФПродАв="15.03.2026"/>
-    </СвСчФакт>
-    <ТаблСчФакт>
-      <СведТов НомСтр="1" НаимТов="Серверная стойка" КолТов="2.500" ЦенаТов="10000.00" СтТовБезНДС="25000.00" СтТовУчНал="30500.00"/>
-      <ВсегоОпл СтТовБезНДСВсего="25000.00" СтТовУчНалВсего="30500.00"/>
-    </ТаблСчФакт>
-  </Документ>
+<Файл ВерсФорм="5.03">
+  <СвПрод ИННЮЛ="7707083893" Наим="ООО Ромашка"/>
+  <Сумма>30500.00</Сумма>
 </Файл>"#;
     let (upd_win1251, _, unmapped) = WINDOWS_1251.encode(upd_utf8);
     assert!(!unmapped);
@@ -232,74 +258,39 @@ fn valid_upd_503_and_nds_512_win1251_pass_and_gnivc_violations_return_status_32(
     assert_eq!(decoded.encoding, DetectedEncoding::Windows1251);
     assert_eq!(decoded.raw_bytes, upd_win1251.as_ref());
 
-    let upd_report = validate_xml_xsd(&upd_win1251, &catalog, &opts).map_err(|e| e.to_string())?;
-    assert!(upd_report.valid);
-    assert_eq!(upd_report.schema_id, "ON_NSCHFDOPPR");
-    assert_eq!(upd_report.format_version, "5.03");
-    assert_eq!(upd_report.detected_encoding, "windows-1251");
-    assert_eq!(
-        upd_report.raw_sha256,
-        hex::encode(Sha256::digest(&upd_win1251))
-    );
-    assert!(
-        upd_report
-            .extracted_cells
-            .iter()
-            .any(|c| c.target == "НомСчФПродАв" && c.value == "АВ-100")
-    );
+    // Deterministic CP1251 transcoder rewrites declaration to UTF-8.
+    let transcoded = transcode_cp1251_xml(&upd_win1251);
+    assert!(std::str::from_utf8(&transcoded).is_ok_and(|s| s.contains("encoding=\"UTF-8\"")));
 
-    // 2. Valid НДС 5.12 in windows-1251
-    let nds_utf8 = r#"<?xml version="1.0" encoding="windows-1251"?>
-<Файл ИдФайл="NO_NDS_7707_7707_7707083893773601001_20260425_GUID" ВерсФорм="5.12">
-  <Документ КНД="1151001" ДатаДок="25.04.2026" Период="21" ОтчетГод="2026">
-    <СвНП><НПЮЛ ИННЮЛ="7707083893" КПП="773601001"/></СвНП>
-    <НДС>
-      <СумУпл1П ОКТМО="45382000" КБК="18210301000011000110" СумНалПУпл="5500"/>
-      <Раздел3 НалБаза22="25000" СумНал22="5500"/>
-      <КнигаПрод>
-        <КнПродСтр КодВидОпер="01" СтоимПродСФБезНДС22="25000.00" СумНДССФ22="5500.00"/>
-      </КнигаПрод>
-    </НДС>
-  </Документ>
-</Файл>"#;
-    let (nds_win1251, _, unmapped_nds) = WINDOWS_1251.encode(nds_utf8);
-    assert!(!unmapped_nds);
-    let nds_report = validate_xml_xsd(&nds_win1251, &catalog, &opts).map_err(|e| e.to_string())?;
-    assert!(nds_report.valid);
-    assert_eq!(nds_report.schema_id, "NO_NDS");
-    assert_eq!(nds_report.format_version, "5.12");
+    let ok_rep = validator
+        .validate(&upd_win1251, "UPD_503")
+        .map_err(|e| e.detail)?;
+    assert!(ok_rep.valid, "violations: {:?}", ok_rep.violations);
+    assert_eq!(ok_rep.engine, "libxml2-2.15.4-patched");
 
-    // 3. Negative GNIVC N(19.2) violation: 3 fractional digits (`30500.123`)
-    let bad_upd = upd_utf8.replace("30500.00", "30500.123");
-    let (bad_upd_win, _, _) = WINDOWS_1251.encode(&bad_upd);
-    let bad_upd_err = validate_xml_xsd(&bad_upd_win, &catalog, &opts)
+    // 2. Invalid INN pattern -> valid == false with libxml2 violation
+    let bad_inn_utf8 = upd_utf8.replace("7707083893", "BAD_INN");
+    let (bad_inn_win, _, _) = WINDOWS_1251.encode(&bad_inn_utf8);
+    let bad_inn_rep = validator
+        .validate(&bad_inn_win, "UPD_503")
+        .map_err(|e| e.detail)?;
+    assert!(!bad_inn_rep.valid);
+    assert!(!bad_inn_rep.violations.is_empty());
+
+    // 3. FractionDigits violation (3 fractional digits `30500.123`) -> valid == false
+    let bad_amt_utf8 = upd_utf8.replace("30500.00", "30500.123");
+    let (bad_amt_win, _, _) = WINDOWS_1251.encode(&bad_amt_utf8);
+    let bad_amt_rep = validator
+        .validate(&bad_amt_win, "UPD_503")
+        .map_err(|e| e.detail)?;
+    assert!(!bad_amt_rep.valid);
+
+    // 4. Unknown schema_id -> 404 ProblemDetails
+    let missing_err = validator
+        .validate(&upd_win1251, "NO_SUCH_SCHEMA")
         .err()
-        .ok_or_else(|| "expected N(19.2) violation".to_owned())?;
-    assert_eq!(
-        bad_upd_err.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    // 4. Negative GNIVC T(=20) KBK violation: 19 digits instead of 20
-    let bad_nds = nds_utf8.replace("18210301000011000110", "1821030100001100011");
-    let (bad_nds_win, _, _) = WINDOWS_1251.encode(&bad_nds);
-    let bad_nds_report =
-        validate_xml_xsd_with_report(&bad_nds_win, &catalog, &opts).map_err(|e| e.to_string())?;
-    assert!(!bad_nds_report.valid);
-    assert!(
-        bad_nds_report
-            .violations
-            .iter()
-            .any(|v| v.target == "КБК" && v.code == "GNIVC_LEXICAL")
-    );
-    let bad_nds_err = validate_xml_xsd(&bad_nds_win, &catalog, &opts)
-        .err()
-        .ok_or_else(|| "expected KBK T(=20) violation".to_owned())?;
-    assert_eq!(
-        bad_nds_err.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
+        .ok_or_else(|| "unknown schema_id must fail".to_owned())?;
+    assert_eq!(missing_err.status, 404);
     Ok(())
 }
 
@@ -603,132 +594,8 @@ fn afmig_streaming_unpack_verifies_v1_schema_digests_symlink_guard_and_rollback(
 }
 
 #[test]
-fn offline_xsd_compiler_enforces_named_types_refs_restrictions_max_occurs_and_unknown_children()
--> Result<(), String> {
-    // Major 4: XSD with named complexType, named simpleType restriction, element type/ref,
-    // required attribute on named root type, maxOccurs="1" child, and strict children.
-    let raw_xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-  <xs:simpleType name="InnType">
-    <xs:restriction base="xs:string">
-      <xs:pattern value="\d{10}"/>
-    </xs:restriction>
-  </xs:simpleType>
-  <xs:simpleType name="AmountType">
-    <xs:restriction base="xs:decimal">
-      <xs:totalDigits value="10"/>
-      <xs:fractionDigits value="2"/>
-      <xs:minInclusive value="0.00"/>
-    </xs:restriction>
-  </xs:simpleType>
-  <xs:element name="Header" type="HeaderType"/>
-  <xs:complexType name="HeaderType">
-    <xs:attribute name="Inn" type="InnType" use="required"/>
-  </xs:complexType>
-  <xs:complexType name="RootDocType">
-    <xs:sequence>
-      <xs:element ref="Header" minOccurs="1" maxOccurs="1"/>
-      <xs:element name="Amount" type="AmountType" minOccurs="1" maxOccurs="1"/>
-    </xs:sequence>
-    <xs:attribute name="DocVersion" use="required">
-      <xs:simpleType>
-        <xs:restriction base="xs:string">
-          <xs:enumeration value="5.03"/>
-        </xs:restriction>
-      </xs:simpleType>
-    </xs:attribute>
-  </xs:complexType>
-  <xs:element name="RootDoc" type="RootDocType"/>
-</xs:schema>"#;
-
-    let catalog = XsdCatalogPack::from_bytes(raw_xsd).map_err(|e| e.to_string())?;
-    let opts = XsdValidationOptions::default();
-
-    // 1. Valid XML passes.
-    let valid_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
-<RootDoc DocVersion="5.03">
-  <Header Inn="7707083893"/>
-  <Amount>1250.50</Amount>
-</RootDoc>"#;
-    let ok_rep = validate_xml_xsd(valid_xml, &catalog, &opts).map_err(|e| e.to_string())?;
-    assert!(ok_rep.valid);
-
-    // 2. Missing required attribute from named root complexType -> status 32!
-    let missing_root_attr = br#"<?xml version="1.0" encoding="UTF-8"?>
-<RootDoc>
-  <Header Inn="7707083893"/>
-  <Amount>1250.50</Amount>
-</RootDoc>"#;
-    let err1 = validate_xml_xsd(missing_root_attr, &catalog, &opts)
-        .err()
-        .ok_or_else(|| "expected missing named-type root attr violation".to_owned())?;
-    assert_eq!(err1.ffi_status_code(), AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION);
-
-    // 3. Unknown child element -> status 32!
-    let unknown_child = br#"<?xml version="1.0" encoding="UTF-8"?>
-<RootDoc DocVersion="5.03">
-  <Header Inn="7707083893"/>
-  <Amount>1250.50</Amount>
-  <SneakyExtra/>
-</RootDoc>"#;
-    let rep_unknown =
-        validate_xml_xsd_with_report(unknown_child, &catalog, &opts).map_err(|e| e.to_string())?;
-    assert!(!rep_unknown.valid);
-    assert!(
-        rep_unknown
-            .violations
-            .iter()
-            .any(|v| v.code == "UNEXPECTED_CHILD")
-    );
-
-    // 4. Repeated element violating maxOccurs="1" -> status 32!
-    let dup_child = br#"<?xml version="1.0" encoding="UTF-8"?>
-<RootDoc DocVersion="5.03">
-  <Header Inn="7707083893"/>
-  <Header Inn="7707083893"/>
-  <Amount>1250.50</Amount>
-</RootDoc>"#;
-    let rep_dup =
-        validate_xml_xsd_with_report(dup_child, &catalog, &opts).map_err(|e| e.to_string())?;
-    assert!(!rep_dup.valid);
-    assert!(
-        rep_dup
-            .violations
-            .iter()
-            .any(|v| v.code == "MAX_OCCURS_EXCEEDED")
-    );
-
-    // 5. SimpleType restriction violation on ref'd element attribute (`Inn` pattern `\d{10}`) -> status 32!
-    let bad_inn = br#"<?xml version="1.0" encoding="UTF-8"?>
-<RootDoc DocVersion="5.03">
-  <Header Inn="ABC"/>
-  <Amount>1250.50</Amount>
-</RootDoc>"#;
-    let err_inn = validate_xml_xsd(bad_inn, &catalog, &opts)
-        .err()
-        .ok_or_else(|| "expected simpleType pattern violation".to_owned())?;
-    assert_eq!(
-        err_inn.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    // 6. SimpleType fractionDigits violation on element text (`1250.555`) -> status 32!
-    let bad_amt = br#"<?xml version="1.0" encoding="UTF-8"?>
-<RootDoc DocVersion="5.03">
-  <Header Inn="7707083893"/>
-  <Amount>1250.555</Amount>
-</RootDoc>"#;
-    let err_amt = validate_xml_xsd(bad_amt, &catalog, &opts)
-        .err()
-        .ok_or_else(|| "expected simpleType fractionDigits violation".to_owned())?;
-    assert_eq!(
-        err_amt.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    // Round 2 Major 3: Required xs:choice rejects empty element; nested xs:choice inside
-    // xs:sequence preserves parent sequence ordering AND required sibling checks!
-    let choice_xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
+fn libxml2_enforces_xs_choice_sequence_and_max_occurs() -> Result<(), String> {
+    let xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
   <xs:element name="Order">
     <xs:complexType>
@@ -743,503 +610,29 @@ fn offline_xsd_compiler_enforces_named_types_refs_restrictions_max_occurs_and_un
     </xs:complexType>
   </xs:element>
 </xs:schema>"#;
-    let choice_schema = compile_raw_xsd_bytes(choice_xsd).map_err(|e| e.to_string())?;
-    let mut choice_cat = XsdCatalogPack::default();
-    choice_cat
-        .schemas
-        .insert("CHOICE@1.0".to_owned(), choice_schema);
-    let choice_opts = XsdValidationOptions {
-        schema_key: Some("CHOICE@1.0".to_owned()),
-        extract_cells: false,
-    };
 
-    // Valid order with one choice branch -> OK.
-    let ok_choice = br#"<?xml version="1.0" encoding="UTF-8"?><Order><Head/><Org/><Tail/></Order>"#;
-    let rep_ok =
-        validate_xml_xsd(ok_choice, &choice_cat, &choice_opts).map_err(|e| e.to_string())?;
-    assert!(rep_ok.valid);
-
-    // Missing required xs:choice (neither Org nor Person) -> status 32 CHOICE_VIOLATION!
-    let empty_choice = br#"<?xml version="1.0" encoding="UTF-8"?><Order><Head/><Tail/></Order>"#;
-    let err_empty_choice = validate_xml_xsd(empty_choice, &choice_cat, &choice_opts)
-        .err()
-        .ok_or_else(|| "missing required xs:choice branch must fail".to_owned())?;
-    assert_eq!(
-        err_empty_choice.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    // Both branches present -> status 32 CHOICE_VIOLATION!
-    let both_choice =
-        br#"<?xml version="1.0" encoding="UTF-8"?><Order><Head/><Org/><Person/><Tail/></Order>"#;
-    let err_both_choice = validate_xml_xsd(both_choice, &choice_cat, &choice_opts)
-        .err()
-        .ok_or_else(|| "multiple mutually exclusive xs:choice branches must fail".to_owned())?;
-    assert_eq!(
-        err_both_choice.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    // Parent sequence out-of-order (Tail before Org) MUST STILL fail despite nested xs:choice!
-    let bad_seq = br#"<?xml version="1.0" encoding="UTF-8"?><Order><Head/><Tail/><Org/></Order>"#;
-    let err_bad_seq = validate_xml_xsd(bad_seq, &choice_cat, &choice_opts)
-        .err()
-        .ok_or_else(|| "out-of-order sibling after nested xs:choice must fail".to_owned())?;
-    assert_eq!(
-        err_bad_seq.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    // Missing required sibling Head MUST STILL fail despite nested xs:choice!
-    let missing_head = br#"<?xml version="1.0" encoding="UTF-8"?><Order><Org/><Tail/></Order>"#;
-    let err_missing_head = validate_xml_xsd(missing_head, &choice_cat, &choice_opts)
-        .err()
-        .ok_or_else(|| {
-            "missing required sibling alongside nested xs:choice must fail".to_owned()
-        })?;
-    assert_eq!(
-        err_missing_head.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    // Top-level required xs:choice with completely empty element -> status 32!
-    let top_choice_xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-  <xs:element name="Pick">
-    <xs:complexType>
-      <xs:choice>
-        <xs:element name="Left"/>
-        <xs:element name="Right"/>
-      </xs:choice>
-    </xs:complexType>
-  </xs:element>
-</xs:schema>"#;
-    let top_schema = compile_raw_xsd_bytes(top_choice_xsd).map_err(|e| e.to_string())?;
-    let mut top_cat = XsdCatalogPack::default();
-    top_cat.schemas.insert("TOP@1.0".to_owned(), top_schema);
-    let top_opts = XsdValidationOptions {
-        schema_key: Some("TOP@1.0".to_owned()),
-        extract_cells: false,
-    };
-    let err_top_empty = validate_xml_xsd(b"<?xml version=\"1.0\"?><Pick/>", &top_cat, &top_opts)
-        .err()
-        .ok_or_else(|| "empty element must fail required top-level xs:choice".to_owned())?;
-    assert_eq!(
-        err_top_empty.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    // Round 3 Major 2: xs:choice with maxOccurs="1" whose selected branch allows maxOccurs="2"
-    // MUST accept two <A/> elements in a row while still rejecting <A/><A/><A/> and <A/><B/>.
-    let repeat_branch_xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-  <xs:element name="PickRepeat">
-    <xs:complexType>
-      <xs:choice minOccurs="1" maxOccurs="1">
-        <xs:element name="A" type="xs:string" minOccurs="1" maxOccurs="2"/>
-        <xs:element name="B" type="xs:string" minOccurs="1" maxOccurs="1"/>
-      </xs:choice>
-    </xs:complexType>
-  </xs:element>
-</xs:schema>"#;
-    let rep_schema = compile_raw_xsd_bytes(repeat_branch_xsd).map_err(|e| e.to_string())?;
-    let mut rep_cat = XsdCatalogPack::default();
-    rep_cat
-        .schemas
-        .insert("PICK_REPEAT@1.0".to_owned(), rep_schema);
-    let rep_opts = XsdValidationOptions {
-        schema_key: Some("PICK_REPEAT@1.0".to_owned()),
-        extract_cells: false,
-    };
-
-    let two_a = validate_xml_xsd(
-        b"<?xml version=\"1.0\"?><PickRepeat><A>1</A><A>2</A></PickRepeat>",
-        &rep_cat,
-        &rep_opts,
+    let ok = Libxml2XsdValidator::validate_with_xsd_bytes(
+        br#"<?xml version="1.0" encoding="UTF-8"?><Order><Head/><Org/><Tail/></Order>"#,
+        xsd,
+        "CHOICE",
     )
-    .map_err(|e| e.to_string())?;
-    assert!(two_a.valid);
+    .map_err(|e| e.detail)?;
+    assert!(ok.valid);
 
-    let three_a = validate_xml_xsd(
-        b"<?xml version=\"1.0\"?><PickRepeat><A>1</A><A>2</A><A>3</A></PickRepeat>",
-        &rep_cat,
-        &rep_opts,
-    )
-    .err()
-    .ok_or_else(|| "three <A/> elements must violate branch maxOccurs=2".to_owned())?;
-    assert_eq!(
-        three_a.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    let mixed_ab = validate_xml_xsd(
-        b"<?xml version=\"1.0\"?><PickRepeat><A>1</A><B>2</B></PickRepeat>",
-        &rep_cat,
-        &rep_opts,
-    )
-    .err()
-    .ok_or_else(|| "mixing <A/> and <B/> must violate choice maxOccurs=1".to_owned())?;
-    assert_eq!(
-        mixed_ab.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    // Round 4 Major: xs:choice with maxOccurs="2" whose branch A allows maxOccurs="2"
-    // MUST account for child order so <A/><A/><B/> passes (2 selections: [A,A] + [B])
-    // while <A/><B/><A/> is rejected (3 selections: [A] + [B] + [A] > maxOccurs=2).
-    let ordered_choice_xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-  <xs:element name="PickOrdered">
-    <xs:complexType>
-      <xs:choice minOccurs="1" maxOccurs="2">
-        <xs:element name="A" type="xs:string" minOccurs="1" maxOccurs="2"/>
-        <xs:element name="B" type="xs:string" minOccurs="1" maxOccurs="1"/>
-      </xs:choice>
-    </xs:complexType>
-  </xs:element>
-</xs:schema>"#;
-    let ord_schema = compile_raw_xsd_bytes(ordered_choice_xsd).map_err(|e| e.to_string())?;
-    let mut ord_cat = XsdCatalogPack::default();
-    ord_cat
-        .schemas
-        .insert("PICK_ORDERED@1.0".to_owned(), ord_schema);
-    let ord_opts = XsdValidationOptions {
-        schema_key: Some("PICK_ORDERED@1.0".to_owned()),
-        extract_cells: false,
-    };
-
-    let aab_ok = validate_xml_xsd(
-        b"<?xml version=\"1.0\"?><PickOrdered><A>1</A><A>2</A><B>3</B></PickOrdered>",
-        &ord_cat,
-        &ord_opts,
-    )
-    .map_err(|e| e.to_string())?;
-    assert!(aab_ok.valid);
-
-    let aba_err = validate_xml_xsd(
-        b"<?xml version=\"1.0\"?><PickOrdered><A>1</A><B>2</B><A>3</A></PickOrdered>",
-        &ord_cat,
-        &ord_opts,
-    )
-    .err()
-    .ok_or_else(|| {
-        "interleaved <A/><B/><A/> must count as 3 selections and violate choice maxOccurs=2"
-            .to_owned()
-    })?;
-    assert_eq!(
-        aba_err.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    let aba_report = validate_xml_xsd_with_report(
-        b"<?xml version=\"1.0\"?><PickOrdered><A>1</A><B>2</B><A>3</A></PickOrdered>",
-        &ord_cat,
-        &ord_opts,
-    )
-    .map_err(|e| e.to_string())?;
-    assert!(!aba_report.valid);
-    assert!(
-        aba_report
-            .violations
-            .iter()
-            .any(|v| v.code == "CHOICE_VIOLATION"),
-        "expected CHOICE_VIOLATION for interleaved <A/><B/><A/>, got: {:?}",
-        aba_report.violations
-    );
-
-    // Round 5 Major: composite xs:sequence branch inside xs:choice with maxOccurs="2"
-    // MUST respect element order within the branch so after <B/> a following <A/> starts
-    // a new selection of the same branch:
-    // - <A/><A/><B/><A/><B/> => 2 selections ([A,A,B] + [A,B]) => valid
-    // - <A/><B/><A/><B/><A/> => 3 selections ([A,B] + [A,B] + [A]) => rejected (CHOICE_VIOLATION)
-    let seq_branch_choice_xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-  <xs:element name="PickSeqBranch">
-    <xs:complexType>
-      <xs:choice minOccurs="1" maxOccurs="2">
-        <xs:sequence>
-          <xs:element name="A" type="xs:string" minOccurs="1" maxOccurs="2"/>
-          <xs:element name="B" type="xs:string" minOccurs="0" maxOccurs="1"/>
-        </xs:sequence>
-        <xs:element name="C" type="xs:string" minOccurs="1" maxOccurs="1"/>
-      </xs:choice>
-    </xs:complexType>
-  </xs:element>
-</xs:schema>"#;
-    let seq_branch_schema =
-        compile_raw_xsd_bytes(seq_branch_choice_xsd).map_err(|e| e.to_string())?;
-    let mut seq_branch_cat = XsdCatalogPack::default();
-    seq_branch_cat
-        .schemas
-        .insert("PICK_SEQ_BRANCH@1.0".to_owned(), seq_branch_schema);
-    let seq_branch_opts = XsdValidationOptions {
-        schema_key: Some("PICK_SEQ_BRANCH@1.0".to_owned()),
-        extract_cells: false,
-    };
-
-    let aabab_ok = validate_xml_xsd(
-        b"<?xml version=\"1.0\"?><PickSeqBranch><A>1</A><A>2</A><B>3</B><A>4</A><B>5</B></PickSeqBranch>",
-        &seq_branch_cat,
-        &seq_branch_opts,
-    )
-    .map_err(|e| e.to_string())?;
-    assert!(aabab_ok.valid);
-
-    let ababa_err = validate_xml_xsd(
-        b"<?xml version=\"1.0\"?><PickSeqBranch><A>1</A><B>2</B><A>3</A><B>4</B><A>5</A></PickSeqBranch>",
-        &seq_branch_cat,
-        &seq_branch_opts,
-    )
-    .err()
-    .ok_or_else(|| {
-        "composite sequence branch <A/><B/><A/><B/><A/> must count as 3 selections and violate choice maxOccurs=2"
-            .to_owned()
-    })?;
-    assert_eq!(
-        ababa_err.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    let ababa_report = validate_xml_xsd_with_report(
-        b"<?xml version=\"1.0\"?><PickSeqBranch><A>1</A><B>2</B><A>3</A><B>4</B><A>5</A></PickSeqBranch>",
-        &seq_branch_cat,
-        &seq_branch_opts,
-    )
-    .map_err(|e| e.to_string())?;
-    assert!(!ababa_report.valid);
-    assert!(
-        ababa_report
-            .violations
-            .iter()
-            .any(|v| v.code == "CHOICE_VIOLATION"),
-        "expected CHOICE_VIOLATION for <A/><B/><A/><B/><A/>, got: {:?}",
-        ababa_report.violations
-    );
-
-    Ok(())
-}
-
-#[test]
-fn xs_choice_dp_accepts_abab_and_rejects_aabb() -> Result<(), String> {
-    let xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-  <xs:element name="Root">
-    <xs:complexType>
-      <xs:choice minOccurs="1" maxOccurs="2">
-        <xs:sequence>
-          <xs:element name="A" type="xs:string" minOccurs="1" maxOccurs="1"/>
-          <xs:element name="B" type="xs:string" minOccurs="1" maxOccurs="1"/>
-        </xs:sequence>
-        <xs:element name="C" type="xs:string" minOccurs="1" maxOccurs="1"/>
-      </xs:choice>
-    </xs:complexType>
-  </xs:element>
-</xs:schema>"#;
-    let schema = compile_raw_xsd_bytes(xsd).map_err(|e| e.to_string())?;
-    let mut catalog = XsdCatalogPack::default();
-    catalog.schemas.insert("CHOICE_ABAB@1.0".to_owned(), schema);
-    let opts = XsdValidationOptions {
-        schema_key: Some("CHOICE_ABAB@1.0".to_owned()),
-        extract_cells: false,
-    };
-
-    // A B A B => 2 valid selections ([A, B] + [A, B]) => accepted
-    let abab_ok = validate_xml_xsd(
-        b"<?xml version=\"1.0\"?><Root><A>1</A><B>2</B><A>3</A><B>4</B></Root>",
-        &catalog,
-        &opts,
-    )
-    .map_err(|e| e.to_string())?;
-    assert!(abab_ok.valid);
-
-    // A A B B => cannot be partitioned into valid [A, B] selections => rejected
-    let aabb_err = validate_xml_xsd(
-        b"<?xml version=\"1.0\"?><Root><A>1</A><A>2</A><B>3</B><B>4</B></Root>",
-        &catalog,
-        &opts,
-    )
-    .err()
-    .ok_or_else(|| "A A B B must not match choice of sequence(A[1..1], B[1..1])".to_owned())?;
-    assert_eq!(
-        aabb_err.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    let aabb_report = validate_xml_xsd_with_report(
-        b"<?xml version=\"1.0\"?><Root><A>1</A><A>2</A><B>3</B><B>4</B></Root>",
-        &catalog,
-        &opts,
-    )
-    .map_err(|e| e.to_string())?;
-    assert!(!aabb_report.valid);
-    assert!(
-        aabb_report
-            .violations
-            .iter()
-            .any(|v| v.code == "CHOICE_VIOLATION"),
-        "expected CHOICE_VIOLATION for A A B B, got: {:?}",
-        aabb_report.violations
-    );
-
-    Ok(())
-}
-
-#[test]
-fn xs_choice_sparse_dp_handles_100k_elements_without_oom_and_preserves_count_gaps()
--> Result<(), String> {
-    // 1. 100k elements with `maxOccurs="50000"` (exercises the bounded sparse DP directly) and
-    //    `maxOccurs="100000"` (previously allocated ~1.25 GiB for the dense O(N * maxOccurs) bitset).
-    let xsd_50k = br#"<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-  <xs:element name="BigRoot">
-    <xs:complexType>
-      <xs:choice minOccurs="1" maxOccurs="50000">
-        <xs:sequence>
-          <xs:element name="A" type="xs:string" minOccurs="1" maxOccurs="1"/>
-          <xs:element name="B" type="xs:string" minOccurs="1" maxOccurs="1"/>
-        </xs:sequence>
-        <xs:element name="C" type="xs:string" minOccurs="1" maxOccurs="1"/>
-      </xs:choice>
-    </xs:complexType>
-  </xs:element>
-</xs:schema>"#;
-    let schema_50k = compile_raw_xsd_bytes(xsd_50k).map_err(|e| e.to_string())?;
-    let mut catalog = XsdCatalogPack::default();
-    catalog
-        .schemas
-        .insert("BIG_CHOICE_50K@1.0".to_owned(), schema_50k);
-    let opts_50k = XsdValidationOptions {
-        schema_key: Some("BIG_CHOICE_50K@1.0".to_owned()),
-        extract_cells: false,
-    };
-
-    // 50,000 <A/><B/> pairs = 100,000 child elements -> exactly 50,000 choice selections (valid).
-    let mut ok_xml = String::with_capacity(50_000 * 14 + 64);
-    ok_xml.push_str("<?xml version=\"1.0\"?><BigRoot>");
-    for _ in 0..50_000 {
-        ok_xml.push_str("<A/><B/>");
+    for bad in [
+        br#"<?xml version="1.0" encoding="UTF-8"?><Order><Head/><Tail/></Order>"#.as_slice(),
+        br#"<?xml version="1.0" encoding="UTF-8"?><Order><Head/><Org/><Person/><Tail/></Order>"#
+            .as_slice(),
+        br#"<?xml version="1.0" encoding="UTF-8"?><Order><Head/><Tail/><Org/></Order>"#.as_slice(),
+        br#"<?xml version="1.0" encoding="UTF-8"?><Order><Org/><Tail/></Order>"#.as_slice(),
+    ] {
+        let rep = Libxml2XsdValidator::validate_with_xsd_bytes(bad, xsd, "CHOICE")
+            .map_err(|e| e.detail)?;
+        assert!(
+            !rep.valid,
+            "expected invalid XML under xs:choice/xs:sequence"
+        );
     }
-    ok_xml.push_str("</BigRoot>");
-    let rep_50k =
-        validate_xml_xsd(ok_xml.as_bytes(), &catalog, &opts_50k).map_err(|e| e.to_string())?;
-    assert!(rep_50k.valid);
-
-    // 50,001 <A/><B/> pairs = 100,002 child elements -> 50,001 selections > maxOccurs=50000 (rejected).
-    let mut over_xml = String::with_capacity(50_001 * 14 + 64);
-    over_xml.push_str("<?xml version=\"1.0\"?><BigRoot>");
-    for _ in 0..50_001 {
-        over_xml.push_str("<A/><B/>");
-    }
-    over_xml.push_str("</BigRoot>");
-    let err_over = validate_xml_xsd(over_xml.as_bytes(), &catalog, &opts_50k)
-        .err()
-        .ok_or_else(|| "50,001 selections must exceed maxOccurs=50000".to_owned())?;
-    assert_eq!(
-        err_over.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    // 100,000 <A/> elements with maxOccurs="100000" (would be 1.25 GiB with dense N * maxOccurs).
-    let xsd_100k = br#"<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-  <xs:element name="BigSingle">
-    <xs:complexType>
-      <xs:choice minOccurs="1" maxOccurs="100000">
-        <xs:element name="A" type="xs:string" minOccurs="1" maxOccurs="1"/>
-        <xs:element name="B" type="xs:string" minOccurs="1" maxOccurs="1"/>
-      </xs:choice>
-    </xs:complexType>
-  </xs:element>
-</xs:schema>"#;
-    let schema_100k = compile_raw_xsd_bytes(xsd_100k).map_err(|e| e.to_string())?;
-    catalog
-        .schemas
-        .insert("BIG_CHOICE_100K@1.0".to_owned(), schema_100k);
-    let opts_100k = XsdValidationOptions {
-        schema_key: Some("BIG_CHOICE_100K@1.0".to_owned()),
-        extract_cells: false,
-    };
-    let mut xml_100k = String::with_capacity(100_000 * 4 + 64);
-    xml_100k.push_str("<?xml version=\"1.0\"?><BigSingle>");
-    for _ in 0..100_000 {
-        xml_100k.push_str("<A/>");
-    }
-    xml_100k.push_str("</BigSingle>");
-    let rep_100k =
-        validate_xml_xsd(xml_100k.as_bytes(), &catalog, &opts_100k).map_err(|e| e.to_string())?;
-    assert!(rep_100k.valid);
-
-    // 2. Non-contiguous reachable count gap: for `<A/><B/><C/>`, reachable counts are {1, 3} (no 2).
-    //    `minOccurs="2" maxOccurs="2"` MUST reject, while `minOccurs="1" maxOccurs="2"` MUST accept.
-    let xsd_gap_exact2 = br#"<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-  <xs:element name="Gap">
-    <xs:complexType>
-      <xs:choice minOccurs="2" maxOccurs="2">
-        <xs:sequence>
-          <xs:element name="A" type="xs:string"/>
-          <xs:element name="B" type="xs:string"/>
-          <xs:element name="C" type="xs:string"/>
-        </xs:sequence>
-        <xs:element name="A" type="xs:string"/>
-        <xs:element name="B" type="xs:string"/>
-        <xs:element name="C" type="xs:string"/>
-      </xs:choice>
-    </xs:complexType>
-  </xs:element>
-</xs:schema>"#;
-    let schema_gap2 = compile_raw_xsd_bytes(xsd_gap_exact2).map_err(|e| e.to_string())?;
-    catalog
-        .schemas
-        .insert("GAP_EXACT_2@1.0".to_owned(), schema_gap2);
-    let gap_xml = b"<?xml version=\"1.0\"?><Gap><A/><B/><C/></Gap>";
-    let err_gap2 = validate_xml_xsd(
-        gap_xml,
-        &catalog,
-        &XsdValidationOptions {
-            schema_key: Some("GAP_EXACT_2@1.0".to_owned()),
-            extract_cells: false,
-        },
-    )
-    .err()
-    .ok_or_else(|| "reachable counts {1, 3} must not satisfy minOccurs=2 maxOccurs=2".to_owned())?;
-    assert_eq!(
-        err_gap2.ffi_status_code(),
-        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-    );
-
-    let xsd_gap_1_to_2 = br#"<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-  <xs:element name="Gap">
-    <xs:complexType>
-      <xs:choice minOccurs="1" maxOccurs="2">
-        <xs:sequence>
-          <xs:element name="A" type="xs:string"/>
-          <xs:element name="B" type="xs:string"/>
-          <xs:element name="C" type="xs:string"/>
-        </xs:sequence>
-        <xs:element name="A" type="xs:string"/>
-        <xs:element name="B" type="xs:string"/>
-        <xs:element name="C" type="xs:string"/>
-      </xs:choice>
-    </xs:complexType>
-  </xs:element>
-</xs:schema>"#;
-    let schema_gap12 = compile_raw_xsd_bytes(xsd_gap_1_to_2).map_err(|e| e.to_string())?;
-    catalog
-        .schemas
-        .insert("GAP_1_TO_2@1.0".to_owned(), schema_gap12);
-    let rep_gap12 = validate_xml_xsd(
-        gap_xml,
-        &catalog,
-        &XsdValidationOptions {
-            schema_key: Some("GAP_1_TO_2@1.0".to_owned()),
-            extract_cells: false,
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    assert!(rep_gap12.valid);
-
     Ok(())
 }
 

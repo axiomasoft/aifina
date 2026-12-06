@@ -1,0 +1,938 @@
+//! Axum 0.8 router, `ApiState`, default in-memory `FileCustodyPort` / `CommandBus` / `SemanticQuery`
+//! backends, and canonical HTTP/WS/MCP route handlers.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use aifina_core::{
+    ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
+};
+use aifina_ports::{
+    BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, CustodyBlobRef, CustodyHoldMode,
+    CustodyHoldReceipt, CustodyIntegrityVerdict, CustodyPutReceipt, EntitlementMode,
+    FileCustodyPort, QueryPage, QueryRequest, SemanticQuery,
+};
+use arc_swap::ArcSwap;
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Extension, Path as AxumPath, State, WebSocketUpgrade};
+use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
+use axum::http::{HeaderMap, Response, StatusCode, Uri};
+use axum::middleware::from_fn_with_state;
+use axum::routing::{any, get, post};
+use ed25519_dalek::VerifyingKey;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
+
+use crate::idempotency::{
+    IdempotencyCoordinator, StoredReceiptOutcome, StreamingArtifactDescriptor,
+    parse_single_byte_range,
+};
+use crate::mcp::{McpJsonRpcRequest, dispatch_stateless_mcp};
+use crate::middleware::{
+    DEFAULT_REQUEST_DEADLINE_SECS, KillSwitchSnapshot, MAX_HTTP_BODY_BYTES, PipelineRequestContext,
+    current_epoch_secs, nine_barrier_pipeline,
+};
+use crate::openapi::{
+    HealthResponseDto, ReadinessResponseDto, WsTicketResponseDto, build_canonical_openapi_document,
+};
+use crate::wire::{
+    JtiReplayStore, ResponseMeta, SuccessEnvelope, jcs_json_response, jcs_problem_response,
+};
+use crate::ws::{WS_INTENTS_SUBPROTOCOL, WsIntentHub, handle_ws_intents_upgrade};
+
+/// Authenticated OAuth 2.1 Bearer session descriptor stored in [`ApiState`].
+#[derive(Debug, Clone)]
+pub struct BearerSession {
+    /// Control-plane tenant ID.
+    pub tenant_id: TenantId,
+    /// Active organization ID.
+    pub org_id: OrgId,
+    /// Authenticated actor ID.
+    pub actor_id: ActorId,
+    /// Actor classification (`Human`, `Ai`, `Service`).
+    pub actor_kind: ActorKind,
+    /// Session ID.
+    pub session_id: SessionId,
+    /// Single active role ID (`|active_persona| == 1`).
+    pub active_role_id: String,
+    /// Session policy epoch.
+    pub policy_epoch: u64,
+    /// Session staff epoch.
+    pub staff_epoch: u64,
+}
+
+/// Runtime configuration for `aifina-api` (`enable_migrations` MUST be `false` on worker pools!).
+#[derive(Debug, Clone)]
+pub struct ApiConfig {
+    /// Worker pool migration guard (strictly `false` in production workers, `P1.5 §3.3`).
+    pub enable_migrations: bool,
+    /// Hard streaming HTTP body cap (`4 MiB`).
+    pub max_body_bytes: usize,
+    /// Request deadline in milliseconds (default `25_000 ms`).
+    pub request_deadline_ms: u64,
+    /// Optional custom idempotency lease TTL in seconds (default `30 s`).
+    pub lease_ttl_secs: Option<i64>,
+    /// Per-org WebSocket `RingBuffer` capacity.
+    pub ws_ring_capacity: usize,
+}
+
+impl Default for ApiConfig {
+    fn default() -> Self {
+        Self {
+            enable_migrations: false,
+            max_body_bytes: MAX_HTTP_BODY_BYTES,
+            request_deadline_ms: DEFAULT_REQUEST_DEADLINE_SECS * 1000,
+            lease_ttl_secs: None,
+            ws_ring_capacity: 64,
+        }
+    }
+}
+
+/// Shared application state powering `aifina-api`.
+pub struct ApiState {
+    /// Runtime configuration (`enable_migrations = false`).
+    pub config: ApiConfig,
+    /// Readiness flag flipped to `false` on shutdown (`GET /readyz` -> `503`).
+    pub ready: AtomicBool,
+    /// Active in-flight transaction counter drained during `GracefulShutdown`.
+    pub active_tx_count: AtomicU64,
+    /// Lock-free Kill-Switch snapshot (`< 5 ms` Barrier 7).
+    pub kill_switch: ArcSwap<KillSwitchSnapshot>,
+    /// `cmd_receipt` idempotency coordinator (`TX1` + `TX2` CAS).
+    pub idempotency: IdempotencyCoordinator,
+    /// WebSocket `/ws/v1/intents` ticket & `RingBuffer` hub.
+    pub ws_hub: Arc<WsIntentHub>,
+    /// Anti-replay 60s JTI store for `X-Flex-Sibling-Token`.
+    pub jti_replay_store: JtiReplayStore,
+    /// Trusted Ed25519 keys for `X-Flex-Sibling-Token`.
+    pub sibling_verifying_keys: HashMap<String, VerifyingKey>,
+    /// Trusted Ed25519 keys for `X-Axioma-Wire-Signature`.
+    pub wire_verifying_keys: HashMap<String, VerifyingKey>,
+    /// Default tenant ID for seam calls.
+    pub default_tenant_id: TenantId,
+    /// Default org ID for seam calls.
+    pub default_org_id: OrgId,
+    /// Write-side CQRS [`CommandBus`].
+    pub command_bus: Arc<dyn CommandBus>,
+    /// Read-side CQRS [`SemanticQuery`].
+    pub semantic_query: Arc<dyn SemanticQuery>,
+    /// Content-addressed [`FileCustodyPort`] for `streaming_artifact` exports.
+    pub custody: Arc<dyn FileCustodyPort>,
+    bearer_sessions: Mutex<HashMap<String, BearerSession>>,
+    entitlement_modes: Mutex<HashMap<String, EntitlementMode>>,
+    policy_epochs: Mutex<HashMap<String, u64>>,
+    staff_epochs: Mutex<HashMap<String, u64>>,
+    clock_override_secs: AtomicI64,
+    /// Counter proving exactly-once TX2 business commits (for CAS tests).
+    pub committed_business_writes: AtomicU64,
+    /// Optional artificial handler delay (ms) used to test deadline/CAS/shutdown drain.
+    pub simulated_handler_delay_ms: AtomicU64,
+}
+
+impl ApiState {
+    /// Constructs an [`ApiState`] wired with default in-memory `CommandBus`, `SemanticQuery`,
+    /// and WORM `FileCustodyPort` implementations.
+    #[must_use]
+    pub fn new(config: ApiConfig, shutdown_token: CancellationToken) -> Self {
+        let ws_hub = Arc::new(WsIntentHub::new(config.ws_ring_capacity, shutdown_token));
+        Self {
+            config,
+            ready: AtomicBool::new(true),
+            active_tx_count: AtomicU64::new(0),
+            kill_switch: ArcSwap::from_pointee(KillSwitchSnapshot::default()),
+            idempotency: IdempotencyCoordinator::new(),
+            ws_hub,
+            jti_replay_store: JtiReplayStore::default(),
+            sibling_verifying_keys: HashMap::new(),
+            wire_verifying_keys: HashMap::new(),
+            default_tenant_id: TenantId::from_parts(1_700_000_000_000, 0, 1),
+            default_org_id: OrgId::from_parts(1_700_000_000_000, 0, 1),
+            command_bus: Arc::new(DefaultInMemoryCommandBus),
+            semantic_query: Arc::new(DefaultInMemorySemanticQuery),
+            custody: Arc::new(InMemoryFileCustody::default()),
+            bearer_sessions: Mutex::new(HashMap::new()),
+            entitlement_modes: Mutex::new(HashMap::new()),
+            policy_epochs: Mutex::new(HashMap::new()),
+            staff_epochs: Mutex::new(HashMap::new()),
+            clock_override_secs: AtomicI64::new(-1),
+            committed_business_writes: AtomicU64::new(0),
+            simulated_handler_delay_ms: AtomicU64::new(0),
+        }
+    }
+
+    /// Registers an authenticated OAuth 2.1 Bearer token session.
+    pub fn register_bearer_session(&self, token: impl Into<String>, session: BearerSession) {
+        if let Ok(mut guard) = self.policy_epochs.lock() {
+            guard
+                .entry(session.org_id.to_string())
+                .or_insert(session.policy_epoch);
+        }
+        if let Ok(mut guard) = self.staff_epochs.lock() {
+            guard
+                .entry(session.actor_id.to_string())
+                .or_insert(session.staff_epoch);
+        }
+        if let Ok(mut guard) = self.bearer_sessions.lock() {
+            guard.insert(token.into(), session);
+        }
+    }
+
+    /// Looks up a Bearer session by raw token string.
+    #[must_use]
+    pub fn lookup_bearer_session(&self, token: &str) -> Option<BearerSession> {
+        self.bearer_sessions
+            .lock()
+            .ok()
+            .and_then(|g| g.get(token).cloned())
+    }
+
+    /// Sets the 5-state `.axlic` [`EntitlementMode`] for `org_id`.
+    pub fn set_entitlement_mode(&self, org_id: &OrgId, mode: EntitlementMode) {
+        if let Ok(mut g) = self.entitlement_modes.lock() {
+            g.insert(org_id.to_string(), mode);
+        }
+    }
+
+    /// Returns the active [`EntitlementMode`] for `org_id` (defaults to `Active`).
+    #[must_use]
+    pub fn entitlement_mode_for(&self, org_id: &OrgId) -> EntitlementMode {
+        self.entitlement_modes
+            .lock()
+            .ok()
+            .and_then(|g| g.get(org_id.as_str()).copied())
+            .unwrap_or(EntitlementMode::Active)
+    }
+
+    /// Atomically updates the lock-free Kill-Switch snapshot (`< 5 ms` Barrier 7).
+    pub fn set_kill_switch(&self, snapshot: KillSwitchSnapshot) {
+        self.kill_switch.store(Arc::new(snapshot));
+    }
+
+    /// Sets the active `policy_epoch` for `org_id`.
+    pub fn set_policy_epoch(&self, org_id: &OrgId, epoch: u64) {
+        if let Ok(mut g) = self.policy_epochs.lock() {
+            g.insert(org_id.to_string(), epoch);
+        }
+    }
+
+    /// Returns the active `policy_epoch` for `org_id` (defaults to `1`).
+    #[must_use]
+    pub fn current_policy_epoch(&self, org_id: &OrgId) -> u64 {
+        self.policy_epochs
+            .lock()
+            .ok()
+            .and_then(|g| g.get(org_id.as_str()).copied())
+            .unwrap_or(1)
+    }
+
+    /// Increments `staff_epoch` for `actor_id` and instantly disconnects all active WS sessions!
+    pub fn bump_staff_epoch(&self, actor_id: &ActorId) -> u64 {
+        let new_epoch = if let Ok(mut g) = self.staff_epochs.lock() {
+            let entry = g.entry(actor_id.to_string()).or_insert(1);
+            *entry = entry.saturating_add(1);
+            *entry
+        } else {
+            2
+        };
+        self.ws_hub.bump_staff_epoch(actor_id, new_epoch);
+        new_epoch
+    }
+
+    /// Returns active `staff_epoch` for `actor_id` (defaults to `1`).
+    #[must_use]
+    pub fn current_staff_epoch(&self, actor_id: &ActorId) -> u64 {
+        self.staff_epochs
+            .lock()
+            .ok()
+            .and_then(|g| g.get(actor_id.as_str()).copied())
+            .unwrap_or(1)
+    }
+
+    /// Overrides the wall clock (in Unix epoch seconds) for deterministic TTL/lease tests.
+    pub fn set_clock_override_epoch_secs(&self, epoch_secs: Option<i64>) {
+        self.clock_override_secs
+            .store(epoch_secs.unwrap_or(-1), Ordering::Release);
+    }
+
+    /// Returns the overridden clock value when active.
+    #[must_use]
+    pub fn clock_override_epoch_secs(&self) -> Option<i64> {
+        let v = self.clock_override_secs.load(Ordering::Acquire);
+        (v >= 0).then_some(v)
+    }
+
+    /// Flips `/readyz` readiness flag (`false` -> `503 Service Unavailable`).
+    pub fn set_ready(&self, ready: bool) {
+        self.ready.store(ready, Ordering::Release);
+    }
+
+    /// Returns current readiness status.
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+}
+
+/// Builds the complete hardened Axum 0.8 router with the strictly ordered 9-Barrier pipeline.
+pub fn build_router(state: Arc<ApiState>) -> Router {
+    Router::new()
+        .route("/healthz", get(handle_healthz))
+        .route("/readyz", get(handle_readyz))
+        .route("/api/v1/openapi.json", get(handle_openapi_json))
+        .route("/mcp/v1", any(handle_mcp_v1))
+        .route("/api/v1/personas/ws-ticket", post(handle_issue_ws_ticket))
+        .route("/ws/v1/intents", get(handle_ws_intents))
+        .route("/api/v1/org/current", get(handle_org_current))
+        .route("/api/v1/org/switch", post(handle_org_switch))
+        .route(
+            "/api/v1/ledger/manual-operations",
+            post(handle_post_manual_memo),
+        )
+        .route(
+            "/api/v1/ledger/entries/{entryId}/red-storno",
+            post(handle_red_storno),
+        )
+        .route(
+            "/api/v1/bank/payment-orders/{orderId}/push-draft",
+            post(handle_push_payment_draft),
+        )
+        .route("/api/v1/reports/export/xlsx", post(handle_export_xlsx))
+        .route(
+            "/api/v1/seams/finbridge/wakeup",
+            post(handle_finbridge_wakeup),
+        )
+        .route(
+            "/api/v1/seams/flexcrm/deals/{dealUuid}/invoices",
+            get(handle_flexcrm_deal_invoices),
+        )
+        .layer(from_fn_with_state(
+            Arc::clone(&state),
+            nine_barrier_pipeline,
+        ))
+        .with_state(state)
+}
+
+async fn handle_healthz() -> Response<Body> {
+    jcs_json_response(
+        StatusCode::OK,
+        &HealthResponseDto {
+            status: "ok".to_owned(),
+            service: "aifina-server".to_owned(),
+        },
+        &[],
+    )
+}
+
+async fn handle_readyz(State(state): State<Arc<ApiState>>) -> Response<Body> {
+    if state.is_ready() {
+        jcs_json_response(
+            StatusCode::OK,
+            &ReadinessResponseDto {
+                ready: true,
+                enable_migrations: state.config.enable_migrations,
+                wasm_ready: true,
+            },
+            &[],
+        )
+    } else {
+        jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "server is shutting down or not ready",
+            )
+            .with_status(503),
+        )
+    }
+}
+
+async fn handle_openapi_json() -> Response<Body> {
+    let doc = build_canonical_openapi_document();
+    jcs_json_response(StatusCode::OK, &doc, &[])
+}
+
+async fn handle_mcp_v1(Extension(pctx): Extension<PipelineRequestContext>) -> Response<Body> {
+    let req: McpJsonRpcRequest = match serde_json::from_value(pctx.parsed_body) {
+        Ok(r) => r,
+        Err(e) => {
+            return jcs_problem_response(&ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                format!("invalid JSON-RPC 2.0 MCP payload: {e}"),
+            ));
+        }
+    };
+    dispatch_stateless_mcp(&pctx.tenant_ctx, req)
+}
+
+async fn handle_issue_ws_ticket(
+    State(state): State<Arc<ApiState>>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    let now = current_epoch_secs(&state);
+    let ctx = &pctx.tenant_ctx;
+    match state.ws_hub.issue_ticket(
+        ctx.org_id.clone(),
+        ctx.actor_id.clone(),
+        ctx.session_id.clone(),
+        ctx.staff_epoch,
+        now,
+    ) {
+        Ok((ticket, expires_at)) => {
+            let env = SuccessEnvelope {
+                data: WsTicketResponseDto {
+                    ticket,
+                    expires_at_epoch_seconds: expires_at,
+                    subprotocol: WS_INTENTS_SUBPROTOCOL.to_owned(),
+                },
+                meta: ResponseMeta {
+                    request_id: ctx.correlation_id.to_string(),
+                    cmd_receipt_id: None,
+                    idempotency_replayed: false,
+                    policy_epoch: ctx.policy_epoch,
+                    next_cursor: None,
+                },
+            };
+            jcs_json_response(StatusCode::CREATED, &env, &[])
+        }
+        Err(prob) => jcs_problem_response(&prob),
+    }
+}
+
+async fn handle_ws_intents(
+    State(state): State<Arc<ApiState>>,
+    uri: Uri,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response<Body> {
+    let now = current_epoch_secs(&state);
+    let state_ref = Arc::clone(&state);
+    handle_ws_intents_upgrade(
+        &uri,
+        &headers,
+        ws,
+        Arc::clone(&state.ws_hub),
+        now,
+        move |actor| state_ref.current_staff_epoch(actor),
+    )
+}
+
+async fn handle_org_current(
+    State(state): State<Arc<ApiState>>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    let query = QueryRequest {
+        view_key: "org.current".to_owned(),
+        filters: json!({}),
+        cursor: None,
+        limit: 1,
+    };
+    match state.semantic_query.execute(&pctx.tenant_ctx, query).await {
+        Ok(page) => {
+            let env = SuccessEnvelope {
+                data: page.data,
+                meta: ResponseMeta {
+                    request_id: pctx.tenant_ctx.correlation_id.to_string(),
+                    cmd_receipt_id: None,
+                    idempotency_replayed: false,
+                    policy_epoch: pctx.tenant_ctx.policy_epoch,
+                    next_cursor: page.next_cursor,
+                },
+            };
+            jcs_json_response(StatusCode::OK, &env, &[])
+        }
+        Err(prob) => jcs_problem_response(&prob),
+    }
+}
+
+async fn handle_org_switch(
+    State(state): State<Arc<ApiState>>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    dispatch_idempotent_command(state, pctx, "org.switch", StatusCode::OK, |body| {
+        json!({
+            "switched": true,
+            "targetOrgId": body.get("orgId").or_else(|| body.get("org_id")).cloned().unwrap_or(Value::Null),
+        })
+    })
+    .await
+}
+
+async fn handle_post_manual_memo(
+    State(state): State<Arc<ApiState>>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    dispatch_idempotent_command(
+        state,
+        pctx,
+        "ledger.post_manual_memo",
+        StatusCode::CREATED,
+        |body| {
+            json!({
+                "entryId": aifina_core::JournalEntryId::generate().to_string(),
+                "bookCode": body.get("bookCode").cloned().unwrap_or_else(|| json!("RSBU")),
+                "accepted": true,
+            })
+        },
+    )
+    .await
+}
+
+async fn handle_red_storno(
+    State(state): State<Arc<ApiState>>,
+    AxumPath(entry_id): AxumPath<String>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    dispatch_idempotent_command(
+        state,
+        pctx,
+        "ledger.red_storno",
+        StatusCode::CREATED,
+        move |_body| {
+            json!({
+                "reversedEntryId": entry_id,
+                "stornoEntryId": aifina_core::JournalEntryId::generate().to_string(),
+                "isRedStorno": true,
+            })
+        },
+    )
+    .await
+}
+
+async fn handle_push_payment_draft(
+    State(state): State<Arc<ApiState>>,
+    AxumPath(order_id): AxumPath<String>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    dispatch_idempotent_command(
+        state,
+        pctx,
+        "bank.push_payment_order_draft",
+        StatusCode::CREATED,
+        move |_body| {
+            json!({
+                "orderId": order_id,
+                "bankStatus": "for-sign",
+                "autoDebit": false,
+            })
+        },
+    )
+    .await
+}
+
+async fn handle_finbridge_wakeup(
+    State(state): State<Arc<ApiState>>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    dispatch_idempotent_command(
+        state,
+        pctx,
+        "seams.finbridge.wakeup",
+        StatusCode::OK,
+        |body| {
+            json!({
+                "acknowledged": true,
+                "cursorSeq": body.get("cursorSeq").cloned().unwrap_or_else(|| json!("0")),
+            })
+        },
+    )
+    .await
+}
+
+async fn handle_flexcrm_deal_invoices(
+    AxumPath(deal_uuid): AxumPath<String>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    let env = SuccessEnvelope {
+        data: json!({
+            "dealUuid": deal_uuid,
+            "orgId": pctx.tenant_ctx.org_id.to_string(),
+            "role": pctx.tenant_ctx.active_role_id,
+            "invoices": [],
+        }),
+        meta: ResponseMeta {
+            request_id: pctx.tenant_ctx.correlation_id.to_string(),
+            cmd_receipt_id: None,
+            idempotency_replayed: false,
+            policy_epoch: pctx.tenant_ctx.policy_epoch,
+            next_cursor: None,
+        },
+    };
+    jcs_json_response(StatusCode::OK, &env, &[])
+}
+
+async fn handle_export_xlsx(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    let Some(claim) = pctx.idempotency_claim.clone() else {
+        return jcs_problem_response(&ProblemDetails::from_code(
+            "aifina.idempotency.key_missing",
+            "Idempotency-Key required for streaming_artifact export",
+        ));
+    };
+    state.active_tx_count.fetch_add(1, Ordering::AcqRel);
+    let title = pctx
+        .parsed_body
+        .get("sheetTitle")
+        .and_then(Value::as_str)
+        .unwrap_or("Report");
+    let artifact_bytes = format!(
+        "AIFINA_XLSX_ARTIFACT_V1:{}:{title}:0123456789ABCDEF",
+        pctx.tenant_ctx.org_id
+    )
+    .into_bytes();
+    let content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    let put_res = state
+        .custody
+        .put_immutable_blob(
+            &pctx.tenant_ctx.org_id,
+            &artifact_bytes,
+            content_type,
+            &claim.idempotency_key,
+        )
+        .await;
+    let put = match put_res {
+        Ok(p) => p,
+        Err(prob) => {
+            state.idempotency.release_lease(
+                pctx.tenant_ctx.org_id.as_str(),
+                &claim.command_key,
+                &claim.idempotency_key,
+                &claim.lease_token,
+            );
+            state.active_tx_count.fetch_sub(1, Ordering::AcqRel);
+            return jcs_problem_response(&prob);
+        }
+    };
+
+    let desc = StreamingArtifactDescriptor {
+        blob_ref: put.blob_ref,
+        sha256: put.sha256_hex,
+        content_length: put.size_bytes,
+        content_type: content_type.to_owned(),
+        pinned_watermark: format!("wm_{}", pctx.tenant_ctx.policy_epoch),
+    };
+
+    if let Err(prob) = state.idempotency.commit_cas(
+        pctx.tenant_ctx.org_id.as_str(),
+        &claim.command_key,
+        &claim.idempotency_key,
+        &claim.lease_token,
+        StoredReceiptOutcome::StreamingArtifact(desc.clone()),
+    ) {
+        state.active_tx_count.fetch_sub(1, Ordering::AcqRel);
+        return jcs_problem_response(&prob);
+    }
+    state.active_tx_count.fetch_sub(1, Ordering::AcqRel);
+
+    if let Some(rh) = headers.get(RANGE).and_then(|v| v.to_str().ok())
+        && let Some((start, end)) = parse_single_byte_range(rh, desc.content_length)
+    {
+        let start_u = usize::try_from(start).unwrap_or(0);
+        let end_u = usize::try_from(end).unwrap_or(0);
+        let slice = artifact_bytes[start_u..=end_u].to_vec();
+        return Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(CONTENT_TYPE, content_type)
+            .header(ACCEPT_RANGES, "bytes")
+            .header(
+                CONTENT_RANGE,
+                format!("bytes {start}-{end}/{}", desc.content_length),
+            )
+            .header(CONTENT_LENGTH, slice.len().to_string())
+            .header("X-Idempotency-Replayed", "false")
+            .header("X-Pinned-Watermark", &desc.pinned_watermark)
+            .header("X-Artifact-Sha256", &desc.sha256)
+            .body(Body::from(slice))
+            .unwrap_or_else(|_| Response::new(Body::empty()));
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, content_type)
+        .header(ACCEPT_RANGES, "bytes")
+        .header(CONTENT_LENGTH, artifact_bytes.len().to_string())
+        .header("X-Idempotency-Replayed", "false")
+        .header("X-Pinned-Watermark", &desc.pinned_watermark)
+        .header("X-Artifact-Sha256", &desc.sha256)
+        .body(Body::from(artifact_bytes))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+async fn dispatch_idempotent_command<F>(
+    state: Arc<ApiState>,
+    pctx: PipelineRequestContext,
+    logical_cmd: &str,
+    success_status: StatusCode,
+    build_data: F,
+) -> Response<Body>
+where
+    F: FnOnce(&Value) -> Value,
+{
+    let Some(claim) = pctx.idempotency_claim.clone() else {
+        return jcs_problem_response(&ProblemDetails::from_code(
+            "aifina.idempotency.key_missing",
+            "missing idempotency lease claim",
+        ));
+    };
+
+    state.active_tx_count.fetch_add(1, Ordering::AcqRel);
+    let delay_ms = state.simulated_handler_delay_ms.load(Ordering::Acquire);
+    if delay_ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+    }
+
+    let cmd_env = CommandEnvelope {
+        command_key: logical_cmd.to_owned(),
+        idempotency_key: claim.idempotency_key.clone(),
+        payload: pctx.parsed_body.clone(),
+    };
+    let dispatch_res = state.command_bus.dispatch(&pctx.tenant_ctx, cmd_env).await;
+    if let Err(prob) = dispatch_res {
+        state.idempotency.release_lease(
+            pctx.tenant_ctx.org_id.as_str(),
+            &claim.command_key,
+            &claim.idempotency_key,
+            &claim.lease_token,
+        );
+        state.active_tx_count.fetch_sub(1, Ordering::AcqRel);
+        return jcs_problem_response(&prob);
+    }
+
+    let data = build_data(&pctx.parsed_body);
+    let commit_res = state.idempotency.commit_cas(
+        pctx.tenant_ctx.org_id.as_str(),
+        &claim.command_key,
+        &claim.idempotency_key,
+        &claim.lease_token,
+        StoredReceiptOutcome::UnaryJson {
+            status_code: success_status.as_u16(),
+            data: data.clone(),
+        },
+    );
+    state.active_tx_count.fetch_sub(1, Ordering::AcqRel);
+
+    match commit_res {
+        Ok(receipt_id) => {
+            // Only count a business write when TX2 CAS succeeded (rowcount == 1)!
+            state
+                .committed_business_writes
+                .fetch_add(1, Ordering::AcqRel);
+            let env = SuccessEnvelope {
+                data,
+                meta: ResponseMeta {
+                    request_id: pctx.tenant_ctx.correlation_id.to_string(),
+                    cmd_receipt_id: Some(receipt_id.to_string()),
+                    idempotency_replayed: false,
+                    policy_epoch: pctx.tenant_ctx.policy_epoch,
+                    next_cursor: None,
+                },
+            };
+            jcs_json_response(success_status, &env, &[])
+        }
+        Err(prob) => jcs_problem_response(&prob),
+    }
+}
+
+/// Default in-memory [`CommandBus`] validating CQRS wiring.
+struct DefaultInMemoryCommandBus;
+
+impl CommandBus for DefaultInMemoryCommandBus {
+    fn dispatch<'a>(
+        &'a self,
+        _ctx: &'a TenantCtx,
+        cmd: CommandEnvelope,
+    ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+        Box::pin(async move {
+            Ok(CommandReceipt {
+                cmd_receipt_id: CommandReceiptId::generate(),
+                status_code: 201,
+                data: cmd.payload,
+                idempotency_replayed: false,
+            })
+        })
+    }
+}
+
+/// Default in-memory [`SemanticQuery`] validating CQRS read wiring.
+struct DefaultInMemorySemanticQuery;
+
+impl SemanticQuery for DefaultInMemorySemanticQuery {
+    fn execute<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        query: QueryRequest,
+    ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
+        Box::pin(async move {
+            Ok(QueryPage {
+                data: json!({
+                    "orgId": ctx.org_id.to_string(),
+                    "tenantId": ctx.tenant_id.to_string(),
+                    "activeRoleId": ctx.active_role_id,
+                    "policyEpoch": ctx.policy_epoch,
+                    "viewKey": query.view_key,
+                }),
+                next_cursor: None,
+            })
+        })
+    }
+}
+
+type CustodyBlobMap = HashMap<(String, String), (Vec<u8>, String)>;
+type CustodyHoldMap = HashMap<(String, String), (CustodyHoldMode, i64)>;
+
+/// In-memory content-addressed WORM [`FileCustodyPort`] supporting `streaming_artifact` and 423 Legal Hold.
+#[derive(Default)]
+pub struct InMemoryFileCustody {
+    blobs: Mutex<CustodyBlobMap>,
+    holds: Mutex<CustodyHoldMap>,
+}
+
+impl FileCustodyPort for InMemoryFileCustody {
+    fn put_immutable_blob<'a>(
+        &'a self,
+        org_id: &'a OrgId,
+        bytes: &'a [u8],
+        _content_type: &'a str,
+        _idempotency_key: &'a str,
+    ) -> BoxFuture<'a, Result<CustodyPutReceipt, ProblemDetails>> {
+        let org = org_id.to_string();
+        let data = bytes.to_vec();
+        Box::pin(async move {
+            let sha = hex::encode(Sha256::digest(&data));
+            let blob_ref = CustodyBlobRef(format!("vault://sha256/{sha}"));
+            let size_bytes = u64::try_from(data.len()).unwrap_or(0);
+            let mut guard = self.blobs.lock().map_err(|_| {
+                ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "custody lock poisoned",
+                )
+            })?;
+            let key = (org, blob_ref.0.clone());
+            let deduplicated = guard.contains_key(&key);
+            guard.entry(key).or_insert((data, sha.clone()));
+            Ok(CustodyPutReceipt {
+                blob_ref,
+                sha256_hex: sha,
+                size_bytes,
+                deduplicated,
+            })
+        })
+    }
+
+    fn get_blob_stream<'a>(
+        &'a self,
+        org_id: &'a OrgId,
+        blob_ref: &'a CustodyBlobRef,
+        range_start: Option<u64>,
+        range_end_inclusive: Option<u64>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ProblemDetails>> {
+        let key = (org_id.to_string(), blob_ref.0.clone());
+        Box::pin(async move {
+            let guard = self.blobs.lock().map_err(|_| {
+                ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "custody lock poisoned",
+                )
+            })?;
+            let Some((data, _)) = guard.get(&key) else {
+                return Err(ProblemDetails::from_code(
+                    "aifina.resource.not_found",
+                    format!("custody blob `{}` not found", key.1),
+                ));
+            };
+            if let (Some(s), Some(e)) = (range_start, range_end_inclusive) {
+                let s_idx = usize::try_from(s).unwrap_or(0);
+                let e_idx = usize::try_from(e)
+                    .unwrap_or(0)
+                    .min(data.len().saturating_sub(1));
+                if s_idx > e_idx || s_idx >= data.len() {
+                    return Ok(Vec::new());
+                }
+                return Ok(data[s_idx..=e_idx].to_vec());
+            }
+            Ok(data.clone())
+        })
+    }
+
+    fn apply_retention_hold<'a>(
+        &'a self,
+        org_id: &'a OrgId,
+        blob_ref: &'a CustodyBlobRef,
+        mode: CustodyHoldMode,
+        retain_until_epoch_seconds: i64,
+    ) -> BoxFuture<'a, Result<CustodyHoldReceipt, ProblemDetails>> {
+        let key = (org_id.to_string(), blob_ref.0.clone());
+        let bref = blob_ref.clone();
+        Box::pin(async move {
+            let mut guard = self.holds.lock().map_err(|_| {
+                ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "custody lock poisoned",
+                )
+            })?;
+            guard.insert(key, (mode, retain_until_epoch_seconds));
+            Ok(CustodyHoldReceipt {
+                blob_ref: bref,
+                mode,
+                retain_until_epoch_seconds,
+                locked_http_423: true,
+            })
+        })
+    }
+
+    fn verify_custody_integrity<'a>(
+        &'a self,
+        org_id: &'a OrgId,
+        blob_ref: &'a CustodyBlobRef,
+    ) -> BoxFuture<'a, Result<CustodyIntegrityVerdict, ProblemDetails>> {
+        let key = (org_id.to_string(), blob_ref.0.clone());
+        let bref = blob_ref.clone();
+        Box::pin(async move {
+            let guard = self.blobs.lock().map_err(|_| {
+                ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "custody lock poisoned",
+                )
+            })?;
+            let Some((data, expected)) = guard.get(&key) else {
+                return Err(ProblemDetails::from_code(
+                    "aifina.resource.not_found",
+                    "custody blob not found",
+                ));
+            };
+            let actual = hex::encode(Sha256::digest(data));
+            Ok(CustodyIntegrityVerdict {
+                blob_ref: bref,
+                intact: actual == *expected,
+                expected_sha256_hex: expected.clone(),
+                actual_sha256_hex: actual,
+            })
+        })
+    }
+
+    fn delete_blob<'a>(
+        &'a self,
+        org_id: &'a OrgId,
+        blob_ref: &'a CustodyBlobRef,
+    ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
+        let key = (org_id.to_string(), blob_ref.0.clone());
+        Box::pin(async move {
+            if let Ok(holds) = self.holds.lock()
+                && holds.contains_key(&key)
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.archive.legal_hold_locked",
+                    format!("blob `{}` is protected by 402-FZ WORM/Legal Hold", key.1),
+                ));
+            }
+            if let Ok(mut blobs) = self.blobs.lock() {
+                blobs.remove(&key);
+            }
+            Ok(())
+        })
+    }
+}

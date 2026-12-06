@@ -1,0 +1,350 @@
+//! OpenAPI 3.1.0 specification generated via `utoipa 6` (`jiff_0_2`), strictly serialized via
+//! RFC 8785 JCS with deterministic SHA-256 `schemaHash`, `MoneyDto.minor` strictly `type: "string"`
+//! without `format`, and `x-aifina-idempotency` on every mutating operation.
+
+use aifina_core::{canonicalize_jcs_string, jcs_sha256_hex};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use utoipa::{OpenApi, ToSchema};
+
+/// Canonical wire representation of Money (`minor` strictly `type: "string"`, NO `format`!).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MoneyDto {
+    /// 3-character uppercase ISO 4217 currency code (e.g. `"RUB"`).
+    #[schema(example = "RUB")]
+    pub currency: String,
+    /// Signed integer minor units encoded strictly as canonical decimal string (zero floats, no format).
+    #[schema(value_type = String, example = "1250050")]
+    pub minor: String,
+}
+
+/// Canonical RFC 9457 Problem Details schema with AI/UI remediation `hint`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemDetailsDto {
+    /// RFC 9457 URN `urn:aifina:problem:<domain>:<reason>`.
+    #[serde(rename = "type")]
+    pub problem_type: String,
+    /// Human-readable short summary.
+    pub title: String,
+    /// HTTP status code.
+    pub status: u16,
+    /// Specific diagnostic detail.
+    pub detail: String,
+    /// Canonical machine code `aifina.<domain>.<reason>`.
+    pub code: String,
+    /// High-level category.
+    pub category: String,
+    /// Whether retrying with the same `Idempotency-Key` is meaningful.
+    pub retryable: bool,
+    /// Actionable remediation hint for AI IDE agents and UI renderers.
+    pub hint: Option<String>,
+}
+
+/// Health check response payload (`GET /healthz`).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthResponseDto {
+    /// Service health status (`"ok"`).
+    pub status: String,
+    /// Service name (`"aifina-server"`).
+    pub service: String,
+}
+
+/// Readiness check response payload (`GET /readyz`).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadinessResponseDto {
+    /// Overall readiness flag.
+    pub ready: bool,
+    /// Whether worker pools disable runtime migrations (`false` invariant).
+    pub enable_migrations: bool,
+    /// Active WASM sandbox readiness.
+    pub wasm_ready: bool,
+}
+
+/// Request payload for posting a balanced manual accounting memo (`POST /api/v1/ledger/manual-operations`).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PostManualMemoDto {
+    /// Accounting book code (`"RSBU"`, `"MGMT"`, `"MGMT_ELIM"`).
+    pub book_code: String,
+    /// Business date (`YYYY-MM-DD`).
+    pub economic_date: String,
+    /// Total debit amount (`MoneyDto` decimal string minor units).
+    pub total_debit: MoneyDto,
+    /// Total credit amount (`MoneyDto` decimal string minor units).
+    pub total_credit: MoneyDto,
+    /// Optional memo description.
+    pub description: Option<String>,
+}
+
+/// Request payload for issuing a one-time WebSocket upgrade ticket (`POST /api/v1/personas/ws-ticket`).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WsTicketResponseDto {
+    /// 32-byte base64url single-use ticket (`TTL = 30s`).
+    pub ticket: String,
+    /// Expiration Unix epoch seconds.
+    pub expires_at_epoch_seconds: i64,
+    /// Required WebSocket subprotocol (`"aifina.intents.v1"`).
+    pub subprotocol: String,
+}
+
+/// Request payload for exporting an `.xlsx` streaming artifact (`POST /api/v1/reports/export/xlsx`).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportXlsxRequestDto {
+    /// Worksheet title.
+    pub sheet_title: String,
+    /// Optional report view key.
+    pub view_key: Option<String>,
+}
+
+/// Request payload for pushing an unsigned payment order draft (`ai_forbidden = true`).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PushPaymentDraftDto {
+    /// Payment amount (`MoneyDto`).
+    pub amount: MoneyDto,
+    /// Non-empty human step-up confirmation proof token.
+    pub human_proof_token: String,
+}
+
+/// Liveness probe (`GET /healthz`).
+#[utoipa::path(
+    get,
+    path = "/healthz",
+    tag = "system",
+    responses((status = 200, description = "Service alive", body = HealthResponseDto))
+)]
+#[allow(dead_code)]
+fn openapi_healthz() {}
+
+/// Readiness probe (`GET /readyz`).
+#[utoipa::path(
+    get,
+    path = "/readyz",
+    tag = "system",
+    responses(
+        (status = 200, description = "Service ready", body = ReadinessResponseDto),
+        (status = 503, description = "Service draining or not ready", body = ProblemDetailsDto)
+    )
+)]
+#[allow(dead_code)]
+fn openapi_readyz() {}
+
+/// Current organization profile (`GET /api/v1/org/current`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/org/current",
+    tag = "org",
+    responses(
+        (status = 200, description = "Active organization profile"),
+        (status = 401, description = "Unauthenticated", body = ProblemDetailsDto)
+    )
+)]
+#[allow(dead_code)]
+fn openapi_org_current() {}
+
+/// Issue single-use 30s WebSocket ticket (`POST /api/v1/personas/ws-ticket`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/personas/ws-ticket",
+    tag = "personas",
+    responses(
+        (status = 201, description = "Single-use WS ticket issued", body = WsTicketResponseDto),
+        (status = 401, description = "Unauthenticated", body = ProblemDetailsDto)
+    )
+)]
+#[allow(dead_code)]
+fn openapi_ws_ticket() {}
+
+/// Post manual accounting memo (`POST /api/v1/ledger/manual-operations`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/ledger/manual-operations",
+    tag = "ledger",
+    request_body = PostManualMemoDto,
+    responses(
+        (status = 201, description = "Manual memo posted"),
+        (status = 400, description = "Validation or boundary violation", body = ProblemDetailsDto),
+        (status = 402, description = "License expired read-only", body = ProblemDetailsDto),
+        (status = 409, description = "Idempotency command in progress", body = ProblemDetailsDto),
+        (status = 422, description = "Idempotency fingerprint mismatch or unbalanced", body = ProblemDetailsDto)
+    )
+)]
+#[allow(dead_code)]
+fn openapi_post_manual_memo() {}
+
+/// Reverse journal entry via native red storno (`POST /api/v1/ledger/entries/{entryId}/red-storno`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/ledger/entries/{entryId}/red-storno",
+    tag = "ledger",
+    params(("entryId" = String, Path, description = "Journal entry prefixed ULID (`jrn_...`)")),
+    responses(
+        (status = 201, description = "Red storno posted"),
+        (status = 422, description = "Fingerprint mismatch or storno ceiling exceeded", body = ProblemDetailsDto)
+    )
+)]
+#[allow(dead_code)]
+fn openapi_red_storno() {}
+
+/// Push unsigned payment order draft to bank (`POST /api/v1/bank/payment-orders/{orderId}/push-draft`, `ai_forbidden = true`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/bank/payment-orders/{orderId}/push-draft",
+    tag = "bank",
+    params(("orderId" = String, Path, description = "Payment order prefixed ULID (`pay_...`)")),
+    request_body = PushPaymentDraftDto,
+    responses(
+        (status = 201, description = "Unsigned payment draft pushed (`for-sign`)"),
+        (status = 403, description = "AI execution forbidden (`ai_forbidden = true`)", body = ProblemDetailsDto)
+    )
+)]
+#[allow(dead_code)]
+fn openapi_push_payment_draft() {}
+
+/// Stream `.xlsx` export artifact (`POST /api/v1/reports/export/xlsx`, `streaming_artifact`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/reports/export/xlsx",
+    tag = "reports",
+    request_body = ExportXlsxRequestDto,
+    responses(
+        (status = 200, description = "Full XLSX artifact stream"),
+        (status = 206, description = "Partial content range replay from custody CAS")
+    )
+)]
+#[allow(dead_code)]
+fn openapi_export_xlsx() {}
+
+/// Stateless Streamable HTTP MCP endpoint (`POST /mcp/v1`).
+#[utoipa::path(
+    post,
+    path = "/mcp/v1",
+    tag = "mcp",
+    responses(
+        (status = 200, description = "JSON-RPC 2.0 MCP response"),
+        (status = 405, description = "GET/DELETE disabled (Allow: POST)", body = ProblemDetailsDto)
+    )
+)]
+#[allow(dead_code)]
+fn openapi_mcp_v1() {}
+
+/// FinBridge wakeup seam (`POST /api/v1/seams/finbridge/wakeup`, `X-Axioma-Wire-Signature`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/seams/finbridge/wakeup",
+    tag = "seams",
+    responses(
+        (status = 200, description = "Wakeup acknowledged"),
+        (status = 401, description = "Invalid X-Axioma-Wire-Signature", body = ProblemDetailsDto)
+    )
+)]
+#[allow(dead_code)]
+fn openapi_finbridge_wakeup() {}
+
+/// Root `utoipa 6` OpenAPI 3.1.0 document generator for `aifina-api`.
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "AiFina 2.0 Unified Rust API",
+        version = "1.0.0",
+        description = "Canonical OpenAPI 3.1.0 specification (RFC 8785 JCS, Zero-Float MoneyDto, 9-Barrier Tower Pipeline)."
+    ),
+    paths(
+        openapi_healthz,
+        openapi_readyz,
+        openapi_org_current,
+        openapi_ws_ticket,
+        openapi_post_manual_memo,
+        openapi_red_storno,
+        openapi_push_payment_draft,
+        openapi_export_xlsx,
+        openapi_mcp_v1,
+        openapi_finbridge_wakeup
+    ),
+    components(schemas(
+        MoneyDto,
+        ProblemDetailsDto,
+        HealthResponseDto,
+        ReadinessResponseDto,
+        PostManualMemoDto,
+        WsTicketResponseDto,
+        ExportXlsxRequestDto,
+        PushPaymentDraftDto
+    ))
+)]
+pub struct AifinaOpenApi;
+
+/// Builds the canonical OpenAPI `3.1.0` JSON [`Value`] with `x-aifina-idempotency` on every
+/// mutation, `MoneyDto.minor` strictly `type: "string"` without `format`, and deterministic
+/// `schemaHash` (SHA-256 over canonical JCS of the document without `schemaHash`).
+#[must_use]
+pub fn build_canonical_openapi_document() -> Value {
+    let mut doc = serde_json::to_value(AifinaOpenApi::openapi()).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = doc.as_object_mut() {
+        obj.insert("openapi".to_owned(), Value::String("3.1.0".to_owned()));
+
+        // Enforce MoneyDto.minor has strictly `type: "string"` and NO `format` key.
+        if let Some(minor_prop) = obj
+            .get_mut("components")
+            .and_then(|c| c.get_mut("schemas"))
+            .and_then(|s| s.get_mut("MoneyDto"))
+            .and_then(|m| m.get_mut("properties"))
+            .and_then(|p| p.get_mut("minor"))
+            .and_then(Value::as_object_mut)
+        {
+            minor_prop.insert("type".to_owned(), Value::String("string".to_owned()));
+            minor_prop.remove("format");
+        }
+
+        // Attach canonical `x-aifina-idempotency` class to every mutating path operation.
+        if let Some(paths) = obj.get_mut("paths").and_then(Value::as_object_mut) {
+            for (path, item) in paths.iter_mut() {
+                if let Some(item_obj) = item.as_object_mut() {
+                    for method in ["post", "put", "patch", "delete"] {
+                        if let Some(op) = item_obj.get_mut(method).and_then(Value::as_object_mut) {
+                            let mode = if path == "/api/v1/reports/export/xlsx" {
+                                "streaming_artifact"
+                            } else if path.starts_with("/api/v1/seams/") {
+                                "wire_event"
+                            } else {
+                                "unary"
+                            };
+                            op.insert(
+                                "x-aifina-idempotency".to_owned(),
+                                Value::String(mode.to_owned()),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let schema_hash = jcs_sha256_hex(&doc).unwrap_or_default();
+    if let Some(obj) = doc.as_object_mut() {
+        let info = obj
+            .entry("info".to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(info_obj) = info.as_object_mut() {
+            info_obj.insert(
+                "x-aifina-schema-hash".to_owned(),
+                Value::String(schema_hash.clone()),
+            );
+        }
+        obj.insert("schemaHash".to_owned(), Value::String(schema_hash));
+    }
+    doc
+}
+
+/// Returns the canonical RFC 8785 JCS string of the OpenAPI 3.1.0 specification.
+#[must_use]
+pub fn build_canonical_openapi_jcs() -> String {
+    let doc = build_canonical_openapi_document();
+    canonicalize_jcs_string(&doc).unwrap_or_else(|_| "{}".to_owned())
+}

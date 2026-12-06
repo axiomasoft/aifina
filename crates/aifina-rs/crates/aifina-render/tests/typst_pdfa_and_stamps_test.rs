@@ -83,7 +83,7 @@ fn build_upd_inputs_jcs(item_count: usize) -> Vec<u8> {
         "xml_attachment_name": "ON_NSCHFDOPPR_5_03.xml",
         "items": items
     });
-    serde_jcs::to_vec(&payload).expect("JCS serialize")
+    aifina_core::canonicalize_jcs_bytes(&payload).expect("JCS serialize")
 }
 
 fn sample_win1251_xml() -> Vec<u8> {

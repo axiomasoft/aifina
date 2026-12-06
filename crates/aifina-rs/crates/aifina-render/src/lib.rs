@@ -1,7 +1,9 @@
 //! Sandboxed Typst 0.15.1 PDF/A-2u & PDF/A-3u compiler, GOST QR ST00012 / PDF417 barcode
-//! generators, signature policy guard, and O(1)-memory streaming ZIP64 OOXML `.xlsx` writer.
+//! generators, signature policy guard, and thin `rust_xlsxwriter =0.105.0` (`constant_memory`)
+//! `.xlsx` export wrapper.
 //!
-//! Architectural invariant (`ADR-002`): zero accounting, tax, or ledger rules live in this crate.
+//! Architectural invariant (`00-ARCHITECTURE-OVERRIDE.md §5`): zero accounting/tax rules and
+//! zero hand-rolled ZIP64/OOXML writers live in this crate.
 
 #![forbid(unsafe_code)]
 
@@ -9,23 +11,23 @@ pub mod barcodes;
 pub mod pdfa_compiler;
 pub mod signature_guard;
 pub mod typst_world;
-pub mod xlsx_zip64_stream;
+pub mod xlsx_writer;
 
 use thiserror::Error;
 
-/// FFI-aligned status code mapping (`examples/rust/aifina_rs_ffi.h`).
+/// FFI-aligned status code mapping.
 pub const AIFINA_RS_OK: i32 = 0;
-/// Invalid UTF-8 input (`AIFINA_RS_ERR_INVALID_UTF8`).
+/// Invalid UTF-8 input.
 pub const AIFINA_RS_ERR_INVALID_UTF8: i32 = 2;
-/// Invalid RFC 8785 JCS input (`AIFINA_RS_ERR_INVALID_JCS_INPUT`).
+/// Invalid RFC 8785 JCS input.
 pub const AIFINA_RS_ERR_INVALID_JCS_INPUT: i32 = 3;
-/// Typst compilation or sandbox access error (`AIFINA_RS_ERR_TYPST_COMPILE_FAILED`).
+/// Typst compilation or sandbox access error.
 pub const AIFINA_RS_ERR_TYPST_COMPILE_FAILED: i32 = 20;
-/// PDF/A-2u / PDF/A-3u conformance or signature policy error (`AIFINA_RS_ERR_PDFA_CONFORMANCE_FAILED`).
+/// PDF/A-2u / PDF/A-3u conformance or signature policy error.
 pub const AIFINA_RS_ERR_PDFA_CONFORMANCE_FAILED: i32 = 21;
-/// Streaming ZIP64 `.xlsx` I/O error (`AIFINA_RS_ERR_XLSX_STREAM_IO_FAILED`).
+/// XLSX writer I/O error.
 pub const AIFINA_RS_ERR_XLSX_STREAM_IO_FAILED: i32 = 22;
-/// Streaming `.xlsx` batch, IEEE-754 mantissa, or buffer limit error (`AIFINA_RS_ERR_XLSX_LIMIT_EXCEEDED`).
+/// XLSX limit exceeded (`10^15 - 1` mantissa ceiling or `tmpfs` TMPDIR).
 pub const AIFINA_RS_ERR_XLSX_LIMIT_EXCEEDED: i32 = 23;
 
 /// Canonical error type for `aifina-render`.
@@ -39,7 +41,7 @@ pub enum RenderError {
     #[error("invalid UTF-8 input: {0}")]
     InvalidUtf8(String),
 
-    /// Sandbox violation inside `AifinaTypstWorld` (e.g. `@preview/*` or `..` path traversal).
+    /// Sandbox violation inside `AifinaTypstWorld`.
     #[error("sandbox access denied: {0}")]
     SandboxAccessDenied(String),
 
@@ -51,14 +53,14 @@ pub enum RenderError {
     #[error("PDF/A conformance failed: {0}")]
     PdfaConformanceFailed(String),
 
-    /// Facsimile stamp forbidden on statutory/primary accounting document (ст. 169 НК РФ, ст. 9 402-ФЗ).
+    /// Facsimile stamp forbidden on statutory/primary accounting document.
     #[error("facsimile stamp is forbidden on statutory document kind {doc_kind:?}")]
     FacsimileForbiddenOnStatutoryDoc {
         /// Document kind that rejected the facsimile stamp.
         doc_kind: signature_guard::DocKind,
     },
 
-    /// Invalid electronic signature metadata (e.g. malformed MChD 003 GUID).
+    /// Invalid electronic signature metadata.
     #[error("invalid stamp metadata: {0}")]
     InvalidStampMetadata(String),
 
@@ -66,17 +68,17 @@ pub enum RenderError {
     #[error("invalid barcode input: {0}")]
     InvalidBarcodeInput(String),
 
-    /// Streaming XLSX writer I/O or state machine failure.
+    /// XLSX writer I/O or state machine failure.
     #[error("XLSX stream I/O failed: {0}")]
     XlsxStreamIoFailed(String),
 
-    /// Streaming XLSX writer limit exceeded (batch size, IEEE-754 `<v>` 10^15 - 1 mantissa, or RAM budget).
+    /// XLSX writer limit exceeded (IEEE-754 `10^15 - 1` mantissa or `tmpfs` TMPDIR).
     #[error("XLSX limit exceeded: {0}")]
     XlsxLimitExceeded(String),
 }
 
 impl RenderError {
-    /// Returns the deterministic C11 FFI status code matching `aifina_rs_ffi.h`.
+    /// Returns the deterministic status code.
     #[must_use]
     pub const fn ffi_status_code(&self) -> i32 {
         match self {
@@ -108,8 +110,7 @@ pub use signature_guard::{
     BlueEsigStamp, DocKind, RenderSignaturePolicyGuard, StampMode, render_blue_esig_stamp_svg,
 };
 pub use typst_world::{AifinaTypstWorld, FontBlob, default_cyrillic_fonts};
-pub use xlsx_zip64_stream::{
-    AifinaRsXlsxWriter, MAX_BATCH_BYTES, MAX_BATCH_ROWS, MAX_SAFE_EXCEL_MINOR,
-    MAX_WRITER_BUFFER_BYTES, OverflowPolicy, StreamingOoxmlWriter, WorkbookSpec, XlsxFinishStats,
-    XlsxRow, format_minor_kopecks,
+pub use xlsx_writer::{
+    MAX_SAFE_EXCEL_MINOR, XlsxCell, assert_disk_backed_tmpdir, format_minor_kopecks,
+    sanitize_formula_text, write_xlsx_constant_memory,
 };

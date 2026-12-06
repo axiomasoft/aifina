@@ -309,7 +309,17 @@ impl<R: Read> Read for BoundedZipEntryReader<'_, R> {
                 "zip-bomb guard already tripped",
             ));
         }
-        let n = self.inner.read(buf)?;
+        let n = match self.inner.read(buf) {
+            Ok(n) => n,
+            Err(io_err) => {
+                let err = XmlXsdError::ZipBombOrPathTraversal(format!(
+                    "entry '{}' exceeded decompression stream or declared size limit: {io_err}",
+                    self.entry_name
+                ));
+                self.violation = Some(err);
+                return Err(io_err);
+            }
+        };
         if n == 0 {
             return Ok(0);
         }
@@ -353,7 +363,12 @@ where
             XmlXsdError::ZipBombOrPathTraversal(format!("failed to open ZIP entry #{idx}: {err}"))
         })?;
 
-        let raw_name = entry.name().to_owned();
+        let raw_name = entry
+            .name()
+            .map_err(|err| {
+                XmlXsdError::ZipBombOrPathTraversal(format!("invalid ZIP entry name: {err}"))
+            })?
+            .into_owned();
         validate_archive_entry_path(&raw_name)?;
 
         if entry.is_symlink() || is_symlink_mode(entry.unix_mode()) {

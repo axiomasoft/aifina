@@ -1,0 +1,735 @@
+//! Strictly ordered 9-Barrier Tower/Axum Pipeline (`S03.01 §1.1`, `P1.5 §3.3`):
+//!
+//! 1. `OtelTraceLayer` — W3C `traceparent` + `CorrelationId` (`cmd_...`)
+//! 2. `DeadlineAndSizeLayer` — streaming `<= 4 MiB` cap (chunked-safe -> `413`) + `<= 25s` deadline (`504`)
+//! 3. `AuthnContextLayer` — OAuth 2.1 Bearer, `X-Flex-Sibling-Token`, `X-Axioma-Wire-Signature`
+//! 4. `PersonaContextLayer` — `|active_persona| == 1`, `policy_epoch` (`409`), `staff_epoch` (`403`)
+//! 5. `PdpAndRlsPrologueLayer` — lexical JSON scan, recursive Boundary-Free Payload Law (`400`),
+//!    `ai_forbidden` (`403`), 8-GUC transaction prologue
+//! 6. `IdempotencyReplayProbeLayer` — **STRICTLY BEFORE Barrier 7!** Read-only `cmd_receipt` probe
+//!    (`422` mismatch; completed replay `200/201` with `idempotencyReplayed: true` even if KillSwitch
+//!    or `EXPIRED_READ_EXPORT_ONLY` is active!)
+//! 7. `KillSwitchAndLicenseGateLayer` — `ArcSwap<KillSwitchSnapshot>` (`< 5 ms` -> `503`) +
+//!    5-state `.axlic` license (`EXPIRED_READ_EXPORT_ONLY` blocks new mutations with `402`, keeps `GET`/export `200`)
+//! 8. `IdempotencyClaimLayer` — `TX1` claim/steal expired lease with `lease_token` (`409` + `Retry-After: 2`)
+//! 9. `Handler` — `CommandBus` / `SemanticQuery` / `rmcp` + `TX2` co-commit with `lease_token` CAS.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use aifina_core::{
+    ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
+};
+use aifina_ports::EntitlementMode;
+use axum::body::{Body, Bytes};
+use axum::extract::{MatchedPath, Request, State};
+use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
+use axum::http::{HeaderValue, Method, Response, StatusCode};
+use axum::middleware::Next;
+use http_body_util::BodyExt;
+use serde_json::Value;
+
+use crate::idempotency::{
+    DEFAULT_LEASE_TTL_SECONDS, IN_PROGRESS_RETRY_AFTER_SECONDS, ReplayProbeResult,
+    RequestTupleFingerprint, StoredReceiptOutcome, canonicalize_query_map,
+    compute_request_fingerprint, parse_single_byte_range, validate_idempotency_key,
+};
+use crate::router::ApiState;
+use crate::wire::{
+    ResponseMeta, SuccessEnvelope, check_boundary_free_json, check_boundary_free_query,
+    is_boundary_exempt_route, jcs_json_response, jcs_problem_response,
+    jcs_problem_response_with_headers, next_correlation_id, parse_json_body_strict,
+    verify_axioma_wire_signature, verify_flex_sibling_token,
+};
+
+/// Hard streaming HTTP request body ceiling (`4 MiB`).
+pub const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// Default request deadline (`25 s`).
+pub const DEFAULT_REQUEST_DEADLINE_SECS: u64 = 25;
+
+/// In-memory lock-free Kill-Switch snapshot swapped atomically via `ArcSwap` (`< 5 ms` SLA).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KillSwitchSnapshot {
+    /// Whether mutation traffic is currently halted by Kill-Switch.
+    pub engaged: bool,
+    /// Machine reason (`ADMIN_PARK`, `COMPAT_GATE`, `SECURITY_REVOKED`).
+    pub reason: String,
+    /// Whether callers may safely retry with the same `Idempotency-Key`.
+    pub retryable: bool,
+}
+
+/// 8-GUC transaction prologue descriptor attached by Barrier 5 for `TenantTx` (`S03.01 §1.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RlsPrologue8Guc {
+    /// `axioma.tenant_id`
+    pub tenant_id: String,
+    /// `axioma.org_id`
+    pub org_id: String,
+    /// `axioma.actor_id`
+    pub actor_id: String,
+    /// `axioma.actor_kind`
+    pub actor_kind: String,
+    /// `axioma.session_id`
+    pub session_id: String,
+    /// `axioma.active_role_id`
+    pub active_role_id: String,
+    /// `axioma.policy_epoch`
+    pub policy_epoch: u64,
+    /// `axioma.staff_epoch`
+    pub staff_epoch: u64,
+}
+
+/// Validated request context injected by Barriers 1..8 into Barrier 9 handlers.
+#[derive(Debug, Clone)]
+pub struct PipelineRequestContext {
+    /// Verified server-derived tenant/org/persona context.
+    pub tenant_ctx: TenantCtx,
+    /// Prepared 8-GUC transaction prologue.
+    pub rls_prologue: RlsPrologue8Guc,
+    /// Strictly scanned parsed JSON body (`Value::Null` when empty).
+    pub parsed_body: Value,
+    /// Canonical W3C `traceparent`.
+    pub traceparent: String,
+    /// Active `TX1` idempotency claim (present on mutating endpoints).
+    pub idempotency_claim: Option<ActiveIdempotencyClaim>,
+}
+
+/// Active `TX1` idempotency lease held across Barrier 9 handler execution.
+#[derive(Debug, Clone)]
+pub struct ActiveIdempotencyClaim {
+    /// Logical command key (route template + method).
+    pub command_key: String,
+    /// Client-provided `Idempotency-Key`.
+    pub idempotency_key: String,
+    /// Receipt ID (`cmd_...`).
+    pub cmd_receipt_id: CommandReceiptId,
+    /// Unique `lease_token` required for `TX2` CAS commit.
+    pub lease_token: String,
+}
+
+/// Returns current Unix epoch seconds (or overridden test clock from `ApiState`).
+pub(crate) fn current_epoch_secs(state: &ApiState) -> i64 {
+    if let Some(fixed) = state.clock_override_epoch_secs() {
+        return fixed;
+    }
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0i64, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+fn is_public_route(path: &str) -> bool {
+    path == "/healthz"
+        || path == "/readyz"
+        || path == "/ws/v1/intents"
+        || path == "/api/v1/openapi.json"
+}
+
+fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
+    matches!(
+        *method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) && path != "/mcp/v1"
+        && path != "/api/v1/personas/ws-ticket"
+}
+
+fn is_export_route(path: &str) -> bool {
+    path.starts_with("/api/v1/reports/export/")
+}
+
+fn is_ai_forbidden_route(method: &Method, path: &str) -> bool {
+    *method == Method::POST
+        && (path.ends_with("/push-draft")
+            || path.ends_with("/submit-signature")
+            || path.ends_with("/submit")
+            || path.ends_with("/seal-year")
+            || path.ends_with("/activate-axlic")
+            || path.ends_with("/revoke"))
+}
+
+fn extract_route_params(route_template: &str, actual_path: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for (t_seg, a_seg) in route_template.split('/').zip(actual_path.split('/')) {
+        if let Some(name) = t_seg.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            map.insert(name.to_owned(), a_seg.to_owned());
+        }
+    }
+    map
+}
+
+/// Incrementally streams request body frames enforcing a hard non-buffered ceiling (`<= 4 MiB`),
+/// preventing chunked OOM attacks (`P1.5 §3.3 Barrier 2`).
+async fn read_body_bounded_streaming(
+    mut body: Body,
+    max_bytes: usize,
+) -> Result<Bytes, ProblemDetails> {
+    let mut acc = Vec::new();
+    while let Some(frame_res) = body.frame().await {
+        let frame = frame_res.map_err(|e| {
+            ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                format!("error reading HTTP request body stream: {e}"),
+            )
+        })?;
+        if let Ok(chunk) = frame.into_data() {
+            if acc.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(ProblemDetails::from_code(
+                    "aifina.http.payload_too_large",
+                    format!("streaming HTTP request body exceeded hard cap of {max_bytes} bytes"),
+                ));
+            }
+            acc.extend_from_slice(&chunk);
+        }
+    }
+    Ok(Bytes::from(acc))
+}
+
+/// Unified 9-Barrier middleware layer executing Barriers 1..8 in exact canonical order before
+/// handing off to Barrier 9 (`next.run(req)`).
+pub async fn nine_barrier_pipeline(
+    State(state): State<Arc<ApiState>>,
+    req: Request,
+    next: Next,
+) -> Response<Body> {
+    // --- BARRIER 1: OtelTraceLayer (W3C traceparent + CorrelationId) ---
+    let correlation_id = next_correlation_id();
+    let traceparent = req
+        .headers()
+        .get("traceparent")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.trim().is_empty())
+        .map_or_else(
+            || {
+                format!(
+                    "00-{:032x}-00f067aa0ba902b7-01",
+                    correlation_id.as_str().len()
+                )
+            },
+            str::to_owned,
+        );
+
+    let deadline = Duration::from_millis(state.config.request_deadline_ms);
+    let fut = execute_barriers_2_to_9(
+        Arc::clone(&state),
+        req,
+        next,
+        correlation_id.clone(),
+        traceparent.clone(),
+    );
+
+    let mut resp = match tokio::time::timeout(deadline, fut).await {
+        Ok(r) => r,
+        Err(_) => jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.http.request_timeout",
+                format!(
+                    "request exceeded deadline of {}ms",
+                    state.config.request_deadline_ms
+                ),
+            )
+            .with_correlation_id(correlation_id.to_string()),
+        ),
+    };
+
+    if let Ok(hv) = HeaderValue::from_str(correlation_id.as_str()) {
+        resp.headers_mut().insert("X-Correlation-Id", hv);
+    }
+    if let Ok(hv) = HeaderValue::from_str(&traceparent) {
+        resp.headers_mut().insert("traceparent", hv);
+    }
+    resp
+}
+
+async fn execute_barriers_2_to_9(
+    state: Arc<ApiState>,
+    req: Request,
+    next: Next,
+    correlation_id: CommandReceiptId,
+    traceparent: String,
+) -> Response<Body> {
+    let method = req.method().clone();
+    let path = req.uri().path().to_owned();
+    let raw_query = req.uri().query().map(str::to_owned);
+    let route_template = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map_or_else(|| path.clone(), |mp| mp.as_str().to_owned());
+
+    // Public endpoints (`/healthz`, `/readyz`, `/ws/v1/intents`) bypass auth/idempotency barriers.
+    if is_public_route(&path) {
+        return next.run(req).await;
+    }
+
+    // Method check for `/mcp/v1` (GET/DELETE -> 405 Method Not Allowed with Allow: POST).
+    if path == "/mcp/v1" && method != Method::POST {
+        return crate::mcp::mcp_method_not_allowed_response(method.as_str());
+    }
+
+    let (parts, body) = req.into_parts();
+
+    // --- BARRIER 2: DeadlineAndSizeLayer (strict streaming <= 4 MiB, chunked-safe) ---
+    let body_bytes = match read_body_bounded_streaming(body, state.config.max_body_bytes).await {
+        Ok(b) => b,
+        Err(prob) => {
+            return jcs_problem_response(
+                &prob
+                    .with_instance(path)
+                    .with_correlation_id(correlation_id.to_string()),
+            );
+        }
+    };
+
+    let now_secs = current_epoch_secs(&state);
+
+    // --- BARRIER 3 & 4: AuthnContextLayer + PersonaContextLayer ---
+    let tenant_ctx = match authenticate_and_verify_persona(
+        &state,
+        &parts.headers,
+        &path,
+        &body_bytes,
+        correlation_id.clone(),
+        now_secs,
+    ) {
+        Ok(ctx) => ctx,
+        Err(prob) => {
+            return jcs_problem_response(
+                &prob
+                    .with_instance(path)
+                    .with_correlation_id(correlation_id.to_string()),
+            );
+        }
+    };
+
+    // --- BARRIER 5: PdpAndRlsPrologueLayer ---
+    // 5a. Lexical JSON scan (rejects floats, lone UTF-16 surrogates -> 400; unsafe int > 2^53-1 -> 422).
+    let parsed_body = match parse_json_body_strict(&body_bytes) {
+        Ok(v) => v,
+        Err(prob) => {
+            return jcs_problem_response(
+                &prob
+                    .with_instance(path)
+                    .with_correlation_id(correlation_id.to_string()),
+            );
+        }
+    };
+
+    // 5b. Recursive Boundary-Free Payload Law (body + query).
+    if !is_boundary_exempt_route(method.as_str(), &path) {
+        if let Err(prob) = check_boundary_free_query(raw_query.as_deref()) {
+            return jcs_problem_response(
+                &prob
+                    .with_instance(path)
+                    .with_correlation_id(correlation_id.to_string()),
+            );
+        }
+        if let Err(prob) = check_boundary_free_json(&parsed_body, "") {
+            return jcs_problem_response(
+                &prob
+                    .with_instance(path)
+                    .with_correlation_id(correlation_id.to_string()),
+            );
+        }
+    }
+
+    // 5c. ai_forbidden barrier (`actor_kind == Ai` blocked with 403 aifina.auth.ai_execution_forbidden).
+    if is_ai_forbidden_route(&method, &path) && tenant_ctx.actor_kind == ActorKind::Ai {
+        let prob = ProblemDetails::from_code(
+            "aifina.auth.ai_execution_forbidden",
+            format!("route `{method} {path}` has ai_forbidden=true; interactive HumanActorProof required"),
+        )
+        .with_instance(path)
+        .with_correlation_id(correlation_id.to_string());
+        return jcs_problem_response(&prob);
+    }
+
+    // 5d. Prepare 8-GUC transaction prologue.
+    let rls_prologue = RlsPrologue8Guc {
+        tenant_id: tenant_ctx.tenant_id.to_string(),
+        org_id: tenant_ctx.org_id.to_string(),
+        actor_id: tenant_ctx.actor_id.to_string(),
+        actor_kind: format!("{:?}", tenant_ctx.actor_kind).to_ascii_lowercase(),
+        session_id: tenant_ctx.session_id.to_string(),
+        active_role_id: tenant_ctx.active_role_id.clone(),
+        policy_epoch: tenant_ctx.policy_epoch,
+        staff_epoch: tenant_ctx.staff_epoch,
+    };
+
+    // --- BARRIER 6: IdempotencyReplayProbeLayer (STRICTLY BEFORE Barrier 7!) ---
+    let mutating = is_mutating_idempotent_route(&method, &path);
+    let mut idemp_tuple_info: Option<(String, String, String)> = None;
+
+    if mutating {
+        let raw_key = parts
+            .headers
+            .get("Idempotency-Key")
+            .and_then(|v| v.to_str().ok());
+        let idemp_key = match validate_idempotency_key(raw_key) {
+            Ok(k) => k.to_owned(),
+            Err(prob) => {
+                return jcs_problem_response(
+                    &prob
+                        .with_instance(path)
+                        .with_correlation_id(correlation_id.to_string()),
+                );
+            }
+        };
+
+        let command_key = format!("{} {}", method.as_str(), route_template);
+        let route_params = extract_route_params(&route_template, &path);
+        let query_map = canonicalize_query_map(raw_query.as_deref());
+        let tuple = RequestTupleFingerprint {
+            b: &parsed_body,
+            m: method.as_str(),
+            o: tenant_ctx.org_id.as_str(),
+            p: &route_template,
+            q: query_map,
+            r: route_params,
+        };
+        let fingerprint = match compute_request_fingerprint(&tuple) {
+            Ok(fp) => fp,
+            Err(prob) => {
+                return jcs_problem_response(
+                    &prob
+                        .with_instance(path)
+                        .with_correlation_id(correlation_id.to_string()),
+                );
+            }
+        };
+
+        match state.idempotency.probe_replay(
+            tenant_ctx.org_id.as_str(),
+            &command_key,
+            &idemp_key,
+            &fingerprint,
+        ) {
+            Ok(ReplayProbeResult::FingerprintMismatch) => {
+                let prob = ProblemDetails::from_code(
+                    "aifina.idempotency.fingerprint_mismatch",
+                    "Idempotency-Key reused with different {b,m,o,p,q,r} request tuple",
+                )
+                .with_instance(path)
+                .with_correlation_id(correlation_id.to_string());
+                return jcs_problem_response(&prob);
+            }
+            Ok(ReplayProbeResult::CompletedReplay {
+                cmd_receipt_id,
+                outcome,
+            }) => {
+                // Immediate replay BEFORE Barrier 7 KillSwitch/LicenseGate!
+                return build_replayed_response(
+                    &state,
+                    &tenant_ctx,
+                    &parts.headers,
+                    &correlation_id,
+                    &cmd_receipt_id,
+                    outcome,
+                )
+                .await;
+            }
+            Ok(ReplayProbeResult::MissOrInProgress) => {
+                idemp_tuple_info = Some((command_key, idemp_key, fingerprint));
+            }
+            Err(prob) => {
+                return jcs_problem_response(
+                    &prob
+                        .with_instance(path)
+                        .with_correlation_id(correlation_id.to_string()),
+                );
+            }
+        }
+    }
+
+    // --- BARRIER 7: KillSwitchAndLicenseGateLayer ---
+    let ks = state.kill_switch.load();
+    if ks.engaged && mutating && !is_export_route(&path) {
+        let prob = ProblemDetails::from_code(
+            "aifina.plugin.incompatible_or_parked",
+            format!("Kill-Switch engaged: {}", ks.reason),
+        )
+        .with_retryable(ks.retryable)
+        .with_instance(path)
+        .with_correlation_id(correlation_id.to_string());
+        return jcs_problem_response(&prob);
+    }
+
+    let license_mode = state.entitlement_mode_for(&tenant_ctx.org_id);
+    if mutating && !is_export_route(&path) {
+        match license_mode {
+            EntitlementMode::Active | EntitlementMode::GraceFull => {}
+            EntitlementMode::LegacyStatutoryCompletion
+            | EntitlementMode::ExpiredReadExportOnly
+            | EntitlementMode::ReadOnlyDeterministic => {
+                let prob = ProblemDetails::from_code(
+                    "aifina.license.read_only_grace_expired",
+                    format!(
+                        "organization `{}` license state is {:?}; new mutations blocked while GET & exports remain 200 OK",
+                        tenant_ctx.org_id, license_mode
+                    ),
+                )
+                .with_instance(path)
+                .with_correlation_id(correlation_id.to_string());
+                return jcs_problem_response(&prob);
+            }
+        }
+    }
+
+    // --- BARRIER 8: IdempotencyClaimLayer (TX1 claim / expired lease takeover) ---
+    let idempotency_claim = if let Some((command_key, idemp_key, fingerprint)) = idemp_tuple_info {
+        match state.idempotency.claim_lease(
+            tenant_ctx.org_id.as_str(),
+            &command_key,
+            &idemp_key,
+            &fingerprint,
+            now_secs,
+            state
+                .config
+                .lease_ttl_secs
+                .unwrap_or(DEFAULT_LEASE_TTL_SECONDS),
+        ) {
+            Ok(claimed) => Some(ActiveIdempotencyClaim {
+                command_key,
+                idempotency_key: idemp_key,
+                cmd_receipt_id: claimed.cmd_receipt_id,
+                lease_token: claimed.lease_token,
+            }),
+            Err(prob) => {
+                let retry_after = if prob.status == 409 {
+                    Some(IN_PROGRESS_RETRY_AFTER_SECONDS)
+                } else {
+                    None
+                };
+                return jcs_problem_response_with_headers(
+                    &prob
+                        .with_instance(path)
+                        .with_correlation_id(correlation_id.to_string()),
+                    retry_after,
+                    None,
+                );
+            }
+        }
+    } else {
+        None
+    };
+
+    // --- BARRIER 9: Handler (CommandBus / SemanticQuery / rmcp) ---
+    let mut rebuilt = Request::from_parts(parts, Body::from(body_bytes));
+    rebuilt.extensions_mut().insert(PipelineRequestContext {
+        tenant_ctx,
+        rls_prologue,
+        parsed_body,
+        traceparent,
+        idempotency_claim,
+    });
+    next.run(rebuilt).await
+}
+
+fn authenticate_and_verify_persona(
+    state: &ApiState,
+    headers: &axum::http::HeaderMap,
+    path: &str,
+    raw_body: &[u8],
+    correlation_id: CommandReceiptId,
+    now_secs: i64,
+) -> Result<TenantCtx, ProblemDetails> {
+    // Path A: Signed ecosystem seam (`X-Axioma-Wire-Signature` over JCS).
+    if path.starts_with("/api/v1/seams/") && headers.contains_key("X-Axioma-Wire-Signature") {
+        let kid = verify_axioma_wire_signature(headers, raw_body, &state.wire_verifying_keys)?;
+        let org_id = state.default_org_id.clone();
+        return Ok(TenantCtx {
+            tenant_id: state.default_tenant_id.clone(),
+            org_id,
+            actor_id: ActorId::from_parts(1_700_000_000_000, 0, 99),
+            actor_kind: ActorKind::Service,
+            session_id: SessionId::from_parts(1_700_000_000_000, 0, 99),
+            active_role_id: format!("wire_seam:{kid}"),
+            policy_epoch: state.current_policy_epoch(&state.default_org_id),
+            staff_epoch: 1,
+            correlation_id,
+        });
+    }
+
+    // Path B: Federated `X-Flex-Sibling-Token` Ed25519 JWS (`<= 45s`, `±5s`, JTI replay 60s, `aifina_policy_epoch`).
+    if let Some(sibling_hv) = headers.get("X-Flex-Sibling-Token") {
+        let token = sibling_hv.to_str().map_err(|_| {
+            ProblemDetails::from_code(
+                "aifina.auth.unauthenticated",
+                "invalid UTF-8 in X-Flex-Sibling-Token",
+            )
+        })?;
+        let current_epoch = state.current_policy_epoch(&state.default_org_id);
+        let (claims, actor_kind) = verify_flex_sibling_token(
+            token,
+            &state.sibling_verifying_keys,
+            &state.jti_replay_store,
+            current_epoch,
+            now_secs,
+        )?;
+        if claims.active_role_id.trim().is_empty() {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.permission_denied",
+                "PersonaContext violation: |active_persona| must equal 1",
+            ));
+        }
+        let tenant_id =
+            TenantId::parse(&claims.account_id).unwrap_or_else(|_| state.default_tenant_id.clone());
+        let org_id =
+            OrgId::parse(&claims.company_id).unwrap_or_else(|_| state.default_org_id.clone());
+        let actor_id = ActorId::parse(&claims.subject_id)
+            .unwrap_or_else(|_| ActorId::from_parts(1_700_000_000_000, 0, 77));
+        return Ok(TenantCtx {
+            tenant_id,
+            org_id,
+            actor_id,
+            actor_kind,
+            session_id: SessionId::generate(),
+            active_role_id: claims.active_role_id,
+            policy_epoch: claims.aifina_policy_epoch,
+            staff_epoch: 1,
+            correlation_id,
+        });
+    }
+
+    // Path C: OAuth 2.1 Bearer session token.
+    let auth_header = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.auth.unauthenticated",
+                "missing Authorization Bearer, X-Flex-Sibling-Token, or X-Axioma-Wire-Signature",
+            )
+        })?;
+    let token = auth_header.strip_prefix("Bearer ").ok_or_else(|| {
+        ProblemDetails::from_code(
+            "aifina.auth.unauthenticated",
+            "Authorization header must use Bearer scheme",
+        )
+    })?;
+    let session = state.lookup_bearer_session(token).ok_or_else(|| {
+        ProblemDetails::from_code(
+            "aifina.auth.unauthenticated",
+            "Bearer token is unknown or expired",
+        )
+    })?;
+
+    // Barrier 4: PersonaContext (`|active_persona| == 1`, policy_epoch, staff_epoch).
+    if session.active_role_id.trim().is_empty() {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.permission_denied",
+            "PersonaContext violation: |active_persona| must equal 1",
+        ));
+    }
+    let active_policy_epoch = state.current_policy_epoch(&session.org_id);
+    if session.policy_epoch != active_policy_epoch {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.policy_epoch_stale",
+            format!(
+                "session policy_epoch {} != active {}",
+                session.policy_epoch, active_policy_epoch
+            ),
+        ));
+    }
+    let active_staff_epoch = state.current_staff_epoch(&session.actor_id);
+    if session.staff_epoch < active_staff_epoch {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.partner_staff_revoked",
+            format!(
+                "session staff_epoch {} < active {}",
+                session.staff_epoch, active_staff_epoch
+            ),
+        ));
+    }
+
+    Ok(TenantCtx {
+        tenant_id: session.tenant_id,
+        org_id: session.org_id,
+        actor_id: session.actor_id,
+        actor_kind: session.actor_kind,
+        session_id: session.session_id,
+        active_role_id: session.active_role_id,
+        policy_epoch: session.policy_epoch,
+        staff_epoch: session.staff_epoch,
+        correlation_id,
+    })
+}
+
+async fn build_replayed_response(
+    state: &ApiState,
+    ctx: &TenantCtx,
+    req_headers: &axum::http::HeaderMap,
+    correlation_id: &CommandReceiptId,
+    cmd_receipt_id: &CommandReceiptId,
+    outcome: StoredReceiptOutcome,
+) -> Response<Body> {
+    match outcome {
+        StoredReceiptOutcome::UnaryJson { status_code, data } => {
+            let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::OK);
+            let env = SuccessEnvelope {
+                data,
+                meta: ResponseMeta {
+                    request_id: correlation_id.to_string(),
+                    cmd_receipt_id: Some(cmd_receipt_id.to_string()),
+                    idempotency_replayed: true,
+                    policy_epoch: ctx.policy_epoch,
+                    next_cursor: None,
+                },
+            };
+            jcs_json_response(status, &env, &[])
+        }
+        StoredReceiptOutcome::StreamingArtifact(desc) => {
+            let range_hdr = req_headers.get(RANGE).and_then(|v| v.to_str().ok());
+            if let Some(rh) = range_hdr {
+                if let Some((start, end)) = parse_single_byte_range(rh, desc.content_length) {
+                    match state
+                        .custody
+                        .get_blob_stream(&ctx.org_id, &desc.blob_ref, Some(start), Some(end))
+                        .await
+                    {
+                        Ok(slice) => {
+                            let content_range =
+                                format!("bytes {start}-{end}/{}", desc.content_length);
+                            let mut builder = Response::builder()
+                                .status(StatusCode::PARTIAL_CONTENT)
+                                .header(CONTENT_TYPE, &desc.content_type)
+                                .header(ACCEPT_RANGES, "bytes")
+                                .header(CONTENT_RANGE, content_range)
+                                .header(CONTENT_LENGTH, slice.len().to_string())
+                                .header("X-Idempotency-Replayed", "true")
+                                .header("X-Pinned-Watermark", &desc.pinned_watermark);
+                            if let Ok(hv) = HeaderValue::from_str(&desc.sha256) {
+                                builder = builder.header("X-Artifact-Sha256", hv);
+                            }
+                            return builder
+                                .body(Body::from(slice))
+                                .unwrap_or_else(|_| Response::new(Body::empty()));
+                        }
+                        Err(prob) => return jcs_problem_response(&prob),
+                    }
+                }
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(CONTENT_RANGE, format!("bytes */{}", desc.content_length))
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| Response::new(Body::empty()));
+            }
+
+            match state
+                .custody
+                .get_blob_stream(&ctx.org_id, &desc.blob_ref, None, None)
+                .await
+            {
+                Ok(all_bytes) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, &desc.content_type)
+                    .header(ACCEPT_RANGES, "bytes")
+                    .header(CONTENT_LENGTH, all_bytes.len().to_string())
+                    .header("X-Idempotency-Replayed", "true")
+                    .header("X-Pinned-Watermark", &desc.pinned_watermark)
+                    .header("X-Artifact-Sha256", &desc.sha256)
+                    .body(Body::from(all_bytes))
+                    .unwrap_or_else(|_| Response::new(Body::empty())),
+                Err(prob) => jcs_problem_response(&prob),
+            }
+        }
+    }
+}

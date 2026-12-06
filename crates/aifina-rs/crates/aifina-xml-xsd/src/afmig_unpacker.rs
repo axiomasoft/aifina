@@ -600,7 +600,7 @@ pub fn inspect_enterprise_data_xml_reader<R: Read>(
                     let key = local_name_from_bytes(attr.key.as_ref())?;
                     if key == "FormatVersion" || key == "ВерсияФормата" {
                         let val = attr
-                            .unescape_value()
+                            .normalized_value(quick_xml::XmlVersion::default())
                             .map_err(|err| {
                                 XmlXsdError::XmlMalformedOrEncoding(format!(
                                     "invalid EnterpriseData attribute value: {err}"
@@ -626,7 +626,7 @@ pub fn inspect_enterprise_data_xml_reader<R: Read>(
                         let key = local_name_from_bytes(attr.key.as_ref())?;
                         if key == "FormatVersion" {
                             let val = attr
-                                .unescape_value()
+                                .normalized_value(quick_xml::XmlVersion::default())
                                 .map_err(|err| {
                                     XmlXsdError::XmlMalformedOrEncoding(format!(
                                         "invalid EnterpriseData attribute value: {err}"
@@ -640,11 +640,15 @@ pub fn inspect_enterprise_data_xml_reader<R: Read>(
             }
             Event::Text(ref t) => {
                 if in_format {
-                    let text = t
-                        .unescape()
+                    let decoded = t.xml10_content().map_err(|err| {
+                        XmlXsdError::XmlMalformedOrEncoding(format!(
+                            "invalid EnterpriseData text: {err}"
+                        ))
+                    })?;
+                    let text = quick_xml::escape::unescape(&decoded)
                         .map_err(|err| {
                             XmlXsdError::XmlMalformedOrEncoding(format!(
-                                "invalid EnterpriseData text: {err}"
+                                "invalid EnterpriseData text entity: {err}"
                             ))
                         })?
                         .into_owned();

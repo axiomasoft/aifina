@@ -8,39 +8,21 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[lib]
-crate-type = ["cdylib", "rlib"]
-
 [features]
 default = ["storage-safety-gate"]
 storage-safety-gate = []
 pkcs11-hardware = ["dep:cryptoki"]
 
 [dependencies]
-aifina-render      = { workspace = true }
-aifina-xml-xsd     = { workspace = true }
-aifina-crypto-gost = { workspace = true }
-aifina-wasm-host   = { workspace = true }
-aifina-olap        = { workspace = true }
-cryptoki           = { workspace = true, optional = true }
-nix                = { workspace = true }
-libc               = { workspace = true }
-zeroize            = { workspace = true }
-serde              = { workspace = true }
-serde_json         = { workspace = true }
-serde_jcs          = { workspace = true }
-quick-xml          = { workspace = true }
-zip                = { workspace = true }
-sha2               = { workspace = true }
-blake3             = { workspace = true }
-hex                = { workspace = true }
-thiserror          = { workspace = true }
-tracing            = { workspace = true }
-
-[dev-dependencies]
-arrow              = { workspace = true }
-encoding_rs        = { workspace = true }
-zip                = { workspace = true }
+aifina-core = { workspace = true }
+cryptoki = { workspace = true, optional = true }
+nix = { workspace = true }
+libc = { workspace = true }
+zeroize = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
 
 [lints.rust]
 unsafe_code = "deny"
@@ -54,5 +36,6 @@ panic = "deny"
 dbg_macro = "deny"
 float_arithmetic = "deny"
 lossy_float_literal = "deny"
+result_large_err = "allow"
 todo = "warn"
 undocumented_unsafe_blocks = "deny"
