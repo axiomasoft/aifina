@@ -1,0 +1,51 @@
+# =============================================================================
+# AiFina 2.0 — cargo-deny Policy (`crates/aifina-rs/deny.toml`)
+# Normative Source: `plan/specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md` (§4.1)
+# =============================================================================
+
+[graph]
+all-features = false
+no-default-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Apache-2.0 WITH LLVM-exception",
+]
+exceptions = []
+
+[bans]
+# Disallow duplicate versions across the graph (including `arrow` and `quick-xml`)
+multiple-versions = "deny"
+wildcards = "deny"
+highlight = "all"
+deny = [
+    { name = "serde_jcs" },
+    { name = "chrono" },
+    { name = "duckdb" },
+    { name = "gost3410" },
+    { name = "sea-orm" },
+    { name = "rquickjs" },
+    { name = "cel-interpreter" },
+    { name = "serde_yaml" },
+    { name = "serde_yml" },
+]
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

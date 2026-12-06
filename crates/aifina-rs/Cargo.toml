@@ -25,6 +25,8 @@ members = [
     "crates/aifina-xml-xsd",
     "crates/aifina-crypto-gost",
     "crates/aifina-olap",
+    "crates/aifina-ci",
+    "crates/aifina-ctx",
 
     # --- Layer 2B: Platform Modules ---
     "crates/aifina-migration",
@@ -80,6 +82,8 @@ aifina-render         = { path = "crates/aifina-render", default-features = fals
 aifina-xml-xsd        = { path = "crates/aifina-xml-xsd", default-features = false }
 aifina-crypto-gost    = { path = "crates/aifina-crypto-gost", default-features = false }
 aifina-olap           = { path = "crates/aifina-olap", default-features = false }
+aifina-ci             = { path = "crates/aifina-ci", default-features = false }
+aifina-ctx            = { path = "crates/aifina-ctx", default-features = false }
 aifina-migration      = { path = "crates/aifina-migration", default-features = false }
 
 # 1. Runtime, Time (`jiff 0.2`), HTTP/WS Server, OpenAPI 3.1 & Stateless MCP
@@ -145,8 +149,14 @@ zeroize            = { version = "1.8", features = ["derive"] }
 # 7. Zero-Float CEL, RFC 8785 JCS (440 vec), Serialization & Observability
 cel                      = { version = "=0.16.1", default-features = false }
 serde_json_canonicalizer = "=0.4.1"
+jsonschema               = { version = "0.29", default-features = false }
 serde                    = { version = "1.0", features = ["derive"] }
 serde_json               = { version = "1.0", features = ["preserve_order"] }
+syn                      = { version = "2.0", features = ["full", "visit"] }
+proc-macro2              = { version = "1.0", features = ["span-locations"] }
+toml                     = "0.8"
+walkdir                  = "2.5"
+regex                    = "1"
 hmac                     = "0.12"
 hex                      = "0.4"
 subtle                   = "2.6"
