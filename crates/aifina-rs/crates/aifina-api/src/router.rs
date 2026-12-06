@@ -1,7 +1,7 @@
 //! Axum 0.8 router, `ApiState`, default in-memory `FileCustodyPort` / `CommandBus` / `SemanticQuery`
 //! backends, and canonical HTTP/WS/MCP route handlers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -15,9 +15,10 @@ use aifina_ports::{
     FileCustodyPort, HumanActorProof, OutboxEvent, QueryPage, QueryRequest, SemanticQuery,
 };
 use aifina_store_pg::{
-    DataPlanePoolFactory, HttpTx2Bridge, PerOrgTokenBucket, PgCommandBus, PgFileCustody,
-    PgSemanticQuery, PgStoreError, PgTx2Hook, PlacementRouter, PoolFactoryConfig, PoolProfile,
-    WorkerPool, with_http_tx2_bridge, with_pg_custody_context,
+    DataPlanePoolFactory, ExternalAuthorityAnchor, ExternalEffectGatewayPort, HttpTx2Bridge,
+    PerOrgTokenBucket, PgCommandBus, PgFileCustody, PgSemanticQuery, PgStoreError, PgTx2Hook,
+    PlacementRouter, PoolFactoryConfig, PoolProfile, ResumableCasStore, RuntimeAuthorityGuard,
+    RuntimeAuthorityTokenV1, WorkerPool, with_http_tx2_bridge, with_pg_custody_context,
 };
 use arc_swap::ArcSwap;
 use axum::Router;
@@ -26,7 +27,7 @@ use axum::extract::{Extension, Path as AxumPath, State, WebSocketUpgrade};
 use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, Uri};
 use axum::middleware::from_fn_with_state;
-use axum::routing::{any, get, post};
+use axum::routing::{any, get, head, post};
 use ed25519_dalek::VerifyingKey;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -38,8 +39,8 @@ use crate::idempotency::{
 };
 use crate::mcp::{McpJsonRpcRequest, dispatch_stateless_mcp};
 use crate::middleware::{
-    DEFAULT_REQUEST_DEADLINE_SECS, KillSwitchSnapshot, MAX_HTTP_BODY_BYTES, PipelineRequestContext,
-    current_epoch_secs, nine_barrier_pipeline,
+    DEFAULT_REQUEST_DEADLINE_SECS, FencedRetryableHint, FencedWriteRetryLayer, KillSwitchSnapshot,
+    MAX_HTTP_BODY_BYTES, PipelineRequestContext, current_epoch_secs, nine_barrier_pipeline,
 };
 use crate::openapi::{
     HealthResponseDto, ReadinessResponseDto, WsTicketResponseDto, build_canonical_openapi_document,
@@ -174,6 +175,12 @@ impl Default for ApiConfig {
     }
 }
 
+type AuthorityDrDepsTuple = (
+    Arc<dyn ExternalAuthorityAnchor>,
+    Arc<dyn ExternalEffectGatewayPort>,
+    VerifyingKey,
+);
+
 /// Shared application state powering `aifina-api`.
 pub struct ApiState {
     /// Runtime configuration (`enable_migrations = false`).
@@ -228,6 +235,18 @@ pub struct ApiState {
     pg_tx_slow_hold: Mutex<Option<(String, u32)>>,
     active_slow_org_pg_tx: AtomicUsize,
     peak_slow_org_pg_tx: AtomicUsize,
+    /// Resumable 1 MiB CAS upload & RFC 9110 Range download store (`P2.3`).
+    pub cas_store: Arc<ResumableCasStore>,
+    authority_fenced_orgs: Mutex<HashMap<String, String>>,
+    #[allow(clippy::type_complexity)]
+    authority_dr_deps: Mutex<
+        Option<(
+            Arc<dyn ExternalAuthorityAnchor>,
+            Arc<dyn ExternalEffectGatewayPort>,
+            VerifyingKey,
+        )>,
+    >,
+    authority_trusted_keys: Mutex<BTreeMap<String, VerifyingKey>>,
 }
 
 impl ApiState {
@@ -270,6 +289,18 @@ impl ApiState {
             pg_tx_slow_hold: Mutex::new(None),
             active_slow_org_pg_tx: AtomicUsize::new(0),
             peak_slow_org_pg_tx: AtomicUsize::new(0),
+            cas_store: Arc::new(
+                ResumableCasStore::new(
+                    std::env::temp_dir().join(format!("aifina-cas-{}", std::process::id())),
+                )
+                .unwrap_or_else(|_| {
+                    ResumableCasStore::new("/tmp/aifina-cas-fallback")
+                        .unwrap_or_else(|_e| std::process::abort())
+                }),
+            ),
+            authority_fenced_orgs: Mutex::new(HashMap::new()),
+            authority_dr_deps: Mutex::new(None),
+            authority_trusted_keys: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -358,6 +389,106 @@ impl ApiState {
         );
         state.worker_pool = worker_pool;
         Ok(state)
+    }
+
+    /// Overrides `cas_store` root directory for isolated test/server runs.
+    pub fn set_cas_store(&mut self, store: Arc<ResumableCasStore>) {
+        self.cas_store = store;
+    }
+
+    /// Configures external authority anchor, effect gateway, and keys for boot admission & DR failover.
+    pub fn configure_authority_guard(
+        &self,
+        anchor: Arc<dyn ExternalAuthorityAnchor>,
+        gateway: Arc<dyn ExternalEffectGatewayPort>,
+        owner_recovery_pubkey: VerifyingKey,
+        trusted_keys: BTreeMap<String, VerifyingKey>,
+    ) {
+        if let Ok(mut g) = self.authority_dr_deps.lock() {
+            *g = Some((anchor, gateway, owner_recovery_pubkey));
+        }
+        if let Ok(mut k) = self.authority_trusted_keys.lock() {
+            *k = trusted_keys;
+        }
+    }
+
+    pub(crate) fn authority_dr_deps(&self) -> Option<AuthorityDrDepsTuple> {
+        self.authority_dr_deps.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Marks `org_id` as authority-fenced so ordinary HTTP mutations return `423 aifina.sys.fenced_reconciliation`.
+    pub fn mark_org_authority_fenced(&self, org_id: &str, reason: &str) {
+        if let Ok(mut g) = self.authority_fenced_orgs.lock() {
+            g.insert(org_id.to_owned(), reason.to_owned());
+        }
+    }
+
+    /// Clears authority fence on `org_id` after `ClaimDisasterRecoveryWriterCommand` succeeds.
+    pub fn clear_org_authority_fence(&self, org_id: &str) {
+        if let Ok(mut g) = self.authority_fenced_orgs.lock() {
+            g.remove(org_id);
+        }
+    }
+
+    /// Returns whether `org_id` is fenced for authority reconciliation (`423`).
+    pub async fn is_org_authority_fenced(&self, org_id: &str) -> bool {
+        self.authority_fenced_orgs
+            .lock()
+            .ok()
+            .is_some_and(|g| g.contains_key(org_id))
+    }
+
+    /// Verifies runtime worker boot admission strictly before starting egress workers or serving.
+    /// Quarantines and fences `ctx.org_id` (`423 aifina.sys.fenced_reconciliation`) on PITR/clone mismatch.
+    pub async fn verify_authority_boot_admission(
+        &self,
+        ctx: &TenantCtx,
+        placement_epoch: i64,
+        token_opt: Option<&RuntimeAuthorityTokenV1>,
+        now_utc_ms: i64,
+    ) -> Result<(), ProblemDetails> {
+        let Some((anchor, _, _)) = self.authority_dr_deps() else {
+            return Ok(());
+        };
+        let Some(router) = &self.placement_router else {
+            return Ok(());
+        };
+        let route = router
+            .resolve(ctx.org_id.as_str())
+            .await
+            .map_err(|e| e.to_problem_details())?;
+        let Some(pool) = router.rw_pool_for_pod(&route.pod_id) else {
+            return Err(ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "pod rw pool unavailable during boot admission check",
+            ));
+        };
+        let keys = self
+            .authority_trusted_keys
+            .lock()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        match RuntimeAuthorityGuard::verify_boot_admission(
+            &pool,
+            ctx,
+            placement_epoch,
+            anchor.as_ref(),
+            token_opt,
+            &keys,
+            now_utc_ms,
+        )
+        .await
+        {
+            Ok(_) => {
+                self.clear_org_authority_fence(ctx.org_id.as_str());
+                Ok(())
+            }
+            Err(err) => {
+                self.mark_org_authority_fenced(ctx.org_id.as_str(), &err.to_string());
+                Err(err.to_problem_details())
+            }
+        }
     }
 
     /// Constructs an [`ApiState`] wired with explicit [`PlacementRouter`],
@@ -733,10 +864,36 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             "/api/v1/seams/flexcrm/deals/{dealUuid}/invoices",
             get(handle_flexcrm_deal_invoices),
         )
+        .route(
+            "/api/v1/cas/uploads",
+            post(crate::cas_sync_routes::handle_cas_init_upload),
+        )
+        .route(
+            "/api/v1/cas/uploads/{uploadId}",
+            head(crate::cas_sync_routes::handle_cas_head_upload)
+                .patch(crate::cas_sync_routes::handle_cas_patch_chunk),
+        )
+        .route(
+            "/api/v1/cas/{blobId}",
+            get(crate::cas_sync_routes::handle_cas_get_blob),
+        )
+        .route(
+            "/api/v1/sync/deltas",
+            get(crate::cas_sync_routes::handle_sync_pull_deltas),
+        )
+        .route(
+            "/api/v1/sync/push",
+            post(crate::cas_sync_routes::handle_sync_push),
+        )
+        .route(
+            "/api/v1/authority/claim-dr-writer",
+            post(crate::cas_sync_routes::handle_claim_dr_writer),
+        )
         .layer(from_fn_with_state(
             Arc::clone(&state),
             nine_barrier_pipeline,
         ))
+        .layer(FencedWriteRetryLayer::new(Arc::clone(&state)))
         .with_state(state)
 }
 
@@ -1533,7 +1690,8 @@ where
         .await;
 
         if let Err(prob) = bus_res {
-            if bridge.take_committed().is_none() {
+            let is_fenced = prob.code == "aifina.sys.placement_fenced";
+            if !is_fenced && bridge.take_committed().is_none() {
                 let _ = router
                     .release_idempotency_lease_tx1(
                         &pctx.tenant_ctx,
@@ -1551,7 +1709,16 @@ where
             } else {
                 None
             };
-            return jcs_problem_response_with_headers(&prob, retry_after, None);
+            let mut resp = jcs_problem_response_with_headers(&prob, retry_after, None);
+            if is_fenced {
+                resp.extensions_mut().insert(FencedRetryableHint {
+                    org_id: pctx.tenant_ctx.org_id.to_string(),
+                    tenant_ctx: Some(pctx.tenant_ctx),
+                    preserved_claim: Some(claim),
+                    held_shared_pod_permit: pctx.held_shared_pod_permit,
+                });
+            }
+            return resp;
         }
 
         let post_commit_lsn = if let Some((_receipt_id, lsn)) = bridge.take_committed() {
@@ -1597,7 +1764,19 @@ where
                 .await
             {
                 Ok((_receipt_id, lsn)) => lsn,
-                Err(err) => return map_pg_store_error_to_response(&err),
+                Err(err) => {
+                    let is_fenced = matches!(err, PgStoreError::PlacementFenced(_));
+                    let mut resp = map_pg_store_error_to_response(&err);
+                    if is_fenced {
+                        resp.extensions_mut().insert(FencedRetryableHint {
+                            org_id: pctx.tenant_ctx.org_id.to_string(),
+                            tenant_ctx: Some(pctx.tenant_ctx),
+                            preserved_claim: Some(claim),
+                            held_shared_pod_permit: pctx.held_shared_pod_permit,
+                        });
+                    }
+                    return resp;
+                }
             }
         };
 

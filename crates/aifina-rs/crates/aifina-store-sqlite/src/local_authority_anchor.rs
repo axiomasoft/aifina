@@ -25,6 +25,11 @@ use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
+pub use crate::authority_keychain::{
+    SqliteDrPromotionResult, claim_disaster_recovery_writer_sqlite, compute_lineage_binding_tag,
+    lineage_keychain_key,
+};
+
 /// Operational write-admission state determined by [`LocalAuthorityAnchor`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

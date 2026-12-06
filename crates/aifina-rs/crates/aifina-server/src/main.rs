@@ -54,6 +54,32 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     };
     let pg_config = PgServerConfig::from_env()?;
     let state = Arc::new(ApiState::new_production_pg(config, pg_config, ws_shutdown).await?);
+    if let Ok(org_raw) = std::env::var("AIFINA_BOOT_AUTHORITY_ORG_ID")
+        && let Ok(org_id) = aifina_core::OrgId::parse(&org_raw)
+        && let Some(router) = &state.placement_router
+        && let Ok(route) = router.resolve(org_id.as_str()).await
+    {
+        let boot_ctx = aifina_core::TenantCtx {
+            tenant_id: state.default_tenant_id.clone(),
+            org_id,
+            actor_id: aifina_core::ActorId::from_parts(1_700_000_000_000, 0, 1),
+            actor_kind: aifina_core::ActorKind::Service,
+            session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 1),
+            active_role_id: "sys.worker".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            correlation_id: aifina_core::CommandReceiptId::generate(),
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: false,
+        };
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        state
+            .verify_authority_boot_admission(&boot_ctx, route.placement_epoch, None, now_ms)
+            .await
+            .map_err(|p| format!("runtime authority boot fence: {} ({})", p.code, p.detail))?;
+    }
     let app = build_router(Arc::clone(&state));
 
     let listener = TcpListener::bind(bind_addr).await?;

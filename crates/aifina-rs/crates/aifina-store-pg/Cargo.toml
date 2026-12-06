@@ -11,7 +11,9 @@ publish.workspace = true
 [dependencies]
 aifina-core = { workspace = true }
 aifina-ports = { workspace = true }
+aifina-store-sqlite = { workspace = true }
 sqlx = { workspace = true }
+rusqlite = { workspace = true }
 sea-query = { workspace = true }
 sea-query-sqlx = { workspace = true }
 jiff = { workspace = true }
@@ -22,6 +24,8 @@ blake3 = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 ed25519-dalek = { workspace = true }
+getrandom = { workspace = true }
+zeroize = { workspace = true }
 tokio = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
@@ -34,7 +38,6 @@ http-body-util = { workspace = true }
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 proptest = { workspace = true }
-rusqlite = { workspace = true }
 tokio-util = { workspace = true }
 
 [lints]

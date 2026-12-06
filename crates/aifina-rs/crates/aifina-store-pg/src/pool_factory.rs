@@ -128,6 +128,18 @@ pub enum PgStoreError {
     #[error("invalid storno target")]
     InvalidStornoTarget,
 
+    /// Authority anchor or PITR/clone fence blocked writes (`423 aifina.sys.fenced_reconciliation`).
+    #[error("authority fenced for reconciliation: {0}")]
+    AuthorityFenced(String),
+
+    /// Writer was superseded by disaster recovery promotion (`409 aifina.sys.writer_superseded_by_recovery`).
+    #[error("writer superseded by DR recovery: {0}")]
+    WriterSuperseded(String),
+
+    /// ModeMigration cutover aborted cleanly (`503 aifina.migration.cutover_aborted`).
+    #[error("mode migration cutover aborted: {0}")]
+    CutoverAborted(String),
+
     /// Underlying PostgreSQL / control-plane backend failure.
     #[error("backend error: {0}")]
     Backend(String),
@@ -146,6 +158,15 @@ impl PgStoreError {
             }
             Self::PlacementFenced(msg) => {
                 ProblemDetails::from_code("aifina.sys.placement_fenced", msg.clone())
+            }
+            Self::AuthorityFenced(msg) => {
+                ProblemDetails::from_code("aifina.sys.fenced_reconciliation", msg.clone())
+            }
+            Self::WriterSuperseded(msg) => {
+                ProblemDetails::from_code("aifina.sys.writer_superseded_by_recovery", msg.clone())
+            }
+            Self::CutoverAborted(msg) => {
+                ProblemDetails::from_code("aifina.migration.cutover_aborted", msg.clone())
             }
             Self::RlsViolation(msg) => {
                 ProblemDetails::from_code("aifina.security.rls_violation", msg.clone())

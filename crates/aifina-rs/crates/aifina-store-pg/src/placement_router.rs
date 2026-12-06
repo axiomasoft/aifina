@@ -318,6 +318,15 @@ impl PlacementRouter {
             .and_then(|g| g.get(pod_id).cloned())
     }
 
+    /// Returns the registered OLTP read-write `PgPool` for `pod_id`, if configured.
+    #[must_use]
+    pub fn rw_pool_for_pod(&self, pod_id: &str) -> Option<PgPool> {
+        self.pod_pools
+            .read()
+            .ok()
+            .and_then(|g| g.get(pod_id).map(|(rw, _)| rw.clone()))
+    }
+
     /// Seeds or updates an L1 route hint directly (e.g., to test stale-epoch fencing recovery).
     pub fn seed_l1_route(&self, route: PodRoute) {
         if let Ok(mut guard) = self.l1_routes.write() {

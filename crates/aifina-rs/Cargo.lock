@@ -91,7 +91,9 @@ dependencies = [
  "aifina-core",
  "aifina-parser-sandbox",
  "aifina-ports",
+ "aifina-schema-gen",
  "aifina-store-pg",
+ "aifina-store-sqlite",
  "aifina-wasm-host",
  "arc-swap",
  "axum",
@@ -107,6 +109,7 @@ dependencies = [
  "hyper-util",
  "jiff 0.2.46",
  "rmcp",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -121,6 +124,7 @@ dependencies = [
  "tracing",
  "utoipa",
  "utoipa-axum",
+ "zeroize",
 ]
 
 [[package]]
@@ -381,9 +385,11 @@ dependencies = [
  "aifina-core",
  "aifina-ports",
  "aifina-schema-gen",
+ "aifina-store-sqlite",
  "axum",
  "blake3",
  "ed25519-dalek",
+ "getrandom 0.3.4",
  "hex",
  "http-body-util",
  "hyper",
@@ -402,6 +408,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

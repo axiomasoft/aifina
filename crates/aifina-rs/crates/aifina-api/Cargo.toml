@@ -41,7 +41,11 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 aifina-ci = { workspace = true }
+aifina-schema-gen = { workspace = true }
+aifina-store-sqlite = { workspace = true }
+rusqlite = { workspace = true }
 sqlx = { workspace = true }
+zeroize = { workspace = true }
 tokio-tungstenite = "0.26"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

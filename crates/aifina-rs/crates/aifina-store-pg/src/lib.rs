@@ -4,14 +4,47 @@
 
 #![forbid(unsafe_code)]
 
+pub mod authority;
 pub mod control_plane;
 pub mod cqrs_adapters;
 pub mod custody;
+pub mod migration;
 pub mod outbox;
 pub mod placement_router;
 pub mod pool_factory;
+pub mod sync;
 pub mod tenant_tx;
 pub mod token_bucket;
+
+pub use authority::{
+    AuthorityBootVerdict, ClaimDisasterRecoveryWriterCommand, CpAuthorityLedgerState,
+    CpRuntimeAuthorityIssuer, DbRuntimeLineageRow, DispatchOutcome, DrPromotionReport,
+    EffectDispatchGateway, ExternalAuthorityAnchor, ExternalEffectGatewayPort,
+    ExternalEffectSendRequest, ExternalGatewayOutcome, OnPremSealAnchorAdapter,
+    RuntimeAuthorityGuard, RuntimeAuthorityTokenPayloadV1, RuntimeAuthorityTokenV1,
+    ServerSealAnchorError, ServerSealFileAnchor, SignedReconciliationClearance,
+    VerifiedAuthorityClaims, external_effect_idempotency_key, generate_lineage_uuid_v4,
+};
+pub use migration::{
+    CATCHUP_TAIL_MAX_ROWS, CUTOVER_HARD_WATCHDOG_MS, CUTOVER_LOCK_TIMEOUT_MS,
+    CUTOVER_SOFT_ABORT_MS, CUTOVER_STATEMENT_TIMEOUT_MS, CutoverOutcome, FaultInjectionHooks,
+    MIGRATION_TABLE_DAG, MigrationDirection, MigrationEndpoint, MigrationReport,
+    OnlineModeMigrationOrchestrator, SnapshotPackage, TableMerkleVerifier,
+    ack_covered_boundary_on_source, check_cutover_deadline, enable_cdc_capture_drained,
+    execute_4s_cutover, export_consistent_snapshot_with_boundary, hash_canonical_row_blake3,
+    import_snapshot_scoped, initiate_durable_abort, poll_and_apply_cdc_batch,
+    precompute_table_buckets, recover_abandoned_cutover, remaining_budget_ms, row_bucket_key,
+    spawn_cutover_watchdog, statement_cap_ms, stringify_row_numbers, ulid_bucket_key,
+    verify_ledger_balance_and_seals_pg, verify_ledger_balance_and_seals_sqlite,
+    verify_pg_referential_integrity,
+};
+pub use sync::{
+    CAS_CHUNK_BYTES, CasHeadState, CasUploadMeta, DELTA_PULL_MAX_LIMIT, DeltaItem, DeltaPage,
+    OfflineOutboxPushItem, OfflinePushOutcome, OfflineSyncOperation, PullCursor, ResumableCasStore,
+    SyncChangelogDraft, append_sync_changelog, assert_cloud_offline_allowed, bump_tenant_sync_seq,
+    commit_tenant_tx_with_sync_seq, pull_tenant_deltas, push_outbox_t14_idempotent,
+    verify_cas_chunk_blake3,
+};
 
 pub use control_plane::{
     AffinityAllocator, CpPartnerClientGrantRow, CpPartnerEpochs, EvacuationTrigger, OrgMetrics,
@@ -57,6 +90,14 @@ pub const CONTROL_PLANE_DDL_SQL: &str =
 /// Data Plane `cmd_receipt` + `sys_outbox` + `assert_write_admission` DDL.
 pub const DATA_PLANE_IDEMPOTENCY_DDL_SQL: &str =
     include_str!("../sql/0002_data_plane_cmd_receipt_and_outbox.sql");
+
+/// Control Plane `aifina_cp` P2.3 additive migration (cutover CAS/abort & runtime authority ledger).
+pub const CONTROL_PLANE_P23_DDL_SQL: &str =
+    include_str!("../sql/0003_cp_migration_cutover_cas_and_authority.sql");
+
+/// Data Plane P2.3 DDL (`sys_org_local_epoch`, CDC log/receipt, runtime lineage, sync seq, admission & CDC triggers).
+pub const ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL: &str =
+    include_str!("../sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql");
 
 /// PG 19 8-GUC InitPlan helpers, WORM/temporal triggers, and 8-parameter Paired `FORCE RLS` installer.
 pub const PG19_8GUC_AND_PAIRED_RLS_DDL_SQL: &str = include_str!(

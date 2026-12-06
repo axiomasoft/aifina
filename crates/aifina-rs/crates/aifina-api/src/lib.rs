@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cas_sync_routes;
 pub mod idempotency;
 pub mod mcp;
 pub mod middleware;
@@ -24,6 +25,10 @@ pub use idempotency::{
 pub use mcp::{
     McpJsonRpcRequest, McpJsonRpcResponse, dispatch_stateless_mcp, mcp_method_not_allowed_response,
     rmcp_server_descriptor,
+};
+pub use middleware::fenced_write_retry::{
+    FENCED_RETRY_POLL_INTERVAL_MS, FENCED_RETRY_TOTAL_DEADLINE_MS, FencedRetryableHint,
+    FencedWriteRetryLayer, PreservedFencedClaim, RawCasChunkBytes,
 };
 pub use middleware::pdp_and_rls_prologue::{
     build_validated_8guc_prologue, enforce_tax_hygiene_art86_barrier,

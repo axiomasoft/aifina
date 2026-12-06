@@ -18,9 +18,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub mod fenced_write_retry;
 pub mod pdp_and_rls_prologue;
 pub mod placement_and_rate_limit;
 
+pub use fenced_write_retry::{
+    FencedRetryableHint, FencedWriteRetryLayer, PreservedFencedClaim, RawCasChunkBytes,
+};
 pub use pdp_and_rls_prologue::RlsPrologue8Guc;
 
 use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
@@ -120,6 +124,9 @@ fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     ) && path != "/mcp/v1"
         && path != "/api/v1/personas/ws-ticket"
+        && !path.starts_with("/api/v1/cas/uploads")
+        && path != "/api/v1/sync/push"
+        && path != "/api/v1/authority/claim-dr-writer"
 }
 
 fn is_export_route(path: &str) -> bool {
@@ -134,7 +141,8 @@ fn is_ai_forbidden_route(method: &Method, path: &str) -> bool {
             || path.ends_with("/submit")
             || path.ends_with("/seal-year")
             || path.ends_with("/activate-axlic")
-            || path.ends_with("/revoke"))
+            || path.ends_with("/revoke")
+            || path.ends_with("/claim-dr-writer"))
 }
 
 fn extract_route_params(route_template: &str, actual_path: &str) -> BTreeMap<String, String> {
@@ -255,7 +263,11 @@ async fn execute_barriers_2_to_9(
         return crate::mcp::mcp_method_not_allowed_response(method.as_str());
     }
 
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
+    let preserved_fenced_claim = parts
+        .extensions
+        .remove::<PreservedFencedClaim>()
+        .map(|p| p.0);
 
     // --- BARRIER 2: DeadlineAndSizeLayer (strict streaming <= 4 MiB, chunked-safe) ---
     let body_bytes = match read_body_bounded_streaming(body, state.config.max_body_bytes).await {
@@ -293,15 +305,20 @@ async fn execute_barriers_2_to_9(
     };
 
     // --- BARRIER 5: PdpAndRlsPrologueLayer ---
-    // 5a. Lexical JSON scan (rejects floats, lone UTF-16 surrogates -> 400; unsafe int > 2^53-1 -> 422).
-    let parsed_body = match parse_json_body_strict(&body_bytes) {
-        Ok(v) => v,
-        Err(prob) => {
-            return jcs_problem_response(
-                &prob
-                    .with_instance(path)
-                    .with_correlation_id(correlation_id.to_string()),
-            );
+    // 5a. Lexical JSON scan (exempt binary CAS chunk PATCH uploads).
+    let is_cas_binary_patch = method == Method::PATCH && path.starts_with("/api/v1/cas/uploads/");
+    let parsed_body = if is_cas_binary_patch {
+        Value::Null
+    } else {
+        match parse_json_body_strict(&body_bytes) {
+            Ok(v) => v,
+            Err(prob) => {
+                return jcs_problem_response(
+                    &prob
+                        .with_instance(path)
+                        .with_correlation_id(correlation_id.to_string()),
+                );
+            }
         }
     };
 
@@ -420,16 +437,44 @@ async fn execute_barriers_2_to_9(
         {
             Ok(res) => res,
             Err((prob, retry_after)) => {
-                return jcs_problem_response_with_headers(
+                let is_fenced = prob.code == "aifina.sys.placement_fenced";
+                let mut resp = jcs_problem_response_with_headers(
                     &prob
                         .with_instance(path)
                         .with_correlation_id(correlation_id.to_string()),
                     retry_after,
                     None,
                 );
+                if is_fenced {
+                    resp.extensions_mut().insert(FencedRetryableHint {
+                        org_id: tenant_ctx.org_id.to_string(),
+                        tenant_ctx: Some(tenant_ctx),
+                        preserved_claim: preserved_fenced_claim,
+                        held_shared_pod_permit: false,
+                    });
+                }
+                return resp;
             }
         };
     let held_shared_pod_permit = _shared_pod_permit.is_some();
+
+    if !matches!(method, Method::GET | Method::HEAD)
+        && path != "/api/v1/authority/claim-dr-writer"
+        && state
+            .is_org_authority_fenced(tenant_ctx.org_id.as_str())
+            .await
+    {
+        let prob = ProblemDetails::from_code(
+            "aifina.sys.fenced_reconciliation",
+            format!(
+                "organization `{}` is fenced for reconciliation; invoke ClaimDisasterRecoveryWriterCommand",
+                tenant_ctx.org_id
+            ),
+        )
+        .with_instance(path)
+        .with_correlation_id(correlation_id.to_string());
+        return jcs_problem_response(&prob);
+    }
 
     // 5f. Build and validate all 8 canonical `axioma.*` GUCs from verified authz + placement context,
     //     then scope `axioma.sandbox` around ALL subsequent DB barriers (Barriers 6, 7, 8, AND 9)
@@ -455,6 +500,7 @@ async fn execute_barriers_2_to_9(
         // --- BARRIER 6: IdempotencyReplayProbeLayer (STRICTLY BEFORE Barrier 7!) ---
         let mutating = is_mutating_idempotent_route(&method, &path);
         let mut idemp_tuple_info: Option<(String, String, String)> = None;
+        let mut matching_preserved_claim: Option<ActiveIdempotencyClaim> = None;
 
         if mutating {
             let raw_key = parts
@@ -522,15 +568,34 @@ async fn execute_barriers_2_to_9(
                         )
                         .await;
                     }
-                    Ok(Some(_)) | Ok(None) => {
+                    Ok(Some(rec)) => {
+                        if let Some(ref prev) = preserved_fenced_claim
+                            && rec.status == "IN_PROGRESS"
+                            && rec.lease_token.as_deref() == Some(prev.lease_token.as_str())
+                        {
+                            matching_preserved_claim = Some(prev.clone());
+                        }
+                        idemp_tuple_info = Some((command_key, idemp_key, fingerprint));
+                    }
+                    Ok(None) => {
                         idemp_tuple_info = Some((command_key, idemp_key, fingerprint));
                     }
                     Err(err) => {
+                        let is_fenced = matches!(err, PgStoreError::PlacementFenced(_));
                         let prob = err
                             .to_problem_details()
                             .with_instance(path)
                             .with_correlation_id(correlation_id.to_string());
-                        return jcs_problem_response(&prob);
+                        let mut resp = jcs_problem_response(&prob);
+                        if is_fenced {
+                            resp.extensions_mut().insert(FencedRetryableHint {
+                                org_id: tenant_ctx.org_id.to_string(),
+                                tenant_ctx: Some(tenant_ctx),
+                                preserved_claim: preserved_fenced_claim,
+                                held_shared_pod_permit,
+                            });
+                        }
+                        return resp;
                     }
                 }
             } else {
@@ -613,7 +678,9 @@ async fn execute_barriers_2_to_9(
         }
 
         // --- BARRIER 8: IdempotencyClaimLayer (TX1 claim / expired lease takeover) ---
-        let idempotency_claim = if let Some((command_key, idemp_key, fingerprint)) = idemp_tuple_info {
+        let idempotency_claim = if let Some(prev_claim) = matching_preserved_claim {
+            Some(prev_claim)
+        } else if let Some((command_key, idemp_key, fingerprint)) = idemp_tuple_info {
             let lease_ttl = state
                 .config
                 .lease_ttl_secs
@@ -699,11 +766,21 @@ async fn execute_barriers_2_to_9(
                         return jcs_problem_response_with_headers(&prob, Some(1), None);
                     }
                     Err(err) => {
+                        let is_fenced = matches!(err, PgStoreError::PlacementFenced(_));
                         let prob = err
                             .to_problem_details()
                             .with_instance(path)
                             .with_correlation_id(correlation_id.to_string());
-                        return jcs_problem_response(&prob);
+                        let mut resp = jcs_problem_response(&prob);
+                        if is_fenced {
+                            resp.extensions_mut().insert(FencedRetryableHint {
+                                org_id: tenant_ctx.org_id.to_string(),
+                                tenant_ctx: Some(tenant_ctx),
+                                preserved_claim: preserved_fenced_claim,
+                                held_shared_pod_permit,
+                            });
+                        }
+                        return resp;
                     }
                 }
             } else {
@@ -741,7 +818,12 @@ async fn execute_barriers_2_to_9(
             None
         };
 
-        let mut rebuilt = Request::from_parts(parts, Body::from(body_bytes));
+        let mut rebuilt = Request::from_parts(parts, Body::from(body_bytes.clone()));
+        if is_cas_binary_patch {
+            rebuilt
+                .extensions_mut()
+                .insert(RawCasChunkBytes(body_bytes));
+        }
         rebuilt.extensions_mut().insert(PipelineRequestContext {
             tenant_ctx,
             rls_prologue,

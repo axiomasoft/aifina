@@ -486,6 +486,12 @@ pub fn map_sqlx_error(err: sqlx::Error, org_id: &str) -> PgStoreError {
         {
             return PgStoreError::WormImmutable(format!("{org_id}: {msg}"));
         }
+        if msg.contains("WRITER_SUPERSEDED_BY_RECOVERY") {
+            return PgStoreError::WriterSuperseded(format!("{org_id}: {msg}"));
+        }
+        if msg.contains("AXIOMA_AUTHORITY_FENCED") {
+            return PgStoreError::AuthorityFenced(format!("{org_id}: {msg}"));
+        }
         if code.as_deref() == Some("55000")
             || msg.contains("AXIOMA_PLACEMENT_FENCED")
             || msg.contains("ERR_WRITE_FENCE_CLOSED")
