@@ -13,9 +13,16 @@ use tokio::sync::OwnedSemaphorePermit;
 
 use crate::router::ApiState;
 
+/// Default HTTP Shared-Pod wait budget (`1400 ms`), leaving headroom below the hard
+/// `1500 ms` ceiling so end-to-end HTTP `429` responses complete strictly within `<= 1500 ms`.
+pub const DEFAULT_HTTP_SHARED_POD_WAIT_MS: u64 = 1_400;
+
 /// Validates that HTTP request headers do not attempt to raise Shared-Pod admission limits
 /// above the hard `Noisy Neighbor Shield` ceilings (`<= 4` concurrent tx, `<= 1500 ms` wait).
-pub fn validate_no_rate_limit_override_headers(headers: &HeaderMap) -> Result<(), ProblemDetails> {
+/// Returns the caller-requested wait timeout (clamped `<= 1500 ms`) when explicitly supplied.
+pub fn validate_no_rate_limit_override_headers(
+    headers: &HeaderMap,
+) -> Result<Option<u64>, ProblemDetails> {
     if headers.contains_key("X-Rate-Limit-Override") {
         return Err(ProblemDetails::from_code(
             "aifina.validation.invalid_payload",
@@ -35,6 +42,7 @@ pub fn validate_no_rate_limit_override_headers(headers: &HeaderMap) -> Result<()
         PerOrgTokenBucket::validate_requested_limits(Some(parsed), None)
             .map_err(|e| e.to_problem_details())?;
     }
+    let mut requested_wait = None;
     if let Some(hv) = headers
         .get("X-Org-Wait-Timeout-Ms")
         .and_then(|v| v.to_str().ok())
@@ -47,8 +55,9 @@ pub fn validate_no_rate_limit_override_headers(headers: &HeaderMap) -> Result<()
         })?;
         PerOrgTokenBucket::validate_requested_limits(None, Some(parsed))
             .map_err(|e| e.to_problem_details())?;
+        requested_wait = Some(parsed.min(HARD_MAX_WAIT_MS_PER_ORG));
     }
-    Ok(())
+    Ok(requested_wait)
 }
 
 /// Resolves the organization route via `PlacementRouter` (when configured) and acquires a
@@ -61,7 +70,7 @@ pub async fn admit_placement_and_rate_limit(
     headers: &HeaderMap,
     org_id: &str,
 ) -> Result<Option<OwnedSemaphorePermit>, (ProblemDetails, Option<u64>)> {
-    validate_no_rate_limit_override_headers(headers).map_err(|p| (p, None))?;
+    let requested_wait = validate_no_rate_limit_override_headers(headers).map_err(|p| (p, None))?;
 
     let Some(router) = &state.placement_router else {
         return Ok(None);
@@ -73,9 +82,12 @@ pub async fn admit_placement_and_rate_limit(
         .map_err(|e| (e.to_problem_details(), None))?;
 
     if route.tier_kind == PodTierKind::SharedPod {
+        let wait_ms = requested_wait
+            .unwrap_or(DEFAULT_HTTP_SHARED_POD_WAIT_MS)
+            .min(HARD_MAX_WAIT_MS_PER_ORG);
         let permit = state
             .admission_control
-            .acquire_shared_pod_slot(org_id, HARD_MAX_WAIT_MS_PER_ORG)
+            .acquire_shared_pod_slot(org_id, wait_ms)
             .await
             .map_err(|e| {
                 let prob = e.to_problem_details();

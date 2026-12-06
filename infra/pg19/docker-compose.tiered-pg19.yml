@@ -4,6 +4,8 @@
 # =============================================================================
 # Official PG 19 container mount: `/var/lib/postgresql` with
 # `PGDATA=/var/lib/postgresql/19/docker`.
+# All host port bindings are strictly loopback (`127.0.0.1`) and all credentials
+# MUST be supplied by the operator (zero repository-known default passwords).
 # =============================================================================
 
 services:
@@ -13,9 +15,15 @@ services:
     environment:
       POSTGRES_DB: aifina_cp
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${AIFINA_PG_SUPER_PASSWORD:-aifina_bootstrap_local}
+      POSTGRES_PASSWORD: ${AIFINA_PG_SUPER_PASSWORD:?AIFINA_PG_SUPER_PASSWORD must be set}
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
       PGDATA: /var/lib/postgresql/19/docker
+      AIFINA_MIGRATOR_PASSWORD: ${AIFINA_MIGRATOR_PASSWORD:?AIFINA_MIGRATOR_PASSWORD must be set}
+      AIFINA_RUNTIME_PASSWORD: ${AIFINA_RUNTIME_PASSWORD:?AIFINA_RUNTIME_PASSWORD must be set}
+      AIFINA_WORKER_PASSWORD: ${AIFINA_WORKER_PASSWORD:?AIFINA_WORKER_PASSWORD must be set}
+      AIFINA_CP_RUNTIME_PASSWORD: ${AIFINA_CP_RUNTIME_PASSWORD:?AIFINA_CP_RUNTIME_PASSWORD must be set}
+      AIFINA_REPLICATOR_PASSWORD: ${AIFINA_REPLICATOR_PASSWORD:?AIFINA_REPLICATOR_PASSWORD must be set}
+      AIFINA_ENABLE_REPLICATION_HBA: "false"
     command:
       - postgres
       - -c
@@ -33,10 +41,11 @@ services:
       - -c
       - timezone=UTC
     ports:
-      - "54320:5432"
+      - "127.0.0.1:54320:5432"
     volumes:
       - pg19_cp_data:/var/lib/postgresql
       - ./init/00_cluster_roles_and_extensions.sql:/docker-entrypoint-initdb.d/00_cluster_roles_and_extensions.sql:ro
+      - ./init/01_configure_role_passwords_and_hba.sh:/docker-entrypoint-initdb.d/01_configure_role_passwords_and_hba.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d aifina_cp"]
       interval: 5s
@@ -49,9 +58,15 @@ services:
     environment:
       POSTGRES_DB: aifina_pod_0001
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${AIFINA_PG_SUPER_PASSWORD:-aifina_bootstrap_local}
+      POSTGRES_PASSWORD: ${AIFINA_PG_SUPER_PASSWORD:?AIFINA_PG_SUPER_PASSWORD must be set}
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
       PGDATA: /var/lib/postgresql/19/docker
+      AIFINA_MIGRATOR_PASSWORD: ${AIFINA_MIGRATOR_PASSWORD:?AIFINA_MIGRATOR_PASSWORD must be set}
+      AIFINA_RUNTIME_PASSWORD: ${AIFINA_RUNTIME_PASSWORD:?AIFINA_RUNTIME_PASSWORD must be set}
+      AIFINA_WORKER_PASSWORD: ${AIFINA_WORKER_PASSWORD:?AIFINA_WORKER_PASSWORD must be set}
+      AIFINA_CP_RUNTIME_PASSWORD: ${AIFINA_CP_RUNTIME_PASSWORD:?AIFINA_CP_RUNTIME_PASSWORD must be set}
+      AIFINA_REPLICATOR_PASSWORD: ${AIFINA_REPLICATOR_PASSWORD:?AIFINA_REPLICATOR_PASSWORD must be set}
+      AIFINA_ENABLE_REPLICATION_HBA: "true"
     command:
       - postgres
       - -c
@@ -73,10 +88,11 @@ services:
       - -c
       - timezone=UTC
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pg19_pod0001_primary_data:/var/lib/postgresql
       - ./init/00_cluster_roles_and_extensions.sql:/docker-entrypoint-initdb.d/00_cluster_roles_and_extensions.sql:ro
+      - ./init/01_configure_role_passwords_and_hba.sh:/docker-entrypoint-initdb.d/01_configure_role_passwords_and_hba.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d aifina_pod_0001"]
       interval: 5s
@@ -92,14 +108,17 @@ services:
     environment:
       PGDATA: /var/lib/postgresql/19/docker
       PGUSER: aifina_replicator
-      PGPASSWORD: ${AIFINA_REPLICATOR_PASSWORD:-aifina_replicator_dev}
+      PGPASSWORD: ${AIFINA_REPLICATOR_PASSWORD:?AIFINA_REPLICATOR_PASSWORD must be set}
     entrypoint:
       - bash
       - -ec
       - |
         if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+          mkdir -p "$$PGDATA"
           rm -rf "$$PGDATA"/*
           pg_basebackup -h pg19-pod-0001-primary -p 5432 -U aifina_replicator -D "$$PGDATA" -Fp -Xs -P -R
+          chown -R postgres:postgres "$$PGDATA"
+          chmod 0700 "$$PGDATA"
         fi
         exec docker-entrypoint.sh postgres \
           -c hot_standby=on \
@@ -109,7 +128,7 @@ services:
           -c wal_writer_flush_after=0 \
           -c timezone=UTC
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - pg19_pod0001_standby_data:/var/lib/postgresql
     healthcheck:
@@ -127,7 +146,7 @@ services:
       pg19-pod-0001-standby:
         condition: service_healthy
     ports:
-      - "6432:6432"
+      - "127.0.0.1:6432:6432"
     volumes:
       - ../odyssey/odyssey.conf:/etc/odyssey/odyssey.conf:ro
     command: ["/usr/local/bin/odyssey", "/etc/odyssey/odyssey.conf"]

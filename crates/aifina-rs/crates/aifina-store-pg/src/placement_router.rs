@@ -1,20 +1,29 @@
 //! `PlacementRouter`: L1 route hint cache (`placement_epoch`), fenced write execution
-//! (`SQLSTATE 55000 AXIOMA_PLACEMENT_FENCED` rollback + invalidate + reload), post-commit
-//! WAL LSN watermark tracking, and PG 19 `WAIT FOR LSN` (`MODE 'standby_replay'`) with
-//! transparent primary fallback.
+//! (`SQLSTATE 55000 AXIOMA_PLACEMENT_FENCED` rollback + invalidate + reload + retry admission
+//! enforcement), post-commit WAL LSN watermark tracking (fail-closed on LSN capture errors),
+//! PG 19 `WAIT FOR LSN` (`MODE 'standby_replay'`) with transparent primary fallback, isolated
+//! [`WorkerPool`] registry, and atomic PG `cmd_receipt` + `sys_outbox` TX1/TX2 helpers.
 
 use std::collections::HashMap;
 use std::sync::RwLock;
 
 use aifina_core::TenantCtx;
-use aifina_ports::BoxFuture;
+use aifina_ports::{BoxFuture, OutboxEvent};
 use sqlx::pool::PoolConnection;
 use sqlx::{AssertSqlSafe, PgPool, Postgres};
 
 use crate::control_plane::{PodTierKind, TenantPodRepo};
-use crate::pool_factory::{DataPlanePoolFactory, PgStoreError, PoolFactoryConfig, PoolProfile};
+use crate::outbox::{
+    ClaimReceiptPg19Outcome, IdempotentClaimOutcome, begin_commit_cmd_receipt_pg19,
+    claim_idempotency_lease_pg19, complete_cmd_receipt_cas_pg19, enqueue_outbox_event_on_conn,
+    mark_cmd_receipt_ambiguous_pg19, probe_cmd_receipt_pg19, release_cmd_receipt_lease_pg19,
+};
+use crate::pool_factory::{
+    DataPlanePoolFactory, PgStoreError, PoolFactoryConfig, PoolProfile, WorkerPool,
+};
 use crate::tenant_tx::{
-    TenantPrologueCtx, TenantTx, begin_read_tx_on_conn, begin_write_tx, capture_post_commit_wal_lsn,
+    TenantPrologueCtx, TenantTx, begin_read_tx, begin_read_tx_on_conn, begin_write_tx,
+    capture_post_commit_wal_lsn,
 };
 use crate::token_bucket::{HARD_MAX_WAIT_MS_PER_ORG, PerOrgTokenBucket};
 
@@ -79,6 +88,15 @@ pub enum ReadRouteTarget {
     PrimaryFallback,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OrgWatermark {
+    /// Monotonically advancing normalized post-commit WAL LSN.
+    Lsn(String),
+    /// A post-commit LSN capture failed after commit; MUST route reads directly to primary
+    /// until a subsequent commit captures a fresh LSN (0 stale replica reads possible).
+    ForcePrimary,
+}
+
 /// Validates strict PostgreSQL `pg_lsn` syntax (`^[0-9A-Fa-f]{1,8}/[0-9A-Fa-f]{1,8}$`).
 #[must_use]
 pub fn parse_valid_pg_lsn(lsn: &str) -> Option<(u32, u32)> {
@@ -89,6 +107,11 @@ pub fn parse_valid_pg_lsn(lsn: &str) -> Option<(u32, u32)> {
     let hi = u32::from_str_radix(hi_s, 16).ok()?;
     let lo = u32::from_str_radix(lo_s, 16).ok()?;
     Some((hi, lo))
+}
+
+fn lsn_to_u64(lsn: &str) -> Option<u64> {
+    let (hi, lo) = parse_valid_pg_lsn(lsn)?;
+    Some((u64::from(hi) << 32) | u64::from(lo))
 }
 
 /// Normalizes a PostgreSQL 19.0 WAL LSN against the 8 KiB WAL page-boundary bug (`v2/05 §5.1`).
@@ -144,13 +167,14 @@ pub async fn acquire_consistent_ro_or_primary(
     Ok((rw_conn, ReadRouteTarget::PrimaryFallback))
 }
 
-/// Placement router maintaining an L1 `OrgId -> PodRoute` hint cache, post-commit WAL LSN
-/// watermarks, and automatic Control Plane reload on `55000 AXIOMA_PLACEMENT_FENCED`.
+/// Placement router maintaining an L1 `OrgId -> PodRoute` hint cache, isolated [`WorkerPool`]s,
+/// post-commit WAL LSN watermarks, and automatic Control Plane reload on `55000 AXIOMA_PLACEMENT_FENCED`.
 pub struct PlacementRouter {
     cp_pool: Option<PgPool>,
     l1_routes: RwLock<HashMap<String, PodRoute>>,
     pod_pools: RwLock<HashMap<String, (PgPool, PgPool)>>,
-    watermarks: RwLock<HashMap<String, String>>,
+    worker_pools: RwLock<HashMap<String, WorkerPool>>,
+    watermarks: RwLock<HashMap<String, OrgWatermark>>,
 }
 
 impl PlacementRouter {
@@ -161,6 +185,7 @@ impl PlacementRouter {
             cp_pool: Some(cp_pool),
             l1_routes: RwLock::new(HashMap::new()),
             pod_pools: RwLock::new(HashMap::new()),
+            worker_pools: RwLock::new(HashMap::new()),
             watermarks: RwLock::new(HashMap::new()),
         }
     }
@@ -172,6 +197,7 @@ impl PlacementRouter {
             cp_pool: None,
             l1_routes: RwLock::new(HashMap::new()),
             pod_pools: RwLock::new(HashMap::new()),
+            worker_pools: RwLock::new(HashMap::new()),
             watermarks: RwLock::new(HashMap::new()),
         }
     }
@@ -181,6 +207,22 @@ impl PlacementRouter {
         if let Ok(mut guard) = self.pod_pools.write() {
             guard.insert(pod_id.into(), (rw_pool, ro_pool));
         }
+    }
+
+    /// Registers an isolated [`WorkerPool`] (`aifina_worker`) for `pod_id`.
+    pub fn register_pod_worker_pool(&self, pod_id: impl Into<String>, worker_pool: WorkerPool) {
+        if let Ok(mut guard) = self.worker_pools.write() {
+            guard.insert(pod_id.into(), worker_pool);
+        }
+    }
+
+    /// Returns the registered isolated [`WorkerPool`] for `pod_id`, if configured.
+    #[must_use]
+    pub fn worker_pool_for_pod(&self, pod_id: &str) -> Option<WorkerPool> {
+        self.worker_pools
+            .read()
+            .ok()
+            .and_then(|g| g.get(pod_id).cloned())
     }
 
     /// Seeds or updates an L1 route hint directly (e.g., to test stale-epoch fencing recovery).
@@ -197,22 +239,49 @@ impl PlacementRouter {
         }
     }
 
-    /// Records a normalized post-commit WAL LSN watermark for `org_id`.
+    /// Records a normalized post-commit WAL LSN watermark for `org_id` monotonically.
     pub fn record_post_commit_lsn(&self, org_id: &str, lsn: &str) {
         if let Some(norm) = normalize_pg19_wal_lsn(lsn)
+            && let Some(new_val) = lsn_to_u64(&norm)
             && let Ok(mut guard) = self.watermarks.write()
         {
-            guard.insert(org_id.to_owned(), norm);
+            let should_update = match guard.get(org_id) {
+                Some(OrgWatermark::Lsn(cur)) => {
+                    lsn_to_u64(cur).is_none_or(|cur_val| new_val >= cur_val)
+                }
+                Some(OrgWatermark::ForcePrimary) | None => true,
+            };
+            if should_update {
+                guard.insert(org_id.to_owned(), OrgWatermark::Lsn(norm));
+            }
         }
     }
 
-    /// Returns the latest normalized post-commit WAL LSN watermark for `org_id`, if any.
+    /// Invalidates any cached watermark for `org_id` and forces subsequent reads to primary
+    /// until a fresh post-commit LSN is captured (prevents stale replica reads after LSN capture errors).
+    pub fn mark_watermark_force_primary(&self, org_id: &str) {
+        if let Ok(mut guard) = self.watermarks.write() {
+            guard.insert(org_id.to_owned(), OrgWatermark::ForcePrimary);
+        }
+    }
+
+    /// Returns the latest normalized post-commit WAL LSN watermark for `org_id`, if valid.
     #[must_use]
     pub fn latest_post_commit_lsn(&self, org_id: &str) -> Option<String> {
         self.watermarks
             .read()
             .ok()
-            .and_then(|g| g.get(org_id).cloned())
+            .and_then(|g| match g.get(org_id) {
+                Some(OrgWatermark::Lsn(lsn)) => Some(lsn.clone()),
+                Some(OrgWatermark::ForcePrimary) | None => None,
+            })
+    }
+
+    fn is_watermark_force_primary(&self, org_id: &str) -> bool {
+        self.watermarks
+            .read()
+            .ok()
+            .is_some_and(|g| matches!(g.get(org_id), Some(OrgWatermark::ForcePrimary)))
     }
 
     /// Resolves `org_id` from L1 cache or Control Plane (`aifina_cp`).
@@ -322,11 +391,14 @@ impl PlacementRouter {
 
     /// Executes a write operation inside a fenced [`TenantTx`]:
     /// 1. Resolves route via L1 hint (fails closed if unavailable/fenced -> 0 writes).
-    /// 2. Acquires `PerOrgTokenBucket` permit on `SHARED_POD` and holds it through commit.
-    /// 3. Runs `TenantTx` (1-RTT 8-GUC + `pg_advisory_xact_lock_shared` + `assert_write_admission`).
+    /// 2. Acquires `PerOrgTokenBucket` permit on `SHARED_POD` (including on retry when a stale
+    ///    `DEDICATED_DB` route reloads onto a `SHARED_POD`!).
+    /// 3. Runs `TenantTx` (1-RTT 8-GUC + `assert_write_admission` with `FOR SHARE` + shared org lock).
     /// 4. On `55000 AXIOMA_PLACEMENT_FENCED`, rolls back, invalidates L1, reloads from CP, and
     ///    retries once if reloaded route is `ACTIVE` (or fails closed with 0 writes).
-    /// 5. Captures post-commit normalized WAL watermark via `axioma.wal_insert_end_lsn()`.
+    /// 5. Captures post-commit normalized WAL watermark via `axioma.wal_insert_end_lsn()` strictly
+    ///    AFTER commit. If LSN capture fails, invalidates the org watermark to force primary reads
+    ///    and propagates `Err` (never swallows errors or returns a stale LSN!).
     pub async fn execute_fenced_write<T, F>(
         &self,
         ctx: &TenantCtx,
@@ -334,15 +406,16 @@ impl PlacementRouter {
         visible_direction_ids: &str,
         read_sensitive: bool,
         op: F,
-    ) -> Result<(T, Option<String>), PgStoreError>
+    ) -> Result<(T, String), PgStoreError>
     where
         F: for<'tx, 'conn> FnMut(
             &'tx mut TenantTx<'conn>,
         ) -> BoxFuture<'tx, Result<T, PgStoreError>>,
     {
-        self.execute_fenced_write_inner(
+        self.execute_fenced_write_with_admission(
             ctx,
-            Some(admission),
+            admission,
+            false,
             visible_direction_ids,
             read_sensitive,
             op,
@@ -350,32 +423,19 @@ impl PlacementRouter {
         .await
     }
 
-    /// Executes a fenced [`TenantTx`] write when the caller (e.g. HTTP admission middleware)
-    /// already holds the shared-pod [`PerOrgTokenBucket`] permit for the transaction lifetime.
-    pub async fn execute_fenced_write_pre_admitted<T, F>(
+    /// Executes a fenced [`TenantTx`] write where the caller may ALREADY hold a Shared-Pod
+    /// [`PerOrgTokenBucket`] permit (`already_holds_shared_permit = true`), while still
+    /// guaranteeing that if a request initially admitted on a `DEDICATED_DB` (`false`) retries
+    /// onto a `SHARED_POD`, a permit is acquired from `admission` before touching PG.
+    pub async fn execute_fenced_write_with_admission<T, F>(
         &self,
         ctx: &TenantCtx,
-        visible_direction_ids: &str,
-        read_sensitive: bool,
-        op: F,
-    ) -> Result<(T, Option<String>), PgStoreError>
-    where
-        F: for<'tx, 'conn> FnMut(
-            &'tx mut TenantTx<'conn>,
-        ) -> BoxFuture<'tx, Result<T, PgStoreError>>,
-    {
-        self.execute_fenced_write_inner(ctx, None, visible_direction_ids, read_sensitive, op)
-            .await
-    }
-
-    async fn execute_fenced_write_inner<T, F>(
-        &self,
-        ctx: &TenantCtx,
-        admission: Option<&PerOrgTokenBucket>,
+        admission: &PerOrgTokenBucket,
+        already_holds_shared_permit: bool,
         visible_direction_ids: &str,
         read_sensitive: bool,
         mut op: F,
-    ) -> Result<(T, Option<String>), PgStoreError>
+    ) -> Result<(T, String), PgStoreError>
     where
         F: for<'tx, 'conn> FnMut(
             &'tx mut TenantTx<'conn>,
@@ -385,17 +445,16 @@ impl PlacementRouter {
         let mut route = self.resolve(org_id).await?;
 
         for attempt in 0..2u8 {
-            let _permit = if route.tier_kind == PodTierKind::SharedPod
-                && let Some(bucket) = admission
-            {
-                Some(
-                    bucket
-                        .acquire_shared_pod_slot(org_id, HARD_MAX_WAIT_MS_PER_ORG)
-                        .await?,
-                )
-            } else {
-                None
-            };
+            let _permit =
+                if route.tier_kind == PodTierKind::SharedPod && !already_holds_shared_permit {
+                    Some(
+                        admission
+                            .acquire_shared_pod_slot(org_id, HARD_MAX_WAIT_MS_PER_ORG)
+                            .await?,
+                    )
+                } else {
+                    None
+                };
 
             let prologue = TenantPrologueCtx::from_tenant_ctx(
                 ctx,
@@ -409,15 +468,20 @@ impl PlacementRouter {
             match begin_write_tx(&rw_pool, &prologue).await {
                 Ok(mut tx) => match op(&mut tx).await {
                     Ok(value) => match tx.commit().await {
-                        Ok(()) => {
-                            let lsn = capture_post_commit_wal_lsn(&rw_pool).await.ok();
-                            if let Some(ref w) = lsn {
-                                self.record_post_commit_lsn(org_id, w);
+                        Ok(()) => match capture_post_commit_wal_lsn(&rw_pool).await {
+                            Ok(lsn) => {
+                                let norm = normalize_pg19_wal_lsn(&lsn).unwrap_or(lsn);
+                                self.record_post_commit_lsn(org_id, &norm);
+                                return Ok((value, norm));
                             }
-                            return Ok((value, lsn));
-                        }
-                        Err(PgStoreError::PlacementFenced(msg)) if attempt == 0 => {
-                            let _ = msg;
+                            Err(err) => {
+                                self.mark_watermark_force_primary(org_id);
+                                return Err(PgStoreError::Backend(format!(
+                                    "post-commit WAL LSN capture failed for org `{org_id}` (reads forced to primary): {err}"
+                                )));
+                            }
+                        },
+                        Err(PgStoreError::PlacementFenced(_)) if attempt == 0 => {
                             route = self.invalidate_and_reload(org_id).await?;
                             continue;
                         }
@@ -446,8 +510,272 @@ impl PlacementRouter {
         )))
     }
 
+    /// Barrier 6 read-only PG `cmd_receipt` probe on the primary RW pool (zero stale misses).
+    pub async fn probe_idempotency_receipt(
+        &self,
+        ctx: &TenantCtx,
+        idempotency_key: &str,
+        payload_sha256: &str,
+    ) -> Result<Option<ClaimReceiptPg19Outcome>, PgStoreError> {
+        let org_id = ctx.org_id.as_str();
+        let route = self.resolve(org_id).await?;
+        let prologue =
+            TenantPrologueCtx::from_verified_tenant_ctx(ctx, route.placement_epoch, false)?;
+        let mut tx = begin_read_tx(&route.rw_pool, &prologue).await?;
+        let res = probe_cmd_receipt_pg19(tx.conn(), org_id, idempotency_key, payload_sha256).await;
+        match res {
+            Ok(outcome) => {
+                tx.commit().await?;
+                Ok(outcome)
+            }
+            Err(err) => {
+                let _ = tx.rollback().await;
+                Err(err)
+            }
+        }
+    }
+
+    /// Barrier 8 TX1 PG 19 T14 `cmd_receipt` claim / expired-lease takeover.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn claim_idempotency_lease_tx1(
+        &self,
+        ctx: &TenantCtx,
+        admission: &PerOrgTokenBucket,
+        already_holds_shared_permit: bool,
+        command_type: &str,
+        idempotency_key: &str,
+        payload_sha256: &str,
+        now_epoch_secs: i64,
+        lease_ttl_secs: i64,
+    ) -> Result<IdempotentClaimOutcome, PgStoreError> {
+        let org_id = ctx.org_id.as_str().to_owned();
+        let cmd_t = command_type.to_owned();
+        let key = idempotency_key.to_owned();
+        let hash = payload_sha256.to_owned();
+        let (outcome, _lsn) = self
+            .execute_fenced_write_with_admission(
+                ctx,
+                admission,
+                already_holds_shared_permit,
+                ctx.visible_direction_ids.as_str(),
+                ctx.read_sensitive,
+                move |tx| {
+                    let org = org_id.clone();
+                    let ct = cmd_t.clone();
+                    let k = key.clone();
+                    let h = hash.clone();
+                    Box::pin(async move {
+                        claim_idempotency_lease_pg19(
+                            tx.conn(),
+                            &org,
+                            &ct,
+                            &k,
+                            &h,
+                            now_epoch_secs,
+                            lease_ttl_secs,
+                        )
+                        .await
+                    })
+                },
+            )
+            .await?;
+        Ok(outcome)
+    }
+
+    /// Releases an `IN_PROGRESS` TX1 lease on pre-dispatch failure in PostgreSQL `cmd_receipt`.
+    pub async fn release_idempotency_lease_tx1(
+        &self,
+        ctx: &TenantCtx,
+        admission: &PerOrgTokenBucket,
+        already_holds_shared_permit: bool,
+        idempotency_key: &str,
+        lease_token: &str,
+    ) -> Result<bool, PgStoreError> {
+        let org_id = ctx.org_id.as_str().to_owned();
+        let key = idempotency_key.to_owned();
+        let tok = lease_token.to_owned();
+        let (released, _lsn) = self
+            .execute_fenced_write_with_admission(
+                ctx,
+                admission,
+                already_holds_shared_permit,
+                ctx.visible_direction_ids.as_str(),
+                ctx.read_sensitive,
+                move |tx| {
+                    let org = org_id.clone();
+                    let k = key.clone();
+                    let t = tok.clone();
+                    Box::pin(async move {
+                        release_cmd_receipt_lease_pg19(tx.conn(), &org, &k, &t).await
+                    })
+                },
+            )
+            .await?;
+        Ok(released)
+    }
+
+    /// Acquires exclusive `COMMITTING` status in PostgreSQL `cmd_receipt` before external
+    /// side-effecting custody writes (streaming artifacts).
+    pub async fn begin_commit_idempotency_tx2(
+        &self,
+        ctx: &TenantCtx,
+        admission: &PerOrgTokenBucket,
+        already_holds_shared_permit: bool,
+        idempotency_key: &str,
+        lease_token: &str,
+    ) -> Result<String, PgStoreError> {
+        let org_id = ctx.org_id.as_str().to_owned();
+        let key = idempotency_key.to_owned();
+        let tok = lease_token.to_owned();
+        let (id, _lsn) = self
+            .execute_fenced_write_with_admission(
+                ctx,
+                admission,
+                already_holds_shared_permit,
+                ctx.visible_direction_ids.as_str(),
+                ctx.read_sensitive,
+                move |tx| {
+                    let org = org_id.clone();
+                    let k = key.clone();
+                    let t = tok.clone();
+                    Box::pin(
+                        async move { begin_commit_cmd_receipt_pg19(tx.conn(), &org, &k, &t).await },
+                    )
+                },
+            )
+            .await?;
+        Ok(id)
+    }
+
+    /// Completes `cmd_receipt` CAS (`COMPLETED`) in PostgreSQL (for streaming artifact descriptors).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn complete_idempotency_tx2_cas(
+        &self,
+        ctx: &TenantCtx,
+        admission: &PerOrgTokenBucket,
+        already_holds_shared_permit: bool,
+        idempotency_key: &str,
+        lease_token: &str,
+        status_code: i32,
+        result_jcs: &str,
+    ) -> Result<(String, String), PgStoreError> {
+        let org_id = ctx.org_id.as_str().to_owned();
+        let key = idempotency_key.to_owned();
+        let tok = lease_token.to_owned();
+        let res = result_jcs.to_owned();
+        self.execute_fenced_write_with_admission(
+            ctx,
+            admission,
+            already_holds_shared_permit,
+            ctx.visible_direction_ids.as_str(),
+            ctx.read_sensitive,
+            move |tx| {
+                let org = org_id.clone();
+                let k = key.clone();
+                let t = tok.clone();
+                let r = res.clone();
+                Box::pin(async move {
+                    complete_cmd_receipt_cas_pg19(tx.conn(), &org, &k, &t, status_code, &r).await
+                })
+            },
+        )
+        .await
+    }
+
+    /// Marks an `IN_PROGRESS`/`COMMITTING` PG `cmd_receipt` as non-stealable `AMBIGUOUS`.
+    pub async fn mark_idempotency_ambiguous(
+        &self,
+        ctx: &TenantCtx,
+        admission: &PerOrgTokenBucket,
+        already_holds_shared_permit: bool,
+        idempotency_key: &str,
+        lease_token: &str,
+    ) -> Result<bool, PgStoreError> {
+        let org_id = ctx.org_id.as_str().to_owned();
+        let key = idempotency_key.to_owned();
+        let tok = lease_token.to_owned();
+        let (marked, _lsn) = self
+            .execute_fenced_write_with_admission(
+                ctx,
+                admission,
+                already_holds_shared_permit,
+                ctx.visible_direction_ids.as_str(),
+                ctx.read_sensitive,
+                move |tx| {
+                    let org = org_id.clone();
+                    let k = key.clone();
+                    let t = tok.clone();
+                    Box::pin(async move {
+                        mark_cmd_receipt_ambiguous_pg19(tx.conn(), &org, &k, &t).await
+                    })
+                },
+            )
+            .await?;
+        Ok(marked)
+    }
+
+    /// Executes Barrier 9 **atomic TX2 co-commit** in a SINGLE PostgreSQL transaction:
+    /// 1. Acquires fenced `TenantTx` (8-GUC from verified `TenantCtx`, `FOR SHARE` on
+    ///    `core_organization`, shared org advisory lock, `assert_write_admission`).
+    /// 2. Runs optional pre-commit `tx_hook` inside the open PG transaction.
+    /// 3. Inserts `sys_outbox` event (`enqueue_outbox_event_on_conn`).
+    /// 4. Completes `cmd_receipt` via `lease_token` CAS (`complete_cmd_receipt_cas_pg19`).
+    ///    If `lease_token` was stolen (`rowcount == 0`), rolls back the entire transaction so
+    ///    ZERO outbox events are committed!
+    /// 5. Commits atomically and captures post-commit WAL LSN strictly after `COMMIT`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_atomic_idempotent_write<F>(
+        &self,
+        ctx: &TenantCtx,
+        admission: &PerOrgTokenBucket,
+        already_holds_shared_permit: bool,
+        idempotency_key: &str,
+        lease_token: &str,
+        status_code: i32,
+        result_jcs: &str,
+        outbox_event: OutboxEvent,
+        tx_hook: F,
+    ) -> Result<(String, String), PgStoreError>
+    where
+        F: for<'tx, 'conn> Fn(&'tx mut TenantTx<'conn>) -> BoxFuture<'tx, Result<(), PgStoreError>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let org_id = ctx.org_id.as_str().to_owned();
+        let key = idempotency_key.to_owned();
+        let tok = lease_token.to_owned();
+        let res_jcs = result_jcs.to_owned();
+        let hook_arc = std::sync::Arc::new(tx_hook);
+
+        self.execute_fenced_write_with_admission(
+            ctx,
+            admission,
+            already_holds_shared_permit,
+            ctx.visible_direction_ids.as_str(),
+            ctx.read_sensitive,
+            move |tx| {
+                let org = org_id.clone();
+                let k = key.clone();
+                let t = tok.clone();
+                let r = res_jcs.clone();
+                let ev = outbox_event.clone();
+                let hook = std::sync::Arc::clone(&hook_arc);
+                Box::pin(async move {
+                    hook(tx).await?;
+                    enqueue_outbox_event_on_conn(tx.conn(), &ev).await?;
+                    complete_cmd_receipt_cas_pg19(tx.conn(), &org, &k, &t, status_code, &r).await
+                })
+            },
+        )
+        .await
+    }
+
     /// Executes a consistent read transaction using `WAIT FOR LSN` (`MODE 'standby_replay'`,
     /// `TIMEOUT '500ms'`, `NO_THROW`) on `ro_pool` with transparent fallback to `rw_pool`.
+    ///
+    /// If the org's watermark is in `ForcePrimary` state (after a post-commit LSN capture error),
+    /// bypasses the standby replica and routes directly to primary (`PrimaryFallback`).
     pub async fn execute_consistent_read<T, F>(
         &self,
         ctx: &TenantCtx,
@@ -464,9 +792,13 @@ impl PlacementRouter {
     {
         let org_id = ctx.org_id.as_str();
         let route = self.resolve(org_id).await?;
-        let effective_lsn = min_commit_lsn
-            .map(str::to_owned)
-            .or_else(|| self.latest_post_commit_lsn(org_id));
+        let effective_lsn = if self.is_watermark_force_primary(org_id) {
+            None
+        } else {
+            min_commit_lsn
+                .map(str::to_owned)
+                .or_else(|| self.latest_post_commit_lsn(org_id))
+        };
 
         let (mut conn, target) = acquire_consistent_ro_or_primary(
             &route.ro_pool,

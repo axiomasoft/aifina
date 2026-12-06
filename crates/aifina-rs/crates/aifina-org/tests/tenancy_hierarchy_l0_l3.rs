@@ -12,7 +12,7 @@ use aifina_org::{
     CoreOrganization, ExtIdentityAlias, ExtIdentityLink, ExternalSystem, OrgDomainError, OrgKind,
     PG19_HIERARCHY_DDL, RefDirection, SQLITE_STRICT_HIERARCHY_DDL, WriteFenceState,
     compute_hierarchy_path, rebase_subtree_path, reject_binary_uuid_as_prefixed_ulid,
-    resolve_temporal_identity_across_merges,
+    resolve_temporal_identity_across_merges, validate_non_overlapping_links,
 };
 use aifina_store_sqlite::rusqlite::Connection as SqliteConnection;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -319,11 +319,11 @@ fn domain_model_enforces_l0_l3_invariants_and_uuid_ban() -> Result<(), String> {
             "0195a0b4-5c20-7000-8000-000000000099",
             1500
         ),
-        None
+        Ok(None)
     );
     assert_eq!(
         resolve_temporal_identity_across_merges(
-            &[link],
+            std::slice::from_ref(&link),
             &[alias],
             &org_id,
             ExternalSystem::Flexcrm,
@@ -331,8 +331,41 @@ fn domain_model_enforces_l0_l3_invariants_and_uuid_ban() -> Result<(), String> {
             "0195a0b4-5c20-7000-8000-000000000099",
             2500
         ),
-        Some(canonical_pty)
+        Ok(Some(canonical_pty.clone()))
     );
+
+    // Overlapping temporal links MUST fail closed (both in validator and in lookup!)
+    let other_pty =
+        PrefixedUlid::from_parts("pty", 1_775_000_000_000, 0, 29).map_err(|e| e.to_string())?;
+    let overlap_link = ExtIdentityLink {
+        id: PrefixedUlid::from_parts("ext", 1_775_000_000_000, 0, 23).map_err(|e| e.to_string())?,
+        org_id: org_id.clone(),
+        external_system: ExternalSystem::Flexcrm,
+        entity_kind: "counterparty".to_owned(),
+        external_id: "0195a0b4-5c20-7000-8000-000000000001".to_owned(),
+        external_bigint_id: None,
+        internal_ulid: other_pty,
+        valid_from: 1500,
+        valid_to: Some(2500),
+        superseded_by_link_id: None,
+        created_at_utc_ms: 1500,
+    };
+    assert!(matches!(
+        validate_non_overlapping_links(&[link.clone(), overlap_link.clone()]),
+        Err(OrgDomainError::OverlappingTemporalIdentity { .. })
+    ));
+    assert!(matches!(
+        resolve_temporal_identity_across_merges(
+            &[link, overlap_link],
+            &[],
+            &org_id,
+            ExternalSystem::Flexcrm,
+            "counterparty",
+            "0195a0b4-5c20-7000-8000-000000000001",
+            1800
+        ),
+        Err(OrgDomainError::OverlappingTemporalIdentity { .. })
+    ));
 
     Ok(())
 }
@@ -347,20 +380,30 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
 
     let dir_root =
         PrefixedUlid::from_parts("dir", 1_775_000_000_100, 0, 1).map_err(|e| e.to_string())?;
+    let dir_root_b =
+        PrefixedUlid::from_parts("dir", 1_775_000_000_100, 0, 4).map_err(|e| e.to_string())?;
     let dir_child =
         PrefixedUlid::from_parts("dir", 1_775_000_000_100, 0, 2).map_err(|e| e.to_string())?;
+    let dir_grandchild =
+        PrefixedUlid::from_parts("dir", 1_775_000_000_100, 0, 5).map_err(|e| e.to_string())?;
     let dir_b_child =
         PrefixedUlid::from_parts("dir", 1_775_000_000_100, 0, 3).map_err(|e| e.to_string())?;
 
     let root_path = format!("/{}/{}/", org_a.as_str(), dir_root.as_str());
+    let root_b_path = format!("/{}/{}/", org_a.as_str(), dir_root_b.as_str());
     let child_path = format!("{root_path}{}/", dir_child.as_str());
+    let grandchild_path = format!("{child_path}{}/", dir_grandchild.as_str());
 
     let pty_canonical =
         PrefixedUlid::from_parts("pty", 1_775_000_000_100, 0, 10).map_err(|e| e.to_string())?;
+    let pty_conflict =
+        PrefixedUlid::from_parts("pty", 1_775_000_000_100, 0, 19).map_err(|e| e.to_string())?;
     let link_old_id =
         PrefixedUlid::from_parts("ext", 1_775_000_000_100, 0, 11).map_err(|e| e.to_string())?;
     let link_new_id =
         PrefixedUlid::from_parts("ext", 1_775_000_000_100, 0, 12).map_err(|e| e.to_string())?;
+    let link_overlap_id =
+        PrefixedUlid::from_parts("ext", 1_775_000_000_100, 0, 14).map_err(|e| e.to_string())?;
     let alias_id =
         PrefixedUlid::from_parts("ext", 1_775_000_000_100, 0, 13).map_err(|e| e.to_string())?;
 
@@ -369,6 +412,29 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
     // =========================================================================
     {
         let sq = open_sqlite_strict_mem()?;
+
+        // Major 10: SQLite MUST reject invalid PrefixedUlid strings (punctuation, bad Crockford, etc.)
+        for bad_id in [
+            "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!", // 30-char punctuation string
+            "ORG_01J00000000000000000000001", // uppercase prefix
+            "org_81J00000000000000000000001", // first body char > '7'
+            "org_01I00000000000000000000001", // forbidden Crockford letter 'I'
+            "org_01L00000000000000000000001", // forbidden Crockford letter 'L'
+            "org_01O00000000000000000000001", // forbidden Crockford letter 'O'
+            "org_01U00000000000000000000001", // forbidden Crockford letter 'U'
+            "ab_01J00000000000000000000001",  // 2-char prefix
+            "abcde_01J000000000000000000001", // 5-char prefix
+        ] {
+            let res = sq.execute(
+                "INSERT INTO core_organization (id, created_at, name, country_jurisdiction_id, functional_currency)
+                 VALUES (?1, 1000, 'Bad ID', 'jur_01J00000000000000000000001', 'RUB')",
+                [bad_id],
+            );
+            assert!(
+                res.is_err(),
+                "SQLite must reject invalid PrefixedUlid `{bad_id}`"
+            );
+        }
 
         // Virtual elimination with self_party_id IS NOT NULL MUST fail CHECK
         let bad_elim = sq.execute(
@@ -395,17 +461,29 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
             .map_err(|e| e.to_string())?;
         }
 
-        // Insert root + child directions in Org A
+        // Insert 3-level tree: RootA -> Child -> Grandchild, plus RootB
         sq.execute(
             "INSERT INTO ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, kpp, oktmo, is_active, created_at)
-             VALUES (?1, ?2, NULL, ?3, 'Root', 'root', '770101001', '45382000', 1, 1000)",
+             VALUES (?1, ?2, NULL, ?3, 'RootA', 'root_a', '770101001', '45382000', 1, 1000)",
             [dir_root.as_str(), org_a.as_str(), &root_path],
+        )
+        .map_err(|e| e.to_string())?;
+        sq.execute(
+            "INSERT INTO ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, kpp, oktmo, is_active, created_at)
+             VALUES (?1, ?2, NULL, ?3, 'RootB', 'root_b', '770101003', '45382000', 1, 1000)",
+            [dir_root_b.as_str(), org_a.as_str(), &root_b_path],
         )
         .map_err(|e| e.to_string())?;
         sq.execute(
             "INSERT INTO ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, kpp, oktmo, is_active, created_at)
              VALUES (?1, ?2, ?3, ?4, 'Child', 'child', '770101002', '45382000001', 1, 1000)",
             [dir_child.as_str(), org_a.as_str(), dir_root.as_str(), &child_path],
+        )
+        .map_err(|e| e.to_string())?;
+        sq.execute(
+            "INSERT INTO ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, kpp, oktmo, is_active, created_at)
+             VALUES (?1, ?2, ?3, ?4, 'Grandchild', 'grandchild', '770101004', '45382000002', 1, 1000)",
+            [dir_grandchild.as_str(), org_a.as_str(), dir_child.as_str(), &grandchild_path],
         )
         .map_err(|e| e.to_string())?;
 
@@ -420,16 +498,72 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
             "SQLite must reject cross-org parent_id"
         );
 
-        // Path update on child direction
-        let updated_child_path = format!("/{}/{}/", org_a.as_str(), dir_child.as_str());
+        // Major 8: Moving `Child` under `RootB` MUST automatically cascade `hierarchy_path` to `Grandchild`!
         sq.execute(
-            "UPDATE ref_direction SET parent_id = NULL, hierarchy_path = ?1 WHERE id = ?2",
-            [&updated_child_path, dir_child.as_str()],
+            "UPDATE ref_direction SET parent_id = ?1 WHERE id = ?2",
+            [dir_root_b.as_str(), dir_child.as_str()],
         )
         .map_err(|e| e.to_string())?;
+        let child_after_move: String = sq
+            .query_row(
+                "SELECT hierarchy_path FROM ref_direction WHERE id = ?1",
+                [dir_child.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let grandchild_after_move: String = sq
+            .query_row(
+                "SELECT hierarchy_path FROM ref_direction WHERE id = ?1",
+                [dir_grandchild.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let expected_moved_child = format!("{root_b_path}{}/", dir_child.as_str());
+        let expected_moved_grandchild =
+            format!("{expected_moved_child}{}/", dir_grandchild.as_str());
+        assert_eq!(child_after_move, expected_moved_child);
+        assert_eq!(
+            grandchild_after_move, expected_moved_grandchild,
+            "SQLite moving parent MUST rebase descendant hierarchy_path automatically"
+        );
+
+        // Cycle move (moving `Child` under its own descendant `Grandchild`) MUST fail!
+        let cycle_res = sq.execute(
+            "UPDATE ref_direction SET parent_id = ?1 WHERE id = ?2",
+            [dir_grandchild.as_str(), dir_child.as_str()],
+        );
+        assert!(
+            cycle_res.is_err(),
+            "SQLite must reject moving direction under its own descendant"
+        );
+
+        // Move `Child` back to root (NULL), verify BOTH Child and Grandchild rebase
         sq.execute(
-            "UPDATE ref_direction SET parent_id = ?1, hierarchy_path = ?2 WHERE id = ?3",
-            [dir_root.as_str(), &child_path, dir_child.as_str()],
+            "UPDATE ref_direction SET parent_id = NULL WHERE id = ?1",
+            [dir_child.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+        let gc_under_root: String = sq
+            .query_row(
+                "SELECT hierarchy_path FROM ref_direction WHERE id = ?1",
+                [dir_grandchild.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            gc_under_root,
+            format!(
+                "/{}/{}/{}/",
+                org_a.as_str(),
+                dir_child.as_str(),
+                dir_grandchild.as_str()
+            )
+        );
+
+        // Move `Child` back under `RootA`
+        sq.execute(
+            "UPDATE ref_direction SET parent_id = ?1 WHERE id = ?2",
+            [dir_root.as_str(), dir_child.as_str()],
         )
         .map_err(|e| e.to_string())?;
 
@@ -443,19 +577,18 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
             "SQLite ON DELETE RESTRICT must block parent deletion"
         );
 
-        // Deleting leaf then parent succeeds
-        sq.execute(
-            "DELETE FROM ref_direction WHERE id = ?1",
-            [dir_child.as_str()],
-        )
-        .map_err(|e| e.to_string())?;
-        sq.execute(
-            "DELETE FROM ref_direction WHERE id = ?1",
-            [dir_root.as_str()],
-        )
-        .map_err(|e| e.to_string())?;
+        // Deleting leaf -> child -> roots succeeds
+        for id in [
+            dir_grandchild.as_str(),
+            dir_child.as_str(),
+            dir_root.as_str(),
+            dir_root_b.as_str(),
+        ] {
+            sq.execute("DELETE FROM ref_direction WHERE id = ?1", [id])
+                .map_err(|e| e.to_string())?;
+        }
 
-        // Temporal identity + merge alias lookup (insert canonical link first or inside tx for DEFERRABLE FK)
+        // Temporal identity + merge alias lookup
         sq.execute(
             "INSERT INTO ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
              VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'crm-uuid-new', ?3, 200, NULL, NULL, 200)",
@@ -468,6 +601,28 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
             [link_old_id.as_str(), org_a.as_str(), pty_canonical.as_str(), link_new_id.as_str()],
         )
         .map_err(|e| e.to_string())?;
+
+        // Major 9: Overlapping validity window for SAME external_id MUST be rejected in SQLite!
+        let sq_overlap = sq.execute(
+            "INSERT INTO ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
+             VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'crm-uuid-old', ?3, 150, 250, NULL, 150)",
+            [link_overlap_id.as_str(), org_a.as_str(), pty_conflict.as_str()],
+        );
+        assert!(
+            sq_overlap.is_err(),
+            "SQLite must reject overlapping temporal validity windows for the same external_id"
+        );
+        // Non-overlapping adjacent window [200, 300) for same external_id is valid (and unique active still enforced)
+        let sq_open_superseded = sq.execute(
+            "INSERT INTO ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
+             VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'crm-uuid-open-sup', ?3, 100, NULL, ?4, 100)",
+            [link_overlap_id.as_str(), org_a.as_str(), pty_conflict.as_str(), link_new_id.as_str()],
+        );
+        assert!(
+            sq_open_superseded.is_err(),
+            "SQLite must reject superseded link without finite valid_to"
+        );
+
         sq.execute(
             "INSERT INTO ext_identity_alias (id, org_id, external_system, entity_kind, alias_external_id, canonical_link_id, canonical_internal_ulid, merged_at, created_at)
              VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'crm-uuid-old', ?3, ?4, 200, 200)",
@@ -499,6 +654,11 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
         let pg_inst = shared_pg19()?;
         let su_pool = connect_pg(&pg_inst.superuser_dsn).await?;
         apply_pg_statements(&su_pool, CLUSTER_INIT_SQL).await?;
+        apply_pg_statements(
+            &su_pool,
+            "ALTER ROLE aifina_runtime WITH PASSWORD 'aifina_runtime_dev';",
+        )
+        .await?;
         apply_pg_statements(&su_pool, PG19_BOOTSTRAP_SQL).await?;
         apply_pg_statements(
             &su_pool,
@@ -508,7 +668,6 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
         )
         .await?;
         apply_pg_statements(&su_pool, PG19_HIERARCHY_DDL).await?;
-        // Allow leaf deletion test under paired FORCE RLS
         apply_pg_statements(
             &su_pool,
             "CALL axioma.install_paired_force_rls('public', 'ref_direction', 'org_id', NULL, NULL, FALSE, TRUE, FALSE);",
@@ -558,17 +717,28 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
             tx.commit().await.map_err(|e| e.to_string())?;
         }
 
-        // Insert root + child direction in Org A, update path, test ON DELETE RESTRICT
+        // Insert 3-level tree in PG 19: RootA -> Child -> Grandchild, plus RootB
         {
             let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
             set_pg_org_gucs(&mut tx, ten_id.as_str(), org_a.as_str(), actor_id).await?;
             sqlx::query(
                 "INSERT INTO public.ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, kpp, oktmo, is_active, created_at)
-                 VALUES ($1, $2, NULL, $3, 'Root', 'root', '770101001', '45382000', TRUE, 1000)",
+                 VALUES ($1, $2, NULL, $3, 'RootA', 'root_a', '770101001', '45382000', TRUE, 1000)",
             )
             .bind(dir_root.as_str())
             .bind(org_a.as_str())
             .bind(&root_path)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            sqlx::query(
+                "INSERT INTO public.ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, kpp, oktmo, is_active, created_at)
+                 VALUES ($1, $2, NULL, $3, 'RootB', 'root_b', '770101003', '45382000', TRUE, 1000)",
+            )
+            .bind(dir_root_b.as_str())
+            .bind(org_a.as_str())
+            .bind(&root_b_path)
             .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
@@ -581,6 +751,18 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
             .bind(org_a.as_str())
             .bind(dir_root.as_str())
             .bind(&child_path)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            sqlx::query(
+                "INSERT INTO public.ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, kpp, oktmo, is_active, created_at)
+                 VALUES ($1, $2, $3, $4, 'Grandchild', 'grandchild', '770101004', '45382000002', TRUE, 1000)",
+            )
+            .bind(dir_grandchild.as_str())
+            .bind(org_a.as_str())
+            .bind(dir_child.as_str())
+            .bind(&grandchild_path)
             .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
@@ -604,29 +786,52 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
             tx.rollback().await.map_err(|e| e.to_string())?;
         }
 
-        // Path update & ON DELETE RESTRICT under Org A
+        // Major 8: Moving `Child` under `RootB` in PG 19 MUST rebase BOTH `Child` and `Grandchild`!
         {
             let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
             set_pg_org_gucs(&mut tx, ten_id.as_str(), org_a.as_str(), actor_id).await?;
-            let updated_path = format!("/{}/{}/", org_a.as_str(), dir_child.as_str());
-            sqlx::query("UPDATE public.ref_direction SET parent_id = NULL, hierarchy_path = $1 WHERE id = $2")
-                .bind(&updated_path)
+            sqlx::query("UPDATE public.ref_direction SET parent_id = $1 WHERE id = $2")
+                .bind(dir_root_b.as_str())
                 .bind(dir_child.as_str())
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| e.to_string())?;
-            sqlx::query(
-                "UPDATE public.ref_direction SET parent_id = $1, hierarchy_path = $2 WHERE id = $3",
-            )
-            .bind(dir_root.as_str())
-            .bind(&child_path)
-            .bind(dir_child.as_str())
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
-            tx.commit().await.map_err(|e| e.to_string())?;
+
+            let pg_child_path: String =
+                sqlx::query_scalar("SELECT hierarchy_path FROM public.ref_direction WHERE id = $1")
+                    .bind(dir_child.as_str())
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            let pg_gc_path: String =
+                sqlx::query_scalar("SELECT hierarchy_path FROM public.ref_direction WHERE id = $1")
+                    .bind(dir_grandchild.as_str())
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            let expected_moved_child = format!("{root_b_path}{}/", dir_child.as_str());
+            let expected_moved_gc = format!("{expected_moved_child}{}/", dir_grandchild.as_str());
+            assert_eq!(pg_child_path, expected_moved_child);
+            assert_eq!(
+                pg_gc_path, expected_moved_gc,
+                "PG 19 moving parent MUST rebase descendant hierarchy_path automatically"
+            );
+
+            // Cycle move MUST be rejected
+            let pg_cycle =
+                sqlx::query("UPDATE public.ref_direction SET parent_id = $1 WHERE id = $2")
+                    .bind(dir_grandchild.as_str())
+                    .bind(dir_child.as_str())
+                    .execute(&mut *tx)
+                    .await;
+            assert!(
+                pg_cycle.is_err(),
+                "PG 19 must reject moving direction under its own descendant"
+            );
+            tx.rollback().await.map_err(|e| e.to_string())?;
         }
 
+        // Verify ON DELETE RESTRICT and cleanup
         {
             let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
             set_pg_org_gucs(&mut tx, ten_id.as_str(), org_a.as_str(), actor_id).await?;
@@ -644,20 +849,22 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
         {
             let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
             set_pg_org_gucs(&mut tx, ten_id.as_str(), org_a.as_str(), actor_id).await?;
-            sqlx::query("DELETE FROM public.ref_direction WHERE id = $1")
-                .bind(dir_child.as_str())
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
-            sqlx::query("DELETE FROM public.ref_direction WHERE id = $1")
-                .bind(dir_root.as_str())
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
+            for id in [
+                dir_grandchild.as_str(),
+                dir_child.as_str(),
+                dir_root.as_str(),
+                dir_root_b.as_str(),
+            ] {
+                sqlx::query("DELETE FROM public.ref_direction WHERE id = $1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
             tx.commit().await.map_err(|e| e.to_string())?;
         }
 
-        // Temporal identity + merge alias lookup in PG 19
+        // Temporal identity + merge alias lookup + Major 9 overlap rejection in PG 19
         {
             let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
             set_pg_org_gucs(&mut tx, ten_id.as_str(), org_a.as_str(), actor_id).await?;
@@ -693,7 +900,32 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
             .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
+            tx.commit().await.map_err(|e| e.to_string())?;
+        }
 
+        // Major 9: Overlapping validity window in PG 19 MUST fail GiST EXCLUDE constraint!
+        {
+            let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
+            set_pg_org_gucs(&mut tx, ten_id.as_str(), org_a.as_str(), actor_id).await?;
+            let pg_overlap = sqlx::query(
+                "INSERT INTO public.ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
+                 VALUES ($1, $2, 'FLEXCRM', 'counterparty', 'crm-uuid-old', $3, 150, 250, NULL, 150)",
+            )
+            .bind(link_overlap_id.as_str())
+            .bind(org_a.as_str())
+            .bind(pty_conflict.as_str())
+            .execute(&mut *tx)
+            .await;
+            assert!(
+                pg_overlap.is_err(),
+                "PG 19 GiST EXCLUDE constraint must reject overlapping temporal validity windows"
+            );
+            tx.rollback().await.map_err(|e| e.to_string())?;
+        }
+
+        {
+            let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
+            set_pg_org_gucs(&mut tx, ten_id.as_str(), org_a.as_str(), actor_id).await?;
             let row = sqlx::query(
                 "SELECT COALESCE(
                     (SELECT internal_ulid FROM public.ext_identity_link

@@ -3,7 +3,9 @@
 -- Normative Sources: DDL 00 §1.2 (T14), DDL 01 §2.2 (#15), Material #23 §2.4
 -- =============================================================================
 
--- Ensure axioma.assert_write_admission rejects missing/stale epochs with AXIOMA_PLACEMENT_FENCED
+-- Ensure axioma.assert_write_admission serializes with local fence transitions (FOR SHARE on
+-- core_organization -> pg_advisory_xact_lock_shared) and rejects missing/stale epochs with
+-- SQLSTATE 55000 AXIOMA_PLACEMENT_FENCED.
 CREATE OR REPLACE FUNCTION axioma.assert_write_admission(p_org_id TEXT)
 RETURNS VOID
 LANGUAGE plpgsql
@@ -20,15 +22,21 @@ BEGIN
             USING ERRCODE = '42501';
     END IF;
 
+    -- Lock order (deadlock-free with UPDATE core_organization -> BEFORE UPDATE trigger):
+    --   1. FOR SHARE row lock on public.core_organization(p_org_id)
+    --   2. pg_advisory_xact_lock_shared('org:' || p_org_id)
     SELECT write_fence_state, placement_epoch
     INTO v_state, v_org_epoch
     FROM public.core_organization
-    WHERE id = p_org_id;
+    WHERE id = p_org_id
+    FOR SHARE;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'ERR_ORG_NOT_FOUND_OR_TENANT_MISMATCH: org %', p_org_id
             USING ERRCODE = '42501';
     END IF;
+
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('org:' || p_org_id, 0));
 
     IF v_state <> 'ACTIVE' THEN
         RAISE EXCEPTION 'AXIOMA_PLACEMENT_FENCED: org % write_fence_state is %', p_org_id, v_state
@@ -44,6 +52,37 @@ $$;
 ALTER FUNCTION axioma.assert_write_admission(TEXT) OWNER TO axioma_ledger_guard;
 REVOKE ALL ON FUNCTION axioma.assert_write_admission(TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION axioma.assert_write_admission(TEXT) TO axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+
+-- Harden core_organization fence/epoch trigger so any local freeze/epoch change takes the
+-- matching exclusive advisory lock after PostgreSQL acquires the row update lock.
+CREATE OR REPLACE FUNCTION axioma.fn_guard_core_organization_invariants()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NEW.write_fence_state IS DISTINCT FROM OLD.write_fence_state
+       OR NEW.placement_epoch IS DISTINCT FROM OLD.placement_epoch THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended('org:' || NEW.id, 0));
+    END IF;
+    IF NEW.placement_epoch < OLD.placement_epoch THEN
+        RAISE EXCEPTION 'ERR_PLACEMENT_EPOCH_ROLLBACK: cannot decrease placement_epoch (% -> %)',
+            OLD.placement_epoch, NEW.placement_epoch
+            USING ERRCODE = '55000';
+    END IF;
+    IF OLD.period_locked_until IS NOT NULL
+       AND (NEW.period_locked_until IS NULL OR NEW.period_locked_until < OLD.period_locked_until) THEN
+        RAISE EXCEPTION 'ERR_PERIOD_LOCK_WATERMARK_ROLLBACK: period_locked_until is monotonic'
+            USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION axioma.fn_guard_core_organization_invariants() OWNER TO aifina_owner;
+
+DROP TRIGGER IF EXISTS trg_core_organization_invariants ON public.core_organization;
+CREATE TRIGGER trg_core_organization_invariants
+    BEFORE UPDATE ON public.core_organization
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_core_organization_invariants();
 
 -- =============================================================================
 -- Data Plane `cmd_receipt` (PG 19 T14 ON CONFLICT DO SELECT FOR UPDATE)

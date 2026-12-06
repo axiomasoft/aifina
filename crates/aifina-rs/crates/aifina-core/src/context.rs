@@ -41,6 +41,14 @@ pub struct TenantCtx {
     pub staff_epoch: u64,
     /// Per-request correlation ID (`cmd_...`).
     pub correlation_id: CommandReceiptId,
+    /// Server-verified direction visibility scope (`""` = least-privilege none, `"*"` = all
+    /// directions, or comma-separated `dir_...` IDs). Defaults fail-closed to `""`.
+    #[serde(default)]
+    pub visible_direction_ids: String,
+    /// Whether the verified persona is permitted to access sensitive rows (`is_sensitive = true`).
+    /// Defaults fail-closed to `false`.
+    #[serde(default)]
+    pub read_sensitive: bool,
 }
 
 /// Pure storage-agnostic unit-of-work transaction boundary (`0` SQL/runtime deps).

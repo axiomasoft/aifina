@@ -1640,6 +1640,8 @@ impl LocalCoreEngine {
             policy_epoch: 1,
             staff_epoch: 1,
             correlation_id,
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: true,
         };
 
         let receipt = self

@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -10,7 +10,19 @@ use thiserror::Error;
 
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-static MONO_SEQ: AtomicU64 = AtomicU64::new(1);
+struct MonotonicUlidState {
+    last_ms: u64,
+    last_hi: u16,
+    last_lo: u64,
+    seed_counter: u64,
+}
+
+static MONO_STATE: Mutex<MonotonicUlidState> = Mutex::new(MonotonicUlidState {
+    last_ms: 0,
+    last_hi: 0,
+    last_lo: 0,
+    seed_counter: 1,
+});
 
 /// Errors returned when constructing or parsing a [`PrefixedUlid`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -99,23 +111,52 @@ impl PrefixedUlid {
         Ok(parsed)
     }
 
-    /// Generates a fresh monotonic prefixed ULID for the given 3-4 char lowercase prefix.
+    /// Generates a fresh strictly-monotonic prefixed ULID for the given 3-4 char lowercase prefix.
+    ///
+    /// Preserves strict bytewise (`COLLATE "C"`) ordering even when many IDs are generated within
+    /// the same millisecond or across minor backward clock steps (ULID monotonicity specification).
     pub fn generate(prefix: &str) -> Result<Self, UlidError> {
         if !is_valid_prefix(prefix) {
             return Err(UlidError::InvalidPrefix(prefix.to_owned()));
         }
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0u64, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        let seq = MONO_SEQ.fetch_add(1, Ordering::Relaxed);
-        let pid = u64::from(std::process::id());
-        // Mix pid and sequence deterministically without external RNG dependency in Layer 0.
-        let mixed_lo = seq
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(pid.rotate_left(17))
-            ^ (now_ms.rotate_left(31));
-        let mixed_hi = ((seq >> 48) as u16) ^ ((pid & 0xFFFF) as u16);
-        let body = encode_ulid_body(now_ms, mixed_hi, mixed_lo);
+            .map_or(0u64, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            & 0x0000_FFFF_FFFF_FFFF;
+
+        let (ts_ms, rand_hi, rand_lo) = {
+            let mut state = MONO_STATE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if now_ms > state.last_ms {
+                state.last_ms = now_ms;
+                state.seed_counter = state.seed_counter.wrapping_add(1);
+                let pid = u64::from(std::process::id());
+                let mixed_lo = state
+                    .seed_counter
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(pid.rotate_left(17))
+                    ^ now_ms.rotate_left(31);
+                // Keep top bit clear so at least 2^79 monotonic increments fit in one millisecond.
+                let mixed_hi =
+                    (((state.seed_counter >> 48) as u16) ^ ((pid & 0x7FFF) as u16)) & 0x7FFF;
+                state.last_hi = mixed_hi;
+                state.last_lo = mixed_lo;
+            } else {
+                let (next_lo, carry) = state.last_lo.overflowing_add(1);
+                state.last_lo = next_lo;
+                if carry {
+                    let (next_hi, hi_carry) = state.last_hi.overflowing_add(1);
+                    state.last_hi = next_hi;
+                    if hi_carry {
+                        state.last_ms = state.last_ms.saturating_add(1) & 0x0000_FFFF_FFFF_FFFF;
+                    }
+                }
+            }
+            (state.last_ms, state.last_hi, state.last_lo)
+        };
+
+        let body = encode_ulid_body(ts_ms, rand_hi, rand_lo);
         Ok(Self(format!("{prefix}_{body}")))
     }
 
@@ -346,3 +387,25 @@ define_typed_id!(
     DecisionRefId,
     "dec"
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_ulids_are_strictly_monotonic_within_same_millisecond() {
+        let mut prev = CommandReceiptId::generate();
+        for _ in 0..10_000 {
+            let next = CommandReceiptId::generate();
+            assert!(
+                next > prev,
+                "generated ULIDs must be strictly increasing: prev={prev} next={next}"
+            );
+            assert!(
+                next.as_str() > prev.as_str(),
+                "bytewise COLLATE C ordering must be strictly increasing: prev={prev} next={next}"
+            );
+            prev = next;
+        }
+    }
+}

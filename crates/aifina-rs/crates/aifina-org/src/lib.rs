@@ -9,6 +9,7 @@ pub use tenancy_hierarchy::{
     CoreOrganization, ExtIdentityAlias, ExtIdentityLink, ExternalSystem, OrgDomainError, OrgKind,
     RefDirection, WriteFenceState, compute_hierarchy_path, rebase_subtree_path,
     reject_binary_uuid_as_prefixed_ulid, resolve_temporal_identity_across_merges,
+    validate_non_overlapping_links,
 };
 
 /// PostgreSQL 19.0 Dual-DB parity DDL for `core_organization`, `ref_direction`,

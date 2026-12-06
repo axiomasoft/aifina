@@ -1,18 +1,26 @@
 //! Direct `:5432` PostgreSQL 19 pod maintenance (`REPACK (CONCURRENTLY)`) under
-//! `aifina_migrator` against verified child partitions only (`ADR-009`, `v2/05 §5.1`).
+//! `aifina_migrator` against verified declarative child partitions only (`ADR-009`, `v2/05 §5.1`).
 
+use std::str::FromStr;
+
+use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 
 use crate::pool_factory::{DataPlanePoolFactory, PgStoreError, PoolFactoryConfig, PoolProfile};
+
+/// Standard direct PostgreSQL port required for production `REPACK (CONCURRENTLY)` & DDL.
+pub const DIRECT_PG_MAINTENANCE_PORT: u16 = 5432;
+/// Standard Odyssey transaction-pooler port that maintenance MUST bypass.
+pub const ODYSSEY_POOLER_PORT: u16 = 6432;
 
 /// Result of a verified child-partition `REPACK (CONCURRENTLY)` maintenance run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepackOutcome {
     /// Target schema.
     pub schema_name: String,
-    /// Verified child partition name.
+    /// Verified declarative child partition name.
     pub partition_name: String,
-    /// Parent partitioned table name.
+    /// Parent partitioned table name (`relkind = 'p'`).
     pub parent_table_name: String,
     /// Session role that executed `REPACK (CONCURRENTLY)`.
     pub executed_as_role: String,
@@ -22,17 +30,50 @@ pub struct RepackOutcome {
 pub struct Pg19PodMaintenanceCoordinator;
 
 impl Pg19PodMaintenanceCoordinator {
-    /// Connects strictly via `PoolProfile::DirectMigrator` and rejects pooled `:6432` endpoints.
+    /// Connects strictly via `PoolProfile::DirectMigrator` (`aifina_migrator`) over direct
+    /// TCP `:5432`, rejecting Odyssey `:6432` and ANY non-`5432` endpoint fail-closed.
     pub async fn connect_direct_migrator(
         direct_dsn: &str,
         max_connections: u32,
     ) -> Result<PgPool, PgStoreError> {
-        if direct_dsn.contains(":6432") {
+        Self::connect_direct_migrator_on_port(
+            direct_dsn,
+            DIRECT_PG_MAINTENANCE_PORT,
+            max_connections,
+        )
+        .await
+    }
+
+    /// Connects via `PoolProfile::DirectMigrator` to an explicitly verified direct PG port
+    /// (used in ephemeral Docker test suites where container `:5432` is mapped to a localhost
+    /// ephemeral port). Rejects `:6432`, enforces exact `expected_port`, enforces login role
+    /// `aifina_migrator`, and verifies `SHOW port = '5432'` on the live PostgreSQL backend.
+    pub async fn connect_direct_migrator_on_port(
+        direct_dsn: &str,
+        expected_port: u16,
+        max_connections: u32,
+    ) -> Result<PgPool, PgStoreError> {
+        let opts = PgConnectOptions::from_str(direct_dsn)
+            .map_err(|e| PgStoreError::MaintenanceRejected(format!("invalid migrator DSN: {e}")))?;
+        let dsn_port = opts.get_port();
+        if dsn_port == ODYSSEY_POOLER_PORT || expected_port == ODYSSEY_POOLER_PORT {
             return Err(PgStoreError::MaintenanceRejected(
                 "REPACK (CONCURRENTLY) and DDL maintenance must bypass Odyssey :6432 and connect directly to PG :5432"
                     .to_owned(),
             ));
         }
+        if dsn_port != expected_port {
+            return Err(PgStoreError::MaintenanceRejected(format!(
+                "REPACK (CONCURRENTLY) requires direct PG port :{expected_port}, got :{dsn_port}"
+            )));
+        }
+        if opts.get_username() != PoolProfile::DirectMigrator.expected_role() {
+            return Err(PgStoreError::MaintenanceRejected(format!(
+                "REPACK (CONCURRENTLY) requires login role `aifina_migrator`, got `{}`",
+                opts.get_username()
+            )));
+        }
+
         let cfg = PoolFactoryConfig {
             dsn: direct_dsn.to_owned(),
             profile: PoolProfile::DirectMigrator,
@@ -40,14 +81,31 @@ impl Pg19PodMaintenanceCoordinator {
             acquire_timeout_ms: 5_000,
             enable_migrations: true,
         };
-        DataPlanePoolFactory::connect(&cfg).await
+        let pool = DataPlanePoolFactory::connect(&cfg).await?;
+
+        // Verify the backend PostgreSQL server itself is listening on direct port 5432
+        // (and not proxied through an Odyssey transaction pooler on a non-5432 server port).
+        let server_port: String = sqlx::query_scalar("SHOW port")
+            .fetch_one(&pool)
+            .await
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        if server_port != DIRECT_PG_MAINTENANCE_PORT.to_string() {
+            pool.close().await;
+            return Err(PgStoreError::MaintenanceRejected(format!(
+                "direct PostgreSQL backend reported port `{server_port}`, expected `5432`"
+            )));
+        }
+
+        Ok(pool)
     }
 
-    /// Executes `REPACK (CONCURRENTLY)` on a **verified child partition** (`relkind = 'r'` with
-    /// a partitioned parent in `pg_inherits`) over a direct `aifina_migrator` connection.
+    /// Executes `REPACK (CONCURRENTLY)` on a **verified declarative child partition**
+    /// (`c.relkind = 'r'`, `c.relispartition = true`, and parent `relkind = 'p'` in `pg_inherits`)
+    /// over a direct `aifina_migrator` connection.
     ///
     /// Rejects partitioned parent tables (`relkind = 'p'`), standalone non-partition tables,
-    /// non-migrator roles, and pooled `:6432` connections fail-closed.
+    /// legacy `INHERITS (...)` children (`relispartition = false`), and non-migrator roles
+    /// fail-closed.
     pub async fn repack_child_partition_concurrently(
         migrator_pool: &PgPool,
         schema_name: &str,
@@ -61,7 +119,6 @@ impl Pg19PodMaintenanceCoordinator {
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
 
-        // Verify caller role is aifina_migrator (or member of aifina_owner for direct bootstrap)
         let current_user: String = sqlx::query_scalar("SELECT current_user::text")
             .fetch_one(&mut *conn)
             .await
@@ -72,10 +129,14 @@ impl Pg19PodMaintenanceCoordinator {
             )));
         }
 
-        // Verify relation exists, is NOT a partitioned parent ('p'), and IS a child partition in pg_inherits
+        // Verify relation exists, is an ordinary leaf table (`relkind = 'r'`), IS a declarative
+        // partition (`relispartition = true`), and its parent in `pg_inherits` is a declarative
+        // partitioned table (`parent.relkind = 'p'`). Rejects legacy `INHERITS` children!
         let row = sqlx::query(
             "SELECT c.relkind::text AS relkind,
-                    parent.relname::text AS parent_name
+                    c.relispartition AS is_partition,
+                    parent.relname::text AS parent_name,
+                    parent.relkind::text AS parent_relkind
              FROM pg_catalog.pg_class c
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
              LEFT JOIN pg_catalog.pg_inherits i ON i.inhrelid = c.oid
@@ -94,6 +155,10 @@ impl Pg19PodMaintenanceCoordinator {
             )));
         };
         let relkind: String = r.get("relkind");
+        let is_partition: bool = r.get("is_partition");
+        let parent_opt: Option<String> = r.get("parent_name");
+        let parent_relkind: Option<String> = r.get("parent_relkind");
+
         if relkind == "p" {
             return Err(PgStoreError::MaintenanceRejected(format!(
                 "REPACK (CONCURRENTLY) is forbidden on partitioned parent `{schema_name}.{partition_name}`"
@@ -104,10 +169,14 @@ impl Pg19PodMaintenanceCoordinator {
                 "relation `{schema_name}.{partition_name}` has unsupported relkind `{relkind}`"
             )));
         }
-        let parent_opt: Option<String> = r.get("parent_name");
+        if !is_partition || parent_relkind.as_deref() != Some("p") {
+            return Err(PgStoreError::MaintenanceRejected(format!(
+                "relation `{schema_name}.{partition_name}` is not a verified declarative child partition (is_partition={is_partition}, parent_relkind={parent_relkind:?})"
+            )));
+        }
         let Some(parent_table_name) = parent_opt else {
             return Err(PgStoreError::MaintenanceRejected(format!(
-                "relation `{schema_name}.{partition_name}` is not a verified child partition"
+                "relation `{schema_name}.{partition_name}` has no declarative partitioned parent"
             )));
         };
 

@@ -29,9 +29,9 @@ use aifina_store_pg::control_plane::{
 use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, DataPlanePoolFactory, IdempotentClaimOutcome,
     PerOrgTokenBucket, PgCommandUnitOfWork, PgStoreError, PlacementFreezeState, PlacementRouter,
-    PodRoute, PoolFactoryConfig, PoolProfile, TenantPrologueCtx, batch_insert_outbox_chunked,
-    claim_cmd_receipt_pg19, claim_idempotency_lease_pg19, list_pending_outbox_dynamic,
-    t07_safe_chunk_rows,
+    PodRoute, PoolFactoryConfig, PoolProfile, ReadRouteTarget, TenantPrologueCtx,
+    batch_insert_outbox_chunked, batch_insert_outbox_chunked_on_worker, claim_cmd_receipt_pg19,
+    claim_idempotency_lease_pg19, list_pending_outbox_dynamic, t07_safe_chunk_rows,
 };
 use proptest::prelude::*;
 use sea_query::{ColumnDef, Iden, PostgresQueryBuilder, Query, Table};
@@ -69,6 +69,12 @@ impl Drop for Pg19Docker {
             let _ = Command::new("docker").args(["rm", "-f", name]).output();
         }
     }
+}
+
+static WAL_LSN_FN_LOCK: OnceLock<tokio::sync::RwLock<()>> = OnceLock::new();
+
+fn wal_lsn_fn_lock() -> &'static tokio::sync::RwLock<()> {
+    WAL_LSN_FN_LOCK.get_or_init(|| tokio::sync::RwLock::new(()))
 }
 
 fn shared_pg19() -> Result<Arc<Pg19Docker>, String> {
@@ -200,6 +206,29 @@ async fn bootstrap_pg19(pg: &Pg19Docker) -> Result<PgPool, String> {
             .execute(&su_pool)
             .await
             .map_err(|e| format!("cluster init failed: {e}"))?;
+        // Blocker 4 invariant: 00_cluster_roles_and_extensions.sql MUST NOT install hardcoded passwords!
+        let roles_with_pw: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_authid
+             WHERE rolname IN ('aifina_migrator', 'aifina_runtime', 'aifina_worker', 'aifina_cp_runtime', 'aifina_replicator')
+               AND rolpassword IS NOT NULL",
+        )
+        .fetch_one(&su_pool)
+        .await
+        .map_err(|e| format!("pg_authid check failed: {e}"))?;
+        assert_eq!(
+            roles_with_pw, 0,
+            "00_cluster_roles_and_extensions.sql must not install hardcoded login passwords"
+        );
+        sqlx::raw_sql(
+            "ALTER ROLE aifina_migrator   WITH PASSWORD 'aifina_migrator_dev';
+             ALTER ROLE aifina_runtime    WITH PASSWORD 'aifina_runtime_dev';
+             ALTER ROLE aifina_worker     WITH PASSWORD 'aifina_worker_dev';
+             ALTER ROLE aifina_cp_runtime WITH PASSWORD 'aifina_cp_runtime_dev';
+             ALTER ROLE aifina_replicator WITH PASSWORD 'aifina_replicator_dev';",
+        )
+        .execute(&su_pool)
+        .await
+        .map_err(|e| format!("test role password setup failed: {e}"))?;
         sqlx::raw_sql(AssertSqlSafe(PG19_BOOTSTRAP_SQL.to_owned()))
             .execute(&su_pool)
             .await
@@ -235,6 +264,8 @@ fn make_ctx(ten_seq: u64, org_seq: u64) -> TenantCtx {
         policy_epoch: 1,
         staff_epoch: 1,
         correlation_id: CommandReceiptId::generate(),
+        visible_direction_ids: String::new(),
+        read_sensitive: false,
     }
 }
 
@@ -384,7 +415,10 @@ async fn roles_are_nobypassrls_and_nosuperuser() -> Result<(), String> {
         PoolProfile::ControlPlaneRuntime,
     ] {
         let res = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-            dsn: "postgres://invalid-never-reached".to_owned(),
+            dsn: format!(
+                "postgres://{}:pw@127.0.0.1:1/db",
+                bad_profile.expected_role()
+            ),
             profile: bad_profile,
             max_connections: 4,
             acquire_timeout_ms: 500,
@@ -394,6 +428,29 @@ async fn roles_are_nobypassrls_and_nosuperuser() -> Result<(), String> {
         assert!(
             matches!(res, Err(PgStoreError::MigrationsForbiddenOnRuntimePool)),
             "profile {bad_profile:?} with enable_migrations=true must fail before checkout"
+        );
+    }
+
+    // 5. Major 6: Reject mismatched login role per PoolProfile BEFORE checkout!
+    for (profile, wrong_user) in [
+        (PoolProfile::HttpOltp, "postgres"),
+        (PoolProfile::HttpOltp, "aifina_worker"),
+        (PoolProfile::BackgroundWorker, "aifina_runtime"),
+        (PoolProfile::ReadOnlyStandby, "aifina_worker"),
+        (PoolProfile::ControlPlaneRuntime, "aifina_runtime"),
+        (PoolProfile::DirectMigrator, "postgres"),
+    ] {
+        let res = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+            dsn: format!("postgres://{wrong_user}:pw@127.0.0.1:5432/db"),
+            profile,
+            max_connections: 2,
+            acquire_timeout_ms: 500,
+            enable_migrations: false,
+        })
+        .await;
+        assert!(
+            matches!(res, Err(PgStoreError::InvalidPoolRole(_))),
+            "profile {profile:?} must reject wrong login role `{wrong_user}`"
         );
     }
 
@@ -542,21 +599,40 @@ async fn cp_11_tables_and_epoch_checks() -> Result<(), String> {
     .await
     .map_err(|e| e.to_string())?;
 
-    // Direct UPDATE on placement_epoch MUST BE DENIED under aifina_cp_runtime!
-    let direct_epoch_upd = sqlx::query(
+    // Blocker 2: Direct UPDATE on placement_epoch, pod_id, db_name, AND freeze_state MUST BE DENIED under aifina_cp_runtime!
+    for bad_sql in [
         "UPDATE aifina_cp.cp_tenant_placement SET placement_epoch = 99 WHERE org_id = $1",
+        "UPDATE aifina_cp.cp_tenant_placement SET pod_id = 'aifina_pod_cp_test_02' WHERE org_id = $1",
+        "UPDATE aifina_cp.cp_tenant_placement SET db_name = 'aifina_pod_cp_test_02' WHERE org_id = $1",
+        "UPDATE aifina_cp.cp_tenant_placement SET freeze_state = 'MIGRATING_FENCED' WHERE org_id = $1",
+    ] {
+        let res = sqlx::query(bad_sql)
+            .bind(&org_id)
+            .execute(&cp_rt_pool)
+            .await;
+        assert!(
+            res.is_err(),
+            "aifina_cp_runtime MUST NOT be able to execute `{bad_sql}` directly without CAS"
+        );
+    }
+
+    // Blocker 2 (defense-in-depth trigger): Even as owner/superuser, changing pod_id/db_name/freeze_state
+    // without incrementing placement_epoch MUST fail with 55000 ERR_CP_PLACEMENT_CAS_REQUIRED!
+    let owner_bypass = sqlx::query(
+        "UPDATE aifina_cp.cp_tenant_placement SET pod_id = $2, db_name = $2 WHERE org_id = $1",
     )
     .bind(&org_id)
-    .execute(&cp_rt_pool)
+    .bind(pod2_id)
+    .execute(&su)
     .await;
     assert!(
-        direct_epoch_upd.is_err(),
-        "aifina_cp_runtime MUST NOT be able to directly UPDATE placement_epoch"
+        owner_bypass.is_err(),
+        "changing pod_id/db_name without bumping placement_epoch must be blocked by trigger"
     );
 
-    // Direct UPDATE on permitted column freeze_state MUST SUCCEED
+    // Direct UPDATE on permitted non-routing telemetry column approx_fin_lines MUST SUCCEED
     sqlx::query(
-        "UPDATE aifina_cp.cp_tenant_placement SET freeze_state = 'ACTIVE', updated_at = now() WHERE org_id = $1",
+        "UPDATE aifina_cp.cp_tenant_placement SET approx_fin_lines = 42, updated_at = now() WHERE org_id = $1",
     )
     .bind(&org_id)
     .execute(&cp_rt_pool)
@@ -1216,12 +1292,14 @@ async fn rls_isolation_fencing_and_reused_pool() -> Result<(), String> {
         policy_epoch: 1,
         staff_epoch: 1,
         correlation_id: CommandReceiptId::generate(),
+        visible_direction_ids: String::new(),
+        read_sensitive: false,
     };
     let bucket = PerOrgTokenBucket::new();
 
     // First attempt sees stale epoch 1 -> 55000 AXIOMA_PLACEMENT_FENCED -> reloads epoch 2 -> succeeds!
     let (wrote, lsn) = router
-        .execute_fenced_write(&fence_ctx, &bucket, "*", true, |tx| {
+        .execute_fenced_write(&fence_ctx, &bucket, "", false, |tx| {
             let oid = org_f.to_string();
             Box::pin(async move {
                 sqlx::query(
@@ -1237,20 +1315,183 @@ async fn rls_isolation_fencing_and_reused_pool() -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     assert!(wrote);
-    assert!(lsn.is_some(), "post-commit WAL LSN must be captured");
+    assert!(!lsn.is_empty(), "post-commit WAL LSN must be captured");
 
-    // Now freeze org_f in CP (MIGRATING_FENCED) and verify ZERO writes occur
+    // Major 5: Dedicated -> Shared retry MUST acquire a PerOrgTokenBucket permit!
+    // Seed stale L1 route as DedicatedDb (epoch 1) while CP holds SharedPod (epoch 2).
+    router.seed_l1_route(PodRoute {
+        org_id: org_f.to_string(),
+        pod_id: "aifina_acc_stale_ded".to_owned(),
+        tier_kind: PodTierKind::DedicatedDb,
+        db_name: "aifina_acc_stale_ded".to_owned(),
+        placement_epoch: 1,
+        freeze_state: PlacementFreezeState::Active,
+        rw_pool: dp_rw.clone(),
+        ro_pool: dp_rw.clone(),
+    });
+    // Saturate all 4 Shared-Pod permits for org_f
+    let mut held_permits = Vec::new();
+    for _ in 0..4 {
+        held_permits.push(
+            bucket
+                .acquire_shared_pod_slot(org_f.as_str(), 100)
+                .await
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    let retry_rate_limited = router
+        .execute_fenced_write_with_admission(&fence_ctx, &bucket, false, "", false, |tx| {
+            let oid = org_f.to_string();
+            Box::pin(async move {
+                sqlx::query(
+                    "INSERT INTO public.dp_rls_probe (id, org_id, note) VALUES ('retry_should_not_write', $1, 'bad')",
+                )
+                .bind(&oid)
+                .execute(tx.conn())
+                .await
+                .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                Ok(())
+            })
+        })
+        .await;
+    drop(held_permits);
+    assert!(
+        matches!(retry_rate_limited, Err(PgStoreError::OrgRateLimited)),
+        "Dedicated->Shared retry MUST acquire PerOrgTokenBucket permit and rate-limit when saturated, got: {retry_rate_limited:?}"
+    );
+
+    // Major 4: Post-commit LSN capture error MUST NOT be swallowed and MUST invalidate watermark to ForcePrimary!
+    {
+        let _fn_write_guard = wal_lsn_fn_lock().write().await;
+        sqlx::query(
+            "REVOKE EXECUTE ON FUNCTION axioma.wal_insert_end_lsn() FROM PUBLIC, aifina_runtime, axioma_app",
+        )
+        .execute(&su)
+        .await
+        .map_err(|e| e.to_string())?;
+        let lsn_err_res = router
+            .execute_fenced_write(&fence_ctx, &bucket, "", false, |tx| {
+                let oid = org_f.to_string();
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO public.dp_rls_probe (id, org_id, note) VALUES ('lsn_err_write', $1, 'ok')
+                         ON CONFLICT (id) DO NOTHING",
+                    )
+                    .bind(&oid)
+                    .execute(tx.conn())
+                    .await
+                    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                    Ok(())
+                })
+            })
+            .await;
+        sqlx::query(
+            "GRANT EXECUTE ON FUNCTION axioma.wal_insert_end_lsn() TO axioma_app, aifina_runtime, aifina_worker",
+        )
+        .execute(&su)
+        .await
+        .map_err(|e| e.to_string())?;
+        assert!(
+            lsn_err_res.is_err(),
+            "post-commit WAL LSN capture error must propagate, not be swallowed"
+        );
+    }
+    assert_eq!(
+        router.latest_post_commit_lsn(org_f.as_str()),
+        None,
+        "cached watermark must be invalidated after LSN capture failure"
+    );
+    let (_cnt, target) = router
+        .execute_consistent_read(&fence_ctx, "", false, Some(&lsn), 500, |tx| {
+            Box::pin(async move {
+                let c: i64 = sqlx::query_scalar("SELECT count(*) FROM public.dp_rls_probe")
+                    .fetch_one(tx.conn())
+                    .await
+                    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                Ok(c)
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        target,
+        ReadRouteTarget::PrimaryFallback,
+        "reads after LSN capture failure must force PrimaryFallback"
+    );
+
+    // Blocker 3: Concurrent local fence freeze MUST block until in-flight writer commits,
+    // and any subsequent writer MUST fail with 55000 AXIOMA_PLACEMENT_FENCED (0 writes after fence closes!).
+    let p_fence = TenantPrologueCtx::from_verified_tenant_ctx(&fence_ctx, 2, false)
+        .map_err(|e| e.to_string())?;
+    let mut active_writer_tx = aifina_store_pg::begin_write_tx(&dp_rw, &p_fence)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let su_for_freeze = su.clone();
+    let org_f_for_freeze = org_f.to_string();
+    let freeze_committed_at = Arc::new(tokio::sync::Notify::new());
+    let freeze_done_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let freeze_done_c = Arc::clone(&freeze_done_flag);
+    let freeze_notify_c = Arc::clone(&freeze_committed_at);
+    let freeze_handle = tokio::spawn(async move {
+        sqlx::query(
+            "UPDATE public.core_organization
+             SET write_fence_state = 'DRAINING_FREEZE', placement_epoch = 3
+             WHERE id = $1",
+        )
+        .bind(&org_f_for_freeze)
+        .execute(&su_for_freeze)
+        .await
+        .map_err(|e| e.to_string())?;
+        freeze_done_c.store(true, std::sync::atomic::Ordering::SeqCst);
+        freeze_notify_c.notify_one();
+        Ok::<(), String>(())
+    });
+
+    // Give the freeze UPDATE time to hit PG: it MUST still be blocked by active_writer_tx's FOR SHARE + shared lock!
+    tokio::time::sleep(Duration::from_millis(180)).await;
+    assert!(
+        !freeze_done_flag.load(std::sync::atomic::Ordering::SeqCst),
+        "concurrent fence freeze MUST NOT commit while an admitted writer transaction is open"
+    );
+
+    // Writer completes its outbox write and commits BEFORE freeze can finish
     sqlx::query(
-        "UPDATE aifina_cp.cp_tenant_placement SET freeze_state = 'MIGRATING_FENCED' WHERE org_id = $1",
+        "INSERT INTO public.dp_rls_probe (id, org_id, note) VALUES ('before_freeze_ok', $1, 'ok')",
     )
     .bind(org_f.as_str())
-    .execute(&cp_pool)
+    .execute(active_writer_tx.conn())
     .await
     .map_err(|e| e.to_string())?;
+    active_writer_tx.commit().await.map_err(|e| e.to_string())?;
+
+    // Now the freeze transaction unblocks and commits!
+    freeze_handle.await.map_err(|e| e.to_string())??;
+    assert!(freeze_done_flag.load(std::sync::atomic::Ordering::SeqCst));
+
+    // Any writer attempted AFTER the local fence closed MUST fail with 55000 AXIOMA_PLACEMENT_FENCED!
+    let post_freeze_writer = aifina_store_pg::begin_write_tx(&dp_rw, &p_fence).await;
+    assert!(
+        matches!(post_freeze_writer, Err(PgStoreError::PlacementFenced(_))),
+        "writer after local fence freeze must fail with PlacementFenced"
+    );
+
+    // Now freeze org_f in CP via CAS (MIGRATING_FENCED) and verify ZERO writes occur
+    let next_ep = TenantPodRepo::cas_placement_epoch(
+        &cp_pool,
+        org_f.as_str(),
+        2,
+        pod_f,
+        pod_f,
+        "MIGRATING_FENCED",
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(next_ep, 3);
     router.invalidate(org_f.as_str());
 
     let fenced_res = router
-        .execute_fenced_write(&fence_ctx, &bucket, "*", true, |tx| {
+        .execute_fenced_write(&fence_ctx, &bucket, "", false, |tx| {
             let oid = org_f.to_string();
             Box::pin(async move {
                 sqlx::query(
@@ -1273,11 +1514,81 @@ async fn rls_isolation_fencing_and_reused_pool() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     assert_eq!(blocked_count, 0, "fenced route must produce zero writes");
 
+    // Major 1: Restricted persona scope propagation (direction_id + is_sensitive)
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS public.dp_scoped_probe (
+             id TEXT COLLATE \"C\" PRIMARY KEY,
+             org_id TEXT COLLATE \"C\" NOT NULL,
+             direction_id TEXT COLLATE \"C\",
+             is_sensitive BOOLEAN NOT NULL DEFAULT FALSE
+         );
+         CALL axioma.install_paired_force_rls('public', 'dp_scoped_probe', 'org_id', 'direction_id', 'is_sensitive', FALSE, FALSE, FALSE);",
+    )
+    .execute(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let dir_allowed =
+        PrefixedUlid::from_parts("dir", 1_775_100_004_000, 0, 1).map_err(|e| e.to_string())?;
+    let dir_hidden =
+        PrefixedUlid::from_parts("dir", 1_775_100_004_000, 0, 2).map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO public.dp_scoped_probe (id, org_id, direction_id, is_sensitive) VALUES
+            ('row_ok', $1, $2, FALSE),
+            ('row_other_dir', $1, $3, FALSE),
+            ('row_sensitive', $1, $2, TRUE)
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(ctx_a.org_id.as_str())
+    .bind(dir_allowed.as_str())
+    .bind(dir_hidden.as_str())
+    .execute(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut restricted_ctx = ctx_a.clone();
+    restricted_ctx.visible_direction_ids = dir_allowed.to_string();
+    restricted_ctx.read_sensitive = false;
+    let restricted_prologue =
+        TenantPrologueCtx::from_verified_tenant_ctx(&restricted_ctx, 1, false)
+            .map_err(|e| e.to_string())?;
+    let mut rtx = aifina_store_pg::begin_read_tx(&dp_rw, &restricted_prologue)
+        .await
+        .map_err(|e| e.to_string())?;
+    let visible_ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM public.dp_scoped_probe ORDER BY id")
+            .fetch_all(rtx.conn())
+            .await
+            .map_err(|e| e.to_string())?;
+    let live_can_sens: bool = sqlx::query_scalar("SELECT axioma.can_read_sensitive()")
+        .fetch_one(rtx.conn())
+        .await
+        .map_err(|e| e.to_string())?;
+    let live_scope_all: bool = sqlx::query_scalar("SELECT axioma.scope_all_directions()")
+        .fetch_one(rtx.conn())
+        .await
+        .map_err(|e| e.to_string())?;
+    rtx.commit().await.map_err(|e| e.to_string())?;
+    assert!(
+        !live_can_sens,
+        "restricted persona must have read_sensitive=false in SQL"
+    );
+    assert!(
+        !live_scope_all,
+        "restricted persona must NOT have visible_direction_ids='*' in SQL"
+    );
+    assert_eq!(
+        visible_ids,
+        vec!["row_ok"],
+        "restricted persona must see ONLY its permitted non-sensitive direction row"
+    );
+
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlx_4423_cancel_race_and_t14_idempotency() -> Result<(), String> {
+    let _fn_read_guard = wal_lsn_fn_lock().read().await;
     let pg = shared_pg19()?;
     let su = bootstrap_pg19(&pg).await?;
 
@@ -1306,8 +1617,12 @@ async fn sqlx_4423_cancel_race_and_t14_idempotency() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
 
     // 1. sqlx #4423 cancel-safety probe with max_connections = 1
+    let cancel_app_name = "sqlx_4423_cancel_test";
     let pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.dsn("aifina_runtime", "aifina_runtime_dev"),
+        dsn: format!(
+            "{}?application_name={cancel_app_name}",
+            pg.dsn("aifina_runtime", "aifina_runtime_dev")
+        ),
         profile: PoolProfile::HttpOltp,
         max_connections: 1,
         acquire_timeout_ms: 3_000,
@@ -1316,23 +1631,85 @@ async fn sqlx_4423_cancel_race_and_t14_idempotency() -> Result<(), String> {
     .await
     .map_err(|e| e.to_string())?;
 
-    // Simulate cancelled future during begin_with AND dirty connection with open transaction
+    // Major 7: Deterministic mid-flight cancellation DURING `pool.begin_with(...)`!
+    // Pre-warm the single pooled connection and capture its backend PID.
+    let prewarm_pid: i32 = sqlx::raw_sql("SELECT pg_backend_pid()")
+        .fetch_one(&pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .get(0);
+
     let pool_for_cancel = pool.clone();
     let cancel_handle = tokio::spawn(async move {
-        let _ = tokio::time::timeout(Duration::from_nanos(1), pool_for_cancel.begin()).await;
+        // begin_with executes BEGIN followed by pg_sleep(0.5) inside the begin_with future
+        // so we can observe it live in pg_stat_activity and abort STRICTLY mid-begin_with,
+        // leaving an uncommitted open transaction when the backend finishes pg_sleep(0.5)!
+        let _ = pool_for_cancel
+            .begin_with("BEGIN; SELECT pg_sleep(0.5)")
+            .await;
     });
-    let _ = cancel_handle.await;
 
-    // Also explicitly leave an uncommitted transaction on a raw-detached-like connection simulation
-    // by running BEGIN without COMMIT and checking before_acquire discards a dirty conn if returned
+    // Wait until PG confirms `prewarm_pid` is actively running inside `begin_with`!
+    let wait_deadline = Instant::now() + Duration::from_secs(5);
+    let mut observed_in_begin_with = false;
+    while Instant::now() < wait_deadline {
+        let active_in_begin: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE pid = $1 AND state = 'active' AND query LIKE '%pg_sleep(0.5)%'",
+        )
+        .bind(prewarm_pid)
+        .fetch_one(&su)
+        .await
+        .map_err(|e| e.to_string())?;
+        if active_in_begin > 0 {
+            observed_in_begin_with = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        observed_in_begin_with,
+        "test must prove backend entered `begin_with` before cancelling"
+    );
+
+    // Abort task strictly while mid-`begin_with`!
+    cancel_handle.abort();
+    let join_res = cancel_handle.await;
+    assert!(
+        matches!(join_res, Err(ref e) if e.is_cancelled()),
+        "task must be cancelled mid-`begin_with`"
+    );
+
+    // Next borrower on the same max_connections=1 pool MUST receive a clean idle connection
+    // (either sqlx rolled back on cancel or before_acquire discarded the dirty backend)!
     let row = sqlx::raw_sql(
-        "SELECT now()::text, statement_timestamp()::text, (now() = statement_timestamp())",
+        "SELECT pg_backend_pid(), now()::text, statement_timestamp()::text, (now() = statement_timestamp())",
     )
     .fetch_one(&pool)
     .await
     .map_err(|e| e.to_string())?;
-    let eq: bool = row.get(2);
-    assert!(eq, "next borrower must see clean idle transaction state");
+    let post_cancel_pid: i32 = row.get(0);
+    let eq: bool = row.get(3);
+    assert!(
+        eq,
+        "next borrower after mid-`begin_with` cancellation must see clean idle transaction state"
+    );
+    let post_cancel_idle_in_tx: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity
+         WHERE usename = 'aifina_runtime'
+           AND (application_name = $1 OR pid IN ($2, $3))
+           AND state = 'idle in transaction'",
+    )
+    .bind(cancel_app_name)
+    .bind(prewarm_pid)
+    .bind(post_cancel_pid)
+    .fetch_one(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(
+        post_cancel_idle_in_tx, 0,
+        "mid-`begin_with` cancellation must leave 0 idle in transaction connections"
+    );
 
     // Also explicitly return a connection with an open transaction (`BEGIN` via raw_sql)
     // to prove `before_acquire` discards dirty connections (new pg_backend_pid!).
@@ -1372,8 +1749,14 @@ async fn sqlx_4423_cancel_race_and_t14_idempotency() -> Result<(), String> {
 
     let idle_in_tx_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_stat_activity
-         WHERE usename = 'aifina_runtime' AND state = 'idle in transaction'",
+         WHERE usename = 'aifina_runtime'
+           AND (application_name = $1 OR pid IN ($2, $3, $4))
+           AND state = 'idle in transaction'",
     )
+    .bind(cancel_app_name)
+    .bind(prewarm_pid)
+    .bind(dirty_pid)
+    .bind(clean_pid)
     .fetch_one(&su)
     .await
     .map_err(|e| e.to_string())?;
@@ -1914,38 +2297,91 @@ async fn t07_chunk_batch_2500_rows_40_cols() -> Result<(), String> {
     .await
     .map_err(|e| e.to_string())?;
 
+    // Major 6: batch_insert_outbox_chunked MUST reject OLTP `aifina_runtime` connections!
+    let rt_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+        dsn: pg.dsn("aifina_runtime", "aifina_runtime_dev"),
+        profile: PoolProfile::HttpOltp,
+        max_connections: 2,
+        acquire_timeout_ms: 2_000,
+        enable_migrations: false,
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // Major 12: Generate 550 events via real `CommandReceiptId::generate()` in a tight loop
+    // (same millisecond!) and verify keyset cursor pagination never skips a single event!
     let events: Vec<OutboxEvent> = (0..550)
         .map(|i| OutboxEvent {
-            event_id: PrefixedUlid::from_parts("cmd", 1_775_100_000_000 + i, 0, i + 1)
-                .unwrap_or_else(|_| CommandReceiptId::generate().into()),
+            event_id: CommandReceiptId::generate().into(),
             org_id: ctx.org_id.clone(),
             topic: "batch.sync".to_owned(),
             payload_jcs: format!(r#"{{"seq":{i}}}"#),
             occurred_at_utc_ms: 1_775_100_000_000,
         })
         .collect();
+    for pair in events.windows(2) {
+        assert!(
+            pair[1].event_id.as_str() > pair[0].event_id.as_str(),
+            "generated outbox event_ids must be strictly monotonic"
+        );
+    }
 
     let prologue =
-        TenantPrologueCtx::from_tenant_ctx(&ctx, 1, "*", true, false).map_err(|e| e.to_string())?;
-    let mut wtx = aifina_store_pg::begin_write_tx(&worker_pool, &prologue)
+        TenantPrologueCtx::from_verified_tenant_ctx(&ctx, 1, false).map_err(|e| e.to_string())?;
+    let mut rt_tx = aifina_store_pg::begin_write_tx(&rt_pool, &prologue)
         .await
         .map_err(|e| e.to_string())?;
-    let outbox_chunks = batch_insert_outbox_chunked(wtx.conn(), &events)
+    let oltp_batch_err = batch_insert_outbox_chunked(rt_tx.conn(), &events[..1]).await;
+    let _ = rt_tx.rollback().await;
+    assert!(
+        matches!(oltp_batch_err, Err(PgStoreError::InvalidPoolRole(_))),
+        "batch_insert_outbox_chunked MUST reject aifina_runtime OLTP connection"
+    );
+
+    // Execute via isolated typed WorkerPool (`aifina_worker`)
+    let typed_worker = DataPlanePoolFactory::connect_worker(
+        &pg.dsn("aifina_worker", "aifina_worker_dev"),
+        4,
+        3_000,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let outbox_chunks = batch_insert_outbox_chunked_on_worker(&typed_worker, &prologue, &events)
         .await
         .map_err(|e| e.to_string())?;
     assert_eq!(outbox_chunks, 2);
 
-    let pending = list_pending_outbox_dynamic(
-        wtx.conn(),
-        ctx.org_id.as_str(),
-        Some("batch.sync"),
-        None,
-        10,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    assert_eq!(pending.len(), 10);
-    wtx.commit().await.map_err(|e| e.to_string())?;
+    // Keyset-paginate ALL 550 events via `after_event_id` cursor and assert 0 skipped events!
+    let mut rtx = aifina_store_pg::begin_read_tx(&worker_pool, &prologue)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut collected_ids = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = list_pending_outbox_dynamic(
+            rtx.conn(),
+            ctx.org_id.as_str(),
+            Some("batch.sync"),
+            cursor.as_deref(),
+            100,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        if page.is_empty() {
+            break;
+        }
+        cursor = page.last().map(|(id, _)| id.clone());
+        collected_ids.extend(page.into_iter().map(|(id, _)| id));
+    }
+    rtx.commit().await.map_err(|e| e.to_string())?;
+    let expected_ids: Vec<String> = events
+        .iter()
+        .map(|e| e.event_id.as_str().to_owned())
+        .collect();
+    assert_eq!(
+        collected_ids, expected_ids,
+        "keyset cursor pagination must deliver every monotonic event in exact order with 0 skips"
+    );
 
     Ok(())
 }
@@ -1955,7 +2391,8 @@ async fn repack_concurrently_verified_child_partition_only() -> Result<(), Strin
     let pg = shared_pg19()?;
     let su = bootstrap_pg19(&pg).await?;
 
-    // Create partitioned table owned by aifina_owner with a verified child partition
+    // Create partitioned table owned by aifina_owner with a verified child partition,
+    // plus a plain table AND a legacy INHERITS child (non-partition!) to verify Major 11.
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS public.dp_partitioned_lines (
              id BIGINT NOT NULL,
@@ -1969,25 +2406,32 @@ async fn repack_concurrently_verified_child_partition_only() -> Result<(), Strin
          CREATE TABLE IF NOT EXISTS public.dp_plain_table (
              id BIGINT PRIMARY KEY
          );
-         ALTER TABLE public.dp_plain_table OWNER TO aifina_owner;",
+         ALTER TABLE public.dp_plain_table OWNER TO aifina_owner;
+         CREATE TABLE IF NOT EXISTS public.dp_legacy_inherits_child () INHERITS (public.dp_plain_table);
+         ALTER TABLE public.dp_legacy_inherits_child OWNER TO aifina_owner;",
     )
     .execute(&su)
     .await
     .map_err(|e| e.to_string())?;
 
-    // Reject Odyssey :6432 DSN fail-closed
-    let pooled_res = Pg19PodMaintenanceCoordinator::connect_direct_migrator(
+    // Major 11: connect_direct_migrator MUST reject :6432, :6433, :5433, keyword port=6432, and wrong roles!
+    for bad_dsn in [
         "postgres://aifina_migrator:aifina_migrator_dev@127.0.0.1:6432/aifina_pod_0001",
-        2,
-    )
-    .await;
-    assert!(matches!(
-        pooled_res,
-        Err(PgStoreError::MaintenanceRejected(_))
-    ));
+        "postgres://aifina_migrator:aifina_migrator_dev@127.0.0.1:6433/aifina_pod_0001",
+        "postgres://aifina_migrator:aifina_migrator_dev@127.0.0.1:5433/aifina_pod_0001",
+        "host=127.0.0.1 port=6432 user=aifina_migrator password=aifina_migrator_dev dbname=aifina_pod_0001",
+        "postgres://aifina_runtime:aifina_runtime_dev@127.0.0.1:5432/aifina_pod_0001",
+    ] {
+        let res = Pg19PodMaintenanceCoordinator::connect_direct_migrator(bad_dsn, 2).await;
+        assert!(
+            matches!(res, Err(PgStoreError::MaintenanceRejected(_))),
+            "connect_direct_migrator must reject `{bad_dsn}`"
+        );
+    }
 
-    let mig_pool = Pg19PodMaintenanceCoordinator::connect_direct_migrator(
+    let mig_pool = Pg19PodMaintenanceCoordinator::connect_direct_migrator_on_port(
         &pg.dsn("aifina_migrator", "aifina_migrator_dev"),
+        pg.port,
         2,
     )
     .await
@@ -2017,7 +2461,19 @@ async fn repack_concurrently_verified_child_partition_only() -> Result<(), Strin
         Err(PgStoreError::MaintenanceRejected(_))
     ));
 
-    // Succeed on verified child partition over direct :5432 as aifina_migrator
+    // Major 11: Reject legacy INHERITS child table (has pg_inherits parent, but relispartition = false!)
+    let legacy_res = Pg19PodMaintenanceCoordinator::repack_child_partition_concurrently(
+        &mig_pool,
+        "public",
+        "dp_legacy_inherits_child",
+    )
+    .await;
+    assert!(
+        matches!(legacy_res, Err(PgStoreError::MaintenanceRejected(_))),
+        "REPACK (CONCURRENTLY) must reject legacy INHERITS child outside declarative partitioning"
+    );
+
+    // Succeed on verified declarative child partition over direct PG as aifina_migrator
     let outcome = Pg19PodMaintenanceCoordinator::repack_child_partition_concurrently(
         &mig_pool,
         "public",
@@ -2028,5 +2484,110 @@ async fn repack_concurrently_verified_child_partition_only() -> Result<(), Strin
     assert_eq!(outcome.executed_as_role, "aifina_migrator");
     assert_eq!(outcome.parent_table_name, "dp_partitioned_lines");
 
+    Ok(())
+}
+
+#[test]
+fn affinity_allocator_enforces_dedicated_isolation_and_partner_two_pod_cap() -> Result<(), String> {
+    let make_pod = |id: &str, tier: PodTierKind, active: i32, cap: i32| PodCatalogEntry {
+        pod_id: id.to_owned(),
+        tier_kind: tier,
+        region_code: "ru-msk".to_owned(),
+        odyssey_rw_endpoint: "postgres://aifina_runtime:pw@127.0.0.1:6432/db".to_owned(),
+        odyssey_ro_endpoint: "postgres://aifina_runtime:pw@127.0.0.1:6432/db_ro".to_owned(),
+        direct_pg_migrator_dsn_ref: "vault://mig".to_owned(),
+        capacity_max_orgs: cap,
+        active_orgs_count: active,
+        approx_journal_lines: 0,
+        status: PodStatus::OnlineAccepting,
+    };
+
+    // Major 3a: Two new PRO accounts without holding_affinity_hex MUST NOT share a Dedicated DB!
+    let mut pods = vec![
+        make_pod("aifina_acc_pool_01", PodTierKind::DedicatedDb, 0, 100),
+        make_pod("aifina_acc_pool_02", PodTierKind::DedicatedDb, 0, 100),
+    ];
+    let pro_req_1 = PlacementAllocationRequest {
+        org_id: OrgId::from_parts(1_775_100_005_000, 0, 1).to_string(),
+        tenant_account_id: TenantId::from_parts(1_775_100_005_000, 0, 1).to_string(),
+        tier_plan: TierPlan::Pro,
+        holding_affinity_hex: None,
+        partner_firm_id: None,
+        partner_affinity_bucket: None,
+        existing_holding_pod_id: None,
+        existing_partner_pod_ids: Vec::new(),
+    };
+    let d1 = AffinityAllocator::plan_placement(&pro_req_1, &pods).map_err(|e| e.to_string())?;
+    // Mark chosen pod as occupied (active_orgs_count = 1)
+    for p in &mut pods {
+        if p.pod_id == d1.pod_id {
+            p.active_orgs_count = 1;
+        }
+    }
+    let pro_req_2 = PlacementAllocationRequest {
+        org_id: OrgId::from_parts(1_775_100_005_000, 0, 2).to_string(),
+        tenant_account_id: TenantId::from_parts(1_775_100_005_000, 0, 2).to_string(),
+        tier_plan: TierPlan::Pro,
+        holding_affinity_hex: None,
+        partner_firm_id: None,
+        partner_affinity_bucket: None,
+        existing_holding_pod_id: None,
+        existing_partner_pod_ids: Vec::new(),
+    };
+    let d2 = AffinityAllocator::plan_placement(&pro_req_2, &pods).map_err(|e| e.to_string())?;
+    assert_ne!(
+        d1.pod_id, d2.pod_id,
+        "two distinct PRO accounts without affinity hex must NEVER share a Dedicated DB"
+    );
+    // Mark second pod occupied -> a 3rd PRO account with no empty DedicatedDb MUST fail closed!
+    for p in &mut pods {
+        if p.pod_id == d2.pod_id {
+            p.active_orgs_count = 1;
+        }
+    }
+    let pro_req_3 = PlacementAllocationRequest {
+        org_id: OrgId::from_parts(1_775_100_005_000, 0, 3).to_string(),
+        tenant_account_id: TenantId::from_parts(1_775_100_005_000, 0, 3).to_string(),
+        tier_plan: TierPlan::Pro,
+        holding_affinity_hex: None,
+        partner_firm_id: None,
+        partner_affinity_bucket: None,
+        existing_holding_pod_id: None,
+        existing_partner_pod_ids: Vec::new(),
+    };
+    assert!(
+        AffinityAllocator::plan_placement(&pro_req_3, &pods).is_err(),
+        "3rd PRO account must fail closed rather than reusing an occupied Dedicated DB"
+    );
+
+    // Major 3b: A partner whose 2 existing SHARED_PODs are full MUST NOT receive a 3rd pod!
+    let shared_pods = vec![
+        make_pod("aifina_pod_0001", PodTierKind::SharedPod, 4_000, 4_000),
+        make_pod("aifina_pod_0002", PodTierKind::SharedPod, 4_000, 4_000),
+        make_pod("aifina_pod_0003", PodTierKind::SharedPod, 0, 4_000),
+    ];
+    let partner_req_full = PlacementAllocationRequest {
+        org_id: OrgId::from_parts(1_775_100_006_000, 0, 1).to_string(),
+        tenant_account_id: TenantId::from_parts(1_775_100_006_000, 0, 1).to_string(),
+        tier_plan: TierPlan::Standard,
+        holding_affinity_hex: None,
+        partner_firm_id: Some("prt_01J00000000000000000000001".to_owned()),
+        partner_affinity_bucket: Some(7),
+        existing_holding_pod_id: None,
+        existing_partner_pod_ids: vec!["aifina_pod_0001".to_owned(), "aifina_pod_0002".to_owned()],
+    };
+    assert!(
+        AffinityAllocator::plan_placement(&partner_req_full, &shared_pods).is_err(),
+        "partner with 2 full existing shared pods must fail closed rather than receiving a 3rd pod"
+    );
+
+    // With only 1 full existing shared pod, expanding to a 2nd shared pod IS allowed!
+    let partner_req_one = PlacementAllocationRequest {
+        existing_partner_pod_ids: vec!["aifina_pod_0001".to_owned()],
+        ..partner_req_full
+    };
+    let expanded = AffinityAllocator::plan_placement(&partner_req_one, &shared_pods)
+        .map_err(|e| e.to_string())?;
+    assert_eq!(expanded.pod_id, "aifina_pod_0003");
     Ok(())
 }

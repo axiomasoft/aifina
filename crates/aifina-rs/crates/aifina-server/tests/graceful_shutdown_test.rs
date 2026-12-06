@@ -54,6 +54,8 @@ async fn graceful_shutdown_executes_exact_5_phases_drains_tx_and_closes_ws_1001(
             active_role_id: "role_admin".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
+            visible_direction_ids: String::new(),
+            read_sensitive: false,
         },
     );
 

@@ -1,5 +1,6 @@
 //! Fail-closed `sqlx 0.9.1` PostgreSQL pool factory (`#4423` cancel-safe `before_acquire`,
-//! Odyssey `#1623` `statement_cache_capacity(128)`, and migration guard).
+//! Odyssey `#1623` `statement_cache_capacity(128)`, strict per-profile login role enforcement,
+//! typed [`WorkerPool`] isolation, and migration guard).
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -22,6 +23,19 @@ pub enum PoolProfile {
     DirectMigrator,
 }
 
+impl PoolProfile {
+    /// Returns the single mandatory PostgreSQL login role permitted for this pool profile.
+    #[must_use]
+    pub const fn expected_role(self) -> &'static str {
+        match self {
+            Self::HttpOltp | Self::ReadOnlyStandby => "aifina_runtime",
+            Self::BackgroundWorker => "aifina_worker",
+            Self::ControlPlaneRuntime => "aifina_cp_runtime",
+            Self::DirectMigrator => "aifina_migrator",
+        }
+    }
+}
+
 /// Configuration for [`DataPlanePoolFactory::connect`].
 #[derive(Debug, Clone)]
 pub struct PoolFactoryConfig {
@@ -37,12 +51,34 @@ pub struct PoolFactoryConfig {
     pub enable_migrations: bool,
 }
 
+/// Strongly-typed isolated PostgreSQL connection pool bound strictly to `aifina_worker`
+/// (`PoolProfile::BackgroundWorker`, `enable_migrations = false`).
+///
+/// Batch writers accept [`WorkerPool`] so heavy chunked jobs can never consume `aifina_runtime`
+/// OLTP pool capacity (`ADR-010`).
+#[derive(Debug, Clone)]
+pub struct WorkerPool {
+    pool: PgPool,
+}
+
+impl WorkerPool {
+    /// Returns a reference to the underlying `aifina_worker` `PgPool`.
+    #[must_use]
+    pub const fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+}
+
 /// Errors returned by `aifina-store-pg`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PgStoreError {
     /// Attempted to enable schema migrations on a non-migrator runtime/worker pool.
     #[error("migrations are strictly forbidden on non-migrator pools")]
     MigrationsForbiddenOnRuntimePool,
+
+    /// DSN username or live session `current_user` does not match the mandatory `PoolProfile` role.
+    #[error("pool login role mismatch: {0}")]
+    InvalidPoolRole(String),
 
     /// Invalid or missing 8-GUC transaction prologue context.
     #[error("invalid tenant prologue context: {0}")]
@@ -89,7 +125,7 @@ impl PgStoreError {
             Self::MigrationsForbiddenOnRuntimePool => {
                 ProblemDetails::from_code("aifina.infra.migrations_forbidden", self.to_string())
             }
-            Self::InvalidPrologue(msg) => {
+            Self::InvalidPoolRole(msg) | Self::InvalidPrologue(msg) => {
                 ProblemDetails::from_code("aifina.auth.permission_denied", msg.clone())
             }
             Self::PlacementFenced(msg) => {
@@ -110,10 +146,7 @@ impl PgStoreError {
                 "aifina.infra.rate_limited",
                 "per-org shared-pod concurrency cap (> 4 OLTP tx / > 1500 ms) exceeded",
             ),
-            Self::AdmissionLimitOverrideRejected(msg) => {
-                ProblemDetails::from_code("aifina.validation.invalid_payload", msg.clone())
-            }
-            Self::MaintenanceRejected(msg) => {
+            Self::AdmissionLimitOverrideRejected(msg) | Self::MaintenanceRejected(msg) => {
                 ProblemDetails::from_code("aifina.validation.invalid_payload", msg.clone())
             }
             Self::Backend(msg) => {
@@ -128,8 +161,9 @@ impl PgStoreError {
 pub struct DataPlanePoolFactory;
 
 impl DataPlanePoolFactory {
-    /// Validates pool configuration BEFORE attempting network connection or connection checkout.
-    pub fn validate_config(cfg: &PoolFactoryConfig) -> Result<(), PgStoreError> {
+    /// Validates pool configuration (including mandatory per-profile login role and
+    /// `enable_migrations = false` guard) BEFORE attempting network connection or checkout.
+    pub fn validate_config(cfg: &PoolFactoryConfig) -> Result<PgConnectOptions, PgStoreError> {
         if cfg.enable_migrations && cfg.profile != PoolProfile::DirectMigrator {
             return Err(PgStoreError::MigrationsForbiddenOnRuntimePool);
         }
@@ -141,18 +175,28 @@ impl DataPlanePoolFactory {
                 "max_connections must be >= 1".to_owned(),
             ));
         }
-        Ok(())
+
+        let connect_opts = PgConnectOptions::from_str(&cfg.dsn)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        let expected_role = cfg.profile.expected_role();
+        let actual_user = connect_opts.get_username();
+        if actual_user != expected_role {
+            return Err(PgStoreError::InvalidPoolRole(format!(
+                "profile {:?} requires login role `{expected_role}`, got `{actual_user}`",
+                cfg.profile
+            )));
+        }
+
+        Ok(connect_opts)
     }
 
-    /// Creates a hardened `PgPool` with `statement_cache_capacity(128)` and `sqlx #4423`
+    /// Creates a hardened `PgPool` with `statement_cache_capacity(128)`, strict login role
+    /// verification (pre-connect AND live `SELECT current_user`), and `sqlx #4423`
     /// `before_acquire` dirty-connection discard probe (`SELECT now() = statement_timestamp()`).
     pub async fn connect(cfg: &PoolFactoryConfig) -> Result<PgPool, PgStoreError> {
-        Self::validate_config(cfg)?;
-
         // statement_cache_capacity(128) caps prepared-statement growth in Odyssey (#1623).
-        let connect_opts = PgConnectOptions::from_str(&cfg.dsn)
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?
-            .statement_cache_capacity(128);
+        let connect_opts = Self::validate_config(cfg)?.statement_cache_capacity(128);
+        let expected_role = cfg.profile.expected_role();
 
         let pool = PgPoolOptions::new()
             .max_connections(cfg.max_connections)
@@ -181,6 +225,37 @@ impl DataPlanePoolFactory {
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
 
+        // Post-connect verification: ensure pooler/server did not remap login to another role.
+        let live_user: String = sqlx::query_scalar("SELECT current_user::text")
+            .fetch_one(&pool)
+            .await
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        if live_user != expected_role {
+            pool.close().await;
+            return Err(PgStoreError::InvalidPoolRole(format!(
+                "profile {:?} connected as `{live_user}`, expected `{expected_role}`",
+                cfg.profile
+            )));
+        }
+
         Ok(pool)
+    }
+
+    /// Connects an isolated [`WorkerPool`] (`PoolProfile::BackgroundWorker`, `aifina_worker`,
+    /// `enable_migrations = false`) for chunked background/batch writes.
+    pub async fn connect_worker(
+        worker_dsn: &str,
+        max_connections: u32,
+        acquire_timeout_ms: u64,
+    ) -> Result<WorkerPool, PgStoreError> {
+        let pool = Self::connect(&PoolFactoryConfig {
+            dsn: worker_dsn.to_owned(),
+            profile: PoolProfile::BackgroundWorker,
+            max_connections,
+            acquire_timeout_ms,
+            enable_migrations: false,
+        })
+        .await?;
+        Ok(WorkerPool { pool })
     }
 }

@@ -21,15 +21,19 @@ pub use control_plane::{
 pub use cqrs_adapters::{PgCommandBus, PgSemanticQuery};
 pub use outbox::{
     ClaimReceiptPg19Outcome, IdempotentClaimOutcome, PgBoundOutbox, PgCommandUnitOfWork,
-    PgOutboxStore, batch_insert_outbox_chunked, claim_cmd_receipt_pg19,
-    claim_idempotency_lease_pg19, complete_cmd_receipt_cas_pg19, enqueue_outbox_event_on_conn,
-    list_pending_outbox_dynamic, mark_cmd_receipt_ambiguous_pg19, t07_safe_chunk_rows,
+    PgOutboxStore, batch_insert_outbox_chunked, batch_insert_outbox_chunked_on_worker,
+    begin_commit_cmd_receipt_pg19, claim_cmd_receipt_pg19, claim_idempotency_lease_pg19,
+    complete_cmd_receipt_cas_pg19, enqueue_outbox_event_on_conn, list_pending_outbox_dynamic,
+    mark_cmd_receipt_ambiguous_pg19, probe_cmd_receipt_pg19, release_cmd_receipt_lease_pg19,
+    t07_safe_chunk_rows,
 };
 pub use placement_router::{
     PlacementFreezeState, PlacementRouter, PodRoute, ReadRouteTarget,
     acquire_consistent_ro_or_primary, normalize_pg19_wal_lsn, parse_valid_pg_lsn,
 };
-pub use pool_factory::{DataPlanePoolFactory, PgStoreError, PoolFactoryConfig, PoolProfile};
+pub use pool_factory::{
+    DataPlanePoolFactory, PgStoreError, PoolFactoryConfig, PoolProfile, WorkerPool,
+};
 pub use tenant_tx::{
     TenantPrologueCtx, TenantTx, begin_read_tx, begin_write_tx, capture_post_commit_wal_lsn,
 };

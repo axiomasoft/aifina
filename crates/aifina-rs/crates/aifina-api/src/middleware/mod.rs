@@ -22,6 +22,7 @@ pub mod placement_and_rate_limit;
 
 use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
 use aifina_ports::{EntitlementMode, HumanActorProof};
+use aifina_store_pg::{IdempotentClaimOutcome, PgStoreError};
 use axum::body::{Body, Bytes};
 use axum::extract::{MatchedPath, Request, State};
 use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
@@ -37,10 +38,10 @@ use crate::idempotency::{
 };
 use crate::router::ApiState;
 use crate::wire::{
-    ResponseMeta, SuccessEnvelope, check_boundary_free_json, check_boundary_free_query,
-    is_boundary_exempt_route, jcs_json_response, jcs_problem_response,
-    jcs_problem_response_with_headers, next_correlation_id, parse_json_body_strict,
-    verify_axioma_wire_signature, verify_flex_sibling_token,
+    JSON_CONTENT_TYPE, check_boundary_free_json, check_boundary_free_query,
+    is_boundary_exempt_route, jcs_problem_response, jcs_problem_response_with_headers,
+    next_correlation_id, parse_json_body_strict, verify_axioma_wire_signature,
+    verify_flex_sibling_token,
 };
 
 /// Hard streaming HTTP request body ceiling (`4 MiB`).
@@ -95,6 +96,10 @@ pub struct PipelineRequestContext {
     pub idempotency_claim: Option<ActiveIdempotencyClaim>,
     /// Validated interactive human confirmation proof (present on `ai_forbidden` routes).
     pub human_actor_proof: Option<HumanActorProof>,
+    /// `true` iff middleware already acquired and holds a Shared-Pod `PerOrgTokenBucket` permit.
+    /// `false` if admitted on a `DEDICATED_DB` (or without router), so any retry onto a
+    /// `SHARED_POD` MUST acquire a permit before touching PG.
+    pub held_shared_pod_permit: bool,
 }
 
 /// Active `TX1` idempotency lease held across Barrier 9 handler execution.
@@ -411,6 +416,29 @@ async fn execute_barriers_2_to_9(
         staff_epoch: tenant_ctx.staff_epoch,
     };
 
+    // 5e. PlacementRouter + PerOrgTokenBucket Admission (rejects override headers fail-closed and
+    //     bounds Shared-Pod DB concurrency <= 4 across Barriers 6, 8, and 9 so a noisy neighbor
+    //     cannot flood Barrier 6 DB probes past the Shared-Pod cap).
+    let _shared_pod_permit = match placement_and_rate_limit::admit_placement_and_rate_limit(
+        &state,
+        &parts.headers,
+        tenant_ctx.org_id.as_str(),
+    )
+    .await
+    {
+        Ok(permit) => permit,
+        Err((prob, retry_after)) => {
+            return jcs_problem_response_with_headers(
+                &prob
+                    .with_instance(path)
+                    .with_correlation_id(correlation_id.to_string()),
+                retry_after,
+                None,
+            );
+        }
+    };
+    let held_shared_pod_permit = _shared_pod_permit.is_some();
+
     // --- BARRIER 6: IdempotencyReplayProbeLayer (STRICTLY BEFORE Barrier 7!) ---
     let mutating = is_mutating_idempotent_route(&method, &path);
     let mut idemp_tuple_info: Option<(String, String, String)> = None;
@@ -453,45 +481,72 @@ async fn execute_barriers_2_to_9(
             }
         };
 
-        match state.idempotency.probe_replay(
-            tenant_ctx.org_id.as_str(),
-            &command_key,
-            &idemp_key,
-            &fingerprint,
-        ) {
-            Ok(ReplayProbeResult::FingerprintMismatch) => {
-                let prob = ProblemDetails::from_code(
-                    "aifina.idempotency.fingerprint_mismatch",
-                    "Idempotency-Key reused with different {b,m,o,p,q,r} request tuple",
-                )
-                .with_instance(path)
-                .with_correlation_id(correlation_id.to_string());
-                return jcs_problem_response(&prob);
-            }
-            Ok(ReplayProbeResult::CompletedReplay {
-                cmd_receipt_id,
-                outcome,
-            }) => {
-                // Immediate replay BEFORE Barrier 7 KillSwitch/LicenseGate!
-                return build_replayed_response(
-                    &state,
-                    &tenant_ctx,
-                    &parts.headers,
-                    &correlation_id,
-                    &cmd_receipt_id,
-                    outcome,
-                )
-                .await;
-            }
-            Ok(ReplayProbeResult::MissOrInProgress) => {
-                idemp_tuple_info = Some((command_key, idemp_key, fingerprint));
-            }
-            Err(prob) => {
-                return jcs_problem_response(
-                    &prob
+        if let Some(router) = &state.placement_router {
+            match router
+                .probe_idempotency_receipt(&tenant_ctx, &idemp_key, &fingerprint)
+                .await
+            {
+                Err(PgStoreError::IdempotencyPayloadMismatch) => {
+                    let prob = ProblemDetails::from_code(
+                        "aifina.idempotency.fingerprint_mismatch",
+                        "Idempotency-Key reused with different {b,m,o,p,q,r} request tuple",
+                    )
+                    .with_instance(path)
+                    .with_correlation_id(correlation_id.to_string());
+                    return jcs_problem_response(&prob);
+                }
+                Ok(Some(rec)) if rec.status == "COMPLETED" => {
+                    let status_u16 = u16::try_from(rec.status_code.unwrap_or(200)).unwrap_or(200);
+                    let stored_str = rec.result_json.unwrap_or_else(|| "{}".to_owned());
+                    let outcome = parse_pg_stored_receipt_outcome(status_u16, stored_str);
+                    return build_replayed_response(&state, &tenant_ctx, &parts.headers, outcome)
+                        .await;
+                }
+                Ok(Some(_)) | Ok(None) => {
+                    idemp_tuple_info = Some((command_key, idemp_key, fingerprint));
+                }
+                Err(err) => {
+                    let prob = err
+                        .to_problem_details()
                         .with_instance(path)
-                        .with_correlation_id(correlation_id.to_string()),
-                );
+                        .with_correlation_id(correlation_id.to_string());
+                    return jcs_problem_response(&prob);
+                }
+            }
+        } else {
+            match state.idempotency.probe_replay(
+                tenant_ctx.org_id.as_str(),
+                &command_key,
+                &idemp_key,
+                &fingerprint,
+            ) {
+                Ok(ReplayProbeResult::FingerprintMismatch) => {
+                    let prob = ProblemDetails::from_code(
+                        "aifina.idempotency.fingerprint_mismatch",
+                        "Idempotency-Key reused with different {b,m,o,p,q,r} request tuple",
+                    )
+                    .with_instance(path)
+                    .with_correlation_id(correlation_id.to_string());
+                    return jcs_problem_response(&prob);
+                }
+                Ok(ReplayProbeResult::CompletedReplay {
+                    cmd_receipt_id: _,
+                    outcome,
+                }) => {
+                    // Immediate verbatim replay BEFORE Barrier 7 KillSwitch/LicenseGate!
+                    return build_replayed_response(&state, &tenant_ctx, &parts.headers, outcome)
+                        .await;
+                }
+                Ok(ReplayProbeResult::MissOrInProgress) => {
+                    idemp_tuple_info = Some((command_key, idemp_key, fingerprint));
+                }
+                Err(prob) => {
+                    return jcs_problem_response(
+                        &prob
+                            .with_instance(path)
+                            .with_correlation_id(correlation_id.to_string()),
+                    );
+                }
             }
         }
     }
@@ -532,68 +587,123 @@ async fn execute_barriers_2_to_9(
 
     // --- BARRIER 8: IdempotencyClaimLayer (TX1 claim / expired lease takeover) ---
     let idempotency_claim = if let Some((command_key, idemp_key, fingerprint)) = idemp_tuple_info {
-        match state.idempotency.claim_lease(
-            tenant_ctx.org_id.as_str(),
-            &command_key,
-            &idemp_key,
-            &fingerprint,
-            now_secs,
-            state
-                .config
-                .lease_ttl_secs
-                .unwrap_or(DEFAULT_LEASE_TTL_SECONDS),
-        ) {
-            Ok(claimed) => Some(ActiveIdempotencyClaim {
-                command_key,
-                idempotency_key: idemp_key,
-                cmd_receipt_id: claimed.cmd_receipt_id,
-                lease_token: claimed.lease_token,
-            }),
-            Err(prob) => {
-                let retry_after = if prob.status == 409 {
-                    Some(IN_PROGRESS_RETRY_AFTER_SECONDS)
-                } else {
-                    None
-                };
-                return jcs_problem_response_with_headers(
-                    &prob
+        let lease_ttl = state
+            .config
+            .lease_ttl_secs
+            .unwrap_or(DEFAULT_LEASE_TTL_SECONDS);
+        if let Some(router) = &state.placement_router {
+            match router
+                .claim_idempotency_lease_tx1(
+                    &tenant_ctx,
+                    &state.admission_control,
+                    held_shared_pod_permit,
+                    &command_key,
+                    &idemp_key,
+                    &fingerprint,
+                    now_secs,
+                    lease_ttl,
+                )
+                .await
+            {
+                Ok(
+                    IdempotentClaimOutcome::ClaimedFresh {
+                        cmd_receipt_id,
+                        lease_token,
+                    }
+                    | IdempotentClaimOutcome::StolenExpired {
+                        cmd_receipt_id,
+                        lease_token,
+                    },
+                ) => {
+                    let parsed_id = CommandReceiptId::parse(&cmd_receipt_id)
+                        .unwrap_or_else(|_| CommandReceiptId::generate());
+                    Some(ActiveIdempotencyClaim {
+                        command_key,
+                        idempotency_key: idemp_key,
+                        cmd_receipt_id: parsed_id,
+                        lease_token,
+                    })
+                }
+                Ok(IdempotentClaimOutcome::AlreadyCompleted {
+                    cmd_receipt_id: _,
+                    status_code,
+                    cached_response_jcs,
+                }) => {
+                    let status_u16 = u16::try_from(status_code).unwrap_or(200);
+                    let outcome = parse_pg_stored_receipt_outcome(status_u16, cached_response_jcs);
+                    return build_replayed_response(&state, &tenant_ctx, &parts.headers, outcome)
+                        .await;
+                }
+                Ok(IdempotentClaimOutcome::AlreadyInProgress) => {
+                    let prob = ProblemDetails::from_code(
+                        "aifina.idempotency.command_in_progress",
+                        "concurrent request with identical Idempotency-Key is in progress",
+                    )
+                    .with_instance(path)
+                    .with_correlation_id(correlation_id.to_string());
+                    return jcs_problem_response_with_headers(
+                        &prob,
+                        Some(IN_PROGRESS_RETRY_AFTER_SECONDS),
+                        None,
+                    );
+                }
+                Err(PgStoreError::IdempotencyPayloadMismatch) => {
+                    let prob = ProblemDetails::from_code(
+                        "aifina.idempotency.fingerprint_mismatch",
+                        "Idempotency-Key reused with different {b,m,o,p,q,r} request tuple",
+                    )
+                    .with_instance(path)
+                    .with_correlation_id(correlation_id.to_string());
+                    return jcs_problem_response(&prob);
+                }
+                Err(PgStoreError::OrgRateLimited) => {
+                    let prob = PgStoreError::OrgRateLimited
+                        .to_problem_details()
                         .with_instance(path)
-                        .with_correlation_id(correlation_id.to_string()),
-                    retry_after,
-                    None,
-                );
+                        .with_correlation_id(correlation_id.to_string());
+                    return jcs_problem_response_with_headers(&prob, Some(1), None);
+                }
+                Err(err) => {
+                    let prob = err
+                        .to_problem_details()
+                        .with_instance(path)
+                        .with_correlation_id(correlation_id.to_string());
+                    return jcs_problem_response(&prob);
+                }
+            }
+        } else {
+            match state.idempotency.claim_lease(
+                tenant_ctx.org_id.as_str(),
+                &command_key,
+                &idemp_key,
+                &fingerprint,
+                now_secs,
+                lease_ttl,
+            ) {
+                Ok(claimed) => Some(ActiveIdempotencyClaim {
+                    command_key,
+                    idempotency_key: idemp_key,
+                    cmd_receipt_id: claimed.cmd_receipt_id,
+                    lease_token: claimed.lease_token,
+                }),
+                Err(prob) => {
+                    let retry_after = if prob.status == 409 {
+                        Some(IN_PROGRESS_RETRY_AFTER_SECONDS)
+                    } else {
+                        None
+                    };
+                    return jcs_problem_response_with_headers(
+                        &prob
+                            .with_instance(path)
+                            .with_correlation_id(correlation_id.to_string()),
+                        retry_after,
+                        None,
+                    );
+                }
             }
         }
     } else {
         None
-    };
-
-    // --- BARRIER 9: PlacementRouter + PerOrgTokenBucket Admission -> Handler ---
-    let _shared_pod_permit = match placement_and_rate_limit::admit_placement_and_rate_limit(
-        &state,
-        &parts.headers,
-        tenant_ctx.org_id.as_str(),
-    )
-    .await
-    {
-        Ok(permit) => permit,
-        Err((prob, retry_after)) => {
-            if let Some(ref claim) = idempotency_claim {
-                state.idempotency.release_lease(
-                    tenant_ctx.org_id.as_str(),
-                    &claim.command_key,
-                    &claim.idempotency_key,
-                    &claim.lease_token,
-                );
-            }
-            return jcs_problem_response_with_headers(
-                &prob
-                    .with_instance(path)
-                    .with_correlation_id(correlation_id.to_string()),
-                retry_after,
-                None,
-            );
-        }
     };
 
     let mut rebuilt = Request::from_parts(parts, Body::from(body_bytes));
@@ -604,6 +714,7 @@ async fn execute_barriers_2_to_9(
         traceparent,
         idempotency_claim,
         human_actor_proof,
+        held_shared_pod_permit,
     });
     next.run(rebuilt).await
 }
@@ -643,6 +754,8 @@ fn authenticate_sibling_token(
         policy_epoch: verified.claims.aifina_policy_epoch,
         staff_epoch: 1,
         correlation_id,
+        visible_direction_ids: String::new(),
+        read_sensitive: false,
     })
 }
 
@@ -672,6 +785,8 @@ fn authenticate_and_verify_persona(
             policy_epoch: state.current_policy_epoch(&state.default_org_id),
             staff_epoch: 1,
             correlation_id,
+            visible_direction_ids: String::new(),
+            read_sensitive: false,
         });
     }
 
@@ -741,31 +856,41 @@ fn authenticate_and_verify_persona(
         policy_epoch: session.policy_epoch,
         staff_epoch: session.staff_epoch,
         correlation_id,
+        visible_direction_ids: session.visible_direction_ids,
+        read_sensitive: session.read_sensitive,
     })
+}
+
+fn parse_pg_stored_receipt_outcome(status_code: u16, stored_json: String) -> StoredReceiptOutcome {
+    if let Ok(StoredReceiptOutcome::StreamingArtifact(desc)) =
+        serde_json::from_str::<StoredReceiptOutcome>(&stored_json)
+    {
+        return StoredReceiptOutcome::StreamingArtifact(desc);
+    }
+    StoredReceiptOutcome::UnaryJson {
+        status_code,
+        cached_response_jcs: stored_json,
+    }
 }
 
 async fn build_replayed_response(
     state: &ApiState,
     ctx: &TenantCtx,
     req_headers: &axum::http::HeaderMap,
-    correlation_id: &CommandReceiptId,
-    cmd_receipt_id: &CommandReceiptId,
     outcome: StoredReceiptOutcome,
 ) -> Response<Body> {
     match outcome {
-        StoredReceiptOutcome::UnaryJson { status_code, data } => {
+        StoredReceiptOutcome::UnaryJson {
+            status_code,
+            cached_response_jcs,
+        } => {
             let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::OK);
-            let env = SuccessEnvelope {
-                data,
-                meta: ResponseMeta {
-                    request_id: correlation_id.to_string(),
-                    cmd_receipt_id: Some(cmd_receipt_id.to_string()),
-                    idempotency_replayed: true,
-                    policy_epoch: ctx.policy_epoch,
-                    next_cursor: None,
-                },
-            };
-            jcs_json_response(status, &env, &[])
+            Response::builder()
+                .status(status)
+                .header(CONTENT_TYPE, JSON_CONTENT_TYPE)
+                .header("X-Idempotency-Replayed", "true")
+                .body(Body::from(cached_response_jcs.into_bytes()))
+                .unwrap_or_else(|_| Response::new(Body::empty()))
         }
         StoredReceiptOutcome::StreamingArtifact(desc) => {
             let range_hdr = req_headers.get(RANGE).and_then(|v| v.to_str().ok());

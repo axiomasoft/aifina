@@ -307,8 +307,10 @@ GRANT UPDATE (
     capacity_max_orgs, active_orgs_count, approx_journal_lines, status, updated_at
 ) ON aifina_cp.cp_pod_catalog TO aifina_cp_runtime;
 
+-- Placement routing & fence columns (`pod_id`, `db_name`, `freeze_state`, `placement_epoch`)
+-- MUST be mutated exclusively through `aifina_cp.cp_cas_placement(...)` (SECURITY DEFINER CAS).
 GRANT UPDATE (
-    pod_id, db_name, affinity_bucket, quota_rank, freeze_state,
+    affinity_bucket, quota_rank,
     approx_fin_lines, approx_storage_bytes, updated_at
 ) ON aifina_cp.cp_tenant_placement TO aifina_cp_runtime;
 
@@ -352,6 +354,13 @@ AS $$
 BEGIN
     IF NEW.placement_epoch < OLD.placement_epoch THEN
         RAISE EXCEPTION 'ERR_CP_EPOCH_ROLLBACK: placement_epoch cannot decrease (% -> %)',
+            OLD.placement_epoch, NEW.placement_epoch USING ERRCODE = '55000';
+    END IF;
+    IF (NEW.pod_id IS DISTINCT FROM OLD.pod_id
+        OR NEW.db_name IS DISTINCT FROM OLD.db_name
+        OR NEW.freeze_state IS DISTINCT FROM OLD.freeze_state)
+       AND NEW.placement_epoch <= OLD.placement_epoch THEN
+        RAISE EXCEPTION 'ERR_CP_PLACEMENT_CAS_REQUIRED: mutating pod_id/db_name/freeze_state requires monotonic placement_epoch increment (% -> %)',
             OLD.placement_epoch, NEW.placement_epoch USING ERRCODE = '55000';
     END IF;
     RETURN NEW;

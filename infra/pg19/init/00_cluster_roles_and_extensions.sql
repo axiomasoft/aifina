@@ -22,20 +22,23 @@ BEGIN
         CREATE ROLE axioma_ledger_guard NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     END IF;
 
+    -- Login roles are created WITHOUT passwords (rolpassword IS NULL -> SCRAM-SHA-256 login
+    -- fails closed until operator-supplied credentials are configured via
+    -- `01_configure_role_passwords_and_hba.sh` or external secret manager).
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aifina_migrator') THEN
-        CREATE ROLE aifina_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'aifina_migrator_dev';
+        CREATE ROLE aifina_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aifina_runtime') THEN
-        CREATE ROLE aifina_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'aifina_runtime_dev';
+        CREATE ROLE aifina_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aifina_worker') THEN
-        CREATE ROLE aifina_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'aifina_worker_dev';
+        CREATE ROLE aifina_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aifina_cp_runtime') THEN
-        CREATE ROLE aifina_cp_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'aifina_cp_runtime_dev';
+        CREATE ROLE aifina_cp_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aifina_replicator') THEN
-        CREATE ROLE aifina_replicator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE REPLICATION NOBYPASSRLS PASSWORD 'aifina_replicator_dev';
+        CREATE ROLE aifina_replicator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE REPLICATION NOBYPASSRLS;
     END IF;
 END
 $$;
@@ -104,4 +107,5 @@ AS $$
     END;
 $$;
 ALTER FUNCTION axioma.wal_insert_end_lsn() OWNER TO aifina_owner;
+REVOKE ALL ON FUNCTION axioma.wal_insert_end_lsn() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION axioma.wal_insert_end_lsn() TO axioma_app, aifina_runtime, aifina_worker;

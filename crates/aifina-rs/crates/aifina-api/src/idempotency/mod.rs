@@ -102,12 +102,13 @@ pub struct StreamingArtifactDescriptor {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StoredReceiptOutcome {
-    /// Standard unary JSON command receipt.
+    /// Standard unary JSON command receipt storing exact frozen canonical RFC 8785 JCS bytes
+    /// for verbatim byte-for-byte replay without rebuilding metadata.
     UnaryJson {
         /// Original HTTP status code (`200` / `201`).
         status_code: u16,
-        /// Original `data` JSON object.
-        data: Value,
+        /// Exact frozen canonical RFC 8785 JCS JSON body string.
+        cached_response_jcs: String,
     },
     /// Large streaming artifact persisted in `FileCustodyPort` CAS (supports HTTP `Range`/`206`).
     StreamingArtifact(StreamingArtifactDescriptor),

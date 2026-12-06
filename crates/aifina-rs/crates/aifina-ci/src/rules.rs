@@ -109,7 +109,7 @@ impl CompiledPatterns {
             )?,
             sql_rounding_default: c(r"(?i)\brounding_mode\b[^,\n;]*\bDEFAULT\b")?,
             sql_create_table: c(
-                r"(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\b",
+                r"(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:([a-z_][a-z0-9_]*)\.)?([a-z_][a-z0-9_]*)\b",
             )?,
             sql_guard_select_downgrade: c(
                 r"(?i)\bCREATE\s+POLICY\s+axg_guard_scope\b[^;]*\bFOR\s+(?:SELECT|INSERT|UPDATE|DELETE)\b",
@@ -1190,7 +1190,7 @@ fn scan_sql_file(
         || rel.contains("0004_");
 
     let mut tenant_tables: Vec<(usize, String)> = Vec::new();
-    let mut current_table: Option<(usize, String, bool)> = None;
+    let mut current_table: Option<(usize, String, bool, bool)> = None;
 
     for (idx, raw_line) in content.lines().enumerate() {
         let line_num = idx + 1;
@@ -1227,13 +1227,15 @@ fn scan_sql_file(
         }
 
         if let Some(caps) = patterns.sql_create_table.captures(code_part) {
+            let schema = caps.get(1).map(|m| m.as_str().to_ascii_lowercase());
             let tbl = caps
-                .get(1)
+                .get(2)
                 .map(|m| m.as_str().to_owned())
                 .unwrap_or_default();
-            current_table = Some((line_num, tbl, false));
+            let is_control_plane = schema.as_deref() == Some("aifina_cp");
+            current_table = Some((line_num, tbl, false, is_control_plane));
         }
-        if let Some((start_line, ref tbl, ref mut has_org_id)) = current_table {
+        if let Some((start_line, ref tbl, ref mut has_org_id, is_control_plane)) = current_table {
             let low = code_part.to_ascii_lowercase();
             if tbl.contains("tax_rule") && patterns.sql_rounding_default.is_match(code_part) {
                 hits.push(LintHit {
@@ -1272,7 +1274,7 @@ fn scan_sql_file(
                 *has_org_id = true;
             }
             if code_part.contains(';') {
-                if *has_org_id && !is_sqlite {
+                if *has_org_id && !is_sqlite && !is_control_plane {
                     tenant_tables.push((start_line, tbl.clone()));
                 }
                 current_table = None;

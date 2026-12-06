@@ -32,13 +32,24 @@ pub enum OrgDomainError {
     #[error("cross-org or cyclic direction parentage for `{0}`")]
     InvalidDirectionParentage(String),
 
-    /// Temporal window is invalid (`valid_to <= valid_from`).
+    /// Temporal window is invalid (`valid_to <= valid_from` or superseded link without `valid_to`).
     #[error("invalid temporal window: valid_to ({valid_to}) <= valid_from ({valid_from})")]
     InvalidTemporalWindow {
         /// Window start timestamp.
         valid_from: i64,
         /// Window end timestamp.
         valid_to: i64,
+    },
+
+    /// Overlapping validity windows `[valid_from, valid_to)` detected for the same external identity.
+    #[error(
+        "overlapping temporal identity links for external_id `{external_id}` at timestamp {at_utc_ms}"
+    )]
+    OverlappingTemporalIdentity {
+        /// External identifier with conflicting active links.
+        external_id: String,
+        /// Query or overlap start timestamp (Unix ms).
+        at_utc_ms: i64,
     },
 
     /// Binary UUIDv7 / raw UUID casting into `PrefixedUlid` is strictly forbidden.
@@ -363,7 +374,8 @@ pub struct ExtIdentityLink {
 }
 
 impl ExtIdentityLink {
-    /// Validates temporal window `[valid_from, valid_to)` and non-empty fields.
+    /// Validates temporal window `[valid_from, valid_to)`, closed bound for superseded links,
+    /// and non-empty fields.
     pub fn validate(&self) -> Result<(), OrgDomainError> {
         if let Some(vt) = self.valid_to
             && vt <= self.valid_from
@@ -373,6 +385,11 @@ impl ExtIdentityLink {
                 valid_to: vt,
             });
         }
+        if self.superseded_by_link_id.is_some() && self.valid_to.is_none() {
+            return Err(OrgDomainError::InvalidField(
+                "superseded ext_identity_link must set a finite valid_to bound".to_owned(),
+            ));
+        }
         if self.entity_kind.trim().is_empty() || self.external_id.trim().is_empty() {
             return Err(OrgDomainError::InvalidField(
                 "entity_kind and external_id must be non-empty".to_owned(),
@@ -381,11 +398,41 @@ impl ExtIdentityLink {
         Ok(())
     }
 
+    /// Returns `true` if this link's `[valid_from, valid_to)` overlaps `other`'s window.
+    #[must_use]
+    pub fn overlaps_window(&self, other: &Self) -> bool {
+        let other_starts_before_self_ends = self.valid_to.is_none_or(|vt| other.valid_from < vt);
+        let self_starts_before_other_ends = other.valid_to.is_none_or(|vt| self.valid_from < vt);
+        other_starts_before_self_ends && self_starts_before_other_ends
+    }
+
     /// Returns `true` if this link is active at `at_utc_ms`.
     #[must_use]
     pub fn is_active_at(&self, at_utc_ms: i64) -> bool {
         at_utc_ms >= self.valid_from && self.valid_to.is_none_or(|vt| at_utc_ms < vt)
     }
+}
+
+/// Validates that no two [`ExtIdentityLink`] rows for the same `(org_id, external_system, entity_kind, external_id)`
+/// have overlapping `[valid_from, valid_to)` windows.
+pub fn validate_non_overlapping_links(links: &[ExtIdentityLink]) -> Result<(), OrgDomainError> {
+    for (i, a) in links.iter().enumerate() {
+        a.validate()?;
+        for b in &links[(i + 1)..] {
+            if a.org_id == b.org_id
+                && a.external_system == b.external_system
+                && a.entity_kind == b.entity_kind
+                && a.external_id == b.external_id
+                && a.overlaps_window(b)
+            {
+                return Err(OrgDomainError::OverlappingTemporalIdentity {
+                    external_id: a.external_id.clone(),
+                    at_utc_ms: a.valid_from.max(b.valid_from),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Merge redirection entry (`ext_identity_alias`, `OPUS-Z5-21`).
@@ -422,7 +469,9 @@ pub fn reject_binary_uuid_as_prefixed_ulid(
 }
 
 /// Resolves an external identifier at `at_utc_ms` across both `ext_identity_link` and `ext_identity_alias`.
-#[must_use]
+///
+/// Fails closed with [`OrgDomainError::OverlappingTemporalIdentity`] if more than one temporal
+/// slice matches `(org_id, system, entity_kind, external_id)` at `at_utc_ms`.
 pub fn resolve_temporal_identity_across_merges(
     links: &[ExtIdentityLink],
     aliases: &[ExtIdentityAlias],
@@ -431,19 +480,30 @@ pub fn resolve_temporal_identity_across_merges(
     entity_kind: &str,
     external_id: &str,
     at_utc_ms: i64,
-) -> Option<PrefixedUlid> {
-    // 1. Direct temporal slice match for `external_id` at `at_utc_ms`.
-    if let Some(link) = links.iter().find(|l| {
-        &l.org_id == org_id
-            && l.external_system == system
-            && l.entity_kind == entity_kind
-            && l.external_id == external_id
-            && l.is_active_at(at_utc_ms)
-    }) {
-        return Some(link.internal_ulid.clone());
+) -> Result<Option<PrefixedUlid>, OrgDomainError> {
+    // 1. Direct temporal slice match for `external_id` at `at_utc_ms` (strictly unique!).
+    let mut matched: Option<&ExtIdentityLink> = None;
+    for link in links {
+        if &link.org_id == org_id
+            && link.external_system == system
+            && link.entity_kind == entity_kind
+            && link.external_id == external_id
+            && link.is_active_at(at_utc_ms)
+        {
+            if matched.is_some() {
+                return Err(OrgDomainError::OverlappingTemporalIdentity {
+                    external_id: external_id.to_owned(),
+                    at_utc_ms,
+                });
+            }
+            matched = Some(link);
+        }
+    }
+    if let Some(link) = matched {
+        return Ok(Some(link.internal_ulid.clone()));
     }
 
-    // 2. Follow merge redirection in `ext_identity_alias` when `at_utc_ms >= merged_at` (or fallback).
+    // 2. Follow merge redirection in `ext_identity_alias` when `at_utc_ms >= merged_at`.
     if let Some(alias) = aliases.iter().find(|a| {
         &a.org_id == org_id
             && a.external_system == system
@@ -451,8 +511,8 @@ pub fn resolve_temporal_identity_across_merges(
             && a.alias_external_id == external_id
             && at_utc_ms >= a.merged_at_utc_ms
     }) {
-        return Some(alias.canonical_internal_ulid.clone());
+        return Ok(Some(alias.canonical_internal_ulid.clone()));
     }
 
-    None
+    Ok(None)
 }

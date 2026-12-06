@@ -12,8 +12,10 @@ use sqlx::pool::PoolConnection;
 use sqlx::{AssertSqlSafe, PgConnection, PgPool, Postgres, Row};
 use tokio::sync::Mutex;
 
-use crate::pool_factory::PgStoreError;
-use crate::tenant_tx::{TenantPrologueCtx, capture_post_commit_wal_lsn_on_conn_impl};
+use crate::pool_factory::{PgStoreError, WorkerPool};
+use crate::tenant_tx::{
+    TenantPrologueCtx, begin_write_tx, capture_post_commit_wal_lsn_on_conn_impl,
+};
 
 /// T07 safe chunk size (`<= 500` rows AND `<= 16_000` bind parameters across SQLite & PG 19).
 #[inline]
@@ -81,6 +83,108 @@ pub enum IdempotentClaimOutcome {
     },
     /// Another worker holds an active non-expired lease (or ambiguous post-dispatch state).
     AlreadyInProgress,
+}
+
+/// Read-only Barrier 6 idempotency probe against PostgreSQL `public.cmd_receipt`.
+///
+/// Returns `Ok(None)` if no receipt exists yet, `Err(PgStoreError::IdempotencyPayloadMismatch)`
+/// if the key was reused with a different `{b,m,o,p,q,r}` fingerprint, or `Ok(Some(...))`
+/// with the stored receipt record.
+pub async fn probe_cmd_receipt_pg19(
+    conn: &mut PgConnection,
+    org_id: &str,
+    idempotency_key: &str,
+    payload_sha256: &str,
+) -> Result<Option<ClaimReceiptPg19Outcome>, PgStoreError> {
+    let row = sqlx::query(
+        "SELECT id, command_type, status, payload_sha256, lease_token,
+                lease_until_epoch_secs, status_code, result_json
+         FROM public.cmd_receipt
+         WHERE org_id = $1 AND idempotency_key = $2",
+    )
+    .bind(org_id)
+    .bind(idempotency_key)
+    .fetch_optional(conn)
+    .await
+    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let stored_hash: String = row.get("payload_sha256");
+    if stored_hash != payload_sha256 {
+        return Err(PgStoreError::IdempotencyPayloadMismatch);
+    }
+
+    Ok(Some(ClaimReceiptPg19Outcome {
+        is_new: false,
+        cmd_receipt_id: row.get("id"),
+        status: row.get("status"),
+        payload_sha256: stored_hash,
+        lease_token: row.get("lease_token"),
+        lease_until_epoch_secs: row.get("lease_until_epoch_secs"),
+        status_code: row.get("status_code"),
+        result_json: row.get("result_json"),
+    }))
+}
+
+/// Releases an `IN_PROGRESS` TX1 lease on pre-dispatch failure by expiring its lease window
+/// immediately (`lease_until_epoch_secs = 0`) while strictly refusing to modify `COMMITTING`,
+/// `AMBIGUOUS`, or `COMPLETED` receipts.
+pub async fn release_cmd_receipt_lease_pg19(
+    conn: &mut PgConnection,
+    org_id: &str,
+    idempotency_key: &str,
+    expected_lease_token: &str,
+) -> Result<bool, PgStoreError> {
+    let res = sqlx::query(
+        "UPDATE public.cmd_receipt
+         SET lease_until_epoch_secs = 0, updated_at = now()
+         WHERE org_id = $1
+           AND idempotency_key = $2
+           AND lease_token = $3
+           AND status = 'IN_PROGRESS'",
+    )
+    .bind(org_id)
+    .bind(idempotency_key)
+    .bind(expected_lease_token)
+    .execute(conn)
+    .await
+    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Acquires the exclusive TX2 `COMMITTING` lock (`IN_PROGRESS -> COMMITTING`) matching
+/// `expected_lease_token` before invoking external non-transactional side effects (such as
+/// streaming artifact custody uploads).
+pub async fn begin_commit_cmd_receipt_pg19(
+    conn: &mut PgConnection,
+    org_id: &str,
+    idempotency_key: &str,
+    expected_lease_token: &str,
+) -> Result<String, PgStoreError> {
+    let row = sqlx::query(
+        "UPDATE public.cmd_receipt
+         SET status = 'COMMITTING', updated_at = now()
+         WHERE org_id = $1
+           AND idempotency_key = $2
+           AND lease_token = $3
+           AND status = 'IN_PROGRESS'
+         RETURNING id",
+    )
+    .bind(org_id)
+    .bind(idempotency_key)
+    .bind(expected_lease_token)
+    .fetch_optional(conn)
+    .await
+    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+
+    let Some(r) = row else {
+        return Err(PgStoreError::IdempotencyRevisionMismatch(format!(
+            "TX2 begin_commit CAS failed for ({org_id}, {idempotency_key}): lease_token rotated or missing"
+        )));
+    };
+    Ok(r.get("id"))
 }
 
 /// PG 19 native T14 (`ON CONFLICT (org_id, idempotency_key) DO SELECT FOR UPDATE`).
@@ -337,8 +441,7 @@ impl PgCommandUnitOfWork {
                     set_config('axioma.visible_direction_ids', $5, true),
                     set_config('axioma.read_sensitive',        $6, true),
                     set_config('axioma.sandbox',               $7, true),
-                    set_config('axioma.placement_epoch',       $8, true),
-                    pg_advisory_xact_lock_shared(hashtextextended('org:' || $2, 0))",
+                    set_config('axioma.placement_epoch',       $8, true)",
             )
             .bind(&prologue.tenant_id)
             .bind(&prologue.org_id)
@@ -535,7 +638,7 @@ impl OutboxPort for PgOutboxStore {
                     "outbox event org_id does not match TenantCtx.org_id",
                 ));
             }
-            let prologue = TenantPrologueCtx::from_tenant_ctx(ctx, 1, "*", true, false)
+            let prologue = TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)
                 .map_err(|e| e.to_problem_details())?;
             let uow = PgCommandUnitOfWork::begin_write(&self.pool, &prologue)
                 .await
@@ -604,11 +707,23 @@ pub async fn list_pending_outbox_dynamic(
 }
 
 /// Inserts a batch of [`OutboxEvent`]s using `sea-query = 1.0.2` in T07-safe chunks
-/// (`<= 500` rows AND `<= 16_000` bind parameters). Returns the number of chunks executed.
+/// (`<= 500` rows AND `<= 16_000` bind parameters).
+///
+/// Enforces worker isolation fail-closed: rejects any connection whose active role is not
+/// `aifina_worker` so batch workloads can never consume `aifina_runtime` OLTP capacity.
 pub async fn batch_insert_outbox_chunked(
     conn: &mut PgConnection,
     events: &[OutboxEvent],
 ) -> Result<usize, PgStoreError> {
+    let current_user: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    if current_user != crate::pool_factory::PoolProfile::BackgroundWorker.expected_role() {
+        return Err(PgStoreError::InvalidPoolRole(format!(
+            "batch_insert_outbox_chunked requires isolated `aifina_worker` pool, got `{current_user}`"
+        )));
+    }
     if events.is_empty() {
         return Ok(0);
     }
@@ -647,4 +762,24 @@ pub async fn batch_insert_outbox_chunked(
     }
 
     Ok(chunks_executed)
+}
+
+/// Executes a T07-chunked outbox batch strictly on an isolated [`WorkerPool`] (`aifina_worker`)
+/// inside a fenced write [`TenantTx`](crate::TenantTx).
+pub async fn batch_insert_outbox_chunked_on_worker(
+    worker_pool: &WorkerPool,
+    prologue: &TenantPrologueCtx,
+    events: &[OutboxEvent],
+) -> Result<usize, PgStoreError> {
+    let mut tx = begin_write_tx(worker_pool.pool(), prologue).await?;
+    match batch_insert_outbox_chunked(tx.conn(), events).await {
+        Ok(chunks) => {
+            tx.commit().await?;
+            Ok(chunks)
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            Err(err)
+        }
+    }
 }

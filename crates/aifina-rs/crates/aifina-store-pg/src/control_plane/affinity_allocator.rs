@@ -159,19 +159,11 @@ impl AffinityAllocator {
     ) -> Result<PlacementDecision, PgStoreError> {
         // 1. Holding Affinity: PRO/HOLDING/ENTERPRISE OR holding_affinity_hex present
         if req.tier_plan.requires_dedicated_db() || req.holding_affinity_hex.is_some() {
-            let expected_pod_id = req.existing_holding_pod_id.clone().or_else(|| {
-                req.holding_affinity_hex
-                    .as_ref()
-                    .map(|hex| format!("aifina_acc_{hex}"))
-            });
-
-            if let Some(target_id) = expected_pod_id
-                && let Some(pod) = pods.iter().find(|p| {
-                    p.pod_id == target_id
-                        && p.tier_kind == PodTierKind::DedicatedDb
-                        && (p.status == PodStatus::OnlineAccepting
-                            || req.existing_holding_pod_id.as_deref() == Some(&p.pod_id))
-                })
+            // 1a. Existing holding pod: colocate all orgs (including VIRTUAL_ELIMINATION) on it.
+            if let Some(existing_id) = &req.existing_holding_pod_id
+                && let Some(pod) = pods
+                    .iter()
+                    .find(|p| p.pod_id == *existing_id && p.tier_kind == PodTierKind::DedicatedDb)
             {
                 return Ok(PlacementDecision {
                     pod_id: pod.pod_id.clone(),
@@ -181,14 +173,48 @@ impl AffinityAllocator {
                 });
             }
 
-            // Fallback: pick first accepting DedicatedDb if no explicit holding_affinity_hex matched
-            if req.holding_affinity_hex.is_none()
-                && req.existing_holding_pod_id.is_none()
-                && let Some(pod) = pods.iter().find(|p| {
+            // 1b. Explicit holding_affinity_hex -> exact `aifina_acc_<hex>` dedicated DB.
+            if let Some(hex) = &req.holding_affinity_hex {
+                let target_id = format!("aifina_acc_{hex}");
+                if let Some(pod) = pods.iter().find(|p| {
+                    p.pod_id == target_id
+                        && p.tier_kind == PodTierKind::DedicatedDb
+                        && p.status == PodStatus::OnlineAccepting
+                }) {
+                    return Ok(PlacementDecision {
+                        pod_id: pod.pod_id.clone(),
+                        db_name: pod.pod_id.clone(),
+                        tier_kind: PodTierKind::DedicatedDb,
+                        affinity_bucket: Self::bucket_for_key(&req.tenant_account_id),
+                    });
+                }
+                return Err(PgStoreError::Backend(format!(
+                    "no ONLINE_ACCEPTING DEDICATED_DB `{target_id}` available for holding `{}`",
+                    req.tenant_account_id
+                )));
+            }
+
+            // 1c. New PRO/HOLDING/ENTERPRISE account without explicit holding_affinity_hex:
+            //     MUST receive an unassigned empty DedicatedDb (`active_orgs_count == 0`),
+            //     NEVER sharing a DedicatedDb already hosting another tenant account!
+            let mut empty_dedicated: Vec<&PodCatalogEntry> = pods
+                .iter()
+                .filter(|p| {
                     p.tier_kind == PodTierKind::DedicatedDb
                         && p.status == PodStatus::OnlineAccepting
+                        && p.active_orgs_count == 0
                 })
-            {
+                .collect();
+            empty_dedicated.sort_by(|a, b| a.pod_id.cmp(&b.pod_id));
+
+            if let Some(pod) = if empty_dedicated.is_empty() {
+                None
+            } else {
+                let idx = usize::try_from(Self::bucket_for_key(&req.tenant_account_id).max(0))
+                    .unwrap_or(0)
+                    % empty_dedicated.len();
+                Some(empty_dedicated[idx])
+            } {
                 return Ok(PlacementDecision {
                     pod_id: pod.pod_id.clone(),
                     db_name: pod.pod_id.clone(),
@@ -198,7 +224,7 @@ impl AffinityAllocator {
             }
 
             return Err(PgStoreError::Backend(format!(
-                "no ONLINE_ACCEPTING DEDICATED_DB pod available for holding `{}`",
+                "no unassigned ONLINE_ACCEPTING DEDICATED_DB pod available for holding `{}`",
                 req.tenant_account_id
             )));
         }
@@ -228,10 +254,21 @@ impl AffinityAllocator {
             )
         });
 
-        // 3. Partner Affinity: colocate shared clients of the same L0 partner in 1-2 pods
+        // 3. Partner Affinity: strictly colocate shared clients of one L0 partner in 1-2 pods.
         if req.partner_firm_id.is_some() {
+            let mut distinct_existing: Vec<&str> = Vec::new();
             for partner_pod in &req.existing_partner_pod_ids {
-                if let Some(pod) = eligible.iter().find(|p| &p.pod_id == partner_pod) {
+                let is_non_shared = pods
+                    .iter()
+                    .find(|p| p.pod_id == *partner_pod)
+                    .is_some_and(|p| p.tier_kind != PodTierKind::SharedPod);
+                if !is_non_shared && !distinct_existing.contains(&partner_pod.as_str()) {
+                    distinct_existing.push(partner_pod.as_str());
+                }
+            }
+
+            for partner_pod in &distinct_existing {
+                if let Some(pod) = eligible.iter().find(|p| p.pod_id == *partner_pod) {
                     return Ok(PlacementDecision {
                         pod_id: pod.pod_id.clone(),
                         db_name: pod.pod_id.clone(),
@@ -240,6 +277,15 @@ impl AffinityAllocator {
                     });
                 }
             }
+
+            // Hard §3.4 invariant: a partner firm MUST NOT fan out beyond 2 SHARED_PODs!
+            if distinct_existing.len() >= 2 {
+                return Err(PgStoreError::Backend(format!(
+                    "partner firm already spans {} SHARED_PODs at capacity (hard Partner Affinity cap is 2)",
+                    distinct_existing.len()
+                )));
+            }
+
             let idx = usize::try_from(bucket.max(0)).unwrap_or(0) % eligible.len();
             let chosen = eligible[idx];
             return Ok(PlacementDecision {
@@ -332,13 +378,16 @@ pub async fn allocate_and_persist_placement(
     .await
     .map_err(|e| PgStoreError::Backend(e.to_string()))?;
 
-    // Check existing partner pods for this L0 partner_firm_id
+    // Check existing partner SHARED_PODs for this L0 partner_firm_id
     let existing_partner_pods: Vec<String> = if let Some(pfid) = &req.partner_firm_id {
         sqlx::query_scalar(
             "SELECT DISTINCT p.pod_id
              FROM aifina_cp.cp_partner_client_grant g
              JOIN aifina_cp.cp_tenant_placement p ON p.org_id = g.org_id
-             WHERE g.partner_firm_id = $1 AND g.status = 'ACTIVE'
+             JOIN aifina_cp.cp_pod_catalog c ON c.pod_id = p.pod_id
+             WHERE g.partner_firm_id = $1
+               AND g.status = 'ACTIVE'
+               AND c.tier_kind = 'SHARED_POD'
              ORDER BY p.pod_id",
         )
         .bind(pfid)
@@ -390,19 +439,30 @@ pub async fn allocate_and_persist_placement(
 
     let decision = AffinityAllocator::plan_placement(&effective_req, &pods)?;
 
-    // Reserve capacity in the same transaction
+    // Reserve capacity in the same transaction (enforcing both SHARED_POD caps AND
+    // single-account exclusivity on DEDICATED_DB).
     let updated = sqlx::query(
-        "UPDATE aifina_cp.cp_pod_catalog
+        "UPDATE aifina_cp.cp_pod_catalog c
          SET active_orgs_count = active_orgs_count + 1,
              updated_at = now()
-         WHERE pod_id = $1
-           AND (tier_kind <> 'SHARED_POD'
-                OR (status = 'ONLINE_ACCEPTING'
-                    AND active_orgs_count < LEAST(capacity_max_orgs, 4000)
-                    AND approx_journal_lines < 150000000))
+         WHERE c.pod_id = $1
+           AND (
+               (c.tier_kind = 'SHARED_POD'
+                AND c.status = 'ONLINE_ACCEPTING'
+                AND c.active_orgs_count < LEAST(c.capacity_max_orgs, 4000)
+                AND c.approx_journal_lines < 150000000)
+               OR
+               (c.tier_kind = 'DEDICATED_DB'
+                AND NOT EXISTS (
+                    SELECT 1 FROM aifina_cp.cp_tenant_placement p2
+                    WHERE p2.pod_id = c.pod_id
+                      AND p2.tenant_account_id <> $2
+                ))
+           )
          RETURNING odyssey_rw_endpoint, odyssey_ro_endpoint, tier_kind",
     )
     .bind(&decision.pod_id)
+    .bind(&req.tenant_account_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| PgStoreError::Backend(e.to_string()))?;

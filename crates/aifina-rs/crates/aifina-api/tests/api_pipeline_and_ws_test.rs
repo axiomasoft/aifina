@@ -133,6 +133,8 @@ async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServer, String> 
             active_role_id: "role_chief_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
+            visible_direction_ids: String::new(),
+            read_sensitive: false,
         },
     );
     state.register_bearer_session(
@@ -146,6 +148,8 @@ async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServer, String> 
             active_role_id: "role_ai_assistant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
+            visible_direction_ids: String::new(),
+            read_sensitive: false,
         },
     );
     state.register_bearer_session(
@@ -159,6 +163,8 @@ async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServer, String> 
             active_role_id: "role_service_worker".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
+            visible_direction_ids: String::new(),
+            read_sensitive: false,
         },
     );
 
@@ -1398,6 +1404,8 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
             active_role_id: "role_admin".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
+            visible_direction_ids: String::new(),
+            read_sensitive: false,
         },
     );
     let bad_listener = TcpListener::bind("127.0.0.1:0")
@@ -1489,6 +1497,8 @@ async fn test_r3_b1_cancelled_dispatch_after_commit_cannot_duplicate_write() -> 
             active_role_id: "role_chief_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
+            visible_direction_ids: String::new(),
+            read_sensitive: false,
         },
     );
 

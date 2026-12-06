@@ -28,7 +28,25 @@ pub struct TenantPrologueCtx {
 }
 
 impl TenantPrologueCtx {
-    /// Builds a validated [`TenantPrologueCtx`] from a server-verified [`TenantCtx`].
+    /// Builds a validated [`TenantPrologueCtx`] from a server-verified [`TenantCtx`],
+    /// propagating the verified `visible_direction_ids` and `read_sensitive` permissions
+    /// without escalation.
+    pub fn from_verified_tenant_ctx(
+        ctx: &TenantCtx,
+        placement_epoch: i64,
+        sandbox: bool,
+    ) -> Result<Self, PgStoreError> {
+        Self::from_tenant_ctx(
+            ctx,
+            placement_epoch,
+            ctx.visible_direction_ids.as_str(),
+            ctx.read_sensitive,
+            sandbox,
+        )
+    }
+
+    /// Builds a validated [`TenantPrologueCtx`] from a server-verified [`TenantCtx`] with
+    /// explicit direction/sensitivity overrides (for tests or system workers).
     pub fn from_tenant_ctx(
         ctx: &TenantCtx,
         placement_epoch: i64,
@@ -63,6 +81,17 @@ impl TenantPrologueCtx {
             return Err(PgStoreError::InvalidPrologue(
                 "empty active_persona".to_owned(),
             ));
+        }
+        let dirs = self.visible_direction_ids.trim();
+        if !dirs.is_empty() && dirs != "*" {
+            for tok in dirs.split(',') {
+                let t = tok.trim();
+                PrefixedUlid::parse_with_prefix("dir", t).map_err(|e| {
+                    PgStoreError::InvalidPrologue(format!(
+                        "invalid visible_direction_ids entry `{t}`: {e}"
+                    ))
+                })?;
+            }
         }
         if self.placement_epoch < 1 {
             return Err(PgStoreError::InvalidPrologue(format!(
@@ -114,13 +143,27 @@ impl<'a> TenantTx<'a> {
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))
     }
+
+    /// Executes `pg_sleep(duration_ms / 1000.0)` inside this open PostgreSQL transaction
+    /// (for concurrency/noisy-neighbor and fencing tests requiring real open PG transactions).
+    pub async fn sleep_ms_in_tx(&mut self, duration_ms: u32) -> Result<(), PgStoreError> {
+        sqlx::query("SELECT pg_sleep($1::bigint / 1000.0)")
+            .bind(i64::from(duration_ms))
+            .execute(&mut *self.tx)
+            .await
+            .map_err(|e| map_sqlx_error(e, &self.org_id))?;
+        Ok(())
+    }
 }
 
 /// Applies the 1-RTT 8-GUC prologue (`is_local = true`) on an already-started transaction.
+///
+/// Write transactions acquire `(1) core_organization FOR SHARE` then
+/// `(2) pg_advisory_xact_lock_shared('org:' || org_id)` inside `axioma.assert_write_admission`
+/// to preserve strict deadlock-free lock ordering with concurrent fence updates.
 async fn apply_8guc_prologue(
     conn: &mut PgConnection,
     ctx: &TenantPrologueCtx,
-    take_shared_org_lock: bool,
 ) -> Result<(), PgStoreError> {
     ctx.validate()?;
 
@@ -142,10 +185,7 @@ async fn apply_8guc_prologue(
             set_config('axioma.visible_direction_ids', $5, true),
             set_config('axioma.read_sensitive',        $6, true),
             set_config('axioma.sandbox',               $7, true),
-            set_config('axioma.placement_epoch',       $8, true),
-            CASE WHEN $9::boolean
-                THEN pg_advisory_xact_lock_shared(hashtextextended('org:' || $2, 0))
-            END",
+            set_config('axioma.placement_epoch',       $8, true)",
     )
     .bind(&ctx.tenant_id)
     .bind(&ctx.org_id)
@@ -155,7 +195,6 @@ async fn apply_8guc_prologue(
     .bind(read_sens_str)
     .bind(sandbox_str)
     .bind(epoch_str)
-    .bind(take_shared_org_lock)
     .execute(&mut *conn)
     .await
     .map_err(|e| map_sqlx_error(e, &ctx.org_id))?;
@@ -163,8 +202,8 @@ async fn apply_8guc_prologue(
     Ok(())
 }
 
-/// Opens a write transaction with 1-RTT 8-GUC prologue, shared org cutover lock
-/// (`pg_advisory_xact_lock_shared`), and `axioma.assert_write_admission(org_id)`.
+/// Opens a write transaction with 1-RTT 8-GUC prologue and `axioma.assert_write_admission(org_id)`
+/// (which acquires `core_organization FOR SHARE` followed by `pg_advisory_xact_lock_shared`).
 ///
 /// On `SQLSTATE 55000` (`AXIOMA_PLACEMENT_FENCED`), rolls back immediately and returns
 /// [`PgStoreError::PlacementFenced`].
@@ -178,7 +217,7 @@ pub async fn begin_write_tx<'a>(
         .await
         .map_err(|e| PgStoreError::Backend(e.to_string()))?;
 
-    if let Err(err) = apply_8guc_prologue(&mut tx, ctx, true).await {
+    if let Err(err) = apply_8guc_prologue(&mut tx, ctx).await {
         let _ = tx.rollback().await;
         return Err(err);
     }
@@ -219,7 +258,7 @@ pub async fn begin_read_tx<'a>(
         return Err(PgStoreError::Backend(err.to_string()));
     }
 
-    if let Err(err) = apply_8guc_prologue(&mut tx, ctx, false).await {
+    if let Err(err) = apply_8guc_prologue(&mut tx, ctx).await {
         let _ = tx.rollback().await;
         return Err(err);
     }
@@ -252,7 +291,7 @@ pub async fn begin_read_tx_on_conn<'c>(
         return Err(PgStoreError::Backend(err.to_string()));
     }
 
-    if let Err(err) = apply_8guc_prologue(&mut tx, ctx, false).await {
+    if let Err(err) = apply_8guc_prologue(&mut tx, ctx).await {
         let _ = tx.rollback().await;
         return Err(err);
     }

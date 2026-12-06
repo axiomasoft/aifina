@@ -39,6 +39,10 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    IF NEW.write_fence_state IS DISTINCT FROM OLD.write_fence_state
+       OR NEW.placement_epoch IS DISTINCT FROM OLD.placement_epoch THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended('org:' || NEW.id, 0));
+    END IF;
     IF NEW.placement_epoch < OLD.placement_epoch THEN
         RAISE EXCEPTION 'ERR_PLACEMENT_EPOCH_ROLLBACK: cannot decrease placement_epoch (% -> %)',
             OLD.placement_epoch, NEW.placement_epoch
@@ -85,6 +89,104 @@ CREATE INDEX IF NOT EXISTS ref_direction_org_path_idx
 
 CALL axioma.install_paired_force_rls('public', 'ref_direction', 'org_id', NULL, NULL, FALSE, TRUE, FALSE);
 
+-- Maintain materialized `hierarchy_path`, prevent cycles, and rebase all descendants on reparenting.
+CREATE OR REPLACE FUNCTION axioma.fn_ref_direction_maintain_path()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_parent_path TEXT;
+    v_expected    TEXT;
+BEGIN
+    IF NEW.parent_id = NEW.id THEN
+        RAISE EXCEPTION 'ERR_DIRECTION_CYCLE: direction % cannot be its own parent', NEW.id
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF TG_OP = 'INSERT' OR NEW.parent_id IS DISTINCT FROM OLD.parent_id THEN
+        IF NEW.parent_id IS NULL THEN
+            v_expected := '/' || NEW.org_id || '/' || NEW.id || '/';
+        ELSE
+            SELECT hierarchy_path
+            INTO v_parent_path
+            FROM public.ref_direction
+            WHERE org_id = NEW.org_id AND id = NEW.parent_id;
+
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'ERR_DIRECTION_PARENT_NOT_FOUND: parent % not in org %',
+                    NEW.parent_id, NEW.org_id USING ERRCODE = '23503';
+            END IF;
+
+            IF TG_OP = 'UPDATE'
+               AND substr(v_parent_path, 1, length(OLD.hierarchy_path)) = OLD.hierarchy_path THEN
+                RAISE EXCEPTION 'ERR_DIRECTION_CYCLE: cannot move % under its own descendant %',
+                    NEW.id, NEW.parent_id USING ERRCODE = '23514';
+            END IF;
+
+            v_expected := v_parent_path || NEW.id || '/';
+        END IF;
+
+        IF TG_OP = 'INSERT' THEN
+            IF NEW.hierarchy_path <> v_expected THEN
+                RAISE EXCEPTION 'ERR_INVALID_HIERARCHY_PATH: expected %, got %',
+                    v_expected, NEW.hierarchy_path USING ERRCODE = '23514';
+            END IF;
+        ELSE
+            IF NEW.hierarchy_path IS DISTINCT FROM OLD.hierarchy_path
+               AND NEW.hierarchy_path <> v_expected THEN
+                RAISE EXCEPTION 'ERR_INVALID_HIERARCHY_PATH: expected %, got %',
+                    v_expected, NEW.hierarchy_path USING ERRCODE = '23514';
+            END IF;
+            NEW.hierarchy_path := v_expected;
+        END IF;
+    ELSIF pg_trigger_depth() = 1 AND NEW.hierarchy_path IS DISTINCT FROM OLD.hierarchy_path THEN
+        IF NEW.parent_id IS NULL THEN
+            v_expected := '/' || NEW.org_id || '/' || NEW.id || '/';
+        ELSE
+            SELECT hierarchy_path
+            INTO v_parent_path
+            FROM public.ref_direction
+            WHERE org_id = NEW.org_id AND id = NEW.parent_id;
+            v_expected := v_parent_path || NEW.id || '/';
+        END IF;
+        IF NEW.hierarchy_path <> v_expected THEN
+            RAISE EXCEPTION 'ERR_INVALID_HIERARCHY_PATH: expected %, got %',
+                v_expected, NEW.hierarchy_path USING ERRCODE = '23514';
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION axioma.fn_ref_direction_maintain_path() OWNER TO aifina_owner;
+
+CREATE OR REPLACE FUNCTION axioma.fn_ref_direction_cascade_path()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF pg_trigger_depth() = 1 AND NEW.hierarchy_path IS DISTINCT FROM OLD.hierarchy_path THEN
+        UPDATE public.ref_direction
+        SET hierarchy_path = NEW.hierarchy_path || substr(hierarchy_path, length(OLD.hierarchy_path) + 1)
+        WHERE org_id = NEW.org_id
+          AND id <> NEW.id
+          AND substr(hierarchy_path, 1, length(OLD.hierarchy_path)) = OLD.hierarchy_path;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+ALTER FUNCTION axioma.fn_ref_direction_cascade_path() OWNER TO aifina_owner;
+
+DROP TRIGGER IF EXISTS trg_ref_direction_maintain_path ON public.ref_direction;
+CREATE TRIGGER trg_ref_direction_maintain_path
+    BEFORE INSERT OR UPDATE OF parent_id, hierarchy_path ON public.ref_direction
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_ref_direction_maintain_path();
+
+DROP TRIGGER IF EXISTS trg_ref_direction_cascade_path ON public.ref_direction;
+CREATE TRIGGER trg_ref_direction_cascade_path
+    AFTER UPDATE OF parent_id, hierarchy_path ON public.ref_direction
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_ref_direction_cascade_path();
+
 -- =============================================================================
 -- Temporal External Identity Registry (`ext_identity_link`) & Merge Aliases (`ext_identity_alias`)
 -- =============================================================================
@@ -110,9 +212,34 @@ CREATE TABLE IF NOT EXISTS public.ext_identity_link (
     UNIQUE (org_id, id),
     UNIQUE (org_id, external_system, entity_kind, external_id, valid_from),
     CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (superseded_by_link_id IS NULL OR valid_to IS NOT NULL),
     FOREIGN KEY (org_id, superseded_by_link_id)
         REFERENCES public.ext_identity_link (org_id, id) DEFERRABLE INITIALLY DEFERRED
 );
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_constraint c
+        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = 'public'
+          AND t.relname = 'ext_identity_link'
+          AND c.conname = 'ext_identity_link_no_overlap_excl'
+    ) THEN
+        ALTER TABLE public.ext_identity_link
+            ADD CONSTRAINT ext_identity_link_no_overlap_excl
+            EXCLUDE USING gist (
+                org_id ext.gist_text_ops WITH =,
+                external_system ext.gist_text_ops WITH =,
+                entity_kind ext.gist_text_ops WITH =,
+                external_id ext.gist_text_ops WITH =,
+                int8range(valid_from, valid_to, '[)') WITH &&
+            );
+    END IF;
+END
+$$;
 
 CREATE UNIQUE INDEX IF NOT EXISTS ext_identity_link_uq
     ON public.ext_identity_link (org_id, external_system, entity_kind, external_id)
