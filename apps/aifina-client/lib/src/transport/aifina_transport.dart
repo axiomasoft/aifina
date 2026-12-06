@@ -14,6 +14,7 @@ import 'package:aifina_contracts/aifina_contracts.dart';
 export 'package:aifina_bridge/aifina_bridge.dart'
     show
         AifinaRustLib,
+        ExternalLibrary,
         FrbNativeRustBridgeInvoker,
         InitializedNativeCoreResult,
         KeystoreUnlockCredential,
@@ -21,7 +22,9 @@ export 'package:aifina_bridge/aifina_bridge.dart'
         NativeRustBridgeInvoker,
         OsVaultUnlockCredential,
         RecoveryMnemonicUnlockCredential,
-        RustPanicContainedException;
+        RustPanicContainedException,
+        initAifinaRustLib,
+        isAifinaRustLibInitialized;
 export 'package:aifina_contracts/aifina_contracts.dart';
 
 /// Unified transport abstraction eliminating `if (isOffline)` branches from UI widgets.

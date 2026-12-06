@@ -138,7 +138,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
     }
   }
 
-  await AifinaRustLib.init(libraryPath: config.nativeLibraryPath);
+  await initAifinaRustLib(libraryPath: config.nativeLibraryPath);
   try {
     final ({FrbNativeRustBridgeInvoker invoker, String writeMode}) opened =
         await FrbNativeRustBridgeInvoker.openLocalCore(

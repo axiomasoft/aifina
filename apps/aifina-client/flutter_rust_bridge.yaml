@@ -2,7 +2,10 @@ rust_input: crate::api
 rust_root: ../../crates/aifina-rs/crates/aifina-client-bridge
 dart_output: packages/aifina_bridge/lib/src/rust
 dart_entrypoint_class_name: AifinaRustLib
+dart_preamble: "// ignore_for_file: inference_failure_on_instance_creation"
 full_dep: true
 web: false
+build_runner: false
+add_mod_to_lib: false
 stop_on_error: true
 dart_collection_deep_equality: true

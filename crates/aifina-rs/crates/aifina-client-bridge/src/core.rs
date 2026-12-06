@@ -14,11 +14,46 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::Duration;
+
+static CORE_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+struct BootstrapRollbackGuard {
+    paths: Vec<PathBuf>,
+    armed: bool,
+}
+
+impl BootstrapRollbackGuard {
+    const fn new() -> Self {
+        Self {
+            paths: Vec::new(),
+            armed: true,
+        }
+    }
+
+    fn track(&mut self, path: PathBuf) {
+        self.paths.push(path);
+    }
+
+    const fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for BootstrapRollbackGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            for p in self.paths.iter().rev() {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+}
 
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails, SessionId,
@@ -29,7 +64,8 @@ use aifina_ports::{
     CommandReceipt as PortsCommandReceipt, CustodyBlobRef, FileCustodyPort,
 };
 use aifina_store_sqlite::local_authority_anchor::{
-    AuthoritySealPayload, InstanceWriteMode, LocalAuthorityAnchor, LocalDbAuthorityState,
+    AuthorityAnchorError, AuthoritySealPayload, InstanceWriteMode, LocalAuthorityAnchor,
+    LocalDbAuthorityState,
 };
 use aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
 use aifina_store_sqlite::os_secret_store::{
@@ -46,7 +82,7 @@ use zeroize::Zeroizing;
 
 use crate::api::{
     BinaryDocumentMeta, CommandEnvelopeDto, CommandReceiptDto, IntentEvent,
-    KeystoreUnlockCredential, ProblemDetailsDto, ShutdownReport,
+    KeystoreUnlockCredential, KeystoreUnlockKind, ProblemDetailsDto, ShutdownReport,
 };
 use crate::frb_generated::StreamSink;
 
@@ -123,10 +159,21 @@ fn problem_from_core(p: ProblemDetails) -> ProblemDetailsDto {
     }
 }
 
-fn write_authority_key_atomic(
+fn write_authority_key_new_exclusive(
     path: &Path,
     signing_key: &SigningKey,
 ) -> Result<(), ProblemDetailsDto> {
+    if path.symlink_metadata().is_ok() {
+        return Err(ProblemDetailsDto::from_parts(
+            409,
+            "urn:aifina:problem:storage:authority_anchor_already_exists",
+            "aifina.storage.authority_anchor_already_exists",
+            "Authority Anchor Already Exists",
+            "authority.key already exists in authority_seal_dir; refusing to overwrite existing anchor"
+                .to_owned(),
+            Some("Use a dedicated authority_seal_dir per standalone database.".to_owned()),
+        ));
+    }
     if let Some(parent) = path.parent()
         && !parent.exists()
     {
@@ -142,64 +189,141 @@ fn write_authority_key_atomic(
         })?;
     }
     let key_hex = Zeroizing::new(hex::encode(signing_key.to_bytes()));
-    let tmp = path.with_extension("key.tmp");
+    let tmp = path.with_file_name(format!(
+        ".authority.{}.{}.key.tmp",
+        std::process::id(),
+        CORE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     {
-        let mut f = File::create(&tmp).map_err(|e| {
-            ProblemDetailsDto::from_parts(
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| {
+                ProblemDetailsDto::from_parts(
+                    500,
+                    "urn:aifina:problem:infra:storage-io",
+                    "aifina.infra.storage_io",
+                    "Authority Key Write Failed",
+                    e.to_string(),
+                    None,
+                )
+            })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(e) = f.set_permissions(fs::Permissions::from_mode(0o600)) {
+                drop(f);
+                let _ = fs::remove_file(&tmp);
+                return Err(ProblemDetailsDto::from_parts(
+                    500,
+                    "urn:aifina:problem:infra:storage-io",
+                    "aifina.infra.storage_io",
+                    "Authority Key Chmod Failed",
+                    e.to_string(),
+                    None,
+                ));
+            }
+        }
+        if let Err(e) = f.write_all(key_hex.as_bytes()).and_then(|()| f.sync_all()) {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(ProblemDetailsDto::from_parts(
                 500,
                 "urn:aifina:problem:infra:storage-io",
                 "aifina.infra.storage_io",
                 "Authority Key Write Failed",
                 e.to_string(),
                 None,
-            )
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(fs::Permissions::from_mode(0o600))
-                .map_err(|e| {
+            ));
+        }
+    }
+    match fs::hard_link(&tmp, path) {
+        Ok(()) => {
+            let _ = fs::remove_file(&tmp);
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&tmp);
+            return Err(ProblemDetailsDto::from_parts(
+                409,
+                "urn:aifina:problem:storage:authority_anchor_already_exists",
+                "aifina.storage.authority_anchor_already_exists",
+                "Authority Anchor Already Exists",
+                "authority.key already exists in authority_seal_dir; refusing to overwrite existing anchor"
+                    .to_owned(),
+                Some("Use a dedicated authority_seal_dir per standalone database.".to_owned()),
+            ));
+        }
+        Err(e) if e.kind() == ErrorKind::Unsupported => {
+            let _ = fs::remove_file(&tmp);
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(|err| {
+                    if err.kind() == ErrorKind::AlreadyExists {
+                        ProblemDetailsDto::from_parts(
+                            409,
+                            "urn:aifina:problem:storage:authority_anchor_already_exists",
+                            "aifina.storage.authority_anchor_already_exists",
+                            "Authority Anchor Already Exists",
+                            "authority.key already exists in authority_seal_dir".to_owned(),
+                            Some(
+                                "Use a dedicated authority_seal_dir per standalone database."
+                                    .to_owned(),
+                            ),
+                        )
+                    } else {
+                        ProblemDetailsDto::from_parts(
+                            500,
+                            "urn:aifina:problem:infra:storage-io",
+                            "aifina.infra.storage_io",
+                            "Authority Key Create Failed",
+                            err.to_string(),
+                            None,
+                        )
+                    }
+                })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                f.set_permissions(fs::Permissions::from_mode(0o600))
+                    .map_err(|err| {
+                        ProblemDetailsDto::from_parts(
+                            500,
+                            "urn:aifina:problem:infra:storage-io",
+                            "aifina.infra.storage_io",
+                            "Authority Key Chmod Failed",
+                            err.to_string(),
+                            None,
+                        )
+                    })?;
+            }
+            f.write_all(key_hex.as_bytes())
+                .and_then(|()| f.sync_all())
+                .map_err(|err| {
                     ProblemDetailsDto::from_parts(
                         500,
                         "urn:aifina:problem:infra:storage-io",
                         "aifina.infra.storage_io",
-                        "Authority Key Chmod Failed",
-                        e.to_string(),
+                        "Authority Key Write Failed",
+                        err.to_string(),
                         None,
                     )
                 })?;
         }
-        f.write_all(key_hex.as_bytes()).map_err(|e| {
-            ProblemDetailsDto::from_parts(
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(ProblemDetailsDto::from_parts(
                 500,
                 "urn:aifina:problem:infra:storage-io",
                 "aifina.infra.storage_io",
-                "Authority Key Write Failed",
+                "Authority Key Publish Failed",
                 e.to_string(),
                 None,
-            )
-        })?;
-        f.sync_all().map_err(|e| {
-            ProblemDetailsDto::from_parts(
-                500,
-                "urn:aifina:problem:infra:storage-io",
-                "aifina.infra.storage_io",
-                "Authority Key Sync Failed",
-                e.to_string(),
-                None,
-            )
-        })?;
+            ));
+        }
     }
-    fs::rename(&tmp, path).map_err(|e| {
-        ProblemDetailsDto::from_parts(
-            500,
-            "urn:aifina:problem:infra:storage-io",
-            "aifina.infra.storage_io",
-            "Authority Key Rename Failed",
-            e.to_string(),
-            None,
-        )
-    })?;
     #[cfg(unix)]
     if let Some(parent) = path.parent()
         && let Ok(dir) = File::open(parent)
@@ -437,8 +561,50 @@ impl CommandBus for SqliteLocalCommandBus {
                 .with_status(400));
             }
 
-            // 3. Canonicalize payload via RFC 8785 JCS and enforce strict zero-float scan.
-            let payload_jcs = canonicalize_jcs_string(&cmd.payload).map_err(|e| {
+            // 3. Extract optional `expected_version` cleanly (never conflating with user payload)
+            //    and canonicalize the pure user payload via RFC 8785 JCS + strict zero-float scan.
+            let (expected_version_opt, user_payload): (Option<u64>, &serde_json::Value) =
+                if let Some(obj) = cmd.payload.as_object()
+                    && obj.get("__aifina_cmd_envelope_v1") == Some(&serde_json::Value::Bool(true))
+                    && let Some(inner) = obj.get("payload")
+                {
+                    let exp = match obj.get("expectedVersion") {
+                        None | Some(serde_json::Value::Null) => None,
+                        Some(v) => {
+                            let Some(ver) = v.as_u64() else {
+                                return Err(ProblemDetails::from_code(
+                                    "aifina.core.invalid_expected_version",
+                                    "expectedVersion must be a non-negative integer",
+                                )
+                                .with_status(400));
+                            };
+                            Some(ver)
+                        }
+                    };
+                    (exp, inner)
+                } else {
+                    let exp = cmd
+                        .payload
+                        .get("_expectedVersion")
+                        .and_then(serde_json::Value::as_u64);
+                    (exp, &cmd.payload)
+                };
+
+            let expected_version_i64: Option<i64> = match expected_version_opt {
+                None => None,
+                Some(v) => {
+                    if v >= i64::MAX as u64 {
+                        return Err(ProblemDetails::from_code(
+                            "aifina.core.invalid_expected_version",
+                            format!("expected_version {v} exceeds supported signed 64-bit range"),
+                        )
+                        .with_status(400));
+                    }
+                    Some(i64::try_from(v).unwrap_or(i64::MAX - 1))
+                }
+            };
+
+            let payload_jcs = canonicalize_jcs_string(user_payload).map_err(|e| {
                 ProblemDetails::from_code("aifina.core.invalid_payload", e.to_string())
                     .with_status(400)
             })?;
@@ -450,11 +616,7 @@ impl CommandBus for SqliteLocalCommandBus {
 
             let org_id_str = ctx.org_id.as_str().to_owned();
             let cmd_receipt_id_str = ctx.correlation_id.as_str().to_owned();
-            let expected_version = cmd
-                .payload
-                .get("_expectedVersion")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
+            let expected_version = expected_version_opt.unwrap_or(0);
             let now_ms = jiff::Timestamp::now().as_millisecond();
 
             // 4. Execute inside a serialized `BEGIN IMMEDIATE` SQLite transaction.
@@ -465,14 +627,23 @@ impl CommandBus for SqliteLocalCommandBus {
             })?;
 
             // Query existing persisted idempotency record FIRST (works identically across restarts!).
-            let existing: Option<(String, String, i64, String, String, i64)> = {
+            #[allow(clippy::type_complexity)]
+            let existing: Option<(
+                String,
+                String,
+                Option<i64>,
+                i64,
+                String,
+                String,
+                i64,
+            )> = {
                 let conn = tx.conn().map_err(|e| {
                     ProblemDetails::from_code("aifina.infra.sqlite_write_failed", e.to_string())
                         .with_status(500)
                 })?;
                 let mut stmt = conn
                     .prepare(
-                        "SELECT cmd_receipt_id, aggregate_id, new_version, command_type, payload_jcs, committed_at_utc_ms
+                        "SELECT cmd_receipt_id, aggregate_id, expected_version, new_version, command_type, payload_jcs, committed_at_utc_ms
                          FROM local_cmd_receipt
                          WHERE org_id = ?1 AND idempotency_key = ?2;",
                     )
@@ -536,6 +707,13 @@ impl CommandBus for SqliteLocalCommandBus {
                             )
                             .with_status(500)
                         })?,
+                        row.get(6).map_err(|e| {
+                            ProblemDetails::from_code(
+                                "aifina.infra.sqlite_read_failed",
+                                e.to_string(),
+                            )
+                            .with_status(500)
+                        })?,
                     ))
                 } else {
                     None
@@ -545,6 +723,7 @@ impl CommandBus for SqliteLocalCommandBus {
             if let Some((
                 stored_receipt_id,
                 stored_aggregate_id,
+                stored_expected_version,
                 stored_version,
                 stored_cmd_type,
                 stored_payload_jcs,
@@ -553,16 +732,20 @@ impl CommandBus for SqliteLocalCommandBus {
             {
                 // Drop transaction cleanly without mutating DB or authority high-water marks.
                 drop(tx);
-                if stored_cmd_type != cmd.command_key || stored_payload_jcs != payload_jcs {
+                // M3: Include `expected_version` strictly in idempotency conflict check!
+                if stored_cmd_type != cmd.command_key
+                    || stored_payload_jcs != payload_jcs
+                    || stored_expected_version != expected_version_i64
+                {
                     return Err(ProblemDetails::from_code(
                         "aifina.idempotency.payload_mismatch",
                         format!(
-                            "Idempotency-Key '{}' was already committed with a different command or payload",
+                            "Idempotency-Key '{}' was already committed with a different command, payload, or expected_version",
                             cmd.idempotency_key
                         ),
                     )
                     .with_status(409)
-                    .with_hint("Use a fresh Idempotency-Key for distinct command payloads."));
+                    .with_hint("Use a fresh Idempotency-Key for distinct command parameters."));
                 }
                 let parsed_receipt_id = CommandReceiptId::parse(&stored_receipt_id)
                     .unwrap_or_else(|_| ctx.correlation_id.clone());
@@ -578,7 +761,7 @@ impl CommandBus for SqliteLocalCommandBus {
                 });
             }
 
-            // 5. New command: persist receipt & advance monotonic `_aifina_authority_state.effect_seq`.
+            // 5. New command: stage receipt & monotonic `_aifina_authority_state.effect_seq` inside tx.
             let aggregate_id = format!("doc_{}", &org_id_str[4..]);
             let new_version = expected_version.saturating_add(1);
             let new_version_i64 = i64::try_from(new_version).unwrap_or(i64::MAX);
@@ -590,13 +773,14 @@ impl CommandBus for SqliteLocalCommandBus {
                 })?;
                 conn.execute(
                     "INSERT INTO local_cmd_receipt
-                     (org_id, idempotency_key, cmd_receipt_id, aggregate_id, new_version, command_type, payload_jcs, committed_at_utc_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);",
+                     (org_id, idempotency_key, cmd_receipt_id, aggregate_id, expected_version, new_version, command_type, payload_jcs, committed_at_utc_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);",
                     aifina_store_sqlite::rusqlite::params![
                         &org_id_str,
                         &cmd.idempotency_key,
                         &cmd_receipt_id_str,
                         &aggregate_id,
+                        expected_version_i64,
                         new_version_i64,
                         &cmd.command_key,
                         &payload_jcs,
@@ -651,23 +835,44 @@ impl CommandBus for SqliteLocalCommandBus {
                 (u64::try_from(eff).unwrap_or(0), docs)
             };
 
-            tx.commit().map_err(|e| {
-                ProblemDetails::from_code("aifina.infra.sqlite_write_failed", e.to_string())
-                    .with_status(500)
-            })?;
-
-            // 6. Monotonically advance & re-sign external `seal.jcs` after commit.
-            if let Some(sk) = &self.authority_signing_key {
+            // 6. B2 WRITE-AHEAD AUTHORITY HIGH-WATER MARK:
+            //    Persist & fsync external Ed25519 `seal.jcs` STRICTLY BEFORE `tx.commit()`!
+            //    - If `seal.jcs` write fails -> `tx` drops & rolls back SQLite (zero unsealed commit!).
+            //    - If process crashes or `tx.commit()` fails after `seal.jcs` advances -> `seal.jcs`
+            //      is ahead of SQLite, so BOTH in-process and post-crash reopen fail closed in
+            //      `CLONED_INSTANCE_READ_ONLY` (HTTP 423), never allowing writes on a stale DB!
+            let Some(sk) = &self.authority_signing_key else {
+                drop(tx);
+                return Err(ProblemDetails::from_code(
+                    "aifina.storage.authority_seal_update_failed",
+                    "authority signing key unavailable; refusing unsealed SQLite commit",
+                )
+                .with_status(423));
+            };
+            {
                 let mut anchor = self.authority.write().unwrap_or_else(|e| e.into_inner());
-                anchor
-                    .record_commit_high_water(new_effect_seq, &doc_numbers, sk)
-                    .map_err(|e| {
-                        ProblemDetails::from_code(
-                            "aifina.storage.authority_seal_update_failed",
-                            e.to_string(),
-                        )
-                        .with_status(500)
-                    })?;
+                anchor.assert_write_allowed()?;
+                if let Err(e) = anchor.record_commit_high_water(new_effect_seq, &doc_numbers, sk) {
+                    drop(anchor);
+                    drop(tx);
+                    return Err(ProblemDetails::from_code(
+                        "aifina.storage.authority_seal_update_failed",
+                        e.to_string(),
+                    )
+                    .with_status(500));
+                }
+            }
+
+            if let Err(e) = tx.commit() {
+                let mut anchor = self.authority.write().unwrap_or_else(|e| e.into_inner());
+                anchor.fence_after_commit_failure(format!(
+                    "write-ahead seal.jcs advanced to effect_seq={new_effect_seq} before SQLite COMMIT failed: {e}"
+                ));
+                return Err(ProblemDetails::from_code(
+                    "aifina.infra.sqlite_write_failed",
+                    e.to_string(),
+                )
+                .with_status(500));
             }
 
             Ok(PortsCommandReceipt {
@@ -745,7 +950,10 @@ impl LocalCoreEngine {
         let seal_path = seal_dir.join("seal.jcs");
         let authority_key_path = seal_dir.join("authority.key");
 
-        if ks_path.exists() || db_path.exists() {
+        // Fail-closed bootstrap guard: refuse if DB, keystore, OR an existing authority anchor
+        // (`seal.jcs` / `authority.key`) already exists in `seal_dir`, and validate that `seal_dir`
+        // resides strictly outside `base_dir` BEFORE creating or mutating any files.
+        if ks_path.symlink_metadata().is_ok() || db_path.symlink_metadata().is_ok() {
             return Err(ProblemDetailsDto::from_parts(
                 409,
                 "urn:aifina:problem:auth:keystore_already_exists",
@@ -755,8 +963,28 @@ impl LocalCoreEngine {
                 Some("Use open_local_core() to unlock the existing database.".to_owned()),
             ));
         }
+        if seal_path.symlink_metadata().is_ok() || authority_key_path.symlink_metadata().is_ok() {
+            return Err(ProblemDetailsDto::from_parts(
+                409,
+                "urn:aifina:problem:storage:authority_anchor_already_exists",
+                "aifina.storage.authority_anchor_already_exists",
+                "Authority Anchor Already Exists",
+                "seal.jcs or authority.key already exists in authority_seal_dir; refusing to overwrite an existing database's authority anchor".to_owned(),
+                Some("Supply a dedicated empty authority_seal_dir for each standalone database.".to_owned()),
+            ));
+        }
+        LocalAuthorityAnchor::validate_seal_outside_db_dir(&seal_path, &base_dir).map_err(|e| {
+            ProblemDetailsDto::from_parts(
+                400,
+                "urn:aifina:problem:storage:authority_seal_invalid",
+                "aifina.storage.authority_seal_invalid",
+                "Invalid Authority Seal Directory",
+                e.to_string(),
+                Some("Place authority_seal_dir strictly outside app_data_dir.".to_owned()),
+            )
+        })?;
 
-        // Verify external authority directory is strictly outside DB directory BEFORE creating DB.
+        // Generate fresh Ed25519 authority keypair & lineage before persisting anything.
         let mut seed = Zeroizing::new([0u8; 32]);
         getrandom::fill(seed.as_mut()).map_err(|e| {
             ProblemDetailsDto::from_parts(
@@ -793,33 +1021,13 @@ impl LocalCoreEngine {
             high_water_doc_numbers: BTreeMap::new(),
         };
 
-        // Create external `seal.jcs` first (validates strictly outside `base_dir` fail-closed).
-        let anchor = LocalAuthorityAnchor::initialize_new(
-            seal_path.clone(),
-            &base_dir,
-            initial_seal_payload,
-            &signing_key,
-        )
-        .map_err(|e| {
-            ProblemDetailsDto::from_parts(
-                400,
-                "urn:aifina:problem:storage:authority_seal_invalid",
-                "aifina.storage.authority_seal_invalid",
-                "Invalid Authority Seal Directory",
-                e.to_string(),
-                Some("Place authority_seal_dir strictly outside app_data_dir.".to_owned()),
-            )
-        })?;
-        write_authority_key_atomic(&authority_key_path, &signing_key)?;
-
+        // Run Argon2id + OS vault wrapping in memory FIRST so a keystore/vault failure never
+        // writes partial anchor artifacts into `seal_dir`.
         let vault = resolve_os_vault(os_vault_mode, &base_dir)?;
         let canonical_db_id = org_id.as_str().to_owned();
         let canonical_db_id_clone = canonical_db_id.clone();
-        let ks_path_clone = ks_path.clone();
-
-        // Run Argon2id + OS vault wrapping on blocking pool (never stalling Tokio workers).
-        let (bundle, mnemonic) = tokio::task::spawn_blocking(move || {
-            let (ks, bundle, mnemonic) = ThreeSlotKeystoreFile::initialize_new(
+        let (ks, bundle, mnemonic) = tokio::task::spawn_blocking(move || {
+            ThreeSlotKeystoreFile::initialize_new(
                 &canonical_db_id_clone,
                 master_password.as_bytes(),
                 vault.as_ref(),
@@ -833,18 +1041,7 @@ impl LocalCoreEngine {
                     e.to_string(),
                     None,
                 )
-            })?;
-            ks.write_atomic_jcs(&ks_path_clone).map_err(|e| {
-                ProblemDetailsDto::from_parts(
-                    500,
-                    "urn:aifina:problem:infra:storage-io",
-                    "aifina.infra.storage_io",
-                    "Keystore Write Failed",
-                    e.to_string(),
-                    None,
-                )
-            })?;
-            Ok::<_, ProblemDetailsDto>((bundle, mnemonic))
+            })
         })
         .await
         .map_err(|e| {
@@ -857,6 +1054,54 @@ impl LocalCoreEngine {
                 None,
             )
         })??;
+
+        let mut rollback = BootstrapRollbackGuard::new();
+
+        // Atomically create external `seal.jcs` & `authority.key` strictly without overwriting
+        // any pre-existing anchor (`O_CREAT|O_EXCL` / `hard_link`, returning 409 on conflict).
+        let anchor = LocalAuthorityAnchor::initialize_new(
+            seal_path.clone(),
+            &base_dir,
+            initial_seal_payload,
+            &signing_key,
+        )
+        .map_err(|e| match e {
+            AuthorityAnchorError::SealAlreadyExists => ProblemDetailsDto::from_parts(
+                409,
+                "urn:aifina:problem:storage:authority_anchor_already_exists",
+                "aifina.storage.authority_anchor_already_exists",
+                "Authority Anchor Already Exists",
+                e.to_string(),
+                Some(
+                    "Supply a dedicated empty authority_seal_dir for each standalone database."
+                        .to_owned(),
+                ),
+            ),
+            other => ProblemDetailsDto::from_parts(
+                400,
+                "urn:aifina:problem:storage:authority_seal_invalid",
+                "aifina.storage.authority_seal_invalid",
+                "Invalid Authority Seal Directory",
+                other.to_string(),
+                Some("Place authority_seal_dir strictly outside app_data_dir.".to_owned()),
+            ),
+        })?;
+        rollback.track(seal_path.clone());
+
+        write_authority_key_new_exclusive(&authority_key_path, &signing_key)?;
+        rollback.track(authority_key_path);
+
+        ks.write_atomic_jcs(&ks_path).map_err(|e| {
+            ProblemDetailsDto::from_parts(
+                500,
+                "urn:aifina:problem:infra:storage-io",
+                "aifina.infra.storage_io",
+                "Keystore Write Failed",
+                e.to_string(),
+                None,
+            )
+        })?;
+        rollback.track(ks_path);
 
         let dek = bundle.dek_zeroizing();
         let dmk = bundle.dmk_zeroizing();
@@ -882,6 +1127,7 @@ impl LocalCoreEngine {
                 )
             })?,
         );
+        rollback.track(db_path.clone());
 
         let tx = host.begin_immediate_write().await.map_err(|e| {
             ProblemDetailsDto::from_parts(
@@ -913,6 +1159,7 @@ impl LocalCoreEngine {
                         idempotency_key TEXT NOT NULL,
                         cmd_receipt_id TEXT NOT NULL,
                         aggregate_id TEXT NOT NULL,
+                        expected_version INTEGER,
                         new_version INTEGER NOT NULL,
                         command_type TEXT NOT NULL,
                         payload_jcs TEXT NOT NULL,
@@ -971,6 +1218,7 @@ impl LocalCoreEngine {
             Some(signing_key),
         ));
 
+        rollback.disarm();
         Ok(InitializedLocalEngine {
             engine: Self {
                 org_id,
@@ -1045,8 +1293,8 @@ impl LocalCoreEngine {
                 )
             })?;
 
-            match credential {
-                KeystoreUnlockCredential::OsVault => {
+            match credential.kind {
+                KeystoreUnlockKind::OsVault => {
                     ks.unlock_with_os_vault(vault.as_ref()).map_err(|e| {
                         ProblemDetailsDto::from_parts(
                             503,
@@ -1061,11 +1309,8 @@ impl LocalCoreEngine {
                         )
                     })
                 }
-                KeystoreUnlockCredential::MasterPassword {
-                    password,
-                    rebind_os_vault,
-                } => {
-                    let pw = Zeroizing::new(password);
+                KeystoreUnlockKind::MasterPassword => {
+                    let pw = Zeroizing::new(credential.password.unwrap_or_default());
                     let bundle = ks.unlock_with_master_password(pw.as_bytes()).map_err(|e| {
                         ProblemDetailsDto::from_parts(
                             401,
@@ -1079,7 +1324,7 @@ impl LocalCoreEngine {
                             ),
                         )
                     })?;
-                    if rebind_os_vault {
+                    if credential.rebind_os_vault {
                         ks.rebind_os_vault(&bundle, vault.as_ref()).map_err(|e| {
                             ProblemDetailsDto::from_parts(
                                 503,
@@ -1103,12 +1348,8 @@ impl LocalCoreEngine {
                     }
                     Ok(bundle)
                 }
-                KeystoreUnlockCredential::RecoveryMnemonic {
-                    mnemonic_24_words,
-                    new_master_password,
-                    rebind_os_vault,
-                } => {
-                    let mn = Zeroizing::new(mnemonic_24_words);
+                KeystoreUnlockKind::RecoveryMnemonic => {
+                    let mn = Zeroizing::new(credential.mnemonic_24_words.unwrap_or_default());
                     let bundle = ks.unlock_with_recovery_mnemonic(&mn).map_err(|e| {
                         ProblemDetailsDto::from_parts(
                             401,
@@ -1120,7 +1361,7 @@ impl LocalCoreEngine {
                         )
                     })?;
                     let mut dirty = false;
-                    if let Some(new_pw) = new_master_password {
+                    if let Some(new_pw) = credential.new_master_password {
                         let new_pw_z = Zeroizing::new(new_pw);
                         validate_master_password(new_pw_z.as_bytes())?;
                         ks.set_master_password(&bundle, new_pw_z.as_bytes())
@@ -1136,7 +1377,7 @@ impl LocalCoreEngine {
                             })?;
                         dirty = true;
                     }
-                    if rebind_os_vault {
+                    if credential.rebind_os_vault {
                         ks.rebind_os_vault(&bundle, vault.as_ref()).map_err(|e| {
                             ProblemDetailsDto::from_parts(
                                 503,
@@ -1326,8 +1567,8 @@ impl LocalCoreEngine {
             )
         })?;
 
-        let mut payload_val: serde_json::Value = serde_json::from_str(&envelope.payload_jcs)
-            .map_err(|e| {
+        let payload_val: serde_json::Value =
+            serde_json::from_str(&envelope.payload_jcs).map_err(|e| {
                 ProblemDetailsDto::from_parts(
                     400,
                     "urn:aifina:problem:core:invalid_payload",
@@ -1337,14 +1578,11 @@ impl LocalCoreEngine {
                     None,
                 )
             })?;
-        if let Some(expected_ver) = envelope.expected_version
-            && let Some(obj) = payload_val.as_object_mut()
-        {
-            obj.insert(
-                "_expectedVersion".to_owned(),
-                serde_json::Value::from(expected_ver),
-            );
-        }
+        let wrapped_payload = serde_json::json!({
+            "__aifina_cmd_envelope_v1": true,
+            "expectedVersion": envelope.expected_version,
+            "payload": payload_val,
+        });
 
         let correlation_id = CommandReceiptId::parse(&envelope.cmd_id).map_err(|e| {
             ProblemDetailsDto::from_parts(
@@ -1411,7 +1649,7 @@ impl LocalCoreEngine {
                 PortsCommandEnvelope {
                     command_key: envelope.command_type,
                     idempotency_key: envelope.idempotency_key,
-                    payload: payload_val,
+                    payload: wrapped_payload,
                 },
             )
             .await

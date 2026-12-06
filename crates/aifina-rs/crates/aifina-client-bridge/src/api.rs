@@ -8,145 +8,21 @@
 //! - Managed Tokio runtime (`2..=4` workers) + `AifinaPanicContainmentListener` (`panic = "unwind"`).
 //! - Deterministic `suspend_storage` (`0xdead10cc`) and `shutdown_graceful` (WAL TRUNCATE).
 
-use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use aifina_core::{CurrencyCode, Money};
-use flutter_rust_bridge::handler::{
-    ErrorListener, HandlerError as FrbHandlerError, SimpleExecutor, SimpleHandler,
-};
-use flutter_rust_bridge::{BaseAsyncRuntime, JoinHandle, SimpleThreadPool, frb};
-use tokio::runtime::{Builder as RuntimeBuilder, Handle as TokioHandle, Runtime as TokioRuntime};
+use flutter_rust_bridge::frb;
 use tokio_util::sync::CancellationToken;
 
 use crate::frb_generated::{RustOpaque, StreamSink};
+use crate::runtime::{AifinaFrbHandler, build_frb_handler, managed_runtime};
 
-// ============================================================================
-// 1. Managed Tokio Runtime (2..=4 workers) + Panic Containment
-// ============================================================================
-
-pub(crate) struct ManagedRuntime {
-    pub(crate) runtime: Mutex<Option<TokioRuntime>>,
-    pub(crate) handle: RwLock<Option<TokioHandle>>,
-    pub(crate) cancel_token: RwLock<CancellationToken>,
-    pub(crate) shutting_down: AtomicBool,
-}
-
-pub(crate) fn managed_runtime() -> &'static ManagedRuntime {
-    static INSTANCE: OnceLock<ManagedRuntime> = OnceLock::new();
-    INSTANCE.get_or_init(|| {
-        let rt = build_tokio_runtime();
-        let handle = rt.as_ref().map(|r| r.handle().clone());
-        ManagedRuntime {
-            runtime: Mutex::new(rt),
-            handle: RwLock::new(handle),
-            cancel_token: RwLock::new(CancellationToken::new()),
-            shutting_down: AtomicBool::new(false),
-        }
-    })
-}
-
-pub(crate) fn runtime_handle() -> TokioHandle {
-    let rt_state = managed_runtime();
-    let guard = rt_state.handle.read().unwrap_or_else(|e| e.into_inner());
-    if let Some(handle) = guard.as_ref() {
-        return handle.clone();
-    }
-    drop(guard);
-    let mut rt_lock = rt_state.runtime.lock().unwrap_or_else(|e| e.into_inner());
-    let rt = rt_lock.get_or_insert_with(|| {
-        build_tokio_runtime().unwrap_or_else(|| {
-            RuntimeBuilder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .unwrap_or_else(|_| std::process::abort())
-        })
-    });
-    let handle = rt.handle().clone();
-    *rt_state.handle.write().unwrap_or_else(|e| e.into_inner()) = Some(handle.clone());
-    handle
-}
-
-fn build_tokio_runtime() -> Option<TokioRuntime> {
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(2, 4))
-        .unwrap_or(2);
-    RuntimeBuilder::new_multi_thread()
-        .worker_threads(workers)
-        .thread_name("aifina-tokio-worker")
-        .enable_all()
-        .build()
-        .ok()
-}
-
-/// Custom FRB async runtime using a bounded `2..=4` worker Tokio pool with clean shutdown drain.
-#[derive(Clone, Copy, Default)]
-pub struct AifinaTokioRuntime;
-
-impl BaseAsyncRuntime for AifinaTokioRuntime {
-    fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
-    where
-        F: Future + Send + 'static,
-        F::Output: Send + 'static,
-    {
-        let rt_state = managed_runtime();
-        let guard = rt_state.handle.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(handle) = guard.as_ref() {
-            return handle.spawn(future);
-        }
-        drop(guard);
-        let mut rt_lock = rt_state.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        let rt = rt_lock.get_or_insert_with(|| {
-            build_tokio_runtime().unwrap_or_else(|| {
-                RuntimeBuilder::new_multi_thread()
-                    .worker_threads(2)
-                    .enable_all()
-                    .build()
-                    .unwrap_or_else(|_| std::process::abort())
-            })
-        });
-        let handle = rt.handle().clone();
-        *rt_state.handle.write().unwrap_or_else(|e| e.into_inner()) = Some(handle.clone());
-        handle.spawn(future)
-    }
-}
-
-/// Panic containment listener recording caught panics at the C-ABI boundary (`CatchUnwindWithBacktrace`).
-#[derive(Clone, Copy, Default)]
-pub struct AifinaPanicContainmentListener;
-
-impl ErrorListener for AifinaPanicContainmentListener {
-    fn on_error(&self, error: FrbHandlerError) {
-        if let FrbHandlerError::Panic(_) = &error {
-            tracing::error!(
-                target: "aifina::ffi_panic",
-                panic_msg = %error.message(),
-                "Contained Rust panic at FRB boundary (CatchUnwindWithBacktrace)"
-            );
-        }
-    }
-}
-
-/// Concrete `flutter_rust_bridge` handler type wired with panic containment and bounded Tokio pool.
-pub type AifinaFrbHandler = SimpleHandler<
-    SimpleExecutor<AifinaPanicContainmentListener, SimpleThreadPool, AifinaTokioRuntime>,
-    AifinaPanicContainmentListener,
->;
-
-/// Global isolate-agnostic FRB handler (safe across Flutter Hot Restart and `compute()` isolates).
-pub static FLUTTER_RUST_BRIDGE_HANDLER: LazyLock<AifinaFrbHandler> = LazyLock::new(|| {
-    SimpleHandler::new(
-        SimpleExecutor::new(
-            AifinaPanicContainmentListener,
-            SimpleThreadPool::default(),
-            AifinaTokioRuntime,
-        ),
-        AifinaPanicContainmentListener,
-    )
-});
+/// Global isolate-agnostic FRB handler wired with bounded Tokio pool (`2..=4` workers) and
+/// `AifinaPanicContainmentListener` (`CatchUnwindWithBacktrace`, `panic = "unwind"`).
+pub static FLUTTER_RUST_BRIDGE_HANDLER: LazyLock<AifinaFrbHandler> =
+    LazyLock::new(build_frb_handler);
 
 /// Initializes FRB backtrace capture without hijacking the global `log` logger slot.
 #[frb(init)]
@@ -239,6 +115,7 @@ pub struct ProblemDetailsDto {
 
 impl ProblemDetailsDto {
     /// Helper constructor for local bridge RFC 9457 errors.
+    #[frb(ignore)]
     #[must_use]
     pub fn from_parts(
         status: u16,
@@ -356,51 +233,54 @@ pub struct ShutdownReport {
     pub drained_cleanly: bool,
 }
 
-/// Push intent events streamed to the thin Flutter UI via `StreamSink<IntentEvent>`.
+/// Discriminant for push intent events streamed via `StreamSink<IntentEvent>` (pure Dart 3, 0 `freezed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[frb(non_opaque)]
+pub enum IntentEventKind {
+    /// Accounting ledger accounts invalidated after posting.
+    LedgerInvalidated,
+    /// Offline outbox synchronization state update.
+    SyncStateChanged,
+    /// Hardware PKCS#11 / NFC token presence notification.
+    HardwareTokenStatus,
+    /// Local security vault locked notification.
+    SecurityVaultLocked,
+    /// SQLite WAL checkpoint health alert.
+    WalHealthAlert,
+}
+
+/// Push intent event streamed to the thin Flutter UI via `StreamSink<IntentEvent>` (0 `freezed`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[frb(non_opaque)]
-pub enum IntentEvent {
-    /// Accounting ledger accounts invalidated after posting.
-    LedgerInvalidated {
-        /// Owning organization ULID.
-        org_id: String,
-        /// Affected account codes.
-        affected_accounts: Vec<String>,
-        /// Monotonic watermark sequence.
-        watermark_seq: u64,
-    },
-    /// Offline outbox synchronization state update.
-    SyncStateChanged {
-        /// Number of pending outbox commands.
-        pending_outbox_count: u32,
-        /// Connectivity status.
-        is_online: bool,
-        /// Last successful sync UTC ms.
-        last_synced_utc_ms: Option<i64>,
-    },
-    /// Hardware PKCS#11 / NFC token presence notification.
-    HardwareTokenStatus {
-        /// Token slot identifier.
-        slot_id: u32,
-        /// Human-readable token label.
-        token_label: String,
-        /// Transport (`"usb"` | `"nfc"`).
-        transport: String,
-        /// Whether token is currently connected.
-        connected: bool,
-    },
-    /// Local security vault locked notification.
-    SecurityVaultLocked {
-        /// Diagnostic lock reason.
-        reason: String,
-    },
-    /// SQLite WAL checkpoint health alert.
-    WalHealthAlert {
-        /// Current WAL frame count.
-        wal_frames: u32,
-        /// Whether checkpoint succeeded.
-        checkpoint_ok: bool,
-    },
+pub struct IntentEvent {
+    /// Event discriminant.
+    pub kind: IntentEventKind,
+    /// Owning organization ULID (`LedgerInvalidated`).
+    pub org_id: Option<String>,
+    /// Affected account codes (`LedgerInvalidated`).
+    pub affected_accounts: Vec<String>,
+    /// Monotonic watermark sequence (`LedgerInvalidated`).
+    pub watermark_seq: Option<u64>,
+    /// Number of pending outbox commands (`SyncStateChanged`).
+    pub pending_outbox_count: Option<u32>,
+    /// Connectivity status (`SyncStateChanged`).
+    pub is_online: Option<bool>,
+    /// Last successful sync UTC ms (`SyncStateChanged`).
+    pub last_synced_utc_ms: Option<i64>,
+    /// Token slot identifier (`HardwareTokenStatus`).
+    pub slot_id: Option<u32>,
+    /// Human-readable token label (`HardwareTokenStatus`).
+    pub token_label: Option<String>,
+    /// Transport (`"usb"` | `"nfc"`, `HardwareTokenStatus`).
+    pub transport: Option<String>,
+    /// Whether token is currently connected (`HardwareTokenStatus`).
+    pub connected: Option<bool>,
+    /// Diagnostic lock reason (`SecurityVaultLocked`).
+    pub reason: Option<String>,
+    /// Current WAL frame count (`WalHealthAlert`).
+    pub wal_frames: Option<u32>,
+    /// Whether checkpoint succeeded (`WalHealthAlert`).
+    pub checkpoint_ok: Option<bool>,
 }
 
 // ============================================================================
@@ -428,32 +308,77 @@ pub struct FormSession {
     pub doc_id: Option<String>,
 }
 
-/// Explicit unlock credential selecting one of the 3 independent keystore slots.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+/// Selector for which of the 3 independent keystore slots unlocks the standalone database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[frb(non_opaque)]
-pub enum KeystoreUnlockCredential {
+pub enum KeystoreUnlockKind {
     /// Unlock via `SLOT_1_OS_VAULT` (DPAPI / Keychain / Linux `oo7` / Android Keystore).
     OsVault,
     /// Unlock via `SLOT_2_MASTER_PASSWORD` (Argon2id >= 64MiB/t=3/p=4), optionally rebinding Slot 1.
-    MasterPassword {
-        /// User-supplied master password.
-        password: String,
-        /// Rebind `SLOT_1_OS_VAULT` on successful unlock.
-        #[serde(default)]
-        rebind_os_vault: bool,
-    },
+    MasterPassword,
     /// Unlock via `SLOT_3_RECOVERY_MNEMONIC` (24-word BIP-39), optionally rotating Slot 2 / rebinding Slot 1.
-    RecoveryMnemonic {
-        /// 24-word English BIP-39 recovery phrase.
+    RecoveryMnemonic,
+}
+
+/// Explicit unlock credential selecting one of the 3 independent keystore slots (0 `freezed`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[frb(non_opaque)]
+pub struct KeystoreUnlockCredential {
+    /// Selected keystore slot.
+    pub kind: KeystoreUnlockKind,
+    /// User-supplied master password (`kind == MasterPassword`).
+    pub password: Option<String>,
+    /// 24-word English BIP-39 recovery phrase (`kind == RecoveryMnemonic`).
+    pub mnemonic_24_words: Option<String>,
+    /// Optional new user master password (`>= 12` bytes) to re-wrap `SLOT_2_MASTER_PASSWORD`.
+    pub new_master_password: Option<String>,
+    /// Rebind `SLOT_1_OS_VAULT` on successful unlock/recovery.
+    pub rebind_os_vault: bool,
+}
+
+impl KeystoreUnlockCredential {
+    /// Constructs a `SLOT_1_OS_VAULT` unlock credential.
+    #[frb(ignore)]
+    #[must_use]
+    pub const fn os_vault() -> Self {
+        Self {
+            kind: KeystoreUnlockKind::OsVault,
+            password: None,
+            mnemonic_24_words: None,
+            new_master_password: None,
+            rebind_os_vault: false,
+        }
+    }
+
+    /// Constructs a `SLOT_2_MASTER_PASSWORD` unlock credential.
+    #[frb(ignore)]
+    #[must_use]
+    pub const fn master_password(password: String, rebind_os_vault: bool) -> Self {
+        Self {
+            kind: KeystoreUnlockKind::MasterPassword,
+            password: Some(password),
+            mnemonic_24_words: None,
+            new_master_password: None,
+            rebind_os_vault,
+        }
+    }
+
+    /// Constructs a `SLOT_3_RECOVERY_MNEMONIC` unlock credential.
+    #[frb(ignore)]
+    #[must_use]
+    pub const fn recovery_mnemonic(
         mnemonic_24_words: String,
-        /// Optional new user master password (`>= 12` bytes) to re-wrap `SLOT_2_MASTER_PASSWORD`.
-        #[serde(default)]
         new_master_password: Option<String>,
-        /// Rebind `SLOT_1_OS_VAULT` on successful recovery.
-        #[serde(default)]
         rebind_os_vault: bool,
-    },
+    ) -> Self {
+        Self {
+            kind: KeystoreUnlockKind::RecoveryMnemonic,
+            password: None,
+            mnemonic_24_words: Some(mnemonic_24_words),
+            new_master_password,
+            rebind_os_vault,
+        }
+    }
 }
 
 /// Result returned when bootstrapping a brand-new standalone encrypted database & 3-slot keystore.
@@ -757,7 +682,7 @@ mod tests {
             dir.to_string_lossy().into_owned(),
             "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
             "in_memory_test".to_owned(),
-            KeystoreUnlockCredential::OsVault,
+            KeystoreUnlockCredential::os_vault(),
             seal_dir.to_string_lossy().into_owned(),
         )
         .await;
@@ -881,10 +806,10 @@ mod tests {
             dir.to_string_lossy().into_owned(),
             "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
             "in_memory_empty_test".to_owned(),
-            KeystoreUnlockCredential::MasterPassword {
-                password: "UniqueUserMasterPass#2026!".to_owned(),
-                rebind_os_vault: false,
-            },
+            KeystoreUnlockCredential::master_password(
+                "UniqueUserMasterPass#2026!".to_owned(),
+                false,
+            ),
             seal_dir.to_string_lossy().into_owned(),
         )
         .await
@@ -917,10 +842,7 @@ mod tests {
             dir.to_string_lossy().into_owned(),
             "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
             "in_memory_empty_test".to_owned(),
-            KeystoreUnlockCredential::MasterPassword {
-                password: "AifinaBootstrap!2026#".to_owned(),
-                rebind_os_vault: false,
-            },
+            KeystoreUnlockCredential::master_password("AifinaBootstrap!2026#".to_owned(), false),
             seal_dir.to_string_lossy().into_owned(),
         )
         .await;
@@ -933,11 +855,11 @@ mod tests {
             dir.to_string_lossy().into_owned(),
             "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
             "in_memory_empty_test".to_owned(),
-            KeystoreUnlockCredential::RecoveryMnemonic {
-                mnemonic_24_words: initialized.recovery_mnemonic_24_words,
-                new_master_password: None,
-                rebind_os_vault: false,
-            },
+            KeystoreUnlockCredential::recovery_mnemonic(
+                initialized.recovery_mnemonic_24_words,
+                None,
+                false,
+            ),
             seal_dir.to_string_lossy().into_owned(),
         )
         .await
@@ -1003,7 +925,7 @@ mod tests {
             dir.to_string_lossy().into_owned(),
             "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
             "in_memory_test".to_owned(),
-            KeystoreUnlockCredential::OsVault,
+            KeystoreUnlockCredential::os_vault(),
             seal_dir.to_string_lossy().into_owned(),
         )
         .await
@@ -1035,7 +957,7 @@ mod tests {
             dir.to_string_lossy().into_owned(),
             "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
             "in_memory_test".to_owned(),
-            KeystoreUnlockCredential::OsVault,
+            KeystoreUnlockCredential::os_vault(),
             seal_dir.to_string_lossy().into_owned(),
         )
         .await
@@ -1085,6 +1007,312 @@ mod tests {
             "opening & rejecting writes on a cloned/stale DB MUST NOT mutate a single byte of the DB"
         );
 
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn b2_write_ahead_seal_prevents_unsealed_sqlite_commit_on_seal_failure()
+    -> Result<(), String> {
+        init_bridge();
+        let n = BRIDGE_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "aifina_p16_bridge_b2_wal_seal_{}_{}",
+            std::process::id(),
+            n
+        ));
+        let dir = root.join("app_data");
+        let seal_dir = root.join("external_seal");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&seal_dir).map_err(|e| e.to_string())?;
+
+        let init = initialize_local_core(
+            dir.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_test".to_owned(),
+            "WriteAheadSealPass#2026!".to_owned(),
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+        // Commit command #1 cleanly -> both seal.jcs and SQLite advance to effect_seq=1.
+        let r1 = dispatch_command(
+            &init.core,
+            CommandEnvelopeDto {
+                cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                idempotency_key: "idem_b2_seal_0000000000000001".to_owned(),
+                org_id: "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                command_type: "ledger.post_manual_memo".to_owned(),
+                payload_jcs: r#"{"seq":1}"#.to_owned(),
+                expected_version: Some(0),
+                actor_proof: None,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        assert!(!r1.idempotency_replayed);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Make seal_dir read-only so advancing seal.jcs MUST fail before SQLite COMMIT.
+            std::fs::set_permissions(&seal_dir, std::fs::Permissions::from_mode(0o500))
+                .map_err(|e| e.to_string())?;
+
+            let failed_cmd2 = CommandEnvelopeDto {
+                cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W1".to_owned(),
+                idempotency_key: "idem_b2_seal_0000000000000002".to_owned(),
+                org_id: "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                command_type: "ledger.post_manual_memo".to_owned(),
+                payload_jcs: r#"{"seq":2}"#.to_owned(),
+                expected_version: Some(1),
+                actor_proof: None,
+            };
+            let err = dispatch_command(&init.core, failed_cmd2.clone())
+                .await
+                .err()
+                .ok_or_else(|| "expected seal write failure".to_owned())?;
+            assert_eq!(err.code, "aifina.storage.authority_seal_update_failed");
+
+            // Restore seal_dir permissions and shut down cleanly.
+            std::fs::set_permissions(&seal_dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| e.to_string())?;
+            let _ = shutdown_graceful(&init.core, 2500)
+                .await
+                .map_err(|e| e.to_string())?;
+
+            // Reopen: SQLite MUST NOT have committed command #2 (no unsealed commit!).
+            let reopened = open_local_core(
+                dir.to_string_lossy().into_owned(),
+                "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                "in_memory_test".to_owned(),
+                KeystoreUnlockCredential::os_vault(),
+                seal_dir.to_string_lossy().into_owned(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            assert_eq!(authority_write_mode(&reopened), "ACTIVE_WRITER");
+
+            let r2 = dispatch_command(&reopened, failed_cmd2)
+                .await
+                .map_err(|e| e.to_string())?;
+            assert!(
+                !r2.idempotency_replayed,
+                "command #2 must NOT have been committed to SQLite when write-ahead seal.jcs failed"
+            );
+            let _ = shutdown_graceful(&reopened, 2500).await;
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn m3_idempotency_replay_checks_expected_version_across_restarts() -> Result<(), String> {
+        init_bridge();
+        let n = BRIDGE_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "aifina_p16_bridge_m3_expver_{}_{}",
+            std::process::id(),
+            n
+        ));
+        let dir = root.join("app_data");
+        let seal_dir = root.join("external_seal");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&seal_dir).map_err(|e| e.to_string())?;
+
+        let init = initialize_local_core(
+            dir.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_test".to_owned(),
+            "ExpectedVerMasterPass#2026!".to_owned(),
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let base_env = CommandEnvelopeDto {
+            cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            idempotency_key: "idem_m3_ver_0000000000000001".to_owned(),
+            org_id: "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            command_type: "ledger.post_manual_memo".to_owned(),
+            payload_jcs: r#"{"amount":{"currency":"RUB","minor":"1000"}}"#.to_owned(),
+            expected_version: Some(0),
+            actor_proof: None,
+        };
+        let r1 = dispatch_command(&init.core, base_env.clone())
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(!r1.idempotency_replayed);
+        assert_eq!(r1.new_version, 1);
+
+        // Same key, command, payload, and expected_version -> clean replay.
+        let r_same = dispatch_command(&init.core, base_env.clone())
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(r_same.idempotency_replayed);
+        assert_eq!(r_same.new_version, 1);
+
+        // Same key, command, payload, DIFFERENT expected_version (Some(5)) -> HTTP 409 Conflict!
+        let mut diff_ver = base_env.clone();
+        diff_ver.expected_version = Some(5);
+        let err_diff = dispatch_command(&init.core, diff_ver)
+            .await
+            .err()
+            .ok_or_else(|| "expected 409 on different expected_version".to_owned())?;
+        assert_eq!(err_diff.status, 409);
+        assert_eq!(err_diff.code, "aifina.idempotency.payload_mismatch");
+
+        // Same key, command, payload, None vs Some(0) -> HTTP 409 Conflict!
+        let mut none_ver = base_env.clone();
+        none_ver.expected_version = None;
+        let err_none = dispatch_command(&init.core, none_ver)
+            .await
+            .err()
+            .ok_or_else(|| "expected 409 on None vs Some(0) expected_version".to_owned())?;
+        assert_eq!(err_none.status, 409);
+
+        // Non-object JSON array payload with distinct expected_version -> MUST ALSO return 409!
+        let arr_env = CommandEnvelopeDto {
+            cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W1".to_owned(),
+            idempotency_key: "idem_m3_ver_0000000000000002".to_owned(),
+            org_id: "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            command_type: "ledger.batch_lines".to_owned(),
+            payload_jcs: r#"[1,2,3]"#.to_owned(),
+            expected_version: Some(2),
+            actor_proof: None,
+        };
+        let arr_r1 = dispatch_command(&init.core, arr_env.clone())
+            .await
+            .map_err(|e| e.to_string())?;
+        assert_eq!(arr_r1.new_version, 3);
+
+        let mut arr_diff = arr_env.clone();
+        arr_diff.expected_version = Some(7);
+        let arr_err = dispatch_command(&init.core, arr_diff)
+            .await
+            .err()
+            .ok_or_else(|| {
+                "expected 409 on non-object payload expected_version conflict".to_owned()
+            })?;
+        assert_eq!(arr_err.status, 409);
+
+        // Verify persisted expected_version conflict check survives full restart!
+        let _ = shutdown_graceful(&init.core, 2500)
+            .await
+            .map_err(|e| e.to_string())?;
+        let reopened = open_local_core(
+            dir.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_test".to_owned(),
+            KeystoreUnlockCredential::os_vault(),
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let mut post_restart_diff = base_env;
+        post_restart_diff.expected_version = Some(9);
+        let post_err = dispatch_command(&reopened, post_restart_diff)
+            .await
+            .err()
+            .ok_or_else(|| "expected 409 across restart".to_owned())?;
+        assert_eq!(post_err.status, 409);
+
+        let _ = shutdown_graceful(&reopened, 2500).await;
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bootstrap_regression_refuses_to_overwrite_existing_authority_anchor_in_shared_seal_dir()
+    -> Result<(), String> {
+        init_bridge();
+        let n = BRIDGE_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "aifina_p16_bridge_bootstrap_guard_{}_{}",
+            std::process::id(),
+            n
+        ));
+        let dir1 = root.join("app_data_1");
+        let dir2 = root.join("app_data_2");
+        let seal_dir = root.join("shared_external_seal");
+        std::fs::create_dir_all(&dir1).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir2).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&seal_dir).map_err(|e| e.to_string())?;
+
+        // 1. Initialize DB #1 with `seal_dir`, commit a command, and shut down.
+        let init1 = initialize_local_core(
+            dir1.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_test".to_owned(),
+            "FirstDbMasterPass#2026!".to_owned(),
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let _ = dispatch_command(
+            &init1.core,
+            CommandEnvelopeDto {
+                cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                idempotency_key: "idem_boot_000000000000000001".to_owned(),
+                org_id: "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                command_type: "ledger.post_manual_memo".to_owned(),
+                payload_jcs: r#"{"ok":true}"#.to_owned(),
+                expected_version: Some(0),
+                actor_proof: None,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let _ = shutdown_graceful(&init1.core, 2500)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let seal_before = std::fs::read(seal_dir.join("seal.jcs")).map_err(|e| e.to_string())?;
+        let key_before =
+            std::fs::read(seal_dir.join("authority.key")).map_err(|e| e.to_string())?;
+
+        // 2. Initializing a second DB in `dir2` pointing to the SAME `seal_dir` MUST fail closed!
+        let err = initialize_local_core(
+            dir2.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W1".to_owned(),
+            "in_memory_test".to_owned(),
+            "SecondDbMasterPass#2026!".to_owned(),
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await
+        .err()
+        .ok_or_else(|| "expected 409 when reusing an existing seal_dir".to_owned())?;
+        assert_eq!(err.status, 409);
+        assert_eq!(err.code, "aifina.storage.authority_anchor_already_exists");
+
+        // Existing seal.jcs and authority.key MUST be byte-for-byte untouched, and dir2 untouched.
+        assert_eq!(
+            std::fs::read(seal_dir.join("seal.jcs")).map_err(|e| e.to_string())?,
+            seal_before
+        );
+        assert_eq!(
+            std::fs::read(seal_dir.join("authority.key")).map_err(|e| e.to_string())?,
+            key_before
+        );
+        assert!(!dir2.join("standalone.aifina").exists());
+        assert!(!dir2.join("standalone.aifina.keystore").exists());
+
+        // 3. Original DB #1 MUST still reopen cleanly in ACTIVE_WRITER mode!
+        let reopened1 = open_local_core(
+            dir1.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_test".to_owned(),
+            KeystoreUnlockCredential::os_vault(),
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        assert_eq!(authority_write_mode(&reopened1), "ACTIVE_WRITER");
+
+        let _ = shutdown_graceful(&reopened1, 2500).await;
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }

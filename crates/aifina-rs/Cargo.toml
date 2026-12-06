@@ -175,7 +175,7 @@ sqlcipher-src                = "=421.0.0"
 sea-query                    = "1.0.2"
 hkdf                         = "0.12"
 bip39                        = { version = "3.0.0", default-features = false, features = ["std", "zeroize"] }
-flutter_rust_bridge          = { version = "=2.13.0", default-features = false, features = ["rust-async", "thread-pool", "backtrace", "log"] }
+flutter_rust_bridge          = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "portable-atomic", "rust-async", "thread-pool", "backtrace", "log"] }
 tough                        = "0.24.0"
 semver                       = "1.0"
 url                          = "2.5"

@@ -1227,6 +1227,74 @@ async fn encrypted_vacuum_backup_excludes_retention_keyring_and_blocks_zip_slip(
         "failed restore MUST NOT overwrite existing working db.aifina.keystore"
     );
 
+    // Positive + Negative 5 (M5): Atomic whole-directory restore replaces an existing working
+    // installation cleanly (eliminating stale `-wal`/`-shm`), AND an I/O failure during restore
+    // leaves an existing working installation 100% untouched (zero partial replacement).
+    let live_wal = live_target.join("db.aifina-wal");
+    let live_shm = live_target.join("db.aifina-shm");
+    fs::write(&live_wal, b"STALE_OLD_WAL").map_err(|e| e.to_string())?;
+    fs::write(&live_shm, b"STALE_OLD_SHM").map_err(|e| e.to_string())?;
+
+    let replaced =
+        restore_and_verify_backup(&archive_path, &live_target, &dek).map_err(|e| e.to_string())?;
+    assert_eq!(replaced.restored_cas_blob_count, 1);
+    assert!(
+        !live_wal.exists() && !live_shm.exists(),
+        "atomic directory swap restore MUST eliminate stale -wal/-shm sidecars"
+    );
+    let (swapped_conn, _) = open_hardened_connection(
+        &replaced.restored_db_path,
+        &dek,
+        true,
+        SyncProfile::Normal,
+        DeviceProfile::Desktop,
+    )
+    .map_err(|e| e.to_string())?;
+    let swapped_amount: i64 = swapped_conn
+        .query_row("SELECT amount_minor FROM ledger WHERE id = 1;", [], |r| {
+            r.get(0)
+        })
+        .map_err(|e| e.to_string())?;
+    assert_eq!(swapped_amount, 500_000);
+    drop(swapped_conn);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let ro_parent = dir.join("readonly_parent");
+        let protected_target = ro_parent.join("working_install");
+        fs::create_dir_all(&protected_target).map_err(|e| e.to_string())?;
+        fs::write(protected_target.join("db.aifina"), b"ORIG_DB_V1").map_err(|e| e.to_string())?;
+        fs::write(protected_target.join("db.aifina.keystore"), b"ORIG_KS_V1")
+            .map_err(|e| e.to_string())?;
+        fs::write(protected_target.join("db.aifina-wal"), b"ORIG_WAL_V1")
+            .map_err(|e| e.to_string())?;
+
+        // Revoke write permission on parent so sibling staging/swap fails with I/O error.
+        fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o500))
+            .map_err(|e| e.to_string())?;
+        let io_err = restore_and_verify_backup(&archive_path, &protected_target, &dek);
+        fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+
+        assert!(
+            matches!(io_err, Err(BackupError::Io(_))),
+            "expected BackupError::Io when parent dir is read-only, got {io_err:?}"
+        );
+        assert_eq!(
+            fs::read(protected_target.join("db.aifina")).map_err(|e| e.to_string())?,
+            b"ORIG_DB_V1"
+        );
+        assert_eq!(
+            fs::read(protected_target.join("db.aifina.keystore")).map_err(|e| e.to_string())?,
+            b"ORIG_KS_V1"
+        );
+        assert_eq!(
+            fs::read(protected_target.join("db.aifina-wal")).map_err(|e| e.to_string())?,
+            b"ORIG_WAL_V1"
+        );
+    }
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

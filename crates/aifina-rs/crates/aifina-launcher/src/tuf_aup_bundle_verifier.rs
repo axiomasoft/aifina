@@ -13,8 +13,11 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TUF_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 use aifina_core::canonicalize_jcs_bytes;
 use futures_util::StreamExt;
@@ -39,9 +42,9 @@ pub const MIN_ROOT_KEY_COUNT: usize = 3;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TufTrustState {
-    /// Highest verified TUF `root` metadata version pinned on disk (`tuf_pinned_root.json`).
+    /// Highest verified TUF `root` metadata version pinned on disk inside `tuf_state.jcs.json`.
     pub pinned_root_version: u64,
-    /// Lowercase hex SHA-256 of the persisted `tuf_pinned_root.json` bytes.
+    /// Lowercase hex SHA-256 of the atomically co-persisted pinned root JSON bytes.
     pub pinned_root_sha256_hex: String,
     /// Highest verified TUF `timestamp` metadata version accepted so far (monotonic across restarts).
     pub last_seen_timestamp_version: u64,
@@ -50,8 +53,18 @@ pub struct TufTrustState {
     pub last_verified_target_version: Option<String>,
 }
 
-/// File-backed persistent TUF trust store rooted at `<state_dir>` (`tuf_state.jcs.json` +
-/// `tuf_pinned_root.json`). Prevents trust-root substitution and cross-restart rollback.
+/// Single-file atomic on-disk envelope binding [`TufTrustState`] and its exact pinned root JSON
+/// document together (`M1`: root metadata and its SHA-256 can never disagree across any crash).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedTufTrustStore {
+    state: TufTrustState,
+    pinned_root_json: String,
+}
+
+/// Single-file persistent TUF trust store rooted at `<state_dir>/tuf_state.jcs.json`.
+/// Persists both the pinned root JSON and monotonic state atomically in one file (write temp +
+/// fsync + atomic rename/link) so trust rotation can never leave a mismatched root/hash pair.
 pub struct TufTrustStore {
     state_dir: PathBuf,
 }
@@ -65,26 +78,21 @@ impl TufTrustStore {
         }
     }
 
-    /// Path to `<state_dir>/tuf_state.jcs.json`.
+    /// Path to the single atomic trust store file `<state_dir>/tuf_state.jcs.json`.
     #[must_use]
     pub fn state_path(&self) -> PathBuf {
         self.state_dir.join("tuf_state.jcs.json")
     }
 
-    /// Path to `<state_dir>/tuf_pinned_root.json`.
-    #[must_use]
-    pub fn pinned_root_path(&self) -> PathBuf {
-        self.state_dir.join("tuf_pinned_root.json")
-    }
-
     /// Returns `true` if a trust root has already been pinned in `state_dir`.
     #[must_use]
     pub fn is_pinned(&self) -> bool {
-        self.state_path().exists() || self.pinned_root_path().exists()
+        self.state_path().symlink_metadata().is_ok()
     }
 
     /// Pins an initial TUF root metadata document strictly ONCE (refuses to overwrite an existing
-    /// trust root). Enforces the full 4-role PureEdDSA Ed25519 + 2-of-3 root policy before writing.
+    /// trust root). Enforces the full 4-role PureEdDSA Ed25519 + 2-of-3 root policy and commits
+    /// both the pinned root and its state atomically in one file.
     pub fn pin_initial_root(
         &self,
         initial_root_json: &[u8],
@@ -94,6 +102,9 @@ impl TufTrustStore {
                 "trust root already pinned in state_dir; refusing trust root replacement".into(),
             ));
         }
+        let root_str = std::str::from_utf8(initial_root_json).map_err(|e| {
+            TufVerifyError::MetadataInvalid(format!("initial root JSON is not valid UTF-8: {e}"))
+        })?;
         let parsed: Signed<Root> = serde_json::from_slice(initial_root_json).map_err(|e| {
             TufVerifyError::MetadataInvalid(format!("invalid initial root JSON: {e}"))
         })?;
@@ -109,49 +120,52 @@ impl TufTrustStore {
             last_seen_timestamp_version: 0,
             last_verified_target_version: None,
         };
-        write_atomic_bytes(&self.pinned_root_path(), initial_root_json)?;
-        let state_bytes = canonicalize_jcs_bytes(&state)
+        let persisted = PersistedTufTrustStore {
+            state: state.clone(),
+            pinned_root_json: root_str.to_owned(),
+        };
+        let envelope_bytes = canonicalize_jcs_bytes(&persisted)
             .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
-        write_atomic_bytes(&self.state_path(), &state_bytes)?;
+        write_new_exclusive_atomic(&self.state_path(), &envelope_bytes)?;
         Ok(state)
     }
 
-    /// Loads the pinned trust root bytes and [`TufTrustState`], verifying SHA-256 tamper-evidence
-    /// and the full 4-role Ed25519 + 2-of-3 policy.
+    /// Loads the atomically co-persisted pinned trust root bytes and [`TufTrustState`], verifying
+    /// SHA-256 tamper-evidence and the full 4-role Ed25519 + 2-of-3 policy.
     pub fn load_pinned(&self) -> Result<(Vec<u8>, TufTrustState), TufVerifyError> {
-        let state_bytes = fs::read(self.state_path()).map_err(|e| {
+        let store_bytes = fs::read(self.state_path()).map_err(|e| {
             TufVerifyError::RootPolicyRejected(format!(
                 "TUF trust root not pinned (run `init-trust` first): {e}"
             ))
         })?;
-        let state: TufTrustState = serde_json::from_slice(&state_bytes).map_err(|e| {
-            TufVerifyError::MetadataInvalid(format!("corrupt tuf_state.jcs.json: {e}"))
-        })?;
-        let root_bytes = fs::read(self.pinned_root_path()).map_err(|e| {
-            TufVerifyError::RootPolicyRejected(format!("missing tuf_pinned_root.json: {e}"))
-        })?;
+        let persisted: PersistedTufTrustStore =
+            serde_json::from_slice(&store_bytes).map_err(|e| {
+                TufVerifyError::MetadataInvalid(format!("corrupt tuf_state.jcs.json: {e}"))
+            })?;
+        let root_bytes = persisted.pinned_root_json.into_bytes();
         let actual_sha = hex::encode(Sha256::digest(&root_bytes));
-        if actual_sha != state.pinned_root_sha256_hex {
+        if actual_sha != persisted.state.pinned_root_sha256_hex {
             return Err(TufVerifyError::RootPolicyRejected(
-                "pinned root SHA-256 mismatch against tuf_state.jcs.json".into(),
+                "pinned root SHA-256 mismatch inside tuf_state.jcs.json".into(),
             ));
         }
         let parsed: Signed<Root> = serde_json::from_slice(&root_bytes).map_err(|e| {
             TufVerifyError::MetadataInvalid(format!("corrupt pinned root JSON: {e}"))
         })?;
         validate_tuf_root_policy(&parsed.signed)?;
-        if parsed.signed.version.get() != state.pinned_root_version {
+        if parsed.signed.version.get() != persisted.state.pinned_root_version {
             return Err(TufVerifyError::RootPolicyRejected(format!(
                 "pinned root version {} != state {}",
                 parsed.signed.version.get(),
-                state.pinned_root_version
+                persisted.state.pinned_root_version
             )));
         }
-        Ok((root_bytes, state))
+        Ok((root_bytes, persisted.state))
     }
 
     /// Atomically advances and persists the verified rotated root metadata and monotonic timestamp
-    /// version after a verified TUF fetch.
+    /// version in ONE single-file write (`temp + fsync + rename + dir fsync`) after a verified TUF
+    /// fetch, guaranteeing root metadata and its hash can never diverge across a crash.
     pub fn record_verified_bundle(
         &self,
         bundle: &VerifiedAupBundle,
@@ -169,6 +183,9 @@ impl TufTrustStore {
                 bundle.verified_timestamp_version, prev_state.last_seen_timestamp_version
             )));
         }
+        let new_root_str = std::str::from_utf8(&bundle.verified_root_json).map_err(|e| {
+            TufVerifyError::MetadataInvalid(format!("rotated root JSON is not valid UTF-8: {e}"))
+        })?;
         let parsed_new_root: Signed<Root> = serde_json::from_slice(&bundle.verified_root_json)
             .map_err(|e| {
                 TufVerifyError::MetadataInvalid(format!("invalid rotated root JSON: {e}"))
@@ -187,12 +204,87 @@ impl TufTrustStore {
             last_seen_timestamp_version: bundle.verified_timestamp_version,
             last_verified_target_version: Some(bundle.target_version.clone()),
         };
-        write_atomic_bytes(&self.pinned_root_path(), &bundle.verified_root_json)?;
-        let state_bytes = canonicalize_jcs_bytes(&new_state)
+        let persisted = PersistedTufTrustStore {
+            state: new_state.clone(),
+            pinned_root_json: new_root_str.to_owned(),
+        };
+        let envelope_bytes = canonicalize_jcs_bytes(&persisted)
             .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
-        write_atomic_bytes(&self.state_path(), &state_bytes)?;
+        write_atomic_bytes(&self.state_path(), &envelope_bytes)?;
         Ok(new_state)
     }
+}
+
+fn unique_tmp_path(dest: &Path) -> PathBuf {
+    let n = TUF_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let name = dest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("tuf_state.jcs.json");
+    dest.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()))
+}
+
+fn write_new_exclusive_atomic(dest: &Path, bytes: &[u8]) -> Result<(), TufVerifyError> {
+    if let Some(parent) = dest.parent()
+        && !parent.exists()
+    {
+        fs::create_dir_all(parent).map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+    }
+    let tmp = unique_tmp_path(dest);
+    {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+        if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(TufVerifyError::MetadataInvalid(e.to_string()));
+        }
+    }
+    match fs::hard_link(&tmp, dest) {
+        Ok(()) => {
+            let _ = fs::remove_file(&tmp);
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&tmp);
+            return Err(TufVerifyError::RootPolicyRejected(
+                "trust root already pinned in state_dir; refusing trust root replacement".into(),
+            ));
+        }
+        Err(e) if e.kind() == ErrorKind::Unsupported => {
+            let _ = fs::remove_file(&tmp);
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dest)
+                .map_err(|err| {
+                    if err.kind() == ErrorKind::AlreadyExists {
+                        TufVerifyError::RootPolicyRejected(
+                            "trust root already pinned in state_dir; refusing trust root replacement"
+                                .into(),
+                        )
+                    } else {
+                        TufVerifyError::MetadataInvalid(err.to_string())
+                    }
+                })?;
+            f.write_all(bytes)
+                .and_then(|()| f.sync_all())
+                .map_err(|err| TufVerifyError::MetadataInvalid(err.to_string()))?;
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(TufVerifyError::MetadataInvalid(e.to_string()));
+        }
+    }
+    #[cfg(unix)]
+    if let Some(parent) = dest.parent()
+        && let Ok(dir) = File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 fn write_atomic_bytes(dest: &Path, bytes: &[u8]) -> Result<(), TufVerifyError> {
@@ -201,16 +293,23 @@ fn write_atomic_bytes(dest: &Path, bytes: &[u8]) -> Result<(), TufVerifyError> {
     {
         fs::create_dir_all(parent).map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
     }
-    let tmp = dest.with_extension("tmp");
+    let tmp = unique_tmp_path(dest);
     {
-        let mut f =
-            File::create(&tmp).map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
-        f.write_all(bytes)
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
             .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
-        f.sync_all()
-            .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+        if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(TufVerifyError::MetadataInvalid(e.to_string()));
+        }
     }
-    fs::rename(&tmp, dest).map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+    fs::rename(&tmp, dest).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        TufVerifyError::MetadataInvalid(e.to_string())
+    })?;
     #[cfg(unix)]
     if let Some(parent) = dest.parent()
         && let Ok(dir) = File::open(parent)
@@ -350,6 +449,14 @@ pub enum TufVerifyError {
         /// Actual byte length read.
         actual: u64,
     },
+    /// Re-hashed staging `.aup` archive digest did not match the TUF-verified SHA-256 (`B3`).
+    #[error("aifina.tuf.digest_mismatch: expected={expected}, actual={actual}")]
+    DigestMismatch {
+        /// Expected lowercase hex SHA-256 recorded at TUF verification time.
+        expected: String,
+        /// Actual SHA-256 computed from the opened archive descriptor at extraction time.
+        actual: String,
+    },
     /// Root threshold `< 2` or non-Ed25519 root key policy violation.
     #[error("aifina.tuf.root_policy_rejected: {0}")]
     RootPolicyRejected(String),
@@ -467,11 +574,12 @@ pub async fn verify_and_fetch_aup(
     {
         fs::create_dir_all(parent).map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
     }
-    let _ = fs::remove_file(staging_file);
+    let tmp_staging = unique_tmp_path(staging_file);
     let mut out = OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
-        .open(staging_file)
+        .open(&tmp_staging)
         .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
 
     let mut hasher = Sha256::new();
@@ -481,43 +589,72 @@ pub async fn verify_and_fetch_aup(
             Ok(b) => b,
             Err(e) => {
                 drop(out);
-                let _ = fs::remove_file(staging_file);
+                let _ = fs::remove_file(&tmp_staging);
                 return Err(TufVerifyError::MetadataInvalid(e.to_string()));
             }
         };
         hasher.update(&bytes);
         if let Err(e) = out.write_all(&bytes) {
             drop(out);
-            let _ = fs::remove_file(staging_file);
+            let _ = fs::remove_file(&tmp_staging);
             return Err(TufVerifyError::MetadataInvalid(e.to_string()));
         }
         written = written.saturating_add(bytes.len() as u64);
     }
     if let Err(e) = out.sync_all() {
         drop(out);
-        let _ = fs::remove_file(staging_file);
+        let _ = fs::remove_file(&tmp_staging);
         return Err(TufVerifyError::MetadataInvalid(e.to_string()));
     }
-    drop(out);
 
     if written != expected_len {
-        let _ = fs::remove_file(staging_file);
+        drop(out);
+        let _ = fs::remove_file(&tmp_staging);
         return Err(TufVerifyError::SizeMismatch {
             expected: expected_len,
             actual: written,
         });
     }
 
-    // Anti-Zip-Slip audit on all archive entries STRICTLY BEFORE extracting into Slot B.
-    if let Err(err) = audit_archive_paths_no_zip_slip(staging_file) {
-        let _ = fs::remove_file(staging_file);
+    let actual_sha256_hex = hex::encode(hasher.finalize());
+    let signed_sha256_hex = hex::encode(signed_target.hashes.sha256.as_ref());
+    if !actual_sha256_hex.eq_ignore_ascii_case(&signed_sha256_hex) {
+        drop(out);
+        let _ = fs::remove_file(&tmp_staging);
+        return Err(TufVerifyError::DigestMismatch {
+            expected: signed_sha256_hex,
+            actual: actual_sha256_hex,
+        });
+    }
+
+    // Anti-Zip-Slip audit on the exact open file descriptor STRICTLY BEFORE publishing staging_file.
+    if let Err(e) = out.seek(SeekFrom::Start(0)) {
+        drop(out);
+        let _ = fs::remove_file(&tmp_staging);
+        return Err(TufVerifyError::MetadataInvalid(e.to_string()));
+    }
+    if let Err(err) = audit_archive_reader_no_zip_slip(&mut out) {
+        drop(out);
+        let _ = fs::remove_file(&tmp_staging);
         return Err(err);
+    }
+    drop(out);
+
+    fs::rename(&tmp_staging, staging_file).map_err(|e| {
+        let _ = fs::remove_file(&tmp_staging);
+        TufVerifyError::MetadataInvalid(e.to_string())
+    })?;
+    #[cfg(unix)]
+    if let Some(parent) = staging_file.parent()
+        && let Ok(dir) = File::open(parent)
+    {
+        let _ = dir.sync_all();
     }
 
     Ok(VerifiedAupBundle {
         target_name: target_rel_path.to_owned(),
         target_version: signed_version.to_string(),
-        sha256_hex: hex::encode(hasher.finalize()),
+        sha256_hex: actual_sha256_hex,
         size_bytes: written,
         verified_root_version: root_signed.version.get(),
         verified_root_json,
@@ -526,13 +663,12 @@ pub async fn verify_and_fetch_aup(
     })
 }
 
-/// Audits every entry in a ZIP `.aup` bundle against Zip-Slip traversal, symlinks, backslashes,
-/// NUL bytes, and absolute paths strictly before extraction.
-pub fn audit_archive_paths_no_zip_slip(archive_path: &Path) -> Result<(), TufVerifyError> {
-    let file =
-        File::open(archive_path).map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+/// Audits every entry in a ZIP `.aup` bundle from an already-opened seekable reader against
+/// Zip-Slip traversal, symlinks, backslashes, NUL bytes, and absolute paths strictly before
+/// extraction (eliminating open-then-reopen TOCTOU races).
+pub fn audit_archive_reader_no_zip_slip<R: Read + Seek>(reader: R) -> Result<(), TufVerifyError> {
     let mut zip =
-        zip::ZipArchive::new(file).map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+        zip::ZipArchive::new(reader).map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
     for i in 0..zip.len() {
         let entry = zip
             .by_index(i)
@@ -561,4 +697,12 @@ pub fn audit_archive_paths_no_zip_slip(archive_path: &Path) -> Result<(), TufVer
         }
     }
     Ok(())
+}
+
+/// Audits every entry in a ZIP `.aup` bundle against Zip-Slip traversal, symlinks, backslashes,
+/// NUL bytes, and absolute paths strictly before extraction.
+pub fn audit_archive_paths_no_zip_slip(archive_path: &Path) -> Result<(), TufVerifyError> {
+    let file =
+        File::open(archive_path).map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+    audit_archive_reader_no_zip_slip(file)
 }

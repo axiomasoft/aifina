@@ -408,8 +408,8 @@ void main() {
     await sealDir.create(recursive: true);
 
     try {
-      await AifinaRustLib.init(libraryPath: libPath);
-      expect(AifinaRustLib.initialized, isTrue);
+      await initAifinaRustLib(libraryPath: libPath);
+      expect(isAifinaRustLibInitialized, isTrue);
 
       const String orgId = 'org_01J9Z8K4M2N6P8Q0R2S4T6V8W0';
       const String userPassword = 'FlutterNativeUserPass#2026!';
@@ -444,7 +444,7 @@ void main() {
       expect(r1.idempotencyReplayed, isFalse);
       expect(r1.newVersion, 1);
 
-      // 3. Render real zero-copy PDF/A bytes over C-ABI.
+      // 3. Render real zero-copy PDF/A bytes & round-trip CAS attachment via FRB v2 CST+DCO.
       final ({BinaryDocumentMeta meta, Uint8List bytes}) pdf = await transport.renderDocumentPdfA(
         templateId: 'upd_970',
         documentId: 'doc_01J9Z8K4M2N6P8Q0R2S4T6V8W0',
@@ -452,6 +452,34 @@ void main() {
       );
       expect(pdf.meta.mimeType, 'application/pdf');
       expect(pdf.bytes.length, greaterThan(10));
+
+      final String vaultUri = await init.invoker.storeAttachmentBytes(
+        pdf.bytes,
+        contentType: 'application/pdf',
+        idempotencyKey: 'idem_flutter_cas_000000000001',
+      );
+      expect(vaultUri, startsWith('vault://sha256/'));
+      final Uint8List loadedBytes = await transport.loadAttachmentBytes(vaultUri);
+      expect(loadedBytes, pdf.bytes);
+
+      // M3 over FRB v2: same idempotencyKey + payload with DIFFERENT expectedVersion -> 409!
+      await expectLater(
+        () => transport.dispatchCommand(
+          const CommandEnvelope(
+            cmdId: 'cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W8',
+            idempotencyKey: 'idem_flutter_e2e_000000000001',
+            orgId: orgId,
+            commandType: 'ledger.post_manual_memo',
+            payloadJcs: '{"amount":{"currency":"JPY","minor":"100"}}',
+            expectedVersion: 5,
+          ),
+        ),
+        throwsA(
+          isA<ProblemDetails>()
+              .having((ProblemDetails p) => p.status, 'status', 409)
+              .having((ProblemDetails p) => p.code, 'code', 'aifina.idempotency.payload_mismatch'),
+        ),
+      );
 
       // 4. Suspend, resume, and graceful WAL shutdown via real Rust C-ABI.
       final ShutdownReport? sus = await transport.suspendStorage();

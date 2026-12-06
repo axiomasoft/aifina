@@ -14,9 +14,12 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SEAL_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -134,6 +137,9 @@ pub enum AuthorityAnchorError {
     /// External `seal.jcs` path illegally resides inside the database directory.
     #[error("authority seal.jcs must reside strictly outside DB directory")]
     SealInsideDbDirectory,
+    /// External `seal.jcs` already exists at target path; refusing to overwrite an existing anchor.
+    #[error("authority seal.jcs already exists at target path")]
+    SealAlreadyExists,
     /// Ed25519 signature verification failed (tampered or forged `seal.jcs`).
     #[error("authority seal.jcs Ed25519 signature invalid")]
     InvalidSignature,
@@ -161,10 +167,64 @@ pub struct LocalAuthorityAnchor {
 }
 
 impl LocalAuthorityAnchor {
+    /// Validates that `seal_path` resides strictly outside `db_dir` without creating any
+    /// directories or files on disk.
+    pub fn validate_seal_outside_db_dir(
+        seal_path: &Path,
+        db_dir: &Path,
+    ) -> Result<(), AuthorityAnchorError> {
+        let canon_db = Self::resolve_path_lexically(db_dir)?;
+        let parent = seal_path
+            .parent()
+            .ok_or_else(|| AuthorityAnchorError::Io("seal path has no parent directory".into()))?;
+        let canon_parent = Self::resolve_path_lexically(parent)?;
+        if canon_parent.starts_with(&canon_db) {
+            return Err(AuthorityAnchorError::SealInsideDbDirectory);
+        }
+        Ok(())
+    }
+
+    fn resolve_path_lexically(path: &Path) -> Result<PathBuf, AuthorityAnchorError> {
+        if let Ok(canon) = fs::canonicalize(path) {
+            return Ok(canon);
+        }
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| AuthorityAnchorError::Io(e.to_string()))?
+                .join(path)
+        };
+        let mut existing = abs.as_path();
+        let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+        while !existing.exists() {
+            let Some(name) = existing.file_name() else {
+                break;
+            };
+            suffix.push(name.to_os_string());
+            let Some(parent) = existing.parent() else {
+                break;
+            };
+            existing = parent;
+        }
+        let mut resolved = fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
+        for seg in suffix.into_iter().rev() {
+            match Path::new(&seg).components().next() {
+                Some(Component::ParentDir) => {
+                    resolved.pop();
+                }
+                Some(Component::CurDir) => {}
+                _ => resolved.push(seg),
+            }
+        }
+        Ok(resolved)
+    }
+
     fn assert_seal_outside_db_dir(
         seal_path: &Path,
         db_dir: &Path,
     ) -> Result<(), AuthorityAnchorError> {
+        Self::validate_seal_outside_db_dir(seal_path, db_dir)?;
         let canon_db = fs::canonicalize(db_dir).unwrap_or_else(|_| db_dir.to_path_buf());
         let parent = seal_path
             .parent()
@@ -180,27 +240,85 @@ impl LocalAuthorityAnchor {
         Ok(())
     }
 
-    fn write_seal_atomic(
+    fn unique_tmp_path(path: &Path) -> PathBuf {
+        let n = SEAL_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("seal.jcs");
+        path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()))
+    }
+
+    fn write_new_file_with_perms(tmp: &Path, bytes: &[u8]) -> Result<(), AuthorityAnchorError> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(tmp)
+            .map_err(|e| AuthorityAnchorError::Io(e.to_string()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|e| AuthorityAnchorError::Io(e.to_string()))?;
+        }
+        f.write_all(bytes)
+            .map_err(|e| AuthorityAnchorError::Io(e.to_string()))?;
+        f.sync_all()
+            .map_err(|e| AuthorityAnchorError::Io(e.to_string()))?;
+        Ok(())
+    }
+
+    fn write_seal_new_exclusive(
         path: &Path,
         seal: &SignedAuthoritySeal,
     ) -> Result<(), AuthorityAnchorError> {
+        if path.symlink_metadata().is_ok() {
+            return Err(AuthorityAnchorError::SealAlreadyExists);
+        }
         let bytes = canonicalize_jcs_bytes(seal)
             .map_err(|e| AuthorityAnchorError::Serialization(e.to_string()))?;
-        let tmp = path.with_extension("jcs.tmp");
-        {
-            let mut f = File::create(&tmp).map_err(|e| AuthorityAnchorError::Io(e.to_string()))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                f.set_permissions(fs::Permissions::from_mode(0o600))
-                    .map_err(|e| AuthorityAnchorError::Io(e.to_string()))?;
-            }
-            f.write_all(&bytes)
-                .map_err(|e| AuthorityAnchorError::Io(e.to_string()))?;
-            f.sync_all()
-                .map_err(|e| AuthorityAnchorError::Io(e.to_string()))?;
+        let tmp = Self::unique_tmp_path(path);
+        if let Err(e) = Self::write_new_file_with_perms(&tmp, &bytes) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
         }
-        fs::rename(&tmp, path).map_err(|e| AuthorityAnchorError::Io(e.to_string()))?;
+        match fs::hard_link(&tmp, path) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&tmp);
+                return Err(AuthorityAnchorError::SealAlreadyExists);
+            }
+            Err(e) if e.kind() == ErrorKind::Unsupported => {
+                let _ = fs::remove_file(&tmp);
+                let mut f = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .map_err(|err| {
+                        if err.kind() == ErrorKind::AlreadyExists {
+                            AuthorityAnchorError::SealAlreadyExists
+                        } else {
+                            AuthorityAnchorError::Io(err.to_string())
+                        }
+                    })?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    f.set_permissions(fs::Permissions::from_mode(0o600))
+                        .map_err(|err| AuthorityAnchorError::Io(err.to_string()))?;
+                }
+                f.write_all(&bytes)
+                    .map_err(|err| AuthorityAnchorError::Io(err.to_string()))?;
+                f.sync_all()
+                    .map_err(|err| AuthorityAnchorError::Io(err.to_string()))?;
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(AuthorityAnchorError::Io(e.to_string()));
+            }
+        }
         #[cfg(unix)]
         if let Some(parent) = path.parent()
             && let Ok(dir) = File::open(parent)
@@ -210,7 +328,32 @@ impl LocalAuthorityAnchor {
         Ok(())
     }
 
-    /// Initializes and persists a fresh signed external `seal.jcs` strictly outside `db_dir`.
+    fn write_seal_atomic(
+        path: &Path,
+        seal: &SignedAuthoritySeal,
+    ) -> Result<(), AuthorityAnchorError> {
+        let bytes = canonicalize_jcs_bytes(seal)
+            .map_err(|e| AuthorityAnchorError::Serialization(e.to_string()))?;
+        let tmp = Self::unique_tmp_path(path);
+        if let Err(e) = Self::write_new_file_with_perms(&tmp, &bytes) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+        fs::rename(&tmp, path).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            AuthorityAnchorError::Io(e.to_string())
+        })?;
+        #[cfg(unix)]
+        if let Some(parent) = path.parent()
+            && let Ok(dir) = File::open(parent)
+        {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    }
+
+    /// Initializes and persists a fresh signed external `seal.jcs` strictly outside `db_dir`,
+    /// failing closed with [`AuthorityAnchorError::SealAlreadyExists`] if a seal file already exists.
     pub fn initialize_new(
         seal_path: PathBuf,
         db_dir: &Path,
@@ -219,7 +362,7 @@ impl LocalAuthorityAnchor {
     ) -> Result<Self, AuthorityAnchorError> {
         Self::assert_seal_outside_db_dir(&seal_path, db_dir)?;
         let signed = SignedAuthoritySeal::sign(payload, signing_key)?;
-        Self::write_seal_atomic(&seal_path, &signed)?;
+        Self::write_seal_new_exclusive(&seal_path, &signed)?;
         Ok(Self {
             seal_path,
             verifying_key: signing_key.verifying_key(),
@@ -374,6 +517,14 @@ impl LocalAuthorityAnchor {
         Self::write_seal_atomic(&self.seal_path, &signed)?;
         self.last_verified_seal = signed;
         Ok(())
+    }
+
+    /// Immediately fences this live anchor into [`InstanceWriteMode::ClonedInstanceReadOnly`]
+    /// when a write-ahead `seal.jcs` advance succeeded but the subsequent SQLite `COMMIT;` failed,
+    /// ensuring subsequent in-process writes fail closed with HTTP `423` just like a post-crash reopen.
+    pub fn fence_after_commit_failure(&mut self, reason: impl Into<String>) {
+        self.mode = InstanceWriteMode::ClonedInstanceReadOnly;
+        self.mismatch_reason = Some(reason.into());
     }
 
     /// Transitions from `CLONED_INSTANCE_READ_ONLY` into `FENCED_RECONCILIATION_MODE` for DR recovery.

@@ -24,7 +24,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::storage_safety_gate::{StorageSafetyGate, StorageSafetyGuard};
+use crate::storage_safety_gate::{StorageSafetyGate, StorageSafetyGuard, canonicalize_db_path};
 
 /// SQLite `PRAGMA synchronous` durability profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,27 +146,13 @@ pub fn verify_foreign_keys_barrier(conn: &Connection) -> Result<(), SqliteOpenEr
     Ok(())
 }
 
-/// Opens a hardened `sqlite3mc 2.7.1` connection strictly enforcing `StorageSafetyGate`,
-/// `sqlite3_key_v2`, and all 3 fail-closed barriers before returning.
-pub fn open_hardened_connection(
+fn open_hardened_connection_unlocked(
     path: &Path,
     dek: &Zeroizing<[u8; 32]>,
     read_only: bool,
     sync_profile: SyncProfile,
     device_profile: DeviceProfile,
-) -> Result<(Connection, Option<StorageSafetyGuard>), SqliteOpenError> {
-    // MANDATORY GATE: Execute StorageSafetyGate strictly BEFORE touching SQLite.
-    let lock_guard = if read_only {
-        let _ = StorageSafetyGate::check(path, false)
-            .map_err(|e| SqliteOpenError::UnsafeFs(e.to_string()))?;
-        None
-    } else {
-        Some(
-            StorageSafetyGate::check(path, true)
-                .map_err(|e| SqliteOpenError::UnsafeFs(e.to_string()))?,
-        )
-    };
-
+) -> Result<Connection, SqliteOpenError> {
     let flags = if read_only {
         OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -280,7 +266,83 @@ pub fn open_hardened_connection(
 
     verify_foreign_keys_barrier(&conn)?;
 
+    Ok(conn)
+}
+
+/// Opens a hardened `sqlite3mc 2.7.1` connection strictly enforcing `StorageSafetyGate`,
+/// `sqlite3_key_v2`, and all 3 fail-closed barriers before returning.
+pub fn open_hardened_connection(
+    path: &Path,
+    dek: &Zeroizing<[u8; 32]>,
+    read_only: bool,
+    sync_profile: SyncProfile,
+    device_profile: DeviceProfile,
+) -> Result<(Connection, Option<StorageSafetyGuard>), SqliteOpenError> {
+    // MANDATORY GATE: Execute StorageSafetyGate strictly BEFORE touching SQLite.
+    let lock_guard = if read_only {
+        let _ = StorageSafetyGate::check(path, false)
+            .map_err(|e| SqliteOpenError::UnsafeFs(e.to_string()))?;
+        None
+    } else {
+        Some(
+            StorageSafetyGate::check(path, true)
+                .map_err(|e| SqliteOpenError::UnsafeFs(e.to_string()))?,
+        )
+    };
+
+    let conn =
+        open_hardened_connection_unlocked(path, dek, read_only, sync_profile, device_profile)?;
     Ok((conn, lock_guard))
+}
+
+/// Runs `PRAGMA wal_checkpoint(TRUNCATE);` on an encrypted `sqlite3mc` database while the caller
+/// continuously holds its exclusive [`StorageSafetyGuard`], guaranteeing a self-contained main
+/// database file with zero remaining WAL frames without releasing `.aifina.lock`.
+pub fn checkpoint_wal_truncate_with_lock(
+    path: &Path,
+    dek: &Zeroizing<[u8; 32]>,
+    lock_guard: &StorageSafetyGuard,
+) -> Result<WalShutdownReport, SqliteOpenError> {
+    if !lock_guard.report().exclusive_lock_acquired {
+        return Err(SqliteOpenError::UnsafeFs(
+            "exclusive StorageSafetyGuard required for WAL truncate checkpoint".to_owned(),
+        ));
+    }
+    let canonical =
+        canonicalize_db_path(path).map_err(|e| SqliteOpenError::UnsafeFs(e.to_string()))?;
+    if canonical != lock_guard.canonical_db_path() {
+        return Err(SqliteOpenError::UnsafeFs(format!(
+            "lock guard path '{}' does not match target '{}'",
+            lock_guard.canonical_db_path().display(),
+            canonical.display()
+        )));
+    }
+    let conn = open_hardened_connection_unlocked(
+        path,
+        dek,
+        false,
+        SyncProfile::Normal,
+        DeviceProfile::Desktop,
+    )?;
+    let (busy, log, checkpointed): (i64, i64, i64) = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
+    drop(conn);
+    if busy != 0 || log != checkpointed {
+        return Err(SqliteOpenError::WalCheckpointIncomplete {
+            busy,
+            log,
+            checkpointed,
+        });
+    }
+    Ok(WalShutdownReport {
+        busy,
+        log,
+        checkpointed,
+        open_connections: 0,
+    })
 }
 
 type GuardedWriterConn = (Connection, Option<StorageSafetyGuard>);

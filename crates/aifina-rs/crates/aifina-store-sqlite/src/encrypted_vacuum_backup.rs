@@ -22,11 +22,118 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static RESTORE_STAGING_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-struct StagingDirGuard(PathBuf);
+struct StagingDirGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl StagingDirGuard {
+    const fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    const fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
 
 impl Drop for StagingDirGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if self.armed {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn sync_dir_best_effort(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// Atomically publishes a fully staged & verified sibling directory onto `target_dir` so a
+/// working installation can NEVER be left with a partially replaced `(db, keystore, wal)` set.
+///
+/// - If `target_dir` does not yet exist: single atomic `rename(staging_dir, target_dir)`.
+/// - If `target_dir` already exists:
+///   - On Linux/macOS: single atomic kernel `RENAME_EXCHANGE` (`renameat2` / `renamex_np`),
+///     swapping the complete verified tree in one syscall and removing the swapped-out old tree.
+///   - Fallback (Windows or filesystems lacking `RENAME_EXCHANGE`): rename `target_dir` aside to a
+///     unique sibling, rename `staging_dir -> target_dir`, and immediately roll back
+///     `old_dir -> target_dir` if the second rename fails.
+fn publish_staged_dir_atomic(
+    staging_guard: &mut StagingDirGuard,
+    staging_parent: &Path,
+    target_dir: &Path,
+) -> Result<(), BackupError> {
+    let staging_dir = staging_guard.path.clone();
+    if target_dir.symlink_metadata().is_err() {
+        fs::rename(&staging_dir, target_dir).map_err(|e| BackupError::Io(e.to_string()))?;
+        staging_guard.disarm();
+        sync_dir_best_effort(staging_parent);
+        return Ok(());
+    }
+
+    let target_meta =
+        fs::symlink_metadata(target_dir).map_err(|e| BackupError::Io(e.to_string()))?;
+    if target_meta.file_type().is_symlink() || !target_meta.is_dir() {
+        return Err(BackupError::Io(format!(
+            "refusing atomic restore over non-directory target '{}'",
+            target_dir.display()
+        )));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        use rustix::io::Errno;
+        match renameat_with(CWD, &staging_dir, CWD, target_dir, RenameFlags::EXCHANGE) {
+            Ok(()) => {
+                // `target_dir` now atomically points to the complete verified restore (zero stale
+                // `-wal`/`-shm`), and `staging_dir` points to the displaced old directory which
+                // `staging_guard` removes on drop.
+                sync_dir_best_effort(staging_parent);
+                return Ok(());
+            }
+            Err(Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP) => {
+                // Filesystem does not support RENAME_EXCHANGE; fall through to rollback-safe swap.
+            }
+            Err(err) => {
+                return Err(BackupError::Io(format!(
+                    "atomic RENAME_EXCHANGE failed (working installation untouched): {err}"
+                )));
+            }
+        }
+    }
+
+    let old_dir = staging_parent.join(format!(
+        ".aifina_restore_prev_{}_{}",
+        std::process::id(),
+        RESTORE_STAGING_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::rename(target_dir, &old_dir).map_err(|e| {
+        BackupError::Io(format!(
+            "failed moving existing installation aside (untouched): {e}"
+        ))
+    })?;
+    match fs::rename(&staging_dir, target_dir) {
+        Ok(()) => {
+            staging_guard.disarm();
+            sync_dir_best_effort(staging_parent);
+            let _ = fs::remove_dir_all(&old_dir);
+            sync_dir_best_effort(staging_parent);
+            Ok(())
+        }
+        Err(pub_err) => {
+            let _ = fs::rename(&old_dir, target_dir);
+            sync_dir_best_effort(staging_parent);
+            Err(BackupError::Io(format!(
+                "atomic restore publication failed (original installation rolled back): {pub_err}"
+            )))
+        }
     }
 }
 
@@ -591,8 +698,15 @@ pub fn restore_and_verify_backup(
         }
     }
 
-    // PASS 3: Stage ONLY verified manifest entries into a private temporary directory and verify
-    // `db.aifina` decryption + `PRAGMA quick_check` strictly BEFORE mutating `target_dir`.
+    // PASS 3: Stage ALL verified manifest entries into an isolated sibling directory on the same
+    // filesystem and verify `db.aifina` decryption + `PRAGMA quick_check` strictly BEFORE touching
+    // `target_dir` (M5: zero partial replacement on any I/O or verification error).
+    if target_dir.file_name().is_none() {
+        return Err(BackupError::Io(format!(
+            "restore target_dir '{}' must have a valid directory name for atomic publication",
+            target_dir.display()
+        )));
+    }
     let staging_parent = target_dir
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -604,7 +718,7 @@ pub fn restore_and_verify_backup(
         RESTORE_STAGING_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(&staging_dir).map_err(|e| BackupError::Io(e.to_string()))?;
-    let _staging_guard = StagingDirGuard(staging_dir.clone());
+    let mut staging_guard = StagingDirGuard::new(staging_dir.clone());
 
     let mut verified_files: Vec<(&str, &[u8])> = Vec::with_capacity(manifest.entries.len() + 1);
     verified_files.push(("backup-manifest.jcs.json", manifest_bytes.as_slice()));
@@ -615,31 +729,30 @@ pub fn restore_and_verify_backup(
         verified_files.push((rel_path.as_str(), data.as_slice()));
     }
 
-    let staged_db_path = staging_dir.join("db.aifina");
-    let db_data = entry_map
-        .get("db.aifina")
-        .ok_or_else(|| BackupError::ManifestInvalid("missing db.aifina".into()))?;
-    write_file_atomic(&staged_db_path, db_data)?;
+    for (rel_path, data) in &verified_files {
+        let staged_dest = staging_dir.join(rel_path);
+        write_file_atomic(&staged_dest, data)?;
+    }
 
+    let staged_db_path = staging_dir.join("db.aifina");
     // Fail-closed key & integrity check in isolated staging dir BEFORE touching `target_dir`.
     verify_encrypted_db_file(&staged_db_path, backup_dek)?;
 
-    // PASS 4: All cryptographic, manifest, and SQLite quick_check barriers passed -> atomically
-    // commit verified files into `target_dir` and clear any stale WAL/SHM sidecars of `db.aifina`.
-    fs::create_dir_all(target_dir).map_err(|e| BackupError::Io(e.to_string()))?;
-    for (rel_path, data) in &verified_files {
-        let dest = target_dir.join(rel_path);
-        write_file_atomic(&dest, data)?;
-    }
+    // Ensure the staged directory contains ZERO stale `-wal` or `-shm` sidecars before publication.
+    let mut staged_wal = staged_db_path.as_os_str().to_os_string();
+    staged_wal.push("-wal");
+    let _ = fs::remove_file(PathBuf::from(staged_wal));
+    let mut staged_shm = staged_db_path.as_os_str().to_os_string();
+    staged_shm.push("-shm");
+    let _ = fs::remove_file(PathBuf::from(staged_shm));
+    sync_dir_best_effort(&staging_dir);
+
+    // PASS 4: All cryptographic, manifest, staging, and SQLite quick_check barriers passed ->
+    // atomically publish the complete staged directory onto `target_dir` in one directory swap
+    // (`RENAME_EXCHANGE` on Linux/macOS, or rename-aside + automatic rollback fallback).
+    publish_staged_dir_atomic(&mut staging_guard, staging_parent, target_dir)?;
 
     let restored_db_path = target_dir.join("db.aifina");
-    let mut wal_os = restored_db_path.as_os_str().to_os_string();
-    wal_os.push("-wal");
-    let _ = fs::remove_file(PathBuf::from(wal_os));
-    let mut shm_os = restored_db_path.as_os_str().to_os_string();
-    shm_os.push("-shm");
-    let _ = fs::remove_file(PathBuf::from(shm_os));
-
     let restored_keystore_path = target_dir.join("db.aifina.keystore");
 
     Ok(RestoredBackupInfo {

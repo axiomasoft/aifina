@@ -7,8 +7,18 @@
 
 pub mod api;
 pub(crate) mod core;
-#[allow(unsafe_code, clippy::all, missing_docs, unreachable_pub)]
+#[allow(
+    unsafe_code,
+    clippy::all,
+    clippy::undocumented_unsafe_blocks,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    missing_docs,
+    unreachable_pub
+)]
 mod frb_generated;
+pub mod runtime;
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-client-bridge";

@@ -10,6 +10,9 @@ environment:
 dependencies:
   aifina_contracts: any
   code_assets: ^2.2.0
-  ffi: ^2.2.0
+  flutter_rust_bridge: 2.13.0
   flutter_rust_bridge_hooks: ^2.13.0
   hooks: ^2.2.0
+
+dev_dependencies:
+  ffigen: ^20.0.0

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use aifina_core::PrefixedUlid;
 use aifina_launcher::slot_ab_coordinator::{
     LauncherError, LauncherUpdateMode, SlotAbCoordinator, WATCHDOG_TIMEOUT, detect_update_mode,
 };
@@ -13,6 +14,14 @@ use aifina_launcher::tuf_aup_bundle_verifier::{
     MAX_ONLINE_TIMESTAMP_TTL_SECS, TufClockMode, TufTrustStore, verify_and_fetch_aup,
 };
 use url::Url;
+
+struct StagingCleanupGuard(PathBuf);
+
+impl Drop for StagingCleanupGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
@@ -185,7 +194,16 @@ async fn run_apply_update(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    let staging_aup = state_dir.join("staging").join("candidate.aup");
+    let Ok(staging_id) = PrefixedUlid::generate("stg") else {
+        eprintln!("failed to generate unique staging identifier");
+        return ExitCode::from(1);
+    };
+    let staging_aup = state_dir.join("staging").join(format!(
+        "candidate_{}_{}.aup",
+        std::process::id(),
+        staging_id.as_str()
+    ));
+    let _staging_cleanup = StagingCleanupGuard(staging_aup.clone());
     let verified = match verify_and_fetch_aup(
         &pinned_root_bytes,
         metadata_url,

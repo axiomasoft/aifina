@@ -6,15 +6,19 @@ import 'dart:typed_data';
 
 import 'package:aifina_contracts/aifina_contracts.dart';
 
-export 'src/rust/aifina_rust_lib.dart'
+export 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart'
+    show ExternalLibrary;
+export 'src/frb_native_invoker.dart'
     show
-        AifinaRustLib,
         FrbNativeRustBridgeInvoker,
         InitializedNativeCoreResult,
         KeystoreUnlockCredential,
         MasterPasswordUnlockCredential,
         OsVaultUnlockCredential,
-        RecoveryMnemonicUnlockCredential;
+        RecoveryMnemonicUnlockCredential,
+        initAifinaRustLib,
+        isAifinaRustLibInitialized;
+export 'src/rust/frb_generated.dart' show AifinaRustLib;
 
 /// Exception representing a Rust panic cleanly contained by `CatchUnwindWithBacktrace` (`panic = "unwind"`).
 final class RustPanicContainedException implements Exception {
