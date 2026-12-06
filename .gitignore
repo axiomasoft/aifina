@@ -5,3 +5,4 @@ plans/
 build/
 node_modules/
 apps/aifina-web/dist/
+crates/aifina-rs/crates/aifina-xml-xsd/vendor/libxml2-2.15.4/
