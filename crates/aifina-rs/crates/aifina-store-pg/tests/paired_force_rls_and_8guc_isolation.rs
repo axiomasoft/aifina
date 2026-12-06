@@ -155,14 +155,16 @@ async fn bootstrap_db(pg: &TestPg19) -> Result<PgPool, String> {
     apply_control_plane_migrations(&su)
         .await
         .map_err(|e| format!("cp migrations: {e}"))?;
-    sqlx::raw_sql(AssertSqlSafe(DATA_PLANE_IDEMPOTENCY_DDL_SQL.to_owned()))
-        .execute(&su)
-        .await
-        .map_err(|e| format!("dp idemp ddl: {e}"))?;
+    // Run FRESH generated 0003 DDL BEFORE DATA_PLANE_IDEMPOTENCY_DDL_SQL so `cmd_receipt`
+    // is created strictly by `aifina-schema-gen` (Regression: Major 3).
     sqlx::raw_sql(AssertSqlSafe(PG19_SDK_BASELINE_TABLES_RLS_SQL.to_owned()))
         .execute(&su)
         .await
         .map_err(|e| format!("0003 migration: {e}"))?;
+    sqlx::raw_sql(AssertSqlSafe(DATA_PLANE_IDEMPOTENCY_DDL_SQL.to_owned()))
+        .execute(&su)
+        .await
+        .map_err(|e| format!("dp idemp ddl: {e}"))?;
     Ok(su)
 }
 
@@ -408,6 +410,40 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
         },
     );
 
+    let auditor_session_id = SessionId::generate();
+    api_state.register_bearer_session(
+        "tok_alpha_auditor",
+        BearerSession {
+            tenant_id: ten_id.clone(),
+            org_id: org_alpha.clone(),
+            actor_id: act_alpha.clone(),
+            actor_kind: ActorKind::Human,
+            session_id: auditor_session_id,
+            active_role_id: "builtin.auditor".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: false,
+        },
+    );
+    let sandbox_session_id = SessionId::generate();
+    api_state.set_session_sandbox(&sandbox_session_id, true);
+    api_state.register_bearer_session(
+        "tok_alpha_sandbox",
+        BearerSession {
+            tenant_id: ten_id.clone(),
+            org_id: org_alpha.clone(),
+            actor_id: act_alpha.clone(),
+            actor_kind: ActorKind::Human,
+            session_id: sandbox_session_id,
+            active_role_id: "builtin.owner".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: true,
+        },
+    );
+
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;
@@ -417,97 +453,231 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
         let _ = axum::serve(listener, app).await;
     });
 
-    // 2. Launch 64 concurrent live HTTP flows mixing reads, valid writes, intentional rollbacks,
-    //    cross-org write attacks (403 aifina.security.rls_violation), and statement_timeout aborts!
+    // Regression (Major 10): Production router MUST NOT expose `/api/v1/tenancy/rls-probe`!
+    let (st_probe_get, _) = send_http(
+        addr,
+        Method::GET,
+        "/api/v1/tenancy/rls-probe",
+        "tok_alpha_dir1_plain",
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        st_probe_get,
+        StatusCode::NOT_FOUND,
+        "production router must not mount GET /api/v1/tenancy/rls-probe"
+    );
+
+    // Regression (Blocker 2): Authenticated `builtin.auditor` can read via HTTP (200 OK)
+    // but CANNOT write via HTTP (rejected by FORCE RLS 42501 -> 403 Forbidden)!
+    let (st_aud_read, _) = send_http(
+        addr,
+        Method::GET,
+        "/api/v1/org/current",
+        "tok_alpha_auditor",
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st_aud_read, StatusCode::OK);
+    let aud_write_key = "p22_auditor_write_blocked_0001234";
+    let (st_aud_write, val_aud_write) = send_http(
+        addr,
+        Method::POST,
+        "/api/v1/ledger/manual-operations",
+        "tok_alpha_auditor",
+        Some(aud_write_key),
+        Some(json!({ "bookCode": "RSBU" })),
+    )
+    .await?;
+    assert_eq!(
+        st_aud_write,
+        StatusCode::FORBIDDEN,
+        "builtin.auditor HTTP write must be rejected with 403: {val_aud_write}"
+    );
+    assert_eq!(
+        val_aud_write["code"].as_str(),
+        Some("aifina.security.rls_violation")
+    );
+
+    // Regression (Major 2): Verified sandbox session MUST NOT claim a production `cmd_receipt`!
+    let sb_write_key = "p22_sandbox_receipt_denied_000123";
+    let (st_sb_write, val_sb_write) = send_http(
+        addr,
+        Method::POST,
+        "/api/v1/ledger/manual-operations",
+        "tok_alpha_sandbox",
+        Some(sb_write_key),
+        Some(json!({ "bookCode": "RSBU" })),
+    )
+    .await?;
+    assert_eq!(
+        st_sb_write,
+        StatusCode::FORBIDDEN,
+        "sandbox HTTP write must be rejected at TX1 receipt claim: {val_sb_write}"
+    );
+    let sb_receipt_cnt: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM public.cmd_receipt WHERE idempotency_key = $1")
+            .bind(sb_write_key)
+            .fetch_one(&su)
+            .await
+            .map_err(|e| e.to_string())?;
+    assert_eq!(
+        sb_receipt_cnt, 0,
+        "sandbox request must leave 0 production cmd_receipt rows"
+    );
+
+    // 2. Launch 64 concurrent live HTTP + TenantTx flows mixing production reads/writes on fresh
+    //    generated `cmd_receipt`, intentional ROLLBACKs, statement_timeout aborts, and cross-org attacks!
     let mut handles = Vec::with_capacity(64);
     for idx in 0..64usize {
         let org_a_str = org_alpha.to_string();
         let org_b_str = org_beta.to_string();
+        let ten_str = ten_id.to_string();
+        let act_a_str = act_alpha.to_string();
+        let act_b_str = act_beta.to_string();
+        let pool_c = rt_pool.clone();
         handles.push(tokio::spawn(async move {
             match idx % 4 {
                 0 => {
-                    // Org_Alpha read (Dir_1 only, read_sensitive = false): MUST see 0 Beta rows, 0 Dir_2, 0 Secret!
+                    // Production HTTP read for Org_Alpha + TenantTx verification of Dir_1 & non-sensitive scope
                     let (st, val) = send_http(
                         addr,
                         Method::GET,
-                        "/api/v1/tenancy/rls-probe",
+                        "/api/v1/org/current",
                         "tok_alpha_dir1_plain",
                         None,
                         None,
                     )
                     .await?;
-                    assert_eq!(st, StatusCode::OK, "flow {idx} alpha read failed: {val}");
-                    let probe = &val["data"]["rlsProbe"];
-                    assert_eq!(probe["observedGucOrgId"].as_str(), Some(org_a_str.as_str()));
-                    let dirs = probe["directions"].as_array().ok_or("missing directions")?;
-                    assert_eq!(dirs.len(), 1, "Alpha dir1 session must see only Dir_1");
-                    assert_eq!(dirs[0]["id"].as_str(), Some(dir_1));
-                    let arts = probe["articles"].as_array().ok_or("missing articles")?;
+                    assert_eq!(st, StatusCode::OK, "flow {idx} alpha HTTP read failed: {val}");
+                    assert_eq!(val["data"]["orgId"].as_str(), Some(org_a_str.as_str()));
+                    assert_eq!(val["data"]["orgVisible"].as_bool(), Some(true));
+
+                    let mut tx = TenantTx::begin(
+                        &pool_c,
+                        TenantTxPrologue::read(TenantPrologueCtx {
+                            tenant_id: ten_str,
+                            org_id: org_a_str.clone(),
+                            actor_id: act_a_str,
+                            active_persona: "primary_accountant".to_owned(),
+                            visible_direction_ids: dir_1.to_owned(),
+                            read_sensitive: false,
+                            sandbox: false,
+                            placement_epoch: 1,
+                        }),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    let dirs: Vec<(String, String)> =
+                        sqlx::query_as("SELECT id, org_id FROM public.ref_direction ORDER BY id")
+                            .fetch_all(tx.conn())
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    let arts: Vec<(String, String, bool)> = sqlx::query_as(
+                        "SELECT id, org_id, is_sensitive FROM public.ref_article ORDER BY id",
+                    )
+                    .fetch_all(tx.conn())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    tx.commit().await.map_err(|e| e.to_string())?;
+                    assert_eq!(dirs.len(), 1);
+                    assert_eq!(dirs[0].0, dir_1);
                     assert!(
                         arts.iter()
-                            .all(|a| a["orgId"].as_str() == Some(org_a_str.as_str())
-                                && a["isSensitive"].as_bool() == Some(false)),
+                            .all(|(_, o, sens)| o == &org_a_str && !*sens),
                         "Alpha non-sensitive session leaked foreign or sensitive article: {arts:?}"
                     );
                 }
                 1 => {
-                    // Org_Beta read: MUST see 0 Alpha rows!
+                    // Production HTTP read + fresh generated `cmd_receipt` write for Org_Beta (0 Alpha leaks!)
                     let (st, val) = send_http(
                         addr,
                         Method::GET,
-                        "/api/v1/tenancy/rls-probe",
+                        "/api/v1/org/current",
                         "tok_beta_full",
                         None,
                         None,
                     )
                     .await?;
-                    assert_eq!(st, StatusCode::OK, "flow {idx} beta read failed: {val}");
-                    let probe = &val["data"]["rlsProbe"];
-                    assert_eq!(probe["observedGucOrgId"].as_str(), Some(org_b_str.as_str()));
-                    let arts = probe["articles"].as_array().ok_or("missing articles")?;
-                    assert!(
-                        arts.iter()
-                            .all(|a| a["orgId"].as_str() == Some(org_b_str.as_str())),
-                        "Beta session leaked Alpha article: {arts:?}"
-                    );
-                }
-                2 => {
-                    // Intentional mid-stream ROLLBACK or statement_timeout abort
-                    let ik = format!("p22_flow_abort_key_{idx:04}_01234567");
-                    let body = if idx % 8 == 2 {
-                        json!({ "simulateTimeoutMs": 120, "name": "TimeoutProbe" })
-                    } else {
-                        json!({ "simulateRollback": true, "name": "RollbackProbe" })
-                    };
-                    let (st, _val) = send_http(
+                    assert_eq!(st, StatusCode::OK, "flow {idx} beta HTTP read failed: {val}");
+                    assert_eq!(val["data"]["orgId"].as_str(), Some(org_b_str.as_str()));
+
+                    let ik = format!("p22_flow_beta_cmd_{idx:04}_01234567");
+                    let (st_w, val_w) = send_http(
                         addr,
                         Method::POST,
-                        "/api/v1/tenancy/rls-probe",
-                        "tok_alpha_dir1_plain",
+                        "/api/v1/ledger/manual-operations",
+                        "tok_beta_full",
                         Some(&ik),
-                        Some(body),
-                    )
-                    .await?;
-                    assert!(st.is_server_error() || st == StatusCode::GATEWAY_TIMEOUT);
-                }
-                _ => {
-                    // Cross-org write attack from Alpha targeting Beta -> MUST be rejected with 403 rls_violation!
-                    let ik = format!("p22_flow_xorg_key_{idx:04}_01234567");
-                    let (st, val) = send_http(
-                        addr,
-                        Method::POST,
-                        "/api/v1/tenancy/rls-probe",
-                        "tok_alpha_dir1_plain",
-                        Some(&ik),
-                        Some(json!({ "targetEntityId": org_b_str, "name": "EvilCrossOrg" })),
+                        Some(json!({ "bookCode": "RSBU" })),
                     )
                     .await?;
                     assert_eq!(
-                        st,
-                        StatusCode::FORBIDDEN,
-                        "cross-org write must be rejected with 403: {val}"
+                        st_w,
+                        StatusCode::CREATED,
+                        "flow {idx} beta fresh generated cmd_receipt write failed: {val_w}"
                     );
-                    assert_eq!(val["code"].as_str(), Some("aifina.security.rls_violation"));
+                }
+                2 => {
+                    // Intentional mid-stream ROLLBACK or statement_timeout abort inside TenantTx
+                    let mut tx = TenantTx::begin(
+                        &pool_c,
+                        TenantTxPrologue::write(TenantPrologueCtx {
+                            tenant_id: ten_str,
+                            org_id: org_a_str,
+                            actor_id: act_a_str,
+                            active_persona: "primary_accountant".to_owned(),
+                            visible_direction_ids: dir_1.to_owned(),
+                            read_sensitive: false,
+                            sandbox: false,
+                            placement_epoch: 1,
+                        })
+                        .with_statement_timeout_ms(120),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    if idx % 8 == 2 {
+                        let err = tx.sleep_ms_in_tx(300).await;
+                        assert!(err.is_err(), "statement_timeout must abort slow tx");
+                    }
+                    let _ = tx.rollback().await;
+                }
+                _ => {
+                    // Cross-org INSERT attack from Alpha targeting Beta -> SQLSTATE 42501!
+                    let mut tx = TenantTx::begin(
+                        &pool_c,
+                        TenantTxPrologue::write(TenantPrologueCtx {
+                            tenant_id: ten_str,
+                            org_id: org_a_str,
+                            actor_id: act_b_str,
+                            active_persona: "primary_accountant".to_owned(),
+                            visible_direction_ids: "*".to_owned(),
+                            read_sensitive: false,
+                            sandbox: false,
+                            placement_epoch: 1,
+                        }),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    let art_id = PrefixedUlid::generate("art")
+                        .map_err(|e| e.to_string())?
+                        .to_string();
+                    let res = sqlx::query(
+                        "INSERT INTO public.ref_article \
+                         (id, org_id, created_at, name, name_sort_key, is_active, parent_path, is_sensitive, article_kind, nu_deductible_mode) \
+                         VALUES ($1, $2, 1000, 'EvilCrossOrg', 'evilcrossorg', TRUE, '/', FALSE, 'PNL_EXP', 'FULL')",
+                    )
+                    .bind(&art_id)
+                    .bind(&org_b_str)
+                    .execute(tx.conn())
+                    .await;
+                    let _ = tx.rollback().await;
+                    assert!(
+                        matches!(res, Err(sqlx::Error::Database(ref d)) if d.code().as_deref() == Some("42501")),
+                        "cross-org INSERT must fail with SQLSTATE 42501, got {res:?}"
+                    );
                 }
             }
             Ok::<(), String>(())
@@ -788,8 +958,25 @@ async fn worm_roles_42501_vs_owner_55000_and_t12_fin_entry_seal_dual_db_parity()
         }
     }
 
-    // 3. T12 `fin_entry_seal` DEFERRABLE INITIALLY DEFERRED FK parity in PG 19:
-    //    Unsealed `fin_journal_entry` inserts fine inside tx, then FAILS ON COMMIT (23503)!
+    // 3. T12 `fin_entry_seal` full parity in PG 19 (unsealed, 0-line seal, unbalanced seal, balanced
+    //    seal, post-seal line append) + Major 1 (shared global row hijack ban) + Major 4 (T11 ref_jurisdiction)!
+    let acv_51 = "acv_01J00000000000000000000051";
+    let acv_62 = "acv_01J00000000000000000000062";
+    sqlx::query(
+        "INSERT INTO public.fin_account_version \
+         (id, org_id, created_at, account_id, code, account_class, account_kind, is_postable, name_i18n, parent_path, valid_from, recorded_at) \
+         VALUES \
+         ($1, $3, 1000, 'acc_01J00000000000000000000051', '51', 'balance', 'active', TRUE, '{\"ru\":\"51\"}', '/', '2026-01-01', 1000), \
+         ($2, $3, 1000, 'acc_01J00000000000000000000062', '62', 'balance', 'active_passive', TRUE, '{\"ru\":\"62\"}', '/', '2026-01-01', 1000)",
+    )
+    .bind(acv_51)
+    .bind(acv_62)
+    .bind(org_id)
+    .execute(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // 3a. PG 19 unsealed `fin_journal_entry` fails on COMMIT (deferred FK 23503)
     let entry_unsealed = PrefixedUlid::generate("jrn")
         .map_err(|e| e.to_string())?
         .to_string();
@@ -813,13 +1000,225 @@ async fn worm_roles_42501_vs_owner_55000_and_t12_fin_entry_seal_dual_db_parity()
         "PG 19 unsealed fin_journal_entry MUST fail at COMMIT via DEFERRABLE FK to fin_entry_seal"
     );
 
-    // 4. SQLite 3.54+ STRICT parity (`T01`, `T12`, WORM) using generated schema from `aifina-schema-gen`!
+    // 3b. PG 19 zero-line seal MUST fail with 23514 ERR_LEDGER_MIN_LINES (Blocker 1)
+    let entry_empty = PrefixedUlid::generate("jrn")
+        .map_err(|e| e.to_string())?
+        .to_string();
+    let mut tx_empty = TenantTx::begin(&rt_pool, TenantTxPrologue::write(ctx.clone()))
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO public.fin_journal_entry \
+         (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency) \
+         VALUES ($1, $2, 1000, $1, 'RSBU', '2026-06-15', '2026-06', 1000, 'ZeroLines', 'regular', FALSE, $3, 'RUB')",
+    )
+    .bind(&entry_empty)
+    .bind(org_id)
+    .bind(act_id)
+    .execute(tx_empty.conn())
+    .await
+    .map_err(|e| e.to_string())?;
+    let zero_seal = sqlx::query(
+        "INSERT INTO public.fin_entry_seal (org_id, entry_id, sealed_at, sealed_by) VALUES ($1, $2, 1000, $3)",
+    )
+    .bind(org_id)
+    .bind(&entry_empty)
+    .bind(act_id)
+    .execute(tx_empty.conn())
+    .await;
+    let _ = tx_empty.rollback().await;
+    assert!(
+        matches!(zero_seal, Err(sqlx::Error::Database(ref d)) if d.code().as_deref() == Some("23514") && d.message().contains("ERR_LEDGER_MIN_LINES")),
+        "PG 19 sealing 0-line entry must fail with 23514 ERR_LEDGER_MIN_LINES, got {zero_seal:?}"
+    );
+
+    // 3c. PG 19 unbalanced 2-line seal MUST fail with 23514 ERR_I1A_BALANCE_MISMATCH
+    let entry_unbal = PrefixedUlid::generate("jrn")
+        .map_err(|e| e.to_string())?
+        .to_string();
+    let mut tx_unbal = TenantTx::begin(&rt_pool, TenantTxPrologue::write(ctx.clone()))
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO public.fin_journal_entry \
+         (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency) \
+         VALUES ($1, $2, 1000, $1, 'RSBU', '2026-06-15', '2026-06', 1000, 'Unbalanced', 'regular', FALSE, $3, 'RUB')",
+    )
+    .bind(&entry_unbal)
+    .bind(org_id)
+    .bind(act_id)
+    .execute(tx_unbal.conn())
+    .await
+    .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO public.fin_journal_line \
+         (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, is_red_storno, is_sensitive_entry) \
+         VALUES \
+         ('jln_01J00000000000000000000201', $1, 1000, $2, 'RSBU', 1, 'debit',  $3, 10000, 'RUB', 10000, 0, FALSE, FALSE), \
+         ('jln_01J00000000000000000000202', $1, 1000, $2, 'RSBU', 2, 'credit', $4,  9000, 'RUB',  9000, 0, FALSE, FALSE)",
+    )
+    .bind(org_id)
+    .bind(&entry_unbal)
+    .bind(acv_51)
+    .bind(acv_62)
+    .execute(tx_unbal.conn())
+    .await
+    .map_err(|e| e.to_string())?;
+    let unbal_seal = sqlx::query(
+        "INSERT INTO public.fin_entry_seal (org_id, entry_id, sealed_at, sealed_by) VALUES ($1, $2, 1000, $3)",
+    )
+    .bind(org_id)
+    .bind(&entry_unbal)
+    .bind(act_id)
+    .execute(tx_unbal.conn())
+    .await;
+    let _ = tx_unbal.rollback().await;
+    assert!(
+        matches!(unbal_seal, Err(sqlx::Error::Database(ref d)) if d.code().as_deref() == Some("23514") && d.message().contains("ERR_I1A_BALANCE_MISMATCH")),
+        "PG 19 sealing unbalanced entry must fail with 23514 ERR_I1A_BALANCE_MISMATCH, got {unbal_seal:?}"
+    );
+
+    // 3d. PG 19 balanced 2-line entry seals & commits cleanly; appending a line after seal FAILS!
+    let entry_pg_ok = PrefixedUlid::generate("jrn")
+        .map_err(|e| e.to_string())?
+        .to_string();
+    let mut tx_ok = TenantTx::begin(&rt_pool, TenantTxPrologue::write(ctx.clone()))
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO public.fin_journal_entry \
+         (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency) \
+         VALUES ($1, $2, 1000, $1, 'RSBU', '2026-06-15', '2026-06', 1000, 'Balanced', 'regular', FALSE, $3, 'RUB')",
+    )
+    .bind(&entry_pg_ok)
+    .bind(org_id)
+    .bind(act_id)
+    .execute(tx_ok.conn())
+    .await
+    .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO public.fin_journal_line \
+         (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, is_red_storno, is_sensitive_entry) \
+         VALUES \
+         ('jln_01J00000000000000000000203', $1, 1000, $2, 'RSBU', 1, 'debit',  $3, 25000, 'RUB', 25000, 0, FALSE, FALSE), \
+         ('jln_01J00000000000000000000204', $1, 1000, $2, 'RSBU', 2, 'credit', $4, 25000, 'RUB', 25000, 0, FALSE, FALSE)",
+    )
+    .bind(org_id)
+    .bind(&entry_pg_ok)
+    .bind(acv_51)
+    .bind(acv_62)
+    .execute(tx_ok.conn())
+    .await
+    .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO public.fin_entry_seal (org_id, entry_id, sealed_at, sealed_by) VALUES ($1, $2, 1000, $3)",
+    )
+    .bind(org_id)
+    .bind(&entry_pg_ok)
+    .bind(act_id)
+    .execute(tx_ok.conn())
+    .await
+    .map_err(|e| e.to_string())?;
+    tx_ok.commit().await.map_err(|e| e.to_string())?;
+
+    let mut tx_post_seal = TenantTx::begin(&rt_pool, TenantTxPrologue::write(ctx.clone()))
+        .await
+        .map_err(|e| e.to_string())?;
+    let post_seal_ins = sqlx::query(
+        "INSERT INTO public.fin_journal_line \
+         (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, is_red_storno, is_sensitive_entry) \
+         VALUES ('jln_01J00000000000000000000205', $1, 1000, $2, 'RSBU', 3, 'debit', $3, 100, 'RUB', 100, 0, FALSE, FALSE)",
+    )
+    .bind(org_id)
+    .bind(&entry_pg_ok)
+    .bind(acv_51)
+    .execute(tx_post_seal.conn())
+    .await;
+    let _ = tx_post_seal.rollback().await;
+    assert!(
+        matches!(post_seal_ins, Err(sqlx::Error::Database(ref d)) if d.code().as_deref() == Some("55000") && d.message().contains("ERR_ENTRY_ALREADY_SEALED")),
+        "PG 19 appending line after seal must fail with ERR_ENTRY_ALREADY_SEALED, got {post_seal_ins:?}"
+    );
+
+    // 3e. Regression (Major 1): `axioma_ledger_guard` CANNOT take ownership of global `authz_role` (org_id IS NULL)
+    sqlx::query(
+        "INSERT INTO public.authz_role (id, org_id, created_at, version, key, kind, title, status) \
+         VALUES ('rol_01J00000000000000000000091', NULL, 1000, 1, 'builtin.global_test', 'builtin', 'Global', 'ACTIVE') \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .execute(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut tx_guard = su.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("SET LOCAL ROLE axioma_ledger_guard")
+        .execute(&mut *tx_guard)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query("SELECT set_config('axioma.org_id', $1, true)")
+        .bind(org_id)
+        .execute(&mut *tx_guard)
+        .await
+        .map_err(|e| e.to_string())?;
+    let guard_hijack = sqlx::query(
+        "UPDATE public.authz_role SET org_id = $1 WHERE id = 'rol_01J00000000000000000000091'",
+    )
+    .bind(org_id)
+    .execute(&mut *tx_guard)
+    .await;
+    let _ = tx_guard.rollback().await;
+    assert!(
+        matches!(guard_hijack, Err(sqlx::Error::Database(ref d)) if d.code().as_deref() == Some("42501")),
+        "axioma_ledger_guard must be rejected (42501) when attempting to take ownership of global authz_role, got {guard_hijack:?}"
+    );
+
+    // 3f. Regression (Major 4): PG 19 T11 `ref_jurisdiction` rejects overlapping active versions (23P01)
+    sqlx::query(
+        "INSERT INTO public.ref_jurisdiction \
+         (id, created_at, valid_from, valid_to, recorded_at, kind, code, path, name_i18n) \
+         VALUES ('jur_01J00000000000000000000001', 1000, '2026-01-01', '2026-07-01', 1000, 'country', 'RU', '/RU', '{\"ru\":\"РФ\"}')",
+    )
+    .execute(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+    let jur_overlap = sqlx::query(
+        "INSERT INTO public.ref_jurisdiction \
+         (id, created_at, valid_from, valid_to, recorded_at, kind, code, path, name_i18n) \
+         VALUES ('jur_01J00000000000000000000002', 1000, '2026-06-01', NULL, 1000, 'country', 'RU', '/RU', '{\"ru\":\"РФ v2\"}')",
+    )
+    .execute(&su)
+    .await;
+    assert!(
+        matches!(jur_overlap, Err(sqlx::Error::Database(ref d)) if d.code().as_deref() == Some("23P01")),
+        "PG 19 overlapping active ref_jurisdiction versions must fail with 23P01, got {jur_overlap:?}"
+    );
+    // Adjacent non-overlapping [2026-07-01, NULL) succeeds cleanly!
+    sqlx::query(
+        "INSERT INTO public.ref_jurisdiction \
+         (id, created_at, valid_from, valid_to, recorded_at, kind, code, path, name_i18n) \
+         VALUES ('jur_01J00000000000000000000003', 1000, '2026-07-01', NULL, 1000, 'country', 'RU', '/RU', '{\"ru\":\"РФ v2\"}')",
+    )
+    .execute(&su)
+    .await
+    .map_err(|e| format!("non-overlapping ref_jurisdiction should succeed: {e}"))?;
+
+    // 4. SQLite 3.54+ STRICT parity (`T01`, `T11`, `T12`, `QtyScaled11`, WORM) using generated schema!
     let sqlite_sql =
         compile_all_sqlite_migration(&baseline_table_specs()).map_err(|e| e.to_string())?;
     let conn = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
     conn.execute_batch(&sqlite_sql).map_err(|e| e.to_string())?;
 
-    // Unsealed fin_journal_entry in SQLite STRICT MUST fail at COMMIT via DEFERRABLE FK!
+    // Seed postable accounts 51 & 62 in SQLite STRICT
+    conn.execute(
+        "INSERT INTO fin_account_version \
+         (id, org_id, created_at, account_id, code, account_class, account_kind, is_postable, name_i18n, parent_path, valid_from, recorded_at) \
+         VALUES \
+         (?1, ?3, 1000, 'acc_01J00000000000000000000051', '51', 'balance', 'active', 1, '{\"ru\":\"51\"}', '/', '2026-01-01', 1000), \
+         (?2, ?3, 1000, 'acc_01J00000000000000000000062', '62', 'balance', 'active_passive', 1, '{\"ru\":\"62\"}', '/', '2026-01-01', 1000)",
+        rusqlite::params![acv_51, acv_62, org_id],
+    )
+    .map_err(|e| format!("sqlite seed accounts: {e}"))?;
+
+    // 4a. Unsealed fin_journal_entry in SQLite STRICT MUST fail at COMMIT via DEFERRABLE FK!
     conn.execute_batch("BEGIN IMMEDIATE;")
         .map_err(|e| e.to_string())?;
     conn.execute(
@@ -836,7 +1235,66 @@ async fn worm_roles_42501_vs_owner_55000_and_t12_fin_entry_seal_dual_db_parity()
     );
     let _ = conn.execute_batch("ROLLBACK;");
 
-    // Sealed entry commits cleanly in SQLite STRICT, and subsequent UPDATE/DELETE fails with ERR_WORM_IMMUTABLE!
+    // 4b. Zero-line sealed entry in SQLite STRICT MUST FAIL with ERR_LEDGER_MIN_LINES (Blocker 1)!
+    let entry_sq_zero = PrefixedUlid::generate("jrn")
+        .map_err(|e| e.to_string())?
+        .to_string();
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO fin_journal_entry \
+         (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency) \
+         VALUES (?1, ?2, 1000, ?1, 'RSBU', '2026-06-15', '2026-06', 1000, 'ZeroLines', 'regular', 0, ?3, 'RUB')",
+        rusqlite::params![&entry_sq_zero, org_id, act_id],
+    )
+    .map_err(|e| e.to_string())?;
+    let sq_zero_seal = conn.execute(
+        "INSERT INTO fin_entry_seal (org_id, entry_id, sealed_at, sealed_by) VALUES (?1, ?2, 1000, ?3)",
+        rusqlite::params![org_id, &entry_sq_zero, act_id],
+    );
+    let _ = conn.execute_batch("ROLLBACK;");
+    assert!(
+        sq_zero_seal
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("ERR_LEDGER_MIN_LINES")),
+        "SQLite STRICT 0-line seal must fail with ERR_LEDGER_MIN_LINES, got {sq_zero_seal:?}"
+    );
+
+    // 4c. Unbalanced 2-line sealed entry in SQLite STRICT MUST FAIL with ERR_I1A_BALANCE_MISMATCH!
+    let entry_sq_unbal = PrefixedUlid::generate("jrn")
+        .map_err(|e| e.to_string())?
+        .to_string();
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO fin_journal_entry \
+         (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency) \
+         VALUES (?1, ?2, 1000, ?1, 'RSBU', '2026-06-15', '2026-06', 1000, 'Unbal', 'regular', 0, ?3, 'RUB')",
+        rusqlite::params![&entry_sq_unbal, org_id, act_id],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO fin_journal_line \
+         (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, is_red_storno, is_sensitive_entry) \
+         VALUES \
+         ('jln_01J00000000000000000000301', ?1, 1000, ?2, 'RSBU', 1, 'debit',  ?3, 10000, 'RUB', 10000, 0, 0, 0), \
+         ('jln_01J00000000000000000000302', ?1, 1000, ?2, 'RSBU', 2, 'credit', ?4,  9000, 'RUB',  9000, 0, 0, 0)",
+        rusqlite::params![org_id, &entry_sq_unbal, acv_51, acv_62],
+    )
+    .map_err(|e| e.to_string())?;
+    let sq_unbal_seal = conn.execute(
+        "INSERT INTO fin_entry_seal (org_id, entry_id, sealed_at, sealed_by) VALUES (?1, ?2, 1000, ?3)",
+        rusqlite::params![org_id, &entry_sq_unbal, act_id],
+    );
+    let _ = conn.execute_batch("ROLLBACK;");
+    assert!(
+        sq_unbal_seal
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("ERR_I1A_BALANCE_MISMATCH")),
+        "SQLite STRICT unbalanced seal must fail with ERR_I1A_BALANCE_MISMATCH, got {sq_unbal_seal:?}"
+    );
+
+    // 4d. Balanced 2-line sealed entry commits cleanly in SQLite STRICT; post-seal append & WORM UPDATE fail!
     let entry_sealed = PrefixedUlid::generate("jrn")
         .map_err(|e| e.to_string())?
         .to_string();
@@ -850,11 +1308,33 @@ async fn worm_roles_42501_vs_owner_55000_and_t12_fin_entry_seal_dual_db_parity()
     )
     .map_err(|e| e.to_string())?;
     conn.execute(
+        "INSERT INTO fin_journal_line \
+         (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, is_red_storno, is_sensitive_entry) \
+         VALUES \
+         ('jln_01J00000000000000000000303', ?1, 1000, ?2, 'RSBU', 1, 'debit',  ?3, 25000, 'RUB', 25000, 0, 0, 0), \
+         ('jln_01J00000000000000000000304', ?1, 1000, ?2, 'RSBU', 2, 'credit', ?4, 25000, 'RUB', 25000, 0, 0, 0)",
+        rusqlite::params![org_id, &entry_sealed, acv_51, acv_62],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute(
         "INSERT INTO fin_entry_seal (org_id, entry_id, sealed_at, sealed_by) VALUES (?1, ?2, 1000, ?3)",
         rusqlite::params![org_id, &entry_sealed, act_id],
     )
     .map_err(|e| e.to_string())?;
     conn.execute_batch("COMMIT;").map_err(|e| e.to_string())?;
+
+    let sq_post_seal = conn.execute(
+        "INSERT INTO fin_journal_line \
+         (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, is_red_storno, is_sensitive_entry) \
+         VALUES ('jln_01J00000000000000000000305', ?1, 1000, ?2, 'RSBU', 3, 'debit', ?3, 100, 'RUB', 100, 0, 0, 0)",
+        rusqlite::params![org_id, &entry_sealed, acv_51],
+    );
+    assert!(
+        sq_post_seal
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("ERR_ENTRY_ALREADY_SEALED")),
+        "SQLite post-seal line append must fail with ERR_ENTRY_ALREADY_SEALED, got {sq_post_seal:?}"
+    );
 
     let sq_worm = conn.execute(
         "UPDATE fin_journal_entry SET description = 'tamper' WHERE id = ?1",
@@ -866,6 +1346,58 @@ async fn worm_roles_42501_vs_owner_55000_and_t12_fin_entry_seal_dual_db_parity()
             .is_err_and(|e| e.to_string().contains("ERR_WORM_IMMUTABLE")),
         "SQLite WORM UPDATE must fail with ERR_WORM_IMMUTABLE, got {sq_worm:?}"
     );
+
+    // 4e. Regression (Major 4): SQLite T11 `ref_jurisdiction` rejects overlapping active versions
+    conn.execute(
+        "INSERT INTO ref_jurisdiction \
+         (id, created_at, valid_from, valid_to, recorded_at, kind, code, path, name_i18n) \
+         VALUES ('jur_01J00000000000000000000001', 1000, '2026-01-01', '2026-07-01', 1000, 'country', 'RU', '/RU', '{\"ru\":\"РФ\"}')",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    let sq_jur_overlap = conn.execute(
+        "INSERT INTO ref_jurisdiction \
+         (id, created_at, valid_from, valid_to, recorded_at, kind, code, path, name_i18n) \
+         VALUES ('jur_01J00000000000000000000002', 1000, '2026-06-01', NULL, 1000, 'country', 'RU', '/RU', '{\"ru\":\"РФ v2\"}')",
+        [],
+    );
+    assert!(
+        sq_jur_overlap
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("ERR_TEMPORAL_OVERLAP")),
+        "SQLite overlapping ref_jurisdiction must fail with ERR_TEMPORAL_OVERLAP, got {sq_jur_overlap:?}"
+    );
+
+    // 4f. Regression (Major 5): SQLite `doc_line.qty_scaled11` rejects non-numeric strings (`invalid`, floats, overflow)
+    for bad_qty in [
+        "invalid",
+        "",
+        "12.34",
+        "01",
+        "-0",
+        "10000000000000000000000000000",
+    ] {
+        let bad_res = conn.execute(
+            "INSERT INTO doc_line \
+             (id, org_id, created_at, document_id, line_no, qty_scaled11, price_minor, amount_minor, tax_amount_minor, ext) \
+             VALUES ('dln_01J00000000000000000000001', ?1, 1000, 'doc_01J00000000000000000000001', 1, ?2, 100, 100, 20, '{}')",
+            rusqlite::params![org_id, bad_qty],
+        );
+        assert!(
+            bad_res.is_err(),
+            "SQLite doc_line.qty_scaled11 MUST reject `{bad_qty}`"
+        );
+    }
+    for (idx, good_qty) in ["0", "100000000000", "-500000000000"].iter().enumerate() {
+        let id = format!("dln_01J0000000000000000000001{idx}");
+        conn.execute(
+            "INSERT INTO doc_line \
+             (id, org_id, created_at, document_id, line_no, qty_scaled11, price_minor, amount_minor, tax_amount_minor, ext) \
+             VALUES (?1, ?2, 1000, 'doc_01J00000000000000000000001', 1, ?3, 100, 100, 20, '{}')",
+            rusqlite::params![&id, org_id, good_qty],
+        )
+        .map_err(|e| format!("valid qty_scaled11 `{good_qty}` should succeed: {e}"))?;
+    }
 
     rt_pool.close().await;
     wrk_pool.close().await;

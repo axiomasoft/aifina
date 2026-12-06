@@ -13,6 +13,6 @@ pub use affinity_allocator::{
 pub use migrations::apply_control_plane_migrations;
 pub use pod_maintenance::{Pg19PodMaintenanceCoordinator, RepackOutcome};
 pub use tenant_pod_repo::{
-    PodCatalogEntry, PodStatus, PodTierKind, TenantAccountRecord, TenantPlacementRecord,
-    TenantPodRepo,
+    CpPartnerClientGrantRow, CpPartnerEpochs, PodCatalogEntry, PodStatus, PodTierKind,
+    TenantAccountRecord, TenantPlacementRecord, TenantPodRepo,
 };

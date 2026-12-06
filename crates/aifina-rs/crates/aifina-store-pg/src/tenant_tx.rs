@@ -109,6 +109,17 @@ fn is_valid_actor_id(actor_id: &str) -> bool {
     false
 }
 
+/// Canonicalizes an authenticated role/persona token into the canonical `axioma.active_persona`
+/// value enforced by PostgreSQL 19 RLS (`builtin.auditor` -> `external_auditor`).
+#[must_use]
+pub fn canonicalize_active_persona(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed {
+        "builtin.auditor" | "external_auditor" => "external_auditor".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 fn is_valid_persona(persona: &str) -> bool {
     !persona.is_empty()
         && persona.len() <= 96
@@ -148,7 +159,7 @@ impl TenantPrologueCtx {
             tenant_id: ctx.tenant_id.to_string(),
             org_id: ctx.org_id.to_string(),
             actor_id: ctx.actor_id.to_string(),
-            active_persona: ctx.active_role_id.clone(),
+            active_persona: canonicalize_active_persona(&ctx.active_role_id),
             visible_direction_ids: visible_direction_ids.into(),
             read_sensitive,
             sandbox,
@@ -458,12 +469,17 @@ pub(crate) async fn capture_post_commit_wal_lsn_on_conn_impl(
     Ok(lsn)
 }
 
-pub(crate) fn map_sqlx_error(err: sqlx::Error, org_id: &str) -> PgStoreError {
+/// Maps a raw [`sqlx::Error`] into a canonical [`PgStoreError`] suitable for RFC 9457
+/// `ProblemDetails` translation without leaking sensitive existence-oracle details.
+pub fn map_sqlx_error(err: sqlx::Error, org_id: &str) -> PgStoreError {
     if let sqlx::Error::Database(ref db_err) = err {
         let code = db_err.code();
         let msg = db_err.message();
         if code.as_deref() == Some("42501") {
             return PgStoreError::RlsViolation(format!("{org_id}: {msg}"));
+        }
+        if code.as_deref() == Some("23514") && msg.contains("I3_INVALID_STORNO_TARGET") {
+            return PgStoreError::InvalidStornoTarget;
         }
         if code.as_deref() == Some("55000")
             && (msg.contains("ERR_WORM_IMMUTABLE") || msg.contains("ERR_TEMPORAL_UPDATE_FORBIDDEN"))

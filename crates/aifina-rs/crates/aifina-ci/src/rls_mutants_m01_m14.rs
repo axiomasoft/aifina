@@ -7,7 +7,11 @@
 
 use std::time::Instant;
 
-use aifina_store_pg::{TenantPrologueCtx, TenantTx, TenantTxPrologue};
+use aifina_core::canonicalize_jcs_string;
+use aifina_store_pg::{
+    PgStoreError, PlacementRouter, TenantPodRepo, TenantPrologueCtx, TenantTx, TenantTxPrologue,
+    map_sqlx_error,
+};
 use sqlx::{AssertSqlSafe, PgPool};
 
 use super::catalog_audit::{RlsSeedIds, is_sqlstate};
@@ -178,13 +182,15 @@ CREATE TRIGGER trg_m14_storno_target
         .await
         .map_err(|e| format!("provision_future_phase_fixtures DDL failed: {e}"))?;
 
-    // Seed accounts 26 & 70, payroll sensitive 2-leg entry, non-sensitive account 26 leg,
-    // pay_ndfl_ledger rows, pii_vault_subject + hold, cst_record prod/sandbox, HARD_CLOSED lock.
+    // Seed accounts 26, 60 & 70, payroll sensitive 2-leg entry (26 Dr / 70 Cr) + balanced plain
+    // rent entry (26 Dr / 60 Cr), pay_ndfl_ledger rows, pii_vault_subject + hold, cst_record,
+    // HARD_CLOSED lock, and Control Plane partner tables for live M11 epoch bumps.
     sqlx::query(
         "INSERT INTO public.fin_account_version \
          (id, org_id, created_at, account_id, code, account_class, account_kind, is_postable, name_i18n, parent_path, valid_from, recorded_at) \
          VALUES \
          ('acv_01J00000000000000000000026', $1, 1000, 'acc_01J00000000000000000000026', '26', 'balance', 'active', TRUE, '{\"ru\":\"26\"}', '/', '2026-01-01', 1000), \
+         ('acv_01J00000000000000000000060', $1, 1000, 'acc_01J00000000000000000000060', '60', 'balance', 'passive', TRUE, '{\"ru\":\"60\"}', '/', '2026-01-01', 1000), \
          ('acv_01J00000000000000000000070', $1, 1000, 'acc_01J00000000000000000000070', '70', 'balance', 'passive', TRUE, '{\"ru\":\"70\"}', '/', '2026-01-01', 1000) \
          ON CONFLICT DO NOTHING",
     )
@@ -205,24 +211,17 @@ CREATE TRIGGER trg_m14_storno_target
     .await
     .map_err(|e| format!("seed fin_period_lock: {e}"))?;
 
-    // Seed sealed journal entries + 2-leg sensitive payroll entry (26 Dr / 70 Cr) + 1 plain 26 leg
+    // Seed sealed journal entries in canonical T12 order: header -> balanced 2-leg lines -> seal
+    // (with local axioma.org_id set so SECURITY DEFINER `axioma_ledger_guard` validates T12 I1a!).
     let mut tx = su_pool
         .begin()
         .await
         .map_err(|e| format!("seed ledger begin: {e}"))?;
-    sqlx::query(
-        "INSERT INTO public.fin_entry_seal (org_id, entry_id, sealed_at, sealed_by) \
-         VALUES \
-         ($1, 'jrn_01J00000000000000000000801', 1000, $2), \
-         ($1, 'jrn_01J00000000000000000000802', 1000, $2) \
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(&seed.org_alpha)
-    .bind(&seed.actor_alpha)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| format!("seed fin_entry_seal: {e}"))?;
-
+    sqlx::query("SELECT set_config('axioma.org_id', $1, true)")
+        .bind(&seed.org_alpha)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("seed ledger org guc: {e}"))?;
     sqlx::query(
         "INSERT INTO public.fin_journal_entry \
          (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency) \
@@ -243,13 +242,27 @@ CREATE TRIGGER trg_m14_storno_target
          VALUES \
          ('jln_01J00000000000000000000801', $1, 1000, 'jrn_01J00000000000000000000801', 'RSBU', 1, 'debit',  'acv_01J00000000000000000000026', 50000000, 'RUB', 50000000, 0, FALSE, TRUE), \
          ('jln_01J00000000000000000000802', $1, 1000, 'jrn_01J00000000000000000000801', 'RSBU', 2, 'credit', 'acv_01J00000000000000000000070', 50000000, 'RUB', 50000000, 0, FALSE, TRUE), \
-         ('jln_01J00000000000000000000803', $1, 1000, 'jrn_01J00000000000000000000802', 'RSBU', 1, 'debit',  'acv_01J00000000000000000000026', 10000000, 'RUB', 10000000, 0, FALSE, FALSE) \
+         ('jln_01J00000000000000000000803', $1, 1000, 'jrn_01J00000000000000000000802', 'RSBU', 1, 'debit',  'acv_01J00000000000000000000026', 10000000, 'RUB', 10000000, 0, FALSE, FALSE), \
+         ('jln_01J00000000000000000000804', $1, 1000, 'jrn_01J00000000000000000000802', 'RSBU', 2, 'credit', 'acv_01J00000000000000000000060', 10000000, 'RUB', 10000000, 0, FALSE, FALSE) \
          ON CONFLICT DO NOTHING",
     )
     .bind(&seed.org_alpha)
     .execute(&mut *tx)
     .await
     .map_err(|e| format!("seed fin_journal_line: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO public.fin_entry_seal (org_id, entry_id, sealed_at, sealed_by) \
+         VALUES \
+         ($1, 'jrn_01J00000000000000000000801', 1000, $2), \
+         ($1, 'jrn_01J00000000000000000000802', 1000, $2) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&seed.org_alpha)
+    .bind(&seed.actor_alpha)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("seed fin_entry_seal: {e}"))?;
     tx.commit()
         .await
         .map_err(|e| format!("seed ledger commit: {e}"))?;
@@ -303,13 +316,79 @@ CREATE TRIGGER trg_m14_storno_target
     sqlx::query(
         "INSERT INTO public.agt_confirmation_tokens \
          (id, org_id, staff_id, bound_staff_epoch, bound_assignment_epoch, bound_engagement_epoch, status) \
-         VALUES ('tok_01J00000000000000000001101', $1, 'stf_01J00000000000000000001101', 1, 1, 1, 'PENDING') \
+         VALUES \
+         ('tok_01J00000000000000000001101', $1, 'stf_01J00000000000000000001101', 1, 1, 1, 'PENDING'), \
+         ('tok_01J00000000000000000001102', $1, 'stf_01J00000000000000000001101', 2, 1, 1, 'PENDING'), \
+         ('tok_01J00000000000000000001103', $1, 'stf_01J00000000000000000001101', 2, 2, 1, 'PENDING') \
          ON CONFLICT DO NOTHING",
     )
     .bind(&seed.org_alpha)
     .execute(su_pool)
     .await
     .map_err(|e| format!("seed agt_confirmation_tokens: {e}"))?;
+
+    // Seed authoritative Control Plane rows in `aifina_cp` for live M11 epoch bumps!
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_tenant_account (id, owner_identity_id, display_name, tier_plan) \
+         VALUES ($1, $2, 'Tenant Alpha', 'PRO') ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(&seed.tenant_id)
+    .bind(&seed.actor_alpha)
+    .execute(su_pool)
+    .await
+    .map_err(|e| format!("seed cp_tenant_account: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_pod_catalog \
+         (pod_id, tier_kind, region_code, odyssey_rw_endpoint, odyssey_ro_endpoint, direct_pg_migrator_dsn_ref, capacity_max_orgs, status) \
+         VALUES ('pod_rls_ci', 'SHARED_POD', 'ru-msk', 'postgres://odyssey/rw', 'postgres://odyssey/ro', 'vault://mig', 4000, 'ONLINE_ACCEPTING') \
+         ON CONFLICT (pod_id) DO NOTHING",
+    )
+    .execute(su_pool)
+    .await
+    .map_err(|e| format!("seed cp_pod_catalog: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_tenant_placement (org_id, tenant_account_id, pod_id, db_name, placement_epoch, freeze_state) \
+         VALUES ($1, $2, 'pod_rls_ci', 'aifina_rls_ci', 1, 'ACTIVE') ON CONFLICT (org_id) DO NOTHING",
+    )
+    .bind(&seed.org_alpha)
+    .bind(&seed.tenant_id)
+    .execute(su_pool)
+    .await
+    .map_err(|e| format!("seed cp_tenant_placement: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_partner_firm (id, owner_identity_id, slug, brand_name, affinity_bucket, staff_epoch, status) \
+         VALUES ('prt_01J00000000000000000001101', $1, 'partner-m11', 'Partner M11', 1, 1, 'ACTIVE') \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(&seed.actor_alpha)
+    .execute(su_pool)
+    .await
+    .map_err(|e| format!("seed cp_partner_firm: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_partner_staff (id, partner_firm_id, identity_id, conveyor_role, assignment_epoch, status) \
+         VALUES ('stf_01J00000000000000000001101', 'prt_01J00000000000000000001101', $1, 'LEAD_ACCOUNTANT', 1, 'ACTIVE') \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(&seed.actor_alpha)
+    .execute(su_pool)
+    .await
+    .map_err(|e| format!("seed cp_partner_staff: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_partner_client_grant \
+         (id, partner_firm_id, tenant_account_id, org_id, workspace_mode, funding_mode, mchd_registry_guid, engagement_epoch, staff_epoch_snapshot, status) \
+         VALUES ('grt_01J00000000000000000001101', 'prt_01J00000000000000000001101', $1, $2, 'COLLABORATIVE', 'direct', '550e8400-e29b-41d4-a716-446655440000', 1, 1, 'ACTIVE') \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(&seed.tenant_id)
+    .bind(&seed.org_alpha)
+    .execute(su_pool)
+    .await
+    .map_err(|e| format!("seed cp_partner_client_grant: {e}"))?;
 
     Ok(())
 }
@@ -339,7 +418,9 @@ pub async fn run_m08(runtime_pool: &PgPool, seed: &RlsSeedIds) -> Result<MutantO
     .await
     .map_err(|e| format!("M08 lin payroll legs: {e}"))?;
     let lin_plain_26: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.fin_journal_line WHERE entry_id = 'jrn_01J00000000000000000000802'",
+        "SELECT count(*) FROM public.fin_journal_line \
+         WHERE entry_id = 'jrn_01J00000000000000000000802' \
+           AND account_version_id = 'acv_01J00000000000000000000026'",
     )
     .fetch_one(tx_lin.conn())
     .await
@@ -552,9 +633,20 @@ pub async fn run_m10(runtime_pool: &PgPool, seed: &RlsSeedIds) -> Result<MutantO
     })
 }
 
-/// `M11`: Independent `staff_epoch`, `assignment_epoch`, and `engagement_epoch` bumps reject
-/// stale sessions and `agt_confirmation_tokens` in `< 1 second`.
-pub async fn run_m11(runtime_pool: &PgPool, seed: &RlsSeedIds) -> Result<MutantOutcome, String> {
+/// `M11`: Independent authoritative Control Plane bumps of `staff_epoch`, `assignment_epoch`, and
+/// `engagement_epoch` in `aifina_cp` immediately reject stale sessions through `PlacementRouter`
+/// AND reject stale `agt_confirmation_tokens` in `< 1 second`.
+pub async fn run_m11(
+    su_pool: &PgPool,
+    cp_pool: &PgPool,
+    runtime_pool: &PgPool,
+    seed: &RlsSeedIds,
+) -> Result<MutantOutcome, String> {
+    const FIRM_ID: &str = "prt_01J00000000000000000001101";
+    const STAFF_ID: &str = "stf_01J00000000000000000001101";
+    const GRANT_ID: &str = "grt_01J00000000000000000001101";
+
+    let router = PlacementRouter::with_control_plane(cp_pool.clone());
     let ctx = TenantPrologueCtx {
         tenant_id: seed.tenant_id.clone(),
         org_id: seed.org_alpha.clone(),
@@ -566,52 +658,136 @@ pub async fn run_m11(runtime_pool: &PgPool, seed: &RlsSeedIds) -> Result<MutantO
         placement_epoch: 1,
     };
 
-    let check_token_valid = |cur_staff: i64, cur_assign: i64, cur_engage: i64| {
+    // Helper: reads LIVE authoritative epochs from `aifina_cp` and checks whether a confirmation
+    // token bound to prior epochs is still admitted.
+    let check_token_against_live_cp = |token_id: &'static str| {
         let ctx_c = ctx.clone();
         async move {
-            let start = Instant::now();
+            let live = TenantPodRepo::get_partner_session_epochs(
+                cp_pool,
+                FIRM_ID,
+                &seed.actor_alpha,
+                &seed.org_alpha,
+            )
+            .await
+            .map_err(|e| format!("M11 live cp epochs: {e}"))?
+            .ok_or_else(|| "M11 missing seeded cp partner rows".to_owned())?;
+
             let mut tx = TenantTx::begin(runtime_pool, TenantTxPrologue::read(ctx_c))
                 .await
                 .map_err(|e| format!("M11 TenantTx: {e}"))?;
             let admitted: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM public.agt_confirmation_tokens \
-                 WHERE id = 'tok_01J00000000000000000001101' \
+                 WHERE id = $1 \
                    AND status = 'PENDING' \
-                   AND bound_staff_epoch = $1 \
-                   AND bound_assignment_epoch = $2 \
-                   AND bound_engagement_epoch = $3",
+                   AND bound_staff_epoch = $2 \
+                   AND bound_assignment_epoch = $3 \
+                   AND bound_engagement_epoch = $4",
             )
-            .bind(cur_staff)
-            .bind(cur_assign)
-            .bind(cur_engage)
+            .bind(token_id)
+            .bind(live.staff_epoch)
+            .bind(live.assignment_epoch)
+            .bind(live.engagement_epoch)
             .fetch_one(tx.conn())
             .await
             .map_err(|e| format!("M11 token check: {e}"))?;
             tx.commit().await.map_err(|e| format!("M11 commit: {e}"))?;
-            Ok::<(i64, u128), String>((admitted, start.elapsed().as_millis()))
+            Ok::<i64, String>(admitted)
         }
     };
 
-    // Positive control: all 3 epochs match (1, 1, 1) -> token admitted
-    let (base_ok, _) = check_token_valid(1, 1, 1).await?;
-    // Bump 1: staff_epoch only (2, 1, 1) -> rejected < 1000 ms
-    let (after_staff, ms_staff) = check_token_valid(2, 1, 1).await?;
-    // Bump 2: assignment_epoch only (1, 2, 1) -> rejected < 1000 ms
-    let (after_assign, ms_assign) = check_token_valid(1, 2, 1).await?;
-    // Bump 3: engagement_epoch only (1, 1, 2) -> rejected < 1000 ms
-    let (after_engage, ms_engage) = check_token_valid(1, 1, 2).await?;
+    // Positive baseline at authoritative (1, 1, 1): session & token BOTH admitted
+    let base_session_ok = router
+        .validate_partner_session_epochs(FIRM_ID, &seed.actor_alpha, &seed.org_alpha, 1, 1, 1)
+        .await
+        .is_ok();
+    let base_tok_ok = check_token_against_live_cp("tok_01J00000000000000000001101").await? == 1;
+
+    // Bump 1 (authoritative `cp_partner_firm.staff_epoch`: 1 -> 2 via SECURITY DEFINER CAS)
+    let t1 = Instant::now();
+    let next_staff = TenantPodRepo::bump_partner_staff_epoch(cp_pool, FIRM_ID, 1)
+        .await
+        .map_err(|e| format!("M11 bump staff_epoch: {e}"))?;
+    let staff_stale_rejected = matches!(
+        router
+            .validate_partner_session_epochs(FIRM_ID, &seed.actor_alpha, &seed.org_alpha, 1, 1, 1)
+            .await,
+        Err(PgStoreError::PartnerSessionRevoked(_))
+    );
+    let staff_tok_rejected =
+        check_token_against_live_cp("tok_01J00000000000000000001101").await? == 0;
+    let ms_staff = t1.elapsed().as_millis();
+    let staff_fresh_ok = next_staff == 2
+        && router
+            .validate_partner_session_epochs(FIRM_ID, &seed.actor_alpha, &seed.org_alpha, 2, 1, 1)
+            .await
+            .is_ok()
+        && check_token_against_live_cp("tok_01J00000000000000000001102").await? == 1;
+
+    // Bump 2 (authoritative `cp_partner_staff.assignment_epoch`: 1 -> 2)
+    let t2 = Instant::now();
+    sqlx::query("UPDATE aifina_cp.cp_partner_staff SET assignment_epoch = 2 WHERE id = $1")
+        .bind(STAFF_ID)
+        .execute(su_pool)
+        .await
+        .map_err(|e| format!("M11 bump assignment_epoch: {e}"))?;
+    let assign_stale_rejected = matches!(
+        router
+            .validate_partner_session_epochs(FIRM_ID, &seed.actor_alpha, &seed.org_alpha, 2, 1, 1)
+            .await,
+        Err(PgStoreError::PartnerSessionRevoked(_))
+    );
+    let assign_tok_rejected =
+        check_token_against_live_cp("tok_01J00000000000000000001102").await? == 0;
+    let ms_assign = t2.elapsed().as_millis();
+    let assign_fresh_ok = router
+        .validate_partner_session_epochs(FIRM_ID, &seed.actor_alpha, &seed.org_alpha, 2, 2, 1)
+        .await
+        .is_ok()
+        && check_token_against_live_cp("tok_01J00000000000000000001103").await? == 1;
+
+    // Bump 3 (authoritative `cp_partner_client_grant.engagement_epoch`: 1 -> 2)
+    let t3 = Instant::now();
+    sqlx::query("UPDATE aifina_cp.cp_partner_client_grant SET engagement_epoch = 2 WHERE id = $1")
+        .bind(GRANT_ID)
+        .execute(su_pool)
+        .await
+        .map_err(|e| format!("M11 bump engagement_epoch: {e}"))?;
+    let engage_stale_rejected = matches!(
+        router
+            .validate_partner_session_epochs(FIRM_ID, &seed.actor_alpha, &seed.org_alpha, 2, 2, 1)
+            .await,
+        Err(PgStoreError::PartnerSessionRevoked(_))
+    );
+    let engage_tok_rejected =
+        check_token_against_live_cp("tok_01J00000000000000000001103").await? == 0;
+    let ms_engage = t3.elapsed().as_millis();
+    let engage_fresh_ok = router
+        .validate_partner_session_epochs(FIRM_ID, &seed.actor_alpha, &seed.org_alpha, 2, 2, 2)
+        .await
+        .is_ok();
 
     let all_sub_1s = ms_staff < 1_000 && ms_assign < 1_000 && ms_engage < 1_000;
-    let killed =
-        base_ok == 1 && after_staff == 0 && after_assign == 0 && after_engage == 0 && all_sub_1s;
+    let killed = base_session_ok
+        && base_tok_ok
+        && staff_stale_rejected
+        && staff_tok_rejected
+        && staff_fresh_ok
+        && assign_stale_rejected
+        && assign_tok_rejected
+        && assign_fresh_ok
+        && engage_stale_rejected
+        && engage_tok_rejected
+        && engage_fresh_ok
+        && all_sub_1s;
 
     Ok(MutantOutcome {
         id: "M11".to_owned(),
-        name: "Independent staff/assignment/engagement epoch bumps reject stale tokens < 1s"
+        name: "Authoritative CP staff/assignment/engagement epoch bumps reject stale sessions & tokens < 1s"
             .to_owned(),
         killed,
         detail: format!(
-            "base={base_ok}, staff_bump={after_staff}({ms_staff}ms), assign_bump={after_assign}({ms_assign}ms), engage_bump={after_engage}({ms_engage}ms)"
+            "base=({base_session_ok},{base_tok_ok}), staff_bump=({staff_stale_rejected},{staff_tok_rejected},{staff_fresh_ok},{ms_staff}ms), assign_bump=({assign_stale_rejected},{assign_tok_rejected},{assign_fresh_ok},{ms_assign}ms), engage_bump=({engage_stale_rejected},{engage_tok_rejected},{engage_fresh_ok},{ms_engage}ms)"
         ),
     })
 }
@@ -881,7 +1057,19 @@ pub async fn run_m14(runtime_pool: &PgPool, seed: &RlsSeedIds) -> Result<MutantO
         .await
         .map_err(|e| format!("M14 rb upd: {e}"))?;
 
-    // 3. Storno probing of hidden existing sensitive ULID vs completely absent ULID
+    // 3. Storno probing of hidden existing sensitive ULID vs completely absent ULID on an unsealed
+    //    storno header (so `trg_m14_storno_target` fires rather than post-seal guard).
+    sqlx::query(
+        "INSERT INTO public.fin_journal_entry \
+         (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency) \
+         VALUES ('jrn_01J00000000000000000001401', $1, 1000, 'jrn_01J00000000000000000001401', 'RSBU', '2026-06-15', '2026-06', 1000, 'StornoProbe', 'storno', TRUE, $2, 'RUB')",
+    )
+    .bind(&seed.org_alpha)
+    .bind(&seed.actor_alpha)
+    .execute(tx.conn())
+    .await
+    .map_err(|e| format!("M14 unsealed storno header: {e}"))?;
+
     sqlx::query("SAVEPOINT sp_m14_hidden")
         .execute(tx.conn())
         .await
@@ -889,7 +1077,7 @@ pub async fn run_m14(runtime_pool: &PgPool, seed: &RlsSeedIds) -> Result<MutantO
     let probe_hidden = sqlx::query(
         "INSERT INTO public.fin_journal_line \
          (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, storno_of_line_id, is_red_storno, is_sensitive_entry) \
-         VALUES ('jln_01J00000000000000000001411', $1, 1000, 'jrn_01J00000000000000000000802', 'RSBU', 2, 'debit', 'acv_01J00000000000000000000026', -100, 'RUB', -100, 0, 'jln_01J00000000000000000000801', TRUE, FALSE)",
+         VALUES ('jln_01J00000000000000000001411', $1, 1000, 'jrn_01J00000000000000000001401', 'RSBU', 1, 'debit', 'acv_01J00000000000000000000026', -100, 'RUB', -100, 0, 'jln_01J00000000000000000000801', TRUE, FALSE)",
     )
     .bind(&seed.org_alpha)
     .execute(tx.conn())
@@ -906,7 +1094,7 @@ pub async fn run_m14(runtime_pool: &PgPool, seed: &RlsSeedIds) -> Result<MutantO
     let probe_absent = sqlx::query(
         "INSERT INTO public.fin_journal_line \
          (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, storno_of_line_id, is_red_storno, is_sensitive_entry) \
-         VALUES ('jln_01J00000000000000000001412', $1, 1000, 'jrn_01J00000000000000000000802', 'RSBU', 3, 'debit', 'acv_01J00000000000000000000026', -100, 'RUB', -100, 0, 'jln_01J00000000000000000009999', TRUE, FALSE)",
+         VALUES ('jln_01J00000000000000000001412', $1, 1000, 'jrn_01J00000000000000000001401', 'RSBU', 2, 'debit', 'acv_01J00000000000000000000026', -100, 'RUB', -100, 0, 'jln_01J00000000000000000009999', TRUE, FALSE)",
     )
     .bind(&seed.org_alpha)
     .execute(tx.conn())
@@ -920,20 +1108,41 @@ pub async fn run_m14(runtime_pool: &PgPool, seed: &RlsSeedIds) -> Result<MutantO
 
     let hidden_sig = extract_db_error_signature(&probe_hidden);
     let absent_sig = extract_db_error_signature(&probe_absent);
-    let oracle_indistinguishable = hidden_sig.is_some()
+
+    // Map BOTH errors through the external RFC 9457 ProblemDetails + RFC 8785 JCS pipeline
+    // to prove byte-identical external wire responses with zero existence-oracle leakage!
+    let external_wire_jcs = |res: Result<_, sqlx::Error>| -> Option<(u16, String)> {
+        let err = res.err()?;
+        let prob = map_sqlx_error(err, &seed.org_alpha).to_problem_details();
+        let jcs = canonicalize_jcs_string(&prob).ok()?;
+        Some((prob.status, jcs))
+    };
+    let hidden_ext = external_wire_jcs(probe_hidden);
+    let absent_ext = external_wire_jcs(probe_absent);
+
+    let db_sig_ok = hidden_sig.is_some()
         && hidden_sig == absent_sig
         && hidden_sig
             .as_ref()
             .is_some_and(|(code, msg)| code == "23514" && msg == "I3_INVALID_STORNO_TARGET");
+    let ext_wire_ok = matches!(
+        (&hidden_ext, &absent_ext),
+        (Some((st1, body1)), Some((st2, body2)))
+            if *st1 == 422
+                && st1 == st2
+                && body1 == body2
+                && !body1.contains("jln_01J00000000000000000000801")
+                && !body1.contains("jln_01J00000000000000000009999")
+    );
 
-    let killed = blind_ins_42501 && blind_upd_42501 && oracle_indistinguishable;
+    let killed = blind_ins_42501 && blind_upd_42501 && db_sig_ok && ext_wire_ok;
     Ok(MutantOutcome {
         id: "M14".to_owned(),
-        name: "Blind sensitive INSERT & UPDATE rejected (42501); hidden vs absent storno identical"
+        name: "Blind sensitive INSERT & UPDATE rejected (42501); hidden vs absent storno produce byte-identical external RFC 9457 JCS"
             .to_owned(),
         killed,
         detail: format!(
-            "blind_ins_42501={blind_ins_42501}, blind_upd_42501={blind_upd_42501}, hidden_sig={hidden_sig:?}, absent_sig={absent_sig:?}"
+            "blind_ins_42501={blind_ins_42501}, blind_upd_42501={blind_upd_42501}, db_sig_ok={db_sig_ok}, ext_wire_ok={ext_wire_ok}, ext={hidden_ext:?}"
         ),
     })
 }

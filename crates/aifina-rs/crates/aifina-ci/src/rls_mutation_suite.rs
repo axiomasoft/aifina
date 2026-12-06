@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use aifina_store_pg::{
     DataPlanePoolFactory, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL,
-    PoolFactoryConfig, PoolProfile,
+    PoolFactoryConfig, PoolProfile, apply_control_plane_migrations,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -160,11 +160,12 @@ pub fn run_rls_mutation_suite(
     Ok(report)
 }
 
-/// Runs the full `C01..C08` + `M01..M14` suite against an already-bootstrapped live PG 19 database
-/// (reusable directly from async integration tests!).
+/// Runs the full `C01..C08` + `M01..M14` suite against an already-bootstrapped live PG 19 +
+/// Yandex Odyssey stack (reusable directly from async integration tests!).
 pub async fn run_rls_mutation_suite_on_live_db(
     su_pool: &PgPool,
-    runtime_dsn: &str,
+    cp_pool: &PgPool,
+    odyssey_runtime_dsn: &str,
     cfg: &RlsMutationSuiteConfig,
 ) -> Result<RlsMutationSuiteReport, CiError> {
     let start = Instant::now();
@@ -175,26 +176,26 @@ pub async fn run_rls_mutation_suite_on_live_db(
         .map_err(CiError::RlsMutationSurvivor)?;
 
     let runtime_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: runtime_dsn.to_owned(),
+        dsn: odyssey_runtime_dsn.to_owned(),
         profile: PoolProfile::HttpOltp,
         max_connections: 8,
         acquire_timeout_ms: 5_000,
         enable_migrations: false,
     })
     .await
-    .map_err(|e| CiError::Gate(format!("runtime pool connect failed: {e}")))?;
+    .map_err(|e| CiError::Gate(format!("runtime pool connect via Odyssey failed: {e}")))?;
 
     // Phase 1: Static catalog audit C01..C08 on the clean migrated baseline schema
     let catalog_checks = run_catalog_audit_c01_c08(su_pool, &runtime_pool, &seed)
         .await
         .map_err(CiError::RlsMutationSurvivor)?;
 
-    // Phase 2: Provision future-phase fixtures with identical roles & install_paired_force_rls
+    // Phase 2: Provision future-phase fixtures & Control Plane rows with identical roles
     mutants_m08_m14::provision_future_phase_fixtures(su_pool, &seed)
         .await
         .map_err(CiError::RlsMutationSurvivor)?;
 
-    // Phase 3: Execute every requested S05.04 §3 mutant in its own isolated savepoint
+    // Phase 3: Execute every requested S05.04 §3 mutant in its own isolated savepoint / pool
     let mut mutants = Vec::with_capacity(cfg.mutations.len());
     for m_id in &cfg.mutations {
         let outcome = match m_id.as_str() {
@@ -203,12 +204,12 @@ pub async fn run_rls_mutation_suite_on_live_db(
             "M03" => mutants_m01_m07::run_m03(su_pool, &seed).await,
             "M04" => mutants_m01_m07::run_m04(&runtime_pool, &seed).await,
             "M05" => mutants_m01_m07::run_m05(&runtime_pool, &seed).await,
-            "M06" => mutants_m01_m07::run_m06(runtime_dsn, &seed).await,
+            "M06" => mutants_m01_m07::run_m06(odyssey_runtime_dsn, &seed).await,
             "M07" => mutants_m01_m07::run_m07(&runtime_pool, &seed).await,
             "M08" => mutants_m08_m14::run_m08(&runtime_pool, &seed).await,
             "M09" => mutants_m08_m14::run_m09(su_pool, &seed).await,
             "M10" => mutants_m08_m14::run_m10(&runtime_pool, &seed).await,
-            "M11" => mutants_m08_m14::run_m11(&runtime_pool, &seed).await,
+            "M11" => mutants_m08_m14::run_m11(su_pool, cp_pool, &runtime_pool, &seed).await,
             "M12" => mutants_m08_m14::run_m12(&runtime_pool, &seed).await,
             "M13" => mutants_m08_m14::run_m13(su_pool, &seed).await,
             "M14" => mutants_m08_m14::run_m14(&runtime_pool, &seed).await,
@@ -237,8 +238,13 @@ async fn run_rls_mutation_suite_async(
     repo_root: &Path,
     cfg: &RlsMutationSuiteConfig,
 ) -> Result<RlsMutationSuiteReport, CiError> {
-    let pg = IsolatedPg19::start().map_err(CiError::Gate)?;
-    let su_dsn = pg.dsn("postgres", &pg.super_pw);
+    let pg = IsolatedPg19WithOdyssey::start(
+        "aifina_rls_ci",
+        "aifina_rls_ci_su_pw",
+        "aifina_rls_ci_rt_pw",
+    )
+    .map_err(CiError::Gate)?;
+    let su_dsn = pg.direct_dsn("postgres", &pg.super_pw);
     let su_opts = PgConnectOptions::from_str(&su_dsn)
         .map_err(|e| CiError::Gate(format!("invalid superuser DSN: {e}")))?;
     let su_pool = PgPoolOptions::new()
@@ -251,8 +257,19 @@ async fn run_rls_mutation_suite_async(
         .await
         .map_err(CiError::Gate)?;
 
-    let runtime_dsn = pg.dsn("aifina_runtime", "aifina_rls_ci_rt_pw");
-    let report = run_rls_mutation_suite_on_live_db(&su_pool, &runtime_dsn, cfg).await?;
+    let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+        dsn: pg.direct_dsn("aifina_cp_runtime", "aifina_rls_ci_cp_pw"),
+        profile: PoolProfile::ControlPlaneRuntime,
+        max_connections: 6,
+        acquire_timeout_ms: 5_000,
+        enable_migrations: false,
+    })
+    .await
+    .map_err(|e| CiError::Gate(format!("cp pool connect failed: {e}")))?;
+
+    let odyssey_dsn = pg.odyssey_runtime_dsn();
+    let report = run_rls_mutation_suite_on_live_db(&su_pool, &cp_pool, &odyssey_dsn, cfg).await?;
+    cp_pool.close().await;
     su_pool.close().await;
     Ok(report)
 }
@@ -277,6 +294,10 @@ async fn bootstrap_isolated_pg19(repo_root: &Path, su_pool: &PgPool) -> Result<(
     .execute(su_pool)
     .await
     .map_err(|e| format!("role password setup failed: {e}"))?;
+
+    apply_control_plane_migrations(su_pool)
+        .await
+        .map_err(|e| format!("control-plane migrations failed: {e}"))?;
 
     // Apply migration 0002 + generated migration 0003 twice to prove idempotency
     for pass in 1..=2 {
@@ -399,59 +420,117 @@ async fn seed_baseline_rows(su_pool: &PgPool, seed: &RlsSeedIds) -> Result<(), S
     Ok(())
 }
 
-struct IsolatedPg19 {
-    container_name: Option<String>,
+/// Isolated PostgreSQL 19.0 + Yandex Odyssey 1.3+ transaction-pooling stack for CI & E2E tests.
+pub struct IsolatedPg19WithOdyssey {
+    network_name: Option<String>,
+    pg_container: Option<String>,
+    odyssey_container: Option<String>,
+    odyssey_conf_path: Option<std::path::PathBuf>,
     host: String,
-    port: u16,
+    pg_port: u16,
+    odyssey_port: u16,
     db_name: String,
-    super_pw: String,
+    /// Superuser password (`postgres`).
+    pub super_pw: String,
+    runtime_pw: String,
 }
 
-impl IsolatedPg19 {
-    fn dsn(&self, user: &str, pw: &str) -> String {
+impl IsolatedPg19WithOdyssey {
+    /// Direct PostgreSQL `:5432` DSN (superuser / migrator / control-plane).
+    #[must_use]
+    pub fn direct_dsn(&self, user: &str, pw: &str) -> String {
         format!(
             "postgres://{user}:{pw}@{}:{}/{}",
-            self.host, self.port, self.db_name
+            self.host, self.pg_port, self.db_name
         )
     }
 
-    fn start() -> Result<Self, String> {
-        if let (Ok(host), Ok(port_s), Ok(db), Ok(pw)) = (
+    /// Yandex Odyssey `:6432` transaction-pooled runtime DSN (`aifina_runtime`).
+    #[must_use]
+    pub fn odyssey_runtime_dsn(&self) -> String {
+        format!(
+            "postgres://aifina_runtime:{}@{}:{}/{}",
+            self.runtime_pw, self.host, self.odyssey_port, self.db_name
+        )
+    }
+
+    /// Starts an isolated PostgreSQL 19.0 container + Yandex Odyssey 1.3+ transaction pooler
+    /// (`pool "transaction"`, `pool_size 1` for deterministic cross-client backend reuse in `M06`).
+    pub fn start(db_name: &str, super_pw: &str, runtime_pw: &str) -> Result<Self, String> {
+        if let (Ok(host), Ok(port_s), Ok(ody_port_s), Ok(db), Ok(pw), Ok(rt_pw)) = (
             std::env::var("AIFINA_RLS_PG19_HOST"),
             std::env::var("AIFINA_RLS_PG19_PORT"),
+            std::env::var("AIFINA_RLS_ODYSSEY_PORT"),
             std::env::var("AIFINA_RLS_PG19_DB"),
             std::env::var("AIFINA_RLS_PG19_SUPER_PW"),
+            std::env::var("AIFINA_RLS_RUNTIME_PW"),
         ) {
-            let port: u16 = port_s.parse().map_err(|e| format!("bad port: {e}"))?;
+            let pg_port: u16 = port_s.parse().map_err(|e| format!("bad pg port: {e}"))?;
+            let odyssey_port: u16 = ody_port_s
+                .parse()
+                .map_err(|e| format!("bad odyssey port: {e}"))?;
             return Ok(Self {
-                container_name: None,
+                network_name: None,
+                pg_container: None,
+                odyssey_container: None,
+                odyssey_conf_path: None,
                 host,
-                port,
+                pg_port,
+                odyssey_port,
                 db_name: db,
                 super_pw: pw,
+                runtime_pw: rt_pw,
             });
         }
 
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        drop(listener);
+        let l1 = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let pg_port = l1.local_addr().map_err(|e| e.to_string())?.port();
+        drop(l1);
 
-        let cname = format!("aifina-rls-ci-{}-{port}", std::process::id());
-        let _ = Command::new("docker").args(["rm", "-f", &cname]).output();
+        let l2 = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let odyssey_port = l2.local_addr().map_err(|e| e.to_string())?.port();
+        drop(l2);
 
-        let out = Command::new("docker")
+        let pid = std::process::id();
+        let net_name = format!("aifina-rls-net-{pid}-{pg_port}");
+        let pg_cname = format!("aifina-rls-pg-{pid}-{pg_port}");
+        let ody_cname = format!("aifina-rls-ody-{pid}-{odyssey_port}");
+
+        let _ = Command::new("docker")
+            .args(["rm", "-f", &ody_cname, &pg_cname])
+            .output();
+        let _ = Command::new("docker")
+            .args(["network", "rm", &net_name])
+            .output();
+
+        let net_out = Command::new("docker")
+            .args(["network", "create", &net_name])
+            .output()
+            .map_err(|e| format!("docker network create failed: {e}"))?;
+        if !net_out.status.success() {
+            return Err(format!(
+                "docker network create failed: {}",
+                String::from_utf8_lossy(&net_out.stderr)
+            ));
+        }
+
+        let pg_out = Command::new("docker")
             .args([
                 "run",
                 "-d",
                 "--rm",
                 "--name",
-                &cname,
+                &pg_cname,
+                "--network",
+                &net_name,
+                "--network-alias",
+                "pg19-rls-primary",
                 "-e",
-                "POSTGRES_PASSWORD=aifina_rls_ci_su_pw",
+                &format!("POSTGRES_PASSWORD={super_pw}"),
                 "-e",
-                "POSTGRES_DB=aifina_rls_ci",
+                &format!("POSTGRES_DB={db_name}"),
                 "-p",
-                &format!("127.0.0.1:{port}:5432"),
+                &format!("127.0.0.1:{pg_port}:5432"),
                 "postgres:19.0-trixie",
                 "postgres",
                 "-c",
@@ -465,10 +544,13 @@ impl IsolatedPg19 {
             ])
             .output()
             .map_err(|e| format!("failed to launch postgres:19.0-trixie: {e}"))?;
-        if !out.status.success() {
+        if !pg_out.status.success() {
+            let _ = Command::new("docker")
+                .args(["network", "rm", &net_name])
+                .output();
             return Err(format!(
                 "docker run postgres:19.0-trixie failed: {}",
-                String::from_utf8_lossy(&out.stderr)
+                String::from_utf8_lossy(&pg_out.stderr)
             ));
         }
 
@@ -476,43 +558,171 @@ impl IsolatedPg19 {
         loop {
             let probe = Command::new("docker")
                 .args([
-                    "exec",
-                    &cname,
-                    "psql",
-                    "-U",
-                    "postgres",
-                    "-d",
-                    "aifina_rls_ci",
-                    "-c",
-                    "SELECT 1",
+                    "exec", &pg_cname, "psql", "-U", "postgres", "-d", db_name, "-c", "SELECT 1",
                 ])
                 .output();
             if matches!(probe, Ok(o) if o.status.success())
-                && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+                && std::net::TcpStream::connect(("127.0.0.1", pg_port)).is_ok()
             {
                 break;
             }
             if Instant::now() >= deadline {
-                let _ = Command::new("docker").args(["rm", "-f", &cname]).output();
+                let _ = Command::new("docker")
+                    .args(["rm", "-f", &pg_cname])
+                    .output();
+                let _ = Command::new("docker")
+                    .args(["network", "rm", &net_name])
+                    .output();
                 return Err("timed out waiting for isolated PG 19 container".to_owned());
             }
             std::thread::sleep(Duration::from_millis(200));
         }
 
+        // Render Yandex Odyssey transaction-pooling config (`pool_size 1` guarantees deterministic
+        // backend reuse across independent client connections in M06).
+        let ody_conf = format!(
+            "daemonize no\n\
+             pid_file \"/tmp/odyssey.pid\"\n\
+             log_format \"%p %t %l [%i %s] (%c) %m\\n\"\n\
+             log_to_stdout yes\n\
+             log_syslog no\n\
+             log_debug no\n\
+             workers 2\n\
+             resolvers 1\n\
+             readahead 8192\n\
+             cache_coroutine 10000\n\
+             coroutine_stack_size 24\n\
+             listen {{\n\
+                 host \"*\"\n\
+                 port 6432\n\
+                 backlog 128\n\
+             }}\n\
+             storage \"pg19_rls_primary\" {{\n\
+                 type \"remote\"\n\
+                 host \"pg19-rls-primary\"\n\
+                 port 5432\n\
+             }}\n\
+             database \"{db_name}\" {{\n\
+                 user \"aifina_runtime\" {{\n\
+                     authentication \"scram-sha-256\"\n\
+                     password \"{runtime_pw}\"\n\
+                     storage \"pg19_rls_primary\"\n\
+                     storage_password \"{runtime_pw}\"\n\
+                     pool \"transaction\"\n\
+                     pool_size 1\n\
+                     pool_timeout 5000\n\
+                     pool_ttl 300\n\
+                     maintain_params no\n\
+                     pool_discard no\n\
+                     pool_smart_discard no\n\
+                     pool_cancel yes\n\
+                     pool_rollback yes\n\
+                     pool_reserve_prepared_statement yes\n\
+                     client_fwd_error yes\n\
+                 }}\n\
+             }}\n"
+        );
+        let conf_path =
+            std::env::temp_dir().join(format!("aifina-rls-ody-{pid}-{odyssey_port}.conf"));
+        std::fs::write(&conf_path, ody_conf)
+            .map_err(|e| format!("failed to write Odyssey config: {e}"))?;
+
+        let ody_image = std::env::var("AIFINA_ODYSSEY_IMAGE")
+            .unwrap_or_else(|_| "ghcr.io/yandex/odyssey:latest".to_owned());
+        let mount_arg = format!("{}:/etc/odyssey/odyssey.conf:ro", conf_path.display());
+        let ody_out = Command::new("docker")
+            .args([
+                "run",
+                "-d",
+                "--rm",
+                "--name",
+                &ody_cname,
+                "--network",
+                &net_name,
+                "-p",
+                &format!("127.0.0.1:{odyssey_port}:6432"),
+                "-v",
+                &mount_arg,
+                "--entrypoint",
+                "/app/odyssey",
+                &ody_image,
+                "/etc/odyssey/odyssey.conf",
+            ])
+            .output()
+            .map_err(|e| format!("failed to launch Yandex Odyssey `{ody_image}`: {e}"))?;
+        if !ody_out.status.success() {
+            let _ = std::fs::remove_file(&conf_path);
+            let _ = Command::new("docker")
+                .args(["rm", "-f", &pg_cname])
+                .output();
+            let _ = Command::new("docker")
+                .args(["network", "rm", &net_name])
+                .output();
+            return Err(format!(
+                "docker run Odyssey `{ody_image}` failed: {}",
+                String::from_utf8_lossy(&ody_out.stderr)
+            ));
+        }
+
+        let ody_deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if std::net::TcpStream::connect(("127.0.0.1", odyssey_port)).is_ok() {
+                break;
+            }
+            if Instant::now() >= ody_deadline {
+                let logs = Command::new("docker")
+                    .args(["logs", &ody_cname])
+                    .output()
+                    .map(|o| {
+                        format!(
+                            "{}{}",
+                            String::from_utf8_lossy(&o.stdout),
+                            String::from_utf8_lossy(&o.stderr)
+                        )
+                    })
+                    .unwrap_or_default();
+                let _ = Command::new("docker")
+                    .args(["rm", "-f", &ody_cname, &pg_cname])
+                    .output();
+                let _ = Command::new("docker")
+                    .args(["network", "rm", &net_name])
+                    .output();
+                let _ = std::fs::remove_file(&conf_path);
+                return Err(format!(
+                    "timed out waiting for Yandex Odyssey on 127.0.0.1:{odyssey_port}; logs: {logs}"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
         Ok(Self {
-            container_name: Some(cname),
+            network_name: Some(net_name),
+            pg_container: Some(pg_cname),
+            odyssey_container: Some(ody_cname),
+            odyssey_conf_path: Some(conf_path),
             host: "127.0.0.1".to_owned(),
-            port,
-            db_name: "aifina_rls_ci".to_owned(),
-            super_pw: "aifina_rls_ci_su_pw".to_owned(),
+            pg_port,
+            odyssey_port,
+            db_name: db_name.to_owned(),
+            super_pw: super_pw.to_owned(),
+            runtime_pw: runtime_pw.to_owned(),
         })
     }
 }
 
-impl Drop for IsolatedPg19 {
+impl Drop for IsolatedPg19WithOdyssey {
     fn drop(&mut self) {
-        if let Some(name) = &self.container_name {
+        if let Some(name) = &self.odyssey_container {
             let _ = Command::new("docker").args(["rm", "-f", name]).output();
+        }
+        if let Some(name) = &self.pg_container {
+            let _ = Command::new("docker").args(["rm", "-f", name]).output();
+        }
+        if let Some(net) = &self.network_name {
+            let _ = Command::new("docker").args(["network", "rm", net]).output();
+        }
+        if let Some(path) = &self.odyssey_conf_path {
+            let _ = std::fs::remove_file(path);
         }
     }
 }

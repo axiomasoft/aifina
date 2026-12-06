@@ -5,32 +5,34 @@
 
 #![forbid(unsafe_code)]
 
-use std::net::{SocketAddr, TcpListener as StdTcpListener};
-use std::process::Command;
+use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use aifina_api::{
-    ApiConfig, ApiState, BearerSession, PartnerClientGrantRecord, TreasurerSessionObservation,
-    build_router,
+    ApiConfig, ApiState, BearerSession, PartnerSessionBinding, build_router,
+    build_validated_8guc_prologue,
 };
 use aifina_ci::rls_mutation_suite::{
-    ALL_MUTANT_IDS, RlsMutationSuiteConfig, enforce_rls_mutation_verdict,
+    ALL_MUTANT_IDS, IsolatedPg19WithOdyssey, RlsMutationSuiteConfig, enforce_rls_mutation_verdict,
     run_rls_mutation_suite_on_live_db,
 };
 use aifina_ci::{CiError, EXIT_RLS_MUTATION_SURVIVOR};
-use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId, canonicalize_jcs_string};
-use aifina_ports::{CommandBus, HumanActorProof, SemanticQuery};
+use aifina_core::{
+    ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
+    canonicalize_jcs_string,
+};
+use aifina_ports::{CommandBus, CommandEnvelope, HumanActorProof, SemanticQuery};
 use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, DataPlanePoolFactory, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
     PG19_SDK_BASELINE_TABLES_RLS_SQL, PerOrgTokenBucket, PgCommandBus, PgSemanticQuery,
     PlacementFreezeState, PlacementRouter, PodRoute, PodTierKind, PoolFactoryConfig, PoolProfile,
-    apply_control_plane_migrations,
+    TenantPodRepo, apply_control_plane_migrations,
 };
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
-use hyper::{Method, Request, StatusCode};
+use hyper::{HeaderMap, Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -41,95 +43,6 @@ use tokio_util::sync::CancellationToken;
 const CLUSTER_INIT_SQL: &str =
     include_str!("../../../../../infra/pg19/init/00_cluster_roles_and_extensions.sql");
 
-struct TestPg19 {
-    container: String,
-    port: u16,
-    db: String,
-}
-
-impl TestPg19 {
-    fn start(tag: &str) -> Result<Self, String> {
-        let l = StdTcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let port = l.local_addr().map_err(|e| e.to_string())?.port();
-        drop(l);
-        let container = format!("aifina-api-p22-{tag}-{}-{port}", std::process::id());
-        let _ = Command::new("docker")
-            .args(["rm", "-f", &container])
-            .output();
-        let out = Command::new("docker")
-            .args([
-                "run",
-                "-d",
-                "--rm",
-                "--name",
-                &container,
-                "-e",
-                "POSTGRES_PASSWORD=aifina_api_su_pw",
-                "-e",
-                "POSTGRES_DB=aifina_api_p22",
-                "-p",
-                &format!("127.0.0.1:{port}:5432"),
-                "postgres:19.0-trixie",
-                "postgres",
-                "-c",
-                "password_encryption=scram-sha-256",
-                "-c",
-                "jit=off",
-                "-c",
-                "timezone=UTC",
-            ])
-            .output()
-            .map_err(|e| format!("docker run failed: {e}"))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-        }
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            let ok = Command::new("docker")
-                .args([
-                    "exec",
-                    &container,
-                    "psql",
-                    "-U",
-                    "postgres",
-                    "-d",
-                    "aifina_api_p22",
-                    "-c",
-                    "SELECT 1",
-                ])
-                .output()
-                .is_ok_and(|o| o.status.success());
-            if ok && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                let _ = Command::new("docker")
-                    .args(["rm", "-f", &container])
-                    .output();
-                return Err("timed out waiting for pg19 container".to_owned());
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        Ok(Self {
-            container,
-            port,
-            db: "aifina_api_p22".to_owned(),
-        })
-    }
-
-    fn dsn(&self, user: &str, pw: &str) -> String {
-        format!("postgres://{user}:{pw}@127.0.0.1:{}/{}", self.port, self.db)
-    }
-}
-
-impl Drop for TestPg19 {
-    fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["rm", "-f", &self.container])
-            .output();
-    }
-}
-
 async fn connect_raw(dsn: &str) -> Result<PgPool, String> {
     let opts = PgConnectOptions::from_str(dsn).map_err(|e| e.to_string())?;
     PgPoolOptions::new()
@@ -139,8 +52,8 @@ async fn connect_raw(dsn: &str) -> Result<PgPool, String> {
         .map_err(|e| e.to_string())
 }
 
-async fn bootstrap_pg19(pg: &TestPg19) -> Result<PgPool, String> {
-    let su = connect_raw(&pg.dsn("postgres", "aifina_api_su_pw")).await?;
+async fn bootstrap_pg19(pg: &IsolatedPg19WithOdyssey) -> Result<PgPool, String> {
+    let su = connect_raw(&pg.direct_dsn("postgres", &pg.super_pw)).await?;
     sqlx::raw_sql(AssertSqlSafe(CLUSTER_INIT_SQL.to_owned()))
         .execute(&su)
         .await
@@ -162,26 +75,29 @@ async fn bootstrap_pg19(pg: &TestPg19) -> Result<PgPool, String> {
     apply_control_plane_migrations(&su)
         .await
         .map_err(|e| format!("cp: {e}"))?;
-    sqlx::raw_sql(AssertSqlSafe(DATA_PLANE_IDEMPOTENCY_DDL_SQL.to_owned()))
-        .execute(&su)
-        .await
-        .map_err(|e| format!("dp idemp: {e}"))?;
+    // Fresh generated 0003 DDL runs BEFORE DATA_PLANE_IDEMPOTENCY_DDL_SQL!
     sqlx::raw_sql(AssertSqlSafe(PG19_SDK_BASELINE_TABLES_RLS_SQL.to_owned()))
         .execute(&su)
         .await
         .map_err(|e| format!("0003: {e}"))?;
+    sqlx::raw_sql(AssertSqlSafe(DATA_PLANE_IDEMPOTENCY_DDL_SQL.to_owned()))
+        .execute(&su)
+        .await
+        .map_err(|e| format!("dp idemp: {e}"))?;
     Ok(su)
 }
 
-async fn http_call(
+#[allow(clippy::too_many_arguments)]
+async fn http_call_with_headers(
     addr: SocketAddr,
     method: Method,
     path: &str,
     bearer: &str,
     idemp_key: Option<&str>,
     human_proof: Option<&str>,
+    extra_headers: &[(&str, &str)],
     body: Option<Value>,
-) -> Result<(StatusCode, String, Value), String> {
+) -> Result<(StatusCode, HeaderMap, String, Value), String> {
     let stream = TcpStream::connect(addr).await.map_err(|e| e.to_string())?;
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
@@ -204,11 +120,15 @@ async fn http_call(
     if let Some(hp) = human_proof {
         builder = builder.header("X-Human-Actor-Proof", hp);
     }
+    for (k, v) in extra_headers {
+        builder = builder.header(*k, *v);
+    }
     let req = builder
         .body(Full::new(Bytes::from(raw_bytes)))
         .map_err(|e| e.to_string())?;
     let resp = sender.send_request(req).await.map_err(|e| e.to_string())?;
     let status = resp.status();
+    let resp_headers = resp.headers().clone();
     let bytes = resp
         .into_body()
         .collect()
@@ -217,22 +137,54 @@ async fn http_call(
         .to_bytes();
     let text = String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())?;
     let parsed = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}));
-    Ok((status, text, parsed))
+    Ok((status, resp_headers, text, parsed))
+}
+
+async fn http_call(
+    addr: SocketAddr,
+    method: Method,
+    path: &str,
+    bearer: &str,
+    idemp_key: Option<&str>,
+    human_proof: Option<&str>,
+    body: Option<Value>,
+) -> Result<(StatusCode, String, Value), String> {
+    let (st, _hdrs, text, val) = http_call_with_headers(
+        addr,
+        method,
+        path,
+        bearer,
+        idemp_key,
+        human_proof,
+        &[],
+        body,
+    )
+    .await?;
+    Ok((st, text, val))
 }
 
 #[tokio::test]
 async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Result<(), String> {
-    let pg = TestPg19::start("e2e")?;
+    let pg = IsolatedPg19WithOdyssey::start("aifina_api_p22", "aifina_api_su_pw", "aifina_rt_pw")?;
     let su = bootstrap_pg19(&pg).await?;
-    let rt_dsn = pg.dsn("aifina_runtime", "aifina_rt_pw");
+    let odyssey_rt_dsn = pg.odyssey_runtime_dsn();
+    let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+        dsn: pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
+        profile: PoolProfile::ControlPlaneRuntime,
+        max_connections: 8,
+        acquire_timeout_ms: 5_000,
+        enable_migrations: false,
+    })
+    .await
+    .map_err(|e| e.to_string())?;
 
-    // 1. Run all 8 static invariants (C01..C08) + all 14 S05.04 mutants (M01..M14) on live PG 19
+    // 1. Run all 8 static invariants (C01..C08) + all 14 S05.04 mutants (M01..M14) on live PG 19 + Odyssey!
     let cfg = RlsMutationSuiteConfig {
         mutations: ALL_MUTANT_IDS.iter().map(|s| (*s).to_owned()).collect(),
         expect_killed: 14,
         module_filter: None,
     };
-    let report = run_rls_mutation_suite_on_live_db(&su, &rt_dsn, &cfg)
+    let report = run_rls_mutation_suite_on_live_db(&su, &cp_pool, &odyssey_rt_dsn, &cfg)
         .await
         .map_err(|e| format!("live M01..M14 suite failed: {e}"))?;
 
@@ -284,7 +236,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         .map_err(|e| e.to_string())?;
 
     let rt_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: rt_dsn.clone(),
+        dsn: pg.direct_dsn("aifina_runtime", "aifina_rt_pw"),
         profile: PoolProfile::HttpOltp,
         max_connections: 16,
         acquire_timeout_ms: 5_000,
@@ -292,17 +244,8 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
     })
     .await
     .map_err(|e| e.to_string())?;
-    let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.dsn("aifina_cp_runtime", "aifina_cp_pw"),
-        profile: PoolProfile::ControlPlaneRuntime,
-        max_connections: 8,
-        acquire_timeout_ms: 5_000,
-        enable_migrations: false,
-    })
-    .await
-    .map_err(|e| e.to_string())?;
 
-    let router_pg = Arc::new(PlacementRouter::with_control_plane(cp_pool));
+    let router_pg = Arc::new(PlacementRouter::with_control_plane(cp_pool.clone()));
     router_pg.register_pod_pools("pod_art86", rt_pool.clone(), rt_pool.clone());
     router_pg.seed_l1_route(PodRoute {
         org_id: org_alpha.to_string(),
@@ -310,6 +253,16 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         db_name: "aifina_api_p22".to_owned(),
         tier_kind: PodTierKind::DedicatedDb,
         placement_epoch: 3,
+        freeze_state: PlacementFreezeState::Active,
+        rw_pool: rt_pool.clone(),
+        ro_pool: rt_pool.clone(),
+    });
+    router_pg.seed_l1_route(PodRoute {
+        org_id: org_beta.to_string(),
+        pod_id: "pod_art86".to_owned(),
+        db_name: "aifina_api_p22".to_owned(),
+        tier_kind: PodTierKind::DedicatedDb,
+        placement_epoch: 1,
         freeze_state: PlacementFreezeState::Active,
         rw_pool: rt_pool.clone(),
         ro_pool: rt_pool.clone(),
@@ -326,7 +279,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         ApiConfig::default(),
         Arc::clone(&router_pg),
         Arc::clone(&admission),
-        cmd_bus,
+        Arc::clone(&cmd_bus),
         sem_query,
         shutdown,
     ));
@@ -355,6 +308,32 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         max_age_seconds: 300,
     });
 
+    // Independent Org_Beta owner session (for live HTTP treasurer IP overlap detection, Major 7)
+    let session_beta = SessionId::generate();
+    let actor_beta = ActorId::parse("usr_01J00000000000000000000002").map_err(|e| e.to_string())?;
+    state.register_bearer_session(
+        "tok_beta_owner",
+        BearerSession {
+            tenant_id: ten_id.clone(),
+            org_id: org_beta.clone(),
+            actor_id: actor_beta.clone(),
+            actor_kind: ActorKind::Human,
+            session_id: session_beta.clone(),
+            active_role_id: "builtin.owner".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: true,
+        },
+    );
+    state.register_human_actor_proof(HumanActorProof {
+        proof_token: "hproof_beta_valid_001".to_owned(),
+        actor_user_id: actor_beta,
+        session_id: session_beta,
+        issued_at_epoch_seconds: 1_765_000_000,
+        max_age_seconds: 300,
+    });
+
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;
@@ -364,8 +343,9 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         let _ = axum::serve(listener, app).await;
     });
 
-    // 3. Verify all 8 canonical `axioma.*` GUCs are populated in Barrier 5 (including placement_epoch = 3!)
-    let (st_probe, _, val_probe) = http_call(
+    // 3. Regression (Major 10): Production router MUST NOT ship `/api/v1/tenancy/rls-probe` (404),
+    //    and real production `GET /api/v1/org/current` + 8-GUC prologue builder propagate all 8 GUCs!
+    let (st_probe_404, _, _) = http_call(
         addr,
         Method::GET,
         "/api/v1/tenancy/rls-probe",
@@ -375,19 +355,39 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         None,
     )
     .await?;
-    assert_eq!(st_probe, StatusCode::OK);
-    let pro = &val_probe["data"]["prologue"];
-    assert_eq!(pro["tenantId"].as_str(), Some(ten_id.as_str()));
-    assert_eq!(pro["orgId"].as_str(), Some(org_alpha.as_str()));
-    assert_eq!(pro["actorId"].as_str(), Some(actor_owner.as_str()));
-    assert_eq!(pro["activePersona"].as_str(), Some("builtin.owner"));
-    assert_eq!(
-        pro["visibleDirectionIds"].as_str(),
-        Some("dir_01J00000000000000000000001")
-    );
-    assert_eq!(pro["readSensitive"].as_bool(), Some(true));
-    assert_eq!(pro["sandbox"].as_bool(), Some(false));
-    assert_eq!(pro["placementEpoch"].as_i64(), Some(3));
+    assert_eq!(st_probe_404, StatusCode::NOT_FOUND);
+
+    let (st_org, _, val_org) = http_call(
+        addr,
+        Method::GET,
+        "/api/v1/org/current",
+        "tok_owner_solo",
+        None,
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st_org, StatusCode::OK);
+    assert_eq!(val_org["data"]["orgId"].as_str(), Some(org_alpha.as_str()));
+    assert_eq!(val_org["data"]["orgVisible"].as_bool(), Some(true));
+
+    let sample_ctx = TenantCtx {
+        tenant_id: ten_id.clone(),
+        org_id: org_alpha.clone(),
+        actor_id: actor_owner.clone(),
+        actor_kind: ActorKind::Human,
+        session_id: session_owner.clone(),
+        active_role_id: "builtin.auditor".to_owned(),
+        policy_epoch: 1,
+        staff_epoch: 1,
+        correlation_id: CommandReceiptId::generate(),
+        visible_direction_ids: "dir_01J00000000000000000000001".to_owned(),
+        read_sensitive: false,
+    };
+    let aud_prologue =
+        build_validated_8guc_prologue(&sample_ctx, false, 3).map_err(|e| e.detail)?;
+    assert_eq!(aud_prologue.active_persona, "external_auditor");
+    assert_eq!(aud_prologue.placement_epoch, 3);
 
     // 4. SOD-08 Cross-INN Batch Signing Ban: HTTP 403 `aifina.auth.tax_hygiene_cross_inn_ban` in JCS
     //    even for `builtin.owner` in `SOLO_FASTTRACK` mode!
@@ -422,42 +422,76 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
             val["type"].as_str(),
             Some("urn:aifina:problem:auth:tax-hygiene-cross-inn-ban")
         );
-        // Verify response body is strictly canonical RFC 8785 JCS
         let recanon = canonicalize_jcs_string(&val).map_err(|e| e.to_string())?;
         assert_eq!(raw_jcs, recanon, "RFC 9457 Problem Details must be JCS");
     }
 
-    // Positive control: single-INN batch succeeds through live CommandBus + PG 19 TenantTx!
-    let (st_ok, _, val_ok) = http_call(
-        addr,
-        Method::POST,
-        "/api/v1/bank/payment-orders/batch-sign",
-        "tok_owner_solo",
-        Some("art86_same_inn_ok_0123456789abcd"),
-        Some("hproof_owner_valid_001"),
-        Some(json!({
-            "governanceMode": "SOLO_FASTTRACK",
-            "targets": [
-                { "documentId": "pay_1", "documentKind": "payment_order", "inn": "7707083893" },
-                { "documentId": "pay_2", "documentKind": "payment_order", "inn": "7707083893" }
-            ]
-        })),
-    )
-    .await?;
-    assert_eq!(
-        st_ok,
-        StatusCode::CREATED,
-        "same-INN batch must succeed: {val_ok}"
-    );
-
-    // 5. L0 Partner Gateway MChD 003 Gate: missing mchd_registry_guid -> HTTP 403 `aifina.auth.mchd_required`
-    state.register_partner_grant(PartnerClientGrantRecord {
-        partner_firm_id: "prt_01J00000000000000000000001".to_owned(),
+    // 4b. Regression (Blocker 3): DIRECT `PgCommandBus::dispatch` (bypassing HTTP middleware!)
+    //     MUST reject mixed-INN `bank.batch_sign_payment_orders` with 403 & enqueue 0 outbox/receipt rows!
+    let direct_bus_ctx = TenantCtx {
+        tenant_id: ten_id.clone(),
         org_id: org_alpha.clone(),
-        mchd_registry_guid: None,
-        status: "ACTIVE".to_owned(),
-        engagement_epoch: 1,
-    });
+        actor_id: actor_owner.clone(),
+        actor_kind: ActorKind::Human,
+        session_id: session_owner.clone(),
+        active_role_id: "builtin.owner".to_owned(),
+        policy_epoch: 1,
+        staff_epoch: 1,
+        correlation_id: CommandReceiptId::generate(),
+        visible_direction_ids: "*".to_owned(),
+        read_sensitive: true,
+    };
+    let direct_mixed_key = "direct_bus_cross_inn_0123456789a";
+    let direct_err = cmd_bus
+        .dispatch(
+            &direct_bus_ctx,
+            CommandEnvelope {
+                command_key: "bank.batch_sign_payment_orders".to_owned(),
+                idempotency_key: direct_mixed_key.to_owned(),
+                payload: json!({
+                    "governanceMode": "SOLO_FASTTRACK",
+                    "targets": [
+                        { "documentId": "pay_1", "documentKind": "payment_order", "inn": "7707083893" },
+                        { "documentId": "pay_2", "documentKind": "payment_order", "inn": "7728168971" }
+                    ]
+                }),
+            },
+        )
+        .await;
+    match direct_err {
+        Err(prob) => {
+            assert_eq!(prob.status, 403);
+            assert_eq!(prob.code, "aifina.auth.tax_hygiene_cross_inn_ban");
+        }
+        Ok(ok) => {
+            return Err(format!(
+                "direct PgCommandBus must reject mixed-INN batch-sign, got {ok:?}"
+            ));
+        }
+    }
+    let leaked_receipts: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM public.cmd_receipt WHERE idempotency_key = $1")
+            .bind(direct_mixed_key)
+            .fetch_one(&su)
+            .await
+            .map_err(|e| e.to_string())?;
+    assert_eq!(leaked_receipts, 0);
+
+    // 5. Regression (Major 6): Live Control Plane `aifina_cp.cp_partner_client_grant` L0 MChD 003
+    //    enforcement on a FRESH server (`0` calls to `state.register_partner_grant`!) + live revocation!
+    let live_firm_id = "prt_01J00000000000000000001101";
+    let live_grant_id = "grt_01J00000000000000000001101";
+
+    // Set mchd_registry_guid = NULL in Control Plane DB -> HTTP 403 `aifina.auth.mchd_required`
+    sqlx::query(
+        "UPDATE aifina_cp.cp_partner_client_grant \
+         SET status = 'ACTIVE', mchd_registry_guid = NULL WHERE id = $1",
+    )
+    .bind(live_grant_id)
+    .execute(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+
     let (st_no_mchd, raw_no_mchd, val_no_mchd) = http_call(
         addr,
         Method::POST,
@@ -468,7 +502,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         Some(json!({
             "declarationCode": "KND_1151001",
             "egressMode": "partner_l0_gateway",
-            "partnerFirmId": "prt_01J00000000000000000000001"
+            "partnerFirmId": live_firm_id
         })),
     )
     .await?;
@@ -480,14 +514,17 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
     let recanon_mchd = canonicalize_jcs_string(&val_no_mchd).map_err(|e| e.to_string())?;
     assert_eq!(raw_no_mchd, recanon_mchd);
 
-    // Register active MChD 003 -> L0 submission succeeds (201 Created)!
-    state.register_partner_grant(PartnerClientGrantRecord {
-        partner_firm_id: "prt_01J00000000000000000000001".to_owned(),
-        org_id: org_alpha.clone(),
-        mchd_registry_guid: Some("550e8400-e29b-41d4-a716-446655440000".to_owned()),
-        status: "ACTIVE".to_owned(),
-        engagement_epoch: 1,
-    });
+    // Populate active MChD 003 in Control Plane DB -> fresh server IMMEDIATELY authorizes (201 Created)!
+    sqlx::query(
+        "UPDATE aifina_cp.cp_partner_client_grant \
+         SET status = 'ACTIVE', mchd_registry_guid = '550e8400-e29b-41d4-a716-446655440000' \
+         WHERE id = $1",
+    )
+    .bind(live_grant_id)
+    .execute(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+
     let (st_mchd_ok, _, val_mchd_ok) = http_call(
         addr,
         Method::POST,
@@ -498,14 +535,44 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         Some(json!({
             "declarationCode": "KND_1151001",
             "egressMode": "partner_l0_gateway",
-            "partnerFirmId": "prt_01J00000000000000000000001"
+            "partnerFirmId": live_firm_id
         })),
     )
     .await?;
     assert_eq!(
         st_mchd_ok,
         StatusCode::CREATED,
-        "L0 submission with active MChD 003 must succeed: {val_mchd_ok}"
+        "fresh server must authorize active DB cp_partner_client_grant: {val_mchd_ok}"
+    );
+
+    // Revoke grant in Control Plane DB -> IMMEDIATELY denied with 403 `aifina.auth.mchd_required`!
+    sqlx::query(
+        "UPDATE aifina_cp.cp_partner_client_grant \
+         SET status = 'TERMINATED_BY_CLIENT_HANDOVER' WHERE id = $1",
+    )
+    .bind(live_grant_id)
+    .execute(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let (st_revoked, _, val_revoked) = http_call(
+        addr,
+        Method::POST,
+        "/api/v1/statutory/reports/submit",
+        "tok_owner_solo",
+        Some("art86_l0_revoked_0123456789abcde"),
+        Some("hproof_owner_valid_001"),
+        Some(json!({
+            "declarationCode": "KND_1151001",
+            "egressMode": "partner_l0_gateway",
+            "partnerFirmId": live_firm_id
+        })),
+    )
+    .await?;
+    assert_eq!(st_revoked, StatusCode::FORBIDDEN);
+    assert_eq!(
+        val_revoked["code"].as_str(),
+        Some("aifina.auth.mchd_required")
     );
 
     // 6. ClientDirectEgressPolicy blocks routing independent entity through foreign corporate tunnel
@@ -529,41 +596,127 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         Some("aifina.auth.tax_hygiene_cross_inn_ban")
     );
 
-    // 7. TaxHygieneAdvisorySignal detects overlapping non-partner treasurer IP/device fingerprint
-    let sig1 = state.record_treasurer_sign_fingerprint(TreasurerSessionObservation {
-        client_fingerprint: "ip:198.51.100.42|dev:fp_abc".to_owned(),
-        org_id: org_alpha.clone(),
-        inn: "7707083893".to_owned(),
-        has_active_partner_grant: false,
-        holding_perimeter_id: None,
-    });
-    assert!(sig1.is_none());
-    let sig2 = state.record_treasurer_sign_fingerprint(TreasurerSessionObservation {
-        client_fingerprint: "ip:198.51.100.42|dev:fp_abc".to_owned(),
-        org_id: org_beta.clone(),
-        inn: "7728168971".to_owned(),
-        has_active_partner_grant: false,
-        holding_perimeter_id: None,
-    });
-    let signal = sig2.ok_or("expected TaxHygieneAdvisorySignal on independent org overlap")?;
-    assert_eq!(
-        signal.signal_code,
-        "aifina.tax_hygiene.treasurer_ip_overlap"
-    );
-    assert_eq!(signal.overlapping_inns.len(), 2);
+    // 7. Regression (Major 7): LIVE HTTP signing records treasurer fingerprint and emits
+    //    `TaxHygieneAdvisorySignal` automatically on the 2nd independent-entity signature!
+    let shared_fp = "ip:198.51.100.42|dev:fp_live_treasurer_01";
+    let (st_s1, hdrs_s1, _, val_s1) = http_call_with_headers(
+        addr,
+        Method::POST,
+        "/api/v1/bank/payment-orders/batch-sign",
+        "tok_owner_solo",
+        Some("art86_live_sign_alpha_0123456789"),
+        Some("hproof_owner_valid_001"),
+        &[("X-Client-Fingerprint", shared_fp)],
+        Some(json!({
+            "governanceMode": "SOLO_FASTTRACK",
+            "targets": [
+                { "documentId": "pay_1", "documentKind": "payment_order", "inn": "7707083893" }
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(st_s1, StatusCode::CREATED, "alpha sign failed: {val_s1}");
+    assert!(hdrs_s1.get("X-Tax-Hygiene-Advisory").is_none());
 
-    // Partner-granted or same-holding sessions do NOT trigger false advisory
-    let sig_partner = state.record_treasurer_sign_fingerprint(TreasurerSessionObservation {
-        client_fingerprint: "ip:198.51.100.42|dev:fp_abc".to_owned(),
-        org_id: org_beta.clone(),
-        inn: "7728168971".to_owned(),
-        has_active_partner_grant: true,
-        holding_perimeter_id: None,
-    });
-    assert!(sig_partner.is_none());
+    let (st_s2, hdrs_s2, _, val_s2) = http_call_with_headers(
+        addr,
+        Method::POST,
+        "/api/v1/bank/payment-orders/batch-sign",
+        "tok_beta_owner",
+        Some("art86_live_sign_beta_0123456789a"),
+        Some("hproof_beta_valid_001"),
+        &[("X-Client-Fingerprint", shared_fp)],
+        Some(json!({
+            "governanceMode": "SOLO_FASTTRACK",
+            "targets": [
+                { "documentId": "pay_b1", "documentKind": "payment_order", "inn": "7728168971" }
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(st_s2, StatusCode::CREATED, "beta sign failed: {val_s2}");
+    assert_eq!(
+        hdrs_s2
+            .get("X-Tax-Hygiene-Advisory")
+            .and_then(|v| v.to_str().ok()),
+        Some("aifina.tax_hygiene.treasurer_ip_overlap"),
+        "live HTTP signing across two independent entities from same device must emit owner advisory header"
+    );
+    let advisories = state.tax_hygiene_advisories();
+    assert!(
+        advisories.iter().any(
+            |s| s.signal_code == "aifina.tax_hygiene.treasurer_ip_overlap"
+                && s.overlapping_inns.len() == 2
+        ),
+        "live HTTP signing must record TaxHygieneAdvisorySignal in ApiState: {advisories:?}"
+    );
+
+    // 8. Regression (Major 8 M11 via live HTTP router/PDP): Re-activate grant & verify live HTTP
+    //    rejects stale partner session immediately (< 1s) when staff_epoch is bumped in `aifina_cp`!
+    sqlx::query("UPDATE aifina_cp.cp_partner_client_grant SET status = 'ACTIVE' WHERE id = $1")
+        .bind(live_grant_id)
+        .execute(&su)
+        .await
+        .map_err(|e| e.to_string())?;
+    state.register_bearer_session(
+        "tok_partner_m11_live",
+        BearerSession {
+            tenant_id: ten_id.clone(),
+            org_id: org_alpha.clone(),
+            actor_id: actor_owner.clone(),
+            actor_kind: ActorKind::Human,
+            session_id: SessionId::generate(),
+            active_role_id: "lead_accountant".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 2,
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: false,
+        },
+    );
+    state.register_partner_session_binding(
+        "tok_partner_m11_live",
+        PartnerSessionBinding {
+            partner_firm_id: live_firm_id.to_owned(),
+            assignment_epoch: 2,
+            engagement_epoch: 2,
+        },
+    );
+    let (st_partner_ok, _, _) = http_call(
+        addr,
+        Method::GET,
+        "/api/v1/org/current",
+        "tok_partner_m11_live",
+        None,
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st_partner_ok, StatusCode::OK);
+
+    let t_bump = Instant::now();
+    let _ = TenantPodRepo::bump_partner_staff_epoch(&cp_pool, live_firm_id, 2)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (st_partner_revoked, _, val_partner_revoked) = http_call(
+        addr,
+        Method::GET,
+        "/api/v1/org/current",
+        "tok_partner_m11_live",
+        None,
+        None,
+        None,
+    )
+    .await?;
+    assert!(t_bump.elapsed().as_millis() < 1_000);
+    assert_eq!(st_partner_revoked, StatusCode::FORBIDDEN);
+    assert_eq!(
+        val_partner_revoked["code"].as_str(),
+        Some("aifina.auth.partner_staff_revoked")
+    );
 
     server.abort();
     rt_pool.close().await;
+    cp_pool.close().await;
     su.close().await;
     Ok(())
 }

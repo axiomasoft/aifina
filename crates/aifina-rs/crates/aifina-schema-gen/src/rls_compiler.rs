@@ -36,13 +36,13 @@ pub fn compile_pg19_rls_block(t: &TableSpec) -> String {
         let n = t.name;
         let own = "(SELECT axioma.current_org_id())";
         let actor = "(SELECT axioma.current_actor_id()) IS NOT NULL";
-        let writer = "COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' \
+        let writer = "COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') \
                       AND NOT (SELECT axioma.is_sandbox())";
         format!(
             "ALTER TABLE {s}.{n} OWNER TO aifina_owner;\n\
              REVOKE ALL ON TABLE {s}.{n} FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;\n\
              GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {s}.{n} TO axioma_app;\n\
-             GRANT SELECT, INSERT, UPDATE ON TABLE {s}.{n} TO axioma_ledger_guard;\n\
+             GRANT SELECT ON TABLE {s}.{n} TO axioma_ledger_guard;\n\
              ALTER TABLE {s}.{n} ENABLE ROW LEVEL SECURITY;\n\
              ALTER TABLE {s}.{n} FORCE ROW LEVEL SECURITY;\n\
              DROP POLICY IF EXISTS axg_tenant ON {s}.{n};\n\
@@ -62,9 +62,12 @@ pub fn compile_pg19_rls_block(t: &TableSpec) -> String {
              CREATE POLICY axg_scope_delete ON {s}.{n} AS PERMISSIVE FOR DELETE TO axioma_app \
              USING ({actor} AND {writer} AND org_id IS NOT NULL);\n\
              CREATE POLICY axg_guard_tenant ON {s}.{n} AS RESTRICTIVE FOR ALL TO axioma_ledger_guard \
-             USING (org_id IS NULL OR org_id = {own}) WITH CHECK (org_id = {own});\n\
+             USING (org_id IS NULL OR org_id = {own}) WITH CHECK (org_id IS NOT NULL AND org_id = {own});\n\
              CREATE POLICY axg_guard_scope ON {s}.{n} AS PERMISSIVE FOR ALL TO axioma_ledger_guard \
-             USING ({own} IS NOT NULL) WITH CHECK (org_id = {own});\n"
+             USING ({own} IS NOT NULL) WITH CHECK (org_id IS NOT NULL AND org_id = {own});\n\
+             DROP TRIGGER IF EXISTS trg_shared_global_immutable_{n} ON {s}.{n};\n\
+             CREATE TRIGGER trg_shared_global_immutable_{n} BEFORE UPDATE OR DELETE ON {s}.{n} \
+             FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_shared_global_row_immutable();\n"
         )
     } else if t.rls.tenant_scoped {
         let worm = matches!(

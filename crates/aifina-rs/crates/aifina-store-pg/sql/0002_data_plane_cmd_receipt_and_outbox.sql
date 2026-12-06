@@ -97,17 +97,19 @@ CREATE TABLE IF NOT EXISTS public.cmd_receipt (
         CHECK (status IN ('IN_PROGRESS', 'COMMITTING', 'AMBIGUOUS', 'COMPLETED')),
     lease_token             TEXT COLLATE "C",
     lease_until_epoch_secs  BIGINT,
-    status_code             INTEGER,
+    status_code             BIGINT,
     result_json             TEXT COLLATE "C",
     commit_wal_lsn          TEXT COLLATE "C",
-    created_at              TIMESTAMPTZ      NOT NULL DEFAULT now(),
-    updated_at              TIMESTAMPTZ      NOT NULL DEFAULT now(),
+    created_at              BIGINT           NOT NULL DEFAULT (EXTRACT(EPOCH FROM now()) * 1000)::BIGINT,
+    updated_at              BIGINT           NOT NULL DEFAULT (EXTRACT(EPOCH FROM now()) * 1000)::BIGINT,
     PRIMARY KEY (org_id, idempotency_key),
     UNIQUE (org_id, id)
 );
 
 ALTER TABLE public.cmd_receipt
     ADD COLUMN IF NOT EXISTS commit_wal_lsn TEXT COLLATE "C";
+ALTER TABLE public.cmd_receipt
+    ADD COLUMN IF NOT EXISTS updated_at BIGINT NOT NULL DEFAULT 0;
 
 CALL axioma.install_paired_force_rls('public', 'cmd_receipt', 'org_id', NULL, NULL, FALSE, FALSE, FALSE);
 

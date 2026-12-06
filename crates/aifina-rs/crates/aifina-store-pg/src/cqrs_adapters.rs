@@ -2,11 +2,13 @@
 //! [`PlacementRouter`], [`PerOrgTokenBucket`], [`TenantTx`], atomic PG 19 T14 `cmd_receipt` +
 //! `sys_outbox` co-commit, verified persona scope propagation, and `WAIT FOR LSN`.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use aifina_core::{
-    CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
+    CommandReceiptId, OrgId, ProblemDetails, ProblemViolation, TenantCtx, canonicalize_jcs_string,
+    jcs_sha256_hex,
 };
 use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, OutboxEvent, QueryPage, QueryRequest,
@@ -20,7 +22,7 @@ use crate::outbox::{
 };
 use crate::placement_router::{DEFAULT_WAIT_FOR_LSN_TIMEOUT_MS, PlacementRouter, ReadRouteTarget};
 use crate::pool_factory::PgStoreError;
-use crate::tenant_tx::{TenantTx, begin_write_tx_with_timeout};
+use crate::tenant_tx::TenantTx;
 use crate::token_bucket::PerOrgTokenBucket;
 
 tokio::task_local! {
@@ -177,6 +179,11 @@ impl CommandBus for PgCommandBus {
         cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         Box::pin(async move {
+            // Non-disableable Art. 86 NK RF (`SOD-08` cross-INN batch signing ban +
+            // `ClientDirectEgressPolicy` + live `cp_partner_client_grant` MChD 003 check)
+            // enforced directly at the CommandBus boundary regardless of caller transport!
+            enforce_command_bus_art86_barriers(ctx, &cmd, &self.router).await?;
+
             let payload_jcs = canonicalize_jcs_string(&cmd.payload).map_err(|e| {
                 ProblemDetails::from_code(
                     "aifina.validation.invalid_payload",
@@ -211,43 +218,6 @@ impl CommandBus for PgCommandBus {
             let idemp_key = cmd.idempotency_key.clone();
             let result_jcs_to_store = payload_jcs.clone();
 
-            let is_rls_probe_write = cmd.command_key == "tenancy.rls_probe.write";
-            let probe_payload = cmd.payload.clone();
-            let probe_org_id = ctx.org_id.as_str().to_owned();
-            let probe_ctx_for_timeout = ctx.clone();
-
-            if is_rls_probe_write
-                && let Some(timeout_ms) = probe_payload
-                    .get("simulateTimeoutMs")
-                    .and_then(Value::as_u64)
-                    .and_then(|v| u32::try_from(v).ok())
-            {
-                let route = self
-                    .router
-                    .resolve(probe_ctx_for_timeout.org_id.as_str())
-                    .await
-                    .map_err(|e| e.to_problem_details())?;
-                let prologue = crate::tenant_tx::TenantPrologueCtx::from_verified_tenant_ctx(
-                    &probe_ctx_for_timeout,
-                    route.placement_epoch,
-                    current_pg_sandbox_mode(),
-                )
-                .map_err(|e| e.to_problem_details())?;
-                let mut tx = begin_write_tx_with_timeout(&route.rw_pool, &prologue, timeout_ms)
-                    .await
-                    .map_err(|e| e.to_problem_details())?;
-                let sleep_ms = timeout_ms.saturating_add(150);
-                let sleep_res = tx.sleep_ms_in_tx(sleep_ms).await;
-                let _ = tx.rollback().await;
-                return match sleep_res {
-                    Err(err) => Err(err.to_problem_details()),
-                    Ok(()) => Err(ProblemDetails::from_code(
-                        "aifina.http.request_timeout",
-                        "simulated statement_timeout did not fire",
-                    )),
-                };
-            }
-
             // When invoked from the HTTP 9-barrier pipeline (where Barrier 8 already claimed TX1),
             // co-commit `sys_outbox` + `cmd_receipt` CAS (`lease_token`) in ONE atomic PG TX2
             // using the exact canonical HTTP response JCS and Barrier-5e permit state.
@@ -273,12 +243,7 @@ impl CommandBus for PgCommandBus {
                         event,
                         move |tx| {
                             let hook = tx_hook.clone();
-                            let probe_p = probe_payload.clone();
-                            let p_org = probe_org_id.clone();
                             Box::pin(async move {
-                                if is_rls_probe_write {
-                                    execute_rls_probe_write_in_tx(tx, &p_org, &probe_p).await?;
-                                }
                                 if let Some(h) = hook {
                                     h(tx).await?;
                                 }
@@ -437,65 +402,6 @@ impl SemanticQuery for PgSemanticQuery {
                 .map(str::to_owned);
             let org_id_str = ctx.org_id.to_string();
 
-            if query.view_key == "tenancy.rls_probe" {
-                let ((observed_org, dirs, articles), target) = self
-                    .router
-                    .execute_consistent_read(
-                        ctx,
-                        ctx.visible_direction_ids.as_str(),
-                        ctx.read_sensitive,
-                        explicit_lsn.as_deref(),
-                        self.wait_timeout_ms,
-                        |tx| {
-                            Box::pin(async move {
-                                let guc_org: Option<String> =
-                                    sqlx::query_scalar("SELECT public.app_org_id()")
-                                        .fetch_one(tx.conn())
-                                        .await
-                                        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-                                let dir_rows: Vec<(String, String)> = sqlx::query_as(
-                                    "SELECT id, org_id FROM public.ref_direction ORDER BY id ASC",
-                                )
-                                .fetch_all(tx.conn())
-                                .await
-                                .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-                                let art_rows: Vec<(String, String, bool)> = sqlx::query_as(
-                                    "SELECT id, org_id, is_sensitive FROM public.ref_article ORDER BY id ASC",
-                                )
-                                .fetch_all(tx.conn())
-                                .await
-                                .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-                                Ok((guc_org, dir_rows, art_rows))
-                            })
-                        },
-                    )
-                    .await
-                    .map_err(|e| e.to_problem_details())?;
-
-                let route_label = match target {
-                    ReadRouteTarget::StandbyReplica => "standby_replica",
-                    ReadRouteTarget::PrimaryFallback => "primary_fallback",
-                };
-                let dirs_json: Vec<Value> = dirs
-                    .into_iter()
-                    .map(|(id, oid)| json!({ "id": id, "orgId": oid }))
-                    .collect();
-                let arts_json: Vec<Value> = articles
-                    .into_iter()
-                    .map(|(id, oid, sens)| json!({ "id": id, "orgId": oid, "isSensitive": sens }))
-                    .collect();
-                return Ok(QueryPage {
-                    data: json!({
-                        "orgId": ctx.org_id.to_string(),
-                        "observedGucOrgId": observed_org,
-                        "directions": dirs_json,
-                        "articles": arts_json,
-                        "readRoute": route_label,
-                    }),
-                    next_cursor: None,
-                });
-            }
-
             let ((org_found, outbox_count), target) = self
                 .router
                 .execute_consistent_read(
@@ -554,54 +460,160 @@ impl SemanticQuery for PgSemanticQuery {
     }
 }
 
-async fn execute_rls_probe_write_in_tx(
-    tx: &mut TenantTx<'_>,
-    default_org_id: &str,
-    payload: &Value,
-) -> Result<(), PgStoreError> {
-    if payload
-        .get("simulateRollback")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return Err(PgStoreError::Backend(
-            "simulated_client_rollback".to_owned(),
-        ));
-    }
-    let target_org = payload
-        .get("targetEntityId")
-        .and_then(Value::as_str)
-        .unwrap_or(default_org_id);
-    let art_id = match payload.get("articleId").and_then(Value::as_str) {
-        Some(id) => id.to_owned(),
-        None => aifina_core::PrefixedUlid::generate("art")
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?
-            .to_string(),
-    };
-    let name = payload
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("Probe Article");
-    let is_sensitive = payload
-        .get("isSensitive")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let now_ms = jiff::Timestamp::now().as_millisecond();
+/// Enforces non-disableable Art. 86 NK RF barriers (`SOD-08` cross-INN batch signing ban +
+/// `ClientDirectEgressPolicy` + live `cp_partner_client_grant` MChD 003 check) directly on
+/// [`CommandEnvelope`] dispatch so direct `CommandBus` callers cannot bypass HTTP middleware.
+async fn enforce_command_bus_art86_barriers(
+    ctx: &TenantCtx,
+    cmd: &CommandEnvelope,
+    router: &PlacementRouter,
+) -> Result<(), ProblemDetails> {
+    let requires_targets = cmd.command_key == "bank.batch_sign_payment_orders";
+    if requires_targets || cmd.payload.get("targets").is_some() {
+        let raw_targets = cmd
+            .payload
+            .get("targets")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.validation.invalid_payload",
+                    "batch signing requires a non-empty `targets` array",
+                )
+            })?;
+        if raw_targets.is_empty() {
+            return Err(ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                "batch signing target list must contain at least one document",
+            ));
+        }
 
-    sqlx::query(
-        "INSERT INTO public.ref_article \
-         (id, org_id, created_at, name, name_sort_key, is_active, parent_path, is_sensitive, article_kind, nu_deductible_mode) \
-         VALUES ($1, $2, $3, $4, $5, TRUE, '/', $6, 'PNL_EXP', 'FULL')",
-    )
-    .bind(&art_id)
-    .bind(target_org)
-    .bind(now_ms)
-    .bind(name)
-    .bind(name.to_ascii_lowercase())
-    .bind(is_sensitive)
-    .execute(tx.conn())
-    .await
-    .map_err(|e| crate::tenant_tx::map_sqlx_error(e, default_org_id))?;
+        let mut distinct_orgs = BTreeSet::new();
+        let mut distinct_inns = BTreeSet::new();
+        for (idx, item) in raw_targets.iter().enumerate() {
+            let inn = item
+                .get("inn")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .ok_or_else(|| {
+                    ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        format!("targets[{idx}] missing string field `inn`"),
+                    )
+                })?;
+            if !(inn.len() == 10 || inn.len() == 12) || !inn.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(ProblemDetails::from_code(
+                    "aifina.validation.invalid_payload",
+                    format!("targets[{idx}] has invalid INN `{inn}` (expected 10 or 12 digits)"),
+                ));
+            }
+            let target_org = match item.get("legalEntityId").and_then(Value::as_str) {
+                Some(raw_org) => OrgId::parse(raw_org).map_err(|e| {
+                    ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        format!("targets[{idx}] invalid legalEntityId: {e}"),
+                    )
+                })?,
+                None => ctx.org_id.clone(),
+            };
+            distinct_orgs.insert(target_org.as_str().to_owned());
+            distinct_inns.insert(inn.to_owned());
+        }
+
+        if distinct_orgs.len() > 1
+            || distinct_inns.len() > 1
+            || !distinct_orgs.contains(ctx.org_id.as_str())
+        {
+            let inns_csv = distinct_inns.into_iter().collect::<Vec<_>>().join(", ");
+            let orgs_csv = distinct_orgs.into_iter().collect::<Vec<_>>().join(", ");
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.tax_hygiene_cross_inn_ban",
+                format!(
+                    "SOD-08 (Art. 86 NK RF): batch signing across multiple legal entities/INNs is strictly prohibited (orgs=[{orgs_csv}], inns=[{inns_csv}])"
+                ),
+            )
+            .with_violations(vec![ProblemViolation {
+                field: "targets".to_owned(),
+                code: "sod.tax_hygiene.no_batch_cross_inn_sign".to_owned(),
+                message: "All documents in a single signing batch MUST belong to exactly one (org_id, inn) pair."
+                    .to_owned(),
+            }]));
+        }
+    }
+
+    if let Some(mode_str) = cmd.payload.get("egressMode").and_then(Value::as_str) {
+        match mode_str {
+            "client_direct" => {}
+            "dedicated_org_tunnel" | "shared_corporate_tunnel" => {
+                let owner = cmd
+                    .payload
+                    .get("tunnelOwnerEntityId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        ProblemDetails::from_code(
+                            "aifina.validation.invalid_payload",
+                            format!("{mode_str} requires `tunnelOwnerEntityId`"),
+                        )
+                    })?;
+                let parsed = OrgId::parse(owner).map_err(|e| {
+                    ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        format!("invalid tunnelOwnerEntityId: {e}"),
+                    )
+                })?;
+                if parsed != ctx.org_id {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.auth.tax_hygiene_cross_inn_ban",
+                        format!(
+                            "independent legal entity `{}` cannot route direct bank/TKS session through foreign tunnel `{parsed}` (Art. 86 NK RF)",
+                            ctx.org_id
+                        ),
+                    ));
+                }
+            }
+            "partner_l0_gateway" => {
+                let firm_id = cmd
+                    .payload
+                    .get("partnerFirmId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ProblemDetails::from_code(
+                            "aifina.auth.mchd_required",
+                            "partner_l0_gateway requires non-empty `partnerFirmId` and active MChD 003",
+                        )
+                    })?;
+                let grant = router
+                    .lookup_active_partner_client_grant(firm_id, ctx.org_id.as_str())
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+                let valid = grant.as_ref().is_some_and(|g| {
+                    g.status == "ACTIVE"
+                        && g.mchd_registry_guid
+                            .as_deref()
+                            .map(str::trim)
+                            .is_some_and(|m| {
+                                m.len() >= 8 && m.bytes().all(|b| b.is_ascii_graphic())
+                            })
+                });
+                if !valid {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.auth.mchd_required",
+                        format!(
+                            "L0 partner gateway `{firm_id}` lacks an ACTIVE cp_partner_client_grant with valid MChD 003 for org `{}`",
+                            ctx.org_id
+                        ),
+                    ));
+                }
+            }
+            other => {
+                return Err(ProblemDetails::from_code(
+                    "aifina.validation.invalid_payload",
+                    format!("unknown egressMode `{other}`"),
+                ));
+            }
+        }
+    }
 
     Ok(())
 }

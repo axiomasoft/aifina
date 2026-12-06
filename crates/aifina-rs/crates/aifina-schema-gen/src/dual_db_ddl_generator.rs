@@ -274,9 +274,15 @@ impl DualDbDdlCompiler {
             valid_to_col,
         } = t.mutability
         {
+            let scope_cols: Vec<&str> = scope_key_col
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
             if !has_col("superseded_by_id")
                 || !has_col("superseded_at")
-                || !has_col(scope_key_col)
+                || scope_cols.is_empty()
+                || scope_cols.iter().any(|c| !has_col(c))
                 || !has_col(valid_from_col)
                 || !has_col(valid_to_col)
             {
@@ -377,26 +383,52 @@ impl DualDbDdlCompiler {
             } else {
                 format!("int8range({valid_from_col}, {valid_to_col}, '[)')")
             };
+            let scope_gist_terms = scope_key_col
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|c| format!("{c} WITH ="))
+                .collect::<Vec<_>>()
+                .join(", ");
 
             if t.rls.tenant_scoped {
                 out.push_str(&format!(
                     ",\n    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),\
+                     \n    CHECK ({vt} IS NULL OR {vt} > {vf}),\
                      \n    FOREIGN KEY (org_id, superseded_by_id) REFERENCES {s}.{n} (org_id, id) DEFERRABLE INITIALLY DEFERRED,\
                      \n    CONSTRAINT excl_{n}_active_slice EXCLUDE USING gist (\
-                     org_id WITH =, {scope_key_col} WITH =, {range_expr} WITH &&) \
+                     org_id WITH =, {scope_gist_terms}, {range_expr} WITH &&) \
                      WHERE (superseded_by_id IS NULL)",
                     s = t.schema,
                     n = t.name,
+                    vf = valid_from_col,
+                    vt = valid_to_col,
+                ));
+            } else if t.rls.shared_nullable_org {
+                out.push_str(&format!(
+                    ",\n    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),\
+                     \n    CHECK ({vt} IS NULL OR {vt} > {vf}),\
+                     \n    FOREIGN KEY (superseded_by_id) REFERENCES {s}.{n} (id) DEFERRABLE INITIALLY DEFERRED,\
+                     \n    CONSTRAINT excl_{n}_active_slice EXCLUDE USING gist (\
+                     COALESCE(org_id, '') WITH =, {scope_gist_terms}, {range_expr} WITH &&) \
+                     WHERE (superseded_by_id IS NULL)",
+                    s = t.schema,
+                    n = t.name,
+                    vf = valid_from_col,
+                    vt = valid_to_col,
                 ));
             } else {
                 out.push_str(&format!(
                     ",\n    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),\
+                     \n    CHECK ({vt} IS NULL OR {vt} > {vf}),\
                      \n    FOREIGN KEY (superseded_by_id) REFERENCES {s}.{n} (id) DEFERRABLE INITIALLY DEFERRED,\
                      \n    CONSTRAINT excl_{n}_active_slice EXCLUDE USING gist (\
-                     {scope_key_col} WITH =, {range_expr} WITH &&) \
+                     {scope_gist_terms}, {range_expr} WITH &&) \
                      WHERE (superseded_by_id IS NULL)",
                     s = t.schema,
                     n = t.name,
+                    vf = valid_from_col,
+                    vt = valid_to_col,
                 ));
             }
         }
@@ -464,6 +496,25 @@ impl DualDbDdlCompiler {
             }
         }
 
+        // T12 Deferred-Seal Dual-Balance & Post-Seal Append Guards (`DDL 00 §5.1`)
+        if t.name == "fin_entry_seal" {
+            out.push_str(&format!(
+                "DROP TRIGGER IF EXISTS trg_fin_journal_entry_balance_i1 ON {s}.{n};\n\
+                 CREATE TRIGGER trg_fin_journal_entry_balance_i1 BEFORE INSERT ON {s}.{n} \
+                 FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_journal_entry_dual_balance();\n",
+                s = t.schema,
+                n = t.name
+            ));
+        } else if t.name == "fin_journal_line" {
+            out.push_str(&format!(
+                "DROP TRIGGER IF EXISTS trg_fin_line_01_no_post_after_seal ON {s}.{n};\n\
+                 CREATE TRIGGER trg_fin_line_01_no_post_after_seal BEFORE INSERT ON {s}.{n} \
+                 FOR EACH ROW EXECUTE FUNCTION axioma.fn_forbid_line_append_after_seal();\n",
+                s = t.schema,
+                n = t.name
+            ));
+        }
+
         Ok(out)
     }
 
@@ -483,7 +534,14 @@ impl DualDbDdlCompiler {
                 LogicalType::MoneyMinorI64
                 | LogicalType::QtyMicroI64
                 | LogicalType::UnixEpochMsI64 => ("INTEGER", "", None),
-                LogicalType::QtyScaled11 => ("TEXT", " COLLATE BINARY", None),
+                LogicalType::QtyScaled11 => (
+                    "TEXT",
+                    " COLLATE BINARY",
+                    Some(format!(
+                        "({0} = '0' OR (length({0}) BETWEEN 1 AND 28 AND substr({0}, 1, 1) BETWEEN '1' AND '9' AND {0} NOT GLOB '*[^0-9]*') OR (length({0}) BETWEEN 2 AND 29 AND substr({0}, 1, 1) = '-' AND substr({0}, 2, 1) BETWEEN '1' AND '9' AND substr({0}, 2) NOT GLOB '*[^0-9]*'))",
+                        c.name
+                    )),
+                ),
                 LogicalType::BusinessDate => (
                     "TEXT",
                     " COLLATE BINARY",
@@ -534,18 +592,29 @@ impl DualDbDdlCompiler {
             );
         }
 
-        if let MutabilityPolicy::TemporalSupersedeOnly { .. } = t.mutability {
+        if let MutabilityPolicy::TemporalSupersedeOnly {
+            valid_from_col,
+            valid_to_col,
+            ..
+        } = t.mutability
+        {
             if t.rls.tenant_scoped {
                 out.push_str(&format!(
                     ",\n    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),\
-                     \n    FOREIGN KEY (org_id, superseded_by_id) REFERENCES {} (org_id, id) DEFERRABLE INITIALLY DEFERRED",
-                    t.name
+                     \n    CHECK ({vt} IS NULL OR {vt} > {vf}),\
+                     \n    FOREIGN KEY (org_id, superseded_by_id) REFERENCES {n} (org_id, id) DEFERRABLE INITIALLY DEFERRED",
+                    n = t.name,
+                    vf = valid_from_col,
+                    vt = valid_to_col,
                 ));
             } else {
                 out.push_str(&format!(
                     ",\n    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),\
-                     \n    FOREIGN KEY (superseded_by_id) REFERENCES {} (id) DEFERRABLE INITIALLY DEFERRED",
-                    t.name
+                     \n    CHECK ({vt} IS NULL OR {vt} > {vf}),\
+                     \n    FOREIGN KEY (superseded_by_id) REFERENCES {n} (id) DEFERRABLE INITIALLY DEFERRED",
+                    n = t.name,
+                    vf = valid_from_col,
+                    vt = valid_to_col,
                 ));
             }
         }
@@ -590,15 +659,24 @@ impl DualDbDdlCompiler {
                     .collect();
                 let org_match = if t.rls.tenant_scoped {
                     "e.org_id = NEW.org_id AND "
+                } else if t.rls.shared_nullable_org {
+                    "e.org_id IS NEW.org_id AND "
                 } else {
                     ""
                 };
+                let scope_match = scope_key_col
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|c| format!("e.{c} = NEW.{c}"))
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
                 out.push_str(&format!(
                     "CREATE TRIGGER IF NOT EXISTS trg_sqlite_{n}_no_overlap BEFORE INSERT ON {n} FOR EACH ROW \
                      WHEN NEW.superseded_by_id IS NULL BEGIN \
                        SELECT CASE WHEN EXISTS (\
                          SELECT 1 FROM {n} e \
-                         WHERE {org_match}e.{sk} = NEW.{sk} AND e.superseded_by_id IS NULL \
+                         WHERE {org_match}{scope_match} AND e.superseded_by_id IS NULL \
                            AND (e.{vt} IS NULL OR NEW.{vf} < e.{vt}) \
                            AND (NEW.{vt} IS NULL OR e.{vf} < NEW.{vt})\
                        ) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;\n\
@@ -609,13 +687,75 @@ impl DualDbDdlCompiler {
                      CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_{n}_del BEFORE DELETE ON {n} \
                      BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;\n",
                     n = t.name,
-                    sk = scope_key_col,
                     vf = valid_from_col,
                     vt = valid_to_col,
                     guards = col_guards.join(" OR "),
                 ));
             }
             MutabilityPolicy::MutableTenant { .. } => {}
+        }
+
+        if t.rls.shared_nullable_org {
+            out.push_str(&format!(
+                "CREATE TRIGGER IF NOT EXISTS trg_sqlite_shared_global_{n}_upd BEFORE UPDATE ON {n} FOR EACH ROW \
+                 WHEN OLD.org_id IS NULL BEGIN SELECT RAISE(ABORT, 'ERR_SHARED_GLOBAL_ROW_IMMUTABLE'); END;\n\
+                 CREATE TRIGGER IF NOT EXISTS trg_sqlite_shared_global_{n}_del BEFORE DELETE ON {n} FOR EACH ROW \
+                 WHEN OLD.org_id IS NULL BEGIN SELECT RAISE(ABORT, 'ERR_SHARED_GLOBAL_ROW_IMMUTABLE'); END;\n",
+                n = t.name
+            ));
+        }
+
+        // T12 Parity End-of-Batch Dual-Balance & Post-Seal Append Guards (`DDL 00 §5.1`, `0004.sql`)
+        if t.name == "fin_entry_seal" {
+            out.push_str(
+                "CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_entry_seal_i1 BEFORE INSERT ON fin_entry_seal FOR EACH ROW \
+                 BEGIN \
+                   SELECT CASE WHEN NOT EXISTS (\
+                     SELECT 1 FROM fin_journal_entry e WHERE e.org_id = NEW.org_id AND e.id = NEW.entry_id\
+                   ) THEN RAISE(ABORT, 'ERR_LEDGER_ENTRY_MISSING') END; \
+                   SELECT CASE WHEN (\
+                     SELECT COUNT(*) FROM fin_journal_line WHERE org_id = NEW.org_id AND entry_id = NEW.entry_id\
+                   ) < 2 THEN RAISE(ABORT, 'ERR_LEDGER_MIN_LINES') END; \
+                   SELECT CASE WHEN EXISTS (\
+                     SELECT 1 FROM fin_journal_line l \
+                     LEFT JOIN fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id \
+                     WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND av.id IS NULL\
+                   ) THEN RAISE(ABORT, 'ERR_ACCOUNT_VERSION_MISSING') END; \
+                   SELECT CASE WHEN EXISTS (\
+                     SELECT 1 FROM fin_journal_line l \
+                     JOIN fin_journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id \
+                     WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND l.book_code <> e.book_code\
+                   ) THEN RAISE(ABORT, 'ERR_LEDGER_BOOK_MISMATCH') END; \
+                   SELECT CASE WHEN EXISTS (\
+                     SELECT 1 FROM fin_journal_line l \
+                     JOIN fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id \
+                     WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND av.is_postable = 0\
+                   ) THEN RAISE(ABORT, 'SYNTHETIC_ACCOUNT_POSTING') END; \
+                   SELECT CASE WHEN EXISTS (\
+                     SELECT 1 FROM fin_journal_line WHERE org_id = NEW.org_id AND entry_id = NEW.entry_id AND is_sensitive_entry = 1\
+                   ) AND EXISTS (\
+                     SELECT 1 FROM fin_journal_line WHERE org_id = NEW.org_id AND entry_id = NEW.entry_id AND is_sensitive_entry = 0\
+                   ) THEN RAISE(ABORT, 'ERR_SENSITIVE_ASYMMETRY') END; \
+                   SELECT CASE WHEN COALESCE((\
+                     SELECT SUM(CASE WHEN l.side = 'debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END) \
+                     FROM fin_journal_line l \
+                     JOIN fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id \
+                     WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND av.account_class = 'balance'\
+                   ), 0) <> 0 THEN RAISE(ABORT, 'ERR_I1A_BALANCE_MISMATCH') END; \
+                   SELECT CASE WHEN COALESCE((\
+                     SELECT SUM(CASE WHEN l.side = 'debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END) \
+                     FROM fin_journal_line l \
+                     JOIN fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id \
+                     WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND av.account_class = 'off_balance'\
+                   ), 0) <> 0 THEN RAISE(ABORT, 'ERR_I1B_OFFBALANCE_MISMATCH') END; \
+                 END;\n",
+            );
+        } else if t.name == "fin_journal_line" {
+            out.push_str(
+                "CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_line_no_post_after_seal BEFORE INSERT ON fin_journal_line FOR EACH ROW \
+                 WHEN EXISTS (SELECT 1 FROM fin_entry_seal s WHERE s.org_id = NEW.org_id AND s.entry_id = NEW.entry_id) \
+                 BEGIN SELECT RAISE(ABORT, 'ERR_ENTRY_ALREADY_SEALED'); END;\n",
+            );
         }
 
         Ok(out)

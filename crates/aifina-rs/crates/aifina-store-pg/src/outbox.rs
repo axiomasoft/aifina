@@ -14,7 +14,7 @@ use tokio::sync::Mutex;
 
 use crate::pool_factory::{PgStoreError, WorkerPool};
 use crate::tenant_tx::{
-    TenantPrologueCtx, begin_write_tx, capture_post_commit_wal_lsn_on_conn_impl,
+    TenantPrologueCtx, begin_write_tx, capture_post_commit_wal_lsn_on_conn_impl, map_sqlx_error,
 };
 
 /// T07 safe chunk size (`<= 500` rows AND `<= 16_000` bind parameters across SQLite & PG 19).
@@ -102,7 +102,7 @@ pub async fn probe_cmd_receipt_pg19(
 ) -> Result<Option<ClaimReceiptPg19Outcome>, PgStoreError> {
     let row = sqlx::query(
         "SELECT id, command_type, status, payload_sha256, lease_token,
-                lease_until_epoch_secs, status_code, result_json, commit_wal_lsn
+                lease_until_epoch_secs, status_code::INTEGER AS status_code, result_json, commit_wal_lsn
          FROM public.cmd_receipt
          WHERE org_id = $1 AND idempotency_key = $2",
     )
@@ -110,7 +110,7 @@ pub async fn probe_cmd_receipt_pg19(
     .bind(idempotency_key)
     .fetch_optional(conn)
     .await
-    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    .map_err(|e| map_sqlx_error(e, org_id))?;
 
     let Some(row) = row else {
         return Ok(None);
@@ -142,9 +142,10 @@ pub async fn release_cmd_receipt_lease_pg19(
     idempotency_key: &str,
     expected_lease_token: &str,
 ) -> Result<bool, PgStoreError> {
+    let now_ms = jiff::Timestamp::now().as_millisecond();
     let res = sqlx::query(
         "UPDATE public.cmd_receipt
-         SET lease_until_epoch_secs = 0, updated_at = now()
+         SET lease_until_epoch_secs = 0, updated_at = $4
          WHERE org_id = $1
            AND idempotency_key = $2
            AND lease_token = $3
@@ -153,9 +154,10 @@ pub async fn release_cmd_receipt_lease_pg19(
     .bind(org_id)
     .bind(idempotency_key)
     .bind(expected_lease_token)
+    .bind(now_ms)
     .execute(conn)
     .await
-    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    .map_err(|e| map_sqlx_error(e, org_id))?;
     Ok(res.rows_affected() > 0)
 }
 
@@ -168,9 +170,10 @@ pub async fn begin_commit_cmd_receipt_pg19(
     idempotency_key: &str,
     expected_lease_token: &str,
 ) -> Result<String, PgStoreError> {
+    let now_ms = jiff::Timestamp::now().as_millisecond();
     let row = sqlx::query(
         "UPDATE public.cmd_receipt
-         SET status = 'COMMITTING', updated_at = now()
+         SET status = 'COMMITTING', updated_at = $4
          WHERE org_id = $1
            AND idempotency_key = $2
            AND lease_token = $3
@@ -180,9 +183,10 @@ pub async fn begin_commit_cmd_receipt_pg19(
     .bind(org_id)
     .bind(idempotency_key)
     .bind(expected_lease_token)
+    .bind(now_ms)
     .fetch_optional(conn)
     .await
-    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    .map_err(|e| map_sqlx_error(e, org_id))?;
 
     let Some(r) = row else {
         return Err(PgStoreError::IdempotencyRevisionMismatch(format!(
@@ -207,14 +211,15 @@ pub async fn claim_cmd_receipt_pg19(
     lease_token: &str,
     lease_until_epoch_secs: i64,
 ) -> Result<ClaimReceiptPg19Outcome, PgStoreError> {
+    let now_ms = jiff::Timestamp::now().as_millisecond();
     let row = sqlx::query(
         "INSERT INTO public.cmd_receipt
              (id, org_id, command_type, idempotency_key, payload_sha256,
-              status, lease_token, lease_until_epoch_secs, result_json)
-         VALUES ($1, $2, $3, $4, $5, 'IN_PROGRESS', $6, $7, NULL)
+              status, lease_token, lease_until_epoch_secs, result_json, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, 'IN_PROGRESS', $6, $7, NULL, $8, $8)
          ON CONFLICT (org_id, idempotency_key) DO SELECT FOR UPDATE
          RETURNING id, command_type, status, payload_sha256, lease_token,
-                   lease_until_epoch_secs, status_code, result_json, commit_wal_lsn,
+                   lease_until_epoch_secs, status_code::INTEGER AS status_code, result_json, commit_wal_lsn,
                    (OLD.idempotency_key IS NULL) AS is_new;",
     )
     .bind(receipt_id)
@@ -224,9 +229,10 @@ pub async fn claim_cmd_receipt_pg19(
     .bind(payload_sha256)
     .bind(lease_token)
     .bind(lease_until_epoch_secs)
+    .bind(now_ms)
     .fetch_one(conn)
     .await
-    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    .map_err(|e| map_sqlx_error(e, org_id))?;
 
     let is_new: bool = row.get("is_new");
     let stored_hash: String = row.get("payload_sha256");
@@ -294,18 +300,20 @@ pub async fn claim_idempotency_lease_pg19(
             }
             let new_lease = CommandReceiptId::generate().to_string();
             let new_until = now_epoch_secs + Ord::max(lease_ttl_secs, 1);
+            let now_ms = jiff::Timestamp::now().as_millisecond();
             sqlx::query(
                 "UPDATE public.cmd_receipt
-                 SET lease_token = $1, lease_until_epoch_secs = $2, updated_at = now()
+                 SET lease_token = $1, lease_until_epoch_secs = $2, updated_at = $5
                  WHERE org_id = $3 AND idempotency_key = $4 AND status = 'IN_PROGRESS'",
             )
             .bind(&new_lease)
             .bind(new_until)
             .bind(org_id)
             .bind(idempotency_key)
+            .bind(now_ms)
             .execute(&mut *conn)
             .await
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+            .map_err(|e| map_sqlx_error(e, org_id))?;
 
             Ok(IdempotentClaimOutcome::StolenExpired {
                 cmd_receipt_id: outcome.cmd_receipt_id,
@@ -325,12 +333,13 @@ pub async fn complete_cmd_receipt_cas_pg19(
     status_code: i32,
     result_jcs: &str,
 ) -> Result<String, PgStoreError> {
+    let now_ms = jiff::Timestamp::now().as_millisecond();
     let row = sqlx::query(
         "UPDATE public.cmd_receipt
          SET status = 'COMPLETED',
              status_code = $1,
              result_json = $2,
-             updated_at = now()
+             updated_at = $6
          WHERE org_id = $3
            AND idempotency_key = $4
            AND lease_token = $5
@@ -342,9 +351,10 @@ pub async fn complete_cmd_receipt_cas_pg19(
     .bind(org_id)
     .bind(idempotency_key)
     .bind(expected_lease_token)
+    .bind(now_ms)
     .fetch_optional(conn)
     .await
-    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    .map_err(|e| map_sqlx_error(e, org_id))?;
 
     let Some(r) = row else {
         return Err(PgStoreError::IdempotencyRevisionMismatch(format!(
@@ -362,9 +372,10 @@ pub async fn record_cmd_receipt_wal_lsn_pg19(
     idempotency_key: &str,
     commit_wal_lsn: &str,
 ) -> Result<bool, PgStoreError> {
+    let now_ms = jiff::Timestamp::now().as_millisecond();
     let res = sqlx::query(
         "UPDATE public.cmd_receipt
-         SET commit_wal_lsn = $1, updated_at = now()
+         SET commit_wal_lsn = $1, updated_at = $4
          WHERE org_id = $2
            AND idempotency_key = $3
            AND status = 'COMPLETED'
@@ -373,9 +384,10 @@ pub async fn record_cmd_receipt_wal_lsn_pg19(
     .bind(commit_wal_lsn)
     .bind(org_id)
     .bind(idempotency_key)
+    .bind(now_ms)
     .execute(conn)
     .await
-    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    .map_err(|e| map_sqlx_error(e, org_id))?;
     Ok(res.rows_affected() > 0)
 }
 
@@ -387,18 +399,20 @@ pub async fn mark_cmd_receipt_ambiguous_pg19(
     idempotency_key: &str,
     expected_lease_token: &str,
 ) -> Result<bool, PgStoreError> {
+    let now_ms = jiff::Timestamp::now().as_millisecond();
     let res = sqlx::query(
         "UPDATE public.cmd_receipt
-         SET status = 'AMBIGUOUS', updated_at = now()
+         SET status = 'AMBIGUOUS', updated_at = $4
          WHERE org_id = $1 AND idempotency_key = $2 AND lease_token = $3
            AND status IN ('IN_PROGRESS', 'COMMITTING')",
     )
     .bind(org_id)
     .bind(idempotency_key)
     .bind(expected_lease_token)
+    .bind(now_ms)
     .execute(conn)
     .await
-    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    .map_err(|e| map_sqlx_error(e, org_id))?;
     Ok(res.rows_affected() > 0)
 }
 
@@ -420,7 +434,7 @@ pub async fn enqueue_outbox_event_on_conn(
     .bind(event.occurred_at_utc_ms)
     .execute(conn)
     .await
-    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    .map_err(|e| map_sqlx_error(e, event.org_id.as_str()))?;
     Ok(())
 }
 

@@ -120,6 +120,14 @@ pub enum PgStoreError {
     #[error("maintenance operation rejected: {0}")]
     MaintenanceRejected(String),
 
+    /// Partner staff / assignment / engagement epoch has been revoked in Control Plane (`403`).
+    #[error("partner session revoked: {0}")]
+    PartnerSessionRevoked(String),
+
+    /// Uniform, non-leaking storno target rejection (`23514 I3_INVALID_STORNO_TARGET`, 0 oracle).
+    #[error("invalid storno target")]
+    InvalidStornoTarget,
+
     /// Underlying PostgreSQL / control-plane backend failure.
     #[error("backend error: {0}")]
     Backend(String),
@@ -163,6 +171,14 @@ impl PgStoreError {
             Self::AdmissionLimitOverrideRejected(msg) | Self::MaintenanceRejected(msg) => {
                 ProblemDetails::from_code("aifina.validation.invalid_payload", msg.clone())
             }
+            Self::PartnerSessionRevoked(msg) => {
+                ProblemDetails::from_code("aifina.auth.partner_staff_revoked", msg.clone())
+            }
+            Self::InvalidStornoTarget => ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                "invalid storno target",
+            )
+            .with_status(422),
             Self::Backend(msg) => {
                 ProblemDetails::from_code("aifina.infra.upstream_unavailable", msg.clone())
                     .with_status(503)

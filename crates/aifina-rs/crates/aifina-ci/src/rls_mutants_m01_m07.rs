@@ -442,19 +442,35 @@ pub async fn run_m05(runtime_pool: &PgPool, seed: &RlsSeedIds) -> Result<MutantO
     })
 }
 
-/// `M06`: Same physical backend reused after `COMMIT`, `ROLLBACK`, and `statement_timeout`
-/// rollback has `app_org_id() IS NULL` and `0` tenant rows; session-level GUC leak is caught.
-pub async fn run_m06(runtime_dsn: &str, seed: &RlsSeedIds) -> Result<MutantOutcome, String> {
-    // Dedicated 1-connection pool guarantees identical physical backend reuse (`pg_backend_pid()`).
-    let single_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: runtime_dsn.to_owned(),
+/// `M06`: Two independent client connections multiplexed through **Yandex Odyssey** (`pool "transaction"`)
+/// onto the SAME physical PG 19 backend (`pg_backend_pid()`) observe `app_org_id() IS NULL` and `0`
+/// tenant rows after `COMMIT`, `ROLLBACK`, and `statement_timeout`; a session-level GUC leak is caught.
+pub async fn run_m06(
+    odyssey_runtime_dsn: &str,
+    seed: &RlsSeedIds,
+) -> Result<MutantOutcome, String> {
+    // Two distinct client pools connected to Odyssey (`pool_size 1` on Odyssey server pool):
+    // client_a runs transactions while client_b is a separate client connection multiplexed by
+    // Odyssey onto the EXACT SAME physical PostgreSQL backend (`pg_backend_pid()`).
+    let client_a = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+        dsn: odyssey_runtime_dsn.to_owned(),
         profile: PoolProfile::HttpOltp,
         max_connections: 1,
         acquire_timeout_ms: 5_000,
         enable_migrations: false,
     })
     .await
-    .map_err(|e| format!("M06 connect single pool: {e}"))?;
+    .map_err(|e| format!("M06 connect Odyssey client_a: {e}"))?;
+
+    let client_b = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+        dsn: odyssey_runtime_dsn.to_owned(),
+        profile: PoolProfile::HttpOltp,
+        max_connections: 1,
+        acquire_timeout_ms: 5_000,
+        enable_migrations: false,
+    })
+    .await
+    .map_err(|e| format!("M06 connect Odyssey client_b: {e}"))?;
 
     let ctx = TenantPrologueCtx {
         tenant_id: seed.tenant_id.clone(),
@@ -467,8 +483,8 @@ pub async fn run_m06(runtime_dsn: &str, seed: &RlsSeedIds) -> Result<MutantOutco
         placement_epoch: 1,
     };
 
-    // 1. After COMMIT
-    let mut tx1 = TenantTx::begin(&single_pool, TenantTxPrologue::read(ctx.clone()))
+    // 1. After COMMIT on client_a -> client_b receives the SAME PG backend via Odyssey transaction pooling
+    let mut tx1 = TenantTx::begin(&client_a, TenantTxPrologue::read(ctx.clone()))
         .await
         .map_err(|e| format!("M06 tx1: {e}"))?;
     let pid_commit: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -479,10 +495,10 @@ pub async fn run_m06(runtime_dsn: &str, seed: &RlsSeedIds) -> Result<MutantOutco
         .await
         .map_err(|e| format!("M06 commit1: {e}"))?;
     let (pid_after_commit, org_after_commit, rows_after_commit) =
-        probe_clean_backend(&single_pool).await?;
+        probe_clean_backend(&client_b).await?;
 
-    // 2. After explicit ROLLBACK
-    let mut tx2 = TenantTx::begin(&single_pool, TenantTxPrologue::write(ctx.clone()))
+    // 2. After explicit ROLLBACK on client_a -> client_b probes SAME PG backend via Odyssey
+    let mut tx2 = TenantTx::begin(&client_a, TenantTxPrologue::write(ctx.clone()))
         .await
         .map_err(|e| format!("M06 tx2: {e}"))?;
     let pid_rb: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -490,11 +506,11 @@ pub async fn run_m06(runtime_dsn: &str, seed: &RlsSeedIds) -> Result<MutantOutco
         .await
         .map_err(|e| format!("M06 pid2: {e}"))?;
     tx2.rollback().await.map_err(|e| format!("M06 rb2: {e}"))?;
-    let (pid_after_rb, org_after_rb, rows_after_rb) = probe_clean_backend(&single_pool).await?;
+    let (pid_after_rb, org_after_rb, rows_after_rb) = probe_clean_backend(&client_b).await?;
 
-    // 3. After statement_timeout abort + rollback
+    // 3. After statement_timeout abort + rollback on client_a -> client_b probes SAME PG backend via Odyssey
     let mut tx3 = TenantTx::begin(
-        &single_pool,
+        &client_a,
         TenantTxPrologue::read(ctx.clone()).with_statement_timeout_ms(120),
     )
     .await
@@ -506,10 +522,11 @@ pub async fn run_m06(runtime_dsn: &str, seed: &RlsSeedIds) -> Result<MutantOutco
     let sleep_err = tx3.sleep_ms_in_tx(350).await;
     let timeout_fired = sleep_err.is_err();
     let _ = tx3.rollback().await;
-    let (pid_after_to, org_after_to, rows_after_to) = probe_clean_backend(&single_pool).await?;
+    let (pid_after_to, org_after_to, rows_after_to) = probe_clean_backend(&client_b).await?;
 
-    // 4. Mutant control: session-scoped GUC (is_local = false via bind parameter $2) LEAKS across commit!
-    let mut tx_mut = single_pool
+    // 4. Mutant control: session-scoped GUC (`is_local = false` via bind parameter $2) on client_a
+    //    LEAKS across Odyssey transaction reuse onto client_b on the same physical PG backend!
+    let mut tx_mut = client_a
         .begin()
         .await
         .map_err(|e| format!("M06 tx_mut: {e}"))?;
@@ -525,15 +542,16 @@ pub async fn run_m06(runtime_dsn: &str, seed: &RlsSeedIds) -> Result<MutantOutco
         .await
         .map_err(|e| format!("M06 session mutant commit: {e}"))?;
 
-    let (pid_mutant, org_mutant_leak, _) = probe_clean_backend(&single_pool).await?;
+    let (pid_mutant, org_mutant_leak, _) = probe_clean_backend(&client_b).await?;
     let leak_detected = org_mutant_leak.as_deref() == Some(seed.org_alpha.as_str());
 
-    // Clean up session GUC before closing pool
+    // Clean up session GUC before closing pools
     let _ = sqlx::query("SELECT set_config('axioma.org_id', '', $1)")
         .bind(is_local_session_mutant)
-        .execute(&single_pool)
+        .execute(&client_a)
         .await;
-    single_pool.close().await;
+    client_a.close().await;
+    client_b.close().await;
 
     let same_pid = pid_commit == pid_after_commit
         && pid_rb == pid_after_rb
@@ -549,11 +567,11 @@ pub async fn run_m06(runtime_dsn: &str, seed: &RlsSeedIds) -> Result<MutantOutco
 
     Ok(MutantOutcome {
         id: "M06".to_owned(),
-        name: "Physical backend reuse clean after COMMIT/ROLLBACK/timeout; session leak caught"
+        name: "Odyssey transaction-pooling reuse clean across 2 clients after COMMIT/ROLLBACK/timeout; session leak caught"
             .to_owned(),
         killed,
         detail: format!(
-            "same_pid={same_pid}, timeout_fired={timeout_fired}, clean_after_all={clean_after_all}, session_leak_detected={leak_detected}"
+            "odyssey_same_pid={same_pid} (pids={pid_commit}/{pid_after_commit}/{pid_after_rb}/{pid_after_to}/{pid_mutant}), timeout_fired={timeout_fired}, clean_after_all={clean_after_all}, session_leak_detected={leak_detected}"
         ),
     })
 }

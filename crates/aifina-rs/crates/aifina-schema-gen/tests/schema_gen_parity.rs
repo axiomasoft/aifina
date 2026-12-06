@@ -94,6 +94,52 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
         "core_organization must be in tenant_scoped_table_names"
     );
 
+    // Regression: Blocker 1 (T12 balance + post-seal triggers in BOTH dialects)
+    assert!(
+        pg1.contains("trg_fin_journal_entry_balance_i1 BEFORE INSERT ON public.fin_entry_seal")
+    );
+    assert!(
+        pg1.contains("trg_fin_line_01_no_post_after_seal BEFORE INSERT ON public.fin_journal_line")
+    );
+    assert!(sq1.contains("trg_sqlite_fin_entry_seal_i1 BEFORE INSERT ON fin_entry_seal"));
+    assert!(
+        sq1.contains("trg_sqlite_fin_line_no_post_after_seal BEFORE INSERT ON fin_journal_line")
+    );
+
+    // Regression: Blocker 2 (auditor write ban rejects both external_auditor and builtin.auditor)
+    assert!(pg1.contains("NOT IN ('external_auditor', 'builtin.auditor')"));
+
+    // Regression: Major 1 (shared_nullable_org grants SELECT ONLY to axioma_ledger_guard + global row immutable trigger)
+    for required in [
+        "authz_role",
+        "authz_policy",
+        "authz_sod_rule",
+        "ext_field_def",
+    ] {
+        assert!(pg1.contains(&format!(
+            "GRANT SELECT ON TABLE public.{required} TO axioma_ledger_guard;"
+        )));
+        assert!(!pg1.contains(&format!(
+            "GRANT SELECT, INSERT, UPDATE ON TABLE public.{required} TO axioma_ledger_guard;"
+        )));
+        assert!(pg1.contains(&format!("trg_shared_global_immutable_{required}")));
+        assert!(sq1.contains(&format!("trg_sqlite_shared_global_{required}_upd")));
+    }
+
+    // Regression: Major 3 (cmd_receipt includes updated_at for fresh generated schema parity)
+    assert!(pg1.contains("updated_at BIGINT NOT NULL"));
+    assert!(sq1.contains("updated_at INTEGER NOT NULL"));
+
+    // Regression: Major 4 (T11 temporal non-overlap on ref_jurisdiction in BOTH dialects)
+    assert!(pg1.contains("CONSTRAINT excl_ref_jurisdiction_active_slice EXCLUDE USING gist"));
+    assert!(
+        sq1.contains("trg_sqlite_ref_jurisdiction_no_overlap BEFORE INSERT ON ref_jurisdiction")
+    );
+
+    // Regression: Major 5 (QtyScaled11 SQLite strict numeric constraint)
+    assert!(sq1.contains("qty_scaled11 TEXT NOT NULL COLLATE BINARY CHECK ("));
+    assert!(sq1.contains("NOT GLOB '*[^0-9]*'"));
+
     Ok(())
 }
 

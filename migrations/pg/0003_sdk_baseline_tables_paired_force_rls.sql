@@ -96,7 +96,7 @@ CREATE INDEX IF NOT EXISTS authz_role_org_key_idx ON public.authz_role (org_id, 
 ALTER TABLE public.authz_role OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.authz_role FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.authz_role TO axioma_app;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.authz_role TO axioma_ledger_guard;
+GRANT SELECT ON TABLE public.authz_role TO axioma_ledger_guard;
 ALTER TABLE public.authz_role ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.authz_role FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS axg_tenant ON public.authz_role;
@@ -108,11 +108,13 @@ DROP POLICY IF EXISTS axg_guard_tenant ON public.authz_role;
 DROP POLICY IF EXISTS axg_guard_scope ON public.authz_role;
 CREATE POLICY axg_tenant ON public.authz_role AS RESTRICTIVE FOR ALL TO axioma_app USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
 CREATE POLICY axg_scope_select ON public.authz_role AS PERMISSIVE FOR SELECT TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL);
-CREATE POLICY axg_scope_insert ON public.authz_role AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()));
-CREATE POLICY axg_scope_update ON public.authz_role AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL) WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
-CREATE POLICY axg_scope_delete ON public.authz_role AS PERMISSIVE FOR DELETE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
-CREATE POLICY axg_guard_tenant ON public.authz_role AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id = (SELECT axioma.current_org_id()));
-CREATE POLICY axg_guard_scope ON public.authz_role AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_org_id()) IS NOT NULL) WITH CHECK (org_id = (SELECT axioma.current_org_id()));
+CREATE POLICY axg_scope_insert ON public.authz_role AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_update ON public.authz_role AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL) WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
+CREATE POLICY axg_scope_delete ON public.authz_role AS PERMISSIVE FOR DELETE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
+CREATE POLICY axg_guard_tenant ON public.authz_role AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
+CREATE POLICY axg_guard_scope ON public.authz_role AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_org_id()) IS NOT NULL) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
+DROP TRIGGER IF EXISTS trg_shared_global_immutable_authz_role ON public.authz_role;
+CREATE TRIGGER trg_shared_global_immutable_authz_role BEFORE UPDATE OR DELETE ON public.authz_role FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_shared_global_row_immutable();
 DROP TRIGGER IF EXISTS trg_worm_authz_role_trunc ON public.authz_role;
 CREATE TRIGGER trg_worm_authz_role_trunc BEFORE TRUNCATE ON public.authz_role FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -191,7 +193,7 @@ CREATE TABLE IF NOT EXISTS public.authz_policy (
 ALTER TABLE public.authz_policy OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.authz_policy FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.authz_policy TO axioma_app;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.authz_policy TO axioma_ledger_guard;
+GRANT SELECT ON TABLE public.authz_policy TO axioma_ledger_guard;
 ALTER TABLE public.authz_policy ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.authz_policy FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS axg_tenant ON public.authz_policy;
@@ -203,11 +205,13 @@ DROP POLICY IF EXISTS axg_guard_tenant ON public.authz_policy;
 DROP POLICY IF EXISTS axg_guard_scope ON public.authz_policy;
 CREATE POLICY axg_tenant ON public.authz_policy AS RESTRICTIVE FOR ALL TO axioma_app USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
 CREATE POLICY axg_scope_select ON public.authz_policy AS PERMISSIVE FOR SELECT TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL);
-CREATE POLICY axg_scope_insert ON public.authz_policy AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()));
-CREATE POLICY axg_scope_update ON public.authz_policy AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL) WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
-CREATE POLICY axg_scope_delete ON public.authz_policy AS PERMISSIVE FOR DELETE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
-CREATE POLICY axg_guard_tenant ON public.authz_policy AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id = (SELECT axioma.current_org_id()));
-CREATE POLICY axg_guard_scope ON public.authz_policy AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_org_id()) IS NOT NULL) WITH CHECK (org_id = (SELECT axioma.current_org_id()));
+CREATE POLICY axg_scope_insert ON public.authz_policy AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_update ON public.authz_policy AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL) WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
+CREATE POLICY axg_scope_delete ON public.authz_policy AS PERMISSIVE FOR DELETE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
+CREATE POLICY axg_guard_tenant ON public.authz_policy AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
+CREATE POLICY axg_guard_scope ON public.authz_policy AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_org_id()) IS NOT NULL) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
+DROP TRIGGER IF EXISTS trg_shared_global_immutable_authz_policy ON public.authz_policy;
+CREATE TRIGGER trg_shared_global_immutable_authz_policy BEFORE UPDATE OR DELETE ON public.authz_policy FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_shared_global_row_immutable();
 DROP TRIGGER IF EXISTS trg_worm_authz_policy_trunc ON public.authz_policy;
 CREATE TRIGGER trg_worm_authz_policy_trunc BEFORE TRUNCATE ON public.authz_policy FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -271,7 +275,7 @@ CREATE TABLE IF NOT EXISTS public.authz_sod_rule (
 ALTER TABLE public.authz_sod_rule OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.authz_sod_rule FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.authz_sod_rule TO axioma_app;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.authz_sod_rule TO axioma_ledger_guard;
+GRANT SELECT ON TABLE public.authz_sod_rule TO axioma_ledger_guard;
 ALTER TABLE public.authz_sod_rule ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.authz_sod_rule FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS axg_tenant ON public.authz_sod_rule;
@@ -283,11 +287,13 @@ DROP POLICY IF EXISTS axg_guard_tenant ON public.authz_sod_rule;
 DROP POLICY IF EXISTS axg_guard_scope ON public.authz_sod_rule;
 CREATE POLICY axg_tenant ON public.authz_sod_rule AS RESTRICTIVE FOR ALL TO axioma_app USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
 CREATE POLICY axg_scope_select ON public.authz_sod_rule AS PERMISSIVE FOR SELECT TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL);
-CREATE POLICY axg_scope_insert ON public.authz_sod_rule AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()));
-CREATE POLICY axg_scope_update ON public.authz_sod_rule AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL) WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
-CREATE POLICY axg_scope_delete ON public.authz_sod_rule AS PERMISSIVE FOR DELETE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
-CREATE POLICY axg_guard_tenant ON public.authz_sod_rule AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id = (SELECT axioma.current_org_id()));
-CREATE POLICY axg_guard_scope ON public.authz_sod_rule AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_org_id()) IS NOT NULL) WITH CHECK (org_id = (SELECT axioma.current_org_id()));
+CREATE POLICY axg_scope_insert ON public.authz_sod_rule AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_update ON public.authz_sod_rule AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL) WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
+CREATE POLICY axg_scope_delete ON public.authz_sod_rule AS PERMISSIVE FOR DELETE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
+CREATE POLICY axg_guard_tenant ON public.authz_sod_rule AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
+CREATE POLICY axg_guard_scope ON public.authz_sod_rule AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_org_id()) IS NOT NULL) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
+DROP TRIGGER IF EXISTS trg_shared_global_immutable_authz_sod_rule ON public.authz_sod_rule;
+CREATE TRIGGER trg_shared_global_immutable_authz_sod_rule BEFORE UPDATE OR DELETE ON public.authz_sod_rule FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_shared_global_row_immutable();
 DROP TRIGGER IF EXISTS trg_worm_authz_sod_rule_trunc ON public.authz_sod_rule;
 CREATE TRIGGER trg_worm_authz_sod_rule_trunc BEFORE TRUNCATE ON public.authz_sod_rule FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -414,12 +420,13 @@ CREATE TABLE IF NOT EXISTS public.cmd_receipt (
     command_type TEXT COLLATE "C" NOT NULL,
     idempotency_key TEXT COLLATE "C" NOT NULL,
     payload_sha256 TEXT COLLATE "C" NOT NULL,
-    status TEXT COLLATE "C" NOT NULL,
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('IN_PROGRESS', 'COMMITTING', 'AMBIGUOUS', 'COMPLETED')),
     lease_token TEXT COLLATE "C",
     lease_until_epoch_secs BIGINT,
     status_code BIGINT,
     result_json TEXT COLLATE "C",
     commit_wal_lsn TEXT COLLATE "C",
+    updated_at BIGINT NOT NULL,
     PRIMARY KEY (org_id, id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS cmd_receipt_org_idemp_uq ON public.cmd_receipt (org_id, idempotency_key);
@@ -480,6 +487,7 @@ CREATE TABLE IF NOT EXISTS public.party_identifier (
     superseded_at BIGINT,
     PRIMARY KEY (org_id, id),
     CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
     FOREIGN KEY (org_id, superseded_by_id) REFERENCES public.party_identifier (org_id, id) DEFERRABLE INITIALLY DEFERRED,
     CONSTRAINT excl_party_identifier_active_slice EXCLUDE USING gist (org_id WITH =, party_id WITH =, int8range(valid_from, valid_to, '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
@@ -521,6 +529,7 @@ CREATE TABLE IF NOT EXISTS public.party_status (
     superseded_at BIGINT,
     PRIMARY KEY (org_id, id),
     CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
     FOREIGN KEY (org_id, superseded_by_id) REFERENCES public.party_status (org_id, id) DEFERRABLE INITIALLY DEFERRED,
     CONSTRAINT excl_party_status_active_slice EXCLUDE USING gist (org_id WITH =, party_id WITH =, int8range(valid_from, valid_to, '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
@@ -546,6 +555,7 @@ CREATE TABLE IF NOT EXISTS public.party_registration (
     superseded_at BIGINT,
     PRIMARY KEY (org_id, id),
     CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
     FOREIGN KEY (org_id, superseded_by_id) REFERENCES public.party_registration (org_id, id) DEFERRABLE INITIALLY DEFERRED,
     CONSTRAINT excl_party_registration_active_slice EXCLUDE USING gist (org_id WITH =, party_id WITH =, int8range(valid_from, valid_to, '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
@@ -693,12 +703,16 @@ CREATE TABLE IF NOT EXISTS public.ext_field_def (
     indexed BOOLEAN NOT NULL,
     required BOOLEAN NOT NULL,
     label_i18n TEXT COLLATE "C" NOT NULL CHECK ((label_i18n::jsonb IS NOT NULL)),
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (superseded_by_id) REFERENCES public.ext_field_def (id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_ext_field_def_active_slice EXCLUDE USING gist (COALESCE(org_id, '') WITH =, scope_key WITH =, int8range(valid_from, valid_to, '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
 ALTER TABLE public.ext_field_def OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.ext_field_def FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.ext_field_def TO axioma_app;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.ext_field_def TO axioma_ledger_guard;
+GRANT SELECT ON TABLE public.ext_field_def TO axioma_ledger_guard;
 ALTER TABLE public.ext_field_def ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ext_field_def FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS axg_tenant ON public.ext_field_def;
@@ -710,11 +724,17 @@ DROP POLICY IF EXISTS axg_guard_tenant ON public.ext_field_def;
 DROP POLICY IF EXISTS axg_guard_scope ON public.ext_field_def;
 CREATE POLICY axg_tenant ON public.ext_field_def AS RESTRICTIVE FOR ALL TO axioma_app USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
 CREATE POLICY axg_scope_select ON public.ext_field_def AS PERMISSIVE FOR SELECT TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL);
-CREATE POLICY axg_scope_insert ON public.ext_field_def AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()));
-CREATE POLICY axg_scope_update ON public.ext_field_def AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL) WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
-CREATE POLICY axg_scope_delete ON public.ext_field_def AS PERMISSIVE FOR DELETE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
-CREATE POLICY axg_guard_tenant ON public.ext_field_def AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id = (SELECT axioma.current_org_id()));
-CREATE POLICY axg_guard_scope ON public.ext_field_def AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_org_id()) IS NOT NULL) WITH CHECK (org_id = (SELECT axioma.current_org_id()));
+CREATE POLICY axg_scope_insert ON public.ext_field_def AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_update ON public.ext_field_def AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL) WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
+CREATE POLICY axg_scope_delete ON public.ext_field_def AS PERMISSIVE FOR DELETE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
+CREATE POLICY axg_guard_tenant ON public.ext_field_def AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
+CREATE POLICY axg_guard_scope ON public.ext_field_def AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_org_id()) IS NOT NULL) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
+DROP TRIGGER IF EXISTS trg_shared_global_immutable_ext_field_def ON public.ext_field_def;
+CREATE TRIGGER trg_shared_global_immutable_ext_field_def BEFORE UPDATE OR DELETE ON public.ext_field_def FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_shared_global_row_immutable();
+DROP TRIGGER IF EXISTS trg_ext_field_def_supersede_only ON public.ext_field_def;
+CREATE TRIGGER trg_ext_field_def_supersede_only BEFORE UPDATE ON public.ext_field_def FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_ext_field_def_del ON public.ext_field_def;
+CREATE TRIGGER trg_worm_ext_field_def_del BEFORE DELETE ON public.ext_field_def FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_ext_field_def_trunc ON public.ext_field_def;
 CREATE TRIGGER trg_worm_ext_field_def_trunc BEFORE TRUNCATE ON public.ext_field_def FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -814,11 +834,19 @@ CREATE TABLE IF NOT EXISTS public.ref_jurisdiction (
     code TEXT COLLATE "C" NOT NULL,
     path TEXT COLLATE "C" NOT NULL,
     name_i18n TEXT COLLATE "C" NOT NULL CHECK ((name_i18n::jsonb IS NOT NULL)),
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (superseded_by_id) REFERENCES public.ref_jurisdiction (id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_ref_jurisdiction_active_slice EXCLUDE USING gist (path WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
 ALTER TABLE public.ref_jurisdiction OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.ref_jurisdiction FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT ON TABLE public.ref_jurisdiction TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_ref_jurisdiction_supersede_only ON public.ref_jurisdiction;
+CREATE TRIGGER trg_ref_jurisdiction_supersede_only BEFORE UPDATE ON public.ref_jurisdiction FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_ref_jurisdiction_del ON public.ref_jurisdiction;
+CREATE TRIGGER trg_worm_ref_jurisdiction_del BEFORE DELETE ON public.ref_jurisdiction FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_ref_jurisdiction_trunc ON public.ref_jurisdiction;
 CREATE TRIGGER trg_worm_ref_jurisdiction_trunc BEFORE TRUNCATE ON public.ref_jurisdiction FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -951,11 +979,19 @@ CREATE TABLE IF NOT EXISTS public.ref_activity_set (
     superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     superseded_at BIGINT,
     set_key TEXT COLLATE "C" NOT NULL,
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (superseded_by_id) REFERENCES public.ref_activity_set (id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_ref_activity_set_active_slice EXCLUDE USING gist (set_key WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
 ALTER TABLE public.ref_activity_set OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.ref_activity_set FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT ON TABLE public.ref_activity_set TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_ref_activity_set_supersede_only ON public.ref_activity_set;
+CREATE TRIGGER trg_ref_activity_set_supersede_only BEFORE UPDATE ON public.ref_activity_set FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_ref_activity_set_del ON public.ref_activity_set;
+CREATE TRIGGER trg_worm_ref_activity_set_del BEFORE DELETE ON public.ref_activity_set FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_ref_activity_set_trunc ON public.ref_activity_set;
 CREATE TRIGGER trg_worm_ref_activity_set_trunc BEFORE TRUNCATE ON public.ref_activity_set FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -988,11 +1024,19 @@ CREATE TABLE IF NOT EXISTS public.ref_index_coefficient (
     value_nano BIGINT,
     value_minor BIGINT,
     legal_source_id TEXT COLLATE "C" NOT NULL CHECK (legal_source_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (superseded_by_id) REFERENCES public.ref_index_coefficient (id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_ref_index_coefficient_active_slice EXCLUDE USING gist (param_key WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
 ALTER TABLE public.ref_index_coefficient OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.ref_index_coefficient FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT ON TABLE public.ref_index_coefficient TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_ref_index_coefficient_supersede_only ON public.ref_index_coefficient;
+CREATE TRIGGER trg_ref_index_coefficient_supersede_only BEFORE UPDATE ON public.ref_index_coefficient FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_ref_index_coefficient_del ON public.ref_index_coefficient;
+CREATE TRIGGER trg_worm_ref_index_coefficient_del BEFORE DELETE ON public.ref_index_coefficient FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_ref_index_coefficient_trunc ON public.ref_index_coefficient;
 CREATE TRIGGER trg_worm_ref_index_coefficient_trunc BEFORE TRUNCATE ON public.ref_index_coefficient FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -1010,11 +1054,19 @@ CREATE TABLE IF NOT EXISTS public.ref_production_calendar (
     day_kind TEXT COLLATE "C" NOT NULL,
     year BIGINT NOT NULL,
     legal_source_id TEXT COLLATE "C" NOT NULL CHECK (legal_source_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (superseded_by_id) REFERENCES public.ref_production_calendar (id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_ref_production_calendar_active_slice EXCLUDE USING gist (jurisdiction_id WITH =, cal_date WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
 ALTER TABLE public.ref_production_calendar OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.ref_production_calendar FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT ON TABLE public.ref_production_calendar TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_ref_production_calendar_supersede_only ON public.ref_production_calendar;
+CREATE TRIGGER trg_ref_production_calendar_supersede_only BEFORE UPDATE ON public.ref_production_calendar FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_ref_production_calendar_del ON public.ref_production_calendar;
+CREATE TRIGGER trg_worm_ref_production_calendar_del BEFORE DELETE ON public.ref_production_calendar FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_ref_production_calendar_trunc ON public.ref_production_calendar;
 CREATE TRIGGER trg_worm_ref_production_calendar_trunc BEFORE TRUNCATE ON public.ref_production_calendar FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -1029,11 +1081,19 @@ CREATE TABLE IF NOT EXISTS public.ref_working_week (
     superseded_at BIGINT,
     jurisdiction_id TEXT COLLATE "C" NOT NULL CHECK (jurisdiction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     weekday_mask BIGINT NOT NULL,
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (superseded_by_id) REFERENCES public.ref_working_week (id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_ref_working_week_active_slice EXCLUDE USING gist (jurisdiction_id WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
 ALTER TABLE public.ref_working_week OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.ref_working_week FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT ON TABLE public.ref_working_week TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_ref_working_week_supersede_only ON public.ref_working_week;
+CREATE TRIGGER trg_ref_working_week_supersede_only BEFORE UPDATE ON public.ref_working_week FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_ref_working_week_del ON public.ref_working_week;
+CREATE TRIGGER trg_worm_ref_working_week_del BEFORE DELETE ON public.ref_working_week FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_ref_working_week_trunc ON public.ref_working_week;
 CREATE TRIGGER trg_worm_ref_working_week_trunc BEFORE TRUNCATE ON public.ref_working_week FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -1096,15 +1156,24 @@ CREATE TABLE IF NOT EXISTS public.rpt_semantic_model (
     valid_to BIGINT,
     recorded_at BIGINT NOT NULL,
     superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    superseded_at BIGINT,
     model_key TEXT COLLATE "C" NOT NULL,
     base_relation TEXT COLLATE "C" NOT NULL,
     primary_time_dim TEXT COLLATE "C" NOT NULL,
     default_grouping TEXT COLLATE "C" NOT NULL,
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (superseded_by_id) REFERENCES public.rpt_semantic_model (id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_rpt_semantic_model_active_slice EXCLUDE USING gist (model_key WITH =, int8range(valid_from, valid_to, '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
 ALTER TABLE public.rpt_semantic_model OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.rpt_semantic_model FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT ON TABLE public.rpt_semantic_model TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_rpt_semantic_model_supersede_only ON public.rpt_semantic_model;
+CREATE TRIGGER trg_rpt_semantic_model_supersede_only BEFORE UPDATE ON public.rpt_semantic_model FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_rpt_semantic_model_del ON public.rpt_semantic_model;
+CREATE TRIGGER trg_worm_rpt_semantic_model_del BEFORE DELETE ON public.rpt_semantic_model FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_rpt_semantic_model_trunc ON public.rpt_semantic_model;
 CREATE TRIGGER trg_worm_rpt_semantic_model_trunc BEFORE TRUNCATE ON public.rpt_semantic_model FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -1116,6 +1185,7 @@ CREATE TABLE IF NOT EXISTS public.rpt_metric (
     valid_to BIGINT,
     recorded_at BIGINT NOT NULL,
     superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    superseded_at BIGINT,
     metric_key TEXT COLLATE "C" NOT NULL,
     model_id TEXT COLLATE "C" NOT NULL CHECK (model_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     metric_type TEXT COLLATE "C" NOT NULL,
@@ -1125,11 +1195,19 @@ CREATE TABLE IF NOT EXISTS public.rpt_metric (
     statutory_safe BOOLEAN NOT NULL,
     scope_semantics TEXT COLLATE "C" NOT NULL,
     row_scoped_allowed BOOLEAN NOT NULL,
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (superseded_by_id) REFERENCES public.rpt_metric (id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_rpt_metric_active_slice EXCLUDE USING gist (model_id WITH =, metric_key WITH =, int8range(valid_from, valid_to, '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
 ALTER TABLE public.rpt_metric OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.rpt_metric FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT ON TABLE public.rpt_metric TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_rpt_metric_supersede_only ON public.rpt_metric;
+CREATE TRIGGER trg_rpt_metric_supersede_only BEFORE UPDATE ON public.rpt_metric FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_rpt_metric_del ON public.rpt_metric;
+CREATE TRIGGER trg_worm_rpt_metric_del BEFORE DELETE ON public.rpt_metric FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_rpt_metric_trunc ON public.rpt_metric;
 CREATE TRIGGER trg_worm_rpt_metric_trunc BEFORE TRUNCATE ON public.rpt_metric FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -1141,16 +1219,25 @@ CREATE TABLE IF NOT EXISTS public.rpt_dimension (
     valid_to BIGINT,
     recorded_at BIGINT NOT NULL,
     superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    superseded_at BIGINT,
     dim_key TEXT COLLATE "C" NOT NULL,
     model_id TEXT COLLATE "C" NOT NULL CHECK (model_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     expr TEXT COLLATE "C" NOT NULL,
     kind TEXT COLLATE "C" NOT NULL,
     data_type TEXT COLLATE "C" NOT NULL,
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (superseded_by_id) REFERENCES public.rpt_dimension (id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_rpt_dimension_active_slice EXCLUDE USING gist (model_id WITH =, dim_key WITH =, int8range(valid_from, valid_to, '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
 ALTER TABLE public.rpt_dimension OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.rpt_dimension FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT ON TABLE public.rpt_dimension TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_rpt_dimension_supersede_only ON public.rpt_dimension;
+CREATE TRIGGER trg_rpt_dimension_supersede_only BEFORE UPDATE ON public.rpt_dimension FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_rpt_dimension_del ON public.rpt_dimension;
+CREATE TRIGGER trg_worm_rpt_dimension_del BEFORE DELETE ON public.rpt_dimension FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_rpt_dimension_trunc ON public.rpt_dimension;
 CREATE TRIGGER trg_worm_rpt_dimension_trunc BEFORE TRUNCATE ON public.rpt_dimension FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -1162,12 +1249,21 @@ CREATE TABLE IF NOT EXISTS public.rpt_definition (
     valid_to BIGINT,
     recorded_at BIGINT NOT NULL,
     superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    superseded_at BIGINT,
     report_key TEXT COLLATE "C" NOT NULL,
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (superseded_by_id) REFERENCES public.rpt_definition (id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_rpt_definition_active_slice EXCLUDE USING gist (report_key WITH =, int8range(valid_from, valid_to, '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
 ALTER TABLE public.rpt_definition OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.rpt_definition FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT ON TABLE public.rpt_definition TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_rpt_definition_supersede_only ON public.rpt_definition;
+CREATE TRIGGER trg_rpt_definition_supersede_only BEFORE UPDATE ON public.rpt_definition FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_rpt_definition_del ON public.rpt_definition;
+CREATE TRIGGER trg_worm_rpt_definition_del BEFORE DELETE ON public.rpt_definition FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_rpt_definition_trunc ON public.rpt_definition;
 CREATE TRIGGER trg_worm_rpt_definition_trunc BEFORE TRUNCATE ON public.rpt_definition FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -1368,6 +1464,7 @@ CREATE TABLE IF NOT EXISTS public.fin_account_version (
     superseded_at BIGINT,
     PRIMARY KEY (org_id, id),
     CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
     FOREIGN KEY (org_id, superseded_by_id) REFERENCES public.fin_account_version (org_id, id) DEFERRABLE INITIALLY DEFERRED,
     CONSTRAINT excl_fin_account_version_active_slice EXCLUDE USING gist (org_id WITH =, account_id WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
@@ -1394,6 +1491,8 @@ DROP TRIGGER IF EXISTS trg_worm_fin_entry_seal_stmt ON public.fin_entry_seal;
 CREATE TRIGGER trg_worm_fin_entry_seal_stmt BEFORE UPDATE OR DELETE ON public.fin_entry_seal FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_fin_entry_seal_trunc ON public.fin_entry_seal;
 CREATE TRIGGER trg_worm_fin_entry_seal_trunc BEFORE TRUNCATE ON public.fin_entry_seal FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_fin_journal_entry_balance_i1 ON public.fin_entry_seal;
+CREATE TRIGGER trg_fin_journal_entry_balance_i1 BEFORE INSERT ON public.fin_entry_seal FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_journal_entry_dual_balance();
 
 -- Table: public.fin_journal_entry
 CREATE TABLE IF NOT EXISTS public.fin_journal_entry (
@@ -1454,6 +1553,8 @@ DROP TRIGGER IF EXISTS trg_worm_fin_journal_line_stmt ON public.fin_journal_line
 CREATE TRIGGER trg_worm_fin_journal_line_stmt BEFORE UPDATE OR DELETE ON public.fin_journal_line FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_fin_journal_line_trunc ON public.fin_journal_line;
 CREATE TRIGGER trg_worm_fin_journal_line_trunc BEFORE TRUNCATE ON public.fin_journal_line FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_fin_line_01_no_post_after_seal ON public.fin_journal_line;
+CREATE TRIGGER trg_fin_line_01_no_post_after_seal BEFORE INSERT ON public.fin_journal_line FOR EACH ROW EXECUTE FUNCTION axioma.fn_forbid_line_append_after_seal();
 
 -- Table: public.fin_posting_group
 CREATE TABLE IF NOT EXISTS public.fin_posting_group (
@@ -1602,6 +1703,7 @@ CREATE TABLE IF NOT EXISTS public.tax_rule (
     valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to)))),
     recorded_at BIGINT NOT NULL,
     superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    superseded_at BIGINT,
     rule_key TEXT COLLATE "C" NOT NULL,
     tax_code TEXT COLLATE "C" NOT NULL,
     regime_code TEXT COLLATE "C",
@@ -1618,11 +1720,19 @@ CREATE TABLE IF NOT EXISTS public.tax_rule (
     legal_source_id TEXT COLLATE "C" NOT NULL CHECK (legal_source_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     freeze_until TEXT COLLATE "C" CHECK ((freeze_until IS NULL OR (axioma.is_valid_iso_date(freeze_until)))),
     content_package_id TEXT COLLATE "C" NOT NULL CHECK (content_package_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (superseded_by_id) REFERENCES public.tax_rule (id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_tax_rule_active_slice EXCLUDE USING gist (rule_key WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
 ALTER TABLE public.tax_rule OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.tax_rule FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT ON TABLE public.tax_rule TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_tax_rule_supersede_only ON public.tax_rule;
+CREATE TRIGGER trg_tax_rule_supersede_only BEFORE UPDATE ON public.tax_rule FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_tax_rule_del ON public.tax_rule;
+CREATE TRIGGER trg_worm_tax_rule_del BEFORE DELETE ON public.tax_rule FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_tax_rule_trunc ON public.tax_rule;
 CREATE TRIGGER trg_worm_tax_rule_trunc BEFORE TRUNCATE ON public.tax_rule FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -1634,16 +1744,25 @@ CREATE TABLE IF NOT EXISTS public.tax_deadline_rule (
     valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to)))),
     recorded_at BIGINT NOT NULL,
     superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    superseded_at BIGINT,
     rule_key TEXT COLLATE "C" NOT NULL,
     tax_code TEXT COLLATE "C" NOT NULL,
     kind TEXT COLLATE "C" NOT NULL,
     formula TEXT COLLATE "C" NOT NULL,
     shift_policy TEXT COLLATE "C" NOT NULL,
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (superseded_by_id) REFERENCES public.tax_deadline_rule (id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_tax_deadline_rule_active_slice EXCLUDE USING gist (rule_key WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
 );
 ALTER TABLE public.tax_deadline_rule OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.tax_deadline_rule FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT ON TABLE public.tax_deadline_rule TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_tax_deadline_rule_supersede_only ON public.tax_deadline_rule;
+CREATE TRIGGER trg_tax_deadline_rule_supersede_only BEFORE UPDATE ON public.tax_deadline_rule FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_tax_deadline_rule_del ON public.tax_deadline_rule;
+CREATE TRIGGER trg_worm_tax_deadline_rule_del BEFORE DELETE ON public.tax_deadline_rule FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_tax_deadline_rule_trunc ON public.tax_deadline_rule;
 CREATE TRIGGER trg_worm_tax_deadline_rule_trunc BEFORE TRUNCATE ON public.tax_deadline_rule FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 

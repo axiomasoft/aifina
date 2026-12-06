@@ -12,7 +12,7 @@ use aifina_ports::{BoxFuture, OutboxEvent};
 use sqlx::pool::PoolConnection;
 use sqlx::{AssertSqlSafe, PgPool, Postgres};
 
-use crate::control_plane::{PodTierKind, TenantPodRepo};
+use crate::control_plane::{CpPartnerClientGrantRow, PodTierKind, TenantPodRepo};
 use crate::outbox::{
     ClaimReceiptPg19Outcome, IdempotentClaimOutcome, begin_commit_cmd_receipt_pg19,
     claim_idempotency_lease_pg19, complete_cmd_receipt_cas_pg19, enqueue_outbox_event_on_conn,
@@ -206,6 +206,93 @@ impl PlacementRouter {
             worker_pools: RwLock::new(HashMap::new()),
             watermarks: RwLock::new(HashMap::new()),
         }
+    }
+
+    /// Returns the attached Control Plane `PgPool`, if configured.
+    #[must_use]
+    pub const fn cp_pool(&self) -> Option<&PgPool> {
+        self.cp_pool.as_ref()
+    }
+
+    /// Reads the live `ACTIVE` `aifina_cp.cp_partner_client_grant` row from Control Plane DB.
+    pub async fn lookup_active_partner_client_grant(
+        &self,
+        partner_firm_id: &str,
+        org_id: &str,
+    ) -> Result<Option<CpPartnerClientGrantRow>, PgStoreError> {
+        let Some(cp) = &self.cp_pool else {
+            return Ok(None);
+        };
+        TenantPodRepo::get_active_partner_client_grant(cp, partner_firm_id, org_id).await
+    }
+
+    /// Returns `true` iff Control Plane DB has an `ACTIVE` `cp_partner_client_grant` for `org_id`.
+    pub async fn has_active_partner_grant_for_org(
+        &self,
+        org_id: &str,
+    ) -> Result<bool, PgStoreError> {
+        let Some(cp) = &self.cp_pool else {
+            return Ok(false);
+        };
+        TenantPodRepo::has_active_partner_grant_for_org(cp, org_id).await
+    }
+
+    /// Validates a partner session's `(staff_epoch, assignment_epoch, engagement_epoch)` against
+    /// live authoritative Control Plane tables (`M11` instant `< 1s` revocation).
+    pub async fn validate_partner_session_epochs(
+        &self,
+        partner_firm_id: &str,
+        staff_identity_id: &str,
+        org_id: &str,
+        session_staff_epoch: i64,
+        session_assignment_epoch: i64,
+        session_engagement_epoch: i64,
+    ) -> Result<(), PgStoreError> {
+        let Some(cp) = &self.cp_pool else {
+            return Err(PgStoreError::PartnerSessionRevoked(
+                "Control Plane pool unavailable for partner epoch validation".to_owned(),
+            ));
+        };
+        let Some(live) = TenantPodRepo::get_partner_session_epochs(
+            cp,
+            partner_firm_id,
+            staff_identity_id,
+            org_id,
+        )
+        .await?
+        else {
+            return Err(PgStoreError::PartnerSessionRevoked(format!(
+                "no active partner firm/staff/grant binding for ({partner_firm_id}, {staff_identity_id}, {org_id})"
+            )));
+        };
+        if live.firm_status != "ACTIVE"
+            || live.staff_status != "ACTIVE"
+            || live.grant_status != "ACTIVE"
+        {
+            return Err(PgStoreError::PartnerSessionRevoked(format!(
+                "partner binding revoked (firm={}, staff={}, grant={})",
+                live.firm_status, live.staff_status, live.grant_status
+            )));
+        }
+        if session_staff_epoch < live.staff_epoch {
+            return Err(PgStoreError::PartnerSessionRevoked(format!(
+                "stale staff_epoch {session_staff_epoch} < authoritative {}",
+                live.staff_epoch
+            )));
+        }
+        if session_assignment_epoch < live.assignment_epoch {
+            return Err(PgStoreError::PartnerSessionRevoked(format!(
+                "stale assignment_epoch {session_assignment_epoch} < authoritative {}",
+                live.assignment_epoch
+            )));
+        }
+        if session_engagement_epoch < live.engagement_epoch {
+            return Err(PgStoreError::PartnerSessionRevoked(format!(
+                "stale engagement_epoch {session_engagement_epoch} < authoritative {}",
+                live.engagement_epoch
+            )));
+        }
+        Ok(())
     }
 
     /// Pre-registers `(rw_pool, ro_pool)` for `pod_id` (used in tests or pre-warmed pod pools).
@@ -531,9 +618,11 @@ impl PlacementRouter {
         let Ok(route) = self.resolve(org_id).await else {
             return;
         };
-        let Ok(prologue) =
-            TenantPrologueCtx::from_verified_tenant_ctx(ctx, route.placement_epoch, false)
-        else {
+        let Ok(prologue) = TenantPrologueCtx::from_verified_tenant_ctx(
+            ctx,
+            route.placement_epoch,
+            crate::cqrs_adapters::current_pg_sandbox_mode(),
+        ) else {
             return;
         };
         if let Ok(mut tx) = begin_write_tx(&route.rw_pool, &prologue).await {
@@ -562,8 +651,11 @@ impl PlacementRouter {
     ) -> Result<Option<ClaimReceiptPg19Outcome>, PgStoreError> {
         let org_id = ctx.org_id.as_str();
         let route = self.resolve(org_id).await?;
-        let prologue =
-            TenantPrologueCtx::from_verified_tenant_ctx(ctx, route.placement_epoch, false)?;
+        let prologue = TenantPrologueCtx::from_verified_tenant_ctx(
+            ctx,
+            route.placement_epoch,
+            crate::cqrs_adapters::current_pg_sandbox_mode(),
+        )?;
         let mut tx = begin_read_tx(&route.rw_pool, &prologue).await?;
         let res = probe_cmd_receipt_pg19(tx.conn(), org_id, idempotency_key, payload_sha256).await;
         let outcome = match res {
@@ -691,8 +783,11 @@ impl PlacementRouter {
         } else {
             None
         };
-        let prologue =
-            TenantPrologueCtx::from_verified_tenant_ctx(ctx, route.placement_epoch, false)?;
+        let prologue = TenantPrologueCtx::from_verified_tenant_ctx(
+            ctx,
+            route.placement_epoch,
+            crate::cqrs_adapters::current_pg_sandbox_mode(),
+        )?;
         let mut tx = begin_write_tx(&route.rw_pool, &prologue).await?;
         match release_cmd_receipt_lease_pg19(tx.conn(), org_id, idempotency_key, lease_token).await
         {

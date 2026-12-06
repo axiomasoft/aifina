@@ -143,6 +143,39 @@ pub struct TenantPlacementRecord {
     pub tier_kind: PodTierKind,
 }
 
+/// Live `aifina_cp.cp_partner_client_grant` row queried by L0 gateways.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CpPartnerClientGrantRow {
+    /// Partner firm ID (`prt_...`).
+    pub partner_firm_id: String,
+    /// Client organization ID (`org_...`).
+    pub org_id: String,
+    /// Active FNS CPRR MChD 003 registry GUID (`NULL` -> denied on L0 egress).
+    pub mchd_registry_guid: Option<String>,
+    /// Grant lifecycle status (`ACTIVE`, `TERMINATED_BY_CLIENT_HANDOVER`, `TERMINATED_BY_PARTNER`).
+    pub status: String,
+    /// Monotonic handover engagement epoch (`>= 1`).
+    pub engagement_epoch: i64,
+}
+
+/// Authoritative Control Plane partner epoch snapshot (`staff_epoch`, `assignment_epoch`,
+/// `engagement_epoch`) for instant `< 1s` session & token revocation (`M11`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CpPartnerEpochs {
+    /// `cp_partner_firm.staff_epoch`.
+    pub staff_epoch: i64,
+    /// `cp_partner_firm.status`.
+    pub firm_status: String,
+    /// `cp_partner_staff.assignment_epoch`.
+    pub assignment_epoch: i64,
+    /// `cp_partner_staff.status`.
+    pub staff_status: String,
+    /// `cp_partner_client_grant.engagement_epoch`.
+    pub engagement_epoch: i64,
+    /// `cp_partner_client_grant.status`.
+    pub grant_status: String,
+}
+
 /// Control Plane repository over `aifina_cp`.
 pub struct TenantPodRepo;
 
@@ -283,5 +316,89 @@ impl TenantPodRepo {
                 .await
                 .map_err(|e| PgStoreError::Backend(e.to_string()))?;
         Ok(next_epoch)
+    }
+
+    /// Reads the live `ACTIVE` `aifina_cp.cp_partner_client_grant` row for `(partner_firm_id, org_id)`.
+    pub async fn get_active_partner_client_grant(
+        cp_pool: &PgPool,
+        partner_firm_id: &str,
+        org_id: &str,
+    ) -> Result<Option<CpPartnerClientGrantRow>, PgStoreError> {
+        let row = sqlx::query(
+            "SELECT partner_firm_id, org_id, mchd_registry_guid, status, engagement_epoch
+             FROM aifina_cp.cp_partner_client_grant
+             WHERE partner_firm_id = $1
+               AND org_id = $2
+               AND status = 'ACTIVE'",
+        )
+        .bind(partner_firm_id)
+        .bind(org_id)
+        .fetch_optional(cp_pool)
+        .await
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+
+        Ok(row.map(|r| CpPartnerClientGrantRow {
+            partner_firm_id: r.get("partner_firm_id"),
+            org_id: r.get("org_id"),
+            mchd_registry_guid: r.get("mchd_registry_guid"),
+            status: r.get("status"),
+            engagement_epoch: r.get("engagement_epoch"),
+        }))
+    }
+
+    /// Returns `true` iff `org_id` currently has an `ACTIVE` row in `aifina_cp.cp_partner_client_grant`.
+    pub async fn has_active_partner_grant_for_org(
+        cp_pool: &PgPool,
+        org_id: &str,
+    ) -> Result<bool, PgStoreError> {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM aifina_cp.cp_partner_client_grant
+                 WHERE org_id = $1 AND status = 'ACTIVE'
+             )",
+        )
+        .bind(org_id)
+        .fetch_one(cp_pool)
+        .await
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        Ok(exists)
+    }
+
+    /// Reads the live authoritative `(staff_epoch, assignment_epoch, engagement_epoch)` triple
+    /// from `aifina_cp.{cp_partner_firm, cp_partner_staff, cp_partner_client_grant}`.
+    pub async fn get_partner_session_epochs(
+        cp_pool: &PgPool,
+        partner_firm_id: &str,
+        staff_identity_id: &str,
+        org_id: &str,
+    ) -> Result<Option<CpPartnerEpochs>, PgStoreError> {
+        let row = sqlx::query(
+            "SELECT f.staff_epoch, f.status AS firm_status,
+                    s.assignment_epoch, s.status AS staff_status,
+                    g.engagement_epoch, g.status AS grant_status
+             FROM aifina_cp.cp_partner_firm f
+             JOIN aifina_cp.cp_partner_staff s
+               ON s.partner_firm_id = f.id AND s.identity_id = $2
+             JOIN aifina_cp.cp_partner_client_grant g
+               ON g.partner_firm_id = f.id AND g.org_id = $3
+             WHERE f.id = $1
+             ORDER BY g.engagement_epoch DESC
+             LIMIT 1",
+        )
+        .bind(partner_firm_id)
+        .bind(staff_identity_id)
+        .bind(org_id)
+        .fetch_optional(cp_pool)
+        .await
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+
+        Ok(row.map(|r| CpPartnerEpochs {
+            staff_epoch: r.get("staff_epoch"),
+            firm_status: r.get("firm_status"),
+            assignment_epoch: r.get("assignment_epoch"),
+            staff_status: r.get("staff_status"),
+            engagement_epoch: r.get("engagement_epoch"),
+            grant_status: r.get("grant_status"),
+        }))
     }
 }

@@ -2,7 +2,9 @@
 //! validated authorization & placement context + live Art. 86 NK RF (`SOD-08` / MChD 003) gate.
 
 use aifina_core::{OrgId, ProblemDetails, TenantCtx};
-use aifina_store_pg::{PgStoreError, TenantPrologueCtx, TenantTxPrologue};
+use aifina_store_pg::{
+    PgStoreError, TenantPrologueCtx, TenantTxPrologue, canonicalize_active_persona,
+};
 use axum::http::Method;
 use serde_json::Value;
 
@@ -85,7 +87,7 @@ pub fn build_validated_8guc_prologue(
         tenant_id: tenant_ctx.tenant_id.to_string(),
         org_id: tenant_ctx.org_id.to_string(),
         actor_id: tenant_ctx.actor_id.to_string(),
-        active_persona: tenant_ctx.active_role_id.clone(),
+        active_persona: canonicalize_active_persona(&tenant_ctx.active_role_id),
         visible_direction_ids: tenant_ctx.visible_direction_ids.clone(),
         read_sensitive: tenant_ctx.read_sensitive,
         sandbox,
@@ -98,8 +100,8 @@ pub fn build_validated_8guc_prologue(
 }
 
 /// Enforces Art. 86 NK RF (`SOD-08` cross-INN batch signing ban + `ClientDirectEgressPolicy` +
-/// `L0` partner MChD 003 gateway check) inside Barrier 5 of the live Tower pipeline.
-pub fn enforce_tax_hygiene_art86_barrier(
+/// live Control Plane `L0` partner MChD 003 gateway check) inside Barrier 5 of the live Tower pipeline.
+pub async fn enforce_tax_hygiene_art86_barrier(
     state: &ApiState,
     method: &Method,
     path: &str,
@@ -264,9 +266,13 @@ pub fn enforce_tax_hygiene_art86_barrier(
             }
         };
 
-        let grant = partner_firm_id_opt
-            .as_deref()
-            .and_then(|firm| state.lookup_partner_grant(firm, &tenant_ctx.org_id));
+        let grant = if let Some(firm) = partner_firm_id_opt.as_deref() {
+            state
+                .resolve_partner_grant(firm, &tenant_ctx.org_id)
+                .await?
+        } else {
+            None
+        };
         let req = EgressRouteRequest {
             org_id: tenant_ctx.org_id.clone(),
             egress_mode,

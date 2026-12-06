@@ -55,6 +55,32 @@ fn std_global(name: &'static str, mut cols: Vec<ColumnSpec>, indexes: Vec<IndexS
     }
 }
 
+fn std_global_temporal(
+    name: &'static str,
+    mut cols: Vec<ColumnSpec>,
+    scope_key_col: &'static str,
+    indexes: Vec<IndexSpec>,
+) -> TableSpec {
+    let mut base = vec![
+        col("id", LogicalType::PrefixedUlid),
+        col("created_at", LogicalType::UnixEpochMsI64),
+    ];
+    base.append(&mut cols);
+    TableSpec {
+        schema: "public",
+        name,
+        columns: base,
+        primary_key: vec!["id"],
+        mutability: MutabilityPolicy::TemporalSupersedeOnly {
+            scope_key_col,
+            valid_from_col: "valid_from",
+            valid_to_col: "valid_to",
+        },
+        rls: RlsConfig::global_catalog(),
+        indexes,
+    }
+}
+
 fn std_shared(name: &'static str, mut cols: Vec<ColumnSpec>, indexes: Vec<IndexSpec>) -> TableSpec {
     let mut base = vec![
         col("id", LogicalType::PrefixedUlid),
@@ -68,6 +94,33 @@ fn std_shared(name: &'static str, mut cols: Vec<ColumnSpec>, indexes: Vec<IndexS
         columns: base,
         primary_key: vec!["id"],
         mutability: MutabilityPolicy::MutableTenant { allow_delete: true },
+        rls: RlsConfig::shared_nullable_org(),
+        indexes,
+    }
+}
+
+fn std_shared_temporal(
+    name: &'static str,
+    mut cols: Vec<ColumnSpec>,
+    scope_key_col: &'static str,
+    indexes: Vec<IndexSpec>,
+) -> TableSpec {
+    let mut base = vec![
+        col("id", LogicalType::PrefixedUlid),
+        opt("org_id", LogicalType::PrefixedUlid),
+        col("created_at", LogicalType::UnixEpochMsI64),
+    ];
+    base.append(&mut cols);
+    TableSpec {
+        schema: "public",
+        name,
+        columns: base,
+        primary_key: vec!["id"],
+        mutability: MutabilityPolicy::TemporalSupersedeOnly {
+            scope_key_col,
+            valid_from_col: "valid_from",
+            valid_to_col: "valid_to",
+        },
         rls: RlsConfig::shared_nullable_org(),
         indexes,
     }
@@ -414,12 +467,15 @@ pub(super) fn core_and_authz_tables() -> Vec<TableSpec> {
                 col("command_type", LogicalType::CanonicalText),
                 col("idempotency_key", LogicalType::CanonicalText),
                 col("payload_sha256", LogicalType::CanonicalText),
-                col("status", LogicalType::CanonicalText),
+                col("status", LogicalType::CanonicalText).with_check(
+                    "status IN ('IN_PROGRESS', 'COMMITTING', 'AMBIGUOUS', 'COMPLETED')",
+                ),
                 opt("lease_token", LogicalType::CanonicalText),
                 opt("lease_until_epoch_secs", LogicalType::UnixEpochMsI64),
                 opt("status_code", LogicalType::UnixEpochMsI64),
                 opt("result_json", LogicalType::CanonicalText),
                 opt("commit_wal_lsn", LogicalType::CanonicalText),
+                col("updated_at", LogicalType::UnixEpochMsI64),
             ],
             mut_no_del,
             RlsConfig::tenant(),
@@ -665,7 +721,7 @@ pub(super) fn party_doc_ext_imp_tables() -> Vec<TableSpec> {
             vec![],
         ),
         // --- Ext & Import ---
-        std_shared(
+        std_shared_temporal(
             "ext_field_def",
             vec![
                 col("valid_from", LogicalType::UnixEpochMsI64),
@@ -683,6 +739,7 @@ pub(super) fn party_doc_ext_imp_tables() -> Vec<TableSpec> {
                 col("required", LogicalType::BoolFlag),
                 col("label_i18n", LogicalType::SignedJcsText),
             ],
+            "scope_key",
             vec![],
         ),
         std_global(
@@ -764,7 +821,7 @@ pub(super) fn ref_rpt_sys_tables() -> Vec<TableSpec> {
     let worm = MutabilityPolicy::AppendOnlyWorm;
 
     vec![
-        std_global(
+        std_global_temporal(
             "ref_jurisdiction",
             vec![
                 col("valid_from", LogicalType::BusinessDate),
@@ -778,6 +835,7 @@ pub(super) fn ref_rpt_sys_tables() -> Vec<TableSpec> {
                 col("path", LogicalType::CanonicalText),
                 col("name_i18n", LogicalType::SignedJcsText),
             ],
+            "path",
             vec![],
         ),
         std_global(
@@ -885,7 +943,7 @@ pub(super) fn ref_rpt_sys_tables() -> Vec<TableSpec> {
             ],
             vec![],
         ),
-        std_global(
+        std_global_temporal(
             "ref_activity_set",
             vec![
                 col("valid_from", LogicalType::BusinessDate),
@@ -895,6 +953,7 @@ pub(super) fn ref_rpt_sys_tables() -> Vec<TableSpec> {
                 opt("superseded_at", LogicalType::UnixEpochMsI64),
                 col("set_key", LogicalType::CanonicalText),
             ],
+            "set_key",
             vec![],
         ),
         std_global(
@@ -906,7 +965,7 @@ pub(super) fn ref_rpt_sys_tables() -> Vec<TableSpec> {
             ],
             vec![],
         ),
-        std_global(
+        std_global_temporal(
             "ref_index_coefficient",
             vec![
                 col("valid_from", LogicalType::BusinessDate),
@@ -920,9 +979,10 @@ pub(super) fn ref_rpt_sys_tables() -> Vec<TableSpec> {
                 opt("value_minor", LogicalType::MoneyMinorI64),
                 col("legal_source_id", LogicalType::PrefixedUlid),
             ],
+            "param_key",
             vec![],
         ),
-        std_global(
+        std_global_temporal(
             "ref_production_calendar",
             vec![
                 col("valid_from", LogicalType::BusinessDate),
@@ -936,9 +996,10 @@ pub(super) fn ref_rpt_sys_tables() -> Vec<TableSpec> {
                 col("year", LogicalType::UnixEpochMsI64),
                 col("legal_source_id", LogicalType::PrefixedUlid),
             ],
+            "jurisdiction_id, cal_date",
             vec![],
         ),
-        std_global(
+        std_global_temporal(
             "ref_working_week",
             vec![
                 col("valid_from", LogicalType::BusinessDate),
@@ -949,6 +1010,7 @@ pub(super) fn ref_rpt_sys_tables() -> Vec<TableSpec> {
                 col("jurisdiction_id", LogicalType::PrefixedUlid),
                 col("weekday_mask", LogicalType::UnixEpochMsI64),
             ],
+            "jurisdiction_id",
             vec![],
         ),
         // --- Rpt & Sys ---
@@ -985,27 +1047,30 @@ pub(super) fn ref_rpt_sys_tables() -> Vec<TableSpec> {
             ],
             vec![],
         ),
-        std_global(
+        std_global_temporal(
             "rpt_semantic_model",
             vec![
                 col("valid_from", LogicalType::UnixEpochMsI64),
                 opt("valid_to", LogicalType::UnixEpochMsI64),
                 col("recorded_at", LogicalType::UnixEpochMsI64),
                 opt("superseded_by_id", LogicalType::PrefixedUlid),
+                opt("superseded_at", LogicalType::UnixEpochMsI64),
                 col("model_key", LogicalType::CanonicalText),
                 col("base_relation", LogicalType::CanonicalText),
                 col("primary_time_dim", LogicalType::CanonicalText),
                 col("default_grouping", LogicalType::CanonicalText),
             ],
+            "model_key",
             vec![],
         ),
-        std_global(
+        std_global_temporal(
             "rpt_metric",
             vec![
                 col("valid_from", LogicalType::UnixEpochMsI64),
                 opt("valid_to", LogicalType::UnixEpochMsI64),
                 col("recorded_at", LogicalType::UnixEpochMsI64),
                 opt("superseded_by_id", LogicalType::PrefixedUlid),
+                opt("superseded_at", LogicalType::UnixEpochMsI64),
                 col("metric_key", LogicalType::CanonicalText),
                 col("model_id", LogicalType::PrefixedUlid),
                 col("metric_type", LogicalType::CanonicalText),
@@ -1016,32 +1081,37 @@ pub(super) fn ref_rpt_sys_tables() -> Vec<TableSpec> {
                 col("scope_semantics", LogicalType::CanonicalText),
                 col("row_scoped_allowed", LogicalType::BoolFlag),
             ],
+            "model_id, metric_key",
             vec![],
         ),
-        std_global(
+        std_global_temporal(
             "rpt_dimension",
             vec![
                 col("valid_from", LogicalType::UnixEpochMsI64),
                 opt("valid_to", LogicalType::UnixEpochMsI64),
                 col("recorded_at", LogicalType::UnixEpochMsI64),
                 opt("superseded_by_id", LogicalType::PrefixedUlid),
+                opt("superseded_at", LogicalType::UnixEpochMsI64),
                 col("dim_key", LogicalType::CanonicalText),
                 col("model_id", LogicalType::PrefixedUlid),
                 col("expr", LogicalType::CanonicalText),
                 col("kind", LogicalType::CanonicalText),
                 col("data_type", LogicalType::CanonicalText),
             ],
+            "model_id, dim_key",
             vec![],
         ),
-        std_global(
+        std_global_temporal(
             "rpt_definition",
             vec![
                 col("valid_from", LogicalType::UnixEpochMsI64),
                 opt("valid_to", LogicalType::UnixEpochMsI64),
                 col("recorded_at", LogicalType::UnixEpochMsI64),
                 opt("superseded_by_id", LogicalType::PrefixedUlid),
+                opt("superseded_at", LogicalType::UnixEpochMsI64),
                 col("report_key", LogicalType::CanonicalText),
             ],
+            "report_key",
             vec![],
         ),
         std_tenant(
@@ -1431,13 +1501,14 @@ pub(super) fn ledger_tax_queue_tables() -> Vec<TableSpec> {
             ],
             vec![],
         ),
-        std_global(
+        std_global_temporal(
             "tax_rule",
             vec![
                 col("valid_from", LogicalType::BusinessDate),
                 opt("valid_to", LogicalType::BusinessDate),
                 col("recorded_at", LogicalType::UnixEpochMsI64),
                 opt("superseded_by_id", LogicalType::PrefixedUlid),
+                opt("superseded_at", LogicalType::UnixEpochMsI64),
                 col("rule_key", LogicalType::CanonicalText),
                 col("tax_code", LogicalType::CanonicalText),
                 opt("regime_code", LogicalType::CanonicalText),
@@ -1458,21 +1529,24 @@ pub(super) fn ledger_tax_queue_tables() -> Vec<TableSpec> {
                 opt("freeze_until", LogicalType::BusinessDate),
                 col("content_package_id", LogicalType::PrefixedUlid),
             ],
+            "rule_key",
             vec![],
         ),
-        std_global(
+        std_global_temporal(
             "tax_deadline_rule",
             vec![
                 col("valid_from", LogicalType::BusinessDate),
                 opt("valid_to", LogicalType::BusinessDate),
                 col("recorded_at", LogicalType::UnixEpochMsI64),
                 opt("superseded_by_id", LogicalType::PrefixedUlid),
+                opt("superseded_at", LogicalType::UnixEpochMsI64),
                 col("rule_key", LogicalType::CanonicalText),
                 col("tax_code", LogicalType::CanonicalText),
                 col("kind", LogicalType::CanonicalText),
                 col("formula", LogicalType::CanonicalText),
                 col("shift_policy", LogicalType::CanonicalText),
             ],
+            "rule_key",
             vec![],
         ),
         std_tenant(

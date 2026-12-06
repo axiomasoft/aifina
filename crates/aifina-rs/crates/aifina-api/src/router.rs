@@ -24,7 +24,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Extension, Path as AxumPath, State, WebSocketUpgrade};
 use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
-use axum::http::{HeaderMap, Response, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, Uri};
 use axum::middleware::from_fn_with_state;
 use axum::routing::{any, get, post};
 use ed25519_dalek::VerifyingKey;
@@ -45,14 +45,25 @@ use crate::openapi::{
     HealthResponseDto, ReadinessResponseDto, WsTicketResponseDto, build_canonical_openapi_document,
 };
 use crate::tenancy::{
-    PartnerClientGrantRecord, SessionHygieneTracker, TaxHygieneAdvisorySignal,
-    TreasurerSessionObservation,
+    PartnerClientGrantRecord, SessionHygieneTracker, SignableTarget, SodGovernanceMode,
+    TaxHygieneAdvisorySignal, TaxHygieneArt86Guard, TreasurerSessionObservation,
 };
 use crate::wire::{
     JtiReplayStore, ResponseMeta, SuccessEnvelope, jcs_json_response, jcs_problem_response,
     jcs_problem_response_with_headers,
 };
 use crate::ws::{WS_INTENTS_SUBPROTOCOL, WsIntentHub, handle_ws_intents_upgrade};
+
+/// Partner session epoch binding checked live against `aifina_cp` in Barrier 4 (`M11`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartnerSessionBinding {
+    /// Partner accounting firm ID (`prt_...`).
+    pub partner_firm_id: String,
+    /// Session-bound `cp_partner_staff.assignment_epoch`.
+    pub assignment_epoch: i64,
+    /// Session-bound `cp_partner_client_grant.engagement_epoch`.
+    pub engagement_epoch: i64,
+}
 
 /// Authenticated OAuth 2.1 Bearer session descriptor stored in [`ApiState`].
 #[derive(Debug, Clone)]
@@ -200,6 +211,7 @@ pub struct ApiState {
     /// Non-overridable Shared-Pod [`PerOrgTokenBucket`] (`<= 4` concurrent OLTP tx / org).
     pub admission_control: Arc<PerOrgTokenBucket>,
     bearer_sessions: Mutex<HashMap<String, BearerSession>>,
+    partner_session_bindings: Mutex<HashMap<String, PartnerSessionBinding>>,
     human_actor_proofs: Mutex<HashMap<String, HumanActorProof>>,
     entitlement_modes: Mutex<HashMap<String, EntitlementMode>>,
     policy_epochs: Mutex<HashMap<String, u64>>,
@@ -207,6 +219,7 @@ pub struct ApiState {
     partner_grants: Mutex<HashMap<(String, String), PartnerClientGrantRecord>>,
     sandbox_sessions: Mutex<HashMap<String, bool>>,
     session_hygiene: SessionHygieneTracker,
+    tax_hygiene_advisories: Mutex<Vec<TaxHygieneAdvisorySignal>>,
     clock_override_secs: AtomicI64,
     /// Counter proving exactly-once TX2 business commits (for CAS tests).
     pub committed_business_writes: AtomicU64,
@@ -242,6 +255,7 @@ impl ApiState {
             worker_pool: None,
             admission_control: Arc::new(PerOrgTokenBucket::new()),
             bearer_sessions: Mutex::new(HashMap::new()),
+            partner_session_bindings: Mutex::new(HashMap::new()),
             human_actor_proofs: Mutex::new(HashMap::new()),
             entitlement_modes: Mutex::new(HashMap::new()),
             policy_epochs: Mutex::new(HashMap::new()),
@@ -249,6 +263,7 @@ impl ApiState {
             partner_grants: Mutex::new(HashMap::new()),
             sandbox_sessions: Mutex::new(HashMap::new()),
             session_hygiene: SessionHygieneTracker::default(),
+            tax_hygiene_advisories: Mutex::new(Vec::new()),
             clock_override_secs: AtomicI64::new(-1),
             committed_business_writes: AtomicU64::new(0),
             simulated_handler_delay_ms: AtomicU64::new(0),
@@ -394,6 +409,27 @@ impl ApiState {
             .and_then(|g| g.get(token).cloned())
     }
 
+    /// Binds a Bearer token to an L0 partner firm/assignment/engagement epoch triple checked live
+    /// against Control Plane `aifina_cp` in Barrier 4.
+    pub fn register_partner_session_binding(
+        &self,
+        token: impl Into<String>,
+        binding: PartnerSessionBinding,
+    ) {
+        if let Ok(mut guard) = self.partner_session_bindings.lock() {
+            guard.insert(token.into(), binding);
+        }
+    }
+
+    /// Returns the partner epoch binding attached to `token`, if any.
+    #[must_use]
+    pub fn lookup_partner_session_binding(&self, token: &str) -> Option<PartnerSessionBinding> {
+        self.partner_session_bindings
+            .lock()
+            .ok()
+            .and_then(|g| g.get(token).cloned())
+    }
+
     /// Registers a server-verified interactive [`HumanActorProof`] for `ai_forbidden` actions.
     pub fn register_human_actor_proof(&self, proof: HumanActorProof) {
         if let Ok(mut guard) = self.human_actor_proofs.lock() {
@@ -482,7 +518,7 @@ impl ApiState {
         }
     }
 
-    /// Looks up a registered `cp_partner_client_grant` for `(partner_firm_id, org_id)`.
+    /// Looks up a registered in-memory `cp_partner_client_grant` for `(partner_firm_id, org_id)`.
     #[must_use]
     pub fn lookup_partner_grant(
         &self,
@@ -492,6 +528,52 @@ impl ApiState {
         self.partner_grants.lock().ok().and_then(|g| {
             g.get(&(partner_firm_id.to_owned(), org_id.to_string()))
                 .cloned()
+        })
+    }
+
+    /// Authoritatively resolves an `ACTIVE` `cp_partner_client_grant` for `(partner_firm_id, org_id)`.
+    ///
+    /// When a live Control Plane `PgPool` is attached to [`PlacementRouter`], reads directly from
+    /// `aifina_cp.cp_partner_client_grant` (zero stale process-local cache: fresh servers honor
+    /// persisted grants and Control Plane revocations take effect immediately). Falls back to
+    /// `partner_grants` ONLY in standalone in-memory mode without a Control Plane pool.
+    pub async fn resolve_partner_grant(
+        &self,
+        partner_firm_id: &str,
+        org_id: &OrgId,
+    ) -> Result<Option<PartnerClientGrantRecord>, ProblemDetails> {
+        if let Some(router) = &self.placement_router
+            && router.cp_pool().is_some()
+        {
+            let row = router
+                .lookup_active_partner_client_grant(partner_firm_id, org_id.as_str())
+                .await
+                .map_err(|e| e.to_problem_details())?;
+            return Ok(row.map(|r| PartnerClientGrantRecord {
+                partner_firm_id: r.partner_firm_id,
+                org_id: org_id.clone(),
+                mchd_registry_guid: r.mchd_registry_guid,
+                status: r.status,
+                engagement_epoch: r.engagement_epoch,
+            }));
+        }
+        Ok(self.lookup_partner_grant(partner_firm_id, org_id))
+    }
+
+    /// Returns `true` iff `org_id` currently has an `ACTIVE` partner grant (checked live against
+    /// Control Plane DB when configured, else in-memory map).
+    pub async fn has_active_partner_grant_for_org(&self, org_id: &OrgId) -> bool {
+        if let Some(router) = &self.placement_router
+            && router.cp_pool().is_some()
+        {
+            return router
+                .has_active_partner_grant_for_org(org_id.as_str())
+                .await
+                .unwrap_or(false);
+        }
+        self.partner_grants.lock().ok().is_some_and(|g| {
+            g.values()
+                .any(|r| &r.org_id == org_id && r.status == "ACTIVE")
         })
     }
 
@@ -512,14 +594,29 @@ impl ApiState {
             .unwrap_or(false)
     }
 
-    /// Records a treasurer signing fingerprint and emits a [`TaxHygieneAdvisorySignal`] when a
-    /// non-partner IP/fingerprint overlaps across formally independent legal entities.
+    /// Records a treasurer signing fingerprint and emits + persists a [`TaxHygieneAdvisorySignal`]
+    /// when a non-partner IP/fingerprint overlaps across formally independent legal entities.
     #[must_use]
     pub fn record_treasurer_sign_fingerprint(
         &self,
         obs: TreasurerSessionObservation,
     ) -> Option<TaxHygieneAdvisorySignal> {
-        self.session_hygiene.record_observation(obs)
+        let signal = self.session_hygiene.record_observation(obs);
+        if let Some(ref sig) = signal
+            && let Ok(mut guard) = self.tax_hygiene_advisories.lock()
+        {
+            guard.push(sig.clone());
+        }
+        signal
+    }
+
+    /// Returns all owner-facing [`TaxHygieneAdvisorySignal`]s emitted during live signing.
+    #[must_use]
+    pub fn tax_hygiene_advisories(&self) -> Vec<TaxHygieneAdvisorySignal> {
+        self.tax_hygiene_advisories
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     /// Overrides the wall clock (in Unix epoch seconds) for deterministic TTL/lease tests.
@@ -626,10 +723,6 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         .route(
             "/api/v1/statutory/reports/submit",
             post(handle_submit_statutory_report),
-        )
-        .route(
-            "/api/v1/tenancy/rls-probe",
-            get(handle_tenancy_rls_probe_read).post(handle_tenancy_rls_probe_write),
         )
         .route("/api/v1/reports/export/xlsx", post(handle_export_xlsx))
         .route(
@@ -850,8 +943,45 @@ async fn handle_red_storno(
     .await
 }
 
+fn extract_client_fingerprint(headers: &HeaderMap, body: &Value) -> Option<String> {
+    for hdr in [
+        "X-Client-Fingerprint",
+        "X-Device-Fingerprint",
+        "X-Forwarded-For",
+    ] {
+        if let Some(val) = headers
+            .get(hdr)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(val.to_owned());
+        }
+    }
+    body.get("clientFingerprint")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn attach_tax_hygiene_advisory_headers(
+    resp: &mut Response<Body>,
+    signal: &TaxHygieneAdvisorySignal,
+) {
+    if let Ok(hv) = HeaderValue::from_str(&signal.signal_code) {
+        resp.headers_mut().insert("X-Tax-Hygiene-Advisory", hv);
+    }
+    if let Ok(jcs) = canonicalize_jcs_string(signal)
+        && let Ok(hv) = HeaderValue::from_str(&jcs)
+    {
+        resp.headers_mut().insert("X-Tax-Hygiene-Advisory-Json", hv);
+    }
+}
+
 async fn handle_push_payment_draft(
     State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
     AxumPath(order_id): AxumPath<String>,
     Extension(pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
@@ -871,7 +1001,32 @@ async fn handle_push_payment_draft(
             .with_correlation_id(pctx.tenant_ctx.correlation_id.to_string()),
         );
     }
-    dispatch_idempotent_command(
+    let fingerprint = extract_client_fingerprint(&headers, &pctx.parsed_body);
+    let org_id = pctx.tenant_ctx.org_id.clone();
+    let inn = pctx
+        .parsed_body
+        .get("inn")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            pctx.parsed_body
+                .get("targets")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(|t| t.get("inn"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or(org_id.as_str())
+        .to_owned();
+    let holding_perimeter_id = pctx
+        .parsed_body
+        .get("holdingPerimeterId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let is_l0_gateway =
+        pctx.parsed_body.get("egressMode").and_then(Value::as_str) == Some("partner_l0_gateway");
+    let state_for_hygiene = Arc::clone(&state);
+
+    let mut resp = dispatch_idempotent_command(
         state,
         pctx,
         "bank.push_payment_order_draft",
@@ -884,11 +1039,33 @@ async fn handle_push_payment_draft(
             })
         },
     )
-    .await
+    .await;
+
+    if resp.status().is_success()
+        && let Some(fp) = fingerprint
+    {
+        let has_active_partner_grant = is_l0_gateway
+            || state_for_hygiene
+                .has_active_partner_grant_for_org(&org_id)
+                .await;
+        if let Some(signal) =
+            state_for_hygiene.record_treasurer_sign_fingerprint(TreasurerSessionObservation {
+                client_fingerprint: fp,
+                org_id,
+                inn,
+                has_active_partner_grant,
+                holding_perimeter_id,
+            })
+        {
+            attach_tax_hygiene_advisory_headers(&mut resp, &signal);
+        }
+    }
+    resp
 }
 
 async fn handle_batch_sign_payments(
     State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
     Extension(pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
     let target_count = pctx
@@ -896,7 +1073,27 @@ async fn handle_batch_sign_payments(
         .get("targets")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
-    dispatch_idempotent_command(
+    let fingerprint = extract_client_fingerprint(&headers, &pctx.parsed_body);
+    let org_id = pctx.tenant_ctx.org_id.clone();
+    let inn = pctx
+        .parsed_body
+        .get("targets")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(|t| t.get("inn"))
+        .and_then(Value::as_str)
+        .unwrap_or(org_id.as_str())
+        .to_owned();
+    let holding_perimeter_id = pctx
+        .parsed_body
+        .get("holdingPerimeterId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let is_l0_gateway =
+        pctx.parsed_body.get("egressMode").and_then(Value::as_str) == Some("partner_l0_gateway");
+    let state_for_hygiene = Arc::clone(&state);
+
+    let mut resp = dispatch_idempotent_command(
         state,
         pctx,
         "bank.batch_sign_payment_orders",
@@ -909,7 +1106,28 @@ async fn handle_batch_sign_payments(
             })
         },
     )
-    .await
+    .await;
+
+    if resp.status().is_success()
+        && let Some(fp) = fingerprint
+    {
+        let has_active_partner_grant = is_l0_gateway
+            || state_for_hygiene
+                .has_active_partner_grant_for_org(&org_id)
+                .await;
+        if let Some(signal) =
+            state_for_hygiene.record_treasurer_sign_fingerprint(TreasurerSessionObservation {
+                client_fingerprint: fp,
+                org_id,
+                inn,
+                has_active_partner_grant,
+                holding_perimeter_id,
+            })
+        {
+            attach_tax_hygiene_advisory_headers(&mut resp, &signal);
+        }
+    }
+    resp
 }
 
 async fn handle_submit_statutory_report(
@@ -931,65 +1149,6 @@ async fn handle_submit_statutory_report(
             json!({
                 "submitted": true,
                 "declarationCode": declaration_code,
-            })
-        },
-    )
-    .await
-}
-
-async fn handle_tenancy_rls_probe_read(
-    State(state): State<Arc<ApiState>>,
-    Extension(pctx): Extension<PipelineRequestContext>,
-) -> Response<Body> {
-    let query = QueryRequest {
-        view_key: "tenancy.rls_probe".to_owned(),
-        filters: json!({}),
-        cursor: None,
-        limit: 500,
-    };
-    match state.semantic_query.execute(&pctx.tenant_ctx, query).await {
-        Ok(page) => {
-            let env = SuccessEnvelope {
-                data: json!({
-                    "rlsProbe": page.data,
-                    "prologue": {
-                        "tenantId": pctx.rls_prologue.tenant_id,
-                        "orgId": pctx.rls_prologue.org_id,
-                        "actorId": pctx.rls_prologue.actor_id,
-                        "activePersona": pctx.rls_prologue.active_persona,
-                        "visibleDirectionIds": pctx.rls_prologue.visible_direction_ids,
-                        "readSensitive": pctx.rls_prologue.read_sensitive,
-                        "sandbox": pctx.rls_prologue.sandbox,
-                        "placementEpoch": pctx.rls_prologue.placement_epoch,
-                    }
-                }),
-                meta: ResponseMeta {
-                    request_id: pctx.tenant_ctx.correlation_id.to_string(),
-                    cmd_receipt_id: None,
-                    idempotency_replayed: false,
-                    policy_epoch: pctx.tenant_ctx.policy_epoch,
-                    next_cursor: page.next_cursor,
-                },
-            };
-            jcs_json_response(StatusCode::OK, &env, &[])
-        }
-        Err(prob) => jcs_problem_response(&prob),
-    }
-}
-
-async fn handle_tenancy_rls_probe_write(
-    State(state): State<Arc<ApiState>>,
-    Extension(pctx): Extension<PipelineRequestContext>,
-) -> Response<Body> {
-    dispatch_idempotent_command(
-        state,
-        pctx,
-        "tenancy.rls_probe.write",
-        StatusCode::CREATED,
-        |body| {
-            json!({
-                "written": true,
-                "articleName": body.get("name").cloned().unwrap_or_else(|| json!("Probe Article")),
             })
         },
     )
@@ -1508,10 +1667,65 @@ struct DefaultInMemoryCommandBus;
 impl CommandBus for DefaultInMemoryCommandBus {
     fn dispatch<'a>(
         &'a self,
-        _ctx: &'a TenantCtx,
+        ctx: &'a TenantCtx,
         cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         Box::pin(async move {
+            if cmd.command_key == "bank.batch_sign_payment_orders"
+                || cmd.payload.get("targets").is_some()
+            {
+                let raw_targets = cmd
+                    .payload
+                    .get("targets")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        ProblemDetails::from_code(
+                            "aifina.validation.invalid_payload",
+                            "batch signing requires a non-empty `targets` array",
+                        )
+                    })?;
+                let mut targets = Vec::with_capacity(raw_targets.len());
+                for (idx, item) in raw_targets.iter().enumerate() {
+                    let inn = item
+                        .get("inn")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            ProblemDetails::from_code(
+                                "aifina.validation.invalid_payload",
+                                format!("targets[{idx}] missing string field `inn`"),
+                            )
+                        })?
+                        .to_owned();
+                    let target_org = match item.get("legalEntityId").and_then(Value::as_str) {
+                        Some(raw_org) => OrgId::parse(raw_org).map_err(|e| {
+                            ProblemDetails::from_code(
+                                "aifina.validation.invalid_payload",
+                                format!("targets[{idx}] invalid legalEntityId: {e}"),
+                            )
+                        })?,
+                        None => ctx.org_id.clone(),
+                    };
+                    targets.push(SignableTarget {
+                        org_id: target_org,
+                        inn,
+                        document_id: item
+                            .get("documentId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("doc_unknown")
+                            .to_owned(),
+                        document_kind: item
+                            .get("documentKind")
+                            .and_then(Value::as_str)
+                            .unwrap_or("payment_order")
+                            .to_owned(),
+                    });
+                }
+                TaxHygieneArt86Guard::assert_single_org_batch_sign(
+                    &targets,
+                    SodGovernanceMode::ControlledMatrix,
+                    &ctx.active_role_id,
+                )?;
+            }
             Ok(CommandReceipt {
                 cmd_receipt_id: CommandReceiptId::generate(),
                 status_code: 201,

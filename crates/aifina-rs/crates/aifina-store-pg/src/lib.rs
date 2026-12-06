@@ -14,9 +14,9 @@ pub mod tenant_tx;
 pub mod token_bucket;
 
 pub use control_plane::{
-    AffinityAllocator, EvacuationTrigger, OrgMetrics, Pg19PodMaintenanceCoordinator,
-    PlacementAllocationRequest, PlacementDecision, PodCatalogEntry, PodTierKind,
-    TenantAccountRecord, TenantPodRepo, allocate_and_persist_placement,
+    AffinityAllocator, CpPartnerClientGrantRow, CpPartnerEpochs, EvacuationTrigger, OrgMetrics,
+    Pg19PodMaintenanceCoordinator, PlacementAllocationRequest, PlacementDecision, PodCatalogEntry,
+    PodTierKind, TenantAccountRecord, TenantPodRepo, allocate_and_persist_placement,
     apply_control_plane_migrations,
 };
 pub use cqrs_adapters::{
@@ -43,7 +43,8 @@ pub use pool_factory::{
 pub use tenant_tx::{
     MAX_OLTP_STATEMENT_TIMEOUT_MS, MIN_OLTP_STATEMENT_TIMEOUT_MS, TenantPrologueCtx, TenantTx,
     TenantTxPrologue, begin_read_tx, begin_read_tx_on_conn, begin_read_tx_with_timeout,
-    begin_write_tx, begin_write_tx_with_timeout, capture_post_commit_wal_lsn,
+    begin_write_tx, begin_write_tx_with_timeout, canonicalize_active_persona,
+    capture_post_commit_wal_lsn, map_sqlx_error,
 };
 pub use token_bucket::{
     HARD_MAX_CONCURRENT_OLTP_PER_ORG, HARD_MAX_WAIT_MS_PER_ORG, PerOrgTokenBucket,

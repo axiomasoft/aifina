@@ -282,6 +282,23 @@ pub async fn run_catalog_audit_c01_c08(
             }
         }
     }
+    for tbl in shared_nullable_org_table_names() {
+        let fqn = format!("public.{tbl}");
+        let guard_can_write: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege('axioma_ledger_guard', $1, 'INSERT') \
+                 OR has_table_privilege('axioma_ledger_guard', $1, 'UPDATE') \
+                 OR has_table_privilege('axioma_ledger_guard', $1, 'DELETE')",
+        )
+        .bind(&fqn)
+        .fetch_one(su_pool)
+        .await
+        .map_err(|e| format!("C04 shared guard write check failed for {tbl}: {e}"))?;
+        if guard_can_write {
+            c04_errors.push(format!(
+                "shared_nullable_org `{tbl}` must grant SELECT only to axioma_ledger_guard"
+            ));
+        }
+    }
     for cat in global_catalog_table_names() {
         let fqn = format!("public.{cat}");
         let can_sel: bool =
@@ -600,6 +617,28 @@ async fn verify_monotonicity_and_shared_nullable_org(
         .await
         .map_err(|e| format!("C07 rollback shared own: {e}"))?;
 
+    // Verify `builtin.auditor` AND `external_auditor` are blocked with 42501 on writes
+    let mut auditor_writes_blocked = true;
+    for persona in ["builtin.auditor", "external_auditor"] {
+        let mut aud_ctx = mk_ctx("*", false);
+        aud_ctx.active_persona = persona.to_owned();
+        let mut tx_aud = TenantTx::begin(runtime_pool, TenantTxPrologue::write(aud_ctx))
+            .await
+            .map_err(|e| format!("C07 tx_aud ({persona}): {e}"))?;
+        let res = sqlx::query(
+            "INSERT INTO public.ref_article \
+             (id, org_id, created_at, name, name_sort_key, is_active, parent_path, is_sensitive, article_kind, nu_deductible_mode) \
+             VALUES ('art_01J00000000000000000000995', $1, 1000, 'AudBad', 'audbad', TRUE, '/', FALSE, 'PNL_EXP', 'FULL')",
+        )
+        .bind(&seed.org_alpha)
+        .execute(tx_aud.conn())
+        .await;
+        if !is_sqlstate(&res, "42501") {
+            auditor_writes_blocked = false;
+        }
+        let _ = tx_aud.rollback().await;
+    }
+
     let dir_empty_ok = docs_empty.contains(&seed.doc_alpha_nodir)
         && !docs_empty.contains(&seed.doc_alpha_dir1)
         && !docs_empty.contains(&seed.doc_alpha_dir2)
@@ -620,14 +659,18 @@ async fn verify_monotonicity_and_shared_nullable_org(
         && null_write_42501
         && own_write_ok;
 
-    let passed = dir_empty_ok && monotonic_dir_ok && monotonic_sens_ok && shared_roles_ok;
+    let passed = dir_empty_ok
+        && monotonic_dir_ok
+        && monotonic_sens_ok
+        && shared_roles_ok
+        && auditor_writes_blocked;
     Ok(CatalogCheckResult {
         id: "C07".to_owned(),
-        name: "RLS-allow >= PDP-allow monotonicity, empty-dir fail-closed & shared_nullable_org"
+        name: "RLS-allow >= PDP-allow monotonicity, empty-dir fail-closed, auditor write ban & shared_nullable_org"
             .to_owned(),
         passed,
         detail: format!(
-            "dir_empty_ok={dir_empty_ok}, monotonic_dir_ok={monotonic_dir_ok}, monotonic_sens_ok={monotonic_sens_ok}, shared_roles_ok={shared_roles_ok}"
+            "dir_empty_ok={dir_empty_ok}, monotonic_dir_ok={monotonic_dir_ok}, monotonic_sens_ok={monotonic_sens_ok}, shared_roles_ok={shared_roles_ok}, auditor_writes_blocked={auditor_writes_blocked}"
         ),
     })
 }

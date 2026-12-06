@@ -40,7 +40,8 @@ pub use openapi::{
     AifinaOpenApi, MoneyDto, build_canonical_openapi_document, build_canonical_openapi_jcs,
 };
 pub use router::{
-    ApiConfig, ApiState, BearerSession, InMemoryFileCustody, PgServerConfig, build_router,
+    ApiConfig, ApiState, BearerSession, InMemoryFileCustody, PartnerSessionBinding, PgServerConfig,
+    build_router,
 };
 pub use tenancy::{
     ClientDirectEgressPolicy, EgressMode, EgressRouteRequest, PartnerClientGrantRecord,

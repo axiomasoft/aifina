@@ -254,6 +254,150 @@ ALTER FUNCTION axioma.fn_enforce_temporal_supersede_only() OWNER TO aifina_owner
 GRANT EXECUTE ON FUNCTION axioma.fn_enforce_temporal_supersede_only()
     TO axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 
+CREATE OR REPLACE FUNCTION axioma.fn_guard_shared_global_row_immutable()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF OLD.org_id IS NULL THEN
+        RAISE EXCEPTION 'ERR_SHARED_GLOBAL_ROW_IMMUTABLE: % on global shared row (org_id IS NULL) in %.% is prohibited',
+            TG_OP, TG_TABLE_SCHEMA, TG_TABLE_NAME
+            USING ERRCODE = '42501';
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION axioma.fn_guard_shared_global_row_immutable() OWNER TO aifina_owner;
+GRANT EXECUTE ON FUNCTION axioma.fn_guard_shared_global_row_immutable()
+    TO axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+
+-- T12 End-of-Batch Dual-Balance (`I1a + I1b`) & Post-Seal Append Guard (`fin_entry_seal`)
+CREATE OR REPLACE FUNCTION axioma.fn_enforce_journal_entry_dual_balance()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+    v_entry             RECORD;
+    v_line_count        BIGINT;
+    v_missing_av        BIGINT;
+    v_book_mismatch     BIGINT;
+    v_synthetic_count   BIGINT;
+    v_sens_true_count   BIGINT;
+    v_sens_false_count  BIGINT;
+    v_bal_dr            NUMERIC;
+    v_bal_cr            NUMERIC;
+    v_off_dr            NUMERIC;
+    v_off_cr            NUMERIC;
+BEGIN
+    SELECT id, book_code
+    INTO v_entry
+    FROM public.fin_journal_entry
+    WHERE org_id = NEW.org_id AND id = NEW.entry_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'ERR_LEDGER_ENTRY_MISSING: seal target % not found in fin_journal_entry',
+            NEW.entry_id
+            USING ERRCODE = '23514';
+    END IF;
+
+    SELECT
+        COUNT(*),
+        COUNT(*) FILTER (WHERE av.id IS NULL),
+        COUNT(*) FILTER (WHERE l.book_code <> v_entry.book_code),
+        COUNT(*) FILTER (WHERE av.id IS NOT NULL AND NOT av.is_postable),
+        COUNT(*) FILTER (WHERE l.is_sensitive_entry),
+        COUNT(*) FILTER (WHERE NOT l.is_sensitive_entry),
+        COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'balance'     AND l.side = 'debit'),  0),
+        COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'balance'     AND l.side = 'credit'), 0),
+        COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'debit'),  0),
+        COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'credit'), 0)
+    INTO
+        v_line_count, v_missing_av, v_book_mismatch, v_synthetic_count,
+        v_sens_true_count, v_sens_false_count,
+        v_bal_dr, v_bal_cr, v_off_dr, v_off_cr
+    FROM public.fin_journal_line l
+    LEFT JOIN public.fin_account_version av
+      ON av.org_id = l.org_id AND av.id = l.account_version_id
+    WHERE l.org_id = NEW.org_id
+      AND l.entry_id = NEW.entry_id;
+
+    IF v_line_count < 2 THEN
+        RAISE EXCEPTION 'ERR_LEDGER_MIN_LINES: entry % has % lines (minimum 2 required)',
+            NEW.entry_id, v_line_count
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF v_missing_av > 0 THEN
+        RAISE EXCEPTION 'ERR_ACCOUNT_VERSION_MISSING: entry % references missing fin_account_version',
+            NEW.entry_id
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF v_book_mismatch > 0 THEN
+        RAISE EXCEPTION 'ERR_LEDGER_BOOK_MISMATCH: entry % contains lines from another book_code',
+            NEW.entry_id
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF v_synthetic_count > 0 THEN
+        RAISE EXCEPTION 'SYNTHETIC_ACCOUNT_POSTING: entry % posts to non-postable account',
+            NEW.entry_id
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF v_sens_true_count > 0 AND v_sens_false_count > 0 THEN
+        RAISE EXCEPTION 'ERR_SENSITIVE_ASYMMETRY: entry % mixes sensitive and non-sensitive legs',
+            NEW.entry_id
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF v_bal_dr <> v_bal_cr THEN
+        RAISE EXCEPTION 'ERR_I1A_BALANCE_MISMATCH: entry % balance Dr=% <> Cr=%',
+            NEW.entry_id, v_bal_dr, v_bal_cr
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF v_off_dr <> v_off_cr THEN
+        RAISE EXCEPTION 'ERR_I1B_OFFBALANCE_MISMATCH: entry % off_balance Dr=% <> Cr=%',
+            NEW.entry_id, v_off_dr, v_off_cr
+            USING ERRCODE = '23514';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION axioma.fn_enforce_journal_entry_dual_balance() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_enforce_journal_entry_dual_balance() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.fn_enforce_journal_entry_dual_balance()
+    TO axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+
+CREATE OR REPLACE FUNCTION axioma.fn_forbid_line_append_after_seal()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM public.fin_entry_seal s
+        WHERE s.org_id = NEW.org_id AND s.entry_id = NEW.entry_id
+    ) THEN
+        RAISE EXCEPTION 'ERR_ENTRY_ALREADY_SEALED: cannot append lines to sealed entry %', NEW.entry_id
+            USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION axioma.fn_forbid_line_append_after_seal() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_forbid_line_append_after_seal() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.fn_forbid_line_append_after_seal()
+    TO axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+
 -- -----------------------------------------------------------------------------
 -- 3. 8-Parameter Paired `ENABLE + FORCE RLS` Installer (`Premortem K4` Guard)
 -- -----------------------------------------------------------------------------
@@ -339,7 +483,7 @@ BEGIN
 
     v_insert_check := format(
         '(SELECT axioma.current_actor_id()) IS NOT NULL '
-        'AND COALESCE((SELECT axioma.current_active_persona()), '''') <> ''external_auditor'' '
+        'AND COALESCE((SELECT axioma.current_active_persona()), '''') NOT IN (''external_auditor'', ''builtin.auditor'') '
         'AND %s AND %s AND %s',
         v_sandbox_write_ok, v_dir_predicate, v_sens_predicate
     );
@@ -351,7 +495,7 @@ BEGIN
     ELSE
         v_update_using := format(
             '(SELECT axioma.current_actor_id()) IS NOT NULL '
-            'AND COALESCE((SELECT axioma.current_active_persona()), '''') <> ''external_auditor'' '
+            'AND COALESCE((SELECT axioma.current_active_persona()), '''') NOT IN (''external_auditor'', ''builtin.auditor'') '
             'AND %s AND %s AND %s',
             v_sandbox_write_ok, v_dir_predicate, v_sens_predicate
         );
