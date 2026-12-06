@@ -151,6 +151,10 @@ pub struct XsdChoiceBranch {
     /// Maximum occurrences of each child element per single selection of this branch (`None` = `unbounded`).
     #[serde(default)]
     pub element_max_occurs: BTreeMap<String, Option<usize>>,
+    /// Ordered sequence slot per child element name within a single selection of this branch
+    /// when the branch is a non-repeating `<xs:sequence>` (empty for unordered branches).
+    #[serde(default)]
+    pub sequence_slots: BTreeMap<String, usize>,
     /// Whether this branch can match empty content (e.g. `<xs:element minOccurs="0"/>`).
     #[serde(default)]
     pub emptiable: bool,
@@ -1399,6 +1403,8 @@ struct ChoiceBranchInfo {
     required_when_selected: Vec<String>,
     element_min_occurs: BTreeMap<String, usize>,
     element_max_occurs: BTreeMap<String, Option<usize>>,
+    sequence_slots: BTreeMap<String, usize>,
+    slot_count: usize,
     emptiable: bool,
 }
 
@@ -1409,6 +1415,8 @@ impl ChoiceBranchInfo {
             required_when_selected: Vec::new(),
             element_min_occurs: BTreeMap::new(),
             element_max_occurs: BTreeMap::new(),
+            sequence_slots: BTreeMap::new(),
+            slot_count: 0,
             emptiable,
         }
     }
@@ -1455,11 +1463,15 @@ fn inspect_choice_branch(branch_node: &XsdNode, depth: usize) -> ChoiceBranchInf
             element_min_occurs.insert(name.clone(), min_occ);
             let mut element_max_occurs = BTreeMap::new();
             element_max_occurs.insert(name.clone(), max_occ);
+            let mut sequence_slots = BTreeMap::new();
+            sequence_slots.insert(name.clone(), 0);
             ChoiceBranchInfo {
                 elements: vec![name],
                 required_when_selected: req,
                 element_min_occurs,
                 element_max_occurs,
+                sequence_slots,
+                slot_count: 1,
                 emptiable: min_occ == 0,
             }
         }
@@ -1468,9 +1480,39 @@ fn inspect_choice_branch(branch_node: &XsdNode, depth: usize) -> ChoiceBranchInf
             let mut reqs = Vec::new();
             let mut element_min_occurs: BTreeMap<String, usize> = BTreeMap::new();
             let mut element_max_occurs: BTreeMap<String, Option<usize>> = BTreeMap::new();
+            let mut sequence_slots: BTreeMap<String, usize> = BTreeMap::new();
+            let mut next_slot: usize = 0;
+            let mut order_valid = branch_node.tag == "sequence" && max_occ == Some(1);
             let mut all_children_emptiable = true;
             for child in &branch_node.children {
                 let c = inspect_choice_branch(child, depth + 1);
+                if order_valid && !c.elements.is_empty() {
+                    if !c.sequence_slots.is_empty() {
+                        for (k, s) in c.sequence_slots {
+                            if sequence_slots.contains_key(&k) {
+                                order_valid = false;
+                                sequence_slots.clear();
+                                break;
+                            }
+                            sequence_slots.insert(k, next_slot.saturating_add(s));
+                        }
+                        if order_valid {
+                            next_slot = next_slot.saturating_add(c.slot_count.max(1));
+                        }
+                    } else {
+                        for e in &c.elements {
+                            if sequence_slots.contains_key(e) {
+                                order_valid = false;
+                                sequence_slots.clear();
+                                break;
+                            }
+                            sequence_slots.insert(e.clone(), next_slot);
+                        }
+                        if order_valid {
+                            next_slot = next_slot.saturating_add(1);
+                        }
+                    }
+                }
                 for e in c.elements {
                     if !elems.contains(&e) {
                         elems.push(e);
@@ -1502,11 +1544,14 @@ fn inspect_choice_branch(branch_node: &XsdNode, depth: usize) -> ChoiceBranchInf
                 }
             }
             let emptiable = min_occ == 0 || all_children_emptiable;
+            let slot_count = if order_valid { next_slot } else { 0 };
             ChoiceBranchInfo {
                 elements: elems,
                 required_when_selected: reqs,
                 element_min_occurs,
                 element_max_occurs,
+                sequence_slots,
+                slot_count,
                 emptiable,
             }
         }
@@ -1537,6 +1582,8 @@ fn inspect_choice_branch(branch_node: &XsdNode, depth: usize) -> ChoiceBranchInf
                 required_when_selected: Vec::new(),
                 element_min_occurs: BTreeMap::new(),
                 element_max_occurs,
+                sequence_slots: BTreeMap::new(),
+                slot_count: 0,
                 emptiable: any_emptiable,
             }
         }
@@ -1601,11 +1648,17 @@ fn collect_compositor_particles<'a>(
                 }
                 let branch_info = inspect_choice_branch(child, depth + 1);
                 if !branch_info.elements.is_empty() {
+                    let branch_sequence_slots = if branch_info.slot_count > 1 {
+                        branch_info.sequence_slots
+                    } else {
+                        BTreeMap::new()
+                    };
                     branches.push(XsdChoiceBranch {
                         elements: branch_info.elements,
                         required_when_selected: branch_info.required_when_selected,
                         element_min_occurs: branch_info.element_min_occurs,
                         element_max_occurs: branch_info.element_max_occurs,
+                        sequence_slots: branch_sequence_slots,
                         emptiable: branch_info.emptiable,
                     });
                 }
@@ -2533,11 +2586,13 @@ fn close_element(
                 let any_emptiable = group.branches.iter().any(|b| b.emptiable);
 
                 // Segment observed children into contiguous runs per branch so that returning
-                // to an earlier branch after another branch (or unrelated sibling) starts a
-                // new selection of the enclosing `xs:choice` (e.g. `A A B` = 2 selections when
-                // branch `A` allows `maxOccurs=2`, whereas `A B A` = 3 selections).
+                // to an earlier branch after another branch (or unrelated sibling), or wrapping
+                // back to an earlier slot inside an ordered composite sequence branch (e.g.
+                // `B` followed by `A` in `sequence(A, B)`), starts a new selection of the
+                // enclosing `xs:choice` (e.g. `A A B A B` = 2 selections, `A B A B A` = 3).
                 let mut branch_runs: Vec<(usize, BTreeMap<&str, usize>)> = Vec::new();
                 let mut active_branch: Option<usize> = None;
+                let mut active_slot: Option<usize> = None;
                 for child_name in &observed_children {
                     let matched_branch = match active_branch {
                         Some(idx)
@@ -2552,20 +2607,34 @@ fn close_element(
                     };
                     match matched_branch {
                         Some(branch_idx) => {
-                            if active_branch == Some(branch_idx) {
+                            let child_slot = group.branches[branch_idx]
+                                .sequence_slots
+                                .get(child_name.as_str())
+                                .copied();
+                            let wrapped_in_sequence = active_branch == Some(branch_idx)
+                                && matches!(
+                                    (active_slot, child_slot),
+                                    (Some(prev_slot), Some(curr_slot)) if curr_slot < prev_slot
+                                );
+                            if active_branch == Some(branch_idx) && !wrapped_in_sequence {
                                 if let Some((_, run_counts)) = branch_runs.last_mut() {
                                     let entry = run_counts.entry(child_name.as_str()).or_insert(0);
                                     *entry = entry.saturating_add(1);
+                                }
+                                if child_slot.is_some() {
+                                    active_slot = child_slot;
                                 }
                             } else {
                                 let mut run_counts = BTreeMap::new();
                                 run_counts.insert(child_name.as_str(), 1);
                                 branch_runs.push((branch_idx, run_counts));
                                 active_branch = Some(branch_idx);
+                                active_slot = child_slot;
                             }
                         }
                         None => {
                             active_branch = None;
+                            active_slot = None;
                         }
                     }
                 }

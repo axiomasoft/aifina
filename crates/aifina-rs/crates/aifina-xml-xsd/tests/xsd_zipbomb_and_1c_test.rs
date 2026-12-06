@@ -947,6 +947,75 @@ fn offline_xsd_compiler_enforces_named_types_refs_restrictions_max_occurs_and_un
         aba_report.violations
     );
 
+    // Round 5 Major: composite xs:sequence branch inside xs:choice with maxOccurs="2"
+    // MUST respect element order within the branch so after <B/> a following <A/> starts
+    // a new selection of the same branch:
+    // - <A/><A/><B/><A/><B/> => 2 selections ([A,A,B] + [A,B]) => valid
+    // - <A/><B/><A/><B/><A/> => 3 selections ([A,B] + [A,B] + [A]) => rejected (CHOICE_VIOLATION)
+    let seq_branch_choice_xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="PickSeqBranch">
+    <xs:complexType>
+      <xs:choice minOccurs="1" maxOccurs="2">
+        <xs:sequence>
+          <xs:element name="A" type="xs:string" minOccurs="1" maxOccurs="2"/>
+          <xs:element name="B" type="xs:string" minOccurs="0" maxOccurs="1"/>
+        </xs:sequence>
+        <xs:element name="C" type="xs:string" minOccurs="1" maxOccurs="1"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let seq_branch_schema =
+        compile_raw_xsd_bytes(seq_branch_choice_xsd).map_err(|e| e.to_string())?;
+    let mut seq_branch_cat = XsdCatalogPack::default();
+    seq_branch_cat
+        .schemas
+        .insert("PICK_SEQ_BRANCH@1.0".to_owned(), seq_branch_schema);
+    let seq_branch_opts = XsdValidationOptions {
+        schema_key: Some("PICK_SEQ_BRANCH@1.0".to_owned()),
+        extract_cells: false,
+    };
+
+    let aabab_ok = validate_xml_xsd(
+        b"<?xml version=\"1.0\"?><PickSeqBranch><A>1</A><A>2</A><B>3</B><A>4</A><B>5</B></PickSeqBranch>",
+        &seq_branch_cat,
+        &seq_branch_opts,
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(aabab_ok.valid);
+
+    let ababa_err = validate_xml_xsd(
+        b"<?xml version=\"1.0\"?><PickSeqBranch><A>1</A><B>2</B><A>3</A><B>4</B><A>5</A></PickSeqBranch>",
+        &seq_branch_cat,
+        &seq_branch_opts,
+    )
+    .err()
+    .ok_or_else(|| {
+        "composite sequence branch <A/><B/><A/><B/><A/> must count as 3 selections and violate choice maxOccurs=2"
+            .to_owned()
+    })?;
+    assert_eq!(
+        ababa_err.ffi_status_code(),
+        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
+    );
+
+    let ababa_report = validate_xml_xsd_with_report(
+        b"<?xml version=\"1.0\"?><PickSeqBranch><A>1</A><B>2</B><A>3</A><B>4</B><A>5</A></PickSeqBranch>",
+        &seq_branch_cat,
+        &seq_branch_opts,
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(!ababa_report.valid);
+    assert!(
+        ababa_report
+            .violations
+            .iter()
+            .any(|v| v.code == "CHOICE_VIOLATION"),
+        "expected CHOICE_VIOLATION for <A/><B/><A/><B/><A/>, got: {:?}",
+        ababa_report.violations
+    );
+
     Ok(())
 }
 
