@@ -2541,6 +2541,208 @@ fn handle_element_open(
     Ok(())
 }
 
+struct PreparedChoiceBranch<'a> {
+    elements: &'a [String],
+    min_occurs: Vec<usize>,
+    max_occurs: Vec<Option<usize>>,
+    slots: Vec<Option<usize>>,
+    initial_missing_mins: usize,
+}
+
+fn prepare_choice_branch(branch: &XsdChoiceBranch) -> PreparedChoiceBranch<'_> {
+    let mut min_occurs = Vec::with_capacity(branch.elements.len());
+    let mut max_occurs = Vec::with_capacity(branch.elements.len());
+    let mut slots = Vec::with_capacity(branch.elements.len());
+    let mut initial_missing_mins = 0usize;
+
+    for elem in &branch.elements {
+        let mut min_v = branch.element_min_occurs.get(elem).copied().unwrap_or(0);
+        if branch.required_when_selected.iter().any(|r| r == elem) {
+            min_v = min_v.max(1);
+        }
+        if min_v > 0 {
+            initial_missing_mins += 1;
+        }
+        let max_v = branch
+            .element_max_occurs
+            .get(elem)
+            .copied()
+            .unwrap_or(Some(1));
+        let slot_v = if branch.sequence_slots.is_empty() {
+            None
+        } else {
+            branch.sequence_slots.get(elem).copied()
+        };
+        min_occurs.push(min_v);
+        max_occurs.push(max_v);
+        slots.push(slot_v);
+    }
+
+    if branch
+        .required_when_selected
+        .iter()
+        .any(|req| !branch.elements.iter().any(|e| e == req))
+    {
+        initial_missing_mins = initial_missing_mins.saturating_add(1);
+    }
+
+    PreparedChoiceBranch {
+        elements: &branch.elements,
+        min_occurs,
+        max_occurs,
+        slots,
+        initial_missing_mins,
+    }
+}
+
+/// Scans contiguous slices `observed_children[pos..end]` (`end > pos`) that form one valid
+/// selection of `branch` (respecting `sequence_slots` order and per-element `minOccurs`/`maxOccurs`),
+/// invoking `on_valid_end(end)` for each valid end index.
+fn visit_valid_branch_ends(
+    branch: &PreparedChoiceBranch<'_>,
+    observed_children: &[String],
+    pos: usize,
+    counts: &mut [usize],
+    mut on_valid_end: impl FnMut(usize),
+) {
+    let m = branch.elements.len();
+    if m == 0 {
+        return;
+    }
+    counts[..m].fill(0);
+    let mut missing_mins = branch.initial_missing_mins;
+    let mut prev_slot: Option<usize> = None;
+
+    for (offset, elem_name) in observed_children[pos..].iter().enumerate() {
+        let Some(elem_idx) = branch.elements.iter().position(|e| e == elem_name) else {
+            break;
+        };
+        let curr_slot = branch.slots[elem_idx];
+        if let (Some(p), Some(c)) = (prev_slot, curr_slot)
+            && c < p
+        {
+            break;
+        }
+        if curr_slot.is_some() {
+            prev_slot = curr_slot;
+        }
+        counts[elem_idx] = counts[elem_idx].saturating_add(1);
+        if let Some(limit) = branch.max_occurs[elem_idx]
+            && counts[elem_idx] > limit
+        {
+            break;
+        }
+        if branch.min_occurs[elem_idx] > 0 && counts[elem_idx] == branch.min_occurs[elem_idx] {
+            missing_mins -= 1;
+        }
+        if missing_mins == 0 {
+            on_valid_end(pos + offset + 1);
+        }
+    }
+}
+
+/// Dynamic-programming check that `observed_children` can be partitioned into a sequence of
+/// valid branch selections of `group` whose count satisfies `group.min_occurs..=group.max_occurs`
+/// (with sibling elements outside `group` skipped only between selections).
+fn choice_group_matches(group: &XsdChoiceGroup, observed_children: &[String]) -> bool {
+    let n = observed_children.len();
+    let any_emptiable = group.branches.iter().any(|b| b.emptiable);
+    let prepared: Vec<PreparedChoiceBranch<'_>> =
+        group.branches.iter().map(prepare_choice_branch).collect();
+    let in_group: Vec<bool> = observed_children
+        .iter()
+        .map(|name| {
+            prepared
+                .iter()
+                .any(|b| b.elements.iter().any(|e| e == name))
+        })
+        .collect();
+
+    let max_branch_elems = prepared.iter().map(|b| b.elements.len()).max().unwrap_or(0);
+    let mut counts = vec![0usize; max_branch_elems];
+
+    match group.max_occurs {
+        None => {
+            let mut dp: Vec<Option<usize>> = vec![None; n + 1];
+            dp[0] = Some(0);
+            for pos in 0..n {
+                let Some(cur_max) = dp[pos] else {
+                    continue;
+                };
+                if !in_group[pos] {
+                    dp[pos + 1] = Some(dp[pos + 1].map_or(cur_max, |m| m.max(cur_max)));
+                    continue;
+                }
+                let next_sel = cur_max.saturating_add(1);
+                for branch in &prepared {
+                    visit_valid_branch_ends(branch, observed_children, pos, &mut counts, |end| {
+                        dp[end] = Some(dp[end].map_or(next_sel, |v| v.max(next_sel)));
+                    });
+                }
+            }
+            let required_k = if any_emptiable { 0 } else { group.min_occurs };
+            matches!(dp[n], Some(k) if k >= required_k)
+        }
+        Some(max_occ) => {
+            let effective_max = max_occ.min(n);
+            let words = (effective_max + 1).div_ceil(64);
+            let mut dp = vec![0u64; (n + 1) * words];
+            dp[0] = 1;
+
+            let top_bits = (effective_max + 1) % 64;
+            let last_word_mask = if top_bits == 0 {
+                u64::MAX
+            } else {
+                (1u64 << top_bits) - 1
+            };
+
+            for pos in 0..n {
+                let pos_off = pos * words;
+                if dp[pos_off..pos_off + words].iter().all(|&w| w == 0) {
+                    continue;
+                }
+                if !in_group[pos] {
+                    let next_off = (pos + 1) * words;
+                    for w in 0..words {
+                        dp[next_off + w] |= dp[pos_off + w];
+                    }
+                    continue;
+                }
+                if max_occ == 0 {
+                    continue;
+                }
+                for branch in &prepared {
+                    visit_valid_branch_ends(branch, observed_children, pos, &mut counts, |end| {
+                        let end_off = end * words;
+                        let mut carry = 0u64;
+                        for w in 0..words {
+                            let src = dp[pos_off + w];
+                            let mut shifted = (src << 1) | carry;
+                            carry = src >> 63;
+                            if w + 1 == words {
+                                shifted &= last_word_mask;
+                            }
+                            dp[end_off + w] |= shifted;
+                        }
+                    });
+                }
+            }
+
+            let final_off = n * words;
+            let min_k_needed = if any_emptiable && group.min_occurs <= max_occ {
+                0
+            } else {
+                group.min_occurs
+            };
+            if min_k_needed > effective_max {
+                return false;
+            }
+            (min_k_needed..=effective_max)
+                .any(|k| (dp[final_off + (k / 64)] & (1u64 << (k % 64))) != 0)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn close_element(
     end_name: &str,
@@ -2580,172 +2782,17 @@ fn close_element(
         }
         if !spec.choice_groups.is_empty() {
             for group in &spec.choice_groups {
-                let mut distinct_branches: BTreeSet<usize> = BTreeSet::new();
-                let mut total_min_selections: usize = 0;
-                let mut total_max_selections: usize = 0;
-                let any_emptiable = group.branches.iter().any(|b| b.emptiable);
-
-                // Segment observed children into contiguous runs per branch so that returning
-                // to an earlier branch after another branch (or unrelated sibling), or wrapping
-                // back to an earlier slot inside an ordered composite sequence branch (e.g.
-                // `B` followed by `A` in `sequence(A, B)`), starts a new selection of the
-                // enclosing `xs:choice` (e.g. `A A B A B` = 2 selections, `A B A B A` = 3).
-                let mut branch_runs: Vec<(usize, BTreeMap<&str, usize>)> = Vec::new();
-                let mut active_branch: Option<usize> = None;
-                let mut active_slot: Option<usize> = None;
-                for child_name in &observed_children {
-                    let matched_branch = match active_branch {
-                        Some(idx)
-                            if group.branches[idx].elements.iter().any(|e| e == child_name) =>
-                        {
-                            Some(idx)
-                        }
-                        _ => group
-                            .branches
-                            .iter()
-                            .position(|b| b.elements.iter().any(|e| e == child_name)),
-                    };
-                    match matched_branch {
-                        Some(branch_idx) => {
-                            let child_slot = group.branches[branch_idx]
-                                .sequence_slots
-                                .get(child_name.as_str())
-                                .copied();
-                            let wrapped_in_sequence = active_branch == Some(branch_idx)
-                                && matches!(
-                                    (active_slot, child_slot),
-                                    (Some(prev_slot), Some(curr_slot)) if curr_slot < prev_slot
-                                );
-                            if active_branch == Some(branch_idx) && !wrapped_in_sequence {
-                                if let Some((_, run_counts)) = branch_runs.last_mut() {
-                                    let entry = run_counts.entry(child_name.as_str()).or_insert(0);
-                                    *entry = entry.saturating_add(1);
-                                }
-                                if child_slot.is_some() {
-                                    active_slot = child_slot;
-                                }
-                            } else {
-                                let mut run_counts = BTreeMap::new();
-                                run_counts.insert(child_name.as_str(), 1);
-                                branch_runs.push((branch_idx, run_counts));
-                                active_branch = Some(branch_idx);
-                                active_slot = child_slot;
-                            }
-                        }
-                        None => {
-                            active_branch = None;
-                            active_slot = None;
-                        }
-                    }
-                }
-
-                for (branch_idx, run_counts) in branch_runs {
-                    distinct_branches.insert(branch_idx);
-                    let branch = &group.branches[branch_idx];
-
-                    // Within a contiguous run of this branch, a single selection permits each
-                    // element `e` up to `per_branch_max` times; only repetitions beyond
-                    // `per_branch_max` require additional selections of the enclosing `xs:choice`.
-                    let mut run_min_sel: usize = 1;
-                    for e in &branch.elements {
-                        let c = run_counts.get(e.as_str()).copied().unwrap_or(0);
-                        if c > 0 {
-                            let per_branch_max =
-                                branch.element_max_occurs.get(e).copied().unwrap_or(Some(1));
-                            let needed = match per_branch_max {
-                                Some(0) => c,
-                                Some(limit) => c.div_ceil(limit),
-                                None => 1,
-                            };
-                            if needed > run_min_sel {
-                                run_min_sel = needed;
-                            }
-                        }
-                    }
-                    total_min_selections = total_min_selections.saturating_add(run_min_sel);
-
-                    let run_max_sel: usize = if branch.required_when_selected.is_empty() {
-                        branch
-                            .elements
-                            .iter()
-                            .map(|e| run_counts.get(e.as_str()).copied().unwrap_or(0))
-                            .sum::<usize>()
-                            .max(run_min_sel)
-                    } else {
-                        branch
-                            .required_when_selected
-                            .iter()
-                            .map(|req| {
-                                let c = run_counts.get(req.as_str()).copied().unwrap_or(0);
-                                let per_branch_min = branch
-                                    .element_min_occurs
-                                    .get(req)
-                                    .copied()
-                                    .unwrap_or(1)
-                                    .max(1);
-                                c / per_branch_min
-                            })
-                            .min()
-                            .unwrap_or(0)
-                    };
-                    total_max_selections = total_max_selections.saturating_add(run_max_sel);
-
-                    for req_in_branch in &branch.required_when_selected {
-                        let per_branch_min = branch
-                            .element_min_occurs
-                            .get(req_in_branch)
-                            .copied()
-                            .unwrap_or(1)
-                            .max(1);
-                        let required_total = per_branch_min.saturating_mul(run_min_sel);
-                        let actual = run_counts.get(req_in_branch.as_str()).copied().unwrap_or(0);
-                        if actual < required_total {
-                            violations.push(XsdViolation {
-                                xml_path: current_path.clone(),
-                                target: req_in_branch.clone(),
-                                code: "MISSING_REQUIRED_CHILD".to_owned(),
-                                message: format!(
-                                    "selected xs:choice branch requires child '<{req_in_branch}>' ({actual} < {required_total}) under '{current_path}'"
-                                ),
-                            });
-                        }
-                    }
-                }
-
-                let distinct_selected = distinct_branches.len();
-
-                if group.min_occurs >= 1
-                    && !any_emptiable
-                    && total_max_selections < group.min_occurs
-                {
+                if !choice_group_matches(group, &observed_children) {
+                    let max_desc = group
+                        .max_occurs
+                        .map_or_else(|| "unbounded".to_owned(), |m| m.to_string());
                     violations.push(XsdViolation {
                         xml_path: current_path.clone(),
                         target: end_name.to_owned(),
                         code: "CHOICE_VIOLATION".to_owned(),
                         message: format!(
-                            "required xs:choice under '{current_path}' selected {total_max_selections} time(s), expected >= {}",
+                            "children under '{current_path}' do not match any valid partitioning of xs:choice (minOccurs={}, maxOccurs={max_desc})",
                             group.min_occurs
-                        ),
-                    });
-                }
-                if group.max_occurs == Some(1) && distinct_selected > 1 {
-                    violations.push(XsdViolation {
-                        xml_path: current_path.clone(),
-                        target: end_name.to_owned(),
-                        code: "CHOICE_VIOLATION".to_owned(),
-                        message: format!(
-                            "multiple mutually exclusive xs:choice branches present under '{current_path}'"
-                        ),
-                    });
-                } else if let Some(max_occ) = group.max_occurs
-                    && total_min_selections > max_occ
-                {
-                    violations.push(XsdViolation {
-                        xml_path: current_path.clone(),
-                        target: end_name.to_owned(),
-                        code: "CHOICE_VIOLATION".to_owned(),
-                        message: format!(
-                            "xs:choice under '{current_path}' selected {total_min_selections} time(s), exceeding maxOccurs={max_occ}"
                         ),
                     });
                 }

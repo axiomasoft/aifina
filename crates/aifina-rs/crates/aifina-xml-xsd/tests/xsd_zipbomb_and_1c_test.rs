@@ -1019,6 +1019,73 @@ fn offline_xsd_compiler_enforces_named_types_refs_restrictions_max_occurs_and_un
     Ok(())
 }
 
+#[test]
+fn xs_choice_dp_accepts_abab_and_rejects_aabb() -> Result<(), String> {
+    let xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="Root">
+    <xs:complexType>
+      <xs:choice minOccurs="1" maxOccurs="2">
+        <xs:sequence>
+          <xs:element name="A" type="xs:string" minOccurs="1" maxOccurs="1"/>
+          <xs:element name="B" type="xs:string" minOccurs="1" maxOccurs="1"/>
+        </xs:sequence>
+        <xs:element name="C" type="xs:string" minOccurs="1" maxOccurs="1"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let schema = compile_raw_xsd_bytes(xsd).map_err(|e| e.to_string())?;
+    let mut catalog = XsdCatalogPack::default();
+    catalog
+        .schemas
+        .insert("CHOICE_ABAB@1.0".to_owned(), schema);
+    let opts = XsdValidationOptions {
+        schema_key: Some("CHOICE_ABAB@1.0".to_owned()),
+        extract_cells: false,
+    };
+
+    // A B A B => 2 valid selections ([A, B] + [A, B]) => accepted
+    let abab_ok = validate_xml_xsd(
+        b"<?xml version=\"1.0\"?><Root><A>1</A><B>2</B><A>3</A><B>4</B></Root>",
+        &catalog,
+        &opts,
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(abab_ok.valid);
+
+    // A A B B => cannot be partitioned into valid [A, B] selections => rejected
+    let aabb_err = validate_xml_xsd(
+        b"<?xml version=\"1.0\"?><Root><A>1</A><A>2</A><B>3</B><B>4</B></Root>",
+        &catalog,
+        &opts,
+    )
+    .err()
+    .ok_or_else(|| "A A B B must not match choice of sequence(A[1..1], B[1..1])".to_owned())?;
+    assert_eq!(
+        aabb_err.ffi_status_code(),
+        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
+    );
+
+    let aabb_report = validate_xml_xsd_with_report(
+        b"<?xml version=\"1.0\"?><Root><A>1</A><A>2</A><B>3</B><B>4</B></Root>",
+        &catalog,
+        &opts,
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(!aabb_report.valid);
+    assert!(
+        aabb_report
+            .violations
+            .iter()
+            .any(|v| v.code == "CHOICE_VIOLATION"),
+        "expected CHOICE_VIOLATION for A A B B, got: {:?}",
+        aabb_report.violations
+    );
+
+    Ok(())
+}
+
 /// Builds a minimal valid `.xlsx` workbook in memory with custom `<sheetData>` XML.
 fn build_xlsx_with_sheet_xml(sheet_xml: &[u8], include_vba_macro: bool) -> Result<Vec<u8>, String> {
     let mut cursor = Cursor::new(Vec::new());
