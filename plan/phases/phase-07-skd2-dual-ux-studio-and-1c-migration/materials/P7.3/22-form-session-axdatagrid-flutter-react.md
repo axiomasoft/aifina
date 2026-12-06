@@ -53,12 +53,71 @@ use aifina_core::{CurrencyCode, Money, PrefixedUlid};
 pub trait DomainCalculator: Send + Sync {
     /// Синхронный проход T0 (< 1 ms, 0 I/O): пересчитывает dirty-конус и возвращает
     /// затронутые JSON Pointer пути + пересчитанные денежные значения для патча.
+    /// ЧИСТАЯ функция (failure-atomic по конструкции): НЕ мутирует doc_state/аккумуляторы, а
+    /// возвращает `derived_patch` + новые значения ТОЛЬКО затронутых аккумуляторов (`O(1)` на таблицу);
+    /// при `Err` (напр. `MoneyOverflow`) сессия остаётся побайтово в состоянии до команды.
     fn recalculate_t0(
         &self,
-        doc_state: &mut JsonValue,
-        dirty_paths: &BTreeSet<String>,
-        accumulators: &mut BTreeMap<String, TableTotalsAccumulator>,
+        doc_state: &JsonValue,
+        dirty_cone: &[String], // топологически упорядоченный конус из `DirtyConeDag::dirty_cone`
+        accumulators: &BTreeMap<String, TableTotalsAccumulator>,
     ) -> Result<DomainRecalcOutput, FormSessionError>;
+}
+
+/// Kahn DAG зависимостей полей (строится 1 раз при загрузке `schema_revision_id`).
+/// Узлы — шаблоны путей с `*` вместо row ULID (`/lines/*/qty`), чтобы граф не рос с числом строк.
+pub struct DirtyConeDag {
+    /// Глобальный топологический ранг каждого узла (порядок Кана, tie-break по имени — детерминизм).
+    topo_rank: BTreeMap<String, usize>,
+    dependents: BTreeMap<String, Vec<String>>,
+}
+
+impl DirtyConeDag {
+    /// `edges`: (source -> dependent). Цикл => `CyclicFormulaDep` (отказ публикации схемы, Spec v2/08).
+    pub fn build(edges: &[(String, String)]) -> Result<Self, FormSessionError> {
+        let mut dependents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut indeg: BTreeMap<String, usize> = BTreeMap::new();
+        for (src, dst) in edges {
+            indeg.entry(src.clone()).or_insert(0);
+            *indeg.entry(dst.clone()).or_insert(0) += 1;
+            dependents.entry(src.clone()).or_default().push(dst.clone());
+        }
+        let mut ready: BTreeSet<String> =
+            indeg.iter().filter(|(_, d)| **d == 0).map(|(k, _)| k.clone()).collect();
+        let mut topo_rank = BTreeMap::new();
+        while let Some(node) = ready.pop_first() {
+            topo_rank.insert(node.clone(), topo_rank.len());
+            for dep in dependents.get(&node).map(Vec::as_slice).unwrap_or_default() {
+                if let Some(d) = indeg.get_mut(dep) {
+                    *d -= 1;
+                    if *d == 0 {
+                        ready.insert(dep.clone());
+                    }
+                }
+            }
+        }
+        if topo_rank.len() != indeg.len() {
+            return Err(FormSessionError::CyclicFormulaDep);
+        }
+        Ok(Self { topo_rank, dependents })
+    }
+
+    /// Транзитивное замыкание dirty-корней, отсортированное по topo_rank
+    /// (каждый узел вычисляется РОВНО 1 раз и строго после всех своих источников).
+    pub fn dirty_cone(&self, roots: &BTreeSet<String>) -> Vec<String> {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut stack: Vec<&str> = roots.iter().map(String::as_str).collect();
+        while let Some(n) = stack.pop() {
+            if seen.insert(n) {
+                if let Some(ds) = self.dependents.get(n) {
+                    stack.extend(ds.iter().map(String::as_str));
+                }
+            }
+        }
+        let mut cone: Vec<String> = seen.into_iter().map(str::to_owned).collect();
+        cone.sort_by_key(|n| self.topo_rank.get(n).copied().unwrap_or(usize::MAX));
+        cone
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -72,6 +131,10 @@ pub struct TableTotalsAccumulator {
 
 impl TableTotalsAccumulator {
     /// O(1) инкрементальное обновление: вычесть старую строку, прибавить новую.
+    /// INSERT = old (0,0,0) + `row_count_delta = 1`; DELETE = new (0,0,0) + `-1`; SET = `0`.
+    /// Failure-atomic: сначала считаем и проверяем в локальных переменных (потолок
+    /// `±(10^15 - 1)`, как T02 в P7.1), и ТОЛЬКО потом фиксируем — при `MoneyOverflow` self не изменён.
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_row_delta(
         &mut self,
         old_net: i64,
@@ -80,21 +143,35 @@ impl TableTotalsAccumulator {
         new_net: i64,
         new_vat: i64,
         new_total: i64,
+        row_count_delta: i8,
     ) -> Result<(i64, i64, i64), FormSessionError> {
-        self.net_minor_sum = self.net_minor_sum - i128::from(old_net) + i128::from(new_net);
-        self.vat_minor_sum = self.vat_minor_sum - i128::from(old_vat) + i128::from(new_vat);
-        self.total_minor_sum = self.total_minor_sum - i128::from(old_total) + i128::from(new_total);
-        Ok((
-            i64::try_from(self.net_minor_sum).map_err(|_| FormSessionError::MoneyOverflow)?,
-            i64::try_from(self.vat_minor_sum).map_err(|_| FormSessionError::MoneyOverflow)?,
-            i64::try_from(self.total_minor_sum).map_err(|_| FormSessionError::MoneyOverflow)?,
-        ))
+        const MAX_SAFE_MINOR: i128 = 999_999_999_999_999;
+        let step = |sum: i128, old: i64, new: i64| -> Result<(i128, i64), FormSessionError> {
+            let next = sum - i128::from(old) + i128::from(new);
+            if next.abs() > MAX_SAFE_MINOR {
+                return Err(FormSessionError::MoneyOverflow);
+            }
+            Ok((next, i64::try_from(next).map_err(|_| FormSessionError::MoneyOverflow)?))
+        };
+        let (net, net64) = step(self.net_minor_sum, old_net, new_net)?;
+        let (vat, vat64) = step(self.vat_minor_sum, old_vat, new_vat)?;
+        let (tot, tot64) = step(self.total_minor_sum, old_total, new_total)?;
+        let rows = self
+            .row_count
+            .checked_add_signed(i64::from(row_count_delta))
+            .ok_or(FormSessionError::MoneyOverflow)?;
+        (self.net_minor_sum, self.vat_minor_sum, self.total_minor_sum, self.row_count) = (net, vat, tot, rows);
+        Ok((net64, vat64, tot64))
     }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct DomainRecalcOutput {
     pub touched_paths: BTreeSet<String>,
+    /// Производные правки (НДС, итог строки) — применяются сессией, не калькулятором.
+    pub derived_patch: Patch,
+    /// Новые значения ТОЛЬКО затронутых аккумуляторов (staged, commit после успеха всего T0).
+    pub accumulator_updates: BTreeMap<String, TableTotalsAccumulator>,
     pub recalculated_money: BTreeMap<String, Money>,
     pub t1_async_triggers: Vec<T1AsyncTrigger>,
 }
@@ -272,6 +349,8 @@ pub enum FormSessionError {
     StateTokenExpired,
     #[error("aifina.studio.float_forbidden_in_payload")]
     FloatForbidden,
+    #[error("aifina.studio.cyclic_formula_dep")]
+    CyclicFormulaDep,
 }
 
 // ============================================================================
@@ -298,6 +377,46 @@ pub struct FormSession {
     pub redo_stack: VecDeque<UndoEntry>,
     pub calculator: Arc<dyn DomainCalculator>,
     pub cel_eval: Arc<dyn CelDirtyEvaluator>,
+    pub dag: Arc<DirtyConeDag>,
+}
+
+impl FormSession {
+    /// Атомарный T0-проход одной команды (SetCell / PasteTsvRange = 1 вызов на ВЕСЬ диапазон).
+    /// `json_patch::patch` сам откатывает документ при ошибке операции; при ошибке
+    /// калькулятора или derived_patch применяется `intent_inverse` => 0 частичных мутаций,
+    /// state_seq/undo_stack/аккумуляторы меняются ТОЛЬКО после успеха.
+    pub fn apply_t0_atomic(
+        &mut self,
+        intent_forward: &Patch,
+        intent_inverse: &Patch,
+        dirty_roots: &BTreeSet<String>,
+    ) -> Result<(DomainRecalcOutput, Vec<UiDecorationDelta>), FormSessionError> {
+        apply_json_patch(&mut self.doc_state, intent_forward)
+            .map_err(|e| FormSessionError::PatchFailed(e.to_string()))?;
+        let cone = self.dag.dirty_cone(dirty_roots);
+        let staged = self
+            .calculator
+            .recalculate_t0(&self.doc_state, &cone, &self.accumulators)
+            .and_then(|out| {
+                apply_json_patch(&mut self.doc_state, &out.derived_patch)
+                    .map(|()| out)
+                    .map_err(|e| FormSessionError::PatchFailed(e.to_string()))
+            });
+        let out = match staged {
+            Ok(out) => out,
+            Err(e) => {
+                // Откат первичного намерения; ошибка отката = дефект инверсии -> PatchFailed.
+                apply_json_patch(&mut self.doc_state, intent_inverse)
+                    .map_err(|re| FormSessionError::PatchFailed(re.to_string()))?;
+                return Err(e);
+            }
+        };
+        self.accumulators.extend(out.accumulator_updates.clone());
+        let mut cel_paths: BTreeSet<String> = cone.into_iter().collect();
+        cel_paths.extend(out.touched_paths.iter().cloned());
+        let ui = self.cel_eval.eval_dirty_cone(&self.doc_state, &cel_paths);
+        Ok((out, ui))
+    }
 }
 
 impl FormSession {
@@ -387,7 +506,12 @@ impl FormSession {
     }
 
     /// Zero-Float парсер Excel-суммы ("12\u{00A0}500,50" -> 1250050 i64 minor units, 0 f64!).
-    pub fn parse_excel_money_minor(raw: &str) -> Result<i64, FormSessionError> {
+    /// `minor_exp` = ISO 4217 exponent валюты колонки (`CurrencyCode::minor_exponent()`: RUB/USD 2, JPY 0, KWD 3);
+    /// хардкод 2 знаков даёт x100-ошибку для JPY и потерю 3-го знака KWD.
+    pub fn parse_excel_money_minor(raw: &str, minor_exp: u8) -> Result<i64, FormSessionError> {
+        if minor_exp > 4 {
+            return Err(FormSessionError::PatchFailed("unsupported_minor_exponent".to_owned()));
+        }
         let cleaned: String = raw
             .chars()
             .filter(|c| !c.is_whitespace() && *c != '\u{00A0}' && *c != '\u{202F}')
@@ -414,17 +538,17 @@ impl FormSession {
         } else {
             whole_s.parse::<i128>().map_err(|_| FormSessionError::MoneyOverflow)?
         };
-        // Точно 2 десятичных разряда minor units (ISO 4217 RUB/USD/EUR) с HalfUp на 3-м знаке.
-        let mut frac_bytes = frac_s.as_bytes().to_vec();
-        let round_up = frac_bytes.get(2).copied().is_some_and(|b| b >= b'5');
-        frac_bytes.truncate(2);
-        while frac_bytes.len() < 2 {
-            frac_bytes.push(b'0');
+        // Ровно `minor_exp` десятичных разрядов minor units с HalfUp по разряду `minor_exp + 1`.
+        let exp = usize::from(minor_exp);
+        let fb = frac_s.as_bytes();
+        let round_up = fb.get(exp).copied().is_some_and(|b| b >= b'5');
+        let mut frac: i128 = 0;
+        for i in 0..exp {
+            frac = frac * 10 + i128::from(fb.get(i).map_or(0, |b| b - b'0'));
         }
-        let frac: i128 = i128::from((frac_bytes[0] - b'0') * 10 + (frac_bytes[1] - b'0'))
-            + i128::from(round_up);
+        frac += i128::from(round_up);
         let mag = whole
-            .checked_mul(100)
+            .checked_mul(10_i128.pow(u32::from(minor_exp)))
             .and_then(|v| v.checked_add(frac))
             .ok_or(FormSessionError::MoneyOverflow)?;
         let signed = if neg { -mag } else { mag };
@@ -577,6 +701,8 @@ use aifina_core::{CurrencyCode, Money, PrefixedUlid, RoundingMode};
 pub struct GridQueryDto {
     pub grid_id: String,
     pub query_epoch: u64,
+    /// Логический индекс первой строки окна (кратен `limit`). НИКОГДА не становится SQL `OFFSET`:
+    /// разрешается в `anchor_cursor` через `SeekIndex` (случайный прыжок 0 -> 50_000 -> 149_999).
     pub offset: u64,
     pub limit: u16, // Жёстко зажато в 50..=100 для Flutter FRB, 80..=200 для Cloud HTTP
     /// Keyset-seek курсор `(sort_key, ulid)` — 0 SQL `OFFSET` на 100k–1M строках!
@@ -648,6 +774,31 @@ pub struct SelectionSummaryDto {
     pub selected_sum_minor: Option<String>,
     pub selected_avg_minor: Option<String>,
     pub currency: Option<String>,
+}
+
+/// Разреженный индекс поиска для случайных прыжков БЕЗ `OFFSET`: строится 1 раз на `(query_epoch,
+/// pinned_watermark)` потоковым key-only keyset-сканом `(sort_key, id)` и хранит курсор каждой
+/// границы окна (1M строк / 80 = 12 500 ключей ≈ 1 MiB Rust). Окно i = `WHERE (sort_key, id) > checkpoints[i-1]
+/// ORDER BY sort_key, id LIMIT 80` (i = 0 -> без условия). `toggle_tree_node`/смена сортировки/фильтра
+/// => новый `query_epoch` + перестроение индекса; ответы со старым `query_epoch` клиент отбрасывает.
+pub struct SeekIndex {
+    pub query_epoch: u64,
+    pub window_size: u16,
+    pub checkpoints: Vec<(String, PrefixedUlid)>, // checkpoints[i] = последний ключ окна i
+}
+
+/// FRB 2.13 `RustOpaque<T>` выдаёт только `&T` (разделяемый `Arc`), поэтому все мутирующие
+/// методы (`fetch_window`, `toggle_tree_node`, `aggregate_selection`) принимают `&self` и идут
+/// через внутренний `std::sync::Mutex` (не держать guard через `.await`; poisoned -> ошибка, не panic).
+/// Аналогично `FormSession` экспортируется как `RustOpaque<FormSessionHandle>` с `Mutex<FormSession>` внутри.
+pub struct GridSession {
+    inner: std::sync::Mutex<GridSessionState>,
+}
+
+pub struct GridSessionState {
+    pub pinned_watermark: u64,
+    pub seek_index: SeekIndex,
+    pub expanded_tree_nodes: BTreeSet<PrefixedUlid>,
 }
 
 /// Инвариант i128-агрегации выделенного диапазона для STATUS-STRIP (0 f64!).
@@ -738,14 +889,18 @@ final class AxWindowedGridSource<TRow> {
     if (_inFlight.add(winIdx)) {
       final int epoch = _queryEpoch;
       fetchWindow(winIdx, windowSize, epoch).then((rows) {
-        _inFlight.remove(winIdx);
+        // Старая эпоха НЕ трогает _inFlight: после invalidateAll() там маркер уже НОВОГО запроса.
         if (epoch != _queryEpoch) return; // Отмена устаревшего запроса при резком скролле
+        _inFlight.remove(winIdx);
         _lruWindows.remove(winIdx);
         _lruWindows[winIdx] = rows;
         while (_lruWindows.length > maxResidentWindows) {
           _lruWindows.remove(_lruWindows.keys.first);
         }
         onWindowReady();
+      }, onError: (Object error, StackTrace stackTrace) {
+        // Без этого окно навсегда зависает в _inFlight (вечный placeholder) + unhandled async error.
+        if (epoch == _queryEpoch) _inFlight.remove(winIdx);
       });
     }
     return null; // Возвращает лёгкий placeholder без saveLayer
@@ -761,7 +916,12 @@ final class FieldEditGuard {
   FieldEditGuard({required this.fieldPath, this.rowUlid});
   final String fieldPath;
   final String? rowUlid;
+  /// ГЛОБАЛЬНЫЙ `client_op_id` последней локальной правки ЭТОГО поля — берётся из единого
+  /// сессионного счётчика `++local_op_seq` (Spec v2/08 §3), а НЕ из полевого: `ack_client_op_id`
+  /// глобален для сессии, полевой счётчик 1,2,3 никогда не подавит эхо при ack = 57.
   int lastLocalOpSeq = 0;
+  /// `new_state_seq` последнего применённого патча (дубль/перестановка после WS-reconnect).
+  int lastAppliedStateSeq = 0;
   bool isComposing = false;
 }
 
@@ -773,15 +933,18 @@ void applyEchoFencedTextUpdate({
   required String incomingPath,
   required String incomingText,
   required int ackClientOpId,
+  required int incomingStateSeq,
 }) {
-  if (incomingPath == guard.fieldPath) {
-    // Пока сервер не подтвердил последнюю локальную операцию или активен IME — подавляем эхо.
-    if (ackClientOpId < guard.lastLocalOpSeq ||
-        guard.isComposing ||
-        controller.value.composing.isValid && !controller.value.composing.isCollapsed) {
-      return;
-    }
+  // Чужой путь не пишется в этот контроллер (соседние поля имеют свои guard'ы).
+  if (incomingPath != guard.fieldPath) return;
+  if (incomingStateSeq <= guard.lastAppliedStateSeq) return; // устаревший/повторный патч
+  // Пока сервер не подтвердил последнюю локальную операцию или активен IME — подавляем эхо.
+  if (ackClientOpId < guard.lastLocalOpSeq ||
+      guard.isComposing ||
+      (controller.value.composing.isValid && !controller.value.composing.isCollapsed)) {
+    return;
   }
+  guard.lastAppliedStateSeq = incomingStateSeq;
   final TextEditingValue cur = controller.value;
   if (cur.text == incomingText) return;
   // Подсчёт значимых (не пробельных) символов слева от каретки для стабильной позиции
@@ -831,7 +994,8 @@ void applyEchoFencedTextUpdate({
 ```tsx
 // apps/aifina-web/src/grid/AfDataGrid.tsx — Виртуальный скейлинг <= 10_000_000 px для 300k–1M строк
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import type { ChangeEvent, CompositionEvent } from 'react';
+import { elementScroll, observeElementOffset, useVirtualizer } from '@tanstack/react-virtual';
 import type { MoneyDto } from '../transport/apiClient';
 import { formatMoneyDto } from '../transport/apiClient';
 
@@ -858,47 +1022,86 @@ export function computeVirtualScrollMetrics(
 }
 
 /**
+ * Привязка масштаба к `useVirtualizer` (иначе виртуализатор рисует sizer `getTotalSize()` = 36M px
+ * и потолок не действует): скролл читается как `cssScrollTop * scale`, `scrollToIndex` пишет
+ * `virtualOffset / scale`; sizer = `cssHeightPx`; строка позиционируется `virtualRowTopToCss`
+ * (НЕ `translateY(item.start)`, который выходит за 10M px).
+ */
+export function scaledVirtualizerOptions(scale: number) {
+  return {
+    observeElementOffset: (
+      instance: Parameters<typeof observeElementOffset>[0],
+      cb: (offset: number, isScrolling: boolean) => void,
+    ) => observeElementOffset(instance, (offset, isScrolling) => cb(offset * scale, isScrolling)),
+    scrollToFn: (
+      offset: number,
+      options: Parameters<typeof elementScroll>[1],
+      instance: Parameters<typeof elementScroll>[2],
+    ) => elementScroll(offset / scale, options, instance),
+  } as const;
+}
+
+/** top строки внутри sizer: якорь на текущем css-скролле + локальный 1:1 сдвиг (строки не сжимаются). */
+export function virtualRowTopToCss(itemStartPx: number, cssScrollTopPx: number, scale: number): number {
+  return cssScrollTopPx + (itemStartPx - cssScrollTopPx * scale);
+}
+
+/**
  * Восстановление selectionStart/selectionEnd без однокадрового мерцания (Epoch-Fenced Echo Suppression).
+ * `allocOpId` — ЕДИНЫЙ сессионный счётчик `++local_op_seq` (контекст FormSession-клиента), т.к.
+ * `ackClientOpId` глобален для сессии; полевой счётчик несравним с ним и ломает подавление эха.
  */
 export function useEchoFencedInput(
   fieldPath: string,
   serverValue: string,
   ackClientOpId: number,
+  allocOpId: () => number,
   onEmitEdit: (path: string, value: string, clientOpId: number, phase: 'input' | 'blur') => void,
 ) {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const localOpSeqRef = useRef(0);
+  const lastLocalOpIdRef = useRef(0);
   const composingRef = useRef(false);
   const caretRef = useRef<{ start: number; end: number } | null>(null);
+  const pendingCaretRef = useRef(false);
   const [draft, setDraft] = useState(serverValue);
 
   useLayoutEffect(() => {
-    if (composingRef.current || ackClientOpId < localOpSeqRef.current) {
+    if (composingRef.current || ackClientOpId < lastLocalOpIdRef.current) {
       return; // Подавление эха: активный ввод пользователя не перезаписывается
     }
+    pendingCaretRef.current = true;
     setDraft(serverValue);
+  }, [serverValue, ackClientOpId]);
+
+  // Каретка восстанавливается ПОСЛЕ коммита нового `value` в DOM: setSelectionRange в том же
+  // эффекте, что и setDraft, срабатывал бы на СТАРОМ значении, и React сбрасывал бы каретку в конец.
+  useLayoutEffect(() => {
+    if (!pendingCaretRef.current) return;
+    pendingCaretRef.current = false;
     const el = inputRef.current;
     if (el && document.activeElement === el && caretRef.current) {
-      const len = serverValue.length;
+      const len = draft.length;
       el.setSelectionRange(
         Math.min(caretRef.current.start, len),
         Math.min(caretRef.current.end, len),
       );
     }
-  }, [serverValue, ackClientOpId]);
+  }, [draft]);
 
   const handleChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
+    (e: ChangeEvent<HTMLInputElement>) => {
       const next = e.target.value;
       caretRef.current = {
         start: e.target.selectionStart ?? next.length,
         end: e.target.selectionEnd ?? next.length,
       };
       setDraft(next);
-      const opId = ++localOpSeqRef.current;
+      if (composingRef.current) return; // промежуточный IME-текст не отправляется
+      const opId = allocOpId();
+      lastLocalOpIdRef.current = opId;
       onEmitEdit(fieldPath, next, opId, 'input');
     },
-    [fieldPath, onEmitEdit],
+    [fieldPath, allocOpId, onEmitEdit],
   );
 
   return {
@@ -908,13 +1111,15 @@ export function useEchoFencedInput(
     onCompositionStart: () => {
       composingRef.current = true;
     },
-    onCompositionEnd: (e: React.CompositionEvent<HTMLInputElement>) => {
+    onCompositionEnd: (e: CompositionEvent<HTMLInputElement>) => {
       composingRef.current = false;
-      const opId = ++localOpSeqRef.current;
+      const opId = allocOpId();
+      lastLocalOpIdRef.current = opId;
       onEmitEdit(fieldPath, e.currentTarget.value, opId, 'input');
     },
     onBlur: () => {
-      const opId = ++localOpSeqRef.current;
+      const opId = allocOpId();
+      lastLocalOpIdRef.current = opId;
       onEmitEdit(fieldPath, draft, opId, 'blur');
     },
   };

@@ -70,13 +70,15 @@ thiserror.workspace = true
 
 ### 2.1 Детерминированный фундамент (`trace_arbitrary.rs`): `SimClock`, `ChaCha8Rng` (3 потока), виртуальный диск с power-loss/fsync-reordering и `SwarmWeights`
 
-6 железных правил детерминизма (функция от `(u64_seed, git_commit_sha)`):
+8 железных правил детерминизма (функция от `(u64_seed, git_commit_sha)`):
 1. **0 системных часов:** только `SimClock` (`now_ms()`, `monotonic_ms()`, `skew_ms` в `[-30_000, +30_000]`, монотонный `tick_hlc()`).
 2. **3 изолированных потока `ChaCha8Rng`:** `set_stream(0)` — генератор нагрузки, `set_stream(1)` — планировщик чередования/сети/диска, `set_stream(2)` — инъектор `DST-F01..DST-F15`. Включение трассировки не сдвигает ГСЧ.
 3. **Однопоточная очередь событий:** `BinaryHeap<Reverse<ScheduledEvent>>` с tie-breaker `seq: u64`.
 4. **0 `HashMap` / `HashSet`:** исключительно `BTreeMap` и `BTreeSet` (исключает недетерминизм `RandomState`).
 5. **Токен реплея ДО нулевого шага:** `vopr1:<16-hex-seed>:<steps>` печатается в `stderr` до цикла симуляции.
 6. **Swarm Testing + Heal Window:** каждый прогон выбирает `3..=12` активных DST-инжекторов с весами `1..=100`, а в конце выключает отказы для проверки Liveness (`TX1 -> TX2` + `rpt_*` сходимость).
+7. **Деривация seed трасс и параллелизм:** `trace_seed(i)` = первые 8 байт (LE) `blake3::hash(&[master_seed.to_le_bytes(), u64::from(i).to_le_bytes()].concat())` (`u64::from_le_bytes(<[u8; 8]>::try_from(&h.as_bytes()[..8])?)`); каждая трасса исполняется строго однопоточно со своим `VoprSeed { seed: trace_seed(i), .. }` (токен печатается по каждой трассе), параллельны ТОЛЬКО трассы между собой, а журнал дайджестов собирается в `BTreeMap<u32 /*trace_idx*/, [u8; 32]>` и печатается по возрастанию `trace_idx` (порядок завершения потоков не влияет на вывод).
+8. **`proptest` без скрытого состояния:** `TestRunner::new_with_rng(Config { failure_persistence: None, cases: 1, ..Config::default() }, TestRng::from_seed(RngAlgorithm::ChaCha, blake3::hash(&trace_seed.to_le_bytes()).as_bytes()))` — файлы `proptest-regressions/` и env `PROPTEST_*` не влияют на последовательность кейсов (иначе два прогона с одним seed расходятся).
 
 ```rust
 // crates/aifina-rs/crates/aifina-vopr/src/trace_arbitrary.rs  (#![forbid(unsafe_code)], Zero-Float!)
@@ -185,7 +187,9 @@ impl FixedPrefixedUlidGenerator {
     const CROCKFORD: &'static [u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
     pub fn new(seed: u64) -> Self {
-        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        // Отдельный ключ (домен "ULID_GEN"): иначе при том же seed и stream(0) гамма побайтово совпадёт
+        // с генератором нагрузки (корреляция ID с выбором команд искажает покрытие ловушек COLLATE "C").
+        let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0x554C_4944_5F47_454E);
         rng.set_stream(0);
         Self { rng, counter: 1 }
     }
@@ -396,6 +400,8 @@ pub struct OracleEntry {
     pub entry_id: String,
     pub book: BookKey,
     pub day: i32,
+    /// Календарный период `YYYYMM` (через `jiff::civil::Date` при вставке): тот же ключ, что у `rpt_*` в SUT.
+    pub period_yyyymm: i32,
     pub cur: Currency,
     pub is_red_storno: bool,
     pub reversed_entry_id: Option<String>,
@@ -475,8 +481,7 @@ impl ShadowOracle {
             for (acc, dt, kt, _, _) in &e.lines {
                 e_dt += i128::from(*dt);
                 e_kt += i128::from(*kt);
-                let month = e.day / 30;
-                let b = recomputed_buckets.entry((org.clone(), e.book.clone(), acc.clone(), month, e.cur)).or_default();
+                let b = recomputed_buckets.entry((org.clone(), e.book.clone(), acc.clone(), e.period_yyyymm, e.cur)).or_default();
                 b.0 += i128::from(*dt);
                 b.1 += i128::from(*kt);
             }
@@ -548,7 +553,7 @@ impl ShadowOracle {
 
 При любом падении `VoprRunner` вызывает детерминированный `shrink_failing_trace`:
 1. Проверяет, что исходная трасса `T[0..N]` воспроизводит ровно ту же ошибку `err_tag`.
-2. Выполняет двоичное дельта-сжатие (ddmin: чанки `len/2, len/4, ... -> 1`), удаляя независимые команды и сохраняя только префикс/зависимые операции, при которых `run_trace(candidate) == Err(err_tag)`.
+2. Выполняет первичный shrinking `proptest` `ValueTree` (правило 8 §2.1, `failure_persistence: None`), затем двоичное дельта-сжатие post-pass (ddmin: чанки `len/2, len/4, ... -> 1`), удаляя независимые команды и сохраняя только префикс/зависимые операции, при которых `run_trace(candidate) == Err(err_tag)`.
 3. Фиксирует минимальный контрпример (`<= 7` команд) и печатает баннер воспроизведения:
    `AIFINA_VOPR_SEED=vopr1:<16-hex-seed>:<steps> cargo test -p aifina-vopr -- --nocapture`.
 
@@ -556,7 +561,7 @@ impl ShadowOracle {
 
 > **Критическая особенность `cargo-mutants >= 27.1.0`:** инструмент по умолчанию читает `.cargo/mutants.toml` и **игнорирует** `.config/mutants.toml` без явного флага `--config`. Поэтому создаётся канонический `crates/aifina-rs/.config/mutants.toml` + симлинк `crates/aifina-rs/.cargo/mutants.toml -> ../.config/mutants.toml`, а все команды CI явно передают `--config .config/mutants.toml`.
 
-**`crates/aifina-rs/.config/mutants.toml`:**
+**`crates/aifina-rs/.config/mutants.toml`** (`Config` в `cargo-mutants` десериализуется с `deny_unknown_fields`: любой лишний ключ = фатальная ошибка конфига; флаги вывода вроде таймингов — только CLI):
 
 ```toml
 # crates/aifina-rs/.config/mutants.toml (cargo-mutants >= 27.1.0)
@@ -569,7 +574,6 @@ profile = "mutants"
 # Защита валидных мутантов от ложного Unviable при RUSTFLAGS="-D warnings"
 cap_lints = true
 gitignore = true
-show_times = true
 
 timeout_multiplier = 3.0
 minimum_test_timeout = 60.0
@@ -583,6 +587,8 @@ examine_globs = [
     "crates/aifina-tax/src/**/*.rs",
     "crates/aifina-authz/src/**/*.rs",
     "crates/aifina-stock/src/**/*.rs",
+    "crates/aifina-reghub/src/mor_billing.rs",
+    "crates/aifina-reghub/src/npd_reconciler.rs",
 ]
 
 exclude_globs = [
@@ -595,10 +601,10 @@ exclude_globs = [
 ]
 
 # Запрещено исключать расчёт денег, НДС, RoundingMode, ZQC-01, RLS, policy_epoch и подписи!
+# Регулярки матчатся по ИМЕНИ мутанта (`src/x.rs:10:5: replace <impl Display for Foo>::fmt -> ...`), а НЕ по сигнатуре fn.
 exclude_re = [
-    "impl (std::fmt::|core::fmt::|fmt::)?(Display|Debug) for",
-    "fn (source|description)\\(",
-    "fn fmt\\(&self, f: &mut (std::fmt::|fmt::)?Formatter",
+    "<impl (std::fmt::|core::fmt::|fmt::)?(Display|Debug) for ",
+    "<impl (std::error::|core::error::)?Error for .*>::(source|description)",
 ]
 
 skip_calls_defaults = true
@@ -805,17 +811,25 @@ stateDiagram-v2
 | `aifina-vopr/tests/vopr_shrinking_and_determinism.rs` | `two_runs_same_seed_produce_identical_blake3_digest`, `shrinks_synthetic_1kopeck_fx_advance_bug_to_le_7_steps`, `all_15_dst_faults_reachable_under_swarm` | Два независимых прогона `--traces=200 --seed=0xA1F1AA2026` дают побайтово равный `BLAKE3` журнал; преднамеренный дефект потери `1` коп. на 3-м частичном зачёте аванса сжимается с `500` до `<= 7` шагов; все `DST-F01..DST-F15` активируются под `SwarmWeights`. |
 | `aifina-vopr` Full Qualification | `aifina-vopr --traces 10000 --steps 500` | `10 000 / 10 000` трасс PASS: `0` нарушений `INV-01..INV-12`, `100%` совпадение `VOPR-01` `online_projection === rebuild_from_genesis`, `0` расхождений `SQLite 3.54 STRICT === PG 19 FORCE RLS`. |
 | `aifina-chaos` Full Qualification | `aifina-chaos --all` (`F01..F15`) | `15 / 15` PASS на реальных процессах ОС (`0` in-memory фейков); JSON-отчёт подтверждает `cutover_ms <= 4000` (`F13`), `killswitch_ms < 5` (`F10`), `staff_revoke_ms < 1000` (`F08`), `wasm_trap_ms <= 15` (`F11`). |
-| `aifina-ci mutation-gate` | PR: `--in-diff origin/main`; Nightly: 8 шардов `--shard K/8 --baseline=skip` | `kill_score >= 90.0%` на ядре (`>= 95.0%` на `aifina-authz`), `failures == 0`, `tested == listed`. |
+| `aifina-ci mutation-gate` | PR: `git diff origin/main...HEAD > target/mutants.diff` + `--in-diff target/mutants.diff` (флаг принимает ФАЙЛ диффа, не git-ref); Nightly: 8 шардов `--shard K/8 --baseline=skip` | `kill_score >= 90.0%` на ядре (`>= 95.0%` на `aifina-authz`), `failures == 0`, `tested == listed`. |
 | `aifina-ci h10-coverage` | `cargo llvm-cov nextest` + `zero-skip` | `src/` `SHA-256` неизменен до/после, `skipped == 0`, `ignored == 0`, line coverage `>= 90.0%`. |
 
 ### 4.2 Команды приёмки (синхронизировано с `P12.5 §5`)
 
 ```bash
+set -euo pipefail
 MANIFEST="crates/aifina-rs/Cargo.toml"
 
 # 1. Канарейка, замок корпуса, запрет #[ignore] и f32/f64 в aifina-vopr/src
 cargo run --manifest-path "$MANIFEST" -p aifina-ci -- canary --expect-file tools/ci_canary_fixtures/expected_canary_hits.json
 cargo run --manifest-path "$MANIFEST" -p aifina-ci -- verify-corpus-lock --manifest tools/statutory_harness/vectors.lock.json
+# `! cmd` НЕ роняет скрипт под `set -e` (bash игнорирует errexit для инвертированных команд) -> явный `exit 1`.
+# rg: 0 = найдено (FAIL), 1 = не найдено (OK), >1 = ошибка поиска (FAIL).
+forbid() { local rc=0; rg -n -- "$1" "${@:2}" || rc=$?; [[ "$rc" -eq 1 ]] || { echo "FORBIDDEN/SEARCH ERROR: $1" >&2; exit 1; }; }
+forbid '^\s*#\[ignore' crates/aifina-rs/crates configs packs
+forbid '\b(f32|f64)\b' crates/aifina-rs/crates/aifina-vopr/src
+# Детерминизм VOPR: 0 HashMap/HashSet/RandomState, 0 системных часов и энтропии ОС
+forbid '\b(HashMap|HashSet|RandomState|SystemTime|Instant::now|thread_rng|OsRng|from_entropy)\b' crates/aifina-rs/crates/aifina-vopr/src
 
 # 2. Форматирование, Clippy (-D warnings), самотест детерминизма/shrinking и свежесть aifina-ctx
 cargo fmt --manifest-path "$MANIFEST" --all -- --check

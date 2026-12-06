@@ -40,8 +40,10 @@ pub enum LogicalType {
     BusinessDate,    // PG: TEXT COLLATE "C" CHECK (axioma.is_valid_iso_date(col)) | SQLite: TEXT CHECK (length=10 AND date(col,'+0 days') IS col)
     UnixEpochMsI64,  // PG: BIGINT           | SQLite STRICT: INTEGER
     BoolFlag,        // PG: BOOLEAN          | SQLite STRICT: INTEGER CHECK (col IN (0, 1))
-    SignedJcsText,   // PG: TEXT COLLATE "C" CHECK (col::jsonb IS NOT NULL) | SQLite: TEXT CHECK (json_valid(col, 8) = 1)
-    SearchableJson,  // PG: JSONB            | SQLite STRICT: TEXT CHECK (json_valid(col, 8) = 1)
+    SignedJcsText,   // PG: TEXT COLLATE "C" CHECK (col::jsonb IS NOT NULL) | SQLite: TEXT CHECK (json_valid(col) = 1)
+    SearchableJson,  // PG: JSONB            | SQLite STRICT: TEXT CHECK (json_valid(col) = 1)
+    // ВНИМАНИЕ: json_valid(col, 8) проверяет строгий бинарный JSONB-BLOB и для TEXT ВСЕГДА = 0 (каждый INSERT падает)!
+    // Флаг по умолчанию (1) = строгий RFC 8259 текст — строго как в DDL 00 §1.1 / 0004.sql.
     CanonicalText,   // PG: TEXT COLLATE "C" | SQLite STRICT: TEXT COLLATE BINARY
     DigestBlob,      // PG: BYTEA            | SQLite STRICT: BLOB
 }
@@ -69,6 +71,10 @@ pub struct RlsConfig {
     pub direction_column: Option<&'static str>,
     pub sensitive_column: Option<&'static str>,
     pub allow_in_sandbox: bool,             // TRUE только для cst_record
+    /// Глобально-тенантные справочники с nullable org_id (authz_role, authz_policy, authz_sod_rule, ext_field_def):
+    /// чтение `org_id IS NULL OR org_id = current_org_id()`, запись строго в свой `org_id IS NOT NULL`.
+    /// Без этого флага ветка `tenant_scoped = false` выдала бы GRANT SELECT без RLS -> межтенантная утечка org-строк!
+    pub shared_nullable_org: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -171,7 +177,36 @@ impl DualDbDdlCompiler {
         out.push_str("\n);\n");
 
         // Владелец + парный ENABLE + FORCE RLS строго через процедуру axioma.install_paired_force_rls (0 ручных CREATE POLICY!)
-        if t.rls.tenant_scoped {
+        if t.rls.shared_nullable_org {
+            // Единственная кодогенерируемая (rls_compiler.rs, префикс axg_%) пара для nullable org_id; C01..C08/M01..M05 применимы.
+            let s = t.schema;
+            let n = t.name;
+            let own = "(SELECT axioma.current_org_id())";
+            let actor = "(SELECT axioma.current_actor_id()) IS NOT NULL";
+            let writer = "COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' \
+                          AND NOT (SELECT axioma.is_sandbox())";
+            out.push_str(&format!(
+                "ALTER TABLE {s}.{n} OWNER TO aifina_owner;\n\
+                 REVOKE ALL ON TABLE {s}.{n} FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;\n\
+                 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {s}.{n} TO axioma_app;\n\
+                 GRANT SELECT ON TABLE {s}.{n} TO axioma_ledger_guard;\n\
+                 ALTER TABLE {s}.{n} ENABLE ROW LEVEL SECURITY;\n\
+                 ALTER TABLE {s}.{n} FORCE ROW LEVEL SECURITY;\n\
+                 CREATE POLICY axg_tenant ON {s}.{n} AS RESTRICTIVE FOR ALL TO axioma_app \
+                 USING (org_id IS NULL OR org_id = {own}) WITH CHECK (org_id IS NOT NULL AND org_id = {own});\n\
+                 CREATE POLICY axg_scope_select ON {s}.{n} AS PERMISSIVE FOR SELECT TO axioma_app USING ({actor});\n\
+                 CREATE POLICY axg_scope_insert ON {s}.{n} AS PERMISSIVE FOR INSERT TO axioma_app \
+                 WITH CHECK ({actor} AND {writer});\n\
+                 CREATE POLICY axg_scope_update ON {s}.{n} AS PERMISSIVE FOR UPDATE TO axioma_app \
+                 USING ({actor} AND {writer} AND org_id IS NOT NULL) WITH CHECK ({actor} AND {writer} AND org_id IS NOT NULL);\n\
+                 CREATE POLICY axg_scope_delete ON {s}.{n} AS PERMISSIVE FOR DELETE TO axioma_app \
+                 USING ({actor} AND {writer} AND org_id IS NOT NULL);\n\
+                 CREATE POLICY axg_guard_tenant ON {s}.{n} AS RESTRICTIVE FOR ALL TO axioma_ledger_guard \
+                 USING (org_id IS NULL OR org_id = {own}) WITH CHECK (org_id = {own});\n\
+                 CREATE POLICY axg_guard_scope ON {s}.{n} AS PERMISSIVE FOR ALL TO axioma_ledger_guard \
+                 USING ({own} IS NOT NULL) WITH CHECK (org_id = {own});\n"
+            ));
+        } else if t.rls.tenant_scoped {
             let worm = matches!(
                 t.mutability,
                 MutabilityPolicy::AppendOnlyWorm | MutabilityPolicy::LedgerSealedHeader
@@ -260,7 +295,7 @@ impl DualDbDdlCompiler {
                 LogicalType::SignedJcsText | LogicalType::SearchableJson => (
                     "TEXT",
                     "",
-                    Some(format!("json_valid({}, 8) = 1", c.name)),
+                    Some(format!("json_valid({}) = 1", c.name)),
                 ),
                 LogicalType::CanonicalText => ("TEXT", " COLLATE BINARY", None),
                 LogicalType::DigestBlob => ("BLOB", "", None),
@@ -356,6 +391,8 @@ impl DualDbDdlCompiler {
 }
 ```
 
+> **Инварианты генератора (иначе DDL/DML падает в рантайме):** (1) `TemporalSupersedeOnly` и `LedgerSealedHeader` требуют родительский ключ `PRIMARY KEY (org_id, id)` / `fin_entry_seal PRIMARY KEY (org_id, entry_id)` — композитный FK на одиночный `PRIMARY KEY (id)` даёт `42830` в PG и `foreign key mismatch` в SQLite; `compile_*` обязан `panic!`/`Err` при нарушении. (2) `EXCLUDE ... WITH &&` в PG немедленный (не `DEFERRABLE`): supersede-транзакция сначала `UPDATE` старой версии (`superseded_by_id = :new_id`, self-FK отложен), затем `INSERT` новой — в обратном порядке `23P01` в PG и `ERR_TEMPORAL_OVERLAP` в SQLite. (3) `btree_gist` уже установлен в схеме `ext` (`DDL 00 §3.1`), повторно не создавать.
+
 ### 2.2. 1-RTT 8-GUC пролог `TenantTx` (`crates/aifina-store-pg/src/tenant_tx.rs`)
 
 ```rust
@@ -383,11 +420,12 @@ pub struct TenantTxPrologue {
 
 impl TenantTxPrologue {
     pub fn validate(&self) -> Result<(), PgStoreError> {
+        // Строго ^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$ (первый символ ULID <= '7', иначе переполнение 48-бит timestamp)
         let is_prefixed_ulid = |s: &str, prefix: &str| -> bool {
-            s.starts_with(prefix)
-                && (30..=31).contains(&s.len())
-                && s[prefix.len()..].len() == 26
-                && s[prefix.len()..]
+            let Some(body) = s.strip_prefix(prefix) else { return false };
+            body.len() == 26
+                && matches!(body.as_bytes()[0], b'0'..=b'7')
+                && body
                     .bytes()
                     .all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'H' | b'J'..=b'K' | b'M'..=b'N' | b'P'..=b'T' | b'V'..=b'Z'))
         };
@@ -428,21 +466,25 @@ impl TenantTx {
                 .map_err(|e| PgStoreError::Backend(e.to_string()))?
         };
 
-        // 1-RTT параметризованный SELECT: 0 SQL-интерполяции, 0 session-level SET (только is_local = true!)
+        // 1-RTT параметризованный SELECT: 0 SQL-интерполяции, 0 session-level SET (только is_local = true!).
+        // Нумерация $1..$9 тождественна DDL 00 §3.2 и чек-листу P2.2 §6 ($2 = org_id в ключе замка); $10 = statement_timeout
+        // (эквивалент SET LOCAL в том же RTT; действует со СЛЕДУЮЩЕГО оператора — ожидание замка ограничено ролевым 5s).
+        // ЗАПРЕЩЕНО вызывать axioma.assert_write_admission в этом же операторе: его снимок READ COMMITTED взят ДО
+        // ожидания shared-замка и не увидит DRAINING_FREEZE, закоммиченный оркестратором cutover (P2.3) -> потерянная запись.
+        // Допуск проверяется statement-level триггером на первом пишущем операторе (свежий снимок, P2.3 §3.1).
         sqlx::query(
             "SELECT \
-                set_config('statement_timeout',            $1, true), \
-                set_config('axioma.tenant_id',             $2, true), \
-                set_config('axioma.org_id',                $3, true), \
-                set_config('axioma.actor_id',              $4, true), \
-                set_config('axioma.active_persona',        $5, true), \
-                set_config('axioma.visible_direction_ids', $6, true), \
-                set_config('axioma.read_sensitive',        $7, true), \
-                set_config('axioma.sandbox',               $8, true), \
-                set_config('axioma.placement_epoch',       $9, true), \
-                CASE WHEN $10::boolean THEN pg_advisory_xact_lock_shared(hashtextextended('org:' || $3, 0)) END;",
+                set_config('statement_timeout',            $10, true), \
+                set_config('axioma.tenant_id',             $1, true), \
+                set_config('axioma.org_id',                $2, true), \
+                set_config('axioma.actor_id',              $3, true), \
+                set_config('axioma.active_persona',        $4, true), \
+                set_config('axioma.visible_direction_ids', $5, true), \
+                set_config('axioma.read_sensitive',        $6, true), \
+                set_config('axioma.sandbox',               $7, true), \
+                set_config('axioma.placement_epoch',       $8, true), \
+                CASE WHEN $9::boolean THEN pg_advisory_xact_lock_shared(hashtextextended('org:' || $2, 0)) END;",
         )
-        .bind(format!("{capped_timeout_ms}ms"))
         .bind(&prologue.tenant_id)
         .bind(&prologue.org_id)
         .bind(&prologue.actor_id)
@@ -452,6 +494,7 @@ impl TenantTx {
         .bind(if prologue.sandbox { "true" } else { "false" })
         .bind(prologue.placement_epoch.to_string())
         .bind(prologue.is_write)
+        .bind(format!("{capped_timeout_ms}ms"))
         .execute(&mut *tx)
         .await
         .map_err(|e| PgStoreError::Backend(e.to_string()))?;
@@ -505,14 +548,14 @@ impl TenantTx {
 | `T03` | Negative Div / Mod | 0 деления денег в SQL; расчёт в `aifina-core` (`RationalRate` + явный `RoundingMode`) | Тождественно (вся арифметика в Rust `aifina-core`) |
 | `T04` | Cyrillic & ULID Collation | `TEXT COLLATE "C"` на всех `PrefixedUlid`, кодах счетов, КБК + `name_sort_key` | `TEXT COLLATE BINARY` (побайтовый порядок идентичен `COLLATE "C"`) |
 | `T05` | NULL Ordering & Tie-Break | Явные `NULLS FIRST`/`NULLS LAST` + обязательный `, id ASC` в `ORDER BY` | Тождественные `NULLS FIRST`/`NULLS LAST` + `, id ASC` (поддержано в SQLite 3.30+) |
-| `T06` | JSON1 vs JSONB | Подписываемые JCS — `TEXT COLLATE "C"`; поисковые мешки — `JSONB` (`lz4` + GIN) | `TEXT CHECK (json_valid(col, 8) = 1)` (строгий RFC 8259) |
+| `T06` | JSON1 vs JSONB | Подписываемые JCS — `TEXT COLLATE "C"`; поисковые мешки — `JSONB` (`lz4` + GIN) | `TEXT CHECK (json_valid(col) = 1)` (строгий RFC 8259; флаг `8` = бинарный JSONB-BLOB, для `TEXT` всегда `0` — запрещён) |
 | `T07` | Bind Placeholders & Limits | `$1..$N`, протокольный потолок `65 535`; `t07_safe_chunk_rows(cols)` `<= 500` строк / `<= 16 000` пар. | `?1..?N`, `SQLITE_MAX_VARIABLE_NUMBER = 32 766`; единый `t07_safe_chunk_rows(cols)` |
 | `T08` | Locking Semantics | `pg_advisory_xact_lock_shared('org:' || org_id)` + строковые `FOR SHARE` / `fin_storno_ceiling` | `BEGIN IMMEDIATE` + `busy_timeout = 5000` + сериализованный writer-канал (`0` ошибок `517`) |
 | `T09` | Calendar `BusinessDate` | `TEXT COLLATE "C" CHECK (axioma.is_valid_iso_date(col))` (`IMMUTABLE STRICT`) | `TEXT CHECK (length(col)=10 AND date(col,'+0 days') IS col)` (0 `.toUtc()`) |
 | `T10` | Partial Unique Indexes | `CREATE UNIQUE INDEX ... WHERE superseded_by_id IS NULL` (`NULLS NOT DISTINCT` при нужде) | Идентичный `CREATE UNIQUE INDEX ... WHERE superseded_by_id IS NULL` (и пара частичных для `NULL`) |
 | `T11` | Temporal Non-Overlap | Без-сентинельный `EXCLUDE USING gist (org_id WITH =, key WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)` | `BEFORE INSERT` триггер `(e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)` + полноколонный `*_supersede_only` |
 | `T12` | Deferred Balance Triggers | `fin_entry_seal` + `FOREIGN KEY (org_id, seal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED` + `fn_enforce_journal_entry_dual_balance` + O(1) `fin_storno_ceiling` | Идентичный `DEFERRABLE INITIALLY DEFERRED` FK к `fin_entry_seal` + `BEFORE INSERT ON fin_entry_seal` триггер баланса `I1a/I1b` + запрет дозаписи строк после печати (`trg_sqlite_fin_line_no_post_after_seal`) |
-| `T13` | Transaction Pooling | Только `set_config(..., true)` за 1 RTT, Odyssey `maintain_params no`, `pool_smart_discard yes`, `pool_reserve_prepared_statement yes`, `pooler-tx-lint` | Изолированный writer, откат в `Drop`, `temp_store = MEMORY` |
+| `T13` | Transaction Pooling | Только `set_config(..., true)` за 1 RTT, Odyssey `pool "transaction"`, `pool_discard no`, `pool_rollback yes`, `pool_cancel yes`, `pool_reserve_prepared_statement yes` (строго `DDL 00 §3.3`), `pooler-tx-lint` | Изолированный writer, откат в `Drop`, `temp_store = MEMORY` |
 | `T14` | Idempotent Upsert under RLS | PG 19 `INSERT ... ON CONFLICT (org_id, idempotency_key) DO SELECT FOR UPDATE RETURNING *, (OLD.idempotency_key IS NULL) AS is_new` | Внутри `BEGIN IMMEDIATE`: `INSERT ... ON CONFLICT DO NOTHING` + `SELECT` |
 
 ---
@@ -561,7 +604,7 @@ impl TenantTx {
 | --- | --- | --- |
 | `aifina-schema-gen --emit-migrations` | Детерминизм генерации `migrations/pg` и `migrations/sqlite` | `git diff --exit-code migrations/` == `0`; 0 ручных `CREATE POLICY` в прикладных крейтах (`L15`) |
 | `paired_force_rls_and_8guc_isolation::concurrent_64_threads_with_rollbacks_and_timeouts` | Живой `Axum 0.8` + 64 конкурентных потока `Org_Alpha`/`Org_Beta` (`Dir_1`/`Dir_2`, `is_sensitive=true`) + намеренные `ROLLBACK` и таймауты | `0` утечек между организациями; `INSERT`/`UPDATE` с чужим `org_id` -> `42501`; запрос без `TenantTx` -> `0` строк; `EXPLAIN (FORMAT JSON)` содержит узел `InitPlan` |
-| `paired_force_rls_and_8guc_isolation::worm_and_t12_fin_entry_seal_parity` | Вставка `fin_journal_entry` без `fin_entry_seal` или с дисбалансом 1 копейки; `UPDATE`/`DELETE`/`TRUNCATE` WORM-таблиц в PG 19 и SQLite STRICT | Откат на `COMMIT` по `DEFERRABLE INITIALLY DEFERRED` FK в обеих СУБД; `ERR_WORM_IMMUTABLE` (`55000`) на `UPDATE`/`DELETE`/`TRUNCATE` |
+| `paired_force_rls_and_8guc_isolation::worm_and_t12_fin_entry_seal_parity` | Вставка `fin_journal_entry` без `fin_entry_seal` или с дисбалансом 1 копейки; `UPDATE`/`DELETE`/`TRUNCATE` WORM-таблиц в PG 19 и SQLite STRICT | Откат на `COMMIT` по `DEFERRABLE INITIALLY DEFERRED` FK в обеих СУБД; под `aifina_runtime`/`axioma_app` — `42501` (привилегии проверяются ДО триггеров), под владельцем `aifina_owner` (привилегии есть) — `ERR_WORM_IMMUTABLE` (`55000`) от триггера на `UPDATE`/`DELETE`/`TRUNCATE`; в SQLite — `ERR_WORM_IMMUTABLE` |
 | `rls_mutations_m01_m14_and_art86_e2e::all_14_mutants_killed_and_art86_blocked` | Поочерёдный инжект `M01..M14` в `SAVEPOINT`; пакет 2 платёжек с разными ИНН; отправка `L0` без `mchd_registry_guid` | `14/14` мутантов убиты с точным кодом `M01..M14` (при выжившем -> `EXIT 13`); HTTP `403 aifina.auth.tax_hygiene_cross_inn_ban` (JCS) и `403 aifina.auth.mchd_required` |
 
 ### Команды приёмки

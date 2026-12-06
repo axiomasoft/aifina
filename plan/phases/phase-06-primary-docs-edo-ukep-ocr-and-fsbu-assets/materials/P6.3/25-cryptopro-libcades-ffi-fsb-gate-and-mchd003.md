@@ -11,13 +11,14 @@
 ### 1.1. Соответствие `§2 Locked Write Set` карточки `P6.3`
 | Файл | Назначение | Жёсткий бюджет / инвариант |
 |---|---|---|
-| `crates/aifina-rs/crates/aifina-crypto-gost/build.rs` | Статическая проверка `sizeof(WCHAR)`, хвостовых аргументов `CadesSignHash`, `CADES_VERIFY_SUCCESS` и `CADES_A` по локальному `/opt/cprocsp/include/pki/cades.h` и `CSP_WinDef.h` | Сбой компиляции при расхождении ABI |
-| `crates/aifina-rs/crates/aifina-crypto-gost/src/libcades_ffi.rs` | Единственный `unsafe`-файл крейта: `OnceLock<Result<CadesSymbols, String>>` (CPCSP-15604), `extern "system"`, `WChar = u16/u32`, RAII `BlobGuard` / `InfoGuard` | **Строго `<= 200 LOC`**, `0` `.unwrap()`/`.expect()` |
+| `crates/aifina-rs/crates/aifina-crypto-gost/build.rs` | Статическая проверка `sizeof(WCHAR)`, хвостовых аргументов `CadesSignHash`, `CADES_VERIFY_SUCCESS` и `CADES_A` по локальному `/opt/cprocsp/include/pki/cades.h` и `CSP_WinDef.h` (probe через `cc` с `_Static_assert(sizeof(WCHAR) == N)`, где `N` берётся из **целевого** `CARGO_CFG_TARGET_OS`, а не host `cfg!(windows)`) | Сбой компиляции при расхождении ABI; проверка исполняется **только** при `CARGO_FEATURE_CRYPTOPRO_LIBCADES` (CI без КриптоПро/заголовков собирается) |
+| `crates/aifina-rs/crates/aifina-crypto-gost/src/libcades_ffi.rs` | Единственный `unsafe`-файл крейта: `OnceLock<Result<CadesSymbols, String>>` (CPCSP-15604), `extern "system"`, `WChar = u16/u32`, RAII `BlobGuard` / `InfoGuard` | **Строго `<= 200 LOC`**, `0` `.unwrap()`/`.expect()`; подключается как `#[cfg(feature = "cryptopro-libcades")] mod libcades_ffi;` (иначе `libloading` — неразрешённый optional dep); крейт задаёт собственный `[lints.rust] unsafe_code = "deny"` (не `forbid` — его нельзя перекрыть `#[allow]`, E0453), прочие модули — `#![forbid(unsafe_code)]` |
+| `crates/aifina-rs/crates/aifina-crypto-gost/src/libcades_abi.rs` | `#[repr(C)]`-структуры `cades.h`/`wincrypt.h`, константы `CADES_*` и типы `unsafe extern "system" fn` | `#![forbid(unsafe_code)]`; `#[cfg(feature = "cryptopro-libcades")]` |
 | `crates/aifina-rs/crates/aifina-crypto-gost/src/provider_cryptopro.rs` | `CryptoProvider` поверх `libcades` / DSS 2.0 (`>= 2.0.5153`) + `cryptoki >= 0.12.1` + **ФСБ-гейт СКЗИ** (`422 urn:aifina:problem:crypto:expired-skzi`) + проверка лицензий TSP/OCSP Client 2.0 | `#![forbid(unsafe_code)]`; `0` тихой деградации до `CAdES-T` |
-| `crates/aifina-rs/crates/aifina-crypto-gost/src/cms_inspector.rs` | Независимая инспекция DER/CMS и X.509 (`cms >= 0.2.3`, `x509-cert >= 0.3.1`, `der >= 0.8.3`, `streebog >= 0.11`, `sha1 >= 0.11`, `zeroize`) — атрибуты `.21..25` и `ATSHashIndexV3` | `#![forbid(unsafe_code)]`; `0` самописной ГОСТ-математики |
+| `crates/aifina-rs/crates/aifina-crypto-gost/src/cms_inspector.rs` | Независимая инспекция DER/CMS и X.509 (`cms >= 0.2.3`, `x509-cert >= 0.3.1`, `der >= 0.8.3`, `streebog >= 0.11`, `sha1 >= 0.11`, `zeroize`) — атрибуты `.14` (`signature-time-stamp`, источник `T_sig`) + `.21..25` и `ATSHashIndexV3`; `inspect_cms_metadata` возвращает `CmsMetadata { subject_innfl, subject_snils, subject_innul: Option<String>, t_sig_ms, tsp_cert_expires_at_ms, .. }` | `#![forbid(unsafe_code)]`; `0` самописной ГОСТ-математики |
 | `crates/aifina-rs/crates/aifina-crypto-gost/src/provider_openssl_ci.rs` | Test-only CI-провайдер поверх **OpenSSL 3.5 LTS + `gost-provider v3.0.5`** (RFC 9337/9548) | Запрещён в prod РФ-контуре (`#[cfg(any(test, feature = "ci-openssl-gost"))]`) |
 | `crates/aifina-rs/crates/aifina-crypto-gost/tests/cryptcp_cades_crosstest.rs` | Обязательный живой cross-test `CAdES-X Long Type 1` и `CAdES-A` с `CryptCP 5.0` (`>= 5.0.13600`) | Проверка взаимосовместимости с `cryptcp -verify -detached` |
-| `packs/ru/connector/src/mchd_003_validator.rs` | 7-шаговый fail-closed валидатор `EMCHD_1` (`003`, Приказ № 1001, 3-польный ЦПРР, TTL=0 `ACTIVE` / `<= 300s` фон, ЕГРЮЛ 2026) | **Строго `<= 250 LOC`**, `#![forbid(unsafe_code)]` |
+| `packs/ru/connector/src/mchd_003_validator.rs` | 7-шаговый fail-closed валидатор `EMCHD_1` (`003`, Приказ № 1001, 3-польный ЦПРР, `TTL = 0` для любого гейта приёма/подписи; `<= 300s` только для неблокирующей витрины, ЕГРЮЛ 2026) | **Строго `<= 250 LOC`**, `#![forbid(unsafe_code)]` |
 | `apps/aifina-web/src/crypto/ukepSignerClient.ts` | Тонкий React 19 / TS загрузчик vendored `cadesplugin_api.js >= 2.4.2` (SRI) + Trusted Types `default` + `SignHash` `CAdES-BES` | `strict: true`, `0` `any`, `0` `number` для денег |
 
 ### 1.2. Зафиксированные пины (`crates/aifina-crypto-gost/Cargo.toml`)
@@ -47,33 +48,31 @@ jiff        = { workspace = true }                  # 0.2 (0 chrono!)
 
 ## 2. Готовые контракты, структуры и алгоритмы (Blueprint)
 
-### 2.1. Единственный `unsafe`-файл `libcades_ffi.rs` (`188 LOC <= 200 LOC`, `0` `.unwrap()`/`.expect()`)
+### 2.1. Единственный `unsafe`-файл `libcades_ffi.rs` (+ безопасный `libcades_abi.rs`; `<= 200 LOC` по `wc -l`, `0` `.unwrap()`/`.expect()`, `0` сырых указателей в `pub` API)
+Оба модуля подключаются в `lib.rs` строго под `#[cfg(feature = "cryptopro-libcades")]` (иначе `libloading` не разрешится, а неиспользуемые ABI-типы дадут `dead_code` под `clippy -D warnings`).
 ```rust
-// crates/aifina-rs/crates/aifina-crypto-gost/src/libcades_ffi.rs
-#![allow(non_camel_case_types, clippy::too_many_arguments)]
-#![deny(unsafe_code)] // Узкое перекрытие workspace forbid только в этом файле!
+// crates/aifina-rs/crates/aifina-crypto-gost/src/libcades_abi.rs — #![forbid(unsafe_code)]: только #[repr(C)]-структуры,
+// константы и типы fn-указателей (их объявление не требует `unsafe`); вынесено, чтобы libcades_ffi.rs уложился в <= 200 LOC.
+#![forbid(unsafe_code)]
+#![allow(non_camel_case_types)]
 
 use std::ffi::{CStr, c_char, c_void};
-use std::mem::size_of;
-use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
 
 pub type BOOL = i32;
 pub type DWORD = u32;
-#[cfg(windows)]
-pub type WChar = u16;
-#[cfg(not(windows))]
-pub type WChar = u32; // Статически сверяется с sizeof(WCHAR) из cades.h в build.rs!
+#[cfg(windows)] pub type WChar = u16;
+#[cfg(not(windows))] pub type WChar = u32; // Статически сверяется с sizeof(WCHAR) из cades.h в build.rs!
 
 pub const X509_PK7_ENCODING: DWORD = 0x0000_0001 | 0x0001_0000;
 pub const CADES_BES: DWORD = 0x0000_0001;
-pub const CADES_T: DWORD = 0x0000_0005;
 pub const CADES_X_LONG_TYPE_1: DWORD = 0x0000_005D;
 pub const CADES_A: DWORD = 0x0000_00DD;
 pub const CADES_VERIFY_SUCCESS: DWORD = 0x0000_0000;
 pub const CADES_SKIP_IE_PROXY: DWORD = 0x0000_0004;
+pub const CERT_FIND_SHA1_HASH: DWORD = 0x0001_0000; // CERT_COMPARE_SHA1_HASH << CERT_COMPARE_SHIFT
 pub const OID_PKCS7_DATA: &CStr = c"1.2.840.113549.1.7.1";
 pub const OID_GOST_2012_256: &CStr = c"1.2.643.7.1.1.2.2";
+pub const OID_GOST_2012_512: &CStr = c"1.2.643.7.1.1.2.3"; // Ключи ГОСТ Р 34.10-2012 512 бит требуют Стрибог-512
 
 #[repr(C)] pub struct CryptDataBlob { pub cb_data: DWORD, pub pb_data: *mut u8 }
 #[repr(C)] pub struct CryptAlgorithmIdentifier { pub psz_obj_id: *const c_char, pub parameters: CryptDataBlob }
@@ -102,66 +101,87 @@ pub const OID_GOST_2012_256: &CStr = c"1.2.643.7.1.1.2.2";
     pub h_store: *mut c_void, pub b_reserved2: BOOL, pub p_reserved3: *mut c_void, pub dw_cades_type: DWORD, pub dw_flags: DWORD,
 }
 #[repr(C)] pub struct CadesVerifyMessagePara { pub dw_size: DWORD, pub p_verify_message_para: *const CryptVerifyMessagePara, pub p_cades_verify_para: *const CadesVerificationPara }
+#[repr(C)] #[derive(Clone, Copy)] pub struct FileTime { pub low: DWORD, pub high: DWORD } // FILETIME (align 4): НЕ читать как *const u64 — misaligned UB
 #[repr(C)] pub struct CadesVerificationInfo {
     pub dw_size: DWORD, pub dw_status: DWORD, pub p_signer_cert: *const c_void,
-    pub p_signing_time: *const u64, pub p_reserved: *const u64, pub p_sig_ts_time: *const u64,
+    pub p_signing_time: *const FileTime, pub p_reserved: *const FileTime, pub p_sig_ts_time: *const FileTime,
 }
 
-type FnSignMsg = unsafe extern "system" fn(*const CadesSignMessagePara, BOOL, DWORD, *const *const u8, *const DWORD, *mut *mut CryptDataBlob) -> BOOL;
-type FnSignHash = unsafe extern "system" fn(*const CadesSignMessagePara, *const u8, DWORD, *const c_char, *mut *mut CryptDataBlob) -> BOOL;
-type FnEnhMsg = unsafe extern "system" fn(*const CadesEnhanceMessagePara, DWORD, *const u8, DWORD, *mut *mut CryptDataBlob) -> BOOL;
-type FnEnhAll = unsafe extern "system" fn(*const CadesEnhanceMessagePara, *const u8, DWORD, *mut *mut CryptDataBlob) -> BOOL;
-type FnVerDet = unsafe extern "system" fn(*const CadesVerifyMessagePara, DWORD, *const u8, DWORD, DWORD, *const *const u8, *const DWORD, *mut *mut CadesVerificationInfo) -> BOOL;
-type FnFreeBlob = unsafe extern "system" fn(*mut CryptDataBlob) -> BOOL;
-type FnFreeInfo = unsafe extern "system" fn(*mut CadesVerificationInfo) -> BOOL;
+pub type FnSignHash = unsafe extern "system" fn(*const CadesSignMessagePara, *const u8, DWORD, *const c_char, *mut *mut CryptDataBlob) -> BOOL;
+pub type FnEnhMsg = unsafe extern "system" fn(*const CadesEnhanceMessagePara, DWORD, *const u8, DWORD, *mut *mut CryptDataBlob) -> BOOL;
+pub type FnEnhAll = unsafe extern "system" fn(*const CadesEnhanceMessagePara, *const u8, DWORD, *mut *mut CryptDataBlob) -> BOOL;
+pub type FnVerDet = unsafe extern "system" fn(*const CadesVerifyMessagePara, DWORD, *const u8, DWORD, DWORD, *const *const u8, *const DWORD, *mut *mut CadesVerificationInfo) -> BOOL;
+pub type FnFreeBlob = unsafe extern "system" fn(*mut CryptDataBlob) -> BOOL;
+pub type FnFreeInfo = unsafe extern "system" fn(*mut CadesVerificationInfo) -> BOOL;
+pub type FnOpenStore = unsafe extern "system" fn(usize, *const c_char) -> *mut c_void;
+pub type FnFindCert = unsafe extern "system" fn(*mut c_void, DWORD, DWORD, DWORD, *const c_void, *const c_void) -> *const c_void;
+pub type FnFreeCert = unsafe extern "system" fn(*const c_void) -> BOOL;
+pub type FnCloseStore = unsafe extern "system" fn(*mut c_void, DWORD) -> BOOL;
+```
+```rust
+// crates/aifina-rs/crates/aifina-crypto-gost/src/libcades_ffi.rs — крейт: `[lints.rust] unsafe_code = "deny"`,
+// здесь только точечные `#[allow(unsafe_code)]` на statement/блоках (НЕ `let x = #[attr] unsafe {..}` — E0658).
+#![allow(clippy::too_many_arguments)]
+
+use std::ffi::{CStr, c_void};
+use std::ptr::{from_ref, null, null_mut};
+use std::sync::OnceLock;
+
+use crate::libcades_abi::*;
 
 struct CadesSymbols {
-    _lib: libloading::Library, // Удерживается в OnceLock до выхода процесса (обход CPCSP-15604!)
-    sign_msg: FnSignMsg, sign_hash: FnSignHash, enhance_msg: FnEnhMsg,
-    enhance_all: FnEnhAll, verify_detached: FnVerDet, free_blob: FnFreeBlob, free_info: FnFreeInfo,
+    _cades: libloading::Library, _capi: libloading::Library, // Удерживаются в OnceLock до выхода процесса (CPCSP-15604!)
+    sign_hash: FnSignHash, enhance_msg: FnEnhMsg, enhance_all: FnEnhAll, verify_detached: FnVerDet,
+    free_blob: FnFreeBlob, free_info: FnFreeInfo,
+    open_store: FnOpenStore, find_cert: FnFindCert, free_cert: FnFreeCert, close_store: FnCloseStore,
 }
 
 static SYMBOLS: OnceLock<Result<CadesSymbols, String>> = OnceLock::new();
 
 fn api() -> Result<&'static CadesSymbols, String> {
     SYMBOLS.get_or_init(|| {
-        let path = if cfg!(windows) { "cades.dll" } else if cfg!(target_os = "macos") { "/opt/cprocsp/lib/libcades.dylib" } else { "/opt/cprocsp/lib/amd64/libcades.so.2" };
-        // SAFETY: Библиотека загружается однократно и никогда не выгружается (CPCSP-15604).
-        #[allow(unsafe_code)]
+        let (cades_path, capi_path) = if cfg!(windows) { ("cades.dll", "crypt32.dll") }
+            else if cfg!(target_os = "macos") { ("/opt/cprocsp/lib/libcades.dylib", "/opt/cprocsp/lib/libcapi20.dylib") }
+            else { ("/opt/cprocsp/lib/amd64/libcades.so.2", "/opt/cprocsp/lib/amd64/libcapi20.so.4") };
+        #[allow(unsafe_code)] // SAFETY: загрузка однократна, выгрузки нет (CPCSP-15604); сигнатуры сверены build.rs.
         unsafe {
-            let lib = libloading::Library::new(path).map_err(|e| format!("dlopen {path}: {e}"))?;
-            Ok(CadesSymbols {
-                sign_msg: *lib.get(b"CadesSignMessage\0").map_err(|e| e.to_string())?,
-                sign_hash: *lib.get(b"CadesSignHash\0").map_err(|e| e.to_string())?,
-                enhance_msg: *lib.get(b"CadesEnhanceMessage\0").map_err(|e| e.to_string())?,
-                enhance_all: *lib.get(b"CadesEnhanceMessageAll\0").map_err(|e| e.to_string())?,
-                verify_detached: *lib.get(b"CadesVerifyDetachedMessage\0").map_err(|e| e.to_string())?,
-                free_blob: *lib.get(b"CadesFreeBlob\0").map_err(|e| e.to_string())?,
-                free_info: *lib.get(b"CadesFreeVerificationInfo\0").map_err(|e| e.to_string())?,
-                _lib: lib,
-            })
+            let open = |p: &str| libloading::Library::new(p).map_err(|e| format!("dlopen {p}: {e}"));
+            let (cades, capi) = (open(cades_path)?, open(capi_path)?);
+            // Явный turbofish (вывод T через Deref невозможен); fn-указатели копируются ДО move библиотек.
+            macro_rules! sym { ($l:expr, $t:ty, $n:literal) => { *$l.get::<$t>($n).map_err(|e| format!("{e}"))? } }
+            let sign_hash = sym!(cades, FnSignHash, b"CadesSignHash\0");
+            let enhance_msg = sym!(cades, FnEnhMsg, b"CadesEnhanceMessage\0");
+            let enhance_all = sym!(cades, FnEnhAll, b"CadesEnhanceMessageAll\0");
+            let verify_detached = sym!(cades, FnVerDet, b"CadesVerifyDetachedMessage\0");
+            let free_blob = sym!(cades, FnFreeBlob, b"CadesFreeBlob\0");
+            let free_info = sym!(cades, FnFreeInfo, b"CadesFreeVerificationInfo\0");
+            let open_store = sym!(capi, FnOpenStore, b"CertOpenSystemStoreA\0");
+            let find_cert = sym!(capi, FnFindCert, b"CertFindCertificateInStore\0");
+            let free_cert = sym!(capi, FnFreeCert, b"CertFreeCertificateContext\0");
+            let close_store = sym!(capi, FnCloseStore, b"CertCloseStore\0");
+            Ok(CadesSymbols { _cades: cades, _capi: capi, sign_hash, enhance_msg, enhance_all, verify_detached,
+                free_blob, free_info, open_store, find_cert, free_cert, close_store })
         }
     }).as_ref().map_err(Clone::clone)
 }
 
 struct BlobGuard(*mut CryptDataBlob, FnFreeBlob);
 impl Drop for BlobGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: указатель выделен libcades и освобождается ровно один раз через CadesFreeBlob.
-            #[allow(unsafe_code)] unsafe { (self.1)(self.0); }
-        }
-    }
+    // SAFETY: указатель выделен libcades и освобождается ровно один раз через CadesFreeBlob.
+    fn drop(&mut self) { if !self.0.is_null() { #[allow(unsafe_code)] unsafe { (self.1)(self.0); } } }
 }
-
 struct InfoGuard(*mut CadesVerificationInfo, FnFreeInfo);
 impl Drop for InfoGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: указатель выделен CadesVerifyDetachedMessage и освобождается через CadesFreeVerificationInfo.
-            #[allow(unsafe_code)] unsafe { (self.1)(self.0); }
-        }
-    }
+    // SAFETY: указатель выделен CadesVerifyDetachedMessage и освобождается через CadesFreeVerificationInfo.
+    fn drop(&mut self) { if !self.0.is_null() { #[allow(unsafe_code)] unsafe { (self.1)(self.0); } } }
+}
+
+/// Непрозрачный PCCERT_CONTEXT: создаётся ТОЛЬКО `LibCadesFfi::find_cert_sha1`, освобождается в `Drop`
+/// (safe-API без сырых указателей: `provider_cryptopro.rs` под `forbid(unsafe_code)` не может подсунуть мусорный адрес). `!Send`.
+pub struct CertCtx(*const c_void, FnFreeCert);
+impl Drop for CertCtx {
+    // SAFETY: ненулевой контекст из CertFindCertificateInStore, освобождается ровно один раз.
+    fn drop(&mut self) { #[allow(unsafe_code)] unsafe { (self.1)(self.0); } }
 }
 
 fn encode_wstr(s: &str) -> Vec<WChar> {
@@ -169,68 +189,96 @@ fn encode_wstr(s: &str) -> Vec<WChar> {
     #[cfg(not(windows))] { s.chars().map(|c| c as u32).chain(std::iter::once(0)).collect() }
 }
 
-fn make_cades_para(cades_type: DWORD, cert: *const c_void, tsp: Option<&CadesServiceConnectionPara>) -> CadesSignPara {
+fn len_u32(b: &[u8]) -> Result<DWORD, String> { DWORD::try_from(b.len()).map_err(|_| "buffer > 4 GiB".to_string()) }
+
+/// # Safety: `b` — ненулевой blob libcades, ещё не освобождённый (жив `BlobGuard`).
+#[allow(unsafe_code)]
+unsafe fn blob_bytes(b: *const CryptDataBlob) -> Result<Vec<u8>, String> {
+    let (p, n) = unsafe { ((*b).pb_data, (*b).cb_data as usize) }; // SAFETY: контракт функции.
+    if p.is_null() || n == 0 { return Err("libcades returned empty blob".into()); } // from_raw_parts(null, _) — UB
+    Ok(unsafe { std::slice::from_raw_parts(p, n) }.to_vec()) // SAFETY: n байт выделены libcades до CadesFreeBlob.
+}
+
+fn make_cades_para(cades_type: DWORD, cert: *const c_void, hash_oid: &'static CStr, tsp: Option<&CadesServiceConnectionPara>) -> CadesSignPara {
     CadesSignPara {
         dw_size: size_of::<CadesSignPara>() as DWORD, dw_cades_type: cades_type, p_signer_cert: cert,
-        sz_hash_algorithm: OID_GOST_2012_256.as_ptr(), h_additional_store: null_mut(),
-        p_tsp_connection_para: tsp.map_or(null(), std::ptr::from_ref), p_proxy_para: null(),
+        sz_hash_algorithm: hash_oid.as_ptr(), h_additional_store: null_mut(),
+        p_tsp_connection_para: tsp.map_or(null(), from_ref), p_proxy_para: null(),
         p_cades_extra_para: null_mut(), c_additional_ocsp: 0, rg_additional_ocsp: null(),
     }
+}
+
+fn tsp_para(w: &[WChar]) -> CadesServiceConnectionPara {
+    CadesServiceConnectionPara { dw_size: size_of::<CadesServiceConnectionPara>() as DWORD, wsz_uri: w.as_ptr(), p_auth_para: null() }
 }
 
 pub struct LibCadesFfi;
 
 impl LibCadesFfi {
-    pub fn sign_hash_detached(cert_ctx: *const c_void, hash32: &[u8; 32], cades_type: DWORD, tsp_url: Option<&str>) -> Result<Vec<u8>, String> {
+    /// Поиск сертификата в хранилище `MY` по SHA-1 отпечатку (`doc_ukep_signature.cert_thumbprint_sha1`).
+    pub fn find_cert_sha1(thumb: &[u8; 20]) -> Result<CertCtx, String> {
+        let s = api()?;
+        let h = CryptDataBlob { cb_data: 20, pb_data: thumb.as_ptr().cast_mut() }; // CRYPT_HASH_BLOB: libcapi только читает
+        #[allow(unsafe_code)] // SAFETY: аргументы живы на время вызовов; контекст сам удерживает ссылку на закрытый store.
+        unsafe {
+            let store = (s.open_store)(0, c"MY".as_ptr());
+            if store.is_null() { return Err("CertOpenSystemStoreA(MY) failed".into()); }
+            let ctx = (s.find_cert)(store, X509_PK7_ENCODING, 0, CERT_FIND_SHA1_HASH, from_ref(&h).cast(), null());
+            (s.close_store)(store, 0);
+            if ctx.is_null() { return Err("certificate not found by SHA-1 thumbprint".into()); }
+            Ok(CertCtx(ctx, s.free_cert))
+        }
+    }
+
+    /// `hash_oid`: `OID_GOST_2012_256` (32 байта, ключ 256 бит) либо `OID_GOST_2012_512` (64 байта, ключ 512 бит).
+    pub fn sign_hash_detached(cert: &CertCtx, hash: &[u8], hash_oid: &'static CStr, cades_type: DWORD, tsp_url: Option<&str>) -> Result<Vec<u8>, String> {
+        let expected: usize = if hash_oid == OID_GOST_2012_512 { 64 } else { 32 };
+        if hash.len() != expected { return Err(format!("hash len {} != {expected} for {hash_oid:?}", hash.len())); }
         let syms = api()?;
         let wsp = tsp_url.map(encode_wstr);
-        let tsp = wsp.as_ref().map(|w| CadesServiceConnectionPara { dw_size: size_of::<CadesServiceConnectionPara>() as DWORD, wsz_uri: w.as_ptr(), p_auth_para: null() });
-        let cp = make_cades_para(cades_type, cert_ctx, tsp.as_ref());
-        // SAFETY: CryptSignMessagePara — POD-структура C, зануление валидно.
-        let mut sp: CryptSignMessagePara = #[allow(unsafe_code)] unsafe { std::mem::zeroed() };
+        let tsp = wsp.as_deref().map(tsp_para);
+        let cp = make_cades_para(cades_type, cert.0, hash_oid, tsp.as_ref());
+        #[allow(unsafe_code)] // SAFETY: CryptSignMessagePara — POD-структура C (DWORD/указатели), зануление валидно.
+        let mut sp: CryptSignMessagePara = unsafe { std::mem::zeroed() };
         sp.cb_size = size_of::<CryptSignMessagePara>() as DWORD;
         sp.dw_msg_encoding_type = X509_PK7_ENCODING;
-        sp.p_signing_cert = cert_ctx;
-        sp.hash_algorithm.psz_obj_id = OID_GOST_2012_256.as_ptr();
+        sp.p_signing_cert = cert.0;
+        sp.hash_algorithm.psz_obj_id = hash_oid.as_ptr();
         sp.c_msg_cert = 1;
-        sp.rgp_msg_cert = &cert_ctx;
+        sp.rgp_msg_cert = &cert.0;
         let para = CadesSignMessagePara { dw_size: size_of::<CadesSignMessagePara>() as DWORD, p_sign_message_para: &sp, p_cades_sign_para: &cp };
         let mut out = null_mut();
-        // SAFETY: Все указатели валидны на время синхронного вызова; результат охраняется BlobGuard.
-        #[allow(unsafe_code)]
+        #[allow(unsafe_code)] // SAFETY: все указатели живы на время синхронного вызова; результат охраняется BlobGuard.
         unsafe {
-            if (syms.sign_hash)(&para, hash32.as_ptr(), 32, OID_PKCS7_DATA.as_ptr(), &mut out) == 0 { return Err("CadesSignHash failed".into()); }
-            let _g = BlobGuard(out, syms.free_blob);
-            if out.is_null() { return Err("CadesSignHash returned null".into()); }
-            Ok(std::slice::from_raw_parts((*out).pb_data, (*out).cb_data as usize).to_vec())
+            let ok = (syms.sign_hash)(&para, hash.as_ptr(), expected as DWORD, OID_PKCS7_DATA.as_ptr(), &mut out);
+            let _g = BlobGuard(out, syms.free_blob); // Guard ДО проверки `ok`: частично выделенный blob не утечёт
+            if ok == 0 || out.is_null() { return Err("CadesSignHash failed".into()); }
+            blob_bytes(out)
         }
     }
 
     pub fn enhance_to_xlt1(cms: &[u8], tsp_url: &str, signer_idx: Option<DWORD>) -> Result<Vec<u8>, String> {
-        let syms = api()?;
-        let wsp = encode_wstr(tsp_url);
-        let tsp = CadesServiceConnectionPara { dw_size: size_of::<CadesServiceConnectionPara>() as DWORD, wsz_uri: wsp.as_ptr(), p_auth_para: null() };
-        let cp = make_cades_para(CADES_X_LONG_TYPE_1, null(), Some(&tsp));
+        let (syms, cms_len, wsp) = (api()?, len_u32(cms)?, encode_wstr(tsp_url));
+        let tsp = tsp_para(&wsp);
+        let cp = make_cades_para(CADES_X_LONG_TYPE_1, null(), OID_GOST_2012_256, Some(&tsp));
         let ep = CadesEnhanceMessagePara { dw_size: size_of::<CadesEnhanceMessagePara>() as DWORD, dw_msg_encoding_type: X509_PK7_ENCODING, p_cades_sign_para: &cp };
         let mut out = null_mut();
-        // SAFETY: Входной буфер неизменяем, выходной освобождается BlobGuard.
-        #[allow(unsafe_code)]
+        #[allow(unsafe_code)] // SAFETY: входной буфер неизменяем и жив; выходной освобождается BlobGuard.
         unsafe {
             let ok = match signer_idx {
-                Some(i) => (syms.enhance_msg)(&ep, i, cms.as_ptr(), cms.len() as DWORD, &mut out),
-                None => (syms.enhance_all)(&ep, cms.as_ptr(), cms.len() as DWORD, &mut out),
+                Some(i) => (syms.enhance_msg)(&ep, i, cms.as_ptr(), cms_len, &mut out),
+                None => (syms.enhance_all)(&ep, cms.as_ptr(), cms_len, &mut out),
             };
-            if ok == 0 { return Err("CadesEnhanceMessage* failed".into()); }
             let _g = BlobGuard(out, syms.free_blob);
-            if out.is_null() { return Err("CadesEnhanceMessage* returned null".into()); }
-            Ok(std::slice::from_raw_parts((*out).pb_data, (*out).cb_data as usize).to_vec())
+            if ok == 0 || out.is_null() { return Err("CadesEnhanceMessage* failed".into()); }
+            blob_bytes(out)
         }
     }
 
     pub fn verify_detached(cms: &[u8], data: &[u8], signer_idx: DWORD, expected_type: DWORD) -> Result<DWORD, String> {
-        let syms = api()?;
-        // SAFETY: CryptVerifyMessagePara — POD-структура C.
-        let mut vp: CryptVerifyMessagePara = #[allow(unsafe_code)] unsafe { std::mem::zeroed() };
+        let (syms, cms_len, data_len) = (api()?, len_u32(cms)?, len_u32(data)?);
+        #[allow(unsafe_code)] // SAFETY: CryptVerifyMessagePara — POD-структура C.
+        let mut vp: CryptVerifyMessagePara = unsafe { std::mem::zeroed() };
         vp.cb_size = size_of::<CryptVerifyMessagePara>() as DWORD;
         vp.dw_msg_and_cert_encoding_type = X509_PK7_ENCODING;
         let cvp = CadesVerificationPara {
@@ -238,11 +286,10 @@ impl LibCadesFfi {
             h_store: null_mut(), b_reserved2: 0, p_reserved3: null_mut(), dw_cades_type: expected_type, dw_flags: CADES_SKIP_IE_PROXY,
         };
         let para = CadesVerifyMessagePara { dw_size: size_of::<CadesVerifyMessagePara>() as DWORD, p_verify_message_para: &vp, p_cades_verify_para: &cvp };
-        let (ptrs, lens, mut info) = ([data.as_ptr()], [data.len() as DWORD], null_mut());
-        // SAFETY: Указатели действительны до возврата; info освобождается InfoGuard.
-        #[allow(unsafe_code)]
+        let (ptrs, lens, mut info) = ([data.as_ptr()], [data_len], null_mut());
+        #[allow(unsafe_code)] // SAFETY: указатели действительны до возврата; info освобождается InfoGuard.
         unsafe {
-            let ok = (syms.verify_detached)(&para, signer_idx, cms.as_ptr(), cms.len() as DWORD, 1, ptrs.as_ptr(), lens.as_ptr(), &mut info);
+            let ok = (syms.verify_detached)(&para, signer_idx, cms.as_ptr(), cms_len, 1, ptrs.as_ptr(), lens.as_ptr(), &mut info);
             let _g = InfoGuard(info, syms.free_info);
             if ok == 0 || info.is_null() { return Err("CadesVerifyDetachedMessage failed".into()); }
             let status = (*info).dw_status;
@@ -261,7 +308,7 @@ use aifina_core::{BusinessDate, Failure};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkziProduct {
     CryptoProCsp40,
-    CryptoProCsp50R3 { build: u32, ks_class: u8 }, // 5.0.12000/13000 (до 01.05.2027), 5.0.13003 (до 06.11.2028), R3 изв.2 (до 25.11.2028)
+    CryptoProCsp50R3 { build: u32, ks_class: u8, izv2: bool }, // ранний 5.0.12000/13000 (до 01.05.2027), R3.3 5.0.13003 (до 06.11.2028), R3 изв.2 (`izv2 = true`, до 25.11.2028; билд 13000 неотличим от раннего — признак берётся из формуляра/лицензии `csptest -keyset -verifycontext`)
     VipNetCsp448,                                  // СФ/124-4702: Hard Block с 2026-12-28!
     VipNetCsp5Win,
     VipNetOsslLinux,                               // Сертификат ФСБ от 15.04.2026
@@ -279,6 +326,7 @@ pub fn evaluate_fsb_skzi_gate(product: &SkziProduct, today: BusinessDate) -> Res
     let vipnet_cutoff = BusinessDate::from_ymd(2026, 12, 28)?;
     let csp5_early_cutoff = BusinessDate::from_ymd(2027, 5, 1)?;
     let csp5_r33_cutoff = BusinessDate::from_ymd(2028, 11, 6)?;
+    let csp5_izv2_cutoff = BusinessDate::from_ymd(2028, 11, 25)?;
     let vipnet_pki_cutoff = BusinessDate::from_ymd(2027, 3, 31)?;
 
     let expires_on = match product {
@@ -290,6 +338,7 @@ pub fn evaluate_fsb_skzi_gate(product: &SkziProduct, today: BusinessDate) -> Res
             ));
         }
         SkziProduct::VipNetCsp448 => vipnet_cutoff,
+        SkziProduct::CryptoProCsp50R3 { izv2: true, .. } => csp5_izv2_cutoff, // иначе ложный Hard Block основного серверного СКЗИ с 01.05.2027
         SkziProduct::CryptoProCsp50R3 { build, .. } if *build >= 13003 => csp5_r33_cutoff,
         SkziProduct::CryptoProCsp50R3 { .. } => csp5_early_cutoff,
         SkziProduct::VipNetPkiClient => vipnet_pki_cutoff,
@@ -407,8 +456,8 @@ pub const EDO_BACKGROUND_CPRR_MAX_TTL_SECS: i64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MchdVerificationPurpose {
-    TaxDeclarationOrSigningLive, // Строго TTL = 0 s (живой запрос в ЦПРР!)
-    EdoBackgroundPoll,           // Макс. TTL <= 300 s (учёт авто-отзыва ЕГРЮЛ 2026)
+    TaxDeclarationOrSigningLive, // TTL = 0 s: ЛЮБОЙ гейт приёма/подписи документа (ЭДО и ФНС) — живой запрос в ЦПРР
+    EdoBackgroundPoll,           // TTL <= 300 s: ТОЛЬКО неблокирующая витрина `GET /api/v1/edo/mchd`; НИКОГДА не авторизует документ
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -442,6 +491,8 @@ pub struct ParsedMchd003 {
 
 pub trait MchdExternalPort: Send + Sync {
     /// 3-польный запрос в ЦПРР ФНС: поиск только по GUID ЗАПРЕЩЁН!
+    /// Сеть/`HTTP 503` -> `Failure` HTTP 503 `aifina.mchd.cprr_unavailable` (вызывающий -> `IN_PENDING_CPRR_RETRY`, `0` УС `2007`);
+    /// только детерминированный 422 валидатора ведёт входящий конверт в `IN_HOLD_MCHD_2007`.
     fn lookup_cprr_3tuple(&self, guid: &str, issuer_inn: &str, rep_inn: &str, max_ttl_secs: i64) -> Result<CprrLookupResult, Failure>;
     fn fetch_parent_mchd(&self, guid: &str) -> Result<(Vec<u8>, CmsSignature), Failure>;
     /// Сверка пары (КодПолн, Наименование) со снимком ЕСНСИ (6976/8121/9895/11529, Приказ № 1001).
@@ -467,6 +518,10 @@ impl<'a> Mchd003Validator<'a> {
         t_sig_ms: i64,
         purpose: MchdVerificationPurpose,
     ) -> Result<CprrLookupResult, Failure> {
+        // Для входящего конверта/архивной ре-верификации вызывающий передаёт t_precheck_ms == t_sig_ms.
+        if t_precheck_ms > t_sig_ms {
+            return Err(Failure::unprocessable("aifina.mchd.interval_ambiguous", "t_precheck > T_sig (сдвиг часов/подмена токена)", None));
+        }
         let mut visited = HashSet::new();
         self.validate_node(
             mchd_xml, mchd_sig, signer_cert_inn, signer_cert_snils,
@@ -489,7 +544,7 @@ impl<'a> Mchd003Validator<'a> {
         visited: &mut HashSet<String>,
     ) -> Result<CprrLookupResult, Failure> {
         if depth > MAX_DELEGATION_DEPTH {
-            return Err(Failure::forbidden("aifina.mchd.delegation_chain_broken", "Глубина передоверия > 8", None));
+            return Err(Failure::unprocessable("aifina.mchd.delegation_chain_broken", "Глубина передоверия > 8", None));
         }
         // Шаг 1: XSD EMCHD_1 в aifina-parser-sandbox (libxml2 2.15.4)
         let xsd_rep = self.xsd.validate(mchd_xml, "ON_EMCHD_003")?;
@@ -498,24 +553,24 @@ impl<'a> Mchd003Validator<'a> {
         }
         let parsed = parse_emchd_003_quick_xml(mchd_xml)?;
         if !visited.insert(parsed.guid.clone()) {
-            return Err(Failure::forbidden("aifina.mchd.delegation_chain_broken", "Цикл в цепочке передоверия", None));
+            return Err(Failure::unprocessable("aifina.mchd.delegation_chain_broken", "Цикл в цепочке передоверия", None));
         }
         // Шаг 2: Обязательные реквизиты Приказа № 1001 + точное совпадение (код, наименование) ЕСНСИ
         if !parsed.rep_fio_present || !parsed.rep_birth_date_present || parsed.rep_snils.is_empty() || parsed.rep_inn.is_empty() {
             return Err(Failure::unprocessable("aifina.mchd.order_1001_fields_missing", "Отсутствуют обязательные поля Приказа № 1001", None));
         }
         if !parsed.is_machine_readable {
-            return Err(Failure::conflict("aifina.mchd.text_authority_manual_review", "Текстовые полномочия запрещены для автопроведения", None));
+            return Err(Failure::unprocessable("aifina.mchd.text_authority_manual_review", "Текстовые полномочия запрещены для автопроведения", None));
         }
         let has_power = parsed.powers.iter().any(|(c, name)| {
             c == required_power_code && self.ext.esnsi_pair_matches(c, name)
         });
         if !has_power {
-            return Err(Failure::forbidden("aifina.mchd.authority_insufficient", "Код/наименование полномочия не совпадает с ЕСНСИ", None));
+            return Err(Failure::unprocessable("aifina.mchd.authority_insufficient", "Код/наименование полномочия не совпадает с ЕСНСИ", None));
         }
-        if let Some(cap) = parsed.max_deal_amount {
-            if deal_gross.minor > cap.minor {
-                return Err(Failure::unprocessable("aifina.mchd.deal_limit_exceeded", "Сумма сделки превышает лимит МЧД", None));
+        if let Some(cap) = &parsed.max_deal_amount {
+            if deal_gross.currency != cap.currency || deal_gross.minor > cap.minor {
+                return Err(Failure::unprocessable("aifina.mchd.deal_limit_exceeded", "Сумма/валюта сделки превышает лимит МЧД (fail-closed при разных ISO 4217)", None));
             }
         }
         // Шаг 3: Верификация УКЭП доверителя (ЕИО или нотариуса) в CryptoProvider
@@ -523,30 +578,42 @@ impl<'a> Mchd003Validator<'a> {
         if !sig_rep.valid {
             return Err(Failure::unprocessable("aifina.mchd.principal_sig_invalid", "УКЭП доверителя на МЧД недействительна", None));
         }
+        // Связывание подписанта САМОЙ МЧД: корневую подписывает ЕИО/ИП доверителя (ИННЮЛ, для ИП — ИННФЛ == issuer_inn),
+        // дочернюю — представитель родительской (проверяется рекурсией ниже). Иначе любой владелец КЭП сфабрикует
+        // XML с чужим зарегистрированным GUID и расширенными полномочиями/лимитом, а ЦПРР по 3-кортежу ответит ACTIVE.
+        let principal = self.crypto.inspect_cms_metadata(mchd_sig)?;
+        let principal_org_inn = principal.subject_innul.as_deref().or(principal.subject_innfl.as_deref());
+        if parsed.parent_mchd_guid.is_none() && principal_org_inn != Some(parsed.issuer_inn.as_str()) {
+            return Err(Failure::unprocessable("aifina.mchd.principal_not_issuer", "МЧД подписана не ЕИО/ИП доверителя", None));
+        }
         // Шаг 4 & 5: 3-польный запрос ЦПРР + политика TTL (0s для ФНС/подписания, <=300s фон) + fail-closed 503
         let ttl = match purpose {
             MchdVerificationPurpose::TaxDeclarationOrSigningLive => 0,
             MchdVerificationPurpose::EdoBackgroundPoll => EDO_BACKGROUND_CPRR_MAX_TTL_SECS,
         };
         let cprr = self.ext.lookup_cprr_3tuple(&parsed.guid, &parsed.issuer_inn, &parsed.rep_inn, ttl)?;
-        if cprr.status == CprrStatus::NotFound || cprr.status == CprrStatus::RevocationPending {
-            return Err(Failure::unprocessable("aifina.mchd.revoked_or_egrul_terminated", "МЧД не найдена или в процессе отзыва ЦПРР", None));
+        if cprr.status == CprrStatus::NotFound || cprr.status == CprrStatus::RevocationPending
+            || (cprr.status == CprrStatus::Revoked && cprr.revoked_effective_at_ms.is_none())
+        {
+            return Err(Failure::unprocessable("aifina.mchd.revoked_or_egrul_terminated", "МЧД не найдена, в процессе отзыва или отозвана без даты вступления в силу (fail-closed)", None));
         }
         // Шаг 6: Проверка цепочки передоверия (<СвПередов>)
         if let Some(parent_guid) = &parsed.parent_mchd_guid {
             let (parent_xml, parent_sig) = self.ext.fetch_parent_mchd(parent_guid)?;
             let parent_parsed = parse_emchd_003_quick_xml(&parent_xml)?;
             if !parent_parsed.allow_subdelegation || parsed.valid_to_ms > parent_parsed.valid_to_ms {
-                return Err(Failure::forbidden("aifina.mchd.delegation_chain_broken", "Нарушены права/сроки передоверия родительской МЧД", None));
+                return Err(Failure::unprocessable("aifina.mchd.delegation_chain_broken", "Нарушены права/сроки передоверия родительской МЧД", None));
             }
+            // Родительский представитель обязан быть подписантом дочерней МЧД (НЕ parent_parsed.rep_* — это тавтология!).
             self.validate_node(
-                &parent_xml, &parent_sig, &parent_parsed.rep_inn, &parent_parsed.rep_snils,
+                &parent_xml, &parent_sig,
+                principal.subject_innfl.as_deref().unwrap_or(""), principal.subject_snils.as_deref().unwrap_or(""),
                 required_power_code, deal_gross, t_precheck_ms, t_sig_ms, purpose, depth + 1, visited,
             )?;
         }
         // Шаг 7: Связывание субъекта подписи (ИННФЛ + СНИЛС) и интервальный предикат [t_precheck, T_sig]
         if parsed.rep_inn != expected_rep_inn || parsed.rep_snils != expected_rep_snils {
-            return Err(Failure::forbidden("aifina.mchd.signer_mismatch", "ИННФЛ/СНИЛС сертификата не совпадает с представителем МЧД", None));
+            return Err(Failure::unprocessable("aifina.mchd.signer_mismatch", "ИННФЛ/СНИЛС сертификата не совпадает с представителем МЧД", None));
         }
         let in_window = parsed.valid_from_ms <= t_precheck_ms && t_sig_ms <= parsed.valid_to_ms;
         let revoked_before_or_at_sig = cprr.revoked_effective_at_ms.is_some_and(|r| r <= t_sig_ms);
@@ -557,7 +624,7 @@ impl<'a> Mchd003Validator<'a> {
     }
 }
 ```
-*Примечание:* `parse_emchd_003_quick_xml` реализована на `quick-xml >= 0.41.0` (~45 LOC), итоговый размер файла `<= 250 LOC`.
+*Примечание:* `parse_emchd_003_quick_xml` реализована на `quick-xml >= 0.41.0` (~45 LOC), итоговый размер файла `<= 250 LOC`. Все отказы валидатора — `Failure::unprocessable` (HTTP 422) с детальным `aifina.mchd.*` reason-кодом; `routes/edo.rs` публикует их как `422 aifina.edo.mchd_invalid_or_revoked` (поле `reason_code`), единственное исключение — транзитный `503 aifina.mchd.cprr_unavailable` (`IN_PENDING_CPRR_RETRY`). Нумерация «Шаг N» в коде следует порядку исполнения `specs/v2/06` §2; соответствие логическим шагам карточки — см. карточку `P6.3` §3 Шаг 3.
 
 ---
 
@@ -592,7 +659,7 @@ CHECK (
 
 | Тест-функция | Крейт | Проверяемый инвариант |
 |---|---|---|
-| `test_fsb_skzi_gate_blocks_csp40_and_vipnet448_from_2026_12_28` | `aifina-crypto-gost` | CSP 4.0 -> `422 expired-skzi`; ViPNet 4.4.8 на `2026-12-10` -> Warning (18 d), на `2026-12-28` -> `422 expired-skzi`; CSP 5.0.13003 -> Allowed |
+| `test_fsb_skzi_gate_blocks_csp40_and_vipnet448_from_2026_12_28` | `aifina-crypto-gost` | CSP 4.0 -> `422 expired-skzi`; ViPNet 4.4.8 на `2026-12-10` -> Warning (18 d), на `2026-12-28` -> `422 expired-skzi`; CSP 5.0.13003 -> Allowed; CSP 5.0.13000 `izv2 = true` на `2027-05-01` -> Allowed, `izv2 = false` -> `422 expired-skzi` |
 | `test_cryptcp_50_live_xlt1_and_cades_a_crosstest` | `aifina-crypto-gost` | Откреплённая `CAdES-BES -> XLT1` (`.21..25`) и `CAdES-A` над `windows-1251` XML проходит `cryptcp -verify -detached` (`ErrorCode: 0x00000000`) и `cms_inspector` |
 | `test_cades_enhancement_no_silent_downgrade_on_ocsp_failure` | `aifina-crypto-gost` | Обрыв OCSP/TSP или отсутствие `.25` -> `aifina.crypto.cades_enhancement_incomplete`, `0` сохранения `CAdES-T` |
 | `test_mchd_003_zero_ttl_revoked_15min_before_deal` | `aifina-pack-ru-connector` | В `10:00` ACTIVE, в `10:05` отозвана в ЦПРР, в `10:15` УПД -> живой 3-польный запрос ЦПРР, статус `IN_HOLD_MCHD_2007`, УС `2007`, `0` проводок |

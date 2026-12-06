@@ -49,15 +49,21 @@ CREATE TABLE public.sync_entity_changelog (
     row_version       BIGINT NOT NULL CHECK (row_version >= 1),
     payload_jcs       TEXT COLLATE "C" NOT NULL CHECK (payload_jcs::jsonb IS NOT NULL),
     updated_at_ms     BIGINT NOT NULL,
-    PRIMARY KEY (org_id, entity_table, id)
+    -- PK (org_id, id): PrefixedUlid глобально уникален (префикс = таблица), поэтому keyset-курсор (server_commit_seq, id)
+    -- строго уникален; при PK (org_id, entity_table, id) два ряда с равным (seq, id) терялись бы на границе страницы.
+    PRIMARY KEY (org_id, id)
 );
 CREATE INDEX idx_sync_entity_changelog_cursor
     ON public.sync_entity_changelog (org_id, server_commit_seq ASC, id ASC);
 CALL axioma.install_paired_force_rls('public', 'sync_entity_changelog', 'org_id', NULL, NULL, FALSE, FALSE, FALSE);
 
--- Финальный шаг каждого пишущего TenantTx:
--- UPDATE public.sys_tenant_sync_seq SET last_commit_seq = last_commit_seq + 1
--- WHERE org_id = $1 RETURNING last_commit_seq;
+-- Финальный шаг каждого пишущего TenantTx (строго после всех доменных записей, непосредственно перед COMMIT):
+--   1) seq := bump_tenant_sync_seq(org_id)  -- строковая блокировка до COMMIT => порядок seq == порядок коммитов;
+--   2) INSERT ... ON CONFLICT (org_id, id) DO UPDATE в sync_entity_changelog для всех затронутых сущностей с server_commit_seq = seq;
+--   3) COMMIT. Запрещено: ставить bump в начало транзакции (сериализация всех писателей организации
+--      на всю длину транзакции) или брать seq из SEQUENCE/BIGSERIAL (out-of-order commit => пропуск дельт в Delta-Pull).
+--   Писатели обязаны использовать READ COMMITTED (P2.2 TenantTx): ON CONFLICT DO UPDATE перечитывает
+--   закоммиченное значение (EvalPlanQual); под REPEATABLE READ конкурентный bump даёт 40001.
 
 -- =============================================================================
 -- 2. SQLite 3.54 STRICT (crates/aifina-store-sqlite/sql/0002_...sql, 0 AUTOINCREMENT!)
@@ -92,8 +98,8 @@ CREATE TABLE sync_outbox (
                              )),
     target_entity_id         TEXT NOT NULL COLLATE BINARY,
     expected_lock_version    INTEGER,
-    required_cas_digests     TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(required_cas_digests, 8) = 1),
-    command_payload_jcs      TEXT NOT NULL CHECK (json_valid(command_payload_jcs, 8) = 1),
+    required_cas_digests     TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(required_cas_digests) = 1),
+    command_payload_jcs      TEXT NOT NULL CHECK (json_valid(command_payload_jcs) = 1),
     payload_blake3           TEXT NOT NULL COLLATE BINARY,
     status                   TEXT NOT NULL CHECK (status IN (
                                  'QUEUED', 'AWAITING_CAS', 'IN_FLIGHT', 'ACKED', 'CONFLICT_FORKED', 'REJECTED_DOMAIN'
@@ -111,7 +117,7 @@ CREATE TABLE sync_inbox (
     entity_id                TEXT NOT NULL COLLATE BINARY,
     op_kind                  TEXT NOT NULL CHECK (op_kind IN ('UPSERT', 'SUPERSEDE', 'TOMBSTONE_DRAFT', 'POSTED_SEAL')),
     row_version              INTEGER NOT NULL,
-    payload_jcs              TEXT NOT NULL CHECK (json_valid(payload_jcs, 8) = 1),
+    payload_jcs              TEXT NOT NULL CHECK (json_valid(payload_jcs) = 1),
     applied_at_ms            INTEGER NOT NULL,
     PRIMARY KEY (org_id, server_commit_seq, entity_table, entity_id)
 ) STRICT;
@@ -121,8 +127,8 @@ CREATE TABLE sync_conflict_archive (
     conflict_id              TEXT NOT NULL COLLATE BINARY PRIMARY KEY,
     idempotency_key          TEXT NOT NULL COLLATE BINARY,
     target_entity_id         TEXT NOT NULL COLLATE BINARY,
-    local_draft_jcs          TEXT NOT NULL CHECK (json_valid(local_draft_jcs, 8) = 1),
-    server_authoritative_jcs TEXT NOT NULL CHECK (json_valid(server_authoritative_jcs, 8) = 1),
+    local_draft_jcs          TEXT NOT NULL CHECK (json_valid(local_draft_jcs) = 1),
+    server_authoritative_jcs TEXT NOT NULL CHECK (json_valid(server_authoritative_jcs) = 1),
     forked_draft_id          TEXT COLLATE BINARY,
     resolved                 INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0, 1)),
     detected_at_ms           INTEGER NOT NULL
@@ -258,10 +264,20 @@ pub const CATCHUP_TAIL_MAX_ROWS: usize = 500;
 /// Каноническое хэширование строки таблицы по RFC 8785 JCS (serde_json_canonicalizer =0.4.1) + BLAKE3.
 /// КРИТИЧНО: ВСЕ i64-поля (minor units, timestamp_ms, epochs) обязаны быть сериализованы как
 /// десятичные ASCII-строки ДО передачи в JCS, иначе IEEE-754 f64 (ryu-js) испортит |v| > 2^53 - 1!
+/// Инвариант проверяется fail-closed: любой Value::Number в дереве -> Err (BOOLEAN/NULL/String/Array/Object допустимы).
 pub fn hash_canonical_row_blake3(
     table_name: &str,
     row_with_stringified_i64: &serde_json::Value,
 ) -> Result<[u8; 32], String> {
+    fn reject_numbers(v: &serde_json::Value) -> Result<(), String> {
+        match v {
+            serde_json::Value::Number(n) => Err(format!("raw JSON number {n} forbidden: stringify i64 before JCS")),
+            serde_json::Value::Array(a) => a.iter().try_for_each(reject_numbers),
+            serde_json::Value::Object(o) => o.values().try_for_each(reject_numbers),
+            _ => Ok(()),
+        }
+    }
+    reject_numbers(row_with_stringified_i64)?;
     let jcs_bytes = serde_json_canonicalizer::to_vec(row_with_stringified_i64)
         .map_err(|e| format!("jcs canonicalization failed: {e}"))?;
     let mut hasher = blake3::Hasher::new();
@@ -272,7 +288,9 @@ pub fn hash_canonical_row_blake3(
     Ok(*hasher.finalize().as_bytes())
 }
 
-/// Детерминированный ключ бакета по префиксу времени ULID (substr(id, 5, 6), идентично в COLLATE "C" и BINARY)
+/// Детерминированный ключ бакета: первые 6 символов ULID ПОСЛЕ '_' (префикс 3 ИЛИ 4 буквы!).
+/// SQL-эквивалент для серверной группировки: PG `substr(id, strpos(id, '_') + 1, 6)`, SQLite `substr(id, instr(id, '_') + 1, 6)`;
+/// фиксированный `substr(id, 5, 6)` для 4-буквенных префиксов даёт другие бакеты -> ложное расхождение Merkle.
 pub fn ulid_bucket_key(prefixed_ulid: &str) -> &str {
     let suffix = prefixed_ulid.split_once('_').map_or(prefixed_ulid, |(_, u)| u);
     let end = suffix.len().min(6);
@@ -288,6 +306,8 @@ pub struct TableMerkleVerifier {
 }
 
 impl TableMerkleVerifier {
+    /// `sorted_row_hashes` обязаны быть отсортированы по байтам самих 32-байтовых хэшей (`sort_unstable()`),
+    /// а НЕ в порядке выдачи СУБД — иначе порядок скана PG/SQLite даёт разные корни при равных данных.
     pub fn recompute_bucket(
         &mut self,
         bucket_key: &str,
@@ -334,12 +354,12 @@ pub fn check_cutover_deadline(freeze_started: Instant) -> Result<Duration, Durat
 ```
 
 #### Протокол 4 фаз Online ModeMigration (`SQLite ↔ PG 19`, `0 ms` read pause):
-1. **`SEEDING` (0 ms pause):** включить `sys_org_local_epoch.cdc_capture_on = TRUE`; снять срез (`VACUUM INTO` в SQLite / `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY` + `COPY ... TO STDOUT (FORMAT csv)` в PG 19; для `SQLite -> PG` — `PgConnection::copy_in_raw` с обязательным `.finish().await` или `.abort().await`, т.к. `drop` незавершённого `PgCopyIn` портит соединение `sqlx 0.9`!); залить в топологическом DAG-порядке (`sys_* -> ref_* -> fin_entry_seal -> fin_journal_entry -> fin_journal_line -> tax_*`) чанками `t07_safe_chunk_rows(cols)` и предрассчитать `TableMerkleVerifier` исторических ULID-бакетов.
-2. **`CDC_CATCHUP` (0 ms pause):** итеративно догонять `sys_migration_cdc_log` батчами `<= 500` строк и пересчитывать только грязные бакеты, пока хвост `<= 500` строк; отозвать токены внешних эффектов и дождаться завершения задач в `DISPATCHING`.
+1. **`SEEDING` (0 ms pause):** включить `sys_org_local_epoch.cdc_capture_on = TRUE`; снять срез (`VACUUM INTO` в SQLite / `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY` + пролог `TenantTx` + `COPY (SELECT ...) TO STDOUT (FORMAT csv)` в PG 19 — под `FORCE RLS` без GUC срез пуст); заливка в PG-приёмник — **только многострочными `INSERT ... VALUES` чанками `t07_safe_chunk_rows(cols)`** (PostgreSQL отвергает `COPY ... FROM` для таблиц, на которые действует RLS, а `FORCE RLS` распространяется и на владельца — `copy_in_raw` здесь запрещён) под `aifina_migrator` + `SET LOCAL session_replication_role = replica` (`P2.3 §3.1`); залить в топологическом DAG-порядке (`sys_* -> ref_* -> fin_entry_seal -> fin_journal_entry -> fin_journal_line -> tax_*`) чанками `t07_safe_chunk_rows(cols)` и предрассчитать `TableMerkleVerifier` исторических ULID-бакетов.
+2. **`CDC_CATCHUP` (0 ms pause):** итеративно догонять `sys_migration_cdc_log` батчами `WHERE applied_at IS NULL ORDER BY cdc_seq LIMIT 500` (не `cdc_seq > last` — PG-последовательности коммитятся out-of-order; порядок в пределах одного PK гарантирован строковой блокировкой), XOR-переключать `H_table` источника по `old_row_payload_jcs` / `row_payload_jcs` ровно один раз на `cdc_seq` и пересчитывать только грязные бакеты, пока хвост `<= 500` строк; отозвать токены внешних эффектов и дождаться завершения задач в `DISPATCHING`.
 3. **`WRITE_FENCED_CUTOVER` (номинально `700–1000 ms`, SLA `<= 4000 ms`, `0 ms` read pause):**
    - `SET LOCAL lock_timeout = '1500ms'; SET LOCAL statement_timeout = '3500ms';`
-   - `SELECT pg_advisory_xact_lock(hashtextextended('org:' || $1, 0));` (сериализует все пишущие `TenantTx`, держащие `pg_advisory_xact_lock_shared`, оставляя MVCC-чтение `100%` открытым);
-   - перенести финальный хвост `<= 500` строк, выполнить `PRAGMA foreign_key_check` (на SQLite), сверить `root_blake3()` грязных бакетов + `xor_digest` + `SUM(Dr) == SUM(Cr)` + `sys_doc_sequence` (`setval(max + 1)`).
+   - `SELECT pg_advisory_xact_lock(hashtextextended('org:' || $1, 0));` (дожидается завершения всех пишущих `TenantTx`, держащих `pg_advisory_xact_lock_shared`, оставляя MVCC-чтение `100%` открытым), затем в той же короткой транзакции `UPDATE ... write_fence_state = 'DRAINING_FREEZE', write_fenced = TRUE` и **`COMMIT`** (дальнейшие писатели получают `55000` от statement-level триггера допуска вместо ожидания замка до конца cutover);
+   - перенести финальный хвост `applied_at IS NULL` (`<= 500` строк), выполнить `PRAGMA foreign_key_check` (на SQLite), сверить `root_blake3()` грязных бакетов + `xor_digest` + `SUM(Dr) == SUM(Cr)` + `sys_doc_sequence` (`setval(max + 1)`).
 4. **Единственная точка линеаризации (`placement_epoch + 1`) и запрет слепого отката:**
    - Атомарный `aifina_cp.cp_cas_placement(org_id, expected_epoch => N, target_pod_id => dst)` переводит `placement_epoch = N + 1`, источник навсегда в `MOVED_READ_ONLY`, целевой узел в `ACTIVE`, и атомарно записывает подписанный Ed25519 `seal.jcs` (`seal.jcs.tmp` -> `fsync(file)` -> `rename` -> `fsync(dir)`).
    - **Инвариант безопасности (0 split-brain):** если превышен порог `3800 ms` (или `5000 ms` watchdog) **до** отправки `cp_cas_placement`, заморозка снимается (`ABORTED_ROLLED_BACK`). После отправки `cp_cas_placement` снимать `write_fenced` на источнике по локальному таймеру **КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО** без повторного чтения `aifina_cp.cp_tenant_placement` и подтверждения, что `placement_epoch == N`!
@@ -350,7 +370,7 @@ pub fn check_cutover_deadline(freeze_started: Instant) -> Result<Duration, Durat
 // crates/aifina-rs/crates/aifina-store-pg/src/authority/runtime_lineage.rs
 #![forbid(unsafe_code)]
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey}; // verify_strict — инхерентный метод (0 unused `Verifier`)
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -401,7 +421,7 @@ impl RuntimeAuthorityTokenV1 {
         let sig_bytes = hex::decode(&self.signature_ed25519_hex).map_err(|_| "bad sig hex")?;
         let sig = Signature::from_slice(&sig_bytes).map_err(|_| "bad ed25519 sig len")?;
         let jcs = serde_json_canonicalizer::to_vec(&self.payload).map_err(|e| e.to_string())?;
-        pubkey.verify(&jcs, &sig).map_err(|_| "ed25519 verification failed".into())
+        pubkey.verify_strict(&jcs, &sig).map_err(|_| "ed25519 verification failed".into())
     }
 }
 
@@ -423,7 +443,7 @@ pub fn external_effect_idempotency_key(origin_lineage_id: &str, org_id: &str, cm
 | Операция | `Standalone` (`LocalAuthorityAnchor` `seal.jcs`) | `Cloud-Offline` (нет сети, авторитет PG 19) | `Cloud-Online` (PG 19 `TenantTx`) |
 | --- | --- | --- | --- |
 | Черновик `DRAFT` (`doc_number IS NULL`) | Разрешено (`LocalImmediateTx`) | **Разрешено:** локальный `DRAFT` + `sync_outbox` (`UPSERT_DRAFT`) | Разрешено (`CommandBus` + `T14`) |
-| Фото/скан первички в CAS | Разрешено (`LocalVaultCasAdapter`) | **Разрешено:** `cas_upload_queue` (`WAITING_CAS` до выгрузки) | `HEAD` -> `PATCH` `1 MiB` -> `BLAKE3` |
+| Фото/скан первички в CAS | Разрешено (`LocalVaultCasAdapter`) | **Разрешено:** `cas_upload_queue` (`PENDING`/`UPLOADING` до выгрузки; зависимая команда `sync_outbox` — `AWAITING_CAS`) | `HEAD` -> `PATCH` `1 MiB` -> `BLAKE3` |
 | Заявка на справочник / чтение ОСВ | Разрешено локально | **Разрешено:** заявка в `sync_outbox`; ОСВ из кэша с меткой `server_commit_seq` | Разрешено + фоновый Delta-Pull |
 | Фискальный номер `sys_doc_sequence` | Разрешено при валидном `seal.jcs` + `writer_epoch` | **ЗАПРЕЩЕНО (`409`)** | Строго на сервере в `TenantTx` |
 | Проведение `POSTED` / `fin_entry_seal`, `REVERSE`, `CLOSE_PERIOD` | Разрешено при валидном `seal.jcs` + `writer_epoch` | **ЗАПРЕЩЕНО (`409`)** (только `REQUEST_POST` -> UI `PENDING_SERVER_POST`) | Строго на сервере (`axioma_ledger_guard`) |

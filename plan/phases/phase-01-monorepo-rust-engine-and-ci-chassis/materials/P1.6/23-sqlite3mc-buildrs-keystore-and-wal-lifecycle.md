@@ -42,6 +42,7 @@ modern_sqlite = []
 # Основной production-профиль: sqlite3mc 2.7.1 + SQLite 3.54.1 (ChaCha20-Poly1305, 0 OpenSSL)
 sqlite3mc = ["dep:sqlite3mc-src"]
 # Резервный профиль (строго по объективному триггеру v2/05 §1.1): SQLCipher 4.21.0 + LibTomCrypt 1.18.2
+# Имеет строгий приоритет над `sqlite3mc` в build.rs: rusqlite тянет default-фичи этого крейта через унификацию.
 fallback-sqlcipher = ["dep:sqlcipher-src"]
 # Пробросы совместимости с rusqlite = "=0.43.0"
 bundled_bindings = []
@@ -82,7 +83,7 @@ storage-safety-gate = []
 aifina-core.workspace = true
 aifina-ports.workspace = true
 rusqlite = { workspace = true }          # "=0.43.0", default-features = false, ["functions","vtab","backup","blob","limits","modern_sqlite"]
-libsqlite3-sys = { workspace = true }    # "=0.40.0", patched -> crates/aifina-libsqlite3-sys
+libsqlite3-sys = { workspace = true, features = ["sqlite3mc"] } # "=0.40.0" (workspace: default-features = false!), patched -> crates/aifina-libsqlite3-sys
 sea-query = { workspace = true }         # "1.0.2"
 sea-query-rusqlite = "0.8.0"
 serde.workspace = true
@@ -194,11 +195,13 @@ fn main() {
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let target_features = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
 
-    let use_mc = env::var_os("CARGO_FEATURE_SQLITE3MC").is_some();
+    // rusqlite включает default-фичи libsqlite3-sys (=> `sqlite3mc` активен через унификацию фич),
+    // поэтому XOR-assert сделал бы `fallback-sqlcipher` несобираемым: fallback имеет строгий приоритет.
     let use_sc = env::var_os("CARGO_FEATURE_FALLBACK_SQLCIPHER").is_some();
+    let use_mc = env::var_os("CARGO_FEATURE_SQLITE3MC").is_some() && !use_sc;
     assert!(
-        use_mc ^ use_sc,
-        "Enable strictly ONE codec feature: `sqlite3mc` (default) OR `fallback-sqlcipher`"
+        use_mc || use_sc,
+        "No codec feature enabled: `sqlite3mc` (default) or `fallback-sqlcipher` is mandatory"
     );
 
     let mut cfg = cc::Build::new();
@@ -277,9 +280,9 @@ fn main() {
                 .pic(true);
             println!("cargo:rustc-link-lib=log");
             println!("cargo:rustc-link-lib=m");
-            // Google Play API 35+ (обязательно с 01.02.2027): 16 KiB ELF page alignment
-            println!("cargo:rustc-link-arg=-Wl,-z,max-page-size=16384");
-            println!("cargo:rustc-link-arg=-Wl,-z,common-page-size=16384");
+            // Google Play API 35+ (с 01.02.2027) 16 KiB ELF alignment: `cargo:rustc-link-arg` из build.rs
+            // ЗАВИСИМОСТИ не пробрасывается в финальный cdylib `aifina-client-bridge` (только в цели
+            // этого пакета), поэтому флаги задаются строго в `.cargo/config.toml` (материал #29 §2.1).
         }
         other => panic!("Unsupported AiFina target_os: {other} ({target})"),
     }
@@ -390,6 +393,24 @@ fn main() {
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, clippy::all)]
 include!("bindgen_3_54_1.rs");
 
+// Обязательная API-поверхность upstream `libsqlite3-sys 0.40.0`, которую использует `rusqlite =0.43.0`
+// (`ffi::Error`, `ffi::ErrorCode`, `ffi::code_to_str`, `SQLITE_STATIC()`, `SQLITE_TRANSIENT()`):
+// без неё патч `[patch.crates-io]` не компилирует rusqlite. `src/error.rs` — дословная копия upstream (MIT).
+mod error;
+pub use error::*;
+
+#[must_use]
+pub fn SQLITE_STATIC() -> sqlite3_destructor_type {
+    None
+}
+
+#[must_use]
+#[allow(unsafe_code)]
+pub fn SQLITE_TRANSIENT() -> sqlite3_destructor_type {
+    // SAFETY: SQLite трактует указатель-сентинел `-1` как SQLITE_TRANSIENT и никогда его не вызывает.
+    Some(unsafe { std::mem::transmute::<isize, unsafe extern "C" fn(*mut std::ffi::c_void)>(-1_isize) })
+}
+
 unsafe extern "C" {
     pub fn sqlite3_key_v2(
         db: *mut sqlite3,
@@ -405,7 +426,7 @@ unsafe extern "C" {
         nKey: std::ffi::c_int,
     ) -> std::ffi::c_int;
 
-    #[cfg(feature = "sqlite3mc")]
+    #[cfg(all(feature = "sqlite3mc", not(feature = "fallback-sqlcipher")))]
     pub fn sqlite3mc_cipher_index(cipher_name: *const std::ffi::c_char) -> std::ffi::c_int;
 }
 ```
@@ -466,7 +487,7 @@ pub enum SqliteOpenError {
 /// Открытие зашифрованного соединения строго ДО любого SELECT:
 /// 1) StorageSafetyGate (запрет SMB/NFS/WebDAV/облачных дисков + .aifina.lock)
 /// 2) libsqlite3_sys::sqlite3_key_v2 (обход rusqlite #1923/#1924, 0 pragma_update("key"))
-/// 3) 3 Fail-Closed барьера: pragma_cipher == 'chacha20' & json_valid(_, 8), sqlite_master MAC, foreign_keys == 1
+/// 3) 3 Fail-Closed барьера: `PRAGMA cipher;` == 'chacha20' & json_valid(_, 1), sqlite_master MAC, foreign_keys == 1
 pub fn open_hardened_connection(
     path: &Path,
     dek: &Zeroizing<[u8; 32]>,
@@ -511,6 +532,8 @@ pub fn open_hardened_connection(
     let db_name = CString::new("main").map_err(|_| SqliteOpenError::InvalidDek)?;
     // SAFETY: `conn.handle()` возвращает валидный `*mut sqlite3` на время жизни `conn`;
     // `db_name` NUL-терминирован; `raw_key` указывает на инициализированные `raw_key.len()` байт.
+    // `#[allow]` обязателен: файл под `#![deny(unsafe_code)]` (иначе ошибка компиляции).
+    #[allow(unsafe_code)]
     let rc = unsafe {
         libsqlite3_sys::sqlite3_key_v2(
             conn.handle(),
@@ -525,14 +548,16 @@ pub fn open_hardened_connection(
     }
 
     // БАРЬЕР 1: гарантия реальной линковки sqlite3mc (ChaCha20) + SQLite >= 3.54 + JSON1
+    // Кастомные прагмы sqlite3mc идут через SQLITE_FCNTL_PRAGMA: table-valued `pragma_cipher` НЕ существует.
     let cipher: String = conn
-        .query_row("SELECT cipher FROM pragma_cipher;", [], |r| r.get(0))
+        .query_row("PRAGMA cipher;", [], |r| r.get(0))
         .map_err(|e| SqliteOpenError::CodecNotLinked(e.to_string()))?;
     if cipher != "chacha20" {
         return Err(SqliteOpenError::CodecNotLinked(format!("expected chacha20, got {cipher}")));
     }
     let json_ok: i64 = conn
-        .query_row("SELECT json_valid('{\"ok\":true}', 8);", [], |r| r.get(0))
+        // Флаг 1 = строгий RFC 8259 текст (флаг 8 = strict JSONB BLOB -> на тексте всегда 0)
+        .query_row("SELECT json_valid('{\"ok\":true}', 1);", [], |r| r.get(0))
         .map_err(|e| SqliteOpenError::CodecNotLinked(e.to_string()))?;
     if json_ok != 1 {
         return Err(SqliteOpenError::CodecNotLinked("JSON1 strict validation failed".into()));
@@ -568,7 +593,9 @@ pub fn open_hardened_connection(
             "\nPRAGMA journal_mode = WAL;
              PRAGMA synchronous = {sync_sql};
              PRAGMA wal_autocheckpoint = 1000;
-             PRAGMA locking_mode = EXCLUSIVE;"
+             PRAGMA locking_mode = NORMAL;"
+             // НЕ EXCLUSIVE: в WAL он навсегда блокирует RO-пул `readers` того же процесса;
+             // межпроцессная эксклюзивность обеспечена `.aifina.lock` (StorageSafetyGate).
         ));
     }
     conn.execute_batch(&prologue)
@@ -592,6 +619,9 @@ pub struct SqliteLifecycleHost {
     shutting_down: AtomicBool,
     open_connections: AtomicUsize,
     root_cancel: CancellationToken,
+    /// Сериализует suspend/resume/shutdown: Android `onPause` -> `onResume` без await даёт гонку,
+    /// при которой запоздалый suspend закрывает только что переоткрытое соединение.
+    lifecycle: Mutex<()>,
     writer: Arc<Mutex<Option<(Connection, Option<StorageSafetyGuard>)>>>,
     readers: Arc<Mutex<Vec<Connection>>>,
 }
@@ -632,6 +662,7 @@ impl SqliteLifecycleHost {
     /// Desktop ShutdownMode::FullTerminate (timeout_ms: 2500) + Mobile suspend_storage (0xdead10cc guard):
     /// гарантирует open_sqlite_connections == 0 и (busy == 0 && log == checkpointed)
     pub async fn suspend_or_shutdown(&self, close_permanently: bool) -> Result<(), SqliteOpenError> {
+        let _lc = self.lifecycle.lock().await;
         self.shutting_down.store(true, Ordering::Release);
         if close_permanently {
             self.root_cancel.cancel();
@@ -676,6 +707,14 @@ impl SqliteLifecycleHost {
 
     /// Mobile onResume: повторное открытие после suspend_storage()
     pub async fn resume_storage(&self, dek: &Zeroizing<[u8; 32]>) -> Result<(), SqliteOpenError> {
+        let _lc = self.lifecycle.lock().await;
+        if self.root_cancel.is_cancelled() {
+            return Err(SqliteOpenError::Unavailable); // после FullTerminate resume запрещён
+        }
+        if self.writer.lock().await.is_some() {
+            self.shutting_down.store(false, Ordering::Release);
+            return Ok(()); // идемпотентно: повторный onResume не берёт `.aifina.lock` второй раз
+        }
         let (conn, guard) = open_hardened_connection(
             &self.db_path,
             dek,
@@ -710,8 +749,14 @@ impl LocalImmediateTx {
     pub fn commit(mut self) -> Result<(), SqliteOpenError> {
         let guard = self.guard.take().ok_or(SqliteOpenError::Unavailable)?;
         let (conn, _) = guard.as_ref().ok_or(SqliteOpenError::Unavailable)?;
-        conn.execute_batch("COMMIT;")
-            .map_err(|e| SqliteOpenError::Backend(format!("commit/deferred FK failed: {e}")))
+        conn.execute_batch("COMMIT;").map_err(|e| {
+            // guard уже извлечён -> Drop не откатит: без явного ROLLBACK соединение остаётся
+            // внутри транзакции и каждый следующий BEGIN IMMEDIATE падает.
+            if !conn.is_autocommit() {
+                let _ = conn.execute_batch("ROLLBACK;");
+            }
+            SqliteOpenError::Backend(format!("commit/deferred FK failed: {e}"))
+        })
     }
 }
 
@@ -864,7 +909,7 @@ pub fn seal_slot(
     argon2: Option<Argon2ParamsDto>,
 ) -> Result<KeystoreSlot, KeystoreError> {
     let aad = format!("{canonical_db_id}:{}:v1", slot_kind.aad_tag());
-    let cipher = XChaCha20Poly1305::new(kek.as_ref().into());
+    let cipher = XChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&kek[..]));
     let pt = bundle.to_bytes();
     let ct = cipher
         .encrypt(
@@ -891,7 +936,7 @@ pub fn open_slot(
     if nonce_bytes.len() != 24 || ct.len() != 96 {
         return Err(KeystoreError::CorruptedPayload);
     }
-    let cipher = XChaCha20Poly1305::new(kek.as_ref().into());
+    let cipher = XChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&kek[..]));
     let pt = Zeroizing::new(
         cipher
             .decrypt(
@@ -907,7 +952,10 @@ pub fn open_slot(
 ### 2.4. `OsSecretStorePort` на 5 ОС (`SLOT_1_OS_VAULT`) и `EncryptedVacuumBackup`
 
 ```rust
-// crates/aifina-rs/crates/aifina-store-sqlite/src/os_secret_store.rs
+// Контракт (0 I/O, `#![forbid(unsafe_code)]`, по `v2/05 §2.1`):
+//   crates/aifina-rs/crates/aifina-ports/src/os_secret_store.rs
+// 5-ОС реализации импортируют трейт и живут в:
+//   crates/aifina-rs/crates/aifina-store-sqlite/src/os_secret_store.rs
 use zeroize::Zeroizing;
 
 #[derive(Debug, thiserror::Error)]
@@ -920,6 +968,9 @@ pub enum OsSecretError {
     NotFound(String),
 }
 
+/// Синхронный (dyn-совместимый) порт: вызывается строго из `tokio::task::spawn_blocking`.
+/// Async-бэкенды (Linux `oo7`) исполняются на собственном `current_thread` рантайме внутри
+/// blocking-потока с `timeout(1500 ms)` — `Handle::block_on` из async-контекста паникует.
 pub trait OsSecretStorePort: Send + Sync {
     fn put_kek(&self, key_id: &str, kek: &Zeroizing<[u8; 32]>) -> Result<(), OsSecretError>;
     fn get_kek(&self, key_id: &str) -> Result<Zeroizing<[u8; 32]>, OsSecretError>;
@@ -932,7 +983,7 @@ pub trait OsSecretStorePort: Send + Sync {
 | **Windows 10/11** | `windows-sys 0.59`: `CryptProtectData` / `CryptUnprotectData` (без `windows-native-keyring-store`) | `Scope::User`, `CRYPTPROTECT_UI_FORBIDDEN`, доп. энтропия `b"aifina.slot1.v2"`, атомарная запись `%LOCALAPPDATA%\AiFina\vault\slot1.dpapi` (tmp + `fsync` + rename, 0 лимита 2 560 Б CredMan), сериализация `Mutex`, освобождение буфера через `LocalFree` после копирования в `Zeroizing<[u8; 32]>`. |
 | **macOS 12+** | `apple-native-keyring-store 1.0.3` (`["protected","keychain"]`) + `security-framework 3.7.0` | Подписанный бандл: `protected::Store` (Data Protection Keychain, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`). Developer ID вне App Store: `keychain::Store` с неизменным **Designated Requirement** между релизами. При `-34018` в dev-сборке → локальный `keychain::Store`. |
 | **Linux (Astra SE 1.7/1.8, РЕД ОС 7.3/8, Headless)** | Tier 1: `oo7 0.7.0` (`["tokio","native_crypto"]`); Tier 2: `linux-keyutils-keyring-store 1.0.0` | `tokio::time::timeout(Duration::from_millis(1500), oo7::Keyring::new())` (XDG Secret Portal / D-Bus `org.freedesktop.secrets`). При отсутствии D-Bus (Astra Fly DE / headless) -> `OsVaultUnavailable` -> ввод `SLOT_2_MASTER_PASSWORD` + опциональный RAM-кэш в `keyutils` на время смены (**запрещено** делать `keyutils` единственным постоянным носителем!). |
-| **iOS 15+** | Прямой `security-framework 3.7.0` (`SecItemAdd`/`CopyMatching`/`Delete`) | `kSecClassGenericPassword`, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` (0 iCloud/бэкапов). Небэкапируемый маркер в `Application Support` (`NSURLIsExcludedFromBackupKey=true`) чистит старый `SLOT_1` после переустановки. `HumanActorProof`: Secure Enclave ECDSA P-256 (`kSecAttrTokenIDSecureEnclave`, `.biometryCurrentSet | .privateKeyUsage`). |
+| **iOS 15+** | Прямой `security-framework 3.7.0` (`SecItemAdd`/`CopyMatching`/`Delete`) | `kSecClassGenericPassword`, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` (0 iCloud/бэкапов). На заблокированном устройстве `SecItemCopyMatching` -> `errSecInteractionNotAllowed (-25308)` -> `OsVaultUnavailable`: поэтому `resume_storage` использует `Zeroizing` DEK, удерживаемый в памяти процесса с момента unlock (повторное чтение `SLOT_1` в фоне запрещено). Небэкапируемый маркер в `Application Support` (`NSURLIsExcludedFromBackupKey=true`) чистит старый `SLOT_1` после переустановки. `HumanActorProof`: Secure Enclave ECDSA P-256 (`kSecAttrTokenIDSecureEnclave`, `.biometryCurrentSet | .privateKeyUsage`). |
 | **Android API 29+** | `android-native-keyring-store 1.0.0` + `ndk-context =0.1.1` + `jni =0.21.1` | Android Keystore (`AES/GCM/NoPadding`, `setUnlockedDeviceRequired(true)`). Вызов `initializeNdkContext(applicationContext)` в `MainActivity.onCreate()` до первого обращения Rust. `HumanActorProof`: Kotlin/JNI `BiometricPrompt.CryptoObject(Signature)` ECDSA P-256 в **StrongBox** (fallback **TEE**), `AUTH_BIOMETRIC_STRONG`, `setInvalidatedByBiometricEnrollment(true)`. |
 
 #### Онлайн-бэкап `EncryptedVacuumBackup` (`VACUUM INTO`, 0 `retention-keyring`, Zip-Slip guard)
@@ -943,23 +994,18 @@ use std::path::{Component, Path};
 use rusqlite::Connection;
 use zeroize::Zeroizing;
 
+/// `live_conn` — пишущее соединение `SqliteLifecycleHost` (под `writer`-мьютексом, ВНЕ `BEGIN IMMEDIATE`).
+/// Второе `open_hardened_connection(read_only = false)` к живой БД запрещено: `.aifina.lock` уже
+/// захвачен хостом -> `UnsafeFs`. `staging_bak_path` не должен существовать (`VACUUM INTO` требует пустую цель).
 pub fn create_encrypted_vacuum_snapshot(
-    live_db_path: &Path,
-    live_dek: &Zeroizing<[u8; 32]>,
+    live_conn: &Connection,
     staging_bak_path: &Path,
     backup_dek: &Zeroizing<[u8; 32]>,
 ) -> Result<(), String> {
-    // Короткоживущее соединение: URI-ключ остаётся в памяти до закрытия соединения!
-    let (conn, _guard) = crate::standalone_db_opener::open_hardened_connection(
-        live_db_path,
-        live_dek,
-        false,
-        crate::standalone_db_opener::SyncProfile::Normal,
-        crate::standalone_db_opener::DeviceProfile::Desktop,
-    )
-    .map_err(|e| e.to_string())?;
-
-    conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);")
+    if !live_conn.is_autocommit() {
+        return Err("VACUUM_INTO_INSIDE_TRANSACTION".into());
+    }
+    live_conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);")
         .map_err(|e| e.to_string())?;
 
     let mut hex_bak = Zeroizing::new(String::with_capacity(64));
@@ -967,17 +1013,29 @@ pub fn create_encrypted_vacuum_snapshot(
         use std::fmt::Write;
         let _ = write!(&mut *hex_bak, "{b:02x}");
     }
-    let escaped_path = staging_bak_path
+    // RFC 3986 URI-путь: `%`, `?`, `#` кодируются (иначе обрезка пути/параметров), `'` удваивается для
+    // SQL-литерала, Windows `C:\x` -> `file:///C:/x`.
+    let raw_path = staging_bak_path
         .to_str()
         .ok_or("non-utf8 staging path")?
-        .replace('\'', "''");
+        .replace('\\', "/");
+    let mut uri_path = String::with_capacity(raw_path.len() + 8);
+    for ch in raw_path.chars() {
+        match ch {
+            '%' => uri_path.push_str("%25"),
+            '?' => uri_path.push_str("%3F"),
+            '#' => uri_path.push_str("%23"),
+            '\'' => uri_path.push_str("''"),
+            c => uri_path.push(c),
+        }
+    }
+    let scheme = if uri_path.starts_with('/') { "file:" } else { "file:///" };
     let sql = Zeroizing::new(format!(
-        "VACUUM main INTO 'file:{escaped_path}?cipher=chacha20&key=raw:hex:{hex_bak}';"
+        "VACUUM main INTO '{scheme}{uri_path}?cipher=chacha20&key=raw:hex:{hex_bak}';"
     ));
-    conn.execute_batch(&sql).map_err(|e| e.to_string())?;
+    live_conn.execute_batch(&sql).map_err(|e| e.to_string())?;
     drop(sql);
     drop(hex_bak);
-    drop(conn); // Немедленно освобождаем соединение с URI-ключом
 
     // Проверка отсутствия открытого заголовка SQLite format 3\0 и PRAGMA quick_check == 'ok'
     let head = std::fs::read(staging_bak_path).map_err(|e| e.to_string())?;
@@ -1034,19 +1092,19 @@ pub fn validate_archive_entry_path(rel: &Path) -> Result<(), String> {
 | **`sqlite3mc #309` & `< 2.7.0` hwaccel** | Потеря transient-параметров при `sqlite3_rekey` и ошибки `_mm_aesimc_si128` на gcc/clang без `-maes`. | Пин `sqlite3mc 2.7.1` + флаг `SQLITE3MC_OMIT_AES_HARDWARE_SUPPORT=1` + `HAVE_CIPHER_RC4=0`. |
 | **`RUNNINGBOARD 0xdead10cc` (iOS)** | ОС убивает приложение в фоне при удержании файлового дескриптора/lock SQLite на диске. | В `AppLifecycleListener.onHidden` открывается `beginBackgroundTask("aifina_wal_suspend")` -> `suspend_storage()` закрывает все соединения (`open_sqlite_connections == 0`); БД хранится вне App Group Container (`plaintext_header_size = 0`). |
 | **Windows `0xC0000005` (`window_manager`)** | Вызов `windowManager.destroy()` крашит `flutter_windows.dll` при закрытии окна. | `windowManager.setPreventClose(true)` -> `shutdown_graceful(2500)` -> `setPreventClose(false); await windowManager.close();` (запрет `destroy()` в CI). |
-| **Android 16 KiB ELF (с 01.02.2027)** | Google Play отклоняет `.so` без 16 KiB выравнивания сегментов `LOAD`. | `-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384` в `build.rs` + `android:allowBackup="false"` в `AndroidManifest.xml`. |
+| **Android 16 KiB ELF (с 01.02.2027)** | Google Play отклоняет `.so` без 16 KiB выравнивания сегментов `LOAD`. | `-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384` в `.cargo/config.toml` `[target.{aarch64,x86_64}-linux-android] rustflags` (build.rs зависимости не пробрасывает `rustc-link-arg` в cdylib) + `android:allowBackup="false"` в `AndroidManifest.xml`. |
 
 ### 3.2. Таблица кодов ошибок RFC 9457 (`ProblemDetails` + `hint`)
 
 | `type` (`urn:aifina:problem:*`) | `code` | HTTP | Причина и обязательный `hint` |
 | --- | --- | --- | --- |
 | `urn:aifina:problem:infra:storage-unsafe-fs` | `aifina.infra.storage_unsafe_fs` | `400` / `423` | Путь на SMB/NFS/WebDAV/OneDrive/Dropbox/Яндекс.Диск/iCloud или занят `.aifina.lock`. `hint`: «Переместите каталог БД на локальный накопитель и закройте второй экземпляр AiFina». |
-| `urn:aifina:problem:infra:sqlite3mc-not-linked` | `aifina.infra.sqlite3mc_not_linked` | `500` | `pragma_cipher != 'chacha20'`, `sqlite_version() < 3.54.0` или сломан `json_valid(_, 8)`. `hint`: «Пересоберите бинарник с workspace-патчем libsqlite3-sys (sqlite3mc 2.7.1)». |
+| `urn:aifina:problem:infra:sqlite3mc-not-linked` | `aifina.infra.sqlite3mc_not_linked` | `500` | `PRAGMA cipher; != 'chacha20'`, `sqlite_version() < 3.54.0` или сломан `json_valid(_, 1)`. `hint`: «Пересоберите бинарник с workspace-патчем libsqlite3-sys (sqlite3mc 2.7.1)». |
 | `urn:aifina:problem:auth:keystore-unlock-failed` | `aifina.auth.keystore_unlock_failed` | `401` | Неверный пароль, повреждён Poly1305 MAC или подменены `AAD` / `canonical_db_id`. `hint`: «Проверьте мастер-пароль или восстановите доступ через 24-словный BIP-39 Recovery Key». |
 | `urn:aifina:problem:auth:os-vault-unavailable` | `aifina.auth.os_vault_unavailable` | `503` | Недоступен D-Bus/Secret Portal (`> 1500 ms`) или сброшен DPAPI после смены пароля AD. `hint`: «Выполните вход через SLOT_2_MASTER_PASSWORD и перепривяжите SLOT_1_OS_VAULT». |
 | `urn:aifina:problem:infra:sqlite-fk-disabled` | `aifina.infra.sqlite_foreign_keys_disabled` | `500` | `pragma_foreign_keys != 1` (риск коммита проводки без `fin_entry_seal`). `hint`: «Проверьте флаги сборки SQLITE_DEFAULT_FOREIGN_KEYS=1». |
 | `urn:aifina:problem:backup:cas-blob-corrupt` | `aifina.backup.cas_blob_missing_or_corrupt` | `422` | Отсутствует блоб CAS, не совпал `BLAKE3` или обнаружен Zip-Slip. `hint`: «Архив .aifina-backup повреждён; выберите предыдущую проверенную копию». |
-| `urn:aifina:problem:sys:shutting-down` | `aifina.sys.shutting_down` | `503` | Поступила команда после старта `shutdown_graceful` / `suspend_storage`. `hint`: «Повторите операцию после повторного открытия приложения». |
+| `urn:aifina:problem:runtime:shutting_down` | `aifina.runtime.shutting_down` | `503` | Поступила команда после старта `shutdown_graceful` / `suspend_storage`. `hint`: «Повторите операцию после повторного открытия приложения». |
 
 ### 3.3. Жёсткие лимиты и тайминги
 
@@ -1062,7 +1120,7 @@ pub fn validate_archive_entry_path(rel: &Path) -> Result<(), String> {
 
 | Имя тест-функции | Входные данные / инъекция | Ожидаемый ассерт |
 | --- | --- | --- |
-| `ci_gate_sqlite3mc_2_7_1_and_sqlite_3_54_plus` | `sqlite3_libversion_number()`, `sqlite3mc_cipher_index(c"chacha20")`, `c"rc4"`, `PRAGMA compile_options`, запись файла БД + чтение первых 16 Б | `>= 3_054_000`, `chacha20 > 0`, `rc4 == -1`, `sqlite_version() >= (3,54,0)`, `sqlite3mc_version() >= (2,7,1)`, наличие `DQS=0`, `ENABLE_FTS5`, `OMIT_LOAD_EXTENSION`, `SECURE_DELETE`, `TEMP_STORE=3`, `THREADSAFE=1`, `USE_URI`, `json_valid('{"ok":true}',8) == 1`, `&disk[..16] != b"SQLite format 3\0"` |
+| `ci_gate_sqlite3mc_2_7_1_and_sqlite_3_54_plus` | `sqlite3_libversion_number()`, `sqlite3mc_cipher_index(c"chacha20")`, `c"rc4"`, `PRAGMA compile_options`, запись файла БД + чтение первых 16 Б | `>= 3_054_000`, `chacha20 > 0`, `rc4 == -1`, `sqlite_version() >= (3,54,0)`, `sqlite3mc_version() >= (2,7,1)`, наличие `DQS=0`, `ENABLE_FTS5`, `OMIT_LOAD_EXTENSION`, `SECURE_DELETE`, `TEMP_STORE=3`, `THREADSAFE=1`, `USE_URI`, `json_valid('{"ok":true}',1) == 1`, `&disk[..16] != b"SQLite format 3\0"` |
 | `cve_2026_119375_mismatched_wal_page_size_rejected` | Подмена `-wal` файла с меньшим `page_size` рядом с зашифрованной БД | Отказ по ошибке целостности/Poly1305 MAC, `0` байт утечки неинициализированной памяти |
 | `opener_rejects_unsafe_fs_before_creating_db` | Путь внутри `.yandexdisk` / занятый `.aifina.lock` | `Err(SqliteOpenError::UnsafeFs(_))`, файл `.aifina` **не создан** на диске |
 | `opener_three_barriers_fail_closed` | Неверный `DEK`; симуляция `foreign_keys = 0` | `Err(SqliteOpenError::AuthFailed(_))` / `Err(SqliteOpenError::ForeignKeysDisabled)` |
@@ -1078,7 +1136,7 @@ MANIFEST="crates/aifina-rs/Cargo.toml"
 # 1. Бан pragma_update("key") (#1923/#1924), Litestream и windowManager.destroy()
 ! grep -rnE 'pragma_update\([^)]*"key"|litestream' crates/aifina-rs/crates/aifina-store-sqlite/src
 grep -F "sqlite3_key_v2" crates/aifina-rs/crates/aifina-store-sqlite/src/standalone_db_opener.rs >/dev/null
-grep -F "pragma_cipher" crates/aifina-rs/crates/aifina-store-sqlite/src/standalone_db_opener.rs >/dev/null
+grep -F "PRAGMA cipher;" crates/aifina-rs/crates/aifina-store-sqlite/src/standalone_db_opener.rs >/dev/null
 ! grep -rnF 'windowManager.destroy(' apps/aifina-client/lib
 
 # 2. Сборка, lint и тесты libsqlite3-sys + aifina-store-sqlite

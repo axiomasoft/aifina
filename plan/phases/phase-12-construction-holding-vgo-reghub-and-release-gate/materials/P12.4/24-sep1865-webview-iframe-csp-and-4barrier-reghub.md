@@ -24,7 +24,7 @@
 │   │   └── tests/
 │   │       └── reghub_tuf_sandbox_and_4barrier_killswitch_dual_db.rs
 │   ├── aifina-api/src/
-│   │   ├── middleware/killswitch_guard.rs                        # Рубеж 1 (HTTP после IdempotencyReplayProbe!) и Рубеж 2 (rmcp POST /mcp/v1 Mcp-Name)
+│   │   ├── middleware/killswitch_guard.rs                        # Рубеж 1 Ingress: HTTP (после IdempotencyReplayProbe!) + rmcp POST /mcp/v1 (Mcp-Name, tools/list)
 │   │   └── routes/reghub.rs                                      # Витрина RegHub, aifina/capability/mint, Outbox webhook dispatcher
 │   ├── aifina-parser-sandbox/src/sandbox_runner.rs               # bwrap --die-with-parent --new-session --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run + SIGKILL + fail-closed Win/macOS
 │   └── aifina-store-pg/src/tenant_tx.rs                          # Рубеж 2: сверка plg_module_epoch.generation в прологе TenantTx (GUC axioma.module_epochs)
@@ -64,7 +64,7 @@
 | 3 | **`ui/request-display-mode`** | View → Host | `{ mode: "inline" \| "fullscreen" \| "pip" }` | `{ mode }` (разрешённый хостом режим) |
 | 4 | **`ui/open-link`** | View → Host | `{ url: string }` (`^https://[^\s]+$`, `maxLength: 2048`) | Открывается в системном браузере **только** по allowlist доменов или после явного подтверждения пользователя (запрещены `javascript:`, `data:`, `file:`, `http:`). |
 | 5 | **`ui/resource-teardown`** | Host → View | `{ reason: "navigation" \| "USER_CLOSED" \| "PARKED_BY_KILL_SWITCH" \| "SESSION_EXPIRED" }` | `{}` (бюджет ответа `<= 200 ms`; при `PARKED_BY_KILL_SWITCH` + `SECURITY_REVOKED` хост немедленно уничтожает `<iframe>` / переводит WebView на `about:blank` без ожидания). |
-| 6 | **`aifina/capability/mint`** | View → Host | `{ scopes: string[1..8]` (`^[a-z]+:[a-z_]+:(read\|write_draft)$`), `ttlSeconds: 15..300 }` | `{ capabilityToken: "af_cap_...", expiresAtEpochMs, grantedScopes }` — узкий непрозрачный токен на сервере `(session_id, org_id, ext_id)`, никогда не заменяет master JWT. |
+| 6 | **`aifina/capability/mint`** | View → Host | `{ scopes: string[1..8]` (`^[a-z]+:[a-z_]+:(read\|write_draft)$`), `ttlSeconds: 15..300 }` | `{ capabilityToken: "af_cap_...", expiresAtEpochMs, grantedScopes }` — узкий непрозрачный токен (`af_cap_` + 256 бит CSPRNG); сервер хранит **только `sha256(token)`** с привязкой `(session_id, org_id, ext_id, release_sha256, plg_module_epoch.generation, jti)` и сверяет хэш constant-time. Анти-replay/forgery: `scopes ⊆ grantedScopes` сессии, `now < expiresAtEpochMs` по серверным часам, несовпадение `ext_id`/`generation` (любой `trip()` Kill-Switch) → `401 aifina.capability.revoked`; `write_draft` дополнительно требует уникальный `idempotencyKey` (повтор с иным отпечатком → `422`). Никогда не заменяет master JWT. |
 
 #### 8 уведомлений (`id` ЗАПРЕЩЁН схемой!)
 
@@ -86,7 +86,12 @@
 ### 2.2. Точные заголовки CSP / Permissions-Policy и React 19 `AfIframeSandboxHost.tsx`
 
 ```http
+# 0. Хост https://app.aifina.ru (фрагмент CSP): пиннинг навигаций дочернего фрейма (CSP3 проверяет frame-src и для self-навигации iframe)
+# Content-Security-Policy: ...; frame-src https://*.apps.aifina.ru; ...
+
 # 1. Внешний Sandbox Proxy на изолированном бескуковом субдомене (https://<ext-hash>.apps.aifina.ru/proxy)
+#    Хост встраивает его как <iframe sandbox="allow-scripts">, поэтому origin документа прокси ОПАКОВЫЙ ("null"):
+#    пиннинг канала делается по event.source + event.origin === "null" + validated proxySrc, а НЕ по event.origin === proxyOrigin.
 Content-Type: text/html; charset=utf-8
 Content-Security-Policy: default-src 'none'; script-src 'nonce-${PROXY_NONCE}'; frame-src 'self' blob:; frame-ancestors https://app.aifina.ru; object-src 'none'; base-uri 'none'; form-action 'none'
 Cross-Origin-Opener-Policy: same-origin
@@ -114,6 +119,11 @@ const ALLOWED_TOOL_NAMES = new Set(["aifina.query", "aifina.command"]);
 const HTTPS_URL_RE = /^https:\/\/[^\s]+$/;
 const SCOPE_RE = /^[a-z]+:[a-z_]+:(read|write_draft)$/;
 const RESIZE_DEBOUNCE_MS = 150;
+const TEARDOWN_BUDGET_MS = 200;
+const MAX_PARAMS_DEPTH = 32; // structured clone допускает циклы/глубокие графы -> DoS рекурсии хоста
+const IDEMPOTENCY_KEY_RE = /^[\x21-\x7E]{16,128}$/;
+
+export type AfKillReason = "SECURITY_REVOKED" | "COMPAT_GATE" | "ADMIN_PARK";
 
 export interface AfIframeSandboxHostProps {
   readonly extensionId: string;
@@ -124,14 +134,17 @@ export interface AfIframeSandboxHostProps {
   readonly onMintCapability: (scopes: string[], ttlSeconds: number) => Promise<{ capabilityToken: string; expiresAtEpochMs: number }>;
   readonly onOpenLink: (url: string) => Promise<void>;
   readonly onFocusExit: (direction: "forward" | "backward") => void;
-  readonly killed?: boolean;
+  /** `undefined` = активен; иначе Kill-Switch сработал с указанной причиной (Барьер 4). */
+  readonly killReason?: AfKillReason;
 }
 
-function containsForbiddenTenantKey(obj: unknown): boolean {
+/** true = запрещённый ключ ИЛИ превышена глубина (fail-closed против циклических structured-clone графов). */
+function containsForbiddenTenantKey(obj: unknown, depth = 0): boolean {
+  if (depth > MAX_PARAMS_DEPTH) return true;
   if (obj === null || typeof obj !== "object") return false;
-  if (Array.isArray(obj)) return obj.some(containsForbiddenTenantKey);
+  if (Array.isArray(obj)) return obj.some((v) => containsForbiddenTenantKey(v, depth + 1));
   for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-    if (FORBIDDEN_BOUNDARY_KEYS.has(k) || containsForbiddenTenantKey(v)) return true;
+    if (FORBIDDEN_BOUNDARY_KEYS.has(k) || containsForbiddenTenantKey(v, depth + 1)) return true;
   }
   return false;
 }
@@ -145,66 +158,92 @@ export const AfIframeSandboxHost: React.FC<AfIframeSandboxHostProps> = ({
   onMintCapability,
   onOpenLink,
   onFocusExit,
-  killed = false,
+  killReason,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const initializedRef = useRef(false);
+  const killedRef = useRef(false);
   const resizeTimerRef = useRef<number | null>(null);
   const [slotHeight, setSlotHeight] = useState<number>(360);
+  const [mounted, setMounted] = useState<boolean>(true);
 
-  // Строгая проверка домена прокси *.apps.aifina.ru
+  // Строгая проверка домена прокси *.apps.aifina.ru и пиннинг proxySrc к тому же origin
   const parsedOrigin = new URL(proxyOrigin);
-  if (parsedOrigin.protocol !== "https:" || !parsedOrigin.hostname.endsWith(".apps.aifina.ru")) {
-    throw new Error(`Invalid Sandbox Proxy origin: ${proxyOrigin}`);
+  if (
+    parsedOrigin.protocol !== "https:" ||
+    !parsedOrigin.hostname.endsWith(".apps.aifina.ru") ||
+    parsedOrigin.origin !== proxyOrigin ||
+    new URL(proxySrc).origin !== parsedOrigin.origin
+  ) {
+    throw new Error(`Invalid Sandbox Proxy origin/src: ${proxyOrigin} ${proxySrc}`);
   }
 
+  // Opaque-origin iframe (sandbox без allow-same-origin) НЕЛЬЗЯ адресовать конкретным targetOrigin:
+  // доставка только в contentWindow нашего фрейма, навигации которого запинены host CSP frame-src.
+  const postToView = (message: unknown): void => {
+    iframeRef.current?.contentWindow?.postMessage(message, "*");
+  };
+
   useEffect(() => {
-    if (killed && iframeRef.current?.contentWindow) {
-      // Барьер 4 Kill-Switch: teardown уведомление и размонтирование контейнера
-      iframeRef.current.contentWindow.postMessage(
-        {
-          jsonrpc: "2.0",
-          id: `teardown-${Date.now()}`,
-          method: "ui/resource-teardown",
-          params: { reason: "PARKED_BY_KILL_SWITCH" },
-        },
-        proxyOrigin
-      );
+    if (killReason === undefined) return;
+    // Барьер 4 Kill-Switch: iframe ещё смонтирован (mounted=true), поэтому teardown реально доставляется.
+    killedRef.current = true;
+    initializedRef.current = false;
+    if (killReason === "SECURITY_REVOKED") {
+      setMounted(false); // немедленное уничтожение без ожидания ответа View
+      return;
     }
-  }, [killed, proxyOrigin]);
+    postToView({
+      jsonrpc: "2.0",
+      id: `teardown-${Date.now()}`,
+      method: "ui/resource-teardown",
+      params: { reason: "PARKED_BY_KILL_SWITCH" },
+    });
+    const t = window.setTimeout(() => setMounted(false), TEARDOWN_BUDGET_MS);
+    return () => window.clearTimeout(t);
+  }, [killReason]);
 
   useEffect(() => {
     const postReply = (id: string | number, payload: { result?: unknown; error?: { code: number; message: string } }) => {
-      iframeRef.current?.contentWindow?.postMessage({ jsonrpc: "2.0", id, ...payload }, proxyOrigin);
+      if (killedRef.current) return; // 0 доставок результатов после Kill-Switch (в т.ч. после await)
+      postToView({ jsonrpc: "2.0", id, ...payload });
     };
 
     const handleMessage = async (event: MessageEvent) => {
-      // 1. Строгая верификация источника И origin прокси-субдомена (*.apps.aifina.ru)
-      if (event.source !== iframeRef.current?.contentWindow) return;
-      if (event.origin !== proxyOrigin) return;
+      // 1. Пиннинг канала: только наш contentWindow и только опаковый origin (sandbox сохранён)
+      if (killedRef.current) return;
+      if (event.source === null || event.source !== iframeRef.current?.contentWindow) return;
+      if (event.origin !== "null") return; // конкретный origin => фрейм потерял sandbox => отказ
 
-      const msg = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+      let msg: { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
+      try {
+        msg = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+      } catch {
+        return; // битый JSON: молча отбрасываем (нет валидного id для -32700)
+      }
       if (!msg || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return;
+      if (msg.id !== undefined && msg.id !== null && typeof msg.id !== "string" && typeof msg.id !== "number") return;
 
       const hasId = msg.id !== undefined && msg.id !== null;
+      const id = msg.id as string | number;
       const params = (msg.params ?? {}) as Record<string, unknown>;
 
       // 2. Жёсткий бан ui/message (-32601)
       if (msg.method === "ui/message") {
-        if (hasId) postReply(msg.id, { error: { code: -32601, message: "Method ui/message is disabled by security policy" } });
+        if (hasId) postReply(id, { error: { code: -32601, message: "Method ui/message is disabled by security policy" } });
         return;
       }
 
       // 3. Жёсткий бан org_id / tenant_id (-32602)
       if (containsForbiddenTenantKey(params)) {
-        if (hasId) postReply(msg.id, { error: { code: -32602, message: "Forbidden tenant/org boundary parameter" } });
+        if (hasId) postReply(id, { error: { code: -32602, message: "Forbidden tenant/org boundary parameter" } });
         return;
       }
 
       switch (msg.method) {
         case "ui/initialize": {
           if (!hasId) return;
-          postReply(msg.id, {
+          postReply(id, {
             result: {
               protocolVersion: "2026-01-26",
               hostInfo: { name: "aifina-web", version: "2.0.0" },
@@ -239,29 +278,41 @@ export const AfIframeSandboxHost: React.FC<AfIframeSandboxHostProps> = ({
         case "tools/call": {
           if (!hasId) return;
           if (!initializedRef.current) {
-            postReply(msg.id, { error: { code: -32001, message: "Bridge not initialized" } });
+            postReply(id, { error: { code: -32001, message: "Bridge not initialized" } });
             return;
           }
           const toolName = String(params.name ?? "");
           if (!ALLOWED_TOOL_NAMES.has(toolName)) {
-            postReply(msg.id, { error: { code: -32601, message: `Tool not allowed: ${toolName}` } });
+            // Схема: params.name вне enum -> Invalid params (метод tools/call существует)
+            postReply(id, { error: { code: -32602, message: `Tool not allowed: ${toolName}` } });
             return;
           }
           const args = (params.arguments ?? {}) as Record<string, unknown>;
           if (containsForbiddenTenantKey(args)) {
-            postReply(msg.id, { error: { code: -32602, message: "Forbidden tenant/org parameter in arguments" } });
+            postReply(id, { error: { code: -32602, message: "Forbidden tenant/org parameter in arguments" } });
+            return;
+          }
+          if (
+            toolName === "aifina.command" &&
+            (typeof args.idempotencyKey !== "string" || !IDEMPOTENCY_KEY_RE.test(args.idempotencyKey))
+          ) {
+            postReply(id, { error: { code: -32602, message: "aifina.command requires idempotencyKey ^[\\x21-\\x7E]{16,128}$" } });
             return;
           }
           try {
             const result = await onToolCall(toolName as "aifina.query" | "aifina.command", args);
-            postReply(msg.id, { result });
+            postReply(id, { result });
           } catch (e) {
-            postReply(msg.id, { error: { code: -32003, message: e instanceof Error ? e.message : "Tool call denied" } });
+            postReply(id, { error: { code: -32003, message: e instanceof Error ? e.message : "Tool call denied" } });
           }
           return;
         }
         case "aifina/capability/mint": {
-          if (!hasId || !initializedRef.current) return;
+          if (!hasId) return;
+          if (!initializedRef.current) {
+            postReply(id, { error: { code: -32001, message: "Bridge not initialized" } });
+            return;
+          }
           const scopes = Array.isArray(params.scopes) ? (params.scopes as string[]) : [];
           const ttl = Number(params.ttlSeconds);
           if (
@@ -272,26 +323,38 @@ export const AfIframeSandboxHost: React.FC<AfIframeSandboxHostProps> = ({
             ttl < 15 ||
             ttl > 300
           ) {
-            postReply(msg.id, { error: { code: -32602, message: "Invalid capability scopes or ttlSeconds (15..300)" } });
+            postReply(id, { error: { code: -32602, message: "Invalid capability scopes or ttlSeconds (15..300)" } });
             return;
           }
-          const minted = await onMintCapability(scopes, ttl);
-          postReply(msg.id, { result: minted });
+          try {
+            const minted = await onMintCapability(scopes, ttl);
+            postReply(id, { result: minted });
+          } catch (e) {
+            postReply(id, { error: { code: -32003, message: e instanceof Error ? e.message : "Capability mint denied" } });
+          }
           return;
         }
         case "ui/open-link": {
-          if (!hasId || !initializedRef.current) return;
-          const url = String(params.url ?? "");
-          if (!HTTPS_URL_RE.test(url) || url.length > 2048) {
-            postReply(msg.id, { error: { code: -32602, message: "Only https:// URLs <= 2048 chars are permitted" } });
+          if (!hasId) return;
+          if (!initializedRef.current) {
+            postReply(id, { error: { code: -32001, message: "Bridge not initialized" } });
             return;
           }
-          await onOpenLink(url);
-          postReply(msg.id, { result: {} });
+          const url = String(params.url ?? "");
+          if (!HTTPS_URL_RE.test(url) || url.length > 2048) {
+            postReply(id, { error: { code: -32602, message: "Only https:// URLs <= 2048 chars are permitted" } });
+            return;
+          }
+          try {
+            await onOpenLink(url);
+            postReply(id, { result: {} });
+          } catch (e) {
+            postReply(id, { error: { code: -32003, message: e instanceof Error ? e.message : "Link denied" } });
+          }
           return;
         }
         default: {
-          if (hasId) postReply(msg.id, { error: { code: -32601, message: `Unknown method: ${msg.method}` } });
+          if (hasId) postReply(id, { error: { code: -32601, message: `Unknown method: ${String(msg.method)}` } });
         }
       }
     };
@@ -301,9 +364,9 @@ export const AfIframeSandboxHost: React.FC<AfIframeSandboxHostProps> = ({
       window.removeEventListener("message", handleMessage);
       if (resizeTimerRef.current !== null) window.clearTimeout(resizeTimerRef.current);
     };
-  }, [maxHeightPx, onFocusExit, onMintCapability, onOpenLink, onToolCall, proxyOrigin]);
+  }, [maxHeightPx, onFocusExit, onMintCapability, onOpenLink, onToolCall]);
 
-  if (killed) return null;
+  if (!mounted) return null;
 
   return (
     <div style={{ overflow: "hidden", isolation: "isolate", contain: "strict", height: `${slotHeight}px` }}>
@@ -383,6 +446,8 @@ const String kFocusSentinelUserScript = r'''
     const el = target === 'last' ? list[list.length - 1] : list[0];
     (el || document.body)?.focus();
   };
+  // Host -> View доставка запросов/уведомлений (ui/resource-teardown, tool-input, focus-enter ...)
+  window.__afBridgeDeliver = (msg) => window.dispatchEvent(new MessageEvent('message', { data: msg }));
 })();
 ''';
 
@@ -418,17 +483,24 @@ enum WindowsWebViewPowerState { activeVisible, windowMinimizedLowMem, slotHidden
 
 class AfWebViewSlotController {
   AfWebViewSlotController({
+    required this.expectedOrigin,
     required this.onResizeApplied,
     required this.onFocusExit,
     required this.onCapabilityMint,
+    required this.onToolCall,
   });
 
+  /// Единственный допустимый origin моста: `aifina-ext://<ext-hash>` (Win/macOS/Linux/iOS)
+  /// или `https://aifina-ext.invalid` (Android `WebViewAssetLoader`).
+  final String expectedOrigin;
   final void Function(double clampedHeight) onResizeApplied;
   final void Function(String direction) onFocusExit;
   final Future<Map<String, dynamic>> Function(List<String> scopes, int ttlSeconds) onCapabilityMint;
+  final Future<Object?> Function(String name, Map<String, dynamic> arguments) onToolCall;
 
   Timer? _resizeDebounce;
   bool _initialized = false;
+  bool _killed = false;
   WindowsWebViewPowerState _winPowerState = WindowsWebViewPowerState.activeVisible;
   InAppWebViewController? _controller;
 
@@ -439,11 +511,29 @@ class AfWebViewSlotController {
     await _controller?.evaluateJavascript(source: "window.__afFocusEnter?.('$target');");
   }
 
-  Future<Map<String, dynamic>?> handleIncomingRpc(String rawJson, {double maxHeight = 640}) async {
-    final decoded = jsonDecode(rawJson);
+  /// Вызывается из `addJavaScriptHandler(handlerName: 'afAppBridge', ...)` с данными вызова
+  /// (`JavaScriptHandlerFunctionData.origin` / `.isMainFrame`): иначе любой вложенный фрейм или
+  /// сторонняя страница после навигации получит доступ к мосту. Навигации вне `expectedOrigin`
+  /// дополнительно отменяются в `shouldOverrideUrlLoading` (`NavigationActionPolicy.CANCEL`),
+  /// а `kFocusSentinelUserScript` инжектируется с `forMainFrameOnly: true`.
+  Future<Map<String, dynamic>?> handleIncomingRpc(
+    String rawJson, {
+    required String origin,
+    required bool isMainFrame,
+    double maxHeight = 640,
+  }) async {
+    if (_killed || !isMainFrame || origin != expectedOrigin) return null;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(rawJson);
+    } on FormatException {
+      return null;
+    }
     if (decoded is! Map<String, dynamic> || decoded['jsonrpc'] != '2.0') return null;
-    final method = decoded['method'] as String?;
+    final method = decoded['method'];
+    if (method is! String) return null;
     final id = decoded['id'];
+    if (id != null && id is! String && id is! int) return null;
     final params = (decoded['params'] is Map<String, dynamic>)
         ? decoded['params'] as Map<String, dynamic>
         : const <String, dynamic>{};
@@ -468,10 +558,12 @@ class AfWebViewSlotController {
           },
         };
       case 'ui/notifications/initialized':
+        if (id != null) return null; // уведомление: id запрещён схемой
         _initialized = true;
         return null;
       case 'ui/notifications/size-changed':
-        final h = (params['height'] as num?)?.toDouble();
+        final rawH = params['height'];
+        final h = rawH is num ? rawH.toDouble() : null;
         if (h != null && h >= 64) {
           _resizeDebounce?.cancel();
           _resizeDebounce = Timer(kResizeDebounce, () {
@@ -483,6 +575,28 @@ class AfWebViewSlotController {
         final dir = params['direction'];
         if (dir == 'forward' || dir == 'backward') onFocusExit(dir as String);
         return null;
+      case 'tools/call':
+        if (id == null) return null;
+        if (!_initialized) return _rpcErr(id, -32001, 'Bridge not initialized');
+        final name = params['name'];
+        final args = params['arguments'];
+        if (name != 'aifina.query' && name != 'aifina.command') {
+          return _rpcErr(id, -32602, 'Tool not allowed: $name');
+        }
+        if (args is! Map<String, dynamic> || AfWebViewBridgeValidator.hasForbiddenTenantKey(args)) {
+          return _rpcErr(id, -32602, 'Invalid or forbidden tool arguments');
+        }
+        final idem = args['idempotencyKey'];
+        if (name == 'aifina.command' &&
+            (idem is! String || !RegExp(r'^[\x21-\x7E]{16,128}$').hasMatch(idem))) {
+          return _rpcErr(id, -32602, 'aifina.command requires idempotencyKey');
+        }
+        try {
+          final result = await onToolCall(name as String, args);
+          return _killed ? null : {'jsonrpc': '2.0', 'id': id, 'result': result};
+        } on Object catch (e) {
+          return _killed ? null : _rpcErr(id, -32003, 'Tool call denied: $e');
+        }
       case 'aifina/capability/mint':
         if (id == null || !_initialized) return id == null ? null : _rpcErr(id, -32001, 'Not initialized');
         final scopes = (params['scopes'] as List?)?.whereType<String>().toList() ?? const [];
@@ -492,7 +606,7 @@ class AfWebViewSlotController {
           return _rpcErr(id, -32602, 'Invalid capability scopes or ttlSeconds');
         }
         final minted = await onCapabilityMint(scopes, ttl);
-        return {'jsonrpc': '2.0', 'id': id, 'result': minted};
+        return _killed ? null : {'jsonrpc': '2.0', 'id': id, 'result': minted};
       default:
         return id == null ? null : _rpcErr(id, -32601, 'Unknown method: $method');
     }
@@ -512,8 +626,22 @@ class AfWebViewSlotController {
     _winPowerState = WindowsWebViewPowerState.windowMinimizedLowMem;
   }
 
-  Future<void> teardownOnKillSwitch() async {
+  /// Барьер 4: `securityRevoked == true` -> немедленный `about:blank` без ожидания View;
+  /// иначе `ui/resource-teardown` + бюджет `200 ms`, затем `about:blank`. После вызова мост мёртв.
+  Future<void> teardownOnKillSwitch({required bool securityRevoked}) async {
+    _killed = true;
+    _initialized = false;
     _resizeDebounce?.cancel();
+    if (!securityRevoked) {
+      final msg = jsonEncode({
+        'jsonrpc': '2.0',
+        'id': 'teardown-${DateTime.now().millisecondsSinceEpoch}',
+        'method': 'ui/resource-teardown',
+        'params': {'reason': 'PARKED_BY_KILL_SWITCH'},
+      });
+      await _controller?.evaluateJavascript(source: 'window.__afBridgeDeliver?.($msg);');
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
     await _controller?.loadUrl(urlRequest: URLRequest(url: WebUri('about:blank')));
   }
 
@@ -609,10 +737,26 @@ pub enum PluginSlotState {
         runtime_flag: Arc<AtomicU8>,
         in_flight: Arc<AtomicU32>,
     },
+    /// `runtime_flag`/`in_flight` СОХРАНЯЮТСЯ: иначе дренаж невозможен, а эскалация
+    /// `ADMIN_PARK -> SECURITY_REVOKED` не сможет выставить `HardRevoked` дорабатывающим вызовам.
     ParkedByKillSwitch {
         generation: u64,
         reason: KillReason,
+        runtime_flag: Arc<AtomicU8>,
+        in_flight: Arc<AtomicU32>,
     },
+}
+
+pub const FLAG_ACTIVE: u8 = 0;
+pub const FLAG_DRAINING: u8 = 1;
+pub const FLAG_HARD_REVOKED: u8 = 2;
+
+/// Результат `trip()`: `generation` пишется в `plg_module_epoch` (см. ниже), `in_flight` — для дренажа.
+#[derive(Debug, Clone)]
+pub struct TripOutcome {
+    pub generation: u64,
+    pub effective_reason: KillReason,
+    pub in_flight: Arc<AtomicU32>,
 }
 
 pub struct InFlightGuard {
@@ -649,6 +793,9 @@ impl FourBarrierKillSwitchCoordinator {
 
     /// Барьер 1 (< 50 ns lock-free): проверяется в `aifina-api` СТРОГО ПОСЛЕ `IdempotencyReplayProbe`!
     /// Для `ADMIN_PARK`/`COMPAT_GATE` уже идущие транзакции докатываются по `InFlightGuard`.
+    /// Паттерн Деккера (`fetch_add(in_flight) -> load(flag)` vs `store(flag) -> load(in_flight)` в дренаже)
+    /// КОРРЕКТЕН ТОЛЬКО при `SeqCst` на обеих сторонах: при `AcqRel/Acquire` оба потока могут
+    /// не увидеть друг друга (вызов стартует, а дренаж видит `in_flight == 0`) => частичный хук.
     pub fn acquire_in_flight(&self, module_id: &str) -> Result<(InFlightGuard, Arc<AtomicU8>, u64), KillReason> {
         let snap = self.snapshot.load();
         match snap.slots.get(module_id) {
@@ -658,47 +805,92 @@ impl FourBarrierKillSwitchCoordinator {
                 in_flight,
                 ..
             }) => {
-                in_flight.fetch_add(1, Ordering::AcqRel);
+                in_flight.fetch_add(1, Ordering::SeqCst);
                 let guard = InFlightGuard {
                     counter: Arc::clone(in_flight),
                 };
-                if runtime_flag.load(Ordering::Acquire) != 0 {
-                    return Err(KillReason::AdminPark);
+                match runtime_flag.load(Ordering::SeqCst) {
+                    FLAG_ACTIVE => Ok((guard, Arc::clone(runtime_flag), *generation)),
+                    // guard дропается -> in_flight--; SECURITY_REVOKED обязан оставаться non-retryable!
+                    FLAG_HARD_REVOKED => Err(KillReason::SecurityRevoked),
+                    _ => Err(match self.snapshot.load().slots.get(module_id) {
+                        Some(PluginSlotState::ParkedByKillSwitch { reason, .. }) => *reason,
+                        _ => KillReason::AdminPark,
+                    }),
                 }
-                Ok((guard, Arc::clone(runtime_flag), *generation))
             }
             Some(PluginSlotState::ParkedByKillSwitch { reason, .. }) => Err(*reason),
             None => Err(KillReason::AdminPark),
         }
     }
 
-    /// Атомарное срабатывание Kill-Switch (< 5 ms по кластеру, < 1 ms локально).
-    pub fn trip(&self, module_id: &str, reason: KillReason) -> u64 {
+    /// Атомарное срабатывание Kill-Switch (`< 5 ms` локально, `<= 1 s` по кластеру под защитой БД-фенсинга).
+    /// `generation` слота = ПО-МОДУЛЬНАЯ `plg_module_epoch.generation` (именно её читает GUC `axioma.module_epochs`),
+    /// а НЕ глобальный `epoch_seq`. Причина никогда не понижается (`SECURITY_REVOKED` липкий).
+    pub fn trip(&self, module_id: &str, reason: KillReason) -> Option<TripOutcome> {
         let new_epoch = self.epoch_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let current = self.snapshot.load();
-        if let Some(PluginSlotState::Active { runtime_flag, .. }) = current.slots.get(module_id) {
-            // Барьер 3: для SECURITY_REVOKED мгновенно ставим HardRevoked (=2) -> Wasmtime <= 2 ms / SIGKILL bwrap
-            let flag_val = if reason == KillReason::SecurityRevoked { 2 } else { 1 };
-            runtime_flag.store(flag_val, Ordering::Release);
-        }
-
+        let mut outcome: Option<TripOutcome> = None;
         self.snapshot.rcu(|old| {
+            let (generation, prev_reason, runtime_flag, in_flight) = match old.slots.get(module_id) {
+                Some(PluginSlotState::Active { generation, runtime_flag, in_flight, .. }) => {
+                    (*generation, None, Arc::clone(runtime_flag), Arc::clone(in_flight))
+                }
+                Some(PluginSlotState::ParkedByKillSwitch { generation, reason, runtime_flag, in_flight }) => {
+                    (*generation, Some(*reason), Arc::clone(runtime_flag), Arc::clone(in_flight))
+                }
+                None => {
+                    outcome = None;
+                    return Arc::clone(old);
+                }
+            };
+            let effective_reason = if reason == KillReason::SecurityRevoked
+                || prev_reason == Some(KillReason::SecurityRevoked)
+            {
+                KillReason::SecurityRevoked
+            } else {
+                reason
+            };
+            let next_generation = generation + 1;
             let mut next = old.slots.clone();
             next.insert(
                 module_id.to_owned(),
                 PluginSlotState::ParkedByKillSwitch {
-                    generation: new_epoch,
-                    reason,
+                    generation: next_generation,
+                    reason: effective_reason,
+                    runtime_flag,
+                    in_flight: Arc::clone(&in_flight),
                 },
             );
+            outcome = Some(TripOutcome { generation: next_generation, effective_reason, in_flight });
             Arc::new(PluginEpochSnapshot {
-                global_epoch: new_epoch,
+                global_epoch: old.global_epoch.max(new_epoch), // монотонно при гонке trip() разных модулей
                 slots: next,
             })
         });
-        new_epoch
+        // Барьер 3: fetch_max — идемпотентно и без понижения HardRevoked(2) -> Draining(1).
+        if let Some(out) = &outcome {
+            if let Some(PluginSlotState::ParkedByKillSwitch { runtime_flag, .. }) = self.snapshot.load().slots.get(module_id) {
+                let flag_val = if out.effective_reason == KillReason::SecurityRevoked { FLAG_HARD_REVOKED } else { FLAG_DRAINING };
+                runtime_flag.fetch_max(flag_val, Ordering::SeqCst);
+            }
+        }
+        outcome
+    }
+
+    /// Дренаж Барьера 2 (`<= 15 ms` для `ADMIN_PARK`/`COMPAT_GATE`): `true`, когда все `InFlightGuard` отпущены.
+    pub fn is_drained(outcome: &TripOutcome) -> bool {
+        outcome.in_flight.load(Ordering::SeqCst) == 0
     }
 }
+
+// Порядок синхронизации RAM <-> БД (fail-closed, идемпотентно по кластеру):
+// 1) `trip()` в RAM (Барьеры 1 и 3 закрыты сразу); 2) отдельная транзакция
+//    PG:     UPDATE plg_module_epoch SET generation = GREATEST(generation, $2), state = $3, reason = $4, updated_at_ms = $5
+//            WHERE module_id = $1 RETURNING generation
+//    SQLite: ... SET generation = max(generation, ?2) ... RETURNING generation
+//    (узлы, получившие один и тот же TUF-отзыв, сходятся к одной generation; `state` для SECURITY_REVOKED не понижается);
+// 3) если RETURNING generation > RAM generation — принять БД-значение в снимок; при ошибке БД снимок НИКОГДА
+//    не откатывается в Active (ретрай записи), а расхождение крыто триггерами `plg_*` на других узлах.
 
 /// Apps 2B Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature` v1,<b64>)
 /// с бесшовной ротацией секретов (список активных ключей) и окном анти-replay 300 с.
@@ -726,8 +918,8 @@ pub fn verify_standard_webhook(
     signature_header: &str,
     active_secrets: &[&[u8]],
 ) -> bool {
-    if (now_sec - timestamp_sec).abs() > 300 {
-        return false;
+    if now_sec.abs_diff(timestamp_sec) > 300 {
+        return false; // abs_diff: 0 паники/wrap на атакующем `webhook-timestamp = i64::MIN`
     }
     for secret in active_secrets {
         if let Ok(expected) = sign_standard_webhook(webhook_id, timestamp_sec, payload_jcs, secret) {
@@ -757,6 +949,12 @@ pub struct Apps2bCircuitBreaker {
     cooldown_dur: Duration,
     min_samples: usize,
     error_pct_threshold: usize,
+}
+
+impl Default for Apps2bCircuitBreaker {
+    fn default() -> Self {
+        Self::new() // clippy::new_without_default при -D warnings
+    }
 }
 
 impl Apps2bCircuitBreaker {

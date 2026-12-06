@@ -296,11 +296,13 @@ ALTER TABLE fin_journal_line SET (
 
 -- =============================================================================
 -- 4. 16-Stripe шардированные инкрементальные бакеты rpt_* (против lock contention)
---    stripe = abs(hashtextextended(entry_id, 0)) & 15
+--    stripe = (hashtextextended(entry_id, 0) & 15)::SMALLINT
+--    (НЕ abs(...): abs(-9223372036854775808) -> ERROR bigint out of range; побитовое & 15
+--     над дополнительным кодом всегда даёт 0..15 и идентично Rust `(h as u64 & 15) as i16`)
 -- =============================================================================
 CREATE TABLE rpt_account_month_bucket (
     org_id              TEXT COLLATE "C" NOT NULL,
-    book_id             TEXT COLLATE "C" NOT NULL,
+    book_code           TEXT COLLATE "C" NOT NULL,
     period_month        TEXT COLLATE "C" NOT NULL CHECK (period_month ~ '^[0-9]{4}-[0-9]{2}-01$'),
     account_id          TEXT COLLATE "C" NOT NULL,
     currency_code       TEXT COLLATE "C" NOT NULL,
@@ -314,18 +316,18 @@ CREATE TABLE rpt_account_month_bucket (
     sensitive_line_cnt  BIGINT           NOT NULL DEFAULT 0,
     min_policy_epoch    BIGINT           NOT NULL DEFAULT 1,
     updated_at_ms       BIGINT           NOT NULL,
-    PRIMARY KEY (org_id, book_id, period_month, account_id, currency_code, dept_id, stripe)
+    PRIMARY KEY (org_id, book_code, period_month, account_id, currency_code, dept_id, stripe)
 ) WITH (fillfactor = 80, autovacuum_parallel_workers = 2, autovacuum_vacuum_scale_factor = 0.05);
 
 CREATE INDEX idx_rpt_account_month_bucket_osv
-    ON rpt_account_month_bucket (org_id, book_id, account_id, period_month)
+    ON rpt_account_month_bucket (org_id, book_code, account_id, period_month)
     INCLUDE (currency_code, dept_id, debit_minor, credit_minor, nu_debit_minor, nu_credit_minor,
              line_count, sensitive_line_cnt, min_policy_epoch);
 
 -- Шахматка: питается СТРОГО из fin_journal_corr_pair (0 N:M эвристики!)
 CREATE TABLE rpt_chess_month_bucket (
     org_id              TEXT COLLATE "C" NOT NULL,
-    book_id             TEXT COLLATE "C" NOT NULL,
+    book_code           TEXT COLLATE "C" NOT NULL,
     period_month        TEXT COLLATE "C" NOT NULL CHECK (period_month ~ '^[0-9]{4}-[0-9]{2}-01$'),
     account_id          TEXT COLLATE "C" NOT NULL,
     corr_account_id     TEXT COLLATE "C" NOT NULL,
@@ -337,14 +339,14 @@ CREATE TABLE rpt_chess_month_bucket (
     credit_minor        BIGINT           NOT NULL DEFAULT 0,
     sensitive_line_cnt  BIGINT           NOT NULL DEFAULT 0,
     min_policy_epoch    BIGINT           NOT NULL DEFAULT 1,
-    PRIMARY KEY (org_id, book_id, period_month, account_id, corr_account_id,
+    PRIMARY KEY (org_id, book_code, period_month, account_id, corr_account_id,
                  currency_code, dept_id, is_internal_reclass, stripe)
 ) WITH (fillfactor = 80);
 
 -- Контрибьюторный срез только для чувствительных/защищённых счетов (2-leg k>=3 & <=50%)
 CREATE TABLE rpt_contributor_month_bucket (
     org_id              TEXT COLLATE "C" NOT NULL,
-    book_id             TEXT COLLATE "C" NOT NULL,
+    book_code           TEXT COLLATE "C" NOT NULL,
     period_month        TEXT COLLATE "C" NOT NULL CHECK (period_month ~ '^[0-9]{4}-[0-9]{2}-01$'),
     account_id          TEXT COLLATE "C" NOT NULL,
     currency_code       TEXT COLLATE "C" NOT NULL,
@@ -354,36 +356,99 @@ CREATE TABLE rpt_contributor_month_bucket (
     debit_minor         BIGINT           NOT NULL DEFAULT 0,
     credit_minor        BIGINT           NOT NULL DEFAULT 0,
     min_policy_epoch    BIGINT           NOT NULL DEFAULT 1,
-    PRIMARY KEY (org_id, book_id, period_month, account_id, currency_code, dept_id, contributor_id)
+    PRIMARY KEY (org_id, book_code, period_month, account_id, currency_code, dept_id, contributor_id)
 ) WITH (fillfactor = 85);
 
 -- Очередь отложенных дельт (для массового импорта > 10 000 строк без row-lock contention)
 CREATE TABLE rpt_bucket_delta (
     org_id              TEXT COLLATE "C" NOT NULL,
     delta_id            BIGINT           GENERATED ALWAYS AS IDENTITY,
-    book_id             TEXT COLLATE "C" NOT NULL,
+    book_code           TEXT COLLATE "C" NOT NULL,
     entry_id            TEXT COLLATE "C" NOT NULL,
+    source_id           TEXT COLLATE "C" NOT NULL, -- PrefixedUlid строки fin_journal_line ИЛИ fin_journal_corr_pair (1 дельта = 1 источник)
     period_month        TEXT COLLATE "C" NOT NULL CHECK (period_month ~ '^[0-9]{4}-[0-9]{2}-01$'),
     account_id          TEXT COLLATE "C" NOT NULL,
-    corr_account_id     TEXT COLLATE "C" NOT NULL DEFAULT '_',
+    corr_account_id     TEXT COLLATE "C" NOT NULL DEFAULT '_', -- '_' = дельта строки (-> account bucket), иначе пары (-> chess bucket)
     currency_code       TEXT COLLATE "C" NOT NULL,
     dept_id             TEXT COLLATE "C" NOT NULL DEFAULT '_',
     debit_minor         BIGINT           NOT NULL,
     credit_minor        BIGINT           NOT NULL,
+    nu_debit_minor      BIGINT           NOT NULL DEFAULT 0, -- без НУ-колонок слой NU в бакетах не компактируем
+    nu_credit_minor     BIGINT           NOT NULL DEFAULT 0,
     is_sensitive        BOOLEAN          NOT NULL DEFAULT FALSE,
     is_internal_reclass BOOLEAN          NOT NULL DEFAULT FALSE,
     commit_xid          xid8             NOT NULL DEFAULT pg_current_xact_id(),
-    entry_jcs_sha256    BYTEA            NOT NULL, -- 32 байта для коммутативного XOR-хеша
+    -- sha256(source_id || '|' || canonical_jcs(source_row)), 32 байта. Хеш ПО ИСТОЧНИКУ, не по entry:
+    -- несколько дельт одной проводки с общим entry-хешем взаимно гасились бы в XOR (x ^ x = 0).
+    entry_jcs_sha256    BYTEA            NOT NULL CHECK (octet_length(entry_jcs_sha256) = 32),
     compacted           BOOLEAN          NOT NULL DEFAULT FALSE,
     min_policy_epoch    BIGINT           NOT NULL DEFAULT 1,
-    PRIMARY KEY (org_id, delta_id)
+    PRIMARY KEY (org_id, delta_id),
+    UNIQUE (org_id, source_id) -- идемпотентность: повтор Ledger::post не удваивает бакет и XOR-хеш
 );
 
 CREATE INDEX idx_rpt_bucket_delta_uncompacted
-    ON rpt_bucket_delta (org_id, book_id, period_month, account_id)
-    INCLUDE (corr_account_id, currency_code, dept_id, debit_minor, credit_minor,
+    ON rpt_bucket_delta (org_id, book_code, period_month, account_id)
+    INCLUDE (corr_account_id, currency_code, dept_id, debit_minor, credit_minor, nu_debit_minor, nu_credit_minor,
              is_sensitive, is_internal_reclass, commit_xid, min_policy_epoch)
     WHERE NOT compacted;
+
+-- Компакция RollupDeltaProjector: ОДНА TX `READ COMMITTED` под pg_advisory_xact_lock(org),
+-- GUC axioma.dept_scope = '*' (иначе dept-RLS скроет дельты чужих подразделений от воркера).
+-- (1) commit_xid < xmin снимка => все такие TX завершены (gapless); (2) пред-агрегация GROUP BY PK
+-- ОБЯЗАТЕЛЬНА: дубли PK в одном INSERT ... ON CONFLICT DO UPDATE дают
+-- ERROR 21000 "command cannot affect row a second time"; (3) ORDER BY PK = детерминированный
+-- порядок row-lock (0 `40P01` даже при параллельном ручном REPAIR-воркере).
+WITH batch AS (
+    SELECT delta_id FROM rpt_bucket_delta
+    WHERE org_id = (SELECT axioma.require_org_id()) AND NOT compacted
+      AND commit_xid < pg_snapshot_xmin(pg_current_snapshot())
+    ORDER BY delta_id
+    LIMIT 10000
+    FOR UPDATE
+),
+marked AS (
+    UPDATE rpt_bucket_delta d SET compacted = TRUE
+    FROM batch b
+    WHERE d.org_id = (SELECT axioma.require_org_id()) AND d.delta_id = b.delta_id
+    RETURNING d.*
+),
+chess AS (
+    INSERT INTO rpt_chess_month_bucket AS t (org_id, book_code, period_month, account_id, corr_account_id,
+        currency_code, dept_id, is_internal_reclass, stripe, debit_minor, credit_minor, sensitive_line_cnt, min_policy_epoch)
+    SELECT org_id, book_code, period_month, account_id, corr_account_id, currency_code, dept_id, is_internal_reclass,
+           (hashtextextended(entry_id, 0) & 15)::SMALLINT,
+           SUM(debit_minor), SUM(credit_minor), COUNT(*) FILTER (WHERE is_sensitive), MAX(min_policy_epoch)
+    FROM marked WHERE corr_account_id <> '_'
+    GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9
+    ORDER BY 1, 2, 3, 4, 5, 6, 7, 8, 9
+    ON CONFLICT (org_id, book_code, period_month, account_id, corr_account_id, currency_code, dept_id, is_internal_reclass, stripe)
+    DO UPDATE SET debit_minor        = t.debit_minor + EXCLUDED.debit_minor,
+                  credit_minor       = t.credit_minor + EXCLUDED.credit_minor,
+                  sensitive_line_cnt = t.sensitive_line_cnt + EXCLUDED.sensitive_line_cnt,
+                  min_policy_epoch   = GREATEST(t.min_policy_epoch, EXCLUDED.min_policy_epoch)
+    RETURNING 1
+)
+INSERT INTO rpt_account_month_bucket AS t (org_id, book_code, period_month, account_id, currency_code, dept_id, stripe,
+    debit_minor, credit_minor, nu_debit_minor, nu_credit_minor, line_count, sensitive_line_cnt, min_policy_epoch, updated_at_ms)
+SELECT org_id, book_code, period_month, account_id, currency_code, dept_id,
+       (hashtextextended(entry_id, 0) & 15)::SMALLINT,
+       SUM(debit_minor), SUM(credit_minor), SUM(nu_debit_minor), SUM(nu_credit_minor),
+       COUNT(*), COUNT(*) FILTER (WHERE is_sensitive), MAX(min_policy_epoch), $1::BIGINT /* now_ms */
+FROM marked WHERE corr_account_id = '_'
+GROUP BY 1, 2, 3, 4, 5, 6, 7
+ORDER BY 1, 2, 3, 4, 5, 6, 7
+ON CONFLICT (org_id, book_code, period_month, account_id, currency_code, dept_id, stripe)
+DO UPDATE SET debit_minor        = t.debit_minor + EXCLUDED.debit_minor,
+              credit_minor       = t.credit_minor + EXCLUDED.credit_minor,
+              nu_debit_minor     = t.nu_debit_minor + EXCLUDED.nu_debit_minor,
+              nu_credit_minor    = t.nu_credit_minor + EXCLUDED.nu_credit_minor,
+              line_count         = t.line_count + EXCLUDED.line_count,
+              sensitive_line_cnt = t.sensitive_line_cnt + EXCLUDED.sensitive_line_cnt,
+              min_policy_epoch   = GREATEST(t.min_policy_epoch, EXCLUDED.min_policy_epoch), -- fail-closed
+              updated_at_ms      = EXCLUDED.updated_at_ms;
+-- В той же TX: XOR-аккумулятор rpt_rollup_watermark ^= entry_jcs_sha256 по КАЖДОЙ строке `marked`
+-- (тот же набор delta_id) — бакеты, флаг compacted и дайджест фиксируются атомарно.
 
 -- Универсальный справочник маппинга счетов в строки отчётности (заполняется packs/<iso>, 0 хардкода в ядре!)
 CREATE TABLE rpt_statement_line_map (
@@ -470,6 +535,29 @@ CREATE POLICY p_rls_fjl_dept_restrictive ON fin_journal_line
         OR direction_id IS NULL
         OR direction_id = ANY ((SELECT axioma.current_dept_scope()))
     );
+
+-- ЗЕРКАЛЬНАЯ dept-политика на бакетах/дельтах: без неё Lambda Tail Merge складывает бакеты ВСЕХ
+-- подразделений с dept-отфильтрованным хвостом fin_journal_line (утечка + нарушение INV-SEM-1).
+-- dept_id = '_' соответствует direction_id IS NULL хвоста (COALESCE(direction_id, '_')).
+DO $$
+DECLARE
+    tbl TEXT;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY[
+        'rpt_account_month_bucket', 'rpt_chess_month_bucket',
+        'rpt_contributor_month_bucket', 'rpt_bucket_delta'
+    ] LOOP
+        EXECUTE format($p$
+            CREATE POLICY p_rls_%1$s_dept_restrictive ON %1$I
+                AS RESTRICTIVE FOR SELECT TO axioma_app, aifina_analytics_ro
+                USING (
+                    (SELECT axioma.current_dept_scope()) IS NULL
+                    OR dept_id = '_'
+                    OR dept_id = ANY ((SELECT axioma.current_dept_scope()))
+                );
+        $p$, tbl);
+    END LOOP;
+END $$;
 ```
 
 ### 2.2 SQLite `>= 3.54.1` `STRICT, WITHOUT ROWID` DDL и понижение `ROLLUP/CUBE`
@@ -479,7 +567,7 @@ CREATE POLICY p_rls_fjl_dept_restrictive ON fin_journal_line
 ```sql
 CREATE TABLE rpt_account_month_bucket (
     org_id              TEXT    NOT NULL,
-    book_id             TEXT    NOT NULL,
+    book_code           TEXT    NOT NULL,
     period_month        TEXT    NOT NULL,
     account_id          TEXT    NOT NULL,
     currency_code       TEXT    NOT NULL,
@@ -492,17 +580,17 @@ CREATE TABLE rpt_account_month_bucket (
     line_count          INTEGER NOT NULL DEFAULT 0,
     sensitive_line_cnt  INTEGER NOT NULL DEFAULT 0,
     updated_at_ms       INTEGER NOT NULL,
-    PRIMARY KEY (org_id, book_id, period_month, account_id, currency_code, dept_id, stripe)
+    PRIMARY KEY (org_id, book_code, period_month, account_id, currency_code, dept_id, stripe)
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX idx_sq_rpt_amb_osv_cov ON rpt_account_month_bucket (
-    org_id, book_id, account_id, period_month, currency_code, dept_id,
+    org_id, book_code, account_id, period_month, currency_code, dept_id,
     debit_minor, credit_minor, nu_debit_minor, nu_credit_minor, sensitive_line_cnt
 );
 
 CREATE TABLE rpt_contributor_month_bucket (
     org_id              TEXT    NOT NULL,
-    book_id             TEXT    NOT NULL,
+    book_code           TEXT    NOT NULL,
     period_month        TEXT    NOT NULL,
     account_id          TEXT    NOT NULL,
     currency_code       TEXT    NOT NULL,
@@ -511,7 +599,7 @@ CREATE TABLE rpt_contributor_month_bucket (
     is_sensitive        INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1)),
     debit_minor         INTEGER NOT NULL DEFAULT 0,
     credit_minor        INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (org_id, book_id, period_month, account_id, currency_code, dept_id, contributor_id)
+    PRIMARY KEY (org_id, book_code, period_month, account_id, currency_code, dept_id, contributor_id)
 ) STRICT, WITHOUT ROWID;
 
 -- Понижение CUBE(dim_a, dim_b) в SQLite 3.54 STRICT (1 скан базовых CTE):
@@ -555,7 +643,7 @@ ORDER BY grp_mask DESC, doc_type ASC NULLS LAST, direction_id ASC NULLS LAST;
 
 ### 2.3 Гибридный `Lambda Tail Merge` + `ROLLUP` (PG 19) с 4-интервальной осью дат
 
-Параметры: `$1 = book_id`, `$2 = date_from` (`'YYYY-MM-DD'`), `$3 = date_to`, `$4 = full_month_from` (`'YYYY-MM-01'`), `$5 = full_month_to_excl`, `$6 = open_month_cut` (`date_from` округлённый вниз до `01`), `$7 = safe_snapshot_xmin_xid8`.
+Параметры: `$1 = book_code`, `$2 = date_from` (`'YYYY-MM-DD'`), `$3 = date_to`, `$4 = full_month_from` (`'YYYY-MM-01'`), `$5 = full_month_to_excl`, `$6 = open_month_cut` (`date_from` округлённый вниз до `01`), `$7 = safe_snapshot_xmin_xid8`.
 
 ```sql
 WITH
@@ -565,7 +653,7 @@ opening_buckets AS (
            SUM(sensitive_line_cnt)::BIGINT AS sens_cnt
     FROM rpt_account_month_bucket
     WHERE org_id = (SELECT axioma.current_org_id())
-      AND book_id = $1 AND period_month < $6
+      AND book_code = $1 AND period_month < $6
     GROUP BY account_id, currency_code, dept_id
 ),
 opening_tail AS (
@@ -583,7 +671,7 @@ period_buckets AS (
            SUM(sensitive_line_cnt)::BIGINT AS sens_cnt
     FROM rpt_account_month_bucket
     WHERE org_id = (SELECT axioma.current_org_id())
-      AND book_id = $1 AND $4 < $5 AND period_month >= $4 AND period_month < $5
+      AND book_code = $1 AND $4 < $5 AND period_month >= $4 AND period_month < $5
     GROUP BY account_id, currency_code, dept_id
 ),
 period_edge_tails AS (
@@ -610,7 +698,7 @@ uncompacted_deltas AS (
            COUNT(*) FILTER (WHERE is_sensitive)::BIGINT AS sens_cnt
     FROM rpt_bucket_delta
     WHERE org_id = (SELECT axioma.current_org_id())
-      AND book_id = $1 AND NOT compacted
+      AND book_code = $1 AND NOT compacted
       AND (period_month < $6 OR ($4 < $5 AND period_month >= $4 AND period_month < $5))
     GROUP BY account_id, currency_code, dept_id
 ),
@@ -838,7 +926,15 @@ pub fn expand_bifurcate_rollup(
     let mut rolled: BTreeMap<(String, CurrencyCode), AcctRollup> = BTreeMap::new();
 
     for (key, acc) in atomic_rows {
-        let kind = account_kinds.get(&key.account_ver_id).copied().unwrap_or(AccountKind::ActivePassive);
+        // Fail-closed: счёт без метаданных AccountKind — ошибка, а НЕ скрытый дефолт ActivePassive
+        // (иначе активный счёт с красным сальдо молча разворачивается на кредит без SYS_ACTIVE_RED_SALDO).
+        let kind = account_kinds.get(&key.account_ver_id).copied().ok_or_else(|| {
+            ProblemDetails::conflict(
+                "aifina.analytics.account_kind_missing",
+                "AccountKind metadata missing for account version in report scope",
+                "Verify fin_account_version.account_kind is loaded for every account in the query.",
+            )
+        })?;
         let close_net = acc.open_net + acc.turn_dr - acc.turn_cr;
 
         let entry = rolled
@@ -915,11 +1011,19 @@ pub enum CostGuardError {
 }
 
 /// Парсинг JSON-числа `12345.67` в целые сотые доли (centi-units) без плавающей точки!
+/// FAIL-CLOSED: serde_json (без `arbitrary_precision`) печатает большие f64 как `1e16`;
+/// неразбираемое/экспоненциальное/отрицательное значение => `u64::MAX` (блок), а НЕ 0 (обход потолка).
 fn parse_json_num_centi(val: Option<&Value>) -> u64 {
     let Some(num) = val.and_then(Value::as_number) else { return 0; };
+    if let Some(u) = num.as_u64() {
+        return u.saturating_mul(100);
+    }
     let s = num.to_string();
+    if s.starts_with('-') || s.contains(['e', 'E']) {
+        return u64::MAX;
+    }
     let mut parts = s.split('.');
-    let int_part = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+    let Some(int_part) = parts.next().and_then(|p| p.parse::<u64>().ok()) else { return u64::MAX; };
     let frac_raw = parts.next().unwrap_or("");
     let d1 = frac_raw.as_bytes().first().and_then(|b| b.checked_sub(b'0')).filter(|&d| d < 10).unwrap_or(0) as u64;
     let d2 = frac_raw.as_bytes().get(1).and_then(|b| b.checked_sub(b'0')).filter(|&d| d < 10).unwrap_or(0) as u64;
@@ -1067,7 +1171,9 @@ pub async fn acquire_consistent_report_conn(
         let wait_sql = format!(
             "WAIT FOR LSN '{lsn}' WITH (MODE 'standby_replay', TIMEOUT '{clamped_ms}ms', NO_THROW)"
         );
-        if let Ok(row) = sqlx::raw_sql(&wait_sql).fetch_one(&mut *stby_conn).await {
+        // sqlx 0.9: динамический SQL принимается только через `AssertSqlSafe` (безопасно: LSN прошёл
+        // validate_pg_lsn, clamped_ms — u32); `raw_sql(&String)` не реализует `SqlSafeStr` и не компилируется.
+        if let Ok(row) = sqlx::raw_sql(sqlx::AssertSqlSafe(wait_sql)).fetch_one(&mut *stby_conn).await {
             let status: &str = row.try_get("status").unwrap_or("timeout");
             if status == "success" {
                 return Ok((stby_conn, true));
@@ -1286,9 +1392,11 @@ use sha2::{Digest, Sha256};
 pub struct RollupXorDigest256(pub [u8; 32]);
 
 impl RollupXorDigest256 {
-    pub fn apply_entry(&mut self, entry_id: &str, canonical_jcs_bytes: &[u8]) {
+    /// Ровно один вызов на источник (`fin_journal_line.id` или `fin_journal_corr_pair.id` = `rpt_bucket_delta.source_id`),
+    /// НИКОГДА по entry_id: два одинаковых слагаемых в XOR взаимно уничтожаются. `H_journal` строится тем же методом.
+    pub fn apply_source(&mut self, line_or_pair_id: &str, canonical_jcs_bytes: &[u8]) {
         let mut h = Sha256::new();
-        h.update(entry_id.as_bytes());
+        h.update(line_or_pair_id.as_bytes());
         h.update(b"|");
         h.update(canonical_jcs_bytes);
         let digest: [u8; 32] = h.finalize().into();
@@ -1335,6 +1443,7 @@ stateDiagram-v2
 | **PG 19.0 `WAIT FOR LSN` 8 KiB WAL page boundary** (исправлено в `REL_19_STABLE` / `19.1`) | При окончании `COMMIT` ровно на границе 8 KiB страницы `pg_current_wal_insert_lsn()` возвращает адрес `+24 B` (или `+40 B` в начале 16 MiB сегмента); ~1 из 2 000 ожиданий висит до `TIMEOUT`. | Запрашивать токен на primary строго отдельным extended-запросом после `COMMIT`: `SELECT axioma.wal_insert_end_lsn()`; настроить `wal_writer_delay = '10ms'`, `wal_writer_flush_after = 0`. Запрещены `$1`-параметры, вызов внутри `DO`/функций и вызов после взятия снимка. |
 | **PG 19.0 `REPACK (CONCURRENTLY)`** | Не поддерживает родительские партиционированные и `UNLOGGED`-таблицы; падает при `> 104M` параллельных DML; **не MVCC-безопасен** (транзакции со снимком старше старта увидят пустую таблицу). | Запускать строго по дочерним партициям вне транзакции в регламентное окно с коротким `lock_timeout` и `hot_standby_feedback = on`; мониторинг через `pg_stat_progress_repack`. |
 | **PG 19 `pg_stash_advice` план-стабилизация** | На «китовом» тенанте статистика способна спровоцировать `Seq Scan`. | `SELECT pg_create_advice_stash('skd_v2_plans'); SELECT pg_set_stashed_advice('skd_v2_plans', <query_id>, 'INDEX_ONLY_SCAN(jl idx_fin_journal_line_osv_covering)'); ALTER ROLE aifina_analytics_ro SET pg_stash_advice.stash_name = 'skd_v2_plans';`. |
+| **RYOW `WAIT FOR LSN` через transaction-pooling Odyssey** | `WAIT FOR LSN` (autocommit) и последующий `BEGIN` могут уйти на РАЗНЫЕ серверные бэкенды; при нескольких standby в одном `storage` снимок берётся на отстающей реплике (потеря своей записи). | Маршрут `aifina_analytics_ro` разрешается РОВНО в один standby (монотонный replay LSN для всех его бэкендов); при N standby — N отдельных `storage`/`database`-маршрутов и N `sqlx`-пулов, выбор пула до `WAIT FOR LSN`. |
 | **Odyssey 1.3+ / `sqlx 0.9` (#4423)** | `maintain_params = yes` по умолчанию переносит сессионные параметры между TX; отмена future `sqlx` оставляет грязный буфер. | `maintain_params no`, `pool_smart_discard yes`, `pool_reserve_prepared_statement yes`, `PgPoolOptions::before_acquire` + `SIGUSR2` после DDL. |
 | **SQLite `3.54.1` `STRICT`** | Нет `ROLLUP`/`CUBE`, нет `INCLUDE`, `NULL` сортируется первым (`T05`), `SUM(INTEGER)` падает при переполнении `i64` (`T02`). | `WITH leaf AS MATERIALIZED (...) UNION ALL` с `grp_mask`, явные `NULLS LAST` + `, id ASC`, барьер `|minor| <= 999_999_999_999_999`. |
 | **Массовый импорт `> 10 000` строк** | Прямой синхронный upsert бакетов создаёт конкуренцию на горячих счетах. | Писать дельты в `rpt_bucket_delta (compacted = false)`, фоновый `RollupDeltaProjector` сворачивает батчами за `<= 50 ms` под `pg_advisory_xact_lock` с детерминированным `ORDER BY` PK (`0` `40P01`). |

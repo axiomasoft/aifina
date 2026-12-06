@@ -128,18 +128,25 @@ unsafe_code = "deny"
 #### Dart Pub Workspace и `hook/build.dart` (0 вызовов Cargo в `flutter test`)
 
 ```yaml
-# apps/aifina-client/pubspec.yaml (КОРЕНЬ Dart Pub Workspace; hooks.user_defines читается ТОЛЬКО здесь!)
-name: aifina_client_workspace
+# apps/aifina-client/pubspec.yaml (КОРЕНЬ Dart Pub Workspace И само приложение: lib/aifina_client.dart, lib/main_desktop.dart; hooks.user_defines читается ТОЛЬКО здесь!)
+# Каждый член packages/* обязан объявить `resolution: workspace` в своём pubspec.yaml.
+name: aifina_client
 publish_to: none
 environment:
   sdk: ^3.14.0
   flutter: ">=3.47.0 <4.0.0"
 
+dependencies:
+  flutter:
+    sdk: flutter
+  window_manager: ^0.7.2
+  aifina_contracts: any   # разрешается из workspace
+  aifina_bridge: any      # разрешается из workspace
+
 workspace:
   - packages/aifina_contracts   # Чистые DTO + AifinaTransport (0 build-хуков)
   - packages/aifina_ui          # Все экраны, MDI, AxDataGrid (flutter test < 3 s на моках, 0 Cargo)
   - packages/aifina_bridge      # Единственный пакет с hook/build.dart и frb_generated.io.dart
-  - apps/aifina_client          # Тонкий сборочный контейнер
 
 hooks:
   user_defines:
@@ -180,8 +187,12 @@ void main(List<String> args) async {
     final targetArch = input.config.code.targetArchitecture;
 
     // Обход FRB Issue #3296: регистрация предсобранного CodeAsset без вызова Cargo
-    final prebuiltUri = input.userDefines.path('prebuilt_lib_dir');
-    if (prebuiltUri != null) {
+    final prebuiltRaw = input.userDefines.path('prebuilt_lib_dir');
+    if (prebuiltRaw != null) {
+      // Uri.resolve() без завершающего '/' ЗАМЕНЯЕТ последний сегмент (кэш искался бы уровнем выше)
+      final prebuiltUri = prebuiltRaw.path.endsWith('/')
+          ? prebuiltRaw
+          : prebuiltRaw.replace(path: '${prebuiltRaw.path}/');
       final libFileName = _dylibFileName(targetOS, _kCrateName);
       final candidate = File.fromUri(
         prebuiltUri.resolve('${targetOS.name}_${targetArch.name}/$libFileName'),
@@ -457,7 +468,7 @@ pub struct BinaryDocumentMeta {
 #[frb(non_opaque)]
 pub enum ShutdownMode {
     /// iOS/Android фон: сброс курсоров + wal_checkpoint(TRUNCATE) + ЗАКРЫТИЕ всех FD SQLite (0xdead10cc)
-    MobileBackgroundSuspend,
+    MobileBackgroundCheckpoint,
     /// Desktop закрытие окна / ротация Slot A/B: cancel + wal_checkpoint(TRUNCATE) + optimize + Tokio shutdown_timeout
     FullTerminate,
 }
@@ -502,6 +513,14 @@ pub async fn open_local_core(
 ) -> Result<RustOpaque<AifinaLocalCore>, ProblemDetails> {
     let rt = managed_runtime();
     rt.shutting_down.store(false, Ordering::SeqCst);
+    // После shutdown_graceful токен отменён навсегда: без замены каждый новый subscribe_intents
+    // получил бы уже cancelled-токен и мгновенно закрывал StreamSink (Slot-flip / Hot Restart).
+    {
+        let mut tok = rt.cancel_token.write().unwrap_or_else(|e| e.into_inner());
+        if tok.is_cancelled() {
+            *tok = CancellationToken::new();
+        }
+    }
     // Внутри LocalCoreEngine::open: StorageSafetyGate -> 3-slot keystore -> sqlite3_key_v2 -> 3 барьера
     let engine = crate::core::LocalCoreEngine::open(&app_data_dir, &org_id, &os_vault_mode).await?;
     Ok(RustOpaque::new(AifinaLocalCore { engine: Arc::new(engine) }))
@@ -751,6 +770,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 }
 ```
 
+> [!WARNING]
+> `FLUTTER_ENGINE_SWITCHES` читается Windows-embedder'ом только в non-product (debug/profile) сборках, а `--no-enable-impeller` в `set_dart_entrypoint_arguments` уходит в Dart `main(args)`, а не в движок. Поэтому `T01 cold_start_under_400ms` обязан запускаться на артефакте `flutter build windows --release` и fail-closed ассертить фактический рендерер Skia по телеметрии движка (релиз блокируется, если в release активен Impeller).
+
 > **Apple (`Info.plist`) / Linux / Android:** на macOS (Metal), Linux (Vulkan), iOS (Metal) и Android API 29+ (Vulkan) **Impeller включён по умолчанию** (`FLTEnableImpeller` не отключается).
 
 ```dart
@@ -768,6 +790,14 @@ final class AifinaLifecycleCoordinator with WindowListener {
   static const MethodChannel _iosBgChannel = MethodChannel('ru.aifina.client/bg_task');
   AppLifecycleListener? _appLifecycle;
   bool _closing = false;
+  // Мемоизация: onExitRequested (Cmd+Q) и onWindowClose могут сработать оба — второй shutdown_graceful
+  // пересоздал бы уже погашенный Tokio-рантайм через AifinaTokioRuntime::spawn.
+  Future<void>? _shutdownOnce;
+  // Строгая сериализация suspend/resume (быстрый onPause -> onResume без гонки).
+  Future<void> _storageChain = Future<void>.value();
+
+  Future<void> _serialStorage(Future<Object?> Function() op) =>
+      _storageChain = _storageChain.then((_) => op()).catchError((Object _) => null);
 
   AifinaLifecycleCoordinator(this._transport);
 
@@ -793,12 +823,12 @@ final class AifinaLifecycleCoordinator with WindowListener {
       // Android: onExitRequested не приходит (flutter#141185) -> сброс строго на onPause
       onPause: () {
         if (Platform.isAndroid) {
-          unawaited(_transport.suspendStorage());
+          unawaited(_serialStorage(_transport.suspendStorage));
         }
       },
       onResume: () {
         if (Platform.isIOS || Platform.isAndroid) {
-          unawaited(_transport.resumeStorage());
+          unawaited(_serialStorage(_transport.resumeStorage));
         }
       },
     );
@@ -814,24 +844,25 @@ final class AifinaLifecycleCoordinator with WindowListener {
     await windowManager.close();
   }
 
-  Future<void> _gracefulDesktopShutdown() async {
-    try {
-      await _transport.shutdownGraceful(timeoutMs: 2500);
-    } catch (_) {
-      // Факт сбоя зафиксирован в локальном crash-journal Rust; окно не должно зависать навечно
-    }
-  }
+  Future<void> _gracefulDesktopShutdown() => _shutdownOnce ??= () async {
+        try {
+          await _transport.shutdownGraceful(timeoutMs: 2500);
+        } catch (_) {
+          // Факт сбоя зафиксирован в локальном crash-journal Rust; окно не должно зависать навечно
+        }
+      }();
 
-  Future<void> _suspendIosWithBgTask() async {
-    final int? taskId = await _iosBgChannel.invokeMethod<int>('beginBackgroundTask', 'aifina_wal_suspend');
-    try {
-      await _transport.suspendStorage();
-    } finally {
-      if (taskId != null) {
-        await _iosBgChannel.invokeMethod<void>('endBackgroundTask', taskId);
-      }
-    }
-  }
+  Future<void> _suspendIosWithBgTask() => _serialStorage(() async {
+        final int? taskId =
+            await _iosBgChannel.invokeMethod<int>('beginBackgroundTask', 'aifina_wal_suspend');
+        try {
+          await _transport.suspendStorage();
+        } finally {
+          if (taskId != null) {
+            await _iosBgChannel.invokeMethod<void>('endBackgroundTask', taskId);
+          }
+        }
+      });
 
   void dispose() {
     if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
@@ -871,8 +902,8 @@ flowchart TB
     S0["0. Pre-Check: 409 Busy Gate (active CommandBus / WAL lock check)"]
     S1["1. TUF Verification (tough >= 0.24.0, ExpirationEnforcement::Safe)<br/>root (2-of-3 Ed25519) -> timestamp (<=24h) -> snapshot -> targets (.aup SHA-256 + sizeBytes)<br/>+ Anti-Downgrade + Anti-Zip-Slip BEFORE extract"]
     S2["2. Stage Inactive Slot B + Pre-Migration .aifina-backup<br/>Extract binary & libs -> Verify OS Signature (Authenticode / codesign / bsign)"]
-    S3W["Windows (%LOCALAPPDATA%\\Programs\\AiFina)<br/>FlushFileBuffers + MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)<br/>Launcher self-update: .exe -> .exe.old"]
-    S3M["macOS (Same APFS Volume)<br/>codesign --verify --deep --strict -> renamex_np(active, next, RENAME_SWAP)<br/>Immutable CFBundleIdentifier + Designated Requirement"]
+    S3W["Windows (%LOCALAPPDATA%\\Programs\\AiFina)<br/>FlushFileBuffers + std::fs::rename (MoveFileExW REPLACE_EXISTING, safe std)<br/>Launcher self-update: .exe -> .exe.old"]
+    S3M["macOS (Same APFS Volume)<br/>codesign --verify --deep --strict -> renameat_with(EXCHANGE) = renamex_np(RENAME_SWAP)<br/>Immutable CFBundleIdentifier + Designated Requirement"]
     S3L["Linux (User vs Astra ZPS)<br/>User: symlink tmp + POSIX rename<br/>Astra ZPS (update_mode='managed' / /opt/aifina RO): skip self-update"]
     S4{"4. Spawn Slot B --health-pipe <ipc_token><br/>Watchdog Timer (15 s) + dry-run DB migrate"}
     OK["HEALTH_OK -> Commit active_slot = slot_b (trial_attempts = 0)"]
@@ -937,7 +968,7 @@ pub async fn verify_and_fetch_aup(
         });
     }
 
-    let repo = RepositoryLoader::new(embedded_root_json, metadata_base_url, targets_base_url)
+    let repo = RepositoryLoader::new(&embedded_root_json, metadata_base_url, targets_base_url)
         .expiration_enforcement(ExpirationEnforcement::Safe)
         .load()
         .await
@@ -946,22 +977,42 @@ pub async fn verify_and_fetch_aup(
     let target_name = TargetName::new(target_rel_path)
         .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
 
-    let expected_len = repo
+    let signed_target = repo
         .targets()
         .signed
         .targets
         .get(&target_name)
-        .map(|t| t.length)
         .ok_or_else(|| TufVerifyError::MetadataInvalid("target missing in signed targets".into()))?;
+    let expected_len = signed_target.length;
+    // Анти-downgrade строго по ПОДПИСАННОЙ версии (`targets.custom.version`), а не по неаутентифицированному
+    // `candidate_semver` вызывающей стороны (иначе старый подписанный .aup под новой версией = downgrade).
+    let signed_version = signed_target
+        .custom
+        .get("version")
+        .and_then(|v| v.as_str())
+        .and_then(|s| semver::Version::parse(s).ok())
+        .ok_or_else(|| TufVerifyError::MetadataInvalid("signed targets.custom.version missing".into()))?;
+    if &signed_version != candidate_semver || signed_version <= *current_semver {
+        return Err(TufVerifyError::DowngradeRejected {
+            current: current_semver.to_string(),
+            candidate: signed_version.to_string(),
+        });
+    }
 
-    let mut stream = repo
+    let stream = repo
         .read_target(&target_name)
         .await
         .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?
         .ok_or_else(|| TufVerifyError::MetadataInvalid("target stream empty".into()))?;
+    let mut stream = std::pin::pin!(stream);
 
-    // Пишем во временный staging-файл, параллельно считая SHA-256 и точный размер
-    let mut out = std::fs::File::create(staging_file)
+    // Пишем во временный staging-файл (create_new: запрет перезаписи подставленного симлинка/файла),
+    // параллельно считая SHA-256 и точный размер; любая ошибка потока удаляет частичный файл.
+    let _ = std::fs::remove_file(staging_file);
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(staging_file)
         .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
     let mut hasher = sha2::Sha256::new();
     let mut written: u64 = 0;
@@ -969,7 +1020,13 @@ pub async fn verify_and_fetch_aup(
     use sha2::Digest;
     use std::io::Write;
     while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+        let bytes = match chunk {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = std::fs::remove_file(staging_file);
+                return Err(TufVerifyError::MetadataInvalid(e.to_string()));
+            }
+        };
         hasher.update(&bytes);
         out.write_all(&bytes)
             .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
@@ -1008,7 +1065,12 @@ pub fn audit_archive_paths_no_zip_slip(archive_path: &Path) -> Result<(), TufVer
             .by_index(i)
             .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
         let raw_name = entry.name().to_owned();
-        if entry.is_symlink() {
+        // `\\` и NUL отклоняются явно: на POSIX `..\\evil` — один Normal-компонент, но на Windows — traversal.
+        if entry.is_symlink()
+            || entry.enclosed_name().is_none()
+            || raw_name.contains('\\')
+            || raw_name.contains('\0')
+        {
             return Err(TufVerifyError::ZipSlipDetected(raw_name));
         }
         let p = Path::new(&raw_name);
@@ -1072,7 +1134,9 @@ pub enum LauncherUpdateMode {
     ManagedOsPackage,
 }
 
-/// Атомарная запись `slot_state.json` (Windows: FlushFileBuffers + MoveFileExW; POSIX: fsync + rename).
+/// Атомарная запись `slot_state.json` (fsync tmp + rename + fsync родительского каталога на POSIX).
+/// `aifina-launcher` НЕ входит в whitelist `unsafe_code = "deny"` (`Cargo.workspace.toml`) -> только safe API:
+/// Windows `std::fs::rename` (MoveFileExW/FileRenameInfoEx с REPLACE_EXISTING), macOS — `rustix`.
 pub fn commit_slot_state_atomic(state_path: &Path, state: &SlotState) -> std::io::Result<()> {
     let tmp_path = state_path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(state)
@@ -1088,48 +1152,28 @@ pub fn commit_slot_state_atomic(state_path: &Path, state: &SlotState) -> std::io
 
 #[cfg(target_os = "windows")]
 fn atomic_replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    };
-    let s: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
-    let d: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: s и d валидные NUL-terminated UTF-16 буферы на время вызова MoveFileExW.
-    let ok = unsafe {
-        MoveFileExW(
-            s.as_ptr(),
-            d.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if ok == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
+    // std::fs::rename на Windows заменяет существующий файл атомарно (REPLACE_EXISTING); tmp уже sync_all().
+    std::fs::rename(src, dst)
 }
 
 #[cfg(not(target_os = "windows"))]
 fn atomic_replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::fs::rename(src, dst)
+    std::fs::rename(src, dst)?;
+    // Без fsync каталога rename может быть потерян при потере питания -> откат на устаревший active_slot.
+    if let Some(parent) = dst.parent() {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// macOS APFS: атомарная подмена бандлов `AiFina.app` <-> `.AiFina.app.next` на одном томе
 /// с сохранением неизменного CFBundleIdentifier, Designated Requirement, Keychain и TCC грантов.
+/// Safe-обёртка `rustix` (`renameatx_np(RENAME_SWAP)` на Apple; зависимость `rustix = { features = ["fs"] }`).
 #[cfg(target_os = "macos")]
 pub fn macos_apfs_swap_bundles(active_app: &Path, next_app: &Path) -> std::io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    const RENAME_SWAP: libc::c_uint = 0x0000_0002;
-    let a = CString::new(active_app.as_os_str().as_bytes())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let b = CString::new(next_app.as_os_str().as_bytes())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    // SAFETY: a и b валидные NUL-terminated C-строки.
-    let rc = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), RENAME_SWAP) };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, active_app, CWD, next_app, RenameFlags::EXCHANGE)
+        .map_err(std::io::Error::from)
 }
 ```
 
@@ -1146,7 +1190,7 @@ pub fn macos_apfs_swap_bundles(active_app: &Path, next_app: &Path) -> std::io::R
 | `422` | `urn:aifina:problem:tuf:zip_slip_detected` | `aifina.tuf.zip_slip_detected` | Обнаружен `..`, абсолютный путь или симлинк в `.aup`; архив удаляется до распаковки |
 | `422` | `urn:aifina:problem:tuf:signature_invalid` | `aifina.tuf.signature_invalid` | Провал `tough >= 0.24.0` (`< 2-of-3 root`, просроченный `timestamp > 24h`, 1-байтовая порча, неверный `sizeBytes`) |
 | `403` | `urn:aifina:problem:auth:actor_proof_invalid` | `aifina.auth.actor_proof_invalid` | Невалидная подпись ECDSA P-256 / ГОСТ, повтор `challenge_id` или попытка передать незаверенный флаг вместо `HumanActorProof` |
-| `423` | `urn:aifina:problem:vault:os_vault_unavailable` | `aifina.vault.os_vault_unavailable` | D-Bus / `oo7` таймаут `> 1500 ms` (Astra Fly DE / headless) или сброс DPAPI → переключение на `SLOT_2_PASSPHRASE` |
+| `503` | `urn:aifina:problem:auth:os-vault-unavailable` | `aifina.auth.os_vault_unavailable` | D-Bus / `oo7` таймаут `> 1500 ms` (Astra Fly DE / headless) или сброс DPAPI → переключение на `SLOT_2_MASTER_PASSWORD` (единый код с материалом #23 §3.2) |
 | `503` | `urn:aifina:problem:runtime:shutting_down` | `aifina.runtime.shutting_down` | Ядро находится в фазе `shutdown_graceful`; клиент повторяет команду с тем же `Idempotency-Key` после старта |
 | `500` | `urn:aifina:problem:ffi:rust_panic_contained` | `aifina.ffi.rust_panic_contained` | Перехваченная `CatchUnwindWithBacktrace` паника Rust (`PanicException` в Dart); процесс жив, событие в crash-journal |
 
@@ -1185,7 +1229,7 @@ pub fn macos_apfs_swap_bundles(active_app: &Path, next_app: &Path) -> std::io::R
 | `crates/aifina-launcher/tests/slot_ab_autoupdate_and_rollback.rs` | `tuf_4role_valid_upgrade_v100_to_v110` | Валидный `.aup` (2-of-3 root Ed25519, `timestamp <= 24h`) → `Slot A -> Slot B` + `HEALTH_OK` → `active_slot == SlotB`, `trial_attempts == 0` |
 | `slot_ab_autoupdate_and_rollback.rs` | `tuf_rejects_1of3_corrupt_expired_downgrade_zipslip` | (a) `1-of-3 root`, (b) 1-байтовая порча `.aup`, (c) неверный `sizeBytes`, (d) просроченный `timestamp`, (e) downgrade `v1.0.0`, (f) Zip-Slip `../evil` → fail-closed **до распаковки** в `Slot B` |
 | `slot_ab_autoupdate_and_rollback.rs` | `slot_ab_409_busy_migration_fail_and_15s_watchdog_rollback` | (a) Активная транзакция → `409 Busy`; (b) зависший/падающий `Slot B` (`trial_attempts == 2`) → `SIGKILL`/`TerminateProcess`, добавление в `quarantine_versions`, автооткат `Slot A` + восстановление предмиграционного `.aifina-backup`; (c) `update_mode = "managed"` (Astra ZPS) → `0` записей в слоты |
-| `crates/aifina-store-sqlite/tests/standalone_sqlite3mc_keystore_and_clone_guard.rs` | `sqlite3mc_key_v2_3barriers_and_os_vault_linux_fallback` | Первые 16 байт != `"SQLite format 3\0"`, `pragma_cipher == 'chacha20'`, `json_valid('{"ok":true}', 8) == 1`, `foreign_keys == 1`; Linux с `DBUS_SESSION_BUS_ADDRESS=""` → `OsVaultUnavailable` за `< 1500 ms` + переход на `SLOT_2_PASSPHRASE` |
+| `crates/aifina-store-sqlite/tests/standalone_sqlite3mc_keystore_and_clone_guard.rs` | `sqlite3mc_key_v2_3barriers_and_os_vault_linux_fallback` | Первые 16 байт != `"SQLite format 3\0"`, `PRAGMA cipher; == 'chacha20'`, `json_valid('{"ok":true}', 1) == 1`, `foreign_keys == 1`; Linux с `DBUS_SESSION_BUS_ADDRESS=""` → `OsVaultUnavailable` за `< 1500 ms` + переход на `SLOT_2_MASTER_PASSWORD` |
 | `apps/aifina-client/test/thin_client_transport_test.dart` | `transport_parity_money_dto_rfc9457_and_panic_containment` | Round-trip `MoneyDto("-999999999999999", "RUB")` без `double`, идентичный `ProblemDetails` между `FrbNativeTransport` и `HttpWsTransport`, вызов `debugTriggerPanic` (с `--features test-hooks`) → перехват `PanicException` с живым процессом |
 | Integration `T01` / `T02` / `T03` / `T12` / `T14` | `cold_start_under_400ms`, `graceful_wal_truncate`, `ios_0xdead10cc_guard`, `rutoken_nfc_prehash_under_3s`, `issue_3296_zero_cargo_in_ui_tests` | `timeToFirstFrameRasterizedMicros < 400_000`; `.db-wal == 0 B`, `busy == 0 && log == checkpointed`, выход `< 1500 ms`; `open_sqlite_connections == 0` в фоне iOS; NFC-сессия `< 3 s` (при лимите `20 s`); `flutter test` в `packages/aifina_ui` `< 3 s` (`0` запусков `cargo`) |
 
@@ -1203,9 +1247,9 @@ MANIFEST="$REPO_DIR/crates/aifina-rs/Cargo.toml"
   "$REPO_DIR/crates/aifina-rs/crates/aifina-client-bridge/src" \
   "$REPO_DIR/crates/aifina-rs/crates/aifina-store-sqlite/src"
 
-# 2. Обязательные маркеры sqlite3_key_v2, pragma_cipher и Windows Skia opt-out
+# 2. Обязательные маркеры sqlite3_key_v2, барьера PRAGMA cipher; и Windows Skia opt-out
 grep -F "sqlite3_key_v2" "$REPO_DIR/crates/aifina-rs/crates/aifina-store-sqlite/src/standalone_db_opener.rs" >/dev/null
-grep -F "pragma_cipher" "$REPO_DIR/crates/aifina-rs/crates/aifina-store-sqlite/src/standalone_db_opener.rs" >/dev/null
+grep -F "PRAGMA cipher;" "$REPO_DIR/crates/aifina-rs/crates/aifina-store-sqlite/src/standalone_db_opener.rs" >/dev/null
 grep -F "enable-impeller=false" "$REPO_DIR/apps/aifina-client/windows/runner/main.cpp" >/dev/null
 
 # 3. Rust fmt, clippy и тесты (libsqlite3-sys, aifina-store-sqlite, aifina-launcher, aifina-client-bridge)

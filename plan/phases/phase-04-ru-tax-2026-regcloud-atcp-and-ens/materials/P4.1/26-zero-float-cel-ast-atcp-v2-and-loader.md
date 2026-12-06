@@ -59,7 +59,9 @@ serde                     = { workspace = true }
 serde_json                = { workspace = true }
 thiserror                 = { workspace = true }
 tracing                   = { workspace = true }
-zip                       = { version = "2.2", default-features = false, features = ["deflate"] }
+zip                       = { version = "2.4", default-features = false, features = ["deflate"] } # >= 2.3 закрывает CVE-2025-29787; `ZipArchive::extract*` запрещён — только потоковое чтение `by_index`
+# `tough` НЕ подключается к aifina-tax (async/tokio-зависим, нарушает Уровень 3 DAG): TUF-проверка .atcp — на `ed25519-dalek` (§2.2);
+# `tough >= 0.24.0` используется только онлайн-фетчером Regulatory Cloud вне aifina-tax.
 
 [dev-dependencies]
 proptest = "1.6"
@@ -86,6 +88,7 @@ use cel::common::ast::{
     SourceInfo,
 };
 use cel::context::VariableResolver;
+use cel::objects::Map;
 use cel::{Context, Env, ExecutionError, Interrupt, Program, RuntimeOptions, Value};
 use thiserror::Error;
 
@@ -428,11 +431,14 @@ fn walk_ast(
 }
 
 /// Точная i128-рациональная арифметика (0 float, 0 скрытых дефолтов, поддержка WholeUnitHalfUp).
+/// `currency_exponent` — ISO 4217 экспонента валюты строки (`0..=6`, как `reporting_exponent` в DDL);
+/// `WholeUnitHalfUp` округляет до `10^currency_exponent` minor units (0 захардкоженной сотни — ядро страново-нейтрально).
 pub fn mul_rational_i128(
     minor: i64,
     rate_num: i64,
     rate_den: i64,
     mode: RoundingMode,
+    currency_exponent: u8,
 ) -> Result<i64, &'static str> {
     if minor.unsigned_abs() > MAX_MONEY_MINOR as u64 {
         return Err("minor input exceeds MAX_MONEY_MINOR");
@@ -440,6 +446,10 @@ pub fn mul_rational_i128(
     if rate_den <= 0 {
         return Err("rate_den must be strictly positive");
     }
+    if currency_exponent > 6 {
+        return Err("currency_exponent out of 0..=6");
+    }
+    let minor_per_unit: u128 = 10_u128.pow(u32::from(currency_exponent));
     let prod = (minor as i128)
         .checked_mul(rate_num as i128)
         .ok_or("i128 multiplication overflow")?;
@@ -452,8 +462,8 @@ pub fn mul_rational_i128(
 
     let rounded_abs: u128 = match mode {
         RoundingMode::WholeUnitHalfUp => {
-            // Округление до целых основных единиц (100 minor units для scale=2) по HalfUp
-            let unit_den = abs_den.checked_mul(100).ok_or("unit_den overflow")?;
+            // Округление до целых основных единиц (10^currency_exponent minor units) по HalfUp
+            let unit_den = abs_den.checked_mul(minor_per_unit).ok_or("unit_den overflow")?;
             let whole_q = abs_prod / unit_den;
             let whole_r = abs_prod % unit_den;
             let whole = if whole_r.checked_mul(2).ok_or("r*2 overflow")? >= unit_den {
@@ -461,7 +471,7 @@ pub fn mul_rational_i128(
             } else {
                 whole_q
             };
-            whole.checked_mul(100).ok_or("whole*100 overflow")?
+            whole.checked_mul(minor_per_unit).ok_or("whole*unit overflow")?
         }
         other => {
             let q = abs_prod / abs_den;
@@ -565,23 +575,26 @@ impl Interrupt for DualDeterministicGuard {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct ThresholdStateSnap {
-    pub accumulated_minor: i64,
-    pub limit_minor: i64,
-}
-
-#[derive(Debug, Clone, Default)]
+/// Без `Default`: `currency_exponent` обязан задаваться явно (иначе `WholeUnitHalfUp` молча округлит до 1 minor unit).
+/// Все строковые агрегаты (`sum_rows`/`group_sum`) предвычисляются хостом за O(N) — CEL-правила не итерируют сырые строки.
+#[derive(Debug, Clone)]
 pub struct PreloadedCelSnapshot {
+    pub currency_exponent: u8,
     pub tag_sums: Arc<BTreeMap<Arc<str>, i64>>,
-    pub thresholds: Arc<BTreeMap<Arc<str>, ThresholdStateSnap>>,
+    /// (collection, field, filter_key) -> сумма; `filter_key = ""` — все строки.
+    pub row_sums: Arc<BTreeMap<(Arc<str>, Arc<str>, Arc<str>), i64>>,
+    /// (collection, field, group_key) -> сумма группы.
+    pub group_sums: Arc<BTreeMap<(Arc<str>, Arc<str>, Arc<str>), i64>>,
+    /// (form_code, section, line, period_shift) -> значение ячейки смежной формы.
+    pub peer_cells: Arc<BTreeMap<(Arc<str>, Arc<str>, Arc<str>, i64), i64>>,
     pub cells: Arc<BTreeMap<(Arc<str>, Arc<str>), i64>>,
     pub prev_cells: Arc<BTreeMap<(Arc<str>, Arc<str>), i64>>,
     pub catalog_attrs: Arc<BTreeMap<(Arc<str>, Arc<str>, Arc<str>), Arc<str>>>,
     pub submissions: Arc<BTreeSet<(Arc<str>, Arc<str>, Arc<str>)>>,
 }
 
-/// Layer 2: Построение изолированного `Env::default()` без f64-перегрузок + лимит 1_024 итераций.
+/// Layer 2: Построение изолированного `Env::default()` без float-перегрузок + лимит 1_024 итераций.
+/// (Комментарии в `src/**` не должны содержать токены `f32`/`f64` — их ловит гейт `rg '\b(f32|f64)\b'`.)
 pub fn build_zero_float_env(
     register_non_float_core_ops: fn(&mut Env) -> Result<(), CelStagingError>,
 ) -> Result<Arc<Env>, CelStagingError> {
@@ -623,20 +636,48 @@ pub fn compile_staged_cel(env: &Env, source: &str) -> Result<Program, CelStaging
     Ok(program)
 }
 
+fn value_contains_float(v: &Value) -> bool {
+    match v {
+        Value::Float(_) => true,
+        Value::List(items) => items.iter().any(value_contains_float),
+        Value::Map(Map { map }) => map.values().any(value_contains_float),
+        _ => false,
+    }
+}
+
+/// Layer 3 input trap: любой `Value::Float` (в т.ч. вложенный в list/map) из резолвера -> `None` + флаг.
+/// Без этого `x > 0` над float-переменной даёт `bool` и проходит output guard (bypass через данные снапшота).
+pub struct FloatTrapResolver<'v> {
+    inner: &'v dyn VariableResolver,
+    tripped: AtomicU32,
+}
+
+impl VariableResolver for FloatTrapResolver<'_> {
+    fn resolve(&self, variable: &str) -> Option<Value> {
+        let v = self.inner.resolve(variable)?;
+        if value_contains_float(&v) {
+            self.tripped.store(1, Ordering::Relaxed);
+            return None; // -> ExecutionError (undeclared reference) -> ForbiddenRuntimeFloat ниже
+        }
+        Some(v)
+    }
+}
+
 /// Исполнение скомпилированного CEL-правила с ленивым `VariableResolver`, Layer 2 host-функциями
-/// и Layer 3 `DualDeterministicGuard` + output `Value::Float` trap.
-pub fn eval_cel_zero_float<'v>(
+/// и Layer 3 `DualDeterministicGuard` + input/output `Value::Float` trap.
+pub fn eval_cel_zero_float(
     env: Arc<Env>,
     program: &Program,
-    resolver: &'v dyn VariableResolver,
+    resolver: &dyn VariableResolver,
     snap: &PreloadedCelSnapshot,
     enforce_wall_timeout: bool,
 ) -> Result<Value, CelEvalError> {
-    let mut ctx = Context::with_env(env);
-    ctx.set_variable_resolver(resolver);
-    register_integer_host_functions(&mut ctx, snap)?;
-
+    // guard и trap объявляются ДО ctx: заимствования обязаны пережить Context (dropck, обратный порядок drop).
     let guard = DualDeterministicGuard::new(enforce_wall_timeout);
+    let trap = FloatTrapResolver { inner: resolver, tripped: AtomicU32::new(0) };
+    let mut ctx = Context::with_env(env);
+    ctx.set_variable_resolver(&trap);
+    register_integer_host_functions(&mut ctx, snap)?;
     ctx.set_interrupt(&guard);
 
     let val = match program.execute(&ctx) {
@@ -647,6 +688,9 @@ pub fn eval_cel_zero_float<'v>(
             } else {
                 Err(CelEvalError::StepBudgetExhausted)
             };
+        }
+        Err(_) if trap.tripped.load(Ordering::Relaxed) == 1 => {
+            return Err(CelEvalError::ForbiddenRuntimeFloat);
         }
         Err(e) => return Err(CelEvalError::Execution(e.to_string())),
     };
@@ -666,20 +710,33 @@ fn register_integer_host_functions<'p, 'v>(
 ) -> Result<(), CelEvalError> {
     let map_decl = |e: cel::DeclarationError| CelEvalError::Execution(e.to_string());
 
-    ctx.add_function("money_minor", |m: i64| -> Result<i64, ExecutionError> {
+    // `v2/02 §4.2`: money_minor(amount_str) — wire-строка minor units (`^-?(0|[1-9][0-9]{0,14})$`, 0 `+`, 0 пробелов, 0 `.`/`e`).
+    ctx.add_function("money_minor", |s: Arc<String>| -> Result<i64, ExecutionError> {
+        let b = s.as_bytes();
+        let digits = b.strip_prefix(b"-").unwrap_or(b);
+        let canonical = !digits.is_empty()
+            && digits.len() <= 15
+            && digits.iter().all(u8::is_ascii_digit)
+            && (digits.len() == 1 || digits[0] != b'0')
+            && !(b.len() != digits.len() && digits == b"0");
+        if !canonical {
+            return Err(ExecutionError::function_error("money_minor", "non-canonical decimal minor string"));
+        }
+        let m: i64 = s.parse().map_err(|_| ExecutionError::function_error("money_minor", "parse"))?;
         if m.unsigned_abs() > MAX_MONEY_MINOR as u64 {
             return Err(ExecutionError::function_error("money_minor", "out of bounds"));
         }
         Ok(m)
     }).map_err(map_decl)?;
 
+    let exp = snap.currency_exponent;
     for alias in ["mul_rational", "mul_div_round", "apply_rate"] {
         ctx.add_function(
             alias,
             move |minor: i64, num: i64, den: i64, mode: Arc<String>| -> Result<i64, ExecutionError> {
                 let rm = parse_rounding_mode_strict(&mode)
                     .map_err(|e| ExecutionError::function_error(alias, e.to_string()))?;
-                mul_rational_i128(minor, num, den, rm)
+                mul_rational_i128(minor, num, den, rm, exp)
                     .map_err(|e| ExecutionError::function_error(alias, e))
             },
         ).map_err(map_decl)?;
@@ -730,14 +787,47 @@ fn register_integer_host_functions<'p, 'v>(
         Ok(v)
     }).map_err(map_decl)?;
 
-    let thresholds = Arc::clone(&snap.thresholds);
-    ctx.add_function("threshold_ratio_bps", move |code: Arc<String>| -> Result<i64, ExecutionError> {
-        let Some(st) = thresholds.get(code.as_str()) else {
-            return Err(ExecutionError::function_error("threshold_ratio_bps", "unknown rule_code"));
-        };
-        compute_threshold_ratio_bps(st.accumulated_minor, st.limit_minor)
+    // `v2/02 §4.2`: threshold_ratio_bps(numerator_minor, denominator_minor) — строго 2 аргумента i64.
+    ctx.add_function("threshold_ratio_bps", |num: i64, den: i64| -> Result<i64, ExecutionError> {
+        compute_threshold_ratio_bps(num, den)
             .map_err(|e| ExecutionError::function_error("threshold_ratio_bps", e))
     }).map_err(map_decl)?;
+
+    let rows = Arc::clone(&snap.row_sums);
+    ctx.add_function(
+        "sum_rows",
+        move |coll: Arc<String>, field: Arc<String>, filter: Arc<String>| -> Result<i64, ExecutionError> {
+            Ok(rows
+                .get(&(Arc::from(coll.as_str()), Arc::from(field.as_str()), Arc::from(filter.as_str())))
+                .copied()
+                .unwrap_or(0))
+        },
+    ).map_err(map_decl)?;
+
+    let groups = Arc::clone(&snap.group_sums);
+    ctx.add_function(
+        "group_sum",
+        move |coll: Arc<String>, field: Arc<String>, group: Arc<String>| -> Result<i64, ExecutionError> {
+            Ok(groups
+                .get(&(Arc::from(coll.as_str()), Arc::from(field.as_str()), Arc::from(group.as_str())))
+                .copied()
+                .unwrap_or(0))
+        },
+    ).map_err(map_decl)?;
+
+    let peers = Arc::clone(&snap.peer_cells);
+    ctx.add_function(
+        "read_peer_cell",
+        move |form: Arc<String>, section: Arc<String>, line: Arc<String>, shift: i64| -> Result<i64, ExecutionError> {
+            if !(-12..=0).contains(&shift) {
+                return Err(ExecutionError::function_error("read_peer_cell", "period_shift out of -12..=0"));
+            }
+            Ok(peers
+                .get(&(Arc::from(form.as_str()), Arc::from(section.as_str()), Arc::from(line.as_str()), shift))
+                .copied()
+                .unwrap_or(0))
+        },
+    ).map_err(map_decl)?;
 
     let cells = Arc::clone(&snap.cells);
     ctx.add_function(
@@ -781,12 +871,17 @@ fn register_integer_host_functions<'p, 'v>(
     let subs = Arc::clone(&snap.submissions);
     ctx.add_function(
         "submission_exists",
-        move |form: Arc<String>, period: Arc<String>, state: Arc<String>| -> Result<bool, ExecutionError> {
-            Ok(subs.contains(&(
-                Arc::from(form.as_str()),
-                Arc::from(period.as_str()),
-                Arc::from(state.as_str()),
-            )))
+        move |form: Arc<String>, period: Arc<String>, states: Arc<Vec<Value>>| -> Result<bool, ExecutionError> {
+            // `P4.1 §3.3`: submission_exists(form_code, period_key, states: list<string>), любое совпадение -> true.
+            for st in states.iter() {
+                let Value::String(st) = st else {
+                    return Err(ExecutionError::function_error("submission_exists", "states must be list<string>"));
+                };
+                if subs.contains(&(Arc::from(form.as_str()), Arc::from(period.as_str()), Arc::from(st.as_str()))) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         },
     ).map_err(map_decl)?;
 
@@ -803,9 +898,18 @@ pub const MAX_FILES: usize          = 2_048;
 pub const MAX_JSON_NESTING: usize   = 24;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[".json", ".xsd", ".typ", ".ttf", ".otf"];
-const FORBIDDEN_PREFIXES: &[&str] = &["tuf/", "/", "\\"];
-const FORBIDDEN_XSD_MARKERS: &[&str] = &["<!DOCTYPE", "<!ENTITY", "schemaLocation=\"http://", "schemaLocation=\"https://", "xsl:"];
-const FORBIDDEN_TYPST_MARKERS: &[&str] = &["#import \"@preview/"];
+/// Единственные допустимые служебные пути в корне (`v2/02 §4.1`): манифест + отсоединённая подпись.
+/// `manifest.jcs.sig` НЕ входит в `files[]` (самоссылка); все прочие записи обязаны быть в `files[]` (лишняя запись -> P9).
+const ROOT_CONTROL_FILES: &[&str] = &["manifest.jcs.json", "manifest.jcs.sig"];
+const FORBIDDEN_PREFIXES: &[&str] = &["/", "\\"];
+/// XSD обязан быть UTF-8 без BOM UTF-16/32 (иначе байтовые маркеры обходятся `<\0!\0D\0...`).
+/// Любой атрибут `schemaLocation` проверяется по ЗНАЧЕНИЮ (любые кавычки/пробелы вокруг `=`):
+/// значение с `:` (любая схема `http:`/`file:`/`C:`), ведущим `/` или `..` -> P9; разрешены только
+/// относительные пути, присутствующие в `files[]`. Дополнительно libxml2 в `aifina-parser-sandbox` работает с
+/// `XML_PARSE_NONET` и external entity loader, разрешающим ТОЛЬКО ин-архивные пути (defense-in-depth).
+const FORBIDDEN_XSD_MARKERS: &[&str] = &["<!DOCTYPE", "<!ENTITY", "xsl:", "<xs:redefine", "<xs:override"];
+/// Typst: дополнительно к маркерам рендер идёт с `PackagePolicy::deny_all()` и World, читающим только `files[]`.
+const FORBIDDEN_TYPST_MARKERS: &[&str] = &["\"@preview/", "\"@local/"];
 
 pub fn validate_entry_path_p9(path: &str, unix_mode: Option<u32>) -> Result<(), ProblemDetails> {
     if let Some(m) = unix_mode {
@@ -813,17 +917,55 @@ pub fn validate_entry_path_p9(path: &str, unix_mode: Option<u32>) -> Result<(), 
             return Err(problem_p9("symlink forbidden inside .atcp"));
         }
     }
-    if path.contains("..") || path.starts_with('.') || path.contains("/.")
-        || FORBIDDEN_PREFIXES.iter().any(|p| path.starts_with(p))
+    // Регистронезависимо (macOS/Windows FS): `TUF/root.json`, `HOOK.WASM`, вложенный `x/tuf/root.json`.
+    let p = path.to_ascii_lowercase();
+    if p.is_empty() || p.contains('\0') || p.contains('\\') || p.contains(':')
+        || p.contains("..") || p.starts_with('.') || p.contains("/.") || p.contains("//")
+        || p.split('/').any(|seg| seg == "tuf")
+        || FORBIDDEN_PREFIXES.iter().any(|x| p.starts_with(x))
     {
         return Err(problem_p9("path traversal or internal tuf/ entry forbidden"));
     }
-    if path != "manifest.jcs.json" && !ALLOWED_EXTENSIONS.iter().any(|ext| path.ends_with(ext)) {
+    if !ROOT_CONTROL_FILES.contains(&p.as_str()) && !ALLOWED_EXTENSIONS.iter().any(|ext| p.ends_with(ext)) {
         return Err(problem_p9("executable or non-whitelisted extension violates P9"));
     }
     Ok(())
 }
+```
 
+**Контракт `BoundedZipReader` (обязательные инварианты, fail-closed `aifina.tax.atcp_p9_violation`):**
+1. `input.len() <= MAX_COMPRESSED_BYTES` проверяется ДО `ZipArchive::new`; `archive.len() <= MAX_FILES`.
+2. Распаковка считает **фактические** байты (`entry.take(remaining_budget + 1)`), а не доверяет `size()` из заголовка; превышение суммарных `MAX_UNPACKED_BYTES` или расхождение фактического размера с `size()` и с `files[].size_bytes` -> отказ.
+3. Дубликаты имён записей (после `to_ascii_lowercase` + Unicode NFC) -> отказ (иначе хеш считается по одной записи, а используется другая); имя берётся из центрального каталога (`ZipFile::name()` + `enclosed_name().is_some()`); зашифрованные записи и методы кроме `Stored`/`Deflated` -> отказ.
+4. Множество записей архива без `ROOT_CONTROL_FILES` строго равно множеству `files[].path` (ни лишних, ни недостающих); SHA-256 считается по тем же байтам в памяти, что передаются дальше (0 повторного чтения архива — TOCTOU).
+
+**4-ролевая проверка TUF (`atcp/tuf_verifier.rs`, только `ed25519-dalek`):**
+```rust
+/// Подпись считается над RFC 8785 JCS-байтами `signed`; порог считается по УНИКАЛЬНЫМ keyid,
+/// авторизованным для роли (дубликат подписи одного ключа не даёт 2-of-3).
+pub fn verify_role_threshold(
+    signed_jcs: &[u8],
+    sigs: &[(String, [u8; 64])],
+    authorized: &BTreeMap<String, ed25519_dalek::VerifyingKey>,
+    threshold: usize,
+) -> Result<(), TufError> {
+    let mut ok = BTreeSet::new();
+    for (keyid, sig) in sigs {
+        let Some(vk) = authorized.get(keyid) else { continue };
+        // verify_strict: отвергает неканоничные S и small-order R/A (маллеабельность PureEdDSA).
+        if vk.verify_strict(signed_jcs, &ed25519_dalek::Signature::from_bytes(sig)).is_ok() {
+            ok.insert(keyid.as_str());
+        }
+    }
+    if threshold == 0 || ok.len() < threshold {
+        return Err(TufError::ThresholdNotMet { got: ok.len(), need: threshold });
+    }
+    Ok(())
+}
+```
+Порядок: `root` (цепочка N->N+1, каждая версия подписана порогами старого И нового root) -> `timestamp` -> `snapshot` -> `targets`; для каждой роли `version >= персистентной` (иначе `aifina.tax.tuf_rollback_detected`) и `expires > TrustedImportClock::now()`; для Air-Gap `exported_at_utc >= max_observed_utc` (иначе `tuf_rollback_detected`). Персистентные версии ролей и `max_observed_utc` продвигаются только в той же внешней транзакции, что и успешная установка.
+
+```rust
 // crates/aifina-rs/crates/aifina-tax/src/atcp/savepoint_installer.rs
 pub enum VersionMatrixDecision {
     NoopAlreadyInstalled,
@@ -856,18 +998,19 @@ pub fn classify_version_matrix(
 ```
 
 **Протокол `SAVEPOINT sp_atcp_golden` (`F05`):**
+0. Всё ниже исполняется в ОДНОЙ внешней транзакции под сериализующей блокировкой пары `(org_id, pack_code)`: PG 19 — `SELECT pg_advisory_xact_lock(hashtextextended(org_id || ':' || pack_code, 0))` первым оператором; SQLite — `BEGIN IMMEDIATE`. `classify_version_matrix` читает `current` уже ПОД этой блокировкой (иначе TOCTOU: две параллельные установки проходят матрицу); `UNIQUE (org_id, pack_code, semver)` — лишь backstop.
 1. До открытия `SAVEPOINT`: `BoundedZipReader` (`P9`) → JCS RFC 8785 byte-equality check на `manifest.jcs.json` → 4-role TUF PureEdDSA Ed25519 (`root` 365d 2-of-3, `targets` 90d, `snapshot` 14d, `timestamp` 72h, `TrustedImportClock`) → JSON Schema `atcp-v2-manifest.schema.json` → `classify_version_matrix` → `compile_staged_cel` на каждом `condition_cel` и `CONTROL_RATIO` → если есть `wasm_module_sha256`, проверка SHA-256 и `wasmparser` 0 float-опкодов.
 2. Открыть `SAVEPOINT sp_atcp_golden;`.
 3. Вставить `tax_pack_install (status = 'STAGED')`, закрыть `valid_to` / `superseded_at_ms` заменяемых строк (strictly insert-only, `0 DELETE`), вставить новые `tax_jurisdiction`, `tax_regime`, `tax_rule`.
 4. Прогнать все `golden_tests/*.json` внутри транзакции через `UniversalTaxEngine::quote`, `CelEvaluator` и `XsdBridge`.
-5. При расхождении `>= 1` minor unit → `ROLLBACK TO SAVEPOINT sp_atcp_golden; RELEASE SAVEPOINT sp_atcp_golden;` → вне откаченного savepoint записать `tax_pack_apply_log (golden_passed = false)` → вернуть `422 aifina.tax.atcp_golden_dry_run_failed`.
-6. При `100%` pass → перевести статус в `ACTIVE`, `RELEASE SAVEPOINT sp_atcp_golden;`, записать `tax_pack_apply_log (golden_passed = true)` и `COMMIT`.
+5. При расхождении `>= 1` minor unit → `ROLLBACK TO SAVEPOINT sp_atcp_golden; RELEASE SAVEPOINT sp_atcp_golden;` → вне откаченного savepoint записать `tax_pack_apply_log (golden_passed = false)` → **`COMMIT` внешней транзакции** (она содержит только строку лога; иначе возврат `Err` приведёт к `ROLLBACK` вызывающим кодом и потере лога) → только после этого вернуть `422 aifina.tax.atcp_golden_dry_run_failed`.
+6. При `100%` pass → перевести новый пакет в `ACTIVE`, предыдущий `ACTIVE` — в `SUPERSEDED`, `RELEASE SAVEPOINT sp_atcp_golden;`, записать `tax_pack_apply_log (golden_passed = true)`, продвинуть версии TUF-ролей / `max_observed_utc` и `COMMIT`.
 
 ### 2.3 Хост `Wasmtime =51.0.1` + `wasmparser` 0-float Gate (`aifina-wasm-host/src/tax_pack_host.rs`)
 ```rust
 // crates/aifina-rs/crates/aifina-wasm-host/src/tax_pack_host.rs
 use wasmtime::{Config, Engine, StoreLimits, StoreLimitsBuilder};
-use wasmparser::{Operator, Parser, Payload};
+use wasmparser::{CompositeInnerType, Operator, Parser, Payload, ValType};
 
 pub const TAX_WASM_MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024; // 64 MiB hard StoreLimits
 pub const TAX_WASM_MAX_STACK_BYTES: usize  = 2 * 1024 * 1024;  // 2 MiB
@@ -895,20 +1038,47 @@ pub fn build_tax_store_limits() -> StoreLimits {
         .build()
 }
 
-/// Fail-closed аудит байткода packs/<iso>.wasm до AOT precompile_component (.cwasm): 0 float-опкодов.
+/// Fail-closed аудит байткода packs/<iso>.wasm до AOT precompile_component (.cwasm): 0 float-опкодов И 0 float-типов.
+/// `contains` (не `starts_with`): ловит конверсии `I32TruncF64S`, `I64TruncSatF32U`, `I64ReinterpretF64`, `I32x4TruncSatF32x4S`.
+/// `parse_all` рекурсивно обходит вложенные core-модули компонента.
 pub fn audit_wasm_zero_float_opcodes(wasm_bytes: &[u8]) -> Result<(), String> {
+    let is_float = |t: ValType| matches!(t, ValType::F32 | ValType::F64);
     for payload in Parser::new(0).parse_all(wasm_bytes) {
-        if let Payload::CodeSectionEntry(body) = payload.map_err(|e| e.to_string())? {
-            let mut reader = body.get_operators_reader().map_err(|e| e.to_string())?;
-            while !reader.eof() {
-                let op = reader.read().map_err(|e| e.to_string())?;
-                let dbg = format!("{op:?}");
-                if dbg.starts_with("F32") || dbg.starts_with("F64")
-                    || dbg.contains("F32x4") || dbg.contains("F64x2")
-                {
-                    return Err(format!("forbidden float wasm opcode: {dbg}"));
+        match payload.map_err(|e| e.to_string())? {
+            Payload::TypeSection(reader) => {
+                for rec_group in reader {
+                    for sub in rec_group.map_err(|e| e.to_string())?.into_types() {
+                        if let CompositeInnerType::Func(f) = &sub.composite_type.inner {
+                            if f.params().iter().chain(f.results()).any(|t| is_float(*t)) {
+                                return Err("forbidden float in function signature".into());
+                            }
+                        }
+                    }
                 }
             }
+            Payload::GlobalSection(reader) => {
+                for g in reader {
+                    if is_float(g.map_err(|e| e.to_string())?.ty.content_type) {
+                        return Err("forbidden float global".into());
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                for local in body.get_locals_reader().map_err(|e| e.to_string())? {
+                    if is_float(local.map_err(|e| e.to_string())?.1) {
+                        return Err("forbidden float local".into());
+                    }
+                }
+                let mut reader = body.get_operators_reader().map_err(|e| e.to_string())?;
+                while !reader.eof() {
+                    let op: Operator<'_> = reader.read().map_err(|e| e.to_string())?;
+                    let dbg = format!("{op:?}");
+                    if dbg.contains("F32") || dbg.contains("F64") {
+                        return Err(format!("forbidden float wasm opcode: {dbg}"));
+                    }
+                }
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -976,7 +1146,7 @@ CREATE TRIGGER trg_tax_pack_install_no_delete
 ### 3.2 Инварианты безопасности, CVE и кросс-платформенного детерминизма
 - **Zero-Float & Cross-Arch Parity (`x86_64` / `aarch64`):** отказ от `f32`/`f64`, использование `BTreeMap` для `tag_sums`/`thresholds`, запрет comprehension по неупорядоченным `Map`, отключение wall-clock `Deadline` в `aifina replay` (`enforce_wall_timeout = false`), `memory_init_cow(false)` и `cranelift_nan_canonicalization(true)` в Wasmtime.
 - **CVE-закрытия:** `cel = "=0.16.1"` без `chrono`/`regex` закрывает `RUSTSEC-2026-0543` (`chrono`) и исключает `aho-corasick` unsafe; `wasmtime = "=51.0.1"` + `wasmtime-wasi = "=51.0.1"` (`p2` ONLY) закрывают `CVE-2026-115893` (CVSS 9.9), `CVE-2026-140420`, `RUSTSEC-2026-0638/0639/0646`; `tough >= 0.24.0` закрывает `CVE-2025-2885..2888` и `CVE-2026-6966..6968`.
-- **CI-бан страновых токенов (`L03` в `aifina-ci`):** в `crates/aifina-rs/crates/aifina-tax/src/**` запрещены regex `(?i)\b(fns|knd|oktmo|kbk|usn|osno|ausn|psn|kudir|ens|ndfl|fsbu|pbu|76\.av|68\.90)\b`, кириллица `ФНС|КНД|УСН|ОСНО|КУДиР|ЕНС|76\.АВ`, 20-значные КБК `^\d{20}$` и ставки `22/122|5/105|7/107`.
+- **CI-бан страновых токенов (`L03` в `aifina-ci`):** в `crates/aifina-rs/crates/aifina-tax/src/**` запрещены regex `(?i)\b(fns|knd|oktmo|kbk|usn|osno|ausn|psn|kudir|ens|ndfl|fsbu|pbu|76\.av|68\.90)\b`, регистрозависимый `\bRU\b`, кириллица `ФНС|КНД|УСН|ОСНО|КУДиР|ЕНС|76\.АВ|68\.90`, 20-значные КБК `\b\d{20}\b` (не якорный `^…$` — иначе КБК внутри строки не ловится) и ставки `22/122|5/105|7/107`.
 - **`INV-REGC-9`:** истечение подписки Плоскости B блокирует импорт новых `.atcp`, но не нарушает локальные расчёты и экспорт по уже установленным пакетам (`exported_stale_pack = true`).
 
 ---
@@ -985,7 +1155,7 @@ CREATE TRIGGER trg_tax_pack_install_no_delete
 
 | Тест-функция / файл | Проверяемый инвариант и входные векторы | Ожидаемый результат |
 |---|---|---|
-| `tests/atcp_security_and_savepoint.rs::rejects_all_8_p9_malicious_archives` | 8 архивов: `hook.wasm`, `calc.js`, `tuf/root.json`, `../../etc/passwd`, zip-bomb `1 MiB -> 90 MiB`, XSD `<!DOCTYPE`, XSD `schemaLocation="http://..."`, CEL depth `25` | 8/8 -> `aifina.tax.atcp_p9_violation`, 0 строк в БД |
+| `tests/atcp_security_and_savepoint.rs::rejects_all_8_p9_malicious_archives` | 8 архивов: `hook.wasm`, `calc.js`, `TUF/root.json` (верхний регистр), `../../etc/passwd`, zip-bomb `1 MiB -> 90 MiB` (с ложным `size()` в заголовке), XSD `<!DOCTYPE`, XSD `schemaLocation='http://...'` (одинарные кавычки), CEL depth `17` | 7/7 -> `aifina.tax.atcp_p9_violation`, CEL depth `17` -> `aifina.tax.cel_dos_limit_exceeded`; 8/8 — 0 строк в БД; валидный архив с `manifest.jcs.sig` -> pass |
 | `tests/atcp_security_and_savepoint.rs::enforces_4_case_version_matrix_and_f05_savepoint` | `Noop`, `digest_conflict`, `rollback`, `min_core_abi`, `overlay_parent_incompatible`, `TrustedImportClock` 90d, `F05` с `+1` minor unit ошибкой | Откат `SAVEPOINT sp_atcp_golden`, `v1` не тронут, `tax_pack_apply_log.golden_passed = false` |
 | `tests/atcp_security_and_savepoint.rs::inv_regc_9_stale_pack_continues_working` | Истёкшая Плоскость B + расчёт/компиляция по `v1` | Расчёт проходит, `exported_stale_pack = true`, новый `.atcp` блокируется |
 | `tests/engine_cel_and_locks.rs::t01_t04_cel_zero_float_and_dos_gates` | `0.05`, `.5`, `1e-2`, `double(1)`, `100 / 3`, `100 % 3`, non-literal `RoundingMode`, valid `'1.0'` & `r"1e-5"`, depth `17`, nodes `257`, comp depth `3`, `1_025` итераций | Float/div/DoS -> fail-closed; строковые литералы -> pass; `1_025` итераций -> прерывание `< 100 us` |

@@ -258,9 +258,10 @@ pub fn build_hardened_engine(
         .decommit_batch_size(decommit_batch);
 
     // Linux 6.7+: PAGEMAP_SCAN заменяет madvise быстрым обнулением только реально затронутых страниц
-    // (ВНИМАНИЕ: на ядрах Linux 7.3 отключать до фикса wasmtime#15395; безопасно на Linux 6.7..6.12).
+    // (ВНИМАНИЕ: на ядрах Linux 7.3 отключать до фикса wasmtime#15395; включается ТОЛЬКО на проверенном 6.7..=6.12).
     #[cfg(target_os = "linux")]
     if profile == DeploymentProfile::CloudPod4vCpu
+        && kernel_allows_pagemap_scan()
         && PoolingAllocationConfig::is_pagemap_scan_available()
     {
         pool.pagemap_scan(Enabled::Yes);
@@ -268,6 +269,22 @@ pub fn build_hardened_engine(
 
     cfg.allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
     Engine::new(&cfg)
+}
+
+/// Явный kernel-гейт PAGEMAP_SCAN: только проверенный диапазон 6.7..=6.12 (7.3 сломан, wasmtime#15395).
+#[cfg(target_os = "linux")]
+fn kernel_allows_pagemap_scan() -> bool {
+    let Ok(rel) = std::fs::read_to_string("/proc/sys/kernel/osrelease") else {
+        return false;
+    };
+    let mut it = rel
+        .trim()
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|s| s.parse::<u32>().ok());
+    match (it.next(), it.next()) {
+        (Some(maj), Some(min)) => (6, 7) <= (maj, min) && (maj, min) <= (6, 12),
+        _ => false,
+    }
 }
 
 /// Единый фоновый тикер (1 ms) для обоих Engine (HookEngine + BatchEngine).
@@ -404,11 +421,8 @@ pub fn validate_wasm_policy(
     features.remove(WasmFeatures::GC);
     features.remove(WasmFeatures::EXCEPTIONS);
 
-    let mut validator = Validator::new_with_features(features);
-    validator
-        .validate_all(wasm_bytes)
-        .map_err(|e| PolicyViolation::InvalidBinary(e.to_string()))?;
-
+    // ПОРЯДОК: сначала policy-скан, затем `Validator`. WASM2 не включает multi-memory, поэтому при обратном
+    // порядке модуль с 2 памятями падал бы как `InvalidBinary`, а не `MultipleMemoriesForbidden` (тест t01b).
     let mut func_index: u32 = 0;
     for payload in Parser::new(0).parse_all(wasm_bytes) {
         let payload = payload.map_err(|e| PolicyViolation::InvalidBinary(e.to_string()))?;
@@ -487,6 +501,11 @@ pub fn validate_wasm_policy(
             _ => {}
         }
     }
+
+    let mut validator = Validator::new_with_features(features);
+    validator
+        .validate_all(wasm_bytes)
+        .map_err(|e| PolicyViolation::InvalidBinary(e.to_string()))?;
     Ok(())
 }
 
@@ -557,6 +576,8 @@ pub struct HostStoreState {
     pub limiter: TrackingLimiter,
     pub kill_state: Arc<AtomicU8>,
     pub org_id: String, // PrefixedUlid "org_01J..." строго из серверного TenantCtx
+    /// Настенный дедлайн; взводится ВНУТРИ `spawn_blocking` (очередь пула не съедает 15 ms бюджета хука).
+    pub wall_deadline: Option<std::time::Instant>,
 }
 
 impl HostStoreState {
@@ -594,6 +615,7 @@ impl HostStoreState {
             limiter: TrackingLimiter::new(max_memory_bytes),
             kill_state,
             org_id,
+            wall_deadline: None,
         }
     }
 }
@@ -607,26 +629,30 @@ impl WasiView for HostStoreState {
     }
 }
 
-/// Регистрирует ТОЛЬКО 7 безопасных интерфейсов WASI 0.2 (Spec v2/07 §1.2).
+/// 7 бизнес-интерфейсов WASI 0.2 (Spec v2/07 §1.2) + обязательный транзитивный `wasi:io/poll`
+/// (WIT `wasi:io/streams` и `wasi:clocks/monotonic-clock` содержат `use poll.{pollable}` — без него
+/// любой компонент со streams/monotonic-clock падает на линковке с `UnknownImportError`).
+pub const ALLOWED_WASI_INTERFACES: [&str; 8] = [
+    "wasi:io/error", "wasi:io/poll", "wasi:io/streams",
+    "wasi:clocks/wall-clock", "wasi:clocks/monotonic-clock",
+    "wasi:random/random", "wasi:random/insecure", "wasi:random/insecure-seed",
+];
+
+/// Регистрирует ТОЛЬКО `ALLOWED_WASI_INTERFACES`.
 /// Общий `wasmtime_wasi::p2::add_to_linker_sync` НЕ используется: любые компоненты,
 /// импортирующие FS, Sockets, HTTP или CLI/Env, падают на этапе линковки (`UnknownImportError`).
+///
+/// МЕХАНИКА (0 догадок по API): тело функции — ДОСЛОВНАЯ выборка строк из
+/// `wasmtime_wasi::p2::add_to_linker_with_options_sync` исходника `wasmtime-wasi =51.0.1` (`src/p2/mod.rs`),
+/// с теми же `HasData`-маркерами и геттерами поверх `WasiView::ctx() -> WasiCtxView`.
+/// Переносятся ТОЛЬКО строки 8 интерфейсов выше; строки `filesystem/*`, `sockets/*`, `cli/*` удаляются.
+/// ЗАПРЕЩЕНО: `WasiImpl(..)` — тип удалён при переходе на `WasiCtxView` (wasmtime >= 36) и не компилируется на 51.0.1.
+/// Тест t06 сверяет `linker` с `ALLOWED_WASI_INTERFACES` (ровно 8, 0 лишних).
 pub fn configure_strict_7_interface_linker(
     linker: &mut Linker<HostStoreState>,
 ) -> wasmtime::Result<()> {
-    use wasmtime_wasi::p2::bindings::sync::{clocks, io, random};
-    use wasmtime_wasi::p2::WasiImpl;
-
-    io::error::add_to_linker::<_, wasmtime_wasi::WasiCtx>(linker, |s| WasiImpl(s.ctx()))?;
-    io::streams::add_to_linker::<_, wasmtime_wasi::WasiCtx>(linker, |s| WasiImpl(s.ctx()))?;
-    clocks::wall_clock::add_to_linker::<_, wasmtime_wasi::WasiCtx>(linker, |s| WasiImpl(s.ctx()))?;
-    clocks::monotonic_clock::add_to_linker::<_, wasmtime_wasi::WasiCtx>(linker, |s| {
-        WasiImpl(s.ctx())
-    })?;
-    random::random::add_to_linker::<_, wasmtime_wasi::WasiCtx>(linker, |s| WasiImpl(s.ctx()))?;
-    random::insecure::add_to_linker::<_, wasmtime_wasi::WasiCtx>(linker, |s| WasiImpl(s.ctx()))?;
-    random::insecure_seed::add_to_linker::<_, wasmtime_wasi::WasiCtx>(linker, |s| {
-        WasiImpl(s.ctx())
-    })?;
+    // io/error, io/poll, io/streams, clocks/wall-clock, clocks/monotonic-clock,
+    // random/random, random/insecure, random/insecure-seed — строки из p2/mod.rs @ 51.0.1
     Ok(())
 }
 ```
@@ -634,11 +660,10 @@ pub fn configure_strict_7_interface_linker(
 ### 2.4. TOCTOU-безопасный AOT-кэш `.cwasm` с составным ключом и `memfd_create` (`src/aot_cache.rs`)
 
 ```rust
-use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use blake3::Hash as Blake3Hash;
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wasmtime::component::Component;
@@ -648,6 +673,20 @@ use crate::engine::WorkloadClass;
 use crate::policy::{validate_wasm_policy, MAX_HOOK_WASM_BYTES};
 
 pub const WASMTIME_PIN_VERSION: &str = "51.0.1";
+
+/// Стабильный `Hasher` поверх blake3. `DefaultHasher` ЗАПРЕЩЁН: его алгоритм не стабилен между релизами
+/// rustc, а `engine_compat_hash` персистится и входит в подписанный Ed25519 конверт `.cwasm`.
+struct Blake3StdHasher(blake3::Hasher);
+impl Hasher for Blake3StdHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+    fn finish(&self) -> u64 {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&self.0.finalize().as_bytes()[..8]);
+        u64::from_le_bytes(b)
+    }
+}
 
 /// Детерминированный 5-компонентный ключ AOT-кэша `.cwasm`:
 /// `(blake3, wasmtime_version, target_triple, cpu_features, compiler_flags)` + `engine_compat_hash`.
@@ -664,7 +703,7 @@ pub struct AotCacheKey {
 impl AotCacheKey {
     pub fn compute(engine: &Engine, wasm_bytes: &[u8], workload: WorkloadClass) -> Self {
         let b3: Blake3Hash = blake3::hash(wasm_bytes);
-        let mut h = DefaultHasher::new();
+        let mut h = Blake3StdHasher(blake3::Hasher::new());
         engine.precompile_compatibility_hash().hash(&mut h);
         WASMTIME_PIN_VERSION.hash(&mut h);
         let engine_compat_hash = h.finish();
@@ -818,11 +857,13 @@ fn verify_cwasm_in_ram(
     msg.extend_from_slice(&actual_cwasm_sha);
 
     let sig = Signature::from_bytes(&envelope.signature_ed25519);
+    // verify_strict: отвергает маллеабельные подписи и слабые (small-order) ключи.
     trusted_aot_key
-        .verify(&msg, &sig)
+        .verify_strict(&msg, &sig)
         .map_err(|_| AotError::InvalidSignature)?;
 
-    if Engine::detect_precompiled(cwasm_bytes) != Some(Precompiled::Component) {
+    // `detect_precompiled` — метод `&self` у `Engine` (не ассоциированная функция).
+    if engine.detect_precompiled(cwasm_bytes) != Some(Precompiled::Component) {
         return Err(AotError::NotPrecompiledComponent);
     }
     Ok(())
@@ -1051,14 +1092,14 @@ pub fn create_sandboxed_store(
     store.set_max_component_handles(crate::engine::MAX_RESOURCE_HANDLES);
     store.set_fuel(INIT_FUEL_BUDGET)?;
 
-    let deadline_ms = workload.epoch_deadline_ticks() * EPOCH_TICK_MS;
-    let started_at = Instant::now();
-    store.set_epoch_deadline(1);
-    store.epoch_deadline_callback(move |ctx| {
-        if ctx.data().kill_state.load(Ordering::Acquire) == PluginRuntimeState::HardRevoked as u8 {
+    // Дедлайн НЕ отсчитывается от создания Store: ожидание в очереди spawn_blocking не должно
+    // давать ложный 503 epoch_timeout; `wall_deadline` взводится в `run_preinstantiated_blocking`.
+    store.epoch_deadline_callback(|ctx| {
+        let s = ctx.data();
+        if s.kill_state.load(Ordering::Acquire) == PluginRuntimeState::HardRevoked as u8 {
             return Err(wasmtime::Error::from(Trap::Interrupt));
         }
-        if started_at.elapsed() >= Duration::from_millis(deadline_ms) {
+        if s.wall_deadline.is_some_and(|d| Instant::now() >= d) {
             return Err(wasmtime::Error::from(Trap::Interrupt));
         }
         Ok(UpdateDeadline::Continue(1))
@@ -1083,8 +1124,12 @@ where
     R: Send + 'static,
 {
     let fuel_budget = workload.fuel_budget();
+    let deadline_ms = workload.epoch_deadline_ticks() * EPOCH_TICK_MS;
     let join_res = tokio::task::spawn_blocking(move || {
         let started = Instant::now();
+        // Взвод настенного дедлайна строго в момент старта на ОС-потоке (покрывает instantiate + invoke).
+        store.data_mut().wall_deadline = Some(started + Duration::from_millis(deadline_ms));
+        store.set_epoch_deadline(1);
         let instance = pre.instantiate(&mut store).map_err(|e| {
             map_trap_to_rfc9457(
                 &e,
@@ -1322,11 +1367,11 @@ pub fn map_trap_to_rfc9457(
 | Тест-функция | Входной вектор / Сценарий | Ожидаемый инвариант / Ассерт |
 |---|---|---|
 | `t01_oom_bomb_and_dual_memory_rejected` | a) `memory.grow` до `32 MiB` в `HookEngine` (`16 MiB`); b) `.wasm` с 2 линейными памятями по `16 MiB` | a) `422 aifina.wasm.memory_limit_exceeded`, `memory_usage_kib <= 16_384`, `oom_rejected == true`; b) `PolicyViolation::MultipleMemoriesForbidden { count: 2 }` до компиляции |
-| `t02_fuel_vs_epoch_classification` | a) Бесконечный цикл `loop { i += 1 }` (свободный CPU); b) Цикл с 15 тиками эпохи до исчерпания fuel | a) `422 aifina.wasm.out_of_fuel`, `retryable == false`, `instruction_count == 10_000_000`, `instruction_count_exact == true`; b) `503 aifina.wasm.epoch_timeout`, `retryable == true`, `wall_time_us <= 20_000` |
+| `t02_fuel_vs_epoch_classification` | a) Бесконечный цикл `loop { i += 1 }` (свободный CPU); b) Цикл с 15 тиками эпохи до исчерпания fuel | a) `422 aifina.wasm.out_of_fuel`, `retryable == false`, `instruction_count == 10_000_000`, `instruction_count_exact == true`; b) `503 aifina.wasm.epoch_timeout`, `retryable == true`, `wall_time_us <= 20_000`; c) задержка `Store` в очереди `spawn_blocking` `> 15 ms` до старта НЕ даёт `epoch_timeout` |
 | `t03_cranelift_licm_fuel_amplification` | Вложенный цикл с инвариантными вычислениями (`GHSA-pv4f-cfmc-gph7`) | Линейное списание `Fuel` на `=51.0.1` + страховка `Epoch <= 15 ms` |
 | `t04_arm64_br_table_cap_and_self_instantiation` | a) `.wasm` с `br_table` на `65_521` (и `300_000`) веток (`CVE-2026-115893`); b) self-instantiation с ресурсами (`RUSTSEC-2026-0646`) | a) `PolicyViolation::BrTableTooLarge`; b) штатный результат или контролируемый `Trap`, `0` panic/`SIGSEGV` |
 | `t05_host_resource_exhaustion_cve_2026_27204` | Запрос `get_random_bytes(10_485_760)`, создание `> 256` хэндлов `ResourceTable`, список `10_000_000` ZST (`GHSA-fc7q-w4mv-833p`) | Детерминированный trap без OOM/паники хоста; лимиты `4096 B` / `256` / `2 MiB` срабатывают |
-| `t06_zero_io_and_banned_wasi_imports` | `.wasm` с импортами `wasi:filesystem/preopens`, `wasi:sockets/tcp`, `wasi:http/outgoing-handler`, `wasi:cli/environment`, `wasi_unstable.poll_oneoff`, `wasi_snapshot_preview1` | `PolicyViolation::ForbiddenImport` до Cranelift **И** `UnknownImportError` на 7-интерфейсном `Linker` |
+| `t06_zero_io_and_banned_wasi_imports` | `.wasm` с импортами `wasi:filesystem/preopens`, `wasi:sockets/tcp`, `wasi:http/outgoing-handler`, `wasi:cli/environment`, `wasi_unstable.poll_oneoff`, `wasi_snapshot_preview1` | `PolicyViolation::ForbiddenImport` до Cranelift **И** `UnknownImportError` на строгом `Linker` (ровно 8 `ALLOWED_WASI_INTERFACES` = 7 + транзитивный `wasi:io/poll`); компонент с `wasi:io/streams` + `monotonic-clock` линкуется успешно |
 | `t07_zero_float_opcode_scanner` | Модули с `f32.add`, `f64.const`, `f64x2.mul`, сигнатурой `(param f64)` | `PolicyViolation::FloatOpcodeForbidden` / `FloatTypeForbidden` (100% отсев в CI и рантайме) |
 | `t08_aot_cwasm_tamper_and_untrusted_reject` | a) Подача `.cwasm` вместо `.wasm` в `precompile_from_verified_wasm`; b) флип 1 бита `.cwasm`; c) несовпадение `AotCacheKey`; d) неверная подпись Ed25519; e) Linux `load_verified_cwasm_sealed_memfd` попытка `write()` в запечатанный fd | a) `UntrustedPrecompiledRejected`; b) `CwasmDigestMismatch`; c) `CacheKeyMismatch`; d) `InvalidSignature`; e) `EPERM` от ядра на `write()`, безопасная загрузка компонента |
 | `t09_dual_engine_isolation_and_spawn_blocking` | 8 тяжёлых задач в `BatchEngine` (`64 MiB`) параллельно с 64 микрохуками в `HookEngine` (`16 MiB`) через `run_preinstantiated_blocking` | Слоты `HookEngine` не голодают; `Tokio` reactor не блокируется; `release_idle_pool_memory()` отрабатывает без ошибок |
@@ -1334,12 +1379,15 @@ pub fn map_trap_to_rfc9457(
 ### 4.2. Исполняемые команды проверки (`P1.5`)
 
 ```bash
+set -euo pipefail
 MANIFEST="crates/aifina-rs/Cargo.toml"
 
 # 1. Пин Wasmtime =51.0.1 и запрет p0/p1/p3/async/http/49.x/51.0.0
+# (`! cmd` не триггерит `set -e` — поэтому явный `|| exit 1`)
 grep -E 'wasmtime\s*=\s*\{[^}]*version\s*=\s*"=51\.0\.1"' "$MANIFEST"
 grep -E 'wasmtime-wasi\s*=\s*\{[^}]*version\s*=\s*"=51\.0\.1"[^}]*features\s*=\s*\["p2"\]' "$MANIFEST"
-! grep -E 'wasmtime-wasi-http|"p0"|"p1"|"p3"|component-model-async' "$MANIFEST"
+! grep -E 'wasmtime-wasi-http|"p0"|"p1"|"p3"|component-model-async' "$MANIFEST" || exit 1
+! grep -nE 'WasiImpl|DefaultHasher' crates/aifina-rs/crates/aifina-wasm-host/src/*.rs || exit 1
 
 # 2. Форматирование, Clippy (-D warnings) и прогон всех тестов aifina-wasm-host
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
