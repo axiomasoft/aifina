@@ -1,9 +1,10 @@
-# 02. Statutory Golden Harness: Корпус `300+` эталонных векторов НК РФ/ФСБУ и офлайн-валидатор XSD/КС (`aifina-xml-xsd`)
+# 02. Statutory Golden Harness: Корпус `300+` эталонных векторов НК РФ/ФСБУ (`packs/ru` + `packs/ae` Parity), офлайн-валидатор `libxml2`/`uppsala` и КС на Google CEL
 
 > **Родительский хаб:** [S05-formal-invariants-golden-tax-and-upstream-prs.md](../S05-formal-invariants-golden-tax-and-upstream-prs.md)
+> **Архитектура AiFina 2.0:** [00-ARCHITECTURE-OVERRIDE.md](../../00-ARCHITECTURE-OVERRIDE.md), [v2/01 Rust ERP SDK & Pins](../v2/01-rust-erp-sdk-structure-naming-and-pins.md), [v2/02 Universal Tax Engine](../v2/02-universal-tax-engine-and-packs.md).
 > **Нормативная база ADR:** [DECISIONS.md](../../DECISIONS.md), [ADR-073 и ADR-072](../../decisions/10-ecosystem-reghub-verification-and-swarm.md), [ADR-002 и ADR-003](../../decisions/01-platform-stack-rust-and-3-contours.md), [ADR-016](../../decisions/02-tenancy-access-licensing-and-whitelabel.md), [ADR-023..024](../../decisions/03-metadata-ledger-and-zero-reposting.md), [ADR-025..030](../../decisions/04-tax-fsbu-regcloud-and-ens.md), [ADR-033 и ADR-039](../../decisions/05-edo-ukep-archive-and-bank-treasury.md), [ADR-044..046](../../decisions/06-trade-inventory-and-marketplace-sellers.md), [ADR-048..051](../../decisions/07-payroll-hr-zup-and-ndfl.md), [ADR-066 и ADR-068](../../decisions/10-ecosystem-reghub-verification-and-swarm.md).
 > **Каноническая схема маппинга XSD/КС:** [atcp-v2-xsd-mapping.schema.json](../../examples/schemas/atcp-v2-xsd-mapping.schema.json) (`OPUS-Z3-17..20`).
-> **Назначение:** Архитектура юридически провенансного корпуса `tools/statutory_harness/vectors/` (`324` вектора карточки `P4.5`, вырастающего из `13` налогово-бухгалтерских + `10` протокольных seed-векторов в `plan/examples/golden-vectors/`), спецификация 12 семейств Golden-векторов 2026–2029 гг. с битемпоральной причинной проверкой `act.date <= pack.publishedAt` и разделение многофайлового офлайн-валидатора XSD в `crates/aifina-xml-xsd` (`aifina_rs_validate_xml_xsd`) и тотального Dart-вычислителя `KsRuleAst`.
+> **Назначение:** Архитектура юридически провенансного корпуса `tools/statutory_harness/vectors/` (`324` вектора РФ карточки `P4.5`, вырастающего из `13` налогово-бухгалтерских + `10` протокольных seed-векторов в `plan/examples/golden-vectors/`, плюс **Golden Parity Gate `packs/ru` + `packs/ae`** для доказательства `0%` страновых токенов в `crates/aifina-tax`), спецификация 12 семейств Golden-векторов 2026–2029 гг. с битемпоральной причинной проверкой `act.date <= pack.publishedAt`, офлайн-валидация многофайловых XML/XSD через `libxml2` (`<= 200 LOC` в `crates/aifina-parser-sandbox`) + shadow diff `uppsala >= 0.12.1`, вычислитель КС на **Google CEL** (`crates/aifina-tax`) и криптографический cross-test `CAdES-A` с `CryptCP 5.0`.
 
 ---
 
@@ -33,8 +34,9 @@
        12_cross_lang_jcs_billium_seams/      # Семейство 12 (16 векторов)
      xsd_mirror/                             # Вендоринг официальных .xsd ФНС/СФР/ЦБ с SHA-256 (0 сети в CI)
        xsd_manifest.lock.json
-     vectors.lock.json                       # Merkle-корень и пофайловые SHA-256 всех 324 векторов
-     bin/run_statutory_gate.dart             # Исполнитель векторов -> XML[] -> aifina-xml-xsd FFI + KsRuleAst
+     ae_golden_parity/                       # Эталонные векторы packs/ae (ОАЭ: 7 эмиратов, VAT 5% + RCM + CT 0%/9% + SBR 3M AED)
+     vectors.lock.json                       # Merkle-корень и пофайловые SHA-256 всех 324 векторов РФ + parity-векторов AE
+   # Запуск: cargo run -p aifina-ci -- statutory-gate --offline-xsd --shadow-uppsala
    ```
 2. **Разграничение seed-корпуса `plan/examples/golden-vectors/` и полного корпуса `P4.5` (`324` вектора):**
    - В репозитории архитектурного плана ([plan/examples/golden-vectors/](../../examples/golden-vectors/)) зафиксировано каноническое эталонное зерно из **`23` seed-векторов**: **`13` расчётных налогово-бухгалтерских векторов** (НДС `22%`/переход `2025↔2026`: `6` векторов; УСН `15%` решётка КУДиР + НДС `5%`: `3` вектора; ФСБУ 25 `36 мес.` + сверка счёта `62`: `2` вектора; НДФЛ 5 ступеней РК/СН Мурманск + взносы МСП № 4125-р: `2` вектора) и **`10` межъязыковых протокольных векторов** (`RFC 8785 JCS`, `FinBridge sourceFactRef` + `economicContentSha256`, ключ шага саги `AgenTools` в `rfc8785-jcs-and-source-fact-ref-vectors.json`).
@@ -46,7 +48,7 @@
 
 ### 1.2 Контракт провенансного вектора (`statutory_vector.v1.schema.json`) и битемпоральный барьер `act.date <= pack.publishedAt`
 
-Каждый файл вектора канонизирован по `Rfc8785Jcs` (`0` `float` — все суммы заданы знаковыми `int64` минорными единицами либо строками). При запуске `run_statutory_gate.dart` для каждого элемента `act` массива `legal_provenance` проверяется жёсткий **инвариант темпоральной причинности `act.date <= pack.publishedAt`** (где `pack` — пакет `.atcp` из `atcp_pack_ref`): вектор, привязанный к мартовскому релизу `ru-federal-2026@2026.4.1` (`publishedAt = 2026-03-25`), физически не может ссылаться на закон с более поздней датой принятия (например, `228-ФЗ` от `2026-07-04` -> `ERR_PROVENANCE_FUTURE_ACT`!):
+Каждый файл вектора канонизирован по RFC 8785 JCS (`crates/aifina-core`, 440 тест-векторов; `0` `float` — все суммы заданы знаковыми `i64` минорными единицами либо десятичными строками). При запуске `cargo run -p aifina-ci -- statutory-gate` для каждого элемента `act` массива `legal_provenance` проверяется жёсткий **инвариант темпоральной причинности `act.date <= pack.publishedAt`** (где `pack` — пакет `.atcp` из `atcp_pack_ref`): вектор, привязанный к мартовскому релизу `ru-federal-2026@2026.4.1` (`publishedAt = 2026-03-25`), физически не может ссылаться на закон с более поздней датой принятия (например, `228-ФЗ` от `2026-07-04` -> `ERR_PROVENANCE_FUTURE_ACT`!):
 
 ```json
 {
@@ -115,7 +117,7 @@
 ### Семейство 5: ФСБУ 25/2018 (аренда 36 мес. + частичное сокращение п. 21) и ФСБУ 6/28/4 (`30` векторов)
 - **Правовой провенанс:** ФСБУ 25/2018 (п. 14, 15, 21), ФСБУ 6/2020 (п. 15 переоценка сч. `83`, п. 38 обесценение, ст. 259.2 НК нелинейный метод), ФСБУ 28/2023, ФСБУ 4/2023 (ГИР БО `5.11`).
 - **Ключевые копеечные эталоны:**
-  1. *Аренда 36 мес. в `Decimal` (`FSBU25-36M-001`):* `OA_0 = 276_606_843` коп. (`2 766 068,43 ₽`), процент 1-го месяца `4_149_103` коп., выход на `0` копеек на 36-м месяце.
+  1. *Аренда 36 мес. на `rust_decimal` (`scale=28`, `crates/aifina-assets`, `FSBU25-36M-001`):* `OA_0 = 276_606_843` коп. (`2 766 068,43 ₽`), процент 1-го месяца `4_149_103` коп., выход на `0` копеек на 36-м месяце.
   2. *Частичное сокращение предмета аренды по п. 21 ФСБУ 25 (`FSBU25-MOD-019`, `fa_lease_modification`, `OPUS-Z3-16`):* отказ от `40%` арендуемой площади этажа пропорционально списывает `40%` балансовой стоимости ППА (`01.03`/`02.03`) и арендного обязательства (`76.07`), относя разницу (`scope_pnl_91_minor`) напрямую на счёт `91`, а оставшиеся `60%` пересчитывает по новой ставке дисконтирования.
 
 ### Семейство 6: НДФЛ 2026+ (5 ступеней `13–22%` + РК/СН `13–15%` код `2006` + знаковые вычеты `pay_ndfl_ledger`) (`32` вектора)
@@ -144,30 +146,39 @@
   1. *Переходящий подряд ПБУ 2/2008 и ожидаемый убыток п. 22 (`CST-PBU2-003`, `CST-PBU2-LOSS-008`, `OPUS-Z8-01..07`):* развёрнутое ведение `46.02` и `62.02` без взаимозачёта между договорами, исключение давальческого `con_m15_transfer` (`003`) из выручки и НДС, а при росте сметы `expected_total_cost_minor > contract_net_minor` — немедленное признание **100% ожидаемого убытка** (`loss_provision_minor`) проводкой `Дт 91.02 Кт 96.СМР`.
   2. *Холдинг ВГО с капом ФСБУ 5 и `RegHub` MoR 10 000 заказов (`HLD-VGO-014`, `HLD-VGO-NRV-017`, `REG-MOR-10K-020`, `OPUS-Z4-15..16, Z8-08..10`):* в `grp_lot_group_cost` уценка до чистой стоимости продажи ФСБУ 5 не дублирует элиминацию НПЗ, а в `reghub_payout_ledger` комиссия по `10 000` микро-заказов через `CumulativeTargetPoster` сходится с агрегированным расчётом до `0` копеек.
 
-### Семейство 12: Межъязыковой Conformance `RFC 8785 JCS` (`Dart ↔ PHP 8.6 ↔ Rust`) и `Billium sourceFactRef` (`16` векторов)
-- **Нормативная база:** RFC 8785 §3.2.2–3.2.3, RFC 7493 (`±(2^53 - 1)`), PureEdDSA Ed25519, `billium/packages/contracts-dart` (`specRevision = '2026-12' / '2027-01'`).
-- **Ключевые побайтовые эталоны:** UTF-16 суррогатный порядок `JCS-UTF16-001`, граничные отказы `±9007199254740992` и нормализованный по белому списку `economicContentSha256` (`SEAM-BIL-008`, инвариантный к смене `specRevision`, РБП `98.01` Хамильтоном, `Δ_62_01 === 0`, `Δ_62_02 === 0`).
+### Семейство 12: Межъязыковой Conformance `RFC 8785 JCS` (`Rust ↔ PHP 8.6 ↔ TypeScript/Dart UI`, 440 тест-векторов) и `Billium sourceFactRef` (`16` векторов)
+- **Нормативная база:** RFC 8785 §3.2.2–3.2.3 (все 440 официальных векторов в `crates/aifina-core`; `serde_jcs 0.1` запрещён в `deny.toml`), RFC 7493 (`±(2^53 - 1)`), PureEdDSA Ed25519, `billium` (`crates/aifina-bridges`, `specRevision = '2026-12' / '2027-01'`).
+- **Ключевые побайтовые эталоны:** UTF-16 суррогатный порядок `JCS-UTF16-001`, граничные отказы `±9007199254740992`, wire-объект денег `{"currency":"RUB","minor":"1250050"}` и нормализованный по белому списку `economicContentSha256` (`SEAM-BIL-008`, инвариантный к смене `specRevision`, РБП `98.01` Хамильтоном, `Δ_62_01 === 0`, `Δ_62_02 === 0`).
+
+### 2.13 Golden Parity Gate мультиюрисдикционной чистоты (`packs/ru` + `packs/ae`, `P4.5`)
+- В карточке **`P4.5`** поверх 324 векторов `packs/ru` дополнительно прогоняется сквозной тест холдинга **`packs/ru` + `packs/ae`** (ОАЭ: 7 эмиратов, `AE-DU`/`AE-AZ` Free Zones, VAT 5% + Reverse Charge Mechanism Box 3/10 + Corporate Tax 0%/9% + Small Business Relief 3M AED до 2029) на одном инстансе универсального `crates/aifina-tax`:
+  1. добавление и исполнение `packs/ae` не требует изменения ни одного байта исходников `crates/aifina-tax`;
+  2. CI-правило `aifina-ci L03` подтверждает **`0` страновых токенов** (`RU`, `ФНС`, `КНД`, `76.АВ`, `68.90`, хардкода ставок и КБК) в `crates/aifina-tax/src/**`;
+  3. все 324 RU-вектора сохраняют `0` копеек расхождения при одновременной установке `packs/ru` и `packs/ae`.
 
 ---
 
-## 3. Многофайловый офлайн-валидатор XSD в `crates/aifina-xml-xsd` (`aifina_rs_validate_xml_xsd`) и тотальный Dart-вычислитель `KsRuleAst`
+## 3. Многофайловый офлайн-валидатор XSD (`libxml2` + shadow `uppsala`), вычислитель КС на Google CEL (`crates/aifina-tax`) и крипто-гейт `CAdES-A`
 
-### 3.1 Конвейер раздельной валидации многофайловых XML/XSD (Rust `0x0201`) и КС (Dart `StatutoryKsValidationService`)
+### 3.1 Конвейер валидации многофайловых XML/XSD, КС и `CAdES-A`
 
 ```mermaid
 flowchart LR
-    HARN["Statutory Golden Runner (324 вектора P4.5)"]
-    GEN_XML["Генератор отчётности: files[] (MAIN_NO_NDS + BOOK_8/9/81/91, windows-1251 / UTF-8)"]
-    RUST_XSD["crates/aifina-xml-xsd: aifina_rs_validate_xml_xsd (0x0201: каждый файл по своему XSD, 0 логики КС в Rust)"]
-    KS_AST["Dart StatutoryKsValidationService: KsRuleAst (for_each_row, for_each_group, peer_cell, period_map, масштаб копеек)"]
-    REGC_DRY["RegulatoryClient.apply(): SAVEPOINT dry-run встроенных golden_tests/*.json"]
-    VERDICT{"0 ошибок XSD на всех files[] И 0 нарушений critical_refusal КС?"}
+    HARN["aifina-ci statutory-gate (324 RU + packs/ae Parity)"]
+    GEN_XML["packs/ru.wasm (compile-return): files[] (MAIN_NO_NDS + BOOK_8/9/81/91, windows-1251 via encoding_rs)"]
+    RUST_XSD["crates/aifina-xml-xsd: libxml2 <=200 LOC в aifina-parser-sandbox (NONET, 0 DTD/NOENT) + CI shadow uppsala >=0.12.1"]
+    KS_CEL["crates/aifina-tax: Google CEL (cel-interpreter) control_ratios.json (Minor-Unit Scale Law i128)"]
+    REGC_DRY["AtcpLoader::install_pack(): SAVEPOINT dry-run встроенных golden_tests/*.json"]
+    VERDICT{"0 ошибок XSD (libxml2 == uppsala) И 0 нарушений critical_refusal CEL КС?"}
 
-    HARN --> GEN_XML --> RUST_XSD --> KS_AST --> VERDICT
-    REGC_DRY --> KS_AST
+    HARN --> GEN_XML --> RUST_XSD --> KS_CEL --> VERDICT
+    REGC_DRY --> KS_CEL
     VERDICT -->|"Да"| PASS["CI GREEN / regc_apply_log.golden_passed = true"]
-    VERDICT -->|"Нет"| FAIL["EXIT 1 в CI / ROLLBACK TO SAVEPOINT в RegulatoryClient"]
+    VERDICT -->|"Нет"| FAIL["EXIT 1 в CI / ROLLBACK TO SAVEPOINT в AtcpLoader"]
 ```
+
+- **Политика `Reuse First` для XSD (`crates/aifina-xml-xsd` + `crates/aifina-parser-sandbox`):** самописный `xsd_offline_validator.rs` удалён в `P1.5 Wave 0`. Валидация выполняется тонкой обёрткой **`<= 200 LOC` над `libxml2`** (с патчами поверх `2.15.4`, строго `XML_PARSE_NONET`, **запрет `XML_PARSE_NOENT`, `XML_PARSE_DTDLOAD` и `<!DOCTYPE>`**, пред-декодирование `windows-1251 -> UTF-8` через `encoding_rs`), изолированной в `crates/aifina-parser-sandbox` (`bwrap` / `sandbox-exec` / Windows `JobObject`). В CI параллельно запускается **shadow diff-тест против `uppsala >= 0.12.1`** на боевых XSD ФНС (УПД `5.03`, МЧД `003`, НДС `5.12`) для раннего выявления расхождений парсеров.
+- **Криптографический Cross-Test Gate (`P6.3 / P6.5`):** в контуре `packs/ru/connector` + `crates/aifina-crypto-gost` (`CryptoProvider`: КриптоПро `libcades`/DSS + `cryptoki >= 0.12.1`, без самописных `gost_verify.rs` / `cades_enhancer.rs` / `gost3410`) обязателен живой cross-test усиленных подписей **`CAdES-X Long Type 1` и `CAdES-A` с эталонной утилитой `CryptCP 5.0`** (а в превью CI без продовых СКЗИ — прогон на OpenSSL 3.5 LTS + `gost-provider v3.0.5`).
 
 ### 3.2 Многофайловая топология `files[]` и матрица офлайн-схем `xsd_mirror/` (`OPUS-Z3-17..18`)
 
@@ -178,7 +189,7 @@ flowchart LR
 4. `BOOK_9_SALES` (`NO_NDS.9_1_...`, Книга продаж);
 5. `BOOK_91_SALES_ADD` (`NO_NDS.91_1_...`, Доп. листы Книги продаж).
 
-**Резолюция неизменных книг уточнённой декларации (`priznSvedSource`, `OPUS-Z3-18`):** если в уточнённой декларации НДС (`corr_num > 0`) для Раздела 8 или 9 выставлен признак актуальности ранее представленных сведений `ПризнСвед = '1'` (файл `NO_NDS.8` / `NO_NDS.9` повторно в ТКС не выгружается), `StatutoryKsValidationService` автоматически подтягивает строки соответствующей книги из запечатанного базового снимка `tax_declaration_snapshot.base_snapshot_id`, чтобы кросс-раздельные КС (`Раздел 3 === Σ Раздел 9 - Σ Раздел 8`) всегда проверялись по полному комплекту данных!
+**Резолюция неизменных книг уточнённой декларации (`priznSvedSource`, `OPUS-Z3-18`):** если в уточнённой декларации НДС (`corr_num > 0`) для Раздела 8 или 9 выставлен признак актуальности ранее представленных сведений `ПризнСвед = '1'` (файл `NO_NDS.8` / `NO_NDS.9` повторно в ТКС не выгружается), движок `crates/aifina-tax` автоматически подтягивает строки соответствующей книги из запечатанного базового снимка `tax_declaration_snapshot.base_snapshot_id`, чтобы кросс-раздельные КС (`Раздел 3 === Σ Раздел 9 - Σ Раздел 8`) всегда проверялись по полному комплекту данных!
 
 В каталог `tools/statutory_harness/xsd_mirror/` вендорятся официальные `.xsd` с проверкой `SHA-256` и запретом любых сетевых `http://` / `https://` `xs:import`, `DOCTYPE` и `XXE`:
 
@@ -197,22 +208,22 @@ flowchart LR
 | **Опись ст. 93 / 93.1 НК (`ON_DOCNPNO`)** | **`5.03`** (`1165086` + `1184076`) | `windows-1251` | Привязка пунктов требования ИФНС (`10 р.д.` ст. 93 vs `5 р.д.` п. 5 ст. 93.1), лимит тома `<= 60 МБ`, журнал по `artifact_sha256` |
 | **Прослеживаемость (`1169010` / `1169008`) и КНП ЕАЭС (`1151088`)** | **`5.02` / актуальная ред.** | `windows-1251` | РНПТ 27/29 знаков, гибридная маршрутизация покупок на УСН `5%/7%` в `1169010`, косвенный НДС импорта ЕАЭС `1151088` |
 
-### 3.3 Тотальный не-Тьюринг-полный AST контрольных соотношений (`KsRuleAst`, `OPUS-Z3-19..20`)
+### 3.3 Тотальный не-Тьюринг-полный вычислитель контрольных соотношений (`crates/aifina-tax`: Google CEL + `KsRuleAst`, `OPUS-Z3-19..20`)
 
-В соответствии с инвариантом **`P9` (`0` исполняемого кода в `.atcp`)** и `ADR-002` (`0%` логики КС в Rust), формулы КС ФНС хранятся в `ks_rules/*_ks.json` (по схеме [`atcp-v2-xsd-mapping.schema.json`](../../examples/schemas/atcp-v2-xsd-mapping.schema.json)) и вычисляются в Dart сервисом `StatutoryKsValidationService` за гарантированное линейное время **`O(N)`** (глубина дерева `<= 24`, `0` циклов общего вида и рекурсии):
+В соответствии с инвариантом **`P9` (`0` исполняемого кода в `.atcp`)** формулы КС ФНС хранятся как данные в `control_ratios.json` / `ks_rules/*_ks.json` пакета `packs/ru` (по схеме [`atcp-v2-xsd-mapping.schema.json`](../../examples/schemas/atcp-v2-xsd-mapping.schema.json)) и вычисляются в универсальном Rust-крейте **`crates/aifina-tax`** (`cel-interpreter` Google CEL + декларативные кванторы `KsRuleAst`) за гарантированное линейное время **`O(N)`** (глубина дерева `<= 24`, `0` циклов общего вида и рекурсии, `0` побочных эффектов):
 
-1. **Закон нормализации копеечного масштаба (`Minor-Unit Scale Law`, `OPUS-Z3-19`):** чтобы исключить 100-кратную ошибку размерности при сравнении рублёвых строк основных разделов деклараций (`format: FULL_RUB_HALF_UP`) с копеечными строками Книг покупок/продаж и Раздела 3 РСВ (`format: KOPECKS_DEC2`), вычислитель `KsRuleAst` приводит все денежные выражения к **единой шкале целых копеек (`BigInt`)**:
-   - ячейка с `format == FULL_RUB_HALF_UP` возвращает `roundHalfUpFromZero(rawMinor, 100) * 100` (округлённое до полного рубля значение декларации, выраженное в копейках);
-   - ячейка или поле строки с `format == KOPECKS_DEC2` возвращает точные копейки `rawMinor`;
+1. **Закон нормализации копеечного масштаба (`Minor-Unit Scale Law`, `OPUS-Z3-19`):** чтобы исключить 100-кратную ошибку размерности при сравнении рублёвых строк основных разделов деклараций (`format: FULL_RUB_HALF_UP`) с копеечными строками Книг покупок/продаж и Раздела 3 РСВ (`format: KOPECKS_DEC2`), вычислитель приводит все денежные выражения к **единой шкале целых копеек (`i128`)** с явным `RoundingMode`:
+   - ячейка с `format == FULL_RUB_HALF_UP` возвращает `round_half_up_from_zero(raw_minor, 100) * 100` (округлённое до полного рубля значение декларации, выраженное в копейках);
+   - ячейка или поле строки с `format == KOPECKS_DEC2` возвращает точные копейки `raw_minor`;
    - константы допуска округления в `const_minor` также задаются строго в копейках (например, `50` коп. на каждую строку при сверке Раздела 3 НДС с Книгой продаж).
-2. **Полный конечный набор булевых конструкторов `boolExpr`:**
+2. **Полный конечный набор булевых конструкторов `boolExpr` / CEL-функций:**
    - логические примитивы и сравнения: `const_bool`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `and`, `or`, `not`, `in_set`;
    - **`for_each_row(collection, {where?, assert, subjectKeyField?})`** — конечный универсальный квантор по строкам повторяющегося раздела (например, пофамильная проверка `КС СВ 1.152` по каждой карточке Раздела 3 РСВ с записью `subject_key = snils_hash` в `tax_ks_finding` при нарушении);
    - **`for_each_group(collection, groupBy[], assert)`** — конечная группировка и проверка внутри каждой группы (например, независимая проверка каждой страницы Раздела 2 расчёта `6-НДФЛ` в разрезе `(kbk, rate_code)`);
    - **`docflow_exists(knd, periodKeyExpr, states[])`** — проверка юридического статуса квитанции в `tks_docflow` (`SENT_AWAITING_RECEIPT`, `ACCEPTED_CAMERAL_PENDING`, `CAMERAL_CLOSED_SEALED`).
 3. **Полный конечный набор целочисленных и строковых операторов `valueExpr`:**
-   - арифметика в `BigInt`: `const_minor`, `const_str`, `add`, `sub`, `abs`, `mul_ratio(expr, num, den, {rounding: HALF_UP_RUB | HALF_UP_KOPECK | FLOOR})`;
+   - арифметика в `i128`: `const_minor`, `const_str`, `add`, `sub`, `abs`, `mul_ratio(expr, num, den, {rounding: HALF_UP_RUB | HALF_UP_KOPECK | FLOOR})`;
    - доступ к данным текущей формы и группы: `cell(section, line)`, `row_field(field)` (внутри `for_each_row`), `group_sum(field, {whereRateCodeIn?})` (внутри `for_each_group`), `sum_rows(collection, field, {whereKvoIn?, whereRateCodeIn?})`;
    - межпериодные и межформенные операторы ФНС: `prev_period(offsetQuarters, section, line)`, **`period_shift(grain: 'M'|'Q'|'Y', offset)`**, **`period_map(mapping: 'ens_window_to_rsv_period' | 'ens_window_to_ndfl_quarter' | 'month_to_quarter')`**, **`peer_cell(knd, periodExpr, section, line, {keyFilter?})`** (междокументная сверка РСВ $\leftrightarrow$ ПСВ $\leftrightarrow$ Уведомлений ЕНП `1110355` и БФО `0710099`) и `catalog_lookup(catalog, keyExpr, attr)`.
 
-При установке любого нового релиза `.atcp` через `RegulatoryClient` (`packages/axioma_regcontent/lib/src/application/regulatory_client.dart`) транзакция открывает `SAVEPOINT sp_atcp_golden`, применяет правила во временный срез и прогоняет встроенный набор `golden_tests/*.json` вместе с `KsRuleAst`: если хотя бы один вектор расходится на `>= 1` копейку или нарушает `critical_refusal` КС, выполняется `ROLLBACK TO SAVEPOINT sp_atcp_golden` и пакет отвергается с записью `golden_passed = false` в `regc_apply_log`.
+При установке любого нового релиза `.atcp` через **`AtcpLoader::install_pack`** (`crates/aifina-tax`) транзакция открывает `SAVEPOINT sp_atcp_golden`, применяет правила во временный срез (проверяя `SHA-256` + `Ed25519`) и прогоняет встроенный набор `golden_tests/*.json` вместе с CEL-правилами КС: если хотя бы один вектор расходится на `>= 1` копейку или нарушает `critical_refusal` КС, выполняется `ROLLBACK TO SAVEPOINT sp_atcp_golden` и пакет отвергается с записью `golden_passed = false` в `regc_apply_log`.

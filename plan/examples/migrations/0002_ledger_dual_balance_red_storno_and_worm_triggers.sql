@@ -1,9 +1,9 @@
 -- =============================================================================
--- AiFina 2.0 — Reference Migration 0002 (PostgreSQL 19.0)
+-- AiFina 2.0 — Reference Migration 0002 (`aifina-store-pg`, sqlx 0.9, PG 19.0)
 -- Multi-Book Universal Journal, Period Locks, BLAKE3 Subkonto Dimensions,
 -- Correspondence Pairs, Dual Balance (I1a + I1b via 000.OB), O(1) Red Storno
 -- Ceiling (`fin_storno_ceiling`, I3) & WORM Append-Only Guards
--- Normative Sources: ADR-004, ADR-018..024, DDL 00 (§5), DDL 02 (§2)
+-- Normative Sources: ADR-004, ADR-018..024, DDL 00 (§5), DDL 02 (§2), specs/v2/01
 -- =============================================================================
 
 BEGIN;
@@ -12,7 +12,7 @@ BEGIN;
 -- 1. Supporting Analytical Catalogs & Audit Trail (4 Hot Subkonto Slots + WORM)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.ref_direction (
-    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     parent_id               TEXT COLLATE "C",
     hierarchy_path          TEXT COLLATE "C" NOT NULL,
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS public.ref_direction (
 );
 
 CREATE TABLE IF NOT EXISTS public.ref_article (
-    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     name                    TEXT             NOT NULL,
     name_sort_key           TEXT COLLATE "C" NOT NULL,
@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS public.ref_article (
 );
 
 CREATE TABLE IF NOT EXISTS public.party_party (
-    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     kind                    TEXT COLLATE "C" NOT NULL
         CHECK (kind IN ('org', 'sole_proprietor', 'person', 'tax_authority', 'foreign_org', 'folder')),
@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS public.party_party (
 );
 
 CREATE TABLE IF NOT EXISTS public.cat_contract (
-    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     party_id                TEXT COLLATE "C" NOT NULL,
     contract_kind           TEXT COLLATE "C" NOT NULL
@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS public.cat_contract (
 );
 
 CREATE TABLE IF NOT EXISTS public.sys_audit_record (
-    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     created_at              BIGINT           NOT NULL,
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     actor_kind              TEXT COLLATE "C" NOT NULL,
@@ -192,7 +192,7 @@ CREATE TRIGGER trg_tax_period_lock_transitions
 -- 2. Chart of Accounts Identity & Bitemporal Version Slice (94n + 001..011 + 000.OB)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.fin_account (
-    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     code                    TEXT COLLATE "C" NOT NULL, -- '01.01'..'99.09', '001'..'011', '000.OB', '000.BAL', '000.UNM'
     book_scope              TEXT COLLATE "C" NOT NULL DEFAULT 'RSBU'
@@ -204,7 +204,7 @@ CREATE TABLE IF NOT EXISTS public.fin_account (
 );
 
 CREATE TABLE IF NOT EXISTS public.fin_account_version (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     account_id                  TEXT COLLATE "C" NOT NULL,
     code                        TEXT COLLATE "C" NOT NULL,
@@ -246,7 +246,7 @@ CREATE TABLE IF NOT EXISTS public.fin_account_version (
 -- 3. BLAKE3 Deduplicated Subkonto Tuple `fin_dimension_set` (0 ANYREF, ADR-019)
 -- -----------------------------------------------------------------------------
 CREATE TABLE public.fin_dimension_set (
-    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     canonical_blake3_hex    TEXT COLLATE "C" NOT NULL CHECK (canonical_blake3_hex ~ '^[0-9a-f]{64}$'),
     dims_jcs                TEXT COLLATE "C" NOT NULL CHECK (dims_jcs::jsonb IS NOT NULL),
@@ -261,7 +261,7 @@ CREATE TABLE public.fin_dimension_set_entry (
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     dimension_set_id        TEXT COLLATE "C" NOT NULL,
     dim_type_code           TEXT COLLATE "C" NOT NULL,
-    target_ulid             TEXT COLLATE "C" NOT NULL CHECK (target_ulid ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    target_ulid             TEXT COLLATE "C" NOT NULL CHECK (target_ulid ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     PRIMARY KEY (org_id, dimension_set_id, dim_type_code),
     FOREIGN KEY (org_id, dimension_set_id) REFERENCES public.fin_dimension_set (org_id, id) ON DELETE RESTRICT
 );
@@ -273,12 +273,12 @@ CREATE INDEX fin_dim_entry_reverse_lookup_idx
 --    Correspondence Pairs `fin_journal_corr_pair` & O(1) `fin_storno_ceiling`
 -- -----------------------------------------------------------------------------
 CREATE TABLE public.fin_journal_entry (
-    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     seal_entry_id           TEXT COLLATE "C" NOT NULL CHECK (seal_entry_id = id),
     book_code               TEXT COLLATE "C" NOT NULL DEFAULT 'RSBU'
         CHECK (book_code IN ('RSBU', 'MGMT', 'MGMT_ELIM')),
-    posting_group_id        TEXT COLLATE "C" NOT NULL CHECK (posting_group_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    posting_group_id        TEXT COLLATE "C" NOT NULL CHECK (posting_group_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     recon_bridge_code       TEXT COLLATE "C" NOT NULL DEFAULT 'IDENTICAL'
         CHECK (recon_bridge_code IN (
             'IDENTICAL', 'VAT_EXTRACTION_BRIDGE', 'TIMING_ACCRUAL_DIFF',
@@ -310,7 +310,7 @@ CREATE TABLE public.fin_journal_entry (
     vat_period              TEXT COLLATE "C",
     vat_sheet_kind          TEXT COLLATE "C"
         CHECK (vat_sheet_kind IS NULL OR vat_sheet_kind IN ('main', 'additional_sheet')),
-    -- Mandatory FinanceTablePolicy.entry columns (erp-sdk compatibility)
+    -- Mandatory ledger journal audit & provenance columns (`crates/aifina-ledger`)
     posted_at               BIGINT           NOT NULL,
     posted_by               TEXT COLLATE "C" NOT NULL,
     origin                  TEXT COLLATE "C" NOT NULL,
@@ -367,7 +367,7 @@ ALTER TABLE public.fin_journal_entry
     DEFERRABLE INITIALLY DEFERRED;
 
 CREATE TABLE public.fin_journal_line (
-    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     entry_id                TEXT COLLATE "C" NOT NULL,
     book_code               TEXT COLLATE "C" NOT NULL CHECK (book_code IN ('RSBU', 'MGMT', 'MGMT_ELIM')),

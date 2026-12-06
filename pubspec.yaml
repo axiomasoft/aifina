@@ -14,7 +14,8 @@ workspace:
   - apps/*
   - packages/*
   - modules/*
-  - configurations/*
+  - packs/*
+  - configs/*
 
 dependency_overrides:
   axioma_contracts:

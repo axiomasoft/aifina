@@ -1,0 +1,246 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.aifina.dev/mcp/aifina-dev-mcp-tools.v1.schema.json",
+  "title": "AiFina Local Developer MCP (`aifina-dev-mcp`) — 12 Canonical Tool Input Schemas",
+  "description": "Strict Poka-Yoke Draft 2020-12 tool catalog for `aifina mcp dev` (stdio, 0 auth, additionalProperties: false). Normative source: plan/specs/v2/03-studio-managed-forms-and-3level-sdk.md.",
+  "type": "object",
+  "required": ["toolName", "arguments"],
+  "properties": {
+    "toolName": { "type": "string" },
+    "arguments": { "type": "object" }
+  },
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "toolName": { "const": "aifina_search_docs" },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["query"],
+          "properties": {
+            "query": { "type": "string", "minLength": 2, "maxLength": 256 },
+            "section": { "type": "string", "enum": ["all", "studio", "tax", "ledger", "wasm", "mcp", "oem", "ddl"] },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 20 }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "toolName": { "const": "aifina_get_schema" },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["schemaName"],
+          "properties": {
+            "schemaName": {
+              "type": "string",
+              "enum": [
+                "ui-schema-v2",
+                "atcp-v2-manifest",
+                "atcp-v2-xsd-mapping",
+                "axioma-ir-v2",
+                "af-app-bridge-sep1865",
+                "amendment-proposal-v2",
+                "openapi-v1"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "toolName": { "const": "aifina_inspect_sdk" },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["target"],
+          "properties": {
+            "target": { "type": "string", "pattern": "^[a-z][a-z0-9_.:/-]{1,127}$" },
+            "includeSlots": { "type": "boolean" },
+            "includeCommands": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "toolName": { "const": "aifina_plan_extension" },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["goal", "preferredLevel"],
+          "properties": {
+            "goal": { "type": "string", "minLength": 10, "maxLength": 2000 },
+            "preferredLevel": { "type": "string", "enum": ["L1_STUDIO", "L2A_WASM", "L2B_APP", "L3_OEM"] },
+            "targetEntities": { "type": "array", "items": { "type": "string" }, "maxItems": 16 }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "toolName": { "const": "aifina_validate_studio_yaml" },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["yamlPath"],
+          "properties": {
+            "yamlPath": { "type": "string", "pattern": "^[a-zA-Z0-9._/-]+\\.aifina\\.yaml$" },
+            "checkCelZeroFloat": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "toolName": { "const": "aifina_validate_ui_schema" },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["schemaJson"],
+          "properties": {
+            "schemaJson": { "type": "string", "minLength": 2, "maxLength": 262144 },
+            "enforceAxfBudget": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "toolName": { "const": "aifina_validate_wit" },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["witPath", "wasmPath"],
+          "properties": {
+            "witPath": { "type": "string", "pattern": "^[a-zA-Z0-9._/-]+\\.wit$" },
+            "wasmPath": { "type": "string", "pattern": "^[a-zA-Z0-9._/-]+\\.wasm$" },
+            "forbidFloatOpcodes": { "const": true }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "toolName": { "const": "aifina_check_double_entry" },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["lines"],
+          "properties": {
+            "lines": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 500,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["side", "accountCode", "amount"],
+                "properties": {
+                  "side": { "type": "string", "enum": ["DEBIT", "CREDIT"] },
+                  "accountCode": { "type": "string", "pattern": "^[0-9A-ZА-Я._-]{2,20}$" },
+                  "amount": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["minor", "currency"],
+                    "properties": {
+                      "minor": { "type": "string", "pattern": "^(?:0|-?[1-9][0-9]{0,18})$" },
+                      "currency": { "type": "string", "pattern": "^[A-Z]{3}$" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "toolName": { "const": "aifina_run_tests" },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scope"],
+          "properties": {
+            "scope": { "type": "string", "enum": ["studio", "wasm", "tax", "ledger", "all"] },
+            "filter": { "type": "string", "maxLength": 128 },
+            "measureWasmMetrics": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "toolName": { "const": "aifina_replay_hook" },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["docId", "wasmPath"],
+          "properties": {
+            "docId": { "type": "string", "pattern": "^doc_[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
+            "wasmPath": { "type": "string", "pattern": "^[a-zA-Z0-9._/-]+\\.wasm$" },
+            "disableMemoryCow": { "const": true }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "toolName": { "const": "aifina_explain_error" },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["problemCode"],
+          "properties": {
+            "problemCode": { "type": "string", "pattern": "^aifina\\.[a-z0-9_]+\\.[a-z0-9_]+$" },
+            "problemTypeUri": { "type": "string", "pattern": "^urn:aifina:problem:[a-z0-9-]+:[a-z0-9-]+$" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "toolName": { "const": "aifina_generate_fixture" },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fixtureKind", "currency"],
+          "properties": {
+            "fixtureKind": {
+              "type": "string",
+              "enum": ["sales_invoice", "advance_receipt", "upd_503", "tax_quote_ru", "tax_quote_ae", "studio_record"]
+            },
+            "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+            "seed": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    }
+  ],
+  "examples": [
+    {
+      "toolName": "aifina_search_docs",
+      "arguments": { "query": "PrefixedUlid", "section": "studio", "limit": 5 }
+    },
+    {
+      "toolName": "aifina_check_double_entry",
+      "arguments": {
+        "lines": [
+          { "side": "DEBIT", "accountCode": "51", "amount": { "minor": "1250050", "currency": "RUB" } },
+          { "side": "CREDIT", "accountCode": "62.01", "amount": { "minor": "1250050", "currency": "RUB" } }
+        ]
+      }
+    },
+    {
+      "toolName": "aifina_explain_error",
+      "arguments": {
+        "problemCode": "aifina.tax.period_locked",
+        "problemTypeUri": "urn:aifina:problem:tax:period-locked"
+      }
+    }
+  ]
+}

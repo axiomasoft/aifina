@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.aifina.dev/tax/amendment-proposal.v2.schema.json",
+  "title": "AiFina Universal Tax Engine — AmendmentProposal v2 (with Art. 81 NK RF Safe Harbor Interlock)",
+  "description": "Immutable correction proposal generated over a FILED_LOCKED tax period without mutating historical entries. All monetary amounts are strict decimal strings; all IDs are PrefixedUlid.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "proposalId",
+    "orgId",
+    "filingUnitId",
+    "reportingPeriod",
+    "amendmentSequenceNo",
+    "reasonKind",
+    "baselinePackSha256",
+    "targetPackSha256",
+    "baselineRuleSnapshotHash",
+    "targetRuleSnapshotHash",
+    "currency",
+    "taxDeltaMinor",
+    "estimatedPenaltyMinor",
+    "safeHarborInterlock",
+    "boxDiffs",
+    "createdAtUtcMs"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "aifina.tax.amendment/v2" },
+    "proposalId": { "type": "string", "pattern": "^tax_[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
+    "orgId": { "type": "string", "pattern": "^org_[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
+    "filingUnitId": { "type": "string", "pattern": "^tax_[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
+    "reportingPeriod": { "type": "string", "pattern": "^[0-9]{4}(-(Q[1-4]|0[1-9]|1[0-2]))?$" },
+    "amendmentSequenceNo": { "type": "integer", "minimum": 1, "maximum": 99 },
+    "reasonKind": {
+      "type": "string",
+      "enum": [
+        "RETROACTIVE_STATUTE",
+        "LATE_PRIMARY_DOCUMENT",
+        "THRESHOLD_BREACH_RECALC",
+        "ACCOUNTING_ERROR_CORRECTION"
+      ]
+    },
+    "baselinePackSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "targetPackSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "baselineRuleSnapshotHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "targetRuleSnapshotHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+    "taxDeltaMinor": {
+      "type": "string",
+      "pattern": "^(?:0|-?[1-9][0-9]{0,18})$",
+      "description": "Positive value = additional tax payable; negative = refund/reduction."
+    },
+    "estimatedPenaltyMinor": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]{0,18})$"
+    },
+    "safeHarborInterlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["required", "status", "requiredPositiveBalanceMinor", "verifiedTreasuryBalanceMinor"],
+      "properties": {
+        "required": { "type": "boolean" },
+        "legalBasisRef": { "type": "string", "maxLength": 160 },
+        "status": {
+          "type": "string",
+          "enum": ["NOT_REQUIRED", "BLOCKED_INSUFFICIENT_BALANCE", "SATISFIED"]
+        },
+        "requiredPositiveBalanceMinor": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]{0,18})$"
+        },
+        "verifiedTreasuryBalanceMinor": {
+          "type": "string",
+          "pattern": "^(?:0|-?[1-9][0-9]{0,18})$"
+        },
+        "verifiedAtUtcMs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "boxDiffs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tagCode", "beforeMinor", "afterMinor", "deltaMinor"],
+        "properties": {
+          "tagCode": { "type": "string", "minLength": 2, "maxLength": 128 },
+          "beforeMinor": { "type": "string", "pattern": "^(?:0|-?[1-9][0-9]{0,18})$" },
+          "afterMinor": { "type": "string", "pattern": "^(?:0|-?[1-9][0-9]{0,18})$" },
+          "deltaMinor": { "type": "string", "pattern": "^(?:0|-?[1-9][0-9]{0,18})$" }
+        }
+      }
+    },
+    "createdAtUtcMs": { "type": "integer", "minimum": 0 }
+  },
+  "examples": [
+    {
+      "schemaVersion": "aifina.tax.amendment/v2",
+      "proposalId": "tax_01J9Z8Y7X6W5V4T3S2R1Q0P9N8",
+      "orgId": "org_01J9Z8Y7X6W5V4T3S2R1Q0P9N8",
+      "filingUnitId": "tax_01J9Z8Y7X6W5V4T3S2R1Q0P9N7",
+      "reportingPeriod": "2026-Q1",
+      "amendmentSequenceNo": 1,
+      "reasonKind": "LATE_PRIMARY_DOCUMENT",
+      "baselinePackSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "targetPackSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "baselineRuleSnapshotHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "targetRuleSnapshotHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "currency": "RUB",
+      "taxDeltaMinor": "150000",
+      "estimatedPenaltyMinor": "2500",
+      "safeHarborInterlock": {
+        "required": true,
+        "legalBasisRef": "Art. 81 p. 4 NK RF",
+        "status": "BLOCKED_INSUFFICIENT_BALANCE",
+        "requiredPositiveBalanceMinor": "152500",
+        "verifiedTreasuryBalanceMinor": "100000",
+        "verifiedAtUtcMs": 1775000000000
+      },
+      "boxDiffs": [
+        {
+          "tagCode": "RU:VAT:S3:L010:TAX",
+          "beforeMinor": "1000000",
+          "afterMinor": "1150000",
+          "deltaMinor": "150000"
+        }
+      ],
+      "createdAtUtcMs": 1775000000000
+    }
+  ]
+}

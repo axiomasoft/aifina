@@ -1,0 +1,9 @@
+# P1.5 — Детализированные инженерные материалы (`materials/P1.5/`)
+
+> **Карточка задачи:** [`P1.5-relic-server-host-wire-jcs-idempotency-and-ws.md`](../../P1.5-relic-server-host-wire-jcs-idempotency-and-ws.md)
+> **Назначение:** Самодостаточные готовые к сборке модульные чертежи (Rust/SQL/WIT/JSON/Dart/TS, `build.rs`, CVE-обходы, машины состояний и тест-матрицы), извлечённые из перекрёстного синтеза Deep Research `#22..#29` и строго согласованные с `plan/specs/v2/01..08` и `plan/examples/rust/Cargo.workspace.toml`.
+
+| Файл материала | Строк | Фокус |
+| --- | ---: | --- |
+| [`24-wasmtime-51-pooling-fuel-epoch-and-cwasm.md`](./24-wasmtime-51-pooling-fuel-epoch-and-cwasm.md) | 1351 | Полная реализация `crates/aifina-wasm-host` на `wasmtime = "=51.0.1"` + `wasmtime-wasi = "=51.0.1"` (`p2` ONLY, закрытие CVE-2026-115893 CVSS 9.9): 2 раздельных `Engine` (`HookEngine` `PoolingAllocationConfig` 16 MiB / 10M fuel / 100ms epoch vs `BatchEngine` `OnDemand` 64 MiB / 200M fuel / 5s epoch), кэш AOT `.cwasm` с ключом `(blake3, wasmtime_version, target_triple, cpu_features, compiler_flags)` + запрет загрузки недоверенных `.cwasm`, CI-сканер `wasmparser` на 0 float-опкодов, `WasiCtx` без FS/Net/Env/Clocks, `tokio::task::spawn_blocking`. |
+| [`25-parser-sandbox-libxml2-cve-patches-and-ports.md`](./25-parser-sandbox-libxml2-cve-patches-and-ports.md) | 523 | Полная реализация `crates/aifina-parser-sandbox` (`1 doc = 1 fresh worker`: Linux `bwrap + seccomp-bpf + RLIMIT_AS=512MiB + RLIMIT_CPU=5s + pids.max=1`, macOS Seatbelt `.sb`, Windows `AppContainer + JobObject`), IPC-протокол `length-prefixed` `stdin/stdout` без сети/FS, сборка пропатченного `libxml2 2.15.4` + 5 CVE-патчей (MR !503, без `--without-ftp`, `XML_PARSE_NONET \| XML_PARSE_NOBLANKS \| XML_PARSE_COMPACT`, запрет `NOENT`/`DTDLOAD`/`<!DOCTYPE>`), порты `CryptoProvider`/`XsdValidator`/`TabularParserPort` в `aifina-ports`. |

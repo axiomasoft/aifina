@@ -23,12 +23,12 @@
     },
     "package_format": {
       "const": "afmig/1",
-      "description": "Canonical container identifier verified by `crates/aifina-xml-xsd`."
+      "description": "Canonical container identifier verified by `crates/aifina-parser-sandbox` + `crates/aifina-migration`."
     },
     "extraction_id": {
       "type": "string",
-      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-7][0-9A-HJKMNP-TV-Z]{25})$",
-      "description": "Unique 1C UUID or 26-char Crockford Base32 ULID of the extraction run."
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25})$",
+      "description": "Unique 1C UUID or Prefixed ULID (e.g. `mig_01J...`) of the extraction run."
     },
     "extracted_at_utc": {
       "type": "string",

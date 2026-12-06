@@ -1,7 +1,7 @@
 # 06. Торговый и складской учёт без перепроведения, Честный ЗНАК / РНПТ и Селлеры Маркетплейсов РФ 2026+ (ADR-041 .. ADR-046)
 
 > **Кластер решений:** `ADR-041 .. ADR-046` (закрывает развилки `DF-06`, `DF-07`, `V-5` и узлы конфликтов `C-08`, `C-10`, `C-14`).
-> **Базовые исследования:** `plan/research/output/8_Архитектура Склада и Маркетплейсов AiFina.md` (`R08`), `plan/research/output/Архитектура Налогового Ядра AiFina.md` (`R04`), ревизия живого кода `plan/artifacts/05-github-packages-rust-and-code-signatures-audit.md`.
+> **Нормативная база AiFina 2.0:** [`00-ARCHITECTURE-OVERRIDE.md`](../00-ARCHITECTURE-OVERRIDE.md), [`MODULE-NAMING-AND-BOUNDARIES.md`](../MODULE-NAMING-AND-BOUNDARIES.md), [`specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md`](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md), [`specs/v2/02-universal-tax-engine-and-packs.md`](../specs/v2/02-universal-tax-engine-and-packs.md), ревизия экосистемы [`artifacts/05-github-packages-rust-and-code-signatures-audit.md`](../artifacts/05-github-packages-rust-and-code-signatures-audit.md).
 
 ---
 
@@ -11,48 +11,49 @@
 Accepted
 
 ### Context
-Проектирование подключаемой конфигурации `conf-trade-warehouse` закрывает фундаментальную развилку оценки запасов ФСБУ 5/2019 (`DF-07`, `C-10`, `V-5`):
+Проектирование универсального складского ядра **`crates/aifina-stock`** (Core SDK Уровень 3 ацикличного DAG) и подключаемой торговой конфигурации **`configs/trade`** (Rust) закрывает фундаментальную развилку оценки запасов ФСБУ 5/2019 (`DF-07`, `C-10`, `V-5`):
 1. Архитектуры с расчётом среднемесячной себестоимости через систему линейных алгебраических уравнений СЛАУ РАУЗ (1С:ERP 2.5 / УТ 11.5) вырождаются на встречных перемещениях между складами (`Склад А ↔ Склад Б`) при нулевых остатках и блокируют закрытие месяца, а системы с фоновым репостингом ленты (ERPNext `Repost Item Valuation`, МойСклад) деградируют по таймаутам и необратимо переписывают маржу прошлых периодов.
 2. При оценке по формуле `qty_out * avg_price` с `float` или промежуточным округлением после продажи последней единицы товара на счетах `41.01` и `45.01` остаются «зависшие копейки» (`±0,01..0,05 ₽` при `qty == 0`).
-3. Плоские справочники номенклатуры (1С:БП 3.0) приводят к комбинаторному взрыву карточек на размерно-цветовых сетках селлеров, тогда как опциональный `variant_id IS NULL` порождает расхождения поведения составных `UNIQUE` индексов между PostgreSQL 19 и SQLite v3. Кроме того, передача товара на склад маркетплейса FBO (`41.01 → 45.01`) в наивных партионных системах «омолаживает» дату партии для FIFO и разрывает связь с оплатой поставщику для регистра «3 условий» УСН 15%.
+3. Плоские справочники номенклатуры (1С:БП 3.0) приводят к комбинаторному взрыву карточек на размерно-цветовых сетках селлеров, тогда как опциональный `variant_id IS NULL` порождает расхождения поведения составных `UNIQUE` индексов между PostgreSQL 19 и SQLite `>= 3.54 STRICT`. Кроме того, передача товара на склад маркетплейса FBO (`41.01 → 45.01`) в наивных партионных системах «омолаживает» дату партии для FIFO и разрывает связь с оплатой поставщику для регистра «3 условий» УСН 15%.
+4. Выделение базового количественного и партионного учёта в универсальный крейт **`crates/aifina-stock`** (Уровень 3 DAG: зависит только от `aifina-core`, `aifina-ports`, `aifina-authz`, `aifina-org`, `aifina-parties`) полностью разрывает цикл зависимостей между отраслевыми конфигурациями (`configs/construction`, `configs/marketplaces`, `configs/trade`).
 
 ### Decision
 1. **Модель НСИ с обязательным дефолтным `inv_item_variant`, `qty_micro` (`10^6`) и рациональными упаковками:**
-   - Справочник номенклатуры разделён на учётную карточку `inv_item` (`item_type IN ('good', 'service', 'work', 'kit', 'tare', 'material')`, метод оценки `valuation_method IN ('FIFO', 'AVCO')` без права смены при ненулевом остатке по п. 36 ФСБУ 5/2019, `vat_category_code` под `.atcp`) и складскую единицу **`inv_item_variant`**. Каждая позиция `inv_item` обязана иметь минимум одну запись `inv_item_variant` (для простых товаров без характеристик автоматически создаётся вариант с `is_default = true`), благодаря чему все регистры остатков, резервов, партий, штрихкодов (`inv_barcode`: `EAN13`, `GTIN14`, `WB_BARCODE`, `WB_NM_ID`, `OZON_SKU`, `YM_SHOP_SKU`) и отчётов МП ссылаются строго на ненулевой кортеж `(org_id, variant_id)`.
-   - Все физические количества хранятся в знаковых `int64` микро-единицах **`qty_micro` масштаба `10^6`** (`1 шт. = 1_000_000`, `0,325 кг = 325_000`; для неделимых единиц `is_indivisible = true` проверяется `qty_micro % 1_000_000 == 0`). Коэффициенты упаковок `inv_item_packaging` задаются точной рациональной дробью двух положительных `int64` чисел `numerator / denominator` с пересчётом через `divRounded` в `BigInt` (`0 float/double`).
+   - Справочник номенклатуры в `crates/aifina-stock` разделён на учётную карточку `inv_item` (префиксный ULID `stk_01J...`, `item_type IN ('good', 'service', 'work', 'kit', 'tare', 'material')`, метод оценки `valuation_method IN ('FIFO', 'AVCO')` без права смены при ненулевом остатке по п. 36 ФСБУ 5/2019, `vat_category_code` под `.atcp`) и складскую единицу **`inv_item_variant`**. Каждая позиция `inv_item` обязана иметь минимум одну запись `inv_item_variant` (для простых товаров без характеристик автоматически создаётся вариант с `is_default = true`), благодаря чему все регистры остатков, резервов, партий, штрихкодов (`inv_barcode`: `EAN13`, `GTIN14`, `WB_BARCODE`, `WB_NM_ID`, `OZON_SKU`, `YM_SHOP_SKU`) и отчётов МП ссылаются строго на ненулевой кортеж `(org_id, variant_id)`.
+   - Все физические количества склада хранятся в знаковых `i64` микро-единицах **`QtyMicro` (`qty_micro`, масштаб `10^6`, на проводе — десятичной строкой)**: `1 шт. = 1_000_000`, `0,325 кг = 325_000`; для неделимых единиц `is_indivisible = true` проверяется `qty_micro % 1_000_000 == 0` (первичные документы `aifina-docs` используют `QtyScaled11` `i128` масштаба `10^11`). Коэффициенты упаковок `inv_item_packaging` задаются точной рациональной дробью `RationalRate` (`num: i64, den: i64`, `den > 0`) с пересчётом через целочисленную `i128`-арифметику `crates/aifina-core` и явным `RoundingMode` (**без `Default`**; `0` `f32`/`f64`).
 
 2. **Полное разделение физического и стоимостного контуров склада и двухфазный `inv_availability_slot` (`K = 16`):**
-   - **Физический контур (`0` стоимостных колонок):** таблицы `inv_warehouse` (`OWN` на `41.01`/`10.01`/`43`, `TRANSIT`, **`IN_TRANSIT_45_FBO`** на `45.01` для товаров на складах МП, **`CONSIGNMENT_AGENT_004`** на забалансовом счёте **`004`** для комиссионного товара и **`CUSTOMER_MATERIALS_003`** на забалансовом счёте **`003`** для давальческого сырья и материалов заказчика через мост `000.OB`), `inv_location`, неизменяемый журнал движений `inv_stock_movement` с монотонным `movement_seq`, журнал резервов `inv_reservation` и проекция `inv_stock_balance_proj` с **двухфазным полосным контролем остатка `inv_availability_slot` (`K = 16`)**: быстрый путь блокирует один слот `hash(tx_id) mod 16`, а при локальной нехватке в полосе при достаточном общем остатке переходит на упорядоченный захват всех `0..15` полос (`WorkPersistence.lockOrderedKeys()`) и их ребалансировку до отказа или открытия дефицита. Безостановочная инвентаризация по **ФСБУ 28/2023** (`inv_stocktake`, `inv_stocktake_line`) приводит фактический скан к `snapshot_movement_seq` и включает специальный сопоставлятор пересортицы на складах МП **`inv_fbo_regrade_match`** (зачёт одновременной недостачи размера/цвета `A` и излишка `B` одной приёмки FBO внутри `peresort_group_id` только в БУ по п. 13 ФСБУ 28/2023 при раздельном отражении дохода и списания в НУ).
-   - **Стоимостной контур в append-only леджере (полный отказ от СЛАУ РАУЗ) и барьер `ФСБУ 5 NRV + ВГО НРП`:** неизменяемая шапка слоя `inv_cost_lot`, журнал списаний `inv_cost_consumption`, журнал поправок `inv_cost_adjustment`, проекция `inv_cost_lot_state` (резерв обесценения на счёте `14` `impairment_14_minor` без мутации себестоимости лота; в консолидированной книге `MGMT_ELIM` связь с `grp_lot_group_cost` по `ADR-015` защищена от двойного списания нереализованной прибыли ВГО и резерва счёта `14` тождеством **`group_carrying = min(c_ext_rem, NRV_rem)`**) и ориентированный ациклический граф **`inv_lot_lineage`** (где возврат покупателя `BUYER_RETURN` ссылается на `origin_line_id` / историческую `orig_vat_rate_bps` через `taxPointDateOverride`, гарантируя возврат в 2026 г. товара 2025 г. строго по архивной ставке **`20%`**, а не `22%`).
+   - **Физический контур (`0` стоимостных колонок):** таблицы `inv_warehouse` (`OWN` на `41.01`/`10.01`/`43`, `TRANSIT`, **`IN_TRANSIT_45_FBO`** на `45.01` для товаров на складах МП, **`CONSIGNMENT_AGENT_004`** на забалансовом счёте **`004`** для комиссионного товара и **`CUSTOMER_MATERIALS_003`** на забалансовом счёте **`003`** для давальческого сырья и материалов заказчика через мост `000.OB`), `inv_location`, неизменяемый журнал движений `inv_stock_movement` с монотонным `movement_seq`, журнал резервов `inv_reservation` и проекция `inv_stock_balance_proj` с **двухфазным полосным контролем остатка `inv_availability_slot` (`K = 16`)**: быстрый путь блокирует один слот `hash(tx_id) mod 16`, а при локальной нехватке в полосе при достаточном общем остатке переходит на упорядоченный захват всех `0..15` полос (`TenantTx::lock_ordered_keys()` в `aifina-store-pg` / `BEGIN IMMEDIATE` в `aifina-store-sqlite`) и их ребалансировку до отказа или открытия дефицита. Безостановочная инвентаризация по **ФСБУ 28/2023** (`inv_stocktake`, `inv_stocktake_line`) приводит фактический скан к `snapshot_movement_seq` и включает специальный сопоставлятор пересортицы на складах МП **`inv_fbo_regrade_match`** (зачёт одновременной недостачи размера/цвета `A` и излишка `B` одной приёмки FBO внутри `peresort_group_id` только в БУ по п. 13 ФСБУ 28/2023 при раздельном отражении дохода и списания в НУ).
+   - **Стоимостной контур в append-only леджере (полный отказ от СЛАУ РАУЗ) и барьер `ФСБУ 5 NRV + ВГО НРП`:** неизменяемая шапка слоя `inv_cost_lot`, журнал списаний `inv_cost_consumption`, журнал поправок `inv_cost_adjustment`, проекция `inv_cost_lot_state` (резерв обесценения на счёте `14` `impairment_14_minor` без мутации себестоимости лота; в консолидированной книге `MGMT_ELIM` связь с `grp_lot_group_cost` по `ADR-015` защищена от двойного списания нереализованной прибыли ВГО и резерва счёта `14` тождеством **`group_carrying = min(c_ext_rem, NRV_rem)`**) и ориентированный ациклический граф **`inv_lot_lineage`** (где возврат покупателя `BUYER_RETURN` ссылается на `origin_line_id` / историческую `orig_vat_rate` через `tax_point_date` исходной отгрузки, гарантируя возврат в 2026 г. товара 2025 г. строго по архивной ставке **`20%`**, а не `22%`).
 
 3. **Математика FIFO / AVCO с инвариантом `ZQC-01` (0 зависших копеек) и ацикличностью `DAG-02`:**
-   - **Метод `FIFO`:** открытые слои пула `(org_id, gl_account_code, cost_pool_id, variant_id)` выбираются в порядке `(orig_acquisition_date ASC, lot_seq ASC)`. Для каждого слоя при частичном расходе списывается `divRounded(remaining_cost_minor * take_micro, remaining_qty_micro, RoundingMode.halfUp)`, а при полном исчерпании слоя (`take_micro == remaining_qty_micro`) срабатывает **железное терминальное правило `ZQC-01`** — списывается строго `100%` `remaining_cost_minor` (например, партия 3 шт. за `100,00 ₽` при поштучной продаже списывается как `33,33 + 33,34 + 33,33 = 100,00 ₽`).
-   - **Метод `AVCO` (скользящая средняя без потери партионной трассировки):** общая сумма списания пула равна `C_out = (Q_out == Q_pool) ? C_pool : divRounded(C_pool * Q_out, Q_pool, RoundingMode.halfUp)`. Физический расход раскладывается по лотам в FIFO-порядке, а целевой остаток стоимости пула `C_pool - C_out` распределяется по выжившим открытым слоям методом наибольшего остатка (`MoneyAllocation`) с записью дельт `AVCO_POOL_REBALANCE` в `inv_cost_adjustment`. Инвариант СУБД `CHECK ((remaining_qty_micro = 0 AND remaining_cost_minor = 0) OR remaining_qty_micro > 0)` математически исключает зависшие копейки в обоих методах.
-   - **Ациклический граф `inv_lot_lineage` (`DAG-02`) и коммутативный регистр УСН 15%:** при перемещениях (`TRANSFER`, включая отгрузку `41.01 → 45.01 FBO`), сборке/разборке комплектов (`inv_bom` с долями `disassembly_cost_weight_nano` суммы `10^9`) и возвратах покупателей (`BUYER_RETURN`) создаётся дочерний `inv_cost_lot` со строгим ограничением `CHECK (parent_lot_seq < child_lot_seq)` и наследованием `root_lot_id`, `orig_acquisition_date` и `customs_batch_id`. Регистр УСН 15% (`tax_usn_inventory_lot`) агрегирует оплаты поставщику `P_cum` и нетто-реализации со всех складов (включая `45.01`) `S_cum` по `root_lot_id`, эмитируя запись в КУДиР в дату `max(D_rec, D_pay, D_real)` по коммутативной формуле `E(t) = min(P_cum(t), S_cum(t))`, инвариантной ко всем `24` перестановкам порядка ввода документов (`USN-MON-04`).
+   - **Метод `FIFO`:** открытые слои пула `(org_id, gl_account_code, cost_pool_id, variant_id)` выбираются в порядке `(orig_acquisition_date ASC, lot_seq ASC)`. Для каждого слоя при частичном расходе списывается целочисленное `div_rounded_i128(remaining_cost_minor * take_micro, remaining_qty_micro, RoundingMode::HalfUp)`, а при полном исчерпании слоя (`take_micro == remaining_qty_micro`) срабатывает **железное терминальное правило `ZQC-01`** — списывается строго `100%` `remaining_cost_minor` (например, партия 3 шт. за `100,00 ₽` при поштучной продаже списывается как `33,33 + 33,34 + 33,33 = 100,00 ₽`).
+   - **Метод `AVCO` (скользящая средняя без потери партионной трассировки):** общая сумма списания пула равна `C_out = (Q_out == Q_pool) ? C_pool : div_rounded_i128(C_pool * Q_out, Q_pool, RoundingMode::HalfUp)`. Физический расход раскладывается по лотам в FIFO-порядке, а целевой остаток стоимости пула `C_pool - C_out` распределяется по выжившим открытым слоям методом наибольшего остатка (`MoneyAllocation` в `aifina-core`) с записью дельт `AVCO_POOL_REBALANCE` в `inv_cost_adjustment`. Инвариант СУБД `CHECK ((remaining_qty_micro = 0 AND remaining_cost_minor = 0) OR remaining_qty_micro > 0)` математически исключает зависшие копейки в обоих методах.
+   - **Ациклический граф `inv_lot_lineage` (`DAG-02`) и коммутативный регистр УСН 15%:** при перемещениях (`TRANSFER`, включая отгрузку `41.01 → 45.01 FBO`), сборке/разборке комплектов (`inv_bom` с долями `disassembly_cost_weight_nano` суммы `10^9`) и возвратах покупателей (`BUYER_RETURN`) создаётся дочерний `inv_cost_lot` со строгим ограничением `CHECK (parent_lot_seq < child_lot_seq)` и наследованием `root_lot_id`, `orig_acquisition_date` и `customs_batch_id`. Регистр УСН 15% (`tax_usn_inventory_lot`, алгоритм в **`packs/ru/wasm/`** поверх универсальных событий `crates/aifina-tax`) агрегирует оплаты поставщику `P_cum` и нетто-реализации со всех складов (включая `45.01`) `S_cum` по `root_lot_id`, эмитируя запись в КУДиР в дату `max(D_rec, D_pay, D_real)` по коммутативной формуле `E(t) = min(P_cum(t), S_cum(t))`, инвариантной ко всем `24` перестановкам порядка ввода документов (`USN-MON-04`).
 
 ```mermaid
 flowchart LR
-    Phys["Физический контур: inv_stock_movement + inv_stock_balance_proj (qty_micro 10^6)"] --> Lock["lockOrderedKeys: 0 AB-BA дедлоков ATP"]
+    Phys["Физический контур: aifina-stock inv_stock_movement + inv_stock_balance_proj (QtyMicro 10^6)"] --> Lock["TenantTx::lock_ordered_keys: 0 AB-BA дедлоков ATP"]
     Lot["Стоимостной контур: inv_cost_lot + inv_cost_lot_state (ZQC-01: qty=0 => cost=0)"] --> Dag["inv_lot_lineage DAG (parent_lot_seq < child_lot_seq, root_lot_id)"]
-    Dag --> GL["axioma_finance: fin_journal_entry (41.01 / 45.01 / 43 / 90.02.1)"]
-    Dag --> Usn["tax_usn_inventory_lot: коммутативный расход min(P_cum, S_cum)"]
+    Dag --> GL["aifina-ledger: fin_journal_entry + fin_entry_seal (41.01 / 45.01 / 43 / 90.02.1)"]
+    Dag --> Usn["packs/ru.wasm + aifina-tax: коммутативный расход min(P_cum, S_cum)"]
 ```
 
 ### Real-Code Verification / Constraints
-- **Сверка с живым `packages/erp-sdk` и `commerz` (`05-github-packages-rust-and-code-signatures-audit.md`):**
-  - Деление и пропорциональное распределение копеек выполняются строго через уже реализованные в `packages/axioma_utils` примитивы `divRounded` (`money_decimal.dart`), `MoneyAllocation` (`allocation.dart`) и `RoundingMode` (`axioma_contracts`), соблюдая статический линт `AxiomaNoDoubleMoney`.
-  - Для бездедлокового конкурентного захвата складских ячеек в `Phase 00` вносится продуктово-нейтральный `[UPSTREAM PR]` `WorkPersistence.lockOrderedKeys()` в `packages/axioma_data/lib/src/jobs/work_persistence.dart`, а для монотонности КУДиР — `applyMonotonicCapDelta` в `packages/axioma_tax`.
-  - Интеграция с `FlexCRM TenantCommerce` (`axiomasoft/commerz`, `113` таблиц `cmz_*`) работает строго через команды `CommandStore` (`ReserveStockCommand`, `StockATPChangedEvent`) без прямого чтения/записи таблиц `cmz_*`.
+- **Архитектурные границы AiFina 2.0 (`crates/aifina-rs`, `#![forbid(unsafe_code)]` в домене):**
+  - Деление и пропорциональное распределение копеек выполняются строго через примитивы **`crates/aifina-core`** (`Money`, `QtyMicro`, `RationalRate`, `MoneyAllocation`, явный `RoundingMode` без `Default`), с контролем `aifina-ci` `L01`/`L02` (0 `f32`/`f64`) и переносом эталонных golden-векторов из архивного `../packages/erp-sdk` в Rust CI (`P1.7`).
+  - Бездедлоковый упорядоченный захват складских ячеек реализован в **`crates/aifina-store-pg`** (`sqlx 0.9` `TenantTx::lock_ordered_keys()` под Paired `FORCE RLS`) и **`crates/aifina-store-sqlite`** (`rusqlite` + `sqlite3mc 2.7.1`, SQLite `>= 3.54 STRICT`).
+  - Интеграция с `FlexCRM TenantCommerce` (`axiomasoft/commerz`, `113` таблиц `cmz_*`) работает строго через `CommandBus` (`crates/aifina-ports`) и **`crates/aifina-bridges`** (`ReserveStockCommand`, `StockATPChangedEvent`) без прямого чтения/записи таблиц `cmz_*`.
 
 ### Rejected Alternatives
 - **Месячная средняя себестоимость через решение СЛАУ РАУЗ при закрытии месяца:** отвергнуто — даёт вырожденные матрицы на встречных перемещениях и требует пересчёта всего периода при любой корректировке.
 - **Мутабельные остатки стоимости слоёв без журнала `inv_cost_consumption` / `inv_cost_adjustment` (как в Odoo `stock.valuation.layer`):** отвергнуто — нарушает закон `Append-Only` и приводит к рассинхрону складского регистра со счётом `41.01` Главной книги.
-- **Опциональный `variant_id IS NULL` для простых товаров:** отвергнуто — ломает единообразие составных `UNIQUE` ограничений и внешних ключей между SQLite v3 и PostgreSQL 19.
+- **Опциональный `variant_id IS NULL` для простых товаров:** отвергнуто — ломает единообразие составных `UNIQUE` ограничений и внешних ключей между SQLite `>= 3.54 STRICT` и PostgreSQL 19.
+- **Помещение базового складского регистра внутрь конфигурации `configs/trade` вместо Core SDK `crates/aifina-stock`:** отвергнуто — создаёт недопустимую зависимость `configs/construction -> configs/trade`.
 
 ### Affected Modules & Phases
-- **Новые модули:** `modules/conf-trade-warehouse` (`InventoryValuationEngine`, таблицы `inv_uom`, `inv_item`, `inv_item_variant`, `inv_item_packaging`, `inv_barcode`, `inv_warehouse`, `inv_location`, `inv_bom`, `inv_bom_line`, `inv_stock_movement`, `inv_reservation`, `inv_stock_balance_proj`, `inv_stocktake`, `inv_stocktake_line`, `inv_cost_lot`, `inv_cost_lot_state`, `inv_cost_consumption`, `inv_cost_adjustment`, `inv_lot_lineage`, `tax_usn_inventory_lot`, `tax_usn_lot_payment_alloc`, `tax_usn_lot_realization_event`, `tax_usn_kudir_entry`).
-- **Upstream PR:** `axioma_data` (`WorkPersistence.lockOrderedKeys`), `axioma_tax` (`applyMonotonicCapDelta`).
-- **Фазы дорожной карты:** `Phase 00` (расширения `axioma_data` и `axioma_tax`), `Phase 04` (регистр 3 условий УСН 15%), `Phase 09` (шов с `FlexCRM TenantCommerce`), `Phase 10` (`conf-trade-warehouse`).
+- **Крейты и конфигурации:** `crates/aifina-rs/crates/aifina-stock` (Core SDK Level 3: `InventoryValuationEngine`, таблицы `inv_uom`, `inv_item`, `inv_item_variant`, `inv_item_packaging`, `inv_barcode`, `inv_warehouse`, `inv_location`, `inv_bom`, `inv_bom_line`, `inv_stock_movement`, `inv_reservation`, `inv_stock_balance_proj`, `inv_stocktake`, `inv_stocktake_line`, `inv_cost_lot`, `inv_cost_lot_state`, `inv_cost_consumption`, `inv_cost_adjustment`, `inv_lot_lineage`), `configs/trade` (торговые сценарии, формы Studio и бизнес-политики поверх `aifina-stock`), `packs/ru` (алгоритм КУДиР 3 условий `tax_usn_inventory_lot` в `packs/ru.wasm`), `crates/aifina-rs/crates/aifina-bridges`.
+- **Фазы дорожной карты:** `Phase 01` (`aifina-core` golden-векторы `MoneyAllocation`), `Phase 04` (регистр 3 условий УСН 15% в `packs/ru`), `Phase 09` (шов с `FlexCRM TenantCommerce` в `aifina-bridges`), `Phase 10` (`crates/aifina-stock` + `configs/trade`).
 
 ---
 
@@ -77,8 +78,8 @@ Accepted
    - При поступлении электронного УПД 5.03 обязательство закрывается `Дт 60.неотф Кт 60.01`, отражается входной НДС (`Дт 19.03 Кт 60.01` на ОСНО / УСН 22% либо в стоимость на УСН 5%/7%), а ценовое отклонение от заказа проводится как `UNBILLED_INVOICE_TRUEUP` через DAG-аллокатор без перепроведения состоявшихся отгрузок.
 
 3. **DAG-распределение опоздавших ТЗР и УКД поставщика (`LandedCostAllocationService`, инвариант `LC-DAG-07`):**
-   - При поступлении пост-фактум ТЗР или УКД поставщика без возврата товара сервис обходит граф `inv_lot_lineage` и журнал покрытия `inv_short_cover` от исходного объёма партии `initial_qty_micro` до **4 исчерпывающих терминальных корзин**: `REMAINING` (открытый остаток на `41.01` и `45.01 FBO`), `LINEAGE_CHILD` (собранные комплекты на `43` / разобранные компоненты), **`SHORT_COVER`** (доля партии, уже ушедшая на покрытие `inv_short_position`) и `CONSUMED_COGS` (проданные единицы на `90.02.1`), сумма весов которых тождественно равна `initial_qty_micro`.
-   - Сумма `totalDeltaCostMinor` расщепляется через `MoneyAllocation` по весам корзин (`0` потерянных копеек даже при `100%` проданной партии), формируя сбалансированную `fin_journal_entry` и записи `LANDED_COST_DELTA` / `SUPPLIER_UKD_DELTA` в `inv_cost_adjustment`.
+   - При поступлении пост-фактум ТЗР или УКД поставщика без возврата товара сервис в `crates/aifina-stock` обходит граф `inv_lot_lineage` и журнал покрытия `inv_short_cover` от исходного объёма партии `initial_qty_micro` до **4 исчерпывающих терминальных корзин**: `REMAINING` (открытый остаток на `41.01` и `45.01 FBO`), `LINEAGE_CHILD` (собранные комплекты на `43` / разобранные компоненты), **`SHORT_COVER`** (доля партии, уже ушедшая на покрытие `inv_short_position`) и `CONSUMED_COGS` (проданные единицы на `90.02.1`), сумма весов которых тождественно равна `initial_qty_micro`.
+   - Сумма `total_delta_cost_minor` расщепляется через `MoneyAllocation` (`aifina-core`) по весам корзин (`0` потерянных копеек даже при `100%` проданной партии), формируя сбалансированную `fin_journal_entry` (запечатанную `fin_entry_seal`) и записи `LANDED_COST_DELTA` / `SUPPLIER_UKD_DELTA` в `inv_cost_adjustment`.
 
 4. **Маршрутизация `CostAdjustmentEntry` по статусу периода (`ПБУ 22/2010` и `ст. 54 НК РФ` в ред. 425-ФЗ, инвариант `CLOSE-11`):**
    - **`OPEN`:** `economic_date = max(D_sale, D_rec)` со счётом `90.02.1`.
@@ -90,25 +91,23 @@ flowchart TD
     InEvent["Опоздавший приход / ТЗР / УКД поставщика"] --> CoverShort{"Есть открытый inv_short_position?"}
     CoverShort -->|"Да"| CalcShortDelta["Погашение short_position + расчёт дельты C_actual - C_prov"]
     CoverShort -->|"Нет (ТЗР / УКД)"| WalkDag["Обход DAG inv_lot_lineage по весам initial_qty_micro"]
-    WalkDag --> Split["MoneyAllocation: расщепление на 41.01 / 45.01 / 43 / реализованную долю"]
-    CalcShortDelta --> Route["PeriodCloseService.resolveAdjustmentTarget (ПБУ 22/2010 + ст. 54 НК РФ)"]
+    WalkDag --> Split["aifina-core MoneyAllocation: расщепление на 41.01 / 45.01 / 43 / реализованную долю"]
+    CalcShortDelta --> Route["aifina-ledger PeriodCloseService::resolve_adjustment_target + packs/ru (ПБУ 22/2010 + ст. 54 НК РФ)"]
     Split --> Route
     Route -->|"Год открыт"| Acc90["first_open_date: Дт 90.02.1 (НДС вычет в открытом кв. п.1.1 ст.172)"]
     Route -->|"Hard Close прошлого года"| Acc91["Дт 91.02 / 84.01 + блок ст. 54 НК при росте ставки"]
 ```
 
 ### Real-Code Verification / Constraints
-- **Сверка с живым `packages/erp-sdk` (`05-github-packages-rust-and-code-signatures-audit.md`):**
-  - В `packages/axioma_finance/lib/src/application/period_close.dart` уже реализован `PeriodCloseService` с таблицей `fin_period_close` (`period_end`, `kind`, `reopened_by_id`) и ошибкой `PeriodClosedFailure` (`axioma_contracts`). В `Phase 00` в `PeriodCloseService` добавляется чистый метод `[UPSTREAM PR]` `resolveAdjustmentTarget(orgId, origEconomicDate)` для детерминированного выбора целевого счёта корректировки и минимальной допустимой открытой даты.
+- В **`crates/aifina-ledger`** реализуется `PeriodCloseService` с таблицей `fin_period_close` (`period_end`, `kind`, `reopened_by_id`), ошибкой RFC 9457 `aifina.ledger.period_closed` и чистым методом `resolve_adjustment_target(org_id, orig_economic_date)` для детерминированного выбора целевого счёта корректировки и минимальной допустимой открытой даты (страновые правила ПБУ 22/2010 и ст. 54 НК РФ параметризуются из `packs/ru/atcp/`).
 
 ### Rejected Alternatives
 - **Фоновая очередь перепроведения всех документов с даты опоздавшей накладной (как в 1С и ERPNext):** отвергнуто — нарушает иммутабельность `fin_journal_entry`, ломает ранее сданную отчётность и вызывает многоминутные блокировки базы.
 - **Списание 100% опоздавших ТЗР в расходы текущего месяца без распределения на остатки `41.01` и `45.01`:** отвергнуто — нарушает ФСБУ 5/2019 и ст. 320 НК РФ, завышая налоговые расходы до реализации товара.
 
 ### Affected Modules & Phases
-- **Новые модули:** `modules/conf-trade-warehouse` (`LandedCostAllocationService`, таблица `inv_short_position`).
-- **Upstream PR:** `axioma_finance` (`PeriodCloseService.resolveAdjustmentTarget`).
-- **Фазы дорожной карты:** `Phase 00` (`resolveAdjustmentTarget`), `Phase 03` (`Zero-Reposting` корректировки ГК), `Phase 10` (`inv_short_position`, неотфактурованные поставки и DAG ТЗР).
+- **Крейты и конфигурации:** `crates/aifina-rs/crates/aifina-stock` (`LandedCostAllocationService`, таблицы `inv_short_position`, `inv_short_cover`), `crates/aifina-rs/crates/aifina-ledger` (`PeriodCloseService::resolve_adjustment_target`), `configs/trade`, `packs/ru`.
+- **Фазы дорожной карты:** `Phase 03` (`Zero-Reposting` корректировки ГК и `resolve_adjustment_target`), `Phase 10` (`inv_short_position`, неотфактурованные поставки и DAG ТЗР).
 
 ---
 
@@ -125,15 +124,15 @@ Accepted
 ### Decision
 1. **Конечный автомат ГИС МТ «Честный ЗНАК» (`inv_marking_unit` + `inv_sscc_container`, инвариант `KIZ-FBS-12`):**
    - Поддерживаются три режима `marking_mode`: `'NONE'`, объёмно-сортовой `'OSU'` (оба XSD-совместимых представления в УПД 5.03: `@ГТИН + @КолВедМарк` либо `02[GTIN14]37[count]` в `НомУпак` с блокировкой одновременной записи) и поэкземплярный `'KIZ_PIECE'` (`kiz_sgtin`, полный `kiz_full_gs1` с криптохвостом AI `91`/`92` и иерархия транспортных упаковок `SSCC-18`).
-   - **Поставка на склад FBO (`41.01 → 45.01`):** синхронный валидатор проверяет точное совпадение количества строки с числом привязанных `inv_marking_unit` в статусе `IN_STOCK` (включая вложенные в `SEALED` паллеты/короба `SSCC`). Крейт `aifina-xml-xsd` формирует УПД 5.03 с `Функция="ДОП"` и обязательным кодом обстоятельств **`СпОбстФДОП="00005"`** (передача комиссионеру без реализации; инвариант `FBO-OWN-05` блокирует выручку `90.01` и НДС `68.02`). После подписания в ЭДО коды переходят в `FBO_AGENT`, а финальный вывод из оборота по чеку совершает сам маркетплейс.
-   - **Отгрузка по схемам `FBS / realFBS / DBS`:** перевод сборочного задания в статус «Готов к отгрузке» аппаратно блокируется без сканирования полного DataMatrix (`kiz_full_gs1`). При отгрузке код передаётся в API маркетплейса и принудительно переводится в статус **`FBS_WITHDRAWAL_PENDING`** с постановкой в очередь **самостоятельного вывода из оборота селлером в ГИС МТ** и контролем `withdrawal_sla_date`:
+   - **Поставка на склад FBO (`41.01 → 45.01`):** синхронный валидатор проверяет точное совпадение количества строки с числом привязанных `inv_marking_unit` в статусе `IN_STOCK` (включая вложенные в `SEALED` паллеты/короба `SSCC`). `packs/ru.wasm` формирует УПД 5.03 с `Функция="ДОП"` и обязательным кодом обстоятельств **`СпОбстФДОП="00005"`** (передача комиссионеру без реализации; инвариант `FBO-OWN-05` блокирует выручку `90.01` и НДС `68.02`), а `crates/aifina-xml-xsd` валидирует его по XSD (`libxml2 <= 200 LOC` внутри `aifina-parser-sandbox`). После подписания в ЭДО (`EdoProviderPort` + `HumanActorProof`) коды переходят в `FBO_AGENT`, а финальный вывод из оборота по чеку совершает сам маркетплейс.
+   - **Отгрузка по схемам `FBS / realFBS / DBS`:** перевод сборочного задания в статус «Готов к отгрузке» аппаратно блокируется без сканирования полного DataMatrix (`kiz_full_gs1`). При отгрузке код передаётся в API маркетплейса и принудительно переводится в статус **`FBS_WITHDRAWAL_PENDING`** с постановкой в очередь **самостоятельного вывода из оборота селлером в ГИС МТ** (через async Outbox коннектор `packs/ru/connector`) и контролем `withdrawal_sla_date`:
      - для **Ozon FBS** — строго *до* передачи отправления в доставку (причина «Дистанционная продажа»);
      - для **Wildberries FBS** и **Яндекс.Маркет FBS/DBS** — не позднее **3 рабочих дней** с даты продажи («Продажа по образцам, дистанционный способ продажи»).
    - При возврате покупателем неповреждённый КИЗ возвращается в оборот (`IN_STOCK` / `FBO_AGENT`), а единица с сорванной этикеткой изолируется в `QUARANTINE_DAMAGED_KIZ` до перемаркировки; недостачи по ФСБУ 28/2023 переводят код в `WITHDRAWN_SHORTAGE` с отправкой акта списания в ГИС МТ.
 
 2. **Сквозная партионная маршрутизация РНПТ (`inv_customs_batch`: Разделы 8–9 НДС vs КНД `1169010`):**
    - Приёмка прослеживаемого товара валидирует формат `НомТовПрослеж` (`25–29` символов), наличие 10-значного `tnved_code`, код страны `country_code != '643'` и заполнение графы `14` (`СтТовБезНДСПрослеж`) строго в рублях и копейках (ПП РФ № 26). При перемещениях `41.01 → 45.01` ссылка `customs_batch_id` наследуется дочерними слоями через `inv_lot_lineage` и списывается по FIFO.
-   - Налоговый маршрутизатор распределяет операции с РНПТ по режиму организации на дату операции (из `.atcp`):
+   - Налоговый маршрутизатор `crates/aifina-tax` по декларативным тегам `tax_entry_tag` и правилам `ru.atcp` распределяет операции с РНПТ по режиму организации на дату операции:
      - **Плательщики НДС `22% / 10%` (ОСНО и УСН с общей ставкой):** закупки с вычетом входного НДС идут в **Раздел 8**, облагаемые реализации — в **Раздел 9** декларации по НДС; необлагаемые операции (недостачи/излишки инвентаризации, безвозмездное списание, закупки без СФ у упрощенцев) — в квартальный **Отчёт КНД `1169010`** (до 25-го числа после квартала).
      - **УСН с освобождением от НДС (`<= 20 млн ₽`) и неплательщики НДС:** 100% операций с РНПТ (покупка, продажа с кодом `04`, возврат, списание) формируют строки **Отчёта КНД `1169010`**.
      - **УСН со спецставками НДС `5% / 7%` (комбинированный маршрут!):** реализация прослеживаемого товара отражается в **Разделе 9 декларации по НДС**, а **входящая приёмка (покупка)** прослеживаемого товара (поскольку вычет входного НДС отсутствует и Раздел 8 по покупкам не заполняется) вместе со списаниями/недостачами автоматически направляется в **Отчёт КНД `1169010`**.
@@ -156,17 +155,17 @@ stateDiagram-v2
 ```
 
 ### Real-Code Verification / Constraints
-- **Сверка с `packages/erp-sdk` и `crates/aifina-rs` (`05-github-packages-rust-and-code-signatures-audit.md`):**
-  - В отличие от антипаттерна хранения тысяч КИЗ в текстовом поле проводки `fin_journal_line`, поэкземплярные коды размещены в индексированной таблице `inv_marking_unit` (`UNIQUE (org_id, kiz_sgtin)`), а генерация УПД 5.03 с флагами `N2="1"` / `N3="1"` и XML-отчёта **КНД `1169010`** выполняется в `crates/aifina-rs/crates/aifina-xml-xsd` по декларативным схемам `.atcp` (`axioma_regcontent`).
-  - Для розничных точек офлайн-касс статус маркировки синхронизируется с существующим `FiscalMarkingDecision` в `packages/axioma_fiscal/lib/src/domain/device.dart`.
+- В отличие от антипаттерна хранения тысяч КИЗ в текстовом поле проводки `fin_journal_line`, поэкземплярные коды размещены в индексированной таблице `inv_marking_unit` (`UNIQUE (org_id, kiz_sgtin)` с префиксными ULID `stk_01J...`).
+- Генерация XML УПД 5.03 с флагами `N2="1"` / `N3="1"` и отчёта **КНД `1169010`** выполняется в **`packs/ru/wasm/`** по декларативным правилам `ru.atcp`, а XSD-валидация — через тонкую обёртку `<= 200 LOC` над `libxml2` (`NONET`, без `NOENT/DTDLOAD/<!DOCTYPE>`, `quick-xml >= 0.41.0`, `encoding_rs` + shadow CI `uppsala >= 0.12.1`) в **`crates/aifina-xml-xsd`** внутри **`crates/aifina-parser-sandbox`**.
+- Для розничных точек офлайн-касс статус маркировки синхронизируется с адаптером ККТ 54-ФЗ в **`packs/ru/connector/`** (0 странового кода в `crates/aifina-stock` и `crates/aifina-tax`).
 
 ### Rejected Alternatives
 - **Единое правило «на маркетплейсах КИЗ всегда выводит площадка»:** отвергнуто — верно только для FBO; на FBS/DBS ведёт к гарантированным штрафам селлера.
 - **Отключение генерации КНД `1169010` для всех организаций со статусом плательщика НДС:** отвергнуто — оставляет без отчётности все закупки прослеживаемых товаров у плательщиков УСН со ставками НДС `5%` и `7%`, а также инвентаризационные списания на ОСНО.
 
 ### Affected Modules & Phases
-- **Новые модули:** `modules/conf-trade-warehouse` (`inv_customs_batch`, `inv_sscc_container`, `inv_marking_unit`), `modules/conf-marketplace-sellers` (воркер контроля SLA вывода КИЗ на FBS/DBS), `crates/aifina-rs/crates/aifina-xml-xsd` (сериализатор УПД 5.03 `СпОбстФДОП="00005"` и КНД `1169010`).
-- **Фазы дорожной карты:** `Phase 04` (маршрутизация РНПТ в Разделы 8–9 НДС и КНД `1169010`), `Phase 06` (УПД 5.03 с графами 11–14 и КИЗ), `Phase 10` (складской учёт КИЗ/SSCC и FBS/FBO автоматика).
+- **Крейты, конфигурации и пакеты:** `crates/aifina-rs/crates/aifina-stock` (серийный/партионный контур), `configs/trade` (`inv_customs_batch`, `inv_sscc_container`, `inv_marking_unit`), `configs/marketplaces` (воркер контроля SLA вывода КИЗ на FBS/DBS), `packs/ru` (сериализатор УПД 5.03 `СпОбстФДОП="00005"`, КНД `1169010`, коннектор ГИС МТ/ККТ), `crates/aifina-rs/crates/aifina-xml-xsd` + `crates/aifina-rs/crates/aifina-parser-sandbox`.
+- **Фазы дорожной карты:** `Phase 04` (маршрутизация РНПТ в Разделы 8–9 НДС и КНД `1169010` через `tax_entry_tag`), `Phase 06` (УПД 5.03 с графами 11–14 и КИЗ), `Phase 10` (складской учёт КИЗ/SSCC и FBS/FBO автоматика).
 
 ---
 
@@ -176,18 +175,18 @@ stateDiagram-v2
 Accepted
 
 ### Context
-Подключаемая конфигурация `conf-marketplace-sellers` (`C-10`) должна перерабатывать финансовые отчёты комиссионеров Wildberries, Ozon и Яндекс.Маркет объёмом до `500 000` строк за период в строгие проводки Главной книги РСБУ и регистры НДС/КУДиР в условиях трёх технических ограничений 2026 года:
+Подключаемая конфигурация **`configs/marketplaces`** (Rust, `C-10`) должна перерабатывать финансовые отчёты комиссионеров Wildberries, Ozon и Яндекс.Маркет объёмом до `500 000` строк за период в строгие проводки Главной книги РСБУ и регистры НДС/КУДиР в условиях трёх технических ограничений 2026 года:
 1. Площадки отключили старые API детализации: Wildberries отключил `GET /api/v5/supplier/reportDetailByPeriod` **`2026-07-15`**, переведя отчётность на `finance-api.wildberries.ru` с жёстким лимитом 1 запрос/мин и разделением основных отчётов (`reportType = 1`) и отчётов о выкупе (`reportType = 2`); Ozon отключил `/v3/finance/transaction/list` и `/totals` **`2026-09-08`** в пользу посуточных курсоров `/v1/finance/accrual/by-day` (живущих 15 минут) и `/v2/finance/realization`.
-2. Ручная или резервная загрузка детализаций `.xlsx / .xlsb / .zip` на сотни тысяч строк внутри основного процесса Dart грозит исчерпанием кучи (`OOM`) и Zip-bomb атаками.
+2. Ручная или резервная загрузка детализаций `.xlsx / .xlsb / .zip` на сотни тысяч строк внутри неизолированного процесса `aifina-server` грозит исчерпанием кучи (`OOM`), уязвимостями парсеров (включая **RUSTSEC-2026-0628** в `calamine < 0.39.0` и **RUSTSEC-2026-0194** в `quick-xml < 0.41.0`) и Zip-bomb атаками.
 3. В отчётах Яндекс.Маркет (`united-netting`) переход одной и той же операции из статуса «Будет переведён» в «Переведён» меняет поля `paymentStatus` и `bankOrderDate`, что при наивном хешировании всей строки удваивает выручку и расходы при повторной синхронизации.
 
 ### Decision
-1. **Потоковый конвейер `Proxyma → Vaulter → AgentHub (bwrap + calamine) → MktCanonicalNormalizer`:**
-   - **Актуальные коннекторы Seller API 2026+ через `Proxyma` (`GCRA` + `SSRF IP-pinning`):**
-     - *Wildberries:* вызов `POST /api/finance/v1/sales-reports/list` (оба типа `reportType: 1` и `reportType: 2` с учётом расщепления недель на границе календарных месяцев и фиксацией контрольных сумм шапки `forPaySum`, `bankPaymentSum`) + курсорное чтение `POST /api/finance/v1/sales-reports/detailed/{reportId}` по `rrdId` от `0` до `HTTP 204` (`1 req/min`, парсинг `reportId` и строковых сумм напрямую в `int64` копейки + обратный маппинг колонок архивных `.xlsx`).
+1. **Потоковый конвейер `EgressPort (Proxyma) → FileCustodyPort (Vaulter) → aifina-parser-sandbox (calamine >= 0.39) → MktCanonicalNormalizer`:**
+   - **Актуальные коннекторы Seller API 2026+ через `EgressPort` (`Proxyma` с `GCRA` + `SSRF IP-pinning` + `CircuitBreaker`):**
+     - *Wildberries:* вызов `POST /api/finance/v1/sales-reports/list` (оба типа `reportType: 1` и `reportType: 2` с учётом расщепления недель на границе календарных месяцев и фиксацией контрольных сумм шапки `forPaySum`, `bankPaymentSum`) + курсорное чтение `POST /api/finance/v1/sales-reports/detailed/{reportId}` по `rrdId` от `0` до `HTTP 204` (`1 req/min`, парсинг `reportId` и строковых сумм напрямую в `i64` копейки + обратный маппинг колонок архивных `.xlsx`).
      - *Ozon:* посуточный поллинг `/v1/finance/accrual/by-day` (курсор `last_id`, TTL `15 мин`), `/v1/finance/accrual/postings` и `/v1/finance/accrual/types` в связке с закрывающим отчётом `/v2/finance/realization`.
      - *Яндекс.Маркет:* асинхронный заказ ZIP-отчётов `POST /v2/reports/goods-realization/generate` (листы `transferred_to_delivery`, `delivered`, `returned`), `united-netting/generate` и `united-marketplace-services/generate`.
-   - **Архивация и безсетевой потоковый парсинг:** каждый полученный JSON-ответ или загруженный пользователем файл `.xlsx/.xlsb/.zip` сначала сохраняется неизменяемым оригиналом в `Vaulter` (`vault_raw_archive_id` под Legal Hold 402-ФЗ), после чего табличные файлы разбираются в безсетевой Rust-песочнице **`AgentHub`** (`bwrap --unshare-net`, `calamine =0.26.1`, `quick-xml 0.37`) потоком нормализованных батчей в константной памяти.
+   - **Архивация и безсетевой потоковый парсинг:** каждый полученный JSON-ответ или загруженный пользователем файл `.xlsx/.xlsb/.zip` сначала сохраняется неизменяемым оригиналом через `FileCustodyPort` (`Vaulter` / `LocalVaultCasAdapter`, `vault_raw_archive_id` под Legal Hold 402-ФЗ), после чего табличные файлы разбираются за трейтом **`TabularParserPort`** строго внутри безсетевой Rust-песочницы **`crates/aifina-parser-sandbox`** (`bwrap --unshare-net` на Linux / `sandbox-exec` на macOS / `Win JobObject` на Windows) на библиотеках **`calamine >= 0.39.0`** и **`quick-xml >= 0.41.0`** потоком нормализованных батчей в константной памяти.
 
 2. **Криптографическая идемпотентность строк `IDEMP-08` (`line_fingerprint` на `BLAKE3`):**
    - Таблица `mkt_settlement_line` защищена ограничением `UNIQUE (org_id, seller_account_id, line_fingerprint)`, где `line_fingerprint` вычисляется строго по неизменяемым идентификаторам хозяйственной операции без мутабельных атрибутов выплаты:
@@ -202,28 +201,27 @@ Accepted
 
 ```mermaid
 flowchart LR
-    Api["Seller API 2026+ (WB finance/v1, Ozon accrual v1, ЯМ v2) + .xlsx"] --> Pxm["Proxyma (GCRA квоты + IP-pinning)"]
-    Pxm --> Vlt["Vaulter 402-ФЗ (сырой оригинал отчёта)"]
-    Vlt --> Ahb["AgentHub Rust (bwrap --unshare-net, calamine стриминг)"]
-    Ahb --> Norm["MktCanonicalNormalizer: BLAKE3 line_fingerprint (IDEMP-08)"]
+    Api["Seller API 2026+ (WB finance/v1, Ozon accrual v1, ЯМ v2) + .xlsx"] --> Pxm["EgressPort / Proxyma (GCRA квоты + IP-pinning)"]
+    Pxm --> Vlt["FileCustodyPort / Vaulter 402-ФЗ (сырой оригинал отчёта)"]
+    Vlt --> Sbx["aifina-parser-sandbox (bwrap/JobObject, calamine >= 0.39, quick-xml >= 0.41)"]
+    Sbx --> Norm["configs/marketplaces MktCanonicalNormalizer: BLAKE3 line_fingerprint (IDEMP-08)"]
     Norm --> Check{"reconciliation_delta_minor == 0?"}
-    Check -->|"Да (0 копеек дельты)"| Post["Проведение ГК 76.09 / 90 / 44 / 91 + квитирование с 51"]
+    Check -->|"Да (0 копеек дельты)"| Post["CommandBus -> aifina-ledger 76.09 / 90 / 44 / 91 + квитирование с 51"]
     Check -->|"Нет"| Block["Блокировка в INGESTED + алерт нового вида удержания"]
 ```
 
 ### Real-Code Verification / Constraints
-- **Сверка с живыми репозиториями `agenthub`, `vaulter`, `proxyma` и `erp-sdk` (`05-github-packages-rust-and-code-signatures-audit.md`):**
-  - В `packages/agenthub` (Rust Edition 2024) крейты `agenthub-ingest` и `agenthub-sandbox` уже содержат проверенные зависимости `calamine =0.26.1`, `quick-xml 0.37` и изоляцию `bwrap`. В контуре On-Prem / Standalone аналогичный разбор выполняет локальный адаптер `TabularParserPort`.
-  - Запись батчей отчёта в `axioma_data` проходит через идемпотентный `CommandStore` (`IngestNormalizedMktChunkCommand`) с соблюдением `FORCE ROW LEVEL SECURITY` на всех таблицах `mkt_*` в PostgreSQL 19.
+- **Пиннинги безопасности (`specs/v2/01` §4.1):** **`calamine >= 0.39.0`** (закрывает **RUSTSEC-2026-0628**, CVSS 7.5 High) и **`quick-xml >= 0.41.0`** (закрывает **RUSTSEC-2026-0194**) используются строго через `TabularParserPort` (`crates/aifina-ports`) и изолируются в **`crates/aifina-parser-sandbox`** во всех трёх контурах (Cloud, On-Prem и Standalone Desktop).
+- Запись батчей отчёта в `crates/aifina-store-pg` (`sqlx 0.9` + `TenantTx`) и `crates/aifina-store-sqlite` (`rusqlite` + `sqlite3mc 2.7.1`) проходит строго через `CommandBus` (`IngestNormalizedMktChunkCommand`) с соблюдением Paired `FORCE ROW LEVEL SECURITY` на всех таблицах `mkt_*` в PostgreSQL 19.
 
 ### Rejected Alternatives
 - **Использование отключённых в 2026 году эндпоинтов WB `v5/reportDetailByPeriod` и Ozon `v3/finance/transaction`:** отвергнуто — эндпоинты физически выведены из эксплуатации в июле и сентябре 2026 года.
-- **Чтение `.xlsx` на 300 000 строк чистыми DOM-библиотеками Dart в памяти `aifina-server`:** отвергнуто — распаковка XML-дерева книги на 300k строк потребляет `> 1.5–2 ГБ RAM` на один запрос и рушит пул воркеров.
+- **Чтение `.xlsx` на 300 000 строк DOM-парсером в памяти основного процесса `aifina-server` без песочницы (или использование `calamine < 0.39.0`):** отвергнуто — распаковка XML-дерева книги на 300k строк приводит к `OOM`, а старый `calamine` уязвим к RUSTSEC-2026-0628.
 - **Проведение отчёта маркетплейса без проверки схождения `reconciliation_delta_minor == 0`:** отвергнуто — при появлении у маркетплейса нового типа удержания на счёте `76.09` накапливается необъяснимое зависшее сальдо.
 
 ### Affected Modules & Phases
-- **Новые модули:** `modules/conf-marketplace-sellers` (`MktCanonicalNormalizer`, `MktPayoutReconciler`, таблицы `mkt_seller_account`, `mkt_settlement_report`, `mkt_settlement_line`, `mkt_payout_reconciliation`).
-- **Фазы дорожной карты:** `Phase 10` (конвейер отчётов WB, Ozon и Яндекс.Маркет).
+- **Крейты и конфигурации:** `configs/marketplaces` (Rust: `MktCanonicalNormalizer`, `MktPayoutReconciler`, таблицы `mkt_seller_account`, `mkt_settlement_report`, `mkt_settlement_line`, `mkt_payout_reconciliation`), `crates/aifina-rs/crates/aifina-parser-sandbox`, `crates/aifina-rs/crates/aifina-xml-xsd` (`calamine >= 0.39.0`), `crates/aifina-rs/crates/aifina-ports` (`TabularParserPort`, `FileCustodyPort`, `EgressPort`).
+- **Фазы дорожной карты:** `Phase 01` (`P1.5`: `aifina-parser-sandbox` и `calamine >= 0.39.0`), `Phase 10` (конвейер отчётов WB, Ozon и Яндекс.Маркет).
 
 ---
 
@@ -244,7 +242,7 @@ Accepted
 
 2. **СПП и отрицательное вознаграждение Wildberries (`пп. 2 п. 1 ст. 162 НК РФ` и `.atcp` `mkt_reward_netting_period`):**
    - Розничная выручка отражается по фактической цене реализации покупателю с учётом СПП (`retail_amount`: `Дт 76.09 Кт 90.01.1`, НДС `Дт 90.03 Кт 68.02` по ставке `5%`, `7%`, `22%` или `10%`).
-   - Положительные и отрицательные строки вознаграждения ВБ сальдируются на горизонте, заданном параметром пакета `.atcp` **`mkt_reward_netting_period`** (`CALENDAR_MONTH` под сводный месячный УПД/Акт ВБ либо `REPORT_WEEK` по учётной политике, предотвращая завышение НДС на внутримесячных колебаниях знака ВВ). Если итог положителен — проводится по УПД ВБ (`Дт 44.01 Кт 60.01 → Дт 60.01 Кт 76.09`). Если итог за период зачёта **отрицателен** (`mp_cash_comp_minor > 0`), доплата от ВБ отражается в `Дт 76.09 Кт 91.01`, облагается НДС по расчётной ставке (`5/105`, `7/107`, `22/122`, `10/110`) на основании одностороннего сводного документа в Книге продаж согласно **пп. 2 п. 1 ст. 162 НК РФ** (`Дт 91.02 Кт 68.02`, **КВО `26`**, без УПД в адрес ВБ) и без НДС включается в КУДиР / прибыль.
+   - Положительные и отрицательные строки вознаграждения ВБ сальдируются на горизонте, заданном параметром пакета `ru.atcp` **`mkt_reward_netting_period`** (`CALENDAR_MONTH` под сводный месячный УПД/Акт ВБ либо `REPORT_WEEK` по учётной политике, предотвращая завышение НДС на внутримесячных колебаниях знака ВВ). Если итог положителен — проводится по УПД ВБ (`Дт 44.01 Кт 60.01 → Дт 60.01 Кт 76.09`). Если итог за период зачёта **отрицателен** (`mp_cash_comp_minor > 0`), доплата от ВБ отражается в `Дт 76.09 Кт 91.01`, облагается НДС по рациональной расчётной ставке (`5/105`, `7/107`, `22/122`, `10/110` с явным `RoundingMode::HalfUp`) на основании одностороннего сводного документа в Книге продаж согласно **пп. 2 п. 1 ст. 162 НК РФ** (`Дт 91.02 Кт 68.02`, **КВО `26`**, без УПД в адрес ВБ) и без НДС включается в КУДиР / прибыль.
 
 3. **Темпоральное правило учёта баллов Ozon (до и после `2026-12-01`) и фильтр штрафов (`TAX-DED-10`):**
    - **Для заказов с датой выкупа `<= 2026-11-30` (Письмо ФНС от 02.09.2026 № СД-35-3/11693@):** зачтённые в оплату услуг площадки баллы являются формулой расчёта вознаграждения и **не создают дохода**; выручка признаётся по полной фактической цене продажи покупателю (`sale_amount`), а в расходы `44.01` и КУДиР УСН 15% принимается **строго итоговая рублёвая сумма из УПД Ozon после скидки за баллы**. Если за месяц сумма баллов превысила стоимость услуг, рублёвая выплата по «Акту о премии за расчёты баллами» включается в доход `Дт 76.09 Кт 91.01` на дату выплаты/зачёта.
@@ -252,7 +250,7 @@ Accepted
    - **Инвариант `TAX-DED-10`:** все штрафы маркетплейсов (`operation_class = 'PENALTY'`: за габариты, маркировку, отмену заказов) проводятся `Дт 91.02 Кт 76.09` с жёстким флагом `is_tax_deductible = false` (`0,00 ₽` в Графе 5 КУДиР УСН 15% и расходах по налогу на прибыль). Компенсация утраты/брака товара на складе FBO (`LOSS_COMPENSATION`) закрывает счёт `94` без начисления НДС с реализации (п. 1 ст. 39, ст. 146 НК РФ).
 
 4. **Дизъюнктное разбиение Книги продаж (`VAT-SPLIT-09`: КВО `26` vs КВО `01`):**
-   - Проектор `MktAccountingProjector` выполняет строгое непересекающееся разбиение строк реализации:
+   - Проектор `MktAccountingProjector` (`configs/marketplaces`) выполняет строгое непересекающееся разбиение строк реализации:
      - `B2C_SALE` (продажи физлицам без ИНН) → сводная справка розничных продаж за месяц/квартал с **КВО `26`** (`Дт 76.09 Кт 90.01.1`);
      - `B2B_SALE` (продажи ЮЛ и ИП с `b2b_buyer_inn IS NOT NULL` по реестрам B2B WB/Ozon/ЯМ) → **принудительно вычитаются из свода B2C** и проводятся индивидуальными УПД на счёте `62.01` с **КВО `01`** и зачётом `Дт 76.09 Кт 62.01`;
      - `MP_BUYOUT_SALE` (выкупы самой площадкой) → индивидуальный УПД в адрес маркетплейса с **КВО `01`**.
@@ -269,17 +267,16 @@ flowchart TD
 ```
 
 ### Real-Code Verification / Constraints
-- **Сверка с живым `packages/erp-sdk` (`05-github-packages-rust-and-code-signatures-audit.md`):**
-  - Вся параметризация ставок (`22%`, `5%`, `7%`, расчётных `5/105`, `7/107`, `22/122`), кодов КВО (`01`, `18`, `26`) и даты отмены баллов Ozon (`2026-12-01`) хранится в темпоральных правилах пакета `.atcp` и разрешается через `TaxRuleResolver` (`packages/axioma_tax/lib/src/application/tax_rule_resolver.dart`) без захардкоженных налоговых констант в Dart-коде (`AxiomaNoTaxLiterals`).
-  - Расчёт расчётного НДС с розничной выручки и отрицательного ВВ WB исполняется целочисленно через `divRounded(amountMinor * r, 100 + r, RoundingMode.halfUp)` из `axioma_utils`.
+- Вся параметризация рациональных ставок (`22/100`, `5/100`, `7/100`, расчётных `5/105`, `7/107`, `22/122`), кодов КВО (`01`, `18`, `26`), `tax_entry_tag` и даты отмены баллов Ozon (`2026-12-01`) хранится в битемпоральных правилах **`packs/ru/atcp/`** (`tax_rule` с `condition_cel` на Google CEL и явным `rounding_mode = 'HALF_UP'`, без `DEFAULT`) и разрешается через универсальный **`crates/aifina-tax`** (`TaxEngine::quote` / `commit`, 0 страновых токенов и 0 хардкода ставок — проверяется `aifina-ci` `L03`).
+- Расчёт расчётного НДС с розничной выручки и отрицательного ВВ WB исполняется целочисленно в `i128`/`i64` через `RationalRate` и явный `RoundingMode::HalfUp` из **`crates/aifina-core`**.
 
 ### Rejected Alternatives
 - **Признание дохода селлера по дате и сумме поступления выплаты на счёт `51`:** отвергнуто — нарушает ст. 346.15 и ст. 346.17 НК РФ, занижает налог на сумму удержанных услуг/штрафов и гарантированно выявляется ФНС при автосверке с данными площадок по 289-ФЗ.
 - **Отражение начисленных до `01.12.2026` баллов Ozon как выручки с одновременным списанием доскидочной суммы услуг в расходы:** отвергнуто — прямо противоречит Письму ФНС России от 02.09.2026 № СД-35-3/11693@, завышая доход на УСН 6% и искажая порог 20 млн ₽ по НДС.
 
 ### Affected Modules & Phases
-- **Новые модули:** `modules/conf-marketplace-sellers` (`MktAccountingProjector`).
-- **Фазы дорожной карты:** `Phase 04` (правила `.atcp` по ст. 162 НК РФ, КВО `01/18/26` и темпоральный профиль Ozon `2026-12-01`), `Phase 10` (`MktAccountingProjector` и golden-векторы отчётов селлера).
+- **Крейты, конфигурации и пакеты:** `configs/marketplaces` (Rust: `MktAccountingProjector`), `crates/aifina-rs/crates/aifina-tax`, `packs/ru` (`ru.atcp` + `packs/ru.wasm`).
+- **Фазы дорожной карты:** `Phase 04` (правила `ru.atcp` по ст. 162 НК РФ, КВО `01/18/26` и темпоральный профиль Ozon `2026-12-01`), `Phase 10` (`MktAccountingProjector` и golden-векторы отчётов селлера).
 
 ---
 
@@ -299,15 +296,15 @@ Accepted
 
 2. **Трек 1 — `MP_BUYOUT_DOMESTIC_UPD` (Внутренний выкуп товара маркетплейсом в РФ):**
    - По получении «Уведомления о выкупе» (`reportType = 2` на WB или уведомление о выкупе Ozon) партия со счёта `45.01` списывается как обычная внутренняя реализация российскому юридическому лицу (ООО «РВБ» / ООО «Интернет Решения»): `Дт 62.01 Кт 90.01.1`, `Дт 90.02.1 Кт 45.01` и начисление **внутренней ставки НДС селлера** (`5%`, `7%`, `22%` или `10%`, **КВО `01`**).
-   - Создаётся приоритетная задача генерации и отправки в ЮЗЭДО одного сводного УПД 5.03 (`Функция="СЧФДОП"`, статус `1`, в разрезе артикулов) с жёстким дедлайном **`sla_deadline_date = min(notification_date + 7 календарных дней, last_day_of_month)`** и эскалацией алертов за 48 и 24 часа.
+   - Создаётся приоритетная задача генерации и отправки в ЮЗЭДО одного сводного УПД 5.03 (`Функция="СЧФДОП"`, статус `1`, в разрезе артикулов) с жёстким дедлайном **`sla_deadline_date = min(notification_date + 7 календарных дней, last_day_of_month)`** и эскалацией алертов за 48 и 24 часа (`EdoProviderPort` + `GostSignerPort` с обязательным **`HumanActorProof`**).
    - Обязанность подачи статформы в ФТС маркируется статусом **`EXEMPT_FILED_BY_MP`** (статформу сдаёт сам маркетплейс как экспортёр, предотвращая дублирующую подачу от имени селлера).
    - При возврате ранее выкупленного товара покупателем из ЕАЭС площадка выставляет встречный УПД со статусом `1` (обратный выкуп): на ставке НДС `22%` товар приходуется `Дт 41.01 (45.01) Кт 60.01` с вычетом входного НДС на `19.03` (КВО `01`), а на спецставках УСН `5%` / `7%` — по полной стоимости с НДС в новый слой `inv_cost_lot` (если же возврат брака оформлен УКД к первичному выкупу — селлер принимает к вычету свой НДС в Книге покупок с **КВО `18`**).
 
 3. **Трек 2 — `DIRECT_EAEU_FTS_STATFORM` (Прямой вывоз в ЕАЭС без выкупа площадкой):**
-   - **Генерация статформ ФТС и обработка возвратов (ПП РФ № 891):** для всех прямых отгрузок за месяц выставляется `compliance_status = 'PENDING_FTS_FILING'` со сроком **`sla_deadline_date = 10-й рабочий день следующего месяца`** (по производственному календарю `ref_production_calendar` из `.atcp`). Крейт `aifina-xml-xsd` группирует позиции месяца по стране назначения и 10-значному `tnved_code` (до `999` строк в одной статформе) в XML для подписания УКЭП (`GostSignerPort`) и отправки в ЛК ФТС. При возврате товара из ЕАЭС в последующих месяцах очередь автоматически переводится в `PENDING_CANCELLATION_ON_RETURN` и формирует заявление об аннулировании исходной статформы (`fts_reg_number`) либо связку аннулирования с подачей новой статформы на фактический остаток отгрузки (`supersedes_fts_reg_no`).
-   - **Режим НДС при прямых продажах в ЕАЭС (через `.atcp`):**
+   - **Генерация статформ ФТС и обработка возвратов (ПП РФ № 891):** для всех прямых отгрузок за месяц выставляется `compliance_status = 'PENDING_FTS_FILING'` со сроком **`sla_deadline_date = 10-й рабочий день следующего месяца`** (по производственному календарю из `ru.atcp`). **`packs/ru.wasm`** группирует позиции месяца по стране назначения и 10-значному `tnved_code` (до `999` строк в одной статформе) в XML, валидируемый через **`crates/aifina-xml-xsd`** (`libxml2` в `aifina-parser-sandbox`), для подписания УКЭП (`GostSignerPort` с `HumanActorProof`) и отправки в ЛК ФТС. При возврате товара из ЕАЭС в последующих месяцах очередь автоматически переводится в `PENDING_CANCELLATION_ON_RETURN` и формирует заявление об аннулировании исходной статформы (`fts_reg_number`) либо связку аннулирования с подачей новой статформы на фактический остаток отгрузки (`supersedes_fts_reg_no`).
+   - **Режим НДС при прямых продажах в ЕАЭС (через `ru.atcp`):**
      - *Прямой B2B-экспорт организациям и ИП стран ЕАЭС:* применяется ставка **НДС `0%`** (пп. 1.1 п. 1 ст. 164 НК РФ и Протокол о взимании косвенных налогов в ЕАЭС; доступна в т.ч. плательщикам УСН на спецставках `5%` / `7%` по п. 9 ст. 164 НК РФ) с запуском **180-дневного контроллера подтверждения ст. 165 НК РФ** (приём Перечня заявлений о ввозе товаров и уплате косвенных налогов с отметкой налогового органа импортёра; КВО `01`, а при неподтверждении в 180 дней — доначисление на счёте `68.22`).
-     - *Электронная розничная торговля B2C физлицам в ЕАЭС через маркетплейс (ст. 147 НК РФ):* местом реализации признаётся государство ЕАЭС доставки товара с отражением специальных кодов электронной торговли **КВО `48..51`** по правилам `.atcp`.
+     - *Электронная розничная торговля B2C физлицам в ЕАЭС через маркетплейс (ст. 147 НК РФ):* местом реализации признаётся государство ЕАЭС доставки товара с отражением специальных кодов электронной торговли **КВО `48..51`** по правилам `ru.atcp`.
 
 ```mermaid
 flowchart TD
@@ -316,21 +313,20 @@ flowchart TD
     Track1 --> Upd7["Дт 62.01 Кт 90.01.1 (НДС 5/7/22%, КВО 01) + УПД 5.03 SLA <= min(notify+7д, конец мес.)"]
     Upd7 --> Exempt["Статформа ФТС: EXEMPT_FILED_BY_MP (сдаёт площадка)"]
     Mode -->|"Нет (Прямая продажа Ozon / FBS в ЕАЭС)"| Track2["Трек 2: DIRECT_EAEU_FTS_STATFORM"]
-    Track2 --> Stat["XML статформы ФТС по ТН ВЭД 10 зн. (SLA <= 10-й р.д. след. месяца)"]
+    Track2 --> Stat["packs/ru.wasm: XML статформы ФТС по ТН ВЭД 10 зн. (SLA <= 10-й р.д. след. месяца)"]
     Track2 --> VatMode{"B2B экспорт или B2C эл. торговля?"}
     VatMode -->|"B2B резиденту ЕАЭС"| Vat0["Ставка НДС 0% + трекер 180 дней Заявления о ввозе (ст. 165 НК)"]
-    VatMode -->|"B2C физлицу ЕАЭС (ст. 147 НК)"| Ecom["Место реализации ЕАЭС (КВО 48..51 по .atcp)"]
+    VatMode -->|"B2C физлицу ЕАЭС (ст. 147 НК)"| Ecom["Место реализации ЕАЭС (КВО 48..51 по ru.atcp)"]
 ```
 
 ### Real-Code Verification / Constraints
-- **Сверка с `packages/erp-sdk` и `crates/aifina-rs` (`05-github-packages-rust-and-code-signatures-audit.md`):**
-  - В таблице `inv_item` ограничение `CHECK (traceability_mode <> 'RNPT' OR tnved_code IS NOT NULL)` дополняется синхронным гейтом селлера: карточка SKU не допускается к выгрузке на трансграничные витрины ЕАЭС без заполненного 10-значного `tnved_code` и веса `gross_weight_mg` в `inv_item_packaging` (обязательных для статформы ФТС).
-  - Вычисление дедлайна `10-го рабочего дня` опирается на уже существующую таблицу `ref_production_calendar` и механизм `tax_deadline_rule` в `packages/axioma_tax`, а генерация и отправка сводного УПД выкупа за `<= 7 дней` использует `EdoProviderPort` (`ADR-034`) и `GostSignerPort` (`ADR-035`).
+- В таблице `inv_item` (`crates/aifina-stock`) ограничение `CHECK (traceability_mode <> 'RNPT' OR tnved_code IS NOT NULL)` дополняется синхронным гейтом селлера в `configs/marketplaces`: карточка SKU не допускается к выгрузке на трансграничные витрины ЕАЭС без заполненного 10-значного `tnved_code` и веса `gross_weight_mg` в `inv_item_packaging` (обязательных для статформы ФТС).
+- Вычисление дедлайна `10-го рабочего дня` опирается на производственный календарь и правила сроков в **`packs/ru/atcp/`** (резолвинг в `crates/aifina-tax`), а генерация и отправка сводного УПД выкупа за `<= 7 дней` использует **`EdoProviderPort`** и **`GostSignerPort`** (`crates/aifina-ports` + `CryptoProvider` в `crates/aifina-crypto-gost` с обязательным `HumanActorProof`).
 
 ### Rejected Alternatives
 - **Автоматическое формирование статформ ФТС по всем заказам с доставкой в Беларусь и Казахстан (включая Wildberries):** отвергнуто — на Wildberries экспортёром выступает ООО «РВБ», поэтому подача статформы самим селлером дублирует отчётность в ФТС и искажает таможенную статистику.
 - **Начисление российского НДС 22%/5% на прямые B2B-отгрузки в ЕАЭС без трекера ставки 0%:** отвергнуто — нарушает п. 1 ст. 164 НК РФ и делает невозможным возврат/подтверждение экспортного НДС по Заявлению о ввозе.
 
 ### Affected Modules & Phases
-- **Новые крейты и модули:** `modules/conf-marketplace-sellers` (`EaeuComplianceService`, таблица `mkt_eaeu_customs_stat_queue`), `crates/aifina-rs/crates/aifina-xml-xsd` (генератор XML статистической формы ФТС России и заявлений об аннулировании).
-- **Фазы дорожной карты:** `Phase 04` (трекер 180 дней НДС `0%` ст. 165 НК РФ и КВО `48..51` в `.atcp`), `Phase 06` (автоотправка УПД 5.03 по выкупу через `EdoProviderPort`), `Phase 10` (`mkt_eaeu_customs_stat_queue` и генератор статформ ФТС).
+- **Крейты, конфигурации и пакеты:** `configs/marketplaces` (Rust: `EaeuComplianceService`, таблица `mkt_eaeu_customs_stat_queue`), `packs/ru` (генератор XML статистической формы ФТС и заявлений об аннулировании в `packs/ru.wasm`, календарь и правила КВО `48..51` в `ru.atcp`), `crates/aifina-rs/crates/aifina-xml-xsd` + `crates/aifina-rs/crates/aifina-parser-sandbox`, `crates/aifina-rs/crates/aifina-ports`.
+- **Фазы дорожной карты:** `Phase 04` (трекер 180 дней НДС `0%` ст. 165 НК РФ и КВО `48..51` в `ru.atcp`), `Phase 06` (автоотправка УПД 5.03 по выкупу через `EdoProviderPort`), `Phase 10` (`mkt_eaeu_customs_stat_queue` и генератор статформ ФТС).

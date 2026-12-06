@@ -1,181 +1,201 @@
-# Домен 09: Платформа расширяемости AiFina Studio, Code-First SDK 2.0 и Fluent Query DSL
+# Домен 09: Конструктор решений «Управляемые формы 2.0» (`aifina-studio`), 3-уровневый Rust ERP SDK и Fluent Query DSL
 
-> **Статус:** `Wave 2 Finalized Domain Specification`
+> **Статус:** `AiFina 2.0 Domain Specification` (синхронизировано с [00-ARCHITECTURE-OVERRIDE.md](../00-ARCHITECTURE-OVERRIDE.md), [Spec v2/01](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md), [Spec v2/03](../specs/v2/03-studio-managed-forms-and-3level-sdk.md))
 > **Решения ADR:** [DECISIONS.md](../DECISIONS.md), [ADR-001..ADR-008](../decisions/01-platform-stack-rust-and-3-contours.md), [Кластер 03](../decisions/03-metadata-ledger-and-zero-reposting.md), [ADR-058..ADR-062](../decisions/09-studio-sdk-agentools-and-ai.md), [Кластер 10](../decisions/10-ecosystem-reghub-verification-and-swarm.md).
 > **Связанные спецификации:** [S01 Паритет схем и RLS](../specs/S01-database-schema-parity-and-rls-matrix.md) ([DDL-00](../specs/ddl/00-conventions-types-triggers-and-rls-templates.md), [DDL-01](../specs/ddl/01-control-plane-and-sdk-baseline-tables.md), [DDL-04](../specs/ddl/04-studio-ai-seams-and-configurations-tables.md)), [S03 Контракты](../specs/S03-contracts-rest-wire-mcp-atcp-and-finbridge.md) ([ATCP v2 и AxiomaIR](../specs/contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md), [Stateless MCP 2026-07-28 и AgenTools](../specs/contracts/04-stateless-mcp-2026-07-28-and-agentools-catalog.md)), [S04 Доступ и лицензирование](../specs/S04-access-personas-sod-and-3plane-licensing.md), [S05 Инварианты и Upstream PRs](../specs/S05-formal-invariants-golden-tax-and-upstream-prs.md) ([Формальные инварианты](../specs/safety/01-formal-accounting-and-tax-invariants.md), [Upstream PR Blueprint](../specs/safety/03-upstream-packages-pr-blueprint.md)).
 
 ---
 
-## 1. Владение модулей и топология контура расширяемости
+## 1. Владение модулей, 3 нерушимых запрета и топология 3-уровневого SDK
 
-Контур заменяет конфигуратор «1С:Предприятие 8.3 / EDT» единым конвейером `No-Code Visual Studio <-> Studio Co-Pilot <-> axioma_dev_sdk 2.0`, соблюдая изоляцию `AxiomaContractsIsolated` и закон `Zero-Workaround` ([ADR-008](../decisions/01-platform-stack-rust-and-3-contours.md), [ADR-058..062](../decisions/09-studio-sdk-agentools-and-ai.md)).
+Контур заменяет конфигуратор «1С:Предприятие 8.3 / EDT» архитектурой **Толстый `Unified Rust Core` (`aifina-studio`) + два ультра-тонких UI-рендерера (`Flutter Native` + `React 19 / TS`)**, защищая платформу от деградации 1С / Odoo / Frappe тремя нерушимыми запретами ([Spec v2/03 §1](../specs/v2/03-studio-managed-forms-and-3level-sdk.md)):
+1. **0 monkey-patching ядра:** запрещено перекрывать процедуры проведения (`&Вместо`, `_inherit` MRO) и выполнять `ALTER TABLE` на системных таблицах.
+2. **0 XPath-патчинга чужих форм:** UI расширяется строго через **именованные семантические слоты** (`doc.<type>.header.right`, `doc.<type>.tabs`, `doc.<type>.footer.summary`, `nav.sidebar.after`, `dashboard.top`).
+3. **0 `last writer wins`:** хуки проведения исполняются детерминированно по `(priority ASC, extension_id ASC)` и возвращают чистую композируемую дельту `PostingDelta` с проверкой двойной записи в ядре и триггере БД `fin_entry_seal`.
 
-| Модуль (логическое имя -> путь) | Слой и ограничения графа | Ключевые публичные классы и таблицы (аудит `erp-sdk`) | Зона ответственности |
+| Модуль / Контур | Путь в репозитории и уровень DAG | Ключевые компоненты, контракты и таблицы | Зона исключительной ответственности |
 | :--- | :--- | :--- | :--- |
-| **`packages/axioma_ir`** (`erp-sdk/contracts/axioma_ir`) | Контрактный слой (`0` зависимостей от ORM/Flutter; `contractsThirdParty`) | `AxiomaIrNode` (`sealed`), `AxiomaIrBundle`, `IrUid` (`UUIDv7`), `IrKeyLedger`, `ProCodeHookRef`, кодек `Rfc8785Jcs` | Единая модель 9 примитивов метаданных `AxiomaIR v2.0` и генерация канонической `JSON Schema 2020-12`. |
-| **`packages/axioma_query_dsl`** (`erp-sdk/contracts/axioma_query_dsl` + компилятор в `packages/axioma_data`) | Декларативный AST + компиляция поверх `SemanticQuery` | `SourceQuery<TCols, TRootGrain>`, `AxiomaQueryCompiler`, `MandatorySecurityRewriter`, `QueryCostGuard` (поверх `SemanticQuery`, `MetricRegistry`, `RollupBuilder`, `SchemaIndex`) | Иммутабельный Fluent Query DSL на Dart 3 records/sealed classes без `build_runner` (`D78`); трансляция в `SQLite 3 STRICT`, `PG 19` и `aifina-olap DuckDB`. |
-| **`packages/axioma_dev_sdk`** (`erp-sdk/contracts/axioma_dev_sdk` + `axioma_module_api` + `axioma_cli` + `axioma_dev_runtime`) | Комплект разработчика модулей (`Dart ^3.13.0`) | `AxiomaModuleBuilder`, `CatalogDef<T>`, `DocumentDef<TDoc, TLine>`, `AccumulationRegisterDef`, `InfoRegisterDef`, `CalculationRegisterDef`, `PostingContributor<TDoc>`, `PageDef`, `FormBuilder`, `StudioAstPatcher` (`analyzer: 13.3.0`), `FakeAxiomaContext`, `PluginContractTests` | Декларативный Code-First API (`abstract base class`), автосборка `PluginManifest`, миграций `plg_*`, хирургический AST-синк и контроль ABI через `dart_apitool`. |
-| **`packages/axioma_studio`** (`modules/studio` + `CstSchemaModule` в `packages/axioma_data`) | Среда визуальной разработки и Zero-DDL рантайм | `StudioVisualCanvas`, `StudioBranch` (`OverlaySandbox`), `StudioCoPilot` (`StudioVibeAgent`), `PromoteToModuleService`, `PublishGatekeeper`, `StudioIndexManager`; таблицы `cst_*`, `studio_*` | Визуальный холст, изолированные ветки `Studio Branch` (`is_sandbox = 1`), неблокирующие индексы и 3-фазный `Promote to Module` (`cst_* -> plg_*`). |
-| **`packages/axioma_dev_mcp`** (`erp-sdk/contracts/axioma_dev_mcp`) | Локальный сервер IDE (`axioma mcp serve`) | Stateless MCP `2026-07-28` (`4` ресурса `axioma://*` + `10` инструментов) | Интеграция с Cursor, Claude Code и Antigravity CLI без раздувания контекстного окна (`14 < 20` примитивов). |
-| **`crates/aifina-wasm-host`** (`crates/aifina-rs/crates/aifina-wasm-host`) | Вычислительный каркас Rust (`Edition 2024`, `rustc 1.99.1`) | Хост `wasmtime` (`WASI 0.2` Component Model `axioma:hooks@2.0.0`), оболочки `crates/aifina-ffi` (`@Native` FFI) и `crates/aifina-sidecar` (`Axum 0.8` + `bwrap --unshare-net --tmpfs /run`) | Песочница горяче-устанавливаемых хуков `module_hooks.wasm`, скомпилированных из **Rust (`wasm32-wasip2` + `wit-bindgen`, НЕ `dart2wasm`)**: `fuel <= 10M`, `RAM <= 16 MiB` (до `32 MiB` для фоновых трансформаций), `epoch <= 15 мс`, `0` ФС/сети/часов на всех ОС. |
-| **`axioma_plugins` + `axioma_agentools`** (`erp-sdk/packages/axioma_plugins`, `packages/axioma_agentools`) | Ядро плагинов и транзакционный L3 AI-слой | `PluginRegistry`, `CompiledRegistry`, `ActivationStore`, `EntitlementGate`, `CompatGate`, `ManifestLoader`, `PermissionEnforcement`, `ContributionDispatcher`; `AxiomaToolCoordinator` (`L3`, `213/213` векторов), `AxiomaDescriptorSynthesizer` | Активация модулей `ext_plugin_org`, диспетчеризация типизированных расширений и синтез 4-строчных `ToolDescriptor` (`<= 64` симв.). В `dep_graph_check.dart` и `dep_matrix.dart` синхронно фиксируется `expectedCorePackages = 17` (удаляя `agentools_bridge`). |
+| **`crates/aifina-studio`** (Уровень 1 — Управляемые формы 2.0) | `crates/aifina-rs/crates/aifina-studio/` (Уровень 7 DAG, `#![forbid(unsafe_code)]`) | `FormSchema` Rust Builder API, декларативные манифесты `studio/*.aifina.yaml`, `UiSchemaV2` (`jsonschema >= 0.28`, Draft 2020-12), 9 примитивов `AxiomaIR v2.0`, `IrKeyLedger`, проверка `allowedParents`/`allowedChildren`, рантайм **Google CEL** (`cel-interpreter`), `StudioBranch` (`is_sandbox = 1`), `PublishGatekeeper`, `PromoteToModuleService`, таблицы `cst_record`, `cst_module_link`, `cst_*`, `studio_*` | 100% метаданных, прав, валидаций и renderer-agnostic JSON-схем Управляемых форм 2.0 (~85–90% экранов ERP), Zero-DDL расширения (`Module Links`), неблокирующие индексы и 3-фазный `Promote to Module` (`cst_* -> plg_*`). |
+| **Два ультра-тонких UI-рендерера (`0%` бизнес-логики)** | `apps/aifina-client/` (Flutter Native Desktop/Mobile ONLY) + `apps/aifina-web/` (React 19 / TS Cloud & On-Prem Web) | `AfFormRenderer` / `AfPageScaffold` + `AxDataGrid` поверх `RustOpaque<GridSession>` + `AfWebViewSlot` (`CoreWebView2`/`WKWebView`/WPE Texture + `aifina-ext://`) на Flutter; `<AfFormRenderer />` + TanStack Table v9 / AG Grid + `<iframe sandbox>` (3rd-party) / MF 2.0 (1st-party `configs/*`) на React 19 | Отрисовка одного и того же `UiSchemaV2` JSON-контракта с проверкой `allowedParents`/`allowedChildren`, строковыми деньгами `{"minor":"...","currency":"..."}` (`0` `double`/`number`), `0` прямого SQLite/PG и **`0%` Flutter Web** (`main_web.dart`/`skwasm`/`dart2wasm` запрещены). |
+| **`crates/aifina-analytics`** (Fluent Query DSL & СКД 2.0) | `crates/aifina-rs/crates/aifina-analytics/` (Уровень 6 DAG, поверх `SemanticQuery` в `crates/aifina-ports`) | `SourceQuery`, `QueryCompiler`, `MandatorySecurityRewriter`, `QueryCostGuard`, `MetricRegistry`, `RollupBuilder`, `SchemaIndex` | Типобезопасный Rust Fluent Query DSL без сырого SQL (`with_child_aggregates`, `slice_last`, `balance_and_turnovers`); компиляция в **`SQLite 3.54+ STRICT`** и **`PostgreSQL 19` (`ROLLUP/CUBE` + Paired `FORCE RLS`)** (`0` `DuckDB` на M1). |
+| **`crates/aifina-wasm-host`** (Уровень 2A — In-Process WASM) | `crates/aifina-rs/crates/aifina-wasm-host/` (Уровень 1 DAG, `Wasmtime >= 49.0.3 / 51.x`) | WASI 0.2 sync Component Model (`contracts/wit/aifina-docs.wit` `aifina:docs@1.0.0`), AOT `.cwasm`, `component::InstancePre`, `PoolingAllocationConfig`, `memory_init_cow(true)`, `cranelift_nan_canonicalization(true)`, `relaxed_simd(false)` | Детерминированные транзакционные хуки проведения на **Rust (`wasm32-wasip2`)** и **TS/JS через Javy dynamic linking** (`1–16 КБ`; `componentize-js`/`componentize-py`/`dart2wasm` запрещены): `fuel <= 10M`, `RAM <= 16 MiB` (до `64 MiB` пакетные), `epoch <= 15 мс`, `0` ФС/сети/часов, исполнение в `SAVEPOINT`. |
+| **`crates/aifina-api`** (Уровень 2B — Out-of-Process Apps) | `crates/aifina-rs/crates/aifina-api/` (`Axum 0.8` + `utoipa 6` + `rmcp >= 3.12.1`) | OpenAPI 3.1 (`contracts/openapi/aifina-v1.openapi.json`), `AiFina-Version: 2026-10-01`, `expand[]` (до 4 уровней), `Idempotency-Key` (30 дн. `cmd_receipt`), **Standard Webhooks** + Transactional Outbox, per-app **Circuit Breaker** | Интеграция внешних приложений на любом языке (Python, Go, C#, Java, TS, PHP), синхронные `pre_enrich` строго до открытия DB-транзакции с Circuit Breaker (`35%` ошибок / `>= 100` событий за 5 мин / `cooldown 2 мин` / таймаут `<= 3 с`). |
+| **Уровень 3 — Headless OEM SDK** | Прямые крейты `crates/aifina-*` + `UniFFI` + `Kiota` / `openapi-generator >= 7.25.0` | Native Rust Local API (общий `UnitOfWork`), полиглотные нативные биндинги **Mozilla `UniFFI`**, автогенерируемые HTTP SDK (**Microsoft `Kiota`** / `openapi-generator`) | Встраивание учётного/налогового/складского ядра в корпоративные системы без UI и без HTTP-оверхеда (Stainless и Fern не используются). |
+| **`crates/aifina-cli` + `aifina-dev-mcp` + `AgentBench`** | `crates/aifina-rs/crates/aifina-cli/` (`aifina mcp dev`) | Единый Rust CLI (`init`, `add`, `dev`, `check --json`, `test`, `replay`, `inspect sdk`, `pack`, `publish`, `upgrade`, `mcp dev`), локальный **`aifina-dev-mcp` (ровно 12 тулов)**, `llms.txt`, `SKILL.md`, RFC 9457 с полем `hint`, `AiFina AgentBench` | AI-First AX-контур разработки расширений для Cursor, Claude Code и Antigravity CLI с локальной проверкой SLA `<= 2 с`, реальным прогоном `.wasm` и замером `first_pass_rate`. |
 
 ---
 
-## 2. Единое промежуточное представление `AxiomaIR v2.0` и изоморфная проекция
+## 2. Единое промежуточное представление `AxiomaIR v2.0` и Управляемые формы 2.0
 
 ### 2.1. Девять примитивов метаданных `AxiomaIR v2.0`
 
-Пакет `contracts/axioma_ir` задаёт замкнутую иерархию `sealed class AxiomaIrNode` внутри `AxiomaIrBundle` ([ADR-058](../decisions/09-studio-sdk-agentools-and-ai.md), [ATCP v2 и AxiomaIR](../specs/contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md)):
+Ядро `crates/aifina-studio` описывает замкнутую иерархию `AxiomaIrNode` внутри `AxiomaIrBundle` с канонической сериализацией **RFC 8785 JCS** (440 тест-векторов; `serde_jcs 0.1` запрещён) и валидацией по `JSON Schema Draft 2020-12` (`jsonschema >= 0.28`; [ADR-058](../decisions/09-studio-sdk-agentools-and-ai.md), [ATCP v2 и AxiomaIR](../specs/contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md)):
 
 | Примитив `AxiomaIR v2.0` | Узел AST | Структурный состав и семантика рантайма |
 | :--- | :--- | :--- |
-| **1. `Catalog`** | `CatalogSpec` | Справочники элементов/групп, `CodePolicy`, битемпоральность `temporalMode: none \| effectiveDated` поверх `TemporalRepository`, типизированные `FieldSpec`, защита ссылок `cst_ref_edges`. |
-| **2. `Document`** | `DocumentSpec` + `LineCollectionSpec` | Шапка и табличные части `1:N`, нумератор `sys_doc_sequence`, состояния `DRAFT -> POSTED -> REVERSED`, декларативные правила `DeclarativePostingRule` и ссылки `ProCodeHookRef`. |
-| **3. `AccumulationRegister`** | `AccumulationRegisterSpec` | Регистры накопления остатков (`balances` с закрытыми чекпоинтами `checkpointGrain: .month`) и оборотов (`turnovers`); измерения `dimensions` и ресурсы `Money`/`Quantity` (`int64`). |
-| **4. `InfoRegister`** | `InfoRegisterSpec` | Периодические (`sliceLast` / `sliceFirst`) и непериодические регистры сведений на битемпоральной сетке `[valid_from, valid_to) × [tx_from, tx_to)` (прайсы, курсы, лимиты, учётная политика). |
-| **5. `CalculationRegister`** | `CalculationRegisterSpec` | Регистры периодических расчётов с раздельными интервалами `actionPeriod` и `registrationPeriod`, базовыми измерениями и явным DAG вытеснения видов расчёта `displacingCalcTypes` (начисления ЗП, премии, отпуска, распределение косвенных затрат). |
-| **6. `Report`** | `SemanticReportSpec` | Схема аналитического отчёта СКД 2.0: дерево `axioma_query_dsl`, метрики `MetricRegistry`, строки `rpt_definition_line` и чанковый потоковый экспорт `AifinaRsXlsxWriter` (`StreamingOoxmlWriter`, `.xlsx`). |
-| **7. `Role`** | `RoleSpec` | Позитивный набор способностей `AbilityKey`, предикатов `condition_axf`, правил `SoD` (`authz_sod_rule`) и привязки к активным персонам (`0` `deny-overrides`). |
-| **8. `PrintTemplate`** | `PrintTemplateSpec` | Макет `Typst 0.15.1` (`.typ`) со строгой схемой `sys.inputs`, профилем `PDF/A-2u` / `PDF/A-3u` (`#pdf.attach`) и барьером `RenderSignaturePolicyGuard`. |
-| **9. `FormLayout AXF`** | `AxfPageSpec` | Декларативная адаптивная сетка `AXF v1` (`list`, `detailSplit`, `dashboard`, `.slideOver`), слоты и клиентские реактивные формулы `AxfUiExpression` (`0` произвольного JS/HTML/CSS). |
+| **1. `Catalog`** | `CatalogSpec` | Справочники элементов/групп (`cst_01J...`), `CodePolicy`, битемпоральность `temporal_mode: None | EffectiveDated`, типизированные поля `FieldDef`, защита ссылок `cst_ref_edges`. |
+| **2. `Document`** | `DocumentSpec` + `LineCollectionSpec` | Шапка и табличные части `1:N`, нумератор `sys_doc_sequence`, состояния `DRAFT -> POSTED -> REVERSED`, декларативные правила `DeclarativePostingRule` (с явным `RoundingMode`, `nu_policy`, `tax_diff_code`) и WASM-хуки `aifina:docs@1.0.0`. |
+| **3. `AccumulationRegister`** | `AccumulationRegisterSpec` | Регистры накопления остатков (`balances` с закрытыми чекпоинтами `checkpoint_grain: Month`) и оборотов (`turnovers`); измерения `dimensions` и ресурсы `Money` (`i64`) / `QtyMicro` (`i64`) / `QtyScaled11` (`i128`). |
+| **4. `InfoRegister`** | `InfoRegisterSpec` | Периодические (`slice_last` / `slice_first`) и непериодические регистры сведений на битемпоральной сетке `[valid_from, valid_to) × [tx_from, tx_to)` (прайсы, курсы, лимиты, учётная политика). |
+| **5. `CalculationRegister`** | `CalculationRegisterSpec` | Регистры периодических расчётов с раздельными интервалами `action_period` и `registration_period`, базовыми измерениями и явным DAG вытеснения видов расчёта `displacing_calc_types` (ЗУП, распределение косвенных затрат). |
+| **6. `Report`** | `SemanticReportSpec` | Схема аналитического отчёта СКД 2.0: дерево `SemanticQuery`, метрики `MetricRegistry`, строки `rpt_definition_line` и потоковый экспорт через `rust_xlsxwriter >= 0.105` (`constant_memory`, барьер `10^15-1` и экранирование формул `=+-@` в `crates/aifina-render`). |
+| **7. `Role`** | `RoleSpec` | Позитивный набор способностей `AbilityKey`, предикатов **Google CEL**, правил `SoD` (`authz_sod_rule`) и привязки к активным персонам (`0` `deny-overrides`). |
+| **8. `PrintTemplate`** | `PrintTemplateSpec` | Макет **`Typst 0.15.1`** (`.typ`) в `crates/aifina-render` со строгой схемой `sys.inputs`, профилем `PDF/A-2u` / `PDF/A-3u` (+ ~100 LOC XMP через `lopdf` + гейт `veraPDF`) и барьером `RenderSignaturePolicyGuard`. |
+| **9. `FormLayout` (Управляемые формы 2.0)** | `FormSchema` / `UiSchemaV2` | Декларативные экраны (`AfPage`, `AfForm`, `AfDataGrid`, `AfReportSkd`, `AfWebViewSlot`), семантические слоты, двухуровневая проверка вложенности `allowedParents`/`allowedChildren` и формулы на **Google CEL** (`0` произвольного JS/HTML/CSS). |
 
-### 2.2. Двусторонняя изоморфная проекция `No-Code Visual Studio <-> Dart Builder <-> JSON Schema`
+### 2.2. Единый `FormSchema` Rust Builder API, декларативный `studio/*.aifina.yaml` и `IrKeyLedger`
 
 ```mermaid
 flowchart LR
-    VS["No-Code Visual Studio (Холст AXF, Справочники, Документы)"]
-    IR["AxiomaIR v2.0 (Sealed AST + RFC 8785 JCS без дефолтов)"]
-    JS["JSON Schema 2020-12 (Constrained Decoding и валидация)"]
-    KL["IrKeyLedger (ir_keys.json: неизменяемые UUIDv7 узлов)"]
-    SDK["axioma_dev_sdk 2.0 Dart Builder + StudioAstPatcher"]
-    GK["PublishGatekeeper (AXF Budget + RefLock + GL Balance + QueryCost)"]
+    VS["Визуальный редактор Studio / studio/*.aifina.yaml"]
+    IR["AxiomaIR v2.0 / UiSchemaV2 (RFC 8785 JCS + JSON Schema 2020-12)"]
+    KL["IrKeyLedger (ir_keys.json: неизменяемые UUIDv7/PrefixedUlid узлов)"]
+    RS["crates/aifina-studio: FormSchema Rust Builder + Google CEL"]
+    GK["PublishGatekeeper (allowedParents/Children + RefLock + GL Balance + QueryCost)"]
+    UI["Два тонких рендерера: apps/aifina-client (Flutter Native) + apps/aifina-web (React 19)"]
 
-    VS <-->|"1:1 Lossless Patch"| IR
-    IR <-->|"Изоморфная проекция"| JS
+    VS <-->|"1:1 Lossless"| IR
+    RS <-->|"Генерация UiSchemaV2"| IR
     IR <--> KL
-    IR <-->|"axioma studio pull / push"| SDK
-    IR --> GK
+    IR --> GK --> UI
 ```
 
-- **Трёхуровневая лестница расширяемости (`Tier 1..3`) и безупречный round-trip без затирания кода:**
-  1. **Tier 1 (Декларативный `AxiomaIR v2` + `AxfExpr`):** справочники, поля, формы `AXF`, отчёты и `DeclarativePostingRule` — 100% обратимый обмен `Visual Studio <-> Studio Co-Pilot <-> axioma_dev_sdk 2.0`, горячая публикация без пересборки хоста (`zero_ddl_cst`).
-  2. **Tier 2 (Горяче-устанавливаемый `module_hooks.wasm` на WASI 0.2 Component Model):** кастомные расчётные хуки (`ProCodeHookRef`), монтируемые в уже выпущенное приложение (`Studio` / `RegHub`), собираются **исключительно из Rust (`cargo build --target wasm32-wasip2` + `wit-bindgen`)** под мир WIT `axioma:hooks/posting-contributor-sandbox@2.0.0` (`axioma:hooks@2.0.0`) — **не через `dart2wasm`**, нацеленный на браузерный WasmGC! На холсте `Visual Studio` узлы `ProCodeHookRef` отображаются как защищённые read-only блоки.
-  3. **Tier 3 (Нативный Dart `axioma_dev_sdk 2.0` `PostingContributor<TDoc>`):** внутрипроцессные доменные контрибьюторы, компилируемые AOT вместе с циклом релиза хоста (first-party `conf-*` и физические модули `plg_*` после `P12.3`).
-  Сериализация `AxiomaIR` в `Rfc8785Jcs` опускает дефолтные свойства, давая минимальные Git-диффы. При вызове `axioma studio pull` патчер `StudioAstPatcher` (`package:analyzer`) точечно обновляет только изменённые аргументы `CatalogDef`/`DocumentDef`/`PageDef` под `Dart ^3.13.0`, не трогая комментарии, импорты и соседние функции.
-- **Замкнутая идентичность `IrKeyLedger` (`ir_keys.json`), имена `plg_<short>_<uid8>` и криптоаттестация `publishGates.attestation`:** узлы метаданных несут неизменяемый `IrUid` (`UUIDv7`) и **строго неизменяемый `kind`** (проверяемый правилом `irKeyLedgerClosure`, состояния `active | dual_write_promoting | deprecated_readonly | retired_tombstone`; `DeclarativePostingRule` задаёт явные `roundingMode`, `nuPolicy` и `taxDiffCode`, `ProCodeHookRef` — `timeoutOutcome: INFRA_RETRYABLE`, а шаги саг `ScenarioSpec` — `stepSemantics: compensable | pivot | retriable` + `compensationPeriodPolicy`). Физические таблицы промоутированных модулей получают детерминированные имена **`plg_<short>_<uid8>`** (`^plg_[a-z0-9_]{1,46}_[0-9a-f]{8}$`, **`<= 63` байт**). Публикацию контролируют 4 гейта `PublishGatekeeper`, результат которых подписывается сервером в блоке **`publishGates.attestation`** (`verifierId`, `bundleAstSha256`, `signatureEd25519`).
+Все типовые экраны 9 Core и 5 Platform модулей и пользовательские расширения описываются декларативно через **`FormSchema` Rust Builder API** или **`studio/*.aifina.yaml`** ([Spec v2/03 §2.1](../specs/v2/03-studio-managed-forms-and-3level-sdk.md)):
 
-**Эталонная декларация модуля на `axioma_dev_sdk 2.0` (`Dart ^3.13.0`, 0 `build_runner`):**
-
-```dart
-extension type const VehicleId(Ulid value) {}
-
-final fleetModule = AxiomaModuleBuilder(
-  key: 'acme.fleet',
-  version: '2.1.0',
-  title: 'Учёт автопарка и путевых листов',
-)
-  ..catalog(CatalogDef<VehicleId>(
-    key: 'vehicle',
-    temporalMode: .effectiveDated,
-    codePolicy: const CodePolicy.prefixed('VEH-', digits: 5),
-    fields: [
-      FieldDef.text('plate_no', indexed: true, required: true),
-      FieldDef.decimal('winter_norm_l100km', scale: 3, required: true),
-    ],
-  ))
-  ..register(AccumulationRegisterDef.balances(
-    key: 'fuel_tank_balance',
-    checkpointGrain: .month,
-    dimensions: [DimDef.ref('vehicle_id', target: 'acme.fleet.vehicle')],
-    resources: [ResDef.qty('liters'), ResDef.money('cost_minor')],
-  ))
-  ..document(DocumentDef(
-    key: 'waybill',
-    lines: [
-      LineCollectionDef('routes', fields: [
-        FieldDef.qty('distance_km', required: true),
-        FieldDef.ref('cost_direction_id', target: 'core.ref_direction'),
-      ]),
-    ],
-    posting: const ProCodeHookRef(
-      hookId: 'waybill_post_v1',
-      dartSymbol: 'WaybillPostingContributor',
-      wasmExport: 'contribute_waybill',
-      maxInstructions: 10_000_000,
-    ),
-    form: PageDef.detailSplit(
-      slots: [SlotBind.extFields(), SlotBind.pluginTabs()],
-      visibleRules: {'winter_coeff': AxfUiExpression.parse('month(doc.date) in [11,12,1,2,3]')},
-    ),
-  ));
+```rust
+// crates/aifina-studio/src/schema_builder.rs — эталонный Rust Builder API (генерирует UiSchemaV2 JSON)
+FormSchema::new("docs.sales_invoice")
+    .title("Счёт на оплату")
+    .slot("doc.sales_invoice.header.right")
+    .field(FieldDef::reference("party_id", "parties.party").label("Контрагент").required())
+    .field(FieldDef::business_date("economic_date").label("Дата документа").required())
+    .field(FieldDef::money("total_amount", "RUB").label("Итого").read_only())
+    .table("lines", TableDef::new("InvoiceLine")
+        .column("item_id", ColKind::Reference("stock.item"))
+        .column("qty_scaled_11", ColKind::QtyScaled11)
+        .column("price_minor", ColKind::Money)
+        .column("vat_minor", ColKind::Money)
+        .column("total_minor", ColKind::Money))
+    .action(ActionDef::secondary("save_draft", "Сохранить"))
+    .action(ActionDef::primary("post_doc", "Провести").command("docs.post_sales_invoice"))
+    .build()?
 ```
+
+```yaml
+# studio/construction_site.aifina.yaml — Level 1 (0 строк кода, 0 ALTER TABLE ядра!)
+schema: aifina.studio/v2
+namespace: acme.construction
+
+entity:
+  name: site
+  id_prefix: cst
+  label: "Объект строительства"
+  fields:
+    code:    { type: string, unique: true, pattern: "^OBJ-[0-9]{4}$" }
+    name:    { type: string, required: true }
+    manager: { type: ref, target: parties.party, filter: { role: employee } }
+    budget:  { type: money, currency: RUB, min_minor: "0" }
+
+extend:
+  - target: docs.sales_invoice
+    module_link: { table: cst_link_invoice_site, field: site_id, ref: acme.construction.site, required: false }
+    slot: doc.sales_invoice.header.right
+    ui_nodes:
+      - component: AfCard
+        props: { title: "Строительный объект" }
+        children:
+          - component: AfEntityPicker
+            props: { bind: "ext.site_id", entity: "acme.construction.site", label: "Объект" }
+          - component: AfStatBadge
+            props: { label: "Остаток бюджета", cel_expr: "site_budget_left(ext.site_id)" }
+```
+
+- **Замкнутая идентичность `IrKeyLedger` (`ir_keys.json`), имена `plg_<short>_<uid8>` и криптоаттестация `publishGates.attestation`:** узлы метаданных несут неизменяемый `IrUid` и **строго неизменяемый `kind`** (состояния `active | dual_write_promoting | deprecated_readonly | retired_tombstone`; `timeout_outcome = INFRA_RETRYABLE` для WASM-хуков; `step_semantics: compensable | pivot | retriable` + `compensation_period_policy` для саг `ScenarioSpec`). Физические таблицы промоутированных модулей получают детерминированные имена **`plg_<short>_<uid8>`** (`^plg_[a-z0-9_]{1,46}_[0-9a-f]{8}$`, `<= 63` байт), а гейты `PublishGatekeeper` подписываются сервером в **`publishGates.attestation`** (`verifierId`, `bundleAstSha256`, `signatureEd25519`).
+
+### 2.3. Единый UI-каталог Управляемых форм 2.0 с проверкой `allowedParents` / `allowedChildren`
+
+Каталог `aifina-studio` жёстко фиксирует допустимую иерархию компонентов (`allowedParents` / `allowedChildren`) — любое нарушение возвращает `UNALLOWED_PARENT` / `UNALLOWED_CHILD` на этапе `aifina check --json` и в обоих тонких рендерерах:
+
+| Компонент (`UiSchemaV2` / A2UI 1.0) | Flutter Native (`apps/aifina-client`) | React 19 Web (`apps/aifina-web`) | Обязательные инварианты |
+| :--- | :--- | :--- | :--- |
+| **`AfPage`** (`<= 9` разделов, глубина `<= 2`, `<= 1` `primary`) | `AfPageScaffold` | `<AfPage />` | Бюджет композиции `AXF v1` (`aifina-ci L07`) |
+| **`AfForm` / `AfSection` / `AfTabs` / `AfCard`** | Нативные виджеты Impeller/Skia | Семантический HTML/CSS DOM | Горячие клавиши `Ctrl+Enter` (провести), `Esc` (закрыть) |
+| **`AfField`** (`text`, `money`, `date`, `qty`, `bool`, `enum`, `ref`) | `AfMoneyInput` (строковый `minor`), `AfEntityPicker` | `<AfMoneyInput />` (строковый `minor`), `<AfEntityPicker />` | `0` `double`/`number` для денег; формат `{"minor":"...","currency":"..."}` |
+| **`AfDataGrid`** (100k+ строк, табличные части, ОСВ) | `AxDataGrid` поверх `RustOpaque<GridSession>` (окно 50–100 строк) | TanStack Table v9 / AG Grid (курсорная пагинация 100–300 строк) | `F2` edit, `F4` picker, `Ins`/`Del`, Excel copy/paste, `0` загрузки 100k строк разом |
+| **`AfReportSkd` / `AfKpi` / `AfChart`** | Нативный рендерер `SemanticQuery` | React рендерер `SemanticQuery` | Drill-down до первичного документа `doc_01J...` |
+| **`AfWebViewSlot`** (Escape Hatch 5%) | Разделяемый `CoreWebView2` (`TrySuspendAsync`) / `WKWebView` / WPE Texture + `aifina-ext://` | `<iframe sandbox>` (3rd-party) / MF 2.0 (1st-party `configs/*`) | Протокол `af-app-bridge` (MCP Apps SEP-1865 `ui://`) + возврат фокуса `Tab` |
 
 ---
 
-## 3. Жизненный цикл без тупиков: `Zero-DDL cst_*` и `Promote to Module`
+## 3. Жизненный цикл без тупиков: Zero-DDL `cst_record` / `cst_module_link` и `Promote to Module`
 
-### 3.1. Мгновенные кастомные поля и смарт-объекты `cst_*` с неблокирующими индексами
+### 3.1. Мгновенные кастомные сущности, `Module Links` и неблокирующие индексы
 
-Выполнение `ALTER TABLE` по клику в облачном поде PG 19 запрещено из-за `ACCESS EXCLUSIVE` блокировок соседей ([ADR-061](../decisions/09-studio-sdk-agentools-and-ai.md), [DDL-04](../specs/ddl/04-studio-ai-seams-and-configurations-tables.md)):
-- Доработка системных сущностей идёт через `ExtFieldRegistry` (`ext_field_def` + колонка `ext`), а новые смарт-объекты тенанта мгновенно работают поверх предсозданных `FORCE RLS` таблиц `cst_entity_defs`, `cst_records`, `cst_lines`, `cst_reg_movements`, `cst_ref_edges` и `studio_packages`, `studio_revisions`, `studio_index_jobs` (`storage_tier = 'zero_ddl_cst'`).
-- Ключевые поисковые и темпоральные поля (`org_id`, `entity_key`, `id`, `is_sandbox`, `code`, `doc_number`, `business_date`, `status`, `is_sensitive`, `valid_from`, `valid_to`, `amount_minor`) вынесены в нативные колонки с B-Tree индексами, а пользовательские реквизиты лежат в `data_json`.
-- В **PostgreSQL 19.0** фильтрация сразу работает по `GIN (data_json jsonb_path_ops)`, а для полей с `indexed: true` фоновый воркер `StudioIndexManager` по очереди `studio_index_jobs` строит частичный функциональный индекс `CREATE INDEX CONCURRENTLY ... ON cst_records (org_id, entity_key, ((data_json ->> 'field')))` с барьером `SET lock_timeout = '2s'` (учитывая отсутствие B-Tree по `VIRTUAL GENERATED` в PG 18/19). В **SQLite 3 (`STRICT`)** мгновенно создаётся индекс по `json_extract(data_json, '$.field')`.
+Выполнение `ALTER TABLE` по клику в облачном поде PG 19 запрещено из-за `ACCESS EXCLUSIVE` блокировок соседей ([ADR-061](../decisions/09-studio-sdk-agentools-and-ai.md), [DDL-04](../specs/ddl/04-studio-ai-seams-and-configurations-tables.md), [Spec v2/03 §2.2](../specs/v2/03-studio-managed-forms-and-3level-sdk.md)):
+- **Пользовательские сущности (`cst_record` / `cst_*`):** живут в предсозданных `FORCE RLS` таблицах `cst_record` (`id` `cst_01J...`, `org_id`, `entity_type`, `data_json`, `created_at_ms`, `updated_at_ms`), `cst_entity_defs`, `cst_lines`, `cst_reg_movements`, `cst_ref_edges` и `studio_packages`, `studio_revisions`, `studio_index_jobs` (`storage_tier = 'zero_ddl_cst'`). Ключевые поисковые и темпоральные поля (`org_id`, `entity_key`, `id`, `is_sandbox`, `code`, `doc_number`, `business_date`, `status`, `is_sensitive`, `valid_from`, `valid_to`, `amount_minor`) вынесены в нативные колонки с B-Tree индексами.
+- **Расширение системных сущностей (`cst_module_link` — `Module Links`):** декларация `extend[].module_link` создаёт связь в изолированной link-таблице `cst_module_link (id, org_id, source_entity, source_id, link_name, target_entity, target_id, ext_json)` — **`0` `ALTER TABLE` на таблицах ядра!** Новое поле/связь автоматически отражается в `GET /api/v1/openapi.json`, в `DocEvent.ext_json` для WASM-хуков Уровня 2A и в JSON-схеме Управляемых форм 2.0.
+- **Неблокирующее индексирование:** в **PostgreSQL 19.0** фильтрация сразу работает по `GIN (data_json jsonb_path_ops)`, а для полей с `indexed: true` фоновый воркер `StudioIndexManager` по очереди `studio_index_jobs` строит частичный функциональный индекс `CREATE INDEX CONCURRENTLY ... ON cst_record (org_id, entity_type, ((data_json ->> 'field')))` с барьером `SET lock_timeout = '2s'`. В **SQLite `3.54+ STRICT`** мгновенно создаётся индекс по `json_extract(data_json, '$.field')`.
 
 ### 3.2. Детерминированная кнопка `Promote to Module` (`zero_ddl_cst -> dual_write_promoting -> plugin_physical`)
 
 ```mermaid
 stateDiagram-v2
-    [*] --> ZeroDdl: "Работа в cst_* (storage_tier = zero_ddl_cst, 0 ALTER TABLE)"
+    [*] --> ZeroDdl: "Работа в cst_record / cst_module_link (storage_tier = zero_ddl_cst, 0 ALTER TABLE)"
     ZeroDdl --> Expand: "Promote to Module -> таблицы plg_{short}_{uid8} (<= 63B) + storage_tier = dual_write_promoting"
-    Expand --> Backfill: "Phase 1 Dual-Write в CommandBus -> Phase 2 Batch Backfill по 1000 строк (сохранение Ulid)"
+    Expand --> Backfill: "Phase 1 Dual-Write в CommandBus -> Phase 2 Batch Backfill по 1000 строк (сохранение PrefixedUlid)"
     Backfill --> Cutover: "Phase 3 Atomic Cutover (storage_tier = plugin_physical) после сверки копеек и count(*)"
     Cutover --> [*]
 ```
 
-Сервис `PromoteToModuleService` (`axioma studio promote`) генерирует из `AxiomaIrBundle` строго типизированный пакет `axioma_dev_sdk 2.0` с физическими таблицами **`plg_<short>_<uid8>`** (`<= 63` байт, `PluginMigrator` + `ZeroDowntimeSqlLint`), парными политиками PG 19 `FORCE RLS` и переносит накопленные данные онлайн через персистентное состояние **`dual_write_promoting`** (`Dual-Write` -> батчевый бэкфилл со **100% сохранением первичных `Ulid`** и всех ссылок `fin_journal_entry` / `cst_ref_edges` -> атомарное переключение `storage_tier = 'plugin_physical'`).
+Сервис `PromoteToModuleService` (`aifina studio promote`) генерирует из `AxiomaIrBundle` строго типизированный Rust-модуль с физическими таблицами **`plg_<short>_<uid8>`** (`<= 63` байт, `ZeroDowntimeSqlLint`), парными политиками PG 19 `FORCE RLS` и переносит накопленные данные онлайн через персистентное состояние **`dual_write_promoting`** (`Dual-Write` -> батчевый бэкфилл со **100% сохранением первичных `PrefixedUlid`** и всех ссылок `fin_journal_entry` / `cst_ref_edges` -> атомарное переключение `storage_tier = 'plugin_physical'`).
 
 ---
 
-## 4. Убийца псевдо-SQL 1С — типобезопасный `axioma_query_dsl`
+## 4. Типобезопасный Rust Fluent Query DSL (`crates/aifina-analytics` поверх `SemanticQuery`)
 
-### 4.1. Иммутабельный Fluent DSL без кодогенерации (`D78`), срезы регистров и `.withChildAggregates()`
+### 4.1. Иммутабельный Fluent DSL, срезы регистров и `.with_child_aggregates()`
 
-Пакет `contracts/axioma_query_dsl` использует Dart 3 records, extension types и sealed classes без `build_runner` (`D78`) и полностью исключает сырой SQL в модулях (`AxiomaNoRawSql`, `AxiomaAnalyticsOnlySemanticQuery`, [ADR-060](../decisions/09-studio-sdk-agentools-and-ai.md)):
+Крейт `crates/aifina-analytics` (`#![forbid(unsafe_code)]`, поверх `SemanticQuery` из `crates/aifina-ports`) полностью исключает сырой SQL в модулях ([ADR-060](../decisions/09-studio-sdk-agentools-and-ai.md)):
 
 - **Виртуальные срезы регистров первого класса:**
-  - `.sliceLast(asOf)` / `.sliceFirst(period)` и коррелированный `.joinAsOfEach(reg, onDate: (row) => row.businessDate)` (честный битемпоральный срез на дату каждого документа вместо единого `СрезПоследних(&КонецПериода)` 1С);
-  - `.balanceAndTurnovers(period)` (наряду с `.balances(at:)` и `.turnovers(period:)` и `GlRegister.trialBalance(...)`), раскрываемые компилятором в `UNION ALL` закрытого месячного чекпоинта `reg_*_checkpoints` и дельта-движений `reg_*_movements` с отсечкой нулей `HAVING` — без горячих таблиц текущих итогов 1С, блокирующих параллельное проведение.
-- **Вложенная агрегация в стиле Malloy `.withChildAggregates()` (1 SQL-проход без fan-out):** в типе `SourceQuery<TCols, TRootGrain>` плоский `JOIN` коллекций `1:N` статически запрещён. Каждая табличная часть подключается через `.withChildAggregates(...)` и изолируется компилятором в предагрегированный CTE `WITH "__agg_<branch>" AS (SELECT org_id, document_id, SUM(...) ... GROUP BY org_id, document_id)` до `LEFT JOIN` с шапкой (`1:1`), устраняя удвоение сумм шапки (chasm trap) и ручные `ВТ ИНДЕКСИРОВАТЬ ПО`:
+  - `.slice_last(as_of)` / `.slice_first(period)` и коррелированный `.join_as_of_each(reg, |row| row.business_date)` (честный битемпоральный срез на дату каждого документа вместо единого `СрезПоследних(&КонецПериода)` 1С);
+  - `.balance_and_turnovers(period)` (наряду с `.balances(at)` / `.turnovers(period)` и `GlRegister::trial_balance(...)`), раскрываемые компилятором в `UNION ALL` закрытого месячного чекпоинта `reg_*_checkpoints` и дельта-движений `reg_*_movements` с отсечкой нулей `HAVING` — без горячих таблиц текущих итогов 1С, блокирующих параллельное проведение.
+- **Вложенная агрегация в стиле Malloy `.with_child_aggregates()` (1 SQL-проход без fan-out):** в типе `SourceQuery<TCols, TRootGrain>` плоский `JOIN` коллекций `1:N` статически запрещён. Каждая табличная часть подключается через `.with_child_aggregates(...)` и изолируется компилятором в предагрегированный CTE `WITH "__agg_<branch>" AS (SELECT org_id, document_id, SUM(...) ... GROUP BY org_id, document_id)` до `LEFT JOIN` с шапкой (`1:1`), устраняя удвоение сумм шапки (chasm trap) и ручные `ВТ ИНДЕКСИРОВАТЬ ПО`:
 
-```dart
-final reportQuery = PurchaseDoc.query(period: period)
-    .joinOne(WarehouseStockReg.balanceAndTurnovers(period),
-        on: (doc, bal) => doc.warehouseId.eq(bal.warehouseId))
-    .joinOne(FxRateInfoReg.sliceLast(asOf),
-        on: (doc, fx) => doc.currency.eq(fx.currencyCode))
-    .withChildAggregates(PurchaseDoc.goodsLines,
-        measures: (agg, l) => (goodsMinor: agg.sumMoney(l.amount)))
-    .withChildAggregates(PurchaseDoc.freightLines,
-        measures: (agg, f) => (freightMinor: agg.sumMoney(f.amount)));
+```rust
+// crates/aifina-analytics — типобезопасный Rust Fluent Query DSL (0 raw SQL, 0 chasm trap)
+let report_query = PurchaseDoc::query(period)
+    .join_one(
+        WarehouseStockReg::balance_and_turnovers(period),
+        |doc, bal| doc.warehouse_id.eq(bal.warehouse_id),
+    )
+    .join_one(
+        FxRateInfoReg::slice_last(as_of),
+        |doc, fx| doc.currency.eq(fx.currency_code),
+    )
+    .with_child_aggregates(PurchaseDoc::GOODS_LINES, |agg, l| {
+        ("goods_minor", agg.sum_money(l.amount_minor))
+    })
+    .with_child_aggregates(PurchaseDoc::FREIGHT_LINES, |agg, f| {
+        ("freight_minor", agg.sum_money(f.amount_minor))
+    });
 ```
 
-### 4.2. Автоматическое протаскивание `FORCE RLS` и `is_sensitive` FLS и 3 целевых диалекта
+### 4.2. Автоматическое протаскивание `FORCE RLS` и `is_sensitive` FLS и 2 целевых диалекта M1
 
 ```mermaid
 flowchart TD
-    Q["AST axioma_query_dsl (TRootGrain + изолированные CTE __agg_*)"]
+    Q["AST Fluent Query DSL (TRootGrain + изолированные CTE __agg_*)"]
     S["MandatorySecurityRewriter: org_id + is_sandbox + is_sensitive FLS (на обе ноги ГК Дт и Кт)"]
     C["QueryCostGuard: валидация покрытия SchemaIndex с лидирующим org_id"]
-    T1["SQLite 3 STRICT (WAL, ?1..?N, INTEGER копейки)"]
-    T2["PG 19 ($1..$N, COLLATE C, парный FORCE RLS InitPlan)"]
-    T3["aifina-olap DuckDB (векторный скан Arrow/Parquet закрытых периодов + горячая дельта)"]
+    T1["SQLite 3.54+ STRICT (sqlite3mc 2.7.1, WAL, ?1..?N, INTEGER копейки)"]
+    T2["PostgreSQL 19 (sqlx 0.9 TenantTx, $1..$N, COLLATE C, ROLLUP/CUBE, парный FORCE RLS InitPlan)"]
 
-    Q --> S --> C --> T1 & T2 & T3
+    Q --> S --> C --> T1 & T2
 ```
 
 1. **Прозрачная инжекция безопасности:** `MandatorySecurityRewriter` врезает `org_id = :__ctx_org_id`, `is_sandbox = :__ctx_sandbox` и предикат `is_sensitive` во все `FROM` и CTE. На проводках Главной книги фильтр `is_sensitive` отсекает **всю проводку целиком (обе корреспондирующие ноги Дт и Кт)** до агрегации, исключая вычисление зарплаты вычитанием из оборота счетов `20/26`, а закрытые правами поля FLS проецируются в `NULL`. Барьер `QueryCostGuard` блокирует запросы без покрывающего `SchemaIndex` (`ERR_QUERY_MISSING_INDEX`).
-2. **Трансляция в 3 движка:** единый AST компилируется без правок кода в **`SQLite 3 STRICT`**, **`PG 19`** и аналитический контур **`aifina-olap DuckDB`** (`crates/aifina-olap`, [ADR-002](../decisions/01-platform-stack-rust-and-3-contours.md), сшивающий колоночные Parquet/Arrow срезы закрытых периодов холдингов `> 10–50 млн` строк с горячей дельтой открытого месяца).
+2. **Трансляция в 2 движка M1 (`0` `DuckDB` на M1):** единый AST компилируется без правок в **`SQLite 3.54+ STRICT`** и **`PostgreSQL 19` (`ROLLUP/CUBE` + Paired `FORCE RLS`)** — в соответствии с [00-ARCHITECTURE-OVERRIDE.md](../00-ARCHITECTURE-OVERRIDE.md) аналитический `DuckDB` отложен на Фазу 3+, а на M1 100% отчётов СКД 2.0 и сверки ОСВ работают на PG 19 / SQLite.
 
 **Каноническая раскрытая форма SQL на PostgreSQL 19 (1 проход, `0` временных таблиц, защита зерна и `FORCE RLS InitPlan`):**
 
@@ -226,47 +246,57 @@ WHERE d.org_id = $1 AND d.doc_date >= $3 AND d.doc_date < $4;
 
 ---
 
-## 5. Расширяемость без `&Вместо`, `aifina-wasm-host`, `Studio Co-Pilot` и `axioma_dev_mcp`
+## 5. Уровень 2 (WASM 2A, Apps 2B, SEP-1865), Уровень 3 (Headless OEM) и AI-First AX-гейт
 
-### 5.1. Типизированные события жизненного цикла и песочница `aifina-wasm-host` (WASI 0.2)
+### 5.1. Трек 2A — In-Process WASM-хуки (`crates/aifina-wasm-host`, `Wasmtime >= 49.0.3 / 51.x`, WASI 0.2 + Javy)
 
-Перехваты `&Вместо` (1С) и `_inherit` (Odoo) запрещены ([ADR-058](../decisions/09-studio-sdk-agentools-and-ai.md), [ADR-059](../decisions/09-studio-sdk-agentools-and-ai.md)). Расширения используют только 4 типизированных контракта:
-1. **`beforeValidate`** — чистая предвалидация и расчёт производных полей черновика до открытия пишущей транзакции БД.
-2. **`augmentPostingLines`** — двухфазный `PostingContributor` (пакетный `prefetch` с **`0` N+1 SQL** + детерминированный `contribute`): `SAVEPOINT sp_module_hook` защищает пулированное соединение, а при любом нарушении `Σ debit == Σ credit`, превышении `fuel` или панике хука **откатывается вся транзакция проведения документа целиком (`ROLLBACK`, без частичного коммита документа без движений расширения)** с кодом `timeoutOutcome = INFRA_RETRYABLE`.
-3. **`afterCommit`** (`AfterCommittedEvent`) — внешние вызовы и вебхуки строго за пределами транзакции БД через `DurableJobStorage` (`Transactional Outbox`) + `Circuit Breaker`.
-4. **`augmentsForm`** — декларативный вклад в слоты `AXF v1` (`#ext_fields`, `#plugin_tabs`, `header.actions`, `.slideOver`) на выражениях `AxfUiExpression` в рамках `AXF 2D Composition Budget`.
+Расширения используют 4 типизированных контракта вместо `&Вместо`: `before-post` (чистая валидация), `on-post` (детерминированная композируемая `posting-delta` с батчевым `org-settings-jcs`, `0` N+1 SQL, исполнение внутри `SAVEPOINT sp_module_hook` с полным откатом транзакции документа при ошибке), `afterCommit` (асинхронно через Outbox + Standard Webhooks) и декларативный вклад в семантические слоты Управляемых форм 2.0.
 
-**Рантайм `crates/aifina-wasm-host` (`wasmtime`, WASI 0.2 Component Model `axioma:hooks@2.0.0`, сборка хуков `cargo build --target wasm32-wasip2` + `wit-bindgen`, `0` `dart2wasm`):** работает идентично на Windows, macOS и Linux через `@Native` FFI (`libaifina_rs` в рабочем `Isolate` с `catch_unwind`) и в Cloud через `aifina-sidecar` под `bwrap --unshare-net --tmpfs /run`. Жёсткие квоты: **`fuel <= 10 000 000` инструкций** (`consume_fuel` + `epoch_interruption <= 15 мс`), потолок линейной памяти **`RAM <= 16 MiB`** для синхронного `module_hooks.wasm` (до `32 MiB` для фоновых трансформаций `RegHub`), **`0` доступа к ФС, сокетам сети и системным часам**, обмен строго с `int64` копейками (`0` `f64`).
+- **Языки разработки 2A:** **Rust (`wasm32-wasip2`, Tier-1, 1.6 КБ – 1.2 МБ)** и **TypeScript/JS через Javy dynamic linking** (общий QuickJS-модуль в ядре, размер плагина `1–16 КБ`). **Запрещены** `componentize-js`, `componentize-py` и `dart2wasm`!
+- **Единое встраивание (без `aifina-ffi` и без HTTP-sidecar):** `crates/aifina-wasm-host` линкуется напрямую в `aifina-server` (Cloud/On-Prem) и в `aifina-client-bridge` (Native FRB v2 Desktop/Mobile) с AOT-предкомпиляцией `.cwasm`, `component::InstancePre`, `PoolingAllocationConfig`, `memory_init_cow(true)`, `cranelift_nan_canonicalization(true)`, `relaxed_simd(false)` и **запретом WASI Preview 0/1** (закрывает CVE-2026-27572 / CVE-2026-27204).
 
-| Параметр изоляции `aifina-wasm-host` | Контур `Standalone Desktop` / `On-Prem` (`aifina-ffi`) | Контур `Cloud SaaS` (`aifina-sidecar`) | Поведение при нарушении лимита |
-| :--- | :--- | :--- | :--- |
-| **Лимит инструкций (`fuel`)** | `<= 10 000 000` инструкций на хук документа | `<= 10 000 000` инструкций на хук документа | Ловушка `Trap::OutOfFuel` -> `ROLLBACK TO SAVEPOINT sp_module_hook` + `PluginHookFuelExceeded` |
-| **Линейная память (`RAM`)** | `StoreLimits <= 32 MiB` (`16 MiB` синхронный хук) | `StoreLimits <= 32 MiB` + cgroup v2 memory cap | Отказ `memory.grow` -> безопасный откат `SAVEPOINT` без падения процесса хоста |
-| **ФС, сеть, часы и энтропия** | `0` импортов WASI FS/Sockets/Clocks/Random | `0` импортов WASI + `bwrap --unshare-net --tmpfs /run` | Отказ линковки модуля ещё на стадии валидации `CompatGate` / `RegHub` |
-| **Формат сумм на границе ABI** | Канонический JCS-буфер со знаковыми `int64` копейками | Канонический JCS-буфер со знаковыми `int64` копейками | Любое поле `float` или нарушение `Σ debit == Σ credit` отклоняется ядром `axioma_finance` |
+| Параметр изоляции `aifina-wasm-host` | Контракт WIT (`contracts/wit/aifina-docs.wit`, `aifina:docs@1.0.0`) | Поведение при нарушении лимита |
+| :--- | :--- | :--- |
+| **Лимит инструкций (`fuel`)** | `<= 10 000 000` инструкций на хук (`consume_fuel`) | `Trap::OutOfFuel` -> `ROLLBACK TO SAVEPOINT sp_module_hook` + откат транзакции (`INFRA_RETRYABLE`) |
+| **Линейная память (`RAM`)** | `<= 16 MiB` для синхронного хука (до `64 MiB` для пакетных процедур) | Отказ `memory.grow` -> безопасный откат без падения хоста |
+| **Таймаут (`epoch`)** | `epoch_interruption <= 15 мс` | Прерывание исполнения -> RFC 9457 с полем `hint` |
+| **ФС, сеть, часы, суммы** | `0` импортов WASI FS/Sockets/Clocks/Random; знаковые `s64` (`Money`) | Отказ линковки на этапе `aifina check` / `RegHub`; нарушение `Σ Dr == Σ Cr` отклоняется `fin_entry_seal` |
 
-### 5.2. AI-конструктор `Studio Co-Pilot` (`Studio Branch`) и локальный `axioma_dev_mcp` (10 инструментов)
+### 5.2. Трек 2B — Out-of-Process Apps, Escape Hatch SEP-1865 и Уровень 3 Headless OEM
 
-- **`Studio Co-Pilot` (`StudioVibeAgent`) + песочница `Studio Branch` (`OverlaySandbox`):** по текстовому промпту строит `AxiomaIR` строго в рамках `JSON Schema 2020-12` внутри изолированной ветки `is_sandbox = 1` (`0` мутаций боевой ГК), проверяет `PublishGatekeeper`, показывает превью формы `AXF` и тестовых проводок Дт/Кт, публикует ревизию с откатом `< 10 мс` и синтезирует 4-строчные `ToolDescriptor` (`<= 64` симв.) через `AxiomaDescriptorSynthesizer` в `axioma_agentools` ([Stateless MCP 2026-07-28](../specs/contracts/04-stateless-mcp-2026-07-28-and-agentools-catalog.md)).
-- **`axioma_dev_mcp` для Cursor / Claude Code / Antigravity CLI:** экспортирует **4 ресурса** (`axioma://sdk/docs/{topic}`, `axioma://core/catalog-and-slots`, `axioma://workspace/ir-snapshot`, `axioma://playground/last-error`) и ровно **10 инструментов**:
-  1. `list_core_entities` — поиск базовых/модульных сущностей, ключей `Ulid` и измерений регистров;
-  2. `inspect_extension_slots` — слоты системного экрана и свободный остаток `AXF 2D Budget`;
-  3. `scaffold_catalog` — генерация `CatalogDef<T>`, форм `PageDef` и `UUIDv7` в `ir_keys.json`;
-  4. `scaffold_document` — генерация `DocumentDef`, `PostingContributor` (`prefetch`+`contribute`), `.typ` макета и теста;
-  5. `validate_axf_budget` — статическая проверка экранов и `AxfUiExpression` в `AxfCompiler`;
-  6. `explain_query_plan` — компиляция `axioma_query_dsl` в `SQLite 3 STRICT` / `PG 19` / `DuckDB`, проверка `QueryCostGuard` и `EXPLAIN`;
-  7. `preview_typst_print` — рендер `.typ` через `aifina-render` (`Typst 0.15.1` FFI, `< 30 мс`) с выдачей ошибок строк;
-  8. `sync_studio_ir` — хирургический AST-синк `pull / push_dry_run` через `StudioAstPatcher`;
-  9. `run_contract_tests` — быстрый итеративный прогон `PluginContractTests` на `SQLite :memory:` (`STRICT`) за `150–450 мс` при редактировании, и **обязательное прохождение на обоих движках (`SQLite :memory:` + живой `PostgreSQL 19 FORCE RLS` под ролью `axioma_app`)** перед сборкой/публикацией пакета;
-  10. `verify_release_compat` — проверка семантического ABI в `dart_apitool`, `ZeroDowntimeSqlLint` и бюджета WASM.
+1. **Трек 2B — Out-of-Process Apps (`aifina-api`):** OpenAPI 3.1.0, заголовок версии `AiFina-Version: 2026-10-01`, раскрытие связей `expand[]` (до 4 уровней), курсорная пагинация, `Idempotency-Key` (хранение **30 дней** в `cmd_receipt`). Исходящие события — **Standard Webhooks** (`webhook-id`, `webhook-timestamp`, `webhook-signature` с ротацией секретов) из **Transactional Outbox**. Синхронные `pre_enrich` разрешены **строго до открытия DB-транзакции** под per-app **Circuit Breaker** (`Closed` / `Open` / `Half-Open`, порог **35% ошибок** при минимуме **100 событий за 5 мин**, `cooldown = 2 мин`, таймаут `<= 3 с`; для async-вебхуков таймаут `20 с`).
+2. **Трек 2 UI — Изолированный WebView / iframe (SEP-1865, 5% экранов):**
+   - **Flutter Native (`apps/aifina-client`):** единый разделяемый пул `CoreWebView2Environment` (`TrySuspendAsync()`, `MemoryUsageTargetLevel.Low` на Windows) / `WKWebView` (`touchBlockingOnly` на macOS/iOS) / WPE Texture на Linux; офлайн-ассеты по `aifina-ext://` из подписанного `.afpkg`; JSON-RPC мост `af-app-bridge` (MCP Apps SEP-1865 `ui://`) с возвратом фокуса `Tab` через `FlutterFocus.postMessage`.
+   - **React 19 Web (`apps/aifina-web`):** все 3rd-party виджеты `RegHub` строго в **`<iframe sandbox>`** (SEP-1865); `Module Federation 2.0` разрешён **только** для first-party `configs/*`.
+3. **Уровень 3 — Чистый Headless OEM SDK:** (1) прямое подключение Rust-крейтов (`aifina-core`..`aifina-stock` + `packs/ru`) с общим `UnitOfWork`; (2) полиглотные нативные биндинги **Mozilla `UniFFI`** (Python, Swift, Kotlin, Go, C#, Node.js); (3) HTTP SDK через **Microsoft `Kiota`** и **`openapi-generator >= 7.25.0`** поверх `contracts/openapi/aifina-v1.openapi.json`.
+
+### 5.3. AI-First AX-гейт: `Studio Co-Pilot`, `crates/aifina-cli`, `aifina-dev-mcp` (12 тулов) и `AgentBench`
+
+- **`Studio Co-Pilot` + песочница `Studio Branch` (`is_sandbox = 1`):** по промпту строит `studio/*.aifina.yaml` / `UiSchemaV2` строго по `JSON Schema 2020-12` (с `additionalProperties: false` и Poka-Yoke суффиксами `*_id`, `*_minor`, `*_date`), проверяет `PublishGatekeeper` (`allowedParents`/`allowedChildren`, `GL Balance`), публикует ревизию с откатом `< 10 мс` и синтезирует компактные `ToolDescriptor` (`<= 64` симв.).
+- **Артефакты AI-First AX ([Spec v2/03 §5](../specs/v2/03-studio-managed-forms-and-3level-sdk.md)):** `llms.txt` (`<= 50 000` симв.), `llms-full.txt`, `/.well-known/api-catalog` (RFC 9727), пакеты `SKILL.md`, автогенерация `AGENTS.md` + `CLAUDE.md` командой `aifina init`, единый RFC 9457 (`application/problem+json`) с полем **`hint`** везде и `Zero-Trust Context Injection` (`tenant_id`/`org_id`/`actor_id` никогда не принимаются от LLM).
+- **Единый Rust CLI (`crates/aifina-cli`):** `aifina init`, `aifina add page`, `aifina add hook`, `aifina dev` (локальный SQLite + live-reload + инспектор), `aifina check --json` (SLA `<= 2 с`: WIT + UI Schema + OpenAPI + scopes + размер бандла), `aifina test` (запуск реального `.wasm`, проверка баланса, метрики `instructionCount`, `memoryUsageKiB`, `moduleSizeKiB`), `aifina replay <doc_id>`, `aifina inspect sdk`, `aifina pack`, `aifina publish`, `aifina upgrade <from> <to> --explain`, `aifina mcp dev`.
+- **Локальный `aifina-dev-mcp` (`aifina mcp dev`, stdio без авторизации) — ровно 12 тулов (`< 20`):**
+  1. `aifina_search_docs` — поиск по спецификациям и рецептам SDK;
+  2. `aifina_get_schema` — получение JSON Schema / DDL сущностей и слотов;
+  3. `aifina_inspect_sdk` — инспекция публичных трейтов, команд и портов Rust SDK;
+  4. `aifina_plan_extension` — план расширения (L1 Studio YAML vs L2A WASM vs L2B App);
+  5. `aifina_validate_studio_yaml` — проверка `studio/*.aifina.yaml`, `cst_module_link` и Google CEL;
+  6. `aifina_validate_ui_schema` — проверка `UiSchemaV2`, `allowedParents`/`allowedChildren` и бюджета `AXF v1`;
+  7. `aifina_validate_wit` — валидация WIT-контрактов `aifina:docs@1.0.0` / `aifina:tax@1.0.0` и лимитов WASM;
+  8. `aifina_check_double_entry` — проверка сбалансированности `Σ Dr == Σ Cr` и инварианта `fin_entry_seal`;
+  9. `aifina_run_tests` — быстрый прогон на `SQLite :memory: STRICT` и обязательный Dual-DB прогон на живом `PG 19 FORCE RLS`;
+  10. `aifina_replay_hook` — точный replay снимка документа, версий `.atcp`, хуков и курсов;
+  11. `aifina_explain_error` — разбор ошибки RFC 9457 с генерацией точного `hint`;
+  12. `aifina_generate_fixture` — генерация детерминированных фикстур с префиксными ULID и строковыми деньгами.
+- **Бенчмарк `AiFina AgentBench`:** автоматический прогон эталонных задач L1/L2/L3 (добавить поле + слот, написать WASM-хук проведения, собрать отчёт СКД) с замером `first_pass_rate` и числа шагов исправления.
 
 ---
 
 ## 6. Верификационные гейты домена
 
-| Инвариант ([S05](../specs/safety/01-formal-accounting-and-tax-invariants.md)) | Критерий приёмки | Автоматический гейт |
+| Инвариант ([S05](../specs/safety/01-formal-accounting-and-tax-invariants.md)) | Критерий приёмки | Автоматический гейт (`aifina-ci` / `cargo test`) |
 | :--- | :--- | :--- |
-| **`INV-IR-ROUNDTRIP`** | Цикл `SDK 2.0 <-> AxiomaIR JCS <-> Visual Studio` идемпотентен, сохраняет комментарии, `ir_keys.json` и `ProCodeHookRef`. | `ir_roundtrip_ast_patcher_test.dart` (`kiri_check`) |
-| **`INV-STUDIO-ZERO-LOCK`** | `0` синхронных `ALTER TABLE` для `cst_*`; фоновые индексы с `CONCURRENTLY` + `lock_timeout='2s'`; `Promote to Module` сохраняет 100% `Ulid`. | Нагрузочный и миграционный тест `promote_to_module_ulid_test.dart` |
-| **`INV-QDSL-GRAIN-AND-FLS`** | `0` копеек fan-out на `.withChildAggregates()`, паритет `SQLite STRICT == PG 19 == DuckDB`, двухногая маскировка `is_sensitive` в ГК. | Трёхдиалектный тест + `qdsl_two_leg_sensitive_mask_test.dart` |
-| **`INV-WASM-FUEL-SANDBOX`** | Превышение `fuel > 10M` или `RAM > 32 MiB` и любые вызовы ФС/сети прерываются за `<= 15 мс` с `ROLLBACK TO SAVEPOINT sp_module_hook`. | Adversarial-сьют `crates/aifina-wasm-host` |
+| **`INV-UI-SCHEMA-PARITY`** | Один `UiSchemaV2` JSON из `aifina-studio` идентично валидируется (`allowedParents`/`allowedChildren`) и рендерится в `apps/aifina-client` (Flutter Native) и `apps/aifina-web` (React 19) при `0%` бизнес-логики в UI. | `crates/aifina-studio` (`ui_schema_roundtrip`, `proptest`) + UI parity tests |
+| **`INV-STUDIO-ZERO-LOCK`** | `0` синхронных `ALTER TABLE` для `cst_record`/`cst_module_link`; фоновые индексы с `CONCURRENTLY` + `lock_timeout='2s'`; `Promote to Module` сохраняет 100% `PrefixedUlid`. | `crates/aifina-studio` (`promote_to_module_ulid_parity`) |
+| **`INV-QDSL-GRAIN-AND-FLS`** | `0` копеек fan-out на `.with_child_aggregates()`, паритет `SQLite 3.54+ STRICT == PG 19 FORCE RLS`, двухногая маскировка `is_sensitive` в ГК. | `crates/aifina-analytics` (`qdsl_dual_db_parity` + `qdsl_two_leg_sensitive_mask`) |
+| **`INV-WASM-FUEL-SANDBOX`** | Превышение `fuel > 10M` или `RAM > 16/64 MiB` и любые вызовы ФС/сети прерываются за `<= 15 мс` с `ROLLBACK TO SAVEPOINT sp_module_hook`; `AgentBench` зелёный. | Adversarial-сьют `crates/aifina-wasm-host` + `aifina test` + `AiFina AgentBench` |

@@ -1,11 +1,17 @@
 # =============================================================================
-# AiFina 2.0 — Reference AXF v1 Screen: Chief Accountant OSV & Detail-Split
-# Path: `modules/aifina-accounting-ui/axf/chief-accountant-osv-workbench.axf.yaml`
-# Normative Sources: ADR-018..020, ADR-024, ADR-052..054, ADR-074
+# AiFina 2.0 — Reference Managed Forms 2.0 (`UiSchemaV2` / AXF) Screen:
+# Chief Accountant OSV & Detail-Split Workbench
+# Path: `crates/aifina-rs/crates/aifina-studio/schemas/chief-accountant-osv-workbench.axf.yaml`
+# Renderers: `apps/aifina-client` (Thin Flutter Native Desktop/Mobile) +
+#            `apps/aifina-web`    (Thin React 19 / TypeScript Web)
+# Normative Sources: ADR-018..020, ADR-024, ADR-052..054, specs/v2/03
 # =============================================================================
 # Architectural Guarantees:
-#   - 100% Keyboard-First (`AxShortcutRouter`: Ins, F2, F4, F5, F8, F9, Ctrl+K, Ctrl+Enter)
-#   - `AxDataGrid` in `analyticalPivot` mode (`Expand-Bifurcate-Rollup`, <= 600 rows RAM)
+#   - 100% Keyboard-First (`Ins`, `F2`, `F4`, `F5`, `F8`, `F9`, `Ctrl+K`, `Ctrl+Enter`)
+#   - `AfDataGrid` (`analyticalPivot`, `Expand-Bifurcate-Rollup`):
+#       * Flutter Native: `AxDataGrid` over `RustOpaque<GridSession>` (50..100 row window, <= 600 RAM)
+#       * React 19 Web:   @tanstack/react-table ^9.3.1 + @tanstack/react-virtual ^3.14.31 (keyset-seek, 0 AG Grid)
+#   - Wire Money strictly `{"currency":"RUB","minor":"1250050"}` (0 `double`/`number`)
 #   - Inline `detail-split` (left: Vaulter PDF/Scan + KnowKit OCR boxes; right: Dr/Cr lines)
 #   - `0` modal stacking (`max_modal_depth: 1`), `sections: 5 <= 7`, `depth <= 2`
 #   - Live `MonthCloseDAG` (`Stage 0..11`) indicator & PBU 18/02 `CHECK === 0`
@@ -13,13 +19,21 @@
 # =============================================================================
 
 axf: 1
+ui_schema: UiSchemaV2
 
 screen:
   id: aifina.accounting.chief_osv_workbench
+  component: AfPage
+  renderers:
+    - flutter_native
+    - react_web
   kind: report
   persona: chief_accountant
   density_token: "{ax.density.compact}"
   nav_rail_slot: aifina.nav.accounting
+  money_wire:
+    format: '{"currency":"RUB","minor":"1250050"}'
+    zero_float: true
   composition_budget:
     max_sections: 7
     max_section_depth: 2
@@ -87,23 +101,25 @@ layout:
             label:
               ru: "Разворот активно-пассивных 60/62/68/76"
 
-  # Section 4/5: `AxDataGrid` in `analyticalPivot` Mode (`AxiomaNoDirectTrinaGrid`)
+  # Section 4/5: `AfDataGrid` in `analyticalPivot` Mode (Flutter `two_dimensional_scrollables` + React `@tanstack/react-table`)
   - section:
       id: osv_analytical_pivot_grid
       surface_token: "{ax.color.table.surface}"
       text_token: "{ax.color.table.text}"
       grid_facade:
-        component: AxDataGrid
+        component: AfDataGrid
+        flutter_renderer: "AxDataGrid (RustOpaque<GridSession>)"
+        react_renderer: "@tanstack/react-table ^9.3.1 + @tanstack/react-virtual ^3.14.31 (keyset-seek, 0 AG Grid)"
         engine_mode: analyticalPivot
         semantic_query_id: fin.osv_general_and_subkonto_v2
         rollup_algorithm: Expand-Bifurcate-Rollup
         off_balance_bridge_hidden: "000.OB"
         windowed_source:
-          adapter: AxWindowedGridSource
+          adapter: RustOpaqueGridSession
           page_rows: 200
           max_resident_rows: 600
         sticky_totals:
-          adapter: AxStickyTotalsSpec
+          adapter: ServerSideSqlTotals
           server_side_sql_only: true
         accounting_layers:
           - BU
@@ -119,6 +135,7 @@ layout:
       children:
         - kpi-tile:
             id: osv_sticky_check_delta
+            component: AfKpi
             value: "@metric/fin.osv_pbu18_identity_residual_minor"
             comparison: "@metric/fin.osv_active_red_saldo_count"
             intent_token: "{ax.color.onSurfaceMuted}"
@@ -183,7 +200,7 @@ layout:
                   action: act_post_and_next_prefetch
                   role: secondary
               - action_button:
-                  action: act_export_osv_xlsx_zip64
+                  action: act_export_osv_xlsx
                   role: secondary
               - action_button:
                   action: act_reverse_selected_red_storno
@@ -194,7 +211,7 @@ actions:
       id: act_run_month_close_dag
       command: fin.month_close_dag.execute_idempotent
       shortcut: "Mod+Shift+C"
-      enabledIf: "caps.can_close_period == true"
+      cel_expr: "caps.can_close_period == true"
       label:
         ru: "Выполнить закрытие месяца (Stage 0..11)"
 
@@ -206,16 +223,16 @@ actions:
         ru: "Провести и следующий документ (<= 50 мс)"
 
   - action:
-      id: act_export_osv_xlsx_zip64
-      command: reporting.osv.stream_xlsx_zip64
+      id: act_export_osv_xlsx
+      command: reporting.osv.stream_xlsx
       shortcut: "Mod+E"
       label:
-        ru: "Выгрузить ОСВ в XLSX (ZIP64 O(1))"
+        ru: "Выгрузить ОСВ в XLSX (`rust_xlsxwriter` constant_memory)"
 
   - action:
       id: act_reverse_selected_red_storno
       command: fin.ledger.reverse_red_negative
       shortcut: "F8"
-      enabledIf: "caps.can_post_ledger == true"
+      cel_expr: "caps.can_post_ledger == true"
       label:
         ru: "Красное сторно проводки (is_red_storno)"

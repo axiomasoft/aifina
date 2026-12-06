@@ -1,13 +1,13 @@
-# S03.04 — Протокол Stateless MCP `2026-07-28`, Транзакционное ядро `axioma_agentools` L3 и Полный Каталог Тулов и Саг
+# S03.04 — Протокол Stateless MCP `2026-07-28` (`rmcp >= 3.12.1`), `aifina-dev-mcp` (`12` тулов), `aifina-cli`, `AgentBench` и Полный Каталог Тулов и Саг
 
-> **Родительский хаб:** [`S03 — Межсистемные контракты, REST/Wire, MCP, .atcp v2 и FinBridge`](../S03-contracts-rest-wire-mcp-atcp-and-finbridge.md)
+> **Родительский хаб:** [`S03 — Межсистемные контракты, REST/Wire, MCP, .atcp v2 и FinBridge`](../S03-contracts-rest-wire-mcp-atcp-and-finbridge.md) · [**Оверрайд 2.0**](../../00-ARCHITECTURE-OVERRIDE.md) · [**Rust ERP SDK & Pins `v2/01`**](../v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [**Studio 2.0 & AX-гейт `v2/03`**](../v2/03-studio-managed-forms-and-3level-sdk.md)
 > **Источники истины:** [`DECISIONS.md`](../../DECISIONS.md), [`Кластер 01 (ADR-001..008)`](../../decisions/01-platform-stack-rust-and-3-contours.md), [`Кластер 05 (ADR-037, ADR-040)`](../../decisions/05-edo-ukep-archive-and-bank-treasury.md), [`Кластер 09 (ADR-059, ADR-062..065)`](../../decisions/09-studio-sdk-agentools-and-ai.md), [`Кластер 10 (ADR-067)`](../../decisions/10-ecosystem-reghub-verification-and-swarm.md).
 
 ---
 
-## 1. Проводной протокол Stateless Streamable HTTP MCP `2026-07-28` (`ADR-062`, `ADR-063`)
+## 1. Проводной протокол Stateless Streamable HTTP MCP `2026-07-28` (`rmcp >= 3.12.1` без `chrono`, `ADR-062`, `ADR-063`)
 
-Транспортный слой `McpDartTransport` (`packages/agentools_mcp_dart` поверх `mcp_dart ^2.4.4`) и 17-й ядровый пакет `erp-sdk/packages/axioma_agentools` (`spec_rev: v1`, `declared_level: L3`, `213/213` векторов конформности и `51/51` отторгнутых мутантов) публикуют единую безсессионную конечную точку **`POST /mcp/v1`** (в Standalone Desktop — внутрипроцессный `EmbeddedLoopbackMcpTransport` без открытия TCP-порта).
+Транспортный слой **`crates/aifina-api`** (официальный Rust SDK **`rmcp >= 3.12.1`** с `default-features = false`, `features = ["base64", "macros", "server", "transport-streamable-http-server", "transport-io"]` — **дефолтная фича `chrono` строго отключена** для обхода **RUSTSEC-2026-0543**) и охранный слой **`crates/aifina-authz`** (`SpotlightingEncoder`, `FrozenPlanBounds`, `Boundary-Free Payload Law`, `spec_rev: v1`, `declared_level: L3`, `213/213` векторов конформности и `51/51` отторгнутых мутантов) публикуют единую безсессионную конечную точку **`POST /mcp/v1`** (в Standalone Desktop & Mobile — внутрипроцессный вызов через `crates/aifina-client-bridge` без открытия TCP-порта).
 
 ### 1.1 Обязательные заголовки, `server/discover`, анти-спуфинг `-32020` и шим `2025-11-25`
 
@@ -44,10 +44,10 @@
 2. **Кросс-валидация `annotations <-> _meta`, `x-provenance` и воздушный шлюз `Two-Session Taint Airlock`:**
    - Каждый `ToolDescriptor` защищён корневым правилом `allOf`, связывающим стандартные подсказки MCP `annotations` (`readOnlyHint`, `destructiveHint: false`, `idempotentHint`, `openWorldHint: false`) с `_meta["dev.agentools/action"]` (`sideEffect: "none" | "mutation"`, `idempotentCommit`), а каждое поле `inputSchema.properties[*]` несёт обязательную метку происхождения **`x-provenance`**: `"server_resolved"` | `"optimistic_assertion"` | `"enum_closed"` | `"llm_free"`. В частности, инструмент `aifina_edo_post_primary_doc` (`036`) требует поля **`expected_gross_minor`** и **`expected_vat_minor`** (`x-provenance: "optimistic_assertion"`), сверяемые побайтово с подписанным XML в `Vaulter` CAS (`409 DOC_AMOUNT_MISMATCH` при расхождении).
    - **Двухсессионный шлюз `Two-Session Taint Airlock` против `XPIA`:** при разборе внешних недоверенных данных (OCR-сканов первички, входящих писем, поля `[[UNTRUSTED_BANK_MEMO]]` банковской выписки) сначала запускается изолированная сессия-экстрактор со строгим **`tools = []`** и жёсткой JSON-схемой скалярных полей (`inn`, `doc_no`, `minor`), и лишь прошедшие детерминированный парсер скаляры передаются во вторую сессию планировщика с доступом к MCP-тулам.
-3. **Жёсткие байтовые бюджеты JCS UTF-8 (`PayloadLimit` в `packages/agentools`):**
+3. **Жёсткие байтовые бюджеты JCS UTF-8 (`PayloadLimit` в `crates/aifina-api`):**
    - Входные аргументы `params.arguments`: **`<= 262 144` байт (`256 KiB`)**;
    - Выходной результат `ToolExecutionResult` / ошибка: **`<= 1 048 576` байт (`1 MiB`)** (пагинатор `SafePageBuilder` принудительно закрывает страницу на **`768 KiB`** и выдаёт HMAC-подписанный `next_cursor`);
-   - Событие аудиторского журнала `agt_events`: **`<= 2 097 152` байт (`2 MiB`)**.
+   - Событие журнала `agt_events`: **`<= 2 097 152` байт (`2 MiB`)**.
 4. **Паттерн `Vaulter Claim-Check`:** все бинарные и объёмные артефакты (сканы первички, выписки `> 500` строк, архивы 1С `.afmig`) передаются на вход исключительно строковой ссылкой `blob_ref = "vault://sha256/<hex64>"` (с обязательной проверкой принадлежности узла текущему `org_id` в `FileCustodyPort`), а большие выгрузки (ОСВ `.xlsx`, `PDF/A-3u`) возвращаются как URI ресурса `mcp://axioma/exports/<ulid>`.
 
 ### 1.3 Progressive Tool Disclosure (`128 -> 8–15` тулов) и цикл `prepare -> edit -> approve -> commit`
@@ -153,7 +153,7 @@ flowchart LR
 | `054` | `aifina.tax.verify_ausn_bank_markup` | `0` | `false` | `read_only` | `sha256:jcs(v1:tax.verify_ausn_bank_markup)` | Сверка банковской авторазметки АУСН (`8%/20%`) до `7-го` числа |
 | `055` | `aifina.tax.monitor_psn_catering_caps` | `0` | `false` | `read_only` | `sha256:jcs(v1:tax.monitor_psn_catering_caps)` | Монитор лимитов ПСН (`20М->15М->10М`) и льготы общепита `<= 3 млрд ₽` |
 | `056` | `aifina.tax.generate_return_xml` | `1` | `false` | `prepare_commit` | `sha256:jcs(v1:tax.generate_return_xml)` | Генерация XML декларации (`windows-1251`) по маппингу `.atcp` v2 |
-| `057` | `aifina.tax.validate_return_xsd_ks` | `0` | `false` | `read_only` | `sha256:jcs(v1:tax.validate_return_xsd_ks)` | Офлайн-проверка XSD и правил `KsRuleAst` в `aifina-xml-xsd` |
+| `057` | `aifina.tax.validate_return_xsd_ks` | `0` | `false` | `read_only` | `sha256:jcs(v1:tax.validate_return_xsd_ks)` | Офлайн-проверка XSD (`libxml2` в `aifina-parser-sandbox`) и правил КС (Google CEL / `KsRuleAst`) |
 | `058` | `aifina.tax.stage_enp_notification` | `1` | `false` | `prepare_commit` | `sha256:jcs(v1:tax.stage_enp_notification)` | Сборка Уведомления ЕНП `КНД 1110355` v5.03 (с защитой № ЕД-7-15/19@) |
 | `059` | `aifina.tax.prepare_tks_container` | `1` | `false` | `prepare_commit` | `sha256:jcs(v1:tax.prepare_tks_container)` | Подготовка транспортного контейнера ТКС v7.3 под клиентскую УКЭП |
 | `060` | `aifina.tax.submit_tks_signed` | `2` | `true` | `blocked_ai` | `sha256:jcs(v1:tax.submit_tks_signed)` | Юридическая отправка отчётности в ИФНС/СФР (только человек с УКЭП) |
@@ -199,7 +199,7 @@ flowchart LR
 | `090` | `aifina.inv.list_rnpt_traceability` | `0` | `false` | `read_only` | `sha256:jcs(v1:inv.list_rnpt_traceability)` | Реестр прослеживаемости РНПТ (Разделы 8–9 НДС vs КНД `1169010`) |
 | `091` | `aifina.inv.stage_fsbu28_sheet` | `1` | `false` | `prepare_commit` | `sha256:jcs(v1:inv.stage_fsbu28_sheet)` | Сличительная ведомость инвентаризации по ФСБУ 28/2023 |
 | `092` | `aifina.inv.post_fsbu28_results` | `2` | `false` | `prepare_commit` | `sha256:jcs(v1:inv.post_fsbu28_results)` | Проведение излишков (`91.01`) и недостач (`94 -> 20/44/73.02/91.02`) |
-| `093` | `aifina.inv.ingest_seller_report` | `1` | `false` | `prepare_commit` | `sha256:jcs(v1:inv.ingest_seller_report)` | Загрузка отчёта WB / Ozon / Я.Маркет (`BLAKE3 IDEMP-08`, `bwrap calamine`) |
+| `093` | `aifina.inv.ingest_seller_report` | `1` | `false` | `prepare_commit` | `sha256:jcs(v1:inv.ingest_seller_report)` | Загрузка отчёта WB / Ozon / Я.Маркет (`BLAKE3 IDEMP-08`, `calamine >= 0.39` в `aifina-parser-sandbox`) |
 | `094` | `aifina.inv.post_seller_report` | `2` | `false` | `prepare_commit` | `sha256:jcs(v1:inv.post_seller_report)` | Проведение отчёта селлера (СПП ст. 162 НК, баллы Ozon, `КВО 26 ⊔ КВО 01`) |
 | `095` | `aifina.inv.check_eaeu_stat_queue` | `0` | `false` | `read_only` | `sha256:jcs(v1:inv.check_eaeu_stat_queue)` | Контроль продаж в ЕАЭС (выкуп МП `<= 7 дн.` vs статформа ФТС) |
 | `096` | `aifina.inv.post_tolling_m15` | `2` | `false` | `prepare_commit` | `sha256:jcs(v1:inv.post_tolling_m15)` | Отражение давальческого сырья по `М-15` (`003.01/003.02` и `10.07`) |
@@ -243,9 +243,9 @@ flowchart LR
 | `122` | `aifina.skd_close.seal_bfo_period` | `2` | `true` | `blocked_ai` | `sha256:jcs(v1:skd_close.seal_bfo_period)` | Необратимая печать годового баланса `BFO_APPROVED_SEALED` (только человек) |
 | `123` | `aifina.skd_close.simulate_what_if` | `0` | `false` | `read_only` | `sha256:jcs(v1:skd_close.simulate_what_if)` | Эфемерный CoW-прогон `ScenarioSandboxEngine` (шок ФОТ/цен/налоговых режимов) |
 | `124` | `aifina.skd_close.search_legal_rag_r0` | `0` | `false` | `read_only` | `sha256:jcs(v1:skd_close.search_legal_rag_r0)` | Битемпоральный поиск НПА в `KnowKit R0/R1/R2` под защитой `R0SubstringGuard` |
-| `125` | `aifina.skd_close.export_osv_xlsx` | `0` | `false` | `read_only` | `sha256:jcs(v1:skd_close.export_osv_xlsx)` | Потоковая выгрузка ОСВ/карточки в `ZIP64 .xlsx` (`mcp://axioma/exports/{id}`) |
-| `126` | `aifina.skd_close.unpack_1c_afmig` | `1` | `false` | `prepare_commit` | `sha256:jcs(v1:skd_close.unpack_1c_afmig)` | Распаковка выгрузки `AiFina_Extractor.epf` и запуск `AiCoaMapper` |
-| `127` | `aifina.skd_close.verify_1c_3gate` | `0` | `false` | `read_only` | `sha256:jcs(v1:skd_close.verify_1c_3gate)` | Векторизованная 3-Gate сверка `INV-MIG-3` в `aifina-olap` |
+| `125` | `aifina.skd_close.export_osv_xlsx` | `0` | `false` | `read_only` | `sha256:jcs(v1:skd_close.export_osv_xlsx)` | Потоковая выгрузка ОСВ/карточки через `rust_xlsxwriter >= 0.105` (`mcp://axioma/exports/{id}`) |
+| `126` | `aifina.skd_close.unpack_1c_afmig` | `1` | `false` | `prepare_commit` | `sha256:jcs(v1:skd_close.unpack_1c_afmig)` | Распаковка выгрузки `AiFina_Extractor.epf` в `aifina-parser-sandbox` и запуск `AiCoaMapper` |
+| `127` | `aifina.skd_close.verify_1c_3gate` | `0` | `false` | `read_only` | `sha256:jcs(v1:skd_close.verify_1c_3gate)` | 3-Gate сверка `INV-MIG-3` в `crates/aifina-migration` (`mig_3gate_recon.rs`, PG 19 `ROLLUP/CUBE`) |
 | `128` | `aifina.skd_close.stage_studio_ir_patch` | `1` | `false` | `prepare_commit` | `sha256:jcs(v1:skd_close.stage_studio_ir_patch)` | Применение патча `StudioVibeAgent` строго в песочницу `OverlaySandbox` (`is_sandbox = 1`) |
 
 ---
@@ -265,39 +265,46 @@ flowchart LR
 
 ---
 
-## 4. Локальный IDE-каталог `axioma_dev_mcp` (4 ресурса и 10 тулов, `ADR-059`)
+## 4. Локальный IDE-сервер `aifina-dev-mcp` (`12` тулов + `4` ресурса), `crates/aifina-cli` и `AiFina AgentBench` (`v2/03 §5`, `ADR-059`)
 
-Сервер `axioma mcp serve` (`contracts/axioma_dev_mcp`) предназначен исключительно для локальной среды разработчика модулей `axioma_dev_sdk 2.0` и удерживает число активных примитивов строго ниже порога деградации внимания кодовых агентов (`4 + 10 = 14 < 20`).
+Сервер **`aifina-dev-mcp`** (запускается командой **`aifina mcp dev`** поверх `rmcp >= 3.12.1` `transport-io`, stdio без авторизации) предназначен исключительно для локальной среды разработчика и ИИ-агентов IDE и удерживает число активных примитивов строго ниже порога деградации внимания (`12 + 4 = 16 < 20`). В комплекте поставляются `llms.txt` (`<= 50 000` симв.), `llms-full.txt`, `.md` суффиксы, `/.well-known/api-catalog` (RFC 9727), пакеты `SKILL.md` и автогенерация `AGENTS.md` + `CLAUDE.md` (`@AGENTS.md`) командой `aifina init`.
 
 ### 4.1 Четыре канонических ресурса (`resources/read`)
 
-| Код | URI шаблона ресурса | Источник данных (`0` рассинхрона с `pubspec.lock`) |
+| Код | URI шаблона ресурса | Источник данных (`0` рассинхрона с `Cargo.lock`) |
 |---|---|---|
-| `R01` | `axioma://sdk/docs/{topic}` | Документация и компилируемые примеры из локально подключённой версии `axioma_dev_sdk` |
-| `R02` | `axioma://core/catalog-and-slots` | Справочник доступных сущностей ядра, субсчетов `RsbuAccounts`, событий `EventType` и UI-слотов `AXF` |
-| `R03` | `axioma://workspace/ir-snapshot` | Текущий скомпилированный `AxiomaIrBundle` v2.0 и реестр `ir_keys.json` разрабатываемого пакета |
-| `R04` | `axioma://playground/last-error` | Последний отказ `DecisionTrace`, невязка проводки или стек-трейс из локального `DevPlayground` |
+| `R01` | `aifina://sdk/docs/{topic}` | Документация, `llms.txt`, `SKILL.md` и компилируемые примеры из подключённой версии `crates/aifina-*` |
+| `R02` | `aifina://core/catalog-and-slots` | Справочник сущностей 9 Core SDK, слотов Управляемых форм 2.0 (`UiSchemaV2`), `allowedParents`/`allowedChildren` и WIT-контрактов |
+| `R03` | `aifina://workspace/ir-snapshot` | Текущие `studio/*.aifina.yaml`, `AxiomaIrBundle` v2.0 и реестр `ir_keys.json` разрабатываемого пакета |
+| `R04` | `aifina://playground/last-error` | Последний RFC 9457 (`+ hint`), отказ `DecisionTrace`, невязка проводки или трасса WASM-хука из `aifina dev` |
 
-### 4.2 Десять канонических инструментов разработчика (`tools/call`)
+### 4.2 Двенадцать канонических инструментов `aifina-dev-mcp` (`tools/call`, `< 20`)
 
-| Код | Имя тула (`Mcp-Name`) | Назначение и вызываемый верификатор |
+| Код | Имя тула (`Mcp-Name`) | Назначение и вызываемый верификатор (`v2/03 §5`) |
 |---|---|---|
-| `D01` | `list_core_entities` | Поиск базовых и подключённых справочников/документов/регистров с точными Dart-типами `Ulid` и реквизитами |
-| `D02` | `inspect_extension_slots` | Инспекция точек расширения системного экрана и остатка 2D-бюджета композиции `AXF v1` |
-| `D03` | `scaffold_catalog` | Генерация `CatalogDef<T>`, экранов списка/карточки и регистрация `UUIDv7` в `ir_keys.json` |
-| `D04` | `scaffold_document` | Генерация `DocumentDef<TDoc, TLine>`, двухстадийного `PostingContributor`, макета `.typ` и контрактного теста |
-| `D05` | `validate_axf_budget` | Статическая компиляция `PageDef` через `AxfCompiler` с проверкой запрета вложенных модалок и перегруза слотов |
-| `D06` | `explain_query_plan` | Компиляция `axioma_query_dsl` в SQL (PG 19 + SQLite), проверка `QueryCostGuard` и вывод `EXPLAIN QUERY PLAN` |
-| `D07` | `preview_typst_print` | Тестовая компиляция `.typ` макета на фикстуре через `aifina-render` с диагностикой строк ошибок |
-| `D08` | `sync_studio_ir` | Хирургическая синхронизация (`pull` / `push --dry-run`) с `AiFina Studio` через `StudioAstPatcher` |
-| `D09` | `run_contract_tests` | Запуск `PluginContractTests` и проверки баланса проводок на SQLite `:memory:` за `< 500 мс` |
-| `D10` | `verify_release_compat` | Проверка обратной совместимости ABI через `dart_apitool 0.23.2` и миграций `ZeroDowntimeSqlLint` |
+| `D01` | `aifina_search_docs` | Поиск по локальной документации SDK, спецификациям `UiSchemaV2`, WIT и `SKILL.md` |
+| `D02` | `aifina_get_schema` | Выдача канонической JSON Schema 2020-12 (OpenAPI 3.1, Studio YAML, `UiSchemaV2`, `.atcp` v2, `additionalProperties: false`) |
+| `D03` | `aifina_inspect_sdk` | Инспекция крейтов 9 Core + 5 Platform SDK, префиксных ULID, слотов `aifina-studio` и доступных WIT-портов |
+| `D04` | `aifina_plan_extension` | Генерация плана расширения L1 (Studio YAML + `cst_module_link`) / L2A (WASM hook) / L2B (Webhook App) без monkey-patching |
+| `D05` | `aifina_validate_studio_yaml` | Статическая проверка `studio/*.aifina.yaml` (`cst_record`, `cst_module_link`, Google CEL, RFC 9457 + `hint`) |
+| `D06` | `aifina_validate_ui_schema` | Валидация JSON-схемы Управляемых форм 2.0 (`allowedParents`/`allowedChildren`, бюджет `<= 9` секций, `0` `number` для денег) |
+| `D07` | `aifina_validate_wit` | Проверка совместимости `.wasm` (Rust `wasm32-wasip2` / Javy) с `contracts/wit/aifina-{tax,docs}.wit`, квотами Fuel/RAM/Epoch и размером бандла |
+| `D08` | `aifina_check_double_entry` | Статическая и прогонная проверка двойной записи (`ΣДт == ΣКт`, `fin_entry_seal`, `MoneyAllocation`) |
+| `D09` | `aifina_run_tests` | Запуск реального `.wasm` и контрактных тестов на локальном SQLite (`aifina-store-sqlite`), вывод `instructionCount`, `memoryUsageKiB`, `moduleSizeKiB` |
+| `D10` | `aifina_replay_hook` | Точный воспроизводимый replay снимка документа (`doc_01J...`), версий `.atcp`, WASM-хуков и курсов валют |
+| `D11` | `aifina_explain_error` | Расшифровка любого RFC 9457 кода `aifina.*`, `DecisionRef` или ошибки `aifina-ci` с точным планом исправления (`hint`) |
+| `D12` | `aifina_generate_fixture` | Генерация детерминированной Poka-Yoke тестовой фикстуры (`PrefixedUlid`, строковый `Money`, `BusinessDate`, `QtyScaled11`) |
+
+### 4.3 Единый Rust CLI `crates/aifina-cli` (`aifina`) и бенчмарк `AiFina AgentBench`
+
+- **Команды `crates/aifina-cli` (`aifina`):** `aifina init` (генерирует `AGENTS.md` + `CLAUDE.md`), `aifina add page`, `aifina add hook`, `aifina dev` (локальный `aifina-store-sqlite` + live-reload + инспектор), `aifina check --json` (**SLA `<= 2 с`**: WIT + UI Schema + OpenAPI + scopes + размер бандла), `aifina test` (реальный `.wasm` + нулевой баланс + метрики ресурсов), `aifina replay <doc_id>`, `aifina inspect sdk`, `aifina pack`, `aifina publish`, `aifina upgrade <from> <to> --explain`, `aifina mcp dev`.
+- **Эталонный бенчмарк `AiFina AgentBench` (`P8.6`):** автоматический прогон типовых задач L1/L2/L3 (добавить поле + слот Управляемой формы 2.0 + `cst_module_link`, написать WASM-хук проведения `aifina:docs@1.0.0`, собрать отчёт СКД) с замером `first_pass_rate` и числа шагов исправления.
 
 ---
 
 ## 5. Шесть компенсируемых саг `ScenarioRunner` (`ADR-064`)
 
-Все саги исполняются детерминированным движком `ScenarioRunner` (`packages/agentools`, `<= 64` шагов, ациклический DAG; включение любого тула с `ai_forbidden = true` отклоняется компилятором саги) с кросс-языковым 5-полевым ключом идемпотентности каждого шага (`JCS-05`), формирующим раздельные ключи прямого хода **`K_exec` (`phase = "execute"`)** и компенсации **`K_comp` (`phase = "compensate"`)**:
+Все саги исполняются детерминированным движком `ScenarioRunner` (`crates/aifina-api`, `<= 64` шагов, ациклический DAG; включение любого тула с `ai_forbidden = true` отклоняется компилятором саги) с кросс-языковым 5-полевым ключом идемпотентности каждого шага (`JCS-05`), формирующим раздельные ключи прямого хода **`K_exec` (`phase = "execute"`)** и компенсации **`K_comp` (`phase = "compensate"`)**:
 `stepIdempotencyKey = "agt_step_" + sha256Hex(utf8.encode(Rfc8785Jcs({"phase": phase, "run_id": runId, "scenario_id": scenarioId, "spec_rev": "v1", "step_id": stepId})))`.
 Каждый шаг в `AxiomaIR` явно объявляет семантику **`stepSemantics: "compensable" | "pivot" | "retriable"`** (после необратимого шага `pivot` допускаются только идемпотентно дожимаемые шаги `retriable`). Откат **никогда не выполняет `DELETE`**: проведённые записи компенсируются строго через `aifina_gl_reverse_entry_red_storno` по политике **`compensationPeriodPolicy = "same_or_next_open_period"`** (если исходный период успел закрыться `HARD_CLOSED` до отката саги, `ReclassDateRouter` проводит компенсацию на дату `max(origin_date, first_open_period)`), а черновики и резервы переводятся в `voided_by_saga` с записью tombstone-квитанции в `agt_idempotency_records`.
 
@@ -305,8 +312,8 @@ flowchart LR
 sequenceDiagram
     autonumber
     participant CRM as "FlexCRM ScenarioRunner (PHP 8.6)"
-    participant MCP as "AiFina POST /mcp/v1 (Dart 3.13)"
-    participant INV as "axioma_warehouse + doc_draft_entry"
+    participant MCP as "AiFina POST /mcp/v1 (Rust aifina-api + rmcp)"
+    participant INV as "crates/aifina-stock + doc_draft_entry"
     participant GL as "Очередь Главбуха (Tier 2 HITL)"
 
     CRM->>MCP: "Step 1: aifina.federation.check_counterparty_compliance_54_1"
@@ -316,7 +323,7 @@ sequenceDiagram
     CRM->>MCP: "Step 3: aifina.federation.propose_deal_closing_request (agt_step_...)"
     alt "Успех: черновик Счёта QR ST00012 + УПД 5.03 создан"
         MCP->>GL: "Карточка превью в очереди Главбуха + PDF в Vaulter"
-        MCP-->>CRM: "completed (invoiceDraftUlid)"
+        MCP-->>CRM: "completed (invoiceDraftId: doc_01J...)"
     else "Сбой на шаге CRM (отмена сделки / сбой фискализации)"
         CRM->>MCP: "Compensate Step 3 -> void_primary_draft (tombstone)"
         CRM->>MCP: "Compensate Step 2 -> aifina.federation.release_deal_stock_soft"
@@ -325,9 +332,9 @@ sequenceDiagram
 
 | Код | Идентификатор саги (`scenario_id`) | Контур | Цепочка прямых шагов (`execute`) | Цепочка строгих append-only компенсаций (`compensate`) |
 |---|---|---|---|---|
-| `S01` | `flexcrm_deal_won_to_aifina_invoice` | Межсистемная (`PHP 8.6 <-> Dart 3.13`) | `check_counterparty_compliance_54_1` -> `reserve_deal_stock_soft` -> `propose_deal_closing_request` -> `render_typst_print` | `void_primary_draft` + `release_deal_stock_soft` + запись tombstone против опоздавшего повтора |
+| `S01` | `flexcrm_deal_won_to_aifina_invoice` | Межсистемная (`PHP 8.6 <-> Rust 1.99.1+`) | `check_counterparty_compliance_54_1` -> `reserve_deal_stock_soft` -> `propose_deal_closing_request` -> `render_typst_print` | `void_primary_draft` + `release_deal_stock_soft` + запись tombstone против опоздавшего повтора |
 | `S02` | `edo_incoming_upd_processing` | Внутренняя (`AiFina`) | `validate_mchd_003` -> `check_counterparty_54_1` -> `link_edo_to_scan_dedup` / `stage_primary_draft` -> `post_primary_doc` (HITL / Tier 3) -> `lock_archive_dossier` | `reverse_entry_red_storno` + `void_primary_draft` + отправка `send_us_clarification` (`2999`) при расхождении |
 | `S03` | `month_close_assisted_saga` | Внутренняя (`AiFina`) | `run_month_checks_36` -> `post_depreciation_batch` -> `post_fx_revaluation` -> `commit_settlement_alloc` -> `calculate_profit_pbu18` -> `execute_soft_close` | Обратный обход проведённых этапов `MonthCloseDAG` через `reverse_entry_red_storno` и возврат статуса `OPEN` |
-| `S04` | `onec_migration_cutover_saga` | Внутренняя (`AiFina` + `Rust`) | `unpack_1c_afmig` -> `stage_opening_balance_000` -> `post_opening_balance_000` -> `verify_1c_3gate` (`INV-MIG-3`) | Пакетное красное сторно входящих остатков счёта `000` (`reverse_entry_red_storno`) без мутации справочников |
+| `S04` | `onec_migration_cutover_saga` | Внутренняя (`aifina-migration` + `aifina-parser-sandbox`) | `unpack_1c_afmig` -> `stage_opening_balance_000` -> `post_opening_balance_000` -> `verify_1c_3gate` (`INV-MIG-3`) | Пакетное красное сторно входящих остатков счёта `000` (`reverse_entry_red_storno`) без мутации справочников |
 | `S05` | `voice_owner_briefing_and_action` | Внутренняя (`Loqum` + `AiFina`) | `semantic_query_execute` (`OwnerCockpit`) -> `forecast_cash_gaps` -> `create_payment_request` -> `generate_sbp_invoice_qr` | Аннулирование черновика казначейской заявки (`status = 'VOIDED_BY_SAGA'`); списание денег закрыто `ai_forbidden` |
-| `S06` | `ens_reconciliation_and_demand_response_saga` | Внутренняя (`AiFina` + `TKS`) | `get_ens_saldo_6890` -> `reconcile_ens_4pass` -> `stage_enp_notification` / `stage_vat_demand_reply` -> `build_art93_package` -> `prepare_tks_container` | `void_return_draft` и сброс неподписанного транспортного контейнера (отправка в ФНС требует человека `060`) |
+| `S06` | `ens_reconciliation_and_demand_response_saga` | Внутренняя (`AiFina` + `packs/ru/connector`) | `get_ens_saldo_6890` -> `reconcile_ens_4pass` -> `stage_enp_notification` / `stage_vat_demand_reply` -> `build_art93_package` -> `prepare_tks_container` | `void_return_draft` и сброс неподписанного транспортного контейнера (отправка в ФНС требует человека `060`) |

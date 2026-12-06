@@ -1,9 +1,9 @@
 -- =============================================================================
--- AiFina 2.0 — Reference Migration 0003 (PostgreSQL 19.0)
+-- AiFina 2.0 — Reference Migration 0003 (`aifina-store-pg`, sqlx 0.9, PG 19.0)
 -- Sentinel-Free Bitemporal GiST EXCLUDE Slices, N-ary Settlement Clearing
 -- (`fin_settlement_batch` + `fin_settlement_leg` / `76.АВ`) & 6-Table 152-FZ
 -- PII Vault with 402-FZ / NK RF Event-Driven Retention Hold & Completeness Guard
--- Normative Sources: ADR-013, ADR-017, ADR-021, ADR-036, ADR-072 (T11), DDL 02
+-- Normative Sources: ADR-013, ADR-017, ADR-021, ADR-036, ADR-072 (T11), DDL 02, specs/v2/01
 -- =============================================================================
 
 BEGIN;
@@ -48,7 +48,7 @@ ALTER TABLE public.party_identifier_scheme OWNER TO aifina_owner;
 GRANT SELECT ON public.party_identifier_scheme TO axioma_app, axioma_ledger_guard;
 
 CREATE TABLE public.party_identifier (
-    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     party_id                TEXT COLLATE "C" NOT NULL,
     scheme_id               TEXT COLLATE "C" NOT NULL REFERENCES public.party_identifier_scheme (id),
@@ -77,9 +77,9 @@ CREATE TABLE public.party_identifier (
 
 -- Bitemporal Fixed Asset Revision Register (FSBU 6/2020 calendar daterange slice)
 CREATE TABLE public.fa_asset_revision (
-    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
-    asset_id                TEXT COLLATE "C" NOT NULL CHECK (asset_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    asset_id                TEXT COLLATE "C" NOT NULL CHECK (asset_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     gross_cost_bu_minor     BIGINT           NOT NULL CHECK (gross_cost_bu_minor >= 0),
     salvage_value_bu_minor  BIGINT           NOT NULL DEFAULT 0 CHECK (salvage_value_bu_minor >= 0 AND salvage_value_bu_minor <= gross_cost_bu_minor),
     useful_life_months_bu   INTEGER          NOT NULL CHECK (useful_life_months_bu > 0),
@@ -141,7 +141,7 @@ CREATE TRIGGER trg_temporal_supersede_fa_asset_revision
 -- 2. Open Items & N-ary Settlement Clearing Engine (`60/62/76` + `76.АВ/76.ВА`, ADR-021)
 -- -----------------------------------------------------------------------------
 CREATE TABLE public.fin_open_item (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     book_code                   TEXT COLLATE "C" NOT NULL DEFAULT 'RSBU'
         CHECK (book_code IN ('RSBU', 'MGMT')),
@@ -211,7 +211,7 @@ ALTER TABLE public.fin_journal_line
 -- Supports 1-to-N, N-to-1, N-to-M, Art. 410 GK RF tripartite netting, UKD credit memos,
 -- write-offs, and explicit `UNALLOCATION` prior to stornoing an allocated advance/invoice.
 CREATE TABLE public.fin_settlement_batch (
-    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     book_code               TEXT COLLATE "C" NOT NULL CHECK (book_code IN ('RSBU', 'MGMT')),
     batch_kind              TEXT COLLATE "C" NOT NULL DEFAULT 'CLEARING'
@@ -232,7 +232,7 @@ CREATE TABLE public.fin_settlement_batch (
 );
 
 CREATE TABLE public.fin_settlement_leg (
-    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     batch_id                TEXT COLLATE "C" NOT NULL,
     leg_no                  INTEGER          NOT NULL CHECK (leg_no BETWEEN 1 AND 1000),
@@ -444,7 +444,7 @@ CREATE TRIGGER trg_worm_fin_settlement_leg_trunc
 
 -- Table 1/6: `pii_vault_subject` (Subject Lifecycle & Statutory Retention Machine)
 CREATE TABLE public.pii_vault_subject (
-    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     party_id                TEXT COLLATE "C",
     subject_category        TEXT COLLATE "C" NOT NULL
@@ -479,7 +479,7 @@ CREATE TABLE public.pii_vault_subject (
 
 -- Table 2/6: `pii_vault_retention_hold` (Event-Driven Statutory Holds: Art. 283, FA exit, Art. 89/93, OPUS-Z7-11)
 CREATE TABLE public.pii_vault_retention_hold (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     subject_id                  TEXT COLLATE "C" NOT NULL,
     hold_basis                  TEXT COLLATE "C" NOT NULL
@@ -497,7 +497,7 @@ CREATE TABLE public.pii_vault_retention_hold (
 
 -- Table 3/6: `pii_vault_key` (Per-Subject Envelope XChaCha20-Poly1305 256-bit DEKs)
 CREATE TABLE public.pii_vault_key (
-    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     subject_id              TEXT COLLATE "C" NOT NULL,
     key_slot                TEXT COLLATE "C" NOT NULL
@@ -521,7 +521,7 @@ CREATE TABLE public.pii_vault_key (
 
 -- Table 4/6: `pii_vault_cipher` (XChaCha20-Poly1305 AEAD Payloads, 0 Raw PII in GL)
 CREATE TABLE public.pii_vault_cipher (
-    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     subject_id              TEXT COLLATE "C" NOT NULL,
     key_id                  TEXT COLLATE "C" NOT NULL,
@@ -540,7 +540,7 @@ CREATE TABLE public.pii_vault_cipher (
 
 -- Table 5/6: `pii_vault_blind_index` (HMAC-SHA256 Exact Lookup; Purged on Shredding)
 CREATE TABLE public.pii_vault_blind_index (
-    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     subject_id              TEXT COLLATE "C" NOT NULL,
     field_kind              TEXT COLLATE "C" NOT NULL
@@ -554,7 +554,7 @@ CREATE TABLE public.pii_vault_blind_index (
 
 -- Table 6/6: `pii_vault_destruction_act` (WORM RKN Order No. 179 Act, >= 3y Retention)
 CREATE TABLE public.pii_vault_destruction_act (
-    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     act_number              TEXT COLLATE "C" NOT NULL,
     subject_id              TEXT COLLATE "C" NOT NULL,

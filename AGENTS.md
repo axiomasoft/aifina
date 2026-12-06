@@ -1,22 +1,31 @@
 # AiFina Monorepo — L0 Agent Laws
 
-1. **Money & Numbers (0 `double`/`num`):**
-   - Money: `Money` (`int64` minor units, ISO 4217). Never `double`/`num`.
-   - Rates/shares: `rate_nano` (`10^9` integer).
-   - Quantities: primary docs `BigInt` (`10^11`), warehouse `qty_micro` (`10^6`).
+> **Architectural Override:** Always read `plan/00-ARCHITECTURE-OVERRIDE.md` first — it overrides legacy Dart-server/FFI/sidecar stack rules in older plan cards while preserving 100% of domain/accounting/security specs.
+
+1. **Money & Numbers (0 `double`/`num`/`float`):**
+   - Money: `i64` minor units (ISO 4217); on all JSON/JCS/FRB boundaries strictly `{ "minor": "1250050", "currency": "RUB" }` (decimal string, never `double`/`num` or Web `Int64List`).
+   - Tax rates: rational `(rate_num, rate_den)` in `aifina-tax` (`rate_nano` allowed for general shares/ratios) + **explicit `RoundingMode` in every rule** (0 hidden defaults).
+   - Quantities: primary docs `i128` (`10^11`, decimal string on wire), warehouse `qty_micro` (`i64`, `10^6`, decimal string on wire).
 2. **Identifiers & Wire:**
-   - Internal PKs: 26-char `ULID` (`Ulid`).
-   - External JSON seams (REST, FFI, MCP, hash): strictly `Rfc8785Jcs`.
-3. **CQRS & Architecture:**
-   - All writes go through `CommandBus`; all analytics/reads through `SemanticQuery`.
-   - `packages/aifina_ports` has 0 `dart:io`/`dart:ffi`/`flutter`/`drift`/`postgres`/`http`.
+   - Internal & external PKs: **Prefixed ULID** (`org_01J...`, `pty_01J...`, `doc_01J...`, `acc_01J...`, `tax_01J...`, monotonic `TEXT`).
+   - External JSON seams (REST, MCP, WS, hashes): strictly RFC 8785 JCS (verified on 440 test vectors; `serde_jcs 0.1` is banned).
+3. **Thick Unified Rust Core + Two Ultra-Thin UI Renderers & CQRS:**
+   - **100% business logic, server, DB, WASM, tax, Managed Forms 2.0 schemas in Rust** (`crates/aifina-*`, `#![forbid(unsafe_code)]` in domain crates). **0% Dart server** (no `Relic`, no `Serverpod`, no HTTP business sidecar).
+   - **Thin Flutter UI** (`apps/aifina-client`): **Native Desktop & Mobile ONLY** (Impeller/Skia animations, Managed Forms 2.0 renderer, `AxDataGrid`, isolated WebView slot). **0% business logic, 0% direct SQLite/PG, 0% Flutter Web.**
+   - **Thin React 19 / TS Web UI** (`apps/aifina-web`): **Cloud & On-Prem Browser** (lightweight Managed Forms 2.0 renderer over `aifina-api` OpenAPI 3.1, @tanstack/react-table ^9.3.1 + @tanstack/react-virtual ^3.14.31, `tsc --strict`, 0 `any`, 0 `number` for money, 0% business logic).
+   - **Rust ↔ UI Transport:** `flutter_rust_bridge` v2 (**Native Desktop/Mobile offline ONLY**) + HTTPS/WS to `aifina-api` (**Cloud/On-Prem & `apps/aifina-web`**).
+   - All writes go through `CommandBus`; all analytics/reads through `SemanticQuery`. `crates/aifina-ports` has 0 `axum`/`sqlx`/`rusqlite`/`tokio`.
    - External legal/bank actions (`submitSignedContainer`, `pushPaymentOrderDraft`) require `HumanActorProof`; 0 auto-debit methods.
 4. **Build & Runtime:**
-   - Native Assets builds: `dart build cli`.
-   - Web builds: `dart2wasm` (`skwasm`). Never `dart2js`.
-   - Root `pubspec.yaml` owns `hooks.user_defines.sqlite3.source: sqlite3mc`.
-   - Never add `serverpod`, `build_runner`, `freezed`, `json_serializable`, or `tools/axioma_lints` to `workspace:`.
-5. **Verification:**
-   - Context slicer: `dart run tools/ctx/bin/ctx.dart`
+   - Core/Server/Launcher builds: Cargo workspace (`crates/aifina-rs`, Rust Edition 2024, `rustc >= 1.99.1`), `aifina-store-sqlite` (`rusqlite` + `sqlite3mc 2.7.1` on SQLite `>= 3.54`), `aifina-store-pg` (`sqlx 0.9` + PG 19 `FORCE RLS`).
+   - Web client builds: `apps/aifina-web` (Vite + React 19 + `tsc --strict`; never `dart2js` or Flutter Web).
+   - Never add `serverpod`, `build_runner`, `freezed`, `json_serializable`, `duckdb` (on M1), `serde_jcs 0.1`, or hand-rolled infra >250 LOC without ADR.
+5. **Reuse First, Universal Core & Clean Naming:**
+   - **Reuse First:** Never hand-roll crypto primitives, CAdES, XSD validators, or XLSX/PDF writers (>250 LOC infra requires ADR). Use `CryptoProvider` (КриптоПро/СКЗИ + `cryptoki >= 0.12.1` + RustCrypto), `libxml2` in `aifina-parser-sandbox`, `rust_xlsxwriter >= 0.105`, `calamine >= 0.39`, `Typst 0.15.1`, `Wasmtime =51.0.1`.
+   - **Universal Core:** Core modules are 100% jurisdiction-agnostic (`0` country tokens in `crates/aifina-tax`); store tax rules as signed `.atcp` data packs and isolate country WASM/connectors in `packs/<iso>`.
+   - **Clean Acyclic SDK Naming:** 9 Core (`org`, `parties`, `ledger`, `tax`, `stock`, `assets`, `treasury`, `docs`, `analytics`) + 5 Platform (`studio`, `licensing`, `partners`, `bridges`, `migration`).
+6. **Verification:**
+   - Context slicer: `aifina-ctx` (`crates/aifina-ctx`, replacing `tools/ctx/bin/ctx.dart` in `P1.7`)
    - Repo gate: `tools/bin/aifina-gate.sh`
-   - Ports check: `cd packages/aifina_ports && dart analyze --fatal-infos --fatal-warnings && dart test --concurrency=4`
+   - Rust check: `cargo fmt --manifest-path crates/aifina-rs/Cargo.toml --all -- --check && cargo clippy --manifest-path crates/aifina-rs/Cargo.toml --workspace --all-targets -- -D warnings && cargo test --manifest-path crates/aifina-rs/Cargo.toml --workspace`
+   - Flutter UI check (when `apps/aifina-client` is touched): `cd apps/aifina-client && flutter analyze --fatal-infos --fatal-warnings && flutter test`

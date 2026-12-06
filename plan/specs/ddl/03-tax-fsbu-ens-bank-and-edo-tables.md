@@ -1,14 +1,276 @@
-# DDL 03: Налоги РФ 2026+ (НДС 22%, Событийная решётка КУДиР УСН 15%, ЕНС `68.90 / 68.90.R / 68.90.P`), Контур ФСБУ, Банк (`L2/L4`) и Первичка / ЮЗЭДО / CAdES-A
+# DDL 03: Универсальное налоговое ядро `crates/aifina-tax` (`10` таблиц `v2/02`), Прикладные регистры `packs/ru` (НДС 22%, КУДиР УСН 15%, ЕНС `68.90 / 68.90.R / 68.90.P`), `aifina-assets` (ФСБУ), `aifina-treasury` (Банк `L2/L4`) и `aifina-docs` + `packs/ru/connector` (ЮЗЭДО / `CryptoProvider` CAdES-A)
 
-> **Ось спецификации:** [S01 — Матрица паритета схем БД и RLS](../S01-database-schema-parity-and-rls-matrix.md)
+> **Ось спецификации:** [S01 — Матрица паритета схем БД и RLS](../S01-database-schema-parity-and-rls-matrix.md) · [**Оверрайд 2.0**](../../00-ARCHITECTURE-OVERRIDE.md) · [**Rust ERP SDK & Pins `v2/01`**](../v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [**Universal Tax Engine `v2/02`**](../v2/02-universal-tax-engine-and-packs.md)
 > **Эталонные миграции и схемы:** [0001..0004.sql](../../examples/migrations/0001_pg19_roles_gucs_and_paired_rls_helpers.sql) · [atcp-v2-xsd-mapping.schema.json](../../examples/schemas/atcp-v2-xsd-mapping.schema.json)
 > **Нормативные источники:** [DECISIONS.md](../../DECISIONS.md), [Кластер 04 (`ADR-025..032`)](../../decisions/04-tax-fsbu-regcloud-and-ens.md), [Кластер 05 (`ADR-033..040`)](../../decisions/05-edo-ukep-archive-and-bank-treasury.md), [Кластер 10 (`ADR-069`, `ADR-073`)](../../decisions/10-ecosystem-reghub-verification-and-swarm.md).
 
 ---
 
-## 1. Налоговое ядро РФ 2026+ (`tax_vat_ledger_entry`, `tax_usn_lot_event` -> КУДиР 15%, ТКС и ЕНС `68.90 / 68.90.R / 68.90.P`)
+## 0. Универсальное налоговое ядро `crates/aifina-tax` — 10 канонических таблиц (`v2/02 §2`, `0%` страновых токенов)
 
-Все налоговые ставки (`22%`, `22/122`, `20/120`, `10%`, `7%`, `7/107`, `5%`, `5/105`, `25%`), КВО `01..61`, КБК и контрольные соотношения резолвятся исключительно из подписанного TUF-пакета `.atcp v2` (`AxiomaNoTaxLiterals`). Все таблицы несут `org_id TEXT COLLATE "C" NOT NULL` и защищены 8-параметрическим установщиком `axioma.install_paired_force_rls(...)` (`DDL 00 §4`).
+В AiFina 2.0 налоговое ядро **`crates/aifina-tax`** на `100%` агностично к юрисдикции (CI-бан страновых токенов `RU`, `ФНС`, `КНД`, `76.АВ`, `68.90`, `УСН`, `КУДиР` в `crates/aifina-tax/src/**`). Хранилища **`crates/aifina-store-pg`** (`sqlx 0.9`, PG 19 `BIGINT` / `JSONB` / `TEXT COLLATE "C"` / Paired `FORCE RLS`) и **`crates/aifina-store-sqlite`** (`rusqlite` + `sqlite3mc 2.7.1`, SQLite `>= 3.54`, `INTEGER` / `TEXT CHECK (json_valid(col)=1)` / `STRICT` / `length(id) BETWEEN 30 AND 31`) гарантируют побайтовый Dual-DB паритет всех 10 таблиц ядра:
+
+- Все первичные и внешние ключи — **Префиксные ULID** (`tax_01J...`, `org_01J...`, `ten_01J...`, `doc_01J...`, `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`).
+- Все ставки строго рациональные `(rate_num, rate_den)` (`rate_den > 0`), а колонка **`rounding_mode` НЕ имеет `DEFAULT`** (явный `RoundingMode` в каждом правиле).
+- В `tax_event` и `tax_period_lock` обязательно фиксируются криптографические **`pack_sha256`** и **`rule_snapshot_hash`**; статус `FILED_LOCKED` защищён триггером `trg_tax_ledger_block_locked`, а `tax_ledger_entry` — WORM-триггером `trg_tax_ledger_worm` под ролью `axioma_ledger_guard`.
+
+```sql
+-- ============================================================================
+-- AiFina 2.0 :: crates/aifina-tax :: 10 Universal Tables (PG 19 / SQLite 3.54+ Parity)
+-- В SQLite STRICT: BIGINT -> INTEGER, JSONB -> TEXT CHECK (json_valid(col) = 1),
+-- CHECK (id ~ ...) -> CHECK (length(id) BETWEEN 30 AND 31), суффикс ) STRICT;
+-- ============================================================================
+
+-- 1. Иерархия налоговых юрисдикций (Supra -> Country -> State/Emirate -> City -> Free Zone)
+CREATE TABLE tax_jurisdiction (
+    id              TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    parent_id       TEXT COLLATE "C" REFERENCES tax_jurisdiction (id),
+    iso_code        TEXT COLLATE "C" NOT NULL, -- 'RU', 'RU-SPE', 'AE-DU', 'KZ', 'US-NY-NYC', 'EU'
+    level           TEXT COLLATE "C" NOT NULL CHECK (level IN (
+                        'SUPRANATIONAL','COUNTRY','STATE_REGION','COUNTY',
+                        'MUNICIPALITY','SPECIAL_DISTRICT','FREE_ZONE'
+                    )),
+    name            TEXT             NOT NULL,
+    authority_code  TEXT COLLATE "C",          -- 'FNS', 'FTA', 'KGD', 'IRS', 'HMRC', 'ZATCA'
+    currency_code   TEXT COLLATE "C" NOT NULL, -- ISO 4217 (3 uppercase)
+    valid_from      TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to        TEXT COLLATE "C" CHECK (valid_to IS NULL OR axioma.is_valid_iso_date(valid_to))
+);
+
+-- 2. Реестр установленных подписанных пакетов данных (.atcp v2)
+CREATE TABLE tax_pack_install (
+    id                  TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id           TEXT COLLATE "C" NOT NULL,
+    org_id              TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    pack_code           TEXT COLLATE "C" NOT NULL, -- 'pack.ru.statutory', 'pack.ae.statutory'
+    jurisdiction_id     TEXT COLLATE "C" NOT NULL REFERENCES tax_jurisdiction (id),
+    semver              TEXT COLLATE "C" NOT NULL,
+    content_sha256      TEXT COLLATE "C" NOT NULL CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
+    signature_ed25519   TEXT COLLATE "C" NOT NULL, -- Base64URL PureEdDSA поверх JCS манифеста
+    plugin_abi_version  TEXT COLLATE "C",          -- 'wit-0.2' (NULL для чистого data-pack)
+    status              TEXT COLLATE "C" NOT NULL CHECK (status IN ('STAGED','ACTIVE','SUPERSEDED','ROLLED_BACK')),
+    installed_at_ms     BIGINT           NOT NULL,
+    activated_at_ms     BIGINT,
+    UNIQUE (org_id, id),
+    UNIQUE (org_id, pack_code, semver)
+);
+
+-- 3. Налоговые режимы (битемпоральные)
+CREATE TABLE tax_regime (
+    id                  TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id              TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    pack_install_id     TEXT COLLATE "C" NOT NULL,
+    jurisdiction_id     TEXT COLLATE "C" NOT NULL REFERENCES tax_jurisdiction (id),
+    code                TEXT COLLATE "C" NOT NULL,
+    name                TEXT             NOT NULL,
+    tax_family          TEXT COLLATE "C" NOT NULL CHECK (tax_family IN (
+                            'INDIRECT_VAT_GST','SALES_USE','TURNOVER_SIMPLIFIED',
+                            'CORPORATE_INCOME','WITHHOLDING','LOCAL_EXCISE','PAYROLL'
+                        )),
+    accounting_basis    TEXT COLLATE "C" NOT NULL CHECK (accounting_basis IN ('ACCRUAL','CASH','HYBRID')),
+    deduction_mode      TEXT COLLATE "C" NOT NULL CHECK (deduction_mode IN (
+                            'FULL_CREDIT','PROPORTIONAL_CREDIT','NO_CREDIT','EXPENSE_DEDUCTION','NONE'
+                        )),
+    filing_cadence      TEXT COLLATE "C" NOT NULL CHECK (filing_cadence IN ('MONTHLY','QUARTERLY','ANNUAL','REALTIME')),
+    valid_from          TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to            TEXT COLLATE "C" CHECK (valid_to IS NULL OR axioma.is_valid_iso_date(valid_to)),
+    recorded_at_ms      BIGINT           NOT NULL,
+    superseded_at_ms    BIGINT,
+    superseded_by_id    TEXT COLLATE "C",
+    config_json         JSONB            NOT NULL DEFAULT '{}'::jsonb,
+    UNIQUE (org_id, id),
+    FOREIGN KEY (org_id, pack_install_id)  REFERENCES tax_pack_install (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES tax_regime       (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CHECK ((superseded_by_id IS NULL) = (superseded_at_ms IS NULL))
+);
+
+-- 4. Единицы налоговой отчётности (паттерн SAP RITA + parent_filing_unit_id для VAT/CIT групп и холдингов)
+CREATE TABLE tax_filing_unit (
+    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id               TEXT COLLATE "C" NOT NULL,
+    org_id                  TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    parent_filing_unit_id   TEXT COLLATE "C",
+    jurisdiction_id         TEXT COLLATE "C" NOT NULL REFERENCES tax_jurisdiction (id),
+    regime_id               TEXT COLLATE "C" NOT NULL,
+    tax_registration_no     TEXT COLLATE "C",
+    reporting_currency      TEXT COLLATE "C" NOT NULL,
+    reporting_exponent      INTEGER          NOT NULL CHECK (reporting_exponent BETWEEN 0 AND 6),
+    adapter_ref             TEXT COLLATE "C", -- 'wasm://packs/ru@2026.2.0', 'wasm://packs/ae@2026.1.0'
+    effective_from          TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(effective_from)),
+    effective_to            TEXT COLLATE "C" CHECK (effective_to IS NULL OR axioma.is_valid_iso_date(effective_to)),
+    recorded_at_ms          BIGINT           NOT NULL,
+    superseded_at_ms        BIGINT,
+    superseded_by_id        TEXT COLLATE "C",
+    UNIQUE (org_id, id),
+    FOREIGN KEY (org_id, parent_filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, regime_id)             REFERENCES tax_regime      (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, superseded_by_id)      REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CHECK ((superseded_by_id IS NULL) = (superseded_at_ms IS NULL))
+);
+
+-- 5. Универсальные декларативные правила (Google CEL + Rational Rates + ЯВНЫЙ rounding_mode БЕЗ DEFAULT!)
+CREATE TABLE tax_rule (
+    id                  TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id              TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    pack_install_id     TEXT COLLATE "C" NOT NULL,
+    jurisdiction_id     TEXT COLLATE "C" NOT NULL REFERENCES tax_jurisdiction (id),
+    regime_id           TEXT COLLATE "C",
+    rule_code           TEXT COLLATE "C" NOT NULL,
+    rule_kind           TEXT COLLATE "C" NOT NULL CHECK (rule_kind IN (
+                            'TAXABILITY','RATE','THRESHOLD','REPARTITION',
+                            'REPORT_BOX','CONTROL_RATIO','SOURCING','EXEMPTION','PENALTY_TIER'
+                        )),
+    priority            INTEGER          NOT NULL DEFAULT 100,
+    tax_behavior        TEXT COLLATE "C" CHECK (tax_behavior IN (
+                            'EXCLUSIVE','INCLUSIVE','REVERSE_CHARGE','EXEMPT','ZERO_RATED','OUT_OF_SCOPE'
+                        )),
+    rate_num            BIGINT           NOT NULL DEFAULT 0,
+    rate_den            BIGINT           NOT NULL DEFAULT 1 CHECK (rate_den > 0),
+    min_amount_minor    BIGINT,
+    max_amount_minor    BIGINT,
+    rounding_mode       TEXT COLLATE "C" NOT NULL CHECK (rounding_mode IN (
+                            'HALF_UP','HALF_EVEN','FLOOR','CEIL','WHOLE_UNIT_HALF_UP'
+                        )), -- СТРОГО БЕЗ DEFAULT!
+    condition_cel       TEXT             NOT NULL DEFAULT 'true',
+    repartition_json    JSONB            NOT NULL DEFAULT '[]'::jsonb,
+    legal_source_ref    TEXT             NOT NULL,
+    valid_from          TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to            TEXT COLLATE "C" CHECK (valid_to IS NULL OR axioma.is_valid_iso_date(valid_to)),
+    recorded_at_ms      BIGINT           NOT NULL,
+    superseded_at_ms    BIGINT,
+    superseded_by_id    TEXT COLLATE "C",
+    UNIQUE (org_id, id),
+    FOREIGN KEY (org_id, pack_install_id)  REFERENCES tax_pack_install (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, regime_id)        REFERENCES tax_regime       (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES tax_rule         (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CHECK ((superseded_by_id IS NULL) = (superseded_at_ms IS NULL))
+);
+
+-- 6. Замки налоговых периодов (FILED_LOCKED + крипто-провенанс pack_sha256 / rule_snapshot_hash)
+CREATE TABLE tax_unit_period_lock (
+    id                  TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id              TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    filing_unit_id      TEXT COLLATE "C" NOT NULL,
+    reporting_period    TEXT COLLATE "C" NOT NULL, -- '2026-Q1', '2026-03', '2026'
+    period_start        TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(period_start)),
+    period_end          TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(period_end)),
+    lock_status         TEXT COLLATE "C" NOT NULL CHECK (lock_status IN ('OPEN','SOFT_CLOSED','FILED_LOCKED','AMENDED')),
+    pack_sha256         TEXT COLLATE "C",
+    rule_snapshot_hash  TEXT COLLATE "C",
+    filing_hash_sha256  TEXT COLLATE "C",
+    declaration_ref     TEXT COLLATE "C",
+    locked_at_ms        BIGINT,
+    locked_by           TEXT COLLATE "C",
+    UNIQUE (org_id, filing_unit_id, reporting_period),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT
+);
+-- Примечание: в crates/aifina-tax каноническое имя этой таблицы — `tax_period_lock` (см. v2/02 §2),
+-- согласованное с многомерным замком ГК (`fin_period_lock` / `tax_period_lock` в DDL 02 §2.3).
+
+-- 7. Неизменяемые налоговые события (Quote -> Commit -> Reverse / Adjust с крипто-провенансом)
+CREATE TABLE tax_event (
+    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id               TEXT COLLATE "C" NOT NULL,
+    org_id                  TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    filing_unit_id          TEXT COLLATE "C" NOT NULL,
+    idempotency_key         TEXT COLLATE "C" NOT NULL,
+    source_doc_type         TEXT COLLATE "C" NOT NULL,
+    source_doc_id           TEXT COLLATE "C" NOT NULL,
+    event_status            TEXT COLLATE "C" NOT NULL CHECK (event_status IN ('QUOTED','COMMITTED','REVERSED','ADJUSTED')),
+    reverses_event_id       TEXT COLLATE "C",
+    economic_date           TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(economic_date)),
+    tax_point_date          TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(tax_point_date)),
+    reporting_period        TEXT COLLATE "C" NOT NULL,
+    recorded_at_ms          BIGINT           NOT NULL,
+    pack_semver             TEXT COLLATE "C" NOT NULL,
+    pack_sha256             TEXT COLLATE "C" NOT NULL CHECK (pack_sha256 ~ '^[0-9a-f]{64}$'),
+    rule_snapshot_hash      TEXT COLLATE "C" NOT NULL CHECK (rule_snapshot_hash ~ '^[0-9a-f]{64}$'),
+    currency_code           TEXT COLLATE "C" NOT NULL,
+    currency_exponent       INTEGER          NOT NULL CHECK (currency_exponent BETWEEN 0 AND 6),
+    fx_rate_num             BIGINT           NOT NULL DEFAULT 1,
+    fx_rate_den             BIGINT           NOT NULL DEFAULT 1 CHECK (fx_rate_den > 0),
+    supply_jurisdiction_id  TEXT COLLATE "C" REFERENCES tax_jurisdiction (id),
+    taxability_reason       TEXT COLLATE "C" NOT NULL,
+    context_snapshot_jcs    TEXT COLLATE "C" NOT NULL CHECK (context_snapshot_jcs::jsonb IS NOT NULL),
+    UNIQUE (org_id, id),
+    UNIQUE (org_id, idempotency_key),
+    FOREIGN KEY (org_id, filing_unit_id)    REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, reverses_event_id) REFERENCES tax_event       (org_id, id) ON DELETE RESTRICT
+);
+
+-- 8. Универсальный налоговый регистр (WORM: 0 UPDATE/DELETE!)
+CREATE TABLE tax_ledger_entry (
+    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id                  TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    event_id                TEXT COLLATE "C" NOT NULL,
+    filing_unit_id          TEXT COLLATE "C" NOT NULL,
+    jurisdiction_id         TEXT COLLATE "C" NOT NULL REFERENCES tax_jurisdiction (id),
+    rule_id                 TEXT COLLATE "C",
+    entry_kind              TEXT COLLATE "C" NOT NULL CHECK (entry_kind IN (
+                                'TAX_BASE','TAX_OUTPUT','TAX_INPUT','TAX_ADVANCE',
+                                'TAX_REVERSE_CHARGE','TAX_WITHHELD',
+                                'BOOK_TAX_DIFF_TEMP','BOOK_TAX_DIFF_PERM','LOSS_CARRYFORWARD',
+                                'TREASURY_LIABILITY','TREASURY_PAYMENT','PENALTY_ACCRUAL','TURNOVER_BASIS'
+                            )),
+    sign                    INTEGER          NOT NULL CHECK (sign IN (-1, 1)),
+    base_amount_minor       BIGINT           NOT NULL CHECK (base_amount_minor    BETWEEN -999999999999999 AND 999999999999999),
+    tax_amount_minor        BIGINT           NOT NULL CHECK (tax_amount_minor     BETWEEN -999999999999999 AND 999999999999999),
+    reporting_base_minor    BIGINT           NOT NULL CHECK (reporting_base_minor BETWEEN -999999999999999 AND 999999999999999),
+    reporting_tax_minor     BIGINT           NOT NULL CHECK (reporting_tax_minor  BETWEEN -999999999999999 AND 999999999999999),
+    currency_code           TEXT COLLATE "C" NOT NULL,
+    reporting_currency      TEXT COLLATE "C" NOT NULL,
+    gl_account_code         TEXT COLLATE "C", -- Из coa_profile пакета .atcp, 0 хардкода в ядре
+    tax_point_date          TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(tax_point_date)),
+    reporting_period        TEXT COLLATE "C" NOT NULL,
+    recorded_at_ms          BIGINT           NOT NULL,
+    metadata_json           JSONB            NOT NULL DEFAULT '{}'::jsonb,
+    UNIQUE (org_id, id),
+    FOREIGN KEY (org_id, event_id)       REFERENCES tax_event       (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, rule_id)        REFERENCES tax_rule        (org_id, id) ON DELETE RESTRICT
+);
+
+-- 9. Теги строк декларации (Odoo 19 + SAP Enhanced Tax Box)
+CREATE TABLE tax_entry_tag (
+    org_id              TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    ledger_entry_id     TEXT COLLATE "C" NOT NULL,
+    tag_code            TEXT COLLATE "C" NOT NULL, -- 'RU:VAT:S3:L010:TAX', 'AE:VAT201:BOX1B:BASE'
+    tag_sign            INTEGER          NOT NULL DEFAULT 1 CHECK (tag_sign IN (-1, 1)),
+    PRIMARY KEY (ledger_entry_id, tag_code),
+    FOREIGN KEY (org_id, ledger_entry_id) REFERENCES tax_ledger_entry (org_id, id) ON DELETE RESTRICT
+);
+
+-- 10. Мониторинг порогов и экономического Nexus (RU 20M/272.5M/490.5M, KZ 10k МРП, AE 375k/3M, US Wayfair)
+CREATE TABLE tax_threshold_state (
+    id                  TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id              TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    filing_unit_id      TEXT COLLATE "C" NOT NULL,
+    jurisdiction_id     TEXT COLLATE "C" NOT NULL REFERENCES tax_jurisdiction (id),
+    rule_id             TEXT COLLATE "C" NOT NULL,
+    window_key          TEXT COLLATE "C" NOT NULL,
+    gross_amount_minor  BIGINT           NOT NULL DEFAULT 0,
+    tx_count            INTEGER          NOT NULL DEFAULT 0,
+    threshold_minor     BIGINT           NOT NULL,
+    threshold_tx_count  INTEGER,
+    status              TEXT COLLATE "C" NOT NULL CHECK (status IN ('BELOW','WARNING','BREACHED','REGISTERED')),
+    breached_at_ms      BIGINT,
+    updated_at_ms       BIGINT           NOT NULL,
+    UNIQUE (org_id, filing_unit_id, jurisdiction_id, rule_id, window_key),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, rule_id)        REFERENCES tax_rule        (org_id, id) ON DELETE RESTRICT
+);
+
+CREATE INDEX idx_tax_rule_bitemp   ON tax_rule (org_id, jurisdiction_id, regime_id, rule_kind, valid_from, valid_to) WHERE superseded_at_ms IS NULL;
+CREATE INDEX idx_tax_ledger_period ON tax_ledger_entry (org_id, filing_unit_id, reporting_period, entry_kind);
+CREATE INDEX idx_tax_tag_agg       ON tax_entry_tag (org_id, tag_code, ledger_entry_id);
+-- Обязательные триггеры: trg_tax_ledger_block_locked (FILED_LOCKED -> TAX_PERIOD_LOCKED) и trg_tax_ledger_worm (BEFORE UPDATE/DELETE/TRUNCATE) под axioma_ledger_guard + Paired FORCE RLS.
+```
+
+---
+
+## 1. Прикладные регистры пакета `packs/ru` (`tax_vat_ledger_entry`, `tax_usn_lot_event` -> КУДиР 15%, ТКС и ЕНС `68.90 / 68.90.R / 68.90.P`)
+
+Все страновые таблицы РФ ниже принадлежат изолированному пакету **`packs/ru`** (не смешиваются с ядром `crates/aifina-tax`). Налоговые ставки (`22/100`, `22/122`, `20/120`, `10/100`, `7/100`, `7/107`, `5/100`, `5/105`, `25/100`), КВО `01..61`, КБК и контрольные соотношения (Google CEL / `KsRuleAst`) резолвятся исключительно из подписанного TUF-пакета `ru.atcp` v2, а периодические процедуры со сложным состоянием (ЕНС 7 очередей/пени, КУДиР, ст. 170 5%, ПБУ 18/02, сборка XML КНД) исполняются в `packs/ru.wasm` через `crates/aifina-wasm-host` (`Wasmtime >= 49.0.3 / 51.x`, batch prefetch). Все таблицы несут `org_id TEXT COLLATE "C" NOT NULL`, Префиксные ULID (`30–31` симв.) и защищены 8-параметрическим установщиком `axioma.install_paired_force_rls(...)` (`DDL 00 §4`).
 
 ```mermaid
 erDiagram
@@ -33,7 +295,7 @@ erDiagram
 -- 1. Журнал счетов-фактур, УПД 5.03 (со строкой 5б ПП № 26) и УКД 5.02 (ADR-025, OPUS-Z3-06, OPUS-Z6-11)
 -- =============================================================================
 CREATE TABLE tax_vat_invoice (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     direction                   TEXT COLLATE "C" NOT NULL CHECK (direction IN ('ISSUED', 'RECEIVED')),
     invoice_kind                TEXT COLLATE "C" NOT NULL
@@ -82,7 +344,7 @@ CREATE INDEX tax_vat_invoice_org_date_idx ON tax_vat_invoice (org_id, direction,
 -- Заменяет жёсткую привязку ставок к колонкам: поддерживает '22%', '22/122', '20%', '20/120', '10%', '7%', '7/107', '5%', '5/105', '0%'!
 -- =============================================================================
 CREATE TABLE tax_vat_ledger_entry (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     register_side               TEXT COLLATE "C" NOT NULL CHECK (register_side IN ('SALES_BOOK', 'PURCHASE_BOOK', 'INVOICE_JOURNAL_AGENT')),
     vat_period                  TEXT COLLATE "C" NOT NULL CHECK (vat_period ~ '^[0-9]{4}-Q[1-4]$'),
@@ -114,7 +376,7 @@ CREATE INDEX tax_vat_ledger_period_idx ON tax_vat_ledger_entry (org_id, register
 -- 2. Книга покупок (Постановление № 1137 в ред. ПП № 26, Раздел 8 / Доп. лист 8.1; main закрыт триггером после подачи!)
 -- =============================================================================
 CREATE TABLE tax_vat_purchase_book (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     vat_period                  TEXT COLLATE "C" NOT NULL CHECK (vat_period ~ '^[0-9]{4}-Q[1-4]$'),
     sheet_kind                  TEXT COLLATE "C" NOT NULL DEFAULT 'main' CHECK (sheet_kind IN ('main', 'additional_sheet')),
@@ -143,7 +405,7 @@ CREATE INDEX tax_vat_purch_period_idx ON tax_vat_purchase_book (org_id, vat_peri
 -- 3. Книга продаж (Постановление № 1137 в ред. ПП № 26: гр. 11а, 14а, 17а + динамические ставки rate_breakdown_jcs)
 -- =============================================================================
 CREATE TABLE tax_vat_sales_book (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     vat_period                  TEXT COLLATE "C" NOT NULL CHECK (vat_period ~ '^[0-9]{4}-Q[1-4]$'),
     sheet_kind                  TEXT COLLATE "C" NOT NULL DEFAULT 'main' CHECK (sheet_kind IN ('main', 'additional_sheet')),
@@ -179,7 +441,7 @@ CREATE INDEX tax_vat_sales_period_idx ON tax_vat_sales_book (org_id, vat_period,
 -- Исключает lost-update при параллельной оплате/отгрузке, поддерживает ретро-скидки УКД (< 0), возвраты, недостачи и срез режима НДС!
 -- =============================================================================
 CREATE TABLE tax_usn_lot_event (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     root_cost_lot_id            TEXT COLLATE "C" NOT NULL,
     event_seq                   BIGINT           NOT NULL CHECK (event_seq >= 1),
@@ -200,7 +462,7 @@ CREATE TABLE tax_usn_lot_event (
 );
 
 CREATE TABLE tax_usn_kudir_lot_lattice (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     root_cost_lot_id            TEXT COLLATE "C" NOT NULL,
     item_variant_id             TEXT COLLATE "C" NOT NULL,
@@ -233,7 +495,7 @@ CREATE TABLE tax_usn_kudir_lot_lattice (
 -- 5. Строки КУДиР УСН (Приказ № ЕД-7-3/816@) и Книги доходов Патента (включая отрицательные корректировки ретро-УКД и возвратов)
 -- =============================================================================
 CREATE TABLE tax_usn_kudir_entry (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     book_section                TEXT COLLATE "C" NOT NULL
         CHECK (book_section IN ('SEC1_USN', 'SEC4_INSURANCE_REDUCTION', 'PATENT_INCOME_BOOK')),
@@ -263,7 +525,7 @@ CREATE INDEX tax_usn_kudir_year_date_idx ON tax_usn_kudir_entry (org_id, book_se
 -- 6. Иммутабельная WORM-квитанция запечатанной декларации ФНС, СФР и БФО (filing_unit_key + полный WORM-замок, OPUS-Z3-01/02)
 -- =============================================================================
 CREATE TABLE tax_declaration_snapshot (
-    id                           TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                           TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                       TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     knd_code                     TEXT COLLATE "C" NOT NULL,
     xsd_version                  TEXT COLLATE "C" NOT NULL,
@@ -361,7 +623,7 @@ CREATE TRIGGER trg_worm_tax_declaration_snapshot
 -- 6a. Многофайловый состав декларации (НДС 5.12 files[]: NO_NDS + NO_NDS.8/9/81/91 с ПризнСвед, ADR-029, OPUS-Z3-03/05)
 -- =============================================================================
 CREATE TABLE tax_declaration_file (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     snapshot_id                 TEXT COLLATE "C" NOT NULL,
     file_role                   TEXT COLLATE "C" NOT NULL
@@ -393,7 +655,7 @@ CREATE INDEX tax_decl_file_snapshot_idx ON tax_declaration_file (org_id, snapsho
 -- 6b. Детальный протокол проверки контрольных соотношений KsRuleAst (с subject_key для for_each_row / for_each_group, OPUS-Z3-04)
 -- =============================================================================
 CREATE TABLE tax_ks_finding (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     snapshot_id                 TEXT COLLATE "C" NOT NULL,
     ks_id                       TEXT COLLATE "C" NOT NULL,
@@ -418,7 +680,7 @@ CREATE INDEX tax_ks_finding_violated_idx ON tax_ks_finding (org_id, snapshot_id,
 -- 7. Транспортная очередь ТКС (только STAGED / SENT / FAILED_RETRYABLE; юридический статус живёт строго в tks_docflow! OPUS-Z3-17)
 -- =============================================================================
 CREATE TABLE tax_submission_outbox (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     flow_kind                   TEXT COLLATE "C" NOT NULL
         CHECK (flow_kind IN (
@@ -443,7 +705,7 @@ CREATE TABLE tax_submission_outbox (
 -- 7a. Единственный юридический журнал ТКС tks_docflow (включая камеральное ожидание подп. 3.1 п. 5 ст. 11.3 НК РФ, OPUS-Z3-13/17)
 -- =============================================================================
 CREATE TABLE tks_docflow (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     snapshot_id                 TEXT COLLATE "C",
     submission_outbox_id        TEXT COLLATE "C",
@@ -483,7 +745,7 @@ CREATE INDEX tks_docflow_ks_lookup_idx ON tks_docflow (org_id, knd_code, period_
 -- 7b. Входящие Требования ФНС (ст. 88 `5 р.д.` / ст. 93 `10 р.д.` / ст. 93.1 п. 5 `5 р.д.` + 6 р.д. квитанции + лог по artifact_sha256, OPUS-Z6-10)
 -- =============================================================================
 CREATE TABLE tks_demand (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     docflow_id                  TEXT COLLATE "C",
     related_snapshot_id         TEXT COLLATE "C",
@@ -523,7 +785,7 @@ CREATE INDEX tks_demand_sla_watchdog_idx ON tks_demand (org_id, demand_state, re
 
 -- Поверсионный журнал ранее представленных в ИФНС артефактов (п. 5 ст. 93 НК РФ: исключает оригинал, но включает новый ИСФ по artifact_sha256!):
 CREATE TABLE tks_demand_submission_log (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     demand_id                   TEXT COLLATE "C" NOT NULL,
     primary_doc_id              TEXT COLLATE "C" NOT NULL,
@@ -550,7 +812,7 @@ CALL axioma.install_paired_force_rls('public', 'tks_demand_submission_log',  'or
 --    и транши недоимок ens_arrears_tranche для кусочно-ступенчатых пеней п. 4 / п. 5.1 ст. 75 НК РФ (OPUS-Z3-12..16)
 -- =============================================================================
 CREATE TABLE ens_ledger_6890 (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     subaccount_code             TEXT COLLATE "C" NOT NULL
         CHECK (subaccount_code IN ('68.90', '68.90.R', '68.90.P')), -- 68.90.P изолирует уменьшение по уточнёнке до конца камеральной проверки (подп. 3.1 п. 5 ст. 11.3 НК РФ)!
@@ -576,7 +838,7 @@ CREATE INDEX ens_ledger_6890_match_idx ON ens_ledger_6890 (org_id, subaccount_co
 
 -- Возрастные FIFO-транши недоимок ЕНС для расчёта пеней по п. 4 / п. 5.1 ст. 75 НК РФ (1/300 -> 1/150 -> 1/300 ключевой ставки ЦБ из .atcp):
 CREATE TABLE ens_arrears_tranche (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     obligation_kbk_20           TEXT COLLATE "C" NOT NULL,
     formed_on                   TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(formed_on)), -- День возникновения конкретной недоимки для отсчёта 1..30 / 31..90 / 91+ дн.
@@ -594,7 +856,7 @@ CREATE INDEX ens_arrears_fifo_open_idx ON ens_arrears_tranche (org_id, formed_on
 -- 9. Четырёхпроходная автосверка ЕНС: КНД 1120502 (Справка о сальдо) + КНД 1160082 (Принадлежность сумм ЕНП, OPUS-Z3-16)
 -- =============================================================================
 CREATE TABLE ens_reconciliation_run (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     as_of_date                  TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(as_of_date)),
     ion_1166101_request_ref     TEXT COLLATE "C",
@@ -620,14 +882,14 @@ CREATE TABLE ens_reconciliation_run (
 
 ---
 
-## 2. Контур ФСБУ 2025–2027 (ФСБУ 6/26/14 ОС и НМА, ФСБУ 25 Модификации п. 21 -> `91`, ФСБУ 28 Инвентаризация по партиям)
+## 2. Контур ФСБУ 2025–2027 (`crates/aifina-assets`: ФСБУ 6/26/14 ОС и НМА, ФСБУ 25 Модификации п. 21 -> `91`, ФСБУ 28 Инвентаризация по партиям)
 
 ```sql
 -- =============================================================================
 -- 1. Инвентарный объект ОС / НМА / ППА / Капвложений (с реквизитами 08, дооценки 83, обесценения 02.03 и нелинейных пулов НУ)
 -- =============================================================================
 CREATE TABLE fa_asset (
-    id                              TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                              TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                          TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     asset_class                     TEXT COLLATE "C" NOT NULL
         CHECK (asset_class IN ('FA_01', 'INTANGIBLE_04', 'LEASE_PPA_01_03', 'CAPEX_08', 'LOW_VALUE_OFFBALANCE')),
@@ -658,9 +920,9 @@ CREATE TABLE fa_asset (
 -- 2. Битемпоральные ревизии ОС fa_asset_revision (синхронизировано с 0003/0004.sql: superseded_at + составной отложенный FK)
 -- =============================================================================
 CREATE TABLE fa_asset_revision (
-    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                      TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                  TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
-    asset_id                TEXT COLLATE "C" NOT NULL CHECK (asset_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    asset_id                TEXT COLLATE "C" NOT NULL CHECK (asset_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     gross_cost_bu_minor     BIGINT           NOT NULL CHECK (gross_cost_bu_minor >= 0),
     salvage_value_bu_minor  BIGINT           NOT NULL DEFAULT 0 CHECK (salvage_value_bu_minor >= 0 AND salvage_value_bu_minor <= gross_cost_bu_minor),
     useful_life_months_bu   INTEGER          NOT NULL CHECK (useful_life_months_bu > 0),
@@ -689,7 +951,7 @@ CREATE TABLE fa_asset_revision (
 -- 3. Договор аренды ФСБУ 25/2018 + Модификации п. 21 fa_lease_modification (частичное сужение объёма -> P&L 91!)
 -- =============================================================================
 CREATE TABLE fa_lease_contract (
-    id                              TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                              TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                          TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     contract_id                     TEXT COLLATE "C" NOT NULL,
     ppa_asset_id                    TEXT COLLATE "C",
@@ -713,7 +975,7 @@ CREATE TABLE fa_lease_contract (
 );
 
 CREATE TABLE fa_lease_modification (
-    id                              TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                              TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                          TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     lease_contract_id               TEXT COLLATE "C" NOT NULL,
     from_revision_seq               INTEGER          NOT NULL,
@@ -734,7 +996,7 @@ CREATE TABLE fa_lease_modification (
 );
 
 CREATE TABLE fa_lease_schedule (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     lease_contract_id           TEXT COLLATE "C" NOT NULL,
     revision_seq                INTEGER          NOT NULL,
@@ -753,7 +1015,7 @@ CREATE TABLE fa_lease_schedule (
 );
 
 CREATE TABLE inv_stocktake_doc (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     warehouse_id                TEXT COLLATE "C" NOT NULL,
     mol_party_id                TEXT COLLATE "C" NOT NULL,
@@ -780,14 +1042,14 @@ CREATE TABLE inv_stocktake_doc (
 
 ---
 
-## 3. Банк (`bnk_statement_observation` + `L2/L4` дедуп), `fin_cash_scope`, Эквайринг `57.03`, Приказ № 58н и Казначейство (`OPUS-Z6-01..05, 14`)
+## 3. Банк и Казначейство (`crates/aifina-treasury`: `bnk_statement_observation` + `L2/L4` дедуп, `fin_cash_scope`, Эквайринг `57.03`, Приказ № 58н, 0 auto-debit, `OPUS-Z6-01..05, 14`)
 
 ```sql
 -- =============================================================================
 -- 1. Банковские подключения и единый контур денежных эквивалентов fin_cash_scope (БФО 1250 === ОДДС 4500, OPUS-Z6-05/14)
 -- =============================================================================
 CREATE TABLE bnk_connection (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     provider_code               TEXT COLLATE "C" NOT NULL
         CHECK (provider_code IN ('TBANK', 'SBER', 'ALFA', 'TOCHKA', 'VTB', 'MODULBANK', 'CBR_OPENAPI', 'OFFLINE_FILE_1C_ISO')),
@@ -811,7 +1073,7 @@ CREATE TABLE bnk_connection (
 
 -- Единый реестр границы денежных средств и эквивалентов для БФО стр. 1250 и ОДДС стр. 4500 (OPUS-Z6-14):
 CREATE TABLE fin_cash_scope (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     account_version_id          TEXT COLLATE "C" NOT NULL,
     include_in_bfo_1250         BOOLEAN          NOT NULL DEFAULT TRUE, -- Включает 50, 51, 52, 57.03 и депозиты ORIGINAL_TERM_LE_3M; внутренние переводы внутри scope сокращаются в ОДДС!
@@ -829,7 +1091,7 @@ CREATE TABLE fin_cash_scope (
 -- (b) L4 ClosedDayAuthoritativeReconcile сверяет мультимножества закрытого дня (camt.053/API closed > .txt > webhook) и гасит дубли через SUPERSEDED_BY_L4!
 -- =============================================================================
 CREATE TABLE bnk_statement_tx (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     connection_id               TEXT COLLATE "C" NOT NULL,
     settlement_state            TEXT COLLATE "C" NOT NULL
@@ -870,7 +1132,7 @@ CREATE UNIQUE INDEX bnk_tx_settled_dedup_slot_uq
     WHERE settlement_state = 'POSTED_SETTLED' AND dedup_slot_key IS NOT NULL;
 
 CREATE TABLE bnk_statement_observation (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     connection_id               TEXT COLLATE "C" NOT NULL,
     statement_tx_id             TEXT COLLATE "C" NOT NULL,
@@ -888,7 +1150,7 @@ CREATE TABLE bnk_statement_observation (
 -- 3. Пакетная сверка эквайринга и СБП на 57.03 (с учётом чарджбэков, удержаний резерва, переноса долга и AMBIGUOUS FIFO-окна, OPUS-Z6-03/04)
 -- =============================================================================
 CREATE TABLE bnk_acquiring_batch (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     connection_id               TEXT COLLATE "C" NOT NULL,
     channel_kind                TEXT COLLATE "C" NOT NULL
@@ -920,7 +1182,7 @@ CREATE TABLE bnk_acquiring_batch (
 -- 4. Исходящее платёжное поручение по 762-П и Приказу Минфина № 58н (ai_forbidden!)
 -- =============================================================================
 CREATE TABLE bnk_payment_order_58n (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     connection_id               TEXT COLLATE "C" NOT NULL,
     payment_request_id          TEXT COLLATE "C",
@@ -963,7 +1225,7 @@ CREATE TABLE bnk_payment_order_58n (
 -- 5. Заявка Казначейства и 6. Прогноз кассовых разрывов P10/P50/P90 (без 55.ИГК, 52.тр fx_control_pending и 68.90.P!)
 -- =============================================================================
 CREATE TABLE trs_payment_request (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     treasury_mode               TEXT COLLATE "C" NOT NULL CHECK (treasury_mode IN ('SOLO_FASTTRACK', 'CONTROLLED_MATRIX')),
     direction_id                TEXT COLLATE "C",
@@ -988,7 +1250,7 @@ CREATE TABLE trs_payment_request (
 );
 
 CREATE TABLE trs_cash_forecast_snap (
-    id                              TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                              TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                          TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     generated_on                    TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(generated_on)),
     horizon_days                    INTEGER          NOT NULL CHECK (horizon_days IN (30, 90)),
@@ -1007,14 +1269,14 @@ CREATE TABLE trs_cash_forecast_snap (
 
 ---
 
-## 4. Первичка РФ (`N(26.11)`), ЮЗЭДО, Доверенное время `[t_precheck, T_tsp]`, МЧД `003` и Архив `doc_archive_evidence` (`OPUS-Z6-06..11`)
+## 4. Первичка РФ (`crates/aifina-docs` + `packs/ru/connector`: `N(26.11)`, ЮЗЭДО, Доверенное время `[t_precheck, T_tsp]`, МЧД `003 <= 250 LOC` и Архив `CryptoProvider` `doc_archive_evidence`, `OPUS-Z6-06..11`)
 
 ```sql
 -- =============================================================================
 -- 1. Шапка первичного документа РФ 2026+ (4 даты перехода права/приёмки/СФ/согласия и защита Скан <-> ЭДО, OPUS-Z6-08/11)
 -- =============================================================================
 CREATE TABLE doc_primary_header (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     doc_header_id               TEXT COLLATE "C" NOT NULL,
     primary_kind                TEXT COLLATE "C" NOT NULL
@@ -1053,7 +1315,7 @@ CREATE INDEX doc_primary_dedup_idx ON doc_primary_header (org_id, duplicate_cand
 -- 2. Строка первичного документа в точности N(26.11) Таблицы ФНС № 970 (0 float!)
 -- =============================================================================
 CREATE TABLE doc_primary_line (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     primary_header_id           TEXT COLLATE "C" NOT NULL,
     line_no                     INTEGER          NOT NULL CHECK (line_no >= 1),
@@ -1080,7 +1342,7 @@ CREATE TABLE doc_primary_line (
 -- 3. Мультиоператорный конверт ЮЗЭДО (Диадок V8 / СБИС 4-tuple / ГИС ЭПД + УС 2027-01-11)
 -- =============================================================================
 CREATE TABLE doc_edo_envelope (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     primary_header_id           TEXT COLLATE "C",
     provider_code               TEXT COLLATE "C" NOT NULL CHECK (provider_code IN ('DIADOC', 'SABY', 'GIS_EPD', 'OFFLINE_ZIP')),
@@ -1110,7 +1372,7 @@ CREATE TABLE doc_edo_envelope (
 -- Никогда не перезаписывает исходный .sig в Vaulter: каждый CAdES-A / Merkle-ERS штамп создаёт новый .sig.vN в CAS!
 -- =============================================================================
 CREATE TABLE doc_ukep_signature (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     target_kind                 TEXT COLLATE "C" NOT NULL CHECK (target_kind IN ('EDO_ENVELOPE', 'TAX_DECLARATION', 'PII_DESTRUCTION_ACT', 'DEMAND_93NK')),
     target_id                   TEXT COLLATE "C" NOT NULL,
@@ -1133,7 +1395,7 @@ CREATE TABLE doc_ukep_signature (
 );
 
 CREATE TABLE doc_archive_evidence (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     signature_id                TEXT COLLATE "C" NOT NULL,
     chain_seq                   INTEGER          NOT NULL CHECK (chain_seq >= 1), -- .sig.v1, .sig.v2, ... (0 перезаписей WORM CAS!)
@@ -1152,7 +1414,7 @@ CREATE TABLE doc_archive_evidence (
 -- 5. Журнал проверок МЧД 003 EMCHD_1 в ЦПРР ФНС (сверка valid_from <= T_sig <= valid_to И НЕ (revocation_registered_at <= T_sig), OPUS-Z6-06)
 -- =============================================================================
 CREATE TABLE doc_mchd_cache (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     mchd_guid                   TEXT COLLATE "C" NOT NULL,
     issuer_inn                  TEXT COLLATE "C" NOT NULL,
@@ -1178,7 +1440,7 @@ CREATE INDEX doc_mchd_tuple_idx ON doc_mchd_cache (org_id, mchd_guid, issuer_inn
 -- 6. Трёхступенчатая память сопоставления номенклатуры поставщиков (OCR / ЭДО -> SKU/Счёт)
 -- =============================================================================
 CREATE TABLE doc_supplier_item_map (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     supplier_party_id           TEXT COLLATE "C" NOT NULL,
     supplier_sku_or_gtin        TEXT COLLATE "C",

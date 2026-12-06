@@ -1,27 +1,27 @@
-# S03.02 — Межсистемные швы экосистемы: `FinBridge` (`Billium`), `FlexCRM`, `conf-construction`, `AiResto` и `Agelto`
+# S03.02 — Межсистемные швы экосистемы (`crates/aifina-bridges`): `FinBridge` (`Billium`), `FlexCRM`, `configs/construction`, `AiResto` и `Agelto`
 
-> **Родительский хаб:** [`S03 — Межсистемные контракты, REST/Wire, MCP, .atcp v2 и FinBridge`](../S03-contracts-rest-wire-mcp-atcp-and-finbridge.md)
+> **Родительский хаб:** [`S03 — Межсистемные контракты, REST/Wire, MCP, .atcp v2 и FinBridge`](../S03-contracts-rest-wire-mcp-atcp-and-finbridge.md) · [**Оверрайд 2.0**](../../00-ARCHITECTURE-OVERRIDE.md) · [**Rust ERP SDK & Pins `v2/01`**](../v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [**Studio 2.0 `v2/03`**](../v2/03-studio-managed-forms-and-3level-sdk.md)
 > **Источники истины:** [`DECISIONS.md`](../../DECISIONS.md), [`Кластер 01 (ADR-001..008)`](../../decisions/01-platform-stack-rust-and-3-contours.md), [`Кластер 08 (ADR-052..057)`](../../decisions/08-skd2-ux-and-1c-migration.md), [`Кластер 10 (ADR-066..070)`](../../decisions/10-ecosystem-reghub-verification-and-swarm.md).
 
 ---
 
-## 1. Общие инварианты межсистемной шины `flex-wire`
+## 1. Общие инварианты межсистемной шины `flex-wire` (`crates/aifina-bridges`)
 
-Все межпродуктовые швы между `AiFina 2.0` (`Dart ^3.13.0`) и продуктами экосистемы Axioma (`Billium`, `FlexCRM`, `AiResto`, `Agelto`) подчиняются четырём архитектурным законам:
-1. **Нулевой межбазовый SQL (`Zero Cross-DB SQL`):** прямое чтение чужих таблиц PostgreSQL категорически запрещено. Обмен выполняется исключительно через иммутабельные подписанные конверты поверх курсорного Outbox/Pull или идемпотентного HTTP Push (`/api/v1/seams/*`).
-2. **Единый канонизатор `Rfc8785Jcs` (`ADR-003`):** все межсистемные пакеты канонизируются по RFC 8785 (сортировка ключей по 16-битным UTF-16 code units, отказ на одиночных суррогатах и на `int` вне `±(2^53 - 1)`) и скрепляются заголовком `X-Axioma-Wire-Signature: ed25519;kid=<key_id>;sig=<base64url>`.
-3. **Изоляция идентификаторов и редирект при слиянии карточек (`ADR-004`, `ext_identity_alias`):** внешние `UUIDv7` (`FlexCRM`, `Vaulter`, `Agelto`) и знаковые `BIGINT` (`billium_document_legal.id`, передаваемые строго строками) никогда не записываются во внутренние первичные ключи таблиц `AiFina`, а транслируются в 26-символьный Crockford Base32 `ULID` через реестр `ext_identity_link` (`UNIQUE (org_id, external_system, entity_kind, external_id)`). При дедупликации/слиянии контрагентов в `FlexCRM` или `Billium` (`party.merged.v1`) старая внешняя ссылка не удаляется, а атомарно записывается в таблицу редиректов **`ext_identity_alias`** (`old_external_id -> canonical_external_id, merged_into_party_id`), благодаря чему исторические ретраи, УКД и сверки по прежнему `external_id` разрешаются без сирот и дублей.
-4. **План счетов и налоги принадлежат исключительно `AiFina`:** ни `Billium`, ни `FlexCRM`, ни `AiResto`, ни `Agelto` никогда не передают номера счетов РСБУ (`62.01`, `90.01.1`, `76.АВ`) или захардкоженные налоговые ставки — маппинг выполняется внутри `AiFina` по учётной политике тенанта и активному пакету `.atcp` v2.
+Все межпродуктовые швы между `AiFina 2.0` (`crates/aifina-bridges`, Rust Edition 2024, `rustc >= 1.99.1`) и продуктами экосистемы Axioma (`Billium`, `FlexCRM`, `AiResto`, `Agelto`) подчиняются четырём архитектурным законам:
+1. **Нулевой межбазовый SQL (`Zero Cross-DB SQL`):** прямое чтение чужих таблиц PostgreSQL категорически запрещено. Обмен выполняется исключительно через иммутабельные подписанные конверты поверх курсорного Outbox/Pull или идемпотентного HTTP Push (`/api/v1/seams/*` в `crates/aifina-api`).
+2. **Единый канонизатор `Rfc8785Jcs` (`ADR-003`, 440 векторов RFC 8785; `serde_jcs 0.1` запрещён):** все межсистемные пакеты канонизируются по RFC 8785 (сортировка ключей по 16-битным UTF-16 code units, отказ на одиночных суррогатах и на `int` вне `±(2^53 - 1)`) и скрепляются заголовком `X-Axioma-Wire-Signature: ed25519;kid=<key_id>;sig=<base64url>`.
+3. **Изоляция идентификаторов и редирект при слиянии карточек (`ADR-004`, `ext_identity_alias`):** внешние `UUIDv7` (`FlexCRM`, `Vaulter`, `Agelto`) и знаковые `BIGINT` (`billium_document_legal.id`, передаваемые строго строками) никогда не записываются во внутренние первичные ключи таблиц `AiFina`, а транслируются в **Префиксный ULID** (`30–31` симв., `org_`, `pty_`, `doc_`, `ext_`, `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`) через реестр `ext_identity_link` (`UNIQUE (org_id, external_system, entity_kind, external_id)`). При дедупликации/слиянии контрагентов в `FlexCRM` или `Billium` (`party.merged.v1`) старая внешняя ссылка не удаляется, а атомарно записывается в таблицу редиректов **`ext_identity_alias`** (`old_external_id -> canonical_external_id, merged_into_party_id`), благодаря чему исторические ретраи, УКД и сверки по прежнему `external_id` разрешаются без сирот и дублей.
+4. **План счетов и налоги принадлежат исключительно `AiFina`:** ни `Billium`, ни `FlexCRM`, ни `AiResto`, ни `Agelto` никогда не передают номера счетов РСБУ (`62.01`, `90.01.1`, `76.АВ`) или захардкоженные налоговые ставки — маппинг выполняется внутри `aifina-ledger` / `aifina-tax` по учётной политике тенанта и активному пакету `packs/ru` (`.atcp` v2).
 
 ---
 
-## 2. Шов `Billium <-> AiFina` (`FinBridge`, `ADR-066`)
+## 2. Шов `Billium <-> AiFina` (`FinBridge` в `crates/aifina-bridges`, `ADR-066`)
 
-Интеграция опирается на живой клиентский пакет `billium/packages/contracts-dart` (`package:billium_contracts`, `specRevision` `['2026-10', '2026-12', '2027-01']`, `Codec`, `Money`, `MoneyMath.allocate`, `ProblemCode`). `Billium` (`PHP ^8.6`, 152 таблицы AR-субкниги) выступает единственным владельцем операционной дебиторки биллинга, а `AiFina` — единственным владельцем Главной книги и регистров НДС/КУДиР.
+Интеграция связывает **`Billium`** (`PHP ^8.6`, 152 таблицы AR-субкниги, `specRevision` `['2026-10', '2026-12', '2027-01']`) с **`crates/aifina-bridges`** (Rust `1.99.1+`, побайтово совместимый с `Billium` `MoneyWire`, `MoneyAllocation` и `ProblemCode`). `Billium` выступает единственным владельцем операционной дебиторки биллинга, а `AiFina` (`aifina-ledger` + `aifina-tax`) — единственным владельцем Главной книги и регистров НДС/КУДиР.
 
 ### 2.1 JSON Schema 2020-12 конверта `billium.accounting.fact.v1`
 
-Схема полностью согласована с типами `MoneyWire` (`Money.fromWire` в `billium_contracts`: объект строго из двух строковых полей `amount` и `currency` без знака `+` и без `-0.00`) и общим определением `digest`:
+Схема полностью согласована с типом `MoneyWire` (объект строго из двух строковых полей `amount` и `currency` без знака `+` и без `-0.00`) и общим определением `digest`:
 
 ```json
 {
@@ -160,9 +160,9 @@
 
 ### 2.2 Детерминированное вычисление `sourceFactRef`, `digest`, `economicContentSha256` и 3-путевая сверка реплеев
 
-1. **Идентификатор идемпотентности факта `sourceFactRef`:** вычисляется одинаково в `Billium` (`PHP 8.6`) и `AiFina` (`Dart 3.13`) над каноническим 6-полевым ключевым кортежем, не зависящим от транспортного номера курсора `cursorSeq`:
+1. **Идентификатор идемпотентности факта `sourceFactRef`:** вычисляется одинаково в `Billium` (`PHP 8.6`) и `AiFina` (`crates/aifina-bridges`, Rust `1.99.1+`) над каноническим 6-полевым ключевым кортежем, не зависящим от транспортного номера курсора `cursorSeq`:
    `sourceFactRef = "sha256:" + sha256Hex(utf8.encode(Rfc8785Jcs({"aggregateRef": aggregateRef, "environment": environment, "factType": factType, "installationRef": installationRef, "revision": revision, "sellerRef": sellerRef})))`.
-2. **Контрольная сумма целостности конверта `digest`:** полностью соответствует методу `Codec.digestJson` в `billium_contracts` — из корневого JSON-объекта удаляется верхнеуровневое поле `digest` (вложенные поля `digest` в дочерних структурах сохраняются), после чего вычисляется `"sha256:" + sha256Hex(utf8.encode(Rfc8785Jcs(envelopeWithoutRootDigest)))`.
+2. **Контрольная сумма целостности конверта `digest`:** из корневого JSON-объекта удаляется верхнеуровневое поле `digest` (вложенные поля `digest` в дочерних структурах сохраняются), после чего вычисляется `"sha256:" + sha256Hex(utf8.encode(Rfc8785Jcs(envelopeWithoutRootDigest)))`.
 3. **Экономический дайджест** вычисляется после проверки схемы, подписи, транспортного `digest` и `sourceFactRef`. Сохранить `economicContentSha256 = "sha256:" + sha256Hex(utf8.encode(Rfc8785Jcs(projection)))` и принятую `spec_revision` в разных колонках `finbridge_inbox_fact`. Проекция для всех трёх поддерживаемых `specRevision` формируется по одному списку.
    - Взять шесть полей кортежа из п. 1, а также `buyerPartyRef`, `billiumLegalDocId`, `contractRef`, `originalFactRef`, `economicDate`, `settlementChannel`, `revenueRecognitionPolicy` и `servicePeriod`. Использовать внешние идентификаторы до разрешения алиасов. Для необязательного скаляра или `servicePeriod` отсутствие даёт JSON `null`. Даты `economicDate`, `servicePeriod.{startDate,endDate}` и `docDate` передаются как валидные календарные `YYYY-MM-DD`.
    - В `money` записать только `{currency, minorUnits}`. Перевести десятичную строку точно в целое по экспоненте валюты ISO 4217 и сериализовать целое строкой. Дробь меньше минимальной единицы с ненулевым остатком отклоняется. Для RUB строки `146400.0` и `146400.00` дают одинаковое `"14640000"`.
@@ -235,7 +235,7 @@ sequenceDiagram
 {
   "iss": "urn:axioma:flexcrm",
   "aud": "urn:axioma:aifina",
-  "jti": "01JEF9A0B1C2D3E4F5G6H7J8K9",
+  "jti": "cmd_01JEF9A0B1C2D3E4F5G6H7J8K9",
   "iat": 1776244320,
   "exp": 1776244365,
   "account_id": "01963a80-7c10-7000-8000-112233445566",
@@ -249,15 +249,15 @@ sequenceDiagram
 }
 ```
 
-- **Правила верификации в `FlexWireAuthGuard`:** (1) `exp - iat <= 45` секунд (допуск рассинхрона часов `±5 с`); (2) защита от реплея `jti` в **общем кластерном/БД хранилище `authz_jti_replay_guard` с `TTL = 60 с`** (`INSERT ... ON CONFLICT DO NOTHING`, исключающем повтор токена на соседней реплике сервера); (3) трансляция `(account_id, company_id)` через `ext_identity_link` / `ext_identity_alias` во внутренний `OrgId` (`ULID`); (4) раздельная проверка `crm_policy_epoch` (актуальность прав на сделку в CRM) и опционального `aifina_policy_epoch` с текущей эпохой `Pdp` `AiFina` (при отставании — `409 aifina.auth.policy_epoch_stale`).
+- **Правила верификации в `FlexWireAuthGuard` (`crates/aifina-api`):** (1) `exp - iat <= 45` секунд (допуск рассинхрона часов `±5 с`); (2) защита от реплея `jti` в **общем кластерном/БД хранилище `authz_jti_replay_guard` с `TTL = 60 с`** (`INSERT ... ON CONFLICT DO NOTHING`, исключающем повтор токена на соседней реплике сервера); (3) трансляция `(account_id, company_id)` через `ext_identity_link` / `ext_identity_alias` во внутренний `OrgId` (`PrefixedUlid` `org_01J...`); (4) раздельная проверка `crm_policy_epoch` (актуальность прав на сделку в CRM) и опционального `aifina_policy_epoch` с текущей эпохой `aifina-authz` PDP (при отставании — `409 aifina.auth.policy_epoch_stale`).
 
-### 3.2 Контракт микрофронтенда `<aifina-deal-invoices>` и полноэкранного `Flutter dart2wasm`
+### 3.2 Контракт микрофронтенда `<aifina-deal-invoices>` и полноэкранного слота `apps/aifina-web` (React 19 / TS — 0% Flutter Web!)
 
-В рамках `FederatedModuleContract` поддерживаются два строго разведённых UI-контура:
+В рамках `FederatedModuleContract` оба браузерных UI-слота поставляются исключительно из тонкого React 19 / TypeScript клиента **`apps/aifina-web`** (`Vite`, `tsc --strict`, `0 any`, `0 number` для денег, `0%` бизнес-логики в браузере; **Flutter Web / `dart2wasm` / `skwasm` / `main.dart.js` полностью исключены** по [`00-ARCHITECTURE-OVERRIDE.md §2`](../../00-ARCHITECTURE-OVERRIDE.md)):
 
-1. **Микровкладка карточки сделки `aifina.deal.invoices` — Custom Element `<aifina-deal-invoices>` (`remoteEntry.js`):**
+1. **Микровкладка карточки сделки `aifina.deal.invoices` — React 19 Web Component `<aifina-deal-invoices>` (`apps/aifina-web` `remoteEntry.js`):**
    - Бюджет бандла и отклика: целевой ориентир (`target`) `<= 20 KiB` сжатого Brotli JS+CSS и `warm TTI <= 50 мс`; жёсткий блокирующий CI-гейт (`hard CI gate`) `<= 25 KiB` (`25 600` байт) сжатого Brotli и `cold TTI <= 100 мс`; `0 B` WASM; изоляция стилей через `attachShadow({ mode: 'open' })` с наследованием CSS Custom Properties дизайн-токенов W3C DTCG `--ax-*`.
-   - **Защита `int64` через `ES2020 BigInt`:** все суммы в DOM-атрибутах передаются десятичными строками копеек, а в JS-свойствах и `CustomEvent.detail` — нативным типом `BigInt` (`typeof detail.totalGrossMinor === 'bigint'`), полностью исключая `Number` (`2^53 - 1`):
+   - **Защита `i64` через строковый wire + `ES2020 BigInt`:** на проводе HTTP к `crates/aifina-api` деньги передаются строго объектом `MoneyDto { currency: string; minor: string }`; в DOM-атрибутах — десятичными строками копеек, а в JS-свойствах и `CustomEvent.detail` — нативным типом `BigInt` (`typeof detail.totalGrossMinor === 'bigint'`), полностью исключая `number` (`2^53 - 1`):
 
 ```ts
 export interface AifinaDealInvoicesProps {
@@ -269,9 +269,9 @@ export interface AifinaDealInvoicesProps {
 }
 
 export interface AifinaInvoiceCreatedDetail {
-  invoiceUlid: string;
+  invoiceId: string;                 // Prefixed ULID "doc_01J..."
   invoiceNumber: string;
-  totalGrossMinor: bigint;           // строго BigInt копеек
+  totalGrossMinor: bigint;           // строго BigInt копеек (0 number!)
   vatMinor: bigint;                  // строго BigInt копеек
   sbpQrPayload: string | null;
   vaulterPdfNodeUuid: string;
@@ -281,12 +281,13 @@ export interface AifinaInvoiceCreatedDetail {
 // aifina.invoice.created.v1 / aifina.invoice.payment_settled.v1):
 // - 'aifina:invoice-created'  -> CustomEvent<AifinaInvoiceCreatedDetail>
 // - 'aifina:payment-settled'  -> CustomEvent<{ dealUuid: string; paidMinor: bigint; status: 'PARTIAL' | 'PAID' }>
-// - 'aifina:open-full-ledger' -> CustomEvent<{ route: string; orgUlid: string }>
+// - 'aifina:open-full-ledger' -> CustomEvent<{ route: string; orgId: string }>
 ```
 
-2. **Полноэкранный слот `aifina.nav.accounting` — `Flutter Web 3.47.3` (`dart2wasm + skwasm`):**
-   - Монтируется в режиме `multiViewEnabled: true` только при переходе пользователя в раздел бухгалтерии.
-   - **Тройной физический запрет `dart2js` (`Premortem К2`):** (а) `wasmAllowList: {blink: true, webkit: true, gecko: true}` в загрузчике; (б) удаление `main.dart.js` на этапе упаковки артефакта CI; (в) рантайм-ассерт на первой строке `main()`: `if (!const bool.fromEnvironment('dart.tool.dart2wasm')) throw StateError('dart2js prohibited');`.
+2. **Полноэкранный слот `aifina.nav.accounting` — Thin React 19 / TS SPA (`apps/aifina-web`):**
+   - Подключается через **Module Federation 2.0** (разрешён строго для 1st-party `apps/aifina-web` и `configs/*`; сторонние 3rd-party виджеты `RegHub` изолируются в `<iframe sandbox>` по MCP Apps SEP-1865, [`v2/03 §3.3`](../v2/03-studio-managed-forms-and-3level-sdk.md)).
+   - Отрисовывает единые JSON-схемы Управляемых форм 2.0 (`crates/aifina-studio`), использует TanStack Table v9 / AG Grid с серверной курсорной пагинацией к `crates/aifina-api` и КриптоПро Browser Plug-in для клиентского ГОСТ УКЭП.
+   - Межсистемные саги `FlexCRM` (`PHP ^8.6`) ↔ `AiFina` (`Rust 1.99.1+` `crates/aifina-bridges` + `crates/aifina-api`) исполняются через `/api/v1/seams/flexcrm/sagas/{step,compensate}` и `POST /mcp/v1` (`aifina.federation.*`) с 5-ключевым JCS `agt_step_*`.
 
 ### 3.3 Контракт снапшотов У.Е. `ADVANCE_LOCK` с `TenantCommerce` (`aifina.invoice.payment_settled.v1`)
 
@@ -295,9 +296,9 @@ export interface AifinaInvoiceCreatedDetail {
 ```json
 {
   "schema": "aifina.invoice.payment_settled.v1",
-  "eventId": "01JEF9G1H2J3K4L5M6N7P8Q9R0",
+  "eventId": "ext_01JEF9G1H2J3K4L5M6N7P8Q9R0",
   "dealUuid": "01963a80-7c10-7000-8000-556677889900",
-  "invoiceUlid": "01JEF9C1D2E3F4G5H6J7K8L9M0",
+  "invoiceUlid": "doc_01JEF9C1D2E3F4G5H6J7K8L9M0",
   "snapshotKind": "ADVANCE_LOCK",
   "paymentDate": "2026-05-12",
   "settledRubMinor": "61000000",
@@ -317,7 +318,7 @@ export interface AifinaInvoiceCreatedDetail {
 
 Маршрут `POST /api/v1/seams/flexcrm/attendance/batches` принимает подписанный конверт `attendance.payroll_batch.v1` в двух взаимоисключающих режимах:
 
-| Поле конверта | Тип / Формат | Правила для `mode = "SUMMARY_GL_POSTINGS"` (M1 Core) | Правила для `mode = "RAW_TIMESHEET_T13"` (`conf-payroll-hr`) |
+| Поле конверта | Тип / Формат | Правила для `mode = "SUMMARY_GL_POSTINGS"` (M1 Core) | Правила для `mode = "RAW_TIMESHEET_T13"` (`configs/payroll`) |
 |---|---|---|---|
 | `batchId` | `UUIDv7` | Ключ идемпотентности `ext_identity_link` (`att_payroll_export_batches`) | Ключ идемпотентности батча смен |
 | `periodMonth` | `YYYY-MM` | Контроль открытости периода в `PeriodCloseService` | Сверяется с расчётным периодом `pay_calc_register` |
@@ -326,9 +327,9 @@ export interface AifinaInvoiceCreatedDetail {
 
 ---
 
-## 4. Отраслевые швы: `conf-construction`, `AiResto` и `Agelto` (`ADR-068`, `ADR-069`)
+## 4. Отраслевые швы (`crates/aifina-bridges`): `configs/construction`, `AiResto` и `Agelto` (`ADR-068`, `ADR-069`)
 
-### 4.1 Строительная вертикаль `FlexCRM` (`vert_construction` <-> `conf-construction`)
+### 4.1 Строительная вертикаль `FlexCRM` (`vert_construction` <-> `configs/construction`)
 
 1. **Приём подписанных актов `КС-2 / КС-3` (`construction.ks_package.signed.v1` -> `POST /api/v1/seams/construction/ks-packages`):**
    - Содержит `contractUuid`, `role` (`GENERAL_CONTRACTOR` | `SUBCONTRACTOR` | `DEVELOPER`), `stageNumber`, `smeta421Digest` (проверенный в `agenthub-ingest` `SmetaValidator` по Приказу Минстроя № 421/пр), `ks2TotalGrossMinor`, `ks2Vat22Minor`, `retainageGuaranteeMinor` (гарантийное удержание 5–10%), `retainageReleaseDate`, `genContractorFeeBps` и `edoEnvelopeRef`.
@@ -343,7 +344,7 @@ export interface AifinaInvoiceCreatedDetail {
 ```json
 {
   "schema": "airesto.shift_close.v1",
-  "shiftUlid": "01JEF9M0N1P2Q3R4S5T6U7V8W9",
+  "shiftUlid": "ext_01JEF9M0N1P2Q3R4S5T6U7V8W9",
   "kktRegNumber": "0000123456054321",
   "fnNumber": "9960440500123456",
   "zReportNumber": 184,
@@ -414,4 +415,4 @@ export interface AifinaInvoiceCreatedDetail {
 ```
 
 1. **Обособление спецсчетов `55.ИГК`, неуникальный индекс `igkCode` и защита `B_0^free`:** банковский счёт открывается на субсчёте **`55.ИГК`** с атрибутом `is_earmarked_igk = true`, а аналитика `igk_code` индексируется неуникальным индексом `(org_id, igk_code)` (так как единый 20/25-значный ИГК проходит сквозным образом по договорам всей цепочки кооперации генподрядчик–субподрядчики). Остаток `55.ИГК` и целевые авансы заказчика **на 100% исключаются** из показателя свободных денег собственника `B_0^free` в `CashGapForecastEngine`.
-2. **Барьер целевого расходования и детектор банковской выписки `55.ИГК`:** `CommandBusImpl` отклоняет с кодом `422 aifina.treasury.earmarked_igk_violation` любое платёжное поручение со счёта `55.ИГК`, если статья расхода не входит в `allowedExpenseArticles` (включая налоги, РКО банка и перевод прибыли `POST_EIS_PROFIT_SWEEP` строго после полной приёмки в ЕИС), не заполнено поле `22` (`igkCode`/УИН) или предпринята попытка изменить согласованное назначение платежа (`PAYMENT_PURPOSE_MUTATION`). При импорте банковской выписки со счёта `55.ИГК` детектор `IgkStatementComplianceDetector` проверяет все списания, отправленные напрямую через ДБО мимо `AiFina`: при нарушении режима спецсчёта создаётся блокирующий инцидент `IGK_EXTERNAL_VIOLATION` (автопилот разноски и `Hard Close` останавливаются). Затраты по контракту ведутся на `20.01` строго в разрезе `igkCode`, а при приходе `EIS_ACCEPTANCE_SIGNED` код `igkCode` автоматически записывается в строку `8` электронного УПД `5.03`.
+2. **Барьер целевого расходования и детектор банковской выписки `55.ИГК`:** `CommandBus` (`crates/aifina-treasury`) отклоняет с кодом `422 aifina.treasury.earmarked_igk_violation` любое платёжное поручение со счёта `55.ИГК`, если статья расхода не входит в `allowedExpenseArticles` (включая налоги, РКО банка и перевод прибыли `POST_EIS_PROFIT_SWEEP` строго после полной приёмки в ЕИС), не заполнено поле `22` (`igkCode`/УИН) или предпринята попытка изменить согласованное назначение платежа (`PAYMENT_PURPOSE_MUTATION`). При импорте банковской выписки со счёта `55.ИГК` детектор `IgkStatementComplianceDetector` проверяет все списания, отправленные напрямую через ДБО мимо `AiFina`: при нарушении режима спецсчёта создаётся блокирующий инцидент `IGK_EXTERNAL_VIOLATION` (автопилот разноски и `Hard Close` останавливаются). Затраты по контракту ведутся на `20.01` строго в разрезе `igkCode`, а при приходе `EIS_ACCEPTANCE_SIGNED` код `igkCode` автоматически записывается в строку `8` электронного УПД `5.03`.

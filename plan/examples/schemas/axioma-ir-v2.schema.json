@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.axioma.dev/ir/axioma-ir-v2.schema.json",
   "title": "AxiomaIR v2.0 Bidirectional Application Bundle",
-  "description": "Strict JSON Schema Draft 2020-12 for lossless round-trip between AiFina Visual Studio, StudioVibeAgent, and axioma_dev_sdk 2.0 (ADR-058..061, S03.03 §2). Enforces bijective UUIDv7 IrKeyLedger closure (`kind` is immutable across bundle revisions; promoted physical tables derive deterministic <=63B names `plg_<short>_<uid8>`), zero-float money/quantities, AXF 2D composition budget, .withChildAggregates() fan-out ban, CI/signed PublishAttestation, and WASI 0.2 <=10M fuel sandbox limits for module_hooks.wasm.",
+  "description": "Strict JSON Schema Draft 2020-12 for lossless round-trip between AiFina Studio 2.0 (`crates/aifina-studio`, Managed Forms 2.0 `UiSchemaV2` rendered by Thin Flutter Native Desktop/Mobile + Thin React 19 Web), `aifina-cli` / `aifina-dev-mcp`, and `StudioVibeAgent` (ADR-058..061, S03.03 §2, specs/v2/03, specs/v2/08). Enforces bijective UUIDv7 IrKeyLedger closure (`kind` is immutable across bundle revisions; promoted physical tables derive deterministic <=63B names `plg_<short>_<uid8>`), Zero-DDL `cst_record` + `module_link` (`cst_module_link`), zero-float money/quantities, explicit `roundingMode` (0 hidden defaults), Google CEL (`cel =0.16.1` 3-layer Zero-Float gate, `cel_expr`), `UiSchemaV2` 12-component/31-edge `CatalogGuard` + 2D composition budget, `.withChildAggregates()` fan-out ban, CI/signed PublishAttestation, and WASI 0.2 <=10M fuel sandbox limits (`Wasmtime =51.0.1`, `contracts/wit/aifina-docs.wit`).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -250,6 +250,13 @@
         "$ref": "#/$defs/axfPageSpec"
       }
     },
+    "moduleLinks": {
+      "type": "array",
+      "description": "Zero-DDL extensions attaching custom entities (`cst_*`) to core entities via `cst_module_link` and named Managed Forms 2.0 semantic slots (`specs/v2/03 §2.1-2.2`).",
+      "items": {
+        "$ref": "#/$defs/moduleLinkExtensionSpec"
+      }
+    },
     "scenarios": {
       "type": "array",
       "items": {
@@ -289,10 +296,14 @@
             "text",
             "int64",
             "money_minor",
+            "money_wire",
+            "rational_rate",
             "qty_scaled11",
+            "qty_micro",
             "rate_nano",
             "business_date",
             "boolean",
+            "prefixed_ulid",
             "ref_ulid"
           ]
         },
@@ -355,6 +366,14 @@
             "null"
           ],
           "maxLength": 256
+        },
+        "cel_expr": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512,
+          "description": "Optional Google CEL expression (`cel =0.16.1` 3-layer Zero-Float gate) for default/computed validation rules (`specs/v2/03 §2`, `specs/v2/08 §2`)."
         }
       },
       "allOf": [
@@ -362,7 +381,10 @@
           "if": {
             "properties": {
               "kind": {
-                "const": "ref_ulid"
+                "enum": [
+                  "prefixed_ulid",
+                  "ref_ulid"
+                ]
               }
             },
             "required": [
@@ -485,7 +507,8 @@
         "bookCode",
         "debitAccount",
         "creditAccount",
-        "amountMinorExpr"
+        "amountMinorExpr",
+        "roundingMode"
       ],
       "properties": {
         "irUid": {
@@ -497,6 +520,14 @@
             "null"
           ],
           "maxLength": 256
+        },
+        "cel_expr": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512,
+          "description": "Optional Google CEL predicate gating this posting rule (`cel =0.16.1` 3-layer Zero-Float gate)."
         },
         "bookCode": {
           "enum": [
@@ -536,11 +567,13 @@
         },
         "roundingMode": {
           "enum": [
-            "halfUp",
-            "halfEven",
-            "floor"
+            "HALF_UP",
+            "HALF_EVEN",
+            "FLOOR",
+            "CEIL",
+            "WHOLE_UNIT_HALF_UP"
           ],
-          "default": "halfUp"
+          "description": "Explicit RoundingMode required on every posting rule (NO Default per specs/v2/01 §5)."
         },
         "reconBridgeCode": {
           "enum": [
@@ -617,7 +650,7 @@
       "required": [
         "hookUid",
         "hookId",
-        "dartSymbol",
+        "handlerSymbol",
         "wasmExport",
         "wasiWorld",
         "sha256Wasm",
@@ -633,16 +666,20 @@
         "hookId": {
           "$ref": "#/$defs/identKey"
         },
-        "dartSymbol": {
+        "handlerSymbol": {
           "type": "string",
-          "pattern": "^[A-Z][A-Za-z0-9_]{1,63}$"
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{1,63}$",
+          "description": "Rust (`wasm32-wasip2`) or Javy TS hook symbol name (ZERO Dart server hooks)."
         },
         "wasmExport": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]{1,63}$"
         },
         "wasiWorld": {
-          "const": "axioma:hooks/posting-contributor-sandbox@2.0.0"
+          "enum": [
+            "aifina:docs/doc-posting-hook@1.0.0",
+            "aifina:tax/country-tax-pack@1.0.0"
+          ]
         },
         "sha256Wasm": {
           "type": "string",
@@ -998,11 +1035,106 @@
         }
       }
     },
+    "uiNodeSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "component"
+      ],
+      "properties": {
+        "component": {
+          "enum": [
+            "AfPage",
+            "AfForm",
+            "AfSection",
+            "AfTabs",
+            "AfCard",
+            "AfField",
+            "AfEntityPicker",
+            "AfStatBadge",
+            "AfDataGrid",
+            "AfReportSkd",
+            "AfKpi",
+            "AfChart",
+            "AfWebViewSlot"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "cel_expr": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/uiNodeSpec"
+          }
+        }
+      }
+    },
+    "moduleLinkExtensionSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "module_link",
+        "slot"
+      ],
+      "properties": {
+        "target": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.]*\\.[a-z][a-z0-9_]*$"
+        },
+        "module_link": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "table",
+            "field",
+            "ref",
+            "required"
+          ],
+          "properties": {
+            "table": {
+              "type": "string",
+              "pattern": "^cst_link_[a-z0-9_]{1,54}$"
+            },
+            "field": {
+              "$ref": "#/$defs/identKey"
+            },
+            "ref": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_.]*\\.[a-z][a-z0-9_]*$"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          }
+        },
+        "slot": {
+          "type": "string",
+          "pattern": "^(doc\\.[a-z0-9_]+\\.(header\\.right|tabs|footer\\.summary)|nav\\.sidebar\\.after|dashboard\\.top|#ext_fields|#plugin_tabs|header\\.actions)$"
+        },
+        "ui_nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/uiNodeSpec"
+          }
+        }
+      }
+    },
     "axfPageSpec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "irUid",
+        "uiSchemaVersion",
         "route",
         "layout",
         "maxNestingDepth",
@@ -1013,6 +1145,20 @@
       "properties": {
         "irUid": {
           "$ref": "#/$defs/uuidV7"
+        },
+        "uiSchemaVersion": {
+          "const": "UiSchemaV2",
+          "description": "Managed Forms 2.0 renderer-agnostic UI contract consumed identically by `apps/aifina-client` (Thin Flutter Native) and `apps/aifina-web` (Thin React 19 Web)."
+        },
+        "renderers": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "flutter_native",
+              "react_web"
+            ]
+          }
         },
         "route": {
           "type": "string",
@@ -1038,11 +1184,14 @@
         "slots": {
           "type": "array",
           "items": {
-            "enum": [
-              "#ext_fields",
-              "#plugin_tabs",
-              "header.actions"
-            ]
+            "type": "string",
+            "pattern": "^(#ext_fields|#plugin_tabs|header\\.actions|doc\\.[a-z0-9_]+\\.(header\\.right|tabs|footer\\.summary)|nav\\.sidebar\\.after|dashboard\\.top)$"
+          }
+        },
+        "ui_nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/uiNodeSpec"
           }
         },
         "visibleRules": {
@@ -1051,7 +1200,8 @@
           "patternProperties": {
             "^[a-z][a-z0-9_]{0,62}$": {
               "type": "string",
-              "maxLength": 256
+              "maxLength": 256,
+              "description": "Google CEL visibility predicate (`cel_expr`)."
             }
           }
         }
@@ -1243,7 +1393,7 @@
         "queryCostLeadingOrgIndexVerified": true,
         "attestation": {
           "verifierId": "axioma_ir_gate_v2",
-          "bundleAstSha256": "sha256:2646f7c2358df26c20375775607274746c5b748a16934bb779ec2bee06470847",
+          "bundleAstSha256": "sha256:cfdaf2b5374b1c94858b3d076287e77c131b03d13674df813adc9eafe744c7cc",
           "verifiedAt": "2026-12-04T12:00:00Z",
           "signatureEd25519": null
         }
@@ -1293,7 +1443,7 @@
             {
               "irUid": "01963a90-1100-7000-8000-000000000006",
               "key": "vehicle_id",
-              "kind": "ref_ulid",
+              "kind": "prefixed_ulid",
               "refTarget": "acme.fleet.vehicle",
               "ref": {
                 "targetKind": "catalog",
@@ -1343,12 +1493,13 @@
             {
               "irUid": "01963a90-1100-7000-8000-00000000000a",
               "whenAxfExpr": "doc.fuel_cost_minor > 0",
+              "cel_expr": "doc.fuel_cost_minor > 0",
               "bookCode": "RSBU",
               "debitAccount": "26",
               "creditAccount": "10.03",
               "amountMinorExpr": "doc.fuel_cost_minor",
               "nuPolicy": "same_as_bu",
-              "roundingMode": "halfUp",
+              "roundingMode": "HALF_UP",
               "reconBridgeCode": "IDENTICAL"
             }
           ],
@@ -1356,9 +1507,9 @@
             {
               "hookUid": "01963a90-1100-7000-8000-000000000005",
               "hookId": "waybill_post_v1",
-              "dartSymbol": "WaybillPostingContributor",
-              "wasmExport": "contribute-posting",
-              "wasiWorld": "axioma:hooks/posting-contributor-sandbox@2.0.0",
+              "handlerSymbol": "waybill_posting_hook",
+              "wasmExport": "on-post",
+              "wasiWorld": "aifina:docs/doc-posting-hook@1.0.0",
               "sha256Wasm": "2d9b2a6abb917f02d65a611427fecedfd5dfa34f8543352aea7657dd87a98843",
               "maxInstructions": 10000000,
               "maxLinearMemoryBytes": 16777216,
@@ -1432,17 +1583,69 @@
       "pages": [
         {
           "irUid": "01963a90-1100-7000-8000-00000000000e",
+          "uiSchemaVersion": "UiSchemaV2",
+          "renderers": [
+            "flutter_native",
+            "react_web"
+          ],
           "route": "/fleet/waybills",
           "layout": "detailSplit",
           "maxNestingDepth": 2,
           "primaryActionCount": 1,
           "slots": [
+            "doc.waybill.header.right",
             "#ext_fields",
             "#plugin_tabs"
+          ],
+          "ui_nodes": [
+            {
+              "component": "AfPage",
+              "props": {
+                "title": "Путевые листы"
+              },
+              "children": [
+                {
+                  "component": "AfDataGrid",
+                  "props": {
+                    "entity": "acme.fleet.waybill"
+                  }
+                }
+              ]
+            }
           ],
           "visibleRules": {
             "winter_coeff": "month(doc.date) in [11,12,1,2,3]"
           }
+        }
+      ],
+      "moduleLinks": [
+        {
+          "target": "docs.sales_invoice",
+          "module_link": {
+            "table": "cst_link_invoice_vehicle",
+            "field": "vehicle_id",
+            "ref": "acme.fleet.vehicle",
+            "required": false
+          },
+          "slot": "doc.sales_invoice.header.right",
+          "ui_nodes": [
+            {
+              "component": "AfCard",
+              "props": {
+                "title": "Транспортное средство"
+              },
+              "children": [
+                {
+                  "component": "AfEntityPicker",
+                  "props": {
+                    "bind": "ext.vehicle_id",
+                    "entity": "acme.fleet.vehicle",
+                    "label": "Автомобиль"
+                  }
+                }
+              ]
+            }
+          ]
         }
       ],
       "scenarios": [

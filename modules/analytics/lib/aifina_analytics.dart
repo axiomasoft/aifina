@@ -1,0 +1,2 @@
+/// AiFina module `analytics`.
+library;

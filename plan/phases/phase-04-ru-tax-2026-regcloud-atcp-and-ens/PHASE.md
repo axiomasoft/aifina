@@ -1,26 +1,39 @@
-# Phase 04 — Налоги РФ 2026+, `Regulatory Cloud` (`.atcp` v2), ТКС и ЕНС `68.90`
+# Phase 04 — Универсальное налоговое ядро (`crates/aifina-tax`), Страновые пакеты (`packs/ru` + `packs/ae`), `Regulatory Cloud` (`.atcp` v2), ТКС и ЕНС `68.90`
+
+> **Архитектурный оверрайд ([`00-ARCHITECTURE-OVERRIDE.md`](../../00-ARCHITECTURE-OVERRIDE.md)):** В AiFina 2.0 100% налогового движка, WASM-алгоритмов и асинхронных коннекторов реализованы в **Unified Rust Core** (`crates/aifina-rs/crates/aifina-tax`, `packs/ru/{atcp,wasm,connector}`, `packs/ae/{atcp,wasm}`, `crates/aifina-rs/crates/aifina-api`, `crates/aifina-rs/crates/aifina-ci`, `crates/aifina-rs/crates/aifina-ctx`) строго по трёхслойной архитектуре из [`specs/v2/02-universal-tax-engine-and-packs.md`](../../specs/v2/02-universal-tax-engine-and-packs.md): `0%` страновой логики в `crates/aifina-tax`, подписанные `.atcp` v2 + Google CEL + `packs/<iso>.wasm` (WASI 0.2 sync с batch prefetch) + Outbox-коннекторы, при сохранении 100% бухгалтерской, налоговой, юридической и криптографической строгости РФ 2026–2029.
 
 > **Фаза дорожной карты:** `Phase 04` (`M1 Core`, карточки `P4.1 .. P4.8`)
 > **Репозиторий исполнения:** `/home/vostrikov/projects/aifina` (`parallel = 1`, `Immutable CANDIDATE_SHA · git merge --ff-only`)
-> **Входной рубеж:** `P3.7` (`Phase 03 GREEN`: 6 примитивов метаданных, Мультикнижный Универсальный Журнал `RSBU + MGMT + MGMT_ELIM`, `SettlementAllocationEngine`, `MonthCloseDAG`, 3-канальный ПБУ 18/02 № 121н, `M1 HR Lite`)
+> **Входной рубеж:** `P3.7` (`Phase 03 GREEN`: `aifina-org`, `aifina-parties`, базовый `aifina-studio` `cst_*`, мультикнижный `aifina-ledger` `RSBU + MGMT + MGMT_ELIM`, `SettlementAllocationEngine`, `MonthCloseDAG`, 3-канальный ПБУ 18/02 № 121н, `M1 HR Lite`)
 > **Выходной рубеж:** `P4.8` + вердикт `Phase GREEN Auditor` (`effort=xhigh` в изолированной `:ro` песочнице `bwrap`) — открывает `P5.4` (эквайринг НДС 22%), `P5.6` (прогноз ДДС с резервом ЕНС) и `P6.1` (УПД `5.03` со строкой `5б` и УКД `5.02`)
-> **Нормативные источники:** [`EXECUTION-ROSTER-AND-ORCHESTRATOR-PROMPT.md`](../../EXECUTION-ROSTER-AND-ORCHESTRATOR-PROMPT.md) · [`02-ru-taxes-2026-fsbu-and-regcloud-atcp.md`](../../domains/02-ru-taxes-2026-fsbu-and-regcloud-atcp.md) · [`04-tax-fsbu-regcloud-and-ens.md`](../../decisions/04-tax-fsbu-regcloud-and-ens.md) (`ADR-025..ADR-032`) · [`03-tax-fsbu-ens-bank-and-edo-tables.md`](../../specs/ddl/03-tax-fsbu-ens-bank-and-edo-tables.md) · [`02-vat-22pct-usn-kudir-declarations-and-ens-flows.md`](../../specs/flows/02-vat-22pct-usn-kudir-declarations-and-ens-flows.md) · [`03-atcp-v2-axioma-ir-and-tks-edo-ports.md`](../../specs/contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md) · [`02-statutory-golden-vectors-and-xsd-ks-harness.md`](../../specs/safety/02-statutory-golden-vectors-and-xsd-ks-harness.md)
+> **Нормативные источники:** [`00-ARCHITECTURE-OVERRIDE.md`](../../00-ARCHITECTURE-OVERRIDE.md) · [`v2/01 Rust ERP SDK`](../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [`v2/02 Universal Tax Engine & Packs`](../../specs/v2/02-universal-tax-engine-and-packs.md) · [`v2/04 Execution Sequence`](../../specs/v2/04-execution-sequence-and-jit-playbook.md) · [`EXECUTION-ROSTER-AND-ORCHESTRATOR-PROMPT.md`](../../EXECUTION-ROSTER-AND-ORCHESTRATOR-PROMPT.md) · [`02-ru-taxes-2026-fsbu-and-regcloud-atcp.md`](../../domains/02-ru-taxes-2026-fsbu-and-regcloud-atcp.md) · [`04-tax-fsbu-regcloud-and-ens.md`](../../decisions/04-tax-fsbu-regcloud-and-ens.md) (`ADR-025..ADR-032`) · [`03-tax-fsbu-ens-bank-and-edo-tables.md`](../../specs/ddl/03-tax-fsbu-ens-bank-and-edo-tables.md) · [`02-vat-22pct-usn-kudir-declarations-and-ens-flows.md`](../../specs/flows/02-vat-22pct-usn-kudir-declarations-and-ens-flows.md) · [`03-atcp-v2-axioma-ir-and-tks-edo-ports.md`](../../specs/contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md) · [`02-statutory-golden-vectors-and-xsd-ks-harness.md`](../../specs/safety/02-statutory-golden-vectors-and-xsd-ks-harness.md)
 
 ---
 
 ## 1. Цель фазы и незыблемые архитектурные инварианты
 
-Цель **Phase 04** — реализовать закон `Rules-as-Data` (`Regulatory Cloud` `.atcp` v2 взамен монолитных обновлений кода 1С), полное налоговое ядро РФ `2026–2029` гг. (`modules/tax-statutory-ru`), подписанный базовый пакет `ru-baseline-2026.atcp` с неизменяемым провенансным корпусом из **`324` эталонных векторов** (`tools/statutory_harness/vectors/`), Clean-Room конвейер `Law Watch Agent` (`apps/regcloud-publisher`), мультиоператорную сдачу отчётности ТКС (`TaxSubmissionPort`) и двухсубсчётный контур Единого налогового счёта (`68.90` + `68.90.R`) с 4-проходной автосверкой по Справкам ФНС `КНД 1160082` и `КНД 1120502`.
+Цель **Phase 04** — построить на 100% юрисдикционно-нейтральное ядро **`crates/aifina-rs/crates/aifina-tax`** (10 канонических таблиц, 7 публичных методов `TaxEngine`, `.atcp` v2, Google CEL, `FILED_LOCKED` WORM-замки, `0` страновых токенов), реализовать полный страновой пакет РФ `2026–2029` в **`packs/ru/{atcp,wasm,connector}`** (подписанный `ru-federal-2026.atcp` + 15 региональных оверлеев, `packs/ru.wasm` поверх `contracts/wit/aifina-tax.wit` с batch prefetch без N+1, Clean-Room конвейер `Law Watch`, мультиоператорная ТКС-сдача через Outbox `TaxSubmissionPort` и `libxml2` в `aifina-parser-sandbox`, трёхсубсчётный контур ЕНС `68.90` / `68.90.R` / `68.90.P` с 4-проходной сверкой), запечатать неизменяемый провенансный корпус из **`324` эталонных векторов** (`tools/statutory_harness/vectors/`) и доказать универсальность ядра обязательным **Golden Parity Gate второго государства `packs/ae` (ОАЭ: VAT 5% 7 эмиратов + RCM + Corporate Tax 0%/9% + SBR 3M AED)** на одном инстансе `aifina-tax` при `0` изменённых байтах ядра.
 
-### Железные инварианты фазы (`D6-2` и `D6-5 Hard Stop` при любом нарушении)
+### Железные инварианты фазы (`D6-2`, `L03` и `D6-5 Hard Stop` при любом нарушении)
 
-1. **`AxiomaNoTaxLiterals` и пиннинг `D58` (`0` ставок в коде):** в коде Dart и Rust физически запрещены числовые и строковые налоговые константы (`22%`, `22/122`, `20 млн ₽`, `272.5 млн ₽`, `490.5 млн ₽`, `25%`, `27 093 ₽`, `2 979 000 ₽`, 20-значные КБК, КВО `01..61`, `'2029-12-31'`). 100% ставок, шкал, календарей, XSD и КС загружаются из `.atcp` v2 и пиннингуются ссылкой `rule_version_id` в `tax_calculation_id` каждой проводки.
-2. **Инвариант `P9` (`Zero Executable Code in .atcp`) и `INV-REGC-9` (Этика суверенитета):** потоковый `BoundedZipReader` отвергает любой исполняемый байткод/скрипт/WASM/внешний `xs:import`/XXE; вычислитель `KsRuleAst` (`AxfExpr` + 5 конечных операторов, глубина `<= 24`) гарантированно завершается за `O(N)`. При установке пакета встроенные `golden_tests` прогоняются внутри `SAVEPOINT sp_atcp_golden` (`F05`). Истечение подписки Плоскости B никогда не отключает уже установленные пакеты (`exported_stale_pack`).
-3. **Исключительное право записи в корпус `324` векторов (`D6-2 Lock`):** **ТОЛЬКО карточка `P4.5`** имеет право создавать и запечатывать `tools/statutory_harness/vectors/**` и `tools/statutory_harness/vectors.lock.json`. Во всех остальных карточках фазы (`P4.1..P4.4`, `P4.6..P4.8`) запись в `tools/statutory_harness/vectors/**` категорически запрещена (`EXIT 42 ERR_STATUTORY_CORPUS_TAMPERED`).
-4. **НДС 22% (425-ФЗ) и строка `5б` ПП РФ № 26:** безукоризненное формирование строки `5б` УПД `5.03` (`СопрДокФХЖ` `АСЧФ`), граф `7а`, `11а`, `14а`, `17а` Книг № 1137, всех 4 переходных сценариев `2025 (20%) <-> 2026 (22%)`, запрета частичного дробления вычета ОС/НМА (`19.01/19.02`), правила 5% ст. 170 НК РФ в `ppm` (`50_000 ppm`) и обязанностей налогового агента ст. 161 / 174.2 НК РФ.
-5. **Инвариант `USN-MON-04` (Коммутативная решётка КУДиР УСН 15% и асимметрия 228-ФЗ vs ПСН):** порог освобождения от НДС ст. 145 НК на УСН заморожен 228-ФЗ на `20 млн ₽` (`2026–2029`), тогда как кросс-лимит ПСН по п. 6 ст. 346.45 НК РФ снижается `20М -> 15М -> 10М`! Партионная решётка КУДиР УСН 15% коммутативна в `BigInt` (`P_k * Q_rec <= G_tot * S_k`), не требует перепроведений при вводе задним числом и выводит стоимость товара (`пп. 23`) и невозмещаемый входной НДС (`пп. 8`) двумя раздельными строками Графы 5.
-6. **Лицензионный периметр ПП РФ № 313 и `INV-ASSIST-1`:** в `Cloud SaaS` сервер формирует открытый XML (`windows-1251`, валидированный офлайн в `crates/aifina-rs/crates/aifina-xml-xsd`) и дайджест ГОСТ Р 34.11-2012, никогда не касаясь закрытых ключей клиентов; способность `tax.return.submit` помечена `ai_forbidden = true`; требования ФНС `КНД 1165050` ставятся на сторожевые таймеры `6 + 5` рабочих дней.
-7. **Двухсубсчётная сходимость ЕНС (`68.90` + `68.90.R`):** перенос налогов на `68.90` идёт строго на дату срока уплаты НК РФ (НДС — по `1/3`, травматизм СФР `69.11` изолирован от `68.90`), резервы предстоящих платежей обособлены на `68.90.R`, а 4-проходная автосверка `EnsReconciliationEngine` формирует проекты исправлений без автомутации Главной книги.
+1. **Универсальность `crates/aifina-tax` (`aifina-ci` `L03` Country-Token Ban & `D58`):**
+   - В `crates/aifina-rs/crates/aifina-tax/src/**` физически запрещены любые страновые токены (`(?i)\b(fns|knd|oktmo|kbk|usn|osno|ausn|psn|kudir|ens|ndfl|fsbu|pbu|76\.av|68\.90)\b`, кириллица `ФНС|КНД|УСН|ОСНО|КУДиР|ЕНС|76\.АВ`, 20-значные КБК `^\d{20}$`, захардкоженные ставки `22/122|5/105|7/107`).
+   - В `packs/ru/wasm/src/**` и `packs/ru/connector/src/**` также действует `AxiomaNoTaxLiterals`: ставки, лимиты (`20М`, `272.5М`, `490.5М`, `15М`, `10М`, `60М`), КБК, КВО `01..61` и переходные даты читаются строго из подписанного `.atcp` v2 и криптографически привязываются полями `pack_sha256` и `rule_snapshot_hash` в `tax_event` и `tax_period_lock`.
+   - Деньги — строго `i64` minor units (`{"currency":"RUB","minor":"1250050"}` на всех JSON/JCS швах, `0` `f32`/`f64`); ставки — рациональные `RationalRate { num: i64, den: i64 }` (`den > 0`) + **явный `RoundingMode` (без `Default`!)**; первичные ключи — `PrefixedUlid` (`ten_`, `org_`, `pty_`, `usr_`, `acc_`, `jrn_`, `doc_`, `tax_`, `cmd_`).
+2. **Инвариант `P9` (`Zero Executable Code in .atcp`), WASI 0.2 Batch Prefetch и `INV-REGC-9`:**
+   - Внутри архивов `.atcp` v2 запрещены любой исполняемый код, внутренние `tuf/*.json`, симлинки, `..`, `<!DOCTYPE`/`<!ENTITY` и сетевые `xs:import`; страновые алгоритмы `packs/<iso>.wasm` верифицируются по `wasm_module_sha256` и запускаются строго в `aifina-wasm-host` (`Wasmtime =51.0.1` + `wasmtime-wasi =51.0.1` `p2` ONLY, `BatchEngine` `64 MiB`, `Fuel + Mem + Epoch`, **batch prefetch без N+1 коллбэков**).
+   - Вычислитель правил и контрольных соотношений на **Google CEL** (`cel = "=0.16.1"`, глубина `<= 24`, без сайд-эффектов) гарантированно завершается за `O(N)`. При установке пакета встроенные `golden_tests` прогоняются внутри `SAVEPOINT sp_atcp_golden` (`F05`). Истечение подписки Плоскости B никогда не отключает установленные пакеты (`exported_stale_pack = true`).
+3. **Исключительное право записи в корпус `324` векторов (`D6-2 Lock`) и паритет `packs/ae`:**
+   - **ТОЛЬКО карточка `P4.5`** имеет право создавать и запечатывать `tools/statutory_harness/vectors/**` и `tools/statutory_harness/vectors.lock.json`, а также собирать эталонный пакет второго государства **`packs/ae`**. Во всех остальных карточках (`P4.1..P4.4`, `P4.6..P4.8`) запись в `tools/statutory_harness/vectors/**` категорически запрещена (`EXIT 42 ERR_STATUTORY_CORPUS_TAMPERED`).
+4. **НДС 22% (425-ФЗ), строка `5б` ПП РФ № 26 и раздельный учёт 5% (`packs/ru`):**
+   - Строка `5б` УПД `5.03` (`СопрДокФХЖ` `АСЧФ`), графы `7а`, `11а`, `14а`, `17а` Книг № 1137, все 4 переходных сценария `2025 (20%) <-> 2026 (22%)`, запрет частичного дробления вычета ОС/НМА (`19.01`/`19.02`), правило 5% ст. 170 НК РФ в `ppm` (`50_000 ppm`) в `packs/ru.wasm` и обязанности налогового агента ст. 161 / 174.2 НК РФ.
+5. **Инвариант `USN-MON-04`, предохранитель онбординга 20М (228-ФЗ) и категорийный КУДиР (`packs/ru`):**
+   - `provision_filing_unit` принудительно проверяет eligibility: при обороте `< 20 млн ₽` освобождение от НДС на УСН автоматически активно (запрещено без подтверждённого превышения включать «УСН 15% + НДС 5%/7%»). Порог НДС УСН заморожен 228-ФЗ на `20 млн ₽` (`2026–2029`), тогда как кросс-лимит ПСН по п. 6 ст. 346.45 НК РФ снижается `20М -> 15М -> 10М`.
+   - Решётка КУДиР УСН 15% применяется **категорийно** (товары для перепродажи — коммутативная 3-условная решётка в `i128` с двумя строками Графы 5 `GOODS_COST_PP23` + `INPUT_VAT_PP8`; услуги/материалы — 2-условный предикат из `.atcp`; ОС — график 50%/30%/20% для СПИ 3–15 лет).
+6. **Лицензионный периметр ПП РФ № 313, `HumanActorProof`, `aifina-parser-sandbox` и `INV-NO-IO-IN-TX`:**
+   - В `Cloud SaaS` сервер формирует открытый XML (`windows-1251`, офлайн-валидация через тонкую обёртку `<= 200 LOC` `libxml2` в `crates/aifina-rs/crates/aifina-parser-sandbox` + shadow CI `uppsala`) и дайджест ГОСТ Р 34.11-2012, никогда не касаясь закрытых ключей клиентов; `TaxSubmissionPort::submit_signed_container` требует `&HumanActorProof` и защищён `tax.return.submit` (`ai_forbidden = true`); весь ТКС/ЭДО/ЦПРР транспорт работает асинхронно через `OutboxPort` вне DB-транзакций; требования `КНД 1165050` ставятся на таймеры `6 + 5 / 10` р.д.
+7. **Трёхсубсчётная сходимость ЕНС (`68.90` + `68.90.R` + `68.90.P`):**
+   - Алгоритмы 7 очередей FIFO (п. 8 ст. 45), пропорционального сплита (п. 10) и 3-ступенчатых пеней (`1/300 -> 1/150 -> 1/300`) исполняются в чистом `packs/ru.wasm`, а `packs/ru/connector` выполняет асинхронные ИОН-запросы `КНД 1166101` и 4-проходную сверку `КНД 1160082` + `КНД 1120502` с `0` автомутаций Главной книги (`aifina-ledger`).
 
 ---
 
@@ -28,15 +41,15 @@
 
 ```mermaid
 flowchart LR
-    P3_7["P3.7 (Phase 03 Exit: MonthCloseDAG & PBU 18/02)"]
-    P4_1["P4.1: Загрузчик .atcp v2 (P9), KsRuleAst и SAVEPOINT dry-run"]
-    P4_2["P4.2: НДС 22% (425-ФЗ), строка 5б ПП № 26, переход 25/26 и 5% ppm"]
-    P4_3["P4.3: УСН 20М (228-ФЗ), 5%/7% и коммутативная решётка КУДиР USN-MON-04"]
-    P4_4["P4.4: ОСНО 25% (8%+17%, убытки <=50%), АУСН 8%/20%, ПСН и Турналог"]
-    P4_5["P4.5: Сборка ru-baseline-2026.atcp и корпуса 324 эталонных векторов"]
-    P4_6["P4.6: Law Watch Agent (6 госканалов) + Adversarial Verifier + 500-Polygon"]
-    P4_7["P4.7: TaxSubmissionPort (Astral/Kontur/PDF417), XSD 5.12 и таймеры 6+5 р.д."]
-    P4_8["P4.8: ЕНС (68.90 + 68.90.R), уведомления 1110355 и 4-проходная сверка 1160082"]
+    P3_7["P3.7 (Phase 03 Exit: aifina-ledger, MonthCloseDAG & PBU 18/02)"]
+    P4_1["P4.1: Universal crates/aifina-tax (10 tables, 7 methods, CEL, .atcp v2, WIT, CI ban)"]
+    P4_2["P4.2: packs/ru VAT 22% (425-FZ), PP 26 line 5b, 2025<->2026 & Art.170 5% ppm (WASM)"]
+    P4_3["P4.3: packs/ru USN 20M (228-FZ) + Eligibility Guard, 5%/7% & Category KUDiR Lattice"]
+    P4_4["P4.4: packs/ru OSNO 25% + PBU 18/02 121n, AUSN, PSN (20M->15M->10M) & Tourist Tax"]
+    P4_5["P4.5: packs/ru baseline .atcp + 324 Golden Vectors (D6-2) + packs/ae Golden Parity Gate"]
+    P4_6["P4.6: Clean-Room LawWatch (6 Gov Sources), AmendmentProposal, 500-Polygon & Air-Gap"]
+    P4_7["P4.7: Outbox TaxSubmissionPort (Astral/Kontur/PDF417), libxml2 Sandbox XSD & 6+5/10 wd"]
+    P4_8["P4.8: ENS 68.90/R/P (packs/ru.wasm 7-queue FIFO + 3-tier penalties) & 4-Pass Reconciler"]
     AUD["Phase 04 GREEN Auditor (xhigh :ro)"]
 
     P3_7 --> P4_1
@@ -59,7 +72,7 @@ flowchart LR
 
 ## 3. Сводная матрица карточек Phase 04 (`ADR-075`)
 
-В P4.1 передайте схему и минимальный подписанный пакет в loader. Для расчётных карточек входом служат датированные версии правил и эталонные суммы. В P4.5 Hydrogen комплектует корпус из 324 векторов по 12 семействам, фиксирует происхождение каждого ожидаемого результата и показывает отрицательный контроль. P4.6 получает квалифицированный digest.
+В `P4.1` строится полностью страново-нейтральный `crates/aifina-tax` с 10 таблицами, 7 методами `TaxEngine`, Google CEL, `.atcp` v2 и WIT-контрактом. В `P4.2..P4.4` правила РФ 2026–2029 выносятся строго в `packs/ru/{atcp,wasm,connector}`. В `P4.5` формируются `ru-federal-2026.atcp`, корпус `324` провенансных векторов и обязательный **второй страновой пакет `packs/ae`** (ОАЭ) для Golden Parity Gate. В `P4.6..P4.8` строятся Clean-Room LawWatch с битемпоральным `AmendmentProposal`, асинхронный Outbox `TaxSubmissionPort` (ТКС + `libxml2` в `aifina-parser-sandbox`) и ЕНС `68.90` (`packs/ru.wasm` + 4-проходный реконсилятор).
 
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
@@ -76,32 +89,57 @@ flowchart LR
 
 ## 4. Критерий приёмки `Phase GREEN Auditor` (после слияния `P4.8`)
 
-После `git merge --ff-only` карточки `P4.8` Супервизор запускает свежего не-авторского **`Phase GREEN Auditor` (`effort=xhigh`)** в ядерной `:ro` песочнице `bwrap`. Фаза `Phase 04` признаётся **`GREEN`** при одновременном выполнении всех 8 критериев:
+После `git merge --ff-only` карточки `P4.8` Супервизор запускает свежего не-авторского **`Phase GREEN Auditor` (`effort=xhigh`)** в ядерной `:ro` песочнице `bwrap`. Фаза `Phase 04` признаётся **`GREEN`** при одновременном выполнении всех 9 критериев:
 
 1. **Квитанции кросс-провайдерного ревью (`ADR-075`):** все 8 задач `P4.1..P4.8` имеют подтверждённые квитанции от кросс-провайдерных ревьюеров (`executor != reviewer`), `round3 == 0`.
-2. **Негативный `Canary Gate (17/17)` и чистота `AxiomaNoTaxLiterals`:** срабатывают все 17 фикстур `axioma_lints`, а в `modules/tax-statutory-ru/lib/` и `apps/regcloud-publisher/lib/` `0` захардкоженных налоговых ставок, лимитов, КБК и переходных дат.
-3. **Замок провенансного корпуса `324` векторов (`D6-2`):** `verify_corpus_lock.dart` подтверждает Merkle-корень и пофайловые SHA-256 всех `324` векторов в `12` семействах `tools/statutory_harness/vectors/` и заполненность `legal_provenance` в каждом файле; коммиты `P4.6..P4.8` имеют `0` диффов в `tools/statutory_harness/vectors/**`.
-4. **Офлайн-валидация XSD и КС (`crates/aifina-rs/crates/aifina-xml-xsd` + `KsRuleAst`):** генератор деклараций проходит `100%` офлайн-проверок XSD (`windows-1251`, `0` внешних сетевых импортов) и `KsRuleAst` по форматам НДС `1151001` v5.12 (вкл. `NO_NDS.81`/`91`), УСН `1152017` v5.08/5.09, Прибыль `1151006` v5.13/5.14, Турналог `1153008` и Уведомление ЕНП `1110355` v5.03.
-5. **Сквозные потоки `E2E-07 .. E2E-12` на двух СУБД (`T01..T14`, `skipped == 0`):** все потоки НДС 22% со строкой `5б`, решётки КУДиР УСН 15% (`3! = 6` и `24` перестановки), ОСНО/АУСН/ПСН, сдачи ТКС и 4-проходной сверки ЕНС проходят идентично на `SQLite 3 STRICT WAL` и `PostgreSQL 19.0`.
-6. **Парный `FORCE RLS` (`14/14`) и хаос-откат `F05`:** `rls_mutation_suite.dart` убивает все 14 мутантов на всех таблицах `tax_*`, `ens_*`, `regcloud_*`; инжекция сбоя в `RegulatoryClient.apply()` откатывает `SAVEPOINT sp_atcp_golden` без повреждения действующих правил.
-7. **Мутационная стойкость налоговой математики (`>= 90.0%`):** `mutation_runner.dart` на `modules/tax-statutory-ru` подтверждает `Mutation Kill Score >= 90.0%` и линейное покрытие `H10 >= 90.0%`.
-8. **Свежесть индекса `tools/ctx/`:** `dart run tools/ctx/bin/ctx.dart verify-freshness` завершается с `EXIT 0`.
+2. **Негативный `Canary Gate` (`EXIT 11`), чистота `crates/aifina-tax` (`L03`) и `AxiomaNoTaxLiterals`:** `aifina-ci canary` ловит `100%` фикстур за `< 10 с`; в `crates/aifina-rs/crates/aifina-tax/src/**` `0` страновых токенов; в `packs/ru/{wasm,connector}/src/**` `0` захардкоженных налоговых ставок, лимитов, КБК и переходных дат; `cargo fmt --check` и `cargo clippy --all-targets -- -D warnings` зелёные.
+3. **Замок провенансного корпуса `324` векторов (`D6-2`):** `aifina-ci verify-corpus-lock` подтверждает Merkle-корень и пофайловые SHA-256 всех `324` векторов в `12` семействах `tools/statutory_harness/vectors/`, непустой `legal_provenance` и `act.date <= pack.published_at`; коммиты `P4.6..P4.8` имеют `0` диффов в `tools/statutory_harness/vectors/**`.
+4. **Golden Parity Gate второго государства (`packs/ae` + `packs/ru`):** сквозной тест холдинга `RU + AE` (ОАЭ VAT 5% 7 эмиратов + RCM + Corporate Tax 0%/9% + SBR 3M AED) проходит на одном инстансе `aifina-tax` на SQLite `STRICT` и PG 19 `FORCE RLS` при `0` изменённых байтах `crates/aifina-tax` и `0` копеек дрейфа RU-векторов.
+5. **Офлайн-валидация XSD (`libxml2` в `aifina-parser-sandbox` + shadow `uppsala`) и Google CEL КС:** генератор деклараций в `packs/ru.wasm` проходит `100%` офлайн-проверок XSD (`windows-1251`, `XML_PARSE_NONET`, `0` DTD/NOENT) и CEL КС по форматам НДС `1151001` v5.12 (`NO_NDS.81`/`91`), УСН `1152017` v5.08/5.09, Прибыль `1151006` v5.13/5.14, Турналог `1153008`, `ON_OTTRNDS` v5.04 и Уведомление ЕНП `1110355` v5.03.
+6. **Сквозные потоки `E2E-07 .. E2E-12` на двух СУБД (`T01..T14`, `skipped == 0`):** все потоки НДС 22% со строкой `5б`, категорийной решётки КУДиР УСН 15% (`3! = 6` и `24` перестановки) с предохранителем онбординга `20М`, ОСНО/АУСН/ПСН/Турналога, сдачи ТКС и 4-проходной сверки ЕНС проходят идентично на `SQLite 3.54+ STRICT` (`sqlite3mc 2.7.1`) и `PostgreSQL 19.0 FORCE RLS`.
+7. **Парный `FORCE RLS` (`14/14`), `FILED_LOCKED` и хаос-откат `F05`:** RLS-мутационный сьют убивает `14/14` мутантов на всех таблицах `tax_*`, `ru_*`, `regcloud_*`; триггер `trg_tax_ledger_block_locked` блокирует запись в `FILED_LOCKED`; инжекция сбоя в `install_pack` откатывает `SAVEPOINT sp_atcp_golden` без повреждения действующих правил.
+8. **Мутационная стойкость налоговой математики (`>= 90.0%`):** `cargo mutants` на `aifina-tax` и `packs/ru/wasm` подтверждает `Mutation Kill Score >= 90.0%`.
+9. **Свежесть AST-индекса `aifina-ctx` и `aifina-gate.sh`:** `aifina-ctx verify-freshness` и `tools/bin/aifina-gate.sh full` завершаются с `EXIT 0`.
 
 Порог `first_pass >= 85%` служит ориентиром для настройки следующих назначений. Супервизор записывает фактическую долю по всем закрытым карточкам фазы в `${AIFINA_SUPERVISOR_STATE_DIR}/plan-retrospective-log.jsonl`. Статус GREEN определяется квитанциями и выполнением проверок качества.
 
 ### Повторная проверка на итоговом коммите фазы
 
-Супервизор выполняет блок из корня отдельного чистого worktree итогового `CANDIDATE_SHA` с тестовыми SQLite и PostgreSQL. В пакет для read-only аудитора входят SHA, вывод команд, коды возврата и доказательства по перечисленным выше условиям. Аудитор сверяет их с квитанциями карточек.
+Супервизор выполняет блок из корня отдельного чистого worktree итогового `CANDIDATE_SHA` с тестовыми SQLite и PostgreSQL 19. В пакет для read-only аудитора входят SHA, вывод команд, коды возврата и доказательства по перечисленным выше условиям. Аудитор сверяет их с квитанциями карточек.
 
 ```bash
+#!/usr/bin/env bash
 set -euo pipefail
+
+REPO_DIR="${AIFINA_REPO_DIR:?Укажите путь к worktree кандидата}"
+MANIFEST="$REPO_DIR/crates/aifina-rs/Cargo.toml"
+cd "$REPO_DIR"
+
 test "$(git rev-parse --verify HEAD)" = "${CANDIDATE_SHA:?Укажите итоговый SHA фазы}"
 test -z "$(git status --porcelain)"
-dart run tools/gates/canary_lint_gate.dart --expect=17
-dart run tools/ctx/bin/ctx.dart verify-freshness
-dart run tools/gates/verify_corpus_lock.dart --manifest=tools/statutory_harness/vectors.lock.json --expect-total=324
-dart run tools/statutory_harness/bin/run_statutory_gate.dart --up-to-phase=P04 --dbs=sqlite,pg
-dart run tools/gates/run_tests_zero_skip.dart --packages=modules/tax-statutory-ru,apps/regcloud-publisher --tags=sqlite,pg,property
-dart run tools/gates/mutation_runner.dart --package=modules/tax-statutory-ru --min-kill-score=90.0
-dart run tools/gates/rls_mutation_suite.dart --expect-killed=14
+
+# 1. Форматирование, Clippy (-D warnings), Canary Gate и чистота crates/aifina-tax (L03)
+cargo fmt --manifest-path "$MANIFEST" --all -- --check
+cargo clippy --manifest-path "$MANIFEST" --workspace --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p aifina-ci -- canary --expect-file tools/ci_canary_fixtures/expected_canary_hits.json
+cargo run --manifest-path "$MANIFEST" -p aifina-ci -- lint --check-country-ban crates/aifina-rs/crates/aifina-tax/src
+cargo run --manifest-path "$MANIFEST" -p aifina-ctx -- verify-freshness
+
+# 2. Замок корпуса 324 векторов (D6-2) + Statutory Golden Gate (RU P04 + AE Parity Gate)
+cargo run --manifest-path "$MANIFEST" -p aifina-ci -- verify-corpus-lock \
+  --manifest tools/statutory_harness/vectors.lock.json --expect-total 324
+cargo run --manifest-path "$MANIFEST" -p aifina-ci -- statutory-gate \
+  --up-to-phase P04 --dbs sqlite,pg --offline-xsd
+cargo test --manifest-path "$MANIFEST" -p aifina-ci --test holding_ru_ae_golden_parity
+
+# 3. Zero-Skip тесты (SQLite STRICT + PG 19 + proptest), RLS 14/14 и Mutation >= 90.0%
+cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip \
+  --packages aifina-tax,aifina-pack-ru-connector,aifina-api
+cargo test --manifest-path "$MANIFEST" -p aifina-store-pg --test rls_mutation_suite -- --nocapture
+cargo mutants --manifest-path "$MANIFEST" -p aifina-tax --minimum-pass-rate 90.0
+cargo mutants --manifest-path "$REPO_DIR/packs/ru/wasm/Cargo.toml" --minimum-pass-rate 90.0
+
+# 4. Единый гейт монорепозитория
+AIFINA_GATE_CARD="P4.8" AIFINA_PLAN_DIR="${AIFINA_PLAN_DIR:-$REPO_DIR/plan}" \
+  "$REPO_DIR/tools/bin/aifina-gate.sh" full
 ```

@@ -1,0 +1,2 @@
+/// AiFina module `studio`.
+library;

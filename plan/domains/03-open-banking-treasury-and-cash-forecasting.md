@@ -1,47 +1,49 @@
 # Домен 03: Открытый банкинг РФ, расчёты 58н, сверка эквайринга/СБП/BNPL, Казначейство и квантильный прогноз ДДС
 
+> **Архитектурный фундамент 2.0:** [00-ARCHITECTURE-OVERRIDE.md](../00-ARCHITECTURE-OVERRIDE.md), [01-rust-erp-sdk-structure-naming-and-pins.md](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md).
 > **Кластер решений:** `ADR-037 .. ADR-040` (см. [05-edo-ukep-archive-and-bank-treasury.md](../decisions/05-edo-ukep-archive-and-bank-treasury.md), [01-platform-stack-rust-and-3-contours.md](../decisions/01-platform-stack-rust-and-3-contours.md), [DECISIONS.md](../DECISIONS.md))
 > **Связанные спецификации:** [S01-database-schema-parity-and-rls-matrix.md](../specs/S01-database-schema-parity-and-rls-matrix.md), [03-tax-fsbu-ens-bank-and-edo-tables.md](../specs/ddl/03-tax-fsbu-ens-bank-and-edo-tables.md), [03-bank-sbp-acquiring-edo-upd503-and-1c-migration.md](../specs/flows/03-bank-sbp-acquiring-edo-upd503-and-1c-migration.md), [03-atcp-v2-axioma-ir-and-tks-edo-ports.md](../specs/contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md), [01-abilities-roles-and-active-persona-matrix.md](../specs/access/01-abilities-roles-and-active-persona-matrix.md), [02-sod-rules-is-sensitive-and-partner-conveyor.md](../specs/access/02-sod-rules-is-sensitive-and-partner-conveyor.md), [01-formal-accounting-and-tax-invariants.md](../specs/safety/01-formal-accounting-and-tax-invariants.md)
 > **Закрываемые развилки и коллизии:** `DF-02`, `C-01`, `C-09`, `C-15`, `INV-NO-IO-IN-TX`, `Money Execution Ban`.
 
 ---
 
-## 1. Владение модулей, топология 3 контуров и реестр таблиц домена
+## 1. Владение крейтов, топология 3 контуров и реестр таблиц домена
 
-### 1.1. Границы ответственности пакетов (`erp-sdk`, `axioma_bank`, `aifina-rs`, `Proxyma`)
+### 1.1. Границы ответственности (`aifina-treasury`, `packs/ru/connector/bank/`, `aifina-ports`, `Proxyma`)
 
-Домен открытого банкинга, эквайрингового клиринга, корпоративного казначейства и прогнозирования ликвидности спроектирован по топологии **Федеративного Гибрида (`ADR-001`, `ADR-002`)**: 100% бухгалтерской, налоговой, казначейской и проверочной логики принадлежит Dart-ядру (`^3.13.0`), а криптотранспорт ГОСТ TLS/mTLS, парсинг банковских форматов и сетевое квотирование изолированы за чистыми портами `packages/aifina_ports` без единой ветки `if (isCloud)` в доменном коде.
+Домен открытого банкинга, эквайрингового клиринга, корпоративного казначейства и прогнозирования ликвидности исполняется в **Unified Rust Core** (`Edition 2024`, `rustc >= 1.99.1`, `#![forbid(unsafe_code)]` в доменных крейтах, `0%` серверного Dart): юрисдикционно-независимое казначейство живёт в **`crates/aifina-treasury`**, российские банковские коннекторы и валидатор 58н/762-П — в **`packs/ru/connector/bank/`**, а криптотранспорт ГОСТ TLS/mTLS, парсинг банковских файлов (`aifina-parser-sandbox`) и сетевое квотирование изолированы за чистыми Rust-портами **`crates/aifina-ports`** без единой ветки `if is_cloud` в доменном коде.
 
-| Контур / Пакет | Статус | Зона владения и живые точки сцепки |
+| Контур / Крейт / Пакет | Слой DAG AiFina 2.0 | Зона владения и живые точки сцепки |
 |---|---|---|
-| `packages/axioma_bank` (`modules/bank-treasury`) | `[NEW]` | Доменное ядро банк-клиента и казначейства на `Dart ^3.13.0`: адаптеры Топ-6 банков РФ и ЦБ ФАПИ за `BankConnectorPort`, 4-уровневый `StatementDedup`, `DailyBalanceReconciler`, генератор и валидатор поручений 762-П / 58н `PaymentOrderValidator`, двухпроходный `AcquiringReconciliationEngine` (`57.03`), `L2RuleEngine`, казначейский автомат `PaymentRequestService`, матричный Платёжный календарь, `TaxPiggyBankService`, `ARCollectionScorer` и `CashGapForecastEngine` (`P10 / P50 / P90`). |
-| `packages/aifina_ports` (`BankConnectorPort`, `EgressPort`, `TabularParserPort`) | `[NEW]` | Чистые интерфейсы без платформенных зависимостей (`AxiomaContractsIsolated`): контракт чтения выписок, отправки безподписных черновиков с `HumanActorProof`, регистрации динамических QR СБП и загрузки послиповых реестров эквайринга/BNPL. |
-| `apps/aifina-server` (`Relic ^2.0.1`) | `[NEW]` | HTTP/WS-хост (`relic_core` + `relic_io` / `relic_native`, AOT `dart build cli`): приём подписанных вебхуков банков `/api/v1/webhooks/bank/{provider}`, исполнение фоновых воркеров `BankSyncWorker` через `DurableJobStorage` с защитой от split-brain на `RuntimeAuthority` (`sync_authority`) и экспозиция казначейских команд в REST ([01-rest-openapi-v1-and-relic-wire-envelope.md](../specs/contracts/01-rest-openapi-v1-and-relic-wire-envelope.md)) и Stateless MCP `2026-07-28` ([S03-contracts-rest-wire-mcp-atcp-and-finbridge.md](../specs/S03-contracts-rest-wire-mcp-atcp-and-finbridge.md)). |
-| `crates/aifina-rs/crates/aifina-xml-xsd` (`Rust 1.99.1`, Edition 2024) | `[NEW]` | Высокоскоростной детерминированный парсер и генератор `1CClientBankExchange v1.02 / v1.03` (`kl_to_1c.txt`, `1c_to_kl.txt`) с байтовой автодетекцией кодировки до чтения строк, двусторонний потоковый кодек `ISO 20022` (`camt.053.001.*`, `camt.054`, `pain.001.001.09` на `quick-xml = "0.37"` + `encoding_rs = "0.8"`) и разбор нестандартных `.xlsx/.xls/.csv` на `calamine = "=0.26.1"` (`128 MiB` лимит против Zip-bomb). Подключается через `aifina-ffi` (`@Native` в рабочем `Isolate`) на Desktop/On-Prem и через `aifina-sidecar` (`axum 0.8` + `bwrap --unshare-net --tmpfs /run`) в Cloud SaaS. |
-| `packages/erp-sdk` (`axioma_finance`, `axioma_tax`, `axioma_authz`, `axioma_data`, `axioma_regcontent`, `axioma_agentools`) | `[EXISTING SDK]` | Иммутабельная Главная книга `fin_journal_entry` / `fin_journal_line` (`ΣДт == ΣКт` в `int64`), `PeriodCloseService`, справочники `party_party` / `party_identifier` / `ref_exchange_rate` (`rate_nano`) / `ref_production_calendar`, налоговые накопители `tax_payer_state` и пакеты `.atcp` (`ContentPackService`), движок прав `Pdp` (`2 мкс`, `ai_forbidden`, `authz_sod_rule`, `authz_approval`), идемпотентность `CommandStore` (`cmd_receipt`) и оркестратор ИИ `ConfirmationService`. |
-| `packages/proxyma` (`32` таблицы `pxm_*`) + ГОСТ-сайдкар | `[EXISTING SDK]` + `[UPSTREAM PR]` | Управляемый внешний HTTP-egress и приёмник вебхуков: терминация двустороннего mTLS RSA и ГОСТ Р 34.10-2012 на сертификатах НУЦ Минцифры / УЦ НСПК, хранение и ротация OAuth2-токенов в `SecretRef` (`AES-256-GCM`), квотирование GCRA в разрезе `(provider_code, org_id)`, circuit breaker, SSRF IP-pinning. В `Phase 00` расширяется модулями `pxm_webhook_verifier` (ГОСТ JWS + JWK RS256) и `DraftOnlyPayloadGuard` (вырезание подписей и блокировка `/sign`), см. [S05-formal-invariants-golden-tax-and-upstream-prs.md](../specs/S05-formal-invariants-golden-tax-and-upstream-prs.md). |
-| `packages/agenthub` + `billium_contracts` + `FlexCRM` + `AiResto` | `[EXISTING SDK]` | Изолированный разбор внешних реестров эквайринга/маркетплейсов (`agenthub-sandbox` `bwrap`), приём платёжных фактов `cash_in` / `cash_out` (`billium/packages/contracts-dart`), синхронизация оплат счетов сделок `aifina.deal.invoices` (`FlexCRM`) и закрытых кассовых смен `shift.closed` / `payment.closed` (`AiResto` через `axioma_sync`). |
+| `crates/aifina-treasury` (`#![forbid(unsafe_code)]`) | Уровень 4 Core SDK | Юрисдикционно-независимое ядро казначейства: 4-уровневый `StatementDedup`, `DailyBalanceReconciler`, двухпроходный `AcquiringReconciliationEngine` (`57.03`), `L2RuleEngine`, казначейский автомат `PaymentRequestService`, матричный Платёжный календарь, `TaxPiggyBankService`, `ARCollectionScorer` и `CashGapForecastEngine` (`P10 / P50 / P90`). |
+| `packs/ru/connector/bank/` | Уровень 8 Country Pack (`packs/ru`) | Адаптеры Топ-6 банков РФ и ЦБ ФАПИ (`TOCHKA`, `TBANK`, `ALFA`, `MODULBANK`, `SBER`, `VTB`, `CBR_OPENAPI`) за `BankConnectorPort`, генератор и валидатор поручений 762-П / 58н `PaymentOrderValidator` (правила из `ru.atcp`), динамические QR СБП / Цифровой рубль (`55.09`) и асинхронные Outbox-воркеры `BankSyncWorker`. |
+| `crates/aifina-ports` (`BankConnectorPort`, `EgressPort`, `TabularParserPort`) | Уровень 1 (`0` `axum`/`sqlx`/`rusqlite`/`tokio`) | Чистые Rust-трейты: контракт чтения выписок, отправки безподписных черновиков строго с **`HumanActorProof`** (**`0` авто-списаний / auto-debit методов!**), регистрации динамических QR СБП и загрузки послиповых реестров эквайринга/BNPL. |
+| `crates/aifina-api` + `crates/aifina-server` (`Axum 0.8` + `utoipa 6` + `rmcp >= 3.12.1` без `chrono`) | Уровень 8 Server Host | Единый Rust HTTP/WS/MCP хост: приём подписанных вебхуков банков `/api/v1/webhooks/bank/{provider}`, исполнение фоновых воркеров `BankSyncWorker` через Outbox / `DurableJobStorage` с защитой от split-brain на `RuntimeAuthority` (`sync_authority`) и экспозиция казначейских команд в OpenAPI 3.1 ([01-rest-openapi-v1-and-relic-wire-envelope.md](../specs/contracts/01-rest-openapi-v1-and-relic-wire-envelope.md)) и Stateless MCP `2026-07-28` ([S03-contracts-rest-wire-mcp-atcp-and-finbridge.md](../specs/S03-contracts-rest-wire-mcp-atcp-and-finbridge.md)). |
+| `crates/aifina-xml-xsd` + `crates/aifina-parser-sandbox` | Слой 1 Инфраструктура | Потоковый парсер и генератор `1CClientBankExchange v1.02 / v1.03` (`kl_to_1c.txt`, `1c_to_kl.txt`) с байтовой автодетекцией кодировки, кодек `ISO 20022` (`camt.053.001.*`, `camt.054`, `pain.001.001.09` на `quick-xml >= 0.41.0` + `encoding_rs 0.8`) и разбор нестандартных `.xlsx/.xls/.csv` на **`calamine >= 0.39.0`** (`128 MiB` лимит против Zip-bomb), строго изолированные в **`aifina-parser-sandbox`** (`bwrap` / `sandbox-exec` / Win `JobObject`). |
+| `crates/aifina-core`, `aifina-authz`, `aifina-org`, `aifina-parties`, `aifina-ledger`, `aifina-tax`, `aifina-store-pg`, `aifina-store-sqlite` | Слои 0–3 Core SDK | Иммутабельная Главная книга `fin_journal_entry` / `fin_journal_line` (`ΣДт == ΣКт` в `i64` minor), `PeriodCloseService`, справочники `party_party` / `party_identifier` / `ref_exchange_rate` (`rate_nano`) / `ref_production_calendar`, универсальный `aifina-tax` (10 таблиц, `.atcp` v2), `aifina-authz` PDP (`2 мкс`, `ai_forbidden`, `authz_sod_rule`, `authz_approval`), `cmd_receipt`, `TenantTx` (PG 19 `FORCE RLS`) и `sqlite3mc 2.7.1` (SQLite `>= 3.54` `STRICT`). |
+| `Proxyma` (`32` таблицы `pxm_*`) + ГОСТ-шлюз | Слой внешнего Egress | Управляемый внешний HTTP-egress и приёмник вебхуков: терминация двустороннего mTLS RSA и ГОСТ Р 34.10-2012 на сертификатах НУЦ Минцифры / УЦ НСПК, хранение и ротация OAuth2-токенов в `SecretRef` (`AES-256-GCM`), квотирование GCRA в разрезе `(provider_code, org_id)`, circuit breaker, SSRF IP-pinning, `pxm_webhook_verifier` (ГОСТ JWS + JWK RS256) и **`DraftOnlyPayloadGuard`** (вырезание подписей и блокировка `/sign`), см. [S05-formal-invariants-golden-tax-and-upstream-prs.md](../specs/S05-formal-invariants-golden-tax-and-upstream-prs.md). |
+| `crates/aifina-bridges` (`Billium FinBridge`, `FlexCRM`, `AiResto`, `Agelto`) | Уровень 7 Platform SDK | Приём платёжных фактов `cash_in` / `cash_out` (`Billium`), синхронизация оплат счетов сделок `aifina.deal.invoices` (`FlexCRM`) и закрытых кассовых смен `shift.closed` / `payment.closed` (`AiResto` через `sync_inbox`). |
 
 ```mermaid
 flowchart TB
-    subgraph Contours["Три контура поставки (0 ветвлений if-isCloud в домене)"]
-        Cloud["Cloud SaaS: Relic ^2.0.1 + Proxyma Cluster (mTLS ГОСТ) + aifina-sidecar (bwrap)"]
-        OnPrem["On-Prem Server: dart build cli AOT + Local Proxyma / Pinned Egress + libaifina_rs FFI"]
-        Desk["Standalone Desktop: sqlite3mc 2.7.1 + Direct OAuth2 TLS / Файлы 1C 1.03 via libaifina_rs FFI"]
+    subgraph Contours["Три контура поставки (Unified Rust Core, 0 ветвлений if is_cloud в домене)"]
+        Cloud["Cloud SaaS: aifina-server (Axum 0.8) + Proxyma (mTLS ГОСТ) + aifina-parser-sandbox (bwrap)"]
+        OnPrem["On-Prem Server: aifina-server + Local Proxyma / Pinned Egress + aifina-parser-sandbox"]
+        Desk["Standalone Desktop/Mobile: aifina-client-bridge (FRB v2 Native) + sqlite3mc 2.7.1 (SQLite >=3.54) + 1C 1.03"]
     end
 
-    subgraph BankDomain["packages/axioma_bank (Dart ^3.13.0)"]
-        Port["BankConnectorPort + StatementDedup (L0..L3)"]
-        Pay["PaymentOrderValidator (762-П / 58н) + AntiFraud BEC"]
+    subgraph BankDomain["crates/aifina-treasury + packs/ru/connector/bank/ (Rust Edition 2024)"]
+        Port["BankConnectorPort (HumanActorProof, 0 auto-debit) + StatementDedup (L0..L4)"]
+        Pay["PaymentOrderValidator (762-П / 58н из ru.atcp) + AntiFraud BEC"]
         Acq["AcquiringReconciliationEngine (57.03: Карты 22% НДС, СБП 0%, BNPL)"]
         Trs["PaymentRequest FSM + Платёжный календарь + CashGapForecast (P10/P50/P90)"]
     end
 
-    subgraph SdkCore["packages/erp-sdk (Живое ядро)"]
-        Authz["axioma_authz PDP (ai_forbidden, SoD, dualControl)"]
-        Fin["axioma_finance (fin_journal_entry, PeriodCloseService, FxRevaluation)"]
-        Tax["axioma_tax (tax_payer_state, CashBasisSplitEvent, .atcp 58н)"]
-        Data["axioma_data (Drift PG 19 FORCE RLS / SQLite WAL)"]
+    subgraph CoreSdk["Unified Rust Core SDK"]
+        Authz["aifina-authz PDP (ai_forbidden, SoD, dualControl)"]
+        Fin["aifina-ledger (fin_journal_entry, PeriodCloseService, FxRevaluation)"]
+        Tax["aifina-tax + packs/ru (tax_threshold_state, CashBasisSplitEvent, ru.atcp 58н)"]
+        Data["aifina-store-pg (sqlx 0.9 PG 19 FORCE RLS) / aifina-store-sqlite (STRICT WAL)"]
     end
 
     Cloud & OnPrem & Desk --> Port & Pay
@@ -51,61 +53,61 @@ flowchart TB
     Trs --> Authz & Fin & Tax & Data
 ```
 
-### 1.2. Контракт `BankConnectorPort` (`packages/aifina_ports`)
+### 1.2. Контракт `BankConnectorPort` (`crates/aifina-ports/src/bank.rs`)
 
-```dart
-abstract interface class BankConnectorPort {
-  Future<StatementFetchBatch> fetchStatement({
-    required BankConnectionRef connection,
-    required String accountNumber,
-    required DateTime fromUtc,
-    required DateTime toUtc,
-    required bool includeIntradayHolds,
-    String? cursor,
-  });
+```rust
+// crates/aifina-ports/src/bank.rs  (#![forbid(unsafe_code)], 0 axum/sqlx/rusqlite/tokio)
+pub trait BankConnectorPort: Send + Sync {
+    fn fetch_statement(
+        &self,
+        req: StatementFetchRequest,
+    ) -> BoxFuture<'_, Result<StatementFetchBatch, ProblemDetails>>;
 
-  /// Принимает строго криптомаркер живой сессии человека (ai_forbidden == true)
-  /// и физически не передаёт электронные подписи списания средств.
-  Future<DraftPushReceipt> pushPaymentOrderDraft({
-    required BankConnectionRef connection,
-    required ValidatedPaymentOrder order,
-    required HumanActorProof humanActorProof,
-  });
+    /// Принимает строго криптомаркер живой сессии человека (ai_forbidden == true),
+    /// физически не передаёт ЭП списания средств. В интерфейсе 0 auto-debit методов!
+    fn push_payment_order_draft(
+        &self,
+        connection: &BankConnectionRef,
+        order: &ValidatedPaymentOrder,
+        proof: &HumanActorProof,
+    ) -> BoxFuture<'_, Result<DraftPushReceipt, ProblemDetails>>;
 
-  Future<SbpQrRegistration> registerDynamicSbpQr({
-    required BankConnectionRef connection,
-    required String accountNumber,
-    required int amountMinor,
-    required SbpQrKind kind,
-    required String invoiceDocId,
-  });
+    fn register_dynamic_sbp_qr(
+        &self,
+        connection: &BankConnectionRef,
+        account_number: &str,
+        amount: Money,               // i64 minor + ISO 4217; wire {"currency":"RUB","minor":"..."}
+        kind: SbpQrKind,
+        invoice_doc_id: DocumentId,  // Prefixed ULID "doc_01J..."
+    ) -> BoxFuture<'_, Result<SbpQrRegistration, ProblemDetails>>;
 
-  Future<AcquiringRegistryPayload?> fetchAcquiringRegistry({
-    required BankConnectionRef connection,
-    required String merchantId,
-    required DateTime settlementDate,
-  });
+    fn fetch_acquiring_registry(
+        &self,
+        connection: &BankConnectionRef,
+        merchant_id: &str,
+        settlement_date: BusinessDate,
+    ) -> BoxFuture<'_, Result<Option<AcquiringRegistryPayload>, ProblemDetails>>;
 }
 ```
 
-### 1.3. Реестр таблиц: живые таблицы `erp-sdk` и новые таблицы `bnk_*` / `trs_*`
+### 1.3. Реестр таблиц: базовые таблицы Core SDK и доменные таблицы `bnk_*` / `trs_*`
 
-В соответствии с `ADR-004` и [00-conventions-types-triggers-and-rls-templates.md](../specs/ddl/00-conventions-types-triggers-and-rls-templates.md) все первичные и внешние ключи домена являются **26-символьными строками Crockford Base32 ULID** (`TEXT COLLATE "C" NOT NULL` в PostgreSQL 19.0 и `TEXT NOT NULL` в SQLite 3 WAL), тенантный ключ называется строго `org_id TEXT COLLATE "C" NOT NULL REFERENCES core_organization(id)`, денежные величины хранятся исключительно в `BIGINT` минорных единиц (`*_minor`, копейки/фэни, закон `Zero-Float`), а процентные ставки и вероятности — в `BIGINT` масштаба `10^9` (`*_nano`, `rateNano` из `axioma_utils`). На всех таблицах в PostgreSQL 19 включён `FORCE ROW LEVEL SECURITY` с ограничительной политикой `axg_tenant` по `current_setting('axioma.org_id', true)`. Полный DDL специфицирован в [03-tax-fsbu-ens-bank-and-edo-tables.md](../specs/ddl/03-tax-fsbu-ens-bank-and-edo-tables.md).
+В соответствии с `DDL 00` ([00-conventions-types-triggers-and-rls-templates.md](../specs/ddl/00-conventions-types-triggers-and-rls-templates.md)) и [v2/01](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) все первичные и внешние ключи домена являются **Префиксными ULID** (`pay_01J...`, `org_01J...`, `pty_01J...`, `doc_01J...`, `jrn_01J...`, шаблон `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, `TEXT COLLATE "C" NOT NULL` в PostgreSQL 19 и `TEXT NOT NULL` с `length(id) BETWEEN 30 AND 31` в SQLite `>= 3.54` `STRICT` + `WAL`), тенантный ключ называется строго `org_id TEXT COLLATE "C" NOT NULL REFERENCES core_organization(id)`, денежные величины хранятся исключительно в `BIGINT` / `INTEGER` (`i64`) минорных единиц (`*_minor`, на проводе строго `{"currency":"RUB","minor":"1250050"}`, закон `Zero-Float`), а процентные ставки и вероятности — в `i64` масштаба `10^9` (`*_nano`) либо рационально `(rate_num, rate_den)` с явным `RoundingMode`. На всех таблицах в PostgreSQL 19 включён **Paired `FORCE ROW LEVEL SECURITY`** (`axioma_app` + `axioma_ledger_guard`, 8-GUC пролог). Полный DDL специфицирован в [03-tax-fsbu-ens-bank-and-edo-tables.md](../specs/ddl/03-tax-fsbu-ens-bank-and-edo-tables.md).
 
-#### А. Переиспользуемые живые таблицы `packages/erp-sdk` (без дублирования в домене)
+#### А. Переиспользуемые базовые таблицы Core SDK (без дублирования в домене)
 
-| Таблица `erp-sdk` | Модуль `SchemaModule` | Роль в домене Банка и Казначейства |
+| Таблица Core SDK | Крейт-владелец AiFina 2.0 | Роль в домене Банка и Казначейства |
 |---|---|---|
-| `core_organization`, `party_party`, `party_identifier` | `core` (`core_schema.dart`) | Юрлица/ИП холдинга, контрагенты, темпоральное хранение `ru.inn`, `ru.kpp`, `ru.bic` по схеме ISO 6523. |
-| `imp_batch`, `imp_row` | `imp` (`imp_schema.dart`) | Базовый журнал пакетного импорта файлов и сырых строк с `bank_transaction_id` и `dedup_hash`. |
-| `doc_document`, `doc_draft_entry`, `doc_attachment` | `doc` (`doc_schema.dart`) | Счета-основания, черновики проводок авторазноски (`proposed_fields`, `revision`) и исходные файлы выписок. |
-| `fin_account`, `fin_account_version`, `fin_journal_entry`, `fin_journal_line`, `fin_period_close` | `fin` (`fin_schema.dart`) | Счета РСБУ (`51`, `52`, `55.03`, `55.04`, `55.09`, `57.01`, `57.02`, `57.03`, `60`, `62`, `66`, `67`, `68.90`, `71.01`, `76.07`, `76.09`, `91`), неизменяемые проводки и блокировка закрытого периода. |
-| `ref_currency`, `ref_exchange_rate`, `ref_article`, `ref_direction`, `ref_production_calendar` | `ref` (`ref_schema.dart`) | Валюты, курсы ЦБ РФ в `rate_nano`, статьи ДДС (`is_sensitive`), ЦФО/направления и производственный календарь переноса сроков уплаты налогов (п. 7 ст. 6.1 НК РФ). |
-| `tax_payer_state`, `tax_obligation` | `tax` (`tax_schema.dart`) | Реалтайм-накопители налоговой базы (`raw_ytd`, `emitted_ytd`) и календарные обязательства для «Налоговой копилки». |
-| `authz_ability`, `authz_sod_rule`, `authz_approval`, `authz_read_audit` | `authz` (`authz_schema.dart`) | Барьер `ai_forbidden = true`, правила разделения обязанностей SoD (`block` / `advisory`), кворум `dualControl` и аудит чтения чувствительных статей ФОТ/дивидендов. |
-| `cmd_receipt`, `sync_authority` | `command`, `durable_jobs` | Идемпотентность команд пуша черновиков и лизинговый токен `RuntimeAuthority` для фонового поллинга и ротации OAuth2. |
+| `core_organization`, `party_party`, `party_identifier` | `aifina-org`, `aifina-parties` | Юрлица/ИП холдинга (`org_*`), контрагенты (`pty_*`), темпоральное хранение `ru.inn`, `ru.kpp`, `ru.bic` по схеме ISO 6523. |
+| `imp_batch`, `imp_row` | `aifina-migration` / `aifina-treasury` | Базовый журнал пакетного импорта файлов и сырых строк с `bank_transaction_id` и `dedup_hash`. |
+| `doc_document`, `doc_draft_entry`, `doc_attachment` | `aifina-docs` (`doc_*`) | Счета-основания, черновики проводок авторазноски (`proposed_fields`, `revision`) и исходные файлы выписок. |
+| `fin_account`, `fin_account_version`, `fin_journal_entry`, `fin_journal_line`, `fin_period_lock` | `aifina-ledger` (`acc_*`, `jrn_*`) | Счета РСБУ (`51`, `52`, `55.03`, `55.04`, `55.09`, `57.01`, `57.02`, `57.03`, `60`, `62`, `66`, `67`, `68.90`, `71.01`, `76.07`, `76.09`, `91`), неизменяемые проводки и блокировка закрытого периода. |
+| `ref_currency`, `ref_exchange_rate`, `ref_article`, `ref_direction`, `ref_production_calendar` | `aifina-org` / `aifina-ledger` | Валюты, курсы ЦБ РФ в `rate_nano`, статьи ДДС (`is_sensitive`), ЦФО/направления и производственный календарь переноса сроков уплаты налогов (п. 7 ст. 6.1 НК РФ). |
+| `tax_ledger_entry`, `tax_threshold_state`, `tax_period_lock` | `aifina-tax` (`tax_*`) + `packs/ru` | Реалтайм-накопители налоговой базы и календарные обязательства для «Налоговой копилки». |
+| `authz_ability`, `authz_sod_rule`, `authz_approval`, `authz_read_audit` | `aifina-authz` | Барьер `ai_forbidden = true`, правила разделения обязанностей SoD (`block` / `advisory`), кворум `dualControl` и аудит чтения чувствительных статей ФОТ/дивидендов. |
+| `cmd_receipt`, `sync_authority` | `aifina-store-pg` / `aifina-store-sqlite` | Идемпотентность команд пуша черновиков (`cmd_*`, 30 дней) и лизинговый токен `RuntimeAuthority` для фонового поллинга и ротации OAuth2. |
 
-#### Б. Новые доменные таблицы `SchemaModule('bnk_trs')` (префиксы `bnk_` и `trs_`)
+#### Б. Доменные таблицы `crates/aifina-treasury` (префиксы `bnk_` и `trs_`, ID `pay_...`)
 
 *Примечание о каноническом именовании:* в физическом `SchemaModule` домена все банковские таблицы несут короткий 4-символьный префикс `bnk_*` (соответствующий логическим именам `bank_*` в `ADR-038..039`), а казначейские — `trs_*`.
 
@@ -147,7 +149,7 @@ abstract interface class BankConnectorPort {
 ### 2.2. Протокол OAuth2 Refresh-Fencing (защита одноразовых `refresh_token` от гонки воркеров)
 
 В СберБизнес ID, ВТБ ФАПИ и Т-Банке действует политика **Refresh Token Rotation (single-use `refresh_token`)**: если два параллельных потока (например, плановый `BankSyncWorker` и интерактивный префлайт казначея) одновременно отправят старый `refresh_token`, первый запрос получит новую пару токенов, а второй вызовет тревогу компрометации на стороне банка с немедленным отзывом всей сессии (`TOKEN_EXPIRED`). Для 100% исключения гонки вводится двухконтурный **OAuth2 Refresh-Fencing**:
-1. **Захват лизинга монопольного обновления:** воркер не хранит сырые токены в памяти Dart — он передаёт в `Proxyma` `connection_id` и ожидаемое поколение `token_generation`. При приближении истечения `access_token` (`expires_at - now() <= 120s`) или ответе `401 Unauthorized` координатор захватывает эксклюзивный монотонный `fencing_token_seq` через `RuntimeAuthority` (`sync_authority` для ресурса `bnk_oauth:{connection_id}`, `TTL = 15s`).
+1. **Захват лизинга монопольного обновления:** воркер не хранит сырые токены в памяти процесса — он передаёт в `Proxyma` `connection_id` и ожидаемое поколение `token_generation`. При приближении истечения `access_token` (`expires_at - now() <= 120s`) или ответе `401 Unauthorized` координатор захватывает эксклюзивный монотонный `fencing_token_seq` через `RuntimeAuthority` (`sync_authority` для ресурса `bnk_oauth:{connection_id}`, `TTL = 15s`).
 2. **Double-Checked Read после захвата замка:** получив `fencing_token_seq = N`, узел перечитывает `bnk_connection.token_generation`. Если другой воркер уже обновил токен (`token_generation > expected_gen`), повторный HTTP-вызов `/oauth/token` отменяется и используется свежий `SecretRef`.
 3. **CAS-запись с проверкой забора:** после успешного обмена токена в банке запись нового зашифрованного `SecretRef` (`AES-256-GCM`) фиксируется атомарным условием `UPDATE bnk_connection SET oauth_secret_ref = $new, token_generation = token_generation + 1 WHERE id = $id AND fencing_token_seq = $N`. Запаздывающий («зомби») ответ сети со старым `fencing_token_seq < N` детерминированно отбрасывается.
 
@@ -197,12 +199,12 @@ flowchart TD
    - *Приоритет 20 (Точные ключи клиринга):* непустой `qrc_id` / `sbp_trx_id` за `O(1)` закрывает `bnk_sbp_qr` и счёт `62.01 / 62.02`; выплаты по договорам эквайринга/BNPL передаются в `AcquiringReconciliationEngine` (`57.03`).
    - *Приоритет 30 (Налоговые и казначейские маркеры):* ИНН `7727406020` + счёт `03100...` + КБК `18201061201010000510` при списании разносятся на `Дт 68.90 Кт 51`, а при поступлении — строго на **возврат переплаты ЕНС `Дт 51 Кт 68.90`** (`0,00 ₽` налогооблагаемого дохода по ст. 41 и п. 1 ст. 346.15 НК РФ); КБК `7971021200006...` — на `69.11` (СФР травматизм).
    - *Приоритет 40 (Возвраты контрагентов):* поступление с маркерами `возврат|ошибочн|расторжен|переплат` при дебетовом сальдо `60.02` разносится в `Дт 51 Кт 60.02` (с автовосстановлением ранее принятого к вычету авансового НДС `Дт 76.ВА Кт 68.02`; на УСН 15% возврат незакрытого аванса даёт `0,00 ₽` в КУДиР, а возврат за ранее списанный в расходы товар формирует запись со знаком «минус» в Графе 5 «Расходы» без завышения Графы 4 «Доходы» и порога 20 млн ₽).
-   - *Приоритет 50 (Номера счетов и договоров):* извлечение номера/даты счёта в связке с ИНН контрагента закрывает документ и автоматически расщепляет сумму на постоплату (`62.01 / 60.01`) и аванс (`62.02 / 60.02`) по текущему сальдо `axioma_finance`.
+   - *Приоритет 50 (Номера счетов и договоров):* извлечение номера/даты счёта в связке с ИНН контрагента закрывает документ и автоматически расщепляет сумму на постоплату (`62.01 / 60.01`) и аванс (`62.02 / 60.02`) по текущему сальдо `aifina-ledger`.
    - *Приоритет 60 (Обученные правила `bnk_cat_rule`):* срабатывание подтверждённых правил конкретной организации.
 
 2. **Ступень 2 — Изолированный классификатор `AI Tier 1` (с эскалацией сложных кейсов в `Tier 3`):**
-   - Входящая строка со статусом `taint_source = untrusted_external` передаётся в `axioma_assistant` в режиме **Zero-Tool Constrained Decoding (`tools = []`)**: текст назначения оборачивается в блок данных `[[UNTRUSTED_BANK_MEMO]] ... [[/UNTRUSTED_BANK_MEMO]]`, а выходная JSON-схема содержит исключительно классификационные коды (`operation_kind`, `gl_account_code`, `article_id`, `ausn_code`, `confidence_bps`, `explanation_ru`) — в ней **физически нет полей суммы, даты, счёта списания или реквизитов получателя**.
-   - Детерминированный Dart-код копирует `amount_minor`, `currency`, `direction` и `value_date` напрямую из `bnk_transaction` в черновик `doc_draft_entry`. Записи с `confidence_bps >= 9200` подаются в пакетное утверждение `ConfirmationService`, записи `< 9200` — в очередь ручной выверки; правка главбуха автоматически создаёт/обновляет правило в `bnk_cat_rule`. Для клиентов на **АУСН** система дополнительно сверяет `ausn_verified_code` с банковским `ausn_bank_code` и сигнализирует о расхождениях до дедлайна **7-го числа следующего месяца**.
+   - Входящая строка со статусом `taint_source = untrusted_external` передаётся в AI-классификатор (`aifina-authz` `SpotlightingEncoder` + `FrozenPlanBounds`) в режиме **Zero-Tool Constrained Decoding (`tools = []`)**: текст назначения оборачивается в блок данных `[[UNTRUSTED_BANK_MEMO]] ... [[/UNTRUSTED_BANK_MEMO]]`, а выходная JSON-схема содержит исключительно классификационные коды (`operation_kind`, `gl_account_code`, `article_id`, `ausn_code`, `confidence_bps`, `explanation_ru`) — в ней **физически нет полей суммы, даты, счёта списания или реквизитов получателя**.
+   - Детерминированный Rust-код (`crates/aifina-treasury`) копирует `amount_minor`, `currency`, `direction` и `value_date` напрямую из `bnk_transaction` в черновик `doc_draft_entry`. Записи с `confidence_bps >= 9200` подаются в пакетное утверждение `ConfirmationService`, записи `< 9200` — в очередь ручной выверки; правка главбуха автоматически создаёт/обновляет правило в `bnk_cat_rule`. Для клиентов на **АУСН** система дополнительно сверяет `ausn_verified_code` с банковским `ausn_bank_code` и сигнализирует о расхождениях до дедлайна **7-го числа следующего месяца**.
 
 ---
 
@@ -210,7 +212,7 @@ flowchart TD
 
 ### 3.1. Правила генерации и математической валидации платёжных поручений (Приказ № 58н и Положение ЦБ № 762-П)
 
-С `2026-04-01` Приказ Минфина России от 16.05.2025 № 58н полностью заменил Приказ № 107н. Все шаблоны казначейских реквизитов, КБК, кодов ТОФК и региональных ОСФР поставляются через подписанный Ed25519 TUF-пакет `.atcp` (`axioma_regcontent`, линт `AxiomaNoTaxLiterals`), а синхронный сервис `PaymentOrderValidator` блокирует (`HARD_BLOCK`) любую невалидную платёжку до обращения к сети:
+С `2026-04-01` Приказ Минфина России от 16.05.2025 № 58н полностью заменил Приказ № 107н. Все шаблоны казначейских реквизитов, КБК, кодов ТОФК и региональных ОСФР поставляются через подписанный Ed25519 TUF-пакет `ru.atcp` (`crates/aifina-tax`, CI-бан `L03`), а синхронный сервис `PaymentOrderValidator` (`packs/ru/connector/bank/`) блокирует (`HARD_BLOCK`) любую невалидную платёжку до обращения к сети:
 
 | Группа полей поручения | ЕНП за себя (НДС, прибыль, УСН, АУСН, НДФЛ, взносы ФНС) | ЕНП за третье лицо (учредитель / ЮЛ группы) | Взносы СФР от НС и ПЗ («травматизм», вне ЕНП) | Госпошлины в суд и неналоговые платежи по УИН (вне ЕНП) |
 |---|---|---|---|---|
@@ -238,8 +240,8 @@ sequenceDiagram
     autonumber
     participant AI as "AI Agent / MCP (Tier 1..3)"
     participant Human as "Казначей / Главбух (Human Session)"
-    participant Pdp as "axioma_authz PDP (2 мкс AOT)"
-    participant Port as "BankConnectorPort (Dart)"
+    participant Pdp as "aifina-authz PDP (2 мкс Rust)"
+    participant Port as "BankConnectorPort (crates/aifina-ports)"
     participant Pxm as "Proxyma DraftOnlyPayloadGuard"
     participant Dbo as "ДБО Банка РФ (Мобильный / Web)"
 
@@ -247,7 +249,7 @@ sequenceDiagram
     Pdp-->>AI: "DENY (authz_ability.ai_forbidden == true: actor_kind == 'ai' || delegated_by_ai)"
     Human->>Pdp: "PushPaymentDraftCommand (actor_kind = 'human', SoD + dualControl OK)"
     Pdp-->>Port: "Decision::Permit + криптотокен HumanActorProof"
-    Port->>Pxm: "pushPaymentOrderDraft(order, HumanActorProof) вне БД TX"
+    Port->>Pxm: "push_payment_order_draft(order, &HumanActorProof) вне БД TX"
     Note over Pxm: "Вырезание digestSignatures, блокировка /sign, инъекция ГОСТ mTLS + OAuth2"
     Pxm->>Dbo: "POST черновика без ЭП (/for-sign | /payment/create | CREATED)"
     Dbo-->>Human: "Статус AWAITING_BANK_SIGNOFF + redirectURL в ДБО"
@@ -255,7 +257,7 @@ sequenceDiagram
     Dbo-->>Pxm: "Webhook исполненной операции -> StatementDedup -> Дт 60/68.90 Кт 51"
 ```
 
-1. **Барьер 1 — Ядро `axioma_authz` PDP и типизированный порт:** в таблице `authz_ability` для `bank.payment.sign_send`, `bank.draft.push`, `payment.execute`, `payment.settle` и `bank.payroll.push` жёстко установлен атрибут **`ai_forbidden = true`**. Предикат `Pdp.can()` отвергает запрос за `2 мкс`, если `subject.actorKind != ActorKind.human` либо в цепочке делегирования присутствует ИИ (`delegated_by_ai == true`). Сигнатура метода `BankConnectorPort.pushPaymentOrderDraft` на уровне компилятора Dart требует невскрываемый маркер `HumanActorProof`, выпускаемый исключительно `AuthzMiddleware` по живой пользовательской сессии.
+1. **Барьер 1 — Ядро `aifina-authz` PDP и типизированный порт:** в таблице `authz_ability` для `bank.payment.sign_send`, `bank.draft.push`, `payment.execute`, `payment.settle` и `bank.payroll.push` жёстко установлен атрибут **`ai_forbidden = true`**. Предикат `Pdp::can()` отвергает запрос за `2 мкс`, если `subject.actor_kind != ActorKind::Human` либо в цепочке делегирования присутствует ИИ (`delegated_by_ai == true`). Сигнатура метода `BankConnectorPort::push_payment_order_draft` на уровне компилятора Rust требует невскрываемый маркер `&HumanActorProof`, выпускаемый исключительно `aifina-authz` по живой пользовательской сессии (и в интерфейсе порта **физически 0 auto-debit методов**).
 2. **Барьер 2 — Шлюз `Proxyma` (`DraftOnlyPayloadGuard`):** исходящий прокси принудительно удаляет из JSON/XML любые поля электронных подписей (`digestSignatures` и аналоги), блокирует HTTP-маршруты автоподписания (`/v1/operation-upload/sign`, `WSImportSignedDocument`) и пропускает только запросы создания черновиков (`for-sign`, `payment/create`, `PAY_DOC_RU` со статусом `CREATED`). Ключи подписи списания средств на серверах AiFina физически отсутствуют.
 3. **Барьер 3 — Авторизация в контуре банка:** фактическое списание денег с расчётного счёта происходит исключительно в приложении или веб-кабинете самого банка после прохождения человеком двухфакторной аутентификации (СМС, Push/FaceID или аппаратный токен УКЭП директора). При ручной правке черновика внутри ДБО финальная сверка выполняется по приходу исполненной строки в `StatementDedup`.
 
@@ -293,7 +295,7 @@ flowchart LR
 
 С **`2026-01-01`** Федеральный закон от 28.11.2025 № 425-ФЗ отменил освобождение от НДС по пп. 3.1 и 4 п. 3 ст. 149 НК РФ: **комиссии за карточный торговый и интернет-эквайринг, процессинг и агентские комиссии BNPL-сервисов облагаются НДС по базовой ставке 22%** (`22/122`), по которым банки и BNPL-операторы выставляют сводные счета-фактуры / УПД 5.03 в ЭДО. Одновременно **пп. 3 п. 3 ст. 149 НК РФ сохранён в силе**: банковские комиссии за переводы по **СБП ЦБ РФ** и РКО **не облагаются НДС** (тогда как технологические шлюзы сторонних PSP-агрегаторов и аренда POS-терминалов облагаются НДС 22%).
 
-| Канал / Событие | Проводки РСБУ в `axioma_finance` | Налоговый учёт ОСНО и УСН со ставкой НДС 22% | Налоговый учёт УСН без вычета НДС (освобождение `<= 20 млн ₽` или спецставки НДС 5% / 7%) |
+| Канал / Событие | Проводки РСБУ в `aifina-ledger` | Налоговый учёт ОСНО и УСН со ставкой НДС 22% | Налоговый учёт УСН без вычета НДС (освобождение `<= 20 млн ₽` или спецставки НДС 5% / 7%) |
 |---|---|---|---|
 | **1. Карточный эквайринг (`VAT_22_425FZ`, 425-ФЗ с 2026-01-01)** | На `T_sale`: `Дт 57.03 Кт 90.01.1 (62) = G` и начисление расхода без НДС по дате операции `Дт 91.02 (44) Кт 76.09.ЭКВ = F_net_est`. На `T_settle`: `Дт 51 Кт 57.03 = N` и `Дт 76.09.ЭКВ Кт 57.03 = F_total`. По сводному месячному УПД/СФ банка в ЭДО: выверка `F_net` + **`Дт 19.04 Кт 76.09.ЭКВ = F_vat22`** -> вычет **`Дт 68.02 Кт 19.04`** | Выручка `G` и расход `F_net` признаются в периоде `T_sale`, а **вычет входного НДС 22%** регистрируется в Книге покупок строго по сводному месячному СФ/УПД банка с автоподгонкой копеечной дельты `F_upd - Σ F_withheld` | На `T_sale` в КУДиР = `0,00 ₽`. На `T_settle` `CashBasisSplitEvent` пишет в **Графу 4 КУДиР полную сумму `(G - R) = N + F_total`**. Комиссия с НДС `F_total` списывается `Дт 91.02 Кт 57.03` (и в **Графу 5 КУДиР** на УСН 15% в дату `T_settle`) |
 | **2. СБП ЦБ РФ (`EXEMPT_ART149_SBP`, пп. 3 п. 3 ст. 149 НК РФ)** | На `T_sale`: `Дт 57.03 Кт 90.01.1 (62) = G` (либо прямое `Дт 51 Кт 62` при мгновенном B2B СБП T+0). Удержание банковской комиссии СБП: **`Дт 91.02 Кт 57.03 (51) = F_sbp`** (счёт `19.04` не используется!) | Полная сумма `F_sbp` идёт в прочие расходы **без НДС** (освобождение пп. 3 п. 3 ст. 149 НК РФ). Если подключён сторонний PSP-интегратор СБП — его техсбор проводится отдельно через `60.01 + 19.04` (НДС 22%) | На дату `T_settle` в Графу 4 КУДиР — полная брутто-сумма `N + F_sbp`; на УСН 15% в Графу 5 КУДиР — `F_sbp` |
@@ -329,7 +331,7 @@ stateDiagram-v2
     Draft --> Scheduled : "SOLO_FASTTRACK (1 клик для ИП/микро-ООО)"
     Draft --> Pending : "CONTROLLED_MATRIX (захват reserved_minor)"
     Pending --> Escalated : "projected > limit (BLOCKING) или таймаут 24 ч"
-    Pending --> Approved : "axioma_authz Permit (SoD + dualControl)"
+    Pending --> Approved : "aifina-authz Permit (SoD + dualControl)"
     Escalated --> Approved : "Одобрение CFO (treasury.limit.override)"
     Pending --> Rejected : "Отказ согласующего"
     Escalated --> Rejected : "Отказ CFO"
@@ -341,7 +343,7 @@ stateDiagram-v2
     Scheduled --> Expired : "CURRENT_DATE > expires_at"
 ```
 
-Матрица казначейских правил разделения обязанностей (`authz_sod_rule.severity` в `axioma_authz`):
+Матрица казначейских правил разделения обязанностей (`authz_sod_rule.severity` в `aifina-authz`):
 
 | Код правила SoD | Конфликтующая пара действий в рамках сделки / контрагента | Режим `CONTROLLED_MATRIX` (`severity = 'block'`) | Режим малого штата 1–2 чел. (`severity = 'advisory'`) |
 |---|---|---|---|
@@ -364,7 +366,7 @@ stateDiagram-v2
    - По каждому операционному счёту `a` (`51`, `52`, `55.04`, `55.09`) вычитаются исходящие интрадей-холды `H_out(a)`, неснижаемый остаток `R_min(a)` и блокировки ФНС по **ст. 76 НК РФ**: при коде причины `1` вычитается сумма отрицательного сальдо ЕНС `fns_art76_frozen_minor`, а при коде причины `2` (несдача декларации) коммерческие списания со счёта заблокированы полностью (`R_fns76(a) = B_settled(a)`). Формула: `B_0^free = Σ max(0, B_settled(a) - H_out(a) - R_fns76(a) - R_min(a))`. Неиспользованный лимит овердрафта не смешивается с `B_0^free`, а выводится отдельно в `available_overdraft_headroom_minor`.
 
 2. **Слой 2 — Обязательные налоговые оттоки ЕНС 25/28 числа и СФР (`TaxPiggyBank`):**
-   - Онлайн-сервис читает накопленные за текущий период обязательства из `tax_payer_state` (`axioma_tax`) за вычетом свободного положительного сальдо счёта `68.90`: `TaxSetAside = max(0, Σ T_accrued - S_68.90^+)`.
+   - Онлайн-сервис читает накопленные за текущий период обязательства из `aifina-tax` (`tax_ledger_entry` / `tax_threshold_state`) за вычетом свободного положительного сальдо счёта `68.90`: `TaxSetAside = max(0, Σ T_accrued - S_68.90^+)`.
    - График `O_t^tax` расставляется строго по рабочим дням `ref_production_calendar` из `.atcp` (с переносом выходных на ближайший рабочий день по п. 7 ст. 6.1 НК РФ):
      - **25-е число месяца:** подача уведомления об исчисленных суммах (с учётом досрочного резервирования положительного сальдо ЕНС налоговым органом по НДФЛ и страховым взносам) + уплата налога **АУСН**;
      - **28-е число месяца:** единый срок списания **ЕНП** (1/3 квартального НДС 22%/5%/7%, авансы/налог УСН и налог на прибыль, единый тариф страховых взносов ФНС, НДФЛ, удержанный за период с 1 по 22 число);
@@ -374,7 +376,7 @@ stateDiagram-v2
 3. **Слой 3 — Детерминированные контрактные и кадровые оттоки (`O_t^sched + O_t^payroll + O_t^fsbu25`):**
    - Утверждённые заявки `trs_payment_request` в Платёжном календаре.
    - Обязательные даты выплаты аванса и расчёта **заработной платы (ФОТ)** по трудовому календарю организации.
-   - Платежи по кредитам и договорам **аренды / лизинга ФСБУ 25/2018** из `trs_contract_schedule` (погашение обязательства по аренде `76.07.1`, процентный расход `76.07.5` и НДС арендного платежа; для плавающих ставок `КС ЦБ РФ + маржа` дневное начисление считается в `BigInt` по `rateNano` из `.atcp` на базе `Actual/365` или `Actual/366`).
+   - Платежи по кредитам и договорам **аренды / лизинга ФСБУ 25/2018** из `trs_contract_schedule` (погашение обязательства по аренде `76.07.1`, процентный расход `76.07.5` и НДС арендного платежа; для плавающих ставок `КС ЦБ РФ + маржа` дневное начисление считается в `i128` по `rate_nano` из `.atcp` на базе `Actual/365` или `Actual/366` с явным `RoundingMode`).
 
 4. **Слой 4 — Контрактный AR Aging и байесовский скоринг инкассации дебиторки (`I_t^AR(q)`):**
    - Для каждого неоплаченного счёта покупателю `i` на сумму `A_i` со сроком оплаты по договору `d_i` и текущей просрочкой `age_i = max(0, t_0 - d_i)` по 365-дневной истории оплат дебитора `c` вычисляются медианный лаг задержки `δ_med`, 80-й перцентиль `δ_80` и байесовски сглаженная надёжность `p_i = round((w_c * ρ_c + (1 - w_c) * ρ_prior) * S_aging(age_i) / 10^9)`, где вес доверия `w_c = N_c / (N_c + 5)`.
@@ -398,9 +400,9 @@ stateDiagram-v2
 |---|---|---|
 | `DF-02` (Банк) | Прямые OpenAPI банков в Cloud против автономной работы в Standalone и Air-Gap | Единый порт `BankConnectorPort` + `Proxyma` (ГОСТ mTLS + OAuth2 refresh-fencing) в Cloud/On-Prem и нативный Rust-парсер `1CClientBankExchange 1.03` / `ISO 20022` в `aifina-xml-xsd` со склейкой каналов на уровне `L2 Upsert-Enrich`. |
 | `C-01` / `C-09` | Упрощённый учёт ДДС «по сумме прихода на 51» против строгого РСБУ и налоговой базы УСН / НДС 2026 | Обязательный двухпроходный клиринг через счёт `57.03`, `CashBasisSplitEvent` (брутто-доход УСН = нетто + комиссия на дату `T_settle`) и раздельный учёт НДС 22% на карточный эквайринг / BNPL по 425-ФЗ против льготы ст. 149 НК РФ для СБП ЦБ РФ. |
-| `C-15` | Валютная переоценка и коммерческий спред покупки/продажи валюты (`57.02`) на ОСНО и УСН 2026 | Чистый расчёт `FxRevaluation` в `axioma_finance` (`BigInt` / `rateNano`): в налоговую базу попадает строго курсовой спред `91.01 / 91.02` (с 2026 г. отрицательный спред уменьшает базу УСН 15% по пп. 45 п. 1 ст. 346.16 НК РФ), а тело конвертации защищено от обложения. |
-| `58н-2026` | Отмена Приказа Минфина № 107н с `2026-04-01` и массовые возвраты невыясненных платежей | Поставка правил Приказа № 58н из `.atcp` с `HARD_BLOCK` в `PaymentOrderValidator`: на ЕНП `101="01"`, `102="0"` (включая ЮЛ), `103="770701001"`, `105="0"`, `22="0"`, блок `Фактический плательщик` при оплате за третьих лиц. |
-| `Money-Ban` | Риск несанкционированного списания средств при компрометации промпта ИИ или API-сессии | 3-барьерный запрет: `ai_forbidden = true` на `bank.payment.sign_send` / `bank.draft.push` в `axioma_authz` + `HumanActorProof` + вырезание подписей `DraftOnlyPayloadGuard` в `Proxyma` + личная MFA-подпись человека в ДБО банка. |
+| `C-15` | Валютная переоценка и коммерческий спред покупки/продажи валюты (`57.02`) на ОСНО и УСН 2026 | Чистый расчёт `FxRevaluation` в `aifina-ledger` (`i128` / `rate_nano` + явный `RoundingMode`): в налоговую базу попадает строго курсовой спред `91.01 / 91.02` (с 2026 г. отрицательный спред уменьшает базу УСН 15% по пп. 45 п. 1 ст. 346.16 НК РФ), а тело конвертации защищено от обложения. |
+| `58н-2026` | Отмена Приказа Минфина № 107н с `2026-04-01` и массовые возвраты невыясненных платежей | Поставка правил Приказа № 58н из `ru.atcp` с `HARD_BLOCK` в `PaymentOrderValidator` (`packs/ru/connector/bank/`): на ЕНП `101="01"`, `102="0"` (включая ЮЛ), `103="770701001"`, `105="0"`, `22="0"`, блок `Фактический плательщик` при оплате за третьих лиц. |
+| `Money-Ban` | Риск несанкционированного списания средств при компрометации промпта ИИ или API-сессии | 3-барьерный запрет: `ai_forbidden = true` на `bank.payment.sign_send` / `bank.draft.push` в `aifina-authz` + `&HumanActorProof` в Rust `BankConnectorPort` (`0` auto-debit методов) + вырезание подписей `DraftOnlyPayloadGuard` в `Proxyma` + личная MFA-подпись человека в ДБО банка. |
 
 ### 6.2. Матрица эксплуатационных рисков и технических контрмер
 
@@ -412,14 +414,14 @@ stateDiagram-v2
 | **Сбой API одного из банков в день закрытия месяца** | Недогруженная за 4 часа выписка искажает закрытие периода | Circuit breaker `Proxyma` (`DEGRADED_CIRCUIT_OPEN`), блокировка `Hard Close` при `GAP_DETECTED` в `bnk_daily_balance`, аварийный импорт `.txt` за 10 секунд с последующим бесшовным `L2`-обогащением после починки API. |
 | **Иллюзия платёжеспособности перед списанием ЕНС 28-го числа** | На счетах `3 млн ₽`, но `2,4 млн ₽` на безотзывном вкладе `55.03` и `250 тыс. ₽` под арестом ст. 76 НК РФ | Слой 1 `CashGapForecastEngine` вычитает безотзывные депозиты и блокировки ст. 76 НК РФ из `B_0^free`, а Слой 4 обнуляет дебиторку старше 45 дней (`S_aging = 0`), сигнализируя о разрыве за 7–14 дней. |
 
-### 6.3. Формальные инварианты домена (связка с CI-верификацией `S05`)
+### 6.3. Формальные инварианты домена (связка с CI-верификацией `S05` / `aifina-ci`)
 
-Полная математическая спецификация и property-based генераторы `kiri_check` для перечисленных ниже инвариантов закреплены в [01-formal-accounting-and-tax-invariants.md](../specs/safety/01-formal-accounting-and-tax-invariants.md) и [02-statutory-golden-vectors-and-xsd-ks-harness.md](../specs/safety/02-statutory-golden-vectors-and-xsd-ks-harness.md):
+Полная математическая спецификация и property-based генераторы Rust (`proptest` в `aifina-ci`) для перечисленных ниже инвариантов закреплены в [01-formal-accounting-and-tax-invariants.md](../specs/safety/01-formal-accounting-and-tax-invariants.md) и [02-statutory-golden-vectors-and-xsd-ks-harness.md](../specs/safety/02-statutory-golden-vectors-and-xsd-ks-harness.md):
 
-- **`INV-BNK-01 (Zero-Float & ULID Parity)`:** во всех таблицах `bnk_*` и `trs_*` отсутствуют поля `REAL / FLOAT / DOUBLE PRECISION`; суммы хранятся строго в `BIGINT` минорных единиц, ставки — в `BIGINT` `rateNano (10^9)`, PK/FK — в 26-символьных строках ULID `TEXT COLLATE "C"`.
-- **`INV-BNK-02 (Hold Isolation)`:** любая запись `bnk_transaction` со статусом `lifecycle_status != 'POSTED_SETTLED'` обязана иметь `journal_entry_id IS NULL` и нулевую эмиссию в налоговые регистры `axioma_tax`.
+- **`INV-BNK-01 (Zero-Float & Prefixed ULID Parity)`:** во всех таблицах `bnk_*` и `trs_*` отсутствуют поля `REAL / FLOAT / DOUBLE PRECISION`; суммы хранятся строго в `i64` минорных единиц (`BIGINT` / `INTEGER`, на проводе `{"currency":"RUB","minor":"..."}`), ставки — в `i64` `rate_nano (10^9)` или `(rate_num, rate_den)` с явным `RoundingMode`, PK/FK — в Префиксных ULID (`pay_...`, `TEXT COLLATE "C"` в PG 19 / `length(id) BETWEEN 30 AND 31` в SQLite `STRICT`).
+- **`INV-BNK-02 (Hold Isolation)`:** любая запись `bnk_transaction` со статусом `lifecycle_status != 'POSTED_SETTLED'` обязана иметь `journal_entry_id IS NULL` и нулевую эмиссию в налоговые регистры `aifina-tax`.
 - **`INV-BNK-03 (Twin-Preserving Idempotent Dedup)`:** для любого набора из `K >= 1` реальных идентичных операций внутри закрытого дня перестановка порядка загрузки каналов (`FILE_1C_103 -> OPENAPI_POLL`, `OPENAPI_WEBHOOK -> OPENAPI_POLL`) порождает ровно `K` строк `POSTED_SETTLED` и ровно `K` неизменных проводок `fin_journal_entry`.
-- **`INV-BNK-04 (Daily Statement-to-GL Continuity)`:** переход `fin_period_close` в состояние `HARD_CLOSED` невозможен, если хотя бы для одного активного счёта `bnk_account` в закрываемом периоде нарушено равенство `opening_balance_minor + total_inflow_minor - total_outflow_minor == closing_balance_minor == gl_closing_minor`.
-- **`INV-BNK-05 (Money Execution Ban)`:** ни при какой последовательности входных данных (включая скомпрометированный промпт ИИ и вредоносное `НазначениеПлатежа`) вызов `BankConnectorPort.pushPaymentOrderDraft` невозможен при `actor_kind != 'human'` или `delegated_by_ai == true`, а полезная нагрузка в `Proxyma` никогда не содержит криптографической подписи списания средств.
+- **`INV-BNK-04 (Daily Statement-to-GL Continuity)`:** переход `fin_period_lock` в состояние `HARD_CLOSED` невозможен, если хотя бы для одного активного счёта `bnk_account` в закрываемом периоде нарушено равенство `opening_balance_minor + total_inflow_minor - total_outflow_minor == closing_balance_minor == gl_closing_minor`.
+- **`INV-BNK-05 (Money Execution Ban)`:** ни при какой последовательности входных данных (включая скомпрометированный промпт ИИ и вредоносное `НазначениеПлатежа`) вызов `BankConnectorPort::push_payment_order_draft` невозможен при `actor_kind != 'human'` или `delegated_by_ai == true`, в порте 0 auto-debit методов, а полезная нагрузка в `Proxyma` никогда не содержит криптографической подписи списания средств.
 - **`INV-BNK-06 (Gross Cash-Basis Acquiring Conservation)`:** для каждого закрытого реестра эквайринга/СБП/BNPL на дату `T_settle` сумма эмиссии дохода в `CashBasisSplitEvent` строго равна `net_payout_minor + fee_total_minor == gross_sales_minor - gross_refunds_minor`, а выделение входного НДС `19.04` выполняется тогда и только тогда, когда `vat_treatment IN ('VAT_22_425FZ', 'BNPL_AGENT_VAT_22')` и налогоплательщик обладает правом на вычет НДС.
 - **`INV-TRS-01 (Conservative Forecast Monotonicity)`:** для каждого горизонта `t ∈ 1..90` выполняется нестрогое неравенство квантилей `closing_p10_minor(t) <= closing_p50_minor(t) <= closing_p90_minor(t)`, причём любой счёт дебитора с просрочкой `age > 45` дней даёт вклад `0` копеек в `P10` и `P50`.

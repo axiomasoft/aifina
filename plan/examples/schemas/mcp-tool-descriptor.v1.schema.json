@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.axioma.dev/mcp/mcp-tool-descriptor.v1.schema.json",
   "title": "Stateless HTTP MCP 2026-07-28 & AgenTools L3 ToolDescriptor v1",
-  "description": "Strict JSON Schema Draft 2020-12 for AiFina 2.0 MCP tool descriptors synthesized by AxiomaDescriptorSynthesizer (ADR-062, ADR-063, ADR-065). Enforces <=64-char snake_case tool names (`aifina_<domain>__<action>` or canonical core registry), 4-line AgenTools description grammar, token-boundary ForbiddenContextArgumentGuard (zero org/tenant/actor/persona/role/rls/epoch/impersonation fields in inputSchema), cross-validated annotations <-> _meta hints, x-provenance argument tags, zero float money arguments, p6.2-admission write/irreversible -> confirm rule, and RFC 8785 JCS schemaPin.",
+  "description": "Strict JSON Schema Draft 2020-12 for AiFina 2.0 stateless HTTP MCP (`POST /mcp/v1`, `rmcp =3.12.1` without `chrono` and without `auth` in `crates/aifina-api`) and AgenTools L3 tool descriptors (`crates/aifina-authz`, ADR-062, ADR-063, ADR-065, specs/v2/01, specs/v2/03). Enforces <=64-char snake_case tool names (`aifina_<domain>__<action>` or canonical core registry), 4-line AgenTools description grammar, token-boundary ForbiddenContextArgumentGuard (zero org/tenant/actor/persona/role/rls/epoch/impersonation fields in inputSchema), Prefixed ULID entity references (`doc_01J...`), cross-validated annotations <-> _meta hints, x-provenance argument tags, zero float money arguments, p6.2-admission write/irreversible -> confirm rule, and RFC 8785 JCS schemaPin.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -587,13 +587,13 @@
     },
     {
       "name": "aifina_edo_post_primary_doc",
-      "description": "Purpose: Подготавливает и проводит входящий УПД 5.03 поставщика в Главной книге с выделением НДС 22% (425-ФЗ) на счёт 19.04 по подписанному XML в Vaulter CAS.\nCall when: Бухгалтер просит провести проверенный черновик входящего УПД поставщика в открытом учётном периоде.\nRequired arguments: doc_ulid (ULID черновика), accounting_date (YYYY-MM-DD), cost_account, expected_gross_minor (сверочная сумма в копейках), expected_vat_minor (сверочный НДС в копейках), vat_rate_code, expected_revision.\nExample: {\"accounting_date\":\"2026-04-19\",\"cost_account\":\"44.01\",\"doc_ulid\":\"01JEF9C1D2E3F4G5H6J7K8N9M0\",\"expected_gross_minor\":\"12200000\",\"expected_revision\":1,\"expected_vat_minor\":\"2200000\",\"vat_rate_code\":\"VAT_22\"}",
+      "description": "Purpose: Подготавливает и проводит входящий УПД 5.03 поставщика в Главной книге с выделением НДС 22% (425-ФЗ) на счёт 19.04 по подписанному XML в Vaulter CAS.\nCall when: Бухгалтер просит провести проверенный черновик входящего УПД поставщика в открытом учётном периоде.\nRequired arguments: doc_id (Prefixed ULID черновика doc_01J...), accounting_date (YYYY-MM-DD), cost_account, expected_gross_minor (сверочная сумма в копейках), expected_vat_minor (сверочный НДС в копейках), vat_rate_code, expected_revision.\nExample: {\"accounting_date\":\"2026-04-19\",\"cost_account\":\"44.01\",\"doc_id\":\"doc_01JEF9C1D2E3F4G5H6J7K8N9M0\",\"expected_gross_minor\":\"12200000\",\"expected_revision\":1,\"expected_vat_minor\":\"2200000\",\"vat_rate_code\":\"VAT_22\"}",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "doc_ulid",
+          "doc_id",
           "accounting_date",
           "cost_account",
           "expected_gross_minor",
@@ -602,10 +602,10 @@
           "expected_revision"
         ],
         "properties": {
-          "doc_ulid": {
+          "doc_id": {
             "type": "string",
             "x-provenance": "server_resolved",
-            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            "pattern": "^doc_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
           },
           "accounting_date": {
             "type": "string",
@@ -684,7 +684,7 @@
           "irRevision": 5,
           "sourceOrigin": "core"
         },
-        "com.axioma/schemaPin": "sha256:f966d60faeec69d61132d83044cb8f3b73ad5b85ff5c0174d3bff008d3f83660"
+        "com.axioma/schemaPin": "sha256:bc0c1e2c739f389d727cba931c38162eefd3312777d4abd6f7979eb60b0182b8"
       }
     }
   ]

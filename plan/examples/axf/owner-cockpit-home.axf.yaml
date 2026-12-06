@@ -1,20 +1,29 @@
 # =============================================================================
-# AiFina 2.0 — Reference AXF v1 Screen: Owner Cockpit (`<= 10s` Comprehension)
-# Path: `modules/aifina-cockpit/axf/owner-cockpit-home.axf.yaml`
-# Normative Sources: ADR-012, ADR-032, ADR-040, ADR-052, ADR-053, ADR-069, ADR-074
+# AiFina 2.0 — Reference Managed Forms 2.0 (`UiSchemaV2` / AXF) Screen:
+# Owner Cockpit (`<= 10s` Comprehension)
+# Path: `crates/aifina-rs/crates/aifina-studio/schemas/owner-cockpit-home.axf.yaml`
+# Renderers: `apps/aifina-client` (Thin Flutter Native Desktop/Mobile) +
+#            `apps/aifina-web`    (Thin React 19 / TypeScript Web)
+# Normative Sources: ADR-012, ADR-032, ADR-040, ADR-052, ADR-053, ADR-069, specs/v2/03
 # =============================================================================
-# 2D Composition & Token Hygiene Guarantees (`AxiomaAxfCompositionBudget`):
+# 2D Composition & Token Hygiene Guarantees (`UiSchemaV2` / `aifina-ci` L07):
 #   - Root `layout` sections: 4 (`<= 7` budget)
 #   - Max section nesting depth: 2 (`<= 2` budget)
 #   - Modal stack ceiling: 1 (`0` nested modals; inline drawer/panel only)
 #   - Raw colors / px / visual literals: `0` (100% W3C DTCG 2025.10 `{ax.*}` refs)
-#   - Exactly 1 `primary` action across screen (`approve_payment_registry`)
+#   - Wire Money strictly `{"currency":"RUB","minor":"1250050"}` (0 `double`/`number`)
+#   - Exactly 1 `primary` action across screen (`approve_payment_registry`, requires `HumanActorProof`)
 # =============================================================================
 
 axf: 1
+ui_schema: UiSchemaV2
 
 screen:
   id: aifina.cockpit.owner_home
+  component: AfPage
+  renderers:
+    - flutter_native
+    - react_web
   kind: dashboard
   persona: owner
   density_token: "{ax.density.comfortable}"
@@ -29,6 +38,7 @@ screen:
     default_book: MGMT
     partial_scope_policy: reject_on_partial
     money_unit: minor_int64
+    money_wire_format: '{"currency":"RUB","minor":"1250050"}'
 
 layout:
   # Section 1/4: Authoritative 10-Second Executive Narrative (What / Why / Check)
@@ -50,6 +60,7 @@ layout:
         # Signal 1/5: Free Liquid Cash (strictly excludes 55.ИГК & 55.03 earmarked deposits!)
         - signal-card:
             id: sig_free_cash_b0
+            component: AfKpi
             metric_key: treasury.free_liquid_cash_minor
             value: "@metric/treasury.free_liquid_cash_minor"
             comparison: "@metric/treasury.free_liquid_cash_delta_7d"
@@ -68,6 +79,7 @@ layout:
         # Signal 2/5: 30/90-Day Quantile Cash-Gap Forecast (P10 / P50 / P90)
         - signal-card:
             id: sig_cash_gap_p10_p50_p90
+            component: AfKpi
             metric_key: treasury.cash_gap_min_p10_p50_p90_minor
             value: "@metric/treasury.cash_gap_p50_min_30d_minor"
             comparison: "@metric/treasury.cash_gap_p10_p90_band_90d"
@@ -86,6 +98,7 @@ layout:
         # Signal 3/5: ENS Tax Piggybank (25th Notification / 28th Payment — NEUTRAL color token!)
         - signal-card:
             id: sig_ens_tax_piggybank_25_28
+            component: AfKpi
             metric_key: tax.ens_piggybank_due_25_28_minor
             value: "@metric/tax.ens_piggybank_reserved_minor"
             comparison: "@metric/tax.ens_piggybank_coverage_ratio_25_28"
@@ -102,6 +115,7 @@ layout:
         # Signal 4/5: MGMT Net Profit MTD (with 0-kopeck Recon Bridge to RSBU)
         - signal-card:
             id: sig_mgmt_net_profit_mtd
+            component: AfKpi
             metric_key: fin.mgmt_net_profit_mtd_minor
             book_code: MGMT
             value: "@metric/fin.mgmt_net_profit_mtd_minor"
@@ -115,6 +129,7 @@ layout:
         # Signal 5/5: Payment Approval Queue (Human-Only Sign-Off, `ai_forbidden: true`)
         - signal-card:
             id: sig_payment_approval_queue
+            component: AfKpi
             metric_key: treasury.pending_approval_registry_minor
             value: "@metric/treasury.pending_approval_registry_minor"
             comparison: "@metric/treasury.pending_approval_count_and_cfo_limits"
@@ -125,9 +140,10 @@ layout:
             label:
               ru: "Очередь одобрения платежей"
 
-  # Section 3/4: Daily Cash Runway & Quantile Band Chart (FlChartAdapter)
+  # Section 3/4: Daily Cash Runway & Quantile Band Chart (`AfChart`: Flutter Native + React 19)
   - chart:
       id: chart_cash_runway_quantiles_30_90d
+      component: AfChart
       series_key: treasury.daily_cash_balance_p10_p50_p90
       positive_token: "{ax.color.primary}"
       zero_floor_breach_token: "{ax.color.fin.negativeAlert}"
@@ -158,7 +174,8 @@ actions:
       id: act_approve_payment_registry
       command: treasury.payment_registry.approve_human
       ai_forbidden: true
-      enabledIf: "caps.can_approve_payments == true"
+      human_actor_proof_required: true
+      cel_expr: "caps.can_approve_payments == true"
       shortcut: "Mod+Enter"
       label:
         ru: "Одобрить реестр к оплате"

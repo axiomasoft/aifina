@@ -1,8 +1,8 @@
 -- =============================================================================
--- AiFina 2.0 — Reference Migration 0001 (PostgreSQL 19.0)
+-- AiFina 2.0 — Reference Migration 0001 (`aifina-store-pg`, sqlx 0.9, PG 19.0)
 -- Cluster Roles, Guard Role (`axioma_ledger_guard`), Schemas (`ext`, `axioma`),
 -- 1-RTT 8-GUC Accessors, Write-Admission Guard & Paired FORCE RLS Installer
--- Normative Sources: ADR-004, ADR-008, ADR-009, ADR-010, ADR-012, DDL 00 (§3–§4)
+-- Normative Sources: ADR-004, ADR-008..010, ADR-012, DDL 00 (§3–§4), specs/v2/01
 -- =============================================================================
 -- Execution Mode: Direct TCP :5432 under cluster bootstrap / migration coordinator
 -- (bypasses Odyssey). Runtime/Worker pools NEVER connect as table owner or superuser.
@@ -24,7 +24,7 @@ BEGIN
         CREATE ROLE aifina_cp_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     END IF;
 
-    -- 1.2 SDK RLS target role alias (compatible with packages/axioma_authz rls_compiler.dart)
+    -- 1.2 Runtime RLS target role alias (consumed by crates/aifina-authz & crates/aifina-store-pg)
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'axioma_app') THEN
         CREATE ROLE axioma_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     END IF;
@@ -116,7 +116,7 @@ GRANT CREATE ON SCHEMA axioma TO aifina_owner, axioma_ledger_guard, aifina_migra
 -- -----------------------------------------------------------------------------
 -- 3. 1-RTT 8-GUC Transaction Prologue Readers (STABLE PARALLEL SAFE -> InitPlan)
 -- -----------------------------------------------------------------------------
--- Every Pool.runTx executes as its first statement inside BEGIN ... COMMIT:
+-- Every `aifina-store-pg` `TenantTx` (`sqlx 0.9`) executes as its first statement inside BEGIN ... COMMIT:
 --   SET LOCAL statement_timeout = '15000ms';
 --   SELECT
 --     set_config('axioma.tenant_id',             $1, true),
@@ -494,8 +494,10 @@ CREATE TABLE IF NOT EXISTS public.ref_currency (
     code                    TEXT COLLATE "C" NOT NULL UNIQUE CHECK (length(code) = 3),
     numeric_code            TEXT COLLATE "C" NOT NULL CHECK (length(numeric_code) = 3),
     minor_exponent          BIGINT           NOT NULL CHECK (minor_exponent BETWEEN 0 AND 4),
-    rounding_mode_amount    TEXT COLLATE "C" NOT NULL DEFAULT 'halfUp',
-    rounding_mode_price     TEXT COLLATE "C" NOT NULL DEFAULT 'halfUp',
+    rounding_mode_amount    TEXT COLLATE "C" NOT NULL
+        CHECK (rounding_mode_amount IN ('HALF_UP', 'HALF_EVEN', 'FLOOR', 'CEIL', 'WHOLE_UNIT_HALF_UP')),
+    rounding_mode_price     TEXT COLLATE "C" NOT NULL
+        CHECK (rounding_mode_price IN ('HALF_UP', 'HALF_EVEN', 'FLOOR', 'CEIL', 'WHOLE_UNIT_HALF_UP')),
     created_at              BIGINT           NOT NULL
 );
 ALTER TABLE public.ref_currency OWNER TO aifina_owner;
@@ -503,7 +505,7 @@ GRANT SELECT ON public.ref_currency TO axioma_app, axioma_ledger_guard;
 
 CREATE TABLE IF NOT EXISTS public.core_organization (
     id                      TEXT COLLATE "C" PRIMARY KEY
-        CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+        CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     created_at              BIGINT           NOT NULL,
     name                    TEXT             NOT NULL,
     country_jurisdiction_id TEXT COLLATE "C" NOT NULL,

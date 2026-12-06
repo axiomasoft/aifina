@@ -1,0 +1,111 @@
+// AiFina 2.0 Canonical Country Tax Pack WIT Contract (WASI 0.2 sync)
+// Normative source: plan/specs/v2/02-universal-tax-engine-and-packs.md
+// Rules:
+//   - Zero float types (0 f32/f64; CI wasmparser gate enforces 0 float opcodes).
+//   - Zero N+1 host callbacks (host prefetches full period snapshot into JCS batch).
+//   - Streaming return compilation via stream-compiler resource (<= 11 MiB RAM on 100k invoices).
+
+package aifina:tax@1.0.0;
+
+interface types {
+    /// ISO 4217 minor units as signed 64-bit integer + 3-char uppercase currency code.
+    record money {
+        minor: s64,
+        currency: string,
+    }
+
+    /// Exact rational tax rate (den MUST be > 0).
+    record rational-rate {
+        num: s64,
+        den: s64,
+    }
+
+    /// Explicit rounding mode (NO default anywhere in Core or Packs).
+    enum rounding-mode {
+        half-up,
+        half-even,
+        floor,
+        ceil,
+        whole-unit-half-up,
+    }
+
+    /// Aggregated declaration box total by tax_entry_tag.
+    record tag-aggregate {
+        tag-code: string,
+        total-minor: s64,
+    }
+
+    /// Immutable append-only delta emitted into tax_ledger_entry + tax_entry_tag.
+    record ledger-delta {
+        entry-kind: string,
+        sign: s8,
+        base-minor: s64,
+        tax-minor: s64,
+        gl-account-code: option<string>,
+        tags: list<tuple<string, s8>>,
+        metadata-json: string,
+    }
+
+    /// Single-shot return output for small/medium filings.
+    record return-output {
+        form-code: string,
+        format-version: string,
+        encoding: string,
+        payload-bytes: list<u8>,
+        boxes: list<tag-aggregate>,
+    }
+
+    /// Structured RFC 9457-aligned pack error.
+    record pack-error {
+        code: string,
+        detail: string,
+        hint: string,
+    }
+}
+
+interface streaming {
+    use types.{pack-error, tag-aggregate};
+
+    /// Chunked streaming XML/UBL return compiler (e.g. RU KND 1151001 format 5.12,
+    /// windows-1251, 2 000-row chunks for sections 8/9 -> ~10.48 MiB peak RAM on 100k invoices).
+    resource stream-compiler {
+        /// Initialize return compiler with header metadata and pre-aggregated boxes (JCS).
+        constructor(
+            form-code: string,
+            format-version: string,
+            period: string,
+            header-jcs: string,
+            boxes: list<tag-aggregate>
+        );
+
+        /// Feed next chunk of invoice/line records (JCS array, <= 2 000 items) and get emitted bytes.
+        push-chunk: func(section-code: string, chunk-jcs: string) -> result<list<u8>, pack-error>;
+
+        /// Finalize XML/UBL document, emit closing tags, and return final bytes + checksum.
+        finish: func() -> result<list<u8>, pack-error>;
+    }
+}
+
+world country-tax-pack {
+    use types.{ledger-delta, pack-error, return-output, tag-aggregate};
+    export streaming;
+
+    /// Pure deterministic batch-prefetch period procedure:
+    ///   - ru.ens.allocate_and_penalties (7 FIFO queues, Hamilton split i128, 3-step penalties)
+    ///   - ru.kudir.evaluate_lattice (3-condition resale lattice + category predicates + 50/30/20 OS)
+    ///   - ru.vat.art170_5pct (5.00% expense threshold)
+    ///   - ru.cit.pbu18_balance_method (Order 121n PNL/OCI/EQUITY channels)
+    export run-period-procedure: func(
+        procedure-code: string,
+        batch-snapshot-jcs: string
+    ) -> result<list<ledger-delta>, pack-error>;
+
+    /// Single-shot regulatory return compiler for compact filings (e.g. AE VAT201, RU USN).
+    export compile-return: func(
+        form-code: string,
+        format-version: string,
+        period: string,
+        boxes: list<tag-aggregate>,
+        batch-snapshot-jcs: string
+    ) -> result<return-output, pack-error>;
+}

@@ -1,90 +1,92 @@
 # Домен 01: Ядро прикладных метаданных 2.0, Мультикнижная Главная книга и Архитектура Zero-Reposting
 
-> **Статус:** `Frozen Wave 2 Domain Specification (Locked to ADR-017 .. ADR-024)`
+> **Статус:** `AiFina 2.0 Normative Domain Specification (Aligned to Architecture Override & ADR-017 .. ADR-024)`
+> **Архитектурный фундамент 2.0:** [00-ARCHITECTURE-OVERRIDE.md](../00-ARCHITECTURE-OVERRIDE.md), [01-rust-erp-sdk-structure-naming-and-pins.md](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md), [03-studio-managed-forms-and-3level-sdk.md](../specs/v2/03-studio-managed-forms-and-3level-sdk.md).
 > **Замороженные решения:** [DECISIONS.md](../DECISIONS.md), [01-platform-stack-rust-and-3-contours.md](../decisions/01-platform-stack-rust-and-3-contours.md) (`ADR-001..005`), [03-metadata-ledger-and-zero-reposting.md](../decisions/03-metadata-ledger-and-zero-reposting.md) (`ADR-017..024`).
 > **Сквозные спецификации:** [S01-database-schema-parity-and-rls-matrix.md](../specs/S01-database-schema-parity-and-rls-matrix.md), [S02-e2e-accounting-tax-and-ecosystem-flows.md](../specs/S02-e2e-accounting-tax-and-ecosystem-flows.md), [S03-contracts-rest-wire-mcp-atcp-and-finbridge.md](../specs/S03-contracts-rest-wire-mcp-atcp-and-finbridge.md), [S05-formal-invariants-golden-tax-and-upstream-prs.md](../specs/S05-formal-invariants-golden-tax-and-upstream-prs.md).
-> **Статические гейты:** `AxiomaNoDoubleMoney`, `AxiomaNoAutoincrement`, `AxiomaNoTemporalUpdate`, `AxiomaNoRawSql`, `AxiomaNoTaxLiterals`, `AxiomaDepMatrix`, `FORCE ROW LEVEL SECURITY`.
+> **Статические гейты (`aifina-ci`):** `L01..L17` (Zero-Float Money, No Autoincrement, No Temporal Update, No Raw SQL outside Storage Ports, Country-Token Ban `L03`, Acyclic 8-Level DAG), Paired `FORCE ROW LEVEL SECURITY` (`axioma_app` + `axioma_ledger_guard`, 8-GUC).
 
-Спецификация определяет математическую, транзакционную и физическую модель прикладных метаданных и финансового ядра **AiFina 2.0** с побайтовым расчётным паритетом во всех трёх контурах (`Cloud SaaS` на PostgreSQL 19, `Local Server On-Prem` на PG 19 / SQLite 3.45+ и `Standalone Desktop` на `sqlite3mc` в режиме `STRICT` + `WAL`).
+Спецификация определяет математическую, транзакционную и физическую модель прикладных метаданных и финансового ядра **AiFina 2.0** (Толстый `Unified Rust Core`, Edition 2024, `rustc >= 1.99.1`, `#![forbid(unsafe_code)]` в доменных крейтах) с побайтовым расчётным паритетом во всех трёх контурах (`Cloud SaaS` и `On-Prem Server` на PostgreSQL 19 через `sqlx 0.9` + `TenantTx`, а также `Standalone Desktop / Mobile` на `rusqlite` + `sqlite3mc 2.7.1` поверх SQLite `>= 3.54` в режиме `STRICT` + `WAL`, резерв `sqlcipher-src v421`).
 
 ---
 
-## §1. Владение модулей, реальные таблицы `erp-sdk` и целевые расширения
+## §1. Владение Rust-крейтов, ацикличный DAG и физические таблицы
 
-### 1.1. Четырёхслойная матрица владения пакетов
+### 1.1. Матрица владения крейтов AiFina 2.0 (8-уровневый ацикличный DAG)
 
-По границе `ADR-001` и `ADR-002` ([01-platform-stack-rust-and-3-contours.md](../decisions/01-platform-stack-rust-and-3-contours.md)) 100% учётной логики, двойной записи и битемпоральных регистров исполняется в Dart `^3.13.0` поверх верифицированных пакетов `packages/erp-sdk`:
+По [00-ARCHITECTURE-OVERRIDE.md](../00-ARCHITECTURE-OVERRIDE.md) и [v2/01](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) 100% бизнес-логики, двойной записи, битемпоральных регистров и схем Управляемых форм 2.0 исполняется в **Unified Rust Core** (`crates/aifina-rs/crates/aifina-*`, `0%` серверного Dart и `0` runtime-зависимости от архивного Dart `erp-sdk`; golden-векторы перенесены в Rust CI). Выделение **`aifina-parties`** на Уровне 2 гарантирует строгую ацикличность между `aifina-ledger` и `aifina-docs`:
 
-| Пакет / Модуль | Живые классы `erp-sdk` и целевые сервисы | Зона исключительного владения |
+| Крейт (Уровень DAG) | Канонические контракты и сервисы | Зона исключительного владения |
 | :--- | :--- | :--- |
-| **`packages/axioma_core`** (`[EXISTING]`) | `AxiomaKernel`, `CommandBusImpl`, `CommandRegistry`, `AuditMiddleware`, `AuthzMiddleware`, `CorrelationMiddleware`, `IdempotencyMiddleware`, `DeployProfile` (`DeployKind`, `DbDialect`) | Единый конвейер записи команд, идемпотентность `cmd_receipt`, проверка PDP и обязательств (`ReasonRequiredObligation`, `DualControlObligation`) до транзакции БД. |
-| **`packages/axioma_data`** (`[EXISTING]` + `[UPSTREAM PR]`) | `AxiomaDatabase`, `DdlPolicy`, `CoreSchemaModule`, `DocSchemaModule`, `RefSchemaModule`, `RptSchemaModule`, `PartyRepository`, `DocumentRepository`, `FinanceStorage`, `TemporalRepository`, `DriftTemporalRepository`, `TemporalColumns`, `ProjectionBuilder`, `SemanticQuery`, `MetricRegistry` | Единственная точка Drift/SQL (`Drift 2.34.4`), генерация `FORCE ROW LEVEL SECURITY` (`renderRls`), диалекты `_FinanceDialect` / `_TemporalDialect`, `sys_projection_state.watermark` и компилятор отчётов. |
-| **`packages/axioma_finance`** (`[EXISTING]` + `[UPSTREAM PR]`; алиас в ранних картах — `axioma_ledger`) | `Ledger`, `FinanceContext`, `AccountRepository`, `AccountVersion`, `PostRequest`, `PostLeg`, `ReverseRequest`, `JournalEntry`, `JournalLine`, `PeriodCloseService`, `FxConverter`, `FxRevaluation`, `VatCalculator`, `BalanceProjection`, `FinSchemaModule` | Неизменяемое ядро двойной записи (`Append-Only Ledger`), инварианты баланса `I1a`/`I1b`, красное сторно `I3`, статусы закрытия периодов, валюта по `rate_nano` и проекции ОСВ. |
-| **`packages/aifina_accounting`** (`[NEW]`: `meta_kernel`, `mdm-catalogs`, `ledger-accounting`, `commercial-ar-ap`) | `CatalogService`, `PatchDocumentLinesDiffCommand`, `LateBoundNumerator`, `StripedBalanceGuard`, `DocumentPostingContributor`, `PostingPipeline`, `DimensionRegistry`, `SettlementAllocationEngine`, `LateDocumentRouter`, `DeltaCostingEngine`, `MonthCloseDAG`, `Pbu18BalanceService` | 6 примитивов метаданных, мультикнижность (`RSBU` + `MGMT` + `MGMT_ELIM`), мост `recon_bridge_code`, клиринг `60/62` и `76.АВ/76.ВА`, опоздавшая первичка, `MonthCloseDAG` и 3-канальный ПБУ 18/02. |
+| **`crates/aifina-core` + `aifina-ports` + `aifina-authz`** *(Уровни 0–1)* | `PrefixedUlid`, `Money` (`i64` minor; wire JSON `{"currency":"RUB","minor":"1250050"}`), `RationalRate`, **явный `RoundingMode` (без `Default`!)**, `QtyScaled11` (`i128`), `QtyMicro` (`i64`), `BusinessDate`, `MoneyAllocation`, `CumulativeTargetPoster`, `CommandBus`, `SemanticQuery`, `UnitOfWork`, `TenantCtx`, `Pdp`, `HumanActorProof`, RFC 8785 JCS (440 векторов) | Чистый фундамент без I/O (`#![forbid(unsafe_code)]`, `0` `axum`/`sqlx`/`rusqlite`/`tokio`), единый конвейер команд CQRS, идемпотентность `cmd_receipt`, проверка PDP и обязательств (`ReasonRequiredObligation`, `DualControlObligation`) до транзакции БД. |
+| **`crates/aifina-store-pg` + `aifina-store-sqlite`** *(Слой 1 Хранилище)* | `TenantTx` (1-RTT 8-GUC + shared org lock), Paired `FORCE RLS` (`axioma_app` + `axioma_ledger_guard`), `TemporalRepository`, `ProjectionBuilder`, `Outbox`, `StorageSafetyGate`, `LocalAuthorityAnchor` (`seal.jcs`), `sync_inbox`, Dual-DB DDL (`PG 19` + `SQLite >= 3.54 STRICT`) | Единственные адаптеры SQL (`sqlx 0.9` для PG 19 и `rusqlite` + `sqlite3mc 2.7.1` для SQLite `>= 3.54`), триггеры `T01..T14`, `fin_entry_seal` + отложенный `FOREIGN KEY ... DEFERRABLE INITIALLY DEFERRED`, `sys_projection_state.watermark`. |
+| **`crates/aifina-org` + `crates/aifina-parties`** *(Уровень 2 Core SDK)* | `OrgService`, `PiiVaultService` (152-ФЗ), `PartyService` (SAP BP), `ContractService`, `CatalogService`, `PartyIdentifierRegistry` (ISO 6523), `Counterparty541Radar` | Организации, холдинги, учётная политика, 6-табличный PII Vault; выделенный реестр деловых партнёров (`pty_*`), договоры (`cat_contract`), банковские реквизиты и SCD2-версии контрагентов. |
+| **`crates/aifina-ledger`** *(Уровень 3 Core SDK)* | `Ledger`, `AccountRepository`, `PostingPipeline`, `DocumentPostingContributor`, `DimensionRegistry`, `SettlementAllocationEngine`, `ReclassDateRouter`, `LateDocumentRouter`, `DeltaCostingEngine`, `FxConverter`, `FxRevaluation`, `PeriodCloseService`, `MonthCloseDAG`, `Pbu18BalanceService`, `BalanceProjection` | Неизменяемое ядро Universal Journal (`Append-Only`), мультикнижность (`RSBU` + `MGMT` + `MGMT_ELIM`), мост `recon_bridge_code`, инварианты баланса `I1a`/`I1b`, красное сторно `I3`, `fin_storno_ceiling`, клиринг `60/62` и `76.АВ/76.ВА`, опоздавшая первичка, `MonthCloseDAG` и 3-канальный ПБУ 18/02. |
+| **`crates/aifina-stock` + `crates/aifina-docs`** *(Уровни 3 и 5 Core SDK)* | `StripedBalanceGuard` (`inv_availability_slot`), `PatchDocumentLinesDiffCommand`, `LateBoundNumerator` (`doc_number_sequence`), `DocumentService` | Двухфазный 16-слотовый контроль неотрицательных остатков (запасы и касса), жизненный цикл первичных документов (`doc_*`), дифф-редактирование строк и бездырочный нумератор перед `COMMIT`. |
+| **`crates/aifina-studio`** *(Уровень 7 Platform SDK)* | `UiSchemaEngine` (Управляемые формы 2.0 для тонкого Flutter Desktop/Mobile и React 19 Web), `CustomEntityService` (`cst_record`), `ModuleLinkService` (`cst_module_link`), `cel-interpreter` (Google CEL) | Zero-DDL кастомные сущности и связи (`cst_*`, `0 ALTER TABLE` системных таблиц), именованные UI-слоты, декларативные схемы форм и валидации CEL. |
 
 ```mermaid
 flowchart TB
-    subgraph Core["Конвейер команд packages/axioma_core"]
-        CMD["CommandBusImpl + IdempotencyMiddleware (cmd_receipt)"]
-        PDP["AuthzMiddleware (PDP + ReasonRequiredObligation)"]
+    subgraph Core["Слой 0-1: aifina-core + aifina-ports + aifina-authz"]
+        CMD["CommandBus + Idempotency (cmd_receipt)"]
+        PDP["aifina-authz PDP + ReasonRequired / DualControl"]
         CMD --> PDP
     end
 
-    subgraph Acc["Прикладное ядро packages/aifina_accounting"]
-        DOC["BusinessDocument (Diff Draft + LateBoundNumerator)"]
-        GUARD["StripedBalanceGuard (K=16 слотов inv_availability_slot)"]
+    subgraph OrgPty["Уровень 2-7: aifina-org + aifina-parties + aifina-studio + aifina-docs/stock"]
+        PTY["aifina-org & aifina-parties (org_*, pty_*, SCD2 + ISO 6523)"]
+        STU["aifina-studio (cst_record, cst_module_link, CEL, Managed Forms 2.0)"]
+        DOC["aifina-docs (Diff Draft + LateBoundNumerator)"]
+        GUARD["aifina-stock StripedBalanceGuard (K=16 inv_availability_slot)"]
+        DOC --> GUARD
+    end
+
+    subgraph Ledger["Уровень 3: aifina-ledger (Universal Journal)"]
         PIPE["PostingPipeline + Contributors (INV-FIN-03)"]
         SAE["SettlementAllocationEngine (Contract Advisory Lock)"]
+        LDG["Ledger (I1a/I1b + fin_entry_seal + I3 Red Storno + 000.OB)"]
+        FX["FxRevaluation (5 режимов fx_reval_mode + rate_nano)"]
         DAG["MonthCloseDAG (Stage 0..11) + Pbu18BalanceService (121н)"]
-        DOC --> GUARD --> PIPE --> SAE
-        DAG --> PIPE
-    end
-
-    subgraph Fin["Ядро Главной книги packages/axioma_finance"]
-        LDG["Ledger (I1a/I1b Balance + I3 Red Storno + 000.OB)"]
-        FX["FxRevaluation (4 режима fx_reval_mode + rate_nano)"]
         PCS["PeriodCloseService (OPEN..BFO_APPROVED_SEALED)"]
         BPR["BalanceProjection (source_watermark)"]
+        PIPE --> LDG
+        SAE --> LDG
+        DAG --> PIPE & FX & PCS
     end
 
-    subgraph Data["Хранилище packages/axioma_data (PG 19 + SQLite STRICT)"]
-        TMP["TemporalRepository (GiST EXCLUDE / SQLite Trigger)"]
-        SCH["FinSchemaModule + CoreSchemaModule + DocSchemaModule"]
-        SEM["SemanticQuery + MetricRegistry (statutory_safe: true)"]
+    subgraph Store["Слой 1 Хранилище: aifina-store-pg (sqlx 0.9 PG 19) + aifina-store-sqlite (sqlite3mc 2.7.1)"]
+        TMP["TemporalRepository (GiST EXCLUDE / SQLite BEFORE INSERT)"]
+        RLS["TenantTx (1-RTT 8-GUC) + Paired FORCE RLS + DDL 00 T01..T14"]
+        SEM["aifina-analytics SemanticQuery (statutory_safe: true)"]
     end
 
-    PDP --> DOC
-    PDP --> DAG
-    PIPE --> LDG
-    SAE --> LDG
-    DAG --> FX
-    DAG --> PCS
-    LDG --> SCH
-    SCH --> BPR
-    SCH --> SEM
-    DOC --> TMP
+    PDP --> PTY & STU & DOC & DAG
+    GUARD --> PIPE --> SAE
+    LDG --> RLS --> BPR & SEM
+    DOC & PTY --> TMP
 ```
 
-### 1.2. Реальные таблицы `erp-sdk` и целевые расширения DDL
+### 1.2. Физические таблицы ядра и целевые расширения DDL
 
-Все тенантные таблицы строго соблюдают `DdlPolicy` ([00-conventions-types-triggers-and-rls-templates.md](../specs/ddl/00-conventions-types-triggers-and-rls-templates.md)): столбец `org_id TEXT NOT NULL REFERENCES core_organization(id) ON DELETE RESTRICT`, первичные ключи `Ulid`/`UUIDv7`, композитные FK `(org_id, target_id)` и `FORCE ROW LEVEL SECURITY` (`axg_tenant`). Полный DDL описан в [02-core-org-parties-pii-and-ledger-tables.md](../specs/ddl/02-core-org-parties-pii-and-ledger-tables.md), спецификация патчей SDK — в [03-upstream-packages-pr-blueprint.md](../specs/safety/03-upstream-packages-pr-blueprint.md).
+Все тенантные таблицы строго соблюдают `DDL 00` ([00-conventions-types-triggers-and-rls-templates.md](../specs/ddl/00-conventions-types-triggers-and-rls-templates.md)): столбец `org_id TEXT NOT NULL REFERENCES core_organization(id) ON DELETE RESTRICT`, первичные ключи — **Префиксные ULID** (`ten_`, `org_`, `pty_`, `usr_`, `acc_`, `jrn_`, `doc_`, `tax_`, `stk_`, `ast_`, `pay_`, `cmd_`, `cst_`, `ext_`, шаблон `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, `length(id) BETWEEN 30 AND 31` в SQLite `STRICT`, `TEXT COLLATE "C"` в PG 19), композитные FK `(org_id, target_id)` и **Paired `FORCE ROW LEVEL SECURITY`** (`axioma_app` + `axioma_ledger_guard`, 8-GUC пролог `M01..M14`). Полный DDL описан в [02-core-org-parties-pii-and-ledger-tables.md](../specs/ddl/02-core-org-parties-pii-and-ledger-tables.md), требования к переносу контрактов — в [v2/01](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) и [03-upstream-packages-pr-blueprint.md](../specs/safety/03-upstream-packages-pr-blueprint.md).
 
-| Таблица СУБД | Владелец схемы и статус | Назначение и целевые расширения AiFina 2.0 |
+| Таблица СУБД | Крейт-владелец AiFina 2.0 | Назначение и инварианты |
 | :--- | :--- | :--- |
-| `core_organization` | `CoreSchemaModule` (`[EXISTING]`) | Юрлицо / ИП / управленческая единица тенанта (`functional_currency`, ссылка на профиль УП). |
-| `party_party` + `party_party_version` | `CoreSchemaModule` (`[EXISTING]` + `[UPSTREAM PR]`) | Статическая идентичность контрагента/физлица/ИФНС + иерархия `is_folder`, `parent_id`, `hierarchy_path`, `dedup_fingerprint`, `is_active` + SCD2-версии реквизитов. |
-| `party_identifier` / `party_identifier_scheme` | `CoreSchemaModule` (`[EXISTING]`) | Темпоральный реестр кодов **ISO 6523** (`ru.inn`, `ru.kpp`, `ru.ogrn`, `ru.ogrnip`, `ru.snils`, `1c.guid`, `edo.participant_id`). |
-| `doc_document` / `doc_line` | `DocSchemaModule` (`[EXISTING]` + `[UPSTREAM PR]`) | Шапка и строки первички (`DRAFT -> POSTED -> REVERSED | SUPERSEDED_BY_ADJUSTMENT`), 5-мерный вектор дат, `posted_revision`, дифф-редактирование. |
-| `fin_account` / `fin_account_version` | `FinSchemaModule` (`[EXISTING]` + `[UPSTREAM PR]`) | План счетов и темпоральные версии (`temporalKey: ['org_id', 'account_id']`): добавляются `account_class`, `account_kind`, `is_postable`, `disallow_negative_balance`, `is_tax_tracked_nu`, `fx_reval_mode`, `pbu18_category`, `subkonto_schema`. |
-| `fin_journal_entry` | `FinSchemaModule` (`[EXISTING]` + `[UPSTREAM PR]`) | Шапка проводки (`sequence`, `group_count`, `classification_version`, `functional_currency`): добавляются `book_code`, `posting_group_id`, `recon_bridge_code` (10 кодов, вкл. `'PRIOR_PERIOD_RESTATEMENT_84'`), `entry_kind`, `storno_mode`, `storno_scope` (`full|partial`), `reversal_of_id`, `close_run_id` и 5-мерные даты (`posting_period = substr(occurred_on, 1, 7)`). |
-| `fin_journal_line` (+ `VIEW fin_posting_line`, `fin_journal_corr_pair`, `fin_storno_ceiling`) | `FinSchemaModule` (`[EXISTING]` + `[UPSTREAM PR]`; `0` колонок `pr_amount_minor` / `vr_amount_minor`) | Нога проводки (`±(10^15 - 1)`): `nu_amount_minor`, `qty_micro`, `contract_id`, `dimension_set_id`, отдельная `open_item_id`, `is_red_storno`, `storno_of_line_id`, `pbu18_origin`, 9 кодов `tax_diff_code`; явные пары `Dr <-> Cr` в `fin_journal_corr_pair` и O(1) потолок сторно `fin_storno_ceiling`. |
-| `fin_posting_group` / `fin_period_lock` / `tax_period_lock` | `FinSchemaModule` / `AifinaAccountingSchema` | Сквозные пакеты постинга и двумерный триггерный замок периодов (`OPEN | SOFT_CLOSED | HARD_CLOSED | BFO_APPROVED_SEALED` + замок основного листа деклараций `tax_period_lock`). |
-| `cat_contract` | `AifinaAccountingSchema` (`[NEW]`) | Справочник договоров, госконтрактов и патентов (4-й горячий слот `contract_id`), `fx_clause_mode` (`contract_driven` У.Е.). |
-| `doc_number_sequence` / `inv_availability_slot` | `DocSchemaModule` / `AifinaAccountingSchema` | O(1) нумератор `Late-Bound Gapless Numerator` и двухфазный 16-слотовый контроль неотрицательных остатков (`slot_no 0..15`). |
-| `accum_{domain}_movement` / `accum_{domain}_month_bucket` / `calc_accrual_entry` | `AifinaAccountingSchema` (`[NEW]`) | Append-only движения регистров накопления, помесячные бакеты (`source_watermark`) и регистр расчёта с идемпотентным вытеснением (GiST `EXCLUDE`). |
-| `fin_dimension_set` / `fin_dimension_set_entry` / `fin_entry_seal` | `FinSchemaModule` (`[UPSTREAM PR]`) | Дедуплицированный по `BLAKE3` кортеж субконто `5..N` (`0 ANYREF`) и запечатывание баланса `I1a/I1b` + сверка `fin_journal_corr_pair`. |
-| `fin_open_item` / `fin_settlement_batch` / `fin_settlement_leg` (+ `VIEW fin_settlement_allocation`) | `AifinaAccountingSchema` (`[NEW]`) | Открытые позиции (4-компонентное закрытие в `0`, изоляция агента `agency_principal_party_id`) и N-арные пакеты клиринга/разаллокации `UNALLOCATION`. |
-| `fin_contract_fx_rule` / `fin_fx_revaluation` / `fin_period_close_run` / `fin_tax_amended_delta` / `tax_deferred_balance_snap` / `tax_deferred_item_snap` | `AifinaAccountingSchema` (`[NEW]`) | Правила у.е., журнал курсовых разниц, прогоны `MonthCloseDAG`, уточнённые базы ст. 54 НК РФ, групповые снапшоты и пообъектные расшифровки ОНА/ОНО ПБУ 18/02 (`09`/`77`). |
+| `core_organization` | `crates/aifina-org` (`org_*`) | Юрлицо / ИП / управленческая единица тенанта (`functional_currency`, ссылка на профиль УП). |
+| `party_party` + `party_party_version` | `crates/aifina-parties` (`pty_*`) | Статическая идентичность контрагента/физлица/ИФНС + иерархия `is_folder`, `parent_id`, `hierarchy_path`, `dedup_fingerprint`, `is_active` + SCD2-версии реквизитов. |
+| `party_identifier` / `party_identifier_scheme` | `crates/aifina-parties` | Темпоральный реестр кодов **ISO 6523** (`ru.inn`, `ru.kpp`, `ru.ogrn`, `ru.ogrnip`, `ru.snils`, `1c.guid`, `edo.participant_id`). |
+| `cat_contract` | `crates/aifina-parties` | Справочник договоров, госконтрактов и патентов (4-й горячий слот `contract_id`), `fx_clause_mode` (`contract_driven` У.Е.). |
+| `cst_record` / `cst_module_link` | `crates/aifina-studio` (`cst_*`) | Zero-DDL хранилище пользовательских сущностей (`GIN jsonb_path_ops` в PG 19 / `json_extract` в SQLite `STRICT`) и изолированных связей `Module Links` без `ALTER TABLE` таблиц ядра. |
+| `doc_document` / `doc_line` / `doc_number_sequence` | `crates/aifina-docs` (`doc_*`) | Шапка и строки первички (`DRAFT -> POSTED -> REVERSED | SUPERSEDED_BY_ADJUSTMENT`), 5-мерный вектор дат, `posted_revision`, дифф-редактирование и O(1) нумератор `Late-Bound Gapless Numerator`. |
+| `inv_availability_slot` | `crates/aifina-stock` (`stk_*`) | Двухфазный 16-слотовый контроль неотрицательных остатков (`slot_no 0..15`, `qty_micro: i64`). |
+| `fin_account` / `fin_account_version` | `crates/aifina-ledger` (`acc_*`) | План счетов и темпоральные версии (`temporalKey: ['org_id', 'account_id']`): `account_class`, `account_kind`, `is_postable`, `disallow_negative_balance`, `is_tax_tracked_nu`, `fx_reval_mode`, `pbu18_category`, `subkonto_schema`. |
+| `fin_journal_entry` | `crates/aifina-ledger` (`jrn_*`) | Шапка проводки (`sequence`, `group_count`, `classification_version`, `functional_currency`): `book_code`, `posting_group_id`, `recon_bridge_code` (10 кодов, вкл. `'PRIOR_PERIOD_RESTATEMENT_84'`), `entry_kind`, `storno_mode`, `storno_scope` (`full|partial`), `reversal_of_id`, `close_run_id` и 5-мерные даты (`posting_period = substr(occurred_on, 1, 7)`). |
+| `fin_journal_line` (+ `VIEW fin_posting_line`, `fin_journal_corr_pair`, `fin_storno_ceiling`) | `crates/aifina-ledger` (`0` колонок `pr_amount_minor` / `vr_amount_minor`) | Нога проводки (`±(10^15 - 1)` в `i64` minor): `nu_amount_minor`, `qty_micro`, `contract_id`, `dimension_set_id`, отдельная `open_item_id`, `is_red_storno`, `storno_of_line_id`, `pbu18_origin`, 9 кодов `tax_diff_code`; явные пары `Dr <-> Cr` в `fin_journal_corr_pair` и O(1) потолок сторно `fin_storno_ceiling`. |
+| `fin_posting_group` / `fin_period_lock` / `tax_period_lock` | `crates/aifina-ledger` / `crates/aifina-tax` | Сквозные пакеты постинга и двумерный триггерный замок периодов (`OPEN | SOFT_CLOSED | HARD_CLOSED | BFO_APPROVED_SEALED` + замок деклараций `tax_period_lock` с `FILED_LOCKED`, `pack_sha256`, `rule_snapshot_hash`). |
+| `accum_{domain}_movement` / `accum_{domain}_month_bucket` / `calc_accrual_entry` | `crates/aifina-ledger` / `crates/aifina-stock` / `configs/payroll` | Append-only движения регистров накопления, помесячные бакеты (`source_watermark`) и регистр расчёта с идемпотентным вытеснением (GiST `EXCLUDE`). |
+| `fin_dimension_set` / `fin_dimension_set_entry` / `fin_entry_seal` | `crates/aifina-ledger` | Дедуплицированный по `BLAKE3` кортеж субконто `5..N` (`0 ANYREF`) и запечатывание баланса `I1a/I1b` (`fin_entry_seal` + отложенный `FOREIGN KEY ... DEFERRABLE INITIALLY DEFERRED`, `DDL 00 T12`) + сверка `fin_journal_corr_pair`. |
+| `fin_open_item` / `fin_settlement_batch` / `fin_settlement_leg` (+ `VIEW fin_settlement_allocation`) | `crates/aifina-ledger` | Открытые позиции (4-компонентное закрытие в `0`, изоляция агента `agency_principal_party_id`) и N-арные пакеты клиринга/разаллокации `UNALLOCATION`. |
+| `fin_contract_fx_rule` / `fin_fx_revaluation` / `fin_period_close_run` / `fin_tax_amended_delta` / `tax_deferred_balance_snap` / `tax_deferred_item_snap` | `crates/aifina-ledger` / `packs/ru` | Правила у.е., журнал курсовых разниц, прогоны `MonthCloseDAG`, уточнённые базы ст. 54 НК РФ, групповые снапшоты и пообъектные расшифровки ОНА/ОНО ПБУ 18/02 (`09`/`77`). |
 
 ---
 
@@ -103,7 +105,7 @@ flowchart TB
 
 1. **Справочники:** иерархия папок строится без рекурсивных CTE через `is_folder`, `parent_id` и материализованный `hierarchy_path` (`/01J9A.../01J9B.../`), индексируемый B-tree для `LIKE :prefix || '%'`. Защита от дублей обеспечивается уникальным ключом `(org_id, dedup_fingerprint)`. Смена наименования, адреса, КПП или режима контрагента исполняется только через `TemporalRepository.supersede()` без затирания прошлых документов. В `party_identifier` ведутся схемы `ru.inn`, `ru.kpp`, `ru.ogrn`, `ru.ogrnip` (с датой присвоения для СФ ИП), `ru.snils`, `ru.okpo`, `1c.guid` и `edo.participant_id`.
 2. **Жизненный цикл и дифф строк документа:** граф состояний `doc_document` — `DRAFT -> POSTED -> REVERSED | SUPERSEDED_BY_ADJUSTMENT` (возврат `POSTED -> DRAFT` и мутация `posted_revision` заблокированы триггером `ERR_IMMUTABLE_POSTED_DOC`). В `DRAFT` команда `PatchDocumentLinesDiffCommand` под защитой `expected_draft_revision` (OCC) выполняет точечные `INSERT` для `addedLines`, `UPDATE` по `(org_id, doc_id, id)` для `updatedLines` и `DELETE` для `removedLineIds` (1 запись WAL вместо перезаписи всей ТЧ).
-3. **Протокол `Late-Bound Gapless Numerator` (`doc_number_sequence`):** в `DRAFT` поле `number IS NULL`. В транзакции проведения строго последовательно выполняются: (1) проверка `PeriodCloseService` и расчёт налогов `.atcp`, (2) вызов чистых `DocumentPostingContributor` (0 I/O, 0 monkey-patching) и проверка `INV-FIN-03`, (3) списание `StripedBalanceGuard` и клиринг договора, и **только на шаге (4) перед записью буферов и `COMMIT`** — O(1) инкремент `INSERT ... ON CONFLICT (org_id, doc_type, fiscal_year, node_subprefix) DO UPDATE SET last_value = doc_number_sequence.last_value + 1 RETURNING last_value` (`< 0.2 мс` удержания строки, 0 дыр при откатах на шагах 1–3, изоляция офлайн-узлов `axioma_sync` через `node_subprefix`).
+3. **Протокол `Late-Bound Gapless Numerator` (`doc_number_sequence`):** в `DRAFT` поле `number IS NULL`. В транзакции проведения строго последовательно выполняются: (1) проверка `PeriodCloseService` и расчёт налогов `.atcp` (`aifina-tax`), (2) вызов чистых `DocumentPostingContributor` (0 I/O, 0 monkey-patching; WASM-хуки Уровня 2A через `aifina-wasm-host` внутри `SAVEPOINT`) и проверка `INV-FIN-03`, (3) списание `StripedBalanceGuard` (`aifina-stock`) и клиринг договора, и **только на шаге (4) перед записью буферов и `COMMIT`** — O(1) инкремент `INSERT ... ON CONFLICT (org_id, doc_type, fiscal_year, node_subprefix) DO UPDATE SET last_value = doc_number_sequence.last_value + 1 RETURNING last_value` (`< 0.2 мс` удержания строки, 0 дыр при откатах на шагах 1–3, изоляция офлайн-узлов `aifina-store-sqlite` / `sync_inbox` через `node_subprefix`).
 
 ### 2.2. Бездедлоковый `Adaptive 16-Slot Striped Balance Guard` и регистры накопления/сведений/расчёта
 
@@ -128,7 +130,7 @@ flowchart TB
    - Физическая таблица `fin_journal_line` (`VIEW fin_posting_line`) хранит знаковые `amount_minor`, `base_amount_minor`, `nu_amount_minor` и `qty_micro` (`±(10^15 - 1)`), выделенный `open_item_id` и 9 канонических кодов `tax_diff_code IN ('PERM_ART270_NONDED', 'PERM_ART264_CAP_EXCESS', 'PERM_ART54_PRIOR_YEAR_RATE', 'PERM_ART251_EXEMPT', 'PERM_ART251_INCOME_EXEMPT_NEG', 'STRUCT_VAT_EXTRACTION', 'TEMP_CARRYING_DIFF', 'TEMP_LOSS_283', 'RATE_CHANGE_REMEASURE')` (`0002.sql`, `OPUS-Z2-10/11`).
 3. **Десять кодов `recon_bridge_code` и инвариант `INV-FIN-03`:**
    - Наряду с 9 базовыми кодами (`IDENTICAL`, `VAT_EXTRACTION_BRIDGE`, `TIMING_ACCRUAL_DIFF`, `VALUATION_POLICY_DIFF`, `SCOPE_MGMT_ONLY`, `TAX_NON_DEDUCTIBLE_PERM`, `CURRENT_PROFIT_TAX`, `TAX_TEMPORARY_DIFF`, `INTERCOMPANY_ELIMINATION`) поддерживается 10-й код **`PRIOR_PERIOD_RESTATEMENT_84`** (существенная ошибка прошлых лет на `84.02` в `RSBU` против экономического периода в `MGMT`, `OPUS-Z2-12`).
-   - **Проверка `INV-FIN-03`:** при коммите `PostingPipeline` гарантирует в `BigInt`, что для `'IDENTICAL'`, `'VAT_EXTRACTION_BRIDGE'` и `'TAX_NON_DEDUCTIBLE_PERM'` выполняется `PnlImpact(MGMT) == PnlImpact(RSBU)`. Семантический отчёт `fin.profit_reconciliation_bridge` сводит `PnL(MGMT) - PnL(RSBU)` до **`0` необъяснённых копеек**.
+   - **Проверка `INV-FIN-03`:** при коммите `PostingPipeline` гарантирует в `i128` (Rust, `0 float`), что для `'IDENTICAL'`, `'VAT_EXTRACTION_BRIDGE'` и `'TAX_NON_DEDUCTIBLE_PERM'` выполняется `PnlImpact(MGMT) == PnlImpact(RSBU)`. Семантический отчёт `fin.profit_reconciliation_bridge` сводит `PnL(MGMT) - PnL(RSBU)` до **`0` необъяснённых копеек**.
 
 ---
 
@@ -136,7 +138,7 @@ flowchart TB
 
 1. **Партиционированный инвариант `I1a + I1b` и мост `000.OB`:**
    - В `fin_account_version` задаются `account_class IN ('balance', 'off_balance')` и `account_kind IN ('active', 'passive', 'active_passive', 'off_balance', 'off_balance_bridge')`. Забалансовые счета `001..011` (и малоценный `012`) имеют `off_balance`, технический счёт **`000.OB`** — `off_balance_bridge`.
-   - Каждая проводка обязана иметь `COUNT(lines) >= 2` и одновременно соблюдать два равенства в `BigInt`, а также в `DEFERRABLE INITIALLY DEFERRED` триггере PG 19 и триггере таблицы запечатывания `fin_entry_seal` в SQLite:
+   - Каждая проводка обязана иметь `COUNT(lines) >= 2` и одновременно соблюдать два равенства в `i128` (`aifina-ledger`), а также в `DEFERRABLE INITIALLY DEFERRED` триггере PG 19 и в таблице запечатывания `fin_entry_seal` + отложенном `FOREIGN KEY ... DEFERRABLE INITIALLY DEFERRED` в SQLite `>= 3.54` (`DDL 00 T12`; в SQLite нет `DEFERRABLE` constraint-триггеров):
      - **`I1a`:** `SUM(base_amount_minor WHERE account_class = 'balance' AND side = 'debit') == SUM(base_amount_minor WHERE account_class = 'balance' AND side = 'credit')`;
      - **`I1b`:** `SUM(base_amount_minor WHERE account_class = 'off_balance' AND side = 'debit') == SUM(base_amount_minor WHERE account_class = 'off_balance' AND side = 'credit')`.
    - Односторонняя запись `Ledger.postSingleOffBalance('007', debit, S)` пишет `Дт 007 (+S) — Кт 000.OB (+S)`, а внутреннее перемещение на забалансе — `Дт 002.02 — Кт 002.01`. Корреспонденция баланса с забалансом невозможна математически. В ОСВ и БФО строки `off_balance_bridge` отфильтровываются.
@@ -162,7 +164,7 @@ flowchart TB
 2. **`clearing_entry` (`d_adv < d_inv`):** отгрузка после предоплаты публикует зачёт `Дт 62.02 Кт 62.01 (+M)` и вычет `Дт 68.02 Кт 76.АВ (+V)` (КВО `22`, строка `5б`).
 3. **`retro_reclass` (`d_inv <= d_adv`):** `ReclassDateRouter` публикует 4-ногую `settlement_reclass` + красное сторно `76.АВ` (+ реализованную КР `fx_realized_entry_id` для валюты) на `d_adv`, если период открыт по всем замкам; если период закрыт (`HARD_CLOSED` / `DECLARATION_FILED`), зачёт `Дт 62.02 Кт 62.01` идёт на `first_open_date`, а авансовый НДС корректируется через `additional_sheet` (`OPUS-Z2-01/05`).
 
-**4-компонентная телескопическая пропорция (`0` зависших копеек):** при `M == open_amount_minor` списываются точные остатки `(open_bu_base_minor, open_nu_base_minor, open_vat_minor)`, при `M < open_amount_minor` — `divRounded(open_x * M, open_amount_minor, RoundingMode.halfUp)`.
+**4-компонентная телескопическая пропорция (`0` зависших копеек):** при `M == open_amount_minor` списываются точные остатки `(open_bu_base_minor, open_nu_base_minor, open_vat_minor)`, при `M < open_amount_minor` — `div_rounded(i128::from(open_x) * i128::from(M), i128::from(open_amount_minor), RoundingMode::HalfUp)` (явный `RoundingMode`, `0` скрытых дефолтов).
 
 ### 5.2. Пятимерный вектор дат, двумерный замок (`fin_period_lock` + `tax_period_lock`) и опоздавшая первичка
 
@@ -173,26 +175,26 @@ flowchart TB
 | **Опоздавшая первичка текущего года** при `HARD_STATUTORY_CLOSED` месяца | Датой получения в открытом месяце (`Дт 20/26/44 Кт 60.01`, п. 5 ПБУ 22/2010) | Включается в нарастающий итог текущего года (`25%`) | Вычет ТРУ в `main` листе текущего квартала (окно 3 года; до 25-го числа до сдачи декларации — в истекшем кв.). |
 | **Расход прошлого года после `BFO_APPROVED_SEALED`** (напр., 2024 г. `20%` выявлен в 2026 г. `25%`) | Несущественный: `91.02` (п. 14 ПБУ 22); существенный: `84.02` + `retro_bfo_restatement_year` для сравнительных граф БФО (`equity_84`) | **Императивный барьер ст. 54 НК РФ:** списание в текущую базу разрешено только если оба года прибыльны **и `rate_curr <= rate_err`**. Для 2024 г. (`25% > 20%`) в `RSBU` ставится `nu_amount_minor = 0`, `tax_diff_code = 'PERM_ART54_PRIOR_YEAR_RATE'`, а сумма уходит в `fin_tax_amended_delta(2024)` под `20%`! | Вычет ТРУ в `main` листе текущего квартала, если не истекли 3 года с принятия к учёту. |
 | **УКД / КСФ** (согласованное изменение цены/объёма) vs **ИСФ** (исправление ошибки) | В текущем открытом периоде (`is_red_storno = true` при уменьшении) | УКД — в периоде подписания (п. 10 ст. 154 НК РФ); ИСФ с занижением прошлого года — `fin_tax_amended_delta` | **УКД:** всегда `main` лист текущего квартала (КВО `18`/`01`, `0` Доп. листов, ставка по `taxPointDateOverride`). **ИСФ:** `additional_sheet` исходного квартала (`-` старый СФ, `+` ИСФ). |
-| **Опоздавшие ТЗР / пошлины (`Delta_C`)** по частично проданной партии `L` (`Q_out` из `Q_init`) | **`Delta Costing` (ФСБУ 5/2019, 0 перепроведений):** доля живого остатка `divRounded(Delta_C * (Q_init - Q_out), Q_init, halfUp)` -> `Дт 41/10 Кт 60.01`, проданная доля -> `Дт 90.02/20 Кт 60.01` текущей датой | Синхронное расщепление `nu_amount_minor` между остатком склада и прямыми расходами (ст. 268, 320 НК РФ) | Вычет НДС по ТЗР в текущем квартале. |
+| **Опоздавшие ТЗР / пошлины (`Delta_C`)** по частично проданной партии `L` (`Q_out` из `Q_init`) | **`Delta Costing` (ФСБУ 5/2019, 0 перепроведений):** доля живого остатка `div_rounded(Delta_C * (Q_init - Q_out), Q_init, RoundingMode::HalfUp)` -> `Дт 41/10 Кт 60.01`, проданная доля -> `Дт 90.02/20 Кт 60.01` текущей датой | Синхронное расщепление `nu_amount_minor` между остатком склада и прямыми расходами (ст. 268, 320 НК РФ) | Вычет НДС по ТЗР в текущем квартале. |
 
 ---
 
 ## §6. Переоценка валют `FxRevaluation`, `MonthCloseDAG` и 3-канальный ПБУ 18/02 (`ADR-023`, `ADR-024`)
 
-### 6.1. Мультирежимная переоценка валют (`BigInt` + `rate_nano`)
+### 6.1. Мультирежимная переоценка валют (`i128` + `rate_nano` + явный `RoundingMode`)
 
-Курсы ЦБ РФ хранятся в `ref_exchange_rate.rate_nano` (`10^9` за `unit_scale`), правила договоров в у.е. — в `fin_contract_fx_rule`. Перевод в копейки RUB:
-`B_minor = divRounded(BigInt.from(A_minor) * BigInt.from(rate_nano) * BigInt.TEN.pow(e_func), BigInt.from(unit_scale) * BigInt.TEN.pow(9 + e_fx), RoundingMode.halfUp)`.
+Курсы ЦБ РФ хранятся в `ref_exchange_rate.rate_nano` (`10^9` за `unit_scale`), правила договоров в у.е. — в `fin_contract_fx_rule`. Перевод в копейки RUB (`Money { minor: i64, currency: CurrencyCode }`, на проводе `{"currency":"RUB","minor":"..."}`):
+`B_minor = div_rounded(i128::from(A_minor) * i128::from(rate_nano) * 10_i128.pow(e_func), i128::from(unit_scale) * 10_i128.pow(9 + e_fx), RoundingMode::HalfUp)`.
 Пять режимов `fx_reval_mode` на `fin_account_version` (включая **`contract_driven`** для договоров в у.е. на `60.01/62.01/76.*` по `cat_contract.fx_clause_mode`, где рублёвый долг переоценивается в БУ без пересчёта базы НДС продавца согласно **п. 4 ст. 153 НК РФ** — `OPUS-Z2-06`):
 1. **`monetary_spot` (`50.21`, `52`, `57.21`):** ежемесячно и на дату операции синхронно в БУ и НУ (`base_amount_minor == nu_amount_minor`, `91.01/91.02`; на УСН `nu = 0` по п. 5 ст. 346.17 НК РФ).
-2. **`monetary_deferred_nu` (`60.21/.31`, `62.21/.31`, `66/67`, `55.24`, `58`, `76.29` — действует до `fx_deferred_nu_until = '2029-12-31'` из `.atcp` по 363-ФЗ):** на конец месяца переоценка идёт только в БУ (`amount_minor = 0`, `base_amount_minor = ABS(Delta_BU)`, **`nu_amount_minor = 0`** -> формирует ОНА/ОНО). При погашении `F_pay` из `F_open` в БУ весь `F_open` дооценивается до `R_pay`, а в НУ списывается доля исторической базы `B_nu_part = divRounded(open_nu_base_minor * F_pay, F_open, halfUp)` и признаётся реализованная КР `Delta_NU = B(F_pay, R_pay) - B_nu_part` (при разных знаках `Delta_BU` и `Delta_NU` выпускаются две раздельные проводки без смешения знаков; при `F_pay == F_open` рублёвые остатки БУ и НУ закрываются строго в `0` коп.).
+2. **`monetary_deferred_nu` (`60.21/.31`, `62.21/.31`, `66/67`, `55.24`, `58`, `76.29` — действует до `fx_deferred_nu_until = '2029-12-31'` из `.atcp` по 363-ФЗ):** на конец месяца переоценка идёт только в БУ (`amount_minor = 0`, `base_amount_minor = ABS(Delta_BU)`, **`nu_amount_minor = 0`** -> формирует ОНА/ОНО). При погашении `F_pay` из `F_open` в БУ весь `F_open` дооценивается до `R_pay`, а в НУ списывается доля исторической базы `B_nu_part = div_rounded(open_nu_base_minor * F_pay, F_open, RoundingMode::HalfUp)` и признаётся реализованная КР `Delta_NU = B(F_pay, R_pay) - B_nu_part` (при разных знаках `Delta_BU` и `Delta_NU` выпускаются две раздельные проводки без смешения знаков; при `F_pay == F_open` рублёвые остатки БУ и НУ закрываются строго в `0` коп.).
 3. **`contract_driven` (`60.01`, `62.01`, `76.*`):** по договорам с `fx_settlement_mode = 'UE_CONTRACT_RATE'` переоценивает рублёвое обязательство в БУ (суммовая/курсовая разница НУ — при оплате) без пересчёта исчисленного при отгрузке НДС продавца (п. 4 ст. 153 НК РФ).
 4. **`net_foreign_investment` (п. 19 и п. 14 ПБУ 3/2006, вклады в УК `75.01`):** относится напрямую на добавочный капитал счёта **`83`** (`pbu18_origin = 'oci_83'`).
 5. **`non_monetary_historical` (авансы `60.22/.32`, `62.22/.32`, `71.21 Дт`, `01/08/10/41/97/98`):** **никогда не переоцениваются**; рублёвая выручка отгрузки под аванс (`adv.economic_date < inv.economic_date`, п. 4 ст. 153 НК РФ) равна `SUM(B_adv_i) + B(F_ship - SUM(F_adv_i), R_ship)`. На УСН 15% с `2026-01-01` отрицательный банковский спред конвертации включается в Графу 5 КУДиР (`FX_SPREAD`, пп. 45 п. 1 ст. 346.16 НК РФ).
 
 ### 6.2. Идемпотентный `MonthCloseDAG` (`CumulativeTargetPoster`) и 3-канальный балансовый ПБУ 18/02 (Приказ № 121н)
 
-1. **Идемпотентность, `CumulativeTargetPoster` и `MoneyAllocation`:** прогон `fin_period_close_run` закрепляет `license_admission_epoch`, проверяет `input_fingerprint`, при изменении первички аннулирует предыдущий прогон пакетным `is_red_storno = true` и публикует регламентные дельты (`90.09/91.09 -> 99`, `96`, `09/77`) через **`CumulativeTargetPoster`** (`target - balance`). Косвенные затраты распределяются в `BigInt` через `MoneyAllocation` (`allocate_lr`), закрывая счета затрат в `0` копеек.
+1. **Идемпотентность, `CumulativeTargetPoster` и `MoneyAllocation`:** прогон `fin_period_close_run` закрепляет `license_admission_epoch`, проверяет `input_fingerprint`, при изменении первички аннулирует предыдущий прогон пакетным `is_red_storno = true` и публикует регламентные дельты (`90.09/91.09 -> 99`, `96`, `09/77`) через **`CumulativeTargetPoster`** (`target - balance`, `crates/aifina-core`). Косвенные затраты распределяются в `i128` через `MoneyAllocation` (`allocate_lr`), закрывая счета затрат в `0` копеек.
 
 ```mermaid
 flowchart LR
@@ -213,13 +215,14 @@ flowchart LR
      1. **`pnl_99`** (операционные разницы ОС/НМА, `LEASE_ROU`/`LEASE_LIABILITY`, резервы `14/63/96`, 363-ФЗ, `TEMP_LOSS_283`, `RATE_CHANGE_REMEASURE`): `09/77 <-> 99.02.О` (строка **`2412`** ОФР);
      2. **`oci_83`** (дооценка ОС/НМА на счёте `83`, чистая зарубежная инвестиция п. 19 ПБУ 3): `09/77 <-> 83.09` (строка **`2530`** ОФР);
      3. **`equity_84`** (ретро-пересчёт УП / ФСБУ 10/2026 и существенных ошибок п. 9 ПБУ 22/2010): `09/77 <-> 84.01/.02` (капитал в ОИК вне ОФР).
-   - Контрольное тождество `Stage 9` проверяется с математически достижимой границей невязки **`<= ceil(k / 2)`** (`<= 3` коп., `pbu18_identity_residual_minor`): `ABS(divRounded((EBT_BU + Perm_Diff_Signed) * rate_bps, 10000, halfUp) - (Current_Tax_68_04 + Delta_77_pnl99 - Delta_09_pnl99 - RateChange_Remeasure - PriorPeriod_Tax_Art54)) <= ceil(k / 2)`.
+   - Контрольное тождество `Stage 9` проверяется с математически достижимой границей невязки **`<= ceil(k / 2)`** (`<= 3` коп., `pbu18_identity_residual_minor`): `ABS(div_rounded((EBT_BU + Perm_Diff_Signed) * rate_bps, 10000, RoundingMode::HalfUp) - (Current_Tax_68_04 + Delta_77_pnl99 - Delta_09_pnl99 - RateChange_Remeasure - PriorPeriod_Tax_Art54)) <= ceil(k / 2)`.
 
 ---
 
 ## §7. Трассировка к спецификациям DDL, потоков, контрактов и верификации
 
+- **Архитектура AiFina 2.0, Rust ERP SDK и Studio 2.0:** [00-ARCHITECTURE-OVERRIDE.md](../00-ARCHITECTURE-OVERRIDE.md), [01-rust-erp-sdk-structure-naming-and-pins.md](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md), [03-studio-managed-forms-and-3level-sdk.md](../specs/v2/03-studio-managed-forms-and-3level-sdk.md).
 - **DDL, триггеры PG 19 / SQLite и матрица RLS:** [S01-database-schema-parity-and-rls-matrix.md](../specs/S01-database-schema-parity-and-rls-matrix.md), [00-conventions-types-triggers-and-rls-templates.md](../specs/ddl/00-conventions-types-triggers-and-rls-templates.md), [02-core-org-parties-pii-and-ledger-tables.md](../specs/ddl/02-core-org-parties-pii-and-ledger-tables.md).
 - **E2E-потоки проведения, сторно, клиринга авансов и опоздавшей первички:** [S02-e2e-accounting-tax-and-ecosystem-flows.md](../specs/S02-e2e-accounting-tax-and-ecosystem-flows.md), [01-posting-red-storno-advance-clearing-and-late-docs.md](../specs/flows/01-posting-red-storno-advance-clearing-and-late-docs.md).
 - **Контракты REST, MCP и шва `Billium FinBridge`:** [S03-contracts-rest-wire-mcp-atcp-and-finbridge.md](../specs/S03-contracts-rest-wire-mcp-atcp-and-finbridge.md).
-- **Формальные инварианты (`I1a`, `I1b`, `I3`, `INV-FIN-03`) и PR в `erp-sdk`:** [S05-formal-invariants-golden-tax-and-upstream-prs.md](../specs/S05-formal-invariants-golden-tax-and-upstream-prs.md), [01-formal-accounting-and-tax-invariants.md](../specs/safety/01-formal-accounting-and-tax-invariants.md), [03-upstream-packages-pr-blueprint.md](../specs/safety/03-upstream-packages-pr-blueprint.md).
+- **Формальные инварианты (`I1a`, `I1b`, `I3`, `INV-FIN-03`) и golden-паритет:** [S05-formal-invariants-golden-tax-and-upstream-prs.md](../specs/S05-formal-invariants-golden-tax-and-upstream-prs.md), [01-formal-accounting-and-tax-invariants.md](../specs/safety/01-formal-accounting-and-tax-invariants.md), [03-upstream-packages-pr-blueprint.md](../specs/safety/03-upstream-packages-pr-blueprint.md).

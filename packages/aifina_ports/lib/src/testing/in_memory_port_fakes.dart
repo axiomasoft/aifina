@@ -223,7 +223,7 @@ final class InMemoryEntitlementPort implements EntitlementPort {
           orgId: orgId,
           planCode: 'starter',
           mode: EntitlementMode.active,
-          enabledSlots: const {'core-org-parties', 'ledger-accounting'},
+          enabledSlots: const {'org', 'ledger'},
           quotas: const {'max_users': 10},
           expiresAtEpochSeconds: 2000000000,
         ),
@@ -246,7 +246,7 @@ final class InMemoryEntitlementPort implements EntitlementPort {
       orgId: orgId,
       planCode: 'offline-axlic',
       mode: EntitlementMode.active,
-      enabledSlots: const {'core-org-parties', 'ledger-accounting'},
+      enabledSlots: const {'org', 'ledger'},
       quotas: const {'max_users': 25},
       expiresAtEpochSeconds: 2000000000,
     );

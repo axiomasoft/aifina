@@ -1,0 +1,9 @@
+# P7.3 — Детализированные инженерные материалы (`materials/P7.3/`)
+
+> **Карточка задачи:** [`P7.3-trina-grid-lean-vendor-and-axdatagrid-100k-virtualized.md`](../../P7.3-trina-grid-lean-vendor-and-axdatagrid-100k-virtualized.md)
+> **Назначение:** Самодостаточные готовые к сборке модульные чертежи (Rust/SQL/WIT/JSON/Dart/TS, `build.rs`, CVE-обходы, машины состояний и тест-матрицы), извлечённые из перекрёстного синтеза Deep Research `#22..#29` и строго согласованные с `plan/specs/v2/01..08` и `plan/examples/rust/Cargo.workspace.toml`.
+
+| Файл материала | Строк | Фокус |
+| --- | ---: | --- |
+| [`22-form-session-axdatagrid-flutter-react.md`](./22-form-session-axdatagrid-flutter-react.md) | 1002 | Полные Rust-структуры и алгоритмы `FormSession` (T0 Sync Kahn DAG dirty-cone, `DomainCalculator` SPI O(1) аккумуляторы, T1 Async `AbortHandle`/`cascade_gen`, RFC 6902 `json-patch = 5.0.0`, `PasteTsvRange`, stateless `state_token` BLAKE3+zstd, Epoch-Fenced Echo Suppression `FocusAnchor`/`ack_client_op_id`), `GridSession`/`GridWindowDto`/`pinned_footer_rows`, Flutter `two_dimensional_scrollables ^0.5.7` (`TableView.builder`, 3×80 LRU, единый Focus, `controller.value = TextEditingValue(...)`) и React 19 `@tanstack/react-table ^9.3.1` + `@tanstack/react-virtual ^3.14.31` (CSS scaling `<= 10_000_000 px`, `useLayoutEffect` selection restore, клавиатурная машина). |
+| [`29-frb-rustopaque-streamsink-and-120fps-grid-budget.md`](./29-frb-rustopaque-streamsink-and-120fps-grid-budget.md) | 838 | Паттерны нулевых джанков **120 FPS (8.33 ms frame budget)** в `apps/aifina-client`: явный `crate::frb_generated::RustOpaque<GridSession>` (запрет `#[frb(opaque)]`/`RustAutoOpaque`), `StreamSink<IntentEvent>` с backpressure/coalescing `16 ms`, бюджеты памяти и отрисовки (запрет `saveLayer`, `InkWell`, `BoxShadow`, `Opacity` внутри ячеек таблицы; `RepaintBoundary` per pane, `FontFeature.tabularFigures()`, предпрогрев шрифтов/шейдеров). |

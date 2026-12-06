@@ -1,0 +1,68 @@
+// AiFina 2.0 Canonical Document Posting Hook WIT Contract (WASI 0.2 sync)
+// Normative sources: plan/specs/v2/03-studio-managed-forms-and-3level-sdk.md, v2/07
+// Rules:
+//   - Executed in Wasmtime =51.0.1 HookEngine (16 MiB RAM, 1 linear memory, 10M fuel, 15ms epoch).
+//   - Zero I/O, zero N+1 host callbacks, executed inside DB SAVEPOINT.
+//   - Javy v9.1.0 dynamic JS guests bind `money.minor` strictly as BigInt (JS Number throws TypeError).
+
+package aifina:docs@1.0.0;
+
+interface posting {
+    /// ISO 4217 minor units (s64) + 3-char uppercase currency code.
+    record money {
+        minor: s64,
+        currency: string,
+    }
+
+    /// Single double-entry journal line emitted by a posting hook.
+    record entry-line {
+        /// Strictly "DEBIT" or "CREDIT".
+        side: string,
+        account-code: string,
+        amount: money,
+        dims: list<tuple<string, string>>,
+    }
+
+    /// Prefetched immutable document snapshot passed to hooks (0 N+1 callbacks).
+    record doc-event {
+        /// Prefixed ULID (e.g. "doc_01J...")
+        doc-id: string,
+        doc-type: string,
+        /// Prefixed ULID (e.g. "org_01J...")
+        org-id: string,
+        /// Optional Prefixed ULID (e.g. "pty_01J...")
+        party-id: option<string>,
+        /// BusinessDate "YYYY-MM-DD"
+        economic-date: string,
+        total-amount: money,
+        tags: list<tuple<string, string>>,
+        /// Canonical RFC 8785 JCS of Studio cst_* fields and Module Links.
+        ext-json: string,
+        /// Prefetched org settings relevant to this extension (JCS).
+        org-settings-jcs: string,
+    }
+
+    /// Structured RFC 9457 error with actionable hint for users and AI agents.
+    record posting-error {
+        /// Canonical code: "aifina.ext.<reason>"
+        code: string,
+        detail: string,
+        hint: string,
+    }
+
+    /// Composable double-entry delta; host verifies sum(DEBIT) == sum(CREDIT) before seal.
+    record posting-delta {
+        entries: list<entry-line>,
+        warnings: list<string>,
+    }
+}
+
+world doc-posting-hook {
+    use posting.{doc-event, posting-delta, posting-error};
+
+    /// Pure pre-posting validation (no side effects; rejects posting inside SAVEPOINT on Err).
+    export before-post: func(ev: doc-event) -> result<_, posting-error>;
+
+    /// Deterministic posting augmentation executed in (priority ASC, extension_id ASC) order.
+    export on-post: func(ev: doc-event) -> result<posting-delta, posting-error>;
+}

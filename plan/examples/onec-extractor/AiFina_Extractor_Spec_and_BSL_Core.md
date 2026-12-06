@@ -1,6 +1,6 @@
 # AiFina_Extractor.epf — Архитектурная спецификация и эталонное BSL-ядро промышленной выгрузки из 1С:Предприятие 8
 
-> **Нормативные источники:** `ADR-055`, `ADR-056`, `ADR-002` (`crates/aifina-xml-xsd` и `crates/aifina-olap`), `ADR-003` (`Rfc8785Jcs`), `ADR-013` (`pii_vault_*`), `DDL 01` (`imp_batch`, `imp_row`), `E2E-17` (`flows/03`).
+> **Нормативные источники:** `ADR-055`, `ADR-056`, `00-ARCHITECTURE-OVERRIDE.md`, `specs/v2/01` (`crates/aifina-parser-sandbox`, `crates/aifina-xml-xsd` и `crates/aifina-migration` / `mig_3gate_recon.rs` на PG 19 `ROLLUP/CUBE` + `FORCE RLS`, `0` `DuckDB` на M1), `ADR-003` (`Rfc8785Jcs`), `ADR-013` (`pii_vault_*`), `DDL 01` (`imp_batch`, `imp_row`), `E2E-17` (`flows/03`).
 > **Целевое расположение исходников в монорепозитории:** `tools/1c-extractor/src/AiFina_Extractor/` (текстовый формат выгрузки Конфигуратора / 1C:EDT `.xml` + `.bsl`, открытый аудит `bsl-language-server` без паролей и обфускации, `0` изменений конфигурации донора — база 1С остаётся на типовой поддержке).
 > **Требование к движку платформы 1С:** платформа **`1С:Предприятие >= 8.3.10`** (включая старые конфигурации `УПП 1.3` и `БП 2.0`, запущенные на движке `8.3.10..8.3.26+` в режиме совместимости `8.2.16` — нативные глобальные функции `ХешированиеДанных`, `ЗаписьJSON` и `ПолучитьHexСтрокуИзДвоичныхДанных` доступны без БСП).
 
@@ -30,8 +30,8 @@ flowchart LR
 
     subgraph Receiver["Приёмный контур AiFina 2.0"]
         VLT["FileCustodyPort (Vaulter CAS + выделенный контур pii_vault_* по 152-ФЗ)"]
-        XSD["crates/aifina-xml-xsd в bwrap --unshare-net --tmpfs /run (анти-Zip-bomb до 50x)"]
-        GATE["crates/aifina-olap: 3-Gate сверка INV-MIG-3 + детектор грязного учёта 1С"]
+        XSD["crates/aifina-parser-sandbox (bwrap/sandbox-exec/JobObject) + aifina-xml-xsd (анти-Zip-bomb до 50x)"]
+        GATE["crates/aifina-migration (mig_3gate_recon.rs на PG 19 ROLLUP/CUBE): 3-Gate сверка INV-MIG-3 + детектор грязного учёта 1С"]
     end
 
     UF & OF & FR --> PRE --> CUR --> BND --> SUB --> ZIP

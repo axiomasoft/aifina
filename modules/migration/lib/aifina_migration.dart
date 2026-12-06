@@ -1,0 +1,2 @@
+/// AiFina module `migration`.
+library;

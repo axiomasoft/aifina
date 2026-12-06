@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.axioma.dev/licensing/axioma-entitlement-envelope.v1.schema.json",
   "title": "Axioma 3-Plane Cryptographic Entitlement Envelope v1 (.axlic)",
-  "description": "Strict JSON Schema Draft 2020-12 for AxiomaEntitlementEnvelope v1 (.axlic) unifying Plane A (Instance & K=3/5 HW Quorum), Plane B (Regulatory Cloud .atcp v2 & TKS), and Plane C (Tariffler Orthogonal Slots & ControLLM Quotas) across Cloud SaaS, Local Server On-Prem Air-Gap, and Standalone Desktop (ADR-003, ADR-014, ADR-065, S04.03). Compiled and signed exclusively by apps/control-plane (AxlicIssuerService) consuming Plane C SignedSnapshot from Tariffler. Test Ed25519 Public Key (raw 32 bytes, standard Base64, keyId='axioma-lic-ed25519-2026-q4', derived from SHA-256('axioma-lic-ed25519-2026-q4-test-seed-v1')): F9Hg7VbhXvAxW3kvhHR79vCTn16ZQqgtNS7CN2biCnE= . Verification rule: decode signatureEd25519 from Base64 (64 bytes) and verify PureEdDSA Ed25519 over the exact UTF-8 byte stream of RFC 8785 JCS canonicalization of the 'payload' object.",
+  "description": "Strict JSON Schema Draft 2020-12 for AxiomaEntitlementEnvelope v1 (.axlic) unifying Plane A (Instance & K=3/5 HW Quorum), Plane B (Regulatory Cloud .atcp v2 & TKS), and Plane C (Tariffler Orthogonal Slots & ControLLM Quotas) across Cloud SaaS, Local Server On-Prem Air-Gap, and Standalone Desktop (ADR-003, ADR-014, ADR-065, S04.03, specs/v2/01 `crates/aifina-licensing`). Compiled and signed exclusively by the Control Plane (`AxlicIssuerService`) consuming Plane C SignedSnapshot from Tariffler. Canonical AiFina 2.0 entity IDs use Prefixed ULIDs (`^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`); legacy unprefixed 26-char ULIDs remain accepted on v1 envelopes so existing signed vectors stay valid. Test Ed25519 Public Key (raw 32 bytes, standard Base64, keyId='axioma-lic-ed25519-2026-q4', derived from SHA-256('axioma-lic-ed25519-2026-q4-test-seed-v1')): F9Hg7VbhXvAxW3kvhHR79vCTn16ZQqgtNS7CN2biCnE= . Verification rule: decode signatureEd25519 from Base64 (64 bytes) and verify PureEdDSA Ed25519 over the exact UTF-8 byte stream of RFC 8785 JCS canonicalization of the 'payload' object.",
   "$comment": "ed25519_test_seed_utf8=axioma-lic-ed25519-2026-q4-test-seed-v1; ed25519_test_public_key_base64=F9Hg7VbhXvAxW3kvhHR79vCTn16ZQqgtNS7CN2biCnE=",
   "type": "object",
   "additionalProperties": false,
@@ -39,7 +39,8 @@
         },
         "envelopeId": {
           "type": "string",
-          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+          "pattern": "^([a-z]{3,4}_)?[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "description": "Canonical Prefixed ULID (e.g. `ext_01J...`); unprefixed v1 ULID accepted for backwards-compatible signed test vectors."
         },
         "envelopeSeq": {
           "type": "integer",
@@ -49,7 +50,8 @@
         },
         "accountId": {
           "type": "string",
-          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+          "pattern": "^([a-z]{3,4}_)?[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "description": "Canonical Prefixed ULID (`ten_01J...`); unprefixed v1 ULID accepted for backwards-compatible signed test vectors."
         },
         "issuedAt": {
           "type": "string",

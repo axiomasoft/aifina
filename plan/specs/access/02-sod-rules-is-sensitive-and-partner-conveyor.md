@@ -1,13 +1,14 @@
 # 02. Правила разделения обязанностей `SoD`, Полевая защита `is_sensitive` и B2B2C-Конвейер Бухфирмы
 
 > **Родительский хаб:** [S04 Безопасность, персоны, SoD и лицензирование](../S04-access-personas-sod-and-3plane-licensing.md)
+> **Архитектура AiFina 2.0:** [00-ARCHITECTURE-OVERRIDE.md](../../00-ARCHITECTURE-OVERRIDE.md), [v2/01 Rust ERP SDK & Pins](../v2/01-rust-erp-sdk-structure-naming-and-pins.md), [v2/03 Studio & 3-Level SDK](../v2/03-studio-managed-forms-and-3level-sdk.md).
 > **Базовые решения:** [DECISIONS.md](../../DECISIONS.md), [ADR-010..ADR-013](../../decisions/02-tenancy-access-licensing-and-whitelabel.md), [ADR-037, ADR-040](../../decisions/05-edo-ukep-archive-and-bank-treasury.md), [ADR-051](../../decisions/07-payroll-hr-zup-and-ndfl.md), [ADR-052](../../decisions/08-skd2-ux-and-1c-migration.md), [ADR-060, ADR-065](../../decisions/09-studio-sdk-agentools-and-ai.md).
 
 ---
 
 ## 1. Адаптивная матрица разделения обязанностей (`authz_sod_rule` и `authz_approval`)
 
-Движок разделения полномочий опирается на физические таблицы `authz_sod_rule` (`ability_a_id`, `ability_b_id`, `severity`, `scope`, `rationale`, `source`) и `authz_approval` (`ApprovalRepository`: `resource_type`, `resource_id`, `ability_id`, `first_approver_id`, `first_approved_at`, `required_count`, `status`, `reason`) в `packages/axioma_authz`.
+Движок разделения полномочий опирается на физические таблицы `authz_sod_rule` (`ability_a_id`, `ability_b_id`, `severity`, `scope`, `rationale`, `source`) и `authz_approval` (`ApprovalRepository`: `resource_type`, `resource_id`, `ability_id`, `first_approver_id`, `first_approved_at`, `required_count`, `status`, `reason`) в Rust-крейте **`crates/aifina-authz`** (`#![forbid(unsafe_code)]`, Edition 2024, Prefixed ULID `org_01J...` / `usr_01J...` / `pty_01J...`, 8-GUC `TenantTx`).
 
 ### 1.1 Два режима казначейско-учётного контроля: `SOLO_FASTTRACK` vs `CONTROLLED_MATRIX`
 
@@ -34,8 +35,8 @@
 | **`SOD-06`** | `doc.primary.post_incoming` или `inventory.movement.post` | `treasury.payment_request.approve` (свыше порога `three_way_match_limit`) | `resource_lifecycle` (`doc_id`) | `HTTP 403 sod_violation` (3-Way Match: кладовщик/оператор приёмки не утверждает оплату поставщику). | Предупреждение + след `advisory_bypass` в `sys_audit_record`. | Предотвращение оплаты фиктивных поставок без реального оприходования ТМЦ. |
 | **`SOD-07`** | `inventory.stocktake.record` (ввод описи ИНВ-3) | `inventory.stocktake.approve_writeoff` (списание недостач со сч. `94`) | `resource_lifecycle` (`stocktake_id`) | `HTTP 403 sod_violation`: материально ответственное лицо не утверждает списание собственных недостач. | Разрешено со следом `advisory_bypass` в `sys_audit_record`. | Контроль инвентаризации по ФСБУ 28/2023. |
 | **`SOD-08`** | Пакетный выбор платёжек / деклараций `org_id_1` (`ИНН_1`) | Одновременная подпись в одном батче с `org_id_2` (`ИНН_2 != ИНН_1`) | `batch_execution` (`sod.tax_hygiene.no_batch_cross_inn_sign`) | **`HTTP 403 aifina.auth.tax_hygiene_cross_inn_ban` (жёсткий блок!)** | **`HTTP 403 aifina.auth.tax_hygiene_cross_inn_ban` (жёсткий блок!)** | Налоговая гигиена **ст. 86 НК РФ** против генерации технических признаков дробления бизнеса ([ADR-010](../../decisions/02-tenancy-access-licensing-and-whitelabel.md)). |
-| **`SOD-09`** | `studio.package.edit_sandbox` (автор ревизии `AxiomaIR` / WASM-хука) | `studio.package.publish_prod` (публикация в прод) | `resource_lifecycle` (`revision_id`) | `HTTP 403 sod_violation` + `dualControl` ревью перед выкатом ревизии `Studio` в боевой контур. | Разрешено после прохождения 4 автоматических гейтов `PublishGatekeeper` + аудит. | Защита боевой учётной логики от бесконтрольных правок внедренца. |
-| **`SOD-10`** | Инициация досрочного снятия `LITIGATION_HOLD` в `pii_vault_retention_hold` | `pii.subject.shred` (физический крипто-шреддинг `DEK_subject`) | `resource_lifecycle` (`subject_ulid`) | `HTTP 403 sod_violation` + `dualControl` двух уполномоченных лиц (при отсутствии императивных замков НК РФ / 125-ФЗ). | Императивные сроки 5/6/50 лет блокируются всегда; для снятия судебного холда — MFA + аудит. | Защита архива 402-ФЗ / 125-ФЗ от умышленного уничтожения доказательств. |
+| **`SOD-09`** | `studio.package.edit_sandbox` (автор ревизии `aifina-studio` YAML / WASM-хука `aifina:docs@1.0`) | `studio.package.publish_prod` (публикация в прод) | `resource_lifecycle` (`revision_id`) | `HTTP 403 sod_violation` + `dualControl` ревью перед выкатом ревизии `Studio` в боевой контур. | Разрешено после прохождения 4 автоматических гейтов `PublishGatekeeper` + аудит. | Защита боевой учётной логики от бесконтрольных правок внедренца. |
+| **`SOD-10`** | Инициация досрочного снятия `LITIGATION_HOLD` в `pii_vault_retention_hold` | `pii.subject.shred` (физический крипто-шреддинг `DEK_subject`) | `resource_lifecycle` (`subject_id`, `pty_...`) | `HTTP 403 sod_violation` + `dualControl` двух уполномоченных лиц (при отсутствии императивных замков НК РФ / 125-ФЗ). | Императивные сроки 5/6/50 лет блокируются всегда; для снятия судебного холда — MFA + аудит. | Защита архива 402-ФЗ / 125-ФЗ от умышленного уничтожения доказательств. |
 
 ```mermaid
 stateDiagram-v2
@@ -69,34 +70,34 @@ stateDiagram-v2
 В типовых учётных системах линейный бухгалтер на участке банка или первички видит в ОСВ оклады руководства или вычисляет их вычитанием известных зарплат из итога малочисленного отдела. В `AiFina 2.0` эта уязвимость закрыта на четырёх уровнях ([ADR-012](../../decisions/02-tenancy-access-licensing-and-whitelabel.md), [ADR-051](../../decisions/07-payroll-hr-zup-and-ndfl.md), [ADR-060](../../decisions/09-studio-sdk-agentools-and-ai.md)):
 
 1. **Сводный постинг счёта `70`, двойной барьер `k >= 3` + доминирование `<= 50%` и годовая «липкость» маршрута:**
-   - Таблица `fin_journal_line` никогда не содержит ФИО сотрудников (`INV-PII-ZERO-LEDGER`), а проводки зарплаты из `conf-payroll-hr` публикуются в режиме `SUMMARY` (`party_id = NULL` на счёте `70`).
+   - Таблица `fin_journal_line` никогда не содержит ФИО сотрудников (`INV-PII-ZERO-LEDGER`), а проводки зарплаты из конфигурации `configs/payroll` публикуются в режиме `SUMMARY` (`party_id = NULL` на счёте `70`).
    - Сводная проводка по подразделению `(direction_id, cost_account)` допускается **только при одновременном выполнении двух условий**: число уникальных получателей за месяц **`k >= 3` И доля максимального начисления одного лица `max_i(gross_i) / sum(gross) <= 50%`** (`p%-dominance rule`, блокирующее вычисление оклада директора на фоне двух стажёров). При нарушении любого из условий (либо `is_executive_secret = true`) проводка агрегируется на общехозяйственный счёт `26` уровня всей организации (`direction_id = NULL`) с **липкой фиксацией маршрута до `31 декабря` текущего года** (чтобы приём/увольнение одного человека в соседнем месяце `2 <-> 3` не раскрыл его оклад разностью двух ОСВ!).
    - Пофамильная расшифровка хранится исключительно в защищённом субконтуре `pay_gl_subledger_link` и `pay_calc_register` (`sensitivity = 'executive_payroll'`), куда доступ по группе топ-менеджмента требует одновременного наличия привилегии `payroll.sensitive.read` и явного ресурсного гранта в `authz_resource_grant`.
 2. **Сквозное наследование `is_sensitive_entry`, двухногая фильтрация в `MandatorySecurityRewriter` и паритет `OverlaySandbox` (`INV-SEM-2`):**
    - Статьи ДДС/БДР в `ref_article` и проводки ФОТ несут признак `is_sensitive_entry = true`, который триггером целостности `ERR_SENSITIVE_ASYMMETRY` **обязательно проставляется на всю шапку проводки и все корреспондирующие затратные ноги (`20 / 25 / 26 / 44 / 91`)**.
-   - Компилятор `MandatorySecurityRewriter` в `axioma_data` (включая запросы внутри песочницы **`OverlaySandbox` (`is_sandbox = 1`)** и моделирования **`What-If`**, где действуют идентичные боевым парные политики `FORCE RLS` и SQL-переписчик!) при отсутствии у текущей активной персоны права `payroll.sensitive.read` врезает предикат `(is_sensitive_entry = FALSE)` во все базовые выборки и CTE **по всей проводке `fin_journal_entry` целиком** до выполнения `GROUP BY`. Линейный бухгалтер не видит ни оборот по счёту `70`/`75`, ни зеркальный чувствительный оборот на счетах `20/26/44/84/91`.
-   - По инварианту **`INV-SEM-2`** ([ADR-052](../../decisions/08-skd2-ux-and-1c-migration.md)) аналитическое ядро никогда не выдаёт усечённую сумму под видом полного бухгалтерского итога: если в запрошенном диапазоне присутствовали отфильтрованные чувствительные проводки, `SemanticResult` возвращает явный мета-флаг `ReportingObligations(maskedSensitiveRows: true)` (в UI отображается бейдж «Скрыты защищённые статьи по правам персоны»), а прямой drill-down в закрытый узел отклоняется детерминированным `SemanticReject('ERR_SENSITIVE_SCOPE_DENIED')`.
+   - Компилятор `MandatorySecurityRewriter` в `crates/aifina-analytics` / `crates/aifina-store-pg` / `crates/aifina-store-sqlite` (включая запросы внутри песочницы **`OverlaySandbox` (`is_sandbox = 1`)** и моделирования **`What-If`**, где действуют идентичные боевым парные политики `FORCE RLS` и SQL-переписчик!) при отсутствии у текущей активной персоны права `payroll.sensitive.read` врезает предикат `(is_sensitive_entry = FALSE)` во все базовые выборки и CTE **по всей проводке `fin_journal_entry` целиком** до выполнения `GROUP BY`. Линейный бухгалтер не видит ни оборот по счёту `70`/`75`, ни зеркальный чувствительный оборот на счетах `20/26/44/84/91`.
+   - По инварианту **`INV-SEM-2`** ([ADR-052](../../decisions/08-skd2-ux-and-1c-migration.md)) аналитическое ядро никогда не выдаёт усечённую сумму под видом полного бухгалтерского итога: если в запрошенном диапазоне присутствовали отфильтрованные чувствительные проводки, `SemanticResult` возвращает явный мета-флаг `ReportingObligations { masked_sensitive_rows: true }` (в тонких UI `apps/aifina-client` и `apps/aifina-web` отображается бейдж «Скрыты защищённые статьи по правам персоны»), а прямой drill-down в закрытый узел отклоняется детерминированным `SemanticReject("ERR_SENSITIVE_SCOPE_DENIED")`.
 
 ### 2.2 Синхронное обязательство `AuditReadObligation` (инвариант `Δ1`)
 
-Любое обращение к ресурсам с `sensitivity IN ('pii_subject', 'executive_payroll')` или делегированное чтение внешним аудитором (`builtin.auditor`) порождает в `Pdp.can()` обязательство `AuditReadObligation`:
+Любое обращение к ресурсам с `sensitivity IN ('pii_subject', 'executive_payroll')` или делегированное чтение внешним аудитором (`builtin.auditor`) порождает в `Pdp::can()` обязательство `AuditReadObligation`:
 
-- Фасад `AuthorizedDataAccess` (`packages/axioma_data/lib/src/tenancy/org_data_access.dart`) открывает транзакцию чтения/выборки и **до передачи первой строки вызывающему коду в рамках той же самой ACID-транзакции** выполняет вставку в физическую таблицу `authz_read_audit`:
-  - `id` (`Ulid`), `created_at`, `org_id`, `user_id`, `actor_kind`, `initiator_user_id`, `resource_type`, `resource_id`, `sensitivity`, `occurred_at`, `channel` (`'axf_ui' | 'rest_export' | 'mcp_tool'`), `count` (число прочитанных субъектов/строк).
-- **Fail-Closed гарантия `Δ1`:** если запись в `authz_read_audit` завершилась ошибкой (переполнение квоты диска, сбой коннекта или нарушение ограничения БД), транзакция немедленно откатывается, и вызывающий код получает `InfraFailure` с **нулём раскрытых байт**.
+- Фасад `TenantTx` / `AuthorizedDataAccess` (`crates/aifina-store-pg/src/tenancy/tenant_tx.rs` и `crates/aifina-store-sqlite`) открывает транзакцию чтения/выборки с 8-GUC прологом и **до передачи первой строки вызывающему коду в рамках той же самой ACID-транзакции** выполняет вставку в физическую таблицу `authz_read_audit`:
+  - `id` (`PrefixedUlid`), `created_at_ms` (`i64`), `org_id` (`OrgId` `org_...`), `user_id` (`ActorId` `usr_...`), `actor_kind`, `initiator_user_id`, `resource_type`, `resource_id`, `sensitivity`, `occurred_at_ms`, `channel` (`'flutter_ui' | 'web_ui' | 'rest_export' | 'mcp_tool'`), `count` (число прочитанных субъектов/строк).
+- **Fail-Closed гарантия `Δ1`:** если запись в `authz_read_audit` завершилась ошибкой (переполнение квоты диска, сбой коннекта или нарушение ограничения БД), транзакция немедленно откатывается, и вызывающий код получает `ProblemDetails` с **нулём раскрытых байт**.
 
 ### 2.3 Потоковое маскирование `PiiScrubber` для облачных LLM и MCP
 
-Перед передачей любого текстового фрагмента, назначения платежа или результата `SemanticQuery` во внешний облачный провайдер LLM (через `ModelTransport` в `axioma_assistant`, [ADR-065](../../decisions/09-studio-sdk-agentools-and-ai.md)):
+Перед передачей любого текстового фрагмента, назначения платежа или результата `SemanticQuery` во внешний облачный провайдер LLM (через `ModelTransport` в `crates/aifina-authz` / `crates/aifina-api` (`rmcp >= 3.12.1`), [ADR-065](../../decisions/09-studio-sdk-agentools-and-ai.md)):
 1. Потоковый фильтр `PiiScrubber` (`< 0.4 мс` на 4 КБ, автомат Ахо–Корасик по локальному кэшу известных ФИО сессии + математическая проверка контрольных сумм 12-значного ИНН ФЛ, СНИЛС `mod 101`, серий паспортов РФ, номеров карт по алгоритму Луна и 20-значных лицевых счетов физлиц `40817*` / `40820*`) заменяет все вхождения ПДн на обратимые сессионные токены `[[PERSON_01]]`, `[[INN_FL_01]]`, `[[SNILS_01]]`, `[[ACCOUNT_FL_01]]`.
 2. Обратная подстановка реальных значений из in-memory таблицы сессии выполняется внутри хоста `AiFina` локально перед вычислением `ArgumentsFingerprint` и вызовом `ConfirmationService.prepare()`, поэтому облачная модель никогда не получает реальные ПДн, а локальный Air-Gap контур (`addon:local_ai_airgap`) работает без выхода пакетов за пределы сервера заказчика.
 3. Индивидуальные зарплатные показатели (`count < 3`) жёстко блокируются для сериализации в `MCP` даже при наличии у пользователя права `payroll.sensitive.read` (для работы ИИ с ФОТ передаются только агрегаты подразделений с `COUNT(DISTINCT person_id) >= 3`).
 
 ---
 
-## 3. B2B2C-конвейер бухфирмы-аутсорсера (`L0 Partner Firm`), `< 1 с` отзыв и `Client Handover`
+## 3. B2B2C-конвейер бухфирмы-аутсорсера (`L0 Partner Firm`, `crates/aifina-partners`), `< 1 с` отзыв и `Client Handover`
 
-В модели 4-уровневой тенантности (`L0 Partner Firm -> L1 Client Account -> L2 Organization -> L3 Branch/CFD`, [ADR-011](../../decisions/02-tenancy-access-licensing-and-whitelabel.md)) обслуживающая бухгалтерская фирма ведёт `50–500+` клиентских ИНН без копирования своих сотрудников в локальные таблицы `authz_user_role` каждой клиентской базы.
+В модели 4-уровневой тенантности (`L0 Partner Firm -> L1 Client Account -> L2 Organization -> L3 Branch/CFD`, [ADR-011](../../decisions/02-tenancy-access-licensing-and-whitelabel.md)) платформенный крейт **`crates/aifina-partners`** (Уровень 7 DAG) позволяет обслуживающей бухгалтерской фирме вести `50–500+` клиентских ИНН без копирования своих сотрудников в локальные таблицы `authz_user_role` каждой клиентской базы.
 
 ### 3.1 Четыре специализированных участка конвейера и привязка к пулам клиентов
 
@@ -109,7 +110,7 @@ stateDiagram-v2
 | 3 | **Расчётчик ЗП** | `PAYROLL_SPECIALIST` | Персона `hr_payroll`: кадровые приказы `ЕФС-1`, табели, средний заработок ПП № 540, проактивные ЭЛН СЭДО СФР, 5-ступенчатый НДФЛ, РСВ и `pii_vault_*` (каждое чтение пишет в `authz_read_audit` клиентской БД). | Закрыты коммерческая выручка `90`, закупки `60`, маржинальность бизнеса клиента, остатки на расчётных счетах `51/52` и отправка реестров в банк (`SOD-03`). |
 | 4 | **Главбух-куратор** | `LEAD_ACCOUNTANT` (и подуровень `TAX_REVIEWER`) | Персона `chief_accountant`: межбазовый «Радар 500 клиентов» (`cp_partner_client_radar`, `p95 < 80 мс`), 36 проверок `AI Month-Close`, сверка ЕНС `25/28`, подписание деклараций и ответов ФНС по **МЧД 003** уполномоченной бухгалтерии, `Hard Seal`. | Запрещена единоличная отправка банковских платежей клиента (`bank.payment.sign_send`), запрещено пакетное подписание по разным ИНН (`SOD-08`), нет права отчуждения `owner_identity_id`. |
 
-> **Налоговая гигиена ст. 86 НК РФ на шлюзе бухфирмы:** отправка налоговой отчётности или документов ЭДО клиента через контур `L0` технически блокируется шлюзом, если в активном договоре `cp_partner_engagement.mchd_registry_guid` отсутствует прошедшая 7-шаговую проверку в ЦПРР ФНС (`TTL = 0` для `ACTIVE`) машиночитаемая доверенность **МЧД 003** уполномоченного представителя.
+> **Налоговая гигиена ст. 86 НК РФ на шлюзе бухфирмы:** отправка налоговой отчётности или документов ЭДО клиента через контур `L0` (`packs/ru/connector`, сжатый парсер МЧД `003` `<= 250 LOC` поверх `quick-xml >= 0.41` + `libxml2` в `aifina-parser-sandbox`) технически блокируется шлюзом, если в активном договоре `cp_partner_engagement.mchd_registry_guid` отсутствует прошедшая 7-шаговую проверку в ЦПРР ФНС (`TTL = 0` для `ACTIVE`) машиночитаемая доверенность **МЧД 003** уполномоченного представителя.
 
 ### 3.2 Протокол каскадного отзыва доступа уволенного бухгалтера за `< 1 с` (`INV-PARTNER-REVOKE-1S`)
 
@@ -119,10 +120,10 @@ stateDiagram-v2
 sequenceDiagram
     autonumber
     participant HR as "Руководитель бухфирмы L0"
-    participant CP as "Control Plane PG 19 (aifina_cp)"
-    participant Pods as "Все узлы aifina-server (PartnerStaffEpochCache)"
-    participant WS as "Активные WebSocket / SSE сессии"
-    participant PDP as "axioma_authz Pdp.can() (500 клиентских баз)"
+    participant CP as "Control Plane PG 19 (aifina_cp + crates/aifina-partners)"
+    participant Pods as "Все узлы crates/aifina-server (PartnerStaffEpochCache)"
+    participant WS as "Активные WebSocket / SSE сессии (aifina-api)"
+    participant PDP as "crates/aifina-authz Pdp::can() (500 клиентских баз)"
 
     HR->>CP: "POST /api/v1/partner/staff/{staffId}/revoke-instant"
     CP->>CP: "TX: cp_partner_staff.status = 'TERMINATED' + cp_partner_firm.staff_epoch = E + 1"
@@ -130,12 +131,12 @@ sequenceDiagram
     Pods->>WS: "Принудительное закрытие всех WS/SSE и сброс токенов уволенного сотрудника"
     Note over Pods,PDP: "Младший бухгалтер вызывает команду по старому authz_delegation от уволенного куратора"
     PDP->>Pods: "Проверка делеганта from_user_id в локальном PartnerStaffEpochCache (0 SQL к подам!)"
-    Pods-->>PDP: "status == TERMINATED -> синхронный Effect.deny (< 2 мкс, суммарно < 1 с от клика)"
+    Pods-->>PDP: "status == TERMINATED -> синхронный Effect::Deny (< 2 мкс, суммарно < 1 с от клика)"
 ```
 
 1. **Атомарный сдвиг эпохи в `aifina_cp`:** в одной транзакции Control Plane ставится `cp_partner_staff.status = 'TERMINATED'` и увеличивается монотонный счётчик `cp_partner_firm.staff_epoch = staff_epoch + 1`.
-2. **Распространение `< 500 мс`:** все реплики `aifina-server` держат в RAM компактный `PartnerStaffEpochCache` с push-подпиской и жёстким потолком свежести `max_staleness = 500 мс`, мгновенно обрывая открытые соединения сотрудника.
-3. **Транзитивное гашение делегирований, висящих токенов `agt_confirmation_tokens` и проверка в `TX2`:** при отзыве сотрудника инкремент `staff_epoch` также аннулирует все неисполненные `agt_confirmation_tokens` и первые подписи в `authz_approval`, созданные этим сотрудником, а `AxiomaPdpCommitAuthorizer` перепроверяет `staff_epoch` непосредственно внутри `TX2` коммита (прерывая уже открытую транзакцию уволенного оператора). Если уволенный Главбух-куратор ранее выдал внутри 300 клиентских баз временные записи `authz_delegation(from_user_id = curator_id, to_user_id = junior_id)`, движок `axioma_authz` при каждом вызове `Pdp.can()` сверяет статус `from_user_id` в `PartnerStaffEpochCache` и мгновенно блокирует все 300 делегирований за **`< 1 с`** с `0` SQL к подам Data Plane.
+2. **Распространение `< 500 мс`:** все реплики `crates/aifina-server` держат в RAM компактный `PartnerStaffEpochCache` с push-подпиской и жёстким потолком свежести `max_staleness = 500 мс`, мгновенно обрывая открытые соединения сотрудника.
+3. **Транзитивное гашение делегирований, висящих токенов `agt_confirmation_tokens` и проверка в `TX2`:** при отзыве сотрудника инкремент `staff_epoch` также аннулирует все неисполненные `agt_confirmation_tokens` и первые подписи в `authz_approval`, созданные этим сотрудником, а `PdpCommitAuthorizer` (`crates/aifina-authz`) перепроверяет `staff_epoch` непосредственно внутри `TX2` коммита (прерывая уже открытую транзакцию уволенного оператора). Если уволенный Главбух-куратор ранее выдал внутри 300 клиентских баз временные записи `authz_delegation(from_user_id = curator_id, to_user_id = junior_id)`, движок `crates/aifina-authz` при каждом вызове `Pdp::can()` сверяет статус `from_user_id` в `PartnerStaffEpochCache` и мгновенно блокирует все 300 делегирований за **`< 1 с`** с `0` SQL к подам Data Plane.
 
 ### 3.3 Протокол одностороннего 1-клик `Client Handover` (`14d GRACE_FULL_ACCESS`, `INV-PARTNER-HANDOVER`)
 

@@ -1,0 +1,2 @@
+/// AiFina configuration `payroll`.
+library;

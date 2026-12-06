@@ -1,38 +1,40 @@
-# 03. Пофайловый чертёж `Upstream PRs` (`Phase 00`: `P0.1 .. P0.7`) и Закон `Zero-Workaround`
+# 03. Исторический чертёж `Upstream PRs` (`Phase 00`: `P0.1 .. P0.7`) и карта вытеснения в Unified Rust Core (`AiFina 2.0`)
 
 > **Родительский хаб:** [S05-formal-invariants-golden-tax-and-upstream-prs.md](../S05-formal-invariants-golden-tax-and-upstream-prs.md)
+> **Архитектура AiFina 2.0 (ПРЕВАЛИРУЕТ В RUNTIME):** [00-ARCHITECTURE-OVERRIDE.md](../../00-ARCHITECTURE-OVERRIDE.md), [v2/01 Rust ERP SDK & Pins §3](../v2/01-rust-erp-sdk-structure-naming-and-pins.md) (карта переработки 17 Dart-пакетов `erp-sdk` в Rust-крейты `crates/aifina-rs/crates/aifina-*`).
 > **Нормативная база ADR:** [DECISIONS.md](../../DECISIONS.md), [ADR-008, ADR-003 и ADR-004](../../decisions/01-platform-stack-rust-and-3-contours.md), [ADR-010, ADR-014 и ADR-015](../../decisions/02-tenancy-access-licensing-and-whitelabel.md), [ADR-018..024](../../decisions/03-metadata-ledger-and-zero-reposting.md), [ADR-025 и ADR-029](../../decisions/04-tax-fsbu-regcloud-and-ens.md), [ADR-036..040](../../decisions/05-edo-ukep-archive-and-bank-treasury.md), [ADR-050 и ADR-051](../../decisions/07-payroll-hr-zup-and-ndfl.md), [ADR-054](../../decisions/08-skd2-ux-and-1c-migration.md), [ADR-058..063](../../decisions/09-studio-sdk-agentools-and-ai.md), [ADR-066 и ADR-070](../../decisions/10-ecosystem-reghub-verification-and-swarm.md).
 > **Синхронизация с эталонным DDL и схемами:** [0001..0004.sql](../../examples/migrations/) · [examples/schemas/](../../examples/schemas/) (`OPUS-Z1..Z8`).
-> **Назначение:** Исчерпывающая пофайловая спецификация всех продуктово-нейтральных апстрим-коммитов `Phase 00` в живые репозитории `packages/erp-sdk`, `packages/agentools`, `packages/billium`, `packages/tariffler`, `packages/vaulter`, `packages/knowkit` и `packages/proxyma` до написания первой строчки доменного кода хост-продукта.
+> **Статус AiFina 2.0:**
+> - **Исторически выполнено и вытеснено в runtime (`P0.1..P0.5` — Dart `packages/erp-sdk` и `packages/agentools`):** все 5 upstream-карточек `Phase 00` завершены и приняты, однако в **AiFina 2.0 (`00-ARCHITECTURE-OVERRIDE.md`, `v2/01 §3`)** ни один из 17 Dart-пакетов `../packages/erp-sdk` и `packages/agentools` **не подключается в runtime**! Они выступают архивной доменной спецификацией, их golden-векторы переносятся в Rust CI (`P1.7`), а все 17 модулей реализуются начисто в **Unified Rust Core** (`crates/aifina-core`, `crates/aifina-ports`, `crates/aifina-authz`, `crates/aifina-store-pg`, `crates/aifina-store-sqlite`, `crates/aifina-api`, `crates/aifina-ledger`, `crates/aifina-tax`, `crates/aifina-studio`, `crates/aifina-wasm-host` и др.).
+> - **Активные межсервисные контракты экосистемы (`P0.6..P0.7`):** контракты внешних разделяемых сервисов `billium` (OpenAPI/JCS факты `FinBridge`), `tariffler` (Плоскость C `SignedSnapshot`), `vaulter` (402-ФЗ `HTTP 423 Legal Hold` + `Typst 0.15.1`), `knowkit` (OCR/RAG `R0SubstringGuard`) и `proxyma` (`DraftOnlyPayloadGuard` + ГОСТ mTLS) сохраняют полную силу и интегрируются из Rust через `crates/aifina-bridges`, `crates/aifina-licensing` и порты `crates/aifina-ports`.
 
 ---
 
-## 1. Архитектурный закон `Zero-Workaround Upstream PRs` (`ADR-008`)
+## 1. Архитектурный закон `Zero-Workaround` (`ADR-008`) и статус `Phase 00` в AiFina 2.0
 
-1. **Продуктовая нейтральность апстрима.** Все новые исходники, константы, тесты, роли и GUC общих пакетов используют нейтральные имена. Для `erp-sdk` супервизор проверяет коммит командой `python3 "$AIFINA_PLAN_DIR/аудит/check-sdk-neutrality.py" "$AIFINA_PACKAGES_DIR/erp-sdk"`. Рабочий checkout должен указывать на проверяемый SHA. Скрипт сравнивает регистронезависимые вхождения подстроки в отслеживаемых текстовых файлах `packages/`, `contracts/`, `tools/` с просмотренной ревизией `2d9604c322e0855604971210f9c59010aecc79f3` (27 строк в 13 файлах). База включает опубликованный v1-контракт host/targets, генератор манифеста, существующие фикстуры и документацию. Добавление и копирование маркированной строки, изменение её текста или перенос в другой файл проваливают gate. Удаление наследованной строки допустимо при сохранении N−1 ABI. Если объект базы отсутствует в shallow checkout, подготовить полную историю SDK перед приёмкой. Для остальных репозиториев проверяются каталоги кода конкретной карточки.
-2. **Запрет обходных костылей и дублирующих DSL в хост-репозитории:** категорически запрещены monkey-patching, рефлексия, дублирование приватных классов SDK, параллельный YAML DSL генерации схемы БД поверх `SchemaTable`, локальные `dependency_overrides` на форки или вторые базы данных (наподобие удаляемой `BridgeDatabase`). Любое расширение точки стыковки оформляется чистым универсальным контрактом в `Phase 00`.
-3. **Защита семантического ABI (`dart_apitool 0.23.2`):** все расширяемые публичные классы в `contracts/*` маркируются модификатором `abstract base class` (разрешён только `extends`, запрещён `implements`), а CI блокирует любые несовместимые по `N-1` изменения сигнатур публичных баррелей.
+1. **Продуктовая нейтральность апстрима и перенос контроля в `crates/aifina-ci`:** все общие контракты разделяемых экосистемных сервисов (`billium`, `tariffler`, `vaulter`, `knowkit`, `proxyma`) и универсальные крейты ядра (`crates/aifina-core`, `crates/aifina-ports`, `crates/aifina-tax`) сохраняют продуктовую и страновую нейтральность. В AiFina 2.0 устаревшие скрипты аудита Dart `erp-sdk` выведены из эксплуатации: контроль границ DAG, страновой чистоты `crates/aifina-tax` (`L03`) и запрета дублирующей инфры `> 250 LOC` (`Reuse First`) исполняется живым Rust-гейтом **`crates/aifina-ci`** и скриптом **`tools/bin/aifina-gate.sh`**.
+2. **Запрет обходных костылей и дублирующих DSL:** категорически запрещены monkey-patching, рефлексия, дублирование приватных структур ядра, параллельный YAML DSL генерации схемы БД поверх единого Rust-источника (`aifina-store-pg` / `aifina-store-sqlite`) или вторые БД.
+3. **Защита семантического ABI и OpenAPI / WIT контрактов:** публичные контракты в AiFina 2.0 фиксируются в `crates/aifina-core` / `crates/aifina-ports`, автогенерируемой схеме `contracts/openapi/aifina-v1.openapi.json` (`utoipa 6`) и версионированных интерфейсах `contracts/wit/*.wit` (`aifina:core@1.0`, `aifina:docs@1.0`, `aifina:tax@1.0`).
 
 ```mermaid
 flowchart LR
-    subgraph Phase00["Phase 00: Чистые продуктово-нейтральные Upstream PRs (0 строк 'aifina')"]
-        P01["P0.1 erp-sdk: axioma_utils + axioma_core (Rfc8785Jcs, Euclidean MoneyAllocation, .axlic paidThrough)"]
-        P02["P0.2 erp-sdk: axioma_data + axioma_authz + schema_export (PG 3.5.19, axioma_ledger_guard, Temporal split)"]
-        P03["P0.3 erp-sdk: axioma_finance + axioma_tax + regcontent (CumulativeTargetPoster, N-ary Settle, .atcp v2)"]
-        P04["P0.4 erp-sdk: 17-й пакет axioma_agentools + axioma_ir + plg_module_epoch + AxDataGrid"]
-        P05["P0.5 agentools: ambientTx L3 + lease_token + Stateless MCP 2026-07-28 + x-provenance"]
-        P06["P0.6 billium: contracts-dart JCS + белый список economicContentSha256 ('2026-12'/'2027-01')"]
-        P07["P0.7 tariffler (paid_through_period) + vaulter (423 LegalHold commit/restore) + knowkit + proxyma"]
+    subgraph Phase00["Phase 00: Исторические Upstream PRs (Завершено)"]
+        P01["P0.1–P0.4 erp-sdk (Историч. завершено -> вытеснено в runtime crates/aifina-core..studio, см. v2/01 §3)"]
+        P05["P0.5 agentools (Историч. завершено -> контракты L3/MCP перенесены в crates/aifina-authz + aifina-api rmcp)"]
+        P06["P0.6 billium (Активный контракт JCS + economicContentSha256 '2026-12'/'2027-01' -> crates/aifina-bridges)"]
+        P07["P0.7 tariffler + vaulter + knowkit + proxyma (Активные сервисы -> crates/aifina-licensing & aifina-ports)"]
     end
 
-    P01 --> P02 --> P03 --> P04
-    P05 --> P04
-    P04 & P06 & P07 --> GATE["нейтральность SDK + schema_export parity + DAG/матрица 17 пакетов + dart_apitool PASS"]
+    P01 --> RUST["Unified Rust Core (crates/aifina-rs/crates/aifina-*) + Golden Parity в aifina-ci (P1.7)"]
+    P05 --> RUST
+    P06 & P07 --> RUST
 ```
 
 ---
 
-## 2. Пакеты `packages/erp-sdk` (`P0.1 .. P0.4`)
+## 2. Историческая спецификация `packages/erp-sdk` (`P0.1 .. P0.4` — вытеснено в runtime `crates/aifina-rs`)
+
+> **Примечание AiFina 2.0:** ниже сохранён исторический пофайловый чертёж завершённых карточек `P0.1..P0.4` как справочник переносимой доменной семантики. В текущем runtime монорепозитория **0% кода** из `../packages/erp-sdk` не подключается — точная карта целевых Rust-крейтов для каждого из 17 пакетов закреплена в [`specs/v2/01 §3`](../v2/01-rust-erp-sdk-structure-naming-and-pins.md).
 
 ### 2.1 `[UPSTREAM PR P0.1]` — `axioma_utils` + `axioma_core` + `ExtSchemaModule`: Двухкодековый JCS, евклидов `MoneyAllocation`, `TufVerifierPort` и `.axlic`
 
@@ -134,12 +136,9 @@ flowchart LR
 
 ---
 
-## 5. Чеклист приёмки `Phase 00` перед открытием `Phase 01`
+## 5. Исторический чеклист приёмки `Phase 00` и переход к Rust-гейту `Phase 01+`
 
-Ни одна продуктовая фаза (`Phase 01..12`) не стартует, пока не приняты все 7 карточек. На уровне фазы проверяются собранные по их репозиториям доказательства следующих шести условий.
-1. Проверка нейтральности `erp-sdk` из §1 проходит на принятом коммите. Для `agentools`, `billium` и четырёх репозиториев `P0.7` взять явно перечисленные в §5 соответствующей карточки каталоги кода и контрактов. Проверить наличие каждого обязательного пути. Поиск `rg -i -F aifina` возвращает `1` при отсутствии совпадений, `0` означает нарушение, остальные коды означают ошибку проверки.
-2. В `packages/erp-sdk`: `dart run tools/dep_graph_check/bin/dep_graph_check.dart` подтверждает `expectedCorePackages == 17`, `0` циклов и 100% совпадение `kAllowedDirect` с `_direct`, а `dart run tools/schema_export/bin/verify_parity.dart` подтверждает идемпотентность и отсутствие дрейфа сгенерированного DDL для PG 19 и SQLite 3.
-3. Все 3 манифеста (`axioma_data`, `axioma_authz`, `tools/perf`) разрешают единую версию `postgres >= 3.5.19` без расщепления lockfile.
-4. Пакет `axioma_plugins` не имеет ни прямой, ни транзитивной зависимости на `axioma_regcontent` (проверка TUF идёт строго через `TufVerifierPort` в `axioma_core`).
-5. В `packages/axioma_agentools` и `packages/agentools`: пройдены `213/213` векторов `spec/v1` L1–L3, отбиты `51/51` мутантов `p6.2-admission` (вкл. `lease_token`, `pivotStepIndex` и токен-граничный `ForbiddenContextArgumentGuard`) и пройдены dual-DB интеграционные тесты (`SQLite 3 WAL STRICT === PostgreSQL 19 FORCE RLS` + `axioma_ledger_guard`).
-6. Семантический дифф `dart_apitool 0.23.2` на `axioma_contracts`, `axioma_module_api`, `axioma_dev_runtime`, `axioma_cli`, `axioma_dev_sdk` фиксирует `0` ломающих изменений обратной совместимости.
+Все 7 карточек `Phase 00` (`P0.1..P0.7`) исторически закрыты и зафиксированы в квитанциях супервизора. Начиная с `Phase 01` (`P1.5..P1.7` в AiFina 2.0):
+1. **Завершённые Dart-пакеты `packages/erp-sdk` и `packages/agentools` (`P0.1..P0.5`)** не используются в runtime и не запускаются в CI хост-репозитория; их golden-векторы (`MoneyAllocation`, `CumulativeTargetPoster`, `RFC 8785 JCS 440`, `213` векторов `agentools` и `51` мутант admission) переносятся и исполняются в Rust CI (`crates/aifina-ci` в `P1.7`, см. [`v2/01 §3`](../v2/01-rust-erp-sdk-structure-naming-and-pins.md) и [`04-anti-decay-ci-17-lints-canary-and-chaos-suite.md`](04-anti-decay-ci-17-lints-canary-and-chaos-suite.md)).
+2. **Разделяемые сервисы экосистемы (`P0.6 billium`, `P0.7 tariffler / vaulter / knowkit / proxyma`)** остаются активными внешними сервисами с продуктово-нейтральными API/JCS-контрактами (проверка `rg -i -F aifina` возвращает `1` при отсутствии совпадений в их исходниках).
+3. Единым источником истины по проверкам приёмки начиная с `P1.7` является живой Rust + Thin UI гейт **`tools/bin/aifina-gate.sh`** и **`crates/aifina-ci`** (`0` зависимости от Dart `erp-sdk`, `dart_apitool` или удалённых скриптов аудита).

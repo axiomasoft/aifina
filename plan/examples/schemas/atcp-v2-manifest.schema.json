@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.axioma.dev/regcontent/atcp-v2-manifest.schema.json",
   "title": "Axioma Regulatory Content Pack Manifest v2 (.atcp)",
-  "description": "Strict JSON Schema Draft 2020-12 for manifest.json inside signed .atcp v2 regulatory containers (ADR-029, ADR-030, S03.03). Enforces Invariant P9 (zero executable code: only .json, .xsd, .typ, .ttf, .otf), BoundedZipReader ParserLimits, acyclic separation from outer TUF metadata (.atcp-bundle / TUF repository signs .atcp), and federal_base vs regional_overlay version-pinned slot discipline.",
+  "description": "Strict JSON Schema Draft 2020-12 for manifest.jcs.json inside signed .atcp v2 universal regulatory data packs consumed by `crates/aifina-tax` (`specs/v2/02`, ADR-029, ADR-030, S03.03). Enforces Invariant P9 (zero executable code in data packs: only .json, .xsd, .typ, .ttf, .otf; optional pure-compute WASM lives in companion `packs/<iso>.wasm` bound via `plugin_abi_version` + `wasm_module_sha256`), BoundedZipReader ParserLimits, `content_sha256` + `signature_ed25519` (4-role TUF PureEdDSA Ed25519 verification), Google CEL rules, and `federal_base` vs `regional_overlay` version-pinned slot discipline.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -17,6 +17,9 @@
     "publishedAt",
     "effectiveRange",
     "relocationQuarantineYears",
+    "content_sha256",
+    "signature_ed25519",
+    "plugin_abi_version",
     "parserLimits",
     "files"
   ],
@@ -29,7 +32,7 @@
     },
     "packId": {
       "type": "string",
-      "pattern": "^ru-(federal-[0-9]{4}|reg-[0-9]{2,3}-[0-9]{4})$",
+      "pattern": "^[a-z]{2}-(federal|statutory|reg-[a-z0-9]{1,8})-[0-9]{4}$",
       "maxLength": 64
     },
     "packKind": {
@@ -39,7 +42,9 @@
       ]
     },
     "jurisdiction": {
-      "const": "RU"
+      "type": "string",
+      "pattern": "^[A-Z]{2}(-[A-Z0-9]{1,3})?$",
+      "description": "Universal ISO 3166-1 alpha-2 or ISO 3166-2 jurisdiction root (e.g. 'RU', 'AE', 'KZ', 'RU-SPE')."
     },
     "channel": {
       "enum": [
@@ -85,7 +90,7 @@
     },
     "extensionSlots": {
       "type": "array",
-      "minItems": 1,
+      "minItems": 0,
       "uniqueItems": true,
       "items": {
         "$ref": "#/$defs/extensionSlotKey"
@@ -93,7 +98,7 @@
     },
     "parentBasePackId": {
       "type": "string",
-      "pattern": "^ru-federal-[0-9]{4}$"
+      "pattern": "^[a-z]{2}-(federal|statutory)-[0-9]{4}$"
     },
     "parentBaseVersionRange": {
       "type": "string",
@@ -120,7 +125,36 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 10,
-      "description": "Anti-migration quarantine window under Art. 346.21 p. 2 NK RF (3 years)."
+      "description": "Anti-migration quarantine window under Art. 346.21 p. 2 NK RF (3 years for RU; 0 for jurisdictions without relocation quarantine)."
+    },
+    "content_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 hex digest of the canonical pack content tree stored in `tax_pack_install.content_sha256` (`specs/v2/02 §2`)."
+    },
+    "signature_ed25519": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/_-]{86}(==)?$",
+      "description": "Base64 or Base64URL PureEdDSA Ed25519 signature over RFC 8785 JCS manifest stored in `tax_pack_install.signature_ed25519` (4-role TUF root verified)."
+    },
+    "plugin_abi_version": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "wit-0.2",
+        null
+      ],
+      "description": "WASI 0.2 WIT ABI version (`wit-0.2` -> `contracts/wit/aifina-tax.wit`) when accompanied by a pure-compute `packs/<iso>.wasm` module, or `null` for pure data-only `.atcp` packs."
+    },
+    "wasm_module_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Optional SHA-256 hex digest of companion `packs/<iso>.wasm` verified by `aifina-wasm-host` before AOT `.cwasm` compilation."
     },
     "parserLimits": {
       "type": "object",
@@ -300,16 +334,8 @@
   "$defs": {
     "extensionSlotKey": {
       "type": "string",
-      "enum": [
-        "usn.regional_reduced_rates_art346_20",
-        "psn.regional_potential_income",
-        "property_tax.regional_cadastre_rates",
-        "transport_land.municipal_rates_oktmo",
-        "tourist_tax.municipal_rates",
-        "catering_art149.rosstat_okved56_monthly_wage",
-        "fssp_art99.regional_subsistence_minimum",
-        "payroll.regional_rk_sn_coefficients"
-      ]
+      "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]{1,63}$",
+      "description": "Jurisdiction-agnostic regional/municipal overlay slot key (`<domain>.<slot>`, e.g. RU `usn.regional_reduced_rates_art346_20`, AE `vat.emirate_place_of_supply_rules`)."
     },
     "packFileEntry": {
       "type": "object",
@@ -377,6 +403,10 @@
         "payroll.regional_rk_sn_coefficients"
       ],
       "relocationQuarantineYears": 3,
+      "content_sha256": "a7f3c91e0b2d4f6a8c1e3b5d7f902468ace013579bdf2468013579abcdef0123",
+      "signature_ed25519": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+      "plugin_abi_version": "wit-0.2",
+      "wasm_module_sha256": "5c4e3d2b1a0987654321fedcba9876543210abcdef0123456789fedcba987654",
       "parserLimits": {
         "maxCompressedBytes": 16777216,
         "maxUnpackedBytes": 67108864,
@@ -469,6 +499,10 @@
         "fssp_art99.regional_subsistence_minimum"
       ],
       "relocationQuarantineYears": 3,
+      "content_sha256": "b8e4d02f1c3e5a7b9d2f4c6e8a013579bdf02468ace1357902468abcdef01234",
+      "signature_ed25519": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB==",
+      "plugin_abi_version": null,
+      "wasm_module_sha256": null,
       "parserLimits": {
         "maxCompressedBytes": 1048576,
         "maxUnpackedBytes": 4194304,
@@ -493,6 +527,44 @@
           "layer": "L2_CATALOGS_CALENDARS",
           "sha256": "95e350ba9e730178d117df9c410c05000bb57e01fb88f7119eead1477f5197d7",
           "bytes": 1480
+        }
+      ]
+    },
+    {
+      "schema": "axioma.regcontent.atcp.manifest.v2",
+      "contentPackVersion": 2,
+      "packId": "ae-federal-2026",
+      "packKind": "federal_base",
+      "jurisdiction": "AE",
+      "channel": "stable",
+      "version": "2026.1.0",
+      "minSdkVersion": "0.2.0",
+      "publishedAt": "2026-04-01T09:00:00Z",
+      "effectiveRange": {
+        "validFrom": "2026-01-01",
+        "validTo": "2029-12-31"
+      },
+      "extensionSlots": [
+        "vat.emirate_place_of_supply_rules"
+      ],
+      "relocationQuarantineYears": 0,
+      "content_sha256": "c9f5e13a2d4b6c8e0f1a3b5d7e9f0123456789abcdef0123456789abcdef4567",
+      "signature_ed25519": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC==",
+      "plugin_abi_version": "wit-0.2",
+      "wasm_module_sha256": "7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e",
+      "parserLimits": {
+        "maxCompressedBytes": 4194304,
+        "maxUnpackedBytes": 16777216,
+        "maxFiles": 256,
+        "maxAstDepth": 16,
+        "executableCodeForbiddenP9": true
+      },
+      "files": [
+        {
+          "path": "tax_rules/schedules/ae_vat_ct_2026.json",
+          "layer": "L1_TAX_SCHEDULES",
+          "sha256": "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff",
+          "bytes": 6144
         }
       ]
     }

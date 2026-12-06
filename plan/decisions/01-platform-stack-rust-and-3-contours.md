@@ -1,290 +1,279 @@
-# Кластер решений 01: Платформенный стек, единый Rust-каркас и три контура развёртывания (ADR-001 .. ADR-008)
+# Кластер решений 01: Платформенный стек AiFina 2.0, Толстый Unified Rust Core, Два Тонких UI и 3 Контура Развёртывания (ADR-001 .. ADR-008)
 
-> **Статус документа:** `Finalized Architecture Decisions (Session 2)`
+> **Статус документа:** `Finalized Architecture Decisions (AiFina 2.0 — Unified Rust Core)`
+> **Нормативная база:** [`00-ARCHITECTURE-OVERRIDE.md`](../00-ARCHITECTURE-OVERRIDE.md), [`specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md`](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md), [`MODULE-NAMING-AND-BOUNDARIES.md`](../MODULE-NAMING-AND-BOUNDARIES.md).
 > **Охват развилок и коллизий:** `DF-01`, `DF-02`, `DF-03`, `DF-11`, `DF-12`, `DF-15`, `DF-16`, `DF-20`, `DF-23`, `C-01`, `C-02`, `C-03`, `C-04`, `C-06`, `C-07`, `C-17`, `C-18`, `C-22`, `C-24`, `OQ-3`.
-> **Связанные спецификации:** `plan/01-PLATFORM-ARCHITECTURE-AND-STACK-CONVERGENCE.md`, `plan/DECISIONS.md`, `plan/specs/S01..S05`.
+> **Связанные спецификации:** [`01-PLATFORM-ARCHITECTURE-AND-STACK-CONVERGENCE.md`](../01-PLATFORM-ARCHITECTURE-AND-STACK-CONVERGENCE.md), [`DECISIONS.md`](../DECISIONS.md), [`specs/S01..S05`](../specs/).
 
 ---
 
-## ADR-001: Федеративный Гибрид, модульный хост Relic ^2.0.1 и отказ от Serverpod 3/4
+## ADR-001: Толстый Unified Rust Core (Axum 0.8 + utoipa 6 + rmcp 3.12), Два Тонких UI (Flutter Native + React 19 Web) и 3 Контура
 
 ### Status
-Accepted (2026-12-03) — закрывает `DF-01`, `DF-02`, `DF-12`, `C-01`, `C-02`, `C-06`, `C-07`.
+Accepted (2026-12-06, обновлено под AiFina 2.0) — закрывает `DF-01`, `DF-02`, `DF-12`, `C-01`, `C-02`, `C-06`, `C-07`.
 
 ### Context
-На старте Сессии 2 проект столкнулся с четырьмя связанными развилками:
-1. **Продуктовый мандат (`C-01`):** ранние документы (`BRD v2`) трактовали AiFina как управленческую надстройку поверх 1С без РСБУ и налоговых деклараций, тогда как экосистема (`FlexCRM ADR-065`, `Billium FinBridge`) и целевое видение владельца требуют полноценной AI-native замены «1С:Предприятие 8» (Управленческий учёт + РСБУ 94н + Налоговый учёт и отчётность ФНС + ЮЗЭДО + конструктор `AiFina Studio` + отраслевые конфигурации).
-2. **Конвергенция двух полюсов стека (`DF-02`, `C-02`):** учётное ядро `packages/erp-sdk` (49 191 LOC, 72 таблицы `SchemaTable`, 809 PASS тестов, покрытие критических пакетов 91.07%–95.72%) реализовано на `Dart ^3.13.0` + `Flutter 3.47.3` + `Drift 2.34.4`, тогда как готовая облачная инфраструктура экосистемы Axioma (`Tariffler`, `Billium`, `ControLLM`, `Vaulter`, `KnowKit`, `AgentHub`, `Proxyma`, `FlexCRM`) работает на `PHP 8.6 / Laravel 13.44 / PostgreSQL 19.0 / Rust Edition 2024 / Python 3.12`. Одновременно требуется побайтовый расчётный паритет трёх контуров поставки: `Cloud SaaS`, `Local Server On-Prem` (включая Air-Gap) и `Standalone Desktop` («файловая 1С 2.0»).
-3. **Выбор серверного фреймворка (`DF-01`):** в ранних черновиках упоминался `Serverpod 3.4+ / 4.0`, однако в `erp-sdk` уже реализованы собственные `AxiomaDatabase` (`Drift`), `CommandBusImpl`, `IdempotencyMiddleware` (`cmd_receipt`), `axioma_authz` и `DurableJobStorage` (`WorkPersistence`), а правило `D78` запрещает кодогенераторы (`build_runner`, `serverpod generate`).
-4. **Сборка с Native Assets и федеративный UI (`C-07`, `DF-12`):** пакеты `sqlite3` (`^3.5.0` -> `^3.9.x`), `aifina_ffi` и `relic_native` используют `hook/build.dart` (Native Assets), на которых устаревшая команда `dart compile exe` аварийно останавливается. В веб-оболочке `FlexCRM` (`FederatedModuleContract`) требуется одновременно обслуживать полноэкранный раздел `aifina.nav.accounting` и микровкладку карточки сделки `aifina.deal.invoices` без деградации `int64` в `double`.
+На этапе финализации архитектуры AiFina 2.0 требовалось одновременно закрыть четыре фундаментальные развилки:
+1. **Продуктовый мандат (`C-01`):** ранние черновики трактовали AiFina как управленческую надстройку поверх 1С без РСБУ и налоговых деклараций, тогда как экосистема (`FlexCRM`, `Billium FinBridge`) и стратегия продукта требуют полноценной AI-native ERP-платформы нового поколения (Управленческий учёт + РСБУ 94н + Универсальный мультиюрисдикционный налоговый движок `aifina-tax` + страновой пакет `packs/ru` 2026+ с НДС 22%, УСН 20М/5%/7%, ОСНО 25%, АУСН, ПСН, ЕНС 68.90 + ЮЗЭДО + Конструктор «Управляемые формы 2.0» `aifina-studio` + отраслевые конфигурации `configs/*`).
+2. **Устранение раскола языков и двойной бизнес-логики (`DF-02`, `C-02`):** попытка делить бизнес-логику между серверным/клиентским Dart и низкоуровневым Rust-sidecar порождала ручной C11 FFI (`> 7 700 LOC`), HTTP-sidecar для доменных задач, дублирование типов, конфликты нативных библиотек и потерю `i64` на границе Web. При этом требуется побайтовый расчётный паритет трёх контуров поставки: `Cloud SaaS`, `Local Server On-Prem` (включая Air-Gap) и `Standalone Desktop / Mobile` («файловая 1С 2.0»).
+3. **Выбор серверного HTTP/WS/MCP-хоста (`DF-01`, `C-06`):** требуется единый компилируемый высокопроизводительный бинарник без GC-пауз, кодогенераторов и тяжёлого ORM, совместимый с `sqlx 0.9` + 8-GUC прологом `FORCE RLS` PostgreSQL 19, автоматической генерацией OpenAPI 3.1 и безсессионным MCP `2026-07-28`.
+4. **Веб-контур и федеративное встраивание в `FlexCRM` (`C-07`, `DF-12`):** браузерная работа в Cloud / On-Prem и микровкладка карточки сделки `aifina.deal.invoices` в `FlexCRM` должны открываться мгновенно в нативном DOM (с нативным `Ctrl+F`, расширением КриптоПро Browser Plug-in и строковой передачей денег `{"currency":"RUB","minor":"1250050"}` без `number`/`double` и без тяжеловесного Flutter Web WASM).
 
 ### Decision
-1. **Мандат платформы (`C-01`):** AiFina 2.0 утверждается как полноценная учётная и налоговая платформа класса «1С:Предприятие нового поколения», объединяющая в едином ядре управленческий учёт, РСБУ (План счетов 94н), налоговый учёт РФ 2026+ (ПБУ 18/02, НДС 22%, УСН 5%/7%/20 млн руб., АУСН, ПСН, ЕНС), ЮЗЭДО, `AiFina Studio` и модульные конфигурации.
-2. **Топология Федеративного Гибрида (Опция B, `DF-02`, `C-02`):** `packages/erp-sdk` сохраняется на 100% как единственный владелец доменной логики, проводок, налогов и SQL-схемы во всех трёх контурах развёртывания. Все внешние инфраструктурные вызовы изолируются за 6 чистыми интерфейсами пакета `packages/aifina_ports` (0 платформенных зависимостей, 0 `if (isCloud)` в домене):
-   - `FileCustodyPort`: `VaulterHttpAdapter` (Cloud CAS + ClamAV + 402-ФЗ HTTP 423 Legal Hold) | `OnPremCasCustodyAdapter` (FS/MinIO + `XChaCha20-Poly1305` + PG триггер 423) | `LocalVaultCasAdapter` (каталог `cas/sha256/` рядом с SQLite + HKDF от DEK + SQLite триггер 423).
-   - `OcrPort`: `KnowKitMcpAdapter` (Cloud Docling + `ControLLM`) | локальный контейнер `KnowKit` или `AirGapNoOcrAdapter` (XML 5.03 + QR) | `OptInCloudOcrAdapter` + `OfflineBarcodeExtractor`.
-   - `TabularParserPort`: `AgentHubAdapter` / `aifina-sidecar` (Cloud) | FFI/sandbox `aifina-xml-xsd` (`calamine =0.26.1` с анти-Zip-bomb лимитом `128 MiB` и `500 000` строк) в On-Prem и Standalone.
-   - `EntitlementPort`: `TarifflerCloudAdapter` (`slot = 'app:accounting'`) | офлайн-конверт `.axlic` (`AxiomaEntitlementEnvelope v1`) в On-Prem и Standalone.
-   - `EgressPort`: `ProxymaEgressAdapter` (Cloud ГОСТ mTLS + GCRA + SSRF IP-pinning) | `PinnedDirectEgressAdapter` (блок RFC 1918 / link-local / loopback) | `OfflineEgressBlockedException` в автономном режиме.
-   - `DocumentRenderPort`: нативный движок `aifina-render` (`Typst 0.15.1` + стриминговый ZIP64 `.xlsx`) через FFI в Standalone/On-Prem и через `aifina-sidecar` в Cloud.
-3. **Модульный HTTP/WS-хост `Relic ^2.0.1` (`DF-01`):** `Serverpod` полностью исключается из стека. Сервер `apps/aifina-server` строится на `Relic ^2.0.1` (`relic_core` + `relic_io` по умолчанию, опциональный Zig-адаптер `relic_native` по флагу `AIFINA_HTTP_ADAPTER=native` при наличии AES-NI/AVX или ARMv8 Crypto). Конвейер middleware (`Otel -> Deadline -> AuthN -> Persona + Entitlement + PDP -> IdempotencyReplayProbe -> KillSwitch -> IdempotencyClaim`) вызывает напрямую `CommandBusImpl` и `AxiomaDatabase` (`enableMigrations: false` на пулах воркеров): read-only `IdempotencyReplayProbe` стоит строго после `AuthN/PDP` и перед `KillSwitch` (`OPUS-Z8-12`), отпечаток идемпотентности фиксирует `sha256(Rfc8785Jcs({m, r, p, q, b, o}))` включая параметры пути (`OPUS-Z8-13`), co-commit проверяет CAS `lease_token` (`OPUS-Z8-14`), а стриминговые выгрузки (`export/xlsx`) работают в классе `streaming_artifact` через `Vaulter CAS` на закреплённом `pinned_watermark` (`OPUS-Z8-15`). Маршрут `POST /mcp/v1` реализует безсессионный **Stateless Streamable HTTP MCP 2026-07-28** (`C-06`: зеркальные заголовки `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, метод `server/discover`, паттерн `resultType: "input_required"` MRTR и проброс `Request.cancelled`). Graceful shutdown: `/readyz -> 503` -> `relicServer.close(grace: Duration(seconds: 20))` -> дренаж активных транзакций `WorkPersistence` (10 с) -> сброс OTLP и закрытие пула БД / `PRAGMA wal_checkpoint(TRUNCATE)`.
-4. **Стандарт AOT-сборки Dart 3.13:** для всех серверных и CLI-целей с Native Assets запрещается `dart compile exe`; канонической командой сборки утверждается `dart build cli --target bin/aifina_server.dart -o build/server`, формирующая переносимый бандл `bundle/bin/` + `bundle/lib/` (в Cloud упаковывается в минимальный образ `FROM scratch`).
-5. **Двухрежимное федеративное встраивание в `FlexCRM` (`C-07`, `DF-12`):**
-   - Слот `aifina.nav.accounting` работает на `Flutter Web 3.47.3` (`dart2wasm` + `skwasm`, `multiViewEnabled: true`). Скрытый откат на `dart2js` физически заблокирован: расширен `wasmAllowList` (`blink: true, webkit: true, gecko: true`), из артефакта сборки удаляется `main.dart.js`, а в `main()` стоит барьер `if (!const bool.fromEnvironment('dart.tool.dart2wasm')) throw StateError('dart2js runtime prohibited')`.
-   - Слот `aifina.deal.invoices` реализуется нативным Shadow DOM Web Component (`<aifina-deal-invoices>` внутри `remoteEntry.js` пакета `apps/aifina-web-embed`, `0 MB` WASM, `ES2022 BigInt`, каскадное наследование DTCG CSS-переменных `--ax-*`) с единым двухуровневым бюджетом производительности: **целевой ориентир `<= 20 KiB` Brotli и warm TTI `<= 50 мс`; жёсткий блокирующий потолок CI `<= 25 KiB` (`25 600 B`) Brotli и Playwright cold TTI `<= 100 мс`**.
+1. **Мандат платформы (`C-01`):** AiFina 2.0 утверждается как полноценная мультиюрисдикционная учётная и ERP-платформа нового поколения с универсальным чистым ядром (`9` Core SDK модулей + `5` Platform модулей, `0%` странового хардкода в ядре) и подключаемыми страновыми пакетами (`packs/ru`, `packs/ae`, `packs/<iso>`) и отраслевыми конфигурациями (`configs/{trade,marketplaces,payroll,construction,holding}`).
+2. **Толстый Unified Rust Core (`crates/aifina-rs`, Rust Edition 2024, `rustc >= 1.99.1`, `#![forbid(unsafe_code)]` в домене):**
+   - **100% бизнес-логики, сервера, БД, WASM-хоста, налогов, крипто- и парсер-адаптеров и схем Управляемых форм 2.0 (`aifina-studio`)** принадлежат единому Cargo Workspace `crates/aifina-rs`. **0% серверного Dart, 0% HTTP-sidecar бизнес-логики, 0 runtime-зависимостей от архивного Dart `erp-sdk`** (эталонные golden-векторы переносятся в Rust CI).
+   - Все внешние инфраструктурные и доменные границы изолированы в чистом Rust-крейте **`crates/aifina-ports`** (`0` зависимостей от `axum`/`sqlx`/`rusqlite`/`tokio`) за **10 каноническими портами** + CQRS (`CommandBus`, `SemanticQuery`, `HumanActorProof`):
+     1. `GostSignerPort` (поверх `CryptoProvider`, требует `HumanActorProof`);
+     2. `TaxSubmissionPort` (`submit_signed_container` требует `HumanActorProof`, 0 авто-подписи);
+     3. `EdoProviderPort` (`send_signed_upd` требует `HumanActorProof`);
+     4. `BankConnectorPort` (`push_payment_order_draft` требует `HumanActorProof`, **0 auto-debit методов**);
+     5. `FileCustodyPort` (`VaulterHttpAdapter` в Cloud | `OnPremCasCustodyAdapter` в On-Prem | `LocalVaultCasAdapter` в `aifina-store-sqlite`, везде `HTTP 423 Locked` Legal Hold);
+     6. `DocumentRenderPort` (`Typst 0.15.1` + `lopdf` XMP + `veraPDF` + `rust_xlsxwriter >= 0.105` + QR/PDF417);
+     7. `TabularParserPort` (`calamine >= 0.39` + `.afmig` строго через `aifina-parser-sandbox`);
+     8. `OcrPort` (`KnowKit` Docling / `AirGapNoOcrAdapter`, `UntrustedData` + `SpotlightingEncoder`, без прямого проведения);
+     9. `EntitlementPort` (`TarifflerCloudAdapter` / офлайн-конверт `.axlic`, 5 состояний жизненного цикла);
+     10. `EgressPort` (`Proxyma` ГОСТ mTLS + GCRA + SSRF IP-pinning в Cloud | `PinnedDirectEgressAdapter` в On-Prem | `OfflineEgressBlocked` в Air-Gap/Standalone).
+3. **Единый Rust HTTP/WS/MCP-хост `crates/aifina-api` + `crates/aifina-server` (`DF-01`, `C-06`):**
+   - Строится на **`Axum >= 0.8.9` + `Tokio >= 1.43` + `Tower 0.5` + `tower-http 0.6`**.
+   - **9-барьерный Tower-конвейер:** `Otel -> Deadline -> AuthN -> ActivePersona + Entitlement + PDP -> IdempotencyReplayProbe (read-only строго после AuthN/PDP и перед KillSwitch, OPUS-Z8-12) -> KillSwitch -> IdempotencyClaim (sha256(RFC8785JCS({m,r,p,q,b,o})) с path-параметрами, OPUS-Z8-13; CAS lease_token при co-commit, OPUS-Z8-14) -> CommandBus / SemanticQuery`. Стриминговые выгрузки (`export/xlsx`) работают в классе `streaming_artifact` через `FileCustodyPort` на закреплённом `pinned_watermark` (`OPUS-Z8-15`).
+   - **OpenAPI 3.1:** автогенерация `contracts/openapi/aifina-v1.openapi.json` через **`utoipa >= 6.0` + `utoipa-axum >= 0.3.0`** (канонический JCS + `schemaHash`, 0 ручного YAML).
+   - **Stateless Streamable HTTP MCP `2026-07-28`:** маршрут `POST /mcp/v1` (строго `405` на `GET`/`DELETE`) реализуется крейтом **`rmcp >= 3.12.1`** с **`default-features = false`** (критический обход **RUSTSEC-2026-0543** — запрещена дефолтная фича `chrono`!), `features = ["base64", "macros", "server", "transport-streamable-http-server", "transport-io"]`, с зеркальными заголовками `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `server/discover`, `resultType: "input_required"` (MRTR) и тикетным WebSocket `/ws/v1/intents`.
+   - **Graceful Shutdown (POSIX + Windows SCM):** `/readyz -> 503` -> остановка приёма новых запросов (grace 20 с) -> дренаж активных транзакций и `Outbox` (10 с) -> сброс OTLP и закрытие пула `sqlx 0.9` / `PRAGMA wal_checkpoint(TRUNCATE)`.
+4. **Два ультра-тонких UI-рендерера (0% бизнес-логики, 0% прямых БД, `C-07`, `DF-12`):**
+   - **`apps/aifina-client` (Thin Flutter Native Desktop Win/Mac/Linux & Mobile iOS/Android ONLY):** нативный Impeller/Skia 120 FPS UI, локальный UI-state, `AxDataGrid` поверх `RustOpaque<GridSession>`, рендерер **Управляемых форм 2.0** (`UiSchemaV2`), визуальный редактор Studio и разделяемый изолированный WebView-слот (MCP Apps SEP-1865 `ui://`) для 5% 3rd-party виджетов. Связь с ядром: в Offline Desktop/Mobile — нативный **`flutter_rust_bridge >= 2.13.0`** (`crates/aifina-client-bridge`, Native C-ABI ONLY); в Cloud/On-Prem — HTTPS/WS к `aifina-api`. **0% Flutter Web (`main_web.dart`, `skwasm`, `dart2wasm`, `dart2js` полностью исключены).**
+   - **`apps/aifina-web` (Thin React 19 / TypeScript SPA — Cloud & On-Prem Browser):** легковесный нативный DOM-рендерер тех же JSON-схем **Управляемых форм 2.0** из `aifina-api` (`tsc --strict`, `0 any`, `0 number` для денег — строго `MoneyDto { minor: string; currency: string }`, Vite, TanStack Table v9 / AG Grid, автогенерация TS-клиента из OpenAPI 3.1 `utoipa`, нативный `Ctrl+F`, КриптоПро Browser Plug-in).
+   - **Встраивание в `FlexCRM` (`DF-12`):** и полноэкранный раздел `aifina.nav.accounting`, и микровкладка карточки сделки `aifina.deal.invoices` (`<aifina-deal-invoices>` Shadow DOM Web Component, `0 MB` WASM, строковые деньги, каскадные DTCG CSS-переменные `--ax-*`, целевой бюджет `<= 20 KiB` Brotli / `<= 50 мс`, CI-потолок `<= 25 KiB` Brotli / `<= 100 мс`) поставляются единым стеком **`apps/aifina-web`** (3rd-party плагины строго в `<iframe sandbox>` SEP-1865; Module Federation 2.0 допустим только для 1st-party `configs/*`).
 
 ```mermaid
 flowchart TB
-    subgraph Clients["Клиентская поверхность и слоты FlexCRM"]
-        WebFull["Слот aifina.nav.accounting (Flutter 3.47.3 dart2wasm skwasm Multi-View)"]
-        WebDeal["Слот aifina.deal.invoices (Shadow DOM: цель <= 20 KiB / 50 мс, CI <= 25 KiB / 100 мс)"]
-        DeskMob["Desktop (Win / Linux / macOS) и Mobile (iOS / Android)"]
+    subgraph UI["Два ультра-тонких UI-рендерера (0% бизнес-логики, 0% прямого SQLite/PG)"]
+        FL["apps/aifina-client: Thin Flutter Native Desktop & Mobile ONLY<br/>Impeller/Skia • AxDataGrid • Управляемые формы 2.0 • WebView SEP-1865"]
+        WEB["apps/aifina-web: Thin React 19 / TS Browser SPA<br/>Native DOM • TanStack/AG Grid • Управляемые формы 2.0 • FlexCRM Web Component"]
     end
 
-    subgraph Kernel["Единое ядро packages/erp-sdk + aifina_ports (100% Dart ^3.13.0)"]
-        Bus["CommandBusImpl + IdempotencyMiddleware (cmd_receipt)"]
-        Pdp["axioma_authz PDP (p99 = 2 мкс AOT) + RLS Compiler"]
-        Dom["axioma_finance + axioma_tax + axioma_regcontent (.atcp)"]
-        Data["axioma_data (Drift 2.34.4: 72 SchemaTable)"]
-        Ports["6 портов packages/aifina_ports"]
-        Bus --> Pdp --> Dom --> Data
-        Dom --> Ports
+    subgraph CORE["Толстый Unified Rust Core (crates/aifina-rs, Edition 2024, rustc >= 1.99.1)"]
+        API["aifina-api + aifina-server: Axum 0.8 + 9-Barrier Tower + utoipa 6 + rmcp 3.12 + WS"]
+        BR["aifina-client-bridge: flutter_rust_bridge >= 2.13.0 (Native C-ABI ONLY)"]
+        L0["Layer 0 (#![forbid(unsafe_code)]): aifina-core + aifina-ports (10 портов) + aifina-authz"]
+        DOM["9 Core SDK + 5 Platform Crates (ацикличный 8-уровневый DAG, 0% странового кода)"]
+        PACK["packs/ru (.atcp v2 + packs/ru.wasm + Outbox connector) • packs/ae"]
+        API & BR --> L0 --> DOM --> PACK
     end
 
-    subgraph Contours["Три контура развёртывания (единый расчётный код)"]
-        C1["Cloud SaaS: Relic ^2.0.1 + Tiered PG 19 + Vaulter / KnowKit / AgentHub / Proxyma / Tariffler / Billium + aifina-sidecar"]
-        C2["Local Server On-Prem: dart build cli AOT + PG 19 (или SQLite WAL) + libaifina_rs FFI + локальный CAS"]
-        C3["Standalone Desktop: In-Process Kernel + sqlite3mc 2.7.1 + StorageSafetyGate + libaifina_rs FFI"]
+    subgraph Contours["Три контура развёртывания (единый Rust-код)"]
+        C1["Cloud SaaS: aifina-server + sqlx 0.9 + Odyssey + Tiered PG 19 FORCE RLS + Vaulter/KnowKit/Proxyma/Tariffler/Billium"]
+        C2["Local Server On-Prem: aifina-server (Rust AOT) + PG 19 (или SQLite) + aifina-launcher TUF + локальный CAS"]
+        C3["Standalone Desktop / Mobile: apps/aifina-client + FRB v2 + aifina-store-sqlite (sqlite3mc 2.7.1, SQLite >=3.54)"]
     end
 
-    WebFull & WebDeal & DeskMob --> Bus
-    Data --> C1 & C2 & C3
-    Ports --> C1 & C2 & C3
+    FL <-->|"Native FRB v2 (Offline) / HTTPS+WS (Cloud)"| BR
+    WEB <-->|"HTTPS / WS (OpenAPI 3.1)"| API
+    DOM --> C1 & C2 & C3
 ```
 
 ### Real-Code Verification / Constraints
-- Проверено по `plan/artifacts/05-github-packages-rust-and-code-signatures-audit.md` (§2, §5): в `axioma_core` уже экспортируются `CommandBusImpl`, `IdempotencyMiddleware`, `AxiomaKernel`, `KernelBootstrap`, `KernelReadiness`, `KernelShutdown`, `DeployProfile` (`DeployKind`, `DbDialect`); в `axioma_data` — `AxiomaDatabase`, `CommandStore` (`cmd_receipt`), `DurableJobStorage` (`fiscal_job`, `receipt_print_job`, `ai_pending_action`); в `billium/packages/contracts-dart` — готовый пакет `billium_contracts` под `Dart ^3.13.0`; в `flexcrm` — `FederatedModuleContract.php`, `AiFinaExportPort`, `Account62ReconciliationPort`.
-- Запрет `dart2js` защищает фундаментальный инвариант `Money(int amountMinor, String currencyCode)` в `axioma_contracts` (знаковый `int64`).
+- Все имена крейтов, 8-уровневый DAG и публичные сигнатуры Layer 0 нормативно закреплены в [`specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md`](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md).
+- Взаимодействие с облачными сервисами экосистемы Axioma (`Tariffler`, `Billium`, `Vaulter`, `KnowKit`, `Proxyma`, `FlexCRM`, `AiResto`, `Agelto`) идёт строго по контрактам REST/JCS/Webhooks через `crates/aifina-ports` и `crates/aifina-bridges` без привязки к языку реализации соседних сервисов.
 
 ### Rejected Alternatives
-- **Опция A (Pure Dart Monolith с переписыванием CAS/OCR/Billing на Dart):** отвергнута из-за дублирования готовых сервисов `Vaulter`, `KnowKit`, `AgentHub`, `Proxyma`, `Billium` и задержки релиза на 9–14 месяцев.
-- **Опция C (Cloud Backend на PHP 8.6 / Laravel 13.44, Dart только для POS/Desktop):** отвергнута — уничтожает 49k LOC верифицированного `erp-sdk`, порождает фатальный риск расхождения округления копеек и НДС между PHP и офлайн-Dart и лишает On-Prem поставки компилируемого AOT-бинарника (защита IP вендора).
-- **Serverpod 3.4.13 / 4.0.1 и Dart Frog 1.2.8:** отвергнуты из-за принудительной кодогенерации (нарушение `D78`), лишнего ORM в Serverpod и отсутствия нативного DLQ/RLS-контекста.
-- **Монтирование Flutter WASM внутрь микровкладки `aifina.deal.invoices`:** отвергнуто из-за холодной инициализации WASM/WebGL ради таблицы из 3–5 счетов сделки.
+- **Разделение бизнес-логики между серверным Dart (`Relic`/`Drift`) и Rust-sidecar + C11 FFI:** отвергнуто — порождает 7 700+ LOC ручного FFI-маршалинга, дублирование схем/моделей, рассинхрон и необходимость поддерживать 2 серверных рантайма.
+- **Flutter Web (`dart2wasm`/`skwasm`) для Cloud/On-Prem Web:** отвергнуто — избыточный размер бандла, отсутствие нативного DOM/`Ctrl+F`, проблемы COOP/COEP и обёртки `Int64List` для `i64` денег, сложность работы с КриптоПро Browser Plug-in.
+- **Serverpod 3/4, монолит на PHP/Laravel для ядра учёта:** отвергнуты — не дают единого нативного AOT-ядра для Standalone Desktop, On-Prem и Cloud SaaS.
 
 ### Affected Modules & Phases
-- `packages/aifina_ports`, `apps/aifina-server`, `apps/aifina-client`, `apps/aifina-web-embed`, `erp-sdk/packages/axioma_mcp` (`UP-04`).
-- Фазы: `Phase 00` (MCP `2026-07-28`), `Phase 01` (шасси `Relic ^2.0.1`, `dart build cli`, 6 портов), `Phase 09` (встраивание в `FlexCRM`).
+- `crates/aifina-core`, `crates/aifina-ports`, `crates/aifina-api`, `crates/aifina-server`, `crates/aifina-client-bridge`, `apps/aifina-client`, `apps/aifina-web`.
+- Фазы: `P1.5` (Layer 0 + `aifina-api`/`aifina-server`), `P1.6` (`aifina-store-sqlite`, `aifina-launcher`, FRB v2, тонкие каркасы Flutter и React 19), `P7.3–P7.5` (Управляемые формы 2.0), `P9` (встраивание `<aifina-deal-invoices>` в `FlexCRM`).
 
 ---
 
-## ADR-002: Единый вычислительно-криптографический каркас Rust crates/aifina-rs (FFI + Axum Sidecar)
+## ADR-002: Манифест Reuse First, Изолированный `aifina-parser-sandbox`, `aifina-wasm-host` (WASI 0.2) и Политика Зависимостей `crates/aifina-rs`
 
 ### Status
-Accepted (2026-12-03) — закрывает роль Rust в архитектуре `AiFina 2.0`, унифицируя `DF-10`, `DF-11`, `DF-17`, `DF-20`, `C-14`, `C-18`, `C-22`.
+Accepted (2026-12-06, обновлено под AiFina 2.0) — закрывает `DF-10`, `DF-11`, `DF-17`, `DF-20`, `C-14`, `C-18`, `C-22`.
 
 ### Context
-В ходе исследований выявлен класс системных и вычислительных задач, которые неэффективно или небезопасно исполнять внутри Dart VM / Flutter Isolate либо через тяжёлые внешние зависимости (LibreOffice, Headless Chromium, OpenSSL, JVM XSD-валидаторы):
-- вёрстка государственных форм РФ в `PDF/A-2u` и `PDF/A-3u` (`Typst 0.15.1`) и потоковая генерация `ZIP64 OOXML .xlsx` на 200k+ строк (`DF-11`, `C-18`);
-- потоковый парсинг недоверенных прайсов/выписок `.xlsx/.xls/.xlsb` (`calamine`), кодировки `windows-1251` и строгая валидация больших XML-деклараций ФНС/ЭДО по схемам XSD;
-- российская криптография ГОСТ Р 34.10-2012 / 34.11-2012 («Стрибог»), серверное дообогащение подписей до `CAdES-X Long Type 1` и локальный мост к токенам `PKCS#11` (`DF-10`, `C-14`);
-- детерминированная песочница `WASI 0.2` с подсчётом топлива (`fuel`) для сторонних бессетевых плагинов `RegHub` (`DF-20`, `C-22`);
-- высокоскоростная колоночная агрегация больших аналитических кубов и сверки ОСВ при миграции из 1С (`DF-17`, `DF-19`).
-
-В экосистеме Axioma уже эксплуатируется эталонный Rust-репозиторий `packages/agenthub` (`Rust Edition 2024`, `rustc 1.99.1`, `Axum 0.8`, `bwrap`). При этом критически важно не допустить размывания доменной логики между Dart и Rust.
+При консолидации всей логики в едином Rust-воркспейсе `crates/aifina-rs` возникла критическая угроза: разработка самописных низкоуровневых инфраструктурных реализаций (криптография ГОСТ/CMS/CAdES, офлайн XSD-валидатор, потоковый ZIP64 XLSX-генератор, ручной C11 FFI), а также втягивание тяжёлых/уязвимых крейтов (`duckdb` с расколом `arrow 54/60`, `serde_jcs 0.1`, `gost3410`, устаревшие `calamine < 0.39` и `quick-xml < 0.41`). Одновременно требуется строгая ОС-изоляция недоверенных парсеров (`libxml2`, `calamine`, `.afmig`) и кроссплатформенная детерминированная WASM-песочница для страновых пакетов и расширений.
 
 ### Decision
-1. **Железная граница ответственности (Zero Accounting Logic in Rust):** 100% бизнес-, бухгалтерской, финансовой и налоговой логики (План счетов РСБУ 94н, двойная запись `axioma_finance`, каноническое распределение наибольших остатков **`MoneyAllocation` (`allocate_lr`)** в `axioma_utils` и телескопический примитив кумулятивных целей **`CumulativeTargetPoster`** в `axioma_finance`, битемпоральный расчёт налогов `axioma_tax`, права `axioma_authz`, оркестрация `CommandBus` и саг `axioma_agentools`) остаются **исключительно в чистом Dart (`erp-sdk` и `modules/*`)** (Системная идея #3: единый детерминированный код для Server AOT, Desktop и Web `dart2wasm` без FFI-дублирования). В Rust категорически запрещено дублировать план счетов, правила проводок, распределение копеек `MoneyAllocation` / `CumulativeTargetPoster`, налоговые ставки или проверку прав PDP.
-2. **Единый Rust Workspace `crates/aifina-rs/`:** все низкоуровневые вычислительные, парсинговые, типографические, криптографические и песочные функции консолидируются в едином Cargo Workspace внутри монорепозитория `aifina`, строго выровненном со стандартом `agenthub`:
-   - `edition = "2024"`, `rust-version = "1.99.1"`, `license = "Apache-2.0"`;
-   - глобальные линты `[workspace.lints.clippy]`: `unwrap_used = "deny"`, `expect_used = "deny"`, `panic = "deny"`, `dbg_macro = "deny"`, `float_arithmetic = "deny"`, `lossy_float_literal = "deny"`, `undocumented_unsafe_blocks = "deny"`, `todo = "warn"`; `[workspace.lints.rust] unsafe_code = "forbid"` во всех 5 библиотечных крейтах и `aifina-sidecar` (переопределяется в `unsafe_code = "deny"` исключительно в тонком слое маршалинга `crates/aifina-ffi` с обязательным `// SAFETY:` инвариантом);
-   - **релизный профиль `[profile.release] panic = "unwind"` (строго обязателен вместо `"abort"`):** гарантирует, что обёртка `std::panic::catch_unwind` на каждой точке входа `extern "C"` в `crates/aifina-ffi` и слой `CatchPanicLayer` (`tower-http` с фичей `"catch-panic"`) в `crates/aifina-sidecar` перехватывают любую непредвиденную панику транзитивных зависимостей и детерминированно возвращают `AIFINA_RS_ERR_PANIC_CAUGHT (255)` без аварийного завершения процесса Flutter Desktop (сохраняя несохранённый черновик бухгалтера) или `aifina-server`.
-3. **Пять функциональных крейтов ядра `crates/aifina-rs/`:**
-   - `crates/aifina-render`: библиотечный компилятор `Typst 0.15.1` с изолированным `AifinaTypstWorld` (`PackagePolicy::deny_all()`, предзагруженный в RAM `FontBook` из `.atcp`, `PDF/A-2u` и `PDF/A-3u` с `#pdf.attach`) + чанковый потоковый упаковщик `StreamingOoxmlWriter` / сессия `AifinaRsXlsxWriter` (`begin / push_batch / finish / abort`, внутреннее состояние `1.58 MiB` RAM, сквозной пик `Dart + Rust RSS <= 32 MiB`).
-   - `crates/aifina-xml-xsd`: потоковый парсер таблиц на базе `calamine = "=0.26.1"` (с защитой от Zip-bomb по порогу распаковки и числу ячеек), потоковый XML-конвейер на `quick-xml = "0.37"` + `encoding_rs = "0.8"` (`windows-1251` <-> `UTF-8`) и детерминированный структурный валидатор XSD-схем и лексических типов ГНИВЦ ФНС/СФР/УПД 5.03 (`aifina_rs_validate_xml_xsd` / `AIFINA_OP_VALIDATE_XML_XSD = 0x0201`, `validateXmlXsd`). **В `aifina-xml-xsd` строго `0%` логики Контрольных соотношений (КС):** вычисление `KsRuleAst` с `BigInt`, округлением и доступом к прошлым периодам/ТКС выполняется на 100% в Dart (`StatutoryKsValidationService` / `KsAstEvaluator`), исключая двойной источник вердикта перед подписанием декларации.
-   - `crates/aifina-crypto-gost`: чистая реализация и обвязка ГОСТ Р 34.10-2012 (256/512 бит), ГОСТ Р 34.11-2012 («Стрибог»), разбор CMS / `CAdES-BES`, серверное дообогащение `Split CAdES Enhancement` штампами TSP/OCSP до `CAdES-X Long Type 1` (`CAdES-A`) и криптопроверка МЧД 003 (`EMCHD_1`); динамическая загрузка `PKCS#11` (`cryptoki`, `librtpkcs11ecp` / КриптоПро CSP) и системные вызовы `StorageSafetyGate` изолированы в `crates/aifina-ffi`.
-   - `crates/aifina-wasm-host`: встраиваемый хост `wasmtime` (`WASI 0.2`) для чистых трансформационных плагинов `RegHub` и хуков `Studio` (жёсткий потолок линейной памяти `16 MiB` для синхронных хуков / до `32 MiB` для фоновых трансформаций, квота инструкций `fuel <= 10 000 000` + `epoch` прерывание `<= 15 мс`, 0 доступа к хостовой ФС и сокетам).
-   - `crates/aifina-olap`: векторизованный in-memory движок сверки многомиллионных оборотно-сальдовых ведомостей (включая 3-гейтовую сверку миграции 1С на `rust_decimal = "1.36"` / `i64`) и адаптер чтения/записи колоночных архивных срезов на `arrow = { version = "54.2", default-features = false, features = ["ipc", "ipc_compression"] }` + `parquet = "54.2"` и feature-gated `duckdb = "1.1"` (`duckdb-engine`; в `arrow-rs` 54.x вычислительные ядра `arrow-arith`/`arrow-ord`/`arrow-select` реэкспортируются безусловно без отдельной Cargo-фичи `"compute"`).
-4. **Две унифицированные оболочки доставки поверх 5 крейтов:**
-   - **`crates/aifina-ffi` (`libaifina_rs.{so,dll,dylib}` / статическая архивная сборка):** компилируется и подключается к Dart `^3.13.0` через механизм **Native Assets (`hook/build.dart`, `@Native` FFI)** и вызывается из выделенного рабочего пула `Isolate.run` в контурах `Standalone Desktop` и `Local Server On-Prem` (0 внешних сетевых демонов, 0 открытых локальных портов, единый автономный инсталлятор).
-   - **`crates/aifina-sidecar`:** stateless HTTP/Unix-socket сервис на `axum = "0.8"` + `tokio = "1.43"` для контура `Cloud SaaS` (и Linux `On-Prem`), развёртываемый рядом с `agenthub`. Любая обработка недоверенных входных файлов (`.xlsx`, `.xls`, `.pdf`, сторонних процессорных коннекторов) исполняется внутри ядерной песочницы Linux `bwrap --die-with-parent --new-session --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run` (маскирование `/run` обязательно для защиты хостовых Unix-сокетов `docker.sock` и PostgreSQL от побега при `--unshare-net`).
-5. **Явная 3-ОС матрица исполнения песочниц расширений (`ADR-002` / `ADR-070`):**
-   - **`third_party_wasm` (`crates/aifina-wasm-host` на `wasmtime` `WASI 0.2`):** работает **на 100% идентично на Linux, Windows и macOS** (Cloud SaaS, Local Server On-Prem и Standalone Desktop) с жёсткими квотами `fuel <= 10 000 000`, `RAM <= 16..32 MiB`, `0` сети и `0` хостовой ФС (истечение настенного `epochTimeoutMs <= 15 мс` классифицируется строго как `INFRA_RETRYABLE` `503`, а не бизнес-отказ, сохраняя детерминизм между узлами — `OPUS-Z5-07`).
-   - **`third_party_isolated_proc` (`bwrap` namespace/seccomp jail):** поддерживается **строго только на Linux** (`Cloud SaaS` и `Linux Local Server On-Prem`); на нативных хостах **Windows и macOS** манифесты класса `third_party_isolated_proc` детерминированно блокируются в **fail-closed** (`ERR_SANDBOX_OS_UNSUPPORTED`, без тихого запуска вне песочницы).
-
-```mermaid
-flowchart LR
-    subgraph DartLayer["Контур Dart ^3.13.0 (erp-sdk + aifina_ports)"]
-        DomPorts["DocumentRenderPort / TabularParserPort / GostSignerPort / PluginSandbox"]
-    end
-
-    subgraph Shells["Две оболочки доставки Rust"]
-        FFI["crates/aifina-ffi (libaifina_rs via Native Assets в рабочем Isolate)"]
-        Sidecar["crates/aifina-sidecar (Axum 0.8 + bwrap --unshare-net --tmpfs /run)"]
-    end
-
-    subgraph Crates["5 функциональных крейтов crates/aifina-rs (Edition 2024, rustc 1.99.1)"]
-        C_RND["aifina-render (Typst 0.15.1 + AifinaRsXlsxWriter)"]
-        C_XML["aifina-xml-xsd (calamine 0.26.1 + quick-xml 0.37 + XSD, 0% КС)"]
-        C_GOST["aifina-crypto-gost (ГОСТ 34.10/34.11 + CAdES-X + МЧД 003)"]
-        C_WASM["aifina-wasm-host (WASI 0.2, 16-32 MiB, fuel <= 10M / 15 ms)"]
-        C_OLAP["aifina-olap (Arrow 54.2 ipc + DuckDB сверка ОСВ)"]
-    end
-
-    DomPorts -->|"Standalone Desktop и On-Prem AOT"| FFI
-    DomPorts -->|"Cloud SaaS (рядом с agenthub)"| Sidecar
-    FFI --> C_RND & C_XML & C_GOST & C_WASM & C_OLAP
-    Sidecar --> C_RND & C_XML & C_GOST & C_WASM & C_OLAP
-```
+1. **Манифест Reuse First (жёсткий порог `> 250 LOC` -> отдельный ADR):**
+   - Любая новая низкоуровневая инфраструктурная обёртка (криптография, ASN.1/CMS/CAdES, XML/XSD, ZIP/XLSX, PDF, HTTP/MCP-парсеры) обязана переиспользовать зрелую промышленную библиотеку и укладываться в **`<= 250 LOC`**. Превышение `> 250 LOC` блокируется в `aifina-ci` без утверждённого ADR.
+   - **Обязательные замены (Wave 0 в `P1.5`):**
+     - `aifina-crypto-gost`: снос самописных `gost_verify.rs` / `cades_enhancer.rs` (`-4 731 LOC`) и запрет `gost3410` -> трейт **`CryptoProvider`** (КриптоПро `libcades`/DSS + `cryptoki >= 0.12.1` для 63-ФЗ прода, RustCrypto `cms >= 0.2.3`/`x509-cert >= 0.3.1`/`der >= 0.8.3`/`streebog >= 0.11` для парсинга метаданных, OpenSSL 3.5 LTS + `gost-provider v3.0.5` в CI); сжатие `mchd_003.rs` до **`<= 250 LOC`** поверх `quick-xml >= 0.41.0` + `libxml2` с выносом границы в `packs/ru`.
+     - `aifina-xml-xsd`: снос самописного `xsd_offline_validator.rs` (`-3 984 LOC`) -> тонкая обёртка **`<= 200 LOC`** над **`libxml2`** (с патчами поверх `2.15.4`, `XML_PARSE_NONET`, запрет `NOENT`/`DTDLOAD`/`<!DOCTYPE>`, пред-декодирование `windows-1251 -> UTF-8` через `encoding_rs 0.8`) строго внутри **`aifina-parser-sandbox`** + shadow-валидация в CI на **`uppsala >= 0.12.1`**.
+     - `aifina-render`: снос самописного `xlsx_zip64_stream.rs` (`-1 185 LOC`) -> **`rust_xlsxwriter >= 0.105.0`** (~100 LOC с `constant_memory`, `rust_decimal`, `zmij`, `TMPDIR` на диск, барьером `10^15 - 1` и экранированием формул `=+-@`) + **`calamine >= 0.39.0`** (закрывает **RUSTSEC-2026-0628**) + **`Typst = 0.15.1`** + `lopdf >= 0.35` XMP-патчер (~100 LOC) + гейт `veraPDF`.
+     - `aifina-client-bridge`: снос ручного C11 FFI `aifina-ffi/src/lib.rs` и Dart-моста (`-7 724 LOC`) -> **`flutter_rust_bridge >= 2.13.0`** (Native Desktop/Mobile ONLY), с сохранением `storage_safety_gate.rs` (переносится в `aifina-store-sqlite`) и `pkcs11_bridge.rs` (в `aifina-crypto-gost`).
+     - `aifina-analytics` / `aifina-migration`: **0 `DuckDB` на M1** (убрать `duckdb` и раскол `arrow 54/60` из `Cargo.toml` до Фазы 3+; на M1 аналитика работает на PostgreSQL 19 `ROLLUP/CUBE` + `FORCE RLS`, а `mig_3gate_recon.rs` живёт в `crates/aifina-migration`).
+2. **Стандарты безопасности и дисциплины Cargo Workspace (`crates/aifina-rs/Cargo.toml` + `deny.toml`):**
+   - `edition = "2024"`, `resolver = "3"`, `rust-version = "1.99.1"`, лицензии строго `MIT`, `Apache-2.0`, `BSD-2/3-Clause`, `ISC`, `Apache-2.0 WITH LLVM-exception` (GPL/AGPL запрещены в `deny.toml`).
+   - Глобальные линты `[workspace.lints.clippy]`: `unwrap_used = "deny"`, `expect_used = "deny"`, `panic = "deny"`, `dbg_macro = "deny"`, `float_arithmetic = "deny"`, `lossy_float_literal = "deny"`, `undocumented_unsafe_blocks = "deny"`; **`#![forbid(unsafe_code)]`** во всех доменных крейтах (`Layer 0`, `9 Core SDK`, `5 Platform`).
+   - `[profile.release] panic = "unwind"` с `CatchPanicLayer` (`tower-http`) в `aifina-api` и перехватом паник на границе FRB v2 в `aifina-client-bridge`.
+3. **Изолированная песочница парсеров `crates/aifina-parser-sandbox` (вместо старого HTTP `aifina-sidecar`):**
+   - Бизнес-маршруты прежнего `aifina-sidecar` слиты напрямую в `crates/aifina-api`; изолятор процессов выделен в компактный крейт **`crates/aifina-parser-sandbox`**.
+   - Любой разбор недоверенных входных файлов (`libxml2` XSD, `calamine >= 0.39`, `.afmig`, выписки `1CClientBankExchange`) запускается в изолированном дочернем воркере без сети и без доступа к ФС хоста:
+     - **Linux (Cloud / On-Prem / Desktop):** `bwrap --die-with-parent --new-session --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run` (закрывает CVE-2025-49794/49796 и CVE-2026-6732/86144/137067/137072/137075 в `libxml2` и защищает хостовые сокеты в `/run`).
+     - **macOS:** `sandbox-exec` (Seatbelt read-only + deny-network профиль).
+     - **Windows:** Win32 `JobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, AppContainer / Restricted Token, лимит памяти и CPU).
+4. **Кроссплатформенная WASM-песочница `crates/aifina-wasm-host` (`Wasmtime >= 49.0.3` / целевая `51.x`, WASI 0.2 sync):**
+   - Единый рантайм для страновых алгоритмов (`packs/ru.wasm`, `packs/ae.wasm`), хуков проведения `aifina-studio` (`contracts/wit/aifina-docs.wit`) и плагинов `RegHub` (`third_party_wasm`) — побайтово идентично на **Linux, Windows и macOS**.
+   - **Обязательная конфигурация безопасности:** `default-features = false`, `features = ["cranelift", "component-model", "async", "pooling-allocator"]`; закрывает **CVE-2026-27572 / CVE-2026-27204** и обход fuel `poll_oneoff`; **запрет WASI Preview 0/1**; предкомпиляция AOT `.cwasm` + `component::InstancePre` + `PoolingAllocationConfig` + `memory_init_cow(true)` (~5 мкс старт); `cranelift_nan_canonicalization(true)`, `relaxed_simd(false)`; тройной лимит на `Store`: `fuel <= 10_000_000`, `RAM <= 16 MiB` (до `64 MiB` для пакетных процедур), `epoch timeout <= 15 мс` (истечение классифицируется строго как `INFRA_RETRYABLE` `503` с откатом `SAVEPOINT` БД — `OPUS-Z5-07`); `0` сети, диска и часов в транзакции; запрет N+1 host-вызовов (строго **batch prefetch**).
+   - Для класса `third_party_isolated_proc` (`bwrap` jail) сохраняется строгая матрица: поддерживается только на Linux; на нативных Windows/macOS детерминированный `fail-closed` (`ERR_SANDBOX_OS_UNSUPPORTED`).
 
 ### Real-Code Verification / Constraints
-- Проверено по `plan/artifacts/05-github-packages-rust-and-code-signatures-audit.md` (§3 `agenthub` и §2 `axioma_fiscal`): в `agenthub/Cargo.toml` уже зафиксированы и проверены в бою пины `edition = "2024"`, `rust-version = "1.99.1"`, `unwrap_used = "deny"`, `expect_used = "deny"`, `axum = "0.8"`, `tokio = "1.43"`, `calamine = "=0.26.1"`, `quick-xml = "0.37"`, `rust_decimal = "1.36"`, а крейт `agenthub-sandbox` реализует `bwrap_cmd.rs` и `StartupPreflight`. В `erp-sdk/packages/axioma_fiscal` уже используется `ffi: ^2.2.0` для нативных драйверов ККТ.
-- Передача сумм через границу Dart <-> Rust (FFI C-ABI или JSON в sidecar) осуществляется исключительно знаковыми `i64` минорными единицами (копейками) либо точными строками `Decimal` (`0` `f32`/`f64` на финансовых полях).
+- Все пины версий и CVE-митигации проверены и закреплены в [`specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md` §4](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) и проверяются в CI через `cargo audit` + `cargo deny` + `aifina-ci`.
+- Денежные суммы и количества на всех границах передаются строго как `Money { minor: i64, currency }` (строкой в JSON), `QtyScaled11` (`i128`, строкой в JSON) и `QtyMicro` (`i64`, строкой в JSON) — `0` `f32`/`f64`.
 
 ### Rejected Alternatives
-- **Перенос расчёта проводок РСБУ или налогов на Rust:** отвергнут — создаёт двойной источник истины с `axioma_finance`/`axioma_tax` и ломает веб-клиент `dart2wasm`.
-- **Зоопарк разрозненных CLI-утилит на Python/Java/Node/C++ для PDF, XSD и ГОСТ в On-Prem/Desktop:** отвергнут — раздувает десктопный инсталлятор на сотни мегабайт и ломает автономную поставку на Windows/macOS/Linux.
-- **Прямой запуск `bwrap` без `--tmpfs /run`:** отвергнут из-за риска доступа к Unix domain sockets хоста.
+- **Сохранение 4 самописных велосипедов (`gost_verify.rs`, `cades_enhancer.rs`, `xsd_offline_validator.rs`, `xlsx_zip64_stream.rs`, 9 900+ LOC):** отвергнуто из-за критических рисков крипто/парсерных багов, стоимости сопровождения и нарушения Reuse First.
+- **Подключение `duckdb` в основной Workspace на M1:** отвергнуто — добавляет +112 МБ к бинарнику, +4,5 мин к сборке и раскол `arrow 54/60`.
+- **Использование `componentize-js` (~8 МБ) / `componentize-py` (~10–22 МБ) для микрохуков проведения:** отвергнуто в пользу Rust `wasm32-wasip2` (Tier-1) и JS/TS через **Javy dynamic linking** (1–16 КБ).
 
 ### Affected Modules & Phases
-- `crates/aifina-rs/*` (`aifina-render`, `aifina-xml-xsd`, `aifina-crypto-gost`, `aifina-wasm-host`, `aifina-olap`, `aifina-ffi`, `aifina-sidecar`), `packages/aifina_ports`.
-- Фазы: `Phase 01` (каркас Workspace, `aifina-ffi` + `aifina-sidecar`, `aifina-render`), `Phase 04` (`aifina-xml-xsd`), `Phase 06` (`aifina-crypto-gost`), `Phase 07` (`aifina-olap` сверка 1С), `Phase 12` (`aifina-wasm-host` для `RegHub`).
+- `crates/aifina-rs/Cargo.toml`, `deny.toml`, `aifina-parser-sandbox`, `aifina-wasm-host`, `aifina-render`, `aifina-xml-xsd`, `aifina-crypto-gost`, `aifina-client-bridge`, `aifina-ci`.
+- Фазы: `P1.5` (Wave 0 чистка + песочницы), `P1.7` (Anti-Decay CI + `deny.toml`), `P4` (`packs/ru.wasm`), `P6` (`CryptoProvider` + `libxml2`), `P12` (`RegHub`).
 
 ---
 
-## ADR-003: Двухкодековая канонизация JSON — строгий RFC 8785 JCS на внешних швах и CanonicalJsonUtf8V1 внутри
+## ADR-003: Канонизация JSON (RFC 8785 JCS на 440 векторах), Строковый Барьер Денег и Запрет `serde_jcs 0.1`
 
 ### Status
-Accepted (2026-12-03) — закрывает `DF-03`, `C-03`.
+Accepted (2026-12-06, обновлено под AiFina 2.0) — закрывает `DF-03`, `C-03`.
 
 ### Context
-Существующий класс `CanonicalJson` в `erp-sdk/packages/axioma_utils/lib/src/json/canonical_json.dart` сортирует ключи JSON-объектов лексикографически по байтам **UTF-8**. Облачная шина `packages/wire` (`FlexCRM`), `billium/packages/contracts-dart` (`billium_contracts`), `Tariffler` и протокол `agentools` (`spec/v1`) используют стандарт **RFC 8785 (JSON Canonicalization Scheme, JCS)**, который требует сортировки неэкранированных имён свойств как массивов беззнаковых 16-битных кодовых единиц **UTF-16 (code units)** (§3.2.3). На символах `U+0000..U+D7FF` порядки совпадают, но при сочетании символов вне BMP (`U+10000..U+10FFFF`, например `U+1F600` `[0xD83D, 0xDE00]`, UTF-8 `F0 9F 98 80`) и верхнего BMP (`U+E000..U+FFFF`, например `U+E000` `[0xE000]`, UTF-8 `EE 80 80`) порядок инвертируется, ломая проверку подписей Ed25519 и HMAC-SHA256. В то же время тотальная замена внутри `erp-sdk` инвалидировала бы ранее сохранённые хеши `tax_calculation.facts_hash` и `CanonicalDecisionTrace`.
+Облачная шина экосистемы Axioma (`flex-wire`, `billium.accounting.fact.v1`, `Tariffler`, `agentools`), подписанные пакеты `.atcp` v2, конверты лицензий `.axlic`, снимки `tax_event.context_snapshot_jcs` и дайджесты `Idempotency-Key` требуют побайтово детерминированной канонизации JSON по стандарту **RFC 8785 (JSON Canonicalization Scheme, JCS)** — сортировка неэкранированных имён ключей как массивов беззнаковых 16-битных кодовых единиц **UTF-16** (§3.2.3), корректная обработка символов вне BMP (`U+1F600` vs `U+E000`) и форматирование чисел по ECMA-262. При этом крейт `serde_jcs 0.1` показал ~4,7% брака на UTF-16 тестовых векторах и не может использоваться. Одновременно на всех JSON / REST / MCP / WS / FRB границах 64-битные суммы в копейках не должны подвергаться риску потери точности в IEEE-754 `±(2^53 - 1)` (JavaScript `number`).
 
 ### Decision
-В пакете `erp-sdk/packages/axioma_utils` (`UP-01`, 0 сторонних зависимостей с `pub.dev`) вводится строгая двухкодековая дисциплина:
-1. **`Rfc8785Jcs` — единственный канонизатор всех внешних, межсервисных и криптографических швов:**
-   - применяется для подписей `flex-wire` (`X-Axioma-Wire-Signature`), `billium.accounting.fact.v1`, конвертов лицензий `AxiomaEntitlementEnvelope v1` (`.axlic`), `RuntimeAuthorityToken v1`, `Idempotency-Key` дайджестов HTTP API, `pinnedMcpTools()` и `DescriptorDigest` / `ArgumentsFingerprint` в `axioma_agentools`;
-   - сортирует ключи вызовом `a.compareTo(b)` над нативным `String` в Dart (который во всех таргетах VM, AOT и `dart2wasm` сравнивает 16-битные UTF-16 code units в точном соответствии с RFC 8785 §3.2.3);
-   - немедленно отвергает любые одиночные (неспаренные) UTF-16 суррогаты `0xD800..0xDFFF` в ключах и значениях (`JcsLoneSurrogateException`, без тихой подмены на `U+FFFD`);
-   - форматирует числа по правилам ECMA-262 (`-0.0 -> "0"`, запрет `NaN`/`Infinity`) и устанавливает жёсткий барьер I-JSON (RFC 7493): при попытке сериализовать `int` за пределами точной мантиссы IEEE-754 `±9 007 199 254 740 991` (`±(2^53 - 1)`) выбрасывается `JcsUnsafeIntegerException`. Все полные 64-битные идентификаторы и суммы вне предела `2^53 - 1` передаются на внешних JSON-швах исключительно строками (`"9223372036854775807"`).
-2. **`CanonicalJsonUtf8V1` — сохранённый внутренний кодек исторической неизменности:**
-   - существующий `CanonicalJson` переименовывается в `CanonicalJsonUtf8V1` (с `@Deprecated` на старом неквалифицированном имени для новых вызовов) и закрепляется исключительно за внутренними локальными хешами `tax_calculation.facts_hash`, `CanonicalDecisionTrace` (`axioma_authz`) и историческими квитанциями `axioma_fiscal` с маркером алгоритма `canon_alg = 'axioma-utf8-v1'`.
-3. **Кросс-языковая верификация (`UP-02`):** CI-гейт прогоняет общие эталонные векторы `JCS-V1..JCS-V5` (включая пару `U+1F600` vs `U+E000`, полный набор RFC 8785 §3.2.3, переполнение `2^53` и одиночный суррогат `U+DEAD`) одновременно в Dart `3.13`, PHP `8.6` (`packages/wire`) и Rust `1.99.1` (`crates/aifina-rs`).
+1. **Единый канонизатор `aifina-core::jcs` (RFC 8785, 440 тест-векторов, запрет `serde_jcs 0.1`):**
+   - В `crates/aifina-core` реализуется (или подключается верифицированный крейт уровня `vr-jcs`) строгий канонизатор **RFC 8785 JCS**, проходящий **все 440 официальных тест-векторов RFC 8785** в CI (`aifina-ci`).
+   - Крейт **`serde_jcs 0.1` физически запрещён в `deny.toml`**.
+   - Канонизатор сортирует ключи строго по UTF-16 code units, отвергает одиночные (неспаренные) UTF-16 суррогаты `0xD800..0xDFFF`, запрещает `NaN`/`Infinity` и отвергает любые нестроковые целые числа за пределами I-JSON `±(2^53 - 1)`.
+   - Применяется на всех внешних, криптографических и аудиторских швах: подписи `X-Axioma-Wire-Signature`, `billium.accounting.fact.v1`, `.axlic`, `.atcp v2` (`manifest.jcs.json`), `RuntimeAuthorityToken v1`, `seal.jcs`, `Idempotency-Key` дайджесты, `tax_event.context_snapshot_jcs`, `fin_dimension_set` (`BLAKE3` поверх JCS), `contracts/openapi/aifina-v1.openapi.json` и `architecture/generated/ast-facts.json`.
+2. **Строковый формат денег и количеств на всех проволочных швах (0 `double`/`float`/`number`):**
+   - Внутри Rust и БД деньги хранятся строго как `Money { minor: i64, currency: CurrencyCode }` (`|minor| <= 999_999_999_999_999`, ISO 4217).
+   - На всех внешних JSON / JCS / REST / WS / MCP / FRB границах деньги сериализуются **строго объектом с десятичной строкой `minor` без ведущих нулей**: `{"currency":"RUB","minor":"1250050"}` (для отрицательных сумм `"-1250050"`).
+   - Количества первички `QtyScaled11` (`i128`, масштаб `10^11`) и склада `QtyMicro` (`i64`, масштаб `10^6`) сериализуются на проводе строго десятичными строками.
+   - Налоговые ставки в `aifina-tax` передаются и хранятся строго рациональной парой **`RationalRate { num: i64, den: i64 }`** (`den > 0`) с обязательным явным **`RoundingMode`** (`HalfUp | HalfEven | Floor | Ceil | WholeUnitHalfUp`, **без `Default`!**); `rate_nano` (`i64`, `10^9`) допустим для курсов валют и общих долей.
+3. **Кросс-языковая верификация:** общий пакет эталонных векторов (`JCS-V1..JCS-V5` + 440 векторов RFC 8785, включая `U+1F600` vs `U+E000` и барьер `2^53`) прогоняется в CI между Rust (`crates/aifina-core`), TypeScript (`apps/aifina-web`) и PHP 8.6 (`packages/wire`). Для обратной верификации исторических архивных хешей сохраняется маркировка алгоритма `canon_alg`.
 
 ### Real-Code Verification / Constraints
-- Проверено по `plan/artifacts/05-github-packages-rust-and-code-signatures-audit.md` (§2): `packages/axioma_utils/lib/axioma_utils.dart` экспортирует `CanonicalJson` и `CanonicalJsonError` из `src/json/canonical_json.dart`; `packages/axioma_authz` экспортирует `CanonicalDecisionTrace`; таблица `tax_calculation` (`tax_schema.dart`) хранит `facts_hash:text`; таблица `mode_migration_run` (`mode_migration.dart`) проверяет `sha256Hex` в `MigrationSnapshot.fromJson`.
-- В `axioma_utils` по архитектурному закону графа пакетов нет зависимости от `Result`/`Failure` — ошибки `Rfc8785Jcs` наследуются от `CanonicalJsonError` / `FormatException`.
+- Контракты `Money`, `RationalRate`, `RoundingMode` (без `Default`) и `JCS (440 vec)` закреплены в [`specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md` §5](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md).
+- В `apps/aifina-web` (`tsc --strict`) тип `MoneyDto` определён строго как `{ readonly currency: string; readonly minor: string }` — использование `number` для денег заблокировано статическим линтом.
 
 ### Rejected Alternatives
-- **Перевод внутренних `facts_hash` и `DecisionTrace` на RFC 8785 без сохранения v1:** отвергнут — ломает проверку целостности уже записанных исторических расчётов и аудиторских трасс в `erp-sdk`.
-- **Сохранение UTF-8 сортировки на внешних швах:** отвергнуто — вызывает отказ проверки Ed25519/HMAC подписей с `Billium`, `FlexCRM` и `agentools` при появлении любых эмодзи или спецсимволов вне BMP.
-- **Подключение стороннего пакета `json_canonicalizer` с `pub.dev`:** отвергнуто в пользу собственной аудированной реализации ~180 LOC без внешних транзитивных зависимостей и со строгим барьером `int53`.
+- **Использование `serde_jcs 0.1`:** отвергнуто из-за ~4,7% брака на UTF-16 сортировке.
+- **Передача `minor` числом JSON `number`:** отвергнуто из-за потери младших разрядов в JavaScript/JSON-парсерах свыше `2^53 - 1` и риска случайных вычислений в `float` на клиенте.
 
 ### Affected Modules & Phases
-- `erp-sdk/packages/axioma_utils` (`P0.1`), `packages/billium/packages/contracts-dart` (`P0.6`), `erp-sdk/packages/axioma_agentools` (`P0.4`), `crates/aifina-rs`.
-- Фазы: `Phase 00` (`UP-01`, `UP-02`), `Phase 02` (`.axlic` и `RuntimeAuthorityToken`), `Phase 09` (`FinBridge` и `flex-wire`).
+- `crates/aifina-core`, `crates/aifina-ci`, `crates/aifina-api`, `apps/aifina-web`, `apps/aifina-client`.
+- Фазы: `P1.5` (реализация в `aifina-core`), `P1.7` (440-векторный гейт в `aifina-ci`), `P9` (`FinBridge` и `flex-wire`).
 
 ---
 
-## ADR-004: Дисциплина идентификаторов — 26-символьный Crockford Base32 ULID внутри и реестр ext_identity_link на швах
+## ADR-004: Дисциплина идентификаторов — Префиксный ULID (`PrefixedUlid`) внутри и реестр `ext_identity_link` на швах
 
 ### Status
-Accepted (2026-12-03) — закрывает `DF-03`, `C-04`.
+Accepted (2026-12-06, обновлено под AiFina 2.0) — закрывает `DF-03`, `C-04`.
 
 ### Context
-В `erp-sdk` все первичные и внешние ключи 72 таблиц (`core_organization.id`, `party_party.id`, `doc_document.id`, `fin_journal_entry.id`, `cmd_receipt.id`) являются 26-символьными строками **ULID** (Crockford Base32 uppercase, 48 бит `unix_ts_ms` + 80 бит криптостойкой случайности), что гарантирует лексикографическую монотонность вставки в B-Tree индексы и 100% паритет типов между SQLite и PostgreSQL (`StorageType.text`). В смежных облачных системах экосистемы Axioma (`FlexCRM` Global Identity `H1..H4`, `Vaulter`, `Tariffler`) используются 36-символьные строковые или 16-байтные нативные **UUIDv7** (RFC 9562), а в `Billium` (`billium_document_legal.id`) — знаковые 64-битные целые **`BIGINT`**. Рассматривалась гипотеза прямого бинарного 128-битного перекодирования произвольного `ULID <-> UUIDv7`.
+Сырые 26-символьные ULID без префикса защищают B-Tree от фрагментации, но не защищают ни людей, ни ИИ-агентов (MCP / REST / WASM / Studio) от случайной подмены `org_id` вместо `party_id` или `doc_id` вместо `jrn_id`. Одновременно в смежных системах экосистемы Axioma (`FlexCRM`, `Vaulter`, `Tariffler`) используются 36-символьные или 16-байтные **UUIDv7** (RFC 9562), а в `Billium` (`billium_document_legal.id`) — 64-битные **`BIGINT`**. Прямой бинарный кастинг `ULID <-> UUIDv7` разрушает биты версии/варианта RFC 9562.
 
 ### Decision
-1. **Запрет наивного бинарного кастинга `ULID <-> UUIDv7`:** по стандарту RFC 9562 в `UUIDv7` биты `48..51` обязаны быть равны `0111` (версия 7), а биты `64..65` — `10` (вариант RFC 9562), тогда как в стандартном ULID все 80 бит случайной части произвольны. Прямая бинарная упаковка произвольного ULID (например, `01M8T0T300ZZZZZZZZZZZZZZZZ`) в 16 байт `uuid` порождает невалидный ниббл версии `f` и отвергается валидаторами `FlexCRM`/`Tariffler`, а принудительное перезаписывание 6 бит разрушает биекцию и приводит к коллизиям хешей. Обратная запись внешних `UUIDv4` во внутренние PK ломает монотонность страниц B-Tree.
-2. **Единый внутренний стандарт PK/FK:** во всех таблицах `erp-sdk` и доменных модулей `aifina` первичные и внешние ключи остаются строго **26-символьными строками Crockford Base32 ULID** (`Ulid` из `axioma_contracts`, генератор `UlidGenerator` из `axioma_utils`):
-   - в SQLite хранятся как `TEXT NOT NULL`;
-   - в PostgreSQL 19.0 хранятся как `TEXT COLLATE "C" NOT NULL` (побайтовое сравнение без накладных расходов локалей ICU и активация быстрых `Hash Anti Join` в планировщике PG 19).
-3. **Реестр `ext_identity_link`, темпоральные алиасы `ext_identity_alias` и типизированные внешние колонки на швах:** внешние идентификаторы смежных систем никогда не подменяют внутренний `id` и связываются через тенантную таблицу `ext_identity_link` (`org_id`, `external_system`, `entity_kind`, `external_id`, `internal_ulid`, `external_bigint_id`, `valid_to`, `superseded_by`, `created_at` с уникальным индексом `UNIQUE (org_id, external_system, entity_kind, external_id)`) и явные внешние колонки на пограничных агрегатах (`external_org_uuid`, `flex_deal_uuid`, `vaulter_node_uuid`, `billium_legal_doc_id BIGINT`, `source_fact_ref TEXT COLLATE "C"`). При слиянии/разделении карточек контрагентов в CRM или Billium (`party.merged.v1` / `party.unmerged.v1`, `OPUS-Z5-15`) поглощённые внешние ключи перенаправляются через `ext_identity_alias` без автоматического схлопывания исторических внутренних `party_ulid` в WORM-журнале (при совпадении ИНН+КПП формируется `party_merge_proposal` на зачёт `62.02 <-> 62.01`, при расхождении — карантин `IDENTITY_MERGE_INN_MISMATCH`). В JSON-контрактах `BIGINT`-ключи передаются строго строками по правилу `ADR-003`.
+1. **Единый внутренний стандарт PK/FK — Префиксный монотонный ULID (`PrefixedUlid` в `crates/aifina-core`):**
+   - Каждый первичный и внешний ключ в БД, Rust SDK, REST API, MCP и WIT имеет формат **`<prefix>_<26-char Crockford Base32 ULID>`**, валидируемый регулярным выражением **`^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`**:
+     - `ten_` (`TenantId`), `org_` (`OrgId`), `pty_` (`PartyId`), `usr_` (`ActorId`), `acc_` (`AccountId`), `jrn_` (`JournalEntryId`), `doc_` (`DocumentId`), `tax_` (`TaxId` / `TaxEventId` / `FilingUnitId` / `TaxRuleId`), `stk_` (`StockId`), `ast_` (`AssetId`), `pay_` (`PaymentId`), `cmd_` (`CommandReceiptId`), `cst_` (`CustomRecordId`), `ext_` (`ExtensionId`).
+   - В **SQLite `>= 3.54 STRICT`**: хранится как `TEXT NOT NULL` с проверкой длины `length(id) BETWEEN 30 AND 31` и префикса (Poka-Yoke на уровне `CHECK`).
+   - В **PostgreSQL 19**: хранится как `TEXT COLLATE "C" NOT NULL` (побайтовое сравнение без накладных расходов ICU, активация быстрых `Hash Anti Join` и 100% паритет с SQLite).
+   - В Rust каждый доменный идентификатор представлен отдельным newtype (`OrgId`, `PartyId`, `DocumentId`, ...) — компилятор физически запрещает перепутать типы аргументов.
+2. **Запрет наивного бинарного кастинга `ULID <-> UUIDv7`:** по стандарту RFC 9562 в `UUIDv7` биты `48..51` равны `0111`, а биты `64..65` — `10`, тогда как в ULID все 80 бит случайности произвольны; перезаписывание 6 бит нарушает биекцию.
+3. **Реестр `ext_identity_link` и темпоральные алиасы `ext_identity_alias` на экосистемных швах:**
+   - Внешние идентификаторы смежных систем никогда не подменяют внутренний `PrefixedUlid` и связываются через таблицу `ext_identity_link` (`org_id`, `external_system`, `entity_kind`, `external_id`, `internal_id`, `external_bigint_id`, `valid_to`, `superseded_by`, `created_at_ms`, `UNIQUE (org_id, external_system, entity_kind, external_id)`) и явные пограничные колонки (`external_org_uuid`, `flex_deal_uuid`, `vaulter_node_uuid`, `billium_legal_doc_id BIGINT`, `source_fact_ref TEXT COLLATE "C"`).
+   - При слиянии/разделении карточек контрагентов в CRM или Billium (`party.merged.v1` / `party.unmerged.v1`, `OPUS-Z5-15`) поглощённые внешние ключи перенаправляются через `ext_identity_alias` без автоматического схлопывания исторических внутренних `pty_*` в WORM-журнале (при совпадении ИНН+КПП создаётся `party_merge_proposal` на зачёт `62.02 <-> 62.01`, при расхождении — карантин `IDENTITY_MERGE_INN_MISMATCH`). В JSON внешние `BIGINT`-ключи передаются строками по `ADR-003`.
 
 ### Real-Code Verification / Constraints
-- Проверено по `plan/artifacts/05-github-packages-rust-and-code-signatures-audit.md` (§2, §6): `axioma_contracts` экспортирует `Ulid` и `OrgId`; `axioma_utils` экспортирует `UlidGenerator` и `UuidV7UlidGenerator` (`src/ids/ulid_generator.dart`); `DdlPolicy.validateTable` в `packages/axioma_data/lib/src/schema/ddl_policy.dart` требует `org_id` типа `StorageType.text` со ссылкой на `core_organization(id)`.
+- Все 14 канонических префиксов и Rust newtype определены в [`specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md` §2.2](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) и проверяются в DDL (`specs/ddl/00-conventions-types-triggers-and-rls-templates.md`).
 
 ### Rejected Alternatives
-- **Перевод всех 72 таблиц `erp-sdk` с `TEXT` ULID на нативный `UUID` PG 19:** отвергнут — ломает совместимость со схемой SQLite в Standalone/POS и требует переписывания всего `axioma_data` и `axioma_authz` (`rls_compiler.dart` намеренно работает с текстовым `org_id` без `::uuid`).
-- **Битовое затирание 6 бит при конвертации `ULID -> UUID`:** отвергнуто из-за потери обратимости (не-биективность).
+- **Непрефиксные 26-символьные ULID:** отвергнуты — не дают самодокументируемой типизации в REST/MCP/логах и повышают риск подмены ID ИИ-агентами.
+- **Перевод всех таблиц на нативный `UUID` PG 19:** отвергнут — ломает паритет с SQLite и лишает ключи доменного префикса.
 
 ### Affected Modules & Phases
-- `erp-sdk/packages/axioma_data` (`UP-03`), `modules/core-org-parties`, `modules/ecosystem-bridges`.
-- Фазы: `Phase 00` (`UP-03`), `Phase 02` (связка Global Identity `H1..H4` с `core_organization` и `core_user`), `Phase 09` (`Billium`, `FlexCRM`, `AiResto`).
+- `crates/aifina-core`, `crates/aifina-store-pg`, `crates/aifina-store-sqlite`, `crates/aifina-org`, `crates/aifina-parties`, `crates/aifina-bridges`.
+- Фазы: `P1.5` (`PrefixedUlid` в `aifina-core`), `P2` (Global Identity `H1..H4` с `org_*`/`usr_*`), `P9` (`Billium`, `FlexCRM`, `AiResto`).
 
 ---
 
-## ADR-005: Шифрование Standalone SQLite через sqlite3mc 2.7.1, запрет Litestream поверх шифра и барьер StorageSafetyGate
+## ADR-005: Шифрование Standalone SQLite в `crates/aifina-store-sqlite` (`sqlite3mc 2.7.1` поверх SQLite `>= 3.54`), Запрет Litestream поверх Шифра и `StorageSafetyGate`
 
 ### Status
-Accepted (2026-12-03) — закрывает `DF-15`, `C-17`, `OQ-3`.
+Accepted (2026-12-06, обновлено под AiFina 2.0) — закрывает `DF-15`, `C-17`, `OQ-3`.
 
 ### Context
-Контур `Standalone Desktop` («файловая 1С 2.0» на ноутбуке собственника или бухгалтера) хранит полную Главную книгу, налоговые регистры и локальный `PII Vault` в файле SQLite 3 (режим WAL). Требовалось закрыть отложенный вопрос `OQ-3` из `erp-sdk`: выбрать между `SQLite3MultipleCiphers (sqlite3mc)` и `SQLCipher`, определить совместимость с репликатором `Litestream v0.5` и гарантированно защитить пользователей от фатальной порчи базы при размещении файла `.aifina` на сетевых шарах (`SMB/CIFS`, `NFS`, `WebDAV`) или в папках облачной синхронизации (`OneDrive`, `Dropbox`, `Яндекс.Диск`, `iCloud Drive`), где нарушается когерентность `-shm` и `-wal`.
+Контур `Standalone Desktop / Mobile` («файловая 1С 2.0») хранит полную Главную книгу, налоговые регистры и локальный `PII Vault` в зашифрованном файле SQLite (режим WAL, `STRICT`). При переносе хранилища в `crates/aifina-store-sqlite` (0 прямого SQLite в Flutter!) потребовалось закрыть уязвимость **RUSTSEC-2026-0459 / CVE-2026-119375** (крейт `sqlite3mc-src` застрял на уязвимом SQLite `3.53.4`), исключить несовместимый с шифрованием `Litestream v0.5` и на уровне ОС заблокировать открытие БД на сетевых/облачных папках (`SMB/NFS/WebDAV/OneDrive/Dropbox/Яндекс.Диск`).
 
 ### Decision
-1. **Стандарт шифрования — `sqlite3mc 2.7.1` (`ChaCha20-Poly1305`):** для Standalone Desktop и SQLite-режима малого On-Prem утверждается стабильный релиз **SQLite3 Multiple Ciphers `2.7.1`** (лицензия MIT, SLSA Level 3 аттестация и CycloneDX SBOM в `package:sqlite3 ^3.9.x`, 0 зависимостей от внешнего OpenSSL; экспериментальная ветка `2.8.0` запрещена до стабилизации).
-   - **Правило корневого workspace:** директива `hooks: user_defines: sqlite3: source: sqlite3mc` обязана располагаться в **корневом `pubspec.yaml` всего Pub Workspace** (размещение только во вложенном пакете `axioma_data` игнорируется раннером Dart Build Hooks и приводит к тихой линковке незашифрованного SQLite).
+1. **Стандарт шифрования в `crates/aifina-store-sqlite` — `rusqlite` + `sqlite3mc 2.7.1` поверх SQLite `>= 3.54` (`ChaCha20-Poly1305`):**
+   - В `crates/aifina-store-sqlite/build.rs` собирается проверенная upstream-амальгамация **`sqlite3mc 2.7.1`** поверх **SQLite `>= 3.54`** (`libsqlite3-sys >= 0.39.1`) через `cc` (экспериментальный trunk `2.8.0` и уязвимый `sqlite3mc-src` с SQLite `3.53.4` запрещены!). Документированный платформенный резерв при блокере сборки на конкретной цели — **`sqlcipher-src v421`** (`libtomcrypt` + SQLite `3.54.1`).
    - **Обязательный крипто-пролог открытия соединения:**
-     `PRAGMA cipher = 'chacha20';` -> `PRAGMA hexkey = '<64_hex_dek>';` -> **Барьер 1:** `SELECT cipher FROM pragma_cipher;` обязан вернуть `'chacha20'` (иначе фатальный отказ запуска!) -> **Барьер 2:** `SELECT count(*) FROM sqlite_master;` (форсирует проверку MAC страницы 1 или запись заголовка новой БД) -> `PRAGMA trusted_schema = OFF; PRAGMA cell_size_check = ON; PRAGMA memory_security = ON; PRAGMA temp_store = MEMORY; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;` -> **Барьер 3:** `SELECT foreign_keys FROM pragma_foreign_keys;` обязан вернуть `1` (`OPUS-Z1-17`, активируя отложенную печать `fin_entry_seal`) -> `PRAGMA defer_foreign_keys = OFF; PRAGMA busy_timeout = 5000;` (все пишущие транзакции стартуют через `BEGIN IMMEDIATE`).
-   - **3-слотовое хранение ключей `DEK` и `DMK` (`<db>.aifina.keystore`):** случайный 256-битный `DEK` БД и локальный мастер-ключ персональных данных `PII Vault` (`DMK`, оборачивающий `KEK_org`) никогда не выводятся напрямую из пароля (что позволяет менять пароль за 1 мс без перешифровки гигабайтного файла), а оборачиваются `XChaCha20-Poly1305` в 3 независимых слота вместе с резервной копией 16-байтной `cipher_salt`: (1) нативный сейф ОС (`Windows DPAPI CryptProtectData`, `macOS Data Protection Keychain`, `Linux libsecret-1`); (2) мастер-пароль пользователя через `Argon2id` (`m = 65536 KiB / 64 MiB`, `t = 3`, `p = 4`); (3) печатный 24-словный аварийный `Recovery Key` владельца (`INV-BILL-2`). Буферы ключей зануляются сразу после инициализации рабочего изолята Drift.
-2. **Запрет `Litestream v0.5` поверх зашифрованного SQLite и самодостаточный комплект восстановления `.aifina-backup`:** поскольку `Litestream v0.5` перешёл на pure-Go `modernc.org/sqlite` без криптокодеков, не поддерживает Windows и падает с `file is not a database` на зашифрованных кадрах WAL (`issue #177 wontfix`), натравливать Litestream на зашифрованный `sqlite3mc` файл категорически запрещено.
-   - В **Standalone Desktop** вместо голого файла БД формируется самодостаточный крипто-верифицируемый архив восстановления **`backup_<ulid>.aifina-backup`** без остановки работы:
+     `PRAGMA cipher = 'chacha20';` -> `PRAGMA hexkey = '<64_hex_dek>';` -> **Барьер 1:** `SELECT cipher FROM pragma_cipher;` обязан вернуть `'chacha20'` (иначе фатальный отказ запуска!) -> **Барьер 2:** `SELECT count(*) FROM sqlite_master;` (форсирует проверку MAC страницы 1 или запись заголовка новой БД) -> `PRAGMA trusted_schema = OFF; PRAGMA cell_size_check = ON; PRAGMA memory_security = ON; PRAGMA temp_store = MEMORY; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;` -> **Барьер 3:** `SELECT foreign_keys FROM pragma_foreign_keys;` обязан вернуть `1` (`OPUS-Z1-17`, активируя отложенный `FOREIGN KEY ... DEFERRABLE INITIALLY DEFERRED` для таблицы запечатывания `fin_entry_seal` по `DDL 00 T12`, так как в SQLite нет `DEFERRABLE` constraint-триггеров) -> `PRAGMA defer_foreign_keys = OFF; PRAGMA busy_timeout = 5000;` (все пишущие транзакции стартуют через `BEGIN IMMEDIATE`).
+   - **3-слотовое хранение ключей `DEK` и `DMK` (`<db>.aifina.keystore`) в Rust (`zeroize`):** случайный 256-битный `DEK` БД и локальный мастер-ключ ПДн `DMK` никогда не выводятся напрямую из пароля, а оборачиваются `XChaCha20-Poly1305` (`chacha20poly1305`) вместе с 16-байтной `cipher_salt` в 3 независимых слота: (1) сейф ОС (`Windows DPAPI CryptProtectData`, `macOS Data Protection Keychain`, `Linux libsecret-1`); (2) мастер-пароль пользователя через `argon2` (`Argon2id`, `m = 64 MiB`, `t = 3`, `p = 4`); (3) печатный 24-словный `Recovery Key` (`INV-BILL-2`). Ключевые буферы зануляются через `zeroize::ZeroizeOnDrop`.
+2. **Запрет `Litestream v0.5` поверх зашифрованного SQLite и самодостаточный комплект восстановления `.aifina-backup`:**
+   - Поскольку `Litestream v0.5` (pure-Go `modernc.org/sqlite`) не поддерживает шифрование WAL и Windows (`issue #177 wontfix`), натравливать его на зашифрованный `sqlite3mc` файл запрещено.
+   - В `aifina-store-sqlite` (`EncryptedVacuumBackup`) без остановки работы формируется крипто-верифицируемый архив **`backup_<ulid>.aifina-backup`**:
      1. `db.aifina` — консистентный зашифрованный снимок `VACUUM INTO 'file:<staging>/db.aifina?cipher=chacha20&hexkey=...'`;
-     2. `db.aifina.keystore` — 3-слотовый конверт восстановления базового `DEK` файла SQLite (при этом ключи корзин сроков хранения ПДн `retention-keyring` / `KEK_org_ret_*` изолированы от архивных копий БД и сопровождаются собственным журналом уничтожения по `ADR-013` / `OPUS-Z7-10`, чтобы восстановление старого бэкапа никогда не расшифровало уже уничтоженных субъектов 152-ФЗ);
-     3. `cas/sha256/*` и `cas-manifest.jcs.json` — зашифрованные вложения первички, XML ЭДО и откреплённых УКЭП с перечнем `SHA-256` (при неполной копии на носителе система офлайн называет точный отсутствующий `sha256` и затронутый документ);
-     4. `regcontent/*.atcp` — все установленные пакеты законодательства и шаблоны форм для 100% офлайн-воспроизводимости ранее сданных отчётов на новом ПК;
-     5. `external-receipts-ledger.jcs.json` — подписанный реестр подтверждённых внешних квитанций Банка/ЭДО/ОФД/ТКС, водяной знак сквозных нумераторов **`high_water_doc_number`** по `(org_id, doc_type, fiscal_year)` (`OPUS-Z7-06`) и метка отсечки `origin_lineage_id` для безопасного двухэтапного восстановления права записи (`ADR-015`).
-     Готовый пакет `.aifina-backup` в фоне реплицируется в `Vaulter` / S3, на внешний носитель или в облачную папку пользователя.
-   - В **Local Server On-Prem** основным хранилищем является `PostgreSQL 19.0`; если малый Linux-сервер (до 3–5 мест) явно включает `Litestream v0.5`, он обязан работать на зашифрованном томе ОС (`LUKS2 / dm-crypt`) с активным внутрибазовым `PII Vault` и ночным снапшотом `VACUUM INTO` под `sqlite3mc`.
-3. **4-шаговый системный барьер `StorageSafetyGate` (до вызова `sqlite3_open_v2`):** компактный нативный модуль (через `hook/build.dart` / `aifina-ffi`) проверяет путь к БД строго до открытия SQLite:
-   - **Шаг 1 (Канонизация пути):** `realpath(3)` на Linux/macOS и `GetFinalPathNameByHandleW` на Windows для пресечения обхода через симлинки и NTFS-junction.
-   - **Шаг 2 (Ядерная проверка локальности тома и Cloud Files API):** на Linux `statfs(2)` блокирует `NFS_SUPER_MAGIC (0x6969)`, `SMB2_MAGIC_NUMBER (0xFE534D42)`, `CIFS_MAGIC_NUMBER (0xFF534D42)`, `AFS`, `CODA` и сетевые/облачные `FUSE_SUPER_MAGIC` (`davfs2`, `rclone`, `sshfs`, `9p`); на Windows блокирует `DRIVE_REMOTE`, `FileRemoteProtocolInfo` и облачные корни `CfGetSyncRootInfoByPath` / reparse-теги `IO_REPARSE_TAG_CLOUD (0x9000001A..0x9000601A)` (`OneDrive`, `iCloud`, `Dropbox`, `Nextcloud`); на macOS64 `statfs` блокирует `(f_flags & MNT_LOCAL) == 0`, `smbfs/nfs/webdav/afpfs/macfuse`, `NSURLIsUbiquitousItemKey` и `~/Library/CloudStorage/*`.
-   - **Шаг 3 (Детектор user-space синхронизаторов):** обход родительских директорий вверх до корня раздела на маркеры классических клиентов без CFAPI (`.yandexdisk`, `.dropbox`, `.stfolder`, `._sync_*.db`, канонические пути `Yandex.Disk*`, `OneDrive*`, `Dropbox*`). При срабатывании UI предлагает перенести рабочую БД в локальный каталог профиля и настроить автоэкспорт комплектов `.aifina-backup` в облачную папку.
-   - **Шаг 4 (Межпроцессный эксклюзивный замок):** неблокирующий захват отдельного файла-сторожа `<db>.aifina.lock` (`flock(LOCK_EX | LOCK_NB)` на POSIX; `LockFileEx(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)` на Windows, чтобы не вызывать `EBUSY` на самом `.db` после `close()`) + `PRAGMA locking_mode = EXCLUSIVE`.
+     2. `db.aifina.keystore` — 3-слотовый конверт восстановления базового `DEK` (ключи корзин сроков хранения ПДн `retention-keyring` / `KEK_org_ret_*` изолированы от архивных копий БД и имеют собственный журнал уничтожения по `ADR-013` / `OPUS-Z7-10`, чтобы старый бэкап никогда не воскресил уничтоженных субъектов 152-ФЗ);
+     3. `cas/sha256/*` и `cas-manifest.jcs.json` — зашифрованные вложения первички, XML ЭДО и УКЭП с `SHA-256`;
+     4. `regcontent/*.atcp` — все установленные пакеты законодательства и шаблоны форм для 100% офлайн-воспроизводимости отчётов;
+     5. `external-receipts-ledger.jcs.json` — подписанный реестр подтверждённых внешних квитанций Банка/ЭДО/ОФД/ТКС, водяной знак сквозных нумераторов **`high_water_doc_number`** (`OPUS-Z7-06`) и метка `origin_lineage_id` (`ADR-015`).
+   - В малом Linux On-Prem (3–5 мест), если явно включён `Litestream v0.5`, он обязан работать на зашифрованном томе ОС (`LUKS2 / dm-crypt`) с активным внутрибазовым `PII Vault` и ночным снапшотом `VACUUM INTO`.
+3. **4-шаговый нативный системный барьер `StorageSafetyGate` (внутри `crates/aifina-store-sqlite/src/storage_safety_gate.rs`, строго до `sqlite3_open_v2`):**
+   - **Шаг 1 (Канонизация пути):** `realpath(3)` (Linux/macOS) и `GetFinalPathNameByHandleW` (Windows) против обхода через симлинки и NTFS-junction.
+   - **Шаг 2 (Ядерная проверка локальности тома и Cloud Files API):** Linux `statfs(2)` блокирует `NFS_SUPER_MAGIC (0x6969)`, `SMB2_MAGIC_NUMBER (0xFE534D42)`, `CIFS_MAGIC_NUMBER (0xFF534D42)`, `AFS`, `CODA` и сетевые/облачные `FUSE_SUPER_MAGIC` (`davfs2`, `rclone`, `sshfs`, `9p`); Windows блокирует `DRIVE_REMOTE`, `FileRemoteProtocolInfo`, `CfGetSyncRootInfoByPath` и reparse-теги `IO_REPARSE_TAG_CLOUD (0x9000001A..0x9000601A)` (`OneDrive`, `iCloud`, `Dropbox`, `Nextcloud`); macOS `statfs` блокирует `(f_flags & MNT_LOCAL) == 0`, `smbfs/nfs/webdav/afpfs/macfuse`, `NSURLIsUbiquitousItemKey` и `~/Library/CloudStorage/*`.
+   - **Шаг 3 (Детектор user-space синхронизаторов):** обход родительских директорий на маркеры `.yandexdisk`, `.dropbox`, `.stfolder`, `._sync_*.db`, канонические пути `Yandex.Disk*`, `OneDrive*`, `Dropbox*` с предложением перенести БД локально и настроить автоэкспорт `.aifina-backup`.
+   - **Шаг 4 (Межпроцессный эксклюзивный замок):** неблокирующий захват `<db>.aifina.lock` (`flock(LOCK_EX | LOCK_NB)` на POSIX; `LockFileEx(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)` на Windows) + `PRAGMA locking_mode = EXCLUSIVE`.
 
 ### Real-Code Verification / Constraints
-- Проверено по `plan/artifacts/05-github-packages-rust-and-code-signatures-audit.md` (§2): `erp-sdk/packages/axioma_data/pubspec.yaml` использует `drift: 2.34.4` и `sqlite3: ^3.5.0` (поднимается до `^3.9.x` с Build Hooks в `UP-03`).
-- Нативный вызов `statfs` на `darwin-x64` выполняется через C/Rust системные заголовки (`aifina-ffi`), исключая известную ошибку выравнивания 32/64-битной структуры `statfs` при ручном описании полей в Dart FFI.
+- `apps/aifina-client` (Thin Flutter) имеет **0** прямых зависимостей от `sqlite3`/`drift`/`postgres` — вся работа с БД, `LocalVaultCasAdapter`, `LocalAuthorityAnchor` и `EncryptedVacuumBackup` живёт в `crates/aifina-store-sqlite` и вызывается через `crates/aifina-client-bridge` (FRB v2 Native).
+- В `P1.6` на старте выполняется обязательный POC сборки upstream-амальгамации `sqlite3mc 2.7.1` поверх SQLite `>= 3.54` через `cc` (при платформенном блокере — документированное переключение на `sqlcipher-src v421`).
 
 ### Rejected Alternatives
-- **SQLCipher Community Edition (4.6+):** отвергнут из-за обязательной линковки внешнего OpenSSL на Windows и Linux, устаревших базовых версий SQLite и деградации `AES-256-CBC` на офисных ПК без аппаратного `AES-NI`.
-- **Прямое копирование файлов `.db` + `.db-wal` средствами ОС или облачных дисков:** отвергнуто из-за гарантированного повреждения БД при гонке чекпоинта.
+- **Использование `sqlite3mc-src` (застрял на SQLite `3.53.4`):** отвергнуто из-за уязвимости **RUSTSEC-2026-0459 / CVE-2026-119375**.
+- **Открытие SQLite из Dart/Flutter (`package:sqlite3`/`Drift`):** отвергнуто — нарушает принцип «Толстый Rust Core + Тонкий UI» и создаёт дублирование SQL-слоя.
 
 ### Affected Modules & Phases
-- Корневой `pubspec.yaml` монорепозитория, `erp-sdk/packages/axioma_data` (`UP-03`), `crates/aifina-ffi`, `apps/aifina-client`, `apps/aifina-server`.
-- Фазы: `Phase 00` (`UP-03`), `Phase 01` (`StorageSafetyGate`, `sqlite3mc 2.7.1`, `VACUUM INTO` планировщик).
+- `crates/aifina-store-sqlite`, `crates/aifina-client-bridge`, `apps/aifina-client` (UI-диалог переноса при срабатывании `StorageSafetyGate`).
+- Фазы: `P1.6` (`aifina-store-sqlite`, `StorageSafetyGate`, 3-слотовый keystore, `VACUUM INTO` `.aifina-backup`).
 
 ---
 
-## ADR-006: Кроссплатформенное TUF-автообновление Desktop и On-Prem (Slot A / Slot B + Self-Test)
+## ADR-006: Нативный Rust TUF-загрузчик `crates/aifina-launcher` (`Slot A / Slot B`, `.aup` Air-Gap и Self-Test)
 
 ### Status
-Accepted (2026-12-03) — закрывает `DF-15` (контур доставки бинарных обновлений).
+Accepted (2026-12-06, обновлено под AiFina 2.0) — закрывает `DF-15` (контур доставки бинарных обновлений).
 
 ### Context
-Поставка `Standalone Desktop` (Windows, macOS, Linux) и `Local Server On-Prem` (включая полностью изолированные от интернета заводские и оборонные контуры Air-Gap) требует криптографически защищённого механизма обновления приложения и локального сервера с защитой от компрометации зеркал, downgrade/freeze-атак и гарантированным автоматическим откатом при сбое DDL-миграции пользовательской БД. Поддержка трёх разнородных C++/ObjC библиотек (`Sparkle`, `WinSparkle`, `LinSparkle`) создаёт фрагментацию и не закрывает серверный On-Prem и офлайн-обновление с флешки.
+Поставка `Standalone Desktop` (Windows, macOS, Linux) и `Local Server On-Prem` (включая Air-Gap контуры без интернета) требует единого криптографически защищённого загрузчика обновлений с защитой от компрометации зеркал, downgrade/freeze-атак и гарантированным автоматическим откатом при сбое DDL-миграции БД. Поддержка разнородных C++/ObjC апдейтеров (`Sparkle`, `WinSparkle`, `LinSparkle`) создаёт фрагментацию и не покрывает серверный On-Prem.
 
 ### Decision
-1. **Единое TUF-ядро поверх `axioma_regcontent`:** подсистема автообновления бинарных сборок унифицируется с механизмом доставки налоговых пакетов `.atcp` на базе 4-ролевой спецификации **The Update Framework (TUF, PureEdDSA Ed25519)** из `axioma_regcontent`:
-   - `root.json` (офлайн-ключи с порогом подписи `2 из 3` и безопасной ротацией цепочки `N -> N+1`);
-   - `targets.json` (делегированные платформенные роли `desktop/win-x64`, `desktop/macos-universal`, `desktop/linux-x64`, `server/linux-x64`, **`server/win-x64`** со связкой со SLSA Level 3 provenance);
-   - `snapshot.json` (защита от mix-and-match атак);
-   - `timestamp.json` (TTL 24 часа для онлайн-канала против freeze-атак).
-2. **Строгий порядок подписей, автономный архив `.aup` и Turnkey Windows Local-Server (`InnoSetup` + portable `PG 19.0`):**
-   - В релизном конвейере бинарники сначала подписываются сертификатами целевой ОС (Windows Authenticode; macOS `codesign --options runtime` + Apple Notarization; Linux пакет), и **строго поверх финального подписанного файла** фиксируются размер, `SHA-256` и Ed25519-подпись роли `targets`. Для Air-Gap контуров выпускается единый офлайн-архив обновления `.aup` (цепочка метаданных TUF + бандл `dart build cli` + свежие пакеты `.atcp`), проверяемый теми же ключами без обращения к сети (взамен неприменимого в Air-Gap облачного Keyless Sigstore).
-   - **Коробочная Windows-поставка «Локальный сервер в 1 установщик» (`server/win-x64`, `0` Docker / `0` WSL):** единый подписанный инсталлятор **`InnoSetup`** разворачивает `Flutter Desktop`, AOT-сервер `aifina_server.exe` + `aifina_rs.dll` в `%ProgramFiles%\AiFina` и проверенный портативный бинарный дистрибутив **`PostgreSQL 19.0` (`win-x64`)**. При первой установке инициализируется собственный изолированный кластер через `initdb` в `%ProgramData%\AiFina\pgdata` с ACL только для сервисной учётной записи, регистрируется выделенная служба `pg_ctl register -N AiFinaPG19` на свободном выделенном порту **`55432`** (без конфликта с уже установленным у заказчика PostgreSQL на `5432`) и служба Windows SCM для **`aifina_server.exe`** с корректной обработкой `SERVICE_CONTROL_STOP` (дренаж активных транзакций до остановки БД), группировкой дочерних процессов в Win32 **`JobObject`** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) и привязкой по умолчанию к Named Pipe / loopback `127.0.0.1` (с опциональным включением LAN TLS для дополнительных рабочих мест офиса). При обновлении версии самой `AiFina` и мажорной версии `PostgreSQL` (`pg_upgrade`) версионируются раздельно с сохранением пользовательских данных при деинсталляции.
+1. **Единый нативный Rust-бинарник `crates/aifina-launcher` поверх 4-ролевого Ed25519 TUF:**
+   - Унифицирован с криптографической верификацией `.atcp` v2 (`ed25519-dalek` поверх RFC 8785 JCS):
+     - `root.json` (офлайн-ключи с порогом `2 из 3` и безопасной ротацией `N -> N+1`);
+     - `targets.json` (делегированные платформенные роли `desktop/win-x64`, `desktop/macos-universal`, `desktop/linux-x64`, `server/linux-x64`, `server/win-x64` со связкой SLSA Level 3 provenance);
+     - `snapshot.json` (защита от mix-and-match атак);
+     - `timestamp.json` (TTL 24 ч для онлайн-канала против freeze-атак).
+2. **Порядок подписей, автономный архив `.aup` и Turnkey Windows Local-Server (`InnoSetup` + portable `PG 19.0`):**
+   - В релизном конвейере бинарники (`aifina-server`, `aifina-launcher`, Flutter-оболочка + `aifina-client-bridge`) сначала подписываются сертификатами целевой ОС (Windows Authenticode; macOS `codesign --options runtime` + Apple Notarization; Linux пакет), и **строго поверх финального подписанного файла** фиксируются размер, `SHA-256` и Ed25519-подпись роли `targets`. Для Air-Gap выпускается офлайн-архив **`.aup`** (цепочка метаданных TUF + Rust AOT бинарники + свежие `.atcp` v2), проверяемый офлайн без сети.
+   - **Коробочная Windows-поставка (`server/win-x64`, `0` Docker / `0` WSL):** единый подписанный инсталлятор **`InnoSetup`** разворачивает нативный клиент `apps/aifina-client`, Rust-сервер `aifina-server.exe` + `aifina-launcher.exe` в `%ProgramFiles%\AiFina` и портативный бинарный **`PostgreSQL 19.0` (`win-x64`)**. При первой установке инициализируется изолированный кластер `initdb` в `%ProgramData%\AiFina\pgdata` с ACL для сервисной учётной записи, регистрируется служба `pg_ctl register -N AiFinaPG19` на порту **`55432`** (без конфликта с `5432`) и служба Windows SCM для **`aifina-server.exe`** с корректной обработкой `SERVICE_CONTROL_STOP`, группировкой дочерних процессов в Win32 **`JobObject`** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) и привязкой по умолчанию к Named Pipe / loopback `127.0.0.1` (с опциональным LAN TLS). Версии `AiFina` и `PostgreSQL` (`pg_upgrade`) обновляются раздельно с сохранением данных при деинсталляции.
 3. **Атомарная схема `Slot A / Slot B` с предмиграционным бэкапом и 30-секундным Self-Test:**
-   - обновление никогда не перезаписывает исполняемый каталог на месте и отклоняется с кодом `409 Busy`, если в ядре есть активные незавершённые команды;
-   - новый релиз `N+1` распаковывается и верифицируется в изолированный каталог `Slot B`;
-   - перед запуском миграций автоматически создаётся консистентная резервная копия БД (локальный снимок `.aifina-backup` / `VACUUM INTO` для SQLite `sqlite3mc` или `pg_dump --format=custom --compress=zstd` для On-Prem PG 19 на Linux/Windows);
-   - загрузчик `aifina-launcher` запускает `Slot B` с флагом `--migrate-and-selftest`, ожидая прохождения forward-only миграций и ответа `/readyz == 200` (или локального сигнала готовности ядра `KernelReadiness` в Desktop) строго в пределах **30 секунд** (`15 с` на десктопе);
-   - при успехе атомарно переключается симлинк/указатель `current -> Slot B`; при сбое миграции, падении процесса или таймауте загрузчик мгновенно возвращает `Slot A` и восстанавливает БД из предмиграционного снимка.
+   - Обновление никогда не перезаписывает активный слот на месте и отклоняется с `409 Busy` при наличии незавершённых команд;
+   - релиз `N+1` распаковывается и верифицируется в изолированный `Slot B`;
+   - перед миграциями снимается консистентный снимок БД (`.aifina-backup` / `VACUUM INTO` для `aifina-store-sqlite` или `pg_dump --format=custom --compress=zstd` для On-Prem PG 19);
+   - `aifina-launcher` запускает `Slot B` с `--migrate-and-selftest`, ожидая прохождения forward-only миграций и готовности `/readyz == 200` (или локального `KernelReadiness` в Desktop) строго за **`<= 30 с`** (`15 с` на десктопе);
+   - при успехе атомарно переключается указатель `current -> Slot B`; при сбое, краше или таймауте `aifina-launcher` мгновенно откатывает `Slot A` и восстанавливает БД из предмиграционного снимка.
 
 ```mermaid
 stateDiagram-v2
     [*] --> ActiveSlotA: "Штатная работа версии N (Slot A)"
-    ActiveSlotA --> VerifyTUF: "Получен релиз N+1 (HTTPS TUF или Air-Gap файл .aup)"
+    ActiveSlotA --> VerifyTUF: "Получен релиз N+1 (HTTPS TUF или Air-Gap .aup)"
     VerifyTUF --> StageSlotB: "4 роли Ed25519 TUF + SHA-256 + подпись ОС валидны (ver > N)"
     StageSlotB --> PreMigrationBackup: "Распаковка в Slot B при отсутствии активных команд"
     PreMigrationBackup --> MigrateAndSelfTest: "Снимок БД (SQLite VACUUM INTO / PG 19 dump zstd)"
@@ -295,91 +284,95 @@ stateDiagram-v2
 ```
 
 ### Real-Code Verification / Constraints
-- Проверено по `plan/artifacts/05-github-packages-rust-and-code-signatures-audit.md` (§2, §6.1): `erp-sdk/packages/axioma_regcontent` уже экспортирует `src/verify/tuf.dart`, `src/format/bounded_zip.dart` и таблицу `regc_tuf_state`; `axioma_core` экспортирует `KernelReadiness` и `KernelShutdown`.
+- `crates/aifina-launcher` не зависит от доменных крейтов высокого уровня (только `aifina-core` + `ed25519-dalek` + `sha2` + `zip`) и поставляется единым статически-независимым Rust-бинарником.
 
 ### Rejected Alternatives
-- **Платформозависимые апдейтеры (`Sparkle` + `WinSparkle` + `LinSparkle`):** отвергнуты — не умеют атомарно откатывать миграции локальной финансовой БД при сбое старта новой версии и не работают для headless On-Prem сервера.
-- **Онлайновый Keyless Sigstore (Fulcio/Rekor) как единственный верификатор (`ADR-036`):** отвергнут для рантайм-проверки на узлах из-за неработоспособности в закрытых Air-Gap контурах без интернета (Sigstore остаётся только в облачном CI сборки, а на узлах проверяется офлайн-цепочка Ed25519 TUF).
+- **Dart-лаунчер или платформозависимые апдейтеры (`Sparkle` / `WinSparkle` / `LinSparkle`):** отвергнуты — лишний рантайм и неспособность атомарно откатывать миграции БД.
+- **Онлайновый Keyless Sigstore как единственный верификатор на узлах:** отвергнут из-за неработоспособности в Air-Gap (используется только в облачном CI сборки).
 
 ### Affected Modules & Phases
-- `erp-sdk/packages/axioma_regcontent`, `apps/aifina-client`, `apps/aifina-server`, утилита `aifina-launcher`.
-- Фазы: `Phase 01` (каркас `Slot A / Slot B` и `.aup`), `Phase 08` / `Phase 12` (дистрибуция обновлений модулей и Air-Gap пакетов).
+- `crates/aifina-launcher`, `crates/aifina-server`, `apps/aifina-client`.
+- Фазы: `P1.6` (Rust `aifina-launcher`, `Slot A / Slot B`, `.aup`), `P8` / `P12` (дистрибуция обновлений и Air-Gap пакетов).
 
 ---
 
-## ADR-007: Нативный рендеринг государственных бланков РФ на Typst 0.15.1 (PDF/A-2u, PDF/A-3u) и O(1) стриминговый OOXML XLSX
+## ADR-007: Нативный Рендеринг Бланков РФ (`Typst 0.15.1` + `lopdf` XMP + `veraPDF`) и Промышленный Экспорт XLSX (`rust_xlsxwriter >= 0.105` + `calamine >= 0.39`)
 
 ### Status
-Accepted (2026-12-03) — закрывает `DF-11`, `C-18`.
+Accepted (2026-12-06, обновлено под AiFina 2.0 — Reuse First) — закрывает `DF-11`, `C-18`.
 
 ### Context
-После отказа от проприетарного пакета Syncfusion (`D43`, экономия `$10k/dev/год` и устранение лицензионного риска `К6`) платформе необходим единый детерминированный генератор:
-1. строгих государственных и коммерческих форм РФ (УПД 5.03 по Приказу ФНС № ЕД-7-26/970@ в ред. № ЕД-7-26/1032@ со строкой `5б`, ставкой НДС `22%` и графами прослеживаемости `11..14`, УКД, Счёт на оплату с платёжными QR, КУДиР, машиночитаемая БФО по ФСБУ 4/2023 с двумерным кодом `PDF417`, Акт сверки) с точностью миллиметровых рамок и штампами визуализации УКЭП + МЧД 003;
-2. потоковых табличных выгрузок ОСВ, КУДиР и карточек счетов объёмом `200 000+` строк с живыми иерархическими формулами в формате `.xlsx` без OOM-падений и с бесшовным открытием в MS Excel, LibreOffice и `Vaulter Univer Sheets 1.5.2`.
+Платформе необходим единый детерминированный генератор в `crates/aifina-render` без коммерческого Syncfusion, LibreOffice и Headless Chromium:
+1. строгих государственных и коммерческих форм РФ (УПД 5.03 со строкой `5б`, ставкой НДС `22%` и графами прослеживаемости `11..14`, УКД 5.02, Счёт на оплату с ГОСТ/СБП QR, КУДиР, машиночитаемая БФО по ФСБУ 4/2023 с `PDF417`, Акт сверки) с точностью миллиметровых рамок и штампами УКЭП + МЧД 003;
+2. потоковых табличных выгрузок ОСВ, КУДиР и карточек счетов объёмом `200 000+` строк с живыми формулами `SUBTOTAL(9, ...)` в формате `.xlsx` без самописного ZIP64-велосипеда и с закрытием **RUSTSEC-2026-0628** в `calamine`.
 
 ### Decision
-1. **Встроенный компилятор `Typst 0.15.1` (`crates/aifina-render`, лицензия Apache-2.0):**
-   - вызывается через FFI (`libaifina_rs`) в Standalone/On-Prem и через `aifina-sidecar` в Cloud (целевой SLA `< 30 мс` p99 на 2-страничный альбомный УПД 5.03 из 25 строк со штампами ЭП);
-   - исполняется в полностью герметичном окружении `AifinaTypstWorld` (`ignore_system_fonts = true`, `PackagePolicy::deny_all()`, 0 доступа к ФС хоста и сети): шаблоны `.typ` и метрически выверенные кириллические шрифты (`PT Sans`, `PT Serif`, `Liberation Sans`, `Inter`, `JetBrains Mono`) монтируются в RAM напрямую из подписанных пакетов `.atcp`, а данные передаются строго через `sys.inputs` (0 конкатенации разметки);
-   - метаданные документа (`CreationDate`, внутренний ID) формируются детерминированно от `(doc_id, revision, template_sha256, stamp_mode)`, обеспечивая побайтовую воспроизводимость (`BLAKE3`);
-   - для стандартных первичных документов и отчётов выпускается профиль **ISO 19005 `PDF/A-2u`**; для печатного представления **УПД 5.03 / УКД ЮЗЭДО** — профиль **`PDF/A-3u`** со вшиванием подписанного XML-файла ФНС вызовом `#pdf.attach("ON_NSCHFDOPPR_5_03.xml", mime-type: "application/xml")`;
-   - программный барьер `RenderSignaturePolicyGuard` разрешает режим `FacsimileAllowed` **только** для счетов на оплату (`INVOICE`), жёстко блокируя факсимиле на УПД, счетах-фактурах, кассовых и первичных документах (ст. 169 НК РФ, ст. 9 402-ФЗ), где рендерится синий штамп визуализации `BlueEsigStamp` с реквизитами сертификата УКЭП, штампа TSP и 36-символьного GUID **МЧД 003**.
-2. **Платёжные штрихкоды ГОСТ Р 56042-2014 и СБП НСПК + PDF417:**
-   - генерируются векторным SVG и передаются в Typst 0.15.1 через `#image(bytes(qrSvg), format: "svg", width: 32mm)`;
-   - блок ГОСТ строго следует префиксу `ST00012|` (UTF-8, коррекция `M = 15%`), обязательным полям `Name|PersonalAcc|BankName|BIC|CorrespAcc` и целочисленному полю `Sum` в копейках напрямую из `Money.amountMinor` (без `double`); рядом выводится функциональный QR СБП (`https://qr.nspk.ru/...` с `CRC16`), а на бланках БФО — векторный `PDF417` в цвете `cmyk(0%, 0%, 0%, 100%)`.
-3. **Чанковый потоковый генератор `OOXML .xlsx` (`AifinaRsXlsxWriter`: сквозной `Dart + Rust RSS <= 32 MiB`, `1.58 MiB` внутренний буфер Rust):**
-   - вместо материализации всего NDJSON-среза в памяти Dart экспорт управляется непрозрачным потоковым дескриптором **`AifinaRsXlsxWriter`** (`aifina_rs_xlsx_begin`, `aifina_rs_xlsx_push_batch`, `aifina_rs_xlsx_finish`, `aifina_rs_xlsx_abort` с привязкой к Dart `NativeFinalizer` и гарантированным закрытием дескрипторов / удалением временного файла при отмене; в `aifina-sidecar` — потоковое чтение с обратным давлением по мере отдачи чанков клиенту): курсор БД подаёт ограниченные пачки `<= 1 000` строк (`<= 256 KiB` NDJSON за вызов), удерживая **сквозной пик памяти `Dart + Rust RSS <= 32 MiB`** даже на `350 000+` строках ОСВ;
-   - пишет чанки листа напрямую в потоковый упаковщик **ZIP64** (`Deflate` окно `64 KiB`, буфер строки `16 KiB`, `xl/styles.xml` `256 KiB`, ограниченный словарь повторяющихся кодов счетов/ставок `LRU(8192)` `~768 KiB` + `inlineStr` для уникальных назначений платежа, что также структурно блокирует CSV/Formula Injection `=CMD|...`);
-   - для безошибочного открытия потокового архива в настольном Microsoft Excel соблюдается строгий фрейминг ZIP64: в `Local File Header (0x04034b50)` выставляется `Version Needed = 45 (4.5)` и `General Purpose Bit Flag = 8 (0x0008)`, а сразу за потоком DEFLATE пишется 24-байтовый `Data Descriptor` с обязательной 4-байтовой сигнатурой `0x08074b50`, `uint32 crc32` и двумя 8-байтовыми полями `uint64 compressedSize` / `uncompressedSize`;
-   - **точное беззнаковое разложение отрицательных копеек и барьер точности IEEE-754 Excel (`10^15 - 1`):** денежные суммы форматируются отделением знака (`"-"`, если `amount_minor < 0`) и целочисленным разложением беззнакового модуля `let abs: u64 = amount_minor.unsigned_abs();` на `abs / 100` и `{:02}` от `abs % 100` (корректно обрабатывая в том числе `i64::MIN` и полностью исключая баг `div_euclid(100)` / `rem_euclid(100)`, превращавший `-1` копейку красного сторно в `"-1.99"` вместо `"-0.01"`!). Для защиты от тихой потери младших копеек в 53-битной мантиссе Excel числовой узел `<v>` выпускается строго при `amount_minor.unsigned_abs() <= 999_999_999_999_999` (`10^15 - 1`, 15 значащих десятичных цифр); при превышении порога срабатывает явный барьер `AIFINA_RS_ERR_XLSX_LIMIT_EXCEEDED` либо переключение в текстовый экспорт точных копеек `inlineStr` с предупреждением о границах формул Excel;
-   - иерархические итоги ОСВ используют связку `<outlinePr summaryBelow="0" summaryRight="0"/>` и парные ячейки `<f>SUBTOTAL(9, ...)</f><v>...</v>` (код `9` игнорирует вложенные подитоги субсчетов и не обнуляет родительский счёт при сворачивании строк кнопкой `[-]`, в отличие от `109`). Для отчётов до `50 000` ячеек поддерживается прямая выгрузка снапшота `IWorkbookData` в `Vaulter Univer Sheets 1.5.2` (Apache-2.0 ядро).
+1. **Встроенный компилятор `Typst = 0.15.1` + `lopdf >= 0.35` XMP + `veraPDF` (`crates/aifina-render`, Apache-2.0):**
+   - Исполняется напрямую в Rust (`aifina-server` в Cloud/On-Prem, через FRB v2 `ZeroCopyBuffer<Vec<u8>>` в Desktop/Mobile; целевой SLA `< 30 мс` p99 на 2-страничный альбомный УПД 5.03 со штампами ЭП).
+   - Герметичный `AifinaTypstWorld` (`ignore_system_fonts = true`, `PackagePolicy::deny_all()`, `typst-as-lib` / `typst-bake`, 0 доступа к ФС хоста и сети): шаблоны `.typ` и кириллические шрифты (`PT Sans`, `PT Serif`, `Liberation Sans`, `Inter`, `JetBrains Mono`) загружаются в RAM из подписанных пакетов `.atcp` v2, данные передаются строго через `sys.inputs`.
+   - Детерминированные метаданные от `(doc_id, revision, template_sha256, stamp_mode)` гарантируют побайтовую воспроизводимость (`BLAKE3`).
+   - Профили: **ISO 19005 `PDF/A-2u`** для стандартных документов и **`PDF/A-3u`** для УПД 5.03 / УКД со вложенным подписанным XML (`#pdf.attach`), дополненный **~100 LOC XMP-патчером на `lopdf >= 0.35`** (обход Typst Issue #5667 для Factur-X/ZUGFeRD и строгих XMP-метаданных) с обязательной проверкой валидности через **`veraPDF` в CI**.
+   - Программный барьер `RenderSignaturePolicyGuard` разрешает факсимиле (`FacsimileAllowed`) **только** для счетов на оплату (`INVOICE`), жёстко блокируя факсимиле на УПД, СФ, кассовых и первичных документах (ст. 169 НК РФ, ст. 9 402-ФЗ), где рендерится синий штамп `BlueEsigStamp` с реквизитами УКЭП, TSP и 36-символьного GUID **МЧД 003**.
+2. **Платёжные штрихкоды ГОСТ Р 56042-2014 (`ST00012|`), СБП НСПК и `PDF417`:**
+   - Генерируются векторным SVG (`#image(bytes(qrSvg), format: "svg", width: 32mm)`): блок ГОСТ `ST00012|` (UTF-8, коррекция `M = 15%`, целочисленное поле `Sum` напрямую из `Money.minor`), QR СБП (`https://qr.nspk.ru/...` с `CRC16`), а на бланках БФО — векторный `PDF417` в `cmyk(0%, 0%, 0%, 100%)`.
+3. **Промышленный потоковый XLSX на `rust_xlsxwriter >= 0.105.0` (~100 LOC) + чтение на `calamine >= 0.39.0` (Reuse First):**
+   - Самописный `xlsx_zip64_stream.rs` (`1 185 LOC`) **удаляется** в пользу промышленного крейта **`rust_xlsxwriter >= 0.105.0`** с фичами `features = ["constant_memory", "rust_decimal", "zmij"]` (~100 LOC тонкой обёртки).
+   - **Обязательные эксплуатационные инварианты XLSX:**
+     - в Docker/K8s переменная **`TMPDIR`** для режима `constant_memory` монтируется на дисковый том (не `tmpfs`!), обеспечивая стабильную выгрузку `200 000–350 000+` строк с минимальным пиком RSS;
+     - **защита от CSV/Formula Injection:** все текстовые ячейки, начинающиеся с `=`, `+`, `-`, `@`, `\t`, `\r`, принудительно экранируются (`write_string` / префикс, без интерпретации формулой);
+     - **точное разложение копеек и барьер точности IEEE-754 Excel (`10^15 - 1`):** отрицательные суммы красного сторно форматируются отделением знака и беззнаковым `amount_minor.unsigned_abs()` (`abs / 100`, `abs % 100`, исключая баг `div_euclid`/`rem_euclid` на `-1` коп.); числовой экспорт для формул разрешён строго при `amount_minor.unsigned_abs() <= 999_999_999_999_999` (`10^15 - 1`), при превышении — явный барьер `AIFINA_RS_ERR_XLSX_LIMIT_EXCEEDED` или текстовый экспорт точных копеек;
+     - иерархические итоги ОСВ используют `<outlinePr summaryBelow="0" summaryRight="0"/>` и парные `SUBTOTAL(9, ...)` (не `109`).
+   - Чтение входящих `.xlsx/.xls/.xlsb` выполняется через **`calamine >= 0.39.0`** (закрывает **RUSTSEC-2026-0628**, CVSS 7.5 High) строго внутри `aifina-parser-sandbox` с анти-Zip-bomb лимитами (`128 MiB`, `500 000` строк). Для отчётов до `50 000` ячеек сохраняется экспорт снапшота `IWorkbookData` в `Vaulter Univer Sheets 1.5.2`.
 
 ### Real-Code Verification / Constraints
-- Проверено по `plan/artifacts/05-github-packages-rust-and-code-signatures-audit.md` (§2): `axioma_ui` сейчас содержит только базовый `CsvPrintAdapter` (`catalog/adapters/export_csv.dart`); `Money` в `axioma_contracts` хранит `amountMinor` (`int64`); `axioma_regcontent` доставляет подписанные архивы `.atcp`, в которые добавляется каталог `templates/typst/` и `fonts/`.
+- Замена `xlsx_zip64_stream.rs` на `rust_xlsxwriter >= 0.105.0` и апгрейд `calamine >= 0.39.0` исполняются в Wave 0 (`P1.5`) и верифицируются в `aifina-ci`.
 
 ### Rejected Alternatives
-- **Headless Chromium / Puppeteer / Playwright или LibreOffice `--headless`:** отвергнуты — требуют сотен мегабайт дистрибутива, неприменимы в десктопном инсталляторе, медленны (300–1500 мс на документ) и дают плавающую вёрстку между ОС.
-- **DOM-генераторы Excel в памяти (`excel` пакет на Dart):** отвергнуты — вызывают OOM уже на `50 000` строк ОСВ.
-- **Возврат к коммерческому Syncfusion:** отвергнут по `D43` (`$10k/dev/год` и vendor lock-in).
+- **Самописный ZIP64/OOXML генератор `xlsx_zip64_stream.rs` (`1 185 LOC`):** отвергнут по Манифесту Reuse First.
+- **Headless Chromium / LibreOffice / WeasyPrint / `printpdf` / коммерческий Syncfusion:** отвергнуты из-за размера, медлительности, несовместимости с PDF/A-3u или лицензионной стоимости.
 
 ### Affected Modules & Phases
-- `crates/aifina-render`, `erp-sdk/packages/axioma_utils` (`UP-01`), `packages/aifina_ports`, `content-packs/ru-baseline-2026`.
-- Фазы: `Phase 00` / `Phase 01` (базовый движок `aifina-render` и ZIP64 `.xlsx`), `Phase 04` (КУДиР, БФО PDF417), `Phase 06` (УПД 5.03 `PDF/A-3u`, Счёт с ГОСТ/СБП QR), `Phase 07` (экспорт СКД 2.0 и мост в `Univer Sheets`).
+- `crates/aifina-render`, `crates/aifina-xml-xsd`, `crates/aifina-parser-sandbox`, `crates/aifina-ports` (`DocumentRenderPort`, `TabularParserPort`), `packs/ru/atcp/templates/`.
+- Фазы: `P1.5` (Wave 0 + `aifina-render`), `P4` (КУДиР, БФО `PDF417`), `P6` (УПД 5.03 `PDF/A-3u`, Счёт с ГОСТ/СБП QR), `P7` (экспорт СКД 2.0).
 
 ---
 
-## ADR-008: Закон Zero-Workaround Upstream PRs и целостность графа пакетов erp-sdk
+## ADR-008: Чистый Ацикличный 8-Уровневый DAG Крейтов, Законы Нейминга SDK, `aifina-ci` и Фасад `AxDataGrid`
 
 ### Status
-Accepted (2026-12-03) — закрывает `DF-16`, `DF-23`, `C-24` и архитектурную гигиену графа `erp-sdk` / `packages/*`.
+Accepted (2026-12-06, обновлено под AiFina 2.0) — закрывает `DF-16`, `DF-23`, `C-24` и архитектурную гигиену монорепозитория.
 
 ### Context
-При интеграции продукта `aifina` с общим ядром `packages/erp-sdk` и общими пакетами экосистемы (`packages/wire`, `packages/agentools`, `packages/billium`, `packages/tariffler`) возникает классический риск: хардкод продуктовых костылей `'aifina'` внутрь универсального SDK либо рассинхронизация статических проверок графа зависимостей. Прямая инспекция исходников `erp-sdk` (`plan/artifacts/05-github-packages-rust-and-code-signatures-audit.md` §2) выявила три жёстких кодовых инварианта живого репозитория:
-1. В `tools/dep_graph_check/lib/dep_graph_check.dart` зашита константа `const expectedCorePackages = 16;` и матрица прямых рёбер `kAllowedDirect`, а в `tools/axioma_lints/lib/src/dep_matrix.dart` (отдельный lockfile на `analyzer: 14.4.0`) продублирована зеркальная константа `const _direct = <String, Set<String>>{...};`, паритет которых строго проверяется функцией `checkLintMatrix()` в `tools/dep_graph_check/lib/ci_contracts.dart`.
-2. В `erp-sdk/packages/agentools_bridge` лежит неотслеживаемый в Git прототип уровня `L1` со старым `sqlite3: ^2.9.0` и отдельной `BridgeDatabase`, конфликтующий с `sqlite3: ^3.5.0+` основного workspace и дублирующий `axioma_assistant` / `axioma_mcp` (`C-24`, `DF-23`).
-3. В `packages/axioma_ui/lib/catalog/adapters/grid_trina.dart` класс `TrinaGridAdapter` зависит от `trina_grid: 2.2.2`, тогда как свежая ветка `2.4.0` тянет нежелательные транзитивные зависимости `pdf` и `shadcn_ui` и имеет `bus factor = 1` (`DF-16`).
+Попытка опираться в runtime на внешний Dart `../packages/erp-sdk` (16/17 пакетов + `melos` + `tools/axioma_lints` + `dep_graph_check.dart` + `dart_apitool`) создавала зависимость от стороннего языкового стека и циклы между доменами (`ledger <-> docs`, `construction -> trade`). В AiFina 2.0 весь ERP SDK живёт внутри монорепозитория `crates/aifina-rs` как чистый ацикличный Rust-граф с двумя ультра-тонкими UI-оболочками и автоматической проверкой архитектурных границ в `crates/aifina-ci`.
 
 ### Decision
-1. **Продуктовая нейтральность апстрим-PR.** Расширения P0.1–P0.7 добавляют в общие пакеты только универсальные интерфейсы, правила и тесты. Для `erp-sdk` число новых продуктовых упоминаний относительно зафиксированного снимка должно равняться нулю. Допустимые ранее существовавшие строки перечисляются по пути и содержимому исходного коммита. Это сохраняет совместимость манифестов и CLI прежних клиентов. Новая строка, дубликат или перенос продукта в другой файл нарушает гейт. Область и способ проверки заданы в [спецификации апстрим-PR](../specs/safety/03-upstream-packages-pr-blueprint.md).
-2. **Включение 17-го core-пакета `axioma_agentools` и синхронное обновление обеих матриц графа (`DF-23`, `C-24`):**
-   - неотслеживаемый прототип `erp-sdk/packages/agentools_bridge` удаляется; взамен в `erp-sdk/packages/axioma_agentools` вводится канонический промышленный мост уровня **L3 (`213/213` векторов `spec/v1`)** поверх `package:agentools` + `package:agentools_mcp_dart` (`mcp_dart: ^2.4.4`, `MCP 2026-07-28`) и единого хранилища `axioma_data` (без второй БД, объединяя `ConfirmationService` `prepare -> edit -> approve -> commit`, саги `ScenarioRunner` и `IdempotencyCoordinator` с `cmd_receipt` в одной транзакции);
-   - в одном атомарном PR обновляются: `const expectedCorePackages = 17;` в `tools/dep_graph_check/lib/dep_graph_check.dart`, рёбра `'axioma_agentools': {'axioma_core', 'axioma_data', 'axioma_authz', 'axioma_utils'}` (и `'axioma_mcp': {'axioma_core', 'axioma_agentools'}`) одновременно в `kAllowedDirect` (`dep_graph_check.dart`) и в `_direct` (`tools/axioma_lints/lib/src/dep_matrix.dart`), а также scope-маски `melos` в корневом `pubspec.yaml` (проверяемые `checkTaggedLanes()`).
-3. **Защита табличного движка в `axioma_ui` (`DF-16`):** существующий `TrinaGridAdapter` (`axioma_ui/lib/catalog/adapters/grid_trina.dart`) сохраняет обратную совместимость публичного барреля `axioma_ui.dart`, но переводится внутрь двурежимного антикоррупционного фасада `AxDataGrid`:
-   - режим `analyticalPivot` (ОСВ, Шахматка, Карточка счёта на `100 000+` строк) работает на собственном движке поверх официального `two_dimensional_scrollables` (`TableView`) с плоскими буферами `Int64List` / `Int32List` и ключевой пагинацией `ReportingPersistence`;
-   - режим `editableSheet` (ввод табличных частей УПД и выписок `<= 5 000` строк) использует облегчённый вендоринг `trina_grid 2.4.0` (MIT) с физически вырезанными пакетами `pdf` и `shadcn_ui`;
-   - в `tools/axioma_lints` добавляется 11-е SDK-правило `AxiomaNoDirectTrinaGrid`, запрещающее прямой импорт классов `Trina*` за пределами `axioma_ui/lib/catalog/adapters/`.
-4. **Контроль семантического ABI (`dart_apitool` Gate):** в `contracts/axioma_cli` и CI-пайплайне активируется блокирующая проверка `dart_apitool` по всем **8 публичным контрактным пакетам** (`axioma_contracts`, `axioma_module_api`, `axioma_dev_runtime`, `axioma_cli`, `axioma_dev_sdk`, `axioma_ir`, `axioma_query_dsl`, `axioma_dev_mcp`): запрещено ломать обратную совместимость `N-1`, а сторонние модули обязаны использовать `extends` вместо `implements` на расширяемых базовых классах SDK.
+1. **Чистый 8-уровневый ацикличный DAG крейтов (проверяется алгоритмом Кана в `crates/aifina-ci`):**
+   - **Уровень 0:** `aifina-core` (0 внутренних зависимостей, `#![forbid(unsafe_code)]`).
+   - **Уровень 1:** `aifina-ports` (0 `axum`/`sqlx`/`rusqlite`/`tokio`), `aifina-authz`.
+   - **Уровень 2:** `aifina-org`, **`aifina-parties`** (выделение из `org` навсегда разрывает цикл `ledger <-> docs`).
+   - **Уровень 3:** `aifina-ledger`, **`aifina-tax`** (`0%` страновых токенов!), **`aifina-stock`** (выделение из `trade` разрывает цикл `construction -> trade`).
+   - **Уровень 4:** `aifina-assets`, `aifina-treasury`.
+   - **Уровень 5:** `aifina-docs`.
+   - **Уровень 6:** `aifina-analytics`.
+   - **Уровень 7 (Platform):** `aifina-studio`, `aifina-licensing`, `aifina-partners`, `aifina-bridges`, `aifina-migration`.
+   - **Уровень 8 (Delivery & Packs):** `packs/ru`, `packs/ae`, `configs/{trade,marketplaces,payroll,construction,holding}`, `aifina-api`, `aifina-server`, `aifina-client-bridge`, `aifina-launcher`.
+   - **Архивный статус `../packages/erp-sdk`:** `0` runtime-зависимостей от Dart `erp-sdk`; эталонные golden-векторы (`MoneyAllocation`, `CumulativeTargetPoster`, налоговые/учётные векторы) переносятся в Rust CI (`P1.7`). При правках общих сервисов экосистемы Axioma (`Vaulter`, `Proxyma`, `KnowKit`, `Tariffler`, `Billium`, `FlexCRM`) сохраняется закон **Zero-Workaround Upstream PRs**: только продуктово-нейтральные расширения без хардкода `'aifina'`.
+2. **Единые законы нейминга и анти-деградационный CI (`crates/aifina-ci` + `crates/aifina-ctx` + `tools/bin/aifina-gate.sh`):**
+   - `aifina-<domain>` (`kebab-case`, одно слово = один домен); SQL таблицы `<domain>_<noun_singular>`; единый словарь глаголов SDK (`get_*`, `list_*`, `query_*`, `quote`/`evaluate`, `create_*`, `commit_*`, `post_*`, `reverse_*`, `supersede_*`, `lock_*`, `install_*`, `provision_*`; **0 `update_*`/`delete_*`** на финансовых/налоговых/темпоральных сущностях).
+   - `crates/aifina-ci` исполняет 17 правил `L01..L17` (включая `0 float` в домене, бан страновых токенов в `aifina-tax`, Reuse First `<= 250 LOC` guard, DAG Kahn check, `pooler_tx_lint`, Thin-UI guard для `apps/aifina-client` и `apps/aifina-web`, `jsonschema >= 0.28`, JCS 440 векторов), негативную канарейку (`EXIT 11`), `Zero-Skip` (`EXIT 12`), `cargo audit`, `cargo deny`.
+   - Прогрессивный AST-слайсер контекста **`crates/aifina-ctx`** (на `syn`, заменяет старый `tools/ctx/bin/ctx.dart` в `P1.7`) генерирует побайтово детерминированный JCS-индекс `architecture/generated/ast-facts.json` (`build`, `verify-freshness < 1 с`, `locate <= 2560 B`, `slice <= 12288 B`).
+3. **Антикоррупционные табличные фасады в обоих тонких UI (`DF-16`):**
+   - **Flutter Native (`apps/aifina-client`):** `AxDataGrid` работает поверх непрозрачного Rust-сеанса **`RustOpaque<GridSession>`** (через FRB v2, отдающего только видимое окно 50–100 строк без передачи 100k строк через мост; 0 прямого импорта сторонних табличных виджетов вне адаптера, режимы `analyticalPivot` и `editableSheet`, `F2`/`F4`/`Ins`/`Del`/Excel copy-paste).
+   - **React 19 Web (`apps/aifina-web`):** `AfDataGrid` поверх **TanStack Table v9 / AG Grid** со строго серверной курсорной пагинацией (окно 100–300 строк) и строковым `MoneyDto`.
+4. **Контроль стабильности публичного ABI SDK:** семантическая проверка публичного Rust API (`cargo-semver-checks`), заморозка WIT-контрактов (`contracts/wit/aifina-*.wit`) и проверка канонического `contracts/openapi/aifina-v1.openapi.json` (`schemaHash`) в `aifina-ci`.
 
 ### Real-Code Verification / Constraints
-- Проверено по `plan/artifacts/05-github-packages-rust-and-code-signatures-audit.md` (§2, строки 1072–1590):
-  - `packages/axioma_ui/lib/axioma_ui.dart` экспортирует `catalog/adapters/grid_trina.dart show TrinaGridAdapter`;
-  - `tools/axioma_lints/lib/main.dart` регистрирует 10 правил (`AxiomaNoDoubleMoney` .. `AxiomaDepMatrix`) через нативный `analysis_server_plugin: 0.3.23` (`analyzer: 14.4.0`), который защищается негативной фикстурой-канарейкой в `tools/axioma_lints_fixtures` (кластер `Premortem К1`);
-  - `tools/dep_graph_check/lib/dep_graph_check.dart` (строка 1477) явно документирует: `/// Canonical core count; P1.10 owns any 16/17 change. const expectedCorePackages = 16;`.
+- Все 17 пакетов архивного Dart `erp-sdk` сопоставлены по таблице переработки в Rust-крейты в [`specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md` §3](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md).
 
 ### Rejected Alternatives
-- **Оставление `agentools_bridge` вне проверки `dep_graph_check` или хранение двух параллельных систем подтверждений (`ConfirmationPackage` vs `agentools Proposal`):** отвергнуто — приводит к рассинхронизации протокола ИИ между `AiFina` и `FlexCRM`/`Edufy` и конфликту нативных библиотек `sqlite3`.
-- **Обходные хаки в репозитории `aifina` поверх форкнутого `erp-sdk`:** отвергнуты — разрушают единое ядро для `AiFina` и `AiResto`.
+- **Поддержание `tools/dep_graph_check.dart` + `tools/axioma_lints` + `dart_apitool` для доменного ядра:** отвергнуто — ядро целиком в Rust, проверка графа и инвариантов исполняется нативным `crates/aifina-ci` за `< 10 с`.
+- **Передача 100k+ строк таблицы ОСВ целиком в Dart/JS память:** отвергнуто — вызывает OOM и фризы UI; заменено на `RustOpaque<GridSession>` и курсорную пагинацию.
 
 ### Affected Modules & Phases
-- `erp-sdk/packages/axioma_agentools`, `erp-sdk/packages/axioma_mcp`, `erp-sdk/packages/axioma_assistant`, `erp-sdk/packages/axioma_ui`, `erp-sdk/tools/dep_graph_check`, `erp-sdk/tools/axioma_lints`, `erp-sdk/contracts/axioma_cli`.
-- Фазы: `Phase 00` (полный пакет Upstream PR `UP-01 .. UP-07` до написания первой строчки доменного кода `aifina`), `Phase 08` (AI/MCP саги), `Phase 12` (`RegHub` SARIF + `dart_apitool` гейт).
+- `crates/aifina-ci`, `crates/aifina-ctx`, `tools/bin/aifina-gate.sh`, `apps/aifina-client` (`AxDataGrid`), `apps/aifina-web` (`AfDataGrid`), `contracts/openapi/`, `contracts/wit/`.
+- Фазы: `P1.5` (базовая структура Workspace), `P1.7` (`aifina-ci`, `aifina-ctx`, Canary/Zero-Skip, перенос golden-векторов `erp-sdk`), `P7.3–P7.5` (`AxDataGrid` и `AfDataGrid`), `P12` (`RegHub` + ABI-гейты).

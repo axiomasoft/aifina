@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:billium:spec:2026-12:aifina/accounting.fact.v1.json",
   "title": "Billium FinBridge Immutable Accounting Fact Envelope v1",
-  "description": "Strict JSON Schema Draft 2020-12 for unidirectional AR subledger facts from Billium (PHP 8.6) to AiFina 2.0 (Dart 3.13) over flex-wire (ADR-003, ADR-004, ADR-066, S03.02 §2.1). Zero GL account numbers on wire, exact string MoneyWire (no float, no +0/-0.00), deterministic RFC 8785 JCS SHA-256 sourceFactRef, transport envelope digest, and economicContentSha256 over the normalized economic field whitelist in S03.02 §2.2 (ADR-066). Money is represented by currency and an exact minorUnits integer string. Transport cursor, digest, specRevision and occurredAt do not affect replay classification.",
+  "description": "Strict JSON Schema Draft 2020-12 for unidirectional AR subledger facts from Billium (PHP 8.6) to AiFina 2.0 (Rust Edition 2024, `crates/aifina-bridges`) over flex-wire (ADR-003, ADR-004, ADR-066, S03.02 §2.1, specs/v2/01). Zero GL account numbers on wire, exact string MoneyWire (no float, no +0/-0.00; parsed in `aifina-bridges` into internal `aifina_core::Money { minor: i64, currency }` / JCS `{\"currency\":\"RUB\",\"minor\":\"...\"}`), deterministic RFC 8785 JCS SHA-256 sourceFactRef, transport envelope digest, and economicContentSha256 over the normalized economic field whitelist in S03.02 §2.2 (ADR-066). Transport cursor, digest, specRevision and occurredAt do not affect replay classification.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -168,7 +168,7 @@
       "type": "string",
       "format": "date-time",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$",
-      "description": "Strict UTC ISO-8601 timestamp ending in 'Z' (non-UTC offsets rejected to preserve deterministic JCS digesting across PHP and Dart)."
+      "description": "Strict UTC ISO-8601 timestamp ending in 'Z' (non-UTC offsets rejected to preserve deterministic JCS digesting across PHP 8.6 and Rust 1.99.1)."
     },
     "money": {
       "type": "object",

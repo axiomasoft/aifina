@@ -1,25 +1,25 @@
-# DDL 04: Конструктор `Studio` & `RegHub` MoR, Ядро `axioma_agentools` L3, Швы `FinBridge` и Конфигурации (Склад, Селлеры, ЗУП, Стройка ПБУ 2, Холдинг ВГО)
+# DDL 04: Конструктор `aifina-studio` (`Studio 2.0`: `cst_record` + `cst_module_link`) & `RegHub` MoR, Ядро AI/MCP L3 (`rmcp`), Швы `aifina-bridges`, Склад `aifina-stock` (`P10.1`) и Конфигурации `configs/*` (Селлеры, ЗУП, Стройка ПБУ 2, Холдинг ВГО)
 
-> **Ось спецификации:** [S01 — Матрица паритета схем БД и RLS](../S01-database-schema-parity-and-rls-matrix.md)
+> **Ось спецификации:** [S01 — Матрица паритета схем БД и RLS](../S01-database-schema-parity-and-rls-matrix.md) · [**Оверрайд 2.0**](../../00-ARCHITECTURE-OVERRIDE.md) · [**Rust ERP SDK & Pins `v2/01`**](../v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [**Studio 2.0 & 3-Level SDK `v2/03`**](../v2/03-studio-managed-forms-and-3level-sdk.md)
 > **Эталонные схемы:** [axioma-ir-v2.schema.json](../../examples/schemas/axioma-ir-v2.schema.json) · [mcp-tool-descriptor.v1.schema.json](../../examples/schemas/mcp-tool-descriptor.v1.schema.json) · [finbridge-accounting-fact.v1.schema.json](../../examples/schemas/finbridge-accounting-fact.v1.schema.json)
 > **Нормативные источники:** [DECISIONS.md](../../DECISIONS.md), [Кластер 02 (`ADR-016`)](../../decisions/02-tenancy-access-licensing-and-whitelabel.md), [Кластер 03 (`ADR-017`)](../../decisions/03-metadata-ledger-and-zero-reposting.md), [Кластер 06 (`ADR-041..046`)](../../decisions/06-trade-inventory-and-marketplace-sellers.md), [Кластер 07 (`ADR-047..051`)](../../decisions/07-payroll-hr-zup-and-ndfl.md), [Кластер 09 (`ADR-058..065`)](../../decisions/09-studio-sdk-agentools-and-ai.md), [Кластер 10 (`ADR-066..070`)](../../decisions/10-ecosystem-reghub-verification-and-swarm.md).
 
 ---
 
-## 1. Конструктор `AiFina Studio` (`cst_*` -> `plg_<short>_<uid8>`) и Маркетплейс `RegHub` (DB Kill-Switch + MoR + 3-OS Sandbox, `OPUS-Z5-01..07`, `OPUS-Z8-08..11`)
+## 1. Конструктор `crates/aifina-studio` (`Studio 2.0`: `cst_record` + `cst_module_link` -> `plg_<short>_<uid8>`) и Маркетплейс `RegHub` (DB Kill-Switch + MoR + 3-OS Sandbox, `v2/03 §2.2`, `OPUS-Z5-01..07`, `OPUS-Z8-08..11`)
 
-Таблицы `cst_*` и `studio_*` предсозданы в `CstSchemaModule` (`packages/axioma_data`): публикация пользовательских сущностей занимает `< 10 мс` с `0` вызовов `ALTER TABLE`, физические имена promoted-таблиц детерминированно выводятся из неизменяемого UUIDv7 `irUid` (`plg_<short>_<uid8>`, `<= 63` байт в PG 19 без коллизий переименования `key`, `OPUS-Z5-04`), а в песочнице `cst_record` устанавливается `p_allow_in_sandbox = TRUE` с жёстким `RESTRICTIVE`-разделением `is_sandbox = (SELECT axioma.is_sandbox())` (`OPUS-Z1-14`).
+Таблицы `cst_*` и `studio_*` управляются крейтом **`crates/aifina-studio`** через `aifina-store-pg` (`sqlx 0.9`, PG 19 `FORCE RLS`) и `aifina-store-sqlite` (`rusqlite + sqlite3mc 2.7.1`, SQLite `>= 3.54`, `STRICT`, `length(id) BETWEEN 30 AND 31`): публикация пользовательских сущностей и связей (`cst_record` + **`cst_module_link`**) занимает `< 10 мс` с **`0` вызовов `ALTER TABLE` на таблицах ядра**, физические имена promoted-таблиц детерминированно выводятся из неизменяемого UUIDv7 `irUid` (`plg_<short>_<uid8>`, `<= 63` байт в PG 19 без коллизий переименования `key`, `OPUS-Z5-04`), а в песочнице `cst_record` и `cst_module_link` устанавливается `p_allow_in_sandbox = TRUE` с жёстким `RESTRICTIVE`-разделением `is_sandbox = (SELECT axioma.is_sandbox())` (`OPUS-Z1-14`). Все внутренние PK/FK — **Префиксные ULID** (`cst_`, `org_`, `ext_`, `stk_`, `pay_`, `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`).
 
-Матрица 3-OS песочниц сторонних модулей `RegHub` (`ADR-070`):
-- **`third_party_wasm` (`wasm32-wasip2`):** идентично исполняется на **Windows, macOS и Linux** (`<= 10M` инструкций fuel; срабатывание настенного `epochTimeoutMs` возвращает строго `INFRA_RETRYABLE`, а не бизнес-отказ, и обрывает всю команду без частичного коммита без строк хука, `OPUS-Z5-07`, `OPUS-Z8-11b`);
-- **`third_party_isolated_proc` (`bwrap`):** поддерживается **строго на Linux** (ядерные namespaces `--unshare-all --unshare-net --ro-bind`; на Windows/macOS недоступен и требует профиля `third_party_wasm`).
+Матрица песочниц (`crates/aifina-wasm-host` и `crates/aifina-parser-sandbox`, `v2/03 §3.1`, `ADR-070`):
+- **`third_party_wasm` (`Wasmtime >= 49.0.3 / 51.x`, WASI 0.2 sync, `wasm32-wasip2` — Rust или Javy dynamic linking; `componentize-js`/`componentize-py` запрещены):** идентично исполняется на **Windows, macOS и Linux** (AOT `.cwasm`, `PoolingAllocationConfig`, `Fuel <= 10M`, `RAM <= 16 MiB` / до `64 MiB` пакетно, `epochTimeoutMs <= 15` -> `INFRA_RETRYABLE`, внутри `SAVEPOINT` БД без частичного коммита, `OPUS-Z5-07`, `OPUS-Z8-11b`);
+- **`aifina-parser-sandbox` (для парсинга `libxml2`/`calamine`/`.afmig`) и `third_party_isolated_proc`:** `bwrap` (Linux) / `sandbox-exec` (macOS) / Windows `JobObject` для парсеров; внешние приложения уровня 2B исполняются out-of-process по OpenAPI 3.1 + Standard Webhooks + Outbox + Circuit Breaker (`35%` при `>= 100` событиях / 5 мин).
 
 ```sql
 -- =============================================================================
 -- 1. Метаданные пользовательской сущности Studio (неизменяемый kind на ir_uid_uuidv7 + фаза dual_write_promoting, OPUS-Z5-01..04)
 -- =============================================================================
 CREATE TABLE cst_entity_def (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     package_key                 TEXT COLLATE "C" NOT NULL,
     entity_key                  TEXT COLLATE "C" NOT NULL,
@@ -44,7 +44,7 @@ CREATE TABLE cst_entity_def (
 -- 2. Поля пользовательской сущности и статус фоновых CONCURRENTLY-индексов (с проверкой ведущего org_id по EXPLAIN)
 -- =============================================================================
 CREATE TABLE cst_field_def (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     entity_def_id               TEXT COLLATE "C" NOT NULL,
     field_key                   TEXT COLLATE "C" NOT NULL,
@@ -69,7 +69,7 @@ CREATE TABLE cst_field_def (
 -- 3. Универсальное Zero-DDL хранилище cst_record (p_allow_in_sandbox = TRUE + RESTRICTIVE is_sandbox = axioma.is_sandbox())
 -- =============================================================================
 CREATE TABLE cst_record (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     entity_key                  TEXT COLLATE "C" NOT NULL,
     is_sandbox                  BOOLEAN          NOT NULL DEFAULT FALSE,
@@ -96,10 +96,31 @@ CREATE INDEX cst_record_hot_lookup_idx ON cst_record (org_id, is_sandbox, entity
 CREATE INDEX cst_record_gin_path_idx   ON cst_record USING gin (data_json jsonb_path_ops);
 
 -- =============================================================================
+-- 3a. Zero-DDL связи расширения системных сущностей cst_module_link (Module Links v2/03 §2.2: 0 ALTER TABLE ядра!)
+-- Автоматически отражается в OpenAPI 3.1 (aifina-api), DocEvent.ext (WASM hooks) и UiSchemaV2 (Flutter + React 19).
+-- =============================================================================
+CREATE TABLE cst_module_link (
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    is_sandbox                  BOOLEAN          NOT NULL DEFAULT FALSE,
+    source_entity               TEXT COLLATE "C" NOT NULL, -- Напр. 'docs.sales_invoice', 'parties.party'
+    source_id                   TEXT COLLATE "C" NOT NULL CHECK (source_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    link_name                   TEXT COLLATE "C" NOT NULL, -- Напр. 'acme.construction.site_id'
+    target_entity               TEXT COLLATE "C" NOT NULL, -- Напр. 'acme.construction.site'
+    target_id                   TEXT COLLATE "C" NOT NULL CHECK (target_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    ext_json                    JSONB            NOT NULL DEFAULT '{}'::jsonb,
+    created_at                  BIGINT           NOT NULL,
+    updated_at                  BIGINT           NOT NULL,
+    UNIQUE (org_id, is_sandbox, source_entity, source_id, link_name)
+);
+CREATE INDEX cst_module_link_source_idx ON cst_module_link (org_id, is_sandbox, source_entity, source_id);
+CREATE INDEX cst_module_link_target_idx ON cst_module_link (org_id, is_sandbox, target_entity, target_id);
+
+-- =============================================================================
 -- 4. Граф ссылок Studio cst_ref_edges и 5. Ревизии AxiomaIR v2 с подписанной квитанцией PublishAttestation (OPUS-Z5-05)
 -- =============================================================================
 CREATE TABLE cst_ref_edges (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     from_entity_key             TEXT COLLATE "C" NOT NULL,
     from_record_id              TEXT COLLATE "C" NOT NULL,
@@ -113,7 +134,7 @@ CREATE TABLE cst_ref_edges (
 CREATE INDEX cst_ref_edges_target_lock_idx ON cst_ref_edges (org_id, to_entity_key, to_record_id, is_posted_lock);
 
 CREATE TABLE studio_ir_revision (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     package_key                 TEXT COLLATE "C" NOT NULL,
     revision_no                 BIGINT           NOT NULL CHECK (revision_no >= 1),
@@ -144,7 +165,7 @@ CREATE TABLE plg_module_epoch (
 -- Триггер на всех plg_* отклоняет запись при kill_switch_state <> 'ACTIVE' или отставании поколения узла (< 5 мс RAM + 0 с окна меж-узловой гонки!).
 
 CREATE TABLE reghub_payout_ledger (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     vendor_party_id             TEXT COLLATE "C" NOT NULL,
     vendor_inn                  TEXT COLLATE "C" NOT NULL,
@@ -172,7 +193,7 @@ CREATE INDEX reghub_payout_vendor_idx ON reghub_payout_ledger (org_id, vendor_in
 
 ---
 
-## 2. Транзакционное AI / MCP ядро `axioma_agentools` L3 (Канон блокировок `TX2`, `lease_token`, `pivot`-саги, `OPUS-Z5-08..12, 22`, `OPUS-Z8-14`)
+## 2. Транзакционное AI / MCP ядро L3 (`crates/aifina-api` на `rmcp >= 3.12.1` + `crates/aifina-authz`: канон блокировок `TX2`, `lease_token`, `pivot`-саги, `OPUS-Z5-08..12, 22`, `OPUS-Z8-14`)
 
 ```mermaid
 erDiagram
@@ -186,7 +207,7 @@ erDiagram
 
 ```sql
 CREATE TABLE agt_session (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     initiator_user_id           TEXT COLLATE "C" NOT NULL,
     active_persona              TEXT COLLATE "C" NOT NULL,
@@ -200,7 +221,7 @@ CREATE TABLE agt_session (
 );
 
 CREATE TABLE agt_run (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     session_id                  TEXT COLLATE "C" NOT NULL,
     disclosed_tools_count       INTEGER          NOT NULL CHECK (disclosed_tools_count BETWEEN 0 AND 20),
@@ -218,7 +239,7 @@ CREATE TABLE agt_run (
 );
 
 CREATE TABLE agt_events (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     run_id                      TEXT COLLATE "C" NOT NULL,
     seq_no                      BIGINT           NOT NULL CHECK (seq_no >= 1),
@@ -238,7 +259,7 @@ CREATE TABLE agt_events (
 
 -- Внутри TX2 проверяет канонический порядок блокировок: fin_period_lock FOR SHARE -> authz_policy_epoch -> engagement_epoch -> лимит -> CAS lease_token (OPUS-Z5-12):
 CREATE TABLE agt_confirmation_tokens (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     run_id                      TEXT COLLATE "C" NOT NULL,
     principal_user_id           TEXT COLLATE "C" NOT NULL,
@@ -265,7 +286,7 @@ CREATE TABLE agt_confirmation_tokens (
 );
 
 CREATE TABLE agt_scenario_runs (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     scenario_id                 TEXT COLLATE "C" NOT NULL,
     total_steps                 INTEGER          NOT NULL CHECK (total_steps BETWEEN 1 AND 64),
@@ -297,7 +318,7 @@ CREATE TABLE agt_idempotency_records (
 );
 
 CREATE TABLE agt_autonomy_grants (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     granted_by_user_id          TEXT COLLATE "C" NOT NULL,
     issuer_engagement_epoch     BIGINT           NOT NULL DEFAULT 1, -- Автоматически отзывает гранты бухфирмы при Client Handover (OPUS-Z5-22)!
@@ -312,7 +333,7 @@ CREATE TABLE agt_autonomy_grants (
 );
 
 CREATE TABLE agt_taint_envelope (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     session_id                  TEXT COLLATE "C" NOT NULL,
     source_surface              TEXT COLLATE "C" NOT NULL CHECK (source_surface IN ('PDF_OCR', 'EDO_XML', 'BANK_MEMO', 'EMAIL_BODY')),
@@ -327,11 +348,11 @@ CREATE TABLE agt_taint_envelope (
 
 ---
 
-## 3. Межсистемный шов `FinBridge` (`Billium AR -> AiFina GL`, нормализованный `economic_content_sha256`, `ADR-066`, `OPUS-Z5-16`)
+## 3. Межсистемный шов `FinBridge` (`crates/aifina-bridges`: `Billium AR -> AiFina GL`, нормализованный `economic_content_sha256`, `ADR-066`, `OPUS-Z5-16`)
 
 ```sql
 CREATE TABLE finbridge_inbox_fact (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     source_fact_ref             TEXT COLLATE "C" NOT NULL CHECK (source_fact_ref ~ '^sha256:[0-9a-f]{64}$'),
     -- Нормализованный белый список экономических полей (суммы в минорных единицах ISO 4217, даты YYYY-MM-DD, без specRevision/occurredAt):
@@ -352,7 +373,7 @@ CREATE TABLE finbridge_inbox_fact (
 );
 
 CREATE TABLE finbridge_quarantine (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     source_fact_ref             TEXT COLLATE "C" NOT NULL,
     economic_content_sha256     TEXT COLLATE "C" NOT NULL CHECK (economic_content_sha256 ~ '^sha256:[0-9a-f]{64}$'),
@@ -367,7 +388,7 @@ CREATE TABLE finbridge_quarantine (
 CREATE INDEX finbridge_quarantine_open_idx ON finbridge_quarantine (org_id, status) WHERE status = 'OPEN';
 
 CREATE TABLE finbridge_acc62_recon (
-    id                           TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                           TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                       TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     cursor_seq                   BIGINT           NOT NULL,
     billium_open_ar_minor        BIGINT           NOT NULL,
@@ -387,7 +408,9 @@ CREATE TABLE finbridge_acc62_recon (
 
 ---
 
-## 4. Склад `FIFO / AVCO` (`inv_cost_lot` / `inv_cost_layer`, каскад ТЗР, покрытия дефицита) и Селлеры Маркетплейсов (`OPUS-Z4-01..07`)
+## 4. Выделенный Core SDK Склад `crates/aifina-stock` (`P10.1`: `FIFO / AVCO`, `inv_cost_lot` / `inv_cost_layer`, каскад ТЗР, покрытия дефицита) и Селлеры Маркетплейсов `configs/marketplaces` (`OPUS-Z4-01..07`)
+
+> **Ацикличность DAG (`v2/01 §1`, `v2/04 Волна 10`):** таблицы `inv_*` принадлежат выделенному Core SDK крейту Уровня 3 **`crates/aifina-stock`** (внедряется в `P10.1`), что полностью избавляет `configs/construction` (`P12.1`) и `configs/marketplaces` от зависимости от `configs/trade`.
 
 ```sql
 -- =============================================================================
@@ -407,7 +430,7 @@ CREATE TABLE inv_availability_slot (
 -- 2. Стоимостной слой партии inv_cost_lot (+ алиас VIEW inv_cost_layer): FBO 45, комиссия 004, давальческое 003, неотфактурованные поставки и ZQC-01
 -- =============================================================================
 CREATE TABLE inv_cost_lot (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     lot_seq                     BIGINT           NOT NULL,
     root_lot_id                 TEXT COLLATE "C" NOT NULL,
@@ -445,7 +468,7 @@ CREATE OR REPLACE VIEW inv_cost_layer WITH (security_invoker = true) AS SELECT *
 -- 3. WORM-журнал партионных списаний inv_cost_consumption (с учётом возвратов покупателей returned_qty_micro, OPUS-Z4-05)
 -- =============================================================================
 CREATE TABLE inv_cost_consumption (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     cost_lot_id                 TEXT COLLATE "C" NOT NULL,
     movement_doc_id             TEXT COLLATE "C" NOT NULL,
@@ -463,7 +486,7 @@ CREATE INDEX inv_cost_cons_lot_idx ON inv_cost_consumption (org_id, cost_lot_id)
 -- 4. WORM-каскад стоимостных поправок inv_cost_adjustment (постфактум ТЗР и УКД между остатком 41/45, COGS 90.02 и lineage, OPUS-Z4-01)
 -- =============================================================================
 CREATE TABLE inv_cost_adjustment (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     cost_lot_id                 TEXT COLLATE "C" NOT NULL,
     parent_adjustment_id        TEXT COLLATE "C",
@@ -488,7 +511,7 @@ CREATE INDEX inv_cost_adj_lot_idx ON inv_cost_adjustment (org_id, cost_lot_id, c
 -- 5. Ациклический граф партий DAG-02 inv_lot_lineage (перемещения FBO 41->45, сборка/разборка комплектов BOM, возвраты)
 -- =============================================================================
 CREATE TABLE inv_lot_lineage (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     parent_lot_id               TEXT COLLATE "C" NOT NULL,
     parent_lot_seq              BIGINT           NOT NULL,
@@ -510,7 +533,7 @@ CREATE TABLE inv_lot_lineage (
 -- 6. Дефицитный мост inv_short_position + журнал покрытий inv_short_position_cover (раздельно 41.01 vs 45.01 FBO + пересорт, OPUS-Z4-02..04)
 -- =============================================================================
 CREATE TABLE inv_short_position (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     gl_account_code             TEXT COLLATE "C" NOT NULL CHECK (gl_account_code IN ('41.01', '45.01', '43', '10.01')), -- Исключает закрытие дефицита FBO 45.01 приходом на собственный склад 41.01!
     warehouse_id                TEXT COLLATE "C" NOT NULL,
@@ -530,7 +553,7 @@ CREATE INDEX inv_short_pos_fifo_open_idx
     WHERE status = 'OPEN';
 
 CREATE TABLE inv_short_position_cover (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     short_position_id           TEXT COLLATE "C" NOT NULL,
     cost_lot_id                 TEXT COLLATE "C" NOT NULL, -- Наследует фактический root_lot_id в КУДиР УСН 15% (провизорная стоимость в КУДиР не идёт!)
@@ -551,7 +574,7 @@ CREATE TABLE inv_short_position_cover (
 -- 7. Маркировка ГИС МТ «Честный ЗНАК» (с привязкой к складу/партии и статусом пересорта FBO REGRADE_KIZ_MISMATCH, OPUS-Z4-04)
 -- =============================================================================
 CREATE TABLE inv_marking_unit (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     warehouse_id                TEXT COLLATE "C",
     cost_lot_id                 TEXT COLLATE "C",
@@ -576,7 +599,7 @@ CREATE TABLE inv_marking_unit (
 --    + Помесячное сальдирование вознаграждения mkt_reward_netting_period и Двухтрековый ЕАЭС (КНД 1151088 + ФТС статформа, OPUS-Z4-05..07)
 -- =============================================================================
 CREATE TABLE mkt_seller_report (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     marketplace_code            TEXT COLLATE "C" NOT NULL CHECK (marketplace_code IN ('WB', 'OZON', 'YANDEX_MARKET')),
     seller_cabinet_id           TEXT COLLATE "C" NOT NULL,
@@ -600,7 +623,7 @@ CREATE TABLE mkt_seller_report (
 );
 
 CREATE TABLE mkt_seller_report_line (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     report_id                   TEXT COLLATE "C" NOT NULL,
     seller_cabinet_id           TEXT COLLATE "C" NOT NULL,
@@ -634,7 +657,7 @@ CREATE OR REPLACE VIEW mkt_report_line WITH (security_invoker = true) AS SELECT 
 
 -- Помесячная сверка вознаграждения площадки (недельные отчёты WB против месячного УПД / акт премии баллов Ozon из .atcp, OPUS-Z4-06):
 CREATE TABLE mkt_reward_netting_period (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     seller_cabinet_id           TEXT COLLATE "C" NOT NULL,
     upd_period_month            TEXT COLLATE "C" NOT NULL CHECK (upd_period_month ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
@@ -652,7 +675,7 @@ CREATE TABLE mkt_reward_netting_period (
 
 -- Двухтрековый комплаенс ЕАЭС: выкуп МП (УПД <=7 дн.) vs прямая отгрузка/импорт (КНД 1151088 косвенные налоги + Статформа ФТС, OPUS-Z4-07):
 CREATE TABLE mkt_eaeu_customs_stat_queue (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     report_line_id              TEXT COLLATE "C" NOT NULL,
     eaeu_country_code           TEXT COLLATE "C" NOT NULL CHECK (eaeu_country_code IN ('BY', 'KZ', 'AM', 'KG')),
@@ -676,7 +699,7 @@ CREATE INDEX mkt_eaeu_stat_due_idx ON mkt_eaeu_customs_stat_queue (org_id, statu
 
 ---
 
-## 5. Зарплата, Кадры (ЗУП), Транши месяца, Потолки ст. 138 ТК РФ, Кассовый НДФЛ и Журнал ФССП (`OPUS-Z4-08..14`, `OPUS-Z5-21`)
+## 5. Зарплата и Кадры `configs/payroll` (ЗУП, Транши месяца, Потолки ст. 138 ТК РФ, Кассовый НДФЛ и Журнал ФССП, `OPUS-Z4-08..14`, `OPUS-Z5-21`)
 
 Защита зарплатной тайны на счёте `70` и `26` (`ADR-051`, `OPUS-Z5-21`) обеспечивается конъюнкцией **3 правил анонимизации**: (1) когорта `(direction_id, cost_account)` содержит строго **`k >= 3`** сотрудников; (2) правило доминирования **`p% <= 50%`** (ни один оклад не превышает `50%` суммы ячейки); (3) **«липкая» маршрутизация до конца финансового года** (переход в сводный `26` сохраняется до 31 декабря, блокируя временную атаку вычитанием соседних месяцев).
 
@@ -685,7 +708,7 @@ CREATE INDEX mkt_eaeu_stat_due_idx ON mkt_eaeu_customs_stat_queue (org_id, statu
 -- 1. Физическое лицо hr_person (строгий дедуп по hr_pii_vault_id, СНИЛС и ИНН против сброса годовых лимитов при повторном приёме, OPUS-Z4-08)
 -- =============================================================================
 CREATE TABLE hr_pii_vault (
-    id                              TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                              TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                          TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     subject_id                      TEXT COLLATE "C" NOT NULL,
     snils_hmac_sha256_hex           TEXT COLLATE "C" NOT NULL,
@@ -702,7 +725,7 @@ CREATE TABLE hr_pii_vault (
 );
 
 CREATE TABLE hr_person (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     hr_pii_vault_id             TEXT COLLATE "C" NOT NULL,
     snils_blind_idx             TEXT COLLATE "C" NOT NULL,
@@ -721,7 +744,7 @@ CREATE TABLE hr_person (
 CREATE UNIQUE INDEX hr_person_inn_dedup_uq ON hr_person (org_id, inn_blind_idx) WHERE inn_blind_idx IS NOT NULL;
 
 CREATE TABLE hr_staffing_slot (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     direction_id                TEXT COLLATE "C" NOT NULL,
     position_title              TEXT             NOT NULL,
@@ -738,7 +761,7 @@ CREATE TABLE hr_staffing_slot (
 );
 
 CREATE TABLE hr_employment (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     person_id                   TEXT COLLATE "C" NOT NULL,
     staffing_slot_id            TEXT COLLATE "C",
@@ -761,7 +784,7 @@ CREATE TABLE hr_employment (
 
 -- Баланс отпусков по рабочим годам сотрудника (годовщина приёма + сдвиги ст. 121 ТК РФ + резерв 96.01 со взносами, OPUS-Z4-18а):
 CREATE TABLE hr_leave_balance (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     employment_id               TEXT COLLATE "C" NOT NULL,
     work_year_start             TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(work_year_start)),
@@ -776,7 +799,7 @@ CREATE TABLE hr_leave_balance (
 );
 
 CREATE TABLE hr_efs1_outbox (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     employment_id               TEXT COLLATE "C" NOT NULL,
     event_code                  TEXT COLLATE "C" NOT NULL
@@ -795,7 +818,7 @@ CREATE TABLE hr_efs1_outbox (
 --    + Помесячные транши hr_pay_period_tranche (5 ступеней НДФЛ & взносы МСП > 1.5 * МРОТ по календарному месяцу, OPUS-Z4-09, 12, 14)
 -- =============================================================================
 CREATE TABLE pay_calc_register (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     person_id                   TEXT COLLATE "C" NOT NULL,
     employment_id               TEXT COLLATE "C" NOT NULL,
@@ -824,7 +847,7 @@ CREATE TABLE pay_calc_register (
 CREATE INDEX pay_calc_person_periods_idx ON pay_calc_register (org_id, person_id, in_period_month, for_period_month);
 
 CREATE TABLE hr_pay_period_tranche (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     person_id                   TEXT COLLATE "C" NOT NULL,
     calendar_month              TEXT COLLATE "C" NOT NULL CHECK (calendar_month ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
@@ -844,7 +867,7 @@ CREATE TABLE hr_pay_period_tranche (
 --    + Кассовый регистр НДФЛ pay_ndfl_ledger (знаковые корректировки вычетов 450k) + Водопад ФССП pay_fssp_withholding_log (OPUS-Z4-10, 11, 13)
 -- =============================================================================
 CREATE TABLE hr_advance_withholding (
-    id                              TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                              TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                          TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     person_id                       TEXT COLLATE "C" NOT NULL,
     payout_date                     TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(payout_date)),
@@ -865,7 +888,7 @@ CREATE TABLE hr_advance_withholding (
 );
 
 CREATE TABLE pay_ndfl_ledger (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     person_id                   TEXT COLLATE "C" NOT NULL,
     payout_event_id             TEXT COLLATE "C" NOT NULL,
@@ -889,7 +912,7 @@ CREATE TABLE pay_ndfl_ledger (
 );
 
 CREATE TABLE pay_garnishment_order (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     person_id                   TEXT COLLATE "C" NOT NULL,
     writ_number                 TEXT COLLATE "C" NOT NULL,
@@ -911,7 +934,7 @@ CREATE TABLE pay_garnishment_order (
 
 -- Сериализованный под pg_advisory_xact_lock(org||person) журнал водопада удержаний ФССП (исключает двойное погашение остатка долга и учитывает перебор ретро-больничного, OPUS-Z4-13):
 CREATE TABLE pay_fssp_withholding_log (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     person_id                   TEXT COLLATE "C" NOT NULL,
     garnishment_order_id        TEXT COLLATE "C" NOT NULL,
@@ -931,7 +954,7 @@ CREATE INDEX pay_fssp_log_person_month_idx ON pay_fssp_withholding_log (org_id, 
 
 ---
 
-## 6. Строительство ПБУ 2/2008 (`con_contract`, резерв убытка, `46.02` vs `62.02`, `con_m15_transfer`) и Холдинг ВГО (`icmr_pair`, теневой URP + NRV ФСБУ 5, NCI, `OPUS-Z4-15..17`, `OPUS-Z8-01..07`)
+## 6. Строительство `configs/construction` (ПБУ 2/2008 `con_contract`, резерв убытка, `46.02` vs `62.02`, `con_m15_transfer`) и Холдинг ВГО `configs/holding` (`icmr_pair`, теневой URP + NRV ФСБУ 5, NCI, `OPUS-Z4-15..17`, `OPUS-Z8-01..07`)
 
 *(Примечание: кубы СКД 2.0 `rpt_rollup_account_day`, `rpt_rollup_analytic_month`, `rpt_rollup_corr_month`, питающиеся от `fin_journal_corr_pair`, и бездырочный водяной знак `rpt_rollup_watermark` (`xid8` / `pg_snapshot_xmin` + XOR-хеш) специфицированы в [DDL 02 §2.3 п. 6](./02-core-org-parties-pii-and-ledger-tables.md).)*
 
@@ -942,7 +965,7 @@ CREATE INDEX pay_fssp_log_person_month_idx ON pay_fssp_withholding_log (org_id, 
 --    (b) развёрнутое отражение актива 46.02 vs обязательства 62.02 строго по каждому договору без междоговорного зачёта (OPUS-Z8-02)!
 -- =============================================================================
 CREATE TABLE con_contract (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     contract_id                 TEXT COLLATE "C" NOT NULL,
     contractor_role             TEXT COLLATE "C" NOT NULL
@@ -974,7 +997,7 @@ CREATE OR REPLACE VIEW cns_contract_pbu2 WITH (security_invoker = true) AS SELEC
 -- 2. Акт КС-2 и Справка КС-3 cns_ks2_act (момент НДС 22% при подписанной приёмке accepted_net_minor + пропорциональный выпуск НЗП НУ, OPUS-Z8-03/05)
 -- =============================================================================
 CREATE TABLE cns_ks2_act (
-    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     pbu2_contract_id            TEXT COLLATE "C" NOT NULL,
     stage_id                    TEXT COLLATE "C" NOT NULL DEFAULT 'MAIN_STAGE',
@@ -1001,7 +1024,7 @@ CREATE TABLE cns_ks2_act (
 -- 3. Гарантийные удержания 62.ГУ / 60.ГУ (разделяет снижение цены УКД КВО 18, зачёт убытков без НДС и списание давности, OPUS-Z8-06)
 -- =============================================================================
 CREATE TABLE cns_retentions (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     ks2_act_id                  TEXT COLLATE "C" NOT NULL,
     subaccount_code             TEXT COLLATE "C" NOT NULL CHECK (subaccount_code IN ('62.ГУ', '60.ГУ')),
@@ -1021,7 +1044,7 @@ CREATE TABLE cns_retentions (
 --    забаланс 003 у подрядчика (0 выручки и 0 НДС!), возврат остатка, выкуп экономии и перерасход (OPUS-Z8-07)
 -- =============================================================================
 CREATE TABLE con_m15_transfer (
-    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     pbu2_contract_id            TEXT COLLATE "C" NOT NULL,
     accounting_side             TEXT COLLATE "C" NOT NULL
@@ -1049,7 +1072,7 @@ CREATE OR REPLACE VIEW cns_davalsky_m15 WITH (security_invoker = true) AS SELECT
 --    и Элиминации grp_vgo_elimination (асимметричный FX cut-off 000.IC_TRANSIT vs 91, частичный вычет ст. 170 и upstream NCI, OPUS-Z4-15..17)
 -- =============================================================================
 CREATE TABLE icmr_pair (
-    id                              TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                              TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                          TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT, -- Virtual Elimination_Entity!
     posting_period                  TEXT COLLATE "C" NOT NULL CHECK (posting_period ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
     ic_link_ulid                    TEXT COLLATE "C" NOT NULL,
@@ -1099,7 +1122,7 @@ CREATE TABLE grp_lot_group_cost (
 );
 
 CREATE TABLE grp_vgo_elimination (
-    id                              TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id                              TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                          TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     ic_pair_id                      TEXT COLLATE "C" NOT NULL,
     posting_period                  TEXT COLLATE "C" NOT NULL CHECK (posting_period ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),

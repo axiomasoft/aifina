@@ -1,10 +1,12 @@
 -- =============================================================================
--- AiFina 2.0 — Reference Migration 0004 (Drift 2.34 / SQLite 3.45+ STRICT WAL)
+-- AiFina 2.0 — Reference Migration 0004 (`aifina-store-sqlite`: rusqlite +
+-- sqlite3mc 2.7.1, SQLite >= 3.54 STRICT WAL; legacy filename retained for links)
 -- Byte-Exact Dialect Parity with PostgreSQL 19.0 (Traps T01..T14, ADR-005, ADR-072)
--- Includes STRICT & WITHOUT ROWID Tables, Multidimensional Period Locks,
--- Deferred Seal Dual-Balance (I1a + I1b), O(1) Red & Counter Storno Ceiling
--- (`fin_storno_ceiling`, I3), Sentinel-Free Bitemporal Non-Overlap, N-ary 76.АВ
--- Settlement Clearing, 6-Table 152-FZ PII Vault & WORM Append-Only Guards
+-- Includes STRICT & WITHOUT ROWID Tables, Prefixed ULID PKs (30..31 chars),
+-- Multidimensional Period Locks, Deferred Seal Dual-Balance (I1a + I1b),
+-- O(1) Red & Counter Storno Ceiling (`fin_storno_ceiling`, I3), Sentinel-Free
+-- Bitemporal Non-Overlap, N-ary 76.АВ Settlement Clearing, 6-Table 152-FZ
+-- PII Vault & WORM Append-Only Guards
 -- =============================================================================
 -- Mandatory Connection Prologue in Standalone / On-Prem SQLite (sqlite3mc 2.7.1):
 --   PRAGMA cipher = 'chacha20';
@@ -33,13 +35,15 @@ CREATE TABLE ref_currency (
     code                    TEXT    NOT NULL UNIQUE CHECK (length(code) = 3),
     numeric_code            TEXT    NOT NULL CHECK (length(numeric_code) = 3),
     minor_exponent          INTEGER NOT NULL CHECK (minor_exponent BETWEEN 0 AND 4),
-    rounding_mode_amount    TEXT    NOT NULL DEFAULT 'halfUp',
-    rounding_mode_price     TEXT    NOT NULL DEFAULT 'halfUp',
+    rounding_mode_amount    TEXT    NOT NULL
+        CHECK (rounding_mode_amount IN ('HALF_UP', 'HALF_EVEN', 'FLOOR', 'CEIL', 'WHOLE_UNIT_HALF_UP')),
+    rounding_mode_price     TEXT    NOT NULL
+        CHECK (rounding_mode_price IN ('HALF_UP', 'HALF_EVEN', 'FLOOR', 'CEIL', 'WHOLE_UNIT_HALF_UP')),
     created_at              INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE core_organization (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     created_at              INTEGER NOT NULL,
     name                    TEXT    NOT NULL,
     country_jurisdiction_id TEXT    NOT NULL,
@@ -85,7 +89,7 @@ CREATE TABLE tax_period_lock (
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE ref_direction (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     parent_id               TEXT,
     hierarchy_path          TEXT    NOT NULL,
@@ -100,7 +104,7 @@ CREATE TABLE ref_direction (
 ) STRICT;
 
 CREATE TABLE ref_article (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     name                    TEXT    NOT NULL,
     name_sort_key           TEXT    NOT NULL,
@@ -116,7 +120,7 @@ CREATE TABLE ref_article (
 ) STRICT;
 
 CREATE TABLE party_party (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     kind                    TEXT    NOT NULL
         CHECK (kind IN ('org', 'sole_proprietor', 'person', 'tax_authority', 'foreign_org', 'folder')),
@@ -135,7 +139,7 @@ CREATE TABLE party_party (
 ) STRICT;
 
 CREATE TABLE cat_contract (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     party_id                TEXT    NOT NULL,
     contract_kind           TEXT    NOT NULL
@@ -159,7 +163,7 @@ CREATE TABLE cat_contract (
 ) STRICT;
 
 CREATE TABLE sys_audit_record (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     created_at              INTEGER NOT NULL,
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     actor_kind              TEXT    NOT NULL,
@@ -182,7 +186,7 @@ CREATE INDEX sys_audit_org_created_idx ON sys_audit_record (org_id, created_at, 
 -- 2. Chart of Accounts & Bitemporal Tables (STRICT, Trap T10 & T11)
 -- -----------------------------------------------------------------------------
 CREATE TABLE fin_account (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     code                    TEXT    NOT NULL,
     book_scope              TEXT    NOT NULL DEFAULT 'RSBU'
@@ -193,7 +197,7 @@ CREATE TABLE fin_account (
 ) STRICT;
 
 CREATE TABLE fin_account_version (
-    id                          TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                          TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                      TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     account_id                  TEXT    NOT NULL,
     code                        TEXT    NOT NULL,
@@ -234,9 +238,9 @@ CREATE INDEX fin_account_version_active_idx
     WHERE superseded_by_id IS NULL;
 
 CREATE TABLE fa_asset_revision (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
-    asset_id                TEXT    NOT NULL CHECK (length(asset_id) = 26),
+    asset_id                TEXT    NOT NULL CHECK (length(asset_id) BETWEEN 30 AND 31),
     gross_cost_bu_minor     INTEGER NOT NULL CHECK (gross_cost_bu_minor >= 0),
     salvage_value_bu_minor  INTEGER NOT NULL DEFAULT 0 CHECK (salvage_value_bu_minor >= 0 AND salvage_value_bu_minor <= gross_cost_bu_minor),
     useful_life_months_bu   INTEGER NOT NULL CHECK (useful_life_months_bu > 0),
@@ -265,7 +269,7 @@ CREATE TABLE party_identifier_scheme (
 ) STRICT;
 
 CREATE TABLE party_identifier (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     party_id                TEXT    NOT NULL,
     scheme_id               TEXT    NOT NULL REFERENCES party_identifier_scheme (id),
@@ -292,7 +296,7 @@ CREATE INDEX party_identifier_active_idx
 -- 3. Universal Journal, BLAKE3 Dimensions, Corr Pairs & Storno Ceiling (T12)
 -- -----------------------------------------------------------------------------
 CREATE TABLE fin_dimension_set (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     canonical_blake3_hex    TEXT    NOT NULL CHECK (length(canonical_blake3_hex) = 64),
     dims_jcs                TEXT    NOT NULL CHECK (json_valid(dims_jcs) = 1),
@@ -306,7 +310,7 @@ CREATE TABLE fin_dimension_set_entry (
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     dimension_set_id        TEXT    NOT NULL,
     dim_type_code           TEXT    NOT NULL,
-    target_ulid             TEXT    NOT NULL CHECK (length(target_ulid) = 26),
+    target_ulid             TEXT    NOT NULL CHECK (length(target_ulid) BETWEEN 30 AND 31),
     PRIMARY KEY (org_id, dimension_set_id, dim_type_code),
     FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT
 ) STRICT, WITHOUT ROWID;
@@ -316,12 +320,12 @@ CREATE INDEX fin_dim_entry_reverse_lookup_idx
 
 -- Circular deferred FK (`T12`): `fin_journal_entry` MUST be matched by a `fin_entry_seal` row before COMMIT
 CREATE TABLE fin_journal_entry (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     seal_entry_id           TEXT    NOT NULL CHECK (seal_entry_id = id),
     book_code               TEXT    NOT NULL DEFAULT 'RSBU'
         CHECK (book_code IN ('RSBU', 'MGMT', 'MGMT_ELIM')),
-    posting_group_id        TEXT    NOT NULL CHECK (length(posting_group_id) = 26),
+    posting_group_id        TEXT    NOT NULL CHECK (length(posting_group_id) BETWEEN 30 AND 31),
     recon_bridge_code       TEXT    NOT NULL DEFAULT 'IDENTICAL'
         CHECK (recon_bridge_code IN (
             'IDENTICAL', 'VAT_EXTRACTION_BRIDGE', 'TIMING_ACCRUAL_DIFF',
@@ -399,7 +403,7 @@ CREATE TABLE fin_entry_seal (
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE fin_journal_line (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     entry_id                TEXT    NOT NULL,
     book_code               TEXT    NOT NULL CHECK (book_code IN ('RSBU', 'MGMT', 'MGMT_ELIM')),
@@ -540,7 +544,7 @@ CREATE TABLE rpt_rollup_corr_month (
 -- 4. Open Items (`76.АВ/76.ВА`), N-ary Clearing & 6-Table 152-FZ PII Vault (`STRICT`)
 -- -----------------------------------------------------------------------------
 CREATE TABLE fin_open_item (
-    id                          TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                          TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                      TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     book_code                   TEXT    NOT NULL DEFAULT 'RSBU' CHECK (book_code IN ('RSBU', 'MGMT')),
     item_kind                   TEXT    NOT NULL CHECK (item_kind IN (
@@ -591,7 +595,7 @@ CREATE INDEX fin_open_item_active_fifo_idx
     WHERE status = 'OPEN';
 
 CREATE TABLE fin_settlement_batch (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     book_code               TEXT    NOT NULL CHECK (book_code IN ('RSBU', 'MGMT')),
     batch_kind              TEXT    NOT NULL DEFAULT 'CLEARING'
@@ -611,7 +615,7 @@ CREATE TABLE fin_settlement_batch (
 ) STRICT;
 
 CREATE TABLE fin_settlement_leg (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     batch_id                TEXT    NOT NULL,
     leg_no                  INTEGER NOT NULL CHECK (leg_no BETWEEN 1 AND 1000),
@@ -650,7 +654,7 @@ JOIN fin_settlement_leg adv
   ON adv.org_id = b.org_id AND adv.batch_id = b.id AND adv.leg_role = 'CREDIT_SETTLEMENT';
 
 CREATE TABLE pii_vault_subject (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     party_id                TEXT,
     subject_category        TEXT    NOT NULL
@@ -680,7 +684,7 @@ CREATE TABLE pii_vault_subject (
 ) STRICT;
 
 CREATE TABLE pii_vault_retention_hold (
-    id                          TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                          TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                      TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     subject_id                  TEXT    NOT NULL,
     hold_basis                  TEXT    NOT NULL
@@ -697,7 +701,7 @@ CREATE TABLE pii_vault_retention_hold (
 ) STRICT;
 
 CREATE TABLE pii_vault_key (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     subject_id              TEXT    NOT NULL,
     key_slot                TEXT    NOT NULL CHECK (key_slot IN ('CORE_STATUTORY_DEK', 'OPT_OPERATIONAL_DEK')),
@@ -717,7 +721,7 @@ CREATE TABLE pii_vault_key (
 ) STRICT;
 
 CREATE TABLE pii_vault_cipher (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     subject_id              TEXT    NOT NULL,
     key_id                  TEXT    NOT NULL,
@@ -734,7 +738,7 @@ CREATE TABLE pii_vault_cipher (
 ) STRICT;
 
 CREATE TABLE pii_vault_blind_index (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     subject_id              TEXT    NOT NULL,
     field_kind              TEXT    NOT NULL
@@ -747,7 +751,7 @@ CREATE TABLE pii_vault_blind_index (
 ) STRICT;
 
 CREATE TABLE pii_vault_destruction_act (
-    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     act_number              TEXT    NOT NULL,
     subject_id              TEXT    NOT NULL,

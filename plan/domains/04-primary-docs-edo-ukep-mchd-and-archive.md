@@ -1,53 +1,55 @@
 # Домен 04: Первичные документы РФ 2026+, ЮЗЭДО, ГОСТ УКЭП, МЧД 003, OCR/Анти-BEC и архив 402-ФЗ
 
+> **Архитектурный фундамент 2.0:** [00-ARCHITECTURE-OVERRIDE.md](../00-ARCHITECTURE-OVERRIDE.md), [01-rust-erp-sdk-structure-naming-and-pins.md](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md).
 > **Кластер решений:** `ADR-033 .. ADR-037` (см. [05-edo-ukep-archive-and-bank-treasury.md](../decisions/05-edo-ukep-archive-and-bank-treasury.md), [01-platform-stack-rust-and-3-contours.md](../decisions/01-platform-stack-rust-and-3-contours.md), [DECISIONS.md](../DECISIONS.md))
 > **Связанные спецификации:** [S01-database-schema-parity-and-rls-matrix.md](../specs/S01-database-schema-parity-and-rls-matrix.md), [03-tax-fsbu-ens-bank-and-edo-tables.md](../specs/ddl/03-tax-fsbu-ens-bank-and-edo-tables.md), [03-bank-sbp-acquiring-edo-upd503-and-1c-migration.md](../specs/flows/03-bank-sbp-acquiring-edo-upd503-and-1c-migration.md), [03-atcp-v2-axioma-ir-and-tks-edo-ports.md](../specs/contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md), [01-abilities-roles-and-active-persona-matrix.md](../specs/access/01-abilities-roles-and-active-persona-matrix.md), [01-formal-accounting-and-tax-invariants.md](../specs/safety/01-formal-accounting-and-tax-invariants.md), [02-statutory-golden-vectors-and-xsd-ks-harness.md](../specs/safety/02-statutory-golden-vectors-and-xsd-ks-harness.md)
 > **Закрываемые развилки и коллизии:** `DF-02`, `DF-10`, `DF-11`, `DF-14`, `C-01`, `C-14`, `C-16`, `C-18`.
 
 ---
 
-## 1. Владение модулей, архитектура 3 контуров и модель данных домена
+## 1. Владение крейтов, архитектура 3 контуров и модель данных домена
 
-### 1.1. Границы ответственности пакетов (`axioma_docs`, `axioma_edo`, `aifina-rs`, `Vaulter`, `KnowKit`/`AgentHub`)
+### 1.1. Границы ответственности (`aifina-docs`, `aifina-assets`, `packs/ru`, `CryptoProvider`, `aifina-parser-sandbox`, `Vaulter`)
 
-Подсистема первичных учётных документов РФ 2026+, мультиоператорного юридически значимого электронного документооборота (ЮЗЭДО), квалифицированной электронной подписи ГОСТ, машиночитаемых доверенностей МЧД `003`, потокового распознавания сканов и архива 402-ФЗ построена на строгом разделении доменного учёта в Dart (`^3.13.0`) и детерминированных системных крейтов `crates/aifina-rs/` (`ADR-001`, `ADR-002`):
+Подсистема первичных учётных документов РФ 2026+, мультиоператорного юридически значимого электронного документооборота (ЮЗЭДО), квалифицированной электронной подписи ГОСТ, машиночитаемых доверенностей МЧД `003`, потокового распознавания сканов и архива 402-ФЗ построена в **Unified Rust Core** (`Edition 2024`, `rustc >= 1.99.1`, `#![forbid(unsafe_code)]` в доменных крейтах, принцип **Reuse First**: `0` самописных крипто-велосипедов, `0` самописных XSD/ZIP64-движков, `0%` серверного Dart):
 
-| Контур / Пакет | Статус | Зона владения и живые точки интеграции |
+| Контур / Крейт / Пакет | Слой DAG AiFina 2.0 | Зона владения и живые точки интеграции |
 |---|---|---|
-| `packages/axioma_docs` (`modules/sales-purchases-edo`: слой первички и архива) | `[NEW]` | Каноническая модель 17 видов первичных документов РФ, паттерн `Recorder` с тремя датами ФСБУ 27/2021 (`document_date`, `economic_date`, `posted_at`), правило стыка кварталов НДС, контроль прослеживаемости РНПТ и маркировки Честный ЗНАК, детерминированные пост-фильтры OCR (`ArithmeticIntegrityChecker`, `AntiFraudEngine`, `SupplierItemMatcher`, `DedupEngine`), `RetentionPolicyCalculator`, суррогатный `PII Vault` (152-ФЗ) и автоответчик по ст. 93 НК РФ `TaxDemandResponder`. |
-| `packages/axioma_edo` (`modules/sales-purchases-edo`: слой ЮЗЭДО, УКЭП и МЧД) | `[NEW]` | Адаптеры мультиоператорного шлюза `DiadocAdapter` (v3/v4/v8), `SabyAdapter` (JSON-RPC 2.0 с 4-компонентным курсором), `EpdAdapter` (ГИС ЭПД ЭТрН `Т1–Т6`) и `OfflinePackageEdoAdapter` (Air-Gap ZIP); политика переходных окон ФНС (`2026-01-01` и `2027-01-11`), клиентские реализации `GostSignerPort` (Web MV3 / Desktop FFI PKCS#11 / Mobile NFC / Госключ / Cloud DSS) и 7-шаговый `MchdValidatorService`. |
-| `packages/aifina_ports` (`DocumentRenderPort`, `EdoProviderPort`, `GostSignerPort`, `CadesEnhancerPort`, `FileCustodyPort`, `OcrPort`, `TabularParserPort`, `EgressPort`) | `[NEW]` | Чистые доменные контракты без платформенных зависимостей (`0` `dart:ffi` и `0` `if (isCloud)` внутри бизнес-правил), обеспечивающие 100% расчётный паритет между `Cloud SaaS`, `Local Server On-Prem` и `Standalone Desktop` (`sqlite3mc 2.7.1`). |
-| `crates/aifina-render` (`Rust 1.99.1`, Edition 2024) | `[NEW]` | Библиотечный компилятор `Typst 0.15.1` (`AifinaTypstWorld` в RAM со шрифтами и шаблонами `.typ` из `.atcp`, профили `PDF/A-2u` и гибридный `PDF/A-3u` со вложенным XML, барьер `RenderSignaturePolicyGuard`, генератор векторных QR ГОСТ `ST00012` / СБП / `PDF417`, нормализатор 8-bit grayscale сканов `<= 60 МБ` для ИФНС) + однопроходный потоковый упаковщик `StreamingOoxmlWriter` (ZIP64 `.xlsx` в `1.58 MiB` RAM `O(1)`). |
-| `crates/aifina-xml-xsd` (`Rust 1.99.1`, Edition 2024) | `[NEW]` | Детерминированная сериализация и XSD-валидация форматов ФНС в кодировке `windows-1251` (`quick-xml = "0.37"` + `encoding_rs = "0.8"`): УПД `5.03` со строкой `5б`, УКД `5.02` / `5.01`, Счёт `5.01`, ЭТрН `Т1–Т6`, Универсальные сообщения `1999..4003`, МЧД `003` (`EMCHD_1`), опись `ON_DOCNPNO 5.03` и транспортный контейнер КНД `1184076`; безопасный разбор прайсов/накладных `.xlsx/.xls/.xlsb` на `calamine = "=0.26.1"`. |
-| `crates/aifina-crypto-gost` (`Rust 1.99.1`, Edition 2024) | `[NEW]` | Реализация и обвязка ГОСТ Р 34.10-2012 (256/512 бит) и ГОСТ Р 34.11-2012 («Стрибог», OID ТК26 по RFC 9215), серверное доусиление `CadesEnhancerService` (`CAdES-BES -> CAdES-X Long Type 1`), плановая архивная перештамповка `ArchivalRestamperJob` (`CAdES-X Long Type 1 -> CAdES-A`), криптопроверка `EMCHD_1.xml` и локальный мост к `PKCS#11` (`librtpkcs11ecp` / КриптоПро CSP) + демон `aifina-crypto-bridge`. |
-| `packages/vaulter` (`76` таблиц `v_*`) | `[EXISTING SDK]` + `[UPSTREAM PR]` | Контентно-адресуемое хранилище CAS с шифрованием чанков `XChaCha20-Poly1305`, потоковым антивирусом ClamAV `>= 1.5.5`, неизменяемой записью S3 `If-None-Match: "*"` и сервисом **WORM Legal Hold `NodeDeletionGuard`**, возвращающим `HTTP 423 Locked` на любую попытку удаления до истечения `retention_until` (в On-Prem и Standalone — зеркальные адаптеры CAS с триггером БД `BEFORE DELETE`). |
-| `packages/knowkit` + `packages/agenthub` + `packages/proxyma` | `[EXISTING SDK]` + `[UPSTREAM PR]` | В `knowkit` (`64` таблицы): конвейер `Docling` (`docling-layout-heron` + `TableFormer ACCURATE`) + `Tesseract 5 RU/EN` + векторный индекс номенклатуры `pgvector` (расширяется фильтром скрытых PDF-спанов и HSV-фильтром синих печатей). В `agenthub`: изолированная песочница `bwrap --unshare-net --tmpfs /run` и маршрутизация VLM-моделей. В `proxyma`: ГОСТ TLS/mTLS, GCRA и SSRF IP-pinning к шлюзам Диадока, СБИС, ГИС ЭПД, ГИС МТ и ЦПРР ФНС. |
-| `packages/erp-sdk` (`axioma_data`, `axioma_finance`, `axioma_tax`, `axioma_regcontent`, `axioma_authz`, `axioma_mcp`, `axioma_agentools`) | `[EXISTING SDK]` | Живые таблицы `doc_document`, `doc_line`, `doc_draft_entry`, `doc_attachment`, `party_party`, `party_identifier` (`edo.participant_id`), `fin_journal_entry` / `fin_journal_line`, `VatCalculator`, пакеты `.atcp` (`ContentPackService`), аудит чтения ПДн `authz_read_audit`, воркеры `DurableJobStorage` (`sync_authority`) и двухшаговое утверждение `ConfirmationPackage` / `ConfirmationService`. |
+| `crates/aifina-docs` (`#![forbid(unsafe_code)]`) | Уровень 5 Core SDK | Каноническая модель 17 видов первичных документов, паттерн `Recorder` с тремя датами ФСБУ 27/2021 (`document_date`, `economic_date`, `posted_at`), правило стыка кварталов НДС, контроль прослеживаемости РНПТ и маркировки Честный ЗНАК, детерминированные пост-фильтры OCR (`ArithmeticIntegrityChecker` на `i128` `10^11`, `AntiFraudEngine`, `SupplierItemMatcher`, `DedupEngine`), `RetentionPolicyCalculator` и автоответчик по ст. 93 НК РФ `TaxDemandResponder`. |
+| `crates/aifina-assets` + `crates/aifina-org` | Уровни 4 и 2 Core SDK | В `aifina-assets`: событийные триггеры удержания ОС/НМА (`FIXED_ASSET_5Y_POST_EXIT`, `open_ended_until_event` для архива 402-ФЗ). В `aifina-org`: 6-табличный суррогатный `PII Vault` (152-ФЗ Crypto-Shredding). |
+| `packs/ru/connector/edo/` | Уровень 8 Country Pack (`packs/ru`) | Адаптеры мультиоператорного шлюза `DiadocAdapter` (v3/v4/v8), `SabyAdapter` (JSON-RPC 2.0 с 4-компонентным курсором), `EpdAdapter` (ГИС ЭПД ЭТрН `Т1–Т6`) и `OfflinePackageEdoAdapter` (Air-Gap ZIP); политика переходных окон ФНС (`2026-01-01` и `2027-01-11`), компактный парсер **`mchd_003` (`<= 250 LOC` поверх `quick-xml >= 0.41` + `libxml2`)** и 7-шаговый `MchdValidatorService`. |
+| `crates/aifina-ports` (`DocumentRenderPort`, `EdoProviderPort`, `GostSignerPort`, `CryptoProvider`, `XsdValidator`, `FileCustodyPort`, `OcrPort`, `TabularParserPort`, `EgressPort`) | Уровень 1 (`0` `axum`/`sqlx`/`rusqlite`/`tokio`) | Чистые Rust-трейты, обеспечивающие 100% паритет между `Cloud SaaS`, `On-Prem Server` и `Standalone Desktop / Mobile` (`sqlite3mc 2.7.1`, SQLite `>= 3.54`). Все внешние юридические отправки и подписание УКЭП требуют **`&HumanActorProof`**. |
+| `crates/aifina-render` (Reuse First) | Слой 1 Инфраструктура | Библиотечный компилятор **`Typst 0.15.1`** (`AifinaTypstWorld` в RAM со шрифтами и шаблонами `.typ` из `.atcp`, профили `PDF/A-2u` и гибридный `PDF/A-3u` + `~100 LOC` XMP-патчер через **`lopdf >= 0.35`** + гейт **`veraPDF`**, `RenderSignaturePolicyGuard`, QR ГОСТ `ST00012` / СБП / `PDF417`, нормализатор 8-bit grayscale сканов `<= 60 МБ`) + **`rust_xlsxwriter >= 0.105.0`** (`~100 LOC`, `constant_memory`, `TMPDIR` на диск, барьер `10^15-1` + экранирование формул `=+-@`; **0 самописного `xlsx_zip64_stream.rs`**). |
+| `crates/aifina-xml-xsd` + `crates/aifina-parser-sandbox` (Reuse First) | Слой 1 Инфраструктура | Тонкая обёртка **`<= 200 LOC` над `libxml2`** (`XML_PARSE_NONET`, **запрет `NOENT`/`DTDLOAD`/`<!DOCTYPE>`**, `encoding_rs 0.8` `windows-1251 <-> UTF-8`) + **`quick-xml >= 0.41.0`** + shadow CI дифф-тест на **`uppsala >= 0.12.1`** + **`calamine >= 0.39.0`** (`128 MiB` / `500k` ячеек), строго изолированные в **`aifina-parser-sandbox`** (`bwrap` / `sandbox-exec` / Win `JobObject`). Валидирует УПД `5.03` со строкой `5б`, УКД `5.02`/`5.01`, Счёт `5.01`, ЭТрН `Т1–Т6`, УС `1999..4003`, МЧД `003`, опись `ON_DOCNPNO 5.03` и КНД `1184076`. |
+| `crates/aifina-crypto-gost` (Reuse First — `0` `gost_verify.rs`/`cades_enhancer.rs`/`gost3410`) | Слой 1 Инфраструктура | Унифицированный **`CryptoProvider`**: сертифицированные СКЗИ в 63-ФЗ проде (**КриптоПро `libcades`/DSS** + **`cryptoki >= 0.12.1`** в сохранённом `pkcs11_bridge.rs`), **RustCrypto** (`cms >= 0.2.3`, `x509-cert >= 0.3.1`, `der >= 0.8.3`, `streebog >= 0.11`) для инспекции CMS/X.509, **OpenSSL 3.5 LTS + `gost-provider v3.0.5`** в CI превью, живой **cross-test `CAdES-A` с `CryptCP 5.0`**, плановая перештамповка `ArchivalRestamperJob` (`CAdES-X Long Type 1 -> CAdES-A`) и локальный мост `aifina-crypto-bridge`. |
+| `Vaulter` CAS (`FileCustodyPort`) | Слой хранения CAS | Контентно-адресуемое хранилище CAS с шифрованием чанков `XChaCha20-Poly1305`, потоковым антивирусом ClamAV `>= 1.5.5`, неизменяемой записью S3 `If-None-Match: "*"` и сервисом **WORM Legal Hold `NodeDeletionGuard`**, возвращающим `HTTP 423 Locked` на любую попытку удаления до истечения `retention_until` (в On-Prem и Standalone — `LocalVaultCasAdapter` в `aifina-store-sqlite` с триггером `BEFORE DELETE`). |
+| `KnowKit` + `AgentHub` + `Proxyma` | Инфра OCR / Egress | В `KnowKit`: конвейер `Docling` (`docling-layout-heron` + `TableFormer ACCURATE`) + `Tesseract 5 RU/EN` + векторный индекс `pgvector` + фильтр скрытых PDF-спанов + HSV-фильтр синих печатей. В `AgentHub`: маршрутизация VLM (`tools = []`). В `Proxyma`: ГОСТ TLS/mTLS, GCRA и SSRF IP-pinning к шлюзам Диадока, СБИС, ГИС ЭПД, ГИС МТ и ЦПРР ФНС. |
+| `crates/aifina-ledger`, `aifina-tax`, `aifina-authz`, `aifina-api`, `aifina-store-pg/sqlite` | Слои 0–3 Core SDK | Таблицы `doc_document`, `doc_line`, `doc_draft_entry`, `doc_attachment`, `party_party`, `party_identifier` (`edo.participant_id`), `fin_journal_entry` / `fin_journal_line`, `aifina-tax` + `ru.atcp`, `authz_read_audit`, `SpotlightingEncoder`, `FrozenPlanBounds`, `Outbox` и двухшаговое утверждение `ConfirmationPackage`. |
 
 ```mermaid
 flowchart TB
     subgraph Inputs["Входящие и исходящие каналы первички"]
         Edo["Операторы ЮЗЭДО (Диадок v8, СБИС 4-tuple, ГИС ЭПД, Роуминг)"]
         Ocr["Сканы PDF / Фото / XLSX (Почта, Мессенджеры, Мобильное приложение)"]
-        Eco["Швы экосистемы: FlexCRM (aifina.deal.invoices) и Billium"]
+        Eco["Швы экосистемы: aifina-bridges (FlexCRM aifina.deal.invoices, Billium)"]
     end
 
-    subgraph DomainDart["packages/axioma_docs + packages/axioma_edo (Dart ^3.13.0)"]
-        Hdr["Каноническое ядро doc_primary_* (3 даты ФСБУ 27/2021, N 26.11, int64 копейки)"]
-        Guard["Post-OCR Verifiers: BigInt 10^11 + AntiFraud BEC + DedupEngine"]
-        Mchd["7-шаговый MchdValidatorService (ЦПРР 3-tuple, TTL=0 для ACTIVE)"]
-        Arc["RetentionPolicyCalculator (5-75 лет) + PII Vault 152-ФЗ + TaxDemandResponder"]
+    subgraph DomainRust["crates/aifina-docs + aifina-assets + packs/ru/connector/edo/ (Rust Edition 2024)"]
+        Hdr["Каноническое ядро doc_primary_* (3 даты ФСБУ 27/2021, QtyScaled11 i128, i64 minor)"]
+        Guard["Post-OCR Verifiers: i128 10^11 + AntiFraud BEC + DedupEngine"]
+        Mchd["mchd_003 (<=250 LOC) + 7-шаговый MchdValidatorService (ЦПРР 3-tuple, TTL=0 ACTIVE)"]
+        Arc["RetentionPolicyCalculator (5-75 лет, aifina-assets) + PII Vault (aifina-org) + TaxDemandResponder"]
     end
 
-    subgraph RustCrates["crates/aifina-rs (FFI в Desktop/On-Prem | Axum Sidecar bwrap в Cloud)"]
-        RXml["aifina-xml-xsd (windows-1251: УПД 5.03 стр. 5б, УКД 5.02, УС 1999..4003, ON_DOCNPNO 5.03)"]
-        RRnd["aifina-render (Typst 0.15.1 PDF/A-2u и PDF/A-3u + O(1) ZIP64 XLSX)"]
-        RGost["aifina-crypto-gost (CAdES-BES -> CAdES-X Long Type 1 -> CAdES-A)"]
+    subgraph InfraRust["Reuse First Rust Infrastructure + aifina-parser-sandbox"]
+        RXml["aifina-xml-xsd: libxml2 <=200 LOC + quick-xml >=0.41 + calamine >=0.39 (shadow uppsala)"]
+        RRnd["aifina-render: Typst 0.15.1 PDF/A-2u/3u (+ lopdf XMP + veraPDF) + rust_xlsxwriter >=0.105"]
+        RGost["aifina-crypto-gost: CryptoProvider (libcades/DSS + cryptoki >=0.12.1 + CryptCP 5.0 CAdES-A)"]
     end
 
     subgraph Storage["Хранение и Учётные книги"]
-        Vault["Vaulter CAS (XChaCha20-Poly1305 + WORM HTTP 423 Legal Hold)"]
-        Ledger["axioma_finance (fin_journal_entry) + axioma_tax (Книги НДС гр. 11а / КУДиР)"]
+        Vault["Vaulter CAS / LocalVaultCasAdapter (XChaCha20-Poly1305 + WORM HTTP 423 Legal Hold)"]
+        Ledger["aifina-ledger (fin_journal_entry) + aifina-tax / packs/ru (Книги НДС гр. 11а / КУДиР)"]
     end
 
     Edo --> Mchd & RXml
@@ -60,103 +62,60 @@ flowchart TB
     RGost --> Vault
 ```
 
-### 1.2. Контракты доменных портов (`packages/aifina_ports`)
+### 1.2. Контракты доменных портов (`crates/aifina-ports`)
 
-```dart
-enum GostKeySource {
-  webCadesPlugin, webLocalBridge, desktopPkcs11, desktopCsp,
-  mobileRutokenNfc, mobileGoskey, cloudDss,
+```rust
+// crates/aifina-ports/src/{crypto,edo,render}.rs  (#![forbid(unsafe_code)])
+pub enum GostKeySource {
+    WebCadesPlugin, WebLocalBridge, DesktopPkcs11, DesktopCsp,
+    MobileRutokenNfc, MobileGoskey, CloudDss,
 }
-enum UniversalMsgCode {
-  receipt1999, poaQuery2007, clarification2999, rejection3999, info4002, structured4003,
+pub enum UniversalMsgCode {
+    Receipt1999, PoaQuery2007, Clarification2999, Rejection3999, Info4002, Structured4003,
 }
-enum SignatureStampMode { none, facsimileAllowedOnlyNonTax, blueEsigStamp }
+pub enum SignatureStampMode { None, FacsimileAllowedOnlyNonTax, BlueEsigStamp }
 
-abstract interface class GostSignerPort {
-  Future<List<SignerCertificateInfo>> listQualifiedCertificates();
-  Future<Uint8List> signDetachedBes({
-    required String operationId,
-    required Uint8List exactContentBytes, // байты windows-1251 XML или PDF/A без перекодирования
-    required String certId,
-    required GostKeySource source,
-    required HumanActorProof humanActorProof,
-  });
+pub trait CryptoProvider: Send + Sync {
+    fn list_qualified_certificates(&self) -> Result<Vec<SignerCertificateInfo>, ProblemDetails>;
+    fn sign_detached(&self, req: SignRequest, proof: &HumanActorProof) -> Result<CmsSignature, ProblemDetails>;
+    fn verify_detached(&self, payload: &[u8], sig: &CmsSignature) -> Result<VerificationReport, ProblemDetails>;
+    fn enhance_cades(&self, sig: &CmsSignature, target: CadesLevel) -> Result<CmsSignature, ProblemDetails>;
+    fn inspect_cms_metadata(&self, sig: &CmsSignature) -> Result<CmsMetadata, ProblemDetails>; // RustCrypto cms + x509-cert
 }
 
-abstract interface class CadesEnhancerPort {
-  Future<EnhancedCmsResult> enhanceBesToXLongType1({
-    required Uint8List exactContentBytes,
-    required Uint8List detachedBesCms,
-    MchdThreeTupleRef? mchdRef, // (mchdGuid, issuerInn, representativeInn)
-    required String expectedOrgInn,
-    required String requiredEsnsiCode,
-    required int documentAmountKopecks,
-  });
-  Future<Uint8List> appendArchiveTimestampCadesA({
-    required Uint8List currentXlt1OrCadesA,
-    required Uint8List exactContentBytes,
-  });
+pub trait EdoProviderPort: Send + Sync {
+    fn check_counterparty_routing(
+        &self, box_id: &str, counterparty_inn: &str, counterparty_kpp: Option<&str>,
+    ) -> BoxFuture<'_, Result<PreflightRoutingStatus, ProblemDetails>>;
+    fn send_signed_upd(
+        &self, req: SendSignedUpdRequest, proof: &HumanActorProof,
+    ) -> BoxFuture<'_, Result<EdoEnvelopeReceipt, ProblemDetails>>;
+    fn send_buyer_title(
+        &self, req: SendBuyerTitleRequest, proof: &HumanActorProof,
+    ) -> BoxFuture<'_, Result<EdoPatchReceipt, ProblemDetails>>;
+    fn send_universal_message(
+        &self, req: SendUniversalMsgRequest,
+    ) -> BoxFuture<'_, Result<EdoPatchReceipt, ProblemDetails>>;
+    fn poll_events(
+        &self, box_id: &str, cursor_jcs: &str, page_size: u16,
+    ) -> BoxFuture<'_, Result<EdoEventBatch, ProblemDetails>>;
 }
 
-abstract interface class EdoProviderPort {
-  Future<PreflightRoutingStatus> checkCounterpartyRouting({
-    required String boxId,
-    required String counterpartyInn,
-    String? counterpartyKpp,
-  });
-  Future<EdoEnvelopeReceipt> sendSellerTitle({
-    required String idempotencyUlid,
-    required String fromBoxId,
-    required String toParticipantId,
-    required String xmlFileName,
-    required Uint8List windows1251Xml,
-    required Uint8List cadesXLongSig,
-    MchdThreeTupleRef? mchdRef,
-  });
-  Future<EdoPatchReceipt> sendBuyerTitle({
-    required String idempotencyUlid,
-    required String boxId,
-    required String externalMessageId,
-    required String parentEntityId,
-    required String xmlFileName,
-    required Uint8List buyerWindows1251Xml,
-    required Uint8List cadesXLongSig,
-    MchdThreeTupleRef? mchdRef,
-    DiscrepancyAttachment? torg2Act,
-  });
-  Future<EdoPatchReceipt> sendUniversalMessage({
-    required String idempotencyUlid,
-    required String boxId,
-    required String externalMessageId,
-    required String parentEntityId,
-    required UniversalMsgCode code,
-    String? textPayload,
-  });
-  Future<EdoEventBatch> pollEvents({
-    required String boxId,
-    required Map<String, Object?> cursorState,
-    int pageSize = 50,
-  });
-}
-
-abstract interface class DocumentRenderPort {
-  Future<RenderedPdfArtifact> renderPdf({
-    required String atcpTemplateId,
-    required Map<String, Object?> canonicalInputsJson,
-    required SignatureStampMode stampMode,
-  });
-  Stream<Uint8List> streamXlsx({
-    required XlsxWorkbookSpec workbookSpec,
-    required Stream<List<XlsxCellValue>> rowsStream,
-  });
+pub trait DocumentRenderPort: Send + Sync {
+    fn render_pdf(
+        &self, atcp_template_id: &str, canonical_inputs_jcs: &str, stamp_mode: SignatureStampMode,
+    ) -> Result<RenderedPdfArtifact, ProblemDetails>; // Typst 0.15.1 + lopdf XMP + veraPDF
+    fn write_xlsx_stream(
+        &self, spec: &XlsxWorkbookSpec, rows: &mut dyn Iterator<Item = Vec<XlsxCellValue>>,
+    ) -> Result<Vec<u8>, ProblemDetails>; // rust_xlsxwriter >= 0.105 constant_memory
 }
 ```
 
-### 1.3. Каталог таблиц домена (`SchemaModule('doc_edo')` и `SchemaModule('pii_vault')`)
+### 1.3. Каталог таблиц домена (`aifina-docs`, `packs/ru`, `aifina-org` PII Vault)
 
-Все таблицы следуют стандарту `ADR-004` и [00-conventions-types-triggers-and-rls-templates.md](../specs/ddl/00-conventions-types-triggers-and-rls-templates.md): первичные и внутренние внешние ключи — **26-символьные строки Crockford Base32 ULID** (`TEXT COLLATE "C" NOT NULL` в PostgreSQL 19.0 / `TEXT NOT NULL` в SQLite 3 WAL), тенантный столбец `org_id TEXT COLLATE "C" NOT NULL REFERENCES core_organization(id)` защищён `FORCE ROW LEVEL SECURITY` (`current_setting('axioma.org_id', true)`), денежные суммы — строго `BIGINT` копеек, а количества и цены табличной части — целые числа масштаба **`10^11`** (`NUMERIC(28,0)` в PG 19 / строковый `BigInt` в SQLite, покрывающий формат ФНС `N(26.11)` без переполнения `int64` при промежуточном произведении `10^22`). Полный DDL приведён в [03-tax-fsbu-ens-bank-and-edo-tables.md](../specs/ddl/03-tax-fsbu-ens-bank-and-edo-tables.md).
+Все таблицы следуют стандарту `DDL 00` ([00-conventions-types-triggers-and-rls-templates.md](../specs/ddl/00-conventions-types-triggers-and-rls-templates.md)) и [v2/01](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md): первичные и внутренние внешние ключи — **Префиксные ULID** (`doc_01J...`, `org_01J...`, `pty_01J...`, `jrn_01J...`, `ast_01J...`, шаблон `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, `TEXT COLLATE "C" NOT NULL` в PostgreSQL 19 / `TEXT NOT NULL` с `length(id) BETWEEN 30 AND 31` в SQLite `>= 3.54` `STRICT` + `WAL`), тенантный столбец `org_id TEXT COLLATE "C" NOT NULL REFERENCES core_organization(id)` защищён **Paired `FORCE ROW LEVEL SECURITY`** (`axioma_app` + `axioma_ledger_guard`, 8-GUC), денежные суммы — строго `i64` копеек (на проводе `{"currency":"RUB","minor":"..."}`), а количества и цены табличной части — `QtyScaled11` (`i128` масштаба **`10^11`**, `NUMERIC(28,0)` в PG 19 / десятичная строка в SQLite и на проводе, покрывающая формат ФНС `N(26.11)` без переполнения `i64` при промежуточном произведении `10^22`). Полный DDL приведён в [03-tax-fsbu-ens-bank-and-edo-tables.md](../specs/ddl/03-tax-fsbu-ens-bank-and-edo-tables.md).
 
-| Таблица | Ключевые колонки и инварианты | Назначение и связь с `erp-sdk` |
+| Таблица | Ключевые колонки и инварианты | Назначение и связь с Core SDK |
 |---|---|---|
 | `doc_primary_header` | `id`, `org_id`, `doc_document_id` (FK `doc_document`), `direction`, `doc_kind` (17 типов), `upd_status` (`1`, `2`), `fns_function`, `fns_format_version` (`5.03`, `5.02`, `5.01`), `document_date`, `title_transfer_date`, `physical_receipt_date`, `sf_received_at`, `buyer_consent_at`, `economic_date`, `posted_at`, `party_id` (FK `party_party`), `total_net_kopecks`, `total_vat_kopecks`, `total_gross_kopecks` (`CHECK net + vat = gross`), `buyer_accept_code` (`1..3`), `deal_fingerprint`, `journal_entry_id`, `retention_category`, `retention_until`, `litigation_hold` | Единый заголовок первичных документов с 4 датами стыка кварталов (ФСБУ 27/2021 + ст. 167/172 НК РФ) и горизонтом архивного удержания. |
 | `doc_primary_line` | `id`, `org_id`, `doc_id`, `line_no`, `okei_code`, `qty_scaled_11`, `price_scaled_11`, `before_qty_scaled_11`, `before_price_scaled_11`, `net_kopecks`, `vat_rate_code` (`22%`, `20%`, `10%`, `7%`, `5%`, `0%`, `22/122`, `10/110`, `7/107`, `5/105`, `NONE`), `vat_kopecks`, `gross_kopecks`, `vat_treatment` (`DEDUCTIBLE`, `INCLUDED_IN_COST`, `PROPORTIONAL`, `NOT_APPLICABLE`), `gl_account_code`, `kkt_receipt_meta`, `ocr_bbox_json` | Строки ТМЦ/работ/услуг с точной целочисленной арифметикой `10^11`, авторежимом НДС для УСН 5%/7% и координатами подсветки на скане. |
@@ -223,13 +182,13 @@ abstract interface class DocumentRenderPort {
    - У **Продавца** при отгрузке `2026-03-30` обязанность начислить НДС 22% по п. 1 ст. 167 НК РФ фиксируется строго в **I квартале** (Книга продаж Q1; если `title_transfer_date = 2026-04-03`, `30.03` формируются `Дт 45 Кт 41` и `Дт 76.ОТ Кт 68.02`, а выручка `Дт 62.01 Кт 90.01` признаётся `03.04`). По УКД на уменьшение вычет продавца (п. 10 ст. 172 НК РФ) открывается строго не ранее `buyer_consent_at`.
    - У **Покупателя**: при переходе права собственности в момент отгрузки `30.03` (`title_transfer_date = 2026-03-30`) оприходуются товары в пути **`Дт 41.ТП Кт 60.01`** (`03.04` — перевод `Дт 41.01 Кт 41.ТП`); если же принятие на учёт относится ко II кварталу (`title_transfer_date >= 2026-04-01` и `physical_receipt_date = 2026-04-03`), перенос вычета НДС в I квартал **заблокирован**, а правило абз. 2 п. 1.1 ст. 172 НК РФ разрешает вычет за Q1 только при принятии на учёт (`41.ТП`/`41.01`) до `31 марта` **и** получении электронного УПД у оператора ЭДО **`sf_received_at <= 25 апреля`**.
 
-### 2.2. Печатные формы `Typst 0.15.1` (`PDF/A-2u`, гибридный `PDF/A-3u`) и потоковый ZIP64 `.xlsx` в `aifina-render`
+### 2.2. Печатные формы `Typst 0.15.1` (`PDF/A-2u`, гибридный `PDF/A-3u` + `lopdf` XMP + `veraPDF`) и потоковый `.xlsx` (`rust_xlsxwriter >= 0.105`) в `aifina-render`
 
-Отказ от коммерческого Syncfusion (`D43`) и тяжёлых демонов LibreOffice / Chromium реализован нативным крейтом `crates/aifina-rs/crates/aifina-render` (`ADR-007`):
-- **Герметичный компилятор `Typst 0.15.1` (`SLA < 30 мс p99`):** виртуальное окружение `AifinaTypstWorld` работает целиком в RAM (`PackagePolicy::deny_all()`, `ignore_system_fonts = true`, `0` обращений к ФС и сети). Версионированные шаблоны (`upd_503_pp26.typ`, `ukd_502.typ`, `invoice_qr.typ`, `torg12.typ`, `act.typ`, `ks2_ks3.typ`, `ko1_ko2_ko4.typ`, `ao1.typ`, `kudir_816.typ`, `bfo_fsbu4_2023.typ`) и метрически совместимые кириллические шрифты (`PT Sans`, `PT Serif`, `Liberation Sans`, `JetBrains Mono`) загружаются из подписанного TUF-пакета `.atcp`, а предрассчитанные из `int64` суммы передаются через `sys.inputs` с побайтовым детерминизмом `BLAKE3`.
-- **Два архивных стандарта ISO 19005 (`PDF/A-2u` и гибридный `PDF/A-3u`):** бумажные и внутренние отчёты компилируются в `PDF/A-2u` (полное встраивание глифов и таблиц ToUnicode). Для визуализации документов ЮЗЭДО и гибридных договоров (Приказ ФНС № ЕД-7-26/236@) выпускается контейнер **`PDF/A-3u`**, внутрь которого вызовом `#pdf.attach("ON_NSCHFDOPPR_....xml", mime-type: "application/xml", relationship: "source")` вшиваются точный исходный XML `windows-1251` и откреплённые подписи `.sig`.
-- **Барьер `RenderSignaturePolicyGuard`:** режим `FacsimileAllowed` разрешён исключительно для коммерческого `INVOICE`, а на всех первичных, кассовых и налоговых формах (ст. 169 НК РФ, ст. 9 402-ФЗ) факсимиле физически заблокировано — рендерится синий штамп визуализации `BlueEsigStamp` с серийным номером УКЭП, временем штампа TSP и 36-символьным GUID **МЧД `003`**.
-- **Однопроходный потоковый генератор `StreamingOoxmlWriter` (`ZIP64 .xlsx`, `1.58 MiB` RAM `O(1)`):** выгружает реестры документов, Книги покупок/продаж, КУДиР и ОСВ на `200 000+` строк без построения DOM в памяти. В `Local File Header` (`0x04034b50`) выставляются `Version Needed = 45` и бит `0x0008`, за потоком DEFLATE пишется 24-байтовый `Data Descriptor` с сигнатурой `0x08074b50`, `crc32` и 64-битными размерами; повторяющиеся коды счетов/ставок кэшируются в `LRU(8192)` для `sharedStrings.xml`, а произвольные строки контрагентов пишутся напрямую в узлы `inlineStr` (`is/t`), что структурно исключает CSV/Formula Injection (`=CMD|...`), сохраняя живые иерархические формулы `SUBTOTAL(9, ...)` с предрассчитанным кэшем значений листа.
+Отказ от коммерческого Syncfusion (`D43`), тяжёлых демонов LibreOffice / Chromium и самописного ZIP64-велосипеда (`xlsx_zip64_stream.rs` удалён по манифесту Reuse First) реализован крейтом `crates/aifina-rs/crates/aifina-render` (`ADR-007` + [v2/01](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md)):
+- **Герметичный компилятор `Typst 0.15.1` (`SLA < 30 мс p99`):** виртуальное окружение `AifinaTypstWorld` работает целиком в RAM (`PackagePolicy::deny_all()`, `ignore_system_fonts = true`, `0` обращений к ФС и сети). Версионированные шаблоны (`upd_503_pp26.typ`, `ukd_502.typ`, `invoice_qr.typ`, `torg12.typ`, `act.typ`, `ks2_ks3.typ`, `ko1_ko2_ko4.typ`, `ao1.typ`, `kudir_816.typ`, `bfo_fsbu4_2023.typ`) и метрически совместимые кириллические шрифты (`PT Sans`, `PT Serif`, `Liberation Sans`, `JetBrains Mono`) загружаются из подписанного TUF-пакета `.atcp`, а предрассчитанные из `i64` суммы передаются через `sys.inputs` с побайтовым детерминизмом `BLAKE3`.
+- **Два архивных стандарта ISO 19005 (`PDF/A-2u` и гибридный `PDF/A-3u`) + `lopdf` XMP + `veraPDF`:** бумажные и внутренние отчёты компилируются в `PDF/A-2u` (полное встраивание глифов и таблиц ToUnicode). Для визуализации документов ЮЗЭДО и гибридных договоров (Приказ ФНС № ЕД-7-26/236@) выпускается контейнер **`PDF/A-3u`**, внутрь которого вшиваются точный исходный XML `windows-1251` и откреплённые подписи `.sig`; тонкий `~100 LOC` XMP-патчер на **`lopdf >= 0.35`** дополняет XMP-метаданные (Factur-X / ZUGFeRD / `PDF/A-3u`, обход Typst Issue #5667), а CI-гейт **`veraPDF`** проверяет 100% соответствие ISO 19005.
+- **Барьер `RenderSignaturePolicyGuard`:** режим `FacsimileAllowedOnlyNonTax` разрешён исключительно для коммерческого `INVOICE`, а на всех первичных, кассовых и налоговых формах (ст. 169 НК РФ, ст. 9 402-ФЗ) факсимиле физически заблокировано — рендерится синий штамп визуализации `BlueEsigStamp` с серийным номером УКЭП, временем штампа TSP и 36-символьным GUID **МЧД `003`**.
+- **Потоковый генератор `.xlsx` на `rust_xlsxwriter >= 0.105.0` (`~100 LOC`, Reuse First):** использует `features = ["constant_memory", "rust_decimal", "zmij"]` (`TMPDIR` на диске, не `tmpfs` в Docker!) для выгрузки реестров документов, Книг покупок/продаж, КУДиР и ОСВ на `200 000+` строк в `O(1)` RAM. Тонкая обёртка обеспечивает барьер точности **`10^15 - 1`** и принудительное экранирование формульных инъекций (`=`, `+`, `-`, `@` -> текстовая ячейка), сохраняя живые иерархические формулы `SUBTOTAL(9, ...)` с предрассчитанным кэшем значений листа.
 
 ---
 
@@ -247,7 +206,7 @@ abstract interface class DocumentRenderPort {
 
 ### 3.2. Деплой переходных регуляторных окон 2026–2027 гг. (отмена ТОРГ-12/Акт XML и отмена ИоП/УоУ)
 
-Конфигурация регуляторных гейтов в `packages/axioma_edo` поставляется из пакета `.atcp` без перекомпиляции бинарников и управляет двумя критическими переходными окнами ФНС России:
+Конфигурация регуляторных гейтов в `packs/ru/connector/edo/` поставляется из пакета `ru.atcp` без перекомпиляции бинарников и управляет двумя критическими переходными окнами ФНС России:
 
 1. **Переходное окно отмены XML-форматов ТОРГ-12 и Акта (Приказ ФНС № ЕД-7-26/28@ и переходные регламенты завершения документооборота Приказ № ЕД-7-26/36@):**
    - С `2026-01-01` утратили силу электронные XML-форматы товарной накладной ТОРГ-12 (Приказ № ММВ-7-10/551@) и акта о выполнении работ/услуг (Приказ № ММВ-7-10/552@).
@@ -287,21 +246,21 @@ stateDiagram-v2
 
 ### 4.1. Двухступенчатое подписание УКЭП без передачи закрытого ключа на сервер (`ADR-035`)
 
-Попытка собирать архивную подпись `CAdES-X Long Type 1` на клиентском ПК падает из-за отсутствия клиентских лицензий КриптоПро TSP/OCSP (`0xc2110140`) и блокировки OCSP-портов корпоративными прокси, а хранение голого `CAdES-BES` делает документ неверифицируемым через 15 месяцев после истечения сертификата директора. В AiFina 2.0 утверждена архитектура **`Split CAdES Enhancement`** (при этом все операции вызова УКЭП несут флаг `ai_forbidden = true` в `axioma_authz`):
+Попытка собирать архивную подпись `CAdES-X Long Type 1` на клиентском ПК падает из-за отсутствия клиентских лицензий КриптоПро TSP/OCSP (`0xc2110140`) и блокировки OCSP-портов корпоративными прокси, а хранение голого `CAdES-BES` делает документ неверифицируемым через 15 месяцев после истечения сертификата директора. В AiFina 2.0 утверждена архитектура **`Split CAdES Enhancement`** поверх сертифицированных СКЗИ (`CryptoProvider` в `crates/aifina-crypto-gost`, `0` самописных `gost_verify.rs`/`cades_enhancer.rs`/`gost3410`; все операции вызова УКЭП несут флаг `ai_forbidden = true` в `aifina-authz` и требуют `&HumanActorProof`):
 
-1. **Ступень 1 — Клиентский `GostSignerPort` (строго откреплённый `CAdES-BES`, `0` сети на клиенте, закрытый ключ никогда не покидает токен/устройство):**
-   - **Браузер (`Flutter Web WASM`):** адаптер к `cadesplugin_api.js` (расширение Chromium **Manifest V3** `nmcades` Native Messaging) + резервный локальный мост `aifina-crypto-bridge` на `127.0.0.1` (проверяет белый список `Origin`, одноразовый серверный JWS-токен `TTL = 60 с` со связанным хэшем Стрибог-256 документа и запрашивает PIN-код в системном окне ОС вне DOM браузера для защиты от XSS/CSRF).
-   - **Настольный клиент (Linux / Astra Linux / Windows / macOS):** прямой вызов из рабочего изолята Dart через `dart:ffi` библиотек **PKCS#11** (`librtpkcs11ecp.so` / `rtPKCS11ECP.dll` / `librtpkcs11ecp.dylib` для сертифицированных ФСБ токенов **Рутокен ЭЦП 3.0** с неизвлекаемым ключом `CKA_TOKEN = TRUE`) и провайдера **КриптоПро CSP 5.0 R3** (`CAPI` / `libssp`). В полностью офлайновом ноутбуке Standalone подпись сохраняется в `local_cades_enhance_queue` со статусом `CADES_BES_STAGED` и автоматически доусиливается при выходе в сеть до наступления `cert_not_after` без повторного ввода PIN (с алертом за 14 суток до истечения сертификата).
-   - **Мобильный контур (`iOS 13+ / Android 7+`) и безтокенные сценарии руководителя:** (а) локальное касание смартфона токеном **Рутокен ЭЦП 3.0 NFC** по ISO 7816 через `MethodChannel` -> `RtPcsc` + `rtpkcs11ecp` (с принудительным занулением буфера PIN в `finally` и поддержкой Рутокен VCR для iPad); (б) приложение **«Госключ»** по REST API ЕПГУ (пуш-запрос по СНИЛС / OID ЕСИА, подписанный обезличенной КЭП ИС с `TTL = 60 с`, окно подписи на смартфоне `24 ч`); (в) **облачный КриптоПро DSS** аккредитованного УЦ / оператора ЭДО с двухфакторным подтверждением на мобильном устройстве владельца ключа (закрытый ключ хранится в HSM УЦ и никогда не передаётся в AiFina).
+1. **Ступень 1 — Клиентское подписание `CryptoProvider::sign_detached` (строго откреплённый `CAdES-BES`, `0` сети на клиенте, закрытый ключ никогда не покидает токен/устройство):**
+   - **Web-клиент (`apps/aifina-web` — Thin React 19 / TS, `0` Flutter Web):** нативный браузерный адаптер к `cadesplugin_api.js` (КриптоПро Browser Plug-in, расширение Chromium **Manifest V3** `nmcades` Native Messaging) + резервный локальный мост `aifina-crypto-bridge` на `127.0.0.1` (проверяет белый список `Origin`, одноразовый серверный JWS-токен `TTL = 60 с` со связанным хэшем Стрибог-256 документа и запрашивает PIN-код в системном окне ОС вне DOM браузера для защиты от XSS/CSRF).
+   - **Настольный клиент (`apps/aifina-client` Thin Flutter Native → `aifina-client-bridge` FRB v2 → `crates/aifina-crypto-gost`):** прямой вызов из Rust через **`cryptoki >= 0.12.1`** (`pkcs11_bridge.rs`, закрывает **RUSTSEC-2026-0286**) библиотек **PKCS#11** (`librtpkcs11ecp.so` / `rtPKCS11ECP.dll` / `librtpkcs11ecp.dylib` для сертифицированных ФСБ токенов **Рутокен ЭЦП 3.0** с неизвлекаемым ключом `CKA_TOKEN = TRUE`) и провайдера **КриптоПро CSP 5.0 R3** (`libcades` / `CAPI` / `libssp`). В полностью офлайновом ноутбуке Standalone подпись сохраняется в `local_cades_enhance_queue` (`aifina-store-sqlite`) со статусом `CADES_BES_STAGED` и автоматически доусиливается при выходе в сеть до наступления `cert_not_after` без повторного ввода PIN (с алертом за 14 суток до истечения сертификата).
+   - **Мобильный контур (`apps/aifina-client` iOS 13+ / Android 7+) и безтокенные сценарии руководителя:** (а) локальное касание смартфона токеном **Рутокен ЭЦП 3.0 NFC** по ISO 7816 через нативный канал -> `RtPcsc` + `rtpkcs11ecp` (с принудительным занулением буфера PIN в `zeroize` и поддержкой Рутокен VCR для iPad); (б) приложение **«Госключ»** по REST API ЕПГУ (пуш-запрос по СНИЛС / OID ЕСИА, подписанный обезличенной КЭП ИС с `TTL = 60 с`, окно подписи на смартфоне `24 ч`); (в) **облачный КриптоПро DSS** аккредитованного УЦ / оператора ЭДО с двухфакторным подтверждением на мобильном устройстве владельца ключа (закрытый ключ хранится в HSM УЦ и никогда не передаётся в AiFina).
 
-2. **Ступень 2 — Серверное доусиление `CAdES-BES -> CAdES-X Long Type 1` в `crates/aifina-rs/crates/aifina-crypto-gost`:**
-   - Сервис `CadesEnhancerService` проверяет математическую подпись ГОСТ Р 34.10-2012 (256/512 бит, OID ТК26 `1.2.643.7.1.1.1.1/2` и Стрибог `1.2.643.7.1.1.2.2` по RFC 9215) над точным байтовым массивом `windows-1251` без перекодирования символов.
-   - Через `EgressPort` запрашивает штамп времени RFC 3161 у аккредитованного **TSP**-сервера (`signature-time-stamp`, фиксирующий доверенный момент `T_sig`), собирает цепочку сертификатов по AIA (до 8 звеньев) и подписанные ответы **OCSP / CRL** УЦ ФНС, Казначейства и Минцифры, монтируя полный набор неподписанных атрибутов `.21–.25` ветки `id-aa-ets-*` (ссылки, штамп `CAdES-C`, тела сертификатов и доказательства неотзыва).
-   - **Запрет тихой деградации:** неполный профиль (например, наличие ссылок `.21–.24` без штампа `.25` или недоступность OCSP) жёстко отклоняется ошибкой без понижения до `CAdES-T`; результат на 100% верифицируется эталонной командой `cryptcp -verify -xlongtype1`.
+2. **Ступень 2 — Серверное доусиление `CAdES-BES -> CAdES-X Long Type 1` через `CryptoProvider::enhance_cades` (`crates/aifina-crypto-gost`):**
+   - В 63-ФЗ продакшене исполняется строго сертифицированным СКЗИ (**КриптоПро `libcades`/DSS**, с учётом лицензий КриптоПро TSP/OCSP Client и продления сертификата ViPNet 4.4.8); для парсинга метаданных CMS/X.509 используется **RustCrypto** (`cms >= 0.2.3`, `x509-cert >= 0.3.1`, `der >= 0.8.3`, `streebog >= 0.11`), а в CI превью — **OpenSSL 3.5 LTS + `gost-provider v3.0.5`**. Проверка выполняется над точным байтовым массивом `windows-1251` без перекодирования символов (OID ТК26 `1.2.643.7.1.1.1.1/2` и Стрибог `1.2.643.7.1.1.2.2` по RFC 9215).
+   - Через `EgressPort` запрашивается штамп времени RFC 3161 у аккредитованного **TSP**-сервера (`signature-time-stamp`, фиксирующий доверенный момент `T_sig`), собирается цепочка сертификатов по AIA (до 8 звеньев) и подписанные ответы **OCSP / CRL** УЦ ФНС, Казначейства и Минцифры, монтируя полный набор неподписанных атрибутов `.21–.25` ветки `id-aa-ets-*` (ссылки, штамп `CAdES-C`, тела сертификатов и доказательства неотзыва).
+   - **Запрет тихой деградации и живой cross-test `CryptCP 5.0`:** неполный профиль (например, наличие ссылок `.21–.24` без штампа `.25` или недоступность OCSP) жёстко отклоняется ошибкой без понижения до `CAdES-T`; результат на 100% проходит обязательный **cross-test с эталонной утилитой `CryptCP 5.0`** (`cryptcp -verify -xlongtype1` и `-cadesa`).
 
-### 4.2. Семишаговый детерминированный валидатор МЧД `003` (`EMCHD_1` ЦПРР ФНС)
+### 4.2. Семишаговый детерминированный валидатор МЧД `003` (`mchd_003 <= 250 LOC` в `packs/ru`)
 
-Машиночитаемые доверенности обрабатываются в едином формате **версии `003`** (схема `EMCHD_1`, Приказ ФНС № ЕД-7-26/648@ с обязательным составом сведений представителя по Приказу Минцифры № 1001 с `2026-02-01`). На каждом входящем и исходящем подписании `MchdValidatorService` исполняет 7 обязательных шагов:
+Машиночитаемые доверенности обрабатываются в едином формате **версии `003`** (схема `EMCHD_1`, Приказ ФНС № ЕД-7-26/648@ с обязательным составом сведений представителя по Приказу Минцифры № 1001 с `2026-02-01`). XML-парсер **`mchd_003`** сжат по Reuse First до **`<= 250 LOC`** поверх `quick-xml >= 0.41.0` + `libxml2` (`aifina-parser-sandbox`) и вынесен на границу **`packs/ru`**. На каждом входящем и исходящем подписании `MchdValidatorService` исполняет 7 обязательных шагов:
 
 1. **Верификация контейнера документа:** проверка `CAdES-X Long Type 1` подписи документа, извлечение доверенного штампа времени `T_sig` и атрибутов субъекта сертификата (`ИННФЛ`, `СНИЛС`, при наличии — `ИННЮЛ`).
 2. **Разрешение роли подписанта:** если сертификат принадлежит лицу, действующему без доверенности по ЕГРЮЛ (ЕИО) либо самому ИП, доверенность не требуется; для любого иного физлица наличие МЧД `003` строго обязательно.
@@ -318,37 +277,37 @@ stateDiagram-v2
 ### 5.1. Изоляция недоверенного входа (`taint_source = untrusted_external`), фильтрация печатей и разбор таблиц
 
 Любой входящий PDF-счёт, фото бумажного УПД/ТОРГ-12 из мессенджера или книга `.xlsx` является недоверенным входом (`taint_source = untrusted_external`). Обработка строится по принципу эшелонированной обороны (`ADR-037`):
-1. **Заморозка полномочий строго до чтения первого байта файла:** после проверки чанков в `Vaulter` антивирусом ClamAV `>= 1.5.5` оркестратор `axioma_assistant` фиксирует мандат сессии `write_scope = {doc_draft_entry:create}` (`ToolTier 1`): у воркера физически отсутствуют инструменты записи в `party_party`, банковские счета `bnk_account` и платёжные поручения `bnk_payment_order`, а VLM/LLM вызывается исключительно в режиме Constrained JSON Decoding (`tools = []`).
+1. **Заморозка полномочий строго до чтения первого байта файла:** после проверки чанков в `Vaulter` антивирусом ClamAV `>= 1.5.5` оркестратор (`aifina-authz` `FrozenPlanBounds` + `SpotlightingEncoder`) фиксирует мандат сессии `write_scope = {doc_draft_entry:create}` (`ToolTier 1`): у воркера физически отсутствуют инструменты записи в `party_party`, банковские счета `bnk_account` и платёжные поручения `bnk_payment_order`, а VLM/LLM вызывается исключительно в режиме Constrained JSON Decoding (`tools = []`).
 2. **Быстрый обход OCR по штрихкоду:** если на скане счёта или чека обнаружен валидный двумерный код ГОСТ `ST00012` или фискальный QR ККТ, реквизиты и сумма в копейках извлекаются напрямую без нейросетевых искажений.
 3. **Защита от скрытого Prompt Injection и синих оттисков печатей в `KnowKit` (`OcrPort`):**
    - *Санитайзер PDF-слоёв:* сопоставляет текстовый слой PDF с растровым рендером страницы и вырезает невидимые спаны (белый текст по белому фону, `opacity == 0`, кегль `< 3 pt`, координаты за пределами `CropBox`) с записью инцидента `PROMPT_INJECTION_ATTEMPT` в `sys_audit_record`.
    - *Спектральное удаление синих/фиолетовых печатей в HSV:* классическая бинаризация Оцу превращает круглую печать поверх таблицы в чёрное пятно и уничтожает цифры цены; препроцессор переводит скан в HSV и заменяет пиксели `H ∈ [195°, 265°], S > 0.28, V > 0.25` на белый цвет, на 100% сохраняя чёрный тонер цифр под оттиском (`V <= 0.25`).
    - *Структурное извлечение таблиц:* связка `Docling` (`docling-layout-heron` + `TableFormer ACCURATE`) + `Tesseract 5 RU/EN` (с резервным мультимодальным разбором сложных мятых фото через `AgentHub` Vision под замком `tools = []`) возвращает строки с координатами рамок `ocr_bbox_json` (`[page, x0, y0, x1, y1]`) для синхронной подсветки ячеек в split-screen UI бухгалтера.
-4. **Песочница табличных файлов (`TabularParserPort`):** книги `.xlsx/.xls/.xlsb` разбираются в `AgentHub` / `aifina-sidecar` внутри ядерного контейнера `bwrap --die-with-parent --new-session --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run` крейтом `calamine = "=0.26.1"` с жёстким лимитом распаковки `128 MiB` и `500 000` ячеек против Zip-bomb.
+4. **Песочница табличных файлов (`TabularParserPort` → `crates/aifina-parser-sandbox`):** книги `.xlsx/.xls/.xlsb` разбираются строго внутри **`aifina-parser-sandbox`** (`bwrap --die-with-parent --new-session --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run` на Linux, `sandbox-exec` на macOS, Windows `JobObject`) крейтом **`calamine >= 0.39.0`** (закрывает **RUSTSEC-2026-0628**) с жёстким лимитом распаковки `128 MiB` и `500 000` ячеек против Zip-bomb.
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant V as "Vaulter + ClamAV >= 1.5.5"
-    participant A as "axioma_assistant (Frozen Scope, tools = [])"
+    participant A as "aifina-authz (FrozenPlanBounds, SpotlightingEncoder, tools = [])"
     participant K as "KnowKit Docling (PDF Sanitizer + HSV фильтр печатей) / AgentHub Vision"
-    participant R as "Rust/Dart Verifiers (BigInt 10^11 + AntiFraud BEC + Dedup)"
+    participant R as "crates/aifina-docs Verifiers (i128 10^11 + AntiFraud BEC + Dedup)"
     participant U as "doc_draft_entry + ConfirmationPackage(facts_hash)"
 
     V->>A: "Входящий скан PDF / фото УПД / прайс XLSX (taint_source = untrusted_external)"
     A->>A: "Фиксация write_scope = {doc_draft_entry:create} ДО чтения байтов"
     A->>K: "Вырезание скрытых спанов + HSV снятие синей печати + разбор таблицы"
     K-->>R: "Структурированный JSON строк + ocr_bbox_json"
-    R->>R: "Проверка BigInt 10^11 и ставок НДС 22%/20%/10%/7%/5%/0% (0 коп. невязки итога)"
+    R->>R: "Проверка i128 10^11 и ставок НДС 22%/20%/10%/7%/5%/0% (0 коп. невязки итога)"
     R->>R: "Сверка БИК/р/с с историей Дт 60 Кт 51 (BEC-барьер) и deal_fingerprint (Скан <-> ЭДО)"
     R->>U: "Черновик (или бесшовная склейка со сканом) под человеческое утверждение"
 ```
 
 ### 5.2. Четыре детерминированных пост-валидатора (арифметика НДС, анти-BEC и склейка `Скан ↔ ЭДО`)
 
-Выход модели никогда не пишется напрямую в учёт и проходит четыре строгих алгоритмических барьера на Rust / Dart:
+Выход модели никогда не пишется напрямую в учёт и проходит четыре строгих алгоритмических барьера в `crates/aifina-docs` (`#![forbid(unsafe_code)]`):
 1. **Кросс-проверка арифметики строк и ставок НДС (`ArithmeticIntegrityChecker`):**
-   - Количество и цена каждой строки переводятся в `BigInt` масштаба `10^11`: проверяется строковое тождество `calc_net = (qty_scaled_11 * price_scaled_11 + 5 * 10^19) ~/ 10^20` (допуск округления поставщика на одной строке `<= ±1 коп.`).
+   - Количество и цена каждой строки переводятся в `i128` (`QtyScaled11` масштаба `10^11`): проверяется строковое тождество `calc_net = (qty_scaled_11 * price_scaled_11 + 5 * 10^19) / 10^20` (допуск округления поставщика на одной строке `<= ±1 коп.`).
    - Проверяется сумма НДС по полному справочнику ставок **22% / 20% / 10% / 7% / 5% / 0% / Без НДС** (плюс расчётные `22/122`, `10/110`, `7/107`, `5/105`): для любого документа с `document_date >= 2026-01-01`, где распознана старая ставка **`20%`** (кроме исправлений/корректировок к отгрузкам 2025 года), поднимается блокирующий флаг **`LEGACY_VAT_20_IN_2026`**; вертикальные итоги по документу обязаны сойтись с точностью **0 копеек** (`Σ net_kopecks + Σ vat_kopecks == Σ gross_kopecks == total_gross_kopecks`).
 2. **Анти-BEC защита от подмены банковских реквизитов (`AntiFraudEngine`):**
    - Проверяет контрольный ключ 20-значного р/с по БИК ЦБ РФ (Письмо ЦБ № 515) и сопоставляет пару `(БИК, р/с)` на счёте с верифицированными реквизитами контрагента и фактической историей прошлых оплат **`Дт 60 Кт 51` в `fin_journal_entry`**.
@@ -379,7 +338,7 @@ sequenceDiagram
 
 1. **Периодическая архивная перештамповка `CAdES-X Long Type 1 -> CAdES-A` (`ArchivalRestamperJob` + `doc_archive_evidence`):**
    - Квалифицированный ГОСТ-сертификат самого сервера штампов времени TSP имеет конечный срок жизни (обычно 15 месяцев — 3 года), тогда как налоговая проверка или кадровый спор могут состояться через 4–50 лет.
-   - Ежесуточный фоновый джоб сканирует `tsp_cert_expires_at` и **за 90 дней до истечения сертификата текущего штампа TSP** вызывает `CadesEnhancerPort.appendArchiveTimestampCadesA` в `crates/aifina-rs/crates/aifina-crypto-gost` (при приближении `<= 30 дней` без новой перештамповки поднимается критический алерт `ARCHIVE_CHAIN_GAP`).
+   - Ежесуточный фоновый джоб сканирует `tsp_cert_expires_at` и **за 90 дней до истечения сертификата текущего штампа TSP** вызывает `CryptoProvider::enhance_cades(..., CadesLevel::CadesA)` в `crates/aifina-rs/crates/aifina-crypto-gost` (`libcades`/DSS + обязательный CI cross-test с `CryptCP 5.0`; при приближении `<= 30 дней` без новой перештамповки поднимается критический алерт `ARCHIVE_CHAIN_GAP`).
    - Движок строит канонический индекс `ATSHashIndexV3`, монтирует `archive-time-stamp-v3` и дописывает новое неизменяемое звено **`doc_archive_evidence`** (`evidence_seq = N`, артефакт `.sig.vN` в `Vaulter` CAS со ссылкой `prev_evidence_id` без перезаписи исходной `doc_edo_signature`).
 
 2. **Пакетная выгрузка по требованию ФНС (ст. 93 / 93.1 НК РФ) и в контуре Налогового мониторинга (ст. 105.26 НК РФ):**

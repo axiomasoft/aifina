@@ -71,6 +71,12 @@ def scout_prompt(task):
     pins = bases(task, source)
     print(f"Stage 0 / {task} / read-only. Plan card: {card.relative_to(PLAN.parent)}")
     print("card_sha256", hashlib.sha256(raw).hexdigest())
+    print(
+        "MANDATORY OVERRIDE: Read plan/00-ARCHITECTURE-OVERRIDE.md and plan/specs/v2/01..08 first. "
+        "Apply its stack (Thick Unified Rust Core + Thin Flutter Desktop/Mobile + Thin React 19 Web), "
+        "Reuse First, prefixed ULID, Money {minor, currency}, and Universal tax/packs boundaries "
+        "when translating any legacy Dart-server/FFI paths in this card."
+    )
     print("Inspect these pinned repository snapshots:")
     for path, sha in pins.items():
         print(path, sha)

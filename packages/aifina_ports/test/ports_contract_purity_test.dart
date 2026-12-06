@@ -209,7 +209,7 @@ void main() {
       expect(hasSqlite3mcSource, isTrue);
       expect(
         workspaceGlobs,
-        containsAll(const ['apps/*', 'packages/*', 'modules/*', 'configurations/*']),
+        containsAll(const ['apps/*', 'packages/*', 'modules/*', 'packs/*', 'configs/*']),
       );
       expect(rootPubspec.contains('tools/axioma_lints'), isFalse);
 
@@ -217,8 +217,8 @@ void main() {
       expect(agentsBytes.length, lessThanOrEqualTo(2048));
     });
 
-    test('all 29 workspace packages exist and have acyclic dependencies', () {
-      final groups = ['apps', 'packages', 'modules', 'configurations'];
+    test('all 31 workspace packages exist and have acyclic dependencies', () {
+      final groups = ['apps', 'packages', 'modules', 'packs', 'configs'];
       final pkgDeps = <String, List<String>>{};
 
       for (final g in groups) {
@@ -247,7 +247,7 @@ void main() {
         }
       }
 
-      expect(pkgDeps.length, equals(29));
+      expect(pkgDeps.length, equals(31));
 
       // DFS cycle detection over workspace packages.
       final state = <String, int>{}; // 0=unvisited, 1=visiting, 2=done
