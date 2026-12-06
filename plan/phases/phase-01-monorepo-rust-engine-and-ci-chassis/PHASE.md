@@ -61,13 +61,13 @@ flowchart LR
 
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P1.1` | [`P1.1-monorepo-workspace-manifests-and-aifina-ports.md`](./P1.1-monorepo-workspace-manifests-and-aifina-ports.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P0.4, P0.6, P0.7` | `parallel = 1` | `M1` |
-| `P1.2` | [`P1.2-rust-workspace-render-typst-pdfa-and-xlsx-zip64.md`](./P1.2-rust-workspace-render-typst-pdfa-and-xlsx-zip64.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P1.1` | `parallel = 1` | `M1` |
-| `P1.3` | [`P1.3-rust-xml-xsd-gost-cades-mchd-and-storage-gate.md`](./P1.3-rust-xml-xsd-gost-cades-mchd-and-storage-gate.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P1.2` | `parallel = 1` | `M1` |
-| `P1.4` | [`P1.4-rust-wasm-host-olap-ffi-hooks-and-axum-sidecar.md`](./P1.4-rust-wasm-host-olap-ffi-hooks-and-axum-sidecar.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P1.3` | `parallel = 1` | `M1` |
-| `P1.5` | [`P1.5-relic-server-host-wire-jcs-idempotency-and-ws.md`](./P1.5-relic-server-host-wire-jcs-idempotency-and-ws.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (xhigh)` | `P1.4` | `parallel = 1` | `M1` |
-| `P1.6` | [`P1.6-sqlite3mc-standalone-client-and-tuf-autoupdate.md`](./P1.6-sqlite3mc-standalone-client-and-tuf-autoupdate.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (xhigh)` | `P1.4` | `parallel = 1` | `M1` |
-| `P1.7` | [`P1.7-anti-decay-ci-17-lints-canary-parity-and-ctx.md`](./P1.7-anti-decay-ci-17-lints-canary-parity-and-ctx.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P1.5, P1.6` | `parallel = 1` | `M1` |
+| `P1.1` | [`P1.1-monorepo-workspace-manifests-and-aifina-ports.md`](./P1.1-monorepo-workspace-manifests-and-aifina-ports.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `codex/gpt-6.2-astra (medium)` | `P0.4, P0.6, P0.7` | `parallel = 1` | `M1` |
+| `P1.2` | [`P1.2-rust-workspace-render-typst-pdfa-and-xlsx-zip64.md`](./P1.2-rust-workspace-render-typst-pdfa-and-xlsx-zip64.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `agy/gemini-4-carbon-medium` | `P1.1` | `parallel = 1` | `M1` |
+| `P1.3` | [`P1.3-rust-xml-xsd-gost-cades-mchd-and-storage-gate.md`](./P1.3-rust-xml-xsd-gost-cades-mchd-and-storage-gate.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (high)` | `P1.2` | `parallel = 1` | `M1` |
+| `P1.4` | [`P1.4-rust-wasm-host-olap-ffi-hooks-and-axum-sidecar.md`](./P1.4-rust-wasm-host-olap-ffi-hooks-and-axum-sidecar.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (high)` | `P1.3` | `parallel = 1` | `M1` |
+| `P1.5` | [`P1.5-relic-server-host-wire-jcs-idempotency-and-ws.md`](./P1.5-relic-server-host-wire-jcs-idempotency-and-ws.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (medium)` | `P1.4` | `parallel = 1` | `M1` |
+| `P1.6` | [`P1.6-sqlite3mc-standalone-client-and-tuf-autoupdate.md`](./P1.6-sqlite3mc-standalone-client-and-tuf-autoupdate.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (medium)` | `P1.4` | `parallel = 1` | `M1` |
+| `P1.7` | [`P1.7-anti-decay-ci-17-lints-canary-parity-and-ctx.md`](./P1.7-anti-decay-ci-17-lints-canary-parity-and-ctx.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `agy/gemini-4-carbon-medium` | `P1.5, P1.6` | `parallel = 1` | `M1` |
 
 ---
 

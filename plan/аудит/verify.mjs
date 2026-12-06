@@ -113,13 +113,16 @@ function checkCardRoute(id, fields, row) {
     return actual;
   }
   check("Context Scout", 3, [/^agy\/gemini-4-hydrogen-low$/]);
-  const [writer] = check("Executor", 4, [/^agy\/gemini-4-(?:hydrogen-high|carbon-high|neon-(?:high|xhigh))$/]);
+  const [writer] = check("Executor", 4, [/^agy\/gemini-4-(?:hydrogen-(?:medium|high)|neon-(?:medium|high|xhigh))$/]);
   const release = id === "P8.7" || id === "P12.6";
   const reviewers = release
-    ? [/^codex\/gpt-6\.2-astra \(xhigh\)$/, /^agy\/gemini-4-neon-xhigh \(:ro\)$/]
-    : [/^codex\/gpt-6\.2-astra \((?:high|xhigh)\)$/];
-  check("Independent Reviewer", 5, reviewers);
-  if (release && writer.includes("-neon-")) throw new Error(id + ": writer and second reviewer share a model family");
+    ? [/^codex\/gpt-6\.2-astra \(xhigh\)$/, /^agy\/gemini-4-carbon-medium \(:ro\)$/]
+    : [/^(?:codex\/gpt-6\.2-astra \((?:medium|high|xhigh)\)|agy\/gemini-4-carbon-(?:low|medium|high))$/];
+  const actualReviewers = check("Independent Reviewer", 5, reviewers);
+  const writerFamily = writer.includes("-hydrogen-") ? "hydrogen" : "neon";
+  if (actualReviewers.some(r => r.includes("-" + writerFamily + "-"))) {
+    throw new Error(id + ": writer and reviewer share a model family");
+  }
   return writer;
 }
 
@@ -189,7 +192,7 @@ function inspectGraph(files) {
   for (const rows of [roster, ...phases.values()]) {
     if (rows.size) throw new Error("Routing rows without matching task cards: " + [...rows.keys()].join(", "));
   }
-  for (const family of ["hydrogen", "neon", "carbon"]) {
+  for (const family of ["hydrogen", "neon"]) {
     if (!Object.keys(executorRoutes).some(route => route.startsWith("agy/gemini-4-" + family + "-"))) {
       throw new Error("Missing executor assignments for " + family);
     }

@@ -54,12 +54,12 @@ P10.1 фиксирует на одном примере количество, с
 
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P10.1` | [`P10.1-split-stock-cost-ledger-fifo-avco-zqc01-and-lot-lineage.md`](./P10.1-split-stock-cost-ledger-fifo-avco-zqc01-and-lot-lineage.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (xhigh)` | `P8.7` | `parallel = 1` | `Stage 2 (M3)` |
-| `P10.2` | [`P10.2-short-positions-unbilled-60-late-tzr-dag-and-fsbu28.md`](./P10.2-short-positions-unbilled-60-late-tzr-dag-and-fsbu28.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (xhigh)` | `P10.1` | `parallel = 1` | `Stage 2 (M3)` |
-| `P10.3` | [`P10.3-chestny-znak-fbo-fbs-kiz-and-rnpt-hybrid-routing.md`](./P10.3-chestny-znak-fbo-fbs-kiz-and-rnpt-hybrid-routing.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P10.2` | `parallel = 1` | `Stage 2 (M3)` |
-| `P10.4` | [`P10.4-wb-ozon-ym-streaming-reports-blake3-and-zero-delta51.md`](./P10.4-wb-ozon-ym-streaming-reports-blake3-and-zero-delta51.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P10.3` | `parallel = 1` | `Stage 2 (M3)` |
-| `P10.5` | [`P10.5-seller-tax-2026-spp-ozon-points-and-kvo26-kvo01-split.md`](./P10.5-seller-tax-2026-spp-ozon-points-and-kvo26-kvo01-split.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P10.4` | `parallel = 1` | `Stage 2 (M3)` |
-| `P10.6` | [`P10.6-eaeu-dual-track-mp-buyout-upd-and-fts-statform.md`](./P10.6-eaeu-dual-track-mp-buyout-upd-and-fts-statform.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P10.5` | `parallel = 1` | `Stage 2 (M3)` |
+| `P10.1` | [`P10.1-split-stock-cost-ledger-fifo-avco-zqc01-and-lot-lineage.md`](./P10.1-split-stock-cost-ledger-fifo-avco-zqc01-and-lot-lineage.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (high)` | `P8.7` | `parallel = 1` | `Stage 2 (M3)` |
+| `P10.2` | [`P10.2-short-positions-unbilled-60-late-tzr-dag-and-fsbu28.md`](./P10.2-short-positions-unbilled-60-late-tzr-dag-and-fsbu28.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (medium)` | `P10.1` | `parallel = 1` | `Stage 2 (M3)` |
+| `P10.3` | [`P10.3-chestny-znak-fbo-fbs-kiz-and-rnpt-hybrid-routing.md`](./P10.3-chestny-znak-fbo-fbs-kiz-and-rnpt-hybrid-routing.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `agy/gemini-4-carbon-medium` | `P10.2` | `parallel = 1` | `Stage 2 (M3)` |
+| `P10.4` | [`P10.4-wb-ozon-ym-streaming-reports-blake3-and-zero-delta51.md`](./P10.4-wb-ozon-ym-streaming-reports-blake3-and-zero-delta51.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `agy/gemini-4-carbon-medium` | `P10.3` | `parallel = 1` | `Stage 2 (M3)` |
+| `P10.5` | [`P10.5-seller-tax-2026-spp-ozon-points-and-kvo26-kvo01-split.md`](./P10.5-seller-tax-2026-spp-ozon-points-and-kvo26-kvo01-split.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (medium)` | `P10.4` | `parallel = 1` | `Stage 2 (M3)` |
+| `P10.6` | [`P10.6-eaeu-dual-track-mp-buyout-upd-and-fts-statform.md`](./P10.6-eaeu-dual-track-mp-buyout-upd-and-fts-statform.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `codex/gpt-6.2-astra (medium)` | `P10.5` | `parallel = 1` | `Stage 2 (M3)` |
 
 ---
 

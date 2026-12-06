@@ -46,12 +46,12 @@ flowchart LR
 
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P9.1` | [`P9.1-finbridge-billium-10facts-9801-quarantine-and-acc62-recon.md`](./P9.1-finbridge-billium-10facts-9801-quarantine-and-acc62-recon.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (xhigh)` | `P8.7` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.2` | [`P9.2-flexcrm-sibling-token-deal-custom-element-and-skwasm.md`](./P9.2-flexcrm-sibling-token-deal-custom-element-and-skwasm.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P9.1` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.3` | [`P9.3-flexcrm-federated-mcp-ue-advance-lock-and-php-dart-saga.md`](./P9.3-flexcrm-federated-mcp-ue-advance-lock-and-php-dart-saga.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P9.2` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.4` | [`P9.4-flexcrm-attendance-t13-dual-mode-payroll-bridge.md`](./P9.4-flexcrm-attendance-t13-dual-mode-payroll-bridge.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P9.3` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.5` | [`P9.5-airesto-shift-close-ttk-fsbu28-and-3b-catering-guard.md`](./P9.5-airesto-shift-close-ttk-fsbu28-and-3b-catering-guard.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P9.1` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.6` | [`P9.6-agelto-44fz-223fz-igk-treasury-and-55igk-shield.md`](./P9.6-agelto-44fz-223fz-igk-treasury-and-55igk-shield.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (xhigh)` | `P9.4, P9.5` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.1` | [`P9.1-finbridge-billium-10facts-9801-quarantine-and-acc62-recon.md`](./P9.1-finbridge-billium-10facts-9801-quarantine-and-acc62-recon.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (high)` | `P8.7` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.2` | [`P9.2-flexcrm-sibling-token-deal-custom-element-and-skwasm.md`](./P9.2-flexcrm-sibling-token-deal-custom-element-and-skwasm.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `agy/gemini-4-carbon-medium` | `P9.1` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.3` | [`P9.3-flexcrm-federated-mcp-ue-advance-lock-and-php-dart-saga.md`](./P9.3-flexcrm-federated-mcp-ue-advance-lock-and-php-dart-saga.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (medium)` | `P9.2` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.4` | [`P9.4-flexcrm-attendance-t13-dual-mode-payroll-bridge.md`](./P9.4-flexcrm-attendance-t13-dual-mode-payroll-bridge.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `agy/gemini-4-carbon-medium` | `P9.3` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.5` | [`P9.5-airesto-shift-close-ttk-fsbu28-and-3b-catering-guard.md`](./P9.5-airesto-shift-close-ttk-fsbu28-and-3b-catering-guard.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (medium)` | `P9.1` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.6` | [`P9.6-agelto-44fz-223fz-igk-treasury-and-55igk-shield.md`](./P9.6-agelto-44fz-223fz-igk-treasury-and-55igk-shield.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (medium)` | `P9.4, P9.5` | `parallel = 1` | `Stage 2 (M2)` |
 
 ---
 

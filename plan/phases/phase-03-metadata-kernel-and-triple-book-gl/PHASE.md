@@ -57,13 +57,13 @@ P3.1 фиксирует типы метаданных и правила ключ
 
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P3.1` | [`P3.1-metadata-6primitives-gapless-num-and-16slot-guard.md`](./P3.1-metadata-6primitives-gapless-num-and-16slot-guard.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P2.7` | `parallel = 1` | `M1` |
-| `P3.2` | [`P3.2-coa-94n-offbalance-000ob-and-blake3-dimensions.md`](./P3.2-coa-94n-offbalance-000ob-and-blake3-dimensions.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P3.1` | `parallel = 1` | `M1` |
-| `P3.3` | [`P3.3-multibook-universal-journal-recon-bridge-and-storno.md`](./P3.3-multibook-universal-journal-recon-bridge-and-storno.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P3.2` | `parallel = 1` | `M1` |
-| `P3.4` | [`P3.4-settlement-allocation-engine-60-62-and-76av-clearing.md`](./P3.4-settlement-allocation-engine-60-62-and-76av-clearing.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (xhigh)` | `P3.3` | `parallel = 1` | `M1` |
-| `P3.5` | [`P3.5-5date-period-locks-pbu22-art54-and-ukd-isf-routing.md`](./P3.5-5date-period-locks-pbu22-art54-and-ukd-isf-routing.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P3.4` | `parallel = 1` | `M1` |
-| `P3.6` | [`P3.6-multimode-fx-revaluation-pbu3-363fz-and-usn-spread.md`](./P3.6-multimode-fx-revaluation-pbu3-363fz-and-usn-spread.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P3.4` | `parallel = 1` | `M1` |
-| `P3.7` | [`P3.7-month-close-dag-pbu18-3channel-and-m1-hr-lite.md`](./P3.7-month-close-dag-pbu18-3channel-and-m1-hr-lite.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P3.5, P3.6` | `parallel = 1` | `M1` |
+| `P3.1` | [`P3.1-metadata-6primitives-gapless-num-and-16slot-guard.md`](./P3.1-metadata-6primitives-gapless-num-and-16slot-guard.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (medium)` | `P2.7` | `parallel = 1` | `M1` |
+| `P3.2` | [`P3.2-coa-94n-offbalance-000ob-and-blake3-dimensions.md`](./P3.2-coa-94n-offbalance-000ob-and-blake3-dimensions.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `agy/gemini-4-carbon-medium` | `P3.1` | `parallel = 1` | `M1` |
+| `P3.3` | [`P3.3-multibook-universal-journal-recon-bridge-and-storno.md`](./P3.3-multibook-universal-journal-recon-bridge-and-storno.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (high)` | `P3.2` | `parallel = 1` | `M1` |
+| `P3.4` | [`P3.4-settlement-allocation-engine-60-62-and-76av-clearing.md`](./P3.4-settlement-allocation-engine-60-62-and-76av-clearing.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (high)` | `P3.3` | `parallel = 1` | `M1` |
+| `P3.5` | [`P3.5-5date-period-locks-pbu22-art54-and-ukd-isf-routing.md`](./P3.5-5date-period-locks-pbu22-art54-and-ukd-isf-routing.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (medium)` | `P3.4` | `parallel = 1` | `M1` |
+| `P3.6` | [`P3.6-multimode-fx-revaluation-pbu3-363fz-and-usn-spread.md`](./P3.6-multimode-fx-revaluation-pbu3-363fz-and-usn-spread.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `codex/gpt-6.2-astra (medium)` | `P3.4` | `parallel = 1` | `M1` |
+| `P3.7` | [`P3.7-month-close-dag-pbu18-3channel-and-m1-hr-lite.md`](./P3.7-month-close-dag-pbu18-3channel-and-m1-hr-lite.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (high)` | `P3.5, P3.6` | `parallel = 1` | `M1` |
 
 ---
 

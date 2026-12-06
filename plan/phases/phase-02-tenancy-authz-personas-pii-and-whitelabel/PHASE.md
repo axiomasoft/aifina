@@ -68,13 +68,13 @@ P2.1 начинает с ролей control plane и DDL на чистом PG. �
 
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P2.1` | [`P2.1-control-plane-ddl-tiered-pg19-odyssey-and-roles.md`](./P2.1-control-plane-ddl-tiered-pg19-odyssey-and-roles.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P1.7` | `parallel = 1` | `M1` |
-| `P2.2` | [`P2.2-paired-force-rls-5guc-prologue-and-rls-ci-diff.md`](./P2.2-paired-force-rls-5guc-prologue-and-rls-ci-diff.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P2.1` | `parallel = 1` | `M1` |
-| `P2.3` | [`P2.3-online-mode-migration-4s-cutover-and-authority-fence.md`](./P2.3-online-mode-migration-4s-cutover-and-authority-fence.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P2.2` | `parallel = 1` | `M1` |
-| `P2.4` | [`P2.4-active-persona-8roles-adaptive-sod-and-sensitive-fls.md`](./P2.4-active-persona-8roles-adaptive-sod-and-sensitive-fls.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (xhigh)` | `P2.2` | `parallel = 1` | `M1` |
-| `P2.5` | [`P2.5-pii-vault-152fz-crypto-shredding-and-rkn179-act.md`](./P2.5-pii-vault-152fz-crypto-shredding-and-rkn179-act.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P2.4` | `parallel = 1` | `M1` |
-| `P2.6` | [`P2.6-axlic-3plane-licensing-tariffler-and-grace-readonly.md`](./P2.6-axlic-3plane-licensing-tariffler-and-grace-readonly.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P2.4, P2.5` | `parallel = 1` | `M1` |
-| `P2.7` | [`P2.7-b2b2c-partner-conveyor-radar-500db-and-oklch-brand.md`](./P2.7-b2b2c-partner-conveyor-radar-500db-and-oklch-brand.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P2.3, P2.5, P2.6` | `parallel = 1` | `M1` |
+| `P2.1` | [`P2.1-control-plane-ddl-tiered-pg19-odyssey-and-roles.md`](./P2.1-control-plane-ddl-tiered-pg19-odyssey-and-roles.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P1.7` | `parallel = 1` | `M1` |
+| `P2.2` | [`P2.2-paired-force-rls-5guc-prologue-and-rls-ci-diff.md`](./P2.2-paired-force-rls-5guc-prologue-and-rls-ci-diff.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (high)` | `P2.1` | `parallel = 1` | `M1` |
+| `P2.3` | [`P2.3-online-mode-migration-4s-cutover-and-authority-fence.md`](./P2.3-online-mode-migration-4s-cutover-and-authority-fence.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (high)` | `P2.2` | `parallel = 1` | `M1` |
+| `P2.4` | [`P2.4-active-persona-8roles-adaptive-sod-and-sensitive-fls.md`](./P2.4-active-persona-8roles-adaptive-sod-and-sensitive-fls.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (medium)` | `P2.2` | `parallel = 1` | `M1` |
+| `P2.5` | [`P2.5-pii-vault-152fz-crypto-shredding-and-rkn179-act.md`](./P2.5-pii-vault-152fz-crypto-shredding-and-rkn179-act.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (high)` | `P2.4` | `parallel = 1` | `M1` |
+| `P2.6` | [`P2.6-axlic-3plane-licensing-tariffler-and-grace-readonly.md`](./P2.6-axlic-3plane-licensing-tariffler-and-grace-readonly.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (medium)` | `P2.4, P2.5` | `parallel = 1` | `M1` |
+| `P2.7` | [`P2.7-b2b2c-partner-conveyor-radar-500db-and-oklch-brand.md`](./P2.7-b2b2c-partner-conveyor-radar-500db-and-oklch-brand.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `agy/gemini-4-carbon-medium` | `P2.3, P2.5, P2.6` | `parallel = 1` | `M1` |
 
 ---
 

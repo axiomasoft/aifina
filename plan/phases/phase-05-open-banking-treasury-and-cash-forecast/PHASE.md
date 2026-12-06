@@ -58,12 +58,12 @@ P5.1 фиксирует API и тестовую транспортную гра�
 
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P5.1` | [`P5.1-openapi-top6-ru-banks-proxyma-gost-and-fencing.md`](./P5.1-openapi-top6-ru-banks-proxyma-gost-and-fencing.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P3.7` | `parallel = 1` | `M1` |
-| `P5.2` | [`P5.2-statement-dedup-4level-1c-txt-and-tainted-categorizer.md`](./P5.2-statement-dedup-4level-1c-txt-and-tainted-categorizer.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P5.1` | `parallel = 1` | `M1` |
-| `P5.3` | [`P5.3-order-58n-payment-builder-and-3barrier-ai-money-ban.md`](./P5.3-order-58n-payment-builder-and-3barrier-ai-money-ban.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-xhigh` | `codex/gpt-6.2-astra (xhigh)` | `P4.5, P5.2` | `parallel = 1` | `M1` |
-| `P5.4` | [`P5.4-acquiring-sbp-5703-subset-sum-and-22pct-fee-vat.md`](./P5.4-acquiring-sbp-5703-subset-sum-and-22pct-fee-vat.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (xhigh)` | `P4.5, P5.2` | `parallel = 1` | `M1` |
-| `P5.5` | [`P5.5-treasury-payment-requests-sod-and-payment-calendar.md`](./P5.5-treasury-payment-requests-sod-and-payment-calendar.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-carbon-high` | `codex/gpt-6.2-astra (high)` | `P5.3, P5.4` | `parallel = 1` | `M1` |
-| `P5.6` | [`P5.6-quantile-cash-forecast-30-90d-and-ens-tax-reserve.md`](./P5.6-quantile-cash-forecast-30-90d-and-ens-tax-reserve.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (high)` | `P4.8, P5.5` | `parallel = 1` | `M1` |
+| `P5.1` | [`P5.1-openapi-top6-ru-banks-proxyma-gost-and-fencing.md`](./P5.1-openapi-top6-ru-banks-proxyma-gost-and-fencing.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (high)` | `P3.7` | `parallel = 1` | `M1` |
+| `P5.2` | [`P5.2-statement-dedup-4level-1c-txt-and-tainted-categorizer.md`](./P5.2-statement-dedup-4level-1c-txt-and-tainted-categorizer.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `agy/gemini-4-carbon-medium` | `P5.1` | `parallel = 1` | `M1` |
+| `P5.3` | [`P5.3-order-58n-payment-builder-and-3barrier-ai-money-ban.md`](./P5.3-order-58n-payment-builder-and-3barrier-ai-money-ban.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (high)` | `P4.5, P5.2` | `parallel = 1` | `M1` |
+| `P5.4` | [`P5.4-acquiring-sbp-5703-subset-sum-and-22pct-fee-vat.md`](./P5.4-acquiring-sbp-5703-subset-sum-and-22pct-fee-vat.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (medium)` | `P4.5, P5.2` | `parallel = 1` | `M1` |
+| `P5.5` | [`P5.5-treasury-payment-requests-sod-and-payment-calendar.md`](./P5.5-treasury-payment-requests-sod-and-payment-calendar.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (medium)` | `P5.3, P5.4` | `parallel = 1` | `M1` |
+| `P5.6` | [`P5.6-quantile-cash-forecast-30-90d-and-ens-tax-reserve.md`](./P5.6-quantile-cash-forecast-30-90d-and-ens-tax-reserve.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `codex/gpt-6.2-astra (medium)` | `P4.8, P5.5` | `parallel = 1` | `M1` |
 
 ---
 
