@@ -33,14 +33,21 @@ pub use ipc::{
 };
 pub use seatbelt_runner::{
     MACOS_SEATBELT_PROFILE, assert_seatbelt_profile_hardened, build_seatbelt_argv,
+    filter_seatbelt_stderr,
 };
-pub use win_appcontainer_runner::{WindowsSandboxContract, windows_contract_for_quota};
+pub use win_appcontainer_runner::{
+    PROCESS_CREATION_CHILD_PROCESS_RESTRICTED,
+    PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON,
+    PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON,
+    WindowsSandboxContract, build_windows_worker_cmdline, windows_contract_for_quota,
+};
 
 /// High-level sandboxed parser host implementing [`XsdValidator`] and [`TabularParserPort`].
 #[derive(Debug, Clone)]
 pub struct SandboxedParserHost {
     worker_bin: PathBuf,
     schema_dir: Option<PathBuf>,
+    cgroup_leaf_base: Option<PathBuf>,
 }
 
 impl SandboxedParserHost {
@@ -50,7 +57,16 @@ impl SandboxedParserHost {
         Self {
             worker_bin,
             schema_dir,
+            cgroup_leaf_base: None,
         }
+    }
+
+    /// Configures an explicit Linux cgroup v2 leaf base directory (overrides `AIFINA_CGROUP_LEAF_BASE`
+    /// and `/proc/self/cgroup` auto-discovery).
+    #[must_use]
+    pub fn with_cgroup_leaf_base(mut self, base: PathBuf) -> Self {
+        self.cgroup_leaf_base = Some(base);
+        self
     }
 
     /// Executes an arbitrary [`WorkerRequest`] + raw body in a fresh isolated OS worker.
@@ -72,9 +88,10 @@ impl SandboxedParserHost {
 
         #[cfg(target_os = "linux")]
         {
-            bwrap_runner::run_linux_bwrap_worker(
+            bwrap_runner::run_linux_bwrap_worker_with_cgroup(
                 &self.worker_bin,
                 self.schema_dir.as_deref(),
+                self.cgroup_leaf_base.as_deref(),
                 quota,
                 request,
                 body,
@@ -87,12 +104,55 @@ impl SandboxedParserHost {
             })
         }
 
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         {
-            let _ = (quota, request, body, &self.worker_bin, &self.schema_dir);
+            let _ = &self.cgroup_leaf_base;
+            seatbelt_runner::run_macos_seatbelt_worker(
+                &self.worker_bin,
+                self.schema_dir.as_deref(),
+                quota,
+                request,
+                body,
+            )
+            .map_err(|e| {
+                ProblemDetails::from_code(
+                    "aifina.parser.sandbox_timeout_or_killed",
+                    format!("macOS Seatbelt sandbox execution failed: {e}"),
+                )
+            })
+        }
+
+        #[cfg(windows)]
+        {
+            let _ = &self.cgroup_leaf_base;
+            win_appcontainer_runner::run_windows_appcontainer_worker(
+                &self.worker_bin,
+                self.schema_dir.as_deref(),
+                quota,
+                request,
+                body,
+            )
+            .map_err(|e| {
+                ProblemDetails::from_code(
+                    "aifina.parser.sandbox_timeout_or_killed",
+                    format!("Windows AppContainer sandbox execution failed: {e}"),
+                )
+            })
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            let _ = (
+                quota,
+                request,
+                body,
+                &self.worker_bin,
+                &self.schema_dir,
+                &self.cgroup_leaf_base,
+            );
             Err(ProblemDetails::from_code(
                 "aifina.parser.sandbox_timeout_or_killed",
-                "native OS parser sandbox runner requires matching host OS runtime",
+                "unsupported OS target for isolated parser sandbox",
             ))
         }
     }
@@ -116,8 +176,8 @@ impl SandboxedParserHost {
             xsd_xml: Some(xsd_xml.to_owned()),
         };
         let outcome = self.execute_raw(&quota, &req, xml_bytes)?;
-        let resp = extract_worker_response(outcome)?;
-        serde_json::from_value(resp.payload).map_err(|e| {
+        let payload = extract_worker_payload(outcome)?;
+        serde_json::from_value(payload).map_err(|e| {
             ProblemDetails::from_code(
                 "aifina.parser.sandbox_timeout_or_killed",
                 format!("invalid XsdValidationReport from worker: {e}"),
@@ -132,7 +192,7 @@ impl SandboxedParserHost {
     }
 }
 
-fn extract_worker_response(outcome: SandboxRunOutcome) -> Result<WorkerResponse, ProblemDetails> {
+fn extract_worker_payload(outcome: SandboxRunOutcome) -> Result<serde_json::Value, ProblemDetails> {
     if outcome.watchdog_killed || outcome.terminating_signal.is_some() {
         return Err(ProblemDetails::from_code(
             "aifina.parser.sandbox_timeout_or_killed",
@@ -161,7 +221,16 @@ fn extract_worker_response(outcome: SandboxRunOutcome) -> Result<WorkerResponse,
             .unwrap_or_else(|| "parser worker returned failure".to_owned());
         return Err(ProblemDetails::from_code(code, detail));
     }
-    Ok(resp)
+    if !outcome.response_body.is_empty() {
+        serde_json::from_slice(&outcome.response_body).map_err(|e| {
+            ProblemDetails::from_code(
+                "aifina.parser.sandbox_timeout_or_killed",
+                format!("invalid AFSB JSON body payload from worker: {e}"),
+            )
+        })
+    } else {
+        Ok(resp.payload)
+    }
 }
 
 impl XsdValidator for SandboxedParserHost {
@@ -182,8 +251,8 @@ impl XsdValidator for SandboxedParserHost {
             xsd_xml: None,
         };
         let outcome = self.execute_raw(&quota, &req, xml_bytes)?;
-        let resp = extract_worker_response(outcome)?;
-        serde_json::from_value(resp.payload).map_err(|e| {
+        let payload = extract_worker_payload(outcome)?;
+        serde_json::from_value(payload).map_err(|e| {
             ProblemDetails::from_code(
                 "aifina.parser.sandbox_timeout_or_killed",
                 format!("invalid XsdValidationReport from worker: {e}"),
@@ -212,8 +281,8 @@ impl TabularParserPort for SandboxedParserHost {
             },
         };
         let outcome = self.execute_raw(quota, &req, raw_bytes)?;
-        let resp = extract_worker_response(outcome)?;
-        serde_json::from_value(resp.payload).map_err(|e| {
+        let payload = extract_worker_payload(outcome)?;
+        serde_json::from_value(payload).map_err(|e| {
             ProblemDetails::from_code(
                 "aifina.parser.sandbox_timeout_or_killed",
                 format!("invalid tabular response from worker: {e}"),

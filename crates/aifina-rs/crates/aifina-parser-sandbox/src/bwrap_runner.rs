@@ -5,12 +5,14 @@ use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 static SPAWN_FD_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(target_os = "linux")]
+static CGROUP_LEAF_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use aifina_ports::SandboxQuota;
 
@@ -159,21 +161,132 @@ fn parse_child_pid_from_info_json(raw: &[u8]) -> Option<u32> {
         .and_then(|v| u32::try_from(v).ok())
 }
 
+/// RAII guard removing the per-worker leaf cgroup directory once the worker has exited.
 #[cfg(target_os = "linux")]
-fn try_attach_leaf_cgroup(child_pid: u32, memory_max_bytes: u64) {
-    let Ok(base) = std::env::var("AIFINA_CGROUP_LEAF_BASE") else {
-        return;
-    };
-    let leaf = PathBuf::from(base).join(format!("af-worker-{child_pid}"));
-    if std::fs::create_dir_all(&leaf).is_ok() {
-        let _ = std::fs::write(leaf.join("pids.max"), b"1\n");
-        let _ = std::fs::write(leaf.join("memory.max"), format!("{memory_max_bytes}\n"));
-        let _ = std::fs::write(leaf.join("cgroup.procs"), format!("{child_pid}\n"));
+pub struct LeafCgroupGuard {
+    path: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LeafCgroupGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.path);
     }
 }
 
+#[cfg(target_os = "linux")]
+fn cgroup_dir_has_required_controllers(dir: &Path) -> Result<(), String> {
+    let subtree = std::fs::read_to_string(dir.join("cgroup.subtree_control")).map_err(|e| {
+        format!(
+            "cannot read `{}/cgroup.subtree_control`: {e}",
+            dir.display()
+        )
+    })?;
+    let controllers: Vec<&str> = subtree.split_whitespace().collect();
+    if !controllers.contains(&"pids") || !controllers.contains(&"memory") {
+        return Err(format!(
+            "cgroup v2 directory `{}` lacks required delegated `pids` and `memory` controllers in cgroup.subtree_control (`{}`)",
+            dir.display(),
+            subtree.trim()
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves a writable Linux cgroup v2 parent directory with `pids` and `memory` delegation.
+///
+/// Order: explicit `override_base` -> `AIFINA_CGROUP_LEAF_BASE` env var -> auto-discovery from
+/// `/proc/self/cgroup` walking up to the nearest delegated cgroup directory under `/sys/fs/cgroup`.
+/// Strictly fails closed if no writable delegated cgroup v2 directory is available.
+#[cfg(target_os = "linux")]
+pub fn resolve_cgroup_leaf_base(override_base: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(base) = override_base {
+        cgroup_dir_has_required_controllers(base)?;
+        return Ok(base.to_path_buf());
+    }
+    if let Some(env_val) = std::env::var_os("AIFINA_CGROUP_LEAF_BASE")
+        && !env_val.is_empty()
+    {
+        let base = PathBuf::from(env_val);
+        cgroup_dir_has_required_controllers(&base)?;
+        return Ok(base);
+    }
+
+    let proc_cg = std::fs::read_to_string("/proc/self/cgroup")
+        .map_err(|e| format!("failed to read /proc/self/cgroup: {e}"))?;
+    let rel = proc_cg
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .map(str::trim)
+        .ok_or_else(|| {
+            "cgroup v2 unified hierarchy entry `0::` not found in /proc/self/cgroup".to_owned()
+        })?;
+
+    let cgroup_root = Path::new("/sys/fs/cgroup");
+    let mut cur = cgroup_root.join(rel.trim_start_matches('/'));
+    loop {
+        if cgroup_dir_has_required_controllers(&cur).is_ok()
+            && std::fs::OpenOptions::new()
+                .write(true)
+                .open(cur.join("cgroup.procs"))
+                .is_ok()
+        {
+            return Ok(cur);
+        }
+        if cur == cgroup_root {
+            break;
+        }
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        cur = parent.to_path_buf();
+    }
+
+    Err(format!(
+        "writable Linux cgroup v2 delegation with `pids`+`memory` controllers unavailable for `{rel}` (set AIFINA_CGROUP_LEAF_BASE to a delegated cgroup v2 directory)"
+    ))
+}
+
+/// Creates a fresh leaf cgroup under `base`, sets `pids.max=1` and `memory.max`, and attaches
+/// `child_pid` strictly fail-closed (returns `Err` if any step fails).
+#[cfg(target_os = "linux")]
+pub fn attach_leaf_cgroup_in_base(
+    base: &Path,
+    child_pid: u32,
+    memory_max_bytes: u64,
+) -> Result<LeafCgroupGuard, String> {
+    cgroup_dir_has_required_controllers(base)?;
+    let seq = CGROUP_LEAF_SEQ.fetch_add(1, Ordering::Relaxed);
+    let leaf = base.join(format!(
+        "af-worker-{}-{child_pid}-{seq}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&leaf)
+        .map_err(|e| format!("failed to create cgroup v2 leaf `{}`: {e}", leaf.display()))?;
+    let guard = LeafCgroupGuard { path: leaf.clone() };
+    std::fs::write(leaf.join("pids.max"), b"1\n").map_err(|e| {
+        format!(
+            "failed to enforce cgroup v2 `pids.max=1` in `{}`: {e}",
+            leaf.display()
+        )
+    })?;
+    std::fs::write(leaf.join("memory.max"), format!("{memory_max_bytes}\n")).map_err(|e| {
+        format!(
+            "failed to enforce cgroup v2 `memory.max={memory_max_bytes}` in `{}`: {e}",
+            leaf.display()
+        )
+    })?;
+    std::fs::write(leaf.join("cgroup.procs"), format!("{child_pid}\n")).map_err(|e| {
+        format!(
+            "failed to attach child pid {child_pid} to cgroup v2 leaf `{}`: {e}",
+            leaf.display()
+        )
+    })?;
+    Ok(guard)
+}
+
 /// Runs a single isolated `aifina-parser-worker` inside Linux `bwrap` with:
-/// - `--as-pid-1 --info-fd <fd> --block-fd <fd>` handshake (cgroup v2 `pids.max=1` BEFORE `execve`)
+/// - `--as-pid-1 --info-fd <fd> --block-fd <fd>` handshake (mandatory fail-closed cgroup v2 `pids.max=1` + `memory.max` BEFORE `execve`)
 /// - Stage-1 `seccomp-bpf` passed via `--seccomp <fd>` + Stage-2 `seccomp-bpf` inside worker
 /// - `AFSB` v1 length-prefixed `stdin`/`stdout` framing (0 base64)
 /// - Dedicated `stderr` drain thread capped at `64 KiB`
@@ -182,6 +295,19 @@ fn try_attach_leaf_cgroup(child_pid: u32, memory_max_bytes: u64) {
 pub fn run_linux_bwrap_worker(
     worker_bin: &Path,
     schema_dir: Option<&Path>,
+    quota: &SandboxQuota,
+    request: &WorkerRequest,
+    body: &[u8],
+) -> Result<SandboxRunOutcome, String> {
+    run_linux_bwrap_worker_with_cgroup(worker_bin, schema_dir, None, quota, request, body)
+}
+
+/// Same as [`run_linux_bwrap_worker`] with an explicit optional cgroup v2 leaf base directory.
+#[cfg(target_os = "linux")]
+pub fn run_linux_bwrap_worker_with_cgroup(
+    worker_bin: &Path,
+    schema_dir: Option<&Path>,
+    cgroup_leaf_base: Option<&Path>,
     quota: &SandboxQuota,
     request: &WorkerRequest,
     body: &[u8],
@@ -198,6 +324,8 @@ pub fn run_linux_bwrap_worker(
             worker_bin.display()
         ));
     }
+    // Fail-closed preflight: require writable delegated cgroup v2 BEFORE spawning worker.
+    let cgroup_base = resolve_cgroup_leaf_base(cgroup_leaf_base)?;
 
     // 1-2. Serialize inheritable pipe creation + spawn + child-end drop under `SPAWN_FD_LOCK`
     // so concurrent threads never inherit another worker's `--info-fd`/`--block-fd`/`--seccomp` FDs.
@@ -285,7 +413,8 @@ pub fn run_linux_bwrap_worker(
         (info_r, block_w, child)
     };
 
-    // 3. Handshake: read {"child-pid": N} from info-fd, attach cgroup leaf, unblock execve.
+    // 3. Handshake: read {"child-pid": N} from info-fd, enforce mandatory cgroup v2 leaf
+    //    attachment (`pids.max=1`, `memory.max`) FAIL-CLOSED, and ONLY THEN unblock execve!
     let mut info_buf = Vec::new();
     {
         let mut ir = File::from(info_r);
@@ -302,13 +431,37 @@ pub fn run_linux_bwrap_worker(
             }
         }
     }
-    let child_pid = parse_child_pid_from_info_json(&info_buf);
-    if let Some(pid) = child_pid {
-        try_attach_leaf_cgroup(pid, quota.max_memory_bytes);
-    }
+    let Some(pid) = parse_child_pid_from_info_json(&info_buf) else {
+        drop(block_w);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(
+            "bwrap --info-fd handshake yielded no child-pid; aborting worker before execve"
+                .to_owned(),
+        );
+    };
+    let _cgroup_guard = match attach_leaf_cgroup_in_base(&cgroup_base, pid, quota.max_memory_bytes)
+    {
+        Ok(guard) => guard,
+        Err(err) => {
+            drop(block_w);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "mandatory cgroup v2 leaf containment failed before execve: {err}"
+            ));
+        }
+    };
+    let child_pid = Some(pid);
     {
         let mut bw = File::from(block_w);
-        let _ = bw.write_all(&[1u8]);
+        if let Err(e) = bw.write_all(&[1u8]) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "failed to unblock bwrap --block-fd after cgroup attach: {e}"
+            ));
+        }
     }
 
     // 4. Drain stderr asynchronously with 64 KiB cap (prevents pipe-buffer deadlock).

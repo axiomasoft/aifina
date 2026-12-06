@@ -34,12 +34,13 @@ pub use openapi::{
 pub use router::{ApiConfig, ApiState, BearerSession, InMemoryFileCustody, build_router};
 pub use wire::{
     JtiReplayStore, ResponseMeta, SiblingJwsClaims, SiblingJwsHeader, SuccessEnvelope,
-    check_boundary_free_json, check_boundary_free_query, jcs_json_response, jcs_problem_response,
-    parse_json_body_strict, verify_axioma_wire_signature, verify_flex_sibling_token,
+    VerifiedSiblingIdentity, check_boundary_free_json, check_boundary_free_query,
+    jcs_json_response, jcs_problem_response, parse_json_body_strict, verify_axioma_wire_signature,
+    verify_flex_sibling_token,
 };
 pub use ws::{
     IntentEvent, WS_CLOSE_GOING_AWAY, WS_CLOSE_POLICY_VIOLATION, WS_CLOSE_STAFF_EPOCH_REVOKED,
-    WS_INTENTS_SUBPROTOCOL, WS_TICKET_TTL_SECONDS, WsIntentHub,
+    WS_INTENTS_SUBPROTOCOL, WS_TICKET_TTL_SECONDS, WsIntentHub, fill_ticket_entropy_with,
 };
 
 /// Crate identifier.

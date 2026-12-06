@@ -17,7 +17,7 @@ use aifina_xml_xsd::{
     unpack_afmig_bytes,
 };
 
-use crate::ipc::{WorkerRequest, WorkerResponse, read_frame, write_frame};
+use crate::ipc::{MAX_IPC_FRAME_BYTES, WorkerRequest, WorkerResponse, read_frame, write_frame};
 use crate::seccomp::apply_stage2_seccomp;
 
 /// Resource limits applied by the worker itself BEFORE Stage-2 seccomp and BEFORE reading `stdin`.
@@ -85,23 +85,62 @@ pub fn run_worker_main(limits: WorkerRlimits) -> Result<(), String> {
     let (req, body): (WorkerRequest, Vec<u8>) =
         read_frame(&mut stdin).map_err(|e| format!("worker failed to read AFSB frame: {e}"))?;
 
-    let resp = dispatch_worker_request(req, &body);
+    let (resp, resp_body) = dispatch_worker_request(req, &body);
     let mut stdout = io::stdout().lock();
-    write_frame(&mut stdout, &resp, &[])
+    write_frame(&mut stdout, &resp, &resp_body)
         .map_err(|e| format!("worker failed to write AFSB response: {e}"))
 }
 
-fn dispatch_worker_request(req: WorkerRequest, body: &[u8]) -> WorkerResponse {
-    match req {
-        WorkerRequest::PreflightProbe => WorkerResponse {
-            ok: true,
-            problem_code: None,
-            detail: None,
-            payload: serde_json::json!({
-                "ok": true,
-                "sandbox": "aifina-parser-worker",
-            }),
+fn ok_body_response<T: serde::Serialize>(value: &T) -> (WorkerResponse, Vec<u8>) {
+    match serde_json::to_vec(value) {
+        Ok(bytes) if bytes.len() <= MAX_IPC_FRAME_BYTES => (
+            WorkerResponse {
+                ok: true,
+                problem_code: None,
+                detail: None,
+                payload: serde_json::Value::Null,
+            },
+            bytes,
+        ),
+        Ok(bytes) => err_response(
+            "aifina.parser.payload_too_large",
+            format!(
+                "serialized parser output {} bytes exceeds 64 MiB AFSB body limit",
+                bytes.len()
+            ),
+        ),
+        Err(e) => err_response(
+            "aifina.parser.sandbox_timeout_or_killed",
+            format!("failed to serialize parser worker result: {e}"),
+        ),
+    }
+}
+
+fn err_response(code: &str, mut detail: String) -> (WorkerResponse, Vec<u8>) {
+    if detail.len() > 4096 {
+        let mut end = 4096;
+        while !detail.is_char_boundary(end) {
+            end -= 1;
+        }
+        detail.truncate(end);
+    }
+    (
+        WorkerResponse {
+            ok: false,
+            problem_code: Some(code.to_owned()),
+            detail: Some(detail),
+            payload: serde_json::Value::Null,
         },
+        Vec::new(),
+    )
+}
+
+fn dispatch_worker_request(req: WorkerRequest, body: &[u8]) -> (WorkerResponse, Vec<u8>) {
+    match req {
+        WorkerRequest::PreflightProbe => ok_body_response(&serde_json::json!({
+            "ok": true,
+            "sandbox": "aifina-parser-worker",
+        })),
         WorkerRequest::ValidateXsd { schema_id, xsd_xml } => {
             let xsd_bytes = if let Some(inline) = xsd_xml {
                 inline.into_bytes()
@@ -110,29 +149,16 @@ fn dispatch_worker_request(req: WorkerRequest, body: &[u8]) -> WorkerResponse {
                 match std::fs::read(&schema_path) {
                     Ok(b) => b,
                     Err(e) => {
-                        return WorkerResponse {
-                            ok: false,
-                            problem_code: Some("aifina.resource.not_found".to_owned()),
-                            detail: Some(format!("schema `{schema_id}` unreadable: {e}")),
-                            payload: serde_json::json!({}),
-                        };
+                        return err_response(
+                            "aifina.resource.not_found",
+                            format!("schema `{schema_id}` unreadable: {e}"),
+                        );
                     }
                 }
             };
             match Libxml2XsdValidator::validate_with_xsd_bytes(body, &xsd_bytes, &schema_id) {
-                Ok(report) => WorkerResponse {
-                    ok: true,
-                    problem_code: None,
-                    detail: None,
-                    payload: serde_json::to_value(&report)
-                        .unwrap_or_else(|_| serde_json::json!({})),
-                },
-                Err(prob) => WorkerResponse {
-                    ok: false,
-                    problem_code: Some(prob.code),
-                    detail: Some(prob.detail),
-                    payload: serde_json::json!({}),
-                },
+                Ok(report) => ok_body_response(&report),
+                Err(prob) => err_response(&prob.code, prob.detail),
             }
         }
         WorkerRequest::ParseSpreadsheet {
@@ -180,20 +206,9 @@ fn dispatch_worker_request(req: WorkerRequest, body: &[u8]) -> WorkerResponse {
                             }
                         })
                         .collect();
-                    WorkerResponse {
-                        ok: true,
-                        problem_code: None,
-                        detail: None,
-                        payload: serde_json::to_value(&sheets)
-                            .unwrap_or_else(|_| serde_json::json!([])),
-                    }
+                    ok_body_response(&sheets)
                 }
-                Err(err) => WorkerResponse {
-                    ok: false,
-                    problem_code: Some("aifina.parser.tabular_bomb_rejected".to_owned()),
-                    detail: Some(err.to_string()),
-                    payload: serde_json::json!({}),
-                },
+                Err(err) => err_response("aifina.parser.tabular_bomb_rejected", err.to_string()),
             }
         }
         WorkerRequest::ParseAfmigFrame {
@@ -206,22 +221,11 @@ fn dispatch_worker_request(req: WorkerRequest, body: &[u8]) -> WorkerResponse {
                 ..AfmigUnpackPolicy::default()
             };
             match unpack_afmig_bytes(body, &policy) {
-                Ok(report) => WorkerResponse {
-                    ok: true,
-                    problem_code: None,
-                    detail: None,
-                    payload: serde_json::to_value(&report)
-                        .unwrap_or_else(|_| serde_json::json!({})),
-                },
-                Err(err) => WorkerResponse {
-                    ok: false,
-                    problem_code: Some("aifina.parser.tabular_bomb_rejected".to_owned()),
-                    detail: Some(err.to_string()),
-                    payload: serde_json::json!({}),
-                },
+                Ok(report) => ok_body_response(&report),
+                Err(err) => err_response("aifina.parser.tabular_bomb_rejected", err.to_string()),
             }
         }
-        WorkerRequest::SandboxSelfTest { action } => run_sandbox_self_test(&action),
+        WorkerRequest::SandboxSelfTest { action } => (run_sandbox_self_test(&action), Vec::new()),
     }
 }
 

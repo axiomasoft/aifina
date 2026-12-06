@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use aifina_core::{
-    ActorKind, CommandReceiptId, LexicalJsonError, ProblemDetails, ProblemViolation,
-    canonicalize_jcs_bytes, scan_json_strict,
+    ActorId, ActorKind, CommandReceiptId, LexicalJsonError, OrgId, ProblemDetails,
+    ProblemViolation, TenantId, canonicalize_jcs_bytes, scan_json_strict,
 };
 use axum::body::Body;
 use axum::http::header::{ALLOW, CONTENT_TYPE, RETRY_AFTER};
@@ -60,16 +60,44 @@ pub struct SuccessEnvelope<T: Serialize> {
     pub meta: ResponseMeta,
 }
 
+const STATIC_JCS_PROBLEM_500: &[u8] = br#"{"category":"infra","code":"aifina.infra.upstream_unavailable","detail":"JCS serialization failed","retryable":false,"status":500,"title":"JCS Serialization Error","type":"urn:aifina:problem:infra:upstream-unavailable"}"#;
+
+fn build_static_500_problem_response(body_bytes: Vec<u8>) -> Response<Body> {
+    let mut resp = Response::new(Body::from(body_bytes));
+    *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+    resp.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static(PROBLEM_JSON_CONTENT_TYPE),
+    );
+    resp
+}
+
+fn jcs_serialization_error_response(err_detail: &str) -> Response<Body> {
+    let problem = ProblemDetails::from_code(
+        "aifina.infra.upstream_unavailable",
+        format!("JCS response serialization failed: {err_detail}"),
+    )
+    .with_status(500);
+    let bytes =
+        canonicalize_jcs_bytes(&problem).unwrap_or_else(|_| STATIC_JCS_PROBLEM_500.to_vec());
+    build_static_500_problem_response(bytes)
+}
+
 /// Serializes any value strictly via RFC 8785 JCS into an HTTP `Response<Body>`.
+///
+/// On JCS serialization failure (e.g. out-of-range integer or non-canonical value),
+/// ALWAYS returns HTTP `500 Internal Server Error` with `application/problem+json; charset=utf-8`
+/// and a valid RFC 9457 Problem Details body (never preserves the caller's original status code).
 #[must_use]
 pub fn jcs_json_response<T: Serialize>(
     status: StatusCode,
     payload: &T,
     extra_headers: &[(&'static str, String)],
 ) -> Response<Body> {
-    let bytes = canonicalize_jcs_bytes(payload).unwrap_or_else(|_| {
-        br#"{"code":"aifina.infra.upstream_unavailable","status":500,"title":"JCS Serialization Error","type":"urn:aifina:problem:infra:jcs-error"}"#.to_vec()
-    });
+    let bytes = match canonicalize_jcs_bytes(payload) {
+        Ok(b) => b,
+        Err(err) => return jcs_serialization_error_response(&err.to_string()),
+    };
     let mut builder = Response::builder()
         .status(status)
         .header(CONTENT_TYPE, JSON_CONTENT_TYPE);
@@ -80,7 +108,7 @@ pub fn jcs_json_response<T: Serialize>(
     }
     builder
         .body(Body::from(bytes))
-        .unwrap_or_else(|_| Response::new(Body::from(r#"{"status":500}"#)))
+        .unwrap_or_else(|_| build_static_500_problem_response(STATIC_JCS_PROBLEM_500.to_vec()))
 }
 
 /// Serializes a [`ProblemDetails`] strictly via RFC 8785 JCS as `application/problem+json; charset=utf-8`.
@@ -97,9 +125,10 @@ pub fn jcs_problem_response_with_headers(
     allow_header: Option<&str>,
 ) -> Response<Body> {
     let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let bytes = canonicalize_jcs_bytes(problem).unwrap_or_else(|_| {
-        br#"{"code":"aifina.validation.invalid_payload","status":400,"title":"Invalid Payload","type":"urn:aifina:problem:validation:invalid-payload"}"#.to_vec()
-    });
+    let bytes = match canonicalize_jcs_bytes(problem) {
+        Ok(b) => b,
+        Err(err) => return jcs_serialization_error_response(&err.to_string()),
+    };
     let mut builder = Response::builder()
         .status(status)
         .header(CONTENT_TYPE, PROBLEM_JSON_CONTENT_TYPE);
@@ -115,7 +144,7 @@ pub fn jcs_problem_response_with_headers(
     }
     builder
         .body(Body::from(bytes))
-        .unwrap_or_else(|_| Response::new(Body::from(r#"{"status":500}"#)))
+        .unwrap_or_else(|_| build_static_500_problem_response(STATIC_JCS_PROBLEM_500.to_vec()))
 }
 
 /// Runs the strict lexical JSON scanner BEFORE `serde_json` deserialization (`P1.5 §3.4`).
@@ -281,15 +310,31 @@ impl JtiReplayStore {
     }
 }
 
+/// Verified identity & claims extracted from a signed `X-Flex-Sibling-Token` Ed25519 JWS.
+#[derive(Debug, Clone)]
+pub struct VerifiedSiblingIdentity {
+    /// Strictly parsed tenant ID (`ten_...`).
+    pub tenant_id: TenantId,
+    /// Strictly parsed organization ID (`org_...`).
+    pub org_id: OrgId,
+    /// Strictly parsed actor ID (`usr_...`).
+    pub actor_id: ActorId,
+    /// Verified actor classification (`Human`, `Ai`, `Service`).
+    pub actor_kind: ActorKind,
+    /// Original verified JWS claims payload.
+    pub claims: SiblingJwsClaims,
+}
+
 /// Verifies an `X-Flex-Sibling-Token` Ed25519 JWS (`TTL <= 45s`, `±5s` clock skew, anti-replay `60s`,
-/// and `aifina_policy_epoch` check -> `409`).
+/// strict identity claim parsing with zero fallback defaults, and per-organization `aifina_policy_epoch`
+/// check -> `409`).
 pub fn verify_flex_sibling_token(
     compact_jws: &str,
     verifying_keys: &HashMap<String, VerifyingKey>,
     replay_store: &JtiReplayStore,
-    current_policy_epoch: u64,
+    policy_epoch_for_org: impl FnOnce(&OrgId) -> u64,
     now_epoch_secs: i64,
-) -> Result<(SiblingJwsClaims, ActorKind), ProblemDetails> {
+) -> Result<VerifiedSiblingIdentity, ProblemDetails> {
     let parts: Vec<&str> = compact_jws.split('.').collect();
     if parts.len() != 3 {
         return Err(ProblemDetails::from_code(
@@ -379,18 +424,32 @@ pub fn verify_flex_sibling_token(
             "X-Flex-Sibling-Token missing jti",
         ));
     }
-    replay_store.check_and_insert(&claims.jti, now_epoch_secs)?;
-
-    if claims.aifina_policy_epoch != current_policy_epoch {
+    if claims.active_role_id.trim().is_empty() {
         return Err(ProblemDetails::from_code(
-            "aifina.auth.policy_epoch_stale",
-            format!(
-                "sibling token aifina_policy_epoch {} != active {}",
-                claims.aifina_policy_epoch, current_policy_epoch
-            ),
+            "aifina.auth.permission_denied",
+            "PersonaContext violation: |active_persona| must equal 1",
         ));
     }
 
+    // Strictly parse all signed identity claims BEFORE policy-epoch evaluation (zero default substitution!).
+    let tenant_id = TenantId::parse(&claims.account_id).map_err(|e| {
+        ProblemDetails::from_code(
+            "aifina.auth.unauthenticated",
+            format!("invalid account_id in X-Flex-Sibling-Token: {e}"),
+        )
+    })?;
+    let org_id = OrgId::parse(&claims.company_id).map_err(|e| {
+        ProblemDetails::from_code(
+            "aifina.auth.unauthenticated",
+            format!("invalid company_id in X-Flex-Sibling-Token: {e}"),
+        )
+    })?;
+    let actor_id = ActorId::parse(&claims.subject_id).map_err(|e| {
+        ProblemDetails::from_code(
+            "aifina.auth.unauthenticated",
+            format!("invalid subject_id in X-Flex-Sibling-Token: {e}"),
+        )
+    })?;
     let actor_kind = match claims.actor_kind.as_str() {
         "human" => ActorKind::Human,
         "ai" => ActorKind::Ai,
@@ -402,7 +461,28 @@ pub fn verify_flex_sibling_token(
             ));
         }
     };
-    Ok((claims, actor_kind))
+
+    replay_store.check_and_insert(&claims.jti, now_epoch_secs)?;
+
+    // Check `aifina_policy_epoch` strictly against the CLAIMED organization's active epoch!
+    let current_policy_epoch = policy_epoch_for_org(&org_id);
+    if claims.aifina_policy_epoch != current_policy_epoch {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.policy_epoch_stale",
+            format!(
+                "sibling token aifina_policy_epoch {} != active {} for org `{}`",
+                claims.aifina_policy_epoch, current_policy_epoch, org_id
+            ),
+        ));
+    }
+
+    Ok(VerifiedSiblingIdentity {
+        tenant_id,
+        org_id,
+        actor_id,
+        actor_kind,
+        claims,
+    })
 }
 
 /// Verifies `X-Axioma-Wire-Signature: ed25519;kid=<id>;sig=<b64url>` over RFC 8785 JCS of `body`

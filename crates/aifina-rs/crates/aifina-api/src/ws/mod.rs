@@ -22,8 +22,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::wire::jcs_problem_response;
@@ -38,8 +37,6 @@ pub const WS_CLOSE_STAFF_EPOCH_REVOKED: u16 = 4001;
 pub const WS_CLOSE_POLICY_VIOLATION: u16 = 1008;
 /// RFC 6455 close code for Graceful Shutdown (`Going Away`).
 pub const WS_CLOSE_GOING_AWAY: u16 = 1001;
-
-static TICKET_NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Bound ticket metadata stored for single-use redemption.
 #[derive(Debug, Clone)]
@@ -87,9 +84,10 @@ pub struct StaffEpochBump {
 pub struct WsIntentHub {
     tickets: Mutex<HashMap<String, WsTicketRecord>>,
     rings: Mutex<HashMap<String, RingBuffer<IntentEvent>>>,
+    actor_staff_epochs: Mutex<HashMap<String, u64>>,
     ring_capacity: usize,
     event_tx: broadcast::Sender<IntentEvent>,
-    epoch_tx: broadcast::Sender<StaffEpochBump>,
+    epoch_rev_tx: watch::Sender<u64>,
     event_seq: AtomicU64,
     active_connections: AtomicU64,
     shutdown_token: CancellationToken,
@@ -100,13 +98,14 @@ impl WsIntentHub {
     #[must_use]
     pub fn new(ring_capacity: usize, shutdown_token: CancellationToken) -> Self {
         let (event_tx, _) = broadcast::channel(256);
-        let (epoch_tx, _) = broadcast::channel(64);
+        let (epoch_rev_tx, _) = watch::channel(0u64);
         Self {
             tickets: Mutex::new(HashMap::new()),
             rings: Mutex::new(HashMap::new()),
+            actor_staff_epochs: Mutex::new(HashMap::new()),
             ring_capacity: ring_capacity.max(1),
             event_tx,
-            epoch_tx,
+            epoch_rev_tx,
             event_seq: AtomicU64::new(1),
             active_connections: AtomicU64::new(0),
             shutdown_token,
@@ -114,6 +113,7 @@ impl WsIntentHub {
     }
 
     /// Issues a cryptographically random 32-byte single-use base64url ticket (`TTL = 30s`).
+    /// Fails closed with HTTP `503` if the OS cryptographic RNG is unavailable.
     pub fn issue_ticket(
         &self,
         org_id: OrgId,
@@ -123,7 +123,7 @@ impl WsIntentHub {
         now_epoch_secs: i64,
     ) -> Result<(String, i64), ProblemDetails> {
         let mut entropy = [0u8; 32];
-        fill_ticket_entropy(&mut entropy);
+        fill_ticket_entropy(&mut entropy)?;
         let token = URL_SAFE_NO_PAD.encode(entropy);
         let expires_at = now_epoch_secs + WS_TICKET_TTL_SECONDS;
 
@@ -218,12 +218,28 @@ impl WsIntentHub {
         ring.resume_after(last_event_id)
     }
 
-    /// Broadcasts a `staff_epoch` bump that immediately disconnects all active WS sessions for `actor_id`.
+    /// Updates the authoritative `staff_epoch` for `actor_id` and wakes all lossless revocation
+    /// watchers so active WS sessions terminate immediately (even under high revocation traffic).
     pub fn bump_staff_epoch(&self, actor_id: &ActorId, new_staff_epoch: u64) {
-        let _ = self.epoch_tx.send(StaffEpochBump {
-            actor_id: actor_id.to_string(),
-            new_staff_epoch,
+        if let Ok(mut guard) = self.actor_staff_epochs.lock() {
+            let entry = guard.entry(actor_id.to_string()).or_insert(1);
+            if new_staff_epoch > *entry {
+                *entry = new_staff_epoch;
+            }
+        }
+        self.epoch_rev_tx.send_modify(|rev| {
+            *rev = rev.wrapping_add(1);
         });
+    }
+
+    /// Returns the hub's authoritative recorded `staff_epoch` for `actor_id` (defaults to `1`).
+    #[must_use]
+    pub fn recorded_staff_epoch(&self, actor_id: &ActorId) -> u64 {
+        self.actor_staff_epochs
+            .lock()
+            .ok()
+            .and_then(|g| g.get(actor_id.as_str()).copied())
+            .unwrap_or(1)
     }
 
     /// Returns count of currently open WebSocket connections.
@@ -238,27 +254,22 @@ impl WsIntentHub {
     }
 }
 
-fn fill_ticket_entropy(out: &mut [u8; 32]) {
-    let mut h = Sha256::new();
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        let mut urand = [0u8; 32];
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom")
-            && f.read_exact(&mut urand).is_ok()
-        {
-            h.update(urand);
-        }
-    }
-    let seq = TICKET_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0u128, |d| d.as_nanos());
-    h.update(seq.to_le_bytes());
-    h.update(nanos.to_le_bytes());
-    h.update(std::process::id().to_le_bytes());
-    let digest = h.finalize();
-    out.copy_from_slice(&digest);
+/// Cross-platform OS CSPRNG helper that strictly fails closed on RNG error (zero deterministic fallback).
+pub fn fill_ticket_entropy_with<F>(out: &mut [u8; 32], fill_fn: F) -> Result<(), ProblemDetails>
+where
+    F: FnOnce(&mut [u8]) -> Result<(), String>,
+{
+    fill_fn(out).map_err(|e| {
+        ProblemDetails::from_code(
+            "aifina.infra.upstream_unavailable",
+            format!("OS CSPRNG unavailable for WebSocket ticket generation: {e}"),
+        )
+        .with_status(503)
+    })
+}
+
+fn fill_ticket_entropy(out: &mut [u8; 32]) -> Result<(), ProblemDetails> {
+    fill_ticket_entropy_with(out, |buf| getrandom::fill(buf).map_err(|e| e.to_string()))
 }
 
 /// Validates that no `?token=` or `?ticket=` query parameters exist, extracts `ticket.<b64url>`
@@ -270,7 +281,7 @@ pub fn handle_ws_intents_upgrade(
     ws: WebSocketUpgrade,
     hub: Arc<WsIntentHub>,
     now_epoch_secs: i64,
-    current_staff_epoch: impl Fn(&ActorId) -> u64,
+    current_staff_epoch: impl Fn(&ActorId) -> u64 + Send + Sync + 'static,
 ) -> Response<axum::body::Body> {
     // 1. Reject ?token or ?ticket in query string BEFORE upgrade (HTTP 400).
     if let Some(q) = uri.query() {
@@ -317,12 +328,15 @@ pub fn handle_ws_intents_upgrade(
         ));
     };
 
-    // 3. Consume one-time ticket and check current staff_epoch.
+    // 3. Consume one-time ticket, subscribe to lossless revocation watch BEFORE epoch check
+    //    (closes upgrade-to-loop race window!), and verify current staff_epoch.
     let rec = match hub.consume_ticket(&ticket, now_epoch_secs) {
         Ok(r) => r,
         Err(prob) => return jcs_problem_response(&prob),
     };
-    if current_staff_epoch(&rec.actor_id) > rec.staff_epoch {
+    let epoch_rev_rx = hub.epoch_rev_tx.subscribe();
+    let check_epoch: Arc<dyn Fn(&ActorId) -> u64 + Send + Sync> = Arc::new(current_staff_epoch);
+    if is_actor_revoked(&hub, &rec, check_epoch.as_ref()) {
         return jcs_problem_response(&ProblemDetails::from_code(
             "aifina.auth.partner_staff_revoked",
             "staff_epoch bumped; WebSocket ticket revoked",
@@ -332,13 +346,22 @@ pub fn handle_ws_intents_upgrade(
     // 4. Upgrade with ONLY `aifina.intents.v1` selected (NEVER echoes `ticket.*`!).
     let mut resp = ws
         .protocols([WS_INTENTS_SUBPROTOCOL])
-        .on_upgrade(move |socket| drive_ws_session(socket, hub, rec));
+        .on_upgrade(move |socket| drive_ws_session(socket, hub, rec, epoch_rev_rx, check_epoch));
     // Double-guarantee response header contains strictly `aifina.intents.v1`.
     resp.headers_mut().insert(
         SEC_WEBSOCKET_PROTOCOL,
         HeaderValue::from_static(WS_INTENTS_SUBPROTOCOL),
     );
     resp
+}
+
+fn is_actor_revoked(
+    hub: &WsIntentHub,
+    rec: &WsTicketRecord,
+    check_epoch: &(dyn Fn(&ActorId) -> u64 + Send + Sync),
+) -> bool {
+    check_epoch(&rec.actor_id) > rec.staff_epoch
+        || hub.recorded_staff_epoch(&rec.actor_id) > rec.staff_epoch
 }
 
 #[derive(Debug, Deserialize)]
@@ -354,19 +377,36 @@ enum WsClientMessage {
     Ping,
 }
 
-async fn drive_ws_session(socket: WebSocket, hub: Arc<WsIntentHub>, rec: WsTicketRecord) {
+async fn drive_ws_session(
+    socket: WebSocket,
+    hub: Arc<WsIntentHub>,
+    rec: WsTicketRecord,
+    mut epoch_rev_rx: watch::Receiver<u64>,
+    check_epoch: Arc<dyn Fn(&ActorId) -> u64 + Send + Sync>,
+) {
     hub.active_connections.fetch_add(1, Ordering::AcqRel);
     let (mut sink, mut stream) = socket.split();
     let mut event_rx = hub.event_tx.subscribe();
-    let mut epoch_rx = hub.epoch_tx.subscribe();
     let shutdown = hub.shutdown_token.clone();
 
     let allowed_org_prefix = format!("org.{}.", rec.org_id);
     let my_org_id = rec.org_id.to_string();
-    let my_actor_id = rec.actor_id.to_string();
+
+    // Immediately verify revocation on session entry to catch any bump during HTTP 101 handoff.
+    if is_actor_revoked(&hub, &rec, check_epoch.as_ref()) {
+        let _ = sink
+            .send(Message::Close(Some(CloseFrame {
+                code: WS_CLOSE_STAFF_EPOCH_REVOKED,
+                reason: "staff_epoch revoked".into(),
+            })))
+            .await;
+        hub.active_connections.fetch_sub(1, Ordering::AcqRel);
+        return;
+    }
 
     loop {
         tokio::select! {
+            biased;
             _ = shutdown.cancelled() => {
                 let _ = sink.send(Message::Close(Some(CloseFrame {
                     code: WS_CLOSE_GOING_AWAY,
@@ -374,8 +414,8 @@ async fn drive_ws_session(socket: WebSocket, hub: Arc<WsIntentHub>, rec: WsTicke
                 }))).await;
                 break;
             }
-            Ok(bump) = epoch_rx.recv() => {
-                if bump.actor_id == my_actor_id && bump.new_staff_epoch > rec.staff_epoch {
+            changed = epoch_rev_rx.changed() => {
+                if changed.is_err() || is_actor_revoked(&hub, &rec, check_epoch.as_ref()) {
                     let _ = sink.send(Message::Close(Some(CloseFrame {
                         code: WS_CLOSE_STAFF_EPOCH_REVOKED,
                         reason: "staff_epoch revoked".into(),
@@ -383,15 +423,36 @@ async fn drive_ws_session(socket: WebSocket, hub: Arc<WsIntentHub>, rec: WsTicke
                     break;
                 }
             }
-            Ok(ev) = event_rx.recv() => {
-                if ev.org_id == my_org_id
-                    && let Ok(txt) = canonicalize_jcs_string(&serde_json::json!({
-                        "type": "intent",
-                        "event": ev,
-                    }))
-                    && sink.send(Message::Text(txt.into())).await.is_err()
-                {
+            ev_res = event_rx.recv() => {
+                if is_actor_revoked(&hub, &rec, check_epoch.as_ref()) {
+                    let _ = sink.send(Message::Close(Some(CloseFrame {
+                        code: WS_CLOSE_STAFF_EPOCH_REVOKED,
+                        reason: "staff_epoch revoked".into(),
+                    }))).await;
                     break;
+                }
+                match ev_res {
+                    Ok(ev) => {
+                        if ev.org_id == my_org_id
+                            && let Ok(txt) = canonicalize_jcs_string(&serde_json::json!({
+                                "type": "intent",
+                                "event": ev,
+                            }))
+                            && sink.send(Message::Text(txt.into())).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        if let Ok(resync) = canonicalize_jcs_string(&serde_json::json!({
+                            "type": "resync_required",
+                            "reason": "live intent stream lagged",
+                        })) && sink.send(Message::Text(resync.into())).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
             maybe_msg = stream.next() => {

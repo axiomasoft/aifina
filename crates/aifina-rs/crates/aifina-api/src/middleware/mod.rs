@@ -18,10 +18,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aifina_core::{
-    ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
-};
-use aifina_ports::EntitlementMode;
+use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_ports::{EntitlementMode, HumanActorProof};
 use axum::body::{Body, Bytes};
 use axum::extract::{MatchedPath, Request, State};
 use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
@@ -93,6 +91,8 @@ pub struct PipelineRequestContext {
     pub traceparent: String,
     /// Active `TX1` idempotency claim (present on mutating endpoints).
     pub idempotency_claim: Option<ActiveIdempotencyClaim>,
+    /// Validated interactive human confirmation proof (present on `ai_forbidden` routes).
+    pub human_actor_proof: Option<HumanActorProof>,
 }
 
 /// Active `TX1` idempotency lease held across Barrier 9 handler execution.
@@ -331,16 +331,71 @@ async fn execute_barriers_2_to_9(
         }
     }
 
-    // 5c. ai_forbidden barrier (`actor_kind == Ai` blocked with 403 aifina.auth.ai_execution_forbidden).
-    if is_ai_forbidden_route(&method, &path) && tenant_ctx.actor_kind == ActorKind::Ai {
-        let prob = ProblemDetails::from_code(
-            "aifina.auth.ai_execution_forbidden",
-            format!("route `{method} {path}` has ai_forbidden=true; interactive HumanActorProof required"),
-        )
-        .with_instance(path)
-        .with_correlation_id(correlation_id.to_string());
-        return jcs_problem_response(&prob);
-    }
+    // 5c. ai_forbidden barrier: ONLY interactive `ActorKind::Human` with a fresh, bound
+    //     `HumanActorProof` (`<= 300s`) may invoke external legal/banking actions.
+    //     Blocks `ActorKind::Ai`, `ActorKind::Service`, and unproved/stale human sessions!
+    let human_actor_proof = if is_ai_forbidden_route(&method, &path) {
+        if tenant_ctx.actor_kind != ActorKind::Human {
+            let prob = ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                format!(
+                    "route `{method} {path}` has ai_forbidden=true; actor_kind `{:?}` is forbidden, interactive HumanActorProof required",
+                    tenant_ctx.actor_kind
+                ),
+            )
+            .with_instance(path)
+            .with_correlation_id(correlation_id.to_string());
+            return jcs_problem_response(&prob);
+        }
+        let proof_token = parts
+            .headers
+            .get("X-Human-Actor-Proof")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                parsed_body
+                    .get("humanProofToken")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        let Some(token) = proof_token else {
+            let prob = ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                format!(
+                    "route `{method} {path}` requires a fresh HumanActorProof (X-Human-Actor-Proof or humanProofToken)"
+                ),
+            )
+            .with_instance(path)
+            .with_correlation_id(correlation_id.to_string());
+            return jcs_problem_response(&prob);
+        };
+        let Some(proof) = state.lookup_human_actor_proof(token) else {
+            let prob = ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "HumanActorProof token is unknown or unverified",
+            )
+            .with_instance(path)
+            .with_correlation_id(correlation_id.to_string());
+            return jcs_problem_response(&prob);
+        };
+        if proof.actor_user_id != tenant_ctx.actor_id
+            || proof.session_id != tenant_ctx.session_id
+            || !proof.is_valid_at(now_secs)
+        {
+            let prob = ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "HumanActorProof is expired (> 300s) or does not match active human actor/session",
+            )
+            .with_instance(path)
+            .with_correlation_id(correlation_id.to_string());
+            return jcs_problem_response(&prob);
+        }
+        Some(proof)
+    } else {
+        None
+    };
 
     // 5d. Prepare 8-GUC transaction prologue.
     let rls_prologue = RlsPrologue8Guc {
@@ -519,8 +574,47 @@ async fn execute_barriers_2_to_9(
         parsed_body,
         traceparent,
         idempotency_claim,
+        human_actor_proof,
     });
     next.run(rebuilt).await
+}
+
+fn authenticate_sibling_token(
+    state: &ApiState,
+    headers: &axum::http::HeaderMap,
+    correlation_id: CommandReceiptId,
+    now_secs: i64,
+) -> Result<TenantCtx, ProblemDetails> {
+    let sibling_hv = headers.get("X-Flex-Sibling-Token").ok_or_else(|| {
+        ProblemDetails::from_code(
+            "aifina.auth.unauthenticated",
+            "missing mandatory X-Flex-Sibling-Token header for FlexCRM seam",
+        )
+    })?;
+    let token = sibling_hv.to_str().map_err(|_| {
+        ProblemDetails::from_code(
+            "aifina.auth.unauthenticated",
+            "invalid UTF-8 in X-Flex-Sibling-Token",
+        )
+    })?;
+    let verified = verify_flex_sibling_token(
+        token,
+        &state.sibling_verifying_keys,
+        &state.jti_replay_store,
+        |org_id| state.current_policy_epoch(org_id),
+        now_secs,
+    )?;
+    Ok(TenantCtx {
+        tenant_id: verified.tenant_id,
+        org_id: verified.org_id,
+        actor_id: verified.actor_id,
+        actor_kind: verified.actor_kind,
+        session_id: aifina_core::SessionId::generate(),
+        active_role_id: verified.claims.active_role_id,
+        policy_epoch: verified.claims.aifina_policy_epoch,
+        staff_epoch: 1,
+        correlation_id,
+    })
 }
 
 fn authenticate_and_verify_persona(
@@ -531,16 +625,20 @@ fn authenticate_and_verify_persona(
     correlation_id: CommandReceiptId,
     now_secs: i64,
 ) -> Result<TenantCtx, ProblemDetails> {
-    // Path A: Signed ecosystem seam (`X-Axioma-Wire-Signature` over JCS).
-    if path.starts_with("/api/v1/seams/") && headers.contains_key("X-Axioma-Wire-Signature") {
+    // Path A: Ecosystem seams enforce their MANDATORY cryptographic scheme (ZERO fallback to Bearer!).
+    if path.starts_with("/api/v1/seams/") {
+        if path.starts_with("/api/v1/seams/flexcrm/") {
+            return authenticate_sibling_token(state, headers, correlation_id, now_secs);
+        }
+        // FinBridge and all other wire seams strictly require `X-Axioma-Wire-Signature` over JCS!
         let kid = verify_axioma_wire_signature(headers, raw_body, &state.wire_verifying_keys)?;
         let org_id = state.default_org_id.clone();
         return Ok(TenantCtx {
             tenant_id: state.default_tenant_id.clone(),
             org_id,
-            actor_id: ActorId::from_parts(1_700_000_000_000, 0, 99),
+            actor_id: aifina_core::ActorId::from_parts(1_700_000_000_000, 0, 99),
             actor_kind: ActorKind::Service,
-            session_id: SessionId::from_parts(1_700_000_000_000, 0, 99),
+            session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 99),
             active_role_id: format!("wire_seam:{kid}"),
             policy_epoch: state.current_policy_epoch(&state.default_org_id),
             staff_epoch: 1,
@@ -548,45 +646,9 @@ fn authenticate_and_verify_persona(
         });
     }
 
-    // Path B: Federated `X-Flex-Sibling-Token` Ed25519 JWS (`<= 45s`, `±5s`, JTI replay 60s, `aifina_policy_epoch`).
-    if let Some(sibling_hv) = headers.get("X-Flex-Sibling-Token") {
-        let token = sibling_hv.to_str().map_err(|_| {
-            ProblemDetails::from_code(
-                "aifina.auth.unauthenticated",
-                "invalid UTF-8 in X-Flex-Sibling-Token",
-            )
-        })?;
-        let current_epoch = state.current_policy_epoch(&state.default_org_id);
-        let (claims, actor_kind) = verify_flex_sibling_token(
-            token,
-            &state.sibling_verifying_keys,
-            &state.jti_replay_store,
-            current_epoch,
-            now_secs,
-        )?;
-        if claims.active_role_id.trim().is_empty() {
-            return Err(ProblemDetails::from_code(
-                "aifina.auth.permission_denied",
-                "PersonaContext violation: |active_persona| must equal 1",
-            ));
-        }
-        let tenant_id =
-            TenantId::parse(&claims.account_id).unwrap_or_else(|_| state.default_tenant_id.clone());
-        let org_id =
-            OrgId::parse(&claims.company_id).unwrap_or_else(|_| state.default_org_id.clone());
-        let actor_id = ActorId::parse(&claims.subject_id)
-            .unwrap_or_else(|_| ActorId::from_parts(1_700_000_000_000, 0, 77));
-        return Ok(TenantCtx {
-            tenant_id,
-            org_id,
-            actor_id,
-            actor_kind,
-            session_id: SessionId::generate(),
-            active_role_id: claims.active_role_id,
-            policy_epoch: claims.aifina_policy_epoch,
-            staff_epoch: 1,
-            correlation_id,
-        });
+    // Path B: Federated `X-Flex-Sibling-Token` Ed25519 JWS (`<= 45s`, `±5s`, JTI replay 60s, per-org `aifina_policy_epoch`).
+    if headers.contains_key("X-Flex-Sibling-Token") {
+        return authenticate_sibling_token(state, headers, correlation_id, now_secs);
     }
 
     // Path C: OAuth 2.1 Bearer session token.

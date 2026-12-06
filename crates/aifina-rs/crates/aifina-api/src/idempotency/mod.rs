@@ -123,6 +123,12 @@ pub enum ReceiptState {
         /// Lease expiration timestamp in Unix epoch seconds (`now + 30s`).
         lease_until_epoch_secs: i64,
     },
+    /// Exclusive `TX2` co-commit lock acquired via `begin_commit_cas` before invoking business writes.
+    /// Cannot be stolen by another worker while in flight.
+    Committing {
+        /// Winning worker's `lease_token` holding the exclusive `TX2` commit lock.
+        lease_token: String,
+    },
     /// Atomically committed `TX2` outcome.
     Completed {
         /// Completed payload (unary JSON or streaming artifact descriptor).
@@ -212,7 +218,9 @@ impl IdempotencyCoordinator {
                 cmd_receipt_id: rec.cmd_receipt_id.clone(),
                 outcome: outcome.clone(),
             }),
-            ReceiptState::InProgress { .. } => Ok(ReplayProbeResult::MissOrInProgress),
+            ReceiptState::InProgress { .. } | ReceiptState::Committing { .. } => {
+                Ok(ReplayProbeResult::MissOrInProgress)
+            }
         }
     }
 
@@ -271,6 +279,12 @@ impl IdempotencyCoordinator {
                         stolen_expired: true,
                     });
                 }
+                ReceiptState::Committing { .. } => {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.idempotency.command_in_progress",
+                        "concurrent request with identical Idempotency-Key is actively committing",
+                    ));
+                }
                 ReceiptState::Completed { .. } => {
                     return Err(ProblemDetails::from_code(
                         "aifina.idempotency.command_in_progress",
@@ -300,8 +314,50 @@ impl IdempotencyCoordinator {
         })
     }
 
+    /// **Barrier 9 (`TX2` Pre-Write CAS Lock):**
+    /// Atomically verifies `expected_lease_token` and transitions `InProgress` -> `Committing`
+    /// strictly BEFORE dispatching any business side effects. Once in `Committing`, no other
+    /// worker can steal the lease or dispatch a duplicate write.
+    pub fn begin_commit_cas(
+        &self,
+        org_id: &str,
+        command_key: &str,
+        idempotency_key: &str,
+        expected_lease_token: &str,
+    ) -> Result<CommandReceiptId, ProblemDetails> {
+        let mut guard = self.records.lock().map_err(|_| {
+            ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "idempotency lock poisoned",
+            )
+        })?;
+        let key = (
+            org_id.to_owned(),
+            command_key.to_owned(),
+            idempotency_key.to_owned(),
+        );
+        let Some(rec) = guard.get_mut(&key) else {
+            return Err(ProblemDetails::from_code(
+                "aifina.conflict.revision_mismatch",
+                "TX2 CAS failed: cmd_receipt missing (rollback)",
+            ));
+        };
+        match &rec.state {
+            ReceiptState::InProgress { lease_token, .. } if lease_token == expected_lease_token => {
+                rec.state = ReceiptState::Committing {
+                    lease_token: expected_lease_token.to_owned(),
+                };
+                Ok(rec.cmd_receipt_id.clone())
+            }
+            _ => Err(ProblemDetails::from_code(
+                "aifina.conflict.revision_mismatch",
+                "TX2 CAS failed (rowcount == 0): lease_token rotated by another worker; aborting before write",
+            )),
+        }
+    }
+
     /// **Barrier 9 (`TX2` Co-Commit with `lease_token` CAS):**
-    /// Succeeds ONLY if the stored record is still `InProgress` with exact `expected_lease_token`.
+    /// Succeeds ONLY if the stored record is still `InProgress` or `Committing` with exact `expected_lease_token`.
     /// Returns `Err` (`rowcount == 0` -> ROLLBACK) if another worker stole an expired lease!
     pub fn commit_cas(
         &self,
@@ -329,7 +385,10 @@ impl IdempotencyCoordinator {
             ));
         };
         match &rec.state {
-            ReceiptState::InProgress { lease_token, .. } if lease_token == expected_lease_token => {
+            ReceiptState::InProgress { lease_token, .. }
+            | ReceiptState::Committing { lease_token }
+                if lease_token == expected_lease_token =>
+            {
                 rec.state = ReceiptState::Completed { outcome };
                 Ok(rec.cmd_receipt_id.clone())
             }
@@ -340,7 +399,8 @@ impl IdempotencyCoordinator {
         }
     }
 
-    /// Releases an `InProgress` claim on transient 5xx/validation failure (only if `lease_token` matches).
+    /// Releases an `InProgress` or `Committing` claim on transient 5xx/validation failure or
+    /// cancelled transaction (only if `lease_token` matches).
     pub fn release_lease(
         &self,
         org_id: &str,
@@ -357,7 +417,9 @@ impl IdempotencyCoordinator {
             let should_remove = guard.get(&key).is_some_and(|rec| {
                 matches!(
                     &rec.state,
-                    ReceiptState::InProgress { lease_token, .. } if lease_token == expected_lease_token
+                    ReceiptState::InProgress { lease_token, .. }
+                    | ReceiptState::Committing { lease_token }
+                        if lease_token == expected_lease_token
                 )
             });
             if should_remove {

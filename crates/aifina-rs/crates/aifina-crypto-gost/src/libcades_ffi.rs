@@ -1,179 +1,200 @@
-//! Thin (`<= 200 LOC`) `libcades` FFI loader (`OnceLock` CPCSP-15604) and FSB SKZI certification gate.
+//! Thin (`<= 200 LOC`) `libcades` FFI loader (`OnceLock` CPCSP-15604) and RAII guards.
 
+use std::collections::HashMap;
 use std::ffi::{CString, c_int, c_uint, c_void};
-use std::sync::OnceLock;
+use std::ptr;
+use std::sync::{Mutex, OnceLock};
 
-use aifina_core::{BusinessDate, ProblemDetails};
+pub use crate::{
+    CADES_A, CADES_BES, CADES_T, CADES_X_LONG_TYPE_1, CryptDataBlob, SkziIdentity, WChar,
+    check_skzi_fsb_gate,
+};
+use crate::{
+    CadesEnhanceMessagePara, CadesSignPara, CadesVerifyMessagePara, EnhanceFn, FreeBlobFn,
+    FreeInfoFn, GOST_2012_256_OID, SignFn, VerifyFn,
+};
 
-/// Platform wide character (`u16` on Windows, `u32` on Unix per `cades.h` `sizeof(wchar_t)`).
-#[cfg(windows)]
-pub type WChar = u16;
-/// Platform wide character (`u16` on Windows, `u32` on Unix per `cades.h` `sizeof(wchar_t)`).
-#[cfg(not(windows))]
-pub type WChar = u32;
-
-/// CAdES-BES constant (`0x01`).
-pub const CADES_BES: u32 = 0x01;
-/// CAdES-X Long Type 1 constant (`0x5d`).
-pub const CADES_X_LONG_TYPE_1: u32 = 0x5d;
-/// CAdES-E-A archival constant (`0xdd`).
-pub const CADES_A: u32 = 0xdd;
-
-/// Raw `CRYPT_DATA_BLOB` layout compatible with `libcades`.
-#[repr(C)]
-pub struct CryptDataBlob {
-    /// Byte length of `pb_data`.
-    pub cb_data: c_uint,
-    /// Pointer allocated by `libcades`.
-    pub pb_data: *mut u8,
-}
-
-type CadesFreeBlobFn = unsafe extern "system" fn(*mut CryptDataBlob) -> c_int;
-type CadesFreeVerifyInfoFn = unsafe extern "system" fn(*mut c_void) -> c_int;
-
-/// Dynamically loaded `libcades` symbols held in a process-lifetime `OnceLock` (CPCSP-15604: never `dlclose`).
+/// Dynamically loaded `libcades` symbols held for process lifetime (CPCSP-15604: never `dlclose`).
 pub struct CadesSymbols {
     _lib_handle: usize,
+    sign_hash: SignFn,
+    verify_detached: VerifyFn,
+    enhance_message: EnhanceFn,
     /// `CadesFreeBlob` symbol.
-    pub free_blob: CadesFreeBlobFn,
+    pub free_blob: FreeBlobFn,
     /// `CadesFreeVerificationInfo` symbol.
-    pub free_verify_info: CadesFreeVerifyInfoFn,
+    pub free_verify_info: FreeInfoFn,
 }
 
-static CADES_SYMBOLS: OnceLock<Result<CadesSymbols, String>> = OnceLock::new();
+static CADES_CACHE: OnceLock<Mutex<HashMap<String, &'static CadesSymbols>>> = OnceLock::new();
 
-/// RAII guard calling `CadesFreeBlob` on drop.
-pub struct BlobGuard {
-    blob: *mut CryptDataBlob,
-    free_fn: CadesFreeBlobFn,
-}
-
-impl BlobGuard {
-    /// Wraps a non-null `libcades`-allocated blob pointer.
-    #[must_use]
-    pub const fn new(blob: *mut CryptDataBlob, free_fn: CadesFreeBlobFn) -> Self {
-        Self { blob, free_fn }
-    }
-}
-
-impl Drop for BlobGuard {
-    #[allow(unsafe_code)]
-    fn drop(&mut self) {
-        if !self.blob.is_null() {
-            // SAFETY: `self.blob` was allocated by `libcades` and is freed at most once on drop.
-            unsafe { (self.free_fn)(self.blob) };
+macro_rules! cades_guard {
+    ($name:ident, $ptr:ty, $fn_ty:ty, $doc:literal) => {
+        #[doc = $doc]
+        pub struct $name(*mut $ptr, $fn_ty);
+        impl $name {
+            /// Wraps a `libcades`-allocated pointer freed automatically on drop.
+            #[must_use]
+            pub const fn new(p: *mut $ptr, f: $fn_ty) -> Self {
+                Self(p, f)
+            }
         }
-    }
-}
-
-/// RAII guard calling `CadesFreeVerificationInfo` on drop.
-pub struct InfoGuard {
-    info: *mut c_void,
-    free_fn: CadesFreeVerifyInfoFn,
-}
-
-impl InfoGuard {
-    /// Wraps a non-null `libcades` verification info pointer.
-    #[must_use]
-    pub const fn new(info: *mut c_void, free_fn: CadesFreeVerifyInfoFn) -> Self {
-        Self { info, free_fn }
-    }
-}
-
-impl Drop for InfoGuard {
-    #[allow(unsafe_code)]
-    fn drop(&mut self) {
-        if !self.info.is_null() {
-            // SAFETY: `self.info` was allocated by `libcades` and is freed at most once on drop.
-            unsafe { (self.free_fn)(self.info) };
+        impl Drop for $name {
+            #[allow(unsafe_code)]
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    // SAFETY: `self.0` was allocated by `libcades` and is freed at most once on drop.
+                    unsafe { (self.1)(self.0) };
+                }
+            }
         }
+    };
+}
+cades_guard!(
+    BlobGuard,
+    CryptDataBlob,
+    FreeBlobFn,
+    "RAII guard calling `CadesFreeBlob` on drop."
+);
+cades_guard!(
+    InfoGuard,
+    c_void,
+    FreeInfoFn,
+    "RAII guard calling `CadesFreeVerificationInfo` on drop."
+);
+
+impl CadesSymbols {
+    #[allow(unsafe_code)]
+    pub(crate) fn sign_hash_detached(
+        &self,
+        para: &CadesSignPara,
+        d: &[u8; 32],
+    ) -> Result<Vec<u8>, String> {
+        let mut out = ptr::null_mut();
+        // SAFETY: `para`, `d`, and `GOST_2012_256_OID` are valid for the FFI call duration.
+        let ok = unsafe {
+            (self.sign_hash)(
+                para,
+                d.as_ptr(),
+                32,
+                GOST_2012_256_OID.as_ptr(),
+                &raw mut out,
+            )
+        };
+        let _g = BlobGuard::new(out, self.free_blob);
+        copy_blob_out(ok, out, "CadesSignHash")
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn verify_detached_message(
+        &self,
+        para: &CadesVerifyMessagePara,
+        payload: &[u8],
+        sig: &[u8],
+    ) -> Result<u32, String> {
+        let p_ptr = payload.as_ptr();
+        let p_len = c_uint::try_from(payload.len()).map_err(|_| "payload too large".to_owned())?;
+        let s_len = c_uint::try_from(sig.len()).map_err(|_| "signature too large".to_owned())?;
+        let mut info = ptr::null_mut();
+        // SAFETY: `para`, `sig`, and `payload` pointers are valid for the FFI call duration.
+        let ok = unsafe {
+            (self.verify_detached)(
+                para,
+                0,
+                sig.as_ptr(),
+                s_len,
+                1,
+                &raw const p_ptr,
+                &raw const p_len,
+                &raw mut info,
+            )
+        };
+        let _g = InfoGuard::new(info.cast(), self.free_verify_info);
+        if ok == 0 || info.is_null() {
+            return Err("CadesVerifyDetachedMessage failed".to_owned());
+        }
+        // SAFETY: `info` is non-null and initialized by `CadesVerifyDetachedMessage`.
+        Ok(unsafe { (*info).dw_status })
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn enhance_signature(
+        &self,
+        enh: &CadesEnhanceMessagePara,
+        sig: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let s_len = c_uint::try_from(sig.len()).map_err(|_| "signature too large".to_owned())?;
+        let mut out = ptr::null_mut();
+        // SAFETY: `enh` and `sig` are valid for the FFI call duration.
+        let ok = unsafe { (self.enhance_message)(enh, 0, sig.as_ptr(), s_len, &raw mut out) };
+        let _g = BlobGuard::new(out, self.free_blob);
+        copy_blob_out(ok, out, "CadesEnhanceMessage")
     }
 }
 
-/// Loads `libcades` at most once per process via `OnceLock` without ever calling `dlclose` (CPCSP-15604).
+#[allow(unsafe_code)]
+fn copy_blob_out(ok: c_int, blob: *mut CryptDataBlob, op: &str) -> Result<Vec<u8>, String> {
+    if ok == 0 || blob.is_null() {
+        return Err(format!("{op} returned failure"));
+    }
+    // SAFETY: `blob` is non-null and initialized by `libcades`; `pb_data` has `cb_data` bytes.
+    let (len, data) = unsafe { ((*blob).cb_data as usize, (*blob).pb_data) };
+    if len == 0 || data.is_null() {
+        return Err(format!("{op} returned empty blob"));
+    }
+    // SAFETY: `data` points to `len` initialized bytes alive until `BlobGuard` drops.
+    Ok(unsafe { std::slice::from_raw_parts(data, len) }.to_vec())
+}
+
+/// Loads `libcades` at most once per path via `OnceLock` without ever calling `dlclose` (CPCSP-15604).
 pub fn load_libcades_once(lib_path: &str) -> Result<&'static CadesSymbols, String> {
-    CADES_SYMBOLS
-        .get_or_init(|| load_libcades_inner(lib_path))
-        .as_ref()
-        .map_err(Clone::clone)
+    let mut cache = CADES_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .map_err(|_| "libcades cache poisoned".to_owned())?;
+    if let Some(&syms) = cache.get(lib_path) {
+        return Ok(syms);
+    }
+    let leaked: &'static CadesSymbols = Box::leak(Box::new(load_libcades_inner(lib_path)?));
+    cache.insert(lib_path.to_owned(), leaked);
+    Ok(leaked)
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn resolve_fn<F: Copy>(h: *mut c_void, name: &str) -> Result<F, String> {
+    let cn = CString::new(name).map_err(|e| e.to_string())?;
+    // SAFETY: `h` is a live `dlopen` handle and `cn` is NUL-terminated.
+    let p = unsafe { libc::dlsym(h, cn.as_ptr()) };
+    if p.is_null() {
+        return Err(format!("missing libcades symbol `{name}`"));
+    }
+    // SAFETY: Caller passes the exact `cades.h` `extern "system"` fn pointer type for `name`.
+    Ok(unsafe { std::mem::transmute_copy::<*mut c_void, F>(&p) })
 }
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
 fn load_libcades_inner(lib_path: &str) -> Result<CadesSymbols, String> {
     let c_path = CString::new(lib_path).map_err(|e| format!("invalid libcades path: {e}"))?;
-    // SAFETY: `c_path` is a NUL-terminated path; handle is intentionally leaked per CPCSP-15604.
-    let handle = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-    if handle.is_null() {
+    // SAFETY: `c_path` is NUL-terminated; handle is intentionally leaked per CPCSP-15604.
+    let h = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    if h.is_null() {
         return Err(format!("libcades not available at `{lib_path}`"));
     }
-    let sym_free_blob = resolve_unix_sym(handle, "CadesFreeBlob")?;
-    let sym_free_info = resolve_unix_sym(handle, "CadesFreeVerificationInfo")?;
-    // SAFETY: Symbol pointers match the documented `libcades` `extern "system"` signatures.
-    let free_blob: CadesFreeBlobFn = unsafe { std::mem::transmute(sym_free_blob) };
-    // SAFETY: Symbol pointers match the documented `libcades` `extern "system"` signatures.
-    let free_verify_info: CadesFreeVerifyInfoFn = unsafe { std::mem::transmute(sym_free_info) };
     Ok(CadesSymbols {
-        _lib_handle: handle as usize,
-        free_blob,
-        free_verify_info,
+        _lib_handle: h as usize,
+        sign_hash: resolve_fn(h, "CadesSignHash")?,
+        verify_detached: resolve_fn(h, "CadesVerifyDetachedMessage")?,
+        enhance_message: resolve_fn(h, "CadesEnhanceMessage")?,
+        free_blob: resolve_fn(h, "CadesFreeBlob")?,
+        free_verify_info: resolve_fn(h, "CadesFreeVerificationInfo")?,
     })
-}
-
-#[cfg(unix)]
-#[allow(unsafe_code)]
-fn resolve_unix_sym(handle: *mut c_void, name: &str) -> Result<*mut c_void, String> {
-    let c_name = CString::new(name).map_err(|e| e.to_string())?;
-    // SAFETY: `handle` is a live `dlopen` handle and `c_name` is NUL-terminated.
-    let sym = unsafe { libc::dlsym(handle, c_name.as_ptr()) };
-    if sym.is_null() {
-        return Err(format!("missing libcades symbol `{name}`"));
-    }
-    Ok(sym)
 }
 
 #[cfg(not(unix))]
 fn load_libcades_inner(lib_path: &str) -> Result<CadesSymbols, String> {
-    let _ = ptr::null::<u8>();
     Err(format!(
-        "libcades dynamic loader stub for `{lib_path}` on non-Unix host"
+        "libcades dynamic loader for `{lib_path}` requires Unix dlopen"
     ))
-}
-
-/// Identified SKZI product & version subject to FSB certification gate (`v2/06 §1.2`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkziIdentity {
-    /// Product name (e.g. `"CryptoPro CSP"`, `"ViPNet CSP"`, `"Rutoken ECP 3.0"`).
-    pub product: String,
-    /// Product version string (e.g. `"5.0.13003"`, `"4.0.9963"`, `"4.4.8"`).
-    pub version: String,
-}
-
-/// FSB certification gate (`v2/06 §1.2`): hard-blocks CryptoPro CSP 4.0 unconditionally and
-/// ViPNet CSP 4.4.8 on/after `2026-12-28` (`422 aifina.crypto.expired_skzi`).
-pub fn check_skzi_fsb_gate(skzi: &SkziIdentity, as_of: BusinessDate) -> Result<(), ProblemDetails> {
-    let prod = skzi.product.to_ascii_lowercase();
-    let ver = skzi.version.trim();
-    if prod.contains("cryptopro") && ver.starts_with("4.") {
-        return Err(ProblemDetails::from_code(
-            "aifina.crypto.expired_skzi",
-            format!("CryptoPro CSP {ver} FSB certificate expired on 2026-01-15 (hard block)"),
-        ));
-    }
-    if prod.contains("vipnet") && ver.starts_with("4.4.8") {
-        let cutoff = BusinessDate::new(2026, 12, 28).unwrap_or(as_of);
-        if as_of >= cutoff {
-            return Err(ProblemDetails::from_code(
-                "aifina.crypto.expired_skzi",
-                format!("ViPNet CSP {ver} FSB certificate SF/124-4702 expired on 2026-12-28"),
-            ));
-        }
-    }
-    if prod.is_empty() || ver.is_empty() {
-        return Err(ProblemDetails::from_code(
-            "aifina.crypto.expired_skzi",
-            "Unknown or uncertified SKZI product/version blocked fail-closed",
-        ));
-    }
-    Ok(())
 }

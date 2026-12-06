@@ -363,3 +363,180 @@ fn mchd_003_seven_step_validation_positive_and_negative_matrix() -> Result<(), S
 
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn skzi_crypto_provider_executes_sign_verify_and_enhance_with_loaded_libcades() -> Result<(), String>
+{
+    let dir = std::env::temp_dir().join(format!("aifina-mock-cades-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let c_src = dir.join("mock_libcades.c");
+    let so_path = dir.join("libmock_cades.so");
+
+    // Minimal mock libcades exporting the 5 CryptoPro CAdES symbols with a valid DER SignedData
+    // carrying GOST R 34.11-2012 (Streebog-256, OID 1.2.643.7.1.1.2.2).
+    let mock_c = r#"
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    unsigned int cbData;
+    unsigned char *pbData;
+} CRYPT_DATA_BLOB;
+
+typedef struct {
+    unsigned int dwSize;
+    unsigned int dwStatus;
+    const void *pSignerCert;
+    const void *pSigningTime;
+    const void *pReserved;
+} CADES_VERIFICATION_INFO;
+
+static const unsigned char VALID_CMS_DER[] = {
+    0x30, 0x2F,
+    0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02,
+    0xA0, 0x22,
+    0x30, 0x20,
+    0x02, 0x01, 0x01,
+    0x31, 0x0C, 0x30, 0x0A, 0x06, 0x08, 0x2A, 0x85, 0x03, 0x07, 0x01, 0x01, 0x02, 0x02,
+    0x30, 0x0B, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x01,
+    0x31, 0x00
+};
+
+static CRYPT_DATA_BLOB *alloc_cms_blob(void) {
+    CRYPT_DATA_BLOB *b = (CRYPT_DATA_BLOB *)malloc(sizeof(CRYPT_DATA_BLOB));
+    if (!b) return NULL;
+    b->cbData = (unsigned int)sizeof(VALID_CMS_DER);
+    b->pbData = (unsigned char *)malloc(sizeof(VALID_CMS_DER));
+    if (!b->pbData) { free(b); return NULL; }
+    memcpy(b->pbData, VALID_CMS_DER, sizeof(VALID_CMS_DER));
+    return b;
+}
+
+int CadesFreeBlob(CRYPT_DATA_BLOB *pBlob) {
+    if (pBlob) {
+        free(pBlob->pbData);
+        free(pBlob);
+    }
+    return 1;
+}
+
+int CadesFreeVerificationInfo(void *pInfo) {
+    free(pInfo);
+    return 1;
+}
+
+int CadesSignHash(const void *pPara, const unsigned char *pbHash, unsigned int cbHash,
+                  const char *pszAlg, CRYPT_DATA_BLOB **ppOut) {
+    if (!pPara || !pbHash || cbHash != 32 || !pszAlg || !ppOut) return 0;
+    *ppOut = alloc_cms_blob();
+    return (*ppOut != NULL) ? 1 : 0;
+}
+
+int CadesVerifyDetachedMessage(const void *pPara, unsigned int dwIdx,
+                               const unsigned char *pbSig, unsigned int cbSig,
+                               unsigned int cToBeSigned,
+                               const unsigned char **rgpbToBeSigned,
+                               const unsigned int *rgcbToBeSigned,
+                               CADES_VERIFICATION_INFO **ppInfo) {
+    (void)dwIdx;
+    if (!pPara || !pbSig || cbSig == 0 || cToBeSigned != 1 || !rgpbToBeSigned || !rgcbToBeSigned || !ppInfo) {
+        return 0;
+    }
+    CADES_VERIFICATION_INFO *info = (CADES_VERIFICATION_INFO *)calloc(1, sizeof(CADES_VERIFICATION_INFO));
+    if (!info) return 0;
+    info->dwSize = (unsigned int)sizeof(CADES_VERIFICATION_INFO);
+    if (rgcbToBeSigned[0] == 13 && memcmp(rgpbToBeSigned[0], "valid-payload", 13) == 0) {
+        info->dwStatus = 0;
+    } else {
+        info->dwStatus = 0x80091007u;
+    }
+    *ppInfo = info;
+    return 1;
+}
+
+int CadesEnhanceMessage(const void *pPara, unsigned int dwIdx,
+                        const unsigned char *pbSig, unsigned int cbSig,
+                        CRYPT_DATA_BLOB **ppOut) {
+    (void)dwIdx;
+    if (!pPara || !pbSig || cbSig == 0 || !ppOut) return 0;
+    *ppOut = alloc_cms_blob();
+    return (*ppOut != NULL) ? 1 : 0;
+}
+"#;
+    std::fs::write(&c_src, mock_c).map_err(|e| e.to_string())?;
+    let status = std::process::Command::new("cc")
+        .args(["-shared", "-fPIC", "-O2", "-o"])
+        .arg(&so_path)
+        .arg(&c_src)
+        .status()
+        .map_err(|e| format!("failed to invoke cc: {e}"))?;
+    assert!(status.success(), "failed to compile mock libcades.so");
+
+    let today = BusinessDate::parse("2026-04-15").map_err(|e| e.to_string())?;
+    let mut provider = SkziCryptoProvider::new(
+        SkziIdentity {
+            product: "CryptoPro CSP".to_owned(),
+            version: "5.0.13003".to_owned(),
+        },
+        today,
+        1_775_000_100,
+    );
+    provider.libcades_path = so_path.display().to_string();
+    provider.tsa_url = Some("http://tsp.example.invalid/tsp/tsp.srf".to_owned());
+
+    let proof = HumanActorProof {
+        actor_user_id: ActorId::parse("usr_01J00000000000000000000001")
+            .map_err(|e| e.to_string())?,
+        session_id: SessionId::parse("ses_01J00000000000000000000001")
+            .map_err(|e| e.to_string())?,
+        proof_token: "webauthn.ok".to_owned(),
+        issued_at_epoch_seconds: 1_775_000_080,
+        max_age_seconds: 300,
+    };
+
+    // 1. sign_detached succeeds via loaded libcades (no unconditional 503!).
+    let sig = provider
+        .sign_detached(
+            SignRequest {
+                doc_id: PrefixedUlid::parse("doc_01J00000000000000000000001")
+                    .map_err(|e| e.to_string())?,
+                payload_digest_streebog256: streebog_256(b"valid-payload"),
+                cert_thumbprint_sha1: "aabbcc".to_owned(),
+                target_level: CadesLevel::CadesXLongType1,
+                tsa_url: None,
+            },
+            &proof,
+        )
+        .map_err(|e| e.detail)?;
+    assert!(sig.detached);
+    assert_eq!(sig.level, CadesLevel::CadesXLongType1);
+    let meta = provider.inspect_cms_metadata(&sig).map_err(|e| e.detail)?;
+    assert_eq!(meta.digest_oid, "1.2.643.7.1.1.2.2");
+
+    // 2. verify_detached succeeds for authentic payload & flags tampered payload as invalid.
+    let rep_ok = provider
+        .verify_detached(b"valid-payload", &sig)
+        .map_err(|e| e.detail)?;
+    assert!(rep_ok.valid);
+    assert_eq!(rep_ok.status_code, 0);
+    assert_eq!(rep_ok.skzi_product, "CryptoPro CSP");
+
+    let rep_bad = provider
+        .verify_detached(b"tampered-data", &sig)
+        .map_err(|e| e.detail)?;
+    assert!(!rep_bad.valid);
+    assert_ne!(rep_bad.status_code, 0);
+
+    // 3. enhance_cades succeeds and upgrades signature to CAdES-E-A.
+    let enhanced = provider
+        .enhance_cades(&sig, CadesLevel::CadesEA)
+        .map_err(|e| e.detail)?;
+    assert!(enhanced.detached);
+    assert_eq!(enhanced.level, CadesLevel::CadesEA);
+    assert!(!enhanced.der_bytes.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

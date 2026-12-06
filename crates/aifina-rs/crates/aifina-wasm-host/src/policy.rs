@@ -1,6 +1,10 @@
 //! Static `wasmparser` policy scanner executed BEFORE `Validator` and BEFORE Cranelift compilation.
 
-use wasmparser::{Operator, Parser, Payload, ValType, Validator, WasmFeatures};
+use wasmparser::{
+    BlockType, ComponentDefinedType, ComponentType, ComponentTypeDeclaration, ComponentValType,
+    InstanceTypeDeclaration, Operator, Parser, Payload, PrimitiveValType, TypeRef, ValType,
+    Validator, WasmFeatures,
+};
 
 /// Maximum raw `.wasm` binary size for micro-hooks (`4 MiB`).
 pub const MAX_HOOK_WASM_BYTES: usize = 4 * 1024 * 1024;
@@ -82,6 +86,92 @@ fn check_valtype(vt: ValType) -> Result<(), PolicyViolation> {
     }
 }
 
+fn check_primitive_valtype(pt: PrimitiveValType) -> Result<(), PolicyViolation> {
+    match pt {
+        PrimitiveValType::F32 => Err(PolicyViolation::FloatTypeForbidden { ty: "F32" }),
+        PrimitiveValType::F64 => Err(PolicyViolation::FloatTypeForbidden { ty: "F64" }),
+        _ => Ok(()),
+    }
+}
+
+fn check_component_valtype(cvt: &ComponentValType) -> Result<(), PolicyViolation> {
+    if let ComponentValType::Primitive(pt) = cvt {
+        check_primitive_valtype(*pt)?;
+    }
+    Ok(())
+}
+
+fn check_component_defined_type(def: &ComponentDefinedType<'_>) -> Result<(), PolicyViolation> {
+    match def {
+        ComponentDefinedType::Primitive(pt) => check_primitive_valtype(*pt),
+        ComponentDefinedType::Record(fields) => {
+            for (_, ty) in fields.iter() {
+                check_component_valtype(ty)?;
+            }
+            Ok(())
+        }
+        ComponentDefinedType::Variant(cases) => {
+            for case in cases.iter() {
+                if let Some(ty) = &case.ty {
+                    check_component_valtype(ty)?;
+                }
+            }
+            Ok(())
+        }
+        ComponentDefinedType::List(ty) | ComponentDefinedType::Option(ty) => {
+            check_component_valtype(ty)
+        }
+        ComponentDefinedType::Tuple(tys) => {
+            for ty in tys.iter() {
+                check_component_valtype(ty)?;
+            }
+            Ok(())
+        }
+        ComponentDefinedType::Result { ok, err } => {
+            if let Some(ty) = ok {
+                check_component_valtype(ty)?;
+            }
+            if let Some(ty) = err {
+                check_component_valtype(ty)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn check_component_type(ct: &ComponentType<'_>) -> Result<(), PolicyViolation> {
+    match ct {
+        ComponentType::Defined(def) => check_component_defined_type(def),
+        ComponentType::Func(ft) => {
+            for (_, ty) in ft.params.iter() {
+                check_component_valtype(ty)?;
+            }
+            if let Some(res) = &ft.result {
+                check_component_valtype(res)?;
+            }
+            Ok(())
+        }
+        ComponentType::Instance(decls) => {
+            for decl in decls.iter() {
+                if let InstanceTypeDeclaration::Type(inner) = decl {
+                    check_component_type(inner)?;
+                }
+            }
+            Ok(())
+        }
+        ComponentType::Component(decls) => {
+            for decl in decls.iter() {
+                if let ComponentTypeDeclaration::Type(inner) = decl {
+                    check_component_type(inner)?;
+                }
+            }
+            Ok(())
+        }
+        ComponentType::Resource { .. } => Ok(()),
+    }
+}
+
 fn is_float_operator(op: &Operator<'_>) -> bool {
     let dbg = format!("{op:?}");
     dbg.starts_with("F32") || dbg.starts_with("F64") || dbg.contains("F32") || dbg.contains("F64")
@@ -129,14 +219,24 @@ pub fn validate_wasm_policy(
     // Order is normative: policy scan runs BEFORE Validator so dual-memory returns
     // `MultipleMemoriesForbidden` instead of `InvalidBinary` (test t01b).
     let mut func_index: u32 = 0;
+    let mut memory_count: u32 = 0;
     for payload in Parser::new(0).parse_all(wasm_bytes) {
         let payload = payload.map_err(|e| PolicyViolation::InvalidBinary(e.to_string()))?;
         match payload {
+            Payload::Version { .. } => {
+                memory_count = 0;
+            }
             Payload::ComponentImportSection(reader) => {
                 for import in reader {
                     let import =
                         import.map_err(|e| PolicyViolation::InvalidBinary(e.to_string()))?;
                     check_import_name(import.name.0)?;
+                }
+            }
+            Payload::ComponentTypeSection(reader) if enforce_zero_float => {
+                for ty in reader {
+                    let ty = ty.map_err(|e| PolicyViolation::InvalidBinary(e.to_string()))?;
+                    check_component_type(&ty)?;
                 }
             }
             Payload::ImportSection(reader) => {
@@ -147,12 +247,28 @@ pub fn validate_wasm_policy(
                     if import.module.contains("wasi") {
                         check_import_name(&format!("{}:{}", import.module, import.name))?;
                     }
+                    match import.ty {
+                        TypeRef::Global(gt) if enforce_zero_float => {
+                            check_valtype(gt.content_type)?;
+                        }
+                        TypeRef::Memory(_) => {
+                            memory_count = memory_count.saturating_add(1);
+                            if memory_count > 1 {
+                                return Err(PolicyViolation::MultipleMemoriesForbidden {
+                                    count: memory_count,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
             Payload::MemorySection(reader) => {
-                let count = reader.count();
-                if count > 1 {
-                    return Err(PolicyViolation::MultipleMemoriesForbidden { count });
+                memory_count = memory_count.saturating_add(reader.count());
+                if memory_count > 1 {
+                    return Err(PolicyViolation::MultipleMemoriesForbidden {
+                        count: memory_count,
+                    });
                 }
             }
             Payload::TypeSection(reader) if enforce_zero_float => {
@@ -173,6 +289,16 @@ pub fn validate_wasm_policy(
                     let global =
                         global.map_err(|e| PolicyViolation::InvalidBinary(e.to_string()))?;
                     check_valtype(global.ty.content_type)?;
+                    let ops = global.init_expr.get_operators_reader();
+                    for op in ops {
+                        let op = op.map_err(|e| PolicyViolation::InvalidBinary(e.to_string()))?;
+                        if is_float_operator(&op) {
+                            return Err(PolicyViolation::FloatOpcodeForbidden {
+                                func_index: 0,
+                                opcode: format!("{op:?}"),
+                            });
+                        }
+                    }
                 }
             }
             Payload::CodeSectionEntry(body) => {
@@ -200,11 +326,25 @@ pub fn validate_wasm_policy(
                             count: targets.len(),
                         });
                     }
-                    if enforce_zero_float && is_float_operator(&op) {
-                        return Err(PolicyViolation::FloatOpcodeForbidden {
-                            func_index: idx,
-                            opcode: format!("{op:?}"),
-                        });
+                    if enforce_zero_float {
+                        if let Operator::Block {
+                            blockty: BlockType::Type(vt),
+                        }
+                        | Operator::Loop {
+                            blockty: BlockType::Type(vt),
+                        }
+                        | Operator::If {
+                            blockty: BlockType::Type(vt),
+                        } = &op
+                        {
+                            check_valtype(*vt)?;
+                        }
+                        if is_float_operator(&op) {
+                            return Err(PolicyViolation::FloatOpcodeForbidden {
+                                func_index: idx,
+                                opcode: format!("{op:?}"),
+                            });
+                        }
                     }
                 }
             }

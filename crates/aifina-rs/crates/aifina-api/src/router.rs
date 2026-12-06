@@ -11,7 +11,7 @@ use aifina_core::{
 use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, CustodyBlobRef, CustodyHoldMode,
     CustodyHoldReceipt, CustodyIntegrityVerdict, CustodyPutReceipt, EntitlementMode,
-    FileCustodyPort, QueryPage, QueryRequest, SemanticQuery,
+    FileCustodyPort, HumanActorProof, QueryPage, QueryRequest, SemanticQuery,
 };
 use arc_swap::ArcSwap;
 use axum::Router;
@@ -122,6 +122,7 @@ pub struct ApiState {
     /// Content-addressed [`FileCustodyPort`] for `streaming_artifact` exports.
     pub custody: Arc<dyn FileCustodyPort>,
     bearer_sessions: Mutex<HashMap<String, BearerSession>>,
+    human_actor_proofs: Mutex<HashMap<String, HumanActorProof>>,
     entitlement_modes: Mutex<HashMap<String, EntitlementMode>>,
     policy_epochs: Mutex<HashMap<String, u64>>,
     staff_epochs: Mutex<HashMap<String, u64>>,
@@ -154,6 +155,7 @@ impl ApiState {
             semantic_query: Arc::new(DefaultInMemorySemanticQuery),
             custody: Arc::new(InMemoryFileCustody::default()),
             bearer_sessions: Mutex::new(HashMap::new()),
+            human_actor_proofs: Mutex::new(HashMap::new()),
             entitlement_modes: Mutex::new(HashMap::new()),
             policy_epochs: Mutex::new(HashMap::new()),
             staff_epochs: Mutex::new(HashMap::new()),
@@ -184,6 +186,22 @@ impl ApiState {
     #[must_use]
     pub fn lookup_bearer_session(&self, token: &str) -> Option<BearerSession> {
         self.bearer_sessions
+            .lock()
+            .ok()
+            .and_then(|g| g.get(token).cloned())
+    }
+
+    /// Registers a server-verified interactive [`HumanActorProof`] for `ai_forbidden` actions.
+    pub fn register_human_actor_proof(&self, proof: HumanActorProof) {
+        if let Ok(mut guard) = self.human_actor_proofs.lock() {
+            guard.insert(proof.proof_token.clone(), proof);
+        }
+    }
+
+    /// Looks up a registered [`HumanActorProof`] by its proof token.
+    #[must_use]
+    pub fn lookup_human_actor_proof(&self, token: &str) -> Option<HumanActorProof> {
+        self.human_actor_proofs
             .lock()
             .ok()
             .and_then(|g| g.get(token).cloned())
@@ -505,6 +523,22 @@ async fn handle_push_payment_draft(
     AxumPath(order_id): AxumPath<String>,
     Extension(pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
+    let now_secs = current_epoch_secs(&state);
+    let valid_human_proof = pctx.tenant_ctx.actor_kind == ActorKind::Human
+        && pctx.human_actor_proof.as_ref().is_some_and(|proof| {
+            proof.actor_user_id == pctx.tenant_ctx.actor_id
+                && proof.session_id == pctx.tenant_ctx.session_id
+                && proof.is_valid_at(now_secs)
+        });
+    if !valid_human_proof {
+        return jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "bank.push_payment_order_draft requires a fresh, session-bound HumanActorProof from a human actor",
+            )
+            .with_correlation_id(pctx.tenant_ctx.correlation_id.to_string()),
+        );
+    }
     dispatch_idempotent_command(
         state,
         pctx,
@@ -562,6 +596,57 @@ async fn handle_flexcrm_deal_invoices(
     jcs_json_response(StatusCode::OK, &env, &[])
 }
 
+/// RAII guard ensuring `active_tx_count` is decremented and an uncommitted `Committing` /
+/// `InProgress` idempotency lease is rolled back if a handler errors or is cancelled by timeout.
+struct ActiveTxCommitGuard {
+    state: Arc<ApiState>,
+    org_id: String,
+    command_key: String,
+    idempotency_key: String,
+    lease_token: String,
+    release_on_drop: bool,
+}
+
+impl ActiveTxCommitGuard {
+    fn enter(
+        state: Arc<ApiState>,
+        org_id: String,
+        claim: &crate::middleware::ActiveIdempotencyClaim,
+    ) -> Self {
+        state.active_tx_count.fetch_add(1, Ordering::AcqRel);
+        Self {
+            state,
+            org_id,
+            command_key: claim.command_key.clone(),
+            idempotency_key: claim.idempotency_key.clone(),
+            lease_token: claim.lease_token.clone(),
+            release_on_drop: false,
+        }
+    }
+
+    fn arm_rollback(&mut self) {
+        self.release_on_drop = true;
+    }
+
+    fn disarm(&mut self) {
+        self.release_on_drop = false;
+    }
+}
+
+impl Drop for ActiveTxCommitGuard {
+    fn drop(&mut self) {
+        if self.release_on_drop {
+            self.state.idempotency.release_lease(
+                &self.org_id,
+                &self.command_key,
+                &self.idempotency_key,
+                &self.lease_token,
+            );
+        }
+        self.state.active_tx_count.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 async fn handle_export_xlsx(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
@@ -573,7 +658,12 @@ async fn handle_export_xlsx(
             "Idempotency-Key required for streaming_artifact export",
         ));
     };
-    state.active_tx_count.fetch_add(1, Ordering::AcqRel);
+    let mut tx_guard = ActiveTxCommitGuard::enter(
+        Arc::clone(&state),
+        pctx.tenant_ctx.org_id.to_string(),
+        &claim,
+    );
+
     let title = pctx
         .parsed_body
         .get("sheetTitle")
@@ -585,6 +675,18 @@ async fn handle_export_xlsx(
     )
     .into_bytes();
     let content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+    // Acquire exclusive TX2 CAS lock BEFORE writing custody artifact!
+    if let Err(prob) = state.idempotency.begin_commit_cas(
+        pctx.tenant_ctx.org_id.as_str(),
+        &claim.command_key,
+        &claim.idempotency_key,
+        &claim.lease_token,
+    ) {
+        return jcs_problem_response(&prob);
+    }
+    tx_guard.arm_rollback();
+
     let put_res = state
         .custody
         .put_immutable_blob(
@@ -596,16 +698,7 @@ async fn handle_export_xlsx(
         .await;
     let put = match put_res {
         Ok(p) => p,
-        Err(prob) => {
-            state.idempotency.release_lease(
-                pctx.tenant_ctx.org_id.as_str(),
-                &claim.command_key,
-                &claim.idempotency_key,
-                &claim.lease_token,
-            );
-            state.active_tx_count.fetch_sub(1, Ordering::AcqRel);
-            return jcs_problem_response(&prob);
-        }
+        Err(prob) => return jcs_problem_response(&prob),
     };
 
     let desc = StreamingArtifactDescriptor {
@@ -623,10 +716,10 @@ async fn handle_export_xlsx(
         &claim.lease_token,
         StoredReceiptOutcome::StreamingArtifact(desc.clone()),
     ) {
-        state.active_tx_count.fetch_sub(1, Ordering::AcqRel);
         return jcs_problem_response(&prob);
     }
-    state.active_tx_count.fetch_sub(1, Ordering::AcqRel);
+    tx_guard.disarm();
+    drop(tx_guard);
 
     if let Some(rh) = headers.get(RANGE).and_then(|v| v.to_str().ok())
         && let Some((start, end)) = parse_single_byte_range(rh, desc.content_length)
@@ -679,11 +772,27 @@ where
         ));
     };
 
-    state.active_tx_count.fetch_add(1, Ordering::AcqRel);
+    let mut tx_guard = ActiveTxCommitGuard::enter(
+        Arc::clone(&state),
+        pctx.tenant_ctx.org_id.to_string(),
+        &claim,
+    );
     let delay_ms = state.simulated_handler_delay_ms.load(Ordering::Acquire);
     if delay_ms > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
     }
+
+    // Acquire exclusive TX2 CAS lock STRICTLY BEFORE dispatching any business command so a stale
+    // worker whose lease expired and was stolen can NEVER apply a duplicate financial write!
+    if let Err(prob) = state.idempotency.begin_commit_cas(
+        pctx.tenant_ctx.org_id.as_str(),
+        &claim.command_key,
+        &claim.idempotency_key,
+        &claim.lease_token,
+    ) {
+        return jcs_problem_response(&prob);
+    }
+    tx_guard.arm_rollback();
 
     let cmd_env = CommandEnvelope {
         command_key: logical_cmd.to_owned(),
@@ -692,13 +801,6 @@ where
     };
     let dispatch_res = state.command_bus.dispatch(&pctx.tenant_ctx, cmd_env).await;
     if let Err(prob) = dispatch_res {
-        state.idempotency.release_lease(
-            pctx.tenant_ctx.org_id.as_str(),
-            &claim.command_key,
-            &claim.idempotency_key,
-            &claim.lease_token,
-        );
-        state.active_tx_count.fetch_sub(1, Ordering::AcqRel);
         return jcs_problem_response(&prob);
     }
 
@@ -713,11 +815,11 @@ where
             data: data.clone(),
         },
     );
-    state.active_tx_count.fetch_sub(1, Ordering::AcqRel);
 
     match commit_res {
         Ok(receipt_id) => {
-            // Only count a business write when TX2 CAS succeeded (rowcount == 1)!
+            tx_guard.disarm();
+            drop(tx_guard);
             state
                 .committed_business_writes
                 .fetch_add(1, Ordering::AcqRel);

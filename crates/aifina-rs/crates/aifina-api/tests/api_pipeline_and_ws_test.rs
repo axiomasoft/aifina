@@ -17,15 +17,22 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use aifina_api::{
     ApiConfig, ApiState, BearerSession, KillSwitchSnapshot, SiblingJwsClaims, SiblingJwsHeader,
     WS_CLOSE_POLICY_VIOLATION, WS_CLOSE_STAFF_EPOCH_REVOKED, WS_INTENTS_SUBPROTOCOL, build_router,
+    fill_ticket_entropy_with, jcs_json_response,
 };
-use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId, canonicalize_jcs_bytes};
-use aifina_ports::EntitlementMode;
+use aifina_core::{
+    ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
+    canonicalize_jcs_bytes,
+};
+use aifina_ports::{
+    BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EntitlementMode, HumanActorProof,
+    QueryPage, QueryRequest, SemanticQuery,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
@@ -41,13 +48,39 @@ use tokio_tungstenite::tungstenite::Message as WsMsg;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_util::sync::CancellationToken;
 
+struct CountingCommandBus {
+    dispatches: Arc<AtomicU64>,
+}
+
+impl CommandBus for CountingCommandBus {
+    fn dispatch<'a>(
+        &'a self,
+        _ctx: &'a TenantCtx,
+        cmd: CommandEnvelope,
+    ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+        let dispatches = Arc::clone(&self.dispatches);
+        Box::pin(async move {
+            dispatches.fetch_add(1, Ordering::SeqCst);
+            Ok(CommandReceipt {
+                cmd_receipt_id: CommandReceiptId::generate(),
+                status_code: 201,
+                data: cmd.payload,
+                idempotency_replayed: false,
+            })
+        })
+    }
+}
+
 struct TestServer {
     addr: SocketAddr,
     state: Arc<ApiState>,
+    command_dispatches: Arc<AtomicU64>,
     human_token: String,
     ai_token: String,
+    service_token: String,
     org_id: OrgId,
     actor_id: ActorId,
+    session_id: SessionId,
     sibling_sk: SigningKey,
     wire_sk: SigningKey,
 }
@@ -56,6 +89,10 @@ async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServer, String> 
     config.enable_migrations = false;
     let shutdown = CancellationToken::new();
     let mut state_inner = ApiState::new(config, shutdown);
+    let command_dispatches = Arc::new(AtomicU64::new(0));
+    state_inner.command_bus = Arc::new(CountingCommandBus {
+        dispatches: Arc::clone(&command_dispatches),
+    });
 
     let sibling_sk = SigningKey::from_bytes(&[0x11u8; 32]);
     let wire_sk = SigningKey::from_bytes(&[0x22u8; 32]);
@@ -71,8 +108,12 @@ async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServer, String> 
     let actor_id = ActorId::parse("usr_01J00000000000000000000001").map_err(|e| e.to_string())?;
     let ai_actor_id =
         ActorId::parse("usr_01J00000000000000000000002").map_err(|e| e.to_string())?;
+    let svc_actor_id =
+        ActorId::parse("usr_01J00000000000000000000003").map_err(|e| e.to_string())?;
     let session_id =
         SessionId::parse("ses_01J00000000000000000000001").map_err(|e| e.to_string())?;
+    let svc_session_id =
+        SessionId::parse("ses_01J00000000000000000000003").map_err(|e| e.to_string())?;
 
     state_inner.default_tenant_id = tenant_id.clone();
     state_inner.default_org_id = org_id.clone();
@@ -80,6 +121,7 @@ async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServer, String> 
 
     let human_token = "tok_human_001".to_owned();
     let ai_token = "tok_ai_001".to_owned();
+    let service_token = "tok_service_001".to_owned();
     state.register_bearer_session(
         &human_token,
         BearerSession {
@@ -96,12 +138,25 @@ async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServer, String> 
     state.register_bearer_session(
         &ai_token,
         BearerSession {
-            tenant_id,
+            tenant_id: tenant_id.clone(),
             org_id: org_id.clone(),
             actor_id: ai_actor_id,
             actor_kind: ActorKind::Ai,
-            session_id,
+            session_id: session_id.clone(),
             active_role_id: "role_ai_assistant".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+        },
+    );
+    state.register_bearer_session(
+        &service_token,
+        BearerSession {
+            tenant_id,
+            org_id: org_id.clone(),
+            actor_id: svc_actor_id,
+            actor_kind: ActorKind::Service,
+            session_id: svc_session_id,
+            active_role_id: "role_service_worker".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
         },
@@ -119,10 +174,13 @@ async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServer, String> 
     Ok(TestServer {
         addr,
         state,
+        command_dispatches,
         human_token,
         ai_token,
+        service_token,
         org_id,
         actor_id,
+        session_id,
         sibling_sk,
         wire_sk,
     })
@@ -346,10 +404,12 @@ async fn test_idempotency_fingerprint_conflict_lease_409_cas_and_streaming_range
     let jb: Value = serde_json::from_slice(&b_b).map_err(|e| e.to_string())?;
     assert_eq!(jb["code"], json!("aifina.idempotency.fingerprint_mismatch"));
 
-    // 2. Active lease returns 409 + Retry-After: 2; expired lease takeover + CAS commits strictly ONCE!
+    // 2. Active lease returns 409 + Retry-After: 2; expired lease takeover + CAS commits strictly ONCE
+    //    AND invokes `CommandBus::dispatch` strictly ONCE (zero duplicate financial effects!).
     srv.state
         .committed_business_writes
         .store(0, Ordering::SeqCst);
+    srv.command_dispatches.store(0, Ordering::SeqCst);
     srv.state.set_clock_override_epoch_secs(Some(1_775_000_000));
     srv.state
         .simulated_handler_delay_ms
@@ -422,9 +482,15 @@ async fn test_idempotency_fingerprint_conflict_lease_409_cas_and_streaming_range
     assert_eq!(st_takeover, StatusCode::CREATED);
 
     let (st_slow, _, _) = slow_worker.await.map_err(|e| e.to_string())??;
-    assert!(
-        st_slow == StatusCode::CONFLICT || st_slow == StatusCode::CREATED,
-        "stale worker must either conflict on CAS or observe committed receipt, got {st_slow}"
+    assert_eq!(
+        st_slow,
+        StatusCode::CONFLICT,
+        "stale worker after lease takeover must fail pre-write CAS with 409 Conflict"
+    );
+    assert_eq!(
+        srv.command_dispatches.load(Ordering::SeqCst),
+        1,
+        "CommandBus::dispatch must be invoked strictly ONCE across lease takeover (zero duplicate business writes!)"
     );
     assert_eq!(
         srv.state.committed_business_writes.load(Ordering::SeqCst),
@@ -953,5 +1019,408 @@ async fn test_ws_v1_intents_ticket_subprotocol_isolation_ring_resume_and_staff_e
         }
         other => return Err(format!("expected Close(4001), got {other:?}")),
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_jcs_500()
+-> Result<(), String> {
+    let srv = spawn_test_server(ApiConfig::default()).await?;
+    let human_auth = format!("Bearer {}", srv.human_token);
+    let svc_auth = format!("Bearer {}", srv.service_token);
+    let now = 1_775_200_000i64;
+    srv.state.set_clock_override_epoch_secs(Some(now));
+
+    // --- Blocker 2: Unsigned FinBridge wakeup MUST reject Bearer auth (401) & never dispatch ---
+    srv.command_dispatches.store(0, Ordering::SeqCst);
+    let (st_unsigned_fb, _, _) = http_request(
+        srv.addr,
+        Method::POST,
+        "/api/v1/seams/finbridge/wakeup",
+        &[
+            ("Authorization", &human_auth),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-unsigned-fb-001"),
+        ],
+        br#"{"cursorSeq":"42"}"#.to_vec(),
+    )
+    .await?;
+    assert_eq!(st_unsigned_fb, StatusCode::UNAUTHORIZED);
+    assert_eq!(srv.command_dispatches.load(Ordering::SeqCst), 0);
+
+    // Unsigned FlexCRM seam MUST also reject Bearer auth (401)!
+    let (st_unsigned_crm, _, _) = http_request(
+        srv.addr,
+        Method::GET,
+        "/api/v1/seams/flexcrm/deals/deal-99/invoices",
+        &[("Authorization", &human_auth)],
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(st_unsigned_crm, StatusCode::UNAUTHORIZED);
+
+    // --- Blocker 3: bank.push_payment_order_draft enforces ActorKind::Human + fresh bound HumanActorProof ---
+    let push_path = "/api/v1/bank/payment-orders/pay_01J00000000000000000000010/push-draft";
+    let push_body_no_proof = br#"{"amount":{"currency":"RUB","minor":"10000"}}"#.to_vec();
+
+    // 3a. Service session rejected (403)!
+    let (st_svc, _, b_svc) = http_request(
+        srv.addr,
+        Method::POST,
+        push_path,
+        &[
+            ("Authorization", &svc_auth),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-push-svc-001"),
+        ],
+        push_body_no_proof.clone(),
+    )
+    .await?;
+    assert_eq!(st_svc, StatusCode::FORBIDDEN);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b_svc).map_err(|e| e.to_string())?["code"],
+        json!("aifina.auth.ai_execution_forbidden")
+    );
+
+    // 3b. Human session WITHOUT proof rejected (403)!
+    let (st_no_proof, _, _) = http_request(
+        srv.addr,
+        Method::POST,
+        push_path,
+        &[
+            ("Authorization", &human_auth),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-push-noproof-001"),
+        ],
+        push_body_no_proof,
+    )
+    .await?;
+    assert_eq!(st_no_proof, StatusCode::FORBIDDEN);
+
+    // 3c. Human session with EXPIRED proof (> 300s) rejected (403)!
+    srv.state.register_human_actor_proof(HumanActorProof {
+        actor_user_id: srv.actor_id.clone(),
+        session_id: srv.session_id.clone(),
+        proof_token: "mfa-expired-001".to_owned(),
+        issued_at_epoch_seconds: now - 301,
+        max_age_seconds: 300,
+    });
+    let (st_exp_proof, _, _) = http_request(
+        srv.addr,
+        Method::POST,
+        push_path,
+        &[
+            ("Authorization", &human_auth),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-push-expproof-001"),
+        ],
+        br#"{"amount":{"currency":"RUB","minor":"10000"},"humanProofToken":"mfa-expired-001"}"#
+            .to_vec(),
+    )
+    .await?;
+    assert_eq!(st_exp_proof, StatusCode::FORBIDDEN);
+
+    // 3d. Human session with ANOTHER session's proof rejected (403)!
+    let other_session =
+        SessionId::parse("ses_01J00000000000000000000099").map_err(|e| e.to_string())?;
+    srv.state.register_human_actor_proof(HumanActorProof {
+        actor_user_id: srv.actor_id.clone(),
+        session_id: other_session,
+        proof_token: "mfa-wrong-session-001".to_owned(),
+        issued_at_epoch_seconds: now - 5,
+        max_age_seconds: 300,
+    });
+    let (st_wrong_ses, _, _) = http_request(
+        srv.addr,
+        Method::POST,
+        push_path,
+        &[
+            ("Authorization", &human_auth),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-push-wrongses-001"),
+        ],
+        br#"{"amount":{"currency":"RUB","minor":"10000"},"humanProofToken":"mfa-wrong-session-001"}"#
+            .to_vec(),
+    )
+    .await?;
+    assert_eq!(st_wrong_ses, StatusCode::FORBIDDEN);
+    assert_eq!(srv.command_dispatches.load(Ordering::SeqCst), 0);
+
+    // 3e. Human session with FRESH, actor+session-bound proof succeeds (201)!
+    srv.state.register_human_actor_proof(HumanActorProof {
+        actor_user_id: srv.actor_id.clone(),
+        session_id: srv.session_id.clone(),
+        proof_token: "mfa-valid-fresh-001".to_owned(),
+        issued_at_epoch_seconds: now - 10,
+        max_age_seconds: 300,
+    });
+    let (st_ok_push, _, _) = http_request(
+        srv.addr,
+        Method::POST,
+        push_path,
+        &[
+            ("Authorization", &human_auth),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-push-valid-001"),
+        ],
+        br#"{"amount":{"currency":"RUB","minor":"10000"},"humanProofToken":"mfa-valid-fresh-001"}"#
+            .to_vec(),
+    )
+    .await?;
+    assert_eq!(st_ok_push, StatusCode::CREATED);
+    assert_eq!(srv.command_dispatches.load(Ordering::SeqCst), 1);
+
+    // --- Major 1: Sibling token per-org policy_epoch & strict identity parsing (0 defaults!) ---
+    let org_b = OrgId::parse("org_01J0000000000000000000000B").map_err(|e| e.to_string())?;
+    srv.state.set_policy_epoch(&org_b, 5); // default org is still epoch 1!
+    let base_claims = SiblingJwsClaims {
+        iss: "urn:axioma:flexcrm".to_owned(),
+        aud: "urn:axioma:aifina".to_owned(),
+        account_id: "ten_01J00000000000000000000001".to_owned(),
+        company_id: org_b.to_string(),
+        subject_id: srv.actor_id.to_string(),
+        actor_kind: "human".to_owned(),
+        active_role_id: "role_chief_accountant".to_owned(),
+        crm_policy_epoch: 1,
+        aifina_policy_epoch: 1, // matches default org (1), STALE for org_b (5)!
+        jti: "jti-orgb-stale-001".to_owned(),
+        iat: now,
+        exp: now + 30,
+    };
+    let stale_orgb_jws = sign_sibling_jws(&srv.sibling_sk, &base_claims)?;
+    let (st_orgb_stale, _, b_orgb_stale) = http_request(
+        srv.addr,
+        Method::GET,
+        "/api/v1/seams/flexcrm/deals/deal-b/invoices",
+        &[("X-Flex-Sibling-Token", &stale_orgb_jws)],
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(st_orgb_stale, StatusCode::CONFLICT);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b_orgb_stale).map_err(|e| e.to_string())?["code"],
+        json!("aifina.auth.policy_epoch_stale")
+    );
+
+    // Matching org_b epoch 5 succeeds with org_b context!
+    let mut fresh_orgb = base_claims.clone();
+    fresh_orgb.jti = "jti-orgb-fresh-001".to_owned();
+    fresh_orgb.aifina_policy_epoch = 5;
+    let fresh_orgb_jws = sign_sibling_jws(&srv.sibling_sk, &fresh_orgb)?;
+    let (st_orgb_ok, _, b_orgb_ok) = http_request(
+        srv.addr,
+        Method::GET,
+        "/api/v1/seams/flexcrm/deals/deal-b/invoices",
+        &[("X-Flex-Sibling-Token", &fresh_orgb_jws)],
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(st_orgb_ok, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b_orgb_ok).map_err(|e| e.to_string())?["data"]["orgId"],
+        json!(org_b.to_string())
+    );
+
+    // Malformed signed identity claims MUST reject (401), NEVER substitute defaults!
+    for (idx, mutate) in [
+        Box::new(|c: &mut SiblingJwsClaims| c.account_id = "bad-tenant".to_owned())
+            as Box<dyn Fn(&mut SiblingJwsClaims)>,
+        Box::new(|c: &mut SiblingJwsClaims| c.company_id = "bad-org".to_owned()),
+        Box::new(|c: &mut SiblingJwsClaims| c.subject_id = "bad-actor".to_owned()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut bad_claims = fresh_orgb.clone();
+        bad_claims.jti = format!("jti-bad-id-{idx}");
+        mutate(&mut bad_claims);
+        let bad_jws = sign_sibling_jws(&srv.sibling_sk, &bad_claims)?;
+        let (st_bad_id, _, _) = http_request(
+            srv.addr,
+            Method::GET,
+            "/api/v1/seams/flexcrm/deals/deal-b/invoices",
+            &[("X-Flex-Sibling-Token", &bad_jws)],
+            Vec::new(),
+        )
+        .await?;
+        assert_eq!(
+            st_bad_id,
+            StatusCode::UNAUTHORIZED,
+            "malformed identity claim #{idx} must fail closed with 401"
+        );
+    }
+
+    // --- Major 2: Lossless WS revocation survives > 64 concurrent bumps for other actors ---
+    let (ticket_lossless, _) = srv
+        .state
+        .ws_hub
+        .issue_ticket(
+            srv.org_id.clone(),
+            srv.actor_id.clone(),
+            srv.session_id.clone(),
+            1,
+            now,
+        )
+        .map_err(|e| e.detail)?;
+    let mut ws_req = format!("ws://{}/ws/v1/intents", srv.addr)
+        .into_client_request()
+        .map_err(|e| e.to_string())?;
+    ws_req.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        format!("{WS_INTENTS_SUBPROTOCOL}, ticket.{ticket_lossless}")
+            .parse()
+            .map_err(|e: hyper::header::InvalidHeaderValue| e.to_string())?,
+    );
+    let (mut ws_stream, _) = tokio_tungstenite::connect_async(ws_req)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // Saturate with 100 bumps for unrelated actors BEFORE & AFTER revoking our actor (> 64!).
+    for i in 0..80u64 {
+        let other = ActorId::from_parts(1_700_000_000_000, 0, 1000 + i);
+        let _ = srv.state.bump_staff_epoch(&other);
+    }
+    let _ = srv.state.bump_staff_epoch(&srv.actor_id);
+    for i in 80..160u64 {
+        let other = ActorId::from_parts(1_700_000_000_000, 0, 1000 + i);
+        let _ = srv.state.bump_staff_epoch(&other);
+    }
+    let close_msg = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
+        .await
+        .map_err(|_| "timeout waiting for lossless 4001 close".to_owned())?
+        .ok_or_else(|| "ws closed without 4001 frame".to_owned())?
+        .map_err(|e| e.to_string())?;
+    match close_msg {
+        WsMsg::Close(Some(frame)) => {
+            assert_eq!(u16::from(frame.code), WS_CLOSE_STAFF_EPOCH_REVOKED);
+        }
+        other => {
+            return Err(format!(
+                "expected Close(4001) after 160 bumps, got {other:?}"
+            ));
+        }
+    }
+
+    // --- Major 3: Cross-platform WS ticket CSPRNG fails closed on RNG error ---
+    let mut entropy = [0u8; 32];
+    let rng_err =
+        fill_ticket_entropy_with(&mut entropy, |_| Err("os csprng unavailable".to_owned()))
+            .err()
+            .ok_or_else(|| "CSPRNG failure must fail closed".to_owned())?;
+    assert_eq!(rng_err.status, 503);
+    let (t_a, _) = srv
+        .state
+        .ws_hub
+        .issue_ticket(
+            srv.org_id.clone(),
+            srv.actor_id.clone(),
+            srv.session_id.clone(),
+            2,
+            now,
+        )
+        .map_err(|e| e.detail)?;
+    let (t_b, _) = srv
+        .state
+        .ws_hub
+        .issue_ticket(
+            srv.org_id.clone(),
+            srv.actor_id.clone(),
+            srv.session_id.clone(),
+            2,
+            now,
+        )
+        .map_err(|e| e.detail)?;
+    assert_ne!(t_a, t_b);
+    assert_eq!(
+        URL_SAFE_NO_PAD
+            .decode(&t_a)
+            .map_err(|e| e.to_string())?
+            .len(),
+        32
+    );
+
+    // --- Major 8: JCS serialization failure MUST return HTTP 500 + application/problem+json ---
+    let bad_resp = jcs_json_response(
+        StatusCode::OK,
+        &json!({"unsafeInt": 9_007_199_254_740_992u64}),
+        &[],
+    );
+    assert_eq!(
+        bad_resp.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "JCS serialization failure must NOT preserve HTTP 200"
+    );
+    assert_eq!(
+        bad_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("application/problem+json; charset=utf-8")
+    );
+    let bad_body = bad_resp
+        .into_body()
+        .collect()
+        .await
+        .map_err(|e| e.to_string())?
+        .to_bytes();
+    let bad_json: Value = serde_json::from_slice(&bad_body).map_err(|e| e.to_string())?;
+    assert_eq!(bad_json["status"], json!(500));
+    assert_eq!(bad_json["code"], json!("aifina.infra.upstream_unavailable"));
+
+    // End-to-end handler returning an out-of-range integer via SemanticQuery -> HTTP 500 Problem Details!
+    struct UnsafeIntSemanticQuery;
+    impl SemanticQuery for UnsafeIntSemanticQuery {
+        fn execute<'a>(
+            &'a self,
+            _ctx: &'a TenantCtx,
+            _query: QueryRequest,
+        ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
+            Box::pin(async move {
+                Ok(QueryPage {
+                    data: json!({"overflow": 9_007_199_254_740_992u64}),
+                    next_cursor: None,
+                })
+            })
+        }
+    }
+    let mut bad_state_inner = ApiState::new(ApiConfig::default(), CancellationToken::new());
+    bad_state_inner.semantic_query = Arc::new(UnsafeIntSemanticQuery);
+    let bad_state = Arc::new(bad_state_inner);
+    bad_state.register_bearer_session(
+        "tok_bad_query",
+        BearerSession {
+            tenant_id: TenantId::parse("ten_01J00000000000000000000001")
+                .map_err(|e| e.to_string())?,
+            org_id: srv.org_id.clone(),
+            actor_id: srv.actor_id.clone(),
+            actor_kind: ActorKind::Human,
+            session_id: srv.session_id.clone(),
+            active_role_id: "role_admin".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+        },
+    );
+    let bad_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| e.to_string())?;
+    let bad_addr = bad_listener.local_addr().map_err(|e| e.to_string())?;
+    tokio::spawn(async move {
+        let _ = axum::serve(bad_listener, build_router(bad_state)).await;
+    });
+    let (st_q500, h_q500, b_q500) = http_request(
+        bad_addr,
+        Method::GET,
+        "/api/v1/org/current",
+        &[("Authorization", "Bearer tok_bad_query")],
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(st_q500, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        h_q500.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("application/problem+json; charset=utf-8")
+    );
+    let jq500: Value = serde_json::from_slice(&b_q500).map_err(|e| e.to_string())?;
+    assert_eq!(jq500["status"], json!(500));
     Ok(())
 }

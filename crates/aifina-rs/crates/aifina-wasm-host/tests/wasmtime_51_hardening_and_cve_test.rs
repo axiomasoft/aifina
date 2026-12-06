@@ -259,6 +259,74 @@ fn t03_zero_float_policy_rejects_f32_and_f64_opcodes() -> Result<(), String> {
         op_err,
         PolicyViolation::FloatOpcodeForbidden { .. }
     ));
+
+    // 3. Major 7: Core module importing an `f32` or `f64` global MUST be rejected BEFORE AOT!
+    for (val_type, expected_ty) in [(ValType::F32, "F32"), (ValType::F64, "F64")] {
+        let mut imp_mod = Module::new();
+        let mut imps = wasm_encoder::ImportSection::new();
+        imps.import(
+            "env",
+            "g_float",
+            EntityType::Global(wasm_encoder::GlobalType {
+                val_type,
+                mutable: false,
+                shared: false,
+            }),
+        );
+        imp_mod.section(&imps);
+        let imp_err = validate_wasm_policy(&imp_mod.finish(), 1024 * 1024, true)
+            .err()
+            .ok_or_else(|| format!("imported {expected_ty} global must be rejected"))?;
+        assert_eq!(
+            imp_err,
+            PolicyViolation::FloatTypeForbidden { ty: expected_ty }
+        );
+    }
+
+    // 4. Core module importing 1 memory + declaring 1 local memory -> MultipleMemoriesForbidden!
+    let mut mem_imp_mod = Module::new();
+    let mut mem_imps = wasm_encoder::ImportSection::new();
+    mem_imps.import(
+        "env",
+        "mem",
+        EntityType::Memory(MemoryType {
+            minimum: 1,
+            maximum: Some(2),
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        }),
+    );
+    mem_imp_mod.section(&mem_imps);
+    let mut local_mems = MemorySection::new();
+    local_mems.memory(MemoryType {
+        minimum: 1,
+        maximum: Some(2),
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+    mem_imp_mod.section(&local_mems);
+    let mem_err = validate_wasm_policy(&mem_imp_mod.finish(), 1024 * 1024, true)
+        .err()
+        .ok_or_else(|| "imported + local memory (total 2) must be rejected".to_owned())?;
+    assert!(matches!(
+        mem_err,
+        PolicyViolation::MultipleMemoriesForbidden { count: 2 }
+    ));
+
+    // 5. Component declaring Float32 function type MUST also be rejected by zero-float scanner!
+    let mut comp = ComponentBuilder::default();
+    let (_ct_idx, mut fty) = comp.type_function();
+    fty.params([(
+        "x",
+        wasm_encoder::ComponentValType::Primitive(wasm_encoder::PrimitiveValType::F32),
+    )])
+    .result(None);
+    let comp_err = validate_wasm_policy(&comp.finish(), 1024 * 1024, true)
+        .err()
+        .ok_or_else(|| "component with Float32 param must be rejected".to_owned())?;
+    assert_eq!(comp_err, PolicyViolation::FloatTypeForbidden { ty: "F32" });
     Ok(())
 }
 

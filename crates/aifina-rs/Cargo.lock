@@ -66,6 +66,7 @@ dependencies = [
  "bytes",
  "ed25519-dalek",
  "futures-util",
+ "getrandom 0.3.4",
  "hex",
  "http-body-util",
  "hyper",
