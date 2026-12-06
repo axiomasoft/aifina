@@ -2,7 +2,8 @@
 //! [`PlacementRouter`], [`PerOrgTokenBucket`], [`TenantTx`], atomic PG 19 T14 `cmd_receipt` +
 //! `sys_outbox` co-commit, verified persona scope propagation, and `WAIT FOR LSN`.
 
-use std::sync::Arc;
+use std::future::Future;
+use std::sync::{Arc, Mutex};
 
 use aifina_core::{
     CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
@@ -19,7 +20,102 @@ use crate::outbox::{
 };
 use crate::placement_router::{DEFAULT_WAIT_FOR_LSN_TIMEOUT_MS, PlacementRouter, ReadRouteTarget};
 use crate::pool_factory::PgStoreError;
+use crate::tenant_tx::TenantTx;
 use crate::token_bucket::PerOrgTokenBucket;
+
+/// Optional in-transaction hook executed inside PostgreSQL TX2 during HTTP dispatch.
+pub type PgTx2Hook = Arc<
+    dyn for<'tx, 'conn> Fn(&'tx mut TenantTx<'conn>) -> BoxFuture<'tx, Result<(), PgStoreError>>
+        + Send
+        + Sync,
+>;
+
+struct HttpTx2BridgeInner {
+    org_id: String,
+    idempotency_key: String,
+    lease_token: String,
+    status_code: i32,
+    cached_response_jcs: String,
+    held_shared_pod_permit: bool,
+    tx_hook: Option<PgTx2Hook>,
+    committed: Option<(String, String)>,
+}
+
+/// Scoped HTTP Barrier-9 TX2 execution bridge allowing [`PgCommandBus::dispatch`] to atomically
+/// co-commit `sys_outbox` + `cmd_receipt` CAS (`lease_token`) inside an already-claimed HTTP
+/// Barrier-8 lease while strictly honoring [`CommandBus`] invocation and rejection semantics.
+#[derive(Clone)]
+pub struct HttpTx2Bridge {
+    inner: Arc<Mutex<HttpTx2BridgeInner>>,
+}
+
+impl HttpTx2Bridge {
+    /// Creates a new HTTP Barrier-9 TX2 bridge bound to an active `cmd_receipt` lease.
+    #[must_use]
+    pub fn new(
+        org_id: String,
+        idempotency_key: String,
+        lease_token: String,
+        status_code: i32,
+        cached_response_jcs: String,
+        held_shared_pod_permit: bool,
+        tx_hook: Option<PgTx2Hook>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(HttpTx2BridgeInner {
+                org_id,
+                idempotency_key,
+                lease_token,
+                status_code,
+                cached_response_jcs,
+                held_shared_pod_permit,
+                tx_hook,
+                committed: None,
+            })),
+        }
+    }
+
+    /// Returns `(cmd_receipt_id, post_commit_wal_lsn)` if [`PgCommandBus::dispatch`] atomically
+    /// committed TX2 inside this bridge.
+    #[must_use]
+    pub fn take_committed(&self) -> Option<(String, String)> {
+        self.inner.lock().ok().and_then(|mut g| g.committed.take())
+    }
+
+    fn match_claim(
+        &self,
+        org_id: &str,
+        idempotency_key: &str,
+    ) -> Option<(String, i32, String, bool, Option<PgTx2Hook>)> {
+        let g = self.inner.lock().ok()?;
+        if g.org_id == org_id && g.idempotency_key == idempotency_key && g.committed.is_none() {
+            Some((
+                g.lease_token.clone(),
+                g.status_code,
+                g.cached_response_jcs.clone(),
+                g.held_shared_pod_permit,
+                g.tx_hook.clone(),
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn record_committed(&self, receipt_id: String, post_commit_lsn: String) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.committed = Some((receipt_id, post_commit_lsn));
+        }
+    }
+}
+
+tokio::task_local! {
+    static HTTP_TX2_BRIDGE: HttpTx2Bridge;
+}
+
+/// Runs `fut` with an active HTTP Barrier-9 [`HttpTx2Bridge`] scoped to the current task.
+pub async fn with_http_tx2_bridge<F: Future>(bridge: HttpTx2Bridge, fut: F) -> F::Output {
+    HTTP_TX2_BRIDGE.scope(bridge, fut).await
+}
 
 /// Production PostgreSQL [`CommandBus`] wired through [`PlacementRouter`] (L1 hint +
 /// `55000 AXIOMA_PLACEMENT_FENCED` reload), [`PerOrgTokenBucket`] admission control (including
@@ -100,6 +196,58 @@ impl CommandBus for PgCommandBus {
             let idemp_key = cmd.idempotency_key.clone();
             let result_jcs_to_store = payload_jcs.clone();
 
+            // When invoked from the HTTP 9-barrier pipeline (where Barrier 8 already claimed TX1),
+            // co-commit `sys_outbox` + `cmd_receipt` CAS (`lease_token`) in ONE atomic PG TX2
+            // using the exact canonical HTTP response JCS and Barrier-5e permit state.
+            if let Ok(bridge) = HTTP_TX2_BRIDGE.try_with(Clone::clone)
+                && let Some((
+                    lease_token,
+                    status_code,
+                    cached_response_jcs,
+                    held_shared_pod_permit,
+                    tx_hook,
+                )) = bridge.match_claim(&org_id, &idemp_key)
+            {
+                let (receipt_id_str, post_lsn) = self
+                    .router
+                    .execute_atomic_idempotent_write(
+                        ctx,
+                        &self.admission,
+                        held_shared_pod_permit,
+                        &idemp_key,
+                        &lease_token,
+                        status_code,
+                        &cached_response_jcs,
+                        event,
+                        move |tx| {
+                            let hook = tx_hook.clone();
+                            Box::pin(async move {
+                                if let Some(h) = hook {
+                                    h(tx).await?;
+                                }
+                                Ok(())
+                            })
+                        },
+                    )
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+
+                bridge.record_committed(receipt_id_str.clone(), post_lsn.clone());
+                let receipt_id =
+                    CommandReceiptId::parse(&receipt_id_str).unwrap_or_else(|_| event_id.clone());
+                let mut data: Value = serde_json::from_str(&cached_response_jcs)
+                    .unwrap_or_else(|_| cmd.payload.clone());
+                if let Value::Object(ref mut map) = data {
+                    map.insert("walLsn".to_owned(), Value::String(post_lsn));
+                }
+                return Ok(CommandReceipt {
+                    cmd_receipt_id: receipt_id,
+                    status_code: u16::try_from(status_code).unwrap_or(201),
+                    data,
+                    idempotency_replayed: false,
+                });
+            }
+
             let (tx_outcome, post_lsn) = self
                 .router
                 .execute_fenced_write_with_admission(
@@ -132,6 +280,7 @@ impl CommandBus for PgCommandBus {
                                     cmd_receipt_id,
                                     status_code,
                                     cached_response_jcs,
+                                    commit_wal_lsn: _,
                                 } => Ok((cmd_receipt_id, status_code, cached_response_jcs, true)),
                                 IdempotentClaimOutcome::AlreadyInProgress => {
                                     Err(PgStoreError::IdempotencyInProgress(format!(
@@ -166,6 +315,11 @@ impl CommandBus for PgCommandBus {
                 .map_err(|e| e.to_problem_details())?;
 
             let (receipt_id_str, status_code, stored_jcs, replayed) = tx_outcome;
+            if !replayed {
+                self.router
+                    .persist_cmd_receipt_wal_lsn_best_effort(ctx, &cmd.idempotency_key, &post_lsn)
+                    .await;
+            }
             let receipt_id =
                 CommandReceiptId::parse(&receipt_id_str).unwrap_or_else(|_| event_id.clone());
             let mut data: Value =

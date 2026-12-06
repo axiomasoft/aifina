@@ -6,6 +6,7 @@
 
 pub mod control_plane;
 pub mod cqrs_adapters;
+pub mod custody;
 pub mod outbox;
 pub mod placement_router;
 pub mod pool_factory;
@@ -18,13 +19,17 @@ pub use control_plane::{
     TenantAccountRecord, TenantPodRepo, allocate_and_persist_placement,
     apply_control_plane_migrations,
 };
-pub use cqrs_adapters::{PgCommandBus, PgSemanticQuery};
+pub use cqrs_adapters::{
+    HttpTx2Bridge, PgCommandBus, PgSemanticQuery, PgTx2Hook, with_http_tx2_bridge,
+};
+pub use custody::{PgFileCustody, with_pg_custody_context};
 pub use outbox::{
-    ClaimReceiptPg19Outcome, IdempotentClaimOutcome, PgBoundOutbox, PgCommandUnitOfWork,
-    PgOutboxStore, batch_insert_outbox_chunked, batch_insert_outbox_chunked_on_worker,
-    begin_commit_cmd_receipt_pg19, claim_cmd_receipt_pg19, claim_idempotency_lease_pg19,
-    complete_cmd_receipt_cas_pg19, enqueue_outbox_event_on_conn, list_pending_outbox_dynamic,
-    mark_cmd_receipt_ambiguous_pg19, probe_cmd_receipt_pg19, release_cmd_receipt_lease_pg19,
+    ClaimReceiptPg19Outcome, IdempotentClaimOutcome, OutboxCursor, PgBoundOutbox,
+    PgCommandUnitOfWork, PgOutboxStore, batch_insert_outbox_chunked,
+    batch_insert_outbox_chunked_on_worker, begin_commit_cmd_receipt_pg19, claim_cmd_receipt_pg19,
+    claim_idempotency_lease_pg19, complete_cmd_receipt_cas_pg19, enqueue_outbox_event_on_conn,
+    list_pending_outbox_dynamic, list_pending_outbox_with_cursor, mark_cmd_receipt_ambiguous_pg19,
+    probe_cmd_receipt_pg19, record_cmd_receipt_wal_lsn_pg19, release_cmd_receipt_lease_pg19,
     t07_safe_chunk_rows,
 };
 pub use placement_router::{

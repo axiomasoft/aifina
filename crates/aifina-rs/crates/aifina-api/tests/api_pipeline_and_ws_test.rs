@@ -259,8 +259,8 @@ async fn test_idempotency_replay_precedes_kill_switch_and_license_gate() -> Resu
     }))
     .map_err(|e| e.to_string())?;
 
-    // 1. Initial write succeeds (201 Created, idempotencyReplayed: false).
-    let (st1, _h1, b1) = http_request(
+    // 1. Initial write succeeds (201 Created, X-Idempotency-Replayed: false).
+    let (st1, h1, b1) = http_request(
         srv.addr,
         Method::POST,
         "/api/v1/ledger/manual-operations",
@@ -273,6 +273,11 @@ async fn test_idempotency_replay_precedes_kill_switch_and_license_gate() -> Resu
     )
     .await?;
     assert_eq!(st1, StatusCode::CREATED);
+    assert_eq!(
+        h1.get("x-idempotency-replayed")
+            .and_then(|v| v.to_str().ok()),
+        Some("false")
+    );
     let j1: Value = serde_json::from_slice(&b1).map_err(|e| e.to_string())?;
     assert_eq!(j1["meta"]["idempotencyReplayed"], json!(false));
 
@@ -285,9 +290,10 @@ async fn test_idempotency_replay_precedes_kill_switch_and_license_gate() -> Resu
     srv.state
         .set_entitlement_mode(&srv.org_id, EntitlementMode::ExpiredReadExportOnly);
 
-    // 3. Replaying the EXACT SAME Idempotency-Key MUST STILL RETURN 201 with idempotencyReplayed: true
-    //    because Barrier 6 (IdempotencyReplayProbe) executes strictly BEFORE Barrier 7 (KillSwitch & License)!
-    let (st_rep, _hr, b_rep) = http_request(
+    // 3. Replaying the EXACT SAME Idempotency-Key MUST STILL RETURN 201 with
+    //    X-Idempotency-Replayed: true and a BYTE-FOR-BYTE identical JCS body
+    //    because Barrier 6 (IdempotencyReplayProbe) executes strictly BEFORE Barrier 7!
+    let (st_rep, hr, b_rep) = http_request(
         srv.addr,
         Method::POST,
         "/api/v1/ledger/manual-operations",
@@ -305,9 +311,15 @@ async fn test_idempotency_replay_precedes_kill_switch_and_license_gate() -> Resu
         "idempotency replay must succeed before KillSwitch/LicenseGate, got: {}",
         String::from_utf8_lossy(&b_rep)
     );
-    let j_rep: Value = serde_json::from_slice(&b_rep).map_err(|e| e.to_string())?;
-    assert_eq!(j_rep["meta"]["idempotencyReplayed"], json!(true));
-    assert_eq!(j_rep["data"], j1["data"]);
+    assert_eq!(
+        hr.get("x-idempotency-replayed")
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+    assert_eq!(
+        b_rep, b1,
+        "replayed response body must be strictly byte-for-byte identical to original response"
+    );
 
     // 4. A NEW Idempotency-Key MUST be blocked by KillSwitch (503)!
     let (st_ks, _hks, _bks) = http_request(

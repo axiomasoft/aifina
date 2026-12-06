@@ -15,8 +15,9 @@ use aifina_ports::{
     FileCustodyPort, HumanActorProof, OutboxEvent, QueryPage, QueryRequest, SemanticQuery,
 };
 use aifina_store_pg::{
-    DataPlanePoolFactory, PerOrgTokenBucket, PgCommandBus, PgSemanticQuery, PgStoreError,
-    PlacementRouter, PoolFactoryConfig, PoolProfile, WorkerPool,
+    DataPlanePoolFactory, HttpTx2Bridge, PerOrgTokenBucket, PgCommandBus, PgFileCustody,
+    PgSemanticQuery, PgStoreError, PgTx2Hook, PlacementRouter, PoolFactoryConfig, PoolProfile,
+    WorkerPool, with_http_tx2_bridge, with_pg_custody_context,
 };
 use arc_swap::ArcSwap;
 use axum::Router;
@@ -346,6 +347,10 @@ impl ApiState {
         shutdown_token: CancellationToken,
     ) -> Self {
         let mut state = Self::new(config, shutdown_token);
+        state.custody = Arc::new(PgFileCustody::new(
+            Arc::clone(&placement_router),
+            Arc::clone(&admission_control),
+        ));
         state.placement_router = Some(placement_router);
         state.admission_control = admission_control;
         state.command_bus = command_bus;
@@ -956,15 +961,17 @@ async fn handle_export_xlsx(
     }
     tx_guard.arm_ambiguous();
 
-    let put_res = state
-        .custody
-        .put_immutable_blob(
+    let put_res = with_pg_custody_context(
+        pctx.tenant_ctx.clone(),
+        pctx.held_shared_pod_permit,
+        state.custody.put_immutable_blob(
             &pctx.tenant_ctx.org_id,
             &artifact_bytes,
             content_type,
             &claim.idempotency_key,
-        )
-        .await;
+        ),
+    )
+    .await;
     let put = match put_res {
         Ok(p) => p,
         Err(prob) => {
@@ -992,6 +999,7 @@ async fn handle_export_xlsx(
         pinned_watermark: format!("wm_{}", pctx.tenant_ctx.policy_epoch),
     };
 
+    let mut export_wal_lsn: Option<String> = None;
     if let Some(router) = &state.placement_router {
         let outcome_jcs =
             match canonicalize_jcs_string(&StoredReceiptOutcome::StreamingArtifact(desc.clone())) {
@@ -1003,7 +1011,7 @@ async fn handle_export_xlsx(
                     ));
                 }
             };
-        if let Err(err) = router
+        match router
             .complete_idempotency_tx2_cas(
                 &pctx.tenant_ctx,
                 &state.admission_control,
@@ -1015,7 +1023,12 @@ async fn handle_export_xlsx(
             )
             .await
         {
-            return map_pg_store_error_to_response(&err);
+            Ok((_receipt_id, post_commit_lsn)) => {
+                export_wal_lsn = Some(post_commit_lsn);
+            }
+            Err(err) => {
+                return map_pg_store_error_to_response(&err);
+            }
         }
     } else if let Err(prob) = state.idempotency.commit_cas(
         pctx.tenant_ctx.org_id.as_str(),
@@ -1035,7 +1048,7 @@ async fn handle_export_xlsx(
         let start_u = usize::try_from(start).unwrap_or(0);
         let end_u = usize::try_from(end).unwrap_or(0);
         let slice = artifact_bytes[start_u..=end_u].to_vec();
-        return Response::builder()
+        let mut builder = Response::builder()
             .status(StatusCode::PARTIAL_CONTENT)
             .header(CONTENT_TYPE, content_type)
             .header(ACCEPT_RANGES, "bytes")
@@ -1046,19 +1059,27 @@ async fn handle_export_xlsx(
             .header(CONTENT_LENGTH, slice.len().to_string())
             .header("X-Idempotency-Replayed", "false")
             .header("X-Pinned-Watermark", &desc.pinned_watermark)
-            .header("X-Artifact-Sha256", &desc.sha256)
+            .header("X-Artifact-Sha256", &desc.sha256);
+        if let Some(ref lsn) = export_wal_lsn {
+            builder = builder.header("X-Wal-Lsn", lsn);
+        }
+        return builder
             .body(Body::from(slice))
             .unwrap_or_else(|_| Response::new(Body::empty()));
     }
 
-    Response::builder()
+    let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, content_type)
         .header(ACCEPT_RANGES, "bytes")
         .header(CONTENT_LENGTH, artifact_bytes.len().to_string())
         .header("X-Idempotency-Replayed", "false")
         .header("X-Pinned-Watermark", &desc.pinned_watermark)
-        .header("X-Artifact-Sha256", &desc.sha256)
+        .header("X-Artifact-Sha256", &desc.sha256);
+    if let Some(ref lsn) = export_wal_lsn {
+        builder = builder.header("X-Wal-Lsn", lsn);
+    }
+    builder
         .body(Body::from(artifact_bytes))
         .unwrap_or_else(|_| Response::new(Body::empty()))
 }
@@ -1104,7 +1125,7 @@ where
 
     let data = build_data(&pctx.parsed_body);
     let orig_env = SuccessEnvelope {
-        data: data.clone(),
+        data,
         meta: ResponseMeta {
             request_id: pctx.tenant_ctx.correlation_id.to_string(),
             cmd_receipt_id: Some(claim.cmd_receipt_id.to_string()),
@@ -1113,17 +1134,10 @@ where
             next_cursor: None,
         },
     };
-    let replay_env = SuccessEnvelope {
-        data,
-        meta: ResponseMeta {
-            request_id: pctx.tenant_ctx.correlation_id.to_string(),
-            cmd_receipt_id: Some(claim.cmd_receipt_id.to_string()),
-            idempotency_replayed: true,
-            policy_epoch: pctx.tenant_ctx.policy_epoch,
-            next_cursor: None,
-        },
-    };
-    let cached_replay_jcs = match canonicalize_jcs_string(&replay_env) {
+    // Freeze the exact canonical RFC 8785 JCS body once and serve it verbatim on BOTH the
+    // initial response (`X-Idempotency-Replayed: false`) and every replay (`X-Idempotency-Replayed: true`)
+    // so original and replayed response bodies are strictly byte-for-byte identical.
+    let frozen_jcs = match canonicalize_jcs_string(&orig_env) {
         Ok(s) => s,
         Err(e) => {
             return jcs_problem_response(&ProblemDetails::from_code(
@@ -1133,67 +1147,132 @@ where
         }
     };
 
-    // Production PostgreSQL path: ONE atomic TX2 co-committing `sys_outbox` + `cmd_receipt`
-    // `lease_token` CAS in the exact same PG transaction (zero split-brain / duplicate events
-    // across restarts or peer servers), followed by strict post-commit WAL LSN capture.
-    if let Some(router) = &state.placement_router {
-        let payload_jcs = match canonicalize_jcs_string(&pctx.parsed_body) {
-            Ok(s) => s,
-            Err(e) => {
-                return jcs_problem_response(&ProblemDetails::from_code(
-                    "aifina.validation.invalid_payload",
-                    format!("failed to canonicalize command payload as RFC 8785 JCS: {e}"),
-                ));
-            }
-        };
-        let event = OutboxEvent {
-            event_id: CommandReceiptId::generate().into(),
-            org_id: pctx.tenant_ctx.org_id.clone(),
-            topic: logical_cmd.to_owned(),
-            payload_jcs,
-            occurred_at_utc_ms: jiff::Timestamp::now().as_millisecond(),
-        };
+    let cmd_env = CommandEnvelope {
+        command_key: logical_cmd.to_owned(),
+        idempotency_key: claim.idempotency_key.clone(),
+        payload: pctx.parsed_body.clone(),
+    };
 
+    // Production PostgreSQL path: ALWAYS invoke the configured `CommandBus` (never bypassing
+    // domain validation/rejections or custom bus wrappers!). When `PgCommandBus` (or a wrapper
+    // delegating to it) runs under `HttpTx2Bridge`, it executes ONE atomic PG TX2 co-committing
+    // `sys_outbox` + `cmd_receipt` `lease_token` CAS + post-commit WAL LSN capture. If a custom
+    // non-PG `CommandBus` succeeds without committing TX2, fall through to atomic PG TX2 commit.
+    if let Some(router) = &state.placement_router {
         let slow_hold_ms = state.slow_hold_ms_for_org(pctx.tenant_ctx.org_id.as_str());
         let state_for_hook = Arc::clone(&state);
+        let tx_hook: Option<PgTx2Hook> = slow_hold_ms.map(|ms| {
+            let st_outer = Arc::clone(&state_for_hook);
+            let hook: PgTx2Hook = Arc::new(move |tx| {
+                let st = Arc::clone(&st_outer);
+                Box::pin(async move {
+                    st.record_slow_org_pg_tx_enter();
+                    let sleep_res = tx.sleep_ms_in_tx(ms).await;
+                    st.record_slow_org_pg_tx_exit();
+                    sleep_res?;
+                    Ok(())
+                })
+            });
+            hook
+        });
 
-        let tx2_res = router
-            .execute_atomic_idempotent_write(
-                &pctx.tenant_ctx,
-                &state.admission_control,
-                pctx.held_shared_pod_permit,
-                &claim.idempotency_key,
-                &claim.lease_token,
-                i32::from(success_status.as_u16()),
-                &cached_replay_jcs,
-                event,
-                move |tx| {
-                    let st = Arc::clone(&state_for_hook);
-                    Box::pin(async move {
-                        if let Some(ms) = slow_hold_ms {
-                            st.record_slow_org_pg_tx_enter();
-                            let sleep_res = tx.sleep_ms_in_tx(ms).await;
-                            st.record_slow_org_pg_tx_exit();
-                            sleep_res?;
-                        }
-                        Ok(())
-                    })
-                },
-            )
-            .await;
+        let bridge = HttpTx2Bridge::new(
+            pctx.tenant_ctx.org_id.as_str().to_owned(),
+            claim.idempotency_key.clone(),
+            claim.lease_token.clone(),
+            i32::from(success_status.as_u16()),
+            frozen_jcs.clone(),
+            pctx.held_shared_pod_permit,
+            tx_hook.clone(),
+        );
 
-        return match tx2_res {
-            Ok((_receipt_id, post_commit_lsn)) => {
-                tx_guard.disarm();
-                drop(tx_guard);
-                state
-                    .committed_business_writes
-                    .fetch_add(1, Ordering::AcqRel);
-                let extra_headers = [("X-Wal-Lsn", post_commit_lsn)];
-                jcs_json_response(success_status, &orig_env, &extra_headers)
+        let bus_res = with_http_tx2_bridge(
+            bridge.clone(),
+            state.command_bus.dispatch(&pctx.tenant_ctx, cmd_env),
+        )
+        .await;
+
+        if let Err(prob) = bus_res {
+            if bridge.take_committed().is_none() {
+                let _ = router
+                    .release_idempotency_lease_tx1(
+                        &pctx.tenant_ctx,
+                        &state.admission_control,
+                        pctx.held_shared_pod_permit,
+                        &claim.idempotency_key,
+                        &claim.lease_token,
+                    )
+                    .await;
             }
-            Err(err) => map_pg_store_error_to_response(&err),
+            let retry_after = if prob.code == "aifina.infra.rate_limited" {
+                Some(1)
+            } else if prob.code == "aifina.idempotency.command_in_progress" {
+                Some(crate::idempotency::IN_PROGRESS_RETRY_AFTER_SECONDS)
+            } else {
+                None
+            };
+            return jcs_problem_response_with_headers(&prob, retry_after, None);
+        }
+
+        let post_commit_lsn = if let Some((_receipt_id, lsn)) = bridge.take_committed() {
+            lsn
+        } else {
+            let payload_jcs = match canonicalize_jcs_string(&pctx.parsed_body) {
+                Ok(s) => s,
+                Err(e) => {
+                    return jcs_problem_response(&ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        format!("failed to canonicalize command payload as RFC 8785 JCS: {e}"),
+                    ));
+                }
+            };
+            let event = OutboxEvent {
+                event_id: CommandReceiptId::generate().into(),
+                org_id: pctx.tenant_ctx.org_id.clone(),
+                topic: logical_cmd.to_owned(),
+                payload_jcs,
+                occurred_at_utc_ms: jiff::Timestamp::now().as_millisecond(),
+            };
+            let hook_for_fallback = tx_hook;
+            match router
+                .execute_atomic_idempotent_write(
+                    &pctx.tenant_ctx,
+                    &state.admission_control,
+                    pctx.held_shared_pod_permit,
+                    &claim.idempotency_key,
+                    &claim.lease_token,
+                    i32::from(success_status.as_u16()),
+                    &frozen_jcs,
+                    event,
+                    move |tx| {
+                        let hook = hook_for_fallback.clone();
+                        Box::pin(async move {
+                            if let Some(h) = hook {
+                                h(tx).await?;
+                            }
+                            Ok(())
+                        })
+                    },
+                )
+                .await
+            {
+                Ok((_receipt_id, lsn)) => lsn,
+                Err(err) => return map_pg_store_error_to_response(&err),
+            }
         };
+
+        tx_guard.disarm();
+        drop(tx_guard);
+        state
+            .committed_business_writes
+            .fetch_add(1, Ordering::AcqRel);
+        return Response::builder()
+            .status(success_status)
+            .header(CONTENT_TYPE, crate::wire::JSON_CONTENT_TYPE)
+            .header("X-Idempotency-Replayed", "false")
+            .header("X-Wal-Lsn", post_commit_lsn)
+            .body(Body::from(frozen_jcs.into_bytes()))
+            .unwrap_or_else(|_| Response::new(Body::empty()));
     }
 
     // In-memory test/standalone path: Acquire exclusive TX2 CAS lock STRICTLY BEFORE dispatching
@@ -1209,11 +1288,6 @@ where
     }
     tx_guard.arm_ambiguous();
 
-    let cmd_env = CommandEnvelope {
-        command_key: logical_cmd.to_owned(),
-        idempotency_key: claim.idempotency_key.clone(),
-        payload: pctx.parsed_body.clone(),
-    };
     if let Err(prob) = state.command_bus.dispatch(&pctx.tenant_ctx, cmd_env).await {
         return jcs_problem_response(&prob);
     }
@@ -1225,7 +1299,7 @@ where
         &claim.lease_token,
         StoredReceiptOutcome::UnaryJson {
             status_code: success_status.as_u16(),
-            cached_response_jcs: cached_replay_jcs,
+            cached_response_jcs: frozen_jcs.clone(),
         },
     );
 
@@ -1236,7 +1310,12 @@ where
             state
                 .committed_business_writes
                 .fetch_add(1, Ordering::AcqRel);
-            jcs_json_response(success_status, &orig_env, &[])
+            Response::builder()
+                .status(success_status)
+                .header(CONTENT_TYPE, crate::wire::JSON_CONTENT_TYPE)
+                .header("X-Idempotency-Replayed", "false")
+                .body(Body::from(frozen_jcs.into_bytes()))
+                .unwrap_or_else(|_| Response::new(Body::empty()))
         }
         Err(prob) => jcs_problem_response(&prob),
     }

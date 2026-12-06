@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};
 use aifina_ports::{BoxFuture, OutboxEvent, OutboxPort};
-use sea_query::{Expr, ExprTrait, Iden, Order, PostgresQueryBuilder, Query};
+use sea_query::{Alias, Cond, Expr, ExprTrait, Iden, Order, PostgresQueryBuilder, Query};
 use sea_query_sqlx::SqlxBinder;
 use sqlx::pool::PoolConnection;
 use sqlx::{AssertSqlSafe, PgConnection, PgPool, Postgres, Row};
@@ -53,6 +53,8 @@ pub struct ClaimReceiptPg19Outcome {
     pub status_code: Option<i32>,
     /// Stored canonical JCS result JSON string when completed.
     pub result_json: Option<String>,
+    /// Persisted post-commit WAL LSN watermark (`pg_lsn` text) recorded after TX2 commit.
+    pub commit_wal_lsn: Option<String>,
 }
 
 /// High-level TX1 claim outcome compatible with the 9-barrier TX1/TX2 lease protocol.
@@ -80,6 +82,8 @@ pub enum IdempotentClaimOutcome {
         status_code: i32,
         /// Exact stored canonical result JSON string.
         cached_response_jcs: String,
+        /// Persisted post-commit WAL LSN watermark (`pg_lsn` text), if already recorded.
+        commit_wal_lsn: Option<String>,
     },
     /// Another worker holds an active non-expired lease (or ambiguous post-dispatch state).
     AlreadyInProgress,
@@ -98,7 +102,7 @@ pub async fn probe_cmd_receipt_pg19(
 ) -> Result<Option<ClaimReceiptPg19Outcome>, PgStoreError> {
     let row = sqlx::query(
         "SELECT id, command_type, status, payload_sha256, lease_token,
-                lease_until_epoch_secs, status_code, result_json
+                lease_until_epoch_secs, status_code, result_json, commit_wal_lsn
          FROM public.cmd_receipt
          WHERE org_id = $1 AND idempotency_key = $2",
     )
@@ -125,6 +129,7 @@ pub async fn probe_cmd_receipt_pg19(
         lease_until_epoch_secs: row.get("lease_until_epoch_secs"),
         status_code: row.get("status_code"),
         result_json: row.get("result_json"),
+        commit_wal_lsn: row.get("commit_wal_lsn"),
     }))
 }
 
@@ -209,7 +214,7 @@ pub async fn claim_cmd_receipt_pg19(
          VALUES ($1, $2, $3, $4, $5, 'IN_PROGRESS', $6, $7, NULL)
          ON CONFLICT (org_id, idempotency_key) DO SELECT FOR UPDATE
          RETURNING id, command_type, status, payload_sha256, lease_token,
-                   lease_until_epoch_secs, status_code, result_json,
+                   lease_until_epoch_secs, status_code, result_json, commit_wal_lsn,
                    (OLD.idempotency_key IS NULL) AS is_new;",
     )
     .bind(receipt_id)
@@ -238,6 +243,7 @@ pub async fn claim_cmd_receipt_pg19(
         lease_until_epoch_secs: row.get("lease_until_epoch_secs"),
         status_code: row.get("status_code"),
         result_json: row.get("result_json"),
+        commit_wal_lsn: row.get("commit_wal_lsn"),
     })
 }
 
@@ -279,6 +285,7 @@ pub async fn claim_idempotency_lease_pg19(
             cmd_receipt_id: outcome.cmd_receipt_id,
             status_code: outcome.status_code.unwrap_or(200),
             cached_response_jcs: outcome.result_json.unwrap_or_else(|| "{}".to_owned()),
+            commit_wal_lsn: outcome.commit_wal_lsn,
         }),
         "IN_PROGRESS" => {
             let stored_until = outcome.lease_until_epoch_secs.unwrap_or(i64::MAX);
@@ -345,6 +352,31 @@ pub async fn complete_cmd_receipt_cas_pg19(
         )));
     };
     Ok(r.get("id"))
+}
+
+/// Persists a verified post-commit WAL LSN watermark onto an already-`COMPLETED` `cmd_receipt`
+/// row (monotonic/idempotent: only populates `commit_wal_lsn` when `NULL`).
+pub async fn record_cmd_receipt_wal_lsn_pg19(
+    conn: &mut PgConnection,
+    org_id: &str,
+    idempotency_key: &str,
+    commit_wal_lsn: &str,
+) -> Result<bool, PgStoreError> {
+    let res = sqlx::query(
+        "UPDATE public.cmd_receipt
+         SET commit_wal_lsn = $1, updated_at = now()
+         WHERE org_id = $2
+           AND idempotency_key = $3
+           AND status = 'COMPLETED'
+           AND commit_wal_lsn IS NULL",
+    )
+    .bind(commit_wal_lsn)
+    .bind(org_id)
+    .bind(idempotency_key)
+    .execute(conn)
+    .await
+    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    Ok(res.rows_affected() > 0)
 }
 
 /// Transitions an `IN_PROGRESS` / `COMMITTING` claim to `AMBIGUOUS` when post-dispatch
@@ -668,30 +700,82 @@ enum SysOutbox {
     Status,
     OccurredAtMs,
     CreatedAtMs,
+    TxXid,
 }
 
-/// Dynamic keyset-paginated outbox reader built with `sea-query = 1.0.2` and T05 tie-break
-/// (`ORDER BY event_id ASC`, `LIMIT <= 500`).
-pub async fn list_pending_outbox_dynamic(
+/// Commit-visibility-safe keyset cursor for [`list_pending_outbox_with_cursor`] and
+/// [`list_pending_outbox_dynamic`] (`(tx_xid, event_id)`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxCursor {
+    /// PostgreSQL 64-bit inserting transaction ID (`xid8` decimal text).
+    pub tx_xid: String,
+    /// Monotonic event ULID tie-breaker within the same transaction.
+    pub event_id: String,
+}
+
+impl OutboxCursor {
+    /// Encodes this cursor as `"<tx_xid>:<event_id>"` for opaque cursor transport.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        format!("{}:{}", self.tx_xid, self.event_id)
+    }
+
+    /// Parses an encoded `"<tx_xid>:<event_id>"` cursor string.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (xid, ev) = raw.split_once(':')?;
+        if xid.is_empty() || !xid.bytes().all(|b| b.is_ascii_digit()) || ev.is_empty() {
+            return None;
+        }
+        Some(Self {
+            tx_xid: xid.to_owned(),
+            event_id: ev.to_owned(),
+        })
+    }
+}
+
+/// Dynamic keyset-paginated outbox reader built with `sea-query = 1.0.2`, PG snapshot-visibility
+/// barrier (`tx_xid < pg_snapshot_xmin(pg_current_snapshot())`), and commit-safe
+/// `(tx_xid ASC, event_id ASC)` tie-break (`LIMIT <= 500`).
+///
+/// Guarantees that concurrent late-committing transactions (even with smaller pre-allocated
+/// `event_id`s) are NEVER skipped by outbox polling.
+pub async fn list_pending_outbox_with_cursor(
     conn: &mut PgConnection,
     org_id: &str,
     topic_filter: Option<&str>,
-    after_event_id: Option<&str>,
+    after_cursor: Option<&OutboxCursor>,
     limit: u64,
-) -> Result<Vec<(String, String)>, PgStoreError> {
+) -> Result<(Vec<(String, String)>, Option<OutboxCursor>), PgStoreError> {
     let mut q = Query::select();
     q.columns([SysOutbox::EventId, SysOutbox::PayloadJcs])
+        .expr(Expr::col(SysOutbox::TxXid).cast_as(Alias::new("text")))
         .from(SysOutbox::Table)
         .and_where(Expr::col(SysOutbox::OrgId).eq(org_id))
-        .and_where(Expr::col(SysOutbox::Status).eq("PENDING"));
+        .and_where(Expr::col(SysOutbox::Status).eq("PENDING"))
+        // Safe PG visibility watermark: hold back rows whose tx_xid >= oldest active xid so
+        // an in-flight concurrent transaction holding an earlier xid can never be skipped.
+        .and_where(
+            Expr::col(SysOutbox::TxXid).lt(Expr::cust("pg_snapshot_xmin(pg_current_snapshot())")),
+        );
 
     if let Some(topic) = topic_filter {
         q.and_where(Expr::col(SysOutbox::Topic).eq(topic));
     }
-    if let Some(cursor) = after_event_id {
-        q.and_where(Expr::col(SysOutbox::EventId).gt(cursor));
+    if let Some(cursor) = after_cursor {
+        let xid_expr = Expr::val(cursor.tx_xid.clone()).cast_as(Alias::new("xid8"));
+        q.cond_where(
+            Cond::any()
+                .add(Expr::col(SysOutbox::TxXid).gt(xid_expr.clone()))
+                .add(
+                    Cond::all()
+                        .add(Expr::col(SysOutbox::TxXid).eq(xid_expr))
+                        .add(Expr::col(SysOutbox::EventId).gt(cursor.event_id.as_str())),
+                ),
+        );
     }
-    q.order_by(SysOutbox::EventId, Order::Asc)
+    q.order_by(SysOutbox::TxXid, Order::Asc)
+        .order_by(SysOutbox::EventId, Order::Asc)
         .limit(limit.clamp(1, 500));
 
     let (sql, values) = q.build_sqlx(PostgresQueryBuilder);
@@ -700,10 +784,97 @@ pub async fn list_pending_outbox_dynamic(
         .await
         .map_err(|e| PgStoreError::Backend(e.to_string()))?;
 
-    Ok(rows
-        .into_iter()
-        .map(|r| (r.get::<String, _>(0), r.get::<String, _>(1)))
-        .collect())
+    let mut next_cursor = None;
+    let mut items = Vec::with_capacity(rows.len());
+    for r in rows {
+        let event_id: String = r.get(0);
+        let payload_jcs: String = r.get(1);
+        let tx_xid: String = r.get(2);
+        next_cursor = Some(OutboxCursor {
+            tx_xid,
+            event_id: event_id.clone(),
+        });
+        items.push((event_id, payload_jcs));
+    }
+    Ok((items, next_cursor))
+}
+
+/// Dynamic keyset-paginated outbox reader built with `sea-query = 1.0.2`, snapshot-visibility
+/// barrier (`tx_xid < pg_snapshot_xmin(pg_current_snapshot())`), and `(tx_xid ASC, event_id ASC)`
+/// ordering (`LIMIT <= 500`).
+///
+/// Accepts either an encoded [`OutboxCursor`] (`"<tx_xid>:<event_id>"`) or a plain `event_id`
+/// (resolving its `tx_xid` from `public.sys_outbox` automatically so late-committing concurrent
+/// transactions are never skipped).
+pub async fn list_pending_outbox_dynamic(
+    conn: &mut PgConnection,
+    org_id: &str,
+    topic_filter: Option<&str>,
+    after_event_id: Option<&str>,
+    limit: u64,
+) -> Result<Vec<(String, String)>, PgStoreError> {
+    if let Some(raw_cursor) = after_event_id {
+        if let Some(parsed) = OutboxCursor::parse(raw_cursor) {
+            let (items, _) =
+                list_pending_outbox_with_cursor(conn, org_id, topic_filter, Some(&parsed), limit)
+                    .await?;
+            return Ok(items);
+        }
+
+        let resolved_xid: Option<String> = sqlx::query_scalar(
+            "SELECT tx_xid::text FROM public.sys_outbox WHERE org_id = $1 AND event_id = $2",
+        )
+        .bind(org_id)
+        .bind(raw_cursor)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+
+        if let Some(tx_xid) = resolved_xid {
+            let cursor = OutboxCursor {
+                tx_xid,
+                event_id: raw_cursor.to_owned(),
+            };
+            let (items, _) =
+                list_pending_outbox_with_cursor(conn, org_id, topic_filter, Some(&cursor), limit)
+                    .await?;
+            return Ok(items);
+        }
+
+        // Fallback when caller supplied a synthetic event_id not present in sys_outbox:
+        // still enforce the snapshot visibility barrier and deterministic ordering.
+        let mut q = Query::select();
+        q.columns([SysOutbox::EventId, SysOutbox::PayloadJcs])
+            .from(SysOutbox::Table)
+            .and_where(Expr::col(SysOutbox::OrgId).eq(org_id))
+            .and_where(Expr::col(SysOutbox::Status).eq("PENDING"))
+            .and_where(
+                Expr::col(SysOutbox::TxXid)
+                    .lt(Expr::cust("pg_snapshot_xmin(pg_current_snapshot())")),
+            )
+            .and_where(Expr::col(SysOutbox::EventId).gt(raw_cursor));
+        if let Some(topic) = topic_filter {
+            q.and_where(Expr::col(SysOutbox::Topic).eq(topic));
+        }
+        q.order_by(SysOutbox::TxXid, Order::Asc)
+            .order_by(SysOutbox::EventId, Order::Asc)
+            .limit(limit.clamp(1, 500));
+
+        let (sql, values) = q.build_sqlx(PostgresQueryBuilder);
+        let rows = sqlx::query_with(AssertSqlSafe(sql), values)
+            .fetch_all(conn)
+            .await
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+
+        return Ok(rows
+            .into_iter()
+            .map(|r| (r.get::<String, _>(0), r.get::<String, _>(1)))
+            .collect());
+    }
+
+    let (items, _) =
+        list_pending_outbox_with_cursor(conn, org_id, topic_filter, None, limit).await?;
+    Ok(items)
 }
 
 /// Inserts a batch of [`OutboxEvent`]s using `sea-query = 1.0.2` in T07-safe chunks

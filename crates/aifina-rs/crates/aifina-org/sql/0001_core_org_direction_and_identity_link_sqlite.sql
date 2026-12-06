@@ -3,15 +3,20 @@
 -- SQLite 3.54+ STRICT Dual-DB Parity DDL (`DDL 00 §1`, `DDL 02 §1.1`, `ADR-011`)
 -- =============================================================================
 -- Prefixed ULID parity predicate matching PG `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`:
---   3-char prefix (len 30): GLOB '[a-z][a-z][a-z]_[0-7]*' AND substr(col, 6) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'
---   4-char prefix (len 31): GLOB '[a-z][a-z][a-z][a-z]_[0-7]*' AND substr(col, 7) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'
+--   Guards `octet_length(col) = 30|31 AND instr(CAST(col AS BLOB), X'00') = 0` because
+--   SQLite `length()` / `GLOB` / `substr()` stop at embedded NUL bytes (`\0`).
+--   3-char prefix (len 30): octet_length = 30, length = 30, no NUL, GLOB '[a-z]{3}_[0-7]*', tail Crockford Base32
+--   4-char prefix (len 31): octet_length = 31, length = 31, no NUL, GLOB '[a-z]{4}_[0-7]*', tail Crockford Base32
 -- =============================================================================
 
 CREATE TABLE IF NOT EXISTS core_organization (
     id                      TEXT    PRIMARY KEY CHECK (
-        (length(id) = 30 AND id GLOB '[a-z][a-z][a-z]_[0-7]*' AND substr(id, 6) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
-        OR
-        (length(id) = 31 AND id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*' AND substr(id, 7) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+        instr(CAST(id AS BLOB), X'00') = 0
+        AND (
+            (octet_length(id) = 30 AND length(id) = 30 AND id GLOB '[a-z][a-z][a-z]_[0-7]*' AND substr(id, 6) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+            OR
+            (octet_length(id) = 31 AND length(id) = 31 AND id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*' AND substr(id, 7) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+        )
     ),
     created_at              INTEGER NOT NULL,
     name                    TEXT    NOT NULL,
@@ -55,17 +60,30 @@ END;
 
 CREATE TABLE IF NOT EXISTS ref_direction (
     id                      TEXT    NOT NULL PRIMARY KEY CHECK (
-        (length(id) = 30 AND id GLOB '[a-z][a-z][a-z]_[0-7]*' AND substr(id, 6) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
-        OR
-        (length(id) = 31 AND id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*' AND substr(id, 7) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+        instr(CAST(id AS BLOB), X'00') = 0
+        AND (
+            (octet_length(id) = 30 AND length(id) = 30 AND id GLOB '[a-z][a-z][a-z]_[0-7]*' AND substr(id, 6) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+            OR
+            (octet_length(id) = 31 AND length(id) = 31 AND id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*' AND substr(id, 7) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+        )
     ),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     parent_id               TEXT,
     hierarchy_path          TEXT    NOT NULL,
     name                    TEXT    NOT NULL,
     name_sort_key           TEXT    NOT NULL,
-    kpp                     TEXT    CHECK (kpp IS NULL OR (length(kpp) = 9 AND kpp NOT GLOB '*[^0-9]*')),
-    oktmo                   TEXT    CHECK (oktmo IS NULL OR ((length(oktmo) = 8 OR length(oktmo) = 11) AND oktmo NOT GLOB '*[^0-9]*')),
+    kpp                     TEXT    CHECK (
+        kpp IS NULL
+        OR (octet_length(kpp) = 9 AND length(kpp) = 9 AND instr(CAST(kpp AS BLOB), X'00') = 0 AND kpp NOT GLOB '*[^0-9]*')
+    ),
+    oktmo                   TEXT    CHECK (
+        oktmo IS NULL
+        OR (
+            instr(CAST(oktmo AS BLOB), X'00') = 0
+            AND ((octet_length(oktmo) = 8 AND length(oktmo) = 8) OR (octet_length(oktmo) = 11 AND length(oktmo) = 11))
+            AND oktmo NOT GLOB '*[^0-9]*'
+        )
+    ),
     is_active               INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     created_at              INTEGER NOT NULL,
     UNIQUE (org_id, id),
@@ -157,9 +175,12 @@ END;
 
 CREATE TABLE IF NOT EXISTS ext_identity_link (
     id                      TEXT    PRIMARY KEY CHECK (
-        (length(id) = 30 AND id GLOB '[a-z][a-z][a-z]_[0-7]*' AND substr(id, 6) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
-        OR
-        (length(id) = 31 AND id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*' AND substr(id, 7) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+        instr(CAST(id AS BLOB), X'00') = 0
+        AND (
+            (octet_length(id) = 30 AND length(id) = 30 AND id GLOB '[a-z][a-z][a-z]_[0-7]*' AND substr(id, 6) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+            OR
+            (octet_length(id) = 31 AND length(id) = 31 AND id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*' AND substr(id, 7) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+        )
     ),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     external_system         TEXT    NOT NULL
@@ -171,9 +192,12 @@ CREATE TABLE IF NOT EXISTS ext_identity_link (
     external_id             TEXT    NOT NULL,
     external_bigint_id      INTEGER,
     internal_ulid           TEXT    NOT NULL CHECK (
-        (length(internal_ulid) = 30 AND internal_ulid GLOB '[a-z][a-z][a-z]_[0-7]*' AND substr(internal_ulid, 6) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
-        OR
-        (length(internal_ulid) = 31 AND internal_ulid GLOB '[a-z][a-z][a-z][a-z]_[0-7]*' AND substr(internal_ulid, 7) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+        instr(CAST(internal_ulid AS BLOB), X'00') = 0
+        AND (
+            (octet_length(internal_ulid) = 30 AND length(internal_ulid) = 30 AND internal_ulid GLOB '[a-z][a-z][a-z]_[0-7]*' AND substr(internal_ulid, 6) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+            OR
+            (octet_length(internal_ulid) = 31 AND length(internal_ulid) = 31 AND internal_ulid GLOB '[a-z][a-z][a-z][a-z]_[0-7]*' AND substr(internal_ulid, 7) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+        )
     ),
     valid_from              INTEGER NOT NULL DEFAULT 0,
     valid_to                INTEGER,
@@ -229,9 +253,12 @@ END;
 
 CREATE TABLE IF NOT EXISTS ext_identity_alias (
     id                      TEXT    PRIMARY KEY CHECK (
-        (length(id) = 30 AND id GLOB '[a-z][a-z][a-z]_[0-7]*' AND substr(id, 6) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
-        OR
-        (length(id) = 31 AND id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*' AND substr(id, 7) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+        instr(CAST(id AS BLOB), X'00') = 0
+        AND (
+            (octet_length(id) = 30 AND length(id) = 30 AND id GLOB '[a-z][a-z][a-z]_[0-7]*' AND substr(id, 6) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+            OR
+            (octet_length(id) = 31 AND length(id) = 31 AND id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*' AND substr(id, 7) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+        )
     ),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     external_system         TEXT    NOT NULL
@@ -243,9 +270,12 @@ CREATE TABLE IF NOT EXISTS ext_identity_alias (
     alias_external_id       TEXT    NOT NULL,
     canonical_link_id       TEXT    NOT NULL,
     canonical_internal_ulid TEXT    NOT NULL CHECK (
-        (length(canonical_internal_ulid) = 30 AND canonical_internal_ulid GLOB '[a-z][a-z][a-z]_[0-7]*' AND substr(canonical_internal_ulid, 6) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
-        OR
-        (length(canonical_internal_ulid) = 31 AND canonical_internal_ulid GLOB '[a-z][a-z][a-z][a-z]_[0-7]*' AND substr(canonical_internal_ulid, 7) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+        instr(CAST(canonical_internal_ulid AS BLOB), X'00') = 0
+        AND (
+            (octet_length(canonical_internal_ulid) = 30 AND length(canonical_internal_ulid) = 30 AND canonical_internal_ulid GLOB '[a-z][a-z][a-z]_[0-7]*' AND substr(canonical_internal_ulid, 6) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+            OR
+            (octet_length(canonical_internal_ulid) = 31 AND length(canonical_internal_ulid) = 31 AND canonical_internal_ulid GLOB '[a-z][a-z][a-z][a-z]_[0-7]*' AND substr(canonical_internal_ulid, 7) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+        )
     ),
     merged_at               INTEGER NOT NULL,
     created_at              INTEGER NOT NULL,

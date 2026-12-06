@@ -22,7 +22,7 @@ pub mod placement_and_rate_limit;
 
 use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
 use aifina_ports::{EntitlementMode, HumanActorProof};
-use aifina_store_pg::{IdempotentClaimOutcome, PgStoreError};
+use aifina_store_pg::{IdempotentClaimOutcome, PgStoreError, with_pg_custody_context};
 use axum::body::{Body, Bytes};
 use axum::extract::{MatchedPath, Request, State};
 use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
@@ -499,8 +499,15 @@ async fn execute_barriers_2_to_9(
                     let status_u16 = u16::try_from(rec.status_code.unwrap_or(200)).unwrap_or(200);
                     let stored_str = rec.result_json.unwrap_or_else(|| "{}".to_owned());
                     let outcome = parse_pg_stored_receipt_outcome(status_u16, stored_str);
-                    return build_replayed_response(&state, &tenant_ctx, &parts.headers, outcome)
-                        .await;
+                    return build_replayed_response(
+                        &state,
+                        &tenant_ctx,
+                        held_shared_pod_permit,
+                        &parts.headers,
+                        outcome,
+                        rec.commit_wal_lsn.as_deref(),
+                    )
+                    .await;
                 }
                 Ok(Some(_)) | Ok(None) => {
                     idemp_tuple_info = Some((command_key, idemp_key, fingerprint));
@@ -534,8 +541,15 @@ async fn execute_barriers_2_to_9(
                     outcome,
                 }) => {
                     // Immediate verbatim replay BEFORE Barrier 7 KillSwitch/LicenseGate!
-                    return build_replayed_response(&state, &tenant_ctx, &parts.headers, outcome)
-                        .await;
+                    return build_replayed_response(
+                        &state,
+                        &tenant_ctx,
+                        held_shared_pod_permit,
+                        &parts.headers,
+                        outcome,
+                        None,
+                    )
+                    .await;
                 }
                 Ok(ReplayProbeResult::MissOrInProgress) => {
                     idemp_tuple_info = Some((command_key, idemp_key, fingerprint));
@@ -628,11 +642,19 @@ async fn execute_barriers_2_to_9(
                     cmd_receipt_id: _,
                     status_code,
                     cached_response_jcs,
+                    commit_wal_lsn,
                 }) => {
                     let status_u16 = u16::try_from(status_code).unwrap_or(200);
                     let outcome = parse_pg_stored_receipt_outcome(status_u16, cached_response_jcs);
-                    return build_replayed_response(&state, &tenant_ctx, &parts.headers, outcome)
-                        .await;
+                    return build_replayed_response(
+                        &state,
+                        &tenant_ctx,
+                        held_shared_pod_permit,
+                        &parts.headers,
+                        outcome,
+                        commit_wal_lsn.as_deref(),
+                    )
+                    .await;
                 }
                 Ok(IdempotentClaimOutcome::AlreadyInProgress) => {
                     let prob = ProblemDetails::from_code(
@@ -876,8 +898,10 @@ fn parse_pg_stored_receipt_outcome(status_code: u16, stored_json: String) -> Sto
 async fn build_replayed_response(
     state: &ApiState,
     ctx: &TenantCtx,
+    held_shared_pod_permit: bool,
     req_headers: &axum::http::HeaderMap,
     outcome: StoredReceiptOutcome,
+    commit_wal_lsn: Option<&str>,
 ) -> Response<Body> {
     match outcome {
         StoredReceiptOutcome::UnaryJson {
@@ -885,10 +909,16 @@ async fn build_replayed_response(
             cached_response_jcs,
         } => {
             let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::OK);
-            Response::builder()
+            let mut builder = Response::builder()
                 .status(status)
                 .header(CONTENT_TYPE, JSON_CONTENT_TYPE)
-                .header("X-Idempotency-Replayed", "true")
+                .header("X-Idempotency-Replayed", "true");
+            if let Some(lsn) = commit_wal_lsn
+                && let Ok(hv) = HeaderValue::from_str(lsn)
+            {
+                builder = builder.header("X-Wal-Lsn", hv);
+            }
+            builder
                 .body(Body::from(cached_response_jcs.into_bytes()))
                 .unwrap_or_else(|_| Response::new(Body::empty()))
         }
@@ -896,10 +926,17 @@ async fn build_replayed_response(
             let range_hdr = req_headers.get(RANGE).and_then(|v| v.to_str().ok());
             if let Some(rh) = range_hdr {
                 if let Some((start, end)) = parse_single_byte_range(rh, desc.content_length) {
-                    match state
-                        .custody
-                        .get_blob_stream(&ctx.org_id, &desc.blob_ref, Some(start), Some(end))
-                        .await
+                    match with_pg_custody_context(
+                        ctx.clone(),
+                        held_shared_pod_permit,
+                        state.custody.get_blob_stream(
+                            &ctx.org_id,
+                            &desc.blob_ref,
+                            Some(start),
+                            Some(end),
+                        ),
+                    )
+                    .await
                     {
                         Ok(slice) => {
                             let content_range =
@@ -915,6 +952,11 @@ async fn build_replayed_response(
                             if let Ok(hv) = HeaderValue::from_str(&desc.sha256) {
                                 builder = builder.header("X-Artifact-Sha256", hv);
                             }
+                            if let Some(lsn) = commit_wal_lsn
+                                && let Ok(hv) = HeaderValue::from_str(lsn)
+                            {
+                                builder = builder.header("X-Wal-Lsn", hv);
+                            }
                             return builder
                                 .body(Body::from(slice))
                                 .unwrap_or_else(|_| Response::new(Body::empty()));
@@ -929,21 +971,33 @@ async fn build_replayed_response(
                     .unwrap_or_else(|_| Response::new(Body::empty()));
             }
 
-            match state
-                .custody
-                .get_blob_stream(&ctx.org_id, &desc.blob_ref, None, None)
-                .await
+            match with_pg_custody_context(
+                ctx.clone(),
+                held_shared_pod_permit,
+                state
+                    .custody
+                    .get_blob_stream(&ctx.org_id, &desc.blob_ref, None, None),
+            )
+            .await
             {
-                Ok(all_bytes) => Response::builder()
-                    .status(StatusCode::OK)
-                    .header(CONTENT_TYPE, &desc.content_type)
-                    .header(ACCEPT_RANGES, "bytes")
-                    .header(CONTENT_LENGTH, all_bytes.len().to_string())
-                    .header("X-Idempotency-Replayed", "true")
-                    .header("X-Pinned-Watermark", &desc.pinned_watermark)
-                    .header("X-Artifact-Sha256", &desc.sha256)
-                    .body(Body::from(all_bytes))
-                    .unwrap_or_else(|_| Response::new(Body::empty())),
+                Ok(all_bytes) => {
+                    let mut builder = Response::builder()
+                        .status(StatusCode::OK)
+                        .header(CONTENT_TYPE, &desc.content_type)
+                        .header(ACCEPT_RANGES, "bytes")
+                        .header(CONTENT_LENGTH, all_bytes.len().to_string())
+                        .header("X-Idempotency-Replayed", "true")
+                        .header("X-Pinned-Watermark", &desc.pinned_watermark)
+                        .header("X-Artifact-Sha256", &desc.sha256);
+                    if let Some(lsn) = commit_wal_lsn
+                        && let Ok(hv) = HeaderValue::from_str(lsn)
+                    {
+                        builder = builder.header("X-Wal-Lsn", hv);
+                    }
+                    builder
+                        .body(Body::from(all_bytes))
+                        .unwrap_or_else(|_| Response::new(Body::empty()))
+                }
                 Err(prob) => jcs_problem_response(&prob),
             }
         }

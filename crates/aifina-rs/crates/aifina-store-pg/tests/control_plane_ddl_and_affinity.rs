@@ -20,18 +20,19 @@ use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
-use aifina_ports::{OutboxEvent, OutboxPort};
+use aifina_ports::{CustodyHoldMode, FileCustodyPort, OutboxEvent, OutboxPort};
 use aifina_store_pg::control_plane::{
     AffinityAllocator, EvacuationTrigger, OrgMetrics, Pg19PodMaintenanceCoordinator,
     PlacementAllocationRequest, PodCatalogEntry, PodStatus, PodTierKind, TenantAccountRecord,
     TenantPodRepo, TierPlan, allocate_and_persist_placement, apply_control_plane_migrations,
 };
 use aifina_store_pg::{
-    DATA_PLANE_IDEMPOTENCY_DDL_SQL, DataPlanePoolFactory, IdempotentClaimOutcome,
-    PerOrgTokenBucket, PgCommandUnitOfWork, PgStoreError, PlacementFreezeState, PlacementRouter,
-    PodRoute, PoolFactoryConfig, PoolProfile, ReadRouteTarget, TenantPrologueCtx,
+    DATA_PLANE_IDEMPOTENCY_DDL_SQL, DataPlanePoolFactory, IdempotentClaimOutcome, OutboxCursor,
+    PerOrgTokenBucket, PgCommandUnitOfWork, PgFileCustody, PgStoreError, PlacementFreezeState,
+    PlacementRouter, PodRoute, PoolFactoryConfig, PoolProfile, ReadRouteTarget, TenantPrologueCtx,
     batch_insert_outbox_chunked, batch_insert_outbox_chunked_on_worker, claim_cmd_receipt_pg19,
-    claim_idempotency_lease_pg19, list_pending_outbox_dynamic, t07_safe_chunk_rows,
+    claim_idempotency_lease_pg19, enqueue_outbox_event_on_conn, list_pending_outbox_dynamic,
+    list_pending_outbox_with_cursor, t07_safe_chunk_rows,
 };
 use proptest::prelude::*;
 use sea_query::{ColumnDef, Iden, PostgresQueryBuilder, Query, Table};
@@ -2352,12 +2353,14 @@ async fn t07_chunk_batch_2500_rows_40_cols() -> Result<(), String> {
     assert_eq!(outbox_chunks, 2);
 
     // Keyset-paginate ALL 550 events via `after_event_id` cursor and assert 0 skipped events!
-    let mut rtx = aifina_store_pg::begin_read_tx(&worker_pool, &prologue)
-        .await
-        .map_err(|e| e.to_string())?;
+    // Poll with fresh read snapshots in case another parallel test briefly holds an older xid.
     let mut collected_ids = Vec::new();
     let mut cursor: Option<String> = None;
+    let poll_deadline = Instant::now() + Duration::from_secs(5);
     loop {
+        let mut rtx = aifina_store_pg::begin_read_tx(&worker_pool, &prologue)
+            .await
+            .map_err(|e| e.to_string())?;
         let page = list_pending_outbox_dynamic(
             rtx.conn(),
             ctx.org_id.as_str(),
@@ -2367,13 +2370,17 @@ async fn t07_chunk_batch_2500_rows_40_cols() -> Result<(), String> {
         )
         .await
         .map_err(|e| e.to_string())?;
+        rtx.commit().await.map_err(|e| e.to_string())?;
         if page.is_empty() {
-            break;
+            if collected_ids.len() >= events.len() || Instant::now() >= poll_deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            continue;
         }
         cursor = page.last().map(|(id, _)| id.clone());
         collected_ids.extend(page.into_iter().map(|(id, _)| id));
     }
-    rtx.commit().await.map_err(|e| e.to_string())?;
     let expected_ids: Vec<String> = events
         .iter()
         .map(|e| e.event_id.as_str().to_owned())
@@ -2589,5 +2596,487 @@ fn affinity_allocator_enforces_dedicated_isolation_and_partner_two_pod_cap() -> 
     let expanded = AffinityAllocator::plan_placement(&partner_req_one, &shared_pods)
         .map_err(|e| e.to_string())?;
     assert_eq!(expanded.pod_id, "aifina_pod_0003");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn m3_stale_partner_hint_cannot_defeat_two_pod_cap() -> Result<(), String> {
+    let pg = shared_pg19()?;
+    let su = bootstrap_pg19(&pg).await?;
+    let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+        dsn: pg.dsn("aifina_cp_runtime", "aifina_cp_runtime_dev"),
+        profile: PoolProfile::ControlPlaneRuntime,
+        max_connections: 4,
+        acquire_timeout_ms: 2_000,
+        enable_migrations: false,
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let firm_id = PrefixedUlid::from_parts("prt", 1_775_100_020_000, 0, 1)
+        .map_err(|e| e.to_string())?
+        .to_string();
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_partner_firm
+             (id, owner_identity_id, slug, brand_name, affinity_bucket, staff_epoch, status)
+         VALUES ($1, 'usr_01J00000000000000000000001', 'slug-m3-stale-hint', 'M3 Firm', 9, 1, 'ACTIVE')
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(&firm_id)
+    .execute(&cp_pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let p1 = "aifina_pod_m3_full_01";
+    let p2 = "aifina_pod_m3_full_02";
+    let p3 = "aifina_pod_m3_open_03";
+    for (pid, active) in [(p1, 4_000i32), (p2, 4_000i32), (p3, 0i32)] {
+        TenantPodRepo::upsert_pod(
+            &cp_pool,
+            &PodCatalogEntry {
+                pod_id: pid.to_owned(),
+                tier_kind: PodTierKind::SharedPod,
+                region_code: "ru-msk".to_owned(),
+                odyssey_rw_endpoint: pg.dsn("aifina_runtime", "aifina_runtime_dev"),
+                odyssey_ro_endpoint: pg.dsn("aifina_runtime", "aifina_runtime_dev"),
+                direct_pg_migrator_dsn_ref: "vault://direct".to_owned(),
+                capacity_max_orgs: 4_000,
+                active_orgs_count: active,
+                approx_journal_lines: 0,
+                status: PodStatus::OnlineAccepting,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    // Seed 2 active client orgs for this partner on BOTH full pods (p1 and p2)
+    for (seq, pod_id) in [(1u64, p1), (2u64, p2)] {
+        let ten = TenantId::from_parts(1_775_100_020_000, 0, seq).to_string();
+        let org = OrgId::from_parts(1_775_100_020_000, 0, seq).to_string();
+        let grant = PrefixedUlid::from_parts("grn", 1_775_100_020_000, 0, seq)
+            .map_err(|e| e.to_string())?
+            .to_string();
+        TenantPodRepo::upsert_tenant_account(
+            &cp_pool,
+            &TenantAccountRecord {
+                id: ten.clone(),
+                owner_identity_id: "usr_01J00000000000000000000001".to_owned(),
+                external_flex_account_uuid: None,
+                display_name: format!("M3 Client {seq}"),
+                tier_plan: "STANDARD".to_owned(),
+                holding_affinity_hex: None,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        sqlx::query(
+            "INSERT INTO aifina_cp.cp_tenant_placement
+                 (org_id, tenant_account_id, pod_id, db_name, affinity_bucket, placement_epoch, freeze_state)
+             VALUES ($1, $2, $3, $3, 9, 1, 'ACTIVE')
+             ON CONFLICT (org_id) DO NOTHING",
+        )
+        .bind(&org)
+        .bind(&ten)
+        .bind(pod_id)
+        .execute(&cp_pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        sqlx::query(
+            "INSERT INTO aifina_cp.cp_partner_client_grant
+                 (id, partner_firm_id, tenant_account_id, org_id, workspace_mode, funding_mode, status)
+             VALUES ($1, $2, $3, $4, 'COLLABORATIVE', 'direct', 'ACTIVE')
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(&grant)
+        .bind(&firm_id)
+        .bind(&ten)
+        .bind(&org)
+        .execute(&cp_pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    // Now request allocation for a 3rd org of the same partner passing a STALE hint
+    // naming ONLY ONE of the two full pods (`vec![p1]`) while `p3` has open capacity!
+    let ten3 = TenantId::from_parts(1_775_100_020_000, 0, 3).to_string();
+    let org3 = OrgId::from_parts(1_775_100_020_000, 0, 3).to_string();
+    TenantPodRepo::upsert_tenant_account(
+        &cp_pool,
+        &TenantAccountRecord {
+            id: ten3.clone(),
+            owner_identity_id: "usr_01J00000000000000000000001".to_owned(),
+            external_flex_account_uuid: None,
+            display_name: "M3 Client 3".to_owned(),
+            tier_plan: "STANDARD".to_owned(),
+            holding_affinity_hex: None,
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let res = allocate_and_persist_placement(
+        &cp_pool,
+        &PlacementAllocationRequest {
+            org_id: org3.clone(),
+            tenant_account_id: ten3,
+            tier_plan: TierPlan::Standard,
+            holding_affinity_hex: None,
+            partner_firm_id: Some(firm_id),
+            partner_affinity_bucket: Some(9),
+            existing_holding_pod_id: None,
+            existing_partner_pod_ids: vec![p1.to_owned()],
+        },
+    )
+    .await;
+    assert!(
+        res.is_err(),
+        "stale 1-pod partner hint MUST NOT defeat the authoritative 2-pod cap in allocate_and_persist_placement"
+    );
+
+    let p3_count: i32 = sqlx::query_scalar(
+        "SELECT active_orgs_count FROM aifina_cp.cp_pod_catalog WHERE pod_id = $1",
+    )
+    .bind(p3)
+    .fetch_one(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(p3_count, 0, "third pod must remain untouched (0 reserved)");
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn m12_outbox_concurrent_late_commit_never_skipped() -> Result<(), String> {
+    let pg = shared_pg19()?;
+    let su = bootstrap_pg19(&pg).await?;
+    let rt_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+        dsn: pg.dsn("aifina_runtime", "aifina_runtime_dev"),
+        profile: PoolProfile::HttpOltp,
+        max_connections: 8,
+        acquire_timeout_ms: 2_000,
+        enable_migrations: false,
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let ctx = make_ctx(1, 305);
+    sqlx::query(
+        "INSERT INTO public.core_organization
+             (id, created_at, name, country_jurisdiction_id, functional_currency, placement_epoch, write_fence_state)
+         VALUES ($1, 1000, 'Outbox M12 Org', 'jur_01J00000000000000000000001', 'RUB', 1, 'ACTIVE')
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(ctx.org_id.as_str())
+    .execute(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let prologue =
+        TenantPrologueCtx::from_verified_tenant_ctx(&ctx, 1, false).map_err(|e| e.to_string())?;
+
+    // Case A: Tx1 acquires smaller event_id + smaller tx_xid, stays open while Tx2 acquires
+    // larger event_id + larger tx_xid and commits FIRST. Reader MUST hold back Tx2 until Tx1
+    // finishes, then deliver BOTH with 0 skips!
+    let ev_1 = OutboxEvent {
+        event_id: CommandReceiptId::generate().into(),
+        org_id: ctx.org_id.clone(),
+        topic: "m12.case_a".to_owned(),
+        payload_jcs: r#"{"seq":1}"#.to_owned(),
+        occurred_at_utc_ms: 1_775_100_000_001,
+    };
+    let ev_2 = OutboxEvent {
+        event_id: CommandReceiptId::generate().into(),
+        org_id: ctx.org_id.clone(),
+        topic: "m12.case_a".to_owned(),
+        payload_jcs: r#"{"seq":2}"#.to_owned(),
+        occurred_at_utc_ms: 1_775_100_000_002,
+    };
+    assert!(ev_1.event_id.as_str() < ev_2.event_id.as_str());
+
+    let mut tx1 = aifina_store_pg::begin_write_tx(&rt_pool, &prologue)
+        .await
+        .map_err(|e| e.to_string())?;
+    enqueue_outbox_event_on_conn(tx1.conn(), &ev_1)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let mut tx2 = aifina_store_pg::begin_write_tx(&rt_pool, &prologue)
+        .await
+        .map_err(|e| e.to_string())?;
+    enqueue_outbox_event_on_conn(tx2.conn(), &ev_2)
+        .await
+        .map_err(|e| e.to_string())?;
+    tx2.commit().await.map_err(|e| e.to_string())?;
+
+    // While tx1 is still open, tx2's row MUST NOT be returned (prevents advancing cursor past tx1!)
+    {
+        let mut rtx = aifina_store_pg::begin_read_tx(&rt_pool, &prologue)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mid_page = list_pending_outbox_dynamic(
+            rtx.conn(),
+            ctx.org_id.as_str(),
+            Some("m12.case_a"),
+            None,
+            100,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        rtx.commit().await.map_err(|e| e.to_string())?;
+        assert!(
+            mid_page.is_empty(),
+            "tx2 MUST be held back while earlier tx1 is still uncommitted (got {mid_page:?})"
+        );
+    }
+
+    // Now commit tx1 -> both ev_1 and ev_2 become visible together in strict order!
+    tx1.commit().await.map_err(|e| e.to_string())?;
+    let mut case_a_ids = Vec::new();
+    let deadline_a = Instant::now() + Duration::from_secs(5);
+    while case_a_ids.len() < 2 && Instant::now() < deadline_a {
+        let mut rtx = aifina_store_pg::begin_read_tx(&rt_pool, &prologue)
+            .await
+            .map_err(|e| e.to_string())?;
+        let page = list_pending_outbox_dynamic(
+            rtx.conn(),
+            ctx.org_id.as_str(),
+            Some("m12.case_a"),
+            None,
+            100,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        rtx.commit().await.map_err(|e| e.to_string())?;
+        if !page.is_empty() {
+            case_a_ids = page.into_iter().map(|(id, _)| id).collect();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        case_a_ids,
+        vec![
+            ev_1.event_id.as_str().to_owned(),
+            ev_2.event_id.as_str().to_owned()
+        ],
+        "both concurrent events must be delivered in exact xid order with 0 skips"
+    );
+
+    // Case B: Cross-process out-of-order ID allocation: Process 1 allocates SMALLER event_id
+    // BEFORE Process 2 allocates LARGER event_id; Process 2 inserts & commits FIRST and reader
+    // advances cursor past Process 2's event; THEN Process 1 inserts & commits its smaller ID.
+    // Because cursor orders by `(tx_xid, event_id)`, Process 1's late event MUST STILL BE DELIVERED!
+    let ev_small_late = OutboxEvent {
+        event_id: CommandReceiptId::generate().into(),
+        org_id: ctx.org_id.clone(),
+        topic: "m12.case_b".to_owned(),
+        payload_jcs: r#"{"who":"late_small_id"}"#.to_owned(),
+        occurred_at_utc_ms: 1_775_100_000_010,
+    };
+    let ev_large_early = OutboxEvent {
+        event_id: CommandReceiptId::generate().into(),
+        org_id: ctx.org_id.clone(),
+        topic: "m12.case_b".to_owned(),
+        payload_jcs: r#"{"who":"early_large_id"}"#.to_owned(),
+        occurred_at_utc_ms: 1_775_100_000_011,
+    };
+    assert!(ev_small_late.event_id.as_str() < ev_large_early.event_id.as_str());
+
+    // Process 2 inserts & commits ev_large_early FIRST
+    let mut tx_b2 = aifina_store_pg::begin_write_tx(&rt_pool, &prologue)
+        .await
+        .map_err(|e| e.to_string())?;
+    enqueue_outbox_event_on_conn(tx_b2.conn(), &ev_large_early)
+        .await
+        .map_err(|e| e.to_string())?;
+    tx_b2.commit().await.map_err(|e| e.to_string())?;
+
+    // Reader polls and advances cursor past ev_large_early
+    let mut first_cursor: Option<OutboxCursor> = None;
+    let deadline_b1 = Instant::now() + Duration::from_secs(5);
+    while first_cursor.is_none() && Instant::now() < deadline_b1 {
+        let mut rtx = aifina_store_pg::begin_read_tx(&rt_pool, &prologue)
+            .await
+            .map_err(|e| e.to_string())?;
+        let (page, cur) = list_pending_outbox_with_cursor(
+            rtx.conn(),
+            ctx.org_id.as_str(),
+            Some("m12.case_b"),
+            None,
+            100,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        rtx.commit().await.map_err(|e| e.to_string())?;
+        if !page.is_empty() {
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].0, ev_large_early.event_id.as_str());
+            first_cursor = cur;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let cursor_after_large = first_cursor.ok_or("expected ev_large_early to be polled")?;
+
+    // NOW Process 1 inserts & commits its SMALLER event_id (`ev_small_late < ev_large_early`)
+    let mut tx_b1 = aifina_store_pg::begin_write_tx(&rt_pool, &prologue)
+        .await
+        .map_err(|e| e.to_string())?;
+    enqueue_outbox_event_on_conn(tx_b1.conn(), &ev_small_late)
+        .await
+        .map_err(|e| e.to_string())?;
+    tx_b1.commit().await.map_err(|e| e.to_string())?;
+
+    // Polling with BOTH typed cursor AND plain `after_event_id = Some(ev_large_early)` MUST
+    // deliver `ev_small_late` (0 skips!)
+    let mut delivered_typed = Vec::new();
+    let mut delivered_plain = Vec::new();
+    let deadline_b2 = Instant::now() + Duration::from_secs(5);
+    while (delivered_typed.is_empty() || delivered_plain.is_empty()) && Instant::now() < deadline_b2
+    {
+        let mut rtx = aifina_store_pg::begin_read_tx(&rt_pool, &prologue)
+            .await
+            .map_err(|e| e.to_string())?;
+        let (p_typed, _) = list_pending_outbox_with_cursor(
+            rtx.conn(),
+            ctx.org_id.as_str(),
+            Some("m12.case_b"),
+            Some(&cursor_after_large),
+            100,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let p_plain = list_pending_outbox_dynamic(
+            rtx.conn(),
+            ctx.org_id.as_str(),
+            Some("m12.case_b"),
+            Some(ev_large_early.event_id.as_str()),
+            100,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        rtx.commit().await.map_err(|e| e.to_string())?;
+        if !p_typed.is_empty() && !p_plain.is_empty() {
+            delivered_typed = p_typed;
+            delivered_plain = p_plain;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(delivered_typed.len(), 1);
+    assert_eq!(delivered_typed[0].0, ev_small_late.event_id.as_str());
+    assert_eq!(delivered_plain.len(), 1);
+    assert_eq!(delivered_plain[0].0, ev_small_late.event_id.as_str());
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pg_file_custody_shared_worm_range_and_rls_isolation() -> Result<(), String> {
+    let pg = shared_pg19()?;
+    let su = bootstrap_pg19(&pg).await?;
+    let rt_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+        dsn: pg.dsn("aifina_runtime", "aifina_runtime_dev"),
+        profile: PoolProfile::HttpOltp,
+        max_connections: 4,
+        acquire_timeout_ms: 2_000,
+        enable_migrations: false,
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let ctx_a = make_ctx(1, 306);
+    let ctx_b = make_ctx(1, 307);
+    for oid in [ctx_a.org_id.as_str(), ctx_b.org_id.as_str()] {
+        sqlx::query(
+            "INSERT INTO public.core_organization
+                 (id, created_at, name, country_jurisdiction_id, functional_currency, placement_epoch, write_fence_state)
+             VALUES ($1, 1000, 'Custody Org', 'jur_01J00000000000000000000001', 'RUB', 1, 'ACTIVE')
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(oid)
+        .execute(&su)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    let make_custody = || {
+        let router = Arc::new(PlacementRouter::new_empty());
+        for oid in [ctx_a.org_id.as_str(), ctx_b.org_id.as_str()] {
+            router.seed_l1_route(PodRoute {
+                org_id: oid.to_owned(),
+                pod_id: "pod_custody_test".to_owned(),
+                tier_kind: PodTierKind::SharedPod,
+                db_name: pg.db_name.clone(),
+                placement_epoch: 1,
+                freeze_state: PlacementFreezeState::Active,
+                rw_pool: rt_pool.clone(),
+                ro_pool: rt_pool.clone(),
+            });
+        }
+        PgFileCustody::new(router, Arc::new(PerOrgTokenBucket::new()))
+    };
+
+    // Peer 1 stores blob; brand-new Peer 2 (zero shared memory) reads full + byte range!
+    let peer1 = make_custody();
+    let peer2 = make_custody();
+    let payload = b"AIFINA_SHARED_CUSTODY_BYTES_0123456789ABCDEF";
+    let put = peer1
+        .put_immutable_blob(
+            &ctx_a.org_id,
+            payload,
+            "application/octet-stream",
+            "idem-c1",
+        )
+        .await
+        .map_err(|p| p.detail)?;
+    assert!(!put.deduplicated);
+
+    let full = peer2
+        .get_blob_stream(&ctx_a.org_id, &put.blob_ref, None, None)
+        .await
+        .map_err(|p| p.detail)?;
+    assert_eq!(full.as_slice(), payload);
+
+    let slice = peer2
+        .get_blob_stream(&ctx_a.org_id, &put.blob_ref, Some(7), Some(20))
+        .await
+        .map_err(|p| p.detail)?;
+    assert_eq!(slice.as_slice(), &payload[7..=20]);
+
+    // Cross-org RLS isolation: Org B MUST NOT read Org A's blob!
+    let cross_org = peer2
+        .get_blob_stream(&ctx_b.org_id, &put.blob_ref, None, None)
+        .await;
+    assert!(
+        cross_org.is_err(),
+        "Org B must not access Org A custody blob"
+    );
+
+    // Integrity + 402-FZ Legal Hold (423 Locked on delete)
+    let verdict = peer2
+        .verify_custody_integrity(&ctx_a.org_id, &put.blob_ref)
+        .await
+        .map_err(|p| p.detail)?;
+    assert!(verdict.intact);
+
+    let hold = peer2
+        .apply_retention_hold(
+            &ctx_a.org_id,
+            &put.blob_ref,
+            CustodyHoldMode::LegalHold,
+            2_000_000_000,
+        )
+        .await
+        .map_err(|p| p.detail)?;
+    assert!(hold.locked_http_423);
+
+    let del_err = peer2.delete_blob(&ctx_a.org_id, &put.blob_ref).await;
+    match del_err {
+        Err(prob) => assert_eq!(prob.code, "aifina.archive.legal_hold_locked"),
+        Ok(()) => return Err("delete_blob under LegalHold must fail with 423".to_owned()),
+    }
+
     Ok(())
 }

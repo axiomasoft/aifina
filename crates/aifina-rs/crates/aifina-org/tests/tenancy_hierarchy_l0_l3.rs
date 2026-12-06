@@ -413,17 +413,22 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
     {
         let sq = open_sqlite_strict_mem()?;
 
-        // Major 10: SQLite MUST reject invalid PrefixedUlid strings (punctuation, bad Crockford, etc.)
+        // Major 10: SQLite MUST reject invalid PrefixedUlid strings (punctuation, bad Crockford,
+        // embedded NUL bytes, and valid-prefix + NUL + trailing junk!).
         for bad_id in [
-            "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!", // 30-char punctuation string
-            "ORG_01J00000000000000000000001", // uppercase prefix
-            "org_81J00000000000000000000001", // first body char > '7'
-            "org_01I00000000000000000000001", // forbidden Crockford letter 'I'
-            "org_01L00000000000000000000001", // forbidden Crockford letter 'L'
-            "org_01O00000000000000000000001", // forbidden Crockford letter 'O'
-            "org_01U00000000000000000000001", // forbidden Crockford letter 'U'
-            "ab_01J00000000000000000000001",  // 2-char prefix
-            "abcde_01J000000000000000000001", // 5-char prefix
+            "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",       // 30-char punctuation string
+            "ORG_01J00000000000000000000001",       // uppercase prefix
+            "org_81J00000000000000000000001",       // first body char > '7'
+            "org_01I00000000000000000000001",       // forbidden Crockford letter 'I'
+            "org_01L00000000000000000000001",       // forbidden Crockford letter 'L'
+            "org_01O00000000000000000000001",       // forbidden Crockford letter 'O'
+            "org_01U00000000000000000000001",       // forbidden Crockford letter 'U'
+            "ab_01J00000000000000000000001",        // 2-char prefix
+            "abcde_01J000000000000000000001",       // 5-char prefix
+            "org_01J00000000000000000000001\0junk", // valid 30-byte ID + NUL + junk (35 bytes!)
+            "orgs_01J00000000000000000000001\0junk", // valid 31-byte ID + NUL + junk (36 bytes!)
+            "org_01J000000000000000000000\0A",      // 30-byte string with embedded NUL
+            "org_01J00000000000000000000001\0",     // trailing NUL byte
         ] {
             let res = sq.execute(
                 "INSERT INTO core_organization (id, created_at, name, country_jurisdiction_id, functional_currency)
@@ -432,7 +437,7 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
             );
             assert!(
                 res.is_err(),
-                "SQLite must reject invalid PrefixedUlid `{bad_id}`"
+                "SQLite must reject invalid PrefixedUlid `{bad_id:?}`"
             );
         }
 
@@ -496,6 +501,73 @@ async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String>
         assert!(
             cross_parent.is_err(),
             "SQLite must reject cross-org parent_id"
+        );
+
+        // Major 10 (NUL-byte hardening on ref_direction, ext_identity_link, ext_identity_alias)
+        let nul_dir_id = "dir_01J00000000000000000000099\0junk";
+        assert!(
+            sq.execute(
+                "INSERT INTO ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, is_active, created_at)
+                 VALUES (?1, ?2, NULL, ?3, 'NulDir', 'nul', 1, 1000)",
+                [nul_dir_id, org_a.as_str(), &format!("/{}/{nul_dir_id}/", org_a.as_str())],
+            )
+            .is_err(),
+            "SQLite must reject NUL+junk in ref_direction.id"
+        );
+        let dir_bad_kpp_id = "dir_01J00000000000000000000098";
+        assert!(
+            sq.execute(
+                "INSERT INTO ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, kpp, is_active, created_at)
+                 VALUES (?1, ?2, NULL, ?3, 'BadKpp', 'kpp', ?4, 1, 1000)",
+                [
+                    dir_bad_kpp_id,
+                    org_a.as_str(),
+                    &format!("/{}/{dir_bad_kpp_id}/", org_a.as_str()),
+                    "770101001\0junk",
+                ],
+            )
+            .is_err(),
+            "SQLite must reject NUL+junk in ref_direction.kpp"
+        );
+        assert!(
+            sq.execute(
+                "INSERT INTO ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, oktmo, is_active, created_at)
+                 VALUES (?1, ?2, NULL, ?3, 'BadOktmo', 'oktmo', ?4, 1, 1000)",
+                [
+                    dir_bad_kpp_id,
+                    org_a.as_str(),
+                    &format!("/{}/{dir_bad_kpp_id}/", org_a.as_str()),
+                    "45382000\0junk",
+                ],
+            )
+            .is_err(),
+            "SQLite must reject NUL+junk in ref_direction.oktmo"
+        );
+        assert!(
+            sq.execute(
+                "INSERT INTO ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, created_at)
+                 VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'ext-nul', ?3, 1, 1)",
+                [
+                    "ext_01J00000000000000000000099\0junk",
+                    org_a.as_str(),
+                    pty_canonical.as_str(),
+                ],
+            )
+            .is_err(),
+            "SQLite must reject NUL+junk in ext_identity_link.id"
+        );
+        assert!(
+            sq.execute(
+                "INSERT INTO ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, created_at)
+                 VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'ext-nul-2', ?3, 1, 1)",
+                [
+                    "ext_01J00000000000000000000097",
+                    org_a.as_str(),
+                    "pty_01J00000000000000000000099\0junk",
+                ],
+            )
+            .is_err(),
+            "SQLite must reject NUL+junk in ext_identity_link.internal_ulid"
         );
 
         // Major 8: Moving `Child` under `RootB` MUST automatically cascade `hierarchy_path` to `Grandchild`!

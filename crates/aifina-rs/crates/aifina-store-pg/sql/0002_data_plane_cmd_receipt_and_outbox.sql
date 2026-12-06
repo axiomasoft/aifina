@@ -100,16 +100,20 @@ CREATE TABLE IF NOT EXISTS public.cmd_receipt (
     lease_until_epoch_secs  BIGINT,
     status_code             INTEGER,
     result_json             TEXT COLLATE "C",
+    commit_wal_lsn          TEXT COLLATE "C",
     created_at              TIMESTAMPTZ      NOT NULL DEFAULT now(),
     updated_at              TIMESTAMPTZ      NOT NULL DEFAULT now(),
     PRIMARY KEY (org_id, idempotency_key),
     UNIQUE (org_id, id)
 );
 
+ALTER TABLE public.cmd_receipt
+    ADD COLUMN IF NOT EXISTS commit_wal_lsn TEXT COLLATE "C";
+
 CALL axioma.install_paired_force_rls('public', 'cmd_receipt', 'org_id', NULL, NULL, FALSE, FALSE, FALSE);
 
 -- =============================================================================
--- Data Plane `sys_outbox` (Transactional JCS Event Outbox)
+-- Data Plane `sys_outbox` (Transactional JCS Event Outbox with xid8 Ordering)
 -- =============================================================================
 CREATE TABLE IF NOT EXISTS public.sys_outbox (
     event_id                TEXT COLLATE "C" PRIMARY KEY
@@ -120,10 +124,43 @@ CREATE TABLE IF NOT EXISTS public.sys_outbox (
     status                  TEXT COLLATE "C" NOT NULL DEFAULT 'PENDING'
         CHECK (status IN ('PENDING', 'DISPATCHING', 'SENT', 'DEAD_LETTER')),
     occurred_at_ms          BIGINT           NOT NULL,
-    created_at_ms           BIGINT           NOT NULL
+    created_at_ms           BIGINT           NOT NULL,
+    tx_xid                  xid8             NOT NULL DEFAULT pg_current_xact_id()
 );
+
+ALTER TABLE public.sys_outbox
+    ADD COLUMN IF NOT EXISTS tx_xid xid8 NOT NULL DEFAULT pg_current_xact_id();
 
 CREATE INDEX IF NOT EXISTS sys_outbox_pending_idx
     ON public.sys_outbox (org_id, status, event_id);
 
+CREATE INDEX IF NOT EXISTS sys_outbox_pending_tx_idx
+    ON public.sys_outbox (org_id, status, tx_xid, event_id);
+
 CALL axioma.install_paired_force_rls('public', 'sys_outbox', 'org_id', NULL, NULL, FALSE, FALSE, FALSE);
+
+-- =============================================================================
+-- Data Plane `custody_blob` (Shared WORM / CAS File Custody Across Peers/Restarts)
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS public.custody_blob (
+    org_id                  TEXT COLLATE "C" NOT NULL,
+    blob_ref                TEXT COLLATE "C" NOT NULL
+        CHECK (blob_ref ~ '^vault://sha256/[0-9a-f]{64}$'),
+    sha256_hex              TEXT COLLATE "C" NOT NULL
+        CHECK (sha256_hex ~ '^[0-9a-f]{64}$'),
+    content_type            TEXT COLLATE "C" NOT NULL,
+    size_bytes              BIGINT           NOT NULL CHECK (size_bytes >= 0),
+    payload_bytes           BYTEA            NOT NULL,
+    hold_mode               TEXT COLLATE "C"
+        CHECK (hold_mode IS NULL OR hold_mode IN ('WORM_RETENTION', 'LEGAL_HOLD')),
+    retain_until_epoch_secs BIGINT,
+    created_at              TIMESTAMPTZ      NOT NULL DEFAULT now(),
+    PRIMARY KEY (org_id, blob_ref)
+);
+
+CALL axioma.install_paired_force_rls('public', 'custody_blob', 'org_id', NULL, NULL, FALSE, FALSE, FALSE);
+
+GRANT SELECT, INSERT, UPDATE ON TABLE public.cmd_receipt, public.sys_outbox
+    TO axioma_app, aifina_runtime, aifina_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.custody_blob
+    TO axioma_app, aifina_runtime, aifina_worker;

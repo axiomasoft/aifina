@@ -16,7 +16,8 @@ use crate::control_plane::{PodTierKind, TenantPodRepo};
 use crate::outbox::{
     ClaimReceiptPg19Outcome, IdempotentClaimOutcome, begin_commit_cmd_receipt_pg19,
     claim_idempotency_lease_pg19, complete_cmd_receipt_cas_pg19, enqueue_outbox_event_on_conn,
-    mark_cmd_receipt_ambiguous_pg19, probe_cmd_receipt_pg19, release_cmd_receipt_lease_pg19,
+    mark_cmd_receipt_ambiguous_pg19, probe_cmd_receipt_pg19, record_cmd_receipt_wal_lsn_pg19,
+    release_cmd_receipt_lease_pg19,
 };
 use crate::pool_factory::{
     DataPlanePoolFactory, PgStoreError, PoolFactoryConfig, PoolProfile, WorkerPool,
@@ -148,13 +149,18 @@ pub async fn acquire_consistent_ro_or_primary(
         && let Ok(mut ro_conn) = ro_pool.acquire().await
     {
         // Strictly top-level BEFORE BEGIN (PG 19 forbids WAIT FOR LSN inside a transaction block).
+        // Use Simple Query Protocol (`raw_sql`) so one-off LSN literals never pollute Odyssey's
+        // prepared-statement cache.
+        use sqlx::Row as _;
         let wait_sql = format!(
             "WAIT FOR LSN '{lsn}' WITH (MODE 'standby_replay', TIMEOUT '{timeout_ms}ms', NO_THROW);"
         );
-        let status: Result<String, _> = sqlx::query_scalar(AssertSqlSafe(wait_sql))
+        let status = sqlx::raw_sql(AssertSqlSafe(wait_sql))
             .fetch_one(&mut *ro_conn)
-            .await;
-        if matches!(status.as_deref(), Ok("success")) {
+            .await
+            .ok()
+            .and_then(|row| row.try_get::<String, _>(0).ok());
+        if status.as_deref() == Some("success") {
             return Ok((ro_conn, ReadRouteTarget::StandbyReplica));
         }
         drop(ro_conn);
@@ -510,7 +516,44 @@ impl PlacementRouter {
         )))
     }
 
+    /// Best-effort persistence of a verified post-commit WAL LSN onto an already-`COMPLETED`
+    /// `cmd_receipt` row so future peer replays can return the exact watermark in 1 read.
+    pub async fn persist_cmd_receipt_wal_lsn_best_effort(
+        &self,
+        ctx: &TenantCtx,
+        idempotency_key: &str,
+        wal_lsn: &str,
+    ) {
+        let Some(norm) = normalize_pg19_wal_lsn(wal_lsn) else {
+            return;
+        };
+        let org_id = ctx.org_id.as_str();
+        let Ok(route) = self.resolve(org_id).await else {
+            return;
+        };
+        let Ok(prologue) =
+            TenantPrologueCtx::from_verified_tenant_ctx(ctx, route.placement_epoch, false)
+        else {
+            return;
+        };
+        if let Ok(mut tx) = begin_write_tx(&route.rw_pool, &prologue).await {
+            if record_cmd_receipt_wal_lsn_pg19(tx.conn(), org_id, idempotency_key, &norm)
+                .await
+                .is_ok()
+            {
+                let _ = tx.commit().await;
+            } else {
+                let _ = tx.rollback().await;
+            }
+        }
+    }
+
     /// Barrier 6 read-only PG `cmd_receipt` probe on the primary RW pool (zero stale misses).
+    ///
+    /// For any `COMPLETED` receipt, guarantees a usable normalized `commit_wal_lsn >= L_commit`
+    /// and advances this router's watermark monotonically (capturing a fresh primary LSN if the
+    /// original writer failed post-commit LSN capture, or failing closed + forcing primary reads
+    /// if LSN capture is currently unavailable).
     pub async fn probe_idempotency_receipt(
         &self,
         ctx: &TenantCtx,
@@ -523,16 +566,49 @@ impl PlacementRouter {
             TenantPrologueCtx::from_verified_tenant_ctx(ctx, route.placement_epoch, false)?;
         let mut tx = begin_read_tx(&route.rw_pool, &prologue).await?;
         let res = probe_cmd_receipt_pg19(tx.conn(), org_id, idempotency_key, payload_sha256).await;
-        match res {
+        let outcome = match res {
             Ok(outcome) => {
                 tx.commit().await?;
-                Ok(outcome)
+                outcome
             }
             Err(err) => {
                 let _ = tx.rollback().await;
-                Err(err)
+                return Err(err);
+            }
+        };
+
+        let Some(mut rec) = outcome else {
+            return Ok(None);
+        };
+
+        if rec.status == "COMPLETED" {
+            if let Some(norm) = rec
+                .commit_wal_lsn
+                .as_deref()
+                .and_then(normalize_pg19_wal_lsn)
+            {
+                self.record_post_commit_lsn(org_id, &norm);
+                rec.commit_wal_lsn = Some(norm);
+            } else {
+                // Receipt committed on primary BEFORE this read snapshot; any primary WAL LSN
+                // captured right now is mathematically guaranteed >= L_commit.
+                match capture_post_commit_wal_lsn(&route.rw_pool).await {
+                    Ok(lsn) => {
+                        let norm = normalize_pg19_wal_lsn(&lsn).unwrap_or(lsn);
+                        self.record_post_commit_lsn(org_id, &norm);
+                        rec.commit_wal_lsn = Some(norm);
+                    }
+                    Err(err) => {
+                        self.mark_watermark_force_primary(org_id);
+                        return Err(PgStoreError::Backend(format!(
+                            "replay post-commit WAL LSN capture failed for org `{org_id}` (reads forced to primary): {err}"
+                        )));
+                    }
+                }
             }
         }
+
+        Ok(Some(rec))
     }
 
     /// Barrier 8 TX1 PG 19 T14 `cmd_receipt` claim / expired-lease takeover.
@@ -552,7 +628,7 @@ impl PlacementRouter {
         let cmd_t = command_type.to_owned();
         let key = idempotency_key.to_owned();
         let hash = payload_sha256.to_owned();
-        let (outcome, _lsn) = self
+        let (mut outcome, post_lsn) = self
             .execute_fenced_write_with_admission(
                 ctx,
                 admission,
@@ -579,6 +655,19 @@ impl PlacementRouter {
                 },
             )
             .await?;
+
+        if let IdempotentClaimOutcome::AlreadyCompleted {
+            ref mut commit_wal_lsn,
+            ..
+        } = outcome
+        {
+            let resolved = commit_wal_lsn
+                .as_deref()
+                .and_then(normalize_pg19_wal_lsn)
+                .unwrap_or(post_lsn);
+            self.record_post_commit_lsn(ctx.org_id.as_str(), &resolved);
+            *commit_wal_lsn = Some(resolved);
+        }
         Ok(outcome)
     }
 
@@ -591,27 +680,31 @@ impl PlacementRouter {
         idempotency_key: &str,
         lease_token: &str,
     ) -> Result<bool, PgStoreError> {
-        let org_id = ctx.org_id.as_str().to_owned();
-        let key = idempotency_key.to_owned();
-        let tok = lease_token.to_owned();
-        let (released, _lsn) = self
-            .execute_fenced_write_with_admission(
-                ctx,
-                admission,
-                already_holds_shared_permit,
-                ctx.visible_direction_ids.as_str(),
-                ctx.read_sensitive,
-                move |tx| {
-                    let org = org_id.clone();
-                    let k = key.clone();
-                    let t = tok.clone();
-                    Box::pin(async move {
-                        release_cmd_receipt_lease_pg19(tx.conn(), &org, &k, &t).await
-                    })
-                },
+        let org_id = ctx.org_id.as_str();
+        let route = self.resolve(org_id).await?;
+        let _permit = if route.tier_kind == PodTierKind::SharedPod && !already_holds_shared_permit {
+            Some(
+                admission
+                    .acquire_shared_pod_slot(org_id, HARD_MAX_WAIT_MS_PER_ORG)
+                    .await?,
             )
-            .await?;
-        Ok(released)
+        } else {
+            None
+        };
+        let prologue =
+            TenantPrologueCtx::from_verified_tenant_ctx(ctx, route.placement_epoch, false)?;
+        let mut tx = begin_write_tx(&route.rw_pool, &prologue).await?;
+        match release_cmd_receipt_lease_pg19(tx.conn(), org_id, idempotency_key, lease_token).await
+        {
+            Ok(released) => {
+                tx.commit().await?;
+                Ok(released)
+            }
+            Err(err) => {
+                let _ = tx.rollback().await;
+                Err(err)
+            }
+        }
     }
 
     /// Acquires exclusive `COMMITTING` status in PostgreSQL `cmd_receipt` before external
@@ -663,23 +756,28 @@ impl PlacementRouter {
         let key = idempotency_key.to_owned();
         let tok = lease_token.to_owned();
         let res = result_jcs.to_owned();
-        self.execute_fenced_write_with_admission(
-            ctx,
-            admission,
-            already_holds_shared_permit,
-            ctx.visible_direction_ids.as_str(),
-            ctx.read_sensitive,
-            move |tx| {
-                let org = org_id.clone();
-                let k = key.clone();
-                let t = tok.clone();
-                let r = res.clone();
-                Box::pin(async move {
-                    complete_cmd_receipt_cas_pg19(tx.conn(), &org, &k, &t, status_code, &r).await
-                })
-            },
-        )
-        .await
+        let (receipt_id, post_lsn) = self
+            .execute_fenced_write_with_admission(
+                ctx,
+                admission,
+                already_holds_shared_permit,
+                ctx.visible_direction_ids.as_str(),
+                ctx.read_sensitive,
+                move |tx| {
+                    let org = org_id.clone();
+                    let k = key.clone();
+                    let t = tok.clone();
+                    let r = res.clone();
+                    Box::pin(async move {
+                        complete_cmd_receipt_cas_pg19(tx.conn(), &org, &k, &t, status_code, &r)
+                            .await
+                    })
+                },
+            )
+            .await?;
+        self.persist_cmd_receipt_wal_lsn_best_effort(ctx, idempotency_key, &post_lsn)
+            .await;
+        Ok((receipt_id, post_lsn))
     }
 
     /// Marks an `IN_PROGRESS`/`COMMITTING` PG `cmd_receipt` as non-stealable `AMBIGUOUS`.
@@ -748,27 +846,32 @@ impl PlacementRouter {
         let res_jcs = result_jcs.to_owned();
         let hook_arc = std::sync::Arc::new(tx_hook);
 
-        self.execute_fenced_write_with_admission(
-            ctx,
-            admission,
-            already_holds_shared_permit,
-            ctx.visible_direction_ids.as_str(),
-            ctx.read_sensitive,
-            move |tx| {
-                let org = org_id.clone();
-                let k = key.clone();
-                let t = tok.clone();
-                let r = res_jcs.clone();
-                let ev = outbox_event.clone();
-                let hook = std::sync::Arc::clone(&hook_arc);
-                Box::pin(async move {
-                    hook(tx).await?;
-                    enqueue_outbox_event_on_conn(tx.conn(), &ev).await?;
-                    complete_cmd_receipt_cas_pg19(tx.conn(), &org, &k, &t, status_code, &r).await
-                })
-            },
-        )
-        .await
+        let (receipt_id, post_lsn) = self
+            .execute_fenced_write_with_admission(
+                ctx,
+                admission,
+                already_holds_shared_permit,
+                ctx.visible_direction_ids.as_str(),
+                ctx.read_sensitive,
+                move |tx| {
+                    let org = org_id.clone();
+                    let k = key.clone();
+                    let t = tok.clone();
+                    let r = res_jcs.clone();
+                    let ev = outbox_event.clone();
+                    let hook = std::sync::Arc::clone(&hook_arc);
+                    Box::pin(async move {
+                        hook(tx).await?;
+                        enqueue_outbox_event_on_conn(tx.conn(), &ev).await?;
+                        complete_cmd_receipt_cas_pg19(tx.conn(), &org, &k, &t, status_code, &r)
+                            .await
+                    })
+                },
+            )
+            .await?;
+        self.persist_cmd_receipt_wal_lsn_best_effort(ctx, idempotency_key, &post_lsn)
+            .await;
+        Ok((receipt_id, post_lsn))
     }
 
     /// Executes a consistent read transaction using `WAIT FOR LSN` (`MODE 'standby_replay'`,
@@ -776,6 +879,8 @@ impl PlacementRouter {
     ///
     /// If the org's watermark is in `ForcePrimary` state (after a post-commit LSN capture error),
     /// bypasses the standby replica and routes directly to primary (`PrimaryFallback`).
+    /// Otherwise takes the monotonic maximum of any explicit `min_commit_lsn` and the org's
+    /// cached post-commit watermark (or falls back to primary if neither is valid).
     pub async fn execute_consistent_read<T, F>(
         &self,
         ctx: &TenantCtx,
@@ -795,9 +900,19 @@ impl PlacementRouter {
         let effective_lsn = if self.is_watermark_force_primary(org_id) {
             None
         } else {
-            min_commit_lsn
-                .map(str::to_owned)
-                .or_else(|| self.latest_post_commit_lsn(org_id))
+            let cached = self.latest_post_commit_lsn(org_id);
+            match min_commit_lsn {
+                Some(raw_req) => normalize_pg19_wal_lsn(raw_req).map(|req_norm| match cached {
+                    Some(cached_norm)
+                        if lsn_to_u64(&cached_norm).unwrap_or(0)
+                            > lsn_to_u64(&req_norm).unwrap_or(0) =>
+                    {
+                        cached_norm
+                    }
+                    _ => req_norm,
+                }),
+                None => cached,
+            }
         };
 
         let (mut conn, target) = acquire_consistent_ro_or_primary(

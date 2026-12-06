@@ -138,18 +138,22 @@ services:
       retries: 10
 
   odyssey-pod-0001:
-    image: ${AIFINA_ODYSSEY_IMAGE:-yandex/odyssey:latest}
+    image: ${AIFINA_ODYSSEY_IMAGE:-ghcr.io/yandex/odyssey:latest}
     container_name: aifina-odyssey-pod-0001
     depends_on:
       pg19-pod-0001-primary:
         condition: service_healthy
       pg19-pod-0001-standby:
         condition: service_healthy
+    environment:
+      AIFINA_RUNTIME_PASSWORD: ${AIFINA_RUNTIME_PASSWORD:?AIFINA_RUNTIME_PASSWORD must be set}
+      AIFINA_WORKER_PASSWORD: ${AIFINA_WORKER_PASSWORD:?AIFINA_WORKER_PASSWORD must be set}
     ports:
       - "127.0.0.1:6432:6432"
     volumes:
-      - ../odyssey/odyssey.conf:/etc/odyssey/odyssey.conf:ro
-    command: ["/usr/local/bin/odyssey", "/etc/odyssey/odyssey.conf"]
+      - ../odyssey/odyssey.conf:/etc/odyssey/odyssey.conf.in:ro
+      - ../odyssey/start-odyssey.sh:/usr/local/bin/start-odyssey.sh:ro
+    entrypoint: ["/usr/bin/tini", "--", "/usr/local/bin/start-odyssey.sh"]
 
 volumes:
   pg19_cp_data:

@@ -23,9 +23,12 @@ use aifina_api::{
     ApiConfig, ApiState, BearerSession, KillSwitchSnapshot, PgServerConfig, build_router,
 };
 use aifina_core::{
-    ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx, TenantId,
+    ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails, SessionId,
+    TenantCtx, TenantId,
 };
-use aifina_ports::{CommandBus, OutboxEvent, SemanticQuery};
+use aifina_ports::{
+    BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, OutboxEvent, SemanticQuery,
+};
 use aifina_store_pg::control_plane::{
     PodCatalogEntry, PodStatus, PodTierKind, TenantAccountRecord, TenantPodRepo,
     apply_control_plane_migrations,
@@ -63,8 +66,10 @@ struct Pg19PrimaryStandbyDocker {
     network_name: String,
     primary_container: String,
     standby_container: String,
+    odyssey_container: String,
     primary_port: u16,
     standby_port: u16,
+    odyssey_port: u16,
     db_name: String,
     super_pw: String,
 }
@@ -83,12 +88,32 @@ impl Pg19PrimaryStandbyDocker {
             self.standby_port, self.db_name
         )
     }
+
+    fn odyssey_rw_dsn(&self, user: &str, pw: &str) -> String {
+        format!(
+            "postgres://{user}:{pw}@127.0.0.1:{}/{}",
+            self.odyssey_port, self.db_name
+        )
+    }
+
+    fn odyssey_ro_dsn(&self, user: &str, pw: &str) -> String {
+        format!(
+            "postgres://{user}:{pw}@127.0.0.1:{}/{}_ro",
+            self.odyssey_port, self.db_name
+        )
+    }
 }
 
 impl Drop for Pg19PrimaryStandbyDocker {
     fn drop(&mut self) {
         let _ = Command::new("docker")
-            .args(["rm", "-f", &self.standby_container, &self.primary_container])
+            .args([
+                "rm",
+                "-f",
+                &self.odyssey_container,
+                &self.standby_container,
+                &self.primary_container,
+            ])
             .output();
         let _ = Command::new("docker")
             .args(["network", "rm", &self.network_name])
@@ -156,18 +181,55 @@ fn wait_docker_pg_ready(
     ))
 }
 
+fn wait_odyssey_ready(container: &str, port: u16, timeout: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        let running = Command::new("docker")
+            .args(["inspect", "-f", "{{.State.Running}}", container])
+            .output()
+            .ok()
+            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "true");
+        if !running {
+            let logs = Command::new("docker")
+                .args(["logs", "--tail", "40", container])
+                .output()
+                .map(|o| {
+                    format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    )
+                })
+                .unwrap_or_default();
+            return Err(format!(
+                "Odyssey container {container} exited during startup; logs:\n{logs}"
+            ));
+        }
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Err(format!(
+        "timed out waiting for Odyssey container {container} on port {port}"
+    ))
+}
+
 fn start_primary_and_standby() -> Result<Pg19PrimaryStandbyDocker, String> {
     let pid = std::process::id();
     let net = format!("aifina-p21-e2e-net-{pid}");
     let primary_c = format!("aifina-p21-e2e-pri-{pid}");
     let standby_c = format!("aifina-p21-e2e-ro-{pid}");
+    let odyssey_c = format!("aifina-p21-e2e-ody-{pid}");
     let primary_port = free_tcp_port()?;
     let standby_port = free_tcp_port()?;
-    let db_name = "aifina_e2e_test".to_owned();
+    let odyssey_port = free_tcp_port()?;
+    // Exact database name routed by shipped `infra/odyssey/odyssey.conf`
+    let db_name = "aifina_pod_0001".to_owned();
     let super_pw = "aifina_test_pw".to_owned();
 
     let _ = Command::new("docker")
-        .args(["rm", "-f", &standby_c, &primary_c])
+        .args(["rm", "-f", &odyssey_c, &standby_c, &primary_c])
         .output();
     let _ = Command::new("docker")
         .args(["network", "rm", &net])
@@ -199,7 +261,8 @@ fn start_primary_and_standby() -> Result<Pg19PrimaryStandbyDocker, String> {
     );
 
     // Boot primary using the EXACT shipped init scripts (00_cluster_roles_and_extensions.sql +
-    // 01_configure_role_passwords_and_hba.sh) with operator-supplied passwords & replication HBA!
+    // 01_configure_role_passwords_and_hba.sh) with network alias `pg19-pod-0001-primary` matching
+    // shipped `infra/odyssey/odyssey.conf`!
     let pri_out = Command::new("docker")
         .args([
             "run",
@@ -209,8 +272,10 @@ fn start_primary_and_standby() -> Result<Pg19PrimaryStandbyDocker, String> {
             &primary_c,
             "--network",
             &net,
+            "--network-alias",
+            "pg19-pod-0001-primary",
             "--hostname",
-            "pg_primary",
+            "pg19-pod-0001-primary",
             "-e",
             &format!("POSTGRES_PASSWORD={super_pw}"),
             "-e",
@@ -287,7 +352,7 @@ fn start_primary_and_standby() -> Result<Pg19PrimaryStandbyDocker, String> {
     // Standby connects directly to primary using ONLY the HBA rule and credentials installed
     // by the shipped `01_configure_role_passwords_and_hba.sh` (ZERO manual HBA patching!).
     let standby_script = "mkdir -p /var/lib/postgresql/standby && rm -rf /var/lib/postgresql/standby/* && \
-        PGPASSWORD=aifina_rep_pw pg_basebackup -h pg_primary -p 5432 -U aifina_replicator -D /var/lib/postgresql/standby -Fp -Xs -P -R && \
+        PGPASSWORD=aifina_rep_pw pg_basebackup -h pg19-pod-0001-primary -p 5432 -U aifina_replicator -D /var/lib/postgresql/standby -Fp -Xs -P -R && \
         chown -R postgres:postgres /var/lib/postgresql/standby && chmod 0700 /var/lib/postgresql/standby && \
         exec gosu postgres postgres -D /var/lib/postgresql/standby -c hot_standby=on -c jit=off -c timezone=UTC";
 
@@ -300,6 +365,10 @@ fn start_primary_and_standby() -> Result<Pg19PrimaryStandbyDocker, String> {
             &standby_c,
             "--network",
             &net,
+            "--network-alias",
+            "pg19-pod-0001-standby",
+            "--hostname",
+            "pg19-pod-0001-standby",
             "-p",
             &format!("127.0.0.1:{standby_port}:5432"),
             "--entrypoint",
@@ -323,21 +392,92 @@ fn start_primary_and_standby() -> Result<Pg19PrimaryStandbyDocker, String> {
         ));
     }
 
+    if let Err(e) = wait_docker_pg_ready(
+        &standby_c,
+        standby_port,
+        &db_name,
+        &super_pw,
+        Duration::from_secs(30),
+    ) {
+        let _ = Command::new("docker")
+            .args(["rm", "-f", &standby_c, &primary_c])
+            .output();
+        let _ = Command::new("docker")
+            .args(["network", "rm", &net])
+            .output();
+        return Err(e);
+    }
+
+    // Boot LIVE Yandex Odyssey 1.5+ pooler using the EXACT shipped `infra/odyssey/odyssey.conf`
+    // and `infra/odyssey/start-odyssey.sh` so E2E verifies real SCRAM-SHA-256 authentication,
+    // RW primary routing, RO `storage_db` standby routing, and top-level `WAIT FOR LSN`!
+    let odyssey_dir = repo_root().join("infra/odyssey");
+    let odyssey_conf_mount = format!(
+        "{}:/etc/odyssey/odyssey.conf.in:ro",
+        odyssey_dir.join("odyssey.conf").display()
+    );
+    let odyssey_start_mount = format!(
+        "{}:/usr/local/bin/start-odyssey.sh:ro",
+        odyssey_dir.join("start-odyssey.sh").display()
+    );
+    let odyssey_image = std::env::var("AIFINA_ODYSSEY_IMAGE")
+        .unwrap_or_else(|_| "ghcr.io/yandex/odyssey:latest".to_owned());
+
+    let ody_out = Command::new("docker")
+        .args([
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &odyssey_c,
+            "--network",
+            &net,
+            "-e",
+            "AIFINA_RUNTIME_PASSWORD=aifina_rt_pw",
+            "-e",
+            "AIFINA_WORKER_PASSWORD=aifina_wk_pw",
+            "-v",
+            &odyssey_conf_mount,
+            "-v",
+            &odyssey_start_mount,
+            "-p",
+            &format!("127.0.0.1:{odyssey_port}:6432"),
+            "--entrypoint",
+            "/usr/bin/tini",
+            &odyssey_image,
+            "--",
+            "/usr/local/bin/start-odyssey.sh",
+        ])
+        .output()
+        .map_err(|e| format!("docker run odyssey failed: {e}"))?;
+    if !ody_out.status.success() {
+        let _ = Command::new("docker")
+            .args(["rm", "-f", &standby_c, &primary_c])
+            .output();
+        let _ = Command::new("docker")
+            .args(["network", "rm", &net])
+            .output();
+        return Err(format!(
+            "docker run odyssey stderr: {}",
+            String::from_utf8_lossy(&ody_out.stderr)
+        ));
+    }
+
     let inst = Pg19PrimaryStandbyDocker {
         network_name: net,
         primary_container: primary_c,
         standby_container: standby_c,
+        odyssey_container: odyssey_c,
         primary_port,
         standby_port,
+        odyssey_port,
         db_name,
         super_pw,
     };
-    wait_docker_pg_ready(
-        &inst.standby_container,
-        inst.standby_port,
-        &inst.db_name,
-        &inst.super_pw,
-        Duration::from_secs(30),
+    wait_odyssey_ready(
+        &inst.odyssey_container,
+        inst.odyssey_port,
+        Duration::from_secs(15),
     )?;
     Ok(inst)
 }
@@ -423,6 +563,16 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         "odyssey.conf RO route must map virtual aifina_pod_0001_ro to physical storage_db aifina_pod_0001"
     );
     assert!(
+        ODYSSEY_CONF.contains("password \"__AIFINA_RUNTIME_PASSWORD__\"")
+            && ODYSSEY_CONF.contains("password \"__AIFINA_WORKER_PASSWORD__\""),
+        "odyssey.conf must use fail-closed runtime-rendered credential placeholders"
+    );
+    assert!(
+        COMPOSE_YML.contains("ghcr.io/yandex/odyssey:latest")
+            && COMPOSE_YML.contains("start-odyssey.sh"),
+        "docker-compose must use official ghcr.io/yandex/odyssey image and start-odyssey.sh renderer"
+    );
+    assert!(
         !COMPOSE_YML.contains(":-aifina_bootstrap_local")
             && !COMPOSE_YML.contains(":-aifina_replicator_dev"),
         "docker-compose must not contain repository-known default passwords"
@@ -493,7 +643,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         Ok(_) => return Err("ApiState::new_production_pg must reject migrations".to_owned()),
     }
 
-    // --- 1. Start live PG 19 Primary + Streaming Standby ---
+    // --- 1. Start live PG 19 Primary + Streaming Standby + Yandex Odyssey 1.5+ Pooler ---
     let pg = start_primary_and_standby()?;
     let su_primary = connect_su(&pg.primary_dsn("postgres", &pg.super_pw)).await?;
     let su_standby = connect_su(&pg.standby_dsn("postgres", &pg.super_pw)).await?;
@@ -503,6 +653,54 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         .await
         .map_err(|e| e.to_string())?;
     assert!(in_recovery, "standby container must be in recovery mode");
+
+    // Major 2: Verify LIVE Odyssey SCRAM-SHA-256 authentication & RW/RO backend routing!
+    let bad_odyssey_auth = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+        dsn: pg.odyssey_rw_dsn("aifina_runtime", "wrong_scram_password"),
+        profile: PoolProfile::HttpOltp,
+        max_connections: 1,
+        acquire_timeout_ms: 2_000,
+        enable_migrations: false,
+    })
+    .await;
+    assert!(
+        bad_odyssey_auth.is_err(),
+        "Odyssey SCRAM-SHA-256 must reject invalid password"
+    );
+    {
+        let ody_rw_probe = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+            dsn: pg.odyssey_rw_dsn("aifina_runtime", "aifina_rt_pw"),
+            profile: PoolProfile::HttpOltp,
+            max_connections: 2,
+            acquire_timeout_ms: 3_000,
+            enable_migrations: false,
+        })
+        .await
+        .map_err(|e| format!("Odyssey RW connect failed: {e}"))?;
+        let rw_in_rec: bool = sqlx::query_scalar("SELECT pg_is_in_recovery()")
+            .fetch_one(&ody_rw_probe)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(!rw_in_rec, "Odyssey aifina_pod_0001 must route to primary");
+
+        let ody_ro_probe = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+            dsn: pg.odyssey_ro_dsn("aifina_runtime", "aifina_rt_pw"),
+            profile: PoolProfile::ReadOnlyStandby,
+            max_connections: 2,
+            acquire_timeout_ms: 3_000,
+            enable_migrations: false,
+        })
+        .await
+        .map_err(|e| format!("Odyssey RO connect failed: {e}"))?;
+        let ro_in_rec: bool = sqlx::query_scalar("SELECT pg_is_in_recovery()")
+            .fetch_one(&ody_ro_probe)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(
+            ro_in_rec,
+            "Odyssey aifina_pod_0001_ro must route via storage_db to hot standby"
+        );
+    }
 
     // Apply CP DDL + Data Plane RLS + core_organization + cmd_receipt/sys_outbox on primary
     apply_control_plane_migrations(&su_primary)
@@ -521,6 +719,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
          GRANT SELECT ON TABLE public.ref_currency TO aifina_runtime; \
          GRANT SELECT, INSERT, UPDATE ON TABLE public.core_organization TO aifina_runtime; \
          GRANT SELECT, INSERT, UPDATE ON TABLE public.cmd_receipt, public.sys_outbox TO aifina_runtime; \
+         GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.custody_blob TO aifina_runtime; \
          GRANT USAGE ON SCHEMA ext TO aifina_runtime; \
          GRANT USAGE ON SCHEMA axioma TO aifina_runtime; \
          GRANT EXECUTE ON FUNCTION axioma.wal_insert_end_lsn() TO aifina_runtime; \
@@ -545,8 +744,9 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         pod_id: pod_id.to_owned(),
         tier_kind: PodTierKind::SharedPod,
         region_code: "ru-msk-1".to_owned(),
-        odyssey_rw_endpoint: pg.primary_dsn("aifina_runtime", "aifina_rt_pw"),
-        odyssey_ro_endpoint: pg.standby_dsn("aifina_runtime", "aifina_rt_pw"),
+        // Major 2: Route ALL data-plane RW & RO endpoints through LIVE Odyssey :6432!
+        odyssey_rw_endpoint: pg.odyssey_rw_dsn("aifina_runtime", "aifina_rt_pw"),
+        odyssey_ro_endpoint: pg.odyssey_ro_dsn("aifina_runtime", "aifina_rt_pw"),
         direct_pg_migrator_dsn_ref: "sec://pod_shared_01/migrator".to_owned(),
         capacity_max_orgs: 150,
         active_orgs_count: 3,
@@ -632,13 +832,13 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         "standby must replay initial bootstrap DDL cleanly"
     );
 
-    // --- 2. Build live server via ApiState::new_production_pg (including isolated WorkerPool!) ---
+    // --- 2. Build live server via ApiState::new_production_pg (ALL data-plane traffic via Odyssey!) ---
     let pg_cfg = PgServerConfig {
         cp_dsn: pg.primary_dsn("aifina_cp_runtime", "aifina_cprt_pw"),
         default_pod_id: Some(pod_id.to_owned()),
-        default_pod_rw_dsn: Some(pg.primary_dsn("aifina_runtime", "aifina_rt_pw")),
-        default_pod_ro_dsn: Some(pg.standby_dsn("aifina_runtime", "aifina_rt_pw")),
-        default_pod_worker_dsn: Some(pg.primary_dsn("aifina_worker", "aifina_wk_pw")),
+        default_pod_rw_dsn: Some(pg.odyssey_rw_dsn("aifina_runtime", "aifina_rt_pw")),
+        default_pod_ro_dsn: Some(pg.odyssey_ro_dsn("aifina_runtime", "aifina_rt_pw")),
+        default_pod_worker_dsn: Some(pg.odyssey_rw_dsn("aifina_worker", "aifina_wk_pw")),
     };
     let prod_state = Arc::new(
         ApiState::new_production_pg(
@@ -685,9 +885,9 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     .map_err(|e| e.to_string())?;
     assert_eq!(worker_chunks, 1);
 
-    // Seed L1 route hint for Org A, Org B, Org C (pointing to pod_shared_01 epoch 1)
+    // Seed L1 route hint for Org A, Org B, Org C (pointing through LIVE Odyssey!)
     let rw_l1_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.primary_dsn("aifina_runtime", "aifina_rt_pw"),
+        dsn: pg.odyssey_rw_dsn("aifina_runtime", "aifina_rt_pw"),
         profile: PoolProfile::HttpOltp,
         max_connections: 16,
         acquire_timeout_ms: 2_000,
@@ -696,7 +896,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     .await
     .map_err(|e| e.to_string())?;
     let ro_l1_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.standby_dsn("aifina_runtime", "aifina_rt_pw"),
+        dsn: pg.odyssey_ro_dsn("aifina_runtime", "aifina_rt_pw"),
         profile: PoolProfile::ReadOnlyStandby,
         max_connections: 16,
         acquire_timeout_ms: 2_000,
@@ -826,16 +1026,20 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     assert_eq!(json_r1["data"]["orgVisible"], json!(true));
     assert_eq!(json_r1["data"]["outboxCount"], json!(2)); // 1 worker bootstrap + 1 POST write
 
-    // Blocker 1: Verify Barrier 6 completed replay returns 201 EVEN WITH KillSwitch active
-    // AND preserves original frozen metadata (requestId, cmdReceiptId, policyEpoch) byte-for-byte
-    // across BOTH same-server replay AND a completely separate second server instance (restart)!
-    let json_w1: Value = serde_json::from_slice(&resp_w1).map_err(|e| e.to_string())?;
+    // Blocker 1: Verify Barrier 6 completed replay returns 201 EVEN WITH KillSwitch active,
+    // emits X-Idempotency-Replayed: true + X-Wal-Lsn, and matches the ORIGINAL response body
+    // BYTE-FOR-BYTE across BOTH same-server replay AND a completely separate Server 2 (restart)!
+    assert_eq!(
+        header_val(&hdr_w1, "x-idempotency-replayed"),
+        Some("false"),
+        "initial unary response must set X-Idempotency-Replayed: false"
+    );
     prod_state.set_kill_switch(KillSwitchSnapshot {
         engaged: true,
         reason: "incident_freeze".to_owned(),
         retryable: true,
     });
-    let (st_replay, _hdr_replay, body_replay) = send_http(
+    let (st_replay, hdr_replay, body_replay) = send_http(
         prod_addr,
         Method::POST,
         "/api/v1/ledger/manual-operations",
@@ -852,24 +1056,51 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         StatusCode::CREATED,
         "Barrier 6 replay must precede Barrier 7 KillSwitch even with PlacementRouter wired"
     );
-    let json_replay: Value = serde_json::from_slice(&body_replay).map_err(|e| e.to_string())?;
-    assert_eq!(json_replay["meta"]["idempotencyReplayed"], json!(true));
     assert_eq!(
-        json_replay["meta"]["requestId"], json_w1["meta"]["requestId"],
-        "replay must preserve original requestId (zero metadata rebuild)"
+        header_val(&hdr_replay, "x-idempotency-replayed"),
+        Some("true")
+    );
+    assert_eq!(header_val(&hdr_replay, "x-wal-lsn"), Some(lsn1.as_str()));
+    assert_eq!(
+        body_replay, resp_w1,
+        "same-server replay MUST match ORIGINAL JCS response body BYTE-FOR-BYTE"
+    );
+
+    // Export an XLSX streaming artifact on Server 1 BEFORE spinning up Server 2 so we verify
+    // shared PG custody serves both full (200) and Range (206) replays across restarts/peers!
+    prod_state.set_kill_switch(KillSwitchSnapshot::default());
+    let xlsx_req_body = br#"{"sheetTitle":"CrossPeerRestart"}"#.to_vec();
+    let (st_xlsx_1, hdr_xlsx_1, xlsx_orig_bytes) = send_http(
+        prod_addr,
+        Method::POST,
+        "/api/v1/reports/export/xlsx",
+        vec![
+            ("Authorization", "Bearer tok_org_c"),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-e2e-xlsx-restart-001"),
+        ],
+        Some(xlsx_req_body.clone()),
+    )
+    .await?;
+    assert_eq!(
+        st_xlsx_1,
+        StatusCode::OK,
+        "Server 1 XLSX export failed: {}",
+        String::from_utf8_lossy(&xlsx_orig_bytes)
     );
     assert_eq!(
-        json_replay["meta"]["cmdReceiptId"], json_w1["meta"]["cmdReceiptId"],
-        "replay must preserve original cmdReceiptId"
+        header_val(&hdr_xlsx_1, "x-idempotency-replayed"),
+        Some("false")
     );
-    assert_eq!(
-        json_replay["meta"]["policyEpoch"], json_w1["meta"]["policyEpoch"],
-        "replay must preserve original policyEpoch"
+    assert!(
+        header_val(&hdr_xlsx_1, "x-wal-lsn").is_some(),
+        "initial PG XLSX export must include X-Wal-Lsn"
     );
-    assert_eq!(json_replay["data"], json_w1["data"]);
+    assert!(xlsx_orig_bytes.len() > 20);
 
     // Spin up a brand-new Server 2 (empty in-memory state, simulating restart / peer replica)
-    // with a HIGHER policy_epoch=2 and KillSwitch engaged, and replay the SAME Idempotency-Key!
+    // with a HIGHER policy_epoch=2 and KillSwitch engaged, and replay BOTH the unary receipt
+    // AND the XLSX streaming artifact (full + Range 206)!
     let prod_state_2 = Arc::new(
         ApiState::new_production_pg(ApiConfig::default(), pg_cfg, CancellationToken::new())
             .await
@@ -904,7 +1135,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         let _ = axum::serve(listener2, app2).await;
     });
 
-    let (st_replay_2, _hdr_replay_2, body_replay_2) = send_http(
+    let (st_replay_2, hdr_replay_2, body_replay_2) = send_http(
         prod_addr_2,
         Method::POST,
         "/api/v1/ledger/manual-operations",
@@ -922,9 +1153,66 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         "Server 2 must replay PG-persisted cmd_receipt cleanly across restarts/peers"
     );
     assert_eq!(
-        body_replay_2, body_replay,
-        "Server 2 replay must match Server 1 stored JCS receipt BYTE-FOR-BYTE even with different policyEpoch/correlationId"
+        header_val(&hdr_replay_2, "x-idempotency-replayed"),
+        Some("true")
     );
+    assert_eq!(header_val(&hdr_replay_2, "x-wal-lsn"), Some(lsn1.as_str()));
+    assert_eq!(
+        body_replay_2, resp_w1,
+        "Server 2 replay MUST match Server 1 ORIGINAL JCS response BYTE-FOR-BYTE even with different policyEpoch/correlationId"
+    );
+
+    // Blocker 1 (XLSX cross-server replay): Server 2 has ZERO local custody memory, yet serves
+    // both FULL (200) and byte-range (206) XLSX bytes identically from shared PG custody!
+    let (st_xlsx_rep, hdr_xlsx_rep, xlsx_rep_bytes) = send_http(
+        prod_addr_2,
+        Method::POST,
+        "/api/v1/reports/export/xlsx",
+        vec![
+            ("Authorization", "Bearer tok_org_c_srv2"),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-e2e-xlsx-restart-001"),
+        ],
+        Some(xlsx_req_body.clone()),
+    )
+    .await?;
+    assert_eq!(
+        st_xlsx_rep,
+        StatusCode::OK,
+        "Server 2 must serve XLSX replay bytes from shared PG custody: {}",
+        String::from_utf8_lossy(&xlsx_rep_bytes)
+    );
+    assert_eq!(
+        header_val(&hdr_xlsx_rep, "x-idempotency-replayed"),
+        Some("true")
+    );
+    assert!(header_val(&hdr_xlsx_rep, "x-wal-lsn").is_some());
+    assert_eq!(
+        xlsx_rep_bytes, xlsx_orig_bytes,
+        "Server 2 XLSX replay bytes must match Server 1 ORIGINAL XLSX bytes BYTE-FOR-BYTE"
+    );
+
+    let (st_xlsx_part, hdr_xlsx_part, xlsx_part_bytes) = send_http(
+        prod_addr_2,
+        Method::POST,
+        "/api/v1/reports/export/xlsx",
+        vec![
+            ("Authorization", "Bearer tok_org_c_srv2"),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-e2e-xlsx-restart-001"),
+            ("Range", "bytes=0-15"),
+        ],
+        Some(xlsx_req_body),
+    )
+    .await?;
+    assert_eq!(st_xlsx_part, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        header_val(&hdr_xlsx_part, "x-idempotency-replayed"),
+        Some("true")
+    );
+    assert!(header_val(&hdr_xlsx_part, "x-wal-lsn").is_some());
+    assert_eq!(xlsx_part_bytes.as_slice(), &xlsx_orig_bytes[..16]);
+
     // Verify strictly 0 duplicate outbox events committed in PG across both replays!
     let outbox_cnt_after_replays: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM public.sys_outbox WHERE org_id = $1 AND topic = 'ledger.post_manual_memo'",
@@ -937,14 +1225,184 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         outbox_cnt_after_replays, 1,
         "cross-server HTTP retries MUST commit strictly 1 outbox event in PG"
     );
-    prod_state.set_kill_switch(KillSwitchSnapshot::default());
+    prod_state_2.set_kill_switch(KillSwitchSnapshot::default());
 
-    // Pause WAL replay on standby, mutate again on primary, assert 500ms timeout -> primary_fallback!
+    // Major 4: Ensure standby has replayed up to Server 2's cached watermark BEFORE pausing
+    // standby WAL replay, so a stale cached watermark on Server 2 WOULD have caused a stale
+    // standby read if M4 were not enforced!
+    let pre_pause_lsn: String = sqlx::query_scalar("SELECT pg_current_wal_lsn()::text")
+        .fetch_one(&su_primary)
+        .await
+        .map_err(|e| e.to_string())?;
+    let wait_pre_pause = format!(
+        "WAIT FOR LSN '{pre_pause_lsn}' WITH (MODE 'standby_replay', TIMEOUT '5000ms', NO_THROW);"
+    );
+    let pre_pause_res: String = sqlx::query_scalar(AssertSqlSafe(wait_pre_pause))
+        .fetch_one(&su_standby)
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_eq!(pre_pause_res, "success");
+
+    // Replay after post-commit LSN capture failure on Server 1 MUST NEVER acknowledge
+    // on Server 2 without a usable X-Wal-Lsn, and MUST NEVER allow Server 2's older cached
+    // watermark to serve the next read from a lagging standby replica!
     sqlx::query("SELECT pg_wal_replay_pause()")
         .execute(&su_standby)
         .await
         .map_err(|e| e.to_string())?;
 
+    // Inject exact M4 fault: allow TX1 lease claim (`status = 'IN_PROGRESS'`) to succeed,
+    // let TX2 COMMIT `sys_outbox` + `cmd_receipt` (`status = 'COMPLETED'`), and FAIL strictly
+    // on post-commit `axioma.wal_insert_end_lsn()` capture!
+    sqlx::raw_sql(
+        "CREATE OR REPLACE FUNCTION axioma.wal_insert_end_lsn()
+         RETURNS pg_lsn LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+         BEGIN
+             IF EXISTS (
+                 SELECT 1 FROM public.cmd_receipt
+                 WHERE idempotency_key = 'idem-e2e-m4-lsn-fail-001'
+                   AND status = 'COMPLETED'
+             ) THEN
+                 RAISE EXCEPTION 'ERR_SIMULATED_POST_COMMIT_LSN_FAILURE';
+             END IF;
+             RETURN CASE
+                 WHEN (pg_current_wal_insert_lsn() - '0/0'::pg_lsn) % 8192 = 0
+                     THEN pg_current_wal_insert_lsn() + 1
+                 ELSE pg_current_wal_insert_lsn()
+             END;
+         END;
+         $$;
+         ALTER FUNCTION axioma.wal_insert_end_lsn() OWNER TO postgres;
+         GRANT EXECUTE ON FUNCTION axioma.wal_insert_end_lsn() TO aifina_runtime, aifina_worker;",
+    )
+    .execute(&su_primary)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let m4_body = br#"{"bookCode":"IFRS","memo":"M4 post-commit LSN failure check"}"#.to_vec();
+    let (st_m4_w1, _, _) = send_http(
+        prod_addr,
+        Method::POST,
+        "/api/v1/ledger/manual-operations",
+        vec![
+            ("Authorization", "Bearer tok_org_c"),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-e2e-m4-lsn-fail-001"),
+        ],
+        Some(m4_body.clone()),
+    )
+    .await?;
+    assert_eq!(
+        st_m4_w1,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "write whose post-commit LSN capture fails must return 503 (never acknowledge without watermark)"
+    );
+
+    // Retry on Server 2 (which cached older `lsn1` from earlier replay!) while LSN capture is still failing:
+    let (st_m4_rep_fail, _, _) = send_http(
+        prod_addr_2,
+        Method::POST,
+        "/api/v1/ledger/manual-operations",
+        vec![
+            ("Authorization", "Bearer tok_org_c_srv2"),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-e2e-m4-lsn-fail-001"),
+        ],
+        Some(m4_body.clone()),
+    )
+    .await?;
+    assert_eq!(
+        st_m4_rep_fail,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "peer replay MUST fail closed (never return 201 without X-Wal-Lsn) when LSN capture fails"
+    );
+
+    // Next read on Server 2 (WITHOUT X-Min-Wal-Lsn!) MUST NOT use stale `lsn1` against the paused
+    // standby — Server 2 must have invalidated its watermark to ForcePrimary and read fresh data!
+    let (st_m4_read_1, hdr_m4_read_1, body_m4_read_1) = send_http(
+        prod_addr_2,
+        Method::GET,
+        "/api/v1/org/current",
+        vec![("Authorization", "Bearer tok_org_c_srv2")],
+        None,
+    )
+    .await?;
+    assert_eq!(st_m4_read_1, StatusCode::OK);
+    assert_eq!(
+        header_val(&hdr_m4_read_1, "x-read-route"),
+        Some("primary_fallback"),
+        "after failed replay LSN capture, Server 2 must route next read to primary_fallback (never lagging standby)"
+    );
+    let json_m4_read_1: Value =
+        serde_json::from_slice(&body_m4_read_1).map_err(|e| e.to_string())?;
+    assert_eq!(
+        json_m4_read_1["data"]["outboxCount"],
+        json!(3),
+        "primary_fallback read on Server 2 must observe the committed M4 write (outboxCount=3)"
+    );
+
+    // Restore `axioma.wal_insert_end_lsn()` while standby is STILL paused/lagging!
+    sqlx::raw_sql(
+        "CREATE OR REPLACE FUNCTION axioma.wal_insert_end_lsn()
+         RETURNS pg_lsn LANGUAGE sql VOLATILE PARALLEL UNSAFE AS $$
+             SELECT CASE
+                 WHEN (pg_current_wal_insert_lsn() - '0/0'::pg_lsn) % 8192 = 0
+                     THEN pg_current_wal_insert_lsn() + 1
+                 ELSE pg_current_wal_insert_lsn()
+             END;
+         $$;
+         ALTER FUNCTION axioma.wal_insert_end_lsn() OWNER TO aifina_owner;
+         GRANT EXECUTE ON FUNCTION axioma.wal_insert_end_lsn() TO aifina_runtime, aifina_worker;",
+    )
+    .execute(&su_primary)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // Retry on Server 2 now succeeds WITH a fresh usable X-Wal-Lsn >= L_commit and updates Server 2's watermark!
+    let (st_m4_rep_ok, hdr_m4_rep_ok, _) = send_http(
+        prod_addr_2,
+        Method::POST,
+        "/api/v1/ledger/manual-operations",
+        vec![
+            ("Authorization", "Bearer tok_org_c_srv2"),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-e2e-m4-lsn-fail-001"),
+        ],
+        Some(m4_body),
+    )
+    .await?;
+    assert_eq!(st_m4_rep_ok, StatusCode::CREATED);
+    assert_eq!(
+        header_val(&hdr_m4_rep_ok, "x-idempotency-replayed"),
+        Some("true")
+    );
+    let lsn_m4_recovered = header_val(&hdr_m4_rep_ok, "x-wal-lsn")
+        .ok_or("recovered peer replay MUST return usable X-Wal-Lsn")?
+        .to_owned();
+    assert_ne!(lsn_m4_recovered, lsn1);
+
+    // Subsequent read on Server 2 (even WITHOUT X-Min-Wal-Lsn!) waits for recovered LSN on paused
+    // standby (~500ms) and falls back to primary with 0 stale reads!
+    let m4_read_t0 = Instant::now();
+    let (st_m4_read_2, hdr_m4_read_2, body_m4_read_2) = send_http(
+        prod_addr_2,
+        Method::GET,
+        "/api/v1/org/current",
+        vec![("Authorization", "Bearer tok_org_c_srv2")],
+        None,
+    )
+    .await?;
+    assert_eq!(st_m4_read_2, StatusCode::OK);
+    assert!(m4_read_t0.elapsed() >= Duration::from_millis(450));
+    assert_eq!(
+        header_val(&hdr_m4_read_2, "x-read-route"),
+        Some("primary_fallback")
+    );
+    let json_m4_read_2: Value =
+        serde_json::from_slice(&body_m4_read_2).map_err(|e| e.to_string())?;
+    assert_eq!(json_m4_read_2["data"]["outboxCount"], json!(3));
+
+    // Mutate again on primary while standby is paused, assert explicit X-Min-Wal-Lsn -> 500ms timeout -> primary_fallback!
     let body_c2 = br#"{"bookCode":"IFRS","memo":"Primary fallback check 2"}"#.to_vec();
     let (st_w2, hdr_w2, resp_w2) = send_http(
         prod_addr,
@@ -995,14 +1453,215 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     let json_r2: Value = serde_json::from_slice(&body_r2).map_err(|e| e.to_string())?;
     assert_eq!(
         json_r2["data"]["outboxCount"],
-        json!(3),
-        "primary fallback must return fresh committed outboxCount=3 (0 stale reads)"
+        json!(4),
+        "primary fallback must return fresh committed outboxCount=4 (0 stale reads)"
     );
 
     sqlx::query("SELECT pg_wal_replay_resume()")
         .execute(&su_standby)
         .await
         .map_err(|e| e.to_string())?;
+
+    // --- 2b. B1-regression verification: PG HTTP writes MUST invoke the configured CommandBus! ---
+    {
+        struct RejectingCommandBus {
+            calls: Arc<AtomicU64>,
+        }
+        impl CommandBus for RejectingCommandBus {
+            fn dispatch<'a>(
+                &'a self,
+                _ctx: &'a TenantCtx,
+                _cmd: CommandEnvelope,
+            ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+                let calls = Arc::clone(&self.calls);
+                Box::pin(async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Err(ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        "domain CommandBus rejected command",
+                    )
+                    .with_status(422))
+                })
+            }
+        }
+
+        struct CountingPgBusWrapper {
+            calls: Arc<AtomicU64>,
+            inner: PgCommandBus,
+        }
+        impl CommandBus for CountingPgBusWrapper {
+            fn dispatch<'a>(
+                &'a self,
+                ctx: &'a TenantCtx,
+                cmd: CommandEnvelope,
+            ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.dispatch(ctx, cmd)
+            }
+        }
+
+        let bus_cp = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+            dsn: pg.primary_dsn("aifina_cp_runtime", "aifina_cprt_pw"),
+            profile: PoolProfile::ControlPlaneRuntime,
+            max_connections: 4,
+            acquire_timeout_ms: 2_000,
+            enable_migrations: false,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let bus_router = Arc::new(PlacementRouter::with_control_plane(bus_cp));
+        bus_router.register_pod_pools(pod_id, rw_l1_pool.clone(), ro_l1_pool.clone());
+        let bus_bucket = Arc::new(PerOrgTokenBucket::new());
+        let bus_query: Arc<dyn SemanticQuery> =
+            Arc::new(PgSemanticQuery::new(Arc::clone(&bus_router)));
+
+        // Case 1: Rejecting CommandBus MUST reject PG HTTP write with 422 & commit 0 outbox events!
+        let rej_calls = Arc::new(AtomicU64::new(0));
+        let rej_state = Arc::new(ApiState::with_pg_components(
+            ApiConfig::default(),
+            Arc::clone(&bus_router),
+            Arc::clone(&bus_bucket),
+            Arc::new(RejectingCommandBus {
+                calls: Arc::clone(&rej_calls),
+            }),
+            Arc::clone(&bus_query),
+            CancellationToken::new(),
+        ));
+        rej_state.register_bearer_session(
+            "tok_bus_rej",
+            BearerSession {
+                tenant_id: ten_c.clone(),
+                org_id: org_c.clone(),
+                actor_id: actor_c.clone(),
+                actor_kind: ActorKind::Human,
+                session_id: ses_c.clone(),
+                active_role_id: "role_chief_accountant".to_owned(),
+                policy_epoch: 1,
+                staff_epoch: 1,
+                visible_direction_ids: String::new(),
+                read_sensitive: false,
+            },
+        );
+        let rej_listener = TokioTcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string())?;
+        let rej_addr = rej_listener.local_addr().map_err(|e| e.to_string())?;
+        tokio::spawn(async move {
+            let _ = axum::serve(rej_listener, build_router(rej_state)).await;
+        });
+
+        let outbox_before_rej: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM public.sys_outbox WHERE org_id = $1")
+                .bind(org_c.as_str())
+                .fetch_one(&su_primary)
+                .await
+                .map_err(|e| e.to_string())?;
+
+        let (st_rej, _, body_rej) = send_http(
+            rej_addr,
+            Method::POST,
+            "/api/v1/ledger/manual-operations",
+            vec![
+                ("Authorization", "Bearer tok_bus_rej"),
+                ("Content-Type", "application/json"),
+                ("Idempotency-Key", "idem-e2e-bus-reject-001"),
+            ],
+            Some(br#"{"bookCode":"IFRS","memo":"must-be-rejected-by-bus"}"#.to_vec()),
+        )
+        .await?;
+        assert_eq!(
+            st_rej,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "PG HTTP write MUST propagate CommandBus rejection (got {} {})",
+            st_rej,
+            String::from_utf8_lossy(&body_rej)
+        );
+        assert_eq!(rej_calls.load(Ordering::SeqCst), 1);
+
+        let outbox_after_rej: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM public.sys_outbox WHERE org_id = $1")
+                .bind(org_c.as_str())
+                .fetch_one(&su_primary)
+                .await
+                .map_err(|e| e.to_string())?;
+        assert_eq!(
+            outbox_after_rej, outbox_before_rej,
+            "rejected CommandBus write must commit ZERO outbox events in PG"
+        );
+
+        // Case 2: Wrapping PgCommandBus MUST invoke wrapper + commit strictly 1 outbox event!
+        // Reusing the SAME Idempotency-Key also verifies the rejected TX1 lease was cleanly released!
+        let wrap_calls = Arc::new(AtomicU64::new(0));
+        let wrap_state = Arc::new(ApiState::with_pg_components(
+            ApiConfig::default(),
+            Arc::clone(&bus_router),
+            Arc::clone(&bus_bucket),
+            Arc::new(CountingPgBusWrapper {
+                calls: Arc::clone(&wrap_calls),
+                inner: PgCommandBus::new_pre_admitted(
+                    Arc::clone(&bus_router),
+                    Arc::clone(&bus_bucket),
+                ),
+            }),
+            bus_query,
+            CancellationToken::new(),
+        ));
+        wrap_state.register_bearer_session(
+            "tok_bus_wrap",
+            BearerSession {
+                tenant_id: ten_c.clone(),
+                org_id: org_c.clone(),
+                actor_id: actor_c.clone(),
+                actor_kind: ActorKind::Human,
+                session_id: ses_c.clone(),
+                active_role_id: "role_chief_accountant".to_owned(),
+                policy_epoch: 1,
+                staff_epoch: 1,
+                visible_direction_ids: String::new(),
+                read_sensitive: false,
+            },
+        );
+        let wrap_listener = TokioTcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string())?;
+        let wrap_addr = wrap_listener.local_addr().map_err(|e| e.to_string())?;
+        tokio::spawn(async move {
+            let _ = axum::serve(wrap_listener, build_router(wrap_state)).await;
+        });
+
+        let (st_wrap, hdr_wrap, body_wrap) = send_http(
+            wrap_addr,
+            Method::POST,
+            "/api/v1/ledger/manual-operations",
+            vec![
+                ("Authorization", "Bearer tok_bus_wrap"),
+                ("Content-Type", "application/json"),
+                ("Idempotency-Key", "idem-e2e-bus-reject-001"),
+            ],
+            Some(br#"{"bookCode":"IFRS","memo":"must-be-rejected-by-bus"}"#.to_vec()),
+        )
+        .await?;
+        assert_eq!(
+            st_wrap,
+            StatusCode::CREATED,
+            "wrapped PgCommandBus retry after released rejection failed: {}",
+            String::from_utf8_lossy(&body_wrap)
+        );
+        assert!(header_val(&hdr_wrap, "x-wal-lsn").is_some());
+        assert_eq!(wrap_calls.load(Ordering::SeqCst), 1);
+
+        let outbox_after_wrap: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM public.sys_outbox WHERE org_id = $1")
+                .bind(org_c.as_str())
+                .fetch_one(&su_primary)
+                .await
+                .map_err(|e| e.to_string())?;
+        assert_eq!(
+            outbox_after_wrap,
+            outbox_before_rej + 1,
+            "wrapped PgCommandBus must commit strictly 1 outbox event in PG"
+        );
+    }
 
     // --- 3. Live HTTP Noisy Neighbor Shield: 20 slow Org A vs fast Org B on Shared Pod ---
     let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
@@ -1015,7 +1674,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     .await
     .map_err(|e| e.to_string())?;
     let rw_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.primary_dsn("aifina_runtime", "aifina_rt_pw"),
+        dsn: pg.odyssey_rw_dsn("aifina_runtime", "aifina_rt_pw"),
         profile: PoolProfile::HttpOltp,
         max_connections: 32,
         acquire_timeout_ms: 2_000,
@@ -1024,7 +1683,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     .await
     .map_err(|e| e.to_string())?;
     let ro_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.standby_dsn("aifina_runtime", "aifina_rt_pw"),
+        dsn: pg.odyssey_ro_dsn("aifina_runtime", "aifina_rt_pw"),
         profile: PoolProfile::ReadOnlyStandby,
         max_connections: 16,
         acquire_timeout_ms: 2_000,

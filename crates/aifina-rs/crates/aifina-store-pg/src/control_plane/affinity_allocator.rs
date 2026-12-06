@@ -430,12 +430,20 @@ pub async fn allocate_and_persist_placement(
     }
 
     let mut effective_req = req.clone();
-    if effective_req.existing_holding_pod_id.is_none() {
-        effective_req.existing_holding_pod_id = existing_holding_pod;
+    // Authoritative Control Plane holding placement always overrides any caller hint.
+    effective_req.existing_holding_pod_id = existing_holding_pod;
+    // Always start from the authoritative DB partner-pod list so a stale/partial client hint
+    // can NEVER narrow the partner's active pods and defeat the 2-pod Partner Affinity cap.
+    let mut merged_partner_pods = existing_partner_pods;
+    for hint_pod in &req.existing_partner_pod_ids {
+        let is_known_shared_pod = pods
+            .iter()
+            .any(|p| p.pod_id == *hint_pod && p.tier_kind == PodTierKind::SharedPod);
+        if is_known_shared_pod && !merged_partner_pods.contains(hint_pod) {
+            merged_partner_pods.push(hint_pod.clone());
+        }
     }
-    if effective_req.existing_partner_pod_ids.is_empty() {
-        effective_req.existing_partner_pod_ids = existing_partner_pods;
-    }
+    effective_req.existing_partner_pod_ids = merged_partner_pods;
 
     let decision = AffinityAllocator::plan_placement(&effective_req, &pods)?;
 
