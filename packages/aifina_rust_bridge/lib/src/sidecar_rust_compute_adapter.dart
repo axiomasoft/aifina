@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:aifina_ports/aifina_ports.dart';
 import 'package:aifina_rust_bridge/src/ffi_bindings.dart';
+import 'package:aifina_rust_bridge/src/rust_compute_config.dart';
 import 'package:axioma_contracts/axioma_contracts.dart';
 
 /// Transport configuration for connecting to `aifina-sidecar`.
@@ -15,7 +16,7 @@ sealed class SidecarTransport {
   const factory SidecarTransport.unixDomainSocket(String socketPath) =
       UnixDomainSocketTransport;
 
-  /// Loopback TCP transport (e.g. `127.0.0.1:8088`, with optional Bearer token for Windows On-Prem).
+  /// Loopback TCP transport (e.g. `127.0.0.1:8088`, with mandatory Bearer token for Windows On-Prem).
   const factory SidecarTransport.tcp({
     required String host,
     required int port,
@@ -32,7 +33,7 @@ final class UnixDomainSocketTransport extends SidecarTransport {
   final String socketPath;
 }
 
-/// Loopback TCP transport with optional Bearer token authentication.
+/// Loopback TCP transport with Bearer token authentication.
 final class LoopbackTcpTransport extends SidecarTransport {
   /// Creates a loopback TCP transport targeting `http://[host]:[port]`.
   const LoopbackTcpTransport({
@@ -47,21 +48,35 @@ final class LoopbackTcpTransport extends SidecarTransport {
   /// Bound TCP port.
   final int port;
 
-  /// Optional Bearer token sent in `Authorization: Bearer <token>`.
+  /// Bearer token sent in `Authorization: Bearer <token>`.
   final String? bearerToken;
 }
 
 /// Cloud & On-Prem HTTP/UDS adapter implementing [RustComputePort] over `aifina-sidecar` (`Axum 0.8`).
 ///
-/// Maps `x-aifina-status-code` and RFC 9457 responses through the exact same
-/// [mapAifinaStatusToFailure] taxonomy as `FfiRustComputeAdapter`.
+/// Guarantees (`ADR-002`, `M8`, `M9`, `M10`, `M11`, `M12`, `M16`):
+/// - All external JSON envelopes use strictly `Rfc8785Jcs`.
+/// - Binary operations (`unpack1cContainer`, `parseCalamineSheet`, `validateXmlXsd`,
+///   `queryArrowOlap`, `runWasmHook`, `renderTypstPdfA`) transmit raw binary bodies
+///   (`application/octet-stream` / `application/vnd.apache.arrow.stream`) up to `128 MiB`
+///   without 2x hex-JSON inflation.
+/// - [streamXlsxZip64] streams `application/x-ndjson` batches incrementally and yields raw
+///   ZIP64 `.xlsx` chunks as they arrive (never buffering the whole workbook in Dart or Rust).
+/// - Maps `x-aifina-status-code` and RFC 9457 responses through the exact same
+///   [mapAifinaStatusToFailure] taxonomy as `FfiRustComputeAdapter`.
 final class SidecarRustComputeAdapter implements RustComputePort {
-  /// Creates a sidecar adapter over [transport].
-  SidecarRustComputeAdapter({required this.transport})
-    : _client = _buildHttpClient(transport);
+  /// Creates a sidecar adapter over [transport] with optional [config].
+  SidecarRustComputeAdapter({
+    required this.transport,
+    this.config = const RustComputeAdapterConfig(),
+  }) : _client = _buildHttpClient(transport);
 
   /// Configured transport (UDS or authenticated loopback TCP).
   final SidecarTransport transport;
+
+  /// Adapter configuration (`.atcp` RAM templates, XSD catalogs, and GOST trust roots).
+  final RustComputeAdapterConfig config;
+
   final HttpClient _client;
 
   /// Closes underlying HTTP sockets.
@@ -75,20 +90,44 @@ final class SidecarRustComputeAdapter implements RustComputePort {
     return _decodeJsonObject(resp.body);
   }
 
+  /// Triggers the sidecar's atomic WASM `KillSwitch` (`POST /v1/wasm/kill-switch`, `M3`).
+  Future<void> triggerWasmKillSwitch() async {
+    final resp = await _postCanonicalJson(
+      '/v1/wasm/kill-switch',
+      const <String, Object?>{'action': 'trigger'},
+    );
+    if (resp.aifinaStatus != AifinaRsStatus.ok) {
+      throw _failureFromSidecar(resp);
+    }
+  }
+
+  /// Resets the sidecar's atomic WASM `KillSwitch` (`POST /v1/wasm/kill-switch`, `M3`).
+  Future<void> resetWasmKillSwitch() async {
+    final resp = await _postCanonicalJson(
+      '/v1/wasm/kill-switch',
+      const <String, Object?>{'action': 'reset'},
+    );
+    if (resp.aifinaStatus != AifinaRsStatus.ok) {
+      throw _failureFromSidecar(resp);
+    }
+  }
+
   @override
   Future<Result<RenderedPdfArtifact>> renderTypstPdfA(
     TypstRenderRequest request,
   ) async {
-    final payload = <String, Object?>{
-      'doc_id': 'doc-${request.templateId}',
-      'revision': 1,
-      'template_id': request.templateId,
+    final bundle = buildTypstBundlePayload(request, config);
+    final meta = <String, Object?>{
+      ...bundle,
       'inputs_jcs': request.payloadJcs,
       'pdfa_profile': request.hybridPdfA3u ? 3 : 2,
-      if (request.embeddedXmlBytes != null)
-        'embedded_xml_hex': encodeHex(request.embeddedXmlBytes!),
     };
-    final resp = await _postJson('/v1/render/typst-pdfa', payload);
+    final resp = await _postRawBinary(
+      '/v1/render/typst-pdfa',
+      contentType: 'application/octet-stream',
+      metaJcsBytes: encodeCanonicalJcsUtf8(meta),
+      bodyBytes: request.embeddedXmlBytes ?? Uint8List(0),
+    );
     if (resp.aifinaStatus != AifinaRsStatus.ok) {
       return Result.err(_failureFromSidecar(resp));
     }
@@ -107,26 +146,155 @@ final class SidecarRustComputeAdapter implements RustComputePort {
   Stream<Uint8List> streamXlsxZip64(
     XlsxStreamSpec spec,
     Stream<XlsxRowBatch> rows,
-  ) async* {
-    final batches = <String>[];
-    await for (final batch in rows) {
-      batches.add(utf8.decode(batch.ndjsonBytes));
+  ) {
+    final specBytes = encodeCanonicalJcsUtf8(<String, Object?>{
+      'headers': spec.headers,
+      'sheet_name': spec.sheetName,
+      'with_subtotal_row': spec.withSubtotalRow,
+    });
+
+    late final StreamController<Uint8List> controller;
+    HttpClientRequest? activeReq;
+    StreamSubscription<XlsxRowBatch>? rowsSub;
+    StreamSubscription<List<int>>? respSub;
+    var cancelled = false;
+
+    Future<void> cleanup() async {
+      cancelled = true;
+      await rowsSub?.cancel();
+      rowsSub = null;
+      await respSub?.cancel();
+      respSub = null;
+      try {
+        activeReq?.abort();
+      } catch (_) {
+        // Ignore already-closed request abort.
+      }
+      activeReq = null;
     }
-    final payload = <String, Object?>{
-      'spec': <String, Object?>{
-        'sheet_name': spec.sheetName,
-        'headers': spec.headers,
-        'with_subtotal_row': spec.withSubtotalRow,
+
+    controller = StreamController<Uint8List>(
+      onListen: () {
+        unawaited(() async {
+          try {
+            final req = await _client.postUrl(_uriFor('/v1/render/xlsx-stream'));
+            activeReq = req;
+            req.bufferOutput = false;
+            req.contentLength = -1;
+            req.headers.set(
+              HttpHeaders.contentTypeHeader,
+              'application/x-ndjson',
+            );
+            req.headers.set('x-aifina-meta-jcs-b64', base64Encode(specBytes));
+            _attachAuth(req);
+
+            // Start listening for streamed ZIP64 response chunks concurrently with upload!
+            final responseFuture = req.done.then((HttpClientResponse resp) async {
+              final statusHeader = resp.headers.value('x-aifina-status-code');
+              final parsedStatus = statusHeader != null
+                  ? int.tryParse(statusHeader) ??
+                        (resp.statusCode == 200 ? 0 : 255)
+                  : (resp.statusCode == 200 ? 0 : 255);
+
+              if (resp.statusCode != 200 || parsedStatus != AifinaRsStatus.ok) {
+                final errBody = await utf8.decodeStream(resp);
+                final failure = _failureFromSidecar(
+                  _SidecarResponse(
+                    httpStatus: resp.statusCode,
+                    aifinaStatus: parsedStatus,
+                    body: errBody,
+                  ),
+                );
+                if (!controller.isClosed) {
+                  controller.addError(failure);
+                  await controller.close();
+                }
+                return;
+              }
+
+              final respDone = Completer<void>();
+              respSub = resp.listen(
+                (List<int> chunk) {
+                  if (cancelled || controller.isClosed) {
+                    return;
+                  }
+                  if (chunk.isNotEmpty) {
+                    controller.add(Uint8List.fromList(chunk));
+                  }
+                },
+                onError: (Object err, StackTrace st) {
+                  if (!cancelled && !controller.isClosed) {
+                    controller.addError(err, st);
+                  }
+                  if (!respDone.isCompleted) {
+                    respDone.complete();
+                  }
+                },
+                onDone: () {
+                  if (!respDone.isCompleted) {
+                    respDone.complete();
+                  }
+                },
+                cancelOnError: true,
+              );
+              await respDone.future;
+              if (!controller.isClosed) {
+                await controller.close();
+              }
+            });
+
+            // Stream each NDJSON batch incrementally directly to the socket without buffering.
+            final uploadDone = Completer<void>();
+            rowsSub = rows.listen(
+              (XlsxRowBatch batch) {
+                if (cancelled) {
+                  return;
+                }
+                rowsSub?.pause();
+                unawaited(() async {
+                  try {
+                    req.add(batch.ndjsonBytes);
+                    await req.flush();
+                    if (!cancelled) {
+                      rowsSub?.resume();
+                    }
+                  } catch (err, st) {
+                    if (!uploadDone.isCompleted) {
+                      uploadDone.completeError(err, st);
+                    }
+                  }
+                }());
+              },
+              onError: (Object err, StackTrace st) {
+                if (!uploadDone.isCompleted) {
+                  uploadDone.completeError(err, st);
+                }
+              },
+              onDone: () {
+                if (!uploadDone.isCompleted) {
+                  uploadDone.complete();
+                }
+              },
+              cancelOnError: true,
+            );
+
+            await uploadDone.future;
+            if (!cancelled) {
+              await req.close();
+              await responseFuture;
+            }
+          } catch (err, st) {
+            if (!cancelled && !controller.isClosed) {
+              controller.addError(err, st);
+              await controller.close();
+            }
+          }
+        }());
       },
-      'batches_ndjson': batches,
-    };
-    final resp = await _postJson('/v1/render/xlsx-stream', payload);
-    if (resp.aifinaStatus != AifinaRsStatus.ok) {
-      throw _failureFromSidecar(resp);
-    }
-    final map = _decodeJsonObject(resp.body);
-    final bytes = decodeHex((map['xlsx_bytes_hex'] as String?) ?? '');
-    yield bytes;
+      onCancel: () => cleanup(),
+    );
+
+    return controller.stream;
   }
 
   /// Parses an `.xlsx`/`.xls`/`.ods` workbook into NDJSON rows via `POST /v1/xml/parse-calamine`.
@@ -134,13 +302,15 @@ final class SidecarRustComputeAdapter implements RustComputePort {
     Uint8List workbookBytes, {
     String parseOptionsJcs = '',
   }) async {
-    final opts = parseOptionsJcs.trim().isEmpty
-        ? const <String, Object?>{}
-        : _decodeJsonObject(parseOptionsJcs);
-    final resp = await _postJson('/v1/xml/parse-calamine', <String, Object?>{
-      'workbook_bytes_hex': encodeHex(workbookBytes),
-      if (opts.isNotEmpty) 'options': opts,
-    });
+    final optsMeta = parseOptionsJcs.trim().isEmpty
+        ? Uint8List(0)
+        : encodeCanonicalJcsUtf8(_decodeJsonObject(parseOptionsJcs));
+    final resp = await _postRawBinary(
+      '/v1/xml/parse-calamine',
+      contentType: 'application/octet-stream',
+      metaJcsBytes: optsMeta,
+      bodyBytes: workbookBytes,
+    );
     if (resp.aifinaStatus != AifinaRsStatus.ok) {
       return Result.err(_failureFromSidecar(resp));
     }
@@ -152,13 +322,13 @@ final class SidecarRustComputeAdapter implements RustComputePort {
   Future<Result<XmlXsdValidationReport>> validateXmlXsd(
     XmlXsdValidationRequest request,
   ) async {
-    final packHex = request.xsdSchemaId.trim().startsWith('{')
-        ? encodeHex(Uint8List.fromList(utf8.encode(request.xsdSchemaId)))
-        : '';
-    final resp = await _postJson('/v1/xml/validate-xsd', <String, Object?>{
-      'xml_bytes_hex': encodeHex(request.xmlBytes),
-      'xsd_catalog_pack_hex': packHex,
-    });
+    final envelopeBytes = buildXmlXsdValidationEnvelope(request, config);
+    final resp = await _postRawBinary(
+      '/v1/xml/validate-xsd',
+      contentType: 'application/octet-stream',
+      metaJcsBytes: envelopeBytes,
+      bodyBytes: request.xmlBytes,
+    );
     if (resp.aifinaStatus != AifinaRsStatus.ok) {
       return Result.err(_failureFromSidecar(resp));
     }
@@ -197,18 +367,23 @@ final class SidecarRustComputeAdapter implements RustComputePort {
       Unpack1cFormat.clientBankExchange103 => 'client_bank_exchange_103',
       Unpack1cFormat.xlsxCalamine => 'xlsx_calamine',
     };
-    final resp = await _postJson('/v1/xml/unpack-1c', <String, Object?>{
+    final metaBytes = encodeCanonicalJcsUtf8(<String, Object?>{
       'format': formatKey,
-      'container_bytes_hex': encodeHex(request.containerBytes),
       'max_expansion_ratio': request.maxExpansionRatio,
     });
+    final resp = await _postRawBinary(
+      '/v1/xml/unpack-1c',
+      contentType: 'application/octet-stream',
+      metaJcsBytes: metaBytes,
+      bodyBytes: request.containerBytes,
+    );
     if (resp.aifinaStatus != AifinaRsStatus.ok) {
       throw _failureFromSidecar(resp);
     }
     final map = _decodeJsonObject(resp.body);
     yield Unpacked1cRecordBatch(
       batchIndex: 0,
-      recordsJcs: (map['records_jcs'] as String?) ?? '{}',
+      recordsJcs: (map['records_jcs'] as String?) ?? '[]',
       recordCount: (map['record_count'] as int?) ?? 0,
       detectedEncoding: (map['detected_encoding'] as String?) ?? 'utf-8',
     );
@@ -219,33 +394,17 @@ final class SidecarRustComputeAdapter implements RustComputePort {
     CadesEnhanceRequest request,
   ) async {
     final targetProfile = request.upgradeToCadesA ? 2 : 1;
-    String contentHex;
-    Map<String, Object?> bundleObj;
-    final tspText = utf8
-        .decode(request.tspResponseBytes, allowMalformed: true)
-        .trim();
-    if (tspText.startsWith('{')) {
-      final parsed = _decodeJsonObject(tspText);
-      contentHex = (parsed['content_bytes_hex'] as String?) ?? '';
-      bundleObj =
-          (parsed['tsp_ocsp_bundle'] as Map<String, Object?>?) ?? parsed;
-    } else {
-      contentHex = '';
-      bundleObj = <String, Object?>{
-        'signature_tsp_der_hex': encodeHex(request.tspResponseBytes),
-        'ocsp_response_der_hex': encodeHex(request.ocspOrCrlBytes),
-        'chain_certs_der_hex': const <String>[],
-        'trusted_roots_der_hex': const <String>[],
-        'esc_tsp_der_hex': '',
-      };
-    }
+    final resolved = resolveCadesEnhanceInputs(request, config.cryptoConfig);
 
-    final resp = await _postJson('/v1/crypto/cades-enhance', <String, Object?>{
-      'content_bytes_hex': contentHex,
-      'cades_bes_der_hex': encodeHex(request.detachedCadesBesBytes),
-      'tsp_ocsp_bundle': bundleObj,
-      'target_profile': targetProfile,
-    });
+    final resp = await _postCanonicalJson(
+      '/v1/crypto/cades-enhance',
+      <String, Object?>{
+        'cades_bes_der_hex': encodeHex(request.detachedCadesBesBytes),
+        'content_bytes_hex': encodeHex(resolved.contentBytes),
+        'target_profile': targetProfile,
+        'tsp_ocsp_bundle': resolved.bundleObj,
+      },
+    );
     if (resp.aifinaStatus != AifinaRsStatus.ok) {
       return Result.err(_failureFromSidecar(resp));
     }
@@ -266,24 +425,17 @@ final class SidecarRustComputeAdapter implements RustComputePort {
   Future<Result<MchdCryptoVerdict>> validateMchd003(
     MchdValidationRequest request,
   ) async {
-    final tSigIso = formatEpochSecondsUtcIso(request.signingTimeEpochSeconds);
-    final revokedIso = request.revokedEffectiveAtEpochSeconds != null
-        ? formatEpochSecondsUtcIso(request.revokedEffectiveAtEpochSeconds!)
-        : null;
-    final resp = await _postJson('/v1/crypto/mchd-validate', <String, Object?>{
-      'mchd_xml_bytes_hex': encodeHex(request.mchdXmlBytes),
-      'mchd_detached_sig_der_hex': encodeHex(request.signatureBytes),
-      'trusted_roots_der_hex': const <String>[],
-      'signer_inn_fl': '',
-      'signer_snils': '',
-      't_precheck_utc_iso': tSigIso,
-      't_tsp_utc_iso': tSigIso,
-      'required_authority_code': '03',
-      'cprr_evidence': <String, Object?>{
-        'status': revokedIso == null ? 'ACTIVE' : 'REVOKED',
-        if (revokedIso != null) 'revoked_effective_at_utc_iso': revokedIso,
+    final payloadMap = resolveMchdValidationPayload(
+      request,
+      config.cryptoConfig,
+    );
+    final resp = await _postCanonicalJson(
+      '/v1/crypto/mchd-validate',
+      <String, Object?>{
+        ...payloadMap,
+        'mchd_xml_bytes_hex': encodeHex(request.mchdXmlBytes),
       },
-    });
+    );
     if (resp.aifinaStatus != AifinaRsStatus.ok) {
       return Result.err(_failureFromSidecar(resp));
     }
@@ -297,7 +449,8 @@ final class SidecarRustComputeAdapter implements RustComputePort {
     return Result.ok(
       MchdCryptoVerdict(
         status: status,
-        mchdGuid: (map['mchd_guid'] as String?) ?? '',
+        mchdGuid:
+            (map['guid_36'] as String?) ?? (map['mchd_guid'] as String?) ?? '',
         validFromEpochSeconds: (map['valid_from_unix'] as int?) ?? 0,
         validToEpochSeconds: (map['valid_to_unix'] as int?) ?? 0,
         reasonCode: (map['reason_code'] as String?) ?? rawVerdict,
@@ -323,16 +476,21 @@ final class SidecarRustComputeAdapter implements RustComputePort {
   Future<Result<WasmHookOutput>> runWasmHook(
     WasmHookInvocation invocation,
   ) async {
-    final maxMemMib = (invocation.memoryLimitBytes + (1024 * 1024 - 1)) ~/
-        (1024 * 1024);
-    final resp = await _postJson('/v1/wasm/run-hook', <String, Object?>{
-      'wasm_bytes_hex': encodeHex(invocation.wasmModuleBytes),
+    final maxMemMib =
+        (invocation.memoryLimitBytes + (1024 * 1024 - 1)) ~/ (1024 * 1024);
+    final metaBytes = encodeCanonicalJcsUtf8(<String, Object?>{
       'entrypoint_name': invocation.hookFunctionName,
       'input_jcs': invocation.prefetchSnapshotJcs,
       'max_fuel': invocation.fuelLimit,
       'max_memory_mib': maxMemMib,
       'timeout_ms': invocation.timeoutMillis,
     });
+    final resp = await _postRawBinary(
+      '/v1/wasm/run-hook',
+      contentType: 'application/octet-stream',
+      metaJcsBytes: metaBytes,
+      bodyBytes: invocation.wasmModuleBytes,
+    );
     if (resp.aifinaStatus != AifinaRsStatus.ok) {
       return Result.err(_failureFromSidecar(resp));
     }
@@ -351,10 +509,12 @@ final class SidecarRustComputeAdapter implements RustComputePort {
     ArrowOlapQueryRequest request,
   ) async {
     final sw = Stopwatch()..start();
-    final resp = await _postJson('/v1/olap/query-arrow', <String, Object?>{
-      'plan_jcs': request.compiledPlanJcs,
-      'arrow_ipc_bytes_hex': encodeHex(request.arrowInputStreamBytes),
-    });
+    final resp = await _postRawBinary(
+      '/v1/olap/query-arrow',
+      contentType: 'application/vnd.apache.arrow.stream',
+      metaJcsBytes: Uint8List.fromList(utf8.encode(request.compiledPlanJcs)),
+      bodyBytes: request.arrowInputStreamBytes,
+    );
     if (resp.aifinaStatus != AifinaRsStatus.ok) {
       return Result.err(_failureFromSidecar(resp));
     }
@@ -400,16 +560,45 @@ final class SidecarRustComputeAdapter implements RustComputePort {
     );
   }
 
-  Future<_SidecarResponse> _postJson(
+  Future<_SidecarResponse> _postCanonicalJson(
     String path,
     Map<String, Object?> payload,
   ) async {
     final req = await _client.postUrl(_uriFor(path));
     req.headers.contentType = ContentType.json;
     _attachAuth(req);
-    final encoded = utf8.encode(jsonEncode(payload));
+    final encoded = encodeCanonicalJcsUtf8(payload);
     req.contentLength = encoded.length;
     req.add(encoded);
+    final resp = await req.close();
+    final body = await utf8.decodeStream(resp);
+    final statusHeader = resp.headers.value('x-aifina-status-code');
+    final parsedStatus = statusHeader != null
+        ? int.tryParse(statusHeader) ?? (resp.statusCode == 200 ? 0 : 255)
+        : (resp.statusCode == 200 ? 0 : 255);
+    return _SidecarResponse(
+      httpStatus: resp.statusCode,
+      aifinaStatus: parsedStatus,
+      body: body,
+    );
+  }
+
+  Future<_SidecarResponse> _postRawBinary(
+    String path, {
+    required String contentType,
+    required Uint8List metaJcsBytes,
+    required Uint8List bodyBytes,
+  }) async {
+    final req = await _client.postUrl(_uriFor(path));
+    req.headers.set(HttpHeaders.contentTypeHeader, contentType);
+    if (metaJcsBytes.isNotEmpty) {
+      req.headers.set('x-aifina-meta-jcs-b64', base64Encode(metaJcsBytes));
+    }
+    _attachAuth(req);
+    req.contentLength = bodyBytes.length;
+    if (bodyBytes.isNotEmpty) {
+      req.add(bodyBytes);
+    }
     final resp = await req.close();
     final body = await utf8.decodeStream(resp);
     final statusHeader = resp.headers.value('x-aifina-status-code');
@@ -426,14 +615,13 @@ final class SidecarRustComputeAdapter implements RustComputePort {
   static HttpClient _buildHttpClient(SidecarTransport transport) {
     final client = HttpClient();
     if (transport case UnixDomainSocketTransport(:final socketPath)) {
-      client.connectionFactory =
-          (Uri uri, String? proxyHost, int? proxyPort) {
-            final address = InternetAddress(
-              socketPath,
-              type: InternetAddressType.unix,
-            );
-            return Socket.startConnect(address, 0);
-          };
+      client.connectionFactory = (Uri uri, String? proxyHost, int? proxyPort) {
+        final address = InternetAddress(
+          socketPath,
+          type: InternetAddressType.unix,
+        );
+        return Socket.startConnect(address, 0);
+      };
     }
     return client;
   }
@@ -463,7 +651,7 @@ Map<String, Object?> _decodeJsonObject(String raw) {
 }
 
 Failure _failureFromSidecar(_SidecarResponse resp) {
-  String message = 'aifina-sidecar failed with status ${resp.aifinaStatus}';
+  var message = 'aifina-sidecar failed with status ${resp.aifinaStatus}';
   String? timeoutOutcome;
   try {
     final map = _decodeJsonObject(resp.body);

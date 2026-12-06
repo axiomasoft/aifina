@@ -1,12 +1,20 @@
-//! Axum 0.8 compute routes and `CatchPanicLayer` RFC 9457 panic handler (`aifina-sidecar`).
+//! Axum 0.8 + HTTP/2 compute routes and `CatchPanicLayer` RFC 9457 panic handler (`aifina-sidecar`).
 //!
-//! Parity Guarantee (`ADR-002`, P1.4 §4.4):
-//! Every route invokes the exact same pure library crates (`aifina-render`, `aifina-xml-xsd`,
-//! `aifina-crypto-gost`, `aifina-wasm-host`, `aifina-olap`) as `aifina-ffi` and emits identical
-//! `AifinaRsStatus` codes in `x-aifina-status-code` and RFC 9457 JSON error bodies.
+//! Security & Parity Guarantees (`ADR-002`, P1.4):
+//! - Fail-closed readiness gate: if `StartupPreflight.ready == false`, ALL `/v1/*` routes return
+//!   HTTP `503` and refuse to process requests.
+//! - Untrusted `.xlsx`, `.afmig`, 1C containers, and XML payloads are ALWAYS parsed inside an
+//!   OS-isolated subprocess (`bwrap --unshare-net --tmpfs /run` on Linux, `sandbox-exec` on macOS,
+//!   verified JobObject runner on Windows) — NEVER in-process inside Axum!
+//! - Supports streaming `POST /v1/render/xlsx-stream` (`application/x-ndjson` -> raw streaming
+//!   ZIP64 `.xlsx` response with `O(1)` memory and automatic `abort()` on early disconnect).
+//! - Supports raw binary uploads up to `128 MiB` (`132 MiB` body cap) via `application/octet-stream`
+//!   and `application/vnd.apache.arrow.stream` with base64-encoded RFC 8785 JCS metadata header
+//!   `x-aifina-meta-jcs-b64` (zero 2x hex-JSON inflation).
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use aifina_crypto_gost::{
@@ -15,42 +23,81 @@ use aifina_crypto_gost::{
 };
 use aifina_olap::execute_olap_query;
 use aifina_render::{
-    AifinaRsXlsxWriter, DocKind, EmbeddedXmlAttachment, PdfaProfile, RenderTypstPdfaRequest,
-    StampMode, TypstTemplateBundle, WorkbookSpec, compile_pdfa,
+    AifinaRsXlsxWriter, DocKind, EmbeddedXmlAttachment, MAX_BATCH_BYTES, MAX_BATCH_ROWS,
+    PdfaProfile, RenderTypstPdfaRequest, StampMode, TypstTemplateBundle, WorkbookSpec,
+    compile_pdfa,
 };
-use aifina_wasm_host::run_wasm_hook;
-use aifina_xml_xsd::{
-    AfmigUnpackPolicy, CalamineParseOptions, XsdCatalogPack, XsdValidationOptions,
-    inspect_enterprise_data_xml, parse_calamine_to_ndjson, parse_client_bank_1c,
-    unpack_afmig_bytes, validate_xml_xsd_with_report,
-};
+use aifina_wasm_host::{KillSwitch, WasmHookSandbox, WasmSandboxLimits, global_kill_switch};
+use aifina_xml_xsd::CalamineParseOptions;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use tokio::sync::mpsc;
 use tower_http::catch_panic::CatchPanicLayer;
 
-use crate::bwrap_runner::{StartupPreflightReport, run_startup_preflight};
+use crate::bwrap_runner::{
+    StartupPreflightReport, resolve_worker_binary, run_isolated_parser_worker,
+    run_startup_preflight_with_worker,
+};
 
 /// Canonical header carrying the exact `AifinaRsStatus` (`int32`) for 1:1 FFI parity.
 pub const AIFINA_STATUS_HEADER: &str = "x-aifina-status-code";
+/// Diagnostic header reporting the active OS parser sandbox mode (e.g. `linux-bwrap`).
+pub const AIFINA_SANDBOX_MODE_HEADER: &str = "x-aifina-sandbox-mode";
+/// Header carrying base64-encoded RFC 8785 JCS metadata for raw binary requests (`<= 128 MiB`).
+pub const AIFINA_META_JCS_B64_HEADER: &str = "x-aifina-meta-jcs-b64";
+/// Header carrying raw UTF-8 RFC 8785 JCS `WorkbookSpec` for streaming `application/x-ndjson` XLSX.
+pub const AIFINA_XLSX_SPEC_HEADER: &str = "x-aifina-xlsx-spec";
 
 const AIFINA_RS_OK: i32 = 0;
 const AIFINA_RS_ERR_INVALID_JCS_INPUT: i32 = 3;
+const AIFINA_RS_ERR_STORAGE_IO: i32 = 13;
 const AIFINA_RS_ERR_MCHD_003_VALIDATION_FAILED: i32 = 42;
 const AIFINA_RS_ERR_PANIC_CAUGHT: i32 = 255;
 
+/// Body ceiling (`132 MiB`) accommodating full `128 MiB` raw binary `.afmig` payloads + framing.
+const MAX_SIDECAR_BODY_BYTES: usize = 132 * 1024 * 1024;
+
 /// Shared stateless sidecar application state.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SidecarState {
     /// Cached `StartupPreflightReport` computed at sidecar startup.
     pub preflight: Arc<StartupPreflightReport>,
-    /// Optional Bearer auth token enforced on loopback TCP (`Windows On-Prem`).
+    /// Optional Bearer auth token enforced on loopback TCP (`Windows On-Prem`) or whenever configured.
     pub bearer_token: Option<Arc<String>>,
+    /// When `true` (always enforced by `serve_tcp`), requests without a valid Bearer token fail closed.
+    pub require_bearer_auth: bool,
+    /// Path to `aifina-sidecar` binary used for isolated `--sandbox-worker` subprocess execution.
+    pub worker_bin: Option<Arc<PathBuf>>,
+    /// Shared per-store-isolated `WasmHookSandbox` engine.
+    pub wasm_sandbox: Arc<WasmHookSandbox>,
+    /// External atomic `KillSwitch` (`ADR-070`) wired into `/v1/wasm/run-hook`.
+    pub wasm_kill_switch: KillSwitch,
+}
+
+impl std::fmt::Debug for SidecarState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SidecarState")
+            .field("preflight", &self.preflight)
+            .field("has_bearer_token", &self.bearer_token.is_some())
+            .field("require_bearer_auth", &self.require_bearer_auth)
+            .field("worker_bin", &self.worker_bin)
+            .field(
+                "wasm_kill_switch_triggered",
+                &self.wasm_kill_switch.is_triggered(),
+            )
+            .finish()
+    }
 }
 
 impl Default for SidecarState {
@@ -60,17 +107,63 @@ impl Default for SidecarState {
 }
 
 impl SidecarState {
-    /// Builds sidecar state by running `StartupPreflight`.
+    /// Builds sidecar state by running live `StartupPreflight`.
     #[must_use]
     pub fn new(bearer_token: Option<String>) -> Self {
+        Self::new_with_worker_bin(bearer_token, resolve_worker_binary())
+    }
+
+    /// Builds sidecar state with an explicit isolated `--sandbox-worker` binary path.
+    #[must_use]
+    pub fn new_with_worker_bin(bearer_token: Option<String>, worker_bin: Option<PathBuf>) -> Self {
+        let preflight = run_startup_preflight_with_worker(worker_bin.as_deref());
+        let cleaned_token = bearer_token.filter(|t| !t.trim().is_empty());
+        let require_auth = cleaned_token.is_some();
+        let wasm_sandbox = WasmHookSandbox::new().unwrap_or_else(|_| {
+            // Fallback unreachable when preflight ran; preflight.wasm_sandbox_ok already recorded false.
+            #[allow(clippy::expect_used)]
+            WasmHookSandbox::new().expect("wasmtime engine initialization")
+        });
         Self {
-            preflight: Arc::new(run_startup_preflight()),
-            bearer_token: bearer_token.map(Arc::new),
+            preflight: Arc::new(preflight),
+            bearer_token: cleaned_token.map(Arc::new),
+            require_bearer_auth: require_auth,
+            worker_bin: worker_bin.map(Arc::new),
+            wasm_sandbox: Arc::new(wasm_sandbox),
+            wasm_kill_switch: KillSwitch::new(),
         }
+    }
+
+    /// Constructs state with an explicit `StartupPreflightReport` (for fail-closed negative tests).
+    #[must_use]
+    pub fn with_preflight(
+        bearer_token: Option<String>,
+        preflight: StartupPreflightReport,
+        worker_bin: Option<PathBuf>,
+    ) -> Self {
+        let cleaned_token = bearer_token.filter(|t| !t.trim().is_empty());
+        let require_auth = cleaned_token.is_some();
+        #[allow(clippy::expect_used)]
+        let wasm_sandbox = WasmHookSandbox::new().expect("wasmtime engine initialization");
+        Self {
+            preflight: Arc::new(preflight),
+            bearer_token: cleaned_token.map(Arc::new),
+            require_bearer_auth: require_auth,
+            worker_bin: worker_bin.map(Arc::new),
+            wasm_sandbox: Arc::new(wasm_sandbox),
+            wasm_kill_switch: KillSwitch::new(),
+        }
+    }
+
+    /// Returns a handle to this sidecar's active WASM `KillSwitch` (`ADR-070`).
+    #[must_use]
+    pub fn kill_switch(&self) -> KillSwitch {
+        self.wasm_kill_switch.clone()
     }
 }
 
-/// Builds the complete Axum 0.8 `Router` with `CatchPanicLayer` -> RFC 9457 (`status_code = 255`).
+/// Builds the complete Axum 0.8 `Router` with fail-closed preflight guard, Bearer auth,
+/// `132 MiB` body cap, and `CatchPanicLayer` -> RFC 9457 (`status_code = 255`).
 pub fn build_router(state: SidecarState) -> Router {
     build_router_with_routes(state, Router::new())
 }
@@ -88,10 +181,15 @@ pub fn build_router_with_routes(state: SidecarState, extra: Router<SidecarState>
         .route("/v1/crypto/cades-enhance", post(handle_cades_enhance))
         .route("/v1/crypto/mchd-validate", post(handle_mchd_validate))
         .route("/v1/wasm/run-hook", post(handle_wasm_run_hook))
+        .route("/v1/wasm/kill-switch", post(handle_wasm_kill_switch))
         .route("/v1/olap/query-arrow", post(handle_olap_query_arrow))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
-            enforce_optional_bearer_auth,
+            enforce_sandbox_readiness,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            enforce_bearer_auth,
         ));
 
     Router::new()
@@ -99,32 +197,76 @@ pub fn build_router_with_routes(state: SidecarState, extra: Router<SidecarState>
         .route("/readyz", get(readyz))
         .merge(api_routes)
         .merge(extra)
-        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(MAX_SIDECAR_BODY_BYTES))
         .layer(CatchPanicLayer::custom(handle_caught_panic))
         .with_state(state)
 }
 
-async fn enforce_optional_bearer_auth(
+async fn enforce_bearer_auth(
     State(state): State<SidecarState>,
     req: Request,
     next: Next,
 ) -> Response {
-    if let Some(ref expected) = state.bearer_token {
-        let provided = req
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "));
-        if provided != Some(expected.as_str()) {
+    if state.require_bearer_auth || state.bearer_token.is_some() {
+        let Some(ref expected) = state.bearer_token else {
             return error_problem_response(
                 StatusCode::UNAUTHORIZED,
                 AIFINA_RS_ERR_INVALID_JCS_INPUT,
                 "urn:aifina:error:unauthorized",
                 "Unauthorized",
-                "missing or invalid Bearer token for authenticated loopback sidecar",
+                "sidecar requires a configured non-empty Bearer token",
+                None,
+            );
+        };
+        if expected.trim().is_empty() {
+            return error_problem_response(
+                StatusCode::UNAUTHORIZED,
+                AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                "urn:aifina:error:unauthorized",
+                "Unauthorized",
+                "sidecar Bearer token is empty",
                 None,
             );
         }
+        let provided = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "));
+        let authorized = provided.is_some_and(|tok| {
+            tok.len() == expected.len() && bool::from(tok.as_bytes().ct_eq(expected.as_bytes()))
+        });
+        if !authorized {
+            return error_problem_response(
+                StatusCode::UNAUTHORIZED,
+                AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                "urn:aifina:error:unauthorized",
+                "Unauthorized",
+                "missing or invalid Bearer token for authenticated sidecar",
+                None,
+            );
+        }
+    }
+    next.run(req).await
+}
+
+async fn enforce_sandbox_readiness(
+    State(state): State<SidecarState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if !state.preflight.ready {
+        return error_problem_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            AIFINA_RS_ERR_STORAGE_IO,
+            "urn:aifina:error:sandbox-unavailable",
+            "Sandbox Preflight Not Ready",
+            &format!(
+                "refusing compute request because OS/WASM sandbox preflight failed closed: {}",
+                state.preflight.diagnostic
+            ),
+            None,
+        );
     }
     next.run(req).await
 }
@@ -202,6 +344,43 @@ fn http_status_for_aifina_code(code: i32) -> StatusCode {
     }
 }
 
+fn is_raw_binary_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            let lower = ct.to_ascii_lowercase();
+            lower.starts_with("application/octet-stream")
+                || lower.starts_with("application/vnd.apache.arrow.stream")
+                || lower.starts_with("application/x-ndjson")
+        })
+}
+
+fn decode_meta_header_jcs(headers: &HeaderMap) -> Result<Vec<u8>, String> {
+    if let Some(b64) = headers
+        .get(AIFINA_META_JCS_B64_HEADER)
+        .and_then(|v| v.to_str().ok())
+    {
+        return BASE64_STANDARD
+            .decode(b64.trim())
+            .map_err(|e| format!("invalid base64 in {AIFINA_META_JCS_B64_HEADER}: {e}"));
+    }
+    if let Some(raw_spec) = headers
+        .get(AIFINA_XLSX_SPEC_HEADER)
+        .and_then(|v| v.to_str().ok())
+    {
+        return Ok(raw_spec.as_bytes().to_vec());
+    }
+    Ok(Vec::new())
+}
+
+fn attach_sandbox_mode_header(resp: &mut Response, mode: &str) {
+    if let Ok(val) = HeaderValue::from_str(mode) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(AIFINA_SANDBOX_MODE_HEADER), val);
+    }
+}
+
 async fn healthz() -> Response {
     ok_json_response(&serde_json::json!({
         "service": "aifina-sidecar",
@@ -226,7 +405,7 @@ async fn readyz(State(state): State<SidecarState>) -> Response {
 }
 
 // ============================================================================
-// 1. POST /v1/render/typst-pdfa
+// 1. POST /v1/render/typst-pdfa (JSON or raw binary embedded XML + meta header)
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
@@ -267,14 +446,53 @@ const fn default_pdfa_profile() -> u8 {
     2
 }
 
-fn synthesize_builtin_typst_template(template_id: &str) -> String {
-    let safe_id = template_id.replace('\\', "\\\\").replace('"', "\\\"");
-    format!(
-        "#set page(paper: \"a4\", margin: 18mm)\n#set text(font: \"Liberation Sans\", size: 10pt)\n= AiFina Form: {safe_id}\n#for (k, v) in sys.inputs.pairs() [\n  *#k*: #v \\\n]\n"
-    )
-}
+async fn handle_render_typst_pdfa(headers: HeaderMap, body: Bytes) -> Response {
+    let (req, raw_embedded_xml) = if is_raw_binary_content_type(&headers) {
+        let meta = match decode_meta_header_jcs(&headers) {
+            Ok(m) => m,
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid meta header",
+                    &e,
+                    None,
+                );
+            }
+        };
+        let parsed: SidecarRenderTypstRequest = match serde_json::from_slice(&meta) {
+            Ok(r) => r,
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid Typst meta JCS",
+                    &e.to_string(),
+                    None,
+                );
+            }
+        };
+        let xml_opt = (!body.is_empty()).then(|| body.to_vec());
+        (parsed, xml_opt)
+    } else {
+        let parsed: SidecarRenderTypstRequest = match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid Typst JSON request",
+                    &e.to_string(),
+                    None,
+                );
+            }
+        };
+        (parsed, None)
+    };
 
-async fn handle_render_typst_pdfa(Json(req): Json<SidecarRenderTypstRequest>) -> Response {
     let profile = match PdfaProfile::from_ffi_u8(req.pdfa_profile) {
         Ok(p) => p,
         Err(_) => {
@@ -289,39 +507,35 @@ async fn handle_render_typst_pdfa(Json(req): Json<SidecarRenderTypstRequest>) ->
         }
     };
 
-    let main_typ = if let Some(m) = req.main_typ {
-        m
-    } else if let Some(tid) = req.template_id.as_deref() {
-        if tid.trim().is_empty() {
-            return error_problem_response(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                aifina_render::AIFINA_RS_ERR_TYPST_COMPILE_FAILED,
-                "urn:aifina:error:typst-compile",
-                "Typst compile failed",
-                "template_id must be non-empty",
-                None,
-            );
-        }
-        if tid.contains("@preview") || tid.contains("..") {
-            return error_problem_response(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                aifina_render::AIFINA_RS_ERR_TYPST_COMPILE_FAILED,
-                "urn:aifina:error:typst-sandbox",
-                "Typst sandbox violation",
-                &format!("forbidden sandbox template_id '{tid}'"),
-                None,
-            );
-        }
-        synthesize_builtin_typst_template(tid)
-    } else {
+    if let Some(tid) = req.template_id.as_deref()
+        && (tid.contains("@preview") || tid.contains(".."))
+    {
         return error_problem_response(
             StatusCode::UNPROCESSABLE_ENTITY,
-            AIFINA_RS_ERR_INVALID_JCS_INPUT,
-            "urn:aifina:error:invalid-input",
-            "Invalid input",
-            "either main_typ or template_id is required",
+            aifina_render::AIFINA_RS_ERR_TYPST_COMPILE_FAILED,
+            "urn:aifina:error:typst-sandbox",
+            "Typst sandbox violation",
+            &format!("forbidden sandbox template_id '{tid}'"),
             None,
         );
+    }
+
+    // M10: Never fabricate a synthetic fallback template! Explicit `.atcp` `main_typ` is mandatory.
+    let main_typ = match req.main_typ {
+        Some(m) if !m.trim().is_empty() => m,
+        _ => {
+            let tid = req.template_id.as_deref().unwrap_or("<missing>");
+            return error_problem_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                aifina_render::AIFINA_RS_ERR_TYPST_COMPILE_FAILED,
+                "urn:aifina:error:typst-template-missing",
+                "Typst template missing",
+                &format!(
+                    "template '{tid}' not found in .atcp template bundle: explicit main_typ source is required (synthetic fallback templates are forbidden)"
+                ),
+                None,
+            );
+        }
     };
 
     let mut virtual_files = BTreeMap::new();
@@ -343,26 +557,34 @@ async fn handle_render_typst_pdfa(Json(req): Json<SidecarRenderTypstRequest>) ->
         }
     }
 
-    let embedded_xml = match req.embedded_xml_hex {
-        Some(h) if !h.is_empty() => match hex::decode(&h) {
-            Ok(bytes) => Some(EmbeddedXmlAttachment {
-                filename: req
-                    .embedded_xml_filename
-                    .unwrap_or_else(|| "ON_NSCHFDOPPR_5_03.xml".to_owned()),
-                bytes,
-            }),
-            Err(_) => {
-                return error_problem_response(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
-                    "urn:aifina:error:invalid-input",
-                    "Invalid hex",
-                    "invalid hex in embedded_xml_hex",
-                    None,
-                );
-            }
-        },
-        _ => None,
+    let xml_filename = req
+        .embedded_xml_filename
+        .unwrap_or_else(|| "ON_NSCHFDOPPR_5_03.xml".to_owned());
+    let embedded_xml = if let Some(raw_bytes) = raw_embedded_xml {
+        Some(EmbeddedXmlAttachment {
+            filename: xml_filename,
+            bytes: raw_bytes,
+        })
+    } else {
+        match req.embedded_xml_hex {
+            Some(h) if !h.is_empty() => match hex::decode(&h) {
+                Ok(bytes) => Some(EmbeddedXmlAttachment {
+                    filename: xml_filename,
+                    bytes,
+                }),
+                Err(_) => {
+                    return error_problem_response(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                        "urn:aifina:error:invalid-input",
+                        "Invalid hex",
+                        "invalid hex in embedded_xml_hex",
+                        None,
+                    );
+                }
+            },
+            _ => None,
+        }
     };
 
     let render_req = RenderTypstPdfaRequest {
@@ -408,7 +630,7 @@ async fn handle_render_typst_pdfa(Json(req): Json<SidecarRenderTypstRequest>) ->
 }
 
 // ============================================================================
-// 2. POST /v1/render/xlsx-stream
+// 2. POST /v1/render/xlsx-stream (True O(1) Streaming NDJSON -> ZIP64 XLSX, M12)
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
@@ -417,8 +639,56 @@ struct SidecarXlsxStreamRequest {
     batches_ndjson: Vec<String>,
 }
 
-async fn handle_render_xlsx_stream(Json(req): Json<SidecarXlsxStreamRequest>) -> Response {
-    let spec_bytes = match serde_jcs::to_string(&req.spec) {
+struct XlsxWriterAbortGuard(Option<AifinaRsXlsxWriter>);
+
+impl Drop for XlsxWriterAbortGuard {
+    fn drop(&mut self) {
+        if let Some(writer) = self.0.take() {
+            writer.abort();
+        }
+    }
+}
+
+async fn handle_render_xlsx_stream(req: Request) -> Response {
+    let is_streaming_ndjson = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/x-ndjson"));
+
+    if is_streaming_ndjson {
+        return handle_render_xlsx_stream_ndjson(req).await;
+    }
+
+    // Legacy JSON body mode (bounded small payloads).
+    let body_bytes = match axum::body::to_bytes(req.into_body(), MAX_SIDECAR_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(err) => {
+            return error_problem_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                "urn:aifina:error:body-limit",
+                "Body read failed",
+                &err.to_string(),
+                None,
+            );
+        }
+    };
+    let parsed: SidecarXlsxStreamRequest = match serde_json::from_slice(&body_bytes) {
+        Ok(r) => r,
+        Err(err) => {
+            return error_problem_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                "urn:aifina:error:invalid-input",
+                "Invalid XLSX JSON request",
+                &err.to_string(),
+                None,
+            );
+        }
+    };
+
+    let spec_bytes = match serde_jcs::to_string(&parsed.spec) {
         Ok(s) => s.into_bytes(),
         Err(err) => {
             return error_problem_response(
@@ -447,7 +717,7 @@ async fn handle_render_xlsx_stream(Json(req): Json<SidecarXlsxStreamRequest>) ->
         }
     };
 
-    for batch in &req.batches_ndjson {
+    for batch in &parsed.batches_ndjson {
         match writer.push_batch(batch.as_bytes()) {
             Ok(mut chunk) => archive.append(&mut chunk),
             Err(err) => {
@@ -489,8 +759,184 @@ async fn handle_render_xlsx_stream(Json(req): Json<SidecarXlsxStreamRequest>) ->
     }
 }
 
+async fn handle_render_xlsx_stream_ndjson(req: Request) -> Response {
+    let spec_bytes = match decode_meta_header_jcs(req.headers()) {
+        Ok(b) if !b.is_empty() => b,
+        Ok(_) => {
+            return error_problem_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                "urn:aifina:error:invalid-input",
+                "Missing workbook spec header",
+                "streaming XLSX requires x-aifina-meta-jcs-b64 or x-aifina-xlsx-spec header",
+                None,
+            );
+        }
+        Err(e) => {
+            return error_problem_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                "urn:aifina:error:invalid-input",
+                "Invalid workbook spec header",
+                &e,
+                None,
+            );
+        }
+    };
+
+    let (writer, initial_chunk) = match AifinaRsXlsxWriter::begin(&spec_bytes, None) {
+        Ok(pair) => pair,
+        Err(err) => {
+            let code = err.ffi_status_code();
+            return error_problem_response(
+                http_status_for_aifina_code(code),
+                code,
+                "urn:aifina:error:xlsx-stream",
+                "XLSX Begin Failed",
+                &err.to_string(),
+                None,
+            );
+        }
+    };
+
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let mut in_stream = req.into_body().into_data_stream();
+
+    tokio::spawn(async move {
+        let mut guard = XlsxWriterAbortGuard(Some(writer));
+        if !initial_chunk.is_empty() && tx.send(Ok(Bytes::from(initial_chunk))).await.is_err() {
+            return;
+        }
+
+        let mut pending_batch = Vec::<u8>::with_capacity(64 * 1024);
+        let mut pending_rows = 0usize;
+        let mut line_carry = Vec::<u8>::new();
+
+        while let Some(chunk_res) = in_stream.next().await {
+            let chunk = match chunk_res {
+                Ok(c) => c,
+                Err(err) => {
+                    let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
+                    return;
+                }
+            };
+
+            line_carry.extend_from_slice(&chunk);
+            let mut cursor = 0usize;
+            while let Some(nl_rel) = line_carry[cursor..].iter().position(|&b| b == b'\n') {
+                let line_end = cursor + nl_rel + 1;
+                let line = &line_carry[cursor..line_end];
+                cursor = line_end;
+
+                if line.iter().all(u8::is_ascii_whitespace) {
+                    continue;
+                }
+
+                // Flush current bounded batch if adding this line would exceed limits.
+                if !pending_batch.is_empty()
+                    && (pending_rows >= MAX_BATCH_ROWS
+                        || pending_batch.len() + line.len() > MAX_BATCH_BYTES)
+                {
+                    if let Some(ref mut w) = guard.0 {
+                        match w.push_batch(&pending_batch) {
+                            Ok(zip_chunk) => {
+                                pending_batch.clear();
+                                pending_rows = 0;
+                                if !zip_chunk.is_empty()
+                                    && tx.send(Ok(Bytes::from(zip_chunk))).await.is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            Err(err) => {
+                                let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
+                                return;
+                            }
+                        }
+                    }
+                }
+                pending_batch.extend_from_slice(line);
+                pending_rows += 1;
+            }
+            if cursor > 0 {
+                line_carry.drain(..cursor);
+            }
+        }
+
+        // Flush any trailing line without final newline.
+        if !line_carry.iter().all(u8::is_ascii_whitespace) {
+            if !pending_batch.is_empty()
+                && (pending_rows >= MAX_BATCH_ROWS
+                    || pending_batch.len() + line_carry.len() > MAX_BATCH_BYTES)
+            {
+                if let Some(ref mut w) = guard.0 {
+                    match w.push_batch(&pending_batch) {
+                        Ok(zip_chunk) => {
+                            pending_batch.clear();
+                            if !zip_chunk.is_empty()
+                                && tx.send(Ok(Bytes::from(zip_chunk))).await.is_err()
+                            {
+                                return;
+                            }
+                        }
+                        Err(err) => {
+                            let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
+                            return;
+                        }
+                    }
+                }
+            }
+            pending_batch.extend_from_slice(&line_carry);
+        }
+
+        if !pending_batch.is_empty()
+            && let Some(ref mut w) = guard.0
+        {
+            match w.push_batch(&pending_batch) {
+                Ok(zip_chunk) => {
+                    if !zip_chunk.is_empty() && tx.send(Ok(Bytes::from(zip_chunk))).await.is_err() {
+                        return;
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
+                    return;
+                }
+            }
+        }
+
+        if let Some(w) = guard.0.take() {
+            match w.finish() {
+                Ok((tail, _stats)) => {
+                    if !tail.is_empty() {
+                        let _ = tx.send(Ok(Bytes::from(tail))).await;
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
+                }
+            }
+        }
+    });
+
+    let out_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    let mut resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        .header(AIFINA_STATUS_HEADER, AIFINA_RS_OK.to_string())
+        .body(Body::from_stream(out_stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    let _ = resp.headers_mut();
+    resp
+}
+
 // ============================================================================
-// 3. POST /v1/xml/parse-calamine (& /v1/render/calamine-parse)
+// 3. POST /v1/xml/parse-calamine (ALWAYS isolated in OS sandbox worker, B1)
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
@@ -500,40 +946,110 @@ struct SidecarCalamineRequest {
     options: CalamineParseOptions,
 }
 
-async fn handle_parse_calamine(Json(req): Json<SidecarCalamineRequest>) -> Response {
-    let wb = match hex::decode(&req.workbook_bytes_hex) {
-        Ok(b) => b,
-        Err(_) => {
-            return error_problem_response(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                AIFINA_RS_ERR_INVALID_JCS_INPUT,
-                "urn:aifina:error:invalid-input",
-                "Invalid hex",
-                "invalid hex in workbook_bytes_hex",
-                None,
-            );
-        }
+async fn handle_parse_calamine(
+    State(state): State<SidecarState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (meta_jcs, wb) = if is_raw_binary_content_type(&headers) {
+        let meta = match decode_meta_header_jcs(&headers) {
+            Ok(m) => m,
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid meta header",
+                    &e,
+                    None,
+                );
+            }
+        };
+        (meta, body.to_vec())
+    } else {
+        let req: SidecarCalamineRequest = match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(err) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid JSON",
+                    &err.to_string(),
+                    None,
+                );
+            }
+        };
+        let wb = match hex::decode(&req.workbook_bytes_hex) {
+            Ok(b) => b,
+            Err(_) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid hex",
+                    "invalid hex in workbook_bytes_hex",
+                    None,
+                );
+            }
+        };
+        let meta = serde_jcs::to_string(&req.options)
+            .unwrap_or_else(|_| "{}".to_owned())
+            .into_bytes();
+        (meta, wb)
     };
-    match parse_calamine_to_ndjson(&wb, &req.options) {
-        Ok(ndjson) => ok_json_response(&serde_json::json!({
-            "rows_ndjson": ndjson,
-        })),
-        Err(err) => {
-            let code = err.ffi_status_code();
-            error_problem_response(
-                http_status_for_aifina_code(code),
-                code,
-                "urn:aifina:error:calamine-parse",
-                "Calamine Parse Failed",
-                &err.to_string(),
-                None,
-            )
+
+    let worker_bin = state.worker_bin.as_deref().cloned();
+    let res = tokio::task::spawn_blocking(move || {
+        run_isolated_parser_worker(worker_bin.as_deref(), "parse-calamine", &meta_jcs, &wb)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(exec)) => {
+            if exec.envelope.status_code == AIFINA_RS_OK {
+                let mut resp = ok_json_response(&exec.envelope.body_json);
+                attach_sandbox_mode_header(&mut resp, exec.sandbox_mode);
+                resp
+            } else {
+                let code = exec.envelope.status_code;
+                let msg = exec
+                    .envelope
+                    .error
+                    .unwrap_or_else(|| "Calamine parse failed".to_owned());
+                let mut resp = error_problem_response(
+                    http_status_for_aifina_code(code),
+                    code,
+                    "urn:aifina:error:calamine-parse",
+                    "Calamine Parse Failed",
+                    &msg,
+                    None,
+                );
+                attach_sandbox_mode_header(&mut resp, exec.sandbox_mode);
+                resp
+            }
         }
+        Ok(Err(err)) => error_problem_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            AIFINA_RS_ERR_STORAGE_IO,
+            "urn:aifina:error:sandbox-worker",
+            "Isolated Parser Sandbox Failed",
+            &err.to_string(),
+            None,
+        ),
+        Err(join_err) => error_problem_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            AIFINA_RS_ERR_PANIC_CAUGHT,
+            "urn:aifina:error:worker-join",
+            "Worker Task Failed",
+            &join_err.to_string(),
+            None,
+        ),
     }
 }
 
 // ============================================================================
-// 4. POST /v1/xml/validate-xsd (& /v1/xml/validate-xml-xsd)
+// 4. POST /v1/xml/validate-xsd (ALWAYS isolated in OS sandbox worker, B1 + M9)
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
@@ -541,87 +1057,159 @@ struct SidecarValidateXmlRequest {
     xml_bytes_hex: String,
     #[serde(default)]
     xsd_catalog_pack_hex: String,
+    #[serde(default)]
+    schema_id: Option<String>,
+    #[serde(default)]
+    expected_encoding: Option<String>,
 }
 
-async fn handle_validate_xml_xsd(Json(req): Json<SidecarValidateXmlRequest>) -> Response {
-    let xml = match hex::decode(&req.xml_bytes_hex) {
-        Ok(b) => b,
-        Err(_) => {
-            return error_problem_response(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                AIFINA_RS_ERR_INVALID_JCS_INPUT,
-                "urn:aifina:error:invalid-input",
-                "Invalid hex",
-                "invalid hex in xml_bytes_hex",
-                None,
-            );
-        }
-    };
-    let pack = match hex::decode(&req.xsd_catalog_pack_hex) {
-        Ok(b) => b,
-        Err(_) => {
-            return error_problem_response(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                AIFINA_RS_ERR_INVALID_JCS_INPUT,
-                "urn:aifina:error:invalid-input",
-                "Invalid hex",
-                "invalid hex in xsd_catalog_pack_hex",
-                None,
-            );
-        }
-    };
-
-    let catalog = match XsdCatalogPack::from_bytes(&pack) {
-        Ok(c) => c,
-        Err(err) => {
-            let code = err.ffi_status_code();
-            return error_problem_response(
-                http_status_for_aifina_code(code),
-                code,
-                "urn:aifina:error:xml-xsd",
-                "XSD Catalog Invalid",
-                &err.to_string(),
-                None,
-            );
-        }
-    };
-
-    match validate_xml_xsd_with_report(&xml, &catalog, &XsdValidationOptions::default()) {
-        Ok(report) => {
-            let code = if report.valid {
-                AIFINA_RS_OK
-            } else {
-                aifina_xml_xsd::AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
-            };
-            let payload = serde_jcs::to_string(&report).unwrap_or_else(|_| "{}".to_owned());
-            let mut resp = (
-                http_status_for_aifina_code(code),
-                [(header::CONTENT_TYPE, "application/json")],
-                payload,
-            )
-                .into_response();
-            if let Ok(hdr_val) = HeaderValue::from_str(&code.to_string()) {
-                resp.headers_mut()
-                    .insert(HeaderName::from_static(AIFINA_STATUS_HEADER), hdr_val);
+async fn handle_validate_xml_xsd(
+    State(state): State<SidecarState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (pack_bytes, xml) = if is_raw_binary_content_type(&headers) {
+        let meta = match decode_meta_header_jcs(&headers) {
+            Ok(m) => m,
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid meta header",
+                    &e,
+                    None,
+                );
             }
-            resp
+        };
+        (meta, body.to_vec())
+    } else {
+        let req: SidecarValidateXmlRequest = match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(err) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid JSON",
+                    &err.to_string(),
+                    None,
+                );
+            }
+        };
+        let xml = match hex::decode(&req.xml_bytes_hex) {
+            Ok(b) => b,
+            Err(_) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid hex",
+                    "invalid hex in xml_bytes_hex",
+                    None,
+                );
+            }
+        };
+        let raw_pack = match hex::decode(&req.xsd_catalog_pack_hex) {
+            Ok(b) => b,
+            Err(_) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid hex",
+                    "invalid hex in xsd_catalog_pack_hex",
+                    None,
+                );
+            }
+        };
+
+        let effective_pack = if req.schema_id.is_some() || req.expected_encoding.is_some() {
+            let cp_val: serde_json::Value = if raw_pack.is_empty() {
+                serde_json::Value::Null
+            } else if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw_pack) {
+                v
+            } else {
+                serde_json::Value::String(String::from_utf8_lossy(&raw_pack).into_owned())
+            };
+            serde_jcs::to_string(&serde_json::json!({
+                "catalog_pack": cp_val,
+                "expected_encoding": req.expected_encoding,
+                "schema_id": req.schema_id,
+            }))
+            .unwrap_or_else(|_| "{}".to_owned())
+            .into_bytes()
+        } else {
+            raw_pack
+        };
+        (effective_pack, xml)
+    };
+
+    let worker_bin = state.worker_bin.as_deref().cloned();
+    let res = tokio::task::spawn_blocking(move || {
+        run_isolated_parser_worker(worker_bin.as_deref(), "validate-xml-xsd", &pack_bytes, &xml)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(exec)) => {
+            let code = exec.envelope.status_code;
+            if code == AIFINA_RS_OK
+                || (code == aifina_xml_xsd::AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
+                    && exec.envelope.body_json.get("valid").is_some())
+            {
+                let payload = serde_jcs::to_string(&exec.envelope.body_json)
+                    .unwrap_or_else(|_| "{}".to_owned());
+                let mut resp = (
+                    http_status_for_aifina_code(code),
+                    [(header::CONTENT_TYPE, "application/json")],
+                    payload,
+                )
+                    .into_response();
+                if let Ok(hdr_val) = HeaderValue::from_str(&code.to_string()) {
+                    resp.headers_mut()
+                        .insert(HeaderName::from_static(AIFINA_STATUS_HEADER), hdr_val);
+                }
+                attach_sandbox_mode_header(&mut resp, exec.sandbox_mode);
+                resp
+            } else {
+                let msg = exec
+                    .envelope
+                    .error
+                    .unwrap_or_else(|| "XML/XSD validation failed".to_owned());
+                let mut resp = error_problem_response(
+                    http_status_for_aifina_code(code),
+                    code,
+                    "urn:aifina:error:xml-xsd",
+                    "XML/XSD Validation Failed",
+                    &msg,
+                    None,
+                );
+                attach_sandbox_mode_header(&mut resp, exec.sandbox_mode);
+                resp
+            }
         }
-        Err(err) => {
-            let code = err.ffi_status_code();
-            error_problem_response(
-                http_status_for_aifina_code(code),
-                code,
-                "urn:aifina:error:xml-xsd",
-                "XML/XSD Validation Failed",
-                &err.to_string(),
-                None,
-            )
-        }
+        Ok(Err(err)) => error_problem_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            AIFINA_RS_ERR_STORAGE_IO,
+            "urn:aifina:error:sandbox-worker",
+            "Isolated XML Sandbox Failed",
+            &err.to_string(),
+            None,
+        ),
+        Err(join_err) => error_problem_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            AIFINA_RS_ERR_PANIC_CAUGHT,
+            "urn:aifina:error:worker-join",
+            "Worker Task Failed",
+            &join_err.to_string(),
+            None,
+        ),
     }
 }
 
 // ============================================================================
-// 5. POST /v1/xml/unpack-1c
+// 5. POST /v1/xml/unpack-1c (ALWAYS isolated in OS sandbox worker, B1 + M11 + M12)
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
@@ -636,116 +1224,116 @@ const fn default_max_expansion_ratio() -> u64 {
     50
 }
 
-async fn handle_unpack_1c(Json(req): Json<SidecarUnpack1cRequest>) -> Response {
-    let blob = match hex::decode(&req.container_bytes_hex) {
-        Ok(b) => b,
-        Err(_) => {
-            return error_problem_response(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                AIFINA_RS_ERR_INVALID_JCS_INPUT,
-                "urn:aifina:error:invalid-input",
-                "Invalid hex",
-                "invalid hex in container_bytes_hex",
-                None,
-            );
-        }
+async fn handle_unpack_1c(
+    State(state): State<SidecarState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (meta_jcs, blob) = if is_raw_binary_content_type(&headers) {
+        let meta = match decode_meta_header_jcs(&headers) {
+            Ok(m) if !m.is_empty() => m,
+            Ok(_) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Missing meta header",
+                    "raw binary unpack-1c requires x-aifina-meta-jcs-b64 header",
+                    None,
+                );
+            }
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid meta header",
+                    &e,
+                    None,
+                );
+            }
+        };
+        (meta, body.to_vec())
+    } else {
+        let req: SidecarUnpack1cRequest = match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(err) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid JSON",
+                    &err.to_string(),
+                    None,
+                );
+            }
+        };
+        let blob = match hex::decode(&req.container_bytes_hex) {
+            Ok(b) => b,
+            Err(_) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid hex",
+                    "invalid hex in container_bytes_hex",
+                    None,
+                );
+            }
+        };
+        let meta = serde_jcs::to_string(&serde_json::json!({
+            "format": req.format,
+            "max_expansion_ratio": req.max_expansion_ratio,
+        }))
+        .unwrap_or_else(|_| "{}".to_owned())
+        .into_bytes();
+        (meta, blob)
     };
 
-    match req.format.as_str() {
-        "afmig" => {
-            let policy = AfmigUnpackPolicy {
-                max_compression_ratio: req.max_expansion_ratio.clamp(1, 50),
-                ..AfmigUnpackPolicy::default()
-            };
-            match unpack_afmig_bytes(&blob, &policy) {
-                Ok(report) => ok_json_response(&serde_json::json!({
-                    "detected_encoding": "utf-8",
-                    "record_count": report.chunks.len(),
-                    "records_jcs": serde_jcs::to_string(&report).unwrap_or_default(),
-                })),
-                Err(err) => {
-                    let code = err.ffi_status_code();
-                    error_problem_response(
-                        http_status_for_aifina_code(code),
-                        code,
-                        "urn:aifina:error:unpack-1c",
-                        "Unpack 1C Failed",
-                        &err.to_string(),
-                        None,
-                    )
-                }
-            }
-        }
-        "enterprise_data_xml" => match inspect_enterprise_data_xml(&blob) {
-            Ok(summary) => ok_json_response(&serde_json::json!({
-                "detected_encoding": summary.detected_encoding,
-                "record_count": summary.object_count,
-                "records_jcs": serde_jcs::to_string(&summary).unwrap_or_default(),
-            })),
-            Err(err) => {
-                let code = err.ffi_status_code();
-                error_problem_response(
+    let worker_bin = state.worker_bin.as_deref().cloned();
+    let res = tokio::task::spawn_blocking(move || {
+        run_isolated_parser_worker(worker_bin.as_deref(), "unpack-1c", &meta_jcs, &blob)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(exec)) => {
+            if exec.envelope.status_code == AIFINA_RS_OK {
+                let mut resp = ok_json_response(&exec.envelope.body_json);
+                attach_sandbox_mode_header(&mut resp, exec.sandbox_mode);
+                resp
+            } else {
+                let code = exec.envelope.status_code;
+                let msg = exec
+                    .envelope
+                    .error
+                    .unwrap_or_else(|| "Unpack 1C failed".to_owned());
+                let mut resp = error_problem_response(
                     http_status_for_aifina_code(code),
                     code,
                     "urn:aifina:error:unpack-1c",
                     "Unpack 1C Failed",
-                    &err.to_string(),
+                    &msg,
                     None,
-                )
-            }
-        },
-        "client_bank_exchange_103" => match parse_client_bank_1c(&blob) {
-            Ok(doc) => ok_json_response(&serde_json::json!({
-                "detected_encoding": doc.encoding,
-                "record_count": doc.documents.len(),
-                "records_jcs": serde_jcs::to_string(&doc).unwrap_or_default(),
-            })),
-            Err(err) => {
-                let code = err.ffi_status_code();
-                error_problem_response(
-                    http_status_for_aifina_code(code),
-                    code,
-                    "urn:aifina:error:unpack-1c",
-                    "Unpack 1C Failed",
-                    &err.to_string(),
-                    None,
-                )
-            }
-        },
-        "xlsx_calamine" => {
-            let opts = CalamineParseOptions::default();
-            match parse_calamine_to_ndjson(&blob, &opts) {
-                Ok(ndjson) => {
-                    let lines: Vec<serde_json::Value> = ndjson
-                        .lines()
-                        .filter(|l| !l.trim().is_empty())
-                        .filter_map(|l| serde_json::from_str(l).ok())
-                        .collect();
-                    ok_json_response(&serde_json::json!({
-                        "detected_encoding": "utf-8",
-                        "record_count": lines.len(),
-                        "records_jcs": serde_jcs::to_string(&lines).unwrap_or_default(),
-                    }))
-                }
-                Err(err) => {
-                    let code = err.ffi_status_code();
-                    error_problem_response(
-                        http_status_for_aifina_code(code),
-                        code,
-                        "urn:aifina:error:unpack-1c",
-                        "Unpack 1C Failed",
-                        &err.to_string(),
-                        None,
-                    )
-                }
+                );
+                attach_sandbox_mode_header(&mut resp, exec.sandbox_mode);
+                resp
             }
         }
-        other => error_problem_response(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            AIFINA_RS_ERR_INVALID_JCS_INPUT,
-            "urn:aifina:error:invalid-input",
-            "Unsupported format",
-            &format!("unsupported unpack1c format '{other}'"),
+        Ok(Err(err)) => error_problem_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            AIFINA_RS_ERR_STORAGE_IO,
+            "urn:aifina:error:sandbox-worker",
+            "Isolated Unpack Sandbox Failed",
+            &err.to_string(),
+            None,
+        ),
+        Err(join_err) => error_problem_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            AIFINA_RS_ERR_PANIC_CAUGHT,
+            "urn:aifina:error:worker-join",
+            "Worker Task Failed",
+            &join_err.to_string(),
             None,
         ),
     }
@@ -988,11 +1576,12 @@ async fn handle_mchd_validate(Json(req): Json<SidecarMchdValidateRequest>) -> Re
 }
 
 // ============================================================================
-// 8. POST /v1/wasm/run-hook
+// 8. POST /v1/wasm/run-hook & POST /v1/wasm/kill-switch (M3 KillSwitch wired!)
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
 struct SidecarWasmRunRequest {
+    #[serde(default)]
     wasm_bytes_hex: String,
     entrypoint_name: String,
     #[serde(default)]
@@ -1005,28 +1594,121 @@ struct SidecarWasmRunRequest {
     timeout_ms: u32,
 }
 
-async fn handle_wasm_run_hook(Json(req): Json<SidecarWasmRunRequest>) -> Response {
-    let Ok(wasm) = hex::decode(&req.wasm_bytes_hex) else {
-        return error_problem_response(
+#[derive(Debug, Deserialize)]
+struct SidecarKillSwitchRequest {
+    action: String,
+}
+
+async fn handle_wasm_kill_switch(
+    State(state): State<SidecarState>,
+    Json(req): Json<SidecarKillSwitchRequest>,
+) -> Response {
+    match req.action.as_str() {
+        "trigger" => {
+            state.wasm_kill_switch.trigger();
+            ok_json_response(&serde_json::json!({ "triggered": true }))
+        }
+        "reset" => {
+            state.wasm_kill_switch.reset();
+            ok_json_response(&serde_json::json!({ "triggered": false }))
+        }
+        other => error_problem_response(
             StatusCode::UNPROCESSABLE_ENTITY,
             AIFINA_RS_ERR_INVALID_JCS_INPUT,
             "urn:aifina:error:invalid-input",
-            "Invalid hex",
-            "invalid hex in wasm_bytes_hex",
+            "Invalid kill-switch action",
+            &format!("unsupported action '{other}'; expected 'trigger' or 'reset'"),
             None,
-        );
+        ),
+    }
+}
+
+async fn handle_wasm_run_hook(
+    State(state): State<SidecarState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (req, wasm) = if is_raw_binary_content_type(&headers) {
+        let meta = match decode_meta_header_jcs(&headers) {
+            Ok(m) => m,
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid meta header",
+                    &e,
+                    None,
+                );
+            }
+        };
+        let parsed: SidecarWasmRunRequest = match serde_json::from_slice(&meta) {
+            Ok(r) => r,
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid WASM meta JCS",
+                    &e.to_string(),
+                    None,
+                );
+            }
+        };
+        (parsed, body.to_vec())
+    } else {
+        let parsed: SidecarWasmRunRequest = match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid WASM JSON request",
+                    &e.to_string(),
+                    None,
+                );
+            }
+        };
+        let Ok(wasm) = hex::decode(&parsed.wasm_bytes_hex) else {
+            return error_problem_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                "urn:aifina:error:invalid-input",
+                "Invalid hex",
+                "invalid hex in wasm_bytes_hex",
+                None,
+            );
+        };
+        (parsed, wasm)
     };
 
-    match run_wasm_hook(
-        &wasm,
-        &req.entrypoint_name,
-        req.input_jcs.as_bytes(),
-        req.max_fuel,
-        req.max_memory_mib,
-        req.timeout_ms,
-    ) {
-        Ok(res) => ok_json_response(&res),
-        Err(err) => {
+    // Observe BOTH global KillSwitch AND this SidecarState's KillSwitch.
+    if global_kill_switch().is_triggered() {
+        return error_problem_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            aifina_wasm_host::AIFINA_RS_ERR_WASM_EPOCH_TIMEOUT,
+            "urn:aifina:error:wasm-hook",
+            "WASM Hook Execution Interrupted",
+            "execution cancelled by global KillSwitch",
+            Some("INFRA_RETRYABLE"),
+        );
+    }
+
+    let sandbox = Arc::clone(&state.wasm_sandbox);
+    let ks = state.wasm_kill_switch.clone();
+    let limits = WasmSandboxLimits::clamped(req.max_fuel, req.max_memory_mib, req.timeout_ms);
+    let entrypoint = req.entrypoint_name;
+    let input_bytes = req.input_jcs.into_bytes();
+
+    let res = tokio::task::spawn_blocking(move || {
+        sandbox.run_hook_with_kill_switch(&wasm, &entrypoint, &input_bytes, limits, Some(&ks))
+    })
+    .await;
+
+    match res {
+        Ok(Ok(out)) => ok_json_response(&out),
+        Ok(Err(err)) => {
             let code = err.ffi_status_code();
             error_problem_response(
                 http_status_for_aifina_code(code),
@@ -1037,11 +1719,19 @@ async fn handle_wasm_run_hook(Json(req): Json<SidecarWasmRunRequest>) -> Respons
                 err.timeout_outcome(),
             )
         }
+        Err(join_err) => error_problem_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            AIFINA_RS_ERR_PANIC_CAUGHT,
+            "urn:aifina:error:worker-join",
+            "WASM Task Failed",
+            &join_err.to_string(),
+            None,
+        ),
     }
 }
 
 // ============================================================================
-// 9. POST /v1/olap/query-arrow
+// 9. POST /v1/olap/query-arrow (JSON or raw binary Arrow IPC / Parquet + meta header)
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
@@ -1051,19 +1741,60 @@ struct SidecarOlapQueryRequest {
     arrow_ipc_bytes_hex: String,
 }
 
-async fn handle_olap_query_arrow(Json(req): Json<SidecarOlapQueryRequest>) -> Response {
-    let Ok(arrow_bytes) = hex::decode(&req.arrow_ipc_bytes_hex) else {
-        return error_problem_response(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            AIFINA_RS_ERR_INVALID_JCS_INPUT,
-            "urn:aifina:error:invalid-input",
-            "Invalid hex",
-            "invalid hex in arrow_ipc_bytes_hex",
-            None,
-        );
+async fn handle_olap_query_arrow(headers: HeaderMap, body: Bytes) -> Response {
+    let (plan_bytes, arrow_bytes) = if is_raw_binary_content_type(&headers) {
+        let meta = match decode_meta_header_jcs(&headers) {
+            Ok(m) if !m.is_empty() => m,
+            Ok(_) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Missing meta header",
+                    "raw binary OLAP request requires x-aifina-meta-jcs-b64 header carrying plan JCS",
+                    None,
+                );
+            }
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid meta header",
+                    &e,
+                    None,
+                );
+            }
+        };
+        (meta, body.to_vec())
+    } else {
+        let req: SidecarOlapQueryRequest = match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(err) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid OLAP JSON",
+                    &err.to_string(),
+                    None,
+                );
+            }
+        };
+        let Ok(arrow_bytes) = hex::decode(&req.arrow_ipc_bytes_hex) else {
+            return error_problem_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                "urn:aifina:error:invalid-input",
+                "Invalid hex",
+                "invalid hex in arrow_ipc_bytes_hex",
+                None,
+            );
+        };
+        (req.plan_jcs.into_bytes(), arrow_bytes)
     };
 
-    match execute_olap_query(req.plan_jcs.as_bytes(), &arrow_bytes) {
+    match execute_olap_query(&plan_bytes, &arrow_bytes) {
         Ok(exec) => ok_json_response(&serde_json::json!({
             "output_arrow_ipc_hex": hex::encode(&exec.output_arrow_ipc),
             "result_jcs": exec.result_jcs,

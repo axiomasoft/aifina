@@ -128,3 +128,12 @@ codegen-units = 1
 panic = "unwind"
 strip = "symbols"
 overflow-checks = true
+
+# Keep dev/test builds lean: avoid 29GB+ DWARF/incremental bloat from wasmtime/typst/duckdb/arrow.
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false

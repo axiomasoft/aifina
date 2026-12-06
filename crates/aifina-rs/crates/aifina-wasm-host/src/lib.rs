@@ -3,12 +3,14 @@
 //! Enforces `ADR-058` and `ADR-070`:
 //! - `#![forbid(unsafe_code)]`
 //! - Zero WASI filesystem, sockets, clocks, or random imports.
-//! - Hard ceilings: `fuel <= 10_000_000` (`status 51`), `RAM <= 16 MiB` (`status 53`),
+//! - Hard ceilings: `fuel <= 10_000_000` (`status 51`), cumulative `RAM <= 16 MiB` (`status 53`),
 //!   `epoch <= 15 ms` (`status 52`, mapped to `INFRA_RETRYABLE` `503` in Dart).
 
 #![forbid(unsafe_code)]
 
 pub mod sandbox;
+
+use std::sync::OnceLock;
 
 use thiserror::Error;
 
@@ -37,7 +39,7 @@ pub enum WasmHostError {
     #[error("invalid JCS input: {0}")]
     InvalidInput(String),
 
-    /// Invalid WASM binary, missing export, or forbidden WASI/host import.
+    /// Invalid WASM binary, missing export, wrong WIT signature, or forbidden WASI/host import.
     #[error("invalid or forbidden WASM module: {0}")]
     InvalidModule(String),
 
@@ -61,11 +63,11 @@ pub enum WasmHostError {
         detail: String,
     },
 
-    /// Linear memory exceeded `<= 16 MiB` ceiling.
+    /// Cumulative linear memory exceeded `<= 16 MiB` ceiling.
     #[error("WASM memory limit exceeded: {0}")]
     MemoryLimitExceeded(String),
 
-    /// Guest trap during execution (rolls back enclosing command atomically).
+    /// Guest trap during execution or `post_return` (rolls back enclosing command atomically).
     #[error("WASM trap: {0}")]
     Trap(String),
 }
@@ -100,7 +102,27 @@ pub use sandbox::{
     WasmHookExecutionResult, WasmHookSandbox, WasmSandboxLimits,
 };
 
-/// Top-level convenience entrypoint matching C11 `aifina_rs_run_wasm_hook`.
+static GLOBAL_KILL_SWITCH: OnceLock<KillSwitch> = OnceLock::new();
+static SHARED_SANDBOX: OnceLock<Result<WasmHookSandbox, String>> = OnceLock::new();
+
+/// Returns the process-wide atomic `KillSwitch` (`ADR-070`) wired into `run_wasm_hook`
+/// (and therefore into both `aifina-ffi` and `aifina-sidecar` default hook execution paths).
+#[must_use]
+pub fn global_kill_switch() -> &'static KillSwitch {
+    GLOBAL_KILL_SWITCH.get_or_init(KillSwitch::new)
+}
+
+/// Returns the shared reusable `WasmHookSandbox` engine with per-store epoch isolation.
+pub fn shared_sandbox() -> Result<&'static WasmHookSandbox, WasmHostError> {
+    let res = SHARED_SANDBOX.get_or_init(|| WasmHookSandbox::new().map_err(|err| err.to_string()));
+    match res {
+        Ok(sb) => Ok(sb),
+        Err(msg) => Err(WasmHostError::InvalidModule(msg.clone())),
+    }
+}
+
+/// Top-level convenience entrypoint matching C11 `aifina_rs_run_wasm_hook`, wired to the
+/// process-wide `KillSwitch` (`ADR-070`) and shared per-store-isolated `WasmHookSandbox`.
 pub fn run_wasm_hook(
     wasm_bytes: &[u8],
     entrypoint_name: &str,
@@ -109,7 +131,29 @@ pub fn run_wasm_hook(
     max_memory_mib: u32,
     timeout_ms: u32,
 ) -> Result<WasmHookExecutionResult, WasmHostError> {
-    let sandbox = WasmHookSandbox::new()?;
+    run_wasm_hook_with_kill_switch(
+        wasm_bytes,
+        entrypoint_name,
+        input_jcs,
+        max_fuel,
+        max_memory_mib,
+        timeout_ms,
+        Some(global_kill_switch()),
+    )
+}
+
+/// Executes a WASM hook on the shared sandbox with an explicit external `KillSwitch` (`ADR-070`)
+/// (in addition to observing `global_kill_switch()`).
+pub fn run_wasm_hook_with_kill_switch(
+    wasm_bytes: &[u8],
+    entrypoint_name: &str,
+    input_jcs: &[u8],
+    max_fuel: u64,
+    max_memory_mib: u32,
+    timeout_ms: u32,
+    kill_switch: Option<&KillSwitch>,
+) -> Result<WasmHookExecutionResult, WasmHostError> {
+    let sandbox = shared_sandbox()?;
     let limits = WasmSandboxLimits::clamped(max_fuel, max_memory_mib, timeout_ms);
-    sandbox.run_hook(wasm_bytes, entrypoint_name, input_jcs, limits)
+    sandbox.run_hook_with_kill_switch(wasm_bytes, entrypoint_name, input_jcs, limits, kill_switch)
 }

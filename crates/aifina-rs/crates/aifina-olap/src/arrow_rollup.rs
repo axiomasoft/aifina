@@ -4,7 +4,8 @@
 //! - `#![forbid(unsafe_code)]`
 //! - `Float16`, `Float32`, and `Float64` columns are unconditionally rejected (`status 60`).
 //! - Monetary measures use strictly `DataType::Int64` (minor kopecks) and
-//!   `DataType::Decimal128(38, 2)` with `checked_add` overflow guards.
+//!   `DataType::Decimal128(38, 2)` with `checked_add` and exact 38-digit precision guards.
+//! - `GROUP BY` strictly distinguishes Arrow/SQL `NULL` (`None`) from empty string `""` (`Some("")`).
 //! - Feature-gated `duckdb-engine` executes read-only DuckDB analytical queries when compiled with
 //!   `--features duckdb-engine`.
 
@@ -20,6 +21,7 @@ use arrow::array::{
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use arrow::ipc::reader::StreamReader;
 use arrow::ipc::writer::StreamWriter;
+use bytes::Bytes;
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::basic::{Compression, ZstdLevel};
@@ -29,10 +31,37 @@ use serde::{Deserialize, Serialize};
 
 use crate::OlapError;
 
-/// Maximum Decimal128 precision supported for monetary columns (`Decimal128(38, 2)`).
+/// Canonical monetary Decimal128 precision (`Decimal128(38, 2)`).
 pub const MONETARY_DECIMAL_PRECISION: u8 = 38;
-/// Canonical monetary decimal scale (`2` fractional digits for kopecks).
+/// Canonical monetary Decimal128 scale (`2` fractional digits for kopecks).
 pub const MONETARY_DECIMAL_SCALE: i8 = 2;
+/// Exact maximum representable magnitude for `Decimal128(38, 2)`: `10^38 - 1` (38 nines).
+pub const MAX_DECIMAL128_38: i128 = 99_999_999_999_999_999_999_999_999_999_999_999_999;
+
+/// Validates that an `i128` unscaled decimal fits strictly within `precision` decimal digits
+/// (`[-MAX_DECIMAL128_38, +MAX_DECIMAL128_38]` for precision 38).
+pub fn validate_decimal128_precision_bound(
+    value: i128,
+    precision: u8,
+    col_name: &str,
+) -> Result<(), OlapError> {
+    let max_abs = if precision == MONETARY_DECIMAL_PRECISION {
+        MAX_DECIMAL128_38
+    } else if precision == 0 || precision > MONETARY_DECIMAL_PRECISION {
+        return Err(OlapError::QueryFailed(format!(
+            "invalid Decimal128 precision {precision} for column '{col_name}'"
+        )));
+    } else {
+        10_i128.pow(u32::from(precision)) - 1
+    };
+
+    if value < -max_abs || value > max_abs {
+        return Err(OlapError::NumericOverflow(format!(
+            "Decimal128({precision}, {MONETARY_DECIMAL_SCALE}) precision overflow on column '{col_name}': value {value} exceeds {precision} decimal digits"
+        )));
+    }
+    Ok(())
+}
 
 /// Rollup query plan parsed from RFC 8785 JCS.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,18 +69,18 @@ pub struct ArrowRollupPlan {
     /// Column names to group by (UTF-8 strings or Int64 codes). Empty means grand total.
     #[serde(default)]
     pub group_by: Vec<String>,
-    /// Monetary/quantity measure columns to sum (`Int64` or `Decimal128` only, zero floats).
+    /// Monetary/quantity measure columns to sum (`Int64` or `Decimal128(38, 2)` only, zero floats).
     pub sum_columns: Vec<String>,
 }
 
 /// One aggregated group row in RFC 8785 JCS-compatible form (exact integers / decimal strings).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RollupGroupRow {
-    /// Group key values keyed by column name.
-    pub keys: BTreeMap<String, String>,
+    /// Group key values keyed by column name (`None` = SQL/Arrow `NULL`, `Some("")` = empty string).
+    pub keys: BTreeMap<String, Option<String>>,
     /// Exact `Int64` column sums (`checked_add`).
     pub sums_i64: BTreeMap<String, i64>,
-    /// Exact `Decimal128` column sums rendered as canonical decimal strings (zero float).
+    /// Exact `Decimal128(38, 2)` column sums rendered as canonical decimal strings (zero float).
     pub sums_decimal: BTreeMap<String, String>,
     /// Number of input rows accumulated into this group.
     pub row_count: u64,
@@ -60,7 +89,7 @@ pub struct RollupGroupRow {
 /// Complete rollup output: both deterministic JCS rows and a serialized Arrow 54.2 IPC stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArrowRollupOutput {
-    /// Aggregated groups sorted lexicographically by group key tuple.
+    /// Aggregated groups sorted deterministically by group key tuple (`NULL` < `""` < non-empty).
     pub groups: Vec<RollupGroupRow>,
     /// Total number of input rows scanned.
     pub total_rows: u64,
@@ -120,6 +149,61 @@ pub fn read_arrow_ipc_stream(bytes: &[u8]) -> Result<(SchemaRef, Vec<RecordBatch
         batches.push(batch);
     }
     Ok((schema, batches))
+}
+
+/// Reads an in-memory Parquet (ZSTD / uncompressed) byte slice, validating zero float columns.
+pub fn read_parquet_bytes(bytes: &[u8]) -> Result<(SchemaRef, Vec<RecordBatch>), OlapError> {
+    if bytes.len() < 8 || &bytes[..4] != b"PAR1" || &bytes[bytes.len() - 4..] != b"PAR1" {
+        return Err(OlapError::QueryFailed(
+            "Parquet payload missing PAR1 magic header/footer".to_owned(),
+        ));
+    }
+    let builder =
+        ParquetRecordBatchReaderBuilder::try_new(Bytes::copy_from_slice(bytes)).map_err(|err| {
+            OlapError::QueryFailed(format!("Parquet bytes reader init failed: {err}"))
+        })?;
+    let schema = Arc::clone(builder.schema());
+    validate_schema_no_floats(&schema)?;
+
+    let reader = builder
+        .build()
+        .map_err(|err| OlapError::QueryFailed(format!("Parquet reader build failed: {err}")))?;
+    let mut batches = Vec::new();
+    for batch_res in reader {
+        let batch = batch_res
+            .map_err(|err| OlapError::QueryFailed(format!("Parquet batch read failed: {err}")))?;
+        batches.push(batch);
+    }
+    Ok((schema, batches))
+}
+
+/// Reads either an Arrow 54.2 IPC stream or Parquet (ZSTD) bytes (explicit `input_format` or
+/// automatic `PAR1` magic detection), enforcing Zero-Float validation on both formats.
+pub fn read_arrow_or_parquet_bytes(
+    bytes: &[u8],
+    input_format: Option<&str>,
+) -> Result<(SchemaRef, Vec<RecordBatch>), OlapError> {
+    if bytes.is_empty() {
+        return Err(OlapError::InvalidInput(
+            "OLAP input stream bytes are empty".to_owned(),
+        ));
+    }
+    match input_format.map(str::trim) {
+        Some(fmt) if fmt.eq_ignore_ascii_case("parquet") => read_parquet_bytes(bytes),
+        Some(fmt) if fmt.eq_ignore_ascii_case("arrow_ipc") || fmt.is_empty() => {
+            read_arrow_ipc_stream(bytes)
+        }
+        Some(other) => Err(OlapError::InvalidInput(format!(
+            "unsupported OLAP input_format '{other}'; expected 'arrow_ipc' or 'parquet'"
+        ))),
+        None => {
+            if bytes.len() >= 8 && &bytes[..4] == b"PAR1" && &bytes[bytes.len() - 4..] == b"PAR1" {
+                read_parquet_bytes(bytes)
+            } else {
+                read_arrow_ipc_stream(bytes)
+            }
+        }
+    }
 }
 
 /// Serializes Arrow `RecordBatch`es into an Arrow 54.2 IPC stream after validating zero floats.
@@ -213,7 +297,7 @@ struct GroupAccumulator {
     row_count: u64,
 }
 
-/// Executes a vectorized exact-integer / `Decimal128` rollup over Arrow `RecordBatch`es.
+/// Executes a vectorized exact-integer / `Decimal128(38, 2)` rollup over Arrow `RecordBatch`es.
 pub fn rollup_batches(
     schema: &SchemaRef,
     batches: &[RecordBatch],
@@ -250,6 +334,11 @@ pub fn rollup_batches(
                 MeasureKind::Int64
             }
             DataType::Decimal128(precision, scale) => {
+                if *precision != MONETARY_DECIMAL_PRECISION || *scale != MONETARY_DECIMAL_SCALE {
+                    return Err(OlapError::QueryFailed(format!(
+                        "monetary Decimal128 column '{col}' must be strictly Decimal128({MONETARY_DECIMAL_PRECISION}, {MONETARY_DECIMAL_SCALE}), got Decimal128({precision}, {scale})"
+                    )));
+                }
                 dec_col_specs.push((col.clone(), *precision, *scale));
                 MeasureKind::Decimal128
             }
@@ -261,14 +350,14 @@ pub fn rollup_batches(
             }
             other => {
                 return Err(OlapError::QueryFailed(format!(
-                    "sum column '{col}' has unsupported type {other:?}; expected Int64 or Decimal128"
+                    "sum column '{col}' has unsupported type {other:?}; expected Int64 or Decimal128({MONETARY_DECIMAL_PRECISION}, {MONETARY_DECIMAL_SCALE})"
                 )));
             }
         };
         sum_specs.push((idx, col.clone(), kind));
     }
 
-    let mut accum: BTreeMap<Vec<String>, GroupAccumulator> = BTreeMap::new();
+    let mut accum: BTreeMap<Vec<Option<String>>, GroupAccumulator> = BTreeMap::new();
     let mut total_rows = 0u64;
 
     for batch in batches {
@@ -336,23 +425,29 @@ pub fn rollup_batches(
                                     "column '{col_name}' failed Decimal128 downcast"
                                 ))
                             })?;
+                        let prec = dec_col_specs[dec_pos].1;
                         let mut acc = entry.sums_dec[dec_pos];
                         if arr.null_count() == 0 {
                             for &v in arr.values() {
+                                validate_decimal128_precision_bound(v, prec, col_name)?;
                                 acc = acc.checked_add(v).ok_or_else(|| {
                                     OlapError::NumericOverflow(format!(
                                         "Decimal128 overflow summing column '{col_name}'"
                                     ))
                                 })?;
+                                validate_decimal128_precision_bound(acc, prec, col_name)?;
                             }
                         } else {
                             for row in 0..num_rows {
                                 if !arr.is_null(row) {
-                                    acc = acc.checked_add(arr.value(row)).ok_or_else(|| {
+                                    let v = arr.value(row);
+                                    validate_decimal128_precision_bound(v, prec, col_name)?;
+                                    acc = acc.checked_add(v).ok_or_else(|| {
                                         OlapError::NumericOverflow(format!(
                                             "Decimal128 overflow summing column '{col_name}'"
                                         ))
                                     })?;
+                                    validate_decimal128_precision_bound(acc, prec, col_name)?;
                                 }
                             }
                         }
@@ -366,7 +461,9 @@ pub fn rollup_batches(
 
         // Grouped aggregation path.
         let mut i64_arrays: Vec<(&str, &Int64Array)> = Vec::with_capacity(i64_col_names.len());
-        let mut dec_arrays: Vec<(&str, &Decimal128Array)> = Vec::with_capacity(dec_col_specs.len());
+        let mut dec_arrays: Vec<(&str, u8, &Decimal128Array)> =
+            Vec::with_capacity(dec_col_specs.len());
+        let mut dec_spec_idx = 0usize;
         for (col_idx, col_name, kind) in &sum_specs {
             let col_arr = batch.column(*col_idx);
             match kind {
@@ -390,7 +487,9 @@ pub fn rollup_batches(
                                 "column '{col_name}' failed Decimal128 downcast"
                             ))
                         })?;
-                    dec_arrays.push((col_name.as_str(), arr));
+                    let prec = dec_col_specs[dec_spec_idx].1;
+                    dec_spec_idx += 1;
+                    dec_arrays.push((col_name.as_str(), prec, arr));
                 }
             }
         }
@@ -421,15 +520,17 @@ pub fn rollup_batches(
                         })?;
                 }
             }
-            for (pos, (col_name, arr)) in dec_arrays.iter().enumerate() {
+            for (pos, (col_name, prec, arr)) in dec_arrays.iter().enumerate() {
                 if !arr.is_null(row) {
-                    entry.sums_dec[pos] = entry.sums_dec[pos]
-                        .checked_add(arr.value(row))
-                        .ok_or_else(|| {
-                            OlapError::NumericOverflow(format!(
-                                "Decimal128 overflow summing column '{col_name}'"
-                            ))
-                        })?;
+                    let v = arr.value(row);
+                    validate_decimal128_precision_bound(v, *prec, col_name)?;
+                    let next = entry.sums_dec[pos].checked_add(v).ok_or_else(|| {
+                        OlapError::NumericOverflow(format!(
+                            "Decimal128 overflow summing column '{col_name}'"
+                        ))
+                    })?;
+                    validate_decimal128_precision_bound(next, *prec, col_name)?;
+                    entry.sums_dec[pos] = next;
                 }
             }
         }
@@ -469,12 +570,12 @@ pub fn rollup_batches(
     })
 }
 
-/// Convenience helper reading an Arrow IPC stream and running `rollup_batches`.
+/// Convenience helper reading an Arrow IPC stream (or Parquet bytes) and running `rollup_batches`.
 pub fn rollup_arrow_ipc_stream(
     ipc_bytes: &[u8],
     plan: &ArrowRollupPlan,
 ) -> Result<ArrowRollupOutput, OlapError> {
-    let (schema, batches) = read_arrow_ipc_stream(ipc_bytes)?;
+    let (schema, batches) = read_arrow_or_parquet_bytes(ipc_bytes, None)?;
     rollup_batches(&schema, &batches, plan)
 }
 
@@ -513,18 +614,18 @@ pub fn format_decimal128_exact(unscaled: i128, scale: i8) -> String {
     out
 }
 
-fn extract_key_cell(col: &ArrayRef, row: usize) -> Result<String, OlapError> {
+fn extract_key_cell(col: &ArrayRef, row: usize) -> Result<Option<String>, OlapError> {
     if col.is_null(row) {
-        return Ok(String::new());
+        return Ok(None);
     }
     if let Some(arr) = col.as_any().downcast_ref::<StringArray>() {
-        return Ok(arr.value(row).to_owned());
+        return Ok(Some(arr.value(row).to_owned()));
     }
     if let Some(arr) = col.as_any().downcast_ref::<StringViewArray>() {
-        return Ok(arr.value(row).to_owned());
+        return Ok(Some(arr.value(row).to_owned()));
     }
     if let Some(arr) = col.as_any().downcast_ref::<Int64Array>() {
-        return Ok(arr.value(row).to_string());
+        return Ok(Some(arr.value(row).to_string()));
     }
     Err(OlapError::QueryFailed(format!(
         "unsupported group_by column type {:?}; expected Utf8, Utf8View, or Int64",
@@ -536,11 +637,12 @@ fn build_rollup_output_ipc(
     group_by: &[String],
     i64_cols: &[String],
     dec_cols: &[(String, u8, i8)],
-    accum: &BTreeMap<Vec<String>, GroupAccumulator>,
+    accum: &BTreeMap<Vec<Option<String>>, GroupAccumulator>,
 ) -> Result<Vec<u8>, OlapError> {
     let mut fields = Vec::with_capacity(group_by.len() + i64_cols.len() + dec_cols.len() + 1);
     for col in group_by {
-        fields.push(Field::new(col, DataType::Utf8, false));
+        // Preserve SQL/Arrow NULL distinctly from empty string `""`.
+        fields.push(Field::new(col, DataType::Utf8, true));
     }
     for col in i64_cols {
         fields.push(Field::new(col, DataType::Int64, false));
@@ -554,9 +656,9 @@ fn build_rollup_output_ipc(
     let mut columns: Vec<ArrayRef> = Vec::with_capacity(schema.fields().len());
 
     for g_idx in 0..group_by.len() {
-        let vals: Vec<&str> = accum
+        let vals: Vec<Option<&str>> = accum
             .keys()
-            .map(|k| k.get(g_idx).map_or("", String::as_str))
+            .map(|k| k.get(g_idx).and_then(|opt| opt.as_deref()))
             .collect();
         columns.push(Arc::new(StringArray::from(vals)));
     }
@@ -564,13 +666,21 @@ fn build_rollup_output_ipc(
         let vals: Vec<i64> = accum.values().map(|a| a.sums_i64[i_idx]).collect();
         columns.push(Arc::new(Int64Array::from(vals)));
     }
-    for (d_idx, (_, prec, scale)) in dec_cols.iter().enumerate() {
+    for (d_idx, (col_name, prec, scale)) in dec_cols.iter().enumerate() {
         let vals: Vec<i128> = accum.values().map(|a| a.sums_dec[d_idx]).collect();
+        for &v in &vals {
+            validate_decimal128_precision_bound(v, *prec, col_name)?;
+        }
         let arr = Decimal128Array::from(vals)
             .with_precision_and_scale(*prec, *scale)
             .map_err(|err| {
                 OlapError::QueryFailed(format!("Decimal128 output array build failed: {err}"))
             })?;
+        arr.validate_decimal_precision(*prec).map_err(|err| {
+            OlapError::NumericOverflow(format!(
+                "Decimal128 output precision validation failed for '{col_name}': {err}"
+            ))
+        })?;
         columns.push(Arc::new(arr));
     }
     let counts: Vec<i64> = accum
@@ -588,12 +698,7 @@ fn build_rollup_output_ipc(
 /// Optional read-only DuckDB analytical query accelerator enabled ONLY via `--features duckdb-engine`.
 #[cfg(feature = "duckdb-engine")]
 pub fn execute_duckdb_readonly_scalar_i64(sql: &str) -> Result<i64, OlapError> {
-    let trimmed = sql.trim();
-    if !trimmed.to_ascii_uppercase().starts_with("SELECT ") {
-        return Err(OlapError::InvalidInput(
-            "duckdb-engine permits read-only SELECT statements only".to_owned(),
-        ));
-    }
+    let trimmed = crate::validate_readonly_select_sql(sql)?;
     let conn = duckdb::Connection::open_in_memory()
         .map_err(|err| OlapError::QueryFailed(format!("DuckDB open_in_memory failed: {err}")))?;
     let mut stmt = conn

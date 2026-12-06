@@ -3,10 +3,15 @@
 //! Security & Determinism Invariants:
 //! - `#![forbid(unsafe_code)]`
 //! - Zero WASI filesystem, sockets, clocks, or random imports (`0` host imports allowed).
+//! - Strict WIT contract validation for `axioma:hooks@2.0.0/posting-contributor-sandbox`
+//!   (`func(ctx: hook-context) -> result<hook-verdict, hook-rejection>`).
 //! - Deterministic instruction metering: `consume_fuel(true)` capped at `<= 10_000_000`.
-//! - Hard linear memory cap via custom `ResourceLimiter`: `<= 16 MiB` (`16_777_216` bytes, status `53`).
-//! - Wall-clock epoch watchdog (`epoch_interruption(true)`): `<= 15 ms` (status `52`, `INFRA_RETRYABLE`).
-//! - External atomic `KillSwitch` (`ADR-070`) for immediate epoch interruption across threads.
+//! - Hard **cumulative** linear memory cap across ALL memories/instances via custom
+//!   `ResourceLimiter`: `<= 16 MiB` (`16_777_216` bytes, status `53`).
+//! - Per-`Store` wall-clock epoch deadline (`<= 15 ms`, status `52`, `INFRA_RETRYABLE`) isolated
+//!   via `store.epoch_deadline_callback` so one call's timeout never interrupts a sibling `Store`.
+//! - Watchdog and trap propagation cover the entire component lifecycle including `post_return`.
+//! - External atomic `KillSwitch` (`ADR-070`) wired for immediate mid-execution interruption.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -14,8 +19,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use wasmtime::component::{Component, Linker as ComponentLinker, Val};
-use wasmtime::{Config, Engine, Linker, Module, ResourceLimiter, Store, Trap};
+use wasmtime::component::{Component, Linker as ComponentLinker, Type, Val};
+use wasmtime::{Config, Engine, Linker, Module, ResourceLimiter, Store, Trap, UpdateDeadline};
 
 use crate::{
     AIFINA_RS_ERR_INVALID_JCS_INPUT, AIFINA_RS_ERR_WASM_EPOCH_TIMEOUT,
@@ -25,20 +30,26 @@ use crate::{
 
 /// Canonical hard ceiling on instruction fuel per hook call (`10 000 000`).
 pub const MAX_FUEL_CEILING: u64 = 10_000_000;
-/// Canonical hard ceiling on linear memory in MiB (`16 MiB` = `256` WASM pages).
+/// Canonical hard ceiling on cumulative linear memory in MiB (`16 MiB` = `256` WASM pages).
 pub const MAX_MEMORY_MIB_CEILING: u32 = 16;
-/// Canonical hard ceiling on linear memory in bytes (`16_777_216` bytes).
+/// Canonical hard ceiling on cumulative linear memory in bytes (`16_777_216` bytes).
 pub const MAX_MEMORY_BYTES_CEILING: usize = 16 * 1024 * 1024;
 /// Canonical hard ceiling on wall-clock execution time in milliseconds (`15 ms`).
 pub const MAX_TIMEOUT_MS_CEILING: u32 = 15;
-/// Canonical table element ceiling to prevent table allocation DoS.
+/// Canonical cumulative table element ceiling to prevent table allocation DoS.
 const MAX_TABLE_ELEMENTS: usize = 10_000;
+/// Maximum number of core instances permitted inside a single component/store.
+const MAX_INSTANCES: usize = 64;
+/// Maximum number of linear memories permitted inside a single component/store.
+const MAX_MEMORIES: usize = 64;
+/// Maximum number of tables permitted inside a single component/store.
+const MAX_TABLES: usize = 64;
 
 /// Canonical WIT contract embedded at compile time (`axioma:hooks@2.0.0`).
 pub const HOOKS_WIT_CONTRACT: &str = include_str!("../wit/hooks.wit");
 
 /// External atomic kill switch (`ADR-070`) capable of interrupting an active WASM execution
-/// immediately via `Engine::increment_epoch()`.
+/// immediately without affecting unrelated `Store`s sharing the same `Engine`.
 #[derive(Debug, Clone)]
 pub struct KillSwitch {
     inner: Arc<KillSwitchInner>,
@@ -70,7 +81,7 @@ impl KillSwitch {
         }
     }
 
-    /// Triggers the kill switch, immediately waking any waiting epoch watchdog thread.
+    /// Triggers the kill switch, immediately interrupting any WASM execution observing it.
     pub fn trigger(&self) {
         self.inner.triggered.store(true, Ordering::SeqCst);
         if let Ok(mut guard) = self.inner.signal.lock() {
@@ -79,26 +90,18 @@ impl KillSwitch {
         }
     }
 
-    /// Returns `true` if `trigger()` has been called.
+    /// Disarms the kill switch (primarily for controlled lifecycle resets / tests).
+    pub fn reset(&self) {
+        self.inner.triggered.store(false, Ordering::SeqCst);
+        if let Ok(mut guard) = self.inner.signal.lock() {
+            *guard = false;
+        }
+    }
+
+    /// Returns `true` if `trigger()` has been called and not subsequently reset.
     #[must_use]
     pub fn is_triggered(&self) -> bool {
         self.inner.triggered.load(Ordering::SeqCst)
-    }
-
-    fn wait_timeout(&self, duration: Duration) -> bool {
-        if self.is_triggered() {
-            return true;
-        }
-        let Ok(guard) = self.inner.signal.lock() else {
-            return self.is_triggered();
-        };
-        if *guard {
-            return true;
-        }
-        let Ok((guard, _)) = self.inner.condvar.wait_timeout(guard, duration) else {
-            return self.is_triggered();
-        };
-        *guard || self.is_triggered()
     }
 }
 
@@ -107,7 +110,7 @@ impl KillSwitch {
 pub struct WasmSandboxLimits {
     /// Instruction fuel limit (clamped to `1..=10_000_000`).
     pub max_fuel: u64,
-    /// Linear memory limit in MiB (clamped to `1..=16`).
+    /// Cumulative linear memory limit in MiB (clamped to `1..=16`).
     pub max_memory_mib: u32,
     /// Wall-clock epoch timeout in milliseconds (clamped to `1..=15`).
     pub timeout_ms: u32,
@@ -149,7 +152,7 @@ impl WasmSandboxLimits {
         }
     }
 
-    /// Maximum linear memory in bytes (`<= 16_777_216`).
+    /// Maximum cumulative linear memory in bytes (`<= 16_777_216`).
     #[must_use]
     pub const fn max_memory_bytes(self) -> usize {
         let clamped_mib =
@@ -227,18 +230,22 @@ pub struct WasmHookExecutionResult {
     pub fuel_consumed: u64,
     /// Wall-clock execution duration in microseconds (telemetry only).
     pub elapsed_micros: u64,
-    /// Peak linear memory bytes allocated by the module (`<= 16 MiB`).
+    /// Cumulative peak linear memory bytes allocated across all memories/instances (`<= 16 MiB`).
     pub peak_memory_bytes: usize,
     /// `"component"` (WASI 0.2 Component Model) or `"core"` (pure Core WASM).
     pub module_kind: String,
 }
 
-/// Custom `wasmtime::ResourceLimiter` strictly enforcing the `<= 16 MiB` linear memory cap.
+/// Custom `wasmtime::ResourceLimiter` strictly enforcing the **cumulative** `<= 16 MiB` linear
+/// memory cap and cumulative table element cap across ALL memories, tables, and internal instances
+/// within a single `Store`.
 #[derive(Debug)]
 struct WasmMemoryLimiter {
     max_memory_bytes: usize,
     memory_exceeded: bool,
+    total_memory_bytes: usize,
     peak_memory_bytes: usize,
+    total_table_elements: usize,
 }
 
 impl WasmMemoryLimiter {
@@ -246,7 +253,9 @@ impl WasmMemoryLimiter {
         Self {
             max_memory_bytes,
             memory_exceeded: false,
+            total_memory_bytes: 0,
             peak_memory_bytes: 0,
+            total_table_elements: 0,
         }
     }
 }
@@ -254,46 +263,177 @@ impl WasmMemoryLimiter {
 impl ResourceLimiter for WasmMemoryLimiter {
     fn memory_growing(
         &mut self,
-        _current: usize,
+        current: usize,
         desired: usize,
         _maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
-        if desired > self.max_memory_bytes {
+        let delta = desired.saturating_sub(current);
+        let Some(new_total) = self.total_memory_bytes.checked_add(delta) else {
+            self.memory_exceeded = true;
+            return Err(wasmtime::Error::msg(
+                "cumulative linear memory size arithmetic overflow",
+            ));
+        };
+        if new_total > self.max_memory_bytes {
             self.memory_exceeded = true;
             return Err(wasmtime::Error::msg(format!(
-                "linear memory request {desired} bytes exceeds hard cap {} bytes",
-                self.max_memory_bytes
+                "cumulative linear memory {new_total} bytes (current_total={} + delta={delta}) exceeds hard cap {} bytes",
+                self.total_memory_bytes, self.max_memory_bytes
             )));
         }
-        if desired > self.peak_memory_bytes {
-            self.peak_memory_bytes = desired;
+        self.total_memory_bytes = new_total;
+        if self.total_memory_bytes > self.peak_memory_bytes {
+            self.peak_memory_bytes = self.total_memory_bytes;
         }
         Ok(true)
     }
 
     fn table_growing(
         &mut self,
-        _current: usize,
+        current: usize,
         desired: usize,
         _maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
-        if desired > MAX_TABLE_ELEMENTS {
+        let delta = desired.saturating_sub(current);
+        let Some(new_total) = self.total_table_elements.checked_add(delta) else {
+            return Err(wasmtime::Error::msg(
+                "cumulative table element count arithmetic overflow",
+            ));
+        };
+        if new_total > MAX_TABLE_ELEMENTS {
             return Err(wasmtime::Error::msg(format!(
-                "table growth {desired} exceeds cap {MAX_TABLE_ELEMENTS}"
+                "cumulative table growth {new_total} exceeds cap {MAX_TABLE_ELEMENTS}"
             )));
         }
+        self.total_table_elements = new_total;
         Ok(true)
+    }
+
+    fn instances(&self) -> usize {
+        MAX_INSTANCES
+    }
+
+    fn tables(&self) -> usize {
+        MAX_TABLES
+    }
+
+    fn memories(&self) -> usize {
+        MAX_MEMORIES
     }
 }
 
 struct StoreState {
     limiter: WasmMemoryLimiter,
+    killed_by_switch: bool,
+    timed_out: bool,
+}
+
+#[derive(Debug)]
+struct TickerState {
+    active_calls: usize,
+    shutdown: bool,
+}
+
+/// Shared refcounted epoch ticker owned by a `WasmHookSandbox`.
+///
+/// Advances `Engine::increment_epoch()` every 1 ms ONLY while at least one hook call is active.
+/// Individual `Store`s evaluate their own wall-clock deadline and `KillSwitch` inside
+/// `store.epoch_deadline_callback`, guaranteeing zero cross-store interruption!
+struct EngineEpochTicker {
+    state: Arc<(Mutex<TickerState>, Condvar)>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl EngineEpochTicker {
+    fn start(engine: Engine) -> Self {
+        let state = Arc::new((
+            Mutex::new(TickerState {
+                active_calls: 0,
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let bg = Arc::clone(&state);
+
+        let handle = thread::spawn(move || {
+            loop {
+                let active = {
+                    let Ok(mut guard) = bg.0.lock() else {
+                        return;
+                    };
+                    while !guard.shutdown && guard.active_calls == 0 {
+                        let Ok(next) = bg.1.wait(guard) else {
+                            return;
+                        };
+                        guard = next;
+                    }
+                    if guard.shutdown {
+                        return;
+                    }
+                    guard.active_calls > 0
+                };
+
+                if active {
+                    let Ok(guard) = bg.0.lock() else {
+                        return;
+                    };
+                    if guard.shutdown {
+                        return;
+                    }
+                    let _ = bg.1.wait_timeout(guard, Duration::from_millis(1));
+                    engine.increment_epoch();
+                }
+            }
+        });
+
+        Self {
+            state,
+            handle: Some(handle),
+        }
+    }
+
+    fn acquire(&self) -> TickerGuard {
+        if let Ok(mut guard) = self.state.0.lock() {
+            guard.active_calls = guard.active_calls.saturating_add(1);
+            if guard.active_calls == 1 {
+                self.state.1.notify_all();
+            }
+        }
+        TickerGuard {
+            state: Arc::clone(&self.state),
+        }
+    }
+}
+
+impl Drop for EngineEpochTicker {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.0.lock() {
+            guard.shutdown = true;
+            self.state.1.notify_all();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct TickerGuard {
+    state: Arc<(Mutex<TickerState>, Condvar)>,
+}
+
+impl Drop for TickerGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.0.lock() {
+            guard.active_calls = guard.active_calls.saturating_sub(1);
+        }
+    }
 }
 
 /// Reusable deterministic Wasmtime 29.0 sandbox engine configured with fuel metering,
-/// epoch interruption, and WASI 0.2 Component Model support (zero host WASI imports).
+/// per-store epoch interruption, and WASI 0.2 Component Model support (zero host WASI imports).
 pub struct WasmHookSandbox {
     engine: Engine,
+    ticker: EngineEpochTicker,
 }
 
 impl WasmHookSandbox {
@@ -305,11 +445,12 @@ impl WasmHookSandbox {
         config.wasm_component_model(true);
         let engine = Engine::new(&config)
             .map_err(|err| WasmHostError::InvalidModule(format!("engine init failed: {err}")))?;
-        Ok(Self { engine })
+        let ticker = EngineEpochTicker::start(engine.clone());
+        Ok(Self { engine, ticker })
     }
 
     /// Executes a WASM hook (either WASI 0.2 Component Model or Core WASM binary) under hard
-    /// fuel, linear memory, and wall-clock epoch ceilings.
+    /// fuel, cumulative linear memory, and per-store wall-clock epoch ceilings.
     pub fn run_hook(
         &self,
         wasm_bytes: &[u8],
@@ -379,7 +520,7 @@ impl WasmHookSandbox {
         kill_switch: Option<&KillSwitch>,
     ) -> Result<WasmHookExecutionResult, WasmHostError> {
         let component = Component::from_binary(&self.engine, wasm_bytes).map_err(|err| {
-            WasmHostError::InvalidModule(format!("invalid WASI 0.2 component binary: {err}"))
+            WasmHostError::InvalidModule(format!("invalid WASI 0.2 component binary: {err:#}"))
         })?;
 
         // Enforce ZERO WASI filesystem, sockets, clocks, random, or any host imports.
@@ -389,27 +530,6 @@ impl WasmHookSandbox {
                 "forbidden component import '{import_name}': sandbox provides 0 host/WASI imports"
             )));
         }
-
-        let mut store = self.new_bounded_store(limits)?;
-        let watchdog = EpochWatchdog::start(
-            self.engine.clone(),
-            Duration::from_millis(u64::from(limits.timeout_ms)),
-            kill_switch.cloned(),
-        );
-        let started = Instant::now();
-
-        let linker = ComponentLinker::<StoreState>::new(&self.engine);
-        let instance = linker
-            .instantiate(&mut store, &component)
-            .map_err(|err| classify_execution_error(&store, err, limits, kill_switch))?;
-
-        let func = instance
-            .get_func(&mut store, entrypoint_name)
-            .ok_or_else(|| {
-                WasmHostError::InvalidModule(format!(
-                    "component does not export function '{entrypoint_name}'"
-                ))
-            })?;
 
         let ctx: HookContext = if input_jcs.is_empty() {
             HookContext {
@@ -426,6 +546,28 @@ impl WasmHookSandbox {
             })?
         };
 
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(u64::from(limits.timeout_ms));
+        let mut store = self.new_bounded_store(limits, deadline, kill_switch.cloned())?;
+        let _ticker_guard = self.ticker.acquire();
+
+        let linker = ComponentLinker::<StoreState>::new(&self.engine);
+        let instance = linker
+            .instantiate(&mut store, &component)
+            .map_err(|err| classify_execution_error(&store, err, limits, kill_switch))?;
+
+        let func = instance
+            .get_func(&mut store, entrypoint_name)
+            .ok_or_else(|| {
+                WasmHostError::InvalidModule(format!(
+                    "component does not export function '{entrypoint_name}'"
+                ))
+            })?;
+
+        // Strictly validate WIT `axioma:hooks@2.0.0/posting-contributor-sandbox` signature:
+        //   `func(ctx: hook-context) -> result<hook-verdict, hook-rejection>`
+        validate_posting_contributor_signature(&store, &func, entrypoint_name)?;
+
         let ctx_val = Val::Record(vec![
             ("org-ulid".to_owned(), Val::String(ctx.org_ulid)),
             ("doc-ulid".to_owned(), Val::String(ctx.doc_ulid)),
@@ -441,21 +583,24 @@ impl WasmHookSandbox {
             ),
         ]);
 
-        let mut results = vec![Val::Bool(false); func.results(&store).len()];
-        let call_res = func.call(&mut store, &[ctx_val], &mut results);
-        watchdog.stop();
-
-        if let Err(err) = call_res {
+        // Watchdog (`_ticker_guard` + per-store `epoch_deadline_callback`) stays ACTIVE across
+        // BOTH `func.call` AND `func.post_return`! Any trap, fuel exhaustion, memory violation,
+        // or timeout during `post_return` MUST fail the hook so the caller rolls back the command.
+        let mut results = vec![Val::Bool(false); 1];
+        if let Err(err) = func.call(&mut store, &[ctx_val], &mut results) {
             return Err(classify_execution_error(&store, err, limits, kill_switch));
         }
-        let _ = func.post_return(&mut store);
+        if let Err(err) = func.post_return(&mut store) {
+            return Err(classify_execution_error(&store, err, limits, kill_switch));
+        }
+        drop(_ticker_guard);
 
         let elapsed_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
         let remaining_fuel = store.get_fuel().unwrap_or(0);
         let fuel_consumed = limits.max_fuel.saturating_sub(remaining_fuel);
         let peak_memory_bytes = store.data().limiter.peak_memory_bytes;
 
-        let result_json = component_results_to_json(&results)?;
+        let result_json = component_posting_result_to_json(&results)?;
         let result_jcs = serde_jcs::to_string(&result_json).map_err(|err| {
             WasmHostError::Trap(format!("failed to canonicalize component output: {err}"))
         })?;
@@ -490,32 +635,23 @@ impl WasmHookSandbox {
             )));
         }
 
-        let mut store = self.new_bounded_store(limits)?;
-        let watchdog = EpochWatchdog::start(
-            self.engine.clone(),
-            Duration::from_millis(u64::from(limits.timeout_ms)),
-            kill_switch.cloned(),
-        );
         let started = Instant::now();
+        let deadline = started + Duration::from_millis(u64::from(limits.timeout_ms));
+        let mut store = self.new_bounded_store(limits, deadline, kill_switch.cloned())?;
+        let _ticker_guard = self.ticker.acquire();
 
         let linker = Linker::<StoreState>::new(&self.engine);
-        let instance = match linker.instantiate(&mut store, &module) {
-            Ok(inst) => inst,
-            Err(err) => {
-                watchdog.stop();
-                return Err(classify_execution_error(&store, err, limits, kill_switch));
-            }
-        };
+        let instance = linker
+            .instantiate(&mut store, &module)
+            .map_err(|err| classify_execution_error(&store, err, limits, kill_switch))?;
 
-        let func = match instance.get_func(&mut store, entrypoint_name) {
-            Some(f) => f,
-            None => {
-                watchdog.stop();
-                return Err(WasmHostError::InvalidModule(format!(
+        let func = instance
+            .get_func(&mut store, entrypoint_name)
+            .ok_or_else(|| {
+                WasmHostError::InvalidModule(format!(
                     "WASM module does not export function '{entrypoint_name}'"
-                )));
-            }
-        };
+                ))
+            })?;
 
         let func_ty = func.ty(&store);
         let params: Vec<_> = func_ty.params().collect();
@@ -528,7 +664,6 @@ impl WasmHookSandbox {
             // Standard pure JCS ABI: (ptr: i32, len: i32) -> packed u64 ((out_ptr << 32) | out_len)
             ([wasmtime::ValType::I32, wasmtime::ValType::I32], [wasmtime::ValType::I64]) => {
                 let Some(memory) = instance.get_memory(&mut store, "memory") else {
-                    watchdog.stop();
                     return Err(WasmHostError::InvalidModule(
                         "hook with (i32, i32) -> i64 ABI must export linear 'memory'".to_owned(),
                     ));
@@ -548,7 +683,6 @@ impl WasmHookSandbox {
                     WasmHostError::Trap("guest alloc returned negative pointer".to_owned())
                 })?;
                 if memory.write(&mut store, in_offset, input_jcs).is_err() {
-                    watchdog.stop();
                     return Err(WasmHostError::MemoryLimitExceeded(
                         "input_jcs write out of guest linear memory bounds".to_owned(),
                     ));
@@ -629,7 +763,7 @@ impl WasmHookSandbox {
             ))),
         };
 
-        watchdog.stop();
+        drop(_ticker_guard);
         let value = outcome_value?;
 
         let elapsed_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
@@ -653,11 +787,15 @@ impl WasmHookSandbox {
     fn new_bounded_store(
         &self,
         limits: WasmSandboxLimits,
+        deadline: Instant,
+        kill_switch: Option<KillSwitch>,
     ) -> Result<Store<StoreState>, WasmHostError> {
         let mut store = Store::new(
             &self.engine,
             StoreState {
                 limiter: WasmMemoryLimiter::new(limits.max_memory_bytes()),
+                killed_by_switch: false,
+                timed_out: false,
             },
         );
         store.limiter(|state| &mut state.limiter);
@@ -665,84 +803,183 @@ impl WasmHookSandbox {
             .set_fuel(limits.max_fuel)
             .map_err(|err| WasmHostError::InvalidModule(format!("set_fuel failed: {err}")))?;
         store.set_epoch_deadline(1);
-        store.epoch_deadline_trap();
+        store.epoch_deadline_callback(move |mut ctx| {
+            if let Some(ref ks) = kill_switch
+                && ks.is_triggered()
+            {
+                ctx.data_mut().killed_by_switch = true;
+                return Err(wasmtime::Error::from(Trap::Interrupt));
+            }
+            if Instant::now() >= deadline {
+                ctx.data_mut().timed_out = true;
+                return Err(wasmtime::Error::from(Trap::Interrupt));
+            }
+            Ok(UpdateDeadline::Continue(1))
+        });
         Ok(store)
     }
 }
 
-/// Scoped wall-clock + `KillSwitch` epoch watchdog thread.
-struct EpochWatchdog {
-    cancel: Arc<(Mutex<bool>, Condvar)>,
-    handle: Option<thread::JoinHandle<()>>,
+/// Validates that a WASI 0.2 component export strictly conforms to
+/// `axioma:hooks@2.0.0/posting-contributor-sandbox`:
+/// `func(ctx: hook-context) -> result<hook-verdict, hook-rejection>`.
+fn validate_posting_contributor_signature(
+    store: &Store<StoreState>,
+    func: &wasmtime::component::Func,
+    entrypoint_name: &str,
+) -> Result<(), WasmHostError> {
+    let params = func.params(store);
+    if params.len() != 1 {
+        return Err(WasmHostError::InvalidModule(format!(
+            "component export '{entrypoint_name}' must take exactly 1 parameter (hook-context), got {}",
+            params.len()
+        )));
+    }
+    validate_hook_context_type(&params[0].1, entrypoint_name)?;
+
+    let results = func.results(store);
+    if results.len() != 1 {
+        return Err(WasmHostError::InvalidModule(format!(
+            "component export '{entrypoint_name}' must return exactly 1 result (result<hook-verdict, hook-rejection>), got {}",
+            results.len()
+        )));
+    }
+    validate_hook_result_type(&results[0], entrypoint_name)?;
+    Ok(())
 }
 
-impl EpochWatchdog {
-    fn start(engine: Engine, timeout: Duration, kill_switch: Option<KillSwitch>) -> Self {
-        let cancel = Arc::new((Mutex::new(false), Condvar::new()));
-        let cancel_bg = Arc::clone(&cancel);
-
-        let handle = thread::spawn(move || {
-            let deadline = Instant::now() + timeout;
-            loop {
-                if let Ok(guard) = cancel_bg.0.lock()
-                    && *guard
-                {
-                    return;
-                }
-                if let Some(ref ks) = kill_switch
-                    && ks.is_triggered()
-                {
-                    engine.increment_epoch();
-                    return;
-                }
-                let now = Instant::now();
-                if now >= deadline {
-                    engine.increment_epoch();
-                    return;
-                }
-                let remaining = deadline.saturating_duration_since(now);
-                let slice = remaining.min(Duration::from_millis(1));
-                if let Some(ref ks) = kill_switch {
-                    if ks.wait_timeout(slice) {
-                        engine.increment_epoch();
-                        return;
-                    }
-                } else if let Ok(guard) = cancel_bg.0.lock() {
-                    if *guard {
-                        return;
-                    }
-                    let _ = cancel_bg.1.wait_timeout(guard, remaining);
-                }
-            }
-        });
-
-        Self {
-            cancel,
-            handle: Some(handle),
-        }
+fn validate_hook_context_type(ty: &Type, entrypoint_name: &str) -> Result<(), WasmHostError> {
+    let Type::Record(rec) = ty else {
+        return Err(WasmHostError::InvalidModule(format!(
+            "component export '{entrypoint_name}' parameter must be record hook-context, got {ty:?}"
+        )));
+    };
+    let fields: Vec<(&str, Type)> = rec.fields().map(|f| (f.name, f.ty)).collect();
+    if fields.len() != 6 {
+        return Err(WasmHostError::InvalidModule(format!(
+            "hook-context must have 6 fields, got {}",
+            fields.len()
+        )));
     }
-
-    fn stop(mut self) {
-        if let Ok(mut guard) = self.cancel.0.lock() {
-            *guard = true;
-            self.cancel.1.notify_all();
-        }
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
+    expect_record_field(&fields, "org-ulid", |t| matches!(t, Type::String))?;
+    expect_record_field(&fields, "doc-ulid", |t| matches!(t, Type::String))?;
+    expect_record_field(&fields, "economic-date", |t| matches!(t, Type::String))?;
+    expect_record_field(&fields, "book-code", |t| matches!(t, Type::String))?;
+    expect_record_field(&fields, "doc-jcs", is_list_u8)?;
+    expect_record_field(&fields, "prefetched-slices-jcs", is_list_u8)?;
+    Ok(())
 }
 
-impl Drop for EpochWatchdog {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.cancel.0.lock() {
-            *guard = true;
-            self.cancel.1.notify_all();
-        }
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
+fn validate_hook_result_type(ty: &Type, entrypoint_name: &str) -> Result<(), WasmHostError> {
+    let Type::Result(res_ty) = ty else {
+        return Err(WasmHostError::InvalidModule(format!(
+            "component export '{entrypoint_name}' result must be result<hook-verdict, hook-rejection>, got {ty:?}"
+        )));
+    };
+
+    let Some(ok_ty) = res_ty.ok() else {
+        return Err(WasmHostError::InvalidModule(format!(
+            "component export '{entrypoint_name}' result ok payload is missing (expected hook-verdict)"
+        )));
+    };
+    validate_hook_verdict_type(&ok_ty, entrypoint_name)?;
+
+    let Some(err_ty) = res_ty.err() else {
+        return Err(WasmHostError::InvalidModule(format!(
+            "component export '{entrypoint_name}' result err payload is missing (expected hook-rejection)"
+        )));
+    };
+    validate_hook_rejection_type(&err_ty, entrypoint_name)?;
+    Ok(())
+}
+
+fn validate_hook_verdict_type(ty: &Type, entrypoint_name: &str) -> Result<(), WasmHostError> {
+    let Type::Record(rec) = ty else {
+        return Err(WasmHostError::InvalidModule(format!(
+            "component export '{entrypoint_name}' ok payload must be record hook-verdict, got {ty:?}"
+        )));
+    };
+    let fields: Vec<(&str, Type)> = rec.fields().map(|f| (f.name, f.ty)).collect();
+    if fields.len() != 3 {
+        return Err(WasmHostError::InvalidModule(format!(
+            "hook-verdict must have 3 fields (legs, register-deltas-jcs, warnings), got {}",
+            fields.len()
+        )));
     }
+    expect_record_field(&fields, "legs", is_list_ledger_leg_proposal)?;
+    expect_record_field(&fields, "register-deltas-jcs", is_list_u8)?;
+    expect_record_field(&fields, "warnings", is_list_string)?;
+    Ok(())
+}
+
+fn validate_hook_rejection_type(ty: &Type, entrypoint_name: &str) -> Result<(), WasmHostError> {
+    let Type::Record(rec) = ty else {
+        return Err(WasmHostError::InvalidModule(format!(
+            "component export '{entrypoint_name}' err payload must be record hook-rejection, got {ty:?}"
+        )));
+    };
+    let fields: Vec<(&str, Type)> = rec.fields().map(|f| (f.name, f.ty)).collect();
+    if fields.len() != 3 {
+        return Err(WasmHostError::InvalidModule(format!(
+            "hook-rejection must have 3 fields (code, field, message), got {}",
+            fields.len()
+        )));
+    }
+    expect_record_field(&fields, "code", |t| matches!(t, Type::String))?;
+    expect_record_field(
+        &fields,
+        "field",
+        |t| matches!(t, Type::Option(opt) if matches!(opt.ty(), Type::String)),
+    )?;
+    expect_record_field(&fields, "message", |t| matches!(t, Type::String))?;
+    Ok(())
+}
+
+fn is_list_u8(ty: &Type) -> bool {
+    matches!(ty, Type::List(l) if matches!(l.ty(), Type::U8))
+}
+
+fn is_list_string(ty: &Type) -> bool {
+    matches!(ty, Type::List(l) if matches!(l.ty(), Type::String))
+}
+
+fn is_list_ledger_leg_proposal(ty: &Type) -> bool {
+    let Type::List(list) = ty else {
+        return false;
+    };
+    let Type::Record(rec) = list.ty() else {
+        return false;
+    };
+    let fields: Vec<(&str, Type)> = rec.fields().map(|f| (f.name, f.ty)).collect();
+    if fields.len() != 5 {
+        return false;
+    }
+    expect_record_field(&fields, "debit-account", |t| matches!(t, Type::String)).is_ok()
+        && expect_record_field(&fields, "credit-account", |t| matches!(t, Type::String)).is_ok()
+        && expect_record_field(&fields, "amount-minor", |t| matches!(t, Type::S64)).is_ok()
+        && expect_record_field(&fields, "currency", |t| matches!(t, Type::String)).is_ok()
+        && expect_record_field(&fields, "dimensions-jcs", |t| matches!(t, Type::String)).is_ok()
+}
+
+fn expect_record_field<F>(
+    fields: &[(&str, Type)],
+    name: &str,
+    predicate: F,
+) -> Result<(), WasmHostError>
+where
+    F: Fn(&Type) -> bool,
+{
+    let Some((_, ty)) = fields.iter().find(|(n, _)| *n == name) else {
+        return Err(WasmHostError::InvalidModule(format!(
+            "WIT record missing required field '{name}'"
+        )));
+    };
+    if !predicate(ty) {
+        return Err(WasmHostError::InvalidModule(format!(
+            "WIT record field '{name}' has incompatible type {ty:?}"
+        )));
+    }
+    Ok(())
 }
 
 fn classify_execution_error(
@@ -753,10 +990,26 @@ fn classify_execution_error(
 ) -> WasmHostError {
     if store.data().limiter.memory_exceeded {
         return WasmHostError::MemoryLimitExceeded(format!(
-            "WASM linear memory exceeded ceiling of {} MiB ({} bytes)",
+            "WASM cumulative linear memory exceeded ceiling of {} MiB ({} bytes)",
             limits.max_memory_mib,
             limits.max_memory_bytes()
         ));
+    }
+
+    if store.data().killed_by_switch {
+        return WasmHostError::EpochTimeout {
+            timeout_ms: limits.timeout_ms,
+            killed_by_switch: true,
+            detail: "execution interrupted by KillSwitch".to_owned(),
+        };
+    }
+
+    if store.data().timed_out {
+        return WasmHostError::EpochTimeout {
+            timeout_ms: limits.timeout_ms,
+            killed_by_switch: false,
+            detail: "execution interrupted by per-store wall-clock epoch deadline".to_owned(),
+        };
     }
 
     if let Some(trap) = err.downcast_ref::<Trap>() {
@@ -785,70 +1038,156 @@ fn classify_execution_error(
     WasmHostError::Trap(msg)
 }
 
-fn component_results_to_json(results: &[Val]) -> Result<serde_json::Value, WasmHostError> {
-    let Some(first) = results.first() else {
-        return Ok(serde_json::json!({ "status": "ok" }));
+fn component_posting_result_to_json(results: &[Val]) -> Result<serde_json::Value, WasmHostError> {
+    if results.len() != 1 {
+        return Err(WasmHostError::InvalidModule(format!(
+            "expected exactly 1 result value from posting-contributor-sandbox, got {}",
+            results.len()
+        )));
+    }
+    let Val::Result(res) = &results[0] else {
+        return Err(WasmHostError::InvalidModule(
+            "posting-contributor-sandbox return value is not a WIT result".to_owned(),
+        ));
     };
-    val_to_json(first)
-}
-
-fn val_to_json(val: &Val) -> Result<serde_json::Value, WasmHostError> {
-    match val {
-        Val::Bool(b) => Ok(serde_json::Value::Bool(*b)),
-        Val::S8(n) => Ok(serde_json::json!(*n)),
-        Val::U8(n) => Ok(serde_json::json!(*n)),
-        Val::S16(n) => Ok(serde_json::json!(*n)),
-        Val::U16(n) => Ok(serde_json::json!(*n)),
-        Val::S32(n) => Ok(serde_json::json!(*n)),
-        Val::U32(n) => Ok(serde_json::json!(*n)),
-        Val::S64(n) => Ok(serde_json::json!(*n)),
-        Val::U64(n) => Ok(serde_json::json!(*n)),
-        Val::Float32(_) | Val::Float64(_) => Err(WasmHostError::Trap(
-            "floating-point values are forbidden across axioma:hooks@2.0.0 ABI".to_owned(),
-        )),
-        Val::Char(c) => Ok(serde_json::Value::String(c.to_string())),
-        Val::String(s) => Ok(serde_json::Value::String(s.clone())),
-        Val::List(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(val_to_json(item)?);
-            }
-            Ok(serde_json::Value::Array(out))
+    match res {
+        Ok(Some(inner)) => {
+            let verdict = parse_hook_verdict_val(inner)?;
+            serde_json::to_value(serde_json::json!({ "ok": verdict }))
+                .map_err(|err| WasmHostError::Trap(format!("failed to serialize verdict: {err}")))
         }
-        Val::Record(fields) => {
-            let mut map = serde_json::Map::with_capacity(fields.len());
-            for (k, v) in fields {
-                map.insert(k.clone(), val_to_json(v)?);
-            }
-            Ok(serde_json::Value::Object(map))
+        Err(Some(inner)) => {
+            let rejection = parse_hook_rejection_val(inner)?;
+            serde_json::to_value(serde_json::json!({ "err": rejection }))
+                .map_err(|err| WasmHostError::Trap(format!("failed to serialize rejection: {err}")))
         }
-        Val::Tuple(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(val_to_json(item)?);
-            }
-            Ok(serde_json::Value::Array(out))
-        }
-        Val::Option(opt) => match opt {
-            Some(inner) => val_to_json(inner),
-            None => Ok(serde_json::Value::Null),
-        },
-        Val::Result(res) => match res {
-            Ok(Some(inner)) => Ok(serde_json::json!({ "ok": val_to_json(inner)? })),
-            Ok(None) => Ok(serde_json::json!({ "ok": null })),
-            Err(Some(inner)) => Ok(serde_json::json!({ "err": val_to_json(inner)? })),
-            Err(None) => Ok(serde_json::json!({ "err": null })),
-        },
-        Val::Variant(name, payload) => match payload {
-            Some(inner) => Ok(serde_json::json!({ name: val_to_json(inner)? })),
-            None => Ok(serde_json::Value::String(name.clone())),
-        },
-        Val::Enum(name) => Ok(serde_json::Value::String(name.clone())),
-        Val::Flags(flags) => Ok(serde_json::json!(flags)),
-        Val::Resource(_) => Err(WasmHostError::Trap(
-            "host resources are forbidden in pure hooks".to_owned(),
+        _ => Err(WasmHostError::InvalidModule(
+            "posting-contributor-sandbox result payload must carry hook-verdict or hook-rejection"
+                .to_owned(),
         )),
     }
+}
+
+fn parse_hook_verdict_val(val: &Val) -> Result<HookVerdict, WasmHostError> {
+    let Val::Record(fields) = val else {
+        return Err(WasmHostError::InvalidModule(
+            "hook-verdict value must be a WIT record".to_owned(),
+        ));
+    };
+    let legs_val = find_val_field(fields, "legs")?;
+    let deltas_val = find_val_field(fields, "register-deltas-jcs")?;
+    let warnings_val = find_val_field(fields, "warnings")?;
+
+    let Val::List(leg_items) = legs_val else {
+        return Err(WasmHostError::InvalidModule(
+            "hook-verdict.legs must be a list".to_owned(),
+        ));
+    };
+    let mut legs = Vec::with_capacity(leg_items.len());
+    for item in leg_items {
+        let Val::Record(lf) = item else {
+            return Err(WasmHostError::InvalidModule(
+                "ledger-leg-proposal must be a record".to_owned(),
+            ));
+        };
+        let debit_account = expect_string_val(find_val_field(lf, "debit-account")?)?;
+        let credit_account = expect_string_val(find_val_field(lf, "credit-account")?)?;
+        let amount_minor = match find_val_field(lf, "amount-minor")? {
+            Val::S64(n) => *n,
+            _ => {
+                return Err(WasmHostError::InvalidModule(
+                    "ledger-leg-proposal.amount-minor must be s64".to_owned(),
+                ));
+            }
+        };
+        let currency = expect_string_val(find_val_field(lf, "currency")?)?;
+        let dimensions_jcs = expect_string_val(find_val_field(lf, "dimensions-jcs")?)?;
+        legs.push(LedgerLegProposal {
+            debit_account,
+            credit_account,
+            amount_minor,
+            currency,
+            dimensions_jcs,
+        });
+    }
+
+    let register_deltas_jcs = expect_bytes_val(deltas_val)?;
+    let Val::List(warn_items) = warnings_val else {
+        return Err(WasmHostError::InvalidModule(
+            "hook-verdict.warnings must be a list<string>".to_owned(),
+        ));
+    };
+    let mut warnings = Vec::with_capacity(warn_items.len());
+    for w in warn_items {
+        warnings.push(expect_string_val(w)?);
+    }
+
+    Ok(HookVerdict {
+        legs,
+        register_deltas_jcs,
+        warnings,
+    })
+}
+
+fn parse_hook_rejection_val(val: &Val) -> Result<HookRejection, WasmHostError> {
+    let Val::Record(fields) = val else {
+        return Err(WasmHostError::InvalidModule(
+            "hook-rejection value must be a WIT record".to_owned(),
+        ));
+    };
+    let code = expect_string_val(find_val_field(fields, "code")?)?;
+    let field = match find_val_field(fields, "field")? {
+        Val::Option(None) => None,
+        Val::Option(Some(inner)) => Some(expect_string_val(inner)?),
+        _ => {
+            return Err(WasmHostError::InvalidModule(
+                "hook-rejection.field must be option<string>".to_owned(),
+            ));
+        }
+    };
+    let message = expect_string_val(find_val_field(fields, "message")?)?;
+    Ok(HookRejection {
+        code,
+        field,
+        message,
+    })
+}
+
+fn find_val_field<'a>(fields: &'a [(String, Val)], name: &str) -> Result<&'a Val, WasmHostError> {
+    fields
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v)
+        .ok_or_else(|| WasmHostError::InvalidModule(format!("missing WIT field '{name}'")))
+}
+
+fn expect_string_val(val: &Val) -> Result<String, WasmHostError> {
+    match val {
+        Val::String(s) => Ok(s.clone()),
+        _ => Err(WasmHostError::InvalidModule(
+            "expected WIT string value".to_owned(),
+        )),
+    }
+}
+
+fn expect_bytes_val(val: &Val) -> Result<Vec<u8>, WasmHostError> {
+    let Val::List(items) = val else {
+        return Err(WasmHostError::InvalidModule(
+            "expected WIT list<u8> value".to_owned(),
+        ));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Val::U8(b) => out.push(*b),
+            _ => {
+                return Err(WasmHostError::InvalidModule(
+                    "expected u8 element inside WIT list<u8>".to_owned(),
+                ));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Convenience helper returning the FFI status code table constants for diagnostics.

@@ -16,5 +16,8 @@ serde_jcs  = { workspace = true }
 thiserror  = { workspace = true }
 tracing    = { workspace = true }
 
+[dev-dependencies]
+wasm-encoder = "0.221.3"
+
 [lints]
 workspace = true

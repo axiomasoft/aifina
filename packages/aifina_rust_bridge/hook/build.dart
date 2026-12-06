@@ -4,6 +4,67 @@ import 'package:code_assets/code_assets.dart';
 import 'package:hooks/hooks.dart';
 import 'package:path/path.dart' as p;
 
+/// Collects ALL Rust workspace inputs that affect `libaifina_ffi` so Native Assets
+/// invalidates its cache on any edit to `Cargo.toml`, `Cargo.lock`, dependent Rust crate
+/// sources, C11 headers, WIT contracts, or `AIFINA_FFI_PREBUILT_PATH` (M15).
+List<Uri> collectRustBuildDependencies(
+  Directory rustWorkspaceDir, {
+  String? prebuiltOverridePath,
+}) {
+  final uris = <Uri>{};
+
+  void addIfFile(String filePath) {
+    final f = File(filePath);
+    if (f.existsSync()) {
+      uris.add(f.absolute.uri);
+    }
+  }
+
+  addIfFile(p.join(rustWorkspaceDir.path, 'Cargo.toml'));
+  addIfFile(p.join(rustWorkspaceDir.path, 'Cargo.lock'));
+
+  final cratesDir = Directory(p.join(rustWorkspaceDir.path, 'crates'));
+  if (cratesDir.existsSync()) {
+    for (final entry in cratesDir.listSync(followLinks: false)) {
+      if (entry is! Directory) {
+        continue;
+      }
+      addIfFile(p.join(entry.path, 'Cargo.toml'));
+      addIfFile(p.join(entry.path, 'build.rs'));
+
+      for (final subName in const <String>[
+        'src',
+        'include',
+        'wit',
+        'assets',
+        'schemas',
+      ]) {
+        final subDir = Directory(p.join(entry.path, subName));
+        if (!subDir.existsSync()) {
+          continue;
+        }
+        for (final file in subDir.listSync(
+          recursive: true,
+          followLinks: false,
+        )) {
+          if (file is File) {
+            uris.add(file.absolute.uri);
+          }
+        }
+      }
+    }
+  }
+
+  if (prebuiltOverridePath != null && prebuiltOverridePath.isNotEmpty) {
+    final prebuiltFile = File(prebuiltOverridePath);
+    uris.add(prebuiltFile.absolute.uri);
+  }
+
+  final sorted = uris.toList()
+    ..sort((a, b) => a.toString().compareTo(b.toString()));
+  return sorted;
+}
+
 /// Cross-platform Native Assets build hook for `crates/aifina-rs/crates/aifina-ffi`.
 ///
 /// Registers the compiled C11 dynamic library (`libaifina_ffi.so` on Linux x64/arm64,
@@ -26,33 +87,17 @@ void main(List<String> args) async {
       p.join(repoRootDir.path, 'crates', 'aifina-rs'),
     );
     final manifestPath = p.join(rustWorkspaceDir.path, 'Cargo.toml');
-
-    // Track Rust workspace/FFI manifests and sources for incremental hook caching.
-    output.dependencies.addAll([
-      File(manifestPath).uri,
-      File(p.join(rustWorkspaceDir.path, 'crates', 'aifina-ffi', 'Cargo.toml'))
-          .uri,
-      File(
-        p.join(
-          rustWorkspaceDir.path,
-          'crates',
-          'aifina-ffi',
-          'src',
-          'lib.rs',
-        ),
-      ).uri,
-      File(
-        p.join(
-          rustWorkspaceDir.path,
-          'crates',
-          'aifina-ffi',
-          'include',
-          'aifina_rs_ffi.h',
-        ),
-      ).uri,
-    ]);
-
     final prebuiltOverride = Platform.environment['AIFINA_FFI_PREBUILT_PATH'];
+
+    // Track workspace manifests, Cargo.lock, ALL dependent Rust crate sources/headers/WIT,
+    // and any prebuilt override binary for exact Native Assets cache invalidation.
+    output.dependencies.addAll(
+      collectRustBuildDependencies(
+        rustWorkspaceDir,
+        prebuiltOverridePath: prebuiltOverride,
+      ),
+    );
+
     final File builtLib;
 
     if (prebuiltOverride != null && prebuiltOverride.isNotEmpty) {

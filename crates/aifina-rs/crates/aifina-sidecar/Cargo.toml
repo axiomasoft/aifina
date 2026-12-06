@@ -22,7 +22,13 @@ aifina-xml-xsd     = { workspace = true }
 aifina-crypto-gost = { workspace = true }
 aifina-wasm-host   = { workspace = true }
 aifina-olap        = { workspace = true }
-axum               = { workspace = true }
+axum               = { workspace = true, features = ["http2"] }
+base64             = "0.22"
+bytes              = "1"
+futures-util       = "0.3"
+quick-xml          = { workspace = true }
+zip                = { workspace = true }
+subtle             = { workspace = true }
 tokio              = { workspace = true }
 tokio-util         = { workspace = true }
 tower              = { workspace = true }
@@ -36,6 +42,11 @@ hex                = { workspace = true }
 thiserror          = { workspace = true }
 tracing            = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+http-body-util = "0.1"
+hyper          = { version = "1", features = ["client", "http2"] }
+hyper-util     = { version = "0.1", features = ["tokio"] }
 
 [lints]
 workspace = true
