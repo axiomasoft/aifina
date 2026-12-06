@@ -1,0 +1,25 @@
+name: aifina_rust_bridge
+description: "Cross-platform Dart Native Assets FFI and Axum Sidecar adapters for RustComputePort (crates/aifina-rs)."
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  aifina_ports:
+    path: ../aifina_ports
+  axioma_contracts:
+    path: ../../../packages/erp-sdk/contracts/axioma_contracts
+  axioma_utils:
+    path: ../../../packages/erp-sdk/packages/axioma_utils
+  code_assets: ^2.2.0
+  crypto: ^3.0.6
+  ffi: ^2.2.0
+  hooks: ^2.2.0
+  meta: any
+  path: ^1.9.1
+
+dev_dependencies:
+  test: any

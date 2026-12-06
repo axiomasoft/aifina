@@ -1,0 +1,39 @@
+package axioma:hooks@2.0.0;
+
+interface types {
+  /// All monetary amounts are signed i64 minor units (kopecks); quantities are BigInt 10^11 strings (zero float).
+  record hook-context {
+    org-ulid: string,
+    doc-ulid: string,
+    economic-date: string,
+    book-code: string,
+    doc-jcs: list<u8>,
+    prefetched-slices-jcs: list<u8>,
+  }
+
+  record ledger-leg-proposal {
+    debit-account: string,
+    credit-account: string,
+    amount-minor: s64,
+    currency: string,
+    dimensions-jcs: string,
+  }
+
+  record hook-verdict {
+    legs: list<ledger-leg-proposal>,
+    register-deltas-jcs: list<u8>,
+    warnings: list<string>,
+  }
+
+  record hook-rejection {
+    code: string,
+    field: option<string>,
+    message: string,
+  }
+}
+
+world posting-contributor-sandbox {
+  use types.{hook-context, hook-verdict, hook-rejection};
+  /// WASI filesystem, sockets, clocks, and random imports are PHYSICALLY ABSENT (100% pure function).
+  export contribute-posting: func(ctx: hook-context) -> result<hook-verdict, hook-rejection>;
+}

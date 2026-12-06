@@ -8,5 +8,20 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+duckdb-engine = ["dep:duckdb"]
+
+[dependencies]
+arrow        = { workspace = true }
+parquet      = { workspace = true }
+duckdb       = { workspace = true, optional = true }
+rust_decimal = { workspace = true }
+serde        = { workspace = true }
+serde_json   = { workspace = true }
+serde_jcs    = { workspace = true }
+thiserror    = { workspace = true }
+tracing      = { workspace = true }
+
 [lints]
 workspace = true
