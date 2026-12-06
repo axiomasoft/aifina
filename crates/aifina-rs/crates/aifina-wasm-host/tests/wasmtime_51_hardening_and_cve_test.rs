@@ -327,6 +327,81 @@ fn t03_zero_float_policy_rejects_f32_and_f64_opcodes() -> Result<(), String> {
         .err()
         .ok_or_else(|| "component with Float32 param must be rejected".to_owned())?;
     assert_eq!(comp_err, PolicyViolation::FloatTypeForbidden { ty: "F32" });
+
+    // 6. R3 Major 7: Component `CoreTypeSection` declaring core function type with `f32`/`f64`
+    //    parameter or result MUST be rejected by zero-float scanner!
+    for (params, results, expected_ty) in [
+        (vec![ValType::F32], vec![], "F32"),
+        (vec![], vec![ValType::F64], "F64"),
+    ] {
+        let mut core_ty_comp = ComponentBuilder::default();
+        let (_idx, enc) = core_ty_comp.core_type();
+        enc.core().function(params, results);
+        let core_ty_err = validate_wasm_policy(&core_ty_comp.finish(), 1024 * 1024, true)
+            .err()
+            .ok_or_else(|| {
+                format!("component core func type with {expected_ty} must be rejected")
+            })?;
+        assert_eq!(
+            core_ty_err,
+            PolicyViolation::FloatTypeForbidden { ty: expected_ty }
+        );
+    }
+
+    // 7. R3 Major 7b: Component `CoreTypeSection` module type containing an `f64` function type
+    //    or `f32` imported global MUST also be rejected!
+    {
+        let mut mod_ty_comp = ComponentBuilder::default();
+        let mut mtype = wasm_encoder::ModuleType::new();
+        mtype.ty().function([ValType::F64], []);
+        let (_idx, enc) = mod_ty_comp.core_type();
+        enc.module(&mtype);
+        let mod_ty_err = validate_wasm_policy(&mod_ty_comp.finish(), 1024 * 1024, true)
+            .err()
+            .ok_or_else(|| {
+                "component core module type with f64 func must be rejected".to_owned()
+            })?;
+        assert_eq!(
+            mod_ty_err,
+            PolicyViolation::FloatTypeForbidden { ty: "F64" }
+        );
+    }
+    {
+        let mut mod_global_comp = ComponentBuilder::default();
+        let mut mtype = wasm_encoder::ModuleType::new();
+        mtype.import(
+            "env",
+            "g_f32",
+            EntityType::Global(wasm_encoder::GlobalType {
+                val_type: ValType::F32,
+                mutable: false,
+                shared: false,
+            }),
+        );
+        let (_idx, enc) = mod_global_comp.core_type();
+        enc.module(&mtype);
+        let mod_g_err = validate_wasm_policy(&mod_global_comp.finish(), 1024 * 1024, true)
+            .err()
+            .ok_or_else(|| {
+                "component core module type with imported f32 global must be rejected".to_owned()
+            })?;
+        assert_eq!(mod_g_err, PolicyViolation::FloatTypeForbidden { ty: "F32" });
+    }
+    // 8. R3 Major 7c: Nested core type inside a Component Instance type with `f32` param rejected!
+    {
+        let mut inst_comp = ComponentBuilder::default();
+        let mut inst_ty = wasm_encoder::InstanceType::new();
+        inst_ty.core_type().core().function([ValType::F32], []);
+        let (_idx, enc) = inst_comp.ty();
+        enc.instance(&inst_ty);
+        let inst_err = validate_wasm_policy(&inst_comp.finish(), 1024 * 1024, true)
+            .err()
+            .ok_or_else(|| {
+                "nested core type inside component instance type with f32 must be rejected"
+                    .to_owned()
+            })?;
+        assert_eq!(inst_err, PolicyViolation::FloatTypeForbidden { ty: "F32" });
+    }
     Ok(())
 }
 

@@ -1424,3 +1424,289 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
     assert_eq!(jq500["status"], json!(500));
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_r3_b1_cancelled_dispatch_after_commit_cannot_duplicate_write() -> Result<(), String> {
+    struct CommitThenHangCommandBus {
+        committed_effects: Arc<AtomicU64>,
+        committed_notify: Arc<tokio::sync::Notify>,
+    }
+
+    impl CommandBus for CommitThenHangCommandBus {
+        fn dispatch<'a>(
+            &'a self,
+            _ctx: &'a TenantCtx,
+            cmd: CommandEnvelope,
+        ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+            let committed_effects = Arc::clone(&self.committed_effects);
+            let committed_notify = Arc::clone(&self.committed_notify);
+            Box::pin(async move {
+                // Simulate financial write committing BEFORE handler cancellation!
+                committed_effects.fetch_add(1, Ordering::SeqCst);
+                committed_notify.notify_one();
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok(CommandReceipt {
+                    cmd_receipt_id: CommandReceiptId::generate(),
+                    status_code: 201,
+                    data: cmd.payload,
+                    idempotency_replayed: false,
+                })
+            })
+        }
+    }
+
+    let committed_effects = Arc::new(AtomicU64::new(0));
+    let committed_notify = Arc::new(tokio::sync::Notify::new());
+    let mut state_inner = ApiState::new(
+        ApiConfig {
+            enable_migrations: false,
+            request_deadline_ms: 80,
+            lease_ttl_secs: Some(5),
+            ..ApiConfig::default()
+        },
+        CancellationToken::new(),
+    );
+    state_inner.command_bus = Arc::new(CommitThenHangCommandBus {
+        committed_effects: Arc::clone(&committed_effects),
+        committed_notify: Arc::clone(&committed_notify),
+    });
+
+    let tenant_id = TenantId::parse("ten_01J00000000000000000000001").map_err(|e| e.to_string())?;
+    let org_id = OrgId::parse("org_01J00000000000000000000001").map_err(|e| e.to_string())?;
+    let actor_id = ActorId::parse("usr_01J00000000000000000000001").map_err(|e| e.to_string())?;
+    let session_id =
+        SessionId::parse("ses_01J00000000000000000000001").map_err(|e| e.to_string())?;
+    let state = Arc::new(state_inner);
+    state.set_clock_override_epoch_secs(Some(1_775_300_000));
+    state.register_bearer_session(
+        "tok_cancel_test",
+        BearerSession {
+            tenant_id,
+            org_id,
+            actor_id,
+            actor_kind: ActorKind::Human,
+            session_id,
+            active_role_id: "role_chief_accountant".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+        },
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| e.to_string())?;
+    let addr = listener.local_addr().map_err(|e| e.to_string())?;
+    let app = build_router(Arc::clone(&state));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let body = serde_json::to_vec(&json!({
+        "bookCode": "RSBU",
+        "economicDate": "2026-04-03",
+        "totalDebit": { "minor": "750000", "currency": "RUB" },
+        "totalCredit": { "minor": "750000", "currency": "RUB" }
+    }))
+    .map_err(|e| e.to_string())?;
+
+    // 1. Initial call commits inside CommandBus, then Barrier 2 deadline cancels handler -> 504!
+    let (st1, _, b1) = http_request(
+        addr,
+        Method::POST,
+        "/api/v1/ledger/manual-operations",
+        &[
+            ("Authorization", "Bearer tok_cancel_test"),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-r3-b1-cancel-001"),
+        ],
+        body.clone(),
+    )
+    .await?;
+    assert_eq!(
+        st1,
+        StatusCode::GATEWAY_TIMEOUT,
+        "expected 504 on post-commit cancellation, got {}: {}",
+        st1,
+        String::from_utf8_lossy(&b1)
+    );
+    assert_eq!(committed_effects.load(Ordering::SeqCst), 1);
+    assert_eq!(state.active_tx_count.load(Ordering::Acquire), 0);
+
+    // 2. Immediate retry MUST NOT re-dispatch (returns 409 Ambiguous / InProgress)!
+    let (st2, _, b2) = http_request(
+        addr,
+        Method::POST,
+        "/api/v1/ledger/manual-operations",
+        &[
+            ("Authorization", "Bearer tok_cancel_test"),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-r3-b1-cancel-001"),
+        ],
+        body.clone(),
+    )
+    .await?;
+    assert_eq!(st2, StatusCode::CONFLICT);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b2).map_err(|e| e.to_string())?["code"],
+        json!("aifina.idempotency.command_in_progress")
+    );
+    assert_eq!(committed_effects.load(Ordering::SeqCst), 1);
+
+    // 3. Even far past lease TTL (+300s), retry MUST STILL NOT duplicate the financial write!
+    state.set_clock_override_epoch_secs(Some(1_775_300_300));
+    let (st3, _, _) = http_request(
+        addr,
+        Method::POST,
+        "/api/v1/ledger/manual-operations",
+        &[
+            ("Authorization", "Bearer tok_cancel_test"),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-r3-b1-cancel-001"),
+        ],
+        body,
+    )
+    .await?;
+    assert_eq!(st3, StatusCode::CONFLICT);
+    assert_eq!(
+        committed_effects.load(Ordering::SeqCst),
+        1,
+        "cancelled post-commit dispatch must NEVER be re-dispatched after TTL expiry"
+    );
+
+    // 4. Reusing key with a different payload still detects fingerprint mismatch (claim preserved).
+    let (st4, _, b4) = http_request(
+        addr,
+        Method::POST,
+        "/api/v1/ledger/manual-operations",
+        &[
+            ("Authorization", "Bearer tok_cancel_test"),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-r3-b1-cancel-001"),
+        ],
+        br#"{"bookCode":"IFRS","totalDebit":{"minor":"999","currency":"RUB"}}"#.to_vec(),
+    )
+    .await?;
+    assert_eq!(st4, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b4).map_err(|e| e.to_string())?["code"],
+        json!("aifina.idempotency.fingerprint_mismatch")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_r3_m2_ws_replay_immediately_aborts_on_staff_epoch_revocation() -> Result<(), String> {
+    let srv = spawn_test_server(ApiConfig {
+        ws_ring_capacity: 512,
+        ..ApiConfig::default()
+    })
+    .await?;
+    let now = 1_775_310_000i64;
+    srv.state.set_clock_override_epoch_secs(Some(now));
+
+    // Pre-populate 320 large (~32 KiB) buffered events (~10 MiB total) so replay cannot finish
+    // synchronously inside kernel TCP buffers and must yield mid-replay.
+    let total_events: usize = 320;
+    let blob = "X".repeat(32 * 1024);
+    let mut first_event_id = String::new();
+    for i in 0..total_events {
+        let ev = srv.state.ws_hub.publish_event(
+            &srv.org_id,
+            format!("org.{}.inbox", srv.org_id),
+            "doc.bulk_replay",
+            json!({ "seq": i, "pad": blob }),
+        );
+        if i == 0 {
+            first_event_id = ev.event_id;
+        }
+    }
+
+    let (ticket, _) = srv
+        .state
+        .ws_hub
+        .issue_ticket(
+            srv.org_id.clone(),
+            srv.actor_id.clone(),
+            srv.session_id.clone(),
+            1,
+            now,
+        )
+        .map_err(|e| e.detail)?;
+    let mut ws_req = format!("ws://{}/ws/v1/intents", srv.addr)
+        .into_client_request()
+        .map_err(|e| e.to_string())?;
+    ws_req.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        format!("{WS_INTENTS_SUBPROTOCOL}, ticket.{ticket}")
+            .parse()
+            .map_err(|e: hyper::header::InvalidHeaderValue| e.to_string())?,
+    );
+    let (mut ws_stream, _) = tokio_tungstenite::connect_async(ws_req)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // Request replay of 319 buffered events.
+    ws_stream
+        .send(WsMsg::Text(
+            json!({"op": "resume", "lastEventId": first_event_id})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // Read the first replayed frame to confirm replay is underway, then immediately revoke!
+    let first_msg = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
+        .await
+        .map_err(|_| "timeout waiting for first replayed frame".to_owned())?
+        .ok_or_else(|| "ws closed before first replayed frame".to_owned())?
+        .map_err(|e| e.to_string())?;
+    let first_json: Value =
+        serde_json::from_str(&first_msg.into_text().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    assert_eq!(first_json["replayed"], json!(true));
+
+    let _ = srv.state.bump_staff_epoch(&srv.actor_id);
+
+    let mut replayed_count: usize = 1;
+    let mut saw_resumed = false;
+    let mut close_code: Option<u16> = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, ws_stream.next()).await {
+            Ok(Some(Ok(WsMsg::Text(txt)))) => {
+                let j: Value = serde_json::from_str(&txt).map_err(|e| e.to_string())?;
+                if j["type"] == json!("resumed") {
+                    saw_resumed = true;
+                } else if j["replayed"] == json!(true) {
+                    replayed_count += 1;
+                }
+            }
+            Ok(Some(Ok(WsMsg::Close(Some(frame))))) => {
+                close_code = Some(u16::from(frame.code));
+                break;
+            }
+            Ok(Some(Ok(WsMsg::Close(None))) | None) => break,
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(e))) => return Err(format!("ws read error: {e}")),
+            Err(_) => return Err("timed out waiting for Close(4001) during replay".to_owned()),
+        }
+    }
+
+    assert_eq!(
+        close_code,
+        Some(WS_CLOSE_STAFF_EPOCH_REVOKED),
+        "staff_epoch bump during replay must close with 4001"
+    );
+    assert!(
+        !saw_resumed,
+        "revoked replay must NEVER send final `resumed` marker"
+    );
+    assert!(
+        replayed_count < total_events - 1,
+        "replay loop must abort before draining all {} buffered events (received {replayed_count})",
+        total_events - 1
+    );
+    Ok(())
+}

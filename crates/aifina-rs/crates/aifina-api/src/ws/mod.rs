@@ -377,6 +377,79 @@ enum WsClientMessage {
     Ping,
 }
 
+async fn wait_until_revoked(
+    hub: &WsIntentHub,
+    rec: &WsTicketRecord,
+    epoch_rev_rx: &mut watch::Receiver<u64>,
+    check_epoch: &(dyn Fn(&ActorId) -> u64 + Send + Sync),
+) {
+    loop {
+        if is_actor_revoked(hub, rec, check_epoch) {
+            return;
+        }
+        if epoch_rev_rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+enum WsSendOutcome {
+    Sent,
+    Closed,
+}
+
+async fn send_close_frame(
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    code: u16,
+    reason: &'static str,
+) {
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        sink.send(Message::Close(Some(CloseFrame {
+            code,
+            reason: reason.into(),
+        }))),
+    )
+    .await;
+}
+
+async fn send_text_checking_revocation(
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    hub: &WsIntentHub,
+    rec: &WsTicketRecord,
+    epoch_rev_rx: &mut watch::Receiver<u64>,
+    shutdown: &CancellationToken,
+    check_epoch: &(dyn Fn(&ActorId) -> u64 + Send + Sync),
+    text: String,
+) -> WsSendOutcome {
+    if shutdown.is_cancelled() {
+        send_close_frame(sink, WS_CLOSE_GOING_AWAY, "server graceful shutdown").await;
+        return WsSendOutcome::Closed;
+    }
+    if is_actor_revoked(hub, rec, check_epoch) {
+        send_close_frame(sink, WS_CLOSE_STAFF_EPOCH_REVOKED, "staff_epoch revoked").await;
+        return WsSendOutcome::Closed;
+    }
+    tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => {
+            send_close_frame(sink, WS_CLOSE_GOING_AWAY, "server graceful shutdown").await;
+            WsSendOutcome::Closed
+        }
+        _ = wait_until_revoked(hub, rec, epoch_rev_rx, check_epoch) => {
+            send_close_frame(sink, WS_CLOSE_STAFF_EPOCH_REVOKED, "staff_epoch revoked").await;
+            WsSendOutcome::Closed
+        }
+        res = sink.send(Message::Text(text.into())) => {
+            if res.is_err() {
+                WsSendOutcome::Closed
+            } else {
+                WsSendOutcome::Sent
+            }
+        }
+    }
+}
+
 async fn drive_ws_session(
     socket: WebSocket,
     hub: Arc<WsIntentHub>,
@@ -404,7 +477,7 @@ async fn drive_ws_session(
         return;
     }
 
-    loop {
+    'session: loop {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => {
@@ -412,16 +485,14 @@ async fn drive_ws_session(
                     code: WS_CLOSE_GOING_AWAY,
                     reason: "server graceful shutdown".into(),
                 }))).await;
-                break;
+                break 'session;
             }
-            changed = epoch_rev_rx.changed() => {
-                if changed.is_err() || is_actor_revoked(&hub, &rec, check_epoch.as_ref()) {
-                    let _ = sink.send(Message::Close(Some(CloseFrame {
-                        code: WS_CLOSE_STAFF_EPOCH_REVOKED,
-                        reason: "staff_epoch revoked".into(),
-                    }))).await;
-                    break;
-                }
+            _ = wait_until_revoked(&hub, &rec, &mut epoch_rev_rx, check_epoch.as_ref()) => {
+                let _ = sink.send(Message::Close(Some(CloseFrame {
+                    code: WS_CLOSE_STAFF_EPOCH_REVOKED,
+                    reason: "staff_epoch revoked".into(),
+                }))).await;
+                break 'session;
             }
             ev_res = event_rx.recv() => {
                 if is_actor_revoked(&hub, &rec, check_epoch.as_ref()) {
@@ -429,7 +500,7 @@ async fn drive_ws_session(
                         code: WS_CLOSE_STAFF_EPOCH_REVOKED,
                         reason: "staff_epoch revoked".into(),
                     }))).await;
-                    break;
+                    break 'session;
                 }
                 match ev_res {
                     Ok(ev) => {
@@ -438,26 +509,56 @@ async fn drive_ws_session(
                                 "type": "intent",
                                 "event": ev,
                             }))
-                            && sink.send(Message::Text(txt.into())).await.is_err()
+                            && matches!(
+                                send_text_checking_revocation(
+                                    &mut sink,
+                                    &hub,
+                                    &rec,
+                                    &mut epoch_rev_rx,
+                                    &shutdown,
+                                    check_epoch.as_ref(),
+                                    txt,
+                                )
+                                .await,
+                                WsSendOutcome::Closed
+                            )
                         {
-                            break;
+                            break 'session;
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         if let Ok(resync) = canonicalize_jcs_string(&serde_json::json!({
                             "type": "resync_required",
                             "reason": "live intent stream lagged",
-                        })) && sink.send(Message::Text(resync.into())).await.is_err()
-                        {
-                            break;
+                        })) && matches!(
+                            send_text_checking_revocation(
+                                &mut sink,
+                                &hub,
+                                &rec,
+                                &mut epoch_rev_rx,
+                                &shutdown,
+                                check_epoch.as_ref(),
+                                resync,
+                            )
+                            .await,
+                            WsSendOutcome::Closed
+                        ) {
+                            break 'session;
                         }
                     }
-                    Err(broadcast::error::RecvError::Closed) => break,
+                    Err(broadcast::error::RecvError::Closed) => break 'session,
                 }
             }
             maybe_msg = stream.next() => {
+                if is_actor_revoked(&hub, &rec, check_epoch.as_ref()) {
+                    let _ = sink.send(Message::Close(Some(CloseFrame {
+                        code: WS_CLOSE_STAFF_EPOCH_REVOKED,
+                        reason: "staff_epoch revoked".into(),
+                    }))).await;
+                    break 'session;
+                }
                 let Some(Ok(msg)) = maybe_msg else {
-                    break;
+                    break 'session;
                 };
                 match msg {
                     Message::Text(txt) => {
@@ -472,13 +573,25 @@ async fn drive_ws_session(
                                         code: WS_CLOSE_POLICY_VIOLATION,
                                         reason: "cross-org channel subscription forbidden".into(),
                                     }))).await;
-                                    break;
+                                    break 'session;
                                 }
                                 if let Ok(ack) = canonicalize_jcs_string(&serde_json::json!({
                                     "type": "subscribed",
                                     "channel": channel,
-                                })) {
-                                    let _ = sink.send(Message::Text(ack.into())).await;
+                                })) && matches!(
+                                    send_text_checking_revocation(
+                                        &mut sink,
+                                        &hub,
+                                        &rec,
+                                        &mut epoch_rev_rx,
+                                        &shutdown,
+                                        check_epoch.as_ref(),
+                                        ack,
+                                    )
+                                    .await,
+                                    WsSendOutcome::Closed
+                                ) {
+                                    break 'session;
                                 }
                             }
                             WsClientMessage::Resume { last_event_id } => {
@@ -489,35 +602,85 @@ async fn drive_ws_session(
                                                 "type": "intent",
                                                 "replayed": true,
                                                 "event": ev,
-                                            })) {
-                                                let _ = sink.send(Message::Text(frame.into())).await;
+                                            })) && matches!(
+                                                send_text_checking_revocation(
+                                                    &mut sink,
+                                                    &hub,
+                                                    &rec,
+                                                    &mut epoch_rev_rx,
+                                                    &shutdown,
+                                                    check_epoch.as_ref(),
+                                                    frame,
+                                                )
+                                                .await,
+                                                WsSendOutcome::Closed
+                                            ) {
+                                                break 'session;
                                             }
                                         }
                                         if let Ok(done) = canonicalize_jcs_string(&serde_json::json!({
                                             "type": "resumed",
                                             "lastEventId": last_event_id,
-                                        })) {
-                                            let _ = sink.send(Message::Text(done.into())).await;
+                                        })) && matches!(
+                                            send_text_checking_revocation(
+                                                &mut sink,
+                                                &hub,
+                                                &rec,
+                                                &mut epoch_rev_rx,
+                                                &shutdown,
+                                                check_epoch.as_ref(),
+                                                done,
+                                            )
+                                            .await,
+                                            WsSendOutcome::Closed
+                                        ) {
+                                            break 'session;
                                         }
                                     }
                                     RingBufferResume::ResyncRequired => {
                                         if let Ok(resync) = canonicalize_jcs_string(&serde_json::json!({
                                             "type": "resync_required",
                                             "reason": "lastEventId evicted from RingBuffer",
-                                        })) {
-                                            let _ = sink.send(Message::Text(resync.into())).await;
+                                        })) && matches!(
+                                            send_text_checking_revocation(
+                                                &mut sink,
+                                                &hub,
+                                                &rec,
+                                                &mut epoch_rev_rx,
+                                                &shutdown,
+                                                check_epoch.as_ref(),
+                                                resync,
+                                            )
+                                            .await,
+                                            WsSendOutcome::Closed
+                                        ) {
+                                            break 'session;
                                         }
                                     }
                                 }
                             }
                             WsClientMessage::Ping => {
-                                if let Ok(pong) = canonicalize_jcs_string(&serde_json::json!({"type": "pong"})) {
-                                    let _ = sink.send(Message::Text(pong.into())).await;
+                                if let Ok(pong) = canonicalize_jcs_string(&serde_json::json!({"type": "pong"}))
+                                    && matches!(
+                                        send_text_checking_revocation(
+                                            &mut sink,
+                                            &hub,
+                                            &rec,
+                                            &mut epoch_rev_rx,
+                                            &shutdown,
+                                            check_epoch.as_ref(),
+                                            pong,
+                                        )
+                                        .await,
+                                        WsSendOutcome::Closed
+                                    )
+                                {
+                                    break 'session;
                                 }
                             }
                         }
                     }
-                    Message::Close(_) => break,
+                    Message::Close(_) => break 'session,
                     _ => {}
                 }
             }

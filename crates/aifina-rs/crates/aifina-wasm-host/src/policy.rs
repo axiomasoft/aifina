@@ -1,8 +1,9 @@
 //! Static `wasmparser` policy scanner executed BEFORE `Validator` and BEFORE Cranelift compilation.
 
 use wasmparser::{
-    BlockType, ComponentDefinedType, ComponentType, ComponentTypeDeclaration, ComponentValType,
-    InstanceTypeDeclaration, Operator, Parser, Payload, PrimitiveValType, TypeRef, ValType,
+    BlockType, ComponentDefinedType, ComponentType, ComponentTypeDeclaration, ComponentTypeRef,
+    ComponentValType, CompositeInnerType, CoreType, InstanceTypeDeclaration, ModuleTypeDeclaration,
+    Operator, Parser, Payload, PrimitiveValType, RecGroup, StorageType, TypeRef, ValType,
     Validator, WasmFeatures,
 };
 
@@ -86,6 +87,62 @@ fn check_valtype(vt: ValType) -> Result<(), PolicyViolation> {
     }
 }
 
+fn check_storage_type(st: StorageType) -> Result<(), PolicyViolation> {
+    if let StorageType::Val(vt) = st {
+        check_valtype(vt)?;
+    }
+    Ok(())
+}
+
+fn check_rec_group(group: &RecGroup) -> Result<(), PolicyViolation> {
+    for sub in group.types() {
+        match &sub.composite_type.inner {
+            CompositeInnerType::Func(ft) => {
+                for vt in ft.params().iter().chain(ft.results().iter()) {
+                    check_valtype(*vt)?;
+                }
+            }
+            CompositeInnerType::Array(at) => {
+                check_storage_type(at.0.element_type)?;
+            }
+            CompositeInnerType::Struct(st) => {
+                for field in st.fields.iter() {
+                    check_storage_type(field.element_type)?;
+                }
+            }
+            CompositeInnerType::Cont(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn check_core_type(ct: &CoreType<'_>) -> Result<(), PolicyViolation> {
+    match ct {
+        CoreType::Rec(rec) => check_rec_group(rec),
+        CoreType::Module(decls) => {
+            for decl in decls.iter() {
+                match decl {
+                    ModuleTypeDeclaration::Type(rec) => check_rec_group(rec)?,
+                    ModuleTypeDeclaration::Import(imp) => {
+                        if let TypeRef::Global(gt) = imp.ty {
+                            check_valtype(gt.content_type)?;
+                        }
+                    }
+                    ModuleTypeDeclaration::Export {
+                        ty: TypeRef::Global(gt),
+                        ..
+                    } => {
+                        check_valtype(gt.content_type)?;
+                    }
+                    ModuleTypeDeclaration::OuterAlias { .. }
+                    | ModuleTypeDeclaration::Export { .. } => {}
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 fn check_primitive_valtype(pt: PrimitiveValType) -> Result<(), PolicyViolation> {
     match pt {
         PrimitiveValType::F32 => Err(PolicyViolation::FloatTypeForbidden { ty: "F32" }),
@@ -97,6 +154,13 @@ fn check_primitive_valtype(pt: PrimitiveValType) -> Result<(), PolicyViolation> 
 fn check_component_valtype(cvt: &ComponentValType) -> Result<(), PolicyViolation> {
     if let ComponentValType::Primitive(pt) = cvt {
         check_primitive_valtype(*pt)?;
+    }
+    Ok(())
+}
+
+fn check_component_type_ref(ty: &ComponentTypeRef) -> Result<(), PolicyViolation> {
+    if let ComponentTypeRef::Value(cvt) = ty {
+        check_component_valtype(cvt)?;
     }
     Ok(())
 }
@@ -136,7 +200,15 @@ fn check_component_defined_type(def: &ComponentDefinedType<'_>) -> Result<(), Po
             }
             Ok(())
         }
-        _ => Ok(()),
+        ComponentDefinedType::Future(Some(ty)) | ComponentDefinedType::Stream(Some(ty)) => {
+            check_component_valtype(ty)
+        }
+        ComponentDefinedType::Flags(_)
+        | ComponentDefinedType::Enum(_)
+        | ComponentDefinedType::Own(_)
+        | ComponentDefinedType::Borrow(_)
+        | ComponentDefinedType::Future(None)
+        | ComponentDefinedType::Stream(None) => Ok(()),
     }
 }
 
@@ -154,16 +226,23 @@ fn check_component_type(ct: &ComponentType<'_>) -> Result<(), PolicyViolation> {
         }
         ComponentType::Instance(decls) => {
             for decl in decls.iter() {
-                if let InstanceTypeDeclaration::Type(inner) = decl {
-                    check_component_type(inner)?;
+                match decl {
+                    InstanceTypeDeclaration::Type(inner) => check_component_type(inner)?,
+                    InstanceTypeDeclaration::CoreType(core_ty) => check_core_type(core_ty)?,
+                    InstanceTypeDeclaration::Export { ty, .. } => check_component_type_ref(ty)?,
+                    InstanceTypeDeclaration::Alias(_) => {}
                 }
             }
             Ok(())
         }
         ComponentType::Component(decls) => {
             for decl in decls.iter() {
-                if let ComponentTypeDeclaration::Type(inner) = decl {
-                    check_component_type(inner)?;
+                match decl {
+                    ComponentTypeDeclaration::Type(inner) => check_component_type(inner)?,
+                    ComponentTypeDeclaration::CoreType(core_ty) => check_core_type(core_ty)?,
+                    ComponentTypeDeclaration::Export { ty, .. } => check_component_type_ref(ty)?,
+                    ComponentTypeDeclaration::Import(imp) => check_component_type_ref(&imp.ty)?,
+                    ComponentTypeDeclaration::Alias(_) => {}
                 }
             }
             Ok(())
@@ -231,6 +310,24 @@ pub fn validate_wasm_policy(
                     let import =
                         import.map_err(|e| PolicyViolation::InvalidBinary(e.to_string()))?;
                     check_import_name(import.name.0)?;
+                    if enforce_zero_float {
+                        check_component_type_ref(&import.ty)?;
+                    }
+                }
+            }
+            Payload::ComponentExportSection(reader) if enforce_zero_float => {
+                for export in reader {
+                    let export =
+                        export.map_err(|e| PolicyViolation::InvalidBinary(e.to_string()))?;
+                    if let Some(ty) = &export.ty {
+                        check_component_type_ref(ty)?;
+                    }
+                }
+            }
+            Payload::CoreTypeSection(reader) if enforce_zero_float => {
+                for ty in reader {
+                    let ty = ty.map_err(|e| PolicyViolation::InvalidBinary(e.to_string()))?;
+                    check_core_type(&ty)?;
                 }
             }
             Payload::ComponentTypeSection(reader) if enforce_zero_float => {
@@ -274,14 +371,7 @@ pub fn validate_wasm_policy(
             Payload::TypeSection(reader) if enforce_zero_float => {
                 for group in reader {
                     let group = group.map_err(|e| PolicyViolation::InvalidBinary(e.to_string()))?;
-                    for sub in group.types() {
-                        if let wasmparser::CompositeInnerType::Func(ft) = &sub.composite_type.inner
-                        {
-                            for vt in ft.params().iter().chain(ft.results().iter()) {
-                                check_valtype(*vt)?;
-                            }
-                        }
-                    }
+                    check_rec_group(&group)?;
                 }
             }
             Payload::GlobalSection(reader) if enforce_zero_float => {

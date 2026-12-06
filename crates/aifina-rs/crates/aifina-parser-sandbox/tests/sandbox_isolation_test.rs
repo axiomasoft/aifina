@@ -20,11 +20,14 @@ use aifina_parser_sandbox::{
     PROCESS_CREATION_CHILD_PROCESS_RESTRICTED,
     PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON,
     PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON, SandboxedParserHost,
-    WorkerRequest, assert_bwrap_argv_hardened, assert_seatbelt_profile_hardened,
-    build_windows_worker_cmdline, filter_seatbelt_stderr, read_frame, windows_contract_for_quota,
-    write_frame,
+    WorkerRequest, WorkerResponse, assert_bwrap_argv_hardened, assert_seatbelt_profile_hardened,
+    build_seatbelt_argv, build_windows_worker_cmdline,
+    build_windows_worker_cmdline_with_schema_dir, filter_seatbelt_stderr, read_frame,
+    windows_contract_for_quota, write_frame,
 };
-use aifina_ports::{SandboxQuota, TabularInputFormat, TabularParserPort};
+use aifina_ports::{
+    SandboxQuota, TabularInputFormat, TabularParserPort, XsdValidationReport, XsdValidator,
+};
 use zip::write::{SimpleFileOptions, ZipWriter};
 
 fn default_quota() -> SandboxQuota {
@@ -493,5 +496,180 @@ fn test_r2_regression_cgroup_fail_closed_and_large_spreadsheet_body_over_64kib()
         sheets[0].rows[1199][0],
         "Counterparty-Record-Long-Description-01200"
     );
+    Ok(())
+}
+
+#[test]
+fn test_r3_m4_desktop_schema_dir_argv_cli_and_live_worker_lookup() -> Result<(), String> {
+    // 1. macOS Seatbelt argv passes BOTH `-D SCHEMA_DIR=...` AND worker `--schema-dir ...`.
+    let custom_dir = std::path::Path::new("/opt/aifina/custom-schemas");
+    let sb_argv = build_seatbelt_argv(
+        std::path::Path::new("/tmp/test.sb"),
+        std::path::Path::new("/opt/aifina/aifina-parser-worker"),
+        custom_dir,
+    );
+    assert!(sb_argv.contains(&format!("SCHEMA_DIR={}", custom_dir.display())));
+    let flag_pos = sb_argv
+        .iter()
+        .position(|a| a == "--schema-dir")
+        .ok_or_else(|| "Seatbelt argv missing --schema-dir for worker".to_owned())?;
+    assert_eq!(
+        sb_argv.get(flag_pos + 1).map(String::as_str),
+        Some("/opt/aifina/custom-schemas")
+    );
+
+    // 2. Windows worker cmdline includes `--schema-dir "<dir>"` when configured.
+    let win_cmd = build_windows_worker_cmdline_with_schema_dir(
+        std::path::Path::new(r"C:\Program Files\AiFina\aifina-parser-worker.exe"),
+        Some(std::path::Path::new(r"C:\ProgramData\AiFina\schemas\")),
+        &default_quota(),
+    );
+    assert!(win_cmd.contains(r#"--schema-dir "C:\ProgramData\AiFina\schemas""#));
+
+    // 3. Worker CLI arg parser extracts `--schema-dir` and `resolve_schema_file` blocks traversal.
+    let parsed_args = vec![
+        "aifina-parser-worker".to_owned(),
+        "--schema-dir".to_owned(),
+        "/custom/xsd".to_owned(),
+        "--rlimit-cpu-secs".to_owned(),
+        "9".to_owned(),
+    ];
+    let (limits, parsed_dir) = aifina_parser_sandbox::worker::parse_worker_cli_args(&parsed_args);
+    assert_eq!(limits.rlimit_cpu_secs, 9);
+    assert_eq!(parsed_dir, PathBuf::from("/custom/xsd"));
+    assert!(
+        aifina_parser_sandbox::worker::resolve_schema_file(custom_dir, "../etc/passwd").is_err()
+    );
+    assert!(aifina_parser_sandbox::worker::resolve_schema_file(custom_dir, "a/b").is_err());
+    assert!(aifina_parser_sandbox::worker::resolve_schema_file(custom_dir, r"a\b").is_err());
+
+    // 4. Live worker binary reads named XSD from `--schema-dir <temp_dir>` (non-`/schemas` path!).
+    let xsd_dir = std::env::temp_dir().join(format!("aifina-r3-m4-xsd-{}", std::process::id()));
+    std::fs::create_dir_all(&xsd_dir).map_err(|e| e.to_string())?;
+    let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="Invoice">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="Total" type="xs:decimal"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    std::fs::write(xsd_dir.join("CUSTOM_M4_DOC.xsd"), xsd).map_err(|e| e.to_string())?;
+
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_aifina-parser-worker"));
+    let mut child = std::process::Command::new(&bin)
+        .arg("--schema-dir")
+        .arg(&xsd_dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn worker directly: {e}"))?;
+    {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "missing worker stdin".to_owned())?;
+        write_frame(
+            &mut stdin,
+            &WorkerRequest::ValidateXsd {
+                schema_id: "CUSTOM_M4_DOC".to_owned(),
+                xsd_xml: None,
+            },
+            br#"<?xml version="1.0" encoding="UTF-8"?><Invoice><Total>420.00</Total></Invoice>"#,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("worker wait failed: {e}"))?;
+    assert!(
+        output.status.success(),
+        "direct worker --schema-dir failed: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (resp, resp_body): (WorkerResponse, Vec<u8>) =
+        read_frame(&mut Cursor::new(&output.stdout)).map_err(|e| e.to_string())?;
+    assert!(resp.ok, "named XSD validation failed: {:?}", resp.detail);
+    let rep: XsdValidationReport = serde_json::from_slice(&resp_body).map_err(|e| e.to_string())?;
+    assert!(rep.valid, "violations: {:?}", rep.violations);
+    assert_eq!(rep.schema_id, "CUSTOM_M4_DOC");
+
+    // 5. Also verify live sandboxed named XSD via `SandboxedParserHost` (`XsdValidator::validate`)!
+    #[cfg(target_os = "linux")]
+    {
+        let host = SandboxedParserHost::new(bin, Some(xsd_dir.clone()));
+        let sandbox_rep = host
+            .validate(
+                br#"<?xml version="1.0" encoding="UTF-8"?><Invoice><Total>999.95</Total></Invoice>"#,
+                "CUSTOM_M4_DOC",
+            )
+            .map_err(|e| e.detail)?;
+        assert!(sandbox_rep.valid);
+    }
+
+    let _ = std::fs::remove_dir_all(&xsd_dir);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_r3_b4_spoofed_ordinary_fs_cgroup_dir_rejected_without_creating_files() -> Result<(), String>
+{
+    let spoof_dir =
+        std::env::temp_dir().join(format!("aifina-r3-b4-spoof-cg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&spoof_dir);
+    std::fs::create_dir_all(&spoof_dir).map_err(|e| e.to_string())?;
+    // Spoof a fake `cgroup.subtree_control` file on ordinary tmpfs/ext4!
+    std::fs::write(spoof_dir.join("cgroup.subtree_control"), b"pids memory\n")
+        .map_err(|e| e.to_string())?;
+
+    // 1. `resolve_cgroup_leaf_base` MUST reject non-cgroup2fs via `statfs(CGROUP2_SUPER_MAGIC)`.
+    let resolve_err =
+        aifina_parser_sandbox::bwrap_runner::resolve_cgroup_leaf_base(Some(&spoof_dir))
+            .err()
+            .ok_or_else(|| "spoofed ordinary filesystem cgroup dir must be rejected".to_owned())?;
+    assert!(
+        resolve_err.contains("cgroup2fs") || resolve_err.contains("CGROUP2_SUPER_MAGIC"),
+        "expected cgroup2fs statfs rejection, got: {resolve_err}"
+    );
+
+    // 2. `attach_leaf_cgroup_in_base` MUST also reject and MUST NOT create any leaf or control files.
+    let attach_err = aifina_parser_sandbox::bwrap_runner::attach_leaf_cgroup_in_base(
+        &spoof_dir,
+        std::process::id(),
+        64 * 1024 * 1024,
+    )
+    .err()
+    .ok_or_else(|| "attach_leaf_cgroup_in_base must reject ordinary filesystem".to_owned())?;
+    assert!(
+        attach_err.contains("cgroup2fs") || attach_err.contains("CGROUP2_SUPER_MAGIC"),
+        "expected cgroup2fs rejection, got: {attach_err}"
+    );
+
+    // 3. Full `SandboxedParserHost` execution against spoofed dir MUST fail closed.
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_aifina-parser-worker"));
+    let host = SandboxedParserHost::new(bin, None).with_cgroup_leaf_base(spoof_dir.clone());
+    let host_err = host
+        .execute_raw(&default_quota(), &WorkerRequest::PreflightProbe, &[])
+        .err()
+        .ok_or_else(|| "SandboxedParserHost must fail closed on spoofed cgroup dir".to_owned())?;
+    assert_eq!(host_err.code, "aifina.parser.sandbox_timeout_or_killed");
+
+    // 4. Confirm ZERO leaf dirs or `pids.max` / `memory.max` / `cgroup.procs` files were created.
+    let entries: Vec<_> = std::fs::read_dir(&spoof_dir)
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        entries.len(),
+        1,
+        "only the spoofed cgroup.subtree_control should exist; found {} entries",
+        entries.len()
+    );
+
+    let _ = std::fs::remove_dir_all(&spoof_dir);
     Ok(())
 }

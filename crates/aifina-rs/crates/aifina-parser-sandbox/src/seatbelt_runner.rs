@@ -20,6 +20,9 @@ pub fn assert_seatbelt_profile_hardened(profile: &str) -> Result<(), String> {
 }
 
 /// Builds `/usr/bin/sandbox-exec` argument list for executing `worker_bin` with read-only `schema_dir`.
+///
+/// Passes `SCHEMA_DIR` both to Seatbelt (`-D SCHEMA_DIR=...`) and to `aifina-parser-worker`
+/// (`--schema-dir ...`) so named XSD validation reads directly from the granted schema directory.
 #[must_use]
 pub fn build_seatbelt_argv(
     profile_path: &Path,
@@ -34,6 +37,8 @@ pub fn build_seatbelt_argv(
         "-f".to_owned(),
         profile_path.display().to_string(),
         worker_bin.display().to_string(),
+        "--schema-dir".to_owned(),
+        schema_dir.display().to_string(),
     ]
 }
 
@@ -97,8 +102,11 @@ pub fn run_macos_seatbelt_worker(
     }
     let _profile_guard = TempProfileGuard(profile_path.clone());
 
-    let effective_schema_dir = schema_dir.unwrap_or_else(|| Path::new("/nonexistent"));
-    let mut argv = build_seatbelt_argv(&profile_path, worker_bin, effective_schema_dir);
+    let effective_schema_dir = schema_dir.map_or_else(
+        || std::path::PathBuf::from("/nonexistent"),
+        |dir| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()),
+    );
+    let mut argv = build_seatbelt_argv(&profile_path, worker_bin, &effective_schema_dir);
     argv.extend([
         "--rlimit-as-bytes".to_owned(),
         quota.max_memory_bytes.to_string(),

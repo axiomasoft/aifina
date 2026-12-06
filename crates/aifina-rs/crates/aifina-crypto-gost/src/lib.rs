@@ -21,7 +21,65 @@ use streebog::{Digest, Streebog256, Streebog512};
 use thiserror::Error;
 use x509_cert::Certificate;
 
-pub use libcades_ffi::{BlobGuard, CadesSymbols, InfoGuard, load_libcades_once};
+/// Dynamically loaded `libcades` + `libcapi20` symbols held for process lifetime (CPCSP-15604).
+pub struct CadesSymbols {
+    pub(crate) _cades_handle: usize,
+    pub(crate) _capi_handle: usize,
+    pub(crate) sign_hash: SignFn,
+    pub(crate) verify_detached: VerifyFn,
+    pub(crate) enhance_message: EnhanceFn,
+    /// `CadesFreeBlob` symbol.
+    pub free_blob: FreeBlobFn,
+    /// `CadesFreeVerificationInfo` symbol.
+    pub free_verify_info: FreeInfoFn,
+    pub(crate) open_store: OpenStoreFn,
+    pub(crate) find_cert: FindCertFn,
+    pub(crate) free_cert: FreeCertFn,
+    pub(crate) close_store: CloseStoreFn,
+}
+
+pub use libcades_ffi::{BlobGuard, CertGuard, InfoGuard};
+
+static CADES_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, &'static CadesSymbols>>,
+> = std::sync::OnceLock::new();
+
+/// Loads `libcades` at most once per path via `OnceLock` without ever calling `dlclose` (CPCSP-15604).
+pub fn load_libcades_once(lib_path: &str) -> Result<&'static CadesSymbols, String> {
+    let mut cache = CADES_CACHE
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .map_err(|_| "libcades cache poisoned".to_owned())?;
+    if let Some(&syms) = cache.get(lib_path) {
+        return Ok(syms);
+    }
+    let leaked: &'static CadesSymbols =
+        Box::leak(Box::new(libcades_ffi::load_libcades_inner(lib_path)?));
+    cache.insert(lib_path.to_owned(), leaked);
+    Ok(leaked)
+}
+
+#[cfg(unix)]
+pub(crate) fn capi_candidate_paths(lib_path: &str) -> Vec<std::ffi::CString> {
+    use std::path::Path;
+    let names: &[&str] = if cfg!(target_os = "macos") {
+        &["libcapi20.dylib"]
+    } else {
+        &["libcapi20.so.4", "libcapi20.so"]
+    };
+    let mut out = Vec::new();
+    for dir in Path::new(lib_path).parent().into_iter().chain([
+        Path::new("/opt/cprocsp/lib/amd64"),
+        Path::new("/opt/cprocsp/lib"),
+    ]) {
+        for name in names {
+            if let Ok(cp) = std::ffi::CString::new(dir.join(name).to_string_lossy().as_bytes()) {
+                out.push(cp);
+            }
+        }
+    }
+    out
+}
 pub use mchd_003::{
     CprrStatus, CprrThreeFieldEvidence, MAX_DELEGATION_DEPTH, MAX_EDO_CPRR_TTL_SECONDS,
     Mchd003ValidationInput, Mchd003Verdict, MchdParentLink, validate_mchd_003,
@@ -53,6 +111,40 @@ pub struct CryptDataBlob {
 }
 
 #[repr(C)]
+pub(crate) struct CryptAlgorithmIdentifier {
+    pub(crate) psz_obj_id: *const std::ffi::c_char,
+    pub(crate) parameters: CryptDataBlob,
+}
+
+#[repr(C)]
+pub(crate) struct CryptSignMessagePara {
+    pub(crate) cb_size: std::ffi::c_uint,
+    pub(crate) dw_msg_encoding_type: std::ffi::c_uint,
+    pub(crate) p_signing_cert: *const std::ffi::c_void,
+    pub(crate) hash_algorithm: CryptAlgorithmIdentifier,
+    pub(crate) pv_hash_aux_info: *const std::ffi::c_void,
+    pub(crate) c_msg_cert: std::ffi::c_uint,
+    pub(crate) rgp_msg_cert: *const *const std::ffi::c_void,
+    pub(crate) c_msg_crl: std::ffi::c_uint,
+    pub(crate) rgp_msg_crl: *const *const std::ffi::c_void,
+    pub(crate) c_auth_attr: std::ffi::c_uint,
+    pub(crate) rg_auth_attr: *const std::ffi::c_void,
+    pub(crate) c_unauth_attr: std::ffi::c_uint,
+    pub(crate) rg_unauth_attr: *const std::ffi::c_void,
+    pub(crate) dw_flags: std::ffi::c_uint,
+    pub(crate) dw_inner_content_type: std::ffi::c_uint,
+}
+
+#[repr(C)]
+pub(crate) struct CryptVerifyMessagePara {
+    pub(crate) cb_size: std::ffi::c_uint,
+    pub(crate) dw_msg_and_cert_encoding_type: std::ffi::c_uint,
+    pub(crate) h_crypt_prov: usize,
+    pub(crate) pfn_get_signer_certificate: *const std::ffi::c_void,
+    pub(crate) pv_get_arg: *const std::ffi::c_void,
+}
+
+#[repr(C)]
 pub(crate) struct CadesServiceConnectionPara {
     pub(crate) dw_size: std::ffi::c_uint,
     pub(crate) wsz_uri: *const WChar,
@@ -65,10 +157,19 @@ pub(crate) struct CadesSignPara {
     pub(crate) dw_cades_type: std::ffi::c_uint,
     pub(crate) p_signer_cert: *const std::ffi::c_void,
     pub(crate) sz_hash_algorithm: *const std::ffi::c_char,
-    pub(crate) h_additional_store: *const std::ffi::c_void,
+    pub(crate) h_additional_store: *mut std::ffi::c_void,
     pub(crate) p_tsp_connection_para: *const CadesServiceConnectionPara,
     pub(crate) p_proxy_para: *const std::ffi::c_void,
-    pub(crate) dw_flags: std::ffi::c_uint,
+    pub(crate) p_cades_extra_para: *mut std::ffi::c_void,
+    pub(crate) c_additional_ocsp: std::ffi::c_uint,
+    pub(crate) rg_additional_ocsp: *const *const WChar,
+}
+
+#[repr(C)]
+pub(crate) struct CadesSignMessagePara {
+    pub(crate) dw_size: std::ffi::c_uint,
+    pub(crate) p_sign_message_para: *const CryptSignMessagePara,
+    pub(crate) p_cades_sign_para: *const CadesSignPara,
 }
 
 #[repr(C)]
@@ -79,10 +180,29 @@ pub(crate) struct CadesEnhanceMessagePara {
 }
 
 #[repr(C)]
+pub(crate) struct CadesVerificationPara {
+    pub(crate) dw_size: std::ffi::c_uint,
+    pub(crate) p_message_content_hash: *const std::ffi::c_void,
+    pub(crate) p_proxy_para: *const std::ffi::c_void,
+    pub(crate) h_store: *mut std::ffi::c_void,
+    pub(crate) b_reserved2: std::ffi::c_int,
+    pub(crate) p_reserved3: *mut std::ffi::c_void,
+    pub(crate) dw_cades_type: std::ffi::c_uint,
+    pub(crate) dw_flags: std::ffi::c_uint,
+}
+
+#[repr(C)]
 pub(crate) struct CadesVerifyMessagePara {
     pub(crate) dw_size: std::ffi::c_uint,
-    pub(crate) p_verify_message_para: *const std::ffi::c_void,
-    pub(crate) p_cades_verify_para: *const std::ffi::c_void,
+    pub(crate) p_verify_message_para: *const CryptVerifyMessagePara,
+    pub(crate) p_cades_verify_para: *const CadesVerificationPara,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct FileTime {
+    pub(crate) low: std::ffi::c_uint,
+    pub(crate) high: std::ffi::c_uint,
 }
 
 #[repr(C)]
@@ -90,14 +210,15 @@ pub(crate) struct CadesVerificationInfo {
     pub(crate) dw_size: std::ffi::c_uint,
     pub(crate) dw_status: std::ffi::c_uint,
     pub(crate) p_signer_cert: *const std::ffi::c_void,
-    pub(crate) p_signing_time: *const std::ffi::c_void,
-    pub(crate) p_reserved: *const std::ffi::c_void,
+    pub(crate) p_signing_time: *const FileTime,
+    pub(crate) p_reserved: *const FileTime,
+    pub(crate) p_sig_ts_time: *const FileTime,
 }
 
 pub(crate) type FreeBlobFn = unsafe extern "system" fn(*mut CryptDataBlob) -> std::ffi::c_int;
 pub(crate) type FreeInfoFn = unsafe extern "system" fn(*mut std::ffi::c_void) -> std::ffi::c_int;
 pub(crate) type SignFn = unsafe extern "system" fn(
-    *const CadesSignPara,
+    *const CadesSignMessagePara,
     *const u8,
     std::ffi::c_uint,
     *const std::ffi::c_char,
@@ -120,8 +241,23 @@ pub(crate) type EnhanceFn = unsafe extern "system" fn(
     std::ffi::c_uint,
     *mut *mut CryptDataBlob,
 ) -> std::ffi::c_int;
+pub(crate) type OpenStoreFn =
+    unsafe extern "system" fn(usize, *const std::ffi::c_char) -> *mut std::ffi::c_void;
+pub(crate) type FindCertFn = unsafe extern "system" fn(
+    *mut std::ffi::c_void,
+    std::ffi::c_uint,
+    std::ffi::c_uint,
+    std::ffi::c_uint,
+    *const std::ffi::c_void,
+    *const std::ffi::c_void,
+) -> *const std::ffi::c_void;
+pub(crate) type FreeCertFn = unsafe extern "system" fn(*const std::ffi::c_void) -> std::ffi::c_int;
+pub(crate) type CloseStoreFn =
+    unsafe extern "system" fn(*mut std::ffi::c_void, std::ffi::c_uint) -> std::ffi::c_int;
 
 pub(crate) const ASN_ENCODING: std::ffi::c_uint = 0x0001_0001;
+pub(crate) const CERT_FIND_SHA1_HASH: std::ffi::c_uint = 0x0001_0000;
+pub(crate) const OID_PKCS7_DATA: &std::ffi::CStr = c"1.2.840.113549.1.7.1";
 pub(crate) const GOST_2012_256_OID: &std::ffi::CStr = c"1.2.643.7.1.1.2.2";
 
 pub(crate) fn encode_wchar_nul(s: &str) -> Vec<WChar> {
@@ -135,19 +271,74 @@ pub(crate) fn encode_wchar_nul(s: &str) -> Vec<WChar> {
     }
 }
 
+pub(crate) fn parse_sha1_thumbprint(raw: &str) -> Result<[u8; 20], ProblemDetails> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !matches!(c, ':' | ' ' | '-'))
+        .collect();
+    let decoded = hex::decode(&cleaned).map_err(|e| {
+        ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            format!("invalid hex SHA-1 certificate thumbprint: {e}"),
+        )
+    })?;
+    let thumb: [u8; 20] = decoded.try_into().map_err(|v: Vec<u8>| {
+        ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            format!(
+                "SHA-1 certificate thumbprint must decode to 20 bytes, got {}",
+                v.len()
+            ),
+        )
+    })?;
+    Ok(thumb)
+}
+
 pub(crate) fn build_sign_para(
     cades_type: u32,
+    signer_cert: *const std::ffi::c_void,
     tsp: Option<&CadesServiceConnectionPara>,
 ) -> CadesSignPara {
     CadesSignPara {
         dw_size: size_of::<CadesSignPara>() as std::ffi::c_uint,
         dw_cades_type: cades_type,
-        p_signer_cert: std::ptr::null(),
+        p_signer_cert: signer_cert,
         sz_hash_algorithm: GOST_2012_256_OID.as_ptr(),
-        h_additional_store: std::ptr::null(),
+        h_additional_store: std::ptr::null_mut(),
         p_tsp_connection_para: tsp.map_or(std::ptr::null(), |p| &raw const *p),
         p_proxy_para: std::ptr::null(),
+        p_cades_extra_para: std::ptr::null_mut(),
+        c_additional_ocsp: 0,
+        rg_additional_ocsp: std::ptr::null(),
+    }
+}
+
+pub(crate) fn build_crypt_sign_para(
+    signer_cert: *const std::ffi::c_void,
+    rgp_msg_cert: *const *const std::ffi::c_void,
+) -> CryptSignMessagePara {
+    CryptSignMessagePara {
+        cb_size: size_of::<CryptSignMessagePara>() as std::ffi::c_uint,
+        dw_msg_encoding_type: ASN_ENCODING,
+        p_signing_cert: signer_cert,
+        hash_algorithm: CryptAlgorithmIdentifier {
+            psz_obj_id: GOST_2012_256_OID.as_ptr(),
+            parameters: CryptDataBlob {
+                cb_data: 0,
+                pb_data: std::ptr::null_mut(),
+            },
+        },
+        pv_hash_aux_info: std::ptr::null(),
+        c_msg_cert: 1,
+        rgp_msg_cert,
+        c_msg_crl: 0,
+        rgp_msg_crl: std::ptr::null(),
+        c_auth_attr: 0,
+        rg_auth_attr: std::ptr::null(),
+        c_unauth_attr: 0,
+        rg_unauth_attr: std::ptr::null(),
         dw_flags: 0,
+        dw_inner_content_type: 0,
     }
 }
 
@@ -162,13 +353,22 @@ pub(crate) fn build_tsp_para(uri_w: &[WChar]) -> CadesServiceConnectionPara {
 pub(crate) fn invoke_sign_detached(
     syms: &CadesSymbols,
     digest: &[u8; 32],
+    cert_thumbprint_sha1: &[u8; 20],
     cades_type: u32,
     tsa_url: Option<&str>,
 ) -> Result<Vec<u8>, String> {
+    let cert = syms.find_cert_sha1(cert_thumbprint_sha1)?;
+    let cert_ptr = cert.0;
     let tsa_w = tsa_url.map(encode_wchar_nul);
     let tsp = tsa_w.as_deref().map(build_tsp_para);
-    let para = build_sign_para(cades_type, tsp.as_ref());
-    syms.sign_hash_detached(&para, digest)
+    let cades_para = build_sign_para(cades_type, cert_ptr, tsp.as_ref());
+    let sign_msg_para = build_crypt_sign_para(cert_ptr, &raw const cert_ptr);
+    let msg_para = CadesSignMessagePara {
+        dw_size: size_of::<CadesSignMessagePara>() as std::ffi::c_uint,
+        p_sign_message_para: &raw const sign_msg_para,
+        p_cades_sign_para: &raw const cades_para,
+    };
+    syms.sign_hash_detached(&msg_para, digest)
 }
 
 pub(crate) fn invoke_verify_detached(
@@ -176,10 +376,27 @@ pub(crate) fn invoke_verify_detached(
     payload: &[u8],
     sig_der: &[u8],
 ) -> Result<u32, String> {
+    let crypt_verify = CryptVerifyMessagePara {
+        cb_size: size_of::<CryptVerifyMessagePara>() as std::ffi::c_uint,
+        dw_msg_and_cert_encoding_type: ASN_ENCODING,
+        h_crypt_prov: 0,
+        pfn_get_signer_certificate: std::ptr::null(),
+        pv_get_arg: std::ptr::null(),
+    };
+    let cades_verify = CadesVerificationPara {
+        dw_size: size_of::<CadesVerificationPara>() as std::ffi::c_uint,
+        p_message_content_hash: std::ptr::null(),
+        p_proxy_para: std::ptr::null(),
+        h_store: std::ptr::null_mut(),
+        b_reserved2: 0,
+        p_reserved3: std::ptr::null_mut(),
+        dw_cades_type: 0,
+        dw_flags: 0,
+    };
     let para = CadesVerifyMessagePara {
         dw_size: size_of::<CadesVerifyMessagePara>() as std::ffi::c_uint,
-        p_verify_message_para: std::ptr::null(),
-        p_cades_verify_para: std::ptr::null(),
+        p_verify_message_para: &raw const crypt_verify,
+        p_cades_verify_para: &raw const cades_verify,
     };
     syms.verify_detached_message(&para, payload, sig_der)
 }
@@ -192,7 +409,7 @@ pub(crate) fn invoke_enhance_cades(
 ) -> Result<Vec<u8>, String> {
     let tsa_w = tsa_url.map(encode_wchar_nul);
     let tsp = tsa_w.as_deref().map(build_tsp_para);
-    let sign_para = build_sign_para(cades_type, tsp.as_ref());
+    let sign_para = build_sign_para(cades_type, std::ptr::null(), tsp.as_ref());
     let enh = CadesEnhanceMessagePara {
         dw_size: size_of::<CadesEnhanceMessagePara>() as std::ffi::c_uint,
         dw_msg_encoding_type: ASN_ENCODING,
@@ -458,9 +675,11 @@ impl CryptoProvider for SkziCryptoProvider {
             )
             .with_status(503)
         })?;
+        let thumb = parse_sha1_thumbprint(&req.cert_thumbprint_sha1)?;
         let der_bytes = invoke_sign_detached(
             syms,
             &req.payload_digest_streebog256,
+            &thumb,
             cades_level_to_code(req.target_level),
             req.tsa_url.as_deref().or(self.tsa_url.as_deref()),
         )

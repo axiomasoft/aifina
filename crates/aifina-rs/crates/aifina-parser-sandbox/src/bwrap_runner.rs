@@ -175,13 +175,73 @@ impl Drop for LeafCgroupGuard {
 }
 
 #[cfg(target_os = "linux")]
-fn cgroup_dir_has_required_controllers(dir: &Path) -> Result<(), String> {
-    let subtree = std::fs::read_to_string(dir.join("cgroup.subtree_control")).map_err(|e| {
+fn verify_cgroup2_path(path: &Path) -> Result<(), String> {
+    let st = nix::sys::statfs::statfs(path)
+        .map_err(|e| format!("statfs failed on `{}`: {e}", path.display()))?;
+    if st.filesystem_type() != nix::sys::statfs::CGROUP2_SUPER_MAGIC {
+        return Err(format!(
+            "directory `{}` is not on Linux cgroup2fs (fs_type={:?}, expected CGROUP2_SUPER_MAGIC=0x63677270)",
+            path.display(),
+            st.filesystem_type()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn verify_cgroup2_fd(file: &std::fs::File, path: &Path) -> Result<(), String> {
+    let st = nix::sys::statfs::fstatfs(file)
+        .map_err(|e| format!("fstatfs failed on `{}`: {e}", path.display()))?;
+    if st.filesystem_type() != nix::sys::statfs::CGROUP2_SUPER_MAGIC {
+        return Err(format!(
+            "file `{}` is not on Linux cgroup2fs (fs_type={:?}, expected CGROUP2_SUPER_MAGIC=0x63677270)",
+            path.display(),
+            st.filesystem_type()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn write_existing_cgroup2_control(path: &Path, value: &[u8]) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| {
+            format!(
+                "failed to open existing cgroup v2 control `{}`: {e}",
+                path.display()
+            )
+        })?;
+    verify_cgroup2_fd(&file, path)?;
+    file.write_all(value).map_err(|e| {
         format!(
-            "cannot read `{}/cgroup.subtree_control`: {e}",
-            dir.display()
+            "failed to write cgroup v2 control `{}`: {e}",
+            path.display()
         )
-    })?;
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn cgroup_dir_has_required_controllers(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    verify_cgroup2_path(dir)?;
+    let subtree_path = dir.join("cgroup.subtree_control");
+    let mut subtree_file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&subtree_path)
+        .map_err(|e| format!("cannot open `{}`: {e}", subtree_path.display()))?;
+    verify_cgroup2_fd(&subtree_file, &subtree_path)?;
+    let mut subtree = String::new();
+    subtree_file
+        .read_to_string(&mut subtree)
+        .map_err(|e| format!("cannot read `{}`: {e}", subtree_path.display()))?;
     let controllers: Vec<&str> = subtree.split_whitespace().collect();
     if !controllers.contains(&"pids") || !controllers.contains(&"memory") {
         return Err(format!(
@@ -225,9 +285,12 @@ pub fn resolve_cgroup_leaf_base(override_base: Option<&Path>) -> Result<PathBuf,
     let cgroup_root = Path::new("/sys/fs/cgroup");
     let mut cur = cgroup_root.join(rel.trim_start_matches('/'));
     loop {
+        use std::os::unix::fs::OpenOptionsExt;
         if cgroup_dir_has_required_controllers(&cur).is_ok()
             && std::fs::OpenOptions::new()
                 .write(true)
+                .create(false)
+                .custom_flags(libc::O_NOFOLLOW)
                 .open(cur.join("cgroup.procs"))
                 .is_ok()
         {
@@ -264,19 +327,28 @@ pub fn attach_leaf_cgroup_in_base(
     std::fs::create_dir(&leaf)
         .map_err(|e| format!("failed to create cgroup v2 leaf `{}`: {e}", leaf.display()))?;
     let guard = LeafCgroupGuard { path: leaf.clone() };
-    std::fs::write(leaf.join("pids.max"), b"1\n").map_err(|e| {
+    verify_cgroup2_path(&leaf)?;
+    write_existing_cgroup2_control(&leaf.join("pids.max"), b"1\n").map_err(|e| {
         format!(
             "failed to enforce cgroup v2 `pids.max=1` in `{}`: {e}",
             leaf.display()
         )
     })?;
-    std::fs::write(leaf.join("memory.max"), format!("{memory_max_bytes}\n")).map_err(|e| {
+    write_existing_cgroup2_control(
+        &leaf.join("memory.max"),
+        format!("{memory_max_bytes}\n").as_bytes(),
+    )
+    .map_err(|e| {
         format!(
             "failed to enforce cgroup v2 `memory.max={memory_max_bytes}` in `{}`: {e}",
             leaf.display()
         )
     })?;
-    std::fs::write(leaf.join("cgroup.procs"), format!("{child_pid}\n")).map_err(|e| {
+    write_existing_cgroup2_control(
+        &leaf.join("cgroup.procs"),
+        format!("{child_pid}\n").as_bytes(),
+    )
+    .map_err(|e| {
         format!(
             "failed to attach child pid {child_pid} to cgroup v2 leaf `{}`: {e}",
             leaf.display()
@@ -382,6 +454,8 @@ pub fn run_linux_bwrap_worker_with_cgroup(
             OsString::from(seccomp_r.as_raw_fd().to_string()),
             OsString::from("--"),
             OsString::from("/bin/worker"),
+            OsString::from("--schema-dir"),
+            OsString::from("/schemas"),
             OsString::from("--rlimit-as-bytes"),
             OsString::from(quota.max_memory_bytes.to_string()),
             OsString::from("--rlimit-cpu-secs"),

@@ -9,7 +9,7 @@
 //! 5. Write exactly ONE `AFSB` v1 response frame to `stdout` and exit.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use aifina_ports::ParsedTabularSheet;
 use aifina_xml_xsd::{
@@ -19,6 +19,9 @@ use aifina_xml_xsd::{
 
 use crate::ipc::{MAX_IPC_FRAME_BYTES, WorkerRequest, WorkerResponse, read_frame, write_frame};
 use crate::seccomp::apply_stage2_seccomp;
+
+/// Default XSD schema mount path inside Linux `bwrap` (overridable via `--schema-dir`).
+pub const DEFAULT_SCHEMA_DIR: &str = "/schemas";
 
 /// Resource limits applied by the worker itself BEFORE Stage-2 seccomp and BEFORE reading `stdin`.
 #[derive(Debug, Clone, Copy)]
@@ -76,8 +79,70 @@ pub fn apply_worker_rlimits(_limits: WorkerRlimits) -> Result<(), String> {
     Ok(())
 }
 
-/// Main worker entrypoint: applies `setrlimit` -> Stage-2 `seccomp-bpf` -> processes 1 `AFSB` frame.
+/// Parses CLI arguments (`--rlimit-as-bytes`, `--rlimit-cpu-secs`, `--rlimit-nofile`, `--schema-dir`)
+/// for `aifina-parser-worker`.
+#[must_use]
+pub fn parse_worker_cli_args(args: &[String]) -> (WorkerRlimits, PathBuf) {
+    let mut limits = WorkerRlimits::default();
+    let mut schema_dir = PathBuf::from(DEFAULT_SCHEMA_DIR);
+    let mut i = 1usize;
+    while i + 1 < args.len() {
+        match args[i].as_str() {
+            "--rlimit-as-bytes" => {
+                if let Ok(v) = args[i + 1].parse::<u64>() {
+                    limits.rlimit_as_bytes = v;
+                }
+                i += 2;
+            }
+            "--rlimit-cpu-secs" => {
+                if let Ok(v) = args[i + 1].parse::<u64>() {
+                    limits.rlimit_cpu_secs = v;
+                }
+                i += 2;
+            }
+            "--rlimit-nofile" => {
+                if let Ok(v) = args[i + 1].parse::<u64>() {
+                    limits.rlimit_nofile = v;
+                }
+                i += 2;
+            }
+            "--schema-dir" => {
+                if !args[i + 1].is_empty() {
+                    schema_dir = PathBuf::from(&args[i + 1]);
+                }
+                i += 2;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    (limits, schema_dir)
+}
+
+/// Resolves `<schema_dir>/<schema_id>.xsd` while rejecting path traversal segments.
+pub fn resolve_schema_file(schema_dir: &Path, schema_id: &str) -> Result<PathBuf, String> {
+    if schema_id.is_empty()
+        || schema_id.contains('/')
+        || schema_id.contains('\\')
+        || schema_id.contains("..")
+    {
+        return Err(format!("invalid schema_id `{schema_id}`"));
+    }
+    Ok(schema_dir.join(format!("{schema_id}.xsd")))
+}
+
+/// Main worker entrypoint using the default `/schemas` schema directory.
 pub fn run_worker_main(limits: WorkerRlimits) -> Result<(), String> {
+    run_worker_main_with_schema_dir(limits, Path::new(DEFAULT_SCHEMA_DIR))
+}
+
+/// Main worker entrypoint: applies `setrlimit` -> Stage-2 `seccomp-bpf` -> processes 1 `AFSB` frame
+/// with named XSD lookup resolved against `schema_dir`.
+pub fn run_worker_main_with_schema_dir(
+    limits: WorkerRlimits,
+    schema_dir: &Path,
+) -> Result<(), String> {
     apply_worker_rlimits(limits)?;
     apply_stage2_seccomp()?;
 
@@ -85,7 +150,7 @@ pub fn run_worker_main(limits: WorkerRlimits) -> Result<(), String> {
     let (req, body): (WorkerRequest, Vec<u8>) =
         read_frame(&mut stdin).map_err(|e| format!("worker failed to read AFSB frame: {e}"))?;
 
-    let (resp, resp_body) = dispatch_worker_request(req, &body);
+    let (resp, resp_body) = dispatch_worker_request(req, &body, schema_dir);
     let mut stdout = io::stdout().lock();
     write_frame(&mut stdout, &resp, &resp_body)
         .map_err(|e| format!("worker failed to write AFSB response: {e}"))
@@ -135,7 +200,11 @@ fn err_response(code: &str, mut detail: String) -> (WorkerResponse, Vec<u8>) {
     )
 }
 
-fn dispatch_worker_request(req: WorkerRequest, body: &[u8]) -> (WorkerResponse, Vec<u8>) {
+fn dispatch_worker_request(
+    req: WorkerRequest,
+    body: &[u8],
+    schema_dir: &Path,
+) -> (WorkerResponse, Vec<u8>) {
     match req {
         WorkerRequest::PreflightProbe => ok_body_response(&serde_json::json!({
             "ok": true,
@@ -145,13 +214,19 @@ fn dispatch_worker_request(req: WorkerRequest, body: &[u8]) -> (WorkerResponse, 
             let xsd_bytes = if let Some(inline) = xsd_xml {
                 inline.into_bytes()
             } else {
-                let schema_path = Path::new("/schemas").join(format!("{schema_id}.xsd"));
+                let schema_path = match resolve_schema_file(schema_dir, &schema_id) {
+                    Ok(p) => p,
+                    Err(e) => return err_response("aifina.validation.invalid_payload", e),
+                };
                 match std::fs::read(&schema_path) {
                     Ok(b) => b,
                     Err(e) => {
                         return err_response(
                             "aifina.resource.not_found",
-                            format!("schema `{schema_id}` unreadable: {e}"),
+                            format!(
+                                "schema `{schema_id}` unreadable at `{}`: {e}",
+                                schema_path.display()
+                            ),
                         );
                     }
                 }

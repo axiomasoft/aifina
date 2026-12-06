@@ -39,7 +39,8 @@ pub use win_appcontainer_runner::{
     PROCESS_CREATION_CHILD_PROCESS_RESTRICTED,
     PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON,
     PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON,
-    WindowsSandboxContract, build_windows_worker_cmdline, windows_contract_for_quota,
+    WindowsSandboxContract, build_windows_worker_cmdline,
+    build_windows_worker_cmdline_with_schema_dir, windows_contract_for_quota,
 };
 
 /// High-level sandboxed parser host implementing [`XsdValidator`] and [`TabularParserPort`].

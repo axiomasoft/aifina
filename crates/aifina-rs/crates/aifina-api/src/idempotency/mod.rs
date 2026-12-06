@@ -129,6 +129,13 @@ pub enum ReceiptState {
         /// Winning worker's `lease_token` holding the exclusive `TX2` commit lock.
         lease_token: String,
     },
+    /// Ambiguous post-dispatch outcome: handler was cancelled (e.g., deadline timeout or dropped
+    /// connection) or terminated after invoking side-effecting dispatch. The underlying write may
+    /// have committed, so this claim MUST NEVER be deleted or stolen by a retry.
+    Ambiguous {
+        /// Original worker's `lease_token` that dispatched the command.
+        lease_token: String,
+    },
     /// Atomically committed `TX2` outcome.
     Completed {
         /// Completed payload (unary JSON or streaming artifact descriptor).
@@ -218,9 +225,9 @@ impl IdempotencyCoordinator {
                 cmd_receipt_id: rec.cmd_receipt_id.clone(),
                 outcome: outcome.clone(),
             }),
-            ReceiptState::InProgress { .. } | ReceiptState::Committing { .. } => {
-                Ok(ReplayProbeResult::MissOrInProgress)
-            }
+            ReceiptState::InProgress { .. }
+            | ReceiptState::Committing { .. }
+            | ReceiptState::Ambiguous { .. } => Ok(ReplayProbeResult::MissOrInProgress),
         }
     }
 
@@ -283,6 +290,12 @@ impl IdempotencyCoordinator {
                     return Err(ProblemDetails::from_code(
                         "aifina.idempotency.command_in_progress",
                         "concurrent request with identical Idempotency-Key is actively committing",
+                    ));
+                }
+                ReceiptState::Ambiguous { .. } => {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.idempotency.command_in_progress",
+                        "previous request with identical Idempotency-Key was cancelled after dispatch; outcome is ambiguous and cannot be re-dispatched",
                     ));
                 }
                 ReceiptState::Completed { .. } => {
@@ -399,8 +412,38 @@ impl IdempotencyCoordinator {
         }
     }
 
-    /// Releases an `InProgress` or `Committing` claim on transient 5xx/validation failure or
-    /// cancelled transaction (only if `lease_token` matches).
+    /// Transitions an active `Committing` claim to `Ambiguous` when the handler is cancelled or
+    /// fails after invoking side effects. Never deletes the claim, so a retry cannot duplicate a
+    /// potentially committed financial write.
+    pub fn mark_ambiguous(
+        &self,
+        org_id: &str,
+        command_key: &str,
+        idempotency_key: &str,
+        expected_lease_token: &str,
+    ) {
+        if let Ok(mut guard) = self.records.lock() {
+            let key = (
+                org_id.to_owned(),
+                command_key.to_owned(),
+                idempotency_key.to_owned(),
+            );
+            if let Some(rec) = guard.get_mut(&key)
+                && matches!(
+                    &rec.state,
+                    ReceiptState::Committing { lease_token }
+                        if lease_token == expected_lease_token
+                )
+            {
+                rec.state = ReceiptState::Ambiguous {
+                    lease_token: expected_lease_token.to_owned(),
+                };
+            }
+        }
+    }
+
+    /// Releases a pre-dispatch `InProgress` claim only (strictly refuses to delete `Committing`,
+    /// `Ambiguous`, or `Completed` claims so post-dispatch side effects can never be duplicated).
     pub fn release_lease(
         &self,
         org_id: &str,
@@ -418,7 +461,6 @@ impl IdempotencyCoordinator {
                 matches!(
                     &rec.state,
                     ReceiptState::InProgress { lease_token, .. }
-                    | ReceiptState::Committing { lease_token }
                         if lease_token == expected_lease_token
                 )
             });

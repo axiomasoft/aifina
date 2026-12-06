@@ -596,15 +596,16 @@ async fn handle_flexcrm_deal_invoices(
     jcs_json_response(StatusCode::OK, &env, &[])
 }
 
-/// RAII guard ensuring `active_tx_count` is decremented and an uncommitted `Committing` /
-/// `InProgress` idempotency lease is rolled back if a handler errors or is cancelled by timeout.
+/// RAII guard ensuring `active_tx_count` is decremented and that any claim which entered
+/// side-effect dispatch (`Committing`) transitions to non-stealable `Ambiguous` on drop/cancel
+/// (NEVER deleting the claim, so a retry cannot duplicate a potentially committed financial write).
 struct ActiveTxCommitGuard {
     state: Arc<ApiState>,
     org_id: String,
     command_key: String,
     idempotency_key: String,
     lease_token: String,
-    release_on_drop: bool,
+    mark_ambiguous_on_drop: bool,
 }
 
 impl ActiveTxCommitGuard {
@@ -620,23 +621,23 @@ impl ActiveTxCommitGuard {
             command_key: claim.command_key.clone(),
             idempotency_key: claim.idempotency_key.clone(),
             lease_token: claim.lease_token.clone(),
-            release_on_drop: false,
+            mark_ambiguous_on_drop: false,
         }
     }
 
-    fn arm_rollback(&mut self) {
-        self.release_on_drop = true;
+    fn arm_ambiguous(&mut self) {
+        self.mark_ambiguous_on_drop = true;
     }
 
     fn disarm(&mut self) {
-        self.release_on_drop = false;
+        self.mark_ambiguous_on_drop = false;
     }
 }
 
 impl Drop for ActiveTxCommitGuard {
     fn drop(&mut self) {
-        if self.release_on_drop {
-            self.state.idempotency.release_lease(
+        if self.mark_ambiguous_on_drop {
+            self.state.idempotency.mark_ambiguous(
                 &self.org_id,
                 &self.command_key,
                 &self.idempotency_key,
@@ -685,7 +686,7 @@ async fn handle_export_xlsx(
     ) {
         return jcs_problem_response(&prob);
     }
-    tx_guard.arm_rollback();
+    tx_guard.arm_ambiguous();
 
     let put_res = state
         .custody
@@ -792,7 +793,9 @@ where
     ) {
         return jcs_problem_response(&prob);
     }
-    tx_guard.arm_rollback();
+    // Once `command_bus.dispatch` is invoked, cancellation or error MUST transition the claim
+    // to non-stealable `Ambiguous` rather than deleting it, preventing duplicate writes on retry.
+    tx_guard.arm_ambiguous();
 
     let cmd_env = CommandEnvelope {
         command_key: logical_cmd.to_owned(),

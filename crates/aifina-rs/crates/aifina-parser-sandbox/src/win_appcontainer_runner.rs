@@ -51,14 +51,31 @@ pub const fn windows_contract_for_quota(quota: &SandboxQuota) -> WindowsSandboxC
 /// Builds a quoted Windows command line for `aifina-parser-worker.exe` carrying resource quotas.
 #[must_use]
 pub fn build_windows_worker_cmdline(worker_bin: &std::path::Path, quota: &SandboxQuota) -> String {
+    build_windows_worker_cmdline_with_schema_dir(worker_bin, None, quota)
+}
+
+/// Builds a quoted Windows command line for `aifina-parser-worker.exe` carrying resource quotas
+/// and an optional configured XSD schema directory (`--schema-dir`).
+#[must_use]
+pub fn build_windows_worker_cmdline_with_schema_dir(
+    worker_bin: &std::path::Path,
+    schema_dir: Option<&std::path::Path>,
+    quota: &SandboxQuota,
+) -> String {
     let nofile = if quota.max_cpu_seconds > 10 { 32 } else { 16 };
-    format!(
+    let mut cmd = format!(
         "\"{}\" --rlimit-as-bytes {} --rlimit-cpu-secs {} --rlimit-nofile {}",
         worker_bin.display(),
         quota.max_memory_bytes,
         quota.max_cpu_seconds,
         nofile
-    )
+    );
+    if let Some(dir) = schema_dir {
+        let dir_s = dir.display().to_string();
+        let trimmed = dir_s.trim_end_matches('\\');
+        cmd.push_str(&format!(" --schema-dir \"{trimmed}\""));
+    }
+    cmd
 }
 
 /// Spawns `worker_bin` on Windows inside an `AppContainer` (`CapabilityCount = 0`) attached to a
@@ -70,7 +87,7 @@ pub fn build_windows_worker_cmdline(worker_bin: &std::path::Path, quota: &Sandbo
 #[allow(unsafe_code)]
 pub fn run_windows_appcontainer_worker(
     worker_bin: &std::path::Path,
-    _schema_dir: Option<&std::path::Path>,
+    schema_dir: Option<&std::path::Path>,
     quota: &SandboxQuota,
     request: &crate::ipc::WorkerRequest,
     body: &[u8],
@@ -94,11 +111,12 @@ pub fn run_windows_appcontainer_worker(
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
         JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_JOB_MEMORY,
         JOB_OBJECT_LIMIT_JOB_TIME, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_UILIMIT_ALL, JOBOBJECT_BASIC_UI_RESTRICTIONS,
+        JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_BASIC_UI_RESTRICTIONS,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicUIRestrictions,
         JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Pipes::CreatePipe;
+    use windows_sys::Win32::System::SystemServices::JOB_OBJECT_UILIMIT_ALL;
     use windows_sys::Win32::System::Threading::{
         CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList,
         EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
@@ -318,7 +336,7 @@ pub fn run_windows_appcontainer_worker(
         CapabilityCount: 0,
         Reserved: 0,
     };
-    let mut handle_list = [stdin_r.0, stdout_w.0, stderr_w.0];
+    let handle_list = [stdin_r.0, stdout_w.0, stderr_w.0];
     let mitigation_policy = contract.mitigation_policy_mask;
     let child_policy = contract.child_process_policy;
 
@@ -340,7 +358,7 @@ pub fn run_windows_appcontainer_worker(
             attr_guard.ptr,
             0,
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-            handle_list.as_mut_ptr().cast(),
+            handle_list.as_ptr().cast(),
             std::mem::size_of_val(&handle_list),
             ptr::null_mut(),
             ptr::null(),
@@ -375,6 +393,7 @@ pub fn run_windows_appcontainer_worker(
     }
 
     // 5. Spawn suspended worker inside AppContainer, assign to JobObject, then ResumeThread!
+    // SAFETY: Zero-initializing POD Win32 `STARTUPINFOEXW` before populating fields.
     let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
     si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -388,10 +407,12 @@ pub fn run_windows_appcontainer_worker(
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    let mut cmd_w: Vec<u16> = OsStr::new(&build_windows_worker_cmdline(worker_bin, quota))
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
+    let mut cmd_w: Vec<u16> = OsStr::new(&build_windows_worker_cmdline_with_schema_dir(
+        worker_bin, schema_dir, quota,
+    ))
+    .encode_wide()
+    .chain(std::iter::once(0))
+    .collect();
     // SAFETY: Zero-initializing POD `PROCESS_INFORMATION` out-struct.
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: All pointers in `si`, `app_w`, `cmd_w`, and `pi` are valid for the call duration.
