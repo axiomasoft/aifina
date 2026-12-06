@@ -444,6 +444,9 @@ void main() {
     expect(matrix['third_party_wasm'], isA<String>());
     expect(matrix['linux_bwrap_mandatory_args'], contains('--unshare-net'));
     expect(matrix['linux_bwrap_mandatory_args'], contains('/run'));
+    final winWorker = matrix['windows_native_worker']! as Map<String, Object?>;
+    expect(winWorker['implemented'], isFalse);
+    expect(winWorker['enforcement_status'], equals('fail_closed_unimplemented'));
   });
 
   test(
@@ -610,7 +613,8 @@ void main() {
       expect(ffiXmlErr.details['status_code'], equals(AifinaRsStatus.errXmlMalformedOrEncoding));
       expect(sidecarXmlErr.details['status_code'], equals(AifinaRsStatus.errXmlMalformedOrEncoding));
 
-      // 5. unpack1cContainer (M11: ALL 4 formats return normalized JSON ARRAY `[...]` with len == recordCount!)
+      // 5. unpack1cContainer (M11: ALL 4 formats return normalized JSON ARRAY `[...]` with len == recordCount,
+      //    and EnterpriseData preserves CDATA fields verbatim!)
       const cbText =
           '1CClientBankExchange\r\n'
           'ВерсияФормата=1.03\r\n'
@@ -626,7 +630,12 @@ void main() {
           '<Message>\n'
           '  <Header><Format>http://v8.1c.ru/edi/edi_stnd/EnterpriseData/1.16</Format></Header>\n'
           '  <Body>\n'
-          '    <Документ.Реализация><Номер>120</Номер><Сумма>61000.00</Сумма></Документ.Реализация>\n'
+          '    <Документ.Реализация>'
+          '<Номер>120</Номер>'
+          '<Сумма>61000.00</Сумма>'
+          '<Комментарий><![CDATA[ООО "Альфа" & Ко <2026>]]></Комментарий>'
+          '<Примечание>Начало <![CDATA[& <Середина>]]> Конец</Примечание>'
+          '</Документ.Реализация>\n'
           '  </Body>\n'
           '</Message>';
 
@@ -663,6 +672,12 @@ void main() {
           reason: '${req.format} recordsJcs MUST be a JSON array of normalized records',
         );
         expect((decoded as List<Object?>).length, equals(ffiBatches.first.recordCount));
+        if (req.format == Unpack1cFormat.enterpriseDataXml) {
+          final firstRec = decoded.first! as Map<String, Object?>;
+          final fields = firstRec['fields']! as Map<String, Object?>;
+          expect(fields['Комментарий'], equals('ООО "Альфа" & Ко <2026>'));
+          expect(fields['Примечание'], equals('Начало & <Середина> Конец'));
+        }
       }
 
       // Negative unpack1c
@@ -754,13 +769,55 @@ void main() {
       expect(ffiWasm.resultJcs, equals(sidecarWasm.resultJcs));
       expect(ffiWasm.fuelConsumed, equals(sidecarWasm.fuelConsumed));
 
-      // M3: Sidecar KillSwitch engages and interrupts -> status 52 INFRA_RETRYABLE, then recovers!
+      // M3: BOTH FFI (via C ABI 0x0402) AND Sidecar KillSwitch engage, interrupt with status 52 INFRA_RETRYABLE, and recover!
       await sidecar.triggerWasmKillSwitch();
       final ksErr = (await sidecar.runWasmHook(okWasmReq)).failureOrNull!;
       await sidecar.resetWasmKillSwitch();
       expect(ksErr.details['status_code'], equals(AifinaRsStatus.errWasmEpochTimeout));
       expect(ksErr.details['timeout_outcome'], equals('INFRA_RETRYABLE'));
       expect((await sidecar.runWasmHook(okWasmReq)).isOk, isTrue);
+
+      await ffi.triggerWasmKillSwitch();
+      try {
+        expect(await ffi.isWasmKillSwitchTriggered(), isTrue);
+        final ffiKsErr = (await ffi.runWasmHook(okWasmReq)).failureOrNull!;
+        expect(ffiKsErr.details['status_code'], equals(AifinaRsStatus.errWasmEpochTimeout));
+        expect(ffiKsErr.details['timeout_outcome'], equals('INFRA_RETRYABLE'));
+      } finally {
+        await ffi.resetWasmKillSwitch();
+      }
+      expect(await ffi.isWasmKillSwitchTriggered(), isFalse);
+      expect((await ffi.runWasmHook(okWasmReq)).isOk, isTrue);
+
+      // M3 out-of-band test: on a 1-worker pool executing an infinite-loop WASM hook,
+      // triggerWasmKillSwitch() runs out-of-band without deadlocking behind the busy worker!
+      final singleWorkerFfi = FfiRustComputeAdapter(
+        config: _buildTestAdapterConfig(),
+        maxWorkers: 1,
+      );
+      try {
+        final loopReq = WasmHookInvocation(
+          wasmModuleBytes: _buildInfiniteLoopWasm(),
+          hookFunctionName: 'contribute_posting',
+          prefetchSnapshotJcs: '{}',
+          fuelLimit: 10000000,
+          timeoutMillis: 15,
+        );
+        final inFlight = singleWorkerFfi.runWasmHook(loopReq);
+        await singleWorkerFfi.triggerWasmKillSwitch().timeout(const Duration(seconds: 5));
+        final loopRes = await inFlight.timeout(const Duration(seconds: 5));
+        await singleWorkerFfi.resetWasmKillSwitch();
+        expect(
+          loopRes.failureOrNull?.details['status_code'],
+          anyOf(
+            equals(AifinaRsStatus.errWasmEpochTimeout),
+            equals(AifinaRsStatus.errWasmFuelExhausted),
+          ),
+        );
+      } finally {
+        await singleWorkerFfi.resetWasmKillSwitch();
+        await singleWorkerFfi.dispose();
+      }
 
       for (final hostile in <(Uint8List, String, int, int, int)>[
         (_buildInfiniteLoopWasm(), 'contribute_posting', 1000000, 15, AifinaRsStatus.errWasmFuelExhausted),
@@ -1112,6 +1169,118 @@ void main() {
     );
     expect(deps, contains(File(fakePrebuilt).absolute.path));
   });
+
+  test(
+    'Large Typst template with >128 KiB virtual file and >64 KiB inputs_jcs succeeds identically on FFI and Sidecar (#6)',
+    () async {
+      final largeVfile = Uint8List.fromList(List<int>.filled(128 * 1024, 0x41));
+      final largeConfig = RustComputeAdapterConfig(
+        typstTemplateCache: <String, TypstTemplateEntry>{
+          'large_attachment_v1': TypstTemplateEntry(
+            mainTyp:
+                '#set page(paper: "a4", margin: 15mm)\n'
+                '= Large Framed Typst Template\n'
+                'Payload length verified in body.\n',
+            virtualFiles: <String, Uint8List>{
+              'assets/large_payload.bin': largeVfile,
+            },
+          ),
+        },
+      );
+      final largeFfi = FfiRustComputeAdapter(
+        config: largeConfig,
+        workerPool: ffi.workerPool,
+      );
+      final largeSidecar = SidecarRustComputeAdapter(
+        transport: sidecar.transport,
+        config: largeConfig,
+      );
+      try {
+        final largePayloadJcs = encodeCanonicalJcs(<String, Object?>{
+          'large_field': 'B' * (64 * 1024),
+        });
+        final req = TypstRenderRequest(
+          templateId: 'large_attachment_v1',
+          payloadJcs: largePayloadJcs,
+        );
+        final ffiRes = (await largeFfi.renderTypstPdfA(req)).getOrThrow();
+        final sidecarRes = (await largeSidecar.renderTypstPdfA(req)).getOrThrow();
+        expect(ffiRes.pdfBytes, isNotEmpty);
+        expect(ffiRes.pdfBytes, equals(sidecarRes.pdfBytes));
+      } finally {
+        largeSidecar.close(force: true);
+      }
+    },
+  );
+
+  test(
+    'FFI XLSX stream never deadlocks on lease() failure or source stream error (#8), and Sidecar XLSX cancel during postUrl leaks 0 listeners (#9)',
+    () async {
+      const spec = XlsxStreamSpec(
+        sheetName: 'DEADLOCK_TEST',
+        headers: <String>['ColA'],
+      );
+
+      // #8a: Disposed FfiWorkerPool throws StateError from lease(); consumer MUST receive error immediately (no deadlock!).
+      final disposedAdapter = FfiRustComputeAdapter(maxWorkers: 1);
+      await disposedAdapter.dispose();
+      await expectLater(
+        _collectStream(
+          disposedAdapter.streamXlsxZip64(spec, const Stream<XlsxRowBatch>.empty()),
+        ).timeout(const Duration(seconds: 5)),
+        throwsA(isA<StateError>()),
+      );
+
+      // #8b: Source rows stream emitting an error MUST abort native handle, release worker, and deliver error without hanging.
+      final errController = StreamController<XlsxRowBatch>();
+      final errFuture = _collectStream(
+        ffi.streamXlsxZip64(spec, errController.stream),
+      ).timeout(const Duration(seconds: 5));
+      errController.addError(StateError('upstream-rows-boom'));
+      await errController.close();
+      await expectLater(errFuture, throwsA(isA<StateError>()));
+      expect(ffi.workerPool.activeWorkers, equals(0));
+
+      // #9: Cancelling Sidecar streamXlsxZip64 while postUrl is still opening MUST NOT subscribe to long-lived rows!
+      final spyServer = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final acceptedSockets = <Socket>[];
+      final serverSub = spyServer.listen((Socket s) {
+        acceptedSockets.add(s);
+      });
+      final spySidecar = SidecarRustComputeAdapter(
+        transport: SidecarTransport.tcp(
+          host: spyServer.address.address,
+          port: spyServer.port,
+          bearerToken: 'cancel-race-tok',
+        ),
+      );
+      final longLivedRows = StreamController<XlsxRowBatch>();
+      try {
+        final sub = spySidecar
+            .streamXlsxZip64(spec, longLivedRows.stream)
+            .listen((_) {});
+        // Cancel IMMEDIATELY while postUrl() is still opening the TCP socket!
+        await sub.cancel().timeout(const Duration(seconds: 5));
+        // Give the event loop time for any leaked postUrl continuation to run.
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(
+          longLivedRows.hasListener,
+          isFalse,
+          reason: 'Cancelled sidecar XLSX stream MUST NEVER subscribe to long-lived rows after postUrl settles',
+        );
+      } finally {
+        // Single-subscription StreamController that was never listened to does not complete
+        // `close()` until listened, so fire-and-forget close cleanly.
+        unawaited(longLivedRows.close());
+        spySidecar.close(force: true);
+        for (final s in acceptedSockets) {
+          s.destroy();
+        }
+        await serverSub.cancel();
+        await spyServer.close();
+      }
+    },
+  );
 
   test(
     'Mandatory --release FFI fault-injection panic returns status 255 and Dart VM survives',

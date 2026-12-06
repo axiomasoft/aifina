@@ -57,11 +57,12 @@ final class LoopbackTcpTransport extends SidecarTransport {
 /// Guarantees (`ADR-002`, `M8`, `M9`, `M10`, `M11`, `M12`, `M16`):
 /// - All external JSON envelopes use strictly `Rfc8785Jcs`.
 /// - Binary operations (`unpack1cContainer`, `parseCalamineSheet`, `validateXmlXsd`,
-///   `queryArrowOlap`, `runWasmHook`, `renderTypstPdfA`) transmit raw binary bodies
-///   (`application/octet-stream` / `application/vnd.apache.arrow.stream`) up to `128 MiB`
-///   without 2x hex-JSON inflation.
-/// - [streamXlsxZip64] streams `application/x-ndjson` batches incrementally and yields raw
-///   ZIP64 `.xlsx` chunks as they arrive (never buffering the whole workbook in Dart or Rust).
+///   `queryArrowOlap`, `runWasmHook`, `renderTypstPdfA`) transmit framed binary bodies
+///   (`application/vnd.aifina.frame`: `[u32_le meta_len][meta_jcs][raw_blob]`) up to `128 MiB`
+///   without 2x hex-JSON inflation and without placing large templates/metadata in HTTP headers.
+/// - [streamXlsxZip64] streams framed `application/vnd.aifina.xlsx-stream` batches incrementally
+///   and yields raw ZIP64 `.xlsx` chunks as they arrive (never buffering the whole workbook in Dart
+///   or Rust) with race-free early cancellation.
 /// - Maps `x-aifina-status-code` and RFC 9457 responses through the exact same
 ///   [mapAifinaStatusToFailure] taxonomy as `FfiRustComputeAdapter`.
 final class SidecarRustComputeAdapter implements RustComputePort {
@@ -122,9 +123,10 @@ final class SidecarRustComputeAdapter implements RustComputePort {
       'inputs_jcs': request.payloadJcs,
       'pdfa_profile': request.hybridPdfA3u ? 3 : 2,
     };
-    final resp = await _postRawBinary(
+    // #6 / M12: transmit Typst template, virtual files, inputs_jcs, AND embedded XML in the
+    // framed binary request body (`application/vnd.aifina.frame`) — NEVER in an HTTP header!
+    final resp = await _postFramedBinary(
       '/v1/render/typst-pdfa',
-      contentType: 'application/octet-stream',
       metaJcsBytes: encodeCanonicalJcsUtf8(meta),
       bodyBytes: request.embeddedXmlBytes ?? Uint8List(0),
     );
@@ -154,42 +156,134 @@ final class SidecarRustComputeAdapter implements RustComputePort {
     });
 
     late final StreamController<Uint8List> controller;
+    Future<HttpClientRequest>? pendingOpen;
     HttpClientRequest? activeReq;
     StreamSubscription<XlsxRowBatch>? rowsSub;
     StreamSubscription<List<int>>? respSub;
+    Completer<void>? uploadDone;
+    Completer<void>? respDone;
+    Completer<void>? cleanupDone;
     var cancelled = false;
+    var reqClosedNormally = false;
+    var serverRespondedError = false;
 
-    Future<void> cleanup() async {
-      cancelled = true;
-      await rowsSub?.cancel();
-      rowsSub = null;
-      await respSub?.cancel();
-      respSub = null;
+    void abortRequestSafely(HttpClientRequest req) {
+      unawaited(
+        req.done.then(
+          (HttpClientResponse resp) async {
+            try {
+              final s = resp.listen((_) {});
+              await s.cancel();
+            } catch (_) {}
+          },
+          onError: (Object _) {},
+        ),
+      );
       try {
-        activeReq?.abort();
+        req.abort();
       } catch (_) {
         // Ignore already-closed request abort.
       }
-      activeReq = null;
+    }
+
+    Future<void> cleanup() {
+      if (cleanupDone != null) {
+        return cleanupDone!.future;
+      }
+      final done = Completer<void>();
+      cleanupDone = done;
+      cancelled = true;
+
+      return () async {
+        try {
+          await rowsSub?.cancel();
+          rowsSub = null;
+
+          await respSub?.cancel();
+          respSub = null;
+
+          final req = activeReq;
+          activeReq = null;
+          if (req != null && !reqClosedNormally) {
+            abortRequestSafely(req);
+          }
+
+          // #9: If consumer cancels while `postUrl` is still opening the socket, wait for
+          // `pendingOpen` to settle and immediately abort that request so zero sockets or
+          // upstream `rows` subscriptions leak!
+          final opening = pendingOpen;
+          if (opening != null) {
+            try {
+              final openedReq = await opening;
+              if (!identical(openedReq, req)) {
+                abortRequestSafely(openedReq);
+              }
+            } catch (_) {
+              // Socket connect failed; nothing left to abort.
+            }
+          }
+
+          final uDone = uploadDone;
+          if (uDone != null && !uDone.isCompleted) {
+            uDone.complete();
+          }
+          final rDone = respDone;
+          if (rDone != null && !rDone.isCompleted) {
+            rDone.complete();
+          }
+        } finally {
+          if (!done.isCompleted) {
+            done.complete();
+          }
+        }
+      }();
     }
 
     controller = StreamController<Uint8List>(
       onListen: () {
         unawaited(() async {
           try {
-            final req = await _client.postUrl(_uriFor('/v1/render/xlsx-stream'));
+            if (cancelled) {
+              return;
+            }
+            final openFuture = _client.postUrl(
+              _uriFor('/v1/render/xlsx-stream'),
+            );
+            pendingOpen = openFuture;
+            final HttpClientRequest req;
+            try {
+              req = await openFuture;
+            } finally {
+              if (identical(pendingOpen, openFuture)) {
+                pendingOpen = null;
+              }
+            }
+
+            if (cancelled) {
+              abortRequestSafely(req);
+              return;
+            }
+
             activeReq = req;
-            req.bufferOutput = false;
             req.contentLength = -1;
             req.headers.set(
               HttpHeaders.contentTypeHeader,
-              'application/x-ndjson',
+              'application/vnd.aifina.xlsx-stream',
             );
-            req.headers.set('x-aifina-meta-jcs-b64', base64Encode(specBytes));
             _attachAuth(req);
 
             // Start listening for streamed ZIP64 response chunks concurrently with upload!
-            final responseFuture = req.done.then((HttpClientResponse resp) async {
+            final responseFuture = req.done.then((
+              HttpClientResponse resp,
+            ) async {
+              if (cancelled || controller.isClosed) {
+                try {
+                  final s = resp.listen((_) {});
+                  await s.cancel();
+                } catch (_) {}
+                return;
+              }
+
               final statusHeader = resp.headers.value('x-aifina-status-code');
               final parsedStatus = statusHeader != null
                   ? int.tryParse(statusHeader) ??
@@ -197,6 +291,7 @@ final class SidecarRustComputeAdapter implements RustComputePort {
                   : (resp.statusCode == 200 ? 0 : 255);
 
               if (resp.statusCode != 200 || parsedStatus != AifinaRsStatus.ok) {
+                serverRespondedError = true;
                 final errBody = await utf8.decodeStream(resp);
                 final failure = _failureFromSidecar(
                   _SidecarResponse(
@@ -205,14 +300,31 @@ final class SidecarRustComputeAdapter implements RustComputePort {
                     body: errBody,
                   ),
                 );
-                if (!controller.isClosed) {
+                await rowsSub?.cancel();
+                rowsSub = null;
+                final uDone = uploadDone;
+                if (uDone != null && !uDone.isCompleted) {
+                  uDone.complete();
+                }
+                if (!cancelled && !controller.isClosed) {
                   controller.addError(failure);
                   await controller.close();
                 }
                 return;
               }
 
-              final respDone = Completer<void>();
+              final localRespDone = Completer<void>();
+              respDone = localRespDone;
+              if (cancelled || controller.isClosed) {
+                try {
+                  final s = resp.listen((_) {});
+                  await s.cancel();
+                } catch (_) {}
+                if (!localRespDone.isCompleted) {
+                  localRespDone.complete();
+                }
+                return;
+              }
               respSub = resp.listen(
                 (List<int> chunk) {
                   if (cancelled || controller.isClosed) {
@@ -226,67 +338,120 @@ final class SidecarRustComputeAdapter implements RustComputePort {
                   if (!cancelled && !controller.isClosed) {
                     controller.addError(err, st);
                   }
-                  if (!respDone.isCompleted) {
-                    respDone.complete();
+                  if (!localRespDone.isCompleted) {
+                    localRespDone.complete();
                   }
                 },
                 onDone: () {
-                  if (!respDone.isCompleted) {
-                    respDone.complete();
+                  if (!localRespDone.isCompleted) {
+                    localRespDone.complete();
                   }
                 },
                 cancelOnError: true,
               );
-              await respDone.future;
-              if (!controller.isClosed) {
+              await localRespDone.future;
+              if (!cancelled && !controller.isClosed) {
                 await controller.close();
               }
             });
+            // Prevent unhandled async error if `req` is aborted during early cancellation.
+            unawaited(responseFuture.catchError((Object _) {}));
+
+            // Buffer the small framed workbook spec prefix `[u32_le spec_len][spec_jcs]` until
+            // the first row batch arrives (when we disable output buffering for true O(1)
+            // streaming) or until `req.close()` for empty streams — preventing HTTP/1.1 early-422
+            // EPIPE races when the server immediately rejects an invalid workbook spec.
+            final specHeader = ByteData(4)
+              ..setUint32(0, specBytes.length, Endian.little);
+            req.add(specHeader.buffer.asUint8List());
+            req.add(specBytes);
+
+            if (cancelled || serverRespondedError) {
+              if (!serverRespondedError) {
+                activeReq = null;
+                abortRequestSafely(req);
+              }
+              return;
+            }
 
             // Stream each NDJSON batch incrementally directly to the socket without buffering.
-            final uploadDone = Completer<void>();
+            final localUploadDone = Completer<void>();
+            uploadDone = localUploadDone;
             rowsSub = rows.listen(
               (XlsxRowBatch batch) {
-                if (cancelled) {
+                if (cancelled || serverRespondedError) {
                   return;
                 }
                 rowsSub?.pause();
                 unawaited(() async {
                   try {
+                    if (cancelled || serverRespondedError) {
+                      return;
+                    }
                     req.add(batch.ndjsonBytes);
                     await req.flush();
-                    if (!cancelled) {
+                    if (!cancelled && !serverRespondedError) {
                       rowsSub?.resume();
                     }
                   } catch (err, st) {
-                    if (!uploadDone.isCompleted) {
-                      uploadDone.completeError(err, st);
+                    if (!cancelled &&
+                        !serverRespondedError &&
+                        !localUploadDone.isCompleted) {
+                      localUploadDone.completeError(err, st);
                     }
                   }
                 }());
               },
               onError: (Object err, StackTrace st) {
-                if (!uploadDone.isCompleted) {
-                  uploadDone.completeError(err, st);
+                if (!localUploadDone.isCompleted) {
+                  localUploadDone.completeError(err, st);
                 }
               },
               onDone: () {
-                if (!uploadDone.isCompleted) {
-                  uploadDone.complete();
+                if (!localUploadDone.isCompleted) {
+                  localUploadDone.complete();
                 }
               },
               cancelOnError: true,
             );
 
-            await uploadDone.future;
-            if (!cancelled) {
-              await req.close();
-              await responseFuture;
+            try {
+              await localUploadDone.future;
+            } catch (err) {
+              // If the server already sent an HTTP error (e.g. 422 on invalid spec) and closed
+              // the socket, let `responseFuture` deliver that structured `Failure` instead of
+              // a raw Broken-pipe `SocketException`.
+              if (err is SocketException || err is HttpException) {
+                await responseFuture;
+                if (serverRespondedError || cancelled || controller.isClosed) {
+                  return;
+                }
+              }
+              rethrow;
             }
+            if (cancelled || serverRespondedError) {
+              return;
+            }
+            reqClosedNormally = true;
+            try {
+              await req.close();
+            } catch (err) {
+              if (err is SocketException || err is HttpException) {
+                await responseFuture;
+                if (serverRespondedError || cancelled || controller.isClosed) {
+                  return;
+                }
+              }
+              rethrow;
+            }
+            await responseFuture;
           } catch (err, st) {
-            if (!cancelled && !controller.isClosed) {
-              controller.addError(err, st);
-              await controller.close();
+            if (!cancelled) {
+              await cleanup();
+              if (!controller.isClosed) {
+                controller.addError(err, st);
+                await controller.close();
+              }
             }
           }
         }());
@@ -305,9 +470,8 @@ final class SidecarRustComputeAdapter implements RustComputePort {
     final optsMeta = parseOptionsJcs.trim().isEmpty
         ? Uint8List(0)
         : encodeCanonicalJcsUtf8(_decodeJsonObject(parseOptionsJcs));
-    final resp = await _postRawBinary(
+    final resp = await _postFramedBinary(
       '/v1/xml/parse-calamine',
-      contentType: 'application/octet-stream',
       metaJcsBytes: optsMeta,
       bodyBytes: workbookBytes,
     );
@@ -323,9 +487,8 @@ final class SidecarRustComputeAdapter implements RustComputePort {
     XmlXsdValidationRequest request,
   ) async {
     final envelopeBytes = buildXmlXsdValidationEnvelope(request, config);
-    final resp = await _postRawBinary(
+    final resp = await _postFramedBinary(
       '/v1/xml/validate-xsd',
-      contentType: 'application/octet-stream',
       metaJcsBytes: envelopeBytes,
       bodyBytes: request.xmlBytes,
     );
@@ -371,9 +534,8 @@ final class SidecarRustComputeAdapter implements RustComputePort {
       'format': formatKey,
       'max_expansion_ratio': request.maxExpansionRatio,
     });
-    final resp = await _postRawBinary(
+    final resp = await _postFramedBinary(
       '/v1/xml/unpack-1c',
-      contentType: 'application/octet-stream',
       metaJcsBytes: metaBytes,
       bodyBytes: request.containerBytes,
     );
@@ -485,9 +647,8 @@ final class SidecarRustComputeAdapter implements RustComputePort {
       'max_memory_mib': maxMemMib,
       'timeout_ms': invocation.timeoutMillis,
     });
-    final resp = await _postRawBinary(
+    final resp = await _postFramedBinary(
       '/v1/wasm/run-hook',
-      contentType: 'application/octet-stream',
       metaJcsBytes: metaBytes,
       bodyBytes: invocation.wasmModuleBytes,
     );
@@ -509,9 +670,8 @@ final class SidecarRustComputeAdapter implements RustComputePort {
     ArrowOlapQueryRequest request,
   ) async {
     final sw = Stopwatch()..start();
-    final resp = await _postRawBinary(
+    final resp = await _postFramedBinary(
       '/v1/olap/query-arrow',
-      contentType: 'application/vnd.apache.arrow.stream',
       metaJcsBytes: Uint8List.fromList(utf8.encode(request.compiledPlanJcs)),
       bodyBytes: request.arrowInputStreamBytes,
     );
@@ -583,19 +743,27 @@ final class SidecarRustComputeAdapter implements RustComputePort {
     );
   }
 
-  Future<_SidecarResponse> _postRawBinary(
+  /// Sends a binary framed request (`application/vnd.aifina.frame`: `[u32_le meta_len][meta_jcs][blob]`)
+  /// carrying both JCS metadata and raw binary payload in the HTTP request body so large templates,
+  /// virtual files, XSD catalogs, and OLAP plans NEVER hit HTTP header-size limits (`#6`, `M12`).
+  Future<_SidecarResponse> _postFramedBinary(
     String path, {
-    required String contentType,
     required Uint8List metaJcsBytes,
     required Uint8List bodyBytes,
   }) async {
     final req = await _client.postUrl(_uriFor(path));
-    req.headers.set(HttpHeaders.contentTypeHeader, contentType);
-    if (metaJcsBytes.isNotEmpty) {
-      req.headers.set('x-aifina-meta-jcs-b64', base64Encode(metaJcsBytes));
-    }
+    req.headers.set(
+      HttpHeaders.contentTypeHeader,
+      'application/vnd.aifina.frame',
+    );
     _attachAuth(req);
-    req.contentLength = bodyBytes.length;
+    final frameHeader = ByteData(4)
+      ..setUint32(0, metaJcsBytes.length, Endian.little);
+    req.contentLength = 4 + metaJcsBytes.length + bodyBytes.length;
+    req.add(frameHeader.buffer.asUint8List());
+    if (metaJcsBytes.isNotEmpty) {
+      req.add(metaJcsBytes);
+    }
     if (bodyBytes.isNotEmpty) {
       req.add(bodyBytes);
     }

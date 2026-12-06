@@ -72,6 +72,9 @@ abstract final class AifinaRsOpCode {
   /// Deterministic WASI 0.2 WASM hook evaluator (`0x0401`).
   static const int wasmEvalHook = 0x0401;
 
+  /// Process-wide atomic WASM `KillSwitch` control (`0x0402`, `ADR-070`, `M3`).
+  static const int wasmKillSwitch = 0x0402;
+
   /// Vectorized Apache Arrow 54.2 / 3-Gate OLAP query (`0x0501`).
   static const int queryArrowOlap = 0x0501;
 

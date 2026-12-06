@@ -9,10 +9,12 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use aifina_sidecar::{
-    AIFINA_SANDBOX_MODE_HEADER, AIFINA_STATUS_HEADER, BWRAP_MANDATORY_ARGS, SandboxBindMount,
+    AIFINA_FRAMED_BINARY_CONTENT_TYPE, AIFINA_SANDBOX_MODE_HEADER, AIFINA_STATUS_HEADER,
+    AIFINA_XLSX_FRAMED_STREAM_CONTENT_TYPE, BWRAP_MANDATORY_ARGS, SandboxBindMount, SandboxOsKind,
     SidecarState, StartupPreflightReport, assert_bwrap_argv_hardened, build_bwrap_argv,
     build_macos_sandbox_exec_profile, build_router, build_router_with_routes, build_sandbox_matrix,
-    run_in_bwrap, serve_tcp,
+    run_in_bwrap, serve_tcp, stage_worker_input_file_in, verify_preflight_probe_output,
+    write_exclusive_private_file,
 };
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -554,5 +556,249 @@ async fn real_http2_h2c_over_unix_domain_socket_m12() -> Result<(), String> {
     conn_task.abort();
     server.abort();
     let _ = std::fs::remove_dir_all(&sock_dir);
+    Ok(())
+}
+
+#[test]
+fn windows_sandbox_fails_closed_and_probe_verification_rejects_unparsed_exit_zero_b1()
+-> Result<(), String> {
+    // 1. Sandbox matrix honestly reports Windows native worker as fail-closed unimplemented.
+    let matrix = build_sandbox_matrix(true);
+    assert!(!matrix.windows_native_worker.implemented);
+    assert_eq!(
+        matrix.windows_native_worker.enforcement_status,
+        "fail_closed_unimplemented"
+    );
+
+    // 2. Windows probe ALWAYS fails closed even with exit_code=0 and valid JSON envelope.
+    let ok_linux_json =
+        br#"{"body_json":{"ok":true,"run_empty":true},"error":null,"status_code":0}"#;
+    assert!(verify_preflight_probe_output(SandboxOsKind::Windows, Some(0), ok_linux_json).is_err());
+
+    // 3. Linux and macOS probes MUST parse and verify the JSON envelope (exit_code=0 alone fails!).
+    assert!(verify_preflight_probe_output(SandboxOsKind::Linux, Some(0), b"").is_err());
+    assert!(verify_preflight_probe_output(SandboxOsKind::Macos, Some(0), b"").is_err());
+    assert!(verify_preflight_probe_output(SandboxOsKind::Macos, Some(0), b"not-json").is_err());
+    let run_not_empty =
+        br#"{"body_json":{"ok":true,"run_empty":false},"error":null,"status_code":0}"#;
+    assert!(verify_preflight_probe_output(SandboxOsKind::Linux, Some(0), run_not_empty).is_err());
+    let nonzero_status =
+        br#"{"body_json":{"ok":true,"run_empty":true},"error":"fail","status_code":13}"#;
+    assert!(verify_preflight_probe_output(SandboxOsKind::Linux, Some(0), nonzero_status).is_err());
+    assert!(verify_preflight_probe_output(SandboxOsKind::Macos, Some(0), nonzero_status).is_err());
+
+    // 4. Positive: verified JSON envelopes pass on Linux and macOS.
+    assert!(verify_preflight_probe_output(SandboxOsKind::Linux, Some(0), ok_linux_json).is_ok());
+    assert!(verify_preflight_probe_output(SandboxOsKind::Macos, Some(0), ok_linux_json).is_ok());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn worker_staging_uses_private_0700_dir_0600_file_and_refuses_symlinks_issue4() -> Result<(), String>
+{
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let base = std::env::temp_dir().join(format!("aifina_stage_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+
+    // 1. Staged file lives inside private 0o700 dir with 0o600 file perms and random unguessable name.
+    let s1 =
+        stage_worker_input_file_in(&base, b"secret-migration-doc").map_err(|e| e.to_string())?;
+    let s2 = stage_worker_input_file_in(&base, b"second-doc").map_err(|e| e.to_string())?;
+    assert_ne!(s1.dir_path(), s2.dir_path());
+
+    let dir_mode = fs::symlink_metadata(s1.dir_path())
+        .map_err(|e| e.to_string())?
+        .permissions()
+        .mode()
+        & 0o777;
+    let file_mode = fs::symlink_metadata(s1.file_path())
+        .map_err(|e| e.to_string())?
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(dir_mode, 0o700, "staging dir must be strictly 0700");
+    assert_eq!(file_mode, 0o600, "staging file must be strictly 0600");
+    assert_eq!(
+        fs::read(s1.file_path()).map_err(|e| e.to_string())?,
+        b"secret-migration-doc"
+    );
+
+    let saved_file = s1.file_path().to_path_buf();
+    let saved_dir = s1.dir_path().to_path_buf();
+    drop(s1);
+    drop(s2);
+    assert!(!saved_file.exists(), "Drop must remove staged file");
+    assert!(!saved_dir.exists(), "Drop must remove staged dir");
+
+    // 2. Exclusive private writer MUST refuse pre-existing symlinks AND pre-existing files!
+    let victim = base.join("victim.txt");
+    fs::write(&victim, b"UNTOUCHED").map_err(|e| e.to_string())?;
+    let evil_link = base.join("evil_link.bin");
+    symlink(&victim, &evil_link).map_err(|e| e.to_string())?;
+
+    assert!(
+        write_exclusive_private_file(&evil_link, b"OVERWRITTEN").is_err(),
+        "staging write MUST refuse symlink"
+    );
+    assert_eq!(
+        fs::read(&victim).map_err(|e| e.to_string())?,
+        b"UNTOUCHED",
+        "symlink target MUST remain untouched"
+    );
+    assert!(
+        write_exclusive_private_file(&victim, b"OVERWRITTEN").is_err(),
+        "staging write MUST refuse pre-existing regular file"
+    );
+    assert_eq!(fs::read(&victim).map_err(|e| e.to_string())?, b"UNTOUCHED");
+
+    let _ = fs::remove_dir_all(&base);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sidecar_preserves_enterprisedata_cdata_handles_large_framed_typst_and_bounds_xlsx_line_carry()
+-> Result<(), String> {
+    let state = SidecarState::new_with_worker_bin(None, Some(sidecar_worker_bin()));
+    assert!(
+        state.preflight.ready,
+        "preflight must pass: {}",
+        state.preflight.diagnostic
+    );
+    let app = build_router(state);
+
+    // 1. #5 (M11): EnterpriseData XML with CDATA fields and mixed Text + CDATA preserves exact text!
+    let ed_cdata_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Message>
+  <Header><Format>http://v8.1c.ru/edi/edi_stnd/EnterpriseData/1.16</Format></Header>
+  <Body>
+    <Document>
+      <Comment><![CDATA[OOO "Alpha" & Co <2026>]]></Comment>
+      <Mixed>Prefix <![CDATA[& <Middle>]]> Suffix</Mixed>
+      <Spaced><![CDATA[  exact spaces  ]]></Spaced>
+    </Document>
+  </Body>
+</Message>"#;
+    let unpack_frame = aifina_sidecar::worker::encode_worker_frame(
+        br#"{"format":"enterprise_data_xml","max_expansion_ratio":50}"#,
+        ed_cdata_xml,
+    );
+    let unpack_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/xml/unpack-1c")
+                .header(header::CONTENT_TYPE, AIFINA_FRAMED_BINARY_CONTENT_TYPE)
+                .body(Body::from(unpack_frame))
+                .map_err(|e| e.to_string())?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_eq!(unpack_resp.status(), StatusCode::OK);
+    let unpack_body = axum::body::to_bytes(unpack_resp.into_body(), 1024 * 1024)
+        .await
+        .map_err(|e| e.to_string())?;
+    let unpack_json: serde_json::Value =
+        serde_json::from_slice(&unpack_body).map_err(|e| e.to_string())?;
+    assert_eq!(unpack_json["record_count"], serde_json::json!(1));
+    let recs: serde_json::Value =
+        serde_json::from_str(unpack_json["records_jcs"].as_str().unwrap_or(""))
+            .map_err(|e| e.to_string())?;
+    assert_eq!(recs[0]["fields"]["Comment"], "OOO \"Alpha\" & Co <2026>");
+    assert_eq!(recs[0]["fields"]["Mixed"], "Prefix & <Middle> Suffix");
+    assert_eq!(recs[0]["fields"]["Spaced"], "  exact spaces  ");
+
+    // 2. #6 (M12): Typst render with large virtual file (> 128 KiB) + large inputs_jcs (> 64 KiB)
+    //    sent via framed body (`application/vnd.aifina.frame`) succeeds with zero huge headers!
+    let large_vfile = vec![b'X'; 128 * 1024];
+    let large_input_str = "A".repeat(64 * 1024);
+    let typst_meta = serde_json::json!({
+        "doc_id": "large-typst-doc",
+        "inputs_jcs": serde_json::json!({"note": large_input_str}).to_string(),
+        "main_typ": "#set page(paper: \"a4\")\n= Framed Large Typst\n",
+        "pdfa_profile": 2,
+        "revision": 1,
+        "template_id": "large_framed_v1",
+        "virtual_files_hex": {
+            "assets/large.bin": hex::encode(&large_vfile),
+        }
+    });
+    let typst_frame =
+        aifina_sidecar::worker::encode_worker_frame(typst_meta.to_string().as_bytes(), b"");
+    assert!(typst_frame.len() > 256 * 1024);
+    let typst_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/render/typst-pdfa")
+                .header(header::CONTENT_TYPE, AIFINA_FRAMED_BINARY_CONTENT_TYPE)
+                .body(Body::from(typst_frame))
+                .map_err(|e| e.to_string())?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_eq!(typst_resp.status(), StatusCode::OK);
+
+    // 3. #7 (M12): Streaming XLSX MUST reject an unterminated line exceeding MAX_BATCH_BYTES
+    //    BEFORE any newline arrives (preventing unbounded `line_carry` memory growth)!
+    let spec_json =
+        br#"{"headers":["Account","Debit"],"sheet_name":"BOUNDED","with_subtotal_row":false}"#;
+    let mut framed_chunks: Vec<Result<axum::body::Bytes, std::io::Error>> = Vec::new();
+    let mut prefix = Vec::with_capacity(4 + spec_json.len());
+    prefix.extend_from_slice(&(spec_json.len() as u32).to_le_bytes());
+    prefix.extend_from_slice(spec_json);
+    framed_chunks.push(Ok(axum::body::Bytes::from(prefix)));
+    // Push 16 chunks of 32 KiB = 512 KiB (> 256 KiB MAX_BATCH_BYTES) with ZERO newlines!
+    for _ in 0..16 {
+        framed_chunks.push(Ok(axum::body::Bytes::from(vec![b'a'; 32 * 1024])));
+    }
+    let hostile_stream = futures_util::stream::iter(framed_chunks);
+    let hostile_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/render/xlsx-stream")
+                .header(header::CONTENT_TYPE, AIFINA_XLSX_FRAMED_STREAM_CONTENT_TYPE)
+                .body(Body::from_stream(hostile_stream))
+                .map_err(|e| e.to_string())?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    // Streaming response begins with 200 and MUST abort with a stream read error once line_carry > 256 KiB.
+    let collect_res = axum::body::to_bytes(hostile_resp.into_body(), 4 * 1024 * 1024).await;
+    assert!(
+        collect_res.is_err(),
+        "unterminated NDJSON line > MAX_BATCH_BYTES MUST abort streaming XLSX before newline"
+    );
+
+    // Also test legacy `application/x-ndjson` mode for the same unterminated line > MAX_BATCH_BYTES!
+    let spec_b64 = BASE64_STANDARD.encode(spec_json);
+    let legacy_chunks: Vec<Result<axum::body::Bytes, std::io::Error>> = (0..16)
+        .map(|_| Ok(axum::body::Bytes::from(vec![b'b'; 32 * 1024])))
+        .collect();
+    let hostile_legacy_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/render/xlsx-stream")
+                .header(header::CONTENT_TYPE, "application/x-ndjson")
+                .header("x-aifina-meta-jcs-b64", spec_b64)
+                .body(Body::from_stream(futures_util::stream::iter(legacy_chunks)))
+                .map_err(|e| e.to_string())?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let collect_legacy_res =
+        axum::body::to_bytes(hostile_legacy_resp.into_body(), 4 * 1024 * 1024).await;
+    assert!(
+        collect_legacy_res.is_err(),
+        "legacy application/x-ndjson MUST also abort unterminated line > MAX_BATCH_BYTES before newline"
+    );
     Ok(())
 }

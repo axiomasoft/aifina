@@ -104,11 +104,30 @@ final class FfiRustComputeAdapter implements RustComputePort {
     PooledFfiWorker? leasedWorker;
     var cancelRequested = false;
     var nativeHandleOpened = false;
-    var finishedOrClosed = false;
-    Future<void>? activeWork;
+    var workerReleased = false;
+    // STRICT DAG INVARIANT (#8): `inFlightWorkerOp` ONLY ever tracks a raw pool/worker RPC
+    // (`_pool.lease()` or `worker.request(...)`). It NEVER wraps `abortAndRelease()` or
+    // `controller.close()`, making `finishFuture <-> onCancel` / `lease <-> cleanup` cycles
+    // structurally impossible!
+    Future<void>? inFlightWorkerOp;
     Completer<void>? cleanupDone;
 
-    Future<void> abortAndRelease() async {
+    Future<T> runWorkerOp<T>(Future<T> Function() op) async {
+      final done = Completer<void>();
+      inFlightWorkerOp = done.future;
+      try {
+        return await op();
+      } finally {
+        if (identical(inFlightWorkerOp, done.future)) {
+          inFlightWorkerOp = null;
+        }
+        if (!done.isCompleted) {
+          done.complete();
+        }
+      }
+    }
+
+    Future<void> abortAndRelease() {
       if (cleanupDone != null) {
         return cleanupDone!.future;
       }
@@ -116,156 +135,177 @@ final class FfiRustComputeAdapter implements RustComputePort {
       cleanupDone = done;
       cancelRequested = true;
 
-      try {
-        await rowsSub?.cancel();
-        rowsSub = null;
+      return () async {
+        try {
+          await rowsSub?.cancel();
+          rowsSub = null;
 
-        // Wait for any in-flight lease/begin/push/finish call on the worker to finish so we
-        // never send concurrent commands or abandon an in-progress lease (M13).
-        final inflight = activeWork;
-        if (inflight != null) {
-          try {
-            await inflight;
-          } catch (_) {
-            // Handled cleanly during cleanup.
-          }
-        }
-
-        final worker = leasedWorker;
-        leasedWorker = null;
-        if (worker != null) {
-          var nativeAborted = false;
-          if (nativeHandleOpened && !finishedOrClosed) {
+          // Wait ONLY for any in-flight raw pool/worker RPC so we never overlap commands on
+          // the same worker isolate or abandon a pending lease, without any circular wait.
+          while (inFlightWorkerOp != null) {
+            final inflight = inFlightWorkerOp!;
             try {
-              final reply = await worker.request(<String, Object?>{
-                'op': 'xlsx_abort',
-              });
-              nativeAborted = (reply['aborted'] as bool?) ?? false;
-            } finally {
-              nativeHandleOpened = false;
+              await inflight;
+            } catch (_) {
+              // Caller handles the RPC error; cleanup continues cleanly.
             }
           }
-          finishedOrClosed = true;
-          _pool.release(worker);
-          if (nativeAborted) {
-            abortCallback?.call();
+
+          final worker = leasedWorker;
+          leasedWorker = null;
+          if (worker != null && !workerReleased) {
+            var nativeAborted = false;
+            if (nativeHandleOpened) {
+              try {
+                final reply = await worker.request(<String, Object?>{
+                  'op': 'xlsx_abort',
+                });
+                nativeAborted = (reply['aborted'] as bool?) ?? false;
+              } finally {
+                nativeHandleOpened = false;
+              }
+            }
+            workerReleased = true;
+            _pool.release(worker);
+            if (nativeAborted) {
+              abortCallback?.call();
+            }
+          } else {
+            workerReleased = true;
           }
-        } else {
-          finishedOrClosed = true;
+        } finally {
+          if (!done.isCompleted) {
+            done.complete();
+          }
         }
-      } finally {
-        if (!done.isCompleted) {
-          done.complete();
-        }
-      }
+      }();
     }
 
     controller = StreamController<Uint8List>(
       onListen: () {
-        final startFuture = () async {
+        unawaited(() async {
           try {
-            final worker = await _pool.lease();
-            leasedWorker = worker;
-
             if (cancelRequested) {
-              // Cancelled BEFORE `xlsx_begin` ever opened a native handle: release cleanly
-              // without calling `onXlsxAbort` and with zero leaked isolates!
-              leasedWorker = null;
-              finishedOrClosed = true;
-              _pool.release(worker);
               return;
             }
 
-            final beginReply = await worker.request(<String, Object?>{
-              'op': 'xlsx_begin',
-              'spec_jcs': TransferableTypedData.fromList(<Uint8List>[
-                specBytes,
-              ]),
+            final worker = await runWorkerOp(() async {
+              final w = await _pool.lease();
+              leasedWorker = w;
+              return w;
             });
+
+            if (cancelRequested) {
+              // Cancelled while leasing: `abortAndRelease` owns releasing `leasedWorker`
+              // cleanly without calling `xlsx_begin` or `onXlsxAbort`.
+              return;
+            }
+
+            final beginReply = await runWorkerOp(() async {
+              final reply = await worker.request(<String, Object?>{
+                'op': 'xlsx_begin',
+                'spec_jcs': TransferableTypedData.fromList(<Uint8List>[
+                  specBytes,
+                ]),
+              });
+              final rc = reply['rc']! as int;
+              final opened = (reply['opened'] as bool?) ?? false;
+              if (rc == AifinaRsStatus.ok && opened) {
+                nativeHandleOpened = true;
+              }
+              return reply;
+            });
+
+            if (cancelRequested) {
+              // Cancelled while `xlsx_begin` ran: `abortAndRelease` owns aborting the native
+              // handle (if `nativeHandleOpened == true`) and releasing `leasedWorker`.
+              return;
+            }
+
             final beginRc = beginReply['rc']! as int;
             final diagBytes = _takeBytes(beginReply['jcs']);
             final opened = (beginReply['opened'] as bool?) ?? false;
 
             if (beginRc != AifinaRsStatus.ok || !opened) {
               leasedWorker = null;
-              finishedOrClosed = true;
+              workerReleased = true;
               _pool.release(worker);
               if (!controller.isClosed) {
                 controller.addError(_failureFromBuffer(beginRc, diagBytes));
-                unawaited(controller.close());
-              }
-              return;
-            }
-
-            nativeHandleOpened = true;
-
-            if (cancelRequested) {
-              // Cancelled while `xlsx_begin` was running: native handle IS open, so abort it!
-              final abortReply = await worker.request(<String, Object?>{
-                'op': 'xlsx_abort',
-              });
-              final nativeAborted = (abortReply['aborted'] as bool?) ?? false;
-              nativeHandleOpened = false;
-              leasedWorker = null;
-              finishedOrClosed = true;
-              _pool.release(worker);
-              if (nativeAborted) {
-                abortCallback?.call();
+                await controller.close();
               }
               return;
             }
 
             rowsSub = rows.listen(
               (XlsxRowBatch batch) {
-                if (cancelRequested || finishedOrClosed) {
+                if (cancelRequested || workerReleased) {
                   return;
                 }
                 rowsSub?.pause();
-                final pushFuture = () async {
-                  if (cancelRequested || finishedOrClosed) {
-                    return;
-                  }
-                  final w = leasedWorker;
-                  if (w == null) {
-                    return;
-                  }
-                  final pushReply = await w.request(<String, Object?>{
-                    'op': 'xlsx_push',
-                    'batch': TransferableTypedData.fromList(<Uint8List>[
-                      batch.ndjsonBytes,
-                    ]),
-                  });
-                  final rc = pushReply['rc']! as int;
-                  if (rc != AifinaRsStatus.ok) {
-                    nativeHandleOpened = false;
-                    leasedWorker = null;
-                    finishedOrClosed = true;
-                    _pool.release(w);
-                    await rowsSub?.cancel();
-                    rowsSub = null;
-                    if (!controller.isClosed) {
-                      controller.addError(
-                        mapAifinaStatusToFailure(
-                          rc,
-                          'aifina_rs_xlsx_push_batch failed with status $rc',
-                        ),
-                      );
-                      unawaited(controller.close());
+                unawaited(() async {
+                  try {
+                    if (cancelRequested || workerReleased) {
+                      return;
                     }
-                    return;
+                    final w = leasedWorker;
+                    if (w == null) {
+                      return;
+                    }
+                    final pushReply = await runWorkerOp(() async {
+                      final reply = await w.request(<String, Object?>{
+                        'op': 'xlsx_push',
+                        'batch': TransferableTypedData.fromList(<Uint8List>[
+                          batch.ndjsonBytes,
+                        ]),
+                      });
+                      if ((reply['rc']! as int) != AifinaRsStatus.ok) {
+                        // Pooled worker already aborted the native handle on non-OK push.
+                        nativeHandleOpened = false;
+                      }
+                      return reply;
+                    });
+
+                    if (cancelRequested) {
+                      return;
+                    }
+
+                    final rc = pushReply['rc']! as int;
+                    if (rc != AifinaRsStatus.ok) {
+                      leasedWorker = null;
+                      workerReleased = true;
+                      _pool.release(w);
+                      final sub = rowsSub;
+                      rowsSub = null;
+                      await sub?.cancel();
+                      if (!controller.isClosed) {
+                        controller.addError(
+                          mapAifinaStatusToFailure(
+                            rc,
+                            'aifina_rs_xlsx_push_batch failed with status $rc',
+                          ),
+                        );
+                        await controller.close();
+                      }
+                      return;
+                    }
+                    final chunkBytes = _takeBytes(pushReply['blob']);
+                    if (chunkBytes.isNotEmpty &&
+                        !controller.isClosed &&
+                        !cancelRequested) {
+                      controller.add(chunkBytes);
+                    }
+                    if (!cancelRequested && !workerReleased) {
+                      rowsSub?.resume();
+                    }
+                  } catch (err, st) {
+                    await abortAndRelease();
+                    if (!controller.isClosed) {
+                      controller.addError(err, st);
+                      await controller.close();
+                    }
                   }
-                  final chunkBytes = _takeBytes(pushReply['blob']);
-                  if (chunkBytes.isNotEmpty &&
-                      !controller.isClosed &&
-                      !cancelRequested) {
-                    controller.add(chunkBytes);
-                  }
-                  if (!cancelRequested && !finishedOrClosed) {
-                    rowsSub?.resume();
-                  }
-                }();
-                activeWork = pushFuture;
-                unawaited(pushFuture);
+                }());
               },
               onError: (Object err, StackTrace st) {
                 unawaited(() async {
@@ -277,62 +317,75 @@ final class FfiRustComputeAdapter implements RustComputePort {
                 }());
               },
               onDone: () {
-                final finishFuture = () async {
-                  if (cancelRequested || finishedOrClosed) {
-                    return;
-                  }
-                  // Wait for any in-flight push before calling finish.
-                  final prev = activeWork;
-                  if (prev != null) {
-                    await prev;
-                  }
-                  if (cancelRequested || finishedOrClosed) {
-                    return;
-                  }
-                  final w = leasedWorker;
-                  if (w == null) {
-                    return;
-                  }
-                  nativeHandleOpened = false;
-                  final finishReply = await w.request(<String, Object?>{
-                    'op': 'xlsx_finish',
-                  });
-                  leasedWorker = null;
-                  finishedOrClosed = true;
-                  _pool.release(w);
+                unawaited(() async {
+                  try {
+                    // Wait for any in-flight `xlsx_push` RPC before finalizing.
+                    while (inFlightWorkerOp != null) {
+                      await inFlightWorkerOp;
+                    }
+                    if (cancelRequested || workerReleased) {
+                      return;
+                    }
+                    final w = leasedWorker;
+                    if (w == null) {
+                      return;
+                    }
+                    final finishReply = await runWorkerOp(() async {
+                      nativeHandleOpened = false;
+                      try {
+                        return await w.request(<String, Object?>{
+                          'op': 'xlsx_finish',
+                        });
+                      } finally {
+                        leasedWorker = null;
+                        workerReleased = true;
+                        _pool.release(w);
+                      }
+                    });
 
-                  final rc = finishReply['rc']! as int;
-                  final finalBytes = _takeBytes(finishReply['blob']);
-                  final statsBytes = _takeBytes(finishReply['jcs']);
-                  if (rc != AifinaRsStatus.ok) {
+                    if (cancelRequested) {
+                      return;
+                    }
+
+                    final rc = finishReply['rc']! as int;
+                    final finalBytes = _takeBytes(finishReply['blob']);
+                    final statsBytes = _takeBytes(finishReply['jcs']);
+                    if (rc != AifinaRsStatus.ok) {
+                      if (!controller.isClosed) {
+                        controller.addError(_failureFromBuffer(rc, statsBytes));
+                        await controller.close();
+                      }
+                      return;
+                    }
+                    if (finalBytes.isNotEmpty && !controller.isClosed) {
+                      controller.add(finalBytes);
+                    }
+                    // `inFlightWorkerOp` is already null and `workerReleased == true`, so
+                    // `onCancel -> abortAndRelease()` returns immediately with zero deadlock!
                     if (!controller.isClosed) {
-                      controller.addError(_failureFromBuffer(rc, statsBytes));
                       await controller.close();
                     }
-                    return;
+                  } catch (err, st) {
+                    await abortAndRelease();
+                    if (!controller.isClosed) {
+                      controller.addError(err, st);
+                      await controller.close();
+                    }
                   }
-                  if (finalBytes.isNotEmpty && !controller.isClosed) {
-                    controller.add(finalBytes);
-                  }
-                  if (!controller.isClosed) {
-                    await controller.close();
-                  }
-                }();
-                activeWork = finishFuture;
-                unawaited(finishFuture);
+                }());
               },
               cancelOnError: true,
             );
           } catch (err, st) {
+            // `runWorkerOp`'s `finally` cleared `inFlightWorkerOp` before rethrowing, so
+            // `abortAndRelease()` completes immediately with zero deadlock!
             await abortAndRelease();
             if (!controller.isClosed) {
               controller.addError(err, st);
               await controller.close();
             }
           }
-        }();
-        activeWork = startFuture;
-        unawaited(startFuture);
+        }());
       },
       onCancel: () => abortAndRelease(),
     );
@@ -588,6 +641,54 @@ final class FfiRustComputeAdapter implements RustComputePort {
         elapsedMicros: sw.elapsedMicroseconds,
       ),
     );
+  }
+
+  /// Triggers the process-wide atomic WASM `KillSwitch` via C11 FFI (`0x0402`, `ADR-070`, `M3`).
+  ///
+  /// Runs out-of-band in an independent background `Isolate` so it immediately interrupts
+  /// in-flight WASM hooks even when all pooled worker slots are saturated.
+  Future<void> triggerWasmKillSwitch() async {
+    final reply = await FfiWorkerPool.runOutOfBandUnaryControl(
+      opCode: AifinaRsOpCode.wasmKillSwitch,
+      reqJcsBytes: encodeCanonicalJcsUtf8(const <String, Object?>{
+        'action': 'trigger',
+      }),
+    );
+    final rc = reply['rc']! as int;
+    if (rc != AifinaRsStatus.ok) {
+      throw _failureFromBuffer(rc, _takeBytes(reply['jcs']));
+    }
+  }
+
+  /// Resets the process-wide atomic WASM `KillSwitch` via C11 FFI (`0x0402`, `ADR-070`, `M3`).
+  Future<void> resetWasmKillSwitch() async {
+    final reply = await FfiWorkerPool.runOutOfBandUnaryControl(
+      opCode: AifinaRsOpCode.wasmKillSwitch,
+      reqJcsBytes: encodeCanonicalJcsUtf8(const <String, Object?>{
+        'action': 'reset',
+      }),
+    );
+    final rc = reply['rc']! as int;
+    if (rc != AifinaRsStatus.ok) {
+      throw _failureFromBuffer(rc, _takeBytes(reply['jcs']));
+    }
+  }
+
+  /// Queries whether the process-wide atomic WASM `KillSwitch` is currently triggered (`0x0402`).
+  Future<bool> isWasmKillSwitchTriggered() async {
+    final reply = await FfiWorkerPool.runOutOfBandUnaryControl(
+      opCode: AifinaRsOpCode.wasmKillSwitch,
+      reqJcsBytes: encodeCanonicalJcsUtf8(const <String, Object?>{
+        'action': 'status',
+      }),
+    );
+    final rc = reply['rc']! as int;
+    final jcsBytes = _takeBytes(reply['jcs']);
+    if (rc != AifinaRsStatus.ok) {
+      throw _failureFromBuffer(rc, jcsBytes);
+    }
+    final map = _decodeJsonMap(jcsBytes);
+    return (map['triggered'] as bool?) ?? false;
   }
 
   /// Triggers the diagnostic `--release` fault-injection unwind inside `aifina_rs_call_unary(0xFFFF)`

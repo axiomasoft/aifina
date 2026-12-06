@@ -58,6 +58,15 @@ pub const AIFINA_SANDBOX_MODE_HEADER: &str = "x-aifina-sandbox-mode";
 pub const AIFINA_META_JCS_B64_HEADER: &str = "x-aifina-meta-jcs-b64";
 /// Header carrying raw UTF-8 RFC 8785 JCS `WorkbookSpec` for streaming `application/x-ndjson` XLSX.
 pub const AIFINA_XLSX_SPEC_HEADER: &str = "x-aifina-xlsx-spec";
+/// Binary framed request media type (`[u32_le meta_len][meta_jcs][raw_blob]`) carrying arbitrary
+/// metadata in the request body without hitting HTTP header-size ceilings (`M12`).
+pub const AIFINA_FRAMED_BINARY_CONTENT_TYPE: &str = "application/vnd.aifina.frame";
+/// Framed streaming XLSX media type (`[u32_le spec_len][spec_jcs][ndjson_stream]`) carrying the
+/// workbook spec in the request body with `O(1)` bounded streaming (`M12`).
+pub const AIFINA_XLSX_FRAMED_STREAM_CONTENT_TYPE: &str = "application/vnd.aifina.xlsx-stream";
+
+/// Maximum workbook spec prefix accepted for framed streaming XLSX (`1 MiB`).
+const MAX_XLSX_SPEC_BYTES: usize = 1024 * 1024;
 
 const AIFINA_RS_OK: i32 = 0;
 const AIFINA_RS_ERR_INVALID_JCS_INPUT: i32 = 3;
@@ -344,6 +353,16 @@ fn http_status_for_aifina_code(code: i32) -> StatusCode {
     }
 }
 
+fn is_framed_binary_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.to_ascii_lowercase()
+                .starts_with(AIFINA_FRAMED_BINARY_CONTENT_TYPE)
+        })
+}
+
 fn is_raw_binary_content_type(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
@@ -354,6 +373,11 @@ fn is_raw_binary_content_type(headers: &HeaderMap) -> bool {
                 || lower.starts_with("application/vnd.apache.arrow.stream")
                 || lower.starts_with("application/x-ndjson")
         })
+}
+
+fn decode_framed_body(body: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let (meta, blob) = crate::worker::decode_worker_frame(body)?;
+    Ok((meta.to_vec(), blob.to_vec()))
 }
 
 fn decode_meta_header_jcs(headers: &HeaderMap) -> Result<Vec<u8>, String> {
@@ -447,7 +471,36 @@ const fn default_pdfa_profile() -> u8 {
 }
 
 async fn handle_render_typst_pdfa(headers: HeaderMap, body: Bytes) -> Response {
-    let (req, raw_embedded_xml) = if is_raw_binary_content_type(&headers) {
+    let (req, raw_embedded_xml) = if is_framed_binary_content_type(&headers) {
+        let (meta, blob) = match decode_framed_body(&body) {
+            Ok(pair) => pair,
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid framed Typst body",
+                    &e,
+                    None,
+                );
+            }
+        };
+        let parsed: SidecarRenderTypstRequest = match serde_json::from_slice(&meta) {
+            Ok(r) => r,
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid Typst meta JCS",
+                    &e.to_string(),
+                    None,
+                );
+            }
+        };
+        let xml_opt = (!blob.is_empty()).then_some(blob);
+        (parsed, xml_opt)
+    } else if is_raw_binary_content_type(&headers) {
         let meta = match decode_meta_header_jcs(&headers) {
             Ok(m) => m,
             Err(e) => {
@@ -650,13 +703,23 @@ impl Drop for XlsxWriterAbortGuard {
 }
 
 async fn handle_render_xlsx_stream(req: Request) -> Response {
-    let is_streaming_ndjson = req
+    let content_type_lower = req
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/x-ndjson"));
+        .map(str::to_ascii_lowercase);
 
-    if is_streaming_ndjson {
+    if content_type_lower
+        .as_deref()
+        .is_some_and(|ct| ct.starts_with(AIFINA_XLSX_FRAMED_STREAM_CONTENT_TYPE))
+    {
+        return handle_render_xlsx_stream_framed(req).await;
+    }
+
+    if content_type_lower
+        .as_deref()
+        .is_some_and(|ct| ct.starts_with("application/x-ndjson"))
+    {
         return handle_render_xlsx_stream_ndjson(req).await;
     }
 
@@ -759,6 +822,100 @@ async fn handle_render_xlsx_stream(req: Request) -> Response {
     }
 }
 
+async fn handle_render_xlsx_stream_framed(req: Request) -> Response {
+    let mut in_stream = req.into_body().into_data_stream();
+    let mut prefix = Vec::<u8>::new();
+    let mut expected_spec_len: Option<usize> = None;
+
+    while expected_spec_len.is_none_or(|len| prefix.len() < 4 + len) {
+        let Some(chunk_res) = in_stream.next().await else {
+            return error_problem_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                "urn:aifina:error:invalid-input",
+                "Truncated framed XLSX stream",
+                "framed XLSX stream ended before workbook spec prefix was complete",
+                None,
+            );
+        };
+        let chunk = match chunk_res {
+            Ok(c) => c,
+            Err(err) => {
+                return error_problem_response(
+                    StatusCode::BAD_REQUEST,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:stream-read",
+                    "XLSX stream read error",
+                    &err.to_string(),
+                    None,
+                );
+            }
+        };
+
+        if expected_spec_len.is_none() {
+            let need = 4usize.saturating_sub(prefix.len());
+            let take = need.min(chunk.len());
+            prefix.extend_from_slice(&chunk[..take]);
+            if prefix.len() == 4 {
+                let spec_len =
+                    u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]) as usize;
+                if spec_len == 0 || spec_len > MAX_XLSX_SPEC_BYTES {
+                    return error_problem_response(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                        "urn:aifina:error:invalid-input",
+                        "Invalid framed workbook spec length",
+                        &format!(
+                            "framed XLSX spec length {spec_len} must be in 1..={MAX_XLSX_SPEC_BYTES}"
+                        ),
+                        None,
+                    );
+                }
+                expected_spec_len = Some(spec_len);
+                prefix.extend_from_slice(&chunk[take..]);
+            }
+        } else {
+            prefix.extend_from_slice(&chunk);
+        }
+
+        if let Some(spec_len) = expected_spec_len {
+            let total_prefix_limit = 4 + spec_len + MAX_BATCH_BYTES;
+            if prefix.len() > total_prefix_limit {
+                // Only reject early if the extra remainder after spec_bytes already exceeds
+                // MAX_BATCH_BYTES without containing a newline.
+                let extra = &prefix[4 + spec_len..];
+                if !extra.contains(&b'\n') {
+                    return error_problem_response(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        aifina_render::AIFINA_RS_ERR_XLSX_LIMIT_EXCEEDED,
+                        "urn:aifina:error:xlsx-limit",
+                        "XLSX line limit exceeded",
+                        &format!(
+                            "unterminated NDJSON line exceeded MAX_BATCH_BYTES ({MAX_BATCH_BYTES}) before newline"
+                        ),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
+    let Some(spec_len) = expected_spec_len else {
+        return error_problem_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            AIFINA_RS_ERR_INVALID_JCS_INPUT,
+            "urn:aifina:error:invalid-input",
+            "Missing workbook spec prefix",
+            "framed XLSX stream missing workbook spec",
+            None,
+        );
+    };
+    let spec_bytes = prefix[4..4 + spec_len].to_vec();
+    let initial_remainder = prefix[4 + spec_len..].to_vec();
+
+    start_bounded_xlsx_stream_response(&spec_bytes, initial_remainder, in_stream)
+}
+
 async fn handle_render_xlsx_stream_ndjson(req: Request) -> Response {
     let spec_bytes = match decode_meta_header_jcs(req.headers()) {
         Ok(b) if !b.is_empty() => b,
@@ -784,7 +941,102 @@ async fn handle_render_xlsx_stream_ndjson(req: Request) -> Response {
         }
     };
 
-    let (writer, initial_chunk) = match AifinaRsXlsxWriter::begin(&spec_bytes, None) {
+    let in_stream = req.into_body().into_data_stream();
+    start_bounded_xlsx_stream_response(&spec_bytes, Vec::new(), in_stream)
+}
+
+/// Processes a single incoming NDJSON byte slice with strict `O(1)` memory bounds (`#7`):
+/// - Enforces `MAX_BATCH_BYTES` on `line_carry` BEFORE appending bytes and BEFORE seeing `\n`.
+/// - Never copies a full chunk into `line_carry` ahead of scanning for `\n`.
+/// - Rejects any single line exceeding `MAX_BATCH_BYTES` even when `pending_batch` is empty.
+///
+/// Returns `true` to continue streaming or `false` if downstream disconnected or errored.
+async fn process_bounded_ndjson_slice(
+    guard: &mut XlsxWriterAbortGuard,
+    pending_batch: &mut Vec<u8>,
+    pending_rows: &mut usize,
+    line_carry: &mut Vec<u8>,
+    mut slice: &[u8],
+    tx: &mpsc::Sender<Result<Bytes, std::io::Error>>,
+) -> bool {
+    while !slice.is_empty() {
+        if let Some(nl_idx) = slice.iter().position(|&b| b == b'\n') {
+            let segment = &slice[..=nl_idx];
+            slice = &slice[nl_idx + 1..];
+
+            let total_line_len = line_carry.len().saturating_add(segment.len());
+            if total_line_len > MAX_BATCH_BYTES {
+                let _ = tx
+                    .send(Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!(
+                            "NDJSON line length {total_line_len} bytes exceeds MAX_BATCH_BYTES ({MAX_BATCH_BYTES})"
+                        ),
+                    )))
+                    .await;
+                return false;
+            }
+
+            let line: &[u8] = if line_carry.is_empty() {
+                segment
+            } else {
+                line_carry.extend_from_slice(segment);
+                line_carry.as_slice()
+            };
+
+            if !line.iter().all(u8::is_ascii_whitespace) {
+                if !pending_batch.is_empty()
+                    && (*pending_rows >= MAX_BATCH_ROWS
+                        || pending_batch.len().saturating_add(line.len()) > MAX_BATCH_BYTES)
+                    && let Some(ref mut w) = guard.0
+                {
+                    match w.push_batch(pending_batch) {
+                        Ok(zip_chunk) => {
+                            pending_batch.clear();
+                            *pending_rows = 0;
+                            if !zip_chunk.is_empty()
+                                && tx.send(Ok(Bytes::from(zip_chunk))).await.is_err()
+                            {
+                                return false;
+                            }
+                        }
+                        Err(err) => {
+                            let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
+                            return false;
+                        }
+                    }
+                }
+                pending_batch.extend_from_slice(line);
+                *pending_rows += 1;
+            }
+            line_carry.clear();
+        } else {
+            // No newline in remaining slice: strictly bound `line_carry` BEFORE appending!
+            let next_len = line_carry.len().saturating_add(slice.len());
+            if next_len > MAX_BATCH_BYTES {
+                let _ = tx
+                    .send(Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!(
+                            "unterminated NDJSON line exceeded MAX_BATCH_BYTES ({MAX_BATCH_BYTES}) before newline"
+                        ),
+                    )))
+                    .await;
+                return false;
+            }
+            line_carry.extend_from_slice(slice);
+            break;
+        }
+    }
+    true
+}
+
+fn start_bounded_xlsx_stream_response(
+    spec_bytes: &[u8],
+    initial_remainder: Vec<u8>,
+    mut in_stream: axum::body::BodyDataStream,
+) -> Response {
+    let (writer, initial_chunk) = match AifinaRsXlsxWriter::begin(spec_bytes, None) {
         Ok(pair) => pair,
         Err(err) => {
             let code = err.ffi_status_code();
@@ -800,7 +1052,6 @@ async fn handle_render_xlsx_stream_ndjson(req: Request) -> Response {
     };
 
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
-    let mut in_stream = req.into_body().into_data_stream();
 
     tokio::spawn(async move {
         let mut guard = XlsxWriterAbortGuard(Some(writer));
@@ -812,7 +1063,29 @@ async fn handle_render_xlsx_stream_ndjson(req: Request) -> Response {
         let mut pending_rows = 0usize;
         let mut line_carry = Vec::<u8>::new();
 
-        while let Some(chunk_res) = in_stream.next().await {
+        if !initial_remainder.is_empty()
+            && !process_bounded_ndjson_slice(
+                &mut guard,
+                &mut pending_batch,
+                &mut pending_rows,
+                &mut line_carry,
+                &initial_remainder,
+                &tx,
+            )
+            .await
+        {
+            return;
+        }
+
+        loop {
+            let next_chunk = tokio::select! {
+                biased;
+                () = tx.closed() => return,
+                item = in_stream.next() => item,
+            };
+            let Some(chunk_res) = next_chunk else {
+                break;
+            };
             let chunk = match chunk_res {
                 Ok(c) => c,
                 Err(err) => {
@@ -820,69 +1093,39 @@ async fn handle_render_xlsx_stream_ndjson(req: Request) -> Response {
                     return;
                 }
             };
-
-            line_carry.extend_from_slice(&chunk);
-            let mut cursor = 0usize;
-            while let Some(nl_rel) = line_carry[cursor..].iter().position(|&b| b == b'\n') {
-                let line_end = cursor + nl_rel + 1;
-                let line = &line_carry[cursor..line_end];
-                cursor = line_end;
-
-                if line.iter().all(u8::is_ascii_whitespace) {
-                    continue;
-                }
-
-                // Flush current bounded batch if adding this line would exceed limits.
-                if !pending_batch.is_empty()
-                    && (pending_rows >= MAX_BATCH_ROWS
-                        || pending_batch.len() + line.len() > MAX_BATCH_BYTES)
-                {
-                    if let Some(ref mut w) = guard.0 {
-                        match w.push_batch(&pending_batch) {
-                            Ok(zip_chunk) => {
-                                pending_batch.clear();
-                                pending_rows = 0;
-                                if !zip_chunk.is_empty()
-                                    && tx.send(Ok(Bytes::from(zip_chunk))).await.is_err()
-                                {
-                                    return;
-                                }
-                            }
-                            Err(err) => {
-                                let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
-                                return;
-                            }
-                        }
-                    }
-                }
-                pending_batch.extend_from_slice(line);
-                pending_rows += 1;
-            }
-            if cursor > 0 {
-                line_carry.drain(..cursor);
+            if !process_bounded_ndjson_slice(
+                &mut guard,
+                &mut pending_batch,
+                &mut pending_rows,
+                &mut line_carry,
+                &chunk,
+                &tx,
+            )
+            .await
+            {
+                return;
             }
         }
 
-        // Flush any trailing line without final newline.
+        // Flush any trailing line without final newline (already guaranteed <= MAX_BATCH_BYTES).
         if !line_carry.iter().all(u8::is_ascii_whitespace) {
             if !pending_batch.is_empty()
                 && (pending_rows >= MAX_BATCH_ROWS
-                    || pending_batch.len() + line_carry.len() > MAX_BATCH_BYTES)
+                    || pending_batch.len().saturating_add(line_carry.len()) > MAX_BATCH_BYTES)
+                && let Some(ref mut w) = guard.0
             {
-                if let Some(ref mut w) = guard.0 {
-                    match w.push_batch(&pending_batch) {
-                        Ok(zip_chunk) => {
-                            pending_batch.clear();
-                            if !zip_chunk.is_empty()
-                                && tx.send(Ok(Bytes::from(zip_chunk))).await.is_err()
-                            {
-                                return;
-                            }
-                        }
-                        Err(err) => {
-                            let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
+                match w.push_batch(&pending_batch) {
+                    Ok(zip_chunk) => {
+                        pending_batch.clear();
+                        if !zip_chunk.is_empty()
+                            && tx.send(Ok(Bytes::from(zip_chunk))).await.is_err()
+                        {
                             return;
                         }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
+                        return;
                     }
                 }
             }
@@ -951,7 +1194,21 @@ async fn handle_parse_calamine(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (meta_jcs, wb) = if is_raw_binary_content_type(&headers) {
+    let (meta_jcs, wb) = if is_framed_binary_content_type(&headers) {
+        match decode_framed_body(&body) {
+            Ok(pair) => pair,
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid framed calamine body",
+                    &e,
+                    None,
+                );
+            }
+        }
+    } else if is_raw_binary_content_type(&headers) {
         let meta = match decode_meta_header_jcs(&headers) {
             Ok(m) => m,
             Err(e) => {
@@ -1068,7 +1325,21 @@ async fn handle_validate_xml_xsd(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (pack_bytes, xml) = if is_raw_binary_content_type(&headers) {
+    let (pack_bytes, xml) = if is_framed_binary_content_type(&headers) {
+        match decode_framed_body(&body) {
+            Ok(pair) => pair,
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid framed XML validation body",
+                    &e,
+                    None,
+                );
+            }
+        }
+    } else if is_raw_binary_content_type(&headers) {
         let meta = match decode_meta_header_jcs(&headers) {
             Ok(m) => m,
             Err(e) => {
@@ -1229,7 +1500,31 @@ async fn handle_unpack_1c(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (meta_jcs, blob) = if is_raw_binary_content_type(&headers) {
+    let (meta_jcs, blob) = if is_framed_binary_content_type(&headers) {
+        match decode_framed_body(&body) {
+            Ok((m, b)) if !m.is_empty() => (m, b),
+            Ok(_) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Missing framed metadata",
+                    "framed unpack-1c body requires non-empty metadata frame",
+                    None,
+                );
+            }
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid framed unpack-1c body",
+                    &e,
+                    None,
+                );
+            }
+        }
+    } else if is_raw_binary_content_type(&headers) {
         let meta = match decode_meta_header_jcs(&headers) {
             Ok(m) if !m.is_empty() => m,
             Ok(_) => {
@@ -1628,7 +1923,35 @@ async fn handle_wasm_run_hook(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (req, wasm) = if is_raw_binary_content_type(&headers) {
+    let (req, wasm) = if is_framed_binary_content_type(&headers) {
+        let (meta, blob) = match decode_framed_body(&body) {
+            Ok(pair) => pair,
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid framed WASM body",
+                    &e,
+                    None,
+                );
+            }
+        };
+        let parsed: SidecarWasmRunRequest = match serde_json::from_slice(&meta) {
+            Ok(r) => r,
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid WASM meta JCS",
+                    &e.to_string(),
+                    None,
+                );
+            }
+        };
+        (parsed, blob)
+    } else if is_raw_binary_content_type(&headers) {
         let meta = match decode_meta_header_jcs(&headers) {
             Ok(m) => m,
             Err(e) => {
@@ -1742,7 +2065,31 @@ struct SidecarOlapQueryRequest {
 }
 
 async fn handle_olap_query_arrow(headers: HeaderMap, body: Bytes) -> Response {
-    let (plan_bytes, arrow_bytes) = if is_raw_binary_content_type(&headers) {
+    let (plan_bytes, arrow_bytes) = if is_framed_binary_content_type(&headers) {
+        match decode_framed_body(&body) {
+            Ok((m, b)) if !m.is_empty() => (m, b),
+            Ok(_) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Missing framed OLAP plan",
+                    "framed OLAP request requires non-empty plan JCS frame",
+                    None,
+                );
+            }
+            Err(e) => {
+                return error_problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                    "urn:aifina:error:invalid-input",
+                    "Invalid framed OLAP body",
+                    &e,
+                    None,
+                );
+            }
+        }
+    } else if is_raw_binary_content_type(&headers) {
         let meta = match decode_meta_header_jcs(&headers) {
             Ok(m) if !m.is_empty() => m,
             Ok(_) => {

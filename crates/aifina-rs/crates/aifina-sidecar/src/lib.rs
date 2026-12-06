@@ -21,14 +21,15 @@ use tokio::net::UnixListener;
 
 pub use bwrap_runner::{
     BWRAP_MANDATORY_ARGS, BwrapCommandOutput, IsolatedWorkerExecution, MacosSandboxExecProfile,
-    SandboxBindMount, SandboxError, SandboxMatrixReport, SandboxOsKind, StartupPreflightReport,
-    WindowsJobObjectProfile, assert_bwrap_argv_hardened, build_bwrap_argv,
+    SandboxBindMount, SandboxError, SandboxMatrixReport, SandboxOsKind, StagedWorkerInput,
+    StartupPreflightReport, WindowsJobObjectProfile, assert_bwrap_argv_hardened, build_bwrap_argv,
     build_macos_sandbox_exec_profile, build_sandbox_matrix, resolve_worker_binary, run_in_bwrap,
     run_isolated_parser_worker, run_startup_preflight, run_startup_preflight_with_worker,
+    stage_worker_input_file_in, verify_preflight_probe_output, write_exclusive_private_file,
 };
 pub use routes::{
-    AIFINA_SANDBOX_MODE_HEADER, AIFINA_STATUS_HEADER, SidecarState, build_router,
-    build_router_with_routes,
+    AIFINA_FRAMED_BINARY_CONTENT_TYPE, AIFINA_SANDBOX_MODE_HEADER, AIFINA_STATUS_HEADER,
+    AIFINA_XLSX_FRAMED_STREAM_CONTENT_TYPE, SidecarState, build_router, build_router_with_routes,
 };
 
 /// Crate identifier.

@@ -363,6 +363,40 @@ fn xml_local_name(raw: &[u8]) -> String {
     s.rsplit(':').next().unwrap_or(&s).to_owned()
 }
 
+fn assemble_xml_text_segments(segments: &[(bool, String)]) -> String {
+    if segments.is_empty() {
+        return String::new();
+    }
+    let mut start = 0usize;
+    while start < segments.len() && !segments[start].0 && segments[start].1.trim().is_empty() {
+        start += 1;
+    }
+    let mut end = segments.len();
+    while end > start && !segments[end - 1].0 && segments[end - 1].1.trim().is_empty() {
+        end -= 1;
+    }
+    if start >= end {
+        return String::new();
+    }
+    let slice_len = end - start;
+    let mut out = String::new();
+    for (idx, (is_cdata, text)) in segments[start..end].iter().enumerate() {
+        if *is_cdata {
+            out.push_str(text);
+        } else {
+            let mut s = text.as_str();
+            if idx == 0 {
+                s = s.trim_start();
+            }
+            if idx + 1 == slice_len {
+                s = s.trim_end();
+            }
+            out.push_str(s);
+        }
+    }
+    out
+}
+
 fn extract_enterprise_data_records(
     xml_bytes: &[u8],
     format_version: &str,
@@ -370,13 +404,13 @@ fn extract_enterprise_data_records(
     let decoded =
         decode_xml_1c_lenient(xml_bytes).map_err(|e| (e.ffi_status_code(), e.to_string()))?;
     let mut reader = QuickXmlReader::from_str(&decoded.decoded_utf8);
-    reader.config_mut().trim_text(true);
+    reader.config_mut().trim_text(false);
 
     struct XmlNode {
         tag: String,
         attrs: serde_json::Map<String, serde_json::Value>,
         fields: serde_json::Map<String, serde_json::Value>,
-        text: String,
+        text_segments: Vec<(bool, String)>,
     }
 
     fn insert_child_field(
@@ -404,6 +438,12 @@ fn extract_enterprise_data_records(
 
     loop {
         match reader.read_event_into(&mut buf) {
+            Ok(QuickXmlEvent::DocType(_)) => {
+                return Err((
+                    aifina_xml_xsd::AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
+                    "DOCTYPE/XXE declaration is forbidden in EnterpriseData XML".to_owned(),
+                ));
+            }
             Ok(QuickXmlEvent::Start(e)) => {
                 let name = xml_local_name(e.name().as_ref());
                 if !in_body {
@@ -414,17 +454,27 @@ fn extract_enterprise_data_records(
                 } else {
                     body_depth += 1;
                     let mut attrs = serde_json::Map::new();
-                    for attr in e.attributes().flatten() {
+                    for attr_res in e.attributes() {
+                        let attr = attr_res.map_err(|err| {
+                            (
+                                aifina_xml_xsd::AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
+                                format!("EnterpriseData XML attribute error: {err}"),
+                            )
+                        })?;
                         let k = xml_local_name(attr.key.as_ref());
-                        if let Ok(v) = attr.unescape_value() {
-                            attrs.insert(k, serde_json::Value::String(v.into_owned()));
-                        }
+                        let v = attr.unescape_value().map_err(|err| {
+                            (
+                                aifina_xml_xsd::AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
+                                format!("EnterpriseData XML attribute unescape error: {err}"),
+                            )
+                        })?;
+                        attrs.insert(k, serde_json::Value::String(v.into_owned()));
                     }
                     stack.push(XmlNode {
                         tag: name,
                         attrs,
                         fields: serde_json::Map::new(),
-                        text: String::new(),
+                        text_segments: Vec::new(),
                     });
                 }
             }
@@ -432,11 +482,21 @@ fn extract_enterprise_data_records(
                 if in_body {
                     let name = xml_local_name(e.name().as_ref());
                     let mut attrs = serde_json::Map::new();
-                    for attr in e.attributes().flatten() {
+                    for attr_res in e.attributes() {
+                        let attr = attr_res.map_err(|err| {
+                            (
+                                aifina_xml_xsd::AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
+                                format!("EnterpriseData XML attribute error: {err}"),
+                            )
+                        })?;
                         let k = xml_local_name(attr.key.as_ref());
-                        if let Ok(v) = attr.unescape_value() {
-                            attrs.insert(k, serde_json::Value::String(v.into_owned()));
-                        }
+                        let v = attr.unescape_value().map_err(|err| {
+                            (
+                                aifina_xml_xsd::AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
+                                format!("EnterpriseData XML attribute unescape error: {err}"),
+                            )
+                        })?;
+                        attrs.insert(k, serde_json::Value::String(v.into_owned()));
                     }
                     if body_depth == 0 {
                         records.push(serde_json::json!({
@@ -458,12 +518,26 @@ fn extract_enterprise_data_records(
             }
             Ok(QuickXmlEvent::Text(e)) => {
                 if in_body && let Some(top) = stack.last_mut() {
-                    if let Ok(t) = e.unescape() {
-                        let trimmed = t.trim();
-                        if !trimmed.is_empty() {
-                            top.text.push_str(trimmed);
-                        }
+                    let t = e.unescape().map_err(|err| {
+                        (
+                            aifina_xml_xsd::AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
+                            format!("EnterpriseData XML text entity unescape error: {err}"),
+                        )
+                    })?;
+                    if !t.is_empty() {
+                        top.text_segments.push((false, t.into_owned()));
                     }
+                }
+            }
+            Ok(QuickXmlEvent::CData(e)) => {
+                if in_body && let Some(top) = stack.last_mut() {
+                    let cdata = std::str::from_utf8(e.as_ref()).map_err(|err| {
+                        (
+                            aifina_xml_xsd::AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
+                            format!("EnterpriseData XML CDATA UTF-8 decode error: {err}"),
+                        )
+                    })?;
+                    top.text_segments.push((true, cdata.to_owned()));
                 }
             }
             Ok(QuickXmlEvent::End(e)) => {
@@ -471,9 +545,16 @@ fn extract_enterprise_data_records(
                 if in_body {
                     if body_depth == 0 && name == "Body" {
                         in_body = false;
-                    } else if let Some(node) = stack.pop() {
+                    } else if let Some(mut node) = stack.pop() {
                         body_depth = body_depth.saturating_sub(1);
+                        let final_text = assemble_xml_text_segments(&node.text_segments);
                         if body_depth == 0 {
+                            if !final_text.is_empty() {
+                                node.fields.insert(
+                                    "_text".to_owned(),
+                                    serde_json::Value::String(final_text),
+                                );
+                            }
                             records.push(serde_json::json!({
                                 "attributes": node.attrs,
                                 "fields": node.fields,
@@ -483,7 +564,7 @@ fn extract_enterprise_data_records(
                             }));
                         } else if let Some(parent) = stack.last_mut() {
                             let val = if node.fields.is_empty() && node.attrs.is_empty() {
-                                serde_json::Value::String(node.text)
+                                serde_json::Value::String(final_text)
                             } else {
                                 let mut obj = node.fields;
                                 if !node.attrs.is_empty() {
@@ -492,10 +573,10 @@ fn extract_enterprise_data_records(
                                         serde_json::Value::Object(node.attrs),
                                     );
                                 }
-                                if !node.text.is_empty() {
+                                if !final_text.is_empty() {
                                     obj.insert(
                                         "_text".to_owned(),
-                                        serde_json::Value::String(node.text),
+                                        serde_json::Value::String(final_text),
                                     );
                                 }
                                 serde_json::Value::Object(obj)

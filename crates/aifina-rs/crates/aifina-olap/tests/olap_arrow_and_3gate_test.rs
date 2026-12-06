@@ -537,31 +537,162 @@ fn mig_3gate_recon_catches_000_bal_000_unm_and_41_01_lot_and_emits_arrow_ipc() -
 }
 
 #[test]
-fn duckdb_sql_contract_enforces_readonly_select_and_feature_gate() -> Result<(), String> {
-    // Negative: DDL/DML SQL is rejected with InvalidInput (status 3) regardless of feature flags.
-    let ddl_err = execute_olap_query(br#"{"kind":"duckdb_sql","sql":"DROP TABLE ledger"}"#, &[])
-        .err()
-        .ok_or_else(|| "DROP TABLE must be rejected".to_owned())?;
-    assert_eq!(ddl_err.ffi_status_code(), AIFINA_RS_ERR_INVALID_JCS_INPUT);
+fn duckdb_sql_contract_enforces_readonly_select_no_external_io_and_feature_gate()
+-> Result<(), String> {
+    // Negative: DDL/DML, comments, SET, and external file table functions are ALL rejected with InvalidInput (status 3).
+    for hostile_sql in [
+        "DROP TABLE ledger",
+        "SELECT 1; DROP TABLE x",
+        "SELECT 1 -- trailing comment",
+        "SELECT /* block */ 1",
+        "SET enable_external_access = true",
+        "SELECT * FROM read_csv('/etc/passwd')",
+        "SELECT * FROM read_csv_auto('/etc/passwd')",
+        "SELECT * FROM read_parquet('/etc/passwd')",
+        "SELECT * FROM read_text('/etc/passwd')",
+        "SELECT * FROM read_blob('/etc/passwd')",
+        "SELECT * FROM glob('/etc/*')",
+        "SELECT getenv('PATH')",
+        "SELECT * FROM duckdb_secrets()",
+    ] {
+        let plan = serde_json::json!({
+            "kind": "duckdb_sql",
+            "sql": hostile_sql,
+        });
+        let err = execute_olap_query(plan.to_string().as_bytes(), &[])
+            .err()
+            .ok_or_else(|| format!("hostile SQL MUST be rejected: {hostile_sql}"))?;
+        assert_eq!(
+            err.ffi_status_code(),
+            AIFINA_RS_ERR_INVALID_JCS_INPUT,
+            "expected status 3 for hostile SQL: {hostile_sql}"
+        );
+    }
 
-    let multi_err = execute_olap_query(
-        br#"{"kind":"duckdb_sql","sql":"SELECT 1; DROP TABLE x"}"#,
-        &[],
+    // Build test Arrow IPC AND Parquet datasets (with NULL vs "" group separation + Decimal128(38,2)).
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("account", DataType::Utf8, true),
+        Field::new("debit_minor", DataType::Int64, false),
+        Field::new(
+            "amount_dec",
+            DataType::Decimal128(MONETARY_DECIMAL_PRECISION, MONETARY_DECIMAL_SCALE),
+            false,
+        ),
+    ]));
+    let dec_arr = Decimal128Array::from(vec![10_050_i128, 20_025_i128, 5_000_i128, 30_075_i128])
+        .with_precision_and_scale(MONETARY_DECIMAL_PRECISION, MONETARY_DECIMAL_SCALE)
+        .map_err(|e| e.to_string())?;
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            Arc::new(StringArray::from(vec![
+                None,
+                Some(""),
+                Some("51"),
+                Some("51"),
+            ])),
+            Arc::new(Int64Array::from(vec![100, 200, 50, 300])),
+            Arc::new(dec_arr),
+        ],
     )
-    .err()
-    .ok_or_else(|| "multi-statement SQL must be rejected".to_owned())?;
-    assert_eq!(multi_err.ffi_status_code(), AIFINA_RS_ERR_INVALID_JCS_INPUT);
+    .map_err(|e| e.to_string())?;
+    let ipc_bytes =
+        write_arrow_ipc_stream(&schema, std::slice::from_ref(&batch)).map_err(|e| e.to_string())?;
+    let parquet_bytes = write_parquet_zstd_bytes(&schema, std::slice::from_ref(&batch))
+        .map_err(|e| e.to_string())?;
 
     // Default build without `--features duckdb-engine` returns clear status 60.
     let res = execute_olap_query(br#"{"kind":"duckdb_sql","sql":"SELECT 42"}"#, &[]);
     #[cfg(feature = "duckdb-engine")]
     {
+        // 1. Scalar query
         let exec = res.map_err(|e| e.to_string())?;
         assert!(!exec.output_arrow_ipc.is_empty());
         assert!(exec.result_jcs.contains("42"));
+
+        // 2. Real DuckDB engine="duckdb" rollup over Arrow IPC AND Parquet matches engine="arrow" byte-for-byte!
+        let arrow_rollup = execute_olap_query(
+            br#"{"kind":"arrow_rollup","engine":"arrow","group_by":["account"],"sum_columns":["debit_minor","amount_dec"]}"#,
+            &ipc_bytes,
+        )
+        .map_err(|e| e.to_string())?;
+        let duckdb_ipc_rollup = execute_olap_query(
+            br#"{"kind":"arrow_rollup","engine":"duckdb","group_by":["account"],"sum_columns":["debit_minor","amount_dec"]}"#,
+            &ipc_bytes,
+        )
+        .map_err(|e| e.to_string())?;
+        let duckdb_pq_rollup = execute_olap_query(
+            br#"{"kind":"arrow_rollup","engine":"duckdb","group_by":["account"],"sum_columns":["debit_minor","amount_dec"]}"#,
+            &parquet_bytes,
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(duckdb_ipc_rollup.result_jcs, arrow_rollup.result_jcs);
+        assert_eq!(
+            duckdb_ipc_rollup.output_arrow_ipc,
+            arrow_rollup.output_arrow_ipc
+        );
+        assert_eq!(duckdb_pq_rollup.result_jcs, arrow_rollup.result_jcs);
+        assert_eq!(
+            duckdb_pq_rollup.output_arrow_ipc,
+            arrow_rollup.output_arrow_ipc
+        );
+        assert_eq!(duckdb_ipc_rollup.row_count, 3);
+
+        // 3. Real DuckDB SQL over passed Arrow IPC AND Parquet buffers!
+        let sql_plan = br#"{"kind":"duckdb_sql","sql":"SELECT account, SUM(debit_minor) AS total_debit FROM input_data WHERE account IS NOT NULL GROUP BY account ORDER BY account"}"#;
+        let sql_ipc = execute_olap_query(sql_plan, &ipc_bytes).map_err(|e| e.to_string())?;
+        let sql_pq = execute_olap_query(sql_plan, &parquet_bytes).map_err(|e| e.to_string())?;
+        assert_eq!(sql_ipc.row_count, 2);
+        assert_eq!(sql_ipc.result_jcs, sql_pq.result_jcs);
+        assert_eq!(sql_ipc.output_arrow_ipc, sql_pq.output_arrow_ipc);
+        let sql_json: serde_json::Value =
+            serde_json::from_str(&sql_ipc.result_jcs).map_err(|e| e.to_string())?;
+        assert_eq!(sql_json["rows"][0]["account"], "");
+        assert_eq!(sql_json["rows"][0]["total_debit"], 200);
+        assert_eq!(sql_json["rows"][1]["account"], "51");
+        assert_eq!(sql_json["rows"][1]["total_debit"], 350);
+
+        // 4. Engine-level lockdown (#3): even replacement scan `SELECT * FROM '/etc/passwd'`
+        //    AND direct `SET enable_external_access = true` MUST fail inside locked DuckDB!
+        let repl_scan_err = execute_olap_query(
+            br#"{"kind":"duckdb_sql","sql":"SELECT * FROM '/etc/passwd'"}"#,
+            &[],
+        )
+        .err()
+        .ok_or_else(|| "DuckDB replacement scan on /etc/passwd MUST be blocked".to_owned())?;
+        assert_eq!(
+            repl_scan_err.ffi_status_code(),
+            AIFINA_RS_ERR_OLAP_QUERY_FAILED
+        );
+
+        let locked_conn = aifina_olap::arrow_rollup::open_sandboxed_duckdb_connection()
+            .map_err(|e| e.to_string())?;
+        assert!(
+            locked_conn
+                .execute_batch("SET enable_external_access = true;")
+                .is_err(),
+            "lock_configuration=true MUST prevent re-enabling external access"
+        );
+        assert!(
+            locked_conn
+                .prepare("SELECT * FROM read_text('/etc/passwd')")
+                .and_then(|mut s| s.query_row([], |r| r.get::<_, String>(0)))
+                .is_err(),
+            "enable_external_access=false MUST block read_text at the DuckDB engine layer"
+        );
+
+        // 5. Zero-Float Law on DuckDB SQL output!
+        let float_out_err = execute_olap_query(
+            br#"{"kind":"duckdb_sql","sql":"SELECT CAST(1.5 AS DOUBLE) AS bad_float"}"#,
+            &[],
+        )
+        .err()
+        .ok_or_else(|| "DOUBLE output in duckdb_sql MUST be rejected".to_owned())?;
+        assert!(matches!(float_out_err, OlapError::FloatColumnForbidden(_)));
     }
     #[cfg(not(feature = "duckdb-engine"))]
     {
+        let _ = (&ipc_bytes, &parquet_bytes);
         let err = res.err().ok_or_else(|| {
             "default build without duckdb-engine must return status 60".to_owned()
         })?;

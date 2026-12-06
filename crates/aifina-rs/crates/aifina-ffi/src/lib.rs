@@ -26,7 +26,7 @@ use aifina_render::{
     AifinaRsXlsxWriter as InnerXlsxWriter, DocKind, EmbeddedXmlAttachment, PdfaProfile,
     RenderTypstPdfaRequest, StampMode, TypstTemplateBundle, compile_pdfa,
 };
-use aifina_wasm_host::run_wasm_hook;
+use aifina_wasm_host::{global_kill_switch, run_wasm_hook};
 use aifina_xml_xsd::{
     AfmigUnpackPolicy, CalamineParseOptions, XsdCatalogPack, XsdValidationOptions,
     XsdValidationReport, decode_xml_1c_lenient, inspect_enterprise_data_xml,
@@ -55,6 +55,8 @@ pub const AIFINA_RS_ERR_MCHD_003_VALIDATION_FAILED: i32 = 42;
 /// Internal Rust panic intercepted by `catch_unwind` (`255`).
 pub const AIFINA_RS_ERR_PANIC_CAUGHT: i32 = 255;
 
+/// Control op_code for `aifina_rs_call_unary` exposing the process-wide WASM `KillSwitch` (`ADR-070`, M3).
+pub const AIFINA_OP_WASM_KILL_SWITCH: u16 = 0x0402;
 /// Diagnostic fault-injection op_code for `aifina_rs_call_unary` proving `--release` `catch_unwind`.
 pub const AIFINA_OP_DIAG_FAULT_INJECT_PANIC: u16 = 0xFFFF;
 
@@ -1613,6 +1615,11 @@ struct UnaryWasmRequest {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+struct UnaryWasmKillSwitchRequest {
+    action: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 struct UnaryStorageSafetyRequest {
     database_path: String,
     #[serde(default = "default_true")]
@@ -1640,8 +1647,42 @@ fn xml_local_name(raw: &[u8]) -> String {
     s.rsplit(':').next().unwrap_or(&s).to_owned()
 }
 
+fn assemble_xml_text_segments(segments: &[(bool, String)]) -> String {
+    if segments.is_empty() {
+        return String::new();
+    }
+    let mut start = 0usize;
+    while start < segments.len() && !segments[start].0 && segments[start].1.trim().is_empty() {
+        start += 1;
+    }
+    let mut end = segments.len();
+    while end > start && !segments[end - 1].0 && segments[end - 1].1.trim().is_empty() {
+        end -= 1;
+    }
+    if start >= end {
+        return String::new();
+    }
+    let slice_len = end - start;
+    let mut out = String::new();
+    for (idx, (is_cdata, text)) in segments[start..end].iter().enumerate() {
+        if *is_cdata {
+            out.push_str(text);
+        } else {
+            let mut s = text.as_str();
+            if idx == 0 {
+                s = s.trim_start();
+            }
+            if idx + 1 == slice_len {
+                s = s.trim_end();
+            }
+            out.push_str(s);
+        }
+    }
+    out
+}
+
 /// Extracts top-level `<Body>` objects from a validated `EnterpriseData` 1.5..1.20 XML payload
-/// into a canonical JSON array of normalized record objects (zero floats).
+/// into a canonical JSON array of normalized record objects (zero floats, preserving `Text` and `CData`).
 fn extract_enterprise_data_records(
     xml_bytes: &[u8],
     format_version: &str,
@@ -1649,18 +1690,18 @@ fn extract_enterprise_data_records(
     let decoded =
         decode_xml_1c_lenient(xml_bytes).map_err(|e| (e.ffi_status_code(), e.to_string()))?;
     let mut reader = QuickXmlReader::from_str(&decoded.decoded_utf8);
-    reader.config_mut().trim_text(true);
+    reader.config_mut().trim_text(false);
 
     let mut records = Vec::new();
     let mut in_body = false;
     let mut body_depth = 0usize;
 
-    // Active object stack inside `<Body>`: (tag_name, attributes, child_map, text_buf)
+    // Active object stack inside `<Body>`: (tag_name, attributes, child_map, text/CDATA segments)
     struct XmlNode {
         tag: String,
         attrs: serde_json::Map<String, serde_json::Value>,
         fields: serde_json::Map<String, serde_json::Value>,
-        text: String,
+        text_segments: Vec<(bool, String)>,
     }
 
     fn insert_child_field(
@@ -1685,6 +1726,12 @@ fn extract_enterprise_data_records(
 
     loop {
         match reader.read_event_into(&mut buf) {
+            Ok(QuickXmlEvent::DocType(_)) => {
+                return Err((
+                    aifina_xml_xsd::AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
+                    "DOCTYPE/XXE declaration is forbidden in EnterpriseData XML".to_owned(),
+                ));
+            }
             Ok(QuickXmlEvent::Start(e)) => {
                 let name = xml_local_name(e.name().as_ref());
                 if !in_body {
@@ -1695,17 +1742,27 @@ fn extract_enterprise_data_records(
                 } else {
                     body_depth += 1;
                     let mut attrs = serde_json::Map::new();
-                    for attr in e.attributes().flatten() {
+                    for attr_res in e.attributes() {
+                        let attr = attr_res.map_err(|err| {
+                            (
+                                aifina_xml_xsd::AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
+                                format!("EnterpriseData XML attribute error: {err}"),
+                            )
+                        })?;
                         let k = xml_local_name(attr.key.as_ref());
-                        if let Ok(v) = attr.unescape_value() {
-                            attrs.insert(k, serde_json::Value::String(v.into_owned()));
-                        }
+                        let v = attr.unescape_value().map_err(|err| {
+                            (
+                                aifina_xml_xsd::AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
+                                format!("EnterpriseData XML attribute unescape error: {err}"),
+                            )
+                        })?;
+                        attrs.insert(k, serde_json::Value::String(v.into_owned()));
                     }
                     stack.push(XmlNode {
                         tag: name,
                         attrs,
                         fields: serde_json::Map::new(),
-                        text: String::new(),
+                        text_segments: Vec::new(),
                     });
                 }
             }
@@ -1713,11 +1770,21 @@ fn extract_enterprise_data_records(
                 if in_body {
                     let name = xml_local_name(e.name().as_ref());
                     let mut attrs = serde_json::Map::new();
-                    for attr in e.attributes().flatten() {
+                    for attr_res in e.attributes() {
+                        let attr = attr_res.map_err(|err| {
+                            (
+                                aifina_xml_xsd::AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
+                                format!("EnterpriseData XML attribute error: {err}"),
+                            )
+                        })?;
                         let k = xml_local_name(attr.key.as_ref());
-                        if let Ok(v) = attr.unescape_value() {
-                            attrs.insert(k, serde_json::Value::String(v.into_owned()));
-                        }
+                        let v = attr.unescape_value().map_err(|err| {
+                            (
+                                aifina_xml_xsd::AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
+                                format!("EnterpriseData XML attribute unescape error: {err}"),
+                            )
+                        })?;
+                        attrs.insert(k, serde_json::Value::String(v.into_owned()));
                     }
                     if body_depth == 0 {
                         records.push(serde_json::json!({
@@ -1739,12 +1806,26 @@ fn extract_enterprise_data_records(
             }
             Ok(QuickXmlEvent::Text(e)) => {
                 if in_body && let Some(top) = stack.last_mut() {
-                    if let Ok(t) = e.unescape() {
-                        let trimmed = t.trim();
-                        if !trimmed.is_empty() {
-                            top.text.push_str(trimmed);
-                        }
+                    let t = e.unescape().map_err(|err| {
+                        (
+                            aifina_xml_xsd::AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
+                            format!("EnterpriseData XML text entity unescape error: {err}"),
+                        )
+                    })?;
+                    if !t.is_empty() {
+                        top.text_segments.push((false, t.into_owned()));
                     }
+                }
+            }
+            Ok(QuickXmlEvent::CData(e)) => {
+                if in_body && let Some(top) = stack.last_mut() {
+                    let cdata = std::str::from_utf8(e.as_ref()).map_err(|err| {
+                        (
+                            aifina_xml_xsd::AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
+                            format!("EnterpriseData XML CDATA UTF-8 decode error: {err}"),
+                        )
+                    })?;
+                    top.text_segments.push((true, cdata.to_owned()));
                 }
             }
             Ok(QuickXmlEvent::End(e)) => {
@@ -1752,9 +1833,16 @@ fn extract_enterprise_data_records(
                 if in_body {
                     if body_depth == 0 && name == "Body" {
                         in_body = false;
-                    } else if let Some(node) = stack.pop() {
+                    } else if let Some(mut node) = stack.pop() {
                         body_depth = body_depth.saturating_sub(1);
+                        let final_text = assemble_xml_text_segments(&node.text_segments);
                         if body_depth == 0 {
+                            if !final_text.is_empty() {
+                                node.fields.insert(
+                                    "_text".to_owned(),
+                                    serde_json::Value::String(final_text),
+                                );
+                            }
                             records.push(serde_json::json!({
                                 "attributes": node.attrs,
                                 "fields": node.fields,
@@ -1764,7 +1852,7 @@ fn extract_enterprise_data_records(
                             }));
                         } else if let Some(parent) = stack.last_mut() {
                             let val = if node.fields.is_empty() && node.attrs.is_empty() {
-                                serde_json::Value::String(node.text)
+                                serde_json::Value::String(final_text)
                             } else {
                                 let mut obj = node.fields;
                                 if !node.attrs.is_empty() {
@@ -1773,10 +1861,10 @@ fn extract_enterprise_data_records(
                                         serde_json::Value::Object(node.attrs),
                                     );
                                 }
-                                if !node.text.is_empty() {
+                                if !final_text.is_empty() {
                                     obj.insert(
                                         "_text".to_owned(),
-                                        serde_json::Value::String(node.text),
+                                        serde_json::Value::String(final_text),
                                     );
                                 }
                                 serde_json::Value::Object(obj)
@@ -2329,6 +2417,50 @@ pub extern "C" fn aifina_rs_call_unary(
                     }
                 }
             }
+            // AIFINA_OP_WASM_KILL_SWITCH = 0x0402 (`{"action":"trigger"|"reset"|"status"}`, M3)
+            AIFINA_OP_WASM_KILL_SWITCH => {
+                let parsed: UnaryWasmKillSwitchRequest = match serde_json::from_slice(jcs_bytes) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let err_obj = serde_json::json!({
+                            "error": err.to_string(),
+                            "status_code": AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                        });
+                        write_jcs_out(out_resp_jcs, &err_obj, AIFINA_RS_ERR_INVALID_JCS_INPUT);
+                        return AIFINA_RS_ERR_INVALID_JCS_INPUT;
+                    }
+                };
+                match parsed.action.as_str() {
+                    "trigger" => {
+                        global_kill_switch().trigger();
+                        let out = serde_json::json!({ "triggered": true });
+                        write_jcs_out(out_resp_jcs, &out, AIFINA_RS_OK);
+                        AIFINA_RS_OK
+                    }
+                    "reset" => {
+                        global_kill_switch().reset();
+                        let out = serde_json::json!({ "triggered": false });
+                        write_jcs_out(out_resp_jcs, &out, AIFINA_RS_OK);
+                        AIFINA_RS_OK
+                    }
+                    "status" => {
+                        let triggered = global_kill_switch().is_triggered();
+                        let out = serde_json::json!({ "triggered": triggered });
+                        write_jcs_out(out_resp_jcs, &out, AIFINA_RS_OK);
+                        AIFINA_RS_OK
+                    }
+                    other => {
+                        let err_obj = serde_json::json!({
+                            "error": format!(
+                                "unsupported kill-switch action '{other}'; expected 'trigger', 'reset', or 'status'"
+                            ),
+                            "status_code": AIFINA_RS_ERR_INVALID_JCS_INPUT,
+                        });
+                        write_jcs_out(out_resp_jcs, &err_obj, AIFINA_RS_ERR_INVALID_JCS_INPUT);
+                        AIFINA_RS_ERR_INVALID_JCS_INPUT
+                    }
+                }
+            }
             // AIFINA_OP_QUERY_ARROW_OLAP = 0x0501 (req_blob = Arrow IPC stream)
             0x0501 => match execute_olap_query(jcs_bytes, blob) {
                 Ok(exec) => {
@@ -2647,5 +2779,129 @@ mod ffi_contract_tests {
         assert!(recs2.as_array().is_some_and(|a| a.len() == 2));
         assert_eq!(recs2[0]["record"]["account"], "51");
         assert_eq!(recs2[1]["record"]["account"], "60.01");
+
+        // 3. #5 (M11): EnterpriseData XML with CDATA fields & mixed Text+CDATA preserves exact values!
+        let cdata_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Message>
+  <Header><Format>http://v8.1c.ru/edi/edi_stnd/EnterpriseData/1.16</Format></Header>
+  <Body>
+    <Document>
+      <Comment><![CDATA[OOO "Alpha" & Co <2026>]]></Comment>
+      <Mixed>Prefix <![CDATA[& <Middle>]]> Suffix</Mixed>
+      <Spaced><![CDATA[  exact spaces  ]]></Spaced>
+    </Document>
+  </Body>
+</Message>"#;
+        let mut out_cdata_jcs = AifinaRsBuffer::empty(0);
+        let mut out_cdata_blob = AifinaRsBuffer::empty(0);
+        assert_eq!(
+            aifina_rs_call_unary(
+                0x0202,
+                slice_of(req_jcs),
+                slice_of(cdata_xml),
+                &mut out_cdata_jcs,
+                &mut out_cdata_blob
+            ),
+            AIFINA_RS_OK
+        );
+        let cdata_env: serde_json::Value =
+            serde_json::from_slice(&buf_to_vec_and_free(out_cdata_jcs)).unwrap_or_default();
+        aifina_rs_free_buffer(out_cdata_blob);
+        assert_eq!(cdata_env["record_count"], serde_json::json!(1));
+        let cdata_recs: serde_json::Value =
+            serde_json::from_str(cdata_env["records_jcs"].as_str().unwrap_or(""))
+                .unwrap_or_default();
+        assert_eq!(
+            cdata_recs[0]["fields"]["Comment"],
+            "OOO \"Alpha\" & Co <2026>"
+        );
+        assert_eq!(cdata_recs[0]["fields"]["Mixed"], "Prefix & <Middle> Suffix");
+        assert_eq!(cdata_recs[0]["fields"]["Spaced"], "  exact spaces  ");
+    }
+
+    #[test]
+    fn c_abi_wasm_kill_switch_triggers_interrupts_and_resets_m3() {
+        let pure_42_wasm: &[u8] = &[
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01,
+            0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x16, 0x01, 0x12, b'c', b'o', b'n', b't', b'r',
+            b'i', b'b', b'u', b't', b'e', b'_', b'p', b'o', b's', b't', b'i', b'n', b'g', 0x00,
+            0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x2a, 0x0b,
+        ];
+
+        // Trigger global KillSwitch strictly through C ABI (`aifina_rs_call_unary(0x0402)`).
+        let mut out_jcs = AifinaRsBuffer::empty(0);
+        let mut out_blob = AifinaRsBuffer::empty(0);
+        assert_eq!(
+            aifina_rs_call_unary(
+                AIFINA_OP_WASM_KILL_SWITCH,
+                slice_of(br#"{"action":"trigger"}"#),
+                slice_of(b""),
+                &mut out_jcs,
+                &mut out_blob
+            ),
+            AIFINA_RS_OK
+        );
+        let trig_json: serde_json::Value =
+            serde_json::from_slice(&buf_to_vec_and_free(out_jcs)).unwrap_or_default();
+        aifina_rs_free_buffer(out_blob);
+        assert_eq!(trig_json["triggered"], serde_json::json!(true));
+
+        // Executing WASM hook via C ABI MUST fail with status 52 (`INFRA_RETRYABLE`).
+        let mut hook_out = AifinaRsBuffer::empty(0);
+        let rc_killed = aifina_rs_run_wasm_hook(
+            slice_of(pure_42_wasm),
+            c"contribute_posting".as_ptr(),
+            slice_of(b"{}"),
+            0,
+            0,
+            0,
+            &mut hook_out,
+        );
+        let hook_err_json: serde_json::Value =
+            serde_json::from_slice(&buf_to_vec_and_free(hook_out)).unwrap_or_default();
+
+        // Always reset via C ABI before asserting so other tests are unaffected.
+        let mut reset_jcs = AifinaRsBuffer::empty(0);
+        let mut reset_blob = AifinaRsBuffer::empty(0);
+        assert_eq!(
+            aifina_rs_call_unary(
+                AIFINA_OP_WASM_KILL_SWITCH,
+                slice_of(br#"{"action":"reset"}"#),
+                slice_of(b""),
+                &mut reset_jcs,
+                &mut reset_blob
+            ),
+            AIFINA_RS_OK
+        );
+        let reset_json: serde_json::Value =
+            serde_json::from_slice(&buf_to_vec_and_free(reset_jcs)).unwrap_or_default();
+        aifina_rs_free_buffer(reset_blob);
+        assert_eq!(reset_json["triggered"], serde_json::json!(false));
+
+        assert_eq!(
+            rc_killed,
+            aifina_wasm_host::AIFINA_RS_ERR_WASM_EPOCH_TIMEOUT
+        );
+        assert_eq!(
+            hook_err_json["timeout_outcome"],
+            serde_json::json!("INFRA_RETRYABLE")
+        );
+
+        // After C ABI reset, WASM hook succeeds normally.
+        let mut ok_out = AifinaRsBuffer::empty(0);
+        assert_eq!(
+            aifina_rs_run_wasm_hook(
+                slice_of(pure_42_wasm),
+                c"contribute_posting".as_ptr(),
+                slice_of(b"{}"),
+                0,
+                0,
+                0,
+                &mut ok_out
+            ),
+            AIFINA_RS_OK
+        );
+        let ok_bytes = buf_to_vec_and_free(ok_out);
+        assert!(String::from_utf8_lossy(&ok_bytes).contains("42"));
     }
 }

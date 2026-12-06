@@ -148,6 +148,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "quick-xml 0.37.5",
  "serde",
  "serde_jcs",

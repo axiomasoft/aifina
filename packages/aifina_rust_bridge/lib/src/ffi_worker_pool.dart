@@ -91,6 +91,48 @@ final class FfiWorkerPool {
     }
   }
 
+  /// Executes an out-of-band control unary FFI call (such as `AifinaRsOpCode.wasmKillSwitch`)
+  /// in an independent background `Isolate` so it NEVER queues behind busy pooled compute workers.
+  static Future<Map<Object?, Object?>> runOutOfBandUnaryControl({
+    required int opCode,
+    required Uint8List reqJcsBytes,
+  }) {
+    final transferred = _transfer(Uint8List.fromList(reqJcsBytes));
+    return Isolate.run<Map<Object?, Object?>>(() {
+      final jcsBytes = transferred.materialize().asUint8List();
+      final arena = Arena();
+      try {
+        final jcsSlice = allocSlice(arena, jcsBytes);
+        final blobSlice = allocSlice(arena, Uint8List(0));
+        final outJcs = arena<AifinaRsBuffer>();
+        final outBlob = arena<AifinaRsBuffer>();
+        outJcs.ref.ptr = nullptr;
+        outBlob.ref.ptr = nullptr;
+        try {
+          final rc = aifinaRsCallUnary(
+            opCode,
+            jcsSlice.ref,
+            blobSlice.ref,
+            outJcs,
+            outBlob,
+          );
+          final jcs = copyAifinaBufferBytes(outJcs.ref);
+          final blob = copyAifinaBufferBytes(outBlob.ref);
+          return <String, Object?>{
+            'rc': rc,
+            'jcs': _transfer(jcs),
+            'blob': _transfer(blob),
+          };
+        } finally {
+          aifinaRsFreeBuffer(outJcs.ref);
+          aifinaRsFreeBuffer(outBlob.ref);
+        }
+      } finally {
+        arena.releaseAll();
+      }
+    });
+  }
+
   /// Releases a leased worker back to the pool (or transfers it directly to the next FIFO waiter).
   void release(PooledFfiWorker worker) {
     if (worker.isClosed) {

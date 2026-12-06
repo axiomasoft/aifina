@@ -14,13 +14,18 @@
 //!   2. `bwrap` kernel process sandbox — strictly Linux-only; third-party RegHub process
 //!      connectors fail-closed on Windows and macOS.
 //!   3. Local native parser worker isolation: `bwrap` on Linux, `sandbox-exec` on macOS,
-//!      and verified `JobObject + AppContainer` runner on Windows (fail-closed if unverified).
+//!      and fail-closed on Windows until a verified native Win32 `JobObject + AppContainer`
+//!      implementation is present (never trusts an unverified env-var runner).
 
+use std::collections::hash_map::RandomState;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::hash::{BuildHasher, Hasher};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -106,9 +111,13 @@ impl SandboxOsKind {
 /// Declarative Windows native parser worker sandbox profile (`JobObject + AppContainer`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowsJobObjectProfile {
-    /// JobObject limit flags enforced on native parser workers.
+    /// Whether a verified native Win32 `JobObject + AppContainer` runner is implemented in this build.
+    pub implemented: bool,
+    /// Runtime enforcement status (`"fail_closed_unimplemented"` when native Win32 runner is absent).
+    pub enforcement_status: String,
+    /// Required JobObject limit flags for any future native Win32 parser worker implementation.
     pub job_object_limits: Vec<String>,
-    /// Token / container isolation level.
+    /// Required token / container isolation level.
     pub token_isolation: String,
     /// Network access policy (`"deny_all"`).
     pub network_policy: String,
@@ -151,9 +160,9 @@ pub struct StartupPreflightReport {
     pub wasm_sandbox_ok: bool,
     /// True when Linux `bwrap` + worker probe passed (`--unshare-net` + `--tmpfs /run` active).
     pub bwrap_probe_ok: bool,
-    /// True when the active OS native parser-worker sandbox probe passed (Linux `bwrap`, macOS `sandbox-exec`, Windows verified runner).
+    /// True when the active OS native parser-worker sandbox probe passed (Linux `bwrap` or macOS `sandbox-exec`; Windows fails closed).
     pub native_worker_probe_ok: bool,
-    /// Active isolation mode label (`"linux-bwrap"`, `"macos-sandbox-exec"`, `"windows-job-object"`, or `"unavailable"`).
+    /// Active isolation mode label (`"linux-bwrap"`, `"macos-sandbox-exec"`, or `"unavailable"`).
     pub active_parser_sandbox_mode: String,
     /// Human-readable diagnostic summary.
     pub diagnostic: String,
@@ -190,7 +199,7 @@ pub struct SandboxBindMount {
 pub struct IsolatedWorkerExecution {
     /// Decoded response envelope from the isolated worker subprocess.
     pub envelope: WorkerResponseEnvelope,
-    /// Isolation mode used (`"linux-bwrap"`, `"macos-sandbox-exec"`, `"windows-job-object"`).
+    /// Isolation mode used (`"linux-bwrap"` or `"macos-sandbox-exec"`).
     pub sandbox_mode: &'static str,
 }
 
@@ -364,12 +373,189 @@ pub fn resolve_worker_binary() -> Option<PathBuf> {
     None
 }
 
-struct TempFileGuard(PathBuf);
+/// Privately staged input file inside an atomic `0o700` per-invocation staging directory.
+///
+/// Guarantees (CWE-377 / CWE-59 / CWE-379 defense):
+/// - Unpredictable 128-bit random directory name (never PID+counter).
+/// - Atomic `mkdir(..., 0700)` without recursion (fails if any path or symlink pre-exists).
+/// - Atomic `O_CREAT | O_EXCL | O_NOFOLLOW` with mode `0600` (never overwrites, never follows
+///   symlinks, and never exposes migration documents to other local users regardless of `umask`).
+/// - Automatic cleanup of both file and staging directory on `Drop`.
+#[derive(Debug)]
+pub struct StagedWorkerInput {
+    dir_path: PathBuf,
+    file_path: PathBuf,
+}
 
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+impl StagedWorkerInput {
+    /// Returns the path to the `0o600` staged input payload file.
+    #[must_use]
+    pub fn file_path(&self) -> &Path {
+        &self.file_path
     }
+
+    /// Returns the path to the private `0o700` per-invocation staging directory.
+    #[must_use]
+    pub fn dir_path(&self) -> &Path {
+        &self.dir_path
+    }
+}
+
+impl Drop for StagedWorkerInput {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.file_path);
+        let _ = fs::remove_dir(&self.dir_path);
+    }
+}
+
+fn generate_random_staging_token() -> String {
+    let mut hasher = blake3::Hasher::new();
+
+    #[cfg(unix)]
+    {
+        let mut urandom_buf = [0u8; 32];
+        if let Ok(mut f) = fs::File::open("/dev/urandom")
+            && f.read_exact(&mut urandom_buf).is_ok()
+        {
+            hasher.update(&urandom_buf);
+        }
+    }
+
+    let r1 = RandomState::new().build_hasher().finish();
+    let r2 = RandomState::new().build_hasher().finish();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_nanos());
+    let seq = WORKER_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+
+    hasher.update(&r1.to_le_bytes());
+    hasher.update(&r2.to_le_bytes());
+    hasher.update(&nanos.to_le_bytes());
+    hasher.update(&std::process::id().to_le_bytes());
+    hasher.update(&seq.to_le_bytes());
+
+    let digest = hasher.finalize();
+    hex::encode(&digest.as_bytes()[..16])
+}
+
+/// Atomically creates and writes a `0o600` file at `file_path` using `O_CREAT | O_EXCL` (and
+/// `O_NOFOLLOW` on Unix), refusing pre-existing files and symbolic links.
+pub fn write_exclusive_private_file(file_path: &Path, bytes: &[u8]) -> Result<(), SandboxError> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+
+    let mut file = opts.open(file_path).map_err(|err| {
+        SandboxError::SpawnFailed(format!(
+            "failed to exclusively create private staging file '{}': {err}",
+            file_path.display()
+        ))
+    })?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|err| {
+                SandboxError::SpawnFailed(format!(
+                    "failed to enforce 0600 permissions on staging file '{}': {err}",
+                    file_path.display()
+                ))
+            })?;
+    }
+
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(file_path);
+        return Err(SandboxError::SpawnFailed(format!(
+            "failed to write private staging file '{}': {err}",
+            file_path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Stages an isolated worker input frame inside a fresh private `0o700` random directory under
+/// `base_dir` with an exclusive `0o600` (`O_CREAT | O_EXCL | O_NOFOLLOW`) payload file.
+pub fn stage_worker_input_file_in(
+    base_dir: &Path,
+    frame: &[u8],
+) -> Result<StagedWorkerInput, SandboxError> {
+    const MAX_ATTEMPTS: usize = 16;
+
+    let mut created_dir: Option<PathBuf> = None;
+    for _ in 0..MAX_ATTEMPTS {
+        let token = generate_random_staging_token();
+        let candidate = base_dir.join(format!("aifina-stage-{token}"));
+        let mut builder = DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&candidate) {
+            Ok(()) => {
+                created_dir = Some(candidate);
+                break;
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(SandboxError::SpawnFailed(format!(
+                    "failed to create private staging directory in '{}': {err}",
+                    base_dir.display()
+                )));
+            }
+        }
+    }
+
+    let dir_path = created_dir.ok_or_else(|| {
+        SandboxError::SpawnFailed(
+            "failed to allocate unique private staging directory after 16 attempts".to_owned(),
+        )
+    })?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = fs::symlink_metadata(&dir_path).map_err(|err| {
+            let _ = fs::remove_dir(&dir_path);
+            SandboxError::SpawnFailed(format!(
+                "failed to stat private staging directory '{}': {err}",
+                dir_path.display()
+            ))
+        })?;
+        if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+            let _ = fs::remove_dir(&dir_path);
+            return Err(SandboxError::PolicyViolation(format!(
+                "staging directory '{}' is not a real directory",
+                dir_path.display()
+            )));
+        }
+        if let Err(err) = fs::set_permissions(&dir_path, fs::Permissions::from_mode(0o700)) {
+            let _ = fs::remove_dir(&dir_path);
+            return Err(SandboxError::SpawnFailed(format!(
+                "failed to enforce 0700 permissions on staging directory '{}': {err}",
+                dir_path.display()
+            )));
+        }
+    }
+
+    let file_path = dir_path.join("payload.bin");
+    if let Err(err) = write_exclusive_private_file(&file_path, frame) {
+        let _ = fs::remove_file(&file_path);
+        let _ = fs::remove_dir(&dir_path);
+        return Err(err);
+    }
+
+    Ok(StagedWorkerInput {
+        dir_path,
+        file_path,
+    })
 }
 
 /// Executes an untrusted parser operation (`parse-calamine`, `unpack-1c`, `validate-xml-xsd`)
@@ -380,158 +566,121 @@ pub fn run_isolated_parser_worker(
     meta_jcs: &[u8],
     payload_bytes: &[u8],
 ) -> Result<IsolatedWorkerExecution, SandboxError> {
-    let worker_bin = worker_bin_override
-        .map(Path::to_path_buf)
-        .or_else(resolve_worker_binary)
-        .ok_or_else(|| {
-            SandboxError::ProcessSandboxUnavailableFailClosed(
-                "aifina-sidecar worker binary not found; refusing to parse untrusted input in-process"
-                    .to_owned(),
-            )
-        })?;
-    if !worker_bin.is_file() {
-        return Err(SandboxError::ProcessSandboxUnavailableFailClosed(format!(
-            "aifina-sidecar worker binary '{}' does not exist",
-            worker_bin.display()
-        )));
-    }
-
-    let frame = encode_worker_frame(meta_jcs, payload_bytes);
-    let seq = WORKER_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = std::env::temp_dir().join(format!(
-        "aifina_worker_in_{}_{}.bin",
-        std::process::id(),
-        seq
-    ));
-    fs::write(&tmp_path, &frame).map_err(|err| {
-        SandboxError::SpawnFailed(format!(
-            "failed to stage isolated worker input '{}': {err}",
-            tmp_path.display()
-        ))
-    })?;
-    let _cleanup = TempFileGuard(tmp_path.clone());
-
-    #[cfg(target_os = "linux")]
-    {
-        let worker_sandbox_path = "/aifina/worker";
-        let input_sandbox_path = "/input/payload.bin";
-        let binds = vec![
-            SandboxBindMount {
-                host_path: worker_bin,
-                sandbox_path: worker_sandbox_path.to_owned(),
-                read_only: true,
-            },
-            SandboxBindMount {
-                host_path: tmp_path,
-                sandbox_path: input_sandbox_path.to_owned(),
-                read_only: true,
-            },
-        ];
-        let out = run_in_bwrap(
-            &binds,
-            Path::new(worker_sandbox_path),
-            &[
-                OsString::from("--sandbox-worker"),
-                OsString::from(op),
-                OsString::from(input_sandbox_path),
-            ],
-        )?;
-        if out.exit_code != Some(0) {
-            return Err(SandboxError::SpawnFailed(format!(
-                "bwrap parser worker exited with {:?}: {}",
-                out.exit_code,
-                String::from_utf8_lossy(&out.stderr)
-            )));
-        }
-        let env: WorkerResponseEnvelope = serde_json::from_slice(&out.stdout).map_err(|err| {
-            SandboxError::SpawnFailed(format!("bwrap parser worker emitted invalid JSON: {err}"))
-        })?;
-        Ok(IsolatedWorkerExecution {
-            envelope: env,
-            sandbox_mode: "linux-bwrap",
-        })
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let parent_dir = tmp_path
-            .parent()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "/tmp".to_owned());
-        let sbpl =
-            build_macos_sandbox_exec_profile_for_worker(&parent_dir, &worker_bin.to_string_lossy());
-        let output = Command::new("/usr/bin/sandbox-exec")
-            .arg("-p")
-            .arg(&sbpl)
-            .arg(&worker_bin)
-            .arg("--sandbox-worker")
-            .arg(op)
-            .arg(&tmp_path)
-            .env_clear()
-            .output()
-            .map_err(|err| SandboxError::SpawnFailed(format!("sandbox-exec failed: {err}")))?;
-        if !output.status.success() {
-            return Err(SandboxError::SpawnFailed(format!(
-                "macOS sandbox-exec worker exited with {:?}: {}",
-                output.status.code(),
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        let env: WorkerResponseEnvelope =
-            serde_json::from_slice(&output.stdout).map_err(|err| {
-                SandboxError::SpawnFailed(format!("macOS worker emitted invalid JSON: {err}"))
-            })?;
-        Ok(IsolatedWorkerExecution {
-            envelope: env,
-            sandbox_mode: "macos-sandbox-exec",
-        })
-    }
-
     #[cfg(target_os = "windows")]
     {
-        let runner = std::env::var_os("AIFINA_WINDOWS_SANDBOX_RUNNER")
-            .map(PathBuf::from)
-            .filter(|p| p.is_file())
-            .ok_or_else(|| {
-                SandboxError::ProcessSandboxUnavailableFailClosed(
-                    "Windows JobObject+AppContainer runner (AIFINA_WINDOWS_SANDBOX_RUNNER) not configured; failing closed"
-                        .to_owned(),
-                )
-            })?;
-        let output = Command::new(&runner)
-            .arg("--")
-            .arg(&worker_bin)
-            .arg("--sandbox-worker")
-            .arg(op)
-            .arg(&tmp_path)
-            .env_clear()
-            .output()
-            .map_err(|err| {
-                SandboxError::SpawnFailed(format!("Windows sandbox runner failed: {err}"))
-            })?;
-        if !output.status.success() {
-            return Err(SandboxError::SpawnFailed(format!(
-                "Windows sandbox worker exited with {:?}: {}",
-                output.status.code(),
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        let env: WorkerResponseEnvelope =
-            serde_json::from_slice(&output.stdout).map_err(|err| {
-                SandboxError::SpawnFailed(format!("Windows worker emitted invalid JSON: {err}"))
-            })?;
-        Ok(IsolatedWorkerExecution {
-            envelope: env,
-            sandbox_mode: "windows-job-object",
-        })
+        let _ = (worker_bin_override, op, meta_jcs, payload_bytes);
+        return Err(SandboxError::ProcessSandboxUnavailableFailClosed(
+            "Windows native parser sandbox (Win32 JobObject + AppContainer) is not implemented in this build; refusing to execute untrusted parser without verified OS isolation (fail-closed)"
+                .to_owned(),
+        ));
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
-        let _ = (op, worker_bin);
-        Err(SandboxError::ProcessSandboxUnavailableFailClosed(
-            "unsupported host OS for isolated parser workers".to_owned(),
-        ))
+        let _ = (worker_bin_override, op, meta_jcs, payload_bytes);
+        return Err(SandboxError::ProcessSandboxUnavailableFailClosed(
+            "unsupported host OS for isolated parser workers (fail-closed)".to_owned(),
+        ));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let worker_bin = worker_bin_override
+            .map(Path::to_path_buf)
+            .or_else(resolve_worker_binary)
+            .ok_or_else(|| {
+                SandboxError::ProcessSandboxUnavailableFailClosed(
+                    "aifina-sidecar worker binary not found; refusing to parse untrusted input in-process"
+                        .to_owned(),
+                )
+            })?;
+        if !worker_bin.is_file() {
+            return Err(SandboxError::ProcessSandboxUnavailableFailClosed(format!(
+                "aifina-sidecar worker binary '{}' does not exist",
+                worker_bin.display()
+            )));
+        }
+
+        let frame = encode_worker_frame(meta_jcs, payload_bytes);
+        let staged = stage_worker_input_file_in(&std::env::temp_dir(), &frame)?;
+
+        #[cfg(target_os = "linux")]
+        {
+            let worker_sandbox_path = "/aifina/worker";
+            let input_sandbox_path = "/input/payload.bin";
+            let binds = vec![
+                SandboxBindMount {
+                    host_path: worker_bin,
+                    sandbox_path: worker_sandbox_path.to_owned(),
+                    read_only: true,
+                },
+                SandboxBindMount {
+                    host_path: staged.file_path().to_path_buf(),
+                    sandbox_path: input_sandbox_path.to_owned(),
+                    read_only: true,
+                },
+            ];
+            let out = run_in_bwrap(
+                &binds,
+                Path::new(worker_sandbox_path),
+                &[
+                    OsString::from("--sandbox-worker"),
+                    OsString::from(op),
+                    OsString::from(input_sandbox_path),
+                ],
+            )?;
+            if out.exit_code != Some(0) {
+                return Err(SandboxError::SpawnFailed(format!(
+                    "bwrap parser worker exited with {:?}: {}",
+                    out.exit_code,
+                    String::from_utf8_lossy(&out.stderr)
+                )));
+            }
+            let env: WorkerResponseEnvelope =
+                serde_json::from_slice(&out.stdout).map_err(|err| {
+                    SandboxError::SpawnFailed(format!(
+                        "bwrap parser worker emitted invalid JSON: {err}"
+                    ))
+                })?;
+            Ok(IsolatedWorkerExecution {
+                envelope: env,
+                sandbox_mode: "linux-bwrap",
+            })
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let stage_dir_str = staged.dir_path().to_string_lossy().into_owned();
+            let sbpl = build_macos_sandbox_exec_profile_for_worker(
+                &stage_dir_str,
+                &worker_bin.to_string_lossy(),
+            );
+            let output = Command::new("/usr/bin/sandbox-exec")
+                .arg("-p")
+                .arg(&sbpl)
+                .arg(&worker_bin)
+                .arg("--sandbox-worker")
+                .arg(op)
+                .arg(staged.file_path())
+                .env_clear()
+                .output()
+                .map_err(|err| SandboxError::SpawnFailed(format!("sandbox-exec failed: {err}")))?;
+            if !output.status.success() {
+                return Err(SandboxError::SpawnFailed(format!(
+                    "macOS sandbox-exec worker exited with {:?}: {}",
+                    output.status.code(),
+                    String::from_utf8_lossy(&output.stderr)
+                )));
+            }
+            let env: WorkerResponseEnvelope =
+                serde_json::from_slice(&output.stdout).map_err(|err| {
+                    SandboxError::SpawnFailed(format!("macOS worker emitted invalid JSON: {err}"))
+                })?;
+            Ok(IsolatedWorkerExecution {
+                envelope: env,
+                sandbox_mode: "macos-sandbox-exec",
+            })
+        }
     }
 }
 
@@ -570,13 +719,16 @@ pub fn build_sandbox_matrix(bwrap_probe_ok: bool) -> SandboxMatrixReport {
         reghub_process_connectors_enabled: matches!(active_os, SandboxOsKind::Linux)
             && bwrap_probe_ok,
         windows_native_worker: WindowsJobObjectProfile {
+            implemented: false,
+            enforcement_status: "fail_closed_unimplemented".to_owned(),
             job_object_limits: vec![
                 "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE".to_owned(),
                 "JOB_OBJECT_LIMIT_ACTIVE_PROCESS".to_owned(),
                 "JOB_OBJECT_LIMIT_PROCESS_MEMORY".to_owned(),
                 "JOB_OBJECT_UILIMIT_ALL".to_owned(),
             ],
-            token_isolation: "AppContainer / CreateRestrictedToken".to_owned(),
+            token_isolation: "AppContainer / CreateRestrictedToken (required, fail-closed unimplemented)"
+                .to_owned(),
             network_policy: "deny_all".to_owned(),
             reghub_process_connectors: "disabled_fail_closed".to_owned(),
         },
@@ -585,6 +737,50 @@ pub fn build_sandbox_matrix(bwrap_probe_ok: bool) -> SandboxMatrixReport {
             reghub_process_connectors: "disabled_fail_closed".to_owned(),
         },
     }
+}
+
+/// Strictly parses and verifies the JSON `WorkerResponseEnvelope` returned by
+/// `--sandbox-worker preflight-probe` on the given OS.
+///
+/// Guarantees (B1):
+/// - Exit code `0` alone is NEVER sufficient to mark readiness.
+/// - Windows unconditionally fails closed until a verified native Win32 `JobObject + AppContainer`
+///   sandbox implementation exists.
+/// - Linux requires `status_code == 0`, `body_json.ok == true`, AND `body_json.run_empty == true`.
+/// - macOS requires `status_code == 0` AND `body_json.ok == true`.
+pub fn verify_preflight_probe_output(
+    os: SandboxOsKind,
+    exit_code: Option<i32>,
+    stdout: &[u8],
+) -> Result<(), String> {
+    if matches!(os, SandboxOsKind::Windows) {
+        return Err(
+            "Windows native parser sandbox (Win32 JobObject + AppContainer) is not implemented; failing closed"
+                .to_owned(),
+        );
+    }
+    if exit_code != Some(0) {
+        return Err(format!("sandbox worker probe exited with {exit_code:?}"));
+    }
+    let env: WorkerResponseEnvelope = serde_json::from_slice(stdout)
+        .map_err(|err| format!("sandbox worker probe emitted invalid JSON envelope: {err}"))?;
+    if env.status_code != 0 {
+        return Err(format!(
+            "sandbox worker probe returned non-zero status_code {}",
+            env.status_code
+        ));
+    }
+    if env.body_json["ok"] != serde_json::Value::Bool(true) {
+        return Err("sandbox worker probe did not confirm ok=true".to_owned());
+    }
+    if matches!(os, SandboxOsKind::Linux)
+        && env.body_json["run_empty"] != serde_json::Value::Bool(true)
+    {
+        return Err(
+            "Linux bwrap probe failed: /run was not verified empty inside sandbox".to_owned(),
+        );
+    }
+    Ok(())
 }
 
 /// Runs `StartupPreflight` checks validating the WASM sandbox AND live OS parser-worker isolation.
@@ -622,42 +818,28 @@ pub fn run_startup_preflight_with_worker(
                         OsString::from("/dev/null"),
                     ],
                 ) {
-                    Ok(out) if out.exit_code == Some(0) => {
-                        let verified = serde_json::from_slice::<WorkerResponseEnvelope>(&out.stdout)
-                            .ok()
-                            .is_some_and(|env| {
-                                env.status_code == 0
-                                    && env.body_json["ok"] == serde_json::Value::Bool(true)
-                                    && env.body_json["run_empty"] == serde_json::Value::Bool(true)
-                            });
-                        if verified {
-                            (
-                                true,
-                                true,
-                                "linux-bwrap".to_owned(),
-                                "Linux bwrap + worker probe passed (--unshare-net + --tmpfs /run active and verified empty)"
-                                    .to_owned(),
-                            )
-                        } else {
-                            (
-                                false,
-                                false,
-                                "unavailable".to_owned(),
-                                "Linux bwrap probe failed: /run was not verified empty inside sandbox"
-                                    .to_owned(),
-                            )
-                        }
-                    }
-                    Ok(out) => (
-                        false,
-                        false,
-                        "unavailable".to_owned(),
-                        format!(
-                            "Linux bwrap worker probe failed with exit_code={:?}: {}",
-                            out.exit_code,
-                            String::from_utf8_lossy(&out.stderr)
+                    Ok(out) => match verify_preflight_probe_output(
+                        SandboxOsKind::Linux,
+                        out.exit_code,
+                        &out.stdout,
+                    ) {
+                        Ok(()) => (
+                            true,
+                            true,
+                            "linux-bwrap".to_owned(),
+                            "Linux bwrap + worker probe passed (--unshare-net + --tmpfs /run active and verified empty)"
+                                .to_owned(),
                         ),
-                    ),
+                        Err(reason) => (
+                            false,
+                            false,
+                            "unavailable".to_owned(),
+                            format!(
+                                "{reason} (stderr: {})",
+                                String::from_utf8_lossy(&out.stderr).trim()
+                            ),
+                        ),
+                    },
                     Err(err) => (
                         false,
                         false,
@@ -695,22 +877,28 @@ pub fn run_startup_preflight_with_worker(
                     .env_clear()
                     .output()
                 {
-                    Ok(out) if out.status.success() => (
-                        false,
-                        true,
-                        "macos-sandbox-exec".to_owned(),
-                        "macOS sandbox-exec worker probe passed ((deny default) (deny network*)); RegHub process connectors fail-closed"
-                            .to_owned(),
-                    ),
-                    Ok(out) => (
-                        false,
-                        false,
-                        "unavailable".to_owned(),
-                        format!(
-                            "macOS sandbox-exec probe failed with exit_code={:?}",
-                            out.status.code()
+                    Ok(out) => match verify_preflight_probe_output(
+                        SandboxOsKind::Macos,
+                        out.status.code(),
+                        &out.stdout,
+                    ) {
+                        Ok(()) => (
+                            false,
+                            true,
+                            "macos-sandbox-exec".to_owned(),
+                            "macOS sandbox-exec worker probe passed ((deny default) (deny network*)); RegHub process connectors fail-closed"
+                                .to_owned(),
                         ),
-                    ),
+                        Err(reason) => (
+                            false,
+                            false,
+                            "unavailable".to_owned(),
+                            format!(
+                                "macOS sandbox-exec probe failed: {reason} (stderr: {})",
+                                String::from_utf8_lossy(&out.stderr).trim()
+                            ),
+                        ),
+                    },
                     Err(err) => (
                         false,
                         false,
@@ -730,44 +918,14 @@ pub fn run_startup_preflight_with_worker(
 
     #[cfg(target_os = "windows")]
     let (bwrap_probe_ok, native_worker_probe_ok, active_mode, diag) = {
-        let worker_bin = worker_bin_override
-            .map(Path::to_path_buf)
-            .or_else(resolve_worker_binary);
-        let runner = std::env::var_os("AIFINA_WINDOWS_SANDBOX_RUNNER")
-            .map(PathBuf::from)
-            .filter(|p| p.is_file());
-        match (worker_bin, runner) {
-            (Some(wb), Some(rn)) if wb.is_file() => match Command::new(&rn)
-                .arg("--")
-                .arg(&wb)
-                .arg("--sandbox-worker")
-                .arg("preflight-probe")
-                .arg("NUL")
-                .env_clear()
-                .output()
-            {
-                Ok(out) if out.status.success() => (
-                    false,
-                    true,
-                    "windows-job-object".to_owned(),
-                    "Windows JobObject+AppContainer worker probe passed; RegHub process connectors fail-closed"
-                        .to_owned(),
-                ),
-                _ => (
-                    false,
-                    false,
-                    "unavailable".to_owned(),
-                    "Windows JobObject+AppContainer worker probe failed (fail-closed)".to_owned(),
-                ),
-            },
-            _ => (
-                false,
-                false,
-                "unavailable".to_owned(),
-                "Windows preflight fail-closed: AIFINA_WINDOWS_SANDBOX_RUNNER not configured/verified"
-                    .to_owned(),
-            ),
-        }
+        let _ = worker_bin_override;
+        (
+            false,
+            false,
+            "unavailable".to_owned(),
+            "Windows preflight fail-closed: native Win32 JobObject + AppContainer parser sandbox is not implemented (refusing to mark ready without verified OS isolation)"
+                .to_owned(),
+        )
     };
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
