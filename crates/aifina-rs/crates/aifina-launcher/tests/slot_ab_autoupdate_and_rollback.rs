@@ -12,11 +12,15 @@ use std::time::{Duration, Instant};
 
 use aifina_core::canonicalize_jcs_bytes;
 use aifina_launcher::slot_ab_coordinator::{
-    LauncherError, LauncherUpdateMode, SlotAbCoordinator, SlotId, detect_update_mode,
-    load_slot_state,
+    LauncherError, LauncherUpdateMode, SlotAbCoordinator, SlotId, commit_slot_state_atomic,
+    detect_update_mode, load_slot_state, read_current_pointer_slot, switch_current_pointer_atomic,
 };
 use aifina_launcher::tuf_aup_bundle_verifier::{
-    MAX_ONLINE_TIMESTAMP_TTL_SECS, TufClockMode, TufVerifyError, verify_and_fetch_aup,
+    MAX_ONLINE_TIMESTAMP_TTL_SECS, TufClockMode, TufTrustStore, TufVerifyError,
+    validate_tuf_root_policy, verify_and_fetch_aup,
+};
+use aifina_store_sqlite::standalone_db_opener::{
+    DeviceProfile, SyncProfile, open_hardened_connection,
 };
 use aifina_store_sqlite::storage_safety_gate::StorageSafetyGate;
 use ed25519_dalek::{Signer, SigningKey};
@@ -24,6 +28,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
+use zeroize::Zeroizing;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -296,9 +301,49 @@ exit 0
         .map_err(|e| e.to_string())?;
     assert_eq!(init.active_slot, SlotId::SlotA);
 
-    // Execute real compiled `aifina-launcher` CLI binary end-to-end!
+    // Execute real compiled `aifina-launcher` CLI binary end-to-end:
+    // 1. Pin initial trust root ONCE via `init-trust`.
     let launcher_bin = env!("CARGO_BIN_EXE_aifina-launcher");
-    let output = Command::new(launcher_bin)
+    let init_trust_out = Command::new(launcher_bin)
+        .args([
+            "init-trust",
+            "--state-dir",
+            state_dir.to_str().ok_or("non-utf8 state_dir")?,
+            "--root-json",
+            fixture
+                .embedded_root_path
+                .to_str()
+                .ok_or("non-utf8 root_json")?,
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        init_trust_out.status.success(),
+        "init-trust failed: stderr={}",
+        String::from_utf8_lossy(&init_trust_out.stderr)
+    );
+
+    // Second `init-trust` MUST fail-closed (cannot replace pinned root).
+    let reinit_out = Command::new(launcher_bin)
+        .args([
+            "init-trust",
+            "--state-dir",
+            state_dir.to_str().ok_or("non-utf8 state_dir")?,
+            "--root-json",
+            fixture
+                .embedded_root_path
+                .to_str()
+                .ok_or("non-utf8 root_json")?,
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        !reinit_out.status.success(),
+        "re-pinning trust root must fail-closed"
+    );
+
+    // Supplying `--root-json` to `apply-update` MUST be rejected fail-closed.
+    let override_out = Command::new(launcher_bin)
         .args([
             "apply-update",
             "--state-dir",
@@ -325,11 +370,50 @@ exit 0
         ])
         .output()
         .map_err(|e| e.to_string())?;
+    assert!(
+        !override_out.status.success(),
+        "apply-update MUST reject CLI --root-json override"
+    );
+
+    // 2. Apply update strictly against pinned trust root (which rotates v1 -> v2).
+    let output = Command::new(launcher_bin)
+        .args([
+            "apply-update",
+            "--state-dir",
+            state_dir.to_str().ok_or("non-utf8 state_dir")?,
+            "--metadata-url",
+            dir_url(&fixture.metadata_dir)?.as_str(),
+            "--targets-url",
+            dir_url(&fixture.targets_dir)?.as_str(),
+            "--target",
+            "aifina-1.1.0.aup",
+            "--candidate-version",
+            "1.1.0",
+            "--db",
+            db_path.to_str().ok_or("non-utf8 db_path")?,
+            "--candidate-bin",
+            "aifina-app",
+            "--watchdog-ms",
+            "5000",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
 
     assert!(
         output.status.success(),
         "aifina-launcher CLI failed: stderr={}",
         String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Verify rotated root v2 and timestamp version were persisted across invocations!
+    let (_pinned_bytes, persisted_trust) = TufTrustStore::new(&state_dir)
+        .load_pinned()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(persisted_trust.pinned_root_version, 2);
+    assert_eq!(persisted_trust.last_seen_timestamp_version, 1);
+    assert_eq!(
+        persisted_trust.last_verified_target_version.as_deref(),
+        Some("1.1.0")
     );
 
     let final_state = load_slot_state(&coord.state_file_path()).map_err(|e| e.to_string())?;
@@ -794,5 +878,706 @@ sleep 60
     let _ = fs::remove_dir_all(&fx_hang.root_dir);
     let _ = fs::remove_dir_all(&state_dir);
     let _ = fs::remove_dir_all(&managed_dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn candidate_binary_path_escape_rejected_before_execution() -> Result<(), String> {
+    let v100 = semver::Version::parse("1.0.0").map_err(|e| e.to_string())?;
+    let v110 = semver::Version::parse("1.1.0").map_err(|e| e.to_string())?;
+    let online_mode = TufClockMode::Online {
+        max_ttl_secs: MAX_ONLINE_TIMESTAMP_TTL_SECS,
+    };
+
+    let state_dir = temp_dir("bin_escape")?;
+    let db_path = state_dir.join("company.aifina");
+    fs::write(&db_path, b"baseline").map_err(|e| e.to_string())?;
+
+    let coord = SlotAbCoordinator::new(
+        &state_dir,
+        LauncherUpdateMode::SelfManagedSlots,
+        Duration::from_secs(5),
+    );
+    coord
+        .initialize_baseline("1.0.0")
+        .map_err(|e| e.to_string())?;
+
+    // Create a hostile executable OUTSIDE the slot that writes a marker file if executed.
+    let marker = state_dir.join("PWNED_OUTSIDE_SLOT");
+    let outside_bin = state_dir.join("outside_evil.sh");
+    fs::write(
+        &outside_bin,
+        format!("#!/bin/sh\necho pwned > '{}'\nexit 0\n", marker.display()),
+    )
+    .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&outside_bin, fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+
+    let aup = build_aup_zip(&BTreeMap::from([(
+        "aifina-app",
+        (b"#!/bin/sh\nexit 0\n".as_slice(), 0o755),
+    )]))?;
+    let fx = build_tuf_repo(
+        "bin_escape_repo",
+        &TufBuildOpts {
+            root_threshold: 2,
+            root_signer_count: 2,
+            rotate_root_to_v2: false,
+            timestamp_expires: Timestamp::now() + SignedDuration::from_hours(6),
+            target_rel_path: "aifina-1.1.0.aup",
+            target_version: "1.1.0",
+            target_bytes: &aup,
+            override_target_length: None,
+        },
+    )?;
+    let verified = verify_and_fetch_aup(
+        &fx.embedded_root_bytes,
+        dir_url(&fx.metadata_dir)?,
+        dir_url(&fx.targets_dir)?,
+        "aifina-1.1.0.aup",
+        &v100,
+        &v110,
+        &state_dir.join("staging.aup"),
+        online_mode,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // Absolute path, parent traversal, and non-bundle path MUST all be rejected fail-closed.
+    for bad_path in [
+        outside_bin.to_string_lossy().as_ref(),
+        "../../outside_evil.sh",
+        "./aifina-app",
+        "nonexistent-not-in-bundle",
+    ] {
+        let res = coord.apply_verified_bundle(&verified, &db_path, bad_path, 0);
+        assert!(
+            matches!(res, Err(LauncherError::InvalidCandidateBinaryPath(_))),
+            "expected InvalidCandidateBinaryPath for '{bad_path}', got {res:?}"
+        );
+    }
+    assert!(
+        !marker.exists(),
+        "outside executable MUST NEVER be executed"
+    );
+
+    let _ = fs::remove_dir_all(&fx.root_dir);
+    let _ = fs::remove_dir_all(&state_dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn wal_uncheckpointed_rows_preserved_and_migration_wal_cleaned_on_rollback()
+-> Result<(), String> {
+    let v100 = semver::Version::parse("1.0.0").map_err(|e| e.to_string())?;
+    let v110 = semver::Version::parse("1.1.0").map_err(|e| e.to_string())?;
+    let online_mode = TufClockMode::Online {
+        max_ttl_secs: MAX_ONLINE_TIMESTAMP_TTL_SECS,
+    };
+
+    let state_dir = temp_dir("wal_rollback")?;
+    let db_path = state_dir.join("ledger.aifina");
+    let dek = Zeroizing::new([0x3Cu8; 32]);
+
+    // 1. Create a real encrypted sqlite3mc WAL database with rows committed ONLY in `-wal`
+    // (by disabling auto-checkpoint and keeping a reader open while writing, then dropping both
+    // without TRUNCATE checkpoint so committed frames remain in `-wal` or by writing after
+    // disabling checkpoint on close via SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE / active WAL frames).
+    // Even simpler: write rows in WAL mode, open a second RO connection so closing writer cannot
+    // auto-checkpoint `-wal`, copy/snapshot state — or simulate an uncheckpointed crash WAL!
+    let mut wal_os = db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let wal_path = PathBuf::from(wal_os);
+    let mut shm_os = db_path.as_os_str().to_os_string();
+    shm_os.push("-shm");
+    let shm_path = PathBuf::from(shm_os);
+
+    {
+        let (writer, _guard) = open_hardened_connection(
+            &db_path,
+            &dek,
+            false,
+            SyncProfile::Normal,
+            DeviceProfile::Desktop,
+        )
+        .map_err(|e| e.to_string())?;
+        writer
+            .execute_batch(
+                "PRAGMA wal_autocheckpoint = 0;
+                 CREATE TABLE ledger (id INTEGER PRIMARY KEY, memo TEXT NOT NULL) STRICT;
+                 INSERT INTO ledger VALUES (1, 'baseline-checkpointed-row');
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+            .map_err(|e| e.to_string())?;
+
+        // Open a read-only connection that holds a snapshot so subsequent writes stay in `-wal`!
+        let (reader, _) = open_hardened_connection(
+            &db_path,
+            &dek,
+            true,
+            SyncProfile::Normal,
+            DeviceProfile::Desktop,
+        )
+        .map_err(|e| e.to_string())?;
+        reader
+            .execute_batch("BEGIN DEFERRED; SELECT count(*) FROM ledger;")
+            .map_err(|e| e.to_string())?;
+
+        // Commit row 2 into `-wal` while `reader` prevents checkpointing into main `.aifina`!
+        writer
+            .execute_batch("INSERT INTO ledger VALUES (2, 'committed-only-in-wal');")
+            .map_err(|e| e.to_string())?;
+        assert!(wal_path.exists(), "expected live -wal file with row 2");
+        assert!(
+            fs::metadata(&wal_path).map_err(|e| e.to_string())?.len() > 0,
+            "expected non-empty -wal file"
+        );
+
+        // Save exact raw pre-migration DB + WAL bytes as they exist when reader/writer drop
+        // without checkpointing (simulating crash/uncheckpointed WAL prior to update).
+        let raw_db = fs::read(&db_path).map_err(|e| e.to_string())?;
+        let raw_wal = fs::read(&wal_path).map_err(|e| e.to_string())?;
+        drop(writer);
+        drop(reader);
+        // Restore exact uncheckpointed DB + WAL pair onto disk so row 2 resides STRICTLY in `-wal`.
+        fs::write(&db_path, &raw_db).map_err(|e| e.to_string())?;
+        fs::write(&wal_path, &raw_wal).map_err(|e| e.to_string())?;
+    }
+
+    let coord = SlotAbCoordinator::new(
+        &state_dir,
+        LauncherUpdateMode::SelfManagedSlots,
+        Duration::from_secs(5),
+    );
+    coord
+        .initialize_baseline("1.0.0")
+        .map_err(|e| e.to_string())?;
+
+    // Failing candidate migration corrupts main DB, overwrites `-wal` with garbage, and creates `-shm`.
+    let corrupt_mig = b"#!/bin/sh
+DB=\"\"
+while [ $# -gt 0 ]; do
+  case \"$1\" in
+    --db) DB=\"$2\"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf 'BROKEN_DB_MIGRATION' > \"$DB\"
+printf 'BROKEN_WAL_MIGRATION' > \"${DB}-wal\"
+printf 'BROKEN_SHM_MIGRATION' > \"${DB}-shm\"
+exit 1
+";
+    let fail_aup = build_aup_zip(&BTreeMap::from([(
+        "aifina-app",
+        (corrupt_mig.as_slice(), 0o755),
+    )]))?;
+    let fx = build_tuf_repo(
+        "wal_fail_repo",
+        &TufBuildOpts {
+            root_threshold: 2,
+            root_signer_count: 2,
+            rotate_root_to_v2: false,
+            timestamp_expires: Timestamp::now() + SignedDuration::from_hours(6),
+            target_rel_path: "aifina-1.1.0.aup",
+            target_version: "1.1.0",
+            target_bytes: &fail_aup,
+            override_target_length: None,
+        },
+    )?;
+    let verified = verify_and_fetch_aup(
+        &fx.embedded_root_bytes,
+        dir_url(&fx.metadata_dir)?,
+        dir_url(&fx.targets_dir)?,
+        "aifina-1.1.0.aup",
+        &v100,
+        &v110,
+        &state_dir.join("staging.aup"),
+        online_mode,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mig_err = coord.apply_verified_bundle(&verified, &db_path, "aifina-app", 0);
+    assert!(matches!(mig_err, Err(LauncherError::MigrationFailed(_))));
+    assert!(
+        !shm_path.exists(),
+        "rollback MUST remove stale migration -shm sidecar"
+    );
+
+    // Reopen restored encrypted sqlite3mc DB: BOTH row 1 and WAL-only row 2 MUST be intact!
+    {
+        let (reopened, _guard) = open_hardened_connection(
+            &db_path,
+            &dek,
+            false,
+            SyncProfile::Normal,
+            DeviceProfile::Desktop,
+        )
+        .map_err(|e| e.to_string())?;
+        let ic: String = reopened
+            .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(ic, "ok");
+        let row2: String = reopened
+            .query_row("SELECT memo FROM ledger WHERE id = 2;", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            row2, "committed-only-in-wal",
+            "committed row stored only in -wal MUST survive failed migration rollback"
+        );
+        // Checkpoint cleanly so no `-wal` exists prior to case 2.
+        reopened
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| e.to_string())?;
+    }
+    let _ = fs::remove_file(&wal_path);
+    let _ = fs::remove_file(&shm_path);
+
+    // Case 2: Pre-migration DB has NO `-wal`, failed migration creates `-wal` + `-shm` -> rollback
+    // MUST remove the migration `-wal` and `-shm` so no stray WAL stays beside restored DB!
+    let mig_err2 = coord.apply_verified_bundle(&verified, &db_path, "aifina-app", 0);
+    assert!(matches!(mig_err2, Err(LauncherError::MigrationFailed(_))));
+    assert!(
+        !wal_path.exists(),
+        "rollback MUST delete migration-created -wal when pre-migration DB had no -wal"
+    );
+    assert!(
+        !shm_path.exists(),
+        "rollback MUST delete migration-created -shm"
+    );
+
+    let _ = fs::remove_dir_all(&fx.root_dir);
+    let _ = fs::remove_dir_all(&state_dir);
+    Ok(())
+}
+
+#[test]
+fn tuf_root_policy_rejects_2of2_duplicate_keys_and_non_ed25519_delegated_roles()
+-> Result<(), String> {
+    let r1 = TufEd25519Key::from_seed(0x01)?;
+    let r2 = TufEd25519Key::from_seed(0x02)?;
+    let r3 = TufEd25519Key::from_seed(0x03)?;
+    let ts = TufEd25519Key::from_seed(0x04)?;
+    let sn = TufEd25519Key::from_seed(0x05)?;
+    let tg = TufEd25519Key::from_seed(0x06)?;
+    let expires = Timestamp::from_second(Timestamp::now().as_second() + 86_400)
+        .map_err(|e| e.to_string())?
+        .to_string();
+
+    // 1. 2-of-2 root (only 2 distinct root keys) MUST be rejected.
+    let root_2of2 = json!({
+        "_type": "root",
+        "consistent_snapshot": false,
+        "expires": expires,
+        "keys": {
+            &r1.key_id: r1.key_json,
+            &r2.key_id: r2.key_json,
+            &ts.key_id: ts.key_json,
+            &sn.key_id: sn.key_json,
+            &tg.key_id: tg.key_json
+        },
+        "roles": {
+            "root": { "keyids": [r1.key_id, r2.key_id], "threshold": 2 },
+            "timestamp": { "keyids": [ts.key_id], "threshold": 1 },
+            "snapshot": { "keyids": [sn.key_id], "threshold": 1 },
+            "targets": { "keyids": [tg.key_id], "threshold": 1 }
+        },
+        "spec_version": "1.0.0",
+        "version": 1
+    });
+    let parsed_2of2: tough::schema::Root =
+        serde_json::from_value(root_2of2).map_err(|e| e.to_string())?;
+    assert!(matches!(
+        validate_tuf_root_policy(&parsed_2of2),
+        Err(TufVerifyError::RootPolicyRejected(_))
+    ));
+
+    // 2. Duplicate root keyids (`[r1, r2, r2]`) MUST NOT bypass 2-of-3 distinct key requirement.
+    let root_dup = json!({
+        "_type": "root",
+        "consistent_snapshot": false,
+        "expires": expires,
+        "keys": {
+            &r1.key_id: r1.key_json,
+            &r2.key_id: r2.key_json,
+            &ts.key_id: ts.key_json,
+            &sn.key_id: sn.key_json,
+            &tg.key_id: tg.key_json
+        },
+        "roles": {
+            "root": { "keyids": [r1.key_id, r2.key_id, r2.key_id], "threshold": 2 },
+            "timestamp": { "keyids": [ts.key_id], "threshold": 1 },
+            "snapshot": { "keyids": [sn.key_id], "threshold": 1 },
+            "targets": { "keyids": [tg.key_id], "threshold": 1 }
+        },
+        "spec_version": "1.0.0",
+        "version": 1
+    });
+    let parsed_dup: tough::schema::Root =
+        serde_json::from_value(root_dup).map_err(|e| e.to_string())?;
+    assert!(matches!(
+        validate_tuf_root_policy(&parsed_dup),
+        Err(TufVerifyError::RootPolicyRejected(_))
+    ));
+
+    // 3. Non-Ed25519 key (ECDSA) used by timestamp/snapshot/targets MUST be rejected!
+    let ecdsa_key_json = json!({
+        "keytype": "ecdsa-sha2-nistp256",
+        "keyval": {
+            "public": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==\n-----END PUBLIC KEY-----\n"
+        },
+        "scheme": "ecdsa-sha2-nistp256"
+    });
+    let parsed_ecdsa_key: tough::schema::key::Key =
+        serde_json::from_value(ecdsa_key_json.clone()).map_err(|e| e.to_string())?;
+    let ecdsa_key_id = hex::encode(parsed_ecdsa_key.key_id().map_err(|e| e.to_string())?);
+    let root_ecdsa_ts = json!({
+        "_type": "root",
+        "consistent_snapshot": false,
+        "expires": expires,
+        "keys": {
+            &r1.key_id: r1.key_json,
+            &r2.key_id: r2.key_json,
+            &r3.key_id: r3.key_json,
+            &ecdsa_key_id: ecdsa_key_json,
+            &sn.key_id: sn.key_json,
+            &tg.key_id: tg.key_json
+        },
+        "roles": {
+            "root": { "keyids": [r1.key_id, r2.key_id, r3.key_id], "threshold": 2 },
+            "timestamp": { "keyids": [ecdsa_key_id], "threshold": 1 },
+            "snapshot": { "keyids": [sn.key_id], "threshold": 1 },
+            "targets": { "keyids": [tg.key_id], "threshold": 1 }
+        },
+        "spec_version": "1.0.0",
+        "version": 1
+    });
+    let parsed_ecdsa: tough::schema::Root =
+        serde_json::from_value(root_ecdsa_ts).map_err(|e| e.to_string())?;
+    assert!(matches!(
+        validate_tuf_root_policy(&parsed_ecdsa),
+        Err(TufVerifyError::RootPolicyRejected(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn airgap_cli_retains_root_and_timestamp_versions_and_blocks_rollback_across_restarts()
+-> Result<(), String> {
+    let ok_script = b"#!/bin/sh
+set -e
+PIPE=\"\"
+while [ $# -gt 0 ]; do
+  case \"$1\" in
+    --health-pipe) PIPE=\"$2\"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf 'HEALTH_OK' > \"$PIPE\"
+exit 0
+";
+    let aup_110 = build_aup_zip(&BTreeMap::from([(
+        "aifina-app",
+        (ok_script.as_slice(), 0o755),
+    )]))?;
+
+    let root_dir = temp_dir("airgap_cli")?;
+    let meta1 = root_dir.join("meta_ts5");
+    let meta_rollback = root_dir.join("meta_ts4_rollback");
+    let targets_dir = root_dir.join("targets");
+    fs::create_dir_all(&meta1).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&meta_rollback).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&targets_dir).map_err(|e| e.to_string())?;
+
+    let r1 = TufEd25519Key::from_seed(0x11)?;
+    let r2 = TufEd25519Key::from_seed(0x22)?;
+    let r3 = TufEd25519Key::from_seed(0x33)?;
+    let tg_k = TufEd25519Key::from_seed(0x44)?;
+    let sn_k = TufEd25519Key::from_seed(0x55)?;
+    let ts_k = TufEd25519Key::from_seed(0x66)?;
+
+    let future_long = Timestamp::from_second(Timestamp::now().as_second() + 24 * 3600 * 30)
+        .map_err(|e| e.to_string())?
+        .to_string();
+    let mut keys_map = serde_json::Map::new();
+    for k in [&r1, &r2, &r3, &tg_k, &sn_k, &ts_k] {
+        keys_map.insert(k.key_id.clone(), k.key_json.clone());
+    }
+    let root_v1 = sign_tuf_role(
+        &json!({
+            "_type": "root",
+            "consistent_snapshot": false,
+            "expires": future_long,
+            "keys": Value::Object(keys_map),
+            "roles": {
+                "root": { "keyids": [r1.key_id, r2.key_id, r3.key_id], "threshold": 2 },
+                "snapshot": { "keyids": [sn_k.key_id], "threshold": 1 },
+                "targets": { "keyids": [tg_k.key_id], "threshold": 1 },
+                "timestamp": { "keyids": [ts_k.key_id], "threshold": 1 }
+            },
+            "spec_version": "1.0.0",
+            "version": 1
+        }),
+        &[&r1, &r2],
+    )?;
+
+    let pinned_root_src = root_dir.join("initial_root.json");
+    fs::write(&pinned_root_src, &root_v1).map_err(|e| e.to_string())?;
+
+    let write_repo = |meta_dir: &Path,
+                      target_name: &str,
+                      target_ver: &str,
+                      ts_version: u64|
+     -> Result<(), String> {
+        fs::write(meta_dir.join("1.root.json"), &root_v1).map_err(|e| e.to_string())?;
+        fs::write(targets_dir.join(target_name), &aup_110).map_err(|e| e.to_string())?;
+        let target_sha = hex::encode(Sha256::digest(&aup_110));
+        let targets_bytes = sign_tuf_role(
+            &json!({
+                "_type": "targets",
+                "expires": future_long,
+                "spec_version": "1.0.0",
+                "targets": {
+                    target_name: {
+                        "custom": { "version": target_ver },
+                        "hashes": { "sha256": target_sha },
+                        "length": aup_110.len() as u64
+                    }
+                },
+                "version": ts_version
+            }),
+            &[&tg_k],
+        )?;
+        fs::write(meta_dir.join("targets.json"), &targets_bytes).map_err(|e| e.to_string())?;
+        let snap_bytes = sign_tuf_role(
+            &json!({
+                "_type": "snapshot",
+                "expires": future_long,
+                "meta": {
+                    "targets.json": {
+                        "hashes": { "sha256": hex::encode(Sha256::digest(&targets_bytes)) },
+                        "length": targets_bytes.len() as u64,
+                        "version": ts_version
+                    }
+                },
+                "spec_version": "1.0.0",
+                "version": ts_version
+            }),
+            &[&sn_k],
+        )?;
+        fs::write(meta_dir.join("snapshot.json"), &snap_bytes).map_err(|e| e.to_string())?;
+        let ts_bytes = sign_tuf_role(
+            &json!({
+                "_type": "timestamp",
+                "expires": future_long,
+                "meta": {
+                    "snapshot.json": {
+                        "hashes": { "sha256": hex::encode(Sha256::digest(&snap_bytes)) },
+                        "length": snap_bytes.len() as u64,
+                        "version": ts_version
+                    }
+                },
+                "spec_version": "1.0.0",
+                "version": ts_version
+            }),
+            &[&ts_k],
+        )?;
+        fs::write(meta_dir.join("timestamp.json"), &ts_bytes).map_err(|e| e.to_string())?;
+        Ok(())
+    };
+
+    // Note: `future_long` is 30 days (> 24h online cap), which is valid ONLY in air-gap mode!
+    write_repo(&meta1, "aifina-1.1.0.aup", "1.1.0", 5)?;
+    write_repo(&meta_rollback, "aifina-1.2.0.aup", "1.2.0", 4)?;
+
+    let state_dir = temp_dir("airgap_state")?;
+    let db_path = state_dir.join("company.aifina");
+    fs::write(&db_path, b"db-v1").map_err(|e| e.to_string())?;
+    let coord = SlotAbCoordinator::new(
+        &state_dir,
+        LauncherUpdateMode::SelfManagedSlots,
+        Duration::from_secs(5),
+    );
+    coord
+        .initialize_baseline("1.0.0")
+        .map_err(|e| e.to_string())?;
+
+    let launcher_bin = env!("CARGO_BIN_EXE_aifina-launcher");
+    let pin = Command::new(launcher_bin)
+        .args([
+            "init-trust",
+            "--state-dir",
+            state_dir.to_str().ok_or("non-utf8")?,
+            "--root-json",
+            pinned_root_src.to_str().ok_or("non-utf8")?,
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(pin.status.success());
+
+    // First air-gap invocation succeeds with timestamp.version = 5 and persists it!
+    let up1 = Command::new(launcher_bin)
+        .args([
+            "apply-update",
+            "--state-dir",
+            state_dir.to_str().ok_or("non-utf8")?,
+            "--clock-mode",
+            "air-gap",
+            "--metadata-url",
+            dir_url(&meta1)?.as_str(),
+            "--targets-url",
+            dir_url(&targets_dir)?.as_str(),
+            "--target",
+            "aifina-1.1.0.aup",
+            "--candidate-version",
+            "1.1.0",
+            "--db",
+            db_path.to_str().ok_or("non-utf8")?,
+            "--candidate-bin",
+            "aifina-app",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        up1.status.success(),
+        "air-gap update 1 failed: {}",
+        String::from_utf8_lossy(&up1.stderr)
+    );
+
+    // Second air-gap invocation (new process) with regressed timestamp.version = 4 < 5 MUST FAIL!
+    let rollback_out = Command::new(launcher_bin)
+        .args([
+            "apply-update",
+            "--state-dir",
+            state_dir.to_str().ok_or("non-utf8")?,
+            "--clock-mode",
+            "air-gap",
+            "--metadata-url",
+            dir_url(&meta_rollback)?.as_str(),
+            "--targets-url",
+            dir_url(&targets_dir)?.as_str(),
+            "--target",
+            "aifina-1.2.0.aup",
+            "--candidate-version",
+            "1.2.0",
+            "--db",
+            db_path.to_str().ok_or("non-utf8")?,
+            "--candidate-bin",
+            "aifina-app",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        !rollback_out.status.success(),
+        "air-gap timestamp rollback (4 < 5) across restarts MUST fail-closed"
+    );
+    assert!(
+        String::from_utf8_lossy(&rollback_out.stderr).contains("timestamp_policy_rejected"),
+        "expected timestamp_policy_rejected, got: {}",
+        String::from_utf8_lossy(&rollback_out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&root_dir);
+    let _ = fs::remove_dir_all(&state_dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn crash_between_pointer_switch_and_state_commit_never_wipes_live_slot() -> Result<(), String>
+{
+    let v110 = semver::Version::parse("1.1.0").map_err(|e| e.to_string())?;
+    let v120 = semver::Version::parse("1.2.0").map_err(|e| e.to_string())?;
+    let online_mode = TufClockMode::Online {
+        max_ttl_secs: MAX_ONLINE_TIMESTAMP_TTL_SECS,
+    };
+
+    let state_dir = temp_dir("crash_reconcile")?;
+    let db_path = state_dir.join("company.aifina");
+    fs::write(&db_path, b"db-v1.1.0").map_err(|e| e.to_string())?;
+
+    let coord = SlotAbCoordinator::new(
+        &state_dir,
+        LauncherUpdateMode::SelfManagedSlots,
+        Duration::from_secs(5),
+    );
+    let mut state = coord
+        .initialize_baseline("1.0.0")
+        .map_err(|e| e.to_string())?;
+
+    // Simulate a crash strictly AFTER `switch_current_pointer_atomic` moved `current -> slot_b`
+    // and BEFORE `commit_slot_state_atomic` updated `active_slot`:
+    let slot_b_dir = coord.slot_dir(SlotId::SlotB);
+    let running_sentinel = slot_b_dir.join("RUNNING_V110_BINARY");
+    fs::write(&running_sentinel, b"live-v1.1.0").map_err(|e| e.to_string())?;
+    state.trial_slot = Some(SlotId::SlotB);
+    state.trial_version = Some("1.1.0".to_owned());
+    state.trial_attempts = 1;
+    commit_slot_state_atomic(&coord.state_file_path(), &state).map_err(|e| e.to_string())?;
+    switch_current_pointer_atomic(&state_dir, &slot_b_dir).map_err(|e| e.to_string())?;
+
+    // Now apply v1.2.0: launcher MUST reconcile `current == SlotB`, keep `SlotB` intact,
+    // and extract/activate `1.2.0` in `SlotA`!
+    let ok_script = b"#!/bin/sh
+PIPE=\"\"
+while [ $# -gt 0 ]; do
+  case \"$1\" in
+    --health-pipe) PIPE=\"$2\"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf 'HEALTH_OK' > \"$PIPE\"
+exit 0
+";
+    let aup_120 = build_aup_zip(&BTreeMap::from([(
+        "aifina-app",
+        (ok_script.as_slice(), 0o755),
+    )]))?;
+    let fx = build_tuf_repo(
+        "crash_reconcile_repo",
+        &TufBuildOpts {
+            root_threshold: 2,
+            root_signer_count: 2,
+            rotate_root_to_v2: false,
+            timestamp_expires: Timestamp::now() + SignedDuration::from_hours(6),
+            target_rel_path: "aifina-1.2.0.aup",
+            target_version: "1.2.0",
+            target_bytes: &aup_120,
+            override_target_length: None,
+        },
+    )?;
+    let verified = verify_and_fetch_aup(
+        &fx.embedded_root_bytes,
+        dir_url(&fx.metadata_dir)?,
+        dir_url(&fx.targets_dir)?,
+        "aifina-1.2.0.aup",
+        &v110,
+        &v120,
+        &state_dir.join("staging.aup"),
+        online_mode,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let outcome = coord
+        .apply_verified_bundle(&verified, &db_path, "aifina-app", 0)
+        .map_err(|e| e.to_string())?;
+    assert_eq!(outcome.active_slot, SlotId::SlotA);
+    assert_eq!(outcome.active_version, "1.2.0");
+    assert_eq!(
+        read_current_pointer_slot(&state_dir).map_err(|e| e.to_string())?,
+        Some(SlotId::SlotA)
+    );
+    assert_eq!(
+        fs::read(&running_sentinel).map_err(|e| e.to_string())?,
+        b"live-v1.1.0",
+        "previous live SlotB contents MUST NOT have been wiped during extraction!"
+    );
+
+    let _ = fs::remove_dir_all(&fx.root_dir);
+    let _ = fs::remove_dir_all(&state_dir);
     Ok(())
 }

@@ -121,7 +121,8 @@ mod linux_backend {
 
     fn run_with_private_rt<T, F>(fut: F) -> Result<T, OsSecretError>
     where
-        F: std::future::Future<Output = Result<T, OsSecretError>>,
+        T: Send + 'static,
+        F: std::future::Future<Output = Result<T, OsSecretError>> + Send + 'static,
     {
         // Fast-fail when D-Bus session bus is explicitly empty (Astra Fly DE / headless servers)
         // and no XDG portal is reachable without waiting indefinitely.
@@ -133,19 +134,42 @@ mod linux_backend {
             ));
         }
 
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| OsSecretError::OsVaultUnavailable(format!("tokio rt init failed: {e}")))?;
-        rt.block_on(async move {
-            tokio::time::timeout(Duration::from_millis(LINUX_OO7_TIMEOUT_MS), fut)
-                .await
-                .map_err(|_| {
+        let exec = move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| {
+                    OsSecretError::OsVaultUnavailable(format!("tokio rt init failed: {e}"))
+                })?;
+            rt.block_on(async move {
+                tokio::time::timeout(Duration::from_millis(LINUX_OO7_TIMEOUT_MS), fut)
+                    .await
+                    .map_err(|_| {
+                        OsSecretError::OsVaultUnavailable(format!(
+                            "oo7 Secret Service timed out after {LINUX_OO7_TIMEOUT_MS} ms"
+                        ))
+                    })?
+            })
+        };
+
+        // Never call `Runtime::block_on` directly on an active Tokio worker thread (would panic).
+        // Isolate the private `current_thread` runtime on a dedicated OS thread whenever called
+        // from inside a Tokio runtime context.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let handle = std::thread::Builder::new()
+                .name("aifina-oo7-vault".to_owned())
+                .spawn(exec)
+                .map_err(|e| {
                     OsSecretError::OsVaultUnavailable(format!(
-                        "oo7 Secret Service timed out after {LINUX_OO7_TIMEOUT_MS} ms"
+                        "oo7 helper thread spawn failed: {e}"
                     ))
-                })?
-        })
+                })?;
+            handle.join().map_err(|_| {
+                OsSecretError::OsVaultUnavailable("oo7 helper thread panicked".to_owned())
+            })?
+        } else {
+            exec()
+        }
     }
 
     impl OsSecretStorePort for NativeOsSecretStore {

@@ -11,15 +11,17 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
+use aifina_core::canonicalize_jcs_bytes;
 use futures_util::StreamExt;
 use jiff::Timestamp;
 use sha2::{Digest, Sha256};
-use tough::schema::RoleType;
 use tough::schema::key::Key;
+use tough::schema::{RoleType, Root, Signed};
 use tough::{ExpirationEnforcement, RepositoryLoader, TargetName};
 use url::Url;
 
@@ -28,6 +30,263 @@ pub const MAX_ONLINE_TIMESTAMP_TTL_SECS: i64 = 24 * 60 * 60;
 
 /// Minimum required `root` role signature threshold (`>= 2-of-3`, `ADR-006`).
 pub const MIN_ROOT_SIGNATURE_THRESHOLD: u64 = 2;
+
+/// Minimum required distinct `root` role keys (`>= 3` for 2-of-3 minimum, rejecting 2-of-2).
+pub const MIN_ROOT_KEY_COUNT: usize = 3;
+
+/// Persistent TUF trust metadata (`tuf_state.jcs.json`) retaining accepted root & timestamp
+/// versions across launcher restarts for online and air-gap rollback protection.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TufTrustState {
+    /// Highest verified TUF `root` metadata version pinned on disk (`tuf_pinned_root.json`).
+    pub pinned_root_version: u64,
+    /// Lowercase hex SHA-256 of the persisted `tuf_pinned_root.json` bytes.
+    pub pinned_root_sha256_hex: String,
+    /// Highest verified TUF `timestamp` metadata version accepted so far (monotonic across restarts).
+    pub last_seen_timestamp_version: u64,
+    /// Last verified target SemVer version (if any).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_verified_target_version: Option<String>,
+}
+
+/// File-backed persistent TUF trust store rooted at `<state_dir>` (`tuf_state.jcs.json` +
+/// `tuf_pinned_root.json`). Prevents trust-root substitution and cross-restart rollback.
+pub struct TufTrustStore {
+    state_dir: PathBuf,
+}
+
+impl TufTrustStore {
+    /// Opens a [`TufTrustStore`] rooted at `state_dir`.
+    #[must_use]
+    pub fn new(state_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            state_dir: state_dir.into(),
+        }
+    }
+
+    /// Path to `<state_dir>/tuf_state.jcs.json`.
+    #[must_use]
+    pub fn state_path(&self) -> PathBuf {
+        self.state_dir.join("tuf_state.jcs.json")
+    }
+
+    /// Path to `<state_dir>/tuf_pinned_root.json`.
+    #[must_use]
+    pub fn pinned_root_path(&self) -> PathBuf {
+        self.state_dir.join("tuf_pinned_root.json")
+    }
+
+    /// Returns `true` if a trust root has already been pinned in `state_dir`.
+    #[must_use]
+    pub fn is_pinned(&self) -> bool {
+        self.state_path().exists() || self.pinned_root_path().exists()
+    }
+
+    /// Pins an initial TUF root metadata document strictly ONCE (refuses to overwrite an existing
+    /// trust root). Enforces the full 4-role PureEdDSA Ed25519 + 2-of-3 root policy before writing.
+    pub fn pin_initial_root(
+        &self,
+        initial_root_json: &[u8],
+    ) -> Result<TufTrustState, TufVerifyError> {
+        if self.is_pinned() {
+            return Err(TufVerifyError::RootPolicyRejected(
+                "trust root already pinned in state_dir; refusing trust root replacement".into(),
+            ));
+        }
+        let parsed: Signed<Root> = serde_json::from_slice(initial_root_json).map_err(|e| {
+            TufVerifyError::MetadataInvalid(format!("invalid initial root JSON: {e}"))
+        })?;
+        validate_tuf_root_policy(&parsed.signed)?;
+
+        fs::create_dir_all(&self.state_dir)
+            .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+
+        let root_sha256 = hex::encode(Sha256::digest(initial_root_json));
+        let state = TufTrustState {
+            pinned_root_version: parsed.signed.version.get(),
+            pinned_root_sha256_hex: root_sha256,
+            last_seen_timestamp_version: 0,
+            last_verified_target_version: None,
+        };
+        write_atomic_bytes(&self.pinned_root_path(), initial_root_json)?;
+        let state_bytes = canonicalize_jcs_bytes(&state)
+            .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+        write_atomic_bytes(&self.state_path(), &state_bytes)?;
+        Ok(state)
+    }
+
+    /// Loads the pinned trust root bytes and [`TufTrustState`], verifying SHA-256 tamper-evidence
+    /// and the full 4-role Ed25519 + 2-of-3 policy.
+    pub fn load_pinned(&self) -> Result<(Vec<u8>, TufTrustState), TufVerifyError> {
+        let state_bytes = fs::read(self.state_path()).map_err(|e| {
+            TufVerifyError::RootPolicyRejected(format!(
+                "TUF trust root not pinned (run `init-trust` first): {e}"
+            ))
+        })?;
+        let state: TufTrustState = serde_json::from_slice(&state_bytes).map_err(|e| {
+            TufVerifyError::MetadataInvalid(format!("corrupt tuf_state.jcs.json: {e}"))
+        })?;
+        let root_bytes = fs::read(self.pinned_root_path()).map_err(|e| {
+            TufVerifyError::RootPolicyRejected(format!("missing tuf_pinned_root.json: {e}"))
+        })?;
+        let actual_sha = hex::encode(Sha256::digest(&root_bytes));
+        if actual_sha != state.pinned_root_sha256_hex {
+            return Err(TufVerifyError::RootPolicyRejected(
+                "pinned root SHA-256 mismatch against tuf_state.jcs.json".into(),
+            ));
+        }
+        let parsed: Signed<Root> = serde_json::from_slice(&root_bytes).map_err(|e| {
+            TufVerifyError::MetadataInvalid(format!("corrupt pinned root JSON: {e}"))
+        })?;
+        validate_tuf_root_policy(&parsed.signed)?;
+        if parsed.signed.version.get() != state.pinned_root_version {
+            return Err(TufVerifyError::RootPolicyRejected(format!(
+                "pinned root version {} != state {}",
+                parsed.signed.version.get(),
+                state.pinned_root_version
+            )));
+        }
+        Ok((root_bytes, state))
+    }
+
+    /// Atomically advances and persists the verified rotated root metadata and monotonic timestamp
+    /// version after a verified TUF fetch.
+    pub fn record_verified_bundle(
+        &self,
+        bundle: &VerifiedAupBundle,
+    ) -> Result<TufTrustState, TufVerifyError> {
+        let (_prev_root, prev_state) = self.load_pinned()?;
+        if bundle.verified_root_version < prev_state.pinned_root_version {
+            return Err(TufVerifyError::RootPolicyRejected(format!(
+                "root version regression: {} < {}",
+                bundle.verified_root_version, prev_state.pinned_root_version
+            )));
+        }
+        if bundle.verified_timestamp_version < prev_state.last_seen_timestamp_version {
+            return Err(TufVerifyError::TimestampPolicyRejected(format!(
+                "timestamp version regression: {} < {}",
+                bundle.verified_timestamp_version, prev_state.last_seen_timestamp_version
+            )));
+        }
+        let parsed_new_root: Signed<Root> = serde_json::from_slice(&bundle.verified_root_json)
+            .map_err(|e| {
+                TufVerifyError::MetadataInvalid(format!("invalid rotated root JSON: {e}"))
+            })?;
+        validate_tuf_root_policy(&parsed_new_root.signed)?;
+        if parsed_new_root.signed.version.get() != bundle.verified_root_version {
+            return Err(TufVerifyError::RootPolicyRejected(
+                "rotated root JSON version mismatch".into(),
+            ));
+        }
+
+        let new_root_sha = hex::encode(Sha256::digest(&bundle.verified_root_json));
+        let new_state = TufTrustState {
+            pinned_root_version: bundle.verified_root_version,
+            pinned_root_sha256_hex: new_root_sha,
+            last_seen_timestamp_version: bundle.verified_timestamp_version,
+            last_verified_target_version: Some(bundle.target_version.clone()),
+        };
+        write_atomic_bytes(&self.pinned_root_path(), &bundle.verified_root_json)?;
+        let state_bytes = canonicalize_jcs_bytes(&new_state)
+            .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+        write_atomic_bytes(&self.state_path(), &state_bytes)?;
+        Ok(new_state)
+    }
+}
+
+fn write_atomic_bytes(dest: &Path, bytes: &[u8]) -> Result<(), TufVerifyError> {
+    if let Some(parent) = dest.parent()
+        && !parent.exists()
+    {
+        fs::create_dir_all(parent).map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+    }
+    let tmp = dest.with_extension("tmp");
+    {
+        let mut f =
+            File::create(&tmp).map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+        f.write_all(bytes)
+            .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+        f.sync_all()
+            .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+    }
+    fs::rename(&tmp, dest).map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+    #[cfg(unix)]
+    if let Some(parent) = dest.parent()
+        && let Ok(dir) = File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+/// Validates AiFina's strict TUF cryptographic policy across ALL 4 roles (`root`, `timestamp`,
+/// `snapshot`, `targets`):
+/// - `root` MUST have `threshold >= 2` AND `>= 3` distinct keyids (`2-of-3` minimum, no `2-of-2`).
+/// - ALL 4 mandatory roles MUST exist with `distinct_keyids >= threshold >= 1`.
+/// - EVERY key referenced by ANY of the 4 roles AND EVERY key in `root.keys` MUST be PureEdDSA
+///   `Ed25519` (no RSA/ECDSA/weak algorithms in any role).
+pub fn validate_tuf_root_policy(root_signed: &Root) -> Result<(), TufVerifyError> {
+    for (key_id, key) in &root_signed.keys {
+        if !matches!(key, Key::Ed25519 { .. }) {
+            return Err(TufVerifyError::RootPolicyRejected(format!(
+                "non-Ed25519 key '{key_id:?}' forbidden in TUF root keys map"
+            )));
+        }
+    }
+
+    for role_type in [
+        RoleType::Root,
+        RoleType::Timestamp,
+        RoleType::Snapshot,
+        RoleType::Targets,
+    ] {
+        let role = root_signed.roles.get(&role_type).ok_or_else(|| {
+            TufVerifyError::RootPolicyRejected(format!(
+                "mandatory TUF role '{role_type:?}' missing"
+            ))
+        })?;
+        let distinct_keyids: BTreeSet<_> = role.keyids.iter().collect();
+        let threshold = role.threshold.get();
+        if threshold < 1 {
+            return Err(TufVerifyError::RootPolicyRejected(format!(
+                "role '{role_type:?}' threshold must be >= 1"
+            )));
+        }
+        if role_type == RoleType::Root {
+            if threshold < MIN_ROOT_SIGNATURE_THRESHOLD {
+                return Err(TufVerifyError::RootPolicyRejected(format!(
+                    "root threshold {threshold} < minimum {MIN_ROOT_SIGNATURE_THRESHOLD}"
+                )));
+            }
+            if distinct_keyids.len() < MIN_ROOT_KEY_COUNT {
+                return Err(TufVerifyError::RootPolicyRejected(format!(
+                    "root distinct keyids count {} < minimum {MIN_ROOT_KEY_COUNT} (2-of-3 required)",
+                    distinct_keyids.len()
+                )));
+            }
+        }
+        if (distinct_keyids.len() as u64) < threshold {
+            return Err(TufVerifyError::RootPolicyRejected(format!(
+                "role '{role_type:?}' distinct keyids {} < threshold {threshold}",
+                distinct_keyids.len()
+            )));
+        }
+        for key_id in &role.keyids {
+            let key = root_signed.keys.get(key_id).ok_or_else(|| {
+                TufVerifyError::RootPolicyRejected(format!(
+                    "role '{role_type:?}' keyid '{key_id:?}' missing in keys map"
+                ))
+            })?;
+            if !matches!(key, Key::Ed25519 { .. }) {
+                return Err(TufVerifyError::RootPolicyRejected(format!(
+                    "role '{role_type:?}' key '{key_id:?}' must be PureEdDSA Ed25519"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Timestamp freshness enforcement mode for TUF verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +317,8 @@ pub struct VerifiedAupBundle {
     pub size_bytes: u64,
     /// Verified TUF `root` metadata version (supports `N -> N+1` rotation).
     pub verified_root_version: u64,
+    /// Canonical JCS bytes of the verified (potentially rotated) TUF `root` metadata for pinning.
+    pub verified_root_json: Vec<u8>,
     /// Verified TUF `timestamp` metadata version.
     pub verified_timestamp_version: u64,
     /// Path to the verified staging `.aup` archive on disk.
@@ -118,42 +379,22 @@ pub async fn verify_and_fetch_aup(
         });
     }
 
+    // Pre-validate initial pinned root metadata before handing to `tough`.
+    let initial_root: Signed<Root> = serde_json::from_slice(embedded_root_json)
+        .map_err(|e| TufVerifyError::MetadataInvalid(format!("invalid pinned root JSON: {e}")))?;
+    validate_tuf_root_policy(&initial_root.signed)?;
+
     let repo = RepositoryLoader::new(&embedded_root_json, metadata_base_url, targets_base_url)
         .expiration_enforcement(ExpirationEnforcement::Safe)
         .load()
         .await
         .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
 
-    // Policy 1: Enforce PureEdDSA Ed25519 root keys and `root.threshold >= 2` (2-of-3 minimum).
+    // Policy 1: Enforce PureEdDSA Ed25519 across ALL 4 roles and `root >= 2-of-3` on final rotated root.
     let root_signed = &repo.root().signed;
-    let root_role = root_signed
-        .roles
-        .get(&RoleType::Root)
-        .ok_or_else(|| TufVerifyError::RootPolicyRejected("root role missing".into()))?;
-    if root_role.threshold.get() < MIN_ROOT_SIGNATURE_THRESHOLD {
-        return Err(TufVerifyError::RootPolicyRejected(format!(
-            "root threshold {} < minimum {MIN_ROOT_SIGNATURE_THRESHOLD}",
-            root_role.threshold.get()
-        )));
-    }
-    if root_role.keyids.len() < MIN_ROOT_SIGNATURE_THRESHOLD as usize {
-        return Err(TufVerifyError::RootPolicyRejected(format!(
-            "root keyids count {} < minimum {MIN_ROOT_SIGNATURE_THRESHOLD}",
-            root_role.keyids.len()
-        )));
-    }
-    for key_id in &root_role.keyids {
-        let key = root_signed.keys.get(key_id).ok_or_else(|| {
-            TufVerifyError::RootPolicyRejected(format!(
-                "root keyid '{key_id:?}' missing in keys map"
-            ))
-        })?;
-        if !matches!(key, Key::Ed25519 { .. }) {
-            return Err(TufVerifyError::RootPolicyRejected(format!(
-                "root key '{key_id:?}' must be PureEdDSA Ed25519"
-            )));
-        }
-    }
+    validate_tuf_root_policy(root_signed)?;
+    let verified_root_json = canonicalize_jcs_bytes(repo.root())
+        .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
 
     // Policy 2: Enforce online `timestamp` TTL <= 24h or Air-Gap monotonic version.
     let ts_signed = &repo.timestamp().signed;
@@ -279,6 +520,7 @@ pub async fn verify_and_fetch_aup(
         sha256_hex: hex::encode(hasher.finalize()),
         size_bytes: written,
         verified_root_version: root_signed.version.get(),
+        verified_root_json,
         verified_timestamp_version,
         bundle_path: staging_file.to_path_buf(),
     })

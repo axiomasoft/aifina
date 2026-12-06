@@ -38,16 +38,20 @@ final class AifinaLifecycleCoordinator {
   /// Attaches platform lifecycle hooks (`window_manager ^0.7.2` on Desktop + `AppLifecycleListener`).
   Future<void> attach() async {
     if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
-      final Window? current = WindowManager.instance.getCurrent();
-      if (current != null) {
-        _desktopWindow = current;
-        _closeListenerId = current.addListener((WindowEvent event) {
-          if (event is WindowCloseRequestedEvent) {
-            if (_allowClose) return;
-            event.request.cancel();
-            unawaited(_onWindowClose(current));
-          }
-        });
+      try {
+        final Window? current = WindowManager.instance.getCurrent();
+        if (current != null) {
+          _desktopWindow = current;
+          _closeListenerId = current.addListener((WindowEvent event) {
+            if (event is WindowCloseRequestedEvent) {
+              if (_allowClose) return;
+              event.request.cancel();
+              unawaited(_onWindowClose(current));
+            }
+          });
+        }
+      } catch (_) {
+        // Headless test runner without a native OS desktop window: fall back to AppLifecycleListener.
       }
     }
 

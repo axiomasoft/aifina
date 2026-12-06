@@ -27,14 +27,14 @@ use crate::frb_generated::{RustOpaque, StreamSink};
 // 1. Managed Tokio Runtime (2..=4 workers) + Panic Containment
 // ============================================================================
 
-struct ManagedRuntime {
-    runtime: Mutex<Option<TokioRuntime>>,
-    handle: RwLock<Option<TokioHandle>>,
-    cancel_token: RwLock<CancellationToken>,
-    shutting_down: AtomicBool,
+pub(crate) struct ManagedRuntime {
+    pub(crate) runtime: Mutex<Option<TokioRuntime>>,
+    pub(crate) handle: RwLock<Option<TokioHandle>>,
+    pub(crate) cancel_token: RwLock<CancellationToken>,
+    pub(crate) shutting_down: AtomicBool,
 }
 
-fn managed_runtime() -> &'static ManagedRuntime {
+pub(crate) fn managed_runtime() -> &'static ManagedRuntime {
     static INSTANCE: OnceLock<ManagedRuntime> = OnceLock::new();
     INSTANCE.get_or_init(|| {
         let rt = build_tokio_runtime();
@@ -46,6 +46,28 @@ fn managed_runtime() -> &'static ManagedRuntime {
             shutting_down: AtomicBool::new(false),
         }
     })
+}
+
+pub(crate) fn runtime_handle() -> TokioHandle {
+    let rt_state = managed_runtime();
+    let guard = rt_state.handle.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(handle) = guard.as_ref() {
+        return handle.clone();
+    }
+    drop(guard);
+    let mut rt_lock = rt_state.runtime.lock().unwrap_or_else(|e| e.into_inner());
+    let rt = rt_lock.get_or_insert_with(|| {
+        build_tokio_runtime().unwrap_or_else(|| {
+            RuntimeBuilder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap_or_else(|_| std::process::abort())
+        })
+    });
+    let handle = rt.handle().clone();
+    *rt_state.handle.write().unwrap_or_else(|e| e.into_inner()) = Some(handle.clone());
+    handle
 }
 
 fn build_tokio_runtime() -> Option<TokioRuntime> {
@@ -388,6 +410,8 @@ pub enum IntentEvent {
 /// Opaque handle owning the offline Rust core engine (`sqlite3mc` + CAS + CQRS).
 pub struct AifinaLocalCore {
     pub(crate) engine: Arc<crate::core::LocalCoreEngine>,
+    pub(crate) shutting_down: AtomicBool,
+    pub(crate) cancel_token: CancellationToken,
 }
 
 /// Opaque handle for an active virtualized `AxDataGrid` keyset cursor session.
@@ -404,16 +428,103 @@ pub struct FormSession {
     pub doc_id: Option<String>,
 }
 
+/// Explicit unlock credential selecting one of the 3 independent keystore slots.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[frb(non_opaque)]
+pub enum KeystoreUnlockCredential {
+    /// Unlock via `SLOT_1_OS_VAULT` (DPAPI / Keychain / Linux `oo7` / Android Keystore).
+    OsVault,
+    /// Unlock via `SLOT_2_MASTER_PASSWORD` (Argon2id >= 64MiB/t=3/p=4), optionally rebinding Slot 1.
+    MasterPassword {
+        /// User-supplied master password.
+        password: String,
+        /// Rebind `SLOT_1_OS_VAULT` on successful unlock.
+        #[serde(default)]
+        rebind_os_vault: bool,
+    },
+    /// Unlock via `SLOT_3_RECOVERY_MNEMONIC` (24-word BIP-39), optionally rotating Slot 2 / rebinding Slot 1.
+    RecoveryMnemonic {
+        /// 24-word English BIP-39 recovery phrase.
+        mnemonic_24_words: String,
+        /// Optional new user master password (`>= 12` bytes) to re-wrap `SLOT_2_MASTER_PASSWORD`.
+        #[serde(default)]
+        new_master_password: Option<String>,
+        /// Rebind `SLOT_1_OS_VAULT` on successful recovery.
+        #[serde(default)]
+        rebind_os_vault: bool,
+    },
+}
+
+/// Result returned when bootstrapping a brand-new standalone encrypted database & 3-slot keystore.
+pub struct InitializedLocalCore {
+    /// Opened opaque local core handle.
+    pub core: RustOpaque<AifinaLocalCore>,
+    /// One-time 24-word BIP-39 recovery mnemonic (caller MUST present to user for backup).
+    pub recovery_mnemonic_24_words: String,
+    /// Canonical database identifier bound to all 3 keystore slot AAD tags.
+    pub canonical_db_id: String,
+    /// Path to external Ed25519 `seal.jcs` created strictly outside `app_data_dir`.
+    pub seal_path: String,
+    /// Initial authority write mode (`"ACTIVE_WRITER"`).
+    pub write_mode: String,
+}
+
 // ============================================================================
 // 4. Bridge Functions (SSE for DTOs, CST+DCO zero-copy `Vec<u8>` for binaries)
 // ============================================================================
 
-/// Opens the standalone encrypted Rust core (`StorageSafetyGate` -> 3-slot keystore -> `sqlite3_key_v2`).
+/// Bootstraps a brand-new standalone encrypted Rust core with a user-supplied master password
+/// (`>= 12` bytes), external Ed25519 `seal.jcs` strictly outside `app_data_dir`, and returns the
+/// 24-word BIP-39 recovery mnemonic (ZERO hardcoded passwords!).
+#[frb(serialize)]
+pub async fn initialize_local_core(
+    app_data_dir: String,
+    org_id: String,
+    os_vault_mode: String,
+    master_password: String,
+    authority_seal_dir: String,
+) -> Result<InitializedLocalCore, ProblemDetailsDto> {
+    let rt = managed_runtime();
+    rt.shutting_down.store(false, Ordering::SeqCst);
+    {
+        let mut tok = rt.cancel_token.write().unwrap_or_else(|e| e.into_inner());
+        if tok.is_cancelled() {
+            *tok = CancellationToken::new();
+        }
+    }
+    let init = crate::core::LocalCoreEngine::initialize(
+        &app_data_dir,
+        &org_id,
+        &os_vault_mode,
+        zeroize::Zeroizing::new(master_password),
+        &authority_seal_dir,
+    )
+    .await?;
+    let write_mode = format!("{:?}", init.engine.write_mode());
+    let mnemonic = (*init.recovery_mnemonic_24_words).clone();
+    Ok(InitializedLocalCore {
+        core: RustOpaque::new(AifinaLocalCore {
+            engine: Arc::new(init.engine),
+            shutting_down: AtomicBool::new(false),
+            cancel_token: CancellationToken::new(),
+        }),
+        recovery_mnemonic_24_words: mnemonic,
+        canonical_db_id: init.canonical_db_id,
+        seal_path: init.seal_path.to_string_lossy().into_owned(),
+        write_mode,
+    })
+}
+
+/// Opens an EXISTING standalone encrypted Rust core (`StorageSafetyGate` -> explicit 3-slot
+/// credential -> read-only `seal.jcs` verification -> `sqlite3_key_v2`).
 #[frb(serialize)]
 pub async fn open_local_core(
     app_data_dir: String,
     org_id: String,
     os_vault_mode: String,
+    credential: KeystoreUnlockCredential,
+    authority_seal_dir: String,
 ) -> Result<RustOpaque<AifinaLocalCore>, ProblemDetailsDto> {
     let rt = managed_runtime();
     rt.shutting_down.store(false, Ordering::SeqCst);
@@ -423,10 +534,36 @@ pub async fn open_local_core(
             *tok = CancellationToken::new();
         }
     }
-    let engine = crate::core::LocalCoreEngine::open(&app_data_dir, &org_id, &os_vault_mode).await?;
+    let engine = crate::core::LocalCoreEngine::open(
+        &app_data_dir,
+        &org_id,
+        &os_vault_mode,
+        credential,
+        &authority_seal_dir,
+    )
+    .await?;
     Ok(RustOpaque::new(AifinaLocalCore {
         engine: Arc::new(engine),
+        shutting_down: AtomicBool::new(false),
+        cancel_token: CancellationToken::new(),
     }))
+}
+
+/// Returns the current `LocalAuthorityAnchor` write mode (`"ACTIVE_WRITER"`,
+/// `"CLONED_INSTANCE_READ_ONLY"`, or `"FENCED_RECONCILIATION_MODE"`).
+#[frb(serialize)]
+pub fn authority_write_mode(core: &RustOpaque<AifinaLocalCore>) -> String {
+    match core.engine.write_mode() {
+        aifina_store_sqlite::local_authority_anchor::InstanceWriteMode::ActiveWriter => {
+            "ACTIVE_WRITER".to_owned()
+        }
+        aifina_store_sqlite::local_authority_anchor::InstanceWriteMode::ClonedInstanceReadOnly => {
+            "CLONED_INSTANCE_READ_ONLY".to_owned()
+        }
+        aifina_store_sqlite::local_authority_anchor::InstanceWriteMode::FencedReconciliationMode => {
+            "FENCED_RECONCILIATION_MODE".to_owned()
+        }
+    }
 }
 
 /// Dispatches an idempotent write command through the local Rust core (`#[frb(serialize)]` SSE).
@@ -435,7 +572,7 @@ pub async fn dispatch_command(
     core: &RustOpaque<AifinaLocalCore>,
     envelope: CommandEnvelopeDto,
 ) -> Result<CommandReceiptDto, ProblemDetailsDto> {
-    if managed_runtime().shutting_down.load(Ordering::Acquire) {
+    if core.shutting_down.load(Ordering::Acquire) {
         return Err(ProblemDetailsDto {
             r#type: "urn:aifina:problem:runtime:shutting_down".into(),
             code: "aifina.runtime.shutting_down".into(),
@@ -519,12 +656,9 @@ pub async fn subscribe_intents(
     core: &RustOpaque<AifinaLocalCore>,
     sink: StreamSink<IntentEvent>,
 ) -> Result<(), ProblemDetailsDto> {
-    let cancel = managed_runtime()
-        .cancel_token
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    core.engine.register_intent_sink(sink, cancel).await
+    core.engine
+        .register_intent_sink(sink, core.cancel_token.clone())
+        .await
 }
 
 /// Mobile backgrounding (`0xdead10cc` guard): checkpoints WAL (`TRUNCATE`) and closes all SQLite FDs.
@@ -548,24 +682,14 @@ pub async fn shutdown_graceful(
     core: &RustOpaque<AifinaLocalCore>,
     timeout_ms: u32,
 ) -> Result<ShutdownReport, ProblemDetailsDto> {
-    let rt = managed_runtime();
-    rt.shutting_down.store(true, Ordering::SeqCst);
-    rt.cancel_token
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .cancel();
+    core.shutting_down.store(true, Ordering::SeqCst);
+    core.cancel_token.cancel();
 
     let report = core
         .engine
         .shutdown_wal_and_close(Duration::from_millis(u64::from(timeout_ms)))
         .await?;
 
-    if let Some(tokio_rt) = rt.runtime.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        *rt.handle.write().unwrap_or_else(|e| e.into_inner()) = None;
-        std::thread::spawn(move || {
-            tokio_rt.shutdown_timeout(Duration::from_millis(1500));
-        });
-    }
     Ok(report)
 }
 
@@ -610,17 +734,55 @@ mod tests {
     async fn local_core_bridge_lifecycle_dispatch_cas_suspend_and_shutdown() -> Result<(), String> {
         init_bridge();
         let n = BRIDGE_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir =
+        let root =
             std::env::temp_dir().join(format!("aifina_p16_bridge_{}_{}", std::process::id(), n));
+        let dir = root.join("app_data");
+        let seal_dir = root.join("external_seal");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&seal_dir).map_err(|e| e.to_string())?;
 
-        let core = open_local_core(
+        // Weak/empty password MUST be rejected (no compiled-in default password!).
+        let weak_res = initialize_local_core(
             dir.to_string_lossy().into_owned(),
             "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
             "in_memory_test".to_owned(),
+            "short".to_owned(),
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await;
+        assert_eq!(weak_res.err().map(|e| e.status), Some(400));
+
+        // Open before initialize MUST fail with 404 (never silently initialize with hardcoded password).
+        let uninit_open = open_local_core(
+            dir.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_test".to_owned(),
+            KeystoreUnlockCredential::OsVault,
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await;
+        assert_eq!(uninit_open.err().map(|e| e.status), Some(404));
+
+        // Initialize with unique user master password and verify 24-word BIP-39 mnemonic returned!
+        let initialized = initialize_local_core(
+            dir.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_test".to_owned(),
+            "UniqueUserMasterPass#2026!".to_owned(),
+            seal_dir.to_string_lossy().into_owned(),
         )
         .await
         .map_err(|e| e.to_string())?;
+        assert_eq!(
+            initialized
+                .recovery_mnemonic_24_words
+                .split_whitespace()
+                .count(),
+            24,
+            "initialize_local_core MUST return the 24-word BIP-39 recovery mnemonic"
+        );
+        let core = initialized.core;
+        assert_eq!(authority_write_mode(&core), "ACTIVE_WRITER");
 
         // 1. UiSchemaV2 canonical fetch.
         let schema_jcs = fetch_ui_schema_v2(&core, "ledger.manual_memo".to_owned())
@@ -628,7 +790,7 @@ mod tests {
             .map_err(|e| e.to_string())?;
         assert!(schema_jcs.contains("\"schemaVersion\":\"aifina.ui/v2\""));
 
-        // 2. Dispatch idempotent command & verify replay.
+        // 2. Dispatch idempotent command via CommandBus & verify replay.
         let env = CommandEnvelopeDto {
             cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
             idempotency_key: "idem_bridge_0000000000000001".to_owned(),
@@ -644,10 +806,12 @@ mod tests {
         assert!(!r1.idempotency_replayed);
         assert_eq!(r1.new_version, 1);
 
-        let r2 = dispatch_command(&core, env)
+        let r2 = dispatch_command(&core, env.clone())
             .await
             .map_err(|e| e.to_string())?;
         assert!(r2.idempotency_replayed);
+        assert_eq!(r2.cmd_receipt_id, r1.cmd_receipt_id);
+        assert_eq!(r2.committed_at_utc_ms, r1.committed_at_utc_ms);
 
         // 3. Reject float literal in command payload_jcs.
         let float_env = CommandEnvelopeDto {
@@ -711,7 +875,217 @@ mod tests {
         .await;
         assert_eq!(after_sd.err().map(|e| e.status), Some(503));
 
-        let _ = std::fs::remove_dir_all(&dir);
+        // 6. Reopen across restart with MasterPassword -> idempotency key MUST replay exact
+        // original receipt with `idempotency_replayed: true` (and reject different payload with 409)!
+        let reopened = open_local_core(
+            dir.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_empty_test".to_owned(),
+            KeystoreUnlockCredential::MasterPassword {
+                password: "UniqueUserMasterPass#2026!".to_owned(),
+                rebind_os_vault: false,
+            },
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        assert_eq!(authority_write_mode(&reopened), "ACTIVE_WRITER");
+
+        // Re-submit same idempotency_key with a DIFFERENT cmd_id -> MUST return original receipt!
+        let mut retry_after_restart = env.clone();
+        retry_after_restart.cmd_id = "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W9".to_owned();
+        let replayed = dispatch_command(&reopened, retry_after_restart)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(
+            replayed.idempotency_replayed,
+            "replayed command after restart MUST report idempotency_replayed == true"
+        );
+        assert_eq!(replayed.cmd_receipt_id, r1.cmd_receipt_id);
+        assert_eq!(replayed.committed_at_utc_ms, r1.committed_at_utc_ms);
+        assert_eq!(replayed.new_version, r1.new_version);
+
+        // Same idempotency_key with DIFFERENT payload -> HTTP 409 Conflict!
+        let mut conflict_env = env;
+        conflict_env.cmd_id = "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8WA".to_owned();
+        conflict_env.payload_jcs = r#"{"amount":{"currency":"RUB","minor":"9999999"}}"#.to_owned();
+        let conflict_err = dispatch_command(&reopened, conflict_env).await;
+        assert_eq!(conflict_err.err().map(|e| e.status), Some(409));
+
+        // Wrong hardcoded/old password MUST NOT unlock copied keystore!
+        let wrong_pw = open_local_core(
+            dir.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_empty_test".to_owned(),
+            KeystoreUnlockCredential::MasterPassword {
+                password: "AifinaBootstrap!2026#".to_owned(),
+                rebind_os_vault: false,
+            },
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await;
+        assert_eq!(wrong_pw.err().map(|e| e.status), Some(401));
+
+        let _ = shutdown_graceful(&reopened, 2500).await;
+
+        // 7. Reopen via returned 24-word BIP-39 Recovery Mnemonic MUST succeed!
+        let recovered = open_local_core(
+            dir.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_empty_test".to_owned(),
+            KeystoreUnlockCredential::RecoveryMnemonic {
+                mnemonic_24_words: initialized.recovery_mnemonic_24_words,
+                new_master_password: None,
+                rebind_os_vault: false,
+            },
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        assert_eq!(authority_write_mode(&recovered), "ACTIVE_WRITER");
+        let _ = shutdown_graceful(&recovered, 2500).await;
+
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_cloned_db_opens_read_only_without_writing_and_rejects_dispatch_with_423()
+    -> Result<(), String> {
+        init_bridge();
+        let n = BRIDGE_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "aifina_p16_bridge_clone_{}_{}",
+            std::process::id(),
+            n
+        ));
+        let dir = root.join("app_data");
+        let seal_dir = root.join("external_seal");
+        let stale_backup = root.join("stale_db_snapshot.aifina");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&seal_dir).map_err(|e| e.to_string())?;
+
+        // 1. Initialize core and commit command #1 (`effect_seq = 1`), then cleanly shut down.
+        let init = initialize_local_core(
+            dir.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_test".to_owned(),
+            "CloneGuardMasterPass#2026!".to_owned(),
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let r1 = dispatch_command(
+            &init.core,
+            CommandEnvelopeDto {
+                cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                idempotency_key: "idem_clone_0000000000000001".to_owned(),
+                org_id: "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                command_type: "ledger.post_manual_memo".to_owned(),
+                payload_jcs: r#"{"seq":1}"#.to_owned(),
+                expected_version: Some(0),
+                actor_proof: None,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        assert!(!r1.idempotency_replayed);
+        let _ = shutdown_graceful(&init.core, 2500)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        // Save snapshot of DB at `effect_seq = 1` (stale copy).
+        let db_path = dir.join("standalone.aifina");
+        std::fs::copy(&db_path, &stale_backup).map_err(|e| e.to_string())?;
+
+        // 2. Reopen and commit command #2 (`effect_seq = 2`, advancing external `seal.jcs` to 2).
+        let live2 = open_local_core(
+            dir.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_test".to_owned(),
+            KeystoreUnlockCredential::OsVault,
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let _r2 = dispatch_command(
+            &live2,
+            CommandEnvelopeDto {
+                cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W1".to_owned(),
+                idempotency_key: "idem_clone_0000000000000002".to_owned(),
+                org_id: "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                command_type: "ledger.post_manual_memo".to_owned(),
+                payload_jcs: r#"{"seq":2}"#.to_owned(),
+                expected_version: Some(1),
+                actor_proof: None,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let _ = shutdown_graceful(&live2, 2500)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        // 3. Restore the stale DB (`effect_seq = 1`) beside the newer `seal.jcs` (`effect_seq = 2`)!
+        std::fs::copy(&stale_backup, &db_path).map_err(|e| e.to_string())?;
+        let stale_bytes_before = std::fs::read(&db_path).map_err(|e| e.to_string())?;
+
+        // 4. Open stale DB: MUST NOT write to DB on open and MUST enter `CLONED_INSTANCE_READ_ONLY`!
+        let cloned = open_local_core(
+            dir.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_test".to_owned(),
+            KeystoreUnlockCredential::OsVault,
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        assert_eq!(authority_write_mode(&cloned), "CLONED_INSTANCE_READ_ONLY");
+
+        // Reads (e.g. fetch_ui_schema_v2) still work in read-only mode.
+        let schema = fetch_ui_schema_v2(&cloned, "ledger.manual_memo".to_owned())
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(schema.contains("aifina.ui/v2"));
+
+        // Writes (dispatch_command AND store_attachment_bytes) MUST fail with HTTP 423 Locked!
+        let write_err = dispatch_command(
+            &cloned,
+            CommandEnvelopeDto {
+                cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W3".to_owned(),
+                idempotency_key: "idem_clone_0000000000000003".to_owned(),
+                org_id: "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                command_type: "ledger.post_manual_memo".to_owned(),
+                payload_jcs: r#"{"seq":3}"#.to_owned(),
+                expected_version: Some(1),
+                actor_proof: None,
+            },
+        )
+        .await
+        .err()
+        .ok_or_else(|| "expected 423 on cloned DB write".to_owned())?;
+        assert_eq!(write_err.status, 423);
+        assert_eq!(write_err.code, "aifina.storage.cloned_instance_read_only");
+
+        let cas_err = store_attachment_bytes(
+            &cloned,
+            b"blocked".to_vec(),
+            "application/octet-stream".to_owned(),
+            "idem_cas_clone_0000000000001".to_owned(),
+        )
+        .await
+        .err()
+        .ok_or_else(|| "expected 423 on cloned DB CAS write".to_owned())?;
+        assert_eq!(cas_err.status, 423);
+
+        let _ = shutdown_graceful(&cloned, 2500).await;
+        let stale_bytes_after = std::fs::read(&db_path).map_err(|e| e.to_string())?;
+        assert_eq!(
+            stale_bytes_before, stale_bytes_after,
+            "opening & rejecting writes on a cloned/stale DB MUST NOT mutate a single byte of the DB"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
 }

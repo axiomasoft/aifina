@@ -18,6 +18,48 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static RESTORE_STAGING_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+struct StagingDirGuard(PathBuf);
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file_atomic(dest: &Path, data: &[u8]) -> Result<(), BackupError> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| BackupError::Io(e.to_string()))?;
+    }
+    let tmp_name = format!(
+        ".{}.restore.{}.tmp",
+        dest.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("artifact"),
+        RESTORE_STAGING_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let tmp_path = dest.with_file_name(tmp_name);
+    {
+        let mut out = File::create(&tmp_path).map_err(|e| BackupError::Io(e.to_string()))?;
+        out.write_all(data)
+            .map_err(|e| BackupError::Io(e.to_string()))?;
+        out.sync_all().map_err(|e| BackupError::Io(e.to_string()))?;
+    }
+    fs::rename(&tmp_path, dest).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        BackupError::Io(e.to_string())
+    })?;
+    #[cfg(unix)]
+    if let Some(parent) = dest.parent()
+        && let Ok(dir) = File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
 
 use aifina_core::canonicalize_jcs_bytes;
 use rusqlite::Connection;
@@ -413,7 +455,8 @@ pub fn restore_and_verify_backup(
     let file = File::open(archive_path).map_err(|e| BackupError::Io(e.to_string()))?;
     let mut zip = ZipArchive::new(file).map_err(|e| BackupError::ManifestInvalid(e.to_string()))?;
 
-    // PASS 1: Audit ALL entries for Zip-Slip, symlinks, and forbidden `retention-keyring` BEFORE extracting.
+    // PASS 1: Audit ALL entries for Zip-Slip, symlinks, duplicates, and forbidden `retention-keyring`
+    // strictly BEFORE extracting anything to disk.
     let mut entry_map: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for i in 0..zip.len() {
         let mut entry = zip
@@ -433,6 +476,11 @@ pub fn restore_and_verify_backup(
         if entry.is_dir() {
             continue;
         }
+        if entry_map.contains_key(&raw_name) {
+            return Err(BackupError::ManifestInvalid(format!(
+                "duplicate archive entry '{raw_name}'"
+            )));
+        }
         let mut buf = Vec::new();
         entry
             .read_to_end(&mut buf)
@@ -440,7 +488,8 @@ pub fn restore_and_verify_backup(
         entry_map.insert(raw_name, buf);
     }
 
-    // PASS 2: Parse and verify `backup-manifest.jcs.json` & `cas-manifest.jcs.json`.
+    // PASS 2: Parse and verify `backup-manifest.jcs.json` & `cas-manifest.jcs.json` with strict
+    // manifest closure (rejecting any smuggled/unlisted entry in the archive).
     let manifest_bytes = entry_map
         .get("backup-manifest.jcs.json")
         .ok_or_else(|| BackupError::ManifestInvalid("missing backup-manifest.jcs.json".into()))?;
@@ -451,6 +500,31 @@ pub fn restore_and_verify_backup(
             "unsupported backup format '{}'",
             manifest.format_version
         )));
+    }
+
+    // Reject any archive entry absent from `manifest.entries` (other than `backup-manifest.jcs.json`).
+    for archive_entry_name in entry_map.keys() {
+        if archive_entry_name != "backup-manifest.jcs.json"
+            && !manifest.entries.contains_key(archive_entry_name)
+        {
+            return Err(BackupError::ManifestInvalid(format!(
+                "unlisted archive entry '{archive_entry_name}' absent from backup-manifest.jcs.json"
+            )));
+        }
+    }
+
+    for required_entry in [
+        "db.aifina",
+        "db.aifina.keystore",
+        "cas-manifest.jcs.json",
+        "tuf-state.jcs.json",
+        "external-receipts-ledger.jcs.json",
+    ] {
+        if !manifest.entries.contains_key(required_entry) {
+            return Err(BackupError::ManifestInvalid(format!(
+                "manifest missing required entry '{required_entry}'"
+            )));
+        }
     }
 
     let cas_manifest_bytes = entry_map
@@ -474,8 +548,9 @@ pub fn restore_and_verify_backup(
         }
     }
 
-    // Verify every entry recorded in `backup-manifest.jcs.json`.
+    // Verify every entry recorded in `backup-manifest.jcs.json` and cross-check top-level hashes.
     for (rel_path, expected) in &manifest.entries {
+        validate_archive_entry_path(Path::new(rel_path))?;
         let Some(data) = entry_map.get(rel_path) else {
             if rel_path.starts_with("cas/sha256/") {
                 return Err(BackupError::CasBlobMissingOrCorrupt(format!(
@@ -497,30 +572,75 @@ pub fn restore_and_verify_backup(
                 "digest mismatch on '{rel_path}'"
             )));
         }
+        if rel_path == "db.aifina" && actual.sha256_hex != manifest.db_sha256_hex {
+            return Err(BackupError::ManifestInvalid(
+                "dbSha256Hex mismatch with db.aifina".into(),
+            ));
+        }
+        if rel_path == "db.aifina.keystore" && actual.sha256_hex != manifest.keystore_sha256_hex {
+            return Err(BackupError::ManifestInvalid(
+                "keystoreSha256Hex mismatch with db.aifina.keystore".into(),
+            ));
+        }
+        if rel_path == "cas-manifest.jcs.json"
+            && actual.sha256_hex != manifest.cas_manifest_sha256_hex
+        {
+            return Err(BackupError::ManifestInvalid(
+                "casManifestSha256Hex mismatch with cas-manifest.jcs.json".into(),
+            ));
+        }
     }
 
-    // PASS 3: Extract verified files into `target_dir`.
+    // PASS 3: Stage ONLY verified manifest entries into a private temporary directory and verify
+    // `db.aifina` decryption + `PRAGMA quick_check` strictly BEFORE mutating `target_dir`.
+    let staging_parent = target_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(staging_parent).map_err(|e| BackupError::Io(e.to_string()))?;
+    let staging_dir = staging_parent.join(format!(
+        ".aifina_restore_staging_{}_{}",
+        std::process::id(),
+        RESTORE_STAGING_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&staging_dir).map_err(|e| BackupError::Io(e.to_string()))?;
+    let _staging_guard = StagingDirGuard(staging_dir.clone());
+
+    let mut verified_files: Vec<(&str, &[u8])> = Vec::with_capacity(manifest.entries.len() + 1);
+    verified_files.push(("backup-manifest.jcs.json", manifest_bytes.as_slice()));
+    for rel_path in manifest.entries.keys() {
+        let data = entry_map.get(rel_path).ok_or_else(|| {
+            BackupError::ManifestInvalid(format!("missing verified entry '{rel_path}'"))
+        })?;
+        verified_files.push((rel_path.as_str(), data.as_slice()));
+    }
+
+    let staged_db_path = staging_dir.join("db.aifina");
+    let db_data = entry_map
+        .get("db.aifina")
+        .ok_or_else(|| BackupError::ManifestInvalid("missing db.aifina".into()))?;
+    write_file_atomic(&staged_db_path, db_data)?;
+
+    // Fail-closed key & integrity check in isolated staging dir BEFORE touching `target_dir`.
+    verify_encrypted_db_file(&staged_db_path, backup_dek)?;
+
+    // PASS 4: All cryptographic, manifest, and SQLite quick_check barriers passed -> atomically
+    // commit verified files into `target_dir` and clear any stale WAL/SHM sidecars of `db.aifina`.
     fs::create_dir_all(target_dir).map_err(|e| BackupError::Io(e.to_string()))?;
-    for (rel_path, data) in &entry_map {
+    for (rel_path, data) in &verified_files {
         let dest = target_dir.join(rel_path);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|e| BackupError::Io(e.to_string()))?;
-        }
-        let mut out = File::create(&dest).map_err(|e| BackupError::Io(e.to_string()))?;
-        out.write_all(data)
-            .map_err(|e| BackupError::Io(e.to_string()))?;
-        out.sync_all().map_err(|e| BackupError::Io(e.to_string()))?;
+        write_file_atomic(&dest, data)?;
     }
 
     let restored_db_path = target_dir.join("db.aifina");
-    let restored_keystore_path = target_dir.join("db.aifina.keystore");
-    if !restored_db_path.exists() || !restored_keystore_path.exists() {
-        return Err(BackupError::ManifestInvalid(
-            "restored archive missing db.aifina or db.aifina.keystore".into(),
-        ));
-    }
+    let mut wal_os = restored_db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let _ = fs::remove_file(PathBuf::from(wal_os));
+    let mut shm_os = restored_db_path.as_os_str().to_os_string();
+    shm_os.push("-shm");
+    let _ = fs::remove_file(PathBuf::from(shm_os));
 
-    verify_encrypted_db_file(&restored_db_path, backup_dek)?;
+    let restored_keystore_path = target_dir.join("db.aifina.keystore");
 
     Ok(RestoredBackupInfo {
         manifest,

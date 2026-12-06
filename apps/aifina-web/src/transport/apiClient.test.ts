@@ -15,6 +15,18 @@ describe('aifina-web transport contracts', () => {
     const neg = parseMoneyDto({ minor: '-1250050', currency: 'RUB' });
     expect(formatMoneyDto(neg)).toBe('−12\u00A0500,50 RUB');
 
+    // ISO 4217 minor-unit exponents: 0 decimals (JPY, KRW), 3 decimals (KWD), 4 decimals (CLF).
+    expect(formatMoneyDto(parseMoneyDto({ minor: '100', currency: 'JPY' }))).toBe('100 JPY');
+    expect(formatMoneyDto(parseMoneyDto({ minor: '-1234567', currency: 'JPY' }))).toBe(
+      '−1\u00A0234\u00A0567 JPY',
+    );
+    expect(formatMoneyDto(parseMoneyDto({ minor: '0', currency: 'KRW' }))).toBe('0 KRW');
+    expect(formatMoneyDto(parseMoneyDto({ minor: '1250050', currency: 'KWD' }))).toBe(
+      '1\u00A0250,050 KWD',
+    );
+    expect(formatMoneyDto(parseMoneyDto({ minor: '5', currency: 'KWD' }))).toBe('0,005 KWD');
+    expect(formatMoneyDto(parseMoneyDto({ minor: '12345', currency: 'CLF' }))).toBe('1,2345 CLF');
+
     expect(() => parseMoneyDto({ minor: 1250050, currency: 'RUB' })).toThrow(TypeError);
     expect(() => parseMoneyDto({ minor: '0125', currency: 'RUB' })).toThrow(TypeError);
     expect(() => parseMoneyDto({ minor: '9223372036854775808', currency: 'RUB' })).toThrow(

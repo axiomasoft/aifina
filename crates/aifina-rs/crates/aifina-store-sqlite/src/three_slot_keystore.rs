@@ -453,6 +453,15 @@ impl ThreeSlotKeystoreFile {
         new_password: &[u8],
     ) -> Result<(), KeystoreError> {
         let bundle = self.unlock_with_master_password(current_password)?;
+        self.set_master_password(&bundle, new_password)
+    }
+
+    /// Re-wraps ONLY `SLOT_2_MASTER_PASSWORD` for an already-unlocked [`MasterKeyBundle`].
+    pub fn set_master_password(
+        &mut self,
+        bundle: &MasterKeyBundle,
+        new_password: &[u8],
+    ) -> Result<(), KeystoreError> {
         let new_params = Argon2ParamsDto::generate_hardened()?;
         let new_kek = derive_argon2id_kek(new_password, &new_params)?;
         let new_slot = seal_slot(
@@ -460,7 +469,7 @@ impl ThreeSlotKeystoreFile {
             SlotKind::Slot2MasterPassword,
             &new_kek,
             random_nonce_24()?,
-            &bundle,
+            bundle,
             Some(new_params),
         )?;
         if let Some(existing) = self
@@ -472,6 +481,40 @@ impl ThreeSlotKeystoreFile {
             Ok(())
         } else {
             Err(KeystoreError::SlotNotFound(SlotKind::Slot2MasterPassword))
+        }
+    }
+
+    /// Rebinds ONLY `SLOT_1_OS_VAULT` with a fresh CSPRNG KEK stored in `os_vault` without
+    /// touching or re-encrypting the `.aifina` DB (used after AD reset or OS vault recovery).
+    pub fn rebind_os_vault(
+        &mut self,
+        bundle: &MasterKeyBundle,
+        os_vault: &dyn OsSecretStorePort,
+    ) -> Result<(), KeystoreError> {
+        let mut slot1_kek = Zeroizing::new([0u8; 32]);
+        getrandom::fill(slot1_kek.as_mut())
+            .map_err(|e| KeystoreError::RngFailure(e.to_string()))?;
+        os_vault
+            .put_kek(&self.canonical_db_id, &slot1_kek)
+            .map_err(|e| KeystoreError::OsVault(e.to_string()))?;
+        let new_slot = seal_slot(
+            &self.canonical_db_id,
+            SlotKind::Slot1OsVault,
+            &slot1_kek,
+            random_nonce_24()?,
+            bundle,
+            None,
+        )?;
+        if let Some(existing) = self
+            .slots
+            .iter_mut()
+            .find(|s| s.slot_kind == SlotKind::Slot1OsVault)
+        {
+            *existing = new_slot;
+            Ok(())
+        } else {
+            self.slots.push(new_slot);
+            Ok(())
         }
     }
 

@@ -1167,6 +1167,108 @@ async fn encrypted_vacuum_backup_excludes_retention_keyring_and_blocks_zip_slip(
             .contains("BACKUP_CAS_BLOB_MISSING_OR_CORRUPT")
     );
 
+    // Negative 3 (Major 5): Unlisted archive entry absent from backup-manifest.jcs.json MUST fail
+    // BEFORE touching target_dir.
+    let smuggled_archive = dir.join("smuggled.aifina-backup");
+    {
+        let src_f = File::open(&archive_path).map_err(|e| e.to_string())?;
+        let mut src_z = ZipArchive::new(src_f).map_err(|e| e.to_string())?;
+        let dst_f = File::create(&smuggled_archive).map_err(|e| e.to_string())?;
+        let mut dst_z = ZipWriter::new(dst_f);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for i in 0..src_z.len() {
+            let mut e = src_z.by_index(i).map_err(|er| er.to_string())?;
+            let name = e.name().map_err(|er| er.to_string())?.into_owned();
+            let mut data = Vec::new();
+            e.read_to_end(&mut data).map_err(|er| er.to_string())?;
+            dst_z.start_file(&name, opts).map_err(|er| er.to_string())?;
+            dst_z.write_all(&data).map_err(|er| er.to_string())?;
+        }
+        dst_z
+            .start_file("smuggled_extra.txt", opts)
+            .map_err(|er| er.to_string())?;
+        dst_z
+            .write_all(b"unlisted-payload")
+            .map_err(|er| er.to_string())?;
+        dst_z.finish().map_err(|e| e.to_string())?;
+    }
+    let smuggled_target = dir.join("smuggled_out");
+    let smuggled_err = restore_and_verify_backup(&smuggled_archive, &smuggled_target, &dek)
+        .err()
+        .ok_or_else(|| "expected ManifestInvalid on unlisted archive entry".to_owned())?;
+    assert!(matches!(smuggled_err, BackupError::ManifestInvalid(_)));
+    assert!(
+        !smuggled_target.exists(),
+        "smuggled archive must not create or write into target_dir"
+    );
+
+    // Negative 4 (Major 5): Failed restore (wrong DEK) MUST NOT overwrite or truncate an existing
+    // working database in target_dir!
+    let live_target = dir.join("existing_working_dir");
+    fs::create_dir_all(&live_target).map_err(|e| e.to_string())?;
+    let sentinel_db = live_target.join("db.aifina");
+    let sentinel_ks = live_target.join("db.aifina.keystore");
+    fs::write(&sentinel_db, b"WORKING_LIVE_DB_SENTINEL_BYTES").map_err(|e| e.to_string())?;
+    fs::write(&sentinel_ks, b"WORKING_LIVE_KS_SENTINEL_BYTES").map_err(|e| e.to_string())?;
+
+    let wrong_dek = fixed_dek(0xFE);
+    let wrong_dek_err = restore_and_verify_backup(&archive_path, &live_target, &wrong_dek)
+        .err()
+        .ok_or_else(|| "expected QuickCheckFailed on wrong backup DEK".to_owned())?;
+    assert!(matches!(wrong_dek_err, BackupError::QuickCheckFailed(_)));
+    assert_eq!(
+        fs::read(&sentinel_db).map_err(|e| e.to_string())?,
+        b"WORKING_LIVE_DB_SENTINEL_BYTES",
+        "failed restore MUST NOT overwrite existing working db.aifina"
+    );
+    assert_eq!(
+        fs::read(&sentinel_ks).map_err(|e| e.to_string())?,
+        b"WORKING_LIVE_KS_SENTINEL_BYTES",
+        "failed restore MUST NOT overwrite existing working db.aifina.keystore"
+    );
+
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn linux_os_secret_store_inside_tokio_multi_thread_does_not_panic() -> Result<(), String> {
+    let started = Instant::now();
+    let store = NativeOsSecretStore::new();
+    let res = store.get_kek("org_01J_tokio_mt_non_panic_probe");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed.as_millis() <= 2_500,
+        "Linux OS vault probe inside Tokio multi-thread exceeded timeout: {elapsed:?}"
+    );
+    assert!(
+        matches!(
+            res,
+            Err(OsSecretError::OsVaultUnavailable(_) | OsSecretError::NotFound(_))
+        ),
+        "expected OsVaultUnavailable or NotFound without panic, got {res:?}"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "current_thread")]
+async fn linux_os_secret_store_inside_tokio_current_thread_does_not_panic() -> Result<(), String> {
+    let started = Instant::now();
+    let store = NativeOsSecretStore::new();
+    let res = store.get_kek("org_01J_tokio_ct_non_panic_probe");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed.as_millis() <= 2_500,
+        "Linux OS vault probe inside Tokio current-thread exceeded timeout: {elapsed:?}"
+    );
+    assert!(
+        matches!(
+            res,
+            Err(OsSecretError::OsVaultUnavailable(_) | OsSecretError::NotFound(_))
+        ),
+        "expected OsVaultUnavailable or NotFound without panic, got {res:?}"
+    );
     Ok(())
 }

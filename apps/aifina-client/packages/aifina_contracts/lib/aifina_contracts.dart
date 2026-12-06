@@ -4,6 +4,49 @@ library;
 final RegExp _canonicalMinorRe = RegExp(r'^(?:0|-?[1-9][0-9]{0,18})$');
 final RegExp _iso4217Re = RegExp(r'^[A-Z]{3}$');
 
+const Set<String> _iso4217ZeroDecimalCurrencies = <String>{
+  'BIF',
+  'CLP',
+  'DJF',
+  'GNF',
+  'ISK',
+  'JPY',
+  'KMF',
+  'KRW',
+  'PYG',
+  'RWF',
+  'UGX',
+  'UYI',
+  'VND',
+  'VUV',
+  'XAF',
+  'XOF',
+  'XPF',
+};
+
+const Set<String> _iso4217ThreeDecimalCurrencies = <String>{
+  'BHD',
+  'IQD',
+  'JOD',
+  'KWD',
+  'LYD',
+  'OMR',
+  'TND',
+};
+
+const Set<String> _iso4217FourDecimalCurrencies = <String>{
+  'CLF',
+  'UYW',
+};
+
+/// Returns the ISO 4217 minor-unit decimal exponent for a 3-letter currency code (`0`, `2`, `3`, or `4`).
+int iso4217MinorDigits(String currency) {
+  if (_iso4217ZeroDecimalCurrencies.contains(currency)) return 0;
+  if (_iso4217ThreeDecimalCurrencies.contains(currency)) return 3;
+  if (_iso4217FourDecimalCurrencies.contains(currency)) return 4;
+  return 2;
+}
+
 /// Immutable ISO 4217 monetary DTO with zero `double` usage.
 ///
 /// Canonical wire format: `{"minor":"1250050","currency":"RUB"}`.
@@ -54,14 +97,31 @@ final class MoneyDto {
         'currency': currency,
       };
 
-  /// Formats ISO 4217 money (2 decimal places) strictly using integer/string arithmetic (0 `double`).
+  /// Formats ISO 4217 money using the currency's exact minor-unit exponent (`0`/`2`/`3`/`4`)
+  /// strictly via integer/string arithmetic (0 `double`).
   String formatDisplay({String thousandsSep = '\u00A0', String decSep = ','}) {
     final bool negative = minorInt64 < 0;
     final String digits = negative ? minorString.substring(1) : minorString;
-    final String padded = digits.padLeft(3, '0');
-    final String frac = padded.substring(padded.length - 2);
-    final String whole = padded.substring(0, padded.length - 2);
+    final int scale = iso4217MinorDigits(currency);
     final StringBuffer out = StringBuffer(negative ? '−' : '');
+
+    if (scale == 0) {
+      for (int i = 0; i < digits.length; i++) {
+        final int remaining = digits.length - i;
+        if (i > 0 && remaining % 3 == 0) {
+          out.write(thousandsSep);
+        }
+        out.write(digits[i]);
+      }
+      out
+        ..write(' ')
+        ..write(currency);
+      return out.toString();
+    }
+
+    final String padded = digits.padLeft(scale + 1, '0');
+    final String frac = padded.substring(padded.length - scale);
+    final String whole = padded.substring(0, padded.length - scale);
     for (int i = 0; i < whole.length; i++) {
       final int remaining = whole.length - i;
       if (i > 0 && remaining % 3 == 0) {

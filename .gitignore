@@ -4,3 +4,4 @@ plans/
 .dart_tool/
 build/
 node_modules/
+apps/aifina-web/dist/

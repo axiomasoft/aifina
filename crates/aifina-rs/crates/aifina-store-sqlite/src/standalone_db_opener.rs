@@ -291,6 +291,7 @@ pub struct SqliteLifecycleHost {
     db_path: PathBuf,
     sync_profile: SyncProfile,
     device_profile: DeviceProfile,
+    read_only_mode: bool,
     shutting_down: AtomicBool,
     open_connections: AtomicUsize,
     root_cancel: CancellationToken,
@@ -310,15 +311,19 @@ impl SqliteLifecycleHost {
         reader_count: usize,
     ) -> Result<Self, SqliteOpenError> {
         let db_path = db_path.into();
+        let existed_before = db_path.exists();
         let (writer_conn, lock_guard) =
             open_hardened_connection(&db_path, dek, false, sync_profile, device_profile)?;
 
-        // Ensure the database file is materialized on disk before opening read-only connections.
-        writer_conn
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS _aifina_bootstrap (id INTEGER PRIMARY KEY) STRICT;",
-            )
-            .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
+        // Materialize a brand-new database file on disk before opening read-only connections;
+        // never issue DDL writes when opening an already-existing database.
+        if !existed_before {
+            writer_conn
+                .execute_batch(
+                    "CREATE TABLE IF NOT EXISTS _aifina_bootstrap (id INTEGER PRIMARY KEY) STRICT;",
+                )
+                .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
+        }
 
         let mut reader_conns = Vec::with_capacity(reader_count);
         for _ in 0..reader_count {
@@ -332,6 +337,7 @@ impl SqliteLifecycleHost {
             db_path,
             sync_profile,
             device_profile,
+            read_only_mode: false,
             shutting_down: AtomicBool::new(false),
             open_connections: AtomicUsize::new(open_total),
             root_cancel: CancellationToken::new(),
@@ -339,6 +345,44 @@ impl SqliteLifecycleHost {
             writer: Arc::new(Mutex::new(Some((writer_conn, lock_guard)))),
             readers: Arc::new(Mutex::new(reader_conns)),
         })
+    }
+
+    /// Opens an existing encrypted database strictly in read-only mode (e.g. `CLONED_INSTANCE_READ_ONLY`)
+    /// with zero writer connections and zero write transactions.
+    pub fn open_read_only(
+        db_path: impl Into<PathBuf>,
+        dek: &Zeroizing<[u8; 32]>,
+        sync_profile: SyncProfile,
+        device_profile: DeviceProfile,
+        reader_count: usize,
+    ) -> Result<Self, SqliteOpenError> {
+        let db_path = db_path.into();
+        let count = reader_count.max(1);
+        let mut reader_conns = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (rc, _) =
+                open_hardened_connection(&db_path, dek, true, sync_profile, device_profile)?;
+            reader_conns.push(rc);
+        }
+        let open_total = reader_conns.len();
+        Ok(Self {
+            db_path,
+            sync_profile,
+            device_profile,
+            read_only_mode: true,
+            shutting_down: AtomicBool::new(false),
+            open_connections: AtomicUsize::new(open_total),
+            root_cancel: CancellationToken::new(),
+            lifecycle: Mutex::new(()),
+            writer: Arc::new(Mutex::new(None)),
+            readers: Arc::new(Mutex::new(reader_conns)),
+        })
+    }
+
+    /// Returns whether this host was opened strictly in read-only mode.
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        self.read_only_mode
     }
 
     /// Returns the managed database path.
@@ -517,6 +561,38 @@ impl SqliteLifecycleHost {
         let _lc = self.lifecycle.lock().await;
         if self.root_cancel.is_cancelled() {
             return Err(SqliteOpenError::Unavailable);
+        }
+        if self.read_only_mode {
+            if !self.readers.lock().await.is_empty() {
+                self.shutting_down.store(false, Ordering::Release);
+                return Ok(());
+            }
+            let db_path = self.db_path.clone();
+            let dek_copy = Zeroizing::new(**dek);
+            let sync_profile = self.sync_profile;
+            let device_profile = self.device_profile;
+            let count = reader_count.max(1);
+            let reader_conns = tokio::task::spawn_blocking(move || {
+                let mut readers = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let (rc, _) = open_hardened_connection(
+                        &db_path,
+                        &dek_copy,
+                        true,
+                        sync_profile,
+                        device_profile,
+                    )?;
+                    readers.push(rc);
+                }
+                Ok::<_, SqliteOpenError>(readers)
+            })
+            .await
+            .map_err(|e| SqliteOpenError::Backend(e.to_string()))??;
+            let added = reader_conns.len();
+            *self.readers.lock().await = reader_conns;
+            self.open_connections.fetch_add(added, Ordering::AcqRel);
+            self.shutting_down.store(false, Ordering::Release);
+            return Ok(());
         }
         if self.writer.lock().await.is_some() {
             self.shutting_down.store(false, Ordering::Release);

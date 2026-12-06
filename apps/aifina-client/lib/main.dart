@@ -1,0 +1,220 @@
+/// Production Flutter Native Desktop & Mobile entrypoint (`apps/aifina-client/lib/main.dart`).
+///
+/// Strictly thin UI shell (`0%` business logic, `0%` direct SQLite/PG, `0%` Flutter Web,
+/// `0` hardcoded passwords): initializes `AifinaRustLib` (`flutter_rust_bridge` v2 C-ABI) in
+/// offline mode or `HttpWsTransport` in cloud mode, attaches `AifinaLifecycleCoordinator` for
+/// deterministic WAL `TRUNCATE` shutdown and Mobile `0xdead10cc` guards, and mounts `AifinaApp`.
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:aifina_ui/aifina_ui.dart';
+import 'package:flutter/widgets.dart';
+
+import 'main_desktop.dart';
+import 'src/transport/aifina_transport.dart';
+
+/// Runtime launch configuration parsed from CLI args or environment variables.
+final class AifinaLaunchConfig {
+  const AifinaLaunchConfig({
+    this.cloudServerUri,
+    this.appDataDir,
+    this.authoritySealDir,
+    this.orgId = 'org_01J9Z8K4M2N6P8Q0R2S4T6V8W0',
+    this.osVaultMode = 'native',
+    this.nativeLibraryPath,
+    this.initialSchemaId = 'ledger.manual_memo',
+  });
+
+  final Uri? cloudServerUri;
+  final String? appDataDir;
+  final String? authoritySealDir;
+  final String orgId;
+  final String osVaultMode;
+  final String? nativeLibraryPath;
+  final String initialSchemaId;
+
+  bool get isCloudMode => cloudServerUri != null;
+
+  factory AifinaLaunchConfig.fromArgsAndEnv(List<String> args) {
+    String? readFlag(String name) {
+      final String prefix = '--$name=';
+      for (int i = 0; i < args.length; i++) {
+        if (args[i].startsWith(prefix)) {
+          return args[i].substring(prefix.length);
+        }
+        if (args[i] == '--$name' && i + 1 < args.length) {
+          return args[i + 1];
+        }
+      }
+      return null;
+    }
+
+    final String? serverUrl =
+        readFlag('server-url') ?? Platform.environment['AIFINA_SERVER_URL'];
+    final String? dataDir = readFlag('data-dir') ?? Platform.environment['AIFINA_DATA_DIR'];
+    final String? sealDir = readFlag('seal-dir') ?? Platform.environment['AIFINA_SEAL_DIR'];
+    final String orgId = readFlag('org-id') ??
+        Platform.environment['AIFINA_ORG_ID'] ??
+        'org_01J9Z8K4M2N6P8Q0R2S4T6V8W0';
+    final String? nativeLib =
+        readFlag('native-lib') ?? Platform.environment['AIFINA_NATIVE_BRIDGE_LIB'];
+    final String vaultMode =
+        readFlag('os-vault-mode') ?? Platform.environment['AIFINA_OS_VAULT_MODE'] ?? 'native';
+
+    return AifinaLaunchConfig(
+      cloudServerUri: serverUrl != null && serverUrl.isNotEmpty ? Uri.parse(serverUrl) : null,
+      appDataDir: dataDir,
+      authoritySealDir: sealDir,
+      orgId: orgId,
+      osVaultMode: vaultMode,
+      nativeLibraryPath: nativeLib,
+    );
+  }
+
+  String resolveAppDataDir() {
+    if (appDataDir != null && appDataDir!.isNotEmpty) return appDataDir!;
+    final String home = Platform.environment['LOCALAPPDATA'] ??
+        Platform.environment['XDG_DATA_HOME'] ??
+        Platform.environment['HOME'] ??
+        Directory.systemTemp.path;
+    return '$home${Platform.pathSeparator}aifina${Platform.pathSeparator}data';
+  }
+
+  String resolveAuthoritySealDir() {
+    if (authoritySealDir != null && authoritySealDir!.isNotEmpty) return authoritySealDir!;
+    final String home = Platform.environment['LOCALAPPDATA'] ??
+        Platform.environment['XDG_STATE_HOME'] ??
+        Platform.environment['HOME'] ??
+        Directory.systemTemp.path;
+    return '$home${Platform.pathSeparator}aifina${Platform.pathSeparator}authority_anchor';
+  }
+}
+
+/// Bootstrapped client session returned by [`bootstrapAifinaClient`].
+final class BootstrappedAifinaClient {
+  const BootstrappedAifinaClient({
+    this.transport,
+    this.lifecycle,
+    this.initialSchema,
+    this.writeMode,
+    this.unlockProblem,
+  });
+
+  final AifinaTransport? transport;
+  final AifinaLifecycleCoordinator? lifecycle;
+  final UiSchemaV2? initialSchema;
+  final String? writeMode;
+  final ProblemDetails? unlockProblem;
+}
+
+/// Initializes native `AifinaRustLib` (offline) or `HttpWsTransport` (cloud), opens an existing
+/// standalone encrypted database via `credential` (never creating a keystore with a hardcoded
+/// password), attaches `AifinaLifecycleCoordinator`, and loads the initial `UiSchemaV2`.
+Future<BootstrappedAifinaClient> bootstrapAifinaClient(
+  AifinaLaunchConfig config, {
+  KeystoreUnlockCredential credential = const OsVaultUnlockCredential(),
+}) async {
+  if (config.isCloudMode) {
+    final HttpWsTransport transport = HttpWsTransport(baseUri: config.cloudServerUri!);
+    final AifinaLifecycleCoordinator lifecycle = AifinaLifecycleCoordinator(transport);
+    await lifecycle.attach();
+    try {
+      final UiSchemaV2 schema = await transport.fetchUiSchemaV2(config.initialSchemaId);
+      return BootstrappedAifinaClient(
+        transport: transport,
+        lifecycle: lifecycle,
+        initialSchema: schema,
+        writeMode: 'CLOUD',
+      );
+    } on ProblemDetails catch (problem) {
+      return BootstrappedAifinaClient(
+        transport: transport,
+        lifecycle: lifecycle,
+        writeMode: 'CLOUD',
+        unlockProblem: problem,
+      );
+    }
+  }
+
+  await AifinaRustLib.init(libraryPath: config.nativeLibraryPath);
+  try {
+    final ({FrbNativeRustBridgeInvoker invoker, String writeMode}) opened =
+        await FrbNativeRustBridgeInvoker.openLocalCore(
+      appDataDir: config.resolveAppDataDir(),
+      orgId: config.orgId,
+      credential: credential,
+      authoritySealDir: config.resolveAuthoritySealDir(),
+      osVaultMode: config.osVaultMode,
+    );
+    final FrbNativeTransport transport = FrbNativeTransport(opened.invoker);
+    final AifinaLifecycleCoordinator lifecycle = AifinaLifecycleCoordinator(transport);
+    await lifecycle.attach();
+    final UiSchemaV2 schema = await transport.fetchUiSchemaV2(config.initialSchemaId);
+    return BootstrappedAifinaClient(
+      transport: transport,
+      lifecycle: lifecycle,
+      initialSchema: schema,
+      writeMode: opened.writeMode,
+    );
+  } on ProblemDetails catch (problem) {
+    // Keystore not initialized (404) or OS vault unavailable (503) -> surface explicit setup/unlock
+    // prompt in the UI without ever falling back to a hardcoded password.
+    return BootstrappedAifinaClient(unlockProblem: problem);
+  }
+}
+
+/// Thin Flutter Native root widget mounting [`ManagedFormShellView`] or unlock/setup prompt.
+final class AifinaApp extends StatefulWidget {
+  const AifinaApp({
+    required this.session,
+    this.previewAmount,
+    super.key,
+  });
+
+  final BootstrappedAifinaClient session;
+  final MoneyDto? previewAmount;
+
+  @override
+  State<AifinaApp> createState() => _AifinaAppState();
+}
+
+final class _AifinaAppState extends State<AifinaApp> {
+  @override
+  void dispose() {
+    widget.session.lifecycle?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final UiSchemaV2? schema = widget.session.initialSchema;
+    if (schema != null) {
+      return ManagedFormShellView(
+        schema: schema,
+        previewAmount: widget.previewAmount,
+      );
+    }
+    final ProblemDetails? err = widget.session.unlockProblem;
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Text('AiFina 2.0 Standalone Shell'),
+          Text(err?.title ?? 'Unlock Required'),
+          if (err?.hint != null) Text(err!.hint!),
+        ],
+      ),
+    );
+  }
+}
+
+/// Flutter Native Desktop & Mobile entrypoint.
+Future<void> main(List<String> args) async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final AifinaLaunchConfig config = AifinaLaunchConfig.fromArgsAndEnv(args);
+  final BootstrappedAifinaClient session = await bootstrapAifinaClient(config);
+  runApp(AifinaApp(session: session));
+}

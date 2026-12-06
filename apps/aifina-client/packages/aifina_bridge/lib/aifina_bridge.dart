@@ -1,9 +1,20 @@
-/// Native C-ABI `flutter_rust_bridge` v2.13 invoker contract for offline Desktop & Mobile.
+/// Native C-ABI `flutter_rust_bridge` v2.13 invoker contract and production FFI binding
+/// (`AifinaRustLib` + `FrbNativeRustBridgeInvoker`) for offline Desktop & Mobile.
 library;
 
 import 'dart:typed_data';
 
 import 'package:aifina_contracts/aifina_contracts.dart';
+
+export 'src/rust/aifina_rust_lib.dart'
+    show
+        AifinaRustLib,
+        FrbNativeRustBridgeInvoker,
+        InitializedNativeCoreResult,
+        KeystoreUnlockCredential,
+        MasterPasswordUnlockCredential,
+        OsVaultUnlockCredential,
+        RecoveryMnemonicUnlockCredential;
 
 /// Exception representing a Rust panic cleanly contained by `CatchUnwindWithBacktrace` (`panic = "unwind"`).
 final class RustPanicContainedException implements Exception {

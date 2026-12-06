@@ -44,7 +44,48 @@ export function parsePrefixedUlid(raw: unknown): PrefixedUlid {
   return raw as PrefixedUlid;
 }
 
-/** Exact ISO 4217 formatting via BigInt — preserves values > 2^53 (`9007199254740993`) losslessly. */
+const ISO_4217_ZERO_DECIMALS: ReadonlySet<string> = new Set([
+  'BIF',
+  'CLP',
+  'DJF',
+  'GNF',
+  'ISK',
+  'JPY',
+  'KMF',
+  'KRW',
+  'PYG',
+  'RWF',
+  'UGX',
+  'UYI',
+  'VND',
+  'VUV',
+  'XAF',
+  'XOF',
+  'XPF',
+]);
+
+const ISO_4217_THREE_DECIMALS: ReadonlySet<string> = new Set([
+  'BHD',
+  'IQD',
+  'JOD',
+  'KWD',
+  'LYD',
+  'OMR',
+  'TND',
+]);
+
+const ISO_4217_FOUR_DECIMALS: ReadonlySet<string> = new Set(['CLF', 'UYW']);
+
+/** Returns the exact ISO 4217 minor-unit exponent (`0`, `2`, `3`, or `4`) for a currency code. */
+export function iso4217MinorDigits(currency: CurrencyCode): 0 | 2 | 3 | 4 {
+  if (ISO_4217_ZERO_DECIMALS.has(currency)) return 0;
+  if (ISO_4217_THREE_DECIMALS.has(currency)) return 3;
+  if (ISO_4217_FOUR_DECIMALS.has(currency)) return 4;
+  return 2;
+}
+
+/** Exact ISO 4217 formatting via BigInt — preserves values > 2^53 (`9007199254740993`) losslessly
+ *  and honors exact per-currency minor-unit exponents (`0` for JPY/KRW, `2` for RUB/USD, `3` for KWD, `4` for CLF). */
 export function formatMoneyDto(
   m: MoneyDto,
   thousandsSep = '\u00A0',
@@ -52,9 +93,15 @@ export function formatMoneyDto(
 ): string {
   const n = BigInt(m.minor);
   const neg = n < 0n;
-  const digits = (neg ? -n : n).toString().padStart(3, '0');
-  const frac = digits.slice(-2);
-  const whole = digits.slice(0, -2).replace(/\B(?=(\d{3})+(?!\d))/g, thousandsSep);
+  const rawDigits = (neg ? -n : n).toString();
+  const scale = iso4217MinorDigits(m.currency);
+  if (scale === 0) {
+    const whole = rawDigits.replace(/\B(?=(\d{3})+(?!\d))/g, thousandsSep);
+    return `${neg ? '−' : ''}${whole} ${m.currency}`;
+  }
+  const digits = rawDigits.padStart(scale + 1, '0');
+  const frac = digits.slice(-scale);
+  const whole = digits.slice(0, -scale).replace(/\B(?=(\d{3})+(?!\d))/g, thousandsSep);
   return `${neg ? '−' : ''}${whole}${decSep}${frac} ${m.currency}`;
 }
 
