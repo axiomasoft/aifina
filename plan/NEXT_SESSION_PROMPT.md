@@ -21,7 +21,7 @@
    - `plan/EXECUTION-ROSTER-AND-ORCHESTRATOR-PROMPT.md` (§1, §3, §4 + нужная строка текущей карточки из §2);
    - вывод `python3 plan/supervisor.py preflight`.
 3. **Короткий контракт возврата от каждого субагента:** каждый воркер пишет подробный отчёт в файл `$AIFINA_SUPERVISOR_STATE_DIR/logs/<TASK>-<stage>-r<N>.md` и возвращает тебе **строго <= 8 строк**:
-   `STATUS | CANDIDATE_SHA | GATE_EXIT | BLOCKERS | MAJORS | REPORT_PATH | NEXT`.
+   `STATUS | CANDIDATE_SHA | GATE_EXIT | BLOCKERS | MAJORS | WRITE_SET_EXPANSION | REPORT_PATH | NEXT`.
 4. **Минимализм в чате пользователя (СТРОГО 1–3 строки на событие, 0 простыней и 0 пересказов кода):**
    - Старт: `▶ [P1.5] START · exec=neon-high · rev=astra-med · base=<sha7>`
    - Финиш: `✓ [P1.5] DONE · R1 APPROVED · sha=<sha7> · next=P1.6`
@@ -36,6 +36,7 @@
 2. **Stage 1 — Executor (модель строго из §2 ростера: `56` Hydrogen / `22` Neon High, `0` Carbon и `0` Neon XHigh в Stage 1):**
    - Отдельный `git worktree` от принятого `BASE_SHA`.
    - **Щедрый бюджет времени без спешки:** `5400s` (90 мин) на обычные/крупные карточки и `7200s` (120 мин) на `P1.5`, `P1.6`, `P7.3`, `P8.7`, `P12.5`, `P12.6`. **Пульсовый watchdog:** пока жив дочерний процесс (`cargo`/`flutter`/`npm`/`postgres`) или растёт лог/diff — НЕ прерывать! Рестарт только после `900s` полного простоя с сохранением того же `worktree` и коротким промптом «продолжи с `git status`».
+   - **Эластичные границы записи (`Elastic Locked Write Set` — 0 остановок на люфте!):** `§2 Locked Write Set` — это рабочий ориентир, а не хрупкая стена. Исполнителю **разрешено автоматически расширять границы записи внутри `/home/vostrikov/projects/aifina`** (соседние крейты/файлы/роуты/манифесты/тесты, нужные для реальной сборки, сквозной интеграции или закрытия замечаний) — без падения и остановки, просто с перечислением добавленных путей и 1-строчной причины в `WRITE_SET_EXPANSION`; супервизор автоматически одобряет и фиксирует расширение в `changed_files.json` до ревью, а ревьюеру запрещено ставить `Blocker`/`Major` за формальный выход за `§2`. Жёсткий `D6-2` остаётся ТОЛЬКО на `Forbidden` (выход за пределы репозитория, мутация замороженного корпуса `vectors/**`/`golden-vectors/**`, ослабление `aifina-ci`/`ci_canary_fixtures` в чужой карточке).
    - **Обязательная директива исполнителю:** прочитай все чертежи `materials/<TASK>/` и релевантные `specs/v2/01..08`; НЕ торопись и НЕ сокращай тесты `§4`; перед сдачей `CANDIDATE_SHA` доведи до `EXIT 0` весь предбандловый гейт (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `flutter analyze --fatal-infos --fatal-warnings && flutter test` при правках `apps/aifina-client`, `npx tsc --noEmit && npm test` при правках `apps/aifina-web`) и весь `§5`.
 3. **Stage 2 — Independent Reviewer (свежий `:ro` `bwrap` без `.git`, модель из §2, `executor != reviewer`):**
    - `Round 1`: полный review по `§6` с учётом `00-ARCHITECTURE-OVERRIDE.md` и `Stage 0 Brief`.
