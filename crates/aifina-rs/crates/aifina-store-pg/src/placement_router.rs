@@ -5,15 +5,23 @@
 //! [`WorkerPool`] registry, and atomic PG `cmd_receipt` + `sys_outbox` TX1/TX2 helpers.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use aifina_core::TenantCtx;
 use aifina_ports::{BoxFuture, OutboxEvent};
 use ed25519_dalek::VerifyingKey;
 use sqlx::pool::PoolConnection;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool, Postgres};
+use zeroize::Zeroizing;
 
 use crate::authority::{ExternalAuthorityAnchor, ExternalEffectGatewayPort};
+use crate::sqlite_pod_ops::{
+    claim_sqlite_cmd_receipt_tx1, complete_sqlite_atomic_write_tx2, probe_sqlite_cmd_receipt,
+    release_sqlite_cmd_receipt_lease,
+};
 use crate::sync::SyncChangelogDraft;
 
 use crate::control_plane::{CpPartnerClientGrantRow, PodTierKind, TenantPodRepo};
@@ -191,6 +199,13 @@ pub struct AuthorityDrContext {
     pub authority_pool: Option<PgPool>,
 }
 
+/// Optional predicate validating whether `(org_id, pod_id, placement_epoch)` has passed
+/// external-anchor boot admission verification before retrying a fenced write on a newly
+/// resolved pod.
+pub type BootVerifiedPredicate = Arc<dyn Fn(&str, &str, i64) -> bool + Send + Sync>;
+
+type SqlitePodTarget = (PathBuf, Option<Zeroizing<[u8; 32]>>);
+
 /// Placement router maintaining an L1 `OrgId -> PodRoute` hint cache, isolated [`WorkerPool`]s,
 /// privileged `aifina_migrator` pools, post-commit WAL LSN watermarks, and automatic Control Plane
 /// reload on `55000 AXIOMA_PLACEMENT_FENCED`.
@@ -198,10 +213,13 @@ pub struct PlacementRouter {
     cp_pool: Option<PgPool>,
     l1_routes: RwLock<HashMap<String, PodRoute>>,
     pod_pools: RwLock<HashMap<String, (PgPool, PgPool)>>,
+    sqlite_pods: RwLock<HashMap<String, SqlitePodTarget>>,
+    sqlite_fenced_write_rejections: AtomicU64,
     worker_pools: RwLock<HashMap<String, WorkerPool>>,
     migrator_pools: RwLock<HashMap<String, PgPool>>,
     watermarks: RwLock<HashMap<String, OrgWatermark>>,
     authority_dr: Mutex<Option<AuthorityDrContext>>,
+    boot_verified_predicate: RwLock<Option<BootVerifiedPredicate>>,
 }
 
 impl PlacementRouter {
@@ -212,10 +230,13 @@ impl PlacementRouter {
             cp_pool: Some(cp_pool),
             l1_routes: RwLock::new(HashMap::new()),
             pod_pools: RwLock::new(HashMap::new()),
+            sqlite_pods: RwLock::new(HashMap::new()),
+            sqlite_fenced_write_rejections: AtomicU64::new(0),
             worker_pools: RwLock::new(HashMap::new()),
             migrator_pools: RwLock::new(HashMap::new()),
             watermarks: RwLock::new(HashMap::new()),
             authority_dr: Mutex::new(None),
+            boot_verified_predicate: RwLock::new(None),
         }
     }
 
@@ -226,10 +247,59 @@ impl PlacementRouter {
             cp_pool: None,
             l1_routes: RwLock::new(HashMap::new()),
             pod_pools: RwLock::new(HashMap::new()),
+            sqlite_pods: RwLock::new(HashMap::new()),
+            sqlite_fenced_write_rejections: AtomicU64::new(0),
             worker_pools: RwLock::new(HashMap::new()),
             migrator_pools: RwLock::new(HashMap::new()),
             watermarks: RwLock::new(HashMap::new()),
             authority_dr: Mutex::new(None),
+            boot_verified_predicate: RwLock::new(None),
+        }
+    }
+
+    /// Registers a standalone/on-prem encrypted SQLite pod so live HTTP reads and fenced writes
+    /// execute directly against that SQLite database before/during `STANDALONE_TO_CLOUD` cutover.
+    pub fn register_sqlite_pod(
+        &self,
+        pod_id: &str,
+        db_path: PathBuf,
+        dek: Option<Zeroizing<[u8; 32]>>,
+    ) {
+        if let Ok(mut g) = self.sqlite_pods.write() {
+            g.insert(pod_id.to_owned(), (db_path, dek));
+        }
+    }
+
+    /// Returns the registered SQLite `(db_path, dek)` backend for `pod_id`, if any.
+    #[must_use]
+    pub fn sqlite_pod_for(&self, pod_id: &str) -> Option<(PathBuf, Option<Zeroizing<[u8; 32]>>)> {
+        self.sqlite_pods.read().ok().and_then(|g| {
+            g.get(pod_id)
+                .map(|(p, k)| (p.clone(), k.as_ref().map(|d| Zeroizing::new(**d))))
+        })
+    }
+
+    /// Returns the count of writes rejected directly by a standalone SQLite pod's fence trigger.
+    #[must_use]
+    pub fn sqlite_fenced_write_rejections(&self) -> u64 {
+        self.sqlite_fenced_write_rejections.load(Ordering::Relaxed)
+    }
+
+    /// Installs a predicate checked whenever a fenced write reloads a new `(org_id, pod_id, placement_epoch)`
+    /// route so writes NEVER execute on an unchecked destination pod without external-anchor verification.
+    pub fn set_boot_verified_predicate(&self, predicate: BootVerifiedPredicate) {
+        if let Ok(mut g) = self.boot_verified_predicate.write() {
+            *g = Some(predicate);
+        }
+    }
+
+    fn is_route_boot_verified(&self, org_id: &str, pod_id: &str, placement_epoch: i64) -> bool {
+        let Ok(g) = self.boot_verified_predicate.read() else {
+            return false;
+        };
+        match g.as_ref() {
+            Some(pred) => pred(org_id, pod_id, placement_epoch),
+            None => true,
         }
     }
 
@@ -517,13 +587,23 @@ impl PlacementRouter {
             )));
         }
 
-        let (rw_pool, ro_pool) = self
-            .get_or_connect_pod_pools(
+        let (rw_pool, ro_pool) = if self.sqlite_pod_for(&rec.pod_id).is_some() {
+            let placeholder_opts = PgConnectOptions::new().host("127.0.0.1").port(1);
+            let rw = PgPoolOptions::new()
+                .max_connections(1)
+                .connect_lazy_with(placeholder_opts.clone());
+            let ro = PgPoolOptions::new()
+                .max_connections(1)
+                .connect_lazy_with(placeholder_opts);
+            (rw, ro)
+        } else {
+            self.get_or_connect_pod_pools(
                 &rec.pod_id,
                 &rec.odyssey_rw_endpoint,
                 &rec.odyssey_ro_endpoint,
             )
-            .await?;
+            .await?
+        };
 
         let route = PodRoute {
             org_id: rec.org_id,
@@ -672,6 +752,16 @@ impl PlacementRouter {
                         },
                         Err(PgStoreError::PlacementFenced(_)) if attempt == 0 => {
                             route = self.invalidate_and_reload(org_id).await?;
+                            if !self.is_route_boot_verified(
+                                org_id,
+                                &route.pod_id,
+                                route.placement_epoch,
+                            ) {
+                                return Err(PgStoreError::PlacementFenced(format!(
+                                    "reloaded route ({org_id}, {}, epoch={}) requires fresh external-anchor verification",
+                                    route.pod_id, route.placement_epoch
+                                )));
+                            }
                             continue;
                         }
                         Err(err) => return Err(err),
@@ -679,6 +769,16 @@ impl PlacementRouter {
                     Err(PgStoreError::PlacementFenced(_)) if attempt == 0 => {
                         let _ = tx.rollback().await;
                         route = self.invalidate_and_reload(org_id).await?;
+                        if !self.is_route_boot_verified(
+                            org_id,
+                            &route.pod_id,
+                            route.placement_epoch,
+                        ) {
+                            return Err(PgStoreError::PlacementFenced(format!(
+                                "reloaded route ({org_id}, {}, epoch={}) requires fresh external-anchor verification",
+                                route.pod_id, route.placement_epoch
+                            )));
+                        }
                         continue;
                     }
                     Err(err) => {
@@ -688,6 +788,12 @@ impl PlacementRouter {
                 },
                 Err(PgStoreError::PlacementFenced(_)) if attempt == 0 => {
                     route = self.invalidate_and_reload(org_id).await?;
+                    if !self.is_route_boot_verified(org_id, &route.pod_id, route.placement_epoch) {
+                        return Err(PgStoreError::PlacementFenced(format!(
+                            "reloaded route ({org_id}, {}, epoch={}) requires fresh external-anchor verification",
+                            route.pod_id, route.placement_epoch
+                        )));
+                    }
                     continue;
                 }
                 Err(err) => return Err(err),
@@ -714,6 +820,9 @@ impl PlacementRouter {
         let Ok(route) = self.resolve(org_id).await else {
             return;
         };
+        if self.sqlite_pod_for(&route.pod_id).is_some() {
+            return;
+        }
         let Ok(prologue) = TenantPrologueCtx::from_verified_tenant_ctx(
             ctx,
             route.placement_epoch,
@@ -747,6 +856,16 @@ impl PlacementRouter {
     ) -> Result<Option<ClaimReceiptPg19Outcome>, PgStoreError> {
         let org_id = ctx.org_id.as_str();
         let route = self.resolve(org_id).await?;
+        if let Some((db_path, dek)) = self.sqlite_pod_for(&route.pod_id) {
+            return probe_sqlite_cmd_receipt(
+                db_path,
+                dek,
+                org_id.to_owned(),
+                idempotency_key.to_owned(),
+                payload_sha256.to_owned(),
+            )
+            .await;
+        }
         let prologue = TenantPrologueCtx::from_verified_tenant_ctx(
             ctx,
             route.placement_epoch,
@@ -813,6 +932,39 @@ impl PlacementRouter {
         lease_ttl_secs: i64,
     ) -> Result<IdempotentClaimOutcome, PgStoreError> {
         let org_id = ctx.org_id.as_str().to_owned();
+        let route = self.resolve(&org_id).await?;
+        if let Some((db_path, dek)) = self.sqlite_pod_for(&route.pod_id) {
+            match claim_sqlite_cmd_receipt_tx1(
+                db_path,
+                dek.as_ref(),
+                org_id.clone(),
+                command_type.to_owned(),
+                idempotency_key.to_owned(),
+                payload_sha256.to_owned(),
+                now_epoch_secs,
+                lease_ttl_secs,
+            )
+            .await
+            {
+                Ok(outcome) => return Ok(outcome),
+                Err(PgStoreError::PlacementFenced(reason)) => {
+                    self.sqlite_fenced_write_rejections
+                        .fetch_add(1, Ordering::Relaxed);
+                    let reloaded = self.invalidate_and_reload(&org_id).await?;
+                    if self.sqlite_pod_for(&reloaded.pod_id).is_some()
+                        || !self.is_route_boot_verified(
+                            &org_id,
+                            &reloaded.pod_id,
+                            reloaded.placement_epoch,
+                        )
+                    {
+                        return Err(PgStoreError::PlacementFenced(reason));
+                    }
+                    // CP already moved org to a verified PG target pod; fall through to PG TX1.
+                }
+                Err(err) => return Err(err),
+            }
+        }
         let cmd_t = command_type.to_owned();
         let key = idempotency_key.to_owned();
         let hash = payload_sha256.to_owned();
@@ -870,6 +1022,16 @@ impl PlacementRouter {
     ) -> Result<bool, PgStoreError> {
         let org_id = ctx.org_id.as_str();
         let route = self.resolve(org_id).await?;
+        if let Some((db_path, dek)) = self.sqlite_pod_for(&route.pod_id) {
+            return release_sqlite_cmd_receipt_lease(
+                db_path,
+                dek.as_ref(),
+                org_id.to_owned(),
+                idempotency_key.to_owned(),
+                lease_token.to_owned(),
+            )
+            .await;
+        }
         let _permit = if route.tier_kind == PodTierKind::SharedPod && !already_holds_shared_permit {
             Some(
                 admission
@@ -1032,6 +1194,39 @@ impl PlacementRouter {
             + 'static,
     {
         let org_id = ctx.org_id.as_str().to_owned();
+        let route = self.resolve(&org_id).await?;
+        if let Some((db_path, dek)) = self.sqlite_pod_for(&route.pod_id) {
+            match complete_sqlite_atomic_write_tx2(
+                db_path,
+                dek.as_ref(),
+                org_id.clone(),
+                idempotency_key.to_owned(),
+                lease_token.to_owned(),
+                status_code,
+                result_jcs.to_owned(),
+                outbox_event.clone(),
+            )
+            .await
+            {
+                Ok(receipt_id) => return Ok((receipt_id, "0/0".to_owned())),
+                Err(PgStoreError::PlacementFenced(reason)) => {
+                    self.sqlite_fenced_write_rejections
+                        .fetch_add(1, Ordering::Relaxed);
+                    let reloaded = self.invalidate_and_reload(&org_id).await?;
+                    if self.sqlite_pod_for(&reloaded.pod_id).is_some()
+                        || !self.is_route_boot_verified(
+                            &org_id,
+                            &reloaded.pod_id,
+                            reloaded.placement_epoch,
+                        )
+                    {
+                        return Err(PgStoreError::PlacementFenced(reason));
+                    }
+                    // CP already moved org to a verified PG target pod; fall through to PG TX2.
+                }
+                Err(err) => return Err(err),
+            }
+        }
         let key = idempotency_key.to_owned();
         let tok = lease_token.to_owned();
         let res_jcs = result_jcs.to_owned();

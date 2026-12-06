@@ -18,7 +18,7 @@ use crate::migration::snapshot_and_cdc_pg::{
 };
 use crate::migration::snapshot_and_cdc_sqlite::{
     ack_cdc_sqlite, apply_cdc_sqlite, enable_cdc_sqlite, export_snapshot_sqlite,
-    import_snapshot_sqlite, load_digest_state_sqlite, open_sqlite_migrator, poll_cdc_sqlite,
+    import_snapshot_sqlite, load_digest_state_sqlite, open_sqlite_migrator_ro, poll_cdc_sqlite,
     seed_digest_state_sqlite,
 };
 use crate::migration::table_io::{MIGRATION_TABLE_DAG, read_pg_table_canonical_rows, table_meta};
@@ -79,6 +79,16 @@ pub struct SnapshotPackage {
     pub tables: BTreeMap<String, Vec<Value>>,
     /// Precomputed two-phase ULID-bucket Merkle verifiers + XOR digests.
     pub verifiers: BTreeMap<String, TableMerkleVerifier>,
+}
+
+/// Crash-atomic persisted digest + baseline per-bucket Merkle state for one table.
+#[derive(Debug, Clone)]
+pub(crate) struct PersistedTableDigestState {
+    pub table_name: String,
+    pub row_count: usize,
+    pub xor_digest: [u8; 32],
+    pub dirty_buckets: Vec<String>,
+    pub bucket_digests: BTreeMap<String, [u8; 32]>,
 }
 
 /// Single CDC row fetched from either PostgreSQL or SQLite source.
@@ -158,14 +168,12 @@ pub async fn build_verifiers_from_endpoint(
             let dek_c = dek.as_ref().map(|k| Zeroizing::new(**k));
             let org = org_id.to_owned();
             tokio::task::spawn_blocking(move || {
-                let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
+                let conn = open_sqlite_migrator_ro(&path, dek_c.as_ref())?;
                 let mut out = BTreeMap::new();
                 for &tbl in MIGRATION_TABLE_DAG {
                     let rows =
                         aifina_store_sqlite::migration_cdc::read_sqlite_table_canonical_rows(
-                            &guarded.conn,
-                            &org,
-                            tbl,
+                            &conn, &org, tbl,
                         )
                         .map_err(PgStoreError::Backend)?;
                     out.insert(tbl.to_owned(), rows);
@@ -279,8 +287,9 @@ pub async fn import_snapshot_scoped(
     Ok(target_verifiers)
 }
 
-/// Loads crash-atomic durable target digest state (`row_count`, `xor_digest`, `dirty_buckets`)
-/// from `target`'s `sys_migration_digest_state` after a process restart/recovery.
+/// Loads crash-atomic durable target digest state (`row_count`, `xor_digest`, `dirty_buckets`,
+/// and persisted per-bucket Merkle `bucket_digests`) from `target`'s `sys_migration_digest_state`
+/// after a process restart/recovery so untouched populated buckets survive restart without drift.
 pub async fn sync_target_verifiers_from_durable_state(
     target: &MigrationEndpoint,
     tenant_id: &str,
@@ -298,13 +307,15 @@ pub async fn sync_target_verifiers_from_durable_state(
             load_digest_state_sqlite(db_path, dek.as_ref(), org_id, job_id).await?
         }
     };
-    for (tbl, cnt, xor_arr, dirty_list) in persisted {
+    for st in persisted {
+        let tbl = st.table_name;
         let entry = target_verifiers
             .entry(tbl.clone())
             .or_insert_with(|| TableMerkleVerifier::new(tbl.clone()));
-        entry.row_count = cnt;
-        entry.xor_digest = xor_arr;
-        for bk in dirty_list {
+        entry.row_count = st.row_count;
+        entry.xor_digest = st.xor_digest;
+        entry.bucket_digests = st.bucket_digests;
+        for bk in st.dirty_buckets {
             dirty_buckets.insert((tbl.clone(), bk));
         }
     }
@@ -376,8 +387,8 @@ pub async fn count_cdc_lag(
             let dek_c = dek.as_ref().map(|k| Zeroizing::new(**k));
             let org = org_id.to_owned();
             tokio::task::spawn_blocking(move || {
-                let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
-                aifina_store_sqlite::migration_cdc::count_sqlite_cdc_lag(&guarded.conn, &org)
+                let conn = open_sqlite_migrator_ro(&path, dek_c.as_ref())?;
+                aifina_store_sqlite::migration_cdc::count_sqlite_cdc_lag(&conn, &org)
                     .map_err(PgStoreError::Backend)
             })
             .await
@@ -525,11 +536,9 @@ pub async fn recompute_dirty_buckets(
                 let t = tbl.clone();
                 let b = bucket.clone();
                 tokio::task::spawn_blocking(move || {
-                    let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
+                    let conn = open_sqlite_migrator_ro(&path, dek_c.as_ref())?;
                     let all = aifina_store_sqlite::migration_cdc::read_sqlite_table_canonical_rows(
-                        &guarded.conn,
-                        &org,
-                        &t,
+                        &conn, &org, &t,
                     )
                     .map_err(PgStoreError::Backend)?;
                     Ok::<_, PgStoreError>(

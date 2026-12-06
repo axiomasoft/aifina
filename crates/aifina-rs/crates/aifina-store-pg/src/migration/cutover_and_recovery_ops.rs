@@ -15,7 +15,7 @@ use crate::migration::digest_verifier::{
 };
 use crate::migration::snapshot_and_cdc::{MigrationEndpoint, build_verifiers_from_endpoint};
 use crate::migration::snapshot_and_cdc_pg::migrator_ctx;
-use crate::migration::snapshot_and_cdc_sqlite::open_sqlite_migrator;
+use crate::migration::snapshot_and_cdc_sqlite::{open_sqlite_migrator, open_sqlite_migrator_ro};
 use crate::migration::table_io::MIGRATION_TABLE_DAG;
 use crate::pool_factory::PgStoreError;
 use crate::tenant_tx::{TenantTx, TenantTxPrologue};
@@ -306,10 +306,10 @@ async fn check_ledger_and_fk(
             let dek_c = dek.as_ref().map(|k| Zeroizing::new(**k));
             let org = org_id.to_owned();
             tokio::task::spawn_blocking(move || {
-                let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
-                aifina_store_sqlite::migration_cdc::verify_sqlite_foreign_keys(&guarded.conn)
+                let conn = open_sqlite_migrator_ro(&path, dek_c.as_ref())?;
+                aifina_store_sqlite::migration_cdc::verify_sqlite_foreign_keys(&conn)
                     .map_err(PgStoreError::CutoverAborted)?;
-                verify_ledger_balance_and_seals_sqlite(&guarded.conn, &org)
+                verify_ledger_balance_and_seals_sqlite(&conn, &org)
             })
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))?
@@ -379,10 +379,8 @@ async fn query_ep_scalar_i64(
             let dek_c = dek.as_ref().map(|k| Zeroizing::new(**k));
             let org = org_id.to_owned();
             tokio::task::spawn_blocking(move || {
-                let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
-                guarded
-                    .conn
-                    .query_row(sqlite_sql, rusqlite::params![&org], |r| r.get(0))
+                let conn = open_sqlite_migrator_ro(&path, dek_c.as_ref())?;
+                conn.query_row(sqlite_sql, rusqlite::params![&org], |r| r.get(0))
                     .map_err(|e| PgStoreError::Backend(e.to_string()))
             })
             .await

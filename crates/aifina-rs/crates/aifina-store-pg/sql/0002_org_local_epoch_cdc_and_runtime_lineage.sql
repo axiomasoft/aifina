@@ -51,17 +51,20 @@ CREATE TABLE IF NOT EXISTS public.sys_migration_cdc_receipt (
 );
 CALL axioma.install_paired_force_rls('public', 'sys_migration_cdc_receipt', 'org_id', NULL, NULL, FALSE, FALSE, FALSE);
 
--- 4. Crash-atomic target-side migration digest & dirty-bucket state (co-committed with CDC receipts)
+-- 4. Crash-atomic target-side migration digest, dirty-bucket & baseline bucket-digest state (co-committed with CDC receipts)
 CREATE TABLE IF NOT EXISTS public.sys_migration_digest_state (
-    org_id             TEXT COLLATE "C" NOT NULL,
-    job_id             TEXT COLLATE "C" NOT NULL,
-    table_name         TEXT COLLATE "C" NOT NULL,
-    row_count          BIGINT NOT NULL DEFAULT 0 CHECK (row_count >= 0),
-    xor_digest_hex     TEXT COLLATE "C" NOT NULL CHECK (xor_digest_hex ~ '^[0-9a-f]{64}$'),
-    dirty_buckets_json TEXT COLLATE "C" NOT NULL DEFAULT '[]' CHECK (dirty_buckets_json::jsonb IS NOT NULL),
-    updated_at_ms      BIGINT NOT NULL,
+    org_id              TEXT COLLATE "C" NOT NULL,
+    job_id              TEXT COLLATE "C" NOT NULL,
+    table_name          TEXT COLLATE "C" NOT NULL,
+    row_count           BIGINT NOT NULL DEFAULT 0 CHECK (row_count >= 0),
+    xor_digest_hex      TEXT COLLATE "C" NOT NULL CHECK (xor_digest_hex ~ '^[0-9a-f]{64}$'),
+    dirty_buckets_json  TEXT COLLATE "C" NOT NULL DEFAULT '[]' CHECK (dirty_buckets_json::jsonb IS NOT NULL),
+    bucket_digests_json TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK (bucket_digests_json::jsonb IS NOT NULL),
+    updated_at_ms       BIGINT NOT NULL,
     PRIMARY KEY (org_id, job_id, table_name)
 );
+ALTER TABLE public.sys_migration_digest_state
+    ADD COLUMN IF NOT EXISTS bucket_digests_json TEXT COLLATE "C" NOT NULL DEFAULT '{}';
 CALL axioma.install_paired_force_rls('public', 'sys_migration_digest_state', 'org_id', NULL, NULL, FALSE, FALSE, FALSE);
 
 -- 5. Runtime instance lineage & reconciliation state (origin_lineage_id immutable; clearance required to exit fence)
@@ -176,17 +179,49 @@ SECURITY DEFINER
 SET search_path = pg_catalog
 AS $$
 DECLARE
-    v_open BOOLEAN;
+    v_open   BOOLEAN;
+    v_fenced BOOLEAN;
+    v_org_id TEXT := CASE WHEN TG_OP = 'DELETE' THEN OLD.org_id ELSE NEW.org_id END;
 BEGIN
-    IF TG_OP = 'INSERT' OR (TG_OP = 'UPDATE' AND NEW.state IN ('QUEUED', 'DISPATCHING') AND OLD.state IS DISTINCT FROM NEW.state) THEN
-        PERFORM pg_advisory_xact_lock_shared(hashtextextended('org:' || NEW.org_id, 0));
-        SELECT effect_admission_open
-        INTO v_open
+    IF TG_OP = 'DELETE' THEN
+        PERFORM pg_advisory_xact_lock_shared(hashtextextended('org:' || v_org_id, 0));
+        SELECT effect_admission_open, write_fenced
+        INTO v_open, v_fenced
         FROM public.sys_org_local_epoch
-        WHERE org_id = NEW.org_id;
+        WHERE org_id = v_org_id;
 
-        IF NOT FOUND OR NOT v_open THEN
-            RAISE EXCEPTION 'AXIOMA_PLACEMENT_FENCED: external effect admission closed for org %', NEW.org_id
+        IF NOT FOUND OR v_fenced OR NOT v_open THEN
+            RAISE EXCEPTION 'AXIOMA_PLACEMENT_FENCED: external effect intent DELETE denied for fenced org %', v_org_id
+                USING ERRCODE = '55000';
+        END IF;
+        RETURN OLD;
+    END IF;
+
+    IF TG_OP = 'INSERT' THEN
+        PERFORM pg_advisory_xact_lock_shared(hashtextextended('org:' || v_org_id, 0));
+        SELECT effect_admission_open, write_fenced
+        INTO v_open, v_fenced
+        FROM public.sys_org_local_epoch
+        WHERE org_id = v_org_id;
+
+        IF NOT FOUND OR v_fenced OR NOT v_open THEN
+            RAISE EXCEPTION 'AXIOMA_PLACEMENT_FENCED: external effect admission closed for org %', v_org_id
+                USING ERRCODE = '55000';
+        END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+        PERFORM pg_advisory_xact_lock_shared(hashtextextended('org:' || v_org_id, 0));
+        SELECT effect_admission_open, write_fenced
+        INTO v_open, v_fenced
+        FROM public.sys_org_local_epoch
+        WHERE org_id = v_org_id;
+
+        IF NOT FOUND OR v_fenced THEN
+            RAISE EXCEPTION 'AXIOMA_PLACEMENT_FENCED: external effect intent UPDATE denied for fenced org %', v_org_id
+                USING ERRCODE = '55000';
+        END IF;
+        IF NOT (OLD.state IN ('QUEUED', 'DISPATCHING') AND NEW.state IN ('SENT_EXTERNAL_RECONCILED', 'QUARANTINED_AMBIGUOUS'))
+           AND NOT v_open THEN
+            RAISE EXCEPTION 'AXIOMA_PLACEMENT_FENCED: external effect admission closed for org %', v_org_id
                 USING ERRCODE = '55000';
         END IF;
     END IF;
@@ -200,7 +235,7 @@ GRANT EXECUTE ON FUNCTION axioma.fn_guard_effect_admission()
 
 DROP TRIGGER IF EXISTS trg_sys_external_effect_intent_admission ON public.sys_external_effect_intent;
 CREATE TRIGGER trg_sys_external_effect_intent_admission
-    BEFORE INSERT OR UPDATE ON public.sys_external_effect_intent
+    BEFORE INSERT OR UPDATE OR DELETE ON public.sys_external_effect_intent
     FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_effect_admission();
 
 -- 8. Ownership, parameter & least-privilege table grants (ordinary roles CANNOT mutate epoch/lineage tables!)

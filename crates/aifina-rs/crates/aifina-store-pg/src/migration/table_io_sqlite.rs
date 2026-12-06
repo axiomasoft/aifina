@@ -16,8 +16,14 @@ pub fn upsert_sqlite_row(
     row: &Value,
 ) -> Result<(), PgStoreError> {
     let meta = table_meta(table_name)?;
-    let col_names: Vec<&str> = meta.columns.iter().map(|c| c.name.as_str()).collect();
-    let placeholders: Vec<String> = (1..=meta.columns.len()).map(|i| format!("?{i}")).collect();
+    let mut col_names: Vec<&str> = meta.columns.iter().map(|c| c.name.as_str()).collect();
+    let mut placeholders: Vec<String> = (1..=meta.columns.len()).map(|i| format!("?{i}")).collect();
+    if meta.name == "core_organization" {
+        col_names.push("placement_epoch");
+        col_names.push("write_fence_state");
+        placeholders.push("1".to_owned());
+        placeholders.push("'DRAINING_FREEZE'".to_owned());
+    }
     let conflict_csv = meta.conflict_cols.join(", ");
 
     let on_conflict_clause = if meta.append_only_do_nothing {
@@ -115,11 +121,11 @@ pub fn fetch_sqlite_row_by_pk(
         .map(|c| c.name.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let mut clauses = vec!["org_id = ?1".to_owned()];
+    let mut clauses = vec![format!("{} = ?1", meta.org_col)];
     let mut bind_vals = vec![SqlValue::Text(org_id.to_owned())];
     let mut idx = 2usize;
     for pk_col in &meta.pk_cols {
-        if pk_col == "org_id" {
+        if pk_col == &meta.org_col {
             continue;
         }
         clauses.push(format!("{pk_col} = ?{idx}"));
@@ -182,11 +188,11 @@ pub fn delete_sqlite_row(
     pk: &Value,
 ) -> Result<(), PgStoreError> {
     let meta = table_meta(table_name)?;
-    let mut clauses = vec!["org_id = ?1".to_owned()];
+    let mut clauses = vec![format!("{} = ?1", meta.org_col)];
     let mut bind_vals = vec![SqlValue::Text(org_id.to_owned())];
     let mut idx = 2usize;
     for pk_col in &meta.pk_cols {
-        if pk_col == "org_id" {
+        if pk_col == &meta.org_col {
             continue;
         }
         clauses.push(format!("{pk_col} = ?{idx}"));

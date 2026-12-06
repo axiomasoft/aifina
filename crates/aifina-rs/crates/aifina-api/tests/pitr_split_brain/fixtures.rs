@@ -115,6 +115,10 @@ impl TestPg19 {
     pub(crate) fn dsn(&self, user: &str, pw: &str) -> String {
         format!("postgres://{user}:{pw}@127.0.0.1:{}/{}", self.port, self.db)
     }
+
+    pub(crate) fn dsn_for_db(&self, db: &str, user: &str, pw: &str) -> String {
+        format!("postgres://{user}:{pw}@127.0.0.1:{}/{db}", self.port)
+    }
 }
 
 impl Drop for TestPg19 {
@@ -169,6 +173,38 @@ pub(crate) async fn bootstrap_pg_authority(pg: &TestPg19) -> Result<PgPool, Stri
         .await
         .map_err(|e| e.to_string())?;
     Ok(su)
+}
+
+pub(crate) async fn bootstrap_pg_second_pod_db(
+    pg: &TestPg19,
+    su_main: &PgPool,
+    pod2_db: &str,
+) -> Result<PgPool, String> {
+    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {pod2_db};")))
+        .execute(su_main)
+        .await
+        .map_err(|e| e.to_string())?;
+    let su2 = connect_raw(&pg.dsn_for_db(pod2_db, "postgres", "aifina_pitr_su_pw"), 8).await?;
+    sqlx::raw_sql(AssertSqlSafe(CLUSTER_INIT_SQL.to_owned()))
+        .execute(&su2)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::raw_sql(AssertSqlSafe(PG19_8GUC_AND_PAIRED_RLS_DDL_SQL.to_owned()))
+        .execute(&su2)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::raw_sql(AssertSqlSafe(PG19_SDK_BASELINE_TABLES_RLS_SQL.to_owned()))
+        .execute(&su2)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::raw_sql(AssertSqlSafe(DATA_PLANE_IDEMPOTENCY_DDL_SQL.to_owned()))
+        .execute(&su2)
+        .await
+        .map_err(|e| e.to_string())?;
+    apply_data_plane_p23_migrations(&su2)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(su2)
 }
 
 #[derive(Default)]

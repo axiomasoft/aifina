@@ -61,17 +61,17 @@ pub fn validate_no_rate_limit_override_headers(
 }
 
 /// Resolves the organization route via `PlacementRouter` (when configured), returns the
-/// resolved `placement_epoch` (defaulting to `1` when no router is configured), and acquires
-/// a `PerOrgTokenBucket` shared-pod RAII permit when `tier_kind == SHARED_POD`.
-pub async fn admit_placement_with_epoch(
+/// resolved `(pod_id, placement_epoch)` (defaulting to `("", 1)` when no router is configured),
+/// and acquires a `PerOrgTokenBucket` shared-pod RAII permit when `tier_kind == SHARED_POD`.
+pub async fn admit_placement_with_route(
     state: &ApiState,
     headers: &HeaderMap,
     org_id: &str,
-) -> Result<(Option<OwnedSemaphorePermit>, i64), (ProblemDetails, Option<u64>)> {
+) -> Result<(Option<OwnedSemaphorePermit>, String, i64), (ProblemDetails, Option<u64>)> {
     let requested_wait = validate_no_rate_limit_override_headers(headers).map_err(|p| (p, None))?;
 
     let Some(router) = &state.placement_router else {
-        return Ok((None, 1));
+        return Ok((None, String::new(), 1));
     };
 
     let route = router
@@ -93,10 +93,23 @@ pub async fn admit_placement_with_epoch(
                 (prob, retry_after)
             })?;
         const { assert!(HARD_MAX_CONCURRENT_OLTP_PER_ORG == 4) };
-        return Ok((Some(permit), route.placement_epoch));
+        return Ok((Some(permit), route.pod_id, route.placement_epoch));
     }
 
-    Ok((None, route.placement_epoch))
+    Ok((None, route.pod_id, route.placement_epoch))
+}
+
+/// Resolves the organization route via `PlacementRouter` (when configured), returns the
+/// resolved `placement_epoch` (defaulting to `1` when no router is configured), and acquires
+/// a `PerOrgTokenBucket` shared-pod RAII permit when `tier_kind == SHARED_POD`.
+pub async fn admit_placement_with_epoch(
+    state: &ApiState,
+    headers: &HeaderMap,
+    org_id: &str,
+) -> Result<(Option<OwnedSemaphorePermit>, i64), (ProblemDetails, Option<u64>)> {
+    admit_placement_with_route(state, headers, org_id)
+        .await
+        .map(|(permit, _pod_id, epoch)| (permit, epoch))
 }
 
 /// Resolves the organization route via `PlacementRouter` (when configured) and acquires a

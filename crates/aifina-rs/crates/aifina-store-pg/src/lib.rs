@@ -12,6 +12,7 @@ pub mod migration;
 pub mod outbox;
 pub mod placement_router;
 pub mod pool_factory;
+pub(crate) mod sqlite_pod_ops;
 pub mod sync;
 pub mod tenant_tx;
 pub mod token_bucket;

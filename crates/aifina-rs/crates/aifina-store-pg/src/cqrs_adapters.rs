@@ -544,6 +544,39 @@ impl SemanticQuery for PgSemanticQuery {
                 .map(str::to_owned);
             let org_id_str = ctx.org_id.to_string();
 
+            let route = self
+                .router
+                .resolve(ctx.org_id.as_str())
+                .await
+                .map_err(|e| e.to_problem_details())?;
+            if let Some((db_path, dek)) = self.router.sqlite_pod_for(&route.pod_id) {
+                let summary = crate::sqlite_pod_ops::read_sqlite_org_summary(
+                    db_path,
+                    dek,
+                    org_id_str.clone(),
+                )
+                .await
+                .map_err(|e| e.to_problem_details())?;
+                if summary.write_fence_state == "MOVED_READ_ONLY" {
+                    self.router.invalidate(ctx.org_id.as_str());
+                }
+                return Ok(QueryPage {
+                    data: json!({
+                        "orgId": org_id_str,
+                        "tenantId": ctx.tenant_id.to_string(),
+                        "activeRoleId": ctx.active_role_id,
+                        "policyEpoch": ctx.policy_epoch,
+                        "viewKey": query.view_key,
+                        "orgVisible": summary.org_found,
+                        "outboxCount": summary.outbox_count,
+                        "docCount": summary.doc_count,
+                        "readRoute": "sqlite_standalone",
+                        "walLsn": Value::Null,
+                    }),
+                    next_cursor: None,
+                });
+            }
+
             let ((org_found, outbox_count), target) = self
                 .router
                 .execute_consistent_read(

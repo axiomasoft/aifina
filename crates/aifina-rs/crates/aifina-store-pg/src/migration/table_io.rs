@@ -16,7 +16,8 @@ use crate::pool_factory::PgStoreError;
 /// `fin_journal_line` precede `fin_entry_seal` so SQLite's `BEFORE INSERT` balance/seal trigger
 /// succeeds alongside PG's `DEFERRABLE INITIALLY DEFERRED` FK).
 pub const MIGRATION_TABLE_DAG: &[&str] = &[
-    // Core & AuthZ
+    // Core & AuthZ (`core_organization` FIRST so portable org settings & period_locked_until migrate and verify)
+    "core_organization",
     "core_membership",
     "authz_role",
     "authz_role_ability",
@@ -112,6 +113,7 @@ pub(crate) struct ColMeta {
 #[derive(Debug, Clone)]
 pub(crate) struct MigrationTableMeta {
     pub name: String,
+    pub org_col: String,
     pub pk_cols: Vec<String>,
     pub conflict_cols: Vec<String>,
     pub bucket_col: String,
@@ -123,6 +125,7 @@ fn extra_table_metas() -> Vec<MigrationTableMeta> {
     vec![
         MigrationTableMeta {
             name: "sys_outbox".to_owned(),
+            org_col: "org_id".to_owned(),
             pk_cols: vec!["event_id".to_owned()],
             conflict_cols: vec!["event_id".to_owned()],
             bucket_col: "event_id".to_owned(),
@@ -172,6 +175,7 @@ fn extra_table_metas() -> Vec<MigrationTableMeta> {
         },
         MigrationTableMeta {
             name: "sync_entity_changelog".to_owned(),
+            org_col: "org_id".to_owned(),
             pk_cols: vec!["org_id".to_owned(), "id".to_owned()],
             conflict_cols: vec!["org_id".to_owned(), "id".to_owned()],
             bucket_col: "id".to_owned(),
@@ -221,6 +225,7 @@ fn extra_table_metas() -> Vec<MigrationTableMeta> {
         },
         MigrationTableMeta {
             name: "sys_external_effect_intent".to_owned(),
+            org_col: "org_id".to_owned(),
             pk_cols: vec!["org_id".to_owned(), "cmd_id".to_owned()],
             conflict_cols: vec!["org_id".to_owned(), "cmd_id".to_owned()],
             bucket_col: "cmd_id".to_owned(),
@@ -285,6 +290,7 @@ fn extra_table_metas() -> Vec<MigrationTableMeta> {
         },
         MigrationTableMeta {
             name: "custody_blob".to_owned(),
+            org_col: "org_id".to_owned(),
             pk_cols: vec!["org_id".to_owned(), "blob_ref".to_owned()],
             conflict_cols: vec!["org_id".to_owned(), "blob_ref".to_owned()],
             bucket_col: "blob_ref".to_owned(),
@@ -348,12 +354,16 @@ fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
             if !(spec.rls.tenant_scoped || spec.rls.shared_nullable_org) {
                 continue;
             }
-            if spec.name == "core_organization" {
-                continue;
-            }
             let columns: Vec<ColMeta> = spec
                 .columns
                 .iter()
+                // `core_organization.placement_epoch` and `write_fence_state` are pod-local
+                // cutover control fields managed per-pod; all portable domain fields (`settings`,
+                // `period_locked_until`, `name`, etc.) are migrated, CDC-captured, and verified.
+                .filter(|c| {
+                    !(spec.name == "core_organization"
+                        && matches!(c.name, "placement_epoch" | "write_fence_state"))
+                })
                 .map(|c| {
                     let ty = match c.ty {
                         LogicalType::BoolFlag => ColBindType::Bool,
@@ -403,6 +413,7 @@ fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
                 spec.name.to_owned(),
                 MigrationTableMeta {
                     name: spec.name.to_owned(),
+                    org_col: spec.rls.org_column.to_owned(),
                     pk_cols,
                     conflict_cols,
                     bucket_col,
@@ -489,15 +500,20 @@ pub async fn read_pg_table_canonical_rows(
         .map(|c| format!("t.{c} ASC"))
         .collect::<Vec<_>>()
         .join(", ");
+    let proj = if meta.name == "core_organization" {
+        "(to_jsonb(t) - 'placement_epoch' - 'write_fence_state')::text AS j"
+    } else {
+        "to_jsonb(t)::text AS j"
+    };
     let sql = match bucket_filter {
         None => format!(
-            "SELECT to_jsonb(t)::text AS j FROM public.{} t WHERE t.org_id = $1 ORDER BY {order_csv}",
-            meta.name
+            "SELECT {proj} FROM public.{} t WHERE t.{} = $1 ORDER BY {order_csv}",
+            meta.name, meta.org_col
         ),
         Some(_) => format!(
-            "SELECT to_jsonb(t)::text AS j FROM public.{} t \
-             WHERE t.org_id = $1 AND substr(t.{}, strpos(t.{}, '_') + 1, 6) = $2 ORDER BY {order_csv}",
-            meta.name, meta.bucket_col, meta.bucket_col
+            "SELECT {proj} FROM public.{} t \
+             WHERE t.{} = $1 AND substr(t.{}, strpos(t.{}, '_') + 1, 6) = $2 ORDER BY {order_csv}",
+            meta.name, meta.org_col, meta.bucket_col, meta.bucket_col
         ),
     };
 
@@ -528,19 +544,24 @@ pub async fn fetch_pg_row_by_pk(
     pk: &Value,
 ) -> Result<Option<Value>, PgStoreError> {
     let meta = table_meta(table_name)?;
-    let mut clauses = vec!["t.org_id = $1".to_owned()];
+    let mut clauses = vec![format!("t.{} = $1", meta.org_col)];
     let mut bind_vals = Vec::new();
     let mut idx = 2usize;
     for pk_col in &meta.pk_cols {
-        if pk_col == "org_id" {
+        if pk_col == &meta.org_col {
             continue;
         }
         clauses.push(format!("t.{pk_col} = ${idx}"));
         bind_vals.push(s_req(pk, pk_col)?);
         idx += 1;
     }
+    let proj = if meta.name == "core_organization" {
+        "(to_jsonb(t) - 'placement_epoch' - 'write_fence_state')::text AS j"
+    } else {
+        "to_jsonb(t)::text AS j"
+    };
     let sql = format!(
-        "SELECT to_jsonb(t)::text AS j FROM public.{} t WHERE {}",
+        "SELECT {proj} FROM public.{} t WHERE {}",
         meta.name,
         clauses.join(" AND ")
     );
@@ -569,8 +590,8 @@ pub async fn upsert_pg_row(
     row: &Value,
 ) -> Result<(), PgStoreError> {
     let meta = table_meta(table_name)?;
-    let col_names: Vec<&str> = meta.columns.iter().map(|c| c.name.as_str()).collect();
-    let placeholders: Vec<String> = meta
+    let mut col_names: Vec<&str> = meta.columns.iter().map(|c| c.name.as_str()).collect();
+    let mut placeholders: Vec<String> = meta
         .columns
         .iter()
         .enumerate()
@@ -585,6 +606,15 @@ pub async fn upsert_pg_row(
             }
         })
         .collect();
+    // For brand-new `core_organization` rows on a target pod, seed fail-closed fenced defaults
+    // (`placement_epoch = 1`, `write_fence_state = 'DRAINING_FREEZE'`); on conflict, NEVER
+    // overwrite target's pod-local `placement_epoch` or `write_fence_state`.
+    if meta.name == "core_organization" {
+        col_names.push("placement_epoch");
+        col_names.push("write_fence_state");
+        placeholders.push("1".to_owned());
+        placeholders.push("'DRAINING_FREEZE'".to_owned());
+    }
 
     let conflict_csv = meta.conflict_cols.join(", ");
     let on_conflict_clause = if meta.append_only_do_nothing {
@@ -659,6 +689,7 @@ pub async fn upsert_pg_row(
 
 fn row_org_hint(row: &Value) -> String {
     row.get("org_id")
+        .or_else(|| row.get("id"))
         .and_then(Value::as_str)
         .unwrap_or("unknown_org")
         .to_owned()
@@ -672,11 +703,11 @@ pub async fn delete_pg_row(
     pk: &Value,
 ) -> Result<(), PgStoreError> {
     let meta = table_meta(table_name)?;
-    let mut clauses = vec!["org_id = $1".to_owned()];
+    let mut clauses = vec![format!("{} = $1", meta.org_col)];
     let mut bind_vals = Vec::new();
     let mut idx = 2usize;
     for pk_col in &meta.pk_cols {
-        if pk_col == "org_id" {
+        if pk_col == &meta.org_col {
             continue;
         }
         clauses.push(format!("{pk_col} = ${idx}"));
@@ -710,9 +741,7 @@ mod tests {
     fn migration_dag_covers_every_baseline_tenant_and_shared_table() {
         let dag_set: BTreeSet<&str> = MIGRATION_TABLE_DAG.iter().copied().collect();
         for spec in baseline_table_specs() {
-            if (spec.rls.tenant_scoped || spec.rls.shared_nullable_org)
-                && spec.name != "core_organization"
-            {
+            if spec.rls.tenant_scoped || spec.rls.shared_nullable_org {
                 assert!(
                     dag_set.contains(spec.name),
                     "baseline table `{}` missing from MIGRATION_TABLE_DAG",

@@ -401,7 +401,21 @@ pub(crate) async fn handle_claim_dr_writer(
     match state.command_bus.dispatch(&pctx.tenant_ctx, env).await {
         Ok(receipt) => {
             state.clear_org_authority_fence(pctx.tenant_ctx.org_id.as_str());
-            state.mark_org_boot_verified(pctx.tenant_ctx.org_id.as_str());
+            if let Some(router) = &state.placement_router
+                && let Ok(route) = router.resolve(pctx.tenant_ctx.org_id.as_str()).await
+            {
+                state.mark_org_boot_verified(
+                    pctx.tenant_ctx.org_id.as_str(),
+                    &route.pod_id,
+                    route.placement_epoch,
+                );
+            } else {
+                state.mark_org_boot_verified(
+                    pctx.tenant_ctx.org_id.as_str(),
+                    "",
+                    pctx.rls_prologue.placement_epoch,
+                );
+            }
             jcs_json_response(StatusCode::OK, &receipt.data, &[])
         }
         Err(prob) => jcs_problem_response(&prob),

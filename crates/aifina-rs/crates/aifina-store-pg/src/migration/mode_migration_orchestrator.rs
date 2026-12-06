@@ -22,7 +22,7 @@ use crate::migration::snapshot_and_cdc::{
     import_snapshot_scoped, poll_and_apply_cdc_batch,
 };
 use crate::migration::snapshot_and_cdc_pg::migrator_ctx;
-use crate::migration::snapshot_and_cdc_sqlite::open_sqlite_migrator;
+use crate::migration::snapshot_and_cdc_sqlite::{open_sqlite_migrator, open_sqlite_migrator_ro};
 use crate::pool_factory::PgStoreError;
 use crate::tenant_tx::{TenantTx, TenantTxPrologue};
 
@@ -397,9 +397,8 @@ async fn drain_or_reconcile_dispatching(
             let dek_c = dek.as_ref().map(|k| Zeroizing::new(**k));
             let org = org_id.to_owned();
             let rows: Vec<(String, String)> = tokio::task::spawn_blocking(move || {
-                let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
-                let mut stmt = guarded
-                    .conn
+                let conn = open_sqlite_migrator_ro(&path, dek_c.as_ref())?;
+                let mut stmt = conn
                     .prepare(
                         "SELECT cmd_id, idempotency_key
                          FROM sys_external_effect_intent

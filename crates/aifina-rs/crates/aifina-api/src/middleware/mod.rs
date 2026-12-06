@@ -427,8 +427,8 @@ async fn execute_barriers_2_to_9(
     // 5e. PlacementRouter + PerOrgTokenBucket Admission (resolves authoritative placement_epoch,
     //     rejects override headers fail-closed, and bounds Shared-Pod DB concurrency <= 4 across
     //     Barriers 6, 8, and 9).
-    let (_shared_pod_permit, placement_epoch) =
-        match placement_and_rate_limit::admit_placement_with_epoch(
+    let (_shared_pod_permit, resolved_pod_id, placement_epoch) =
+        match placement_and_rate_limit::admit_placement_with_route(
             &state,
             &parts.headers,
             tenant_ctx.org_id.as_str(),
@@ -475,10 +475,14 @@ async fn execute_barriers_2_to_9(
             .with_correlation_id(correlation_id.to_string());
             return jcs_problem_response(&prob);
         }
-        // Blocker 5 defense-in-depth: never admit mutations on an unchecked org when authority
-        // enforcement is active (even if local DB claims CLEAN after an unchecked restore!).
+        // Blocker 5 defense-in-depth: never admit mutations on an unchecked (org, pod, epoch)
+        // when authority enforcement is active (even if local DB claims CLEAN after an unchecked restore!).
         if state.is_authority_enforcement_enabled()
-            && !state.is_org_boot_verified(tenant_ctx.org_id.as_str())
+            && !state.is_org_boot_verified(
+                tenant_ctx.org_id.as_str(),
+                &resolved_pod_id,
+                placement_epoch,
+            )
         {
             let now_ms = current_epoch_secs(&state).saturating_mul(1000);
             if let Err(prob) = state

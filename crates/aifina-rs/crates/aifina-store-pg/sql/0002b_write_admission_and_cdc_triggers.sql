@@ -151,6 +151,20 @@ BEGIN
         v_org_id := CASE WHEN TG_TABLE_NAME = 'core_organization' THEN v_old_rec->>'id' ELSE v_old_rec->>'org_id' END;
     END IF;
 
+    IF TG_TABLE_NAME = 'core_organization' THEN
+        IF v_rec IS NOT NULL THEN
+            v_rec := v_rec - 'placement_epoch' - 'write_fence_state';
+        END IF;
+        IF v_old_rec IS NOT NULL THEN
+            v_old_rec := v_old_rec - 'placement_epoch' - 'write_fence_state';
+        END IF;
+        -- Skip pod-local fence/epoch transitions (`set_org_write_fence` / `promote_org_local_epoch`);
+        -- capture every portable field change (`settings`, `period_locked_until`, `name`, etc.).
+        IF TG_OP = 'UPDATE' AND v_rec = v_old_rec THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+
     IF v_org_id IS NULL THEN
         RETURN COALESCE(NEW, OLD);
     END IF;
@@ -236,6 +250,10 @@ BEGIN
         EXECUTE 'CREATE TRIGGER trg_core_organization_write_admission '
                 'BEFORE INSERT OR UPDATE OR DELETE ON public.core_organization '
                 'FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_write_admission_stmt_guard()';
+        EXECUTE 'DROP TRIGGER IF EXISTS trg_core_organization_cdc_capture ON public.core_organization';
+        EXECUTE 'CREATE TRIGGER trg_core_organization_cdc_capture '
+                'AFTER INSERT OR UPDATE OR DELETE ON public.core_organization '
+                'FOR EACH ROW EXECUTE FUNCTION axioma.fn_capture_migration_cdc()';
     END IF;
 
     FOR v_tbl IN

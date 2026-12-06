@@ -349,7 +349,8 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
 
     // M8 + M3: Run STANDALONE_TO_CLOUD on a second org with 10,000 rows in a REAL ENCRYPTED
     // `sqlite3mc 2.7.1` DB (256-bit DEK) WITH live HTTP continuous readers AND concurrent keyed
-    // HTTP writers active ACROSS the standalone cutover window!
+    // HTTP writers routed DIRECTLY to `sa_10k_encrypted.sqlite` (`pod_sa`) BEFORE & DURING its
+    // live write fence, then transitioning seamlessly to PostgreSQL `pod_d2` at epoch 2!
     let sa_db = tmp.path.join("sa_10k_encrypted.sqlite");
     let sa_dek = Zeroizing::new([0x99u8; 32]);
     bootstrap_sqlite_p23_encrypted(
@@ -371,6 +372,11 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
         )
         .map_err(|e| format!("reopen encrypted sa_10k: {e}"))?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE core_organization SET settings = '{\"mode\":\"standalone_10k\"}', period_locked_until = 202605 WHERE id = ?1",
+            rusqlite::params![org2.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
         for n in 0..10_000usize {
             let did = format!("doc_01J00000000000000000{:06}", n);
             tx.execute(
@@ -382,18 +388,9 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
         }
         tx.commit().map_err(|e| e.to_string())?;
     }
-    // Seed org2 read-only on `pod_s1` (`write_fenced=true`) and target `pod_d2` (`write_fenced=true`),
-    // so HTTP GETs continuously succeed on `pod_s1` -> `pod_d2`, while HTTP POSTs hit the live fence
-    // during `STANDALONE_TO_CLOUD` cutover and complete cleanly once `pod_d2` opens at epoch 2!
-    seed_pg_org_and_accounts(
-        &su_src,
-        ten.as_str(),
-        org2.as_str(),
-        1,
-        "DRAINING_FREEZE",
-        true,
-    )
-    .await?;
+    // Register the REAL encrypted SQLite file (`sa_10k_encrypted.sqlite`) as `pod_sa` in BOTH
+    // Control Plane placement AND `PlacementRouter` (ZERO seeding of `org2` on `pod_s1`!).
+    // Target `pod_d2` is pre-seeded fenced (`DRAINING_FREEZE`, `write_fenced=true`).
     seed_pg_org_and_accounts(
         &su_dst,
         ten.as_str(),
@@ -403,11 +400,12 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
         true,
     )
     .await?;
+    router.register_sqlite_pod("pod_sa", sa_db.clone(), Some(Zeroizing::new(*sa_dek)));
     register_cp_org_placement(
         &cp_pool,
         ten.as_str(),
         org2.as_str(),
-        "pod_s1",
+        "pod_sa",
         "sa_10k_encrypted.sqlite",
         "pod_d2",
         "aifina_p23_10k_dst",
@@ -415,10 +413,52 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
     )
     .await?;
 
+    // Verify pre-cutover HTTP write commits directly into the encrypted SQLite source BEFORE cutover!
+    {
+        let pre_body = serde_json::to_vec(&json!({ "bookCode": "IFRS", "memo": "sa-pre-fence-0" }))
+            .unwrap_or_default();
+        let (st_pre, val_pre) = send_http_req(
+            addr,
+            Method::POST,
+            "/api/v1/ledger/manual-operations",
+            &bearer2,
+            &[
+                ("Content-Type", "application/json"),
+                ("Idempotency-Key", "idem-sa-live-cutover-0"),
+            ],
+            pre_body,
+        )
+        .await?;
+        assert!(
+            st_pre.is_success(),
+            "M8: pre-cutover write to encrypted SQLite source MUST succeed, got {st_pre}: {val_pre}"
+        );
+        let (conn, _guard) = open_hardened_connection(
+            &sa_db,
+            &sa_dek,
+            true,
+            SyncProfile::StrictPowerLoss,
+            DeviceProfile::Desktop,
+        )
+        .map_err(|e| format!("verify pre-fence sqlite receipt: {e}"))?;
+        let sa_rcpt: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM cmd_receipt WHERE org_id = ?1 AND idempotency_key = 'idem-sa-live-cutover-0' AND status = 'COMPLETED'",
+                rusqlite::params![org2.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            sa_rcpt, 1,
+            "M8: pre-cutover HTTP write MUST land directly in sa_10k_encrypted.sqlite"
+        );
+    }
+
     let sa_keep_reading = Arc::new(AtomicBool::new(true));
     let sa_fence_active = Arc::new(AtomicBool::new(false));
     let sa_read_ok = Arc::new(AtomicUsize::new(0));
-    let sa_reads_during_fence = Arc::new(AtomicUsize::new(0));
+    let sa_sqlite_reads_during_fence = Arc::new(AtomicUsize::new(0));
+    let sa_pg_reads_after_cutover = Arc::new(AtomicUsize::new(0));
     let sa_read_err = Arc::new(AtomicUsize::new(0));
     let sa_fence_notify = Arc::new(Notify::new());
 
@@ -426,7 +466,8 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
         let kr = Arc::clone(&sa_keep_reading);
         let fa = Arc::clone(&sa_fence_active);
         let ok = Arc::clone(&sa_read_ok);
-        let fenced_ok = Arc::clone(&sa_reads_during_fence);
+        let sqlite_fenced_ok = Arc::clone(&sa_sqlite_reads_during_fence);
+        let pg_post_ok = Arc::clone(&sa_pg_reads_after_cutover);
         let err = Arc::clone(&sa_read_err);
         let b2 = bearer2.clone();
         tokio::spawn(async move {
@@ -442,10 +483,26 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
                 )
                 .await
                 {
-                    Ok((st, _)) if st == StatusCode::OK => {
+                    Ok((st, val)) if st == StatusCode::OK => {
                         ok.fetch_add(1, Ordering::Relaxed);
-                        if was_fenced || fa.load(Ordering::SeqCst) {
-                            fenced_ok.fetch_add(1, Ordering::Relaxed);
+                        let route_kind = val
+                            .get("data")
+                            .and_then(|d| d.get("readRoute"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if route_kind == "sqlite_standalone" {
+                            if was_fenced || fa.load(Ordering::SeqCst) {
+                                let doc_cnt = val
+                                    .get("data")
+                                    .and_then(|d| d.get("docCount"))
+                                    .and_then(|v| v.as_i64())
+                                    .unwrap_or(0);
+                                if doc_cnt == 10_000 {
+                                    sqlite_fenced_ok.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                        } else if matches!(route_kind, "primary_fallback" | "standby_replica") {
+                            pg_post_ok.fetch_add(1, Ordering::Relaxed);
                         }
                     }
                     _ => {
@@ -458,12 +515,12 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
     };
 
     let mut sa_writer_handles = Vec::new();
-    for i in 0..4usize {
+    for i in 1..4usize {
         let b_w = bearer2.clone();
         let notify = Arc::clone(&sa_fence_notify);
         sa_writer_handles.push(tokio::spawn(async move {
             notify.notified().await;
-            tokio::time::sleep(Duration::from_millis((i as u64) * 20)).await;
+            tokio::time::sleep(Duration::from_millis(((i - 1) as u64) * 20)).await;
             let body =
                 serde_json::to_vec(&json!({ "bookCode": "IFRS", "memo": format!("sa-w-{i}") }))
                     .unwrap_or_default();
@@ -501,7 +558,7 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
     let sa_fa_hook = Arc::clone(&sa_fence_active);
     let sa_notify_hook = Arc::clone(&sa_fence_notify);
     let sa_hooks = FaultInjectionHooks {
-        delay_before_cas_ms: 180,
+        delay_before_cas_ms: 250,
         on_fence_state_change: Some(Arc::new(move |is_fenced| {
             sa_fa_hook.store(is_fenced, Ordering::SeqCst);
             if is_fenced {
@@ -518,7 +575,7 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
             ten.as_str(),
             org2.as_str(),
             MigrationDirection::StandaloneToCloud,
-            "pod_s1",
+            "pod_sa",
             "pod_d2",
             "aifina_p23_10k_dst",
             1,
@@ -533,7 +590,7 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
         let st = wh.await.map_err(|e| e.to_string())??;
         assert!(st.is_success());
     }
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
     sa_keep_reading.store(false, Ordering::Relaxed);
     let _ = sa_reader.await;
 
@@ -546,10 +603,29 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
         "M8: STANDALONE_TO_CLOUD readers MUST observe 0 errors"
     );
     assert!(
-        sa_reads_during_fence.load(Ordering::Relaxed) >= 3,
-        "M8: STANDALONE_TO_CLOUD MUST observe >= 3 successful HTTP reads DURING the active fence window (observed {})",
-        sa_reads_during_fence.load(Ordering::Relaxed)
+        sa_sqlite_reads_during_fence.load(Ordering::Relaxed) >= 3,
+        "M8: STANDALONE_TO_CLOUD MUST observe >= 3 successful HTTP reads directly from encrypted SQLite DURING the active fence window (observed {})",
+        sa_sqlite_reads_during_fence.load(Ordering::Relaxed)
     );
+    assert!(
+        sa_pg_reads_after_cutover.load(Ordering::Relaxed) >= 1,
+        "M8: STANDALONE_TO_CLOUD readers MUST seamlessly transition to PostgreSQL pod_d2 after cutover"
+    );
+    assert!(
+        router.sqlite_fenced_write_rejections() >= 1,
+        "M8: concurrent writers during STANDALONE_TO_CLOUD fence MUST hit encrypted SQLite's write-admission fence trigger (observed {})",
+        router.sqlite_fenced_write_rejections()
+    );
+
+    let (dst_org2_settings, dst_org2_lock): (String, Option<i64>) = sqlx::query_as(
+        "SELECT settings, period_locked_until FROM public.core_organization WHERE id = $1",
+    )
+    .bind(org2.as_str())
+    .fetch_one(&su_dst)
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(dst_org2_settings, "{\"mode\":\"standalone_10k\"}");
+    assert_eq!(dst_org2_lock, Some(202605));
 
     let cnt_sa_receipts: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM public.cmd_receipt WHERE org_id = $1 AND status = 'COMPLETED' AND idempotency_key LIKE 'idem-sa-live-cutover-%'",
@@ -560,7 +636,7 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
     .map_err(|e| e.to_string())?;
     assert_eq!(
         cnt_sa_receipts, 4,
-        "M8: all 4 keyed writers across STANDALONE_TO_CLOUD cutover MUST commit exactly once"
+        "M8: all 4 keyed writers across STANDALONE_TO_CLOUD cutover (1 pre-fence on SQLite + 3 across fence onto PG) MUST commit exactly once"
     );
 
     let cnt_sa_dst: i64 =

@@ -242,8 +242,8 @@ pub struct ApiState {
     peak_slow_org_pg_tx: AtomicUsize,
     /// Resumable 1 MiB CAS upload & RFC 9110 Range download store (`P2.3`).
     pub cas_store: Arc<ResumableCasStore>,
-    authority_enforcement_enabled: AtomicBool,
-    boot_verified_orgs: Mutex<HashSet<String>>,
+    authority_enforcement_enabled: Arc<AtomicBool>,
+    boot_verified_orgs: Arc<Mutex<HashSet<(String, String, i64)>>>,
     authority_fenced_orgs: Mutex<HashMap<String, String>>,
     authority_anchor: Mutex<Option<Arc<dyn ExternalAuthorityAnchor>>>,
     #[allow(clippy::type_complexity)]
@@ -300,8 +300,8 @@ impl ApiState {
                         .unwrap_or_else(|_e| std::process::abort())
                 }),
             ),
-            authority_enforcement_enabled: AtomicBool::new(false),
-            boot_verified_orgs: Mutex::new(HashSet::new()),
+            authority_enforcement_enabled: Arc::new(AtomicBool::new(false)),
+            boot_verified_orgs: Arc::new(Mutex::new(HashSet::new())),
             authority_fenced_orgs: Mutex::new(HashMap::new()),
             authority_anchor: Mutex::new(None),
             authority_dr_deps: Mutex::new(None),
@@ -435,20 +435,22 @@ impl ApiState {
         self.authority_enforcement_enabled.load(Ordering::Acquire)
     }
 
-    /// Marks `org_id` as having passed boot authority admission (or signed DR promotion).
-    pub fn mark_org_boot_verified(&self, org_id: &str) {
+    /// Marks `(org_id, pod_id, placement_epoch)` as having passed external-anchor boot authority
+    /// admission (or signed DR promotion). Scoped strictly to pod and placement epoch so any move
+    /// to another pod or epoch requires fresh external-anchor verification.
+    pub fn mark_org_boot_verified(&self, org_id: &str, pod_id: &str, placement_epoch: i64) {
         if let Ok(mut g) = self.boot_verified_orgs.lock() {
-            g.insert(org_id.to_owned());
+            g.insert((org_id.to_owned(), pod_id.to_owned(), placement_epoch));
         }
     }
 
-    /// Returns whether `org_id` has passed boot authority admission in this server lifecycle.
+    /// Returns whether `(org_id, pod_id, placement_epoch)` has passed boot authority admission.
     #[must_use]
-    pub fn is_org_boot_verified(&self, org_id: &str) -> bool {
+    pub fn is_org_boot_verified(&self, org_id: &str, pod_id: &str, placement_epoch: i64) -> bool {
         self.boot_verified_orgs
             .lock()
             .ok()
-            .is_some_and(|g| g.contains(org_id))
+            .is_some_and(|g| g.contains(&(org_id.to_owned(), pod_id.to_owned(), placement_epoch)))
     }
 
     /// Configures an external authority anchor for boot admission verification.
@@ -516,7 +518,7 @@ impl ApiState {
     /// Marks `org_id` as authority-fenced so ordinary HTTP mutations return `423 aifina.sys.fenced_reconciliation`.
     pub fn mark_org_authority_fenced(&self, org_id: &str, reason: &str) {
         if let Ok(mut g) = self.boot_verified_orgs.lock() {
-            g.remove(org_id);
+            g.retain(|(o, _, _)| o != org_id);
         }
         if let Ok(mut g) = self.authority_fenced_orgs.lock() {
             g.insert(org_id.to_owned(), reason.to_owned());
@@ -582,10 +584,11 @@ impl ApiState {
             .ok()
             .map(|g| g.clone())
             .unwrap_or_default();
+        let effective_epoch = route.placement_epoch.max(placement_epoch);
         match RuntimeAuthorityGuard::verify_boot_admission(
             &pool,
             ctx,
-            placement_epoch,
+            effective_epoch,
             anchor.as_ref(),
             token_opt,
             &keys,
@@ -595,7 +598,11 @@ impl ApiState {
         {
             Ok(_) => {
                 self.clear_org_authority_fence(ctx.org_id.as_str());
-                self.mark_org_boot_verified(ctx.org_id.as_str());
+                self.mark_org_boot_verified(
+                    ctx.org_id.as_str(),
+                    &route.pod_id,
+                    route.placement_epoch,
+                );
                 Ok(())
             }
             Err(err) => {
@@ -673,6 +680,17 @@ impl ApiState {
         shutdown_token: CancellationToken,
     ) -> Self {
         let mut state = Self::new(config, shutdown_token);
+        let enforced_flag = Arc::clone(&state.authority_enforcement_enabled);
+        let verified_set = Arc::clone(&state.boot_verified_orgs);
+        placement_router.set_boot_verified_predicate(Arc::new(move |org, pod, epoch| {
+            if !enforced_flag.load(Ordering::Acquire) {
+                return true;
+            }
+            verified_set
+                .lock()
+                .ok()
+                .is_some_and(|g| g.contains(&(org.to_owned(), pod.to_owned(), epoch)))
+        }));
         state.custody = Arc::new(PgFileCustody::new(
             Arc::clone(&placement_router),
             Arc::clone(&admission_control),
@@ -2262,5 +2280,36 @@ impl FileCustodyPort for InMemoryFileCustody {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boot_verification_cache_keys_on_org_pod_and_placement_epoch() {
+        let state = ApiState::new(ApiConfig::default(), CancellationToken::new());
+        state.mark_org_boot_verified("org_01J00000000000000000000001", "pod_a", 1);
+
+        assert!(state.is_org_boot_verified("org_01J00000000000000000000001", "pod_a", 1));
+        assert!(
+            !state.is_org_boot_verified("org_01J00000000000000000000001", "pod_b", 1),
+            "different pod at same epoch MUST NOT reuse cached verification"
+        );
+        assert!(
+            !state.is_org_boot_verified("org_01J00000000000000000000001", "pod_b", 2),
+            "moved placement (pod_b, epoch 2) MUST NOT reuse pod_a verification"
+        );
+        assert!(
+            !state.is_org_boot_verified("org_01J00000000000000000000001", "pod_a", 2),
+            "same pod at newer epoch MUST require fresh verification"
+        );
+
+        state.mark_org_authority_fenced("org_01J00000000000000000000001", "pitr");
+        assert!(
+            !state.is_org_boot_verified("org_01J00000000000000000000001", "pod_a", 1),
+            "fencing org must clear all cached boot verification tuples for that org"
+        );
     }
 }

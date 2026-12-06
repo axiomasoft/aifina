@@ -9,7 +9,9 @@ use sqlx::{PgConnection, PgPool, Row};
 use crate::migration::digest_verifier::{
     TableMerkleVerifier, hash_canonical_row_blake3, row_bucket_key,
 };
-use crate::migration::snapshot_and_cdc::{CdcEventRow, MAX_MIGRATION_BATCH_ROWS, SnapshotPackage};
+use crate::migration::snapshot_and_cdc::{
+    CdcEventRow, MAX_MIGRATION_BATCH_ROWS, PersistedTableDigestState, SnapshotPackage,
+};
 use crate::migration::snapshot_and_cdc_sqlite::parse_canonical_json;
 use crate::migration::table_io::{
     MIGRATION_TABLE_DAG, delete_pg_row, fetch_pg_row_by_pk, read_pg_table_canonical_rows,
@@ -33,6 +35,34 @@ pub(crate) fn migrator_ctx(
         sandbox: false,
         placement_epoch,
     }
+}
+
+pub(crate) fn encode_bucket_digests_json(
+    buckets: &BTreeMap<String, [u8; 32]>,
+) -> Result<String, PgStoreError> {
+    let hex_map: BTreeMap<&str, String> = buckets
+        .iter()
+        .map(|(k, v)| (k.as_str(), hex::encode(v)))
+        .collect();
+    serde_json::to_string(&hex_map)
+        .map_err(|e| PgStoreError::Backend(format!("encode bucket_digests_json: {e}")))
+}
+
+pub(crate) fn decode_bucket_digests_json(
+    raw: &str,
+) -> Result<BTreeMap<String, [u8; 32]>, PgStoreError> {
+    let hex_map: BTreeMap<String, String> = serde_json::from_str(raw)
+        .map_err(|e| PgStoreError::Backend(format!("decode bucket_digests_json: {e}")))?;
+    let mut out = BTreeMap::new();
+    for (bk, h) in hex_map {
+        let bytes = hex::decode(&h)
+            .map_err(|e| PgStoreError::Backend(format!("bad persisted bucket hex `{bk}`: {e}")))?;
+        let arr: [u8; 32] = bytes.try_into().map_err(|_| {
+            PgStoreError::Backend(format!("persisted bucket `{bk}` digest must be 32 bytes"))
+        })?;
+        out.insert(bk, arr);
+    }
+    Ok(out)
 }
 
 pub(crate) fn xor_hex_toggle(
@@ -140,21 +170,24 @@ pub(crate) async fn seed_digest_state_pg(
     )
     .await?;
     for (tbl, v) in verifiers {
+        let buckets_json = encode_bucket_digests_json(&v.bucket_digests)?;
         sqlx::query(
             "INSERT INTO public.sys_migration_digest_state
-                 (org_id, job_id, table_name, row_count, xor_digest_hex, dirty_buckets_json, updated_at_ms)
-             VALUES ($1, $2, $3, $4, $5, '[]', $6)
+                 (org_id, job_id, table_name, row_count, xor_digest_hex, dirty_buckets_json, bucket_digests_json, updated_at_ms)
+             VALUES ($1, $2, $3, $4, $5, '[]', $6, $7)
              ON CONFLICT (org_id, job_id, table_name) DO UPDATE SET
-                 row_count          = EXCLUDED.row_count,
-                 xor_digest_hex     = EXCLUDED.xor_digest_hex,
-                 dirty_buckets_json = '[]',
-                 updated_at_ms      = EXCLUDED.updated_at_ms",
+                 row_count           = EXCLUDED.row_count,
+                 xor_digest_hex      = EXCLUDED.xor_digest_hex,
+                 dirty_buckets_json  = '[]',
+                 bucket_digests_json = EXCLUDED.bucket_digests_json,
+                 updated_at_ms       = EXCLUDED.updated_at_ms",
         )
         .bind(org_id)
         .bind(job_id)
         .bind(tbl)
         .bind(i64::try_from(v.row_count).unwrap_or(i64::MAX))
         .bind(hex::encode(v.xor_digest))
+        .bind(&buckets_json)
         .bind(now_ms)
         .execute(ttx.conn())
         .await
@@ -169,14 +202,14 @@ pub(crate) async fn load_digest_state_pg(
     org_id: &str,
     job_id: &str,
     epoch: i64,
-) -> Result<Vec<(String, usize, [u8; 32], Vec<String>)>, PgStoreError> {
+) -> Result<Vec<PersistedTableDigestState>, PgStoreError> {
     let mut ttx = TenantTx::begin(
         migrator_pool,
         TenantTxPrologue::read(migrator_ctx(tenant_id, org_id, epoch)),
     )
     .await?;
     let rows = sqlx::query(
-        "SELECT table_name, row_count, xor_digest_hex, dirty_buckets_json
+        "SELECT table_name, row_count, xor_digest_hex, dirty_buckets_json, bucket_digests_json
          FROM public.sys_migration_digest_state
          WHERE org_id = $1 AND job_id = $2
          ORDER BY table_name ASC",
@@ -194,13 +227,21 @@ pub(crate) async fn load_digest_state_pg(
         let cnt: i64 = r.get("row_count");
         let xh: String = r.get("xor_digest_hex");
         let dj: String = r.get("dirty_buckets_json");
+        let bj: String = r.get("bucket_digests_json");
         let bytes = hex::decode(&xh)
             .map_err(|e| PgStoreError::Backend(format!("bad persisted xor hex: {e}")))?;
         let arr: [u8; 32] = bytes
             .try_into()
             .map_err(|_| PgStoreError::Backend("persisted xor must be 32 bytes".to_owned()))?;
         let dirty: Vec<String> = serde_json::from_str(&dj).unwrap_or_default();
-        out.push((tbl, usize::try_from(cnt).unwrap_or(0), arr, dirty));
+        let bucket_digests = decode_bucket_digests_json(&bj)?;
+        out.push(PersistedTableDigestState {
+            table_name: tbl,
+            row_count: usize::try_from(cnt).unwrap_or(0),
+            xor_digest: arr,
+            dirty_buckets: dirty,
+            bucket_digests,
+        });
     }
     Ok(out)
 }

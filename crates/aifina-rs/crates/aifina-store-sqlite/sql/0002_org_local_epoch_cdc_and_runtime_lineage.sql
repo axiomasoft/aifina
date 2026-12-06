@@ -47,13 +47,14 @@ CREATE TABLE IF NOT EXISTS sys_migration_cdc_receipt (
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS sys_migration_digest_state (
-    org_id             TEXT NOT NULL COLLATE BINARY,
-    job_id             TEXT NOT NULL COLLATE BINARY,
-    table_name         TEXT NOT NULL COLLATE BINARY,
-    row_count          INTEGER NOT NULL DEFAULT 0 CHECK (row_count >= 0),
-    xor_digest_hex     TEXT NOT NULL COLLATE BINARY CHECK (length(xor_digest_hex) = 64),
-    dirty_buckets_json TEXT NOT NULL COLLATE BINARY DEFAULT '[]' CHECK (json_valid(dirty_buckets_json) = 1),
-    updated_at_ms      INTEGER NOT NULL,
+    org_id              TEXT NOT NULL COLLATE BINARY,
+    job_id              TEXT NOT NULL COLLATE BINARY,
+    table_name          TEXT NOT NULL COLLATE BINARY,
+    row_count           INTEGER NOT NULL DEFAULT 0 CHECK (row_count >= 0),
+    xor_digest_hex      TEXT NOT NULL COLLATE BINARY CHECK (length(xor_digest_hex) = 64),
+    dirty_buckets_json  TEXT NOT NULL COLLATE BINARY DEFAULT '[]' CHECK (json_valid(dirty_buckets_json) = 1),
+    bucket_digests_json TEXT NOT NULL COLLATE BINARY DEFAULT '{}' CHECK (json_valid(bucket_digests_json) = 1),
+    updated_at_ms       INTEGER NOT NULL,
     PRIMARY KEY (org_id, job_id, table_name)
 ) STRICT;
 
@@ -126,7 +127,19 @@ BEFORE INSERT ON sys_external_effect_intent
 FOR EACH ROW
 WHEN NOT EXISTS (
     SELECT 1 FROM sys_org_local_epoch e
-    WHERE e.org_id = NEW.org_id AND e.effect_admission_open = 1
+    WHERE e.org_id = NEW.org_id
+      AND e.write_fenced = 0
+      AND e.effect_admission_open = 1
+)
+OR EXISTS (
+    SELECT 1 FROM core_organization o
+    WHERE o.id = NEW.org_id
+      AND o.write_fence_state <> 'ACTIVE'
+)
+OR EXISTS (
+    SELECT 1 FROM sys_runtime_lineage l
+    WHERE l.org_id = NEW.org_id
+      AND (l.fenced_read_only <> 0 OR l.reconciliation_status <> 'CLEAN')
 )
 BEGIN
     SELECT RAISE(ABORT, 'AXIOMA_PLACEMENT_FENCED: sqlite external effect admission closed');
@@ -135,13 +148,57 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_effect_admission_upd
 BEFORE UPDATE ON sys_external_effect_intent
 FOR EACH ROW
-WHEN NEW.state IN ('QUEUED', 'DISPATCHING') AND NEW.state <> OLD.state
-  AND NOT EXISTS (
+WHEN NOT EXISTS (
     SELECT 1 FROM sys_org_local_epoch e
-    WHERE e.org_id = NEW.org_id AND e.effect_admission_open = 1
+    WHERE e.org_id = OLD.org_id
+      AND e.write_fenced = 0
+)
+OR EXISTS (
+    SELECT 1 FROM core_organization o
+    WHERE o.id = OLD.org_id
+      AND o.write_fence_state <> 'ACTIVE'
+)
+OR (
+    NOT (OLD.state IN ('QUEUED', 'DISPATCHING') AND NEW.state IN ('SENT_EXTERNAL_RECONCILED', 'QUARANTINED_AMBIGUOUS'))
+    AND (
+        NOT EXISTS (
+            SELECT 1 FROM sys_org_local_epoch e
+            WHERE e.org_id = NEW.org_id
+              AND e.write_fenced = 0
+              AND e.effect_admission_open = 1
+        )
+        OR EXISTS (
+            SELECT 1 FROM sys_runtime_lineage l
+            WHERE l.org_id = NEW.org_id
+              AND (l.fenced_read_only <> 0 OR l.reconciliation_status <> 'CLEAN')
+        )
+    )
 )
 BEGIN
     SELECT RAISE(ABORT, 'AXIOMA_PLACEMENT_FENCED: sqlite external effect admission closed');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_effect_admission_del
+BEFORE DELETE ON sys_external_effect_intent
+FOR EACH ROW
+WHEN NOT EXISTS (
+    SELECT 1 FROM sys_org_local_epoch e
+    WHERE e.org_id = OLD.org_id
+      AND e.write_fenced = 0
+      AND e.effect_admission_open = 1
+)
+OR EXISTS (
+    SELECT 1 FROM core_organization o
+    WHERE o.id = OLD.org_id
+      AND o.write_fence_state <> 'ACTIVE'
+)
+OR EXISTS (
+    SELECT 1 FROM sys_runtime_lineage l
+    WHERE l.org_id = OLD.org_id
+      AND (l.fenced_read_only <> 0 OR l.reconciliation_status <> 'CLEAN')
+)
+BEGIN
+    SELECT RAISE(ABORT, 'AXIOMA_PLACEMENT_FENCED: sqlite sys_external_effect_intent DELETE denied');
 END;
 
 -- Portable Data Plane operational tables (full schema parity with PG 19 for lossless migration)

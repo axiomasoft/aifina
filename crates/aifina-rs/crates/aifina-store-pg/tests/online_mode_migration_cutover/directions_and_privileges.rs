@@ -76,6 +76,15 @@ async fn all_five_directions_migrator_rls_and_p23_sys_tables_isolated() -> Resul
             .await
             .map_err(|e| e.to_string())?;
         sqlx::query(
+            "UPDATE public.core_organization
+             SET settings = '{\"currencyPrecision\":2,\"hopParity\":true}', period_locked_until = 202605
+             WHERE id = $1",
+        )
+        .bind(org_alpha)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        sqlx::query(
             "INSERT INTO public.party_party
              (id, org_id, created_at, kind, name, name_sort_key, ext, is_active, is_folder, hierarchy_path)
              VALUES ('pty_01J00000000000000000000101', $1, 1000, 'COUNTERPARTY', 'Acme Global', 'acme global', '{}', TRUE, FALSE, '/')",
@@ -312,6 +321,22 @@ async fn all_five_directions_migrator_rls_and_p23_sys_tables_isolated() -> Resul
     );
     assert_eq!(dst_lines, 1, "doc_line must survive all migration hops");
     assert_eq!(dst_outbox, 1, "sys_outbox must survive all migration hops");
+    let (dst_org_settings, dst_org_lock): (String, Option<i64>) = sqlx::query_as(
+        "SELECT settings, period_locked_until FROM public.core_organization WHERE id = $1",
+    )
+    .bind(org_alpha)
+    .fetch_one(&su_dst)
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(
+        dst_org_settings, "{\"currencyPrecision\":2,\"hopParity\":true}",
+        "B1: core_organization.settings MUST survive all PG <-> SQLite migration hops"
+    );
+    assert_eq!(
+        dst_org_lock,
+        Some(202605),
+        "B1: core_organization.period_locked_until MUST survive all PG <-> SQLite migration hops"
+    );
 
     // B2 regression: SQLite fenced write-admission MUST block INSERT, UPDATE, and DELETE on `doc_line`
     // and `party_party`, AND CDC capture MUST record INSERT/UPDATE/DELETE on `doc_line` & `party_party`.
@@ -397,6 +422,88 @@ async fn all_five_directions_migrator_rls_and_p23_sys_tables_isolated() -> Resul
             )
             .is_err(),
             "fenced SQLite MUST reject doc_line DELETE"
+        );
+        // B2 Round-3 regression: fenced SQLite MUST reject DELETE and non-reconciliation UPDATE on
+        // `sys_external_effect_intent` (both when `write_fenced=1` AND when `effect_admission_open=0`),
+        // and reject portable `core_organization` mutations while fenced!
+        conn.execute(
+            "UPDATE sys_org_local_epoch SET write_fenced = 0, effect_admission_open = 1 WHERE org_id = ?1",
+            rusqlite::params![org_alpha],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO sys_external_effect_intent
+             (org_id, cmd_id, idempotency_key, effect_seq, placement_epoch, writer_epoch, gateway_kind, payload_jcs, state, updated_at_ms)
+             VALUES (?1, 'cmd_01J00000000000000000000591', 'idem_b2_sent_591', 1, 1, 1, 'BANK', '{\"amt\":\"100\"}', 'SENT', 1000),
+                    (?1, 'cmd_01J00000000000000000000592', 'idem_b2_disp_592', 2, 1, 1, 'BANK', '{\"amt\":\"200\"}', 'DISPATCHING', 1000)",
+            rusqlite::params![org_alpha],
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Fence both write_fenced=1 and effect_admission_open=0 -> DELETE SENT intent MUST fail!
+        conn.execute(
+            "UPDATE sys_org_local_epoch SET write_fenced = 1, effect_admission_open = 0 WHERE org_id = ?1",
+            rusqlite::params![org_alpha],
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(
+            conn.execute(
+                "DELETE FROM sys_external_effect_intent WHERE org_id = ?1 AND cmd_id = 'cmd_01J00000000000000000000591'",
+                rusqlite::params![org_alpha],
+            )
+            .is_err(),
+            "B2: fenced SQLite (write_fenced=1, effect_admission_open=0) MUST reject SENT intent DELETE"
+        );
+        assert!(
+            conn.execute(
+                "UPDATE sys_external_effect_intent SET payload_jcs = '{\"tampered\":true}' WHERE org_id = ?1 AND cmd_id = 'cmd_01J00000000000000000000591'",
+                rusqlite::params![org_alpha],
+            )
+            .is_err(),
+            "B2: fenced SQLite MUST reject tampering UPDATE on SENT intent"
+        );
+        assert!(
+            conn.execute(
+                "UPDATE core_organization SET settings = '{\"tampered\":true}' WHERE id = ?1",
+                rusqlite::params![org_alpha],
+            )
+            .is_err(),
+            "B1: fenced SQLite MUST reject core_organization.settings UPDATE"
+        );
+
+        // With write_fenced=0, effect_admission_open=0 -> DELETE MUST still fail, while reconciling DISPATCHING succeeds!
+        conn.execute(
+            "UPDATE sys_org_local_epoch SET write_fenced = 0, effect_admission_open = 0 WHERE org_id = ?1",
+            rusqlite::params![org_alpha],
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(
+            conn.execute(
+                "DELETE FROM sys_external_effect_intent WHERE org_id = ?1 AND cmd_id = 'cmd_01J00000000000000000000591'",
+                rusqlite::params![org_alpha],
+            )
+            .is_err(),
+            "B2: SQLite with effect_admission_open=0 MUST reject intent DELETE"
+        );
+        conn.execute(
+            "UPDATE sys_external_effect_intent SET state = 'SENT_EXTERNAL_RECONCILED' WHERE org_id = ?1 AND cmd_id = 'cmd_01J00000000000000000000592'",
+            rusqlite::params![org_alpha],
+        )
+        .map_err(|e| format!("reconciling DISPATCHING intent before write fence must remain allowed: {e}"))?;
+
+        // With write_fenced=1, effect_admission_open=1 -> DELETE MUST fail!
+        conn.execute(
+            "UPDATE sys_org_local_epoch SET write_fenced = 1, effect_admission_open = 1 WHERE org_id = ?1",
+            rusqlite::params![org_alpha],
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(
+            conn.execute(
+                "DELETE FROM sys_external_effect_intent WHERE org_id = ?1 AND cmd_id = 'cmd_01J00000000000000000000591'",
+                rusqlite::params![org_alpha],
+            )
+            .is_err(),
+            "B2: SQLite with write_fenced=1 MUST reject intent DELETE"
         );
     }
 

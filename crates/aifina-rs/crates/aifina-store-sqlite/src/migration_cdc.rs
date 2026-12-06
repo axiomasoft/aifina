@@ -425,6 +425,10 @@ fn sqlite_table_select_and_bools(table_name: &str) -> Result<(String, HashSet<St
             let cols_csv: String = spec
                 .columns
                 .iter()
+                .filter(|c| {
+                    !(spec.name == "core_organization"
+                        && matches!(c.name, "placement_epoch" | "write_fence_state"))
+                })
                 .map(|c| c.name)
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -437,8 +441,8 @@ fn sqlite_table_select_and_bools(table_name: &str) -> Result<(String, HashSet<St
                 .collect();
             Ok((
                 format!(
-                    "SELECT {cols_csv} FROM {} WHERE org_id = ?1 ORDER BY {order_csv} ASC",
-                    spec.name
+                    "SELECT {cols_csv} FROM {} WHERE {} = ?1 ORDER BY {order_csv} ASC",
+                    spec.name, spec.rls.org_column
                 ),
                 bool_cols,
             ))
@@ -565,4 +569,135 @@ pub fn archive_sync_conflict(
     )
     .map_err(|e| format!("archive_sync_conflict failed: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL;
+    use aifina_schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
+
+    #[test]
+    fn b2_fenced_sqlite_rejects_external_effect_intent_delete_and_b1_captures_core_org_cdc()
+    -> Result<(), String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        let base_sql =
+            compile_all_sqlite_migration(&baseline_table_specs()).map_err(|e| e.to_string())?;
+        conn.execute_batch(&base_sql).map_err(|e| e.to_string())?;
+        conn.execute_batch(SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)
+            .map_err(|e| e.to_string())?;
+
+        let org = "org_01J00000000000000000000991";
+        let ten = "ten_01J00000000000000000000991";
+        conn.execute(
+            "INSERT INTO core_organization
+             (id, created_at, name, country_jurisdiction_id, functional_currency, org_kind, tenant_account_id, placement_epoch, write_fence_state, settings)
+             VALUES (?1, 1000, 'Unit Org', 'ZZ', 'USD', 'LEGAL_ENTITY', ?2, 1, 'ACTIVE', '{}')",
+            params![org, ten],
+        )
+        .map_err(|e| e.to_string())?;
+        seed_sqlite_org_authority_and_epoch(&conn, org, 1, "lin_u1", "lin_u1", 1, 1000)?;
+        enable_sqlite_cdc_capture_drained(&conn, org, 1100)?;
+
+        // B1: updating core_organization.settings & period_locked_until emits CDC, while fence-only flip does not!
+        conn.execute(
+            "UPDATE core_organization SET settings = '{\"tax\":\"OSNO\"}', period_locked_until = 202606 WHERE id = ?1",
+            params![org],
+        )
+        .map_err(|e| e.to_string())?;
+        let cdc_org_cnt: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sys_migration_cdc_log WHERE org_id = ?1 AND table_name = 'core_organization'",
+                params![org],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            cdc_org_cnt, 1,
+            "B1: core_organization portable update must emit 1 CDC row"
+        );
+        let org_rows = read_sqlite_table_canonical_rows(&conn, org, "core_organization")?;
+        assert_eq!(org_rows.len(), 1);
+        assert_eq!(org_rows[0]["settings"], "{\"tax\":\"OSNO\"}");
+        assert_eq!(org_rows[0]["period_locked_until"], "202606");
+        assert!(org_rows[0].get("write_fence_state").is_none());
+        assert!(org_rows[0].get("placement_epoch").is_none());
+
+        // Seed a SENT and a DISPATCHING intent while unfenced.
+        conn.execute(
+            "INSERT INTO sys_external_effect_intent
+             (org_id, cmd_id, idempotency_key, effect_seq, placement_epoch, writer_epoch, gateway_kind, payload_jcs, state, updated_at_ms)
+             VALUES (?1, 'cmd_01J00000000000000000000901', 'idem_sent', 1, 1, 1, 'BANK', '{}', 'SENT', 1000),
+                    (?1, 'cmd_01J00000000000000000000902', 'idem_disp', 2, 1, 1, 'BANK', '{}', 'DISPATCHING', 1000)",
+            params![org],
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Fence source (write_fenced=1, effect_admission_open=0):
+        // - fence-only core_organization flip must NOT emit extra CDC row!
+        set_sqlite_write_fence(&conn, org, true, "DRAINING_FREEZE", Some("CUTOVER"), 1200)?;
+        let cdc_org_after_fence: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sys_migration_cdc_log WHERE org_id = ?1 AND table_name = 'core_organization'",
+                params![org],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            cdc_org_after_fence, 1,
+            "fence-only write_fence_state flip must NOT emit spurious CDC rows"
+        );
+
+        // B2: deleting SENT intent MUST fail closed when write_fenced=1 and effect_admission_open=0!
+        let del_both = conn.execute(
+            "DELETE FROM sys_external_effect_intent WHERE org_id = ?1 AND cmd_id = 'cmd_01J00000000000000000000901'",
+            params![org],
+        );
+        assert!(
+            del_both.is_err(),
+            "B2: deleting SENT intent with write_fenced=1 & effect_admission_open=0 MUST fail"
+        );
+
+        // Reopen write_fenced=0 while keeping effect_admission_open=0: DELETE still blocked, reconciliation UPDATE allowed!
+        set_sqlite_write_fence(&conn, org, false, "ACTIVE", None, 1300)?;
+        set_sqlite_effect_admission(&conn, org, false, 1301)?;
+        let del_closed_adm = conn.execute(
+            "DELETE FROM sys_external_effect_intent WHERE org_id = ?1 AND cmd_id = 'cmd_01J00000000000000000000901'",
+            params![org],
+        );
+        assert!(
+            del_closed_adm.is_err(),
+            "B2: deleting SENT intent with effect_admission_open=0 MUST fail"
+        );
+        conn.execute(
+            "UPDATE sys_external_effect_intent SET state = 'SENT_EXTERNAL_RECONCILED' WHERE org_id = ?1 AND cmd_id = 'cmd_01J00000000000000000000902'",
+            params![org],
+        )
+        .map_err(|e| format!("DISPATCHING reconciliation update must succeed before write fence: {e}"))?;
+
+        // Set write_fenced=1 with effect_admission_open=1: DELETE still blocked!
+        conn.execute(
+            "UPDATE sys_org_local_epoch SET write_fenced = 1, effect_admission_open = 1 WHERE org_id = ?1",
+            params![org],
+        )
+        .map_err(|e| e.to_string())?;
+        let del_fenced_only = conn.execute(
+            "DELETE FROM sys_external_effect_intent WHERE org_id = ?1 AND cmd_id = 'cmd_01J00000000000000000000901'",
+            params![org],
+        );
+        assert!(
+            del_fenced_only.is_err(),
+            "B2: deleting SENT intent with write_fenced=1 MUST fail"
+        );
+
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sys_external_effect_intent WHERE org_id = ?1",
+                params![org],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(remaining, 2, "B2: zero intents may be deleted while fenced");
+        Ok(())
+    }
 }
