@@ -30,27 +30,29 @@ pub use migration::{
     CUTOVER_SOFT_ABORT_MS, CUTOVER_STATEMENT_TIMEOUT_MS, CutoverOutcome, FaultInjectionHooks,
     MIGRATION_TABLE_DAG, MigrationDirection, MigrationEndpoint, MigrationReport,
     OnlineModeMigrationOrchestrator, SnapshotPackage, TableMerkleVerifier,
-    ack_covered_boundary_on_source, check_cutover_deadline, enable_cdc_capture_drained,
-    execute_4s_cutover, export_consistent_snapshot_with_boundary, hash_canonical_row_blake3,
-    import_snapshot_scoped, initiate_durable_abort, poll_and_apply_cdc_batch,
-    precompute_table_buckets, recover_abandoned_cutover, remaining_budget_ms, row_bucket_key,
-    spawn_cutover_watchdog, statement_cap_ms, stringify_row_numbers, ulid_bucket_key,
+    ack_covered_boundary_on_source, build_verifiers_from_endpoint, check_cutover_deadline,
+    enable_cdc_capture_drained, execute_4s_cutover, export_consistent_snapshot_with_boundary,
+    hash_canonical_row_blake3, import_snapshot_scoped, initiate_durable_abort,
+    poll_and_apply_cdc_batch, precompute_table_buckets, recover_abandoned_cutover,
+    remaining_budget_ms, row_bucket_key, spawn_cutover_watchdog, statement_cap_ms,
+    stringify_row_numbers, sync_target_verifiers_from_durable_state, ulid_bucket_key,
     verify_ledger_balance_and_seals_pg, verify_ledger_balance_and_seals_sqlite,
     verify_pg_referential_integrity,
 };
 pub use sync::{
     CAS_CHUNK_BYTES, CasHeadState, CasUploadMeta, DELTA_PULL_MAX_LIMIT, DeltaItem, DeltaPage,
     OfflineOutboxPushItem, OfflinePushOutcome, OfflineSyncOperation, PullCursor, ResumableCasStore,
-    SyncChangelogDraft, append_sync_changelog, assert_cloud_offline_allowed, bump_tenant_sync_seq,
-    commit_tenant_tx_with_sync_seq, pull_tenant_deltas, push_outbox_t14_idempotent,
-    verify_cas_chunk_blake3,
+    SyncChangelogDraft, append_sync_changelog, assert_cloud_offline_allowed,
+    assert_offline_push_command_admissible, bump_tenant_sync_seq, commit_tenant_tx_with_sync_seq,
+    pull_tenant_deltas, push_outbox_t14_idempotent, validate_cas_blake3_hex, validate_cas_org_id,
+    validate_cas_upload_id, verify_cas_chunk_blake3,
 };
 
 pub use control_plane::{
     AffinityAllocator, CpPartnerClientGrantRow, CpPartnerEpochs, EvacuationTrigger, OrgMetrics,
     Pg19PodMaintenanceCoordinator, PlacementAllocationRequest, PlacementDecision, PodCatalogEntry,
     PodTierKind, TenantAccountRecord, TenantPodRepo, allocate_and_persist_placement,
-    apply_control_plane_migrations,
+    apply_control_plane_migrations, apply_data_plane_p23_migrations,
 };
 pub use cqrs_adapters::{
     HttpTx2Bridge, PgCommandBus, PgSemanticQuery, PgTx2Hook, current_pg_sandbox_mode,
@@ -67,7 +69,7 @@ pub use outbox::{
     t07_safe_chunk_rows,
 };
 pub use placement_router::{
-    PlacementFreezeState, PlacementRouter, PodRoute, ReadRouteTarget,
+    AuthorityDrContext, PlacementFreezeState, PlacementRouter, PodRoute, ReadRouteTarget,
     acquire_consistent_ro_or_primary, normalize_pg19_wal_lsn, parse_valid_pg_lsn,
 };
 pub use pool_factory::{
@@ -95,9 +97,17 @@ pub const DATA_PLANE_IDEMPOTENCY_DDL_SQL: &str =
 pub const CONTROL_PLANE_P23_DDL_SQL: &str =
     include_str!("../sql/0003_cp_migration_cutover_cas_and_authority.sql");
 
-/// Data Plane P2.3 DDL (`sys_org_local_epoch`, CDC log/receipt, runtime lineage, sync seq, admission & CDC triggers).
+/// Data Plane P2.3 DDL Part 1/3 (`sys_org_local_epoch`, CDC log/receipt/digest, runtime lineage, sync seq, effect admission).
 pub const ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL: &str =
     include_str!("../sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql");
+
+/// Data Plane P2.3 DDL Part 2/3 (`assert_write_admission` + dynamic full-schema CDC triggers).
+pub const ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL: &str =
+    include_str!("../sql/0002b_write_admission_and_cdc_triggers.sql");
+
+/// Data Plane P2.3 DDL Part 3/3 (least-privilege SECURITY DEFINER coordinator & authority helpers).
+pub const ORG_LOCAL_EPOCH_COORDINATOR_HELPERS_DDL_SQL: &str =
+    include_str!("../sql/0002c_coordinator_and_authority_helpers.sql");
 
 /// PG 19 8-GUC InitPlan helpers, WORM/temporal triggers, and 8-parameter Paired `FORCE RLS` installer.
 pub const PG19_8GUC_AND_PAIRED_RLS_DDL_SQL: &str = include_str!(

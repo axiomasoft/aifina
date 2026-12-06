@@ -155,6 +155,88 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
         matches!(conflict_err, Err(ref p) if p.code == "aifina.sync.version_conflict" && p.status == 409)
     );
 
+    // M5 regression: two concurrent offline edits with DISTINCT idempotency keys targeting the SAME entity
+    // at the same `expected_lock_version` MUST serialize on advisory+row lock so strictly 1 wins and 1 gets 409!
+    {
+        let target_fresh = "doc_01J00000000000000000000777";
+        let item_a = OfflineOutboxPushItem {
+            idempotency_key: "idem-m5-race-fresh-a".to_owned(),
+            command_type: "UPSERT_DRAFT".to_owned(),
+            target_entity_id: target_fresh.to_owned(),
+            entity_table: "doc_document".to_owned(),
+            expected_lock_version: None,
+            command_payload_jcs: "{\"who\":\"A\"}".to_owned(),
+            payload_sha256: "11".repeat(32),
+        };
+        let item_b = OfflineOutboxPushItem {
+            idempotency_key: "idem-m5-race-fresh-b".to_owned(),
+            command_type: "UPSERT_DRAFT".to_owned(),
+            target_entity_id: target_fresh.to_owned(),
+            entity_table: "doc_document".to_owned(),
+            expected_lock_version: None,
+            command_payload_jcs: "{\"who\":\"B\"}".to_owned(),
+            payload_sha256: "22".repeat(32),
+        };
+        let txa = TenantTx::begin(&rt_pool, TenantTxPrologue::write(prologue.clone()))
+            .await
+            .map_err(|e| e.to_string())?;
+        let txb = TenantTx::begin(&rt_pool, TenantTxPrologue::write(prologue.clone()))
+            .await
+            .map_err(|e| e.to_string())?;
+        let (ra, rb) = tokio::join!(
+            push_outbox_t14_idempotent(txa, &item_a, 1_700_000_010, 1_700_000_010_000),
+            push_outbox_t14_idempotent(txb, &item_b, 1_700_000_010, 1_700_000_010_001),
+        );
+        let ok_cnt = usize::from(ra.is_ok()) + usize::from(rb.is_ok());
+        let conflict_cnt = usize::from(
+            matches!(ra, Err(ref p) if p.code == "aifina.sync.version_conflict" && p.status == 409),
+        ) + usize::from(
+            matches!(rb, Err(ref p) if p.code == "aifina.sync.version_conflict" && p.status == 409),
+        );
+        assert_eq!(
+            (ok_cnt, conflict_cnt),
+            (1, 1),
+            "M5: concurrent None-version race MUST yield strictly 1 Ok and 1 409 conflict"
+        );
+
+        // Now race two distinct keys at `expected_lock_version: Some(1)` -> strictly 1 Ok, 1 409!
+        let item_u1 = OfflineOutboxPushItem {
+            idempotency_key: "idem-m5-race-v1-a".to_owned(),
+            expected_lock_version: Some(1),
+            command_payload_jcs: "{\"who\":\"A2\"}".to_owned(),
+            payload_sha256: "33".repeat(32),
+            ..item_a
+        };
+        let item_u2 = OfflineOutboxPushItem {
+            idempotency_key: "idem-m5-race-v1-b".to_owned(),
+            expected_lock_version: Some(1),
+            command_payload_jcs: "{\"who\":\"B2\"}".to_owned(),
+            payload_sha256: "44".repeat(32),
+            ..item_b
+        };
+        let txu1 = TenantTx::begin(&rt_pool, TenantTxPrologue::write(prologue.clone()))
+            .await
+            .map_err(|e| e.to_string())?;
+        let txu2 = TenantTx::begin(&rt_pool, TenantTxPrologue::write(prologue.clone()))
+            .await
+            .map_err(|e| e.to_string())?;
+        let (ru1, ru2) = tokio::join!(
+            push_outbox_t14_idempotent(txu1, &item_u1, 1_700_000_011, 1_700_000_011_000),
+            push_outbox_t14_idempotent(txu2, &item_u2, 1_700_000_011, 1_700_000_011_001),
+        );
+        let u_ok = usize::from(ru1.is_ok()) + usize::from(ru2.is_ok());
+        let u_conf = usize::from(
+            matches!(ru1, Err(ref p) if p.code == "aifina.sync.version_conflict" && p.status == 409),
+        ) + usize::from(
+            matches!(ru2, Err(ref p) if p.code == "aifina.sync.version_conflict" && p.status == 409),
+        );
+        assert_eq!(
+            (u_ok, u_conf),
+            (1, 1),
+            "M5: concurrent Some(1)-version race MUST yield strictly 1 Ok and 1 409 conflict"
+        );
+    }
+
     // 3. SQLite Cloud-Offline (CLOUD_REPLICA) 409 matrix + conflict archive
     let sq_path = tmp.path.join("offline_sync.sqlite");
     bootstrap_sqlite_p23(&sq_path, ten.as_str(), org.as_str(), 1, "ACTIVE", false)?;
@@ -303,6 +385,151 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
     )
     .await?;
     assert_eq!(st_416, StatusCode::RANGE_NOT_SATISFIABLE);
+
+    // 5. B10 regression: HTTP CAS path-traversal uploadId and non-BLAKE3 blob path MUST fail with 400!
+    let (st_bad_up, _) = send_http_req(
+        addr,
+        Method::POST,
+        "/api/v1/cas/uploads",
+        &bearer,
+        &[("Content-Type", "application/json")],
+        serde_json::to_vec(&json!({
+            "uploadId": "../escape",
+            "expectedBlake3Hex": blob_hash,
+            "totalBytes": "10",
+        }))
+        .unwrap_or_default(),
+    )
+    .await?;
+    assert_eq!(
+        st_bad_up,
+        StatusCode::BAD_REQUEST,
+        "B10: traversal uploadId MUST be rejected with 400"
+    );
+    let (st_bad_blob, _) = send_http_req(
+        addr,
+        Method::GET,
+        "/api/v1/cas/not-a-valid-blake3-digest",
+        &bearer,
+        &[],
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(
+        st_bad_blob,
+        StatusCode::BAD_REQUEST,
+        "B10: non-BLAKE3 blob digest MUST be rejected with 400"
+    );
+
+    // 6. M6 regression: normal HTTP CommandBus write (`POST /api/v1/ledger/manual-operations`)
+    // MUST automatically publish to `sys_tenant_sync_seq` & `sync_entity_changelog` visible via `GET /api/v1/sync/deltas`!
+    let (st_d0, d0_body) = send_http_req(
+        addr,
+        Method::GET,
+        "/api/v1/sync/deltas?afterSeq=0&limit=500",
+        &bearer,
+        &[],
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(st_d0, StatusCode::OK);
+    let seq_before = d0_body
+        .get("nextCursor")
+        .and_then(|c| c.get("serverCommitSeq"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0);
+
+    let (st_op, _) = send_http_req(
+        addr,
+        Method::POST,
+        "/api/v1/ledger/manual-operations",
+        &bearer,
+        &[
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-m6-delta-pub"),
+        ],
+        serde_json::to_vec(&json!({ "bookCode": "IFRS", "memo": "m6-check" })).unwrap_or_default(),
+    )
+    .await?;
+    assert!(st_op.is_success(), "manual operation write must succeed");
+
+    let (st_d1, d1_body) = send_http_req(
+        addr,
+        Method::GET,
+        &format!("/api/v1/sync/deltas?afterSeq={seq_before}&limit=50"),
+        &bearer,
+        &[],
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(st_d1, StatusCode::OK);
+    let new_items = d1_body
+        .get("items")
+        .and_then(|v| v.as_array())
+        .map_or(0, Vec::len);
+    assert!(
+        new_items >= 1,
+        "M6: ordinary CommandBus commit MUST publish delta entry visible in GET /api/v1/sync/deltas: {d1_body}"
+    );
+
+    // 7. M7 regression: `POST /api/v1/sync/push` routes through `CommandBus` and MUST reject disallowed
+    // offline commands (`POST_DOCUMENT`) even when client omits `syncMode` and `operation`!
+    let (st_deny, deny_body) = send_http_req(
+        addr,
+        Method::POST,
+        "/api/v1/sync/push",
+        &bearer,
+        &[
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-m7-forbid-post"),
+        ],
+        serde_json::to_vec(&json!({
+            "idempotencyKey": "idem-m7-forbid-post",
+            "commandType": "POST_DOCUMENT",
+            "targetEntityId": "doc_01J00000000000000000000901",
+            "entityTable": "doc_document",
+            "commandPayloadJcs": "{\"status\":\"POSTED\"}",
+            "payloadSha256": "aa".repeat(32),
+        }))
+        .unwrap_or_default(),
+    )
+    .await?;
+    assert_eq!(
+        st_deny,
+        StatusCode::CONFLICT,
+        "M7: disallowed sync commandType MUST be rejected with 409 even without syncMode/operation: {deny_body}"
+    );
+    assert_eq!(
+        deny_body.get("code").and_then(|v| v.as_str()),
+        Some("aifina.sync.offline_authority_required")
+    );
+
+    let (st_allow, allow_body) = send_http_req(
+        addr,
+        Method::POST,
+        "/api/v1/sync/push",
+        &bearer,
+        &[
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-m7-allow-draft"),
+        ],
+        serde_json::to_vec(&json!({
+            "idempotencyKey": "idem-m7-allow-draft",
+            "commandType": "UPSERT_DRAFT",
+            "targetEntityId": "doc_01J00000000000000000000902",
+            "entityTable": "doc_document",
+            "commandPayloadJcs": "{\"draft\":\"via_cmd_bus\"}",
+            "payloadSha256": "bb".repeat(32),
+        }))
+        .unwrap_or_default(),
+    )
+    .await?;
+    assert_eq!(
+        st_allow,
+        StatusCode::OK,
+        "M7: allowed UPSERT_DRAFT via CommandBus MUST succeed: {allow_body}"
+    );
 
     let _ = OfflineSyncOperation::FiscalNumbering;
     stop_tok.cancel();

@@ -69,7 +69,11 @@ pub fn ulid_bucket_key(prefixed_ulid: &str) -> &str {
 pub fn row_bucket_key(table_name: &str, row: &Value) -> String {
     let id_str = match table_name {
         "fin_entry_seal" => row.get("entry_id").and_then(Value::as_str),
+        "fin_period_lock" => row.get("period_id").and_then(Value::as_str),
+        "fin_storno_ceiling" => row.get("orig_line_id").and_then(Value::as_str),
         "sys_outbox" => row.get("event_id").and_then(Value::as_str),
+        "sys_external_effect_intent" => row.get("cmd_id").and_then(Value::as_str),
+        "custody_blob" => row.get("blob_ref").and_then(Value::as_str),
         "cmd_receipt" => row
             .get("id")
             .and_then(Value::as_str)

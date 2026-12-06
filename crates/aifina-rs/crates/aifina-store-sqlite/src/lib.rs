@@ -27,9 +27,10 @@ pub mod standalone_db_opener;
 pub mod storage_safety_gate;
 pub mod three_slot_keystore;
 
-/// SQLite 3.54 `STRICT` DDL for P2.3 local epoch, CDC, runtime lineage, and offline sync.
+/// SQLite 3.54 `STRICT` DDL for P2.3 local epoch, CDC, runtime lineage, offline sync, and
+/// generated full-schema write-admission + CDC triggers across 100% of tenant tables.
 pub const SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL: &str =
-    include_str!("../sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql");
+    include_str!(concat!(env!("OUT_DIR"), "/sqlite_p23_full.sql"));
 
 /// Re-exported `rusqlite` crate linked against patched `sqlite3mc 2.7.1`.
 pub use rusqlite;

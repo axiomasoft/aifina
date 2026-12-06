@@ -16,7 +16,10 @@ use aifina_store_pg::{
     ServerSealFileAnchor, generate_lineage_uuid_v4,
 };
 use aifina_store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL;
-use aifina_store_sqlite::authority_keychain::claim_disaster_recovery_writer_sqlite;
+use aifina_store_sqlite::authority_keychain::{
+    SqliteSignedReconciliationClearance, claim_disaster_recovery_writer_sqlite,
+    desktop_external_effect_idempotency_key,
+};
 use aifina_store_sqlite::local_authority_anchor::{
     AuthoritySealPayload, InstanceWriteMode, LocalAuthorityAnchor, LocalDbAuthorityState,
 };
@@ -216,7 +219,25 @@ async fn external_anchors_token_bounds_desktop_keychain_and_ambiguous_dispatch()
     .map_err(|e| e.to_string())?;
     assert_eq!(cloned_anc.mode(), InstanceWriteMode::ClonedInstanceReadOnly);
 
-    // Promote cloned Desktop node via claim_disaster_recovery_writer_sqlite (preserves origin_lineage_id)
+    // Seed a pending DISPATCHING intent on Desktop SQLite to prove Blocker 9 receipt reconciliation + clearance!
+    conn.execute(
+        "INSERT INTO sys_org_local_epoch (org_id, active_epoch, write_fenced, cdc_capture_on, effect_admission_open, updated_at)
+         VALUES (?1, 1, 0, 0, 1, 1000)",
+        rusqlite::params![org.as_str()],
+    )
+    .map_err(|e| e.to_string())?;
+    let desk_cmd_id = "cmd_01J00000000000000000000777";
+    let desk_idem = desktop_external_effect_idempotency_key(&lin1, org.as_str(), desk_cmd_id);
+    conn.execute(
+        "INSERT INTO sys_external_effect_intent
+         (org_id, cmd_id, idempotency_key, effect_seq, placement_epoch, writer_epoch, gateway_kind, payload_jcs, state, updated_at_ms)
+         VALUES (?1, ?2, ?3, 2, 1, 1, 'BANK', '{}', 'DISPATCHING', 1000)",
+        rusqlite::params![org.as_str(), desk_cmd_id, &desk_idem],
+    )
+    .map_err(|e| e.to_string())?;
+
+    // Promote cloned Desktop node via claim_disaster_recovery_writer_sqlite:
+    // First WITHOUT clearance -> MUST fail closed and leave DB in FENCED_RECONCILIATION_MODE (Blocker 9!)
     let lin2 = generate_lineage_uuid_v4().map_err(|e| e.to_string())?;
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -224,14 +245,82 @@ async fn external_anchors_token_bounds_desktop_keychain_and_ambiguous_dispatch()
         org_id: &'a str,
         origin_lineage_id: &'a str,
         proposed_active_lineage_id: &'a str,
+        reconciled_effect_seq: String,
         recovery_nonce: &'a str,
     }
     let rsig_bytes = aifina_core::canonicalize_jcs_bytes(&RecSig {
         org_id: org.as_str(),
         origin_lineage_id: &lin1,
         proposed_active_lineage_id: &lin2,
+        reconciled_effect_seq: "2".to_owned(),
         recovery_nonce: "d-nonce",
     })
+    .map_err(|e| e.to_string())?;
+    let desk_sig_hex = hex::encode(token_sk.sign(&rsig_bytes).to_bytes());
+    let desk_hap = HumanActorProof {
+        actor_user_id: act.clone(),
+        session_id: SessionId::generate(),
+        proof_token: "hap_desk".to_owned(),
+        issued_at_epoch_seconds: 100,
+        max_age_seconds: 300,
+    };
+    let expected_idem_c = desk_idem.clone();
+    let no_clr_err = claim_disaster_recovery_writer_sqlite(
+        &conn,
+        &mut cloned_anc,
+        &cloned_vault,
+        org.as_str(),
+        lin2.clone(),
+        &BTreeMap::new(),
+        2,
+        &desk_hap,
+        "d-nonce",
+        &desk_sig_hex,
+        &token_sk.verifying_key(),
+        None,
+        move |k| {
+            if k == expected_idem_c {
+                Ok(Some("desk_rcpt_2".to_owned()))
+            } else {
+                Ok(None)
+            }
+        },
+        &token_sk,
+        200_000,
+    );
+    assert!(
+        no_clr_err.is_err(),
+        "Desktop DR without SignedReconciliationClearance MUST fail closed"
+    );
+    let desk_status_after_no_clr: String = conn
+        .query_row(
+            "SELECT reconciliation_status FROM sys_runtime_lineage WHERE org_id = ?1",
+            rusqlite::params![org.as_str()],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    assert_eq!(desk_status_after_no_clr, "FENCED_RECONCILIATION_MODE");
+    let desk_intent_state: String = conn
+        .query_row(
+            "SELECT state FROM sys_external_effect_intent WHERE org_id = ?1 AND cmd_id = ?2",
+            rusqlite::params![org.as_str(), desk_cmd_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        desk_intent_state, "SENT_EXTERNAL_RECONCILED",
+        "pending DISPATCHING intent MUST be reconciled via external receipt query"
+    );
+
+    // Now supply valid owner-signed SqliteSignedReconciliationClearance -> promotes cleanly!
+    let desk_clr = SqliteSignedReconciliationClearance::sign(
+        org.as_str().to_owned(),
+        lin2.clone(),
+        2,
+        act.as_str().to_owned(),
+        200_000,
+        &token_sk,
+    )
     .map_err(|e| e.to_string())?;
     let prom = claim_disaster_recovery_writer_sqlite(
         &conn,
@@ -240,23 +329,20 @@ async fn external_anchors_token_bounds_desktop_keychain_and_ambiguous_dispatch()
         org.as_str(),
         lin2.clone(),
         &BTreeMap::new(),
-        1,
-        &HumanActorProof {
-            actor_user_id: act.clone(),
-            session_id: SessionId::generate(),
-            proof_token: "hap_desk".to_owned(),
-            issued_at_epoch_seconds: 100,
-            max_age_seconds: 300,
-        },
+        2,
+        &desk_hap,
         "d-nonce",
-        &hex::encode(token_sk.sign(&rsig_bytes).to_bytes()),
+        &desk_sig_hex,
         &token_sk.verifying_key(),
+        Some(&desk_clr),
+        |_| Ok(None),
         &token_sk,
         200_000,
     )
     .map_err(|e| e.to_string())?;
     assert_eq!(prom.origin_lineage_id, lin1);
     assert_eq!(prom.new_active_lineage_id, lin2);
+    assert_eq!(prom.promoted_effect_seq, 2);
 
     // 4. Ambiguous EffectDispatchGateway send -> unresolved quarantined (`QUARANTINED_AMBIGUOUS`) vs confirmed (`SENT_EXTERNAL_RECONCILED`)
     sqlx::query("INSERT INTO aifina_cp.cp_tenant_account (id, owner_identity_id, display_name, tier_plan) VALUES ($1, $2, 'T2', 'PRO') ON CONFLICT (id) DO NOTHING")
@@ -312,25 +398,72 @@ async fn external_anchors_token_bounds_desktop_keychain_and_ambiguous_dispatch()
     let gw = MockExternalGateway::default();
     gw.next_ambiguous.store(true, Ordering::SeqCst);
     gw.ambiguous_has_receipt.store(false, Ordering::SeqCst);
+    let amb_req = ExternalEffectSendRequest {
+        org_id: org.as_str().to_owned(),
+        cmd_id: "cmd_01J00000000000000000000501".to_owned(),
+        effect_seq: 1,
+        gateway_kind: "EDO".to_owned(),
+        payload_jcs: "{}".to_owned(),
+    };
     let q_out = EffectDispatchGateway::dispatch_effect(
+        &rw_pool, &ctx, &issuer, &tok_live, &keys, &gw, &amb_req, live_ms,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(q_out.state, "QUARANTINED_AMBIGUOUS");
+    assert_eq!(gw.sent_keys.lock().map_err(|_| "lock")?.len(), 1);
+
+    // Blocker 7 regression: retrying a QUARANTINED_AMBIGUOUS effect without a receipt MUST fail
+    // closed and MUST NOT invoke gateway.send_effect again (still 1 send total!).
+    let retry_amb = EffectDispatchGateway::dispatch_effect(
         &rw_pool,
         &ctx,
         &issuer,
         &tok_live,
         &keys,
         &gw,
-        &ExternalEffectSendRequest {
-            org_id: org.as_str().to_owned(),
-            cmd_id: "cmd_01J00000000000000000000501".to_owned(),
-            effect_seq: 1,
-            gateway_kind: "EDO".to_owned(),
-            payload_jcs: "{}".to_owned(),
-        },
-        live_ms,
+        &amb_req,
+        live_ms + 100,
+    )
+    .await;
+    assert!(
+        matches!(retry_amb, Err(PgStoreError::AuthorityFenced(_))),
+        "retrying QUARANTINED_AMBIGUOUS without receipt MUST fail closed: {retry_amb:?}"
+    );
+    assert_eq!(
+        gw.sent_keys.lock().map_err(|_| "lock")?.len(),
+        1,
+        "blind resend of QUARANTINED_AMBIGUOUS is strictly forbidden"
+    );
+
+    // When the gateway later confirms the receipt via query_receipt, retry reconciles to
+    // SENT_EXTERNAL_RECONCILED WITHOUT calling send_effect again (still 1 send total!).
+    gw.receipts
+        .lock()
+        .map_err(|_| "lock")?
+        .insert(q_out.idempotency_key.clone(), "rcpt_later_found".to_owned());
+    let reconciled_out = EffectDispatchGateway::dispatch_effect(
+        &rw_pool,
+        &ctx,
+        &issuer,
+        &tok_live,
+        &keys,
+        &gw,
+        &amb_req,
+        live_ms + 200,
     )
     .await
     .map_err(|e| e.to_string())?;
-    assert_eq!(q_out.state, "QUARANTINED_AMBIGUOUS");
+    assert_eq!(reconciled_out.state, "SENT_EXTERNAL_RECONCILED");
+    assert_eq!(
+        reconciled_out.external_receipt_ref.as_deref(),
+        Some("rcpt_later_found")
+    );
+    assert_eq!(
+        gw.sent_keys.lock().map_err(|_| "lock")?.len(),
+        1,
+        "reconciling ambiguous intent via query_receipt MUST NOT trigger a second send"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
     let _ = PgStoreError::Backend(String::new());

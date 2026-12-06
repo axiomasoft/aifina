@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use aifina_core::PrefixedUlid;
 use sqlx::PgPool;
+use zeroize::Zeroizing;
 
 use crate::authority::ExternalEffectGatewayPort;
 pub use crate::migration::cutover_and_recovery::CUTOVER_SOFT_ABORT_MS;
@@ -13,6 +14,7 @@ use crate::migration::cutover_and_recovery::{
     CUTOVER_LOCK_WAIT_MS, CUTOVER_MAX_TAIL_LAG, CUTOVER_STATEMENT_CAP_MS, CUTOVER_WATCHDOG_MS,
     CutoverOutcome, FaultInjectionHooks, execute_4s_cutover,
 };
+use crate::migration::cutover_and_recovery_ops::set_effect_admission_state;
 use crate::migration::digest_verifier::TableMerkleVerifier;
 use crate::migration::snapshot_and_cdc::{
     MAX_MIGRATION_BATCH_ROWS, MigrationEndpoint, SnapshotPackage, ack_covered_boundary_on_source,
@@ -167,13 +169,14 @@ impl<'a> OnlineModeMigrationOrchestrator<'a> {
             effects_drained: bool,
         }
 
-        // Phase 1: Drain pre-capture writers, enable CDC, capture boundary snapshot & seed target.
+        // Phase 1: Drain pre-capture writers, enable CDC, capture boundary snapshot & independently verify target seed.
         let prep_res: Result<PrepState, PgStoreError> = async {
             enable_cdc_capture_drained(self.source, tenant_id, org_id, source_epoch, now_ms).await?;
             let snap: SnapshotPackage =
                 export_consistent_snapshot_with_boundary(self.source, tenant_id, org_id, source_epoch)
                     .await?;
-            import_snapshot_scoped(self.target, &job_id, &snap, now_ms).await?;
+            let mut target_verifiers =
+                import_snapshot_scoped(self.target, &job_id, &snap, now_ms).await?;
             ack_covered_boundary_on_source(
                 self.source,
                 tenant_id,
@@ -185,7 +188,6 @@ impl<'a> OnlineModeMigrationOrchestrator<'a> {
             .await?;
 
             let mut source_verifiers: BTreeMap<String, TableMerkleVerifier> = snap.verifiers.clone();
-            let mut target_verifiers: BTreeMap<String, TableMerkleVerifier> = snap.verifiers.clone();
             let mut dirty_buckets: BTreeSet<(String, String)> = BTreeSet::new();
 
             // Phase 2: CDC Catchup (batches <= 500) until lag < 500.
@@ -226,7 +228,7 @@ impl<'a> OnlineModeMigrationOrchestrator<'a> {
                 )));
             }
 
-            // Phase 2b: Revoke effect admission & drain/reconcile DISPATCHING work before entering cutover.
+            // Phase 2b: Atomically revoke effect admission FIRST, then drain/reconcile DISPATCHING work.
             let effects_drained = drain_or_reconcile_dispatching(
                 self.source,
                 tenant_id,
@@ -266,6 +268,16 @@ impl<'a> OnlineModeMigrationOrchestrator<'a> {
         } = match prep_res {
             Ok(v) => v,
             Err(e) => {
+                // Re-open source effect admission if prep aborted before entering cutover.
+                let _ = set_effect_admission_state(
+                    self.source,
+                    tenant_id,
+                    org_id,
+                    source_epoch,
+                    true,
+                    now_ms,
+                )
+                .await;
                 let _ = sqlx::query(
                     "UPDATE aifina_cp.cp_mode_migration_job
                      SET state = 'ABORTED_ROLLED_BACK', error_detail = $2, completed_at = now()
@@ -318,6 +330,12 @@ async fn drain_or_reconcile_dispatching(
     gateway: Option<&dyn ExternalEffectGatewayPort>,
     now_ms: i64,
 ) -> Result<bool, PgStoreError> {
+    // STEP 1 (Blocker 8 root invariant): Atomically revoke effect admission FIRST under
+    // exclusive org lock / BEGIN IMMEDIATE so zero new DISPATCHING intents can commit
+    // between this drain query and the source write fence!
+    set_effect_admission_state(source, tenant_id, org_id, source_epoch, false, now_ms).await?;
+
+    // STEP 2: Reconcile every already-committed DISPATCHING intent.
     match source {
         MigrationEndpoint::Pg { migrator_pool } => {
             let mut ttx = TenantTx::begin(
@@ -374,25 +392,80 @@ async fn drain_or_reconcile_dispatching(
             ttx.commit().await?;
             Ok(true)
         }
-        MigrationEndpoint::Sqlite { db_path } => {
+        MigrationEndpoint::Sqlite { db_path, dek } => {
             let path = db_path.clone();
+            let dek_c = dek.as_ref().map(|k| Zeroizing::new(**k));
             let org = org_id.to_owned();
-            let dispatching_count: i64 = tokio::task::spawn_blocking(move || {
-                let conn = open_sqlite_migrator(&path)?;
-                conn.query_row(
-                    "SELECT COUNT(*) FROM sys_external_effect_intent WHERE org_id = ?1 AND state = 'DISPATCHING'",
-                    rusqlite::params![&org],
-                    |r| r.get(0),
-                )
-                .map_err(|e| PgStoreError::Backend(e.to_string()))
+            let rows: Vec<(String, String)> = tokio::task::spawn_blocking(move || {
+                let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
+                let mut stmt = guarded
+                    .conn
+                    .prepare(
+                        "SELECT cmd_id, idempotency_key
+                         FROM sys_external_effect_intent
+                         WHERE org_id = ?1 AND state = 'DISPATCHING'",
+                    )
+                    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                let mapped = stmt
+                    .query_map(rusqlite::params![&org], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                let mut out = Vec::new();
+                for item in mapped {
+                    out.push(item.map_err(|e| PgStoreError::Backend(e.to_string()))?);
+                }
+                Ok::<_, PgStoreError>(out)
             })
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))??;
-            if dispatching_count > 0 {
-                return Err(PgStoreError::CutoverAborted(format!(
-                    "cannot enter cutover: {dispatching_count} SQLite DISPATCHING intents active"
-                )));
+
+            if rows.is_empty() {
+                return Ok(true);
             }
+            let Some(gw) = gateway else {
+                return Err(PgStoreError::CutoverAborted(format!(
+                    "cannot enter cutover: {} SQLite DISPATCHING intents active",
+                    rows.len()
+                )));
+            };
+            let mut updates = Vec::with_capacity(rows.len());
+            for (cmd_id, idem_key) in rows {
+                match gw.query_receipt(&idem_key).await {
+                    Ok(Some(receipt)) => {
+                        updates.push((cmd_id, "SENT_EXTERNAL_RECONCILED", Some(receipt)));
+                    }
+                    Ok(None) | Err(_) => {
+                        updates.push((cmd_id, "QUARANTINED_AMBIGUOUS", None));
+                    }
+                }
+            }
+            let path2 = db_path.clone();
+            let dek_c2 = dek.as_ref().map(|k| Zeroizing::new(**k));
+            let org2 = org_id.to_owned();
+            tokio::task::spawn_blocking(move || {
+                let guarded = open_sqlite_migrator(&path2, dek_c2.as_ref())?;
+                guarded
+                    .conn
+                    .execute_batch("BEGIN IMMEDIATE;")
+                    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                for (cmd_id, st, receipt) in updates {
+                    guarded
+                        .conn
+                        .execute(
+                            "UPDATE sys_external_effect_intent
+                             SET state = ?3, external_receipt_ref = COALESCE(?4, external_receipt_ref), updated_at_ms = ?5
+                             WHERE org_id = ?1 AND cmd_id = ?2",
+                            rusqlite::params![&org2, &cmd_id, st, receipt.as_deref(), now_ms],
+                        )
+                        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                }
+                guarded
+                    .conn
+                    .execute_batch("COMMIT;")
+                    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                Ok::<_, PgStoreError>(())
+            })
+            .await
+            .map_err(|e| PgStoreError::Backend(e.to_string()))??;
             Ok(true)
         }
     }

@@ -10,7 +10,7 @@ pub use affinity_allocator::{
     AffinityAllocator, EvacuationTrigger, OrgMetrics, PlacementAllocationRequest,
     PlacementDecision, TierPlan, allocate_and_persist_placement,
 };
-pub use migrations::apply_control_plane_migrations;
+pub use migrations::{apply_control_plane_migrations, apply_data_plane_p23_migrations};
 pub use pod_maintenance::{Pg19PodMaintenanceCoordinator, RepackOutcome};
 pub use tenant_pod_repo::{
     CpPartnerClientGrantRow, CpPartnerEpochs, PodCatalogEntry, PodStatus, PodTierKind,

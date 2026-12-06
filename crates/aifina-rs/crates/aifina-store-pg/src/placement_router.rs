@@ -5,12 +5,16 @@
 //! [`WorkerPool`] registry, and atomic PG `cmd_receipt` + `sys_outbox` TX1/TX2 helpers.
 
 use std::collections::HashMap;
-use std::sync::RwLock;
+use std::sync::{Arc, Mutex, RwLock};
 
 use aifina_core::TenantCtx;
 use aifina_ports::{BoxFuture, OutboxEvent};
+use ed25519_dalek::VerifyingKey;
 use sqlx::pool::PoolConnection;
 use sqlx::{AssertSqlSafe, PgPool, Postgres};
+
+use crate::authority::{ExternalAuthorityAnchor, ExternalEffectGatewayPort};
+use crate::sync::SyncChangelogDraft;
 
 use crate::control_plane::{CpPartnerClientGrantRow, PodTierKind, TenantPodRepo};
 use crate::outbox::{
@@ -173,14 +177,31 @@ pub async fn acquire_consistent_ro_or_primary(
     Ok((rw_conn, ReadRouteTarget::PrimaryFallback))
 }
 
+/// Runtime authority & DR promotion dependencies attached to [`PlacementRouter`] so
+/// `CommandBus` (`PgCommandBus`) executes `authority.claim_dr_writer` fail-closed.
+#[derive(Clone)]
+pub struct AuthorityDrContext {
+    /// External authority anchor (Control Plane ledger or On-Prem `seal.jcs` + vault).
+    pub anchor: Arc<dyn ExternalAuthorityAnchor>,
+    /// External effect gateway used for read-only receipt reconciliation during DR.
+    pub gateway: Arc<dyn ExternalEffectGatewayPort>,
+    /// Owner Ed25519 recovery public key verifying recovery claim & clearance signatures.
+    pub owner_recovery_pubkey: VerifyingKey,
+    /// Privileged `aifina_migrator` pool authorized to call `axioma.promote_runtime_lineage_dr`.
+    pub authority_pool: Option<PgPool>,
+}
+
 /// Placement router maintaining an L1 `OrgId -> PodRoute` hint cache, isolated [`WorkerPool`]s,
-/// post-commit WAL LSN watermarks, and automatic Control Plane reload on `55000 AXIOMA_PLACEMENT_FENCED`.
+/// privileged `aifina_migrator` pools, post-commit WAL LSN watermarks, and automatic Control Plane
+/// reload on `55000 AXIOMA_PLACEMENT_FENCED`.
 pub struct PlacementRouter {
     cp_pool: Option<PgPool>,
     l1_routes: RwLock<HashMap<String, PodRoute>>,
     pod_pools: RwLock<HashMap<String, (PgPool, PgPool)>>,
     worker_pools: RwLock<HashMap<String, WorkerPool>>,
+    migrator_pools: RwLock<HashMap<String, PgPool>>,
     watermarks: RwLock<HashMap<String, OrgWatermark>>,
+    authority_dr: Mutex<Option<AuthorityDrContext>>,
 }
 
 impl PlacementRouter {
@@ -192,7 +213,9 @@ impl PlacementRouter {
             l1_routes: RwLock::new(HashMap::new()),
             pod_pools: RwLock::new(HashMap::new()),
             worker_pools: RwLock::new(HashMap::new()),
+            migrator_pools: RwLock::new(HashMap::new()),
             watermarks: RwLock::new(HashMap::new()),
+            authority_dr: Mutex::new(None),
         }
     }
 
@@ -204,8 +227,56 @@ impl PlacementRouter {
             l1_routes: RwLock::new(HashMap::new()),
             pod_pools: RwLock::new(HashMap::new()),
             worker_pools: RwLock::new(HashMap::new()),
+            migrator_pools: RwLock::new(HashMap::new()),
             watermarks: RwLock::new(HashMap::new()),
+            authority_dr: Mutex::new(None),
         }
+    }
+
+    /// Configures authority anchor, gateway, owner recovery key, and privileged DR pool for `CommandBus`.
+    pub fn configure_authority_dr(&self, ctx: AuthorityDrContext) {
+        if let Ok(mut g) = self.authority_dr.lock() {
+            *g = Some(ctx);
+        }
+    }
+
+    /// Returns the configured [`AuthorityDrContext`], if any.
+    #[must_use]
+    pub fn authority_dr_context(&self) -> Option<AuthorityDrContext> {
+        self.authority_dr.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Lists `(org_id, placement_epoch)` for organizations placed on `pod_id` (or all pods when `pod_id` is `None`).
+    pub async fn list_placed_orgs(
+        &self,
+        pod_id: Option<&str>,
+    ) -> Result<Vec<(String, String, i64)>, PgStoreError> {
+        let Some(cp) = &self.cp_pool else {
+            return Err(PgStoreError::AuthorityFenced(
+                "Control Plane pool unavailable while enumerating placed organizations".to_owned(),
+            ));
+        };
+        let rows: Vec<(String, String, i64)> = if let Some(pid) = pod_id {
+            sqlx::query_as(
+                "SELECT tenant_account_id, org_id, placement_epoch
+                 FROM aifina_cp.cp_tenant_placement
+                 WHERE pod_id = $1
+                 ORDER BY org_id ASC",
+            )
+            .bind(pid)
+            .fetch_all(cp)
+            .await
+        } else {
+            sqlx::query_as(
+                "SELECT tenant_account_id, org_id, placement_epoch
+                 FROM aifina_cp.cp_tenant_placement
+                 ORDER BY org_id ASC",
+            )
+            .fetch_all(cp)
+            .await
+        }
+        .map_err(|e| PgStoreError::Backend(format!("list_placed_orgs failed: {e}")))?;
+        Ok(rows)
     }
 
     /// Returns the attached Control Plane `PgPool`, if configured.
@@ -313,6 +384,22 @@ impl PlacementRouter {
     #[must_use]
     pub fn worker_pool_for_pod(&self, pod_id: &str) -> Option<WorkerPool> {
         self.worker_pools
+            .read()
+            .ok()
+            .and_then(|g| g.get(pod_id).cloned())
+    }
+
+    /// Registers a privileged `aifina_migrator` pool for `pod_id` (used strictly for DR promotion).
+    pub fn register_pod_migrator_pool(&self, pod_id: impl Into<String>, migrator_pool: PgPool) {
+        if let Ok(mut guard) = self.migrator_pools.write() {
+            guard.insert(pod_id.into(), migrator_pool);
+        }
+    }
+
+    /// Returns the registered privileged `aifina_migrator` pool for `pod_id`, if configured.
+    #[must_use]
+    pub fn migrator_pool_for_pod(&self, pod_id: &str) -> Option<PgPool> {
+        self.migrator_pools
             .read()
             .ok()
             .and_then(|g| g.get(pod_id).cloned())
@@ -967,8 +1054,20 @@ impl PlacementRouter {
                     Box::pin(async move {
                         hook(tx).await?;
                         enqueue_outbox_event_on_conn(tx.conn(), &ev).await?;
-                        complete_cmd_receipt_cas_pg19(tx.conn(), &org, &k, &t, status_code, &r)
-                            .await
+                        let receipt_id =
+                            complete_cmd_receipt_cas_pg19(tx.conn(), &org, &k, &t, status_code, &r)
+                                .await?;
+                        tx.stage_sync_change(
+                            SyncChangelogDraft {
+                                entity_table: "cmd_receipt".to_owned(),
+                                id: receipt_id.clone(),
+                                op_kind: "UPSERT".to_owned(),
+                                row_version: 1,
+                                payload_jcs: ev.payload_jcs.clone(),
+                            },
+                            ev.occurred_at_utc_ms,
+                        );
+                        Ok(receipt_id)
                     })
                 },
             )

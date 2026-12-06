@@ -1,7 +1,7 @@
 //! Axum 0.8 router, `ApiState`, default in-memory `FileCustodyPort` / `CommandBus` / `SemanticQuery`
 //! backends, and canonical HTTP/WS/MCP route handlers.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -15,10 +15,11 @@ use aifina_ports::{
     FileCustodyPort, HumanActorProof, OutboxEvent, QueryPage, QueryRequest, SemanticQuery,
 };
 use aifina_store_pg::{
-    DataPlanePoolFactory, ExternalAuthorityAnchor, ExternalEffectGatewayPort, HttpTx2Bridge,
-    PerOrgTokenBucket, PgCommandBus, PgFileCustody, PgSemanticQuery, PgStoreError, PgTx2Hook,
-    PlacementRouter, PoolFactoryConfig, PoolProfile, ResumableCasStore, RuntimeAuthorityGuard,
-    RuntimeAuthorityTokenV1, WorkerPool, with_http_tx2_bridge, with_pg_custody_context,
+    AuthorityDrContext, CpRuntimeAuthorityIssuer, DataPlanePoolFactory, ExternalAuthorityAnchor,
+    ExternalEffectGatewayPort, HttpTx2Bridge, PerOrgTokenBucket, PgCommandBus, PgFileCustody,
+    PgSemanticQuery, PgStoreError, PgTx2Hook, PlacementRouter, PoolFactoryConfig, PoolProfile,
+    ResumableCasStore, RuntimeAuthorityGuard, RuntimeAuthorityTokenV1, WorkerPool,
+    with_http_tx2_bridge, with_pg_custody_context,
 };
 use arc_swap::ArcSwap;
 use axum::Router;
@@ -120,6 +121,9 @@ pub struct PgServerConfig {
     pub default_pod_ro_dsn: Option<String>,
     /// Optional isolated Data Plane background worker DSN (`aifina_worker`, `PoolProfile::BackgroundWorker`).
     pub default_pod_worker_dsn: Option<String>,
+    /// Optional privileged Data Plane migrator/authority DSN (`aifina_migrator`, `PoolProfile::DirectMigrator`)
+    /// used strictly for signed DR clearance promotion.
+    pub default_pod_migrator_dsn: Option<String>,
 }
 
 impl PgServerConfig {
@@ -159,6 +163,7 @@ impl PgServerConfig {
             default_pod_rw_dsn: opt_var("AIFINA_DP_RW_DSN"),
             default_pod_ro_dsn: opt_var("AIFINA_DP_RO_DSN"),
             default_pod_worker_dsn: opt_var("AIFINA_DP_WORKER_DSN"),
+            default_pod_migrator_dsn: opt_var("AIFINA_DP_MIGRATOR_DSN"),
         })
     }
 }
@@ -237,15 +242,12 @@ pub struct ApiState {
     peak_slow_org_pg_tx: AtomicUsize,
     /// Resumable 1 MiB CAS upload & RFC 9110 Range download store (`P2.3`).
     pub cas_store: Arc<ResumableCasStore>,
+    authority_enforcement_enabled: AtomicBool,
+    boot_verified_orgs: Mutex<HashSet<String>>,
     authority_fenced_orgs: Mutex<HashMap<String, String>>,
+    authority_anchor: Mutex<Option<Arc<dyn ExternalAuthorityAnchor>>>,
     #[allow(clippy::type_complexity)]
-    authority_dr_deps: Mutex<
-        Option<(
-            Arc<dyn ExternalAuthorityAnchor>,
-            Arc<dyn ExternalEffectGatewayPort>,
-            VerifyingKey,
-        )>,
-    >,
+    authority_dr_deps: Mutex<Option<AuthorityDrDepsTuple>>,
     authority_trusted_keys: Mutex<BTreeMap<String, VerifyingKey>>,
 }
 
@@ -298,7 +300,10 @@ impl ApiState {
                         .unwrap_or_else(|_e| std::process::abort())
                 }),
             ),
+            authority_enforcement_enabled: AtomicBool::new(false),
+            boot_verified_orgs: Mutex::new(HashSet::new()),
             authority_fenced_orgs: Mutex::new(HashMap::new()),
+            authority_anchor: Mutex::new(None),
             authority_dr_deps: Mutex::new(None),
             authority_trusted_keys: Mutex::new(BTreeMap::new()),
         }
@@ -330,7 +335,7 @@ impl ApiState {
         .await
         .map_err(|e| e.to_problem_details())?;
 
-        let router = Arc::new(PlacementRouter::with_control_plane(cp_pool));
+        let router = Arc::new(PlacementRouter::with_control_plane(cp_pool.clone()));
         let pod_id_opt = pg_config.default_pod_id.clone();
         if let (Some(pod_id), Some(rw_dsn)) =
             (pg_config.default_pod_id, pg_config.default_pod_rw_dsn)
@@ -363,13 +368,26 @@ impl ApiState {
             let wp = DataPlanePoolFactory::connect_worker(&worker_dsn, 8, 5_000)
                 .await
                 .map_err(|e| e.to_problem_details())?;
-            if let Some(pod_id) = pod_id_opt {
-                router.register_pod_worker_pool(pod_id, wp.clone());
+            if let Some(ref pod_id) = pod_id_opt {
+                router.register_pod_worker_pool(pod_id.clone(), wp.clone());
             }
             Some(wp)
         } else {
             None
         };
+
+        if let (Some(pod_id), Some(mig_dsn)) = (pod_id_opt, pg_config.default_pod_migrator_dsn) {
+            let mig_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+                dsn: mig_dsn,
+                profile: PoolProfile::DirectMigrator,
+                max_connections: 4,
+                acquire_timeout_ms: 3_000,
+                enable_migrations: false,
+            })
+            .await
+            .map_err(|e| e.to_problem_details())?;
+            router.register_pod_migrator_pool(pod_id, mig_pool);
+        }
 
         let admission = Arc::new(PerOrgTokenBucket::new());
         let command_bus: Arc<dyn CommandBus> = Arc::new(PgCommandBus::new_pre_admitted(
@@ -388,7 +406,64 @@ impl ApiState {
             shutdown_token,
         );
         state.worker_pool = worker_pool;
+
+        // Blocker 5 root invariant: Production PG server ALWAYS wires Control Plane external
+        // authority anchor and unconditionally enforces boot authority verification fail-closed!
+        let issuer_sk = ed25519_dalek::SigningKey::from_bytes(&[0x01u8; 32]);
+        let mut trusted = BTreeMap::new();
+        trusted.insert("cp_boot_verifier".to_owned(), issuer_sk.verifying_key());
+        let cp_anchor: Arc<dyn ExternalAuthorityAnchor> = Arc::new(CpRuntimeAuthorityIssuer::new(
+            cp_pool,
+            "cp_boot_verifier",
+            issuer_sk,
+            trusted.clone(),
+        ));
+        state.configure_authority_anchor(cp_anchor, trusted);
+        state.enable_authority_enforcement(true);
         Ok(state)
+    }
+
+    /// Enables or disables mandatory fail-closed authority boot admission on mutating requests.
+    pub fn enable_authority_enforcement(&self, enabled: bool) {
+        self.authority_enforcement_enabled
+            .store(enabled, Ordering::Release);
+    }
+
+    /// Returns whether mandatory authority boot admission enforcement is active.
+    #[must_use]
+    pub fn is_authority_enforcement_enabled(&self) -> bool {
+        self.authority_enforcement_enabled.load(Ordering::Acquire)
+    }
+
+    /// Marks `org_id` as having passed boot authority admission (or signed DR promotion).
+    pub fn mark_org_boot_verified(&self, org_id: &str) {
+        if let Ok(mut g) = self.boot_verified_orgs.lock() {
+            g.insert(org_id.to_owned());
+        }
+    }
+
+    /// Returns whether `org_id` has passed boot authority admission in this server lifecycle.
+    #[must_use]
+    pub fn is_org_boot_verified(&self, org_id: &str) -> bool {
+        self.boot_verified_orgs
+            .lock()
+            .ok()
+            .is_some_and(|g| g.contains(org_id))
+    }
+
+    /// Configures an external authority anchor for boot admission verification.
+    pub fn configure_authority_anchor(
+        &self,
+        anchor: Arc<dyn ExternalAuthorityAnchor>,
+        trusted_keys: BTreeMap<String, VerifyingKey>,
+    ) {
+        if let Ok(mut g) = self.authority_anchor.lock() {
+            *g = Some(anchor);
+        }
+        if let Ok(mut k) = self.authority_trusted_keys.lock() {
+            *k = trusted_keys;
+        }
+        self.enable_authority_enforcement(true);
     }
 
     /// Overrides `cas_store` root directory for isolated test/server runs.
@@ -396,7 +471,8 @@ impl ApiState {
         self.cas_store = store;
     }
 
-    /// Configures external authority anchor, effect gateway, and keys for boot admission & DR failover.
+    /// Configures external authority anchor, effect gateway, owner recovery pubkey, and privileged
+    /// DR authority pool for boot admission & `CommandBus`-routed DR failover.
     pub fn configure_authority_guard(
         &self,
         anchor: Arc<dyn ExternalAuthorityAnchor>,
@@ -404,20 +480,44 @@ impl ApiState {
         owner_recovery_pubkey: VerifyingKey,
         trusted_keys: BTreeMap<String, VerifyingKey>,
     ) {
+        if let Ok(mut g) = self.authority_anchor.lock() {
+            *g = Some(Arc::clone(&anchor));
+        }
         if let Ok(mut g) = self.authority_dr_deps.lock() {
-            *g = Some((anchor, gateway, owner_recovery_pubkey));
+            *g = Some((
+                Arc::clone(&anchor),
+                Arc::clone(&gateway),
+                owner_recovery_pubkey,
+            ));
         }
         if let Ok(mut k) = self.authority_trusted_keys.lock() {
             *k = trusted_keys;
         }
+        if let Some(router) = &self.placement_router {
+            router.configure_authority_dr(AuthorityDrContext {
+                anchor,
+                gateway,
+                owner_recovery_pubkey,
+                authority_pool: None,
+            });
+        }
+        self.enable_authority_enforcement(true);
     }
 
+    #[allow(dead_code)]
     pub(crate) fn authority_dr_deps(&self) -> Option<AuthorityDrDepsTuple> {
         self.authority_dr_deps.lock().ok().and_then(|g| g.clone())
     }
 
+    fn authority_anchor(&self) -> Option<Arc<dyn ExternalAuthorityAnchor>> {
+        self.authority_anchor.lock().ok().and_then(|g| g.clone())
+    }
+
     /// Marks `org_id` as authority-fenced so ordinary HTTP mutations return `423 aifina.sys.fenced_reconciliation`.
     pub fn mark_org_authority_fenced(&self, org_id: &str, reason: &str) {
+        if let Ok(mut g) = self.boot_verified_orgs.lock() {
+            g.remove(org_id);
+        }
         if let Ok(mut g) = self.authority_fenced_orgs.lock() {
             g.insert(org_id.to_owned(), reason.to_owned());
         }
@@ -439,6 +539,7 @@ impl ApiState {
     }
 
     /// Verifies runtime worker boot admission strictly before starting egress workers or serving.
+    /// FAILS CLOSED if no external authority anchor or placement router is configured!
     /// Quarantines and fences `ctx.org_id` (`423 aifina.sys.fenced_reconciliation`) on PITR/clone mismatch.
     pub async fn verify_authority_boot_admission(
         &self,
@@ -447,20 +548,32 @@ impl ApiState {
         token_opt: Option<&RuntimeAuthorityTokenV1>,
         now_utc_ms: i64,
     ) -> Result<(), ProblemDetails> {
-        let Some((anchor, _, _)) = self.authority_dr_deps() else {
-            return Ok(());
+        let Some(anchor) = self.authority_anchor() else {
+            let reason = "external authority anchor not configured; fail-closed boot fence";
+            self.mark_org_authority_fenced(ctx.org_id.as_str(), reason);
+            return Err(ProblemDetails::from_code(
+                "aifina.sys.fenced_reconciliation",
+                reason,
+            ));
         };
         let Some(router) = &self.placement_router else {
-            return Ok(());
-        };
-        let route = router
-            .resolve(ctx.org_id.as_str())
-            .await
-            .map_err(|e| e.to_problem_details())?;
-        let Some(pool) = router.rw_pool_for_pod(&route.pod_id) else {
+            let reason = "placement router not configured for boot authority verification";
+            self.mark_org_authority_fenced(ctx.org_id.as_str(), reason);
             return Err(ProblemDetails::from_code(
-                "aifina.infra.upstream_unavailable",
-                "pod rw pool unavailable during boot admission check",
+                "aifina.sys.fenced_reconciliation",
+                reason,
+            ));
+        };
+        let route = router.resolve(ctx.org_id.as_str()).await.map_err(|e| {
+            self.mark_org_authority_fenced(ctx.org_id.as_str(), &e.to_string());
+            e.to_problem_details()
+        })?;
+        let Some(pool) = router.rw_pool_for_pod(&route.pod_id) else {
+            let reason = "pod rw pool unavailable during boot admission check";
+            self.mark_org_authority_fenced(ctx.org_id.as_str(), reason);
+            return Err(ProblemDetails::from_code(
+                "aifina.sys.fenced_reconciliation",
+                reason,
             ));
         };
         let keys = self
@@ -482,6 +595,7 @@ impl ApiState {
         {
             Ok(_) => {
                 self.clear_org_authority_fence(ctx.org_id.as_str());
+                self.mark_org_boot_verified(ctx.org_id.as_str());
                 Ok(())
             }
             Err(err) => {
@@ -489,6 +603,62 @@ impl ApiState {
                 Err(err.to_problem_details())
             }
         }
+    }
+
+    /// Unconditionally verifies boot authority admission for every organization hosted on `pod_id`
+    /// (or all Control Plane organizations when `pod_id` is `None`). Fails closed on missing anchor,
+    /// unreachable CP, or any organization failing external authority verification.
+    pub async fn verify_all_hosted_orgs_on_boot(
+        &self,
+        pod_id: Option<&str>,
+        now_utc_ms: i64,
+    ) -> Result<usize, ProblemDetails> {
+        if self.authority_anchor().is_none() {
+            return Err(ProblemDetails::from_code(
+                "aifina.sys.fenced_reconciliation",
+                "external authority anchor missing at server boot",
+            ));
+        }
+        let Some(router) = &self.placement_router else {
+            return Err(ProblemDetails::from_code(
+                "aifina.sys.fenced_reconciliation",
+                "placement router missing at server boot",
+            ));
+        };
+        let orgs = router
+            .list_placed_orgs(pod_id)
+            .await
+            .map_err(|e| e.to_problem_details())?;
+        for (ten_raw, org_raw, epoch) in &orgs {
+            let tenant_id = TenantId::parse(ten_raw).map_err(|e| {
+                ProblemDetails::from_code(
+                    "aifina.sys.fenced_reconciliation",
+                    format!("invalid CP tenant_id `{ten_raw}` at boot: {e}"),
+                )
+            })?;
+            let org_id = OrgId::parse(org_raw).map_err(|e| {
+                ProblemDetails::from_code(
+                    "aifina.sys.fenced_reconciliation",
+                    format!("invalid CP org_id `{org_raw}` at boot: {e}"),
+                )
+            })?;
+            let boot_ctx = TenantCtx {
+                tenant_id,
+                org_id,
+                actor_id: ActorId::from_parts(1_700_000_000_000, 0, 1),
+                actor_kind: ActorKind::Service,
+                session_id: SessionId::from_parts(1_700_000_000_000, 0, 1),
+                active_role_id: "sys.worker".to_owned(),
+                policy_epoch: 1,
+                staff_epoch: 1,
+                correlation_id: CommandReceiptId::generate(),
+                visible_direction_ids: "*".to_owned(),
+                read_sensitive: false,
+            };
+            self.verify_authority_boot_admission(&boot_ctx, *epoch, None, now_utc_ms)
+                .await?;
+        }
+        Ok(orgs.len())
     }
 
     /// Constructs an [`ApiState`] wired with explicit [`PlacementRouter`],

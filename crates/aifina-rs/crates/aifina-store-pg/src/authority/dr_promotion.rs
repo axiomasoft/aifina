@@ -1,7 +1,7 @@
 //! Disaster Recovery writer failover (`ClaimDisasterRecoveryWriterCommand`),
 //! external receipt reconciliation, and `SignedReconciliationClearance` (`ADR-015`).
 
-use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string};
 use aifina_ports::HumanActorProof;
 use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -70,8 +70,8 @@ impl SignedReconciliationClearance {
         })
     }
 
-    /// Verifies the owner recovery signature over RFC 8785 JCS.
-    pub fn verify(&self, owner_pubkey: &VerifyingKey) -> Result<(), String> {
+    /// Returns the canonical unsigned RFC 8785 JCS string covered by `signature_ed25519_hex`.
+    pub fn canonical_unsigned_jcs(&self) -> Result<String, String> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Unsigned<'a> {
@@ -81,14 +81,19 @@ impl SignedReconciliationClearance {
             cleared_by_actor_id: &'a str,
             issued_at_ms: String,
         }
-        let u = Unsigned {
+        canonicalize_jcs_string(&Unsigned {
             org_id: &self.org_id,
             promoted_lineage_id: &self.promoted_lineage_id,
             reconciled_effect_seq: self.reconciled_effect_seq.to_string(),
             cleared_by_actor_id: &self.cleared_by_actor_id,
             issued_at_ms: self.issued_at_ms.to_string(),
-        };
-        let jcs = canonicalize_jcs_bytes(&u).map_err(|e| e.to_string())?;
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    /// Verifies the owner recovery signature over RFC 8785 JCS and returns the verified JCS string.
+    pub fn verify(&self, owner_pubkey: &VerifyingKey) -> Result<String, String> {
+        let jcs = self.canonical_unsigned_jcs()?;
         let sig_bytes = hex::decode(&self.signature_ed25519_hex)
             .map_err(|_| "invalid clearance signature hex".to_owned())?;
         let sig_arr: [u8; 64] = sig_bytes
@@ -96,8 +101,9 @@ impl SignedReconciliationClearance {
             .map_err(|_| "clearance signature must be 64 bytes".to_owned())?;
         let sig = Signature::from_bytes(&sig_arr);
         owner_pubkey
-            .verify_strict(&jcs, &sig)
-            .map_err(|_| "clearance Ed25519 verification failed".to_owned())
+            .verify_strict(jcs.as_bytes(), &sig)
+            .map_err(|_| "clearance Ed25519 verification failed".to_owned())?;
+        Ok(jcs)
     }
 }
 
@@ -138,6 +144,7 @@ pub struct DrPromotionReport {
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_claim_dr_writer(
     db_pool: &PgPool,
+    authority_pool: &PgPool,
     ctx: &TenantCtx,
     placement_epoch: i64,
     anchor: &dyn ExternalAuthorityAnchor,
@@ -178,14 +185,10 @@ pub async fn execute_claim_dr_writer(
     )
     .map_err(PgStoreError::AuthorityFenced)?;
 
-    RuntimeAuthorityGuard::persist_lineage_state(
+    RuntimeAuthorityGuard::quarantine_lineage_state(
         db_pool,
         ctx,
         placement_epoch,
-        &db_row.lineage_id,
-        db_row.db_writer_epoch,
-        db_row.last_external_effect_seq,
-        true,
         "FENCED_RECONCILIATION_MODE",
         now_utc_ms,
     )
@@ -266,7 +269,13 @@ pub async fn execute_claim_dr_writer(
             "signed reconciliation clearance does not match DR promotion target".to_owned(),
         ));
     }
-    clearance
+    if clearance.reconciled_effect_seq < max_reconciled_seq {
+        return Err(PgStoreError::AuthorityFenced(format!(
+            "signed reconciliation clearance seq {} < reconciled external seq {max_reconciled_seq}",
+            clearance.reconciled_effect_seq
+        )));
+    }
+    let clearance_jcs = clearance
         .verify(owner_recovery_pubkey)
         .map_err(PgStoreError::AuthorityFenced)?;
 
@@ -280,15 +289,15 @@ pub async fn execute_claim_dr_writer(
         )
         .await?;
 
-    RuntimeAuthorityGuard::persist_lineage_state(
-        db_pool,
+    RuntimeAuthorityGuard::promote_lineage_state_dr(
+        authority_pool,
         ctx,
         placement_epoch,
         &cmd.proposed_active_lineage_id,
         promoted_epoch,
         promoted_hw,
-        false,
-        "CLEAN",
+        &clearance_jcs,
+        &clearance.signature_ed25519_hex.to_ascii_lowercase(),
         now_utc_ms,
     )
     .await?;

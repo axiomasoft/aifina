@@ -13,10 +13,10 @@ use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId};
 use aifina_ports::{BoxFuture, CommandBus, HumanActorProof, SemanticQuery};
 use aifina_store_pg::{
     CpRuntimeAuthorityIssuer, DATA_PLANE_IDEMPOTENCY_DDL_SQL, ExternalEffectGatewayPort,
-    ExternalEffectSendRequest, ExternalGatewayOutcome, ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
-    PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, PerOrgTokenBucket,
-    PgCommandBus, PgSemanticQuery, PlacementRouter, ResumableCasStore,
-    apply_control_plane_migrations,
+    ExternalEffectSendRequest, ExternalGatewayOutcome, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
+    PG19_SDK_BASELINE_TABLES_RLS_SQL, PerOrgTokenBucket, PgCommandBus, PgSemanticQuery,
+    PlacementRouter, ResumableCasStore, apply_control_plane_migrations,
+    apply_data_plane_p23_migrations,
 };
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use http_body_util::{BodyExt, Full};
@@ -165,12 +165,9 @@ pub(crate) async fn bootstrap_pg_authority(pg: &TestPg19) -> Result<PgPool, Stri
         .execute(&su)
         .await
         .map_err(|e| e.to_string())?;
-    sqlx::raw_sql(AssertSqlSafe(
-        ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL.to_owned(),
-    ))
-    .execute(&su)
-    .await
-    .map_err(|e| e.to_string())?;
+    apply_data_plane_p23_migrations(&su)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(su)
 }
 
@@ -230,6 +227,7 @@ impl ExternalEffectGatewayPort for MockExternalGateway {
 pub(crate) async fn setup_http_with_authority(
     cp_pool: PgPool,
     rw_pool: PgPool,
+    mig_pool: PgPool,
     ten: TenantId,
     org: OrgId,
     act: ActorId,
@@ -250,6 +248,7 @@ pub(crate) async fn setup_http_with_authority(
 > {
     let router = Arc::new(PlacementRouter::with_control_plane(cp_pool.clone()));
     router.register_pod_pools("pod_1", rw_pool.clone(), rw_pool);
+    router.register_pod_migrator_pool("pod_1", mig_pool);
     let admission = Arc::new(PerOrgTokenBucket::new());
     let bus: Arc<dyn CommandBus> = Arc::new(PgCommandBus::new_pre_admitted(
         Arc::clone(&router),

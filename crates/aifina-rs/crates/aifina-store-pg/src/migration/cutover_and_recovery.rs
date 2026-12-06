@@ -1,16 +1,19 @@
-//! Four-second atomic cutover (`<= 4000 ms`), `1500 ms` lock wait, `3800 ms` soft abort,
-//! `5000 ms` watchdog, durable CP CAS/abort serialization, and `N+1` / fence-preserving recovery.
+//! Four-second atomic cutover (`<= 4000 ms`), `1500 ms` lock wait, actively enforced
+//! `3800 ms` soft-abort timeout, live `5000 ms` independent watchdog, durable CP CAS/abort
+//! serialization, and pod-verified `N+1` / superseded-safe recovery.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use aifina_core::canonicalize_jcs_bytes;
 use serde::Serialize;
 use sqlx::PgPool;
 
 use crate::migration::cutover_and_recovery_ops::{
-    fence_source_bounded, max_cdc_seq, promote_target_and_seal_source,
-    verify_full_parity_and_integrity,
+    assert_zero_dispatching_intents, fence_source_bounded, max_cdc_seq,
+    promote_target_and_seal_source, verify_full_parity_and_integrity,
 };
 use crate::migration::digest_verifier::TableMerkleVerifier;
 use crate::migration::snapshot_and_cdc::{
@@ -33,15 +36,31 @@ pub const CUTOVER_WATCHDOG_MS: u64 = 5_000;
 /// Catchup lag exit gate (`< 500` unapplied CDC rows).
 pub const CUTOVER_MAX_TAIL_LAG: i64 = 500;
 
-/// Fault injection hooks for deterministic CI testing of every failure mode.
-#[derive(Debug, Default, Clone)]
+/// Fault injection & observability hooks for deterministic CI testing of every failure mode.
+#[derive(Clone, Default)]
 pub struct FaultInjectionHooks {
-    /// Artificial sleep injected right BEFORE calling `cp_commit_migration_cas`.
+    /// Artificial sleep injected right BEFORE calling `cp_commit_migration_cas` (actively bounded by 3800 ms timeout!).
     pub delay_before_cas_ms: u64,
     /// Simulates coordinator crash immediately AFTER CP CAS commits `N+1`, BEFORE opening target.
     pub kill_after_cp_cas: bool,
     /// Simulates CP unreachability when initiating abort (source must stay fenced, no blind thaw).
     pub cp_unreachable_on_abort: bool,
+    /// Optional observer callback invoked with `true` right after source fence commits and `false` once cutover ends.
+    pub on_fence_state_change: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+}
+
+impl fmt::Debug for FaultInjectionHooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FaultInjectionHooks")
+            .field("delay_before_cas_ms", &self.delay_before_cas_ms)
+            .field("kill_after_cp_cas", &self.kill_after_cp_cas)
+            .field("cp_unreachable_on_abort", &self.cp_unreachable_on_abort)
+            .field(
+                "on_fence_state_change",
+                &self.on_fence_state_change.is_some(),
+            )
+            .finish()
+    }
 }
 
 /// Final outcome of cutover or durable abort decision.
@@ -61,10 +80,17 @@ pub enum CutoverOutcome {
         /// Diagnostic abort reason.
         reason: String,
     },
-    /// Delayed CAS outcome already committed `N+1`; target opened and source stayed fenced.
+    /// Delayed CAS outcome already committed `N+1` on THIS job's target pod; target opened & source sealed.
     RecoveredAtNextEpoch {
         /// Committed placement epoch (`N + 1`).
         new_epoch: i64,
+    },
+    /// Stale job was superseded by a newer placement on another pod/epoch; NO source/target mutation performed!
+    SupersededNoOp {
+        /// Authoritative current CP placement epoch.
+        current_epoch: i64,
+        /// Authoritative current CP pod ID.
+        current_pod_id: String,
     },
     /// CP was unreachable during abort; writes remain safely fenced (`0` split-brain writers).
     AbortedRemainsFenced {
@@ -93,7 +119,9 @@ struct SnapshotRootManifest {
     dr_cr_total_minor: String,
 }
 
-/// Executes the `<= 4.0 s` bounded cutover protocol from one monotonic clock `started_at`.
+/// Executes the `<= 4.0 s` bounded cutover protocol from one monotonic clock `started_at`,
+/// spawning an independent `5000 ms` watchdog and actively enforcing the `3800 ms` soft-abort
+/// deadline around every pre-CAS operation.
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_4s_cutover(
     cp_pool: &PgPool,
@@ -140,6 +168,7 @@ pub async fn execute_4s_cutover(
             org_id,
             job_id,
             source_epoch,
+            new_pod_id,
             &format!("source fence failed: {e}"),
             now_ms,
             hooks.cp_unreachable_on_abort,
@@ -147,7 +176,27 @@ pub async fn execute_4s_cutover(
         .await;
     }
 
-    match run_fenced_tail_verify_and_cas(
+    if let Some(ref cb) = hooks.on_fence_state_change {
+        cb(true);
+    }
+
+    // Spawn the independent 5000 ms watchdog strictly once the source is fenced so a stalled
+    // coordinator can never leave the source fenced past 5000 ms while CP is reachable.
+    let watchdog = (!hooks.cp_unreachable_on_abort && !hooks.kill_after_cp_cas).then(|| {
+        spawn_cutover_watchdog(
+            cp_pool.clone(),
+            source.clone(),
+            target.clone(),
+            tenant_id.to_owned(),
+            org_id.to_owned(),
+            job_id.to_owned(),
+            source_epoch,
+            new_pod_id.to_owned(),
+            now_ms,
+        )
+    });
+
+    let res = run_fenced_tail_verify_and_cas(
         cp_pool,
         source,
         target,
@@ -164,9 +213,10 @@ pub async fn execute_4s_cutover(
         now_ms,
         hooks,
     )
-    .await
-    {
-        Ok(res) => Ok(res),
+    .await;
+
+    let final_res = match res {
+        Ok(outcome) => Ok(outcome),
         Err(PgStoreError::CutoverAborted(reason)) if hooks.kill_after_cp_cas => {
             Err(PgStoreError::CutoverAborted(reason))
         }
@@ -179,13 +229,22 @@ pub async fn execute_4s_cutover(
                 org_id,
                 job_id,
                 source_epoch,
+                new_pod_id,
                 &e.to_string(),
                 now_ms,
                 hooks.cp_unreachable_on_abort,
             )
             .await
         }
+    };
+
+    if let Some(wd) = watchdog {
+        wd.abort();
     }
+    if let Some(ref cb) = hooks.on_fence_state_change {
+        cb(false);
+    }
+    final_res
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -206,84 +265,110 @@ async fn run_fenced_tail_verify_and_cas(
     now_ms: i64,
     hooks: &FaultInjectionHooks,
 ) -> Result<CutoverOutcome, PgStoreError> {
-    let tail_lag = count_cdc_lag(source, tenant_id, org_id, source_epoch).await?;
-    if tail_lag >= CUTOVER_MAX_TAIL_LAG {
-        return Err(PgStoreError::CutoverAborted(format!(
-            "fenced tail lag={tail_lag} >= {CUTOVER_MAX_TAIL_LAG}"
-        )));
+    // Actively enforce the 3800 ms soft-abort deadline around ALL pre-CAS work so a stalled
+    // operation is immediately interrupted instead of running past the budget!
+    let pre_cas_rem = Duration::from_millis(
+        CUTOVER_SOFT_ABORT_MS.saturating_sub(started_at.elapsed().as_millis() as u64),
+    );
+    if pre_cas_rem.is_zero() {
+        return Err(PgStoreError::CutoverAborted(
+            "3800 ms soft-abort fence deadline already reached before tail drain".to_owned(),
+        ));
     }
-    while poll_and_apply_cdc_batch(
-        source,
-        target,
-        tenant_id,
-        org_id,
-        job_id,
-        source_epoch,
-        MAX_MIGRATION_BATCH_ROWS,
-        source_verifiers,
-        target_verifiers,
-        dirty_buckets,
-        now_ms,
-        false,
-    )
-    .await?
-        > 0
-    {
-        if started_at.elapsed().as_millis() as u64 >= CUTOVER_SOFT_ABORT_MS {
-            return Err(PgStoreError::CutoverAborted(
-                "budget exceeded during final CDC tail replay (>= 3800 ms)".to_owned(),
-            ));
+
+    let (snap_digest_hex, cutoff_seq) = tokio::time::timeout(pre_cas_rem, async {
+        // Defense-in-depth: confirm zero DISPATCHING intents remain after source write fence.
+        assert_zero_dispatching_intents(source, tenant_id, org_id, source_epoch).await?;
+
+        let tail_lag = count_cdc_lag(source, tenant_id, org_id, source_epoch).await?;
+        if tail_lag >= CUTOVER_MAX_TAIL_LAG {
+            return Err(PgStoreError::CutoverAborted(format!(
+                "fenced tail lag={tail_lag} >= {CUTOVER_MAX_TAIL_LAG}"
+            )));
         }
-    }
+        while poll_and_apply_cdc_batch(
+            source,
+            target,
+            tenant_id,
+            org_id,
+            job_id,
+            source_epoch,
+            MAX_MIGRATION_BATCH_ROWS,
+            source_verifiers,
+            target_verifiers,
+            dirty_buckets,
+            now_ms,
+            false,
+        )
+        .await?
+            > 0
+        {
+            if started_at.elapsed().as_millis() as u64 >= CUTOVER_SOFT_ABORT_MS {
+                return Err(PgStoreError::CutoverAborted(
+                    "budget exceeded during final CDC tail replay (>= 3800 ms)".to_owned(),
+                ));
+            }
+        }
 
-    recompute_dirty_buckets(
-        source,
-        tenant_id,
-        org_id,
-        source_epoch,
-        source_verifiers,
-        dirty_buckets,
-    )
-    .await?;
-    recompute_dirty_buckets(
-        target,
-        tenant_id,
-        org_id,
-        source_epoch,
-        target_verifiers,
-        dirty_buckets,
-    )
-    .await?;
+        recompute_dirty_buckets(
+            source,
+            tenant_id,
+            org_id,
+            source_epoch,
+            source_verifiers,
+            dirty_buckets,
+        )
+        .await?;
+        recompute_dirty_buckets(
+            target,
+            tenant_id,
+            org_id,
+            source_epoch,
+            target_verifiers,
+            dirty_buckets,
+        )
+        .await?;
 
-    let dr_cr = verify_full_parity_and_integrity(
-        source,
-        target,
-        tenant_id,
-        org_id,
-        source_epoch,
-        source_verifiers,
-        target_verifiers,
-    )
-    .await?;
+        let dr_cr = verify_full_parity_and_integrity(
+            source,
+            target,
+            tenant_id,
+            org_id,
+            source_epoch,
+            source_verifiers,
+            target_verifiers,
+        )
+        .await?;
 
-    let mut table_roots = BTreeMap::new();
-    for &tbl in MIGRATION_TABLE_DAG {
-        let root = target_verifiers
-            .get(tbl)
-            .map_or([0u8; 32], TableMerkleVerifier::root_blake3);
-        table_roots.insert(tbl.to_owned(), hex::encode(root));
-    }
-    let manifest_jcs = canonicalize_jcs_bytes(&SnapshotRootManifest {
-        org_id: org_id.to_owned(),
-        tables: table_roots,
-        dr_cr_total_minor: dr_cr.to_string(),
+        let mut table_roots = BTreeMap::new();
+        for &tbl in MIGRATION_TABLE_DAG {
+            let root = target_verifiers
+                .get(tbl)
+                .map_or([0u8; 32], TableMerkleVerifier::root_blake3);
+            table_roots.insert(tbl.to_owned(), hex::encode(root));
+        }
+        let manifest_jcs = canonicalize_jcs_bytes(&SnapshotRootManifest {
+            org_id: org_id.to_owned(),
+            tables: table_roots,
+            dr_cr_total_minor: dr_cr.to_string(),
+        })
+        .map_err(|e| PgStoreError::Backend(format!("manifest jcs failed: {e}")))?;
+        let digest = hex::encode(blake3::hash(&manifest_jcs).as_bytes());
+
+        if hooks.delay_before_cas_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(hooks.delay_before_cas_ms)).await;
+        }
+
+        let seq = max_cdc_seq(source, tenant_id, org_id, source_epoch).await?;
+        Ok::<_, PgStoreError>((digest, seq))
     })
-    .map_err(|e| PgStoreError::Backend(format!("manifest jcs failed: {e}")))?;
-    let snap_digest_hex = hex::encode(blake3::hash(&manifest_jcs).as_bytes());
-
-    if hooks.delay_before_cas_ms > 0 {
-        tokio::time::sleep(std::time::Duration::from_millis(hooks.delay_before_cas_ms)).await;
-    }
+    .await
+    .map_err(|_| {
+        PgStoreError::CutoverAborted(format!(
+            "3800 ms soft-abort fence deadline actively interrupted pre-CAS work (elapsed={} ms)",
+            started_at.elapsed().as_millis()
+        ))
+    })??;
 
     if started_at.elapsed().as_millis() as u64 >= CUTOVER_SOFT_ABORT_MS {
         return Err(PgStoreError::CutoverAborted(format!(
@@ -292,7 +377,6 @@ async fn run_fenced_tail_verify_and_cas(
         )));
     }
 
-    let cutoff_seq = max_cdc_seq(source, tenant_id, org_id, source_epoch).await?;
     let elapsed_ms_i32 = (started_at.elapsed().as_millis() as i64).min(i64::from(i32::MAX)) as i32;
 
     let new_epoch: i64 = sqlx::query_scalar(
@@ -340,8 +424,12 @@ async fn run_fenced_tail_verify_and_cas(
     })
 }
 
-/// Durable abort path: asks CP via serialized `cp_abort_migration_job` before touching source.
-/// Reopens source `N` ONLY on `ABORTED` / `ALREADY_ABORTED`. Never blindly un-fences if CP is down!
+/// Durable abort path: asks CP via serialized `cp_abort_migration_job` before touching source/target.
+/// - Reopens source `N` ONLY on `ABORTED` / `ALREADY_ABORTED` at `current_epoch == source_epoch`.
+/// - Promotes target ONLY on `ALREADY_COMMITTED` when `current_pod_id == expected_target_pod_id`
+///   and `current_epoch == source_epoch + 1`.
+/// - On `SUPERSEDED` (stale job after a newer move), performs ZERO mutations on source or target!
+/// - Never blindly un-fences if CP is unreachable!
 #[allow(clippy::too_many_arguments)]
 pub async fn initiate_durable_abort(
     cp_pool: &PgPool,
@@ -351,6 +439,7 @@ pub async fn initiate_durable_abort(
     org_id: &str,
     job_id: &str,
     source_epoch: i64,
+    expected_target_pod_id: &str,
     reason: &str,
     now_ms: i64,
     simulate_cp_unreachable: bool,
@@ -374,7 +463,7 @@ pub async fn initiate_durable_abort(
     .fetch_one(cp_pool)
     .await;
 
-    let (outcome, current_epoch, _) = match row {
+    let (outcome, current_epoch, current_pod_id) = match row {
         Ok(r) => r,
         Err(e) => {
             return Ok(CutoverOutcome::AbortedRemainsFenced {
@@ -383,32 +472,57 @@ pub async fn initiate_durable_abort(
         }
     };
 
-    if outcome == "ALREADY_COMMITTED" {
-        promote_target_and_seal_source(source, target, tenant_id, org_id, current_epoch, now_ms)
+    match outcome.as_str() {
+        "ALREADY_COMMITTED" => {
+            if current_pod_id != expected_target_pod_id || current_epoch != source_epoch + 1 {
+                return Ok(CutoverOutcome::SupersededNoOp {
+                    current_epoch,
+                    current_pod_id,
+                });
+            }
+            promote_target_and_seal_source(
+                source,
+                target,
+                tenant_id,
+                org_id,
+                current_epoch,
+                now_ms,
+            )
             .await?;
-        return Ok(CutoverOutcome::RecoveredAtNextEpoch {
-            new_epoch: current_epoch,
-        });
+            Ok(CutoverOutcome::RecoveredAtNextEpoch {
+                new_epoch: current_epoch,
+            })
+        }
+        "SUPERSEDED" => Ok(CutoverOutcome::SupersededNoOp {
+            current_epoch,
+            current_pod_id,
+        }),
+        "ABORTED" | "ALREADY_ABORTED" if current_epoch == source_epoch => {
+            fence_source_bounded(
+                source,
+                tenant_id,
+                org_id,
+                source_epoch,
+                "ACTIVE",
+                None,
+                false,
+                Instant::now(),
+                now_ms,
+            )
+            .await?;
+            Ok(CutoverOutcome::AbortedSourceReopened {
+                reason: reason.to_owned(),
+            })
+        }
+        _ => Ok(CutoverOutcome::SupersededNoOp {
+            current_epoch,
+            current_pod_id,
+        }),
     }
-
-    fence_source_bounded(
-        source,
-        tenant_id,
-        org_id,
-        source_epoch,
-        "ACTIVE",
-        None,
-        false,
-        Instant::now(),
-        now_ms,
-    )
-    .await?;
-    Ok(CutoverOutcome::AbortedSourceReopened {
-        reason: reason.to_owned(),
-    })
 }
 
-/// Finishes recovery for an abandoned cutover job (coordinator crash at `N+1` or fenced `N`).
+/// Finishes recovery for an abandoned cutover job (coordinator crash at `N+1`, fenced `N`,
+/// or safely no-ops if superseded by a newer placement on another pod).
 #[allow(clippy::too_many_arguments)]
 pub async fn recover_abandoned_cutover(
     cp_pool: &PgPool,
@@ -418,6 +532,7 @@ pub async fn recover_abandoned_cutover(
     org_id: &str,
     job_id: &str,
     source_epoch: i64,
+    expected_target_pod_id: &str,
     now_ms: i64,
 ) -> Result<CutoverOutcome, PgStoreError> {
     initiate_durable_abort(
@@ -428,6 +543,7 @@ pub async fn recover_abandoned_cutover(
         org_id,
         job_id,
         source_epoch,
+        expected_target_pod_id,
         "recovery_of_abandoned_cutover",
         now_ms,
         false,
@@ -445,10 +561,11 @@ pub fn spawn_cutover_watchdog(
     org_id: String,
     job_id: String,
     source_epoch: i64,
+    expected_target_pod_id: String,
     now_ms: i64,
 ) -> tokio::task::JoinHandle<Result<CutoverOutcome, PgStoreError>> {
     tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(CUTOVER_WATCHDOG_MS)).await;
+        tokio::time::sleep(Duration::from_millis(CUTOVER_WATCHDOG_MS)).await;
         recover_abandoned_cutover(
             &cp_pool,
             &source,
@@ -457,6 +574,7 @@ pub fn spawn_cutover_watchdog(
             &org_id,
             &job_id,
             source_epoch,
+            &expected_target_pod_id,
             now_ms + CUTOVER_WATCHDOG_MS as i64,
         )
         .await

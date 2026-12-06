@@ -111,8 +111,10 @@ REVOKE ALL ON FUNCTION aifina_cp.cp_commit_migration_cas(TEXT, TEXT, BIGINT, TEX
 GRANT EXECUTE ON FUNCTION aifina_cp.cp_commit_migration_cas(TEXT, TEXT, BIGINT, TEXT, TEXT, INTEGER, TEXT, BIGINT, TEXT)
     TO aifina_cp_runtime;
 
--- Serialized durable abort: locks cp_mode_migration_job FOR UPDATE, checks cp_tenant_placement,
--- and returns 'ALREADY_COMMITTED' if placement_epoch already moved to N+1.
+-- Serialized durable abort: locks cp_mode_migration_job FOR UPDATE, checks cp_tenant_placement
+-- against THIS job's exact source/target pod and epochs, and distinguishes ALREADY_COMMITTED
+-- (only when THIS job succeeded and placement is still at its target pod/epoch) from SUPERSEDED
+-- (stale job whose placement has since moved elsewhere).
 CREATE OR REPLACE FUNCTION aifina_cp.cp_abort_migration_job(
     p_org_id                TEXT,
     p_job_id                TEXT,
@@ -129,12 +131,16 @@ SECURITY DEFINER
 SET search_path = pg_catalog
 AS $$
 DECLARE
-    v_job_state TEXT;
-    v_cur_epoch BIGINT;
-    v_cur_pod   TEXT;
+    v_job_state    TEXT;
+    v_src_pod      TEXT;
+    v_dst_pod      TEXT;
+    v_src_epoch    BIGINT;
+    v_dst_epoch    BIGINT;
+    v_cur_epoch    BIGINT;
+    v_cur_pod      TEXT;
 BEGIN
-    SELECT j.state
-    INTO v_job_state
+    SELECT j.state, j.source_pod_id, j.target_pod_id, j.source_epoch, j.target_epoch
+    INTO v_job_state, v_src_pod, v_dst_pod, v_src_epoch, v_dst_epoch
     FROM aifina_cp.cp_mode_migration_job j
     WHERE j.id = p_job_id
       AND j.org_id = p_org_id
@@ -151,13 +157,35 @@ BEGIN
     WHERE p.org_id = p_org_id
     FOR SHARE;
 
-    IF v_job_state = 'SUCCEEDED' OR v_cur_epoch <> p_expected_source_epoch THEN
-        RETURN QUERY SELECT 'ALREADY_COMMITTED'::TEXT, v_cur_epoch, v_cur_pod;
+    IF v_job_state = 'SUCCEEDED' THEN
+        IF v_cur_epoch = v_dst_epoch AND v_cur_pod = v_dst_pod THEN
+            RETURN QUERY SELECT 'ALREADY_COMMITTED'::TEXT, v_cur_epoch, v_cur_pod;
+        ELSE
+            RETURN QUERY SELECT 'SUPERSEDED'::TEXT, v_cur_epoch, v_cur_pod;
+        END IF;
         RETURN;
     END IF;
 
     IF v_job_state = 'ABORTED_ROLLED_BACK' THEN
-        RETURN QUERY SELECT 'ALREADY_ABORTED'::TEXT, v_cur_epoch, v_cur_pod;
+        IF v_cur_epoch = p_expected_source_epoch
+           AND v_cur_epoch = v_src_epoch
+           AND v_cur_pod = v_src_pod THEN
+            RETURN QUERY SELECT 'ALREADY_ABORTED'::TEXT, v_cur_epoch, v_cur_pod;
+        ELSE
+            RETURN QUERY SELECT 'SUPERSEDED'::TEXT, v_cur_epoch, v_cur_pod;
+        END IF;
+        RETURN;
+    END IF;
+
+    IF v_cur_epoch <> p_expected_source_epoch
+       OR v_cur_epoch <> v_src_epoch
+       OR v_cur_pod <> v_src_pod THEN
+        UPDATE aifina_cp.cp_mode_migration_job
+        SET state        = 'ABORTED_ROLLED_BACK',
+            error_detail = p_reason || ' [superseded by newer placement]',
+            completed_at = now()
+        WHERE id = p_job_id;
+        RETURN QUERY SELECT 'SUPERSEDED'::TEXT, v_cur_epoch, v_cur_pod;
         RETURN;
     END IF;
 

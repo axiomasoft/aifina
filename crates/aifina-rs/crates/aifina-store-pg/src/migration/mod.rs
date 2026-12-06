@@ -26,7 +26,9 @@ pub use mode_migration_orchestrator::{
     OnlineModeMigrationOrchestrator, check_cutover_deadline,
 };
 pub use snapshot_and_cdc::{
-    MigrationEndpoint, SnapshotPackage, ack_covered_boundary_on_source, enable_cdc_capture_drained,
+    MigrationEndpoint, SnapshotPackage, ack_covered_boundary_on_source,
+    build_verifiers_from_endpoint, enable_cdc_capture_drained,
     export_consistent_snapshot_with_boundary, import_snapshot_scoped, poll_and_apply_cdc_batch,
+    sync_target_verifiers_from_durable_state,
 };
 pub use table_io::MIGRATION_TABLE_DAG;

@@ -15,6 +15,7 @@ storage-safety-gate = []
 [dependencies]
 aifina-core = { workspace = true }
 aifina-ports = { workspace = true }
+aifina-schema-gen = { workspace = true }
 rusqlite = { workspace = true }
 libsqlite3-sys = { workspace = true, features = ["sqlite3mc"] }
 sea-query = { workspace = true }
@@ -66,6 +67,9 @@ android-native-keyring-store = { workspace = true }
 keyring-core = "1.1"
 ndk-context = { workspace = true }
 jni = { workspace = true }
+
+[build-dependencies]
+aifina-schema-gen = { workspace = true }
 
 [lints.rust]
 unsafe_code = "deny"

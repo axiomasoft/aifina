@@ -1,0 +1,276 @@
+-- =============================================================================
+-- AiFina 2.0 — P2.3 Data Plane (Part 2/3): Unified Write Admission &
+-- Dynamic Full-Schema CDC Capture Triggers across 100% of Public Tenant Tables
+-- Normative Sources: P2.3 §3.1, Material #23 §2.1, DDL 00 §3.2
+-- =============================================================================
+
+-- 1. Unified fail-closed Write Admission (sandbox, org, placement_epoch, local fence, authority)
+CREATE OR REPLACE FUNCTION axioma.assert_write_admission(p_org_id TEXT)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+    v_state        TEXT;
+    v_org_epoch    BIGINT;
+    v_local_epoch  BIGINT;
+    v_local_fenced BOOLEAN;
+    v_auth_fenced  BOOLEAN;
+    v_recon_status TEXT;
+    v_guc_epoch    BIGINT := axioma.current_placement_epoch();
+BEGIN
+    IF axioma.is_sandbox() THEN
+        RAISE EXCEPTION 'ERR_SANDBOX_WRITE_FORBIDDEN: production write rejected in sandbox session'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF p_org_id IS NULL OR p_org_id = '' THEN
+        RAISE EXCEPTION 'ERR_ORG_GUC_MISSING: axioma.org_id is required for tenant write'
+            USING ERRCODE = '42501';
+    END IF;
+
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('org:' || p_org_id, 0));
+
+    SELECT write_fence_state, placement_epoch
+    INTO v_state, v_org_epoch
+    FROM public.core_organization
+    WHERE id = p_org_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'ERR_ORG_NOT_FOUND_OR_TENANT_MISMATCH: org %', p_org_id
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF v_state <> 'ACTIVE' THEN
+        RAISE EXCEPTION 'AXIOMA_PLACEMENT_FENCED: org % write_fence_state is %', p_org_id, v_state
+            USING ERRCODE = '55000';
+    END IF;
+
+    IF v_guc_epoch <= 0 OR v_guc_epoch <> v_org_epoch THEN
+        RAISE EXCEPTION 'AXIOMA_PLACEMENT_FENCED: session epoch % <> org epoch %', v_guc_epoch, v_org_epoch
+            USING ERRCODE = '55000';
+    END IF;
+
+    SELECT active_epoch, write_fenced
+    INTO v_local_epoch, v_local_fenced
+    FROM public.sys_org_local_epoch
+    WHERE org_id = p_org_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'ERR_ORG_LOCAL_EPOCH_MISSING: missing sys_org_local_epoch for org %', p_org_id
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF v_local_fenced THEN
+        RAISE EXCEPTION 'AXIOMA_PLACEMENT_FENCED: org % local write_fenced = TRUE', p_org_id
+            USING ERRCODE = '55000';
+    END IF;
+
+    IF v_local_epoch <> v_org_epoch THEN
+        RAISE EXCEPTION 'AXIOMA_PLACEMENT_FENCED: org % local epoch % <> org epoch %',
+            p_org_id, v_local_epoch, v_org_epoch
+            USING ERRCODE = '55000';
+    END IF;
+
+    SELECT fenced_read_only, reconciliation_status
+    INTO v_auth_fenced, v_recon_status
+    FROM public.sys_runtime_lineage
+    WHERE org_id = p_org_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'ERR_RUNTIME_LINEAGE_MISSING: missing sys_runtime_lineage for org %', p_org_id
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF v_auth_fenced OR v_recon_status <> 'CLEAN' THEN
+        RAISE EXCEPTION 'AXIOMA_AUTHORITY_FENCED: org % authority fenced=% status=%',
+            p_org_id, v_auth_fenced, v_recon_status
+            USING ERRCODE = '55000';
+    END IF;
+END;
+$$;
+ALTER FUNCTION axioma.assert_write_admission(TEXT) OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.assert_write_admission(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.assert_write_admission(TEXT)
+    TO axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+
+-- Statement-level BEFORE INSERT OR UPDATE OR DELETE guard in the statement's READ COMMITTED snapshot
+CREATE OR REPLACE FUNCTION axioma.fn_write_admission_stmt_guard()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_TABLE_NAME = 'core_organization' AND current_user = 'axioma_ledger_guard' THEN
+        RETURN NULL;
+    END IF;
+    IF TG_TABLE_NAME = 'core_organization' AND TG_OP = 'INSERT' THEN
+        IF axioma.is_sandbox() THEN
+            RAISE EXCEPTION 'ERR_SANDBOX_WRITE_FORBIDDEN: production write rejected in sandbox session'
+                USING ERRCODE = '42501';
+        END IF;
+        RETURN NULL;
+    END IF;
+    PERFORM axioma.assert_write_admission(axioma.current_org_id());
+    RETURN NULL;
+END;
+$$;
+ALTER FUNCTION axioma.fn_write_admission_stmt_guard() OWNER TO aifina_owner;
+REVOKE ALL ON FUNCTION axioma.fn_write_admission_stmt_guard() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.fn_write_admission_stmt_guard()
+    TO axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker, aifina_migrator;
+
+-- 2. Row-level CDC capture trigger covering 100% of tenant tables (old & new JSON images)
+CREATE OR REPLACE FUNCTION axioma.fn_capture_migration_cdc()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_org_id   TEXT;
+    v_on       BOOLEAN := FALSE;
+    v_op       TEXT;
+    v_pk_jcs   TEXT;
+    v_new_jcs  TEXT;
+    v_old_jcs  TEXT;
+    v_now_ms   BIGINT := (FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000))::BIGINT;
+    v_rec      JSONB;
+    v_old_rec  JSONB;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        v_op := 'I';
+        v_rec := to_jsonb(NEW);
+        v_org_id := CASE WHEN TG_TABLE_NAME = 'core_organization' THEN v_rec->>'id' ELSE v_rec->>'org_id' END;
+    ELSIF TG_OP = 'UPDATE' THEN
+        v_op := 'U';
+        v_rec := to_jsonb(NEW);
+        v_old_rec := to_jsonb(OLD);
+        v_org_id := CASE WHEN TG_TABLE_NAME = 'core_organization' THEN v_rec->>'id' ELSE v_rec->>'org_id' END;
+    ELSE
+        v_op := 'D';
+        v_old_rec := to_jsonb(OLD);
+        v_org_id := CASE WHEN TG_TABLE_NAME = 'core_organization' THEN v_old_rec->>'id' ELSE v_old_rec->>'org_id' END;
+    END IF;
+
+    IF v_org_id IS NULL THEN
+        RETURN COALESCE(NEW, OLD);
+    END IF;
+
+    SELECT cdc_capture_on INTO v_on
+    FROM public.sys_org_local_epoch
+    WHERE org_id = v_org_id;
+
+    IF NOT COALESCE(v_on, FALSE) THEN
+        RETURN COALESCE(NEW, OLD);
+    END IF;
+
+    IF TG_TABLE_NAME = 'core_organization' THEN
+        v_pk_jcs := jsonb_build_object('id', v_org_id)::text;
+    ELSIF TG_TABLE_NAME = 'cmd_receipt' THEN
+        v_pk_jcs := jsonb_build_object(
+            'org_id', v_org_id,
+            'idempotency_key', COALESCE(v_rec->>'idempotency_key', v_old_rec->>'idempotency_key')
+        )::text;
+    ELSIF TG_TABLE_NAME = 'fin_entry_seal' THEN
+        v_pk_jcs := jsonb_build_object(
+            'org_id', v_org_id,
+            'entry_id', COALESCE(v_rec->>'entry_id', v_old_rec->>'entry_id')
+        )::text;
+    ELSIF TG_TABLE_NAME = 'fin_period_lock' THEN
+        v_pk_jcs := jsonb_build_object(
+            'org_id', v_org_id,
+            'book_code', COALESCE(v_rec->>'book_code', v_old_rec->>'book_code'),
+            'period_id', COALESCE(v_rec->>'period_id', v_old_rec->>'period_id')
+        )::text;
+    ELSIF TG_TABLE_NAME = 'fin_storno_ceiling' THEN
+        v_pk_jcs := jsonb_build_object(
+            'org_id', v_org_id,
+            'orig_line_id', COALESCE(v_rec->>'orig_line_id', v_old_rec->>'orig_line_id')
+        )::text;
+    ELSIF TG_TABLE_NAME = 'sys_tenant_sync_seq' THEN
+        v_pk_jcs := jsonb_build_object('org_id', v_org_id)::text;
+    ELSIF TG_TABLE_NAME = 'sys_outbox' THEN
+        v_pk_jcs := jsonb_build_object(
+            'event_id', COALESCE(v_rec->>'event_id', v_old_rec->>'event_id')
+        )::text;
+    ELSIF TG_TABLE_NAME = 'custody_blob' THEN
+        v_pk_jcs := jsonb_build_object(
+            'org_id', v_org_id,
+            'blob_ref', COALESCE(v_rec->>'blob_ref', v_old_rec->>'blob_ref')
+        )::text;
+    ELSIF TG_TABLE_NAME = 'sys_external_effect_intent' THEN
+        v_pk_jcs := jsonb_build_object(
+            'org_id', v_org_id,
+            'cmd_id', COALESCE(v_rec->>'cmd_id', v_old_rec->>'cmd_id')
+        )::text;
+    ELSE
+        v_pk_jcs := jsonb_build_object(
+            'org_id', v_org_id,
+            'id', COALESCE(v_rec->>'id', v_old_rec->>'id')
+        )::text;
+    END IF;
+
+    v_new_jcs := CASE WHEN v_rec IS NOT NULL THEN v_rec::text ELSE NULL END;
+    v_old_jcs := CASE WHEN v_old_rec IS NOT NULL THEN v_old_rec::text ELSE NULL END;
+
+    INSERT INTO public.sys_migration_cdc_log (
+        org_id, table_name, op_kind, pk_tuple_jcs, row_payload_jcs, old_row_payload_jcs, recorded_at
+    ) VALUES (
+        v_org_id, TG_TABLE_NAME, v_op, v_pk_jcs, v_new_jcs, v_old_jcs, v_now_ms
+    );
+
+    RETURN COALESCE(NEW, OLD);
+END;
+$$;
+ALTER FUNCTION axioma.fn_capture_migration_cdc() OWNER TO aifina_owner;
+REVOKE ALL ON FUNCTION axioma.fn_capture_migration_cdc() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.fn_capture_migration_cdc()
+    TO axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker, aifina_migrator;
+
+-- Attach write-admission and CDC triggers dynamically across ALL public tenant tables (0 omissions!)
+DO $$
+DECLARE
+    v_tbl TEXT;
+BEGIN
+    IF to_regclass('public.core_organization') IS NOT NULL THEN
+        EXECUTE 'DROP TRIGGER IF EXISTS trg_core_organization_write_admission ON public.core_organization';
+        EXECUTE 'CREATE TRIGGER trg_core_organization_write_admission '
+                'BEFORE INSERT OR UPDATE OR DELETE ON public.core_organization '
+                'FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_write_admission_stmt_guard()';
+    END IF;
+
+    FOR v_tbl IN
+        SELECT c.relname
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+        WHERE n.nspname = 'public'
+          AND c.relkind IN ('r', 'p')
+          AND a.attname = 'org_id'
+          AND NOT a.attisdropped
+          AND c.relname NOT IN (
+              'sys_org_local_epoch',
+              'sys_migration_cdc_log',
+              'sys_migration_cdc_receipt',
+              'sys_migration_digest_state',
+              'sys_runtime_lineage'
+          )
+        ORDER BY c.relname
+    LOOP
+        IF v_tbl <> 'sys_external_effect_intent' THEN
+            EXECUTE format('DROP TRIGGER IF EXISTS trg_%I_write_admission ON public.%I', v_tbl, v_tbl);
+            EXECUTE format(
+                'CREATE TRIGGER trg_%I_write_admission BEFORE INSERT OR UPDATE OR DELETE ON public.%I '
+                'FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_write_admission_stmt_guard()',
+                v_tbl, v_tbl
+            );
+        END IF;
+
+        EXECUTE format('DROP TRIGGER IF EXISTS trg_%I_cdc_capture ON public.%I', v_tbl, v_tbl);
+        EXECUTE format(
+            'CREATE TRIGGER trg_%I_cdc_capture AFTER INSERT OR UPDATE OR DELETE ON public.%I '
+            'FOR EACH ROW EXECUTE FUNCTION axioma.fn_capture_migration_cdc()',
+            v_tbl, v_tbl
+        );
+    END LOOP;
+END;
+$$;

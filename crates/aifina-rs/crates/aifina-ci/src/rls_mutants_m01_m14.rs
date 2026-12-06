@@ -182,9 +182,21 @@ CREATE TRIGGER trg_m14_storno_target
         .await
         .map_err(|e| format!("provision_future_phase_fixtures DDL failed: {e}"))?;
 
-    // Seed accounts 26, 60 & 70, payroll sensitive 2-leg entry (26 Dr / 70 Cr) + balanced plain
-    // rent entry (26 Dr / 60 Cr), pay_ndfl_ledger rows, pii_vault_subject + hold, cst_record,
-    // HARD_CLOSED lock, and Control Plane partner tables for live M11 epoch bumps.
+    // Seed accounts 26, 60 & 70, period locks, and sealed journal entries in canonical T12 order:
+    // header -> balanced 2-leg lines -> seal (with local axioma.org_id + placement_epoch set so
+    // P2.3 write admission and SECURITY DEFINER `axioma_ledger_guard` validate cleanly!).
+    let mut tx = su_pool
+        .begin()
+        .await
+        .map_err(|e| format!("seed ledger begin: {e}"))?;
+    sqlx::query(
+        "SELECT set_config('axioma.org_id', $1, true), set_config('axioma.placement_epoch', '1', true)",
+    )
+    .bind(&seed.org_alpha)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("seed ledger org guc: {e}"))?;
+
     sqlx::query(
         "INSERT INTO public.fin_account_version \
          (id, org_id, created_at, account_id, code, account_class, account_kind, is_postable, name_i18n, parent_path, valid_from, recorded_at) \
@@ -195,7 +207,7 @@ CREATE TRIGGER trg_m14_storno_target
          ON CONFLICT DO NOTHING",
     )
     .bind(&seed.org_alpha)
-    .execute(su_pool)
+    .execute(&mut *tx)
     .await
     .map_err(|e| format!("seed fin_account_version: {e}"))?;
 
@@ -207,21 +219,9 @@ CREATE TRIGGER trg_m14_storno_target
          ON CONFLICT DO NOTHING",
     )
     .bind(&seed.org_alpha)
-    .execute(su_pool)
+    .execute(&mut *tx)
     .await
     .map_err(|e| format!("seed fin_period_lock: {e}"))?;
-
-    // Seed sealed journal entries in canonical T12 order: header -> balanced 2-leg lines -> seal
-    // (with local axioma.org_id set so SECURITY DEFINER `axioma_ledger_guard` validates T12 I1a!).
-    let mut tx = su_pool
-        .begin()
-        .await
-        .map_err(|e| format!("seed ledger begin: {e}"))?;
-    sqlx::query("SELECT set_config('axioma.org_id', $1, true)")
-        .bind(&seed.org_alpha)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| format!("seed ledger org guc: {e}"))?;
     sqlx::query(
         "INSERT INTO public.fin_journal_entry \
          (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency) \

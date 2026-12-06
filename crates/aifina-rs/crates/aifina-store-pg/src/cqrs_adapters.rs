@@ -16,13 +16,18 @@ use aifina_ports::{
 };
 use serde_json::{Value, json};
 
+use crate::authority::{ClaimDisasterRecoveryWriterCommand, RuntimeAuthorityGuard};
 use crate::outbox::{
     IdempotentClaimOutcome, claim_idempotency_lease_pg19, complete_cmd_receipt_cas_pg19,
     enqueue_outbox_event_on_conn,
 };
 use crate::placement_router::{DEFAULT_WAIT_FOR_LSN_TIMEOUT_MS, PlacementRouter, ReadRouteTarget};
 use crate::pool_factory::PgStoreError;
-use crate::tenant_tx::TenantTx;
+use crate::sync::{
+    OfflineOutboxPushItem, SyncChangelogDraft, assert_offline_push_command_admissible,
+    push_outbox_t14_idempotent,
+};
+use crate::tenant_tx::{TenantPrologueCtx, TenantTx, TenantTxPrologue};
 use crate::token_bucket::PerOrgTokenBucket;
 
 tokio::task_local! {
@@ -184,6 +189,133 @@ impl CommandBus for PgCommandBus {
             // enforced directly at the CommandBus boundary regardless of caller transport!
             enforce_command_bus_art86_barriers(ctx, &cmd, &self.router).await?;
 
+            // Major 7: Offline sync push routed strictly through CommandBus with server-side allowlist!
+            if cmd.command_key == "sync.push" {
+                if let Some(op_str) = cmd.payload.get("operation").and_then(Value::as_str)
+                    && matches!(
+                        op_str,
+                        "FiscalNumbering" | "PostDocument" | "ReverseEntry" | "ClosePeriod"
+                    )
+                {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.sync.offline_authority_required",
+                        format!(
+                            "operation `{op_str}` requires online server authority and is forbidden via sync push"
+                        ),
+                    ));
+                }
+                let item: OfflineOutboxPushItem = serde_json::from_value(cmd.payload.clone())
+                    .map_err(|e| {
+                        ProblemDetails::from_code(
+                            "aifina.validation.invalid_payload",
+                            format!("invalid OfflineOutboxPushItem JSON: {e}"),
+                        )
+                    })?;
+                assert_offline_push_command_admissible(&item.command_type)?;
+                let route = self
+                    .router
+                    .resolve(ctx.org_id.as_str())
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+                let _permit = if route.tier_kind == crate::control_plane::PodTierKind::SharedPod
+                    && !self.pre_admitted_shared
+                {
+                    Some(
+                        self.admission
+                            .acquire_shared_pod_slot(
+                                ctx.org_id.as_str(),
+                                crate::token_bucket::HARD_MAX_WAIT_MS_PER_ORG,
+                            )
+                            .await
+                            .map_err(|e| e.to_problem_details())?,
+                    )
+                } else {
+                    None
+                };
+                let prologue = TenantPrologueCtx::from_verified_tenant_ctx(
+                    ctx,
+                    route.placement_epoch,
+                    current_pg_sandbox_mode(),
+                )
+                .map_err(|e| e.to_problem_details())?;
+                let mut tx = TenantTx::begin(&route.rw_pool, TenantTxPrologue::write(prologue))
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+                tx.assert_write_admission()
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+                let now_ts = jiff::Timestamp::now();
+                let now_ms = now_ts.as_millisecond();
+                let outcome = push_outbox_t14_idempotent(tx, &item, now_ms / 1000, now_ms).await?;
+                let receipt_id = CommandReceiptId::parse(&outcome.cmd_receipt_id)
+                    .unwrap_or_else(|_| CommandReceiptId::generate());
+                let data = serde_json::to_value(&outcome).unwrap_or_else(|_| json!({}));
+                return Ok(CommandReceipt {
+                    cmd_receipt_id: receipt_id,
+                    status_code: u16::try_from(outcome.status_code).unwrap_or(200),
+                    data,
+                    idempotency_replayed: outcome.replayed,
+                });
+            }
+
+            // Major 7: Disaster Recovery writer failover routed strictly through CommandBus!
+            if cmd.command_key == "authority.claim_dr_writer" {
+                let dr_cmd: ClaimDisasterRecoveryWriterCommand =
+                    serde_json::from_value(cmd.payload.clone()).map_err(|e| {
+                        ProblemDetails::from_code(
+                            "aifina.validation.invalid_payload",
+                            format!("invalid ClaimDisasterRecoveryWriterCommand JSON: {e}"),
+                        )
+                    })?;
+                let dr_ctx = self.router.authority_dr_context().ok_or_else(|| {
+                    ProblemDetails::from_code(
+                        "aifina.infra.upstream_unavailable",
+                        "authority anchor/gateway/owner recovery key not configured",
+                    )
+                })?;
+                let route = self
+                    .router
+                    .resolve(ctx.org_id.as_str())
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+                let authority_pool = self
+                    .router
+                    .migrator_pool_for_pod(&route.pod_id)
+                    .or(dr_ctx.authority_pool.clone())
+                    .ok_or_else(|| {
+                        ProblemDetails::from_code(
+                            "aifina.infra.upstream_unavailable",
+                            "privileged authority/migrator pool not configured for DR promotion",
+                        )
+                    })?;
+                let now_ms = jiff::Timestamp::now().as_millisecond();
+                let rep = RuntimeAuthorityGuard::claim_disaster_recovery_writer(
+                    &route.rw_pool,
+                    &authority_pool,
+                    ctx,
+                    route.placement_epoch,
+                    dr_ctx.anchor.as_ref(),
+                    dr_ctx.gateway.as_ref(),
+                    &dr_ctx.owner_recovery_pubkey,
+                    &dr_cmd,
+                    now_ms,
+                )
+                .await
+                .map_err(|e| e.to_problem_details())?;
+                return Ok(CommandReceipt {
+                    cmd_receipt_id: CommandReceiptId::generate(),
+                    status_code: 200,
+                    data: json!({
+                        "originLineageId": rep.origin_lineage_id,
+                        "activeLineageId": rep.active_lineage_id,
+                        "promotedWriterEpoch": rep.promoted_writer_epoch.to_string(),
+                        "reconciledCount": rep.reconciled_count,
+                        "quarantinedCount": rep.quarantined_count,
+                    }),
+                    idempotency_replayed: false,
+                });
+            }
+
             let payload_jcs = canonicalize_jcs_string(&cmd.payload).map_err(|e| {
                 ProblemDetails::from_code(
                     "aifina.validation.invalid_payload",
@@ -327,6 +459,16 @@ impl CommandBus for PgCommandBus {
                                         &rjcs,
                                     )
                                     .await?;
+                                    tx.stage_sync_change(
+                                        SyncChangelogDraft {
+                                            entity_table: "cmd_receipt".to_owned(),
+                                            id: completed_id.clone(),
+                                            op_kind: "UPSERT".to_owned(),
+                                            row_version: 1,
+                                            payload_jcs: ev.payload_jcs.clone(),
+                                        },
+                                        ev.occurred_at_utc_ms,
+                                    );
                                     Ok((completed_id, 201, rjcs, false))
                                 }
                             }

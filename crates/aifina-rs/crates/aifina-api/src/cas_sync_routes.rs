@@ -1,15 +1,16 @@
 //! P2.3 HTTP routes for Resumable 1 MiB CAS (`HEAD`/`PATCH`/`Range`),
-//! Offline Sync (`GET /api/v1/sync/deltas`, `POST /api/v1/sync/push`), and
-//! Disaster Recovery Writer Claim (`POST /api/v1/authority/claim-dr-writer`).
+//! Offline Sync (`GET /api/v1/sync/deltas`, `POST /api/v1/sync/push` via `CommandBus`), and
+//! Disaster Recovery Writer Claim (`POST /api/v1/authority/claim-dr-writer` via `CommandBus`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use aifina_core::{ProblemDetails, canonicalize_jcs_string};
+use aifina_ports::CommandEnvelope;
 use aifina_store_pg::{
-    ClaimDisasterRecoveryWriterCommand, OfflineOutboxPushItem, OfflineSyncOperation, PullCursor,
-    RuntimeAuthorityGuard, TenantPrologueCtx, TenantTx, TenantTxPrologue,
-    assert_cloud_offline_allowed, pull_tenant_deltas, push_outbox_t14_idempotent,
+    ClaimDisasterRecoveryWriterCommand, OfflineOutboxPushItem, OfflinePushOutcome, PullCursor,
+    TenantPrologueCtx, TenantTx, TenantTxPrologue, assert_offline_push_command_admissible,
+    pull_tenant_deltas,
 };
 use axum::body::Body;
 use axum::extract::{Extension, Path, Query, State};
@@ -135,6 +136,7 @@ pub(crate) async fn handle_cas_patch_chunk(
 }
 
 /// Downloads a finalized CAS blob or exact RFC 9110 byte slice (`GET /api/v1/cas/{blobId}`).
+/// Strictly validates `org_id` + 64-hex `blobId` through [`ResumableCasStore`] (0 path traversal!).
 pub(crate) async fn handle_cas_get_blob(
     State(state): State<Arc<ApiState>>,
     Path(blob_id): Path<String>,
@@ -142,16 +144,10 @@ pub(crate) async fn handle_cas_get_blob(
     Extension(pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
     let org_id = pctx.tenant_ctx.org_id.as_str();
-    let final_path = state
-        .cas_store
-        .final_blob_path(org_id, &blob_id.to_ascii_lowercase());
-    let Ok(meta) = std::fs::metadata(&final_path) else {
-        return jcs_problem_response(&ProblemDetails::from_code(
-            "aifina.resource.not_found",
-            format!("CAS blob `{blob_id}` not found"),
-        ));
+    let total_len = match state.cas_store.blob_len(org_id, &blob_id) {
+        Ok(len) => len,
+        Err(prob) => return jcs_problem_response(&prob),
     };
-    let total_len = meta.len();
 
     if let Some(range_hdr) = headers.get(RANGE).and_then(|v| v.to_str().ok()) {
         let Some((start, end_inc)) = parse_single_byte_range(range_hdr, total_len) else {
@@ -269,26 +265,22 @@ pub(crate) async fn handle_sync_pull_deltas(
     jcs_json_response(StatusCode::OK, &page, &[])
 }
 
-/// Offline outbox push & `Cloud-Offline` guard (`POST /api/v1/sync/push`).
+/// Offline outbox push routed strictly through `CommandBus` (`POST /api/v1/sync/push`),
+/// enforcing server-side command allowlist without relying on optional client mode fields.
 pub(crate) async fn handle_sync_push(
     State(state): State<Arc<ApiState>>,
     Extension(pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
-    if let Some(mode) = pctx.parsed_body.get("syncMode").and_then(|v| v.as_str())
-        && let Some(op_str) = pctx.parsed_body.get("operation").and_then(|v| v.as_str())
+    if let Some(op_str) = pctx.parsed_body.get("operation").and_then(|v| v.as_str())
+        && matches!(
+            op_str,
+            "FiscalNumbering" | "PostDocument" | "ReverseEntry" | "ClosePeriod"
+        )
     {
-        let op = match op_str {
-            "FiscalNumbering" => Some(OfflineSyncOperation::FiscalNumbering),
-            "PostDocument" => Some(OfflineSyncOperation::PostDocument),
-            "ReverseEntry" => Some(OfflineSyncOperation::ReverseEntry),
-            "ClosePeriod" => Some(OfflineSyncOperation::ClosePeriod),
-            _ => None,
-        };
-        if let Some(o) = op
-            && let Err(prob) = assert_cloud_offline_allowed(mode, o)
-        {
-            return jcs_problem_response(&prob);
-        }
+        return jcs_problem_response(&ProblemDetails::from_code(
+            "aifina.sync.offline_authority_required",
+            format!("operation `{op_str}` blocked on offline sync push without server authority"),
+        ));
     }
 
     let item: OfflineOutboxPushItem = match serde_json::from_value(pctx.parsed_body.clone()) {
@@ -300,41 +292,30 @@ pub(crate) async fn handle_sync_push(
             ));
         }
     };
-    let Some(router) = &state.placement_router else {
-        return jcs_problem_response(&ProblemDetails::from_code(
-            "aifina.infra.upstream_unavailable",
-            "PlacementRouter required for sync push",
-        ));
+    if let Err(prob) = assert_offline_push_command_admissible(&item.command_type) {
+        return jcs_problem_response(&prob);
+    }
+
+    let env = CommandEnvelope {
+        command_key: "sync.push".to_owned(),
+        idempotency_key: item.idempotency_key.clone(),
+        payload: pctx.parsed_body.clone(),
     };
-    let route = match router.resolve(pctx.tenant_ctx.org_id.as_str()).await {
-        Ok(r) => r,
-        Err(e) => return jcs_problem_response(&e.to_problem_details()),
-    };
-    let Some(pool) = router.rw_pool_for_pod(&route.pod_id) else {
-        return jcs_problem_response(&ProblemDetails::from_code(
-            "aifina.infra.upstream_unavailable",
-            "pod rw pool unavailable",
-        ));
-    };
-    let prologue = match TenantPrologueCtx::from_verified_tenant_ctx(
-        &pctx.tenant_ctx,
-        route.placement_epoch,
-        false,
-    ) {
-        Ok(p) => p,
-        Err(e) => return jcs_problem_response(&e.to_problem_details()),
-    };
-    let tx = match TenantTx::begin(&pool, TenantTxPrologue::write(prologue)).await {
-        Ok(t) => t,
-        Err(e) => return jcs_problem_response(&e.to_problem_details()),
-    };
-    let now_ms = jiff::Timestamp::now().as_millisecond();
-    match push_outbox_t14_idempotent(tx, &item, now_ms / 1000, now_ms).await {
-        Ok(outcome) => {
+    match state.command_bus.dispatch(&pctx.tenant_ctx, env).await {
+        Ok(receipt) => {
+            let outcome: OfflinePushOutcome = serde_json::from_value(receipt.data.clone())
+                .unwrap_or(OfflinePushOutcome {
+                    cmd_receipt_id: receipt.cmd_receipt_id.to_string(),
+                    status_code: i32::from(receipt.status_code),
+                    response_jcs: canonicalize_jcs_string(&receipt.data)
+                        .unwrap_or_else(|_| "{}".to_owned()),
+                    server_commit_seq: None,
+                    replayed: receipt.idempotency_replayed,
+                });
             let jcs = canonicalize_jcs_string(&outcome).unwrap_or_else(|_| "{}".to_owned());
             let hv = HeaderValue::from_static(if outcome.replayed { "true" } else { "false" });
             Response::builder()
-                .status(StatusCode::from_u16(outcome.status_code as u16).unwrap_or(StatusCode::OK))
+                .status(StatusCode::from_u16(receipt.status_code).unwrap_or(StatusCode::OK))
                 .header(CONTENT_TYPE, JSON_CONTENT_TYPE)
                 .header("X-Idempotency-Replayed", hv)
                 .body(Body::from(jcs.into_bytes()))
@@ -344,9 +325,9 @@ pub(crate) async fn handle_sync_push(
     }
 }
 
-/// Admits `ClaimDisasterRecoveryWriterCommand` with `HumanActorProof` + owner recovery key
-/// (`POST /api/v1/authority/claim-dr-writer`, exempt from ordinary `423` mutation block;
-/// tenant/org/actor context derived strictly from `PipelineRequestContext` per Boundary-Free Law).
+/// Admits `ClaimDisasterRecoveryWriterCommand` strictly through `CommandBus` with
+/// `HumanActorProof` + owner recovery key (`POST /api/v1/authority/claim-dr-writer`, exempt from
+/// ordinary `423` mutation block; tenant/org/actor context derived strictly from `PipelineRequestContext`).
 pub(crate) async fn handle_claim_dr_writer(
     State(state): State<Arc<ApiState>>,
     Extension(pctx): Extension<PipelineRequestContext>,
@@ -384,6 +365,7 @@ pub(crate) async fn handle_claim_dr_writer(
         ));
     };
     let org_id = pctx.tenant_ctx.org_id.as_str().to_owned();
+    let dr_idem_key = format!("dr_claim:{}:{}", org_id, dto.recovery_nonce);
     let cmd = ClaimDisasterRecoveryWriterCommand {
         org_id: org_id.clone(),
         proposed_active_lineage_id: dto.proposed_active_lineage_id,
@@ -401,55 +383,27 @@ pub(crate) async fn handle_claim_dr_writer(
             }
         }),
     };
-    let Some((anchor, gateway, owner_pubkey)) = state.authority_dr_deps() else {
-        return jcs_problem_response(&ProblemDetails::from_code(
-            "aifina.infra.upstream_unavailable",
-            "authority anchor/gateway/owner recovery key not configured",
-        ));
-    };
-    let Some(router) = &state.placement_router else {
-        return jcs_problem_response(&ProblemDetails::from_code(
-            "aifina.infra.upstream_unavailable",
-            "PlacementRouter required for DR promotion",
-        ));
-    };
-    let route = match router.resolve(pctx.tenant_ctx.org_id.as_str()).await {
-        Ok(r) => r,
-        Err(e) => return jcs_problem_response(&e.to_problem_details()),
-    };
-    let Some(pool) = router.rw_pool_for_pod(&route.pod_id) else {
-        return jcs_problem_response(&ProblemDetails::from_code(
-            "aifina.infra.upstream_unavailable",
-            "pod rw pool unavailable",
-        ));
-    };
-    let now_ms = jiff::Timestamp::now().as_millisecond();
-    match RuntimeAuthorityGuard::claim_disaster_recovery_writer(
-        &pool,
-        &pctx.tenant_ctx,
-        route.placement_epoch,
-        anchor.as_ref(),
-        gateway.as_ref(),
-        &owner_pubkey,
-        &cmd,
-        now_ms,
-    )
-    .await
-    {
-        Ok(rep) => {
-            state.clear_org_authority_fence(pctx.tenant_ctx.org_id.as_str());
-            jcs_json_response(
-                StatusCode::OK,
-                &serde_json::json!({
-                    "originLineageId": rep.origin_lineage_id,
-                    "activeLineageId": rep.active_lineage_id,
-                    "promotedWriterEpoch": rep.promoted_writer_epoch.to_string(),
-                    "reconciledCount": rep.reconciled_count,
-                    "quarantinedCount": rep.quarantined_count,
-                }),
-                &[],
-            )
+    let payload = match serde_json::to_value(&cmd) {
+        Ok(v) => v,
+        Err(e) => {
+            return jcs_problem_response(&ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                format!("serialize ClaimDisasterRecoveryWriterCommand failed: {e}"),
+            ));
         }
-        Err(err) => jcs_problem_response(&err.to_problem_details()),
+    };
+    let env = CommandEnvelope {
+        command_key: "authority.claim_dr_writer".to_owned(),
+        idempotency_key: dr_idem_key,
+        payload,
+    };
+
+    match state.command_bus.dispatch(&pctx.tenant_ctx, env).await {
+        Ok(receipt) => {
+            state.clear_org_authority_fence(pctx.tenant_ctx.org_id.as_str());
+            state.mark_org_boot_verified(pctx.tenant_ctx.org_id.as_str());
+            jcs_json_response(StatusCode::OK, &receipt.data, &[])
+        }
+        Err(prob) => jcs_problem_response(&prob),
     }
 }

@@ -1,26 +1,439 @@
-//! Canonical topological table list and parameterized PG 19 / SQLite row I/O helpers
-//! used identically by snapshot import and CDC replay (`T07` chunking, `> 2^53` safe i64s).
+//! Canonical schema-driven topological table catalog covering 100% of tenant-scoped
+//! and shared-nullable-org tables (`aifina-schema-gen` + operational data-plane tables)
+//! and parameterized PG 19 row I/O helpers (`T07` chunking, `> 2^53` safe i64s).
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use aifina_schema_gen::{LogicalType, MutabilityPolicy, baseline_table_specs};
 use serde_json::Value;
-use sqlx::{PgConnection, Row};
+use sqlx::{AssertSqlSafe, PgConnection, Row};
 
 use crate::migration::digest_verifier::stringify_row_numbers;
 use crate::pool_factory::PgStoreError;
 
-/// Topological order for migrating tenant tables (`fin_journal_entry` + `fin_journal_line`
-/// before `fin_entry_seal` satisfies both PG `DEFERRABLE INITIALLY DEFERRED` FKs and SQLite's
-/// `BEFORE INSERT` balance/line-count seal trigger).
+/// Canonical topological order for migrating 100% of tenant tables (`fin_journal_entry` +
+/// `fin_journal_line` precede `fin_entry_seal` so SQLite's `BEFORE INSERT` balance/seal trigger
+/// succeeds alongside PG's `DEFERRABLE INITIALLY DEFERRED` FK).
 pub const MIGRATION_TABLE_DAG: &[&str] = &[
+    // Core & AuthZ
+    "core_membership",
+    "authz_role",
+    "authz_role_ability",
+    "authz_user_role",
+    "authz_policy",
+    "authz_delegation",
+    "authz_resource_grant",
+    "authz_sod_rule",
+    "authz_role_review",
+    "authz_read_audit",
+    "authz_approval",
+    "authz_rules_version",
+    "mode_migration_run",
+    "sync_authority",
+    "cmd_receipt",
+    // Parties, Contracts, Docs, Ext, Import
+    "party_party",
+    "party_identifier",
+    "party_industry_code",
+    "party_status",
+    "party_registration",
+    "cat_contract",
+    "ext_identity_link",
     "doc_document",
     "doc_line",
+    "doc_draft_entry",
+    "doc_attachment",
+    "ext_field_def",
+    "ext_plugin_org",
+    "imp_batch",
+    "imp_row",
+    // Refs, Reports, Settings, Audit
+    "ref_article",
+    "ref_direction",
+    "rpt_saved_view",
+    "rpt_run",
+    "rpt_rollup",
+    "sys_audit_record",
+    "sys_projection_state",
+    "org_setting",
+    // Ledger (`fin_journal_entry` + `fin_journal_line` BEFORE `fin_entry_seal`!)
+    "fin_account",
+    "fin_account_version",
     "fin_journal_entry",
     "fin_journal_line",
     "fin_entry_seal",
-    "cmd_receipt",
+    "fin_posting_group",
+    "fin_period_close",
+    "fin_period_lock",
+    "fin_storno_ceiling",
+    // Tax, RegC, Sync, Fiscal, Print
+    "tax_obligation",
+    "tax_payer_state",
+    "tax_calculation",
+    "tax_calc_step",
+    "regc_channel_subscription",
+    "sync_outbox",
+    "sync_inbox",
+    "sync_conflict_log",
+    "sync_conflict_delivery",
+    "fiscal_job",
+    "fiscal_journal",
+    "receipt_print_job",
+    "receipt_print_journal",
+    // P2.2 / P2.3 Data-Plane operational tables
+    "sys_outbox",
+    "sync_entity_changelog",
+    "sys_external_effect_intent",
+    "custody_blob",
 ];
 
+/// Logical SQL binding type for schema-driven PG/SQLite row I/O.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ColBindType {
+    Text,
+    BigInt,
+    Bool,
+    Numeric,
+    Bytea,
+    Timestamptz,
+    Xid8,
+}
+
+/// Column descriptor derived from `aifina-schema-gen` or operational DDL.
+#[derive(Debug, Clone)]
+pub(crate) struct ColMeta {
+    pub name: String,
+    pub ty: ColBindType,
+    pub nullable: bool,
+}
+
+/// Full migration metadata for one tenant table.
+#[derive(Debug, Clone)]
+pub(crate) struct MigrationTableMeta {
+    pub name: String,
+    pub pk_cols: Vec<String>,
+    pub conflict_cols: Vec<String>,
+    pub bucket_col: String,
+    pub columns: Vec<ColMeta>,
+    pub append_only_do_nothing: bool,
+}
+
+fn extra_table_metas() -> Vec<MigrationTableMeta> {
+    vec![
+        MigrationTableMeta {
+            name: "sys_outbox".to_owned(),
+            pk_cols: vec!["event_id".to_owned()],
+            conflict_cols: vec!["event_id".to_owned()],
+            bucket_col: "event_id".to_owned(),
+            append_only_do_nothing: false,
+            columns: vec![
+                ColMeta {
+                    name: "event_id".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "org_id".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "topic".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "payload_jcs".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "status".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "occurred_at_ms".into(),
+                    ty: ColBindType::BigInt,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "created_at_ms".into(),
+                    ty: ColBindType::BigInt,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "tx_xid".into(),
+                    ty: ColBindType::Xid8,
+                    nullable: false,
+                },
+            ],
+        },
+        MigrationTableMeta {
+            name: "sync_entity_changelog".to_owned(),
+            pk_cols: vec!["org_id".to_owned(), "id".to_owned()],
+            conflict_cols: vec!["org_id".to_owned(), "id".to_owned()],
+            bucket_col: "id".to_owned(),
+            append_only_do_nothing: false,
+            columns: vec![
+                ColMeta {
+                    name: "org_id".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "entity_table".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "id".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "server_commit_seq".into(),
+                    ty: ColBindType::BigInt,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "op_kind".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "row_version".into(),
+                    ty: ColBindType::BigInt,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "payload_jcs".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "updated_at_ms".into(),
+                    ty: ColBindType::BigInt,
+                    nullable: false,
+                },
+            ],
+        },
+        MigrationTableMeta {
+            name: "sys_external_effect_intent".to_owned(),
+            pk_cols: vec!["org_id".to_owned(), "cmd_id".to_owned()],
+            conflict_cols: vec!["org_id".to_owned(), "cmd_id".to_owned()],
+            bucket_col: "cmd_id".to_owned(),
+            append_only_do_nothing: false,
+            columns: vec![
+                ColMeta {
+                    name: "org_id".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "cmd_id".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "idempotency_key".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "effect_seq".into(),
+                    ty: ColBindType::BigInt,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "placement_epoch".into(),
+                    ty: ColBindType::BigInt,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "writer_epoch".into(),
+                    ty: ColBindType::BigInt,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "gateway_kind".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "payload_jcs".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "state".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "external_receipt_ref".into(),
+                    ty: ColBindType::Text,
+                    nullable: true,
+                },
+                ColMeta {
+                    name: "updated_at_ms".into(),
+                    ty: ColBindType::BigInt,
+                    nullable: false,
+                },
+            ],
+        },
+        MigrationTableMeta {
+            name: "custody_blob".to_owned(),
+            pk_cols: vec!["org_id".to_owned(), "blob_ref".to_owned()],
+            conflict_cols: vec!["org_id".to_owned(), "blob_ref".to_owned()],
+            bucket_col: "blob_ref".to_owned(),
+            append_only_do_nothing: false,
+            columns: vec![
+                ColMeta {
+                    name: "org_id".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "blob_ref".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "sha256_hex".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "content_type".into(),
+                    ty: ColBindType::Text,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "size_bytes".into(),
+                    ty: ColBindType::BigInt,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "payload_bytes".into(),
+                    ty: ColBindType::Bytea,
+                    nullable: false,
+                },
+                ColMeta {
+                    name: "hold_mode".into(),
+                    ty: ColBindType::Text,
+                    nullable: true,
+                },
+                ColMeta {
+                    name: "retain_until_epoch_secs".into(),
+                    ty: ColBindType::BigInt,
+                    nullable: true,
+                },
+                ColMeta {
+                    name: "created_at".into(),
+                    ty: ColBindType::Timestamptz,
+                    nullable: false,
+                },
+            ],
+        },
+    ]
+}
+
+fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
+    static MAP: OnceLock<HashMap<String, MigrationTableMeta>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut map = HashMap::new();
+        for spec in baseline_table_specs() {
+            if !(spec.rls.tenant_scoped || spec.rls.shared_nullable_org) {
+                continue;
+            }
+            if spec.name == "core_organization" {
+                continue;
+            }
+            let columns: Vec<ColMeta> = spec
+                .columns
+                .iter()
+                .map(|c| {
+                    let ty = match c.ty {
+                        LogicalType::BoolFlag => ColBindType::Bool,
+                        LogicalType::MoneyMinorI64
+                        | LogicalType::QtyMicroI64
+                        | LogicalType::UnixEpochMsI64 => ColBindType::BigInt,
+                        LogicalType::QtyScaled11 => ColBindType::Numeric,
+                        LogicalType::DigestBlob => ColBindType::Bytea,
+                        LogicalType::PrefixedUlid
+                        | LogicalType::BusinessDate
+                        | LogicalType::SignedJcsText
+                        | LogicalType::SearchableJson
+                        | LogicalType::CanonicalText => ColBindType::Text,
+                    };
+                    ColMeta {
+                        name: c.name.to_owned(),
+                        ty,
+                        nullable: c.nullable,
+                    }
+                })
+                .collect();
+
+            let (pk_cols, conflict_cols) = if spec.name == "cmd_receipt" {
+                (
+                    vec!["org_id".to_owned(), "idempotency_key".to_owned()],
+                    vec!["org_id".to_owned(), "idempotency_key".to_owned()],
+                )
+            } else {
+                let pks: Vec<String> = spec.primary_key.iter().map(|s| (*s).to_owned()).collect();
+                (pks.clone(), pks)
+            };
+
+            let bucket_col = match spec.name {
+                "fin_entry_seal" => "entry_id",
+                "fin_period_lock" => "period_id",
+                "fin_storno_ceiling" => "orig_line_id",
+                _ => "id",
+            }
+            .to_owned();
+
+            let append_only_do_nothing = matches!(
+                spec.mutability,
+                MutabilityPolicy::AppendOnlyWorm | MutabilityPolicy::LedgerSealedHeader
+            );
+
+            map.insert(
+                spec.name.to_owned(),
+                MigrationTableMeta {
+                    name: spec.name.to_owned(),
+                    pk_cols,
+                    conflict_cols,
+                    bucket_col,
+                    columns,
+                    append_only_do_nothing,
+                },
+            );
+        }
+        for extra in extra_table_metas() {
+            map.insert(extra.name.clone(), extra);
+        }
+        map
+    })
+}
+
+pub(crate) fn table_meta(table_name: &str) -> Result<&'static MigrationTableMeta, PgStoreError> {
+    catalog_map().get(table_name).ok_or_else(|| {
+        PgStoreError::CutoverAborted(format!(
+            "unsupported or unmapped migration table `{table_name}` (fail-closed, 0 silent skips)"
+        ))
+    })
+}
+
 pub(super) fn s_opt(row: &Value, key: &str) -> Option<String> {
-    row.get(key).and_then(Value::as_str).map(str::to_owned)
+    match row.get(key) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(Value::Bool(b)) => Some(b.to_string()),
+        Some(other) => Some(other.to_string()),
+    }
 }
 
 pub(super) fn s_req(row: &Value, key: &str) -> Result<String, PgStoreError> {
@@ -55,6 +468,13 @@ pub(super) fn b_req(row: &Value, key: &str) -> Result<bool, PgStoreError> {
     }
 }
 
+pub(super) fn b_opt(row: &Value, key: &str) -> Result<Option<bool>, PgStoreError> {
+    match row.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        _ => b_req(row, key).map(Some),
+    }
+}
+
 /// Reads all rows of `table_name` for `org_id` from PostgreSQL with `i64`s stringified.
 pub async fn read_pg_table_canonical_rows(
     conn: &mut PgConnection,
@@ -62,51 +482,26 @@ pub async fn read_pg_table_canonical_rows(
     table_name: &str,
     bucket_filter: Option<&str>,
 ) -> Result<Vec<Value>, PgStoreError> {
-    let sql = match (table_name, bucket_filter) {
-        ("doc_document", None) => {
-            "SELECT to_jsonb(t)::text AS j FROM public.doc_document t WHERE t.org_id = $1 ORDER BY t.id ASC"
-        }
-        ("doc_document", Some(_)) => {
-            "SELECT to_jsonb(t)::text AS j FROM public.doc_document t WHERE t.org_id = $1 AND substr(t.id, strpos(t.id, '_') + 1, 6) = $2 ORDER BY t.id ASC"
-        }
-        ("doc_line", None) => {
-            "SELECT to_jsonb(t)::text AS j FROM public.doc_line t WHERE t.org_id = $1 ORDER BY t.id ASC"
-        }
-        ("doc_line", Some(_)) => {
-            "SELECT to_jsonb(t)::text AS j FROM public.doc_line t WHERE t.org_id = $1 AND substr(t.id, strpos(t.id, '_') + 1, 6) = $2 ORDER BY t.id ASC"
-        }
-        ("fin_entry_seal", None) => {
-            "SELECT to_jsonb(t)::text AS j FROM public.fin_entry_seal t WHERE t.org_id = $1 ORDER BY t.entry_id ASC"
-        }
-        ("fin_entry_seal", Some(_)) => {
-            "SELECT to_jsonb(t)::text AS j FROM public.fin_entry_seal t WHERE t.org_id = $1 AND substr(t.entry_id, strpos(t.entry_id, '_') + 1, 6) = $2 ORDER BY t.entry_id ASC"
-        }
-        ("fin_journal_entry", None) => {
-            "SELECT to_jsonb(t)::text AS j FROM public.fin_journal_entry t WHERE t.org_id = $1 ORDER BY t.id ASC"
-        }
-        ("fin_journal_entry", Some(_)) => {
-            "SELECT to_jsonb(t)::text AS j FROM public.fin_journal_entry t WHERE t.org_id = $1 AND substr(t.id, strpos(t.id, '_') + 1, 6) = $2 ORDER BY t.id ASC"
-        }
-        ("fin_journal_line", None) => {
-            "SELECT to_jsonb(t)::text AS j FROM public.fin_journal_line t WHERE t.org_id = $1 ORDER BY t.id ASC"
-        }
-        ("fin_journal_line", Some(_)) => {
-            "SELECT to_jsonb(t)::text AS j FROM public.fin_journal_line t WHERE t.org_id = $1 AND substr(t.id, strpos(t.id, '_') + 1, 6) = $2 ORDER BY t.id ASC"
-        }
-        ("cmd_receipt", None) => {
-            "SELECT to_jsonb(t)::text AS j FROM public.cmd_receipt t WHERE t.org_id = $1 ORDER BY t.id ASC"
-        }
-        ("cmd_receipt", Some(_)) => {
-            "SELECT to_jsonb(t)::text AS j FROM public.cmd_receipt t WHERE t.org_id = $1 AND substr(t.id, strpos(t.id, '_') + 1, 6) = $2 ORDER BY t.id ASC"
-        }
-        (other, _) => {
-            return Err(PgStoreError::Backend(format!(
-                "unsupported table `{other}`"
-            )));
-        }
+    let meta = table_meta(table_name)?;
+    let order_csv = meta
+        .pk_cols
+        .iter()
+        .map(|c| format!("t.{c} ASC"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = match bucket_filter {
+        None => format!(
+            "SELECT to_jsonb(t)::text AS j FROM public.{} t WHERE t.org_id = $1 ORDER BY {order_csv}",
+            meta.name
+        ),
+        Some(_) => format!(
+            "SELECT to_jsonb(t)::text AS j FROM public.{} t \
+             WHERE t.org_id = $1 AND substr(t.{}, strpos(t.{}, '_') + 1, 6) = $2 ORDER BY {order_csv}",
+            meta.name, meta.bucket_col, meta.bucket_col
+        ),
     };
 
-    let mut q = sqlx::query(sql).bind(org_id);
+    let mut q = sqlx::query(AssertSqlSafe(sql)).bind(org_id);
     if let Some(bk) = bucket_filter {
         q = q.bind(bk);
     }
@@ -132,52 +527,31 @@ pub async fn fetch_pg_row_by_pk(
     table_name: &str,
     pk: &Value,
 ) -> Result<Option<Value>, PgStoreError> {
-    let row = match table_name {
-        "doc_document" => {
-            sqlx::query("SELECT to_jsonb(t)::text AS j FROM public.doc_document t WHERE org_id = $1 AND id = $2")
-                .bind(org_id)
-                .bind(s_req(pk, "id")?)
-                .fetch_optional(conn)
-                .await
+    let meta = table_meta(table_name)?;
+    let mut clauses = vec!["t.org_id = $1".to_owned()];
+    let mut bind_vals = Vec::new();
+    let mut idx = 2usize;
+    for pk_col in &meta.pk_cols {
+        if pk_col == "org_id" {
+            continue;
         }
-        "doc_line" => {
-            sqlx::query("SELECT to_jsonb(t)::text AS j FROM public.doc_line t WHERE org_id = $1 AND id = $2")
-                .bind(org_id)
-                .bind(s_req(pk, "id")?)
-                .fetch_optional(conn)
-                .await
-        }
-        "fin_entry_seal" => {
-            sqlx::query("SELECT to_jsonb(t)::text AS j FROM public.fin_entry_seal t WHERE org_id = $1 AND entry_id = $2")
-                .bind(org_id)
-                .bind(s_req(pk, "entry_id")?)
-                .fetch_optional(conn)
-                .await
-        }
-        "fin_journal_entry" => {
-            sqlx::query("SELECT to_jsonb(t)::text AS j FROM public.fin_journal_entry t WHERE org_id = $1 AND id = $2")
-                .bind(org_id)
-                .bind(s_req(pk, "id")?)
-                .fetch_optional(conn)
-                .await
-        }
-        "fin_journal_line" => {
-            sqlx::query("SELECT to_jsonb(t)::text AS j FROM public.fin_journal_line t WHERE org_id = $1 AND id = $2")
-                .bind(org_id)
-                .bind(s_req(pk, "id")?)
-                .fetch_optional(conn)
-                .await
-        }
-        "cmd_receipt" => {
-            sqlx::query("SELECT to_jsonb(t)::text AS j FROM public.cmd_receipt t WHERE org_id = $1 AND idempotency_key = $2")
-                .bind(org_id)
-                .bind(s_req(pk, "idempotency_key")?)
-                .fetch_optional(conn)
-                .await
-        }
-        other => return Err(PgStoreError::Backend(format!("unsupported table `{other}`"))),
+        clauses.push(format!("t.{pk_col} = ${idx}"));
+        bind_vals.push(s_req(pk, pk_col)?);
+        idx += 1;
     }
-    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    let sql = format!(
+        "SELECT to_jsonb(t)::text AS j FROM public.{} t WHERE {}",
+        meta.name,
+        clauses.join(" AND ")
+    );
+    let mut q = sqlx::query(AssertSqlSafe(sql)).bind(org_id);
+    for v in &bind_vals {
+        q = q.bind(v);
+    }
+    let row = q
+        .fetch_optional(conn)
+        .await
+        .map_err(|e| PgStoreError::Backend(format!("fetch_pg_row_by_pk `{table_name}`: {e}")))?;
 
     row.map(|r| {
         let s: String = r.get("j");
@@ -194,175 +568,92 @@ pub async fn upsert_pg_row(
     table_name: &str,
     row: &Value,
 ) -> Result<(), PgStoreError> {
-    match table_name {
-        "doc_document" => {
-            sqlx::query(
-                "INSERT INTO public.doc_document
-                     (id, org_id, created_at, doc_type, doc_number, doc_date, economic_date,
-                      party_id, contract_id, direction_id, status, currency,
-                      total_minor, total_tax_minor, tax_calculation_id, origin, ext, posted_at, posted_by)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
-                 ON CONFLICT (org_id, id) DO UPDATE SET
-                     doc_type = EXCLUDED.doc_type, doc_number = EXCLUDED.doc_number,
-                     doc_date = EXCLUDED.doc_date, economic_date = EXCLUDED.economic_date,
-                     party_id = EXCLUDED.party_id, contract_id = EXCLUDED.contract_id,
-                     direction_id = EXCLUDED.direction_id, status = EXCLUDED.status,
-                     currency = EXCLUDED.currency, total_minor = EXCLUDED.total_minor,
-                     total_tax_minor = EXCLUDED.total_tax_minor,
-                     tax_calculation_id = EXCLUDED.tax_calculation_id, origin = EXCLUDED.origin,
-                     ext = EXCLUDED.ext, posted_at = EXCLUDED.posted_at, posted_by = EXCLUDED.posted_by",
+    let meta = table_meta(table_name)?;
+    let col_names: Vec<&str> = meta.columns.iter().map(|c| c.name.as_str()).collect();
+    let placeholders: Vec<String> = meta
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let p = i + 1;
+            match c.ty {
+                ColBindType::Numeric => format!("${p}::NUMERIC"),
+                ColBindType::Bytea => format!("${p}::BYTEA"),
+                ColBindType::Timestamptz => format!("${p}::TIMESTAMPTZ"),
+                ColBindType::Xid8 => format!("${p}::TEXT::xid8"),
+                ColBindType::Text | ColBindType::BigInt | ColBindType::Bool => format!("${p}"),
+            }
+        })
+        .collect();
+
+    let conflict_csv = meta.conflict_cols.join(", ");
+    let on_conflict_clause = if meta.append_only_do_nothing {
+        format!("ON CONFLICT ({conflict_csv}) DO NOTHING")
+    } else {
+        let updates: Vec<String> = meta
+            .columns
+            .iter()
+            .filter(|c| {
+                !meta.conflict_cols.contains(&c.name) && c.name != "org_id" && c.name != "id"
+            })
+            .map(|c| format!("{n} = EXCLUDED.{n}", n = c.name))
+            .collect();
+        if updates.is_empty() {
+            format!("ON CONFLICT ({conflict_csv}) DO NOTHING")
+        } else {
+            format!(
+                "ON CONFLICT ({conflict_csv}) DO UPDATE SET {}",
+                updates.join(", ")
             )
-            .bind(s_req(row, "id")?)
-            .bind(s_req(row, "org_id")?)
-            .bind(i_req(row, "created_at")?)
-            .bind(s_req(row, "doc_type")?)
-            .bind(s_opt(row, "doc_number"))
-            .bind(i_req(row, "doc_date")?)
-            .bind(s_req(row, "economic_date")?)
-            .bind(s_opt(row, "party_id"))
-            .bind(s_opt(row, "contract_id"))
-            .bind(s_opt(row, "direction_id"))
-            .bind(s_req(row, "status")?)
-            .bind(s_req(row, "currency")?)
-            .bind(i_req(row, "total_minor")?)
-            .bind(i_req(row, "total_tax_minor")?)
-            .bind(s_opt(row, "tax_calculation_id"))
-            .bind(s_req(row, "origin")?)
-            .bind(s_req(row, "ext")?)
-            .bind(i_opt(row, "posted_at")?)
-            .bind(s_opt(row, "posted_by"))
-            .execute(conn)
-            .await
         }
-        "doc_line" => {
-            sqlx::query(
-                "INSERT INTO public.doc_line
-                     (id, org_id, created_at, document_id, line_no, product_ref, qty_scaled11,
-                      price_minor, amount_minor, tax_rule_version_id, tax_amount_minor, ext)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7::NUMERIC,$8,$9,$10,$11,$12)
-                 ON CONFLICT (org_id, id) DO UPDATE SET
-                     line_no = EXCLUDED.line_no, product_ref = EXCLUDED.product_ref,
-                     qty_scaled11 = EXCLUDED.qty_scaled11, price_minor = EXCLUDED.price_minor,
-                     amount_minor = EXCLUDED.amount_minor, tax_rule_version_id = EXCLUDED.tax_rule_version_id,
-                     tax_amount_minor = EXCLUDED.tax_amount_minor, ext = EXCLUDED.ext",
-            )
-            .bind(s_req(row, "id")?)
-            .bind(s_req(row, "org_id")?)
-            .bind(i_req(row, "created_at")?)
-            .bind(s_req(row, "document_id")?)
-            .bind(i_req(row, "line_no")?)
-            .bind(s_opt(row, "product_ref"))
-            .bind(s_req(row, "qty_scaled11")?)
-            .bind(i_req(row, "price_minor")?)
-            .bind(i_req(row, "amount_minor")?)
-            .bind(s_opt(row, "tax_rule_version_id"))
-            .bind(i_req(row, "tax_amount_minor")?)
-            .bind(s_req(row, "ext")?)
-            .execute(conn)
-            .await
+    };
+
+    let sql = format!(
+        "INSERT INTO public.{} ({}) VALUES ({}) {}",
+        meta.name,
+        col_names.join(", "),
+        placeholders.join(", "),
+        on_conflict_clause
+    );
+
+    let mut q = sqlx::query(AssertSqlSafe(sql));
+    for col in &meta.columns {
+        match col.ty {
+            ColBindType::BigInt => {
+                if col.nullable {
+                    q = q.bind(i_opt(row, &col.name)?);
+                } else {
+                    q = q.bind(i_req(row, &col.name)?);
+                }
+            }
+            ColBindType::Bool => {
+                if col.nullable {
+                    q = q.bind(b_opt(row, &col.name)?);
+                } else {
+                    q = q.bind(b_req(row, &col.name)?);
+                }
+            }
+            ColBindType::Text
+            | ColBindType::Numeric
+            | ColBindType::Bytea
+            | ColBindType::Timestamptz
+            | ColBindType::Xid8 => {
+                if col.nullable {
+                    q = q.bind(s_opt(row, &col.name));
+                } else if col.name == "sealed_by" {
+                    q = q.bind(s_opt(row, &col.name).unwrap_or_else(|| "sys:migrator".to_owned()));
+                } else if col.name == "tx_xid" {
+                    q = q.bind(s_opt(row, &col.name).unwrap_or_else(|| "0".to_owned()));
+                } else {
+                    q = q.bind(s_req(row, &col.name)?);
+                }
+            }
         }
-        "fin_entry_seal" => {
-            sqlx::query(
-                "INSERT INTO public.fin_entry_seal (org_id, entry_id, sealed_at, sealed_by)
-                 VALUES ($1, $2, $3, $4)
-                 ON CONFLICT (org_id, entry_id) DO NOTHING",
-            )
-            .bind(s_req(row, "org_id")?)
-            .bind(s_req(row, "entry_id")?)
-            .bind(i_req(row, "sealed_at")?)
-            .bind(s_opt(row, "sealed_by").unwrap_or_else(|| "sys:migrator".to_owned()))
-            .execute(conn)
-            .await
-        }
-        "fin_journal_entry" => {
-            sqlx::query(
-                "INSERT INTO public.fin_journal_entry
-                     (id, org_id, created_at, seal_entry_id, document_id, book_code, occurred_on,
-                      posting_period, posted_at, description, reversal_of_id, entry_kind,
-                      is_red_storno, posted_by, functional_currency)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-                 ON CONFLICT (org_id, id) DO NOTHING",
-            )
-            .bind(s_req(row, "id")?)
-            .bind(s_req(row, "org_id")?)
-            .bind(i_req(row, "created_at")?)
-            .bind(s_req(row, "seal_entry_id")?)
-            .bind(s_opt(row, "document_id"))
-            .bind(s_req(row, "book_code")?)
-            .bind(s_req(row, "occurred_on")?)
-            .bind(s_req(row, "posting_period")?)
-            .bind(i_req(row, "posted_at")?)
-            .bind(s_req(row, "description")?)
-            .bind(s_opt(row, "reversal_of_id"))
-            .bind(s_req(row, "entry_kind")?)
-            .bind(b_req(row, "is_red_storno")?)
-            .bind(s_req(row, "posted_by")?)
-            .bind(s_req(row, "functional_currency")?)
-            .execute(conn)
-            .await
-        }
-        "fin_journal_line" => {
-            sqlx::query(
-                "INSERT INTO public.fin_journal_line
-                     (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id,
-                      amount_minor, currency, base_amount_minor, qty_micro, article_id, direction_id,
-                      party_id, storno_of_line_id, is_red_storno, is_sensitive_entry)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-                 ON CONFLICT (org_id, id) DO NOTHING",
-            )
-            .bind(s_req(row, "id")?)
-            .bind(s_req(row, "org_id")?)
-            .bind(i_req(row, "created_at")?)
-            .bind(s_req(row, "entry_id")?)
-            .bind(s_req(row, "book_code")?)
-            .bind(i_req(row, "line_no")?)
-            .bind(s_req(row, "side")?)
-            .bind(s_req(row, "account_version_id")?)
-            .bind(i_req(row, "amount_minor")?)
-            .bind(s_req(row, "currency")?)
-            .bind(i_req(row, "base_amount_minor")?)
-            .bind(i_req(row, "qty_micro")?)
-            .bind(s_opt(row, "article_id"))
-            .bind(s_opt(row, "direction_id"))
-            .bind(s_opt(row, "party_id"))
-            .bind(s_opt(row, "storno_of_line_id"))
-            .bind(b_req(row, "is_red_storno")?)
-            .bind(b_req(row, "is_sensitive_entry")?)
-            .execute(conn)
-            .await
-        }
-        "cmd_receipt" => {
-            sqlx::query(
-                "INSERT INTO public.cmd_receipt
-                     (id, org_id, command_type, idempotency_key, payload_sha256, status,
-                      lease_token, lease_until_epoch_secs, status_code, result_json, commit_wal_lsn,
-                      created_at, updated_at)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-                 ON CONFLICT (org_id, idempotency_key) DO UPDATE SET
-                     status = EXCLUDED.status, lease_token = EXCLUDED.lease_token,
-                     lease_until_epoch_secs = EXCLUDED.lease_until_epoch_secs,
-                     status_code = EXCLUDED.status_code, result_json = EXCLUDED.result_json,
-                     commit_wal_lsn = EXCLUDED.commit_wal_lsn, updated_at = EXCLUDED.updated_at",
-            )
-            .bind(s_req(row, "id")?)
-            .bind(s_req(row, "org_id")?)
-            .bind(s_req(row, "command_type")?)
-            .bind(s_req(row, "idempotency_key")?)
-            .bind(s_req(row, "payload_sha256")?)
-            .bind(s_req(row, "status")?)
-            .bind(s_opt(row, "lease_token"))
-            .bind(i_opt(row, "lease_until_epoch_secs")?)
-            .bind(i_opt(row, "status_code")?)
-            .bind(s_opt(row, "result_json"))
-            .bind(s_opt(row, "commit_wal_lsn"))
-            .bind(i_req(row, "created_at")?)
-            .bind(i_req(row, "updated_at")?)
-            .execute(conn)
-            .await
-        }
-        other => return Err(PgStoreError::Backend(format!("unsupported table `{other}`"))),
     }
-    .map_err(|e| crate::tenant_tx::map_sqlx_error(e, &row_org_hint(row)))?;
+
+    q.execute(conn)
+        .await
+        .map_err(|e| crate::tenant_tx::map_sqlx_error(e, &row_org_hint(row)))?;
     Ok(())
 }
 
@@ -380,34 +671,64 @@ pub async fn delete_pg_row(
     table_name: &str,
     pk: &Value,
 ) -> Result<(), PgStoreError> {
-    match table_name {
-        "doc_document" => {
-            sqlx::query("DELETE FROM public.doc_document WHERE org_id = $1 AND id = $2")
-                .bind(org_id)
-                .bind(s_req(pk, "id")?)
-                .execute(conn)
-                .await
+    let meta = table_meta(table_name)?;
+    let mut clauses = vec!["org_id = $1".to_owned()];
+    let mut bind_vals = Vec::new();
+    let mut idx = 2usize;
+    for pk_col in &meta.pk_cols {
+        if pk_col == "org_id" {
+            continue;
         }
-        "doc_line" => {
-            sqlx::query("DELETE FROM public.doc_line WHERE org_id = $1 AND id = $2")
-                .bind(org_id)
-                .bind(s_req(pk, "id")?)
-                .execute(conn)
-                .await
+        clauses.push(format!("{pk_col} = ${idx}"));
+        bind_vals.push(s_req(pk, pk_col)?);
+        idx += 1;
+    }
+    let sql = format!(
+        "DELETE FROM public.{} WHERE {}",
+        meta.name,
+        clauses.join(" AND ")
+    );
+    let mut q = sqlx::query(AssertSqlSafe(sql)).bind(org_id);
+    for v in &bind_vals {
+        q = q.bind(v);
+    }
+    q.execute(conn)
+        .await
+        .map_err(|e| crate::tenant_tx::map_sqlx_error(e, org_id))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use aifina_schema_gen::baseline_table_specs;
+
+    use super::{MIGRATION_TABLE_DAG, table_meta};
+
+    #[test]
+    fn migration_dag_covers_every_baseline_tenant_and_shared_table() {
+        let dag_set: BTreeSet<&str> = MIGRATION_TABLE_DAG.iter().copied().collect();
+        for spec in baseline_table_specs() {
+            if (spec.rls.tenant_scoped || spec.rls.shared_nullable_org)
+                && spec.name != "core_organization"
+            {
+                assert!(
+                    dag_set.contains(spec.name),
+                    "baseline table `{}` missing from MIGRATION_TABLE_DAG",
+                    spec.name
+                );
+                assert!(table_meta(spec.name).is_ok());
+            }
         }
-        "cmd_receipt" => {
-            sqlx::query("DELETE FROM public.cmd_receipt WHERE org_id = $1 AND idempotency_key = $2")
-                .bind(org_id)
-                .bind(s_req(pk, "idempotency_key")?)
-                .execute(conn)
-                .await
-        }
-        other => {
-            return Err(PgStoreError::Backend(format!(
-                "unsupported delete on `{other}`"
-            )));
+        for op_tbl in [
+            "sys_outbox",
+            "sync_entity_changelog",
+            "sys_external_effect_intent",
+            "custody_blob",
+        ] {
+            assert!(dag_set.contains(op_tbl), "missing `{op_tbl}`");
+            assert!(table_meta(op_tbl).is_ok());
         }
     }
-    .map_err(|e| crate::tenant_tx::map_sqlx_error(e, org_id))?;
-    Ok(())
 }

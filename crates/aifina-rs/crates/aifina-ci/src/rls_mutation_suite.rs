@@ -18,8 +18,9 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use aifina_store_pg::{
-    DataPlanePoolFactory, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL,
-    PoolFactoryConfig, PoolProfile, apply_control_plane_migrations,
+    DATA_PLANE_IDEMPOTENCY_DDL_SQL, DataPlanePoolFactory, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
+    PG19_SDK_BASELINE_TABLES_RLS_SQL, PoolFactoryConfig, PoolProfile,
+    apply_control_plane_migrations, apply_data_plane_p23_migrations,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -299,7 +300,8 @@ async fn bootstrap_isolated_pg19(repo_root: &Path, su_pool: &PgPool) -> Result<(
         .await
         .map_err(|e| format!("control-plane migrations failed: {e}"))?;
 
-    // Apply migration 0002 + generated migration 0003 twice to prove idempotency
+    // Apply migration 0002 + generated migration 0003 + P2.2 idempotency + P2.3 data-plane DDL
+    // twice to prove idempotency and guarantee §6 RLS coverage on epoch, CDC, and lineage tables.
     for pass in 1..=2 {
         sqlx::raw_sql(AssertSqlSafe(PG19_8GUC_AND_PAIRED_RLS_DDL_SQL.to_owned()))
             .execute(su_pool)
@@ -309,6 +311,13 @@ async fn bootstrap_isolated_pg19(repo_root: &Path, su_pool: &PgPool) -> Result<(
             .execute(su_pool)
             .await
             .map_err(|e| format!("0003 migration pass {pass} failed: {e}"))?;
+        sqlx::raw_sql(AssertSqlSafe(DATA_PLANE_IDEMPOTENCY_DDL_SQL.to_owned()))
+            .execute(su_pool)
+            .await
+            .map_err(|e| format!("p2.2 idempotency migration pass {pass} failed: {e}"))?;
+        apply_data_plane_p23_migrations(su_pool)
+            .await
+            .map_err(|e| format!("p2.3 data-plane migration pass {pass} failed: {e}"))?;
     }
 
     Ok(())
@@ -340,6 +349,60 @@ async fn seed_baseline_rows(su_pool: &PgPool, seed: &RlsSeedIds) -> Result<(), S
     .await
     .map_err(|e| format!("seed core_organization: {e}"))?;
 
+    // Seed P2.3 local epoch, runtime lineage, and sync sequence rows for both seeded orgs
+    // (when P2.3 data-plane tables are installed) so write-admission triggers pass for clean orgs.
+    let p23_installed: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.sys_org_local_epoch') IS NOT NULL")
+            .fetch_one(su_pool)
+            .await
+            .map_err(|e| format!("check p23 tables: {e}"))?;
+    if p23_installed {
+        let mut tx = su_pool.begin().await.map_err(|e| e.to_string())?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("seed p23 replica role: {e}"))?;
+        for org_id in [&seed.org_alpha, &seed.org_beta] {
+            sqlx::query(
+                "INSERT INTO public.sys_org_local_epoch \
+                 (org_id, active_epoch, write_fenced, cdc_capture_on, effect_admission_open, updated_at) \
+                 VALUES ($1, 1, FALSE, FALSE, TRUE, 1000) ON CONFLICT (org_id) DO NOTHING",
+            )
+            .bind(org_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("seed sys_org_local_epoch: {e}"))?;
+            let lin = format!("lin_rls_{org_id}");
+            sqlx::query(
+                "INSERT INTO public.sys_runtime_lineage \
+                 (org_id, origin_lineage_id, lineage_id, db_writer_epoch, last_external_effect_seq, high_water_hlc, fenced_read_only, reconciliation_status, updated_at) \
+                 VALUES ($1, $2, $2, 1, 0, '0', FALSE, 'CLEAN', 1000) ON CONFLICT (org_id) DO NOTHING",
+            )
+            .bind(org_id)
+            .bind(&lin)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("seed sys_runtime_lineage: {e}"))?;
+            sqlx::query(
+                "INSERT INTO public.sys_tenant_sync_seq (org_id, last_commit_seq) \
+                 VALUES ($1, 0) ON CONFLICT (org_id) DO NOTHING",
+            )
+            .bind(org_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("seed sys_tenant_sync_seq: {e}"))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| format!("seed p23 commit: {e}"))?;
+    }
+
+    let mut seed_tx = su_pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *seed_tx)
+        .await
+        .map_err(|e| format!("seed baseline replica role: {e}"))?;
+
     sqlx::query(
         "INSERT INTO public.ref_direction \
          (id, org_id, created_at, name, name_sort_key, is_active, hierarchy_path) \
@@ -354,7 +417,7 @@ async fn seed_baseline_rows(su_pool: &PgPool, seed: &RlsSeedIds) -> Result<(), S
     .bind(&seed.dir_beta_1)
     .bind(&seed.org_alpha)
     .bind(&seed.org_beta)
-    .execute(su_pool)
+    .execute(&mut *seed_tx)
     .await
     .map_err(|e| format!("seed ref_direction: {e}"))?;
 
@@ -372,7 +435,7 @@ async fn seed_baseline_rows(su_pool: &PgPool, seed: &RlsSeedIds) -> Result<(), S
     .bind(&seed.art_beta_plain)
     .bind(&seed.org_alpha)
     .bind(&seed.org_beta)
-    .execute(su_pool)
+    .execute(&mut *seed_tx)
     .await
     .map_err(|e| format!("seed ref_article: {e}"))?;
 
@@ -395,7 +458,7 @@ async fn seed_baseline_rows(su_pool: &PgPool, seed: &RlsSeedIds) -> Result<(), S
     .bind(&seed.dir_alpha_1)
     .bind(&seed.dir_alpha_2)
     .bind(&seed.dir_beta_1)
-    .execute(su_pool)
+    .execute(&mut *seed_tx)
     .await
     .map_err(|e| format!("seed doc_document: {e}"))?;
 
@@ -413,9 +476,14 @@ async fn seed_baseline_rows(su_pool: &PgPool, seed: &RlsSeedIds) -> Result<(), S
     .bind(&seed.role_beta)
     .bind(&seed.org_alpha)
     .bind(&seed.org_beta)
-    .execute(su_pool)
+    .execute(&mut *seed_tx)
     .await
     .map_err(|e| format!("seed authz_role: {e}"))?;
+
+    seed_tx
+        .commit()
+        .await
+        .map_err(|e| format!("seed baseline commit: {e}"))?;
 
     Ok(())
 }

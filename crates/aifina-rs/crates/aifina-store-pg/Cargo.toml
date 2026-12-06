@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 aifina-core = { workspace = true }
 aifina-ports = { workspace = true }
+aifina-schema-gen = { workspace = true }
 aifina-store-sqlite = { workspace = true }
 sqlx = { workspace = true }
 rusqlite = { workspace = true }

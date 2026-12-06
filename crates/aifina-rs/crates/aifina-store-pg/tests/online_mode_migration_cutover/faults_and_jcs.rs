@@ -116,7 +116,9 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
     };
     let orch = OnlineModeMigrationOrchestrator::new(&cp_pool, &ep_src, &ep_dst);
 
-    // 2. Inject >3800 ms delay before CAS -> 3800 ms soft-abort excludes CAS & reopens source N=1
+    // 2. M1 regression: Inject 10_000 ms stall before CAS -> active 3800 ms soft-abort MUST interrupt
+    // well before 10 s (< 4_600 ms), exclude CAS, and reopen source N=1!
+    let t_abort = std::time::Instant::now();
     let abort_rep = orch
         .run(
             ten.as_str(),
@@ -129,12 +131,17 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
             2_000,
             None,
             &FaultInjectionHooks {
-                delay_before_cas_ms: 3_850,
+                delay_before_cas_ms: 10_000,
                 ..Default::default()
             },
         )
         .await
         .map_err(|e| e.to_string())?;
+    let abort_elapsed = t_abort.elapsed().as_millis();
+    assert!(
+        abort_elapsed < 4_600,
+        "M1: 3800 ms soft-abort timeout MUST actively interrupt 10s stall, took {abort_elapsed} ms"
+    );
     assert!(matches!(
         abort_rep.outcome,
         CutoverOutcome::AbortedSourceReopened { .. }
@@ -149,7 +156,9 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
         "delayed CAS MUST be rejected after durable abort"
     );
 
-    // 3. Inject 1-bit digest corruption -> execute_4s_cutover aborts & reopens source cleanly
+    // 3. B3 regression: corrupt a REAL row in an untouched target DB bucket (NOT the in-memory verifier!),
+    // with `dirty_buckets` completely empty -> `execute_4s_cutover` MUST detect target corruption via live
+    // target DB readback and abort!
     enable_cdc_capture_drained(&ep_src, ten.as_str(), org.as_str(), 1, 2100)
         .await
         .map_err(|e| e.to_string())?;
@@ -163,15 +172,29 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
         "INSERT INTO aifina_cp.cp_mode_migration_job (id, org_id, migration_kind, source_pod_id, target_pod_id, source_epoch, target_epoch, state)
          VALUES ($1, $2, 'SHARED_TO_DEDICATED', 'pod_s1', 'pod_d2', 1, 2, 'WRITE_FENCED_CUTOVER')",
     ).bind(&tamper_job).bind(org.as_str()).execute(&cp_pool).await.map_err(|e| e.to_string())?;
-    import_snapshot_scoped(&ep_dst, &tamper_job, &snap, 2200)
+    let mut tv = import_snapshot_scoped(&ep_dst, &tamper_job, &snap, 2200)
         .await
         .map_err(|e| e.to_string())?;
 
-    let mut sv = snap.verifiers.clone();
-    let mut tv = snap.verifiers.clone();
-    if let Some(v) = tv.get_mut("doc_document") {
-        v.xor_digest[0] ^= 0x01; // 1-bit flip!
+    // Tamper directly in `su_dst` on an untouched bucket (1-minor-unit / 1-bit change in total_minor)!
+    {
+        let mut tx = su_dst.begin().await.map_err(|e| e.to_string())?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        sqlx::query(
+            "UPDATE public.doc_document SET total_minor = total_minor - 1
+             WHERE org_id = $1 AND id = 'doc_01J00000000000000000000411'",
+        )
+        .bind(org.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())?;
     }
+
+    let mut sv = snap.verifiers.clone();
     let tamper_out = execute_4s_cutover(
         &cp_pool,
         &ep_src,
@@ -192,7 +215,7 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
     .map_err(|e| e.to_string())?;
     assert!(
         matches!(tamper_out, CutoverOutcome::AbortedSourceReopened { .. }),
-        "1-bit corruption MUST block cutover"
+        "B3: untouched-bucket target DB corruption MUST block cutover, got {tamper_out:?}"
     );
 
     // 4. CP unreachable during abort -> writes MUST stay fenced (AbortedRemainsFenced)
@@ -204,6 +227,7 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
         org.as_str(),
         &tamper_job,
         1,
+        "pod_d2",
         "net_split",
         2400,
         true,
@@ -216,6 +240,28 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
     ));
 
     // 5. Coordinator death right after CAS N+1 + recovery finishes opening target & seals source MOVED_READ_ONLY
+    //    First record an aborted A->B (`pod_s1 -> pod_b_stale`) job at epoch 1 BEFORE A->C (`pod_s1 -> pod_d2`) commits!
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_pod_catalog (pod_id, tier_kind, odyssey_rw_endpoint, odyssey_ro_endpoint, direct_pg_migrator_dsn_ref, capacity_max_orgs, status)
+         VALUES ('pod_b_stale', 'DEDICATED_DB', '127.0.0.1:0', '127.0.0.1:0', 'stale_b.sqlite', 1, 'ONLINE_ACCEPTING')
+         ON CONFLICT (pod_id) DO NOTHING",
+    )
+    .execute(&cp_pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let stale_ab_job = PrefixedUlid::generate("job")
+        .map_err(|e| e.to_string())?
+        .to_string();
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_mode_migration_job (id, org_id, migration_kind, source_pod_id, target_pod_id, source_epoch, target_epoch, state)
+         VALUES ($1, $2, 'SHARED_TO_DEDICATED', 'pod_s1', 'pod_b_stale', 1, 2, 'ABORTED_ROLLED_BACK')",
+    )
+    .bind(&stale_ab_job)
+    .bind(org.as_str())
+    .execute(&cp_pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
     let crash_rep = orch
         .run(
             ten.as_str(),
@@ -235,7 +281,7 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
         .await;
     assert!(crash_rep.is_err());
     let crashed_job_id: String = sqlx::query_scalar(
-        "SELECT id FROM aifina_cp.cp_mode_migration_job WHERE org_id = $1 ORDER BY started_at DESC LIMIT 1",
+        "SELECT id FROM aifina_cp.cp_mode_migration_job WHERE org_id = $1 AND target_pod_id = 'pod_d2' ORDER BY started_at DESC LIMIT 1",
     ).bind(org.as_str()).fetch_one(&cp_pool).await.map_err(|e| e.to_string())?;
     let rec_out = recover_abandoned_cutover(
         &cp_pool,
@@ -245,6 +291,7 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
         org.as_str(),
         &crashed_job_id,
         1,
+        "pod_d2",
         2_600,
     )
     .await
@@ -253,6 +300,55 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
         rec_out,
         CutoverOutcome::RecoveredAtNextEpoch { new_epoch: 2 }
     );
+
+    // B4 regression: recovering the OLD aborted A->B job (`pod_b_stale`) AFTER A->C (`pod_d2`, epoch 2)
+    // succeeded MUST return `SupersededNoOp` and MUST NOT open `pod_b_stale` at C's epoch 2!
+    let stale_b_path = tmp.path.join("stale_b.sqlite");
+    super::fixtures::bootstrap_sqlite_p23(
+        &stale_b_path,
+        ten.as_str(),
+        org.as_str(),
+        1,
+        "DRAINING_FREEZE",
+        true,
+    )?;
+    let ep_stale_b = MigrationEndpoint::sqlite_plaintext(stale_b_path.clone());
+    let stale_rec = recover_abandoned_cutover(
+        &cp_pool,
+        &ep_src,
+        &ep_stale_b,
+        ten.as_str(),
+        org.as_str(),
+        &stale_ab_job,
+        1,
+        "pod_b_stale",
+        2_650,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(
+        stale_rec,
+        CutoverOutcome::SupersededNoOp {
+            current_epoch: 2,
+            current_pod_id: "pod_d2".to_owned(),
+        },
+        "B4: stale A->B recovery after A->C commit MUST be SupersededNoOp"
+    );
+    {
+        let conn = rusqlite::Connection::open(&stale_b_path).map_err(|e| e.to_string())?;
+        let (ep, fenced): (i64, i64) = conn
+            .query_row(
+                "SELECT active_epoch, write_fenced FROM sys_org_local_epoch WHERE org_id = ?1",
+                rusqlite::params![org.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            (ep, fenced),
+            (1, 1),
+            "B4: stale pod_b_stale MUST remain fenced at epoch 1 (never opened at C's epoch 2)"
+        );
+    }
 
     // 6. Tower 4500 ms timeout -> RFC 9457 503 `aifina.migration.cutover_aborted` + same-key replay recovery!
     let router = Arc::new(PlacementRouter::with_control_plane(cp_pool.clone()));

@@ -107,6 +107,19 @@ impl RlsSeedIds {
     }
 }
 
+/// P2.3 Data-Plane tables (`0002_org_local_epoch_cdc_and_runtime_lineage.sql`) that MUST pass
+/// `C01..C04` ownership, `ENABLE/FORCE RLS`, and paired `axg_*` policy verification whenever installed.
+const P23_DATA_PLANE_PROTECTED_TABLES: &[&str] = &[
+    "sys_org_local_epoch",
+    "sys_migration_cdc_log",
+    "sys_migration_cdc_receipt",
+    "sys_migration_digest_state",
+    "sys_runtime_lineage",
+    "sys_tenant_sync_seq",
+    "sync_entity_changelog",
+    "sys_external_effect_intent",
+];
+
 /// Runs all 8 static catalog invariants (`C01..C08`) against the live clean PG 19 database.
 pub async fn run_catalog_audit_c01_c08(
     su_pool: &PgPool,
@@ -115,8 +128,8 @@ pub async fn run_catalog_audit_c01_c08(
 ) -> Result<Vec<CatalogCheckResult>, String> {
     let mut results = Vec::with_capacity(8);
 
-    // --- C01: Owner == `aifina_owner` on 100% of baseline tables ---
-    let all_tables: Vec<&'static str> =
+    // --- C01: Owner == `aifina_owner` on 100% of baseline + P2.3 data-plane tables ---
+    let mut all_tables: Vec<&'static str> =
         baseline_table_specs().into_iter().map(|t| t.name).collect();
     let owner_rows = sqlx::query(
         "SELECT tablename::text, tableowner::text FROM pg_tables WHERE schemaname = 'public'",
@@ -128,6 +141,10 @@ pub async fn run_catalog_audit_c01_c08(
         .into_iter()
         .map(|r| (r.get::<String, _>(0), r.get::<String, _>(1)))
         .collect();
+    let p23_installed = owner_map.contains_key("sys_org_local_epoch");
+    if p23_installed {
+        all_tables.extend_from_slice(P23_DATA_PLANE_PROTECTED_TABLES);
+    }
     let mut bad_owners = Vec::new();
     for tbl in &all_tables {
         match owner_map.get(*tbl) {
@@ -150,6 +167,9 @@ pub async fn run_catalog_audit_c01_c08(
     // --- C02 & C03: relrowsecurity = true & relforcerowsecurity = true ---
     let mut protected_tables: Vec<&'static str> = tenant_scoped_table_names();
     protected_tables.extend(shared_nullable_org_table_names());
+    if p23_installed {
+        protected_tables.extend_from_slice(P23_DATA_PLANE_PROTECTED_TABLES);
+    }
     let rls_rows = sqlx::query(
         "SELECT c.relname::text, c.relrowsecurity, c.relforcerowsecurity \
          FROM pg_class c \

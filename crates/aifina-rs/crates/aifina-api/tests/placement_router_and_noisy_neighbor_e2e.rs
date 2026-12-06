@@ -31,7 +31,7 @@ use aifina_ports::{
 };
 use aifina_store_pg::control_plane::{
     PodCatalogEntry, PodStatus, PodTierKind, TenantAccountRecord, TenantPodRepo,
-    apply_control_plane_migrations,
+    apply_control_plane_migrations, apply_data_plane_p23_migrations,
 };
 use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, DataPlanePoolFactory, HARD_MAX_CONCURRENT_OLTP_PER_ORG,
@@ -613,6 +613,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             default_pod_rw_dsn: None,
             default_pod_ro_dsn: None,
             default_pod_worker_dsn: None,
+            default_pod_migrator_dsn: None,
         },
         CancellationToken::new(),
     )
@@ -634,6 +635,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             default_pod_rw_dsn: None,
             default_pod_ro_dsn: None,
             default_pod_worker_dsn: None,
+            default_pod_migrator_dsn: None,
         },
         CancellationToken::new(),
     )
@@ -714,6 +716,9 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         .execute(&su_primary)
         .await
         .map_err(|e| format!("DATA_PLANE_IDEMPOTENCY_DDL_SQL failed: {e}"))?;
+    apply_data_plane_p23_migrations(&su_primary)
+        .await
+        .map_err(|e| format!("apply_data_plane_p23_migrations failed: {e}"))?;
     sqlx::raw_sql(
         "GRANT USAGE ON SCHEMA public TO aifina_runtime; \
          GRANT SELECT ON TABLE public.ref_currency TO aifina_runtime; \
@@ -790,8 +795,8 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
 
         sqlx::query(
             "INSERT INTO aifina_cp.cp_runtime_authority_ledger
-                 (org_id, pod_id, placement_epoch, active_writer_lineage_id, expected_writer_epoch, high_water_hlc)
-             VALUES ($1, $2, 1, $3, 1, 'hlc_init')
+                 (org_id, pod_id, placement_epoch, origin_lineage_id, active_writer_lineage_id, expected_writer_epoch, high_water_hlc)
+             VALUES ($1, $2, 1, $3, $3, 1, 'hlc_init')
              ON CONFLICT (org_id) DO NOTHING",
         )
         .bind(org.as_str())
@@ -800,6 +805,12 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         .execute(&su_primary)
         .await
         .map_err(|e| e.to_string())?;
+
+        let mut seed_tx = su_primary.begin().await.map_err(|e| e.to_string())?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *seed_tx)
+            .await
+            .map_err(|e| e.to_string())?;
 
         sqlx::query(
             "INSERT INTO public.core_organization
@@ -810,9 +821,44 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         .bind(org.as_str())
         .bind(format!("Org {seq} LLC"))
         .bind(ten.as_str())
-        .execute(&su_primary)
+        .execute(&mut *seed_tx)
         .await
         .map_err(|e| e.to_string())?;
+
+        sqlx::query(
+            "INSERT INTO public.sys_org_local_epoch
+                 (org_id, active_epoch, write_fenced, cdc_capture_on, effect_admission_open, updated_at)
+             VALUES ($1, 1, FALSE, FALSE, TRUE, 1775000000)
+             ON CONFLICT (org_id) DO NOTHING",
+        )
+        .bind(org.as_str())
+        .execute(&mut *seed_tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        sqlx::query(
+            "INSERT INTO public.sys_runtime_lineage
+                 (org_id, origin_lineage_id, lineage_id, db_writer_epoch, last_external_effect_seq, high_water_hlc, fenced_read_only, reconciliation_status, updated_at)
+             VALUES ($1, $2, $2, 1, 0, 'hlc_init', FALSE, 'CLEAN', 1775000000)
+             ON CONFLICT (org_id) DO NOTHING",
+        )
+        .bind(org.as_str())
+        .bind(format!("lin_{seq}"))
+        .execute(&mut *seed_tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        sqlx::query(
+            "INSERT INTO public.sys_tenant_sync_seq (org_id, last_commit_seq)
+             VALUES ($1, 0)
+             ON CONFLICT (org_id) DO NOTHING",
+        )
+        .bind(org.as_str())
+        .execute(&mut *seed_tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        seed_tx.commit().await.map_err(|e| e.to_string())?;
     }
 
     // Wait briefly for standby to catch up initial schema & rows via WAL
@@ -839,6 +885,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         default_pod_rw_dsn: Some(pg.odyssey_rw_dsn("aifina_runtime", "aifina_rt_pw")),
         default_pod_ro_dsn: Some(pg.odyssey_ro_dsn("aifina_runtime", "aifina_rt_pw")),
         default_pod_worker_dsn: Some(pg.odyssey_rw_dsn("aifina_worker", "aifina_wk_pw")),
+        default_pod_migrator_dsn: None,
     };
     let prod_state = Arc::new(
         ApiState::new_production_pg(

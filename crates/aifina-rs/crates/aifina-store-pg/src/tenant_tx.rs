@@ -7,6 +7,9 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 pub use crate::outbox::t07_safe_chunk_rows;
 use crate::pool_factory::PgStoreError;
+use crate::sync::delta_pull_and_outbox::{
+    SyncChangelogDraft, append_sync_changelog, bump_tenant_sync_seq,
+};
 
 /// Non-overridable OLTP transaction `statement_timeout` ceiling (`15_000 ms`, `P2.2 §3.3`).
 pub const MAX_OLTP_STATEMENT_TIMEOUT_MS: u32 = 15_000;
@@ -212,6 +215,7 @@ impl TenantPrologueCtx {
 pub struct TenantTx<'a> {
     tx: Transaction<'a, Postgres>,
     prologue: TenantTxPrologue,
+    pending_sync_changes: Vec<(SyncChangelogDraft, i64)>,
 }
 
 impl<'a> TenantTx<'a> {
@@ -251,7 +255,17 @@ impl<'a> TenantTx<'a> {
             return Err(err);
         }
 
-        Ok(Self { tx, prologue })
+        Ok(Self {
+            tx,
+            prologue,
+            pending_sync_changes: Vec::new(),
+        })
+    }
+
+    /// Stages a canonical delta entry to be atomically published into `sync_entity_changelog`
+    /// under a freshly bumped `sys_tenant_sync_seq` as the final step of [`Self::commit`].
+    pub fn stage_sync_change(&mut self, draft: SyncChangelogDraft, updated_at_ms: i64) {
+        self.pending_sync_changes.push((draft, updated_at_ms));
     }
 
     /// Executes `axioma.assert_write_admission(org_id)` as a separate statement AFTER the 1-RTT
@@ -288,9 +302,40 @@ impl<'a> TenantTx<'a> {
         self.prologue.is_write
     }
 
-    /// Commits the transaction atomically.
-    pub async fn commit(self) -> Result<(), PgStoreError> {
-        let org_id = self.prologue.ctx.org_id;
+    /// Commits the transaction atomically, bumping `sys_tenant_sync_seq` and publishing any
+    /// staged delta changelog entries as the final step strictly before `COMMIT`.
+    pub async fn commit(mut self) -> Result<(), PgStoreError> {
+        let org_id = self.prologue.ctx.org_id.clone();
+        if self.prologue.is_write && !self.pending_sync_changes.is_empty() {
+            let sync_tables_installed: bool = sqlx::query_scalar(
+                "SELECT to_regclass('public.sys_tenant_sync_seq') IS NOT NULL
+                    AND to_regclass('public.sync_entity_changelog') IS NOT NULL",
+            )
+            .fetch_one(&mut *self.tx)
+            .await
+            .map_err(|e| map_sqlx_error(e, &org_id))?;
+
+            if sync_tables_installed {
+                let seq = bump_tenant_sync_seq(&mut self.tx, &org_id)
+                    .await
+                    .map_err(|e| map_sqlx_error(e, &org_id))?;
+                for (draft, ts_ms) in &self.pending_sync_changes {
+                    append_sync_changelog(
+                        &mut self.tx,
+                        &org_id,
+                        &draft.entity_table,
+                        &draft.id,
+                        seq,
+                        &draft.op_kind,
+                        draft.row_version,
+                        &draft.payload_jcs,
+                        *ts_ms,
+                    )
+                    .await
+                    .map_err(|e| map_sqlx_error(e, &org_id))?;
+                }
+            }
+        }
         self.tx
             .commit()
             .await
@@ -444,7 +489,11 @@ pub async fn begin_read_tx_on_conn<'c>(
         return Err(err);
     }
 
-    Ok(TenantTx { tx, prologue })
+    Ok(TenantTx {
+        tx,
+        prologue,
+        pending_sync_changes: Vec::new(),
+    })
 }
 
 /// Captures the normalized post-commit WAL insert LSN watermark (`axioma.wal_insert_end_lsn()`).

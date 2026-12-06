@@ -241,15 +241,32 @@ pub async fn pull_tenant_deltas(
     })
 }
 
+/// Server-side authoritative allowlist of offline outbox command types admissible on `POST /api/v1/sync/push`.
+/// Rejects authoritative/fiscal/posting/closing commands with `409 aifina.sync.offline_authority_required`
+/// regardless of any client-supplied `syncMode` or `operation` fields.
+pub fn assert_offline_push_command_admissible(command_type: &str) -> Result<(), ProblemDetails> {
+    match command_type {
+        "UPSERT_DRAFT" | "DELETE_DRAFT" | "REQUEST_POST" | "UPSERT_REF_REQUEST" => Ok(()),
+        other => Err(ProblemDetails::from_code(
+            "aifina.sync.offline_authority_required",
+            format!(
+                "offline outbox command_type `{other}` requires online server authority and is forbidden via sync push"
+            ),
+        )),
+    }
+}
+
 /// Pushes an offline outbox command via PG 19 T14 (`ON CONFLICT DO SELECT FOR UPDATE`),
-/// returning completed receipts verbatim on TCP RST replay and rejecting stale versions
-/// with `409 aifina.sync.version_conflict` (`0` LWW overwrites).
+/// returning completed receipts verbatim on TCP RST replay, serializing concurrent same-entity
+/// writers via per-entity advisory lock + `FOR UPDATE`, and rejecting stale versions with
+/// `409 aifina.sync.version_conflict` (`0` LWW overwrites).
 pub async fn push_outbox_t14_idempotent(
     mut tx: TenantTx<'_>,
     item: &OfflineOutboxPushItem,
     now_secs: i64,
     now_ms: i64,
 ) -> Result<OfflinePushOutcome, ProblemDetails> {
+    assert_offline_push_command_admissible(&item.command_type)?;
     let org_id = tx.org_id().to_owned();
     let lease_tok = match claim_idempotency_lease_pg19(
         tx.conn(),
@@ -288,8 +305,22 @@ pub async fn push_outbox_t14_idempotent(
         | IdempotentClaimOutcome::StolenExpired { lease_token, .. } => lease_token,
     };
 
+    // Major 5 root invariant: serialize concurrent transactions targeting the same (org_id, entity_id)
+    // BEFORE reading row_version (covering BOTH concurrent updates AND concurrent fresh inserts!).
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('sync_entity:' || $1 || ':' || $2, 0))",
+    )
+    .bind(&org_id)
+    .bind(&item.target_entity_id)
+    .execute(tx.conn())
+    .await
+    .map_err(|e| map_sqlx_error(e, &org_id).to_problem_details())?;
+
     let existing = sqlx::query(
-        "SELECT row_version, payload_jcs FROM public.sync_entity_changelog WHERE org_id = $1 AND id = $2",
+        "SELECT row_version, payload_jcs
+         FROM public.sync_entity_changelog
+         WHERE org_id = $1 AND id = $2
+         FOR UPDATE",
     )
     .bind(&org_id)
     .bind(&item.target_entity_id)

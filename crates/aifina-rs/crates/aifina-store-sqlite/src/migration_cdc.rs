@@ -1,9 +1,10 @@
 //! SQLite `STRICT` CDC capture/replay, `T07` chunked snapshot export/import (`<= 500` rows),
 //! `PRAGMA foreign_key_check`, `Cloud-Offline` `409` matrix, and `sync_conflict_archive` helpers.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use aifina_core::ProblemDetails;
+use aifina_schema_gen::{LogicalType, baseline_table_specs};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
@@ -109,6 +110,34 @@ pub fn enable_sqlite_cdc_capture_drained(
     }
 }
 
+/// Atomically opens or revokes external effect admission (`effect_admission_open`) in SQLite.
+pub fn set_sqlite_effect_admission(
+    conn: &Connection,
+    org_id: &str,
+    open: bool,
+    now_ms: i64,
+) -> Result<(), String> {
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|e| format!("BEGIN IMMEDIATE effect admission failed: {e}"))?;
+    let res = conn.execute(
+        "UPDATE sys_org_local_epoch SET effect_admission_open = ?2, updated_at = ?3 WHERE org_id = ?1",
+        params![org_id, i64::from(open), now_ms],
+    );
+    match res {
+        Ok(0) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(format!("missing sys_org_local_epoch for `{org_id}`"))
+        }
+        Ok(_) => conn
+            .execute_batch("COMMIT;")
+            .map_err(|e| format!("COMMIT effect admission failed: {e}")),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(format!("update effect_admission_open failed: {e}"))
+        }
+    }
+}
+
 /// Commits the source write fence in a single `BEGIN IMMEDIATE` transaction so no active writers remain.
 pub fn set_sqlite_write_fence(
     conn: &Connection,
@@ -129,8 +158,23 @@ pub fn set_sqlite_write_fence(
             .map_err(|e| e.to_string())?;
         let r2 = conn
             .execute(
-                "UPDATE sys_org_local_epoch SET write_fenced = ?2, fenced_reason = ?3, updated_at = ?4 WHERE org_id = ?1",
-                params![org_id, i64::from(write_fenced), reason, now_ms],
+                "UPDATE sys_org_local_epoch
+                 SET write_fenced = ?2,
+                     effect_admission_open = CASE
+                         WHEN ?2 = 1 THEN 0
+                         WHEN ?5 = 'ACTIVE' THEN 1
+                         ELSE effect_admission_open
+                     END,
+                     fenced_reason = ?3,
+                     updated_at = ?4
+                 WHERE org_id = ?1",
+                params![
+                    org_id,
+                    i64::from(write_fenced),
+                    reason,
+                    now_ms,
+                    org_fence_state
+                ],
             )
             .map_err(|e| e.to_string())?;
         if r1 == 0 || r2 == 0 {
@@ -165,7 +209,13 @@ pub fn promote_sqlite_local_epoch(
         )
         .map_err(|e| e.to_string())?;
         conn.execute(
-            "UPDATE sys_org_local_epoch SET active_epoch = ?2, write_fenced = 0, fenced_reason = NULL, updated_at = ?3 WHERE org_id = ?1",
+            "UPDATE sys_org_local_epoch
+             SET active_epoch = ?2,
+                 write_fenced = 0,
+                 effect_admission_open = 1,
+                 fenced_reason = NULL,
+                 updated_at = ?3
+             WHERE org_id = ?1",
             params![org_id, new_epoch, now_ms],
         )
         .map_err(|e| e.to_string())?;
@@ -338,47 +388,72 @@ pub fn export_sqlite_snapshot_with_boundary(
     res
 }
 
+fn sqlite_table_select_and_bools(table_name: &str) -> Result<(String, HashSet<String>), String> {
+    match table_name {
+        "sys_outbox" => Ok((
+            "SELECT event_id, org_id, topic, payload_jcs, status, occurred_at_ms, created_at_ms, tx_xid \
+             FROM sys_outbox WHERE org_id = ?1 ORDER BY event_id ASC"
+                .to_owned(),
+            HashSet::new(),
+        )),
+        "sync_entity_changelog" => Ok((
+            "SELECT org_id, entity_table, id, server_commit_seq, op_kind, row_version, payload_jcs, updated_at_ms \
+             FROM sync_entity_changelog WHERE org_id = ?1 ORDER BY id ASC"
+                .to_owned(),
+            HashSet::new(),
+        )),
+        "sys_external_effect_intent" => Ok((
+            "SELECT org_id, cmd_id, idempotency_key, effect_seq, placement_epoch, writer_epoch, \
+                    gateway_kind, payload_jcs, state, external_receipt_ref, updated_at_ms \
+             FROM sys_external_effect_intent WHERE org_id = ?1 ORDER BY cmd_id ASC"
+                .to_owned(),
+            HashSet::new(),
+        )),
+        "custody_blob" => Ok((
+            "SELECT org_id, blob_ref, sha256_hex, content_type, size_bytes, payload_bytes, \
+                    hold_mode, retain_until_epoch_secs, created_at \
+             FROM custody_blob WHERE org_id = ?1 ORDER BY blob_ref ASC"
+                .to_owned(),
+            HashSet::new(),
+        )),
+        other => {
+            let specs = baseline_table_specs();
+            let spec = specs
+                .into_iter()
+                .find(|s| s.name == other && (s.rls.tenant_scoped || s.rls.shared_nullable_org))
+                .ok_or_else(|| format!("unsupported SQLite migration table `{other}`"))?;
+            let cols_csv: String = spec
+                .columns
+                .iter()
+                .map(|c| c.name)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let order_csv = spec.primary_key.join(" ASC, ");
+            let bool_cols: HashSet<String> = spec
+                .columns
+                .iter()
+                .filter(|c| c.ty == LogicalType::BoolFlag)
+                .map(|c| c.name.to_owned())
+                .collect();
+            Ok((
+                format!(
+                    "SELECT {cols_csv} FROM {} WHERE org_id = ?1 ORDER BY {order_csv} ASC",
+                    spec.name
+                ),
+                bool_cols,
+            ))
+        }
+    }
+}
+
 /// Reads all rows for `org_id` from `table_name` with all `INTEGER`s stringified and bools normalized.
 pub fn read_sqlite_table_canonical_rows(
     conn: &Connection,
     org_id: &str,
     table_name: &str,
 ) -> Result<Vec<Value>, String> {
-    let sql = match table_name {
-        "doc_document" => {
-            "SELECT id, org_id, created_at, doc_type, doc_number, doc_date, economic_date,
-                    party_id, contract_id, direction_id, status, currency,
-                    total_minor, total_tax_minor, tax_calculation_id, origin, ext, posted_at, posted_by
-             FROM doc_document WHERE org_id = ?1 ORDER BY id ASC"
-        }
-        "doc_line" => {
-            "SELECT id, org_id, created_at, document_id, line_no, product_ref, qty_scaled11,
-                    price_minor, amount_minor, tax_rule_version_id, tax_amount_minor, ext
-             FROM doc_line WHERE org_id = ?1 ORDER BY id ASC"
-        }
-        "fin_entry_seal" => {
-            "SELECT org_id, entry_id, sealed_at, sealed_by FROM fin_entry_seal WHERE org_id = ?1 ORDER BY entry_id ASC"
-        }
-        "fin_journal_entry" => {
-            "SELECT id, org_id, created_at, seal_entry_id, document_id, book_code, occurred_on,
-                    posting_period, posted_at, description, reversal_of_id, entry_kind,
-                    is_red_storno, posted_by, functional_currency
-             FROM fin_journal_entry WHERE org_id = ?1 ORDER BY id ASC"
-        }
-        "fin_journal_line" => {
-            "SELECT id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id,
-                    amount_minor, currency, base_amount_minor, qty_micro, article_id, direction_id,
-                    party_id, storno_of_line_id, is_red_storno, is_sensitive_entry
-             FROM fin_journal_line WHERE org_id = ?1 ORDER BY id ASC"
-        }
-        "cmd_receipt" => {
-            "SELECT id, org_id, created_at, command_type, idempotency_key, payload_sha256, status,
-                    lease_token, lease_until_epoch_secs, status_code, result_json, commit_wal_lsn, updated_at
-             FROM cmd_receipt WHERE org_id = ?1 ORDER BY id ASC"
-        }
-        other => return Err(format!("unsupported SQLite migration table `{other}`")),
-    };
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let (sql, bool_cols) = sqlite_table_select_and_bools(table_name)?;
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let col_names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
     let mut out = Vec::new();
     let mut rows = stmt.query(params![org_id]).map_err(|e| e.to_string())?;
@@ -389,10 +464,7 @@ pub fn read_sqlite_table_canonical_rows(
             let json_val = match val_ref {
                 rusqlite::types::ValueRef::Null => Value::Null,
                 rusqlite::types::ValueRef::Integer(i) => {
-                    if matches!(
-                        col.as_str(),
-                        "is_red_storno" | "is_sensitive_entry" | "is_active" | "is_folder"
-                    ) {
+                    if bool_cols.contains(col.as_str()) {
                         Value::Bool(i != 0)
                     } else {
                         Value::String(i.to_string())
@@ -404,7 +476,9 @@ pub fn read_sqlite_table_canonical_rows(
                 rusqlite::types::ValueRef::Text(b) => {
                     Value::String(String::from_utf8_lossy(b).into_owned())
                 }
-                rusqlite::types::ValueRef::Blob(b) => Value::String(hex::encode(b)),
+                rusqlite::types::ValueRef::Blob(b) => {
+                    Value::String(format!("\\x{}", hex::encode(b)))
+                }
             };
             obj.insert(col.clone(), json_val);
         }

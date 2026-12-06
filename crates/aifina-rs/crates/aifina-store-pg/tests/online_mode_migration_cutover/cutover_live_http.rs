@@ -15,13 +15,18 @@ use aifina_store_pg::{
     PoolProfile, hash_canonical_row_blake3, precompute_table_buckets,
     verify_ledger_balance_and_seals_pg,
 };
+use aifina_store_sqlite::standalone_db_opener::{
+    DeviceProfile, SyncProfile, open_hardened_connection,
+};
 use hyper::{Method, StatusCode};
 use serde_json::json;
+use tokio::sync::Notify;
+use zeroize::Zeroizing;
 
 use super::fixtures::{
-    TempDirGuard, TestPg19, bootstrap_pg_src_and_dst, bootstrap_sqlite_p23,
+    TempDirGuard, TestPg19, bootstrap_pg_src_and_dst, bootstrap_sqlite_p23_encrypted,
     register_cp_org_placement, seed_pg_10k_or_n_rows, seed_pg_org_and_accounts, send_http_req,
-    start_live_http,
+    start_live_http_multi,
 };
 
 #[tokio::test]
@@ -62,6 +67,8 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
     let ten = TenantId::parse("ten_01J00000000000000000000301").map_err(|e| e.to_string())?;
     let org = OrgId::parse("org_01J00000000000000000000301").map_err(|e| e.to_string())?;
     let act = ActorId::parse("usr_01J00000000000000000000301").map_err(|e| e.to_string())?;
+    let org2 = OrgId::parse("org_01J00000000000000000000302").map_err(|e| e.to_string())?;
+    let act2 = ActorId::parse("usr_01J00000000000000000000302").map_err(|e| e.to_string())?;
 
     seed_pg_org_and_accounts(&su_src, ten.as_str(), org.as_str(), 1, "ACTIVE", false).await?;
     seed_pg_org_and_accounts(
@@ -112,28 +119,36 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
         router.register_pod_pools(pod, rw, ro);
     }
 
-    let (addr, bearer, stop_tok, srv_h) = start_live_http(
+    let (addr, bearers, stop_tok, srv_h) = start_live_http_multi(
         Arc::clone(&router),
-        ten.clone(),
-        org.clone(),
-        act.clone(),
+        vec![
+            (ten.clone(), org.clone(), act.clone()),
+            (ten.clone(), org2.clone(), act2.clone()),
+        ],
         &tmp.path.join("cas"),
     )
     .await?;
+    let bearer = bearers[0].clone();
+    let bearer2 = bearers[1].clone();
 
     let keep_reading = Arc::new(AtomicBool::new(true));
+    let fence_active = Arc::new(AtomicBool::new(false));
     let read_ok = Arc::new(AtomicUsize::new(0));
+    let reads_during_fence = Arc::new(AtomicUsize::new(0));
     let read_err = Arc::new(AtomicUsize::new(0));
     let max_read_gap_ms = Arc::new(AtomicUsize::new(0));
 
     let kr = Arc::clone(&keep_reading);
+    let fa_r = Arc::clone(&fence_active);
     let ro_ok = Arc::clone(&read_ok);
+    let ro_fenced = Arc::clone(&reads_during_fence);
     let ro_err = Arc::clone(&read_err);
     let ro_gap = Arc::clone(&max_read_gap_ms);
     let b_read = bearer.clone();
     let reader_task = tokio::spawn(async move {
         let mut last_ok = Instant::now();
         while kr.load(Ordering::Relaxed) {
+            let was_fenced = fa_r.load(Ordering::SeqCst);
             match send_http_req(
                 addr,
                 Method::GET,
@@ -146,6 +161,9 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
             {
                 Ok((st, _)) if st == StatusCode::OK => {
                     ro_ok.fetch_add(1, Ordering::Relaxed);
+                    if was_fenced || fa_r.load(Ordering::SeqCst) {
+                        ro_fenced.fetch_add(1, Ordering::Relaxed);
+                    }
                     let gap = last_ok.elapsed().as_millis() as usize;
                     ro_gap.fetch_max(gap, Ordering::Relaxed);
                     last_ok = Instant::now();
@@ -154,16 +172,22 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
                     ro_err.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     });
 
-    // Launch concurrent keyed writers across the cutover window (Tower FencedWriteRetryLayer must yield exactly 1 commit per key!)
+    // Launch concurrent keyed writers triggered RIGHT AS the cutover fence engages (plus one pre-fence)
+    // so Tower `FencedWriteRetryLayer` is guaranteed to hold & replay live writes across the fence!
+    let pg_fence_notify = Arc::new(Notify::new());
     let mut writer_handles = Vec::new();
     for i in 0..4usize {
         let b_w = bearer.clone();
+        let notify = Arc::clone(&pg_fence_notify);
         writer_handles.push(tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis((i as u64) * 35)).await;
+            if i > 0 {
+                notify.notified().await;
+                tokio::time::sleep(Duration::from_millis((i as u64) * 20)).await;
+            }
             let body = serde_json::to_vec(&json!({ "bookCode": "IFRS", "memo": format!("w-{i}") }))
                 .unwrap_or_default();
             let idem = format!("idem-live-cutover-{i}");
@@ -203,6 +227,18 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
     let ep_dst = MigrationEndpoint::Pg {
         migrator_pool: mig_dst.clone(),
     };
+    let fa_hook = Arc::clone(&fence_active);
+    let pg_notify_hook = Arc::clone(&pg_fence_notify);
+    let pg_hooks = FaultInjectionHooks {
+        delay_before_cas_ms: 180,
+        on_fence_state_change: Some(Arc::new(move |is_fenced| {
+            fa_hook.store(is_fenced, Ordering::SeqCst);
+            if is_fenced {
+                pg_notify_hook.notify_waiters();
+            }
+        })),
+        ..Default::default()
+    };
     let orch = OnlineModeMigrationOrchestrator::new(&cp_pool, &ep_src, &ep_dst);
     let rep = orch
         .run(
@@ -215,7 +251,7 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
             1,
             5_000,
             None,
-            &FaultInjectionHooks::default(),
+            &pg_hooks,
         )
         .await
         .map_err(|e| format!("10k shared->dedicated failed: {e}"))?;
@@ -234,11 +270,16 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
     assert_eq!(
         read_err.load(Ordering::Relaxed),
         0,
-        "continuous readers MUST observe 0 errors during cutover"
+        "continuous readers MUST observe 0 errors during PG cutover"
     );
     assert!(
         read_ok.load(Ordering::Relaxed) >= 5,
         "readers must make continuous progress"
+    );
+    assert!(
+        reads_during_fence.load(Ordering::Relaxed) >= 3,
+        "M8: PG cutover MUST observe >= 3 successful HTTP reads DURING the active fence window (observed {})",
+        reads_during_fence.load(Ordering::Relaxed)
     );
 
     let persisted_dur: i32 = sqlx::query_scalar(
@@ -253,7 +294,9 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
         "fence_duration_ms={persisted_dur} must be <= 4000"
     );
 
-    // Verify full 10k row Merkle BLAKE3 + H_table XOR + Dr==Cr parity between PG source and dedicated target
+    // Verify full 10k row Merkle BLAKE3 + H_table XOR + Dr==Cr parity between PG source and dedicated target.
+    // Note: `cmd_receipt`, `sync_entity_changelog`, and `sys_outbox` legitimately receive additional commits
+    // on `su_dst` from the concurrent writers that landed AFTER cutover opened epoch 2 (verified exact count == 4 below).
     let mut su_src_conn = su_src.acquire().await.map_err(|e| e.to_string())?;
     let mut su_dst_conn = su_dst.acquire().await.map_err(|e| e.to_string())?;
     for &tbl in MIGRATION_TABLE_DAG {
@@ -263,6 +306,15 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
         let d_rows = read_pg_table_canonical_rows(&mut su_dst_conn, org.as_str(), tbl, None)
             .await
             .map_err(|e| e.to_string())?;
+        if matches!(tbl, "cmd_receipt" | "sync_entity_changelog" | "sys_outbox") {
+            assert!(
+                d_rows.len() >= s_rows.len(),
+                "post-cutover target `{tbl}` must retain >= all source rows ({} < {})",
+                d_rows.len(),
+                s_rows.len()
+            );
+            continue;
+        }
         assert_eq!(
             s_rows.len(),
             d_rows.len(),
@@ -295,12 +347,29 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
     ).bind(org.as_str()).fetch_one(&su_dst).await.map_err(|e| e.to_string())?;
     assert_eq!(cnt_receipts, 4);
 
-    // Also run STANDALONE_TO_CLOUD on a second org with 10,000 SQLite rows!
-    let org2 = "org_01J00000000000000000000302";
-    let sa_db = tmp.path.join("sa_10k.sqlite");
-    bootstrap_sqlite_p23(&sa_db, ten.as_str(), org2, 1, "ACTIVE", false)?;
+    // M8 + M3: Run STANDALONE_TO_CLOUD on a second org with 10,000 rows in a REAL ENCRYPTED
+    // `sqlite3mc 2.7.1` DB (256-bit DEK) WITH live HTTP continuous readers AND concurrent keyed
+    // HTTP writers active ACROSS the standalone cutover window!
+    let sa_db = tmp.path.join("sa_10k_encrypted.sqlite");
+    let sa_dek = Zeroizing::new([0x99u8; 32]);
+    bootstrap_sqlite_p23_encrypted(
+        &sa_db,
+        &sa_dek,
+        ten.as_str(),
+        org2.as_str(),
+        1,
+        "ACTIVE",
+        false,
+    )?;
     {
-        let mut conn = rusqlite::Connection::open(&sa_db).map_err(|e| e.to_string())?;
+        let (mut conn, _guard) = open_hardened_connection(
+            &sa_db,
+            &sa_dek,
+            false,
+            SyncProfile::StrictPowerLoss,
+            DeviceProfile::Desktop,
+        )
+        .map_err(|e| format!("reopen encrypted sa_10k: {e}"))?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         for n in 0..10_000usize {
             let did = format!("doc_01J00000000000000000{:06}", n);
@@ -308,29 +377,146 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
                 "INSERT INTO doc_document
                  (id, org_id, created_at, doc_type, doc_number, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
                  VALUES (?1, ?2, 1000, 'INVOICE', 'SA', 20260601, '2026-06-01', 'DRAFT', 'USD', 100, 0, 'API', '{}')",
-                rusqlite::params![did, org2],
+                rusqlite::params![did, org2.as_str()],
             ).map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
     }
-    seed_pg_org_and_accounts(&su_dst, ten.as_str(), org2, 1, "DRAINING_FREEZE", true).await?;
+    // Seed org2 read-only on `pod_s1` (`write_fenced=true`) and target `pod_d2` (`write_fenced=true`),
+    // so HTTP GETs continuously succeed on `pod_s1` -> `pod_d2`, while HTTP POSTs hit the live fence
+    // during `STANDALONE_TO_CLOUD` cutover and complete cleanly once `pod_d2` opens at epoch 2!
+    seed_pg_org_and_accounts(
+        &su_src,
+        ten.as_str(),
+        org2.as_str(),
+        1,
+        "DRAINING_FREEZE",
+        true,
+    )
+    .await?;
+    seed_pg_org_and_accounts(
+        &su_dst,
+        ten.as_str(),
+        org2.as_str(),
+        1,
+        "DRAINING_FREEZE",
+        true,
+    )
+    .await?;
     register_cp_org_placement(
         &cp_pool,
         ten.as_str(),
-        org2,
+        org2.as_str(),
         "pod_s1",
-        "sa_10k.sqlite",
+        "sa_10k_encrypted.sqlite",
         "pod_d2",
         "aifina_p23_10k_dst",
         1,
     )
     .await?;
-    let sa_ep = MigrationEndpoint::Sqlite { db_path: sa_db };
+
+    let sa_keep_reading = Arc::new(AtomicBool::new(true));
+    let sa_fence_active = Arc::new(AtomicBool::new(false));
+    let sa_read_ok = Arc::new(AtomicUsize::new(0));
+    let sa_reads_during_fence = Arc::new(AtomicUsize::new(0));
+    let sa_read_err = Arc::new(AtomicUsize::new(0));
+    let sa_fence_notify = Arc::new(Notify::new());
+
+    let sa_reader = {
+        let kr = Arc::clone(&sa_keep_reading);
+        let fa = Arc::clone(&sa_fence_active);
+        let ok = Arc::clone(&sa_read_ok);
+        let fenced_ok = Arc::clone(&sa_reads_during_fence);
+        let err = Arc::clone(&sa_read_err);
+        let b2 = bearer2.clone();
+        tokio::spawn(async move {
+            while kr.load(Ordering::Relaxed) {
+                let was_fenced = fa.load(Ordering::SeqCst);
+                match send_http_req(
+                    addr,
+                    Method::GET,
+                    "/api/v1/org/current",
+                    &b2,
+                    &[],
+                    Vec::new(),
+                )
+                .await
+                {
+                    Ok((st, _)) if st == StatusCode::OK => {
+                        ok.fetch_add(1, Ordering::Relaxed);
+                        if was_fenced || fa.load(Ordering::SeqCst) {
+                            fenced_ok.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    _ => {
+                        err.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+    };
+
+    let mut sa_writer_handles = Vec::new();
+    for i in 0..4usize {
+        let b_w = bearer2.clone();
+        let notify = Arc::clone(&sa_fence_notify);
+        sa_writer_handles.push(tokio::spawn(async move {
+            notify.notified().await;
+            tokio::time::sleep(Duration::from_millis((i as u64) * 20)).await;
+            let body =
+                serde_json::to_vec(&json!({ "bookCode": "IFRS", "memo": format!("sa-w-{i}") }))
+                    .unwrap_or_default();
+            let idem = format!("idem-sa-live-cutover-{i}");
+            let mut tries = 0usize;
+            loop {
+                tries += 1;
+                let res = send_http_req(
+                    addr,
+                    Method::POST,
+                    "/api/v1/ledger/manual-operations",
+                    &b_w,
+                    &[
+                        ("Content-Type", "application/json"),
+                        ("Idempotency-Key", &idem),
+                    ],
+                    body.clone(),
+                )
+                .await;
+                match res {
+                    Ok((st, _)) if st.is_success() => return Ok::<_, String>(st),
+                    Ok((st, val)) if st == StatusCode::SERVICE_UNAVAILABLE && tries < 4 => {
+                        let _ = val;
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                    }
+                    Ok((st, val)) => {
+                        return Err(format!("sa writer {i} unexpected status {st}: {val}"));
+                    }
+                    Err(e) => return Err(format!("sa writer {i} http err: {e}")),
+                }
+            }
+        }));
+    }
+
+    let sa_fa_hook = Arc::clone(&sa_fence_active);
+    let sa_notify_hook = Arc::clone(&sa_fence_notify);
+    let sa_hooks = FaultInjectionHooks {
+        delay_before_cas_ms: 180,
+        on_fence_state_change: Some(Arc::new(move |is_fenced| {
+            sa_fa_hook.store(is_fenced, Ordering::SeqCst);
+            if is_fenced {
+                sa_notify_hook.notify_waiters();
+            }
+        })),
+        ..Default::default()
+    };
+
+    let sa_ep = MigrationEndpoint::sqlite_encrypted(sa_db, sa_dek);
     let sa_orch = OnlineModeMigrationOrchestrator::new(&cp_pool, &sa_ep, &ep_dst);
     let rep_sa = sa_orch
         .run(
             ten.as_str(),
-            org2,
+            org2.as_str(),
             MigrationDirection::StandaloneToCloud,
             "pod_s1",
             "pod_d2",
@@ -338,17 +524,48 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
             1,
             9_000,
             None,
-            &FaultInjectionHooks::default(),
+            &sa_hooks,
         )
         .await
-        .map_err(|e| format!("standalone 10k failed: {e}"))?;
+        .map_err(|e| format!("standalone encrypted 10k failed: {e}"))?;
+
+    for wh in sa_writer_handles {
+        let st = wh.await.map_err(|e| e.to_string())??;
+        assert!(st.is_success());
+    }
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    sa_keep_reading.store(false, Ordering::Relaxed);
+    let _ = sa_reader.await;
+
     assert!(
         matches!(rep_sa.outcome, CutoverOutcome::Committed { new_epoch: 2, fence_duration_ms, .. } if fence_duration_ms <= 4_000)
+    );
+    assert_eq!(
+        sa_read_err.load(Ordering::Relaxed),
+        0,
+        "M8: STANDALONE_TO_CLOUD readers MUST observe 0 errors"
+    );
+    assert!(
+        sa_reads_during_fence.load(Ordering::Relaxed) >= 3,
+        "M8: STANDALONE_TO_CLOUD MUST observe >= 3 successful HTTP reads DURING the active fence window (observed {})",
+        sa_reads_during_fence.load(Ordering::Relaxed)
+    );
+
+    let cnt_sa_receipts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM public.cmd_receipt WHERE org_id = $1 AND status = 'COMPLETED' AND idempotency_key LIKE 'idem-sa-live-cutover-%'",
+    )
+    .bind(org2.as_str())
+    .fetch_one(&su_dst)
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(
+        cnt_sa_receipts, 4,
+        "M8: all 4 keyed writers across STANDALONE_TO_CLOUD cutover MUST commit exactly once"
     );
 
     let cnt_sa_dst: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM public.doc_document WHERE org_id = $1")
-            .bind(org2)
+            .bind(org2.as_str())
             .fetch_one(&su_dst)
             .await
             .map_err(|e| e.to_string())?;

@@ -458,22 +458,40 @@ async fn execute_barriers_2_to_9(
         };
     let held_shared_pod_permit = _shared_pod_permit.is_some();
 
-    if !matches!(method, Method::GET | Method::HEAD)
-        && path != "/api/v1/authority/claim-dr-writer"
-        && state
+    if !matches!(method, Method::GET | Method::HEAD) && path != "/api/v1/authority/claim-dr-writer"
+    {
+        if state
             .is_org_authority_fenced(tenant_ctx.org_id.as_str())
             .await
-    {
-        let prob = ProblemDetails::from_code(
-            "aifina.sys.fenced_reconciliation",
-            format!(
-                "organization `{}` is fenced for reconciliation; invoke ClaimDisasterRecoveryWriterCommand",
-                tenant_ctx.org_id
-            ),
-        )
-        .with_instance(path)
-        .with_correlation_id(correlation_id.to_string());
-        return jcs_problem_response(&prob);
+        {
+            let prob = ProblemDetails::from_code(
+                "aifina.sys.fenced_reconciliation",
+                format!(
+                    "organization `{}` is fenced for reconciliation; invoke ClaimDisasterRecoveryWriterCommand",
+                    tenant_ctx.org_id
+                ),
+            )
+            .with_instance(path)
+            .with_correlation_id(correlation_id.to_string());
+            return jcs_problem_response(&prob);
+        }
+        // Blocker 5 defense-in-depth: never admit mutations on an unchecked org when authority
+        // enforcement is active (even if local DB claims CLEAN after an unchecked restore!).
+        if state.is_authority_enforcement_enabled()
+            && !state.is_org_boot_verified(tenant_ctx.org_id.as_str())
+        {
+            let now_ms = current_epoch_secs(&state).saturating_mul(1000);
+            if let Err(prob) = state
+                .verify_authority_boot_admission(&tenant_ctx, placement_epoch, None, now_ms)
+                .await
+            {
+                return jcs_problem_response(
+                    &prob
+                        .with_instance(path)
+                        .with_correlation_id(correlation_id.to_string()),
+                );
+            }
+        }
     }
 
     // 5f. Build and validate all 8 canonical `axioma.*` GUCs from verified authz + placement context,

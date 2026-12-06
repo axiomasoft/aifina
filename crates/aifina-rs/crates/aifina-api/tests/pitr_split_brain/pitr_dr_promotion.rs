@@ -46,6 +46,19 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
     })
     .await
     .map_err(|e| e.to_string())?;
+    let mig_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+        dsn: pg.dsn("aifina_migrator", "aifina_mig_pw"),
+        profile: PoolProfile::DirectMigrator,
+        max_connections: 4,
+        acquire_timeout_ms: 5_000,
+        enable_migrations: false,
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let worker_pool =
+        DataPlanePoolFactory::connect_worker(&pg.dsn("aifina_worker", "aifina_wrk_pw"), 4, 5_000)
+            .await
+            .map_err(|e| e.to_string())?;
 
     let ten = TenantId::parse("ten_01J00000000000000000000901").map_err(|e| e.to_string())?;
     let org = OrgId::parse("org_01J00000000000000000000901").map_err(|e| e.to_string())?;
@@ -179,6 +192,7 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
     let (state, addr, bearer, proof_tok, stop_tok, srv_h) = setup_http_with_authority(
         cp_pool.clone(),
         rw_pool.clone(),
+        mig_pool.clone(),
         ten.clone(),
         org.clone(),
         act.clone(),
@@ -188,6 +202,19 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
         &issuer_sk,
     )
     .await?;
+
+    // Blocker 5 regression: ApiState WITHOUT any configured anchor MUST fail closed on boot admission!
+    let unconfigured_state = aifina_api::ApiState::new(
+        aifina_api::ApiConfig::default(),
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let no_anchor_err = unconfigured_state
+        .verify_authority_boot_admission(&ctx, 1, None, now_ms)
+        .await;
+    assert!(
+        matches!(no_anchor_err, Err(ref p) if p.code == "aifina.sys.fenced_reconciliation"),
+        "boot admission WITHOUT external anchor MUST fail closed (Blocker 5): {no_anchor_err:?}"
+    );
 
     // 3. Boot admission gate detects PITR rollback -> fences DB with ZERO new connector sends!
     let boot_err = state
@@ -199,6 +226,77 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
         5,
         "boot fence MUST allow ZERO additional sends"
     );
+
+    // Blocker 6 regression: ordinary DB roles (`aifina_runtime` AND `aifina_worker`) MUST NOT be
+    // able to clear quarantine via direct UPDATE, promote_runtime_lineage_dr, or quarantine helper!
+    for (role_label, pool_ref) in [
+        ("aifina_runtime", &rw_pool),
+        ("aifina_worker", worker_pool.pool()),
+    ] {
+        let mut rtx = aifina_store_pg::TenantTx::begin(
+            pool_ref,
+            aifina_store_pg::TenantTxPrologue::write(
+                aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&ctx, 1, false)
+                    .map_err(|e| e.to_string())?,
+            ),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let direct_upd = sqlx::query(
+            "UPDATE public.sys_runtime_lineage SET fenced_read_only = FALSE, reconciliation_status = 'CLEAN' WHERE org_id = $1",
+        )
+        .bind(org.as_str())
+        .execute(rtx.conn())
+        .await;
+        assert!(
+            direct_upd.is_err(),
+            "{role_label} MUST NOT have UPDATE privilege on sys_runtime_lineage (Blocker 6)"
+        );
+        let _ = rtx.rollback().await;
+
+        let mut rtx2 = aifina_store_pg::TenantTx::begin(
+            pool_ref,
+            aifina_store_pg::TenantTxPrologue::write(
+                aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&ctx, 1, false)
+                    .map_err(|e| e.to_string())?,
+            ),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let priv_fn = sqlx::query(
+            "SELECT axioma.promote_runtime_lineage_dr($1, $2, 99, 5, '{}', repeat('a', 128), $3)",
+        )
+        .bind(org.as_str())
+        .bind(&origin_lin)
+        .bind(now_ms)
+        .execute(rtx2.conn())
+        .await;
+        assert!(
+            priv_fn.is_err(),
+            "{role_label} MUST NOT be allowed to execute promote_runtime_lineage_dr (Blocker 6)"
+        );
+        let _ = rtx2.rollback().await;
+
+        let mut rtx3 = aifina_store_pg::TenantTx::begin(
+            pool_ref,
+            aifina_store_pg::TenantTxPrologue::write(
+                aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&ctx, 1, false)
+                    .map_err(|e| e.to_string())?,
+            ),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let clean_q = sqlx::query("SELECT axioma.quarantine_runtime_lineage($1, 'CLEAN', $2)")
+            .bind(org.as_str())
+            .bind(now_ms)
+            .execute(rtx3.conn())
+            .await;
+        assert!(
+            clean_q.is_err(),
+            "{role_label} MUST NOT be able to pass 'CLEAN' to quarantine_runtime_lineage (Blocker 6)"
+        );
+        let _ = rtx3.rollback().await;
+    }
 
     // Ordinary HTTP mutation MUST return JCS 423 `aifina.sys.fenced_reconciliation`, while GET succeeds!
     let (st_423, body_423) = send_http(

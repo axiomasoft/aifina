@@ -1,15 +1,19 @@
-//! PostgreSQL 19 snapshot/CDC backend helpers for `MigrationEndpoint::Pg`.
+//! PostgreSQL 19 snapshot/CDC backend helpers for `MigrationEndpoint::Pg`,
+//! with fail-closed table coverage and crash-atomic `sys_migration_digest_state` co-commit.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 
+use crate::migration::digest_verifier::{
+    TableMerkleVerifier, hash_canonical_row_blake3, row_bucket_key,
+};
 use crate::migration::snapshot_and_cdc::{CdcEventRow, MAX_MIGRATION_BATCH_ROWS, SnapshotPackage};
 use crate::migration::snapshot_and_cdc_sqlite::parse_canonical_json;
 use crate::migration::table_io::{
     MIGRATION_TABLE_DAG, delete_pg_row, fetch_pg_row_by_pk, read_pg_table_canonical_rows,
-    upsert_pg_row,
+    table_meta, upsert_pg_row,
 };
 use crate::pool_factory::PgStoreError;
 use crate::tenant_tx::{TenantPrologueCtx, TenantTx, TenantTxPrologue};
@@ -29,6 +33,176 @@ pub(crate) fn migrator_ctx(
         sandbox: false,
         placement_epoch,
     }
+}
+
+pub(crate) fn xor_hex_toggle(
+    current_hex: &str,
+    row_hash: &[u8; 32],
+) -> Result<String, PgStoreError> {
+    let raw = hex::decode(current_hex)
+        .map_err(|e| PgStoreError::Backend(format!("bad xor_digest_hex: {e}")))?;
+    if raw.len() != 32 {
+        return Err(PgStoreError::Backend(
+            "xor_digest_hex must be 32 bytes".to_owned(),
+        ));
+    }
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = raw[i] ^ row_hash[i];
+    }
+    Ok(hex::encode(out))
+}
+
+async fn apply_pg_digest_state_delta(
+    conn: &mut PgConnection,
+    org_id: &str,
+    job_id: &str,
+    table_name: &str,
+    prev: Option<&Value>,
+    next: Option<&Value>,
+    now_ms: i64,
+) -> Result<(), PgStoreError> {
+    let existing = sqlx::query(
+        "SELECT row_count, xor_digest_hex, dirty_buckets_json
+         FROM public.sys_migration_digest_state
+         WHERE org_id = $1 AND job_id = $2 AND table_name = $3
+         FOR UPDATE",
+    )
+    .bind(org_id)
+    .bind(job_id)
+    .bind(table_name)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| PgStoreError::Backend(format!("load pg digest state `{table_name}`: {e}")))?;
+
+    let (mut row_count, mut xor_hex, mut dirty_set) = match existing {
+        Some(r) => {
+            let cnt: i64 = r.get("row_count");
+            let xh: String = r.get("xor_digest_hex");
+            let dj: String = r.get("dirty_buckets_json");
+            let list: Vec<String> = serde_json::from_str(&dj).unwrap_or_default();
+            (cnt, xh, list.into_iter().collect::<BTreeSet<String>>())
+        }
+        None => (0i64, "00".repeat(32), BTreeSet::new()),
+    };
+
+    if let Some(old_row) = prev {
+        let h = hash_canonical_row_blake3(table_name, old_row).map_err(PgStoreError::Backend)?;
+        xor_hex = xor_hex_toggle(&xor_hex, &h)?;
+        row_count = row_count.saturating_sub(1);
+        dirty_set.insert(row_bucket_key(table_name, old_row));
+    }
+    if let Some(new_row) = next {
+        let h = hash_canonical_row_blake3(table_name, new_row).map_err(PgStoreError::Backend)?;
+        xor_hex = xor_hex_toggle(&xor_hex, &h)?;
+        row_count = row_count.saturating_add(1);
+        dirty_set.insert(row_bucket_key(table_name, new_row));
+    }
+
+    let dirty_json = serde_json::to_string(&dirty_set.into_iter().collect::<Vec<_>>())
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+
+    sqlx::query(
+        "INSERT INTO public.sys_migration_digest_state
+             (org_id, job_id, table_name, row_count, xor_digest_hex, dirty_buckets_json, updated_at_ms)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (org_id, job_id, table_name) DO UPDATE SET
+             row_count          = EXCLUDED.row_count,
+             xor_digest_hex     = EXCLUDED.xor_digest_hex,
+             dirty_buckets_json = EXCLUDED.dirty_buckets_json,
+             updated_at_ms      = EXCLUDED.updated_at_ms",
+    )
+    .bind(org_id)
+    .bind(job_id)
+    .bind(table_name)
+    .bind(row_count)
+    .bind(xor_hex)
+    .bind(dirty_json)
+    .bind(now_ms)
+    .execute(conn)
+    .await
+    .map_err(|e| PgStoreError::Backend(format!("upsert pg digest state `{table_name}`: {e}")))?;
+    Ok(())
+}
+
+pub(crate) async fn seed_digest_state_pg(
+    migrator_pool: &PgPool,
+    tenant_id: &str,
+    org_id: &str,
+    job_id: &str,
+    epoch: i64,
+    verifiers: &BTreeMap<String, TableMerkleVerifier>,
+    now_ms: i64,
+) -> Result<(), PgStoreError> {
+    let mut ttx = TenantTx::begin(
+        migrator_pool,
+        TenantTxPrologue::write(migrator_ctx(tenant_id, org_id, epoch)),
+    )
+    .await?;
+    for (tbl, v) in verifiers {
+        sqlx::query(
+            "INSERT INTO public.sys_migration_digest_state
+                 (org_id, job_id, table_name, row_count, xor_digest_hex, dirty_buckets_json, updated_at_ms)
+             VALUES ($1, $2, $3, $4, $5, '[]', $6)
+             ON CONFLICT (org_id, job_id, table_name) DO UPDATE SET
+                 row_count          = EXCLUDED.row_count,
+                 xor_digest_hex     = EXCLUDED.xor_digest_hex,
+                 dirty_buckets_json = '[]',
+                 updated_at_ms      = EXCLUDED.updated_at_ms",
+        )
+        .bind(org_id)
+        .bind(job_id)
+        .bind(tbl)
+        .bind(i64::try_from(v.row_count).unwrap_or(i64::MAX))
+        .bind(hex::encode(v.xor_digest))
+        .bind(now_ms)
+        .execute(ttx.conn())
+        .await
+        .map_err(|e| PgStoreError::Backend(format!("seed pg digest state `{tbl}`: {e}")))?;
+    }
+    ttx.commit().await
+}
+
+pub(crate) async fn load_digest_state_pg(
+    migrator_pool: &PgPool,
+    tenant_id: &str,
+    org_id: &str,
+    job_id: &str,
+    epoch: i64,
+) -> Result<Vec<(String, usize, [u8; 32], Vec<String>)>, PgStoreError> {
+    let mut ttx = TenantTx::begin(
+        migrator_pool,
+        TenantTxPrologue::read(migrator_ctx(tenant_id, org_id, epoch)),
+    )
+    .await?;
+    let rows = sqlx::query(
+        "SELECT table_name, row_count, xor_digest_hex, dirty_buckets_json
+         FROM public.sys_migration_digest_state
+         WHERE org_id = $1 AND job_id = $2
+         ORDER BY table_name ASC",
+    )
+    .bind(org_id)
+    .bind(job_id)
+    .fetch_all(ttx.conn())
+    .await
+    .map_err(|e| PgStoreError::Backend(format!("load pg digest state: {e}")))?;
+    ttx.commit().await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let tbl: String = r.get("table_name");
+        let cnt: i64 = r.get("row_count");
+        let xh: String = r.get("xor_digest_hex");
+        let dj: String = r.get("dirty_buckets_json");
+        let bytes = hex::decode(&xh)
+            .map_err(|e| PgStoreError::Backend(format!("bad persisted xor hex: {e}")))?;
+        let arr: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| PgStoreError::Backend("persisted xor must be 32 bytes".to_owned()))?;
+        let dirty: Vec<String> = serde_json::from_str(&dj).unwrap_or_default();
+        out.push((tbl, usize::try_from(cnt).unwrap_or(0), arr, dirty));
+    }
+    Ok(out)
 }
 
 pub(crate) async fn export_snapshot_pg(
@@ -195,6 +369,11 @@ pub(crate) async fn apply_cdc_pg(
 
     let mut applied_events = Vec::new();
     for ev in batch {
+        // Fail closed BEFORE inserting any receipt if the table is not in the canonical catalog!
+        if ev.table_name != "sys_tenant_sync_seq" {
+            let _ = table_meta(&ev.table_name)?;
+        }
+
         let inserted: Option<i64> = sqlx::query_scalar(
             "INSERT INTO public.sys_migration_cdc_receipt (org_id, job_id, cdc_seq, applied_at_ms)
              VALUES ($1, $2, $3, $4)
@@ -228,9 +407,7 @@ pub(crate) async fn apply_cdc_pg(
             }
             continue;
         }
-        if !MIGRATION_TABLE_DAG.contains(&ev.table_name.as_str()) {
-            continue;
-        }
+
         let prev = fetch_pg_row_by_pk(ttx.conn(), org_id, &ev.table_name, &ev.pk_tuple).await?;
         match ev.op_kind.as_str() {
             "I" | "U" => {
@@ -241,6 +418,21 @@ pub(crate) async fn apply_cdc_pg(
             "D" => delete_pg_row(ttx.conn(), org_id, &ev.table_name, &ev.pk_tuple).await?,
             other => return Err(PgStoreError::Backend(format!("unknown CDC op `{other}`"))),
         }
+        let next_img = if ev.op_kind == "D" {
+            None
+        } else {
+            ev.new_row.as_ref()
+        };
+        apply_pg_digest_state_delta(
+            ttx.conn(),
+            org_id,
+            job_id,
+            &ev.table_name,
+            prev.as_ref(),
+            next_img,
+            now_ms,
+        )
+        .await?;
         applied_events.push((ev.clone(), prev));
     }
     ttx.commit().await?;

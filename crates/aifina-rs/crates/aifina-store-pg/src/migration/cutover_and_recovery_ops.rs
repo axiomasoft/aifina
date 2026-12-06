@@ -1,8 +1,10 @@
-//! Endpoint fencing, epoch promotion, parity/ledger/FK/sequence verification helpers
-//! shared by `cutover_and_recovery.rs`.
+//! Endpoint fencing, effect-admission revocation, epoch promotion, independent target
+//! parity/ledger/FK/sequence verification helpers shared by `cutover_and_recovery.rs`.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
+
+use zeroize::Zeroizing;
 
 use crate::migration::cutover_and_recovery::{
     CUTOVER_BUDGET_MS, CUTOVER_LOCK_WAIT_MS, remaining_budget_ms, statement_cap_ms,
@@ -11,12 +13,84 @@ use crate::migration::digest_verifier::{
     TableMerkleVerifier, verify_ledger_balance_and_seals_pg,
     verify_ledger_balance_and_seals_sqlite, verify_pg_referential_integrity,
 };
-use crate::migration::snapshot_and_cdc::MigrationEndpoint;
+use crate::migration::snapshot_and_cdc::{MigrationEndpoint, build_verifiers_from_endpoint};
 use crate::migration::snapshot_and_cdc_pg::migrator_ctx;
 use crate::migration::snapshot_and_cdc_sqlite::open_sqlite_migrator;
 use crate::migration::table_io::MIGRATION_TABLE_DAG;
 use crate::pool_factory::PgStoreError;
 use crate::tenant_tx::{TenantTx, TenantTxPrologue};
+
+/// Atomically revokes or reopens external effect admission (`effect_admission_open`)
+/// strictly serialized with concurrent workers (`org:` lock on PG, `BEGIN IMMEDIATE` on SQLite).
+pub(crate) async fn set_effect_admission_state(
+    ep: &MigrationEndpoint,
+    tenant_id: &str,
+    org_id: &str,
+    epoch: i64,
+    open: bool,
+    now_ms: i64,
+) -> Result<(), PgStoreError> {
+    match ep {
+        MigrationEndpoint::Pg { migrator_pool } => {
+            let mut ttx = TenantTx::begin(
+                migrator_pool,
+                TenantTxPrologue::write(migrator_ctx(tenant_id, org_id, epoch)),
+            )
+            .await?;
+            sqlx::query("SELECT axioma.set_org_effect_admission($1, $2, $3)")
+                .bind(org_id)
+                .bind(open)
+                .bind(now_ms)
+                .execute(ttx.conn())
+                .await
+                .map_err(|e| {
+                    PgStoreError::CutoverAborted(format!("pg set_org_effect_admission: {e}"))
+                })?;
+            ttx.commit().await
+        }
+        MigrationEndpoint::Sqlite { db_path, dek } => {
+            let path = db_path.clone();
+            let dek_c = dek.as_ref().map(|k| Zeroizing::new(**k));
+            let org = org_id.to_owned();
+            tokio::task::spawn_blocking(move || {
+                let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
+                aifina_store_sqlite::migration_cdc::set_sqlite_effect_admission(
+                    &guarded.conn,
+                    &org,
+                    open,
+                    now_ms,
+                )
+                .map_err(PgStoreError::CutoverAborted)
+            })
+            .await
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?
+        }
+    }
+}
+
+/// Defense-in-depth check that zero `DISPATCHING` intents remain on `source` after fencing.
+pub(crate) async fn assert_zero_dispatching_intents(
+    ep: &MigrationEndpoint,
+    tenant_id: &str,
+    org_id: &str,
+    epoch: i64,
+) -> Result<(), PgStoreError> {
+    let active = query_ep_scalar_i64(
+        ep,
+        tenant_id,
+        org_id,
+        epoch,
+        "SELECT COUNT(*) FROM public.sys_external_effect_intent WHERE org_id = $1 AND state = 'DISPATCHING'",
+        "SELECT COUNT(*) FROM sys_external_effect_intent WHERE org_id = ?1 AND state = 'DISPATCHING'",
+    )
+    .await?;
+    if active > 0 {
+        return Err(PgStoreError::CutoverAborted(format!(
+            "cannot commit cutover: {active} DISPATCHING external effect intent(s) still active"
+        )));
+    }
+    Ok(())
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn fence_source_bounded(
@@ -62,15 +136,16 @@ pub(crate) async fn fence_source_bounded(
                 })?;
             ttx.commit().await
         }
-        MigrationEndpoint::Sqlite { db_path } => {
+        MigrationEndpoint::Sqlite { db_path, dek } => {
             let path = db_path.clone();
+            let dek_c = dek.as_ref().map(|k| Zeroizing::new(**k));
             let org = org_id.to_owned();
             let st = org_fence_state.to_owned();
             let rsn = reason.map(str::to_owned);
             tokio::task::spawn_blocking(move || {
-                let conn = open_sqlite_migrator(&path)?;
+                let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
                 aifina_store_sqlite::migration_cdc::set_sqlite_write_fence(
-                    &conn,
+                    &guarded.conn,
                     &org,
                     write_fenced,
                     &st,
@@ -109,13 +184,17 @@ pub(crate) async fn promote_target_and_seal_source(
                 .map_err(|e| PgStoreError::Backend(format!("pg promote_org_local_epoch: {e}")))?;
             ttx.commit().await?;
         }
-        MigrationEndpoint::Sqlite { db_path } => {
+        MigrationEndpoint::Sqlite { db_path, dek } => {
             let path = db_path.clone();
+            let dek_c = dek.as_ref().map(|k| Zeroizing::new(**k));
             let org = org_id.to_owned();
             tokio::task::spawn_blocking(move || {
-                let conn = open_sqlite_migrator(&path)?;
+                let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
                 aifina_store_sqlite::migration_cdc::promote_sqlite_local_epoch(
-                    &conn, &org, new_epoch, now_ms,
+                    &guarded.conn,
+                    &org,
+                    new_epoch,
+                    now_ms,
                 )
                 .map_err(PgStoreError::Backend)
             })
@@ -138,6 +217,9 @@ pub(crate) async fn promote_target_and_seal_source(
     .await
 }
 
+/// Verifies full pre-activation parity by independently reading live rows from `target`
+/// (catching silent corruption even in untouched buckets with zero CDC activity!) and comparing
+/// row count, `H_table` XOR digest, Merkle BLAKE3 root, `Dr == Cr` seals, FK integrity, and `sync_seq`.
 pub(crate) async fn verify_full_parity_and_integrity(
     source: &MigrationEndpoint,
     target: &MigrationEndpoint,
@@ -145,27 +227,44 @@ pub(crate) async fn verify_full_parity_and_integrity(
     org_id: &str,
     source_epoch: i64,
     source_verifiers: &BTreeMap<String, TableMerkleVerifier>,
-    target_verifiers: &BTreeMap<String, TableMerkleVerifier>,
+    target_verifiers: &mut BTreeMap<String, TableMerkleVerifier>,
 ) -> Result<i128, PgStoreError> {
+    let live_target =
+        build_verifiers_from_endpoint(target, tenant_id, org_id, source_epoch).await?;
+
     for &tbl in MIGRATION_TABLE_DAG {
         let sv = source_verifiers.get(tbl).ok_or_else(|| {
             PgStoreError::CutoverAborted(format!("missing source verifier `{tbl}`"))
         })?;
-        let tv = target_verifiers.get(tbl).ok_or_else(|| {
+        let tracked_tv = target_verifiers.get(tbl).ok_or_else(|| {
             PgStoreError::CutoverAborted(format!("missing target verifier `{tbl}`"))
         })?;
-        if sv.row_count != tv.row_count {
+        let live_tv = live_target.get(tbl).ok_or_else(|| {
+            PgStoreError::CutoverAborted(format!("missing live target verifier `{tbl}`"))
+        })?;
+
+        if tracked_tv.row_count != live_tv.row_count
+            || tracked_tv.xor_digest != live_tv.xor_digest
+            || tracked_tv.root_blake3() != live_tv.root_blake3()
+        {
             return Err(PgStoreError::CutoverAborted(format!(
-                "row count mismatch on `{tbl}`: src={} <> dst={}",
-                sv.row_count, tv.row_count
+                "target corruption detected on `{tbl}`: live DB digest diverges from tracked target verifier"
             )));
         }
-        if sv.xor_digest != tv.xor_digest || sv.root_blake3() != tv.root_blake3() {
+
+        if sv.row_count != live_tv.row_count {
+            return Err(PgStoreError::CutoverAborted(format!(
+                "row count mismatch on `{tbl}`: src={} <> dst={}",
+                sv.row_count, live_tv.row_count
+            )));
+        }
+        if sv.xor_digest != live_tv.xor_digest || sv.root_blake3() != live_tv.root_blake3() {
             return Err(PgStoreError::CutoverAborted(format!(
                 "Merkle BLAKE3 / H_table digest mismatch on `{tbl}`"
             )));
         }
     }
+    *target_verifiers = live_target;
 
     let (src_dr, _) = check_ledger_and_fk(source, tenant_id, org_id, source_epoch).await?;
     let (dst_dr, _) = check_ledger_and_fk(target, tenant_id, org_id, source_epoch).await?;
@@ -202,14 +301,15 @@ async fn check_ledger_and_fk(
             ttx.commit().await?;
             Ok(totals)
         }
-        MigrationEndpoint::Sqlite { db_path } => {
+        MigrationEndpoint::Sqlite { db_path, dek } => {
             let path = db_path.clone();
+            let dek_c = dek.as_ref().map(|k| Zeroizing::new(**k));
             let org = org_id.to_owned();
             tokio::task::spawn_blocking(move || {
-                let conn = open_sqlite_migrator(&path)?;
-                aifina_store_sqlite::migration_cdc::verify_sqlite_foreign_keys(&conn)
+                let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
+                aifina_store_sqlite::migration_cdc::verify_sqlite_foreign_keys(&guarded.conn)
                     .map_err(PgStoreError::CutoverAborted)?;
-                verify_ledger_balance_and_seals_sqlite(&conn, &org)
+                verify_ledger_balance_and_seals_sqlite(&guarded.conn, &org)
             })
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))?
@@ -274,12 +374,15 @@ async fn query_ep_scalar_i64(
             ttx.commit().await?;
             Ok(v)
         }
-        MigrationEndpoint::Sqlite { db_path } => {
+        MigrationEndpoint::Sqlite { db_path, dek } => {
             let path = db_path.clone();
+            let dek_c = dek.as_ref().map(|k| Zeroizing::new(**k));
             let org = org_id.to_owned();
             tokio::task::spawn_blocking(move || {
-                let conn = open_sqlite_migrator(&path)?;
-                conn.query_row(sqlite_sql, rusqlite::params![&org], |r| r.get(0))
+                let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
+                guarded
+                    .conn
+                    .query_row(sqlite_sql, rusqlite::params![&org], |r| r.get(0))
                     .map_err(|e| PgStoreError::Backend(e.to_string()))
             })
             .await

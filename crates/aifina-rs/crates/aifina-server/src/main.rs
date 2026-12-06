@@ -53,12 +53,35 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         ..ApiConfig::default()
     };
     let pg_config = PgServerConfig::from_env()?;
+    let default_pod_id = pg_config.default_pod_id.clone();
     let state = Arc::new(ApiState::new_production_pg(config, pg_config, ws_shutdown).await?);
-    if let Ok(org_raw) = std::env::var("AIFINA_BOOT_AUTHORITY_ORG_ID")
-        && let Ok(org_id) = aifina_core::OrgId::parse(&org_raw)
-        && let Some(router) = &state.placement_router
-        && let Ok(route) = router.resolve(org_id.as_str()).await
-    {
+
+    // Blocker 5 root invariant: Unconditionally run external authority boot admission for ALL
+    // hosted organizations (plus any explicitly pinned AIFINA_BOOT_AUTHORITY_ORG_ID) strictly
+    // BEFORE opening the HTTP listener or starting background workers — ZERO silent skips!
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let verified_count = state
+        .verify_all_hosted_orgs_on_boot(default_pod_id.as_deref(), now_ms)
+        .await
+        .map_err(|p| format!("runtime authority boot fence: {} ({})", p.code, p.detail))?;
+    tracing::info!(
+        verified_count,
+        "authority boot admission passed for hosted orgs"
+    );
+
+    if let Ok(org_raw) = std::env::var("AIFINA_BOOT_AUTHORITY_ORG_ID") {
+        let org_id = aifina_core::OrgId::parse(org_raw.trim())
+            .map_err(|e| format!("invalid AIFINA_BOOT_AUTHORITY_ORG_ID `{org_raw}`: {e}"))?;
+        let router = state
+            .placement_router
+            .as_ref()
+            .ok_or("placement router missing during explicit boot authority check")?;
+        let route = router
+            .resolve(org_id.as_str())
+            .await
+            .map_err(|e| format!("boot route resolution failed for `{org_id}`: {e}"))?;
         let boot_ctx = aifina_core::TenantCtx {
             tenant_id: state.default_tenant_id.clone(),
             org_id,
@@ -72,9 +95,6 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
             visible_direction_ids: "*".to_owned(),
             read_sensitive: false,
         };
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
         state
             .verify_authority_boot_admission(&boot_ctx, route.placement_epoch, None, now_ms)
             .await

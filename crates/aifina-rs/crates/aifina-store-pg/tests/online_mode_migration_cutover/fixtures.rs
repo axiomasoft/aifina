@@ -12,12 +12,15 @@ use aifina_core::{ActorId, ActorKind, OrgId, PrefixedUlid, SessionId, TenantId};
 use aifina_ports::{CommandBus, SemanticQuery};
 use aifina_schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
 use aifina_store_pg::{
-    DATA_PLANE_IDEMPOTENCY_DDL_SQL, ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
-    PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, PerOrgTokenBucket,
-    PgCommandBus, PgSemanticQuery, PlacementRouter, apply_control_plane_migrations,
+    DATA_PLANE_IDEMPOTENCY_DDL_SQL, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
+    PG19_SDK_BASELINE_TABLES_RLS_SQL, PerOrgTokenBucket, PgCommandBus, PgSemanticQuery,
+    PlacementRouter, apply_control_plane_migrations, apply_data_plane_p23_migrations,
 };
 use aifina_store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL;
 use aifina_store_sqlite::migration_cdc::seed_sqlite_org_authority_and_epoch;
+use aifina_store_sqlite::standalone_db_opener::{
+    DeviceProfile, SyncProfile, open_hardened_connection,
+};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
@@ -27,6 +30,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
 
 pub(crate) const CLUSTER_INIT_SQL: &str =
     include_str!("../../../../../../infra/pg19/init/00_cluster_roles_and_extensions.sql");
@@ -206,12 +210,9 @@ async fn apply_dp_ddl(su: &PgPool) -> Result<(), String> {
         .execute(su)
         .await
         .map_err(|e| format!("idemp: {e}"))?;
-    sqlx::raw_sql(AssertSqlSafe(
-        ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL.to_owned(),
-    ))
-    .execute(su)
-    .await
-    .map_err(|e| format!("p23dp: {e}"))?;
+    apply_data_plane_p23_migrations(su)
+        .await
+        .map_err(|e| format!("p23dp: {e}"))?;
     Ok(())
 }
 
@@ -291,6 +292,18 @@ pub(crate) async fn seed_pg_10k_or_n_rows(
         .map_err(|e| e.to_string())?
         .to_string();
     sqlx::query(
+        "INSERT INTO public.fin_account_version
+         (id, org_id, created_at, account_id, code, account_class, account_kind, is_postable, name_i18n, parent_path, valid_from, recorded_at)
+         VALUES
+         ('acv_01J00000000000000000000051', $1, 1000, 'acc_01J00000000000000000000051', '51', 'balance', 'active', TRUE, '{\"en\":\"Cash\"}', '/', '2026-01-01', 1000),
+         ('acv_01J00000000000000000000062', $1, 1000, 'acc_01J00000000000000000000062', '62', 'balance', 'active_passive', TRUE, '{\"en\":\"AR\"}', '/', '2026-01-01', 1000)
+         ON CONFLICT (org_id, id) DO NOTHING",
+    )
+    .bind(org_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    sqlx::query(
         "INSERT INTO public.fin_journal_entry
          (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency)
          VALUES ($1, $2, 1000, $1, 'IFRS', '2026-06-01', '2026-06', 1000, 'Balanced Seed', 'regular', FALSE, $3, 'USD')",
@@ -308,6 +321,66 @@ pub(crate) async fn seed_pg_10k_or_n_rows(
     Ok(())
 }
 
+pub(crate) fn init_sqlite_p23_conn(
+    conn: &rusqlite::Connection,
+    ten_id: &str,
+    org_id: &str,
+    epoch: i64,
+    fence_state: &str,
+    write_fenced: bool,
+) -> Result<(), String> {
+    let base_sql =
+        compile_all_sqlite_migration(&baseline_table_specs()).map_err(|e| e.to_string())?;
+    conn.execute_batch(&base_sql).map_err(|e| e.to_string())?;
+    conn.execute_batch(SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)
+        .map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO core_organization
+         (id, created_at, name, country_jurisdiction_id, functional_currency, org_kind, tenant_account_id, placement_epoch, write_fence_state, settings)
+         VALUES (?1, 1000, 'Org SQLite', 'ZZ', 'USD', 'LEGAL_ENTITY', ?2, ?3, 'ACTIVE', '{}')
+         ON CONFLICT (id) DO UPDATE SET placement_epoch = excluded.placement_epoch, write_fence_state = 'ACTIVE'",
+        rusqlite::params![org_id, ten_id, epoch],
+    ).map_err(|e| e.to_string())?;
+    seed_sqlite_org_authority_and_epoch(
+        conn,
+        org_id,
+        epoch,
+        &format!("lin_orig_{org_id}"),
+        &format!("lin_orig_{org_id}"),
+        1,
+        1000,
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO sys_tenant_sync_seq (org_id, last_commit_seq) VALUES (?1, 0)",
+        rusqlite::params![org_id],
+    )
+    .map_err(|e| e.to_string())?;
+    if !write_fenced {
+        conn.execute(
+            "INSERT OR IGNORE INTO fin_account_version
+             (id, org_id, created_at, account_id, code, account_class, account_kind, is_postable, name_i18n, parent_path, valid_from, recorded_at)
+             VALUES
+             ('acv_01J00000000000000000000051', ?1, 1000, 'acc_01J00000000000000000000051', '51', 'balance', 'active', 1, '{\"en\":\"Cash\"}', '/', '2026-01-01', 1000),
+             ('acv_01J00000000000000000000062', ?1, 1000, 'acc_01J00000000000000000000062', '62', 'balance', 'active_passive', 1, '{\"en\":\"AR\"}', '/', '2026-01-01', 1000)",
+            rusqlite::params![org_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    conn.execute(
+        "UPDATE core_organization SET write_fence_state = ?2 WHERE id = ?1",
+        rusqlite::params![org_id, fence_state],
+    )
+    .map_err(|e| e.to_string())?;
+    if write_fenced {
+        conn.execute(
+            "UPDATE sys_org_local_epoch SET write_fenced = 1, effect_admission_open = 0 WHERE org_id = ?1",
+            rusqlite::params![org_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 pub(crate) fn bootstrap_sqlite_p23(
     path: &Path,
     ten_id: &str,
@@ -319,48 +392,27 @@ pub(crate) fn bootstrap_sqlite_p23(
     let conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
         .map_err(|e| e.to_string())?;
-    let base_sql =
-        compile_all_sqlite_migration(&baseline_table_specs()).map_err(|e| e.to_string())?;
-    conn.execute_batch(&base_sql).map_err(|e| e.to_string())?;
-    conn.execute_batch(SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)
-        .map_err(|e| e.to_string())?;
-    conn.execute(
-        "INSERT INTO core_organization
-         (id, created_at, name, country_jurisdiction_id, functional_currency, org_kind, tenant_account_id, placement_epoch, write_fence_state, settings)
-         VALUES (?1, 1000, 'Org SQLite', 'ZZ', 'USD', 'LEGAL_ENTITY', ?2, ?3, ?4, '{}')
-         ON CONFLICT (id) DO UPDATE SET placement_epoch = excluded.placement_epoch, write_fence_state = excluded.write_fence_state",
-        rusqlite::params![org_id, ten_id, epoch, fence_state],
-    ).map_err(|e| e.to_string())?;
-    seed_sqlite_org_authority_and_epoch(
-        &conn,
-        org_id,
-        epoch,
-        &format!("lin_orig_{org_id}"),
-        &format!("lin_orig_{org_id}"),
-        1,
-        1000,
-    )?;
-    if write_fenced {
-        conn.execute(
-            "UPDATE sys_org_local_epoch SET write_fenced = 1 WHERE org_id = ?1",
-            rusqlite::params![org_id],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    conn.execute(
-        "INSERT OR IGNORE INTO sys_tenant_sync_seq (org_id, last_commit_seq) VALUES (?1, 0)",
-        rusqlite::params![org_id],
+    init_sqlite_p23_conn(&conn, ten_id, org_id, epoch, fence_state, write_fenced)
+}
+
+pub(crate) fn bootstrap_sqlite_p23_encrypted(
+    path: &Path,
+    dek: &Zeroizing<[u8; 32]>,
+    ten_id: &str,
+    org_id: &str,
+    epoch: i64,
+    fence_state: &str,
+    write_fenced: bool,
+) -> Result<(), String> {
+    let (conn, _guard) = open_hardened_connection(
+        path,
+        dek,
+        false,
+        SyncProfile::StrictPowerLoss,
+        DeviceProfile::Desktop,
     )
-    .map_err(|e| e.to_string())?;
-    conn.execute(
-        "INSERT OR IGNORE INTO fin_account_version
-         (id, org_id, created_at, account_id, code, account_class, account_kind, is_postable, name_i18n, parent_path, valid_from, recorded_at)
-         VALUES
-         ('acv_01J00000000000000000000051', ?1, 1000, 'acc_01J00000000000000000000051', '51', 'balance', 'active', 1, '{\"en\":\"Cash\"}', '/', '2026-01-01', 1000),
-         ('acv_01J00000000000000000000062', ?1, 1000, 'acc_01J00000000000000000000062', '62', 'balance', 'active_passive', 1, '{\"en\":\"AR\"}', '/', '2026-01-01', 1000)",
-        rusqlite::params![org_id],
-    ).map_err(|e| e.to_string())?;
-    Ok(())
+    .map_err(|e| format!("open encrypted bootstrap: {e}"))?;
+    init_sqlite_p23_conn(&conn, ten_id, org_id, epoch, fence_state, write_fenced)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -409,6 +461,24 @@ pub(crate) async fn start_live_http(
     ),
     String,
 > {
+    let (addr, mut bearers, token, h) =
+        start_live_http_multi(router, vec![(ten_id, org_id, act_id)], cas_root).await?;
+    Ok((addr, bearers.remove(0), token, h))
+}
+
+pub(crate) async fn start_live_http_multi(
+    router: Arc<PlacementRouter>,
+    sessions: Vec<(TenantId, OrgId, ActorId)>,
+    cas_root: &Path,
+) -> Result<
+    (
+        SocketAddr,
+        Vec<String>,
+        CancellationToken,
+        tokio::task::JoinHandle<()>,
+    ),
+    String,
+> {
     let admission = Arc::new(PerOrgTokenBucket::new());
     let bus: Arc<dyn CommandBus> = Arc::new(PgCommandBus::new_pre_admitted(
         Arc::clone(&router),
@@ -425,22 +495,26 @@ pub(crate) async fn start_live_http(
         token.clone(),
     );
     state.set_cas_store(Arc::new(aifina_store_pg::ResumableCasStore::new(cas_root)?));
-    let bearer = format!("tok_{}", org_id.as_str());
-    state.register_bearer_session(
-        bearer.clone(),
-        BearerSession {
-            tenant_id: ten_id,
-            org_id,
-            actor_id: act_id,
-            actor_kind: ActorKind::Human,
-            session_id: SessionId::generate(),
-            active_role_id: "builtin.owner".to_owned(),
-            policy_epoch: 1,
-            staff_epoch: 1,
-            visible_direction_ids: "*".to_owned(),
-            read_sensitive: false,
-        },
-    );
+    let mut bearers = Vec::with_capacity(sessions.len());
+    for (ten_id, org_id, act_id) in sessions {
+        let bearer = format!("tok_{}", org_id.as_str());
+        state.register_bearer_session(
+            bearer.clone(),
+            BearerSession {
+                tenant_id: ten_id,
+                org_id,
+                actor_id: act_id,
+                actor_kind: ActorKind::Human,
+                session_id: SessionId::generate(),
+                active_role_id: "builtin.owner".to_owned(),
+                policy_epoch: 1,
+                staff_epoch: 1,
+                visible_direction_ids: "*".to_owned(),
+                read_sensitive: false,
+            },
+        );
+        bearers.push(bearer);
+    }
     let state = Arc::new(state);
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -453,7 +527,7 @@ pub(crate) async fn start_live_http(
             .with_graceful_shutdown(async move { stop.cancelled().await })
             .await;
     });
-    Ok((addr, bearer, token, h))
+    Ok((addr, bearers, token, h))
 }
 
 pub(crate) async fn send_http_req(

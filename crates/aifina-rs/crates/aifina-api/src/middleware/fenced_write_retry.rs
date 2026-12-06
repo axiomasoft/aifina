@@ -1,13 +1,16 @@
 //! Outer Tower retry layer for transient `55000/AXIOMA_PLACEMENT_FENCED` during
-//! `<= 4 s` online `ModeMigration` cutover (`150 ms` route reload polling, `4500 ms` total ceiling).
+//! `<= 4 s` online `ModeMigration` cutover (`150 ms` route reload polling, strictly bounded
+//! `<= 4500 ms` total wall-clock ceiling across handler execution, backoff, and route reload).
 //!
 //! Safety guarantees:
 //! - Retries ONLY when `FencedRetryableHint` (`55000/AXIOMA_PLACEMENT_FENCED`) is attached AND
 //!   the request carries a valid `Idempotency-Key`.
 //! - Preserves `ActiveIdempotencyClaim` (`cmd_receipt_id`, `lease_token`) across placement reloads
 //!   while releasing failed transactions immediately before sleeping.
+//! - Every handler attempt, backoff sleep, and Control Plane route reload is strictly bounded by
+//!   `total_deadline` (`4500 ms`); never starts an attempt once the deadline has expired.
 //! - At `>= 4500 ms`, emits RFC 9457 `503 aifina.migration.cutover_aborted` (`application/problem+json`)
-//!   after best-effort releasing any un-committed `IN_PROGRESS` lease so same-key replay recovers cleanly.
+//!   and spawns best-effort release of any uncommitted `IN_PROGRESS` lease so same-key replay recovers cleanly.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -110,6 +113,43 @@ pub struct FencedWriteRetryService<S> {
     poll_interval: Duration,
 }
 
+fn spawn_best_effort_lease_release(
+    state: Arc<ApiState>,
+    preserved_claim: Option<ActiveIdempotencyClaim>,
+    last_ctx: Option<(TenantCtx, bool)>,
+) {
+    if let (Some(router), Some(claim), Some((tctx, held_permit))) =
+        (state.placement_router.clone(), preserved_claim, last_ctx)
+    {
+        let admission = Arc::clone(&state.admission_control);
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(500),
+                router.release_idempotency_lease_tx1(
+                    &tctx,
+                    &admission,
+                    held_permit,
+                    &claim.idempotency_key,
+                    &claim.lease_token,
+                ),
+            )
+            .await;
+        });
+    }
+}
+
+fn cutover_aborted_503(org_id: &str, total_deadline: Duration, path: String) -> Response<Body> {
+    let prob = ProblemDetails::from_code(
+        "aifina.migration.cutover_aborted",
+        format!(
+            "organization `{org_id}` stayed fenced past {} ms cutover ceiling; replay same Idempotency-Key to recover single outcome",
+            total_deadline.as_millis()
+        ),
+    )
+    .with_instance(path);
+    jcs_problem_response(&prob)
+}
+
 impl<S> Service<Request> for FencedWriteRetryService<S>
 where
     S: Service<Request, Response = Response<Body>, Error = Infallible> + Clone + Send + 'static,
@@ -173,8 +213,18 @@ where
             let started_at = Instant::now();
             let mut preserved_claim: Option<ActiveIdempotencyClaim> = None;
             let mut last_ctx: Option<(TenantCtx, bool)> = None;
+            let mut last_org_id = "unknown_org".to_owned();
 
             loop {
+                let Some(rem_for_attempt) = total_deadline.checked_sub(started_at.elapsed()) else {
+                    spawn_best_effort_lease_release(state, preserved_claim, last_ctx);
+                    return Ok(cutover_aborted_503(&last_org_id, total_deadline, path));
+                };
+                if rem_for_attempt.is_zero() {
+                    spawn_best_effort_lease_release(state, preserved_claim, last_ctx);
+                    return Ok(cutover_aborted_503(&last_org_id, total_deadline, path));
+                }
+
                 let mut cloned_req =
                     Request::from_parts(parts.clone(), Body::from(body_bytes.clone()));
                 if let Some(ref claim) = preserved_claim {
@@ -183,15 +233,24 @@ where
                         .insert(PreservedFencedClaim(claim.clone()));
                 }
 
-                let resp = match inner.clone().oneshot(cloned_req).await {
-                    Ok(r) => r,
-                    Err(never) => match never {},
-                };
+                // Strictly bound handler execution by remaining retry budget!
+                let resp =
+                    match tokio::time::timeout(rem_for_attempt, inner.clone().oneshot(cloned_req))
+                        .await
+                    {
+                        Ok(Ok(r)) => r,
+                        Ok(Err(never)) => match never {},
+                        Err(_) => {
+                            spawn_best_effort_lease_release(state, preserved_claim, last_ctx);
+                            return Ok(cutover_aborted_503(&last_org_id, total_deadline, path));
+                        }
+                    };
 
                 let Some(hint) = resp.extensions().get::<FencedRetryableHint>().cloned() else {
                     return Ok(resp);
                 };
 
+                last_org_id = hint.org_id.clone();
                 if let Some(claim) = hint.preserved_claim {
                     preserved_claim = Some(claim);
                 }
@@ -199,40 +258,124 @@ where
                     last_ctx = Some((tctx, hint.held_shared_pod_permit));
                 }
 
-                let elapsed = started_at.elapsed();
-                if elapsed >= total_deadline {
-                    if let (Some(router), Some(claim), Some((tctx, held_permit))) =
-                        (&state.placement_router, preserved_claim, last_ctx)
-                    {
-                        let _ = router
-                            .release_idempotency_lease_tx1(
-                                &tctx,
-                                &state.admission_control,
-                                held_permit,
-                                &claim.idempotency_key,
-                                &claim.lease_token,
-                            )
-                            .await;
-                    }
-                    let prob = ProblemDetails::from_code(
-                        "aifina.migration.cutover_aborted",
-                        format!(
-                            "organization `{}` stayed fenced past {} ms cutover ceiling; replay same Idempotency-Key to recover single outcome",
-                            hint.org_id,
-                            total_deadline.as_millis()
-                        ),
-                    )
-                    .with_instance(path);
-                    return Ok(jcs_problem_response(&prob));
+                let Some(rem_before_sleep) = total_deadline.checked_sub(started_at.elapsed())
+                else {
+                    spawn_best_effort_lease_release(state, preserved_claim, last_ctx);
+                    return Ok(cutover_aborted_503(&last_org_id, total_deadline, path));
+                };
+                if rem_before_sleep.is_zero() || rem_before_sleep <= poll_interval {
+                    // Sleeping full poll_interval would reach/exceed total_deadline; do NOT start another attempt!
+                    spawn_best_effort_lease_release(state, preserved_claim, last_ctx);
+                    return Ok(cutover_aborted_503(&last_org_id, total_deadline, path));
                 }
 
-                let rem = total_deadline.saturating_sub(elapsed);
-                tokio::time::sleep(poll_interval.min(rem)).await;
+                tokio::time::sleep(poll_interval).await;
 
-                if let Some(router) = &state.placement_router {
-                    let _ = router.invalidate_and_reload(&hint.org_id).await;
+                let Some(rem_for_reload) = total_deadline.checked_sub(started_at.elapsed()) else {
+                    spawn_best_effort_lease_release(state, preserved_claim, last_ctx);
+                    return Ok(cutover_aborted_503(&last_org_id, total_deadline, path));
+                };
+                if rem_for_reload.is_zero() {
+                    spawn_best_effort_lease_release(state, preserved_claim, last_ctx);
+                    return Ok(cutover_aborted_503(&last_org_id, total_deadline, path));
+                }
+
+                if let Some(router) = &state.placement_router
+                    && tokio::time::timeout(
+                        rem_for_reload,
+                        router.invalidate_and_reload(&hint.org_id),
+                    )
+                    .await
+                    .is_err()
+                {
+                    spawn_best_effort_lease_release(state, preserved_claim, last_ctx);
+                    return Ok(cutover_aborted_503(&last_org_id, total_deadline, path));
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use axum::body::Body;
+    use axum::http::{Method, Request, Response, StatusCode};
+    use tokio_util::sync::CancellationToken;
+    use tower::{Layer as _, ServiceExt as _, service_fn};
+
+    use super::{FencedRetryableHint, FencedWriteRetryLayer};
+    use crate::router::{ApiConfig, ApiState};
+
+    #[tokio::test]
+    async fn retry_layer_strictly_enforces_deadline_on_slow_handler_and_never_retries_past_deadline()
+    -> Result<(), String> {
+        let state = Arc::new(ApiState::new(
+            ApiConfig::default(),
+            CancellationToken::new(),
+        ));
+        let layer = FencedWriteRetryLayer::with_timings(
+            state,
+            Duration::from_millis(180),
+            Duration::from_millis(60),
+        );
+
+        // Case 1: slow inner handler exceeding deadline MUST be interrupted promptly with 503
+        let slow_svc = layer.layer(service_fn(|_req: Request<Body>| async {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
+        }));
+        let req1 = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/ledger/manual-operations")
+            .header("Idempotency-Key", "idem-deadline-slow-123456")
+            .body(Body::empty())
+            .map_err(|e| e.to_string())?;
+        let t0 = Instant::now();
+        let resp1 = slow_svc.oneshot(req1).await.map_err(|e| e.to_string())?;
+        assert_eq!(resp1.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            t0.elapsed() < Duration::from_millis(320),
+            "slow handler exceeded deadline bound: {:?}",
+            t0.elapsed()
+        );
+
+        // Case 2: handler that only succeeds AFTER deadline MUST NOT be called post-deadline
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let start = Instant::now();
+        let attempts_c = Arc::clone(&attempts);
+        let fenced_svc = layer.layer(service_fn(move |_req: Request<Body>| {
+            let a = Arc::clone(&attempts_c);
+            async move {
+                a.fetch_add(1, Ordering::SeqCst);
+                if start.elapsed() >= Duration::from_millis(190) {
+                    let mut ok_resp = Response::new(Body::empty());
+                    *ok_resp.status_mut() = StatusCode::CREATED;
+                    return Ok::<_, std::convert::Infallible>(ok_resp);
+                }
+                let mut r = Response::new(Body::empty());
+                *r.status_mut() = StatusCode::LOCKED;
+                r.extensions_mut().insert(FencedRetryableHint {
+                    org_id: "org_01J00000000000000000000001".to_owned(),
+                    tenant_ctx: None,
+                    preserved_claim: None,
+                    held_shared_pod_permit: false,
+                });
+                Ok::<_, std::convert::Infallible>(r)
+            }
+        }));
+        let req2 = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/ledger/manual-operations")
+            .header("Idempotency-Key", "idem-deadline-late-123456")
+            .body(Body::empty())
+            .map_err(|e| e.to_string())?;
+        let resp2 = fenced_svc.oneshot(req2).await.map_err(|e| e.to_string())?;
+        assert_eq!(resp2.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(attempts.load(Ordering::SeqCst) >= 1);
+        Ok(())
     }
 }

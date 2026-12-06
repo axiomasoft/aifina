@@ -379,18 +379,8 @@ impl RuntimeAuthorityGuard {
         };
 
         if let Some((status, reason)) = fence_target {
-            Self::persist_lineage_state(
-                db_pool,
-                ctx,
-                placement_epoch,
-                &db_row.lineage_id,
-                db_row.db_writer_epoch,
-                db_row.last_external_effect_seq,
-                true,
-                status,
-                now_utc_ms,
-            )
-            .await?;
+            Self::quarantine_lineage_state(db_pool, ctx, placement_epoch, status, now_utc_ms)
+                .await?;
             return Err(PgStoreError::AuthorityFenced(reason));
         }
 
@@ -409,9 +399,12 @@ impl RuntimeAuthorityGuard {
     }
 
     /// Delegates `ClaimDisasterRecoveryWriterCommand` to `dr_promotion::execute_claim_dr_writer`.
+    /// `authority_pool` MUST be connected as a privileged `aifina_migrator` / `axioma_ledger_guard`
+    /// role authorized to call `axioma.promote_runtime_lineage_dr` (ordinary runtime roles cannot clear quarantine!).
     #[allow(clippy::too_many_arguments)]
     pub async fn claim_disaster_recovery_writer(
         db_pool: &PgPool,
+        authority_pool: &PgPool,
         ctx: &TenantCtx,
         placement_epoch: i64,
         anchor: &dyn ExternalAuthorityAnchor,
@@ -422,6 +415,7 @@ impl RuntimeAuthorityGuard {
     ) -> Result<DrPromotionReport, PgStoreError> {
         execute_claim_dr_writer(
             db_pool,
+            authority_pool,
             ctx,
             placement_epoch,
             anchor,
@@ -433,28 +427,50 @@ impl RuntimeAuthorityGuard {
         .await
     }
 
-    /// Updates `public.sys_runtime_lineage` via `axioma.transition_runtime_lineage_dr`.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn persist_lineage_state(
+    /// Tightens `public.sys_runtime_lineage` into quarantine via `axioma.quarantine_runtime_lineage`
+    /// (callable by runtime/worker roles; can NEVER clear quarantine or set `CLEAN`).
+    pub(crate) async fn quarantine_lineage_state(
         db_pool: &PgPool,
         ctx: &TenantCtx,
         placement_epoch: i64,
-        lineage_id: &str,
-        writer_epoch: i64,
-        effect_seq: i64,
-        fenced_read_only: bool,
         reconciliation_status: &str,
         now_utc_ms: i64,
     ) -> Result<(), PgStoreError> {
         let prologue = TenantPrologueCtx::from_verified_tenant_ctx(ctx, placement_epoch, false)?;
         let mut tx = TenantTx::begin(db_pool, TenantTxPrologue::write(prologue)).await?;
-        sqlx::query("SELECT axioma.transition_runtime_lineage_dr($1, $2, $3, $4, $5, $6, $7)")
+        sqlx::query("SELECT axioma.quarantine_runtime_lineage($1, $2, $3)")
+            .bind(ctx.org_id.as_str())
+            .bind(reconciliation_status)
+            .bind(now_utc_ms)
+            .execute(tx.conn())
+            .await
+            .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()))?;
+        tx.commit().await
+    }
+
+    /// Clears quarantine and promotes `public.sys_runtime_lineage` to `CLEAN` via privileged
+    /// `axioma.promote_runtime_lineage_dr` (requires `aifina_migrator` role + verified signed clearance).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn promote_lineage_state_dr(
+        authority_pool: &PgPool,
+        ctx: &TenantCtx,
+        placement_epoch: i64,
+        lineage_id: &str,
+        writer_epoch: i64,
+        effect_seq: i64,
+        clearance_jcs: &str,
+        clearance_sig_hex: &str,
+        now_utc_ms: i64,
+    ) -> Result<(), PgStoreError> {
+        let prologue = TenantPrologueCtx::from_verified_tenant_ctx(ctx, placement_epoch, false)?;
+        let mut tx = TenantTx::begin(authority_pool, TenantTxPrologue::write(prologue)).await?;
+        sqlx::query("SELECT axioma.promote_runtime_lineage_dr($1, $2, $3, $4, $5, $6, $7)")
             .bind(ctx.org_id.as_str())
             .bind(lineage_id)
             .bind(writer_epoch)
             .bind(effect_seq)
-            .bind(fenced_read_only)
-            .bind(reconciliation_status)
+            .bind(clearance_jcs)
+            .bind(clearance_sig_hex)
             .bind(now_utc_ms)
             .execute(tx.conn())
             .await

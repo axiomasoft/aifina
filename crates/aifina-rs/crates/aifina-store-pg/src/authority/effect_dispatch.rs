@@ -120,14 +120,17 @@ impl EffectDispatchGateway {
         )
         .map_err(|e| PgStoreError::Backend(format!("JCS error: {e}")))?;
 
-        // 4. Commit DISPATCHING intent in Data Plane BEFORE advancing anchor or calling gateway.
+        // 4. Lock any existing intent row (`FOR UPDATE`) to prevent blind re-send on ambiguous states!
         let prologue =
             TenantPrologueCtx::from_verified_tenant_ctx(ctx, claims.placement_epoch, false)?;
         let mut tx = TenantTx::begin(db_pool, TenantTxPrologue::write(prologue.clone())).await?;
         tx.assert_write_admission().await?;
 
-        let existing_state: Option<String> = sqlx::query_scalar(
-            "SELECT state FROM public.sys_external_effect_intent WHERE org_id = $1 AND cmd_id = $2",
+        let existing_row = sqlx::query(
+            "SELECT state, external_receipt_ref
+             FROM public.sys_external_effect_intent
+             WHERE org_id = $1 AND cmd_id = $2
+             FOR UPDATE",
         )
         .bind(&req.org_id)
         .bind(&req.cmd_id)
@@ -135,27 +138,85 @@ impl EffectDispatchGateway {
         .await
         .map_err(|e| map_sqlx_error(e, &req.org_id))?;
 
-        if let Some(st) = existing_state
-            && (st == "SENT" || st == "SENT_EXTERNAL_RECONCILED")
-        {
-            let receipt_ref: Option<String> = sqlx::query_scalar(
-                "SELECT external_receipt_ref FROM public.sys_external_effect_intent \
-                 WHERE org_id = $1 AND cmd_id = $2",
-            )
-            .bind(&req.org_id)
-            .bind(&req.cmd_id)
-            .fetch_one(tx.conn())
-            .await
-            .map_err(|e| map_sqlx_error(e, &req.org_id))?;
-            tx.commit().await?;
-            return Ok(DispatchOutcome {
-                idempotency_key: idemp_key,
-                state: st,
-                external_receipt_ref: receipt_ref,
-            });
+        if let Some(row) = existing_row {
+            let st: String = row.get("state");
+            let receipt_ref: Option<String> = row.get("external_receipt_ref");
+            match st.as_str() {
+                "SENT" | "SENT_EXTERNAL_RECONCILED" => {
+                    tx.commit().await?;
+                    return Ok(DispatchOutcome {
+                        idempotency_key: idemp_key,
+                        state: st,
+                        external_receipt_ref: receipt_ref,
+                    });
+                }
+                "DISPATCHING" | "QUARANTINED_AMBIGUOUS" => {
+                    // Blocker 7 root invariant: NEVER blindly call `gateway.send_effect` again!
+                    // Release DB lock first, then perform read-only `query_receipt` reconciliation.
+                    tx.commit().await?;
+                    return match gateway.query_receipt(&idemp_key).await {
+                        Ok(Some(found_ref)) => {
+                            let mut r_tx =
+                                TenantTx::begin(db_pool, TenantTxPrologue::write(prologue)).await?;
+                            sqlx::query(
+                                "UPDATE public.sys_external_effect_intent
+                                 SET state = 'SENT_EXTERNAL_RECONCILED',
+                                     external_receipt_ref = $3,
+                                     updated_at_ms = $4
+                                 WHERE org_id = $1 AND cmd_id = $2",
+                            )
+                            .bind(&req.org_id)
+                            .bind(&req.cmd_id)
+                            .bind(&found_ref)
+                            .bind(now_utc_ms)
+                            .execute(r_tx.conn())
+                            .await
+                            .map_err(|e| map_sqlx_error(e, &req.org_id))?;
+                            r_tx.commit().await?;
+                            Ok(DispatchOutcome {
+                                idempotency_key: idemp_key,
+                                state: "SENT_EXTERNAL_RECONCILED".to_owned(),
+                                external_receipt_ref: Some(found_ref),
+                            })
+                        }
+                        Ok(None) | Err(_) => {
+                            if st != "QUARANTINED_AMBIGUOUS" {
+                                let mut q_tx =
+                                    TenantTx::begin(db_pool, TenantTxPrologue::write(prologue))
+                                        .await?;
+                                sqlx::query(
+                                    "UPDATE public.sys_external_effect_intent
+                                     SET state = 'QUARANTINED_AMBIGUOUS',
+                                         updated_at_ms = $3
+                                     WHERE org_id = $1 AND cmd_id = $2",
+                                )
+                                .bind(&req.org_id)
+                                .bind(&req.cmd_id)
+                                .bind(now_utc_ms)
+                                .execute(q_tx.conn())
+                                .await
+                                .map_err(|e| map_sqlx_error(e, &req.org_id))?;
+                                q_tx.commit().await?;
+                            }
+                            Err(PgStoreError::AuthorityFenced(format!(
+                                "ambiguous external effect `{}` quarantined ({st}); receipt unresolved and blind resend forbidden",
+                                req.cmd_id
+                            )))
+                        }
+                    };
+                }
+                "QUEUED" => {}
+                other => {
+                    let _ = tx.rollback().await;
+                    return Err(PgStoreError::AuthorityFenced(format!(
+                        "unexpected external effect state `{other}` for `{}`",
+                        req.cmd_id
+                    )));
+                }
+            }
         }
 
-        sqlx::query(
+        let upsert_res = sqlx::query(
             "INSERT INTO public.sys_external_effect_intent
                  (org_id, cmd_id, idempotency_key, effect_seq, placement_epoch, writer_epoch,
                   gateway_kind, payload_jcs, state, external_receipt_ref, updated_at_ms)
@@ -164,7 +225,8 @@ impl EffectDispatchGateway {
                  placement_epoch = EXCLUDED.placement_epoch,
                  writer_epoch    = EXCLUDED.writer_epoch,
                  state           = 'DISPATCHING',
-                 updated_at_ms   = EXCLUDED.updated_at_ms",
+                 updated_at_ms   = EXCLUDED.updated_at_ms
+             WHERE public.sys_external_effect_intent.state = 'QUEUED'",
         )
         .bind(&req.org_id)
         .bind(&req.cmd_id)
@@ -178,6 +240,13 @@ impl EffectDispatchGateway {
         .execute(tx.conn())
         .await
         .map_err(|e| map_sqlx_error(e, &req.org_id))?;
+        if upsert_res.rows_affected() == 0 {
+            let _ = tx.rollback().await;
+            return Err(PgStoreError::AuthorityFenced(format!(
+                "concurrent state change prevented DISPATCHING transition for `{}`",
+                req.cmd_id
+            )));
+        }
         tx.commit().await?;
 
         // 5. Conditionally advance external anchor high-water strictly BEFORE gateway send.
@@ -185,21 +254,16 @@ impl EffectDispatchGateway {
             .advance_high_water_effect_seq(&claims, req.effect_seq, &now_utc_ms.to_string())
             .await?;
 
-        // 6. Advance local Data Plane high-water effect sequence monotonically.
+        // 6. Advance local Data Plane high-water effect sequence via least-privilege SECURITY DEFINER helper.
         let mut seq_tx =
             TenantTx::begin(db_pool, TenantTxPrologue::write(prologue.clone())).await?;
-        sqlx::query(
-            "UPDATE public.sys_runtime_lineage
-             SET last_external_effect_seq = GREATEST(last_external_effect_seq, $2),
-                 updated_at = $3
-             WHERE org_id = $1",
-        )
-        .bind(&req.org_id)
-        .bind(req.effect_seq)
-        .bind(now_utc_ms)
-        .execute(seq_tx.conn())
-        .await
-        .map_err(|e| map_sqlx_error(e, &req.org_id))?;
+        sqlx::query("SELECT axioma.advance_runtime_lineage_effect_seq($1, $2, $3)")
+            .bind(&req.org_id)
+            .bind(req.effect_seq)
+            .bind(now_utc_ms)
+            .execute(seq_tx.conn())
+            .await
+            .map_err(|e| map_sqlx_error(e, &req.org_id))?;
         seq_tx.commit().await?;
 
         // 7. Re-assert current writer authority right before external I/O, then send!
