@@ -1293,10 +1293,16 @@ fn scan_sql_file(
                 || compact_content
                     .contains(&format!("install_paired_force_rls('public','{tbl_name}'"))
                 || compact_content.contains(&format!("install_paired_force_rls(\"{tbl_name}\""))
-                || (upper_content
+                || ((upper_content
                     .contains(&format!("ALTER TABLE {tbl_up} ENABLE ROW LEVEL SECURITY"))
-                    && upper_content
-                        .contains(&format!("ALTER TABLE {tbl_up} FORCE ROW LEVEL SECURITY")));
+                    || upper_content.contains(&format!(
+                        "ALTER TABLE PUBLIC.{tbl_up} ENABLE ROW LEVEL SECURITY"
+                    )))
+                    && (upper_content
+                        .contains(&format!("ALTER TABLE {tbl_up} FORCE ROW LEVEL SECURITY"))
+                        || upper_content.contains(&format!(
+                            "ALTER TABLE PUBLIC.{tbl_up} FORCE ROW LEVEL SECURITY"
+                        ))));
             if !has_install {
                 hits.push(LintHit {
                     line: u32::try_from(tbl_line).unwrap_or(1),

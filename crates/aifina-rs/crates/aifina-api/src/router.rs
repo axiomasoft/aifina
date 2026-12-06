@@ -44,6 +44,10 @@ use crate::middleware::{
 use crate::openapi::{
     HealthResponseDto, ReadinessResponseDto, WsTicketResponseDto, build_canonical_openapi_document,
 };
+use crate::tenancy::{
+    PartnerClientGrantRecord, SessionHygieneTracker, TaxHygieneAdvisorySignal,
+    TreasurerSessionObservation,
+};
 use crate::wire::{
     JtiReplayStore, ResponseMeta, SuccessEnvelope, jcs_json_response, jcs_problem_response,
     jcs_problem_response_with_headers,
@@ -200,6 +204,9 @@ pub struct ApiState {
     entitlement_modes: Mutex<HashMap<String, EntitlementMode>>,
     policy_epochs: Mutex<HashMap<String, u64>>,
     staff_epochs: Mutex<HashMap<String, u64>>,
+    partner_grants: Mutex<HashMap<(String, String), PartnerClientGrantRecord>>,
+    sandbox_sessions: Mutex<HashMap<String, bool>>,
+    session_hygiene: SessionHygieneTracker,
     clock_override_secs: AtomicI64,
     /// Counter proving exactly-once TX2 business commits (for CAS tests).
     pub committed_business_writes: AtomicU64,
@@ -239,6 +246,9 @@ impl ApiState {
             entitlement_modes: Mutex::new(HashMap::new()),
             policy_epochs: Mutex::new(HashMap::new()),
             staff_epochs: Mutex::new(HashMap::new()),
+            partner_grants: Mutex::new(HashMap::new()),
+            sandbox_sessions: Mutex::new(HashMap::new()),
+            session_hygiene: SessionHygieneTracker::default(),
             clock_override_secs: AtomicI64::new(-1),
             committed_business_writes: AtomicU64::new(0),
             simulated_handler_delay_ms: AtomicU64::new(0),
@@ -462,6 +472,56 @@ impl ApiState {
             .unwrap_or(1)
     }
 
+    /// Registers or updates a `cp_partner_client_grant` projection for `L0` gateway MChD 003 checks.
+    pub fn register_partner_grant(&self, grant: PartnerClientGrantRecord) {
+        if let Ok(mut g) = self.partner_grants.lock() {
+            g.insert(
+                (grant.partner_firm_id.clone(), grant.org_id.to_string()),
+                grant,
+            );
+        }
+    }
+
+    /// Looks up a registered `cp_partner_client_grant` for `(partner_firm_id, org_id)`.
+    #[must_use]
+    pub fn lookup_partner_grant(
+        &self,
+        partner_firm_id: &str,
+        org_id: &OrgId,
+    ) -> Option<PartnerClientGrantRecord> {
+        self.partner_grants.lock().ok().and_then(|g| {
+            g.get(&(partner_firm_id.to_owned(), org_id.to_string()))
+                .cloned()
+        })
+    }
+
+    /// Marks a server-verified session as running in `OverlaySandbox` mode (`axioma.sandbox`).
+    pub fn set_session_sandbox(&self, session_id: &SessionId, sandbox: bool) {
+        if let Ok(mut g) = self.sandbox_sessions.lock() {
+            g.insert(session_id.to_string(), sandbox);
+        }
+    }
+
+    /// Returns whether `session_id` is in server-verified `OverlaySandbox` mode (`false` by default).
+    #[must_use]
+    pub fn is_session_sandbox(&self, session_id: &SessionId) -> bool {
+        self.sandbox_sessions
+            .lock()
+            .ok()
+            .and_then(|g| g.get(session_id.as_str()).copied())
+            .unwrap_or(false)
+    }
+
+    /// Records a treasurer signing fingerprint and emits a [`TaxHygieneAdvisorySignal`] when a
+    /// non-partner IP/fingerprint overlaps across formally independent legal entities.
+    #[must_use]
+    pub fn record_treasurer_sign_fingerprint(
+        &self,
+        obs: TreasurerSessionObservation,
+    ) -> Option<TaxHygieneAdvisorySignal> {
+        self.session_hygiene.record_observation(obs)
+    }
+
     /// Overrides the wall clock (in Unix epoch seconds) for deterministic TTL/lease tests.
     pub fn set_clock_override_epoch_secs(&self, epoch_secs: Option<i64>) {
         self.clock_override_secs
@@ -556,8 +616,20 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             post(handle_red_storno),
         )
         .route(
+            "/api/v1/bank/payment-orders/batch-sign",
+            post(handle_batch_sign_payments),
+        )
+        .route(
             "/api/v1/bank/payment-orders/{orderId}/push-draft",
             post(handle_push_payment_draft),
+        )
+        .route(
+            "/api/v1/statutory/reports/submit",
+            post(handle_submit_statutory_report),
+        )
+        .route(
+            "/api/v1/tenancy/rls-probe",
+            get(handle_tenancy_rls_probe_read).post(handle_tenancy_rls_probe_write),
         )
         .route("/api/v1/reports/export/xlsx", post(handle_export_xlsx))
         .route(
@@ -809,6 +881,115 @@ async fn handle_push_payment_draft(
                 "orderId": order_id,
                 "bankStatus": "for-sign",
                 "autoDebit": false,
+            })
+        },
+    )
+    .await
+}
+
+async fn handle_batch_sign_payments(
+    State(state): State<Arc<ApiState>>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    let target_count = pctx
+        .parsed_body
+        .get("targets")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    dispatch_idempotent_command(
+        state,
+        pctx,
+        "bank.batch_sign_payment_orders",
+        StatusCode::CREATED,
+        move |_body| {
+            json!({
+                "batchSigned": true,
+                "targetCount": target_count,
+                "autoDebit": false,
+            })
+        },
+    )
+    .await
+}
+
+async fn handle_submit_statutory_report(
+    State(state): State<Arc<ApiState>>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    let declaration_code = pctx
+        .parsed_body
+        .get("declarationCode")
+        .and_then(Value::as_str)
+        .unwrap_or("KND_1151001")
+        .to_owned();
+    dispatch_idempotent_command(
+        state,
+        pctx,
+        "statutory.submit_report",
+        StatusCode::CREATED,
+        move |_body| {
+            json!({
+                "submitted": true,
+                "declarationCode": declaration_code,
+            })
+        },
+    )
+    .await
+}
+
+async fn handle_tenancy_rls_probe_read(
+    State(state): State<Arc<ApiState>>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    let query = QueryRequest {
+        view_key: "tenancy.rls_probe".to_owned(),
+        filters: json!({}),
+        cursor: None,
+        limit: 500,
+    };
+    match state.semantic_query.execute(&pctx.tenant_ctx, query).await {
+        Ok(page) => {
+            let env = SuccessEnvelope {
+                data: json!({
+                    "rlsProbe": page.data,
+                    "prologue": {
+                        "tenantId": pctx.rls_prologue.tenant_id,
+                        "orgId": pctx.rls_prologue.org_id,
+                        "actorId": pctx.rls_prologue.actor_id,
+                        "activePersona": pctx.rls_prologue.active_persona,
+                        "visibleDirectionIds": pctx.rls_prologue.visible_direction_ids,
+                        "readSensitive": pctx.rls_prologue.read_sensitive,
+                        "sandbox": pctx.rls_prologue.sandbox,
+                        "placementEpoch": pctx.rls_prologue.placement_epoch,
+                    }
+                }),
+                meta: ResponseMeta {
+                    request_id: pctx.tenant_ctx.correlation_id.to_string(),
+                    cmd_receipt_id: None,
+                    idempotency_replayed: false,
+                    policy_epoch: pctx.tenant_ctx.policy_epoch,
+                    next_cursor: page.next_cursor,
+                },
+            };
+            jcs_json_response(StatusCode::OK, &env, &[])
+        }
+        Err(prob) => jcs_problem_response(&prob),
+    }
+}
+
+async fn handle_tenancy_rls_probe_write(
+    State(state): State<Arc<ApiState>>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    dispatch_idempotent_command(
+        state,
+        pctx,
+        "tenancy.rls_probe.write",
+        StatusCode::CREATED,
+        |body| {
+            json!({
+                "written": true,
+                "articleName": body.get("name").cloned().unwrap_or_else(|| json!("Probe Article")),
             })
         },
     )

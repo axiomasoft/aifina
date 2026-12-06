@@ -27,7 +27,15 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+aifina-api = { workspace = true }
+aifina-schema-gen = { workspace = true }
+axum = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 proptest = { workspace = true }
+rusqlite = { workspace = true }
+tokio-util = { workspace = true }
 
 [lints]
 workspace = true

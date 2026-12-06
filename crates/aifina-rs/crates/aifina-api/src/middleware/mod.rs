@@ -18,7 +18,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub mod pdp_and_rls_prologue;
 pub mod placement_and_rate_limit;
+
+pub use pdp_and_rls_prologue::RlsPrologue8Guc;
 
 use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
 use aifina_ports::{EntitlementMode, HumanActorProof};
@@ -58,27 +61,6 @@ pub struct KillSwitchSnapshot {
     pub reason: String,
     /// Whether callers may safely retry with the same `Idempotency-Key`.
     pub retryable: bool,
-}
-
-/// 8-GUC transaction prologue descriptor attached by Barrier 5 for `TenantTx` (`S03.01 §1.1`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RlsPrologue8Guc {
-    /// `axioma.tenant_id`
-    pub tenant_id: String,
-    /// `axioma.org_id`
-    pub org_id: String,
-    /// `axioma.actor_id`
-    pub actor_id: String,
-    /// `axioma.actor_kind`
-    pub actor_kind: String,
-    /// `axioma.session_id`
-    pub session_id: String,
-    /// `axioma.active_role_id`
-    pub active_role_id: String,
-    /// `axioma.policy_epoch`
-    pub policy_epoch: u64,
-    /// `axioma.staff_epoch`
-    pub staff_epoch: u64,
 }
 
 /// Validated request context injected by Barriers 1..8 into Barrier 9 handlers.
@@ -147,6 +129,7 @@ fn is_export_route(path: &str) -> bool {
 fn is_ai_forbidden_route(method: &Method, path: &str) -> bool {
     *method == Method::POST
         && (path.ends_with("/push-draft")
+            || path.ends_with("/batch-sign")
             || path.ends_with("/submit-signature")
             || path.ends_with("/submit")
             || path.ends_with("/seal-year")
@@ -404,40 +387,62 @@ async fn execute_barriers_2_to_9(
         None
     };
 
-    // 5d. Prepare 8-GUC transaction prologue.
-    let rls_prologue = RlsPrologue8Guc {
-        tenant_id: tenant_ctx.tenant_id.to_string(),
-        org_id: tenant_ctx.org_id.to_string(),
-        actor_id: tenant_ctx.actor_id.to_string(),
-        actor_kind: format!("{:?}", tenant_ctx.actor_kind).to_ascii_lowercase(),
-        session_id: tenant_ctx.session_id.to_string(),
-        active_role_id: tenant_ctx.active_role_id.clone(),
-        policy_epoch: tenant_ctx.policy_epoch,
-        staff_epoch: tenant_ctx.staff_epoch,
-    };
-
-    // 5e. PlacementRouter + PerOrgTokenBucket Admission (rejects override headers fail-closed and
-    //     bounds Shared-Pod DB concurrency <= 4 across Barriers 6, 8, and 9 so a noisy neighbor
-    //     cannot flood Barrier 6 DB probes past the Shared-Pod cap).
-    let _shared_pod_permit = match placement_and_rate_limit::admit_placement_and_rate_limit(
+    // 5d. Art. 86 NK RF Tax Hygiene Barrier (`SOD-08` cross-INN ban + `ClientDirectEgressPolicy` +
+    //     `L0` MChD 003 gateway enforcement) strictly inside Barrier 5.
+    if let Err(prob) = pdp_and_rls_prologue::enforce_tax_hygiene_art86_barrier(
         &state,
-        &parts.headers,
-        tenant_ctx.org_id.as_str(),
-    )
-    .await
-    {
-        Ok(permit) => permit,
-        Err((prob, retry_after)) => {
-            return jcs_problem_response_with_headers(
+        &method,
+        &path,
+        &tenant_ctx,
+        &parsed_body,
+    ) {
+        return jcs_problem_response(
+            &prob
+                .with_instance(path)
+                .with_correlation_id(correlation_id.to_string()),
+        );
+    }
+
+    // 5e. PlacementRouter + PerOrgTokenBucket Admission (resolves authoritative placement_epoch,
+    //     rejects override headers fail-closed, and bounds Shared-Pod DB concurrency <= 4 across
+    //     Barriers 6, 8, and 9).
+    let (_shared_pod_permit, placement_epoch) =
+        match placement_and_rate_limit::admit_placement_with_epoch(
+            &state,
+            &parts.headers,
+            tenant_ctx.org_id.as_str(),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err((prob, retry_after)) => {
+                return jcs_problem_response_with_headers(
+                    &prob
+                        .with_instance(path)
+                        .with_correlation_id(correlation_id.to_string()),
+                    retry_after,
+                    None,
+                );
+            }
+        };
+    let held_shared_pod_permit = _shared_pod_permit.is_some();
+
+    // 5f. Build and validate all 8 canonical `axioma.*` GUCs from verified authz + placement context.
+    let sandbox_mode = state.is_session_sandbox(&tenant_ctx.session_id);
+    let rls_prologue = match pdp_and_rls_prologue::build_validated_8guc_prologue(
+        &tenant_ctx,
+        sandbox_mode,
+        placement_epoch,
+    ) {
+        Ok(p) => p,
+        Err(prob) => {
+            return jcs_problem_response(
                 &prob
                     .with_instance(path)
                     .with_correlation_id(correlation_id.to_string()),
-                retry_after,
-                None,
             );
         }
     };
-    let held_shared_pod_permit = _shared_pod_permit.is_some();
 
     // --- BARRIER 6: IdempotencyReplayProbeLayer (STRICTLY BEFORE Barrier 7!) ---
     let mutating = is_mutating_idempotent_route(&method, &path);
@@ -729,6 +734,7 @@ async fn execute_barriers_2_to_9(
     };
 
     let mut rebuilt = Request::from_parts(parts, Body::from(body_bytes));
+    let sandbox_for_handler = rls_prologue.sandbox;
     rebuilt.extensions_mut().insert(PipelineRequestContext {
         tenant_ctx,
         rls_prologue,
@@ -738,7 +744,7 @@ async fn execute_barriers_2_to_9(
         human_actor_proof,
         held_shared_pod_permit,
     });
-    next.run(rebuilt).await
+    aifina_store_pg::with_pg_sandbox_mode(sandbox_for_handler, next.run(rebuilt)).await
 }
 
 fn authenticate_sibling_token(

@@ -9,6 +9,7 @@ pub mod corpus_and_writeset;
 pub mod jcs_gate;
 pub mod json_schema_gate;
 pub mod pooler_tx_lint;
+pub mod rls_mutation_suite;
 pub mod rules;
 pub mod zero_skip;
 
@@ -22,6 +23,9 @@ pub const EXIT_CANARY_SILENT_FAILURE: i32 = 11;
 
 /// Exit code emitted when `zero-skip` detects skipped/ignored tests or zero executed tests.
 pub const EXIT_ZERO_SKIP_VIOLATION: i32 = 12;
+
+/// Exit code emitted when an RLS mutant survives or baseline `C01..C08` fails (`P2.2 §3.4`).
+pub const EXIT_RLS_MUTATION_SURVIVOR: i32 = 13;
 
 /// Exit code emitted on invalid CLI arguments or missing/invalid card DAG metadata.
 pub const EXIT_INVALID_CLI_OR_DAG: i32 = 2;
@@ -131,6 +135,10 @@ pub enum CiError {
     #[error("ZERO_SKIP_VIOLATION: {0}")]
     ZeroSkip(String),
 
+    /// RLS mutation suite failed or mutant survived (`EXIT 13`).
+    #[error("RLS_MUTATION_SURVIVOR: {0}")]
+    RlsMutationSurvivor(String),
+
     /// Invalid CLI arguments or card DAG failure (`EXIT 2`).
     #[error("invalid CLI or DAG configuration: {0}")]
     InvalidArgs(String),
@@ -147,6 +155,7 @@ impl CiError {
         match self {
             Self::Canary(_) => EXIT_CANARY_SILENT_FAILURE,
             Self::ZeroSkip(_) => EXIT_ZERO_SKIP_VIOLATION,
+            Self::RlsMutationSurvivor(_) => EXIT_RLS_MUTATION_SURVIVOR,
             Self::InvalidArgs(_) => EXIT_INVALID_CLI_OR_DAG,
             _ => 1,
         }

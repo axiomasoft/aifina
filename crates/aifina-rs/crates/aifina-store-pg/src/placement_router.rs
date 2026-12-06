@@ -467,7 +467,7 @@ impl PlacementRouter {
                 route.placement_epoch,
                 visible_direction_ids,
                 read_sensitive,
-                false,
+                crate::cqrs_adapters::current_pg_sandbox_mode(),
             )?;
 
             let rw_pool = route.rw_pool.clone();
@@ -928,7 +928,7 @@ impl PlacementRouter {
             route.placement_epoch,
             visible_direction_ids,
             read_sensitive,
-            false,
+            crate::cqrs_adapters::current_pg_sandbox_mode(),
         )?;
         let mut tx = begin_read_tx_on_conn(&mut conn, &prologue).await?;
         let res = op(&mut tx).await;

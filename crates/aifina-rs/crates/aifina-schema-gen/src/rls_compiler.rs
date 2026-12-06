@@ -1,0 +1,186 @@
+//! Paired `ENABLE + FORCE RLS` SQL compiler (`axg_*` policies, `axioma.install_paired_force_rls`,
+//! shared nullable-org policies, and deterministic migration emitters).
+
+use std::path::Path;
+
+use crate::dual_db_ddl_generator::{
+    DualDbDdlCompiler, MutabilityPolicy, SchemaGenError, TableSpec,
+};
+use crate::rls_manifest::baseline_table_specs;
+
+/// Deterministic compiled output of [`emit_all_migrations`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RlsCompiledArtifact {
+    /// Complete PostgreSQL 19.0 baseline tables + Paired `FORCE RLS` migration SQL.
+    pub pg19_sql: String,
+    /// Complete SQLite 3.54+ `STRICT` parity migration SQL (`T01..T14`, `fin_entry_seal`).
+    pub sqlite_sql: String,
+    /// Total number of tables compiled from the single-source manifest.
+    pub table_count: usize,
+}
+
+/// Compiles the PostgreSQL 19.0 ownership, privilege, and Paired `FORCE RLS` block for a single
+/// [`TableSpec`].
+///
+/// - `shared_nullable_org = true`: generates `OWNER TO aifina_owner`, `ENABLE + FORCE RLS`, and
+///   the exact `axg_*` pair permitting `org_id IS NULL OR org_id = current_org_id()` reads while
+///   restricting all writes to non-null own `org_id`.
+/// - `tenant_scoped = true`: emits `CALL axioma.install_paired_force_rls(...)` with all 8 canonical
+///   parameters (including `p_allow_in_sandbox`).
+/// - Global catalogs (`tenant_scoped = false && !shared_nullable_org`): grants `SELECT` only to
+///   `axioma_app` and `axioma_ledger_guard`.
+#[must_use]
+pub fn compile_pg19_rls_block(t: &TableSpec) -> String {
+    if t.rls.shared_nullable_org {
+        let s = t.schema;
+        let n = t.name;
+        let own = "(SELECT axioma.current_org_id())";
+        let actor = "(SELECT axioma.current_actor_id()) IS NOT NULL";
+        let writer = "COALESCE((SELECT axioma.current_active_persona()), '') <> 'external_auditor' \
+                      AND NOT (SELECT axioma.is_sandbox())";
+        format!(
+            "ALTER TABLE {s}.{n} OWNER TO aifina_owner;\n\
+             REVOKE ALL ON TABLE {s}.{n} FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;\n\
+             GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {s}.{n} TO axioma_app;\n\
+             GRANT SELECT, INSERT, UPDATE ON TABLE {s}.{n} TO axioma_ledger_guard;\n\
+             ALTER TABLE {s}.{n} ENABLE ROW LEVEL SECURITY;\n\
+             ALTER TABLE {s}.{n} FORCE ROW LEVEL SECURITY;\n\
+             DROP POLICY IF EXISTS axg_tenant ON {s}.{n};\n\
+             DROP POLICY IF EXISTS axg_scope_select ON {s}.{n};\n\
+             DROP POLICY IF EXISTS axg_scope_insert ON {s}.{n};\n\
+             DROP POLICY IF EXISTS axg_scope_update ON {s}.{n};\n\
+             DROP POLICY IF EXISTS axg_scope_delete ON {s}.{n};\n\
+             DROP POLICY IF EXISTS axg_guard_tenant ON {s}.{n};\n\
+             DROP POLICY IF EXISTS axg_guard_scope ON {s}.{n};\n\
+             CREATE POLICY axg_tenant ON {s}.{n} AS RESTRICTIVE FOR ALL TO axioma_app \
+             USING (org_id IS NULL OR org_id = {own}) WITH CHECK (org_id IS NOT NULL AND org_id = {own});\n\
+             CREATE POLICY axg_scope_select ON {s}.{n} AS PERMISSIVE FOR SELECT TO axioma_app USING ({actor});\n\
+             CREATE POLICY axg_scope_insert ON {s}.{n} AS PERMISSIVE FOR INSERT TO axioma_app \
+             WITH CHECK ({actor} AND {writer});\n\
+             CREATE POLICY axg_scope_update ON {s}.{n} AS PERMISSIVE FOR UPDATE TO axioma_app \
+             USING ({actor} AND {writer} AND org_id IS NOT NULL) WITH CHECK ({actor} AND {writer} AND org_id IS NOT NULL);\n\
+             CREATE POLICY axg_scope_delete ON {s}.{n} AS PERMISSIVE FOR DELETE TO axioma_app \
+             USING ({actor} AND {writer} AND org_id IS NOT NULL);\n\
+             CREATE POLICY axg_guard_tenant ON {s}.{n} AS RESTRICTIVE FOR ALL TO axioma_ledger_guard \
+             USING (org_id IS NULL OR org_id = {own}) WITH CHECK (org_id = {own});\n\
+             CREATE POLICY axg_guard_scope ON {s}.{n} AS PERMISSIVE FOR ALL TO axioma_ledger_guard \
+             USING ({own} IS NOT NULL) WITH CHECK (org_id = {own});\n"
+        )
+    } else if t.rls.tenant_scoped {
+        let worm = matches!(
+            t.mutability,
+            MutabilityPolicy::AppendOnlyWorm | MutabilityPolicy::LedgerSealedHeader
+        );
+        let allow_del = matches!(
+            t.mutability,
+            MutabilityPolicy::MutableTenant { allow_delete: true }
+        );
+        let dir_arg = t
+            .rls
+            .direction_column
+            .map_or_else(|| "NULL".to_owned(), |c| format!("'{c}'"));
+        let sens_arg = t
+            .rls
+            .sensitive_column
+            .map_or_else(|| "NULL".to_owned(), |c| format!("'{c}'"));
+        format!(
+            "CALL axioma.install_paired_force_rls('{}', '{}', '{}', {}, {}, {}, {}, {});\n",
+            t.schema,
+            t.name,
+            t.rls.org_column,
+            dir_arg,
+            sens_arg,
+            worm,
+            allow_del,
+            t.rls.allow_in_sandbox
+        )
+    } else {
+        format!(
+            "ALTER TABLE {s}.{n} OWNER TO aifina_owner;\n\
+             REVOKE ALL ON TABLE {s}.{n} FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;\n\
+             GRANT SELECT ON TABLE {s}.{n} TO axioma_app, axioma_ledger_guard;\n",
+            s = t.schema,
+            n = t.name
+        )
+    }
+}
+
+/// Compiles the full deterministic PostgreSQL 19.0 migration from the single-source [`TableSpec`] list.
+pub fn compile_all_pg19_migration(specs: &[TableSpec]) -> Result<String, SchemaGenError> {
+    let mut out = String::from(
+        "-- =============================================================================\n\
+         -- AUTO-GENERATED BY `aifina-schema-gen` — DO NOT HAND-EDIT!\n\
+         -- AiFina 2.0 — SDK Baseline Tables & Paired ENABLE + FORCE RLS (`DDL 01 §2.2-2.3`)\n\
+         -- Single-Source Parity: `PG 19.0` === `SQLite 3.54+ STRICT` (`T01..T14`)\n\
+         -- =============================================================================\n\n\
+         BEGIN;\n\n",
+    );
+
+    for spec in specs {
+        out.push_str(&format!("-- Table: {}.{}\n", spec.schema, spec.name));
+        out.push_str(&DualDbDdlCompiler::compile_pg19(spec)?);
+        out.push('\n');
+    }
+
+    out.push_str("COMMIT;\n");
+    Ok(out)
+}
+
+/// Compiles the full deterministic SQLite 3.54+ `STRICT` migration from the single-source [`TableSpec`] list.
+pub fn compile_all_sqlite_migration(specs: &[TableSpec]) -> Result<String, SchemaGenError> {
+    let mut out = String::from(
+        "-- =============================================================================\n\
+         -- AUTO-GENERATED BY `aifina-schema-gen` — DO NOT HAND-EDIT!\n\
+         -- AiFina 2.0 — SDK Baseline Tables SQLite 3.54+ STRICT (`T01..T14`, `fin_entry_seal`)\n\
+         -- =============================================================================\n\n\
+         PRAGMA foreign_keys = ON;\n\n",
+    );
+
+    for spec in specs {
+        out.push_str(&format!("-- Table: {}\n", spec.name));
+        out.push_str(&DualDbDdlCompiler::compile_sqlite_strict(spec)?);
+        out.push('\n');
+    }
+
+    Ok(out)
+}
+
+/// Compiles and writes deterministic PG 19 and SQLite STRICT migrations into the repository:
+/// - `infra/pg19/migrations/0003_sdk_baseline_tables_paired_force_rls.sql`
+/// - `migrations/pg/0003_sdk_baseline_tables_paired_force_rls.sql`
+/// - `migrations/sqlite/0003_sdk_baseline_tables_strict.sql`
+pub fn emit_all_migrations(repo_root: &Path) -> Result<RlsCompiledArtifact, String> {
+    let specs = baseline_table_specs();
+    let pg19_sql = compile_all_pg19_migration(&specs).map_err(|e| e.to_string())?;
+    let sqlite_sql = compile_all_sqlite_migration(&specs).map_err(|e| e.to_string())?;
+
+    let targets = [
+        (
+            repo_root.join("infra/pg19/migrations/0003_sdk_baseline_tables_paired_force_rls.sql"),
+            &pg19_sql,
+        ),
+        (
+            repo_root.join("migrations/pg/0003_sdk_baseline_tables_paired_force_rls.sql"),
+            &pg19_sql,
+        ),
+        (
+            repo_root.join("migrations/sqlite/0003_sdk_baseline_tables_strict.sql"),
+            &sqlite_sql,
+        ),
+    ];
+
+    for (path, content) in targets {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create `{}`: {e}", parent.display()))?;
+        }
+        std::fs::write(&path, content)
+            .map_err(|e| format!("failed to write `{}`: {e}", path.display()))?;
+    }
+
+    Ok(RlsCompiledArtifact {
+        pg19_sql,
+        sqlite_sql,
+        table_count: specs.len(),
+    })
+}

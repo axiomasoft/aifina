@@ -88,6 +88,14 @@ pub enum PgStoreError {
     #[error("placement epoch fenced (AXIOMA_PLACEMENT_FENCED): {0}")]
     PlacementFenced(String),
 
+    /// PostgreSQL Row-Level Security / privilege policy violation (`SQLSTATE 42501`).
+    #[error("RLS policy violation (SQLSTATE 42501): {0}")]
+    RlsViolation(String),
+
+    /// WORM append-only or temporal supersede-only immutability violation (`SQLSTATE 55000`).
+    #[error("WORM immutability violation (SQLSTATE 55000): {0}")]
+    WormImmutable(String),
+
     /// Idempotency-Key reused with a different request payload SHA-256 (`409`).
     #[error("idempotency payload hash mismatch (409)")]
     IdempotencyPayloadMismatch,
@@ -130,6 +138,12 @@ impl PgStoreError {
             }
             Self::PlacementFenced(msg) => {
                 ProblemDetails::from_code("aifina.sys.placement_fenced", msg.clone())
+            }
+            Self::RlsViolation(msg) => {
+                ProblemDetails::from_code("aifina.security.rls_violation", msg.clone())
+            }
+            Self::WormImmutable(msg) => {
+                ProblemDetails::from_code("aifina.ledger.worm_immutable", msg.clone())
             }
             Self::IdempotencyPayloadMismatch => ProblemDetails::from_code(
                 "aifina.idempotency.fingerprint_mismatch",

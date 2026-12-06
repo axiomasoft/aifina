@@ -40,6 +40,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+aifina-ci = { workspace = true }
 sqlx = { workspace = true }
 tokio-tungstenite = "0.26"
 hyper = { version = "1", features = ["client", "http1"] }

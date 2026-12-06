@@ -20,7 +20,8 @@ pub use control_plane::{
     apply_control_plane_migrations,
 };
 pub use cqrs_adapters::{
-    HttpTx2Bridge, PgCommandBus, PgSemanticQuery, PgTx2Hook, with_http_tx2_bridge,
+    HttpTx2Bridge, PgCommandBus, PgSemanticQuery, PgTx2Hook, current_pg_sandbox_mode,
+    with_http_tx2_bridge, with_pg_sandbox_mode,
 };
 pub use custody::{PgFileCustody, with_pg_custody_context};
 pub use outbox::{
@@ -40,7 +41,9 @@ pub use pool_factory::{
     DataPlanePoolFactory, PgStoreError, PoolFactoryConfig, PoolProfile, WorkerPool,
 };
 pub use tenant_tx::{
-    TenantPrologueCtx, TenantTx, begin_read_tx, begin_write_tx, capture_post_commit_wal_lsn,
+    MAX_OLTP_STATEMENT_TIMEOUT_MS, MIN_OLTP_STATEMENT_TIMEOUT_MS, TenantPrologueCtx, TenantTx,
+    TenantTxPrologue, begin_read_tx, begin_read_tx_on_conn, begin_read_tx_with_timeout,
+    begin_write_tx, begin_write_tx_with_timeout, capture_post_commit_wal_lsn,
 };
 pub use token_bucket::{
     HARD_MAX_CONCURRENT_OLTP_PER_ORG, HARD_MAX_WAIT_MS_PER_ORG, PerOrgTokenBucket,
@@ -53,6 +56,16 @@ pub const CONTROL_PLANE_DDL_SQL: &str =
 /// Data Plane `cmd_receipt` + `sys_outbox` + `assert_write_admission` DDL.
 pub const DATA_PLANE_IDEMPOTENCY_DDL_SQL: &str =
     include_str!("../sql/0002_data_plane_cmd_receipt_and_outbox.sql");
+
+/// PG 19 8-GUC InitPlan helpers, WORM/temporal triggers, and 8-parameter Paired `FORCE RLS` installer.
+pub const PG19_8GUC_AND_PAIRED_RLS_DDL_SQL: &str = include_str!(
+    "../../../../../infra/pg19/migrations/0002_8guc_initplan_helpers_and_paired_rls_installer.sql"
+);
+
+/// PG 19 generated SDK baseline tables and Paired `FORCE RLS` migration (`aifina-schema-gen`).
+pub const PG19_SDK_BASELINE_TABLES_RLS_SQL: &str = include_str!(
+    "../../../../../infra/pg19/migrations/0003_sdk_baseline_tables_paired_force_rls.sql"
+);
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-store-pg";

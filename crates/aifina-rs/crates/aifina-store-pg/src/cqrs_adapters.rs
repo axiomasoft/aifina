@@ -20,8 +20,23 @@ use crate::outbox::{
 };
 use crate::placement_router::{DEFAULT_WAIT_FOR_LSN_TIMEOUT_MS, PlacementRouter, ReadRouteTarget};
 use crate::pool_factory::PgStoreError;
-use crate::tenant_tx::TenantTx;
+use crate::tenant_tx::{TenantTx, begin_write_tx_with_timeout};
 use crate::token_bucket::PerOrgTokenBucket;
+
+tokio::task_local! {
+    static PG_SANDBOX_MODE: bool;
+}
+
+/// Runs `fut` with a server-verified `axioma.sandbox` boolean propagated into `TenantTx`.
+pub async fn with_pg_sandbox_mode<F: Future>(sandbox: bool, fut: F) -> F::Output {
+    PG_SANDBOX_MODE.scope(sandbox, fut).await
+}
+
+/// Returns the task-local `axioma.sandbox` flag (defaults fail-closed to `false`).
+#[must_use]
+pub fn current_pg_sandbox_mode() -> bool {
+    PG_SANDBOX_MODE.try_with(|v| *v).unwrap_or(false)
+}
 
 /// Optional in-transaction hook executed inside PostgreSQL TX2 during HTTP dispatch.
 pub type PgTx2Hook = Arc<
@@ -196,6 +211,43 @@ impl CommandBus for PgCommandBus {
             let idemp_key = cmd.idempotency_key.clone();
             let result_jcs_to_store = payload_jcs.clone();
 
+            let is_rls_probe_write = cmd.command_key == "tenancy.rls_probe.write";
+            let probe_payload = cmd.payload.clone();
+            let probe_org_id = ctx.org_id.as_str().to_owned();
+            let probe_ctx_for_timeout = ctx.clone();
+
+            if is_rls_probe_write
+                && let Some(timeout_ms) = probe_payload
+                    .get("simulateTimeoutMs")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+            {
+                let route = self
+                    .router
+                    .resolve(probe_ctx_for_timeout.org_id.as_str())
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+                let prologue = crate::tenant_tx::TenantPrologueCtx::from_verified_tenant_ctx(
+                    &probe_ctx_for_timeout,
+                    route.placement_epoch,
+                    current_pg_sandbox_mode(),
+                )
+                .map_err(|e| e.to_problem_details())?;
+                let mut tx = begin_write_tx_with_timeout(&route.rw_pool, &prologue, timeout_ms)
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+                let sleep_ms = timeout_ms.saturating_add(150);
+                let sleep_res = tx.sleep_ms_in_tx(sleep_ms).await;
+                let _ = tx.rollback().await;
+                return match sleep_res {
+                    Err(err) => Err(err.to_problem_details()),
+                    Ok(()) => Err(ProblemDetails::from_code(
+                        "aifina.http.request_timeout",
+                        "simulated statement_timeout did not fire",
+                    )),
+                };
+            }
+
             // When invoked from the HTTP 9-barrier pipeline (where Barrier 8 already claimed TX1),
             // co-commit `sys_outbox` + `cmd_receipt` CAS (`lease_token`) in ONE atomic PG TX2
             // using the exact canonical HTTP response JCS and Barrier-5e permit state.
@@ -221,7 +273,12 @@ impl CommandBus for PgCommandBus {
                         event,
                         move |tx| {
                             let hook = tx_hook.clone();
+                            let probe_p = probe_payload.clone();
+                            let p_org = probe_org_id.clone();
                             Box::pin(async move {
+                                if is_rls_probe_write {
+                                    execute_rls_probe_write_in_tx(tx, &p_org, &probe_p).await?;
+                                }
                                 if let Some(h) = hook {
                                     h(tx).await?;
                                 }
@@ -380,6 +437,65 @@ impl SemanticQuery for PgSemanticQuery {
                 .map(str::to_owned);
             let org_id_str = ctx.org_id.to_string();
 
+            if query.view_key == "tenancy.rls_probe" {
+                let ((observed_org, dirs, articles), target) = self
+                    .router
+                    .execute_consistent_read(
+                        ctx,
+                        ctx.visible_direction_ids.as_str(),
+                        ctx.read_sensitive,
+                        explicit_lsn.as_deref(),
+                        self.wait_timeout_ms,
+                        |tx| {
+                            Box::pin(async move {
+                                let guc_org: Option<String> =
+                                    sqlx::query_scalar("SELECT public.app_org_id()")
+                                        .fetch_one(tx.conn())
+                                        .await
+                                        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                                let dir_rows: Vec<(String, String)> = sqlx::query_as(
+                                    "SELECT id, org_id FROM public.ref_direction ORDER BY id ASC",
+                                )
+                                .fetch_all(tx.conn())
+                                .await
+                                .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                                let art_rows: Vec<(String, String, bool)> = sqlx::query_as(
+                                    "SELECT id, org_id, is_sensitive FROM public.ref_article ORDER BY id ASC",
+                                )
+                                .fetch_all(tx.conn())
+                                .await
+                                .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                                Ok((guc_org, dir_rows, art_rows))
+                            })
+                        },
+                    )
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+
+                let route_label = match target {
+                    ReadRouteTarget::StandbyReplica => "standby_replica",
+                    ReadRouteTarget::PrimaryFallback => "primary_fallback",
+                };
+                let dirs_json: Vec<Value> = dirs
+                    .into_iter()
+                    .map(|(id, oid)| json!({ "id": id, "orgId": oid }))
+                    .collect();
+                let arts_json: Vec<Value> = articles
+                    .into_iter()
+                    .map(|(id, oid, sens)| json!({ "id": id, "orgId": oid, "isSensitive": sens }))
+                    .collect();
+                return Ok(QueryPage {
+                    data: json!({
+                        "orgId": ctx.org_id.to_string(),
+                        "observedGucOrgId": observed_org,
+                        "directions": dirs_json,
+                        "articles": arts_json,
+                        "readRoute": route_label,
+                    }),
+                    next_cursor: None,
+                });
+            }
+
             let ((org_found, outbox_count), target) = self
                 .router
                 .execute_consistent_read(
@@ -436,4 +552,56 @@ impl SemanticQuery for PgSemanticQuery {
             })
         })
     }
+}
+
+async fn execute_rls_probe_write_in_tx(
+    tx: &mut TenantTx<'_>,
+    default_org_id: &str,
+    payload: &Value,
+) -> Result<(), PgStoreError> {
+    if payload
+        .get("simulateRollback")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Err(PgStoreError::Backend(
+            "simulated_client_rollback".to_owned(),
+        ));
+    }
+    let target_org = payload
+        .get("targetEntityId")
+        .and_then(Value::as_str)
+        .unwrap_or(default_org_id);
+    let art_id = match payload.get("articleId").and_then(Value::as_str) {
+        Some(id) => id.to_owned(),
+        None => aifina_core::PrefixedUlid::generate("art")
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?
+            .to_string(),
+    };
+    let name = payload
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("Probe Article");
+    let is_sensitive = payload
+        .get("isSensitive")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let now_ms = jiff::Timestamp::now().as_millisecond();
+
+    sqlx::query(
+        "INSERT INTO public.ref_article \
+         (id, org_id, created_at, name, name_sort_key, is_active, parent_path, is_sensitive, article_kind, nu_deductible_mode) \
+         VALUES ($1, $2, $3, $4, $5, TRUE, '/', $6, 'PNL_EXP', 'FULL')",
+    )
+    .bind(&art_id)
+    .bind(target_org)
+    .bind(now_ms)
+    .bind(name)
+    .bind(name.to_ascii_lowercase())
+    .bind(is_sensitive)
+    .execute(tx.conn())
+    .await
+    .map_err(|e| crate::tenant_tx::map_sqlx_error(e, default_org_id))?;
+
+    Ok(())
 }

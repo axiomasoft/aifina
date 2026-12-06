@@ -1,0 +1,145 @@
+//! Determinism, invariant validation, and Dual-DB parity tests for `aifina-schema-gen`.
+
+#![forbid(unsafe_code)]
+
+use aifina_schema_gen::{
+    ColumnSpec, DualDbDdlCompiler, LogicalType, MutabilityPolicy, RlsConfig, SchemaGenError,
+    TableSpec, baseline_table_specs, compile_all_pg19_migration, compile_all_sqlite_migration,
+    global_catalog_table_names, shared_nullable_org_table_names, tenant_scoped_table_names,
+    worm_table_names,
+};
+
+#[test]
+fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), SchemaGenError> {
+    let specs = baseline_table_specs();
+    assert!(
+        specs.len() >= 90,
+        "expected full baseline SDK manifest (>= 90 tables), got {}",
+        specs.len()
+    );
+
+    let pg1 = compile_all_pg19_migration(&specs)?;
+    let pg2 = compile_all_pg19_migration(&specs)?;
+    assert_eq!(pg1, pg2, "PG19 compilation must be byte-deterministic");
+
+    let sq1 = compile_all_sqlite_migration(&specs)?;
+    let sq2 = compile_all_sqlite_migration(&specs)?;
+    assert_eq!(sq1, sq2, "SQLite compilation must be byte-deterministic");
+
+    // Zero floating SQL types and zero flag-8 binary json_valid bugs
+    let pg_low = pg1.to_ascii_lowercase();
+    assert!(!pg_low.contains("double precision"));
+    assert!(!pg_low.contains("float8"));
+    assert!(!pg_low.contains("float4"));
+    assert!(!sq1.contains("json_valid(") || sq1.contains("json_valid(") && !sq1.contains(", 8)"));
+    assert!(sq1.contains(") STRICT;"));
+    assert!(sq1.contains("DEFERRABLE INITIALLY DEFERRED"));
+
+    // Verify core_organization keys on `id`
+    assert!(
+        pg1.contains("CALL axioma.install_paired_force_rls('public', 'core_organization', 'id',"),
+        "core_organization must install paired FORCE RLS keyed on `id`"
+    );
+
+    // Verify all 4 shared nullable-org tables emit paired FORCE RLS with nullable read / non-null write
+    let shared = shared_nullable_org_table_names();
+    for required in [
+        "authz_role",
+        "authz_policy",
+        "authz_sod_rule",
+        "ext_field_def",
+    ] {
+        assert!(
+            shared.contains(&required),
+            "missing shared nullable-org table `{required}`"
+        );
+        assert!(
+            pg1.contains(&format!(
+                "ALTER TABLE public.{required} FORCE ROW LEVEL SECURITY;"
+            )),
+            "shared nullable-org table `{required}` must enable FORCE RLS"
+        );
+        assert!(
+            pg1.contains(&format!(
+                "CREATE POLICY axg_tenant ON public.{required} AS RESTRICTIVE FOR ALL TO axioma_app USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));"
+            )),
+            "shared nullable-org table `{required}` must enforce nullable read / own non-null write"
+        );
+    }
+
+    // Verify global catalogs receive SELECT only (no INSERT/UPDATE/DELETE)
+    for cat in global_catalog_table_names() {
+        assert!(
+            pg1.contains(&format!(
+                "GRANT SELECT ON TABLE public.{cat} TO axioma_app, axioma_ledger_guard;"
+            )),
+            "global catalog `{cat}` must grant SELECT only"
+        );
+    }
+
+    // Verify WORM tables install BEFORE UPDATE OR DELETE + BEFORE TRUNCATE triggers
+    for worm in worm_table_names() {
+        assert!(
+            pg1.contains(&format!("trg_worm_{worm}_trunc BEFORE TRUNCATE")),
+            "WORM table `{worm}` must install BEFORE TRUNCATE trigger"
+        );
+        assert!(
+            sq1.contains(&format!("trg_sqlite_worm_{worm}_upd BEFORE UPDATE")),
+            "SQLite WORM table `{worm}` must install BEFORE UPDATE trigger"
+        );
+    }
+
+    assert!(
+        tenant_scoped_table_names().contains(&"core_organization"),
+        "core_organization must be in tenant_scoped_table_names"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn rejects_temporal_and_sealed_specs_without_composite_pk() {
+    let bad_temporal = TableSpec {
+        schema: "public",
+        name: "bad_temporal",
+        columns: vec![
+            ColumnSpec::not_null("id", LogicalType::PrefixedUlid),
+            ColumnSpec::not_null("org_id", LogicalType::PrefixedUlid),
+            ColumnSpec::not_null("account_id", LogicalType::PrefixedUlid),
+            ColumnSpec::not_null("valid_from", LogicalType::BusinessDate),
+            ColumnSpec::nullable("valid_to", LogicalType::BusinessDate),
+            ColumnSpec::nullable("superseded_by_id", LogicalType::PrefixedUlid),
+            ColumnSpec::nullable("superseded_at", LogicalType::UnixEpochMsI64),
+        ],
+        primary_key: vec!["id"],
+        mutability: MutabilityPolicy::TemporalSupersedeOnly {
+            scope_key_col: "account_id",
+            valid_from_col: "valid_from",
+            valid_to_col: "valid_to",
+        },
+        rls: RlsConfig::tenant(),
+        indexes: vec![],
+    };
+    assert!(matches!(
+        DualDbDdlCompiler::compile_pg19(&bad_temporal),
+        Err(SchemaGenError::InvalidTableSpec { .. })
+    ));
+
+    let bad_sealed = TableSpec {
+        schema: "public",
+        name: "bad_sealed",
+        columns: vec![
+            ColumnSpec::not_null("id", LogicalType::PrefixedUlid),
+            ColumnSpec::not_null("org_id", LogicalType::PrefixedUlid),
+            ColumnSpec::not_null("seal_entry_id", LogicalType::PrefixedUlid),
+        ],
+        primary_key: vec!["id"],
+        mutability: MutabilityPolicy::LedgerSealedHeader,
+        rls: RlsConfig::tenant(),
+        indexes: vec![],
+    };
+    assert!(matches!(
+        DualDbDdlCompiler::compile_sqlite_strict(&bad_sealed),
+        Err(SchemaGenError::InvalidTableSpec { .. })
+    ));
+}

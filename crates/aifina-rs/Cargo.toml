@@ -14,6 +14,7 @@ members = [
 
     # --- Layer 1: Infrastructure Runtime & Thin Adapters (<=250 LOC per wrapper) ---
     "crates/aifina-libsqlite3-sys",
+    "crates/aifina-schema-gen",
     "crates/aifina-store-pg",
     "crates/aifina-store-sqlite",
     "crates/aifina-launcher",
@@ -77,6 +78,7 @@ undocumented_unsafe_blocks = "deny"
 # 0. Internal workspace crates
 aifina-core           = { path = "crates/aifina-core", default-features = false }
 aifina-ports          = { path = "crates/aifina-ports", default-features = false }
+aifina-schema-gen     = { path = "crates/aifina-schema-gen", default-features = false }
 aifina-store-pg       = { path = "crates/aifina-store-pg", default-features = false }
 aifina-store-sqlite   = { path = "crates/aifina-store-sqlite", default-features = false }
 aifina-org            = { path = "crates/aifina-org", default-features = false }

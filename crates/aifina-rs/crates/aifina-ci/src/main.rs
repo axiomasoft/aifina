@@ -24,8 +24,11 @@ use aifina_ci::corpus_and_writeset::{
 use aifina_ci::jcs_gate::run_jcs_gate;
 use aifina_ci::json_schema_gate::run_json_schema_gate;
 use aifina_ci::pooler_tx_lint::run_pooler_tx_lint;
+use aifina_ci::rls_mutation_suite::{
+    RlsMutationSuiteConfig, parse_mutations_spec, run_rls_mutation_suite,
+};
 use aifina_ci::rules::{lint_path, run_ddl_parity_check};
-use aifina_ci::zero_skip::run_zero_skip_gate;
+use aifina_ci::zero_skip::{run_zero_skip_gate, run_zero_skip_with_cargo_args};
 use aifina_ci::{CiError, discover_repo_root};
 
 fn main() -> ExitCode {
@@ -99,6 +102,19 @@ fn run_cli() -> Result<(), CiError> {
             Ok(())
         }
         "zero-skip" | "test-zero-skip" => {
+            if let Some(sep_pos) = rest.iter().position(|a| a == "--") {
+                let flag_args = &rest[..sep_pos];
+                let cargo_args = &rest[sep_pos + 1..];
+                let scan_root = parse_opt_value(flag_args, "--scan-dir")?
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| repo_root.clone());
+                let summary = run_zero_skip_with_cargo_args(&scan_root, cargo_args)?;
+                println!(
+                    "aifina-ci zero-skip (custom): PASS (executed={}, passed={}, skipped={})",
+                    summary.executed, summary.passed, summary.skipped
+                );
+                return Ok(());
+            }
             let suite = parse_opt_value(rest, "--suite")?.unwrap_or_else(|| "all".to_owned());
             let _mode = parse_opt_value(rest, "--mode")?.unwrap_or_else(|| "fast".to_owned());
             let scan_root = parse_opt_value(rest, "--scan-dir")?
@@ -110,6 +126,52 @@ fn run_cli() -> Result<(), CiError> {
                 "aifina-ci zero-skip ({suite}): PASS (executed={}, passed={}, skipped={})",
                 summary.executed, summary.passed, summary.skipped
             );
+            Ok(())
+        }
+        "rls-mutations" | "rls-mutation-suite" => {
+            let raw_muts =
+                parse_opt_value(rest, "--mutations")?.unwrap_or_else(|| "M01..M14".to_owned());
+            let mutations = parse_mutations_spec(&raw_muts)?;
+            let expect_killed: usize = match parse_opt_value(rest, "--expect-killed")? {
+                Some(v) => v.parse().map_err(|e| {
+                    CiError::InvalidArgs(format!("invalid --expect-killed `{v}`: {e}"))
+                })?,
+                None => mutations.len(),
+            };
+            let module_filter = parse_opt_value(rest, "--module")?;
+            let json_out = rest.iter().any(|a| a == "--json");
+            let cfg = RlsMutationSuiteConfig {
+                mutations,
+                expect_killed,
+                module_filter,
+            };
+            let report = run_rls_mutation_suite(&repo_root, &cfg)?;
+            if json_out {
+                let canonical = aifina_core::canonicalize_jcs_string(&report)
+                    .map_err(|e| CiError::Jcs(e.to_string()))?;
+                println!("{canonical}");
+            } else {
+                for c in &report.catalog_checks {
+                    println!("  [{}] PASS — {} ({})", c.id, c.name, c.detail);
+                }
+                for m in &report.mutants {
+                    println!(
+                        "  [{}] {} — {} ({})",
+                        m.id,
+                        if m.killed { "KILLED" } else { "SURVIVED" },
+                        m.name,
+                        m.detail
+                    );
+                }
+                println!(
+                    "aifina-ci {subcmd}: PASS ({}/{} catalog checks, {}/{} mutants killed in {} ms)",
+                    report.catalog_checks.len(),
+                    report.catalog_checks.len(),
+                    report.killed_count,
+                    report.mutants.len(),
+                    report.elapsed_ms
+                );
+            }
             Ok(())
         }
         "pooler-tx-lint" => {

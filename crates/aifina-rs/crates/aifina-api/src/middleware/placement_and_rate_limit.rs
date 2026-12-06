@@ -60,20 +60,18 @@ pub fn validate_no_rate_limit_override_headers(
     Ok(requested_wait)
 }
 
-/// Resolves the organization route via `PlacementRouter` (when configured) and acquires a
-/// `PerOrgTokenBucket` shared-pod RAII permit when `tier_kind == SHARED_POD`.
-///
-/// Rejects override headers fail-closed and maps `OrgRateLimited` to canonical RFC 9457
-/// `429 aifina.infra.rate_limited` with `Retry-After: 1`.
-pub async fn admit_placement_and_rate_limit(
+/// Resolves the organization route via `PlacementRouter` (when configured), returns the
+/// resolved `placement_epoch` (defaulting to `1` when no router is configured), and acquires
+/// a `PerOrgTokenBucket` shared-pod RAII permit when `tier_kind == SHARED_POD`.
+pub async fn admit_placement_with_epoch(
     state: &ApiState,
     headers: &HeaderMap,
     org_id: &str,
-) -> Result<Option<OwnedSemaphorePermit>, (ProblemDetails, Option<u64>)> {
+) -> Result<(Option<OwnedSemaphorePermit>, i64), (ProblemDetails, Option<u64>)> {
     let requested_wait = validate_no_rate_limit_override_headers(headers).map_err(|p| (p, None))?;
 
     let Some(router) = &state.placement_router else {
-        return Ok(None);
+        return Ok((None, 1));
     };
 
     let route = router
@@ -95,8 +93,23 @@ pub async fn admit_placement_and_rate_limit(
                 (prob, retry_after)
             })?;
         const { assert!(HARD_MAX_CONCURRENT_OLTP_PER_ORG == 4) };
-        return Ok(Some(permit));
+        return Ok((Some(permit), route.placement_epoch));
     }
 
-    Ok(None)
+    Ok((None, route.placement_epoch))
+}
+
+/// Resolves the organization route via `PlacementRouter` (when configured) and acquires a
+/// `PerOrgTokenBucket` shared-pod RAII permit when `tier_kind == SHARED_POD`.
+///
+/// Rejects override headers fail-closed and maps `OrgRateLimited` to canonical RFC 9457
+/// `429 aifina.infra.rate_limited` with `Retry-After: 1`.
+pub async fn admit_placement_and_rate_limit(
+    state: &ApiState,
+    headers: &HeaderMap,
+    org_id: &str,
+) -> Result<Option<OwnedSemaphorePermit>, (ProblemDetails, Option<u64>)> {
+    admit_placement_with_epoch(state, headers, org_id)
+        .await
+        .map(|(permit, _epoch)| permit)
 }

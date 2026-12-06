@@ -22,21 +22,20 @@ BEGIN
             USING ERRCODE = '42501';
     END IF;
 
-    -- Lock order (deadlock-free with UPDATE core_organization -> BEFORE UPDATE trigger):
-    --   1. FOR SHARE row lock on public.core_organization(p_org_id)
-    --   2. pg_advisory_xact_lock_shared('org:' || p_org_id)
+    -- Deadlock-free serialization with concurrent `UPDATE core_organization` fence transitions:
+    -- 1. Acquire `pg_advisory_xact_lock_shared('org:' || p_org_id)` (re-entrant with TenantTx Stmt 1).
+    -- 2. Read `core_organization` via plain MVCC SELECT (fresh READ COMMITTED snapshot AFTER lock).
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('org:' || p_org_id, 0));
+
     SELECT write_fence_state, placement_epoch
     INTO v_state, v_org_epoch
     FROM public.core_organization
-    WHERE id = p_org_id
-    FOR SHARE;
+    WHERE id = p_org_id;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'ERR_ORG_NOT_FOUND_OR_TENANT_MISMATCH: org %', p_org_id
             USING ERRCODE = '42501';
     END IF;
-
-    PERFORM pg_advisory_xact_lock_shared(hashtextextended('org:' || p_org_id, 0));
 
     IF v_state <> 'ACTIVE' THEN
         RAISE EXCEPTION 'AXIOMA_PLACEMENT_FENCED: org % write_fence_state is %', p_org_id, v_state

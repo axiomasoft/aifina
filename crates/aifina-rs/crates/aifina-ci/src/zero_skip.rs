@@ -291,3 +291,89 @@ pub fn run_zero_skip_gate(
     }
     Ok(summary)
 }
+
+/// Runs the `zero-skip` gate with explicit `cargo test` arguments (e.g. `zero-skip -- -p ... --test ...`).
+pub fn run_zero_skip_with_cargo_args(
+    repo_root: &Path,
+    extra_cargo_args: &[String],
+) -> Result<ZeroSkipSummary, CiError> {
+    if extra_cargo_args.is_empty() {
+        return Err(CiError::InvalidArgs(
+            "zero-skip -- requires at least one cargo test argument".to_owned(),
+        ));
+    }
+    let static_skips = scan_sources_for_test_skips(repo_root)?;
+    if !static_skips.is_empty() {
+        return Err(CiError::ZeroSkip(format!(
+            "static test skip attribute(s) detected: {}",
+            static_skips.join("; ")
+        )));
+    }
+
+    let manifest = repo_root.join("crates/aifina-rs/Cargo.toml");
+    let manifest_str = manifest.to_string_lossy().into_owned();
+
+    // Split multiple `-p <pkg> --test <name>` groups into separate cargo test invocations
+    // because Cargo rejects `--test <name>` when any other `-p` crate lacks that target.
+    let mut batches: Vec<Vec<String>> = Vec::new();
+    let has_test_flag = extra_cargo_args
+        .iter()
+        .any(|a| a == "--test" || a.starts_with("--test="));
+    let p_count = extra_cargo_args
+        .iter()
+        .filter(|a| a.as_str() == "-p" || a.as_str() == "--package")
+        .count();
+    if has_test_flag && p_count > 1 {
+        let mut current: Vec<String> = Vec::new();
+        for arg in extra_cargo_args {
+            if (arg == "-p" || arg == "--package") && !current.is_empty() {
+                batches.push(std::mem::take(&mut current));
+            }
+            current.push(arg.clone());
+        }
+        if !current.is_empty() {
+            batches.push(current);
+        }
+    } else {
+        batches.push(extra_cargo_args.to_vec());
+    }
+
+    let mut total = ZeroSkipSummary {
+        executed: 0,
+        passed: 0,
+        failed: 0,
+        skipped: 0,
+    };
+    for batch in batches {
+        let mut args: Vec<String> = vec![
+            "test".to_owned(),
+            "--manifest-path".to_owned(),
+            manifest_str.clone(),
+        ];
+        args.extend(batch);
+        let output = Command::new("cargo")
+            .args(&args)
+            .current_dir(repo_root)
+            .output()
+            .map_err(|e| CiError::ZeroSkip(format!("failed to invoke cargo test: {e}")))?;
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if !output.status.success() {
+            return Err(CiError::ZeroSkip(format!(
+                "cargo test failed with status {:?}:\n{}",
+                output.status.code(),
+                combined
+            )));
+        }
+        let s = parse_cargo_test_output(&combined)?;
+        total.executed += s.executed;
+        total.passed += s.passed;
+        total.failed += s.failed;
+        total.skipped += s.skipped;
+    }
+    enforce_zero_skip_summary(&total)?;
+    Ok(total)
+}

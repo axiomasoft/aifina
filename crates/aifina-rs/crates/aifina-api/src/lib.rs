@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod middleware;
 pub mod openapi;
 pub mod router;
+pub mod tenancy;
 pub mod wire;
 pub mod ws;
 
@@ -24,8 +25,12 @@ pub use mcp::{
     McpJsonRpcRequest, McpJsonRpcResponse, dispatch_stateless_mcp, mcp_method_not_allowed_response,
     rmcp_server_descriptor,
 };
+pub use middleware::pdp_and_rls_prologue::{
+    build_validated_8guc_prologue, enforce_tax_hygiene_art86_barrier,
+};
 pub use middleware::placement_and_rate_limit::{
-    admit_placement_and_rate_limit, validate_no_rate_limit_override_headers,
+    admit_placement_and_rate_limit, admit_placement_with_epoch,
+    validate_no_rate_limit_override_headers,
 };
 pub use middleware::{
     DEFAULT_REQUEST_DEADLINE_SECS, KillSwitchSnapshot, MAX_HTTP_BODY_BYTES, PipelineRequestContext,
@@ -36,6 +41,11 @@ pub use openapi::{
 };
 pub use router::{
     ApiConfig, ApiState, BearerSession, InMemoryFileCustody, PgServerConfig, build_router,
+};
+pub use tenancy::{
+    ClientDirectEgressPolicy, EgressMode, EgressRouteRequest, PartnerClientGrantRecord,
+    SessionHygieneTracker, SignableTarget, SodGovernanceMode, TaxHygieneAdvisorySignal,
+    TaxHygieneArt86Guard, TreasurerSessionObservation,
 };
 pub use wire::{
     JtiReplayStore, ResponseMeta, SiblingJwsClaims, SiblingJwsHeader, SuccessEnvelope,
