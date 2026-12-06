@@ -9,7 +9,7 @@
 //!   KBK, KVO, line `5б` `НомСчФПродАв`/`ДатаСчФПродАв`) with deterministic `status 32`.
 //! - Optional extraction of canonical XML cell coordinates for downstream Dart evaluation.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::str::FromStr;
 
 use quick_xml::Reader;
@@ -2641,6 +2641,88 @@ fn visit_valid_branch_ends(
     }
 }
 
+enum BelowMinCounts {
+    Empty,
+    One(usize),
+    Many(HashSet<usize>),
+}
+
+struct SparseChoiceCounts {
+    /// Reachable selection counts strictly less than `min_k_needed`.
+    below_min: BelowMinCounts,
+    /// Smallest reachable selection count in `min_k_needed..=effective_max`, if any.
+    /// Any larger `k >= min_k_needed` is dominated because it satisfies the lower bound and
+    /// can only perform worse against `effective_max`.
+    min_valid: Option<usize>,
+}
+
+impl SparseChoiceCounts {
+    fn empty() -> Self {
+        Self {
+            below_min: BelowMinCounts::Empty,
+            min_valid: None,
+        }
+    }
+
+    fn insert(&mut self, k: usize, min_k_needed: usize, effective_max: usize) {
+        if k > effective_max {
+            return;
+        }
+        if k >= min_k_needed {
+            self.min_valid = Some(self.min_valid.map_or(k, |cur| cur.min(k)));
+            return;
+        }
+        match &mut self.below_min {
+            BelowMinCounts::Empty => self.below_min = BelowMinCounts::One(k),
+            BelowMinCounts::One(existing) => {
+                if *existing != k {
+                    let mut set = HashSet::with_capacity(4);
+                    set.insert(*existing);
+                    set.insert(k);
+                    self.below_min = BelowMinCounts::Many(set);
+                }
+            }
+            BelowMinCounts::Many(set) => {
+                set.insert(k);
+            }
+        }
+    }
+
+    fn can_advance(&self, effective_max: usize) -> bool {
+        !matches!(self.below_min, BelowMinCounts::Empty)
+            || matches!(self.min_valid, Some(k) if k < effective_max)
+    }
+
+    fn merge_shifted(
+        &mut self,
+        src: &Self,
+        delta: usize,
+        min_k_needed: usize,
+        effective_max: usize,
+    ) {
+        match &src.below_min {
+            BelowMinCounts::Empty => {}
+            BelowMinCounts::One(k) => {
+                if let Some(next_k) = k.checked_add(delta) {
+                    self.insert(next_k, min_k_needed, effective_max);
+                }
+            }
+            BelowMinCounts::Many(set) => {
+                for &k in set {
+                    if let Some(next_k) = k.checked_add(delta) {
+                        self.insert(next_k, min_k_needed, effective_max);
+                    }
+                }
+            }
+        }
+        if let Some(k) = src.min_valid
+            && let Some(next_k) = k.checked_add(delta)
+        {
+            self.insert(next_k, min_k_needed, effective_max);
+        }
+    }
+}
+
 /// Dynamic-programming check that `observed_children` can be partitioned into a sequence of
 /// valid branch selections of `group` whose count satisfies `group.min_occurs..=group.max_occurs`
 /// (with sibling elements outside `group` skipped only between selections).
@@ -2660,87 +2742,83 @@ fn choice_group_matches(group: &XsdChoiceGroup, observed_children: &[String]) ->
 
     let max_branch_elems = prepared.iter().map(|b| b.elements.len()).max().unwrap_or(0);
     let mut counts = vec![0usize; max_branch_elems];
+    let total_in_group = in_group.iter().filter(|&&b| b).count();
 
-    match group.max_occurs {
-        None => {
-            let mut dp: Vec<Option<usize>> = vec![None; n + 1];
-            dp[0] = Some(0);
-            for pos in 0..n {
-                let Some(cur_max) = dp[pos] else {
-                    continue;
-                };
-                if !in_group[pos] {
-                    dp[pos + 1] = Some(dp[pos + 1].map_or(cur_max, |m| m.max(cur_max)));
-                    continue;
-                }
-                let next_sel = cur_max.saturating_add(1);
-                for branch in &prepared {
-                    visit_valid_branch_ends(branch, observed_children, pos, &mut counts, |end| {
-                        dp[end] = Some(dp[end].map_or(next_sel, |v| v.max(next_sel)));
-                    });
-                }
-            }
-            let required_k = if any_emptiable { 0 } else { group.min_occurs };
-            matches!(dp[n], Some(k) if k >= required_k)
-        }
+    let unbounded_or_non_binding_max = match group.max_occurs {
+        None => true,
         Some(max_occ) => {
-            let effective_max = max_occ.min(n);
-            let words = (effective_max + 1).div_ceil(64);
-            let mut dp = vec![0u64; (n + 1) * words];
-            dp[0] = 1;
-
-            let top_bits = (effective_max + 1) % 64;
-            let last_word_mask = if top_bits == 0 {
-                u64::MAX
-            } else {
-                (1u64 << top_bits) - 1
-            };
-
-            for pos in 0..n {
-                let pos_off = pos * words;
-                if dp[pos_off..pos_off + words].iter().all(|&w| w == 0) {
-                    continue;
-                }
-                if !in_group[pos] {
-                    let next_off = (pos + 1) * words;
-                    for w in 0..words {
-                        dp[next_off + w] |= dp[pos_off + w];
-                    }
-                    continue;
-                }
-                if max_occ == 0 {
-                    continue;
-                }
-                for branch in &prepared {
-                    visit_valid_branch_ends(branch, observed_children, pos, &mut counts, |end| {
-                        let end_off = end * words;
-                        let mut carry = 0u64;
-                        for w in 0..words {
-                            let src = dp[pos_off + w];
-                            let mut shifted = (src << 1) | carry;
-                            carry = src >> 63;
-                            if w + 1 == words {
-                                shifted &= last_word_mask;
-                            }
-                            dp[end_off + w] |= shifted;
-                        }
-                    });
-                }
-            }
-
-            let final_off = n * words;
-            let min_k_needed = if any_emptiable && group.min_occurs <= max_occ {
-                0
-            } else {
-                group.min_occurs
-            };
-            if min_k_needed > effective_max {
+            if group.min_occurs > max_occ {
                 return false;
             }
-            (min_k_needed..=effective_max)
-                .any(|k| (dp[final_off + (k / 64)] & (1u64 << (k % 64))) != 0)
+            max_occ >= total_in_group
+        }
+    };
+
+    if unbounded_or_non_binding_max {
+        let mut active: BTreeMap<usize, usize> = BTreeMap::from([(0, 0)]);
+        while let Some((pos, cur_max)) = active.pop_first() {
+            if pos == n {
+                let required_k = if any_emptiable { 0 } else { group.min_occurs };
+                return cur_max >= required_k;
+            }
+            if !in_group[pos] {
+                active
+                    .entry(pos + 1)
+                    .and_modify(|m| *m = (*m).max(cur_max))
+                    .or_insert(cur_max);
+                continue;
+            }
+            let next_sel = cur_max.saturating_add(1);
+            for branch in &prepared {
+                visit_valid_branch_ends(branch, observed_children, pos, &mut counts, |end| {
+                    active
+                        .entry(end)
+                        .and_modify(|m| *m = (*m).max(next_sel))
+                        .or_insert(next_sel);
+                });
+            }
+        }
+        return false;
+    }
+
+    let Some(max_occ) = group.max_occurs else {
+        unreachable!();
+    };
+    let effective_max = max_occ.min(n);
+    let min_k_needed = if any_emptiable { 0 } else { group.min_occurs };
+    if min_k_needed > effective_max {
+        return false;
+    }
+
+    let mut init = SparseChoiceCounts::empty();
+    init.insert(0, min_k_needed, effective_max);
+    let mut active: BTreeMap<usize, SparseChoiceCounts> = BTreeMap::from([(0, init)]);
+
+    while let Some((pos, counts_at_pos)) = active.pop_first() {
+        if pos == n {
+            return counts_at_pos.min_valid.is_some();
+        }
+        if !in_group[pos] {
+            active
+                .entry(pos + 1)
+                .or_insert_with(SparseChoiceCounts::empty)
+                .merge_shifted(&counts_at_pos, 0, min_k_needed, effective_max);
+            continue;
+        }
+        if max_occ == 0 || !counts_at_pos.can_advance(effective_max) {
+            continue;
+        }
+        for branch in &prepared {
+            visit_valid_branch_ends(branch, observed_children, pos, &mut counts, |end| {
+                active
+                    .entry(end)
+                    .or_insert_with(SparseChoiceCounts::empty)
+                    .merge_shifted(&counts_at_pos, 1, min_k_needed, effective_max);
+            });
         }
     }
+
+    false
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -1086,6 +1086,165 @@ fn xs_choice_dp_accepts_abab_and_rejects_aabb() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn xs_choice_sparse_dp_handles_100k_elements_without_oom_and_preserves_count_gaps()
+-> Result<(), String> {
+    // 1. 100k elements with `maxOccurs="50000"` (exercises the bounded sparse DP directly) and
+    //    `maxOccurs="100000"` (previously allocated ~1.25 GiB for the dense O(N * maxOccurs) bitset).
+    let xsd_50k = br#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="BigRoot">
+    <xs:complexType>
+      <xs:choice minOccurs="1" maxOccurs="50000">
+        <xs:sequence>
+          <xs:element name="A" type="xs:string" minOccurs="1" maxOccurs="1"/>
+          <xs:element name="B" type="xs:string" minOccurs="1" maxOccurs="1"/>
+        </xs:sequence>
+        <xs:element name="C" type="xs:string" minOccurs="1" maxOccurs="1"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let schema_50k = compile_raw_xsd_bytes(xsd_50k).map_err(|e| e.to_string())?;
+    let mut catalog = XsdCatalogPack::default();
+    catalog
+        .schemas
+        .insert("BIG_CHOICE_50K@1.0".to_owned(), schema_50k);
+    let opts_50k = XsdValidationOptions {
+        schema_key: Some("BIG_CHOICE_50K@1.0".to_owned()),
+        extract_cells: false,
+    };
+
+    // 50,000 <A/><B/> pairs = 100,000 child elements -> exactly 50,000 choice selections (valid).
+    let mut ok_xml = String::with_capacity(50_000 * 14 + 64);
+    ok_xml.push_str("<?xml version=\"1.0\"?><BigRoot>");
+    for _ in 0..50_000 {
+        ok_xml.push_str("<A/><B/>");
+    }
+    ok_xml.push_str("</BigRoot>");
+    let rep_50k =
+        validate_xml_xsd(ok_xml.as_bytes(), &catalog, &opts_50k).map_err(|e| e.to_string())?;
+    assert!(rep_50k.valid);
+
+    // 50,001 <A/><B/> pairs = 100,002 child elements -> 50,001 selections > maxOccurs=50000 (rejected).
+    let mut over_xml = String::with_capacity(50_001 * 14 + 64);
+    over_xml.push_str("<?xml version=\"1.0\"?><BigRoot>");
+    for _ in 0..50_001 {
+        over_xml.push_str("<A/><B/>");
+    }
+    over_xml.push_str("</BigRoot>");
+    let err_over = validate_xml_xsd(over_xml.as_bytes(), &catalog, &opts_50k)
+        .err()
+        .ok_or_else(|| "50,001 selections must exceed maxOccurs=50000".to_owned())?;
+    assert_eq!(
+        err_over.ffi_status_code(),
+        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
+    );
+
+    // 100,000 <A/> elements with maxOccurs="100000" (would be 1.25 GiB with dense N * maxOccurs).
+    let xsd_100k = br#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="BigSingle">
+    <xs:complexType>
+      <xs:choice minOccurs="1" maxOccurs="100000">
+        <xs:element name="A" type="xs:string" minOccurs="1" maxOccurs="1"/>
+        <xs:element name="B" type="xs:string" minOccurs="1" maxOccurs="1"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let schema_100k = compile_raw_xsd_bytes(xsd_100k).map_err(|e| e.to_string())?;
+    catalog
+        .schemas
+        .insert("BIG_CHOICE_100K@1.0".to_owned(), schema_100k);
+    let opts_100k = XsdValidationOptions {
+        schema_key: Some("BIG_CHOICE_100K@1.0".to_owned()),
+        extract_cells: false,
+    };
+    let mut xml_100k = String::with_capacity(100_000 * 4 + 64);
+    xml_100k.push_str("<?xml version=\"1.0\"?><BigSingle>");
+    for _ in 0..100_000 {
+        xml_100k.push_str("<A/>");
+    }
+    xml_100k.push_str("</BigSingle>");
+    let rep_100k = validate_xml_xsd(xml_100k.as_bytes(), &catalog, &opts_100k)
+        .map_err(|e| e.to_string())?;
+    assert!(rep_100k.valid);
+
+    // 2. Non-contiguous reachable count gap: for `<A/><B/><C/>`, reachable counts are {1, 3} (no 2).
+    //    `minOccurs="2" maxOccurs="2"` MUST reject, while `minOccurs="1" maxOccurs="2"` MUST accept.
+    let xsd_gap_exact2 = br#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="Gap">
+    <xs:complexType>
+      <xs:choice minOccurs="2" maxOccurs="2">
+        <xs:sequence>
+          <xs:element name="A" type="xs:string"/>
+          <xs:element name="B" type="xs:string"/>
+          <xs:element name="C" type="xs:string"/>
+        </xs:sequence>
+        <xs:element name="A" type="xs:string"/>
+        <xs:element name="B" type="xs:string"/>
+        <xs:element name="C" type="xs:string"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let schema_gap2 = compile_raw_xsd_bytes(xsd_gap_exact2).map_err(|e| e.to_string())?;
+    catalog
+        .schemas
+        .insert("GAP_EXACT_2@1.0".to_owned(), schema_gap2);
+    let gap_xml = b"<?xml version=\"1.0\"?><Gap><A/><B/><C/></Gap>";
+    let err_gap2 = validate_xml_xsd(
+        gap_xml,
+        &catalog,
+        &XsdValidationOptions {
+            schema_key: Some("GAP_EXACT_2@1.0".to_owned()),
+            extract_cells: false,
+        },
+    )
+    .err()
+    .ok_or_else(|| "reachable counts {1, 3} must not satisfy minOccurs=2 maxOccurs=2".to_owned())?;
+    assert_eq!(
+        err_gap2.ffi_status_code(),
+        AIFINA_RS_ERR_XSD_SCHEMA_VIOLATION
+    );
+
+    let xsd_gap_1_to_2 = br#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="Gap">
+    <xs:complexType>
+      <xs:choice minOccurs="1" maxOccurs="2">
+        <xs:sequence>
+          <xs:element name="A" type="xs:string"/>
+          <xs:element name="B" type="xs:string"/>
+          <xs:element name="C" type="xs:string"/>
+        </xs:sequence>
+        <xs:element name="A" type="xs:string"/>
+        <xs:element name="B" type="xs:string"/>
+        <xs:element name="C" type="xs:string"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let schema_gap12 = compile_raw_xsd_bytes(xsd_gap_1_to_2).map_err(|e| e.to_string())?;
+    catalog
+        .schemas
+        .insert("GAP_1_TO_2@1.0".to_owned(), schema_gap12);
+    let rep_gap12 = validate_xml_xsd(
+        gap_xml,
+        &catalog,
+        &XsdValidationOptions {
+            schema_key: Some("GAP_1_TO_2@1.0".to_owned()),
+            extract_cells: false,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(rep_gap12.valid);
+
+    Ok(())
+}
+
 /// Builds a minimal valid `.xlsx` workbook in memory with custom `<sheetData>` XML.
 fn build_xlsx_with_sheet_xml(sheet_xml: &[u8], include_vba_macro: bool) -> Result<Vec<u8>, String> {
     let mut cursor = Cursor::new(Vec::new());
