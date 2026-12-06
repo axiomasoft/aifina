@@ -259,14 +259,17 @@ impl DualDbDdlCompiler {
                 detail: format!("RLS sensitive column `{sens_col}` missing from table"),
             });
         }
-        if let MutabilityPolicy::LedgerSealedHeader = t.mutability
-            && (t.primary_key.as_slice() != ["org_id", "id"] || !has_col("seal_entry_id"))
-        {
-            return Err(SchemaGenError::InvalidTableSpec {
-                table: t.name.to_owned(),
-                detail: "LedgerSealedHeader requires PRIMARY KEY (org_id, id) and `seal_entry_id`"
-                    .to_owned(),
-            });
+        if let MutabilityPolicy::LedgerSealedHeader = t.mutability {
+            let seal_col = t.columns.iter().find(|c| c.name == "seal_entry_id");
+            if t.primary_key.as_slice() != ["org_id", "id"]
+                || !matches!(seal_col, Some(c) if !c.nullable)
+            {
+                return Err(SchemaGenError::InvalidTableSpec {
+                    table: t.name.to_owned(),
+                    detail: "LedgerSealedHeader requires PRIMARY KEY (org_id, id) and NOT NULL `seal_entry_id`"
+                        .to_owned(),
+                });
+            }
         }
         if let MutabilityPolicy::TemporalSupersedeOnly {
             scope_key_col,
@@ -359,10 +362,12 @@ impl DualDbDdlCompiler {
         out.push_str(&format!("    PRIMARY KEY ({})", t.primary_key.join(", ")));
 
         if let MutabilityPolicy::LedgerSealedHeader = t.mutability {
-            out.push_str(
-                ",\n    CONSTRAINT fk_fin_entry_seal FOREIGN KEY (org_id, seal_entry_id) \
+            out.push_str(&format!(
+                ",\n    CONSTRAINT chk_{n}_seal_self CHECK (seal_entry_id = id),\
+                 \n    CONSTRAINT fk_fin_entry_seal FOREIGN KEY (org_id, seal_entry_id) \
                  REFERENCES public.fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED",
-            );
+                n = t.name
+            ));
         }
 
         if let MutabilityPolicy::TemporalSupersedeOnly {
@@ -434,6 +439,14 @@ impl DualDbDdlCompiler {
         }
 
         out.push_str("\n);\n");
+
+        if let MutabilityPolicy::LedgerSealedHeader = t.mutability {
+            out.push_str(&format!(
+                "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '{s}.{n}'::regclass AND conname = 'chk_{n}_seal_self') THEN ALTER TABLE {s}.{n} ADD CONSTRAINT chk_{n}_seal_self CHECK (seal_entry_id = id); END IF; END $$;\n",
+                s = t.schema,
+                n = t.name
+            ));
+        }
 
         // Secondary & partial unique indexes (`T10`)
         for idx in &t.indexes {
@@ -538,7 +551,7 @@ impl DualDbDdlCompiler {
                     "TEXT",
                     " COLLATE BINARY",
                     Some(format!(
-                        "({0} = '0' OR (length({0}) BETWEEN 1 AND 28 AND substr({0}, 1, 1) BETWEEN '1' AND '9' AND {0} NOT GLOB '*[^0-9]*') OR (length({0}) BETWEEN 2 AND 29 AND substr({0}, 1, 1) = '-' AND substr({0}, 2, 1) BETWEEN '1' AND '9' AND substr({0}, 2) NOT GLOB '*[^0-9]*'))",
+                        "instr(hex({0}), '00') = 0 AND length(CAST({0} AS BLOB)) = length({0}) AND ({0} = '0' OR (length({0}) BETWEEN 1 AND 28 AND substr({0}, 1, 1) BETWEEN '1' AND '9' AND {0} NOT GLOB '*[^0-9]*') OR (length({0}) BETWEEN 2 AND 29 AND substr({0}, 1, 1) = '-' AND substr({0}, 2, 1) BETWEEN '1' AND '9' AND substr({0}, 2) NOT GLOB '*[^0-9]*'))",
                         c.name
                     )),
                 ),
@@ -587,7 +600,8 @@ impl DualDbDdlCompiler {
 
         if let MutabilityPolicy::LedgerSealedHeader = t.mutability {
             out.push_str(
-                ",\n    FOREIGN KEY (org_id, seal_entry_id) \
+                ",\n    CHECK (seal_entry_id = id),\
+                 \n    FOREIGN KEY (org_id, seal_entry_id) \
                  REFERENCES fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED",
             );
         }

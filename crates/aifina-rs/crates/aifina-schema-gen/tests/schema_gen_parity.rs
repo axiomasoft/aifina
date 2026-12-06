@@ -94,16 +94,28 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
         "core_organization must be in tenant_scoped_table_names"
     );
 
-    // Regression: Blocker 1 (T12 balance + post-seal triggers in BOTH dialects)
+    // Regression: Blocker 1 (T12 balance + post-seal triggers + self-seal CHECK in BOTH dialects)
     assert!(
         pg1.contains("trg_fin_journal_entry_balance_i1 BEFORE INSERT ON public.fin_entry_seal")
     );
     assert!(
         pg1.contains("trg_fin_line_01_no_post_after_seal BEFORE INSERT ON public.fin_journal_line")
     );
+    assert!(
+        pg1.contains("CONSTRAINT chk_fin_journal_entry_seal_self CHECK (seal_entry_id = id)"),
+        "PG19 fin_journal_entry must enforce seal_entry_id = id"
+    );
+    assert!(
+        pg1.contains("ADD CONSTRAINT chk_fin_journal_entry_seal_self CHECK (seal_entry_id = id)"),
+        "PG19 migration must idempotently add chk_fin_journal_entry_seal_self on existing tables"
+    );
     assert!(sq1.contains("trg_sqlite_fin_entry_seal_i1 BEFORE INSERT ON fin_entry_seal"));
     assert!(
         sq1.contains("trg_sqlite_fin_line_no_post_after_seal BEFORE INSERT ON fin_journal_line")
+    );
+    assert!(
+        sq1.contains("CHECK (seal_entry_id = id)"),
+        "SQLite fin_journal_entry must enforce seal_entry_id = id"
     );
 
     // Regression: Blocker 2 (auditor write ban rejects both external_auditor and builtin.auditor)
@@ -136,8 +148,10 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
         sq1.contains("trg_sqlite_ref_jurisdiction_no_overlap BEFORE INSERT ON ref_jurisdiction")
     );
 
-    // Regression: Major 5 (QtyScaled11 SQLite strict numeric constraint)
+    // Regression: Major 5 (QtyScaled11 SQLite strict numeric + NUL-byte rejection constraint)
     assert!(sq1.contains("qty_scaled11 TEXT NOT NULL COLLATE BINARY CHECK ("));
+    assert!(sq1.contains("instr(hex(qty_scaled11), '00') = 0"));
+    assert!(sq1.contains("length(CAST(qty_scaled11 AS BLOB)) = length(qty_scaled11)"));
     assert!(sq1.contains("NOT GLOB '*[^0-9]*'"));
 
     Ok(())
@@ -186,6 +200,28 @@ fn rejects_temporal_and_sealed_specs_without_composite_pk() {
     };
     assert!(matches!(
         DualDbDdlCompiler::compile_sqlite_strict(&bad_sealed),
+        Err(SchemaGenError::InvalidTableSpec { .. })
+    ));
+
+    let nullable_seal = TableSpec {
+        schema: "public",
+        name: "bad_nullable_seal",
+        columns: vec![
+            ColumnSpec::not_null("id", LogicalType::PrefixedUlid),
+            ColumnSpec::not_null("org_id", LogicalType::PrefixedUlid),
+            ColumnSpec::nullable("seal_entry_id", LogicalType::PrefixedUlid),
+        ],
+        primary_key: vec!["org_id", "id"],
+        mutability: MutabilityPolicy::LedgerSealedHeader,
+        rls: RlsConfig::tenant(),
+        indexes: vec![],
+    };
+    assert!(matches!(
+        DualDbDdlCompiler::compile_pg19(&nullable_seal),
+        Err(SchemaGenError::InvalidTableSpec { .. })
+    ));
+    assert!(matches!(
+        DualDbDdlCompiler::compile_sqlite_strict(&nullable_seal),
         Err(SchemaGenError::InvalidTableSpec { .. })
     ));
 }

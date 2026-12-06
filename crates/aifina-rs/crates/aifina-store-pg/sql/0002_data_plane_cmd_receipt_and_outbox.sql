@@ -100,8 +100,8 @@ CREATE TABLE IF NOT EXISTS public.cmd_receipt (
     status_code             BIGINT,
     result_json             TEXT COLLATE "C",
     commit_wal_lsn          TEXT COLLATE "C",
-    created_at              BIGINT           NOT NULL DEFAULT (EXTRACT(EPOCH FROM now()) * 1000)::BIGINT,
-    updated_at              BIGINT           NOT NULL DEFAULT (EXTRACT(EPOCH FROM now()) * 1000)::BIGINT,
+    created_at              BIGINT           NOT NULL DEFAULT (FLOOR(EXTRACT(EPOCH FROM now()) * 1000))::BIGINT,
+    updated_at              BIGINT           NOT NULL DEFAULT (FLOOR(EXTRACT(EPOCH FROM now()) * 1000))::BIGINT,
     PRIMARY KEY (org_id, idempotency_key),
     UNIQUE (org_id, id)
 );
@@ -109,7 +109,54 @@ CREATE TABLE IF NOT EXISTS public.cmd_receipt (
 ALTER TABLE public.cmd_receipt
     ADD COLUMN IF NOT EXISTS commit_wal_lsn TEXT COLLATE "C";
 ALTER TABLE public.cmd_receipt
-    ADD COLUMN IF NOT EXISTS updated_at BIGINT NOT NULL DEFAULT 0;
+    ADD COLUMN IF NOT EXISTS updated_at BIGINT NOT NULL DEFAULT (FLOOR(EXTRACT(EPOCH FROM now()) * 1000))::BIGINT;
+
+-- Upgrade legacy R1 `cmd_receipt` tables in-place (`TIMESTAMPTZ -> BIGINT` epoch-ms and
+-- `INTEGER -> BIGINT` status_code) cleanly and idempotently before applying RLS.
+DO $$
+DECLARE
+    v_col TEXT;
+    v_ty  REGTYPE;
+BEGIN
+    FOREACH v_col IN ARRAY ARRAY['created_at', 'updated_at'] LOOP
+        SELECT a.atttypid::regtype
+        INTO v_ty
+        FROM pg_catalog.pg_attribute a
+        WHERE a.attrelid = 'public.cmd_receipt'::regclass
+          AND a.attname = v_col
+          AND a.attnum > 0
+          AND NOT a.attisdropped;
+
+        IF v_ty IN ('timestamp with time zone'::regtype, 'timestamp without time zone'::regtype) THEN
+            EXECUTE format(
+                'ALTER TABLE public.cmd_receipt ALTER COLUMN %I DROP DEFAULT',
+                v_col
+            );
+            EXECUTE format(
+                'ALTER TABLE public.cmd_receipt ALTER COLUMN %I TYPE BIGINT USING (FLOOR(EXTRACT(EPOCH FROM %I) * 1000))::BIGINT',
+                v_col, v_col
+            );
+            EXECUTE format(
+                'ALTER TABLE public.cmd_receipt ALTER COLUMN %I SET DEFAULT (FLOOR(EXTRACT(EPOCH FROM now()) * 1000))::BIGINT',
+                v_col
+            );
+        END IF;
+    END LOOP;
+
+    SELECT a.atttypid::regtype
+    INTO v_ty
+    FROM pg_catalog.pg_attribute a
+    WHERE a.attrelid = 'public.cmd_receipt'::regclass
+      AND a.attname = 'status_code'
+      AND a.attnum > 0
+      AND NOT a.attisdropped;
+
+    IF v_ty = 'integer'::regtype THEN
+        ALTER TABLE public.cmd_receipt
+            ALTER COLUMN status_code TYPE BIGINT USING status_code::BIGINT;
+    END IF;
+END;
+$$;
 
 CALL axioma.install_paired_force_rls('public', 'cmd_receipt', 'org_id', NULL, NULL, FALSE, FALSE, FALSE);
 

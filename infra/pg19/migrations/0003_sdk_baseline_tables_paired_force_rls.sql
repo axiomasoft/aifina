@@ -1512,8 +1512,10 @@ CREATE TABLE IF NOT EXISTS public.fin_journal_entry (
     posted_by TEXT COLLATE "C" NOT NULL,
     functional_currency TEXT COLLATE "C" NOT NULL,
     PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_fin_journal_entry_seal_self CHECK (seal_entry_id = id),
     CONSTRAINT fk_fin_entry_seal FOREIGN KEY (org_id, seal_entry_id) REFERENCES public.fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED
 );
+DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.fin_journal_entry'::regclass AND conname = 'chk_fin_journal_entry_seal_self') THEN ALTER TABLE public.fin_journal_entry ADD CONSTRAINT chk_fin_journal_entry_seal_self CHECK (seal_entry_id = id); END IF; END $$;
 CREATE INDEX IF NOT EXISTS fin_journal_entry_org_period_idx ON public.fin_journal_entry (org_id, book_code, posting_period, id);
 CALL axioma.install_paired_force_rls('public', 'fin_journal_entry', 'org_id', NULL, NULL, true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_journal_entry ON public.fin_journal_entry;

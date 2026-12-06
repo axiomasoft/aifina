@@ -19,7 +19,8 @@ use aifina_store_pg::{
     PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, PerOrgTokenBucket,
     PgCommandBus, PgSemanticQuery, PgStoreError, PlacementRouter, PodTierKind, PoolFactoryConfig,
     PoolProfile, TenantPrologueCtx, TenantTx, TenantTxPrologue, apply_control_plane_migrations,
-    t07_safe_chunk_rows,
+    claim_cmd_receipt_pg19, complete_cmd_receipt_cas_pg19, probe_cmd_receipt_pg19,
+    record_cmd_receipt_wal_lsn_pg19, t07_safe_chunk_rows,
 };
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -81,8 +82,12 @@ impl TestPg19 {
             let ok = Command::new("docker")
                 .args([
                     "exec",
+                    "-e",
+                    "PGPASSWORD=aifina_p22_su_pw",
                     &container,
                     "psql",
+                    "-h",
+                    "127.0.0.1",
                     "-U",
                     "postgres",
                     "-d",
@@ -1140,6 +1145,30 @@ async fn worm_roles_42501_vs_owner_55000_and_t12_fin_entry_seal_dual_db_parity()
         "PG 19 appending line after seal must fail with ERR_ENTRY_ALREADY_SEALED, got {post_seal_ins:?}"
     );
 
+    // 3d-R3. Regression (B1): PG 19 MUST reject a zero-line header borrowing another entry's valid seal!
+    let entry_pg_borrow = PrefixedUlid::generate("jrn")
+        .map_err(|e| e.to_string())?
+        .to_string();
+    let mut tx_borrow = TenantTx::begin(&rt_pool, TenantTxPrologue::write(ctx.clone()))
+        .await
+        .map_err(|e| e.to_string())?;
+    let borrow_ins = sqlx::query(
+        "INSERT INTO public.fin_journal_entry \
+         (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency) \
+         VALUES ($1, $2, 1000, $3, 'RSBU', '2026-06-15', '2026-06', 1000, 'BorrowedSeal', 'regular', FALSE, $4, 'RUB')",
+    )
+    .bind(&entry_pg_borrow)
+    .bind(org_id)
+    .bind(&entry_pg_ok)
+    .bind(act_id)
+    .execute(tx_borrow.conn())
+    .await;
+    let _ = tx_borrow.rollback().await;
+    assert!(
+        matches!(borrow_ins, Err(sqlx::Error::Database(ref d)) if d.code().as_deref() == Some("23514")),
+        "PG 19 fin_journal_entry referencing another entry's seal MUST fail with 23514 CHECK violation, got {borrow_ins:?}"
+    );
+
     // 3e. Regression (Major 1): `axioma_ledger_guard` CANNOT take ownership of global `authz_role` (org_id IS NULL)
     sqlx::query(
         "INSERT INTO public.authz_role (id, org_id, created_at, version, key, kind, title, status) \
@@ -1347,6 +1376,24 @@ async fn worm_roles_42501_vs_owner_55000_and_t12_fin_entry_seal_dual_db_parity()
         "SQLite WORM UPDATE must fail with ERR_WORM_IMMUTABLE, got {sq_worm:?}"
     );
 
+    // 4d-R3. Regression (B1): SQLite STRICT MUST reject a zero-line header referencing another entry's valid seal!
+    let entry_sq_borrow = PrefixedUlid::generate("jrn")
+        .map_err(|e| e.to_string())?
+        .to_string();
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|e| e.to_string())?;
+    let sq_borrow = conn.execute(
+        "INSERT INTO fin_journal_entry \
+         (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency) \
+         VALUES (?1, ?2, 1000, ?3, 'RSBU', '2026-06-15', '2026-06', 1000, 'BorrowedSeal', 'regular', 0, ?4, 'RUB')",
+        rusqlite::params![&entry_sq_borrow, org_id, &entry_sealed, act_id],
+    );
+    let _ = conn.execute_batch("ROLLBACK;");
+    assert!(
+        sq_borrow.is_err(),
+        "SQLite STRICT fin_journal_entry referencing another entry's seal MUST fail CHECK (seal_entry_id = id), got {sq_borrow:?}"
+    );
+
     // 4e. Regression (Major 4): SQLite T11 `ref_jurisdiction` rejects overlapping active versions
     conn.execute(
         "INSERT INTO ref_jurisdiction \
@@ -1368,7 +1415,7 @@ async fn worm_roles_42501_vs_owner_55000_and_t12_fin_entry_seal_dual_db_parity()
         "SQLite overlapping ref_jurisdiction must fail with ERR_TEMPORAL_OVERLAP, got {sq_jur_overlap:?}"
     );
 
-    // 4f. Regression (Major 5): SQLite `doc_line.qty_scaled11` rejects non-numeric strings (`invalid`, floats, overflow)
+    // 4f. Regression (Major 5): SQLite `doc_line.qty_scaled11` rejects non-numeric strings, floats, overflow, and embedded NUL-byte suffixes
     for bad_qty in [
         "invalid",
         "",
@@ -1376,6 +1423,11 @@ async fn worm_roles_42501_vs_owner_55000_and_t12_fin_entry_seal_dual_db_parity()
         "01",
         "-0",
         "10000000000000000000000000000",
+        "1\x00invalid",
+        "-1\x00invalid",
+        "0\x00invalid",
+        "1\x00",
+        "\x001",
     ] {
         let bad_res = conn.execute(
             "INSERT INTO doc_line \
@@ -1385,10 +1437,30 @@ async fn worm_roles_42501_vs_owner_55000_and_t12_fin_entry_seal_dual_db_parity()
         );
         assert!(
             bad_res.is_err(),
-            "SQLite doc_line.qty_scaled11 MUST reject `{bad_qty}`"
+            "SQLite doc_line.qty_scaled11 MUST reject `{bad_qty:?}`"
         );
     }
-    for (idx, good_qty) in ["0", "100000000000", "-500000000000"].iter().enumerate() {
+    let nul_sql_res = conn.execute(
+        "INSERT INTO doc_line \
+         (id, org_id, created_at, document_id, line_no, qty_scaled11, price_minor, amount_minor, tax_amount_minor, ext) \
+         VALUES ('dln_01J00000000000000000000002', ?1, 1000, 'doc_01J00000000000000000000001', 1, '1' || char(0) || 'invalid', 100, 100, 20, '{}')",
+        rusqlite::params![org_id],
+    );
+    assert!(
+        nul_sql_res.is_err(),
+        "SQLite doc_line.qty_scaled11 MUST reject SQL `'1' || char(0) || 'invalid'`"
+    );
+    for (idx, good_qty) in [
+        "0",
+        "1",
+        "100000000000",
+        "-500000000000",
+        "9999999999999999999999999999",
+        "-9999999999999999999999999999",
+    ]
+    .iter()
+    .enumerate()
+    {
         let id = format!("dln_01J0000000000000000000001{idx}");
         conn.execute(
             "INSERT INTO doc_line \
@@ -1401,6 +1473,222 @@ async fn worm_roles_42501_vs_owner_55000_and_t12_fin_entry_seal_dual_db_parity()
 
     rt_pool.close().await;
     wrk_pool.close().await;
+    su.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn r1_cmd_receipt_timestamptz_upgrade_to_bigint_and_claim_succeeds() -> Result<(), String> {
+    let pg = TestPg19::start("r1rcpt")?;
+    let su = connect_raw(&pg.dsn("postgres", "aifina_p22_su_pw"), 8).await?;
+    sqlx::raw_sql(AssertSqlSafe(CLUSTER_INIT_SQL.to_owned()))
+        .execute(&su)
+        .await
+        .map_err(|e| format!("cluster init: {e}"))?;
+    sqlx::raw_sql(
+        "ALTER ROLE aifina_migrator   WITH PASSWORD 'aifina_mig_pw'; \
+         ALTER ROLE aifina_runtime    WITH PASSWORD 'aifina_rt_pw'; \
+         ALTER ROLE aifina_worker     WITH PASSWORD 'aifina_wrk_pw'; \
+         ALTER ROLE aifina_cp_runtime WITH PASSWORD 'aifina_cp_pw'; \
+         ALTER ROLE aifina_replicator WITH PASSWORD 'aifina_rep_pw';",
+    )
+    .execute(&su)
+    .await
+    .map_err(|e| format!("role passwords: {e}"))?;
+    sqlx::raw_sql(AssertSqlSafe(PG19_8GUC_AND_PAIRED_RLS_DDL_SQL.to_owned()))
+        .execute(&su)
+        .await
+        .map_err(|e| format!("0002 migration: {e}"))?;
+
+    let ten_id = "ten_01J00000000000000000000031";
+    let org_id = "org_01J00000000000000000000031";
+    let act_id = "usr_01J00000000000000000000031";
+    let legacy_id = "cmd_01J00000000000000000000031";
+    let legacy_sha = "a".repeat(64);
+    let new_id = "cmd_01J00000000000000000000032";
+    let new_sha = "b".repeat(64);
+
+    // 1. Seed organization and an authentic R1 `public.cmd_receipt` table with TIMESTAMPTZ
+    //    `created_at`/`updated_at` and INTEGER `status_code`, plus a pre-existing completed row.
+    sqlx::query(
+        "INSERT INTO public.ref_currency \
+         (id, code, numeric_code, minor_exponent, rounding_mode_amount, rounding_mode_price, created_at) \
+         VALUES ('cur_01J00000000000000000000001', 'RUB', '643', 2, 'HALF_UP', 'HALF_UP', 1000) \
+         ON CONFLICT (code) DO NOTHING",
+    )
+    .execute(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO public.core_organization \
+         (id, created_at, name, country_jurisdiction_id, functional_currency, org_kind, tenant_account_id, placement_epoch, write_fence_state, settings) \
+         VALUES ($1, 1000, 'R1 Upgrade Org', 'RU', 'RUB', 'LEGAL_ENTITY', $2, 1, 'ACTIVE', '{}')",
+    )
+    .bind(org_id)
+    .bind(ten_id)
+    .execute(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    sqlx::raw_sql(
+        "CREATE TABLE public.cmd_receipt (
+            id                      TEXT COLLATE \"C\" NOT NULL
+                CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+            org_id                  TEXT COLLATE \"C\" NOT NULL,
+            command_type            TEXT COLLATE \"C\" NOT NULL,
+            idempotency_key         TEXT COLLATE \"C\" NOT NULL,
+            payload_sha256          TEXT COLLATE \"C\" NOT NULL CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'),
+            status                  TEXT COLLATE \"C\" NOT NULL
+                CHECK (status IN ('IN_PROGRESS', 'COMMITTING', 'AMBIGUOUS', 'COMPLETED')),
+            lease_token             TEXT COLLATE \"C\",
+            lease_until_epoch_secs  BIGINT,
+            status_code             INTEGER,
+            result_json             TEXT COLLATE \"C\",
+            commit_wal_lsn          TEXT COLLATE \"C\",
+            created_at              TIMESTAMPTZ      NOT NULL DEFAULT now(),
+            updated_at              TIMESTAMPTZ      NOT NULL DEFAULT now(),
+            PRIMARY KEY (org_id, idempotency_key),
+            UNIQUE (org_id, id)
+        );
+        CALL axioma.install_paired_force_rls('public', 'cmd_receipt', 'org_id', NULL, NULL, FALSE, FALSE, FALSE);",
+    )
+    .execute(&su)
+    .await
+    .map_err(|e| format!("create legacy R1 cmd_receipt: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO public.cmd_receipt \
+         (id, org_id, command_type, idempotency_key, payload_sha256, status, status_code, result_json, created_at, updated_at) \
+         VALUES ($1, $2, 'ledger.post', 'r1-existing-key', $3, 'COMPLETED', 201, '{\"ok\":true}', \
+                 '2026-06-15 12:34:56.789+00'::timestamptz, '2026-06-15 12:35:00.123+00'::timestamptz)",
+    )
+    .bind(legacy_id)
+    .bind(org_id)
+    .bind(&legacy_sha)
+    .execute(&su)
+    .await
+    .map_err(|e| format!("seed R1 receipt row: {e}"))?;
+
+    // 2. Apply revised DATA_PLANE_IDEMPOTENCY_DDL_SQL TWICE (upgrade + idempotency), then 0003 DDL.
+    for pass in 1..=2 {
+        sqlx::raw_sql(AssertSqlSafe(DATA_PLANE_IDEMPOTENCY_DDL_SQL.to_owned()))
+            .execute(&su)
+            .await
+            .map_err(|e| format!("upgrade pass {pass}: {e}"))?;
+    }
+    sqlx::raw_sql(AssertSqlSafe(PG19_SDK_BASELINE_TABLES_RLS_SQL.to_owned()))
+        .execute(&su)
+        .await
+        .map_err(|e| format!("0003 after R1 upgrade: {e}"))?;
+
+    // 3. Verify column types migrated to BIGINT and existing R1 row epoch-ms preserved accurately.
+    let col_types: Vec<(String, String)> = sqlx::query_as(
+        "SELECT a.attname, format_type(a.atttypid, a.atttypmod) \
+         FROM pg_catalog.pg_attribute a \
+         WHERE a.attrelid = 'public.cmd_receipt'::regclass \
+           AND a.attname IN ('created_at', 'updated_at', 'status_code') \
+           AND a.attnum > 0 AND NOT a.attisdropped \
+         ORDER BY a.attname",
+    )
+    .fetch_all(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(
+        col_types,
+        vec![
+            ("created_at".to_owned(), "bigint".to_owned()),
+            ("status_code".to_owned(), "bigint".to_owned()),
+            ("updated_at".to_owned(), "bigint".to_owned()),
+        ],
+        "upgraded cmd_receipt columns must all be BIGINT"
+    );
+
+    let (migrated_created_at, migrated_updated_at): (i64, i64) = sqlx::query_as(
+        "SELECT created_at, updated_at FROM public.cmd_receipt WHERE org_id = $1 AND idempotency_key = 'r1-existing-key'",
+    )
+    .bind(org_id)
+    .fetch_one(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(migrated_created_at, 1_781_526_896_789);
+    assert_eq!(migrated_updated_at, 1_781_526_900_123);
+
+    // 4. Verify runtime R2 claim/probe/complete/WAL-LSN flow works seamlessly against upgraded table!
+    let rt_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+        dsn: pg.dsn("aifina_runtime", "aifina_rt_pw"),
+        profile: PoolProfile::HttpOltp,
+        max_connections: 4,
+        acquire_timeout_ms: 5_000,
+        enable_migrations: false,
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let ctx = TenantPrologueCtx {
+        tenant_id: ten_id.to_owned(),
+        org_id: org_id.to_owned(),
+        actor_id: act_id.to_owned(),
+        active_persona: "builtin.owner".to_owned(),
+        visible_direction_ids: "*".to_owned(),
+        read_sensitive: true,
+        sandbox: false,
+        placement_epoch: 1,
+    };
+
+    let mut tx_probe = TenantTx::begin(&rt_pool, TenantTxPrologue::read(ctx.clone()))
+        .await
+        .map_err(|e| e.to_string())?;
+    let probed = probe_cmd_receipt_pg19(tx_probe.conn(), org_id, "r1-existing-key", &legacy_sha)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "migrated R1 receipt row must remain readable".to_owned())?;
+    tx_probe.commit().await.map_err(|e| e.to_string())?;
+    assert_eq!(probed.cmd_receipt_id, legacy_id);
+    assert_eq!(probed.status, "COMPLETED");
+    assert_eq!(probed.status_code, Some(201));
+
+    let mut tx_claim = TenantTx::begin(&rt_pool, TenantTxPrologue::write(ctx.clone()))
+        .await
+        .map_err(|e| e.to_string())?;
+    let claimed = claim_cmd_receipt_pg19(
+        tx_claim.conn(),
+        new_id,
+        org_id,
+        "ledger.post",
+        "r2-new-key-after-upgrade",
+        &new_sha,
+        "lease_01J000000000000000000001",
+        2_000_000_000,
+    )
+    .await
+    .map_err(|e| format!("R2 claim against upgraded R1 cmd_receipt failed: {e}"))?;
+    assert!(claimed.is_new);
+    assert_eq!(claimed.cmd_receipt_id, new_id);
+
+    let completed_id = complete_cmd_receipt_cas_pg19(
+        tx_claim.conn(),
+        org_id,
+        "r2-new-key-after-upgrade",
+        "lease_01J000000000000000000001",
+        201,
+        "{\"upgraded\":true}",
+    )
+    .await
+    .map_err(|e| format!("R2 complete against upgraded R1 cmd_receipt failed: {e}"))?;
+    assert_eq!(completed_id, new_id);
+
+    let lsn_recorded = record_cmd_receipt_wal_lsn_pg19(
+        tx_claim.conn(),
+        org_id,
+        "r2-new-key-after-upgrade",
+        "0/16B3748",
+    )
+    .await
+    .map_err(|e| format!("R2 WAL LSN update against upgraded R1 cmd_receipt failed: {e}"))?;
+    assert!(lsn_recorded);
+    tx_claim.commit().await.map_err(|e| e.to_string())?;
+
+    rt_pool.close().await;
     su.close().await;
     Ok(())
 }

@@ -477,7 +477,7 @@ CREATE TABLE IF NOT EXISTS doc_line (
     document_id TEXT NOT NULL COLLATE BINARY CHECK (length(document_id) BETWEEN 30 AND 31),
     line_no INTEGER NOT NULL CHECK (line_no BETWEEN 1 AND 9000),
     product_ref TEXT COLLATE BINARY,
-    qty_scaled11 TEXT NOT NULL COLLATE BINARY CHECK ((qty_scaled11 = '0' OR (length(qty_scaled11) BETWEEN 1 AND 28 AND substr(qty_scaled11, 1, 1) BETWEEN '1' AND '9' AND qty_scaled11 NOT GLOB '*[^0-9]*') OR (length(qty_scaled11) BETWEEN 2 AND 29 AND substr(qty_scaled11, 1, 1) = '-' AND substr(qty_scaled11, 2, 1) BETWEEN '1' AND '9' AND substr(qty_scaled11, 2) NOT GLOB '*[^0-9]*'))),
+    qty_scaled11 TEXT NOT NULL COLLATE BINARY CHECK (instr(hex(qty_scaled11), '00') = 0 AND length(CAST(qty_scaled11 AS BLOB)) = length(qty_scaled11) AND (qty_scaled11 = '0' OR (length(qty_scaled11) BETWEEN 1 AND 28 AND substr(qty_scaled11, 1, 1) BETWEEN '1' AND '9' AND qty_scaled11 NOT GLOB '*[^0-9]*') OR (length(qty_scaled11) BETWEEN 2 AND 29 AND substr(qty_scaled11, 1, 1) = '-' AND substr(qty_scaled11, 2, 1) BETWEEN '1' AND '9' AND substr(qty_scaled11, 2) NOT GLOB '*[^0-9]*'))),
     price_minor INTEGER NOT NULL,
     amount_minor INTEGER NOT NULL,
     tax_rule_version_id TEXT COLLATE BINARY CHECK ((tax_rule_version_id IS NULL OR (length(tax_rule_version_id) BETWEEN 30 AND 31))),
@@ -1142,6 +1142,7 @@ CREATE TABLE IF NOT EXISTS fin_journal_entry (
     posted_by TEXT NOT NULL COLLATE BINARY,
     functional_currency TEXT NOT NULL COLLATE BINARY,
     PRIMARY KEY (org_id, id),
+    CHECK (seal_entry_id = id),
     FOREIGN KEY (org_id, seal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE INDEX IF NOT EXISTS fin_journal_entry_org_period_idx ON fin_journal_entry (org_id, book_code, posting_period, id);
