@@ -18,6 +18,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub mod placement_and_rate_limit;
+
 use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
 use aifina_ports::{EntitlementMode, HumanActorProof};
 use axum::body::{Body, Bytes};
@@ -566,7 +568,34 @@ async fn execute_barriers_2_to_9(
         None
     };
 
-    // --- BARRIER 9: Handler (CommandBus / SemanticQuery / rmcp) ---
+    // --- BARRIER 9: PlacementRouter + PerOrgTokenBucket Admission -> Handler ---
+    let _shared_pod_permit = match placement_and_rate_limit::admit_placement_and_rate_limit(
+        &state,
+        &parts.headers,
+        tenant_ctx.org_id.as_str(),
+    )
+    .await
+    {
+        Ok(permit) => permit,
+        Err((prob, retry_after)) => {
+            if let Some(ref claim) = idempotency_claim {
+                state.idempotency.release_lease(
+                    tenant_ctx.org_id.as_str(),
+                    &claim.command_key,
+                    &claim.idempotency_key,
+                    &claim.lease_token,
+                );
+            }
+            return jcs_problem_response_with_headers(
+                &prob
+                    .with_instance(path)
+                    .with_correlation_id(correlation_id.to_string()),
+                retry_after,
+                None,
+            );
+        }
+    };
+
     let mut rebuilt = Request::from_parts(parts, Body::from(body_bytes));
     rebuilt.extensions_mut().insert(PipelineRequestContext {
         tenant_ctx,

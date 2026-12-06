@@ -24,6 +24,9 @@ pub use mcp::{
     McpJsonRpcRequest, McpJsonRpcResponse, dispatch_stateless_mcp, mcp_method_not_allowed_response,
     rmcp_server_descriptor,
 };
+pub use middleware::placement_and_rate_limit::{
+    admit_placement_and_rate_limit, validate_no_rate_limit_override_headers,
+};
 pub use middleware::{
     DEFAULT_REQUEST_DEADLINE_SECS, KillSwitchSnapshot, MAX_HTTP_BODY_BYTES, PipelineRequestContext,
     RlsPrologue8Guc,
@@ -31,7 +34,9 @@ pub use middleware::{
 pub use openapi::{
     AifinaOpenApi, MoneyDto, build_canonical_openapi_document, build_canonical_openapi_jcs,
 };
-pub use router::{ApiConfig, ApiState, BearerSession, InMemoryFileCustody, build_router};
+pub use router::{
+    ApiConfig, ApiState, BearerSession, InMemoryFileCustody, PgServerConfig, build_router,
+};
 pub use wire::{
     JtiReplayStore, ResponseMeta, SiblingJwsClaims, SiblingJwsHeader, SuccessEnvelope,
     VerifiedSiblingIdentity, check_boundary_free_json, check_boundary_free_query,

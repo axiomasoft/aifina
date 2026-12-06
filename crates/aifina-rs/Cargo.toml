@@ -14,6 +14,7 @@ members = [
 
     # --- Layer 1: Infrastructure Runtime & Thin Adapters (<=250 LOC per wrapper) ---
     "crates/aifina-libsqlite3-sys",
+    "crates/aifina-store-pg",
     "crates/aifina-store-sqlite",
     "crates/aifina-launcher",
     "crates/aifina-client-bridge",
@@ -27,6 +28,9 @@ members = [
     "crates/aifina-olap",
     "crates/aifina-ci",
     "crates/aifina-ctx",
+
+    # --- Layer 2A: Core SDK Modules (Strict Acyclic DAG, 0% country code) ---
+    "crates/aifina-org",
 
     # --- Layer 2B: Platform Modules ---
     "crates/aifina-migration",
@@ -73,7 +77,9 @@ undocumented_unsafe_blocks = "deny"
 # 0. Internal workspace crates
 aifina-core           = { path = "crates/aifina-core", default-features = false }
 aifina-ports          = { path = "crates/aifina-ports", default-features = false }
+aifina-store-pg       = { path = "crates/aifina-store-pg", default-features = false }
 aifina-store-sqlite   = { path = "crates/aifina-store-sqlite", default-features = false }
+aifina-org            = { path = "crates/aifina-org", default-features = false }
 aifina-client-bridge  = { path = "crates/aifina-client-bridge", default-features = false }
 aifina-api            = { path = "crates/aifina-api", default-features = false }
 aifina-wasm-host      = { path = "crates/aifina-wasm-host", default-features = false }
@@ -182,7 +188,10 @@ rusqlite                     = { version = "=0.43.0", default-features = false, 
 libsqlite3-sys               = { version = "=0.40.0", default-features = false }
 sqlite3mc-src                = "=207.1.0"
 sqlcipher-src                = "=421.0.0"
-sea-query                    = "1.0.2"
+sqlx                         = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls"] }
+sea-query                    = { version = "1.0.2", default-features = false, features = ["backend-postgres", "derive", "thread-safe"] }
+sea-query-sqlx               = { version = "0.9.1", default-features = false, features = ["sqlx-postgres"] }
+proptest                     = "1.6"
 hkdf                         = "0.12"
 bip39                        = { version = "3.0.0", default-features = false, features = ["std", "zeroize"] }
 flutter_rust_bridge          = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "portable-atomic", "rust-async", "thread-pool", "backtrace", "log"] }

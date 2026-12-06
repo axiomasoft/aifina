@@ -1,0 +1,90 @@
+-- =============================================================================
+-- AiFina 2.0 — Data Plane Idempotency (`cmd_receipt`) & Transactional Outbox (`sys_outbox`)
+-- Normative Sources: DDL 00 §1.2 (T14), DDL 01 §2.2 (#15), Material #23 §2.4
+-- =============================================================================
+
+-- Ensure axioma.assert_write_admission rejects missing/stale epochs with AXIOMA_PLACEMENT_FENCED
+CREATE OR REPLACE FUNCTION axioma.assert_write_admission(p_org_id TEXT)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+    v_state     TEXT;
+    v_org_epoch BIGINT;
+    v_guc_epoch BIGINT := axioma.current_placement_epoch();
+BEGIN
+    IF axioma.is_sandbox() THEN
+        RAISE EXCEPTION 'ERR_SANDBOX_WRITE_FORBIDDEN: production write rejected in sandbox session'
+            USING ERRCODE = '42501';
+    END IF;
+
+    SELECT write_fence_state, placement_epoch
+    INTO v_state, v_org_epoch
+    FROM public.core_organization
+    WHERE id = p_org_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'ERR_ORG_NOT_FOUND_OR_TENANT_MISMATCH: org %', p_org_id
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF v_state <> 'ACTIVE' THEN
+        RAISE EXCEPTION 'AXIOMA_PLACEMENT_FENCED: org % write_fence_state is %', p_org_id, v_state
+            USING ERRCODE = '55000';
+    END IF;
+
+    IF v_guc_epoch <= 0 OR v_guc_epoch <> v_org_epoch THEN
+        RAISE EXCEPTION 'AXIOMA_PLACEMENT_FENCED: session epoch % <> org epoch %', v_guc_epoch, v_org_epoch
+            USING ERRCODE = '55000';
+    END IF;
+END;
+$$;
+ALTER FUNCTION axioma.assert_write_admission(TEXT) OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.assert_write_admission(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.assert_write_admission(TEXT) TO axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+
+-- =============================================================================
+-- Data Plane `cmd_receipt` (PG 19 T14 ON CONFLICT DO SELECT FOR UPDATE)
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS public.cmd_receipt (
+    id                      TEXT COLLATE "C" NOT NULL
+        CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id                  TEXT COLLATE "C" NOT NULL,
+    command_type            TEXT COLLATE "C" NOT NULL,
+    idempotency_key         TEXT COLLATE "C" NOT NULL,
+    payload_sha256          TEXT COLLATE "C" NOT NULL CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'),
+    status                  TEXT COLLATE "C" NOT NULL
+        CHECK (status IN ('IN_PROGRESS', 'COMMITTING', 'AMBIGUOUS', 'COMPLETED')),
+    lease_token             TEXT COLLATE "C",
+    lease_until_epoch_secs  BIGINT,
+    status_code             INTEGER,
+    result_json             TEXT COLLATE "C",
+    created_at              TIMESTAMPTZ      NOT NULL DEFAULT now(),
+    updated_at              TIMESTAMPTZ      NOT NULL DEFAULT now(),
+    PRIMARY KEY (org_id, idempotency_key),
+    UNIQUE (org_id, id)
+);
+
+CALL axioma.install_paired_force_rls('public', 'cmd_receipt', 'org_id', NULL, NULL, FALSE, FALSE, FALSE);
+
+-- =============================================================================
+-- Data Plane `sys_outbox` (Transactional JCS Event Outbox)
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS public.sys_outbox (
+    event_id                TEXT COLLATE "C" PRIMARY KEY
+        CHECK (event_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id                  TEXT COLLATE "C" NOT NULL,
+    topic                   TEXT COLLATE "C" NOT NULL,
+    payload_jcs             TEXT COLLATE "C" NOT NULL CHECK (payload_jcs::jsonb IS NOT NULL),
+    status                  TEXT COLLATE "C" NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'DISPATCHING', 'SENT', 'DEAD_LETTER')),
+    occurred_at_ms          BIGINT           NOT NULL,
+    created_at_ms           BIGINT           NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS sys_outbox_pending_idx
+    ON public.sys_outbox (org_id, status, event_id);
+
+CALL axioma.install_paired_force_rls('public', 'sys_outbox', 'org_id', NULL, NULL, FALSE, FALSE, FALSE);

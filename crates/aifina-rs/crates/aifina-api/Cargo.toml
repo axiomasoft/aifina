@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 aifina-core = { workspace = true }
 aifina-ports = { workspace = true }
+aifina-store-pg = { workspace = true }
 aifina-wasm-host = { workspace = true }
 aifina-parser-sandbox = { workspace = true }
 axum = { workspace = true }
@@ -39,6 +40,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+sqlx = { workspace = true }
 tokio-tungstenite = "0.26"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

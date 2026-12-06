@@ -1,2 +1,0 @@
-/// AiFina module `partners`.
-library;

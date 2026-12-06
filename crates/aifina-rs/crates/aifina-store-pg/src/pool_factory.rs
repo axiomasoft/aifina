@@ -1,0 +1,186 @@
+//! Fail-closed `sqlx 0.9.1` PostgreSQL pool factory (`#4423` cancel-safe `before_acquire`,
+//! Odyssey `#1623` `statement_cache_capacity(128)`, and migration guard).
+
+use std::str::FromStr;
+use std::time::Duration;
+
+use aifina_core::ProblemDetails;
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+
+/// Connection pool execution profile (`ADR-009`, `ADR-010`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoolProfile {
+    /// OLTP HTTP pool via Odyssey (`aifina_runtime`). Migrations strictly forbidden.
+    HttpOltp,
+    /// Isolated batch worker pool via Odyssey (`aifina_worker`). Migrations strictly forbidden.
+    BackgroundWorker,
+    /// Dedicated standby read-only pool for `WAIT FOR LSN` (`aifina_runtime`).
+    ReadOnlyStandby,
+    /// Control Plane runtime pool (`aifina_cp_runtime`). Migrations forbidden on runtime nodes.
+    ControlPlaneRuntime,
+    /// Direct TCP `:5432` migration & `REPACK (CONCURRENTLY)` coordinator (`aifina_migrator`).
+    DirectMigrator,
+}
+
+/// Configuration for [`DataPlanePoolFactory::connect`].
+#[derive(Debug, Clone)]
+pub struct PoolFactoryConfig {
+    /// PostgreSQL connection string (`postgres://...`).
+    pub dsn: String,
+    /// Pool execution profile.
+    pub profile: PoolProfile,
+    /// Maximum pool connections.
+    pub max_connections: u32,
+    /// Connection acquire timeout in milliseconds.
+    pub acquire_timeout_ms: u64,
+    /// Must strictly be `false` on all HTTP/worker/RO/CP runtime profiles.
+    pub enable_migrations: bool,
+}
+
+/// Errors returned by `aifina-store-pg`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PgStoreError {
+    /// Attempted to enable schema migrations on a non-migrator runtime/worker pool.
+    #[error("migrations are strictly forbidden on non-migrator pools")]
+    MigrationsForbiddenOnRuntimePool,
+
+    /// Invalid or missing 8-GUC transaction prologue context.
+    #[error("invalid tenant prologue context: {0}")]
+    InvalidPrologue(String),
+
+    /// Placement epoch or local `write_fence_state` rejected write (`SQLSTATE 55000 AXIOMA_PLACEMENT_FENCED`).
+    #[error("placement epoch fenced (AXIOMA_PLACEMENT_FENCED): {0}")]
+    PlacementFenced(String),
+
+    /// Idempotency-Key reused with a different request payload SHA-256 (`409`).
+    #[error("idempotency payload hash mismatch (409)")]
+    IdempotencyPayloadMismatch,
+
+    /// Idempotent command is already in flight or ambiguous (`409`).
+    #[error("idempotent command in progress or ambiguous: {0}")]
+    IdempotencyInProgress(String),
+
+    /// TX2 `lease_token` CAS failed (lease was stolen or missing).
+    #[error("TX2 lease_token CAS mismatch: {0}")]
+    IdempotencyRevisionMismatch(String),
+
+    /// Shared-pod per-org concurrency cap (`<= 4` OLTP tx) exceeded beyond `<= 1500 ms`.
+    #[error("per-org shared-pod concurrency cap exceeded (max 4 OLTP tx)")]
+    OrgRateLimited,
+
+    /// Caller requested concurrency or wait limit above hard `Noisy Neighbor Shield` ceiling.
+    #[error("requested admission limit exceeds hard ceiling: {0}")]
+    AdmissionLimitOverrideRejected(String),
+
+    /// Maintenance operation (`REPACK`) attempted via pooler or on a partitioned parent table.
+    #[error("maintenance operation rejected: {0}")]
+    MaintenanceRejected(String),
+
+    /// Underlying PostgreSQL / control-plane backend failure.
+    #[error("backend error: {0}")]
+    Backend(String),
+}
+
+impl PgStoreError {
+    /// Converts this storage error into a canonical RFC 9457 [`ProblemDetails`].
+    #[must_use]
+    pub fn to_problem_details(&self) -> ProblemDetails {
+        match self {
+            Self::MigrationsForbiddenOnRuntimePool => {
+                ProblemDetails::from_code("aifina.infra.migrations_forbidden", self.to_string())
+            }
+            Self::InvalidPrologue(msg) => {
+                ProblemDetails::from_code("aifina.auth.permission_denied", msg.clone())
+            }
+            Self::PlacementFenced(msg) => {
+                ProblemDetails::from_code("aifina.sys.placement_fenced", msg.clone())
+            }
+            Self::IdempotencyPayloadMismatch => ProblemDetails::from_code(
+                "aifina.idempotency.fingerprint_mismatch",
+                "Idempotency-Key reused with different payload_sha256 in PG 19 T14 cmd_receipt",
+            )
+            .with_status(409),
+            Self::IdempotencyInProgress(msg) => {
+                ProblemDetails::from_code("aifina.idempotency.command_in_progress", msg.clone())
+            }
+            Self::IdempotencyRevisionMismatch(msg) => {
+                ProblemDetails::from_code("aifina.conflict.revision_mismatch", msg.clone())
+            }
+            Self::OrgRateLimited => ProblemDetails::from_code(
+                "aifina.infra.rate_limited",
+                "per-org shared-pod concurrency cap (> 4 OLTP tx / > 1500 ms) exceeded",
+            ),
+            Self::AdmissionLimitOverrideRejected(msg) => {
+                ProblemDetails::from_code("aifina.validation.invalid_payload", msg.clone())
+            }
+            Self::MaintenanceRejected(msg) => {
+                ProblemDetails::from_code("aifina.validation.invalid_payload", msg.clone())
+            }
+            Self::Backend(msg) => {
+                ProblemDetails::from_code("aifina.infra.upstream_unavailable", msg.clone())
+                    .with_status(503)
+            }
+        }
+    }
+}
+
+/// Fail-closed PostgreSQL 19 connection pool factory.
+pub struct DataPlanePoolFactory;
+
+impl DataPlanePoolFactory {
+    /// Validates pool configuration BEFORE attempting network connection or connection checkout.
+    pub fn validate_config(cfg: &PoolFactoryConfig) -> Result<(), PgStoreError> {
+        if cfg.enable_migrations && cfg.profile != PoolProfile::DirectMigrator {
+            return Err(PgStoreError::MigrationsForbiddenOnRuntimePool);
+        }
+        if cfg.dsn.trim().is_empty() {
+            return Err(PgStoreError::Backend("empty PostgreSQL DSN".to_owned()));
+        }
+        if cfg.max_connections == 0 {
+            return Err(PgStoreError::Backend(
+                "max_connections must be >= 1".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Creates a hardened `PgPool` with `statement_cache_capacity(128)` and `sqlx #4423`
+    /// `before_acquire` dirty-connection discard probe (`SELECT now() = statement_timestamp()`).
+    pub async fn connect(cfg: &PoolFactoryConfig) -> Result<PgPool, PgStoreError> {
+        Self::validate_config(cfg)?;
+
+        // statement_cache_capacity(128) caps prepared-statement growth in Odyssey (#1623).
+        let connect_opts = PgConnectOptions::from_str(&cfg.dsn)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?
+            .statement_cache_capacity(128);
+
+        let pool = PgPoolOptions::new()
+            .max_connections(cfg.max_connections)
+            .acquire_timeout(Duration::from_millis(cfg.acquire_timeout_ms))
+            .test_before_acquire(false)
+            // Guard against sqlx 0.9 cancellation race (#4423): if an async future is cancelled
+            // mid-`begin_with`, the connection may be returned with an open transaction. Outside
+            // a transaction, `now() == statement_timestamp()`; any mismatch or probe error discards
+            // the connection before lending it to the next borrower.
+            .before_acquire(|conn, _meta| {
+                Box::pin(async move {
+                    // Use Simple Query Protocol (`raw_sql`) so Parse + Execute share one
+                    // statement/transaction timestamp on clean idle connections, while any
+                    // dirty connection with an open transaction returns `false` and is discarded.
+                    use sqlx::Row as _;
+                    let probe = sqlx::raw_sql("SELECT now() = statement_timestamp()")
+                        .fetch_one(&mut *conn)
+                        .await;
+                    match probe {
+                        Ok(row) => Ok(row.try_get::<bool, _>(0).unwrap_or(false)),
+                        Err(_) => Ok(false),
+                    }
+                })
+            })
+            .connect_with(connect_opts)
+            .await
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+
+        Ok(pool)
+    }
+}

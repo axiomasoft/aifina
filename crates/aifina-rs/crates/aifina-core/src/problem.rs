@@ -651,6 +651,24 @@ pub const CANONICAL_PROBLEM_CODES: &[ProblemCodeSpec] = &[
         title: "Parser Sandbox Terminated by Resource or Seccomp Limit",
         default_hint: "Inspect the uploaded document for cyclic references, excessive nesting, or malformed binary streams.",
     },
+    ProblemCodeSpec {
+        code: "aifina.sys.placement_fenced",
+        problem_type: "urn:aifina:problem:sys:placement-fenced",
+        status: 503,
+        kind: ProblemKind::InfraFailure,
+        retryable: true,
+        title: "Organization Placement Epoch Fenced",
+        default_hint: "Invalidate cached route in PlacementRouter, reload from Control Plane, and retry.",
+    },
+    ProblemCodeSpec {
+        code: "aifina.infra.migrations_forbidden",
+        problem_type: "urn:aifina:problem:infra:migrations-forbidden",
+        status: 500,
+        kind: ProblemKind::InfraFailure,
+        retryable: false,
+        title: "Schema Migrations Forbidden on Runtime Pool",
+        default_hint: "Run DDL migrations exclusively via direct :5432 coordinator under role aifina_migrator.",
+    },
 ];
 
 /// Looks up a registered [`ProblemCodeSpec`] by its canonical code (`aifina.<domain>.<reason>`).

@@ -1,0 +1,49 @@
+//! PostgreSQL 19.0 + `sqlx 0.9.1` + `Yandex Odyssey 1.3+` Control Plane (`aifina_cp`)
+//! and Tiered Data Plane (`TenantTx`, `PlacementRouter`, `PerOrgTokenBucket`, `OutboxPort`,
+//! `cmd_receipt` T14) adapter (`#![forbid(unsafe_code)]`, 0 `chrono`).
+
+#![forbid(unsafe_code)]
+
+pub mod control_plane;
+pub mod cqrs_adapters;
+pub mod outbox;
+pub mod placement_router;
+pub mod pool_factory;
+pub mod tenant_tx;
+pub mod token_bucket;
+
+pub use control_plane::{
+    AffinityAllocator, EvacuationTrigger, OrgMetrics, Pg19PodMaintenanceCoordinator,
+    PlacementAllocationRequest, PlacementDecision, PodCatalogEntry, PodTierKind,
+    TenantAccountRecord, TenantPodRepo, allocate_and_persist_placement,
+    apply_control_plane_migrations,
+};
+pub use cqrs_adapters::{PgCommandBus, PgSemanticQuery};
+pub use outbox::{
+    ClaimReceiptPg19Outcome, IdempotentClaimOutcome, PgBoundOutbox, PgCommandUnitOfWork,
+    PgOutboxStore, batch_insert_outbox_chunked, claim_cmd_receipt_pg19,
+    claim_idempotency_lease_pg19, complete_cmd_receipt_cas_pg19, enqueue_outbox_event_on_conn,
+    list_pending_outbox_dynamic, mark_cmd_receipt_ambiguous_pg19, t07_safe_chunk_rows,
+};
+pub use placement_router::{
+    PlacementFreezeState, PlacementRouter, PodRoute, ReadRouteTarget,
+    acquire_consistent_ro_or_primary, normalize_pg19_wal_lsn, parse_valid_pg_lsn,
+};
+pub use pool_factory::{DataPlanePoolFactory, PgStoreError, PoolFactoryConfig, PoolProfile};
+pub use tenant_tx::{
+    TenantPrologueCtx, TenantTx, begin_read_tx, begin_write_tx, capture_post_commit_wal_lsn,
+};
+pub use token_bucket::{
+    HARD_MAX_CONCURRENT_OLTP_PER_ORG, HARD_MAX_WAIT_MS_PER_ORG, PerOrgTokenBucket,
+};
+
+/// Control Plane `aifina_cp` 11-table + 2-view + CAS functions DDL.
+pub const CONTROL_PLANE_DDL_SQL: &str =
+    include_str!("../sql/0001_aifina_cp_roles_and_11_tables.sql");
+
+/// Data Plane `cmd_receipt` + `sys_outbox` + `assert_write_admission` DDL.
+pub const DATA_PLANE_IDEMPOTENCY_DDL_SQL: &str =
+    include_str!("../sql/0002_data_plane_cmd_receipt_and_outbox.sql");
+
+/// Crate identifier.
+pub const CRATE_NAME: &str = "aifina-store-pg";

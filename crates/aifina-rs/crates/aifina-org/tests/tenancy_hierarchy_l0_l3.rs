@@ -1,0 +1,719 @@
+//! Dual-DB integration tests (`PG 19.0` + `SQLite 3.54+ STRICT`) for `aifina-org` L0..L3
+//! hierarchy (`core_organization`, `ref_direction`, `ext_identity_link`, `ext_identity_alias`).
+
+use std::net::TcpListener;
+use std::process::Command;
+use std::str::FromStr;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+use aifina_core::{OrgId, PartyId, PrefixedUlid, TenantId};
+use aifina_org::{
+    CoreOrganization, ExtIdentityAlias, ExtIdentityLink, ExternalSystem, OrgDomainError, OrgKind,
+    PG19_HIERARCHY_DDL, RefDirection, SQLITE_STRICT_HIERARCHY_DDL, WriteFenceState,
+    compute_hierarchy_path, rebase_subtree_path, reject_binary_uuid_as_prefixed_ulid,
+    resolve_temporal_identity_across_merges,
+};
+use aifina_store_sqlite::rusqlite::Connection as SqliteConnection;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{AssertSqlSafe, PgPool, Row};
+
+const CLUSTER_INIT_SQL: &str =
+    include_str!("../../../../../infra/pg19/init/00_cluster_roles_and_extensions.sql");
+const PG19_BOOTSTRAP_SQL: &str = include_str!(
+    "../../../../../plan/examples/migrations/0001_pg19_roles_gucs_and_paired_rls_helpers.sql"
+);
+
+struct Pg19TestInstance {
+    container_name: Option<String>,
+    superuser_dsn: String,
+    runtime_dsn: String,
+}
+
+impl Drop for Pg19TestInstance {
+    fn drop(&mut self) {
+        if let Some(name) = &self.container_name {
+            let _ = Command::new("docker").args(["rm", "-f", name]).output();
+        }
+    }
+}
+
+fn shared_pg19() -> Result<Arc<Pg19TestInstance>, String> {
+    static CELL: OnceLock<Mutex<Weak<Pg19TestInstance>>> = OnceLock::new();
+    let lock = CELL.get_or_init(|| Mutex::new(Weak::new()));
+    let mut guard = lock
+        .lock()
+        .map_err(|_| "pg19 test mutex poisoned".to_owned())?;
+    if let Some(existing) = guard.upgrade() {
+        return Ok(existing);
+    }
+
+    if let (Ok(su_dsn), Ok(rt_dsn)) = (
+        std::env::var("AIFINA_PG19_TEST_SUPERUSER_DSN"),
+        std::env::var("AIFINA_PG19_TEST_RUNTIME_DSN"),
+    ) {
+        let inst = Arc::new(Pg19TestInstance {
+            container_name: None,
+            superuser_dsn: su_dsn,
+            runtime_dsn: rt_dsn,
+        });
+        *guard = Arc::downgrade(&inst);
+        return Ok(inst);
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    drop(listener);
+
+    let cname = format!("aifina-org-pg19-{}", std::process::id());
+    let _ = Command::new("docker").args(["rm", "-f", &cname]).output();
+
+    let out = Command::new("docker")
+        .args([
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &cname,
+            "-e",
+            "POSTGRES_PASSWORD=aifina_test_pw",
+            "-e",
+            "POSTGRES_DB=aifina_org_test",
+            "-p",
+            &format!("127.0.0.1:{port}:5432"),
+            "postgres:19.0-trixie",
+            "postgres",
+            "-c",
+            "password_encryption=scram-sha-256",
+            "-c",
+            "timezone=UTC",
+        ])
+        .output()
+        .map_err(|e| format!("failed to launch postgres:19.0-trixie docker: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "docker run failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let probe = Command::new("docker")
+            .args([
+                "exec",
+                &cname,
+                "psql",
+                "-U",
+                "postgres",
+                "-d",
+                "aifina_org_test",
+                "-c",
+                "SELECT 1",
+            ])
+            .output();
+        if matches!(probe, Ok(o) if o.status.success()) {
+            // Confirm port is listening and past initdb restart
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+        }
+        if Instant::now() >= deadline {
+            let _ = Command::new("docker").args(["rm", "-f", &cname]).output();
+            return Err("timed out waiting for pg19 test container".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+
+    let inst = Arc::new(Pg19TestInstance {
+        container_name: Some(cname),
+        superuser_dsn: format!(
+            "postgres://postgres:aifina_test_pw@127.0.0.1:{port}/aifina_org_test"
+        ),
+        runtime_dsn: format!(
+            "postgres://aifina_runtime:aifina_runtime_dev@127.0.0.1:{port}/aifina_org_test"
+        ),
+    });
+    *guard = Arc::downgrade(&inst);
+    Ok(inst)
+}
+
+async fn connect_pg(dsn: &str) -> Result<PgPool, String> {
+    let opts = PgConnectOptions::from_str(dsn).map_err(|e| e.to_string())?;
+    PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn apply_pg_statements(pool: &PgPool, sql: &str) -> Result<(), String> {
+    sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
+        .execute(pool)
+        .await
+        .map_err(|e| format!("pg ddl failed: {e}"))?;
+    Ok(())
+}
+
+async fn set_pg_org_gucs(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: &str,
+    org_id: &str,
+    actor_id: &str,
+) -> Result<(), String> {
+    sqlx::query(
+        "SELECT
+            set_config('axioma.tenant_id', $1, true),
+            set_config('axioma.org_id', $2, true),
+            set_config('axioma.actor_id', $3, true),
+            set_config('axioma.active_persona', 'chief_accountant', true),
+            set_config('axioma.visible_direction_ids', '*', true),
+            set_config('axioma.read_sensitive', 'true', true),
+            set_config('axioma.sandbox', 'false', true),
+            set_config('axioma.placement_epoch', '1', true)",
+    )
+    .bind(tenant_id)
+    .bind(org_id)
+    .bind(actor_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn open_sqlite_strict_mem() -> Result<SqliteConnection, String> {
+    let conn = SqliteConnection::open_in_memory().map_err(|e| e.to_string())?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(|e| e.to_string())?;
+    conn.execute_batch(SQLITE_STRICT_HIERARCHY_DDL)
+        .map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
+#[test]
+fn domain_model_enforces_l0_l3_invariants_and_uuid_ban() -> Result<(), String> {
+    let ten_id = TenantId::from_parts(1_775_000_000_000, 0, 1);
+    let org_id = OrgId::from_parts(1_775_000_000_000, 0, 1);
+    let other_org_id = OrgId::from_parts(1_775_000_000_000, 0, 2);
+
+    // 1. VIRTUAL_ELIMINATION cannot have self_party_id
+    let mut elim = CoreOrganization {
+        id: org_id.clone(),
+        tenant_account_id: Some(ten_id.clone()),
+        org_kind: OrgKind::VirtualElimination,
+        name: "Holding Elimination".to_owned(),
+        country_jurisdiction_id: "jur_01J00000000000000000000001".to_owned(),
+        functional_currency: "RUB".to_owned(),
+        self_party_id: Some(PartyId::from_parts(1_775_000_000_000, 0, 1)),
+        tax_registration_id: None,
+        placement_epoch: 1,
+        write_fence_state: WriteFenceState::Active,
+        settings_jcs: "{}".to_owned(),
+        period_locked_until: None,
+        created_at_utc_ms: 1_775_000_000_000,
+        deleted_at_utc_ms: None,
+    };
+    assert_eq!(
+        elim.validate(),
+        Err(OrgDomainError::VirtualEliminationHasPartyOrTaxId)
+    );
+    elim.self_party_id = None;
+    elim.validate().map_err(|e| e.to_string())?;
+
+    // Monotonic placement_epoch check
+    assert!(matches!(
+        elim.advance_placement_epoch(0),
+        Err(OrgDomainError::PlacementEpochRollback { .. })
+    ));
+    elim.advance_placement_epoch(2).map_err(|e| e.to_string())?;
+    assert_eq!(elim.placement_epoch, 2);
+
+    // 2. Materialized path & cross-org parentage guard
+    let root_id =
+        PrefixedUlid::from_parts("dir", 1_775_000_000_000, 0, 10).map_err(|e| e.to_string())?;
+    let child_id =
+        PrefixedUlid::from_parts("dir", 1_775_000_000_000, 0, 11).map_err(|e| e.to_string())?;
+    let root_path = compute_hierarchy_path(&org_id, None, &root_id).map_err(|e| e.to_string())?;
+    let root_dir = RefDirection {
+        id: root_id.clone(),
+        org_id: org_id.clone(),
+        parent_id: None,
+        hierarchy_path: root_path.clone(),
+        name: "HQ".to_owned(),
+        name_sort_key: "hq".to_owned(),
+        tax_sub_code: Some("770101001".to_owned()),
+        territory_code: Some("45382000".to_owned()),
+        is_active: true,
+        created_at_utc_ms: 1_775_000_000_000,
+    };
+    root_dir.validate().map_err(|e| e.to_string())?;
+
+    let cross_org_child = compute_hierarchy_path(&other_org_id, Some(&root_dir), &child_id);
+    assert!(matches!(
+        cross_org_child,
+        Err(OrgDomainError::InvalidDirectionParentage(_))
+    ));
+
+    let child_path =
+        compute_hierarchy_path(&org_id, Some(&root_dir), &child_id).map_err(|e| e.to_string())?;
+    assert_eq!(
+        child_path,
+        format!(
+            "/{}/{}/{}/",
+            org_id.as_str(),
+            root_id.as_str(),
+            child_id.as_str()
+        )
+    );
+    let rebased = rebase_subtree_path(&child_path, &root_path, &format!("/{}/", org_id.as_str()))
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        rebased,
+        format!("/{}/{}/", org_id.as_str(), child_id.as_str())
+    );
+
+    // 3. UUIDv7 cannot be cast to PrefixedUlid
+    let err = reject_binary_uuid_as_prefixed_ulid("pty", "0195a0b4-5c20-7000-8000-000000000001");
+    assert!(matches!(
+        err,
+        Err(OrgDomainError::BinaryUuidCastForbidden(_))
+    ));
+
+    // 4. Temporal identity lookup across merges
+    let link_id =
+        PrefixedUlid::from_parts("ext", 1_775_000_000_000, 0, 20).map_err(|e| e.to_string())?;
+    let canonical_pty =
+        PrefixedUlid::from_parts("pty", 1_775_000_000_000, 0, 21).map_err(|e| e.to_string())?;
+    let link = ExtIdentityLink {
+        id: link_id.clone(),
+        org_id: org_id.clone(),
+        external_system: ExternalSystem::Flexcrm,
+        entity_kind: "counterparty".to_owned(),
+        external_id: "0195a0b4-5c20-7000-8000-000000000001".to_owned(),
+        external_bigint_id: None,
+        internal_ulid: canonical_pty.clone(),
+        valid_from: 1000,
+        valid_to: None,
+        superseded_by_link_id: None,
+        created_at_utc_ms: 1000,
+    };
+    let alias = ExtIdentityAlias {
+        id: PrefixedUlid::from_parts("ext", 1_775_000_000_000, 0, 22).map_err(|e| e.to_string())?,
+        org_id: org_id.clone(),
+        external_system: ExternalSystem::Flexcrm,
+        entity_kind: "counterparty".to_owned(),
+        alias_external_id: "0195a0b4-5c20-7000-8000-000000000099".to_owned(),
+        canonical_link_id: link_id,
+        canonical_internal_ulid: canonical_pty.clone(),
+        merged_at_utc_ms: 2000,
+        created_at_utc_ms: 2000,
+    };
+
+    assert_eq!(
+        resolve_temporal_identity_across_merges(
+            std::slice::from_ref(&link),
+            std::slice::from_ref(&alias),
+            &org_id,
+            ExternalSystem::Flexcrm,
+            "counterparty",
+            "0195a0b4-5c20-7000-8000-000000000099",
+            1500
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_temporal_identity_across_merges(
+            &[link],
+            &[alias],
+            &org_id,
+            ExternalSystem::Flexcrm,
+            "counterparty",
+            "0195a0b4-5c20-7000-8000-000000000099",
+            2500
+        ),
+        Some(canonical_pty)
+    );
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dual_db_pg19_and_sqlite_strict_hierarchy_parity() -> Result<(), String> {
+    let ten_id = TenantId::from_parts(1_775_000_000_100, 0, 1);
+    let org_a = OrgId::from_parts(1_775_000_000_100, 0, 1);
+    let org_b = OrgId::from_parts(1_775_000_000_100, 0, 2);
+    let org_elim = OrgId::from_parts(1_775_000_000_100, 0, 3);
+    let actor_id = "usr_01J00000000000000000000001";
+
+    let dir_root =
+        PrefixedUlid::from_parts("dir", 1_775_000_000_100, 0, 1).map_err(|e| e.to_string())?;
+    let dir_child =
+        PrefixedUlid::from_parts("dir", 1_775_000_000_100, 0, 2).map_err(|e| e.to_string())?;
+    let dir_b_child =
+        PrefixedUlid::from_parts("dir", 1_775_000_000_100, 0, 3).map_err(|e| e.to_string())?;
+
+    let root_path = format!("/{}/{}/", org_a.as_str(), dir_root.as_str());
+    let child_path = format!("{root_path}{}/", dir_child.as_str());
+
+    let pty_canonical =
+        PrefixedUlid::from_parts("pty", 1_775_000_000_100, 0, 10).map_err(|e| e.to_string())?;
+    let link_old_id =
+        PrefixedUlid::from_parts("ext", 1_775_000_000_100, 0, 11).map_err(|e| e.to_string())?;
+    let link_new_id =
+        PrefixedUlid::from_parts("ext", 1_775_000_000_100, 0, 12).map_err(|e| e.to_string())?;
+    let alias_id =
+        PrefixedUlid::from_parts("ext", 1_775_000_000_100, 0, 13).map_err(|e| e.to_string())?;
+
+    // =========================================================================
+    // 1. SQLite 3.54+ STRICT verification
+    // =========================================================================
+    {
+        let sq = open_sqlite_strict_mem()?;
+
+        // Virtual elimination with self_party_id IS NOT NULL MUST fail CHECK
+        let bad_elim = sq.execute(
+            "INSERT INTO core_organization (id, created_at, name, country_jurisdiction_id, functional_currency, self_party_id, org_kind, tenant_account_id)
+             VALUES (?1, 1000, 'Bad Elim', 'jur_01J00000000000000000000001', 'RUB', 'pty_01J00000000000000000000001', 'VIRTUAL_ELIMINATION', ?2)",
+            [org_elim.as_str(), ten_id.as_str()],
+        );
+        assert!(
+            bad_elim.is_err(),
+            "SQLite must reject VIRTUAL_ELIMINATION with self_party_id"
+        );
+
+        // Insert Org A, Org B, and valid VIRTUAL_ELIMINATION
+        for (oid, kind, name) in [
+            (org_a.as_str(), "LEGAL_ENTITY", "Org A"),
+            (org_b.as_str(), "LEGAL_ENTITY", "Org B"),
+            (org_elim.as_str(), "VIRTUAL_ELIMINATION", "Elim Entity"),
+        ] {
+            sq.execute(
+                "INSERT INTO core_organization (id, created_at, name, country_jurisdiction_id, functional_currency, self_party_id, org_kind, tenant_account_id)
+                 VALUES (?1, 1000, ?2, 'jur_01J00000000000000000000001', 'RUB', NULL, ?3, ?4)",
+                [oid, name, kind, ten_id.as_str()],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        // Insert root + child directions in Org A
+        sq.execute(
+            "INSERT INTO ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, kpp, oktmo, is_active, created_at)
+             VALUES (?1, ?2, NULL, ?3, 'Root', 'root', '770101001', '45382000', 1, 1000)",
+            [dir_root.as_str(), org_a.as_str(), &root_path],
+        )
+        .map_err(|e| e.to_string())?;
+        sq.execute(
+            "INSERT INTO ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, kpp, oktmo, is_active, created_at)
+             VALUES (?1, ?2, ?3, ?4, 'Child', 'child', '770101002', '45382000001', 1, 1000)",
+            [dir_child.as_str(), org_a.as_str(), dir_root.as_str(), &child_path],
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Cross-org parentage MUST fail composite FK (org_id, parent_id)
+        let cross_parent = sq.execute(
+            "INSERT INTO ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, is_active, created_at)
+             VALUES (?1, ?2, ?3, '/bad/', 'Cross', 'cross', 1, 1000)",
+            [dir_b_child.as_str(), org_b.as_str(), dir_root.as_str()],
+        );
+        assert!(
+            cross_parent.is_err(),
+            "SQLite must reject cross-org parent_id"
+        );
+
+        // Path update on child direction
+        let updated_child_path = format!("/{}/{}/", org_a.as_str(), dir_child.as_str());
+        sq.execute(
+            "UPDATE ref_direction SET parent_id = NULL, hierarchy_path = ?1 WHERE id = ?2",
+            [&updated_child_path, dir_child.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+        sq.execute(
+            "UPDATE ref_direction SET parent_id = ?1, hierarchy_path = ?2 WHERE id = ?3",
+            [dir_root.as_str(), &child_path, dir_child.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+
+        // ON DELETE RESTRICT must block deleting parent with child
+        let del_parent = sq.execute(
+            "DELETE FROM ref_direction WHERE id = ?1",
+            [dir_root.as_str()],
+        );
+        assert!(
+            del_parent.is_err(),
+            "SQLite ON DELETE RESTRICT must block parent deletion"
+        );
+
+        // Deleting leaf then parent succeeds
+        sq.execute(
+            "DELETE FROM ref_direction WHERE id = ?1",
+            [dir_child.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+        sq.execute(
+            "DELETE FROM ref_direction WHERE id = ?1",
+            [dir_root.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Temporal identity + merge alias lookup (insert canonical link first or inside tx for DEFERRABLE FK)
+        sq.execute(
+            "INSERT INTO ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
+             VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'crm-uuid-new', ?3, 200, NULL, NULL, 200)",
+            [link_new_id.as_str(), org_a.as_str(), pty_canonical.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+        sq.execute(
+            "INSERT INTO ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
+             VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'crm-uuid-old', ?3, 100, 200, ?4, 100)",
+            [link_old_id.as_str(), org_a.as_str(), pty_canonical.as_str(), link_new_id.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+        sq.execute(
+            "INSERT INTO ext_identity_alias (id, org_id, external_system, entity_kind, alias_external_id, canonical_link_id, canonical_internal_ulid, merged_at, created_at)
+             VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'crm-uuid-old', ?3, ?4, 200, 200)",
+            [alias_id.as_str(), org_a.as_str(), link_new_id.as_str(), pty_canonical.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let resolved_sq: String = sq
+            .query_row(
+                "SELECT COALESCE(
+                    (SELECT internal_ulid FROM ext_identity_link
+                     WHERE org_id = ?1 AND external_system = 'FLEXCRM' AND entity_kind = 'counterparty'
+                       AND external_id = 'crm-uuid-old' AND valid_from <= ?2 AND (valid_to IS NULL OR ?2 < valid_to)),
+                    (SELECT canonical_internal_ulid FROM ext_identity_alias
+                     WHERE org_id = ?1 AND external_system = 'FLEXCRM' AND entity_kind = 'counterparty'
+                       AND alias_external_id = 'crm-uuid-old' AND ?2 >= merged_at)
+                 )",
+                aifina_store_sqlite::rusqlite::params![org_a.as_str(), 250i64],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(resolved_sq, pty_canonical.as_str());
+    }
+
+    // =========================================================================
+    // 2. PostgreSQL 19.0 verification (live cluster / ephemeral docker PG 19)
+    // =========================================================================
+    {
+        let pg_inst = shared_pg19()?;
+        let su_pool = connect_pg(&pg_inst.superuser_dsn).await?;
+        apply_pg_statements(&su_pool, CLUSTER_INIT_SQL).await?;
+        apply_pg_statements(&su_pool, PG19_BOOTSTRAP_SQL).await?;
+        apply_pg_statements(
+            &su_pool,
+            "INSERT INTO public.ref_currency (id, code, numeric_code, minor_exponent, rounding_mode_amount, rounding_mode_price, created_at)
+             VALUES ('cur_01J00000000000000000000001', 'RUB', '643', 2, 'HALF_UP', 'HALF_UP', 1000)
+             ON CONFLICT (code) DO NOTHING;",
+        )
+        .await?;
+        apply_pg_statements(&su_pool, PG19_HIERARCHY_DDL).await?;
+        // Allow leaf deletion test under paired FORCE RLS
+        apply_pg_statements(
+            &su_pool,
+            "CALL axioma.install_paired_force_rls('public', 'ref_direction', 'org_id', NULL, NULL, FALSE, TRUE, FALSE);",
+        )
+        .await?;
+
+        let rt_pool = connect_pg(&pg_inst.runtime_dsn).await?;
+
+        // Test Virtual Elimination constraint in PG 19
+        {
+            let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
+            set_pg_org_gucs(&mut tx, ten_id.as_str(), org_elim.as_str(), actor_id).await?;
+            let bad_elim = sqlx::query(
+                "INSERT INTO public.core_organization (id, created_at, name, country_jurisdiction_id, functional_currency, self_party_id, org_kind, tenant_account_id)
+                 VALUES ($1, 1000, 'Bad Elim', 'jur_01J00000000000000000000001', 'RUB', 'pty_01J00000000000000000000001', 'VIRTUAL_ELIMINATION', $2)",
+            )
+            .bind(org_elim.as_str())
+            .bind(ten_id.as_str())
+            .execute(&mut *tx)
+            .await;
+            assert!(
+                bad_elim.is_err(),
+                "PG 19 must reject VIRTUAL_ELIMINATION with self_party_id"
+            );
+            tx.rollback().await.map_err(|e| e.to_string())?;
+        }
+
+        // Insert Org A & Org B & valid Elim
+        for (oid, kind, name) in [
+            (org_a.as_str(), "LEGAL_ENTITY", "Org A"),
+            (org_b.as_str(), "LEGAL_ENTITY", "Org B"),
+            (org_elim.as_str(), "VIRTUAL_ELIMINATION", "Elim Entity"),
+        ] {
+            let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
+            set_pg_org_gucs(&mut tx, ten_id.as_str(), oid, actor_id).await?;
+            sqlx::query(
+                "INSERT INTO public.core_organization (id, created_at, name, country_jurisdiction_id, functional_currency, self_party_id, org_kind, tenant_account_id)
+                 VALUES ($1, 1000, $2, 'jur_01J00000000000000000000001', 'RUB', NULL, $3, $4)",
+            )
+            .bind(oid)
+            .bind(name)
+            .bind(kind)
+            .bind(ten_id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            tx.commit().await.map_err(|e| e.to_string())?;
+        }
+
+        // Insert root + child direction in Org A, update path, test ON DELETE RESTRICT
+        {
+            let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
+            set_pg_org_gucs(&mut tx, ten_id.as_str(), org_a.as_str(), actor_id).await?;
+            sqlx::query(
+                "INSERT INTO public.ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, kpp, oktmo, is_active, created_at)
+                 VALUES ($1, $2, NULL, $3, 'Root', 'root', '770101001', '45382000', TRUE, 1000)",
+            )
+            .bind(dir_root.as_str())
+            .bind(org_a.as_str())
+            .bind(&root_path)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            sqlx::query(
+                "INSERT INTO public.ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, kpp, oktmo, is_active, created_at)
+                 VALUES ($1, $2, $3, $4, 'Child', 'child', '770101002', '45382000001', TRUE, 1000)",
+            )
+            .bind(dir_child.as_str())
+            .bind(org_a.as_str())
+            .bind(dir_root.as_str())
+            .bind(&child_path)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            tx.commit().await.map_err(|e| e.to_string())?;
+        }
+
+        // Cross-org parentage under Org B MUST fail
+        {
+            let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
+            set_pg_org_gucs(&mut tx, ten_id.as_str(), org_b.as_str(), actor_id).await?;
+            let cross = sqlx::query(
+                "INSERT INTO public.ref_direction (id, org_id, parent_id, hierarchy_path, name, name_sort_key, is_active, created_at)
+                 VALUES ($1, $2, $3, '/bad/', 'Cross', 'cross', TRUE, 1000)",
+            )
+            .bind(dir_b_child.as_str())
+            .bind(org_b.as_str())
+            .bind(dir_root.as_str())
+            .execute(&mut *tx)
+            .await;
+            assert!(cross.is_err(), "PG 19 must reject cross-org parent_id");
+            tx.rollback().await.map_err(|e| e.to_string())?;
+        }
+
+        // Path update & ON DELETE RESTRICT under Org A
+        {
+            let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
+            set_pg_org_gucs(&mut tx, ten_id.as_str(), org_a.as_str(), actor_id).await?;
+            let updated_path = format!("/{}/{}/", org_a.as_str(), dir_child.as_str());
+            sqlx::query("UPDATE public.ref_direction SET parent_id = NULL, hierarchy_path = $1 WHERE id = $2")
+                .bind(&updated_path)
+                .bind(dir_child.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            sqlx::query(
+                "UPDATE public.ref_direction SET parent_id = $1, hierarchy_path = $2 WHERE id = $3",
+            )
+            .bind(dir_root.as_str())
+            .bind(&child_path)
+            .bind(dir_child.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            tx.commit().await.map_err(|e| e.to_string())?;
+        }
+
+        {
+            let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
+            set_pg_org_gucs(&mut tx, ten_id.as_str(), org_a.as_str(), actor_id).await?;
+            let del_parent = sqlx::query("DELETE FROM public.ref_direction WHERE id = $1")
+                .bind(dir_root.as_str())
+                .execute(&mut *tx)
+                .await;
+            assert!(
+                del_parent.is_err(),
+                "PG 19 ON DELETE RESTRICT must block parent deletion"
+            );
+            tx.rollback().await.map_err(|e| e.to_string())?;
+        }
+
+        {
+            let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
+            set_pg_org_gucs(&mut tx, ten_id.as_str(), org_a.as_str(), actor_id).await?;
+            sqlx::query("DELETE FROM public.ref_direction WHERE id = $1")
+                .bind(dir_child.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            sqlx::query("DELETE FROM public.ref_direction WHERE id = $1")
+                .bind(dir_root.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            tx.commit().await.map_err(|e| e.to_string())?;
+        }
+
+        // Temporal identity + merge alias lookup in PG 19
+        {
+            let mut tx = rt_pool.begin().await.map_err(|e| e.to_string())?;
+            set_pg_org_gucs(&mut tx, ten_id.as_str(), org_a.as_str(), actor_id).await?;
+            sqlx::query(
+                "INSERT INTO public.ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
+                 VALUES ($1, $2, 'FLEXCRM', 'counterparty', 'crm-uuid-old', $3, 100, 200, $4, 100)",
+            )
+            .bind(link_old_id.as_str())
+            .bind(org_a.as_str())
+            .bind(pty_canonical.as_str())
+            .bind(link_new_id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            sqlx::query(
+                "INSERT INTO public.ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
+                 VALUES ($1, $2, 'FLEXCRM', 'counterparty', 'crm-uuid-new', $3, 200, NULL, NULL, 200)",
+            )
+            .bind(link_new_id.as_str())
+            .bind(org_a.as_str())
+            .bind(pty_canonical.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            sqlx::query(
+                "INSERT INTO public.ext_identity_alias (id, org_id, external_system, entity_kind, alias_external_id, canonical_link_id, canonical_internal_ulid, merged_at, created_at)
+                 VALUES ($1, $2, 'FLEXCRM', 'counterparty', 'crm-uuid-old', $3, $4, 200, 200)",
+            )
+            .bind(alias_id.as_str())
+            .bind(org_a.as_str())
+            .bind(link_new_id.as_str())
+            .bind(pty_canonical.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            let row = sqlx::query(
+                "SELECT COALESCE(
+                    (SELECT internal_ulid FROM public.ext_identity_link
+                     WHERE org_id = $1 AND external_system = 'FLEXCRM' AND entity_kind = 'counterparty'
+                       AND external_id = 'crm-uuid-old' AND valid_from <= $2 AND (valid_to IS NULL OR $2 < valid_to)),
+                    (SELECT canonical_internal_ulid FROM public.ext_identity_alias
+                     WHERE org_id = $1 AND external_system = 'FLEXCRM' AND entity_kind = 'counterparty'
+                       AND alias_external_id = 'crm-uuid-old' AND $2 >= merged_at)
+                 ) AS resolved",
+            )
+            .bind(org_a.as_str())
+            .bind(250i64)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            let resolved_pg: String = row.get("resolved");
+            assert_eq!(resolved_pg, pty_canonical.as_str());
+            tx.commit().await.map_err(|e| e.to_string())?;
+        }
+    }
+
+    Ok(())
+}

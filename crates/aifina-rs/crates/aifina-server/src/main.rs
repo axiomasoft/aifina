@@ -7,7 +7,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use aifina_api::{ApiConfig, ApiState, build_canonical_openapi_jcs, build_router};
+use aifina_api::{ApiConfig, ApiState, PgServerConfig, build_canonical_openapi_jcs, build_router};
 use aifina_server::shutdown::{GracefulShutdown, wait_for_os_shutdown_signal};
 use aifina_wasm_host::{DeploymentProfile, OS_WORKER_STACK_BYTES, WasmHostRuntime};
 use tokio::net::TcpListener;
@@ -52,7 +52,8 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         enable_migrations: false,
         ..ApiConfig::default()
     };
-    let state = Arc::new(ApiState::new(config, ws_shutdown));
+    let pg_config = PgServerConfig::from_env()?;
+    let state = Arc::new(ApiState::new_production_pg(config, pg_config, ws_shutdown).await?);
     let app = build_router(Arc::clone(&state));
 
     let listener = TcpListener::bind(bind_addr).await?;

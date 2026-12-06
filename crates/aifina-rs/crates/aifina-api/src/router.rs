@@ -13,6 +13,10 @@ use aifina_ports::{
     CustodyHoldReceipt, CustodyIntegrityVerdict, CustodyPutReceipt, EntitlementMode,
     FileCustodyPort, HumanActorProof, QueryPage, QueryRequest, SemanticQuery,
 };
+use aifina_store_pg::{
+    DataPlanePoolFactory, PerOrgTokenBucket, PgCommandBus, PgSemanticQuery, PlacementRouter,
+    PoolFactoryConfig, PoolProfile,
+};
 use arc_swap::ArcSwap;
 use axum::Router;
 use axum::body::Body;
@@ -79,6 +83,59 @@ pub struct ApiConfig {
     pub ws_ring_capacity: usize,
 }
 
+/// Fail-closed PostgreSQL runtime configuration for production [`ApiState::new_production_pg`].
+#[derive(Debug, Clone)]
+pub struct PgServerConfig {
+    /// Control Plane PostgreSQL 19 DSN (`aifina_cp_runtime`).
+    pub cp_dsn: String,
+    /// Optional pre-warmed Data Plane pod ID.
+    pub default_pod_id: Option<String>,
+    /// Optional pre-warmed Data Plane RW Odyssey DSN (`aifina_runtime`).
+    pub default_pod_rw_dsn: Option<String>,
+    /// Optional pre-warmed Data Plane RO Odyssey/standby DSN (`aifina_runtime`).
+    pub default_pod_ro_dsn: Option<String>,
+}
+
+impl PgServerConfig {
+    /// Loads mandatory PostgreSQL runtime configuration from environment variables,
+    /// failing closed when `AIFINA_CP_PG_DSN` is missing or empty.
+    pub fn from_env() -> Result<Self, ProblemDetails> {
+        if let Ok(mig) = std::env::var("AIFINA_ENABLE_MIGRATIONS")
+            && (mig.eq_ignore_ascii_case("true") || mig == "1")
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.infra.migrations_forbidden",
+                "AIFINA_ENABLE_MIGRATIONS must never be enabled on HTTP server nodes",
+            ));
+        }
+        let cp_dsn = std::env::var("AIFINA_CP_PG_DSN")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "missing mandatory AIFINA_CP_PG_DSN for production server startup",
+                )
+                .with_status(503)
+            })?;
+
+        let opt_var = |k: &str| {
+            std::env::var(k)
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        };
+
+        Ok(Self {
+            cp_dsn,
+            default_pod_id: opt_var("AIFINA_DP_POD_ID"),
+            default_pod_rw_dsn: opt_var("AIFINA_DP_RW_DSN"),
+            default_pod_ro_dsn: opt_var("AIFINA_DP_RO_DSN"),
+        })
+    }
+}
+
 impl Default for ApiConfig {
     fn default() -> Self {
         Self {
@@ -121,6 +178,10 @@ pub struct ApiState {
     pub semantic_query: Arc<dyn SemanticQuery>,
     /// Content-addressed [`FileCustodyPort`] for `streaming_artifact` exports.
     pub custody: Arc<dyn FileCustodyPort>,
+    /// Control-plane backed [`PlacementRouter`] (`L1` cache + `55000` reload + `WAIT FOR LSN`).
+    pub placement_router: Option<Arc<PlacementRouter>>,
+    /// Non-overridable Shared-Pod [`PerOrgTokenBucket`] (`<= 4` concurrent OLTP tx / org).
+    pub admission_control: Arc<PerOrgTokenBucket>,
     bearer_sessions: Mutex<HashMap<String, BearerSession>>,
     human_actor_proofs: Mutex<HashMap<String, HumanActorProof>>,
     entitlement_modes: Mutex<HashMap<String, EntitlementMode>>,
@@ -154,6 +215,8 @@ impl ApiState {
             command_bus: Arc::new(DefaultInMemoryCommandBus),
             semantic_query: Arc::new(DefaultInMemorySemanticQuery),
             custody: Arc::new(InMemoryFileCustody::default()),
+            placement_router: None,
+            admission_control: Arc::new(PerOrgTokenBucket::new()),
             bearer_sessions: Mutex::new(HashMap::new()),
             human_actor_proofs: Mutex::new(HashMap::new()),
             entitlement_modes: Mutex::new(HashMap::new()),
@@ -163,6 +226,94 @@ impl ApiState {
             committed_business_writes: AtomicU64::new(0),
             simulated_handler_delay_ms: AtomicU64::new(0),
         }
+    }
+
+    /// Production fail-closed server constructor wiring PostgreSQL Control Plane,
+    /// [`PlacementRouter`], [`PerOrgTokenBucket`] admission control, [`PgCommandBus`], and
+    /// [`PgSemanticQuery`]. Fails closed on invalid config, migration flags, or PG init errors.
+    pub async fn new_production_pg(
+        config: ApiConfig,
+        pg_config: PgServerConfig,
+        shutdown_token: CancellationToken,
+    ) -> Result<Self, ProblemDetails> {
+        if config.enable_migrations {
+            return Err(ProblemDetails::from_code(
+                "aifina.infra.migrations_forbidden",
+                "HTTP server runtime cannot start with migrations enabled",
+            ));
+        }
+
+        let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+            dsn: pg_config.cp_dsn,
+            profile: PoolProfile::ControlPlaneRuntime,
+            max_connections: 16,
+            acquire_timeout_ms: 2_000,
+            enable_migrations: false,
+        })
+        .await
+        .map_err(|e| e.to_problem_details())?;
+
+        let router = Arc::new(PlacementRouter::with_control_plane(cp_pool));
+        if let (Some(pod_id), Some(rw_dsn)) =
+            (pg_config.default_pod_id, pg_config.default_pod_rw_dsn)
+        {
+            let ro_dsn = pg_config
+                .default_pod_ro_dsn
+                .unwrap_or_else(|| rw_dsn.clone());
+            let rw_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+                dsn: rw_dsn,
+                profile: PoolProfile::HttpOltp,
+                max_connections: 48,
+                acquire_timeout_ms: 2_000,
+                enable_migrations: false,
+            })
+            .await
+            .map_err(|e| e.to_problem_details())?;
+            let ro_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+                dsn: ro_dsn,
+                profile: PoolProfile::ReadOnlyStandby,
+                max_connections: 32,
+                acquire_timeout_ms: 1_500,
+                enable_migrations: false,
+            })
+            .await
+            .map_err(|e| e.to_problem_details())?;
+            router.register_pod_pools(pod_id, rw_pool, ro_pool);
+        }
+
+        let admission = Arc::new(PerOrgTokenBucket::new());
+        let command_bus: Arc<dyn CommandBus> =
+            Arc::new(PgCommandBus::new_pre_admitted(Arc::clone(&router)));
+        let semantic_query: Arc<dyn SemanticQuery> =
+            Arc::new(PgSemanticQuery::new(Arc::clone(&router)));
+
+        Ok(Self::with_pg_components(
+            config,
+            router,
+            admission,
+            command_bus,
+            semantic_query,
+            shutdown_token,
+        ))
+    }
+
+    /// Constructs an [`ApiState`] wired with explicit [`PlacementRouter`],
+    /// [`PerOrgTokenBucket`], [`CommandBus`], and [`SemanticQuery`] components.
+    #[must_use]
+    pub fn with_pg_components(
+        config: ApiConfig,
+        placement_router: Arc<PlacementRouter>,
+        admission_control: Arc<PerOrgTokenBucket>,
+        command_bus: Arc<dyn CommandBus>,
+        semantic_query: Arc<dyn SemanticQuery>,
+        shutdown_token: CancellationToken,
+    ) -> Self {
+        let mut state = Self::new(config, shutdown_token);
+        state.placement_router = Some(placement_router);
+        state.admission_control = admission_control;
+        state.command_bus = command_bus;
+        state.semantic_query = semantic_query;
+        state
     }
 
     /// Registers an authenticated OAuth 2.1 Bearer token session.
@@ -438,16 +589,34 @@ async fn handle_ws_intents(
 
 async fn handle_org_current(
     State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
     Extension(pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
+    let min_wal_lsn = headers
+        .get("X-Min-Wal-Lsn")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let filters = match min_wal_lsn {
+        Some(lsn) => json!({ "minWalLsn": lsn }),
+        None => json!({}),
+    };
     let query = QueryRequest {
         view_key: "org.current".to_owned(),
-        filters: json!({}),
+        filters,
         cursor: None,
         limit: 1,
     };
     match state.semantic_query.execute(&pctx.tenant_ctx, query).await {
         Ok(page) => {
+            let mut extra_headers: Vec<(&'static str, String)> = Vec::new();
+            if let Some(route) = page.data.get("readRoute").and_then(Value::as_str) {
+                extra_headers.push(("X-Read-Route", route.to_owned()));
+            }
+            if let Some(lsn) = page.data.get("walLsn").and_then(Value::as_str) {
+                extra_headers.push(("X-Wal-Lsn", lsn.to_owned()));
+            }
             let env = SuccessEnvelope {
                 data: page.data,
                 meta: ResponseMeta {
@@ -458,7 +627,7 @@ async fn handle_org_current(
                     next_cursor: page.next_cursor,
                 },
             };
-            jcs_json_response(StatusCode::OK, &env, &[])
+            jcs_json_response(StatusCode::OK, &env, &extra_headers)
         }
         Err(prob) => jcs_problem_response(&prob),
     }
@@ -803,11 +972,35 @@ where
         payload: pctx.parsed_body.clone(),
     };
     let dispatch_res = state.command_bus.dispatch(&pctx.tenant_ctx, cmd_env).await;
-    if let Err(prob) = dispatch_res {
-        return jcs_problem_response(&prob);
-    }
+    let receipt = match dispatch_res {
+        Ok(r) => r,
+        Err(prob) => return jcs_problem_response(&prob),
+    };
 
-    let data = build_data(&pctx.parsed_body);
+    let mut data = build_data(&pctx.parsed_body);
+    let mut wal_lsn_header: Option<String> = receipt
+        .data
+        .get("walLsn")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            state
+                .placement_router
+                .as_ref()
+                .and_then(|r| r.latest_post_commit_lsn(pctx.tenant_ctx.org_id.as_str()))
+        });
+    if let (Value::Object(map), Some(lsn)) = (&mut data, &wal_lsn_header) {
+        map.insert("walLsn".to_owned(), Value::String(lsn.clone()));
+    } else if wal_lsn_header.is_none()
+        && let Some(lsn) = receipt.data.get("walLsn").and_then(Value::as_str)
+    {
+        wal_lsn_header = Some(lsn.to_owned());
+    }
+    let extra_headers: Vec<(&'static str, String)> = wal_lsn_header
+        .into_iter()
+        .map(|lsn| ("X-Wal-Lsn", lsn))
+        .collect();
+
     let commit_res = state.idempotency.commit_cas(
         pctx.tenant_ctx.org_id.as_str(),
         &claim.command_key,
@@ -836,7 +1029,7 @@ where
                     next_cursor: None,
                 },
             };
-            jcs_json_response(success_status, &env, &[])
+            jcs_json_response(success_status, &env, &extra_headers)
         }
         Err(prob) => jcs_problem_response(&prob),
     }
