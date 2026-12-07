@@ -1,0 +1,306 @@
+//! Control Plane (`aifina_cp`) `.axlic` application, tamper recording, and CP -> Pod outbox sync.
+
+use aifina_core::{OrgId, ProblemDetails, ProblemViolation, TenantCtx};
+use aifina_licensing::{
+    OrgQuotaCandidate, PlaneAState, VerifiedAxlicEnvelope, extract_period_ym_from_epoch_secs,
+    parse_iso_utc_epoch_secs, select_active_orgs_under_quota,
+};
+use serde_json::Value;
+use sqlx::{PgPool, Row};
+
+use super::PgEntitlementStore;
+use crate::tenant_tx::{TenantPrologueCtx, TenantTx, TenantTxPrologue, map_sqlx_error};
+
+/// Outcome of applying an `.axlic` envelope on the Control Plane (`aifina_cp`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CpApplyEnvelopeOutcome {
+    /// Sequence advanced and outbox queued for pod delivery.
+    AcceptedAdvance {
+        /// Accepted sequence.
+        envelope_seq: i64,
+    },
+    /// Exact sequence and payload hash matched stored row.
+    IdempotentNoop {
+        /// Stored sequence.
+        envelope_seq: i64,
+    },
+    /// Lower sequence rejected (`409 aifina.license.stale_envelope_seq`).
+    StaleRejected {
+        /// Persisted high-water sequence.
+        stored_seq: i64,
+        /// Rejected stale sequence.
+        incoming_seq: i64,
+    },
+    /// Conflicting payload at identical sequence -> `ENVELOPE_CONFLICT_QUARANTINE`.
+    ConflictQuarantine {
+        /// Sequence where conflict occurred.
+        stored_seq: i64,
+    },
+}
+
+/// Applies verified `.axlic` envelope onto `aifina_cp` (`cp_apply_entitlement_envelope`).
+pub async fn apply_envelope_to_cp(
+    cp_pool: &PgPool,
+    verified: &VerifiedAxlicEnvelope,
+    plane_a_state: PlaneAState,
+    clock_hwm_epoch: i64,
+    now_secs: i64,
+) -> Result<CpApplyEnvelopeOutcome, ProblemDetails> {
+    let p = &verified.envelope.payload;
+    let scope_key =
+        PgEntitlementStore::scope_key_for(&p.account_id, p.plane_a_instance.instance_id.as_deref());
+    let slot_pt_jcs = aifina_core::canonicalize_jcs_string(
+        &serde_json::to_value(
+            p.plane_c_tariffler
+                .slot_paid_through
+                .as_ref()
+                .unwrap_or(&Default::default()),
+        )
+        .unwrap_or_else(|_| Value::Object(Default::default())),
+    )
+    .unwrap_or_else(|_| "{}".to_owned());
+    let slots_json = serde_json::to_string(&p.plane_c_tariffler.active_slots)
+        .unwrap_or_else(|_| "[\"app:accounting\"]".to_owned());
+    let expires_at_epoch = p
+        .plane_a_instance
+        .expires_at
+        .as_deref()
+        .map(parse_iso_utc_epoch_secs)
+        .transpose()?;
+    let grace_until_epoch = expires_at_epoch
+        .map(|e| e.saturating_add(i64::from(p.plane_a_instance.grace_days).saturating_mul(86_400)));
+    let max_active_orgs = i32::try_from(p.plane_c_tariffler.quotas.max_active_orgs).unwrap_or(1);
+    let max_seats = i32::try_from(p.plane_c_tariffler.quotas.max_concurrent_seats).unwrap_or(1);
+    let monthly_credits = p
+        .plane_c_tariffler
+        .quotas
+        .monthly_ai_credits_minor
+        .parse::<i64>()
+        .unwrap_or(0);
+    let contour_str = serde_json::to_value(p.plane_a_instance.contour)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "smb_team".to_owned());
+    let grace_days = i32::try_from(p.plane_a_instance.grace_days).unwrap_or(14);
+    let warn_days = i32::try_from(p.plane_a_instance.warn_before_days).unwrap_or(14);
+    let period_ym = extract_period_ym_from_epoch_secs(now_secs);
+
+    let row = sqlx::query(
+        r#"
+        SELECT outcome, stored_seq, stored_sha256, plane_a_state
+        FROM aifina_cp.cp_apply_entitlement_envelope(
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb,
+            $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26
+        )
+        "#,
+    )
+    .bind(&p.account_id)
+    .bind(&scope_key)
+    .bind(p.plane_a_instance.instance_id.as_deref())
+    .bind(&contour_str)
+    .bind(&p.envelope_id)
+    .bind(&verified.envelope.key_id)
+    .bind(p.envelope_seq)
+    .bind(&verified.payload_sha256_hex)
+    .bind(&verified.envelope_jcs)
+    .bind(&verified.envelope.signature_ed25519)
+    .bind(plane_a_state.as_sql_str())
+    .bind(p.plane_a_instance.paid_through_period.as_deref())
+    .bind(&slot_pt_jcs)
+    .bind(&p.plane_b_regcontent.updates_until)
+    .bind(&slots_json)
+    .bind(p.plane_c_tariffler.tariffler_policy_epoch)
+    .bind(max_active_orgs)
+    .bind(max_seats)
+    .bind(monthly_credits)
+    .bind(expires_at_epoch)
+    .bind(grace_until_epoch)
+    .bind(grace_days)
+    .bind(warn_days)
+    .bind(p.plane_a_instance.monotonic_clock_anchor_epoch_sec)
+    .bind(clock_hwm_epoch)
+    .bind(&period_ym)
+    .fetch_one(cp_pool)
+    .await
+    .map_err(|e| map_sqlx_error(e, &p.account_id).to_problem_details())?;
+
+    let outcome: String = row.get("outcome");
+    let stored_seq: i64 = row.get("stored_seq");
+    match outcome.as_str() {
+        "ACCEPTED_ADVANCE" => Ok(CpApplyEnvelopeOutcome::AcceptedAdvance {
+            envelope_seq: p.envelope_seq,
+        }),
+        "IDEMPOTENT_NOOP" => Ok(CpApplyEnvelopeOutcome::IdempotentNoop {
+            envelope_seq: stored_seq,
+        }),
+        "STALE_ENVELOPE_SEQ" => Err(ProblemDetails::from_code(
+            "aifina.license.stale_envelope_seq",
+            format!(
+                "STALE_ENVELOPE_SEQ: incoming envelopeSeq {} < stored {}",
+                p.envelope_seq, stored_seq
+            ),
+        )
+        .with_status(409)
+        .with_violations(vec![ProblemViolation {
+            field: "envelopeSeq".to_owned(),
+            code: "STALE_ENVELOPE_SEQ".to_owned(),
+            message: format!("Expected envelopeSeq > {stored_seq}"),
+        }])),
+        _ => Ok(CpApplyEnvelopeOutcome::ConflictQuarantine { stored_seq }),
+    }
+}
+
+/// Records `TAMPER_FAIL_CLOSED` on the Control Plane scope/account (`cp_record_entitlement_tamper`).
+pub async fn record_cp_tamper(
+    cp_pool: &PgPool,
+    account_id: &str,
+    scope_key: &str,
+    clock_hwm_epoch: i64,
+    reason: &str,
+) -> Result<(), ProblemDetails> {
+    sqlx::query("SELECT aifina_cp.cp_record_entitlement_tamper($1, $2, $3, $4)")
+        .bind(account_id)
+        .bind(scope_key)
+        .bind(clock_hwm_epoch)
+        .bind(reason)
+        .execute(cp_pool)
+        .await
+        .map_err(|e| map_sqlx_error(e, account_id).to_problem_details())?;
+    Ok(())
+}
+
+/// Pulls pending `cp_entitlement_outbox` deliveries for `pod_id`, verifies signature & schema,
+/// applies atomically to the pod's `lic_state` + `lic_scope_state` + `lic_clock_anchor`,
+/// and marks delivered on CP (repeatable idempotent delivery across pod restarts).
+pub async fn sync_cp_outbox_to_pod(
+    store: &PgEntitlementStore,
+    pod_id: &str,
+    pod_rw_pool: &PgPool,
+    now_secs: i64,
+) -> Result<usize, ProblemDetails> {
+    let Some(cp_pool) = store.cp_pool.as_ref() else {
+        return Ok(0);
+    };
+    let rows = sqlx::query(
+        r#"
+        SELECT outbox_id, envelope_jcs
+        FROM aifina_cp.cp_entitlement_outbox
+        WHERE target_pod_id = $1 AND status = 'PENDING'
+        ORDER BY outbox_id ASC
+        LIMIT 100
+        "#,
+    )
+    .bind(pod_id)
+    .fetch_all(cp_pool)
+    .await
+    .map_err(|e| map_sqlx_error(e, pod_id).to_problem_details())?;
+
+    let mut applied = 0usize;
+    for r in rows {
+        let outbox_id: i64 = r.get("outbox_id");
+        let envelope_jcs: String = r.get("envelope_jcs");
+        let verified = aifina_licensing::parse_and_verify_axlic(
+            &envelope_jcs,
+            &store.config.verifying_keys,
+            Some(&store.schema_validator),
+        )?;
+        super::state_apply::apply_verified_envelope_to_pod_pool(
+            store,
+            pod_rw_pool,
+            &verified,
+            now_secs,
+        )
+        .await?;
+        sqlx::query("SELECT aifina_cp.cp_mark_entitlement_outbox_delivered($1)")
+            .bind(outbox_id)
+            .execute(cp_pool)
+            .await
+            .map_err(|e| map_sqlx_error(e, pod_id).to_problem_details())?;
+        applied += 1;
+    }
+    Ok(applied)
+}
+
+/// Synchronizes `maxActiveOrgs` quota ranking across account orgs protecting any org with an open `close_run`.
+pub async fn sync_account_org_quotas_cp_and_pod(
+    cp_pool: &PgPool,
+    pod_rw_pool: &PgPool,
+    ctx: &TenantCtx,
+    placement_epoch: i64,
+    account_id: &str,
+    max_active_orgs: u32,
+    now_secs: i64,
+) -> Result<(), ProblemDetails> {
+    let rows = sqlx::query(
+        r#"
+        SELECT org_id, quota_rank, EXTRACT(EPOCH FROM updated_at)::BIGINT AS updated_epoch
+        FROM aifina_cp.cp_tenant_placement
+        WHERE tenant_account_id = $1
+        ORDER BY quota_rank ASC, org_id ASC
+        "#,
+    )
+    .bind(account_id)
+    .fetch_all(cp_pool)
+    .await
+    .map_err(|e| map_sqlx_error(e, account_id).to_problem_details())?;
+
+    let mut candidates = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let oid: String = r.get("org_id");
+        let qr: i32 = r.get("quota_rank");
+        let updated_epoch: i64 = r.get("updated_epoch");
+        let mut has_open = false;
+        if let Ok(parsed_oid) = OrgId::parse(&oid) {
+            let mut oid_ctx = ctx.clone();
+            oid_ctx.org_id = parsed_oid;
+            if let Ok(prologue) =
+                TenantPrologueCtx::from_verified_tenant_ctx(&oid_ctx, placement_epoch, false)
+                && let Ok(mut rtx) =
+                    TenantTx::begin(pod_rw_pool, TenantTxPrologue::read(prologue)).await
+            {
+                has_open = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM public.lic_close_run_admission WHERE org_id = $1 AND status = 'OPEN')",
+                )
+                .bind(&oid)
+                .fetch_one(rtx.conn())
+                .await
+                .unwrap_or(false);
+                let _ = rtx.rollback().await;
+            }
+        }
+        candidates.push(OrgQuotaCandidate {
+            org_id: oid,
+            quota_rank: qr,
+            created_at_secs: updated_epoch,
+            has_open_close_run: has_open,
+        });
+    }
+
+    let (_, demoted) = select_active_orgs_under_quota(&candidates, max_active_orgs);
+    let my_demoted = demoted.iter().any(|d| d == ctx.org_id.as_str());
+    let my_rank = candidates
+        .iter()
+        .find(|c| c.org_id == ctx.org_id.as_str())
+        .map_or(100, |c| c.quota_rank);
+    let prologue = TenantPrologueCtx::from_verified_tenant_ctx(ctx, placement_epoch, false)
+        .map_err(|e| e.to_problem_details())?;
+    let mut tx = TenantTx::begin(pod_rw_pool, TenantTxPrologue::write(prologue))
+        .await
+        .map_err(|e| e.to_problem_details())?;
+    let bind_id =
+        PgEntitlementStore::deterministic_ulid("lic", &format!("bind:{}", ctx.org_id.as_str()));
+    let scope_key = PgEntitlementStore::scope_key_for(account_id, None);
+    sqlx::query("SELECT axioma.lic_bind_org_scope($1, $2, $3, $4, $5, $6, $7)")
+        .bind(&bind_id)
+        .bind(ctx.org_id.as_str())
+        .bind(&scope_key)
+        .bind(account_id)
+        .bind(my_rank)
+        .bind(my_demoted)
+        .bind(now_secs)
+        .execute(tx.conn())
+        .await
+        .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()).to_problem_details())?;
+    tx.commit().await.map_err(|e| e.to_problem_details())?;
+    Ok(())
+}

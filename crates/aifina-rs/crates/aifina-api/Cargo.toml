@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 aifina-core = { workspace = true }
+aifina-licensing = { workspace = true }
 aifina-ports = { workspace = true }
 aifina-authz = { workspace = true }
 aifina-org = { workspace = true }

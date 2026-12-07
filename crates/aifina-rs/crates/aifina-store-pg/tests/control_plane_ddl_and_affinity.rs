@@ -463,7 +463,7 @@ async fn cp_11_tables_and_epoch_checks() -> Result<(), String> {
     let pg = shared_pg19()?;
     let su = bootstrap_pg19(&pg).await?;
 
-    // 1. Exactly 11 physical tables in aifina_cp, all owned by aifina_cp_owner
+    // 1. Exactly 15 physical tables in aifina_cp (11 baseline + 4 P2.6 licensing/credit tables), all owned by aifina_cp_owner
     let cp_tables: Vec<(String, String)> = sqlx::query_as(
         "SELECT t.table_name::text, pt.tableowner::text
          FROM information_schema.tables t
@@ -477,11 +477,15 @@ async fn cp_11_tables_and_epoch_checks() -> Result<(), String> {
 
     assert_eq!(
         cp_tables.len(),
-        11,
-        "aifina_cp must have exactly 11 base tables: {cp_tables:?}"
+        15,
+        "aifina_cp must have exactly 15 base tables (11 baseline + 4 P2.6): {cp_tables:?}"
     );
     let expected_names: BTreeSet<&str> = [
+        "cp_account_ai_credit_budget",
+        "cp_account_ai_credit_reservation",
         "cp_account_entitlement",
+        "cp_entitlement_instance_seq",
+        "cp_entitlement_outbox",
         "cp_mode_migration_job",
         "cp_partner_client_grant",
         "cp_partner_client_radar",

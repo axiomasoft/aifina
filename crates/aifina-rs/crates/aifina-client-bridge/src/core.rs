@@ -517,6 +517,7 @@ pub(crate) struct SqliteLocalCommandBus {
     host: Arc<SqliteLifecycleHost>,
     authority: Arc<RwLock<LocalAuthorityAnchor>>,
     authority_signing_key: Option<SigningKey>,
+    entitlement_store: Option<Arc<aifina_store_sqlite::licensing::SqliteEntitlementStore>>,
 }
 
 impl SqliteLocalCommandBus {
@@ -524,13 +525,104 @@ impl SqliteLocalCommandBus {
         host: Arc<SqliteLifecycleHost>,
         authority: Arc<RwLock<LocalAuthorityAnchor>>,
         authority_signing_key: Option<SigningKey>,
+        entitlement_store: Option<Arc<aifina_store_sqlite::licensing::SqliteEntitlementStore>>,
     ) -> Self {
         Self {
             host,
             authority,
             authority_signing_key,
+            entitlement_store,
         }
     }
+}
+
+fn load_sqlite_entitlement_store(
+    app_data_dir: &Path,
+) -> Result<Option<Arc<aifina_store_sqlite::licensing::SqliteEntitlementStore>>, ProblemDetailsDto>
+{
+    let keys_path = app_data_dir.join("axlic-verifying-keys.json");
+    let raw_keys = if keys_path.exists() {
+        Some(std::fs::read_to_string(&keys_path).map_err(|e| {
+            ProblemDetailsDto::from_parts(
+                503,
+                "urn:aifina:problem:infra:upstream_unavailable",
+                "aifina.infra.upstream_unavailable",
+                "Licensing Key Ring Read Failed",
+                format!("failed to read {}: {e}", keys_path.display()),
+                None,
+            )
+        })?)
+    } else if let Ok(p) = std::env::var("AIFINA_AXLIC_VERIFYING_KEYS_PATH") {
+        Some(std::fs::read_to_string(&p).map_err(|e| {
+            ProblemDetailsDto::from_parts(
+                503,
+                "urn:aifina:problem:infra:upstream_unavailable",
+                "aifina.infra.upstream_unavailable",
+                "Licensing Key Ring Read Failed",
+                format!("failed to read `{p}`: {e}"),
+                None,
+            )
+        })?)
+    } else {
+        std::env::var("AIFINA_AXLIC_VERIFYING_KEYS_JSON").ok()
+    };
+
+    let Some(keys_json) = raw_keys else {
+        return Ok(None);
+    };
+    let ring =
+        aifina_licensing::TrustedKeyRing::from_json_str(&keys_json).map_err(problem_from_core)?;
+    let local_instance_id = std::env::var("AIFINA_INSTANCE_ID").ok();
+    let store = aifina_store_sqlite::licensing::SqliteEntitlementStore::try_new(
+        aifina_store_sqlite::licensing::SqliteLicensingConfig {
+            verifying_keys: ring,
+            custom_schema_json: None,
+            local_instance_id,
+            local_hw_traits: None,
+        },
+    )
+    .map_err(problem_from_core)?;
+    Ok(Some(Arc::new(store)))
+}
+
+fn extract_axlic_raw_json(payload: &serde_json::Value) -> Result<String, ProblemDetails> {
+    if let Some(s) = payload.get("rawAxlicJson").and_then(|v| v.as_str()) {
+        return Ok(s.to_owned());
+    }
+    if let Some(env_val) = payload.get("envelope") {
+        if let Some(s) = env_val.as_str() {
+            return Ok(s.to_owned());
+        }
+        return canonicalize_jcs_string(env_val).map_err(|e| {
+            ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                format!("invalid envelope JSON: {e}"),
+            )
+        });
+    }
+    if payload.get("envelopeVersion").is_some() {
+        return canonicalize_jcs_string(payload).map_err(|e| {
+            ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                format!("invalid envelope JSON: {e}"),
+            )
+        });
+    }
+    Err(ProblemDetails::from_code(
+        "aifina.validation.invalid_payload",
+        "missing `envelope` or `rawAxlicJson` for lic.envelope.override",
+    ))
+}
+
+fn extract_period_hint_sqlite(payload: &serde_json::Value) -> Option<String> {
+    for key in ["periodYm", "targetPeriodYm", "docPeriod", "period"] {
+        if let Some(s) = payload.get(key).and_then(|v| v.as_str())
+            && aifina_licensing::parse_period_ym(s).is_ok()
+        {
+            return Some(s.trim().to_owned());
+        }
+    }
+    None
 }
 
 impl CommandBus for SqliteLocalCommandBus {
@@ -761,7 +853,100 @@ impl CommandBus for SqliteLocalCommandBus {
                 });
             }
 
-            // 5. New command: stage receipt & monotonic `_aifina_authority_state.effect_seq` inside tx.
+            // 5. Licensing & Command admission BEFORE staging receipt/seal mutations.
+            let now_secs = now_ms / 1000;
+            let op_class = aifina_licensing::classify_command_operation(&cmd.command_key);
+            if cmd.command_key == "lic.envelope.override" {
+                let Some(ref store) = self.entitlement_store else {
+                    drop(tx);
+                    return Err(ProblemDetails::from_code(
+                        "aifina.infra.upstream_unavailable",
+                        "missing .axlic verifying keys (axlic-verifying-keys.json)",
+                    )
+                    .with_status(503));
+                };
+                let raw_json = match extract_axlic_raw_json(user_payload) {
+                    Ok(s) => s,
+                    Err(p) => {
+                        drop(tx);
+                        return Err(p);
+                    }
+                };
+                let conn_res = tx.conn().map_err(|e| {
+                    ProblemDetails::from_code("aifina.infra.sqlite_write_failed", e.to_string())
+                        .with_status(500)
+                });
+                let conn = match conn_res {
+                    Ok(c) => c,
+                    Err(p) => {
+                        drop(tx);
+                        return Err(p);
+                    }
+                };
+                if let Err(p) = store.activate_axlic_on_conn(conn, ctx, &raw_json, now_secs) {
+                    drop(tx);
+                    return Err(p);
+                }
+            } else if !matches!(
+                op_class,
+                aifina_licensing::OperationLicenseClass::EntitlementDiagnostics
+                    | aifina_licensing::OperationLicenseClass::ReadOrExport
+                    | aifina_licensing::OperationLicenseClass::ControlPlaneNonCommercial
+            ) {
+                let Some(ref store) = self.entitlement_store else {
+                    drop(tx);
+                    return Err(ProblemDetails::from_code(
+                        "aifina.infra.upstream_unavailable",
+                        "missing .axlic verifying keys (axlic-verifying-keys.json); fail-closed",
+                    )
+                    .with_status(503));
+                };
+                let period_hint = extract_period_hint_sqlite(user_payload);
+                let lic_check = {
+                    let conn_res = tx.conn().map_err(|e| {
+                        ProblemDetails::from_code("aifina.infra.sqlite_write_failed", e.to_string())
+                            .with_status(500)
+                    });
+                    match conn_res {
+                        Ok(conn) => store.enforce_command_on_conn(
+                            conn,
+                            &org_id_str,
+                            &cmd.command_key,
+                            period_hint.as_deref(),
+                            now_secs,
+                        ),
+                        Err(p) => Err(
+                            aifina_store_sqlite::licensing::state::SqliteLicenseReject::Problem(p),
+                        ),
+                    }
+                };
+                if let Err(rej) = lic_check {
+                    drop(tx);
+                    match rej {
+                        aifina_store_sqlite::licensing::state::SqliteLicenseReject::Tamper {
+                            scope_key,
+                            hwm,
+                            reason,
+                            problem,
+                        } => {
+                            if let Ok(tx_t) = self.host.begin_immediate_write().await {
+                                if let Ok(c) = tx_t.conn() {
+                                    let _ = aifina_store_sqlite::licensing::SqliteEntitlementStore::persist_tamper_on_conn(
+                                        c, &scope_key, hwm, &reason, now_secs,
+                                    );
+                                }
+                                let _ = tx_t.commit();
+                            }
+                            return Err(problem);
+                        }
+                        aifina_store_sqlite::licensing::state::SqliteLicenseReject::Problem(p) => {
+                            return Err(p);
+                        }
+                    }
+                }
+            }
+
+            // 6. New command: stage receipt & monotonic `_aifina_authority_state.effect_seq` inside tx.
             let aggregate_id = format!("doc_{}", &org_id_str[4..]);
             let new_version = expected_version.saturating_add(1);
             let new_version_i64 = i64::try_from(new_version).unwrap_or(i64::MAX);
@@ -909,6 +1094,23 @@ pub(crate) struct LocalCoreEngine {
 }
 
 impl LocalCoreEngine {
+    #[cfg(test)]
+    pub(crate) async fn test_set_clock_anchor_hwm(&self, hwm_secs: i64) -> Result<(), String> {
+        let tx = self
+            .host
+            .begin_immediate_write()
+            .await
+            .map_err(|e| e.to_string())?;
+        {
+            let conn = tx.conn().map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE lic_clock_anchor SET hwm_epoch_secs = ?1",
+                aifina_store_sqlite::rusqlite::params![hwm_secs],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
     /// Initializes a brand-new standalone encrypted database, 3-slot keystore, and external
     /// Ed25519 `LocalAuthorityAnchor` (`seal.jcs`), requiring a user-supplied master password and
     /// returning the 24-word BIP-39 recovery mnemonic to the caller.
@@ -1187,6 +1389,13 @@ impl LocalCoreEngine {
                         e.to_string(),
                     )
                 })?;
+                aifina_store_sqlite::licensing::apply_sqlite_licensing_migrations(conn).map_err(
+                    |p| {
+                        aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
+                            p.detail,
+                        )
+                    },
+                )?;
                 Ok(())
             })
             .map_err(|e| {
@@ -1210,12 +1419,14 @@ impl LocalCoreEngine {
             )
         })?;
 
+        let entitlement_store = load_sqlite_entitlement_store(&base_dir)?;
         let cas = LocalVaultCasAdapter::new(cas_root, dmk).map_err(problem_from_core)?;
         let authority = Arc::new(RwLock::new(anchor));
         let command_bus: Arc<dyn CommandBus> = Arc::new(SqliteLocalCommandBus::new(
             Arc::clone(&host),
             Arc::clone(&authority),
             Some(signing_key),
+            entitlement_store,
         ));
 
         rollback.disarm();
@@ -1507,12 +1718,58 @@ impl LocalCoreEngine {
             }
         };
 
+        if anchor.mode() == InstanceWriteMode::ActiveWriter {
+            let tx_lic = host.begin_immediate_write().await.map_err(|e| {
+                ProblemDetailsDto::from_parts(
+                    500,
+                    "urn:aifina:problem:infra:sqlite-tx-failed",
+                    "aifina.infra.sqlite_tx_failed",
+                    "Licensing Migration Failed",
+                    e.to_string(),
+                    None,
+                )
+            })?;
+            tx_lic
+                .conn()
+                .and_then(|c| {
+                    aifina_store_sqlite::licensing::apply_sqlite_licensing_migrations(c).map_err(
+                        |p| {
+                            aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
+                                p.detail,
+                            )
+                        },
+                    )
+                })
+                .map_err(|e| {
+                    ProblemDetailsDto::from_parts(
+                        500,
+                        "urn:aifina:problem:infra:sqlite-tx-failed",
+                        "aifina.infra.sqlite_tx_failed",
+                        "Licensing Migration Failed",
+                        e.to_string(),
+                        None,
+                    )
+                })?;
+            tx_lic.commit().map_err(|e| {
+                ProblemDetailsDto::from_parts(
+                    500,
+                    "urn:aifina:problem:infra:sqlite-tx-failed",
+                    "aifina.infra.sqlite_tx_failed",
+                    "Licensing Migration Commit Failed",
+                    e.to_string(),
+                    None,
+                )
+            })?;
+        }
+
+        let entitlement_store = load_sqlite_entitlement_store(&base_dir)?;
         let cas = LocalVaultCasAdapter::new(cas_root, dmk).map_err(problem_from_core)?;
         let authority = Arc::new(RwLock::new(anchor));
         let command_bus: Arc<dyn CommandBus> = Arc::new(SqliteLocalCommandBus::new(
             Arc::clone(&host),
             Arc::clone(&authority),
             signing_key_opt,
+            entitlement_store,
         ));
 
         Ok(Self {
@@ -1644,6 +1901,22 @@ impl LocalCoreEngine {
             read_sensitive: true,
         };
 
+        if envelope.command_type == "lic.envelope.override" {
+            let proof_ok = envelope.actor_proof.as_ref().is_some_and(|p| {
+                !p.challenge_id.trim().is_empty() && !p.signature_b64.trim().is_empty()
+            });
+            if !proof_ok {
+                return Err(ProblemDetailsDto::from_parts(
+                    403,
+                    "urn:aifina:problem:authz:human-proof-required",
+                    "aifina.authz.human_proof_required",
+                    "HumanActorProof Required",
+                    "lic.envelope.override requires a verified HumanActorProof".to_owned(),
+                    None,
+                ));
+            }
+        }
+
         let receipt = self
             .command_bus
             .dispatch(
@@ -1747,6 +2020,7 @@ impl LocalCoreEngine {
             let anchor = self.authority.read().unwrap_or_else(|e| e.into_inner());
             anchor.assert_write_allowed().map_err(problem_from_core)?;
         }
+
         let receipt = self
             .cas
             .put_immutable_blob(&self.org_id, bytes, content_type, idempotency_key)

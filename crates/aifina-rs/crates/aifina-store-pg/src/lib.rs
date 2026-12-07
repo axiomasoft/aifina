@@ -9,6 +9,7 @@ pub mod authz_pg;
 pub mod control_plane;
 pub mod cqrs_adapters;
 pub mod custody;
+pub mod licensing;
 pub mod migration;
 pub mod outbox;
 pub mod pii_vault_pg;
@@ -63,12 +64,16 @@ pub use control_plane::{
     Pg19PodMaintenanceCoordinator, PlacementAllocationRequest, PlacementDecision, PodCatalogEntry,
     PodTierKind, TenantAccountRecord, TenantPodRepo, allocate_and_persist_placement,
     apply_control_plane_migrations, apply_data_plane_p23_migrations,
+    apply_data_plane_p26_licensing_migrations,
 };
 pub use cqrs_adapters::{
     HttpTx2Bridge, PgCommandBus, PgSemanticQuery, PgTx2Hook, current_pg_sandbox_mode,
     with_http_tx2_bridge, with_pg_sandbox_mode, with_pg_tx_hook,
 };
 pub use custody::{PgFileCustody, with_pg_custody_context};
+pub use licensing::{
+    PgCreditLedgerState, PgEntitlementDiagnostics, PgEntitlementStore, PgLicensingConfig,
+};
 pub use outbox::{
     ClaimReceiptPg19Outcome, IdempotentClaimOutcome, OutboxCursor, PgBoundOutbox,
     PgCommandUnitOfWork, PgOutboxStore, batch_insert_outbox_chunked,
@@ -106,6 +111,19 @@ pub const DATA_PLANE_IDEMPOTENCY_DDL_SQL: &str =
 /// Control Plane `aifina_cp` P2.3 additive migration (cutover CAS/abort & runtime authority ledger).
 pub const CONTROL_PLANE_P23_DDL_SQL: &str =
     include_str!("../sql/0003_cp_migration_cutover_cas_and_authority.sql");
+
+/// Control Plane `aifina_cp` P2.6 additive migration (licensing, outbox, shared AI credits).
+pub const CONTROL_PLANE_P26_LICENSING_DDL_SQL: &str = include_str!("../sql/0004_cp_licensing.sql");
+
+/// Control Plane `aifina_cp` P2.6 credit transitions (`cp_reserve/settle/expire_release`).
+pub const CONTROL_PLANE_P26_CREDITS_DDL_SQL: &str =
+    include_str!("../sql/0004b_cp_licensing_credits.sql");
+
+/// Data Plane P2.6 DDL Part 1/2 (licensing state, clock anchor, org bindings, close_run admission).
+pub const DATA_PLANE_P26_LICENSING_DDL_SQL: &str = include_str!("../sql/0004_licensing.sql");
+
+/// Data Plane P2.6 DDL Part 2/2 (crash-safe ControLLM AI credit budget & reservations).
+pub const DATA_PLANE_P26_CREDITS_DDL_SQL: &str = include_str!("../sql/0004b_licensing_credits.sql");
 
 /// Data Plane P2.3 DDL Part 1/3 (`sys_org_local_epoch`, CDC log/receipt/digest, runtime lineage, sync seq, effect admission).
 pub const ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL: &str =

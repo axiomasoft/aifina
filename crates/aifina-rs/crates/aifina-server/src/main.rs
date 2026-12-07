@@ -7,6 +7,9 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use aifina_api::workers::credit_lease_recovery::{
+    DEFAULT_CREDIT_LEASE_SWEEP_INTERVAL, spawn_credit_lease_recovery_worker,
+};
 use aifina_api::workers::crypto_shredding_scheduler::{
     DEFAULT_SCHEDULER_SWEEP_INTERVAL, spawn_crypto_shredding_scheduler,
 };
@@ -74,6 +77,49 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         "authority boot admission passed for hosted orgs"
     );
 
+    if let Some(ref lic_store) = state.entitlement_store {
+        if let (Some(pod_id), Some(router)) =
+            (default_pod_id.as_deref(), state.placement_router.as_ref())
+            && let Some(rw_pool) = router.rw_pool_for_pod(pod_id)
+        {
+            let synced = aifina_store_pg::licensing::state_cp::sync_cp_outbox_to_pod(
+                lic_store,
+                pod_id,
+                &rw_pool,
+                now_ms / 1000,
+            )
+            .await
+            .map_err(|p| {
+                format!(
+                    "licensing boot CP outbox sync failed: {} ({})",
+                    p.code, p.detail
+                )
+            })?;
+            if synced > 0 {
+                tracing::info!(
+                    synced,
+                    pod_id,
+                    "applied pending CP entitlement outbox envelopes on boot"
+                );
+            }
+        }
+        let released = lic_store
+            .expire_release_stale_credit_leases()
+            .await
+            .map_err(|p| {
+                format!(
+                    "initial ControLLM credit lease recovery failed: {} ({})",
+                    p.code, p.detail
+                )
+            })?;
+        if released > 0 {
+            tracing::info!(
+                released,
+                "reclaimed expired ControLLM credit leases on startup"
+            );
+        }
+    }
+
     if let Ok(org_raw) = std::env::var("AIFINA_BOOT_AUTHORITY_ORG_ID") {
         let org_id = aifina_core::OrgId::parse(org_raw.trim())
             .map_err(|e| format!("invalid AIFINA_BOOT_AUTHORITY_ORG_ID `{org_raw}`: {e}"))?;
@@ -112,12 +158,18 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = GracefulShutdown::production();
     let http_stop = shutdown.http_shutdown_token();
     let scheduler_stop = shutdown.http_shutdown_token();
+    let credit_stop = shutdown.http_shutdown_token();
     // Major 6: Wire the production retention-expiry scheduler worker strictly AFTER boot
     // authority and WORM destruction replay pass, tied to GracefulShutdown.
     let scheduler_handle = spawn_crypto_shredding_scheduler(
         Arc::clone(&state),
         scheduler_stop,
         DEFAULT_SCHEDULER_SWEEP_INTERVAL,
+    );
+    let credit_worker_handle = spawn_credit_lease_recovery_worker(
+        Arc::clone(&state),
+        credit_stop,
+        DEFAULT_CREDIT_LEASE_SWEEP_INTERVAL,
     );
 
     let server_handle = tokio::spawn(async move {
@@ -138,6 +190,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
             async move {
                 let _ = server_handle.await;
                 let _ = scheduler_handle.await;
+                let _ = credit_worker_handle.await;
             },
             move || {
                 wasm_for_close.release_idle_pool_memory();

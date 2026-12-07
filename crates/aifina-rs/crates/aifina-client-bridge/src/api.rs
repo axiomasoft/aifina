@@ -632,6 +632,107 @@ mod tests {
 
     static BRIDGE_TEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+    fn write_test_axlic_keys(
+        app_dir: &std::path::Path,
+    ) -> Result<ed25519_dalek::SigningKey, String> {
+        use base64::Engine as _;
+        let seed: [u8; 32] = *b"axioma-lic-ed25519-2026-q4-test1";
+        let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let pub_b64 =
+            base64::engine::general_purpose::STANDARD.encode(sk.verifying_key().to_bytes());
+        let json_str = serde_json::json!({
+            "keys": {
+                "axioma-lic-ed25519-2026-q4": pub_b64
+            }
+        })
+        .to_string();
+        std::fs::write(app_dir.join("axlic-verifying-keys.json"), json_str)
+            .map_err(|e| e.to_string())?;
+        Ok(sk)
+    }
+
+    async fn activate_test_axlic(
+        core: &RustOpaque<AifinaLocalCore>,
+        sk: &ed25519_dalek::SigningKey,
+        org_id: &str,
+    ) -> Result<(), String> {
+        use base64::Engine as _;
+        use ed25519_dalek::Signer as _;
+        let payload = serde_json::json!({
+            "schema": "axioma.entitlement.envelope.v1",
+            "envelopeId": "env_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
+            "envelopeSeq": 1,
+            "accountId": "acc_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
+            "issuedAt": "2026-01-01T00:00:00Z",
+            "planeAInstance": {
+                "contour": "smb_team",
+                "instanceId": null,
+                "leaseMode": "perpetual",
+                "expiresAt": null,
+                "paidThroughPeriod": "2027-12",
+                "graceDays": 14,
+                "warnBeforeDays": 14,
+                "monotonicClockAnchorEpochSec": 1_700_000_000i64,
+                "hwBinding": null
+            },
+            "planeBRegcontent": {
+                "channels": ["stable"],
+                "updatesUntil": "2029-12-31T23:59:59Z",
+                "lawWatchDeltasEnabled": true,
+                "tksSubmissionProvider": "astral_oem_primary",
+                "tksSubmissionOrgsQuota": 10,
+                "stalePackReadWriteAllowed": true
+            },
+            "planeCTariffler": {
+                "assignmentRevisionId": "trf_rev_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
+                "tarifflerPolicyEpoch": 1,
+                "fundingMode": "direct",
+                "activeSlots": ["app:accounting", "addon:ai_autopilot"],
+                "airgapLocalAiEd25519Pub": null,
+                "quotas": {
+                    "maxActiveOrgs": 10,
+                    "maxConcurrentSeats": 10,
+                    "maxStorageBytes": "10737418240",
+                    "monthlyAiCreditsMinor": "500000"
+                }
+            }
+        });
+        let p_bytes = aifina_core::canonicalize_jcs_bytes(&payload).map_err(|e| e.to_string())?;
+        let sig_b64 =
+            base64::engine::general_purpose::STANDARD.encode(sk.sign(&p_bytes).to_bytes());
+        let env_json = serde_json::json!({
+            "envelope": {
+                "envelopeVersion": 1,
+                "keyId": "axioma-lic-ed25519-2026-q4",
+                "payload": payload,
+                "signatureEd25519": sig_b64
+            }
+        });
+        let env_jcs = aifina_core::canonicalize_jcs_string(&env_json).map_err(|e| e.to_string())?;
+        let _ = dispatch_command(
+            core,
+            CommandEnvelopeDto {
+                cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8AZ".to_owned(),
+                idempotency_key: "idem_axlic_init_000000000000001".to_owned(),
+                org_id: org_id.to_owned(),
+                command_type: "lic.envelope.override".to_owned(),
+                payload_jcs: env_jcs,
+                expected_version: Some(0),
+                actor_proof: Some(HumanActorProofDto {
+                    challenge_id: "chg_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                    key_id: "hum_test_1".to_owned(),
+                    algorithm: "Ed25519".to_owned(),
+                    digest_hex: "0".repeat(64),
+                    signature_b64: "c2lnX3Rlc3RfMQ==".to_owned(),
+                    attestation_level: "HardwareBacked".to_owned(),
+                }),
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     #[test]
     fn money_dto_rejects_floats_and_roundtrips_canonical_i64() -> Result<(), String> {
         let valid = MoneyDto {
@@ -665,6 +766,7 @@ mod tests {
         let seal_dir = root.join("external_seal");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&seal_dir).map_err(|e| e.to_string())?;
+        let lic_sk = write_test_axlic_keys(&dir)?;
 
         // Weak/empty password MUST be rejected (no compiled-in default password!).
         let weak_res = initialize_local_core(
@@ -708,6 +810,7 @@ mod tests {
         );
         let core = initialized.core;
         assert_eq!(authority_write_mode(&core), "ACTIVE_WRITER");
+        activate_test_axlic(&core, &lic_sk, "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0").await?;
 
         // 1. UiSchemaV2 canonical fetch.
         let schema_jcs = fetch_ui_schema_v2(&core, "ledger.manual_memo".to_owned())
@@ -886,6 +989,7 @@ mod tests {
         let stale_backup = root.join("stale_db_snapshot.aifina");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&seal_dir).map_err(|e| e.to_string())?;
+        let lic_sk = write_test_axlic_keys(&dir)?;
 
         // 1. Initialize core and commit command #1 (`effect_seq = 1`), then cleanly shut down.
         let init = initialize_local_core(
@@ -897,6 +1001,7 @@ mod tests {
         )
         .await
         .map_err(|e| e.to_string())?;
+        activate_test_axlic(&init.core, &lic_sk, "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0").await?;
         let r1 = dispatch_command(
             &init.core,
             CommandEnvelopeDto {
@@ -1025,6 +1130,7 @@ mod tests {
         let seal_dir = root.join("external_seal");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&seal_dir).map_err(|e| e.to_string())?;
+        let lic_sk = write_test_axlic_keys(&dir)?;
 
         let init = initialize_local_core(
             dir.to_string_lossy().into_owned(),
@@ -1035,6 +1141,7 @@ mod tests {
         )
         .await
         .map_err(|e| e.to_string())?;
+        activate_test_axlic(&init.core, &lic_sk, "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0").await?;
 
         // Commit command #1 cleanly -> both seal.jcs and SQLite advance to effect_seq=1.
         let r1 = dispatch_command(
@@ -1121,6 +1228,7 @@ mod tests {
         let seal_dir = root.join("external_seal");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&seal_dir).map_err(|e| e.to_string())?;
+        let lic_sk = write_test_axlic_keys(&dir)?;
 
         let init = initialize_local_core(
             dir.to_string_lossy().into_owned(),
@@ -1131,6 +1239,7 @@ mod tests {
         )
         .await
         .map_err(|e| e.to_string())?;
+        activate_test_axlic(&init.core, &lic_sk, "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0").await?;
 
         let base_env = CommandEnvelopeDto {
             cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
@@ -1241,6 +1350,8 @@ mod tests {
         std::fs::create_dir_all(&dir1).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&dir2).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&seal_dir).map_err(|e| e.to_string())?;
+        let lic_sk1 = write_test_axlic_keys(&dir1)?;
+        let _lic_sk2 = write_test_axlic_keys(&dir2)?;
 
         // 1. Initialize DB #1 with `seal_dir`, commit a command, and shut down.
         let init1 = initialize_local_core(
@@ -1252,6 +1363,7 @@ mod tests {
         )
         .await
         .map_err(|e| e.to_string())?;
+        activate_test_axlic(&init1.core, &lic_sk1, "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0").await?;
         let _ = dispatch_command(
             &init1.core,
             CommandEnvelopeDto {
@@ -1313,6 +1425,144 @@ mod tests {
         assert_eq!(authority_write_mode(&reopened1), "ACTIVE_WRITER");
 
         let _ = shutdown_graceful(&reopened1, 2500).await;
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn frb_dispatch_command_p26_axlic_clock_rollback_and_read_only_parity()
+    -> Result<(), String> {
+        init_bridge();
+        let n = BRIDGE_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "aifina_p26_frb_parity_{}_{}",
+            std::process::id(),
+            n
+        ));
+        let dir = root.join("app_data");
+        let seal_dir = root.join("external_seal");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&seal_dir).map_err(|e| e.to_string())?;
+        let lic_sk = write_test_axlic_keys(&dir)?;
+
+        let init = initialize_local_core(
+            dir.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_test".to_owned(),
+            "FrbParityMasterPass#2026!".to_owned(),
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+        // 1. Before activation: commercial dispatch returns 402!
+        let unlic_err = dispatch_command(
+            &init.core,
+            CommandEnvelopeDto {
+                cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8P1".to_owned(),
+                idempotency_key: "idem_p26_frb_prelic_00001".to_owned(),
+                org_id: "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                command_type: "ledger.post_manual_memo".to_owned(),
+                payload_jcs: r#"{"seq":1}"#.to_owned(),
+                expected_version: Some(0),
+                actor_proof: None,
+            },
+        )
+        .await
+        .err()
+        .ok_or_else(|| "unlicensed SQLite command must fail 402".to_owned())?;
+        assert_eq!(unlic_err.status, 402);
+
+        // 2. Missing HumanActorProof on lic.envelope.override returns 403!
+        let no_proof_err = dispatch_command(
+            &init.core,
+            CommandEnvelopeDto {
+                cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8P2".to_owned(),
+                idempotency_key: "idem_p26_frb_noproof_0001".to_owned(),
+                org_id: "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                command_type: "lic.envelope.override".to_owned(),
+                payload_jcs: r#"{"rawAxlicJson":"{}"}"#.to_owned(),
+                expected_version: Some(0),
+                actor_proof: None,
+            },
+        )
+        .await
+        .err()
+        .ok_or_else(|| "missing proof must fail 403".to_owned())?;
+        assert_eq!(no_proof_err.status, 403);
+
+        // 3. Valid human activation unlocks commercial writes.
+        activate_test_axlic(&init.core, &lic_sk, "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0").await?;
+        let r_ok = dispatch_command(
+            &init.core,
+            CommandEnvelopeDto {
+                cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8P3".to_owned(),
+                idempotency_key: "idem_p26_frb_valid_000001".to_owned(),
+                org_id: "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                command_type: "ledger.post_manual_memo".to_owned(),
+                payload_jcs: r#"{"seq":1}"#.to_owned(),
+                expected_version: Some(0),
+                actor_proof: None,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        assert!(!r_ok.idempotency_replayed);
+
+        // 4. Simulated clock rollback > 300s in SQLite lic_clock_anchor -> 403 TAMPER_FAIL_CLOSED
+        //    surviving shutdown_graceful + open_local_core!
+        let now_s = aifina_store_sqlite::licensing::SqliteEntitlementStore::now_epoch_secs();
+        init.core
+            .engine
+            .test_set_clock_anchor_hwm(now_s + 600)
+            .await?;
+        let rb_err = dispatch_command(
+            &init.core,
+            CommandEnvelopeDto {
+                cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8P4".to_owned(),
+                idempotency_key: "idem_p26_frb_rb_000000001".to_owned(),
+                org_id: "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                command_type: "ledger.post_manual_memo".to_owned(),
+                payload_jcs: r#"{"seq":2}"#.to_owned(),
+                expected_version: Some(1),
+                actor_proof: None,
+            },
+        )
+        .await
+        .err()
+        .ok_or_else(|| "rollback > 300s must fail 403".to_owned())?;
+        assert_eq!(rb_err.status, 403);
+        assert_eq!(rb_err.code, "aifina.license.clock_rollback_detected");
+
+        let _ = shutdown_graceful(&init.core, 2500)
+            .await
+            .map_err(|e| e.to_string())?;
+        let reopened = open_local_core(
+            dir.to_string_lossy().into_owned(),
+            "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+            "in_memory_test".to_owned(),
+            KeystoreUnlockCredential::os_vault(),
+            seal_dir.to_string_lossy().into_owned(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let post_err = dispatch_command(
+            &reopened,
+            CommandEnvelopeDto {
+                cmd_id: "cmd_01J9Z8K4M2N6P8Q0R2S4T6V8P5".to_owned(),
+                idempotency_key: "idem_p26_frb_post_rb_0001".to_owned(),
+                org_id: "org_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
+                command_type: "ledger.post_manual_memo".to_owned(),
+                payload_jcs: r#"{"seq":3}"#.to_owned(),
+                expected_version: Some(1),
+                actor_proof: None,
+            },
+        )
+        .await
+        .err()
+        .ok_or_else(|| "TAMPER_FAIL_CLOSED must persist across restart".to_owned())?;
+        assert_eq!(post_err.status, 403);
+        let _ = shutdown_graceful(&reopened, 2500).await;
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }

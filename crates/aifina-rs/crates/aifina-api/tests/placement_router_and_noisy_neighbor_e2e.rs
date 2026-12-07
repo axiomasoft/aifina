@@ -622,6 +622,15 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             pii_operator: None,
             pii_signers_config_path: None,
             pii_retention_mandates_path: None,
+            cp_authority_signing_key_path: None,
+            cp_authority_key_id: None,
+            axlic_verifying_keys_path: None,
+            axlic_verifying_keys_json: None,
+            axlic_schema_path: None,
+            local_instance_id: None,
+            axlic_issuer_signing_key_path: None,
+            axlic_issuer_key_id: None,
+            tariffler_verifying_keys_path: None,
         },
         CancellationToken::new(),
     )
@@ -651,6 +660,15 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             pii_operator: None,
             pii_signers_config_path: None,
             pii_retention_mandates_path: None,
+            cp_authority_signing_key_path: None,
+            cp_authority_key_id: None,
+            axlic_verifying_keys_path: None,
+            axlic_verifying_keys_json: None,
+            axlic_schema_path: None,
+            local_instance_id: None,
+            axlic_issuer_signing_key_path: None,
+            axlic_issuer_key_id: None,
+            tariffler_verifying_keys_path: None,
         },
         CancellationToken::new(),
     )
@@ -896,6 +914,20 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     // --- 2. Build live server via ApiState::new_production_pg (ALL data-plane traffic via Odyssey!) ---
     let kr_base = std::env::temp_dir().join(format!("aifina-p21-keyring-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&kr_base);
+    std::fs::create_dir_all(&kr_base).map_err(|e| e.to_string())?;
+    let cp_auth_key_path = kr_base.join("cp_authority.key");
+    std::fs::write(&cp_auth_key_path, "01".repeat(32)).map_err(|e| e.to_string())?;
+    let lic_seed = *b"axioma-lic-ed25519-2026-q4-test1";
+    let lic_sk = ed25519_dalek::SigningKey::from_bytes(&lic_seed);
+    use base64::Engine as _;
+    let lic_pub_b64 =
+        base64::engine::general_purpose::STANDARD.encode(lic_sk.verifying_key().to_bytes());
+    let axlic_keys_json = serde_json::json!({
+        "keys": {
+            "axioma-lic-ed25519-2026-q4": lic_pub_b64
+        }
+    })
+    .to_string();
     let pg_cfg = PgServerConfig {
         cp_dsn: pg.primary_dsn("aifina_cp_runtime", "aifina_cprt_pw"),
         default_pod_id: Some(pod_id.to_owned()),
@@ -910,6 +942,15 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         pii_operator: None,
         pii_signers_config_path: None,
         pii_retention_mandates_path: None,
+        cp_authority_signing_key_path: Some(cp_auth_key_path),
+        cp_authority_key_id: None,
+        axlic_verifying_keys_path: None,
+        axlic_verifying_keys_json: Some(axlic_keys_json),
+        axlic_schema_path: None,
+        local_instance_id: None,
+        axlic_issuer_signing_key_path: None,
+        axlic_issuer_key_id: None,
+        tariffler_verifying_keys_path: None,
     };
     let prod_state = Arc::new(
         ApiState::new_production_pg(
@@ -988,6 +1029,69 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
                 rw_pool: rw_l1_pool.clone(),
                 ro_pool: ro_l1_pool.clone(),
             });
+        }
+    }
+    if let Some(ref es) = prod_state.entitlement_store {
+        use base64::Engine as _;
+        use ed25519_dalek::Signer as _;
+        let now_s = jiff::Timestamp::now().as_second();
+        for (idx, (ten, org)) in [(&ten_a, &org_a), (&ten_b, &org_b), (&ten_c, &org_c)]
+            .into_iter()
+            .enumerate()
+        {
+            let payload = serde_json::json!({
+                "schema": "axioma.entitlement.envelope.v1",
+                "envelopeId": format!("env_01J0000000000000000000001{idx}"),
+                "envelopeSeq": 1,
+                "accountId": ten.as_str(),
+                "issuedAt": "2026-01-01T00:00:00Z",
+                "planeAInstance": {
+                    "contour": "smb_team", "instanceId": null, "leaseMode": "perpetual",
+                    "expiresAt": null, "paidThroughPeriod": "2029-12", "graceDays": 14,
+                    "warnBeforeDays": 14, "monotonicClockAnchorEpochSec": 1_700_000_000i64, "hwBinding": null
+                },
+                "planeBRegcontent": {
+                    "channels": ["stable"], "updatesUntil": "2029-12-31T23:59:59Z",
+                    "lawWatchDeltasEnabled": true, "tksSubmissionProvider": "astral_oem_primary",
+                    "tksSubmissionOrgsQuota": 10, "stalePackReadWriteAllowed": true
+                },
+                "planeCTariffler": {
+                    "assignmentRevisionId": format!("trf_rev_01J0000000000000000000001{idx}"),
+                    "tarifflerPolicyEpoch": 1, "fundingMode": "direct",
+                    "activeSlots": ["app:accounting", "addon:ai_autopilot"],
+                    "airgapLocalAiEd25519Pub": null,
+                    "quotas": { "maxActiveOrgs": 10, "maxConcurrentSeats": 10, "maxStorageBytes": "10737418240", "monthlyAiCreditsMinor": "500000" }
+                }
+            });
+            let p_bytes =
+                aifina_core::canonicalize_jcs_bytes(&payload).map_err(|e| e.to_string())?;
+            let sig =
+                base64::engine::general_purpose::STANDARD.encode(lic_sk.sign(&p_bytes).to_bytes());
+            let raw_axlic = serde_json::json!({
+                "envelopeVersion": 1,
+                "keyId": "axioma-lic-ed25519-2026-q4",
+                "payload": payload,
+                "signatureEd25519": sig
+            })
+            .to_string();
+            let boot_ctx = aifina_core::TenantCtx {
+                tenant_id: ten.clone(),
+                org_id: org.clone(),
+                actor_id: ActorId::parse("usr_01J00000000000000000000099")
+                    .map_err(|e| e.to_string())?,
+                actor_kind: ActorKind::Human,
+                session_id: SessionId::parse("ses_01J00000000000000000000099")
+                    .map_err(|e| e.to_string())?,
+                active_role_id: "builtin.instance_admin".to_owned(),
+                policy_epoch: 1,
+                staff_epoch: 1,
+                correlation_id: CommandReceiptId::generate(),
+                visible_direction_ids: "*".to_owned(),
+                read_sensitive: false,
+            };
+            es.activate_axlic_for_ctx(&boot_ctx, &raw_axlic, now_s)
+                .await
+                .map_err(|p| format!("activate_axlic_for_ctx failed: {}", p.detail))?;
         }
     }
 

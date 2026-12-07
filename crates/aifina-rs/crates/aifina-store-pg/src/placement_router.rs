@@ -502,6 +502,20 @@ impl PlacementRouter {
             .and_then(|g| g.get(pod_id).map(|(rw, _)| rw.clone()))
     }
 
+    /// Returns all registered `(pod_id, rw_pool)` pairs.
+    #[must_use]
+    pub fn registered_pod_rw_pools(&self) -> Vec<(String, PgPool)> {
+        self.pod_pools
+            .read()
+            .ok()
+            .map(|g| {
+                g.iter()
+                    .map(|(id, (rw, _))| (id.clone(), rw.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Seeds or updates an L1 route hint directly (e.g., to test stale-epoch fencing recovery).
     pub fn seed_l1_route(&self, route: PodRoute) {
         if let Ok(mut guard) = self.l1_routes.write() {

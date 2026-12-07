@@ -2,7 +2,6 @@
 //! backends, and canonical HTTP/WS/MCP route handlers.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,16 +10,15 @@ use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
-use aifina_org::pii_vault::{PiiLedgerSanitizerMiddleware, Rkn179EntityDetails};
+use aifina_org::pii_vault::PiiLedgerSanitizerMiddleware;
 use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, CustodyBlobRef, CustodyHoldMode,
     CustodyHoldReceipt, CustodyIntegrityVerdict, CustodyPutReceipt, EntitlementMode,
     FileCustodyPort, HumanActorProof, OutboxEvent, QueryPage, QueryRequest, SemanticQuery,
 };
 use aifina_store_pg::{
-    AuthorityDrContext, CpRuntimeAuthorityIssuer, DataPlanePoolFactory, ExternalAuthorityAnchor,
-    ExternalEffectGatewayPort, HttpTx2Bridge, PerOrgTokenBucket, PgCommandBus, PgFileCustody,
-    PgSemanticQuery, PgStoreError, PgTx2Hook, PlacementRouter, PoolFactoryConfig, PoolProfile,
+    AuthorityDrContext, ExternalAuthorityAnchor, ExternalEffectGatewayPort, HttpTx2Bridge,
+    PerOrgTokenBucket, PgEntitlementStore, PgFileCustody, PgStoreError, PgTx2Hook, PlacementRouter,
     ResumableCasStore, RuntimeAuthorityGuard, RuntimeAuthorityTokenV1, WorkerPool,
     with_http_tx2_bridge, with_pg_custody_context,
 };
@@ -52,9 +50,7 @@ use crate::middleware::{
 use crate::openapi::{
     HealthResponseDto, ReadinessResponseDto, WsTicketResponseDto, build_canonical_openapi_document,
 };
-use crate::pii_vault_runtime::{
-    PiiVaultRuntime, ResolvedPiiVaultStore, load_or_init_external_signing_key,
-};
+use crate::pii_vault_runtime::{PiiVaultRuntime, ResolvedPiiVaultStore};
 use crate::tenancy::{
     PartnerClientGrantRecord, SessionHygieneTracker, SignableTarget, SodGovernanceMode,
     TaxHygieneAdvisorySignal, TaxHygieneArt86Guard, TreasurerSessionObservation,
@@ -117,121 +113,6 @@ pub struct ApiConfig {
     pub ws_ring_capacity: usize,
 }
 
-/// Fail-closed PostgreSQL runtime configuration for production [`ApiState::new_production_pg`].
-#[derive(Debug, Clone)]
-pub struct PgServerConfig {
-    /// Control Plane PostgreSQL 19 DSN (`aifina_cp_runtime`).
-    pub cp_dsn: String,
-    /// Optional pre-warmed Data Plane pod ID.
-    pub default_pod_id: Option<String>,
-    /// Optional pre-warmed Data Plane RW Odyssey DSN (`aifina_runtime`).
-    pub default_pod_rw_dsn: Option<String>,
-    /// Optional pre-warmed Data Plane RO Odyssey/standby DSN (`aifina_runtime`).
-    pub default_pod_ro_dsn: Option<String>,
-    /// Optional isolated Data Plane background worker DSN (`aifina_worker`, `PoolProfile::BackgroundWorker`).
-    pub default_pod_worker_dsn: Option<String>,
-    /// Optional privileged Data Plane migrator/authority DSN (`aifina_migrator`, `PoolProfile::DirectMigrator`)
-    /// used strictly for signed DR clearance promotion.
-    pub default_pod_migrator_dsn: Option<String>,
-    /// Persistent external 152-FZ PII retention keyring path (MUST reside strictly outside DB data dir, `Blocker 1`).
-    pub pii_retention_keyring_path: Option<PathBuf>,
-    /// Database data directory path used to enforce physical isolation of `pii_retention_keyring_path`.
-    pub pii_db_data_dir: Option<PathBuf>,
-    /// Persistent external Ed25519-signed WORM destruction history path (`Blocker 6`).
-    pub pii_worm_history_path: Option<PathBuf>,
-    /// Persistent external Ed25519 signing key file (`0o600`) for WORM history signatures (`Blocker 7`).
-    pub pii_worm_signing_key_path: Option<PathBuf>,
-    /// Deployment-specific RKN Order 179 operator legal entity details (`Blocker 7`).
-    pub pii_operator: Option<Rkn179EntityDetails>,
-    /// Persistent JSON config file listing registered RKN-179 responsible signers (`Blocker 7`).
-    /// Mandatory whenever `pii_operator` is configured; fails closed on invalid/missing entries.
-    pub pii_signers_config_path: Option<PathBuf>,
-    /// Persistent JSON file storing Ed25519-signed [`aifina_org::pii_vault::ScheduledRetentionMandate`]
-    /// records loaded on boot and atomically persisted across restarts (`Major 6`).
-    pub pii_retention_mandates_path: Option<PathBuf>,
-}
-
-impl PgServerConfig {
-    /// Loads mandatory PostgreSQL runtime configuration from environment variables,
-    /// failing closed when `AIFINA_CP_PG_DSN` or `AIFINA_PII_RETENTION_KEYRING_PATH` is missing.
-    pub fn from_env() -> Result<Self, ProblemDetails> {
-        if let Ok(mig) = std::env::var("AIFINA_ENABLE_MIGRATIONS")
-            && (mig.eq_ignore_ascii_case("true") || mig == "1")
-        {
-            return Err(ProblemDetails::from_code(
-                "aifina.infra.migrations_forbidden",
-                "AIFINA_ENABLE_MIGRATIONS must never be enabled on HTTP server nodes",
-            ));
-        }
-        let cp_dsn = std::env::var("AIFINA_CP_PG_DSN")
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                ProblemDetails::from_code(
-                    "aifina.infra.upstream_unavailable",
-                    "missing mandatory AIFINA_CP_PG_DSN for production server startup",
-                )
-                .with_status(503)
-            })?;
-
-        let opt_var = |k: &str| {
-            std::env::var(k)
-                .ok()
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-        };
-
-        let pii_retention_keyring_path = opt_var("AIFINA_PII_RETENTION_KEYRING_PATH")
-            .map(PathBuf::from)
-            .ok_or_else(|| {
-                ProblemDetails::from_code(
-                    "aifina.infra.upstream_unavailable",
-                    "missing mandatory AIFINA_PII_RETENTION_KEYRING_PATH for persistent 152-FZ external keyring",
-                )
-                .with_status(503)
-            })?;
-
-        let pii_operator = match (
-            opt_var("AIFINA_RKN179_OPERATOR_LEGAL_NAME"),
-            opt_var("AIFINA_RKN179_OPERATOR_INN"),
-            opt_var("AIFINA_RKN179_OPERATOR_ADDRESS"),
-        ) {
-            (Some(legal_name), Some(inn), Some(address)) => Some(Rkn179EntityDetails {
-                legal_name,
-                inn,
-                address,
-            }),
-            (None, None, None) => None,
-            _ => {
-                return Err(ProblemDetails::from_code(
-                    "aifina.infra.upstream_unavailable",
-                    "incomplete RKN-179 operator env vars: set all of AIFINA_RKN179_OPERATOR_LEGAL_NAME, AIFINA_RKN179_OPERATOR_INN, AIFINA_RKN179_OPERATOR_ADDRESS",
-                )
-                .with_status(503));
-            }
-        };
-
-        Ok(Self {
-            cp_dsn,
-            default_pod_id: opt_var("AIFINA_DP_POD_ID"),
-            default_pod_rw_dsn: opt_var("AIFINA_DP_RW_DSN"),
-            default_pod_ro_dsn: opt_var("AIFINA_DP_RO_DSN"),
-            default_pod_worker_dsn: opt_var("AIFINA_DP_WORKER_DSN"),
-            default_pod_migrator_dsn: opt_var("AIFINA_DP_MIGRATOR_DSN"),
-            pii_retention_keyring_path: Some(pii_retention_keyring_path),
-            pii_db_data_dir: opt_var("AIFINA_PG_DATA_DIR").map(PathBuf::from),
-            pii_worm_history_path: opt_var("AIFINA_PII_WORM_HISTORY_PATH").map(PathBuf::from),
-            pii_worm_signing_key_path: opt_var("AIFINA_PII_WORM_SIGNING_KEY_PATH")
-                .map(PathBuf::from),
-            pii_operator,
-            pii_signers_config_path: opt_var("AIFINA_PII_SIGNERS_CONFIG_PATH").map(PathBuf::from),
-            pii_retention_mandates_path: opt_var("AIFINA_PII_RETENTION_MANDATES_PATH")
-                .map(PathBuf::from),
-        })
-    }
-}
-
 impl Default for ApiConfig {
     fn default() -> Self {
         Self {
@@ -291,6 +172,12 @@ pub struct ApiState {
     pub worker_pool: Option<WorkerPool>,
     /// Non-overridable Shared-Pod [`PerOrgTokenBucket`] (`<= 4` concurrent OLTP tx / org).
     pub admission_control: Arc<PerOrgTokenBucket>,
+    /// Production PostgreSQL 3-plane licensing & ControLLM credit store (present on production PG nodes).
+    pub entitlement_store: Option<Arc<PgEntitlementStore>>,
+    /// Optional single-signer `.axlic` issuer service (present on issuer nodes ONLY).
+    pub axlic_issuer: Option<Arc<aifina_licensing::AxlicIssuerService>>,
+    /// When `true` (production PG nodes), unverified orgs & readiness fail closed (`ReadOnlyDeterministic` / `503`).
+    pub production_fail_closed: AtomicBool,
     bearer_sessions: Mutex<HashMap<String, BearerSession>>,
     partner_session_bindings: Mutex<HashMap<String, PartnerSessionBinding>>,
     human_actor_proofs: Mutex<HashMap<String, HumanActorProof>>,
@@ -377,6 +264,9 @@ impl ApiState {
             placement_router: None,
             worker_pool: None,
             admission_control: Arc::new(PerOrgTokenBucket::new()),
+            entitlement_store: None,
+            axlic_issuer: None,
+            production_fail_closed: AtomicBool::new(false),
             bearer_sessions: Mutex::new(HashMap::new()),
             partner_session_bindings: Mutex::new(HashMap::new()),
             human_actor_proofs: Mutex::new(HashMap::new()),
@@ -409,181 +299,6 @@ impl ApiState {
             authority_dr_deps: Mutex::new(None),
             authority_trusted_keys: Mutex::new(BTreeMap::new()),
         }
-    }
-
-    /// Production fail-closed server constructor wiring PostgreSQL Control Plane,
-    /// [`PlacementRouter`], isolated [`WorkerPool`] (`aifina_worker`), [`PerOrgTokenBucket`]
-    /// admission control, [`PgCommandBus`], and [`PgSemanticQuery`].
-    /// Fails closed on invalid config, migration flags, wrong login roles, or PG init errors.
-    pub async fn new_production_pg(
-        config: ApiConfig,
-        pg_config: PgServerConfig,
-        shutdown_token: CancellationToken,
-    ) -> Result<Self, ProblemDetails> {
-        if config.enable_migrations {
-            return Err(ProblemDetails::from_code(
-                "aifina.infra.migrations_forbidden",
-                "HTTP server runtime cannot start with migrations enabled",
-            ));
-        }
-
-        let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-            dsn: pg_config.cp_dsn,
-            profile: PoolProfile::ControlPlaneRuntime,
-            max_connections: 16,
-            acquire_timeout_ms: 2_000,
-            enable_migrations: false,
-        })
-        .await
-        .map_err(|e| e.to_problem_details())?;
-
-        let router = Arc::new(PlacementRouter::with_control_plane(cp_pool.clone()));
-        let pod_id_opt = pg_config.default_pod_id.clone();
-        if let (Some(pod_id), Some(rw_dsn)) =
-            (pg_config.default_pod_id, pg_config.default_pod_rw_dsn)
-        {
-            let ro_dsn = pg_config
-                .default_pod_ro_dsn
-                .unwrap_or_else(|| rw_dsn.clone());
-            let rw_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-                dsn: rw_dsn,
-                profile: PoolProfile::HttpOltp,
-                max_connections: 48,
-                acquire_timeout_ms: 2_000,
-                enable_migrations: false,
-            })
-            .await
-            .map_err(|e| e.to_problem_details())?;
-            let ro_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-                dsn: ro_dsn,
-                profile: PoolProfile::ReadOnlyStandby,
-                max_connections: 32,
-                acquire_timeout_ms: 1_500,
-                enable_migrations: false,
-            })
-            .await
-            .map_err(|e| e.to_problem_details())?;
-            router.register_pod_pools(pod_id, rw_pool, ro_pool);
-        }
-
-        let worker_pool = if let Some(worker_dsn) = pg_config.default_pod_worker_dsn {
-            let wp = DataPlanePoolFactory::connect_worker(&worker_dsn, 8, 5_000)
-                .await
-                .map_err(|e| e.to_problem_details())?;
-            if let Some(ref pod_id) = pod_id_opt {
-                router.register_pod_worker_pool(pod_id.clone(), wp.clone());
-            }
-            Some(wp)
-        } else {
-            None
-        };
-
-        if let (Some(pod_id), Some(mig_dsn)) = (pod_id_opt, pg_config.default_pod_migrator_dsn) {
-            let mig_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-                dsn: mig_dsn,
-                profile: PoolProfile::DirectMigrator,
-                max_connections: 4,
-                acquire_timeout_ms: 3_000,
-                enable_migrations: false,
-            })
-            .await
-            .map_err(|e| e.to_problem_details())?;
-            router.register_pod_migrator_pool(pod_id, mig_pool);
-        }
-
-        let admission = Arc::new(PerOrgTokenBucket::new());
-        let command_bus: Arc<dyn CommandBus> = Arc::new(PgCommandBus::new_pre_admitted(
-            Arc::clone(&router),
-            Arc::clone(&admission),
-        ));
-        let semantic_query: Arc<dyn SemanticQuery> =
-            Arc::new(PgSemanticQuery::new(Arc::clone(&router)));
-
-        let mut state = Self::with_pg_components(
-            config,
-            router,
-            admission,
-            command_bus,
-            semantic_query,
-            shutdown_token,
-        );
-        state.worker_pool = worker_pool;
-
-        // Blocker 1 root invariant: Production PG server MUST NEVER retain an in-memory keyring
-        // or in-memory SQLite PII Vault (`with_pg_components` already wired `PgRouted(router)`).
-        let keyring_path = pg_config.pii_retention_keyring_path.ok_or_else(|| {
-            ProblemDetails::from_code(
-                "aifina.infra.upstream_unavailable",
-                "production PG server requires persistent external pii_retention_keyring_path (in-memory keyring forbidden)",
-            )
-            .with_status(503)
-        })?;
-        let db_data_dir = pg_config
-            .pii_db_data_dir
-            .unwrap_or_else(|| PathBuf::from("/var/lib/postgresql"));
-        state
-            .pii_vault
-            .configure_persistent_keyring(keyring_path, &db_data_dir)
-            .map_err(|e| e.to_problem_details())?;
-
-        let operator_configured = pg_config.pii_operator.is_some();
-        if let Some(op) = pg_config.pii_operator {
-            state
-                .pii_vault
-                .configure_operator(op, None)
-                .map_err(|e| e.to_problem_details())?;
-        }
-
-        // Blocker 7 root invariant: Production RKN-179 signers MUST be loaded and validated
-        // fail-closed from production config (never relying on test-only registration hooks!).
-        if let Some(signers_path) = pg_config.pii_signers_config_path {
-            state
-                .pii_vault
-                .load_responsible_signers_from_file(&signers_path)
-                .map_err(|e| e.to_problem_details())?;
-        } else if operator_configured {
-            return Err(ProblemDetails::from_code(
-                "aifina.infra.upstream_unavailable",
-                "RKN-179 operator is configured without pii_signers_config_path / AIFINA_PII_SIGNERS_CONFIG_PATH; refusing to start with an empty responsible signer registry",
-            )
-            .with_status(503));
-        }
-
-        // Major 6 root invariant: Load & verify persisted officer-signed ScheduledRetentionMandates
-        // strictly AFTER signers are loaded so the production expiry scheduler inspects real orgs
-        // across restarts!
-        if let Some(mandates_path) = pg_config.pii_retention_mandates_path {
-            state
-                .pii_vault
-                .configure_and_load_retention_mandates_file(mandates_path)
-                .map_err(|e| e.to_problem_details())?;
-        }
-
-        if let Some(worm_path) = pg_config.pii_worm_history_path {
-            let key_path = pg_config
-                .pii_worm_signing_key_path
-                .unwrap_or_else(|| worm_path.with_extension("signing.key"));
-            let worm_sk = load_or_init_external_signing_key(&key_path, true)
-                .map_err(|e| e.to_problem_details())?;
-            state
-                .pii_vault
-                .configure_worm_history_file(worm_path, worm_sk);
-        }
-
-        // Blocker 5 root invariant: Production PG server ALWAYS wires Control Plane external
-        // authority anchor and unconditionally enforces boot authority verification fail-closed!
-        let issuer_sk = ed25519_dalek::SigningKey::from_bytes(&[0x01u8; 32]);
-        let mut trusted = BTreeMap::new();
-        trusted.insert("cp_boot_verifier".to_owned(), issuer_sk.verifying_key());
-        let cp_anchor: Arc<dyn ExternalAuthorityAnchor> = Arc::new(CpRuntimeAuthorityIssuer::new(
-            cp_pool,
-            "cp_boot_verifier",
-            issuer_sk,
-            trusted.clone(),
-        ));
-        state.configure_authority_anchor(cp_anchor, trusted);
-        state.enable_authority_enforcement(true);
-        Ok(state)
     }
 
     /// Enables or disables mandatory fail-closed authority boot admission on mutating requests.
@@ -1028,14 +743,23 @@ impl ApiState {
         }
     }
 
-    /// Returns the active [`EntitlementMode`] for `org_id` (defaults to `Active`).
+    /// Returns the active [`EntitlementMode`] for `org_id`.
+    /// Fails closed to `ReadOnlyDeterministic` on production PG nodes when unverified.
     #[must_use]
     pub fn entitlement_mode_for(&self, org_id: &OrgId) -> EntitlementMode {
-        self.entitlement_modes
+        if let Some(mode) = self
+            .entitlement_modes
             .lock()
             .ok()
             .and_then(|g| g.get(org_id.as_str()).copied())
-            .unwrap_or(EntitlementMode::Active)
+        {
+            return mode;
+        }
+        if self.production_fail_closed.load(Ordering::Acquire) {
+            EntitlementMode::ReadOnlyDeterministic
+        } else {
+            EntitlementMode::Active
+        }
     }
 
     /// Atomically updates the lock-free Kill-Switch snapshot (`< 5 ms` Barrier 7).
@@ -1216,10 +940,19 @@ impl ApiState {
         self.ready.store(ready, Ordering::Release);
     }
 
-    /// Returns current readiness status.
+    /// Returns current readiness status (requiring loaded `.axlic` verifying keys on production PG nodes).
     #[must_use]
     pub fn is_ready(&self) -> bool {
-        self.ready.load(Ordering::Acquire)
+        if !self.ready.load(Ordering::Acquire) {
+            return false;
+        }
+        if self.production_fail_closed.load(Ordering::Acquire) {
+            return self
+                .entitlement_store
+                .as_ref()
+                .is_some_and(|s| s.verifying_key_count() > 0);
+        }
+        true
     }
 
     /// Configures an in-transaction PostgreSQL `pg_sleep` hold for a specific organization
@@ -1337,6 +1070,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             "/api/v1/authority/claim-dr-writer",
             post(crate::cas_sync_routes::handle_claim_dr_writer),
         )
+        .merge(crate::routes::entitlements::entitlements_router())
         .merge(crate::routes::personas::personas_router())
         .merge(crate::routes::pii_vault::pii_vault_router())
         .layer(from_fn_with_state(

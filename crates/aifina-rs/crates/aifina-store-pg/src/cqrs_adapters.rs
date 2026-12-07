@@ -17,6 +17,7 @@ use aifina_ports::{
 use serde_json::{Value, json};
 
 use crate::authority::{ClaimDisasterRecoveryWriterCommand, RuntimeAuthorityGuard};
+use crate::licensing::{ActivateAxlicInput, PgEntitlementStore};
 use crate::outbox::{
     IdempotentClaimOutcome, claim_idempotency_lease_pg19, complete_cmd_receipt_cas_pg19,
     enqueue_outbox_event_on_conn,
@@ -156,6 +157,7 @@ pub struct PgCommandBus {
     router: Arc<PlacementRouter>,
     admission: Arc<PerOrgTokenBucket>,
     pre_admitted_shared: bool,
+    entitlement_store: Option<Arc<PgEntitlementStore>>,
 }
 
 impl PgCommandBus {
@@ -166,6 +168,7 @@ impl PgCommandBus {
             router,
             admission,
             pre_admitted_shared: false,
+            entitlement_store: None,
         }
     }
 
@@ -181,7 +184,16 @@ impl PgCommandBus {
             router,
             admission,
             pre_admitted_shared: true,
+            entitlement_store: None,
         }
+    }
+
+    /// Attaches a [`PgEntitlementStore`] for mandatory in-transaction 3-plane licensing,
+    /// `MonotonicClockGuard`, and `Tariffler` slot enforcement on every command.
+    #[must_use]
+    pub fn with_entitlement_store(mut self, store: Arc<PgEntitlementStore>) -> Self {
+        self.entitlement_store = Some(store);
+        self
     }
 }
 
@@ -196,6 +208,28 @@ impl CommandBus for PgCommandBus {
             // `ClientDirectEgressPolicy` + live `cp_partner_client_grant` MChD 003 check)
             // enforced directly at the CommandBus boundary regardless of caller transport!
             enforce_command_bus_art86_barriers(ctx, &cmd, &self.router).await?;
+
+            if cmd.command_key == "lic.envelope.override" {
+                let store = self.entitlement_store.as_ref().ok_or_else(|| {
+                    ProblemDetails::from_code(
+                        "aifina.infra.upstream_unavailable",
+                        "PgEntitlementStore is required for lic.envelope.override",
+                    )
+                    .with_status(503)
+                })?;
+                let raw_json = ActivateAxlicInput::extract_raw_json(&cmd.payload)?;
+                let now_secs = jiff::Timestamp::now().as_second();
+                let (diag, idempotent_noop) = store
+                    .activate_axlic_for_ctx(ctx, &raw_json, now_secs)
+                    .await?;
+                let data = serde_json::to_value(&diag).unwrap_or_else(|_| json!({}));
+                return Ok(CommandReceipt {
+                    cmd_receipt_id: CommandReceiptId::generate(),
+                    status_code: 200,
+                    data,
+                    idempotency_replayed: idempotent_noop,
+                });
+            }
 
             // Major 7: Offline sync push routed strictly through CommandBus with server-side allowlist!
             if cmd.command_key == "sync.push" {
@@ -254,7 +288,45 @@ impl CommandBus for PgCommandBus {
                     .map_err(|e| e.to_problem_details())?;
                 let now_ts = jiff::Timestamp::now();
                 let now_ms = now_ts.as_millisecond();
-                let outcome = push_outbox_t14_idempotent(tx, &item, now_ms / 1000, now_ms).await?;
+                let now_secs = now_ms / 1000;
+                if let Some(ref lic_store) = self.entitlement_store {
+                    let item_payload = serde_json::from_str(&item.command_payload_jcs)
+                        .unwrap_or_else(|_| Value::Object(Default::default()));
+                    if let Err(err) = lic_store
+                        .enforce_command_in_tx(
+                            &mut tx,
+                            ctx,
+                            &item.command_type,
+                            &item_payload,
+                            now_secs,
+                        )
+                        .await
+                    {
+                        let _ = tx.rollback().await;
+                        if let crate::pool_factory::PgStoreError::LicenseTamperDetected {
+                            account_id,
+                            scope_key,
+                            hwm,
+                            reason,
+                            problem,
+                        } = err
+                        {
+                            lic_store
+                                .persist_tamper_for_org(
+                                    ctx.org_id.as_str(),
+                                    &account_id,
+                                    &scope_key,
+                                    hwm,
+                                    &reason,
+                                    now_secs,
+                                )
+                                .await;
+                            return Err(problem);
+                        }
+                        return Err(err.to_problem_details());
+                    }
+                }
+                let outcome = push_outbox_t14_idempotent(tx, &item, now_secs, now_ms).await?;
                 let receipt_id = CommandReceiptId::parse(&outcome.cmd_receipt_id)
                     .unwrap_or_else(|_| CommandReceiptId::generate());
                 let data = serde_json::to_value(&outcome).unwrap_or_else(|_| json!({}));
@@ -373,7 +445,11 @@ impl CommandBus for PgCommandBus {
                 )) = bridge.match_claim(&org_id, &idemp_key)
             {
                 let extra_for_bridge = extra_hook.clone();
-                let (receipt_id_str, post_lsn) = self
+                let lic_for_bridge = self.entitlement_store.clone();
+                let ctx_for_bridge = ctx.clone();
+                let cmd_key_for_bridge = command_key.clone();
+                let payload_for_bridge = cmd.payload.clone();
+                let tx2_res = self
                     .router
                     .execute_atomic_idempotent_write(
                         ctx,
@@ -387,7 +463,18 @@ impl CommandBus for PgCommandBus {
                         move |tx| {
                             let hook = tx_hook.clone();
                             let extra = extra_for_bridge.clone();
+                            let lic = lic_for_bridge.clone();
+                            let ctx_inner = ctx_for_bridge.clone();
+                            let ck_inner = cmd_key_for_bridge.clone();
+                            let pl_inner = payload_for_bridge.clone();
                             Box::pin(async move {
+                                if let Some(lic_store) = lic {
+                                    lic_store
+                                        .enforce_command_in_tx(
+                                            tx, &ctx_inner, &ck_inner, &pl_inner, now_secs,
+                                        )
+                                        .await?;
+                                }
                                 if let Some(h) = hook {
                                     h(tx).await?;
                                 }
@@ -398,8 +485,32 @@ impl CommandBus for PgCommandBus {
                             })
                         },
                     )
-                    .await
-                    .map_err(|e| e.to_problem_details())?;
+                    .await;
+                let (receipt_id_str, post_lsn) = match tx2_res {
+                    Ok(v) => v,
+                    Err(crate::pool_factory::PgStoreError::LicenseTamperDetected {
+                        account_id,
+                        scope_key,
+                        hwm,
+                        reason,
+                        problem,
+                    }) => {
+                        if let Some(ref lic_store) = self.entitlement_store {
+                            lic_store
+                                .persist_tamper_for_org(
+                                    &org_id,
+                                    &account_id,
+                                    &scope_key,
+                                    hwm,
+                                    &reason,
+                                    now_secs,
+                                )
+                                .await;
+                        }
+                        return Err(problem);
+                    }
+                    Err(e) => return Err(e.to_problem_details()),
+                };
 
                 bridge.record_committed(receipt_id_str.clone(), post_lsn.clone());
                 let receipt_id =
@@ -418,7 +529,10 @@ impl CommandBus for PgCommandBus {
             }
 
             let extra_for_direct = extra_hook;
-            let (tx_outcome, post_lsn) = self
+            let lic_for_direct = self.entitlement_store.clone();
+            let ctx_for_direct = ctx.clone();
+            let payload_for_direct = cmd.payload.clone();
+            let direct_res = self
                 .router
                 .execute_fenced_write_with_admission(
                     ctx,
@@ -434,6 +548,9 @@ impl CommandBus for PgCommandBus {
                         let sha = payload_sha256.clone();
                         let rjcs = result_jcs_to_store.clone();
                         let extra = extra_for_direct.clone();
+                        let lic = lic_for_direct.clone();
+                        let ctx_inner = ctx_for_direct.clone();
+                        let pl_inner = payload_for_direct.clone();
                         Box::pin(async move {
                             let claim = claim_idempotency_lease_pg19(
                                 tx.conn(),
@@ -466,6 +583,13 @@ impl CommandBus for PgCommandBus {
                                     cmd_receipt_id: _,
                                     lease_token,
                                 } => {
+                                    if let Some(lic_store) = lic {
+                                        lic_store
+                                            .enforce_command_in_tx(
+                                                tx, &ctx_inner, &ck, &pl_inner, now_secs,
+                                            )
+                                            .await?;
+                                    }
                                     if let Some(eh) = extra {
                                         eh(tx).await?;
                                     }
@@ -495,8 +619,32 @@ impl CommandBus for PgCommandBus {
                         })
                     },
                 )
-                .await
-                .map_err(|e| e.to_problem_details())?;
+                .await;
+            let (tx_outcome, post_lsn) = match direct_res {
+                Ok(v) => v,
+                Err(PgStoreError::LicenseTamperDetected {
+                    account_id,
+                    scope_key,
+                    hwm,
+                    reason,
+                    problem,
+                }) => {
+                    if let Some(ref lic_store) = self.entitlement_store {
+                        lic_store
+                            .persist_tamper_for_org(
+                                ctx.org_id.as_str(),
+                                &account_id,
+                                &scope_key,
+                                hwm,
+                                &reason,
+                                now_secs,
+                            )
+                            .await;
+                    }
+                    return Err(problem);
+                }
+                Err(e) => return Err(e.to_problem_details()),
+            };
 
             let (receipt_id_str, status_code, stored_jcs, replayed) = tx_outcome;
             if !replayed {

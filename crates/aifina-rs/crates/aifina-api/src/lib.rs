@@ -17,6 +17,7 @@ pub mod mcp;
 pub mod middleware;
 pub mod openapi;
 pub mod pii_vault_runtime;
+pub mod production;
 pub mod router;
 pub mod routes;
 pub mod tenancy;
@@ -49,15 +50,16 @@ pub use middleware::{
     RlsPrologue8Guc,
 };
 pub use openapi::{
-    AifinaOpenApi, MoneyDto, build_canonical_openapi_document, build_canonical_openapi_jcs,
+    AifinaOpenApi, EntitlementsOpenApi, MoneyDto, build_canonical_openapi_document,
+    build_canonical_openapi_jcs,
 };
 pub use pii_vault_runtime::{
     PiiVaultRuntime, RegisteredRkn179Signer, ResolvedPiiVaultStore, ServerPiiVaultStore,
     load_or_init_external_signing_key,
 };
+pub use production::PgServerConfig;
 pub use router::{
-    ApiConfig, ApiState, BearerSession, InMemoryFileCustody, PartnerSessionBinding, PgServerConfig,
-    build_router,
+    ApiConfig, ApiState, BearerSession, InMemoryFileCustody, PartnerSessionBinding, build_router,
 };
 pub use tenancy::{
     ClientDirectEgressPolicy, EgressMode, EgressRouteRequest, PartnerClientGrantRecord,

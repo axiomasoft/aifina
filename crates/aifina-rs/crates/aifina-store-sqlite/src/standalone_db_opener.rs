@@ -377,6 +377,13 @@ impl SqliteLifecycleHost {
         let (writer_conn, lock_guard) =
             open_hardened_connection(&db_path, dek, false, sync_profile, device_profile)?;
 
+        if existed_before
+            && let Err(problem) =
+                crate::licensing::verify_sqlite_licensing_pair_if_present(&writer_conn)
+        {
+            return Err(SqliteOpenError::Backend(problem.detail));
+        }
+
         // Materialize a brand-new database file on disk before opening read-only connections;
         // never issue DDL writes when opening an already-existing database.
         if !existed_before {
@@ -657,6 +664,12 @@ impl SqliteLifecycleHost {
             return Ok(());
         }
         if self.writer.lock().await.is_some() {
+            if let Some((ref conn, _)) = *self.writer.lock().await
+                && let Err(problem) =
+                    crate::licensing::verify_sqlite_licensing_pair_if_present(conn)
+            {
+                return Err(SqliteOpenError::Backend(problem.detail));
+            }
             self.shutting_down.store(false, Ordering::Release);
             return Ok(());
         }

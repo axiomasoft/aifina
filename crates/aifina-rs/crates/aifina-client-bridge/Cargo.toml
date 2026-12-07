@@ -22,6 +22,7 @@ test-hooks = []
 
 [dependencies]
 aifina-core = { workspace = true }
+aifina-licensing = { workspace = true }
 aifina-ports = { workspace = true }
 aifina-store-sqlite = { workspace = true }
 aifina-render = { workspace = true }
@@ -40,6 +41,9 @@ thiserror = { workspace = true }
 log = { workspace = true }
 tracing = { workspace = true }
 zeroize = { workspace = true }
+
+[dev-dependencies]
+base64 = { workspace = true }
 
 [lints.rust]
 unsafe_code = "deny"

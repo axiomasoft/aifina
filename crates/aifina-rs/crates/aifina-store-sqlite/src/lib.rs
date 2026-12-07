@@ -19,6 +19,7 @@
 
 pub mod authority_keychain;
 pub mod encrypted_vacuum_backup;
+pub mod licensing;
 pub mod local_authority_anchor;
 pub mod local_vault_cas_adapter;
 pub mod migration_cdc;

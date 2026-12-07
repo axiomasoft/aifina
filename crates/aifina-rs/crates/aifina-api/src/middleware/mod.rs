@@ -747,23 +747,36 @@ async fn execute_barriers_2_to_9(
             return jcs_problem_response(&prob);
         }
 
-        let license_mode = state.entitlement_mode_for(&tenant_ctx.org_id);
-        if mutating && !is_export_route(&path) {
-            match license_mode {
-                EntitlementMode::Active | EntitlementMode::GraceFull => {}
-                EntitlementMode::LegacyStatutoryCompletion
-                | EntitlementMode::ExpiredReadExportOnly
-                | EntitlementMode::ReadOnlyDeterministic => {
-                    let prob = ProblemDetails::from_code(
-                        "aifina.license.read_only_grace_expired",
-                        format!(
-                            "organization `{}` license state is {:?}; new mutations blocked while GET & exports remain 200 OK",
-                            tenant_ctx.org_id, license_mode
-                        ),
-                    )
-                    .with_instance(path)
-                    .with_correlation_id(correlation_id.to_string());
-                    return jcs_problem_response(&prob);
+        if let Some(ref lic_store) = state.entitlement_store {
+            if let Err(prob) = lic_store
+                .enforce_http_admission(&tenant_ctx, method.as_str(), &path)
+                .await
+            {
+                return jcs_problem_response(
+                    &prob
+                        .with_instance(path)
+                        .with_correlation_id(correlation_id.to_string()),
+                );
+            }
+        } else {
+            let license_mode = state.entitlement_mode_for(&tenant_ctx.org_id);
+            if mutating && !is_export_route(&path) {
+                match license_mode {
+                    EntitlementMode::Active | EntitlementMode::GraceFull => {}
+                    EntitlementMode::LegacyStatutoryCompletion
+                    | EntitlementMode::ExpiredReadExportOnly
+                    | EntitlementMode::ReadOnlyDeterministic => {
+                        let prob = ProblemDetails::from_code(
+                            "aifina.license.read_only_grace_expired",
+                            format!(
+                                "organization `{}` license state is {:?}; new mutations blocked while GET & exports remain 200 OK",
+                                tenant_ctx.org_id, license_mode
+                            ),
+                        )
+                        .with_instance(path)
+                        .with_correlation_id(correlation_id.to_string());
+                        return jcs_problem_response(&prob);
+                    }
                 }
             }
         }

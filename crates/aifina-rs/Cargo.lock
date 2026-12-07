@@ -90,6 +90,7 @@ dependencies = [
  "aifina-authz",
  "aifina-ci",
  "aifina-core",
+ "aifina-licensing",
  "aifina-org",
  "aifina-parser-sandbox",
  "aifina-ports",
@@ -178,9 +179,11 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-crypto-gost",
+ "aifina-licensing",
  "aifina-ports",
  "aifina-render",
  "aifina-store-sqlite",
+ "base64 0.22.1",
  "ed25519-dalek",
  "flutter_rust_bridge",
  "getrandom 0.3.4",
@@ -277,6 +280,31 @@ dependencies = [
  "url",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "aifina-licensing"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ports",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "hex",
+ "hmac 0.12.1",
+ "jiff 0.2.46",
+ "jsonschema",
+ "proptest",
+ "rand_chacha 0.9.0",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.10.9",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -401,6 +429,7 @@ dependencies = [
  "aifina-api",
  "aifina-core",
  "aifina-ports",
+ "aifina-store-pg",
  "aifina-wasm-host",
  "axum",
  "futures-util",
@@ -421,6 +450,7 @@ dependencies = [
  "aifina-api",
  "aifina-authz",
  "aifina-core",
+ "aifina-licensing",
  "aifina-org",
  "aifina-ports",
  "aifina-schema-gen",
@@ -455,6 +485,7 @@ name = "aifina-store-sqlite"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
+ "aifina-licensing",
  "aifina-org",
  "aifina-ports",
  "aifina-schema-gen",

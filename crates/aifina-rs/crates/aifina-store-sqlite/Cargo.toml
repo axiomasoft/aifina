@@ -14,6 +14,7 @@ storage-safety-gate = []
 
 [dependencies]
 aifina-core = { workspace = true }
+aifina-licensing = { workspace = true }
 aifina-org = { workspace = true }
 aifina-ports = { workspace = true }
 aifina-schema-gen = { workspace = true }

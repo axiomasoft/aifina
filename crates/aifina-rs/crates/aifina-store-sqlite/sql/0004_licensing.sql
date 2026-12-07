@@ -1,0 +1,92 @@
+-- =============================================================================
+-- AiFina 2.0 — P2.6 SQLite 3.54 STRICT Licensing, Clock Anchor & AI Credits
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS lic_scope_state (
+    scope_key                  TEXT PRIMARY KEY,
+    lic_state_id               TEXT NOT NULL REFERENCES lic_state (id),
+    account_id                 TEXT NOT NULL,
+    instance_id                TEXT,
+    last_accepted_envelope_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_accepted_envelope_seq >= 0),
+    payload_sha256             TEXT NOT NULL CHECK (length(payload_sha256) = 64),
+    signed_envelope_jcs        TEXT NOT NULL,
+    plane_a_state              TEXT NOT NULL CHECK (plane_a_state IN (
+        'VALID', 'EXPIRING_WARN', 'GRACE', 'LEGACY_STATUTORY_COMPLETION',
+        'READ_ONLY_EXPIRED', 'READ_ONLY_OVER_QUOTA', 'ENVELOPE_CONFLICT_QUARANTINE', 'TAMPER_FAIL_CLOSED'
+    )),
+    tariffler_policy_epoch     INTEGER NOT NULL DEFAULT 0 CHECK (tariffler_policy_epoch >= 0),
+    clock_anchor_epoch         INTEGER NOT NULL DEFAULT 0 CHECK (clock_anchor_epoch >= 0),
+    tamper_detected            INTEGER NOT NULL DEFAULT 0 CHECK (tamper_detected IN (0, 1)),
+    tamper_reason              TEXT,
+    hw_rebind_request_json     TEXT,
+    updated_at                 INTEGER NOT NULL
+) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_lic_scope_acct_inst
+    ON lic_scope_state (account_id, COALESCE(instance_id, '__NULL__'));
+
+CREATE TABLE IF NOT EXISTS lic_clock_anchor (
+    scope_key        TEXT PRIMARY KEY,
+    hwm_epoch_secs   INTEGER NOT NULL CHECK (hwm_epoch_secs >= 0),
+    last_os_now_secs INTEGER NOT NULL CHECK (last_os_now_secs >= 0),
+    tamper_detected  INTEGER NOT NULL DEFAULT 0 CHECK (tamper_detected IN (0, 1)),
+    tamper_reason    TEXT,
+    envelope_seq     INTEGER NOT NULL DEFAULT 0 CHECK (envelope_seq >= 0),
+    updated_at       INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS lic_org_scope_binding (
+    org_id             TEXT PRIMARY KEY,
+    scope_key          TEXT NOT NULL,
+    account_id         TEXT NOT NULL,
+    quota_rank         INTEGER NOT NULL DEFAULT 100,
+    over_quota_demoted INTEGER NOT NULL DEFAULT 0 CHECK (over_quota_demoted IN (0, 1)),
+    updated_at         INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS lic_close_run_admission (
+    id           TEXT PRIMARY KEY,
+    org_id       TEXT NOT NULL,
+    period_ym    TEXT NOT NULL,
+    close_run_id TEXT NOT NULL,
+    status       TEXT NOT NULL CHECK (status IN ('OPEN', 'CLOSED')),
+    opened_at    INTEGER NOT NULL,
+    closed_at    INTEGER,
+    UNIQUE (org_id, close_run_id)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS lic_ai_credit_budget (
+    org_id                 TEXT PRIMARY KEY,
+    period_ym              TEXT NOT NULL,
+    configured_limit_minor INTEGER NOT NULL CHECK (configured_limit_minor >= 0),
+    limit_minor            INTEGER NOT NULL CHECK (limit_minor >= 0),
+    reserved_minor         INTEGER NOT NULL DEFAULT 0 CHECK (reserved_minor >= 0),
+    spent_minor            INTEGER NOT NULL DEFAULT 0 CHECK (spent_minor >= 0),
+    updated_at             INTEGER NOT NULL,
+    CHECK (reserved_minor + spent_minor <= limit_minor)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS lic_ai_credit_reservation (
+    operation_key_uuid     TEXT PRIMARY KEY,
+    org_id                 TEXT NOT NULL,
+    plan_id                TEXT NOT NULL,
+    step_id                TEXT NOT NULL,
+    lease_token            TEXT NOT NULL,
+    cmd_receipt_id         TEXT,
+    period_ym              TEXT NOT NULL,
+    reserved_minor         INTEGER NOT NULL CHECK (reserved_minor > 0),
+    settled_minor          INTEGER NOT NULL DEFAULT 0 CHECK (settled_minor >= 0),
+    state                  TEXT NOT NULL CHECK (state IN ('RESERVED', 'SETTLED', 'EXPIRE_RELEASED')),
+    lease_expires_at_epoch INTEGER NOT NULL,
+    created_at             INTEGER NOT NULL,
+    settled_at             INTEGER,
+    UNIQUE (org_id, plan_id, step_id)
+) STRICT;
+
+-- Lock pre-existing unverified lic_state rows fail-closed until verified .axlic activation
+UPDATE lic_state
+SET verification_state = 'UNVERIFIED_LOCKED',
+    plane_a_state = 'READ_ONLY_EXPIRED',
+    tamper_detected = 0
+WHERE signed_envelope_jcs IS NULL
+  AND verification_state <> 'UNVERIFIED_LOCKED';

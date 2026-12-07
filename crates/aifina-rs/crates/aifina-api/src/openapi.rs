@@ -280,6 +280,44 @@ fn openapi_finbridge_wakeup() {}
 )]
 pub struct AifinaOpenApi;
 
+/// Read 3-plane entitlement & quota diagnostics (`GET /api/v1/org/entitlements`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/org/entitlements",
+    tag = "licensing",
+    responses(
+        (status = 200, description = "Verified 3-plane entitlement diagnostics (200 OK even in read-only)"),
+        (status = 401, description = "Unauthenticated", body = ProblemDetailsDto)
+    )
+)]
+#[allow(dead_code)]
+fn openapi_get_entitlements() {}
+
+/// Activate signed offline `.axlic` envelope (`POST /api/v1/org/entitlements/activate-axlic`, `ai_forbidden = true`, `HumanActorProof`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/org/entitlements/activate-axlic",
+    tag = "licensing",
+    responses(
+        (status = 200, description = "Envelope verified & activated"),
+        (status = 403, description = "Invalid Ed25519 signature, clock rollback >300s, or AI forbidden", body = ProblemDetailsDto),
+        (status = 409, description = "Stale envelopeSeq or conflicting payload quarantine", body = ProblemDetailsDto)
+    )
+)]
+#[allow(dead_code)]
+fn openapi_activate_axlic() {}
+
+/// P2.6 3-Plane Licensing & Entitlements OpenAPI extension (`GET /api/v1/org/entitlements`,
+/// `POST /api/v1/org/entitlements/activate-axlic`), kept separate from [`AifinaOpenApi`] so
+/// `contracts/openapi/aifina-v1.openapi.json` stays byte-identical outside its write-set lock.
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "AiFina 2.0 Licensing & Entitlements API", version = "1.0.0"),
+    paths(openapi_get_entitlements, openapi_activate_axlic),
+    components(schemas(ProblemDetailsDto))
+)]
+pub struct EntitlementsOpenApi;
+
 /// Builds the canonical OpenAPI `3.1.0` JSON [`Value`] with `x-aifina-idempotency` on every
 /// mutation, `MoneyDto.minor` strictly `type: "string"` without `format`, and deterministic
 /// `schemaHash` (SHA-256 over canonical JCS of the document without `schemaHash`).

@@ -140,6 +140,26 @@ pub enum PgStoreError {
     #[error("mode migration cutover aborted: {0}")]
     CutoverAborted(String),
 
+    /// Licensing / slot / grace RFC 9457 error (`402`/`409`/`403`).
+    #[error("license enforcement rejected operation: {0}")]
+    LicenseProblem(ProblemDetails),
+
+    /// Monotonic clock rollback or integrity tamper detected inside write TX;
+    /// business TX must roll back and caller persists `TAMPER_FAIL_CLOSED`.
+    #[error("license tamper/clock rollback detected: {reason}")]
+    LicenseTamperDetected {
+        /// Account ULID.
+        account_id: String,
+        /// Licensing scope key.
+        scope_key: String,
+        /// Monotonic high-water mark to persist.
+        hwm: i64,
+        /// Tamper reason code.
+        reason: String,
+        /// Canonical `403 aifina.license.clock_rollback_detected`.
+        problem: ProblemDetails,
+    },
+
     /// Underlying PostgreSQL / control-plane backend failure.
     #[error("backend error: {0}")]
     Backend(String),
@@ -200,6 +220,7 @@ impl PgStoreError {
                 "invalid storno target",
             )
             .with_status(422),
+            Self::LicenseProblem(p) | Self::LicenseTamperDetected { problem: p, .. } => p.clone(),
             Self::Backend(msg) => {
                 ProblemDetails::from_code("aifina.infra.upstream_unavailable", msg.clone())
                     .with_status(503)
