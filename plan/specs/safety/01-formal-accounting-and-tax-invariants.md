@@ -35,7 +35,7 @@
 | Код | Наименование инварианта | Формальный математический предикат | Точка принудительного контроля (DB + Rust) |
 |---|---|---|---|
 | **`I1a`** | Видимостно-независимый баланс балансовых счетов (`01..99` + `000.IC_TRANSIT`) и явных пар корреспонденции | $\forall (e, b) \in \text{Entry} \times \{\text{RSBU}, \text{MGMT}, \text{MGMT\_ELIM}\}$: $\sum_{l \in \text{Dr}(e,b), \text{bal}} l.\text{base\_minor} \equiv \sum_{l \in \text{Cr}(e,b), \text{bal}} l.\text{base\_minor} \equiv \sum_{p \in \text{Pairs}(e,b), \text{bal}} p.\text{base\_minor}$; внутри $e$ все строки имеют единый флаг `is_sensitive_entry` (`ERR_SENSITIVE_ASYMMETRY`) | Триггер `axioma_ledger_guard` (`SECURITY DEFINER SET search_path = pg_catalog`, парный `FOR ALL` RLS) + `fin_journal_corr_pair` + SQLite `fin_entry_seal` |
-| **`I1b`** | Изолированный баланс забалансовых счетов (`001..011` + `000.OB`) | $\forall (e, b)$: $\sum_{l \in \text{Dr}(e,b), \text{off}} l.\text{base\_minor} \equiv \sum_{l \in \text{Cr}(e,b), \text{off}} l.\text{base\_minor}$; запрет корреспонденции `balance ↔ off_balance` в `fin_journal_corr_pair` | Односторонний забаланс идёт строго в паре со счётом-мостом `000.OB`; проверяется `axioma_ledger_guard` независимо от `axioma.read_sensitive` |
+| **`I1b`** | Изолированный баланс забалансовых счетов (`001..012` + `000.OB`) | $\forall (e, b)$: $\sum_{l \in \text{Dr}(e,b), \text{off}} l.\text{base\_minor} \equiv \sum_{l \in \text{Cr}(e,b), \text{off}} l.\text{base\_minor}$; запрет корреспонденции `balance ↔ off_balance` в `fin_journal_corr_pair` | Односторонний забаланс идёт строго в паре со счётом-мостом `000.OB`; проверяется `axioma_ledger_guard` независимо от `axioma.read_sensitive` |
 | **`I2`** | `100% Append-Only` WORM-иммутабельность и многомерный замок периодов | $\forall t_2 > t_1$: $\text{Rows}_{t_1}(T) \subseteq \text{Rows}_{t_2}(T)$ (`BEFORE UPDATE/DELETE/TRUNCATE`); запись в период $p = \text{substr}(\text{occurred\_on}, 1, 7)$ требует `fin_period_lock.state = 'OPEN'` (и `tax_period_lock.state = 'OPEN'` для налоговых регистров) под `SELECT ... FOR SHARE`; `BFO_APPROVED_SEALED` и `CAMERAL_CLOSED_SEALED` необратимы | `REVOKE UPDATE, DELETE, TRUNCATE FROM axioma_app`, триггер `ERR_WORM_IMMUTABLE`, `FOR SHARE` под `axioma_ledger_guard` (`axg_guard_scope FOR ALL`!), `DualControl` токен на `HARD_CLOSED -> SOFT_CLOSED` |
 | **`I3`** | Единственность полного сторно и `O(1)` потолок частичных Красных сторно (`fin_storno_ceiling`) | (а) $|\{s \mid s.\text{reversal\_of\_id} = e.\text{id} \land s.\text{storno\_scope} = \text{'full'}\}| \le 1$; (б) $\forall l_0, \forall q \in \{\text{amount}, \text{base}, \text{nu}, \text{qty}\}$: $\sum_{s.\text{storno\_of}=l_0} |s.q| \le |l_0.q|$; (в) при `is_red_storno`: `st.side == orig.side`, совпадение `account_version_id`, `currency_code`, `dimension_set_id`, `is_sensitive_entry`, знаки $\le 0$; при `counter_entry`: `st.side != orig.side`, знаки $\ge 0$ | Частичный индекс `fin_entry_full_storno_once_uq` (`WHERE storno_scope = 'full'`), строковая блокировка `fin_storno_ceiling` (`FOR NO KEY UPDATE` под `axioma_ledger_guard`, безопасная при `REPEATABLE READ`) и срез `[valid_from, valid_to)` |
 | **`INV-FIN-03`** | Копеечный мост сверки `MGMT P&L ↔ RSBU P&L` по **10 кодам** `recon_bridge_code` | $\Delta\text{PnL}(g) = \text{PnL}_{\text{MGMT}}(g) - \text{PnL}_{\text{RSBU}}(g) \neq 0 \implies g.\text{recon\_bridge\_code} \notin \{\text{IDENTICAL}, \text{VAT\_EXTRACTION\_BRIDGE}, \text{TAX\_NON\_DEDUCTIBLE\_PERM}\}$; ретроспективный пересчёт ПБУ 22/2010 п. 9 маркируется `PRIOR_PERIOD_RESTATEMENT_84` | Синхронный гейт `PostingPipeline` (`ERR_RECON_BRIDGE_VIOLATION`) + `CHECK` 10 кодов в `fin_journal_entry` / `fin_journal_line` |
@@ -45,118 +45,10 @@
 
 ### 2.2 Исполняемые SQL и Rust предикаты контура Главной книги (`crates/aifina-ledger`)
 
-```sql
--- 1. Триггер двойного баланса I1a + I1b, явных корреспонденций и O(1) потолка сторно I3 под axioma_ledger_guard (PG 19)
-CREATE OR REPLACE FUNCTION axioma.fin_enforce_entry_invariants()
-RETURNS trigger
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog
-AS $$
-DECLARE
-  v_bal_dr NUMERIC := 0; v_bal_cr NUMERIC := 0;
-  v_off_dr NUMERIC := 0; v_off_cr NUMERIC := 0;
-  v_sens_true INT := 0;  v_sens_false INT := 0;
-  v_bad_synth INT := 0;  v_corr_mismatch INT := 0;
-  r_st RECORD;
-  v_ceil public.fin_storno_ceiling%ROWTYPE;
-BEGIN
-  -- Агрегация выполняется под axioma_ledger_guard (видит все строки org_id независимо от axioma.read_sensitive!)
-  SELECT
-    COALESCE(SUM(CASE WHEN av.account_class = 'balance' AND jl.side = 'debit'  THEN jl.base_amount_minor ELSE 0 END), 0),
-    COALESCE(SUM(CASE WHEN av.account_class = 'balance' AND jl.side = 'credit' THEN jl.base_amount_minor ELSE 0 END), 0),
-    COALESCE(SUM(CASE WHEN av.account_class = 'off_balance' AND jl.side = 'debit'  THEN jl.base_amount_minor ELSE 0 END), 0),
-    COALESCE(SUM(CASE WHEN av.account_class = 'off_balance' AND jl.side = 'credit' THEN jl.base_amount_minor ELSE 0 END), 0),
-    COUNT(*) FILTER (WHERE jl.is_sensitive_entry = TRUE),
-    COUNT(*) FILTER (WHERE jl.is_sensitive_entry = FALSE),
-    COUNT(*) FILTER (
-      WHERE av.is_postable = FALSE
-         OR NEW.occurred_on < av.valid_from
-         OR (av.valid_to IS NOT NULL AND NEW.occurred_on >= av.valid_to)
-    )
-  INTO v_bal_dr, v_bal_cr, v_off_dr, v_off_cr, v_sens_true, v_sens_false, v_bad_synth
-  FROM public.fin_journal_line jl
-  JOIN public.fin_account_version av ON av.org_id = jl.org_id AND av.id = jl.account_version_id
-  WHERE jl.org_id = NEW.org_id AND jl.entry_id = NEW.id;
-
-  IF v_sens_true > 0 AND v_sens_false > 0 THEN
-    RAISE EXCEPTION 'ERR_SENSITIVE_ASYMMETRY: entry=% mixes sensitive and public lines', NEW.id;
-  END IF;
-  IF v_bad_synth > 0 THEN
-    RAISE EXCEPTION 'SYNTHETIC_OR_EXPIRED_ACCOUNT_POSTING: entry=%', NEW.id;
-  END IF;
-  IF v_bal_dr <> v_bal_cr THEN
-    RAISE EXCEPTION 'I1a_BALANCE_MISMATCH: dr=% cr=% entry=%', v_bal_dr, v_bal_cr, NEW.id;
-  END IF;
-  IF v_off_dr <> v_off_cr THEN
-    RAISE EXCEPTION 'I1b_OFFBALANCE_MISMATCH: dr=% cr=% entry=%', v_off_dr, v_off_cr, NEW.id;
-  END IF;
-
-  -- Сверка сохранения сумм в явной таблице корреспонденций fin_journal_corr_pair
-  SELECT COUNT(*) INTO v_corr_mismatch
-  FROM public.fin_journal_line jl
-  WHERE jl.org_id = NEW.org_id AND jl.entry_id = NEW.id
-    AND jl.base_amount_minor <> (
-      SELECT COALESCE(SUM(cp.base_amount_minor), 0)
-      FROM public.fin_journal_corr_pair cp
-      WHERE cp.org_id = jl.org_id AND cp.entry_id = jl.entry_id
-        AND ((jl.side = 'debit' AND cp.debit_line_id = jl.id) OR (jl.side = 'credit' AND cp.credit_line_id = jl.id))
-    );
-  IF v_corr_mismatch > 0 THEN
-    RAISE EXCEPTION 'ERR_CORR_PAIR_MISMATCH: entry=%', NEW.id;
-  END IF;
-
-  -- O(1) потолок сторно I3 через строковую блокировку fin_storno_ceiling (защита от write-skew при REPEATABLE READ)
-  FOR r_st IN
-    SELECT st.*, orig.amount_minor AS o_amt, orig.base_amount_minor AS o_base,
-           orig.nu_amount_minor AS o_nu, orig.qty_micro AS o_qty,
-           orig.side AS o_side, orig.account_version_id AS o_acc,
-           orig.currency_code AS o_curr, orig.dimension_set_id AS o_dim,
-           orig.is_sensitive_entry AS o_sens
-    FROM public.fin_journal_line st
-    JOIN public.fin_journal_line orig ON orig.org_id = st.org_id AND orig.id = st.storno_of_line_id
-    WHERE st.org_id = NEW.org_id AND st.entry_id = NEW.id
-    ORDER BY st.storno_of_line_id COLLATE "C"
-  LOOP
-    IF r_st.account_version_id <> r_st.o_acc OR r_st.currency_code <> r_st.o_curr
-       OR r_st.dimension_set_id IS DISTINCT FROM r_st.o_dim
-       OR r_st.is_sensitive_entry <> r_st.o_sens
-       OR (r_st.is_red_storno AND r_st.side <> r_st.o_side)
-       OR (NOT r_st.is_red_storno AND r_st.side = r_st.o_side) THEN
-      RAISE EXCEPTION 'I3_STORNO_IDENTITY_MISMATCH: line=%', r_st.id;
-    END IF;
-
-    INSERT INTO public.fin_storno_ceiling (
-      org_id, orig_line_id, is_sandbox, orig_abs_amount_minor, orig_abs_base_minor,
-      orig_abs_nu_minor, orig_abs_qty_micro, cum_storno_abs_amount_minor,
-      cum_storno_abs_base_minor, cum_storno_abs_nu_minor, cum_storno_abs_qty_micro
-    ) VALUES (
-      r_st.org_id, r_st.storno_of_line_id, NEW.is_sandbox,
-      ABS(r_st.o_amt), ABS(r_st.o_base), ABS(r_st.o_nu), ABS(COALESCE(r_st.o_qty, 0)),
-      ABS(r_st.amount_minor), ABS(r_st.base_amount_minor), ABS(r_st.nu_amount_minor), ABS(COALESCE(r_st.qty_micro, 0))
-    )
-    ON CONFLICT (org_id, orig_line_id) DO UPDATE SET
-      cum_storno_abs_amount_minor = public.fin_storno_ceiling.cum_storno_abs_amount_minor + EXCLUDED.cum_storno_abs_amount_minor,
-      cum_storno_abs_base_minor   = public.fin_storno_ceiling.cum_storno_abs_base_minor   + EXCLUDED.cum_storno_abs_base_minor,
-      cum_storno_abs_nu_minor     = public.fin_storno_ceiling.cum_storno_abs_nu_minor     + EXCLUDED.cum_storno_abs_nu_minor,
-      cum_storno_abs_qty_micro    = public.fin_storno_ceiling.cum_storno_abs_qty_micro    + EXCLUDED.cum_storno_abs_qty_micro
-    RETURNING * INTO v_ceil;
-
-    IF v_ceil.cum_storno_abs_amount_minor > v_ceil.orig_abs_amount_minor
-       OR v_ceil.cum_storno_abs_base_minor > v_ceil.orig_abs_base_minor
-       OR v_ceil.cum_storno_abs_nu_minor > v_ceil.orig_abs_nu_minor
-       OR v_ceil.cum_storno_abs_qty_micro > v_ceil.orig_abs_qty_micro THEN
-      RAISE EXCEPTION 'I3_STORNO_OVERFLOW: orig_line=%', r_st.storno_of_line_id;
-    END IF;
-  END LOOP;
-  RETURN NEW;
-END;
-$$;
-ALTER FUNCTION axioma.fin_enforce_entry_invariants() OWNER TO axioma_ledger_guard;
-```
+При вставке строки I3 сверяет исходную строку, сторону, версию счёта, валюту, четыре горячих слота, open_item_id, dimension_set_id, чувствительность, pbu18_origin и tax_diff_code. Триггер один раз резервирует модули четырёх мер в fin_storno_ceiling. Печать проверяет полноту полного сторно по каждой строке, signed base по каждому концу корреспонденции, I1a/I1b и симметрию видимости. Повторно обновлять потолок при печати запрещено. PG-триггер работает под tenant-scoped ролью axioma_ledger_guard, SQLite проверяет всю проводку перед вставкой печати. Исполняемые предикаты приведены в [PG 19 §5–6](../../examples/migrations/0002_ledger_dual_balance_red_storno_and_worm_triggers.sql) и [SQLite §5.2–5.3](../../examples/migrations/0004_drift_sqlite_strict_parity_triggers.sql).
 
 ```rust
-// crates/aifina-ledger/src/invariants.rs  (#![forbid(unsafe_code)])
+// P3.3: crates/aifina-rs/crates/aifina-ledger/src/journal/recon_bridge_code.rs
 use aifina_core::{div_rounded_i128, RationalRate, RoundingMode};
 
 /// Проверка инварианта INV-FIN-03 (10 кодов моста сверки P&L MGMT <-> RSBU, вкл. ПБУ 22/2010 сч. 84).
@@ -274,7 +166,7 @@ pub fn assert_non_tautological_pbu18_identity(
 
 | Код | Контур | Точная математическая формула и граничное условие | Защищаемый дефект 1С / конкурентов |
 |---|---|---|---|
-| **`INV-SETTLE-ZERO`** | Расчёты `60/62`, N-арный клиринг и НДС с авансов `76.АВ`/`76.ВА` | (1) 4-компонентное закрытие `fin_open_item`: `status = 'CLOSED'` $\iff$ `open_tx_minor = 0 AND open_bu_base_minor = 0 AND open_nu_base_minor = 0 AND open_vat_minor = 0`; (2) N-арный `fin_settlement_batch` + `fin_settlement_leg` поддерживает кредит-ноты (`AR_CREDIT_MEMO`/`AP_DEBIT_MEMO`), кросс-валюту и тройственные взаимозачёты при изоляции принципала (`agency_principal_party_id`); (3) запрет сторно до явного `UNALLOCATION`; дата рекласса `max(d_adv, d_ship, period_open_floor)` | Зависшие курсовые разницы НУ (363-ФЗ) на закрытом валютном инвойсе, схлопывание чужих денег принципала на `76.09` и 1–3 коп. на `76.АВ` |
+| **`INV-SETTLE-ZERO`** | Расчёты `60/62`, N-арный клиринг и НДС с авансов `76.АВ`/`76.ВА` | (1) 4-компонентное закрытие `fin_open_item`: `status IN ('CLEARED','WRITTEN_OFF')` $\iff$ `open_amount_minor = 0 AND open_bu_base_minor = 0 AND open_nu_base_minor = 0 AND open_vat_minor = 0`; (2) N-арный `fin_settlement_batch` + `fin_settlement_leg` поддерживает кредит-ноты (`AR_CREDIT_MEMO`/`AP_DEBIT_MEMO`), кросс-валюту и тройственные взаимозачёты при изоляции принципала (`agency_principal_party_id`); (3) запрет сторно до явного `UNALLOCATION`; проверка INV-SETTLE-ZERO раздельно по org, book, party, contract, валюте, направлению AR/AP и принципалу. Открытая ретрореклассификация датируется платежом, при замке — первой разрешённой датой | Зависшие курсовые разницы НУ (363-ФЗ) на закрытом валютном инвойсе, схлопывание чужих денег принципала на `76.09` и 1–3 коп. на `76.АВ` |
 | **`ZQC-01` & `INV-SHORT-COVER`** | Склад `FIFO / AVCO`, пост-фактум ТЗР и дефициты `41.01` vs `45.01` | (1) $\forall \text{lot}$: $\text{remaining\_qty\_micro} = 0 \iff \text{remaining\_cost\_minor} = 0$; (2) запоздалая ТЗР/УКД (`inv_cost_adjustment`) распределяется Хамильтоном пропорционально между остатком на `41` и уже списанной себестоимостью `90.02`; (3) `inv_short_position_cover` закрывает дефицит строго внутри контура хранения (`OWN_WAREHOUSE_41` vs `IN_TRANSIT_45_FBO`, запрет кросс-складского перемешивания) | «Вечная копейка» на `41.01`, искажение валовой прибыли при поступлении таможенной/транспортной накладной после продажи товара и пересорт FBO |
 | **`DAG-02`** | Родословная партий `inv_lot_lineage` и BOM-комплекты | Граф $(V = \text{inv\_cost\_lot}, E = \text{inv\_lot\_lineage})$ строго ацикличен: $\forall (u \to v) \in E$: $u.\text{lot\_seq} < v.\text{lot\_seq}$; при сборке/разборке комплекта сумма долей $\sum w_i^{\text{nano}} \equiv 10^9$ и распределение стоимости идёт через `MoneyAllocation` | Бесконечные циклы СЛАУ РАУЗ при встречных перемещениях `41.01 ↔ 45.01 FBO` и возвратах покупателей |
 | **`USN-MON-04`** | Событийная решётка КУДиР УСН 15% (`tax_usn_lot_event` -> `tax_usn_kudir_lot_lattice`) | Накопленное состояние партии $(C_{\text{eff}}, V_{\text{eff}}, Q_{\text{eff}}, P_k, S_k, V_{\text{cap}})$ редуцируется из журнала событий (`LOT_CREATED`, `SUPPLIER_PAID`, `GOODS_SOLD`, `BUYER_RETURN`, `SUPPLIER_RETURN_346_17_2`, `WRITEOFF_LOSS`, `LOT_VAT_REGIME_CUT`); доля признания $\rho = \min(1, P_k / G_{\text{eff}}, S_k / Q_{\text{eff}})$; $R_{\text{net}} = \text{round}(C_{\text{eff}} \cdot \rho)$, $R_{\text{vat}} = \min(V_{\text{cap}}, \text{round}(V_{\text{eff}} \cdot \rho))$; в КУДиР постится дельта `CumulativeTargetPoster` (при `BUYER_RETURN` эмитируется точная отрицательная корректировка!) | Зависимость КУДиР от порядка выписки и накладной, поломка при ретро-скидке поставщика, двойной вычет НДС при переходе на УСН `22%` (`vat_cap_minor`) |

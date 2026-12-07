@@ -8,6 +8,8 @@
 
 ## 1. Эталонная структура каталогов монорепозитория (`/home/vostrikov/projects/aifina`)
 
+В таблицах ниже сокращение `crates/aifina-<name>` отсчитывается от Cargo workspace `crates/aifina-rs/`. На HEAD `fca1b7d` в P3.1 добавляются `aifina-parties`, `aifina-studio`, `aifina-ledger`. Публичный keyed Hamilton для `MoneyAllocation` добавляется в P3.4 поверх эталона `crates/aifina-rs/crates/aifina-ports/tests/golden_vectors_parity.rs`.
+
 Любой файл создаётся **строго** по этой карте. Создание произвольных корневых каталогов или дублирование бизнес-логики в `apps/` / `packages/` запрещено CI (`aifina-ci`).
 
 ```text

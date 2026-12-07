@@ -1,4 +1,4 @@
-# DDL 00: Конвенции физической схемы, кодогенерация `SchemaTable`, прагмы `sqlite3mc`, роли PG 19 (`axioma_ledger_guard`), шаблоны `FORCE RLS` и триггеры инвариантов
+# DDL 00: Конвенции физической схемы, кодогенерация `TableSpec`, прагмы `sqlite3mc`, роли PG 19 (`axioma_ledger_guard`), шаблоны `FORCE RLS` и триггеры инвариантов
 
 > **Ось спецификации:** [S01 — Матрица паритета схем БД и RLS](../S01-database-schema-parity-and-rls-matrix.md) · [**Оверрайд 2.0**](../../00-ARCHITECTURE-OVERRIDE.md) · [**Rust SDK & Pins `v2/01`**](../v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [**Tax DDL `v2/02`**](../v2/02-universal-tax-engine-and-packs.md)
 > **Эталонные миграции:** [0001_pg19_roles_gucs_and_paired_rls_helpers.sql](../../examples/migrations/0001_pg19_roles_gucs_and_paired_rls_helpers.sql) · [0002_ledger_dual_balance_red_storno_and_worm_triggers.sql](../../examples/migrations/0002_ledger_dual_balance_red_storno_and_worm_triggers.sql) · [0003_bitemporal_gist_open_items_and_pii_vault.sql](../../examples/migrations/0003_bitemporal_gist_open_items_and_pii_vault.sql) · [0004_drift_sqlite_strict_parity_triggers.sql](../../examples/migrations/0004_drift_sqlite_strict_parity_triggers.sql)
@@ -20,43 +20,40 @@
 | **Налоговые ставки (`RationalRate`) и доли (`rate_nano`)** | `RationalRate { num: i64, den: i64 }` + явный `RoundingMode` (в `aifina-tax`); `rate_nano: i64` (`10^9`) для общих долей | `INTEGER NOT NULL` (`rate_den > 0`) | `BIGINT NOT NULL CHECK (rate_den > 0)` | В `aifina-tax` все ставки и курсы FX строго рациональные `(rate_num, rate_den)` (`22/100`, `22/122`, `5/105`, `7/107`) + **обязательный явный `rounding_mode` без `DEFAULT`** ([`v2/02 §2`](../v2/02-universal-tax-engine-and-packs.md)). Для общих долей/штата допускаются `rate_nano` (`10^9`) и `bps` (`10^4`). |
 | **Цены и количества первички ФНС (`N(26.11)`)** | `QtyScaled11(i128)` (масштаб `10^11`) | `TEXT NOT NULL` | `NUMERIC(28, 0) NOT NULL` | Точное целое в масштабе `10^11` под формат Таблицы ФНС № 970 (`ADR-033`, до 11 знаков после запятой без `float`). В SQLite `STRICT` и на проводе хранится канонической знаковой строкой `^-?(0|[1-9][0-9]{0,27})$`; итоговые суммы строки (`net_minor`, `vat_minor`, `gross_minor`) хранятся строго в `BIGINT` копеек. |
 | **Календарная учётная дата (`BusinessDate`)** | `BusinessDate` (`String`) | `TEXT NOT NULL CHECK (length(col) = 10 AND date(col, '+0 days') IS col)` | `TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(col))` | Строгий валидатор реальной календарной даты ISO `'YYYY-MM-DD'` (`1900..2999`, високосные годы, `OPUS-Z1-12`). Вызов `.toUtc()` запрещён для защиты от сдвига даты на границах часовых поясов РФ `UTC+2..UTC+12` (ловушка `T09`). |
-| **Системная метка времени (SDK `int64` / CP ISO UTC)** | `int` (`unix_ms`) / `Instant` | `INTEGER NOT NULL` (SDK) | `BIGINT NOT NULL` (SDK) / `TIMESTAMPTZ NOT NULL` (`aifina_cp`) | В таблицах `erp-sdk` и Data Plane — `unix_epoch_ms` (`BIGINT`) для 100% паритета `ModeMigration` (включая `superseded_at BIGINT`); в таблицах `aifina_cp` — `TIMESTAMPTZ` при сессионном `TimeZone = 'UTC'`. |
-| **Логический флаг (`Boolean`)** | `bool` (`StorageType.boolean`) | `INTEGER NOT NULL CHECK (col IN (0, 1))` | `BOOLEAN NOT NULL` | Драйвер Drift прозрачно маппит `0/1` ↔ `false/true`. |
+| **Системная метка времени (SDK `int64` / CP ISO UTC)** | `i64` (`unix_ms`) / `Instant` | `INTEGER NOT NULL` (SDK) | `BIGINT NOT NULL` (SDK) / `TIMESTAMPTZ NOT NULL` (`aifina_cp`) | В таблицах `erp-sdk` и Data Plane — `unix_epoch_ms` (`BIGINT`) для 100% паритета `ModeMigration` (включая `superseded_at BIGINT`); в таблицах `aifina_cp` — `TIMESTAMPTZ` при сессионном `TimeZone = 'UTC'`. |
+| **Логический флаг (`Boolean`)** | `bool` | `INTEGER NOT NULL CHECK (col IN (0, 1))` | `BOOLEAN NOT NULL` | Адаптер rusqlite прозрачно маппит `0/1` ↔ `false/true`. |
 | **Канонический JSON (подписываемый JCS)** | `String` (`Rfc8785Jcs` / `CanonicalJsonUtf8V1`) | `TEXT NOT NULL CHECK (json_valid(col) = 1)` | `TEXT COLLATE "C" NOT NULL CHECK (col::jsonb IS NOT NULL)` | Используется для полей под крипто-дайджестом (`facts_snapshot`, `result_jcs`, `raw_meta`), где `JSONB` нарушил бы порядок ключей UTF-16BE (ловушка `T06`). |
-| **Индексируемый JSON документа (`Studio` / `ext`)** | `Map<String, Object?>` | `TEXT NOT NULL CHECK (json_valid(col) = 1)` | `JSONB NOT NULL` | В PG 19 `default_toast_compression = lz4` + `GIN (data_json jsonb_path_ops)`; в SQLite — частичные индексы по `json_extract(data_json, '$.field')`. |
-| **Бинарные блобы и криптоконтейнеры (`Blob`)** | `Uint8List` (`StorageType.blob`) | `BLOB NOT NULL` | `BYTEA NOT NULL` | Шифротексты `XChaCha20-Poly1305` (`pii_vault_*`), 24-байтные `nonce`, 32-байтные дайджесты `BLAKE3`/`HMAC-SHA256` или hex-строки `TEXT COLLATE "C"`. |
+| **Индексируемый JSON документа (`Studio` / `ext`)** | `serde_json::Value` | `TEXT NOT NULL CHECK (json_valid(col) = 1)` | `JSONB NOT NULL` | В PG 19 `default_toast_compression = lz4` + `GIN (data_json jsonb_path_ops)`; в SQLite — частичные индексы по `json_extract(data_json, '$.field')`. |
+| **Бинарные блобы и криптоконтейнеры (`Blob`)** | `Vec<u8>` | `BLOB NOT NULL` | `BYTEA NOT NULL` | Шифротексты `XChaCha20-Poly1305` (`pii_vault_*`), 24-байтные `nonce`, 32-байтные дайджесты `BLAKE3`/`HMAC-SHA256` или hex-строки `TEXT COLLATE "C"`. |
 
 ---
 
 ### 1.2 Матрица нейтрализации 14 диалектных ловушек `SQLite 3 STRICT === PostgreSQL 19` (`ADR-072`)
 
-| Код | Именная ловушка | Суть расхождения диалектов | Физическая блокировка в DDL и `axioma_data` |
+| Код | Именная ловушка | Суть расхождения диалектов | Физическая блокировка в DDL и Rust store |
 |---|---|---|---|
-| `T01` | **Strict Affinity** | Обычный SQLite молча сохраняет строку `'100'` или `REAL` в колонку `INTEGER`. | Все таблицы SQLite эмитируются строго с суффиксом `) STRICT;` (а составные без суррогатного `id` — `) STRICT, WITHOUT ROWID;`); `DdlPolicy` отвергает любые сырые DDL без типизированного `SchemaTable`. |
-| `T02` | **Int64 Sum Overflow** | В SQLite `SUM(BIGINT)` при переполнении `int64` бросает `integer overflow`, а PG 19 расширяет `SUM(bigint)` до `NUMERIC`; `ABS(INT64_MIN)` переполняет оба диалекта. | Построчный барьер `BETWEEN -999999999999999 AND 999999999999999` (`±(10^15 - 1)`) и `line_no BETWEEN 1 AND 9000` (`9000 * 10^15 < 2^63 - 1`, `OPUS-Z1-13`) + пропорции в Rust (`aifina-core`) через `i128` (`MoneyAllocation`, `div_rounded`). |
+| `T01` | **Strict Affinity** | Обычный SQLite молча сохраняет строку `'100'` или `REAL` в колонку `INTEGER`. | Все таблицы SQLite эмитируются строго с суффиксом `) STRICT;` (а составные без суррогатного `id` — `) STRICT, WITHOUT ROWID;`); проверять типы через `TableSpec` и ограничения БД. |
+| `T02` | **Int64 Sum Overflow** | В SQLite `SUM(BIGINT)` при переполнении `int64` бросает `integer overflow`, а PG 19 расширяет `SUM(bigint)` до `NUMERIC`; `ABS(INT64_MIN)` переполняет оба диалекта. | Построчный барьер `BETWEEN -999999999999999 AND 999999999999999` (`±(10^15 - 1)`) и `line_no BETWEEN 1 AND 9000` (`9000 * 10^15 < 2^63 - 1`, `OPUS-Z1-13`) + пропорции в Rust (`aifina-core`) через `i128` (`apply_rational_rate`, keyed Hamilton в P3.4). |
 | `T03` | **Negative Div / Mod** | Различия округления целочисленного `/` и знака `%` на отрицательных суммах Красного сторно и строк БФО. | Полный запрет деления денег/количеств в SQL; все пропорции и налоги считаются в Rust (`aifina-core`) через `MoneyAllocation` с **явным `RoundingMode`** (`0` скрытых дефолтов). |
 | `T04` | **Cyrillic & ULID Collation** | В PG локали ICU сортируют строки иначе, чем побайтовый `BINARY` в SQLite, сдвигая курсоры пагинации. | Все `ULID`, коды счетов, КБК, артикулы и ключи сортировки в PG 19 объявляются как `TEXT COLLATE "C"`; человекочитаемый порядок идёт по предвычисленному `name_sort_key TEXT COLLATE "C"`. |
 | `T05` | **NULL Ordering & Tie-Break** | В SQLite `NULL` меньше всех значений (`ASC` = `NULLS FIRST`), в PG `ASC` = `NULLS LAST`; равные `created_at` дают плавающий порядок. | Явное указание `NULLS FIRST` / `NULLS LAST` в компиляторе запросов и обязательный уникальный доводчик `, id ASC` во всех `ORDER BY`. |
 | `T06` | **JSON1 vs JSONB** | `JSONB` в PG 19 удаляет пробелы, нормализует числа и сортирует ключи по длине, ломая подписи Ed25519/HMAC. | Поля с крипто-подписями хранятся в `TEXT COLLATE "C"` (канонизированном через `Rfc8785Jcs` до записи); `JSONB` используется только для поисковых мешков `cst_record.data_json`. |
-| `T07` | **Bind Placeholders & Limits** | Позиционные параметры `?1..?N` и потолок `SQLITE_MAX_VARIABLE_NUMBER = 32766` против `$1..$65535` в PG 19. | Трансляция параметров внутри `drift_postgres` и автоматическое разбиение пакетных `INSERT`/`IN` чанками `<= 500` строк (`<= 16000` параметров). |
-| `T08` | **Locking Semantics** | Файловая сериализация писателей в SQLite против гранулярных строковых и рекомендательных блокировок PG 19. | В SQLite запись открывает `BEGIN IMMEDIATE` при `busy_timeout = 5000`; в PG 19 — `WorkPersistence.lockOrderedKeys()` и строковые блокировки (`fin_storno_ceiling`, `fin_period_lock FOR SHARE`) вместо нестабильных под `REPEATABLE READ` advisory-замков (`OPUS-Z1-07`). |
+| `T07` | **Bind Placeholders & Limits** | Позиционные параметры `?1..?N` и потолок `SQLITE_MAX_VARIABLE_NUMBER = 32766` против `$1..$65535` в PG 19. | Трансляция параметров в адаптерах sqlx / rusqlite и автоматическое разбиение пакетных `INSERT`/`IN` чанками `<= 500` строк (`<= 16000` параметров). |
+| `T08` | **Locking Semantics** | Файловая сериализация писателей в SQLite против гранулярных строковых и рекомендательных блокировок PG 19. | В SQLite запись открывает `BEGIN IMMEDIATE` при `busy_timeout = 5000`; в PG 19 — сортировка ключей до захвата блокировок и строковые блокировки (`fin_storno_ceiling`, `fin_period_lock FOR SHARE`) вместо нестабильных под `REPEATABLE READ` advisory-замков (`OPUS-Z1-07`). |
 | `T09` | **Calendar BusinessDate** | Конвертация `DateTime` в UTC сдвигает `2026-04-01 00:30 +03` на `2026-03-31` (чужой квартал НДС!). | Учётные даты (`economic_date`, `occurred_on`, `doc_signed_on`) хранятся как `TEXT` `'YYYY-MM-DD'` с календарной валидацией `axioma.is_valid_iso_date` / `date(col, '+0 days') IS col`. |
 | `T10` | **Partial Unique Indexes** | Множественные `NULL` в `UNIQUE` не блокируют дубликаты активных срезов при `superseded_by_id IS NULL`. | Для всех темпоральных и идемпотентных таблиц создаются явные частичные уникальные индексы `CREATE UNIQUE INDEX ... WHERE superseded_by_id IS NULL`. |
 | `T11` | **Temporal Non-Overlap** | В PG 19 работает `EXCLUDE USING gist`, отсутствующий в SQLite; приведение `text::date` в PG `STABLE`, а сентинел `'9999-12-31'` даёт off-by-one коллизии. | Без-сентинельные `daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)')` / `int8range(valid_from, valid_to, '[)')` в PG 19 (`23P01`) и триггеры `(existing.valid_to IS NULL OR NEW.valid_from < existing.valid_to) AND (NEW.valid_to IS NULL OR existing.valid_from < NEW.valid_to)` в SQLite (`OPUS-Z1-12`). |
 | `T12` | **Deferred Balance Triggers** | В SQLite нет `CREATE CONSTRAINT TRIGGER ... DEFERRABLE INITIALLY DEFERRED` для построчной вставки проводки. | В обоих диалектах баланс `I1a/I1b` проверяется триггером на таблице запечатывания `fin_entry_seal` + отложенным обратным ключом `FOREIGN KEY (org_id, seal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED`, а потолок `I3` — немедленным O(1) инкрементом `fin_storno_ceiling`. |
-| `T13` | **Transaction Pooling** | Сессионные `SET`, `LISTEN/NOTIFY`, `TEMP TABLE` без `ON COMMIT DROP` и голые `PREPARE` отравляют соседние транзакции пула. | Только транзакционный `set_config(..., true)` за 1 RTT, `pool_reserve_prepared_statement yes` в Odyssey 1.3+ и статический гейт `pooler_tx_lint.dart`. |
+| `T13` | **Transaction Pooling** | Сессионные `SET`, `LISTEN/NOTIFY`, `TEMP TABLE` без `ON COMMIT DROP` и голые `PREPARE` отравляют соседние транзакции пула. | Только транзакционный `set_config(..., true)` за 1 RTT, `pool_reserve_prepared_statement yes` в Odyssey 1.3+ и статический гейт `aifina-ci pooler-tx-lint`. |
 | `T14` | **Idempotent Upsert under RLS** | В PG `ON CONFLICT DO NOTHING` не возвращает существующую строку и под `FORCE RLS` иначе ведёт себя на конфликтах. | В PG 19 применяется нативный `INSERT ... ON CONFLICT (...) DO SELECT FOR UPDATE RETURNING *` + `lease_token` фенсинг (`OPUS-Z8-14`); в SQLite — `INSERT OR IGNORE` + `SELECT` внутри `BEGIN IMMEDIATE`. |
 
 ---
 
-### 1.3 Единый декларативный источник DDL в `erp-sdk` (`SchemaTable` -> `_TemporalDialect` / `_FinanceDialect` -> `schema_export`, Idea #2)
+### 1.3 Единый декларативный источник DDL в Rust
 
-Для физического устранения ручного дрейфа паритета между PostgreSQL 19 (`0001..0003.sql`) и SQLite `STRICT` (`0004.sql`) (`OPUS-Z1-11`, `OPUS-Z1-12`) в платформе **категорически запрещено** вводить дублирующий YAML-DSL схемы поверх живого ядра `erp-sdk`:
-1. **Единственный источник истины — `SchemaTable` / `SchemaModule` в `packages/axioma_data`:** все колонки, типы `StorageType`, составные тенантные ключи `(org_id, <fk>)`, политики `TemporalTablePolicy` и `FinanceTablePolicy` описываются один раз в Dart-модулях схемы.
-2. **Детерминированная диалектная компиляция (`_TemporalDialect` и `_FinanceDialect`):**
-   - `_TemporalDialect` автоматически генерирует для каждой таблицы с `TemporalColumns` пару `(superseded_at, superseded_by_id)`, отложенный составной FK `FOREIGN KEY (org_id, superseded_by_id) REFERENCES <table> (org_id, id) DEFERRABLE INITIALLY DEFERRED`, без-сентинельный `EXCLUDE USING gist` в PG 19 и **полноколонный `WHEN ... IS NOT OLD.<col>` триггер `*_supersede_only`** в SQLite (обходя все колонки `SchemaTable.columns` кроме `superseded_by_id` и `superseded_at` — `0` забытых бизнес-полей!).
-   - `_FinanceDialect` генерирует WORM-триггеры (`BEFORE UPDATE OR DELETE` + `BEFORE TRUNCATE` в PG 19 и пару `BEFORE UPDATE` / `BEFORE DELETE` в SQLite), запечатывание `fin_entry_seal` и O(1) счётчик `fin_storno_ceiling`.
-3. **Блокирующий CI-гейт `tools/schema_export`:** CLI-экспортёр рендерит эталонные SQL-артефакты обоих диалектов и проверяет `git diff --exit-code` — любая ручная правка SQL-миграции в обход `SchemaTable` роняет сборку.
+Манифест схемы задаёт `TableSpec` в `crates/aifina-rs/crates/aifina-schema-gen/src/{rls_manifest,rls_manifest_tables}.rs`. Модуль `rls_compiler.rs` компилирует baseline в `migrations/{pg,sqlite}/` и копию PG в `infra/pg19/migrations/`. Команды `aifina-schema-gen --emit-migrations` и `--check` воспроизводят и сверяют эти артефакты.
+
+При изменении таблицы описать новую форму и явный переход для уже заполненных баз. Проверить обе установки с реальными адаптерами. Для T11 требуются парные поля supersession, составной отложенный FK, GiST только на активном срезе и эквивалентный SQLite overlap-триггер. Supersede допускает однократное заполнение только двух служебных полей. Для T12 требуются обратный отложенный FK, проверка при печати, запрет последующей дописки и WORM. Инварианты, выходящие за возможности текущего генератора, регистрируются версионированными SQL-частями в обоих store.
 
 ---
 
@@ -549,7 +546,11 @@ REVOKE ALL ON FUNCTION axioma.fn_enforce_entry_period_lock() FROM PUBLIC;
 
 ```sql
 CREATE OR REPLACE FUNCTION axioma.fn_enforce_journal_entry_dual_balance()
-RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
 DECLARE
     v_org_id            TEXT := COALESCE(NEW.org_id, OLD.org_id);
     v_entry_id          TEXT := NEW.entry_id;
@@ -563,13 +564,11 @@ DECLARE
     v_bal_cr            NUMERIC;
     v_off_dr            NUMERIC;
     v_off_cr            NUMERIC;
-    v_orig_abs_sum      NUMERIC;
-    v_storno_abs_sum    NUMERIC;
-    v_pair_count        BIGINT;
-    v_pair_sum          NUMERIC;
 BEGIN
     SELECT id, book_code, entry_kind, storno_scope, reversal_of_id
-    INTO v_entry FROM public.fin_journal_entry WHERE org_id = v_org_id AND id = v_entry_id;
+    INTO v_entry
+    FROM public.fin_journal_entry
+    WHERE org_id = v_org_id AND id = v_entry_id;
 
     SELECT
         COUNT(*),
@@ -580,45 +579,93 @@ BEGIN
         COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'balance'     AND l.side = 'debit'),  0),
         COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'balance'     AND l.side = 'credit'), 0),
         COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'debit'),  0),
-        COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'credit'), 0),
-        COALESCE(SUM(ABS(l.base_amount_minor)), 0)
-    INTO v_line_count, v_book_mismatch, v_synthetic_count, v_sens_true_count, v_sens_false_count,
-         v_bal_dr, v_bal_cr, v_off_dr, v_off_cr, v_storno_abs_sum
+        COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'credit'), 0)
+    INTO
+        v_line_count, v_book_mismatch, v_synthetic_count,
+        v_sens_true_count, v_sens_false_count,
+        v_bal_dr, v_bal_cr, v_off_dr, v_off_cr
     FROM public.fin_journal_line l
-    JOIN public.fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id
-    WHERE l.org_id = v_org_id AND l.entry_id = v_entry_id;
+    JOIN public.fin_account_version av
+      ON av.org_id = l.org_id AND av.id = l.account_version_id
+    WHERE l.org_id = v_org_id
+      AND l.entry_id = v_entry_id;
 
     IF v_line_count < 2 THEN
-        RAISE EXCEPTION 'ERR_LEDGER_MIN_LINES: entry % has % lines', v_entry_id, v_line_count USING ERRCODE = '23514';
+        RAISE EXCEPTION 'ERR_LEDGER_MIN_LINES: entry % has % lines (minimum 2 required)', v_entry_id, v_line_count
+            USING ERRCODE = '23514';
     END IF;
+
     IF v_book_mismatch > 0 THEN
-        RAISE EXCEPTION 'ERR_LEDGER_BOOK_MISMATCH: entry %', v_entry_id USING ERRCODE = '23514';
+        RAISE EXCEPTION 'ERR_LEDGER_BOOK_MISMATCH: entry % contains lines from another book_code', v_entry_id
+            USING ERRCODE = '23514';
     END IF;
+
     IF v_synthetic_count > 0 THEN
-        RAISE EXCEPTION 'SYNTHETIC_ACCOUNT_POSTING: entry %', v_entry_id USING ERRCODE = '23514';
+        RAISE EXCEPTION 'SYNTHETIC_ACCOUNT_POSTING: entry % posts to non-postable group account (60/62/76/90/91/99)', v_entry_id
+            USING ERRCODE = '23514';
     END IF;
+
+    -- Whole-entry sensitivity symmetry (blocks subtraction attacks on account 70 payroll)
     IF v_sens_true_count > 0 AND v_sens_false_count > 0 THEN
-        RAISE EXCEPTION 'ERR_SENSITIVE_ASYMMETRY: entry % mixes sensitive and non-sensitive legs', v_entry_id USING ERRCODE = '23514';
+        RAISE EXCEPTION 'ERR_SENSITIVE_ASYMMETRY: entry % mixes sensitive and non-sensitive legs', v_entry_id
+            USING ERRCODE = '23514';
     END IF;
+
+    -- Invariant I1a: Closed double-entry balance for balance-sheet accounts (01..99, 000.BAL, 000.UNM)
     IF v_bal_dr <> v_bal_cr THEN
-        RAISE EXCEPTION 'ERR_I1A_BALANCE_MISMATCH: entry % Dr=% <> Cr=%', v_entry_id, v_bal_dr, v_bal_cr USING ERRCODE = '23514';
+        RAISE EXCEPTION 'ERR_I1A_BALANCE_MISMATCH: entry % balance Dr=% <> Cr=%', v_entry_id, v_bal_dr, v_bal_cr
+            USING ERRCODE = '23514';
     END IF;
+
+    -- Invariant I1b: Closed double-entry balance for off-balance accounts (001..012 via bridge 000.OB)
     IF v_off_dr <> v_off_cr THEN
-        RAISE EXCEPTION 'ERR_I1B_OFFBALANCE_MISMATCH: entry % Dr=% <> Cr=%', v_entry_id, v_off_dr, v_off_cr USING ERRCODE = '23514';
+        RAISE EXCEPTION 'ERR_I1B_OFFBALANCE_MISMATCH: entry % off_balance Dr=% <> Cr=% (use 000.OB bridge)', v_entry_id, v_off_dr, v_off_cr
+            USING ERRCODE = '23514';
     END IF;
 
-    IF v_entry.entry_kind = 'storno' AND v_entry.storno_scope = 'full' THEN
-        SELECT COALESCE(SUM(ABS(o.base_amount_minor)), 0) INTO v_orig_abs_sum
-        FROM public.fin_journal_line o WHERE o.org_id = v_org_id AND o.entry_id = v_entry.reversal_of_id;
-        IF v_storno_abs_sum <> v_orig_abs_sum THEN
-            RAISE EXCEPTION 'ERR_FULL_STORNO_INCOMPLETE: storno % sum % <> orig %', v_entry_id, v_storno_abs_sum, v_orig_abs_sum USING ERRCODE = '23514';
-        END IF;
+    IF EXISTS (
+        SELECT 1 FROM public.fin_journal_entry h
+            JOIN public.fin_journal_line o ON o.org_id = h.org_id AND o.entry_id = h.reversal_of_id
+            WHERE h.org_id = v_org_id AND h.id = v_entry_id
+              AND h.entry_kind = 'storno' AND h.storno_scope = 'full'
+              AND NOT EXISTS (
+                  SELECT 1 FROM public.fin_journal_line l
+                  WHERE l.org_id = o.org_id AND l.entry_id = h.id AND l.storno_of_line_id = o.id
+                    AND ABS(l.amount_minor) = ABS(o.amount_minor)
+                    AND ABS(l.base_amount_minor) = ABS(o.base_amount_minor)
+                    AND ABS(l.nu_amount_minor) = ABS(o.nu_amount_minor)
+                    AND ABS(l.qty_micro) = ABS(o.qty_micro)
+              )
+    ) THEN
+        RAISE EXCEPTION 'ERR_FULL_STORNO_INCOMPLETE' USING ERRCODE = '23514';
     END IF;
 
-    SELECT COUNT(*), COALESCE(SUM(p.base_amount_minor), 0) INTO v_pair_count, v_pair_sum
-    FROM public.fin_journal_corr_pair p WHERE p.org_id = v_org_id AND p.entry_id = v_entry_id;
-    IF v_pair_count > 0 AND v_pair_sum <> (v_bal_dr + v_off_dr) THEN
-        RAISE EXCEPTION 'ERR_CORR_PAIR_SUM_MISMATCH: entry % pair sum % <> debit %', v_entry_id, v_pair_sum, (v_bal_dr + v_off_dr) USING ERRCODE = '23514';
+    IF EXISTS (
+        SELECT 1 FROM public.fin_journal_line l
+            WHERE l.org_id = v_org_id AND l.entry_id = v_entry_id
+              AND l.base_amount_minor <> COALESCE((
+                  SELECT SUM(p.base_amount_minor) FROM public.fin_journal_corr_pair p
+                  WHERE p.org_id = l.org_id AND p.entry_id = l.entry_id
+                    AND ((l.side = 'debit' AND p.debit_line_no = l.line_no)
+                      OR (l.side = 'credit' AND p.credit_line_no = l.line_no))
+              ), 0)
+    ) THEN
+        RAISE EXCEPTION 'ERR_CORR_PAIR_SUM_MISMATCH' USING ERRCODE = '23514';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM public.fin_journal_corr_pair p
+            JOIN public.fin_journal_line d ON d.org_id = p.org_id AND d.entry_id = p.entry_id AND d.line_no = p.debit_line_no
+            JOIN public.fin_journal_line c ON c.org_id = p.org_id AND c.entry_id = p.entry_id AND c.line_no = p.credit_line_no
+            JOIN public.fin_account_version dv ON dv.org_id = d.org_id AND dv.id = d.account_version_id
+            JOIN public.fin_account_version cv ON cv.org_id = c.org_id AND cv.id = c.account_version_id
+            WHERE p.org_id = v_org_id AND p.entry_id = v_entry_id
+              AND (d.side <> 'debit' OR c.side <> 'credit' OR dv.account_class <> cv.account_class
+                OR p.debit_account_ver_id <> d.account_version_id OR p.credit_account_ver_id <> c.account_version_id
+                OR p.is_sensitive_entry <> d.is_sensitive_entry OR p.is_sensitive_entry <> c.is_sensitive_entry
+                OR (p.base_amount_minor < 0) <> d.is_red_storno OR (p.base_amount_minor < 0) <> c.is_red_storno)
+    ) THEN
+        RAISE EXCEPTION 'ERR_CORR_PAIR_ENDPOINT' USING ERRCODE = '23514';
     END IF;
 
     RETURN NULL;
@@ -638,7 +685,11 @@ REVOKE ALL ON FUNCTION axioma.fn_enforce_journal_entry_dual_balance() FROM PUBLI
 
 ```sql
 CREATE OR REPLACE FUNCTION axioma.fn_enforce_red_storno_ceiling_i3()
-RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
 DECLARE
     v_entry     RECORD;
     v_av        RECORD;
@@ -649,66 +700,117 @@ DECLARE
     v_cum_qty   BIGINT;
 BEGIN
     SELECT id, entry_kind, storno_mode, reversal_of_id, occurred_on
-    INTO v_entry FROM public.fin_journal_entry WHERE org_id = NEW.org_id AND id = NEW.entry_id;
+    INTO v_entry
+    FROM public.fin_journal_entry
+    WHERE org_id = NEW.org_id AND id = NEW.entry_id;
 
     SELECT id, valid_from, valid_to
-    INTO v_av FROM public.fin_account_version WHERE org_id = NEW.org_id AND id = NEW.account_version_id;
+    INTO v_av
+    FROM public.fin_account_version
+    WHERE org_id = NEW.org_id AND id = NEW.account_version_id;
 
-    -- Обычные строки обязаны попадать в активный интервал версии счёта [valid_from, valid_to);
-    -- строки сторно вправе разворачивать архивную историческую версию счёта (OPUS-Z1-18):
+    IF v_entry.entry_kind = 'storno' AND NEW.is_red_storno <> (v_entry.storno_mode = 'red_negative') THEN
+        RAISE EXCEPTION 'I3_STORNO_MODE_MISMATCH' USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM public.fin_account_version v
+        JOIN public.fin_account a ON a.org_id = v.org_id AND a.id = v.account_id
+        WHERE v.org_id = NEW.org_id AND v.id = NEW.account_version_id
+          AND a.book_scope NOT IN ('SHARED', NEW.book_code)
+    ) THEN
+        RAISE EXCEPTION 'ERR_ACCOUNT_BOOK_SCOPE' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.nu_amount_minor <> 0 AND (NEW.book_code <> 'RSBU' OR EXISTS (
+        SELECT 1 FROM public.fin_account_version v
+        WHERE v.org_id = NEW.org_id AND v.id = NEW.account_version_id AND NOT v.is_tax_tracked_nu
+    )) THEN
+        RAISE EXCEPTION 'ERR_NU_NOT_TRACKED_ON_ACCOUNT' USING ERRCODE = '23514';
+    END IF;
+
+    -- Regular lines must post into an account version active at `entry.occurred_on` (OPUS-Z1-18);
+    -- storno lines are permitted to reverse an archived historical version (ADR-020).
     IF NEW.storno_of_line_id IS NULL THEN
         IF v_entry.entry_kind = 'storno' THEN
-            RAISE EXCEPTION 'I3_STORNO_LINE_MISSING_TARGET: line % in storno entry %', NEW.id, NEW.entry_id USING ERRCODE = '23514';
+            RAISE EXCEPTION 'I3_STORNO_LINE_MISSING_TARGET: line % in storno entry % must set storno_of_line_id',
+                NEW.id, NEW.entry_id
+                USING ERRCODE = '23514';
         END IF;
-        IF v_entry.occurred_on < v_av.valid_from OR (v_av.valid_to IS NOT NULL AND v_entry.occurred_on >= v_av.valid_to) THEN
-            RAISE EXCEPTION 'ERR_ACCOUNT_VERSION_OUT_OF_RANGE: occurred_on % outside [%, %)',
-                v_entry.occurred_on, v_av.valid_from, COALESCE(v_av.valid_to, 'infinity') USING ERRCODE = '23514';
+
+        IF v_entry.occurred_on < v_av.valid_from
+           OR (v_av.valid_to IS NOT NULL AND v_entry.occurred_on >= v_av.valid_to) THEN
+            RAISE EXCEPTION 'ERR_ACCOUNT_VERSION_OUT_OF_RANGE: occurred_on % outside [% , %) for account_version %',
+                v_entry.occurred_on, v_av.valid_from, COALESCE(v_av.valid_to, 'infinity'), NEW.account_version_id
+                USING ERRCODE = '23514';
         END IF;
+
         RETURN NEW;
     END IF;
 
     SELECT id, entry_id, book_code, side, account_version_id, currency,
            party_id, contract_id, direction_id, article_id, dimension_set_id,
-           is_sensitive_entry, is_red_storno,
+           is_sensitive_entry, is_red_storno, storno_of_line_id, open_item_id, pbu18_origin, tax_diff_code,
            amount_minor, base_amount_minor, nu_amount_minor, qty_micro
-    INTO v_orig FROM public.fin_journal_line WHERE org_id = NEW.org_id AND id = NEW.storno_of_line_id;
+    INTO v_orig
+    FROM public.fin_journal_line
+    WHERE org_id = NEW.org_id AND id = NEW.storno_of_line_id;
 
-    -- Единый код отказа до FK исключает оракул существования чужих чувствительных ULID (OPUS-Z1-17а):
-    IF NOT FOUND OR v_orig.is_red_storno THEN
-        RAISE EXCEPTION 'I3_INVALID_STORNO_TARGET: line % -> %', NEW.id, NEW.storno_of_line_id USING ERRCODE = '23514';
+    IF NOT FOUND OR v_orig.is_red_storno OR v_orig.storno_of_line_id IS NOT NULL OR v_orig.entry_id = NEW.entry_id
+       OR NOT EXISTS (SELECT 1 FROM public.fin_entry_seal WHERE org_id = NEW.org_id AND entry_id = v_orig.entry_id) THEN
+        RAISE EXCEPTION 'I3_INVALID_STORNO_TARGET: line % cannot reference missing or red-storno line %',
+            NEW.id, NEW.storno_of_line_id
+            USING ERRCODE = '23514';
     END IF;
+
     IF v_entry.entry_kind = 'storno' AND v_orig.entry_id <> v_entry.reversal_of_id THEN
-        RAISE EXCEPTION 'I3_STORNO_HEADER_LINE_MISMATCH: % <> %', v_orig.entry_id, v_entry.reversal_of_id USING ERRCODE = '23514';
-    END IF;
-    IF NEW.book_code <> v_orig.book_code THEN
-        RAISE EXCEPTION 'I3_STORNO_BOOK_MISMATCH: % <> %', NEW.book_code, v_orig.book_code USING ERRCODE = '23514';
+        RAISE EXCEPTION 'I3_STORNO_HEADER_LINE_MISMATCH: storno line % targets entry % <> header reversal_of_id %',
+            NEW.id, v_orig.entry_id, v_entry.reversal_of_id
+            USING ERRCODE = '23514';
     END IF;
 
-    -- Запрет подмены валюты, чувствительности и аналитических субконто при сторно (OPUS-Z1-05):
+    IF NEW.book_code <> v_orig.book_code THEN
+        RAISE EXCEPTION 'I3_STORNO_BOOK_MISMATCH: storno line % book % <> original book %',
+            NEW.id, NEW.book_code, v_orig.book_code
+            USING ERRCODE = '23514';
+    END IF;
+
+    -- Analytic, currency & sensitivity identity (OPUS-Z1-05: blocks subkonto / direction / FLS laundering)
     IF NEW.currency <> v_orig.currency
        OR NEW.is_sensitive_entry <> v_orig.is_sensitive_entry
        OR NEW.party_id IS DISTINCT FROM v_orig.party_id
        OR NEW.contract_id IS DISTINCT FROM v_orig.contract_id
        OR NEW.direction_id IS DISTINCT FROM v_orig.direction_id
        OR NEW.article_id IS DISTINCT FROM v_orig.article_id
+       OR NEW.open_item_id IS DISTINCT FROM v_orig.open_item_id
+       OR NEW.pbu18_origin IS DISTINCT FROM v_orig.pbu18_origin
+       OR NEW.tax_diff_code IS DISTINCT FROM v_orig.tax_diff_code
        OR NEW.dimension_set_id IS DISTINCT FROM v_orig.dimension_set_id THEN
-        RAISE EXCEPTION 'I3_STORNO_ANALYTIC_MUTATION: line % -> %', NEW.id, v_orig.id USING ERRCODE = '23514';
+        RAISE EXCEPTION 'I3_STORNO_ANALYTIC_MUTATION: storno line % must preserve currency, sensitivity and subkonto analytics of %',
+            NEW.id, v_orig.id
+            USING ERRCODE = '23514';
     END IF;
 
     IF NEW.is_red_storno THEN
         IF NEW.side <> v_orig.side OR NEW.account_version_id <> v_orig.account_version_id THEN
-            RAISE EXCEPTION 'I3_RED_STORNO_SIDE_MUTATION: line %', NEW.id USING ERRCODE = '23514';
+            RAISE EXCEPTION 'I3_RED_STORNO_SIDE_MUTATION: red storno % must preserve original side (%) and account (%)',
+                NEW.id, v_orig.side, v_orig.account_version_id
+                USING ERRCODE = '23514';
         END IF;
     ELSE
-        -- Обратная проводка counter_entry обязана идти на противоположную сторону того же счёта (OPUS-Z1-06):
-        IF v_entry.entry_kind <> 'storno' OR v_entry.storno_mode <> 'counter_entry'
-           OR NEW.side = v_orig.side OR NEW.account_version_id <> v_orig.account_version_id THEN
-            RAISE EXCEPTION 'I3_COUNTER_ENTRY_SIDE_VIOLATION: line %', NEW.id USING ERRCODE = '23514';
+        -- Black `counter_entry` storno must post positive reversal on the opposite side of the SAME account (OPUS-Z1-06)
+        IF v_entry.entry_kind <> 'storno'
+           OR v_entry.storno_mode <> 'counter_entry'
+           OR NEW.side = v_orig.side
+           OR NEW.account_version_id <> v_orig.account_version_id THEN
+            RAISE EXCEPTION 'I3_COUNTER_ENTRY_SIDE_VIOLATION: counter_entry storno % must use opposite side on original account %',
+                NEW.id, v_orig.account_version_id
+                USING ERRCODE = '23514';
         END IF;
     END IF;
 
+    -- Row-locked O(1) ceiling increment (OPUS-Z1-07/17: zero hash-lock collisions, zero O(K) rescan)
     INSERT INTO public.fin_storno_ceiling (
-        org_id, orig_line_id, book_code, cum_amount_minor, cum_base_minor, cum_nu_minor, cum_qty_micro, updated_at
+        org_id, orig_line_id, book_code,
+        cum_amount_minor, cum_base_minor, cum_nu_minor, cum_qty_micro, updated_at
     ) VALUES (
         NEW.org_id, v_orig.id, NEW.book_code,
         ABS(NEW.amount_minor), ABS(NEW.base_amount_minor), ABS(NEW.nu_amount_minor), ABS(NEW.qty_micro), NEW.created_at
@@ -725,8 +827,11 @@ BEGIN
     IF v_cum_base > ABS(v_orig.base_amount_minor)
        OR v_cum_amt > ABS(v_orig.amount_minor)
        OR v_cum_nu > ABS(v_orig.nu_amount_minor)
-       OR v_cum_qty > ABS(v_orig.qty_micro) THEN
-        RAISE EXCEPTION 'I3_STORNO_OVERFLOW: line % -> %', NEW.id, v_orig.id USING ERRCODE = '23514';
+       OR v_cum_qty > ABS(v_orig.qty_micro)
+    THEN
+        RAISE EXCEPTION 'I3_STORNO_OVERFLOW: cumulative storno (base=%, amt=%, nu=%, qty=%) exceeds original line %',
+            v_cum_base, v_cum_amt, v_cum_nu, v_cum_qty, v_orig.id
+            USING ERRCODE = '23514';
     END IF;
 
     RETURN NEW;

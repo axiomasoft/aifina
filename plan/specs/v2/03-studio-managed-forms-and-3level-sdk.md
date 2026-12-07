@@ -1,7 +1,7 @@
-# Spec v2/03 — Конструктор решений «Управляемые формы 2.0» (`crates/aifina-studio`), 3-уровневый ERP SDK и AI-First AX-гейт
+# Spec v2/03 — Конструктор решений «Управляемые формы 2.0» (`crates/aifina-rs/crates/aifina-studio`), 3-уровневый ERP SDK и AI-First AX-гейт
 
 > **Статус:** Нормативная спецификация AiFina 2.0 (синтез `21`, `0_chatgpt` и перекрёстного синтеза `#22`, `#24`, `#27`, согласованная с [`v2/01`](01-rust-erp-sdk-structure-naming-and-pins.md), [`v2/07`](07-wasm-javy-sep1865-bridge-and-flutter-frb.md) и [`v2/08`](08-managed-forms-protocol-and-axdatagrid.md)).
-> **Архитектурный принцип (Каскад `Platform ERP SDK → AiFina / AiResto`):** Движок Конструктора **`crates/aifina-studio`** (`#![forbid(unsafe_code)]`) принадлежит **Базовому Platform ERP SDK (`Уровень 2`, `0%` бухгалтерского и общепитовского кода!)** — он владеет метаданными, правами, `cel =0.16.1`, `cst_record`/`cst_module_link`, `FormSession` и renderer-agnostic схемами **Управляемых форм 2.0** ([`ui-schema-v2.schema.json`](../../examples/schemas/ui-schema-v2.schema.json)), а продуктовые калькуляторы и валидаторы (`DomainCalculator` и `PublishGateValidator` — напр. `GlBalancePublishValidator` в `AiFina` или `TtkRecipePublishValidator` в `AiResto`) подключаются через чистые SPI-трейты. **Два ультра-тонких клиента** (`apps/aifina-client` Native Flutter Desktop+Mobile и `apps/aifina-web` React 19 Web) рендерят один и тот же JSON-контракт без единой строчки бизнес-логики.
+> **Архитектурный принцип (Каскад `Platform ERP SDK → AiFina / AiResto`):** Движок Конструктора **`crates/aifina-rs/crates/aifina-studio`** (`#![forbid(unsafe_code)]`) принадлежит **Базовому Platform ERP SDK (`Уровень 2`, `0%` бухгалтерского и общепитовского кода!)** — он владеет метаданными, правами, `cel =0.16.1`, `cst_record`/`cst_module_link`, `FormSession` и renderer-agnostic схемами **Управляемых форм 2.0** ([`ui-schema-v2.schema.json`](../../examples/schemas/ui-schema-v2.schema.json)), а продуктовые калькуляторы и валидаторы (`DomainCalculator` и `PublishGateValidator` — напр. `GlBalancePublishValidator` в `AiFina` или `TtkRecipePublishValidator` в `AiResto`) подключаются через чистые SPI-трейты. **Два ультра-тонких клиента** (`apps/aifina-client` Native Flutter Desktop+Mobile и `apps/aifina-web` React 19 Web) рендерят один и тот же JSON-контракт без единой строчки бизнес-логики.
 
 ---
 
@@ -13,13 +13,13 @@
 
 ---
 
-## 2. Уровень 1 — Конструктор «Управляемые формы 2.0» (`crates/aifina-studio`, ~85–90% экранов ERP)
+## 2. Уровень 1 — Конструктор «Управляемые формы 2.0» (`crates/aifina-rs/crates/aifina-studio`, ~85–90% экранов ERP)
 
 ### 2.1 Единый Rust Builder API & Декларативный YAML (`0_chatgpt` + `21_Архитектура`)
 Все типовые экраны модулей (`org`, `parties`, `ledger`, `tax`, `stock`, `assets`, `treasury`, `docs`, `analytics`) и пользовательские сущности Конструктора описываются декларативно в Rust или YAML (`studio/*.aifina.yaml`, хранится в БД/Git с версионированием и откатом):
 
 ```rust
-// crates/aifina-studio/src/schema_builder.rs — эталонный Rust Builder API (генерирует UiSchemaV2 JSON)
+// crates/aifina-rs/crates/aifina-studio/src/schema_builder.rs — эталонный Rust Builder API (генерирует UiSchemaV2 JSON)
 FormSchema::new("docs.sales_invoice")
     .title("Счёт на оплату")
     .slot("doc.sales_invoice.header.right")
@@ -74,8 +74,10 @@ extend:
 ```
 
 ### 2.2 Zero-DDL хранение расширений (`Module Links` + `cst_record`)
-- Пользовательские сущности живут в `cst_record (id, org_id, entity_type, data_json, created_at_ms, updated_at_ms)` с Paired `FORCE RLS`, `GIN (data_json jsonb_path_ops)` в PG 19 и частичными индексами `json_extract` в SQLite `STRICT`.
-- Расширение системной сущности (`extend[].module_link`) создаёт связь в изолированной link-таблице `cst_module_link (id, org_id, source_entity, source_id, link_name, target_entity, target_id, ext_json)` — **0 `ALTER TABLE` на таблицах ядра**!
+
+Физические колонки, ограничения и индексы определяет [DDL 04 §1](../ddl/04-studio-ai-seams-and-configurations-tables.md).
+- Пользовательские сущности живут в `cst_record (id, org_id, is_sandbox, entity_key, data_json, created_at, updated_at, …)` с Paired `FORCE RLS`, `GIN (data_json jsonb_path_ops)` в PG 19 и частичными индексами `json_extract` в SQLite `STRICT`.
+- Расширение системной сущности (`extend[].module_link`) создаёт связь в изолированной link-таблице `cst_module_link (id, org_id, is_sandbox, source_entity, source_id, link_name, target_entity, target_id, ext_json)` — **0 `ALTER TABLE` на таблицах ядра**!
 - Автоматическое отражение: добавленное в Studio поле/связь автоматически появляется в `GET /api/v1/openapi.json`, в `DocEvent.ext` для WASM-хуков Уровня 2A и в UI-схеме Управляемых форм 2.0.
 
 ### 2.3 Единый JSON-контракт UI-каталога для обоих тонких рендереров (Flutter + React 19)

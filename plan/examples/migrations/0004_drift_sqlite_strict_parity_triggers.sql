@@ -566,6 +566,8 @@ CREATE TABLE fin_open_item (
     open_bu_base_minor          INTEGER NOT NULL CHECK (open_bu_base_minor >= 0 AND open_bu_base_minor <= orig_bu_base_minor),
     orig_nu_base_minor          INTEGER NOT NULL CHECK (orig_nu_base_minor >= 0),
     open_nu_base_minor          INTEGER NOT NULL CHECK (open_nu_base_minor >= 0 AND open_nu_base_minor <= orig_nu_base_minor),
+    -- These two account codes instantiate the RU profile. Production resolves the
+    -- advance-VAT role from the pinned CoA version for this organization and book.
     vat_rate_code               TEXT,
     vat_subaccount_code         TEXT    CHECK (vat_subaccount_code IS NULL OR vat_subaccount_code IN ('76.АВ', '76.ВА')),
     orig_vat_minor              INTEGER NOT NULL DEFAULT 0 CHECK (orig_vat_minor >= 0),
@@ -580,9 +582,9 @@ CREATE TABLE fin_open_item (
     FOREIGN KEY (org_id, agency_principal_party_id) REFERENCES party_party       (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, source_entry_id)           REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
     CHECK (
-        (item_kind = 'AR_ADVANCE' AND (orig_vat_minor = 0 OR vat_subaccount_code = '76.АВ'))
-        OR (item_kind = 'AP_ADVANCE' AND (orig_vat_minor = 0 OR vat_subaccount_code = '76.ВА'))
-        OR (item_kind NOT IN ('AR_ADVANCE', 'AP_ADVANCE') AND vat_subaccount_code IS NULL AND open_vat_minor = 0)
+        (item_kind = 'AR_ADVANCE' AND (orig_vat_minor = 0 OR (vat_subaccount_code IS NOT NULL AND vat_subaccount_code = '76.АВ')))
+        OR (item_kind = 'AP_ADVANCE' AND (orig_vat_minor = 0 OR (vat_subaccount_code IS NOT NULL AND vat_subaccount_code = '76.ВА')))
+        OR (item_kind NOT IN ('AR_ADVANCE', 'AP_ADVANCE') AND vat_subaccount_code IS NULL AND orig_vat_minor = 0 AND open_vat_minor = 0)
     ),
     CHECK (
         (open_amount_minor = 0 AND open_vat_minor = 0 AND open_bu_base_minor = 0 AND open_nu_base_minor = 0 AND status <> 'OPEN')
@@ -602,12 +604,18 @@ CREATE TABLE fin_settlement_batch (
         CHECK (batch_kind IN ('CLEARING', 'TRIPARTITE_NETTING', 'UKD_ADJUSTMENT', 'UNALLOCATION', 'WRITE_OFF')),
     allocation_mode         TEXT    NOT NULL
         CHECK (allocation_mode IN ('direct_on_pay', 'clearing_entry', 'retro_reclass', 'tripartite_410gk', 'unallocation_storno')),
+    expected_legs           INTEGER NOT NULL CHECK (expected_legs BETWEEN 1 AND 1000),
     reversal_of_batch_id    TEXT,
     clearing_entry_id       TEXT    NOT NULL,
     vat_deduction_entry_id  TEXT,
     fx_realized_entry_id    TEXT,
     created_at              INTEGER NOT NULL,
     UNIQUE (org_id, id),
+    CHECK ((batch_kind = 'UNALLOCATION') = (reversal_of_batch_id IS NOT NULL)),
+    CHECK ((batch_kind = 'UNALLOCATION') = (allocation_mode = 'unallocation_storno')),
+    CHECK (reversal_of_batch_id IS NULL OR reversal_of_batch_id <> id),
+    UNIQUE (org_id, reversal_of_batch_id),
+    FOREIGN KEY (org_id, id, expected_legs) REFERENCES fin_settlement_leg (org_id, batch_id, leg_no) DEFERRABLE INITIALLY DEFERRED,
     FOREIGN KEY (org_id, reversal_of_batch_id)   REFERENCES fin_settlement_batch (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, clearing_entry_id)      REFERENCES fin_journal_entry    (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, vat_deduction_entry_id) REFERENCES fin_journal_entry    (org_id, id) ON DELETE RESTRICT,
@@ -626,6 +634,12 @@ CREATE TABLE fin_settlement_leg (
     delta_nu_base_minor     INTEGER NOT NULL,
     delta_vat_minor         INTEGER NOT NULL DEFAULT 0,
     created_at              INTEGER NOT NULL,
+    CHECK (delta_amount_minor BETWEEN -999999999999999 AND 999999999999999),
+    CHECK (delta_bu_base_minor BETWEEN -999999999999999 AND 999999999999999),
+    CHECK (delta_nu_base_minor BETWEEN -999999999999999 AND 999999999999999),
+    CHECK (delta_vat_minor BETWEEN -999999999999999 AND 999999999999999),
+    CHECK ((delta_amount_minor > 0 AND delta_bu_base_minor >= 0 AND delta_nu_base_minor >= 0 AND delta_vat_minor >= 0)
+        OR (delta_amount_minor < 0 AND delta_bu_base_minor <= 0 AND delta_nu_base_minor <= 0 AND delta_vat_minor <= 0)),
     UNIQUE (org_id, batch_id, leg_no),
     UNIQUE (org_id, batch_id, open_item_id),
     FOREIGN KEY (org_id, batch_id)     REFERENCES fin_settlement_batch (org_id, id) ON DELETE RESTRICT,
@@ -651,7 +665,8 @@ FROM fin_settlement_batch b
 JOIN fin_settlement_leg inv
   ON inv.org_id = b.org_id AND inv.batch_id = b.id AND inv.leg_role = 'DEBIT_OBLIGATION'
 JOIN fin_settlement_leg adv
-  ON adv.org_id = b.org_id AND adv.batch_id = b.id AND adv.leg_role = 'CREDIT_SETTLEMENT';
+  ON adv.org_id = b.org_id AND adv.batch_id = b.id AND adv.leg_role = 'CREDIT_SETTLEMENT'
+WHERE b.expected_legs = 2;
 
 CREATE TABLE pii_vault_subject (
     id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
@@ -933,7 +948,7 @@ BEGIN
         THEN RAISE(ABORT, 'ERR_I1A_BALANCE_MISMATCH')
     END;
 
-    -- Invariant I1b: Off-balance accounts (001..011 via 000.OB bridge) Dr === Cr
+    -- Invariant I1b: Off-balance accounts (001..012 via 000.OB bridge) Dr === Cr
     SELECT CASE
         WHEN COALESCE((
             SELECT SUM(CASE WHEN l.side = 'debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END)
@@ -944,35 +959,45 @@ BEGIN
         THEN RAISE(ABORT, 'ERR_I1B_OFFBALANCE_MISMATCH')
     END;
 
-    -- Full-storno completeness check (OPUS-Z1-04)
-    SELECT CASE
-        WHEN EXISTS (
-            SELECT 1 FROM fin_journal_entry e
-            WHERE e.org_id = NEW.org_id AND e.id = NEW.entry_id
-              AND e.entry_kind = 'storno' AND e.storno_scope = 'full'
-              AND COALESCE((
-                  SELECT SUM(ABS(l.base_amount_minor)) FROM fin_journal_line l
-                  WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id
-              ), 0) <> COALESCE((
-                  SELECT SUM(ABS(o.base_amount_minor)) FROM fin_journal_line o
-                  WHERE o.org_id = NEW.org_id AND o.entry_id = e.reversal_of_id
-              ), 0)
-        )
-        THEN RAISE(ABORT, 'ERR_FULL_STORNO_INCOMPLETE')
-    END;
+    SELECT CASE WHEN EXISTS (
+        SELECT 1 FROM fin_journal_entry h
+            JOIN fin_journal_line o ON o.org_id = h.org_id AND o.entry_id = h.reversal_of_id
+            WHERE h.org_id = NEW.org_id AND h.id = NEW.entry_id
+              AND h.entry_kind = 'storno' AND h.storno_scope = 'full'
+              AND NOT EXISTS (
+                  SELECT 1 FROM fin_journal_line l
+                  WHERE l.org_id = o.org_id AND l.entry_id = h.id AND l.storno_of_line_id = o.id
+                    AND ABS(l.amount_minor) = ABS(o.amount_minor)
+                    AND ABS(l.base_amount_minor) = ABS(o.base_amount_minor)
+                    AND ABS(l.nu_amount_minor) = ABS(o.nu_amount_minor)
+                    AND ABS(l.qty_micro) = ABS(o.qty_micro)
+              )
+    ) THEN RAISE(ABORT, 'ERR_FULL_STORNO_INCOMPLETE') END;
 
-    -- Correspondence-pair conservation check when explicit pairs are recorded (OPUS-Z8-17)
-    SELECT CASE
-        WHEN EXISTS (SELECT 1 FROM fin_journal_corr_pair p WHERE p.org_id = NEW.org_id AND p.entry_id = NEW.entry_id)
-         AND COALESCE((
-             SELECT SUM(p.base_amount_minor) FROM fin_journal_corr_pair p
-             WHERE p.org_id = NEW.org_id AND p.entry_id = NEW.entry_id
-         ), 0) <> COALESCE((
-             SELECT SUM(l.base_amount_minor) FROM fin_journal_line l
-             WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND l.side = 'debit'
-         ), 0)
-        THEN RAISE(ABORT, 'ERR_CORR_PAIR_SUM_MISMATCH')
-    END;
+    SELECT CASE WHEN EXISTS (
+        SELECT 1 FROM fin_journal_line l
+            WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id
+              AND l.base_amount_minor <> COALESCE((
+                  SELECT SUM(p.base_amount_minor) FROM fin_journal_corr_pair p
+                  WHERE p.org_id = l.org_id AND p.entry_id = l.entry_id
+                    AND ((l.side = 'debit' AND p.debit_line_no = l.line_no)
+                      OR (l.side = 'credit' AND p.credit_line_no = l.line_no))
+              ), 0)
+    ) THEN RAISE(ABORT, 'ERR_CORR_PAIR_SUM_MISMATCH') END;
+
+    SELECT CASE WHEN EXISTS (
+        SELECT 1 FROM fin_journal_corr_pair p
+            JOIN fin_journal_line d ON d.org_id = p.org_id AND d.entry_id = p.entry_id AND d.line_no = p.debit_line_no
+            JOIN fin_journal_line c ON c.org_id = p.org_id AND c.entry_id = p.entry_id AND c.line_no = p.credit_line_no
+            JOIN fin_account_version dv ON dv.org_id = d.org_id AND dv.id = d.account_version_id
+            JOIN fin_account_version cv ON cv.org_id = c.org_id AND cv.id = c.account_version_id
+            WHERE p.org_id = NEW.org_id AND p.entry_id = NEW.entry_id
+              AND (d.side <> 'debit' OR c.side <> 'credit' OR dv.account_class <> cv.account_class
+                OR p.debit_account_ver_id <> d.account_version_id OR p.credit_account_ver_id <> c.account_version_id
+                OR p.is_sensitive_entry <> d.is_sensitive_entry OR p.is_sensitive_entry <> c.is_sensitive_entry
+                OR (p.base_amount_minor < 0) <> d.is_red_storno OR (p.base_amount_minor < 0) <> c.is_red_storno)
+    ) THEN RAISE(ABORT, 'ERR_CORR_PAIR_ENDPOINT') END;
+
 END;
 
 -- 5.3 Account-Version Validity + Red/Counter Storno Validation & O(1) Ceiling `I3`
@@ -981,6 +1006,18 @@ BEFORE INSERT ON fin_journal_line
 FOR EACH ROW
 BEGIN
     SELECT CASE
+        WHEN EXISTS (
+            SELECT 1 FROM fin_journal_entry e WHERE e.org_id = NEW.org_id AND e.id = NEW.entry_id
+              AND e.entry_kind = 'storno' AND NEW.is_red_storno <> (e.storno_mode = 'red_negative')
+        ) THEN RAISE(ABORT, 'I3_STORNO_MODE_MISMATCH')
+        WHEN EXISTS (
+            SELECT 1 FROM fin_account_version v JOIN fin_account a ON a.id = v.account_id AND a.org_id = v.org_id
+            WHERE v.org_id = NEW.org_id AND v.id = NEW.account_version_id AND a.book_scope NOT IN ('SHARED', NEW.book_code)
+        ) THEN RAISE(ABORT, 'ERR_ACCOUNT_BOOK_SCOPE')
+        WHEN NEW.nu_amount_minor <> 0 AND (NEW.book_code <> 'RSBU' OR EXISTS (
+            SELECT 1 FROM fin_account_version v WHERE v.org_id = NEW.org_id AND v.id = NEW.account_version_id
+              AND v.is_tax_tracked_nu = 0
+        )) THEN RAISE(ABORT, 'ERR_NU_NOT_TRACKED_ON_ACCOUNT')
         WHEN NEW.storno_of_line_id IS NULL
          AND EXISTS (
              SELECT 1 FROM fin_journal_entry e
@@ -1003,7 +1040,8 @@ BEGIN
             WHERE o.org_id = NEW.org_id
               AND o.id = NEW.storno_of_line_id
               AND o.book_code = NEW.book_code
-              AND o.is_red_storno = 0
+              AND o.is_red_storno = 0 AND o.storno_of_line_id IS NULL AND o.entry_id <> NEW.entry_id
+              AND EXISTS (SELECT 1 FROM fin_entry_seal es WHERE es.org_id = o.org_id AND es.entry_id = o.entry_id)
         )
         THEN RAISE(ABORT, 'I3_INVALID_STORNO_TARGET')
         WHEN NEW.storno_of_line_id IS NOT NULL AND EXISTS (
@@ -1031,6 +1069,9 @@ BEGIN
                   OR NEW.contract_id IS NOT o.contract_id
                   OR NEW.direction_id IS NOT o.direction_id
                   OR NEW.article_id IS NOT o.article_id
+                  OR NEW.open_item_id IS NOT o.open_item_id
+                  OR NEW.pbu18_origin IS NOT o.pbu18_origin
+                  OR NEW.tax_diff_code IS NOT o.tax_diff_code
                   OR NEW.dimension_set_id IS NOT o.dimension_set_id
               )
         )
@@ -1218,6 +1259,41 @@ AFTER INSERT ON fin_settlement_leg
 FOR EACH ROW
 BEGIN
     SELECT CASE
+        WHEN EXISTS (
+            SELECT 1 FROM fin_settlement_batch b
+        JOIN fin_open_item oi ON oi.org_id = b.org_id AND oi.id = NEW.open_item_id
+        WHERE b.org_id = NEW.org_id AND b.id = NEW.batch_id
+          AND (NEW.leg_no > b.expected_legs OR oi.book_code <> b.book_code OR
+            (b.batch_kind = 'UNALLOCATION' AND NOT EXISTS (
+                SELECT 1 FROM fin_settlement_batch orig
+                JOIN fin_settlement_leg l ON l.org_id = orig.org_id AND l.batch_id = orig.id
+                WHERE orig.org_id = b.org_id AND orig.id = b.reversal_of_batch_id
+                  AND orig.batch_kind <> 'UNALLOCATION' AND orig.book_code = b.book_code
+                  AND orig.expected_legs = b.expected_legs AND l.open_item_id = NEW.open_item_id
+                  AND l.leg_role = NEW.leg_role
+                  AND l.delta_amount_minor = -NEW.delta_amount_minor
+                  AND l.delta_bu_base_minor = -NEW.delta_bu_base_minor
+                  AND l.delta_nu_base_minor = -NEW.delta_nu_base_minor
+                  AND l.delta_vat_minor = -NEW.delta_vat_minor
+            )) )
+        ) THEN RAISE(ABORT, 'ERR_SETTLEMENT_LEG_MISMATCH')
+        -- The deferred FK requires the final leg. It seals a complete contiguous batch.
+        WHEN EXISTS (
+            SELECT 1 FROM fin_settlement_batch b
+            WHERE b.org_id = NEW.org_id AND b.id = NEW.batch_id AND NEW.leg_no = b.expected_legs
+              AND (SELECT COUNT(*) FROM fin_settlement_leg l WHERE l.org_id = b.org_id AND l.batch_id = b.id) <> b.expected_legs
+        ) THEN RAISE(ABORT, 'ERR_SETTLEMENT_MIN_LEGS')
+        WHEN EXISTS (
+            SELECT 1 FROM fin_settlement_batch b
+            JOIN fin_settlement_leg l ON l.org_id = b.org_id AND l.batch_id = b.id
+            JOIN fin_open_item oi ON oi.org_id = l.org_id AND oi.id = l.open_item_id
+            WHERE b.org_id = NEW.org_id AND b.id = NEW.batch_id AND NEW.leg_no = b.expected_legs
+            GROUP BY b.id, b.batch_kind, b.fx_realized_entry_id
+            HAVING (COUNT(DISTINCT oi.currency) > 1 AND b.fx_realized_entry_id IS NULL)
+                OR (b.batch_kind <> 'WRITE_OFF' AND COUNT(DISTINCT oi.currency) = 1 AND
+                    SUM(CASE l.leg_role WHEN 'DEBIT_OBLIGATION' THEN ABS(l.delta_amount_minor)
+                            ELSE -ABS(l.delta_amount_minor) END) <> 0)
+        ) THEN RAISE(ABORT, 'ERR_SETTLEMENT_IMBALANCE')
         WHEN EXISTS (
             SELECT 1 FROM fin_settlement_batch b
             WHERE b.org_id = NEW.org_id AND b.id = NEW.batch_id

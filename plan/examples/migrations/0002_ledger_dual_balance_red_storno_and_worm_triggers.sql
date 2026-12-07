@@ -189,7 +189,7 @@ CREATE TRIGGER trg_tax_period_lock_transitions
     FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_period_lock_transitions();
 
 -- -----------------------------------------------------------------------------
--- 2. Chart of Accounts Identity & Bitemporal Version Slice (94n + 001..011 + 000.OB)
+-- 2. Chart of Accounts Identity & Bitemporal Version Slice (94n + 001..012 + 000.OB)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.fin_account (
     id                      TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
@@ -583,10 +583,6 @@ DECLARE
     v_bal_cr            NUMERIC;
     v_off_dr            NUMERIC;
     v_off_cr            NUMERIC;
-    v_orig_abs_sum      NUMERIC;
-    v_storno_abs_sum    NUMERIC;
-    v_pair_count        BIGINT;
-    v_pair_sum          NUMERIC;
 BEGIN
     SELECT id, book_code, entry_kind, storno_scope, reversal_of_id
     INTO v_entry
@@ -602,12 +598,11 @@ BEGIN
         COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'balance'     AND l.side = 'debit'),  0),
         COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'balance'     AND l.side = 'credit'), 0),
         COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'debit'),  0),
-        COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'credit'), 0),
-        COALESCE(SUM(ABS(l.base_amount_minor)), 0)
+        COALESCE(SUM(l.base_amount_minor) FILTER (WHERE av.account_class = 'off_balance' AND l.side = 'credit'), 0)
     INTO
         v_line_count, v_book_mismatch, v_synthetic_count,
         v_sens_true_count, v_sens_false_count,
-        v_bal_dr, v_bal_cr, v_off_dr, v_off_cr, v_storno_abs_sum
+        v_bal_dr, v_bal_cr, v_off_dr, v_off_cr
     FROM public.fin_journal_line l
     JOIN public.fin_account_version av
       ON av.org_id = l.org_id AND av.id = l.account_version_id
@@ -641,36 +636,55 @@ BEGIN
             USING ERRCODE = '23514';
     END IF;
 
-    -- Invariant I1b: Closed double-entry balance for off-balance accounts (001..011 via bridge 000.OB)
+    -- Invariant I1b: Closed double-entry balance for off-balance accounts (001..012 via bridge 000.OB)
     IF v_off_dr <> v_off_cr THEN
         RAISE EXCEPTION 'ERR_I1B_OFFBALANCE_MISMATCH: entry % off_balance Dr=% <> Cr=% (use 000.OB bridge)', v_entry_id, v_off_dr, v_off_cr
             USING ERRCODE = '23514';
     END IF;
 
-    -- Full-storno completeness check (OPUS-Z1-04)
-    IF v_entry.entry_kind = 'storno' AND v_entry.storno_scope = 'full' THEN
-        SELECT COALESCE(SUM(ABS(o.base_amount_minor)), 0)
-        INTO v_orig_abs_sum
-        FROM public.fin_journal_line o
-        WHERE o.org_id = v_org_id AND o.entry_id = v_entry.reversal_of_id;
-
-        IF v_storno_abs_sum <> v_orig_abs_sum THEN
-            RAISE EXCEPTION 'ERR_FULL_STORNO_INCOMPLETE: full storno % sum % <> original entry % sum %',
-                v_entry_id, v_storno_abs_sum, v_entry.reversal_of_id, v_orig_abs_sum
-                USING ERRCODE = '23514';
-        END IF;
+    IF EXISTS (
+        SELECT 1 FROM public.fin_journal_entry h
+            JOIN public.fin_journal_line o ON o.org_id = h.org_id AND o.entry_id = h.reversal_of_id
+            WHERE h.org_id = v_org_id AND h.id = v_entry_id
+              AND h.entry_kind = 'storno' AND h.storno_scope = 'full'
+              AND NOT EXISTS (
+                  SELECT 1 FROM public.fin_journal_line l
+                  WHERE l.org_id = o.org_id AND l.entry_id = h.id AND l.storno_of_line_id = o.id
+                    AND ABS(l.amount_minor) = ABS(o.amount_minor)
+                    AND ABS(l.base_amount_minor) = ABS(o.base_amount_minor)
+                    AND ABS(l.nu_amount_minor) = ABS(o.nu_amount_minor)
+                    AND ABS(l.qty_micro) = ABS(o.qty_micro)
+              )
+    ) THEN
+        RAISE EXCEPTION 'ERR_FULL_STORNO_INCOMPLETE' USING ERRCODE = '23514';
     END IF;
 
-    -- Correspondence-pair conservation check when explicit pairs are present (OPUS-Z8-17)
-    SELECT COUNT(*), COALESCE(SUM(p.base_amount_minor), 0)
-    INTO v_pair_count, v_pair_sum
-    FROM public.fin_journal_corr_pair p
-    WHERE p.org_id = v_org_id AND p.entry_id = v_entry_id;
+    IF EXISTS (
+        SELECT 1 FROM public.fin_journal_line l
+            WHERE l.org_id = v_org_id AND l.entry_id = v_entry_id
+              AND l.base_amount_minor <> COALESCE((
+                  SELECT SUM(p.base_amount_minor) FROM public.fin_journal_corr_pair p
+                  WHERE p.org_id = l.org_id AND p.entry_id = l.entry_id
+                    AND ((l.side = 'debit' AND p.debit_line_no = l.line_no)
+                      OR (l.side = 'credit' AND p.credit_line_no = l.line_no))
+              ), 0)
+    ) THEN
+        RAISE EXCEPTION 'ERR_CORR_PAIR_SUM_MISMATCH' USING ERRCODE = '23514';
+    END IF;
 
-    IF v_pair_count > 0 AND v_pair_sum <> (v_bal_dr + v_off_dr) THEN
-        RAISE EXCEPTION 'ERR_CORR_PAIR_SUM_MISMATCH: entry % corr_pair sum % <> debit turnover %',
-            v_entry_id, v_pair_sum, (v_bal_dr + v_off_dr)
-            USING ERRCODE = '23514';
+    IF EXISTS (
+        SELECT 1 FROM public.fin_journal_corr_pair p
+            JOIN public.fin_journal_line d ON d.org_id = p.org_id AND d.entry_id = p.entry_id AND d.line_no = p.debit_line_no
+            JOIN public.fin_journal_line c ON c.org_id = p.org_id AND c.entry_id = p.entry_id AND c.line_no = p.credit_line_no
+            JOIN public.fin_account_version dv ON dv.org_id = d.org_id AND dv.id = d.account_version_id
+            JOIN public.fin_account_version cv ON cv.org_id = c.org_id AND cv.id = c.account_version_id
+            WHERE p.org_id = v_org_id AND p.entry_id = v_entry_id
+              AND (d.side <> 'debit' OR c.side <> 'credit' OR dv.account_class <> cv.account_class
+                OR p.debit_account_ver_id <> d.account_version_id OR p.credit_account_ver_id <> c.account_version_id
+                OR p.is_sensitive_entry <> d.is_sensitive_entry OR p.is_sensitive_entry <> c.is_sensitive_entry
+                OR (p.base_amount_minor < 0) <> d.is_red_storno OR (p.base_amount_minor < 0) <> c.is_red_storno)
+    ) THEN
+        RAISE EXCEPTION 'ERR_CORR_PAIR_ENDPOINT' USING ERRCODE = '23514';
     END IF;
 
     RETURN NULL;
@@ -744,6 +758,24 @@ BEGIN
     FROM public.fin_account_version
     WHERE org_id = NEW.org_id AND id = NEW.account_version_id;
 
+    IF v_entry.entry_kind = 'storno' AND NEW.is_red_storno <> (v_entry.storno_mode = 'red_negative') THEN
+        RAISE EXCEPTION 'I3_STORNO_MODE_MISMATCH' USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM public.fin_account_version v
+        JOIN public.fin_account a ON a.org_id = v.org_id AND a.id = v.account_id
+        WHERE v.org_id = NEW.org_id AND v.id = NEW.account_version_id
+          AND a.book_scope NOT IN ('SHARED', NEW.book_code)
+    ) THEN
+        RAISE EXCEPTION 'ERR_ACCOUNT_BOOK_SCOPE' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.nu_amount_minor <> 0 AND (NEW.book_code <> 'RSBU' OR EXISTS (
+        SELECT 1 FROM public.fin_account_version v
+        WHERE v.org_id = NEW.org_id AND v.id = NEW.account_version_id AND NOT v.is_tax_tracked_nu
+    )) THEN
+        RAISE EXCEPTION 'ERR_NU_NOT_TRACKED_ON_ACCOUNT' USING ERRCODE = '23514';
+    END IF;
+
     -- Regular lines must post into an account version active at `entry.occurred_on` (OPUS-Z1-18);
     -- storno lines are permitted to reverse an archived historical version (ADR-020).
     IF NEW.storno_of_line_id IS NULL THEN
@@ -765,13 +797,14 @@ BEGIN
 
     SELECT id, entry_id, book_code, side, account_version_id, currency,
            party_id, contract_id, direction_id, article_id, dimension_set_id,
-           is_sensitive_entry, is_red_storno,
+           is_sensitive_entry, is_red_storno, storno_of_line_id, open_item_id, pbu18_origin, tax_diff_code,
            amount_minor, base_amount_minor, nu_amount_minor, qty_micro
     INTO v_orig
     FROM public.fin_journal_line
     WHERE org_id = NEW.org_id AND id = NEW.storno_of_line_id;
 
-    IF NOT FOUND OR v_orig.is_red_storno THEN
+    IF NOT FOUND OR v_orig.is_red_storno OR v_orig.storno_of_line_id IS NOT NULL OR v_orig.entry_id = NEW.entry_id
+       OR NOT EXISTS (SELECT 1 FROM public.fin_entry_seal WHERE org_id = NEW.org_id AND entry_id = v_orig.entry_id) THEN
         RAISE EXCEPTION 'I3_INVALID_STORNO_TARGET: line % cannot reference missing or red-storno line %',
             NEW.id, NEW.storno_of_line_id
             USING ERRCODE = '23514';
@@ -796,6 +829,9 @@ BEGIN
        OR NEW.contract_id IS DISTINCT FROM v_orig.contract_id
        OR NEW.direction_id IS DISTINCT FROM v_orig.direction_id
        OR NEW.article_id IS DISTINCT FROM v_orig.article_id
+       OR NEW.open_item_id IS DISTINCT FROM v_orig.open_item_id
+       OR NEW.pbu18_origin IS DISTINCT FROM v_orig.pbu18_origin
+       OR NEW.tax_diff_code IS DISTINCT FROM v_orig.tax_diff_code
        OR NEW.dimension_set_id IS DISTINCT FROM v_orig.dimension_set_id THEN
         RAISE EXCEPTION 'I3_STORNO_ANALYTIC_MUTATION: storno line % must preserve currency, sensitivity and subkonto analytics of %',
             NEW.id, v_orig.id

@@ -416,7 +416,8 @@ CREATE TABLE doc_header (
     FOREIGN KEY (org_id, party_id)     REFERENCES party_party   (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, contract_id)  REFERENCES cat_contract  (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
-    CHECK (status = 'DRAFT' OR (number IS NOT NULL AND posted_at IS NOT NULL AND posted_by IS NOT NULL))
+    CHECK ((status = 'DRAFT' AND number IS NULL AND posted_at IS NULL AND posted_by IS NULL)
+        OR (status <> 'DRAFT' AND number IS NOT NULL AND posted_at IS NOT NULL AND posted_by IS NOT NULL))
 );
 CREATE UNIQUE INDEX doc_header_org_type_num_uq ON doc_header (org_id, doc_type, number) WHERE number IS NOT NULL;
 CREATE INDEX doc_header_org_econ_date_idx      ON doc_header (org_id, economic_date, id);
@@ -428,7 +429,7 @@ CREATE INDEX doc_header_org_econ_date_idx      ON doc_header (org_id, economic_d
 
 ```mermaid
 erDiagram
-    fin_account_version ||--o{ fin_journal_line : "classifies (94n + 001..011 + 000.OB)"
+    fin_account_version ||--o{ fin_journal_line : "classifies (94n + 001..012 + 000.OB)"
     fin_journal_entry ||--|| fin_entry_seal : "seals batch (I1a + I1b)"
     fin_journal_entry ||--|{ fin_journal_line : "contains 2..9000 balanced legs"
     fin_journal_entry ||--o{ fin_journal_corr_pair : "captures exact Dr<->Cr pairs"
@@ -440,7 +441,7 @@ erDiagram
     fin_month_close_run ||--o{ tax_deferred_item_snap : "ASSET vs LIABILITY TD & LR alloc"
 ```
 
-### 2.1 План счетов РСБУ 94н + Забаланс `001..011` + Мост `000.OB` (`fin_account_version`, `0002/0003.sql`)
+### 2.1 План счетов РСБУ 94н + Забаланс `001..012` + Мост `000.OB` (`fin_account_version`, `0002/0003.sql`)
 
 ```sql
 CREATE TABLE fin_account_version (
@@ -727,6 +728,8 @@ CREATE OR REPLACE VIEW fin_posting_line
 
 ### 2.3 N-арный Клиринг (`fin_open_item`, `fin_settlement_batch`, `fin_settlement_leg`), Замки периода (`fin_period_lock`, `tax_period_lock`), ПБУ 18/02 (`OPUS-Z2-08/09`), ст. 170 НК РФ и Кубы СКД 2.0
 
+Физический контракт налогового замка определён в [v2/02 §2](../v2/02-universal-tax-engine-and-packs.md). Статусы закрытия квартала в SQL-примере описывают проекцию для GL (физическое имя проекции в P3.3 — `fin_tax_period_lock`). Для P3.4 последний leg с номером expected_legs финализирует batch. Составной отложенный FK требует эту строку к commit, а уникальные номера, проверка количества и запрет UPDATE/DELETE фиксируют полный состав. UNALLOCATION один раз инвертирует все четыре дельты исходных ног.
+
 ```sql
 -- =============================================================================
 -- 1. Открытые позиции расчётов 60/62/76 и НДС с авансов 76.АВ/76.ВА (4-компонентный закрывающий CHECK, 0003.sql)
@@ -756,6 +759,8 @@ CREATE TABLE fin_open_item (
     open_bu_base_minor          BIGINT           NOT NULL CHECK (open_bu_base_minor >= 0 AND open_bu_base_minor <= orig_bu_base_minor),
     orig_nu_base_minor          BIGINT           NOT NULL CHECK (orig_nu_base_minor >= 0),
     open_nu_base_minor          BIGINT           NOT NULL CHECK (open_nu_base_minor >= 0 AND open_nu_base_minor <= orig_nu_base_minor),
+    -- These two account codes instantiate the RU profile. Production resolves the
+    -- advance-VAT role from the pinned CoA version for this organization and book.
     vat_rate_code               TEXT COLLATE "C", -- Сохраняет историческую ставку аванса ('20/120', '22/122', '5/105', '7/107', '18/118')
     vat_subaccount_code         TEXT COLLATE "C" CHECK (vat_subaccount_code IS NULL OR vat_subaccount_code IN ('76.АВ', '76.ВА')),
     orig_vat_minor              BIGINT           NOT NULL DEFAULT 0 CHECK (orig_vat_minor >= 0),
@@ -772,9 +777,9 @@ CREATE TABLE fin_open_item (
     FOREIGN KEY (org_id, agency_principal_party_id) REFERENCES party_party       (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, source_entry_id)           REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
     CHECK (
-        (item_kind = 'AR_ADVANCE' AND (orig_vat_minor = 0 OR vat_subaccount_code = '76.АВ'))
-        OR (item_kind = 'AP_ADVANCE' AND (orig_vat_minor = 0 OR vat_subaccount_code = '76.ВА'))
-        OR (item_kind NOT IN ('AR_ADVANCE', 'AP_ADVANCE') AND vat_subaccount_code IS NULL AND open_vat_minor = 0)
+        (item_kind = 'AR_ADVANCE' AND (orig_vat_minor = 0 OR (vat_subaccount_code IS NOT NULL AND vat_subaccount_code = '76.АВ')))
+        OR (item_kind = 'AP_ADVANCE' AND (orig_vat_minor = 0 OR (vat_subaccount_code IS NOT NULL AND vat_subaccount_code = '76.ВА')))
+        OR (item_kind NOT IN ('AR_ADVANCE', 'AP_ADVANCE') AND vat_subaccount_code IS NULL AND orig_vat_minor = 0 AND open_vat_minor = 0)
     ),
     -- 4-компонентный телескопический замок 0 зависших копеек в валюте, БУ, НУ и НДС (OPUS-Z2-04/07):
     CHECK (
@@ -802,6 +807,7 @@ CREATE TABLE fin_settlement_batch (
         CHECK (batch_kind IN ('CLEARING', 'TRIPARTITE_NETTING', 'UKD_ADJUSTMENT', 'UNALLOCATION', 'WRITE_OFF')),
     allocation_mode         TEXT COLLATE "C" NOT NULL
         CHECK (allocation_mode IN ('direct_on_pay', 'clearing_entry', 'retro_reclass', 'tripartite_410gk', 'unallocation_storno')),
+    expected_legs           INTEGER NOT NULL CHECK (expected_legs BETWEEN 1 AND 1000),
     reversal_of_batch_id    TEXT COLLATE "C",
     clearing_entry_id       TEXT COLLATE "C" NOT NULL,
     vat_deduction_entry_id  TEXT COLLATE "C",
@@ -809,6 +815,10 @@ CREATE TABLE fin_settlement_batch (
     created_at              BIGINT           NOT NULL,
     PRIMARY KEY (id),
     UNIQUE (org_id, id),
+    CHECK ((batch_kind = 'UNALLOCATION') = (reversal_of_batch_id IS NOT NULL)),
+    CHECK ((batch_kind = 'UNALLOCATION') = (allocation_mode = 'unallocation_storno')),
+    CHECK (reversal_of_batch_id IS NULL OR reversal_of_batch_id <> id),
+    UNIQUE (org_id, reversal_of_batch_id),
     FOREIGN KEY (org_id, reversal_of_batch_id)   REFERENCES fin_settlement_batch (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, clearing_entry_id)      REFERENCES fin_journal_entry    (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, vat_deduction_entry_id) REFERENCES fin_journal_entry    (org_id, id) ON DELETE RESTRICT,
@@ -827,11 +837,21 @@ CREATE TABLE fin_settlement_leg (
     delta_nu_base_minor     BIGINT           NOT NULL,
     delta_vat_minor         BIGINT           NOT NULL DEFAULT 0,
     created_at              BIGINT           NOT NULL,
+    CHECK (delta_amount_minor BETWEEN -999999999999999 AND 999999999999999),
+    CHECK (delta_bu_base_minor BETWEEN -999999999999999 AND 999999999999999),
+    CHECK (delta_nu_base_minor BETWEEN -999999999999999 AND 999999999999999),
+    CHECK (delta_vat_minor BETWEEN -999999999999999 AND 999999999999999),
+    CHECK ((delta_amount_minor > 0 AND delta_bu_base_minor >= 0 AND delta_nu_base_minor >= 0 AND delta_vat_minor >= 0)
+        OR (delta_amount_minor < 0 AND delta_bu_base_minor <= 0 AND delta_nu_base_minor <= 0 AND delta_vat_minor <= 0)),
     UNIQUE (org_id, batch_id, leg_no),
     UNIQUE (org_id, batch_id, open_item_id),
     FOREIGN KEY (org_id, batch_id)     REFERENCES fin_settlement_batch (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, open_item_id) REFERENCES fin_open_item        (org_id, id) ON DELETE RESTRICT
 );
+ALTER TABLE fin_settlement_batch ADD CONSTRAINT fk_batch_requires_last_leg
+    FOREIGN KEY (org_id, id, expected_legs) REFERENCES fin_settlement_leg (org_id, batch_id, leg_no)
+    DEFERRABLE INITIALLY DEFERRED;
+
 
 CREATE OR REPLACE VIEW fin_settlement_allocation
     WITH (security_invoker = true)
@@ -847,7 +867,8 @@ SELECT
     b.clearing_entry_id, b.vat_deduction_entry_id, b.fx_realized_entry_id, b.created_at
 FROM fin_settlement_batch b
 JOIN fin_settlement_leg inv ON inv.org_id = b.org_id AND inv.batch_id = b.id AND inv.leg_role = 'DEBIT_OBLIGATION'
-JOIN fin_settlement_leg adv ON adv.org_id = b.org_id AND adv.batch_id = b.id AND adv.leg_role = 'CREDIT_SETTLEMENT';
+JOIN fin_settlement_leg adv ON adv.org_id = b.org_id AND adv.batch_id = b.id AND adv.leg_role = 'CREDIT_SETTLEMENT'
+WHERE b.expected_legs = 2;
 
 -- =============================================================================
 -- 3. Многомерные замки учётного и налогового периодов fin_period_lock + tax_period_lock (0002.sql, Idea #4)

@@ -168,6 +168,8 @@ CREATE TABLE public.fin_open_item (
     orig_nu_base_minor          BIGINT           NOT NULL CHECK (orig_nu_base_minor >= 0),
     open_nu_base_minor          BIGINT           NOT NULL
         CHECK (open_nu_base_minor >= 0 AND open_nu_base_minor <= orig_nu_base_minor),
+    -- These two account codes instantiate the RU profile. Production resolves the
+    -- advance-VAT role from the pinned CoA version for this organization and book.
     vat_rate_code               TEXT COLLATE "C",
     vat_subaccount_code         TEXT COLLATE "C"
         CHECK (vat_subaccount_code IS NULL OR vat_subaccount_code IN ('76.АВ', '76.ВА')),
@@ -187,9 +189,9 @@ CREATE TABLE public.fin_open_item (
     FOREIGN KEY (org_id, source_entry_id)           REFERENCES public.fin_journal_entry (org_id, id) ON DELETE RESTRICT,
     -- Account 76.АВ / 76.ВА binding & 4-component telescopic 0-kopeck drift invariant (OPUS-Z2-04):
     CHECK (
-        (item_kind = 'AR_ADVANCE' AND (orig_vat_minor = 0 OR vat_subaccount_code = '76.АВ'))
-        OR (item_kind = 'AP_ADVANCE' AND (orig_vat_minor = 0 OR vat_subaccount_code = '76.ВА'))
-        OR (item_kind NOT IN ('AR_ADVANCE', 'AP_ADVANCE') AND vat_subaccount_code IS NULL AND open_vat_minor = 0)
+        (item_kind = 'AR_ADVANCE' AND (orig_vat_minor = 0 OR (vat_subaccount_code IS NOT NULL AND vat_subaccount_code = '76.АВ')))
+        OR (item_kind = 'AP_ADVANCE' AND (orig_vat_minor = 0 OR (vat_subaccount_code IS NOT NULL AND vat_subaccount_code = '76.ВА')))
+        OR (item_kind NOT IN ('AR_ADVANCE', 'AP_ADVANCE') AND vat_subaccount_code IS NULL AND orig_vat_minor = 0 AND open_vat_minor = 0)
     ),
     CHECK (
         (open_amount_minor = 0 AND open_vat_minor = 0 AND open_bu_base_minor = 0 AND open_nu_base_minor = 0 AND status <> 'OPEN')
@@ -218,6 +220,7 @@ CREATE TABLE public.fin_settlement_batch (
         CHECK (batch_kind IN ('CLEARING', 'TRIPARTITE_NETTING', 'UKD_ADJUSTMENT', 'UNALLOCATION', 'WRITE_OFF')),
     allocation_mode         TEXT COLLATE "C" NOT NULL
         CHECK (allocation_mode IN ('direct_on_pay', 'clearing_entry', 'retro_reclass', 'tripartite_410gk', 'unallocation_storno')),
+    expected_legs           INTEGER NOT NULL CHECK (expected_legs BETWEEN 1 AND 1000),
     reversal_of_batch_id    TEXT COLLATE "C",
     clearing_entry_id       TEXT COLLATE "C" NOT NULL,
     vat_deduction_entry_id  TEXT COLLATE "C",
@@ -225,6 +228,10 @@ CREATE TABLE public.fin_settlement_batch (
     created_at              BIGINT           NOT NULL,
     PRIMARY KEY (id),
     UNIQUE (org_id, id),
+    CHECK ((batch_kind = 'UNALLOCATION') = (reversal_of_batch_id IS NOT NULL)),
+    CHECK ((batch_kind = 'UNALLOCATION') = (allocation_mode = 'unallocation_storno')),
+    CHECK (reversal_of_batch_id IS NULL OR reversal_of_batch_id <> id),
+    UNIQUE (org_id, reversal_of_batch_id),
     FOREIGN KEY (org_id, reversal_of_batch_id)   REFERENCES public.fin_settlement_batch (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, clearing_entry_id)      REFERENCES public.fin_journal_entry    (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, vat_deduction_entry_id) REFERENCES public.fin_journal_entry    (org_id, id) ON DELETE RESTRICT,
@@ -245,11 +252,21 @@ CREATE TABLE public.fin_settlement_leg (
     delta_nu_base_minor     BIGINT           NOT NULL,
     delta_vat_minor         BIGINT           NOT NULL DEFAULT 0,
     created_at              BIGINT           NOT NULL,
+    CHECK (delta_amount_minor BETWEEN -999999999999999 AND 999999999999999),
+    CHECK (delta_bu_base_minor BETWEEN -999999999999999 AND 999999999999999),
+    CHECK (delta_nu_base_minor BETWEEN -999999999999999 AND 999999999999999),
+    CHECK (delta_vat_minor BETWEEN -999999999999999 AND 999999999999999),
+    CHECK ((delta_amount_minor > 0 AND delta_bu_base_minor >= 0 AND delta_nu_base_minor >= 0 AND delta_vat_minor >= 0)
+        OR (delta_amount_minor < 0 AND delta_bu_base_minor <= 0 AND delta_nu_base_minor <= 0 AND delta_vat_minor <= 0)),
     UNIQUE (org_id, batch_id, leg_no),
     UNIQUE (org_id, batch_id, open_item_id),
     FOREIGN KEY (org_id, batch_id)     REFERENCES public.fin_settlement_batch (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, open_item_id) REFERENCES public.fin_open_item        (org_id, id) ON DELETE RESTRICT
 );
+ALTER TABLE public.fin_settlement_batch ADD CONSTRAINT fk_batch_requires_last_leg
+    FOREIGN KEY (org_id, id, expected_legs) REFERENCES public.fin_settlement_leg (org_id, batch_id, leg_no)
+    DEFERRABLE INITIALLY DEFERRED;
+
 
 -- Compatibility read view `fin_settlement_allocation` over 2-leg batches
 CREATE OR REPLACE VIEW public.fin_settlement_allocation
@@ -273,7 +290,8 @@ FROM public.fin_settlement_batch b
 JOIN public.fin_settlement_leg inv
   ON inv.org_id = b.org_id AND inv.batch_id = b.id AND inv.leg_role = 'DEBIT_OBLIGATION'
 JOIN public.fin_settlement_leg adv
-  ON adv.org_id = b.org_id AND adv.batch_id = b.id AND adv.leg_role = 'CREDIT_SETTLEMENT';
+  ON adv.org_id = b.org_id AND adv.batch_id = b.id AND adv.leg_role = 'CREDIT_SETTLEMENT'
+WHERE b.expected_legs = 2;
 ALTER VIEW public.fin_settlement_allocation OWNER TO aifina_owner;
 GRANT SELECT ON public.fin_settlement_allocation TO axioma_app, axioma_ledger_guard;
 
@@ -291,6 +309,27 @@ BEGIN
     SELECT batch_kind INTO v_batch_kind
     FROM public.fin_settlement_batch
     WHERE org_id = NEW.org_id AND id = NEW.batch_id;
+
+    IF EXISTS (
+        SELECT 1 FROM public.fin_settlement_batch b
+        JOIN public.fin_open_item oi ON oi.org_id = b.org_id AND oi.id = NEW.open_item_id
+        WHERE b.org_id = NEW.org_id AND b.id = NEW.batch_id
+          AND (NEW.leg_no > b.expected_legs OR oi.book_code <> b.book_code OR
+            (b.batch_kind = 'UNALLOCATION' AND NOT EXISTS (
+                SELECT 1 FROM public.fin_settlement_batch orig
+                JOIN public.fin_settlement_leg l ON l.org_id = orig.org_id AND l.batch_id = orig.id
+                WHERE orig.org_id = b.org_id AND orig.id = b.reversal_of_batch_id
+                  AND orig.batch_kind <> 'UNALLOCATION' AND orig.book_code = b.book_code
+                  AND orig.expected_legs = b.expected_legs AND l.open_item_id = NEW.open_item_id
+                  AND l.leg_role = NEW.leg_role
+                  AND l.delta_amount_minor = -NEW.delta_amount_minor
+                  AND l.delta_bu_base_minor = -NEW.delta_bu_base_minor
+                  AND l.delta_nu_base_minor = -NEW.delta_nu_base_minor
+                  AND l.delta_vat_minor = -NEW.delta_vat_minor
+            )) )
+    ) THEN
+        RAISE EXCEPTION 'ERR_SETTLEMENT_LEG_MISMATCH' USING ERRCODE = '23514';
+    END IF;
 
     IF v_batch_kind = 'UNALLOCATION' AND NEW.delta_amount_minor <= 0 THEN
         RAISE EXCEPTION 'ERR_UNALLOCATION_SIGN: UNALLOCATION leg % must have positive delta_amount_minor', NEW.id
@@ -356,7 +395,7 @@ BEGIN
       ON oi.org_id = l.org_id AND oi.id = l.open_item_id
     WHERE l.org_id = NEW.org_id AND l.batch_id = NEW.id;
 
-    IF (NEW.batch_kind = 'WRITE_OFF' AND v_leg_count < 1)
+    IF v_leg_count <> NEW.expected_legs OR (NEW.batch_kind = 'WRITE_OFF' AND v_leg_count < 1)
        OR (NEW.batch_kind <> 'WRITE_OFF' AND v_leg_count < 2) THEN
         RAISE EXCEPTION 'ERR_SETTLEMENT_MIN_LEGS: batch % (%) has % legs', NEW.id, NEW.batch_kind, v_leg_count
             USING ERRCODE = '23514';
@@ -365,6 +404,10 @@ BEGIN
     IF v_agency_mismatch > 1 THEN
         RAISE EXCEPTION 'ERR_AGENCY_OWN_NETTING_FORBIDDEN: batch % mixes agent principal and own open items', NEW.id
             USING ERRCODE = '23514';
+    END IF;
+
+    IF v_ccy_count > 1 AND NEW.fx_realized_entry_id IS NULL THEN
+        RAISE EXCEPTION 'ERR_SETTLEMENT_FX_BASIS_REQUIRED' USING ERRCODE = '23514';
     END IF;
 
     IF NEW.batch_kind <> 'WRITE_OFF' AND v_ccy_count = 1 AND v_dr_amt <> v_cr_amt THEN
