@@ -1,0 +1,34 @@
+{
+  "minTokens": 45,
+  "minLines": 6,
+  "mode": "weak",
+  "gitignore": true,
+  "ignore": [
+    "target/**",
+    "**/migrations/**",
+    "**/generated/**",
+    "**/frb_generated.rs",
+    "docs/**",
+    "plan/**",
+    "*.lock"
+  ],
+  "boundaries": [
+    {
+      "name": "aifina-money-and-ledger-core",
+      "code": [
+        "crates/aifina-rs/crates/aifina-core/**",
+        "crates/aifina-rs/crates/aifina-ledger/**"
+      ],
+      "notIn": [
+        "packs/**",
+        "apps/**",
+        "crates/aifina-rs/crates/aifina-server/**"
+      ],
+      "thresholds": {
+        "minTokens": 30,
+        "similarity": 0.75
+      },
+      "disable": ["semantic"]
+    }
+  ]
+}

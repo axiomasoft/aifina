@@ -1,6 +1,6 @@
 # AiFina Monorepo — L0 Agent Laws
 
-> **Architectural Override:** Always read `plan/00-ARCHITECTURE-OVERRIDE.md` first — it overrides legacy Dart-server/FFI/sidecar stack rules in older plan cards while preserving 100% of domain/accounting/security specs.
+> **Precedence & Live-Code Law:** (1) Always read `plan/00-ARCHITECTURE-OVERRIDE.md` first — it overrides legacy Dart-server/FFI/sidecar stack rules in older plan cards while preserving 100% of domain/accounting/security specs. (2) **Live Code Wins Over Stale Docs:** if this file, a card spec, or a catalog conflicts with live Rust code at `HEAD`, trust live code and report the discrepancy explicitly in your handoff.
 
 1. **Money & Numbers (0 `double`/`num`/`float`):**
    - Money: `i64` minor units (ISO 4217); on all JSON/JCS/FRB boundaries strictly `{ "minor": "1250050", "currency": "RUB" }` (decimal string, never `double`/`num` or Web `Int64List`).
@@ -31,3 +31,7 @@
    - **SCOPED CARD GATE:** On each card, run `cargo fmt --manifest-path crates/aifina-rs/Cargo.toml --all -- --check`, `cargo clippy --manifest-path crates/aifina-rs/Cargo.toml -p <touched_crates> --all-targets -- -D warnings`, and `cargo test --manifest-path crates/aifina-rs/Cargo.toml -p <touched_crates>` ONLY (plus `flutter analyze --fatal-infos --fatal-warnings && flutter test` ONLY if `apps/aifina-client` was touched, or `tsc --noEmit` ONLY if `apps/aifina-web` was touched). Never run full `--workspace` or unrelated crate E2E tests on every card; full workspace check (`--workspace`) runs once at Phase GREEN.
    - **CLEAN DOMAIN NAMING (NO PHASE/ROUND PREFIXES):** Never name files, modules, structs, or tests after plan phases or review rounds (`p27_`, `p31_`, `r2_`, `round2_`). Always use clean, permanent domain names (e.g. `ledger_red_storno_test`, `metadata_gapless_num_test`).
    - **4-LAYER CLEAN/HEXAGONAL & FAST TESTS (Phase 03+):** Follow `plan/specs/v2/09-clean-hexagonal-and-shared-primitives.md` (`domain / ports / application / adapters`, `<= 400–500 LOC` per file, config-driven, reuse existing workspace primitives). Keep 90% of tests in fast domain crates (`< 2s`, no Docker); for PG19 tests share 1 `OnceLock` container per test file and debug single tests via `-- <test_name>`.
+7. **Minimal-Change Discipline & Progressive Context (On-Demand Only):**
+   - **Reuse before writing:** Check `architecture/generated/ast-facts.json` (`aifina-ctx locate|slice`), `plan/specs/v2/09-clean-hexagonal-and-shared-primitives.md` (§2), `aifina-testkit`, and `aifina-schema-gen` before writing helpers, fixtures, or DDL.
+   - **Surgical diffs & zero bloat:** Touch only card-scoped files; no unrelated refactors, no single-use speculative abstractions, prefer `#[expect(..., reason = "...")]` over new `#[allow(...)]`, and verify via `tools/bin/card-gate.sh -p <touched_crates>`.
+   - **Stage skills (`.agents/skills/`, invoke explicitly per stage):** `aifina-spec-refiner` (Stage -1), `aifina-rust-executor` (Stage 1), `aifina-pragmatic-reviewer` (Stage 2), `aifina-primitives-curator` (post-merge catalog sync).

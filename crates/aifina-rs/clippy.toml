@@ -1,0 +1,23 @@
+# Shared workspace Clippy thresholds & anti-bloat guardrails (`crates/aifina-rs/clippy.toml`).
+# Propagated to all member crates via `CLIPPY_CONF_DIR` in root `.cargo/config.toml`.
+
+too-many-lines-threshold = 100
+cognitive-complexity-threshold = 25
+too-many-arguments-threshold = 7
+
+# Keep unit/integration tests compact (no Result/allow boilerplate); prefer expect_err over unwrap_err.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+
+disallowed-methods = [
+  { path = "chrono::Utc::now", allow-invalid = true, reason = "chrono is banned in AiFina; use jiff 0.2 and inject time/clock explicitly." },
+  { path = "chrono::Local::now", allow-invalid = true, reason = "chrono is banned in AiFina; use jiff 0.2 and inject time/clock explicitly." },
+]
+
+disallowed-types = [
+  { path = "sqlx::Any", allow-invalid = true, reason = "sqlx::Any lacks Uuid/DateTime/Json/RLS parity; keep PG 19 and SQLite3MC adapters explicit." },
+  { path = "sqlx::AnyPool", allow-invalid = true, reason = "Use PgPool via aifina-store-pg (TenantTx) or rusqlite via aifina-store-sqlite (LocalImmediateTx)." },
+  { path = "sqlx::AnyConnection", allow-invalid = true, reason = "Use dialect-specific connections via aifina-store-pg or aifina-store-sqlite." },
+]

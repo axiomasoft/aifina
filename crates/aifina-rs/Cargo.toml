@@ -69,9 +69,14 @@ missing_docs = "warn"
 unreachable_pub = "warn"
 
 [workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+unimplemented = "deny"
 dbg_macro = "deny"
 float_arithmetic = "deny"
 lossy_float_literal = "deny"
