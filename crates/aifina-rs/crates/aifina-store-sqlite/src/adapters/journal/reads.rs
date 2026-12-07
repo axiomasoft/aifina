@@ -14,6 +14,21 @@ pub(crate) fn query(
     sel: JournalQuery,
 ) -> Result<Value, ProblemDetails> {
     match sel {
+        JournalQuery::Period(book, date) => {
+            if ctx.visible_direction_ids != "*" {
+                return Ok(Value::Null);
+            }
+            let date = date.to_string();
+            let state: Option<(String, i64)> = conn
+                .query_row(
+                    include_str!("../../../sql/periods/read_lock.sql"),
+                    rusqlite::params![ctx.org_id.as_str(), book.as_str(), &date[..7]],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(db)?;
+            Ok(state.map_or(Value::Null, |(status,epoch)|json!({"lockStatus":status,"lockEpoch":epoch,"bookCode":book,"postingPeriod":&date[..7]})))
+        }
         JournalQuery::Entry(id) => {
             let raw = conn
                 .query_row(

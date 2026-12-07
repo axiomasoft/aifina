@@ -13,6 +13,21 @@ pub(crate) async fn query(
     sel: JournalQuery,
 ) -> Result<Value, ProblemDetails> {
     match sel {
+        JournalQuery::Period(book, date) => {
+            if ctx.visible_direction_ids != "*" {
+                return Ok(Value::Null);
+            }
+            let date = date.to_string();
+            let state: Option<(String, i64)> =
+                sqlx::query_as(include_str!("../../../sql/periods/read_lock.sql"))
+                    .bind(ctx.org_id.as_str())
+                    .bind(book.as_str())
+                    .bind(&date[..7])
+                    .fetch_optional(conn)
+                    .await
+                    .map_err(db)?;
+            Ok(state.map_or(Value::Null, |(status,epoch)|json!({"lockStatus":status,"lockEpoch":epoch,"bookCode":book,"postingPeriod":&date[..7]})))
+        }
         JournalQuery::Entry(id) => {
             let raw = sqlx::query_scalar::<_, String>(include_str!(
                 "../../../sql/universal_journal/queries/original_group.sql"

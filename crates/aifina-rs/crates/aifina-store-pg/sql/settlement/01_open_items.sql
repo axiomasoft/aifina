@@ -12,7 +12,8 @@ DO $$
 BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM pg_constraint
-        WHERE conname = 'fk_fin_journal_line_open_item'
+        WHERE contype='f' AND confrelid='public.fin_open_item'::regclass
+          AND pg_get_constraintdef(oid)='FOREIGN KEY (org_id, book_code, open_item_id) REFERENCES fin_open_item(org_id, book_code, id) ON DELETE RESTRICT'
           AND conrelid = 'public.fin_journal_line'::regclass
     ) THEN
         ALTER TABLE public.fin_journal_line

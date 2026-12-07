@@ -83,7 +83,12 @@ pub fn dispatch(
         };
         let config = DocumentConfig::new(9000, &node)?;
         let payload_json = aifina_core::canonicalize_jcs_string(v).map_err(invalid)?;
-        let handled = crate::adapters::coa::dispatch(conn, ctx, key, v, now)?.is_some()
+        let handled = if aifina_ledger::adapters::periods::ability(key).is_some() {
+            crate::adapters::periods::locks::apply(conn, ctx, key, &payload_json, now)?;
+            true
+        } else {
+            false
+        } || crate::adapters::coa::dispatch(conn, ctx, key, v, now)?.is_some()
             || aifina_ledger::adapters::dispatch(
                 &mut repo,
                 &config,

@@ -22,7 +22,9 @@ pub fn ability(key: &str) -> Option<&'static str> {
         "doc.primary.post_incoming" => Some("doc.primary.post_incoming"),
         "doc.primary.post_outgoing" => Some("doc.primary.post_outgoing"),
         "doc.register.reverse" => Some("ledger.entry.reverse"),
-        _ => journal::ability(key).or_else(|| settlement::ability(key)),
+        _ => journal::ability(key)
+            .or_else(|| settlement::ability(key))
+            .or_else(|| periods::ability(key)),
     }
 }
 /// Decode and dispatch a registered command inside the existing unit of work.
@@ -76,3 +78,5 @@ pub mod journal;
 pub mod journal_queries;
 pub mod settlement;
 pub mod settlement_queries;
+
+pub mod periods;

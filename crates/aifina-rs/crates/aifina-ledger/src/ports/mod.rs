@@ -88,4 +88,5 @@ pub trait DocumentRepository {
     ) -> Result<(), ProblemDetails>;
 }
 pub mod journal;
+pub mod periods;
 pub mod settlement;

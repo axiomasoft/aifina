@@ -93,6 +93,8 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "fin_period_close",
     "fin_period_lock",
     "fin_soft_post_admission",
+    "fin_period_reopen_approval",
+    "fin_tax_amended_delta",
     "fin_storno_ceiling",
     // Tax, RegC, Sync, Fiscal, Print
     "tax_obligation",

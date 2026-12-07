@@ -50,9 +50,18 @@ pub fn install_connection_authorizer(conn: &mut Connection) -> Result<(), Sqlite
                 Authorization::Deny
             }
             AuthAction::Insert { table_name }
+                if (table_name.eq_ignore_ascii_case("fin_soft_post_admission")
+                    || table_name.eq_ignore_ascii_case("fin_period_reopen_approval"))
+                    && ctx.accessor.is_none()
+                    && crate::adapters::periods::admission::issuing() =>
+            {
+                Authorization::Allow
+            }
+            AuthAction::Insert { table_name }
             | AuthAction::Update { table_name, .. }
             | AuthAction::Delete { table_name }
-                if table_name.eq_ignore_ascii_case("fin_soft_post_admission") =>
+                if table_name.eq_ignore_ascii_case("fin_soft_post_admission")
+                    || table_name.eq_ignore_ascii_case("fin_period_reopen_approval") =>
             {
                 Authorization::Deny
             }
@@ -78,6 +87,17 @@ pub fn install_connection_authorizer(conn: &mut Connection) -> Result<(), Sqlite
                         || trigger_name.eq_ignore_ascii_case(
                             "trg_sqlite_fin_line_02_storno_unalloc_guard",
                         )) =>
+            {
+                Authorization::Deny
+            }
+            AuthAction::Pragma {
+                pragma_name,
+                pragma_value: Some(value),
+            } if pragma_name.eq_ignore_ascii_case("recursive_triggers")
+                && !matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "1" | "on" | "yes" | "true"
+                ) =>
             {
                 Authorization::Deny
             }

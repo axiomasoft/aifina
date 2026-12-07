@@ -35,7 +35,8 @@ pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
         return Some(a);
     }
     match key {
-        "fin.trial_balance"
+        "fin.period_lock"
+        | "fin.trial_balance"
         | "fin.journal_entry"
         | "fin.profit_reconciliation_bridge"
         | "fin.analytic_month"

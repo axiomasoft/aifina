@@ -68,6 +68,16 @@ pub async fn dispatch(
     now: i64,
     sandbox: bool,
 ) -> Result<(), ProblemDetails> {
+    if aifina_ledger::adapters::periods::ability(key).is_some() {
+        return crate::adapters::periods::locks::apply(
+            conn,
+            ctx,
+            key,
+            &aifina_core::canonicalize_jcs_string(v).map_err(invalid)?,
+            now,
+        )
+        .await;
+    }
     let mut repo = Repository {
         conn,
         ctx,

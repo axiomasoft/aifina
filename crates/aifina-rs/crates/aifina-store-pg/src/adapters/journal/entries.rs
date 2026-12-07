@@ -62,6 +62,9 @@ impl JournalRepository for Repository<'_> {
         if rows != 1 {
             return Err(db("posting group is outside actor scope"));
         }
+        if self.soft_override {
+            crate::adapters::periods::admission::admit(self.conn, self.ctx, group).await?;
+        }
         let emissions =
             canonicalize_jcs_string(&group.posting.recon_bridge_code.books()).map_err(db)?;
         sqlx::query(include_str!(

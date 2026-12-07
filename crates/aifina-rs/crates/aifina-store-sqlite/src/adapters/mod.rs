@@ -4,3 +4,5 @@ pub mod journal;
 pub mod metadata;
 pub mod settlement;
 mod temporal;
+
+pub(crate) mod periods;

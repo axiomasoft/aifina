@@ -18,6 +18,7 @@ struct Repository<'a> {
     conn: &'a rusqlite::Connection,
     ctx: &'a TenantCtx,
     now: i64,
+    soft_override: bool,
     request_hash: String,
     key: &'a str,
 }
@@ -65,6 +66,7 @@ pub fn dispatch(
         conn,
         ctx,
         now,
+        soft_override: key == aifina_ledger::adapters::periods::SOFT_POST,
         request_hash: jcs_sha256_hex(payload).map_err(db)?,
         key: idempotency,
     };
@@ -112,6 +114,7 @@ pub(crate) async fn commit_document(
         conn,
         ctx,
         now,
+        soft_override: false,
         request_hash: jcs_sha256_hex(&group).map_err(db)?,
         key,
     };

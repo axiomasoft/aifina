@@ -68,3 +68,5 @@ pub fn is_metadata_table(name: &str) -> bool {
 pub mod settlement_tables;
 pub mod universal_journal_tables;
 pub use settlement_tables::is_settlement_table;
+
+pub mod period_tables;

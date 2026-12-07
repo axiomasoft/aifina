@@ -67,12 +67,40 @@ pub fn apply_journal_migration(conn: &Connection) -> Result<(), SqliteOpenError>
         "../../../sql/universal_journal/queries/upgrade_indexes.sql"
     ))
     .map_err(backend)?;
+    let legacy_filing: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='fin_tax_period_lock' AND sql LIKE '%FILED_LOCKED%')",
+        [], |r| r.get(0)).map_err(backend)?;
+    // Keep indexes and CDC triggers that were installed after the predecessor schema.
+    let mut schema_objects = Vec::new();
+    if legacy_filing {
+        let mut objects = conn.prepare("SELECT sql FROM sqlite_schema WHERE tbl_name='fin_tax_period_lock' AND type IN ('trigger','index') AND sql IS NOT NULL ORDER BY type,name").map_err(backend)?;
+        for row in objects
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(backend)?
+        {
+            schema_objects.push(row.map_err(backend)?);
+        }
+        drop(objects);
+        conn.execute_batch("CREATE TABLE period_upgrade_filing AS SELECT * FROM fin_tax_period_lock; DROP TABLE fin_tax_period_lock;").map_err(backend)?;
+    }
     for table in universal_journal_tables::new_tables() {
         conn.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&table).map_err(backend)?)
             .map_err(backend)?;
     }
+    if legacy_filing {
+        conn.execute_batch(include_str!("../../../sql/periods/01_lock_projection.sql"))
+            .map_err(backend)?;
+        for object in schema_objects {
+            conn.execute_batch(&object).map_err(backend)?;
+        }
+    }
     super::tax_history::restore(conn)?;
     super::recovery::recover(conn)?;
+    for table in aifina_schema_gen::period_tables::new_tables() {
+        conn.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&table).map_err(backend)?)
+            .map_err(backend)?;
+    }
+
     if let Some(id) = conn
         .query_row(
             include_str!("../../../sql/universal_journal/queries/legacy_group.sql"),

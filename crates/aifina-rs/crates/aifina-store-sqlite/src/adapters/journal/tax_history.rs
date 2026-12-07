@@ -23,6 +23,7 @@ pub(super) fn restore(conn: &Connection) -> Result<(), SqliteOpenError> {
         let filing: String = row.get(4).map_err(backend)?;
         let pack: String = row.get(5).map_err(backend)?;
         let rules: String = row.get(6).map_err(backend)?;
+        let state: String = row.get(7).map_err(backend)?;
         for digest in [&pack, &rules] {
             if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
                 return Err(backend(format!(
@@ -30,7 +31,7 @@ pub(super) fn restore(conn: &Connection) -> Result<(), SqliteOpenError> {
                 )));
             }
         }
-        let values = params![org, regime, period, epoch, filing, pack, rules];
+        let values = params![org, regime, period, epoch, filing, pack, rules, state];
         conn.execute(
             include_str!("../../../sql/universal_journal/queries/restore_filing.sql"),
             values,

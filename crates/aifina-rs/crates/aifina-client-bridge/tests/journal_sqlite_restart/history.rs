@@ -30,6 +30,7 @@ fn encrypted_predecessor_history_and_guards() -> Result<(), Box<dyn std::error::
         )?;
         conn.execute_batch(&predecessor_schema(false)?)?;
         conn.execute_batch("BEGIN IMMEDIATE")?;
+        aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(&conn)?;
         conn.execute_batch(&history(ambiguous))?;
         conn.execute_batch("COMMIT; BEGIN IMMEDIATE")?;
         let result = apply_journal_migration(&conn);
@@ -40,6 +41,7 @@ fn encrypted_predecessor_history_and_guards() -> Result<(), Box<dyn std::error::
             continue;
         }
         result?;
+
         let (fresh, _fresh_lock) = open_hardened_connection(
             &tmp.path().join("fresh.db"),
             &zeroize::Zeroizing::new([8; 32]),
@@ -47,10 +49,16 @@ fn encrypted_predecessor_history_and_guards() -> Result<(), Box<dyn std::error::
             SyncProfile::Normal,
             DeviceProfile::Desktop,
         )?;
-        fresh.execute_batch(include_str!(
-            "../../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
-        ))?;
+        fresh.execute_batch("BEGIN IMMEDIATE")?;
+        aifina_store_sqlite::adapters::metadata::apply_metadata_migration(&fresh)?;
+        aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(&fresh)?;
+        aifina_store_sqlite::apply_journal_migration(&fresh)?;
+        aifina_store_sqlite::apply_settlement_migration(&fresh)?;
+        fresh.execute_batch("COMMIT")?;
+        conn.execute_batch("SAVEPOINT upgraded_catalog")?;
+        aifina_store_sqlite::apply_settlement_migration(&conn)?;
         assert_eq!(catalog(&conn)?, catalog(&fresh)?);
+        conn.execute_batch("ROLLBACK TO upgraded_catalog; RELEASE upgraded_catalog")?;
         conn.execute_batch("COMMIT")?;
         assert_eq!(conn.query_row(RECOVERED, [], |r| r.get::<_, i64>(0))?, 1);
         let original: String =

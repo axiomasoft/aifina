@@ -450,6 +450,7 @@ impl DualDbDdlCompiler {
         out.push_str(&format!("    PRIMARY KEY ({})", t.primary_key.join(", ")));
         out.push_str(crate::metadata_tables::foreign_keys(t.name));
         out.push_str(crate::universal_journal_tables::references(t.name));
+        out.push_str(crate::period_tables::constraints(t.name));
         out.push_str(crate::coa_dimensions_tables::foreign_keys(t.name));
         out.push_str(crate::coa_dimensions_tables::pg_table_checks(t.name));
         out.push_str(crate::settlement_tables::foreign_keys(t.name));
@@ -638,6 +639,7 @@ impl DualDbDdlCompiler {
         out.push_str(&format!("    PRIMARY KEY ({})", t.primary_key.join(", ")));
         out.push_str(crate::metadata_tables::foreign_keys(t.name));
         out.push_str(crate::universal_journal_tables::references(t.name));
+        out.push_str(crate::period_tables::constraints(t.name));
         out.push_str(crate::coa_dimensions_tables::foreign_keys(t.name));
         out.push_str(crate::coa_dimensions_tables::sqlite_table_checks(t.name));
         out.push_str(crate::settlement_tables::foreign_keys(t.name));

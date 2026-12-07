@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 pub fn predecessor_schema(postgres: bool) -> Result<String, String> {
     let new: BTreeSet<_> = universal_journal_tables::new_tables()
         .into_iter()
+        .chain(aifina_schema_gen::period_tables::new_tables())
         .map(|t| t.name)
         .collect();
     let mut ddl = String::new();
@@ -91,5 +92,5 @@ pub const RECOVERED: &str = "SELECT count(*) FROM fin_posting_group g
  AND h.id='jrn_01J00000000000000000000001' AND h.description='historical'
  AND l.id='jln_01J00000000000000000000001' AND l.qty_micro=8 AND l.base_amount_minor=951
  AND s.sealed_at=2000 AND h.sequence=37 AND seq.committed_seq=37
- AND (SELECT count(*) FROM fin_tax_period_lock t WHERE t.org_id=g.org_id AND t.lock_status='FILED_LOCKED' AND t.lock_epoch IN (4,7) AND length(t.rule_snapshot_hash)=64 AND length(t.pack_sha256)=64 AND t.filing_unit_id='acc_01J00000000000000000000001')=2
+ AND (SELECT count(*) FROM fin_tax_period_lock t WHERE t.org_id=g.org_id AND ((t.lock_status='DECLARATION_FILED' AND t.lock_epoch=4) OR (t.lock_status='CAMERAL_CLOSED_SEALED' AND t.lock_epoch=7)) AND length(t.rule_snapshot_hash)=64 AND length(t.pack_sha256)=64 AND t.filing_unit_id='acc_01J00000000000000000000001')=2
  AND p.debit_line_no=1 AND p.credit_line_no=2 AND p.base_amount_minor=951";

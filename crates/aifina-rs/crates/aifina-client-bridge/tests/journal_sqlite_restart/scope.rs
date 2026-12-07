@@ -83,7 +83,7 @@ pub(super) fn exercise(conn: &Connection, raw: &str) -> Result<(), Error> {
     .ok_or("financial period closed")?;
     assert_eq!(error.code, "aifina.ledger.period_closed");
     conn.execute_batch("ROLLBACK")?;
-    conn.execute("INSERT INTO fin_tax_period_lock(org_id,tax_regime,period_id,lock_status,lock_epoch,filing_unit_id,pack_sha256,rule_snapshot_hash) VALUES(?1,'VAT','2026-Q2','FILED_LOCKED',1,?1,?2,?2)",aifina_store_sqlite::rusqlite::params![c.org_id.as_str(),"a".repeat(64)])?;
+    conn.execute("INSERT INTO fin_tax_period_lock(org_id,tax_regime,period_id,lock_status,lock_epoch,filing_unit_id,pack_sha256,rule_snapshot_hash) VALUES(?1,'VAT','2026-Q2','DECLARATION_FILED',1,?1,?2,?2)",aifina_store_sqlite::rusqlite::params![c.org_id.as_str(),"a".repeat(64)])?;
     let mut filed = post.clone();
     filed["occurredOn"] = json!("2026-04-06");
     filed["vatPeriod"] = json!("2026-Q2");

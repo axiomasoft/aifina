@@ -5,6 +5,7 @@ pub mod dimensions;
 pub mod documents;
 pub mod information;
 pub mod journal;
+pub mod periods;
 pub mod posting;
 pub mod registers;
 pub mod sequence;

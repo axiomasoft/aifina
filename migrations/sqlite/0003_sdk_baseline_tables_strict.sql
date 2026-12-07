@@ -1429,6 +1429,7 @@ CREATE TABLE IF NOT EXISTS fin_period_lock (
     lock_epoch INTEGER NOT NULL CHECK (lock_epoch >= 1),
     updated_by TEXT NOT NULL COLLATE BINARY,
     updated_at INTEGER NOT NULL,
+    reopen_approval_id TEXT COLLATE BINARY CHECK ((reopen_approval_id IS NULL OR (length(reopen_approval_id) BETWEEN 30 AND 31))),
     PRIMARY KEY (org_id, book_code, period_id)
 ) STRICT;
 
@@ -2027,7 +2028,7 @@ CREATE TABLE IF NOT EXISTS fin_tax_period_lock (
     org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
     tax_regime TEXT NOT NULL COLLATE BINARY CHECK (tax_regime IN ('VAT','PROFIT_TAX')),
     period_id TEXT NOT NULL COLLATE BINARY,
-    lock_status TEXT NOT NULL COLLATE BINARY CHECK (lock_status IN ('OPEN','FILED_LOCKED')),
+    lock_status TEXT NOT NULL COLLATE BINARY CHECK (lock_status IN ('OPEN','DECLARATION_FILED','CAMERAL_CLOSED_SEALED')),
     lock_epoch INTEGER NOT NULL CHECK (lock_epoch >= 1),
     filing_unit_id TEXT COLLATE BINARY CHECK ((filing_unit_id IS NULL OR (length(filing_unit_id) BETWEEN 30 AND 31))),
     pack_sha256 TEXT COLLATE BINARY,
@@ -2131,6 +2132,51 @@ CREATE TABLE IF NOT EXISTS rpt_rollup_corr_month (
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_corr_month_upd BEFORE UPDATE ON rpt_rollup_corr_month BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_corr_month_del BEFORE DELETE ON rpt_rollup_corr_month BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: fin_period_reopen_approval
+CREATE TABLE IF NOT EXISTS fin_period_reopen_approval (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    book_code TEXT NOT NULL COLLATE BINARY,
+    period_id TEXT NOT NULL COLLATE BINARY,
+    lock_epoch INTEGER NOT NULL CHECK (lock_epoch>=1),
+    requester_id TEXT NOT NULL COLLATE BINARY CHECK (length(requester_id) BETWEEN 30 AND 31),
+    approver_id TEXT NOT NULL COLLATE BINARY CHECK (length(approver_id) BETWEEN 30 AND 31),
+    reason TEXT NOT NULL COLLATE BINARY CHECK (length(trim(reason))>0),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,book_code,period_id) REFERENCES fin_period_lock(org_id,book_code,period_id),
+    CHECK (requester_id<>approver_id),
+    UNIQUE (org_id,book_code,period_id,lock_epoch)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_period_reopen_approval_upd BEFORE UPDATE ON fin_period_reopen_approval BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_period_reopen_approval_del BEFORE DELETE ON fin_period_reopen_approval BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: fin_tax_amended_delta
+CREATE TABLE IF NOT EXISTS fin_tax_amended_delta (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    source_document_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_document_id) BETWEEN 30 AND 31),
+    source_entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_entry_id) BETWEEN 30 AND 31),
+    err_fiscal_year INTEGER NOT NULL,
+    detected_posting_period TEXT NOT NULL COLLATE BINARY,
+    tax_code TEXT NOT NULL COLLATE BINARY,
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency)=3),
+    base_delta_minor INTEGER NOT NULL,
+    err_year_rate_num INTEGER NOT NULL CHECK (err_year_rate_num>=0),
+    err_year_rate_den INTEGER NOT NULL CHECK (err_year_rate_den>0),
+    err_year_tax_rate_bps INTEGER NOT NULL,
+    tax_delta_minor INTEGER NOT NULL,
+    amended_status TEXT NOT NULL COLLATE BINARY CHECK (amended_status IN ('PENDING_AMENDED_RETURN','INCLUDED_IN_SNAPSHOT')),
+    retro_bfo_restatement_year INTEGER,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,source_document_id) REFERENCES doc_header(org_id,id),
+    FOREIGN KEY (org_id,source_entry_id) REFERENCES fin_journal_entry(org_id,id),
+    UNIQUE (org_id,source_document_id,source_entry_id,tax_code)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_tax_amended_delta_upd BEFORE UPDATE ON fin_tax_amended_delta BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_tax_amended_delta_del BEFORE DELETE ON fin_tax_amended_delta BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party
@@ -2183,19 +2229,27 @@ CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_full_storno_once_uq ON fin_journal_e
 CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_group_book_uq ON fin_journal_entry(org_id,posting_group_id,book_code);
 CREATE UNIQUE INDEX IF NOT EXISTS fin_line_reversal_uq ON fin_journal_line(org_id,entry_id,storno_of_line_id) WHERE storno_of_line_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS fin_journal_pair_uq ON fin_journal_corr_pair(org_id,entry_id,debit_line_no,credit_line_no);
-CREATE TRIGGER IF NOT EXISTS journal_period_epoch BEFORE UPDATE ON fin_period_lock FOR EACH ROW BEGIN
-SELECT RAISE(ABORT,'ERR_PERIOD_EPOCH') WHERE NEW.lock_epoch <= OLD.lock_epoch OR OLD.lock_status='BFO_APPROVED_SEALED';
+DROP TRIGGER IF EXISTS journal_period_epoch;
+CREATE TRIGGER journal_period_epoch BEFORE UPDATE ON fin_period_lock FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_SEALED_BFO_IMMUTABLE') WHERE OLD.lock_status='BFO_APPROVED_SEALED';
+SELECT RAISE(ABORT,'ERR_PERIOD_EPOCH') WHERE NEW.lock_epoch <= OLD.lock_epoch;
 END;
-CREATE TRIGGER IF NOT EXISTS journal_tax_lock BEFORE UPDATE ON fin_tax_period_lock FOR EACH ROW BEGIN
-SELECT RAISE(ABORT,'ERR_TAX_LOCK_IMMUTABLE') WHERE NEW.lock_epoch<=OLD.lock_epoch OR OLD.lock_status='FILED_LOCKED';
+DROP TRIGGER IF EXISTS journal_tax_lock;
+CREATE TRIGGER journal_tax_lock BEFORE UPDATE ON fin_tax_period_lock FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_TAX_LOCK_IMMUTABLE') WHERE NEW.lock_epoch<=OLD.lock_epoch OR (OLD.lock_status<>'OPEN' AND
+    (OLD.lock_status<>'DECLARATION_FILED' OR NEW.lock_status<>'CAMERAL_CLOSED_SEALED'
+     OR NEW.org_id IS NOT OLD.org_id OR NEW.tax_regime IS NOT OLD.tax_regime OR NEW.period_id IS NOT OLD.period_id OR NEW.filing_unit_id IS NOT OLD.filing_unit_id OR NEW.pack_sha256 IS NOT OLD.pack_sha256 OR NEW.rule_snapshot_hash IS NOT OLD.rule_snapshot_hash));
 END;
-CREATE TRIGGER IF NOT EXISTS journal_tax_evidence BEFORE INSERT ON fin_tax_period_lock FOR EACH ROW BEGIN
-SELECT RAISE(ABORT,'ERR_TAX_EVIDENCE') WHERE NEW.lock_status='FILED_LOCKED' AND (NEW.filing_unit_id IS NULL OR NEW.pack_sha256 IS NULL OR NEW.rule_snapshot_hash IS NULL);
+DROP TRIGGER IF EXISTS journal_tax_evidence;
+CREATE TRIGGER journal_tax_evidence BEFORE INSERT ON fin_tax_period_lock FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_TAX_EVIDENCE') WHERE NEW.lock_status<>'OPEN' AND (NEW.filing_unit_id IS NULL OR NEW.pack_sha256 IS NULL OR NEW.rule_snapshot_hash IS NULL);
 END;
-CREATE TRIGGER IF NOT EXISTS journal_tax_evidence_update BEFORE UPDATE ON fin_tax_period_lock FOR EACH ROW BEGIN
-SELECT RAISE(ABORT,'ERR_TAX_EVIDENCE') WHERE NEW.lock_status='FILED_LOCKED' AND (NEW.filing_unit_id IS NULL OR NEW.pack_sha256 IS NULL OR NEW.rule_snapshot_hash IS NULL);
+DROP TRIGGER IF EXISTS journal_tax_evidence_update;
+CREATE TRIGGER journal_tax_evidence_update BEFORE UPDATE ON fin_tax_period_lock FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_TAX_EVIDENCE') WHERE NEW.lock_status<>'OPEN' AND (NEW.filing_unit_id IS NULL OR NEW.pack_sha256 IS NULL OR NEW.rule_snapshot_hash IS NULL);
 END;
-CREATE TRIGGER IF NOT EXISTS journal_entry_guard BEFORE INSERT ON fin_journal_entry FOR EACH ROW BEGIN
+DROP TRIGGER IF EXISTS journal_entry_guard;
+CREATE TRIGGER journal_entry_guard BEFORE INSERT ON fin_journal_entry FOR EACH ROW BEGIN
 SELECT RAISE(ABORT,'ERR_JOURNAL_HEADER') WHERE NEW.id NOT LIKE 'jrn\_%' ESCAPE '\' OR NEW.posting_group_id IS NULL OR NEW.recon_bridge_code IS NULL
  OR NEW.sequence IS NULL OR NEW.sequence<1 OR NEW.economic_date IS NULL OR NEW.doc_signed_on IS NULL OR NEW.request_hash IS NULL OR NEW.group_count IS NULL OR NEW.exact_emissions IS NULL
  OR (NEW.recon_bridge_code='VAT_EXTRACTION_BRIDGE' AND NEW.vat_period IS NULL)
@@ -2215,7 +2269,7 @@ SELECT RAISE(ABORT,'ERR_PERIOD_CLOSED') WHERE EXISTS(SELECT 1 FROM fin_period_lo
 INSERT INTO fin_tax_period_lock(org_id,tax_regime,period_id,lock_status,lock_epoch) SELECT NEW.org_id,'PROFIT_TAX',NEW.tax_period_nu,'OPEN',1 WHERE NEW.tax_period_nu IS NOT NULL ON CONFLICT DO NOTHING;
 INSERT INTO fin_tax_period_lock(org_id,tax_regime,period_id,lock_status,lock_epoch) SELECT NEW.org_id,'VAT',NEW.vat_period,'OPEN',1 WHERE NEW.vat_period IS NOT NULL ON CONFLICT DO NOTHING;
 
-SELECT RAISE(ABORT,'ERR_TAX_PERIOD_CLOSED') WHERE NEW.vat_sheet_kind='main' AND EXISTS(SELECT 1 FROM fin_tax_period_lock WHERE org_id=NEW.org_id AND tax_regime='VAT' AND period_id=NEW.vat_period AND lock_status='FILED_LOCKED');
+SELECT RAISE(ABORT,'ERR_TAX_PERIOD_CLOSED') WHERE NEW.vat_sheet_kind='main' AND EXISTS(SELECT 1 FROM fin_tax_period_lock WHERE org_id=NEW.org_id AND tax_regime='VAT' AND period_id=NEW.vat_period AND lock_status<>'OPEN');
 END;
 
 CREATE TRIGGER IF NOT EXISTS journal_anchor AFTER INSERT ON fin_posting_group BEGIN
@@ -2223,7 +2277,10 @@ CREATE TRIGGER IF NOT EXISTS journal_anchor AFTER INSERT ON fin_posting_group BE
 END;
 
 CREATE TRIGGER IF NOT EXISTS journal_tax_lock_delete BEFORE DELETE ON fin_tax_period_lock BEGIN SELECT RAISE(ABORT,'ERR_TAX_LOCK_IMMUTABLE'); END;
-CREATE TRIGGER IF NOT EXISTS journal_period_lock_delete BEFORE DELETE ON fin_period_lock BEGIN SELECT RAISE(ABORT,'ERR_PERIOD_EPOCH'); END;
+DROP TRIGGER IF EXISTS journal_period_lock_delete;
+CREATE TRIGGER journal_period_lock_delete BEFORE DELETE ON fin_period_lock BEGIN
+SELECT RAISE(ABORT,'ERR_SEALED_BFO_IMMUTABLE') WHERE OLD.lock_status='BFO_APPROVED_SEALED';
+SELECT RAISE(ABORT,'ERR_PERIOD_EPOCH'); END;
 CREATE TRIGGER IF NOT EXISTS journal_line_guard BEFORE INSERT ON fin_journal_line FOR EACH ROW BEGIN
 SELECT RAISE(ABORT,'ERR_JOURNAL_LINE_HEADER') WHERE NOT EXISTS(SELECT 1 FROM fin_journal_entry e WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.book_code=NEW.book_code AND e.is_red_storno=NEW.is_red_storno AND e.is_sensitive_entry=NEW.is_sensitive_entry AND e.recon_bridge_code=NEW.recon_bridge_code AND (e.reversal_of_id IS NULL)=(NEW.storno_of_line_id IS NULL));
 SELECT RAISE(ABORT,'ERR_ENTRY_ALREADY_SEALED') WHERE EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id);
@@ -2349,6 +2406,32 @@ FROM fin_journal_entry e JOIN fin_journal_corr_pair l ON l.org_id=e.org_id AND l
 END;
 
 CREATE VIEW IF NOT EXISTS journal_schema_version AS SELECT 1 AS version;
+CREATE TRIGGER IF NOT EXISTS period_transition BEFORE UPDATE ON fin_period_lock
+WHEN OLD.book_code<>'REGISTER' BEGIN
+    SELECT RAISE(ABORT,'ERR_SEALED_BFO_IMMUTABLE') WHERE OLD.lock_status='BFO_APPROVED_SEALED';
+    SELECT RAISE(ABORT,'ERR_PERIOD_EPOCH') WHERE NEW.lock_epoch<>OLD.lock_epoch+1
+        OR (NEW.org_id,NEW.book_code,NEW.period_id)<>(OLD.org_id,OLD.book_code,OLD.period_id);
+    SELECT RAISE(ABORT,'ERR_PERIOD_TRANSITION') WHERE (OLD.lock_status,NEW.lock_status) NOT IN
+        (('OPEN','SOFT_CLOSED'),('SOFT_CLOSED','HARD_CLOSED'),('HARD_CLOSED','SOFT_CLOSED'),('HARD_CLOSED','BFO_APPROVED_SEALED'));
+    SELECT RAISE(ABORT,'ERR_REOPEN_APPROVAL') WHERE OLD.lock_status='HARD_CLOSED' AND NEW.lock_status='SOFT_CLOSED'
+        AND (NOT EXISTS(SELECT 1 FROM fin_period_reopen_approval a WHERE a.org_id=OLD.org_id
+            AND a.id=NEW.reopen_approval_id AND a.book_code=OLD.book_code AND a.period_id=OLD.period_id
+            AND a.requester_id=NEW.updated_by AND a.lock_epoch=OLD.lock_epoch)
+        OR EXISTS(SELECT 1 FROM fin_period_lock l WHERE l.org_id=OLD.org_id AND l.book_code=OLD.book_code
+            AND substr(l.period_id,1,4)=substr(OLD.period_id,1,4) AND l.lock_status='BFO_APPROVED_SEALED'));
+END;
+CREATE TRIGGER IF NOT EXISTS period_guard_tax_valuation BEFORE INSERT ON fin_journal_line
+WHEN NEW.nu_amount_minor<>0 AND EXISTS (
+    SELECT 1 FROM fin_journal_entry e JOIN fin_tax_period_lock t ON t.org_id=e.org_id
+    AND t.tax_regime='PROFIT_TAX' AND t.period_id=e.tax_period_nu
+    WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id AND t.lock_status<>'OPEN'
+) BEGIN SELECT RAISE(ABORT,'ERR_TAX_PERIOD_CLOSED'); END;
+CREATE TRIGGER IF NOT EXISTS period_amendment_source BEFORE INSERT ON fin_tax_amended_delta
+WHEN NOT EXISTS (
+    SELECT 1 FROM fin_journal_entry e JOIN fin_entry_seal s ON s.org_id=e.org_id AND s.entry_id=e.id
+    WHERE e.org_id=NEW.org_id AND e.id=NEW.source_entry_id AND e.document_id=NEW.source_document_id
+    AND e.posting_period=NEW.detected_posting_period AND e.functional_currency=NEW.currency
+) BEGIN SELECT RAISE(ABORT,'ERR_AMENDMENT_SOURCE'); END;
 -- SQLite STRICT settlement open items: FIFO partial index, book-scoped uniqueness,
 -- and initial-balance + source-book guard.
 
@@ -2660,4 +2743,8 @@ SELECT RAISE(ABORT,'I3_STORNO_OVERFLOW') WHERE EXISTS(SELECT 1 FROM fin_storno_c
 END;
 
 CREATE VIEW IF NOT EXISTS settlement_schema_version AS SELECT 1 AS version;
+CREATE TRIGGER IF NOT EXISTS journal_storno_allocation BEFORE INSERT ON fin_entry_seal
+WHEN EXISTS(SELECT 1 FROM fin_journal_entry e JOIN fin_open_item i ON i.org_id=e.org_id AND i.source_entry_id=e.reversal_of_id
+ WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.storno_scope='full' AND i.open_amount_minor<i.orig_amount_minor)
+BEGIN SELECT RAISE(ABORT,'ERR_STORNO_REQUIRES_UNALLOCATION'); END;
 

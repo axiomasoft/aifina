@@ -35,6 +35,7 @@ pub(super) async fn restore(conn: &mut PgConnection) -> Result<(), PgStoreError>
         let filing: String = row.try_get(4).map_err(backend)?;
         let pack: String = row.try_get(5).map_err(backend)?;
         let rules: String = row.try_get(6).map_err(backend)?;
+        let state: String = row.try_get(7).map_err(backend)?;
         for digest in [&pack, &rules] {
             if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
                 return Err(backend(format!(
@@ -52,6 +53,7 @@ pub(super) async fn restore(conn: &mut PgConnection) -> Result<(), PgStoreError>
         .bind(&filing)
         .bind(&pack)
         .bind(&rules)
+        .bind(&state)
         .execute(&mut *conn)
         .await
         .map_err(backend)?;
@@ -65,6 +67,7 @@ pub(super) async fn restore(conn: &mut PgConnection) -> Result<(), PgStoreError>
         .bind(&filing)
         .bind(&pack)
         .bind(&rules)
+        .bind(&state)
         .fetch_one(&mut *conn)
         .await
         .map_err(backend)?;

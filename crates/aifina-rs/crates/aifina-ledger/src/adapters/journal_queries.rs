@@ -5,6 +5,8 @@ use serde::Deserialize;
 /// Supported journal queries.
 #[derive(Clone)]
 pub enum JournalQuery {
+    /// Financial book month and its current admission epoch.
+    Period(crate::domain::coa::BookScope, aifina_core::BusinessDate),
     /// Sealed group containing an entry.
     Entry(JournalEntryId),
     /// Signed account, analysis or correspondence turnover.
@@ -22,6 +24,19 @@ pub fn query(key: &str, raw: &str) -> Result<Option<JournalQuery>, ProblemDetail
     #[derive(Deserialize)]
     struct Currency {
         currency: CurrencyCode,
+    }
+    if key == "fin.period_lock" {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Target {
+            book_code: crate::domain::coa::BookScope,
+            period_date: aifina_core::BusinessDate,
+        }
+        let target: Target = serde_json::from_str(raw).map_err(invalid)?;
+        return Ok(Some(JournalQuery::Period(
+            target.book_code,
+            target.period_date,
+        )));
     }
     if key == "fin.journal_entry" {
         return Ok(Some(JournalQuery::Entry(

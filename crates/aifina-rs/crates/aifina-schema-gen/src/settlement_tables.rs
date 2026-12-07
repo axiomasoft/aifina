@@ -310,6 +310,7 @@ pub const SQLITE_GUARDS: &str = concat!(
     include_str!("../../aifina-store-sqlite/sql/settlement/03_leg_deltas.sql"),
     "\n",
     include_str!("../../aifina-store-sqlite/sql/settlement/04_batch_seals.sql"),
+    include_str!("../../aifina-store-sqlite/sql/universal_journal/queries/settlement_guard.sql"),
     "\n",
 );
 

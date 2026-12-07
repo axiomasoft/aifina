@@ -16,7 +16,8 @@ const SIGNED_MEASURES: &str = "nu_amount_minor BETWEEN -999999999999999 AND 9999
 const BRIDGE_CODES: &str = "recon_bridge_code IN ('IDENTICAL','VAT_EXTRACTION_BRIDGE','TIMING_ACCRUAL_DIFF','VALUATION_POLICY_DIFF','SCOPE_MGMT_ONLY','TAX_NON_DEDUCTIBLE_PERM','CURRENT_PROFIT_TAX','TAX_TEMPORARY_DIFF','PRIOR_PERIOD_RESTATEMENT_84','INTERCOMPANY_ELIMINATION')";
 const TAX_DIFFERENCES: &str = "tax_diff_code IN ('PERM_ART270_NONDED','PERM_ART264_CAP_EXCESS','PERM_ART54_PRIOR_YEAR_RATE','PERM_ART251_EXEMPT','PERM_ART251_INCOME_EXEMPT_NEG','STRUCT_VAT_EXTRACTION','TEMP_CARRYING_DIFF','TEMP_LOSS_283','RATE_CHANGE_REMEASURE')";
 /// Relations extended by the upgrade.
-pub const PREDECESSOR_TABLES: [&str; 4] = [
+pub const PREDECESSOR_TABLES: [&str; 5] = [
+    "fin_period_lock",
     "fin_account_version",
     "fin_posting_group",
     "fin_journal_entry",
@@ -25,6 +26,7 @@ pub const PREDECESSOR_TABLES: [&str; 4] = [
 /// Columns added to predecessor tables by the journal upgrade.
 pub fn columns(name: &str) -> Vec<C> {
     match name {
+        "fin_period_lock" => vec![opt("reopen_approval_id", Id)],
         "fin_account_version" => vec![col("is_pre_tax_profit", Bool).with_default("FALSE", "0")],
         "fin_posting_group" => vec![
             opt("legacy_payload", Text),
@@ -94,6 +96,7 @@ pub(crate) fn extend(tables: &mut Vec<TableSpec>) {
         }
     }
     tables.extend(new_tables());
+    tables.extend(crate::period_tables::new_tables());
 }
 /// New tenant-scoped relations, in FK order. Also used by both upgrade runners.
 pub fn new_tables() -> Vec<TableSpec> {
@@ -144,7 +147,9 @@ pub fn new_tables() -> Vec<TableSpec> {
                 col("org_id", Id),
                 col("tax_regime", Text).with_check("tax_regime IN ('VAT','PROFIT_TAX')"),
                 col("period_id", Text),
-                col("lock_status", Text).with_check("lock_status IN ('OPEN','FILED_LOCKED')"),
+                col("lock_status", Text).with_check(
+                    "lock_status IN ('OPEN','DECLARATION_FILED','CAMERAL_CLOSED_SEALED')",
+                ),
                 col("lock_epoch", Int).with_check("lock_epoch >= 1"),
                 opt("filing_unit_id", Id),
                 opt("pack_sha256", Text),
@@ -225,6 +230,9 @@ pub const PG_GUARDS: &str = concat!(
     include_str!("../../aifina-store-pg/sql/universal_journal/03_seals.sql"),
     include_str!("../../aifina-store-pg/sql/universal_journal/04_storno.sql"),
     include_str!("../../aifina-store-pg/sql/universal_journal/05_projections.sql"),
+    include_str!("../../aifina-store-pg/sql/periods/02_transitions.sql"),
+    include_str!("../../aifina-store-pg/sql/periods/03_posting_guard.sql"),
+    include_str!("../../aifina-store-pg/sql/periods/04_amendments.sql"),
 );
 /// Engine-specific constraints and projection indexes shared by clean install and upgrade.
 pub const SQLITE_GUARDS: &str = concat!(
@@ -233,6 +241,8 @@ pub const SQLITE_GUARDS: &str = concat!(
     include_str!("../../aifina-store-sqlite/sql/universal_journal/03_seals.sql"),
     include_str!("../../aifina-store-sqlite/sql/universal_journal/04_storno.sql"),
     include_str!("../../aifina-store-sqlite/sql/universal_journal/05_projections.sql"),
+    include_str!("../../aifina-store-sqlite/sql/periods/02_transitions.sql"),
+    include_str!("../../aifina-store-sqlite/sql/periods/04_amendments.sql"),
 );
 
 pub(crate) fn references(table: &str) -> &'static str {

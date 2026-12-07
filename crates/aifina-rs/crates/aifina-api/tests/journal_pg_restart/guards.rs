@@ -43,12 +43,19 @@ pub(super) async fn exercise(
         let paired:bool=sqlx::query_scalar("SELECT c.relrowsecurity AND c.relforcerowsecurity AND EXISTS(SELECT 1 FROM pg_policy WHERE polrelid=c.oid AND polname='axg_tenant' AND NOT polpermissive) AND EXISTS(SELECT 1 FROM pg_policy WHERE polrelid=c.oid AND polname='axg_scope_select' AND polpermissive) FROM pg_class c WHERE c.oid=to_regclass($1)").bind(table).fetch_one(pool).await?;
         assert!(paired, "missing paired FORCE RLS on {table}");
     }
-    sqlx::raw_sql("CREATE TABLE fin_open_item(org_id text,source_entry_id text,orig_amount_minor bigint,open_amount_minor bigint); GRANT SELECT ON fin_open_item TO axioma_ledger_guard").execute(admin).await?;
-    sqlx::query("INSERT INTO fin_open_item VALUES($1,$2,951,950)")
-        .bind(c.org_id.as_str())
-        .bind(&scenario.race_target)
-        .execute(admin)
-        .await?;
+    let mut setup = begin(admin, c).await?;
+    sqlx::query("INSERT INTO fin_open_item(id,org_id,book_code,item_kind,party_id,contract_id,source_document_id,source_entry_id,economic_date,currency,orig_amount_minor,open_amount_minor,orig_bu_base_minor,open_bu_base_minor,orig_nu_base_minor,open_nu_base_minor,created_at,updated_at)
+        SELECT $3,e.org_id,e.book_code,'AP_BILL',k.party_id,k.id,$4,e.id,e.economic_date,e.functional_currency,951,951,951,951,0,0,1,1
+        FROM fin_journal_entry e JOIN cat_contract k ON k.org_id=e.org_id WHERE e.org_id=$1 AND e.id=$2 LIMIT 1")
+        .bind(c.org_id.as_str()).bind(&scenario.race_target).bind(aifina_core::PrefixedUlid::generate("oit")?.to_string()).bind(aifina_core::DocumentId::generate().to_string()).execute(setup.conn()).await?;
+    sqlx::query(
+        "UPDATE fin_open_item SET open_amount_minor=950 WHERE org_id=$1 AND source_entry_id=$2",
+    )
+    .bind(c.org_id.as_str())
+    .bind(&scenario.race_target)
+    .execute(setup.conn())
+    .await?;
+    setup.commit().await?;
     let reversal = super::command(
         bus,
         c,
@@ -65,10 +72,13 @@ pub(super) async fn exercise(
         reversal.contains("storno_requires_unallocation"),
         "{reversal}"
     );
-    sqlx::query("UPDATE fin_open_item SET open_amount_minor=orig_amount_minor WHERE org_id=$1")
+    let mut reset = begin(admin, c).await?;
+    sqlx::query("UPDATE fin_open_item SET open_amount_minor=orig_amount_minor WHERE org_id=$1 AND source_entry_id=$2")
         .bind(c.org_id.as_str())
-        .execute(admin)
+        .bind(&scenario.race_target)
+        .execute(reset.conn())
         .await?;
+    reset.commit().await?;
     let mut restricted = c.clone();
     restricted.read_sensitive = false;
     for (actor, visible) in [(c, true), (&restricted, false), (other, false)] {
@@ -183,7 +193,7 @@ pub(super) async fn exercise(
     assert!(error.to_string().contains("ERR_PERIOD_EPOCH"));
     tx.rollback().await?;
     let mut tx = begin(admin, c).await?;
-    sqlx::query("INSERT INTO fin_tax_period_lock(org_id,tax_regime,period_id,lock_status,lock_epoch,filing_unit_id,pack_sha256,rule_snapshot_hash) VALUES($1,'VAT','2026-Q2','FILED_LOCKED',1,$2,$3,$3)").bind(c.org_id.as_str()).bind(c.org_id.as_str()).bind("a".repeat(64)).execute(tx.conn()).await?;
+    sqlx::query("INSERT INTO fin_tax_period_lock(org_id,tax_regime,period_id,lock_status,lock_epoch,filing_unit_id,pack_sha256,rule_snapshot_hash) VALUES($1,'VAT','2026-Q2','DECLARATION_FILED',1,$2,$3,$3)").bind(c.org_id.as_str()).bind(c.org_id.as_str()).bind("a".repeat(64)).execute(tx.conn()).await?;
     tx.commit().await?;
     let mut tx = begin(admin, c).await?;
     sqlx::query("UPDATE fin_period_lock SET lock_status='BFO_APPROVED_SEALED',lock_epoch=lock_epoch+1 WHERE org_id=$1 AND book_code='RSBU' AND period_id='2026-04'").bind(c.org_id.as_str()).execute(tx.conn()).await?;

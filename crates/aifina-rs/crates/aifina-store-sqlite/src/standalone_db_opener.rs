@@ -266,6 +266,14 @@ fn open_hardened_connection_unlocked(
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
 
     verify_foreign_keys_barrier(&conn)?;
+    if !conn
+        .query_row("PRAGMA recursive_triggers", [], |row| row.get::<_, bool>(0))
+        .map_err(|e| SqliteOpenError::Backend(e.to_string()))?
+    {
+        return Err(SqliteOpenError::Backend(
+            "recursive triggers required".into(),
+        ));
+    }
     crate::adapters::journal::protect_ceiling(&mut conn)?;
     crate::adapters::settlement::install_connection_authorizer(&mut conn)?;
 

@@ -63,8 +63,20 @@ pub async fn apply_journal_migration(pool: &PgPool) -> Result<(), PgStoreError> 
         .await
         .map_err(backend)?;
     }
+    sqlx::raw_sql(include_str!("../../../sql/periods/01_lock_projection.sql"))
+        .execute(&mut *tx)
+        .await
+        .map_err(backend)?;
     super::tax_history::restore(&mut tx).await?;
     super::recovery::recover(&mut tx).await?;
+    for table in aifina_schema_gen::period_tables::new_tables() {
+        let ddl = DualDbDdlCompiler::compile_pg19(&table).map_err(backend)?;
+        sqlx::raw_sql(AssertSqlSafe(ddl))
+            .execute(&mut *tx)
+            .await
+            .map_err(backend)?;
+    }
+
     if let Some(id) = sqlx::query_scalar::<_, String>(include_str!(
         "../../../sql/universal_journal/queries/legacy_group.sql"
     ))

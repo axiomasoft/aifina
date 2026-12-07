@@ -66,13 +66,13 @@ pub(super) async fn exercise(
             .await?;
         let migrator = PgPool::connect(&pg.dsn(db, "aifina_migrator", "history_migrator")).await?;
         let result = apply_journal_migration(&migrator).await;
-        migrator.close().await;
         if ambiguous {
             assert!(result.err().is_some_and(|e| e.to_string().contains(GROUP)));
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM information_schema.columns WHERE table_name='fin_journal_entry' AND column_name='posting_group_id'").fetch_one(&pool).await?;
             assert_eq!(count, 0);
         } else {
             result?;
+            aifina_store_pg::apply_settlement_migration(&migrator).await?;
             let catalog = sqlx::query_scalar::<_, String>(JOURNAL_CATALOG);
             assert_eq!(
                 catalog.fetch_all(&pool).await?,
@@ -87,6 +87,7 @@ pub(super) async fn exercise(
                 1
             );
         }
+        migrator.close().await;
         pool.close().await;
     }
     Ok(())

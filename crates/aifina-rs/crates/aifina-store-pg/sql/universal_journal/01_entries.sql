@@ -7,27 +7,32 @@ CREATE UNIQUE INDEX IF NOT EXISTS fin_journal_pair_uq ON fin_journal_corr_pair(o
 CREATE OR REPLACE FUNCTION axioma.journal_period_epoch() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 BEGIN
-IF NEW.lock_epoch <= OLD.lock_epoch OR OLD.lock_status='BFO_APPROVED_SEALED' THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH' USING ERRCODE='23514'; END IF;
+IF OLD.lock_status='BFO_APPROVED_SEALED' THEN RAISE EXCEPTION 'ERR_SEALED_BFO_IMMUTABLE' USING ERRCODE='23514'; END IF;
+IF TG_OP='DELETE' THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH' USING ERRCODE='23514'; END IF;
+IF NEW.lock_epoch <= OLD.lock_epoch THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH' USING ERRCODE='23514'; END IF;
 RETURN NEW;
 END $$;
 ALTER FUNCTION axioma.journal_period_epoch() OWNER TO axioma_ledger_guard;
 REVOKE ALL ON FUNCTION axioma.journal_period_epoch() FROM PUBLIC;
 DROP TRIGGER IF EXISTS journal_period_epoch ON fin_period_lock;
-CREATE TRIGGER journal_period_epoch BEFORE UPDATE ON fin_period_lock FOR EACH ROW EXECUTE FUNCTION axioma.journal_period_epoch();
+CREATE TRIGGER journal_period_epoch BEFORE UPDATE OR DELETE ON fin_period_lock FOR EACH ROW EXECUTE FUNCTION axioma.journal_period_epoch();
 CREATE OR REPLACE FUNCTION axioma.journal_tax_lock() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 BEGIN
-IF NEW.lock_epoch<=OLD.lock_epoch OR OLD.lock_status='FILED_LOCKED' THEN RAISE EXCEPTION 'ERR_TAX_LOCK_IMMUTABLE' USING ERRCODE='23514'; END IF;
+IF TG_OP='DELETE' THEN RAISE EXCEPTION 'ERR_TAX_LOCK_IMMUTABLE' USING ERRCODE='23514'; END IF;
+IF NEW.lock_epoch<=OLD.lock_epoch OR (OLD.lock_status<>'OPEN' AND
+    (OLD.lock_status<>'DECLARATION_FILED' OR NEW.lock_status<>'CAMERAL_CLOSED_SEALED'
+     OR NEW.org_id IS DISTINCT FROM OLD.org_id OR NEW.tax_regime IS DISTINCT FROM OLD.tax_regime OR NEW.period_id IS DISTINCT FROM OLD.period_id OR NEW.filing_unit_id IS DISTINCT FROM OLD.filing_unit_id OR NEW.pack_sha256 IS DISTINCT FROM OLD.pack_sha256 OR NEW.rule_snapshot_hash IS DISTINCT FROM OLD.rule_snapshot_hash)) THEN RAISE EXCEPTION 'ERR_TAX_LOCK_IMMUTABLE' USING ERRCODE='23514'; END IF;
 RETURN NEW;
 END $$;
 ALTER FUNCTION axioma.journal_tax_lock() OWNER TO axioma_ledger_guard;
 REVOKE ALL ON FUNCTION axioma.journal_tax_lock() FROM PUBLIC;
 DROP TRIGGER IF EXISTS journal_tax_lock ON fin_tax_period_lock;
-CREATE TRIGGER journal_tax_lock BEFORE UPDATE ON fin_tax_period_lock FOR EACH ROW EXECUTE FUNCTION axioma.journal_tax_lock();
+CREATE TRIGGER journal_tax_lock BEFORE UPDATE OR DELETE ON fin_tax_period_lock FOR EACH ROW EXECUTE FUNCTION axioma.journal_tax_lock();
 CREATE OR REPLACE FUNCTION axioma.journal_tax_evidence() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 BEGIN
-IF NEW.lock_status='FILED_LOCKED' AND (NEW.filing_unit_id IS NULL OR NEW.pack_sha256 IS NULL OR NEW.rule_snapshot_hash IS NULL) THEN RAISE EXCEPTION 'ERR_TAX_EVIDENCE' USING ERRCODE='23514'; END IF;
+IF NEW.lock_status<>'OPEN' AND (NEW.filing_unit_id IS NULL OR NEW.pack_sha256 IS NULL OR NEW.rule_snapshot_hash IS NULL) THEN RAISE EXCEPTION 'ERR_TAX_EVIDENCE' USING ERRCODE='23514'; END IF;
 RETURN NEW;
 END $$;
 ALTER FUNCTION axioma.journal_tax_evidence() OWNER TO axioma_ledger_guard;
@@ -49,6 +54,20 @@ IF NEW.entry_kind NOT IN ('regular','storno','settlement_clearing','settlement_r
  OR (NEW.entry_kind='storno')<>(NEW.storno_scope IS NOT NULL)
  OR (NEW.entry_kind='storno')<>(NEW.storno_mode IS NOT NULL)
  OR NEW.is_red_storno<>coalesce(NEW.storno_mode='red_negative',FALSE) THEN RAISE EXCEPTION 'ERR_REVERSAL_MODE' USING ERRCODE='23514'; END IF;
+-- Readers can seal concurrently once projections exist. Creators and closers are exclusive.
+PERFORM CASE WHEN EXISTS (SELECT 1 FROM fin_period_lock l WHERE l.org_id=NEW.org_id
+                            AND l.book_code=split_part(k,':',1) AND l.period_id=split_part(k,':',2))
+               OR EXISTS (SELECT 1 FROM fin_tax_period_lock t WHERE t.org_id=NEW.org_id
+                            AND t.tax_regime=split_part(k,':',1) AND t.period_id=split_part(k,':',2))
+             THEN pg_advisory_xact_lock_shared(hashtextextended(NEW.org_id||':period:'||k,0))
+             ELSE pg_advisory_xact_lock(hashtextextended(NEW.org_id||':period:'||k,0)) END
+FROM (
+    SELECT (e->>'bookCode')||':'||NEW.posting_period AS k
+    FROM fin_posting_group g CROSS JOIN LATERAL jsonb_array_elements(g.payload::jsonb->'posting'->'entries') e
+    WHERE g.org_id=NEW.org_id AND g.id=NEW.posting_group_id
+    UNION SELECT 'VAT:'||NEW.vat_period WHERE NEW.vat_period IS NOT NULL
+    UNION SELECT 'PROFIT_TAX:'||NEW.tax_period_nu WHERE NEW.tax_period_nu IS NOT NULL
+) period_keys ORDER BY k COLLATE "C";
 INSERT INTO fin_period_lock(org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at)
 VALUES(NEW.org_id,NEW.book_code,NEW.posting_period,'OPEN',1,NEW.posted_by,NEW.created_at) ON CONFLICT DO NOTHING;
 PERFORM 1 FROM fin_period_lock WHERE org_id=NEW.org_id AND book_code=NEW.book_code AND period_id=NEW.posting_period FOR SHARE;
@@ -56,7 +75,7 @@ IF EXISTS(SELECT 1 FROM fin_period_lock WHERE org_id=NEW.org_id AND book_code=NE
 INSERT INTO fin_tax_period_lock(org_id,tax_regime,period_id,lock_status,lock_epoch) SELECT NEW.org_id,'PROFIT_TAX',NEW.tax_period_nu,'OPEN',1 WHERE NEW.tax_period_nu IS NOT NULL ON CONFLICT DO NOTHING;
 INSERT INTO fin_tax_period_lock(org_id,tax_regime,period_id,lock_status,lock_epoch) SELECT NEW.org_id,'VAT',NEW.vat_period,'OPEN',1 WHERE NEW.vat_period IS NOT NULL ON CONFLICT DO NOTHING;
 PERFORM 1 FROM fin_tax_period_lock WHERE org_id=NEW.org_id AND ((tax_regime='VAT' AND period_id=NEW.vat_period) OR (tax_regime='PROFIT_TAX' AND period_id=NEW.tax_period_nu)) ORDER BY tax_regime,period_id FOR SHARE;
-IF NEW.vat_sheet_kind='main' AND EXISTS(SELECT 1 FROM fin_tax_period_lock WHERE org_id=NEW.org_id AND tax_regime='VAT' AND period_id=NEW.vat_period AND lock_status='FILED_LOCKED') THEN RAISE EXCEPTION 'ERR_TAX_PERIOD_CLOSED' USING ERRCODE='23514'; END IF;
+IF NEW.vat_sheet_kind='main' AND EXISTS(SELECT 1 FROM fin_tax_period_lock WHERE org_id=NEW.org_id AND tax_regime='VAT' AND period_id=NEW.vat_period AND lock_status<>'OPEN') THEN RAISE EXCEPTION 'ERR_TAX_PERIOD_CLOSED' USING ERRCODE='23514'; END IF;
 RETURN NEW;
 END $$;
 ALTER FUNCTION axioma.journal_entry_guard() OWNER TO axioma_ledger_guard;
