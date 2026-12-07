@@ -14,6 +14,7 @@ use aifina_api::{
     ApiConfig, ApiState, BearerSession, PartnerSessionBinding, build_router,
     build_validated_8guc_prologue,
 };
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_ci::rls_mutation_suite::{
     ALL_MUTANT_IDS, IsolatedPg19WithOdyssey, RlsMutationSuiteConfig, enforce_rls_mutation_verdict,
     run_rls_mutation_suite_on_live_db,
@@ -285,6 +286,44 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
     ));
 
     state.set_clock_override_epoch_secs(Some(1_765_000_000));
+    state
+        .authz
+        .set_governance_mode(&org_alpha, SodGovernanceMode::SoloFasttrack);
+    state
+        .authz
+        .set_governance_mode(&org_beta, SodGovernanceMode::SoloFasttrack);
+    state
+        .authz
+        .grant_role(
+            UserRoleAssignment {
+                id: "asn_rls_alpha_owner".to_owned(),
+                org_id: org_alpha.clone(),
+                user_id: actor_owner.to_string(),
+                role_id: "builtin.owner".to_owned(),
+                valid_from_secs: 0,
+                valid_to_secs: None,
+                granted_by: "usr_root".to_owned(),
+                grant_reason: "rls_e2e".to_owned(),
+            },
+            SodGovernanceMode::SoloFasttrack,
+        )
+        .map_err(|e| e.to_string())?;
+    state
+        .authz
+        .grant_role(
+            UserRoleAssignment {
+                id: "asn_rls_alpha_chief".to_owned(),
+                org_id: org_alpha.clone(),
+                user_id: actor_owner.to_string(),
+                role_id: "builtin.chief_accountant".to_owned(),
+                valid_from_secs: 0,
+                valid_to_secs: None,
+                granted_by: "usr_root".to_owned(),
+                grant_reason: "rls_e2e".to_owned(),
+            },
+            SodGovernanceMode::SoloFasttrack,
+        )
+        .map_err(|e| e.to_string())?;
     state.register_bearer_session(
         "tok_owner_solo",
         BearerSession {
@@ -294,6 +333,21 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
             actor_kind: ActorKind::Human,
             session_id: session_owner.clone(),
             active_role_id: "builtin.owner".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            visible_direction_ids: "dir_01J00000000000000000000001".to_owned(),
+            read_sensitive: true,
+        },
+    );
+    state.register_bearer_session(
+        "tok_chief_solo",
+        BearerSession {
+            tenant_id: ten_id.clone(),
+            org_id: org_alpha.clone(),
+            actor_id: actor_owner.clone(),
+            actor_kind: ActorKind::Human,
+            session_id: session_owner.clone(),
+            active_role_id: "chief_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
             visible_direction_ids: "dir_01J00000000000000000000001".to_owned(),
@@ -311,6 +365,22 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
     // Independent Org_Beta owner session (for live HTTP treasurer IP overlap detection, Major 7)
     let session_beta = SessionId::generate();
     let actor_beta = ActorId::parse("usr_01J00000000000000000000002").map_err(|e| e.to_string())?;
+    state
+        .authz
+        .grant_role(
+            UserRoleAssignment {
+                id: "asn_rls_beta_owner".to_owned(),
+                org_id: org_beta.clone(),
+                user_id: actor_beta.to_string(),
+                role_id: "builtin.owner".to_owned(),
+                valid_from_secs: 0,
+                valid_to_secs: None,
+                granted_by: "usr_root".to_owned(),
+                grant_reason: "rls_e2e".to_owned(),
+            },
+            SodGovernanceMode::SoloFasttrack,
+        )
+        .map_err(|e| e.to_string())?;
     state.register_bearer_session(
         "tok_beta_owner",
         BearerSession {
@@ -529,7 +599,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         addr,
         Method::POST,
         "/api/v1/statutory/reports/submit",
-        "tok_owner_solo",
+        "tok_chief_solo",
         Some("art86_l0_with_mchd_0123456789abc"),
         Some("hproof_owner_valid_001"),
         Some(json!({
@@ -666,7 +736,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
             actor_id: actor_owner.clone(),
             actor_kind: ActorKind::Human,
             session_id: SessionId::generate(),
-            active_role_id: "lead_accountant".to_owned(),
+            active_role_id: "chief_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 2,
             visible_direction_ids: "*".to_owned(),

@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use aifina_api::{
     ApiConfig, ApiState, BearerSession, KillSwitchSnapshot, PgServerConfig, build_router,
 };
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails, SessionId,
     TenantCtx, TenantId,
@@ -979,6 +980,22 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         ("tok_org_b", &ten_b, &org_b, &actor_b, &ses_b),
         ("tok_org_c", &ten_c, &org_c, &actor_c, &ses_c),
     ] {
+        prod_state
+            .authz
+            .grant_role(
+                UserRoleAssignment {
+                    id: format!("asn_prod_{tok}"),
+                    org_id: org.clone(),
+                    user_id: act.to_string(),
+                    role_id: "builtin.chief_accountant".to_owned(),
+                    valid_from_secs: 0,
+                    valid_to_secs: None,
+                    granted_by: "usr_root".to_owned(),
+                    grant_reason: "placement_e2e".to_owned(),
+                },
+                SodGovernanceMode::SoloFasttrack,
+            )
+            .map_err(|e| e.to_string())?;
         prod_state.register_bearer_session(
             tok,
             BearerSession {
@@ -987,7 +1004,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
                 actor_id: act.clone(),
                 actor_kind: ActorKind::Human,
                 session_id: ses.clone(),
-                active_role_id: "role_chief_accountant".to_owned(),
+                active_role_id: "chief_accountant".to_owned(),
                 policy_epoch: 1,
                 staff_epoch: 1,
                 visible_direction_ids: String::new(),
@@ -1153,6 +1170,22 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             .await
             .map_err(|p| format!("server 2 new_production_pg failed: {}", p.detail))?,
     );
+    prod_state_2
+        .authz
+        .grant_role(
+            UserRoleAssignment {
+                id: "asn_prod2_c".to_owned(),
+                org_id: org_c.clone(),
+                user_id: actor_c.to_string(),
+                role_id: "builtin.chief_accountant".to_owned(),
+                valid_from_secs: 0,
+                valid_to_secs: None,
+                granted_by: "usr_root".to_owned(),
+                grant_reason: "placement_e2e".to_owned(),
+            },
+            SodGovernanceMode::SoloFasttrack,
+        )
+        .map_err(|e| e.to_string())?;
     prod_state_2.register_bearer_session(
         "tok_org_c_srv2",
         BearerSession {
@@ -1161,7 +1194,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             actor_id: actor_c.clone(),
             actor_kind: ActorKind::Human,
             session_id: ses_c.clone(),
-            active_role_id: "role_chief_accountant".to_owned(),
+            active_role_id: "chief_accountant".to_owned(),
             policy_epoch: 2,
             staff_epoch: 1,
             visible_direction_ids: String::new(),
@@ -1574,6 +1607,22 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             Arc::clone(&bus_query),
             CancellationToken::new(),
         ));
+        rej_state
+            .authz
+            .grant_role(
+                UserRoleAssignment {
+                    id: "asn_rej_c".to_owned(),
+                    org_id: org_c.clone(),
+                    user_id: actor_c.to_string(),
+                    role_id: "builtin.chief_accountant".to_owned(),
+                    valid_from_secs: 0,
+                    valid_to_secs: None,
+                    granted_by: "usr_root".to_owned(),
+                    grant_reason: "placement_e2e".to_owned(),
+                },
+                SodGovernanceMode::SoloFasttrack,
+            )
+            .map_err(|e| e.to_string())?;
         rej_state.register_bearer_session(
             "tok_bus_rej",
             BearerSession {
@@ -1582,7 +1631,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
                 actor_id: actor_c.clone(),
                 actor_kind: ActorKind::Human,
                 session_id: ses_c.clone(),
-                active_role_id: "role_chief_accountant".to_owned(),
+                active_role_id: "chief_accountant".to_owned(),
                 policy_epoch: 1,
                 staff_epoch: 1,
                 visible_direction_ids: String::new(),
@@ -1653,6 +1702,22 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             bus_query,
             CancellationToken::new(),
         ));
+        wrap_state
+            .authz
+            .grant_role(
+                UserRoleAssignment {
+                    id: "asn_wrap_c".to_owned(),
+                    org_id: org_c.clone(),
+                    user_id: actor_c.to_string(),
+                    role_id: "builtin.chief_accountant".to_owned(),
+                    valid_from_secs: 0,
+                    valid_to_secs: None,
+                    granted_by: "usr_root".to_owned(),
+                    grant_reason: "placement_e2e".to_owned(),
+                },
+                SodGovernanceMode::SoloFasttrack,
+            )
+            .map_err(|e| e.to_string())?;
         wrap_state.register_bearer_session(
             "tok_bus_wrap",
             BearerSession {
@@ -1661,7 +1726,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
                 actor_id: actor_c.clone(),
                 actor_kind: ActorKind::Human,
                 session_id: ses_c.clone(),
-                active_role_id: "role_chief_accountant".to_owned(),
+                active_role_id: "chief_accountant".to_owned(),
                 policy_epoch: 1,
                 staff_epoch: 1,
                 visible_direction_ids: String::new(),
@@ -1776,6 +1841,22 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         ("tok_nn_a", &ten_a, &org_a, &actor_a, &ses_a),
         ("tok_nn_b", &ten_b, &org_b, &actor_b, &ses_b),
     ] {
+        nn_state
+            .authz
+            .grant_role(
+                UserRoleAssignment {
+                    id: format!("asn_nn_{tok}"),
+                    org_id: org.clone(),
+                    user_id: act.to_string(),
+                    role_id: "builtin.chief_accountant".to_owned(),
+                    valid_from_secs: 0,
+                    valid_to_secs: None,
+                    granted_by: "usr_root".to_owned(),
+                    grant_reason: "placement_e2e".to_owned(),
+                },
+                SodGovernanceMode::SoloFasttrack,
+            )
+            .map_err(|e| e.to_string())?;
         nn_state.register_bearer_session(
             tok,
             BearerSession {
@@ -1784,7 +1865,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
                 actor_id: act.clone(),
                 actor_kind: ActorKind::Human,
                 session_id: ses.clone(),
-                active_role_id: "role_chief_accountant".to_owned(),
+                active_role_id: "chief_accountant".to_owned(),
                 policy_epoch: 1,
                 staff_epoch: 1,
                 visible_direction_ids: String::new(),

@@ -6,7 +6,7 @@ use aifina_authz::{
     JournalLineRow, MandatorySecurityRewriter, QuerySecurityMode, ReadAuditEntry,
     RewrittenJournalResult, SodAuditRecord, SubjectSnapshot, requires_audit_read,
 };
-use aifina_core::{ActorKind, PrefixedUlid};
+use aifina_core::{ActorKind, CurrencyCode, Money, PrefixedUlid};
 use sqlx::Row;
 
 use crate::pool_factory::PgStoreError;
@@ -183,23 +183,61 @@ pub async fn bump_authz_rules_version_in_tx(
 }
 
 /// Reads `fin_journal_line` joined with `fin_journal_entry` inside `TenantTx` (under PG 19
-/// `FORCE RLS`) and applies `MandatorySecurityRewriter` dual-leg filtering before aggregation.
+/// `FORCE RLS`), loads live `authz_resource_grant` rows for executive-secret access, and applies
+/// `MandatorySecurityRewriter` dual-leg filtering before aggregation.
 pub async fn query_journal_lines_fls_in_tx(
     tx: &mut TenantTx<'_>,
     snapshot: &SubjectSnapshot,
     mode: QuerySecurityMode,
 ) -> Result<RewrittenJournalResult, PgStoreError> {
     let org_id = snapshot.org_id.to_string();
+    let now_ms = snapshot.compiled_at_secs.saturating_mul(1000);
+
+    // Merge active PG `authz_resource_grant` grants for this user in the same TenantTx.
+    let mut effective_snap = snapshot.clone();
+    let grant_rows = sqlx::query(
+        "SELECT resource_id
+         FROM public.authz_resource_grant
+         WHERE org_id = $1
+           AND subject_user_id = $2
+           AND (valid_to IS NULL OR valid_to > $3)",
+    )
+    .bind(&org_id)
+    .bind(&snapshot.user_id)
+    .bind(now_ms)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|e| map_sqlx_error(e, &org_id))?;
+    for grow in grant_rows {
+        let rid: String = grow
+            .try_get(0)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        effective_snap.executive_secret_grants.insert(rid);
+    }
+
     let rows = sqlx::query(
         "SELECT l.entry_id, l.id, COALESCE(av.code, l.account_version_id) AS account_code,
-                l.direction_id,
+                l.direction_id, l.currency,
                 CASE WHEN l.side = 'debit' THEN l.amount_minor ELSE 0 END AS debit_minor,
                 CASE WHEN l.side = 'credit' THEN l.amount_minor ELSE 0 END AS credit_minor,
-                l.is_sensitive_entry AS is_sens
+                l.is_sensitive_entry AS is_sens,
+                (COALESCE(cls.is_executive_secret, FALSE) OR COALESCE(ra.article_kind = 'executive_payroll', FALSE)) AS is_exec_secret,
+                COALESCE(
+                    cls.executive_resource_id,
+                    CASE
+                        WHEN COALESCE(cls.is_executive_secret, FALSE) OR COALESCE(ra.article_kind = 'executive_payroll', FALSE)
+                        THEN COALESCE(e.document_id, l.article_id)
+                        ELSE NULL
+                    END
+                ) AS exec_res_id
          FROM public.fin_journal_line l
          JOIN public.fin_journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+         LEFT JOIN public.fin_journal_line_classification cls
+                ON cls.org_id = l.org_id AND cls.entry_id = l.entry_id
          LEFT JOIN public.fin_account_version av
                 ON av.org_id = l.org_id AND av.id = l.account_version_id
+         LEFT JOIN public.ref_article ra
+                ON ra.org_id = l.org_id AND ra.id = l.article_id
          WHERE l.org_id = $1
          ORDER BY l.entry_id, l.line_no, l.id",
     )
@@ -210,8 +248,28 @@ pub async fn query_journal_lines_fls_in_tx(
 
     let mut lines = Vec::with_capacity(rows.len());
     for row in rows {
-        let is_sens: bool = row
+        let currency_str: String = row
+            .try_get(4)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        let currency = CurrencyCode::parse(&currency_str).map_err(|e| {
+            PgStoreError::Backend(format!(
+                "invalid journal line currency `{currency_str}`: {e}"
+            ))
+        })?;
+        let debit_minor: i64 = row
+            .try_get(5)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        let credit_minor: i64 = row
             .try_get(6)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        let is_sens: bool = row
+            .try_get(7)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        let is_exec_secret: bool = row
+            .try_get(8)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        let exec_res_id: Option<String> = row
+            .try_get(9)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
         lines.push(JournalLineRow {
             entry_id: row
@@ -226,20 +284,24 @@ pub async fn query_journal_lines_fls_in_tx(
             direction_id: row
                 .try_get(3)
                 .map_err(|e| PgStoreError::Backend(e.to_string()))?,
-            debit_minor: row
-                .try_get(4)
-                .map_err(|e| PgStoreError::Backend(e.to_string()))?,
-            credit_minor: row
-                .try_get(5)
-                .map_err(|e| PgStoreError::Backend(e.to_string()))?,
-            is_sensitive_entry: is_sens,
-            is_executive_secret: false,
-            executive_resource_id: None,
+            debit: Money {
+                minor: debit_minor,
+                currency,
+            },
+            credit: Money {
+                minor: credit_minor,
+                currency,
+            },
+            is_sensitive_entry: is_sens || is_exec_secret,
+            is_executive_secret: is_exec_secret,
+            executive_resource_id: exec_res_id,
         });
     }
 
     Ok(MandatorySecurityRewriter::filter_journal_lines(
-        snapshot, mode, &lines,
+        &effective_snap,
+        mode,
+        &lines,
     ))
 }
 

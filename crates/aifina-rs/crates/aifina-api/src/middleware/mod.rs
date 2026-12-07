@@ -135,6 +135,34 @@ fn is_export_route(path: &str) -> bool {
     path.starts_with("/api/v1/reports/export/")
 }
 
+fn route_ability_for_human_proof(path: &str) -> Option<&'static str> {
+    if path.ends_with("/push-draft") || path.ends_with("/push-unsigned") {
+        Some("bank.draft.push_unsigned")
+    } else if path.ends_with("/batch-sign") || path.ends_with("/sign-send") {
+        Some("bank.payment.sign_send")
+    } else if path.ends_with("/decide") {
+        Some("authz.approval.decide")
+    } else if path == "/api/v1/authz/roles/grant" {
+        Some("authz.role.grant")
+    } else if path == "/api/v1/authz/roles/clone" {
+        Some("authz.role.clone_edit")
+    } else if path.ends_with("/submit") || path.ends_with("/submit-signature") {
+        Some("tax.declaration.sign_submit")
+    } else if path.ends_with("/sign-ukep") {
+        Some("edo.document.sign_ukep")
+    } else if path.ends_with("/seal-year") {
+        Some("ledger.period.hard_seal")
+    } else if path.ends_with("/shred") {
+        Some("pii.subject.shred")
+    } else if path.ends_with("/activate-axlic") {
+        Some("lic.envelope.override")
+    } else if path.ends_with("/claim-dr-writer") {
+        Some("authority.claim_dr_writer")
+    } else {
+        None
+    }
+}
+
 fn is_ai_forbidden_route(method: &Method, path: &str) -> bool {
     *method == Method::POST
         && (path.ends_with("/push-draft")
@@ -411,9 +439,9 @@ async fn execute_barriers_2_to_9(
             .with_lock(|st| Ok(st.trusted_mfa.get(token.as_str()).cloned()))
             .ok()
             .flatten();
-        let binding = if path.ends_with("/push-unsigned") {
-            Some(aifina_authz::OperationProofBinding {
-                ability_key: "bank.draft.push_unsigned".to_owned(),
+        let binding = route_ability_for_human_proof(&path).map(|ability_key| {
+            aifina_authz::OperationProofBinding {
+                ability_key: ability_key.to_owned(),
                 amount_minor: parsed_body
                     .get("amount")
                     .and_then(|a| a.get("minor"))
@@ -423,10 +451,8 @@ async fn execute_barriers_2_to_9(
                     .get("bankAccount")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
-            })
-        } else {
-            None
-        };
+            }
+        });
         if let Err(prob) = aifina_authz::HumanActorProofVerifier::verify(
             Some(&proof),
             trusted_ev.as_ref(),

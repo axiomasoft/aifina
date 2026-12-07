@@ -88,6 +88,11 @@ pub struct SodExecutionContext {
     pub requires_dual_control: bool,
     /// Pre-existing completed approval ID if second approver already approved.
     pub completed_approval_id: Option<String>,
+    /// Canonical RFC 8785 JCS SHA-256 operation digest binding dual-control execution to the
+    /// exact approved payload (mandatory whenever `completed_approval_id` is verified).
+    pub operation_digest: Option<String>,
+    /// Live `staff_epoch` map per principal used to re-verify both dual-control signers at commit.
+    pub live_staff_epochs: BTreeMap<String, u64>,
     /// Current timestamp (Unix epoch seconds).
     pub now_secs: i64,
 }
@@ -123,6 +128,8 @@ impl SodExecutionContext {
             solo_mfa_verified: false,
             requires_dual_control: false,
             completed_approval_id: None,
+            operation_digest: None,
+            live_staff_epochs: BTreeMap::new(),
             now_secs,
         }
     }
@@ -293,17 +300,30 @@ impl AdaptiveSodEngine {
 
         let conflict_rule = self.detect_dynamic_conflict(ctx);
         let Some(rule) = conflict_rule else {
-            if mode == SodGovernanceMode::ControlledMatrix
-                && ctx.requires_dual_control
-                && ctx.completed_approval_id.is_none()
-            {
+            if mode == SodGovernanceMode::ControlledMatrix && ctx.requires_dual_control {
                 if let Some(bg) = break_glass {
                     return self.execute_owner_break_glass(&SOD_RULES[1], ctx, bg, audit_sink);
                 }
-                return Err(ProblemDetails::from_code(
-                    "aifina.auth.dual_control_required",
-                    "DualControlObligation pending second approver decision",
-                ));
+                let Some(approval_id) = ctx.completed_approval_id.as_deref() else {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.auth.dual_control_required",
+                        "DualControlObligation pending second approver decision",
+                    ));
+                };
+                let expected_digest = ctx.operation_digest.as_deref().ok_or_else(|| {
+                    ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        "dual-control execution requires canonical operation_digest",
+                    )
+                })?;
+                self.approvals.verify_and_consume(
+                    approval_id,
+                    &ctx.org_id,
+                    &ctx.ability_key,
+                    &ctx.resource_id,
+                    expected_digest,
+                    |uid| ctx.live_staff_epochs.get(uid).copied().unwrap_or(1),
+                )?;
             }
             return Ok(SodEvalOutcome {
                 allowed: true,

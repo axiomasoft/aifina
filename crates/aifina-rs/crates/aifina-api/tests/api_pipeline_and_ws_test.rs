@@ -25,6 +25,7 @@ use aifina_api::{
     WS_CLOSE_POLICY_VIOLATION, WS_CLOSE_STAFF_EPOCH_REVOKED, WS_INTENTS_SUBPROTOCOL, build_router,
     fill_ticket_entropy_with, jcs_json_response,
 };
+use aifina_authz::{SodGovernanceMode, TrustedMfaEvidence, UserRoleAssignment};
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_bytes,
@@ -122,6 +123,28 @@ async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServer, String> 
     let human_token = "tok_human_001".to_owned();
     let ai_token = "tok_ai_001".to_owned();
     let service_token = "tok_service_001".to_owned();
+    for (uid, role_id) in [
+        (&actor_id, "builtin.chief_accountant"),
+        (&ai_actor_id, "builtin.accountant"),
+        (&svc_actor_id, "builtin.chief_accountant"),
+    ] {
+        state
+            .authz
+            .grant_role(
+                UserRoleAssignment {
+                    id: format!("asn_pipe_{uid}"),
+                    org_id: org_id.clone(),
+                    user_id: uid.to_string(),
+                    role_id: role_id.to_owned(),
+                    valid_from_secs: 0,
+                    valid_to_secs: None,
+                    granted_by: "usr_root".to_owned(),
+                    grant_reason: "pipeline_test".to_owned(),
+                },
+                SodGovernanceMode::SoloFasttrack,
+            )
+            .map_err(|e| e.to_string())?;
+    }
     state.register_bearer_session(
         &human_token,
         BearerSession {
@@ -130,7 +153,7 @@ async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServer, String> 
             actor_id: actor_id.clone(),
             actor_kind: ActorKind::Human,
             session_id: session_id.clone(),
-            active_role_id: "role_chief_accountant".to_owned(),
+            active_role_id: "chief_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
             visible_direction_ids: String::new(),
@@ -145,7 +168,7 @@ async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServer, String> 
             actor_id: ai_actor_id,
             actor_kind: ActorKind::Ai,
             session_id: session_id.clone(),
-            active_role_id: "role_ai_assistant".to_owned(),
+            active_role_id: "primary_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
             visible_direction_ids: String::new(),
@@ -160,7 +183,7 @@ async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServer, String> 
             actor_id: svc_actor_id,
             actor_kind: ActorKind::Service,
             session_id: svc_session_id,
-            active_role_id: "role_service_worker".to_owned(),
+            active_role_id: "chief_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
             visible_direction_ids: String::new(),
@@ -1164,7 +1187,7 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
     assert_eq!(st_wrong_ses, StatusCode::FORBIDDEN);
     assert_eq!(srv.command_dispatches.load(Ordering::SeqCst), 0);
 
-    // 3e. Human session with FRESH, actor+session-bound proof succeeds (201)!
+    // 3e. Human session with FRESH, actor+session+operation+amount+account-bound proof succeeds (201)!
     srv.state.register_human_actor_proof(HumanActorProof {
         actor_user_id: srv.actor_id.clone(),
         session_id: srv.session_id.clone(),
@@ -1172,6 +1195,19 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
         issued_at_epoch_seconds: now - 10,
         max_age_seconds: 300,
     });
+    srv.state.authz.register_verified_mfa(
+        "mfa-valid-fresh-001",
+        TrustedMfaEvidence {
+            actor_user_id: srv.actor_id.clone(),
+            session_id: srv.session_id.clone(),
+            factor_kind: "webauthn_passkey".to_owned(),
+            verified: true,
+            issued_at_epoch_seconds: now - 10,
+            bound_operation: Some("bank.draft.push_unsigned".to_owned()),
+            bound_amount_minor: Some(10_000),
+            bound_account: Some("40702810900000001234".to_owned()),
+        },
+    );
     let (st_ok_push, _, _) = http_request(
         srv.addr,
         Method::POST,
@@ -1181,7 +1217,7 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
             ("Content-Type", "application/json"),
             ("Idempotency-Key", "idem-push-valid-001"),
         ],
-        br#"{"amount":{"currency":"RUB","minor":"10000"},"humanProofToken":"mfa-valid-fresh-001"}"#
+        br#"{"amount":{"currency":"RUB","minor":"10000"},"bankAccount":"40702810900000001234","humanProofToken":"mfa-valid-fresh-001"}"#
             .to_vec(),
     )
     .await?;
@@ -1404,6 +1440,22 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
     let mut bad_state_inner = ApiState::new(ApiConfig::default(), CancellationToken::new());
     bad_state_inner.semantic_query = Arc::new(UnsafeIntSemanticQuery);
     let bad_state = Arc::new(bad_state_inner);
+    bad_state
+        .authz
+        .grant_role(
+            UserRoleAssignment {
+                id: "asn_bad_query".to_owned(),
+                org_id: srv.org_id.clone(),
+                user_id: srv.actor_id.to_string(),
+                role_id: "builtin.owner".to_owned(),
+                valid_from_secs: 0,
+                valid_to_secs: None,
+                granted_by: "usr_root".to_owned(),
+                grant_reason: "pipeline_test".to_owned(),
+            },
+            SodGovernanceMode::SoloFasttrack,
+        )
+        .map_err(|e| e.to_string())?;
     bad_state.register_bearer_session(
         "tok_bad_query",
         BearerSession {
@@ -1413,7 +1465,7 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
             actor_id: srv.actor_id.clone(),
             actor_kind: ActorKind::Human,
             session_id: srv.session_id.clone(),
-            active_role_id: "role_admin".to_owned(),
+            active_role_id: "owner".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
             visible_direction_ids: String::new(),
@@ -1498,6 +1550,22 @@ async fn test_r3_b1_cancelled_dispatch_after_commit_cannot_duplicate_write() -> 
         SessionId::parse("ses_01J00000000000000000000001").map_err(|e| e.to_string())?;
     let state = Arc::new(state_inner);
     state.set_clock_override_epoch_secs(Some(1_775_300_000));
+    state
+        .authz
+        .grant_role(
+            UserRoleAssignment {
+                id: "asn_cancel_test".to_owned(),
+                org_id: org_id.clone(),
+                user_id: actor_id.to_string(),
+                role_id: "builtin.chief_accountant".to_owned(),
+                valid_from_secs: 0,
+                valid_to_secs: None,
+                granted_by: "usr_root".to_owned(),
+                grant_reason: "pipeline_test".to_owned(),
+            },
+            SodGovernanceMode::SoloFasttrack,
+        )
+        .map_err(|e| e.to_string())?;
     state.register_bearer_session(
         "tok_cancel_test",
         BearerSession {
@@ -1506,7 +1574,7 @@ async fn test_r3_b1_cancelled_dispatch_after_commit_cannot_duplicate_write() -> 
             actor_id,
             actor_kind: ActorKind::Human,
             session_id,
-            active_role_id: "role_chief_accountant".to_owned(),
+            active_role_id: "chief_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
             visible_direction_ids: String::new(),

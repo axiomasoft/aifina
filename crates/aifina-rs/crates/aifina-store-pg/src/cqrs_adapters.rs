@@ -132,11 +132,19 @@ impl HttpTx2Bridge {
 
 tokio::task_local! {
     static HTTP_TX2_BRIDGE: HttpTx2Bridge;
+    static EXTRA_PG_TX_HOOK: PgTx2Hook;
 }
 
 /// Runs `fut` with an active HTTP Barrier-9 [`HttpTx2Bridge`] scoped to the current task.
 pub async fn with_http_tx2_bridge<F: Future>(bridge: HttpTx2Bridge, fut: F) -> F::Output {
     HTTP_TX2_BRIDGE.scope(bridge, fut).await
+}
+
+/// Runs `fut` with an extra in-transaction [`PgTx2Hook`] (e.g. same-TX `sys_audit_record` insert
+/// for SoD advisory bypass or Owner Break-Glass) that executes inside the SAME `TenantTx` as
+/// [`PgCommandBus::dispatch`], rolling back atomically if the mutation fails.
+pub async fn with_pg_tx_hook<F: Future>(hook: PgTx2Hook, fut: F) -> F::Output {
+    EXTRA_PG_TX_HOOK.scope(hook, fut).await
 }
 
 /// Production PostgreSQL [`CommandBus`] wired through [`PlacementRouter`] (L1 hint +
@@ -350,6 +358,8 @@ impl CommandBus for PgCommandBus {
             let idemp_key = cmd.idempotency_key.clone();
             let result_jcs_to_store = payload_jcs.clone();
 
+            let extra_hook = EXTRA_PG_TX_HOOK.try_with(Arc::clone).ok();
+
             // When invoked from the HTTP 9-barrier pipeline (where Barrier 8 already claimed TX1),
             // co-commit `sys_outbox` + `cmd_receipt` CAS (`lease_token`) in ONE atomic PG TX2
             // using the exact canonical HTTP response JCS and Barrier-5e permit state.
@@ -362,6 +372,7 @@ impl CommandBus for PgCommandBus {
                     tx_hook,
                 )) = bridge.match_claim(&org_id, &idemp_key)
             {
+                let extra_for_bridge = extra_hook.clone();
                 let (receipt_id_str, post_lsn) = self
                     .router
                     .execute_atomic_idempotent_write(
@@ -375,9 +386,13 @@ impl CommandBus for PgCommandBus {
                         event,
                         move |tx| {
                             let hook = tx_hook.clone();
+                            let extra = extra_for_bridge.clone();
                             Box::pin(async move {
                                 if let Some(h) = hook {
                                     h(tx).await?;
+                                }
+                                if let Some(eh) = extra {
+                                    eh(tx).await?;
                                 }
                                 Ok(())
                             })
@@ -402,6 +417,7 @@ impl CommandBus for PgCommandBus {
                 });
             }
 
+            let extra_for_direct = extra_hook;
             let (tx_outcome, post_lsn) = self
                 .router
                 .execute_fenced_write_with_admission(
@@ -417,6 +433,7 @@ impl CommandBus for PgCommandBus {
                         let ik = idemp_key.clone();
                         let sha = payload_sha256.clone();
                         let rjcs = result_jcs_to_store.clone();
+                        let extra = extra_for_direct.clone();
                         Box::pin(async move {
                             let claim = claim_idempotency_lease_pg19(
                                 tx.conn(),
@@ -449,6 +466,9 @@ impl CommandBus for PgCommandBus {
                                     cmd_receipt_id: _,
                                     lease_token,
                                 } => {
+                                    if let Some(eh) = extra {
+                                        eh(tx).await?;
+                                    }
                                     enqueue_outbox_event_on_conn(tx.conn(), &ev).await?;
                                     let completed_id = complete_cmd_receipt_cas_pg19(
                                         tx.conn(),

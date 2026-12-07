@@ -13,7 +13,7 @@ use aifina_authz::{
     QuerySecurityMode, ReadAuditEntry, SensitivityLevel, StickyPayrollRouter, SubjectSnapshot,
     UserRoleAssignment, execute_fail_closed_audited_read, guard_mcp_payroll_sample,
 };
-use aifina_core::{ActorKind, OrgId, ProblemDetails, SessionId};
+use aifina_core::{ActorKind, CurrencyCode, Money, OrgId, ProblemDetails, SessionId};
 use proptest::prelude::*;
 
 fn org1() -> OrgId {
@@ -103,6 +103,7 @@ proptest! {
         dept_sizes in prop::collection::vec(1usize..=5, 1..=4),
         base_amt in 10_000i64..=1_000_000i64,
     ) {
+        let rub = CurrencyCode::RUB;
         let mut lines = Vec::new();
         // One visible non-sensitive entry (Dr 51 / Cr 62).
         lines.push(JournalLineRow {
@@ -110,8 +111,8 @@ proptest! {
             line_id: "jl_1".to_owned(),
             account_code: "51".to_owned(),
             direction_id: None,
-            debit_minor: base_amt,
-            credit_minor: 0,
+            debit: Money { minor: base_amt, currency: rub },
+            credit: Money::zero(rub),
             is_sensitive_entry: false,
             is_executive_secret: false,
             executive_resource_id: None,
@@ -121,8 +122,8 @@ proptest! {
             line_id: "jl_2".to_owned(),
             account_code: "62".to_owned(),
             direction_id: None,
-            debit_minor: 0,
-            credit_minor: base_amt,
+            debit: Money::zero(rub),
+            credit: Money { minor: base_amt, currency: rub },
             is_sensitive_entry: false,
             is_executive_secret: false,
             executive_resource_id: None,
@@ -131,13 +132,14 @@ proptest! {
         // Sensitive payroll entries Dr 26 / Cr 70 and dividend Dr 84 / Cr 75.
         for (idx, _sz) in dept_sizes.iter().enumerate() {
             let eid = format!("je_sens_{idx}");
+            let amt = base_amt + i64::try_from(idx).unwrap_or(0) * 1000;
             lines.push(JournalLineRow {
                 entry_id: eid.clone(),
                 line_id: format!("jl_d_{idx}"),
                 account_code: if idx % 2 == 0 { "26" } else { "84" }.to_owned(),
                 direction_id: Some(format!("dir_{idx}")),
-                debit_minor: base_amt + i64::try_from(idx).unwrap_or(0) * 1000,
-                credit_minor: 0,
+                debit: Money { minor: amt, currency: rub },
+                credit: Money::zero(rub),
                 is_sensitive_entry: true,
                 is_executive_secret: false,
                 executive_resource_id: None,
@@ -147,8 +149,8 @@ proptest! {
                 line_id: format!("jl_c_{idx}"),
                 account_code: if idx % 2 == 0 { "70" } else { "75" }.to_owned(),
                 direction_id: Some(format!("dir_{idx}")),
-                debit_minor: 0,
-                credit_minor: base_amt + i64::try_from(idx).unwrap_or(0) * 1000,
+                debit: Money::zero(rub),
+                credit: Money { minor: amt, currency: rub },
                 is_sensitive_entry: true,
                 is_executive_secret: false,
                 executive_resource_id: None,
@@ -205,10 +207,14 @@ proptest! {
 fn executive_grants_bank_propagation_payroll_boundaries_and_audit_read_delta1() -> Result<(), String>
 {
     // 1. Bank row matched-payroll sensitivity propagation + executive secret grant check.
+    let rub = CurrencyCode::RUB;
     let bank_rows = vec![
         BankStatementRow {
             row_id: "imp_1".to_owned(),
-            amount_minor: 500_000,
+            amount: Money {
+                minor: 500_000,
+                currency: rub,
+            },
             purpose: "Salary batch".to_owned(),
             matched_payroll_run_id: Some("pay_run_1".to_owned()),
             is_sensitive: false,
@@ -218,7 +224,10 @@ fn executive_grants_bank_propagation_payroll_boundaries_and_audit_read_delta1() 
         },
         BankStatementRow {
             row_id: "imp_2".to_owned(),
-            amount_minor: 200_000,
+            amount: Money {
+                minor: 200_000,
+                currency: rub,
+            },
             purpose: "Office rent".to_owned(),
             matched_payroll_run_id: None,
             is_sensitive: false,

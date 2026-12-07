@@ -287,9 +287,10 @@ async fn handle_grant_role(
 #[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct FlsQueryParams {
-    sensitivity: Option<String>,
     is_sandbox: Option<bool>,
     drilldown_sensitive: Option<bool>,
+    drilldown_executive: Option<bool>,
+    executive_resource_id: Option<String>,
     resource_id: Option<String>,
 }
 
@@ -298,12 +299,17 @@ async fn handle_fls_ledger_get(
     Query(params): Query<FlsQueryParams>,
     Extension(pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
-    let filters = json!({
-        "sensitivity": params.sensitivity.unwrap_or_else(|| "commercial".to_owned()),
+    let mut filters = json!({
         "isSandbox": params.is_sandbox.unwrap_or(false),
         "drilldownSensitive": params.drilldown_sensitive.unwrap_or(false),
+        "drilldownExecutive": params.drilldown_executive.unwrap_or(false),
         "resourceId": params.resource_id.unwrap_or_else(|| "rpt_ledger".to_owned()),
     });
+    if let Some(exec_rid) = params.executive_resource_id
+        && let Some(obj) = filters.as_object_mut()
+    {
+        obj.insert("executiveResourceId".to_owned(), Value::String(exec_rid));
+    }
     execute_query_view(state, pctx, "reports.fls_ledger", filters).await
 }
 
@@ -320,17 +326,22 @@ async fn handle_export_stream_get(
     Query(params): Query<FlsQueryParams>,
     Extension(pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
-    // Δ1 Fail-closed AuditRead: SemanticQuery commits `authz_read_audit` in the SAME transaction
-    // BEFORE releasing the first export byte! On insert or commit failure, zero bytes are streamed
-    // and RFC 9457 ProblemDetails is returned.
-    let filters = json!({
+    // Δ1 Fail-closed AuditRead: SemanticQuery derives sensitivity strictly server-side from
+    // returned rows and commits `authz_read_audit` in the SAME transaction BEFORE releasing the
+    // first export byte! On insert or commit failure, zero bytes are streamed.
+    let mut filters = json!({
         "isExport": true,
-        "sensitivity": params.sensitivity.unwrap_or_else(|| "pii_subject".to_owned()),
         "isSandbox": params.is_sandbox.unwrap_or(false),
         "drilldownSensitive": params.drilldown_sensitive.unwrap_or(false),
+        "drilldownExecutive": params.drilldown_executive.unwrap_or(false),
         "resourceType": "export_stream",
         "resourceId": params.resource_id.unwrap_or_else(|| "exp_ledger".to_owned()),
     });
+    if let Some(exec_rid) = params.executive_resource_id
+        && let Some(obj) = filters.as_object_mut()
+    {
+        obj.insert("executiveResourceId".to_owned(), Value::String(exec_rid));
+    }
     let query = QueryRequest {
         view_key: "reports.export_stream".to_owned(),
         filters,

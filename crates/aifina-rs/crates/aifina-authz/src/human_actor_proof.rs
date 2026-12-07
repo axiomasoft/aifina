@@ -159,6 +159,14 @@ impl HumanActorProofVerifier {
                     ));
                 }
             }
+        } else if ev.bound_operation.is_some()
+            || ev.bound_amount_minor.is_some()
+            || ev.bound_account.is_some()
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "HumanActorProof has operation/amount/account bindings that require OperationProofBinding verification",
+            ));
         }
 
         Ok(())
@@ -216,6 +224,12 @@ impl AiForbiddenCommitGuard {
                     format!(
                         "ability `{ability_key}` requires interactive HumanActorProof; non-human or AI-delegated actor denied"
                     ),
+                ));
+            }
+            if ability_key == "bank.draft.push_unsigned" && binding.is_none() {
+                return Err(ProblemDetails::from_code(
+                    "aifina.auth.ai_execution_forbidden",
+                    "bank.draft.push_unsigned requires mandatory OperationProofBinding (operation, amount, account)",
                 ));
             }
             HumanActorProofVerifier::verify(

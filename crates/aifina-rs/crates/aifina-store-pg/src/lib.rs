@@ -63,7 +63,7 @@ pub use control_plane::{
 };
 pub use cqrs_adapters::{
     HttpTx2Bridge, PgCommandBus, PgSemanticQuery, PgTx2Hook, current_pg_sandbox_mode,
-    with_http_tx2_bridge, with_pg_sandbox_mode,
+    with_http_tx2_bridge, with_pg_sandbox_mode, with_pg_tx_hook,
 };
 pub use custody::{PgFileCustody, with_pg_custody_context};
 pub use outbox::{

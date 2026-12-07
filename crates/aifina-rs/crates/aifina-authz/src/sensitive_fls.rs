@@ -4,9 +4,10 @@
 
 use std::collections::BTreeSet;
 
-use aifina_core::ProblemDetails;
+use aifina_core::{Money, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
+use crate::ability_catalog::SensitivityLevel;
 use crate::pdp::SubjectSnapshot;
 
 pub use crate::payroll_aggregation::{
@@ -49,6 +50,7 @@ impl SensitiveScopeDeniedError {
 }
 
 /// Journal line record fed through [`MandatorySecurityRewriter`].
+/// Serializes monetary amounts strictly as L0 [`Money`] (`{"currency":"RUB","minor":"1250050"}`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JournalLineRow {
@@ -61,10 +63,10 @@ pub struct JournalLineRow {
     /// Optional direction/CFD (`dir_...`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direction_id: Option<String>,
-    /// Debit amount in minor units (`0` if credit leg).
-    pub debit_minor: i64,
-    /// Credit amount in minor units (`0` if debit leg).
-    pub credit_minor: i64,
+    /// Debit amount in L0 [`Money`] wire format (`minor = 0` if credit leg).
+    pub debit: Money,
+    /// Credit amount in L0 [`Money`] wire format (`minor = 0` if debit leg).
+    pub credit: Money,
     /// Whole-entry sensitivity marker (`ref_article.is_sensitive` / payroll `is_sensitive_entry`).
     pub is_sensitive_entry: bool,
     /// Executive secret flag (requires explicit `authz_resource_grant` in addition to `payroll.sensitive.read`).
@@ -80,8 +82,8 @@ pub struct JournalLineRow {
 pub struct BankStatementRow {
     /// Row ID.
     pub row_id: String,
-    /// Amount in minor units.
-    pub amount_minor: i64,
+    /// Amount in L0 [`Money`] wire format.
+    pub amount: Money,
     /// Payment purpose text (never leaks sensitive payroll payee when hidden).
     pub purpose: String,
     /// Matched payroll register ID, if any.
@@ -185,8 +187,8 @@ impl MandatorySecurityRewriter {
                 masked_any = true;
                 continue;
             }
-            total_debit += i128::from(line.debit_minor);
-            total_credit += i128::from(line.credit_minor);
+            total_debit += i128::from(line.debit.minor);
+            total_credit += i128::from(line.credit.minor);
             visible_lines.push(line.clone());
         }
 
@@ -260,5 +262,21 @@ impl MandatorySecurityRewriter {
                 ),
             })
         }
+    }
+
+    /// Derives the server-authoritative [`SensitivityLevel`] from the actual visible journal lines
+    /// returned to the caller so client request filters can NEVER suppress `AuditReadObligation` (`Δ1`).
+    #[must_use]
+    pub fn derive_ledger_sensitivity(visible_lines: &[JournalLineRow]) -> SensitivityLevel {
+        let mut level = SensitivityLevel::Commercial;
+        for line in visible_lines {
+            if line.is_executive_secret {
+                return SensitivityLevel::ExecutivePayroll;
+            }
+            if line.is_sensitive_entry {
+                level = SensitivityLevel::PiiSubject;
+            }
+        }
+        level
     }
 }

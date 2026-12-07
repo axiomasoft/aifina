@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId};
 use aifina_ports::{BoxFuture, CommandBus, HumanActorProof, SemanticQuery};
 use aifina_store_pg::{
@@ -314,6 +315,22 @@ pub(crate) async fn setup_http_with_authority(
     state.configure_authority_guard(issuer, gw, owner_vk, trusted);
 
     let bearer = format!("tok_pitr_{}", org.as_str());
+    state
+        .authz
+        .grant_role(
+            UserRoleAssignment {
+                id: format!("asn_pitr_{}", org.as_str()),
+                org_id: org.clone(),
+                user_id: act.to_string(),
+                role_id: "builtin.chief_accountant".to_owned(),
+                valid_from_secs: 0,
+                valid_to_secs: None,
+                granted_by: "usr_root".to_owned(),
+                grant_reason: "pitr_e2e".to_owned(),
+            },
+            SodGovernanceMode::SoloFasttrack,
+        )
+        .map_err(|e| e.to_string())?;
     state.register_bearer_session(
         bearer.clone(),
         BearerSession {
@@ -322,7 +339,7 @@ pub(crate) async fn setup_http_with_authority(
             actor_id: act.clone(),
             actor_kind: ActorKind::Human,
             session_id: ses.clone(),
-            active_role_id: "builtin.owner".to_owned(),
+            active_role_id: "chief_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
             visible_direction_ids: "*".to_owned(),

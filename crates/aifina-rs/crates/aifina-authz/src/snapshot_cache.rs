@@ -42,13 +42,16 @@ impl ZeroTtlSnapshotCache {
             delegated_by_ai,
         );
         let live_ver = registry.rules_version(org_id);
-        let needs_rebuild = self
-            .entries
-            .get(&key)
-            .is_none_or(|snap| snap.rules_version != live_ver);
+        let needs_rebuild = self.entries.get(&key).is_none_or(|snap| {
+            snap.rules_version != live_ver
+                || now_secs < snap.compiled_at_secs
+                || snap.next_transition_at_secs.is_some_and(|t| now_secs >= t)
+                || snap.direction_scope.as_slice() != direction_scope
+                || &snap.executive_secret_grants != executive_secret_grants
+        });
 
         if needs_rebuild {
-            let compiled = SubjectSnapshot::compile(
+            match SubjectSnapshot::compile(
                 registry,
                 org_id,
                 user_id,
@@ -58,8 +61,15 @@ impl ZeroTtlSnapshotCache {
                 direction_scope.to_vec(),
                 executive_secret_grants.clone(),
                 now_secs,
-            )?;
-            self.entries.insert(key.clone(), compiled);
+            ) {
+                Ok(compiled) => {
+                    self.entries.insert(key.clone(), compiled);
+                }
+                Err(err) => {
+                    self.entries.remove(&key);
+                    return Err(err);
+                }
+            }
         }
 
         self.entries.get(&key).ok_or_else(|| {

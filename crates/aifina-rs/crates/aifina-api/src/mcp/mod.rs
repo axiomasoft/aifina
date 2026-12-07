@@ -6,16 +6,13 @@
 //! - Direct `tools/call` for any `ai_forbidden` tool returns `403 aifina.auth.ai_execution_forbidden`
 //!   even with fresh `HumanActorProof` (`Access 01 §3`).
 //! - Arguments are recursively checked by [`BoundaryFreePayloadValidator`].
-//! - Reads route strictly through `state.semantic_query` and payroll samples enforce `k >= 3` +
-//!   `<= 50%` via `guard_mcp_payroll_sample`.
+//! - Every tool call is authorized via live PDP against its registered ability, routed strictly
+//!   through `state.semantic_query` (enforcing `k >= 3`, sticky fiscal-year rollup, and `Δ1` audit),
+//!   and scrubbed via session-local [`aifina_authz::PiiScrubber`] before entering model context.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use aifina_authz::{
-    BoundaryFreePayloadValidator, PersonaId, StickyPayrollRouter, guard_mcp_payroll_sample,
-    is_ai_forbidden_key,
-};
+use aifina_authz::{AbacContext, BoundaryFreePayloadValidator, is_ai_forbidden_key};
 use aifina_core::{ActorKind, ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use aifina_ports::QueryRequest;
 use axum::body::Body;
@@ -84,7 +81,8 @@ fn is_forbidden_mcp_tool(tool_name: &str) -> bool {
 }
 
 /// Dispatches a stateless MCP `2026-07-28` request using `rmcp =3.12.1` server descriptors,
-/// live `AuthzRuntime` tool catalog filtering, and `SemanticQuery` delegation.
+/// fail-closed `AuthzRuntime` tool catalog filtering, PDP checks, `SemanticQuery` delegation,
+/// and session-local `PiiScrubber` tokenization.
 pub async fn dispatch_stateless_mcp(
     state: &ApiState,
     ctx: &TenantCtx,
@@ -124,28 +122,15 @@ pub async fn dispatch_stateless_mcp(
         })),
         "ping" => Ok(json!({})),
         "tools/list" => {
-            let enrolled = state
-                .authz
-                .with_lock(|st| {
-                    Ok(st
-                        .enrolled_users
-                        .contains(&(ctx.org_id.as_str().to_owned(), ctx.actor_id.to_string())))
-                })
-                .unwrap_or(false);
-            let tools = if enrolled {
-                match state.authz.compile_snapshot_for_ctx(ctx, now_secs) {
-                    Ok(snap) => state
-                        .authz
-                        .with_lock(|st| Ok(st.mcp_registry.tools_list_for_snapshot(&snap)))
-                        .unwrap_or_default(),
-                    Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
-                }
-            } else {
-                state
-                    .authz
-                    .with_lock(|st| Ok(st.mcp_registry.all_tools()))
-                    .unwrap_or_default()
+            // B1: Always compile live snapshot (fail closed for unassigned/expired sessions).
+            let snap = match state.authz.compile_snapshot_for_ctx(ctx, now_secs) {
+                Ok(s) => s,
+                Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
             };
+            let tools = state
+                .authz
+                .with_lock(|st| Ok(st.mcp_registry.tools_list_for_snapshot(&snap)))
+                .unwrap_or_default();
             let json_tools: Vec<Value> = tools
                 .into_iter()
                 .map(|t| {
@@ -173,80 +158,125 @@ pub async fn dispatch_stateless_mcp(
                 return jcs_problem_response_with_headers(&prob, None, None);
             }
 
-            let args = req
+            let tool_desc = match state
+                .authz
+                .with_lock(|st| Ok(st.mcp_registry.get(tool_name).cloned()))
+            {
+                Ok(Some(desc)) => desc,
+                Ok(None) => {
+                    return jcs_json_response(
+                        StatusCode::OK,
+                        &McpJsonRpcResponse {
+                            jsonrpc: "2.0",
+                            id,
+                            result: None,
+                            error: Some(json!({
+                                "code": -32601,
+                                "message": format!("unknown MCP tool `{tool_name}`"),
+                            })),
+                        },
+                        &[],
+                    );
+                }
+                Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
+            };
+
+            let mut args = req
                 .params
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
 
-            match tool_name {
+            // B7: Always enforce live PDP against the registered tool's ability before execution!
+            let abac = AbacContext {
+                resource_direction_id: args
+                    .get("directionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                ..AbacContext::default()
+            };
+            match state.authz.evaluate_and_record_trace(
+                ctx,
+                &tool_desc.ability_key,
+                &abac,
+                now_secs,
+            ) {
+                Ok((_trace, Some(denial))) => {
+                    return jcs_problem_response_with_headers(&denial, None, None);
+                }
+                Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
+                Ok((_trace, None)) => {}
+            }
+
+            // Route EVERY MCP read strictly through `SemanticQuery` with `channel = "mcp_tool"`.
+            let query = match tool_name {
                 "aifina.query" => {
                     let view = args
                         .get("viewKey")
                         .and_then(Value::as_str)
                         .unwrap_or("org.current")
                         .to_owned();
-                    let query = QueryRequest {
+                    if let Some(obj) = args.as_object_mut() {
+                        obj.insert("channel".to_owned(), Value::String("mcp_tool".to_owned()));
+                    }
+                    QueryRequest {
                         view_key: view,
                         filters: args,
                         cursor: None,
                         limit: 50,
-                    };
-                    match state.semantic_query.execute(ctx, query).await {
-                        Ok(page) => {
-                            let jcs_text = canonicalize_jcs_string(&page.data)
-                                .unwrap_or_else(|_| "{}".to_owned());
-                            Ok(json!({
-                                "content": [{
-                                    "type": "text",
-                                    "text": jcs_text
-                                }],
-                                "isError": false
-                            }))
-                        }
-                        Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
                     }
                 }
                 "aifina.payroll.summary" => {
-                    let dir_filter = args.get("directionId").and_then(Value::as_str);
-                    let rows_res = state.authz.with_lock(|st| {
-                        let rows = st
-                            .payroll_rows
-                            .get(ctx.org_id.as_str())
-                            .cloned()
-                            .unwrap_or_default();
-                        let filtered: Vec<_> = rows
-                            .into_iter()
-                            .filter(|r| {
-                                dir_filter.is_none_or(|d| r.direction_id.as_deref() == Some(d))
-                            })
-                            .collect();
-                        let people: BTreeSet<_> =
-                            filtered.iter().map(|r| r.person_id.clone()).collect();
-                        guard_mcp_payroll_sample(people.len())?;
-                        let mut router = StickyPayrollRouter::default();
-                        Ok(router.aggregate_summary(&filtered))
-                    });
-                    match rows_res {
-                        Ok(buckets) => {
-                            let jcs_text = canonicalize_jcs_string(&buckets)
-                                .unwrap_or_else(|_| "[]".to_owned());
-                            Ok(json!({
-                                "content": [{
-                                    "type": "text",
-                                    "text": jcs_text
-                                }],
-                                "isError": false
-                            }))
-                        }
-                        Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
+                    let mut filters = serde_json::Map::new();
+                    if let Some(dir) = args.get("directionId").and_then(Value::as_str) {
+                        filters.insert("directionId".to_owned(), Value::String(dir.to_owned()));
+                    }
+                    filters.insert("channel".to_owned(), Value::String("mcp_tool".to_owned()));
+                    QueryRequest {
+                        view_key: "payroll.summary".to_owned(),
+                        filters: Value::Object(filters),
+                        cursor: None,
+                        limit: 50,
                     }
                 }
                 _ => {
-                    // Reject unknown tools (also double-check persona existence cleanly).
-                    let _ = PersonaId::parse(&ctx.active_role_id);
-                    Err((-32601, format!("unknown MCP tool `{tool_name}`")))
+                    return jcs_json_response(
+                        StatusCode::OK,
+                        &McpJsonRpcResponse {
+                            jsonrpc: "2.0",
+                            id,
+                            result: None,
+                            error: Some(json!({
+                                "code": -32601,
+                                "message": format!("unknown MCP tool `{tool_name}`"),
+                            })),
+                        },
+                        &[],
+                    );
                 }
+            };
+
+            match state.semantic_query.execute(ctx, query).await {
+                Ok(page) => {
+                    // M5: Scrub ALL MCP tool results via session-local `PiiScrubber` BEFORE
+                    // serializing into model context!
+                    let scrubbed = match state.authz.with_lock(|st| {
+                        st.scrub_json_for_session(&ctx.org_id, &ctx.session_id, &page.data)
+                    }) {
+                        Ok(v) => v,
+                        Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
+                    };
+                    let jcs_text =
+                        canonicalize_jcs_string(&scrubbed).unwrap_or_else(|_| "{}".to_owned());
+                    Ok(json!({
+                        "content": [{
+                            "type": "text",
+                            "text": jcs_text
+                        }],
+                        "isError": false
+                    }))
+                }
+                Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
             }
         }
         other => Err((-32601, format!("method `{other}` not found"))),

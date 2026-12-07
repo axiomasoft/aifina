@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use aifina_core::{ActorKind, OrgId, PrefixedUlid, ProblemDetails};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::ability_catalog::SensitivityLevel;
 use crate::pdp::SubjectSnapshot;
@@ -42,11 +42,24 @@ pub struct PayrollPostingBucket {
     pub cost_account: String,
     /// Distinct person count in this bucket.
     pub distinct_people: usize,
-    /// Total gross minor units (`i128`).
+    /// Total gross minor units (`i128`, serialized strictly as decimal string on wire per L0 Law #1).
+    #[serde(
+        serialize_with = "serialize_i128_decimal",
+        deserialize_with = "deserialize_i128_decimal"
+    )]
     pub total_gross_minor: i128,
     /// Whether this bucket was rolled up by `k < 3`, `2*max > total`, executive secret, or sticky
     /// fiscal-year routing.
     pub rolled_up: bool,
+}
+
+fn serialize_i128_decimal<S: Serializer>(v: &i128, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&v.to_string())
+}
+
+fn deserialize_i128_decimal<'de, D: Deserializer<'de>>(d: D) -> Result<i128, D::Error> {
+    let raw = String::deserialize(d)?;
+    raw.parse::<i128>().map_err(serde::de::Error::custom)
 }
 
 /// Sticky fiscal-year rollup state (`(org_id, fiscal_year, direction_id, cost_account)`).

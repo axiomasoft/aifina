@@ -180,7 +180,8 @@ async fn live_pg19_8guc_switch_fls_dual_leg_and_audit_read_delta1_rollback() -> 
          (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency)
          VALUES
          ('jrn_01J00000000000000000000901', $1, 1000, 'jrn_01J00000000000000000000901', 'RSBU', '2026-06-15', '2026-06', 1000, 'Sensitive Payroll', 'regular', FALSE, $2, 'RUB'),
-         ('jrn_01J00000000000000000000902', $1, 1000, 'jrn_01J00000000000000000000902', 'RSBU', '2026-06-15', '2026-06', 1000, 'Commercial Rent',   'regular', FALSE, $2, 'RUB')
+         ('jrn_01J00000000000000000000902', $1, 1000, 'jrn_01J00000000000000000000902', 'RSBU', '2026-06-15', '2026-06', 1000, 'Commercial Rent',   'regular', FALSE, $2, 'RUB'),
+         ('jrn_01J00000000000000000000903', $1, 1000, 'jrn_01J00000000000000000000903', 'RSBU', '2026-06-15', '2026-06', 1000, 'Executive Bonus',   'regular', FALSE, $2, 'RUB')
          ON CONFLICT DO NOTHING",
     )
     .bind(&org_s).bind(actor_owner.as_str())
@@ -193,16 +194,30 @@ async fn live_pg19_8guc_switch_fls_dual_leg_and_audit_read_delta1_rollback() -> 
          ('jln_01J00000000000000000000901', $1, 1000, 'jrn_01J00000000000000000000901', 'RSBU', 1, 'debit',  'acv_01J00000000000000000000026', 500000, 'RUB', 500000, 0, FALSE, TRUE),
          ('jln_01J00000000000000000000902', $1, 1000, 'jrn_01J00000000000000000000901', 'RSBU', 2, 'credit', 'acv_01J00000000000000000000070', 500000, 'RUB', 500000, 0, FALSE, TRUE),
          ('jln_01J00000000000000000000903', $1, 1000, 'jrn_01J00000000000000000000902', 'RSBU', 1, 'debit',  'acv_01J00000000000000000000026', 120000, 'RUB', 120000, 0, FALSE, FALSE),
-         ('jln_01J00000000000000000000904', $1, 1000, 'jrn_01J00000000000000000000902', 'RSBU', 2, 'credit', 'acv_01J00000000000000000000051', 120000, 'RUB', 120000, 0, FALSE, FALSE)
+         ('jln_01J00000000000000000000904', $1, 1000, 'jrn_01J00000000000000000000902', 'RSBU', 2, 'credit', 'acv_01J00000000000000000000051', 120000, 'RUB', 120000, 0, FALSE, FALSE),
+         ('jln_01J00000000000000000000905', $1, 1000, 'jrn_01J00000000000000000000903', 'RSBU', 1, 'debit',  'acv_01J00000000000000000000026', 900000, 'RUB', 900000, 0, FALSE, TRUE),
+         ('jln_01J00000000000000000000906', $1, 1000, 'jrn_01J00000000000000000000903', 'RSBU', 2, 'credit', 'acv_01J00000000000000000000070', 900000, 'RUB', 900000, 0, FALSE, TRUE)
          ON CONFLICT DO NOTHING",
     )
     .bind(&org_s).execute(&mut *seed_tx).await.map_err(|e| e.to_string())?;
 
     sqlx::query(
+        "INSERT INTO public.fin_journal_line_classification
+         (org_id, entry_id, is_executive_secret, executive_resource_id)
+         VALUES ($1, 'jrn_01J00000000000000000000903', TRUE, 'pay_01J00000000000000000000999')
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&org_s)
+    .execute(&mut *seed_tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    sqlx::query(
         "INSERT INTO public.fin_entry_seal (org_id, entry_id, sealed_at, sealed_by)
          VALUES
          ($1, 'jrn_01J00000000000000000000901', 1000, $2),
-         ($1, 'jrn_01J00000000000000000000902', 1000, $2)
+         ($1, 'jrn_01J00000000000000000000902', 1000, $2),
+         ($1, 'jrn_01J00000000000000000000903', 1000, $2)
          ON CONFLICT DO NOTHING",
     )
     .bind(&org_s)
@@ -466,6 +481,118 @@ async fn live_pg19_8guc_switch_fls_dual_leg_and_audit_read_delta1_rollback() -> 
         .map_err(|e| e.to_string())?;
         assert_eq!(cnt, expected_cnt);
     }
+
+    // 4. B5 + B6 + M6 on live PG19: Switch owner back to `owner` (general read_sensitive = true).
+    //    WITHOUT `?sensitivity` filter:
+    //    - Executive-secret entry `jrn_...903` is WITHHELD until `authz_resource_grant` is present!
+    //    - `visibleLines` uses L0 Money wire `{currency, minor}` strings!
+    //    - WORM `authz_read_audit` row is STILL inserted server-side (`pii_subject`, then `executive_payroll`)!
+    let (st_back, raw_back, _) = http_call(
+        addr,
+        Method::POST,
+        "/api/v1/personas/activate",
+        &[
+            ("Authorization", "Bearer tok_pg_owner"),
+            ("Idempotency-Key", "idem-p24-pg-switch-owner-back-01"),
+        ],
+        Some(json!({ "targetPersona": "owner" })),
+    )
+    .await?;
+    assert_eq!(
+        st_back,
+        StatusCode::OK,
+        "activate owner back failed: {raw_back}"
+    );
+
+    let (st_no_grant, _, v_no_grant) = http_call(
+        addr,
+        Method::GET,
+        "/api/v1/reports/fls-ledger",
+        &[("Authorization", "Bearer tok_pg_owner")],
+        None,
+    )
+    .await?;
+    assert_eq!(st_no_grant, StatusCode::OK);
+    assert_eq!(
+        v_no_grant["data"]["visibleLines"].as_array().map(Vec::len),
+        Some(4),
+        "B5: executive-secret entry must be withheld without authz_resource_grant: {v_no_grant}"
+    );
+    assert_eq!(v_no_grant["data"]["maskedSensitiveRows"], json!(true));
+    assert_eq!(v_no_grant["data"]["totalDebitMinor"], json!("620000"));
+    assert_eq!(
+        v_no_grant["data"]["visibleLines"][0]["debit"]["currency"],
+        json!("RUB")
+    );
+    assert!(
+        v_no_grant["data"]["visibleLines"][0]["debit"]["minor"].is_string(),
+        "M6: visibleLines debit.minor must be a decimal string"
+    );
+    let owner_aud_1: String = sqlx::query(
+        "SELECT sensitivity FROM public.authz_read_audit
+         WHERE org_id = $1 AND user_id = $2
+         ORDER BY occurred_at DESC, id DESC LIMIT 1",
+    )
+    .bind(&org_s)
+    .bind(actor_owner.as_str())
+    .fetch_one(&su)
+    .await
+    .map_err(|e| e.to_string())?
+    .try_get(0)
+    .map_err(|e| e.to_string())?;
+    assert_eq!(
+        owner_aud_1, "pii_subject",
+        "B6: omitting sensitivity filter must still audit sensitive rows in PG19"
+    );
+
+    // Grant matching `authz_resource_grant` in PG19 -> executive-secret entry now visible & audited as `executive_payroll`!
+    sqlx::query(
+        "INSERT INTO public.authz_resource_grant
+         (id, org_id, created_at, version, subject_user_id, edge_kind, resource_type, resource_id, ability_id, granted_by, valid_to)
+         VALUES
+         ('arg_01J00000000000000000000999', $1, 1000, 1, $2, 'allow', 'payroll_register', 'pay_01J00000000000000000000999', 'abi_01J00000000000000000000066', $2, NULL)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&org_s)
+    .bind(actor_owner.as_str())
+    .execute(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let (st_with_grant, _, v_with_grant) = http_call(
+        addr,
+        Method::GET,
+        "/api/v1/reports/fls-ledger",
+        &[("Authorization", "Bearer tok_pg_owner")],
+        None,
+    )
+    .await?;
+    assert_eq!(st_with_grant, StatusCode::OK);
+    assert_eq!(
+        v_with_grant["data"]["visibleLines"]
+            .as_array()
+            .map(Vec::len),
+        Some(6),
+        "B5: matching PG authz_resource_grant must reveal executive-secret entry: {v_with_grant}"
+    );
+    assert_eq!(v_with_grant["data"]["maskedSensitiveRows"], json!(false));
+    assert_eq!(v_with_grant["data"]["totalDebitMinor"], json!("1520000"));
+    let owner_aud_2: String = sqlx::query(
+        "SELECT sensitivity FROM public.authz_read_audit
+         WHERE org_id = $1 AND user_id = $2
+         ORDER BY occurred_at DESC, id DESC LIMIT 1",
+    )
+    .bind(&org_s)
+    .bind(actor_owner.as_str())
+    .fetch_one(&su)
+    .await
+    .map_err(|e| e.to_string())?
+    .try_get(0)
+    .map_err(|e| e.to_string())?;
+    assert_eq!(
+        owner_aud_2, "executive_payroll",
+        "B6: reading executive-secret rows without filter must audit as executive_payroll"
+    );
 
     shutdown.cancel();
     Ok(())

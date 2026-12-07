@@ -400,6 +400,33 @@ impl PersonaRoleRegistry {
             .collect()
     }
 
+    /// Returns the earliest timestamp strictly greater than `now_secs` at which any role assignment
+    /// for `(org_id, user_id)` either expires (`valid_to_secs`) or activates (`valid_from_secs`).
+    /// Used by `ZeroTtlSnapshotCache` so warm snapshots NEVER outlive `valid_to` (e.g. 90d auditor ceiling).
+    #[must_use]
+    pub fn next_assignment_transition_secs(
+        &self,
+        org_id: &OrgId,
+        user_id: &str,
+        now_secs: i64,
+    ) -> Option<i64> {
+        let mut earliest: Option<i64> = None;
+        for a in &self.assignments {
+            if &a.org_id != org_id || a.user_id != user_id {
+                continue;
+            }
+            if a.valid_from_secs > now_secs {
+                earliest = Some(earliest.map_or(a.valid_from_secs, |e| e.min(a.valid_from_secs)));
+            }
+            if let Some(exp) = a.valid_to_secs
+                && exp > now_secs
+            {
+                earliest = Some(earliest.map_or(exp, |e| e.min(exp)));
+            }
+        }
+        earliest
+    }
+
     /// Returns allowed personas derived strictly from the user's active assigned roles.
     #[must_use]
     pub fn allowed_personas(&self, org_id: &OrgId, user_id: &str, now_secs: i64) -> Vec<PersonaId> {

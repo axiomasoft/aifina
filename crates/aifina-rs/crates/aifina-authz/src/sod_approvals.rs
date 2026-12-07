@@ -23,8 +23,10 @@ pub enum ApprovalStatus {
     Approved,
     /// Rejected by second principal.
     Rejected,
-    /// Revoked because the first approver's `staff_epoch` changed before final commit.
+    /// Revoked because either approver's `staff_epoch` changed before final execution.
     RevokedByStaffEpoch,
+    /// One-time approval already consumed by a completed execution (replay prevented).
+    Consumed,
 }
 
 /// Decision submitted to `POST /api/v1/personas/approvals/{approvalId}/decide`.
@@ -70,6 +72,9 @@ pub struct DualControlApproval {
     /// Second approver principal ID once decided.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub second_approver_id: Option<String>,
+    /// Second approver's `staff_epoch` captured at second decision (`OPUS-Z7-08`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub second_approver_staff_epoch: Option<u64>,
     /// Always `2` for dual control.
     pub required_count: u8,
     /// Current approval status.
@@ -129,6 +134,7 @@ impl DualControlStore {
             deputy_approver_id,
             escalated_at_secs: None,
             second_approver_id: None,
+            second_approver_staff_epoch: None,
             required_count: 2,
             status: ApprovalStatus::PendingSecondApproval,
             reason,
@@ -178,7 +184,7 @@ impl DualControlStore {
         live_staff_epoch_for: F,
     ) -> Result<DualControlDecisionOutcome, ProblemDetails>
     where
-        F: FnOnce(&str) -> u64,
+        F: Fn(&str) -> u64,
     {
         let rec = self.approvals.get_mut(approval_id).ok_or_else(|| {
             ProblemDetails::from_code(
@@ -227,7 +233,9 @@ impl DualControlStore {
             ));
         }
 
+        let second_epoch = live_staff_epoch_for(second_principal_id);
         rec.second_approver_id = Some(second_principal_id.to_owned());
+        rec.second_approver_staff_epoch = Some(second_epoch);
         let machine_status = match decision {
             ApprovalDecision::Approve => {
                 rec.status = ApprovalStatus::Approved;
@@ -243,6 +251,129 @@ impl DualControlStore {
             approval: rec.clone(),
             machine_status: machine_status.to_owned(),
         })
+    }
+
+    /// Verifies that `approval_id` is in `Approved` state for `(org_id, ability_key, resource_id,
+    /// expected_operation_digest)` with two distinct principals whose live `staff_epoch` values
+    /// still match their signing epochs, and atomically marks it `Consumed` (single-use).
+    pub fn verify_and_consume<F>(
+        &mut self,
+        approval_id: &str,
+        org_id: &OrgId,
+        ability_key: &str,
+        resource_id: &str,
+        expected_operation_digest: &str,
+        live_staff_epoch_for: F,
+    ) -> Result<DualControlApproval, ProblemDetails>
+    where
+        F: Fn(&str) -> u64,
+    {
+        let rec = self.approvals.get_mut(approval_id).ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.auth.dual_control_required",
+                format!("unknown or unverified approvalId `{approval_id}`"),
+            )
+        })?;
+        if &rec.org_id != org_id {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.permission_denied",
+                "approval belongs to a different organization",
+            ));
+        }
+        if rec.ability_key != ability_key || rec.resource_id != resource_id {
+            return Err(ProblemDetails::from_code(
+                "aifina.conflict.revision_mismatch",
+                format!(
+                    "approval `{approval_id}` is bound to ({}, {}), not ({ability_key}, {resource_id})",
+                    rec.ability_key, rec.resource_id
+                ),
+            ));
+        }
+        if rec.operation_digest != expected_operation_digest {
+            return Err(ProblemDetails::from_code(
+                "aifina.conflict.revision_mismatch",
+                "approval operation digest mismatch: payload changed since approval",
+            ));
+        }
+        match rec.status {
+            ApprovalStatus::Approved => {}
+            ApprovalStatus::PendingSecondApproval => {
+                return Err(ProblemDetails::from_code(
+                    "aifina.auth.dual_control_required",
+                    format!("approval `{approval_id}` is still pending second approver decision"),
+                ));
+            }
+            ApprovalStatus::Rejected => {
+                return Err(ProblemDetails::from_code(
+                    "aifina.auth.permission_denied",
+                    format!("approval `{approval_id}` was rejected"),
+                ));
+            }
+            ApprovalStatus::RevokedByStaffEpoch => {
+                return Err(ProblemDetails::from_code(
+                    "aifina.auth.partner_staff_revoked",
+                    format!("REVOKED_BY_STAFF_EPOCH: approval `{approval_id}` was revoked"),
+                ));
+            }
+            ApprovalStatus::Consumed => {
+                return Err(ProblemDetails::from_code(
+                    "aifina.conflict.revision_mismatch",
+                    format!("approval `{approval_id}` has already been consumed (one-time use)"),
+                ));
+            }
+        }
+        let Some(second_id) = rec.second_approver_id.as_deref() else {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.dual_control_required",
+                format!("approval `{approval_id}` missing second approver"),
+            ));
+        };
+        if second_id == rec.first_approver_id {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.sod_conflict",
+                "dual-control approval signers must be distinct principals",
+            ));
+        }
+        let live_first = live_staff_epoch_for(&rec.first_approver_id);
+        if live_first != rec.first_approver_staff_epoch {
+            rec.status = ApprovalStatus::RevokedByStaffEpoch;
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.partner_staff_revoked",
+                format!(
+                    "REVOKED_BY_STAFF_EPOCH: first approver `{}` staff_epoch changed {} -> {}",
+                    rec.first_approver_id, rec.first_approver_staff_epoch, live_first
+                ),
+            ));
+        }
+        let Some(expected_second_epoch) = rec.second_approver_staff_epoch else {
+            rec.status = ApprovalStatus::RevokedByStaffEpoch;
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.partner_staff_revoked",
+                "approval missing second approver staff_epoch",
+            ));
+        };
+        let live_second = live_staff_epoch_for(second_id);
+        if live_second != expected_second_epoch {
+            rec.status = ApprovalStatus::RevokedByStaffEpoch;
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.partner_staff_revoked",
+                format!(
+                    "REVOKED_BY_STAFF_EPOCH: second approver `{second_id}` staff_epoch changed {expected_second_epoch} -> {live_second}"
+                ),
+            ));
+        }
+
+        rec.status = ApprovalStatus::Consumed;
+        Ok(rec.clone())
+    }
+
+    /// Reverts a `Consumed` approval back to `Approved` if the wrapped mutation fails before commit.
+    pub fn rollback_consumption(&mut self, approval_id: &str) {
+        if let Some(rec) = self.approvals.get_mut(approval_id)
+            && rec.status == ApprovalStatus::Consumed
+        {
+            rec.status = ApprovalStatus::Approved;
+        }
     }
 }
 

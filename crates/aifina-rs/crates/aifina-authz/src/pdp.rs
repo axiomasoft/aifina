@@ -133,6 +133,11 @@ pub struct SubjectSnapshot {
     pub read_sensitive: bool,
     /// Deterministic SHA-256 Merkle root over visible MCP/session ability keys.
     pub catalog_merkle_root: String,
+    /// Server timestamp when this snapshot was compiled (Unix epoch seconds).
+    pub compiled_at_secs: i64,
+    /// Earliest future timestamp when any underlying assignment expires (`valid_to_secs`) or
+    /// activates (`valid_from_secs`); cache MUST recompile when `now_secs >= next_transition_at_secs`.
+    pub next_transition_at_secs: Option<i64>,
 }
 
 impl SubjectSnapshot {
@@ -216,6 +221,8 @@ impl SubjectSnapshot {
         let visible_keys = effective_mask.to_sorted_keys();
         let catalog_merkle_root =
             compute_catalog_merkle_root(active_persona.as_str(), rules_version, &visible_keys);
+        let next_transition_at_secs =
+            registry.next_assignment_transition_secs(org_id, user_id, now_secs);
 
         Ok(Self {
             org_id: org_id.clone(),
@@ -230,6 +237,8 @@ impl SubjectSnapshot {
             executive_secret_grants,
             read_sensitive,
             catalog_merkle_root,
+            compiled_at_secs: now_secs,
+            next_transition_at_secs,
         })
     }
 

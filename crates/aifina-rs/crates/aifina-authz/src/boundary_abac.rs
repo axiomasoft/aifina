@@ -73,7 +73,8 @@ impl BoundaryFreePayloadValidator {
         }
     }
 
-    /// Checks URL query parameters for forbidden boundary keys.
+    /// Checks URL query parameters for forbidden boundary keys after strict percent-decoding
+    /// (preventing `%5F` / hex-encoded key bypasses and bracket/dot nested key bypasses).
     pub fn validate_query(raw_query: Option<&str>) -> Result<(), ProblemDetails> {
         let Some(q) = raw_query else {
             return Ok(());
@@ -82,15 +83,88 @@ impl BoundaryFreePayloadValidator {
             if pair.is_empty() {
                 continue;
             }
-            let key = pair.split('=').next().unwrap_or("");
-            if FORBIDDEN_BOUNDARY_KEYS.contains(&key) {
+            let raw_key = pair.split('=').next().unwrap_or("");
+            if Self::is_forbidden_query_key(raw_key) {
                 return Err(ProblemDetails::from_code(
                     "aifina.validation.boundary_arg_forbidden",
-                    format!("forbidden boundary query parameter `{key}`"),
+                    format!("forbidden boundary query parameter `{raw_key}`"),
+                ));
+            }
+            let decoded_key = percent_decode_query_component(raw_key)?;
+            if Self::is_forbidden_query_key(&decoded_key) {
+                return Err(ProblemDetails::from_code(
+                    "aifina.validation.boundary_arg_forbidden",
+                    format!("forbidden boundary query parameter `{decoded_key}`"),
                 ));
             }
         }
         Ok(())
+    }
+
+    fn is_forbidden_query_key(key: &str) -> bool {
+        let trimmed = key.trim();
+        if FORBIDDEN_BOUNDARY_KEYS.contains(&trimmed) {
+            return true;
+        }
+        trimmed
+            .split(['.', '[', ']'])
+            .filter(|seg| !seg.is_empty())
+            .any(|seg| FORBIDDEN_BOUNDARY_KEYS.contains(&seg))
+    }
+}
+
+fn percent_decode_query_component(raw: &str) -> Result<String, ProblemDetails> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                if i + 2 >= bytes.len() {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        format!("malformed percent-encoding in query key `{raw}`"),
+                    ));
+                }
+                let hi = hex_nibble(bytes[i + 1]).ok_or_else(|| {
+                    ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        format!("invalid percent-encoding hex in query key `{raw}`"),
+                    )
+                })?;
+                let lo = hex_nibble(bytes[i + 2]).ok_or_else(|| {
+                    ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        format!("invalid percent-encoding hex in query key `{raw}`"),
+                    )
+                })?;
+                out.push((hi << 4) | lo);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| {
+        ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            format!("non-UTF-8 percent-encoded query key `{raw}`"),
+        )
+    })
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 

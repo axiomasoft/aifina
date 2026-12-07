@@ -1,11 +1,14 @@
-//! `SemanticQuery` decorator enforcing P2.4 persona descriptors, decision traces,
-//! dual-leg `is_sensitive` FLS, `OverlaySandbox` parity, and fail-closed `AuditReadObligation` (`Δ1`).
+//! `SemanticQuery` decorator enforcing P2.4 persona descriptors, tenant-scoped decision traces,
+//! dual-leg `is_sensitive` FLS, `OverlaySandbox` parity, server-derived `AuditReadObligation` (`Δ1`),
+//! and authorized persistent `payroll.summary` aggregation.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use aifina_authz::{
-    BoundaryFreePayloadValidator, MandatorySecurityRewriter, QuerySecurityMode, ReadAuditEntry,
-    SensitivityLevel, execute_fail_closed_audited_read, requires_audit_read,
+    AbacContext, BoundaryFreePayloadValidator, MandatorySecurityRewriter, QuerySecurityMode,
+    ReadAuditEntry, SensitivityLevel, execute_fail_closed_audited_read, guard_mcp_payroll_sample,
+    requires_audit_read,
 };
 use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
@@ -17,8 +20,9 @@ use serde_json::{Value, json};
 
 use crate::authz_runtime::{AuthzRuntime, RuntimeAuditReadTx, compile_snapshot_locked};
 
-/// `SemanticQuery` decorator enforcing P2.4 persona descriptors, decision traces,
-/// dual-leg `is_sensitive` FLS, `OverlaySandbox` parity, and fail-closed `AuditReadObligation` (`Δ1`).
+/// `SemanticQuery` decorator enforcing P2.4 persona descriptors, tenant-scoped decision traces,
+/// dual-leg `is_sensitive` FLS, `OverlaySandbox` parity, `payroll.summary`, and fail-closed
+/// `AuditReadObligation` (`Δ1`).
 pub struct AuthzSemanticQuery {
     inner: Arc<dyn SemanticQuery>,
     authz: AuthzRuntime,
@@ -43,6 +47,25 @@ impl AuthzSemanticQuery {
     }
 }
 
+fn sensitivity_rank(level: SensitivityLevel) -> u8 {
+    match level {
+        SensitivityLevel::Public => 0,
+        SensitivityLevel::Internal => 1,
+        SensitivityLevel::Commercial => 2,
+        SensitivityLevel::SensitiveArticle => 3,
+        SensitivityLevel::PiiSubject => 4,
+        SensitivityLevel::ExecutivePayroll => 5,
+    }
+}
+
+fn max_sensitivity(a: SensitivityLevel, b: SensitivityLevel) -> SensitivityLevel {
+    if sensitivity_rank(a) >= sensitivity_rank(b) {
+        a
+    } else {
+        b
+    }
+}
+
 impl SemanticQuery for AuthzSemanticQuery {
     fn execute<'a>(
         &'a self,
@@ -56,10 +79,14 @@ impl SemanticQuery for AuthzSemanticQuery {
             match query.view_key.as_str() {
                 "personas.available" => self.query_available_personas(ctx, now_secs),
                 "personas.effective_abilities" => self.query_effective_abilities(ctx, now_secs),
-                "personas.approvals" => self.query_approvals(ctx),
-                "personas.decisions.explain" => self.query_decision_explain(&query),
+                "personas.approvals" => self.query_approvals(ctx, now_secs),
+                "personas.decisions.explain" => self.query_decision_explain(ctx, &query, now_secs),
                 "reports.fls_ledger" | "reports.export_stream" => {
                     self.execute_fls_or_export_query(ctx, &query, now_secs)
+                        .await
+                }
+                "payroll.summary" => {
+                    self.execute_payroll_summary_query(ctx, &query, now_secs)
                         .await
                 }
                 _ => self.inner.execute(ctx, query).await,
@@ -120,8 +147,9 @@ impl AuthzSemanticQuery {
         })
     }
 
-    fn query_approvals(&self, ctx: &TenantCtx) -> Result<QueryPage, ProblemDetails> {
+    fn query_approvals(&self, ctx: &TenantCtx, now_secs: i64) -> Result<QueryPage, ProblemDetails> {
         let data = self.authz.with_lock(|st| {
+            let _snap = compile_snapshot_locked(st, ctx, now_secs)?;
             let list = st.sod.approvals.list_for_org(&ctx.org_id);
             Ok(json!({ "approvals": list }))
         })?;
@@ -131,7 +159,12 @@ impl AuthzSemanticQuery {
         })
     }
 
-    fn query_decision_explain(&self, query: &QueryRequest) -> Result<QueryPage, ProblemDetails> {
+    fn query_decision_explain(
+        &self,
+        ctx: &TenantCtx,
+        query: &QueryRequest,
+        now_secs: i64,
+    ) -> Result<QueryPage, ProblemDetails> {
         let dref = query
             .filters
             .get("decisionRef")
@@ -142,13 +175,18 @@ impl AuthzSemanticQuery {
                     "missing `decisionRef`",
                 )
             })?;
+        // B8: Enforce strict tenant scoping — only look up `(ctx.org_id, dref)`.
         let trace = self.authz.with_lock(|st| {
-            st.decisions.get(dref).cloned().ok_or_else(|| {
-                ProblemDetails::from_code(
-                    "aifina.resource.not_found",
-                    format!("decisionRef `{dref}` not found"),
-                )
-            })
+            let _snap = compile_snapshot_locked(st, ctx, now_secs)?;
+            st.decisions
+                .get(&(ctx.org_id.as_str().to_owned(), dref.to_owned()))
+                .cloned()
+                .ok_or_else(|| {
+                    ProblemDetails::from_code(
+                        "aifina.resource.not_found",
+                        format!("decisionRef `{dref}` not found"),
+                    )
+                })
         })?;
         let jcs_str = canonicalize_jcs_string(&trace).map_err(|e| {
             ProblemDetails::from_code("aifina.infra.upstream_unavailable", e.to_string())
@@ -177,12 +215,20 @@ impl AuthzSemanticQuery {
             .get("drilldownSensitive")
             .and_then(Value::as_bool)
             == Some(true);
-        let req_sensitivity = match query.filters.get("sensitivity").and_then(Value::as_str) {
-            Some("pii_subject") => SensitivityLevel::PiiSubject,
-            Some("executive_payroll") => SensitivityLevel::ExecutivePayroll,
-            _ => SensitivityLevel::Commercial,
-        };
-        let channel = if is_export { "rest_export" } else { "web_ui" };
+        let drilldown_executive = query
+            .filters
+            .get("drilldownExecutive")
+            .and_then(Value::as_bool)
+            == Some(true);
+        let drilldown_resource_id = query
+            .filters
+            .get("executiveResourceId")
+            .and_then(Value::as_str);
+        let channel = query
+            .filters
+            .get("channel")
+            .and_then(Value::as_str)
+            .unwrap_or(if is_export { "rest_export" } else { "web_ui" });
         let res_type = query
             .filters
             .get("resourceType")
@@ -196,9 +242,14 @@ impl AuthzSemanticQuery {
 
         let (snap, fail_ins, fail_cmt) = self.authz.with_lock(|st| {
             let snap = compile_snapshot_locked(st, ctx, now_secs)?;
-            if drilldown_sensitive {
-                MandatorySecurityRewriter::guard_drill_down(&snap, true, false, None)
-                    .map_err(|e| e.to_problem_details())?;
+            if drilldown_sensitive || drilldown_executive {
+                MandatorySecurityRewriter::guard_drill_down(
+                    &snap,
+                    drilldown_sensitive || drilldown_executive,
+                    drilldown_executive,
+                    drilldown_resource_id,
+                )
+                .map_err(|e| e.to_problem_details())?;
             }
             Ok((
                 snap,
@@ -207,9 +258,19 @@ impl AuthzSemanticQuery {
             ))
         })?;
 
-        if let Some(router) = &self.router
-            && let Ok(route) = router.resolve(ctx.org_id.as_str()).await
-        {
+        let drill_floor = if drilldown_executive {
+            SensitivityLevel::ExecutivePayroll
+        } else if drilldown_sensitive {
+            SensitivityLevel::PiiSubject
+        } else {
+            SensitivityLevel::Commercial
+        };
+
+        if let Some(router) = &self.router {
+            let route = router
+                .resolve(ctx.org_id.as_str())
+                .await
+                .map_err(|e| e.to_problem_details())?;
             let mut tx_ctx = ctx.clone();
             tx_ctx.read_sensitive = snap.read_sensitive;
             let prologue = TenantPrologueCtx::from_verified_tenant_ctx(
@@ -232,14 +293,19 @@ impl AuthzSemanticQuery {
             .await
             .map_err(|e| e.to_problem_details())?;
 
-            if fail_ins {
-                return Err(ProblemDetails::from_code(
-                    "aifina.infra.upstream_unavailable",
-                    "injected authz_read_audit PG insert failure (Δ1)",
-                ));
-            }
-            let row_count = i64::try_from(fls.visible_lines.len()).unwrap_or(i64::MAX);
-            if requires_audit_read(snap.active_persona, req_sensitivity) {
+            // B6: Derive effective sensitivity strictly server-side from ACTUAL visible rows +
+            // drilldown classification (client request filters have ZERO control over audit).
+            let row_sens = MandatorySecurityRewriter::derive_ledger_sensitivity(&fls.visible_lines);
+            let effective_sensitivity = max_sensitivity(row_sens, drill_floor);
+
+            if requires_audit_read(snap.active_persona, effective_sensitivity) {
+                if fail_ins {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.infra.upstream_unavailable",
+                        "injected authz_read_audit PG insert failure (Δ1)",
+                    ));
+                }
+                let row_count = i64::try_from(fls.visible_lines.len()).unwrap_or(i64::MAX);
                 let aud_id = PrefixedUlid::generate("ara")
                     .map_err(|e| {
                         ProblemDetails::from_code(
@@ -256,20 +322,20 @@ impl AuthzSemanticQuery {
                     initiator_user_id: None,
                     resource_type: res_type.to_owned(),
                     resource_id: res_id.to_owned(),
-                    sensitivity: req_sensitivity,
-                    occurred_at_ms: now_secs * 1000,
+                    sensitivity: effective_sensitivity,
+                    occurred_at_ms: now_secs.saturating_mul(1000),
                     channel: channel.to_owned(),
                     row_count,
                 };
                 insert_authz_read_audit_in_tx(&mut tx, &entry)
                     .await
                     .map_err(|e| e.to_problem_details())?;
-            }
-            if fail_cmt {
-                return Err(ProblemDetails::from_code(
-                    "aifina.infra.upstream_unavailable",
-                    "injected authz_read_audit PG commit failure (Δ1)",
-                ));
+                if fail_cmt {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.infra.upstream_unavailable",
+                        "injected authz_read_audit PG commit failure (Δ1)",
+                    ));
+                }
             }
             tx.commit().await.map_err(|e| e.to_problem_details())?;
             return Ok(QueryPage {
@@ -298,6 +364,9 @@ impl AuthzSemanticQuery {
                 },
                 &lines,
             );
+            let row_sens =
+                MandatorySecurityRewriter::derive_ledger_sensitivity(&result.visible_lines);
+            let effective_sensitivity = max_sensitivity(row_sens, drill_floor);
             let tx = RuntimeAuditReadTx {
                 log: &mut st.read_audit_log,
                 staged: Vec::new(),
@@ -311,9 +380,9 @@ impl AuthzSemanticQuery {
                 None,
                 res_type,
                 res_id,
-                req_sensitivity,
+                effective_sensitivity,
                 channel,
-                now_secs * 1000,
+                now_secs.saturating_mul(1000),
                 |_| Ok((result, count)),
             )
         })?;
@@ -326,6 +395,151 @@ impl AuthzSemanticQuery {
                 "maskedSensitiveRows": fls.obligations.masked_sensitive_rows,
                 "isSandbox": is_sandbox,
             }),
+            next_cursor: None,
+        })
+    }
+
+    /// B7 + M4: Enforces `payroll.summary.read` PDP authorization, `k >= 3` disclosure guard,
+    /// persistent fiscal-year `StickyPayrollRouter`, and fail-closed `AuditRead` (`Δ1`, mandatory
+    /// for `external_auditor` and sensitive accesses).
+    async fn execute_payroll_summary_query(
+        &self,
+        ctx: &TenantCtx,
+        query: &QueryRequest,
+        now_secs: i64,
+    ) -> Result<QueryPage, ProblemDetails> {
+        let dir_filter = query
+            .filters
+            .get("directionId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let channel = query
+            .filters
+            .get("channel")
+            .and_then(Value::as_str)
+            .unwrap_or("web_ui")
+            .to_owned();
+
+        let abac = AbacContext {
+            resource_direction_id: dir_filter.clone(),
+            ..AbacContext::default()
+        };
+        let (_trace, denial) =
+            self.authz
+                .evaluate_and_record_trace(ctx, "payroll.summary.read", &abac, now_secs)?;
+        if let Some(prob) = denial {
+            return Err(prob);
+        }
+
+        let (snap, buckets, row_count, fail_ins, fail_cmt) = self.authz.with_lock(|st| {
+            let snap = compile_snapshot_locked(st, ctx, now_secs)?;
+            let rows = st
+                .payroll_rows
+                .get(ctx.org_id.as_str())
+                .cloned()
+                .unwrap_or_default();
+            let filtered: Vec<_> = rows
+                .into_iter()
+                .filter(|r| {
+                    dir_filter
+                        .as_deref()
+                        .is_none_or(|d| r.direction_id.as_deref() == Some(d))
+                })
+                .collect();
+            let people: BTreeSet<_> = filtered.iter().map(|r| r.person_id.clone()).collect();
+            guard_mcp_payroll_sample(people.len())?;
+            // M4: Reuse persistent fiscal-year `StickyPayrollRouter`!
+            let buckets = st.sticky_payroll_router.aggregate_summary(&filtered);
+            let count = i64::try_from(buckets.len()).unwrap_or(i64::MAX);
+            Ok((
+                snap,
+                buckets,
+                count,
+                st.inject_read_audit_insert_failure,
+                st.inject_read_audit_commit_failure,
+            ))
+        })?;
+
+        let summary_sens = SensitivityLevel::Commercial;
+        let res_id = dir_filter.as_deref().unwrap_or("org_payroll_summary");
+
+        if let Some(router) = &self.router {
+            if requires_audit_read(snap.active_persona, summary_sens) {
+                let route = router
+                    .resolve(ctx.org_id.as_str())
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+                let prologue = TenantPrologueCtx::from_verified_tenant_ctx(
+                    ctx,
+                    route.placement_epoch,
+                    aifina_store_pg::current_pg_sandbox_mode(),
+                )
+                .map_err(|e| e.to_problem_details())?;
+                let mut tx = TenantTx::begin(&route.rw_pool, TenantTxPrologue::write(prologue))
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+                if fail_ins {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.infra.upstream_unavailable",
+                        "injected authz_read_audit PG insert failure (Δ1)",
+                    ));
+                }
+                let aud_id = PrefixedUlid::generate("ara")
+                    .map_err(|e| {
+                        ProblemDetails::from_code(
+                            "aifina.infra.upstream_unavailable",
+                            e.to_string(),
+                        )
+                    })?
+                    .to_string();
+                let entry = ReadAuditEntry {
+                    id: aud_id,
+                    org_id: ctx.org_id.clone(),
+                    user_id: ctx.actor_id.to_string(),
+                    actor_kind: ctx.actor_kind,
+                    initiator_user_id: None,
+                    resource_type: "payroll_summary".to_owned(),
+                    resource_id: res_id.to_owned(),
+                    sensitivity: summary_sens,
+                    occurred_at_ms: now_secs.saturating_mul(1000),
+                    channel,
+                    row_count,
+                };
+                insert_authz_read_audit_in_tx(&mut tx, &entry)
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+                if fail_cmt {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.infra.upstream_unavailable",
+                        "injected authz_read_audit PG commit failure (Δ1)",
+                    ));
+                }
+                tx.commit().await.map_err(|e| e.to_problem_details())?;
+            }
+        } else {
+            self.authz.with_lock(|st| {
+                let tx = RuntimeAuditReadTx {
+                    log: &mut st.read_audit_log,
+                    staged: Vec::new(),
+                    fail_insert: st.inject_read_audit_insert_failure,
+                    fail_commit: st.inject_read_audit_commit_failure,
+                };
+                execute_fail_closed_audited_read(
+                    tx,
+                    &snap,
+                    None,
+                    "payroll_summary",
+                    res_id,
+                    summary_sens,
+                    &channel,
+                    now_secs.saturating_mul(1000),
+                    |_| Ok(((), row_count)),
+                )
+            })?;
+        }
+
+        Ok(QueryPage {
+            data: serde_json::to_value(&buckets).unwrap_or_else(|_| json!([])),
             next_cursor: None,
         })
     }

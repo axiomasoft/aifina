@@ -213,6 +213,19 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.cmd_receipt, public.sys_outbox
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.custody_blob
     TO axioma_app, aifina_runtime, aifina_worker;
 
+CREATE TABLE IF NOT EXISTS public.fin_journal_line_classification (
+    org_id                  TEXT COLLATE "C" NOT NULL,
+    entry_id                TEXT COLLATE "C" NOT NULL,
+    is_executive_secret     BOOLEAN          NOT NULL DEFAULT FALSE,
+    executive_resource_id   TEXT COLLATE "C",
+    PRIMARY KEY (org_id, entry_id)
+);
+
+CALL axioma.install_paired_force_rls('public', 'fin_journal_line_classification', 'org_id', NULL, NULL, FALSE, FALSE, FALSE);
+
+GRANT SELECT, INSERT, UPDATE ON TABLE public.fin_journal_line_classification
+    TO axioma_app, aifina_runtime, aifina_worker;
+
 DO $$
 BEGIN
     IF to_regclass('public.authz_read_audit') IS NOT NULL THEN

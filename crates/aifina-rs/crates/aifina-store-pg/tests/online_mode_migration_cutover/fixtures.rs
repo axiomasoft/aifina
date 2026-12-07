@@ -498,6 +498,22 @@ pub(crate) async fn start_live_http_multi(
     let mut bearers = Vec::with_capacity(sessions.len());
     for (ten_id, org_id, act_id) in sessions {
         let bearer = format!("tok_{}", org_id.as_str());
+        state
+            .authz
+            .grant_role(
+                aifina_authz::UserRoleAssignment {
+                    id: format!("asn_mig_{}", org_id.as_str()),
+                    org_id: org_id.clone(),
+                    user_id: act_id.to_string(),
+                    role_id: "builtin.chief_accountant".to_owned(),
+                    valid_from_secs: 0,
+                    valid_to_secs: None,
+                    granted_by: "usr_root".to_owned(),
+                    grant_reason: "cutover_e2e".to_owned(),
+                },
+                aifina_authz::SodGovernanceMode::SoloFasttrack,
+            )
+            .map_err(|e| e.to_string())?;
         state.register_bearer_session(
             bearer.clone(),
             BearerSession {
@@ -506,7 +522,7 @@ pub(crate) async fn start_live_http_multi(
                 actor_id: act_id,
                 actor_kind: ActorKind::Human,
                 session_id: SessionId::generate(),
-                active_role_id: "builtin.owner".to_owned(),
+                active_role_id: "chief_accountant".to_owned(),
                 policy_epoch: 1,
                 staff_epoch: 1,
                 visible_direction_ids: "*".to_owned(),

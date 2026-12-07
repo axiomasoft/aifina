@@ -384,6 +384,36 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
         shutdown.clone(),
     ));
 
+    let now_s = jiff::Timestamp::now().as_second();
+    for (org, uid, role_id, valid_to) in [
+        (&org_alpha, &act_alpha, "builtin.accountant", None),
+        (&org_alpha, &act_alpha, "builtin.chief_accountant", None),
+        (
+            &org_alpha,
+            &act_alpha,
+            "builtin.auditor",
+            Some(now_s + 30 * 86_400),
+        ),
+        (&org_beta, &act_beta, "builtin.chief_accountant", None),
+    ] {
+        api_state
+            .authz
+            .grant_role(
+                aifina_authz::UserRoleAssignment {
+                    id: format!("asn_prls_{uid}_{role_id}"),
+                    org_id: org.clone(),
+                    user_id: uid.to_string(),
+                    role_id: role_id.to_owned(),
+                    valid_from_secs: now_s - 60,
+                    valid_to_secs: valid_to,
+                    granted_by: "usr_root".to_owned(),
+                    grant_reason: "paired_rls_e2e".to_owned(),
+                },
+                aifina_authz::SodGovernanceMode::SoloFasttrack,
+            )
+            .map_err(|e| e.to_string())?;
+    }
+
     api_state.register_bearer_session(
         "tok_alpha_dir1_plain",
         BearerSession {
@@ -407,7 +437,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
             actor_id: act_beta.clone(),
             actor_kind: ActorKind::Human,
             session_id: SessionId::generate(),
-            active_role_id: "builtin.owner".to_owned(),
+            active_role_id: "chief_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
             visible_direction_ids: "*".to_owned(),
@@ -441,7 +471,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
             actor_id: act_alpha.clone(),
             actor_kind: ActorKind::Human,
             session_id: sandbox_session_id,
-            active_role_id: "builtin.owner".to_owned(),
+            active_role_id: "chief_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
             visible_direction_ids: "*".to_owned(),

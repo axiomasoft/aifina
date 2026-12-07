@@ -751,6 +751,33 @@ impl ApiState {
         state
     }
 
+    /// Constructs a standalone [`ApiState`] wrapping custom inner [`CommandBus`] and
+    /// [`SemanticQuery`] implementations with the P2.4 [`AuthzCommandBus`] and
+    /// [`AuthzSemanticQuery`] decorators.
+    #[must_use]
+    pub fn with_inner_cqrs(
+        config: ApiConfig,
+        command_bus: Arc<dyn CommandBus>,
+        semantic_query: Arc<dyn SemanticQuery>,
+        shutdown_token: CancellationToken,
+    ) -> Self {
+        let mut state = Self::new(config, shutdown_token);
+        let clock_fn = make_clock_fn(Arc::clone(&state.clock_override_secs));
+        state.command_bus = Arc::new(AuthzCommandBus::new(
+            command_bus,
+            state.authz.clone(),
+            None,
+            Arc::clone(&clock_fn),
+        ));
+        state.semantic_query = Arc::new(AuthzSemanticQuery::new(
+            semantic_query,
+            state.authz.clone(),
+            None,
+            clock_fn,
+        ));
+        state
+    }
+
     /// Registers an authenticated OAuth 2.1 Bearer token session.
     pub fn register_bearer_session(&self, token: impl Into<String>, session: BearerSession) {
         if let Ok(mut guard) = self.policy_epochs.lock() {
@@ -763,6 +790,12 @@ impl ApiState {
                 .entry(session.actor_id.to_string())
                 .or_insert(session.staff_epoch);
         }
+        let _ = self.authz.with_lock(|st| {
+            st.staff_epochs
+                .entry(session.actor_id.to_string())
+                .or_insert(session.staff_epoch);
+            Ok(())
+        });
         if let Ok(mut guard) = self.bearer_sessions.lock() {
             guard.insert(token.into(), session);
         }
