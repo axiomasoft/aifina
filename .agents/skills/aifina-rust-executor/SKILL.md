@@ -36,7 +36,7 @@ Before writing any new struct, helper, SQL wrapper, mapper, or test fixture, cli
 | "I'll run `cargo test --workspace` to be safe." | Forbidden on single cards — run scoped `tools/bin/card-gate.sh -p <touched_crates>` only. |
 
 ## Mandatory Pre-Handoff Verification Loop
-1. Run `tools/bin/card-gate.sh -p <touched_crates> [--max-added-loc <budget>]` (plus `flutter analyze && flutter test` ONLY if `apps/aifina-client` changed, or `npx tsc --noEmit && npm test` ONLY if `apps/aifina-web` changed).
+1. Run `tools/bin/card-gate.sh -p <touched_crates> [--max-added-loc <budget>]` (plus `flutter analyze --fatal-infos --fatal-warnings && flutter test` ONLY if `apps/aifina-client` changed, or `tsc --noEmit` ONLY if `apps/aifina-web` changed).
 2. If any new file exceeds `480 LOC`, clone check fails, or diff-scoped `aifina-ci lint` fails, fix and re-run until green.
 3. Update `architecture/generated/ast-facts.json` if public exports changed (`cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ctx -- build && ... verify-freshness`).
 4. Confirm `git status` has zero stray/temp files and all `§6` checklist items have passing evidence.
