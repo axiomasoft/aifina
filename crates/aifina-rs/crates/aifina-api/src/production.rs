@@ -7,10 +7,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use aifina_core::ProblemDetails;
-use aifina_licensing::{AxlicIssuerService, TrustedKeyRing};
+use aifina_licensing::{
+    AxlicIssuerService, HwTraitKind, TrustedKeyRing, parse_hw_traits_json, probe_local_hw_traits,
+};
 use aifina_org::pii_vault::Rkn179EntityDetails;
 use aifina_ports::{CommandBus, SemanticQuery};
 use aifina_store_pg::{
@@ -18,9 +19,10 @@ use aifina_store_pg::{
     PgCommandBus, PgEntitlementStore, PgLicensingConfig, PgSemanticQuery, PlacementRouter,
     PoolFactoryConfig, PoolProfile,
 };
+use aifina_store_sqlite::three_slot_keystore::FileExternalRetentionKeyring;
 use tokio_util::sync::CancellationToken;
 
-use crate::pii_vault_runtime::load_or_init_external_signing_key;
+use crate::pii_vault_runtime::{PiiVaultRuntime, load_or_init_external_signing_key};
 use crate::router::{ApiConfig, ApiState};
 
 /// Fail-closed PostgreSQL runtime configuration for production [`ApiState::new_production_pg`].
@@ -64,6 +66,8 @@ pub struct PgServerConfig {
     pub axlic_schema_path: Option<PathBuf>,
     /// Optional local instance ULID (`inst_...`) for `standalone_solo` / `onprem_enterprise`.
     pub local_instance_id: Option<String>,
+    /// Optional explicit local `3-of-5` hardware traits (defaults to real host probe when `None`).
+    pub local_hw_traits: Option<BTreeMap<HwTraitKind, String>>,
     /// Optional `.axlic` single-signer Ed25519 key path (issuer nodes ONLY; absent on verifier nodes).
     pub axlic_issuer_signing_key_path: Option<PathBuf>,
     /// Key ID matching `axlic_issuer_signing_key_path` (`axioma-lic-ed25519-YYYY-qN`).
@@ -142,6 +146,21 @@ impl PgServerConfig {
             }
         };
 
+        let local_hw_traits = if let Some(p) = opt_var("AIFINA_HW_TRAITS_PATH") {
+            let raw = std::fs::read_to_string(&p).map_err(|e| {
+                ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    format!("failed to read AIFINA_HW_TRAITS_PATH `{p}`: {e}"),
+                )
+                .with_status(503)
+            })?;
+            Some(parse_hw_traits_json(&raw)?)
+        } else if let Some(raw) = opt_var("AIFINA_HW_TRAITS_JSON") {
+            Some(parse_hw_traits_json(&raw)?)
+        } else {
+            None
+        };
+
         Ok(Self {
             cp_dsn,
             default_pod_id: opt_var("AIFINA_DP_POD_ID"),
@@ -164,6 +183,7 @@ impl PgServerConfig {
             axlic_verifying_keys_json,
             axlic_schema_path: opt_var("AIFINA_AXLIC_SCHEMA_PATH").map(PathBuf::from),
             local_instance_id: opt_var("AIFINA_INSTANCE_ID"),
+            local_hw_traits,
             axlic_issuer_signing_key_path: opt_var("AIFINA_AXLIC_ISSUER_SIGNING_KEY_PATH")
                 .map(PathBuf::from),
             axlic_issuer_key_id: opt_var("AIFINA_AXLIC_ISSUER_KEY_ID"),
@@ -350,6 +370,9 @@ impl ApiState {
             router.register_pod_migrator_pool(pod_id, mig_pool);
         }
 
+        let resolved_hw_traits = pg_config
+            .local_hw_traits
+            .unwrap_or_else(probe_local_hw_traits);
         let entitlement_store = Arc::new(PgEntitlementStore::try_new(
             Arc::clone(&router),
             Some(cp_pool.clone()),
@@ -357,30 +380,9 @@ impl ApiState {
                 verifying_keys: axlic_verifying_keys,
                 custom_schema_json,
                 local_instance_id: pg_config.local_instance_id,
-                local_hw_traits: None,
+                local_hw_traits: Some(resolved_hw_traits),
             },
         )?);
-
-        let admission = Arc::new(PerOrgTokenBucket::new());
-        let command_bus: Arc<dyn CommandBus> = Arc::new(
-            PgCommandBus::new_pre_admitted(Arc::clone(&router), Arc::clone(&admission))
-                .with_entitlement_store(Arc::clone(&entitlement_store)),
-        );
-        let semantic_query: Arc<dyn SemanticQuery> =
-            Arc::new(PgSemanticQuery::new(Arc::clone(&router)));
-
-        let mut state = Self::with_pg_components(
-            config,
-            router,
-            admission,
-            command_bus,
-            semantic_query,
-            shutdown_token,
-        );
-        state.worker_pool = worker_pool;
-        state.entitlement_store = Some(entitlement_store);
-        state.axlic_issuer = axlic_issuer;
-        state.production_fail_closed.store(true, Ordering::Release);
 
         let keyring_path = pg_config.pii_retention_keyring_path.ok_or_else(|| {
             ProblemDetails::from_code(
@@ -392,10 +394,42 @@ impl ApiState {
         let db_data_dir = pg_config
             .pii_db_data_dir
             .unwrap_or_else(|| PathBuf::from("/var/lib/postgresql"));
-        state
-            .pii_vault
-            .configure_persistent_keyring(keyring_path, &db_data_dir)
-            .map_err(|e| e.to_problem_details())?;
+        let persistent_kr =
+            FileExternalRetentionKeyring::open_outside_db_dir(keyring_path, &db_data_dir).map_err(
+                |e| {
+                    ProblemDetails::from_code(
+                        "aifina.infra.upstream_unavailable",
+                        format!("external keyring error: {e}"),
+                    )
+                    .with_status(503)
+                },
+            )?;
+        let pii_vault = Arc::new(PiiVaultRuntime::new_pg_routed_with_keyring(
+            Arc::clone(&router),
+            Arc::new(persistent_kr),
+        ));
+
+        let admission = Arc::new(PerOrgTokenBucket::new());
+        let command_bus: Arc<dyn CommandBus> = Arc::new(
+            PgCommandBus::new_pre_admitted(Arc::clone(&router), Arc::clone(&admission))
+                .with_entitlement_store(Arc::clone(&entitlement_store)),
+        );
+        let semantic_query: Arc<dyn SemanticQuery> =
+            Arc::new(PgSemanticQuery::new(Arc::clone(&router)));
+
+        let state = Self::assemble_pg_state(
+            config,
+            router,
+            admission,
+            command_bus,
+            semantic_query,
+            pii_vault,
+            worker_pool,
+            Some(entitlement_store),
+            axlic_issuer,
+            true,
+            shutdown_token,
+        );
 
         let operator_configured = pg_config.pii_operator.is_some();
         if let Some(op) = pg_config.pii_operator {

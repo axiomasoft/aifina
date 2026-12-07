@@ -2,7 +2,9 @@
 //! lic_state)` persistence, and crash-safe `ControLLM` AI credit ledger.
 
 pub mod credits;
+pub mod credits_types;
 pub mod diagnostics;
+pub mod period_lookup;
 pub mod state;
 pub mod state_apply;
 pub mod state_cp;
@@ -129,7 +131,7 @@ impl PgEntitlementStore {
         Timestamp::now().as_second()
     }
 
-    pub(crate) async fn port_ctx_for_org(
+    pub(crate) async fn read_only_port_ctx_for_org(
         &self,
         org_id: &OrgId,
     ) -> Result<TenantCtx, ProblemDetails> {
@@ -152,9 +154,9 @@ impl PgEntitlementStore {
             tenant_id,
             org_id: org_id.clone(),
             actor_id,
-            actor_kind: ActorKind::Human,
+            actor_kind: ActorKind::Service,
             session_id,
-            active_role_id: "builtin.instance_admin".to_owned(),
+            active_role_id: "sys.entitlement_reader".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
             correlation_id: CommandReceiptId::generate(),
@@ -256,22 +258,22 @@ impl EntitlementPort for PgEntitlementStore {
         org_id: &'a OrgId,
     ) -> BoxFuture<'a, Result<EntitlementEnvelope, ProblemDetails>> {
         Box::pin(async move {
-            let ctx = self.port_ctx_for_org(org_id).await?;
+            let ctx = self.read_only_port_ctx_for_org(org_id).await?;
             self.resolve_port_envelope_for_org(&ctx).await
         })
     }
 
     fn activate_offline_axlic<'a>(
         &'a self,
-        org_id: &'a OrgId,
-        axlic_payload: &'a str,
+        _org_id: &'a OrgId,
+        _axlic_payload: &'a str,
     ) -> BoxFuture<'a, Result<EntitlementEnvelope, ProblemDetails>> {
         Box::pin(async move {
-            let ctx = self.port_ctx_for_org(org_id).await?;
-            let (diag, _replayed) = self
-                .activate_axlic_for_ctx(&ctx, axlic_payload, Self::now_epoch_secs())
-                .await?;
-            diag.into_port_envelope(org_id.clone())
+            Err(ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "direct EntitlementPort::activate_offline_axlic without an authenticated Human actor and CommandBus authorization is forbidden; dispatch `lic.envelope.override` via CommandBus",
+            )
+            .with_status(403))
         })
     }
 
@@ -281,7 +283,7 @@ impl EntitlementPort for PgEntitlementStore {
         slot_key: &'a str,
     ) -> BoxFuture<'a, Result<bool, ProblemDetails>> {
         Box::pin(async move {
-            let ctx = self.port_ctx_for_org(org_id).await?;
+            let ctx = self.read_only_port_ctx_for_org(org_id).await?;
             let env = self.resolve_port_envelope_for_org(&ctx).await?;
             Ok(env.enabled_slots.contains(slot_key))
         })
@@ -294,7 +296,7 @@ impl EntitlementPort for PgEntitlementStore {
         delta: i64,
     ) -> BoxFuture<'a, Result<QuotaCheckVerdict, ProblemDetails>> {
         Box::pin(async move {
-            let ctx = self.port_ctx_for_org(org_id).await?;
+            let ctx = self.read_only_port_ctx_for_org(org_id).await?;
             self.check_quota_for_org(&ctx, quota_key, delta).await
         })
     }

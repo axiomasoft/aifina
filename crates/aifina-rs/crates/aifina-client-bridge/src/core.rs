@@ -573,12 +573,42 @@ fn load_sqlite_entitlement_store(
     let ring =
         aifina_licensing::TrustedKeyRing::from_json_str(&keys_json).map_err(problem_from_core)?;
     let local_instance_id = std::env::var("AIFINA_INSTANCE_ID").ok();
+    let hw_path = app_data_dir.join("hw-traits.json");
+    let local_hw_traits = if hw_path.exists() {
+        let raw = std::fs::read_to_string(&hw_path).map_err(|e| {
+            ProblemDetailsDto::from_parts(
+                503,
+                "urn:aifina:problem:infra:upstream_unavailable",
+                "aifina.infra.upstream_unavailable",
+                "Hardware Traits Read Failed",
+                format!("failed to read {}: {e}", hw_path.display()),
+                None,
+            )
+        })?;
+        aifina_licensing::parse_hw_traits_json(&raw).map_err(problem_from_core)?
+    } else if let Ok(p) = std::env::var("AIFINA_HW_TRAITS_PATH") {
+        let raw = std::fs::read_to_string(&p).map_err(|e| {
+            ProblemDetailsDto::from_parts(
+                503,
+                "urn:aifina:problem:infra:upstream_unavailable",
+                "aifina.infra.upstream_unavailable",
+                "Hardware Traits Read Failed",
+                format!("failed to read `{p}`: {e}"),
+                None,
+            )
+        })?;
+        aifina_licensing::parse_hw_traits_json(&raw).map_err(problem_from_core)?
+    } else if let Ok(raw) = std::env::var("AIFINA_HW_TRAITS_JSON") {
+        aifina_licensing::parse_hw_traits_json(&raw).map_err(problem_from_core)?
+    } else {
+        aifina_licensing::probe_local_hw_traits()
+    };
     let store = aifina_store_sqlite::licensing::SqliteEntitlementStore::try_new(
         aifina_store_sqlite::licensing::SqliteLicensingConfig {
             verifying_keys: ring,
             custom_schema_json: None,
             local_instance_id,
-            local_hw_traits: None,
+            local_hw_traits: Some(local_hw_traits),
         },
     )
     .map_err(problem_from_core)?;
@@ -612,17 +642,6 @@ fn extract_axlic_raw_json(payload: &serde_json::Value) -> Result<String, Problem
         "aifina.validation.invalid_payload",
         "missing `envelope` or `rawAxlicJson` for lic.envelope.override",
     ))
-}
-
-fn extract_period_hint_sqlite(payload: &serde_json::Value) -> Option<String> {
-    for key in ["periodYm", "targetPeriodYm", "docPeriod", "period"] {
-        if let Some(s) = payload.get(key).and_then(|v| v.as_str())
-            && aifina_licensing::parse_period_ym(s).is_ok()
-        {
-            return Some(s.trim().to_owned());
-        }
-    }
-    None
 }
 
 impl CommandBus for SqliteLocalCommandBus {
@@ -872,20 +891,92 @@ impl CommandBus for SqliteLocalCommandBus {
                         return Err(p);
                     }
                 };
-                let conn_res = tx.conn().map_err(|e| {
-                    ProblemDetails::from_code("aifina.infra.sqlite_write_failed", e.to_string())
-                        .with_status(500)
-                });
-                let conn = match conn_res {
-                    Ok(c) => c,
-                    Err(p) => {
-                        drop(tx);
-                        return Err(p);
+                let act_res = {
+                    let conn_res = tx.conn().map_err(|e| {
+                        ProblemDetails::from_code("aifina.infra.sqlite_write_failed", e.to_string())
+                            .with_status(500)
+                    });
+                    match conn_res {
+                        Ok(conn) => store.activate_axlic_on_conn(conn, ctx, &raw_json, now_secs),
+                        Err(p) => Err(
+                            aifina_store_sqlite::licensing::state::SqliteActivateReject::Problem(p),
+                        ),
                     }
                 };
-                if let Err(p) = store.activate_axlic_on_conn(conn, ctx, &raw_json, now_secs) {
+                if let Err(rej) = act_res {
                     drop(tx);
-                    return Err(p);
+                    match rej {
+                        aifina_store_sqlite::licensing::state::SqliteActivateReject::Tamper {
+                            scope_key,
+                            hwm,
+                            reason,
+                            problem,
+                        } => {
+                            let tx_t = self.host.begin_immediate_write().await.map_err(|e| {
+                                ProblemDetails::from_code(
+                                    "aifina.infra.sqlite_write_failed",
+                                    format!("failed to commit protective tamper state: {e}"),
+                                )
+                                .with_status(500)
+                            })?;
+                            {
+                                let c = tx_t.conn().map_err(|e| {
+                                    ProblemDetails::from_code(
+                                        "aifina.infra.sqlite_write_failed",
+                                        e.to_string(),
+                                    )
+                                    .with_status(500)
+                                })?;
+                                aifina_store_sqlite::licensing::SqliteEntitlementStore::persist_tamper_on_conn(
+                                    c, &scope_key, hwm, &reason, now_secs,
+                                )?;
+                            }
+                            tx_t.commit().map_err(|e| {
+                                ProblemDetails::from_code(
+                                    "aifina.infra.sqlite_write_failed",
+                                    format!("failed to commit protective tamper tx: {e}"),
+                                )
+                                .with_status(500)
+                            })?;
+                            return Err(problem);
+                        }
+                        aifina_store_sqlite::licensing::state::SqliteActivateReject::ConflictQuarantine {
+                            scope_key,
+                            reason,
+                            problem,
+                        } => {
+                            let tx_q = self.host.begin_immediate_write().await.map_err(|e| {
+                                ProblemDetails::from_code(
+                                    "aifina.infra.sqlite_write_failed",
+                                    format!("failed to commit conflict quarantine state: {e}"),
+                                )
+                                .with_status(500)
+                            })?;
+                            {
+                                let c = tx_q.conn().map_err(|e| {
+                                    ProblemDetails::from_code(
+                                        "aifina.infra.sqlite_write_failed",
+                                        e.to_string(),
+                                    )
+                                    .with_status(500)
+                                })?;
+                                aifina_store_sqlite::licensing::SqliteEntitlementStore::persist_conflict_quarantine_on_conn(
+                                    c, &scope_key, &reason, now_secs,
+                                )?;
+                            }
+                            tx_q.commit().map_err(|e| {
+                                ProblemDetails::from_code(
+                                    "aifina.infra.sqlite_write_failed",
+                                    format!("failed to commit conflict quarantine tx: {e}"),
+                                )
+                                .with_status(500)
+                            })?;
+                            return Err(problem);
+                        }
+                        aifina_store_sqlite::licensing::state::SqliteActivateReject::Problem(p) => {
+                            return Err(p);
+                        }
+                    }
                 }
             } else if !matches!(
                 op_class,
@@ -901,7 +992,6 @@ impl CommandBus for SqliteLocalCommandBus {
                     )
                     .with_status(503));
                 };
-                let period_hint = extract_period_hint_sqlite(user_payload);
                 let lic_check = {
                     let conn_res = tx.conn().map_err(|e| {
                         ProblemDetails::from_code("aifina.infra.sqlite_write_failed", e.to_string())
@@ -912,7 +1002,7 @@ impl CommandBus for SqliteLocalCommandBus {
                             conn,
                             &org_id_str,
                             &cmd.command_key,
-                            period_hint.as_deref(),
+                            user_payload,
                             now_secs,
                         ),
                         Err(p) => Err(

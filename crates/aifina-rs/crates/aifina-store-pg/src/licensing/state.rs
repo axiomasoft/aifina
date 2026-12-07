@@ -12,6 +12,9 @@ use sqlx::PgPool;
 
 use super::PgEntitlementStore;
 use super::diagnostics::{PgEntitlementDiagnostics, unverified_diag};
+use super::period_lookup::{
+    AuthoritativePeriodTarget, has_open_close_run_for_target, resolve_authoritative_period_in_tx,
+};
 use super::state_cp::record_cp_tamper;
 use crate::pool_factory::PgStoreError;
 use crate::tenant_tx::{TenantPrologueCtx, TenantTx, TenantTxPrologue, map_sqlx_error};
@@ -95,11 +98,13 @@ impl PgEntitlementStore {
     }
 
     /// Enforces HTTP Barrier 7 operation admission before running handlers.
+    /// Resolves any statutory accounting period strictly from authoritative DB state.
     pub async fn enforce_http_admission(
         &self,
         ctx: &TenantCtx,
         method: &str,
         path: &str,
+        body: &serde_json::Value,
     ) -> Result<(), ProblemDetails> {
         let op = classify_http_operation(method, path);
         if matches!(
@@ -111,6 +116,7 @@ impl PgEntitlementStore {
             return Ok(());
         }
         let now_secs = Self::now_epoch_secs();
+        let target = AuthoritativePeriodTarget::from_http(path, body);
         let route = self
             .router
             .resolve(ctx.org_id.as_str())
@@ -123,7 +129,7 @@ impl PgEntitlementStore {
             .await
             .map_err(|e| e.to_problem_details())?;
         let eval_out = self
-            .check_operation_in_tx(&mut tx, ctx.org_id.as_str(), op, None, now_secs)
+            .check_operation_in_tx(&mut tx, ctx.org_id.as_str(), op, &target, now_secs)
             .await;
         let _ = tx.rollback().await;
 
@@ -180,15 +186,9 @@ impl PgEntitlementStore {
         ) {
             return Ok(());
         }
-        let target_period = extract_period_hint_from_payload(payload);
+        let target = AuthoritativePeriodTarget::from_command_payload(payload);
         match self
-            .check_operation_in_tx(
-                tx,
-                ctx.org_id.as_str(),
-                op,
-                target_period.as_deref(),
-                now_secs,
-            )
+            .check_operation_in_tx(tx, ctx.org_id.as_str(), op, &target, now_secs)
             .await
         {
             Ok(Some((scope, next_hwm, state))) => {
@@ -358,7 +358,7 @@ impl PgEntitlementStore {
         tx: &mut TenantTx<'_>,
         org_id: &str,
         op: OperationLicenseClass,
-        target_period_ym: Option<&str>,
+        target: &AuthoritativePeriodTarget,
         now_secs: i64,
     ) -> Result<Option<(LoadedScopeState, i64, PlaneAState)>, TamperOrProblem> {
         let Some(loaded) = self.load_scope_in_tx(tx, org_id).await? else {
@@ -389,13 +389,21 @@ impl PgEntitlementStore {
         };
 
         let p = &verified.envelope.payload;
-        let has_open_close_run: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM public.lic_close_run_admission WHERE org_id = $1 AND status = 'OPEN')",
-        )
-        .bind(org_id)
-        .fetch_one(tx.conn())
-        .await
-        .map_err(|e| TamperOrProblem::Problem(map_sqlx_error(e, org_id).to_problem_details()))?;
+        let (target_period_ym, has_open_close_run) = if matches!(
+            op,
+            OperationLicenseClass::StatutoryCompletion { .. }
+                | OperationLicenseClass::InstalledPackTaxCalculation
+        ) {
+            let resolved = resolve_authoritative_period_in_tx(tx, org_id, target)
+                .await
+                .map_err(TamperOrProblem::Problem)?;
+            let has_open = has_open_close_run_for_target(tx, org_id, target, resolved.as_deref())
+                .await
+                .map_err(TamperOrProblem::Problem)?;
+            (resolved, has_open)
+        } else {
+            (None, false)
+        };
 
         let eval = EntitlementStateMachine::evaluate_state(&EntitlementEvaluationInput {
             payload: p,
@@ -429,7 +437,7 @@ impl PgEntitlementStore {
         EntitlementStateMachine::check_operation_admission(
             &eval,
             op,
-            target_period_ym,
+            target_period_ym.as_deref(),
             has_open_close_run,
             None,
             1,
@@ -457,15 +465,4 @@ fn clock_input(
         monotonic_timer_sample: None,
         persisted_tamper_detected: loaded.tamper_detected,
     }
-}
-
-fn extract_period_hint_from_payload(payload: &serde_json::Value) -> Option<String> {
-    for key in ["periodYm", "targetPeriodYm", "docPeriod", "period"] {
-        if let Some(s) = payload.get(key).and_then(|v| v.as_str())
-            && aifina_licensing::parse_period_ym(s).is_ok()
-        {
-            return Some(s.trim().to_owned());
-        }
-    }
-    None
 }

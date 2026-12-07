@@ -569,20 +569,32 @@ impl ApiState {
         Ok(orgs.len())
     }
 
-    /// Constructs an [`ApiState`] wired with explicit [`PlacementRouter`],
-    /// [`PerOrgTokenBucket`], [`CommandBus`], and [`SemanticQuery`] components.
+    /// Directly constructs a PostgreSQL-backed [`ApiState`] without EVER calling `Self::new` or
+    /// instantiating in-memory `CommandBus`, `SemanticQuery`, `FileCustodyPort`, or SQLite PII Vault.
+    #[allow(clippy::too_many_arguments)]
     #[must_use]
-    pub fn with_pg_components(
+    pub(crate) fn assemble_pg_state(
         config: ApiConfig,
         placement_router: Arc<PlacementRouter>,
         admission_control: Arc<PerOrgTokenBucket>,
         command_bus: Arc<dyn CommandBus>,
         semantic_query: Arc<dyn SemanticQuery>,
+        pii_vault: Arc<PiiVaultRuntime>,
+        worker_pool: Option<WorkerPool>,
+        entitlement_store: Option<Arc<PgEntitlementStore>>,
+        axlic_issuer: Option<Arc<aifina_licensing::AxlicIssuerService>>,
+        production_fail_closed: bool,
         shutdown_token: CancellationToken,
     ) -> Self {
-        let mut state = Self::new(config, shutdown_token);
-        let enforced_flag = Arc::clone(&state.authority_enforcement_enabled);
-        let verified_set = Arc::clone(&state.boot_verified_orgs);
+        let ws_hub = Arc::new(WsIntentHub::new(config.ws_ring_capacity, shutdown_token));
+        let authz = AuthzRuntime::default();
+        let clock_override = Arc::new(AtomicI64::new(-1));
+        let clock_fn = make_clock_fn(Arc::clone(&clock_override));
+        let authority_enforcement_enabled = Arc::new(AtomicBool::new(false));
+        let boot_verified_orgs: Arc<Mutex<HashSet<(String, String, i64)>>> =
+            Arc::new(Mutex::new(HashSet::new()));
+        let enforced_flag = Arc::clone(&authority_enforcement_enabled);
+        let verified_set = Arc::clone(&boot_verified_orgs);
         placement_router.set_boot_verified_predicate(Arc::new(move |org, pod, epoch| {
             if !enforced_flag.load(Ordering::Acquire) {
                 return true;
@@ -592,32 +604,110 @@ impl ApiState {
                 .ok()
                 .is_some_and(|g| g.contains(&(org.to_owned(), pod.to_owned(), epoch)))
         }));
-        state.custody = Arc::new(PgFileCustody::new(
+        let custody: Arc<dyn FileCustodyPort> = Arc::new(PgFileCustody::new(
             Arc::clone(&placement_router),
             Arc::clone(&admission_control),
         ));
-        // Blocker 1 root invariant: PG servers NEVER retain the in-memory SQLite PII Vault!
-        state
-            .pii_vault
-            .configure_pg_routed(Arc::clone(&placement_router));
         let router_opt = Some(Arc::clone(&placement_router));
-        let clock_fn = make_clock_fn(Arc::clone(&state.clock_override_secs));
         let authz_bus: Arc<dyn CommandBus> = Arc::new(AuthzCommandBus::new(
             command_bus,
-            state.authz.clone(),
+            authz.clone(),
             router_opt.clone(),
             Arc::clone(&clock_fn),
         ));
-        state.command_bus = Arc::new(PiiLedgerSanitizerMiddleware::new(authz_bus));
-        state.semantic_query = Arc::new(AuthzSemanticQuery::new(
+        let wrapped_bus: Arc<dyn CommandBus> =
+            Arc::new(PiiLedgerSanitizerMiddleware::new(authz_bus));
+        let wrapped_query: Arc<dyn SemanticQuery> = Arc::new(AuthzSemanticQuery::new(
             semantic_query,
-            state.authz.clone(),
+            authz.clone(),
             router_opt,
             clock_fn,
         ));
-        state.placement_router = Some(placement_router);
-        state.admission_control = admission_control;
-        state
+        Self {
+            config,
+            ready: AtomicBool::new(true),
+            active_tx_count: AtomicU64::new(0),
+            kill_switch: ArcSwap::from_pointee(KillSwitchSnapshot::default()),
+            authz,
+            pii_vault,
+            idempotency: IdempotencyCoordinator::new(),
+            ws_hub,
+            jti_replay_store: JtiReplayStore::default(),
+            sibling_verifying_keys: HashMap::new(),
+            wire_verifying_keys: HashMap::new(),
+            default_tenant_id: TenantId::from_parts(1_700_000_000_000, 0, 1),
+            default_org_id: OrgId::from_parts(1_700_000_000_000, 0, 1),
+            command_bus: wrapped_bus,
+            semantic_query: wrapped_query,
+            custody,
+            placement_router: Some(placement_router),
+            worker_pool,
+            admission_control,
+            entitlement_store,
+            axlic_issuer,
+            production_fail_closed: AtomicBool::new(production_fail_closed),
+            bearer_sessions: Mutex::new(HashMap::new()),
+            partner_session_bindings: Mutex::new(HashMap::new()),
+            human_actor_proofs: Mutex::new(HashMap::new()),
+            entitlement_modes: Mutex::new(HashMap::new()),
+            policy_epochs: Mutex::new(HashMap::new()),
+            staff_epochs: Mutex::new(HashMap::new()),
+            partner_grants: Mutex::new(HashMap::new()),
+            sandbox_sessions: Mutex::new(HashMap::new()),
+            session_hygiene: SessionHygieneTracker::default(),
+            tax_hygiene_advisories: Mutex::new(Vec::new()),
+            clock_override_secs: clock_override,
+            committed_business_writes: AtomicU64::new(0),
+            simulated_handler_delay_ms: AtomicU64::new(0),
+            pg_tx_slow_hold: Mutex::new(None),
+            active_slow_org_pg_tx: AtomicUsize::new(0),
+            peak_slow_org_pg_tx: AtomicUsize::new(0),
+            cas_store: Arc::new(
+                ResumableCasStore::new(
+                    std::env::temp_dir().join(format!("aifina-cas-{}", std::process::id())),
+                )
+                .unwrap_or_else(|_| {
+                    ResumableCasStore::new("/tmp/aifina-cas-fallback")
+                        .unwrap_or_else(|_e| std::process::abort())
+                }),
+            ),
+            authority_enforcement_enabled,
+            boot_verified_orgs,
+            authority_fenced_orgs: Mutex::new(HashMap::new()),
+            authority_anchor: Mutex::new(None),
+            authority_dr_deps: Mutex::new(None),
+            authority_trusted_keys: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Constructs an [`ApiState`] wired with explicit [`PlacementRouter`],
+    /// [`PerOrgTokenBucket`], [`CommandBus`], and [`SemanticQuery`] components
+    /// without invoking `Self::new` or constructing any in-memory adapters.
+    #[must_use]
+    pub fn with_pg_components(
+        config: ApiConfig,
+        placement_router: Arc<PlacementRouter>,
+        admission_control: Arc<PerOrgTokenBucket>,
+        command_bus: Arc<dyn CommandBus>,
+        semantic_query: Arc<dyn SemanticQuery>,
+        shutdown_token: CancellationToken,
+    ) -> Self {
+        let pii_vault = Arc::new(PiiVaultRuntime::new_pg_routed(Arc::clone(
+            &placement_router,
+        )));
+        Self::assemble_pg_state(
+            config,
+            placement_router,
+            admission_control,
+            command_bus,
+            semantic_query,
+            pii_vault,
+            None,
+            None,
+            None,
+            false,
+            shutdown_token,
+        )
     }
 
     /// Constructs a standalone [`ApiState`] wrapping custom inner [`CommandBus`] and
@@ -1270,8 +1360,18 @@ async fn handle_post_manual_memo(
 async fn handle_red_storno(
     State(state): State<Arc<ApiState>>,
     AxumPath(entry_id): AxumPath<String>,
-    Extension(pctx): Extension<PipelineRequestContext>,
+    Extension(mut pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
+    // Bind authoritative URL `{entryId}` into the command payload so Barrier 9 TX2 licensing
+    // resolves the target entry's `posting_period` from `public.fin_journal_entry`.
+    match &mut pctx.parsed_body {
+        Value::Object(map) => {
+            map.insert("entryId".to_owned(), Value::String(entry_id.clone()));
+        }
+        _ => {
+            pctx.parsed_body = json!({ "entryId": entry_id });
+        }
+    }
     dispatch_idempotent_command(
         state,
         pctx,

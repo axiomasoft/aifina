@@ -4,10 +4,48 @@
 use std::sync::Arc;
 
 use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
-use aifina_licensing::{CreditReserveRequest, CreditSettleRequest};
+use aifina_licensing::{CreditReserveRequest, CreditSettleRequest, Tx1LeaseBinding};
 use aifina_store_pg::licensing::PgEntitlementStore;
 use aifina_store_pg::licensing::state_apply::sync_account_org_quotas_cp_and_pod;
+use aifina_store_pg::{IdempotentClaimOutcome, PerOrgTokenBucket, PlacementRouter};
 use serde_json::json;
+
+async fn claim_tx1_lease(
+    router: &PlacementRouter,
+    adm: &PerOrgTokenBucket,
+    ctx: &TenantCtx,
+    ikey: &str,
+    ttl: i64,
+) -> Result<Tx1LeaseBinding, String> {
+    let outcome = router
+        .claim_idempotency_lease_tx1(
+            ctx,
+            adm,
+            false,
+            "POST /api/v1/ai/agent/reserve",
+            ikey,
+            &"a".repeat(64),
+            now_utc_secs(),
+            ttl,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    match outcome {
+        IdempotentClaimOutcome::ClaimedFresh {
+            cmd_receipt_id,
+            lease_token,
+        }
+        | IdempotentClaimOutcome::StolenExpired {
+            cmd_receipt_id,
+            lease_token,
+        } => Ok(Tx1LeaseBinding {
+            cmd_receipt_id,
+            lease_token,
+            deadline_epoch_secs: None,
+        }),
+        other => Err(format!("unexpected TX1 claim outcome: {other:?}")),
+    }
+}
 
 use super::fixtures::{P26PgHarness, build_signed_axlic, http_call, now_utc_secs};
 use hyper::{Method, StatusCode};
@@ -59,10 +97,27 @@ async fn controllm_concurrent_credit_race_expire_release_and_max_orgs_quota() ->
         read_sensitive: false,
     };
 
-    // 2. Concurrent last-credit race: 8 parallel tasks each try RESERVE(300) against 500 limit.
-    // Strictly 1 must succeed; 7 must receive 402 with `ai_credits_exhausted`.
-    let mut handles = Vec::with_capacity(8);
+    // 2. Concurrent last-credit race: 8 parallel tasks each obtain a durable TX1 lease and try
+    // RESERVE(300) against 500 limit. Strictly 1 must succeed; 7 must receive 402 `ai_credits_exhausted`.
+    let router1 = state1
+        .placement_router
+        .as_ref()
+        .ok_or("missing placement_router")?;
+    let mut tx1_bindings = Vec::with_capacity(8);
     for i in 0..8usize {
+        tx1_bindings.push(
+            claim_tx1_lease(
+                router1,
+                &state1.admission_control,
+                &ctx,
+                &format!("idem_p26_race_tx1_0000{i}"),
+                300,
+            )
+            .await?,
+        );
+    }
+    let mut handles = Vec::with_capacity(8);
+    for (i, tx1_b) in tx1_bindings.into_iter().enumerate() {
         let s = Arc::clone(&store1);
         let c = ctx.clone();
         handles.push(tokio::spawn(async move {
@@ -77,7 +132,7 @@ async fn controllm_concurrent_credit_race_expire_release_and_max_orgs_quota() ->
                     request_fingerprint: format!("fp_{i}"),
                     max_estimated_minor: 300,
                     requested_ttl_secs: 300,
-                    tx1_binding: Some((format!("cmd_01J0000000000000000000000{i}"), 1_900_000_000)),
+                    tx1_binding: Some(tx1_b),
                 },
             )
             .await
@@ -144,6 +199,14 @@ async fn controllm_concurrent_credit_race_expire_release_and_max_orgs_quota() ->
     assert_eq!(settle_ok.ledger.spent_minor, 120);
 
     // 4. Reserve 200 for step_exp, backdate lease_expires_at in DB, restart server & run EXPIRE_RELEASE!
+    let exp_tx1 = claim_tx1_lease(
+        router1,
+        &state1.admission_control,
+        &ctx,
+        "idem_p26_exp_tx1_000001",
+        300,
+    )
+    .await?;
     let exp_res = store1
         .reserve_ai_credits(
             &ctx,
@@ -156,7 +219,7 @@ async fn controllm_concurrent_credit_race_expire_release_and_max_orgs_quota() ->
                 request_fingerprint: "fp_exp".to_owned(),
                 max_estimated_minor: 200,
                 requested_ttl_secs: 300,
-                tx1_binding: None,
+                tx1_binding: Some(exp_tx1),
             },
         )
         .await

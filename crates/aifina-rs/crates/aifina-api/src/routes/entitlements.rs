@@ -58,7 +58,7 @@ async fn handle_activate_axlic(
     if pctx.tenant_ctx.actor_kind != ActorKind::Human {
         return jcs_problem_response(
             &ProblemDetails::from_code(
-                "aifina.authz.ai_forbidden",
+                "aifina.auth.ai_execution_forbidden",
                 "AI/service actors cannot activate or override .axlic license envelopes",
             )
             .with_status(403),

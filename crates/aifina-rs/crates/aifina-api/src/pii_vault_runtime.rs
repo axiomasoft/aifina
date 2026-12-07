@@ -288,6 +288,35 @@ impl PiiVaultRuntime {
         }
     }
 
+    /// Initializes a PostgreSQL-routed [`PiiVaultRuntime`] with an explicit external retention
+    /// keyring adapter (ZERO in-memory SQLite DB and ZERO in-memory keyring constructed).
+    #[must_use]
+    pub fn new_pg_routed_with_keyring(
+        router: Arc<PlacementRouter>,
+        keyring: Arc<dyn ExternalRetentionKeyringPort>,
+    ) -> Self {
+        Self {
+            store: Mutex::new(ServerPiiVaultStore::PgRouted(router)),
+            keyring: Mutex::new(keyring),
+            renderer: Arc::new(TypstDocumentRenderAdapter::new()),
+            operator: Mutex::new(None),
+            processor: Mutex::new(None),
+            signer_mode: Mutex::new(
+                Rkn179SignerEvidenceMode::ControlledSignedOriginalWithCommissionNames,
+            ),
+            registered_signers: Mutex::new(HashMap::new()),
+            worm_history: Arc::new(Mutex::new(None)),
+            retention_mandates: Mutex::new(HashMap::new()),
+            retention_mandates_path: Mutex::new(None),
+        }
+    }
+
+    /// Initializes a PostgreSQL-routed [`PiiVaultRuntime`] without creating an in-memory SQLite DB.
+    #[must_use]
+    pub fn new_pg_routed(router: Arc<PlacementRouter>) -> Self {
+        Self::new_pg_routed_with_keyring(router, Arc::new(InMemoryExternalRetentionKeyring::new()))
+    }
+
     /// Switches the runtime store to a static PostgreSQL 19 `FORCE RLS` store (`aifina_runtime`).
     pub fn configure_pg_store(&self, pg: Arc<PgPiiVaultStore>) {
         if let Ok(mut g) = self.store.lock() {

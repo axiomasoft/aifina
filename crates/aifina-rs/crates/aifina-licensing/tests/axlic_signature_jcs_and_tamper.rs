@@ -281,3 +281,41 @@ fn axlic_issuer_service_verifies_tariffler_snapshot_and_signs_jcs() -> Result<()
 
     Ok(())
 }
+
+#[test]
+fn tariffler_policy_epoch_monotonicity_and_local_hw_probe_roundtrip() -> Result<(), String> {
+    // Major 1: policy epoch must be monotonically non-decreasing across advancing envelopeSeq.
+    aifina_licensing::evaluate_tariffler_policy_epoch(12, 12).map_err(|e| e.to_string())?;
+    aifina_licensing::evaluate_tariffler_policy_epoch(12, 13).map_err(|e| e.to_string())?;
+    let rb = aifina_licensing::evaluate_tariffler_policy_epoch(12, 11)
+        .err()
+        .ok_or_else(|| "decreasing tarifflerPolicyEpoch must fail 409".to_owned())?;
+    assert_eq!(rb.status, 409);
+    assert_eq!(rb.code, "aifina.license.stale_policy_epoch");
+
+    // Major 2: real host hardware probe must populate canonical traits and satisfy 3-of-5 quorum.
+    let probed = aifina_licensing::probe_local_hw_traits();
+    assert!(
+        probed.len() >= 3,
+        "host hardware probe must read at least 3 canonical traits, got {:?}",
+        probed.keys().collect::<Vec<_>>()
+    );
+    if probed.len() == 5 {
+        let salt = "00112233445566778899aabbccddeeff";
+        let binding = aifina_licensing::build_hw_binding_from_traits(salt, &probed)
+            .map_err(|e| e.to_string())?;
+        let verdict = aifina_licensing::verify_hw_quorum(&binding, "inst_probe_1", 1, &probed)
+            .map_err(|e| e.to_string())?;
+        assert!(
+            matches!(
+                verdict,
+                aifina_licensing::HwQuorumVerdict::Valid {
+                    matched_count: 5,
+                    ..
+                }
+            ),
+            "unchanged host traits must match 5/5: {verdict:?}"
+        );
+    }
+    Ok(())
+}

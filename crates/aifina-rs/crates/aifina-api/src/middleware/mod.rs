@@ -749,7 +749,7 @@ async fn execute_barriers_2_to_9(
 
         if let Some(ref lic_store) = state.entitlement_store {
             if let Err(prob) = lic_store
-                .enforce_http_admission(&tenant_ctx, method.as_str(), &path)
+                .enforce_http_admission(&tenant_ctx, method.as_str(), &path, &parsed_body)
                 .await
             {
                 return jcs_problem_response(

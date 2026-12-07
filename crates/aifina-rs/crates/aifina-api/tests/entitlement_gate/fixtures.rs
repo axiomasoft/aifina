@@ -57,11 +57,29 @@ pub(crate) fn iso_from_epoch(secs: i64) -> String {
 
 pub(crate) async fn connect_raw(dsn: &str) -> Result<PgPool, String> {
     let opts = PgConnectOptions::from_str(dsn).map_err(|e| e.to_string())?;
-    PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(opts)
-        .await
-        .map_err(|e| e.to_string())
+    let mut last_err = String::new();
+    for attempt in 0..10 {
+        match PgPoolOptions::new()
+            .max_connections(8)
+            .connect_with(opts.clone())
+            .await
+        {
+            Ok(pool)
+                if sqlx::query_scalar::<_, i32>("SELECT 1")
+                    .fetch_one(&pool)
+                    .await
+                    .is_ok() =>
+            {
+                return Ok(pool);
+            }
+            Ok(_) => last_err = "pg readiness probe failed".to_owned(),
+            Err(e) => last_err = e.to_string(),
+        }
+        if attempt + 1 < 10 {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+    Err(last_err)
 }
 
 pub(crate) struct P26PgHarness {
@@ -256,6 +274,7 @@ impl P26PgHarness {
             axlic_verifying_keys_json: Some(keys_json),
             axlic_schema_path: None,
             local_instance_id: None,
+            local_hw_traits: None,
             axlic_issuer_signing_key_path: None,
             axlic_issuer_key_id: None,
             tariffler_verifying_keys_path: None,

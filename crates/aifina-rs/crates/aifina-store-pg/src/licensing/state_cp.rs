@@ -9,6 +9,7 @@ use serde_json::Value;
 use sqlx::{PgPool, Row};
 
 use super::PgEntitlementStore;
+use crate::placement_router::PodRoute;
 use crate::tenant_tx::{TenantPrologueCtx, TenantTx, TenantTxPrologue, map_sqlx_error};
 
 /// Outcome of applying an `.axlic` envelope on the Control Plane (`aifina_cp`).
@@ -30,6 +31,13 @@ pub enum CpApplyEnvelopeOutcome {
         stored_seq: i64,
         /// Rejected stale sequence.
         incoming_seq: i64,
+    },
+    /// Lower `tarifflerPolicyEpoch` rejected (`409 aifina.license.stale_policy_epoch`).
+    StalePolicyEpoch {
+        /// Persisted high-water policy epoch.
+        stored_epoch: i64,
+        /// Rejected stale policy epoch.
+        incoming_epoch: i64,
     },
     /// Conflicting payload at identical sequence -> `ENVELOPE_CONFLICT_QUARANTINE`.
     ConflictQuarantine {
@@ -133,19 +141,14 @@ pub async fn apply_envelope_to_cp(
         "IDEMPOTENT_NOOP" => Ok(CpApplyEnvelopeOutcome::IdempotentNoop {
             envelope_seq: stored_seq,
         }),
-        "STALE_ENVELOPE_SEQ" => Err(ProblemDetails::from_code(
-            "aifina.license.stale_envelope_seq",
-            format!(
-                "STALE_ENVELOPE_SEQ: incoming envelopeSeq {} < stored {}",
-                p.envelope_seq, stored_seq
-            ),
-        )
-        .with_status(409)
-        .with_violations(vec![ProblemViolation {
-            field: "envelopeSeq".to_owned(),
-            code: "STALE_ENVELOPE_SEQ".to_owned(),
-            message: format!("Expected envelopeSeq > {stored_seq}"),
-        }])),
+        "STALE_ENVELOPE_SEQ" => Ok(CpApplyEnvelopeOutcome::StaleRejected {
+            stored_seq,
+            incoming_seq: p.envelope_seq,
+        }),
+        "STALE_POLICY_EPOCH" => Ok(CpApplyEnvelopeOutcome::StalePolicyEpoch {
+            stored_epoch: stored_seq,
+            incoming_epoch: p.plane_c_tariffler.tariffler_policy_epoch,
+        }),
         _ => Ok(CpApplyEnvelopeOutcome::ConflictQuarantine { stored_seq }),
     }
 }
@@ -231,6 +234,33 @@ pub async fn sync_account_org_quotas_cp_and_pod(
     max_active_orgs: u32,
     now_secs: i64,
 ) -> Result<(), ProblemDetails> {
+    let scope_key = PgEntitlementStore::scope_key_for(account_id, None);
+    sync_account_org_quotas_cp_and_pod_for_scope(
+        cp_pool,
+        pod_rw_pool,
+        ctx,
+        placement_epoch,
+        account_id,
+        &scope_key,
+        max_active_orgs,
+        now_secs,
+    )
+    .await
+}
+
+/// Synchronizes `maxActiveOrgs` quota ranking for a specific `scope_key` (preserving `instanceId`
+/// bindings for `onprem_enterprise` / `standalone_solo`).
+#[allow(clippy::too_many_arguments)]
+pub async fn sync_account_org_quotas_cp_and_pod_for_scope(
+    cp_pool: &PgPool,
+    pod_rw_pool: &PgPool,
+    ctx: &TenantCtx,
+    placement_epoch: i64,
+    account_id: &str,
+    scope_key: &str,
+    max_active_orgs: u32,
+    now_secs: i64,
+) -> Result<(), ProblemDetails> {
     let rows = sqlx::query(
         r#"
         SELECT org_id, quota_rank, EXTRACT(EPOCH FROM updated_at)::BIGINT AS updated_epoch
@@ -289,11 +319,10 @@ pub async fn sync_account_org_quotas_cp_and_pod(
         .map_err(|e| e.to_problem_details())?;
     let bind_id =
         PgEntitlementStore::deterministic_ulid("lic", &format!("bind:{}", ctx.org_id.as_str()));
-    let scope_key = PgEntitlementStore::scope_key_for(account_id, None);
     sqlx::query("SELECT axioma.lic_bind_org_scope($1, $2, $3, $4, $5, $6, $7)")
         .bind(&bind_id)
         .bind(ctx.org_id.as_str())
-        .bind(&scope_key)
+        .bind(scope_key)
         .bind(account_id)
         .bind(my_rank)
         .bind(my_demoted)
@@ -303,4 +332,117 @@ pub async fn sync_account_org_quotas_cp_and_pod(
         .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()).to_problem_details())?;
     tx.commit().await.map_err(|e| e.to_problem_details())?;
     Ok(())
+}
+
+/// Verifies `envelope_account_id` matches both `ctx.tenant_id` and verified placement (`cp_tenant_placement`
+/// or pod `core_organization`), preventing cross-account `.axlic` slot theft.
+pub(crate) async fn verify_envelope_account_placement(
+    store: &PgEntitlementStore,
+    ctx: &TenantCtx,
+    route: &PodRoute,
+    envelope_account_id: &str,
+) -> Result<(), ProblemDetails> {
+    if envelope_account_id != ctx.tenant_id.as_str() {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.permission_denied",
+            format!(
+                "envelope accountId `{envelope_account_id}` does not match authenticated tenant `{}`",
+                ctx.tenant_id
+            ),
+        )
+        .with_status(403));
+    }
+    let placed_account = if store.cp_pool.is_some() || store.router.cp_pool().is_some() {
+        store
+            .router
+            .lookup_tenant_id_for_org(ctx.org_id.as_str())
+            .await
+            .map_err(|e| e.to_problem_details())?
+    } else {
+        let prologue =
+            TenantPrologueCtx::from_verified_tenant_ctx(ctx, route.placement_epoch, false)
+                .map_err(|e| e.to_problem_details())?;
+        let mut rtx = TenantTx::begin(&route.rw_pool, TenantTxPrologue::read(prologue))
+            .await
+            .map_err(|e| e.to_problem_details())?;
+        let res: Option<(String,)> =
+            sqlx::query_as("SELECT tenant_account_id FROM public.core_organization WHERE id = $1")
+                .bind(ctx.org_id.as_str())
+                .fetch_optional(rtx.conn())
+                .await
+                .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()).to_problem_details())?;
+        let _ = rtx.rollback().await;
+        res.map(|(a,)| a)
+    };
+    let Some(verified_account) = placed_account else {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.permission_denied",
+            format!(
+                "organization `{}` has no verified account placement; refusing .axlic activation",
+                ctx.org_id
+            ),
+        )
+        .with_status(403));
+    };
+    if verified_account != envelope_account_id || verified_account != ctx.tenant_id.as_str() {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.permission_denied",
+            format!(
+                "envelope accountId `{envelope_account_id}` does not match verified placement account `{verified_account}` for org `{}`",
+                ctx.org_id
+            ),
+        )
+        .with_status(403));
+    }
+    Ok(())
+}
+
+/// Persists `ENVELOPE_CONFLICT_QUARANTINE` onto the target pod (and all registered pods) before returning 409.
+pub(crate) async fn persist_conflict_quarantine_on_pods(
+    store: &PgEntitlementStore,
+    primary_rw_pool: &PgPool,
+    scope_key: &str,
+    now_secs: i64,
+) -> Result<(), ProblemDetails> {
+    sqlx::query(
+        "SELECT axioma.lic_record_conflict_quarantine($1, 'CONFLICTING_PAYLOAD_SAME_SEQ', $2)",
+    )
+    .bind(scope_key)
+    .bind(now_secs)
+    .execute(primary_rw_pool)
+    .await
+    .map_err(|e| map_sqlx_error(e, scope_key).to_problem_details())?;
+    for (_pod_id, pool) in store.router.registered_pod_rw_pools() {
+        let _ = sqlx::query(
+            "SELECT axioma.lic_record_conflict_quarantine($1, 'CONFLICTING_PAYLOAD_SAME_SEQ', $2)",
+        )
+        .bind(scope_key)
+        .bind(now_secs)
+        .execute(&pool)
+        .await;
+    }
+    Ok(())
+}
+
+pub(crate) fn stale_envelope_seq_problem(stored_seq: i64, incoming_seq: i64) -> ProblemDetails {
+    ProblemDetails::from_code(
+        "aifina.license.stale_envelope_seq",
+        format!("STALE_ENVELOPE_SEQ: incoming envelopeSeq {incoming_seq} < stored {stored_seq}"),
+    )
+    .with_status(409)
+    .with_violations(vec![ProblemViolation {
+        field: "envelopeSeq".to_owned(),
+        code: "STALE_ENVELOPE_SEQ".to_owned(),
+        message: format!("Expected envelopeSeq > {stored_seq}"),
+    }])
+}
+
+pub(crate) fn conflict_quarantine_problem(stored_seq: i64) -> ProblemDetails {
+    ProblemDetails::from_code(
+        "aifina.license.envelope_conflict_quarantine",
+        format!(
+            "ENVELOPE_CONFLICT_QUARANTINE: conflicting payload digest at envelopeSeq {stored_seq}"
+        ),
+    )
+    .with_status(409)
 }

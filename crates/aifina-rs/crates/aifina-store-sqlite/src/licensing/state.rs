@@ -3,7 +3,8 @@
 use aifina_core::{ActorKind, ProblemDetails, TenantCtx};
 use aifina_licensing::{
     ClockAnchorCheckInput, EntitlementEvaluationInput, EntitlementStateMachine, EnvelopeSeqOutcome,
-    HwRebindRequest, evaluate_envelope_seq, parse_and_verify_axlic,
+    HwRebindRequest, evaluate_envelope_seq, evaluate_tariffler_policy_epoch,
+    parse_and_verify_axlic,
 };
 use aifina_ports::EntitlementMode;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -56,40 +57,76 @@ pub enum SqliteLicenseReject {
     Problem(ProblemDetails),
 }
 
+/// Returned when SQLite `.axlic` activation rejects with a protective state transition that
+/// MUST be committed in its own fresh `BEGIN IMMEDIATE` transaction after rolling back the
+/// caller's business transaction (`TAMPER_FAIL_CLOSED` or `ENVELOPE_CONFLICT_QUARANTINE`).
+#[derive(Debug)]
+pub enum SqliteActivateReject {
+    /// Clock rollback `> 300s`: caller MUST drop/rollback business tx and commit
+    /// [`SqliteEntitlementStore::persist_tamper_on_conn`] BEFORE returning `problem`.
+    Tamper {
+        /// Affected scope key.
+        scope_key: String,
+        /// Monotonic high-water mark to persist.
+        hwm: i64,
+        /// Tamper reason code.
+        reason: String,
+        /// Canonical `403 aifina.license.clock_rollback_detected`.
+        problem: ProblemDetails,
+    },
+    /// Conflicting signed payload at identical `envelopeSeq`: caller MUST drop/rollback business tx
+    /// and commit [`SqliteEntitlementStore::persist_conflict_quarantine_on_conn`] BEFORE returning `problem`.
+    ConflictQuarantine {
+        /// Affected scope key.
+        scope_key: String,
+        /// Conflict reason code.
+        reason: String,
+        /// Canonical `409 aifina.license.envelope_conflict_quarantine`.
+        problem: ProblemDetails,
+    },
+    /// Normal rejection requiring no protective persistence (`403` invalid sig/AI, `409` stale seq/policy epoch).
+    Problem(ProblemDetails),
+}
+
 impl SqliteEntitlementStore {
     /// Verifies and activates an offline `.axlic` on `conn` inside caller's `BEGIN IMMEDIATE` tx.
+    /// Protective rejections (`Tamper` / `ConflictQuarantine`) do NOT mutate `conn` so the caller
+    /// can roll back the business tx and commit the protective marker in its own transaction.
     pub fn activate_axlic_on_conn(
         &self,
         conn: &Connection,
         ctx: &TenantCtx,
         raw_axlic_json: &str,
         now_secs: i64,
-    ) -> Result<(SqliteEntitlementDiagnostics, bool), ProblemDetails> {
+    ) -> Result<(SqliteEntitlementDiagnostics, bool), SqliteActivateReject> {
         if ctx.actor_kind != ActorKind::Human {
-            return Err(ProblemDetails::from_code(
-                "aifina.authz.ai_forbidden",
-                "AI/service actors cannot activate or override .axlic license envelopes",
-            )
-            .with_status(403));
+            return Err(SqliteActivateReject::Problem(
+                ProblemDetails::from_code(
+                    "aifina.auth.ai_execution_forbidden",
+                    "AI/service actors cannot activate or override .axlic license envelopes",
+                )
+                .with_status(403),
+            ));
         }
 
         let verified = parse_and_verify_axlic(
             raw_axlic_json,
             &self.config.verifying_keys,
             Some(&self.schema_validator),
-        )?;
+        )
+        .map_err(SqliteActivateReject::Problem)?;
         let p = &verified.envelope.payload;
         let scope_key =
             Self::scope_key_for(&p.account_id, p.plane_a_instance.instance_id.as_deref());
 
-        let existing_seq_sha: Option<(i64, String)> = conn
+        let existing_scope: Option<(i64, String, i64)> = conn
             .query_row(
-                "SELECT last_accepted_envelope_seq, payload_sha256 FROM lic_scope_state WHERE scope_key = ?1",
+                "SELECT last_accepted_envelope_seq, payload_sha256, tariffler_policy_epoch FROM lic_scope_state WHERE scope_key = ?1",
                 params![scope_key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
-            .map_err(sqlite_err)?;
+            .map_err(|e| SqliteActivateReject::Problem(sqlite_err(e)))?;
 
         let existing_hwm: i64 = conn
             .query_row(
@@ -98,7 +135,7 @@ impl SqliteEntitlementStore {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(sqlite_err)?
+            .map_err(|e| SqliteActivateReject::Problem(sqlite_err(e)))?
             .unwrap_or(0);
 
         let clock_verdict =
@@ -123,19 +160,17 @@ impl SqliteEntitlementStore {
                 problem,
                 ..
             } => {
-                Self::persist_tamper_on_conn(
-                    conn,
-                    &scope_key,
-                    hwm_epoch_secs,
-                    "CLOCK_ROLLBACK",
-                    now_secs,
-                )?;
-                return Err(*problem);
+                return Err(SqliteActivateReject::Tamper {
+                    scope_key,
+                    hwm: hwm_epoch_secs,
+                    reason: "CLOCK_ROLLBACK".to_owned(),
+                    problem: *problem,
+                });
             }
         };
 
         let mut replayed = false;
-        if let Some((stored_seq, stored_sha)) = existing_seq_sha {
+        if let Some((stored_seq, stored_sha, stored_policy_epoch)) = existing_scope {
             match evaluate_envelope_seq(
                 stored_seq,
                 Some(&stored_sha),
@@ -149,32 +184,34 @@ impl SqliteEntitlementStore {
                     stored_seq,
                     incoming_seq,
                 } => {
-                    return Err(ProblemDetails::from_code(
-                        "aifina.license.stale_envelope_seq",
-                        format!(
-                            "STALE_ENVELOPE_SEQ: incoming {incoming_seq} < stored {stored_seq}"
-                        ),
-                    )
-                    .with_status(409));
+                    return Err(SqliteActivateReject::Problem(
+                        ProblemDetails::from_code(
+                            "aifina.license.stale_envelope_seq",
+                            format!(
+                                "STALE_ENVELOPE_SEQ: incoming {incoming_seq} < stored {stored_seq}"
+                            ),
+                        )
+                        .with_status(409),
+                    ));
                 }
                 EnvelopeSeqOutcome::ConflictQuarantine => {
-                    conn.execute(
-                        "UPDATE lic_scope_state SET plane_a_state = 'ENVELOPE_CONFLICT_QUARANTINE', tamper_reason = 'CONFLICTING_PAYLOAD_SAME_SEQ', updated_at = ?2 WHERE scope_key = ?1",
-                        params![scope_key, now_secs],
-                    )
-                    .map_err(sqlite_err)?;
-                    conn.execute(
-                        "UPDATE lic_state SET plane_a_state = 'ENVELOPE_CONFLICT_QUARANTINE', verification_state = 'ENVELOPE_CONFLICT_QUARANTINE', tamper_reason = 'CONFLICTING_PAYLOAD_SAME_SEQ', updated_at = ?2 WHERE scope_key = ?1",
-                        params![scope_key, now_secs],
-                    )
-                    .map_err(sqlite_err)?;
-                    return Err(ProblemDetails::from_code(
-                        "aifina.license.envelope_conflict_quarantine",
-                        format!("ENVELOPE_CONFLICT_QUARANTINE at seq {stored_seq}"),
-                    )
-                    .with_status(409));
+                    return Err(SqliteActivateReject::ConflictQuarantine {
+                        scope_key,
+                        reason: "CONFLICTING_PAYLOAD_SAME_SEQ".to_owned(),
+                        problem: ProblemDetails::from_code(
+                            "aifina.license.envelope_conflict_quarantine",
+                            format!("ENVELOPE_CONFLICT_QUARANTINE at seq {stored_seq}"),
+                        )
+                        .with_status(409),
+                    });
                 }
-                EnvelopeSeqOutcome::AcceptedAdvance => {}
+                EnvelopeSeqOutcome::AcceptedAdvance => {
+                    evaluate_tariffler_policy_epoch(
+                        stored_policy_epoch,
+                        p.plane_c_tariffler.tariffler_policy_epoch,
+                    )
+                    .map_err(SqliteActivateReject::Problem)?;
+                }
             }
         }
 
@@ -198,7 +235,8 @@ impl SqliteEntitlementStore {
             persisted_conflict_quarantine: false,
             over_quota_demoted: false,
             all_paid_periods_closed: false,
-        })?;
+        })
+        .map_err(SqliteActivateReject::Problem)?;
 
         if !replayed {
             let lic_state_id = Self::deterministic_ulid("lic", &scope_key);
@@ -210,7 +248,10 @@ impl SqliteEntitlementStore {
                     reason: "HW_DRIFT".to_owned(),
                 };
                 Some(aifina_core::canonicalize_jcs_string(&req).map_err(|e| {
-                    ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+                    SqliteActivateReject::Problem(ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        e.to_string(),
+                    ))
                 })?)
             } else {
                 None
@@ -262,7 +303,7 @@ impl SqliteEntitlementStore {
                     eval.plane_a_state.as_sql_str(),
                 ],
             )
-            .map_err(sqlite_err)?;
+            .map_err(|e| SqliteActivateReject::Problem(sqlite_err(e)))?;
 
             conn.execute(
                 r#"
@@ -285,7 +326,7 @@ impl SqliteEntitlementStore {
                     p.envelope_seq
                 ],
             )
-            .map_err(sqlite_err)?;
+            .map_err(|e| SqliteActivateReject::Problem(sqlite_err(e)))?;
 
             conn.execute(
                 r#"
@@ -322,7 +363,7 @@ impl SqliteEntitlementStore {
                     now_secs,
                 ],
             )
-            .map_err(sqlite_err)?;
+            .map_err(|e| SqliteActivateReject::Problem(sqlite_err(e)))?;
         }
 
         conn.execute(
@@ -337,7 +378,7 @@ impl SqliteEntitlementStore {
             "#,
             params![ctx.org_id.as_str(), scope_key, p.account_id, now_secs],
         )
-        .map_err(sqlite_err)?;
+        .map_err(|e| SqliteActivateReject::Problem(sqlite_err(e)))?;
 
         let diag = SqliteEntitlementDiagnostics {
             org_id: ctx.org_id.as_str().to_owned(),
@@ -354,7 +395,7 @@ impl SqliteEntitlementStore {
         Ok((diag, replayed))
     }
 
-    /// Persists `TAMPER_FAIL_CLOSED` atomically across SQLite licensing tables.
+    /// Persists `TAMPER_FAIL_CLOSED` atomically across SQLite licensing tables (upserting clock anchor if absent).
     pub fn persist_tamper_on_conn(
         conn: &Connection,
         scope_key: &str,
@@ -363,7 +404,18 @@ impl SqliteEntitlementStore {
         now_secs: i64,
     ) -> Result<(), ProblemDetails> {
         conn.execute(
-            "UPDATE lic_clock_anchor SET hwm_epoch_secs = MAX(hwm_epoch_secs, ?2), last_os_now_secs = ?3, tamper_detected = 1, tamper_reason = ?4, updated_at = ?3 WHERE scope_key = ?1",
+            r#"
+            INSERT INTO lic_clock_anchor (
+                scope_key, hwm_epoch_secs, last_os_now_secs, tamper_detected,
+                tamper_reason, envelope_seq, updated_at
+            ) VALUES (?1, ?2, ?3, 1, ?4, 0, ?3)
+            ON CONFLICT (scope_key) DO UPDATE SET
+                hwm_epoch_secs = MAX(lic_clock_anchor.hwm_epoch_secs, excluded.hwm_epoch_secs),
+                last_os_now_secs = excluded.last_os_now_secs,
+                tamper_detected = 1,
+                tamper_reason = excluded.tamper_reason,
+                updated_at = excluded.updated_at
+            "#,
             params![scope_key, hwm, now_secs, reason],
         )
         .map_err(sqlite_err)?;
@@ -375,6 +427,26 @@ impl SqliteEntitlementStore {
         conn.execute(
             "UPDATE lic_state SET monotonic_clock_anchor = MAX(COALESCE(monotonic_clock_anchor, 0), ?2), tamper_detected = 1, tamper_reason = ?4, plane_a_state = 'TAMPER_FAIL_CLOSED', updated_at = ?3 WHERE scope_key = ?1",
             params![scope_key, hwm, now_secs, reason],
+        )
+        .map_err(sqlite_err)?;
+        Ok(())
+    }
+
+    /// Persists `ENVELOPE_CONFLICT_QUARANTINE` across SQLite licensing tables, preserving the last valid payload.
+    pub fn persist_conflict_quarantine_on_conn(
+        conn: &Connection,
+        scope_key: &str,
+        reason: &str,
+        now_secs: i64,
+    ) -> Result<(), ProblemDetails> {
+        conn.execute(
+            "UPDATE lic_scope_state SET plane_a_state = 'ENVELOPE_CONFLICT_QUARANTINE', tamper_reason = ?2, updated_at = ?3 WHERE scope_key = ?1",
+            params![scope_key, reason, now_secs],
+        )
+        .map_err(sqlite_err)?;
+        conn.execute(
+            "UPDATE lic_state SET plane_a_state = 'ENVELOPE_CONFLICT_QUARANTINE', verification_state = 'ENVELOPE_CONFLICT_QUARANTINE', tamper_reason = ?2, updated_at = ?3 WHERE scope_key = ?1",
+            params![scope_key, reason, now_secs],
         )
         .map_err(sqlite_err)?;
         Ok(())

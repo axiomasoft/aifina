@@ -365,3 +365,27 @@ pub fn evaluate_envelope_seq(
     }
     EnvelopeSeqOutcome::AcceptedAdvance
 }
+
+/// Evaluates `tarifflerPolicyEpoch` monotonicity (`incoming_epoch >= stored_epoch`).
+/// A higher `envelopeSeq` may keep the same commercial policy epoch (e.g. Plane A/B renewal),
+/// but MUST NEVER decrease `tarifflerPolicyEpoch` to reinstate an older commercial policy.
+pub fn evaluate_tariffler_policy_epoch(
+    stored_epoch: i64,
+    incoming_epoch: i64,
+) -> Result<(), ProblemDetails> {
+    if incoming_epoch < stored_epoch {
+        return Err(ProblemDetails::from_code(
+            "aifina.license.stale_policy_epoch",
+            format!(
+                "STALE_POLICY_EPOCH: incoming tarifflerPolicyEpoch {incoming_epoch} < stored {stored_epoch}"
+            ),
+        )
+        .with_status(409)
+        .with_violations(vec![ProblemViolation {
+            field: "tarifflerPolicyEpoch".to_owned(),
+            code: "STALE_POLICY_EPOCH".to_owned(),
+            message: format!("Expected tarifflerPolicyEpoch >= {stored_epoch}"),
+        }]));
+    }
+    Ok(())
+}

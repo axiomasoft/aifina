@@ -111,6 +111,18 @@ pub struct CreditLeaseToken {
     pub replayed: bool,
 }
 
+/// Active TX1 durable idempotency lease binding (`cmd_receipt`) required for lease-bound `RESERVE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tx1LeaseBinding {
+    /// Durable TX1 receipt ID (`cmd_receipt.id`).
+    pub cmd_receipt_id: String,
+    /// Active TX1 lease token (`cmd_receipt.lease_token`) proving current worker ownership.
+    pub lease_token: String,
+    /// Optional caller-observed TX1 deadline (Unix epoch seconds); server ALWAYS verifies and
+    /// clamps against authoritative DB `lease_until_epoch_secs` and DB `now()`.
+    pub deadline_epoch_secs: Option<i64>,
+}
+
 /// Input for `RESERVE` operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreditReserveRequest {
@@ -128,10 +140,10 @@ pub struct CreditReserveRequest {
     pub request_fingerprint: String,
     /// Upper bound estimate to hold (`> 0`).
     pub max_estimated_minor: i64,
-    /// Requested TTL seconds (clamped to TX1 lease deadline if present).
+    /// Requested TTL seconds (clamped to authoritative TX1 lease deadline).
     pub requested_ttl_secs: i64,
-    /// Optional TX1 receipt binding (`cmd_receipt_id`, `tx1_deadline_epoch_secs`).
-    pub tx1_binding: Option<(String, i64)>,
+    /// Mandatory durable TX1 receipt lease binding (`cmd_receipt_id`, `lease_token`, optional deadline).
+    pub tx1_binding: Option<Tx1LeaseBinding>,
 }
 
 /// Input for `SETTLE` operation.

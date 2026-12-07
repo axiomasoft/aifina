@@ -11,6 +11,7 @@ pub mod credit_lease;
 pub mod envelope_codec;
 pub mod envelope_types;
 pub mod gf256_297;
+pub mod hw_probe;
 pub mod hw_quorum_shamir;
 pub mod op_registry;
 pub mod state_machine;
@@ -24,15 +25,17 @@ pub use clock_guard::{
 };
 pub use credit_lease::{
     CreditBudgetInvariant, CreditLeaseState, CreditLeaseToken, CreditReserveRequest,
-    CreditSettleRequest, compute_operation_key_uuidv5,
+    CreditSettleRequest, Tx1LeaseBinding, compute_operation_key_uuidv5,
 };
 pub use envelope_codec::{
     AXLIC_SCHEMA_JSON, AxiomaEntitlementEnvelopeV1, AxlicSchemaValidator, EnvelopePayloadV1,
     EnvelopeSeqOutcome, FundingMode, HwBindingV1, InstanceContour, LeaseMode, PlaneAInstanceV1,
     PlaneBRegcontentV1, PlaneCQuotasV1, PlaneCTarifflerV1, TksSubmissionProvider, TrustedKeyRing,
     VerifiedAxlicEnvelope, compile_axlic_schema_validator, decode_ed25519_verifying_key_b64,
-    evaluate_envelope_seq, parse_and_verify_axlic, parse_iso_utc_epoch_secs,
+    evaluate_envelope_seq, evaluate_tariffler_policy_epoch, parse_and_verify_axlic,
+    parse_iso_utc_epoch_secs,
 };
+pub use hw_probe::{build_hw_binding_from_traits, parse_hw_traits_json, probe_local_hw_traits};
 pub use hw_quorum_shamir::{
     CANONICAL_HW_TRAITS, HW_QUORUM_THRESHOLD_K, HW_QUORUM_TOTAL_N, HwQuorumVerdict,
     HwRebindRequest, HwTraitKind, ShamirShare, compute_hw_trait_digest, reconstruct_secret_3_of_5,

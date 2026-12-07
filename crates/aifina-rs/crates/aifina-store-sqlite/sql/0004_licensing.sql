@@ -25,6 +25,14 @@ CREATE TABLE IF NOT EXISTS lic_scope_state (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_lic_scope_acct_inst
     ON lic_scope_state (account_id, COALESCE(instance_id, '__NULL__'));
 
+CREATE TRIGGER IF NOT EXISTS trg_lic_scope_state_monotonic
+BEFORE UPDATE ON lic_scope_state
+WHEN NEW.last_accepted_envelope_seq < OLD.last_accepted_envelope_seq
+  OR NEW.tariffler_policy_epoch < OLD.tariffler_policy_epoch
+BEGIN
+    SELECT RAISE(ABORT, 'ERR_LIC_MONOTONIC_ROLLBACK');
+END;
+
 CREATE TABLE IF NOT EXISTS lic_clock_anchor (
     scope_key        TEXT PRIMARY KEY,
     hwm_epoch_secs   INTEGER NOT NULL CHECK (hwm_epoch_secs >= 0),
@@ -56,31 +64,35 @@ CREATE TABLE IF NOT EXISTS lic_close_run_admission (
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS lic_ai_credit_budget (
-    org_id                 TEXT PRIMARY KEY,
+    org_id                 TEXT NOT NULL,
     period_ym              TEXT NOT NULL,
     configured_limit_minor INTEGER NOT NULL CHECK (configured_limit_minor >= 0),
     limit_minor            INTEGER NOT NULL CHECK (limit_minor >= 0),
     reserved_minor         INTEGER NOT NULL DEFAULT 0 CHECK (reserved_minor >= 0),
     spent_minor            INTEGER NOT NULL DEFAULT 0 CHECK (spent_minor >= 0),
     updated_at             INTEGER NOT NULL,
+    PRIMARY KEY (org_id, period_ym),
     CHECK (reserved_minor + spent_minor <= limit_minor)
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS lic_ai_credit_reservation (
-    operation_key_uuid     TEXT PRIMARY KEY,
     org_id                 TEXT NOT NULL,
+    period_ym              TEXT NOT NULL,
+    operation_key_uuid     TEXT NOT NULL,
     plan_id                TEXT NOT NULL,
     step_id                TEXT NOT NULL,
     lease_token            TEXT NOT NULL,
-    cmd_receipt_id         TEXT,
-    period_ym              TEXT NOT NULL,
+    cmd_receipt_id         TEXT NOT NULL,
+    tx1_lease_token        TEXT NOT NULL,
+    request_fingerprint    TEXT NOT NULL,
     reserved_minor         INTEGER NOT NULL CHECK (reserved_minor > 0),
     settled_minor          INTEGER NOT NULL DEFAULT 0 CHECK (settled_minor >= 0),
     state                  TEXT NOT NULL CHECK (state IN ('RESERVED', 'SETTLED', 'EXPIRE_RELEASED')),
     lease_expires_at_epoch INTEGER NOT NULL,
     created_at             INTEGER NOT NULL,
     settled_at             INTEGER,
-    UNIQUE (org_id, plan_id, step_id)
+    PRIMARY KEY (org_id, period_ym, operation_key_uuid),
+    UNIQUE (org_id, period_ym, plan_id, step_id)
 ) STRICT;
 
 -- Lock pre-existing unverified lic_state rows fail-closed until verified .axlic activation

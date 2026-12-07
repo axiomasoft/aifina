@@ -62,6 +62,30 @@ CREATE TABLE IF NOT EXISTS public.lic_scope_state (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_lic_scope_state_acct_inst
     ON public.lic_scope_state (account_id, COALESCE(instance_id, '__NULL__'));
 
+CREATE OR REPLACE FUNCTION axioma.fn_guard_lic_scope_state_monotonic()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NEW.last_accepted_envelope_seq < OLD.last_accepted_envelope_seq THEN
+        RAISE EXCEPTION 'ERR_LIC_SEQ_ROLLBACK: last_accepted_envelope_seq cannot decrease'
+            USING ERRCODE = '55000';
+    END IF;
+    IF NEW.tariffler_policy_epoch < OLD.tariffler_policy_epoch THEN
+        RAISE EXCEPTION 'ERR_LIC_POLICY_EPOCH_ROLLBACK: tariffler_policy_epoch cannot decrease (% -> %)',
+            OLD.tariffler_policy_epoch, NEW.tariffler_policy_epoch
+            USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION axioma.fn_guard_lic_scope_state_monotonic() OWNER TO aifina_owner;
+
+DROP TRIGGER IF EXISTS trg_lic_scope_state_monotonic ON public.lic_scope_state;
+CREATE TRIGGER trg_lic_scope_state_monotonic
+    BEFORE UPDATE ON public.lic_scope_state
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_lic_scope_state_monotonic();
+
 ALTER TABLE public.lic_scope_state OWNER TO aifina_owner;
 REVOKE ALL ON TABLE public.lic_scope_state FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 GRANT SELECT ON TABLE public.lic_scope_state TO axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
@@ -132,9 +156,10 @@ DECLARE
     v_seq   BIGINT;
     v_sha   TEXT;
     v_state TEXT;
+    v_epoch BIGINT;
 BEGIN
-    SELECT s.last_accepted_envelope_seq, s.payload_sha256, s.plane_a_state
-    INTO v_seq, v_sha, v_state
+    SELECT s.last_accepted_envelope_seq, s.payload_sha256, s.plane_a_state, s.tariffler_policy_epoch
+    INTO v_seq, v_sha, v_state, v_epoch
     FROM public.lic_scope_state s
     WHERE s.scope_key = p_scope_key
     FOR UPDATE;
@@ -164,6 +189,9 @@ BEGIN
                 RETURN QUERY SELECT 'ENVELOPE_CONFLICT_QUARANTINE'::TEXT, v_seq, v_sha, 'ENVELOPE_CONFLICT_QUARANTINE'::TEXT;
                 RETURN;
             END IF;
+        ELSIF p_tariffler_policy_epoch < v_epoch THEN
+            RETURN QUERY SELECT 'STALE_POLICY_EPOCH'::TEXT, v_epoch, v_sha, v_state;
+            RETURN;
         END IF;
     END IF;
 
@@ -256,13 +284,19 @@ SECURITY DEFINER
 SET search_path = pg_catalog
 AS $$
 BEGIN
-    UPDATE public.lic_clock_anchor
-    SET hwm_epoch_secs = GREATEST(hwm_epoch_secs, p_hwm_epoch_secs),
-        last_os_now_secs = p_os_now_secs,
-        tamper_detected = tamper_detected OR p_tamper_detected,
-        tamper_reason = CASE WHEN p_tamper_detected THEN p_tamper_reason ELSE tamper_reason END,
-        updated_at = p_os_now_secs
-    WHERE scope_key = p_scope_key;
+    INSERT INTO public.lic_clock_anchor (
+        scope_key, hwm_epoch_secs, last_os_now_secs, tamper_detected,
+        tamper_reason, envelope_seq, updated_at
+    ) VALUES (
+        p_scope_key, p_hwm_epoch_secs, p_os_now_secs, p_tamper_detected,
+        CASE WHEN p_tamper_detected THEN p_tamper_reason ELSE NULL END, 0, p_os_now_secs
+    )
+    ON CONFLICT (scope_key) DO UPDATE SET
+        hwm_epoch_secs = GREATEST(public.lic_clock_anchor.hwm_epoch_secs, EXCLUDED.hwm_epoch_secs),
+        last_os_now_secs = EXCLUDED.last_os_now_secs,
+        tamper_detected = public.lic_clock_anchor.tamper_detected OR EXCLUDED.tamper_detected,
+        tamper_reason = CASE WHEN EXCLUDED.tamper_detected THEN EXCLUDED.tamper_reason ELSE public.lic_clock_anchor.tamper_reason END,
+        updated_at = EXCLUDED.updated_at;
 
     UPDATE public.lic_scope_state
     SET clock_anchor_epoch = GREATEST(clock_anchor_epoch, p_hwm_epoch_secs),
@@ -292,6 +326,35 @@ $$;
 ALTER FUNCTION axioma.lic_advance_clock_or_tamper(TEXT, BIGINT, BIGINT, BOOLEAN, TEXT, TEXT) OWNER TO aifina_owner;
 REVOKE ALL ON FUNCTION axioma.lic_advance_clock_or_tamper(TEXT, BIGINT, BIGINT, BOOLEAN, TEXT, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION axioma.lic_advance_clock_or_tamper(TEXT, BIGINT, BIGINT, BOOLEAN, TEXT, TEXT) TO axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+
+CREATE OR REPLACE FUNCTION axioma.lic_record_conflict_quarantine(
+    p_scope_key   TEXT,
+    p_reason      TEXT,
+    p_os_now_secs BIGINT
+)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+BEGIN
+    UPDATE public.lic_scope_state
+    SET plane_a_state = 'ENVELOPE_CONFLICT_QUARANTINE',
+        tamper_reason = p_reason,
+        updated_at = p_os_now_secs
+    WHERE scope_key = p_scope_key;
+
+    UPDATE public.lic_state
+    SET plane_a_state = 'ENVELOPE_CONFLICT_QUARANTINE',
+        verification_state = 'ENVELOPE_CONFLICT_QUARANTINE',
+        tamper_reason = p_reason,
+        updated_at = p_os_now_secs
+    WHERE scope_key = p_scope_key;
+END;
+$$;
+ALTER FUNCTION axioma.lic_record_conflict_quarantine(TEXT, TEXT, BIGINT) OWNER TO aifina_owner;
+REVOKE ALL ON FUNCTION axioma.lic_record_conflict_quarantine(TEXT, TEXT, BIGINT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.lic_record_conflict_quarantine(TEXT, TEXT, BIGINT) TO axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
 
 CREATE OR REPLACE FUNCTION axioma.lic_bind_org_scope(
     p_row_id             TEXT,

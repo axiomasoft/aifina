@@ -1,0 +1,178 @@
+//! AI credit ledger types, quota checks, and per-period budget queries on PostgreSQL 19.
+
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_licensing::{extract_period_ym_from_epoch_secs, parse_period_ym};
+use aifina_ports::QuotaCheckVerdict;
+use sqlx::Row;
+
+use super::PgEntitlementStore;
+use crate::tenant_tx::{TenantPrologueCtx, TenantTx, TenantTxPrologue, map_sqlx_error};
+
+/// Current credit ledger snapshot for diagnostics & assertions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgCreditLedgerState {
+    /// Reserved minor units currently held by active leases.
+    pub reserved_minor: i64,
+    /// Permanently consumed minor units for the active period.
+    pub spent_minor: i64,
+    /// Effective ceiling in minor units.
+    pub limit_minor: i64,
+}
+
+impl PgCreditLedgerState {
+    /// Remaining available credits (`limit - reserved - spent`).
+    #[must_use]
+    pub const fn available_minor(&self) -> i64 {
+        self.limit_minor
+            .saturating_sub(self.reserved_minor.saturating_add(self.spent_minor))
+    }
+}
+
+/// Result of `RESERVE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreditReserveOutcome {
+    /// Deterministic UUIDv5 (`plan_id`, `step`).
+    pub operation_key_uuid: String,
+    /// Opaque CSPRNG lease token bound to this reservation.
+    pub lease_token: String,
+    /// Whether this call reused an active reservation (`true`) or reserved fresh credits (`false`).
+    pub idempotent_replayed: bool,
+    /// Updated ledger counters.
+    pub ledger: PgCreditLedgerState,
+}
+
+/// Result of `SETTLE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreditSettleOutcome {
+    /// Updated ledger counters.
+    pub ledger: PgCreditLedgerState,
+}
+
+impl PgEntitlementStore {
+    /// Evaluates quota checks (`max_active_orgs`/`max_orgs`, `monthly_ai_credits_minor`/`ai_tokens_month`).
+    pub async fn check_quota_for_org(
+        &self,
+        ctx: &TenantCtx,
+        quota_key: &str,
+        requested_delta: i64,
+    ) -> Result<QuotaCheckVerdict, ProblemDetails> {
+        let diag = self.diagnose_for_org(ctx, Self::now_epoch_secs()).await?;
+        let limit_credits = diag.monthly_ai_credits_minor.parse::<i64>().unwrap_or(0);
+        match quota_key {
+            "monthly_ai_credits_minor" | "ai_tokens_month" => {
+                let Some(acc) = diag.account_id.as_deref() else {
+                    return Ok(QuotaCheckVerdict {
+                        quota_key: quota_key.to_owned(),
+                        allowed: false,
+                        used: 0,
+                        limit: 0,
+                    });
+                };
+                let ledger = self.current_credit_ledger(ctx, acc, limit_credits).await?;
+                let used = ledger.reserved_minor.saturating_add(ledger.spent_minor);
+                Ok(QuotaCheckVerdict {
+                    quota_key: quota_key.to_owned(),
+                    allowed: requested_delta <= ledger.available_minor(),
+                    used,
+                    limit: ledger.limit_minor,
+                })
+            }
+            "max_active_orgs" | "max_orgs" => {
+                let limit = i64::from(diag.max_active_orgs);
+                Ok(QuotaCheckVerdict {
+                    quota_key: quota_key.to_owned(),
+                    allowed: requested_delta <= limit,
+                    used: 0,
+                    limit,
+                })
+            }
+            _ => Ok(QuotaCheckVerdict {
+                quota_key: quota_key.to_owned(),
+                allowed: true,
+                used: 0,
+                limit: i64::MAX,
+            }),
+        }
+    }
+
+    /// Reads current UTC month AI credit ledger counters from CP shared budget (or pod budget).
+    pub async fn current_credit_ledger(
+        &self,
+        ctx: &TenantCtx,
+        account_id: &str,
+        configured_limit_minor: i64,
+    ) -> Result<PgCreditLedgerState, ProblemDetails> {
+        let period_ym = extract_period_ym_from_epoch_secs(Self::now_epoch_secs());
+        self.current_credit_ledger_for_period(ctx, account_id, &period_ym, configured_limit_minor)
+            .await
+    }
+
+    /// Reads AI credit ledger counters for an explicit `period_ym` (`YYYY-MM`).
+    pub async fn current_credit_ledger_for_period(
+        &self,
+        ctx: &TenantCtx,
+        account_id: &str,
+        period_ym: &str,
+        configured_limit_minor: i64,
+    ) -> Result<PgCreditLedgerState, ProblemDetails> {
+        let _ = parse_period_ym(period_ym)?;
+        if let Some(cp_pool) = self.cp_pool.as_ref() {
+            let row = sqlx::query(
+                "SELECT reserved_minor, spent_minor, LEAST(limit_minor, configured_limit_minor) AS eff_limit
+                 FROM aifina_cp.cp_account_ai_credit_budget
+                 WHERE tenant_account_id = $1 AND period_ym = $2",
+            )
+            .bind(account_id)
+            .bind(period_ym)
+            .fetch_optional(cp_pool)
+            .await
+            .map_err(|e| map_sqlx_error(e, account_id).to_problem_details())?;
+            return Ok(match row {
+                Some(r) => PgCreditLedgerState {
+                    reserved_minor: r.get("reserved_minor"),
+                    spent_minor: r.get("spent_minor"),
+                    limit_minor: r.get("eff_limit"),
+                },
+                None => PgCreditLedgerState {
+                    reserved_minor: 0,
+                    spent_minor: 0,
+                    limit_minor: configured_limit_minor,
+                },
+            });
+        }
+        let route = self
+            .router
+            .resolve(ctx.org_id.as_str())
+            .await
+            .map_err(|e| e.to_problem_details())?;
+        let prologue =
+            TenantPrologueCtx::from_verified_tenant_ctx(ctx, route.placement_epoch, false)
+                .map_err(|e| e.to_problem_details())?;
+        let mut tx = TenantTx::begin(&route.rw_pool, TenantTxPrologue::read(prologue))
+            .await
+            .map_err(|e| e.to_problem_details())?;
+        let row = sqlx::query(
+            "SELECT reserved_minor, spent_minor, LEAST(limit_minor, configured_limit_minor) AS eff_limit
+             FROM public.lic_ai_credit_budget
+             WHERE org_id = $1 AND period_ym = $2",
+        )
+        .bind(ctx.org_id.as_str())
+        .bind(period_ym)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()).to_problem_details())?;
+        let _ = tx.rollback().await;
+        Ok(match row {
+            Some(r) => PgCreditLedgerState {
+                reserved_minor: r.get("reserved_minor"),
+                spent_minor: r.get("spent_minor"),
+                limit_minor: r.get("eff_limit"),
+            },
+            None => PgCreditLedgerState {
+                reserved_minor: 0,
+                spent_minor: 0,
+                limit_minor: configured_limit_minor,
+            },
+        })
+    }
+}

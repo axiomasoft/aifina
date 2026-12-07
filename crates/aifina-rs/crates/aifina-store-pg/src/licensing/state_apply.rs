@@ -4,14 +4,19 @@
 use aifina_core::{ActorKind, ProblemDetails, TenantCtx};
 use aifina_licensing::{
     ClockAnchorCheckInput, EntitlementEvaluationInput, EntitlementStateMachine, EnvelopeSeqOutcome,
-    HwRebindRequest, VerifiedAxlicEnvelope, evaluate_envelope_seq, parse_and_verify_axlic,
+    HwRebindRequest, VerifiedAxlicEnvelope, evaluate_envelope_seq, evaluate_tariffler_policy_epoch,
+    parse_and_verify_axlic,
 };
 use sqlx::{PgPool, Row};
 
 use super::PgEntitlementStore;
 use super::diagnostics::PgEntitlementDiagnostics;
 use super::state::{LoadedScopeState, TamperOrProblem};
-use super::state_cp::{CpApplyEnvelopeOutcome, apply_envelope_to_cp};
+use super::state_cp::{
+    CpApplyEnvelopeOutcome, apply_envelope_to_cp, conflict_quarantine_problem,
+    persist_conflict_quarantine_on_pods, stale_envelope_seq_problem,
+    sync_account_org_quotas_cp_and_pod_for_scope, verify_envelope_account_placement,
+};
 use crate::tenant_tx::{TenantPrologueCtx, TenantTx, TenantTxPrologue, map_sqlx_error};
 
 impl PgEntitlementStore {
@@ -135,7 +140,7 @@ impl PgEntitlementStore {
     ) -> Result<(PgEntitlementDiagnostics, bool), ProblemDetails> {
         if ctx.actor_kind != ActorKind::Human {
             return Err(ProblemDetails::from_code(
-                "aifina.authz.ai_forbidden",
+                "aifina.auth.ai_execution_forbidden",
                 "AI/service actors cannot activate or override .axlic license envelopes",
             )
             .with_status(403));
@@ -155,6 +160,7 @@ impl PgEntitlementStore {
             .resolve(ctx.org_id.as_str())
             .await
             .map_err(|e| e.to_problem_details())?;
+        verify_envelope_account_placement(self, ctx, &route, &p.account_id).await?;
         let existing_clock: Option<(i64, i64, bool)> = sqlx::query_as(
             "SELECT hwm_epoch_secs, envelope_seq, tamper_detected FROM public.lic_clock_anchor WHERE scope_key = $1",
         )
@@ -226,11 +232,24 @@ impl PgEntitlementStore {
                 .await?
             {
                 CpApplyEnvelopeOutcome::ConflictQuarantine { stored_seq } => {
+                    persist_conflict_quarantine_on_pods(self, &route.rw_pool, &scope_key, now_secs)
+                        .await?;
                     return Err(conflict_quarantine_problem(stored_seq));
                 }
+                CpApplyEnvelopeOutcome::StaleRejected {
+                    stored_seq,
+                    incoming_seq,
+                } => {
+                    return Err(stale_envelope_seq_problem(stored_seq, incoming_seq));
+                }
+                CpApplyEnvelopeOutcome::StalePolicyEpoch {
+                    stored_epoch,
+                    incoming_epoch,
+                } => {
+                    evaluate_tariffler_policy_epoch(stored_epoch, incoming_epoch)?;
+                }
                 CpApplyEnvelopeOutcome::AcceptedAdvance { .. }
-                | CpApplyEnvelopeOutcome::IdempotentNoop { .. }
-                | CpApplyEnvelopeOutcome::StaleRejected { .. } => {}
+                | CpApplyEnvelopeOutcome::IdempotentNoop { .. } => {}
             }
         }
 
@@ -256,12 +275,13 @@ impl PgEntitlementStore {
         tx.commit().await.map_err(|e| e.to_problem_details())?;
 
         if let Some(cp_pool) = self.cp_pool.as_ref() {
-            sync_account_org_quotas_cp_and_pod(
+            sync_account_org_quotas_cp_and_pod_for_scope(
                 cp_pool,
                 &route.rw_pool,
                 ctx,
                 route.placement_epoch,
                 &p.account_id,
+                &scope_key,
                 p.plane_c_tariffler.quotas.max_active_orgs,
                 now_secs,
             )
@@ -283,15 +303,15 @@ pub async fn apply_verified_envelope_to_pod_pool(
     let p = &verified.envelope.payload;
     let scope_key =
         PgEntitlementStore::scope_key_for(&p.account_id, p.plane_a_instance.instance_id.as_deref());
-    let existing: Option<(i64, String)> = sqlx::query_as(
-        "SELECT last_accepted_envelope_seq, payload_sha256 FROM public.lic_scope_state WHERE scope_key = $1",
+    let existing: Option<(i64, String, i64)> = sqlx::query_as(
+        "SELECT last_accepted_envelope_seq, payload_sha256, tariffler_policy_epoch FROM public.lic_scope_state WHERE scope_key = $1",
     )
     .bind(&scope_key)
     .fetch_optional(pod_rw_pool)
     .await
     .map_err(|e| map_sqlx_error(e, &p.account_id).to_problem_details())?;
 
-    if let Some((stored_seq, stored_sha)) = existing {
+    if let Some((stored_seq, stored_sha, stored_policy_epoch)) = existing {
         match evaluate_envelope_seq(
             stored_seq,
             Some(&stored_sha),
@@ -303,36 +323,25 @@ pub async fn apply_verified_envelope_to_pod_pool(
                 stored_seq,
                 incoming_seq,
             } => {
-                return Err(ProblemDetails::from_code(
-                    "aifina.license.stale_envelope_seq",
-                    format!("STALE_ENVELOPE_SEQ: incoming {incoming_seq} < stored {stored_seq}"),
-                )
-                .with_status(409));
+                return Err(stale_envelope_seq_problem(stored_seq, incoming_seq));
             }
             EnvelopeSeqOutcome::ConflictQuarantine => {
-                let lic_state_id = PgEntitlementStore::deterministic_ulid("lic", &scope_key);
-                let _ = sqlx::query(
-                    "SELECT outcome FROM axioma.lic_apply_envelope_atomic($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
+                sqlx::query(
+                    "SELECT axioma.lic_record_conflict_quarantine($1, 'CONFLICTING_PAYLOAD_SAME_SEQ', $2)",
                 )
-                .bind(&lic_state_id)
                 .bind(&scope_key)
-                .bind(&p.account_id)
-                .bind(p.plane_a_instance.instance_id.as_deref())
-                .bind(p.envelope_seq)
-                .bind(&verified.payload_sha256_hex)
-                .bind(&verified.envelope_jcs)
-                .bind(&verified.envelope.key_id)
-                .bind(&verified.envelope.signature_ed25519)
-                .bind("ENVELOPE_CONFLICT_QUARANTINE")
-                .bind(p.plane_c_tariffler.tariffler_policy_epoch)
                 .bind(now_secs)
-                .bind(now_secs)
-                .bind(None::<String>)
                 .execute(pod_rw_pool)
-                .await;
+                .await
+                .map_err(|e| map_sqlx_error(e, &p.account_id).to_problem_details())?;
                 return Err(conflict_quarantine_problem(stored_seq));
             }
-            EnvelopeSeqOutcome::AcceptedAdvance => {}
+            EnvelopeSeqOutcome::AcceptedAdvance => {
+                evaluate_tariffler_policy_epoch(
+                    stored_policy_epoch,
+                    p.plane_c_tariffler.tariffler_policy_epoch,
+                )?;
+            }
         }
     }
 
@@ -393,26 +402,20 @@ pub async fn apply_verified_envelope_to_pod_pool(
     .map_err(|e| map_sqlx_error(e, &p.account_id).to_problem_details())?;
 
     let outcome: String = row.get("outcome");
+    let stored_val: i64 = row.get("stored_seq");
     match outcome.as_str() {
         "ACCEPTED_ADVANCE" => Ok(false),
         "IDEMPOTENT_NOOP" => Ok(true),
-        "STALE_ENVELOPE_SEQ" => Err(ProblemDetails::from_code(
-            "aifina.license.stale_envelope_seq",
-            "STALE_ENVELOPE_SEQ",
-        )
-        .with_status(409)),
+        "STALE_ENVELOPE_SEQ" => Err(stale_envelope_seq_problem(stored_val, p.envelope_seq)),
+        "STALE_POLICY_EPOCH" => {
+            evaluate_tariffler_policy_epoch(
+                stored_val,
+                p.plane_c_tariffler.tariffler_policy_epoch,
+            )?;
+            Ok(false)
+        }
         _ => Err(conflict_quarantine_problem(p.envelope_seq)),
     }
 }
 
 pub use super::state_cp::sync_account_org_quotas_cp_and_pod;
-
-fn conflict_quarantine_problem(stored_seq: i64) -> ProblemDetails {
-    ProblemDetails::from_code(
-        "aifina.license.envelope_conflict_quarantine",
-        format!(
-            "ENVELOPE_CONFLICT_QUARANTINE: conflicting payload digest at envelopeSeq {stored_seq}"
-        ),
-    )
-    .with_status(409)
-}
