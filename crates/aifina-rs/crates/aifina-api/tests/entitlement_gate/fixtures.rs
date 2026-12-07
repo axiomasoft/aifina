@@ -238,6 +238,8 @@ impl P26PgHarness {
         std::fs::create_dir_all(work_dir.join("ext_kr")).map_err(|e| e.to_string())?;
         std::fs::write(work_dir.join("cp_auth.key"), hex::encode(TEST_CP_AUTH_SEED))
             .map_err(|e| e.to_string())?;
+        std::fs::write(work_dir.join("partner_assertion.key"), "03".repeat(32))
+            .map_err(|e| e.to_string())?;
 
         Ok(Self {
             pg,
@@ -278,6 +280,10 @@ impl P26PgHarness {
             axlic_issuer_signing_key_path: None,
             axlic_issuer_key_id: None,
             tariffler_verifying_keys_path: None,
+            partner_assertion_signing_key_path: Some(self.work_dir.join("partner_assertion.key")),
+            partner_assertion_key_id: None,
+            partner_assertion_verifying_keys_path: None,
+            partner_assertion_verifying_keys_json: None,
         }
     }
 

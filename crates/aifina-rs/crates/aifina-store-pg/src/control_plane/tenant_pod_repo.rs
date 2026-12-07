@@ -174,6 +174,14 @@ pub struct CpPartnerEpochs {
     pub engagement_epoch: i64,
     /// `cp_partner_client_grant.status`.
     pub grant_status: String,
+    /// Active `cp_partner_pool_assignment.conveyor_role` for `(firm, staff, org)`.
+    pub active_lane_role: Option<String>,
+    /// `cp_partner_pool_assignment.is_active`.
+    pub pool_assignment_active: bool,
+    /// `cp_partner_pool_assignment.assignment_epoch`.
+    pub pool_assignment_epoch: Option<i64>,
+    /// `cp_partner_pool_assignment.engagement_epoch`.
+    pub pool_engagement_epoch: Option<i64>,
 }
 
 /// Control Plane repository over `aifina_cp`.
@@ -375,12 +383,19 @@ impl TenantPodRepo {
         let row = sqlx::query(
             "SELECT f.staff_epoch, f.status AS firm_status,
                     s.assignment_epoch, s.status AS staff_status,
-                    g.engagement_epoch, g.status AS grant_status
+                    g.engagement_epoch, g.status AS grant_status,
+                    pa.conveyor_role AS pool_lane_role,
+                    COALESCE(pa.is_active, FALSE) AS pool_active,
+                    pa.assignment_epoch AS pool_assignment_epoch,
+                    pa.engagement_epoch AS pool_engagement_epoch
              FROM aifina_cp.cp_partner_firm f
              JOIN aifina_cp.cp_partner_staff s
                ON s.partner_firm_id = f.id AND s.identity_id = $2
              JOIN aifina_cp.cp_partner_client_grant g
                ON g.partner_firm_id = f.id AND g.org_id = $3
+             LEFT JOIN aifina_cp.cp_partner_pool_assignment pa
+               ON pa.partner_firm_id = f.id AND pa.staff_id = s.id
+              AND pa.client_org_id = $3 AND pa.is_active = TRUE
              WHERE f.id = $1
              ORDER BY g.engagement_epoch DESC
              LIMIT 1",
@@ -399,6 +414,10 @@ impl TenantPodRepo {
             staff_status: r.get("staff_status"),
             engagement_epoch: r.get("engagement_epoch"),
             grant_status: r.get("grant_status"),
+            active_lane_role: r.get("pool_lane_role"),
+            pool_assignment_active: r.get("pool_active"),
+            pool_assignment_epoch: r.get("pool_assignment_epoch"),
+            pool_engagement_epoch: r.get("pool_engagement_epoch"),
         }))
     }
 }

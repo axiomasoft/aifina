@@ -16,12 +16,13 @@ use aifina_org::pii_vault::Rkn179EntityDetails;
 use aifina_ports::{CommandBus, SemanticQuery};
 use aifina_store_pg::{
     CpRuntimeAuthorityIssuer, DataPlanePoolFactory, ExternalAuthorityAnchor, PerOrgTokenBucket,
-    PgCommandBus, PgEntitlementStore, PgLicensingConfig, PgSemanticQuery, PlacementRouter,
-    PoolFactoryConfig, PoolProfile,
+    PgCommandBus, PgEntitlementStore, PgHandoverTarifflerSnapshotProvider, PgLicensingConfig,
+    PgSemanticQuery, PlacementRouter, PoolFactoryConfig, PoolProfile,
 };
 use aifina_store_sqlite::three_slot_keystore::FileExternalRetentionKeyring;
 use tokio_util::sync::CancellationToken;
 
+use crate::partner_runtime::{load_partner_assertion_keys, spawn_pg_partner_invalidation_listener};
 use crate::pii_vault_runtime::{PiiVaultRuntime, load_or_init_external_signing_key};
 use crate::router::{ApiConfig, ApiState};
 
@@ -74,6 +75,14 @@ pub struct PgServerConfig {
     pub axlic_issuer_key_id: Option<String>,
     /// `Tariffler` public verifying key ring JSON path (required whenever `axlic_issuer_signing_key_path` is set).
     pub tariffler_verifying_keys_path: Option<PathBuf>,
+    /// Mandatory dedicated Ed25519 signing key file (`0o600`) for partner context-switch assertions (`P2.7`).
+    pub partner_assertion_signing_key_path: Option<PathBuf>,
+    /// Dedicated key ID for partner context-switch assertions (distinct from `cp_authority_key_id`).
+    pub partner_assertion_key_id: Option<String>,
+    /// Optional additional trusted public verifying key ring JSON file for partner assertions (key rotation).
+    pub partner_assertion_verifying_keys_path: Option<PathBuf>,
+    /// Optional inline JSON alternative to `partner_assertion_verifying_keys_path`.
+    pub partner_assertion_verifying_keys_json: Option<String>,
 }
 
 impl PgServerConfig {
@@ -113,6 +122,10 @@ impl PgServerConfig {
         let cp_authority_signing_key_path = PathBuf::from(req_var(
             "AIFINA_CP_AUTHORITY_SIGNING_KEY_PATH",
             "CP runtime authority signing key",
+        )?);
+        let partner_assertion_signing_key_path = PathBuf::from(req_var(
+            "AIFINA_PARTNER_ASSERTION_SIGNING_KEY_PATH",
+            "dedicated partner context-switch assertion signing key",
         )?);
 
         let axlic_verifying_keys_path =
@@ -189,6 +202,15 @@ impl PgServerConfig {
             axlic_issuer_key_id: opt_var("AIFINA_AXLIC_ISSUER_KEY_ID"),
             tariffler_verifying_keys_path: opt_var("AIFINA_TARIFFLER_VERIFYING_KEYS_PATH")
                 .map(PathBuf::from),
+            partner_assertion_signing_key_path: Some(partner_assertion_signing_key_path),
+            partner_assertion_key_id: opt_var("AIFINA_PARTNER_ASSERTION_KEY_ID"),
+            partner_assertion_verifying_keys_path: opt_var(
+                "AIFINA_PARTNER_ASSERTION_VERIFYING_KEYS_PATH",
+            )
+            .map(PathBuf::from),
+            partner_assertion_verifying_keys_json: opt_var(
+                "AIFINA_PARTNER_ASSERTION_VERIFYING_KEYS_JSON",
+            ),
         })
     }
 }
@@ -260,6 +282,14 @@ impl ApiState {
             .cp_authority_key_id
             .clone()
             .unwrap_or_else(|| "cp_boot_verifier".to_owned());
+
+        let (partner_signer, partner_verifier) = load_partner_assertion_keys(
+            pg_config.partner_assertion_signing_key_path.as_ref(),
+            pg_config.partner_assertion_key_id.as_deref(),
+            pg_config.partner_assertion_verifying_keys_path.as_ref(),
+            pg_config.partner_assertion_verifying_keys_json.as_deref(),
+            &cp_key_id,
+        )?;
 
         let axlic_verifying_keys = load_verifying_key_ring(
             pg_config.axlic_verifying_keys_path.as_ref(),
@@ -417,7 +447,7 @@ impl ApiState {
         let semantic_query: Arc<dyn SemanticQuery> =
             Arc::new(PgSemanticQuery::new(Arc::clone(&router)));
 
-        let state = Self::assemble_pg_state(
+        let mut state = Self::assemble_pg_state(
             config,
             router,
             admission,
@@ -428,8 +458,13 @@ impl ApiState {
             Some(entitlement_store),
             axlic_issuer,
             true,
-            shutdown_token,
+            shutdown_token.clone(),
         );
+        state.partner_assertion_signer = Some(partner_signer);
+        state.partner_assertion_verifier = Arc::new(tokio::sync::RwLock::new(partner_verifier));
+        state.partner_handover_snapshot_provider = Some(Arc::new(
+            PgHandoverTarifflerSnapshotProvider::new(cp_pool.clone()),
+        ));
 
         let operator_configured = pg_config.pii_operator.is_some();
         if let Some(op) = pg_config.pii_operator {
@@ -470,7 +505,7 @@ impl ApiState {
         let mut trusted = BTreeMap::new();
         trusted.insert(cp_key_id.clone(), cp_issuer_sk.verifying_key());
         let cp_anchor: Arc<dyn ExternalAuthorityAnchor> = Arc::new(CpRuntimeAuthorityIssuer::new(
-            cp_pool,
+            cp_pool.clone(),
             cp_key_id,
             cp_issuer_sk,
             trusted.clone(),
@@ -488,6 +523,15 @@ impl ApiState {
             state
                 .partner_epoch_cache
                 .seed_trusted_revision(revisions, now_ms);
+            spawn_pg_partner_invalidation_listener(
+                cp_pool,
+                Arc::clone(&state.partner_epoch_cache),
+                Arc::clone(&state.ws_hub),
+                Arc::clone(epoch_repo),
+                Arc::clone(&state.partner_signal_delivery_paused),
+                shutdown_token,
+            )
+            .await?;
         }
 
         Ok(state)

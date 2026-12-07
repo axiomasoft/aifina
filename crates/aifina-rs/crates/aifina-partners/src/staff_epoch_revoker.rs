@@ -2,22 +2,18 @@
 //!
 //! - Atomic CP increment of `cp_partner_firm.staff_epoch`, `cp_partner_staff.assignment_epoch`,
 //!   `cp_partner_staff.status`, pool deactivation, and `cp_partner_staff_revocation_log` in one TX.
-//! - Post-commit signal to in-memory `PartnerStaffEpochCache` (`max_staleness <= 500ms`) +
-//!   lossless `tokio::sync::watch` wakeup for active WS sessions (`4001/1008`).
+//! - Post-commit signal to in-memory [`PartnerStaffEpochCache`] (`max_staleness <= 500ms`) keyed on
+//!   exact `(partner_firm_id, staff_identity_id, org_id)` + lossless `tokio::sync::watch` wakeup.
 //! - Zero SQL fan-out across tenant pods.
 
-use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use aifina_ports::BoxFuture;
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
 
 use crate::PartnerError;
 use crate::conveyor::ConveyorRole;
-
-/// Maximum permitted cache staleness (`500 ms`) before forcing an authoritative CP re-read.
-pub const MAX_CACHE_STALENESS_MS: i64 = 500;
+pub use crate::epoch_cache::{MAX_CACHE_STALENESS_MS, PartnerStaffEpochCache};
 
 /// Live authoritative partner epochs and pool binding read from Control Plane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,174 +178,6 @@ pub trait PartnerEpochRepository: Send + Sync {
     fn load_trusted_revision<'a>(
         &'a self,
     ) -> BoxFuture<'a, Result<Vec<TrustedStaffRevision>, PartnerError>>;
-}
-
-#[derive(Debug, Clone)]
-struct CachedStaffEntry {
-    staff_epoch: i64,
-    assignment_epoch: i64,
-    status: String,
-    observed_at_ms: i64,
-}
-
-/// Bounded-staleness (`<= 500ms`) in-memory ring/cache of partner staff epochs with lossless
-/// `watch` revocation notification for all workers and active WS sessions.
-pub struct PartnerStaffEpochCache {
-    max_staleness_ms: i64,
-    entries: RwLock<HashMap<(String, String), CachedStaffEntry>>,
-    revocation_tx: watch::Sender<u64>,
-    subscription_healthy: RwLock<bool>,
-}
-
-impl PartnerStaffEpochCache {
-    /// Creates a new epoch cache with `max_staleness_ms` clamped to `1..=500`.
-    #[must_use]
-    pub fn new(max_staleness_ms: i64) -> Self {
-        let clamped = max_staleness_ms.clamp(1, MAX_CACHE_STALENESS_MS);
-        let (revocation_tx, _) = watch::channel(0u64);
-        Self {
-            max_staleness_ms: clamped,
-            entries: RwLock::new(HashMap::new()),
-            revocation_tx,
-            subscription_healthy: RwLock::new(true),
-        }
-    }
-
-    /// Returns the configured maximum staleness in milliseconds (`<= 500`).
-    #[must_use]
-    pub const fn max_staleness_ms(&self) -> i64 {
-        self.max_staleness_ms
-    }
-
-    /// Subscribes to lossless revocation notifications BEFORE checking live epochs.
-    #[must_use]
-    pub fn subscribe_revocations(&self) -> watch::Receiver<u64> {
-        self.revocation_tx.subscribe()
-    }
-
-    /// Marks the cross-replica invalidation subscription as healthy or disconnected.
-    pub fn set_subscription_healthy(&self, healthy: bool) {
-        if let Ok(mut g) = self.subscription_healthy.write() {
-            *g = healthy;
-        }
-        if !healthy {
-            self.revocation_tx.send_modify(|v| *v = v.wrapping_add(1));
-        }
-    }
-
-    /// Returns whether the invalidation subscription is currently healthy.
-    #[must_use]
-    pub fn is_subscription_healthy(&self) -> bool {
-        self.subscription_healthy.read().is_ok_and(|g| *g)
-    }
-
-    /// Loads trusted revisions on startup before readiness.
-    pub fn seed_trusted_revision(&self, revisions: Vec<TrustedStaffRevision>, now_ms: i64) {
-        if let Ok(mut guard) = self.entries.write() {
-            for rev in revisions {
-                guard.insert(
-                    (rev.partner_firm_id, rev.staff_identity_id),
-                    CachedStaffEntry {
-                        staff_epoch: rev.staff_epoch,
-                        assignment_epoch: rev.assignment_epoch,
-                        status: rev.status,
-                        observed_at_ms: now_ms,
-                    },
-                );
-            }
-        }
-    }
-
-    /// Records a fresh observation from Control Plane.
-    pub fn record_observation(
-        &self,
-        partner_firm_id: &str,
-        staff_identity_id: &str,
-        staff_epoch: i64,
-        assignment_epoch: i64,
-        status: &str,
-        now_ms: i64,
-    ) {
-        if let Ok(mut guard) = self.entries.write() {
-            guard.insert(
-                (partner_firm_id.to_owned(), staff_identity_id.to_owned()),
-                CachedStaffEntry {
-                    staff_epoch,
-                    assignment_epoch,
-                    status: status.to_owned(),
-                    observed_at_ms: now_ms,
-                },
-            );
-        }
-    }
-
-    /// Applies an authoritative post-commit revocation signal and wakes all watchers.
-    pub fn apply_revocation(&self, rec: &StaffRevocationRecord, now_ms: i64) {
-        if let Ok(mut guard) = self.entries.write() {
-            // Update all staff entries for this firm with the new firm-wide staff_epoch,
-            // and mark the target staff member TERMINATED.
-            for ((firm_id, ident_id), entry) in guard.iter_mut() {
-                if firm_id == &rec.partner_firm_id {
-                    if rec.new_staff_epoch > entry.staff_epoch {
-                        entry.staff_epoch = rec.new_staff_epoch;
-                    }
-                    if ident_id == &rec.staff_identity_id {
-                        entry.status = "TERMINATED".to_owned();
-                        if rec.new_assignment_epoch > entry.assignment_epoch {
-                            entry.assignment_epoch = rec.new_assignment_epoch;
-                        }
-                    }
-                    entry.observed_at_ms = now_ms;
-                }
-            }
-            guard.insert(
-                (rec.partner_firm_id.clone(), rec.staff_identity_id.clone()),
-                CachedStaffEntry {
-                    staff_epoch: rec.new_staff_epoch,
-                    assignment_epoch: rec.new_assignment_epoch,
-                    status: "TERMINATED".to_owned(),
-                    observed_at_ms: now_ms,
-                },
-            );
-        }
-        self.revocation_tx.send_modify(|v| *v = v.wrapping_add(1));
-    }
-
-    /// Checks cached freshness: returns `Some(Ok(()))` ONLY if healthy subscription,
-    /// `now_ms - observed_at_ms <= max_staleness_ms`, `status == "ACTIVE"`, and epochs match;
-    /// returns `Some(Err(Revoked))` if definitively revoked; returns `None` if stale/missing
-    /// so caller must re-read Control Plane (failing closed if CP is unreachable).
-    #[must_use]
-    pub fn check_cached_fresh(
-        &self,
-        partner_firm_id: &str,
-        staff_identity_id: &str,
-        staff_epoch: i64,
-        assignment_epoch: i64,
-        now_ms: i64,
-    ) -> Option<Result<(), PartnerError>> {
-        if !self.is_subscription_healthy() {
-            return None;
-        }
-        let guard = self.entries.read().ok()?;
-        let entry = guard.get(&(partner_firm_id.to_owned(), staff_identity_id.to_owned()))?;
-        if entry.status != "ACTIVE" {
-            return Some(Err(PartnerError::Revoked(format!(
-                "staff `{staff_identity_id}` status `{}` in cache",
-                entry.status
-            ))));
-        }
-        if staff_epoch != entry.staff_epoch || assignment_epoch != entry.assignment_epoch {
-            return Some(Err(PartnerError::Revoked(format!(
-                "cached epoch mismatch: asserted ({staff_epoch}, {assignment_epoch}) != live ({}, {})",
-                entry.staff_epoch, entry.assignment_epoch
-            ))));
-        }
-        if now_ms.saturating_sub(entry.observed_at_ms) > self.max_staleness_ms {
-            return None;
-        }
-        Some(Ok(()))
-    }
 }
 
 /// Application service coordinating atomic CP revocation and cache/WS notification.

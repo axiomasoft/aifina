@@ -87,14 +87,15 @@ CREATE POLICY partner_handover_step_tenant_iso ON public.partner_handover_step_l
         AND org_id = current_setting('axioma.org_id', true)
     );
 
-GRANT SELECT, INSERT, UPDATE ON public.agt_autonomy_grants TO aifina_runtime;
-GRANT SELECT, INSERT, UPDATE ON public.partner_confirmation_tokens TO aifina_runtime;
-GRANT SELECT, INSERT, UPDATE ON public.partner_handover_step_log TO aifina_runtime;
+GRANT SELECT, INSERT, UPDATE ON public.agt_autonomy_grants TO aifina_runtime, aifina_worker;
+GRANT SELECT, INSERT, UPDATE ON public.partner_confirmation_tokens TO aifina_runtime, aifina_worker;
+GRANT SELECT, INSERT, UPDATE ON public.partner_handover_step_log TO aifina_runtime, aifina_worker;
 
--- Deferred commit guard checking `axioma.authz_valid_until` (Unix epoch ms) at COMMIT.
+-- Deferred commit guard checking `axioma.authz_valid_until` (Unix epoch ms) strictly at COMMIT.
 CREATE OR REPLACE FUNCTION public.fn_guard_authz_valid_until()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SET search_path = pg_catalog
 AS $$
 DECLARE
     v_until_raw TEXT;
@@ -111,5 +112,45 @@ BEGIN
         END IF;
     END IF;
     RETURN NULL;
+END;
+$$;
+
+-- Attach DEFERRABLE INITIALLY DEFERRED constraint triggers to partner TX2 & core commit tables.
+DROP TRIGGER IF EXISTS trg_agt_autonomy_grants_authz_valid_until ON public.agt_autonomy_grants;
+CREATE CONSTRAINT TRIGGER trg_agt_autonomy_grants_authz_valid_until
+    AFTER INSERT OR UPDATE ON public.agt_autonomy_grants
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION public.fn_guard_authz_valid_until();
+
+DROP TRIGGER IF EXISTS trg_partner_conf_tokens_authz_valid_until ON public.partner_confirmation_tokens;
+CREATE CONSTRAINT TRIGGER trg_partner_conf_tokens_authz_valid_until
+    AFTER INSERT OR UPDATE ON public.partner_confirmation_tokens
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION public.fn_guard_authz_valid_until();
+
+DO $$
+DECLARE
+    v_tbl TEXT;
+BEGIN
+    FOREACH v_tbl IN ARRAY ARRAY[
+        'sys_outbox',
+        'cmd_receipt',
+        'fin_journal_entry',
+        'fin_journal_line'
+    ] LOOP
+        IF to_regclass('public.' || v_tbl) IS NOT NULL THEN
+            EXECUTE format(
+                'DROP TRIGGER IF EXISTS trg_%I_authz_valid_until ON public.%I',
+                v_tbl, v_tbl
+            );
+            EXECUTE format(
+                'CREATE CONSTRAINT TRIGGER trg_%I_authz_valid_until '
+                || 'AFTER INSERT OR UPDATE ON public.%I '
+                || 'DEFERRABLE INITIALLY DEFERRED '
+                || 'FOR EACH ROW EXECUTE FUNCTION public.fn_guard_authz_valid_until()',
+                v_tbl, v_tbl
+            );
+        END IF;
+    END LOOP;
 END;
 $$;

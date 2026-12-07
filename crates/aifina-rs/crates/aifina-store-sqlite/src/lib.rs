@@ -34,6 +34,17 @@ pub mod three_slot_keystore;
 pub const SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL: &str =
     include_str!(concat!(env!("OUT_DIR"), "/sqlite_p23_full.sql"));
 
+/// Paired SQLite 3.54 `STRICT` DDL for P2.7 partner TX2 tables (`agt_autonomy_grants`,
+/// `partner_confirmation_tokens`, `partner_handover_step_log`).
+pub const SQLITE_P27_PARTNER_TX2_DDL_SQL: &str = include_str!("../sql/0005_partner_tx2.sql");
+
+/// Applies paired P2.7 SQLite 3.54 `STRICT` partner TX2 tables idempotently.
+pub fn apply_sqlite_p27_partner_tx2_migrations(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<()> {
+    conn.execute_batch(SQLITE_P27_PARTNER_TX2_DDL_SQL)
+}
+
 /// Re-exported `rusqlite` crate linked against patched `sqlite3mc 2.7.1`.
 pub use rusqlite;
 

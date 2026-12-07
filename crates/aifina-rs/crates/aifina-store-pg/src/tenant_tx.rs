@@ -5,6 +5,24 @@
 use aifina_core::{PrefixedUlid, TenantCtx};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
+tokio::task_local! {
+    static AUTHZ_VALID_UNTIL_MS: Option<i64>;
+}
+
+/// Scopes an explicit `axioma.authz_valid_until` deadline (Unix epoch ms) for write `TenantTx`s.
+pub async fn with_authz_valid_until_ms<F: std::future::Future>(
+    valid_until_ms: Option<i64>,
+    fut: F,
+) -> F::Output {
+    AUTHZ_VALID_UNTIL_MS.scope(valid_until_ms, fut).await
+}
+
+/// Returns the task-local `axioma.authz_valid_until` deadline (Unix epoch ms), if scoped.
+#[must_use]
+pub fn current_authz_valid_until_ms() -> Option<i64> {
+    AUTHZ_VALID_UNTIL_MS.try_with(|v| *v).ok().flatten()
+}
+
 pub use crate::outbox::t07_safe_chunk_rows;
 use crate::pool_factory::PgStoreError;
 use crate::sync::delta_pull_and_outbox::{
@@ -371,6 +389,20 @@ impl<'a> TenantTx<'a> {
             .map_err(|e| map_sqlx_error(e, &self.prologue.ctx.org_id))?;
         Ok(())
     }
+
+    /// Tightens transaction-local `axioma.authz_valid_until` (Unix epoch ms) enforced by
+    /// PostgreSQL deferred commit guard `public.fn_guard_authz_valid_until()`.
+    pub async fn set_authz_valid_until_ms(
+        &mut self,
+        valid_until_ms: i64,
+    ) -> Result<(), PgStoreError> {
+        sqlx::query("SELECT set_config('axioma.authz_valid_until', $1, true)")
+            .bind(valid_until_ms.to_string())
+            .execute(&mut *self.tx)
+            .await
+            .map_err(|e| map_sqlx_error(e, &self.prologue.ctx.org_id))?;
+        Ok(())
+    }
 }
 
 /// Applies the atomic 1-RTT 8-GUC prologue (`is_local = true`), local OLTP `statement_timeout`
@@ -389,11 +421,21 @@ async fn apply_1rtt_8guc_prologue(
     let sandbox_str = if ctx.sandbox { "true" } else { "false" };
     let epoch_str = ctx.placement_epoch.to_string();
     let timeout_str = format!("{timeout_ms}ms");
+    let authz_valid_until_str = if is_write {
+        let now_ms = jiff::Timestamp::now().as_millisecond();
+        let default_until = now_ms.saturating_add(i64::from(timeout_ms));
+        let effective = current_authz_valid_until_ms()
+            .map_or(default_until, |explicit| explicit.min(default_until));
+        effective.to_string()
+    } else {
+        String::new()
+    };
 
     // Single 1-RTT parameterized SELECT strictly as the first statement after BEGIN:
     //   $1..$8 = 8 canonical axioma.* local GUCs
     //   $9     = write flag (takes pg_advisory_xact_lock_shared('org:' || $2) on writes)
     //   $10    = local OLTP statement_timeout <= 15000ms (takes effect on subsequent statements)
+    //   $11    = local axioma.authz_valid_until (Unix ms) checked at COMMIT by deferred trigger
     // `axioma.assert_write_admission` is intentionally NOT called inside this statement so its
     // READ COMMITTED snapshot is taken strictly AFTER shared lock acquisition (`P2.2 §3.3`).
     sqlx::query(
@@ -407,6 +449,7 @@ async fn apply_1rtt_8guc_prologue(
             set_config('axioma.read_sensitive',        $6, true),
             set_config('axioma.sandbox',               $7, true),
             set_config('axioma.placement_epoch',       $8, true),
+            set_config('axioma.authz_valid_until',     $11, true),
             CASE WHEN $9::boolean THEN pg_advisory_xact_lock_shared(hashtextextended('org:' || $2, 0)) END",
     )
     .bind(&ctx.tenant_id)
@@ -419,6 +462,7 @@ async fn apply_1rtt_8guc_prologue(
     .bind(epoch_str)
     .bind(is_write)
     .bind(timeout_str)
+    .bind(authz_valid_until_str)
     .execute(&mut *conn)
     .await
     .map_err(|e| map_sqlx_error(e, &ctx.org_id))?;
@@ -545,6 +589,9 @@ pub fn map_sqlx_error(err: sqlx::Error, org_id: &str) -> PgStoreError {
             && (msg.contains("ERR_WORM_IMMUTABLE") || msg.contains("ERR_TEMPORAL_UPDATE_FORBIDDEN"))
         {
             return PgStoreError::WormImmutable(format!("{org_id}: {msg}"));
+        }
+        if msg.contains("ERR_AUTHZ_VALID_UNTIL_EXPIRED") {
+            return PgStoreError::PartnerSessionRevoked(format!("{org_id}: {msg}"));
         }
         if msg.contains("WRITER_SUPERSEDED_BY_RECOVERY") {
             return PgStoreError::WriterSuperseded(format!("{org_id}: {msg}"));

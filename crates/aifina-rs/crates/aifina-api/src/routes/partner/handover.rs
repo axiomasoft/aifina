@@ -1,4 +1,12 @@
 //! 1-Click Non-Blocking `Client Handover` route (`POST /api/v1/partner/clients/{clientOrgId}/handover`).
+//!
+//! Security boundary (§3.5 / §6.4 / §6.6):
+//! - Caller MUST be a `Human` (`ActorKind::Human`) with verified `HumanActorProof`.
+//! - `client_org_id` MUST equal the authenticated `pctx.tenant_ctx.org_id` (zero cross-tenant takeover).
+//! - Partner staff sessions/assertions are STRICTLY forbidden from executing handover.
+//! - Owner + EGRUL EIO verification is resolved strictly server-side from Control Plane
+//!   (`cp_tenant_account.owner_identity_id` + `cp_org_eio_verification.egrul_verified`) BEFORE
+//!   `CommandBus` dispatch; client JSON flags (`isVerifiedEio`) are ignored.
 
 use std::sync::Arc;
 
@@ -12,11 +20,10 @@ use axum::response::Response;
 use axum::routing::post;
 use axum::{Router, body::Body};
 use bytes::Bytes;
-use serde::Deserialize;
 use serde_json::json;
 
 use crate::authz_cqrs::with_human_proof_ctx;
-use crate::middleware::PipelineRequestContext;
+use crate::middleware::{PipelineRequestContext, current_epoch_secs};
 use crate::router::ApiState;
 use crate::wire::{jcs_json_response, jcs_problem_response, parse_json_body_strict};
 
@@ -25,13 +32,6 @@ pub(super) fn handover_router() -> Router<Arc<ApiState>> {
         "/api/v1/partner/clients/{clientOrgId}/handover",
         post(handle_client_handover),
     )
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HandoverHttpBody {
-    #[serde(default)]
-    is_verified_eio: bool,
 }
 
 async fn handle_client_handover(
@@ -51,25 +51,47 @@ async fn handle_client_handover(
         );
     }
 
-    let parsed: HandoverHttpBody = if body.is_empty() {
-        HandoverHttpBody {
-            is_verified_eio: false,
-        }
-    } else {
-        let parsed_val = match parse_json_body_strict(&body) {
-            Ok(v) => v,
-            Err(prob) => return jcs_problem_response(&prob),
-        };
-        match serde_json::from_value(parsed_val) {
-            Ok(v) => v,
-            Err(e) => {
-                return jcs_problem_response(&ProblemDetails::from_code(
-                    "aifina.validation.invalid_payload",
-                    format!("invalid handover payload: {e}"),
-                ));
-            }
-        }
-    };
+    // Strict tenant boundary: caller may ONLY hand over their own authenticated organization.
+    if client_org_id != pctx.tenant_ctx.org_id.as_str() {
+        return jcs_problem_response(
+            &PartnerError::HandoverRejected(format!(
+                "cross-tenant handover forbidden: path org `{client_org_id}` != authenticated org `{}`",
+                pctx.tenant_ctx.org_id
+            ))
+            .to_problem_details(),
+        );
+    }
+
+    // Outsourcer partner staff may NEVER initiate a client handover.
+    if pctx.partner_context.is_some() || pctx.partner_binding.is_some() {
+        return jcs_problem_response(
+            &PartnerError::HandoverRejected(
+                "partner staff sessions cannot initiate Client Handover; client Owner/CEO required"
+                    .to_owned(),
+            )
+            .to_problem_details(),
+        );
+    }
+
+    let is_owner_or_ceo = matches!(
+        pctx.tenant_ctx.active_role_id.as_str(),
+        "owner" | "builtin.owner" | "OWNER" | "CEO" | "OWNER_CEO"
+    );
+    if !is_owner_or_ceo {
+        return jcs_problem_response(
+            &PartnerError::HandoverRejected(
+                "only verified Client Owner / CEO persona may initiate Client Handover".to_owned(),
+            )
+            .to_problem_details(),
+        );
+    }
+
+    // Validate optional JSON syntax (ignoring any client-supplied `isVerifiedEio` field!).
+    if !body.is_empty()
+        && let Err(prob) = parse_json_body_strict(&body)
+    {
+        return jcs_problem_response(&prob);
+    }
 
     let Some(ref handover_repo) = state.partner_handover_repo else {
         return jcs_problem_response(
@@ -92,6 +114,25 @@ async fn handle_client_handover(
         );
     };
 
+    // Server-authoritative Control Plane verification of `cp_tenant_account.owner_identity_id`
+    // AND `cp_org_eio_verification.egrul_verified = TRUE` BEFORE dispatching to `CommandBus`.
+    match handover_repo
+        .verify_owner_and_eio(&client_org_id, pctx.tenant_ctx.actor_id.as_str())
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return jcs_problem_response(
+                &PartnerError::HandoverRejected(
+                    "caller is not the authoritative Control Plane org owner with EGRUL-verified EIO"
+                        .to_owned(),
+                )
+                .to_problem_details(),
+            );
+        }
+        Err(e) => return jcs_problem_response(&e.to_problem_details()),
+    }
+
     let idemp_key = headers
         .get("Idempotency-Key")
         .or_else(|| headers.get("idempotency-key"))
@@ -101,12 +142,7 @@ async fn handle_client_handover(
         .map(str::to_owned)
         .unwrap_or_else(|| CommandReceiptId::generate().as_str().to_owned());
 
-    let is_owner_or_ceo = matches!(
-        pctx.tenant_ctx.active_role_id.as_str(),
-        "owner" | "builtin.owner" | "OWNER" | "CEO" | "OWNER_CEO"
-    );
-
-    // Record command through CommandBus for audit/receipt parity.
+    // Record command through CommandBus (`partner.client.handover` -> `partner.engagement.handover`).
     let _receipt = match with_human_proof_ctx(
         pctx.human_actor_proof.clone(),
         state.command_bus.dispatch(
@@ -116,7 +152,6 @@ async fn handle_client_handover(
                 idempotency_key: format!("{idemp_key}:cmd"),
                 payload: json!({
                     "clientOrgId": client_org_id,
-                    "isVerifiedEio": parsed.is_verified_eio,
                 }),
             },
         ),
@@ -132,17 +167,27 @@ async fn handle_client_handover(
         Arc::clone(axlic_issuer),
         Arc::clone(snapshot_provider),
     );
-    let now_secs = jiff::Timestamp::now().as_second();
+    let now_secs = current_epoch_secs(&state);
     let req = HandoverRequest {
         org_id: client_org_id,
         actor_id: pctx.tenant_ctx.actor_id.as_str().to_owned(),
-        is_verified_eio: parsed.is_verified_eio,
-        is_owner_or_ceo,
+        is_verified_eio: true,
+        is_owner_or_ceo: true,
         idempotency_key: idemp_key,
         now_secs,
     };
     match saga.execute(&req).await {
-        Ok(res) => jcs_json_response(StatusCode::OK, &res, &[]),
+        Ok(res) => {
+            let now_ms = jiff::Timestamp::now().as_millisecond();
+            state.partner_epoch_cache.apply_handover(
+                &res.partner_firm_id,
+                &res.org_id,
+                res.new_engagement_epoch,
+                now_ms,
+            );
+            state.ws_hub.notify_partner_invalidation();
+            jcs_json_response(StatusCode::OK, &res, &[])
+        }
         Err(e) => jcs_problem_response(&e.to_problem_details()),
     }
 }

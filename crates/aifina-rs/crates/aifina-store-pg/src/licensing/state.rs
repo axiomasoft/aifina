@@ -106,6 +106,14 @@ impl PgEntitlementStore {
         path: &str,
         body: &serde_json::Value,
     ) -> Result<(), ProblemDetails> {
+        if path == "/api/v1/partner/radar"
+            || path == "/api/v1/partner/assertions/issue"
+            || path == "/api/v1/partner/whitelabel/theme"
+            || (path.starts_with("/api/v1/partner/staff/") && path.ends_with("/revoke-instant"))
+            || (path.starts_with("/api/v1/partner/clients/") && path.ends_with("/handover"))
+        {
+            return Ok(());
+        }
         let op = classify_http_operation(method, path);
         if matches!(
             op,
@@ -178,6 +186,14 @@ impl PgEntitlementStore {
         payload: &serde_json::Value,
         now_secs: i64,
     ) -> Result<(), PgStoreError> {
+        if matches!(
+            command_key,
+            "partner.client.handover"
+                | "partner.staff.revoke_instant"
+                | "partner.whitelabel.theme.update"
+        ) {
+            return Ok(());
+        }
         let op = classify_command_operation(command_key);
         if matches!(
             op,

@@ -854,6 +854,8 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
 
     let cp_auth_key_path = base_dir.join("cp_authority.key");
     std::fs::write(&cp_auth_key_path, "01".repeat(32)).map_err(|e| e.to_string())?;
+    let partner_assertion_key_path = base_dir.join("partner_assertion.key");
+    std::fs::write(&partner_assertion_key_path, "02".repeat(32)).map_err(|e| e.to_string())?;
     let lic_seed = *b"axioma-lic-ed25519-2026-q4-test1";
     let lic_sk = ed25519_dalek::SigningKey::from_bytes(&lic_seed);
     use base64::Engine as _;
@@ -893,6 +895,10 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
             axlic_issuer_signing_key_path: None,
             axlic_issuer_key_id: None,
             tariffler_verifying_keys_path: None,
+            partner_assertion_signing_key_path: Some(partner_assertion_key_path.clone()),
+            partner_assertion_key_id: None,
+            partner_assertion_verifying_keys_path: None,
+            partner_assertion_verifying_keys_json: None,
         },
         CancellationToken::new(),
     )
@@ -929,6 +935,10 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
             axlic_issuer_signing_key_path: None,
             axlic_issuer_key_id: None,
             tariffler_verifying_keys_path: None,
+            partner_assertion_signing_key_path: Some(partner_assertion_key_path.clone()),
+            partner_assertion_key_id: None,
+            partner_assertion_verifying_keys_path: None,
+            partner_assertion_verifying_keys_json: None,
         },
         CancellationToken::new(),
     )
@@ -962,6 +972,10 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
         axlic_issuer_signing_key_path: None,
         axlic_issuer_key_id: None,
         tariffler_verifying_keys_path: None,
+        partner_assertion_signing_key_path: Some(partner_assertion_key_path),
+        partner_assertion_key_id: None,
+        partner_assertion_verifying_keys_path: None,
+        partner_assertion_verifying_keys_json: None,
     };
 
     let now_secs = now_utc_secs();

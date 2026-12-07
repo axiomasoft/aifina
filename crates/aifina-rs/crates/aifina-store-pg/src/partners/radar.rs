@@ -104,7 +104,15 @@ impl PartnerRadarRepository for PgPartnerRadarRepository {
             // Single indexed CP query (`cp_partner_radar_board_covering_idx`), 0 pod SQL,
             // scoped to organizations assigned to the staff member in an ACTIVE pool assignment.
             let rows = sqlx::query(
-                "SELECT r.partner_firm_id, r.org_id, r.org_display_name, r.tax_regime_code,
+                "WITH active_staff AS (
+                     SELECT id
+                     FROM aifina_cp.cp_partner_staff
+                     WHERE partner_firm_id = $1
+                       AND identity_id = $2
+                       AND status = 'ACTIVE'
+                     LIMIT 1
+                 )
+                 SELECT r.partner_firm_id, r.org_id, r.org_display_name, r.tax_regime_code,
                         r.urgency_score, r.source_hlc, r.signal_seq,
                         r.bank_statement_lag_days, r.ens_free_saldo_minor,
                         r.unposted_edo_ocr_count, r.payroll_next_ens_due_on,
@@ -115,16 +123,20 @@ impl PartnerRadarRepository for PgPartnerRadarRepository {
                    AND r.is_archived = FALSE
                    AND EXISTS (
                        SELECT 1
-                       FROM aifina_cp.cp_partner_staff s
+                       FROM aifina_cp.cp_partner_client_grant g
+                       WHERE g.partner_firm_id = r.partner_firm_id
+                         AND g.org_id = r.org_id
+                         AND g.status = 'ACTIVE'
+                   )
+                   AND EXISTS (
+                       SELECT 1
+                       FROM active_staff s
                        JOIN aifina_cp.cp_partner_pool_assignment pa
-                         ON pa.partner_firm_id = s.partner_firm_id
+                         ON pa.partner_firm_id = $1
                         AND pa.staff_id = s.id
-                       WHERE s.partner_firm_id = r.partner_firm_id
-                         AND s.identity_id = $2
-                         AND s.status = 'ACTIVE'
-                         AND pa.client_org_id = r.org_id
-                         AND pa.is_active = TRUE
-                         AND ($3::TEXT IS NULL OR pa.conveyor_role = $3)
+                        AND pa.client_org_id = r.org_id
+                        AND pa.is_active = TRUE
+                        AND ($3::TEXT IS NULL OR pa.conveyor_role = $3)
                    )
                  ORDER BY r.urgency_score DESC, r.org_id ASC
                  LIMIT $4",
@@ -139,24 +151,24 @@ impl PartnerRadarRepository for PgPartnerRadarRepository {
 
             rows.into_iter()
                 .map(|r| {
-                    let light_raw: String = r.get("preclose_light");
+                    let light_raw: String = r.get(14usize);
                     Ok(PartnerRadarRow {
-                        partner_firm_id: r.get("partner_firm_id"),
-                        org_id: r.get("org_id"),
-                        org_display_name: r.get("org_display_name"),
-                        tax_regime_code: r.get("tax_regime_code"),
-                        urgency_score: r.get("urgency_score"),
-                        source_hlc: r.get("source_hlc"),
-                        signal_seq: r.get("signal_seq"),
-                        bank_statement_lag_days: r.get("bank_statement_lag_days"),
-                        ens_free_saldo_minor: r.get("ens_free_saldo_minor"),
-                        unposted_edo_ocr_count: r.get("unposted_edo_ocr_count"),
-                        payroll_next_ens_due_on: r.get("payroll_next_ens_due_on"),
-                        fns_demand_min_workdays: r.get("fns_demand_min_workdays"),
-                        usn_20m_threshold_bps: r.get("usn_20m_threshold_bps"),
-                        month_close_step: r.get("month_close_step"),
+                        partner_firm_id: r.get(0usize),
+                        org_id: r.get(1usize),
+                        org_display_name: r.get(2usize),
+                        tax_regime_code: r.get(3usize),
+                        urgency_score: r.get(4usize),
+                        source_hlc: r.get(5usize),
+                        signal_seq: r.get(6usize),
+                        bank_statement_lag_days: r.get(7usize),
+                        ens_free_saldo_minor: r.get(8usize),
+                        unposted_edo_ocr_count: r.get(9usize),
+                        payroll_next_ens_due_on: r.get(10usize),
+                        fns_demand_min_workdays: r.get(11usize),
+                        usn_20m_threshold_bps: r.get(12usize),
+                        month_close_step: r.get(13usize),
                         preclose_light: PrecloseLight::parse(&light_raw)?,
-                        mtd_uho_count: r.get("mtd_uho_count"),
+                        mtd_uho_count: r.get(15usize),
                     })
                 })
                 .collect()

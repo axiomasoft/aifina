@@ -81,5 +81,123 @@ void main() {
         AfWhitelabelThemeConsumer.reset(brightness: Brightness.light);
     expect(reset.brandAccent, kDefaultBrandAccentLight);
     expect(reset.redStorno, kImmutableRedStornoColor);
+    expect(reset.statusDanger, kImmutableStatusDangerColor);
   });
+
+  testWidgets(
+    'switches white-label themes cleanly between two clients in light and dark platform modes',
+    (WidgetTester tester) async {
+      const String firmADtcg = sampleDtcgJcs;
+      const String firmBDtcg = '''
+{
+  "ax": {
+    "color": {
+      "accounting": {
+        "red_storno": {
+          "\$value": { "srgbFallback": [10, 200, 10] }
+        }
+      },
+      "brand": {
+        "light": {
+          "accent": { "\$value": { "srgbFallback": [28, 108, 178] } },
+          "on_accent": { "\$value": { "srgbFallback": [255, 255, 255] } },
+          "surface": { "\$value": { "srgbFallback": [244, 248, 252] } }
+        },
+        "dark": {
+          "accent": { "\$value": { "srgbFallback": [110, 186, 250] } },
+          "on_accent": { "\$value": { "srgbFallback": [14, 18, 24] } },
+          "surface": { "\$value": { "srgbFallback": [18, 24, 34] } }
+        }
+      },
+      "status": {
+        "danger": {
+          "\$value": { "srgbFallback": [255, 255, 0] }
+        }
+      }
+    }
+  },
+  "meta": {
+    "partnerFirmId": "prt_01J9Z8K4M2N6P8Q0R2S4T6V9B2"
+  }
+}
+''';
+
+      AfWhitelabelThemeExtension? observed;
+      Widget buildHarness({
+        required Brightness brightness,
+        required String? dtcg,
+        required String? firmId,
+        required String? orgId,
+      }) {
+        return MediaQuery(
+          data: MediaQueryData(platformBrightness: brightness),
+          child: Builder(
+            builder: (BuildContext ctx) {
+              final Brightness effectiveBrightness =
+                  MediaQuery.maybePlatformBrightnessOf(ctx) ?? Brightness.light;
+              final AfWhitelabelThemeExtension theme = dtcg != null
+                  ? AfWhitelabelThemeConsumer.consumeDtcgTokens(
+                      dtcgBrandTokensJcs: dtcg,
+                      activePartnerFirmId: firmId,
+                      activeOrgId: orgId,
+                      brightness: effectiveBrightness,
+                    )
+                  : AfWhitelabelThemeConsumer.reset(brightness: effectiveBrightness);
+              return AfWhitelabelThemeScope(
+                theme: theme,
+                child: Builder(
+                  builder: (BuildContext inner) {
+                    observed = AfWhitelabelThemeScope.of(inner);
+                    return const SizedBox.shrink();
+                  },
+                ),
+              );
+            },
+          ),
+        );
+      }
+
+      // Client A / Firm A in light mode.
+      await tester.pumpWidget(
+        buildHarness(
+          brightness: Brightness.light,
+          dtcg: firmADtcg,
+          firmId: 'prt_01J9Z8K4M2N6P8Q0R2S4T6V8W0',
+          orgId: 'org_01J9Z8K4M2N6P8Q0R2S4T6V8A1',
+        ),
+      );
+      expect(observed?.partnerFirmId, 'prt_01J9Z8K4M2N6P8Q0R2S4T6V8W0');
+      expect(observed?.brandAccent, const Color.fromARGB(255, 145, 92, 0));
+      expect(observed?.redStorno, kImmutableRedStornoColor);
+      expect(observed?.statusDanger, kImmutableStatusDangerColor);
+
+      // Switch to Client B / Firm B in dark mode.
+      await tester.pumpWidget(
+        buildHarness(
+          brightness: Brightness.dark,
+          dtcg: firmBDtcg,
+          firmId: 'prt_01J9Z8K4M2N6P8Q0R2S4T6V9B2',
+          orgId: 'org_01J9Z8K4M2N6P8Q0R2S4T6V8B2',
+        ),
+      );
+      expect(observed?.partnerFirmId, 'prt_01J9Z8K4M2N6P8Q0R2S4T6V9B2');
+      expect(observed?.brandAccent, const Color.fromARGB(255, 110, 186, 250));
+      expect(observed?.brandSurface, const Color.fromARGB(255, 18, 24, 34));
+      expect(observed?.redStorno, kImmutableRedStornoColor);
+      expect(observed?.statusDanger, kImmutableStatusDangerColor);
+
+      // Logout / direct client reset in dark mode.
+      await tester.pumpWidget(
+        buildHarness(
+          brightness: Brightness.dark,
+          dtcg: null,
+          firmId: null,
+          orgId: 'org_01J9Z8K4M2N6P8Q0R2S4T6V8B2',
+        ),
+      );
+      expect(observed?.partnerFirmId, isNull);
+      expect(observed?.redStorno, kImmutableRedStornoColor);
+      expect(observed?.statusDanger, kImmutableStatusDangerColor);
+    },
+  );
 }

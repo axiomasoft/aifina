@@ -68,8 +68,9 @@ pub use control_plane::{
     apply_data_plane_p26_licensing_migrations,
 };
 pub use cqrs_adapters::{
-    HttpTx2Bridge, PgCommandBus, PgSemanticQuery, PgTx2Hook, current_pg_sandbox_mode,
-    with_http_tx2_bridge, with_pg_sandbox_mode, with_pg_tx_hook,
+    HttpTx2Bridge, PgCommandBus, PgPreCommitGuard, PgSemanticQuery, PgTx2Hook,
+    current_pg_pre_commit_guard, current_pg_sandbox_mode, with_http_tx2_bridge,
+    with_pg_pre_commit_guard, with_pg_sandbox_mode, with_pg_tx_hook,
 };
 pub use custody::{PgFileCustody, with_pg_custody_context};
 pub use licensing::{
@@ -85,8 +86,10 @@ pub use outbox::{
     t07_safe_chunk_rows,
 };
 pub use partners::{
+    ActiveCpDelegation, LiveActorPartnerStatus, PgHandoverTarifflerSnapshotProvider,
     PgPartnerBrandRepository, PgPartnerEpochRepository, PgPartnerHandoverRepository,
     PgPartnerRadarRepository, acquire_cp_partner_shared_lock,
+    verify_and_consume_confirmation_token_in_tx, verify_autonomy_grant_in_tx,
 };
 pub use placement_router::{
     AuthorityDrContext, PlacementFreezeState, PlacementRouter, PodRoute, ReadRouteTarget,
@@ -95,11 +98,14 @@ pub use placement_router::{
 pub use pool_factory::{
     DataPlanePoolFactory, PgStoreError, PoolFactoryConfig, PoolProfile, WorkerPool,
 };
+pub use sqlx::PgPool;
+pub use sqlx::postgres::PgListener;
 pub use tenant_tx::{
     MAX_OLTP_STATEMENT_TIMEOUT_MS, MIN_OLTP_STATEMENT_TIMEOUT_MS, TenantPrologueCtx, TenantTx,
     TenantTxPrologue, begin_read_tx, begin_read_tx_on_conn, begin_read_tx_with_timeout,
     begin_write_tx, begin_write_tx_with_timeout, canonicalize_active_persona,
-    capture_post_commit_wal_lsn, map_sqlx_error,
+    capture_post_commit_wal_lsn, current_authz_valid_until_ms, map_sqlx_error,
+    with_authz_valid_until_ms,
 };
 pub use token_bucket::{
     HARD_MAX_CONCURRENT_OLTP_PER_ORG, HARD_MAX_WAIT_MS_PER_ORG, PerOrgTokenBucket,

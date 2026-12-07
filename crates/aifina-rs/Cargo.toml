@@ -240,3 +240,14 @@ incremental = false
 [profile.test]
 debug = 0
 incremental = false
+
+# Optimize pure crypto & RFC 8785 JCS hot loops in dev/test builds so sub-80ms
+# radar & sub-second revocation gates are not distorted by opt-level=0 bigint overhead.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+
+[profile.dev.package.serde_json_canonicalizer]
+opt-level = 3

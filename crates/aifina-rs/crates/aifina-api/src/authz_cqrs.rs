@@ -3,21 +3,26 @@
 //! server-verified dual-control consumption, same-TX PG SoD audit co-commit, and post-commit
 //! `SOD-01` latch lifecycle.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aifina_authz::{
     AbacContext, AiForbiddenCommitGuard, BankAccountLatchState, BoundaryFreePayloadValidator,
-    BreakGlassInput, ExecutionPhase, OperationProofBinding, PersonaId, SodAuditRecord,
-    SodExecutionContext, SodGovernanceMode, WriteTier, lookup_ability,
+    BreakGlassInput, ExecutionPhase, OperationProofBinding, PersonaId, PreparedAuthzCommand,
+    SodAuditRecord, SodExecutionContext, SodGovernanceMode, WriteTier, lookup_ability,
 };
 use aifina_core::{OrgId, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, HumanActorProof};
-use aifina_store_pg::{PgTx2Hook, PlacementRouter, insert_sys_audit_record_in_tx, with_pg_tx_hook};
+use aifina_store_pg::{
+    PgTx2Hook, PlacementRouter, insert_sys_audit_record_in_tx, with_authz_valid_until_ms,
+    with_pg_pre_commit_guard, with_pg_tx_hook,
+};
 use serde_json::{Value, json};
 
 use crate::authz_control_cmds::handle_control_plane_command;
 use crate::authz_runtime::{AuthzRuntime, StagedSodAuditSink};
+use crate::partner_runtime::{fetch_live_cp_staff_epochs, verify_and_build_partner_commit_guard};
 
 tokio::task_local! {
     static CURRENT_HUMAN_PROOF: Option<HumanActorProof>;
@@ -83,7 +88,8 @@ pub(crate) fn map_command_to_ability(command_key: &str) -> Option<&'static str> 
         "lic.envelope.override" => Some("lic.envelope.override"),
         "ledger.post_manual_memo" => Some("ledger.entry.post"),
         "ledger.red_storno" => Some("ledger.entry.reverse"),
-        "ledger.period.soft_close" => Some("ledger.period.soft_close"),
+        "ledger.period.soft_close" | "ledger.period.close" => Some("ledger.period.soft_close"),
+        "partner.client.handover" => Some("partner.engagement.handover"),
         "party.bank_account.upsert" => Some("org.party.bank_account.upsert"),
         "treasury.payment_request.create" => Some("treasury.payment_request.create"),
         "treasury.payment_request.approve" => Some("treasury.payment_request.approve"),
@@ -149,15 +155,29 @@ impl CommandBus for AuthzCommandBus {
             let now_secs = (self.clock_fn)();
             let proof = current_human_proof();
 
-            if let Some(ability_key) = map_command_to_ability(&cmd.command_key) {
-                self.enforce_pdp_and_commit_proof(
+            let prepared = if let Some(ability_key) = map_command_to_ability(&cmd.command_key) {
+                Some(self.enforce_pdp_and_commit_proof(
                     ctx,
                     &cmd,
                     ability_key,
                     proof.as_ref(),
                     now_secs,
-                )?;
-            }
+                )?)
+            } else {
+                None
+            };
+
+            // Enforce live CP partner/delegator epochs, ConveyorRole lane isolation, and prepare
+            // the CP `FOR SHARE` + `Pdp::verify_prepared_at_commit` guard held across pod TX2 COMMIT.
+            let (pre_commit_guard, valid_until_ms) = verify_and_build_partner_commit_guard(
+                &self.authz,
+                self.router.as_deref(),
+                ctx,
+                &cmd.command_key,
+                prepared,
+                Arc::clone(&self.clock_fn),
+            )
+            .await?;
 
             if let Some(res) = handle_control_plane_command(
                 &self.authz,
@@ -171,34 +191,52 @@ impl CommandBus for AuthzCommandBus {
                 return Ok(res);
             }
 
-            let sod_plan = self.evaluate_command_sod(ctx, &cmd, proof.as_ref(), now_secs)?;
+            // Refresh live CP staff_epochs for current actor and any dual-control approvers
+            // so `verify_and_consume` sees revocations from other replicas immediately (`OPUS-Z7-08`).
+            let cp_live_epochs = self.fetch_sod_cp_live_epochs(ctx, &cmd).await?;
+            let sod_plan =
+                self.evaluate_command_sod(ctx, &cmd, proof.as_ref(), &cp_live_epochs, now_secs)?;
 
             // M2: Co-commit SoD exception audit INSIDE the exact same PG mutation TX via
-            // `with_pg_tx_hook`, so failed mutations roll back the audit atomically!
+            // `with_pg_tx_hook`, while holding CP `FOR SHARE` locks + `axioma.authz_valid_until`!
             let db_audit_written = Arc::new(AtomicBool::new(false));
-            let dispatch_res = if let Some(ref plan) = sod_plan
-                && let Some(ref audit_entry) = plan.staged_audit
-                && self.router.is_some()
-            {
-                let entry_for_tx = audit_entry.clone();
-                let actor_kind = ctx.actor_kind;
-                let corr_id = ctx.correlation_id.to_string();
-                let now_ms = now_secs.saturating_mul(1000);
-                let flag = Arc::clone(&db_audit_written);
-                let hook: PgTx2Hook = Arc::new(move |tx| {
-                    let entry = entry_for_tx.clone();
-                    let corr = corr_id.clone();
-                    let written = Arc::clone(&flag);
-                    Box::pin(async move {
-                        insert_sys_audit_record_in_tx(tx, &entry, actor_kind, &corr, now_ms)
-                            .await?;
-                        written.store(true, Ordering::SeqCst);
-                        Ok(())
-                    })
-                });
-                with_pg_tx_hook(hook, self.inner.dispatch(ctx, cmd)).await
+            let dispatch_fut = async {
+                if let Some(ref plan) = sod_plan
+                    && let Some(ref audit_entry) = plan.staged_audit
+                    && self.router.is_some()
+                {
+                    let entry_for_tx = audit_entry.clone();
+                    let actor_kind = ctx.actor_kind;
+                    let corr_id = ctx.correlation_id.to_string();
+                    let now_ms = now_secs.saturating_mul(1000);
+                    let flag = Arc::clone(&db_audit_written);
+                    let hook: PgTx2Hook = Arc::new(move |tx| {
+                        let entry = entry_for_tx.clone();
+                        let corr = corr_id.clone();
+                        let written = Arc::clone(&flag);
+                        Box::pin(async move {
+                            insert_sys_audit_record_in_tx(tx, &entry, actor_kind, &corr, now_ms)
+                                .await?;
+                            written.store(true, Ordering::SeqCst);
+                            Ok(())
+                        })
+                    });
+                    with_pg_tx_hook(hook, self.inner.dispatch(ctx, cmd)).await
+                } else {
+                    self.inner.dispatch(ctx, cmd).await
+                }
+            };
+            let guarded_fut = async {
+                if let Some(guard) = pre_commit_guard {
+                    with_pg_pre_commit_guard(guard, dispatch_fut).await
+                } else {
+                    dispatch_fut.await
+                }
+            };
+            let dispatch_res = if valid_until_ms.is_some() {
+                with_authz_valid_until_ms(valid_until_ms, guarded_fut).await
             } else {
-                self.inner.dispatch(ctx, cmd).await
+                guarded_fut.await
             };
 
             let receipt = match dispatch_res {
@@ -259,7 +297,7 @@ impl AuthzCommandBus {
         ability_key: &str,
         proof: Option<&HumanActorProof>,
         now_secs: i64,
-    ) -> Result<(), ProblemDetails> {
+    ) -> Result<PreparedAuthzCommand, ProblemDetails> {
         let (delegated_by_ai, trusted_ev) = self.authz.with_lock(|st| {
             let del = st.ai_delegated_sessions.contains(ctx.session_id.as_str());
             let ev = proof.and_then(|p| st.trusted_mfa.get(&p.proof_token).cloned());
@@ -334,13 +372,45 @@ impl AuthzCommandBus {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         };
-        let (_trace, denial) =
+        let (trace, denial) =
             self.authz
                 .evaluate_and_record_trace(ctx, ability_key, &abac, now_secs)?;
         if let Some(prob) = denial {
             return Err(prob);
         }
-        Ok(())
+        Ok(PreparedAuthzCommand {
+            ability_key: ability_key.to_owned(),
+            prepared_rules_version: trace.authz_rules_version,
+            abac,
+        })
+    }
+
+    async fn fetch_sod_cp_live_epochs(
+        &self,
+        ctx: &TenantCtx,
+        cmd: &CommandEnvelope,
+    ) -> Result<BTreeMap<String, u64>, ProblemDetails> {
+        let Some(cp_pool) = self.router.as_deref().and_then(|r| r.cp_pool()) else {
+            return Ok(BTreeMap::new());
+        };
+        let mut principals = vec![ctx.actor_id.to_string()];
+        if let Some(apr_id) = cmd.payload.get("approvalId").and_then(Value::as_str)
+            && let Ok(extra) = self.authz.with_lock(|st| {
+                let mut ids = Vec::new();
+                for a in st.sod.approvals.list_for_org(&ctx.org_id) {
+                    if a.approval_id == apr_id {
+                        ids.push(a.first_approver_id);
+                        if let Some(sec) = a.second_approver_id {
+                            ids.push(sec);
+                        }
+                    }
+                }
+                Ok(ids)
+            })
+        {
+            principals.extend(extra);
+        }
+        fetch_live_cp_staff_epochs(cp_pool, ctx.org_id.as_str(), &principals).await
     }
 
     fn evaluate_command_sod(
@@ -348,6 +418,7 @@ impl AuthzCommandBus {
         ctx: &TenantCtx,
         cmd: &CommandEnvelope,
         proof: Option<&HumanActorProof>,
+        cp_live_epochs: &BTreeMap<String, u64>,
         now_secs: i64,
     ) -> Result<Option<SodPreDispatchPlan>, ProblemDetails> {
         let Some(ability_key) = map_command_to_ability(&cmd.command_key) else {
@@ -427,6 +498,9 @@ impl AuthzCommandBus {
             live_epochs
                 .entry(ctx.actor_id.to_string())
                 .or_insert(ctx.staff_epoch);
+            for (uid, ep) in cp_live_epochs {
+                live_epochs.insert(uid.clone(), *ep);
+            }
             sod_ctx.live_staff_epochs = live_epochs;
             sod_ctx.solo_mfa_verified = proof.is_some();
             sod_ctx.publish_gates_passed = cmd

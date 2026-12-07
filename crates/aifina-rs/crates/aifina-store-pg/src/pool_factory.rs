@@ -124,6 +124,10 @@ pub enum PgStoreError {
     #[error("partner session revoked: {0}")]
     PartnerSessionRevoked(String),
 
+    /// In-flight confirmation token or autopilot grant invalidated by `engagement_epoch` bump (`409`).
+    #[error("stale engagement_epoch conflict: {0}")]
+    StaleEngagementConflict(String),
+
     /// Uniform, non-leaking storno target rejection (`23514 I3_INVALID_STORNO_TARGET`, 0 oracle).
     #[error("invalid storno target")]
     InvalidStornoTarget,
@@ -214,6 +218,9 @@ impl PgStoreError {
             }
             Self::PartnerSessionRevoked(msg) => {
                 ProblemDetails::from_code("aifina.auth.partner_staff_revoked", msg.clone())
+            }
+            Self::StaleEngagementConflict(msg) => {
+                ProblemDetails::from_code("aifina.state.conflict", msg.clone()).with_status(409)
             }
             Self::InvalidStornoTarget => ProblemDetails::from_code(
                 "aifina.validation.invalid_payload",

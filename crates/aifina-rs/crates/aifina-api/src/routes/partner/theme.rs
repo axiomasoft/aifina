@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use aifina_core::{CommandReceiptId, ProblemDetails};
+use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails};
 use aifina_partners::PartnerError;
 use aifina_partners::oklch_brand_compiler::OklchBrandCompiler;
 use aifina_ports::CommandEnvelope;
@@ -45,29 +45,65 @@ async fn handle_get_whitelabel_theme(
         );
     };
 
+    let bound_firm_id = pctx
+        .partner_context
+        .as_ref()
+        .map(|p| p.partner_firm_id.clone())
+        .or_else(|| {
+            pctx.partner_binding
+                .as_ref()
+                .map(|b| b.partner_firm_id.clone())
+        });
     let firm_id = q
         .partner_firm_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .or_else(|| {
-            pctx.partner_binding
-                .as_ref()
-                .map(|b| b.partner_firm_id.clone())
-        });
+        .or_else(|| bound_firm_id.clone());
     let Some(partner_firm_id) = firm_id else {
         return jcs_problem_response(
             &PartnerError::InvalidBrandToken("partner_firm_id is required".to_owned())
                 .to_problem_details(),
         );
     };
+    if let Some(ref bound) = bound_firm_id
+        && bound != &partner_firm_id
+    {
+        return jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.auth.permission_denied",
+                "cross-firm theme query denied",
+            )
+            .with_status(403),
+        );
+    }
+
     let target_org_id = q
         .org_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| pctx.tenant_ctx.org_id.as_str());
+
+    if target_org_id != pctx.tenant_ctx.org_id.as_str() {
+        let authorized_owner = match brand_repo
+            .verify_firm_owner(&partner_firm_id, pctx.tenant_ctx.actor_id.as_str())
+            .await
+        {
+            Ok(ok) => ok,
+            Err(e) => return jcs_problem_response(&e.to_problem_details()),
+        };
+        if !authorized_owner {
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.auth.permission_denied",
+                    "cross-org theme query requires partner firm owner authority",
+                )
+                .with_status(403),
+            );
+        }
+    }
 
     match brand_repo
         .get_theme_for_firm_and_org(&partner_firm_id, target_org_id)
@@ -111,6 +147,16 @@ async fn handle_put_whitelabel_theme(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response<Body> {
+    if pctx.tenant_ctx.actor_kind != ActorKind::Human {
+        return jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "AI/service actors cannot mutate partner white-label themes",
+            )
+            .with_status(403),
+        );
+    }
+
     let parsed_val = match parse_json_body_strict(&body) {
         Ok(v) => v,
         Err(prob) => return jcs_problem_response(&prob),
@@ -130,6 +176,27 @@ async fn handle_put_whitelabel_theme(
                 .to_problem_details(),
         );
     };
+
+    // Enforce firm-level owner authority BEFORE CommandBus dispatch and DB mutation.
+    match brand_repo
+        .verify_firm_owner(&req.partner_firm_id, pctx.tenant_ctx.actor_id.as_str())
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.auth.permission_denied",
+                    format!(
+                        "actor `{}` is not the authorized owner of partner firm `{}`",
+                        pctx.tenant_ctx.actor_id, req.partner_firm_id
+                    ),
+                )
+                .with_status(403),
+            );
+        }
+        Err(e) => return jcs_problem_response(&e.to_problem_details()),
+    }
 
     let compiled = match OklchBrandCompiler::compile_from_hex(
         &req.partner_firm_id,
@@ -169,7 +236,11 @@ async fn handle_put_whitelabel_theme(
     };
 
     if let Err(e) = brand_repo
-        .update_brand_tokens(&req.partner_firm_id, &compiled.dtcg_brand_tokens_jcs)
+        .update_brand_tokens_authorized(
+            &req.partner_firm_id,
+            pctx.tenant_ctx.actor_id.as_str(),
+            &compiled.dtcg_brand_tokens_jcs,
+        )
         .await
     {
         return jcs_problem_response(&e.to_problem_details());

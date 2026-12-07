@@ -53,6 +53,17 @@ pub type PgTx2Hook = Arc<
         + Sync,
 >;
 
+/// Pre-commit guard invoked immediately before pod `tx.commit().await` inside TX2.
+/// Returns live Control Plane `FOR SHARE` lock transactions held open across pod `COMMIT`
+/// and released immediately after pod commit finishes.
+pub type PgPreCommitGuard = Arc<
+    dyn Fn() -> BoxFuture<
+            'static,
+            Result<Vec<sqlx::Transaction<'static, sqlx::Postgres>>, PgStoreError>,
+        > + Send
+        + Sync,
+>;
+
 struct HttpTx2BridgeInner {
     org_id: String,
     idempotency_key: String,
@@ -134,6 +145,7 @@ impl HttpTx2Bridge {
 tokio::task_local! {
     static HTTP_TX2_BRIDGE: HttpTx2Bridge;
     static EXTRA_PG_TX_HOOK: PgTx2Hook;
+    static EXTRA_PG_PRE_COMMIT_GUARD: PgPreCommitGuard;
 }
 
 /// Runs `fut` with an active HTTP Barrier-9 [`HttpTx2Bridge`] scoped to the current task.
@@ -146,6 +158,46 @@ pub async fn with_http_tx2_bridge<F: Future>(bridge: HttpTx2Bridge, fut: F) -> F
 /// [`PgCommandBus::dispatch`], rolling back atomically if the mutation fails.
 pub async fn with_pg_tx_hook<F: Future>(hook: PgTx2Hook, fut: F) -> F::Output {
     EXTRA_PG_TX_HOOK.scope(hook, fut).await
+}
+
+/// Runs `fut` with a pre-commit [`PgPreCommitGuard`] (e.g. CP `FOR SHARE` partner row locks +
+/// `Pdp::verify_prepared_at_commit`) held strictly across pod TX2 `COMMIT`.
+pub async fn with_pg_pre_commit_guard<F: Future>(guard: PgPreCommitGuard, fut: F) -> F::Output {
+    EXTRA_PG_PRE_COMMIT_GUARD.scope(guard, fut).await
+}
+
+/// Returns the active task-local [`PgPreCommitGuard`], if any.
+#[must_use]
+pub fn current_pg_pre_commit_guard() -> Option<PgPreCommitGuard> {
+    EXTRA_PG_PRE_COMMIT_GUARD.try_with(Arc::clone).ok()
+}
+
+async fn enforce_partner_tx2_tokens_in_tx(
+    tx: &mut TenantTx<'_>,
+    cp_pool: Option<&sqlx::PgPool>,
+    org_id: &str,
+    payload: &Value,
+) -> Result<(), PgStoreError> {
+    if let Some(tok_id) = payload
+        .get("confirmationTokenId")
+        .or_else(|| payload.get("boundConfirmationToken"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        crate::partners::verify_and_consume_confirmation_token_in_tx(tx, cp_pool, org_id, tok_id)
+            .await?;
+    }
+    if let Some(grant_id) = payload
+        .get("autonomyGrantId")
+        .or_else(|| payload.get("agtGrantId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        crate::partners::verify_autonomy_grant_in_tx(tx, cp_pool, org_id, grant_id).await?;
+    }
+    Ok(())
 }
 
 /// Production PostgreSQL [`CommandBus`] wired through [`PlacementRouter`] (L1 hint +
@@ -446,6 +498,7 @@ impl CommandBus for PgCommandBus {
             {
                 let extra_for_bridge = extra_hook.clone();
                 let lic_for_bridge = self.entitlement_store.clone();
+                let cp_for_bridge = self.router.cp_pool().cloned();
                 let ctx_for_bridge = ctx.clone();
                 let cmd_key_for_bridge = command_key.clone();
                 let payload_for_bridge = cmd.payload.clone();
@@ -464,10 +517,18 @@ impl CommandBus for PgCommandBus {
                             let hook = tx_hook.clone();
                             let extra = extra_for_bridge.clone();
                             let lic = lic_for_bridge.clone();
+                            let cp_opt = cp_for_bridge.clone();
                             let ctx_inner = ctx_for_bridge.clone();
                             let ck_inner = cmd_key_for_bridge.clone();
                             let pl_inner = payload_for_bridge.clone();
                             Box::pin(async move {
+                                enforce_partner_tx2_tokens_in_tx(
+                                    tx,
+                                    cp_opt.as_ref(),
+                                    ctx_inner.org_id.as_str(),
+                                    &pl_inner,
+                                )
+                                .await?;
                                 if let Some(lic_store) = lic {
                                     lic_store
                                         .enforce_command_in_tx(
@@ -530,6 +591,7 @@ impl CommandBus for PgCommandBus {
 
             let extra_for_direct = extra_hook;
             let lic_for_direct = self.entitlement_store.clone();
+            let cp_for_direct = self.router.cp_pool().cloned();
             let ctx_for_direct = ctx.clone();
             let payload_for_direct = cmd.payload.clone();
             let direct_res = self
@@ -549,6 +611,7 @@ impl CommandBus for PgCommandBus {
                         let rjcs = result_jcs_to_store.clone();
                         let extra = extra_for_direct.clone();
                         let lic = lic_for_direct.clone();
+                        let cp_opt = cp_for_direct.clone();
                         let ctx_inner = ctx_for_direct.clone();
                         let pl_inner = payload_for_direct.clone();
                         Box::pin(async move {
@@ -583,6 +646,13 @@ impl CommandBus for PgCommandBus {
                                     cmd_receipt_id: _,
                                     lease_token,
                                 } => {
+                                    enforce_partner_tx2_tokens_in_tx(
+                                        tx,
+                                        cp_opt.as_ref(),
+                                        &oid,
+                                        &pl_inner,
+                                    )
+                                    .await?;
                                     if let Some(lic_store) = lic {
                                         lic_store
                                             .enforce_command_in_tx(

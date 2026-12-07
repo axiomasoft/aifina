@@ -11,14 +11,17 @@ use aifina_authz::{
     requires_audit_read,
 };
 use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_partners::conveyor::ConveyorAction;
+use aifina_partners::staff_epoch_revoker::PartnerEpochRepository as _;
 use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
 use aifina_store_pg::{
-    PlacementRouter, TenantPrologueCtx, TenantTx, TenantTxPrologue, insert_authz_read_audit_in_tx,
-    query_journal_lines_fls_at_in_tx,
+    PgPartnerEpochRepository, PlacementRouter, TenantPrologueCtx, TenantTx, TenantTxPrologue,
+    insert_authz_read_audit_in_tx, query_journal_lines_fls_at_in_tx,
 };
 use serde_json::{Value, json};
 
 use crate::authz_runtime::{AuthzRuntime, RuntimeAuditReadTx, compile_snapshot_locked};
+use crate::partner_runtime::current_active_partner_ctx;
 
 /// `SemanticQuery` decorator enforcing P2.4 persona descriptors, tenant-scoped decision traces,
 /// dual-leg `is_sensitive` FLS, `OverlaySandbox` parity, `payroll.summary`, and fail-closed
@@ -75,6 +78,39 @@ impl SemanticQuery for AuthzSemanticQuery {
         Box::pin(async move {
             BoundaryFreePayloadValidator::validate_json(&query.filters, "")?;
             let now_secs = (self.clock_fn)();
+
+            // Enforce live CP partner epochs & transitive delegations even on direct SemanticQuery calls.
+            if let Some(cp_pool) = self.router.as_deref().and_then(|r| r.cp_pool()) {
+                let repo = PgPartnerEpochRepository::new(cp_pool.clone());
+                repo.validate_cp_delegations_for_actor(ctx.org_id.as_str(), ctx.actor_id.as_str())
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+                if let Some(pctx) = current_active_partner_ctx()
+                    .or_else(|| self.authz.lookup_partner_session(ctx.session_id.as_str()))
+                {
+                    let live = repo
+                        .get_live_epochs(
+                            &pctx.partner_firm_id,
+                            &pctx.staff_identity_id,
+                            &pctx.org_id,
+                        )
+                        .await
+                        .map_err(|e| e.to_problem_details())?
+                        .ok_or_else(|| {
+                            ProblemDetails::from_code(
+                                "aifina.auth.partner_staff_revoked",
+                                "no active partner binding for query",
+                            )
+                        })?;
+                    live.validate_against(
+                        pctx.staff_epoch,
+                        pctx.assignment_epoch,
+                        pctx.engagement_epoch,
+                        pctx.lane_role,
+                    )
+                    .map_err(|e| e.to_problem_details())?;
+                }
+            }
 
             match query.view_key.as_str() {
                 "personas.available" => self.query_available_personas(ctx, now_secs),
@@ -220,6 +256,14 @@ impl AuthzSemanticQuery {
             .get("drilldownExecutive")
             .and_then(Value::as_bool)
             == Some(true);
+        if (drilldown_sensitive || drilldown_executive)
+            && let Some(pctx) = current_active_partner_ctx()
+                .or_else(|| self.authz.lookup_partner_session(ctx.session_id.as_str()))
+            && let Some(lane) = pctx.lane_role
+        {
+            lane.authorize_action(ConveyorAction::ReadSensitivePayroll)
+                .map_err(|e| e.to_problem_details())?;
+        }
         let drilldown_resource_id = query
             .filters
             .get("executiveResourceId")
@@ -241,7 +285,10 @@ impl AuthzSemanticQuery {
             .unwrap_or("rpt_ledger");
 
         let (snap, fail_ins, fail_cmt) = self.authz.with_lock(|st| {
-            let snap = compile_snapshot_locked(st, ctx, now_secs)?;
+            let mut snap = compile_snapshot_locked(st, ctx, now_secs)?;
+            if !ctx.read_sensitive {
+                snap.read_sensitive = false;
+            }
             if drilldown_sensitive || drilldown_executive {
                 MandatorySecurityRewriter::guard_drill_down(
                     &snap,
@@ -414,6 +461,13 @@ impl AuthzSemanticQuery {
             .get("directionId")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        if let Some(pctx) = current_active_partner_ctx()
+            .or_else(|| self.authz.lookup_partner_session(ctx.session_id.as_str()))
+            && let Some(lane) = pctx.lane_role
+        {
+            lane.authorize_action(ConveyorAction::ReadSensitivePayroll)
+                .map_err(|e| e.to_problem_details())?;
+        }
         let channel = query
             .filters
             .get("channel")

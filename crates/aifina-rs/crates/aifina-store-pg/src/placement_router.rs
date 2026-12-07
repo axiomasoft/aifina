@@ -24,7 +24,7 @@ use crate::sqlite_pod_ops::{
 };
 use crate::sync::SyncChangelogDraft;
 
-use crate::control_plane::{CpPartnerClientGrantRow, PodTierKind, TenantPodRepo};
+use crate::control_plane::{CpPartnerClientGrantRow, CpPartnerEpochs, PodTierKind, TenantPodRepo};
 use crate::outbox::{
     ClaimReceiptPg19Outcome, IdempotentClaimOutcome, begin_commit_cmd_receipt_pg19,
     claim_idempotency_lease_pg19, complete_cmd_receipt_cas_pg19, enqueue_outbox_event_on_conn,
@@ -396,8 +396,9 @@ impl PlacementRouter {
         TenantPodRepo::has_active_partner_grant_for_org(cp, org_id).await
     }
 
-    /// Validates a partner session's `(staff_epoch, assignment_epoch, engagement_epoch)` against
-    /// live authoritative Control Plane tables (`M11` instant `< 1s` revocation).
+    /// Validates a partner session's `(staff_epoch, assignment_epoch, engagement_epoch)` and active
+    /// pool/lane assignment against live authoritative Control Plane tables (`M11` instant `< 1s` revocation).
+    #[allow(clippy::too_many_arguments)]
     pub async fn validate_partner_session_epochs(
         &self,
         partner_firm_id: &str,
@@ -406,7 +407,8 @@ impl PlacementRouter {
         session_staff_epoch: i64,
         session_assignment_epoch: i64,
         session_engagement_epoch: i64,
-    ) -> Result<(), PgStoreError> {
+        expected_lane_role: Option<&str>,
+    ) -> Result<CpPartnerEpochs, PgStoreError> {
         let Some(cp) = &self.cp_pool else {
             return Err(PgStoreError::PartnerSessionRevoked(
                 "Control Plane pool unavailable for partner epoch validation".to_owned(),
@@ -433,25 +435,52 @@ impl PlacementRouter {
                 live.firm_status, live.staff_status, live.grant_status
             )));
         }
-        if session_staff_epoch < live.staff_epoch {
+        if !live.pool_assignment_active {
             return Err(PgStoreError::PartnerSessionRevoked(format!(
-                "stale staff_epoch {session_staff_epoch} < authoritative {}",
+                "no active pool assignment for ({partner_firm_id}, {staff_identity_id}, {org_id})"
+            )));
+        }
+        if let Some(expected_lane) = expected_lane_role
+            && live.active_lane_role.as_deref() != Some(expected_lane)
+        {
+            return Err(PgStoreError::InvalidPrologue(format!(
+                "active pool lane {:?} does not match expected `{expected_lane}`",
+                live.active_lane_role
+            )));
+        }
+        if session_staff_epoch != live.staff_epoch {
+            return Err(PgStoreError::PartnerSessionRevoked(format!(
+                "stale staff_epoch {session_staff_epoch} != authoritative {}",
                 live.staff_epoch
             )));
         }
-        if session_assignment_epoch < live.assignment_epoch {
+        if session_assignment_epoch != live.assignment_epoch {
             return Err(PgStoreError::PartnerSessionRevoked(format!(
-                "stale assignment_epoch {session_assignment_epoch} < authoritative {}",
+                "stale assignment_epoch {session_assignment_epoch} != authoritative {}",
                 live.assignment_epoch
             )));
         }
-        if session_engagement_epoch < live.engagement_epoch {
+        if session_engagement_epoch != live.engagement_epoch {
             return Err(PgStoreError::PartnerSessionRevoked(format!(
-                "stale engagement_epoch {session_engagement_epoch} < authoritative {}",
+                "stale engagement_epoch {session_engagement_epoch} != authoritative {}",
                 live.engagement_epoch
             )));
         }
-        Ok(())
+        if let Some(pool_assign_ep) = live.pool_assignment_epoch
+            && session_assignment_epoch != pool_assign_ep
+        {
+            return Err(PgStoreError::PartnerSessionRevoked(format!(
+                "stale pool assignment_epoch {session_assignment_epoch} != {pool_assign_ep}"
+            )));
+        }
+        if let Some(pool_eng_ep) = live.pool_engagement_epoch
+            && session_engagement_epoch != pool_eng_ep
+        {
+            return Err(PgStoreError::PartnerSessionRevoked(format!(
+                "stale pool engagement_epoch {session_engagement_epoch} != {pool_eng_ep}"
+            )));
+        }
+        Ok(live)
     }
 
     /// Pre-registers `(rw_pool, ro_pool)` for `pod_id` (used in tests or pre-warmed pod pools).
@@ -768,36 +797,55 @@ impl PlacementRouter {
             let rw_pool = route.rw_pool.clone();
             match begin_write_tx(&rw_pool, &prologue).await {
                 Ok(mut tx) => match op(&mut tx).await {
-                    Ok(value) => match tx.commit().await {
-                        Ok(()) => match capture_post_commit_wal_lsn(&rw_pool).await {
-                            Ok(lsn) => {
-                                let norm = normalize_pg19_wal_lsn(&lsn).unwrap_or(lsn);
-                                self.record_post_commit_lsn(org_id, &norm);
-                                return Ok((value, norm));
+                    Ok(value) => {
+                        let pre_commit_locks = if let Some(guard) =
+                            crate::cqrs_adapters::current_pg_pre_commit_guard()
+                        {
+                            match guard().await {
+                                Ok(locks) => locks,
+                                Err(err) => {
+                                    let _ = tx.rollback().await;
+                                    return Err(err);
+                                }
                             }
-                            Err(err) => {
-                                self.mark_watermark_force_primary(org_id);
-                                return Err(PgStoreError::Backend(format!(
-                                    "post-commit WAL LSN capture failed for org `{org_id}` (reads forced to primary): {err}"
-                                )));
-                            }
-                        },
-                        Err(PgStoreError::PlacementFenced(_)) if attempt == 0 => {
-                            route = self.invalidate_and_reload(org_id).await?;
-                            if !self.is_route_boot_verified(
-                                org_id,
-                                &route.pod_id,
-                                route.placement_epoch,
-                            ) {
-                                return Err(PgStoreError::PlacementFenced(format!(
-                                    "reloaded route ({org_id}, {}, epoch={}) requires fresh external-anchor verification",
-                                    route.pod_id, route.placement_epoch
-                                )));
-                            }
-                            continue;
+                        } else {
+                            Vec::new()
+                        };
+                        let commit_res = tx.commit().await;
+                        for lock_tx in pre_commit_locks {
+                            let _ = lock_tx.commit().await;
                         }
-                        Err(err) => return Err(err),
-                    },
+                        match commit_res {
+                            Ok(()) => match capture_post_commit_wal_lsn(&rw_pool).await {
+                                Ok(lsn) => {
+                                    let norm = normalize_pg19_wal_lsn(&lsn).unwrap_or(lsn);
+                                    self.record_post_commit_lsn(org_id, &norm);
+                                    return Ok((value, norm));
+                                }
+                                Err(err) => {
+                                    self.mark_watermark_force_primary(org_id);
+                                    return Err(PgStoreError::Backend(format!(
+                                        "post-commit WAL LSN capture failed for org `{org_id}` (reads forced to primary): {err}"
+                                    )));
+                                }
+                            },
+                            Err(PgStoreError::PlacementFenced(_)) if attempt == 0 => {
+                                route = self.invalidate_and_reload(org_id).await?;
+                                if !self.is_route_boot_verified(
+                                    org_id,
+                                    &route.pod_id,
+                                    route.placement_epoch,
+                                ) {
+                                    return Err(PgStoreError::PlacementFenced(format!(
+                                        "reloaded route ({org_id}, {}, epoch={}) requires fresh external-anchor verification",
+                                        route.pod_id, route.placement_epoch
+                                    )));
+                                }
+                                continue;
+                            }
+                            Err(err) => return Err(err),
+                        }
+                    }
                     Err(PgStoreError::PlacementFenced(_)) if attempt == 0 => {
                         let _ = tx.rollback().await;
                         route = self.invalidate_and_reload(org_id).await?;

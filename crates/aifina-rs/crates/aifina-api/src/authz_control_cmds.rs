@@ -36,7 +36,9 @@ pub(crate) async fn handle_control_plane_command(
         "authz.roles.grant" => handle_grant_role(authz, router, ctx, cmd, now_secs)
             .await
             .map(Some),
-        "personas.approvals.decide" => handle_approval_decide(authz, ctx, cmd).map(Some),
+        "personas.approvals.decide" => handle_approval_decide(authz, router, ctx, cmd)
+            .await
+            .map(Some),
         _ => Ok(None),
     }
 }
@@ -398,8 +400,9 @@ async fn handle_grant_role(
     })
 }
 
-fn handle_approval_decide(
+async fn handle_approval_decide(
     authz: &AuthzRuntime,
+    router: Option<&PlacementRouter>,
     ctx: &TenantCtx,
     cmd: &CommandEnvelope,
 ) -> Result<CommandReceipt, ProblemDetails> {
@@ -431,6 +434,43 @@ fn handle_approval_decide(
         }
     };
 
+    // Fetch live authoritative Control Plane partner staff_epochs for BOTH first_approver
+    // and deciding principal BEFORE executing `DualControlStore::decide` (`OPUS-Z7-08`).
+    let (principal_preview, first_approver_opt) = authz.with_lock(|st| {
+        let principal = st.resolve_verified_principal(ctx);
+        let first = st
+            .sod
+            .approvals
+            .list_for_org(&ctx.org_id)
+            .into_iter()
+            .find(|a| a.approval_id == approval_id)
+            .map(|a| a.first_approver_id);
+        Ok((principal, first))
+    })?;
+    let mut cp_live_epochs = std::collections::BTreeMap::new();
+    if let Some(cp_pool) = router.and_then(|r| r.cp_pool()) {
+        let mut principals = vec![principal_preview.clone()];
+        if let Some(first_id) = first_approver_opt {
+            principals.push(first_id);
+        }
+        cp_live_epochs = crate::partner_runtime::fetch_live_cp_staff_epochs(
+            cp_pool,
+            ctx.org_id.as_str(),
+            &principals,
+        )
+        .await?;
+        if let Some(&live_second) = cp_live_epochs.get(&principal_preview)
+            && live_second == u64::MAX
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.partner_staff_revoked",
+                format!(
+                    "REVOKED_BY_STAFF_EPOCH: deciding principal `{principal_preview}` was revoked in Control Plane"
+                ),
+            ));
+        }
+    }
+
     let outcome = authz.with_lock(|st| {
         // B2: Principal is derived STRICTLY from verified TenantCtx / server session attribution,
         // NEVER from client payload fields (`onBehalfOf`, `initiatorUserId`).
@@ -439,6 +479,9 @@ fn handle_approval_decide(
         epochs
             .entry(ctx.actor_id.to_string())
             .or_insert(ctx.staff_epoch);
+        for (uid, ep) in &cp_live_epochs {
+            epochs.insert(uid.clone(), *ep);
+        }
         st.sod.approvals.decide(
             approval_id,
             &ctx.org_id,

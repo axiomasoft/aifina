@@ -255,6 +255,142 @@ const EXTRA_TABLES: &[ExtraTable] = &[
             },
         ],
     },
+    ExtraTable {
+        name: "agt_autonomy_grants",
+        pk_cols: &["id"],
+        admission_trigger: true,
+        cols: &[
+            ExtraCol {
+                name: "id",
+                kind: ColKind::Text,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "tenant_id",
+                kind: ColKind::Text,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "org_id",
+                kind: ColKind::Text,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "issuer_identity_id",
+                kind: ColKind::Text,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "issuer_engagement_id",
+                kind: ColKind::Text,
+                nullable: true,
+            },
+            ExtraCol {
+                name: "engagement_epoch",
+                kind: ColKind::Int,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "status",
+                kind: ColKind::Text,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "revoked_at",
+                kind: ColKind::Int,
+                nullable: true,
+            },
+            ExtraCol {
+                name: "created_at",
+                kind: ColKind::Int,
+                nullable: false,
+            },
+        ],
+    },
+    ExtraTable {
+        name: "partner_confirmation_tokens",
+        pk_cols: &["token_id"],
+        admission_trigger: true,
+        cols: &[
+            ExtraCol {
+                name: "token_id",
+                kind: ColKind::Text,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "tenant_id",
+                kind: ColKind::Text,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "org_id",
+                kind: ColKind::Text,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "engagement_epoch",
+                kind: ColKind::Int,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "status",
+                kind: ColKind::Text,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "invalidated_at",
+                kind: ColKind::Int,
+                nullable: true,
+            },
+            ExtraCol {
+                name: "created_at",
+                kind: ColKind::Int,
+                nullable: false,
+            },
+        ],
+    },
+    ExtraTable {
+        name: "partner_handover_step_log",
+        pk_cols: &["handover_id", "engagement_epoch", "step_name"],
+        admission_trigger: true,
+        cols: &[
+            ExtraCol {
+                name: "handover_id",
+                kind: ColKind::Text,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "tenant_id",
+                kind: ColKind::Text,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "org_id",
+                kind: ColKind::Text,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "engagement_epoch",
+                kind: ColKind::Int,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "step_name",
+                kind: ColKind::Text,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "result_jcs",
+                kind: ColKind::Text,
+                nullable: false,
+            },
+            ExtraCol {
+                name: "completed_at",
+                kind: ColKind::Int,
+                nullable: false,
+            },
+        ],
+    },
 ];
 
 fn col_expr(prefix: &str, name: &str, kind: ColKind, nullable: bool) -> String {
@@ -471,11 +607,15 @@ fn emit_cdc_triggers(
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql");
+    println!("cargo:rerun-if-changed=sql/0005_partner_tx2.sql");
     println!("cargo:rerun-if-changed=../aifina-schema-gen/src/rls_manifest_tables.rs");
 
     let base_sql = fs::read_to_string("sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql")?;
-    let mut full = String::with_capacity(base_sql.len() + 128 * 1024);
+    let partner_tx2_sql = fs::read_to_string("sql/0005_partner_tx2.sql")?;
+    let mut full = String::with_capacity(base_sql.len() + partner_tx2_sql.len() + 128 * 1024);
     full.push_str(&base_sql);
+    full.push('\n');
+    full.push_str(&partner_tx2_sql);
     full.push_str(
         "\n-- === Auto-generated Write-Admission & CDC Triggers (all tenant tables) ===\n",
     );

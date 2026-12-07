@@ -183,6 +183,19 @@ async fn seed_art86_fixtures(
     .await
     .map_err(|e| format!("seed cp_partner_client_grant: {e}"))?;
 
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_partner_pool_assignment \
+         (id, partner_firm_id, staff_id, staff_identity_id, org_id, lane_role, assignment_epoch, engagement_epoch, status) \
+         VALUES ('pas_01J00000000000000000001101', $1, 'stf_01J00000000000000000001101', $2, $3, 'LEAD_ACCOUNTANT', 1, 1, 'ACTIVE') \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(live_firm_id)
+    .bind(actor_owner)
+    .bind(org_alpha)
+    .execute(su)
+    .await
+    .map_err(|e| format!("seed cp_partner_pool_assignment: {e}"))?;
+
     Ok(())
 }
 
@@ -808,8 +821,9 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
         "tok_partner_staff_rev_live",
         PartnerSessionBinding {
             partner_firm_id: live_firm_id.to_owned(),
-            assignment_epoch: 2,
-            engagement_epoch: 2,
+            assignment_epoch: 1,
+            engagement_epoch: 1,
+            lane_role: Some(aifina_partners::conveyor::ConveyorRole::LeadAccountant),
         },
     );
     let (st_partner_ok, _, _) = http_call(

@@ -16,6 +16,26 @@ impl PgPartnerBrandRepository {
         Self { cp_pool }
     }
 
+    /// Verifies that `actor_id` is the `owner_identity_id` of an `ACTIVE` `cp_partner_firm`.
+    pub async fn verify_firm_owner(
+        &self,
+        partner_firm_id: &str,
+        actor_id: &str,
+    ) -> Result<bool, PartnerError> {
+        let ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM aifina_cp.cp_partner_firm
+                 WHERE id = $1 AND status = 'ACTIVE' AND owner_identity_id = $2
+             )",
+        )
+        .bind(partner_firm_id)
+        .bind(actor_id)
+        .fetch_one(&self.cp_pool)
+        .await
+        .map_err(|e| PartnerError::Backend(format!("verify_firm_owner failed: {e}")))?;
+        Ok(ok)
+    }
+
     /// Reads `dtcg_brand_tokens_jcs` for `partner_firm_id` when the firm and client org
     /// have an `ACTIVE` `cp_partner_client_grant`.
     pub async fn get_theme_for_firm_and_org(
@@ -43,27 +63,34 @@ impl PgPartnerBrandRepository {
         Ok(row.map(|r| r.get("dtcg_brand_tokens_jcs")))
     }
 
-    /// Persists compiled `dtcg_brand_tokens_jcs` into `aifina_cp.cp_partner_firm`.
-    pub async fn update_brand_tokens(
+    /// Persists compiled `dtcg_brand_tokens_jcs` into `aifina_cp.cp_partner_firm` ONLY when
+    /// `actor_id` is the authoritative `owner_identity_id` of the `ACTIVE` firm.
+    pub async fn update_brand_tokens_authorized(
         &self,
         partner_firm_id: &str,
+        actor_id: &str,
         dtcg_brand_tokens_jcs: &str,
     ) -> Result<(), PartnerError> {
         let res = sqlx::query(
             "UPDATE aifina_cp.cp_partner_firm
-             SET dtcg_brand_tokens_jcs = $2,
+             SET dtcg_brand_tokens_jcs = $3,
                  updated_at = now()
-             WHERE id = $1 AND status = 'ACTIVE'",
+             WHERE id = $1
+               AND status = 'ACTIVE'
+               AND owner_identity_id = $2",
         )
         .bind(partner_firm_id)
+        .bind(actor_id)
         .bind(dtcg_brand_tokens_jcs)
         .execute(&self.cp_pool)
         .await
-        .map_err(|e| PartnerError::Backend(format!("update_brand_tokens failed: {e}")))?;
+        .map_err(|e| {
+            PartnerError::Backend(format!("update_brand_tokens_authorized failed: {e}"))
+        })?;
 
         if res.rows_affected() == 0 {
-            return Err(PartnerError::Revoked(format!(
-                "partner firm `{partner_firm_id}` not found or not ACTIVE"
+            return Err(PartnerError::LanePermissionDenied(format!(
+                "actor `{actor_id}` is not authorized owner of ACTIVE partner firm `{partner_firm_id}`"
             )));
         }
         Ok(())

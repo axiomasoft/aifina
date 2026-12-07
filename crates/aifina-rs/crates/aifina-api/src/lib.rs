@@ -16,6 +16,7 @@ pub mod idempotency;
 pub mod mcp;
 pub mod middleware;
 pub mod openapi;
+pub mod partner_runtime;
 pub mod pii_vault_runtime;
 pub mod production;
 pub mod router;
@@ -52,6 +53,10 @@ pub use middleware::{
 pub use openapi::{
     AifinaOpenApi, EntitlementsOpenApi, MoneyDto, build_canonical_openapi_document,
     build_canonical_openapi_jcs,
+};
+pub use partner_runtime::{
+    ActivePartnerContext, DEFAULT_PARTNER_ASSERTION_KEY_ID, current_active_partner_ctx,
+    revalidate_background_step_live_cp, with_active_partner_ctx,
 };
 pub use pii_vault_runtime::{
     PiiVaultRuntime, RegisteredRkn179Signer, ResolvedPiiVaultStore, ServerPiiVaultStore,

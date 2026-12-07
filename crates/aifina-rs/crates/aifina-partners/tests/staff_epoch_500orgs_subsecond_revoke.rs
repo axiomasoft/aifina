@@ -216,6 +216,87 @@ async fn radar_500orgs_p95_under_80ms_zero_pod_sql_and_subsecond_revoke() -> Res
         .map_err(|e| e.to_string())?;
     assert_eq!(seeded, 1);
 
+    // Cache starts fail-closed until live invalidation subscription attaches.
+    assert!(!cache.is_subscription_healthy());
+    cache.set_subscription_healthy(true);
+
+    // Record fresh observation for org #0 on lane PRIMARY_DOCS_OPERATOR.
+    let org0 = "org_01J9Z8K4M2N6P8Q0R2S4T00000";
+    let org_unassigned = "org_01J9Z8K4M2N6P8Q0R2S4T99999";
+    let live0 = store
+        .get_live_epochs(&store.firm_id, &store.staff_identity_id, org0)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("missing live epochs for org0")?;
+    cache.record_live_observation(&live0, 1_500);
+
+    // Exact (firm, staff, org, lane, 3 epochs) matches within 500ms -> Some(Ok(()))
+    assert!(matches!(
+        cache.check_cached_fresh(
+            &store.firm_id,
+            &store.staff_identity_id,
+            org0,
+            1,
+            1,
+            1,
+            Some(ConveyorRole::PrimaryDocsOperator),
+            1_800,
+        ),
+        Some(Ok(()))
+    ));
+    // Unassigned org MUST miss cache (forces live CP check, never bypasses via staff key!).
+    assert!(
+        cache
+            .check_cached_fresh(
+                &store.firm_id,
+                &store.staff_identity_id,
+                org_unassigned,
+                1,
+                1,
+                1,
+                Some(ConveyorRole::PrimaryDocsOperator),
+                1_800,
+            )
+            .is_none()
+    );
+    // Wrong lane MUST be denied even within 500ms.
+    assert!(matches!(
+        cache.check_cached_fresh(
+            &store.firm_id,
+            &store.staff_identity_id,
+            org0,
+            1,
+            1,
+            1,
+            Some(ConveyorRole::LeadAccountant),
+            1_800,
+        ),
+        Some(Err(PartnerError::LanePermissionDenied(_)))
+    ));
+
+    // Handover on org #1 immediately invalidates cached entry even within 500ms.
+    let org1 = "org_01J9Z8K4M2N6P8Q0R2S4T00001";
+    let live1 = store
+        .get_live_epochs(&store.firm_id, &store.staff_identity_id, org1)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("missing live epochs for org1")?;
+    cache.record_live_observation(&live1, 1_500);
+    cache.apply_handover(&store.firm_id, org1, 2, 1_600);
+    assert!(matches!(
+        cache.check_cached_fresh(
+            &store.firm_id,
+            &store.staff_identity_id,
+            org1,
+            1,
+            1,
+            1,
+            Some(ConveyorRole::PrimaryDocsOperator),
+            1_700,
+        ),
+        Some(Err(PartnerError::Revoked(_)))
+    ));
+
     // 1. Radar limit=501 normalized to 500 before SQL, p95 < 80ms, 0 pod SQL queries.
     assert_eq!(normalize_radar_limit(Some(501)), 500);
     let projector = RadarProjector::new(Arc::clone(&store));
@@ -254,11 +335,15 @@ async fn radar_500orgs_p95_under_80ms_zero_pod_sql_and_subsecond_revoke() -> Res
 
     let mut denied_count = 0usize;
     for idx in 0..500usize {
+        let oid = format!("org_01J9Z8K4M2N6P8Q0R2S4T{:05}", idx);
         let verdict = cache.check_cached_fresh(
             &store.firm_id,
             &store.staff_identity_id,
+            &oid,
             1,
             1,
+            1,
+            Some(ConveyorRole::PrimaryDocsOperator),
             2_010 + i64::try_from(idx).unwrap_or(0),
         );
         match verdict {
@@ -277,18 +362,35 @@ async fn radar_500orgs_p95_under_80ms_zero_pod_sql_and_subsecond_revoke() -> Res
         "500-org revocation took {elapsed_ms}ms >= 1000ms"
     );
 
-    // 3. Cache staleness > 500ms or disconnected subscription forces CP re-read.
-    assert!(
-        cache
-            .check_cached_fresh(&store.firm_id, &store.staff_identity_id, 1, 1, 2_600)
-            .is_some()
-    );
+    // 3. Disconnected subscription forces CP re-read (`None`), while `check_known_revoked` still flags known revocations.
     cache.set_subscription_healthy(false);
     assert!(
         cache
-            .check_cached_fresh(&store.firm_id, &store.staff_identity_id, 1, 1, 2_010)
+            .check_cached_fresh(
+                &store.firm_id,
+                &store.staff_identity_id,
+                org0,
+                1,
+                1,
+                1,
+                Some(ConveyorRole::PrimaryDocsOperator),
+                2_010,
+            )
             .is_none(),
         "disconnected watch must force CP re-read"
+    );
+    assert!(
+        cache
+            .check_known_revoked(
+                &store.firm_id,
+                &store.staff_identity_id,
+                org0,
+                1,
+                1,
+                1,
+                Some(ConveyorRole::PrimaryDocsOperator),
+            )
+            .is_some()
     );
     Ok(())
 }

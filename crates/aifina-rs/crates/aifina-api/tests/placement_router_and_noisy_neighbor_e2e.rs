@@ -632,6 +632,10 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             axlic_issuer_signing_key_path: None,
             axlic_issuer_key_id: None,
             tariffler_verifying_keys_path: None,
+            partner_assertion_signing_key_path: None,
+            partner_assertion_key_id: None,
+            partner_assertion_verifying_keys_path: None,
+            partner_assertion_verifying_keys_json: None,
         },
         CancellationToken::new(),
     )
@@ -671,6 +675,10 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             axlic_issuer_signing_key_path: None,
             axlic_issuer_key_id: None,
             tariffler_verifying_keys_path: None,
+            partner_assertion_signing_key_path: None,
+            partner_assertion_key_id: None,
+            partner_assertion_verifying_keys_path: None,
+            partner_assertion_verifying_keys_json: None,
         },
         CancellationToken::new(),
     )
@@ -919,6 +927,8 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     std::fs::create_dir_all(&kr_base).map_err(|e| e.to_string())?;
     let cp_auth_key_path = kr_base.join("cp_authority.key");
     std::fs::write(&cp_auth_key_path, "01".repeat(32)).map_err(|e| e.to_string())?;
+    let partner_assertion_key_path = kr_base.join("partner_assertion.key");
+    std::fs::write(&partner_assertion_key_path, "02".repeat(32)).map_err(|e| e.to_string())?;
     let lic_seed = *b"axioma-lic-ed25519-2026-q4-test1";
     let lic_sk = ed25519_dalek::SigningKey::from_bytes(&lic_seed);
     use base64::Engine as _;
@@ -954,6 +964,10 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         axlic_issuer_signing_key_path: None,
         axlic_issuer_key_id: None,
         tariffler_verifying_keys_path: None,
+        partner_assertion_signing_key_path: Some(partner_assertion_key_path),
+        partner_assertion_key_id: None,
+        partner_assertion_verifying_keys_path: None,
+        partner_assertion_verifying_keys_json: None,
     };
     let prod_state = Arc::new(
         ApiState::new_production_pg(

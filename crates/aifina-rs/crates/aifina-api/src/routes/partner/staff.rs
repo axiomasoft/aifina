@@ -6,7 +6,7 @@ use std::sync::Arc;
 use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails};
 use aifina_partners::PartnerError;
 use aifina_partners::assertion::{MAX_ASSERTION_TTL_SECS, PartnerContextAssertion};
-use aifina_partners::conveyor::ConveyorRole;
+use aifina_partners::conveyor::{ConveyorAction, ConveyorRole};
 use aifina_partners::staff_epoch_revoker::{PartnerEpochRepository, StaffEpochRevoker};
 use aifina_ports::CommandEnvelope;
 use axum::extract::{Extension, Path, State};
@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::authz_cqrs::with_human_proof_ctx;
-use crate::middleware::PipelineRequestContext;
+use crate::middleware::{PipelineRequestContext, current_epoch_secs};
 use crate::router::ApiState;
 use crate::wire::{jcs_json_response, jcs_problem_response, parse_json_body_strict};
 
@@ -89,6 +89,28 @@ async fn handle_revoke_staff_instant(
         );
     };
 
+    // Enforce firm-level authority BEFORE CommandBus dispatch: only the active owner of
+    // `req.partner_firm_id` may execute instant revocation for staff in that firm.
+    match epoch_repo
+        .verify_firm_owner(&req.partner_firm_id, pctx.tenant_ctx.actor_id.as_str())
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.auth.permission_denied",
+                    format!(
+                        "actor `{}` is not the authorized owner of partner firm `{}`",
+                        pctx.tenant_ctx.actor_id, req.partner_firm_id
+                    ),
+                )
+                .with_status(403),
+            );
+        }
+        Err(e) => return jcs_problem_response(&e.to_problem_details()),
+    }
+
     let idemp_key = extract_idempotency_key(&headers);
     // Record command receipt through CommandBus for audit/idempotency parity.
     let _receipt = match with_human_proof_ctx(
@@ -136,6 +158,7 @@ async fn handle_revoke_staff_instant(
         state.bump_staff_epoch(&actor_id);
         state.ws_hub.bump_staff_epoch(&actor_id, ep_u64);
     }
+    state.ws_hub.notify_partner_invalidation();
 
     jcs_json_response(StatusCode::OK, &rec, &[])
 }
@@ -213,7 +236,11 @@ async fn handle_issue_partner_assertion(
         return jcs_problem_response(&e.to_problem_details());
     }
 
-    let now_secs = jiff::Timestamp::now().as_second();
+    let now_secs = current_epoch_secs(&state);
+    let now_ms = jiff::Timestamp::now().as_millisecond();
+    state
+        .partner_epoch_cache
+        .record_live_observation(&live, now_ms);
     let ttl = req.ttl_seconds.clamp(1, MAX_ASSERTION_TTL_SECS);
     let assertion = PartnerContextAssertion {
         partner_firm_id: req.partner_firm_id,
@@ -261,6 +288,11 @@ async fn handle_partner_tax_batch_sign(
             )
             .with_status(403),
         );
+    }
+    if let Some(lane) = pctx.partner_context.as_ref().and_then(|p| p.lane_role)
+        && let Err(e) = lane.authorize_action(ConveyorAction::ReviewTaxPackage)
+    {
+        return jcs_problem_response(&e.to_problem_details());
     }
 
     let parsed_val = match parse_json_body_strict(&body) {

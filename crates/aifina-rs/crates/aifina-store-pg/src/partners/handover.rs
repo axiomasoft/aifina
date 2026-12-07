@@ -1,10 +1,13 @@
-//! PostgreSQL Control Plane & Data Plane TX2 repository for `PartnerHandoverRepository`.
+//! PostgreSQL Control Plane & Data Plane TX2 repository for `PartnerHandoverRepository`
+//! and production `PgHandoverTarifflerSnapshotProvider`.
 
 use std::sync::Arc;
 
+use aifina_licensing::TarifflerSignedSnapshotV1;
 use aifina_partners::PartnerError;
 use aifina_partners::client_handover::{
-    DurableHandoverRecord, HandoverRequest, PartnerHandoverRepository,
+    DurableHandoverRecord, HandoverRequest, HandoverTarifflerSnapshotProvider,
+    PartnerHandoverRepository,
 };
 use aifina_ports::BoxFuture;
 use sqlx::{PgPool, Row};
@@ -27,6 +30,33 @@ impl PgPartnerHandoverRepository {
             cp_pool,
             placement_router,
         }
+    }
+
+    /// Server-side Control Plane check verifying BOTH `cp_tenant_account.owner_identity_id = actor_id`
+    /// AND `cp_org_eio_verification.egrul_verified = TRUE` for `(org_id, actor_id)`.
+    pub async fn verify_owner_and_eio(
+        &self,
+        org_id: &str,
+        actor_id: &str,
+    ) -> Result<bool, PartnerError> {
+        let verified: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1
+                 FROM aifina_cp.cp_tenant_placement p
+                 JOIN aifina_cp.cp_tenant_account a ON a.id = p.tenant_account_id
+                 JOIN aifina_cp.cp_org_eio_verification e
+                   ON e.org_id = p.org_id AND e.identity_id = a.owner_identity_id
+                 WHERE p.org_id = $1
+                   AND a.owner_identity_id = $2
+                   AND e.egrul_verified = TRUE
+             )",
+        )
+        .bind(org_id)
+        .bind(actor_id)
+        .fetch_one(&self.cp_pool)
+        .await
+        .map_err(|e| PartnerError::Backend(format!("verify_owner_and_eio failed: {e}")))?;
+        Ok(verified)
     }
 }
 
@@ -62,6 +92,11 @@ impl PartnerHandoverRepository for PgPartnerHandoverRepository {
             .fetch_one(&self.cp_pool)
             .await
             .map_err(|e| {
+                if let sqlx::Error::Database(ref db_err) = e
+                    && db_err.code().as_deref() == Some("42501")
+                {
+                    return PartnerError::HandoverRejected(db_err.message().to_owned());
+                }
                 PartnerError::Backend(format!("cp_initiate_client_handover failed: {e}"))
             })?;
 
@@ -129,7 +164,6 @@ impl PartnerHandoverRepository for PgPartnerHandoverRepository {
                 .await
                 .map_err(|e| PartnerError::Backend(format!("begin_write_tx failed: {e}")))?;
 
-            // Idempotently cascade-revoke agt_autonomy_grants for this engagement & epoch.
             sqlx::query(
                 "UPDATE public.agt_autonomy_grants
                  SET status = 'REVOKED', revoked_at = now()
@@ -147,7 +181,6 @@ impl PartnerHandoverRepository for PgPartnerHandoverRepository {
                 PartnerError::Backend(format!("revoke agt_autonomy_grants failed: {e}"))
             })?;
 
-            // Invalidate in-flight confirmation tokens carrying old engagement_epoch.
             sqlx::query(
                 "UPDATE public.partner_confirmation_tokens
                  SET status = 'INVALIDATED', invalidated_at = now()
@@ -191,6 +224,17 @@ impl PartnerHandoverRepository for PgPartnerHandoverRepository {
             .await
             .map_err(|e| PartnerError::Backend(format!("mark pod_revoked failed: {e}")))?;
 
+            sqlx::query(
+                "UPDATE aifina_cp.cp_partner_handover_outbox
+                 SET status = 'COMPLETED', result_jcs = '{\"ok\":true}', completed_at = COALESCE(completed_at, now())
+                 WHERE handover_id = $1 AND new_engagement_epoch = $2 AND step_name = 'POD_REVOKE'",
+            )
+            .bind(&record.handover_id)
+            .bind(record.new_engagement_epoch)
+            .execute(&self.cp_pool)
+            .await
+            .map_err(|e| PartnerError::Backend(format!("update handover outbox POD_REVOKE failed: {e}")))?;
+
             Ok(())
         })
     }
@@ -209,6 +253,17 @@ impl PartnerHandoverRepository for PgPartnerHandoverRepository {
             .execute(&self.cp_pool)
             .await
             .map_err(|e| PartnerError::Backend(format!("mark kek_rewrapped failed: {e}")))?;
+
+            sqlx::query(
+                "UPDATE aifina_cp.cp_partner_handover_outbox
+                 SET status = 'COMPLETED', result_jcs = '{\"rewrapped\":true}', completed_at = COALESCE(completed_at, now())
+                 WHERE handover_id = $1 AND new_engagement_epoch = $2 AND step_name = 'KEK_REWRAP'",
+            )
+            .bind(&record.handover_id)
+            .bind(record.new_engagement_epoch)
+            .execute(&self.cp_pool)
+            .await
+            .map_err(|e| PartnerError::Backend(format!("update handover outbox KEK_REWRAP failed: {e}")))?;
             Ok(())
         })
     }
@@ -234,7 +289,89 @@ impl PartnerHandoverRepository for PgPartnerHandoverRepository {
             .execute(&self.cp_pool)
             .await
             .map_err(|e| PartnerError::Backend(format!("complete_handover failed: {e}")))?;
+
+            sqlx::query(
+                "UPDATE aifina_cp.cp_partner_handover_outbox
+                 SET status = 'COMPLETED', result_jcs = $2, completed_at = COALESCE(completed_at, now())
+                 WHERE handover_id = $1 AND step_name = 'DIRECT_AXLIC_ISSUE'",
+            )
+            .bind(handover_id)
+            .bind(signed_envelope_jcs)
+            .execute(&self.cp_pool)
+            .await
+            .map_err(|e| PartnerError::Backend(format!("update handover outbox DIRECT_AXLIC_ISSUE failed: {e}")))?;
             Ok(())
+        })
+    }
+}
+
+/// Production PostgreSQL Control Plane implementation of [`HandoverTarifflerSnapshotProvider`].
+/// Reads verified signed `TarifflerSignedSnapshotV1` envelopes persisted in
+/// `aifina_cp.cp_handover_tariffler_snapshot` (fails closed when missing).
+#[derive(Clone)]
+pub struct PgHandoverTarifflerSnapshotProvider {
+    cp_pool: PgPool,
+}
+
+impl PgHandoverTarifflerSnapshotProvider {
+    /// Creates a new [`PgHandoverTarifflerSnapshotProvider`] backed by `aifina_cp`.
+    #[must_use]
+    pub fn new(cp_pool: PgPool) -> Self {
+        Self { cp_pool }
+    }
+
+    /// Upserts a signed Tariffler snapshot into `aifina_cp.cp_handover_tariffler_snapshot`.
+    pub async fn upsert_snapshot(
+        cp_pool: &PgPool,
+        tenant_account_id: &str,
+        snapshot: &TarifflerSignedSnapshotV1,
+    ) -> Result<(), PartnerError> {
+        let jcs = aifina_core::canonicalize_jcs_string(snapshot)
+            .map_err(|e| PartnerError::Backend(format!("tariffler snapshot JCS failed: {e}")))?;
+        sqlx::query(
+            "INSERT INTO aifina_cp.cp_handover_tariffler_snapshot (tenant_account_id, snapshot_jcs, updated_at)
+             VALUES ($1, $2, now())
+             ON CONFLICT (tenant_account_id) DO UPDATE SET
+                 snapshot_jcs = EXCLUDED.snapshot_jcs,
+                 updated_at = now()",
+        )
+        .bind(tenant_account_id)
+        .bind(&jcs)
+        .execute(cp_pool)
+        .await
+        .map_err(|e| PartnerError::Backend(format!("upsert handover tariffler snapshot failed: {e}")))?;
+        Ok(())
+    }
+}
+
+impl HandoverTarifflerSnapshotProvider for PgHandoverTarifflerSnapshotProvider {
+    fn snapshot_for_handover<'a>(
+        &'a self,
+        record: &'a DurableHandoverRecord,
+    ) -> BoxFuture<'a, Result<TarifflerSignedSnapshotV1, PartnerError>> {
+        Box::pin(async move {
+            let row = sqlx::query(
+                "SELECT snapshot_jcs
+                 FROM aifina_cp.cp_handover_tariffler_snapshot
+                 WHERE tenant_account_id = $1",
+            )
+            .bind(&record.tenant_account_id)
+            .fetch_optional(&self.cp_pool)
+            .await
+            .map_err(|e| {
+                PartnerError::Backend(format!("query cp_handover_tariffler_snapshot failed: {e}"))
+            })?;
+
+            let Some(r) = row else {
+                return Err(PartnerError::Backend(format!(
+                    "no signed Tariffler handover snapshot stored in CP for account `{}`",
+                    record.tenant_account_id
+                )));
+            };
+            let raw: String = r.get("snapshot_jcs");
+            serde_json::from_str::<TarifflerSignedSnapshotV1>(&raw).map_err(|e| {
+                PartnerError::Backend(format!("invalid Tariffler snapshot JSON in CP: {e}"))
+            })
         })
     }
 }

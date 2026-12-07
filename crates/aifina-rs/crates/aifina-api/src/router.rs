@@ -70,6 +70,8 @@ pub struct PartnerSessionBinding {
     pub assignment_epoch: i64,
     /// Session-bound `cp_partner_client_grant.engagement_epoch`.
     pub engagement_epoch: i64,
+    /// Optional explicit conveyor lane role bound to this partner session.
+    pub lane_role: Option<aifina_partners::conveyor::ConveyorRole>,
 }
 
 /// Authenticated OAuth 2.1 Bearer session descriptor stored in [`ApiState`].
@@ -194,6 +196,8 @@ pub struct ApiState {
     /// Tariffler snapshot provider for direct `.axlic` issuance during Client Handover (`P2.7`).
     pub partner_handover_snapshot_provider:
         Option<Arc<dyn aifina_partners::client_handover::HandoverTarifflerSnapshotProvider>>,
+    /// Fault/disconnect switch for cross-replica PG `NOTIFY` partner invalidation delivery (`P2.7 §4.5`).
+    pub partner_signal_delivery_paused: Arc<AtomicBool>,
     /// When `true` (production PG nodes), unverified orgs & readiness fail closed (`ReadOnlyDeterministic` / `503`).
     pub production_fail_closed: AtomicBool,
     bearer_sessions: Mutex<HashMap<String, BearerSession>>,
@@ -298,6 +302,7 @@ impl ApiState {
                 aifina_partners::assertion::PartnerAssertionVerifier::new(),
             )),
             partner_handover_snapshot_provider: None,
+            partner_signal_delivery_paused: Arc::new(AtomicBool::new(false)),
             production_fail_closed: AtomicBool::new(false),
             bearer_sessions: Mutex::new(HashMap::new()),
             partner_session_bindings: Mutex::new(HashMap::new()),
@@ -712,6 +717,7 @@ impl ApiState {
                 aifina_partners::assertion::PartnerAssertionVerifier::new(),
             )),
             partner_handover_snapshot_provider: None,
+            partner_signal_delivery_paused: Arc::new(AtomicBool::new(false)),
             production_fail_closed: AtomicBool::new(production_fail_closed),
             bearer_sessions: Mutex::new(HashMap::new()),
             partner_session_bindings: Mutex::new(HashMap::new()),
@@ -856,14 +862,41 @@ impl ApiState {
     }
 
     /// Binds a Bearer token to an L0 partner firm/assignment/engagement epoch triple checked live
-    /// against Control Plane `aifina_cp` in Barrier 4.
+    /// against Control Plane `aifina_cp` in Barrier 4 (and synced to `AuthzRuntime` for direct `CommandBus`).
     pub fn register_partner_session_binding(
         &self,
         token: impl Into<String>,
         binding: PartnerSessionBinding,
     ) {
+        let tok = token.into();
+        if let Some(sess) = self.lookup_bearer_session(&tok) {
+            self.authz.register_partner_session(
+                sess.session_id.as_str(),
+                crate::partner_runtime::ActivePartnerContext {
+                    partner_firm_id: binding.partner_firm_id.clone(),
+                    staff_id: None,
+                    staff_identity_id: sess.actor_id.to_string(),
+                    org_id: sess.org_id.to_string(),
+                    staff_epoch: i64::try_from(sess.staff_epoch).unwrap_or(i64::MAX),
+                    assignment_epoch: binding.assignment_epoch,
+                    engagement_epoch: binding.engagement_epoch,
+                    lane_role: binding.lane_role,
+                    assertion_expires_at_secs: None,
+                },
+            );
+        }
         if let Ok(mut guard) = self.partner_session_bindings.lock() {
-            guard.insert(token.into(), binding);
+            guard.insert(tok, binding);
+        }
+    }
+
+    /// Pauses or resumes cross-replica PG `NOTIFY` partner invalidation delivery (for §4.5 signal-loss deadline testing).
+    pub fn set_partner_signal_delivery_paused(&self, paused: bool) {
+        self.partner_signal_delivery_paused
+            .store(paused, Ordering::Release);
+        self.partner_epoch_cache.set_subscription_healthy(!paused);
+        if paused {
+            self.ws_hub.notify_partner_invalidation();
         }
     }
 
@@ -1300,12 +1333,36 @@ async fn handle_issue_ws_ticket(
 ) -> Response<Body> {
     let now = current_epoch_secs(&state);
     let ctx = &pctx.tenant_ctx;
-    match state.ws_hub.issue_ticket(
+    let partner_mandate = pctx
+        .partner_context
+        .as_ref()
+        .map(|pc| crate::ws::WsPartnerMandate {
+            partner_firm_id: pc.partner_firm_id.clone(),
+            staff_epoch: pc.staff_epoch,
+            assignment_epoch: pc.assignment_epoch,
+            engagement_epoch: pc.engagement_epoch,
+            lane_role: pc.lane_role,
+            assertion_expires_at_secs: pc.assertion_expires_at_secs,
+        })
+        .or_else(|| {
+            pctx.partner_binding
+                .as_ref()
+                .map(|b| crate::ws::WsPartnerMandate {
+                    partner_firm_id: b.partner_firm_id.clone(),
+                    staff_epoch: i64::try_from(ctx.staff_epoch).unwrap_or(i64::MAX),
+                    assignment_epoch: b.assignment_epoch,
+                    engagement_epoch: b.engagement_epoch,
+                    lane_role: b.lane_role,
+                    assertion_expires_at_secs: None,
+                })
+        });
+    match state.ws_hub.issue_ticket_with_partner(
         ctx.org_id.clone(),
         ctx.actor_id.clone(),
         ctx.session_id.clone(),
         ctx.staff_epoch,
         now,
+        partner_mandate,
     ) {
         Ok((ticket, expires_at)) => {
             let env = SuccessEnvelope {
@@ -1335,15 +1392,17 @@ async fn handle_ws_intents(
     ws: WebSocketUpgrade,
 ) -> Response<Body> {
     let now = current_epoch_secs(&state);
-    let state_ref = Arc::clone(&state);
-    handle_ws_intents_upgrade(
-        &uri,
-        &headers,
-        ws,
-        Arc::clone(&state.ws_hub),
-        now,
-        move |actor| state_ref.current_staff_epoch(actor),
-    )
+    let state_for_epoch = Arc::clone(&state);
+    let state_for_clock = Arc::clone(&state);
+    let rctx = crate::ws::WsRevocationContext {
+        hub: Arc::clone(&state.ws_hub),
+        check_local_epoch: Arc::new(move |actor| state_for_epoch.current_staff_epoch(actor)),
+        clock_fn: Arc::new(move || current_epoch_secs(&state_for_clock)),
+        partner_epoch_cache: Some(Arc::clone(&state.partner_epoch_cache)),
+        partner_epoch_repo: state.partner_epoch_repo.clone(),
+        partner_signal_delivery_paused: Some(Arc::clone(&state.partner_signal_delivery_paused)),
+    };
+    handle_ws_intents_upgrade(&uri, &headers, ws, rctx, now).await
 }
 
 async fn handle_org_current(
@@ -1949,7 +2008,7 @@ fn map_pg_store_error_to_response(err: &PgStoreError) -> Response<Body> {
     jcs_problem_response_with_headers(&prob, retry_after, None)
 }
 
-async fn dispatch_idempotent_command<F>(
+pub(crate) async fn dispatch_idempotent_command<F>(
     state: Arc<ApiState>,
     pctx: PipelineRequestContext,
     logical_cmd: &str,

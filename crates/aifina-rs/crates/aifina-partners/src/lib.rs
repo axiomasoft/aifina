@@ -10,6 +10,7 @@
 pub mod assertion;
 pub mod client_handover;
 pub mod conveyor;
+pub mod epoch_cache;
 pub mod oklch_brand_compiler;
 pub mod radar_projector;
 pub mod staff_epoch_revoker;

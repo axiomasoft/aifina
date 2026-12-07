@@ -196,14 +196,16 @@ final class _AifinaAppState extends State<AifinaApp> {
 
   @override
   Widget build(BuildContext context) {
+    final Brightness brightness =
+        MediaQuery.maybePlatformBrightnessOf(context) ?? Brightness.light;
     final AfWhitelabelThemeExtension brandTheme = widget.dtcgBrandTokensJcs != null
         ? AfWhitelabelThemeConsumer.consumeDtcgTokens(
             dtcgBrandTokensJcs: widget.dtcgBrandTokensJcs!,
             activePartnerFirmId: widget.activePartnerFirmId,
             activeOrgId: widget.activeOrgId,
-            brightness: Brightness.light,
+            brightness: brightness,
           )
-        : AfWhitelabelThemeConsumer.reset(brightness: Brightness.light);
+        : AfWhitelabelThemeConsumer.reset(brightness: brightness);
     final UiSchemaV2? schema = widget.session.initialSchema;
     if (schema != null) {
       return AfWhitelabelThemeScope(

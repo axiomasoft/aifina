@@ -89,6 +89,9 @@ pub struct PipelineRequestContext {
     pub held_shared_pod_permit: bool,
     /// Optional partner session binding for B2B2C outsourcer requests (`P2.7`).
     pub partner_binding: Option<crate::router::PartnerSessionBinding>,
+    /// Verified active partner mandate/lane context (derived from `X-Partner-Assertion` or
+    /// `PartnerSessionBinding`, propagated via task-local to `CommandBus`/`SemanticQuery`/`TX2`).
+    pub partner_context: Option<crate::partner_runtime::ActivePartnerContext>,
 }
 
 /// Active `TX1` idempotency lease held across Barrier 9 handler execution.
@@ -131,6 +134,10 @@ fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
         && !path.starts_with("/api/v1/cas/uploads")
         && path != "/api/v1/sync/push"
         && path != "/api/v1/authority/claim-dr-writer"
+        && path != "/api/v1/partner/assertions/issue"
+        && path != "/api/v1/partner/whitelabel/theme"
+        && !(path.starts_with("/api/v1/partner/staff/") && path.ends_with("/revoke-instant"))
+        && !(path.starts_with("/api/v1/partner/clients/") && path.ends_with("/handover"))
 }
 
 fn is_export_route(path: &str) -> bool {
@@ -140,8 +147,12 @@ fn is_export_route(path: &str) -> bool {
 fn route_ability_for_human_proof(path: &str) -> Option<&'static str> {
     if path.ends_with("/push-draft") || path.ends_with("/push-unsigned") {
         Some("bank.draft.push_unsigned")
+    } else if path == "/api/v1/partner/tax/batch-sign" {
+        Some("tax.declaration.sign_submit")
     } else if path.ends_with("/batch-sign") || path.ends_with("/sign-send") {
         Some("bank.payment.sign_send")
+    } else if path.ends_with("/handover") {
+        Some("partner.engagement.handover")
     } else if path.ends_with("/decide") {
         Some("authz.approval.decide")
     } else if path == "/api/v1/authz/roles/grant" {
@@ -180,7 +191,8 @@ fn is_ai_forbidden_route(method: &Method, path: &str) -> bool {
             || path == "/api/v1/authz/roles/grant"
             || path.ends_with("/shred")
             || path.ends_with("/sign-ukep")
-            || path.ends_with("/sign-send"))
+            || path.ends_with("/sign-send")
+            || path.ends_with("/handover"))
 }
 
 fn extract_route_params(route_template: &str, actual_path: &str) -> BTreeMap<String, String> {
@@ -322,7 +334,7 @@ async fn execute_barriers_2_to_9(
     let now_secs = current_epoch_secs(&state);
 
     // --- BARRIER 3 & 4: AuthnContextLayer + PersonaContextLayer ---
-    let tenant_ctx = match authenticate_and_verify_persona(
+    let (tenant_ctx, partner_context) = match authenticate_and_verify_persona(
         &state,
         &parts.headers,
         &path,
@@ -332,7 +344,7 @@ async fn execute_barriers_2_to_9(
     )
     .await
     {
-        Ok(ctx) => ctx,
+        Ok(res) => res,
         Err(prob) => {
             return jcs_problem_response(
                 &prob
@@ -931,6 +943,10 @@ async fn execute_barriers_2_to_9(
             .and_then(|h| h.strip_prefix("Bearer "))
             .and_then(|tok| state.lookup_partner_session_binding(tok));
 
+        let valid_until_ms = partner_context
+            .as_ref()
+            .and_then(|p| p.assertion_expires_at_secs)
+            .map(|s| s.saturating_mul(1000));
         let mut rebuilt = Request::from_parts(parts, Body::from(body_bytes.clone()));
         if is_cas_binary_patch {
             rebuilt
@@ -946,8 +962,16 @@ async fn execute_barriers_2_to_9(
             human_actor_proof,
             held_shared_pod_permit,
             partner_binding,
+            partner_context: partner_context.clone(),
         });
-        next.run(rebuilt).await
+        crate::partner_runtime::with_active_partner_ctx(partner_context, async move {
+            if valid_until_ms.is_some() {
+                aifina_store_pg::with_authz_valid_until_ms(valid_until_ms, next.run(rebuilt)).await
+            } else {
+                next.run(rebuilt).await
+            }
+        })
+        .await
     })
     .await
 }
@@ -999,33 +1023,44 @@ async fn authenticate_and_verify_persona(
     raw_body: &[u8],
     correlation_id: CommandReceiptId,
     now_secs: i64,
-) -> Result<TenantCtx, ProblemDetails> {
+) -> Result<
+    (
+        TenantCtx,
+        Option<crate::partner_runtime::ActivePartnerContext>,
+    ),
+    ProblemDetails,
+> {
     // Path A: Ecosystem seams enforce their MANDATORY cryptographic scheme (ZERO fallback to Bearer!).
     if path.starts_with("/api/v1/seams/") {
         if path.starts_with("/api/v1/seams/flexcrm/") {
-            return authenticate_sibling_token(state, headers, correlation_id, now_secs);
+            let ctx = authenticate_sibling_token(state, headers, correlation_id, now_secs)?;
+            return Ok((ctx, None));
         }
         // FinBridge and all other wire seams strictly require `X-Axioma-Wire-Signature` over JCS!
         let kid = verify_axioma_wire_signature(headers, raw_body, &state.wire_verifying_keys)?;
         let org_id = state.default_org_id.clone();
-        return Ok(TenantCtx {
-            tenant_id: state.default_tenant_id.clone(),
-            org_id,
-            actor_id: aifina_core::ActorId::from_parts(1_700_000_000_000, 0, 99),
-            actor_kind: ActorKind::Service,
-            session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 99),
-            active_role_id: format!("wire_seam:{kid}"),
-            policy_epoch: state.current_policy_epoch(&state.default_org_id),
-            staff_epoch: 1,
-            correlation_id,
-            visible_direction_ids: String::new(),
-            read_sensitive: false,
-        });
+        return Ok((
+            TenantCtx {
+                tenant_id: state.default_tenant_id.clone(),
+                org_id,
+                actor_id: aifina_core::ActorId::from_parts(1_700_000_000_000, 0, 99),
+                actor_kind: ActorKind::Service,
+                session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 99),
+                active_role_id: format!("wire_seam:{kid}"),
+                policy_epoch: state.current_policy_epoch(&state.default_org_id),
+                staff_epoch: 1,
+                correlation_id,
+                visible_direction_ids: String::new(),
+                read_sensitive: false,
+            },
+            None,
+        ));
     }
 
     // Path B: Federated `X-Flex-Sibling-Token` Ed25519 JWS (`<= 45s`, `±5s`, JTI replay 60s, per-org `aifina_policy_epoch`).
     if headers.contains_key("X-Flex-Sibling-Token") {
-        return authenticate_sibling_token(state, headers, correlation_id, now_secs);
+        let ctx = authenticate_sibling_token(state, headers, correlation_id, now_secs)?;
+        return Ok((ctx, None));
     }
 
     // Path C: OAuth 2.1 Bearer session token.
@@ -1076,10 +1111,13 @@ async fn authenticate_and_verify_persona(
     }
 
     // Live Control Plane partner epoch check (`staff_epoch`, `assignment_epoch`, `engagement_epoch`)
-    // ensuring instant `< 1s` revocation across all three authoritative epochs (`M11`).
+    // + ConveyorRole lane isolation + transitive CP delegations (`M11`, `P2.7`).
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0i64, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let mut effective_read_sensitive = resolved_persona.read_sensitive;
+    let mut active_partner_ctx: Option<crate::partner_runtime::ActivePartnerContext> = None;
+
     if let Some(assertion_hdr) = headers
         .get("X-Partner-Assertion")
         .and_then(|h| h.to_str().ok())
@@ -1113,8 +1151,11 @@ async fn authenticate_and_verify_persona(
         let cache_verdict = state.partner_epoch_cache.check_cached_fresh(
             &payload.partner_firm_id,
             &payload.staff_identity_id,
+            &payload.target_org_id,
             payload.staff_epoch,
             payload.assignment_epoch,
+            payload.engagement_epoch,
+            Some(payload.lane_role),
             now_ms,
         );
         match cache_verdict {
@@ -1132,7 +1173,7 @@ async fn authenticate_and_verify_persona(
                     .map_err(|e| e.to_problem_details())?
                     .ok_or_else(|| {
                         aifina_partners::PartnerError::Revoked(
-                            "no active partner firm/staff/grant binding".to_owned(),
+                            "no active partner firm/staff/grant/pool binding".to_owned(),
                         )
                         .to_problem_details()
                     })?;
@@ -1143,65 +1184,133 @@ async fn authenticate_and_verify_persona(
                     Some(payload.lane_role),
                 )
                 .map_err(|e| e.to_problem_details())?;
-                state.partner_epoch_cache.record_observation(
-                    &payload.partner_firm_id,
-                    &payload.staff_identity_id,
-                    live.staff_epoch,
-                    live.assignment_epoch,
-                    &live.staff_status,
-                    now_ms,
-                );
+                state
+                    .partner_epoch_cache
+                    .record_live_observation(&live, now_ms);
             }
         }
-    } else if let Some(binding) = state.lookup_partner_session_binding(token)
-        && let Some(router) = &state.placement_router
-    {
+        effective_read_sensitive =
+            effective_read_sensitive && payload.lane_role.can_read_sensitive_payroll();
+        active_partner_ctx = Some(crate::partner_runtime::ActivePartnerContext {
+            partner_firm_id: payload.partner_firm_id.clone(),
+            staff_id: Some(payload.staff_id.clone()),
+            staff_identity_id: payload.staff_identity_id.clone(),
+            org_id: payload.target_org_id.clone(),
+            staff_epoch: payload.staff_epoch,
+            assignment_epoch: payload.assignment_epoch,
+            engagement_epoch: payload.engagement_epoch,
+            lane_role: Some(payload.lane_role),
+            assertion_expires_at_secs: Some(payload.expires_at),
+        });
+    } else if let Some(binding) = state.lookup_partner_session_binding(token) {
+        if state.partner_epoch_repo.is_none() && state.placement_router.is_none() {
+            return Err(ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "fail-closed: partner Control Plane verification backend unavailable",
+            )
+            .with_status(503));
+        }
         let sess_staff_i64 = i64::try_from(session.staff_epoch).unwrap_or(i64::MAX);
+        let mut resolved_lane = binding.lane_role;
         match state.partner_epoch_cache.check_cached_fresh(
             &binding.partner_firm_id,
             session.actor_id.as_str(),
+            session.org_id.as_str(),
             sess_staff_i64,
             binding.assignment_epoch,
+            binding.engagement_epoch,
+            binding.lane_role,
             now_ms,
         ) {
             Some(Err(e)) => return Err(e.to_problem_details()),
-            Some(Ok(())) | None => {
-                router
-                    .validate_partner_session_epochs(
-                        &binding.partner_firm_id,
-                        session.actor_id.as_str(),
-                        session.org_id.as_str(),
+            Some(Ok(())) => {}
+            None => {
+                if let Some(ref epoch_repo) = state.partner_epoch_repo {
+                    use aifina_partners::staff_epoch_revoker::PartnerEpochRepository as _;
+                    let live = epoch_repo
+                        .get_live_epochs(
+                            &binding.partner_firm_id,
+                            session.actor_id.as_str(),
+                            session.org_id.as_str(),
+                        )
+                        .await
+                        .map_err(|e| e.to_problem_details())?
+                        .ok_or_else(|| {
+                            aifina_partners::PartnerError::Revoked(
+                                "no active partner firm/staff/grant/pool binding".to_owned(),
+                            )
+                            .to_problem_details()
+                        })?;
+                    live.validate_against(
                         sess_staff_i64,
                         binding.assignment_epoch,
                         binding.engagement_epoch,
+                        binding.lane_role,
                     )
-                    .await
                     .map_err(|e| e.to_problem_details())?;
-                state.partner_epoch_cache.record_observation(
-                    &binding.partner_firm_id,
-                    session.actor_id.as_str(),
-                    sess_staff_i64,
-                    binding.assignment_epoch,
-                    "ACTIVE",
-                    now_ms,
-                );
+                    resolved_lane = resolved_lane.or(live.active_lane_role);
+                    state
+                        .partner_epoch_cache
+                        .record_live_observation(&live, now_ms);
+                } else if let Some(ref router) = state.placement_router {
+                    router
+                        .validate_partner_session_epochs(
+                            &binding.partner_firm_id,
+                            session.actor_id.as_str(),
+                            session.org_id.as_str(),
+                            sess_staff_i64,
+                            binding.assignment_epoch,
+                            binding.engagement_epoch,
+                            binding
+                                .lane_role
+                                .map(aifina_partners::conveyor::ConveyorRole::as_str),
+                        )
+                        .await
+                        .map_err(|e| e.to_problem_details())?;
+                }
             }
         }
+        if let Some(lane) = resolved_lane {
+            effective_read_sensitive =
+                effective_read_sensitive && lane.can_read_sensitive_payroll();
+        }
+        active_partner_ctx = Some(crate::partner_runtime::ActivePartnerContext {
+            partner_firm_id: binding.partner_firm_id,
+            staff_id: None,
+            staff_identity_id: session.actor_id.to_string(),
+            org_id: session.org_id.to_string(),
+            staff_epoch: sess_staff_i64,
+            assignment_epoch: binding.assignment_epoch,
+            engagement_epoch: binding.engagement_epoch,
+            lane_role: resolved_lane,
+            assertion_expires_at_secs: None,
+        });
     }
 
-    Ok(TenantCtx {
-        tenant_id: session.tenant_id,
-        org_id: session.org_id,
-        actor_id: session.actor_id,
-        actor_kind: session.actor_kind,
-        session_id: session.session_id,
-        active_role_id: resolved_persona.active_persona,
-        policy_epoch: session.policy_epoch,
-        staff_epoch: session.staff_epoch,
-        correlation_id,
-        visible_direction_ids: session.visible_direction_ids,
-        read_sensitive: resolved_persona.read_sensitive,
-    })
+    // Transitive Control-Plane delegation verification (survives cold restarts with empty local caches).
+    if let Some(ref epoch_repo) = state.partner_epoch_repo {
+        epoch_repo
+            .validate_cp_delegations_for_actor(session.org_id.as_str(), session.actor_id.as_str())
+            .await
+            .map_err(|e| e.to_problem_details())?;
+    }
+
+    Ok((
+        TenantCtx {
+            tenant_id: session.tenant_id,
+            org_id: session.org_id,
+            actor_id: session.actor_id,
+            actor_kind: session.actor_kind,
+            session_id: session.session_id,
+            active_role_id: resolved_persona.active_persona,
+            policy_epoch: session.policy_epoch,
+            staff_epoch: session.staff_epoch,
+            correlation_id,
+            visible_direction_ids: session.visible_direction_ids,
+            read_sensitive: effective_read_sensitive,
+        },
+        active_partner_ctx,
+    ))
 }
 
 fn parse_pg_stored_receipt_outcome(status_code: u16, stored_json: String) -> StoredReceiptOutcome {

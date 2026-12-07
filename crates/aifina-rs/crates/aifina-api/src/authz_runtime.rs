@@ -114,6 +114,8 @@ pub struct AuthzInner {
     pub ai_delegated_sessions: BTreeSet<String>,
     /// Live `staff_epoch` overrides per `principal_id`.
     pub staff_epochs: BTreeMap<String, u64>,
+    /// Server-verified partner session contexts keyed by `session_id` (for direct `CommandBus` / `SemanticQuery`).
+    pub partner_sessions: BTreeMap<String, crate::partner_runtime::ActivePartnerContext>,
     /// Per-org `SOD-06` `three_way_match_limit` in minor units.
     pub three_way_match_limits: BTreeMap<String, i64>,
     /// Prior step lifecycle state `(org_id, resource_id)` -> `(principal_id, ability_key)`.
@@ -288,6 +290,7 @@ impl Default for AuthzRuntime {
                 executive_grants: BTreeMap::new(),
                 ai_delegated_sessions: BTreeSet::new(),
                 staff_epochs: BTreeMap::new(),
+                partner_sessions: BTreeMap::new(),
                 three_way_match_limits: BTreeMap::new(),
                 lifecycle_steps: BTreeMap::new(),
                 inject_read_audit_insert_failure: false,
@@ -557,6 +560,29 @@ impl AuthzRuntime {
             st.staff_epochs.insert(principal_id.to_string(), epoch);
             Ok(())
         });
+    }
+
+    /// Registers a server-verified [`crate::partner_runtime::ActivePartnerContext`] for `session_id`.
+    pub fn register_partner_session(
+        &self,
+        session_id: &str,
+        ctx: crate::partner_runtime::ActivePartnerContext,
+    ) {
+        let _ = self.with_lock(|st| {
+            st.partner_sessions.insert(session_id.to_owned(), ctx);
+            Ok(())
+        });
+    }
+
+    /// Looks up the server-verified partner context for `session_id`, if any.
+    #[must_use]
+    pub fn lookup_partner_session(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::partner_runtime::ActivePartnerContext> {
+        self.with_lock(|st| Ok(st.partner_sessions.get(session_id).cloned()))
+            .ok()
+            .flatten()
     }
 }
 

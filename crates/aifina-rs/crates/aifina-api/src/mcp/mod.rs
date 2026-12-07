@@ -110,6 +110,50 @@ pub async fn dispatch_stateless_mcp(
         return jcs_problem_response_with_headers(&prob, None, None);
     }
 
+    // Enforce live CP partner & transitive delegator epochs for MCP transport as well (`P2.7 §3.7`).
+    if let Some(ref epoch_repo) = state.partner_epoch_repo {
+        use aifina_partners::staff_epoch_revoker::PartnerEpochRepository as _;
+        if let Err(e) = epoch_repo
+            .validate_cp_delegations_for_actor(ctx.org_id.as_str(), ctx.actor_id.as_str())
+            .await
+        {
+            return jcs_problem_response_with_headers(&e.to_problem_details(), None, None);
+        }
+        if let Some(pctx) = crate::partner_runtime::current_active_partner_ctx()
+            .or_else(|| state.authz.lookup_partner_session(ctx.session_id.as_str()))
+        {
+            match epoch_repo
+                .get_live_epochs(&pctx.partner_firm_id, &pctx.staff_identity_id, &pctx.org_id)
+                .await
+            {
+                Ok(Some(live)) => {
+                    if let Err(e) = live.validate_against(
+                        pctx.staff_epoch,
+                        pctx.assignment_epoch,
+                        pctx.engagement_epoch,
+                        pctx.lane_role,
+                    ) {
+                        return jcs_problem_response_with_headers(
+                            &e.to_problem_details(),
+                            None,
+                            None,
+                        );
+                    }
+                }
+                Ok(None) => {
+                    let prob = ProblemDetails::from_code(
+                        "aifina.auth.partner_staff_revoked",
+                        "no active partner binding for MCP session",
+                    );
+                    return jcs_problem_response_with_headers(&prob, None, None);
+                }
+                Err(e) => {
+                    return jcs_problem_response_with_headers(&e.to_problem_details(), None, None);
+                }
+            }
+        }
+    }
+
     let server_info = Implementation::new("aifina-mcp", env!("CARGO_PKG_VERSION"));
     let capabilities = ServerCapabilities::builder().enable_tools().build();
 

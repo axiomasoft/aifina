@@ -129,6 +129,50 @@ impl ConveyorRole {
             )))
         }
     }
+
+    /// Maps a canonical ability or command key onto a lane-guarded [`ConveyorAction`].
+    #[must_use]
+    pub fn action_for_ability(ability_or_cmd: &str) -> Option<ConveyorAction> {
+        match ability_or_cmd {
+            "bank.statement.read" => Some(ConveyorAction::ReadBankStatements),
+            "bank.draft.create" | "bank.draft.push_unsigned" | "bank.push_payment_order_draft" => {
+                Some(ConveyorAction::PreparePaymentDraft)
+            }
+            "bank.payment.sign_send"
+            | "bank.draft.push_signed"
+            | "bank.batch_sign_payment_orders" => Some(ConveyorAction::SignSendBankPayment),
+            "doc.primary.draft"
+            | "doc.primary.post"
+            | "doc.primary.post_incoming"
+            | "doc.primary.post_outgoing"
+            | "edo.envelope.stage_reply" => Some(ConveyorAction::ImportPrimaryDoc),
+            "payroll.sensitive.read"
+            | "payroll.summary.read"
+            | "payroll.run.calculate"
+            | "payroll.run.post"
+            | "hr.employee.read"
+            | "hr.order.manage" => Some(ConveyorAction::ReadSensitivePayroll),
+            "ledger.month_close.run"
+            | "ledger.period.soft_close"
+            | "ledger.period.hard_seal"
+            | "ledger.period.close" => Some(ConveyorAction::ClosePeriod),
+            "ledger.period.reopen" => Some(ConveyorAction::ReopenClosedPeriod),
+            "tax.declaration.sign_submit"
+            | "tax.calculation.run"
+            | "tax.ens_notification.prepare"
+            | "statutory.submit_report" => Some(ConveyorAction::ReviewTaxPackage),
+            _ => None,
+        }
+    }
+
+    /// Enforces conveyor lane isolation for any mapped ability/command key.
+    pub fn authorize_ability(self, ability_or_cmd: &str) -> Result<(), PartnerError> {
+        if let Some(action) = Self::action_for_ability(ability_or_cmd) {
+            self.authorize_action(action)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// Discrete conveyor actions checked at lane boundaries.
