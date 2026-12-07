@@ -9,6 +9,7 @@
 
 pub mod barcodes;
 pub mod pdfa_compiler;
+pub mod port_adapter;
 pub mod signature_guard;
 pub mod typst_world;
 pub mod xlsx_writer;
@@ -106,6 +107,7 @@ pub use pdfa_compiler::{
     EmbeddedXmlAttachment, PdfaProfile, RenderTypstPdfaRequest, RenderedPdfaArtifact,
     TypstTemplateBundle, compile_pdfa,
 };
+pub use port_adapter::TypstDocumentRenderAdapter;
 pub use signature_guard::{
     BlueEsigStamp, DocKind, RenderSignaturePolicyGuard, StampMode, render_blue_esig_stamp_svg,
 };

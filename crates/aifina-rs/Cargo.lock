@@ -90,8 +90,10 @@ dependencies = [
  "aifina-authz",
  "aifina-ci",
  "aifina-core",
+ "aifina-org",
  "aifina-parser-sandbox",
  "aifina-ports",
+ "aifina-render",
  "aifina-schema-gen",
  "aifina-store-pg",
  "aifina-store-sqlite",
@@ -149,12 +151,15 @@ name = "aifina-ci"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
+ "aifina-org",
  "aifina-schema-gen",
  "aifina-store-pg",
+ "aifina-store-sqlite",
  "hex",
  "jsonschema",
  "proc-macro2",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "serde_json_canonicalizer",
@@ -306,11 +311,24 @@ name = "aifina-org"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
+ "aifina-ports",
+ "aifina-render",
+ "aifina-store-pg",
  "aifina-store-sqlite",
+ "chacha20poly1305",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "hex",
+ "hkdf 0.12.4",
+ "hmac 0.12.1",
+ "jiff 0.2.46",
  "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -347,6 +365,7 @@ name = "aifina-render"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
+ "aifina-ports",
  "blake3",
  "calamine",
  "comemo 0.4.0",
@@ -359,6 +378,7 @@ dependencies = [
  "rxing",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tracing",
  "typst",
@@ -401,6 +421,7 @@ dependencies = [
  "aifina-api",
  "aifina-authz",
  "aifina-core",
+ "aifina-org",
  "aifina-ports",
  "aifina-schema-gen",
  "aifina-store-sqlite",
@@ -434,6 +455,7 @@ name = "aifina-store-sqlite"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
+ "aifina-org",
  "aifina-ports",
  "aifina-schema-gen",
  "android-native-keyring-store",

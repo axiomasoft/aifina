@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 aifina-core = { workspace = true }
+aifina-ports = { workspace = true }
+sha2 = { workspace = true }
 typst = { workspace = true }
 typst-layout = { workspace = true }
 typst-pdf = { workspace = true }

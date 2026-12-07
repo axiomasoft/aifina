@@ -10,6 +10,7 @@ use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
+use aifina_org::pii_vault::PiiLedgerSanitizerMiddleware;
 use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, CustodyBlobRef, CustodyHoldMode,
     CustodyHoldReceipt, CustodyIntegrityVerdict, CustodyPutReceipt, EntitlementMode,
@@ -50,6 +51,7 @@ use crate::middleware::{
 use crate::openapi::{
     HealthResponseDto, ReadinessResponseDto, WsTicketResponseDto, build_canonical_openapi_document,
 };
+use crate::pii_vault_runtime::PiiVaultRuntime;
 use crate::tenancy::{
     PartnerClientGrantRecord, SessionHygieneTracker, SignableTarget, SodGovernanceMode,
     TaxHygieneAdvisorySignal, TaxHygieneArt86Guard, TreasurerSessionObservation,
@@ -203,6 +205,8 @@ pub struct ApiState {
     /// P2.4 server-side authorization runtime (`PersonaRoleRegistry`, `AdaptiveSodEngine`,
     /// `ZeroTtlSnapshotCache`, `McpToolRegistry`, FLS & AuditRead fault injection).
     pub authz: AuthzRuntime,
+    /// P2.5 server-side 152-FZ PII Vault runtime (PG 19 / SQLite STRICT + Typst 0.15.1 PDF/A).
+    pub pii_vault: Arc<PiiVaultRuntime>,
     /// `cmd_receipt` idempotency coordinator (`TX1` + `TX2` CAS).
     pub idempotency: IdempotencyCoordinator,
     /// WebSocket `/ws/v1/intents` ticket & `RingBuffer` hub.
@@ -281,12 +285,14 @@ impl ApiState {
         let clock_fn = make_clock_fn(Arc::clone(&clock_override));
         let raw_bus: Arc<dyn CommandBus> = Arc::new(DefaultInMemoryCommandBus);
         let raw_query: Arc<dyn SemanticQuery> = Arc::new(DefaultInMemorySemanticQuery);
-        let command_bus: Arc<dyn CommandBus> = Arc::new(AuthzCommandBus::new(
+        let authz_bus: Arc<dyn CommandBus> = Arc::new(AuthzCommandBus::new(
             raw_bus,
             authz.clone(),
             None,
             Arc::clone(&clock_fn),
         ));
+        let command_bus: Arc<dyn CommandBus> =
+            Arc::new(PiiLedgerSanitizerMiddleware::new(authz_bus));
         let semantic_query: Arc<dyn SemanticQuery> = Arc::new(AuthzSemanticQuery::new(
             raw_query,
             authz.clone(),
@@ -299,6 +305,7 @@ impl ApiState {
             active_tx_count: AtomicU64::new(0),
             kill_switch: ArcSwap::from_pointee(KillSwitchSnapshot::default()),
             authz,
+            pii_vault: Arc::new(PiiVaultRuntime::new_standalone_sqlite()),
             idempotency: IdempotencyCoordinator::new(),
             ws_hub,
             jti_replay_store: JtiReplayStore::default(),
@@ -734,12 +741,13 @@ impl ApiState {
         ));
         let router_opt = Some(Arc::clone(&placement_router));
         let clock_fn = make_clock_fn(Arc::clone(&state.clock_override_secs));
-        state.command_bus = Arc::new(AuthzCommandBus::new(
+        let authz_bus: Arc<dyn CommandBus> = Arc::new(AuthzCommandBus::new(
             command_bus,
             state.authz.clone(),
             router_opt.clone(),
             Arc::clone(&clock_fn),
         ));
+        state.command_bus = Arc::new(PiiLedgerSanitizerMiddleware::new(authz_bus));
         state.semantic_query = Arc::new(AuthzSemanticQuery::new(
             semantic_query,
             state.authz.clone(),
@@ -763,12 +771,13 @@ impl ApiState {
     ) -> Self {
         let mut state = Self::new(config, shutdown_token);
         let clock_fn = make_clock_fn(Arc::clone(&state.clock_override_secs));
-        state.command_bus = Arc::new(AuthzCommandBus::new(
+        let authz_bus: Arc<dyn CommandBus> = Arc::new(AuthzCommandBus::new(
             command_bus,
             state.authz.clone(),
             None,
             Arc::clone(&clock_fn),
         ));
+        state.command_bus = Arc::new(PiiLedgerSanitizerMiddleware::new(authz_bus));
         state.semantic_query = Arc::new(AuthzSemanticQuery::new(
             semantic_query,
             state.authz.clone(),
@@ -1183,6 +1192,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             post(crate::cas_sync_routes::handle_claim_dr_writer),
         )
         .merge(crate::routes::personas::personas_router())
+        .merge(crate::routes::pii_vault::pii_vault_router())
         .layer(from_fn_with_state(
             Arc::clone(&state),
             nine_barrier_pipeline,

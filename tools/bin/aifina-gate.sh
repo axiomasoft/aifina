@@ -103,6 +103,9 @@ cargo run --manifest-path "$MANIFEST" -p aifina-ci -- ddl-parity --check-idempot
 cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pooler-tx-lint
 cargo run --manifest-path "$MANIFEST" -p aifina-ci -- json-schema-gate
 cargo run --manifest-path "$MANIFEST" -p aifina-ci -- jcs-gate --vectors=440
+if ready P2.5; then
+  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pii-ledger-leak-gate
+fi
 cargo run --manifest-path "$MANIFEST" -p aifina-ctx -- verify-freshness
 
 echo "[3/6] Static Analysis (Rust Edition 2024 + deny policy + Thin Flutter Native + Thin React 19 Web)..."

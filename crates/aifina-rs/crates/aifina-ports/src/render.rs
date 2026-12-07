@@ -19,6 +19,8 @@ pub enum StatutoryFormTemplate {
     Kudir,
     /// Statutory financial statements with PDF417.
     BfoPdf417,
+    /// RKN Order No. 179 (28.10.2022) PII destruction act (`PDF/A-2u`).
+    Rkn179DestructionAct,
     /// Generic tabular report.
     GenericTable,
 }

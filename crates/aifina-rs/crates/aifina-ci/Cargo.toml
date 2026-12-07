@@ -10,8 +10,11 @@ publish.workspace = true
 
 [dependencies]
 aifina-core = { workspace = true }
+aifina-org = { workspace = true }
 aifina-schema-gen = { workspace = true }
 aifina-store-pg = { workspace = true }
+aifina-store-sqlite = { workspace = true }
+rusqlite = { workspace = true }
 hex = { workspace = true }
 jsonschema = { workspace = true }
 proc-macro2 = { workspace = true }

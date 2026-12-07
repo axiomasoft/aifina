@@ -35,6 +35,7 @@ pub mod human_proof;
 pub mod ocr;
 pub mod os_secret_store;
 pub mod render;
+pub mod retention_keyring;
 pub mod tabular;
 pub mod tax_submission;
 pub mod xsd;
@@ -75,6 +76,9 @@ pub use os_secret_store::{OsSecretError, OsSecretStorePort};
 pub use render::{
     DocumentRenderPort, StatutoryFormTemplate, StatutoryPdfArtifact, StatutoryPdfRenderRequest,
     TabularExportSpec,
+};
+pub use retention_keyring::{
+    ExternalRetentionKeyringPort, RetentionKeyringError, SubjectKeySlotRef,
 };
 pub use tabular::{
     ParsedTabularSheet, SandboxQuota, TabularInputFormat, TabularParseLimits, TabularParserPort,

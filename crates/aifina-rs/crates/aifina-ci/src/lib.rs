@@ -8,6 +8,7 @@ pub mod canary_gate;
 pub mod corpus_and_writeset;
 pub mod jcs_gate;
 pub mod json_schema_gate;
+pub mod pii_ledger_leak_gate;
 pub mod pooler_tx_lint;
 pub mod rls_mutation_suite;
 pub mod rules;

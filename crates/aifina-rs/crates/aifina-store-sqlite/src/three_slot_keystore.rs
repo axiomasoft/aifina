@@ -15,12 +15,13 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use aifina_core::canonicalize_jcs_bytes;
+pub use aifina_ports::{ExternalRetentionKeyringPort, RetentionKeyringError, SubjectKeySlotRef};
 use argon2::{Algorithm, Argon2, Params, Version};
 use bip39::{Language, Mnemonic};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -565,77 +566,25 @@ impl ThreeSlotKeystoreFile {
 }
 
 // ============================================================================
-// External Retention Keyring Port (152-FZ Crypto-Shredding Outside DB & Backups)
+// External Retention Keyring Port Adapter (152-FZ Crypto-Shredding Outside DB & Backups)
 // ============================================================================
-
-/// Port managing external PII retention bucket keys stored physically outside the DB directory
-/// and strictly excluded from `.aifina-backup` archives (`ADR-005`, `OPUS-Z7-10`).
-pub trait ExternalRetentionKeyringPort: Send + Sync {
-    /// Creates or retrieves the 256-bit bucket key for `bucket_id`.
-    fn get_or_create_bucket_key(
-        &self,
-        bucket_id: &str,
-    ) -> Result<Zeroizing<[u8; 32]>, KeystoreError>;
-
-    /// Retrieves an existing 256-bit bucket key; fails if shredded or missing.
-    fn get_bucket_key(&self, bucket_id: &str) -> Result<Zeroizing<[u8; 32]>, KeystoreError>;
-
-    /// Permanently destroys `bucket_id`'s key (152-FZ crypto-shredding across live DB and backups).
-    fn shred_bucket(&self, bucket_id: &str) -> Result<(), KeystoreError>;
-
-    /// Encrypts PII bytes under `bucket_id` using `XChaCha20-Poly1305` (24-byte nonce || ct).
-    fn encrypt_pii(&self, bucket_id: &str, plaintext: &[u8]) -> Result<Vec<u8>, KeystoreError> {
-        let key = self.get_or_create_bucket_key(bucket_id)?;
-        let nonce = random_nonce_24()?;
-        let cipher = XChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&key[..]));
-        let aad = format!("aifina.pii.retention:{bucket_id}:v1");
-        let ct = cipher
-            .encrypt(
-                XNonce::from_slice(&nonce),
-                Payload {
-                    msg: plaintext,
-                    aad: aad.as_bytes(),
-                },
-            )
-            .map_err(|_| KeystoreError::AadOrAuthFailed)?;
-        let mut out = Vec::with_capacity(24 + ct.len());
-        out.extend_from_slice(&nonce);
-        out.extend_from_slice(&ct);
-        Ok(out)
-    }
-
-    /// Decrypts PII bytes encrypted under `bucket_id`; fails once [`Self::shred_bucket`] is called.
-    fn decrypt_pii(
-        &self,
-        bucket_id: &str,
-        blob: &[u8],
-    ) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
-        if blob.len() < 24 + 16 {
-            return Err(KeystoreError::CorruptedPayload);
-        }
-        let key = self.get_bucket_key(bucket_id)?;
-        let cipher = XChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&key[..]));
-        let aad = format!("aifina.pii.retention:{bucket_id}:v1");
-        let pt = cipher
-            .decrypt(
-                XNonce::from_slice(&blob[..24]),
-                Payload {
-                    msg: &blob[24..],
-                    aad: aad.as_bytes(),
-                },
-            )
-            .map_err(|_| KeystoreError::AadOrAuthFailed)?;
-        Ok(Zeroizing::new(pt))
-    }
-}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct RetentionKeyringDocument {
     format_version: String,
     buckets: BTreeMap<String, String>,
+    #[serde(default)]
+    subject_slots: BTreeMap<String, String>,
+    #[serde(default)]
+    revoked_slots: BTreeSet<String>,
 }
 
 /// File-backed external retention keyring residing strictly OUTSIDE the database directory.
+///
+/// Implements [`aifina_ports::ExternalRetentionKeyringPort`] with BOTH quarterly bucket keys
+/// (`KEK_org_ret_<YYYYQn>`) AND per-subject-slot custody secrets + permanent revocation list,
+/// ensuring individual subject destruction invalidates historical wrapped DEKs across backups
+/// without affecting any other subject sharing the same quarterly bucket.
 pub struct FileExternalRetentionKeyring {
     keyring_path: PathBuf,
     lock: std::sync::Mutex<()>,
@@ -672,91 +621,260 @@ impl FileExternalRetentionKeyring {
         &self.keyring_path
     }
 
-    fn load_doc(&self) -> Result<RetentionKeyringDocument, KeystoreError> {
+    /// Encrypts PII bytes under `bucket_id` using `XChaCha20-Poly1305` (24-byte nonce || ct).
+    pub fn encrypt_pii(&self, bucket_id: &str, plaintext: &[u8]) -> Result<Vec<u8>, KeystoreError> {
+        let key = self
+            .get_or_create_bucket_key(bucket_id)
+            .map_err(map_keyring_err)?;
+        let nonce = random_nonce_24()?;
+        let cipher = XChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&key[..]));
+        let aad = format!("aifina.pii.retention:{bucket_id}:v1");
+        let ct = cipher
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: plaintext,
+                    aad: aad.as_bytes(),
+                },
+            )
+            .map_err(|_| KeystoreError::AadOrAuthFailed)?;
+        let mut out = Vec::with_capacity(24 + ct.len());
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&ct);
+        Ok(out)
+    }
+
+    /// Decrypts PII bytes encrypted under `bucket_id`; fails once [`Self::shred_bucket`] is called.
+    pub fn decrypt_pii(
+        &self,
+        bucket_id: &str,
+        blob: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
+        if blob.len() < 24 + 16 {
+            return Err(KeystoreError::CorruptedPayload);
+        }
+        let key = self.get_bucket_key(bucket_id).map_err(map_keyring_err)?;
+        let cipher = XChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&key[..]));
+        let aad = format!("aifina.pii.retention:{bucket_id}:v1");
+        let pt = cipher
+            .decrypt(
+                XNonce::from_slice(&blob[..24]),
+                Payload {
+                    msg: &blob[24..],
+                    aad: aad.as_bytes(),
+                },
+            )
+            .map_err(|_| KeystoreError::AadOrAuthFailed)?;
+        Ok(Zeroizing::new(pt))
+    }
+
+    fn load_doc(&self) -> Result<RetentionKeyringDocument, RetentionKeyringError> {
         if !self.keyring_path.exists() {
             return Ok(RetentionKeyringDocument {
                 format_version: "aifina.retention-keyring.v1".to_owned(),
                 buckets: BTreeMap::new(),
+                subject_slots: BTreeMap::new(),
+                revoked_slots: BTreeSet::new(),
             });
         }
-        let bytes = fs::read(&self.keyring_path).map_err(|e| KeystoreError::Io(e.to_string()))?;
-        serde_json::from_slice(&bytes).map_err(|_| KeystoreError::CorruptedPayload)
+        let bytes =
+            fs::read(&self.keyring_path).map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
+        serde_json::from_slice(&bytes).map_err(|_| RetentionKeyringError::CorruptedPayload)
     }
 
-    fn save_doc(&self, doc: &RetentionKeyringDocument) -> Result<(), KeystoreError> {
-        let jcs = canonicalize_jcs_bytes(doc).map_err(|e| KeystoreError::Io(e.to_string()))?;
+    fn save_doc(&self, doc: &RetentionKeyringDocument) -> Result<(), RetentionKeyringError> {
+        let jcs =
+            canonicalize_jcs_bytes(doc).map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
         let tmp = self.keyring_path.with_extension("keyring.tmp");
         {
-            let mut f = File::create(&tmp).map_err(|e| KeystoreError::Io(e.to_string()))?;
+            let mut f = File::create(&tmp).map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 f.set_permissions(fs::Permissions::from_mode(0o600))
-                    .map_err(|e| KeystoreError::Io(e.to_string()))?;
+                    .map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
             }
             f.write_all(&jcs)
-                .map_err(|e| KeystoreError::Io(e.to_string()))?;
-            f.sync_all().map_err(|e| KeystoreError::Io(e.to_string()))?;
+                .map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
+            f.sync_all()
+                .map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
         }
-        fs::rename(&tmp, &self.keyring_path).map_err(|e| KeystoreError::Io(e.to_string()))
+        fs::rename(&tmp, &self.keyring_path).map_err(|e| RetentionKeyringError::Io(e.to_string()))
     }
+}
+
+fn map_keyring_err(err: RetentionKeyringError) -> KeystoreError {
+    match err {
+        RetentionKeyringError::BucketShredded(b) => KeystoreError::RetentionBucketShredded(b),
+        RetentionKeyringError::SubjectSlotRevoked(s) => KeystoreError::RetentionBucketShredded(s),
+        RetentionKeyringError::SubjectSlotMissing(s) => KeystoreError::RetentionBucketShredded(s),
+        RetentionKeyringError::AadOrAuthFailed => KeystoreError::AadOrAuthFailed,
+        RetentionKeyringError::CorruptedPayload => KeystoreError::CorruptedPayload,
+        RetentionKeyringError::KeyringInsideDbDir => KeystoreError::RetentionKeyringInsideDbDir,
+        RetentionKeyringError::RngFailure(s) => KeystoreError::RngFailure(s),
+        RetentionKeyringError::Io(s) => KeystoreError::Io(s),
+    }
+}
+
+fn decode_key_32(hex_key: &str) -> Result<Zeroizing<[u8; 32]>, RetentionKeyringError> {
+    let decoded =
+        Zeroizing::new(hex::decode(hex_key).map_err(|_| RetentionKeyringError::CorruptedPayload)?);
+    if decoded.len() != 32 {
+        return Err(RetentionKeyringError::CorruptedPayload);
+    }
+    let mut key = Zeroizing::new([0u8; 32]);
+    key.copy_from_slice(&decoded);
+    Ok(key)
+}
+
+fn derive_effective_slot_kek(
+    bucket_key: &[u8; 32],
+    slot_secret: &[u8; 32],
+    slot: &SubjectKeySlotRef,
+) -> Result<Zeroizing<[u8; 32]>, RetentionKeyringError> {
+    let mut ikm = Zeroizing::new([0u8; 64]);
+    ikm[..32].copy_from_slice(bucket_key);
+    ikm[32..].copy_from_slice(slot_secret);
+    let canonical = slot.canonical_id();
+    let hk = Hkdf::<Sha256>::new(Some(canonical.as_bytes()), &ikm[..]);
+    let mut okm = Zeroizing::new([0u8; 32]);
+    hk.expand(b"aifina.pii.external_slot_kek.v1", okm.as_mut())
+        .map_err(|_| RetentionKeyringError::CorruptedPayload)?;
+    Ok(okm)
 }
 
 impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
     fn get_or_create_bucket_key(
         &self,
         bucket_id: &str,
-    ) -> Result<Zeroizing<[u8; 32]>, KeystoreError> {
-        let _g = self
-            .lock
-            .lock()
-            .map_err(|_| KeystoreError::Io("retention keyring mutex poisoned".to_owned()))?;
+    ) -> Result<Zeroizing<[u8; 32]>, RetentionKeyringError> {
+        let _g = self.lock.lock().map_err(|_| {
+            RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
+        })?;
         let mut doc = self.load_doc()?;
         if let Some(hex_key) = doc.buckets.get(bucket_id) {
-            let decoded =
-                Zeroizing::new(hex::decode(hex_key).map_err(|_| KeystoreError::CorruptedPayload)?);
-            if decoded.len() != 32 {
-                return Err(KeystoreError::CorruptedPayload);
-            }
-            let mut key = Zeroizing::new([0u8; 32]);
-            key.copy_from_slice(&decoded);
-            return Ok(key);
+            return decode_key_32(hex_key);
         }
         let mut key = Zeroizing::new([0u8; 32]);
-        getrandom::fill(key.as_mut()).map_err(|e| KeystoreError::RngFailure(e.to_string()))?;
+        getrandom::fill(key.as_mut())
+            .map_err(|e| RetentionKeyringError::RngFailure(e.to_string()))?;
         doc.buckets
             .insert(bucket_id.to_owned(), hex::encode(key.as_slice()));
         self.save_doc(&doc)?;
         Ok(key)
     }
 
-    fn get_bucket_key(&self, bucket_id: &str) -> Result<Zeroizing<[u8; 32]>, KeystoreError> {
-        let _g = self
-            .lock
-            .lock()
-            .map_err(|_| KeystoreError::Io("retention keyring mutex poisoned".to_owned()))?;
+    fn get_bucket_key(
+        &self,
+        bucket_id: &str,
+    ) -> Result<Zeroizing<[u8; 32]>, RetentionKeyringError> {
+        let _g = self.lock.lock().map_err(|_| {
+            RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
+        })?;
         let doc = self.load_doc()?;
         let hex_key = doc
             .buckets
             .get(bucket_id)
-            .ok_or_else(|| KeystoreError::RetentionBucketShredded(bucket_id.to_owned()))?;
-        let decoded =
-            Zeroizing::new(hex::decode(hex_key).map_err(|_| KeystoreError::CorruptedPayload)?);
-        if decoded.len() != 32 {
-            return Err(KeystoreError::CorruptedPayload);
-        }
-        let mut key = Zeroizing::new([0u8; 32]);
-        key.copy_from_slice(&decoded);
-        Ok(key)
+            .ok_or_else(|| RetentionKeyringError::BucketShredded(bucket_id.to_owned()))?;
+        decode_key_32(hex_key)
     }
 
-    fn shred_bucket(&self, bucket_id: &str) -> Result<(), KeystoreError> {
-        let _g = self
-            .lock
-            .lock()
-            .map_err(|_| KeystoreError::Io("retention keyring mutex poisoned".to_owned()))?;
+    fn shred_bucket(&self, bucket_id: &str) -> Result<(), RetentionKeyringError> {
+        let _g = self.lock.lock().map_err(|_| {
+            RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
+        })?;
         let mut doc = self.load_doc()?;
         let _ = doc.buckets.remove(bucket_id);
         self.save_doc(&doc)
+    }
+
+    fn get_or_create_subject_slot_key(
+        &self,
+        slot: &SubjectKeySlotRef,
+    ) -> Result<Zeroizing<[u8; 32]>, RetentionKeyringError> {
+        let _g = self.lock.lock().map_err(|_| {
+            RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
+        })?;
+        let mut doc = self.load_doc()?;
+        let canonical = slot.canonical_id();
+        if doc.revoked_slots.contains(&canonical) {
+            return Err(RetentionKeyringError::SubjectSlotRevoked(canonical));
+        }
+        let bucket_key_name = slot.org_bucket_key();
+        let mut dirty = false;
+        let bucket_key = if let Some(hex_key) = doc.buckets.get(&bucket_key_name) {
+            decode_key_32(hex_key)?
+        } else {
+            let mut k = Zeroizing::new([0u8; 32]);
+            getrandom::fill(k.as_mut())
+                .map_err(|e| RetentionKeyringError::RngFailure(e.to_string()))?;
+            doc.buckets
+                .insert(bucket_key_name, hex::encode(k.as_slice()));
+            dirty = true;
+            k
+        };
+        let slot_secret = if let Some(hex_secret) = doc.subject_slots.get(&canonical) {
+            decode_key_32(hex_secret)?
+        } else {
+            let mut s = Zeroizing::new([0u8; 32]);
+            getrandom::fill(s.as_mut())
+                .map_err(|e| RetentionKeyringError::RngFailure(e.to_string()))?;
+            doc.subject_slots
+                .insert(canonical, hex::encode(s.as_slice()));
+            dirty = true;
+            s
+        };
+        if dirty {
+            self.save_doc(&doc)?;
+        }
+        derive_effective_slot_kek(&bucket_key, &slot_secret, slot)
+    }
+
+    fn get_subject_slot_key(
+        &self,
+        slot: &SubjectKeySlotRef,
+    ) -> Result<Zeroizing<[u8; 32]>, RetentionKeyringError> {
+        let _g = self.lock.lock().map_err(|_| {
+            RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
+        })?;
+        let doc = self.load_doc()?;
+        let canonical = slot.canonical_id();
+        if doc.revoked_slots.contains(&canonical) {
+            return Err(RetentionKeyringError::SubjectSlotRevoked(canonical));
+        }
+        let bucket_key_name = slot.org_bucket_key();
+        let bucket_hex = doc
+            .buckets
+            .get(&bucket_key_name)
+            .ok_or(RetentionKeyringError::BucketShredded(bucket_key_name))?;
+        let slot_hex = doc
+            .subject_slots
+            .get(&canonical)
+            .ok_or(RetentionKeyringError::SubjectSlotMissing(canonical))?;
+        let bucket_key = decode_key_32(bucket_hex)?;
+        let slot_secret = decode_key_32(slot_hex)?;
+        derive_effective_slot_kek(&bucket_key, &slot_secret, slot)
+    }
+
+    fn revoke_subject_slot(&self, slot: &SubjectKeySlotRef) -> Result<(), RetentionKeyringError> {
+        let _g = self.lock.lock().map_err(|_| {
+            RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
+        })?;
+        let mut doc = self.load_doc()?;
+        let canonical = slot.canonical_id();
+        let _ = doc.subject_slots.remove(&canonical);
+        doc.revoked_slots.insert(canonical);
+        self.save_doc(&doc)
+    }
+
+    fn is_subject_slot_revoked(
+        &self,
+        slot: &SubjectKeySlotRef,
+    ) -> Result<bool, RetentionKeyringError> {
+        let _g = self.lock.lock().map_err(|_| {
+            RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
+        })?;
+        let doc = self.load_doc()?;
+        Ok(doc.revoked_slots.contains(&slot.canonical_id()))
     }
 }

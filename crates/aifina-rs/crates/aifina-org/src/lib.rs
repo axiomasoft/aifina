@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod pii_vault;
 pub mod tenancy_hierarchy;
 
 pub use tenancy_hierarchy::{
@@ -21,6 +22,15 @@ pub const PG19_HIERARCHY_DDL: &str =
 /// `ext_identity_link`, and `ext_identity_alias`.
 pub const SQLITE_STRICT_HIERARCHY_DDL: &str =
     include_str!("../sql/0001_core_org_direction_and_identity_link_sqlite.sql");
+
+/// PostgreSQL 19.0 Dual-DB parity DDL for the 6-table 152-FZ PII Vault, `pii_vault_org_kek`,
+/// `pii_destruction_act` invoker view, legal-hold/completeness triggers, and paired `FORCE RLS`.
+pub const PG19_PII_VAULT_DDL: &str = include_str!("../sql/0003_pii_vault_152fz_and_rkn179_act.sql");
+
+/// SQLite 3.54+ `STRICT` Dual-DB parity DDL for the 6-table 152-FZ PII Vault, `pii_vault_org_kek`,
+/// `pii_destruction_act` view, and parity legal-hold/WORM triggers.
+pub const SQLITE_STRICT_PII_VAULT_DDL: &str =
+    include_str!("../sql/0003_pii_vault_152fz_and_rkn179_act_sqlite.sql");
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-org";

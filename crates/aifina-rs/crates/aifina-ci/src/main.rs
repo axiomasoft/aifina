@@ -23,6 +23,7 @@ use aifina_ci::corpus_and_writeset::{
 };
 use aifina_ci::jcs_gate::run_jcs_gate;
 use aifina_ci::json_schema_gate::run_json_schema_gate;
+use aifina_ci::pii_ledger_leak_gate::run_pii_ledger_leak_gate;
 use aifina_ci::pooler_tx_lint::run_pooler_tx_lint;
 use aifina_ci::rls_mutation_suite::{
     RlsMutationSuiteConfig, parse_mutations_spec, run_rls_mutation_suite,
@@ -230,6 +231,17 @@ fn run_cli() -> Result<(), CiError> {
         "ddl-parity" => {
             let count = run_ddl_parity_check(&repo_root)?;
             println!("aifina-ci ddl-parity: PASS ({count} reference migrations verified)");
+            Ok(())
+        }
+        "pii-ledger-leak-gate" => {
+            let report = run_pii_ledger_leak_gate(&repo_root)?;
+            println!(
+                "aifina-ci pii-ledger-leak-gate: PASS ({} SQL files, {} seeded rows, {} negative canaries caught, ledger/audit sha256={})",
+                report.sql_files_scanned,
+                report.seeded_rows_scanned,
+                report.negative_canary_hits_caught,
+                report.ledger_and_audit_sha256_hex
+            );
             Ok(())
         }
         "deny-check" => {

@@ -23,6 +23,7 @@ pub mod local_authority_anchor;
 pub mod local_vault_cas_adapter;
 pub mod migration_cdc;
 pub mod os_secret_store;
+pub mod pii_vault_sqlite;
 pub mod standalone_db_opener;
 pub mod storage_safety_gate;
 pub mod three_slot_keystore;
