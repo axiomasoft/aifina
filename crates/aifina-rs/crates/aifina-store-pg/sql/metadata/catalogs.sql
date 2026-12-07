@@ -4,9 +4,9 @@ ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;
 ALTER TABLE party_party ADD CONSTRAINT chk_party_person_privacy CHECK (kind <> 'person' OR (name = 'Физлицо #' || id AND pii_subject_id IS NOT NULL AND name_sort_key=lower(name)));
 CREATE INDEX IF NOT EXISTS custom_data_search_idx ON cst_record USING GIN(data_json jsonb_path_ops);
 DROP POLICY IF EXISTS custom_record_sandbox ON cst_record;
-CREATE POLICY custom_record_sandbox ON cst_record AS RESTRICTIVE FOR ALL USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+CREATE POLICY custom_record_sandbox ON cst_record AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
 DROP POLICY IF EXISTS custom_link_sandbox ON cst_module_link;
-CREATE POLICY custom_link_sandbox ON cst_module_link AS RESTRICTIVE FOR ALL USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+CREATE POLICY custom_link_sandbox ON cst_module_link AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
 INSERT INTO party_identifier_scheme(id,created_at,scheme_key,validation) VALUES
 ('sch_00000000000000000000000001',0,'ru.inn','{}'),
 ('sch_00000000000000000000000002',0,'ru.kpp','{}'),

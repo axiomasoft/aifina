@@ -286,6 +286,7 @@ BEGIN
           AND c.relkind IN ('r', 'p')
           AND a.attname = 'org_id'
           AND NOT a.attisdropped
+          AND pg_has_role(current_user, c.relowner, 'USAGE')
           AND c.relname NOT IN (
               'sys_org_local_epoch',
               'sys_migration_cdc_log',

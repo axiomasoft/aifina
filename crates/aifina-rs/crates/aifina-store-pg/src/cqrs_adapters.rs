@@ -817,8 +817,12 @@ impl SemanticQuery for PgSemanticQuery {
                 .resolve(ctx.org_id.as_str())
                 .await
                 .map_err(|e| e.to_problem_details())?;
+            let filters_json =
+                aifina_core::canonicalize_jcs_string(&query.filters).map_err(|e| {
+                    ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+                })?;
             let metadata_query =
-                aifina_ledger::adapters::queries::query(&query.view_key, &query.filters)?;
+                aifina_ledger::adapters::queries::query(&query.view_key, &filters_json)?;
             if let Some((db_path, dek)) = self.router.sqlite_pod_for(&route.pod_id) {
                 if let Some(selector) = metadata_query {
                     let ctx = ctx.clone();

@@ -5,7 +5,7 @@ use sqlx::{AssertSqlSafe, PgPool};
 /// Apply exactly once under a transaction-scoped migration lock.
 pub async fn apply_metadata_migration(pool: &PgPool) -> Result<(), PgStoreError> {
     let mut tx = pool.begin().await.map_err(backend)?;
-    sqlx::query(include_str!("../../../sql/metadata/lock_migration.sql"))
+    sqlx::raw_sql(include_str!("../../../sql/metadata/lock_migration.sql"))
         .execute(&mut *tx)
         .await
         .map_err(backend)?;
@@ -92,6 +92,10 @@ pub async fn apply_metadata_migration(pool: &PgPool) -> Result<(), PgStoreError>
                 )));
             }
         }
+        sqlx::raw_sql(include_str!("../../../sql/metadata/restore_legacy_rls.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(backend)?;
     }
     sqlx::raw_sql(AssertSqlSafe(
         aifina_schema_gen::METADATA_PG_GUARDS.to_owned(),

@@ -124,24 +124,58 @@ pub(crate) async fn exercise(
         );
     }
     let base = id("cal")?;
-    let accrual = |id: &PrefixedUlid, prior: Option<&PrefixedUlid>| json!({"id":id,"displacesEntryId":prior,"registrationPeriod":"2026-03-01","actionStart":"2026-03-01","actionEnd":"2026-03-02","baseStart":"2026-02-01","baseEnd":"2026-02-28","effectiveDaysMilli":2000,"amount":{"minor":"10","currency":"USD"}});
+    let accrual =
+        |id: &PrefixedUlid, prior: Option<&PrefixedUlid>, period: &str, days: i64, amount: &str| {
+            json!({
+                "id": id,
+                "displacesEntryId": prior,
+                "registrationPeriod": period,
+                "actionStart": "2026-03-01",
+                "actionEnd": "2026-03-02",
+                "baseStart": "2026-02-01",
+                "baseEnd": "2026-02-28",
+                "effectiveDaysMilli": days,
+                "amount": {"minor": amount, "currency": "USD"}
+            })
+        };
+    let closed_err = dispatch(Call::new(
+        "calc.accrual.record",
+        "accrual-closed-period",
+        accrual(&id("cal")?, None, "2026-02-01", 2000, "10"),
+    ))
+    .await
+    .err()
+    .ok_or("accrual into closed/past registration_period must fail")?;
+    assert!(
+        closed_err.contains("period_locked"),
+        "expected period_locked rejection for past period, got: {closed_err}"
+    );
+    assert!(
+        dispatch(Call::new(
+            "calc.accrual.record",
+            "accrual-negative-primary-days",
+            accrual(&id("cal")?, None, "2026-03-01", -1000, "-10")
+        ))
+        .await
+        .is_err()
+    );
     dispatch(Call::new(
         "calc.accrual.record",
         "accrual",
-        accrual(&base, None),
+        accrual(&base, None, "2026-03-01", 2000, "10"),
     ))
     .await?;
     dispatch(Call::new(
         "calc.accrual.record",
         "displace",
-        accrual(&id("cal")?, Some(&base)),
+        accrual(&id("cal")?, Some(&base), "2026-03-01", -2000, "-10"),
     ))
     .await?;
     assert!(
         dispatch(Call::new(
             "calc.accrual.record",
             "duplicate-displacement",
-            accrual(&id("cal")?, Some(&base))
+            accrual(&id("cal")?, Some(&base), "2026-03-01", -2000, "-10")
         ))
         .await
         .is_err()

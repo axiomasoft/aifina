@@ -17,8 +17,9 @@ pub struct NewDirection {
     pub name: String,
     /// Optional branch code.
     pub kpp: Option<String>,
-    /// Optional municipal code.
-    pub oktmo: Option<String>,
+    /// Optional municipality/territory code.
+    #[serde(alias = "oktmo")]
+    pub territory_code: Option<String>,
 }
 
 /// Profit-and-loss or cash-flow classification.

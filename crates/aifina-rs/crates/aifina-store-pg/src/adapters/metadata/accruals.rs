@@ -1,6 +1,9 @@
 use super::{Repository, db, invalid};
 use aifina_core::{PrefixedUlid, ProblemDetails};
-use aifina_ledger::domain::information::{Accrual, InformationVersion};
+use aifina_ledger::{
+    domain::information::{Accrual, InformationVersion},
+    ports::DocumentRepository,
+};
 use aifina_ports::ports::temporal::TemporalRepository;
 use serde_json::Value;
 impl Repository<'_> {
@@ -22,6 +25,7 @@ impl Repository<'_> {
             }
             "info.version.supersede" => {
                 let v: InformationVersion = serde_json::from_value(v.clone()).map_err(invalid)?;
+                let fact: Value = serde_json::from_str(v.value.as_jcs()).map_err(invalid)?;
                 self.append_version(
                     self.ctx,
                     &v.resource_id,
@@ -29,12 +33,14 @@ impl Repository<'_> {
                     v.previous.as_ref(),
                     v.valid,
                     self.now,
-                    &v.value,
+                    &fact,
                 )
                 .await?;
             }
             "calc.accrual.record" => {
                 let a: Accrual = serde_json::from_value(v.clone()).map_err(invalid)?;
+                a.validate()?;
+                self.check_period(a.registration_period).await?;
                 sqlx::query(include_str!(
                     "../../../sql/queries/metadata/insert_accrual.sql"
                 ))

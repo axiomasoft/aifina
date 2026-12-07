@@ -334,9 +334,9 @@ impl PgPartnerCluster {
         sqlx::query(
             "INSERT INTO public.doc_document \
              (id, org_id, created_at, doc_type, doc_number, doc_date, economic_date, status, \
-              currency, total_minor, total_tax_minor, origin, ext) \
+              currency, total_minor, total_tax_minor, origin, ext, posted_at, posted_by) \
              VALUES ($1, $2, 1000, 'UPD', 'UPD-0001', 1000, '2026-11-01', 'POSTED', \
-                     'RUB', 120000, 20000, 'MANUAL', '{}')",
+                     'RUB', 120000, 20000, 'MANUAL', '{}', 1000, 'usr_01J00000000000000000000001')",
         )
         .bind(doc_id)
         .bind(org_id)

@@ -1,13 +1,20 @@
 //! Organization directory command registration.
 use crate::{application::CatalogService, ports::CatalogRepository};
-use aifina_core::{ProblemDetails, TenantCtx};
-use serde_json::Value;
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchiveDirection {
+    id: PrefixedUlid,
+}
+
 /// Run an organization command inside an already admitted transaction.
 pub async fn dispatch<R: CatalogRepository>(
     r: &mut R,
     ctx: &TenantCtx,
     key: &str,
-    v: &Value,
+    payload_json: &str,
     now: i64,
 ) -> Result<bool, ProblemDetails> {
     let invalid = |e: serde_json::Error| {
@@ -16,14 +23,14 @@ pub async fn dispatch<R: CatalogRepository>(
     match key {
         "org.article.create" => {
             CatalogService(r)
-                .article(serde_json::from_value(v.clone()).map_err(invalid)?)
+                .article(serde_json::from_str(payload_json).map_err(invalid)?)
                 .await?
         }
         "org.identity.register" => {
             crate::application::identity::ExtIdentityLinkService(r)
                 .register(
                     ctx,
-                    serde_json::from_value(v.clone()).map_err(invalid)?,
+                    serde_json::from_str(payload_json).map_err(invalid)?,
                     now,
                 )
                 .await?
@@ -32,7 +39,7 @@ pub async fn dispatch<R: CatalogRepository>(
             crate::application::identity::ExtIdentityLinkService(r)
                 .alias(
                     ctx,
-                    serde_json::from_value(v.clone()).map_err(invalid)?,
+                    serde_json::from_str(payload_json).map_err(invalid)?,
                     now,
                 )
                 .await?
@@ -41,14 +48,14 @@ pub async fn dispatch<R: CatalogRepository>(
             CatalogService(r)
                 .create(
                     ctx,
-                    serde_json::from_value(v.clone()).map_err(invalid)?,
+                    serde_json::from_str(payload_json).map_err(invalid)?,
                     now,
                 )
                 .await?
         }
         "org.direction.archive" => {
-            r.archive_direction(&serde_json::from_value(v["id"].clone()).map_err(invalid)?)
-                .await?
+            let cmd: ArchiveDirection = serde_json::from_str(payload_json).map_err(invalid)?;
+            r.archive_direction(&cmd.id).await?
         }
         _ => return Ok(false),
     }

@@ -303,9 +303,9 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
     sqlx::query(
         "INSERT INTO public.ref_article \
          (id, org_id, created_at, name, name_sort_key, is_active, parent_path, is_sensitive, article_kind, nu_deductible_mode) VALUES \
-         ('art_01J00000000000000000000011', $1, 1000, 'Alpha Plain', 'alpha plain', TRUE, '/', FALSE, 'PNL_EXP', 'FULL'), \
-         ('art_01J00000000000000000000012', $1, 1000, 'Alpha Secret', 'alpha secret', TRUE, '/', TRUE,  'PNL_EXP', 'FULL'), \
-         ('art_01J00000000000000000000013', $2, 1000, 'Beta Plain',  'beta plain',  TRUE, '/', FALSE, 'PNL_EXP', 'FULL')",
+         ('art_01J00000000000000000000011', $1, 1000, 'Alpha Plain', 'alpha plain', TRUE, '/', FALSE, 'PNL_EXP', 'DEDUCTIBLE_100'), \
+         ('art_01J00000000000000000000012', $1, 1000, 'Alpha Secret', 'alpha secret', TRUE, '/', TRUE,  'PNL_EXP', 'DEDUCTIBLE_100'), \
+         ('art_01J00000000000000000000013', $2, 1000, 'Beta Plain',  'beta plain',  TRUE, '/', FALSE, 'PNL_EXP', 'DEDUCTIBLE_100')",
     )
     .bind(org_alpha.as_str())
     .bind(org_beta.as_str())
@@ -702,7 +702,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
                     let res = sqlx::query(
                         "INSERT INTO public.ref_article \
                          (id, org_id, created_at, name, name_sort_key, is_active, parent_path, is_sensitive, article_kind, nu_deductible_mode) \
-                         VALUES ($1, $2, 1000, 'EvilCrossOrg', 'evilcrossorg', TRUE, '/', FALSE, 'PNL_EXP', 'FULL')",
+                         VALUES ($1, $2, 1000, 'EvilCrossOrg', 'evilcrossorg', TRUE, '/', FALSE, 'PNL_EXP', 'DEDUCTIBLE_100')",
                     )
                     .bind(&art_id)
                     .bind(&org_b_str)
@@ -1446,6 +1446,13 @@ async fn worm_roles_42501_vs_owner_55000_and_t12_fin_entry_seal_dual_db_parity()
     );
 
     // 4f. Regression (Major 5): SQLite `doc_line.qty_scaled11` rejects non-numeric strings, floats, overflow, and embedded NUL-byte suffixes
+    conn.execute(
+        "INSERT INTO doc_header \
+         (id, org_id, created_at, doc_type, draft_revision, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext) \
+         VALUES ('doc_01J00000000000000000000001', ?1, 1000, 'INVOICE', 0, 1000, '2026-06-01', 'DRAFT', 'RUB', 0, 0, 'API', '{}')",
+        rusqlite::params![org_id],
+    )
+    .map_err(|e| format!("seed draft doc_header for qty_scaled11 test: {e}"))?;
     for bad_qty in [
         "invalid",
         "",

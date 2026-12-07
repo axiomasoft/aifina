@@ -41,7 +41,7 @@ impl<R: CatalogRepository> CatalogService<'_, R> {
             name_sort_key: d.name.to_lowercase(),
             name: d.name,
             tax_sub_code: d.kpp,
-            territory_code: d.oktmo,
+            territory_code: d.territory_code,
             is_active: true,
             created_at_utc_ms: now,
         };

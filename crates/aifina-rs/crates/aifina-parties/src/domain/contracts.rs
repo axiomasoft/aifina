@@ -78,6 +78,14 @@ impl Contract {
         Ok(())
     }
 }
+/// Configured identifier scheme policy injected by the host or jurisdiction pack.
+#[derive(Debug, Clone, Copy)]
+pub struct IdentifierSchemeConfig<'a> {
+    /// Allowed registered scheme keys.
+    pub allowed_schemes: &'a [&'a str],
+    /// Scheme keys whose values must always be opaque vault subject references (`sub_...`).
+    pub vault_only_schemes: &'a [&'a str],
+}
 /// Reference to an identifier issued under a registered scheme.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -96,25 +104,19 @@ pub struct Identifier {
     pub valid_to: Option<i64>,
 }
 impl Identifier {
-    /// Personal identifier values live in the vault.
-    pub fn validate(&self, person: bool) -> Result<(), ProblemDetails> {
+    /// Personal and vault-only identifier values live in the vault.
+    pub fn validate(
+        &self,
+        person: bool,
+        schemes: &IdentifierSchemeConfig<'_>,
+    ) -> Result<(), ProblemDetails> {
         if self.value.is_empty()
             || self.valid_to.is_some_and(|end| end <= self.valid_from)
-            || !matches!(
-                self.scheme.as_str(),
-                "ru.inn"
-                    | "ru.kpp"
-                    | "ru.ogrn"
-                    | "ru.ogrnip"
-                    | "ru.snils"
-                    | "ru.okpo"
-                    | "1c.guid"
-                    | "edo.participant_id"
-            )
+            || !schemes.allowed_schemes.contains(&self.scheme.as_str())
         {
             return Err(invalid("invalid identifier scheme or interval"));
         }
-        if (person || self.scheme == "ru.snils")
+        if (person || schemes.vault_only_schemes.contains(&self.scheme.as_str()))
             && PrefixedUlid::parse_with_prefix("sub", &self.value).is_err()
         {
             return Err(invalid("INV-PII-ZERO-LEDGER"));

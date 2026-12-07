@@ -14,8 +14,23 @@ mod reads;
 mod registers;
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ledger::application::DocumentConfig;
+use aifina_parties::domain::contracts::IdentifierSchemeConfig;
 pub use reads::query_metadata;
 use serde_json::Value;
+
+const PARTY_IDENTIFIER_SCHEMES: IdentifierSchemeConfig<'static> = IdentifierSchemeConfig {
+    allowed_schemes: &[
+        "ru.inn",
+        "ru.kpp",
+        "ru.ogrn",
+        "ru.ogrnip",
+        "ru.snils",
+        "ru.okpo",
+        "1c.guid",
+        "edo.participant_id",
+    ],
+    vault_only_schemes: &["ru.snils"],
+};
 pub(super) struct Repository<'a> {
     pub(super) conn: &'a mut sqlx::PgConnection,
     pub(super) ctx: &'a TenantCtx,
@@ -61,8 +76,18 @@ pub async fn dispatch(
     };
     let node = "MAIN".to_string();
     let config = DocumentConfig::new(9000, &node)?;
-    if aifina_ledger::adapters::dispatch(&mut repo, &config, key, v, idempotency).await?
-        || aifina_parties::adapters::dispatch(&mut repo, ctx, key, v, now).await?
+    let payload_json = aifina_core::canonicalize_jcs_string(v).map_err(invalid)?;
+    if aifina_ledger::adapters::dispatch(&mut repo, &config, key, &payload_json, idempotency)
+        .await?
+        || aifina_parties::adapters::dispatch(
+            &mut repo,
+            ctx,
+            &PARTY_IDENTIFIER_SCHEMES,
+            key,
+            &payload_json,
+            now,
+        )
+        .await?
         || aifina_studio::adapters::dispatch(
             &mut repo,
             aifina_studio::application::StudioConfig {
@@ -72,7 +97,7 @@ pub async fn dispatch(
             v,
         )
         .await?
-        || aifina_org::adapters::dispatch(&mut repo, ctx, key, v, now).await?
+        || aifina_org::adapters::dispatch(&mut repo, ctx, key, &payload_json, now).await?
     {
         return Ok(());
     }

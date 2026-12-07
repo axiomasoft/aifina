@@ -3,7 +3,7 @@ use crate::document_scenario::Call;
 use aifina_core::{DocumentId, PrefixedUlid};
 use serde_json::{Value, json};
 
-/// Prepare one document without invoking the allocator.
+/// Build one draft document without invoking the allocator.
 pub async fn prepare(
     dispatch: &mut impl AsyncFnMut(Call) -> Result<(String, bool), String>,
     direction: &PrefixedUlid,

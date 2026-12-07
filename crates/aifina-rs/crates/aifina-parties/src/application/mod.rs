@@ -38,8 +38,9 @@ impl<R: PartyRepository> PartyService<'_, R> {
     pub async fn identifier(
         &mut self,
         i: crate::domain::contracts::Identifier,
+        schemes: &crate::domain::contracts::IdentifierSchemeConfig<'_>,
     ) -> Result<(), ProblemDetails> {
-        i.validate(self.0.active_kind(&i.party_id).await? == "person")?;
+        i.validate(self.0.active_kind(&i.party_id).await? == "person", schemes)?;
         self.0.persist_identifier(&i).await
     }
     /// Validate public identity before persistence.

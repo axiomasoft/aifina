@@ -1,0 +1,3 @@
+ALTER TABLE public.doc_line FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.doc_header FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.doc_number_sequence FORCE ROW LEVEL SECURITY;

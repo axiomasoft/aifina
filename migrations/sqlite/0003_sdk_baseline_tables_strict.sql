@@ -1792,7 +1792,7 @@ CREATE TABLE IF NOT EXISTS calc_accrual_entry (
     base_start TEXT NOT NULL COLLATE BINARY CHECK (length(base_start) = 10 AND date(base_start, '+0 days') IS base_start),
     base_end TEXT NOT NULL COLLATE BINARY CHECK (length(base_end) = 10 AND date(base_end, '+0 days') IS base_end AND base_end >= base_start),
     displaces_entry_id TEXT COLLATE BINARY CHECK ((displaces_entry_id IS NULL OR (length(displaces_entry_id) BETWEEN 30 AND 31))),
-    effective_days_milli INTEGER NOT NULL CHECK (effective_days_milli >= 0),
+    effective_days_milli INTEGER NOT NULL CHECK ((displaces_entry_id IS NOT NULL OR effective_days_milli >= 0)),
     amount_minor INTEGER NOT NULL,
     currency TEXT NOT NULL COLLATE BINARY,
     PRIMARY KEY (org_id, id),

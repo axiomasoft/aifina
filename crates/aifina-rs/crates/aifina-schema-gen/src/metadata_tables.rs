@@ -229,7 +229,8 @@ pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
             col("base_start", Date),
             col("base_end", Date).with_check("base_end >= base_start"),
             opt("displaces_entry_id", Id),
-            col("effective_days_milli", Int).with_check("effective_days_milli >= 0"),
+            col("effective_days_milli", Int)
+                .with_check("(displaces_entry_id IS NOT NULL OR effective_days_milli >= 0)"),
             col("amount_minor", Minor),
             col("currency", Text),
         ],

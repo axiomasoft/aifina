@@ -2333,7 +2333,7 @@ CREATE TABLE IF NOT EXISTS public.calc_accrual_entry (
     base_start TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(base_start)),
     base_end TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(base_end) AND base_end >= base_start),
     displaces_entry_id TEXT COLLATE "C" CHECK ((displaces_entry_id IS NULL OR (displaces_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
-    effective_days_milli BIGINT NOT NULL CHECK (effective_days_milli >= 0),
+    effective_days_milli BIGINT NOT NULL CHECK ((displaces_entry_id IS NOT NULL OR effective_days_milli >= 0)),
     amount_minor BIGINT NOT NULL,
     currency TEXT COLLATE "C" NOT NULL,
     PRIMARY KEY (org_id, id),
@@ -2354,9 +2354,9 @@ ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;
 ALTER TABLE party_party ADD CONSTRAINT chk_party_person_privacy CHECK (kind <> 'person' OR (name = 'Физлицо #' || id AND pii_subject_id IS NOT NULL AND name_sort_key=lower(name)));
 CREATE INDEX IF NOT EXISTS custom_data_search_idx ON cst_record USING GIN(data_json jsonb_path_ops);
 DROP POLICY IF EXISTS custom_record_sandbox ON cst_record;
-CREATE POLICY custom_record_sandbox ON cst_record AS RESTRICTIVE FOR ALL USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+CREATE POLICY custom_record_sandbox ON cst_record AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
 DROP POLICY IF EXISTS custom_link_sandbox ON cst_module_link;
-CREATE POLICY custom_link_sandbox ON cst_module_link AS RESTRICTIVE FOR ALL USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+CREATE POLICY custom_link_sandbox ON cst_module_link AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
 INSERT INTO party_identifier_scheme(id,created_at,scheme_key,validation) VALUES
 ('sch_00000000000000000000000001',0,'ru.inn','{}'),
 ('sch_00000000000000000000000002',0,'ru.kpp','{}'),
@@ -2384,6 +2384,7 @@ BEGIN
     RETURN NEW;
 END $$;
 CREATE OR REPLACE TRIGGER guard_posted_header BEFORE UPDATE OR DELETE ON doc_header FOR EACH ROW EXECUTE FUNCTION axioma.guard_posted_header();
+ALTER FUNCTION axioma.guard_posted_header() OWNER TO aifina_owner;
 CREATE OR REPLACE FUNCTION axioma.guard_document_line() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP <> 'INSERT' THEN
@@ -2398,6 +2399,7 @@ BEGIN
     RETURN OLD;
 END $$;
 CREATE OR REPLACE TRIGGER guard_document_line BEFORE INSERT OR UPDATE OR DELETE ON doc_line FOR EACH ROW EXECUTE FUNCTION axioma.guard_document_line();
+ALTER FUNCTION axioma.guard_document_line() OWNER TO aifina_owner;
 ALTER TABLE doc_header ALTER COLUMN draft_revision SET DEFAULT 0;
 
 DROP POLICY IF EXISTS doc_line_header_scope ON doc_line;
@@ -2406,5 +2408,7 @@ USING (EXISTS(SELECT 1 FROM doc_header d WHERE d.org_id=doc_line.org_id AND d.id
 WITH CHECK (EXISTS(SELECT 1 FROM doc_header d WHERE d.org_id=doc_line.org_id AND d.id=doc_line.document_id));
 CREATE OR REPLACE VIEW doc_document WITH (security_invoker = true) AS
 SELECT id,org_id,created_at,doc_type,number AS doc_number,doc_date,economic_date,party_id,contract_id,direction_id,status,currency,total_minor,total_tax_minor,tax_calculation_id,origin,ext,posted_at,posted_by FROM doc_header;
+ALTER VIEW public.doc_document OWNER TO aifina_owner;
 GRANT SELECT, INSERT, UPDATE, DELETE ON doc_document TO axioma_app;
+GRANT SELECT ON doc_document TO axioma_ledger_guard;
 COMMIT;

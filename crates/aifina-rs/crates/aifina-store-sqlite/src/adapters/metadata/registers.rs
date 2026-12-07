@@ -48,11 +48,19 @@ impl Repository<'_> {
         year: i16,
         node: &str,
     ) -> Result<String, ProblemDetails> {
+        let series = serde_json::to_string(&(self.ctx.org_id.as_str(), kind, year, node))
+            .map_err(invalid)?;
         let (number, width, prefix) = self
             .conn
             .query_row(
                 include_str!("../../../sql/queries/metadata/allocate_number.sql"),
-                rusqlite::params![self.ctx.org_id.as_str(), kind, i64::from(year), node],
+                rusqlite::params![
+                    self.ctx.org_id.as_str(),
+                    kind,
+                    i64::from(year),
+                    node,
+                    &series
+                ],
                 |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
@@ -62,8 +70,6 @@ impl Repository<'_> {
                 },
             )
             .map_err(db)?;
-        let series = serde_json::to_string(&(self.ctx.org_id.as_str(), kind, year, node))
-            .map_err(invalid)?;
         if self
             .conn
             .execute(

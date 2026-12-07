@@ -129,7 +129,10 @@ pub(super) async fn exercise(pg: &TestPg19, c: &TenantCtx) -> Result<(), String>
     .map_err(|e| e.to_string())?;
     assert_eq!(value["data"]["status"], "DRAFT");
     payload["currency"] = json!("EUR");
-    assert_eq!(draft(&app, &payload).await?.0, StatusCode::CONFLICT);
+    assert_eq!(
+        draft(&app, &payload).await?.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     drop(app);
     pool.close().await;
     Ok(())

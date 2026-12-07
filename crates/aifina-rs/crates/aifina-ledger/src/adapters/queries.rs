@@ -5,7 +5,43 @@ use aifina_core::{
     domain::temporal::TemporalSlice,
 };
 use serde::Deserialize;
-use serde_json::Value;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectionTreeFilters {
+    id: PrefixedUlid,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocumentFilters {
+    doc_id: DocumentId,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PartyFilters {
+    party_id: PartyId,
+    slice: TemporalSlice,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InformationFilters {
+    resource_id: PrefixedUlid,
+    slice: TemporalSlice,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BalanceFilters {
+    resource: Resource,
+    date: BusinessDate,
+    direction_id: PrefixedUlid,
+    currency: CurrencyCode,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CustomFilters {
+    id: CustomRecordId,
+}
+
 /// Read explicitly registered with the metadata store.
 #[derive(Clone)]
 pub enum MetadataQuery {
@@ -23,28 +59,37 @@ pub enum MetadataQuery {
     Custom(CustomRecordId),
 }
 /// Decode supported views, preserving legacy dispatch for other keys.
-pub fn query(key: &str, filters: &Value) -> Result<Option<MetadataQuery>, ProblemDetails> {
-    fn field<T: for<'de> Deserialize<'de>>(v: &Value, key: &str) -> Result<T, ProblemDetails> {
-        serde_json::from_value(v[key].clone()).map_err(|e| {
+pub fn query(key: &str, filters_json: &str) -> Result<Option<MetadataQuery>, ProblemDetails> {
+    fn parse<T: for<'de> Deserialize<'de>>(raw: &str, key: &str) -> Result<T, ProblemDetails> {
+        serde_json::from_str(raw).map_err(|e| {
             ProblemDetails::from_code("aifina.validation.invalid_payload", format!("{key}: {e}"))
         })
     }
     Ok(Some(match key {
-        "org.direction.tree" => MetadataQuery::DirectionTree(field(filters, "id")?),
-        "doc.header" => MetadataQuery::Document(field(filters, "docId")?),
+        "org.direction.tree" => {
+            let f: DirectionTreeFilters = parse(filters_json, key)?;
+            MetadataQuery::DirectionTree(f.id)
+        }
+        "doc.header" => {
+            let f: DocumentFilters = parse(filters_json, key)?;
+            MetadataQuery::Document(f.doc_id)
+        }
         "party.version.as_of" => {
-            MetadataQuery::Party(field(filters, "partyId")?, field(filters, "slice")?)
+            let f: PartyFilters = parse(filters_json, key)?;
+            MetadataQuery::Party(f.party_id, f.slice)
         }
         "info.as_of" => {
-            MetadataQuery::Information(field(filters, "resourceId")?, field(filters, "slice")?)
+            let f: InformationFilters = parse(filters_json, key)?;
+            MetadataQuery::Information(f.resource_id, f.slice)
         }
-        "accum.balance_as_of" => MetadataQuery::Balance(
-            field(filters, "resource")?,
-            field(filters, "date")?,
-            field(filters, "directionId")?,
-            field(filters, "currency")?,
-        ),
-        "studio.record" => MetadataQuery::Custom(field(filters, "id")?),
+        "accum.balance_as_of" => {
+            let f: BalanceFilters = parse(filters_json, key)?;
+            MetadataQuery::Balance(f.resource, f.date, f.direction_id, f.currency)
+        }
+        "studio.record" => {
+            let f: CustomFilters = parse(filters_json, key)?;
+            MetadataQuery::Custom(f.id)
+        }
         _ => return Ok(None),
     }))
 }

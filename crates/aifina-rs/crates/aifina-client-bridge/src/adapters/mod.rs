@@ -11,7 +11,10 @@ impl SemanticQuery for NativeSemanticQuery {
         q: QueryRequest,
     ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
         Box::pin(async move {
-            let view = aifina_ledger::adapters::queries::query(&q.view_key, &q.filters)?
+            let filters_json = aifina_core::canonicalize_jcs_string(&q.filters).map_err(|e| {
+                ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+            })?;
+            let view = aifina_ledger::adapters::queries::query(&q.view_key, &filters_json)?
                 .ok_or_else(|| {
                     ProblemDetails::from_code(
                         "aifina.metadata.unknown_operation",

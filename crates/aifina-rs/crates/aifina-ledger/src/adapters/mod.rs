@@ -9,7 +9,6 @@ use crate::{
     ports::DocumentRepository,
 };
 use aifina_core::ProblemDetails;
-use serde_json::Value;
 
 /// Resolve the command to its authorization capability.
 pub fn ability(key: &str) -> Option<&'static str> {
@@ -29,17 +28,19 @@ pub async fn dispatch<R: DocumentRepository>(
     repo: &mut R,
     config: &DocumentConfig,
     key: &str,
-    payload: &Value,
+    payload_json: &str,
     idempotency: &str,
 ) -> Result<bool, ProblemDetails> {
-    fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, ProblemDetails> {
-        serde_json::from_value(v.clone()).map_err(|e| invalid(&e.to_string()))
+    fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, ProblemDetails> {
+        serde_json::from_str(raw).map_err(|e| invalid(&e.to_string()))
     }
     match key {
-        "doc.draft.create" | "doc.primary.draft" => repo.create(&parse::<Draft>(payload)?).await?,
+        "doc.draft.create" | "doc.primary.draft" => {
+            repo.create(&parse::<Draft>(payload_json)?).await?
+        }
         "doc.draft.patch_lines" => {
             DocumentLifecycleService::new(repo, config)
-                .patch(parse::<PatchDocumentLinesDiffCommand>(payload)?)
+                .patch(parse::<PatchDocumentLinesDiffCommand>(payload_json)?)
                 .await?
         }
         "doc.register.post"
@@ -47,11 +48,11 @@ pub async fn dispatch<R: DocumentRepository>(
         | "doc.primary.post_incoming"
         | "doc.primary.post_outgoing" => {
             DocumentLifecycleService::new(repo, config)
-                .post_document(parse::<Post>(payload)?, idempotency)
+                .post_document(parse::<Post>(payload_json)?, idempotency)
                 .await?
         }
         "doc.register.reverse" => {
-            let c: crate::domain::documents::Correction = parse(payload)?;
+            let c: crate::domain::documents::Correction = parse(payload_json)?;
             repo.reversal_draft(&c).await?;
             DocumentLifecycleService::new(repo, config)
                 .post_document(

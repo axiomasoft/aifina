@@ -277,7 +277,7 @@ impl SqliteEntitlementStore {
 fn sqlite_table_exists(conn: &Connection, table: &str) -> Result<bool, ProblemDetails> {
     let count: i64 = conn
         .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+            "SELECT count(*) FROM sqlite_master WHERE type IN ('table', 'view') AND name=?1",
             params![table],
             |r| r.get(0),
         )
@@ -342,7 +342,16 @@ fn resolve_authoritative_period_and_close_run_sqlite(
         .map_err(sqlite_err)?
         .and_then(|s| ym_prefix(&s))
     } else if let Some(did) = str_id(payload, &["originalDocumentId", "documentId", "docId"]) {
-        if sqlite_table_exists(conn, "doc_document")? {
+        if sqlite_table_exists(conn, "doc_header")? {
+            conn.query_row(
+                "SELECT economic_date FROM doc_header WHERE org_id = ?1 AND id = ?2",
+                params![org_id, did],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(sqlite_err)?
+            .and_then(|s| ym_prefix(&s))
+        } else if sqlite_table_exists(conn, "doc_document")? {
             conn.query_row(
                 "SELECT economic_date FROM doc_document WHERE org_id = ?1 AND id = ?2",
                 params![org_id, did],
@@ -415,4 +424,52 @@ fn resolve_authoritative_period_and_close_run_sqlite(
     };
 
     Ok((resolved, has_open))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sqlite_doc_document_view_and_doc_header_resolve_authoritative_period() -> Result<(), String>
+    {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        conn.execute_batch(
+            "CREATE TABLE lic_close_run_admission(org_id TEXT, close_run_id TEXT, period_ym TEXT, status TEXT) STRICT;
+             CREATE TABLE doc_header(id TEXT NOT NULL, org_id TEXT NOT NULL, economic_date TEXT NOT NULL) STRICT;
+             CREATE VIEW doc_document AS SELECT id, org_id, economic_date FROM doc_header;
+             INSERT INTO doc_header VALUES ('doc_01J00000000000000000000001', 'org_01J00000000000000000000001', '2026-08-15');",
+        )
+        .map_err(|e| e.to_string())?;
+
+        assert!(sqlite_table_exists(&conn, "doc_header").map_err(|e| e.to_string())?);
+        assert!(sqlite_table_exists(&conn, "doc_document").map_err(|e| e.to_string())?);
+
+        let (period, _) = resolve_authoritative_period_and_close_run_sqlite(
+            &conn,
+            "org_01J00000000000000000000001",
+            &json!({"docId": "doc_01J00000000000000000000001"}),
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(period.as_deref(), Some("2026-08"));
+
+        // Verify legacy table-only doc_document also resolves cleanly
+        let legacy = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        legacy
+            .execute_batch(
+                "CREATE TABLE lic_close_run_admission(org_id TEXT, close_run_id TEXT, period_ym TEXT, status TEXT) STRICT;
+                 CREATE TABLE doc_document(id TEXT NOT NULL, org_id TEXT NOT NULL, economic_date TEXT NOT NULL) STRICT;
+                 INSERT INTO doc_document VALUES ('doc_01J00000000000000000000002', 'org_01J00000000000000000000001', '2026-09-10');",
+            )
+            .map_err(|e| e.to_string())?;
+        let (legacy_period, _) = resolve_authoritative_period_and_close_run_sqlite(
+            &legacy,
+            "org_01J00000000000000000000001",
+            &json!({"docId": "doc_01J00000000000000000000002"}),
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(legacy_period.as_deref(), Some("2026-09"));
+        Ok(())
+    }
 }
