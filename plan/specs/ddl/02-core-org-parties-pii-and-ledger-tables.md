@@ -8,7 +8,7 @@
 
 ## 1. Организации, Справочники НСИ, `ext_identity_link`, 6-табличный `pii_vault_*` и Нумератор
 
-Все тенантные таблицы этого модуля исполняются единым Rust-ядром через `crates/aifina-store-pg` (`sqlx 0.9`, PostgreSQL 19.0, 8-параметрический установщик `axioma.install_paired_force_rls(...)`: `axg_tenant + axg_scope_*` для `axioma_app` и `axg_guard_tenant + axg_guard_scope FOR ALL` для `axioma_ledger_guard`, см. [DDL 00 §4](./00-conventions-types-triggers-and-rls-templates.md)) и `crates/aifina-store-sqlite` (`rusqlite` + `sqlite3mc 2.7.1`, SQLite `>= 3.54`, суффикс `STRICT`, `length(id) BETWEEN 30 AND 31`, композитные внешние ключи `(org_id, <fk_id>) ON DELETE RESTRICT`). Все внутренние ключи `id` — **Префиксные ULID** (`org_`, `pty_`, `acc_`, `jrn_`, `doc_`, `tax_`, `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, `TEXT COLLATE "C"`).
+Все тенантные таблицы этого модуля исполняются единым Rust-ядром через `crates/aifina-rs/crates/aifina-store-pg` (`sqlx 0.9`, PostgreSQL 19.0, 8-параметрический установщик `axioma.install_paired_force_rls(...)`: `axg_tenant + axg_scope_*` для `axioma_app` и `axg_guard_tenant + axg_guard_scope FOR ALL` для `axioma_ledger_guard`, см. [DDL 00 §4](./00-conventions-types-triggers-and-rls-templates.md)) и `crates/aifina-rs/crates/aifina-store-sqlite` (`rusqlite` + `sqlite3mc 2.7.1`, SQLite `>= 3.54`, суффикс `STRICT`, `length(id) BETWEEN 30 AND 31`, композитные внешние ключи `(org_id, <fk_id>) ON DELETE RESTRICT`). Все внутренние ключи `id` — **Префиксные ULID** (`org_`, `pty_`, `acc_`, `jrn_`, `doc_`, `tax_`, `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, `TEXT COLLATE "C"`).
 
 ```mermaid
 erDiagram
@@ -394,6 +394,7 @@ CREATE TABLE doc_header (
     status                  TEXT COLLATE "C" NOT NULL DEFAULT 'DRAFT'
         CHECK (status IN ('DRAFT', 'POSTED', 'REVERSED', 'SUPERSEDED_BY_ADJUSTMENT')),
     number                  TEXT COLLATE "C",             -- Строго NULL в DRAFT; заполняется перед переходом в POSTED
+    edo_received_on         TEXT COLLATE "C" CHECK (edo_received_on IS NULL OR axioma.is_valid_iso_date(edo_received_on)),
     doc_signed_on           TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(doc_signed_on)),
     economic_date           TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(economic_date)),
     party_id                TEXT COLLATE "C",
@@ -526,6 +527,7 @@ CREATE TABLE fin_journal_entry (
     close_run_id            TEXT COLLATE "C",
     -- 5-мерный вектор дат (ADR-022, строгие ISO календарные даты без UTC-дрейфа T09):
     economic_date           TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(economic_date)),
+    edo_received_on         TEXT COLLATE "C" CHECK (edo_received_on IS NULL OR axioma.is_valid_iso_date(edo_received_on)),
     doc_signed_on           TEXT COLLATE "C" CHECK (doc_signed_on IS NULL OR axioma.is_valid_iso_date(doc_signed_on)),
     occurred_on             TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(occurred_on)),
     posting_period          TEXT COLLATE "C" NOT NULL
@@ -534,7 +536,7 @@ CREATE TABLE fin_journal_entry (
     vat_period              TEXT COLLATE "C",
     vat_sheet_kind          TEXT COLLATE "C"
         CHECK (vat_sheet_kind IS NULL OR vat_sheet_kind IN ('main', 'additional_sheet')),
-    -- Обязательные поля журнала crates/aifina-ledger:
+    -- Обязательные поля журнала crates/aifina-rs/crates/aifina-ledger:
     posted_at               BIGINT           NOT NULL,
     posted_by               TEXT COLLATE "C" NOT NULL,
     origin                  TEXT COLLATE "C" NOT NULL,
@@ -871,7 +873,8 @@ JOIN fin_settlement_leg adv ON adv.org_id = b.org_id AND adv.batch_id = b.id AND
 WHERE b.expected_legs = 2;
 
 -- =============================================================================
--- 3. Многомерные замки учётного и налогового периодов fin_period_lock + tax_period_lock (0002.sql, Idea #4)
+-- 3. Многомерные замки fin_period_lock + fin_tax_period_lock. Допуски fin_soft_post_admission
+-- и fin_period_reopen_approval и проверки их эпох показаны в 0002/0004.
 -- Проверяются под FOR SHARE триггером trg_fin_entry_period_lock_guard; BFO_APPROVED_SEALED и CAMERAL_CLOSED_SEALED неотменяемы!
 -- =============================================================================
 CREATE TABLE fin_period_lock (
@@ -887,7 +890,7 @@ CREATE TABLE fin_period_lock (
     PRIMARY KEY (org_id, book_code, period_id)
 );
 
-CREATE TABLE tax_period_lock (
+CREATE TABLE fin_tax_period_lock (
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     tax_regime                  TEXT COLLATE "C" NOT NULL
         CHECK (tax_regime IN ('VAT', 'PROFIT_TAX', 'USN', 'NDFL_RSV', 'PROPERTY_LAND_TRANSPORT')),
@@ -898,6 +901,7 @@ CREATE TABLE tax_period_lock (
     lock_epoch                  BIGINT           NOT NULL DEFAULT 1 CHECK (lock_epoch >= 1),
     updated_by                  TEXT COLLATE "C" NOT NULL,
     updated_at                  BIGINT           NOT NULL,
+    CHECK (lock_status = 'OPEN' OR (base_snapshot_id IS NOT NULL AND length(trim(base_snapshot_id)) > 0)),
     PRIMARY KEY (org_id, tax_regime, period_id)
 );
 
@@ -914,8 +918,8 @@ CREATE TABLE fin_month_close_run (
     input_fingerprint               TEXT COLLATE "C" NOT NULL,
     superseded_run_id               TEXT COLLATE "C",
     precheck_36_report_jcs          TEXT COLLATE "C" NOT NULL DEFAULT '{}',
-    -- Тождество п. 20 ПБУ 18/02 агрегатно на прогоне (OPUS-Z2-09/10): k независимо округлённых слагаемых (ФБ 8%, РБ 17%, ОНО, ОНА, rate_change) дают |residual| <= ceil(k / 2):
-    pbu18_rounded_terms_count       INTEGER          NOT NULL DEFAULT 4 CHECK (pbu18_rounded_terms_count BETWEEN 1 AND 12),
+    -- Тождество п. 20 ПБУ 18/02 агрегатно на прогоне (OPUS-Z2-09/10): k независимо округлённых слагаемых тождества (распределение единого налога по бюджетам не увеличивает k) дают |residual| <= ceil(k / 2):
+    pbu18_rounded_terms_count       INTEGER          NOT NULL CHECK (pbu18_rounded_terms_count >= 0),
     pbu18_identity_residual_minor   BIGINT           NOT NULL DEFAULT 0
         CHECK (ABS(pbu18_identity_residual_minor) <= ((pbu18_rounded_terms_count + 1) / 2)),
     status                          TEXT COLLATE "C" NOT NULL
@@ -944,7 +948,8 @@ CREATE TABLE tax_deferred_balance_snap (
     carrying_nu_minor           BIGINT           NOT NULL,
     taxable_td_sum_minor        BIGINT           NOT NULL DEFAULT 0 CHECK (taxable_td_sum_minor >= 0),    -- Сумма положительных td_signed (ОНО 77) без внутрикатегорийного сальдирования
     deductible_td_sum_minor     BIGINT           NOT NULL DEFAULT 0 CHECK (deductible_td_sum_minor >= 0), -- Модуль отрицательных td_signed (ОНА 09)
-    profit_tax_rate_bps         BIGINT           NOT NULL,
+    profit_tax_rate_num         BIGINT           NOT NULL CHECK (profit_tax_rate_num >= 0),
+    profit_tax_rate_den         BIGINT           NOT NULL CHECK (profit_tax_rate_den > 0),
     target_ona_09_minor         BIGINT           NOT NULL CHECK (target_ona_09_minor >= 0), -- Округляется 1 раз на агрегате и распределяется вниз по объектам через MoneyAllocation!
     target_ono_77_minor         BIGINT           NOT NULL CHECK (target_ono_77_minor >= 0),
     delta_ona_09_minor          BIGINT           NOT NULL, -- Проводится через CumulativeTargetPoster (target - balance)
@@ -952,7 +957,7 @@ CREATE TABLE tax_deferred_balance_snap (
     rate_change_remeasure_minor BIGINT           NOT NULL DEFAULT 0, -- Переоценка входящих 09/77 при смене ставки (20%->25%, ИТ 5%->25%, OPUS-Z2-10)
     posted_entry_id             TEXT COLLATE "C",
     created_at                  BIGINT           NOT NULL,
-    UNIQUE (org_id, close_run_id, pbu18_category, pbu18_origin),
+    UNIQUE (org_id, close_run_id, pbu18_category, pbu18_origin, profit_tax_rate_num, profit_tax_rate_den),
     FOREIGN KEY (org_id, close_run_id)    REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry   (org_id, id) ON DELETE RESTRICT
 );
@@ -968,6 +973,8 @@ CREATE TABLE tax_deferred_item_snap (
     close_run_id            TEXT COLLATE "C" NOT NULL,
     pbu18_category          TEXT COLLATE "C" NOT NULL,
     pbu18_origin            TEXT COLLATE "C" NOT NULL CHECK (pbu18_origin IN ('pnl_99', 'oci_83', 'equity_84')),
+    profit_tax_rate_num     BIGINT NOT NULL CHECK (profit_tax_rate_num >= 0),
+    profit_tax_rate_den     BIGINT NOT NULL CHECK (profit_tax_rate_den > 0),
     object_kind             TEXT COLLATE "C" NOT NULL
         CHECK (object_kind IN (
             'FA_ASSET', 'LEASE_ROU', 'LEASE_LIABILITY', 'OPEN_ITEM_FX', 'DOUBTFUL_DEBT',
@@ -985,7 +992,7 @@ CREATE TABLE tax_deferred_item_snap (
     deferred_tax_minor      BIGINT           NOT NULL, -- Доля target_ono_77 / -target_ona_09 после Largest-Remainder MoneyAllocation (Σ объектов === агрегат!)
     source_document_id      TEXT COLLATE "C",
     created_at              BIGINT           NOT NULL,
-    UNIQUE (org_id, close_run_id, pbu18_category, pbu18_origin, object_kind, object_ulid),
+    UNIQUE (org_id, close_run_id, pbu18_category, pbu18_origin, profit_tax_rate_num, profit_tax_rate_den, object_kind, object_ulid),
     FOREIGN KEY (org_id, close_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
     CHECK (opening_td_minor + originated_td_minor - settled_td_minor = closing_td_minor),
     CHECK (
@@ -1003,6 +1010,7 @@ CREATE INDEX tax_deferred_item_object_idx ON tax_deferred_item_snap (org_id, obj
 CREATE TABLE tax_vat_170_proportion_snap (
     id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
+    close_run_id                TEXT COLLATE "C" NOT NULL,
     vat_period                  TEXT COLLATE "C" NOT NULL CHECK (vat_period ~ '^[0-9]{4}-Q[1-4]$'),
     taxable_revenue_minor       BIGINT           NOT NULL CHECK (taxable_revenue_minor >= 0),
     exempt_revenue_149_minor    BIGINT           NOT NULL CHECK (exempt_revenue_149_minor >= 0),
@@ -1011,14 +1019,18 @@ CREATE TABLE tax_vat_170_proportion_snap (
     total_aggregate_cost_minor  BIGINT           NOT NULL CHECK (total_aggregate_cost_minor >= 0),
     exempt_cost_share_ppm       BIGINT           NOT NULL CHECK (exempt_cost_share_ppm BETWEEN 0 AND 1000000),
     barrier_5pct_passed         BOOLEAN          NOT NULL
-        CHECK (barrier_5pct_passed = (exempt_cost_share_ppm <= 50000)), -- <= 5.00% -> 100% общехозяйственного НДС 19.04 идёт к вычету!
+        CHECK (total_aggregate_cost_minor = 0 OR barrier_5pct_passed =
+            ((direct_exempt_cost_minor::numeric + allocated_ohr_exempt_minor) * 100
+              <= total_aggregate_cost_minor::numeric * 5)), -- точная граница; ppm только для отчёта
     mixed_pool_vat_19_minor     BIGINT           NOT NULL DEFAULT 0 CHECK (mixed_pool_vat_19_minor >= 0),
     deductible_6802_minor       BIGINT           NOT NULL DEFAULT 0 CHECK (deductible_6802_minor >= 0),
     capitalized_cost_minor      BIGINT           NOT NULL DEFAULT 0 CHECK (capitalized_cost_minor >= 0),
     posted_entry_id             TEXT COLLATE "C",
     created_at                  BIGINT           NOT NULL,
-    UNIQUE (org_id, vat_period),
+    UNIQUE (org_id, close_run_id, vat_period),
+    FOREIGN KEY (org_id, close_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    CHECK (NOT barrier_5pct_passed OR capitalized_cost_minor = 0),
     CHECK (deductible_6802_minor + capitalized_cost_minor = mixed_pool_vat_19_minor)
 );
 

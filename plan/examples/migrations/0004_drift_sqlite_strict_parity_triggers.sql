@@ -26,6 +26,7 @@
 -- =============================================================================
 
 PRAGMA foreign_keys = ON;
+PRAGMA recursive_triggers = ON; -- run DELETE guards on INSERT OR REPLACE
 
 -- -----------------------------------------------------------------------------
 -- 1. Baseline Currencies, Organization, Period Locks, Catalogs & Audit (STRICT)
@@ -74,7 +75,8 @@ CREATE TABLE fin_period_lock (
     PRIMARY KEY (org_id, book_code, period_id)
 ) STRICT, WITHOUT ROWID;
 
-CREATE TABLE tax_period_lock (
+-- GL projection. The universal tax_period_lock is versioned by filing unit (v2/02).
+CREATE TABLE fin_tax_period_lock (
     org_id                      TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     tax_regime                  TEXT    NOT NULL
         CHECK (tax_regime IN ('VAT', 'PROFIT_TAX', 'USN', 'NDFL_RSV', 'PROPERTY_LAND_TRANSPORT')),
@@ -85,7 +87,42 @@ CREATE TABLE tax_period_lock (
     lock_epoch                  INTEGER NOT NULL DEFAULT 1 CHECK (lock_epoch >= 1),
     updated_by                  TEXT    NOT NULL,
     updated_at                  INTEGER NOT NULL,
+    CHECK (lock_status = 'OPEN' OR (base_snapshot_id IS NOT NULL AND length(trim(base_snapshot_id)) > 0)),
     PRIMARY KEY (org_id, tax_regime, period_id)
+) STRICT, WITHOUT ROWID;
+
+-- One durable permission per approved reopen at the current epoch. The protected
+-- handler records a completed authz decision and verifies the two actors' scopes.
+CREATE TABLE fin_period_reopen_approval (
+    org_id TEXT NOT NULL,
+    book_code TEXT NOT NULL,
+    period_id TEXT NOT NULL,
+    lock_epoch INTEGER NOT NULL CHECK (lock_epoch >= 1),
+    approval_id TEXT NOT NULL,
+    requester_id TEXT NOT NULL,
+    approver_id TEXT NOT NULL CHECK (approver_id <> requester_id),
+    PRIMARY KEY (org_id, approval_id),
+    UNIQUE (org_id, book_code, period_id, lock_epoch),
+    FOREIGN KEY (org_id, book_code, period_id)
+        REFERENCES fin_period_lock (org_id, book_code, period_id)
+) STRICT, WITHOUT ROWID;
+
+-- Issued inside the posting TX by the trusted period handler after PDP / run admission.
+-- SQLite restricts writes to this table to that handler on the private writer connection.
+CREATE TABLE fin_soft_post_admission (
+    org_id TEXT NOT NULL,
+    book_code TEXT NOT NULL,
+    period_id TEXT NOT NULL,
+    entry_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    lock_epoch INTEGER NOT NULL CHECK (lock_epoch >= 1),
+    close_run_id TEXT,
+    override_reason TEXT,
+    PRIMARY KEY (org_id, entry_id),
+    FOREIGN KEY (org_id, book_code, period_id)
+        REFERENCES fin_period_lock (org_id, book_code, period_id),
+    CHECK ((close_run_id IS NOT NULL AND override_reason IS NULL) OR
+           (close_run_id IS NULL AND override_reason IS NOT NULL AND length(trim(override_reason)) > 0))
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE ref_direction (
@@ -348,6 +385,7 @@ CREATE TABLE fin_journal_entry (
     document_id             TEXT,
     close_run_id            TEXT,
     economic_date           TEXT    NOT NULL CHECK (length(economic_date) = 10 AND date(economic_date, '+0 days') IS economic_date),
+    edo_received_on         TEXT CHECK (edo_received_on IS NULL OR (length(edo_received_on) = 10 AND date(edo_received_on, '+0 days') IS edo_received_on)),
     doc_signed_on           TEXT    CHECK (doc_signed_on IS NULL OR (length(doc_signed_on) = 10 AND date(doc_signed_on, '+0 days') IS doc_signed_on)),
     occurred_on             TEXT    NOT NULL CHECK (length(occurred_on) = 10 AND date(occurred_on, '+0 days') IS occurred_on),
     posting_period          TEXT    NOT NULL CHECK (length(posting_period) = 7 AND posting_period = substr(occurred_on, 1, 7)),
@@ -811,26 +849,54 @@ BEFORE UPDATE ON fin_period_lock
 FOR EACH ROW
 BEGIN
     SELECT CASE
-        WHEN NEW.lock_epoch < OLD.lock_epoch
+        WHEN OLD.lock_status = 'BFO_APPROVED_SEALED'
+        THEN RAISE(ABORT, 'ERR_SEALED_BFO_IMMUTABLE')
+        WHEN NEW.lock_epoch <> OLD.lock_epoch + 1
         THEN RAISE(ABORT, 'ERR_PERIOD_LOCK_EPOCH_ROLLBACK')
-        WHEN OLD.lock_status = 'BFO_APPROVED_SEALED' AND NEW.lock_status <> 'BFO_APPROVED_SEALED'
-        THEN RAISE(ABORT, 'ERR_PERIOD_BFO_SEALED_IRREVERSIBLE')
-        WHEN OLD.lock_status = 'HARD_CLOSED' AND NEW.lock_status IN ('OPEN', 'SOFT_CLOSED')
-         AND (NEW.dual_control_reopen_token IS NULL OR NEW.dual_control_reopen_token = '')
+        WHEN (NEW.org_id, NEW.book_code, NEW.period_id) <> (OLD.org_id, OLD.book_code, OLD.period_id)
+        THEN RAISE(ABORT, 'ERR_PERIOD_LOCK_KEY_CHANGE')
+        WHEN NEW.lock_status <> OLD.lock_status AND (OLD.lock_status, NEW.lock_status) NOT IN (
+            ('OPEN', 'SOFT_CLOSED'), ('SOFT_CLOSED', 'HARD_CLOSED'),
+            ('HARD_CLOSED', 'SOFT_CLOSED'), ('HARD_CLOSED', 'BFO_APPROVED_SEALED')
+        ) THEN RAISE(ABORT, 'ERR_PERIOD_LOCK_TRANSITION')
+        WHEN OLD.lock_status = 'HARD_CLOSED' AND NEW.lock_status = 'SOFT_CLOSED'
+         AND NOT EXISTS (
+                SELECT 1 FROM fin_period_reopen_approval a
+                WHERE a.org_id = OLD.org_id AND a.book_code = OLD.book_code AND a.period_id = OLD.period_id
+                  AND a.lock_epoch = OLD.lock_epoch AND a.approval_id = NEW.dual_control_reopen_token
+            )
         THEN RAISE(ABORT, 'ERR_PERIOD_REOPEN_DUAL_CONTROL_REQUIRED')
     END;
 END;
 
+CREATE TRIGGER trg_sqlite_fin_period_lock_delete BEFORE DELETE ON fin_period_lock
+BEGIN
+    SELECT CASE WHEN OLD.lock_status = 'BFO_APPROVED_SEALED'
+        THEN RAISE(ABORT, 'ERR_SEALED_BFO_IMMUTABLE') ELSE RAISE(ABORT, 'ERR_PERIOD_LOCK_DELETE') END;
+END;
+
 CREATE TRIGGER trg_sqlite_tax_period_lock_transitions
-BEFORE UPDATE ON tax_period_lock
+BEFORE UPDATE ON fin_tax_period_lock
 FOR EACH ROW
 BEGIN
     SELECT CASE
-        WHEN NEW.lock_epoch < OLD.lock_epoch
-        THEN RAISE(ABORT, 'ERR_PERIOD_LOCK_EPOCH_ROLLBACK')
-        WHEN OLD.lock_status = 'CAMERAL_CLOSED_SEALED' AND NEW.lock_status <> 'CAMERAL_CLOSED_SEALED'
+        WHEN OLD.lock_status = 'CAMERAL_CLOSED_SEALED'
         THEN RAISE(ABORT, 'ERR_TAX_PERIOD_SEALED_IRREVERSIBLE')
+        WHEN NEW.lock_epoch <> OLD.lock_epoch + 1
+        THEN RAISE(ABORT, 'ERR_PERIOD_LOCK_EPOCH_ROLLBACK')
+        WHEN (NEW.org_id, NEW.tax_regime, NEW.period_id) <> (OLD.org_id, OLD.tax_regime, OLD.period_id)
+          OR (OLD.lock_status <> 'OPEN' AND NEW.base_snapshot_id IS NOT OLD.base_snapshot_id)
+        THEN RAISE(ABORT, 'ERR_TAX_LOCK_IDENTITY_CHANGE')
+        WHEN OLD.lock_status <> NEW.lock_status AND (OLD.lock_status, NEW.lock_status) NOT IN (
+            ('OPEN', 'DECLARATION_FILED'), ('DECLARATION_FILED', 'CAMERAL_CLOSED_SEALED')
+        ) THEN RAISE(ABORT, 'ERR_TAX_PERIOD_LOCK_TRANSITION')
     END;
+END;
+
+CREATE TRIGGER trg_sqlite_tax_period_lock_delete BEFORE DELETE ON fin_tax_period_lock
+BEGIN
+    SELECT CASE WHEN OLD.lock_status = 'CAMERAL_CLOSED_SEALED'
+        THEN RAISE(ABORT, 'ERR_TAX_PERIOD_SEALED_IRREVERSIBLE') ELSE RAISE(ABORT, 'ERR_PERIOD_LOCK_DELETE') END;
 END;
 
 CREATE TRIGGER trg_sqlite_fin_entry_period_lock_guard
@@ -851,6 +917,11 @@ BEGIN
         NEW.org_id, NEW.book_code, NEW.posting_period, 'OPEN', 1, NEW.posted_by, NEW.created_at
     );
 
+    INSERT INTO fin_tax_period_lock (org_id, tax_regime, period_id, lock_status, lock_epoch, updated_by, updated_at)
+    SELECT NEW.org_id, 'VAT', NEW.vat_period, 'OPEN', 1, NEW.posted_by, NEW.created_at
+    WHERE NEW.vat_period IS NOT NULL AND COALESCE(NEW.vat_sheet_kind, 'main') = 'main'
+    ON CONFLICT (org_id, tax_regime, period_id) DO NOTHING;
+
     SELECT CASE
         WHEN EXISTS (
             SELECT 1 FROM fin_period_lock pl
@@ -866,11 +937,17 @@ BEGIN
               AND pl.book_code = NEW.book_code
               AND pl.period_id = NEW.posting_period
               AND pl.lock_status = 'SOFT_CLOSED'
-        ) AND NEW.entry_kind NOT IN ('month_close', 'year_reformation') AND NEW.close_run_id IS NULL
+        ) AND NOT EXISTS (
+            SELECT 1 FROM fin_soft_post_admission a
+            JOIN fin_period_lock pl USING (org_id, book_code, period_id)
+            WHERE a.org_id = NEW.org_id AND a.book_code = NEW.book_code AND a.period_id = NEW.posting_period
+              AND a.entry_id = NEW.id AND a.actor_id = NEW.posted_by AND a.lock_epoch = pl.lock_epoch
+              AND a.close_run_id IS NEW.close_run_id
+        )
         THEN RAISE(ABORT, 'ERR_PERIOD_SOFT_CLOSED')
         WHEN NEW.vat_period IS NOT NULL AND COALESCE(NEW.vat_sheet_kind, 'main') = 'main'
          AND EXISTS (
-            SELECT 1 FROM tax_period_lock tl
+            SELECT 1 FROM fin_tax_period_lock tl
             WHERE tl.org_id = NEW.org_id
               AND tl.tax_regime = 'VAT'
               AND tl.period_id = NEW.vat_period

@@ -36,20 +36,22 @@
 |---|---|---|---|
 | **`I1a`** | Видимостно-независимый баланс балансовых счетов (`01..99` + `000.IC_TRANSIT`) и явных пар корреспонденции | $\forall (e, b) \in \text{Entry} \times \{\text{RSBU}, \text{MGMT}, \text{MGMT\_ELIM}\}$: $\sum_{l \in \text{Dr}(e,b), \text{bal}} l.\text{base\_minor} \equiv \sum_{l \in \text{Cr}(e,b), \text{bal}} l.\text{base\_minor} \equiv \sum_{p \in \text{Pairs}(e,b), \text{bal}} p.\text{base\_minor}$; внутри $e$ все строки имеют единый флаг `is_sensitive_entry` (`ERR_SENSITIVE_ASYMMETRY`) | Триггер `axioma_ledger_guard` (`SECURITY DEFINER SET search_path = pg_catalog`, парный `FOR ALL` RLS) + `fin_journal_corr_pair` + SQLite `fin_entry_seal` |
 | **`I1b`** | Изолированный баланс забалансовых счетов (`001..012` + `000.OB`) | $\forall (e, b)$: $\sum_{l \in \text{Dr}(e,b), \text{off}} l.\text{base\_minor} \equiv \sum_{l \in \text{Cr}(e,b), \text{off}} l.\text{base\_minor}$; запрет корреспонденции `balance ↔ off_balance` в `fin_journal_corr_pair` | Односторонний забаланс идёт строго в паре со счётом-мостом `000.OB`; проверяется `axioma_ledger_guard` независимо от `axioma.read_sensitive` |
-| **`I2`** | `100% Append-Only` WORM-иммутабельность и многомерный замок периодов | $\forall t_2 > t_1$: $\text{Rows}_{t_1}(T) \subseteq \text{Rows}_{t_2}(T)$ (`BEFORE UPDATE/DELETE/TRUNCATE`); запись в период $p = \text{substr}(\text{occurred\_on}, 1, 7)$ требует `fin_period_lock.state = 'OPEN'` (и `tax_period_lock.state = 'OPEN'` для налоговых регистров) под `SELECT ... FOR SHARE`; `BFO_APPROVED_SEALED` и `CAMERAL_CLOSED_SEALED` необратимы | `REVOKE UPDATE, DELETE, TRUNCATE FROM axioma_app`, триггер `ERR_WORM_IMMUTABLE`, `FOR SHARE` под `axioma_ledger_guard` (`axg_guard_scope FOR ALL`!), `DualControl` токен на `HARD_CLOSED -> SOFT_CLOSED` |
+| **`I2`** | `100% Append-Only` WORM-иммутабельность и многомерный замок периодов | $\forall t_2 > t_1$: $\text{Rows}_{t_1}(T) \subseteq \text{Rows}_{t_2}(T)$ (`BEFORE UPDATE/DELETE/TRUNCATE`); запись в период $p = \text{substr}(\text{occurred\_on}, 1, 7)$ требует открытый месяц либо подтверждённый допуск закрытия/override в SOFT_CLOSED; для основного листа НДС требуется открытый квартал в проекции `fin_tax_period_lock` под `SELECT ... FOR SHARE`; `BFO_APPROVED_SEALED` и `CAMERAL_CLOSED_SEALED` необратимы | `REVOKE UPDATE, DELETE, TRUNCATE FROM axioma_app`, триггер `ERR_WORM_IMMUTABLE`, `FOR SHARE` под `axioma_ledger_guard` (`axg_guard_scope FOR ALL`!), `DualControl` токен на `HARD_CLOSED -> SOFT_CLOSED` |
 | **`I3`** | Единственность полного сторно и `O(1)` потолок частичных Красных сторно (`fin_storno_ceiling`) | (а) $|\{s \mid s.\text{reversal\_of\_id} = e.\text{id} \land s.\text{storno\_scope} = \text{'full'}\}| \le 1$; (б) $\forall l_0, \forall q \in \{\text{amount}, \text{base}, \text{nu}, \text{qty}\}$: $\sum_{s.\text{storno\_of}=l_0} |s.q| \le |l_0.q|$; (в) при `is_red_storno`: `st.side == orig.side`, совпадение `account_version_id`, `currency_code`, `dimension_set_id`, `is_sensitive_entry`, знаки $\le 0$; при `counter_entry`: `st.side != orig.side`, знаки $\ge 0$ | Частичный индекс `fin_entry_full_storno_once_uq` (`WHERE storno_scope = 'full'`), строковая блокировка `fin_storno_ceiling` (`FOR NO KEY UPDATE` под `axioma_ledger_guard`, безопасная при `REPEATABLE READ`) и срез `[valid_from, valid_to)` |
 | **`INV-FIN-03`** | Копеечный мост сверки `MGMT P&L ↔ RSBU P&L` по **10 кодам** `recon_bridge_code` | $\Delta\text{PnL}(g) = \text{PnL}_{\text{MGMT}}(g) - \text{PnL}_{\text{RSBU}}(g) \neq 0 \implies g.\text{recon\_bridge\_code} \notin \{\text{IDENTICAL}, \text{VAT\_EXTRACTION\_BRIDGE}, \text{TAX\_NON\_DEDUCTIBLE\_PERM}\}$; ретроспективный пересчёт ПБУ 22/2010 п. 9 маркируется `PRIOR_PERIOD_RESTATEMENT_84` | Синхронный гейт `PostingPipeline` (`ERR_RECON_BRIDGE_VIOLATION`) + `CHECK` 10 кодов в `fin_journal_entry` / `fin_journal_line` |
-| **`INV-CLOSE-IDEMP`** | Идемпотентность и конвергентность `MonthCloseDAG` (`Stage 0..11`) | $\text{Close}(S, h) = \text{NOOP}$ при $h = h_{\text{prev}}$; при $h' \neq h_{\text{prev}}$: пакетное `is_red_storno` + `CumulativeTargetPoster` дают $\text{NetEffect} \equiv \text{FreshClose}(S')$; сальдо `25, 26, 90.09, 91.09` после `Stage 7` $\equiv 0$ | Отпечаток `input_fingerprint` в `fin_month_close_run`, сериализация под замком `fin_period_lock` |
-| **`INV-PBU18-BAL`** | 3-канальное балансовое тождество ПБУ 18/02 № 121н с `balance_nature` и LR-аллокацией (`OPUS-Z2-08..10`) | (1) Знак ВР в `tax_deferred_item_snap` по `balance_nature`: для `'ASSET'` $\text{TD} = \text{CV}_{\text{BU}} - \text{CV}_{\text{NU}}$, для `'LIABILITY' \| 'CONTRA_ASSET'` $\text{TD} = \text{CV}_{\text{NU}} - \text{CV}_{\text{BU}}$ (резерв `96.01` с $\text{BU} > \text{NU}$ даёт $\text{TD} < 0 \implies$ **ОНА `09`**, а не ОНО `77`!); (2) агрегированный `target_ono / target_ona` распределяется вниз на объекты по Хамильтону (`MoneyAllocation`); (3) допуск тождества п. 20 ПБУ 18/02 на `Stage 9`: $\left| \text{round}((\text{EBT}_{\text{BU}} + \text{PermDiff}_{\text{explicit}}) \cdot r) - (\text{Tax}_{68.04.\text{fed}} + \text{Tax}_{68.04.\text{reg}} + \Delta\text{ONO}_{99} - \Delta\text{ONA}_{99}) \right| \le \lceil k / 2 \rceil$ коп. ($k$ — число независимых округлений бюджетов и категорий) | `CHECK` формулы `closing_td_minor` по `balance_nature` в `tax_deferred_item_snap`, 9 кодов `tax_diff_code` (вкл. `PERM_ART251_INCOME_EXEMPT_NEG`, `STRUCT_VAT_EXTRACTION`, `TEMP_LOSS_283`, `RATE_CHANGE_REMEASURE`), `fin_month_close_run.pbu18_identity_residual_minor` |
+| **`INV-CLOSE-IDEMP`** | Идемпотентность и конвергентность `MonthCloseDAG` (`Stage 0..11`) | $\text{Close}(S, h) = \text{NOOP}$ при $h = h_{\text{prev}}$; при $h' \neq h_{\text{prev}}$: пакетное `is_red_storno` + `CumulativeTargetPoster` дают $\text{NetEffect} \equiv \text{FreshClose}(S')$; сальдо `25, 26` и синтетических групп `90, 91` после `Stage 7` $\equiv 0$ | Отпечаток `input_fingerprint` в `fin_month_close_run`, сериализация под замком `fin_period_lock` |
+| **`INV-PBU18-BAL`** | 3-канальное балансовое тождество ПБУ 18/02 № 121н с `balance_nature` и LR-аллокацией (`OPUS-Z2-08..10`) | (1) Знак ВР в `tax_deferred_item_snap` по `balance_nature`: для `'ASSET'` $\text{TD} = \text{CV}_{\text{BU}} - \text{CV}_{\text{NU}}$, для `'LIABILITY' \| 'CONTRA_ASSET'` $\text{TD} = \text{CV}_{\text{NU}} - \text{CV}_{\text{BU}}$ (резерв `96.01` с $\text{BU} > \text{NU}$ даёт $\text{TD} < 0 \implies$ **ОНА `09`**, а не ОНО `77`!); (2) агрегированный `target_ono / target_ona` распределяется вниз на объекты по Хамильтону (`MoneyAllocation`); (3) допуск тождества п. 20 ПБУ 18/02 на `Stage 9`: $\left| \text{round}((\text{EBT}_{\text{BU}} + \text{PermDiff}_{\text{explicit}}) \cdot r) - (\text{Tax}_{68.04.\text{fed}} + \text{Tax}_{68.04.\text{reg}} + \Delta\text{ONO}_{99} - \Delta\text{ONA}_{99} - \text{RateChange}_{99} - \text{PriorPeriodTax}_{99}) \right| \le \lceil k / 2 \rceil$ коп. ($k$ — число независимо округлённых слагаемых тождества до аллокации по бюджетам и объектам) | `CHECK` формулы `closing_td_minor` по `balance_nature` в `tax_deferred_item_snap`, 9 кодов `tax_diff_code` (вкл. `PERM_ART251_INCOME_EXEMPT_NEG`, `STRUCT_VAT_EXTRACTION`, `TEMP_LOSS_283`, `RATE_CHANGE_REMEASURE`), `fin_month_close_run.pbu18_identity_residual_minor` |
 | **`INV-VAT-170-5PCT`** | Барьер 5% раздельного учёта входного НДС (п. 4 ст. 170 НК РФ, `OPUS-Z2-15`) | $\text{exempt\_expense\_ratio\_ppm} \le 50\,000 \implies \text{barrier\_5pct\_applied} = \text{TRUE} \land \text{vat\_included\_in\_cost\_minor} = 0$ (`100%` `19.04` к вычету); при $> 50\,000$ общехозяйственный НДС делится между `68.02` и `20/26/44` через `MoneyAllocation` | Таблица `tax_vat_170_proportion_snap` с `CHECK (NOT barrier_5pct_applied OR vat_included_in_cost_minor = 0)` |
 
-### 2.2 Исполняемые SQL и Rust предикаты контура Главной книги (`crates/aifina-ledger`)
+Для порога ст. 170 сравнивать точное отношение расходов в checked i128 до округления отображаемых ppm. Сравнение не требует деления. При ненулевом смешанном НДС и нулевой базе зафиксировать применимое правило или вернуть ошибку до записи снимка.
+
+### 2.2 Исполняемые SQL и Rust предикаты контура Главной книги (`crates/aifina-rs/crates/aifina-ledger`)
 
 При вставке строки I3 сверяет исходную строку, сторону, версию счёта, валюту, четыре горячих слота, open_item_id, dimension_set_id, чувствительность, pbu18_origin и tax_diff_code. Триггер один раз резервирует модули четырёх мер в fin_storno_ceiling. Печать проверяет полноту полного сторно по каждой строке, signed base по каждому концу корреспонденции, I1a/I1b и симметрию видимости. Повторно обновлять потолок при печати запрещено. PG-триггер работает под tenant-scoped ролью axioma_ledger_guard, SQLite проверяет всю проводку перед вставкой печати. Исполняемые предикаты приведены в [PG 19 §5–6](../../examples/migrations/0002_ledger_dual_balance_red_storno_and_worm_triggers.sql) и [SQLite §5.2–5.3](../../examples/migrations/0004_drift_sqlite_strict_parity_triggers.sql).
 
 ```rust
 // P3.3: crates/aifina-rs/crates/aifina-ledger/src/journal/recon_bridge_code.rs
-use aifina_core::{div_rounded_i128, RationalRate, RoundingMode};
+use aifina_core::{apply_rational_rate, RationalRate, RoundingMode};
 
 /// Проверка инварианта INV-FIN-03 (10 кодов моста сверки P&L MGMT <-> RSBU, вкл. ПБУ 22/2010 сч. 84).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,10 +113,10 @@ pub fn compute_signed_temporary_diff_minor(
 /// Нетавтологическая проверка контрольного тождества п. 20 ПБУ 18/02 (INV-PBU18-BAL, OPUS-Z2-08..10):
 /// 1) Perm_Diff собирается строго по явно размеченным строкам PERM_* (вкл. знаковый PERM_ART251_INCOME_EXEMPT_NEG;
 ///    структурные проводки НДС 'STRUCT_VAT_EXTRACTION' на 90.03 исключены из неразмеченных разниц).
-/// 2) Целевое сальдо ОНО/ОНА считается сначала агрегированно по категории/ставке и распределяется вниз
+/// 2) Целевое сальдо ОНО/ОНА считается сначала агрегированно по каналу/рациональной ставке/знаку и распределяется вниз
 ///    на пообъектный снапшот tax_deferred_item_snap методом Хамильтона (MoneyAllocation).
 /// 3) Остаточный допуск сверки Stage 9 ограничен величиной <= ceil(k / 2), где k — число независимых
-///    нормативных округлений (ФБ 8% + РБ 17% + категории 09/77).
+///    округлений слагаемых тождества до аллокаций.
 #[allow(clippy::too_many_arguments)]
 pub fn assert_non_tautological_pbu18_identity(
     ebt_bu_minor: i128,
@@ -126,8 +128,10 @@ pub fn assert_non_tautological_pbu18_identity(
     current_tax_6804_reg_minor: i128,
     delta_ono_pnl99_minor: i128,
     delta_ona_pnl99_minor: i128,
+    rate_change_remeasure_pnl99_minor: i128,
+    prior_period_tax_pnl99_minor: i128,
     profit_tax_rate: RationalRate, // напр. RationalRate::new(25, 100) из packs/ru
-    independent_rounded_components_count: i128, // k >= 2 (ФБ + РБ + категории ОНА/ОНО)
+    independent_rounded_components_count: u32, // из трассы применённых правил
 ) -> Result<(), String> {
     if unclassified_bu_nu_pnl_lines_count > 0 {
         return Err(format!(
@@ -139,19 +143,20 @@ pub fn assert_non_tautological_pbu18_identity(
             "ERR_PBU18_ITEM_SNAP_MISMATCH: items={item_snap_closing_td_sum_minor} != balance={category_balance_td_minor}"
         ));
     }
-    let expected_tax_expense = div_rounded_i128(
-        (ebt_bu_minor + explicit_perm_diff_minor) * i128::from(profit_tax_rate.num),
-        i128::from(profit_tax_rate.den),
-        RoundingMode::HalfUp, // явный RoundingMode (без Default!)
-    )?;
-    let actual_tax_expense = current_tax_6804_fed_minor
-        + current_tax_6804_reg_minor
-        + delta_ono_pnl99_minor
-        - delta_ona_pnl99_minor;
-    let max_residual_minor = (independent_rounded_components_count + 1) / 2; // ceil(k / 2)
-    if (expected_tax_expense - actual_tax_expense).abs() > max_residual_minor {
+    let base = ebt_bu_minor.checked_add(explicit_perm_diff_minor)
+        .and_then(|v| i64::try_from(v).ok()).ok_or("ERR_AMOUNT_OVERFLOW")?;
+    let expected_tax_expense = apply_rational_rate(base, profit_tax_rate, RoundingMode::HalfUp)
+        .map_err(|e| e.to_string())?;
+    let actual_tax_expense = current_tax_6804_fed_minor.checked_add(current_tax_6804_reg_minor)
+        .and_then(|v| v.checked_add(delta_ono_pnl99_minor))
+        .and_then(|v| v.checked_sub(delta_ona_pnl99_minor))
+        .and_then(|v| v.checked_sub(rate_change_remeasure_pnl99_minor))
+        .and_then(|v| v.checked_sub(prior_period_tax_pnl99_minor))
+        .ok_or("ERR_AMOUNT_OVERFLOW")?;
+    let max_residual_minor = u128::from(independent_rounded_components_count.div_ceil(2));
+    if i128::from(expected_tax_expense).abs_diff(actual_tax_expense) > max_residual_minor {
         return Err(format!(
-            "ERR_PBU18_IDENTITY_BROKEN: expected={expected_tax_expense} actual={actual_tax_expense} max_residual={max_residual_minor}"
+            "ERR_PBU18_RECONCILIATION_MISMATCH: expected={expected_tax_expense} actual={actual_tax_expense} max_residual={max_residual_minor}"
         ));
     }
     Ok(())

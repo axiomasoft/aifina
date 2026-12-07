@@ -777,6 +777,7 @@ CREATE TABLE hr_employment (
     created_at                  BIGINT           NOT NULL,
     PRIMARY KEY (id),
     UNIQUE (org_id, id),
+    UNIQUE (org_id, id, person_id),
     FOREIGN KEY (org_id, person_id)        REFERENCES hr_person        (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, staffing_slot_id) REFERENCES hr_staffing_slot (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, direction_id)     REFERENCES ref_direction    (org_id, id) ON DELETE RESTRICT
@@ -802,6 +803,7 @@ CREATE TABLE hr_efs1_outbox (
     id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     employment_id               TEXT COLLATE "C" NOT NULL,
+    signed_event_id             TEXT COLLATE "C" NOT NULL,
     event_code                  TEXT COLLATE "C" NOT NULL
         CHECK (event_code IN ('HIRE', 'TERMINATION', 'TRANSFER', 'SUSPEND', 'RESUME', 'GPH_START', 'GPH_END', 'ETK_CHOICE')),
     gph_trauma_insured          BOOLEAN          NOT NULL DEFAULT FALSE,
@@ -809,6 +811,7 @@ CREATE TABLE hr_efs1_outbox (
     statutory_deadline_ts       BIGINT           NOT NULL,
     status                      TEXT COLLATE "C" NOT NULL CHECK (status IN ('QUEUED', 'SIGNED_SENT', 'ACCEPTED_SFR', 'REJECTED')),
     xml_vaulter_ref             TEXT COLLATE "C",
+    UNIQUE (org_id, signed_event_id, employment_id, event_code),
     created_at                  BIGINT           NOT NULL,
     FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id) ON DELETE RESTRICT
 );
@@ -828,6 +831,7 @@ CREATE TABLE pay_calc_register (
     for_end_date                TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(for_end_date)),
     component_class             TEXT COLLATE "C" NOT NULL DEFAULT 'TIME_BASED' CHECK (component_class IN ('TIME_BASED', 'LUMP_SUM', 'DEDUCTION')),
     component_code              TEXT COLLATE "C" NOT NULL,
+    priority_band               INTEGER NOT NULL, -- из версии правила, используется для временных начислений
     pit_income_code             TEXT COLLATE "C" NOT NULL,
     pit_base_group              TEXT COLLATE "C" NOT NULL
         CHECK (pit_base_group IN ('RES_MAIN_5STEP', 'RES_RKSN_2STEP', 'RES_DIV_2STEP', 'NONRES_PRIV_5STEP', 'NONRES_30', 'EXEMPT')),
@@ -841,10 +845,18 @@ CREATE TABLE pay_calc_register (
     PRIMARY KEY (id),
     UNIQUE (org_id, id),
     FOREIGN KEY (org_id, person_id)          REFERENCES hr_person         (org_id, id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, employment_id)      REFERENCES hr_employment     (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, employment_id, person_id) REFERENCES hr_employment (org_id, id, person_id) ON DELETE RESTRICT,
+    CHECK (for_start_date <= for_end_date),
+    UNIQUE (org_id, displaces_entry_id, in_period_month),
     FOREIGN KEY (org_id, displaces_entry_id) REFERENCES pay_calc_register (org_id, id) ON DELETE RESTRICT
 );
 CREATE INDEX pay_calc_person_periods_idx ON pay_calc_register (org_id, person_id, in_period_month, for_period_month);
+
+-- Для активных TIME_BASED без ретро ограничить пересечение включительных
+-- интервалов по (org_id, employment_id, priority_band): PG GiST EXCLUDE с
+-- календарным диапазоном DATE, SQLite BEFORE INSERT/UPDATE под BEGIN IMMEDIATE.
+-- Разовые премии и удержания могут относиться к тем же дням. Писатель проверяет
+-- режим M1 и замок in_period_month в той же TX, что и запись ФОТ/журнала.
 
 CREATE TABLE hr_pay_period_tranche (
     id                          TEXT COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),

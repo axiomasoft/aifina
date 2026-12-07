@@ -109,7 +109,7 @@ CREATE TABLE IF NOT EXISTS public.sys_audit_record (
 CREATE INDEX IF NOT EXISTS sys_audit_org_created_idx ON public.sys_audit_record (org_id, created_at, id);
 
 -- -----------------------------------------------------------------------------
--- 1.5 Multidimensional Period Lock Tables (`fin_period_lock` & `tax_period_lock`)
+-- 1.5 Multidimensional Period Lock Tables (`fin_period_lock` & `fin_tax_period_lock`)
 --     (ADR-022: 4-state GL lock + independent statutory declaration main-sheet lock)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.fin_period_lock (
@@ -125,7 +125,8 @@ CREATE TABLE IF NOT EXISTS public.fin_period_lock (
     PRIMARY KEY (org_id, book_code, period_id)
 );
 
-CREATE TABLE IF NOT EXISTS public.tax_period_lock (
+-- GL projection. The universal tax_period_lock is versioned by filing unit (v2/02).
+CREATE TABLE IF NOT EXISTS public.fin_tax_period_lock (
     org_id                      TEXT COLLATE "C" NOT NULL REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     tax_regime                  TEXT COLLATE "C" NOT NULL
         CHECK (tax_regime IN ('VAT', 'PROFIT_TAX', 'USN', 'NDFL_RSV', 'PROPERTY_LAND_TRANSPORT')),
@@ -137,7 +138,42 @@ CREATE TABLE IF NOT EXISTS public.tax_period_lock (
     lock_epoch                  BIGINT           NOT NULL DEFAULT 1 CHECK (lock_epoch >= 1),
     updated_by                  TEXT COLLATE "C" NOT NULL,
     updated_at                  BIGINT           NOT NULL,
+    CHECK (lock_status = 'OPEN' OR (base_snapshot_id IS NOT NULL AND length(trim(base_snapshot_id)) > 0)),
     PRIMARY KEY (org_id, tax_regime, period_id)
+);
+
+-- One durable permission per approved reopen at the current epoch. The protected
+-- handler records a completed authz decision and verifies the two actors' scopes.
+CREATE TABLE public.fin_period_reopen_approval (
+    org_id TEXT NOT NULL,
+    book_code TEXT NOT NULL,
+    period_id TEXT NOT NULL,
+    lock_epoch BIGINT NOT NULL CHECK (lock_epoch >= 1),
+    approval_id TEXT NOT NULL,
+    requester_id TEXT NOT NULL,
+    approver_id TEXT NOT NULL CHECK (approver_id <> requester_id),
+    PRIMARY KEY (org_id, approval_id),
+    UNIQUE (org_id, book_code, period_id, lock_epoch),
+    FOREIGN KEY (org_id, book_code, period_id)
+        REFERENCES public.fin_period_lock (org_id, book_code, period_id)
+);
+
+-- Issued inside the posting TX by the trusted period handler after PDP / run admission.
+-- SQLite restricts writes to this table to that handler on the private writer connection.
+CREATE TABLE public.fin_soft_post_admission (
+    org_id TEXT NOT NULL,
+    book_code TEXT NOT NULL,
+    period_id TEXT NOT NULL,
+    entry_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    lock_epoch BIGINT NOT NULL CHECK (lock_epoch >= 1),
+    close_run_id TEXT,
+    override_reason TEXT,
+    PRIMARY KEY (org_id, entry_id),
+    FOREIGN KEY (org_id, book_code, period_id)
+        REFERENCES public.fin_period_lock (org_id, book_code, period_id),
+    CHECK ((close_run_id IS NOT NULL AND override_reason IS NULL) OR
+           (close_run_id IS NULL AND override_reason IS NOT NULL AND length(trim(override_reason)) > 0))
 );
 
 CREATE OR REPLACE FUNCTION axioma.fn_guard_period_lock_transitions()
@@ -145,47 +181,56 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    IF NEW.lock_epoch < OLD.lock_epoch THEN
-        RAISE EXCEPTION 'ERR_PERIOD_LOCK_EPOCH_ROLLBACK: lock_epoch cannot decrease (% -> %)',
-            OLD.lock_epoch, NEW.lock_epoch
-            USING ERRCODE = '55000';
+    IF TG_TABLE_NAME = 'fin_period_lock' AND OLD.lock_status = 'BFO_APPROVED_SEALED' THEN
+        RAISE EXCEPTION 'ERR_SEALED_BFO_IMMUTABLE' USING ERRCODE = '55000';
+    END IF;
+    IF TG_TABLE_NAME = 'fin_tax_period_lock' AND OLD.lock_status = 'CAMERAL_CLOSED_SEALED' THEN
+        RAISE EXCEPTION 'ERR_TAX_PERIOD_SEALED_IRREVERSIBLE' USING ERRCODE = '55000';
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'ERR_PERIOD_LOCK_DELETE' USING ERRCODE = '55000';
+    END IF;
+    IF NEW.lock_epoch <> OLD.lock_epoch + 1 THEN
+        RAISE EXCEPTION 'ERR_PERIOD_LOCK_EPOCH_ROLLBACK' USING ERRCODE = '55000';
     END IF;
 
     IF TG_TABLE_NAME = 'fin_period_lock' THEN
-        IF OLD.lock_status = 'BFO_APPROVED_SEALED' AND NEW.lock_status <> 'BFO_APPROVED_SEALED' THEN
-            RAISE EXCEPTION 'ERR_PERIOD_BFO_SEALED_IRREVERSIBLE: BFO-approved period % (%) cannot be reopened (PBU 22/2010)',
-                OLD.period_id, OLD.book_code
-                USING ERRCODE = '55000';
+        IF (NEW.org_id, NEW.book_code, NEW.period_id) <> (OLD.org_id, OLD.book_code, OLD.period_id) THEN
+            RAISE EXCEPTION 'ERR_PERIOD_LOCK_KEY_CHANGE' USING ERRCODE = '55000';
         END IF;
-
-        IF OLD.lock_status = 'HARD_CLOSED' AND NEW.lock_status IN ('OPEN', 'SOFT_CLOSED')
-           AND (NEW.dual_control_reopen_token IS NULL OR NEW.dual_control_reopen_token = '') THEN
-            RAISE EXCEPTION 'ERR_PERIOD_REOPEN_DUAL_CONTROL_REQUIRED: reopening HARD_CLOSED period % requires DualControl token',
-                OLD.period_id
-                USING ERRCODE = '55000';
+        IF NEW.lock_status <> OLD.lock_status AND (OLD.lock_status, NEW.lock_status) NOT IN (
+            ('OPEN', 'SOFT_CLOSED'), ('SOFT_CLOSED', 'HARD_CLOSED'),
+            ('HARD_CLOSED', 'SOFT_CLOSED'), ('HARD_CLOSED', 'BFO_APPROVED_SEALED')
+        ) THEN
+            RAISE EXCEPTION 'ERR_PERIOD_LOCK_TRANSITION' USING ERRCODE = '55000';
         END IF;
+        IF OLD.lock_status = 'HARD_CLOSED' AND NEW.lock_status = 'SOFT_CLOSED'
+           AND NOT EXISTS (
+                SELECT 1 FROM public.fin_period_reopen_approval a
+                WHERE a.org_id = OLD.org_id AND a.book_code = OLD.book_code AND a.period_id = OLD.period_id
+                  AND a.lock_epoch = OLD.lock_epoch AND a.approval_id = NEW.dual_control_reopen_token
+            ) THEN
+            RAISE EXCEPTION 'ERR_PERIOD_REOPEN_DUAL_CONTROL_REQUIRED' USING ERRCODE = '55000';
+        END IF;
+    ELSIF (NEW.org_id, NEW.tax_regime, NEW.period_id) <> (OLD.org_id, OLD.tax_regime, OLD.period_id)
+       OR (OLD.lock_status <> 'OPEN' AND NEW.base_snapshot_id IS DISTINCT FROM OLD.base_snapshot_id) THEN
+        RAISE EXCEPTION 'ERR_TAX_LOCK_IDENTITY_CHANGE' USING ERRCODE = '55000';
+    ELSIF OLD.lock_status <> NEW.lock_status AND (OLD.lock_status, NEW.lock_status) NOT IN (
+        ('OPEN', 'DECLARATION_FILED'), ('DECLARATION_FILED', 'CAMERAL_CLOSED_SEALED')
+    ) THEN
+        RAISE EXCEPTION 'ERR_TAX_PERIOD_LOCK_TRANSITION' USING ERRCODE = '55000';
     END IF;
-
-    IF TG_TABLE_NAME = 'tax_period_lock' THEN
-        IF OLD.lock_status = 'CAMERAL_CLOSED_SEALED' AND NEW.lock_status <> 'CAMERAL_CLOSED_SEALED' THEN
-            RAISE EXCEPTION 'ERR_TAX_PERIOD_SEALED_IRREVERSIBLE: cameral-sealed period % (%) requires amended declaration',
-                OLD.period_id, OLD.tax_regime
-                USING ERRCODE = '55000';
-        END IF;
-    END IF;
-
-    NEW.lock_epoch := GREATEST(NEW.lock_epoch, OLD.lock_epoch + 1);
     RETURN NEW;
 END;
 $$;
 ALTER FUNCTION axioma.fn_guard_period_lock_transitions() OWNER TO aifina_owner;
 
 CREATE TRIGGER trg_fin_period_lock_transitions
-    BEFORE UPDATE ON public.fin_period_lock
+    BEFORE UPDATE OR DELETE ON public.fin_period_lock
     FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_period_lock_transitions();
 
 CREATE TRIGGER trg_tax_period_lock_transitions
-    BEFORE UPDATE ON public.tax_period_lock
+    BEFORE UPDATE OR DELETE ON public.fin_tax_period_lock
     FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_period_lock_transitions();
 
 -- -----------------------------------------------------------------------------
@@ -302,6 +347,7 @@ CREATE TABLE public.fin_journal_entry (
     close_run_id            TEXT COLLATE "C",
     -- 5-dimensional BusinessDate vector (ADR-022, T09: strict ISO calendar dates without UTC drift)
     economic_date           TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(economic_date)),
+    edo_received_on         TEXT COLLATE "C" CHECK (edo_received_on IS NULL OR axioma.is_valid_iso_date(edo_received_on)),
     doc_signed_on           TEXT COLLATE "C" CHECK (doc_signed_on IS NULL OR axioma.is_valid_iso_date(doc_signed_on)),
     occurred_on             TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(occurred_on)),
     posting_period          TEXT COLLATE "C" NOT NULL
@@ -501,6 +547,7 @@ SET search_path = pg_catalog
 AS $$
 DECLARE
     v_lock_status   TEXT;
+    v_lock_epoch    BIGINT;
     v_vat_status    TEXT;
 BEGIN
     PERFORM axioma.assert_write_admission(NEW.org_id);
@@ -513,7 +560,7 @@ BEGIN
     )
     ON CONFLICT (org_id, book_code, period_id) DO NOTHING;
 
-    SELECT lock_status INTO v_lock_status
+    SELECT lock_status, lock_epoch INTO v_lock_status, v_lock_epoch
     FROM public.fin_period_lock
     WHERE org_id = NEW.org_id
       AND book_code = NEW.book_code
@@ -527,17 +574,25 @@ BEGIN
     END IF;
 
     IF v_lock_status = 'SOFT_CLOSED'
-       AND NEW.entry_kind NOT IN ('month_close', 'year_reformation')
-       AND NEW.close_run_id IS NULL THEN
-        RAISE EXCEPTION 'ERR_PERIOD_SOFT_CLOSED: regular posting into SOFT_CLOSED period % (%) requires close_run_id',
+       AND NOT EXISTS (
+           SELECT 1 FROM public.fin_soft_post_admission a
+           WHERE (a.org_id, a.book_code, a.period_id, a.entry_id, a.actor_id, a.lock_epoch)
+               = (NEW.org_id, NEW.book_code, NEW.posting_period, NEW.id, NEW.posted_by, v_lock_epoch)
+             AND a.close_run_id IS NOT DISTINCT FROM NEW.close_run_id
+       ) THEN
+        RAISE EXCEPTION 'ERR_PERIOD_SOFT_CLOSED: posting into % (%) requires verified admission',
             NEW.posting_period, NEW.book_code
             USING ERRCODE = '55000';
     END IF;
 
     -- Statutory VAT main-sheet lock (Art. 81 NK RF: filed quarter requires `additional_sheet`)
     IF NEW.vat_period IS NOT NULL AND COALESCE(NEW.vat_sheet_kind, 'main') = 'main' THEN
+        INSERT INTO public.fin_tax_period_lock (
+            org_id, tax_regime, period_id, lock_status, lock_epoch, updated_by, updated_at
+        ) VALUES (NEW.org_id, 'VAT', NEW.vat_period, 'OPEN', 1, NEW.posted_by, NEW.created_at)
+        ON CONFLICT (org_id, tax_regime, period_id) DO NOTHING;
         SELECT lock_status INTO v_vat_status
-        FROM public.tax_period_lock
+        FROM public.fin_tax_period_lock
         WHERE org_id = NEW.org_id
           AND tax_regime = 'VAT'
           AND period_id = NEW.vat_period
@@ -975,7 +1030,7 @@ CALL axioma.install_paired_force_rls('public', 'ref_article',             'org_i
 CALL axioma.install_paired_force_rls('public', 'party_party',             'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
 CALL axioma.install_paired_force_rls('public', 'cat_contract',            'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
 CALL axioma.install_paired_force_rls('public', 'fin_period_lock',         'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
-CALL axioma.install_paired_force_rls('public', 'tax_period_lock',         'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
+CALL axioma.install_paired_force_rls('public', 'fin_tax_period_lock',         'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
 CALL axioma.install_paired_force_rls('public', 'fin_account',             'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
 CALL axioma.install_paired_force_rls('public', 'fin_account_version',     'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
 CALL axioma.install_paired_force_rls('public', 'fin_dimension_set',       'org_id', NULL,           NULL,                 TRUE,  FALSE, FALSE);
@@ -986,6 +1041,16 @@ CALL axioma.install_paired_force_rls('public', 'fin_journal_line',        'org_i
 CALL axioma.install_paired_force_rls('public', 'fin_journal_corr_pair',   'org_id', NULL,           'is_sensitive_entry', TRUE,  FALSE, FALSE);
 CALL axioma.install_paired_force_rls('public', 'fin_storno_ceiling',      'org_id', NULL,           NULL,                 FALSE, FALSE, FALSE);
 CALL axioma.install_paired_force_rls('public', 'sys_audit_record',        'org_id', NULL,           NULL,                 TRUE,  FALSE, FALSE);
+
+CALL axioma.install_paired_force_rls('public', 'fin_period_reopen_approval', 'org_id', NULL, NULL, TRUE, FALSE, FALSE);
+REVOKE INSERT ON public.fin_period_reopen_approval FROM axioma_app;
+GRANT INSERT ON public.fin_period_reopen_approval TO axioma_ledger_guard;
+CALL axioma.install_paired_force_rls('public', 'fin_soft_post_admission', 'org_id', NULL, NULL, TRUE, FALSE, FALSE);
+REVOKE INSERT ON public.fin_soft_post_admission FROM axioma_app;
+GRANT INSERT ON public.fin_soft_post_admission TO axioma_ledger_guard;
+
+-- P3.5 transition commands validate and consume approval evidence under the period lock.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.fin_period_lock, public.fin_tax_period_lock FROM axioma_app;
 
 -- Lock down direct client writes to `fin_storno_ceiling` (read-only to `axioma_app`, writable to `axioma_ledger_guard`)
 REVOKE INSERT, UPDATE, DELETE ON TABLE public.fin_storno_ceiling FROM axioma_app;
