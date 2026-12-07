@@ -11,6 +11,7 @@ members = [
     # --- Layer 0: Core Foundation (`unsafe_code = "forbid"`, 0 I/O, 0 runtime deps) ---
     "crates/aifina-core",
     "crates/aifina-ports",
+    "crates/aifina-authz",
 
     # --- Layer 1: Infrastructure Runtime & Thin Adapters (<=250 LOC per wrapper) ---
     "crates/aifina-libsqlite3-sys",
@@ -78,6 +79,7 @@ undocumented_unsafe_blocks = "deny"
 # 0. Internal workspace crates
 aifina-core           = { path = "crates/aifina-core", default-features = false }
 aifina-ports          = { path = "crates/aifina-ports", default-features = false }
+aifina-authz          = { path = "crates/aifina-authz", default-features = false }
 aifina-schema-gen     = { path = "crates/aifina-schema-gen", default-features = false }
 aifina-store-pg       = { path = "crates/aifina-store-pg", default-features = false }
 aifina-store-sqlite   = { path = "crates/aifina-store-sqlite", default-features = false }
@@ -155,6 +157,7 @@ blake3             = "1.5"
 zeroize            = { version = "1.8", features = ["derive"] }
 
 # 7. Zero-Float CEL, RFC 8785 JCS (440 vec), Serialization & Observability
+aho-corasick             = "1.1.5"
 cel                      = { version = "=0.16.1", default-features = false }
 serde_json_canonicalizer = "=0.4.1"
 jsonschema               = { version = "0.29", default-features = false }

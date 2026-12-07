@@ -1,0 +1,311 @@
+//! `HumanActorProofVerifier` (reusing `aifina_ports::HumanActorProof`), 3-barrier
+//! `AiForbiddenCommitGuard`, and startup-checked MCP tool registration (`Access 01 §3`).
+
+use std::collections::BTreeMap;
+
+use aifina_core::{ActorId, ActorKind, ProblemDetails, SessionId};
+use aifina_ports::HumanActorProof;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::ability_catalog::{WriteTier, is_ai_forbidden_key, lookup_ability};
+use crate::pdp::SubjectSnapshot;
+
+/// Verified server-side MFA evidence bound to an interactive human session (`Access 01 §1.1, §3`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedMfaEvidence {
+    /// Authenticated human actor ID (`usr_...`).
+    pub actor_user_id: ActorId,
+    /// Active session ID (`ses_...`).
+    pub session_id: SessionId,
+    /// Verified cryptographic factor (`"webauthn_passkey"`, `"totp"`, `"gost_ukep"`, `"bank_dbo"`).
+    pub factor_kind: String,
+    /// Must be `true` from trusted MFA verification backend (never self-asserted).
+    pub verified: bool,
+    /// Server-verified issuance timestamp (must match `HumanActorProof::issued_at_epoch_seconds`).
+    pub issued_at_epoch_seconds: i64,
+    /// Optional bound ability key (mandatory for `bank.draft.push_unsigned` and strict Tier 3 ops).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bound_operation: Option<String>,
+    /// Optional bound monetary minor units (`bank.draft.push_unsigned`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bound_amount_minor: Option<i64>,
+    /// Optional bound bank account / IBAN (`bank.draft.push_unsigned`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bound_account: Option<String>,
+}
+
+/// Operation binding expected for a `HumanActorProof` check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationProofBinding {
+    /// Canonical ability key (e.g. `"bank.draft.push_unsigned"`).
+    pub ability_key: String,
+    /// Target amount in minor units (required for `bank.draft.push_unsigned`).
+    pub amount_minor: Option<i64>,
+    /// Target destination/source account (required for `bank.draft.push_unsigned`).
+    pub account: Option<String>,
+}
+
+/// Fail-closed verifier for `aifina_ports::HumanActorProof` (`0 <= age <= min(max_age, 300s)`).
+pub struct HumanActorProofVerifier;
+
+impl HumanActorProofVerifier {
+    /// Verifies token presence, non-future age (`<= 300s`), trusted MFA evidence, actor/session
+    /// binding, and operation/amount/account binding.
+    pub fn verify(
+        proof: Option<&HumanActorProof>,
+        trusted_evidence: Option<&TrustedMfaEvidence>,
+        expected_actor: &ActorId,
+        expected_session: &SessionId,
+        binding: Option<&OperationProofBinding>,
+        now_epoch_seconds: i64,
+    ) -> Result<(), ProblemDetails> {
+        let Some(proof) = proof else {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "missing mandatory HumanActorProof",
+            ));
+        };
+
+        if !proof.is_valid_at(now_epoch_seconds) {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "HumanActorProof is expired (> 300s), has non-positive max_age_seconds, empty token, or future timestamp",
+            ));
+        }
+
+        if &proof.actor_user_id != expected_actor || &proof.session_id != expected_session {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "HumanActorProof actor_user_id or session_id mismatch",
+            ));
+        }
+
+        let Some(ev) = trusted_evidence else {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "missing trusted server-side MFA evidence for HumanActorProof",
+            ));
+        };
+
+        if !ev.verified
+            || &ev.actor_user_id != expected_actor
+            || &ev.session_id != expected_session
+            || ev.issued_at_epoch_seconds != proof.issued_at_epoch_seconds
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "trusted MFA evidence does not match verified proof actor/session/timestamp",
+            ));
+        }
+
+        if let Some(op) = binding {
+            if let Some(bound_op) = ev.bound_operation.as_deref()
+                && bound_op != op.ability_key
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.auth.ai_execution_forbidden",
+                    format!(
+                        "HumanActorProof bound to `{bound_op}`, cannot authorize `{}`",
+                        op.ability_key
+                    ),
+                ));
+            }
+            if op.ability_key == "bank.draft.push_unsigned" {
+                if ev.bound_operation.as_deref() != Some("bank.draft.push_unsigned") {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.auth.ai_execution_forbidden",
+                        "bank.draft.push_unsigned requires HumanActorProof bound to operation `bank.draft.push_unsigned`",
+                    ));
+                }
+                if op.amount_minor.is_none() || ev.bound_amount_minor != op.amount_minor {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.auth.ai_execution_forbidden",
+                        "bank.draft.push_unsigned requires HumanActorProof bound to exact draft amount",
+                    ));
+                }
+                let expected_acct = op
+                    .account
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let bound_acct = ev
+                    .bound_account
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if expected_acct.is_none() || expected_acct != bound_acct {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.auth.ai_execution_forbidden",
+                        "bank.draft.push_unsigned requires HumanActorProof bound to exact bank account",
+                    ));
+                }
+            } else {
+                if let Some(bound_amt) = ev.bound_amount_minor
+                    && op.amount_minor != Some(bound_amt)
+                {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.auth.ai_execution_forbidden",
+                        "HumanActorProof bound amount mismatch",
+                    ));
+                }
+                if let Some(bound_acct) = ev.bound_account.as_deref()
+                    && op.account.as_deref() != Some(bound_acct)
+                {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.auth.ai_execution_forbidden",
+                        "HumanActorProof bound account mismatch",
+                    ));
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Execution phase (`prepare` vs `commit` inside `TX2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionPhase {
+    /// Proposal / pre-flight stage.
+    Prepare,
+    /// Final transactional commit stage (`TX2`).
+    Commit,
+}
+
+/// 3-Barrier `AiForbiddenCommitGuard` enforced at both `prepare` and `commit` (`Access 01 §3`).
+pub struct AiForbiddenCommitGuard;
+
+impl AiForbiddenCommitGuard {
+    /// Checks Barrier 1 (AI / AI-delegated ban) and Barrier 3 (`HumanActorProof` for Tier 3 /
+    /// `requires_mfa`, rechecked at commit using server `now_epoch_seconds`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn check(
+        _phase: ExecutionPhase,
+        ability_key: &str,
+        actor_kind: ActorKind,
+        delegated_by_ai: bool,
+        proof: Option<&HumanActorProof>,
+        trusted_evidence: Option<&TrustedMfaEvidence>,
+        expected_actor: &ActorId,
+        expected_session: &SessionId,
+        binding: Option<&OperationProofBinding>,
+        now_epoch_seconds: i64,
+    ) -> Result<(), ProblemDetails> {
+        let Some(spec) = lookup_ability(ability_key) else {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.permission_denied",
+                format!("unknown ability `{ability_key}`"),
+            ));
+        };
+
+        if spec.ai_forbidden && (actor_kind == ActorKind::Ai || delegated_by_ai) {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                format!(
+                    "ability `{ability_key}` has ai_forbidden=true; AI and AI-delegated actors are forbidden even with HumanActorProof"
+                ),
+            ));
+        }
+
+        if spec.write_tier == WriteTier::Tier3Critical || spec.requires_mfa {
+            if actor_kind != ActorKind::Human || delegated_by_ai {
+                return Err(ProblemDetails::from_code(
+                    "aifina.auth.ai_execution_forbidden",
+                    format!(
+                        "ability `{ability_key}` requires interactive HumanActorProof; non-human or AI-delegated actor denied"
+                    ),
+                ));
+            }
+            HumanActorProofVerifier::verify(
+                proof,
+                trusted_evidence,
+                expected_actor,
+                expected_session,
+                binding,
+                now_epoch_seconds,
+            )?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Descriptor for an MCP tool registered into `ProgressiveDisclosureRouter` (`rmcp`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolDescriptor {
+    /// Unique MCP tool name (`aifina.query`, ...).
+    pub name: String,
+    /// Backing `authz_ability` key.
+    pub ability_key: String,
+    /// Tool description.
+    pub description: String,
+    /// JSON input schema (must be boundary-free).
+    pub input_schema: Value,
+}
+
+/// Startup-validated MCP tool registry that physically rejects any of the 9 `ai_forbidden`
+/// abilities at registration time and omits them from `tools/list` (`Access 01 §3 Barrier 2`).
+#[derive(Debug, Clone, Default)]
+pub struct McpToolRegistry {
+    tools: BTreeMap<String, McpToolDescriptor>,
+}
+
+impl McpToolRegistry {
+    /// Registers a tool, failing startup configuration if `ability_key` is `ai_forbidden`.
+    pub fn register_tool(&mut self, tool: McpToolDescriptor) -> Result<(), ProblemDetails> {
+        if is_ai_forbidden_key(&tool.ability_key)
+            || lookup_ability(&tool.ability_key).is_some_and(|s| s.ai_forbidden)
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                format!(
+                    "MCP tool `{}` cannot be registered over ai_forbidden ability `{}`",
+                    tool.name, tool.ability_key
+                ),
+            ));
+        }
+        if lookup_ability(&tool.ability_key).is_none() {
+            return Err(ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                format!(
+                    "MCP tool `{}` references unknown ability `{}`",
+                    tool.name, tool.ability_key
+                ),
+            ));
+        }
+        self.tools.insert(tool.name.clone(), tool);
+        Ok(())
+    }
+
+    /// Returns registered tools visible for `snapshot`, strictly omitting all 9 `ai_forbidden` keys.
+    #[must_use]
+    pub fn tools_list_for_snapshot(&self, snapshot: &SubjectSnapshot) -> Vec<McpToolDescriptor> {
+        self.tools
+            .values()
+            .filter(|t| {
+                !is_ai_forbidden_key(&t.ability_key)
+                    && snapshot.has_effective_ability(&t.ability_key)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Returns all non-`ai_forbidden` registered tools.
+    #[must_use]
+    pub fn all_tools(&self) -> Vec<McpToolDescriptor> {
+        self.tools
+            .values()
+            .filter(|t| !is_ai_forbidden_key(&t.ability_key))
+            .cloned()
+            .collect()
+    }
+
+    /// Looks up a registered tool by name.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&McpToolDescriptor> {
+        self.tools.get(name)
+    }
+}

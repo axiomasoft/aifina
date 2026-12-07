@@ -113,12 +113,23 @@ fn is_valid_actor_id(actor_id: &str) -> bool {
 }
 
 /// Canonicalizes an authenticated role/persona token into the canonical `axioma.active_persona`
-/// value enforced by PostgreSQL 19 RLS (`builtin.auditor` -> `external_auditor`).
+/// value enforced by PostgreSQL 19 RLS (`builtin.auditor` -> `external_auditor`, etc.).
 #[must_use]
 pub fn canonicalize_active_persona(raw: &str) -> String {
     let trimmed = raw.trim();
     match trimmed {
+        "builtin.owner" | "owner" => "owner".to_owned(),
+        "builtin.cfo" | "cfo" => "cfo".to_owned(),
+        "builtin.chief_accountant" | "chief_accountant" => "chief_accountant".to_owned(),
+        "builtin.accountant" | "primary_accountant" => "primary_accountant".to_owned(),
+        "builtin.treasury_operator" | "bank_treasury_operator" => {
+            "bank_treasury_operator".to_owned()
+        }
+        "builtin.payroll_specialist" | "hr_payroll" => "hr_payroll".to_owned(),
+        "builtin.warehouse_manager" | "warehouse_marketplace" => "warehouse_marketplace".to_owned(),
         "builtin.auditor" | "external_auditor" => "external_auditor".to_owned(),
+        "builtin.org_admin" | "org_admin" => "org_admin".to_owned(),
+        "builtin.instance_admin" | "instance_admin" => "instance_admin".to_owned(),
         other => other.to_owned(),
     }
 }

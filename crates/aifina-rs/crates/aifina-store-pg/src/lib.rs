@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod authority;
+pub mod authz_pg;
 pub mod control_plane;
 pub mod cqrs_adapters;
 pub mod custody;
@@ -25,6 +26,11 @@ pub use authority::{
     RuntimeAuthorityGuard, RuntimeAuthorityTokenPayloadV1, RuntimeAuthorityTokenV1,
     ServerSealAnchorError, ServerSealFileAnchor, SignedReconciliationClearance,
     VerifiedAuthorityClaims, external_effect_idempotency_key, generate_lineage_uuid_v4,
+};
+pub use authz_pg::{
+    bump_authz_rules_version_in_tx, commit_audited_pg_read, insert_authz_read_audit_in_tx,
+    insert_sys_audit_record_in_tx, persist_last_active_persona_in_tx,
+    query_journal_lines_fls_in_tx, read_current_8guc_context,
 };
 pub use migration::{
     CATCHUP_TAIL_MAX_ROWS, CUTOVER_HARD_WATCHDOG_MS, CUTOVER_LOCK_TIMEOUT_MS,

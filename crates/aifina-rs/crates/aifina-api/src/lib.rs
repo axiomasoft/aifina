@@ -7,12 +7,17 @@
 
 #![forbid(unsafe_code)]
 
+pub mod authz_control_cmds;
+pub mod authz_cqrs;
+pub mod authz_queries;
+pub mod authz_runtime;
 pub mod cas_sync_routes;
 pub mod idempotency;
 pub mod mcp;
 pub mod middleware;
 pub mod openapi;
 pub mod router;
+pub mod routes;
 pub mod tenancy;
 pub mod wire;
 pub mod ws;

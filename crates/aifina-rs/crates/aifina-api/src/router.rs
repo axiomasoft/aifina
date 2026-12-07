@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
@@ -34,6 +35,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+use crate::authz_cqrs::{AuthzCommandBus, with_human_proof_ctx};
+use crate::authz_queries::AuthzSemanticQuery;
+use crate::authz_runtime::AuthzRuntime;
 use crate::idempotency::{
     IdempotencyCoordinator, StoredReceiptOutcome, StreamingArtifactDescriptor,
     parse_single_byte_range,
@@ -196,6 +200,9 @@ pub struct ApiState {
     pub active_tx_count: AtomicU64,
     /// Lock-free Kill-Switch snapshot (`< 5 ms` Barrier 7).
     pub kill_switch: ArcSwap<KillSwitchSnapshot>,
+    /// P2.4 server-side authorization runtime (`PersonaRoleRegistry`, `AdaptiveSodEngine`,
+    /// `ZeroTtlSnapshotCache`, `McpToolRegistry`, FLS & AuditRead fault injection).
+    pub authz: AuthzRuntime,
     /// `cmd_receipt` idempotency coordinator (`TX1` + `TX2` CAS).
     pub idempotency: IdempotencyCoordinator,
     /// WebSocket `/ws/v1/intents` ticket & `RingBuffer` hub.
@@ -232,7 +239,7 @@ pub struct ApiState {
     sandbox_sessions: Mutex<HashMap<String, bool>>,
     session_hygiene: SessionHygieneTracker,
     tax_hygiene_advisories: Mutex<Vec<TaxHygieneAdvisorySignal>>,
-    clock_override_secs: AtomicI64,
+    clock_override_secs: Arc<AtomicI64>,
     /// Counter proving exactly-once TX2 business commits (for CAS tests).
     pub committed_business_writes: AtomicU64,
     /// Optional artificial handler delay (ms) used to test deadline/CAS/shutdown drain.
@@ -251,17 +258,47 @@ pub struct ApiState {
     authority_trusted_keys: Mutex<BTreeMap<String, VerifyingKey>>,
 }
 
+fn make_clock_fn(clock_override: Arc<AtomicI64>) -> Arc<dyn Fn() -> i64 + Send + Sync> {
+    Arc::new(move || {
+        let v = clock_override.load(Ordering::Acquire);
+        if v >= 0 {
+            return v;
+        }
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0i64, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+    })
+}
+
 impl ApiState {
     /// Constructs an [`ApiState`] wired with default in-memory `CommandBus`, `SemanticQuery`,
     /// and WORM `FileCustodyPort` implementations.
     #[must_use]
     pub fn new(config: ApiConfig, shutdown_token: CancellationToken) -> Self {
         let ws_hub = Arc::new(WsIntentHub::new(config.ws_ring_capacity, shutdown_token));
+        let authz = AuthzRuntime::default();
+        let clock_override = Arc::new(AtomicI64::new(-1));
+        let clock_fn = make_clock_fn(Arc::clone(&clock_override));
+        let raw_bus: Arc<dyn CommandBus> = Arc::new(DefaultInMemoryCommandBus);
+        let raw_query: Arc<dyn SemanticQuery> = Arc::new(DefaultInMemorySemanticQuery);
+        let command_bus: Arc<dyn CommandBus> = Arc::new(AuthzCommandBus::new(
+            raw_bus,
+            authz.clone(),
+            None,
+            Arc::clone(&clock_fn),
+        ));
+        let semantic_query: Arc<dyn SemanticQuery> = Arc::new(AuthzSemanticQuery::new(
+            raw_query,
+            authz.clone(),
+            None,
+            clock_fn,
+        ));
         Self {
             config,
             ready: AtomicBool::new(true),
             active_tx_count: AtomicU64::new(0),
             kill_switch: ArcSwap::from_pointee(KillSwitchSnapshot::default()),
+            authz,
             idempotency: IdempotencyCoordinator::new(),
             ws_hub,
             jti_replay_store: JtiReplayStore::default(),
@@ -269,8 +306,8 @@ impl ApiState {
             wire_verifying_keys: HashMap::new(),
             default_tenant_id: TenantId::from_parts(1_700_000_000_000, 0, 1),
             default_org_id: OrgId::from_parts(1_700_000_000_000, 0, 1),
-            command_bus: Arc::new(DefaultInMemoryCommandBus),
-            semantic_query: Arc::new(DefaultInMemorySemanticQuery),
+            command_bus,
+            semantic_query,
             custody: Arc::new(InMemoryFileCustody::default()),
             placement_router: None,
             worker_pool: None,
@@ -285,7 +322,7 @@ impl ApiState {
             sandbox_sessions: Mutex::new(HashMap::new()),
             session_hygiene: SessionHygieneTracker::default(),
             tax_hygiene_advisories: Mutex::new(Vec::new()),
-            clock_override_secs: AtomicI64::new(-1),
+            clock_override_secs: clock_override,
             committed_business_writes: AtomicU64::new(0),
             simulated_handler_delay_ms: AtomicU64::new(0),
             pg_tx_slow_hold: Mutex::new(None),
@@ -695,10 +732,22 @@ impl ApiState {
             Arc::clone(&placement_router),
             Arc::clone(&admission_control),
         ));
+        let router_opt = Some(Arc::clone(&placement_router));
+        let clock_fn = make_clock_fn(Arc::clone(&state.clock_override_secs));
+        state.command_bus = Arc::new(AuthzCommandBus::new(
+            command_bus,
+            state.authz.clone(),
+            router_opt.clone(),
+            Arc::clone(&clock_fn),
+        ));
+        state.semantic_query = Arc::new(AuthzSemanticQuery::new(
+            semantic_query,
+            state.authz.clone(),
+            router_opt,
+            clock_fn,
+        ));
         state.placement_router = Some(placement_router);
         state.admission_control = admission_control;
-        state.command_bus = command_bus;
-        state.semantic_query = semantic_query;
         state
     }
 
@@ -728,6 +777,24 @@ impl ApiState {
             .and_then(|g| g.get(token).cloned())
     }
 
+    /// Updates `active_role_id` and `read_sensitive` on matching active bearer sessions after
+    /// `POST /api/v1/personas/activate`.
+    pub fn update_session_active_persona(
+        &self,
+        session_id: &SessionId,
+        active_persona: &str,
+        read_sensitive: bool,
+    ) {
+        if let Ok(mut guard) = self.bearer_sessions.lock() {
+            for sess in guard.values_mut() {
+                if &sess.session_id == session_id {
+                    sess.active_role_id = active_persona.to_owned();
+                    sess.read_sensitive = read_sensitive;
+                }
+            }
+        }
+    }
+
     /// Binds a Bearer token to an L0 partner firm/assignment/engagement epoch triple checked live
     /// against Control Plane `aifina_cp` in Barrier 4.
     pub fn register_partner_session_binding(
@@ -751,6 +818,7 @@ impl ApiState {
 
     /// Registers a server-verified interactive [`HumanActorProof`] for `ai_forbidden` actions.
     pub fn register_human_actor_proof(&self, proof: HumanActorProof) {
+        self.authz.register_legacy_mfa_evidence(&proof);
         if let Ok(mut guard) = self.human_actor_proofs.lock() {
             guard.insert(proof.proof_token.clone(), proof);
         }
@@ -814,6 +882,10 @@ impl ApiState {
             2
         };
         self.ws_hub.bump_staff_epoch(actor_id, new_epoch);
+        let _ = self.authz.with_lock(|st| {
+            st.staff_epochs.insert(actor_id.to_string(), new_epoch);
+            Ok(())
+        });
         new_epoch
     }
 
@@ -1077,6 +1149,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             "/api/v1/authority/claim-dr-writer",
             post(crate::cas_sync_routes::handle_claim_dr_writer),
         )
+        .merge(crate::routes::personas::personas_router())
         .layer(from_fn_with_state(
             Arc::clone(&state),
             nine_barrier_pipeline,
@@ -1123,7 +1196,10 @@ async fn handle_openapi_json() -> Response<Body> {
     jcs_json_response(StatusCode::OK, &doc, &[])
 }
 
-async fn handle_mcp_v1(Extension(pctx): Extension<PipelineRequestContext>) -> Response<Body> {
+async fn handle_mcp_v1(
+    State(state): State<Arc<ApiState>>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
     let req: McpJsonRpcRequest = match serde_json::from_value(pctx.parsed_body) {
         Ok(r) => r,
         Err(e) => {
@@ -1133,7 +1209,8 @@ async fn handle_mcp_v1(Extension(pctx): Extension<PipelineRequestContext>) -> Re
             ));
         }
     };
-    dispatch_stateless_mcp(&pctx.tenant_ctx, req)
+    let now_secs = current_epoch_secs(&state);
+    dispatch_stateless_mcp(&state, &pctx.tenant_ctx, req, now_secs).await
 }
 
 async fn handle_issue_ws_ticket(
@@ -1873,7 +1950,10 @@ where
 
         let bus_res = with_http_tx2_bridge(
             bridge.clone(),
-            state.command_bus.dispatch(&pctx.tenant_ctx, cmd_env),
+            with_human_proof_ctx(
+                pctx.human_actor_proof.clone(),
+                state.command_bus.dispatch(&pctx.tenant_ctx, cmd_env),
+            ),
         )
         .await;
 
@@ -1995,7 +2075,12 @@ where
     }
     tx_guard.arm_ambiguous();
 
-    if let Err(prob) = state.command_bus.dispatch(&pctx.tenant_ctx, cmd_env).await {
+    if let Err(prob) = with_human_proof_ctx(
+        pctx.human_actor_proof.clone(),
+        state.command_bus.dispatch(&pctx.tenant_ctx, cmd_env),
+    )
+    .await
+    {
         return jcs_problem_response(&prob);
     }
 

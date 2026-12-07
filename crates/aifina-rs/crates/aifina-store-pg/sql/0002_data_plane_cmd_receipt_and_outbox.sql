@@ -212,3 +212,49 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.cmd_receipt, public.sys_outbox
     TO axioma_app, aifina_runtime, aifina_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.custody_blob
     TO axioma_app, aifina_runtime, aifina_worker;
+
+DO $$
+BEGIN
+    IF to_regclass('public.authz_read_audit') IS NOT NULL THEN
+        GRANT INSERT ON TABLE public.authz_read_audit TO axioma_ledger_guard;
+    END IF;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION axioma.fn_record_authz_read_audit(
+    p_id TEXT,
+    p_created_at BIGINT,
+    p_org_id TEXT,
+    p_user_id TEXT,
+    p_actor_kind TEXT,
+    p_initiator_user_id TEXT,
+    p_resource_type TEXT,
+    p_resource_id TEXT,
+    p_sensitivity TEXT,
+    p_channel TEXT,
+    p_row_count BIGINT
+)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+BEGIN
+    IF axioma.current_org_id() IS NULL OR p_org_id <> axioma.current_org_id() THEN
+        RAISE EXCEPTION 'ERR_TENANT_MISMATCH: authz_read_audit org_id mismatch'
+            USING ERRCODE = '42501';
+    END IF;
+    INSERT INTO public.authz_read_audit
+        (id, created_at, org_id, version, user_id, actor_kind, initiator_user_id,
+         resource_type, resource_id, sensitivity, occurred_at, channel, row_count)
+    VALUES
+        (p_id, p_created_at, p_org_id, 1, p_user_id, p_actor_kind, p_initiator_user_id,
+         p_resource_type, p_resource_id, p_sensitivity, p_created_at, p_channel, p_row_count);
+END;
+$$;
+ALTER FUNCTION axioma.fn_record_authz_read_audit(TEXT, BIGINT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT)
+    OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_record_authz_read_audit(TEXT, BIGINT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT)
+    FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.fn_record_authz_read_audit(TEXT, BIGINT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT)
+    TO axioma_app, aifina_runtime, aifina_worker;

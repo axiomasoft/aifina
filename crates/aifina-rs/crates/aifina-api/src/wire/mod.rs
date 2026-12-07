@@ -5,9 +5,10 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use aifina_authz::BoundaryFreePayloadValidator;
 use aifina_core::{
-    ActorId, ActorKind, CommandReceiptId, LexicalJsonError, OrgId, ProblemDetails,
-    ProblemViolation, TenantId, canonicalize_jcs_bytes, scan_json_strict,
+    ActorId, ActorKind, CommandReceiptId, LexicalJsonError, OrgId, ProblemDetails, TenantId,
+    canonicalize_jcs_bytes, scan_json_strict,
 };
 use axum::body::Body;
 use axum::http::header::{ALLOW, CONTENT_TYPE, RETRY_AFTER};
@@ -22,16 +23,6 @@ use serde_json::Value;
 pub const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
 /// Canonical RFC 9457 media type (`application/problem+json; charset=utf-8`).
 pub const PROBLEM_JSON_CONTENT_TYPE: &str = "application/problem+json; charset=utf-8";
-
-/// Hard forbidden boundary field names in client JSON payloads and query params (`S03.01 §1.1`).
-const FORBIDDEN_BOUNDARY_KEYS: &[&str] = &[
-    "org_id",
-    "orgId",
-    "tenant_id",
-    "tenantId",
-    "actor_id",
-    "actorId",
-];
 
 /// Metadata envelope emitted on every successful REST response (`S03.01 §3.2`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,68 +165,19 @@ pub fn parse_json_body_strict(raw: &[u8]) -> Result<Value, ProblemDetails> {
 /// Returns `true` if `path` is exempt from the client Boundary-Free Payload Law.
 #[must_use]
 pub fn is_boundary_exempt_route(method: &str, path: &str) -> bool {
-    (method == "POST" && path == "/api/v1/org/switch")
-        || path.starts_with("/api/v1/partner/")
-        || path.starts_with("/api/v1/seams/")
+    BoundaryFreePayloadValidator::is_exempt_route(method, path)
 }
 
 /// Recursively checks JSON objects and arrays at arbitrary nesting depth for forbidden boundary
-/// arguments (`org_id`, `orgId`, `tenant_id`, `tenantId`, `actor_id`, `actorId`).
+/// arguments (`org_id`, `orgId`, `tenant_id`, `tenantId`, `actor_id`, `actorId`, `company_id`,
+/// `placement_epoch`, `policy_epoch`, etc.).
 pub fn check_boundary_free_json(value: &Value, path_prefix: &str) -> Result<(), ProblemDetails> {
-    match value {
-        Value::Object(map) => {
-            for (k, v) in map {
-                let full_path = if path_prefix.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{path_prefix}.{k}")
-                };
-                if FORBIDDEN_BOUNDARY_KEYS.contains(&k.as_str()) {
-                    return Err(ProblemDetails::from_code(
-                        "aifina.validation.boundary_arg_forbidden",
-                        format!("forbidden boundary context field `{full_path}` in client payload"),
-                    )
-                    .with_violations(vec![ProblemViolation {
-                        field: full_path,
-                        code: "boundary_arg_forbidden".to_owned(),
-                        message:
-                            "tenant/org/actor context must never be supplied in client payload"
-                                .to_owned(),
-                    }]));
-                }
-                check_boundary_free_json(v, &full_path)?;
-            }
-            Ok(())
-        }
-        Value::Array(items) => {
-            for (idx, item) in items.iter().enumerate() {
-                let elem_path = format!("{path_prefix}[{idx}]");
-                check_boundary_free_json(item, &elem_path)?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
+    BoundaryFreePayloadValidator::validate_json(value, path_prefix)
 }
 
 /// Checks URL query parameters for forbidden boundary arguments (`org_id`, `orgId`, etc.).
 pub fn check_boundary_free_query(raw_query: Option<&str>) -> Result<(), ProblemDetails> {
-    let Some(q) = raw_query else {
-        return Ok(());
-    };
-    for pair in q.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let key = pair.split('=').next().unwrap_or("");
-        if FORBIDDEN_BOUNDARY_KEYS.contains(&key) {
-            return Err(ProblemDetails::from_code(
-                "aifina.validation.boundary_arg_forbidden",
-                format!("forbidden boundary query parameter `{key}`"),
-            ));
-        }
-    }
-    Ok(())
+    BoundaryFreePayloadValidator::validate_query(raw_query)
 }
 
 /// Protected JWS header for `X-Flex-Sibling-Token` (`S03.02 §3.1`).

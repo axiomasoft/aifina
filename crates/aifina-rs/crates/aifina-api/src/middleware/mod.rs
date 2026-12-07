@@ -20,6 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod fenced_write_retry;
 pub mod pdp_and_rls_prologue;
+pub mod persona_and_entitlement;
 pub mod placement_and_rate_limit;
 
 pub use fenced_write_retry::{
@@ -124,6 +125,7 @@ fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     ) && path != "/mcp/v1"
         && path != "/api/v1/personas/ws-ticket"
+        && path != "/api/v1/reports/fls-ledger"
         && !path.starts_with("/api/v1/cas/uploads")
         && path != "/api/v1/sync/push"
         && path != "/api/v1/authority/claim-dr-writer"
@@ -136,13 +138,18 @@ fn is_export_route(path: &str) -> bool {
 fn is_ai_forbidden_route(method: &Method, path: &str) -> bool {
     *method == Method::POST
         && (path.ends_with("/push-draft")
+            || path.ends_with("/push-unsigned")
             || path.ends_with("/batch-sign")
             || path.ends_with("/submit-signature")
             || path.ends_with("/submit")
             || path.ends_with("/seal-year")
             || path.ends_with("/activate-axlic")
             || path.ends_with("/revoke")
-            || path.ends_with("/claim-dr-writer"))
+            || path.ends_with("/claim-dr-writer")
+            || path == "/api/v1/authz/roles/grant"
+            || path.ends_with("/shred")
+            || path.ends_with("/sign-ukep")
+            || path.ends_with("/sign-send"))
 }
 
 fn extract_route_params(route_template: &str, actual_path: &str) -> BTreeMap<String, String> {
@@ -340,15 +347,38 @@ async fn execute_barriers_2_to_9(
         }
     }
 
-    // 5c. ai_forbidden barrier: ONLY interactive `ActorKind::Human` with a fresh, bound
-    //     `HumanActorProof` (`<= 300s`) may invoke external legal/banking actions.
-    //     Blocks `ActorKind::Ai`, `ActorKind::Service`, and unproved/stale human sessions!
+    // 5c. ai_forbidden barrier: ONLY interactive `ActorKind::Human` (not AI-delegated) with a
+    //     fresh, bound `HumanActorProof` (`<= 300s`) may invoke external legal/banking actions.
+    //     Also extract optional proof headers/fields when provided on SoD / Break-Glass routes.
+    let extracted_proof_token = parts
+        .headers
+        .get("X-Human-Actor-Proof")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            parsed_body
+                .get("humanProofToken")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_owned);
+
     let human_actor_proof = if is_ai_forbidden_route(&method, &path) {
-        if tenant_ctx.actor_kind != ActorKind::Human {
+        let delegated_by_ai = state
+            .authz
+            .with_lock(|st| {
+                Ok(st
+                    .ai_delegated_sessions
+                    .contains(tenant_ctx.session_id.as_str()))
+            })
+            .unwrap_or(false);
+        if tenant_ctx.actor_kind != ActorKind::Human || delegated_by_ai {
             let prob = ProblemDetails::from_code(
                 "aifina.auth.ai_execution_forbidden",
                 format!(
-                    "route `{method} {path}` has ai_forbidden=true; actor_kind `{:?}` is forbidden, interactive HumanActorProof required",
+                    "route `{method} {path}` has ai_forbidden=true; actor_kind `{:?}` (delegated_by_ai={delegated_by_ai}) is forbidden, interactive HumanActorProof required",
                     tenant_ctx.actor_kind
                 ),
             )
@@ -356,20 +386,7 @@ async fn execute_barriers_2_to_9(
             .with_correlation_id(correlation_id.to_string());
             return jcs_problem_response(&prob);
         }
-        let proof_token = parts
-            .headers
-            .get("X-Human-Actor-Proof")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                parsed_body
-                    .get("humanProofToken")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            });
-        let Some(token) = proof_token else {
+        let Some(ref token) = extracted_proof_token else {
             let prob = ProblemDetails::from_code(
                 "aifina.auth.ai_execution_forbidden",
                 format!(
@@ -389,19 +406,44 @@ async fn execute_barriers_2_to_9(
             .with_correlation_id(correlation_id.to_string());
             return jcs_problem_response(&prob);
         };
-        if proof.actor_user_id != tenant_ctx.actor_id
-            || proof.session_id != tenant_ctx.session_id
-            || !proof.is_valid_at(now_secs)
-        {
-            let prob = ProblemDetails::from_code(
-                "aifina.auth.ai_execution_forbidden",
-                "HumanActorProof is expired (> 300s) or does not match active human actor/session",
-            )
-            .with_instance(path)
-            .with_correlation_id(correlation_id.to_string());
-            return jcs_problem_response(&prob);
+        let trusted_ev = state
+            .authz
+            .with_lock(|st| Ok(st.trusted_mfa.get(token.as_str()).cloned()))
+            .ok()
+            .flatten();
+        let binding = if path.ends_with("/push-unsigned") {
+            Some(aifina_authz::OperationProofBinding {
+                ability_key: "bank.draft.push_unsigned".to_owned(),
+                amount_minor: parsed_body
+                    .get("amount")
+                    .and_then(|a| a.get("minor"))
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<i64>().ok()),
+                account: parsed_body
+                    .get("bankAccount")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            })
+        } else {
+            None
+        };
+        if let Err(prob) = aifina_authz::HumanActorProofVerifier::verify(
+            Some(&proof),
+            trusted_ev.as_ref(),
+            &tenant_ctx.actor_id,
+            &tenant_ctx.session_id,
+            binding.as_ref(),
+            now_secs,
+        ) {
+            return jcs_problem_response(
+                &prob
+                    .with_instance(path)
+                    .with_correlation_id(correlation_id.to_string()),
+            );
         }
         Some(proof)
+    } else if let Some(ref token) = extracted_proof_token {
+        state.lookup_human_actor_proof(token)
     } else {
         None
     };
@@ -959,13 +1001,9 @@ async fn authenticate_and_verify_persona(
         )
     })?;
 
-    // Barrier 4: PersonaContext (`|active_persona| == 1`, policy_epoch, staff_epoch).
-    if session.active_role_id.trim().is_empty() {
-        return Err(ProblemDetails::from_code(
-            "aifina.auth.permission_denied",
-            "PersonaContext violation: |active_persona| must equal 1",
-        ));
-    }
+    // Barrier 4: PersonaContext (`|active_persona| == 1`, live grant check, policy_epoch, staff_epoch).
+    let resolved_persona =
+        persona_and_entitlement::resolve_persona_and_sensitivity(state, &session, now_secs)?;
     let active_policy_epoch = state.current_policy_epoch(&session.org_id);
     if session.policy_epoch != active_policy_epoch {
         return Err(ProblemDetails::from_code(
@@ -1012,12 +1050,12 @@ async fn authenticate_and_verify_persona(
         actor_id: session.actor_id,
         actor_kind: session.actor_kind,
         session_id: session.session_id,
-        active_role_id: session.active_role_id,
+        active_role_id: resolved_persona.active_persona,
         policy_epoch: session.policy_epoch,
         staff_epoch: session.staff_epoch,
         correlation_id,
         visible_direction_ids: session.visible_direction_ids,
-        read_sensitive: session.read_sensitive,
+        read_sensitive: resolved_persona.read_sensitive,
     })
 }
 

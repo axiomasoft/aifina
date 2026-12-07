@@ -87,6 +87,7 @@ dependencies = [
 name = "aifina-api"
 version = "0.1.0"
 dependencies = [
+ "aifina-authz",
  "aifina-ci",
  "aifina-core",
  "aifina-parser-sandbox",
@@ -125,6 +126,22 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "zeroize",
+]
+
+[[package]]
+name = "aifina-authz"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "aifina-core",
+ "aifina-ports",
+ "hex",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -382,6 +399,7 @@ name = "aifina-store-pg"
 version = "0.1.0"
 dependencies = [
  "aifina-api",
+ "aifina-authz",
  "aifina-core",
  "aifina-ports",
  "aifina-schema-gen",

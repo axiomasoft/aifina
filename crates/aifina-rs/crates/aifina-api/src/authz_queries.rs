@@ -1,0 +1,332 @@
+//! `SemanticQuery` decorator enforcing P2.4 persona descriptors, decision traces,
+//! dual-leg `is_sensitive` FLS, `OverlaySandbox` parity, and fail-closed `AuditReadObligation` (`Δ1`).
+
+use std::sync::Arc;
+
+use aifina_authz::{
+    BoundaryFreePayloadValidator, MandatorySecurityRewriter, QuerySecurityMode, ReadAuditEntry,
+    SensitivityLevel, execute_fail_closed_audited_read, requires_audit_read,
+};
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
+use aifina_store_pg::{
+    PlacementRouter, TenantPrologueCtx, TenantTx, TenantTxPrologue, insert_authz_read_audit_in_tx,
+    query_journal_lines_fls_in_tx,
+};
+use serde_json::{Value, json};
+
+use crate::authz_runtime::{AuthzRuntime, RuntimeAuditReadTx, compile_snapshot_locked};
+
+/// `SemanticQuery` decorator enforcing P2.4 persona descriptors, decision traces,
+/// dual-leg `is_sensitive` FLS, `OverlaySandbox` parity, and fail-closed `AuditReadObligation` (`Δ1`).
+pub struct AuthzSemanticQuery {
+    inner: Arc<dyn SemanticQuery>,
+    authz: AuthzRuntime,
+    router: Option<Arc<PlacementRouter>>,
+    clock_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+impl AuthzSemanticQuery {
+    /// Creates an [`AuthzSemanticQuery`] wrapping `inner`.
+    pub fn new(
+        inner: Arc<dyn SemanticQuery>,
+        authz: AuthzRuntime,
+        router: Option<Arc<PlacementRouter>>,
+        clock_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
+    ) -> Self {
+        Self {
+            inner,
+            authz,
+            router,
+            clock_fn,
+        }
+    }
+}
+
+impl SemanticQuery for AuthzSemanticQuery {
+    fn execute<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        query: QueryRequest,
+    ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
+        Box::pin(async move {
+            BoundaryFreePayloadValidator::validate_json(&query.filters, "")?;
+            let now_secs = (self.clock_fn)();
+
+            match query.view_key.as_str() {
+                "personas.available" => self.query_available_personas(ctx, now_secs),
+                "personas.effective_abilities" => self.query_effective_abilities(ctx, now_secs),
+                "personas.approvals" => self.query_approvals(ctx),
+                "personas.decisions.explain" => self.query_decision_explain(&query),
+                "reports.fls_ledger" | "reports.export_stream" => {
+                    self.execute_fls_or_export_query(ctx, &query, now_secs)
+                        .await
+                }
+                _ => self.inner.execute(ctx, query).await,
+            }
+        })
+    }
+}
+
+impl AuthzSemanticQuery {
+    fn query_available_personas(
+        &self,
+        ctx: &TenantCtx,
+        now_secs: i64,
+    ) -> Result<QueryPage, ProblemDetails> {
+        let data = self.authz.with_lock(|st| {
+            let allowed =
+                st.registry
+                    .allowed_personas(&ctx.org_id, ctx.actor_id.as_str(), now_secs);
+            let descriptors: Vec<_> = allowed
+                .iter()
+                .map(|p| {
+                    let spec = p.spec();
+                    let rs = spec.ability_mask.contains_bit(66);
+                    spec.to_descriptor(rs)
+                })
+                .collect();
+            Ok(json!({
+                "activePersona": ctx.active_role_id,
+                "personas": descriptors,
+            }))
+        })?;
+        Ok(QueryPage {
+            data,
+            next_cursor: None,
+        })
+    }
+
+    fn query_effective_abilities(
+        &self,
+        ctx: &TenantCtx,
+        now_secs: i64,
+    ) -> Result<QueryPage, ProblemDetails> {
+        let data = self.authz.with_lock(|st| {
+            let snap = compile_snapshot_locked(st, ctx, now_secs)?;
+            let keys = snap.effective_mask.to_sorted_keys();
+            Ok(json!({
+                "activePersona": snap.active_persona.as_str(),
+                "readSensitive": snap.read_sensitive,
+                "authzRulesVersion": snap.rules_version,
+                "catalogMerkleRoot": snap.catalog_merkle_root,
+                "effectiveAbilities": keys,
+                "descriptor": snap.active_persona.spec().to_descriptor(snap.read_sensitive),
+            }))
+        })?;
+        Ok(QueryPage {
+            data,
+            next_cursor: None,
+        })
+    }
+
+    fn query_approvals(&self, ctx: &TenantCtx) -> Result<QueryPage, ProblemDetails> {
+        let data = self.authz.with_lock(|st| {
+            let list = st.sod.approvals.list_for_org(&ctx.org_id);
+            Ok(json!({ "approvals": list }))
+        })?;
+        Ok(QueryPage {
+            data,
+            next_cursor: None,
+        })
+    }
+
+    fn query_decision_explain(&self, query: &QueryRequest) -> Result<QueryPage, ProblemDetails> {
+        let dref = query
+            .filters
+            .get("decisionRef")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.validation.invalid_payload",
+                    "missing `decisionRef`",
+                )
+            })?;
+        let trace = self.authz.with_lock(|st| {
+            st.decisions.get(dref).cloned().ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.resource.not_found",
+                    format!("decisionRef `{dref}` not found"),
+                )
+            })
+        })?;
+        let jcs_str = canonicalize_jcs_string(&trace).map_err(|e| {
+            ProblemDetails::from_code("aifina.infra.upstream_unavailable", e.to_string())
+        })?;
+        let val: Value = serde_json::from_str(&jcs_str).map_err(|e| {
+            ProblemDetails::from_code("aifina.infra.upstream_unavailable", e.to_string())
+        })?;
+        Ok(QueryPage {
+            data: val,
+            next_cursor: None,
+        })
+    }
+
+    async fn execute_fls_or_export_query(
+        &self,
+        ctx: &TenantCtx,
+        query: &QueryRequest,
+        now_secs: i64,
+    ) -> Result<QueryPage, ProblemDetails> {
+        let is_export = query.view_key == "reports.export_stream"
+            || query.filters.get("isExport").and_then(Value::as_bool) == Some(true);
+        let is_sandbox = query.filters.get("isSandbox").and_then(Value::as_bool) == Some(true)
+            || aifina_store_pg::current_pg_sandbox_mode();
+        let drilldown_sensitive = query
+            .filters
+            .get("drilldownSensitive")
+            .and_then(Value::as_bool)
+            == Some(true);
+        let req_sensitivity = match query.filters.get("sensitivity").and_then(Value::as_str) {
+            Some("pii_subject") => SensitivityLevel::PiiSubject,
+            Some("executive_payroll") => SensitivityLevel::ExecutivePayroll,
+            _ => SensitivityLevel::Commercial,
+        };
+        let channel = if is_export { "rest_export" } else { "web_ui" };
+        let res_type = query
+            .filters
+            .get("resourceType")
+            .and_then(Value::as_str)
+            .unwrap_or("rpt_definition_line");
+        let res_id = query
+            .filters
+            .get("resourceId")
+            .and_then(Value::as_str)
+            .unwrap_or("rpt_ledger");
+
+        let (snap, fail_ins, fail_cmt) = self.authz.with_lock(|st| {
+            let snap = compile_snapshot_locked(st, ctx, now_secs)?;
+            if drilldown_sensitive {
+                MandatorySecurityRewriter::guard_drill_down(&snap, true, false, None)
+                    .map_err(|e| e.to_problem_details())?;
+            }
+            Ok((
+                snap,
+                st.inject_read_audit_insert_failure,
+                st.inject_read_audit_commit_failure,
+            ))
+        })?;
+
+        if let Some(router) = &self.router
+            && let Ok(route) = router.resolve(ctx.org_id.as_str()).await
+        {
+            let mut tx_ctx = ctx.clone();
+            tx_ctx.read_sensitive = snap.read_sensitive;
+            let prologue = TenantPrologueCtx::from_verified_tenant_ctx(
+                &tx_ctx,
+                route.placement_epoch,
+                is_sandbox,
+            )
+            .map_err(|e| e.to_problem_details())?;
+            let mut tx = TenantTx::begin(&route.rw_pool, TenantTxPrologue::write(prologue))
+                .await
+                .map_err(|e| e.to_problem_details())?;
+            let fls = query_journal_lines_fls_in_tx(
+                &mut tx,
+                &snap,
+                QuerySecurityMode {
+                    is_sandbox,
+                    is_export,
+                },
+            )
+            .await
+            .map_err(|e| e.to_problem_details())?;
+
+            if fail_ins {
+                return Err(ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "injected authz_read_audit PG insert failure (Δ1)",
+                ));
+            }
+            let row_count = i64::try_from(fls.visible_lines.len()).unwrap_or(i64::MAX);
+            if requires_audit_read(snap.active_persona, req_sensitivity) {
+                let aud_id = PrefixedUlid::generate("ara")
+                    .map_err(|e| {
+                        ProblemDetails::from_code(
+                            "aifina.infra.upstream_unavailable",
+                            e.to_string(),
+                        )
+                    })?
+                    .to_string();
+                let entry = ReadAuditEntry {
+                    id: aud_id,
+                    org_id: ctx.org_id.clone(),
+                    user_id: ctx.actor_id.to_string(),
+                    actor_kind: ctx.actor_kind,
+                    initiator_user_id: None,
+                    resource_type: res_type.to_owned(),
+                    resource_id: res_id.to_owned(),
+                    sensitivity: req_sensitivity,
+                    occurred_at_ms: now_secs * 1000,
+                    channel: channel.to_owned(),
+                    row_count,
+                };
+                insert_authz_read_audit_in_tx(&mut tx, &entry)
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+            }
+            if fail_cmt {
+                return Err(ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "injected authz_read_audit PG commit failure (Δ1)",
+                ));
+            }
+            tx.commit().await.map_err(|e| e.to_problem_details())?;
+            return Ok(QueryPage {
+                data: json!({
+                    "visibleLines": fls.visible_lines,
+                    "totalDebitMinor": fls.total_debit_minor.to_string(),
+                    "totalCreditMinor": fls.total_credit_minor.to_string(),
+                    "maskedSensitiveRows": fls.obligations.masked_sensitive_rows,
+                    "isSandbox": is_sandbox,
+                }),
+                next_cursor: None,
+            });
+        }
+
+        let fls = self.authz.with_lock(|st| {
+            let lines = st
+                .journal_lines
+                .get(ctx.org_id.as_str())
+                .cloned()
+                .unwrap_or_default();
+            let result = MandatorySecurityRewriter::filter_journal_lines(
+                &snap,
+                QuerySecurityMode {
+                    is_sandbox,
+                    is_export,
+                },
+                &lines,
+            );
+            let tx = RuntimeAuditReadTx {
+                log: &mut st.read_audit_log,
+                staged: Vec::new(),
+                fail_insert: st.inject_read_audit_insert_failure,
+                fail_commit: st.inject_read_audit_commit_failure,
+            };
+            let count = i64::try_from(result.visible_lines.len()).unwrap_or(i64::MAX);
+            execute_fail_closed_audited_read(
+                tx,
+                &snap,
+                None,
+                res_type,
+                res_id,
+                req_sensitivity,
+                channel,
+                now_secs * 1000,
+                |_| Ok((result, count)),
+            )
+        })?;
+
+        Ok(QueryPage {
+            data: json!({
+                "visibleLines": fls.visible_lines,
+                "totalDebitMinor": fls.total_debit_minor.to_string(),
+                "totalCreditMinor": fls.total_credit_minor.to_string(),
+                "maskedSensitiveRows": fls.obligations.masked_sensitive_rows,
+                "isSandbox": is_sandbox,
+            }),
+            next_cursor: None,
+        })
+    }
+}
