@@ -169,6 +169,9 @@ fn write_file_atomic(dest: &Path, data: &[u8]) -> Result<(), BackupError> {
 }
 
 use aifina_core::canonicalize_jcs_bytes;
+use aifina_org::pii_vault::{ReplayReport, SignedWormActHistory};
+use aifina_ports::ExternalRetentionKeyringPort;
+use ed25519_dalek::VerifyingKey;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -176,6 +179,7 @@ use zeroize::Zeroizing;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::pii_vault_sqlite::reapply_worm_history_on_sqlite_conn;
 use crate::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
 
 /// Backup archive format version.
@@ -205,6 +209,13 @@ pub enum BackupError {
     /// Required backup artifact or manifest entry is missing or failed integrity check.
     #[error("BACKUP_MANIFEST_INVALID: {0}")]
     ManifestInvalid(String),
+    /// Backup contains a 152-FZ PII Vault (`pii_vault_subject`), so publishing without verified
+    /// surviving WORM destruction history & pre-publication replay is forbidden (fail-closed).
+    #[error("BACKUP_WORM_DESTRUCTION_REPLAY_REQUIRED: {0}")]
+    WormDestructionReplayRequired(String),
+    /// Surviving WORM destruction history failed signature, chain, cutoff, or replay verification.
+    #[error("BACKUP_WORM_HISTORY_UNVERIFIABLE: {0}")]
+    WormHistoryUnverifiable(String),
     /// Underlying SQLite or filesystem I/O error.
     #[error("backup I/O error: {0}")]
     Io(String),
@@ -264,7 +275,21 @@ pub struct BackupBundleInputs<'a> {
     pub external_receipts_ledger_jcs: &'a [u8],
 }
 
-/// Result returned after [`restore_and_verify_backup`] succeeds.
+/// Pre-publication WORM destruction replay context required whenever restoring a `.aifina-backup`
+/// containing a 152-FZ PII Vault (`pii_vault_subject`).
+pub struct BackupWormReplayContext<'a> {
+    /// Surviving external retention keyring (outside DB dir).
+    pub keyring: &'a dyn ExternalRetentionKeyringPort,
+    /// Independently surviving Ed25519-signed & hash-chained WORM destruction act history.
+    pub worm_history: &'a SignedWormActHistory,
+    /// Required trusted cutoff UTC epoch ms through which `worm_history` MUST be valid.
+    pub required_cutoff_utc_ms: i64,
+    /// Trusted verifying key for `worm_history`.
+    pub verifying_key: &'a VerifyingKey,
+}
+
+/// Result returned after [`restore_and_verify_backup`] or
+/// [`restore_and_verify_backup_with_worm_replay`] succeeds.
 #[derive(Debug, Clone)]
 pub struct RestoredBackupInfo {
     /// Verified manifest read from `backup-manifest.jcs.json`.
@@ -275,6 +300,8 @@ pub struct RestoredBackupInfo {
     pub restored_keystore_path: PathBuf,
     /// Number of verified CAS blobs restored.
     pub restored_cas_blob_count: usize,
+    /// Summary of pre-publication WORM destruction act replay (present when DB contains PII Vault).
+    pub worm_replay_report: Option<ReplayReport>,
 }
 
 /// Executes an online encrypted snapshot via `VACUUM main INTO 'file:...?cipher=chacha20&key=raw:hex:...'`.
@@ -550,14 +577,26 @@ pub fn create_backup_archive(
 
 /// Restores and cryptographically verifies a `.aifina-backup` archive into `target_dir`.
 ///
-/// Performs a full Zip-Slip & symlink & `retention-keyring` pre-audit strictly BEFORE writing
-/// any file to disk, verifies every CAS blob against `cas-manifest.jcs.json` (failing with
-/// `BACKUP_CAS_BLOB_MISSING_OR_CORRUPT` on any 1-byte corruption or missing blob), and runs
-/// `PRAGMA quick_check` on the decrypted `db.aifina`.
+/// Fails closed with [`BackupError::WormDestructionReplayRequired`] if the backup contains a
+/// 152-FZ PII Vault (`pii_vault_subject`); callers restoring a PII-Vault database MUST use
+/// [`restore_and_verify_backup_with_worm_replay`] so all post-cutoff WORM destruction acts are
+/// verified and reapplied strictly BEFORE atomic directory publication (`Blocker 6`).
 pub fn restore_and_verify_backup(
     archive_path: &Path,
     target_dir: &Path,
     backup_dek: &Zeroizing<[u8; 32]>,
+) -> Result<RestoredBackupInfo, BackupError> {
+    restore_and_verify_backup_with_worm_replay(archive_path, target_dir, backup_dek, None)
+}
+
+/// Restores and cryptographically verifies a `.aifina-backup` archive into `target_dir`,
+/// enforcing fail-closed pre-publication WORM destruction act replay on the isolated staged DB
+/// strictly BEFORE `publish_staged_dir_atomic` touches `target_dir` (`Blocker 6`).
+pub fn restore_and_verify_backup_with_worm_replay(
+    archive_path: &Path,
+    target_dir: &Path,
+    backup_dek: &Zeroizing<[u8; 32]>,
+    worm_replay: Option<&BackupWormReplayContext<'_>>,
 ) -> Result<RestoredBackupInfo, BackupError> {
     let file = File::open(archive_path).map_err(|e| BackupError::Io(e.to_string()))?;
     let mut zip = ZipArchive::new(file).map_err(|e| BackupError::ManifestInvalid(e.to_string()))?;
@@ -738,6 +777,58 @@ pub fn restore_and_verify_backup(
     // Fail-closed key & integrity check in isolated staging dir BEFORE touching `target_dir`.
     verify_encrypted_db_file(&staged_db_path, backup_dek)?;
 
+    // PASS 3b (Blocker 6): Check whether staged `db.aifina` contains a 152-FZ PII Vault.
+    // If so, REQUIRE verified surviving WORM destruction history and replay ALL post-cutoff
+    // destruction acts onto the STAGED DB strictly BEFORE publishing `target_dir`!
+    let worm_replay_report = {
+        let (mut staged_conn, _staged_guard) = open_hardened_connection(
+            &staged_db_path,
+            backup_dek,
+            false,
+            SyncProfile::Normal,
+            DeviceProfile::Desktop,
+        )
+        .map_err(|e| BackupError::QuickCheckFailed(e.to_string()))?;
+
+        let has_pii_vault: i64 = staged_conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'pii_vault_subject'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| BackupError::QuickCheckFailed(e.to_string()))?;
+
+        let report_opt = if has_pii_vault > 0 {
+            let ctx = worm_replay.ok_or_else(|| {
+                BackupError::WormDestructionReplayRequired(
+                    "restored backup contains 152-FZ pii_vault_subject; refusing to publish without verified surviving WORM destruction history replay"
+                        .to_owned(),
+                )
+            })?;
+            let rep = reapply_worm_history_on_sqlite_conn(
+                &mut staged_conn,
+                ctx.keyring,
+                ctx.required_cutoff_utc_ms,
+                ctx.worm_history,
+                ctx.verifying_key,
+            )
+            .map_err(|e| BackupError::WormHistoryUnverifiable(e.to_string()))?;
+            staged_conn
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .map_err(|e| BackupError::Io(e.to_string()))?;
+            Some(rep)
+        } else {
+            None
+        };
+        drop(staged_conn);
+        report_opt
+    };
+
+    if worm_replay_report.is_some() {
+        // Re-verify encrypted DB integrity after WORM destruction replay mutations.
+        verify_encrypted_db_file(&staged_db_path, backup_dek)?;
+    }
+
     // Ensure the staged directory contains ZERO stale `-wal` or `-shm` sidecars before publication.
     let mut staged_wal = staged_db_path.as_os_str().to_os_string();
     staged_wal.push("-wal");
@@ -747,9 +838,8 @@ pub fn restore_and_verify_backup(
     let _ = fs::remove_file(PathBuf::from(staged_shm));
     sync_dir_best_effort(&staging_dir);
 
-    // PASS 4: All cryptographic, manifest, staging, and SQLite quick_check barriers passed ->
-    // atomically publish the complete staged directory onto `target_dir` in one directory swap
-    // (`RENAME_EXCHANGE` on Linux/macOS, or rename-aside + automatic rollback fallback).
+    // PASS 4: All cryptographic, manifest, staging, WORM replay, and SQLite quick_check barriers
+    // passed -> atomically publish the complete staged directory onto `target_dir` in one swap.
     publish_staged_dir_atomic(&mut staging_guard, staging_parent, target_dir)?;
 
     let restored_db_path = target_dir.join("db.aifina");
@@ -760,5 +850,6 @@ pub fn restore_and_verify_backup(
         restored_db_path,
         restored_keystore_path,
         restored_cas_blob_count: cas_manifest.blobs.len(),
+        worm_replay_report,
     })
 }

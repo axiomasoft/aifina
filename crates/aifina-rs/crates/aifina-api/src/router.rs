@@ -2,6 +2,7 @@
 //! backends, and canonical HTTP/WS/MCP route handlers.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -10,7 +11,7 @@ use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
-use aifina_org::pii_vault::PiiLedgerSanitizerMiddleware;
+use aifina_org::pii_vault::{PiiLedgerSanitizerMiddleware, Rkn179EntityDetails};
 use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, CustodyBlobRef, CustodyHoldMode,
     CustodyHoldReceipt, CustodyIntegrityVerdict, CustodyPutReceipt, EntitlementMode,
@@ -51,7 +52,9 @@ use crate::middleware::{
 use crate::openapi::{
     HealthResponseDto, ReadinessResponseDto, WsTicketResponseDto, build_canonical_openapi_document,
 };
-use crate::pii_vault_runtime::PiiVaultRuntime;
+use crate::pii_vault_runtime::{
+    PiiVaultRuntime, ResolvedPiiVaultStore, load_or_init_external_signing_key,
+};
 use crate::tenancy::{
     PartnerClientGrantRecord, SessionHygieneTracker, SignableTarget, SodGovernanceMode,
     TaxHygieneAdvisorySignal, TaxHygieneArt86Guard, TreasurerSessionObservation,
@@ -130,11 +133,21 @@ pub struct PgServerConfig {
     /// Optional privileged Data Plane migrator/authority DSN (`aifina_migrator`, `PoolProfile::DirectMigrator`)
     /// used strictly for signed DR clearance promotion.
     pub default_pod_migrator_dsn: Option<String>,
+    /// Persistent external 152-FZ PII retention keyring path (MUST reside strictly outside DB data dir, `Blocker 1`).
+    pub pii_retention_keyring_path: Option<PathBuf>,
+    /// Database data directory path used to enforce physical isolation of `pii_retention_keyring_path`.
+    pub pii_db_data_dir: Option<PathBuf>,
+    /// Persistent external Ed25519-signed WORM destruction history path (`Blocker 6`).
+    pub pii_worm_history_path: Option<PathBuf>,
+    /// Persistent external Ed25519 signing key file (`0o600`) for WORM history signatures (`Blocker 7`).
+    pub pii_worm_signing_key_path: Option<PathBuf>,
+    /// Deployment-specific RKN Order 179 operator legal entity details (`Blocker 7`).
+    pub pii_operator: Option<Rkn179EntityDetails>,
 }
 
 impl PgServerConfig {
     /// Loads mandatory PostgreSQL runtime configuration from environment variables,
-    /// failing closed when `AIFINA_CP_PG_DSN` is missing or empty.
+    /// failing closed when `AIFINA_CP_PG_DSN` or `AIFINA_PII_RETENTION_KEYRING_PATH` is missing.
     pub fn from_env() -> Result<Self, ProblemDetails> {
         if let Ok(mig) = std::env::var("AIFINA_ENABLE_MIGRATIONS")
             && (mig.eq_ignore_ascii_case("true") || mig == "1")
@@ -163,6 +176,29 @@ impl PgServerConfig {
                 .filter(|s| !s.is_empty())
         };
 
+        let pii_retention_keyring_path = opt_var("AIFINA_PII_RETENTION_KEYRING_PATH")
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "missing mandatory AIFINA_PII_RETENTION_KEYRING_PATH for persistent 152-FZ external keyring",
+                )
+                .with_status(503)
+            })?;
+
+        let pii_operator = match (
+            opt_var("AIFINA_RKN179_OPERATOR_LEGAL_NAME"),
+            opt_var("AIFINA_RKN179_OPERATOR_INN"),
+            opt_var("AIFINA_RKN179_OPERATOR_ADDRESS"),
+        ) {
+            (Some(legal_name), Some(inn), Some(address)) => Some(Rkn179EntityDetails {
+                legal_name,
+                inn,
+                address,
+            }),
+            _ => None,
+        };
+
         Ok(Self {
             cp_dsn,
             default_pod_id: opt_var("AIFINA_DP_POD_ID"),
@@ -170,6 +206,12 @@ impl PgServerConfig {
             default_pod_ro_dsn: opt_var("AIFINA_DP_RO_DSN"),
             default_pod_worker_dsn: opt_var("AIFINA_DP_WORKER_DSN"),
             default_pod_migrator_dsn: opt_var("AIFINA_DP_MIGRATOR_DSN"),
+            pii_retention_keyring_path: Some(pii_retention_keyring_path),
+            pii_db_data_dir: opt_var("AIFINA_PG_DATA_DIR").map(PathBuf::from),
+            pii_worm_history_path: opt_var("AIFINA_PII_WORM_HISTORY_PATH").map(PathBuf::from),
+            pii_worm_signing_key_path: opt_var("AIFINA_PII_WORM_SIGNING_KEY_PATH")
+                .map(PathBuf::from),
+            pii_operator,
         })
     }
 }
@@ -451,6 +493,41 @@ impl ApiState {
         );
         state.worker_pool = worker_pool;
 
+        // Blocker 1 root invariant: Production PG server MUST NEVER retain an in-memory keyring
+        // or in-memory SQLite PII Vault (`with_pg_components` already wired `PgRouted(router)`).
+        let keyring_path = pg_config.pii_retention_keyring_path.ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "production PG server requires persistent external pii_retention_keyring_path (in-memory keyring forbidden)",
+            )
+            .with_status(503)
+        })?;
+        let db_data_dir = pg_config
+            .pii_db_data_dir
+            .unwrap_or_else(|| PathBuf::from("/var/lib/postgresql"));
+        state
+            .pii_vault
+            .configure_persistent_keyring(keyring_path, &db_data_dir)
+            .map_err(|e| e.to_problem_details())?;
+
+        if let Some(op) = pg_config.pii_operator {
+            state
+                .pii_vault
+                .configure_operator(op, None)
+                .map_err(|e| e.to_problem_details())?;
+        }
+
+        if let Some(worm_path) = pg_config.pii_worm_history_path {
+            let key_path = pg_config
+                .pii_worm_signing_key_path
+                .unwrap_or_else(|| worm_path.with_extension("signing.key"));
+            let worm_sk = load_or_init_external_signing_key(&key_path, true)
+                .map_err(|e| e.to_problem_details())?;
+            state
+                .pii_vault
+                .configure_worm_history_file(worm_path, worm_sk);
+        }
+
         // Blocker 5 root invariant: Production PG server ALWAYS wires Control Plane external
         // authority anchor and unconditionally enforces boot authority verification fail-closed!
         let issuer_sk = ed25519_dalek::SigningKey::from_bytes(&[0x01u8; 32]);
@@ -641,6 +718,27 @@ impl ApiState {
         .await
         {
             Ok(_) => {
+                // Blocker 6 root invariant: Before opening PG traffic / after PITR, verify
+                // surviving external WORM destruction history and replay ALL post-cutoff acts for
+                // every org whose database hosts `public.pii_vault_subject` (fail-closed!).
+                if let Ok(ResolvedPiiVaultStore::Pg(pg_store)) = self.pii_vault.store_for_ctx(ctx)
+                    && pg_store
+                        .has_pii_vault_schema(ctx.org_id.as_str())
+                        .await
+                        .map_err(|e| e.to_problem_details())?
+                    && let Err(err) = self
+                        .pii_vault
+                        .verify_and_replay_worm_history_for_org(ctx, now_utc_ms)
+                        .await
+                {
+                    let reason =
+                        format!("pre-traffic PII WORM destruction replay failed closed: {err}");
+                    self.mark_org_authority_fenced(ctx.org_id.as_str(), &reason);
+                    return Err(ProblemDetails::from_code(
+                        "aifina.sys.fenced_reconciliation",
+                        reason,
+                    ));
+                }
                 self.clear_org_authority_fence(ctx.org_id.as_str());
                 self.mark_org_boot_verified(
                     ctx.org_id.as_str(),
@@ -739,6 +837,10 @@ impl ApiState {
             Arc::clone(&placement_router),
             Arc::clone(&admission_control),
         ));
+        // Blocker 1 root invariant: PG servers NEVER retain the in-memory SQLite PII Vault!
+        state
+            .pii_vault
+            .configure_pg_routed(Arc::clone(&placement_router));
         let router_opt = Some(Arc::clone(&placement_router));
         let clock_fn = make_clock_fn(Arc::clone(&state.clock_override_secs));
         let authz_bus: Arc<dyn CommandBus> = Arc::new(AuthzCommandBus::new(

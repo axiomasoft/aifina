@@ -615,6 +615,11 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             default_pod_ro_dsn: None,
             default_pod_worker_dsn: None,
             default_pod_migrator_dsn: None,
+            pii_retention_keyring_path: None,
+            pii_db_data_dir: None,
+            pii_worm_history_path: None,
+            pii_worm_signing_key_path: None,
+            pii_operator: None,
         },
         CancellationToken::new(),
     )
@@ -637,6 +642,11 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             default_pod_ro_dsn: None,
             default_pod_worker_dsn: None,
             default_pod_migrator_dsn: None,
+            pii_retention_keyring_path: None,
+            pii_db_data_dir: None,
+            pii_worm_history_path: None,
+            pii_worm_signing_key_path: None,
+            pii_operator: None,
         },
         CancellationToken::new(),
     )
@@ -880,6 +890,8 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     );
 
     // --- 2. Build live server via ApiState::new_production_pg (ALL data-plane traffic via Odyssey!) ---
+    let kr_base = std::env::temp_dir().join(format!("aifina-p21-keyring-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&kr_base);
     let pg_cfg = PgServerConfig {
         cp_dsn: pg.primary_dsn("aifina_cp_runtime", "aifina_cprt_pw"),
         default_pod_id: Some(pod_id.to_owned()),
@@ -887,6 +899,11 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         default_pod_ro_dsn: Some(pg.odyssey_ro_dsn("aifina_runtime", "aifina_rt_pw")),
         default_pod_worker_dsn: Some(pg.odyssey_rw_dsn("aifina_worker", "aifina_wk_pw")),
         default_pod_migrator_dsn: None,
+        pii_retention_keyring_path: Some(kr_base.join("external_custody/retention.jcs")),
+        pii_db_data_dir: Some(kr_base.join("pg_data")),
+        pii_worm_history_path: None,
+        pii_worm_signing_key_path: None,
+        pii_operator: None,
     };
     let prod_state = Arc::new(
         ApiState::new_production_pg(

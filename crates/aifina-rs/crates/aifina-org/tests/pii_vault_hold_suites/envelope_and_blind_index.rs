@@ -109,16 +109,52 @@ fn envelope_crypto_aad_kek_rotation_slot_revocation_and_blind_indexes() -> Resul
         .map_err(|e| e.to_string())?;
     assert_eq!(pt_after_rot.as_slice(), b"secret-core");
 
-    // Revoke ONLY Subject 1 in 2026Q4: old backup wrapped DEK for S1 MUST fail against surviving keyring,
-    // while Subject 2 in the EXACT SAME quarterly bucket `KEK_org_ret_2026Q4` STILL decrypts!
+    // Blocker 5: Production shredding ONLY knows the current rotated bucket (`s1_v2` = 2027Q1)
+    // and revokes `&s1_v2`. Both `s1_v2` AND the pre-rotation backup `s1_old_wrapped` (`s1_v1` =
+    // 2026Q4) MUST become permanently unrecoverable, while Subject 2 in `KEK_org_ret_2026Q4`
+    // STILL decrypts!
     keyring
-        .revoke_subject_slot(&s1_v1)
+        .revoke_subject_slot(&s1_v2)
         .map_err(|e| e.to_string())?;
-    assert!(PiiEnvelopeCrypto::unwrap_dek_external(&keyring, &s1_v1, &s1_old_wrapped).is_err());
+    assert!(
+        PiiEnvelopeCrypto::unwrap_dek_external(&keyring, &s1_v2, &s1_rewrapped).is_err(),
+        "current rotated slot must fail unwrap after revocation"
+    );
+    assert!(
+        PiiEnvelopeCrypto::unwrap_dek_external(&keyring, &s1_v1, &s1_old_wrapped).is_err(),
+        "pre-rotation backup wrapped DEK MUST fail unwrap after revoking current slot (Blocker 5)"
+    );
+    assert!(
+        keyring
+            .is_subject_slot_revoked(&s1_v1)
+            .map_err(|e| e.to_string())?,
+        "pre-rotation slot must report revoked"
+    );
     let s2_unwrapped =
         PiiEnvelopeCrypto::unwrap_dek_external(&keyring, &s2_same_bucket, &s2_wrapped)
             .map_err(|e| e.to_string())?;
     assert_eq!(s2_unwrapped.as_slice(), deks.opt_zeroizing().as_slice());
+
+    // Also verify identical Blocker 5 pre-rotation backup revocation on InMemoryExternalRetentionKeyring!
+    let mem_kr = aifina_org::pii_vault::InMemoryExternalRetentionKeyring::new();
+    let mem_old = PiiEnvelopeCrypto::wrap_dek_external(&mem_kr, &s1_v1, &deks.core_zeroizing())
+        .map_err(|e| e.to_string())?;
+    let mem_s2 =
+        PiiEnvelopeCrypto::wrap_dek_external(&mem_kr, &s2_same_bucket, &deks.opt_zeroizing())
+            .map_err(|e| e.to_string())?;
+    let mem_new = PiiEnvelopeCrypto::rewrap_dek_for_kek_rotation(&mem_kr, &s1_v1, &s1_v2, &mem_old)
+        .map_err(|e| e.to_string())?;
+    mem_kr
+        .revoke_subject_slot(&s1_v2)
+        .map_err(|e| e.to_string())?;
+    assert!(PiiEnvelopeCrypto::unwrap_dek_external(&mem_kr, &s1_v2, &mem_new).is_err());
+    assert!(PiiEnvelopeCrypto::unwrap_dek_external(&mem_kr, &s1_v1, &mem_old).is_err());
+    assert_eq!(
+        PiiEnvelopeCrypto::unwrap_dek_external(&mem_kr, &s2_same_bucket, &mem_s2)
+            .map_err(|e| e.to_string())?
+            .as_slice(),
+        deks.opt_zeroizing().as_slice()
+    );
 
     // 3. Blind indexes across all 5 canonical forms, checksum failures, equivalence, and cross-tenant separation.
     assert_eq!(

@@ -4,28 +4,27 @@
 
 use std::sync::Arc;
 
-use aifina_core::{ActorKind, PrefixedUlid};
+use aifina_core::{ActorKind, PrefixedUlid, canonicalize_jcs_string};
 use aifina_ports::{
     DocumentRenderPort, ExternalRetentionKeyringPort, FileCustodyPort, SubjectKeySlotRef,
 };
-use ed25519_dalek::SigningKey;
+use ed25519_dalek::{SigningKey, VerifyingKey};
+use jiff::Timestamp;
+use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
-use crate::pii_vault::blind_index::compute_blind_index_hmac;
+use crate::pii_vault::blind_index::{BlindIndexFieldKind, compute_blind_index_hmac};
 use crate::pii_vault::envelope_crypto::{AadContextParts, PiiEnvelopeCrypto};
 use crate::pii_vault::records::{
     BlindIndexRecord, RetentionHoldRecord, SubjectRecord, VaultCipherRecord, VaultKeyRecord,
 };
-use crate::pii_vault::retention::{
-    compute_release_retain_until, extend_retention_deadline, retention_bucket_for_iso_date,
-    utc_date_from_epoch_secs,
-};
+use crate::pii_vault::retention::{retention_bucket_for_iso_date, utc_date_from_epoch_secs};
 use crate::pii_vault::rkn179_act_builder::{
     Rkn179EntityDetails, Rkn179Signer, Rkn179SignerEvidenceMode,
 };
 use crate::pii_vault::store_port::{
-    ArchiveReadRequest, CreateSubjectInput, OperationalReadRequest, PiiVaultAuthzContext,
-    PiiVaultReadAuditEntry, PiiVaultStore,
+    ArchiveReadRequest, CreateSubjectInput, DestructionAuditAttribution, OperationalReadRequest,
+    PiiVaultAuthzContext, PiiVaultReadAuditEntry, PiiVaultStore, ScheduledRetentionMandate,
 };
 use crate::pii_vault::types::{
     CipherSlot, DestructionReasonCode, DestructionSlot, KeySlot, PiiVaultError, VaultStatus,
@@ -33,6 +32,191 @@ use crate::pii_vault::types::{
 use crate::pii_vault::vault_orchestrator::{
     CrashBoundary, DestructionOutcome, DestructionRequest, PiiDestructionOrchestrator,
 };
+
+/// Strict allowlist of statutory keys permitted inside `CORE_PII` (`CORE_STATUTORY_DEK`).
+/// Operational contact fields (`phone`, `email`, `notes`, messengers, marketing preferences, etc.)
+/// MUST live exclusively in `OPERATIONAL_PII` (`OPT_OPERATIONAL_DEK`) so consent withdrawal under
+/// hold immediately and irreversibly destroys them (Blocker 3 invariant).
+const CORE_STATUTORY_ALLOWED_KEYS: &[&str] = &[
+    "fio",
+    "fullName",
+    "lastName",
+    "firstName",
+    "middleName",
+    "patronymic",
+    "birthDate",
+    "birthPlace",
+    "citizenship",
+    "taxResidency",
+    "snils",
+    "inn",
+    "innFl",
+    "passport",
+    "passportSeries",
+    "passportNumber",
+    "passportIssuedBy",
+    "passportIssuedAt",
+    "identityDoc",
+    "registrationAddress",
+    "legalAddress",
+    "statutoryBasis",
+    "employmentRecord",
+];
+
+const FORBIDDEN_OPERATIONAL_KEYS_IN_CORE: &[&str] = &[
+    "phone",
+    "phones",
+    "mobile",
+    "telephone",
+    "email",
+    "emails",
+    "mail",
+    "telegram",
+    "whatsapp",
+    "messenger",
+    "notes",
+    "note",
+    "comment",
+    "comments",
+    "marketing",
+    "marketingConsent",
+    "channel",
+    "contactAddress",
+    "correspondenceAddress",
+];
+
+/// Partitions a person's raw `piiPayload` UTF-8 JSON bytes into strictly separated, zeroizing
+/// `(core_pii_json, operational_pii_json, blind_index_fields)` so statutory archive data
+/// (`CORE_STATUTORY_DEK`) NEVER retains personal contacts (`phone`, `email`, `notes`, etc.).
+#[allow(clippy::type_complexity)]
+pub fn partition_person_pii_payload_bytes(
+    raw_json_bytes: Option<&[u8]>,
+) -> Result<
+    (
+        Zeroizing<Vec<u8>>,
+        Zeroizing<Vec<u8>>,
+        Vec<(BlindIndexFieldKind, Zeroizing<String>)>,
+    ),
+    PiiVaultError,
+> {
+    let parsed: Option<Value> = match raw_json_bytes {
+        Some(bytes) if !bytes.is_empty() => Some(serde_json::from_slice(bytes).map_err(|e| {
+            PiiVaultError::InvalidIdentifier(format!("invalid person piiPayload JSON: {e}"))
+        })?),
+        _ => None,
+    };
+    let mut core_map = Map::new();
+    let mut opt_map = Map::new();
+    let mut blind_fields = Vec::new();
+
+    if let Some(Value::Object(obj)) = parsed.as_ref() {
+        if let Some(Value::Object(explicit_core)) = obj.get("core") {
+            for (k, v) in explicit_core {
+                if is_forbidden_operational_key(k) {
+                    return Err(PiiVaultError::InvalidIdentifier(format!(
+                        "operational contact field '{k}' is forbidden inside CORE_PII slot"
+                    )));
+                }
+                core_map.insert(k.clone(), v.clone());
+            }
+        }
+        if let Some(Value::Object(explicit_opt)) = obj.get("operational") {
+            for (k, v) in explicit_opt {
+                opt_map.insert(k.clone(), v.clone());
+            }
+        }
+        for (k, v) in obj {
+            if k == "core" || k == "operational" {
+                continue;
+            }
+            if CORE_STATUTORY_ALLOWED_KEYS
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(k))
+            {
+                core_map.insert(k.clone(), v.clone());
+            } else {
+                opt_map.insert(k.clone(), v.clone());
+            }
+        }
+
+        let extract_str = |key: &str| -> Option<String> {
+            core_map
+                .get(key)
+                .or_else(|| opt_map.get(key))
+                .or_else(|| obj.get(key))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        };
+        if let Some(snils) = extract_str("snils") {
+            blind_fields.push((BlindIndexFieldKind::Snils11, Zeroizing::new(snils)));
+        }
+        if let Some(inn) = extract_str("inn").or_else(|| extract_str("innFl")) {
+            blind_fields.push((BlindIndexFieldKind::InnFl12, Zeroizing::new(inn)));
+        }
+        if let Some(passport) = extract_str("passport") {
+            blind_fields.push((BlindIndexFieldKind::PassportHash, Zeroizing::new(passport)));
+        }
+        if let Some(phone) = extract_str("phone").or_else(|| extract_str("mobile")) {
+            blind_fields.push((BlindIndexFieldKind::PhoneE164, Zeroizing::new(phone)));
+        }
+        if let Some(email) = extract_str("email") {
+            blind_fields.push((BlindIndexFieldKind::EmailNorm, Zeroizing::new(email)));
+        }
+    }
+
+    let core_json = canonicalize_jcs_string(&Value::Object(core_map))
+        .map_err(|e| PiiVaultError::InvalidIdentifier(format!("core PII JCS error: {e}")))?;
+    let opt_json = canonicalize_jcs_string(&Value::Object(opt_map))
+        .map_err(|e| PiiVaultError::InvalidIdentifier(format!("operational PII JCS error: {e}")))?;
+    Ok((
+        Zeroizing::new(core_json.into_bytes()),
+        Zeroizing::new(opt_json.into_bytes()),
+        blind_fields,
+    ))
+}
+
+fn is_forbidden_operational_key(key: &str) -> bool {
+    FORBIDDEN_OPERATIONAL_KEYS_IN_CORE
+        .iter()
+        .any(|f| f.eq_ignore_ascii_case(key))
+}
+
+fn check_no_operational_keys_recursive(val: &Value) -> Result<(), PiiVaultError> {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if is_forbidden_operational_key(k) {
+                    return Err(PiiVaultError::InvalidIdentifier(format!(
+                        "operational contact field '{k}' must be stored in OPERATIONAL_PII, not CORE_PII"
+                    )));
+                }
+                check_no_operational_keys_recursive(v)?;
+            }
+            Ok(())
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                check_no_operational_keys_recursive(item)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Validates that a `CORE_PII` JSON payload contains zero operational contact fields (`phone`,
+/// `email`, `notes`, messengers, etc.) so consent withdrawal under hold never leaves contacts behind.
+pub fn validate_core_pii_has_no_operational_fields(core_bytes: &[u8]) -> Result<(), PiiVaultError> {
+    if core_bytes.is_empty() {
+        return Ok(());
+    }
+    if let Ok(val) = serde_json::from_slice::<Value>(core_bytes) {
+        check_no_operational_keys_recursive(&val)?;
+    }
+    Ok(())
+}
 
 /// High-level 152-FZ PII Vault domain service coordinating crypto, authorization, audit, and custody.
 pub struct PiiVaultService<S: PiiVaultStore> {
@@ -79,6 +263,7 @@ impl<S: PiiVaultStore> PiiVaultService<S> {
         &self,
         input: CreateSubjectInput,
     ) -> Result<SubjectRecord, PiiVaultError> {
+        validate_core_pii_has_no_operational_fields(input.core_pii_json.as_slice())?;
         let deks = PiiEnvelopeCrypto::generate_subject_deks()?;
         let bucket_date = input
             .effective_retain_until
@@ -94,7 +279,7 @@ impl<S: PiiVaultStore> PiiVaultService<S> {
             input.kek_version,
             KeySlot::CoreStatutoryDek,
             &deks.core_zeroizing(),
-            &input.core_pii_json,
+            input.core_pii_json.as_slice(),
             input.created_at_ms,
         )?;
         let (opt_key, opt_cipher) = self.build_slot_key_and_cipher(
@@ -104,18 +289,18 @@ impl<S: PiiVaultStore> PiiVaultService<S> {
             input.kek_version,
             KeySlot::OptOperationalDek,
             &deks.opt_zeroizing(),
-            &input.operational_pii_json,
+            input.operational_pii_json.as_slice(),
             input.created_at_ms,
         )?;
 
         let subject = SubjectRecord {
             id: input.subject_id.clone(),
             org_id: org_s.clone(),
-            party_id: input.party_id,
+            party_id: input.party_id.clone(),
             subject_category: input.subject_category,
             vault_status: VaultStatus::Active,
             max_retention_basis: input.max_retention_basis,
-            effective_retain_until: input.effective_retain_until,
+            effective_retain_until: input.effective_retain_until.clone(),
             active_fz402_hold: input.active_fz402_hold,
             litigation_hold: input.litigation_hold,
             pending_destruction_op_id: None,
@@ -131,7 +316,7 @@ impl<S: PiiVaultStore> PiiVaultService<S> {
         let mut blind_indexes = Vec::new();
         for (bik_version, bik_bytes) in &input.active_biks {
             for (field_kind, raw_val) in &input.blind_index_fields {
-                let hmac_hex = compute_blind_index_hmac(bik_bytes, *field_kind, raw_val)?;
+                let hmac_hex = compute_blind_index_hmac(bik_bytes, *field_kind, raw_val.as_str())?;
                 blind_indexes.push(BlindIndexRecord {
                     id: gen_pii_ulid()?,
                     org_id: org_s.clone(),
@@ -254,31 +439,46 @@ impl<S: PiiVaultStore> PiiVaultService<S> {
         self.store.register_retention_hold(hold).await
     }
 
-    /// Releases an open hold under the subject lock, computing `Jan 1 of release_year + 1 + years`
-    /// and preserving `max(current, computed)`.
-    #[allow(clippy::too_many_arguments)]
+    /// Releases an open hold under the subject lock (`FOR UPDATE` / `BEGIN IMMEDIATE`).
+    ///
+    /// Security & Major 1 invariants:
+    /// - Strictly requires an authenticated human actor (0 AI) with verified fresh `HumanActorProof`.
+    /// - Derives `released_by_actor_id` from `authz.actor_id` (never caller-supplied).
+    /// - Derives `release_year` and `released_at_ms` from server UTC clock (`authz.now_epoch_secs`).
+    /// - Derives `retain_years_after_release` strictly from the locked `pii_vault_retention_hold`
+    ///   row in storage and monotonically preserves `max(current, Jan 1 of release_year + 1 + years)`.
     pub async fn release_hold(
         &self,
-        org_id: &str,
+        authz: &PiiVaultAuthzContext,
         subject_id: &str,
         hold_id: &str,
-        released_by_actor_id: &str,
-        release_year: i16,
-        retain_years_after_release: u16,
-        released_at_ms: i64,
     ) -> Result<SubjectRecord, PiiVaultError> {
-        let computed = compute_release_retain_until(release_year, retain_years_after_release)?;
-        let (subj, _, _, _) = self.store.load_subject_state(org_id, subject_id).await?;
-        let extended =
-            extend_retention_deadline(subj.effective_retain_until.as_deref(), &computed)?;
+        if authz.actor_kind == ActorKind::Ai {
+            return Err(PiiVaultError::AiExecutionForbidden(
+                "AI actors are forbidden from releasing PII retention holds".to_owned(),
+            ));
+        }
+        if authz.actor_kind != ActorKind::Human {
+            return Err(PiiVaultError::Forbidden(
+                "releasing a PII retention hold requires an authenticated human actor".to_owned(),
+            ));
+        }
+        authz.verify_human_mfa("pii.retention_hold.release")?;
+
+        let release_year = Timestamp::from_second(authz.now_epoch_secs)
+            .map_err(|e| PiiVaultError::InvalidIdentifier(format!("invalid release epoch: {e}")))?
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .year();
+        let released_at_ms = authz.now_epoch_secs.saturating_mul(1000);
+
         self.store
             .release_retention_hold(
-                org_id,
+                authz.org_id.as_str(),
                 subject_id,
                 hold_id,
-                released_by_actor_id,
+                &authz.actor_id,
+                release_year,
                 released_at_ms,
-                &extended,
             )
             .await
     }
@@ -310,6 +510,7 @@ impl<S: PiiVaultStore> PiiVaultService<S> {
             Err(PiiVaultError::LegalHoldLocked(_)) => DestructionSlot::OptOperationalDek,
             Err(other) => return Err(other),
         };
+        let attribution = DestructionAuditAttribution::human(&authz.actor_id);
         self.orchestrator()
             .execute(DestructionRequest {
                 authz: authz.clone(),
@@ -318,6 +519,7 @@ impl<S: PiiVaultStore> PiiVaultService<S> {
                 reason_code: DestructionReasonCode::ConsentRevoked215,
                 signers,
                 correlation_id: correlation_id.to_owned(),
+                audit_attribution: attribution,
                 crash_at,
             })
             .await
@@ -336,6 +538,7 @@ impl<S: PiiVaultStore> PiiVaultService<S> {
         crash_at: Option<CrashBoundary>,
     ) -> Result<DestructionOutcome, PiiVaultError> {
         authz.verify_shred_actor_and_mfa()?;
+        let attribution = DestructionAuditAttribution::human(&authz.actor_id);
         self.orchestrator()
             .execute(DestructionRequest {
                 authz: authz.clone(),
@@ -344,7 +547,54 @@ impl<S: PiiVaultStore> PiiVaultService<S> {
                 reason_code,
                 signers,
                 correlation_id: correlation_id.to_owned(),
+                audit_attribution: attribution,
                 crash_at,
+            })
+            .await
+    }
+
+    /// Scheduled retention-expiry crypto-shredding (`DestructionReasonCode::RetentionExpired` ONLY).
+    ///
+    /// Authorized strictly by an Ed25519-signed [`ScheduledRetentionMandate`] issued by a human
+    /// officer (verified against `officer_verifying_key` at `now_epoch_secs`), executed as
+    /// `ActorKind::Service` with `initiator_user_id = mandate.authorized_by_officer_id` — NEVER
+    /// forging a `HumanActorProof` and NEVER executable by `ActorKind::Ai`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shred_expired_subject_by_schedule(
+        &self,
+        mandate: &ScheduledRetentionMandate,
+        officer_verifying_key: &VerifyingKey,
+        subject_id: &str,
+        signers: Vec<Rkn179Signer>,
+        correlation_id: &str,
+        now_epoch_secs: i64,
+    ) -> Result<DestructionOutcome, PiiVaultError> {
+        mandate.verify(&mandate.org_id, officer_verifying_key, now_epoch_secs)?;
+        let service_actor_id = "svc_retention_scheduler";
+        let service_ctx = PiiVaultAuthzContext {
+            org_id: mandate.org_id.clone(),
+            actor_id: service_actor_id.to_owned(),
+            actor_kind: ActorKind::Service,
+            can_read_subject: false,
+            can_read_statutory_archive: false,
+            can_shred_subject: true,
+            human_proof: None,
+            now_epoch_secs,
+        };
+        let attribution = DestructionAuditAttribution::scheduled_service(
+            service_actor_id,
+            mandate.authorized_by_officer_id.as_str(),
+        );
+        self.orchestrator()
+            .execute(DestructionRequest {
+                authz: service_ctx,
+                subject_id: subject_id.to_owned(),
+                target_slot: DestructionSlot::AllSubjectKeys,
+                reason_code: DestructionReasonCode::RetentionExpired,
+                signers,
+                correlation_id: correlation_id.to_owned(),
+                audit_attribution: attribution,
+                crash_at: None,
             })
             .await
     }

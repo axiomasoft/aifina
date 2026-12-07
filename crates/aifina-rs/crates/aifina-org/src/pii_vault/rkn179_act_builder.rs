@@ -27,7 +27,7 @@ use aifina_ports::{
     CustodyBlobRef, CustodyHoldMode, DocumentRenderPort, FileCustodyPort, StatutoryFormTemplate,
     StatutoryPdfRenderRequest,
 };
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -70,10 +70,34 @@ pub struct Rkn179Signer {
     pub actor_id: String,
     /// Official title / position (e.g. `Ответственный за организацию обработки ПДн`).
     pub position: String,
-    /// Optional full name used ONLY when `ControlledSignedOriginalWithCommissionNames` is active.
+    /// Responsible person full name (required for `ControlledSignedOriginalWithCommissionNames`).
     pub controlled_pdf_display_name: Option<String>,
-    /// Qualified certificate thumbprint / signature reference.
+    /// Cryptographic certificate / public-key SHA-256 thumbprint (`64` lowercase hex chars).
     pub certificate_thumbprint: String,
+}
+
+impl Rkn179Signer {
+    /// Computes the canonical 64-hex SHA-256 certificate thumbprint bound to `verifying_key`.
+    #[must_use]
+    pub fn certificate_thumbprint_for_key(verifying_key: &VerifyingKey) -> String {
+        hex::encode(Sha256::digest(verifying_key.as_bytes()))
+    }
+
+    /// Constructs a cryptographically bound [`Rkn179Signer`] from a real signing key and name.
+    #[must_use]
+    pub fn from_verifying_key(
+        actor_id: impl Into<String>,
+        full_name: Option<String>,
+        position: impl Into<String>,
+        verifying_key: &VerifyingKey,
+    ) -> Self {
+        Self {
+            actor_id: actor_id.into(),
+            position: position.into(),
+            controlled_pdf_display_name: full_name,
+            certificate_thumbprint: Self::certificate_thumbprint_for_key(verifying_key),
+        }
+    }
 }
 
 /// Full input required to produce RKN Order 179 destruction evidence.
@@ -150,6 +174,9 @@ pub(crate) struct SignedDetachedEnvelope {
     pub operation_id: String,
     pub pdfa_sha256_hex: String,
     pub journal_extract_sha256_hex: String,
+    pub signer_actor_id: String,
+    pub signer_position: String,
+    pub certificate_thumbprint: String,
     pub signature_hex: String,
     pub verifying_key_hex: String,
 }
@@ -181,7 +208,11 @@ fn validate_entity(label: &str, e: &Rkn179EntityDetails) -> Result<(), PiiVaultE
     Ok(())
 }
 
-fn validate_input(input: &Rkn179ActInput) -> Result<(), PiiVaultError> {
+fn is_valid_hex_thumbprint(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn validate_input(input: &Rkn179ActInput, signing_key: &SigningKey) -> Result<(), PiiVaultError> {
     validate_entity("operator", &input.operator)?;
     if let Some(ref proc) = input.processor {
         validate_entity("processor", proc)?;
@@ -201,7 +232,9 @@ fn validate_input(input: &Rkn179ActInput) -> Result<(), PiiVaultError> {
             "RKN-179 act requires at least one responsible signer".to_owned(),
         ));
     }
-    for s in &input.signers {
+    let expected_primary_thumb =
+        Rkn179Signer::certificate_thumbprint_for_key(&signing_key.verifying_key());
+    for (idx, s) in input.signers.iter().enumerate() {
         if s.actor_id.trim().is_empty()
             || s.position.trim().is_empty()
             || s.certificate_thumbprint.trim().is_empty()
@@ -210,6 +243,22 @@ fn validate_input(input: &Rkn179ActInput) -> Result<(), PiiVaultError> {
                 "each RKN-179 signer requires actor_id, position, and certificate_thumbprint"
                     .to_owned(),
             ));
+        }
+        if !is_valid_hex_thumbprint(&s.certificate_thumbprint) {
+            return Err(PiiVaultError::EvidenceVerification(format!(
+                "RKN-179 signer '{}' certificate_thumbprint must be a real 64-hex cryptographic fingerprint (fabricated references rejected)",
+                s.actor_id
+            )));
+        }
+        if idx == 0
+            && !s
+                .certificate_thumbprint
+                .eq_ignore_ascii_case(&expected_primary_thumb)
+        {
+            return Err(PiiVaultError::EvidenceVerification(format!(
+                "primary RKN-179 signer '{}' certificate_thumbprint does not match the signing key",
+                s.actor_id
+            )));
         }
         if input.signer_mode
             == Rkn179SignerEvidenceMode::ControlledSignedOriginalWithCommissionNames
@@ -242,27 +291,34 @@ pub(crate) fn compute_signing_digest(
     pdf_sha256: &str,
     journal_sha256: &str,
     operation_id: &str,
+    signer_actor_id: &str,
+    certificate_thumbprint: &str,
 ) -> [u8; 32] {
     let mut h = Sha256::new();
-    h.update(b"aifina.rkn179.evidence.v1\n");
+    h.update(b"aifina.rkn179.evidence.v2\n");
     h.update(operation_id.as_bytes());
     h.update(b"\n");
     h.update(pdf_sha256.as_bytes());
     h.update(b"\n");
     h.update(journal_sha256.as_bytes());
+    h.update(b"\n");
+    h.update(signer_actor_id.as_bytes());
+    h.update(b"\n");
+    h.update(certificate_thumbprint.as_bytes());
     h.finalize().into()
 }
 
 /// Builds the RKN Order 179 PDF/A-2u act via [`DocumentRenderPort`] (`Typst 0.15.1`), signs
-/// both act and ISPDn journal extract electronically, stores & locks all 3 artifacts in
-/// [`FileCustodyPort`] for `>= 3 years`, and verifies digests by reading them back.
+/// both act and ISPDn journal extract electronically with the responsible signer's key, stores &
+/// locks all 3 artifacts in [`FileCustodyPort`] for `>= 3 years`, and verifies digests & signer
+/// identity by reading them back.
 pub async fn build_and_custody_rkn179_evidence(
     input: &Rkn179ActInput,
     renderer: &dyn DocumentRenderPort,
     custody: &dyn FileCustodyPort,
     signing_key: &SigningKey,
 ) -> Result<Rkn179BuiltEvidence, PiiVaultError> {
-    validate_input(input)?;
+    validate_input(input, signing_key)?;
     let retain_act_until = compute_act_retain_until(&input.destroyed_date_utc)?;
     let retain_until_epoch_seconds = iso_date_to_end_of_day_epoch_secs(&retain_act_until)?;
     let categories = categories_for_destruction_slot(input.destroyed_slot);
@@ -345,10 +401,13 @@ pub async fn build_and_custody_rkn179_evidence(
         .map_err(|e| PiiVaultError::EvidenceVerification(format!("journal JCS error: {e}")))?;
     let journal_extract_sha256_hex = hex::encode(Sha256::digest(journal_extract_jcs.as_bytes()));
 
+    let primary_signer = &input.signers[0];
     let digest = compute_signing_digest(
         &pdf_artifact.sha256_hex,
         &journal_extract_sha256_hex,
         &input.operation_id,
+        &primary_signer.actor_id,
+        &primary_signer.certificate_thumbprint,
     );
     let sig = signing_key.sign(&digest);
     let sig_env = SignedDetachedEnvelope {
@@ -357,6 +416,9 @@ pub async fn build_and_custody_rkn179_evidence(
         operation_id: input.operation_id.clone(),
         pdfa_sha256_hex: pdf_artifact.sha256_hex.clone(),
         journal_extract_sha256_hex: journal_extract_sha256_hex.clone(),
+        signer_actor_id: primary_signer.actor_id.clone(),
+        signer_position: primary_signer.position.clone(),
+        certificate_thumbprint: primary_signer.certificate_thumbprint.clone(),
         signature_hex: hex::encode(sig.to_bytes()),
         verifying_key_hex: hex::encode(signing_key.verifying_key().to_bytes()),
     };

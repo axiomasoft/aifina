@@ -92,6 +92,16 @@ impl SubjectKeySlotRef {
         )
     }
 
+    /// Bucket-independent subject key-slot identity (`{org_id}:{subject_id}:{key_slot}`).
+    ///
+    /// Terminal revocation of a subject slot applies to EVERY historical and rotated retention
+    /// bucket for this `(org_id, subject_id, key_slot)` so pre-rotation backups can NEVER be
+    /// decrypted after production shredding, without disturbing any other subject in those buckets.
+    #[must_use]
+    pub fn subject_slot_identity(&self) -> String {
+        format!("{}:{}:{}", self.org_id, self.subject_id, self.key_slot)
+    }
+
     /// Canonical quarterly bucket scope key for the organization.
     #[must_use]
     pub fn org_bucket_key(&self) -> String {

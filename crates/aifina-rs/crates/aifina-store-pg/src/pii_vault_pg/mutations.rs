@@ -1,8 +1,9 @@
 //! PostgreSQL 19.0 guarded transactional mutations for [`super::PgPiiVaultStore`].
 
 use aifina_org::pii_vault::{
-    BlindIndexRecord, DestructionActRecord, DestructionSlot, HoldBasis, PiiVaultError,
-    RetentionHoldRecord, SubjectRecord, VaultCipherRecord, VaultKeyRecord,
+    BlindIndexRecord, DestructionActRecord, DestructionAuditAttribution, DestructionSlot,
+    HoldBasis, PiiVaultError, RetentionHoldRecord, SubjectRecord, VaultCipherRecord,
+    VaultKeyRecord,
 };
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
@@ -212,6 +213,7 @@ pub(super) async fn apply_destruction_in_pg(
     destroyed_at_ms: i64,
     journal_payload_jcs: &str,
     correlation_id: &str,
+    audit_attribution: &DestructionAuditAttribution,
 ) -> Result<(), PiiVaultError> {
     match act.destroyed_slot {
         DestructionSlot::OptOperationalDek => {
@@ -288,14 +290,16 @@ pub(super) async fn apply_destruction_in_pg(
         "INSERT INTO public.sys_audit_record
          (id, created_at, org_id, actor_kind, actor_id, initiator_user_id, action,
           object_type, object_id, new_json, reason, correlation_id, record_hash)
-         VALUES ($1, $2, $3, 'human', $4, $4, 'pii.subject.destroyed',
-                 'pii_vault_subject', $5, $6, $7, $8, $9)
+         VALUES ($1, $2, $3, $4, $5, $6, 'pii.subject.destroyed',
+                 'pii_vault_subject', $7, $8, $9, $10, $11)
          ON CONFLICT (org_id, id) DO NOTHING",
     )
     .bind(&act.journal_audit_record_id)
     .bind(destroyed_at_ms)
     .bind(&act.org_id)
-    .bind(&act.executed_by_actor_id)
+    .bind(audit_attribution.actor_kind_sql())
+    .bind(&audit_attribution.actor_id)
+    .bind(&audit_attribution.initiator_user_id)
     .bind(&act.subject_id)
     .bind(journal_payload_jcs)
     .bind(act.destruction_reason_code.as_sql())

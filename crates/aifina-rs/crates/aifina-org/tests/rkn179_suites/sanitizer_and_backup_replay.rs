@@ -7,14 +7,15 @@ use aifina_org::pii_vault::{
     InMemoryExternalRetentionKeyring, OperationalReadRequest, PII_LEAK_VIOLATION_CODE,
     PiiLedgerSanitizerMiddleware, PiiVaultService, PiiVaultStore, RetentionBasis,
     SignedWormActHistory, StatutoryArchivePurpose, SubjectCategory, VaultStatus,
-    export_pii_vault_bundle, import_pii_vault_bundle_and_reapply,
+    compute_blind_index_hmac, export_pii_vault_bundle, import_pii_vault_bundle_and_reapply,
     reapply_post_cutoff_destruction_acts,
 };
 use aifina_org::{SQLITE_STRICT_HIERARCHY_DDL, SQLITE_STRICT_PII_VAULT_DDL};
 use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use aifina_render::TypstDocumentRenderAdapter;
 use aifina_store_sqlite::encrypted_vacuum_backup::{
-    BackupBundleInputs, create_backup_archive, restore_and_verify_backup,
+    BackupBundleInputs, BackupError, BackupWormReplayContext, create_backup_archive,
+    restore_and_verify_backup, restore_and_verify_backup_with_worm_replay,
 };
 use aifina_store_sqlite::os_secret_store::InMemoryOsSecretStore;
 use aifina_store_sqlite::pii_vault_sqlite::SqlitePiiVaultStore;
@@ -27,6 +28,7 @@ use aifina_store_sqlite::three_slot_keystore::{
 use ed25519_dalek::SigningKey;
 use jiff::ToSpan;
 use serde_json::json;
+use zeroize::Zeroizing;
 
 use crate::pii_vault_hold_helpers::{
     build_sqlite_vault_store, default_operator, default_signer_mode, default_signers, human_authz,
@@ -91,7 +93,33 @@ async fn ledger_sanitizer_middleware_and_ai_forbidden_guard() -> Result<(), Stri
         );
     }
 
-    // Person party upsert forces surrogate name `Физлицо #<party_id>`.
+    // Blocker 2: Raw `piiPayload` MUST NEVER pass through CommandBus / sys_outbox!
+    let raw_pii_bus_err = bus
+        .dispatch(
+            &ctx,
+            CommandEnvelope {
+                command_key: "org.party.upsert".to_owned(),
+                idempotency_key: "idem_party_person_raw_pii".to_owned(),
+                payload: json!({
+                    "partyId": "pty_01J00000000000000000000333",
+                    "kind": "person",
+                    "name": "Иванов Иван Иванович",
+                    "piiPayload": { "fio": "Иванов Иван Иванович" }
+                }),
+            },
+        )
+        .await
+        .err()
+        .ok_or("raw piiPayload on CommandBus MUST be rejected with 422 (Blocker 2)")?;
+    assert_eq!(raw_pii_bus_err.status, 422);
+    assert!(
+        raw_pii_bus_err
+            .violations
+            .iter()
+            .any(|v| v.code == PII_LEAK_VIOLATION_CODE)
+    );
+
+    // Sanitized person party upsert (with piiSubjectId, 0 raw piiPayload) forces surrogate `Физлицо #<party_id>`.
     let pty_res = bus
         .dispatch(
             &ctx,
@@ -102,7 +130,7 @@ async fn ledger_sanitizer_middleware_and_ai_forbidden_guard() -> Result<(), Stri
                     "partyId": "pty_01J00000000000000000000333",
                     "kind": "person",
                     "name": "Иванов Иван Иванович",
-                    "piiPayload": { "fio": "Иванов Иван Иванович" }
+                    "piiSubjectId": "pii_01J00000000000000000000333"
                 }),
             },
         )
@@ -162,6 +190,7 @@ async fn backup_restore_and_bundle_import_reapply_partial_and_full_acts_fail_clo
     let live_store = Arc::new(SqlitePiiVaultStore::new(conn).map_err(|e| e.to_string())?);
     let custody = make_cas("backup-replay")?;
     let signing_key = SigningKey::from_bytes(&[0x88u8; 32]);
+    let vk = signing_key.verifying_key();
     let svc = PiiVaultService::new(
         Arc::clone(&live_store),
         keyring.clone(),
@@ -175,21 +204,23 @@ async fn backup_restore_and_bundle_import_reapply_partial_and_full_acts_fail_clo
 
     let now_secs = now_utc_secs();
     let today_iso = utc_date_from_epoch_secs(now_secs);
-    let yesterday_iso = today_iso
+    let expired_past_iso = today_iso
         .parse::<jiff::civil::Date>()
         .map_err(|e| e.to_string())?
-        .checked_sub(1.day())
+        .checked_sub(15.days())
         .map_err(|e| e.to_string())?
         .to_string();
     let actor = "usr_01J00000000000000000000401";
     let authz = human_authz(&org_id, actor, now_secs, true)?;
 
-    // Seed 3 subjects: s_full (will be fully shredded), s_part (will be partially withdrawn), s_ctrl (unaffected control!)
+    // Seed 3 subjects: s_full (will be fully shredded 10 days ago -> Major 3 historical replay!),
+    // s_part (will be partially withdrawn), s_ctrl (unaffected control!)
+    let bik_v1 = [0x99u8; 32];
     let s_full = "pii_01J00000000000000000000411".to_owned();
     let s_part = "pii_01J00000000000000000000412".to_owned();
     let s_ctrl = "pii_01J00000000000000000000413".to_owned();
     for (sid, retain, fz_hold, phone) in [
-        (&s_full, yesterday_iso.as_str(), false, "+79994440001"),
+        (&s_full, expired_past_iso.as_str(), false, "+79994440001"),
         (&s_part, "2076-01-01", true, "+79994440002"),
         (&s_ctrl, "2076-01-01", true, "+79994440003"),
     ] {
@@ -202,11 +233,16 @@ async fn backup_restore_and_bundle_import_reapply_partial_and_full_acts_fail_clo
             effective_retain_until: Some(retain.to_owned()),
             active_fz402_hold: fz_hold,
             litigation_hold: false,
-            core_pii_json: format!(r#"{{"subject":"{sid}","core":"secret"}}"#).into_bytes(),
-            operational_pii_json: format!(r#"{{"phone":"{phone}"}}"#).into_bytes(),
-            blind_index_fields: vec![(BlindIndexFieldKind::PhoneE164, phone.to_owned())],
+            core_pii_json: Zeroizing::new(
+                format!(r#"{{"subject":"{sid}","core":"secret"}}"#).into_bytes(),
+            ),
+            operational_pii_json: Zeroizing::new(format!(r#"{{"phone":"{phone}"}}"#).into_bytes()),
+            blind_index_fields: vec![(
+                BlindIndexFieldKind::PhoneE164,
+                Zeroizing::new(phone.to_owned()),
+            )],
             kek_version: 1,
-            active_biks: vec![(1, [0x99u8; 32])],
+            active_biks: vec![(1, Zeroizing::new(bik_v1))],
             created_at_ms: now_secs * 1000,
             creation_date_utc: today_iso.clone(),
         })
@@ -249,13 +285,24 @@ async fn backup_restore_and_bundle_import_reapply_partial_and_full_acts_fail_clo
     .await
     .map_err(|e| e.to_string())?;
 
-    // Now perform BOTH full shred (s_full) AND partial consent withdrawal (s_part) AFTER backup!
+    // Major 5: Verify exported ModeMigration bundle actually populates blind_indexes!
+    assert_eq!(
+        exported_bundle.blind_indexes.len(),
+        3,
+        "ModeMigration export MUST preserve all 3 subjects' blind indexes (Major 5)"
+    );
+
+    // Major 3: Simulate historical destruction acts recorded 10 days earlier (e.g., so their
+    // `retain_act_until` is `(today - 10d) + 3 years`, strictly < `today + 3 years`) and verify
+    // replaying them TODAY succeeds cleanly!
+    let ten_days_ago_secs = now_secs - 10 * 86_400;
+    let hist_authz = human_authz(&org_id, actor, ten_days_ago_secs, true)?;
     let out_full = svc
         .shred_subject_all_keys(
-            &authz,
+            &hist_authz,
             &s_full,
             DestructionReasonCode::RetentionExpired,
-            default_signers(actor, None),
+            default_signers(actor, None, &vk),
             "cmd_r1",
             None,
         )
@@ -263,9 +310,9 @@ async fn backup_restore_and_bundle_import_reapply_partial_and_full_acts_fail_clo
         .map_err(|e| e.to_string())?;
     let out_part = svc
         .withdraw_consent(
-            &authz,
+            &hist_authz,
             &s_part,
-            default_signers(actor, None),
+            default_signers(actor, None, &vk),
             "cmd_r2",
             None,
         )
@@ -295,9 +342,60 @@ async fn backup_restore_and_bundle_import_reapply_partial_and_full_acts_fail_clo
     )
     .map_err(|e| e.to_string())?;
 
-    // Restore old `.aifina-backup` (where s_full & s_part were still ACTIVE!).
-    let restored =
-        restore_and_verify_backup(&archive_path, &restore_dir, &dek).map_err(|e| e.to_string())?;
+    // Blocker 6: Calling restore WITHOUT surviving WORM history MUST FAIL CLOSED before publishing!
+    let unpublished_no_worm = dir.join("must_not_publish_no_worm");
+    let no_worm_err = restore_and_verify_backup(&archive_path, &unpublished_no_worm, &dek)
+        .err()
+        .ok_or("restoring PII Vault backup without WORM history MUST fail closed (Blocker 6)")?;
+    assert!(matches!(
+        no_worm_err,
+        BackupError::WormDestructionReplayRequired(_)
+    ));
+    assert!(
+        !unpublished_no_worm.exists(),
+        "target_dir MUST NOT be published when WORM history is missing"
+    );
+
+    // Blocker 6: Stale WORM history MUST ALSO fail closed BEFORE publishing target_dir!
+    let unpublished_stale = dir.join("must_not_publish_stale_worm");
+    let stale_err = restore_and_verify_backup_with_worm_replay(
+        &archive_path,
+        &unpublished_stale,
+        &dek,
+        Some(&BackupWormReplayContext {
+            keyring: keyring.as_ref(),
+            worm_history: &worm_history,
+            required_cutoff_utc_ms: trusted_cutoff_ms + 5_000,
+            verifying_key: &vk,
+        }),
+    )
+    .err()
+    .ok_or("restoring PII Vault backup with stale WORM history MUST fail closed (Blocker 6)")?;
+    assert!(matches!(stale_err, BackupError::WormHistoryUnverifiable(_)));
+    assert!(
+        !unpublished_stale.exists(),
+        "target_dir MUST NOT be published when WORM history is stale"
+    );
+
+    // Blocker 6: Valid restore replays BOTH historical acts (Major 3!) onto staged DB BEFORE publication!
+    let restored = restore_and_verify_backup_with_worm_replay(
+        &archive_path,
+        &restore_dir,
+        &dek,
+        Some(&BackupWormReplayContext {
+            keyring: keyring.as_ref(),
+            worm_history: &worm_history,
+            required_cutoff_utc_ms: trusted_cutoff_ms,
+            verifying_key: &vk,
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    let pre_pub_rep = restored
+        .worm_replay_report
+        .as_ref()
+        .ok_or("expected pre-publication WORM replay report")?;
+    assert_eq!(pre_pub_rep.reapplied_count, 2);
+
     let (restored_conn, _rguard) = open_hardened_connection(
         &restored.restored_db_path,
         &dek,
@@ -309,51 +407,14 @@ async fn backup_restore_and_bundle_import_reapply_partial_and_full_acts_fail_clo
     let restored_store =
         Arc::new(SqlitePiiVaultStore::new(restored_conn).map_err(|e| e.to_string())?);
 
-    // Fail-closed: missing OR stale WORM history keeps service CLOSED!
-    assert!(
-        reapply_post_cutoff_destruction_acts(
-            restored_store.as_ref(),
-            keyring.as_ref(),
-            org_id.as_str(),
-            trusted_cutoff_ms,
-            None,
-            &signing_key.verifying_key()
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        reapply_post_cutoff_destruction_acts(
-            restored_store.as_ref(),
-            keyring.as_ref(),
-            org_id.as_str(),
-            trusted_cutoff_ms + 5_000,
-            Some(&worm_history),
-            &signing_key.verifying_key()
-        )
-        .await
-        .is_err()
-    );
-
-    // Valid replay pass #1 remediates BOTH s_full & s_part; pass #2 is 100% idempotent no-op!
-    let rep1 = reapply_post_cutoff_destruction_acts(
-        restored_store.as_ref(),
-        keyring.as_ref(),
-        org_id.as_str(),
-        trusted_cutoff_ms,
-        Some(&worm_history),
-        &signing_key.verifying_key(),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    assert_eq!(rep1.reapplied_count, 2);
+    // A subsequent replay pass is a 100% idempotent no-op because restore already remediated!
     let rep2 = reapply_post_cutoff_destruction_acts(
         restored_store.as_ref(),
         keyring.as_ref(),
         org_id.as_str(),
         trusted_cutoff_ms,
         Some(&worm_history),
-        &signing_key.verifying_key(),
+        &vk,
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -433,6 +494,52 @@ async fn backup_restore_and_bundle_import_reapply_partial_and_full_acts_fail_clo
     .await
     .map_err(|e| e.to_string())?;
     assert_eq!(imp_rep.reapplied_count, 2);
+
+    // Major 5: Unaffected active subject `s_ctrl` MUST retain indexed blind lookup after import,
+    // while `s_full` and `s_part` phone blind indexes MUST be purged!
+    let ctrl_hmac =
+        compute_blind_index_hmac(&bik_v1, BlindIndexFieldKind::PhoneE164, "+79994440003")
+            .map_err(|e| e.to_string())?;
+    let full_hmac =
+        compute_blind_index_hmac(&bik_v1, BlindIndexFieldKind::PhoneE164, "+79994440001")
+            .map_err(|e| e.to_string())?;
+    let part_hmac =
+        compute_blind_index_hmac(&bik_v1, BlindIndexFieldKind::PhoneE164, "+79994440002")
+            .map_err(|e| e.to_string())?;
+    assert_eq!(
+        import_store
+            .lookup_subjects_by_blind_index(
+                org_id.as_str(),
+                BlindIndexFieldKind::PhoneE164,
+                &ctrl_hmac,
+            )
+            .await
+            .map_err(|e| e.to_string())?,
+        vec![s_ctrl],
+        "Major 5: ModeMigration import MUST preserve unaffected active subject's blind indexes"
+    );
+    assert!(
+        import_store
+            .lookup_subjects_by_blind_index(
+                org_id.as_str(),
+                BlindIndexFieldKind::PhoneE164,
+                &full_hmac,
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .is_empty()
+    );
+    assert!(
+        import_store
+            .lookup_subjects_by_blind_index(
+                org_id.as_str(),
+                BlindIndexFieldKind::PhoneE164,
+                &part_hmac,
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .is_empty()
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

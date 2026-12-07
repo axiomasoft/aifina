@@ -7,6 +7,9 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use aifina_api::workers::crypto_shredding_scheduler::{
+    DEFAULT_SCHEDULER_SWEEP_INTERVAL, spawn_crypto_shredding_scheduler,
+};
 use aifina_api::{ApiConfig, ApiState, PgServerConfig, build_canonical_openapi_jcs, build_router};
 use aifina_server::shutdown::{GracefulShutdown, wait_for_os_shutdown_signal};
 use aifina_wasm_host::{DeploymentProfile, OS_WORKER_STACK_BYTES, WasmHostRuntime};
@@ -108,6 +111,14 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
 
     let shutdown = GracefulShutdown::production();
     let http_stop = shutdown.http_shutdown_token();
+    let scheduler_stop = shutdown.http_shutdown_token();
+    // Major 6: Wire the production retention-expiry scheduler worker strictly AFTER boot
+    // authority and WORM destruction replay pass, tied to GracefulShutdown.
+    let scheduler_handle = spawn_crypto_shredding_scheduler(
+        Arc::clone(&state),
+        scheduler_stop,
+        DEFAULT_SCHEDULER_SWEEP_INTERVAL,
+    );
 
     let server_handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app)
@@ -126,6 +137,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
             &state,
             async move {
                 let _ = server_handle.await;
+                let _ = scheduler_handle.await;
             },
             move || {
                 wasm_for_close.release_idle_pool_memory();

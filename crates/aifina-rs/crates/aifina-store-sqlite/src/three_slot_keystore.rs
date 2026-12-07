@@ -579,6 +579,28 @@ struct RetentionKeyringDocument {
     revoked_slots: BTreeSet<String>,
 }
 
+impl Drop for RetentionKeyringDocument {
+    fn drop(&mut self) {
+        use zeroize::Zeroize as _;
+        for v in self.buckets.values_mut() {
+            v.zeroize();
+        }
+        for v in self.subject_slots.values_mut() {
+            v.zeroize();
+        }
+    }
+}
+
+fn keyring_entry_matches_subject_slot(canonical_key: &str, slot: &SubjectKeySlotRef) -> bool {
+    let mut parts = canonical_key.splitn(4, ':');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(org), Some(_bucket), Some(subject), Some(key_slot)) => {
+            org == slot.org_id && subject == slot.subject_id && key_slot == slot.key_slot
+        }
+        _ => false,
+    }
+}
+
 /// File-backed external retention keyring residing strictly OUTSIDE the database directory.
 ///
 /// Implements [`aifina_ports::ExternalRetentionKeyringPort`] with BOTH quarterly bucket keys
@@ -797,7 +819,8 @@ impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
         })?;
         let mut doc = self.load_doc()?;
         let canonical = slot.canonical_id();
-        if doc.revoked_slots.contains(&canonical) {
+        let identity = slot.subject_slot_identity();
+        if doc.revoked_slots.contains(&canonical) || doc.revoked_slots.contains(&identity) {
             return Err(RetentionKeyringError::SubjectSlotRevoked(canonical));
         }
         let bucket_key_name = slot.org_bucket_key();
@@ -839,7 +862,8 @@ impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
         })?;
         let doc = self.load_doc()?;
         let canonical = slot.canonical_id();
-        if doc.revoked_slots.contains(&canonical) {
+        let identity = slot.subject_slot_identity();
+        if doc.revoked_slots.contains(&canonical) || doc.revoked_slots.contains(&identity) {
             return Err(RetentionKeyringError::SubjectSlotRevoked(canonical));
         }
         let bucket_key_name = slot.org_bucket_key();
@@ -862,8 +886,23 @@ impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
         })?;
         let mut doc = self.load_doc()?;
         let canonical = slot.canonical_id();
-        let _ = doc.subject_slots.remove(&canonical);
+        let identity = slot.subject_slot_identity();
+        // Blocker 5 invariant: remove EVERY historical/pre-rotation bucket secret for
+        // `(org_id, subject_id, key_slot)` without disturbing any other subject in those buckets!
+        let matching_keys: Vec<String> = doc
+            .subject_slots
+            .keys()
+            .filter(|k| keyring_entry_matches_subject_slot(k, slot))
+            .cloned()
+            .collect();
+        for k in matching_keys {
+            if let Some(mut old) = doc.subject_slots.remove(&k) {
+                use zeroize::Zeroize as _;
+                old.zeroize();
+            }
+        }
         doc.revoked_slots.insert(canonical);
+        doc.revoked_slots.insert(identity);
         self.save_doc(&doc)
     }
 
@@ -875,6 +914,7 @@ impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
             RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
         })?;
         let doc = self.load_doc()?;
-        Ok(doc.revoked_slots.contains(&slot.canonical_id()))
+        Ok(doc.revoked_slots.contains(&slot.canonical_id())
+            || doc.revoked_slots.contains(&slot.subject_slot_identity()))
     }
 }

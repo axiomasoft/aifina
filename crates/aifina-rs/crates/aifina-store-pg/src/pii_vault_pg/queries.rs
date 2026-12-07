@@ -2,9 +2,9 @@
 
 use aifina_org::pii_vault::store_port::LoadedSubjectState;
 use aifina_org::pii_vault::{
-    CipherSlot, DestructionActRecord, DestructionReasonCode, DestructionSlot, HoldBasis, KeySlot,
-    PiiVaultError, RetentionBasis, RetentionHoldRecord, SubjectCategory, SubjectRecord,
-    VaultCipherRecord, VaultKeyRecord, VaultStatus,
+    BlindIndexFieldKind, BlindIndexRecord, CipherSlot, DestructionActRecord, DestructionReasonCode,
+    DestructionSlot, HoldBasis, KeySlot, PiiVaultError, RetentionBasis, RetentionHoldRecord,
+    SubjectCategory, SubjectRecord, VaultCipherRecord, VaultKeyRecord, VaultStatus,
 };
 use sqlx::{PgConnection, Row};
 
@@ -283,4 +283,47 @@ pub(super) async fn load_destruction_act_in_conn(
         retain_act_until: r.try_get(17).map_err(map_sqlx_pii_err)?,
         created_at: r.try_get(18).map_err(map_sqlx_pii_err)?,
     }))
+}
+
+fn parse_blind_index_field_kind(s: &str) -> BlindIndexFieldKind {
+    match s {
+        "INN_FL_12" => BlindIndexFieldKind::InnFl12,
+        "SNILS_11" => BlindIndexFieldKind::Snils11,
+        "PHONE_E164" => BlindIndexFieldKind::PhoneE164,
+        "EMAIL_NORM" => BlindIndexFieldKind::EmailNorm,
+        _ => BlindIndexFieldKind::PassportHash,
+    }
+}
+
+pub(super) async fn load_subject_blind_indexes_in_conn(
+    conn: &mut PgConnection,
+    org_id: &str,
+    subject_id: &str,
+) -> Result<Vec<BlindIndexRecord>, PiiVaultError> {
+    let rows = sqlx::query(
+        "SELECT id, org_id, subject_id, field_kind, bik_version, hmac_sha256_hex, created_at
+         FROM public.pii_vault_blind_index
+         WHERE org_id = $1 AND subject_id = $2
+         ORDER BY field_kind, bik_version, id",
+    )
+    .bind(org_id)
+    .bind(subject_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_pii_err)?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let fk: String = r.try_get(3).map_err(map_sqlx_pii_err)?;
+        out.push(BlindIndexRecord {
+            id: r.try_get(0).map_err(map_sqlx_pii_err)?,
+            org_id: r.try_get(1).map_err(map_sqlx_pii_err)?,
+            subject_id: r.try_get(2).map_err(map_sqlx_pii_err)?,
+            field_kind: parse_blind_index_field_kind(&fk),
+            bik_version: u32::try_from(r.try_get::<i32, _>(4).map_err(map_sqlx_pii_err)?)
+                .unwrap_or(1),
+            hmac_sha256_hex: r.try_get(5).map_err(map_sqlx_pii_err)?,
+            created_at: r.try_get(6).map_err(map_sqlx_pii_err)?,
+        });
+    }
+    Ok(out)
 }

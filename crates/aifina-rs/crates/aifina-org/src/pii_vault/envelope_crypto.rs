@@ -310,9 +310,19 @@ pub struct InMemoryExternalRetentionKeyring {
 
 #[derive(Debug, Default)]
 struct InMemoryKeyringState {
-    buckets: BTreeMap<String, [u8; 32]>,
-    subject_slots: BTreeMap<String, [u8; 32]>,
+    buckets: BTreeMap<String, Zeroizing<[u8; 32]>>,
+    subject_slots: BTreeMap<String, Zeroizing<[u8; 32]>>,
     revoked_slots: BTreeSet<String>,
+}
+
+fn slot_key_matches_subject_slot(canonical_key: &str, slot: &SubjectKeySlotRef) -> bool {
+    let mut parts = canonical_key.splitn(4, ':');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(org), Some(_bucket), Some(subject), Some(key_slot)) => {
+            org == slot.org_id && subject == slot.subject_id && key_slot == slot.key_slot
+        }
+        _ => false,
+    }
 }
 
 impl InMemoryExternalRetentionKeyring {
@@ -349,12 +359,13 @@ impl ExternalRetentionKeyringPort for InMemoryExternalRetentionKeyring {
             .lock()
             .map_err(|_| RetentionKeyringError::Io("keyring lock poisoned".to_owned()))?;
         if let Some(k) = g.buckets.get(bucket_id) {
-            return Ok(Zeroizing::new(*k));
+            return Ok(Zeroizing::new(**k));
         }
-        let mut k = [0u8; 32];
-        getrandom::fill(&mut k).map_err(|e| RetentionKeyringError::RngFailure(e.to_string()))?;
-        g.buckets.insert(bucket_id.to_owned(), k);
-        Ok(Zeroizing::new(k))
+        let mut k = Zeroizing::new([0u8; 32]);
+        getrandom::fill(k.as_mut())
+            .map_err(|e| RetentionKeyringError::RngFailure(e.to_string()))?;
+        g.buckets.insert(bucket_id.to_owned(), Zeroizing::new(*k));
+        Ok(k)
     }
 
     fn get_bucket_key(
@@ -367,8 +378,7 @@ impl ExternalRetentionKeyringPort for InMemoryExternalRetentionKeyring {
             .map_err(|_| RetentionKeyringError::Io("keyring lock poisoned".to_owned()))?;
         g.buckets
             .get(bucket_id)
-            .copied()
-            .map(Zeroizing::new)
+            .map(|k| Zeroizing::new(**k))
             .ok_or_else(|| RetentionKeyringError::BucketShredded(bucket_id.to_owned()))
     }
 
@@ -377,9 +387,7 @@ impl ExternalRetentionKeyringPort for InMemoryExternalRetentionKeyring {
             .state
             .lock()
             .map_err(|_| RetentionKeyringError::Io("keyring lock poisoned".to_owned()))?;
-        if let Some(mut old) = g.buckets.remove(bucket_id) {
-            old.zeroize();
-        }
+        let _ = g.buckets.remove(bucket_id);
         Ok(())
     }
 
@@ -392,26 +400,27 @@ impl ExternalRetentionKeyringPort for InMemoryExternalRetentionKeyring {
             .lock()
             .map_err(|_| RetentionKeyringError::Io("keyring lock poisoned".to_owned()))?;
         let canonical = slot.canonical_id();
-        if g.revoked_slots.contains(&canonical) {
+        let identity = slot.subject_slot_identity();
+        if g.revoked_slots.contains(&canonical) || g.revoked_slots.contains(&identity) {
             return Err(RetentionKeyringError::SubjectSlotRevoked(canonical));
         }
         let bname = slot.org_bucket_key();
         let bucket = if let Some(b) = g.buckets.get(&bname) {
-            *b
+            Zeroizing::new(**b)
         } else {
-            let mut b = [0u8; 32];
-            getrandom::fill(&mut b)
+            let mut b = Zeroizing::new([0u8; 32]);
+            getrandom::fill(b.as_mut())
                 .map_err(|e| RetentionKeyringError::RngFailure(e.to_string()))?;
-            g.buckets.insert(bname, b);
+            g.buckets.insert(bname, Zeroizing::new(*b));
             b
         };
         let slot_secret = if let Some(s) = g.subject_slots.get(&canonical) {
-            *s
+            Zeroizing::new(**s)
         } else {
-            let mut s = [0u8; 32];
-            getrandom::fill(&mut s)
+            let mut s = Zeroizing::new([0u8; 32]);
+            getrandom::fill(s.as_mut())
                 .map_err(|e| RetentionKeyringError::RngFailure(e.to_string()))?;
-            g.subject_slots.insert(canonical, s);
+            g.subject_slots.insert(canonical, Zeroizing::new(*s));
             s
         };
         derive_mem_slot_kek(&bucket, &slot_secret, slot)
@@ -426,7 +435,8 @@ impl ExternalRetentionKeyringPort for InMemoryExternalRetentionKeyring {
             .lock()
             .map_err(|_| RetentionKeyringError::Io("keyring lock poisoned".to_owned()))?;
         let canonical = slot.canonical_id();
-        if g.revoked_slots.contains(&canonical) {
+        let identity = slot.subject_slot_identity();
+        if g.revoked_slots.contains(&canonical) || g.revoked_slots.contains(&identity) {
             return Err(RetentionKeyringError::SubjectSlotRevoked(canonical));
         }
         let bname = slot.org_bucket_key();
@@ -447,10 +457,20 @@ impl ExternalRetentionKeyringPort for InMemoryExternalRetentionKeyring {
             .lock()
             .map_err(|_| RetentionKeyringError::Io("keyring lock poisoned".to_owned()))?;
         let canonical = slot.canonical_id();
-        if let Some(mut old) = g.subject_slots.remove(&canonical) {
-            old.zeroize();
+        let identity = slot.subject_slot_identity();
+        // Blocker 5 invariant: remove & zeroize EVERY historical/pre-rotation bucket secret for
+        // `(org_id, subject_id, key_slot)` without disturbing any other subject in those buckets!
+        let matching_keys: Vec<String> = g
+            .subject_slots
+            .keys()
+            .filter(|k| slot_key_matches_subject_slot(k, slot))
+            .cloned()
+            .collect();
+        for k in matching_keys {
+            let _ = g.subject_slots.remove(&k);
         }
         g.revoked_slots.insert(canonical);
+        g.revoked_slots.insert(identity);
         Ok(())
     }
 
@@ -462,6 +482,7 @@ impl ExternalRetentionKeyringPort for InMemoryExternalRetentionKeyring {
             .state
             .lock()
             .map_err(|_| RetentionKeyringError::Io("keyring lock poisoned".to_owned()))?;
-        Ok(g.revoked_slots.contains(&slot.canonical_id()))
+        Ok(g.revoked_slots.contains(&slot.canonical_id())
+            || g.revoked_slots.contains(&slot.subject_slot_identity()))
     }
 }

@@ -13,16 +13,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use aifina_core::PrefixedUlid;
 use aifina_org::pii_vault::store_port::{FencedDestructionState, LoadedSubjectState};
 use aifina_org::pii_vault::{
-    BlindIndexFieldKind, BlindIndexRecord, DestructionActRecord, DestructionSlot, HoldBasis,
-    PiiVaultError, PiiVaultReadAuditEntry, PiiVaultStore, RetentionHoldRecord, SubjectRecord,
-    VaultCipherRecord, VaultKeyRecord, check_full_shred_eligibility,
+    BlindIndexFieldKind, BlindIndexRecord, DestructionActRecord, DestructionAuditAttribution,
+    DestructionSlot, HoldBasis, KeySlot, PiiVaultError, PiiVaultReadAuditEntry, PiiVaultStore,
+    ReplayReport, RetentionHoldRecord, SignedWormActHistory, SubjectRecord, VaultCipherRecord,
+    VaultKeyRecord, VaultStatus, check_full_shred_eligibility,
+    check_sod10_litigation_release_vs_shred, compute_release_retain_until,
+    extend_retention_deadline,
 };
-use aifina_ports::BoxFuture;
-use rusqlite::{Connection, TransactionBehavior, params};
+use aifina_ports::{BoxFuture, ExternalRetentionKeyringPort, SubjectKeySlotRef};
+use ed25519_dalek::VerifyingKey;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use self::mutations::{apply_destruction_in_sqlite_tx, insert_bundle_in_tx};
 pub use self::queries::SQLITE_PII_AUDIT_DDL;
-use self::queries::{map_sqlite_err, query_destruction_act, query_subject_state};
+use self::queries::{
+    map_sqlite_err, query_destruction_act, query_subject_blind_indexes, query_subject_state,
+};
 
 /// Thread-safe SQLite 3.54+ `STRICT` adapter for [`PiiVaultStore`].
 pub struct SqlitePiiVaultStore {
@@ -168,6 +174,15 @@ impl PiiVaultStore for SqlitePiiVaultStore {
             let tx = g
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_sqlite_err)?;
+            let (subj_before, _, _, _) = query_subject_state(&tx, &hold.org_id, &hold.subject_id)?;
+            if subj_before.vault_status == VaultStatus::CryptoShredded
+                || subj_before.pending_destruction_slot == Some(DestructionSlot::AllSubjectKeys)
+            {
+                return Err(PiiVaultError::AlreadyShredded(format!(
+                    "cannot register retention hold on subject {} during or after full destruction",
+                    hold.subject_id
+                )));
+            }
             tx.execute(
                 "INSERT INTO pii_vault_retention_hold
                  (id, org_id, subject_id, hold_basis, hold_ref_id, retain_years_after_release,
@@ -212,8 +227,8 @@ impl PiiVaultStore for SqlitePiiVaultStore {
         subject_id: &'a str,
         hold_id: &'a str,
         released_by_actor_id: &'a str,
+        release_year: i16,
         released_at_ms: i64,
-        computed_min_retain_until: &'a str,
     ) -> BoxFuture<'a, Result<SubjectRecord, PiiVaultError>> {
         Box::pin(async move {
             let mut g = self
@@ -223,6 +238,32 @@ impl PiiVaultStore for SqlitePiiVaultStore {
             let tx = g
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_sqlite_err)?;
+            let (subj_before, _, _, _) = query_subject_state(&tx, org_id, subject_id)?;
+            let retain_years_i64: Option<i64> = tx
+                .query_row(
+                    "SELECT retain_years_after_release FROM pii_vault_retention_hold
+                     WHERE org_id = ?1 AND subject_id = ?2 AND id = ?3 AND released_at IS NULL",
+                    params![org_id, subject_id, hold_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(map_sqlite_err)?;
+            let Some(retain_years_i64) = retain_years_i64 else {
+                return Err(PiiVaultError::Storage(format!(
+                    "open retention hold '{hold_id}' not found for subject '{subject_id}'"
+                )));
+            };
+            let retain_years = u16::try_from(retain_years_i64).map_err(|_| {
+                PiiVaultError::InvalidIdentifier(
+                    "stored retain_years_after_release out of range".to_owned(),
+                )
+            })?;
+            let computed = compute_release_retain_until(release_year, retain_years)?;
+            let extended = extend_retention_deadline(
+                subj_before.effective_retain_until.as_deref(),
+                &computed,
+            )?;
+
             tx.execute(
                 "UPDATE pii_vault_retention_hold
                  SET released_at = ?4, released_by_actor_id = ?5
@@ -263,7 +304,7 @@ impl PiiVaultStore for SqlitePiiVaultStore {
                 params![
                     org_id,
                     subject_id,
-                    computed_min_retain_until,
+                    extended,
                     i64::from(open_fz > 0),
                     i64::from(open_lit > 0)
                 ],
@@ -280,6 +321,7 @@ impl PiiVaultStore for SqlitePiiVaultStore {
         org_id: &'a str,
         subject_id: &'a str,
         slot: DestructionSlot,
+        shred_actor_id: &'a str,
         candidate_op_id: &'a str,
         initial_state_json: &'a str,
         today_utc_iso: &'a str,
@@ -293,9 +335,20 @@ impl PiiVaultStore for SqlitePiiVaultStore {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_sqlite_err)?;
             let (subj, keys, _ciphers, holds) = query_subject_state(&tx, org_id, subject_id)?;
+            // Major 2 invariant: NEVER reuse a pending operation belonging to a different scope!
+            if subj.pending_destruction_op_id.is_some()
+                && subj.pending_destruction_slot != Some(slot)
+            {
+                return Err(PiiVaultError::EvidenceVerification(format!(
+                    "pending destruction operation {:?} for scope {:?} must finish before starting {:?}",
+                    subj.pending_destruction_op_id, subj.pending_destruction_slot, slot
+                )));
+            }
             let open_holds = holds.iter().filter(|h| h.released_at.is_none()).count();
             if slot == DestructionSlot::AllSubjectKeys {
                 check_full_shred_eligibility(&subj, open_holds, today_utc_iso)?;
+                // Major 1 invariant: enforce SOD-10 strictly BEFORE committing the read fence!
+                check_sod10_litigation_release_vs_shred(&holds, shred_actor_id)?;
             }
             if subj.pending_destruction_op_id.is_none() {
                 tx.execute(
@@ -353,6 +406,7 @@ impl PiiVaultStore for SqlitePiiVaultStore {
         destroyed_at_ms: i64,
         journal_payload_jcs: &'a str,
         correlation_id: &'a str,
+        audit_attribution: &'a DestructionAuditAttribution,
     ) -> BoxFuture<'a, Result<SubjectRecord, PiiVaultError>> {
         Box::pin(async move {
             let mut g = self
@@ -368,10 +422,25 @@ impl PiiVaultStore for SqlitePiiVaultStore {
                 destroyed_at_ms,
                 journal_payload_jcs,
                 correlation_id,
+                audit_attribution,
             )?;
             let (subj, _, _, _) = query_subject_state(&tx, &act.org_id, &act.subject_id)?;
             tx.commit().map_err(map_sqlite_err)?;
             Ok(subj)
+        })
+    }
+
+    fn load_subject_blind_indexes<'a>(
+        &'a self,
+        org_id: &'a str,
+        subject_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<BlindIndexRecord>, PiiVaultError>> {
+        Box::pin(async move {
+            let g = self
+                .conn
+                .lock()
+                .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
+            query_subject_blind_indexes(&g, org_id, subject_id)
         })
     }
 
@@ -416,6 +485,17 @@ impl PiiVaultStore for SqlitePiiVaultStore {
             let tx = g
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_sqlite_err)?;
+            let subject_exists: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM pii_vault_subject WHERE org_id = ?1 AND id = ?2",
+                    params![act.org_id, act.subject_id],
+                    |r| r.get(0),
+                )
+                .map_err(map_sqlite_err)?;
+            if subject_exists == 0 {
+                tx.commit().map_err(map_sqlite_err)?;
+                return Ok(false);
+            }
             let exists_act: i64 = tx
                 .query_row(
                     "SELECT COUNT(*) FROM pii_vault_destruction_act
@@ -444,12 +524,14 @@ impl PiiVaultStore for SqlitePiiVaultStore {
                 )
                 .map_err(map_sqlite_err)?;
             }
+            let replay_attr = DestructionAuditAttribution::human(&act.executed_by_actor_id);
             apply_destruction_in_sqlite_tx(
                 &tx,
                 act,
                 act.created_at,
                 journal_payload_jcs,
                 &act.operation_id,
+                &replay_attr,
             )?;
             tx.commit().map_err(map_sqlite_err)?;
             Ok(true)
@@ -489,4 +571,109 @@ impl PiiVaultStore for SqlitePiiVaultStore {
             Ok(rows)
         })
     }
+}
+
+/// Synchronously verifies an independently surviving [`SignedWormActHistory`] and replays all
+/// post-cutoff destruction acts directly against a staged SQLite `db.aifina` connection strictly
+/// BEFORE atomic publication (`Blocker 6` pre-traffic anti-resurrection invariant).
+pub fn reapply_worm_history_on_sqlite_conn(
+    conn: &mut Connection,
+    keyring: &dyn ExternalRetentionKeyringPort,
+    required_cutoff_utc_ms: i64,
+    worm_history: &SignedWormActHistory,
+    verifying_key: &VerifyingKey,
+) -> Result<ReplayReport, PiiVaultError> {
+    worm_history.verify_through_cutoff(required_cutoff_utc_ms, verifying_key)?;
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON;")
+        .map_err(map_sqlite_err)?;
+    conn.execute_batch(SQLITE_PII_AUDIT_DDL)
+        .map_err(map_sqlite_err)?;
+
+    let mut report = ReplayReport {
+        verified_acts_scanned: 0,
+        reapplied_count: 0,
+        already_applied_count: 0,
+    };
+
+    for entry in &worm_history.entries {
+        let act = &entry.act;
+        // Skip acts belonging to orgs/subjects not present in this SQLite database.
+        let subject_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pii_vault_subject WHERE org_id = ?1 AND id = ?2",
+                params![act.org_id, act.subject_id],
+                |r| r.get(0),
+            )
+            .map_err(map_sqlite_err)?;
+        if subject_exists == 0 {
+            continue;
+        }
+        report.verified_acts_scanned += 1;
+
+        if let Ok((_subj, keys, _ciphers, _holds)) =
+            query_subject_state(conn, &act.org_id, &act.subject_id)
+        {
+            for k in &keys {
+                let should_revoke = match act.destroyed_slot {
+                    DestructionSlot::OptOperationalDek => k.key_slot == KeySlot::OptOperationalDek,
+                    DestructionSlot::AllSubjectKeys => true,
+                };
+                if should_revoke {
+                    let slot_ref = SubjectKeySlotRef::new(
+                        &k.org_id,
+                        &k.retention_bucket_id,
+                        &k.subject_id,
+                        k.key_slot.as_sql(),
+                    );
+                    keyring.revoke_subject_slot(&slot_ref)?;
+                }
+            }
+        }
+
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sqlite_err)?;
+        let exists_act: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM pii_vault_destruction_act
+                 WHERE org_id = ?1 AND subject_id = ?2 AND destroyed_slot = ?3",
+                params![act.org_id, act.subject_id, act.destroyed_slot.as_sql()],
+                |r| r.get(0),
+            )
+            .map_err(map_sqlite_err)?;
+        if exists_act > 0 {
+            tx.commit().map_err(map_sqlite_err)?;
+            report.already_applied_count += 1;
+            continue;
+        }
+        if act.destroyed_slot == DestructionSlot::AllSubjectKeys {
+            tx.execute(
+                "UPDATE pii_vault_retention_hold
+                 SET released_at = ?3
+                 WHERE org_id = ?1 AND subject_id = ?2 AND released_at IS NULL",
+                params![act.org_id, act.subject_id, act.created_at],
+            )
+            .map_err(map_sqlite_err)?;
+            tx.execute(
+                "UPDATE pii_vault_subject
+                 SET active_fz402_hold = 0, litigation_hold = 0
+                 WHERE org_id = ?1 AND id = ?2 AND vault_status <> 'CRYPTO_SHREDDED'",
+                params![act.org_id, act.subject_id],
+            )
+            .map_err(map_sqlite_err)?;
+        }
+        let replay_attr = DestructionAuditAttribution::human(&act.executed_by_actor_id);
+        apply_destruction_in_sqlite_tx(
+            &tx,
+            act,
+            act.created_at,
+            &entry.journal_payload_jcs,
+            &act.operation_id,
+            &replay_attr,
+        )?;
+        tx.commit().map_err(map_sqlite_err)?;
+        report.reapplied_count += 1;
+    }
+
+    Ok(report)
 }

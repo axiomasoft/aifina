@@ -19,14 +19,14 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::pii_vault::envelope_crypto::PiiEnvelopeCrypto;
-use crate::pii_vault::retention::{
-    check_sod10_litigation_release_vs_shred, utc_date_from_epoch_secs,
-};
+use crate::pii_vault::retention::utc_date_from_epoch_secs;
 use crate::pii_vault::rkn179_act_builder::{
     Rkn179ActInput, Rkn179BuiltEvidence, Rkn179EntityDetails, Rkn179Signer,
     Rkn179SignerEvidenceMode, build_and_custody_rkn179_evidence,
 };
-use crate::pii_vault::store_port::{PiiVaultAuthzContext, PiiVaultStore};
+use crate::pii_vault::store_port::{
+    DestructionAuditAttribution, PiiVaultAuthzContext, PiiVaultStore,
+};
 use crate::pii_vault::{
     CANONICAL_DESTRUCTION_METHOD, DestructionActRecord, DestructionReasonCode, DestructionSlot,
     ISPDN_IDENTIFIER, KeySlot, PiiVaultError, SubjectRecord, VaultKeyRecord,
@@ -73,6 +73,13 @@ pub struct DestructionOpState {
     pub act_id: String,
     /// Combined SHA-256 fingerprint of destroyed key(s).
     pub destroyed_key_sha256: String,
+    /// Destruction timestamp (UTC epoch ms) captured when evidence is built so post-midnight
+    /// retries commit the exact timestamp matching the signed PDF/A and `retain_act_until`.
+    #[serde(default)]
+    pub destroyed_at_ms: i64,
+    /// UTC destruction calendar date (`YYYY-MM-DD`) paired with `destroyed_at_ms`.
+    #[serde(default)]
+    pub destroyed_date_utc: String,
     /// Built and custody-verified RKN-179 evidence once `EvidenceDurable` is reached.
     pub evidence: Option<Rkn179BuiltEvidence>,
 }
@@ -92,6 +99,8 @@ pub struct DestructionRequest {
     pub signers: Vec<Rkn179Signer>,
     /// Request correlation ID.
     pub correlation_id: String,
+    /// Explicit audit attribution (`Human` interactive vs `Service` with verified officer mandate).
+    pub audit_attribution: DestructionAuditAttribution,
     /// Optional fault-injection crash boundary (`None` in production).
     pub crash_at: Option<CrashBoundary>,
 }
@@ -193,28 +202,33 @@ impl<S: PiiVaultStore> PiiDestructionOrchestrator<S> {
             journal_audit_record_id: cand_journal_id,
             act_id: cand_act_id,
             destroyed_key_sha256: String::new(),
+            destroyed_at_ms: now_ms,
+            destroyed_date_utc: today_utc.clone(),
             evidence: None,
         };
         let init_json = canonicalize_jcs_string(&init_state)
             .map_err(|e| PiiVaultError::Storage(format!("op state JCS error: {e}")))?;
 
-        // Phase 1: Acquire subject lock (`FOR UPDATE` / `BEGIN IMMEDIATE`), check retention eligibility,
-        // and persist durable operation fence.
-        let (fenced_subj, keys, holds) = self
+        // Phase 1: Acquire subject lock (`FOR UPDATE` / `BEGIN IMMEDIATE`), check retention
+        // eligibility, SOD-10 (BEFORE mutating!), pending-scope match, and persist durable fence.
+        let (fenced_subj, keys, _holds) = self
             .store
             .fence_destruction_operation(
                 org_s,
                 &req.subject_id,
                 req.target_slot,
+                &req.audit_attribution.initiator_user_id,
                 &cand_op_id,
                 &init_json,
                 &today_utc,
             )
             .await?;
 
-        // Enforce SOD-10 for full destruction (early litigation-hold release vs shredder).
-        if req.target_slot == DestructionSlot::AllSubjectKeys {
-            check_sod10_litigation_release_vs_shred(&holds, &req.authz.actor_id)?;
+        if fenced_subj.pending_destruction_slot != Some(req.target_slot) {
+            return Err(PiiVaultError::EvidenceVerification(format!(
+                "pending destruction scope {:?} does not match requested scope {:?}",
+                fenced_subj.pending_destruction_slot, req.target_slot
+            )));
         }
 
         let mut op_state: DestructionOpState = fenced_subj
@@ -223,8 +237,15 @@ impl<S: PiiVaultStore> PiiDestructionOrchestrator<S> {
             .and_then(|j| serde_json::from_str(j).ok())
             .unwrap_or(init_state);
 
+        if op_state.target_slot != req.target_slot {
+            return Err(PiiVaultError::EvidenceVerification(format!(
+                "pending operation '{}' target_slot {:?} conflicts with requested scope {:?}",
+                op_state.operation_id, op_state.target_slot, req.target_slot
+            )));
+        }
+
         if op_state.destroyed_key_sha256.is_empty() {
-            op_state.destroyed_key_sha256 = compute_scope_key_digest(&keys, req.target_slot)?;
+            op_state.destroyed_key_sha256 = compute_scope_key_digest(&keys, op_state.target_slot)?;
         }
 
         if req.crash_at == Some(CrashBoundary::AfterFenceBeforeKeyring) {
@@ -235,7 +256,7 @@ impl<S: PiiVaultStore> PiiDestructionOrchestrator<S> {
 
         // Phase 2: Irreversible external key revocation (idempotent across retries).
         if op_state.stage == DestructionOpStage::Fenced {
-            for k in target_keys(&keys, req.target_slot) {
+            for k in target_keys(&keys, op_state.target_slot) {
                 let slot_ref = SubjectKeySlotRef::new(
                     &k.org_id,
                     &k.retention_bucket_id,
@@ -261,6 +282,8 @@ impl<S: PiiVaultStore> PiiDestructionOrchestrator<S> {
 
         // Phase 3: Render Typst 0.15.1 PDF/A-2u, sign, build ISPDn journal extract, custody & verify.
         if op_state.stage == DestructionOpStage::KeyringRevoked || op_state.evidence.is_none() {
+            op_state.destroyed_at_ms = now_ms;
+            op_state.destroyed_date_utc = today_utc.clone();
             let destroyed_at_iso = Timestamp::from_second(req.authz.now_epoch_secs)
                 .unwrap_or(Timestamp::UNIX_EPOCH)
                 .to_string();
@@ -269,10 +292,10 @@ impl<S: PiiVaultStore> PiiDestructionOrchestrator<S> {
                 operation_id: op_state.operation_id.clone(),
                 act_number: op_state.act_number.clone(),
                 subject_id: req.subject_id.clone(),
-                destroyed_slot: req.target_slot,
+                destroyed_slot: op_state.target_slot,
                 destroyed_key_sha256: op_state.destroyed_key_sha256.clone(),
                 reason_code: req.reason_code,
-                destroyed_date_utc: today_utc.clone(),
+                destroyed_date_utc: op_state.destroyed_date_utc.clone(),
                 destroyed_at_utc_iso: destroyed_at_iso,
                 journal_audit_record_id: op_state.journal_audit_record_id.clone(),
                 operator: self.operator.clone(),
@@ -305,6 +328,11 @@ impl<S: PiiVaultStore> PiiDestructionOrchestrator<S> {
         let evidence = op_state.evidence.clone().ok_or_else(|| {
             PiiVaultError::EvidenceVerification("missing durable RKN-179 evidence".to_owned())
         })?;
+        let commit_ts_ms = if op_state.destroyed_at_ms > 0 {
+            op_state.destroyed_at_ms
+        } else {
+            now_ms
+        };
 
         // Phase 4: Final guarded DB commit (null DEKs/ciphertexts/nonces, delete scoped blind indexes,
         // insert WORM sys_audit_record + pii_vault_destruction_act, update vault_status).
@@ -314,12 +342,12 @@ impl<S: PiiVaultStore> PiiDestructionOrchestrator<S> {
             operation_id: op_state.operation_id.clone(),
             act_number: op_state.act_number.clone(),
             subject_id: req.subject_id.clone(),
-            destroyed_slot: req.target_slot,
+            destroyed_slot: op_state.target_slot,
             destroyed_key_sha256: op_state.destroyed_key_sha256.clone(),
             destruction_reason_code: req.reason_code,
             ispdn_identifier: ISPDN_IDENTIFIER.to_owned(),
             destruction_method: CANONICAL_DESTRUCTION_METHOD.to_owned(),
-            executed_by_actor_id: req.authz.actor_id.clone(),
+            executed_by_actor_id: req.audit_attribution.actor_id.clone(),
             ukep_signature_id: Some(evidence.signature_blob_ref.0.clone()),
             vaulter_pdfa_node_ref: Some(evidence.pdfa_blob_ref.0.clone()),
             journal_extract_node_ref: Some(evidence.journal_extract_blob_ref.0.clone()),
@@ -327,16 +355,17 @@ impl<S: PiiVaultStore> PiiDestructionOrchestrator<S> {
             signature_sha256_hex: Some(evidence.signature_sha256_hex.clone()),
             journal_audit_record_id: op_state.journal_audit_record_id.clone(),
             retain_act_until: evidence.retain_act_until.clone(),
-            created_at: now_ms,
+            created_at: commit_ts_ms,
         };
 
         let committed_subject = self
             .store
             .commit_destruction_guarded(
                 &act,
-                now_ms,
+                commit_ts_ms,
                 &evidence.journal_extract_jcs,
                 &req.correlation_id,
+                &req.audit_attribution,
             )
             .await?;
 

@@ -1,20 +1,36 @@
 //! Scheduled 152-FZ retention-expiry crypto-shredding worker (`CANDIDATE_30D` &
 //! `today_utc > effective_retain_until`, `P2.5`).
 //!
-//! Acquires the exact same per-(tenant, subject) serialization lock (`FOR UPDATE` on PG 19,
-//! `BEGIN IMMEDIATE` on SQLite) as hold registration, hold release, and manual shredding so a
-//! concurrent hold registration can never be bypassed by a scheduler sweep.
+//! Security & Major 6 invariants:
+//! - Acquires the exact same per-(tenant, subject) serialization lock (`FOR UPDATE` on PG 19,
+//!   `BEGIN IMMEDIATE` on SQLite) as hold registration, hold release, and manual shredding so a
+//!   concurrent hold registration can never be bypassed by a scheduler sweep.
+//! - NEVER fabricates a [`aifina_ports::HumanActorProof`]. Every sweep requires a cryptographically
+//!   verified, Ed25519-signed [`ScheduledRetentionMandate`] issued by a registered responsible
+//!   human officer and executes as `ActorKind::Service` with `initiator_user_id` attributed to
+//!   the authorizing officer.
+//! - Wired directly into the live `aifina-server` production startup loop via
+//!   [`spawn_crypto_shredding_scheduler`].
 
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aifina_core::{ActorId, ActorKind, OrgId, PrefixedUlid, SessionId};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, PrefixedUlid, SessionId, TenantCtx};
 use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
 use aifina_org::pii_vault::{
-    DestructionReasonCode, PiiVaultAuthzContext, PiiVaultError, PiiVaultService, PiiVaultStore,
-    Rkn179Signer,
+    DestructionOutcome, PiiVaultError, PiiVaultService, PiiVaultStore, Rkn179Signer,
+    ScheduledRetentionMandate,
 };
-use aifina_ports::HumanActorProof;
+use aifina_store_pg::with_pg_custody_context;
+use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+use crate::pii_vault_runtime::ResolvedPiiVaultStore;
+use crate::router::ApiState;
+
+/// Default periodic sweep interval for the live `aifina-server` retention-expiry worker.
+pub const DEFAULT_SCHEDULER_SWEEP_INTERVAL: Duration = Duration::from_secs(300);
 
 /// Deterministic report emitted by one scheduler expiry sweep for an organization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,65 +48,53 @@ pub struct SchedulerSweepReport {
     pub skipped_locked_subject_ids: Vec<String>,
 }
 
-/// Runs one serialized retention-expiry sweep for `org_id` at `now_epoch_secs`.
+/// Runs one serialized retention-expiry sweep for `mandate.org_id` at `now_epoch_secs`.
 ///
-/// Uses a verified authorized retention-officer confirmation proof (human-authorized standing
-/// retention policy schedule, never `ActorKind::Ai`) and re-verifies eligibility under the DB
-/// subject lock inside [`PiiVaultService::shred_subject_all_keys`].
+/// Strictly verifies `mandate` against `officer_verifying_key`, executes as `ActorKind::Service`
+/// with `initiator_user_id = mandate.authorized_by_officer_id` (NEVER fabricating a
+/// `HumanActorProof` and NEVER executable by `ActorKind::Ai`), and re-verifies eligibility under
+/// the DB subject lock inside [`PiiVaultService::shred_expired_subject_by_schedule`].
 pub async fn run_expiry_sweep_for_org<S: PiiVaultStore>(
     store: &S,
     service: &PiiVaultService<S>,
-    org_id: &OrgId,
-    authorized_officer_id: &ActorId,
-    officer_session_id: &SessionId,
+    mandate: &ScheduledRetentionMandate,
+    officer_verifying_key: &VerifyingKey,
     signers: &[Rkn179Signer],
     now_epoch_secs: i64,
-) -> Result<SchedulerSweepReport, PiiVaultError> {
+) -> Result<(SchedulerSweepReport, Vec<DestructionOutcome>), PiiVaultError> {
+    mandate.verify(&mandate.org_id, officer_verifying_key, now_epoch_secs)?;
     let today_utc = utc_date_from_epoch_secs(now_epoch_secs);
     let expired_ids = store
-        .list_expired_subject_ids(org_id.as_str(), &today_utc)
+        .list_expired_subject_ids(mandate.org_id.as_str(), &today_utc)
         .await?;
 
     let mut report = SchedulerSweepReport {
-        org_id: org_id.as_str().to_owned(),
+        org_id: mandate.org_id.as_str().to_owned(),
         evaluated_date_utc: today_utc,
         candidates_inspected: expired_ids.len(),
         shredded_subject_ids: Vec::new(),
         skipped_locked_subject_ids: Vec::new(),
     };
-
-    let authz = PiiVaultAuthzContext {
-        org_id: org_id.clone(),
-        actor_id: authorized_officer_id.to_string(),
-        actor_kind: ActorKind::Human,
-        can_read_subject: false,
-        can_read_statutory_archive: false,
-        can_shred_subject: true,
-        human_proof: Some(HumanActorProof {
-            actor_user_id: authorized_officer_id.clone(),
-            session_id: officer_session_id.clone(),
-            proof_token: format!("sched-retention-expiry-{now_epoch_secs}"),
-            issued_at_epoch_seconds: now_epoch_secs,
-            max_age_seconds: HumanActorProof::HARD_MAX_AGE_SECONDS,
-        }),
-        now_epoch_secs,
-    };
+    let mut outcomes = Vec::new();
 
     for sid in expired_ids {
         let corr = PrefixedUlid::generate("cmd")
             .map_or_else(|_| format!("cmd_sched_{now_epoch_secs}"), |u| u.to_string());
         match service
-            .shred_subject_all_keys(
-                &authz,
+            .shred_expired_subject_by_schedule(
+                mandate,
+                officer_verifying_key,
                 &sid,
-                DestructionReasonCode::RetentionExpired,
                 signers.to_vec(),
                 &corr,
-                None,
+                now_epoch_secs,
             )
             .await
         {
-            Ok(_) => report.shredded_subject_ids.push(sid),
+            Ok(outcome) => {
+                report.shredded_subject_ids.push(sid);
+                outcomes.push(outcome);
+            }
             Err(PiiVaultError::LegalHoldLocked(_)) | Err(PiiVaultError::AlreadyShredded(_)) => {
                 report.skipped_locked_subject_ids.push(sid);
             }
@@ -98,27 +102,136 @@ pub async fn run_expiry_sweep_for_org<S: PiiVaultStore>(
         }
     }
 
-    Ok(report)
+    Ok((report, outcomes))
 }
 
-/// Convenience wrapper driving [`run_expiry_sweep_for_org`] using an `Arc<S>`.
-pub async fn run_expiry_sweep_arc<S: PiiVaultStore>(
-    store: Arc<S>,
-    service: &PiiVaultService<S>,
-    org_id: &OrgId,
-    authorized_officer_id: &ActorId,
-    officer_session_id: &SessionId,
-    signers: &[Rkn179Signer],
+/// Executes one production scheduler tick across every organization with a registered,
+/// officer-signed [`ScheduledRetentionMandate`] on `state.pii_vault`.
+///
+/// Called periodically by [`spawn_crypto_shredding_scheduler`] inside `aifina-server` and
+/// directly invocable in deterministic E2E tests.
+pub async fn run_scheduled_expiry_tick(
+    state: &ApiState,
     now_epoch_secs: i64,
-) -> Result<SchedulerSweepReport, PiiVaultError> {
-    run_expiry_sweep_for_org(
-        store.as_ref(),
-        service,
-        org_id,
-        authorized_officer_id,
-        officer_session_id,
-        signers,
-        now_epoch_secs,
-    )
-    .await
+) -> Result<Vec<SchedulerSweepReport>, PiiVaultError> {
+    let mandates = state.pii_vault.registered_mandates();
+    let mut reports = Vec::with_capacity(mandates.len());
+
+    for mandate in mandates {
+        let officer = state
+            .pii_vault
+            .resolve_responsible_signer(mandate.authorized_by_officer_id.as_str())?;
+        let officer_vk = officer.verifying_key();
+        let signers = vec![officer.to_rkn179_signer()];
+        let service_ctx = TenantCtx {
+            tenant_id: state.default_tenant_id.clone(),
+            org_id: mandate.org_id.clone(),
+            actor_id: ActorId::from_parts(1_700_000_000_000, 0, 1),
+            actor_kind: ActorKind::Service,
+            session_id: SessionId::from_parts(1_700_000_000_000, 0, 1),
+            active_role_id: "sys.worker".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            correlation_id: CommandReceiptId::generate(),
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: true,
+        };
+
+        let (report, outcomes) = with_pg_custody_context(service_ctx.clone(), false, async {
+            match state.pii_vault.store_for_ctx(&service_ctx)? {
+                ResolvedPiiVaultStore::Sqlite(s) => {
+                    let svc = state.pii_vault.service_for_signer(
+                        Arc::clone(&s),
+                        Arc::clone(&state.custody),
+                        officer.signing_key,
+                    )?;
+                    run_expiry_sweep_for_org(
+                        s.as_ref(),
+                        &svc,
+                        &mandate,
+                        &officer_vk,
+                        &signers,
+                        now_epoch_secs,
+                    )
+                    .await
+                }
+                ResolvedPiiVaultStore::Pg(p) => {
+                    let svc = state.pii_vault.service_for_signer(
+                        Arc::clone(&p),
+                        Arc::clone(&state.custody),
+                        officer.signing_key,
+                    )?;
+                    run_expiry_sweep_for_org(
+                        p.as_ref(),
+                        &svc,
+                        &mandate,
+                        &officer_vk,
+                        &signers,
+                        now_epoch_secs,
+                    )
+                    .await
+                }
+            }
+        })
+        .await?;
+
+        let now_ms = now_epoch_secs.saturating_mul(1000);
+        for outcome in outcomes {
+            if let Some(ev) = outcome.evidence {
+                state.pii_vault.record_committed_act_to_worm_history(
+                    outcome.act,
+                    ev.journal_extract_jcs,
+                    now_ms,
+                )?;
+            }
+        }
+        reports.push(report);
+    }
+
+    Ok(reports)
+}
+
+/// Spawns the production background retention-expiry scheduler loop tied to `shutdown` (`Major 6`).
+pub fn spawn_crypto_shredding_scheduler(
+    state: Arc<ApiState>,
+    shutdown: CancellationToken,
+    sweep_interval: Duration,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(sweep_interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Consume the immediate first tick so startup does not block before readiness settles,
+        // then sweep periodically until `shutdown` cancels.
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => {
+                    tracing::info!("crypto_shredding_scheduler received shutdown cancellation");
+                    break;
+                }
+                _ = ticker.tick() => {
+                    let now_secs = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+                    match run_scheduled_expiry_tick(state.as_ref(), now_secs).await {
+                        Ok(reports) => {
+                            for rep in reports {
+                                if rep.candidates_inspected > 0 {
+                                    tracing::info!(
+                                        org_id = %rep.org_id,
+                                        shredded = rep.shredded_subject_ids.len(),
+                                        skipped_locked = rep.skipped_locked_subject_ids.len(),
+                                        "crypto_shredding_scheduler sweep completed"
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tracing::error!(error = %err, "crypto_shredding_scheduler sweep failed");
+                        }
+                    }
+                }
+            }
+        }
+    })
 }

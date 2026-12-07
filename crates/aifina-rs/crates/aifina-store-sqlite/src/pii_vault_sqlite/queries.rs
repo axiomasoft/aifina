@@ -2,9 +2,9 @@
 
 use aifina_org::pii_vault::store_port::LoadedSubjectState;
 use aifina_org::pii_vault::{
-    CipherSlot, DestructionActRecord, DestructionReasonCode, DestructionSlot, HoldBasis, KeySlot,
-    PiiVaultError, RetentionBasis, RetentionHoldRecord, SubjectCategory, SubjectRecord,
-    VaultCipherRecord, VaultKeyRecord, VaultStatus,
+    BlindIndexFieldKind, BlindIndexRecord, CipherSlot, DestructionActRecord, DestructionReasonCode,
+    DestructionSlot, HoldBasis, KeySlot, PiiVaultError, RetentionBasis, RetentionHoldRecord,
+    SubjectCategory, SubjectRecord, VaultCipherRecord, VaultKeyRecord, VaultStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -297,4 +297,46 @@ pub(super) fn query_destruction_act(
     )
     .optional()
     .map_err(map_sqlite_err)
+}
+
+fn parse_blind_index_field_kind(s: &str) -> BlindIndexFieldKind {
+    match s {
+        "INN_FL_12" => BlindIndexFieldKind::InnFl12,
+        "SNILS_11" => BlindIndexFieldKind::Snils11,
+        "PHONE_E164" => BlindIndexFieldKind::PhoneE164,
+        "EMAIL_NORM" => BlindIndexFieldKind::EmailNorm,
+        _ => BlindIndexFieldKind::PassportHash,
+    }
+}
+
+pub(super) fn query_subject_blind_indexes(
+    conn: &Connection,
+    org_id: &str,
+    subject_id: &str,
+) -> Result<Vec<BlindIndexRecord>, PiiVaultError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, org_id, subject_id, field_kind, bik_version, hmac_sha256_hex, created_at
+             FROM pii_vault_blind_index
+             WHERE org_id = ?1 AND subject_id = ?2
+             ORDER BY field_kind, bik_version, id",
+        )
+        .map_err(map_sqlite_err)?;
+    let rows = stmt
+        .query_map(params![org_id, subject_id], |r| {
+            let fk: String = r.get(3)?;
+            Ok(BlindIndexRecord {
+                id: r.get(0)?,
+                org_id: r.get(1)?,
+                subject_id: r.get(2)?,
+                field_kind: parse_blind_index_field_kind(&fk),
+                bik_version: u32::try_from(r.get::<_, i64>(4)?).unwrap_or(1),
+                hmac_sha256_hex: r.get(5)?,
+                created_at: r.get(6)?,
+            })
+        })
+        .map_err(map_sqlite_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(map_sqlite_err)?;
+    Ok(rows)
 }

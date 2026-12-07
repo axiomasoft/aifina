@@ -6,6 +6,32 @@
 PRAGMA foreign_keys = ON;
 PRAGMA recursive_triggers = ON;
 
+CREATE TABLE IF NOT EXISTS sys_audit_record (
+    id                  TEXT    NOT NULL PRIMARY KEY,
+    created_at          INTEGER NOT NULL,
+    org_id              TEXT    NOT NULL,
+    actor_kind          TEXT    NOT NULL,
+    actor_id            TEXT    NOT NULL,
+    initiator_user_id   TEXT,
+    action              TEXT    NOT NULL,
+    object_type         TEXT    NOT NULL,
+    object_id           TEXT    NOT NULL,
+    old_json            TEXT,
+    new_json            TEXT,
+    reason              TEXT,
+    correlation_id      TEXT    NOT NULL,
+    prev_record_hash    TEXT,
+    record_hash         TEXT
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_upd_sys_audit_record
+BEFORE UPDATE ON sys_audit_record
+BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE: UPDATE on sys_audit_record is prohibited'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_del_sys_audit_record
+BEFORE DELETE ON sys_audit_record
+BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE: DELETE on sys_audit_record is prohibited'); END;
+
 CREATE TABLE IF NOT EXISTS party_party (
     id                      TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 30 AND 31),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
@@ -262,10 +288,16 @@ BEGIN
                  WHERE b.org_id = OLD.org_id AND b.subject_id = OLD.id
              )
              OR NOT EXISTS (
-                 SELECT 1 FROM pii_vault_destruction_act a
-                 WHERE a.org_id = OLD.org_id AND a.subject_id = OLD.id
+                 SELECT 1
+                 FROM pii_vault_destruction_act a
+                 JOIN sys_audit_record r
+                   ON r.org_id = a.org_id
+                  AND r.id = a.journal_audit_record_id
+                  AND r.object_id = a.subject_id
+                  AND r.action = 'pii.subject.destroyed'
+                 WHERE a.org_id = OLD.org_id
+                   AND a.subject_id = OLD.id
                    AND a.destroyed_slot = 'ALL_SUBJECT_KEYS'
-                   AND a.journal_audit_record_id <> ''
              )
          )
         THEN RAISE(ABORT, 'ERR_SHREDDING_INCOMPLETE')
@@ -421,7 +453,9 @@ BEGIN
     SELECT CASE
         WHEN EXISTS (
             SELECT 1 FROM pii_vault_subject s
-            WHERE s.org_id = NEW.org_id AND s.id = NEW.subject_id AND s.vault_status = 'CRYPTO_SHREDDED'
+            WHERE s.org_id = NEW.org_id
+              AND s.id = NEW.subject_id
+              AND (s.vault_status = 'CRYPTO_SHREDDED' OR s.pending_destruction_slot = 'ALL_SUBJECT_KEYS')
         )
         THEN RAISE(ABORT, 'ERR_PII_ALREADY_SHREDDED')
     END;
@@ -435,14 +469,24 @@ BEGIN
     SELECT RAISE(ABORT, 'ERR_RETENTION_HOLD_REOPEN_FORBIDDEN');
 END;
 
--- WORM Guard on `pii_vault_destruction_act` (blocks UPDATE, DELETE, AND INSERT OR REPLACE!)
+-- WORM Guard on `pii_vault_destruction_act` (blocks UPDATE, DELETE, AND INSERT OR REPLACE,
+-- checks >= 3 years from act's own UTC destruction date, and requires paired sys_audit_record!)
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ins_replace_pii_vault_destruction_act
 BEFORE INSERT ON pii_vault_destruction_act
 FOR EACH ROW
 BEGIN
     SELECT CASE
-        WHEN NEW.retain_act_until < date('now', '+3 years')
+        WHEN NEW.created_at <= 0
+          OR NEW.retain_act_until < date(NEW.created_at / 1000, 'unixepoch', '+3 years')
         THEN RAISE(ABORT, 'ERR_RKN179_RETENTION_TOO_SHORT')
+        WHEN NOT EXISTS (
+            SELECT 1 FROM sys_audit_record r
+            WHERE r.org_id = NEW.org_id
+              AND r.id = NEW.journal_audit_record_id
+              AND r.object_id = NEW.subject_id
+              AND r.action = 'pii.subject.destroyed'
+        )
+        THEN RAISE(ABORT, 'ERR_RKN179_JOURNAL_MISSING')
         WHEN EXISTS (
             SELECT 1 FROM pii_vault_destruction_act a
             WHERE a.id = NEW.id

@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::pii_vault::retention::compute_act_retain_until;
 use crate::pii_vault::rkn179_act_builder::{
-    Rkn179BuiltEvidence, SignedDetachedEnvelope, compute_signing_digest,
+    Rkn179BuiltEvidence, Rkn179Signer, SignedDetachedEnvelope, compute_signing_digest,
 };
 use crate::pii_vault::{DestructionSlot, PiiVaultError};
 
@@ -117,13 +117,33 @@ pub async fn verify_rkn179_evidence_artifacts(
             "signature envelope hashes do not match retrieved artifacts".to_owned(),
         ));
     }
+    let expected_vk_hex = hex::encode(verifying_key.to_bytes());
+    let expected_thumb = Rkn179Signer::certificate_thumbprint_for_key(verifying_key);
+    if env.signer_actor_id.trim().is_empty()
+        || env.signer_position.trim().is_empty()
+        || env.verifying_key_hex != expected_vk_hex
+        || !env
+            .certificate_thumbprint
+            .eq_ignore_ascii_case(&expected_thumb)
+    {
+        return Err(PiiVaultError::EvidenceVerification(
+            "signature envelope signer identity or certificate thumbprint does not match trusted signer verifying key"
+                .to_owned(),
+        ));
+    }
     let sig_raw = hex::decode(&env.signature_hex)
         .map_err(|e| PiiVaultError::EvidenceVerification(format!("bad signature hex: {e}")))?;
     let sig_arr: [u8; 64] = sig_raw.try_into().map_err(|_| {
         PiiVaultError::EvidenceVerification("signature length must be 64 bytes".to_owned())
     })?;
     let sig = Signature::from_bytes(&sig_arr);
-    let digest = compute_signing_digest(&actual_pdf_sha, &actual_journal_sha, &env.operation_id);
+    let digest = compute_signing_digest(
+        &actual_pdf_sha,
+        &actual_journal_sha,
+        &env.operation_id,
+        &env.signer_actor_id,
+        &env.certificate_thumbprint,
+    );
     verifying_key
         .verify(&digest, &sig)
         .map_err(|_| PiiVaultError::EvidenceVerification("Ed25519 signature invalid".to_owned()))?;

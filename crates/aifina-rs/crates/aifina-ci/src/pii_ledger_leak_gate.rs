@@ -320,6 +320,30 @@ fn verify_seeded_dumps_and_shred_hash() -> Result<(usize, String), CiError> {
         [],
     )
     .map_err(|e| CiError::Gate(e.to_string()))?;
+    // Major 4: DB trigger rejects inserting an act or reaching CRYPTO_SHREDDED without a real
+    // paired `sys_audit_record` (`action = 'pii.subject.destroyed'`, `object_id = subj_id`)!
+    let missing_journal_act_err = conn.execute(
+        "INSERT INTO pii_vault_destruction_act
+         (id, org_id, operation_id, act_number, subject_id, destroyed_slot, destroyed_key_sha256,
+          destruction_reason_code, ispdn_identifier, destruction_method, executed_by_actor_id,
+          journal_audit_record_id, retain_act_until, created_at)
+         VALUES ('pii_01J00000000000000000000109', ?1, 'cmd_01J00000000000000000000109', 'ACT-RKN179-GATE-1',
+                 ?2, 'ALL_SUBJECT_KEYS', ?3, 'RETENTION_EXPIRED', ?4, ?5, 'usr_01J00000000000000000000001',
+                 'aud_01J00000000000000000000109', '2035-12-31', 2000)",
+        params![org_id, subj_id, fake_dek_sha, ISPDN_IDENTIFIER, CANONICAL_DESTRUCTION_METHOD],
+    );
+    if missing_journal_act_err.is_ok() {
+        return Err(CiError::Gate(
+            "pii_vault_destruction_act accepted missing sys_audit_record journal event!".to_owned(),
+        ));
+    }
+
+    conn.execute(
+        "INSERT INTO sys_audit_record (id, created_at, org_id, actor_kind, actor_id, initiator_user_id, action, object_type, object_id, reason, correlation_id, record_hash)
+         VALUES ('aud_01J00000000000000000000109', 2000, ?1, 'human', 'usr_01J00000000000000000000001', 'usr_01J00000000000000000000001', 'pii.subject.destroyed', 'pii_vault_subject', ?2, 'RETENTION_EXPIRED', 'cmd_01J00000000000000000000109', 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210')",
+        params![org_id, subj_id],
+    )
+    .map_err(|e| CiError::Gate(e.to_string()))?;
     conn.execute(
         "INSERT INTO pii_vault_destruction_act
          (id, org_id, operation_id, act_number, subject_id, destroyed_slot, destroyed_key_sha256,

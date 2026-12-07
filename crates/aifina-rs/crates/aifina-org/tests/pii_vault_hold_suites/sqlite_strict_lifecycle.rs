@@ -3,15 +3,16 @@ use std::sync::Arc;
 use aifina_core::{ActorKind, OrgId, PrefixedUlid};
 use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
 use aifina_org::pii_vault::{
-    ArchiveReadRequest, BlindIndexFieldKind, CipherSlot, CreateSubjectInput, DestructionReasonCode,
-    DestructionSlot, HoldBasis, InMemoryExternalRetentionKeyring, OperationalReadRequest,
-    PiiVaultError, PiiVaultService, PiiVaultStore, RetentionBasis, RetentionHoldRecord,
-    StatutoryArchivePurpose, SubjectCategory, VaultStatus,
+    ArchiveReadRequest, BlindIndexFieldKind, CipherSlot, CrashBoundary, CreateSubjectInput,
+    DestructionReasonCode, DestructionSlot, HoldBasis, InMemoryExternalRetentionKeyring,
+    OperationalReadRequest, PiiVaultError, PiiVaultService, PiiVaultStore, RetentionBasis,
+    RetentionHoldRecord, StatutoryArchivePurpose, SubjectCategory, VaultStatus,
 };
 use aifina_render::TypstDocumentRenderAdapter;
 use aifina_store_sqlite::rusqlite::params;
 use ed25519_dalek::SigningKey;
 use jiff::ToSpan;
+use zeroize::Zeroizing;
 
 use crate::pii_vault_hold_helpers::{
     build_sqlite_vault_store, default_operator, default_signer_mode, default_signers, human_authz,
@@ -26,12 +27,14 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
     let keyring = Arc::new(InMemoryExternalRetentionKeyring::new());
     let custody = make_custody("sqlite-hold")?;
     let renderer = Arc::new(TypstDocumentRenderAdapter::new());
+    let signing_key = SigningKey::from_bytes(&[0x11u8; 32]);
+    let vk = signing_key.verifying_key();
     let svc = PiiVaultService::new(
         Arc::clone(&store),
         keyring.clone(),
         renderer,
         custody,
-        SigningKey::from_bytes(&[0x11u8; 32]),
+        signing_key,
         default_operator(),
         None,
         default_signer_mode(),
@@ -64,15 +67,24 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
         effective_retain_until: Some(yesterday_iso.clone()),
         active_fz402_hold: false,
         litigation_hold: false,
-        core_pii_json: r#"{"fio":"Кандидат Тестовый"}"#.as_bytes().to_vec(),
-        operational_pii_json: br#"{"phone":"+79990001122"}"#.to_vec(),
+        core_pii_json: Zeroizing::new(r#"{"fio":"Кандидат Тестовый"}"#.as_bytes().to_vec()),
+        operational_pii_json: Zeroizing::new(br#"{"phone":"+79990001122"}"#.to_vec()),
         blind_index_fields: vec![
-            (BlindIndexFieldKind::PhoneE164, "+79990001122".to_owned()),
-            (BlindIndexFieldKind::EmailNorm, "cand@example.ru".to_owned()),
-            (BlindIndexFieldKind::Snils11, "112-233-445 95".to_owned()),
+            (
+                BlindIndexFieldKind::PhoneE164,
+                Zeroizing::new("+79990001122".to_owned()),
+            ),
+            (
+                BlindIndexFieldKind::EmailNorm,
+                Zeroizing::new("cand@example.ru".to_owned()),
+            ),
+            (
+                BlindIndexFieldKind::Snils11,
+                Zeroizing::new("112-233-445 95".to_owned()),
+            ),
         ],
         kek_version: 1,
-        active_biks: vec![(1, bik_v1), (2, bik_v2)],
+        active_biks: vec![(1, Zeroizing::new(bik_v1)), (2, Zeroizing::new(bik_v2))],
         created_at_ms: now_secs * 1000,
         creation_date_utc: yesterday_iso.clone(),
     })
@@ -90,11 +102,14 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
         effective_retain_until: Some(today_iso.clone()),
         active_fz402_hold: false,
         litigation_hold: false,
-        core_pii_json: r#"{"fio":"Подрядчик ГПХ"}"#.as_bytes().to_vec(),
-        operational_pii_json: br#"{"phone":"+79990002233"}"#.to_vec(),
-        blind_index_fields: vec![(BlindIndexFieldKind::PhoneE164, "+79990002233".to_owned())],
+        core_pii_json: Zeroizing::new(r#"{"fio":"Подрядчик ГПХ"}"#.as_bytes().to_vec()),
+        operational_pii_json: Zeroizing::new(br#"{"phone":"+79990002233"}"#.to_vec()),
+        blind_index_fields: vec![(
+            BlindIndexFieldKind::PhoneE164,
+            Zeroizing::new("+79990002233".to_owned()),
+        )],
         kek_version: 1,
-        active_biks: vec![(1, bik_v1)],
+        active_biks: vec![(1, Zeroizing::new(bik_v1))],
         created_at_ms: now_secs * 1000,
         creation_date_utc: today_iso.clone(),
     })
@@ -112,20 +127,55 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
         effective_retain_until: Some("2076-01-01".to_owned()),
         active_fz402_hold: true,
         litigation_hold: false,
-        core_pii_json: r#"{"fio":"Сотрудник Архивный"}"#.as_bytes().to_vec(),
-        operational_pii_json: br#"{"phone":"+79990003344","email":"emp@example.ru"}"#.to_vec(),
+        core_pii_json: Zeroizing::new(r#"{"fio":"Сотрудник Архивный"}"#.as_bytes().to_vec()),
+        operational_pii_json: Zeroizing::new(
+            br#"{"phone":"+79990003344","email":"emp@example.ru"}"#.to_vec(),
+        ),
         blind_index_fields: vec![
-            (BlindIndexFieldKind::Snils11, "156-573-259 92".to_owned()),
-            (BlindIndexFieldKind::PhoneE164, "+79990003344".to_owned()),
-            (BlindIndexFieldKind::EmailNorm, "emp@example.ru".to_owned()),
+            (
+                BlindIndexFieldKind::Snils11,
+                Zeroizing::new("156-573-259 92".to_owned()),
+            ),
+            (
+                BlindIndexFieldKind::PhoneE164,
+                Zeroizing::new("+79990003344".to_owned()),
+            ),
+            (
+                BlindIndexFieldKind::EmailNorm,
+                Zeroizing::new("emp@example.ru".to_owned()),
+            ),
         ],
         kek_version: 1,
-        active_biks: vec![(1, bik_v1), (2, bik_v2)],
+        active_biks: vec![(1, Zeroizing::new(bik_v1)), (2, Zeroizing::new(bik_v2))],
         created_at_ms: now_secs * 1000,
         creation_date_utc: today_iso.clone(),
     })
     .await
     .map_err(|e| e.to_string())?;
+
+    // Blocker 3 domain guard: operational contacts (`phone`, `email`) are rejected inside CORE_PII!
+    assert!(
+        svc.create_subject(CreateSubjectInput {
+            org_id: org_id.clone(),
+            subject_id: "pii_01J00000000000000000000119".to_owned(),
+            party_id: None,
+            subject_category: SubjectCategory::Candidate,
+            max_retention_basis: RetentionBasis::Candidate30d,
+            effective_retain_until: Some(today_iso.clone()),
+            active_fz402_hold: false,
+            litigation_hold: false,
+            core_pii_json: Zeroizing::new(br#"{"fio":"Bad Core","phone":"+79991112233"}"#.to_vec()),
+            operational_pii_json: Zeroizing::new(b"{}".to_vec()),
+            blind_index_fields: vec![],
+            kek_version: 1,
+            active_biks: vec![],
+            created_at_ms: now_secs * 1000,
+            creation_date_utc: today_iso.clone(),
+        })
+        .await
+        .is_err(),
+        "CORE_PII must reject operational contact fields"
+    );
 
     // Midnight UTC equality: today_utc == effective_retain_until MUST return 423 with ZERO mutations!
     let mid_err = svc
@@ -133,7 +183,7 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
             &authz_a,
             &s_gph,
             DestructionReasonCode::RetentionExpired,
-            default_signers(actor_a, None),
+            default_signers(actor_a, None, &vk),
             "cmd_mid",
             None,
         )
@@ -152,7 +202,7 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
             &authz_a,
             &s_emp,
             DestructionReasonCode::ConsentRevoked215,
-            default_signers(actor_a, None),
+            default_signers(actor_a, None, &vk),
             "cmd_e_full",
             None,
         )
@@ -172,7 +222,7 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
         .withdraw_consent(
             &authz_a,
             &s_emp,
-            default_signers(actor_a, None),
+            default_signers(actor_a, None, &vk),
             "cmd_e_wd",
             None,
         )
@@ -270,7 +320,7 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
         Ok(())
     }).map_err(|e| e.to_string())?;
 
-    // SOD-10: actor_a opens & releases litigation hold on expired candidate -> actor_a BLOCKED from shredding, actor_b SUCCEEDS!
+    // Major 1: release_hold verifies human + MFA, derives actor/year from authz & years from DB row!
     let lit_hold_id = PrefixedUlid::generate("pii")
         .map_err(|e| e.to_string())?
         .to_string();
@@ -287,25 +337,36 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
     })
     .await
     .map_err(|e| e.to_string())?;
-    // Release litigation hold by actor_a with already-past deadline (yesterday_iso) to isolate SOD-10 check.
-    store
-        .release_retention_hold(
-            org_id.as_str(),
-            &s_cand,
-            &lit_hold_id,
-            actor_a,
-            now_secs * 1000,
-            &yesterday_iso,
-        )
+
+    // Unverified/no-MFA release_hold MUST fail!
+    let no_mfa_authz = human_authz(&org_id, actor_a, now_secs, false)?;
+    assert!(
+        svc.release_hold(&no_mfa_authz, &s_cand, &lit_hold_id)
+            .await
+            .is_err()
+    );
+    // Release using verified human authz at an earlier release year (2020) so deadline becomes 2021-01-01 (< today)
+    // and we can isolate SOD-10 while proving `retain_years_after_release` is derived from the stored hold row!
+    let past_secs_2020 = 1_577_836_800i64; // 2020-01-01T00:00:00Z
+    let past_authz_a = human_authz(&org_id, actor_a, past_secs_2020, true)?;
+    let released_subj = svc
+        .release_hold(&past_authz_a, &s_cand, &lit_hold_id)
         .await
         .map_err(|e| e.to_string())?;
+    assert!(!released_subj.litigation_hold);
+    assert_eq!(
+        released_subj.effective_retain_until.as_deref(),
+        Some(yesterday_iso.as_str()),
+        "monotonic max(yesterday, 2021-01-01) preserves yesterday"
+    );
 
+    // Major 1: SOD-10 runs BEFORE committing read fence! After rejection, subject MUST remain readable!
     let sod_err = svc
         .shred_subject_all_keys(
             &authz_a,
             &s_cand,
             DestructionReasonCode::RetentionExpired,
-            default_signers(actor_a, None),
+            default_signers(actor_a, None, &vk),
             "cmd_sod10_fail",
             None,
         )
@@ -313,13 +374,66 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
         .err()
         .ok_or("SOD-10 must block same actor from shredding after releasing litigation hold")?;
     assert!(matches!(sod_err, PiiVaultError::Sod10Violation(_)));
+    let (cand_after_sod, _, _, _) = store
+        .load_subject_state(org_id.as_str(), &s_cand)
+        .await
+        .map_err(|e| e.to_string())?;
+    assert!(
+        cand_after_sod.pending_destruction_op_id.is_none(),
+        "SOD-10 rejection MUST NOT leave pending_destruction_op_id read fence behind (Major 1)"
+    );
+    let cand_readable = svc
+        .read_subject_pii(
+            &authz_b,
+            &OperationalReadRequest {
+                subject_id: s_cand.clone(),
+                cipher_slot: CipherSlot::CorePii,
+                correlation_id: "c_after_sod10".into(),
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    assert!(String::from_utf8_lossy(&cand_readable).contains("Кандидат Тестовый"));
+
+    // Blocker 4: Once Phase 1 full-shred fence commits (before keyring revocation), a concurrent
+    // retention hold MUST be rejected so the shredder can never brick a held archive!
+    let fence_crash = svc
+        .shred_subject_all_keys(
+            &authz_b,
+            &s_cand,
+            DestructionReasonCode::RetentionExpired,
+            default_signers(actor_b, None, &vk),
+            "cmd_fence_b4",
+            Some(CrashBoundary::AfterFenceBeforeKeyring),
+        )
+        .await;
+    assert!(fence_crash.is_err());
+    let late_hold_err = svc
+        .register_hold(&RetentionHoldRecord {
+            id: PrefixedUlid::generate("pii")
+                .map_err(|e| e.to_string())?
+                .to_string(),
+            org_id: org_id.as_str().to_owned(),
+            subject_id: s_cand.clone(),
+            hold_basis: HoldBasis::TaxAuditArt8993Hold,
+            hold_ref_id: "late_audit_after_fence".to_owned(),
+            retain_years_after_release: 5,
+            opened_at: now_secs * 1000,
+            released_at: None,
+            released_by_actor_id: None,
+        })
+        .await;
+    assert!(
+        late_hold_err.is_err(),
+        "Blocker 4: hold registration MUST be rejected after full-shred fence commits"
+    );
 
     let cand_done = svc
         .shred_subject_all_keys(
             &authz_b,
             &s_cand,
             DestructionReasonCode::RetentionExpired,
-            default_signers(actor_b, None),
+            default_signers(actor_b, None, &vk),
             "cmd_sod10_ok",
             None,
         )

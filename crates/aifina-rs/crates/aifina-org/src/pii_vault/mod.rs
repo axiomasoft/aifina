@@ -49,8 +49,9 @@ pub use rkn179_act_builder::{
 };
 pub use rkn179_verifier::verify_rkn179_evidence_artifacts;
 pub use store_port::{
-    ArchiveReadRequest, CreateSubjectInput, OperationalReadRequest, PiiVaultAuthzContext,
-    PiiVaultReadAuditEntry, PiiVaultStore, SubjectPlaintextPayload,
+    ArchiveReadRequest, CreateSubjectInput, DestructionAuditAttribution, OperationalReadRequest,
+    PiiVaultAuthzContext, PiiVaultReadAuditEntry, PiiVaultStore, ScheduledRetentionMandate,
+    SubjectPlaintextPayload,
 };
 pub use types::{
     CANONICAL_DESTRUCTION_METHOD, CipherSlot, DestructionReasonCode, DestructionSlot, HoldBasis,
@@ -61,4 +62,7 @@ pub use vault_orchestrator::{
     CrashBoundary, DestructionOpStage, DestructionOpState, DestructionOutcome, DestructionRequest,
     PiiDestructionOrchestrator,
 };
-pub use vault_service::PiiVaultService;
+pub use vault_service::{
+    PiiVaultService, partition_person_pii_payload_bytes,
+    validate_core_pii_has_no_operational_fields,
+};

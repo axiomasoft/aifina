@@ -60,35 +60,21 @@ impl CommandBus for PiiLedgerSanitizerMiddleware {
 }
 
 /// Enforces `party_party.name = "Физлицо #<party_id>"` when `kind == "person"` and scans
-/// all free-text fields in `cmd.payload` for raw PII before any write executes.
+/// EVERY field in `cmd.payload` for raw PII before any write enters `CommandBus`, `sys_outbox`,
+/// `cmd_receipt`, or audit tables (Blocker 2 invariant: ZERO skipped subtrees!).
 pub fn sanitize_command_envelope(cmd: &mut CommandEnvelope) -> Result<(), ProblemDetails> {
     if is_party_upsert_command(&cmd.command_key) {
         enforce_person_party_surrogate(&mut cmd.payload)?;
     }
 
-    // Vault-scoped subject creation carries encrypted/vault-bound PII inside its dedicated
-    // `piiPayload` object; free-text ledger/audit fields outside `piiPayload` are still scanned!
-    let skip_subtree =
-        if cmd.command_key.starts_with("pii.") || is_party_upsert_command(&cmd.command_key) {
-            Some("piiPayload")
-        } else {
-            None
-        };
-
     let mut findings = Vec::new();
     let is_sole_proprietor_ctx = payload_is_sole_proprietor(&cmd.payload);
-    scan_json_value(
-        &cmd.payload,
-        "",
-        skip_subtree,
-        is_sole_proprietor_ctx,
-        &mut findings,
-    );
+    scan_json_value(&cmd.payload, "", is_sole_proprietor_ctx, &mut findings);
 
     if !findings.is_empty() {
         let mut problem = ProblemDetails::from_code(
             "aifina.validation.invalid_payload",
-            "raw personal data is forbidden in ledger, document, and audit text fields; reference pii_subject_id instead",
+            "raw personal data is forbidden in CommandBus/outbox/ledger/audit payloads; encrypt in PII Vault and pass piiSubjectId instead",
         )
         .with_status(422);
         problem.violations = findings
@@ -97,7 +83,7 @@ pub fn sanitize_command_envelope(cmd: &mut CommandEnvelope) -> Result<(), Proble
                 field: f.field,
                 code: PII_LEAK_VIOLATION_CODE.to_owned(),
                 message: format!(
-                    "detected forbidden raw PII class '{}' in non-vault field (value redacted)",
+                    "detected forbidden raw PII class '{}' in CommandBus payload (value redacted)",
                     f.kind
                 ),
             })
@@ -185,7 +171,6 @@ fn is_always_scanned_text_key(key: &str) -> bool {
 fn scan_json_value(
     value: &Value,
     path: &str,
-    skip_subtree: Option<&str>,
     is_sole_proprietor_ctx: bool,
     out: &mut Vec<PiiLeakFinding>,
 ) {
@@ -193,14 +178,18 @@ fn scan_json_value(
         Value::Object(map) => {
             let local_sp = is_sole_proprietor_ctx || payload_is_sole_proprietor(value);
             for (k, v) in map {
-                if skip_subtree == Some(k.as_str()) {
-                    continue;
-                }
                 let child_path = if path.is_empty() {
                     k.clone()
                 } else {
                     format!("{path}.{k}")
                 };
+                if k == "piiPayload" && !v.is_null() {
+                    out.push(PiiLeakFinding {
+                        field: child_path,
+                        kind: "raw_pii_payload",
+                    });
+                    continue;
+                }
                 if let Value::String(s) = v {
                     let allow_inn_12 = is_egrip_sole_proprietor_inn_field(k, local_sp);
                     if is_always_scanned_text_key(k) || !allow_inn_12 {
@@ -212,7 +201,7 @@ fn scan_json_value(
                         }
                     }
                 } else {
-                    scan_json_value(v, &child_path, skip_subtree, local_sp, out);
+                    scan_json_value(v, &child_path, local_sp, out);
                 }
             }
         }
@@ -227,7 +216,7 @@ fn scan_json_value(
                         });
                     }
                 } else {
-                    scan_json_value(item, &child_path, skip_subtree, is_sole_proprietor_ctx, out);
+                    scan_json_value(item, &child_path, is_sole_proprietor_ctx, out);
                 }
             }
         }

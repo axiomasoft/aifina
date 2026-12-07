@@ -243,13 +243,17 @@ pub(crate) fn default_operator() -> Rkn179EntityDetails {
     }
 }
 
-pub(crate) fn default_signers(actor_id: &str, name: Option<&str>) -> Vec<Rkn179Signer> {
-    vec![Rkn179Signer {
-        actor_id: actor_id.to_owned(),
-        position: "Ответственный за организацию обработки ПДн".to_owned(),
-        controlled_pdf_display_name: name.map(ToOwned::to_owned),
-        certificate_thumbprint: format!("CERT-GOST-{actor_id}"),
-    }]
+pub(crate) fn default_signers(
+    actor_id: &str,
+    name: Option<&str>,
+    verifying_key: &ed25519_dalek::VerifyingKey,
+) -> Vec<Rkn179Signer> {
+    vec![Rkn179Signer::from_verifying_key(
+        actor_id,
+        name.map(ToOwned::to_owned),
+        "Ответственный за организацию обработки ПДн",
+        verifying_key,
+    )]
 }
 
 pub(crate) fn default_signer_mode() -> Rkn179SignerEvidenceMode {

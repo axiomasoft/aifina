@@ -7,6 +7,10 @@
 //! BEFORE opening the service to traffic. Missing, tampered, or stale history keeps the
 //! service closed (`Err(PiiVaultError::WormHistoryUnverifiable)`).
 
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+
 use aifina_core::canonicalize_jcs_bytes;
 use aifina_ports::{ExternalRetentionKeyringPort, SubjectKeySlotRef};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -154,6 +158,73 @@ impl SignedWormActHistory {
                 "WORM history Ed25519 signature invalid".to_owned(),
             )
         })
+    }
+
+    /// Loads and parses a persisted [`SignedWormActHistory`] from `path`.
+    pub fn load_from_file(path: &Path) -> Result<Self, PiiVaultError> {
+        let bytes = fs::read(path).map_err(|e| {
+            PiiVaultError::WormHistoryUnverifiable(format!(
+                "failed to read external WORM history '{}': {e}",
+                path.display()
+            ))
+        })?;
+        serde_json::from_slice(&bytes).map_err(|e| {
+            PiiVaultError::WormHistoryUnverifiable(format!(
+                "corrupted external WORM history '{}': {e}",
+                path.display()
+            ))
+        })
+    }
+
+    /// Atomically persists this [`SignedWormActHistory`] as canonical RFC 8785 JCS to `path`.
+    pub fn save_atomic_jcs(&self, path: &Path) -> Result<(), PiiVaultError> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                PiiVaultError::Storage(format!("create WORM history parent dir: {e}"))
+            })?;
+        }
+        let jcs = canonicalize_jcs_bytes(self)
+            .map_err(|e| PiiVaultError::Storage(format!("WORM history JCS encode: {e}")))?;
+        let tmp = path.with_extension("worm.tmp");
+        {
+            let mut f = fs::File::create(&tmp)
+                .map_err(|e| PiiVaultError::Storage(format!("create WORM history tmp: {e}")))?;
+            f.write_all(&jcs)
+                .map_err(|e| PiiVaultError::Storage(format!("write WORM history tmp: {e}")))?;
+            f.sync_all()
+                .map_err(|e| PiiVaultError::Storage(format!("fsync WORM history tmp: {e}")))?;
+        }
+        fs::rename(&tmp, path)
+            .map_err(|e| PiiVaultError::Storage(format!("rename WORM history tmp: {e}")))?;
+        Ok(())
+    }
+
+    /// Appends one committed destruction act to an existing verified [`SignedWormActHistory`]
+    /// (idempotently skipping duplicates by `(org_id, subject_id, destroyed_slot)`) and re-signs
+    /// the updated chain head through `verified_through_utc_ms`.
+    pub fn append_act_and_sign(
+        &self,
+        act: DestructionActRecord,
+        journal_payload_jcs: String,
+        verified_through_utc_ms: i64,
+        signing_key: &SigningKey,
+    ) -> Result<Self, PiiVaultError> {
+        self.verify_through_cutoff(self.verified_through_utc_ms, &signing_key.verifying_key())?;
+        let mut acts: Vec<(DestructionActRecord, String)> = self
+            .entries
+            .iter()
+            .map(|e| (e.act.clone(), e.journal_payload_jcs.clone()))
+            .collect();
+        let already = acts.iter().any(|(existing, _)| {
+            existing.org_id == act.org_id
+                && existing.subject_id == act.subject_id
+                && existing.destroyed_slot == act.destroyed_slot
+        });
+        if !already {
+            acts.push((act, journal_payload_jcs));
+        }
+        let cutoff = self.verified_through_utc_ms.max(verified_through_utc_ms);
+        Self::build_signed(cutoff, &acts, signing_key)
     }
 }
 
@@ -313,9 +384,11 @@ pub async fn export_pii_vault_bundle<S: PiiVaultStore>(
 
     for sid in subject_ids {
         let (subj, keys, ciphers, holds) = store.load_subject_state(org_id, sid).await?;
+        let blind_indexes = store.load_subject_blind_indexes(org_id, sid).await?;
         bundle.subjects.push(subj);
         bundle.holds.extend(holds);
         bundle.ciphers.extend(ciphers);
+        bundle.blind_indexes.extend(blind_indexes);
         for mut k in keys {
             if k.active
                 && let Some(ref wrapped) = k.wrapped_dek_blob

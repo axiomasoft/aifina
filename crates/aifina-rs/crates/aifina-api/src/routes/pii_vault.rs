@@ -1,19 +1,25 @@
 //! P2.5 152-FZ PII Vault HTTP routes:
 //! - `POST /api/v1/org/pii/subjects/{subjectId}/revoke` (`pii.subject.shred`, `HumanActorProof`,
-//!   `SOD-10`, RFC 9457 `423 aifina.archive.legal_hold_locked` on explicit full shred under hold)
+//!   `SOD-10`, registered responsible-person RKN-179 signing credentials, RFC 9457 `423
+//!   aifina.archive.legal_hold_locked` on explicit full shred under hold)
 //! - `GET /api/v1/org/pii/subjects/{subjectId}` (`pii.subject.read` / `pii.statutory_archive.read`)
-//! - `POST /api/v1/org/parties` (`CommandBus` + `PiiLedgerSanitizerMiddleware` -> `Физлицо #<party_id>`)
+//! - `POST /api/v1/org/parties` (`CommandBus` + `PiiLedgerSanitizerMiddleware` -> `Физлицо #<party_id>`,
+//!   strictly stripping `piiPayload` BEFORE `CommandBus` so ZERO raw PII reaches `sys_outbox` /
+//!   `cmd_receipt`, and strictly partitioning statutory `CORE_PII` vs operational `OPERATIONAL_PII`)
 
 use std::sync::Arc;
 
-use aifina_core::{ActorKind, PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
+use aifina_core::{
+    ActorKind, PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes, canonicalize_jcs_string,
+};
 use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
 use aifina_org::pii_vault::{
-    ArchiveReadRequest, BlindIndexFieldKind, CipherSlot, DestructionReasonCode,
-    OperationalReadRequest, PiiVaultAuthzContext, RetentionBasis, StatutoryArchivePurpose,
-    SubjectCategory,
+    ArchiveReadRequest, CipherSlot, DestructionReasonCode, OperationalReadRequest,
+    PiiVaultAuthzContext, RetentionBasis, StatutoryArchivePurpose, SubjectCategory,
+    partition_person_pii_payload_bytes,
 };
 use aifina_ports::CommandEnvelope;
+use aifina_store_pg::{HttpTx2Bridge, with_http_tx2_bridge, with_pg_custody_context};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Extension, Path as AxumPath, Query, State};
@@ -25,7 +31,7 @@ use serde_json::{Value, json};
 
 use crate::authz_cqrs::with_human_proof_ctx;
 use crate::middleware::{PipelineRequestContext, current_epoch_secs};
-use crate::pii_vault_runtime::ServerPiiVaultStore;
+use crate::pii_vault_runtime::ResolvedPiiVaultStore;
 use crate::router::ApiState;
 use crate::wire::{ResponseMeta, SuccessEnvelope, jcs_json_response, jcs_problem_response};
 
@@ -109,55 +115,102 @@ async fn handle_revoke_pii_subject(
         .get("mode")
         .and_then(Value::as_str)
         .unwrap_or("full_shred");
-    let signers = state
+
+    // Blocker 7: Resolve registered responsible person's real name, position, and signing key.
+    // Fails closed if caller is not registered (NEVER fabricates certificate references!).
+    let registered_signer = match state
         .pii_vault
-        .default_signer_for(pctx.tenant_ctx.actor_id.as_str());
-    let store = match state.pii_vault.current_store() {
+        .resolve_responsible_signer(pctx.tenant_ctx.actor_id.as_str())
+    {
+        Ok(s) => s,
+        Err(e) => {
+            return jcs_problem_response(&e.to_problem_details().with_correlation_id(corr_id));
+        }
+    };
+    let signers = vec![registered_signer.to_rkn179_signer()];
+    let signer_key = registered_signer.signing_key;
+
+    let store = match state.pii_vault.store_for_ctx(&pctx.tenant_ctx) {
         Ok(s) => s,
         Err(e) => {
             return jcs_problem_response(&e.to_problem_details().with_correlation_id(corr_id));
         }
     };
 
-    let outcome_res = match store {
-        ServerPiiVaultStore::Sqlite(s) => {
-            let svc = state.pii_vault.service_for(s, Arc::clone(&state.custody));
-            if mode == "consent_withdrawal" {
-                svc.withdraw_consent(&authz, &subject_id, signers, &corr_id, None)
-                    .await
-            } else {
-                svc.shred_subject_all_keys(
-                    &authz,
-                    &subject_id,
-                    DestructionReasonCode::ConsentRevoked215,
-                    signers,
-                    &corr_id,
-                    None,
-                )
-                .await
+    let outcome_res = with_pg_custody_context(
+        pctx.tenant_ctx.clone(),
+        pctx.held_shared_pod_permit,
+        async {
+            match store {
+                ResolvedPiiVaultStore::Sqlite(s) => {
+                    match state.pii_vault.service_for_signer(
+                        s,
+                        Arc::clone(&state.custody),
+                        signer_key,
+                    ) {
+                        Ok(svc) => {
+                            if mode == "consent_withdrawal" {
+                                svc.withdraw_consent(&authz, &subject_id, signers, &corr_id, None)
+                                    .await
+                            } else {
+                                svc.shred_subject_all_keys(
+                                    &authz,
+                                    &subject_id,
+                                    DestructionReasonCode::ConsentRevoked215,
+                                    signers,
+                                    &corr_id,
+                                    None,
+                                )
+                                .await
+                            }
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                ResolvedPiiVaultStore::Pg(p) => {
+                    match state.pii_vault.service_for_signer(
+                        p,
+                        Arc::clone(&state.custody),
+                        signer_key,
+                    ) {
+                        Ok(svc) => {
+                            if mode == "consent_withdrawal" {
+                                svc.withdraw_consent(&authz, &subject_id, signers, &corr_id, None)
+                                    .await
+                            } else {
+                                svc.shred_subject_all_keys(
+                                    &authz,
+                                    &subject_id,
+                                    DestructionReasonCode::ConsentRevoked215,
+                                    signers,
+                                    &corr_id,
+                                    None,
+                                )
+                                .await
+                            }
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
             }
-        }
-        ServerPiiVaultStore::Pg(p) => {
-            let svc = state.pii_vault.service_for(p, Arc::clone(&state.custody));
-            if mode == "consent_withdrawal" {
-                svc.withdraw_consent(&authz, &subject_id, signers, &corr_id, None)
-                    .await
-            } else {
-                svc.shred_subject_all_keys(
-                    &authz,
-                    &subject_id,
-                    DestructionReasonCode::ConsentRevoked215,
-                    signers,
-                    &corr_id,
-                    None,
-                )
-                .await
-            }
-        }
-    };
+        },
+    )
+    .await;
 
     match outcome_res {
         Ok(outcome) => {
+            if let Some(ref ev) = outcome.evidence {
+                let now_ms = current_epoch_secs(&state).saturating_mul(1000);
+                if let Err(worm_err) = state.pii_vault.record_committed_act_to_worm_history(
+                    outcome.act.clone(),
+                    ev.journal_extract_jcs.clone(),
+                    now_ms,
+                ) {
+                    return jcs_problem_response(
+                        &worm_err.to_problem_details().with_correlation_id(corr_id),
+                    );
+                }
+            }
             let env = SuccessEnvelope {
                 data: json!({
                     "subjectId": outcome.subject.id,
@@ -192,7 +245,7 @@ async fn handle_read_pii_subject(
 ) -> Response<Body> {
     let corr_id = pctx.tenant_ctx.correlation_id.to_string();
     let authz = build_authz_ctx(&state, &pctx);
-    let store = match state.pii_vault.current_store() {
+    let store = match state.pii_vault.store_for_ctx(&pctx.tenant_ctx) {
         Ok(s) => s,
         Err(e) => {
             return jcs_problem_response(&e.to_problem_details().with_correlation_id(corr_id));
@@ -216,17 +269,17 @@ async fn handle_read_pii_subject(
             correlation_id: corr_id.clone(),
         };
         match store {
-            ServerPiiVaultStore::Sqlite(s) => {
+            ResolvedPiiVaultStore::Sqlite(s) => {
                 state
                     .pii_vault
-                    .service_for(s, Arc::clone(&state.custody))
+                    .service_for_read_or_create(s, Arc::clone(&state.custody))
                     .read_statutory_archive_pii(&authz, &req)
                     .await
             }
-            ServerPiiVaultStore::Pg(p) => {
+            ResolvedPiiVaultStore::Pg(p) => {
                 state
                     .pii_vault
-                    .service_for(p, Arc::clone(&state.custody))
+                    .service_for_read_or_create(p, Arc::clone(&state.custody))
                     .read_statutory_archive_pii(&authz, &req)
                     .await
             }
@@ -243,17 +296,17 @@ async fn handle_read_pii_subject(
             correlation_id: corr_id.clone(),
         };
         match store {
-            ServerPiiVaultStore::Sqlite(s) => {
+            ResolvedPiiVaultStore::Sqlite(s) => {
                 state
                     .pii_vault
-                    .service_for(s, Arc::clone(&state.custody))
+                    .service_for_read_or_create(s, Arc::clone(&state.custody))
                     .read_subject_pii(&authz, &req)
                     .await
             }
-            ServerPiiVaultStore::Pg(p) => {
+            ResolvedPiiVaultStore::Pg(p) => {
                 state
                     .pii_vault
-                    .service_for(p, Arc::clone(&state.custody))
+                    .service_for_read_or_create(p, Arc::clone(&state.custody))
                     .read_subject_pii(&authz, &req)
                     .await
             }
@@ -304,77 +357,160 @@ async fn handle_upsert_party(
                 |u| u.to_string(),
             )
         });
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert("partyId".to_owned(), Value::String(party_id.clone()));
-    }
+
+    // Blocker 2 invariant: REMOVE raw `piiPayload` strictly BEFORE dispatching through CommandBus
+    // so ZERO plaintext PII EVER enters `CommandBus`, `sys_outbox`, or `cmd_receipt`!
+    let raw_pii_payload = payload
+        .as_object_mut()
+        .and_then(|obj| obj.remove("piiPayload"));
+
+    let mut persisted_name = format!("Физлицо #{party_id}");
+    let mut subject_id_opt = None;
+    let partitioned_person = if kind == "person" {
+        let subject_id = PrefixedUlid::generate("pii").map_or_else(
+            |_| "pii_01J00000000000000000000001".to_owned(),
+            |u| u.to_string(),
+        );
+        // Blocker 3 invariant: strictly partition statutory CORE_PII vs operational contacts
+        // (`phone`, `email`, `notes`, etc.) BEFORE persisting anything!
+        let raw_pii_bytes = raw_pii_payload
+            .as_ref()
+            .and_then(|v| canonicalize_jcs_bytes(v).ok())
+            .map(zeroize::Zeroizing::new);
+        let partitioned =
+            match partition_person_pii_payload_bytes(raw_pii_bytes.as_deref().map(Vec::as_slice)) {
+                Ok(p) => p,
+                Err(err) => {
+                    return jcs_problem_response(
+                        &err.to_problem_details().with_correlation_id(corr_id),
+                    );
+                }
+            };
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("partyId".to_owned(), Value::String(party_id.clone()));
+            obj.insert("name".to_owned(), Value::String(persisted_name.clone()));
+            obj.insert("piiSubjectId".to_owned(), Value::String(subject_id.clone()));
+        }
+        subject_id_opt = Some(subject_id);
+        Some(partitioned)
+    } else {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("partyId".to_owned(), Value::String(party_id.clone()));
+        }
+        if let Some(n) = pctx.parsed_body.get("name").and_then(Value::as_str) {
+            persisted_name = n.to_owned();
+        }
+        None
+    };
 
     let idem_key = pctx.idempotency_claim.as_ref().map_or_else(
         || format!("idem_party_upsert_{party_id}"),
         |c| c.idempotency_key.clone(),
     );
-    let pii_payload = payload.get("piiPayload").cloned();
 
-    // Dispatch through shared CommandBus (runs PiiLedgerSanitizerMiddleware -> AuthzCommandBus)!
+    // Dispatch sanitized CommandEnvelope through shared CommandBus (0 raw PII in outbox!).
+    // When running behind Barrier 8 on PostgreSQL, co-commit `sys_outbox` + `cmd_receipt` CAS
+    // atomically via `HttpTx2Bridge` using the sanitized response JCS (0 raw PII in cmd_receipt!).
     let cmd = CommandEnvelope {
         command_key: "org.party.upsert".to_owned(),
         idempotency_key: idem_key,
         payload,
     };
-    let receipt = match with_human_proof_ctx(
-        pctx.human_actor_proof.clone(),
-        state.command_bus.dispatch(&pctx.tenant_ctx, cmd),
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(prob) => return jcs_problem_response(&prob.with_correlation_id(corr_id)),
+    let sanitized_response_preview = SuccessEnvelope {
+        data: json!({
+            "partyId": party_id,
+            "kind": kind,
+            "name": persisted_name,
+            "piiSubjectId": subject_id_opt,
+        }),
+        meta: ResponseMeta {
+            request_id: corr_id.clone(),
+            cmd_receipt_id: None,
+            idempotency_replayed: false,
+            policy_epoch: pctx.tenant_ctx.policy_epoch,
+            next_cursor: None,
+        },
+    };
+    let cached_response_jcs =
+        canonicalize_jcs_string(&sanitized_response_preview).unwrap_or_else(|_| "{}".to_owned());
+
+    let receipt = if let Some(claim) = pctx.idempotency_claim.as_ref() {
+        let bridge = HttpTx2Bridge::new(
+            pctx.tenant_ctx.org_id.as_str().to_owned(),
+            claim.idempotency_key.clone(),
+            claim.lease_token.clone(),
+            i32::from(StatusCode::CREATED.as_u16()),
+            cached_response_jcs,
+            pctx.held_shared_pod_permit,
+            None,
+        );
+        match with_http_tx2_bridge(
+            bridge.clone(),
+            with_human_proof_ctx(
+                pctx.human_actor_proof.clone(),
+                state.command_bus.dispatch(&pctx.tenant_ctx, cmd),
+            ),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(prob) => {
+                if prob.code != "aifina.sys.placement_fenced"
+                    && bridge.take_committed().is_none()
+                    && let Some(ref router) = state.placement_router
+                {
+                    let _ = router
+                        .release_idempotency_lease_tx1(
+                            &pctx.tenant_ctx,
+                            &state.admission_control,
+                            pctx.held_shared_pod_permit,
+                            &claim.idempotency_key,
+                            &claim.lease_token,
+                        )
+                        .await;
+                }
+                return jcs_problem_response(&prob.with_correlation_id(corr_id));
+            }
+        }
+    } else {
+        match with_human_proof_ctx(
+            pctx.human_actor_proof.clone(),
+            state.command_bus.dispatch(&pctx.tenant_ctx, cmd),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(prob) => return jcs_problem_response(&prob.with_correlation_id(corr_id)),
+        }
     };
 
     let now_secs = current_epoch_secs(&state);
     let now_ms = now_secs.saturating_mul(1000);
     let today_utc = utc_date_from_epoch_secs(now_secs);
 
-    let mut persisted_name = format!("Физлицо #{party_id}");
-    let mut subject_id_opt = None;
-
-    if kind == "person" {
-        let subject_id = PrefixedUlid::generate("pii").map_or_else(
-            |_| "pii_01J00000000000000000000001".to_owned(),
-            |u| u.to_string(),
-        );
-        if let Err(err) = state.pii_vault.insert_sqlite_party(
-            pctx.tenant_ctx.org_id.as_str(),
-            &party_id,
-            "person",
-            &persisted_name,
-            Some(&subject_id),
-            now_ms,
-        ) {
+    if let (Some(subject_id), Some((core_bytes, operational_bytes, blind_fields))) =
+        (subject_id_opt.as_ref(), partitioned_person)
+    {
+        if let Err(err) = state
+            .pii_vault
+            .insert_party_for_ctx(
+                &pctx.tenant_ctx,
+                &party_id,
+                "person",
+                &persisted_name,
+                Some(subject_id),
+                now_ms,
+            )
+            .await
+        {
             return jcs_problem_response(&err.to_problem_details().with_correlation_id(corr_id));
         }
 
-        let core_bytes = pii_payload
-            .as_ref()
-            .and_then(|p| canonicalize_jcs_string(p).ok())
-            .unwrap_or_else(|| "{}".to_owned())
-            .into_bytes();
-        let mut blind_fields = Vec::new();
-        if let Some(p) = &pii_payload {
-            if let Some(snils) = p.get("snils").and_then(Value::as_str) {
-                blind_fields.push((BlindIndexFieldKind::Snils11, snils.to_owned()));
-            }
-            if let Some(phone) = p.get("phone").and_then(Value::as_str) {
-                blind_fields.push((BlindIndexFieldKind::PhoneE164, phone.to_owned()));
-            }
-            if let Some(email) = p.get("email").and_then(Value::as_str) {
-                blind_fields.push((BlindIndexFieldKind::EmailNorm, email.to_owned()));
-            }
-        }
         if let Err(err) = state
             .pii_vault
-            .create_person_subject(
+            .create_person_subject_for_ctx(
+                &pctx.tenant_ctx,
                 Arc::clone(&state.custody),
-                pctx.tenant_ctx.org_id.clone(),
                 subject_id.clone(),
                 Some(party_id.clone()),
                 SubjectCategory::GphContractor,
@@ -383,7 +519,7 @@ async fn handle_upsert_party(
                 true,
                 false,
                 core_bytes,
-                b"{\"channel\":\"api\"}".to_vec(),
+                operational_bytes,
                 blind_fields,
                 now_ms,
                 today_utc,
@@ -392,9 +528,6 @@ async fn handle_upsert_party(
         {
             return jcs_problem_response(&err.to_problem_details().with_correlation_id(corr_id));
         }
-        subject_id_opt = Some(subject_id);
-    } else if let Some(n) = pctx.parsed_body.get("name").and_then(Value::as_str) {
-        persisted_name = n.to_owned();
     }
 
     let env = SuccessEnvelope {

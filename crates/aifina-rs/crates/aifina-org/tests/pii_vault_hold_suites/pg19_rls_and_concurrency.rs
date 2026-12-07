@@ -1,16 +1,17 @@
 use std::sync::Arc;
 
-use aifina_core::OrgId;
+use aifina_core::{OrgId, PrefixedUlid};
 use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
 use aifina_org::pii_vault::{
-    BlindIndexFieldKind, CreateSubjectInput, DestructionReasonCode,
+    BlindIndexFieldKind, CrashBoundary, CreateSubjectInput, DestructionReasonCode, HoldBasis,
     InMemoryExternalRetentionKeyring, PiiVaultService, PiiVaultStore, RetentionBasis,
-    SubjectCategory, VaultStatus,
+    RetentionHoldRecord, SubjectCategory, VaultStatus,
 };
 use aifina_render::TypstDocumentRenderAdapter;
 use aifina_store_pg::{PgPiiVaultStore, TenantPrologueCtx, TenantTx, TenantTxPrologue};
 use ed25519_dalek::SigningKey;
 use jiff::ToSpan;
+use zeroize::Zeroizing;
 
 use crate::pii_vault_hold_helpers::{
     PgGuardCheckCtx, bootstrap_pg19_pii_vault, default_operator, default_signer_mode,
@@ -46,12 +47,14 @@ async fn pg19_force_rls_cross_tenant_direct_sql_and_concurrent_hold_serializatio
     ));
     let keyring = Arc::new(InMemoryExternalRetentionKeyring::new());
     let custody = make_custody("pg19-hold")?;
+    let signing_key = SigningKey::from_bytes(&[0x22u8; 32]);
+    let vk = signing_key.verifying_key();
     let svc_a = PiiVaultService::new(
         Arc::clone(&store_a),
         keyring,
         Arc::new(TypstDocumentRenderAdapter::new()),
         custody,
-        SigningKey::from_bytes(&[0x22u8; 32]),
+        signing_key,
         default_operator(),
         None,
         default_signer_mode(),
@@ -84,11 +87,16 @@ async fn pg19_force_rls_cross_tenant_direct_sql_and_concurrent_hold_serializatio
                 effective_retain_until: Some(retain.to_owned()),
                 active_fz402_hold: fz_hold,
                 litigation_hold: false,
-                core_pii_json: r#"{"fio":"ПГ Тестовый"}"#.as_bytes().to_vec(),
-                operational_pii_json: format!(r#"{{"phone":"{phone}"}}"#).into_bytes(),
-                blind_index_fields: vec![(BlindIndexFieldKind::PhoneE164, phone.to_owned())],
+                core_pii_json: Zeroizing::new(r#"{"fio":"ПГ Тестовый"}"#.as_bytes().to_vec()),
+                operational_pii_json: Zeroizing::new(
+                    format!(r#"{{"phone":"{phone}"}}"#).into_bytes(),
+                ),
+                blind_index_fields: vec![(
+                    BlindIndexFieldKind::PhoneE164,
+                    Zeroizing::new(phone.to_owned()),
+                )],
                 kek_version: 1,
-                active_biks: vec![(1, [0x44u8; 32])],
+                active_biks: vec![(1, Zeroizing::new([0x44u8; 32]))],
                 created_at_ms: now_secs * 1000,
                 creation_date_utc: today_iso.clone(),
             })
@@ -181,7 +189,7 @@ async fn pg19_force_rls_cross_tenant_direct_sql_and_concurrent_hold_serializatio
             &authz_a,
             &s_race,
             DestructionReasonCode::RetentionExpired,
-            default_signers(actor_a, None),
+            default_signers(actor_a, None, &vk),
             "cmd_race",
             None,
         )
@@ -196,13 +204,69 @@ async fn pg19_force_rls_cross_tenant_direct_sql_and_concurrent_hold_serializatio
         "aifina.archive.legal_hold_locked"
     );
 
+    // Blocker 4 on PG 19: Once Phase 1 full-shred fence commits on an expired subject, a new
+    // retention hold MUST be rejected by BOTH PgPiiVaultStore AND PG 19 trigger BEFORE keyring revocation!
+    let s_b4 = "pii_01J00000000000000000000215".to_owned();
+    svc_a
+        .create_subject(CreateSubjectInput {
+            org_id: org_a.clone(),
+            subject_id: s_b4.clone(),
+            party_id: None,
+            subject_category: SubjectCategory::Candidate,
+            max_retention_basis: RetentionBasis::Candidate30d,
+            effective_retain_until: Some(yesterday_iso.clone()),
+            active_fz402_hold: false,
+            litigation_hold: false,
+            core_pii_json: Zeroizing::new(r#"{"fio":"Блокер Четыре"}"#.as_bytes().to_vec()),
+            operational_pii_json: Zeroizing::new(br#"{"phone":"+79991112255"}"#.to_vec()),
+            blind_index_fields: vec![],
+            kek_version: 1,
+            active_biks: vec![],
+            created_at_ms: now_secs * 1000,
+            creation_date_utc: yesterday_iso.clone(),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    assert!(
+        svc_a
+            .shred_subject_all_keys(
+                &authz_a,
+                &s_b4,
+                DestructionReasonCode::RetentionExpired,
+                default_signers(actor_a, None, &vk),
+                "cmd_pg_b4_fence",
+                Some(CrashBoundary::AfterFenceBeforeKeyring),
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        svc_a
+            .register_hold(&RetentionHoldRecord {
+                id: PrefixedUlid::generate("pii")
+                    .map_err(|e| e.to_string())?
+                    .to_string(),
+                org_id: org_a.as_str().to_owned(),
+                subject_id: s_b4.clone(),
+                hold_basis: HoldBasis::TaxAuditArt8993Hold,
+                hold_ref_id: "pg_late_hold_after_fence".to_owned(),
+                retain_years_after_release: 5,
+                opened_at: now_secs * 1000,
+                released_at: None,
+                released_by_actor_id: None,
+            })
+            .await
+            .is_err(),
+        "Blocker 4 PG 19: hold registration MUST fail after full-shred fence commits"
+    );
+
     // Partial consent withdrawal on PG 19 -> creates WORM act, then verify security_invoker view,
     // slot-to-payload composite FK, and WORM UPDATE/DELETE/TRUNCATE guards on PG 19!
     let wd_pg = svc_a
         .withdraw_consent(
             &authz_a,
             &s_held,
-            default_signers(actor_a, None),
+            default_signers(actor_a, None, &vk),
             "cmd_pg_wd",
             None,
         )

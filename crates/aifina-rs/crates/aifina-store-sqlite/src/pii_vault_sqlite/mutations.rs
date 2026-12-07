@@ -1,8 +1,8 @@
 //! SQLite 3.54+ `STRICT` transactional mutations (`BEGIN IMMEDIATE`) for PII Vault.
 
 use aifina_org::pii_vault::{
-    BlindIndexRecord, DestructionActRecord, DestructionSlot, PiiVaultError, SubjectRecord,
-    VaultCipherRecord, VaultKeyRecord,
+    BlindIndexRecord, DestructionActRecord, DestructionAuditAttribution, DestructionSlot,
+    PiiVaultError, SubjectRecord, VaultCipherRecord, VaultKeyRecord,
 };
 use rusqlite::{Transaction, params};
 use sha2::{Digest, Sha256};
@@ -111,6 +111,7 @@ pub(super) fn apply_destruction_in_sqlite_tx(
     destroyed_at_ms: i64,
     journal_payload_jcs: &str,
     correlation_id: &str,
+    audit_attribution: &DestructionAuditAttribution,
 ) -> Result<(), PiiVaultError> {
     match act.destroyed_slot {
         DestructionSlot::OptOperationalDek => {
@@ -159,13 +160,15 @@ pub(super) fn apply_destruction_in_sqlite_tx(
         "INSERT OR IGNORE INTO sys_audit_record
          (id, created_at, org_id, actor_kind, actor_id, initiator_user_id, action,
           object_type, object_id, new_json, reason, correlation_id, record_hash)
-         VALUES (?1, ?2, ?3, 'human', ?4, ?4, 'pii.subject.destroyed',
-                 'pii_vault_subject', ?5, ?6, ?7, ?8, ?9)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pii.subject.destroyed',
+                 'pii_vault_subject', ?7, ?8, ?9, ?10, ?11)",
         params![
             act.journal_audit_record_id,
             destroyed_at_ms,
             act.org_id,
-            act.executed_by_actor_id,
+            audit_attribution.actor_kind_sql(),
+            audit_attribution.actor_id,
+            audit_attribution.initiator_user_id,
             act.subject_id,
             journal_payload_jcs,
             act.destruction_reason_code.as_sql(),

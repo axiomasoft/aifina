@@ -51,7 +51,10 @@ pub use middleware::{
 pub use openapi::{
     AifinaOpenApi, MoneyDto, build_canonical_openapi_document, build_canonical_openapi_jcs,
 };
-pub use pii_vault_runtime::{PiiVaultRuntime, ServerPiiVaultStore};
+pub use pii_vault_runtime::{
+    PiiVaultRuntime, RegisteredRkn179Signer, ResolvedPiiVaultStore, ServerPiiVaultStore,
+    load_or_init_external_signing_key,
+};
 pub use router::{
     ApiConfig, ApiState, BearerSession, InMemoryFileCustody, PartnerSessionBinding, PgServerConfig,
     build_router,

@@ -291,12 +291,18 @@ BEGIN
                 SELECT 1 FROM public.pii_vault_blind_index b
                 WHERE b.org_id = OLD.org_id AND b.subject_id = OLD.id
             ) OR NOT EXISTS (
-                SELECT 1 FROM public.pii_vault_destruction_act a
-                WHERE a.org_id = OLD.org_id AND a.subject_id = OLD.id
+                SELECT 1
+                FROM public.pii_vault_destruction_act a
+                JOIN public.sys_audit_record r
+                  ON r.org_id = a.org_id
+                 AND r.id = a.journal_audit_record_id
+                 AND r.object_id = a.subject_id
+                 AND r.action = 'pii.subject.destroyed'
+                WHERE a.org_id = OLD.org_id
+                  AND a.subject_id = OLD.id
                   AND a.destroyed_slot = 'ALL_SUBJECT_KEYS'
-                  AND a.journal_audit_record_id <> ''
             ) THEN
-                RAISE EXCEPTION 'ERR_SHREDDING_INCOMPLETE: subject % requires all DEKs DESTROYED, ciphertexts NULL, 0 blind indexes, and ALL_SUBJECT_KEYS act + journal',
+                RAISE EXCEPTION 'ERR_SHREDDING_INCOMPLETE: subject % requires all DEKs DESTROYED, ciphertexts NULL, 0 blind indexes, and ALL_SUBJECT_KEYS act + matching sys_audit_record journal event',
                     OLD.id USING ERRCODE = '55000';
             END IF;
         END IF;
@@ -360,7 +366,8 @@ $$;
 ALTER FUNCTION axioma.fn_guard_pii_shredding_under_legal_hold() OWNER TO axioma_ledger_guard;
 REVOKE ALL ON FUNCTION axioma.fn_guard_pii_shredding_under_legal_hold() FROM PUBLIC;
 
--- Guard Function 2: Reject repopulation of shredded subjects, cipher/hold deletes, and <3y acts
+-- Guard Function 2: Reject repopulation of shredded subjects, cipher/hold deletes,
+-- holds on subjects fenced for full destruction, missing journal rows, and <3y acts
 CREATE OR REPLACE FUNCTION axioma.fn_guard_pii_vault_children()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -368,9 +375,11 @@ SECURITY DEFINER
 SET search_path = pg_catalog
 AS $$
 DECLARE
-    v_status    TEXT;
-    v_key_state TEXT;
-    v_min_ret   TEXT := to_char(((now() AT TIME ZONE 'UTC')::date + INTERVAL '3 years')::date, 'YYYY-MM-DD');
+    v_status       TEXT;
+    v_pending_slot TEXT;
+    v_key_state    TEXT;
+    v_act_date     DATE;
+    v_min_ret      TEXT;
 BEGIN
     IF TG_TABLE_NAME = 'pii_vault_cipher' THEN
         IF TG_OP = 'DELETE' THEN
@@ -418,10 +427,12 @@ BEGIN
                 USING ERRCODE = '55000';
         END IF;
         IF TG_OP = 'INSERT' THEN
-            SELECT vault_status INTO v_status FROM public.pii_vault_subject
+            SELECT vault_status, pending_destruction_slot
+            INTO v_status, v_pending_slot
+            FROM public.pii_vault_subject
             WHERE org_id = NEW.org_id AND id = NEW.subject_id;
-            IF v_status = 'CRYPTO_SHREDDED' THEN
-                RAISE EXCEPTION 'ERR_PII_ALREADY_SHREDDED: cannot open hold on shredded subject %', NEW.subject_id
+            IF v_status = 'CRYPTO_SHREDDED' OR v_pending_slot = 'ALL_SUBJECT_KEYS' THEN
+                RAISE EXCEPTION 'ERR_PII_ALREADY_SHREDDED: cannot open hold on subject % during or after full destruction', NEW.subject_id
                     USING ERRCODE = '55000';
             END IF;
         ELSIF OLD.released_at IS NOT NULL AND NEW.released_at IS NULL THEN
@@ -432,9 +443,26 @@ BEGIN
     END IF;
 
     IF TG_TABLE_NAME = 'pii_vault_destruction_act' THEN
+        IF NEW.created_at <= 0 THEN
+            RAISE EXCEPTION 'ERR_RKN179_RETENTION_TOO_SHORT: destruction act created_at must be > 0'
+                USING ERRCODE = '23514';
+        END IF;
+        v_act_date := (to_timestamp(NEW.created_at / 1000.0) AT TIME ZONE 'UTC')::date;
+        v_min_ret := to_char((v_act_date + INTERVAL '3 years')::date, 'YYYY-MM-DD');
         IF NEW.retain_act_until < v_min_ret THEN
-            RAISE EXCEPTION 'ERR_RKN179_RETENTION_TOO_SHORT: retain_act_until % < minimum 3 years %',
-                NEW.retain_act_until, v_min_ret USING ERRCODE = '23514';
+            RAISE EXCEPTION 'ERR_RKN179_RETENTION_TOO_SHORT: retain_act_until % < minimum 3 years from act date % (%)',
+                NEW.retain_act_until, v_act_date, v_min_ret USING ERRCODE = '23514';
+        END IF;
+        IF NOT EXISTS (
+            SELECT 1 FROM public.sys_audit_record r
+            WHERE r.org_id = NEW.org_id
+              AND r.id = NEW.journal_audit_record_id
+              AND r.object_id = NEW.subject_id
+              AND r.action = 'pii.subject.destroyed'
+        ) THEN
+            RAISE EXCEPTION 'ERR_RKN179_JOURNAL_MISSING: act % requires matching sys_audit_record % for subject %',
+                NEW.act_number, NEW.journal_audit_record_id, NEW.subject_id
+                USING ERRCODE = '55000';
         END IF;
         RETURN NEW;
     END IF;

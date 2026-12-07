@@ -13,6 +13,7 @@ use aifina_store_sqlite::rusqlite::params;
 use ed25519_dalek::SigningKey;
 use jiff::ToSpan;
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::pii_vault_hold_helpers::{
     build_sqlite_vault_store, default_operator, default_signer_mode, default_signers, human_authz,
@@ -57,6 +58,7 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
     let keyring = Arc::new(InMemoryExternalRetentionKeyring::new());
     let custody = make_cas("pdfa-crash")?;
     let signing_key = SigningKey::from_bytes(&[0x66u8; 32]);
+    let vk = signing_key.verifying_key();
     let svc = PiiVaultService::new(
         Arc::clone(&store),
         keyring,
@@ -92,19 +94,27 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
         effective_retain_until: Some(yesterday_iso.clone()),
         active_fz402_hold: false,
         litigation_hold: false,
-        core_pii_json: format!(
-            r#"{{"fio":"{canary_fio}","snils":"{canary_snils}","passport":"{canary_pass}"}}"#
-        )
-        .into_bytes(),
-        operational_pii_json: br#"{"phone":"+79995556677"}"#.to_vec(),
+        core_pii_json: Zeroizing::new(
+            format!(
+                r#"{{"fio":"{canary_fio}","snils":"{canary_snils}","passport":"{canary_pass}"}}"#
+            )
+            .into_bytes(),
+        ),
+        operational_pii_json: Zeroizing::new(br#"{"phone":"+79995556677"}"#.to_vec()),
         blind_index_fields: vec![
-            (BlindIndexFieldKind::Snils11, canary_snils.to_owned()),
-            (BlindIndexFieldKind::PhoneE164, "+79995556677".to_owned()),
+            (
+                BlindIndexFieldKind::Snils11,
+                Zeroizing::new(canary_snils.to_owned()),
+            ),
+            (
+                BlindIndexFieldKind::PhoneE164,
+                Zeroizing::new("+79995556677".to_owned()),
+            ),
         ],
         kek_version: 1,
-        active_biks: vec![(1, [0x77u8; 32])],
+        active_biks: vec![(1, Zeroizing::new([0x77u8; 32]))],
         created_at_ms: now_secs * 1000,
-        creation_date_utc: yesterday_iso,
+        creation_date_utc: yesterday_iso.clone(),
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -120,7 +130,7 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
                 &authz,
                 &subj_id,
                 DestructionReasonCode::RetentionExpired,
-                default_signers(actor, None),
+                default_signers(actor, None, &vk),
                 "cmd_crash",
                 Some(boundary),
             )
@@ -147,13 +157,14 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
         ));
     }
 
-    // Final retry succeeds and commits exactly ONE WORM act and ONE journal event!
+    // Final retry succeeds (even across midnight UTC boundary: Major 3!) and commits exactly ONE WORM act and ONE journal event!
+    let next_day_authz = human_authz(&org_id, actor, now_secs + 86_400, true)?;
     let done = svc
         .shred_subject_all_keys(
-            &authz,
+            &next_day_authz,
             &subj_id,
             DestructionReasonCode::RetentionExpired,
-            default_signers(actor, None),
+            default_signers(actor, None, &vk),
             "cmd_crash",
             None,
         )
@@ -236,8 +247,8 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
             effective_retain_until: Some("2076-01-01".to_owned()),
             active_fz402_hold: true,
             litigation_hold: false,
-            core_pii_json: r#"{"fio":"Архивный Субъект"}"#.as_bytes().to_vec(),
-            operational_pii_json: br#"{"phone":"+79991110099"}"#.to_vec(),
+            core_pii_json: Zeroizing::new(r#"{"fio":"Архивный Субъект"}"#.as_bytes().to_vec()),
+            operational_pii_json: Zeroizing::new(br#"{"phone":"+79991110099"}"#.to_vec()),
             blind_index_fields: vec![],
             kek_version: 1,
             active_biks: vec![],
@@ -250,7 +261,7 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
         .withdraw_consent(
             &authz,
             &s_part,
-            default_signers(actor, Some("Председатель Комиссии А.А.")),
+            default_signers(actor, Some("Председатель Комиссии А.А."), &vk),
             "cmd_part",
             None,
         )
@@ -271,5 +282,162 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
     )
     .await
     .map_err(|e| e.to_string())?;
+
+    // Major 2: Cross-scope recovery isolation — a pending partial `OPT_OPERATIONAL_DEK` op
+    // crashed after evidence custody MUST NOT be hijacked by a full `ALL_SUBJECT_KEYS` request!
+    let s_scope = "pii_01J00000000000000000000313".to_owned();
+    ctrl_svc
+        .create_subject(CreateSubjectInput {
+            org_id: org_id.clone(),
+            subject_id: s_scope.clone(),
+            party_id: None,
+            subject_category: SubjectCategory::Candidate,
+            max_retention_basis: RetentionBasis::Candidate30d,
+            effective_retain_until: Some(yesterday_iso.clone()),
+            active_fz402_hold: true,
+            litigation_hold: false,
+            core_pii_json: Zeroizing::new(r#"{"fio":"Скоуп Тест"}"#.as_bytes().to_vec()),
+            operational_pii_json: Zeroizing::new(br#"{"phone":"+79991110088"}"#.to_vec()),
+            blind_index_fields: vec![],
+            kek_version: 1,
+            active_biks: vec![],
+            created_at_ms: now_secs * 1000,
+            creation_date_utc: yesterday_iso.clone(),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    assert!(
+        ctrl_svc
+            .withdraw_consent(
+                &authz,
+                &s_scope,
+                default_signers(actor, Some("Председатель Комиссии А.А."), &vk),
+                "cmd_scope_part",
+                Some(CrashBoundary::AfterEvidenceBeforeDbCommit),
+            )
+            .await
+            .is_err()
+    );
+    // Clear the 402-FZ hold flag so full shred would be retention-eligible, then attempt full shred:
+    // MUST reject cross-scope reuse of the pending partial `OPT_OPERATIONAL_DEK` op!
+    store
+        .with_conn(|c| {
+            c.execute(
+                "UPDATE pii_vault_subject SET active_fz402_hold = 0 WHERE id = ?1",
+                params![s_scope],
+            )
+            .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    let cross_scope_err = ctrl_svc
+        .shred_subject_all_keys(
+            &authz,
+            &s_scope,
+            DestructionReasonCode::RetentionExpired,
+            default_signers(actor, Some("Председатель Комиссии А.А."), &vk),
+            "cmd_scope_hijack",
+            None,
+        )
+        .await;
+    assert!(
+        cross_scope_err.is_err(),
+        "Major 2: full shred MUST NOT reuse pending partial OPT_OPERATIONAL_DEK evidence"
+    );
+    // Re-set hold briefly so `withdraw_consent` targets `OPT_OPERATIONAL_DEK` and completes cleanly,
+    // then clear hold and execute full shred with its own distinct `operation_id`!
+    store
+        .with_conn(|c| {
+            c.execute(
+                "UPDATE pii_vault_subject SET active_fz402_hold = 1 WHERE id = ?1",
+                params![s_scope],
+            )
+            .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    let part_fin = ctrl_svc
+        .withdraw_consent(
+            &authz,
+            &s_scope,
+            default_signers(actor, Some("Председатель Комиссии А.А."), &vk),
+            "cmd_scope_part",
+            None,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        part_fin.act.destroyed_slot,
+        DestructionSlot::OptOperationalDek
+    );
+    store
+        .with_conn(|c| {
+            c.execute(
+                "UPDATE pii_vault_subject SET active_fz402_hold = 0 WHERE id = ?1",
+                params![s_scope],
+            )
+            .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    let full_fin = ctrl_svc
+        .shred_subject_all_keys(
+            &authz,
+            &s_scope,
+            DestructionReasonCode::RetentionExpired,
+            default_signers(actor, Some("Председатель Комиссии А.А."), &vk),
+            "cmd_scope_full",
+            None,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_eq!(full_fin.act.destroyed_slot, DestructionSlot::AllSubjectKeys);
+    assert_ne!(
+        part_fin.act.operation_id, full_fin.act.operation_id,
+        "full shred MUST allocate its own distinct operation_id and RKN-179 evidence"
+    );
+
+    // Blocker 7: Fabricated placeholder thumbprints (like `CERT-UKEP-...`) MUST be rejected!
+    let fake_signer = vec![aifina_org::pii_vault::Rkn179Signer {
+        actor_id: actor.to_owned(),
+        position: "Ответственный".to_owned(),
+        controlled_pdf_display_name: Some("Имя".to_owned()),
+        certificate_thumbprint: format!("CERT-UKEP-{actor}"),
+    }];
+    let s_fake = "pii_01J00000000000000000000314".to_owned();
+    ctrl_svc
+        .create_subject(CreateSubjectInput {
+            org_id: org_id.clone(),
+            subject_id: s_fake.clone(),
+            party_id: None,
+            subject_category: SubjectCategory::Candidate,
+            max_retention_basis: RetentionBasis::Candidate30d,
+            effective_retain_until: Some(yesterday_iso),
+            active_fz402_hold: false,
+            litigation_hold: false,
+            core_pii_json: Zeroizing::new(r#"{"fio":"Фейк Серт"}"#.as_bytes().to_vec()),
+            operational_pii_json: Zeroizing::new(b"{}".to_vec()),
+            blind_index_fields: vec![],
+            kek_version: 1,
+            active_biks: vec![],
+            created_at_ms: now_secs * 1000,
+            creation_date_utc: today_iso,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    assert!(
+        ctrl_svc
+            .shred_subject_all_keys(
+                &authz,
+                &s_fake,
+                DestructionReasonCode::RetentionExpired,
+                fake_signer,
+                "cmd_fake_cert",
+                None,
+            )
+            .await
+            .is_err(),
+        "Blocker 7: fabricated CERT-UKEP-* thumbprint MUST be rejected"
+    );
     Ok(())
 }
