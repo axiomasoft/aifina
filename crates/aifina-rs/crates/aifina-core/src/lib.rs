@@ -23,7 +23,7 @@ pub use jcs::{
 };
 pub use money::{
     BusinessDate, CurrencyCode, DateRange, MAX_GL_MINOR, Money, MoneyError, QtyMicro, QtyScaled11,
-    RationalRate, RoundingMode, apply_rational_rate,
+    RationalRate, RoundingMode, apply_rational_rate, div_rounded,
 };
 pub use problem::{
     CANONICAL_PROBLEM_CODES, ProblemCodeSpec, ProblemDetails, ProblemKind, ProblemViolation,

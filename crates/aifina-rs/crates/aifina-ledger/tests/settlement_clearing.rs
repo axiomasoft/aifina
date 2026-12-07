@@ -144,6 +144,7 @@ impl Fixture {
             direction_id: self.dir.clone(),
             article_id: self.art.clone(),
             extra_dims: BTreeMap::new(),
+            is_final_payment: false,
         }
     }
 

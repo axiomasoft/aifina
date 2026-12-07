@@ -13,7 +13,10 @@ pub fn predecessor_schema(postgres: bool) -> Result<String, String> {
         .collect();
     let mut ddl = String::new();
     for mut table in baseline_table_specs() {
-        if new.contains(table.name) || settlement_tables::is_settlement_table(table.name) {
+        if new.contains(table.name)
+            || settlement_tables::is_settlement_table(table.name)
+            || aifina_schema_gen::fx_revaluation_tables::is_fx_revaluation_table(table.name)
+        {
             continue;
         }
         let added = universal_journal_tables::columns(table.name);

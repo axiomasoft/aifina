@@ -155,6 +155,9 @@ pub struct PostSettlementPaymentCommand {
     pub extra_dims: BTreeMap<ExtraDimTypeCode, PrefixedUlid>,
     /// Explicit rounding mode (L02).
     pub rounding: RoundingMode,
+    /// Optional explicit confirmation that a UE payment closes a 1-minor rounding tail.
+    #[serde(default)]
+    pub is_final_payment: bool,
 }
 
 /// Command to unallocate a previously committed settlement batch (prerequisite for storno).
@@ -245,6 +248,9 @@ pub struct SettlementReceipt {
     /// VAT register sheet used for VAT adjustment (if any).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vat_sheet_kind: Option<VatSheetKind>,
+    /// FX revaluation journal entry IDs committed during this settlement (if any).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx_reval_entry_ids: Vec<JournalEntryId>,
 }
 
 fn default_fx_none() -> FxSettlementMode {

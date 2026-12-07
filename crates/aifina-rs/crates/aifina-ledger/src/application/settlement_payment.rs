@@ -1,6 +1,8 @@
 //! Payment settlement orchestration (`Mode 1: direct_on_pay` + advance tail `R > 0`).
 
-use aifina_core::{Money, PrefixedUlid, ProblemDetails};
+use std::collections::BTreeMap;
+
+use aifina_core::{JournalEntryId, Money, PrefixedUlid, ProblemDetails};
 
 use crate::application::posting_pipeline::PostingPipeline;
 use crate::application::settlement_allocation_engine::SettlementAllocationEngine;
@@ -19,11 +21,28 @@ use crate::ports::settlement::{
     AdvanceVatCoordinatorPort, SettlementRepository, SettlementScopeFilter,
 };
 
+pub(crate) struct PaymentFxOverride {
+    pub(crate) accounts: crate::domain::settlement::SettlementAccountMap,
+    pub(crate) batch_id: PrefixedUlid,
+    pub(crate) fx_realized_entry_id: Option<JournalEntryId>,
+    pub(crate) fx_reval_entry_ids: Vec<JournalEntryId>,
+    pub(crate) settled_slices: BTreeMap<PrefixedUlid, (Money, Money)>,
+}
+
 impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocationEngine<'_, R, V> {
     /// Posts a payment: Mode 1 (`direct_on_pay`) against open invoices + advance tail `R > 0`.
     pub async fn post_payment(
         &mut self,
         cmd: PostSettlementPaymentCommand,
+        now_ms: i64,
+    ) -> Result<SettlementReceipt, ProblemDetails> {
+        self.post_payment_inner(cmd, None, now_ms).await
+    }
+
+    pub(crate) async fn post_payment_inner(
+        &mut self,
+        cmd: PostSettlementPaymentCommand,
+        mut fx_ov: Option<PaymentFxOverride>,
         now_ms: i64,
     ) -> Result<SettlementReceipt, ProblemDetails> {
         if cmd.amount.minor <= 0 {
@@ -50,7 +69,10 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
         let dim_set_id = self.intern_extra_dims(&cmd.extra_dims, now_ms).await?;
         self.lock_single_contract(&cmd.party_id, &cmd.contract_id)
             .await?;
-        let accounts = self.require_account_map().await?;
+        let accounts = match &fx_ov {
+            Some(ov) => ov.accounts.clone(),
+            None => self.require_account_map().await?,
+        };
 
         let (obl_kind, overpay_kind, adv_kind) = match cmd.side {
             SettlementSide::Ar => (
@@ -209,8 +231,11 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             self.repo.insert_open_item(&overpay_item).await?;
             primary_open_item_id = Some(overpay_id.clone());
 
-            let batch_id = PrefixedUlid::generate("sbt")
-                .map_err(|e| invalid_settlement("aifina.ledger.id_error", e.to_string()))?;
+            let batch_id = match &fx_ov {
+                Some(ov) => ov.batch_id.clone(),
+                None => PrefixedUlid::generate("sbt")
+                    .map_err(|e| invalid_settlement("aifina.ledger.id_error", e.to_string()))?,
+            };
             let expected_legs = u16::try_from(1 + direct_matches.len()).map_err(|_| {
                 invalid_settlement("aifina.ledger.max_legs_exceeded", "too many legs")
             })?;
@@ -224,7 +249,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                 reversal_of_batch_id: None,
                 clearing_entry_id: pay_entry_id.clone(),
                 vat_deduction_entry_id: None,
-                fx_realized_entry_id: None,
+                fx_realized_entry_id: fx_ov.as_ref().and_then(|o| o.fx_realized_entry_id.clone()),
                 write_off_reason: None,
                 created_at_ms: now_ms,
             };
@@ -245,18 +270,27 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                 created_at_ms: now_ms,
             });
             for (idx, (obl, take_m)) in direct_matches.into_iter().enumerate() {
-                let bu_s = TelescopicVatAllocator::allocate_measure_slice(
-                    take_m,
-                    obl.open_amount,
-                    obl.open_bu_base,
-                    cmd.rounding,
-                )?;
-                let nu_s = TelescopicVatAllocator::allocate_measure_slice(
-                    take_m,
-                    obl.open_amount,
-                    obl.open_nu_base,
-                    cmd.rounding,
-                )?;
+                let (bu_s, nu_s) = if let Some(pair) = fx_ov
+                    .as_ref()
+                    .and_then(|o| o.settled_slices.get(&obl.id).copied())
+                {
+                    pair
+                } else {
+                    (
+                        TelescopicVatAllocator::allocate_measure_slice(
+                            take_m,
+                            obl.open_amount,
+                            obl.open_bu_base,
+                            cmd.rounding,
+                        )?,
+                        TelescopicVatAllocator::allocate_measure_slice(
+                            take_m,
+                            obl.open_amount,
+                            obl.open_nu_base,
+                            cmd.rounding,
+                        )?,
+                    )
+                };
                 legs.push(SettlementLeg {
                     id: PrefixedUlid::generate("slg")
                         .map_err(|e| invalid_settlement("aifina.ledger.id_error", e.to_string()))?,
@@ -304,6 +338,10 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                 plan.vat_amount,
                 now_ms,
             );
+            if fx_ov.is_some() {
+                adv_item.fx_settlement_mode =
+                    crate::domain::settlement::FxSettlementMode::AdvanceHistoricalLocked;
+            }
             adv_item.vat_rate_code = basis.and_then(|b| b.rate_code.clone());
             adv_item.vat_rate_num = basis.map(|b| b.rate.num);
             adv_item.vat_rate_den = basis.map(|b| b.rate.den);
@@ -367,6 +405,10 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             cleared_advance_vat_invoice_ids: cleared_vat_ids,
             reclass_policy: selected_policy,
             vat_sheet_kind: selected_sheet,
+            fx_reval_entry_ids: fx_ov
+                .take()
+                .map(|o| o.fx_reval_entry_ids)
+                .unwrap_or_default(),
         })
     }
 }

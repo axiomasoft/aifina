@@ -1,6 +1,6 @@
 //! Atomic PostgreSQL 19 Data Plane settlement migration (clean install and P3.3 upgrade).
 
-use aifina_schema_gen::{DualDbDdlCompiler, settlement_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, fx_revaluation_tables, settlement_tables};
 use sqlx::{AssertSqlSafe, PgPool};
 
 use crate::PgStoreError;
@@ -9,8 +9,7 @@ fn backend(e: impl ToString) -> PgStoreError {
     PgStoreError::Backend(e.to_string())
 }
 
-/// Applies `fin_open_item`, `fin_settlement_batch`, `fin_settlement_leg`, paired FORCE RLS,
-/// ordered `sql/settlement/01..04.sql` guards, and CDC triggers inside one locked transaction.
+/// Applies settlement & FX revaluation Data Plane tables, paired FORCE RLS, guards, and CDC triggers.
 pub async fn apply_settlement_migration(pool: &PgPool) -> Result<(), PgStoreError> {
     let mut tx = pool.begin().await.map_err(backend)?;
     sqlx::query("SELECT pg_advisory_xact_lock(7320030401)")
@@ -18,7 +17,10 @@ pub async fn apply_settlement_migration(pool: &PgPool) -> Result<(), PgStoreErro
         .await
         .map_err(backend)?;
 
-    for table in settlement_tables::new_tables() {
+    for table in settlement_tables::new_tables()
+        .into_iter()
+        .chain(fx_revaluation_tables::new_tables())
+    {
         let sql = DualDbDdlCompiler::compile_pg19(&table).map_err(backend)?;
         sqlx::raw_sql(AssertSqlSafe(sql))
             .execute(&mut *tx)
@@ -27,6 +29,11 @@ pub async fn apply_settlement_migration(pool: &PgPool) -> Result<(), PgStoreErro
     }
 
     sqlx::raw_sql(AssertSqlSafe(settlement_tables::PG_GUARDS.to_owned()))
+        .execute(&mut *tx)
+        .await
+        .map_err(backend)?;
+
+    sqlx::raw_sql(AssertSqlSafe(fx_revaluation_tables::PG_GUARDS.to_owned()))
         .execute(&mut *tx)
         .await
         .map_err(backend)?;

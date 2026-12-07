@@ -72,10 +72,10 @@ pub fn new_tables() -> Vec<TableSpec> {
                 .with_check("open_amount_minor >= 0 AND open_amount_minor <= orig_amount_minor"),
             col("orig_bu_base_minor", Minor).with_check("orig_bu_base_minor >= 0"),
             col("open_bu_base_minor", Minor)
-                .with_check("open_bu_base_minor >= 0 AND open_bu_base_minor <= orig_bu_base_minor"),
+                .with_check("open_bu_base_minor >= 0 AND open_bu_base_minor <= 999999999999999"),
             col("orig_nu_base_minor", Minor).with_check("orig_nu_base_minor >= 0"),
             col("open_nu_base_minor", Minor)
-                .with_check("open_nu_base_minor >= 0 AND open_nu_base_minor <= orig_nu_base_minor"),
+                .with_check("open_nu_base_minor >= 0 AND open_nu_base_minor <= 999999999999999"),
             opt("vat_rate_code", Text),
             opt("vat_rate_num", Int).with_check("vat_rate_num IS NULL OR vat_rate_num >= 0"),
             opt("vat_rate_den", Int).with_check("vat_rate_den IS NULL OR vat_rate_den > 0"),
@@ -273,7 +273,8 @@ pub(crate) fn table_checks(table: &str) -> &'static str {
     match table {
         "fin_open_item" => concat!(
             ",\n    CHECK ((item_kind IN ('AR_ADVANCE', 'AP_ADVANCE') AND (orig_vat_minor = 0 OR (vat_subaccount_code IS NOT NULL AND length(trim(vat_subaccount_code)) > 0))) OR (item_kind NOT IN ('AR_ADVANCE', 'AP_ADVANCE') AND vat_subaccount_code IS NULL AND orig_vat_minor = 0 AND open_vat_minor = 0))",
-            ",\n    CHECK ((open_amount_minor = 0 AND open_vat_minor = 0 AND open_bu_base_minor = 0 AND open_nu_base_minor = 0 AND status <> 'OPEN') OR (open_amount_minor > 0 AND status = 'OPEN'))"
+            ",\n    CHECK ((open_amount_minor = 0 AND open_vat_minor = 0 AND open_bu_base_minor = 0 AND open_nu_base_minor = 0 AND status <> 'OPEN') OR (open_amount_minor > 0 AND status = 'OPEN'))",
+            ",\n    CHECK (((fx_settlement_mode = 'NONE' OR item_kind IN ('AR_ADVANCE', 'AP_ADVANCE')) AND open_bu_base_minor <= orig_bu_base_minor AND open_nu_base_minor <= orig_nu_base_minor) OR (fx_settlement_mode <> 'NONE' AND item_kind NOT IN ('AR_ADVANCE', 'AP_ADVANCE')))"
         ),
         "fin_settlement_batch" => concat!(
             ",\n    CHECK ((batch_kind = 'UNALLOCATION') = (reversal_of_batch_id IS NOT NULL))",

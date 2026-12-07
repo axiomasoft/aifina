@@ -223,6 +223,32 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
     assert!(pg1.contains("CREATE OR REPLACE VIEW public.fin_settlement_allocation"));
     assert!(sq1.contains("CREATE VIEW IF NOT EXISTS fin_settlement_allocation"));
 
+    // FX revaluation contractual rules, WORM audit, paired FORCE RLS & relaxed open_item base bounds
+    for tbl in ["fin_contract_fx_rule", "fin_fx_revaluation"] {
+        assert!(
+            tenant_scoped_table_names().contains(&tbl),
+            "missing `{tbl}`"
+        );
+        assert!(
+            pg1.contains(&format!(
+                "CALL axioma.install_paired_force_rls('public', '{tbl}', 'org_id',"
+            )),
+            "`{tbl}` must install paired FORCE RLS"
+        );
+    }
+    assert!(worm_table_names().contains(&"fin_fx_revaluation"));
+    for token in [
+        "fin_fx_reval_open_item_source_uq",
+        "fin_fx_reval_spot_source_uq",
+        "fin_fx_reval_reversal_uq",
+        "sync_outbox_kudir_source_uq",
+        "ERR_LEDGER_IMMUTABLE",
+        "fx_settlement_mode = 'NONE'",
+    ] {
+        assert!(pg1.contains(token), "PG migration missing `{token}`");
+        assert!(sq1.contains(token), "SQLite migration missing `{token}`");
+    }
+
     Ok(())
 }
 

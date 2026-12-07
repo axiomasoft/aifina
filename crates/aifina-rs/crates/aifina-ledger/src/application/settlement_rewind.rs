@@ -260,6 +260,16 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                     adv.economic_date,
                     obl.economic_date,
                 );
+                let (obl_bu, obl_nu) = if is_chron
+                    && obl.fx_settlement_mode != crate::domain::settlement::FxSettlementMode::None
+                    && settle_amt.minor < obl.open_amount.minor
+                    && adv_bu.minor <= obl.open_bu_base.minor
+                    && adv_nu.minor <= obl.open_nu_base.minor
+                {
+                    (adv_bu, adv_nu)
+                } else {
+                    (obl_bu, obl_nu)
+                };
                 let (mode, clearing_entry_id, vat_entry_id, vat_slice) = if is_chron {
                     let clr_group = build_two_leg_group(
                         self.repo, &item_ctx, c_s_dr, c_s_cr, c_m_dr, c_m_cr, settle_amt, adv_bu,

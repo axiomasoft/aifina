@@ -17,6 +17,8 @@ pub enum JournalEntryKind {
     SettlementReclass,
     /// Late cost allocation over stock lot lineage (`cost_adjustment`).
     CostAdjustment,
+    /// Multi-mode foreign-exchange revaluation (`fx_revaluation`).
+    FxRevaluation,
 }
 
 impl JournalEntryKind {
@@ -29,6 +31,7 @@ impl JournalEntryKind {
             Self::SettlementClearing => "settlement_clearing",
             Self::SettlementReclass => "settlement_reclass",
             Self::CostAdjustment => "cost_adjustment",
+            Self::FxRevaluation => "fx_revaluation",
         }
     }
 }

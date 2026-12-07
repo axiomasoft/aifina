@@ -79,6 +79,9 @@ impl RedStornoService {
             return Err(invalid("missing partial book"));
         }
         let mut parts = cmd.partial.into_iter().flatten();
+        let is_fx = original.identities.iter().any(|id| {
+            id.entry_kind == Some(crate::domain::journal::sealed::JournalEntryKind::FxRevaluation)
+        });
         let mut links = Vec::new();
         for (entry, identity) in posting.entries.iter_mut().zip(original.identities) {
             if identity.reversal.is_some() {
@@ -102,6 +105,10 @@ impl RedStornoService {
             *entry = new;
             links.push(Some(link));
         }
-        PostingPipeline::commit(repo, posting, links, Some(cmd.reason), now).await
+        if is_fx {
+            PostingPipeline::commit_fx_reversal(repo, posting, links, Some(cmd.reason), now).await
+        } else {
+            PostingPipeline::commit(repo, posting, links, Some(cmd.reason), now).await
+        }
     }
 }

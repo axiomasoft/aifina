@@ -68,8 +68,13 @@ impl JournalRepository for Repository<'_> {
         if self.soft_override {
             crate::adapters::periods::admission::admit(self.conn, self.ctx, group)?;
         }
-        let emissions =
-            canonicalize_jcs_string(&group.posting.recon_bridge_code.books()).map_err(db)?;
+        let emitted_books: Vec<&str> = group
+            .posting
+            .entries
+            .iter()
+            .map(|e| e.book_code.as_str())
+            .collect();
+        let emissions = canonicalize_jcs_string(&emitted_books).map_err(db)?;
         self.conn
             .execute(
                 include_str!("../../../sql/universal_journal/queries/insert_entries.sql"),

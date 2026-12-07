@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use aifina_schema_gen::{DualDbDdlCompiler, settlement_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, fx_revaluation_tables, settlement_tables};
 use rusqlite::{
     Connection, OptionalExtension,
     hooks::{AuthAction, AuthContext, Authorization},
@@ -71,12 +71,18 @@ pub fn install_connection_authorizer(conn: &mut Connection) -> Result<(), Sqlite
             }
             AuthAction::Update { table_name, .. }
                 if table_name.eq_ignore_ascii_case("fin_open_item")
-                    && ctx.accessor != Some("trg_sqlite_fin_settlement_leg_apply_delta") =>
+                    && !matches!(
+                        ctx.accessor,
+                        Some(
+                            "trg_sqlite_fin_settlement_leg_apply_delta"
+                                | "trg_sqlite_fin_fx_revaluation_apply_delta"
+                        )
+                    ) =>
             {
                 Authorization::Deny
             }
             AuthAction::Delete { table_name }
-                if table_name.eq_ignore_ascii_case("fin_open_item") =>
+                if !migrating && table_name.eq_ignore_ascii_case("fin_open_item") =>
             {
                 Authorization::Deny
             }
@@ -90,7 +96,13 @@ pub fn install_connection_authorizer(conn: &mut Connection) -> Result<(), Sqlite
                             .eq_ignore_ascii_case("trg_sqlite_fin_settlement_batch_seal")
                         || trigger_name.eq_ignore_ascii_case(
                             "trg_sqlite_fin_line_02_storno_unalloc_guard",
-                        )) =>
+                        )
+                        || trigger_name
+                            .eq_ignore_ascii_case("trg_sqlite_fin_fx_revaluation_apply_delta")
+                        || trigger_name
+                            .eq_ignore_ascii_case("trg_sqlite_worm_fin_fx_revaluation_upd")
+                        || trigger_name
+                            .eq_ignore_ascii_case("trg_sqlite_worm_fin_fx_revaluation_del")) =>
             {
                 Authorization::Deny
             }
@@ -133,25 +145,93 @@ pub fn apply_settlement_migration(conn: &Connection) -> Result<(), SqliteOpenErr
     }
 
     ensure_fin_journal_line_open_item_fk(conn)?;
+    ensure_fin_open_item_fx_bounds(conn)?;
+
+    for table in fx_revaluation_tables::new_tables() {
+        let ddl = DualDbDdlCompiler::compile_sqlite_strict(&table).map_err(backend)?;
+        conn.execute_batch(&ddl).map_err(backend)?;
+    }
 
     conn.execute_batch(settlement_tables::SQLITE_GUARDS)
         .map_err(backend)?;
-
-    let fk_violation: Option<String> = conn
-        .query_row("PRAGMA foreign_key_check(fin_journal_line);", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .optional()
+    conn.execute_batch(fx_revaluation_tables::SQLITE_GUARDS)
         .map_err(backend)?;
-    if let Some(tbl) = fk_violation {
-        return Err(backend(format!(
-            "ERR_SETTLEMENT_MIGRATION_CONFLICT: foreign_key_check failed on {tbl}"
-        )));
+
+    for tbl in ["fin_journal_line", "fin_open_item", "fin_settlement_leg"] {
+        let fk_violation: Option<String> = conn
+            .query_row(&format!("PRAGMA foreign_key_check({tbl});"), [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+            .map_err(backend)?;
+        if let Some(bad) = fk_violation {
+            return Err(backend(format!(
+                "ERR_SETTLEMENT_MIGRATION_CONFLICT: foreign_key_check failed on {bad}"
+            )));
+        }
     }
     if !has_open_item_composite_fk(conn)? {
         return Err(backend(
             "ERR_SETTLEMENT_MIGRATION_CONFLICT: fin_journal_line open_item_id FK not installed",
         ));
+    }
+    Ok(())
+}
+
+fn ensure_fin_open_item_fx_bounds(conn: &Connection) -> Result<(), SqliteOpenError> {
+    let orig_sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'fin_open_item';",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(backend)?;
+    if orig_sql.contains("fx_settlement_mode = 'NONE'") {
+        return Ok(());
+    }
+    let open_item_spec = settlement_tables::new_tables()
+        .into_iter()
+        .find(|t| t.name == "fin_open_item")
+        .ok_or_else(|| backend("fin_open_item spec missing"))?;
+    let compiled = DualDbDdlCompiler::compile_sqlite_strict(&open_item_spec).map_err(backend)?;
+    let start = compiled
+        .find("CREATE TABLE IF NOT EXISTS fin_open_item")
+        .ok_or_else(|| backend("malformed fin_open_item DDL: missing CREATE TABLE"))?;
+    let end = compiled[start..]
+        .find("STRICT;")
+        .ok_or_else(|| backend("malformed fin_open_item DDL: missing STRICT;"))?;
+    let create_stmt = compiled[start..start + end + "STRICT;".len()].replacen(
+        "CREATE TABLE IF NOT EXISTS fin_open_item",
+        "CREATE TABLE fin_open_item__fx_rebuild",
+        1,
+    );
+    let col_list = table_columns(conn, "fin_open_item")?.join(", ");
+    let preserved_ddls = table_indexes_and_triggers(conn, "fin_open_item")?;
+    let dependents = referencing_objects_for_table(conn, "fin_open_item")?;
+
+    conn.execute_batch("PRAGMA defer_foreign_keys = ON;")
+        .map_err(backend)?;
+    conn.execute_batch(&create_stmt).map_err(backend)?;
+    for (kind, name, _) in dependents.iter().rev() {
+        let kw = if kind == "view" { "VIEW" } else { "TRIGGER" };
+        conn.execute_batch(&format!(
+            "DROP {kw} IF EXISTS \"{}\";",
+            name.replace('"', "\"\"")
+        ))
+        .map_err(backend)?;
+    }
+    conn.execute_batch(&format!(
+        "INSERT INTO fin_open_item__fx_rebuild ({col_list}) SELECT {col_list} FROM fin_open_item;
+         DROP TABLE fin_open_item;
+         ALTER TABLE fin_open_item__fx_rebuild RENAME TO fin_open_item;"
+    ))
+    .map_err(backend)?;
+    for ddl in preserved_ddls {
+        conn.execute_batch(&format!("{ddl};")).map_err(backend)?;
+    }
+    for (_, _, obj_sql) in dependents {
+        conn.execute_batch(&format!("{obj_sql};"))
+            .map_err(backend)?;
     }
     Ok(())
 }

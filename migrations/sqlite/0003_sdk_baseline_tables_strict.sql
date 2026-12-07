@@ -440,6 +440,36 @@ CREATE TABLE IF NOT EXISTS cat_contract (
     PRIMARY KEY (org_id, id)
 ) STRICT;
 
+-- Table: fin_contract_fx_rule
+CREATE TABLE IF NOT EXISTS fin_contract_fx_rule (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    contract_id TEXT NOT NULL COLLATE BINARY CHECK (length(contract_id) BETWEEN 30 AND 31),
+    fx_clause_mode TEXT NOT NULL COLLATE BINARY CHECK (fx_clause_mode IN ('NONE', 'CBR_SPOT', 'CBR_PLUS_PCT', 'CORRIDOR', 'FIXED_RATE')),
+    rate_date_shift_days INTEGER NOT NULL DEFAULT 0 CHECK (rate_date_shift_days BETWEEN -365 AND 365),
+    spread_bps INTEGER NOT NULL DEFAULT 0 CHECK (spread_bps > -10000),
+    corridor_min_nano INTEGER CHECK (corridor_min_nano IS NULL OR corridor_min_nano > 0),
+    corridor_max_nano INTEGER CHECK (corridor_max_nano IS NULL OR corridor_max_nano > 0),
+    fixed_rate_nano INTEGER CHECK (fixed_rate_nano IS NULL OR fixed_rate_nano > 0),
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to))),
+    recorded_at INTEGER NOT NULL,
+    superseded_by_id TEXT COLLATE BINARY CHECK ((superseded_by_id IS NULL OR (length(superseded_by_id) BETWEEN 30 AND 31))),
+    superseded_at INTEGER CHECK (superseded_at IS NULL OR superseded_at > recorded_at),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id) ON DELETE RESTRICT,
+    CHECK ((fx_clause_mode <> 'FIXED_RATE' AND fixed_rate_nano IS NULL) OR (fx_clause_mode = 'FIXED_RATE' AND fixed_rate_nano IS NOT NULL AND fixed_rate_nano > 0)),
+    CHECK ((fx_clause_mode <> 'CORRIDOR' AND corridor_min_nano IS NULL AND corridor_max_nano IS NULL) OR (fx_clause_mode = 'CORRIDOR' AND corridor_min_nano IS NOT NULL AND corridor_max_nano IS NOT NULL AND corridor_max_nano >= corridor_min_nano)),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES fin_contract_fx_rule (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE INDEX IF NOT EXISTS fin_contract_fx_rule_active_idx ON fin_contract_fx_rule (org_id, contract_id, valid_from) WHERE (superseded_by_id IS NULL);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_contract_fx_rule_no_overlap BEFORE INSERT ON fin_contract_fx_rule FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM fin_contract_fx_rule e WHERE e.org_id = NEW.org_id AND e.contract_id = NEW.contract_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_contract_fx_rule_supersede_only BEFORE UPDATE ON fin_contract_fx_rule FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.contract_id IS NOT OLD.contract_id OR NEW.fx_clause_mode IS NOT OLD.fx_clause_mode OR NEW.rate_date_shift_days IS NOT OLD.rate_date_shift_days OR NEW.spread_bps IS NOT OLD.spread_bps OR NEW.corridor_min_nano IS NOT OLD.corridor_min_nano OR NEW.corridor_max_nano IS NOT OLD.corridor_max_nano OR NEW.fixed_rate_nano IS NOT OLD.fixed_rate_nano OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.created_at_ms IS NOT OLD.created_at_ms BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_contract_fx_rule_del BEFORE DELETE ON fin_contract_fx_rule BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: ext_identity_link
 CREATE TABLE IF NOT EXISTS ext_identity_link (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
@@ -1267,9 +1297,9 @@ CREATE TABLE IF NOT EXISTS fin_open_item (
     orig_amount_minor INTEGER NOT NULL CHECK (orig_amount_minor > 0),
     open_amount_minor INTEGER NOT NULL CHECK (open_amount_minor >= 0 AND open_amount_minor <= orig_amount_minor),
     orig_bu_base_minor INTEGER NOT NULL CHECK (orig_bu_base_minor >= 0),
-    open_bu_base_minor INTEGER NOT NULL CHECK (open_bu_base_minor >= 0 AND open_bu_base_minor <= orig_bu_base_minor),
+    open_bu_base_minor INTEGER NOT NULL CHECK (open_bu_base_minor >= 0 AND open_bu_base_minor <= 999999999999999),
     orig_nu_base_minor INTEGER NOT NULL CHECK (orig_nu_base_minor >= 0),
-    open_nu_base_minor INTEGER NOT NULL CHECK (open_nu_base_minor >= 0 AND open_nu_base_minor <= orig_nu_base_minor),
+    open_nu_base_minor INTEGER NOT NULL CHECK (open_nu_base_minor >= 0 AND open_nu_base_minor <= 999999999999999),
     vat_rate_code TEXT COLLATE BINARY,
     vat_rate_num INTEGER CHECK (vat_rate_num IS NULL OR vat_rate_num >= 0),
     vat_rate_den INTEGER CHECK (vat_rate_den IS NULL OR vat_rate_den > 0),
@@ -1288,7 +1318,8 @@ CREATE TABLE IF NOT EXISTS fin_open_item (
     FOREIGN KEY (org_id, source_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, vat_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
     CHECK ((item_kind IN ('AR_ADVANCE', 'AP_ADVANCE') AND (orig_vat_minor = 0 OR (vat_subaccount_code IS NOT NULL AND length(trim(vat_subaccount_code)) > 0))) OR (item_kind NOT IN ('AR_ADVANCE', 'AP_ADVANCE') AND vat_subaccount_code IS NULL AND orig_vat_minor = 0 AND open_vat_minor = 0)),
-    CHECK ((open_amount_minor = 0 AND open_vat_minor = 0 AND open_bu_base_minor = 0 AND open_nu_base_minor = 0 AND status <> 'OPEN') OR (open_amount_minor > 0 AND status = 'OPEN'))
+    CHECK ((open_amount_minor = 0 AND open_vat_minor = 0 AND open_bu_base_minor = 0 AND open_nu_base_minor = 0 AND status <> 'OPEN') OR (open_amount_minor > 0 AND status = 'OPEN')),
+    CHECK (((fx_settlement_mode = 'NONE' OR item_kind IN ('AR_ADVANCE', 'AP_ADVANCE')) AND open_bu_base_minor <= orig_bu_base_minor AND open_nu_base_minor <= orig_nu_base_minor) OR (fx_settlement_mode <> 'NONE' AND item_kind NOT IN ('AR_ADVANCE', 'AP_ADVANCE')))
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS fin_open_item_org_book_id_uq ON fin_open_item (org_id, book_code, id);
 CREATE INDEX IF NOT EXISTS fin_open_item_active_fifo_idx ON fin_open_item (org_id, book_code, party_id, contract_id, item_kind, economic_date, id) WHERE (status = 'OPEN');
@@ -1388,6 +1419,60 @@ CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_leg_batch_leg_no_uq ON fin_sett
 CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_leg_batch_item_uq ON fin_settlement_leg (org_id, batch_id, open_item_id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_settlement_leg_upd BEFORE UPDATE ON fin_settlement_leg BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_settlement_leg_del BEFORE DELETE ON fin_settlement_leg BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: fin_fx_revaluation
+CREATE TABLE IF NOT EXISTS fin_fx_revaluation (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    book_code TEXT NOT NULL COLLATE BINARY CHECK (book_code IN ('RSBU', 'MGMT')),
+    reval_trigger TEXT NOT NULL COLLATE BINARY CHECK (reval_trigger IN ('TX_SETTLEMENT', 'ACCOUNT_OPERATION', 'MONTH_END_STAGE2')),
+    eval_date TEXT NOT NULL COLLATE BINARY CHECK (length(eval_date) = 10 AND date(eval_date, '+0 days') IS eval_date),
+    close_run_id TEXT COLLATE BINARY CHECK ((close_run_id IS NULL OR (length(close_run_id) BETWEEN 30 AND 31))),
+    source_id TEXT NOT NULL COLLATE BINARY CHECK (length(trim(source_id)) > 0),
+    reversal_of_id TEXT COLLATE BINARY CHECK ((reversal_of_id IS NULL OR (length(reversal_of_id) BETWEEN 30 AND 31))),
+    account_version_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_version_id) BETWEEN 30 AND 31),
+    open_item_id TEXT COLLATE BINARY CHECK ((open_item_id IS NULL OR (length(open_item_id) BETWEEN 30 AND 31))),
+    contract_fx_rule_id TEXT COLLATE BINARY CHECK ((contract_fx_rule_id IS NULL OR (length(contract_fx_rule_id) BETWEEN 30 AND 31))),
+    rate_ref TEXT NOT NULL COLLATE BINARY CHECK (length(trim(rate_ref)) > 0),
+    rate_date TEXT NOT NULL COLLATE BINARY CHECK (length(rate_date) = 10 AND date(rate_date, '+0 days') IS rate_date),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    functional_currency TEXT NOT NULL COLLATE BINARY CHECK (length(functional_currency) = 3),
+    foreign_amount_minor INTEGER NOT NULL CHECK (foreign_amount_minor >= 0),
+    prev_rate_nano INTEGER NOT NULL CHECK (prev_rate_nano >= 0),
+    new_rate_nano INTEGER NOT NULL CHECK (new_rate_nano > 0),
+    unit_scale INTEGER NOT NULL CHECK (unit_scale IN (1, 10, 100, 1000)),
+    prev_bu_base_minor INTEGER NOT NULL CHECK (prev_bu_base_minor >= 0),
+    new_bu_base_minor INTEGER NOT NULL CHECK (new_bu_base_minor >= 0),
+    delta_bu_minor INTEGER NOT NULL,
+    prev_nu_base_minor INTEGER NOT NULL CHECK (prev_nu_base_minor >= 0),
+    new_nu_base_minor INTEGER NOT NULL CHECK (new_nu_base_minor >= 0),
+    delta_nu_base_minor INTEGER NOT NULL,
+    settled_nu_hist_minor INTEGER NOT NULL CHECK (settled_nu_hist_minor >= 0),
+    delta_nu_realized_minor INTEGER NOT NULL,
+    bu_entry_id TEXT COLLATE BINARY CHECK ((bu_entry_id IS NULL OR (length(bu_entry_id) BETWEEN 30 AND 31))),
+    nu_entry_id TEXT COLLATE BINARY CHECK ((nu_entry_id IS NULL OR (length(nu_entry_id) BETWEEN 30 AND 31))),
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256) = 64),
+    rule_snapshot_hash TEXT NOT NULL COLLATE BINARY CHECK (length(rule_snapshot_hash) = 64),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_version_id) REFERENCES fin_account_version (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, book_code, open_item_id) REFERENCES fin_open_item (org_id, book_code, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, contract_fx_rule_id) REFERENCES fin_contract_fx_rule (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, bu_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, nu_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, reversal_of_id) REFERENCES fin_fx_revaluation (org_id, id) ON DELETE RESTRICT,
+    CHECK (new_bu_base_minor - prev_bu_base_minor = delta_bu_minor),
+    CHECK (new_nu_base_minor - prev_nu_base_minor = delta_nu_base_minor),
+    CHECK (delta_bu_minor = 0 OR bu_entry_id IS NOT NULL),
+    CHECK (delta_nu_realized_minor = 0 OR nu_entry_id IS NOT NULL),
+    CHECK (reversal_of_id IS NULL OR reversal_of_id <> id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS fin_fx_reval_open_item_source_uq ON fin_fx_revaluation (org_id, book_code, open_item_id, source_id) WHERE (open_item_id IS NOT NULL AND reversal_of_id IS NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_fx_reval_spot_source_uq ON fin_fx_revaluation (org_id, book_code, account_version_id, currency, source_id) WHERE (open_item_id IS NULL AND reversal_of_id IS NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_fx_reval_reversal_uq ON fin_fx_revaluation (org_id, reversal_of_id) WHERE (reversal_of_id IS NOT NULL);
+CREATE INDEX IF NOT EXISTS fin_fx_reval_lookup_idx ON fin_fx_revaluation (org_id, book_code, eval_date, reval_trigger);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_fx_revaluation_upd BEFORE UPDATE ON fin_fx_revaluation BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_fx_revaluation_del BEFORE DELETE ON fin_fx_revaluation BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
 -- Table: fin_posting_group
 CREATE TABLE IF NOT EXISTS fin_posting_group (
@@ -2861,4 +2946,168 @@ CREATE TRIGGER IF NOT EXISTS journal_storno_allocation BEFORE INSERT ON fin_entr
 WHEN EXISTS(SELECT 1 FROM fin_journal_entry e JOIN fin_open_item i ON i.org_id=e.org_id AND i.source_entry_id=e.reversal_of_id
  WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.storno_scope='full' AND i.open_amount_minor<i.orig_amount_minor)
 BEGIN SELECT RAISE(ABORT,'ERR_STORNO_REQUIRES_UNALLOCATION'); END;
+
+-- SQLite 3.54+ STRICT `fin_open_item` CHECK relaxation for FX/UE open-base growth runs atomically
+-- inside `aifina_store_sqlite::adapters::settlement::migration::ensure_fin_open_item_fx_bounds`
+-- (table rebuild preserving rows, FKs, indexes, triggers, verified via PRAGMA foreign_key_check).
+
+CREATE VIEW IF NOT EXISTS fx_revaluation_schema_version AS SELECT 1 AS version;
+
+-- SQLite 3.54+ STRICT FX revaluation WORM immutability (`ERR_LEDGER_IMMUTABLE`), trigger-only
+-- `fin_open_item` base delta application, KUDIR spread uniqueness, and `fx_revaluation` journal guards.
+
+DROP TRIGGER IF EXISTS trg_sqlite_worm_fin_fx_revaluation_upd;
+CREATE TRIGGER trg_sqlite_worm_fin_fx_revaluation_upd
+    BEFORE UPDATE ON fin_fx_revaluation
+    FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'ERR_LEDGER_IMMUTABLE: UPDATE on fin_fx_revaluation is forbidden');
+END;
+
+DROP TRIGGER IF EXISTS trg_sqlite_worm_fin_fx_revaluation_del;
+CREATE TRIGGER trg_sqlite_worm_fin_fx_revaluation_del
+    BEFORE DELETE ON fin_fx_revaluation
+    FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'ERR_LEDGER_IMMUTABLE: DELETE on fin_fx_revaluation is forbidden');
+END;
+
+DROP TRIGGER IF EXISTS trg_sqlite_fin_fx_revaluation_before;
+CREATE TRIGGER trg_sqlite_fin_fx_revaluation_before
+    BEFORE INSERT ON fin_fx_revaluation
+    FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'ERR_FX_ENTRY_BOOK_MISMATCH')
+    WHERE NEW.bu_entry_id IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM fin_journal_entry e
+          WHERE e.org_id = NEW.org_id AND e.id = NEW.bu_entry_id AND e.book_code = NEW.book_code
+      );
+    SELECT RAISE(ABORT, 'ERR_FX_ENTRY_BOOK_MISMATCH')
+    WHERE NEW.nu_entry_id IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM fin_journal_entry e
+          WHERE e.org_id = NEW.org_id AND e.id = NEW.nu_entry_id AND e.book_code = NEW.book_code
+      );
+    SELECT RAISE(ABORT, 'ERR_FX_REVERSAL_MISMATCH')
+    WHERE NEW.reversal_of_id IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM fin_fx_revaluation r
+          WHERE r.org_id = NEW.org_id AND r.id = NEW.reversal_of_id AND r.book_code = NEW.book_code
+      );
+END;
+
+DROP TRIGGER IF EXISTS trg_sqlite_fin_fx_revaluation_apply_delta;
+CREATE TRIGGER trg_sqlite_fin_fx_revaluation_apply_delta
+    AFTER INSERT ON fin_fx_revaluation
+    FOR EACH ROW
+    WHEN NEW.open_item_id IS NOT NULL AND (NEW.delta_bu_minor <> 0 OR NEW.delta_nu_base_minor <> 0)
+BEGIN
+    SELECT RAISE(ABORT, 'ERR_FX_STALE_OPEN_ITEM_BASE')
+    WHERE NOT EXISTS (
+        SELECT 1 FROM fin_open_item oi
+        WHERE oi.org_id = NEW.org_id
+          AND oi.id = NEW.open_item_id
+          AND oi.book_code = NEW.book_code
+          AND oi.open_bu_base_minor = NEW.prev_bu_base_minor
+          AND oi.open_nu_base_minor = NEW.prev_nu_base_minor
+    );
+    UPDATE fin_open_item
+    SET
+        open_bu_base_minor = open_bu_base_minor + NEW.delta_bu_minor,
+        open_nu_base_minor = open_nu_base_minor + NEW.delta_nu_base_minor,
+        updated_at = NEW.created_at_ms
+    WHERE org_id = NEW.org_id
+      AND id = NEW.open_item_id
+      AND book_code = NEW.book_code;
+END;
+
+CREATE UNIQUE INDEX IF NOT EXISTS sync_outbox_kudir_source_uq
+    ON sync_outbox (org_id, item_type, aggregate_id)
+    WHERE item_type = 'tax.kudir.fx_spread';
+
+DROP TRIGGER IF EXISTS journal_line_guard;
+CREATE TRIGGER journal_line_guard BEFORE INSERT ON fin_journal_line FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_JOURNAL_LINE_HEADER') WHERE NOT EXISTS(
+    SELECT 1 FROM fin_journal_entry e
+    WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.book_code=NEW.book_code
+      AND e.is_sensitive_entry=NEW.is_sensitive_entry AND e.recon_bridge_code=NEW.recon_bridge_code
+      AND (
+        (e.entry_kind='settlement_reclass' AND e.is_red_storno=0 AND e.reversal_of_id IS NULL AND NEW.is_red_storno=(NEW.storno_of_line_id IS NOT NULL))
+        OR (e.entry_kind<>'settlement_reclass' AND e.is_red_storno=NEW.is_red_storno AND (e.reversal_of_id IS NULL)=(NEW.storno_of_line_id IS NULL))
+      )
+);
+SELECT RAISE(ABORT,'ERR_ENTRY_ALREADY_SEALED') WHERE EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id);
+SELECT RAISE(ABORT,'ERR_JOURNAL_SIGN') WHERE (NEW.amount_minor=0 AND NEW.base_amount_minor=0 AND NEW.nu_amount_minor=0 AND NEW.qty_micro=0) OR ((NEW.is_red_storno AND NEW.amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.amount_minor<0) OR (NEW.is_red_storno AND NEW.base_amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.base_amount_minor<0) OR (NEW.is_red_storno AND NEW.nu_amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.nu_amount_minor<0) OR (NEW.is_red_storno AND NEW.qty_micro>0) OR (NOT NEW.is_red_storno AND NEW.qty_micro<0));
+SELECT RAISE(ABORT,'ERR_ACCOUNT_VERSION_MISSING') WHERE NOT EXISTS(SELECT 1 FROM fin_account_version v JOIN fin_account a ON a.org_id=v.org_id AND a.id=v.account_id JOIN fin_journal_entry e ON e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.book_code=NEW.book_code
+ WHERE v.org_id=NEW.org_id AND v.id=NEW.account_version_id AND v.is_postable AND a.book_scope IN ('SHARED',NEW.book_code)
+ AND (NEW.storno_of_line_id IS NOT NULL OR (v.valid_from<=e.occurred_on AND (v.valid_to IS NULL OR v.valid_to>e.occurred_on) AND v.recorded_at<=e.posted_at AND (v.superseded_at IS NULL OR v.superseded_at>e.posted_at))));
+SELECT RAISE(ABORT,'ERR_NU_NOT_TRACKED_ON_ACCOUNT') WHERE NEW.nu_amount_minor<>0 AND (NEW.book_code<>'RSBU' OR NOT EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.tax_period_nu IS NOT NULL) OR (NOT EXISTS(SELECT 1 FROM fin_account_version WHERE org_id=NEW.org_id AND id=NEW.account_version_id AND is_tax_tracked_nu) AND NOT EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND (h.entry_kind='fx_revaluation' OR (h.reversal_of_id IS NOT NULL AND EXISTS(SELECT 1 FROM fin_journal_entry o WHERE o.org_id=h.org_id AND o.id=h.reversal_of_id AND o.entry_kind='fx_revaluation'))))));
+SELECT RAISE(ABORT,'ERR_SENSITIVE_ASYMMETRY') WHERE NOT NEW.is_sensitive_entry AND EXISTS(SELECT 1 FROM ref_article WHERE org_id=NEW.org_id AND id=NEW.article_id AND is_sensitive);
+END;
+
+DROP TRIGGER IF EXISTS journal_seal_group;
+CREATE TRIGGER journal_seal_group BEFORE INSERT ON fin_entry_seal FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_CORR_PAIR_SUM_MISMATCH') WHERE EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=NEW.org_id AND l.entry_id=NEW.entry_id AND l.base_amount_minor<>coalesce((SELECT sum(p.base_amount_minor) FROM fin_journal_corr_pair p WHERE p.org_id=l.org_id AND p.entry_id=l.entry_id AND ((l.side='debit' AND p.debit_line_no=l.line_no) OR (l.side='credit' AND p.credit_line_no=l.line_no))),0));
+SELECT RAISE(ABORT,'ERR_FULL_STORNO_INCOMPLETE') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h JOIN fin_journal_line o ON o.org_id=h.org_id AND o.entry_id=h.reversal_of_id WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.storno_scope='full' AND NOT EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id AND l.storno_of_line_id=o.id AND abs(l.amount_minor)=o.amount_minor AND abs(l.base_amount_minor)=o.base_amount_minor AND abs(l.nu_amount_minor)=o.nu_amount_minor AND abs(l.qty_micro)=o.qty_micro));
+SELECT RAISE(ABORT,'ERR_RECON_BRIDGE_VIOLATION') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND (
+ NOT (
+  (h.exact_emissions='["RSBU"]' AND h.group_count=1 AND h.recon_bridge_code IN ('TAX_TEMPORARY_DIFF','VALUATION_POLICY_DIFF')
+   AND (h.entry_kind='fx_revaluation' OR (h.reversal_of_id IS NOT NULL AND EXISTS(SELECT 1 FROM fin_journal_entry o WHERE o.org_id=h.org_id AND o.id=h.reversal_of_id AND o.entry_kind='fx_revaluation'))))
+  OR (
+   h.exact_emissions=CASE h.recon_bridge_code WHEN 'SCOPE_MGMT_ONLY' THEN '["MGMT"]' WHEN 'INTERCOMPANY_ELIMINATION' THEN '["MGMT_ELIM"]' ELSE '["RSBU","MGMT"]' END
+   AND h.group_count=CASE WHEN h.recon_bridge_code IN ('SCOPE_MGMT_ONLY','INTERCOMPANY_ELIMINATION') THEN 1 ELSE 2 END
+  )
+ )
+ OR h.group_count<>(SELECT count(*) FROM fin_journal_entry e WHERE e.org_id=h.org_id AND e.posting_group_id=h.posting_group_id)
+ OR EXISTS(SELECT 1 FROM fin_journal_entry e WHERE e.org_id=h.org_id AND e.posting_group_id=h.posting_group_id AND (e.functional_currency<>h.functional_currency OR
+ CASE h.recon_bridge_code WHEN 'SCOPE_MGMT_ONLY' THEN e.book_code<>'MGMT' WHEN 'INTERCOMPANY_ELIMINATION' THEN e.book_code<>'MGMT_ELIM' ELSE e.book_code NOT IN ('RSBU','MGMT') END))
+ OR (h.recon_bridge_code IN ('IDENTICAL','VAT_EXTRACTION_BRIDGE','TAX_NON_DEDUCTIBLE_PERM') AND 0<>coalesce((SELECT sum(l.base_amount_minor * CASE WHEN l.side='credit' THEN 1 ELSE -1 END * CASE WHEN e.book_code='MGMT' THEN 1 ELSE -1 END)
+ FROM fin_journal_entry e JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id JOIN fin_account_version v ON v.org_id=l.org_id AND v.id=l.account_version_id
+ WHERE e.org_id=h.org_id AND e.posting_group_id=h.posting_group_id AND v.is_pre_tax_profit),0))));
+SELECT RAISE(ABORT,'ERR_JOURNAL_SNAPSHOT') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND NOT EXISTS(
+ SELECT 1 FROM fin_posting_group g CROSS JOIN json_each(g.payload -> 'posting' -> 'entries') AS e
+ WHERE g.org_id=h.org_id AND g.id=h.posting_group_id AND g.payload ->> 'id'=g.id AND g.id LIKE 'jrn\_%' ESCAPE '\'
+ AND g.payload -> 'identities' -> 0 ->> 'id'=g.entry_id AND (g.payload -> 'identities' -> CAST(e.key AS integer)) ->> 'id'=h.id
+ AND g.payload -> 'posting' ->> 'taxPeriodNu' IS h.tax_period_nu
+ AND g.payload -> 'posting' ->> 'vatPeriod' IS h.vat_period
+ AND g.payload -> 'posting' ->> 'vatSheetKind' IS h.vat_sheet_kind
+ AND e.value ->> 'bookCode'=h.book_code AND g.payload -> 'posting' ->> 'functionalCurrency'=h.functional_currency
+ AND g.payload -> 'posting' ->> 'reconBridgeCode'=h.recon_bridge_code AND g.payload -> 'posting' ->> 'documentId' IS h.document_id
+ AND coalesce(e.value ->> 'occurredOn', g.payload -> 'posting' ->> 'occurredOn')=h.occurred_on AND g.payload -> 'posting' ->> 'docSignedOn'=h.doc_signed_on
+ AND g.payload -> 'posting' ->> 'edoReceivedOn' IS h.edo_received_on
+ AND g.payload -> 'posting' ->> 'economicDate'=h.economic_date
+ AND (g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'reversal' ->> 'entryId' IS h.reversal_of_id AND (g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'reversal' ->> 'mode' IS h.storno_mode
+ AND (g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'reversal' ->> 'scope' IS h.storno_scope
+ AND json_array_length(g.payload -> 'identities')=h.group_count AND json_array_length(g.payload -> 'posting' -> 'entries')=h.group_count
+ AND json_array_length(e.value -> 'lines')=(SELECT count(*) FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id)
+ AND json_array_length(e.value -> 'lines')=json_array_length((g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'lineIds')
+ AND json_array_length(e.value -> 'pairs')=json_array_length((g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'pairIds')
+ AND json_array_length(e.value -> 'pairs')=(SELECT count(*) FROM fin_journal_corr_pair p WHERE p.org_id=h.org_id AND p.entry_id=h.id)
+ AND NOT EXISTS(SELECT 1 FROM json_each(e.value -> 'lines') AS v WHERE NOT EXISTS(
+    SELECT 1 FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id AND l.line_no=CAST(v.key AS integer)+1
+    AND l.id=(g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'lineIds' ->> CAST(v.key AS integer) AND l.account_version_id=v.value -> 'leg' ->> 'accountVersionId'
+    AND l.analytic_slice_blake3=(g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'analyticSlices' ->> CAST(v.key AS integer)
+    AND l.side=v.value -> 'leg' ->> 'side' AND l.currency=v.value -> 'leg' -> 'amount' ->> 'currency'
+    AND h.functional_currency=v.value -> 'leg' -> 'baseAmount' ->> 'currency' AND h.functional_currency=v.value -> 'nuAmount' ->> 'currency'
+    AND CAST(l.amount_minor AS text)=v.value -> 'leg' -> 'amount' ->> 'minor'
+    AND CAST(l.base_amount_minor AS text)=v.value -> 'leg' -> 'baseAmount' ->> 'minor'
+    AND CAST(l.nu_amount_minor AS text)=v.value -> 'nuAmount' ->> 'minor'
+    AND CAST(l.qty_micro AS text)=v.value ->> 'qtyMicro'
+    AND l.party_id IS v.value -> 'leg' -> 'hotSlots' ->> 'partyId'
+    AND l.contract_id IS v.value -> 'leg' -> 'hotSlots' ->> 'contractId'
+    AND l.direction_id IS v.value -> 'leg' -> 'hotSlots' ->> 'directionId'
+    AND l.article_id IS v.value -> 'leg' -> 'hotSlots' ->> 'articleId'
+    AND l.open_item_id IS v.value -> 'leg' -> 'hotSlots' ->> 'openItemId'
+    AND l.dimension_set_id IS v.value ->> 'dimensionSetId'
+    AND l.pbu18_origin IS v.value ->> 'pbu18Origin'
+    AND l.tax_diff_code IS v.value ->> 'taxDiffCode'
+    AND l.tax_calculation_id IS v.value ->> 'taxCalculationId'))
+ AND NOT EXISTS(SELECT 1 FROM json_each(e.value -> 'pairs') AS v WHERE NOT EXISTS(
+    SELECT 1 FROM fin_journal_corr_pair p WHERE p.org_id=h.org_id AND p.entry_id=h.id
+    AND p.id=(g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'pairIds' ->> CAST(v.key AS integer)
+    AND p.debit_line_no=CAST(v.value ->> 'debitLineNo' AS integer) AND p.credit_line_no=CAST(v.value ->> 'creditLineNo' AS integer)
+    AND CAST(p.base_amount_minor AS text)=v.value -> 'baseAmount' ->> 'minor' AND CAST(p.nu_amount_minor AS text)=v.value -> 'nuAmount' ->> 'minor'))
+));
+END;
 

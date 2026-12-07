@@ -17,6 +17,8 @@ use std::sync::{Arc, OnceLock};
 mod database;
 #[path = "settlement_pg_restart/direct_rls_and_upgrade.rs"]
 mod direct_rls_and_upgrade;
+#[path = "settlement_pg_restart/fx.rs"]
+mod fx;
 #[path = "settlement_pg_restart/http_and_race.rs"]
 mod http_and_race;
 #[path = "metadata_restart/http_host.rs"]
@@ -151,6 +153,7 @@ async fn settlement_pg19_restart_rls_upgrade_http_and_concurrent_race() -> Resul
 
     // 1. Apply DP DDL (including P3.4 settlement guards + paired FORCE RLS) and verify TRUE P3.3 upgrade.
     database::apply_dp_ddl(&admin).await?;
+    fx::seed_pg_fx_reference(&admin).await?;
     for context in [&c, &other] {
         database::seed_pg_org_and_accounts(
             &admin,
@@ -178,6 +181,14 @@ async fn settlement_pg19_restart_rls_upgrade_http_and_concurrent_race() -> Resul
         async |key: &str, v| query(&reads, &c, key, v).await,
     )
     .await?;
+    fx::verify_p34_fx_upgrade(&admin, &c).await?;
+    let fx_state = aifina_testkit::settlement_scenario::fx::exercise_fx_before_restart(
+        async |call| command(&bus, &c, call).await,
+        async |key: &str, v| query(&reads, &c, key, v).await,
+        &scenario.dir,
+        &scenario.art,
+    )
+    .await?;
 
     // Mid-tranche pool shutdown & reopen!
     drop((bus, reads));
@@ -186,6 +197,12 @@ async fn settlement_pg19_restart_rls_upgrade_http_and_concurrent_race() -> Resul
     let (pool, bus, reads) = open(pg, &[&c, &other]).await?;
     scenario
         .exercise_after_restart(
+            async |call| command(&bus, &c, call).await,
+            async |key: &str, v| query(&reads, &c, key, v).await,
+        )
+        .await?;
+    fx_state
+        .exercise_fx_after_restart(
             async |call| command(&bus, &c, call).await,
             async |key: &str, v| query(&reads, &c, key, v).await,
         )
@@ -207,14 +224,16 @@ async fn settlement_pg19_restart_rls_upgrade_http_and_concurrent_race() -> Resul
 
     // 4. Direct PG 19 FORCE RLS, WORM, trigger-only UPDATE, 4-component CHECK, deferred seal FK, view checks.
     direct_rls_and_upgrade::verify_direct_pg_guards(&admin, &pool, &c, &other, &scenario).await?;
+    fx::verify_pg_fx_guards(&admin, &pool, &c, &other, &fx_state).await?;
 
     // 5. PROP-P3.4-02 (F01 Concurrent Double-Clearing Race): 20 concurrent tasks vs 12_200_000 advance.
     let bus = Arc::new(bus);
     http_and_race::verify_concurrent_double_clearing_race(bus.clone(), &reads, &c, &scenario)
         .await?;
 
-    // 6. Real Axum HTTP pre-admitted route + replay after restart + view read.
+    // 6. Real Axum HTTP pre-admitted route + replay after restart + view read + FX HTTP/RBAC.
     http_and_race::verify_http_pre_admitted_route(pg, &c, &scenario).await?;
+    fx::verify_http_fx_revalue_and_rbac(pg, &c, &fx_state).await?;
 
     drop((bus, reads));
     pool.close().await;

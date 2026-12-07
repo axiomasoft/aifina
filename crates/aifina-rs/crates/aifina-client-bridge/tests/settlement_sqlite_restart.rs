@@ -2,6 +2,8 @@
 
 #[path = "settlement_sqlite_restart/direct_and_upgrade.rs"]
 mod direct_and_upgrade;
+#[path = "settlement_sqlite_restart/fx.rs"]
+mod fx;
 
 use aifina_client_bridge::api::*;
 use aifina_core::{CommandReceiptId, OrgId, canonicalize_jcs_string};
@@ -50,9 +52,10 @@ macro_rules! callbacks {
 #[tokio::test]
 async fn settlement_survives_encrypted_native_restart_and_enforces_sqlite_guards()
 -> Result<(), String> {
-    // 1. Upgrade path of a filled P3.3 SQLite DB calling production `apply_settlement_migration` verbatim,
-    //    plus direct SQLite trigger / authorizer / FK / WORM / view parity checks.
+    // 1. Upgrade path of filled P3.3 & P3.4 SQLite DBs calling production `apply_settlement_migration`
+    //    verbatim, plus direct SQLite trigger / authorizer / FK / WORM / view parity checks.
     direct_and_upgrade::verify_p33_upgrade_and_direct_guards()?;
+    fx::verify_p34_fx_upgrade_sqlite()?;
 
     // 2. Clean encrypted native host with mid-tranche shutdown + reopen.
     let root = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -108,18 +111,19 @@ async fn settlement_survives_encrypted_native_restart_and_enforces_sqlite_guards
         return Err("foreign organization settlement command must fail".to_owned());
     }
 
-    // Mid-tranche shutdown & encrypted reopen!
+    // Mid-tranche shutdown, seed FX reference tables, & encrypted reopen!
     shutdown_graceful(&init.core, 5000)
         .await
         .map_err(|e| e.to_string())?;
     drop(init);
+    fx::seed_sqlite_fx_reference(&dir, password)?;
 
     let reopened = open_local_core(
-        dir_s,
+        dir_s.clone(),
         org.to_string(),
         "in_memory_empty_test".into(),
         KeystoreUnlockCredential::master_password(password.into(), false),
-        seal,
+        seal.clone(),
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -130,12 +134,43 @@ async fn settlement_survives_encrypted_native_restart_and_enforces_sqlite_guards
             callbacks!(query, reopened),
         )
         .await?;
+    let fx_state = aifina_testkit::settlement_scenario::fx::exercise_fx_before_restart(
+        callbacks!(dispatch, reopened, org),
+        callbacks!(query, reopened),
+        &scenario.dir,
+        &scenario.art,
+    )
+    .await?;
 
+    // Mid-FX-cycle shutdown & encrypted reopen between month-end and partial settlements!
     shutdown_graceful(&reopened, 5000)
         .await
         .map_err(|e| e.to_string())?;
     drop(reopened);
 
+    let reopened_fx = open_local_core(
+        dir_s,
+        org.to_string(),
+        "in_memory_empty_test".into(),
+        KeystoreUnlockCredential::master_password(password.into(), false),
+        seal,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    fx_state
+        .exercise_fx_after_restart(
+            callbacks!(dispatch, reopened_fx, org),
+            callbacks!(query, reopened_fx),
+        )
+        .await?;
+
+    shutdown_graceful(&reopened_fx, 5000)
+        .await
+        .map_err(|e| e.to_string())?;
+    drop(reopened_fx);
+
     direct_and_upgrade::verify_sqlite_rollback_receipt_and_outbox(&dir, org.as_str(), password)?;
+    fx::verify_sqlite_fx_guards(&dir, org.as_str(), password, &fx_state)?;
     Ok(())
 }

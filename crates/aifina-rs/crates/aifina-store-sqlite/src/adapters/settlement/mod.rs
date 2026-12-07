@@ -1,6 +1,7 @@
 //! SQLite 3.54+ STRICT transaction-bound settlement repository, migration, authorizer, and queries.
 
 mod codec;
+mod fx;
 mod journal_bridge;
 mod locks;
 mod migration;
@@ -26,6 +27,17 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
         ("aifina.ledger.storno_requires_unallocation", 409)
     } else if detail.contains("ERR_LEDGER_IMMUTABLE") {
         ("aifina.ledger.immutable", 409)
+    } else if detail.contains("ERR_NON_MONETARY_REVAL_FORBIDDEN") {
+        ("aifina.ledger.non_monetary_reval_forbidden", 422)
+    } else if detail.contains("ERR_FX_STALE_OPEN_ITEM_BASE")
+        || detail.contains("fin_fx_reval_open_item_source_uq")
+        || detail.contains("fin_fx_reval_spot_source_uq")
+        || detail.contains("fin_fx_reval_reversal_uq")
+        || detail.contains("sync_outbox_kudir_source_uq")
+        || detail.contains("UNIQUE constraint failed: fin_fx_revaluation")
+        || detail.contains("UNIQUE constraint failed: sync_outbox")
+    {
+        ("aifina.ledger.fx_conflict", 409)
     } else if detail.contains("ERR_SETTLEMENT_BATCH_SEALED") {
         ("aifina.ledger.batch_sealed", 409)
     } else if detail.contains("ERR_SETTLEMENT_IMBALANCE") {
@@ -78,7 +90,7 @@ pub fn dispatch(
     let request_hash = jcs_sha256_hex(payload).map_err(db_err)?;
     let raw_jcs = canonicalize_jcs_string(payload).map_err(db_err)?;
     let mut repo = SqliteSettlementRepository::new(conn, ctx, now_ms, request_hash, idempotency);
-    let result = settlement::dispatch(&mut repo, key, &raw_jcs, now_ms, config)
+    let result = settlement::dispatch_with_fx(&mut repo, key, &raw_jcs, now_ms, config)
         .now_or_never()
         .ok_or_else(|| db_err("SQLite settlement operation yielded"))??;
     if let Some(raw) = &result {

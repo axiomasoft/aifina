@@ -2,6 +2,10 @@
 
 mod checks;
 mod checks_extra;
+/// Shared multi-mode FX revaluation, UE clause, and USN conversion spread E2E scenario.
+pub mod fx;
+mod fx_helpers;
+mod fx_post_restart;
 mod post_restart;
 
 use crate::document_scenario::Call;

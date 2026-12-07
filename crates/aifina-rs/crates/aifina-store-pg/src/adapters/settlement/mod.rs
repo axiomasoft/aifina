@@ -1,6 +1,7 @@
 //! PostgreSQL 19 transaction-bound settlement repository, advisory locking, migration, and queries.
 
 mod codec;
+mod fx;
 mod journal_bridge;
 mod locks;
 mod migration;
@@ -24,6 +25,15 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
         ("aifina.ledger.storno_requires_unallocation", 409)
     } else if detail.contains("ERR_LEDGER_IMMUTABLE") {
         ("aifina.ledger.immutable", 409)
+    } else if detail.contains("ERR_NON_MONETARY_REVAL_FORBIDDEN") {
+        ("aifina.ledger.non_monetary_reval_forbidden", 422)
+    } else if detail.contains("ERR_FX_STALE_OPEN_ITEM_BASE")
+        || detail.contains("fin_fx_reval_open_item_source_uq")
+        || detail.contains("fin_fx_reval_spot_source_uq")
+        || detail.contains("fin_fx_reval_reversal_uq")
+        || detail.contains("sync_outbox_kudir_source_uq")
+    {
+        ("aifina.ledger.fx_conflict", 409)
     } else if detail.contains("ERR_SETTLEMENT_BATCH_SEALED") {
         ("aifina.ledger.batch_sealed", 409)
     } else if detail.contains("ERR_SETTLEMENT_IMBALANCE") {
@@ -71,5 +81,5 @@ pub async fn dispatch(
     let request_hash = jcs_sha256_hex(payload).map_err(db_err)?;
     let raw_jcs = canonicalize_jcs_string(payload).map_err(db_err)?;
     let mut repo = PgSettlementRepository::new(conn, ctx, now_ms, request_hash, idempotency);
-    settlement::dispatch(&mut repo, key, &raw_jcs, now_ms, config).await
+    settlement::dispatch_with_fx(&mut repo, key, &raw_jcs, now_ms, config).await
 }

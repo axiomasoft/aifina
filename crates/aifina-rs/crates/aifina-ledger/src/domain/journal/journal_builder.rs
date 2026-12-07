@@ -182,6 +182,25 @@ impl JournalBuilder {
         reversal: Option<super::storno::StornoMode>,
         per_entry_red_lines: &[Vec<bool>],
     ) -> Result<BTreeMap<BookScope, i128>, ProblemDetails> {
+        Self::build_with_options(
+            group,
+            accounts,
+            known_at_ms,
+            reversal,
+            per_entry_red_lines,
+            false,
+        )
+    }
+
+    /// Build a checked profit vector with optional per-line red flags and FX revaluation emission rules.
+    pub fn build_with_options(
+        group: &PostingGroup,
+        accounts: &BTreeMap<PrefixedUlid, AccountVersion>,
+        known_at_ms: i64,
+        reversal: Option<super::storno::StornoMode>,
+        per_entry_red_lines: &[Vec<bool>],
+        is_fx_revaluation: bool,
+    ) -> Result<BTreeMap<BookScope, i128>, ProblemDetails> {
         group.validate_tax_periods()?;
         let mut profits = BTreeMap::new();
         let entry_red = reversal == Some(super::storno::StornoMode::RedNegative);
@@ -267,7 +286,8 @@ impl JournalBuilder {
                     return Err(invalid("functional currency mismatch"));
                 }
                 if line.nu_amount.minor != 0
-                    && (entry.book_code != BookScope::Rsbu || !av.is_tax_tracked)
+                    && (entry.book_code != BookScope::Rsbu
+                        || (!av.is_tax_tracked && !is_fx_revaluation))
                 {
                     return Err(ProblemDetails::from_code(
                         "aifina.ledger.nu_not_tracked_on_account",
@@ -289,7 +309,16 @@ impl JournalBuilder {
                 return Err(invalid("duplicate book emission"));
             }
         }
-        group.recon_bridge_code.reconcile(&profits)?;
+        let fx_rsbu_only = is_fx_revaluation
+            && profits.len() == 1
+            && profits.contains_key(&BookScope::Rsbu)
+            && matches!(
+                group.recon_bridge_code,
+                ReconBridgeCode::TaxTemporaryDiff | ReconBridgeCode::ValuationPolicyDiff
+            );
+        if !fx_rsbu_only {
+            group.recon_bridge_code.reconcile(&profits)?;
+        }
         Ok(profits)
     }
 }

@@ -17,15 +17,12 @@ pub enum MoneyError {
     /// Currency code is not a 3-character uppercase ASCII ISO 4217 code.
     #[error("invalid ISO 4217 currency code `{0}`")]
     InvalidCurrency(String),
-
     /// Minor units exceed the GL invariant ceiling `±999_999_999_999_999`.
     #[error("monetary minor units {0} exceed GL invariant ceiling ±{MAX_GL_MINOR}")]
     AmountOutOfRange(i64),
-
     /// Wire decimal string for money/quantity failed canonical grammar check.
     #[error("invalid canonical integer string `{0}`")]
     InvalidIntegerString(String),
-
     /// Currency mismatch on binary money operation.
     #[error("currency mismatch: `{left}` != `{right}`")]
     CurrencyMismatch {
@@ -34,15 +31,12 @@ pub enum MoneyError {
         /// Right operand currency.
         right: CurrencyCode,
     },
-
     /// Integer overflow during checked arithmetic.
     #[error("integer overflow in monetary arithmetic")]
     Overflow,
-
     /// Rational rate denominator must be strictly positive (`den > 0`).
     #[error("rational rate denominator must be > 0, got {0}")]
     NonPositiveDenominator(i64),
-
     /// Invalid ISO 8601 `YYYY-MM-DD` business date or inverted date range.
     #[error("invalid business date or range: {0}")]
     InvalidDate(String),
@@ -87,25 +81,20 @@ impl fmt::Display for CurrencyCode {
         f.write_str(self.as_str())
     }
 }
-
 impl FromStr for CurrencyCode {
     type Err = MoneyError;
-
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse(s)
     }
 }
-
 impl Serialize for CurrencyCode {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.as_str())
     }
 }
-
 impl<'de> Deserialize<'de> for CurrencyCode {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Self::parse(&s).map_err(de::Error::custom)
+        Self::parse(&String::deserialize(deserializer)?).map_err(de::Error::custom)
     }
 }
 
@@ -149,13 +138,11 @@ impl Money {
         }
         Ok(Self { minor, currency })
     }
-
     /// Creates a zero amount in the given currency.
     #[must_use]
     pub const fn zero(currency: CurrencyCode) -> Self {
         Self { minor: 0, currency }
     }
-
     /// Checked same-currency addition enforcing the GL ceiling.
     pub fn checked_add(self, rhs: Self) -> Result<Self, MoneyError> {
         if self.currency != rhs.currency {
@@ -164,13 +151,13 @@ impl Money {
                 right: rhs.currency,
             });
         }
-        let sum = self
-            .minor
-            .checked_add(rhs.minor)
-            .ok_or(MoneyError::Overflow)?;
-        Self::new(sum, self.currency)
+        Self::new(
+            self.minor
+                .checked_add(rhs.minor)
+                .ok_or(MoneyError::Overflow)?,
+            self.currency,
+        )
     }
-
     /// Checked same-currency subtraction enforcing the GL ceiling.
     pub fn checked_sub(self, rhs: Self) -> Result<Self, MoneyError> {
         if self.currency != rhs.currency {
@@ -179,11 +166,12 @@ impl Money {
                 right: rhs.currency,
             });
         }
-        let diff = self
-            .minor
-            .checked_sub(rhs.minor)
-            .ok_or(MoneyError::Overflow)?;
-        Self::new(diff, self.currency)
+        Self::new(
+            self.minor
+                .checked_sub(rhs.minor)
+                .ok_or(MoneyError::Overflow)?,
+            self.currency,
+        )
     }
 }
 
@@ -251,6 +239,34 @@ pub enum RoundingMode {
     WholeUnitHalfUp,
 }
 
+/// Divides signed `num` by strictly positive `den` (`den > 0`) using an explicit [`RoundingMode`].
+pub fn div_rounded(num: i128, den: i128, rounding: RoundingMode) -> Result<i128, MoneyError> {
+    if den <= 0 {
+        return Err(MoneyError::NonPositiveDenominator(
+            i64::try_from(den).unwrap_or(i64::MIN),
+        ));
+    }
+    match rounding {
+        RoundingMode::WholeUnitHalfUp => {
+            let unit_den = den.checked_mul(100).ok_or(MoneyError::Overflow)?;
+            div_round_half(num, unit_den, false)?
+                .checked_mul(100)
+                .ok_or(MoneyError::Overflow)
+        }
+        RoundingMode::HalfUp => div_round_half(num, den, false),
+        RoundingMode::HalfEven => div_round_half(num, den, true),
+        RoundingMode::Floor | RoundingMode::Ceil => {
+            let (q, r) = (num / den, num % den);
+            let adj = match rounding {
+                RoundingMode::Floor if r < 0 => -1,
+                RoundingMode::Ceil if r > 0 => 1,
+                _ => 0,
+            };
+            q.checked_add(adj).ok_or(MoneyError::Overflow)
+        }
+    }
+}
+
 /// Applies an exact [`RationalRate`] to signed minor units with an explicit [`RoundingMode`].
 pub fn apply_rational_rate(
     minor: i64,
@@ -260,79 +276,31 @@ pub fn apply_rational_rate(
     if rate.den <= 0 {
         return Err(MoneyError::NonPositiveDenominator(rate.den));
     }
-    let numerator = i128::from(minor)
+    let num = i128::from(minor)
         .checked_mul(i128::from(rate.num))
         .ok_or(MoneyError::Overflow)?;
-    let denominator = i128::from(rate.den);
+    i64::try_from(div_rounded(num, i128::from(rate.den), rounding)?)
+        .map_err(|_| MoneyError::Overflow)
+}
 
-    let rounded = match rounding {
-        RoundingMode::WholeUnitHalfUp => {
-            // Round to nearest multiple of 100 minor units (half away from zero).
-            let unit_den = denominator.checked_mul(100).ok_or(MoneyError::Overflow)?;
-            let units = div_round_half_up(numerator, unit_den)?;
-            units.checked_mul(100).ok_or(MoneyError::Overflow)?
-        }
-        RoundingMode::HalfUp => div_round_half_up(numerator, denominator)?,
-        RoundingMode::HalfEven => div_round_half_even(numerator, denominator)?,
-        RoundingMode::Floor => {
-            let q = numerator / denominator;
-            let r = numerator % denominator;
-            if r < 0 {
-                q.checked_sub(1).ok_or(MoneyError::Overflow)?
-            } else {
-                q
-            }
-        }
-        RoundingMode::Ceil => {
-            let q = numerator / denominator;
-            let r = numerator % denominator;
-            if r > 0 {
-                q.checked_add(1).ok_or(MoneyError::Overflow)?
-            } else {
-                q
-            }
-        }
+fn div_round_half(num: i128, den: i128, tie_to_even: bool) -> Result<i128, MoneyError> {
+    let (q, r) = (num / den, num % den);
+    let twice = r
+        .unsigned_abs()
+        .checked_mul(2)
+        .ok_or(MoneyError::Overflow)?;
+    let abs_den = den.unsigned_abs();
+    let bump = if tie_to_even {
+        twice > abs_den || (twice == abs_den && q % 2 != 0)
+    } else {
+        twice >= abs_den
     };
-
-    i64::try_from(rounded).map_err(|_| MoneyError::Overflow)
-}
-
-fn div_round_half_up(num: i128, den: i128) -> Result<i128, MoneyError> {
-    let q = num / den;
-    let r = num % den;
-    let twice_abs_r = r
-        .unsigned_abs()
-        .checked_mul(2)
-        .ok_or(MoneyError::Overflow)?;
-    let abs_den = den.unsigned_abs();
-    if twice_abs_r >= abs_den {
-        if num >= 0 {
-            q.checked_add(1).ok_or(MoneyError::Overflow)
-        } else {
-            q.checked_sub(1).ok_or(MoneyError::Overflow)
-        }
-    } else {
-        Ok(q)
-    }
-}
-
-fn div_round_half_even(num: i128, den: i128) -> Result<i128, MoneyError> {
-    let q = num / den;
-    let r = num % den;
-    let twice_abs_r = r
-        .unsigned_abs()
-        .checked_mul(2)
-        .ok_or(MoneyError::Overflow)?;
-    let abs_den = den.unsigned_abs();
-    if twice_abs_r > abs_den || (twice_abs_r == abs_den && q % 2 != 0) {
-        if num >= 0 {
-            q.checked_add(1).ok_or(MoneyError::Overflow)
-        } else {
-            q.checked_sub(1).ok_or(MoneyError::Overflow)
-        }
-    } else {
-        Ok(q)
-    }
+    let step = match (bump, num >= 0) {
+        (false, _) => 0,
+        (true, true) => 1,
+        (true, false) => -1,
+    };
+    q.checked_add(step).ok_or(MoneyError::Overflow)
 }
 
 /// Primary document quantity scaled by `10^11` (`i128`), serialized strictly as a decimal string.
@@ -342,60 +310,50 @@ pub struct QtyScaled11(pub i128);
 impl QtyScaled11 {
     /// Scale factor `10^11`.
     pub const SCALE: i128 = 100_000_000_000;
-
     /// Returns the raw scaled integer.
     #[must_use]
     pub const fn raw(self) -> i128 {
         self.0
     }
 }
-
 impl Serialize for QtyScaled11 {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.0.to_string())
     }
 }
-
 impl<'de> Deserialize<'de> for QtyScaled11 {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
         validate_canonical_int_string(&s).map_err(de::Error::custom)?;
-        let val = s
-            .parse::<i128>()
-            .map_err(|_| de::Error::custom(format!("invalid i128 QtyScaled11 `{s}`")))?;
-        Ok(Self(val))
+        s.parse::<i128>()
+            .map(Self)
+            .map_err(|_| de::Error::custom(format!("invalid i128 QtyScaled11 `{s}`")))
     }
 }
-
 /// Warehouse/stock quantity scaled by `10^6` (`i64`), serialized strictly as a decimal string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct QtyMicro(pub i64);
-
 impl QtyMicro {
     /// Scale factor `10^6`.
     pub const SCALE: i64 = 1_000_000;
-
     /// Returns the raw scaled integer.
     #[must_use]
     pub const fn raw(self) -> i64 {
         self.0
     }
 }
-
 impl Serialize for QtyMicro {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.0.to_string())
     }
 }
-
 impl<'de> Deserialize<'de> for QtyMicro {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
         validate_canonical_int_string(&s).map_err(de::Error::custom)?;
-        let val = s
-            .parse::<i64>()
-            .map_err(|_| de::Error::custom(format!("invalid i64 QtyMicro `{s}`")))?;
-        Ok(Self(val))
+        s.parse::<i64>()
+            .map(Self)
+            .map_err(|_| de::Error::custom(format!("invalid i64 QtyMicro `{s}`")))
     }
 }
 
@@ -406,9 +364,7 @@ pub struct BusinessDate(Date);
 impl BusinessDate {
     /// Constructs a validated calendar date from year, month (`1..=12`), day (`1..=31`).
     pub fn new(year: i16, month: i8, day: i8) -> Result<Self, MoneyError> {
-        Date::new(year, month, day)
-            .map(Self)
-            .map_err(|e| MoneyError::InvalidDate(e.to_string()))
+        Date::new(year, month, day).map(Self).map_err(bad_date)
     }
 
     /// Parses strict ISO `YYYY-MM-DD`.
@@ -418,9 +374,7 @@ impl BusinessDate {
                 "expected YYYY-MM-DD, got `{raw}`"
             )));
         }
-        Date::from_str(raw)
-            .map(Self)
-            .map_err(|e| MoneyError::InvalidDate(e.to_string()))
+        Date::from_str(raw).map(Self).map_err(bad_date)
     }
 
     /// Returns the underlying `jiff::civil::Date`.
@@ -428,6 +382,28 @@ impl BusinessDate {
     pub const fn inner(self) -> Date {
         self.0
     }
+
+    /// Shifts this calendar date by signed `days`.
+    pub fn checked_add_days(self, days: i32) -> Result<Self, MoneyError> {
+        let span = jiff::Span::new().days(days);
+        self.0.checked_add(span).map(Self).map_err(bad_date)
+    }
+    /// Returns UTC midnight Unix epoch milliseconds for this calendar date.
+    pub fn to_utc_midnight_ms(self) -> Result<i64, MoneyError> {
+        let dt = self.0.at(0, 0, 0, 0);
+        jiff::tz::Offset::UTC
+            .to_timestamp(dt)
+            .map(jiff::Timestamp::as_millisecond)
+            .map_err(bad_date)
+    }
+    /// Converts UTC Unix epoch milliseconds to [`BusinessDate`].
+    pub fn from_utc_ms(ms: i64) -> Result<Self, MoneyError> {
+        let ts = jiff::Timestamp::from_millisecond(ms).map_err(bad_date)?;
+        Ok(Self(jiff::tz::Offset::UTC.to_datetime(ts).date()))
+    }
+}
+fn bad_date(e: jiff::Error) -> MoneyError {
+    MoneyError::InvalidDate(e.to_string())
 }
 
 impl fmt::Display for BusinessDate {
@@ -435,25 +411,20 @@ impl fmt::Display for BusinessDate {
         write!(f, "{}", self.0)
     }
 }
-
 impl FromStr for BusinessDate {
     type Err = MoneyError;
-
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse(s)
     }
 }
-
 impl Serialize for BusinessDate {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0.to_string())
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0.to_string())
     }
 }
-
 impl<'de> Deserialize<'de> for BusinessDate {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Self::parse(&s).map_err(de::Error::custom)
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::parse(&String::deserialize(d)?).map_err(de::Error::custom)
     }
 }
 
@@ -472,7 +443,7 @@ impl DateRange {
     pub fn new(start: BusinessDate, end: BusinessDate) -> Result<Self, MoneyError> {
         if start > end {
             return Err(MoneyError::InvalidDate(format!(
-                "date range start {start} is after end {end}"
+                "start {start} > end {end}"
             )));
         }
         Ok(Self { start, end })

@@ -1,5 +1,9 @@
 //! Draft editing, posting, Chart of Accounts loading, and dimension interning within the caller's transaction.
 pub mod coa_profile_loader;
+pub mod fx_conversion;
+pub mod fx_posting;
+pub mod fx_revaluation;
+pub mod fx_settlement;
 pub mod intern_dimension_set;
 use crate::domain::posting::{DocumentPostingContributor, RegisterMovementContributor};
 use crate::{

@@ -216,6 +216,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             cleared_advance_vat_invoice_ids: Vec::new(),
             reclass_policy: None,
             vat_sheet_kind: None,
+            fx_reval_entry_ids: Vec::new(),
         })
     }
 
@@ -354,6 +355,27 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             cleared_advance_vat_invoice_ids: Vec::new(),
             reclass_policy: None,
             vat_sheet_kind: None,
+            fx_reval_entry_ids: Vec::new(),
         })
+    }
+}
+
+impl<R: crate::ports::fx::FxValuationRepository, V: AdvanceVatCoordinatorPort>
+    SettlementAllocationEngine<'_, R, V>
+{
+    /// Reverses a committed settlement batch and any linked settlement FX revaluation facts.
+    pub async fn unallocate_batch_with_fx(
+        &mut self,
+        cmd: UnallocateBatchCommand,
+        now_ms: i64,
+    ) -> Result<SettlementReceipt, ProblemDetails> {
+        let source_id = format!("settle:{}", cmd.batch_id);
+        let occurred_on = cmd.occurred_on;
+        let reason = cmd.reason.clone();
+        let receipt = self.unallocate_batch(cmd, now_ms).await?;
+        crate::application::fx_revaluation::FxRevaluationService::new(self.repo)
+            .reverse_by_source(&source_id, occurred_on, &reason, now_ms)
+            .await?;
+        Ok(receipt)
     }
 }

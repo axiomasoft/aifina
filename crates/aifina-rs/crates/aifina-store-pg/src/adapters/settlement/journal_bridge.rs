@@ -256,8 +256,13 @@ impl JournalRepository for PgSettlementRepository<'_> {
         if rows != 1 {
             return Err(db_err("posting group is outside actor scope"));
         }
-        let emissions =
-            canonicalize_jcs_string(&group.posting.recon_bridge_code.books()).map_err(db_err)?;
+        let emitted_books: Vec<&str> = group
+            .posting
+            .entries
+            .iter()
+            .map(|e| e.book_code.as_str())
+            .collect();
+        let emissions = canonicalize_jcs_string(&emitted_books).map_err(db_err)?;
         let sub_key = format!("{}:g{}", self.idempotency_key, self.group_seq);
         self.group_seq += 1;
 

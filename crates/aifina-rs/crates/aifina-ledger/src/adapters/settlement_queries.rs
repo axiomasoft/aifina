@@ -120,7 +120,9 @@ pub struct SettlementAccountTurnoverRow {
     pub net_balance: Money,
 }
 
-/// Supported settlement semantic queries.
+pub use super::fx::FxRevaluationQueryFilter;
+
+/// Supported settlement and FX semantic queries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettlementQuery {
     /// List/filter open items.
@@ -131,9 +133,11 @@ pub enum SettlementQuery {
     Allocations(SettlementAllocationsFilter),
     /// Read per-account turnovers and closing balances in one currency.
     Balances(SettlementBalancesFilter),
+    /// Read immutable FX revaluation audit rows (`fin_fx_revaluation`).
+    FxRevaluations(FxRevaluationQueryFilter),
 }
 
-/// Parses a registered settlement semantic query selector.
+/// Parses a registered settlement or FX semantic query selector.
 pub fn parse_query(
     key: &str,
     filters_json: &str,
@@ -162,6 +166,11 @@ pub fn parse_query(
         }
         "fin.settlement_balances" => {
             SettlementQuery::Balances(serde_json::from_str(filters_json).map_err(|e| {
+                invalid_settlement("aifina.validation.invalid_payload", e.to_string())
+            })?)
+        }
+        "fin.fx_revaluations" => {
+            SettlementQuery::FxRevaluations(serde_json::from_str(filters_json).map_err(|e| {
                 invalid_settlement("aifina.validation.invalid_payload", e.to_string())
             })?)
         }

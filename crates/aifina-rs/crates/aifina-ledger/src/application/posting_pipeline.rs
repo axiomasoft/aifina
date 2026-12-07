@@ -17,7 +17,7 @@ impl PostingPipeline {
         now: i64,
     ) -> Result<SealedGroup, ProblemDetails> {
         let reversals = vec![None; posting.entries.len()];
-        Self::commit_extended(repo, posting, reversals, None, None, Vec::new(), now).await
+        Self::commit_extended(repo, posting, reversals, None, None, Vec::new(), false, now).await
     }
 
     /// Commit a settlement clearing group (`entry_kind = 'settlement_clearing'`).
@@ -34,6 +34,7 @@ impl PostingPipeline {
             None,
             Some(JournalEntryKind::SettlementClearing),
             Vec::new(),
+            false,
             now,
         )
         .await
@@ -55,6 +56,28 @@ impl PostingPipeline {
             None,
             Some(JournalEntryKind::SettlementReclass),
             per_entry_line_reversals,
+            false,
+            now,
+        )
+        .await
+    }
+
+    /// Commit a multi-mode FX revaluation group (`entry_kind = 'fx_revaluation'`).
+    pub async fn commit_fx_revaluation<R: JournalRepository>(
+        repo: &mut R,
+        posting: PostingGroup,
+        reason: Option<String>,
+        now: i64,
+    ) -> Result<SealedGroup, ProblemDetails> {
+        let reversals = vec![None; posting.entries.len()];
+        Self::commit_extended(
+            repo,
+            posting,
+            reversals,
+            reason,
+            Some(JournalEntryKind::FxRevaluation),
+            Vec::new(),
+            true,
             now,
         )
         .await
@@ -75,6 +98,7 @@ impl PostingPipeline {
             reason,
             Some(JournalEntryKind::CostAdjustment),
             Vec::new(),
+            false,
             now,
         )
         .await
@@ -88,7 +112,17 @@ impl PostingPipeline {
         reason: Option<String>,
         now: i64,
     ) -> Result<SealedGroup, ProblemDetails> {
-        Self::commit_extended(repo, posting, reversals, reason, None, Vec::new(), now).await
+        Self::commit_extended(
+            repo,
+            posting,
+            reversals,
+            reason,
+            None,
+            Vec::new(),
+            false,
+            now,
+        )
+        .await
     }
 
     pub(super) async fn commit<R: JournalRepository>(
@@ -98,9 +132,43 @@ impl PostingPipeline {
         reason: Option<String>,
         now: i64,
     ) -> Result<SealedGroup, ProblemDetails> {
-        Self::commit_extended(repo, posting, reversals, reason, None, Vec::new(), now).await
+        Self::commit_extended(
+            repo,
+            posting,
+            reversals,
+            reason,
+            None,
+            Vec::new(),
+            false,
+            now,
+        )
+        .await
     }
 
+    pub(super) async fn commit_fx_reversal<R: JournalRepository>(
+        repo: &mut R,
+        posting: PostingGroup,
+        reversals: Vec<Option<Reversal>>,
+        reason: Option<String>,
+        now: i64,
+    ) -> Result<SealedGroup, ProblemDetails> {
+        Self::commit_extended(
+            repo,
+            posting,
+            reversals,
+            reason,
+            None,
+            Vec::new(),
+            true,
+            now,
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal posting pipeline commit helper"
+    )]
     async fn commit_extended<R: JournalRepository>(
         repo: &mut R,
         posting: PostingGroup,
@@ -108,6 +176,7 @@ impl PostingPipeline {
         reason: Option<String>,
         entry_kind: Option<JournalEntryKind>,
         per_entry_line_reversals: Vec<Vec<Option<LineReversalRef>>>,
+        is_fx_revaluation: bool,
         now: i64,
     ) -> Result<SealedGroup, ProblemDetails> {
         let mut accounts = BTreeMap::new();
@@ -125,12 +194,13 @@ impl PostingPipeline {
             .iter()
             .map(|refs| refs.iter().map(Option::is_some).collect())
             .collect();
-        JournalBuilder::build_with_line_reversals(
+        JournalBuilder::build_with_options(
             &posting,
             &accounts,
             now,
             reversals.first().and_then(Option::as_ref).map(|r| r.mode),
             &red_flags,
+            is_fx_revaluation,
         )?;
         let identities = posting
             .entries

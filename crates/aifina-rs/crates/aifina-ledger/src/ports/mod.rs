@@ -1,6 +1,7 @@
 //! Transaction-bound metadata repository. Its owner commits the receipt and effects.
 pub mod coa;
 pub mod dimensions;
+pub mod fx;
 use crate::domain::balance::Movement;
 use crate::domain::posting::PostingLine;
 use crate::domain::{

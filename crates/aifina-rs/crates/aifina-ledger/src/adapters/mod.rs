@@ -74,6 +74,7 @@ pub async fn dispatch<R: DocumentRepository>(
     }
     Ok(true)
 }
+pub mod fx;
 pub mod journal;
 pub mod journal_queries;
 pub mod settlement;

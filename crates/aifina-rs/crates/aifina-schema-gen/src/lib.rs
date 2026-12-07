@@ -65,8 +65,10 @@ pub fn is_metadata_table(name: &str) -> bool {
             | "cst_module_link"
     )
 }
+pub mod fx_revaluation_tables;
 pub mod settlement_tables;
 pub mod universal_journal_tables;
+pub use fx_revaluation_tables::is_fx_revaluation_table;
 pub use settlement_tables::is_settlement_table;
 
 pub mod period_tables;

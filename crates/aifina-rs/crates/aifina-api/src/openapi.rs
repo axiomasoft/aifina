@@ -318,6 +318,31 @@ fn openapi_activate_axlic() {}
 )]
 pub struct EntitlementsOpenApi;
 
+/// Execute Stage 2 month-end or spot FX revaluation (`POST /api/v1/ledger/fx/revalue`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/ledger/fx/revalue",
+    tag = "ledger",
+    responses(
+        (status = 201, description = "FX revaluation sealed (or replayed idempotently)"),
+        (status = 403, description = "Missing ledger.month_close.run capability", body = ProblemDetailsDto),
+        (status = 409, description = "Period closed or conflicting idempotency payload", body = ProblemDetailsDto),
+        (status = 422, description = "Missing FX policy, missing exchange rate, or non-monetary target", body = ProblemDetailsDto)
+    )
+)]
+#[expect(dead_code, reason = "utoipa path marker for OpenAPI extension")]
+fn openapi_fx_revalue() {}
+
+/// Multi-mode FX revaluation OpenAPI extension kept separate from [`AifinaOpenApi`] so
+/// `contracts/openapi/aifina-v1.openapi.json` stays byte-identical outside its write-set lock.
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "AiFina 2.0 FX Revaluation API", version = "1.0.0"),
+    paths(openapi_fx_revalue),
+    components(schemas(ProblemDetailsDto))
+)]
+pub struct FxRevaluationOpenApi;
+
 /// Builds the canonical OpenAPI `3.1.0` JSON [`Value`] with `x-aifina-idempotency` on every
 /// mutation, `MoneyDto.minor` strictly `type: "string"` without `format`, and deterministic
 /// `schemaHash` (SHA-256 over canonical JCS of the document without `schemaHash`).

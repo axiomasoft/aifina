@@ -128,6 +128,7 @@ fn run_engine_sequence(
                     direction_id: dir.clone(),
                     article_id: art.clone(),
                     extra_dims: BTreeMap::new(),
+                    is_final_payment: false,
                 },
                 now,
             ))

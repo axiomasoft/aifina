@@ -283,13 +283,25 @@ impl OpenItem {
                 "open item base currency mismatch",
             ));
         }
+        let allow_reval_growth =
+            self.fx_settlement_mode != FxSettlementMode::None && !self.item_kind.is_advance();
+        let max_bu = if allow_reval_growth {
+            aifina_core::MAX_GL_MINOR
+        } else {
+            self.orig_bu_base.minor
+        };
+        let max_nu = if allow_reval_growth {
+            aifina_core::MAX_GL_MINOR
+        } else {
+            self.orig_nu_base.minor
+        };
         if self.orig_amount.minor <= 0
             || self.open_amount.minor < 0
             || self.open_amount.minor > self.orig_amount.minor
             || self.open_bu_base.minor < 0
-            || self.open_bu_base.minor > self.orig_bu_base.minor
+            || self.open_bu_base.minor > max_bu
             || self.open_nu_base.minor < 0
-            || self.open_nu_base.minor > self.orig_nu_base.minor
+            || self.open_nu_base.minor > max_nu
             || self.open_vat.minor < 0
             || self.open_vat.minor > self.orig_vat.minor
         {

@@ -3,6 +3,7 @@ pub mod balance;
 pub mod coa;
 pub mod dimensions;
 pub mod documents;
+pub mod fx;
 pub mod information;
 pub mod journal;
 pub mod periods;

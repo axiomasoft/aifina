@@ -206,5 +206,6 @@ pub(crate) fn query(
             }
             serde_json::to_value(&out).map_err(db_err)
         }
+        SettlementQuery::FxRevaluations(f) => super::fx::query_fx_revaluations(conn, ctx, f),
     }
 }

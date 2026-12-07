@@ -396,6 +396,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             cleared_advance_vat_invoice_ids: Vec::new(),
             reclass_policy: None,
             vat_sheet_kind: None,
+            fx_reval_entry_ids: Vec::new(),
         })
     }
 }
