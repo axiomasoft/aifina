@@ -73,6 +73,7 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "fin_account",
     "fin_account_version",
     "fin_coa_profile",
+    "fin_settlement_account_role",
     "fin_dimension_set",
     "fin_dimension_set_entry",
     "fin_journal_sequence",
@@ -434,6 +435,7 @@ fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
                 "doc_number_sequence" | "accum_movement_clock" | "fin_journal_sequence" => "org_id",
                 "inv_availability_slot" | "accum_generic_month_bucket" => "warehouse_id",
                 "fin_storno_ceiling" => "orig_line_id",
+                "fin_settlement_account_role" => "role_code",
                 _ => "id",
             }
             .to_owned();

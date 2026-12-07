@@ -13,11 +13,13 @@ BEGIN
     SELECT RAISE(ABORT, 'ERR_SETTLEMENT_MIN_LEGS')
     WHERE EXISTS (
         SELECT 1 FROM fin_settlement_batch b
+        LEFT JOIN fin_settlement_batch orig
+          ON orig.org_id = b.org_id AND orig.id = b.reversal_of_batch_id
         WHERE b.org_id = NEW.org_id AND b.id = NEW.batch_id
           AND (
             (SELECT COUNT(*) FROM fin_settlement_leg l WHERE l.org_id = b.org_id AND l.batch_id = b.id) <> b.expected_legs
-            OR (b.batch_kind = 'WRITE_OFF' AND b.expected_legs < 1)
-            OR (b.batch_kind <> 'WRITE_OFF' AND b.expected_legs < 2)
+            OR ((b.batch_kind = 'WRITE_OFF' OR (b.batch_kind = 'UNALLOCATION' AND orig.batch_kind = 'WRITE_OFF')) AND b.expected_legs < 1)
+            OR (NOT (b.batch_kind = 'WRITE_OFF' OR (b.batch_kind = 'UNALLOCATION' AND orig.batch_kind = 'WRITE_OFF')) AND b.expected_legs < 2)
           )
     );
 
@@ -45,8 +47,10 @@ BEGIN
     SELECT RAISE(ABORT, 'ERR_SETTLEMENT_IMBALANCE')
     WHERE EXISTS (
         SELECT 1 FROM fin_settlement_batch b
+        LEFT JOIN fin_settlement_batch orig
+          ON orig.org_id = b.org_id AND orig.id = b.reversal_of_batch_id
         WHERE b.org_id = NEW.org_id AND b.id = NEW.batch_id
-          AND b.batch_kind <> 'WRITE_OFF'
+          AND NOT (b.batch_kind = 'WRITE_OFF' OR (b.batch_kind = 'UNALLOCATION' AND orig.batch_kind = 'WRITE_OFF'))
           AND (
             NOT EXISTS (SELECT 1 FROM fin_settlement_leg l WHERE l.org_id = b.org_id AND l.batch_id = b.id AND l.leg_role = 'DEBIT_OBLIGATION')
             OR NOT EXISTS (SELECT 1 FROM fin_settlement_leg l WHERE l.org_id = b.org_id AND l.batch_id = b.id AND l.leg_role = 'CREDIT_SETTLEMENT')

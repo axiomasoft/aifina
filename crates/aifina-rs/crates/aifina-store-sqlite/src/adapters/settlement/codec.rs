@@ -37,9 +37,11 @@ pub(super) fn parse_rounding_mode(raw: &str) -> Result<RoundingMode, ProblemDeta
 pub(super) fn open_item_from_row(row: &Row<'_>) -> Result<OpenItem, ProblemDetails> {
     let currency_s: String = row.get(11).map_err(db_err)?;
     let currency = CurrencyCode::parse(&currency_s).map_err(db_err)?;
-    let money = |idx: usize| -> Result<Money, ProblemDetails> {
+    let func_ccy_s: String = row.get(30).map_err(db_err)?;
+    let func_currency = CurrencyCode::parse(&func_ccy_s).map_err(db_err)?;
+    let money = |idx: usize, ccy: CurrencyCode| -> Result<Money, ProblemDetails> {
         let m: i64 = row.get(idx).map_err(db_err)?;
-        Money::new(m, currency).map_err(db_err)
+        Money::new(m, ccy).map_err(db_err)
     };
     let opt_party: Option<String> = row.get(6).map_err(db_err)?;
     let opt_vat_entry: Option<String> = row.get(9).map_err(db_err)?;
@@ -67,19 +69,19 @@ pub(super) fn open_item_from_row(row: &Row<'_>) -> Result<OpenItem, ProblemDetai
             .map_err(db_err)?,
         currency,
         fx_settlement_mode: FxSettlementMode::parse(&row.get::<_, String>(12).map_err(db_err)?)?,
-        orig_amount: money(13)?,
-        open_amount: money(14)?,
-        orig_bu_base: money(15)?,
-        open_bu_base: money(16)?,
-        orig_nu_base: money(17)?,
-        open_nu_base: money(18)?,
+        orig_amount: money(13, currency)?,
+        open_amount: money(14, currency)?,
+        orig_bu_base: money(15, func_currency)?,
+        open_bu_base: money(16, func_currency)?,
+        orig_nu_base: money(17, func_currency)?,
+        open_nu_base: money(18, func_currency)?,
         vat_rate_code: row.get(19).map_err(db_err)?,
         vat_rate_num: row.get(20).map_err(db_err)?,
         vat_rate_den: row.get(21).map_err(db_err)?,
         vat_rounding_mode: opt_rm.as_deref().map(parse_rounding_mode).transpose()?,
         vat_subaccount_code: row.get(23).map_err(db_err)?,
-        orig_vat: money(24)?,
-        open_vat: money(25)?,
+        orig_vat: money(24, currency)?,
+        open_vat: money(25, currency)?,
         advance_vat_invoice_id: opt_adv_inv
             .map(|s| PrefixedUlid::parse(&s).map_err(db_err))
             .transpose()?,

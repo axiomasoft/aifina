@@ -1083,7 +1083,8 @@ impl CommandBus for SqliteLocalCommandBus {
                     #[derive(serde::Deserialize)]
                     #[serde(rename_all = "camelCase")]
                     struct Settled {
-                        entry_id: aifina_core::JournalEntryId,
+                        #[serde(default)]
+                        entry_id: Option<aifina_core::JournalEntryId>,
                     }
                     aggregate_id = serde_json::from_str::<Settled>(&result)
                         .map_err(|e| {
@@ -1093,7 +1094,7 @@ impl CommandBus for SqliteLocalCommandBus {
                             )
                         })?
                         .entry_id
-                        .to_string();
+                        .map_or_else(|| ctx.org_id.to_string(), |id| id.to_string());
                 } else {
                     aifina_store_sqlite::adapters::metadata::dispatch(
                         conn,

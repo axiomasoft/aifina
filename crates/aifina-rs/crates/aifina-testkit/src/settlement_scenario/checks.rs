@@ -1,4 +1,4 @@
-//! Shared payload builders and post-restart assertions for `settlement_scenario`.
+//! Shared payload builders and guard checks for `settlement_scenario`.
 
 use crate::document_scenario::Call;
 use aifina_core::{DocumentId, PartyId, PrefixedUlid};
@@ -43,14 +43,12 @@ pub(super) fn accounts_94n() -> Value {
     })
 }
 
-pub(super) fn vat_basis(side: &str, num: i64, den: i64, exempt: bool) -> Result<Value, String> {
-    let sub = if side == "AR" { "76.АВ" } else { "76.ВА" };
+pub(super) fn vat_basis(num: i64, den: i64, exempt: bool) -> Result<Value, String> {
     Ok(json!({
         "rate": {"num": num, "den": den},
         "rounding": "HALF_UP",
         "rateCode": if exempt { "EXEMPT" } else { "STD" },
         "advanceVatInvoiceId": if exempt { Value::Null } else { Value::String(id("doc")?) },
-        "vatSubaccountCode": sub,
         "taxExempt": exempt
     }))
 }
@@ -83,8 +81,7 @@ pub(super) fn invoice_call(
         "fxSettlementMode": "NONE",
         "rounding": "HALF_UP",
         "directionId": dir,
-        "articleId": art,
-        "accounts": accounts_94n()
+        "articleId": art
     });
     if let Some(a) = agency {
         body["agencyPrincipalPartyId"] = Value::String(a.to_owned());
@@ -123,8 +120,7 @@ pub(super) fn payment_call(
         "fxSettlementMode": "NONE",
         "rounding": "HALF_UP",
         "directionId": dir,
-        "articleId": art,
-        "accounts": accounts_94n()
+        "articleId": art
     });
     if let Some(b) = basis {
         body["advanceVatBasis"] = b;
@@ -200,9 +196,9 @@ pub(super) async fn run_negative_wire_and_guard_checks(
     art: &str,
     allocated_entry_id: &str,
 ) -> Result<(), String> {
-    // 1. Missing advance VAT basis must fail and leave 0 open items on a fresh contract.
+    // 1. Missing advance VAT basis must fail cleanly.
     let (p_neg, c_neg) = seed_party_contract(dispatch, "neg-vat", "BUYER").await?;
-    let missing = dispatch(payment_call(
+    if dispatch(payment_call(
         "neg-missing-vat",
         "AR",
         &p_neg,
@@ -215,8 +211,9 @@ pub(super) async fn run_negative_wire_and_guard_checks(
         None,
         None,
     ))
-    .await;
-    if missing.is_ok() {
+    .await
+    .is_ok()
+    {
         return Err("missing advance VAT basis must be rejected".to_owned());
     }
     let items_after = query(
@@ -225,12 +222,49 @@ pub(super) async fn run_negative_wire_and_guard_checks(
     )
     .await?;
     if items_after.as_array().is_some_and(|a| !a.is_empty()) {
-        return Err(format!(
-            "rollback residue after missing VAT basis: {items_after}"
-        ));
+        return Err(format!("residue after missing VAT basis: {items_after}"));
     }
 
-    // 2. Bad wire Money JSON (numeric minor, float minor, missing currency, overflow).
+    // 2. Caller-injected `accounts` map and spoofed `vatSubaccountCode` must be rejected!
+    let mut injected = invoice_call(
+        "neg-injected-accounts",
+        "AR",
+        party,
+        contract,
+        dir,
+        art,
+        "2026-03-05",
+        "2026-03-05",
+        10_000,
+        None,
+        None,
+    );
+    injected.body["accounts"] = accounts_94n();
+    if dispatch(injected).await.is_ok() {
+        return Err("caller-supplied accounts map on invoice must be rejected".to_owned());
+    }
+    let mut spoofed_basis = vat_basis(22, 122, false)?;
+    spoofed_basis["vatSubaccountCode"] = Value::String("51".to_owned());
+    if dispatch(payment_call(
+        "neg-spoofed-vat-sub",
+        "AR",
+        &p_neg,
+        &c_neg,
+        dir,
+        art,
+        "2026-03-01",
+        "2026-03-01",
+        10_000,
+        Some(spoofed_basis),
+        None,
+    ))
+    .await
+    .is_ok()
+    {
+        return Err("spoofed vatSubaccountCode must be rejected".to_owned());
+    }
+
+    // 3. Bad wire Money JSON (numeric minor, float minor, missing currency, overflow).
     let bad_moneys = [
         json!({"minor": 10000, "currency": "RUB"}),
         json!({"minor": "100.50", "currency": "RUB"}),
@@ -257,7 +291,7 @@ pub(super) async fn run_negative_wire_and_guard_checks(
         }
     }
 
-    // 3. Cross-currency without FX (USD payment targeting RUB contract invoice).
+    // 4. Cross-currency without FX (USD payment targeting RUB contract invoice).
     let mut usd_call = payment_call(
         "neg-usd-on-rub",
         "AR",
@@ -268,7 +302,7 @@ pub(super) async fn run_negative_wire_and_guard_checks(
         "2026-03-06",
         "2026-03-06",
         10_000,
-        Some(vat_basis("AR", 0, 1, true)?),
+        Some(vat_basis(0, 1, true)?),
         None,
     );
     usd_call.body["amount"] = json!({"minor": "10000", "currency": "USD"});
@@ -277,14 +311,15 @@ pub(super) async fn run_negative_wire_and_guard_checks(
         return Err("cross-currency / unknown targetInvoiceId payment must be rejected".to_owned());
     }
 
-    // 4. Storno of an entry with active settlement allocation must fail (ERR_STORNO_REQUIRES_UNALLOCATION).
-    let storno = dispatch(Call::new(
+    // 5. Storno of an entry with active settlement allocation must fail (ERR_STORNO_REQUIRES_UNALLOCATION).
+    if dispatch(Call::new(
         "ledger.red_storno",
         "neg-storno-allocated",
         json!({"entryId": allocated_entry_id, "occurredOn": "2026-03-08", "reason": "blocked"}),
     ))
-    .await;
-    if storno.is_ok() {
+    .await
+    .is_ok()
+    {
         return Err(
             "storno of allocated entry must fail with ERR_STORNO_REQUIRES_UNALLOCATION".to_owned(),
         );

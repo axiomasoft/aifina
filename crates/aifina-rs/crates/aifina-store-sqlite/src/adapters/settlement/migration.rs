@@ -226,8 +226,17 @@ fn ensure_fin_journal_line_open_item_fk(conn: &Connection) -> Result<(), SqliteO
     );
     let col_list = table_columns(conn, "fin_journal_line")?.join(", ");
     let preserved_ddls = table_indexes_and_triggers(conn, "fin_journal_line")?;
+    let dependents = referencing_objects_for_table(conn, "fin_journal_line")?;
 
     conn.execute_batch(&rebuilt_ddl).map_err(backend)?;
+    for (kind, name, _) in dependents.iter().rev() {
+        let kw = if kind == "view" { "VIEW" } else { "TRIGGER" };
+        conn.execute_batch(&format!(
+            "DROP {kw} IF EXISTS \"{}\";",
+            name.replace('"', "\"\"")
+        ))
+        .map_err(backend)?;
+    }
     conn.execute_batch(&format!(
         "INSERT INTO fin_journal_line__settlement_rebuild ({col_list}) SELECT {col_list} FROM fin_journal_line;
          DROP TABLE fin_journal_line;
@@ -236,6 +245,10 @@ fn ensure_fin_journal_line_open_item_fk(conn: &Connection) -> Result<(), SqliteO
     .map_err(backend)?;
     for ddl in preserved_ddls {
         conn.execute_batch(&format!("{ddl};")).map_err(backend)?;
+    }
+    for (_, _, obj_sql) in dependents {
+        conn.execute_batch(&format!("{obj_sql};"))
+            .map_err(backend)?;
     }
 
     if let Some(ddl) = corr_ddl {
@@ -281,6 +294,31 @@ fn table_indexes_and_triggers(
         .map_err(backend)?;
     let rows = stmt
         .query_map([table], |r| r.get::<_, String>(0))
+        .map_err(backend)?;
+    rows.map(|r| r.map_err(backend)).collect()
+}
+
+fn referencing_objects_for_table(
+    conn: &Connection,
+    table: &str,
+) -> Result<Vec<(String, String, String)>, SqliteOpenError> {
+    let pattern = format!("%{table}%");
+    let mut stmt = conn
+        .prepare(
+            "SELECT type, name, sql FROM sqlite_master
+             WHERE type IN ('trigger', 'view') AND tbl_name <> ?1 AND sql IS NOT NULL
+               AND (sql LIKE ?2 OR tbl_name IN (SELECT name FROM sqlite_master WHERE type = 'view' AND sql LIKE ?2))
+             ORDER BY CASE WHEN type = 'view' THEN 0 ELSE 1 END, name ASC;",
+        )
+        .map_err(backend)?;
+    let rows = stmt
+        .query_map(rusqlite::params![table, pattern], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
         .map_err(backend)?;
     rows.map(|r| r.map_err(backend)).collect()
 }

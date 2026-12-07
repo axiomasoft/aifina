@@ -17,6 +17,8 @@ DECLARE
     v_cr_amt          NUMERIC;
     v_dr_bu           NUMERIC;
     v_cr_bu           NUMERIC;
+    v_orig_kind       TEXT;
+    v_single_leg_ok   BOOLEAN;
 BEGIN
     SELECT
         COUNT(*),
@@ -34,9 +36,18 @@ BEGIN
       ON oi.org_id = l.org_id AND oi.id = l.open_item_id
     WHERE l.org_id = NEW.org_id AND l.batch_id = NEW.id;
 
+    IF NEW.batch_kind = 'UNALLOCATION' THEN
+        SELECT orig.batch_kind INTO v_orig_kind
+        FROM public.fin_settlement_batch orig
+        WHERE orig.org_id = NEW.org_id AND orig.id = NEW.reversal_of_batch_id;
+    END IF;
+
+    v_single_leg_ok := NEW.batch_kind = 'WRITE_OFF'
+        OR (NEW.batch_kind = 'UNALLOCATION' AND v_orig_kind = 'WRITE_OFF');
+
     IF v_leg_count <> NEW.expected_legs
-       OR (NEW.batch_kind = 'WRITE_OFF' AND v_leg_count < 1)
-       OR (NEW.batch_kind <> 'WRITE_OFF' AND v_leg_count < 2) THEN
+       OR (v_single_leg_ok AND v_leg_count < 1)
+       OR (NOT v_single_leg_ok AND v_leg_count < 2) THEN
         RAISE EXCEPTION 'ERR_SETTLEMENT_MIN_LEGS: batch % (%) has %/% legs', NEW.id, NEW.batch_kind, v_leg_count, NEW.expected_legs
             USING ERRCODE = '23514';
     END IF;
@@ -51,7 +62,7 @@ BEGIN
             USING ERRCODE = '23514';
     END IF;
 
-    IF NEW.batch_kind <> 'WRITE_OFF' THEN
+    IF NOT v_single_leg_ok THEN
         IF v_dr_cnt = 0 OR v_cr_cnt = 0 THEN
             RAISE EXCEPTION 'ERR_SETTLEMENT_IMBALANCE: batch % requires both DEBIT_OBLIGATION and CREDIT_SETTLEMENT legs', NEW.id
                 USING ERRCODE = '23514';

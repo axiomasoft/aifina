@@ -13,7 +13,124 @@ use crate::domain::settlement::{
     SettlementBatch, SettlementBatchKind, SettlementLeg, SettlementSide, TelescopicVatAllocator,
     VatSheetKind, invalid_settlement,
 };
-use crate::ports::settlement::{AdvanceVatCoordinatorPort, SettlementRepository};
+use crate::ports::settlement::{
+    AdvanceVatCoordinatorPort, BatchVatClearingRecipient, SettlementRepository,
+};
+
+pub(super) fn split_measure(
+    direct: Money,
+    total: Money,
+    measure: Money,
+    func_ccy: aifina_core::CurrencyCode,
+    rounding: RoundingMode,
+) -> Result<(Money, Money), ProblemDetails> {
+    let part = if direct.minor > 0 {
+        TelescopicVatAllocator::allocate_measure_slice(direct, total, measure, rounding)?
+    } else {
+        zero_money(func_ccy)?
+    };
+    let rem = measure
+        .checked_sub(part)
+        .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
+    Ok((part, rem))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_payment_open_item(
+    org_id: aifina_core::OrgId,
+    cmd: &crate::application::settlement_commands::PostSettlementPaymentCommand,
+    id: PrefixedUlid,
+    item_kind: OpenItemKind,
+    source_entry_id: aifina_core::JournalEntryId,
+    vat_entry_id: Option<aifina_core::JournalEntryId>,
+    amount: Money,
+    bu_base: Money,
+    nu_base: Money,
+    vat: Money,
+    now_ms: i64,
+) -> OpenItem {
+    OpenItem {
+        id,
+        org_id,
+        book_code: BookScope::Rsbu,
+        item_kind,
+        party_id: cmd.party_id.clone(),
+        contract_id: cmd.contract_id.clone(),
+        agency_principal_party_id: cmd.agency_principal_party_id.clone(),
+        source_document_id: cmd.document_id.clone(),
+        source_entry_id,
+        vat_entry_id,
+        economic_date: cmd.economic_date,
+        currency: cmd.amount.currency,
+        fx_settlement_mode: cmd.fx_settlement_mode,
+        orig_amount: amount,
+        open_amount: amount,
+        orig_bu_base: bu_base,
+        open_bu_base: bu_base,
+        orig_nu_base: nu_base,
+        open_nu_base: nu_base,
+        vat_rate_code: None,
+        vat_rate_num: None,
+        vat_rate_den: None,
+        vat_rounding_mode: None,
+        vat_subaccount_code: None,
+        orig_vat: vat,
+        open_vat: vat,
+        advance_vat_invoice_id: None,
+        status: crate::domain::settlement::OpenItemStatus::Open,
+        created_at_ms: now_ms,
+        updated_at_ms: now_ms,
+    }
+}
+
+fn allocate_batch_measure(
+    planned: &[(&OpenItem, Money)],
+    open_amount: Money,
+    open_measure: Money,
+    rounding: RoundingMode,
+) -> Result<Vec<Money>, ProblemDetails> {
+    if planned.len() == 1 {
+        return Ok(vec![TelescopicVatAllocator::allocate_measure_slice(
+            planned[0].1,
+            open_amount,
+            open_measure,
+            rounding,
+        )?]);
+    }
+    let total_settle_minor: i64 = planned.iter().map(|(_, m)| m.minor).sum();
+    let total_measure = if total_settle_minor == open_amount.minor {
+        open_measure
+    } else {
+        let mut rem_amt = open_amount;
+        let mut rem_m = open_measure;
+        for (_, take) in planned {
+            let s =
+                TelescopicVatAllocator::allocate_measure_slice(*take, rem_amt, rem_m, rounding)?;
+            rem_amt = rem_amt
+                .checked_sub(*take)
+                .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
+            rem_m = rem_m
+                .checked_sub(s)
+                .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
+        }
+        open_measure
+            .checked_sub(rem_m)
+            .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?
+    };
+    let weights: Vec<(&str, i128)> = planned
+        .iter()
+        .map(|(obl, m)| (obl.id.as_str(), i128::from(m.minor)))
+        .collect();
+    let shares = TelescopicVatAllocator::allocate_batch_shares(total_measure, &weights)?;
+    planned
+        .iter()
+        .map(|(obl, _)| {
+            shares.get(obl.id.as_str()).copied().ok_or_else(|| {
+                invalid_settlement("aifina.ledger.batch_allocation_error", "missing base share")
+            })
+        })
+        .collect()
+}
 
 impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocationEngine<'_, R, V> {
     #[allow(clippy::too_many_arguments)]
@@ -31,6 +148,51 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
         batch_ids: &mut Vec<PrefixedUlid>,
         cleared_vat_ids: &mut Vec<PrefixedUlid>,
     ) -> Result<(), ProblemDetails> {
+        let mut rem = adv_item.open_amount.minor;
+        let mut planned: Vec<(&OpenItem, Money)> = Vec::new();
+        for &obl in later_obligations {
+            if rem == 0 {
+                break;
+            }
+            let take = rem.min(obl.open_amount.minor);
+            if take <= 0 {
+                continue;
+            }
+            let settle_m = Money::new(take, adv_item.currency)
+                .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
+            planned.push((obl, settle_m));
+            rem -= take;
+        }
+        if planned.is_empty() {
+            return Ok(());
+        }
+
+        let adv_bu_slices = allocate_batch_measure(
+            &planned,
+            adv_item.open_amount,
+            adv_item.open_bu_base,
+            rounding,
+        )?;
+        let adv_nu_slices = allocate_batch_measure(
+            &planned,
+            adv_item.open_amount,
+            adv_item.open_nu_base,
+            rounding,
+        )?;
+        let vat_recipients: Vec<BatchVatClearingRecipient<'_>> = planned
+            .iter()
+            .map(|(obl, settle_m)| BatchVatClearingRecipient {
+                recipient_id: obl.id.as_str(),
+                settle_amount: *settle_m,
+                occurred_on: obl.economic_date,
+                vat_period: PinnedAdvanceVatCoordinator::vat_period_for_date(obl.economic_date),
+                vat_sheet_kind: VatSheetKind::Main,
+            })
+            .collect();
+        let vat_plans =
+            self.vat
+                .on_advance_cleared_batch(adv_item, &vat_recipients, rounding, accounts)?;
+
         let (c_s_dr, c_s_cr, c_m_dr, c_m_cr) = match side {
             SettlementSide::Ar => (
                 accounts.statutory_ar_advance_code.as_str(),
@@ -48,25 +210,11 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
         let zero_vat = zero_money(adv_item.currency)?;
         let neg = crate::domain::settlement::neg_money;
 
-        for obl in later_obligations {
-            if adv_item.open_amount.minor == 0 {
-                break;
-            }
-            let take = adv_item.open_amount.minor.min(obl.open_amount.minor);
-            let settle_m = Money::new(take, adv_item.currency)
-                .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
-            let adv_bu = TelescopicVatAllocator::allocate_measure_slice(
-                settle_m,
-                adv_item.open_amount,
-                adv_item.open_bu_base,
-                rounding,
-            )?;
-            let adv_nu = TelescopicVatAllocator::allocate_measure_slice(
-                settle_m,
-                adv_item.open_amount,
-                adv_item.open_nu_base,
-                rounding,
-            )?;
+        for (((obl, settle_m), (adv_bu, adv_nu)), vplan) in planned
+            .into_iter()
+            .zip(adv_bu_slices.into_iter().zip(adv_nu_slices))
+            .zip(vat_plans)
+        {
             let obl_bu = TelescopicVatAllocator::allocate_measure_slice(
                 settle_m,
                 obl.open_amount,
@@ -93,16 +241,6 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             let sealed_clr =
                 PostingPipeline::commit_settlement_clearing(self.repo, clr_group, now_ms).await?;
             let clr_id = rsbu_entry_id(&sealed_clr)?;
-            let vp = PinnedAdvanceVatCoordinator::vat_period_for_date(obl.economic_date);
-            let vplan = self.vat.on_advance_cleared(
-                adv_item,
-                settle_m,
-                obl.economic_date,
-                vp,
-                VatSheetKind::Main,
-                rounding,
-                accounts,
-            )?;
             cleared_vat_ids.extend(vplan.cleared_advance_vat_invoice_ids);
             let vat_eid = if let Some(delta) = &vplan.gl_delta {
                 let vg = build_advance_vat_group(self.repo, &clr_ctx, delta, None).await?;

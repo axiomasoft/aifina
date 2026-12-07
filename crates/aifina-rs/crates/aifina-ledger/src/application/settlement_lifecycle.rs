@@ -1,8 +1,8 @@
-//! Settlement lifecycle operations: `unallocate_batch`, `write_off_item`, and `tripartite_netting`.
+//! Settlement lifecycle operations: `unallocate_batch` and `write_off_item`.
 
 use std::collections::BTreeMap;
 
-use aifina_core::{PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails};
 
 use crate::application::posting_pipeline::PostingPipeline;
 use crate::application::red_storno_service::{RedStornoService, ReverseCommand};
@@ -11,9 +11,13 @@ use crate::application::settlement_commands::{
     SettlementReceipt, UnallocateBatchCommand, WriteOffOpenItemCommand,
 };
 use crate::application::settlement_gl::{GlContext, build_two_leg_group, rsbu_entry_id};
+use crate::application::settlement_unalloc_gl::{
+    build_retro_reclass_unalloc_group, build_vat_storno_restoration_group,
+};
 use crate::domain::settlement::{
     AllocationMode, ContractAdvisoryLock, ContractLockKey, OpenItemKind, OpenItemStatus,
-    SettlementBatch, SettlementBatchKind, SettlementLeg, conflict_settlement, invalid_settlement,
+    PinnedAdvanceVatCoordinator, SettlementBatch, SettlementBatchKind, SettlementLeg,
+    TaxPeriodLockState, VatSheetKind, conflict_settlement, invalid_settlement,
 };
 use crate::ports::settlement::{AdvanceVatCoordinatorPort, SettlementRepository};
 
@@ -44,7 +48,19 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             .lock_contracts(&ContractAdvisoryLock::ordered_keys(&lock_keys))
             .await?;
 
-        let orig = self.repo.load_batch(&cmd.batch_id).await?.ok_or_else(|| {
+        self.unallocate_batch_locked(&cmd.batch_id, cmd.occurred_on, cmd.reason, now_ms)
+            .await
+    }
+
+    /// Executes `UNALLOCATION` assuming all touched contracts are already advisory-locked.
+    pub(super) async fn unallocate_batch_locked(
+        &mut self,
+        batch_id: &PrefixedUlid,
+        occurred_on: BusinessDate,
+        reason: String,
+        now_ms: i64,
+    ) -> Result<SettlementReceipt, ProblemDetails> {
+        let orig = self.repo.load_batch(batch_id).await?.ok_or_else(|| {
             invalid_settlement(
                 "aifina.ledger.batch_not_found",
                 "settlement batch not found",
@@ -63,8 +79,8 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                     self.repo,
                     ReverseCommand {
                         entry_id: orig.batch.clearing_entry_id.clone(),
-                        occurred_on: cmd.occurred_on,
-                        reason: cmd.reason.clone(),
+                        occurred_on,
+                        reason: reason.clone(),
                         mode: Some(crate::domain::journal::storno::StornoMode::RedNegative),
                         partial: None,
                     },
@@ -76,8 +92,8 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                         self.repo,
                         ReverseCommand {
                             entry_id: vid.clone(),
-                            occurred_on: cmd.occurred_on,
-                            reason: cmd.reason.clone(),
+                            occurred_on,
+                            reason,
                             mode: Some(crate::domain::journal::storno::StornoMode::RedNegative),
                             partial: None,
                         },
@@ -90,12 +106,62 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                 };
                 (rsbu_entry_id(&clr_rev)?, clr_rev.id, vat_rev)
             }
-            _ => {
+            AllocationMode::RetroReclass => {
+                let orig_rc = self
+                    .repo
+                    .original_group(&orig.batch.clearing_entry_id)
+                    .await?;
+                let (rc_inv_group, rc_line_revs) =
+                    build_retro_reclass_unalloc_group(self.repo, &orig_rc, occurred_on, now_ms)
+                        .await?;
+                let sealed_rc = PostingPipeline::commit_settlement_reclass(
+                    self.repo,
+                    rc_inv_group,
+                    rc_line_revs,
+                    now_ms,
+                )
+                .await?;
+                let vat_rev = if let Some(vid) = &orig.batch.vat_deduction_entry_id {
+                    let orig_vat = self.repo.original_group(vid).await?;
+                    let vat_period = PinnedAdvanceVatCoordinator::vat_period_for_date(occurred_on);
+                    let vat_lock = self.repo.load_tax_period_lock("VAT", &vat_period).await?;
+                    let sheet = if vat_lock == TaxPeriodLockState::FiledLocked {
+                        VatSheetKind::AdditionalSheet
+                    } else {
+                        VatSheetKind::Main
+                    };
+                    let restore_group = build_vat_storno_restoration_group(
+                        self.repo,
+                        &orig_vat,
+                        occurred_on,
+                        sheet,
+                        now_ms,
+                    )
+                    .await?;
+                    let sealed_v = PostingPipeline::commit_settlement_clearing(
+                        self.repo,
+                        restore_group,
+                        now_ms,
+                    )
+                    .await?;
+                    Some(rsbu_entry_id(&sealed_v)?)
+                } else {
+                    None
+                };
+                (rsbu_entry_id(&sealed_rc)?, sealed_rc.id, vat_rev)
+            }
+            AllocationMode::DirectOnPay => {
                 let gid = self
                     .repo
                     .group_id_for_entry(&orig.batch.clearing_entry_id)
                     .await?;
                 (orig.batch.clearing_entry_id.clone(), gid, None)
+            }
+            AllocationMode::UnallocationStorno => {
+                return Err(conflict_settlement(
+                    "aifina.ledger.batch_already_unallocated",
+                    "ERR_BATCH_ALREADY_UNALLOCATED: unallocation batch cannot be reversed",
+                ));
             }
         };
 
@@ -168,6 +234,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             })?;
         self.lock_single_contract(&pre.party_id, &pre.contract_id)
             .await?;
+        let accounts = self.require_account_map().await?;
         let item = self
             .repo
             .load_open_item(&cmd.open_item_id)
@@ -184,28 +251,28 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
 
         let (s_dr, s_cr, m_dr, m_cr) = match item.item_kind {
             OpenItemKind::ArInvoice | OpenItemKind::ArOverpayment => (
-                cmd.accounts.statutory_expense_code.as_str(),
-                cmd.accounts.statutory_ar_code.as_str(),
-                cmd.accounts.mgmt_expense_code.as_str(),
-                cmd.accounts.mgmt_ar_code.as_str(),
+                accounts.statutory_expense_code.as_str(),
+                accounts.statutory_ar_code.as_str(),
+                accounts.mgmt_expense_code.as_str(),
+                accounts.mgmt_ar_code.as_str(),
             ),
             OpenItemKind::ArAdvance | OpenItemKind::ArCreditMemo => (
-                cmd.accounts.statutory_ar_advance_code.as_str(),
-                cmd.accounts.statutory_revenue_code.as_str(),
-                cmd.accounts.mgmt_adv_in_code.as_str(),
-                cmd.accounts.mgmt_revenue_code.as_str(),
+                accounts.statutory_ar_advance_code.as_str(),
+                accounts.statutory_revenue_code.as_str(),
+                accounts.mgmt_adv_in_code.as_str(),
+                accounts.mgmt_revenue_code.as_str(),
             ),
             OpenItemKind::ApBill | OpenItemKind::ApOverpayment => (
-                cmd.accounts.statutory_ap_code.as_str(),
-                cmd.accounts.statutory_revenue_code.as_str(),
-                cmd.accounts.mgmt_ap_code.as_str(),
-                cmd.accounts.mgmt_revenue_code.as_str(),
+                accounts.statutory_ap_code.as_str(),
+                accounts.statutory_revenue_code.as_str(),
+                accounts.mgmt_ap_code.as_str(),
+                accounts.mgmt_revenue_code.as_str(),
             ),
             OpenItemKind::ApAdvance | OpenItemKind::ApDebitMemo => (
-                cmd.accounts.statutory_expense_code.as_str(),
-                cmd.accounts.statutory_ap_advance_code.as_str(),
-                cmd.accounts.mgmt_expense_code.as_str(),
-                cmd.accounts.mgmt_adv_out_code.as_str(),
+                accounts.statutory_expense_code.as_str(),
+                accounts.statutory_ap_advance_code.as_str(),
+                accounts.mgmt_expense_code.as_str(),
+                accounts.mgmt_adv_out_code.as_str(),
             ),
         };
         let empty_dims = BTreeMap::new();

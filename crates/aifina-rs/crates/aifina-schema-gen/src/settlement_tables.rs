@@ -16,12 +16,30 @@ const fn opt(n: &'static str, t: T) -> C {
     C::nullable(n, t)
 }
 
-/// Returns `fin_open_item`, `fin_settlement_batch`, and `fin_settlement_leg` in FK order.
+/// Returns `fin_settlement_account_role`, `fin_open_item`, `fin_settlement_batch`, and `fin_settlement_leg` in FK order.
 #[must_use]
 pub fn new_tables() -> Vec<TableSpec> {
     let worm = Policy::AppendOnlyWorm;
     let mutable = Policy::MutableTenant {
         allow_delete: false,
+    };
+
+    let account_role = TableSpec {
+        schema: "public",
+        name: "fin_settlement_account_role",
+        columns: vec![
+            col("org_id", Id),
+            col("role_code", Text).with_check(
+                "role_code IN ('STATUTORY_CASH', 'STATUTORY_AR', 'STATUTORY_AR_ADVANCE', 'STATUTORY_AP', 'STATUTORY_AP_ADVANCE', 'STATUTORY_VAT_PAYABLE', 'STATUTORY_AR_ADVANCE_VAT', 'STATUTORY_AP_ADVANCE_VAT', 'STATUTORY_REVENUE', 'STATUTORY_EXPENSE', 'MGMT_CASH', 'MGMT_AR', 'MGMT_ADV_IN', 'MGMT_AP', 'MGMT_ADV_OUT', 'MGMT_VAT_PAY', 'MGMT_VAT_REC', 'MGMT_REVENUE', 'MGMT_EXPENSE')",
+            ),
+            col("book_scope", Text).with_check("book_scope IN ('RSBU', 'MGMT')"),
+            col("account_code", Text).with_check("length(trim(account_code)) > 0"),
+            col("updated_at", Int),
+        ],
+        primary_key: vec!["org_id", "role_code"],
+        mutability: mutable,
+        rls: RlsConfig::tenant(),
+        indexes: vec![],
     };
 
     let open_item = TableSpec {
@@ -175,17 +193,25 @@ pub fn new_tables() -> Vec<TableSpec> {
         ],
     };
 
-    vec![open_item, batch, leg]
+    vec![account_role, open_item, batch, leg]
 }
 
-/// Inserts settlement tables in strict FK topological order (`fin_open_item` before `fin_journal_line`,
-/// `fin_settlement_batch` and `fin_settlement_leg` after `fin_journal_line`).
+/// Inserts settlement tables in strict FK topological order (`fin_settlement_account_role` and
+/// `fin_open_item` before `fin_journal_line`, `fin_settlement_batch` and `fin_settlement_leg` after).
 pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
     let mut all = new_tables();
     let leg = all.pop();
     let batch = all.pop();
     let open_item = all.pop();
+    let account_role = all.pop();
 
+    if let Some(ar) = account_role {
+        let pos = specs
+            .iter()
+            .position(|t| t.name == "fin_journal_line")
+            .unwrap_or(specs.len());
+        specs.insert(pos, ar);
+    }
     if let Some(oi) = open_item {
         let pos = specs
             .iter()
@@ -205,6 +231,9 @@ pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
 /// Composite tenant-scoped foreign keys shared across PG 19 and SQLite STRICT (`ON DELETE RESTRICT`).
 pub(crate) fn foreign_keys(table: &str) -> &'static str {
     match table {
+        "fin_settlement_account_role" => {
+            ",\n    FOREIGN KEY (org_id, book_scope, account_code) REFERENCES fin_account (org_id, book_scope, code) ON DELETE RESTRICT"
+        }
         "fin_open_item" => concat!(
             ",\n    FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT",
             ",\n    FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id) ON DELETE RESTRICT",
@@ -250,7 +279,7 @@ pub(crate) fn table_checks(table: &str) -> &'static str {
             ",\n    CHECK ((batch_kind = 'UNALLOCATION') = (reversal_of_batch_id IS NOT NULL))",
             ",\n    CHECK ((batch_kind = 'UNALLOCATION') = (allocation_mode = 'unallocation_storno'))",
             ",\n    CHECK (reversal_of_batch_id IS NULL OR reversal_of_batch_id <> id)",
-            ",\n    CHECK ((batch_kind = 'WRITE_OFF' AND expected_legs >= 1) OR (batch_kind <> 'WRITE_OFF' AND expected_legs >= 2))",
+            ",\n    CHECK ((batch_kind IN ('WRITE_OFF', 'UNALLOCATION') AND expected_legs >= 1) OR (batch_kind NOT IN ('WRITE_OFF', 'UNALLOCATION') AND expected_legs >= 2))",
             ",\n    CHECK ((batch_kind = 'WRITE_OFF') = (write_off_reason IS NOT NULL AND length(trim(write_off_reason)) > 0))"
         ),
         "fin_settlement_leg" => {
@@ -289,6 +318,9 @@ pub const SQLITE_GUARDS: &str = concat!(
 pub fn is_settlement_table(name: &str) -> bool {
     matches!(
         name,
-        "fin_open_item" | "fin_settlement_batch" | "fin_settlement_leg"
+        "fin_settlement_account_role"
+            | "fin_open_item"
+            | "fin_settlement_batch"
+            | "fin_settlement_leg"
     )
 }

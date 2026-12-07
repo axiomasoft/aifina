@@ -179,11 +179,149 @@ impl JournalRepository for MemSettlementRepo {
             .ok_or_else(|| ProblemDetails::from_code("aifina.ledger.not_found", "missing group"))
     }
     async fn seal_group(&mut self, group: &SealedGroup) -> Result<(), ProblemDetails> {
-        for ident in &group.identities {
+        let mut pending_ceiling = Vec::new();
+        for (entry, ident) in group.posting.entries.iter().zip(&group.identities) {
+            if let Some(rev) = &ident.reversal {
+                let orig_gid =
+                    self.entry_to_group
+                        .get(&rev.entry_id)
+                        .cloned()
+                        .ok_or_else(|| {
+                            ProblemDetails::from_code(
+                                "aifina.ledger.not_found",
+                                "missing reversal target",
+                            )
+                        })?;
+                let orig_group = &self.groups[&orig_gid];
+                let orig_ident = orig_group
+                    .identities
+                    .iter()
+                    .find(|i| i.id == rev.entry_id)
+                    .expect("orig ident");
+                for (idx, line) in entry.lines.iter().enumerate() {
+                    let orig_line_no = usize::from(rev.line_numbers[idx]) - 1;
+                    let orig_line_id = orig_ident.line_ids[orig_line_no].clone();
+                    pending_ceiling.push((
+                        orig_line_id,
+                        line.leg.amount.minor.abs(),
+                        line.leg.base_amount.minor.abs(),
+                    ));
+                }
+            } else {
+                for (idx, line) in entry.lines.iter().enumerate() {
+                    if let Some(Some(lrev)) = ident.line_reversals.get(idx) {
+                        pending_ceiling.push((
+                            lrev.original_line_id.clone(),
+                            line.leg.amount.minor.abs(),
+                            line.leg.base_amount.minor.abs(),
+                        ));
+                    }
+                }
+            }
+        }
+        let mut temp_ceil = self.storno_ceiling.clone();
+        for (orig_id, da, db) in &pending_ceiling {
+            let &(orig_a, orig_b) = self.line_originals.get(orig_id).ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.ledger.storno_analytic_mismatch",
+                    "cannot storno non-positive or unknown line",
+                )
+            })?;
+            let cell = temp_ceil.entry(orig_id.clone()).or_insert((0, 0));
+            cell.0 += da;
+            cell.1 += db;
+            if cell.0 > orig_a || cell.1 > orig_b {
+                return Err(ProblemDetails::from_code(
+                    "aifina.ledger.storno_overflow",
+                    "I3_STORNO_OVERFLOW",
+                )
+                .with_status(409));
+            }
+        }
+        self.storno_ceiling = temp_ceil;
+        for (entry, ident) in group.posting.entries.iter().zip(&group.identities) {
             self.entry_to_group
                 .insert(ident.id.clone(), group.id.clone());
+            for (idx, line) in entry.lines.iter().enumerate() {
+                let is_rev = ident.reversal.is_some()
+                    || ident
+                        .line_reversals
+                        .get(idx)
+                        .and_then(Option::as_ref)
+                        .is_some();
+                if !is_rev {
+                    self.line_originals.insert(
+                        ident.line_ids[idx].clone(),
+                        (line.leg.amount.minor, line.leg.base_amount.minor),
+                    );
+                }
+            }
         }
         self.groups.insert(group.id.clone(), group.clone());
         Ok(())
+    }
+}
+
+impl MemSettlementRepo {
+    pub(crate) fn account_turnover_and_saldo(
+        &self,
+        book: BookScope,
+        code: &str,
+        ccy: aifina_core::CurrencyCode,
+    ) -> (i64, i64, i64) {
+        self.account_turnover_filtered(book, code, ccy, None, None)
+    }
+
+    pub(crate) fn account_turnover_for_contract(
+        &self,
+        book: BookScope,
+        code: &str,
+        ccy: aifina_core::CurrencyCode,
+        party: &aifina_core::PartyId,
+        contract: &PrefixedUlid,
+    ) -> (i64, i64, i64) {
+        self.account_turnover_filtered(book, code, ccy, Some(party), Some(contract))
+    }
+
+    fn account_turnover_filtered(
+        &self,
+        book: BookScope,
+        code: &str,
+        ccy: aifina_core::CurrencyCode,
+        party: Option<&aifina_core::PartyId>,
+        contract: Option<&PrefixedUlid>,
+    ) -> (i64, i64, i64) {
+        let Some(ver) = self.accounts_by_code.get(&(book, code.to_owned())) else {
+            return (0, 0, 0);
+        };
+        let mut dr = 0_i64;
+        let mut cr = 0_i64;
+        for group in self.groups.values() {
+            for entry in &group.posting.entries {
+                if entry.book_code != book {
+                    continue;
+                }
+                for line in &entry.lines {
+                    if line.leg.account_version_id != ver.id || line.leg.amount.currency != ccy {
+                        continue;
+                    }
+                    if let Some(p) = party
+                        && line.leg.hot_slots.party_id.as_ref() != Some(p)
+                    {
+                        continue;
+                    }
+                    if let Some(c) = contract
+                        && line.leg.hot_slots.contract_id.as_ref() != Some(c)
+                    {
+                        continue;
+                    }
+                    match line.leg.side {
+                        aifina_ledger::domain::coa::LegSide::Debit => dr += line.leg.amount.minor,
+                        aifina_ledger::domain::coa::LegSide::Credit => cr += line.leg.amount.minor,
+                    }
+                }
+            }
+        }
+        (dr, cr, dr - cr)
     }
 }

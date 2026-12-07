@@ -149,7 +149,7 @@ async fn settlement_pg19_restart_rls_upgrade_http_and_concurrent_race() -> Resul
     .await
     .map_err(|e| e.to_string())?;
 
-    // 1. Apply DP DDL (including P3.4 settlement guards + paired FORCE RLS) and verify P3.3 upgrade idempotency.
+    // 1. Apply DP DDL (including P3.4 settlement guards + paired FORCE RLS) and verify TRUE P3.3 upgrade.
     database::apply_dp_ddl(&admin).await?;
     for context in [&c, &other] {
         database::seed_pg_org_and_accounts(
@@ -162,7 +162,14 @@ async fn settlement_pg19_restart_rls_upgrade_http_and_concurrent_race() -> Resul
         )
         .await?;
     }
-    direct_rls_and_upgrade::verify_p33_upgrade_preserves_legacy_seal(&admin, &c).await?;
+    direct_rls_and_upgrade::verify_p33_upgrade_preserves_legacy_seal(pg, &admin).await?;
+    sqlx::raw_sql(
+        "ALTER ROLE aifina_runtime PASSWORD 'metadata_runtime';
+         ALTER ROLE aifina_runtime SET lock_timeout = '15s';",
+    )
+    .execute(&admin)
+    .await
+    .map_err(|e| e.to_string())?;
 
     // 2. Shared settlement_scenario Part 1 BEFORE pool restart.
     let (pool, bus, reads) = open(pg, &[&c, &other]).await?;

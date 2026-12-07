@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use aifina_core::{Money, PartyId, PrefixedUlid, ProblemDetails};
+use aifina_core::{PartyId, PrefixedUlid, ProblemDetails};
 
 use crate::application::intern_dimension_set::{Blake3DimensionSetService, DimensionSetConfig};
 use crate::application::posting_pipeline::PostingPipeline;
@@ -10,15 +10,14 @@ use crate::application::settlement_commands::{
     PostSettlementInvoiceCommand, SettlementConfig, SettlementReceipt,
 };
 use crate::application::settlement_gl::{
-    GlContext, build_advance_vat_group, build_two_leg_group, rsbu_entry_id, zero_money,
+    GlContext, build_two_leg_group, rsbu_entry_id, zero_money,
 };
 use crate::domain::coa::BookScope;
 use crate::domain::dimensions::ExtraDimTypeCode;
 use crate::domain::settlement::{
-    AllocationMode, ContractAdvisoryLock, ContractLockKey, OpenItem, OpenItemKind, OpenItemStatus,
-    PinnedAdvanceVatCoordinator, SettlementBatch, SettlementBatchKind, SettlementLeg,
-    SettlementMatcher, SettlementScopeKey, SettlementSide, TelescopicVatAllocator, VatSheetKind,
-    invalid_settlement, verify_inv_settle_zero,
+    ContractAdvisoryLock, ContractLockKey, OpenItem, OpenItemKind, OpenItemStatus,
+    PinnedAdvanceVatCoordinator, SettlementScopeKey, SettlementSide, invalid_settlement,
+    verify_inv_settle_zero,
 };
 use crate::ports::settlement::{
     AdvanceVatCoordinatorPort, SettlementRepository, SettlementScopeFilter,
@@ -98,23 +97,34 @@ impl<'a, R: SettlementRepository, V: AdvanceVatCoordinatorPort>
         let dim_set_id = self.intern_extra_dims(&cmd.extra_dims, now_ms).await?;
         self.lock_single_contract(&cmd.party_id, &cmd.contract_id)
             .await?;
+        let accounts = self.require_account_map().await?;
 
-        let (stat_dr, stat_cr, mgmt_dr, mgmt_cr, item_kind, adv_kind) = match cmd.side {
+        let filter = SettlementScopeFilter {
+            book_code: BookScope::Rsbu,
+            party_id: cmd.party_id.clone(),
+            contract_id: cmd.contract_id.clone(),
+            currency: Some(cmd.amount.currency),
+            agency_principal_party_id: cmd.agency_principal_party_id.clone(),
+        };
+        if cmd.target_advance_id.is_none() {
+            self.maybe_rewind_affected_batches(&filter, cmd.side, cmd.economic_date, true, now_ms)
+                .await?;
+        }
+
+        let (stat_dr, stat_cr, mgmt_dr, mgmt_cr, item_kind) = match cmd.side {
             SettlementSide::Ar => (
-                cmd.accounts.statutory_ar_code.as_str(),
-                cmd.accounts.statutory_revenue_code.as_str(),
-                cmd.accounts.mgmt_ar_code.as_str(),
-                cmd.accounts.mgmt_revenue_code.as_str(),
+                accounts.statutory_ar_code.as_str(),
+                accounts.statutory_revenue_code.as_str(),
+                accounts.mgmt_ar_code.as_str(),
+                accounts.mgmt_revenue_code.as_str(),
                 OpenItemKind::ArInvoice,
-                OpenItemKind::ArAdvance,
             ),
             SettlementSide::Ap => (
-                cmd.accounts.statutory_expense_code.as_str(),
-                cmd.accounts.statutory_ap_code.as_str(),
-                cmd.accounts.mgmt_expense_code.as_str(),
-                cmd.accounts.mgmt_ap_code.as_str(),
+                accounts.statutory_expense_code.as_str(),
+                accounts.statutory_ap_code.as_str(),
+                accounts.mgmt_expense_code.as_str(),
+                accounts.mgmt_ap_code.as_str(),
                 OpenItemKind::ApBill,
-                OpenItemKind::ApAdvance,
             ),
         };
         let gl_ctx = GlContext {
@@ -149,7 +159,7 @@ impl<'a, R: SettlementRepository, V: AdvanceVatCoordinatorPort>
         let inv_entry_id = rsbu_entry_id(&sealed_inv)?;
         let zero_vat = zero_money(cmd.amount.currency)?;
 
-        let mut inv_item = OpenItem {
+        let inv_item = OpenItem {
             id: PrefixedUlid::generate("oit")
                 .map_err(|e| invalid_settlement("aifina.ledger.id_error", e.to_string()))?,
             org_id: self.repo.org_id(),
@@ -185,202 +195,28 @@ impl<'a, R: SettlementRepository, V: AdvanceVatCoordinatorPort>
         inv_item.validate_invariants()?;
         self.repo.insert_open_item(&inv_item).await?;
 
-        let filter = SettlementScopeFilter {
-            book_code: BookScope::Rsbu,
-            party_id: cmd.party_id.clone(),
-            contract_id: cmd.contract_id.clone(),
-            currency: Some(cmd.amount.currency),
-            agency_principal_party_id: cmd.agency_principal_party_id.clone(),
-        };
         let scope = SettlementScopeKey::from_item(&inv_item);
-        let all_items = self.repo.load_scope_open_items(&filter).await?;
-        let candidates = SettlementMatcher::select_candidates(
-            &scope,
-            adv_kind,
-            &all_items,
-            cmd.target_advance_id.as_ref(),
-        )?;
-
         let mut batch_ids = Vec::new();
         let mut cleared_vat_ids = Vec::new();
         let mut selected_policy = None;
         let mut selected_sheet = None;
 
-        for adv in candidates {
-            if inv_item.open_amount.minor == 0 {
-                break;
-            }
-            let take_minor = inv_item.open_amount.minor.min(adv.open_amount.minor);
-            let settle_amt = Money::new(take_minor, inv_item.currency)
-                .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
-            let inv_bu_slice = TelescopicVatAllocator::allocate_measure_slice(
-                settle_amt,
-                inv_item.open_amount,
-                inv_item.open_bu_base,
-                cmd.rounding,
-            )?;
-            let inv_nu_slice = TelescopicVatAllocator::allocate_measure_slice(
-                settle_amt,
-                inv_item.open_amount,
-                inv_item.open_nu_base,
-                cmd.rounding,
-            )?;
-            let adv_bu_slice = TelescopicVatAllocator::allocate_measure_slice(
-                settle_amt,
-                adv.open_amount,
-                adv.open_bu_base,
-                cmd.rounding,
-            )?;
-            let adv_nu_slice = TelescopicVatAllocator::allocate_measure_slice(
-                settle_amt,
-                adv.open_amount,
-                adv.open_nu_base,
-                cmd.rounding,
-            )?;
-
-            let (c_s_dr, c_s_cr, c_m_dr, c_m_cr) = match cmd.side {
-                SettlementSide::Ar => (
-                    cmd.accounts.statutory_ar_advance_code.as_str(),
-                    cmd.accounts.statutory_ar_code.as_str(),
-                    cmd.accounts.mgmt_adv_in_code.as_str(),
-                    cmd.accounts.mgmt_ar_code.as_str(),
-                ),
-                SettlementSide::Ap => (
-                    cmd.accounts.statutory_ap_code.as_str(),
-                    cmd.accounts.statutory_ap_advance_code.as_str(),
-                    cmd.accounts.mgmt_ap_code.as_str(),
-                    cmd.accounts.mgmt_adv_out_code.as_str(),
-                ),
-            };
-            let is_chron =
-                SettlementMatcher::is_chronological_advance(adv.economic_date, cmd.economic_date);
-            let (mode, clearing_entry_id, vat_entry_id, vat_slice) = if is_chron {
-                let clr_group = build_two_leg_group(
-                    self.repo,
-                    &gl_ctx,
-                    c_s_dr,
-                    c_s_cr,
-                    c_m_dr,
-                    c_m_cr,
-                    settle_amt,
-                    adv_bu_slice,
-                    None,
-                    None,
-                    None,
-                )
-                .await?;
-                let sealed_clr =
-                    PostingPipeline::commit_settlement_clearing(self.repo, clr_group, now_ms)
-                        .await?;
-                let clr_id = rsbu_entry_id(&sealed_clr)?;
-                let vat_period = PinnedAdvanceVatCoordinator::vat_period_for_date(cmd.occurred_on);
-                let vat_plan = self.vat.on_advance_cleared(
-                    adv,
-                    settle_amt,
-                    cmd.occurred_on,
-                    vat_period,
-                    VatSheetKind::Main,
-                    cmd.rounding,
-                    &cmd.accounts,
-                )?;
-                cleared_vat_ids.extend(vat_plan.cleared_advance_vat_invoice_ids);
-                let vat_eid = if let Some(delta) = &vat_plan.gl_delta {
-                    let vg = build_advance_vat_group(self.repo, &gl_ctx, delta, None).await?;
-                    let sealed_v =
-                        PostingPipeline::commit_settlement_clearing(self.repo, vg, now_ms).await?;
-                    selected_sheet = Some(delta.vat_sheet_kind);
-                    Some(rsbu_entry_id(&sealed_v)?)
-                } else {
-                    None
-                };
-                (
-                    AllocationMode::ClearingEntry,
-                    clr_id,
-                    vat_eid,
-                    vat_plan.vat_amount,
-                )
-            } else {
-                let res = self
-                    .execute_retro_reclass(
-                        adv,
-                        &gl_ctx,
-                        cmd.side,
-                        &cmd.accounts,
-                        (c_s_dr, c_s_cr, c_m_dr, c_m_cr),
-                        settle_amt,
-                        adv_bu_slice,
-                        cmd.rounding,
-                        now_ms,
-                    )
-                    .await?;
-                selected_policy = Some(res.policy);
-                selected_sheet = Some(res.sheet);
-                cleared_vat_ids.extend(res.cleared_vat_ids);
-                (
-                    res.mode,
-                    res.clearing_entry_id,
-                    res.vat_entry_id,
-                    res.vat_slice,
-                )
-            };
-
-            let batch_id = PrefixedUlid::generate("sbt")
-                .map_err(|e| invalid_settlement("aifina.ledger.id_error", e.to_string()))?;
-            let batch = SettlementBatch {
-                id: batch_id.clone(),
-                org_id: self.repo.org_id(),
-                book_code: BookScope::Rsbu,
-                batch_kind: SettlementBatchKind::Clearing,
-                allocation_mode: mode,
-                expected_legs: 2,
-                reversal_of_batch_id: None,
-                clearing_entry_id,
-                vat_deduction_entry_id: vat_entry_id,
-                fx_realized_entry_id: None,
-                write_off_reason: None,
-                created_at_ms: now_ms,
-            };
-            let neg = crate::domain::settlement::neg_money;
-            let legs = vec![
-                SettlementLeg {
-                    id: PrefixedUlid::generate("slg")
-                        .map_err(|e| invalid_settlement("aifina.ledger.id_error", e.to_string()))?,
-                    org_id: self.repo.org_id(),
-                    batch_id: batch_id.clone(),
-                    leg_no: 1,
-                    open_item_id: inv_item.id.clone(),
-                    leg_role: item_kind.clearing_leg_role(),
-                    delta_amount: neg(settle_amt)?,
-                    delta_bu_base: neg(inv_bu_slice)?,
-                    delta_nu_base: neg(inv_nu_slice)?,
-                    delta_vat: zero_vat,
-                    created_at_ms: now_ms,
-                },
-                SettlementLeg {
-                    id: PrefixedUlid::generate("slg")
-                        .map_err(|e| invalid_settlement("aifina.ledger.id_error", e.to_string()))?,
-                    org_id: self.repo.org_id(),
-                    batch_id: batch_id.clone(),
-                    leg_no: 2,
-                    open_item_id: adv.id.clone(),
-                    leg_role: adv_kind.clearing_leg_role(),
-                    delta_amount: neg(settle_amt)?,
-                    delta_bu_base: neg(adv_bu_slice)?,
-                    delta_nu_base: neg(adv_nu_slice)?,
-                    delta_vat: neg(vat_slice)?,
-                    created_at_ms: now_ms,
-                },
-            ];
-            self.repo.insert_settlement_batch(&batch, &legs).await?;
-            batch_ids.push(batch_id);
-            let sub = |a: Money, b: Money| {
-                a.checked_sub(b)
-                    .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))
-            };
-            inv_item.open_amount = sub(inv_item.open_amount, settle_amt)?;
-            inv_item.open_bu_base = sub(inv_item.open_bu_base, inv_bu_slice)?;
-            inv_item.open_nu_base = sub(inv_item.open_nu_base, inv_nu_slice)?;
-        }
+        self.replay_open_scope_chronologically(
+            &filter,
+            &scope,
+            cmd.side,
+            &accounts,
+            &gl_ctx,
+            Some(&inv_item.id),
+            cmd.target_advance_id.as_ref(),
+            cmd.rounding,
+            now_ms,
+            &mut batch_ids,
+            &mut cleared_vat_ids,
+            &mut selected_policy,
+            &mut selected_sheet,
+        )
+        .await?;
 
         let reloaded = self.repo.load_scope_open_items(&filter).await?;
         verify_inv_settle_zero(&reloaded)?;

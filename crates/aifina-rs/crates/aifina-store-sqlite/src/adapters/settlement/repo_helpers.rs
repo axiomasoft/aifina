@@ -1,7 +1,9 @@
-//! SQLite ownership verification and entry-to-group lookup helpers for `SqliteSettlementRepository`.
+//! SQLite ownership verification, role bindings, storno ceiling, and restoration lookup helpers.
 
 use aifina_core::{JournalEntryId, PartyId, PrefixedUlid, ProblemDetails};
-use rusqlite::Connection;
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::settlement::{SettlementAccountMap, SettlementBatch, SettlementLeg};
+use rusqlite::{Connection, OptionalExtension};
 
 use super::db_err;
 
@@ -63,4 +65,150 @@ pub(super) fn group_id_for_entry(
         )
         .map_err(db_err)?;
     JournalEntryId::parse(&raw).map_err(db_err)
+}
+
+pub(super) fn load_settlement_account_map(
+    conn: &Connection,
+    org: &str,
+) -> Result<Option<SettlementAccountMap>, ProblemDetails> {
+    let mut stmt = conn
+        .prepare(include_str!(
+            "../../../sql/settlement/queries/select_account_roles.sql"
+        ))
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(rusqlite::params![org], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(db_err)?;
+    let raw_rows: Vec<(String, String, String)> =
+        rows.map(|r| r.map_err(db_err)).collect::<Result<_, _>>()?;
+    if raw_rows.is_empty() {
+        return Ok(None);
+    }
+    let bindings: Vec<(String, BookScope, String)> = raw_rows
+        .into_iter()
+        .map(|(role, book_raw, code)| Ok((role, BookScope::parse(&book_raw)?, code)))
+        .collect::<Result<_, ProblemDetails>>()?;
+    SettlementAccountMap::from_role_bindings(&bindings)
+}
+
+pub(super) fn save_settlement_account_map(
+    conn: &Connection,
+    org: &str,
+    accounts: &SettlementAccountMap,
+    updated_at_ms: i64,
+) -> Result<(), ProblemDetails> {
+    for (role, book, code) in accounts.as_role_bindings() {
+        conn.execute(
+            include_str!("../../../sql/settlement/queries/upsert_account_role.sql"),
+            rusqlite::params![org, role, book.as_str(), code, updated_at_ms],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+pub(super) fn load_reclass_restorations(
+    conn: &Connection,
+    org: &str,
+    open_item_id: &PrefixedUlid,
+) -> Result<Vec<(JournalEntryId, Option<JournalEntryId>)>, ProblemDetails> {
+    let mut stmt = conn
+        .prepare(include_str!(
+            "../../../sql/settlement/queries/select_reclass_restorations.sql"
+        ))
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(rusqlite::params![org, open_item_id.as_str()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })
+        .map_err(db_err)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (clr_raw, vat_raw) = row.map_err(db_err)?;
+        let clr = JournalEntryId::parse(&clr_raw).map_err(db_err)?;
+        let vat = vat_raw
+            .as_deref()
+            .map(JournalEntryId::parse)
+            .transpose()
+            .map_err(db_err)?;
+        out.push((clr, vat));
+    }
+    Ok(out)
+}
+
+pub(super) fn load_line_storno_used(
+    conn: &Connection,
+    org: &str,
+    line_id: &PrefixedUlid,
+) -> Result<(i64, i64), ProblemDetails> {
+    let row = conn
+        .query_row(
+            include_str!("../../../sql/settlement/queries/select_line_storno_used.sql"),
+            rusqlite::params![org, line_id.as_str()],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .map_err(db_err)?;
+    Ok(row.unwrap_or((0, 0)))
+}
+
+pub(super) fn insert_settlement_batch(
+    conn: &Connection,
+    batch: &SettlementBatch,
+    legs: &[SettlementLeg],
+) -> Result<(), ProblemDetails> {
+    conn.execute(
+        include_str!("../../../sql/settlement/queries/insert_batch.sql"),
+        rusqlite::params![
+            batch.id.as_str(),
+            batch.org_id.as_str(),
+            batch.book_code.as_str(),
+            batch.batch_kind.as_str(),
+            batch.allocation_mode.as_str(),
+            i64::from(batch.expected_legs),
+            batch
+                .reversal_of_batch_id
+                .as_ref()
+                .map(PrefixedUlid::as_str),
+            batch.clearing_entry_id.as_str(),
+            batch
+                .vat_deduction_entry_id
+                .as_ref()
+                .map(JournalEntryId::as_str),
+            batch
+                .fx_realized_entry_id
+                .as_ref()
+                .map(JournalEntryId::as_str),
+            batch.write_off_reason.as_deref(),
+            batch.created_at_ms,
+        ],
+    )
+    .map_err(db_err)?;
+
+    for leg in legs {
+        conn.execute(
+            include_str!("../../../sql/settlement/queries/insert_leg.sql"),
+            rusqlite::params![
+                leg.id.as_str(),
+                leg.org_id.as_str(),
+                leg.batch_id.as_str(),
+                i64::from(leg.leg_no),
+                leg.open_item_id.as_str(),
+                leg.leg_role.as_str(),
+                leg.delta_amount.minor,
+                leg.delta_bu_base.minor,
+                leg.delta_nu_base.minor,
+                leg.delta_vat.minor,
+                leg.created_at_ms,
+            ],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
 }

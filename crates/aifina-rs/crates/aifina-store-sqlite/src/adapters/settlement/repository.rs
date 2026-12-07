@@ -324,56 +324,7 @@ impl SettlementRepository for SqliteSettlementRepository<'_> {
         batch: &SettlementBatch,
         legs: &[SettlementLeg],
     ) -> Result<(), ProblemDetails> {
-        self.conn
-            .execute(
-                include_str!("../../../sql/settlement/queries/insert_batch.sql"),
-                rusqlite::params![
-                    batch.id.as_str(),
-                    batch.org_id.as_str(),
-                    batch.book_code.as_str(),
-                    batch.batch_kind.as_str(),
-                    batch.allocation_mode.as_str(),
-                    i64::from(batch.expected_legs),
-                    batch
-                        .reversal_of_batch_id
-                        .as_ref()
-                        .map(PrefixedUlid::as_str),
-                    batch.clearing_entry_id.as_str(),
-                    batch
-                        .vat_deduction_entry_id
-                        .as_ref()
-                        .map(JournalEntryId::as_str),
-                    batch
-                        .fx_realized_entry_id
-                        .as_ref()
-                        .map(JournalEntryId::as_str),
-                    batch.write_off_reason.as_deref(),
-                    batch.created_at_ms,
-                ],
-            )
-            .map_err(db_err)?;
-
-        for leg in legs {
-            self.conn
-                .execute(
-                    include_str!("../../../sql/settlement/queries/insert_leg.sql"),
-                    rusqlite::params![
-                        leg.id.as_str(),
-                        leg.org_id.as_str(),
-                        leg.batch_id.as_str(),
-                        i64::from(leg.leg_no),
-                        leg.open_item_id.as_str(),
-                        leg.leg_role.as_str(),
-                        leg.delta_amount.minor,
-                        leg.delta_bu_base.minor,
-                        leg.delta_nu_base.minor,
-                        leg.delta_vat.minor,
-                        leg.created_at_ms,
-                    ],
-                )
-                .map_err(db_err)?;
-        }
-        Ok(())
+        super::repo_helpers::insert_settlement_batch(self.conn, batch, legs)
     }
 
     async fn verify_scope_ownership(
@@ -396,5 +347,43 @@ impl SettlementRepository for SqliteSettlementRepository<'_> {
         entry_id: &JournalEntryId,
     ) -> Result<JournalEntryId, ProblemDetails> {
         super::repo_helpers::group_id_for_entry(self.conn, self.ctx.org_id.as_str(), entry_id)
+    }
+
+    async fn load_settlement_account_map(
+        &mut self,
+    ) -> Result<Option<aifina_ledger::domain::settlement::SettlementAccountMap>, ProblemDetails>
+    {
+        super::repo_helpers::load_settlement_account_map(self.conn, self.ctx.org_id.as_str())
+    }
+
+    async fn save_settlement_account_map(
+        &mut self,
+        accounts: &aifina_ledger::domain::settlement::SettlementAccountMap,
+        updated_at_ms: i64,
+    ) -> Result<(), ProblemDetails> {
+        super::repo_helpers::save_settlement_account_map(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            accounts,
+            updated_at_ms,
+        )
+    }
+
+    async fn load_reclass_restorations(
+        &mut self,
+        open_item_id: &PrefixedUlid,
+    ) -> Result<Vec<(JournalEntryId, Option<JournalEntryId>)>, ProblemDetails> {
+        super::repo_helpers::load_reclass_restorations(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            open_item_id,
+        )
+    }
+
+    async fn load_line_storno_used(
+        &mut self,
+        line_id: &PrefixedUlid,
+    ) -> Result<(i64, i64), ProblemDetails> {
+        super::repo_helpers::load_line_storno_used(self.conn, self.ctx.org_id.as_str(), line_id)
     }
 }

@@ -188,8 +188,9 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
     ));
     assert!(sq1.contains("FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT"));
 
-    // Settlement open items, N-ary WORM batches/legs, 4-component zero-drift CHECK, deferred seal FK & view
+    // Settlement open items, role bindings, N-ary WORM batches/legs, 4-component zero-drift CHECK, deferred seal FK & view
     for tbl in [
+        "fin_settlement_account_role",
         "fin_open_item",
         "fin_settlement_batch",
         "fin_settlement_leg",

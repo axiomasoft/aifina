@@ -1237,6 +1237,17 @@ CREATE INDEX IF NOT EXISTS fin_dim_entry_reverse_lookup_idx ON fin_dimension_set
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_dimension_set_entry_upd BEFORE UPDATE ON fin_dimension_set_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_dimension_set_entry_del BEFORE DELETE ON fin_dimension_set_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: fin_settlement_account_role
+CREATE TABLE IF NOT EXISTS fin_settlement_account_role (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    role_code TEXT NOT NULL COLLATE BINARY CHECK (role_code IN ('STATUTORY_CASH', 'STATUTORY_AR', 'STATUTORY_AR_ADVANCE', 'STATUTORY_AP', 'STATUTORY_AP_ADVANCE', 'STATUTORY_VAT_PAYABLE', 'STATUTORY_AR_ADVANCE_VAT', 'STATUTORY_AP_ADVANCE_VAT', 'STATUTORY_REVENUE', 'STATUTORY_EXPENSE', 'MGMT_CASH', 'MGMT_AR', 'MGMT_ADV_IN', 'MGMT_AP', 'MGMT_ADV_OUT', 'MGMT_VAT_PAY', 'MGMT_VAT_REC', 'MGMT_REVENUE', 'MGMT_EXPENSE')),
+    book_scope TEXT NOT NULL COLLATE BINARY CHECK (book_scope IN ('RSBU', 'MGMT')),
+    account_code TEXT NOT NULL COLLATE BINARY CHECK (length(trim(account_code)) > 0),
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, role_code),
+    FOREIGN KEY (org_id, book_scope, account_code) REFERENCES fin_account (org_id, book_scope, code) ON DELETE RESTRICT
+) STRICT;
+
 -- Table: fin_open_item
 CREATE TABLE IF NOT EXISTS fin_open_item (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
@@ -1347,7 +1358,7 @@ CREATE TABLE IF NOT EXISTS fin_settlement_batch (
     CHECK ((batch_kind = 'UNALLOCATION') = (reversal_of_batch_id IS NOT NULL)),
     CHECK ((batch_kind = 'UNALLOCATION') = (allocation_mode = 'unallocation_storno')),
     CHECK (reversal_of_batch_id IS NULL OR reversal_of_batch_id <> id),
-    CHECK ((batch_kind = 'WRITE_OFF' AND expected_legs >= 1) OR (batch_kind <> 'WRITE_OFF' AND expected_legs >= 2)),
+    CHECK ((batch_kind IN ('WRITE_OFF', 'UNALLOCATION') AND expected_legs >= 1) OR (batch_kind NOT IN ('WRITE_OFF', 'UNALLOCATION') AND expected_legs >= 2)),
     CHECK ((batch_kind = 'WRITE_OFF') = (write_off_reason IS NOT NULL AND length(trim(write_off_reason)) > 0))
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_batch_reversal_uq ON fin_settlement_batch (org_id, reversal_of_batch_id) WHERE (reversal_of_batch_id IS NOT NULL);
@@ -2525,11 +2536,13 @@ BEGIN
     SELECT RAISE(ABORT, 'ERR_SETTLEMENT_MIN_LEGS')
     WHERE EXISTS (
         SELECT 1 FROM fin_settlement_batch b
+        LEFT JOIN fin_settlement_batch orig
+          ON orig.org_id = b.org_id AND orig.id = b.reversal_of_batch_id
         WHERE b.org_id = NEW.org_id AND b.id = NEW.batch_id
           AND (
             (SELECT COUNT(*) FROM fin_settlement_leg l WHERE l.org_id = b.org_id AND l.batch_id = b.id) <> b.expected_legs
-            OR (b.batch_kind = 'WRITE_OFF' AND b.expected_legs < 1)
-            OR (b.batch_kind <> 'WRITE_OFF' AND b.expected_legs < 2)
+            OR ((b.batch_kind = 'WRITE_OFF' OR (b.batch_kind = 'UNALLOCATION' AND orig.batch_kind = 'WRITE_OFF')) AND b.expected_legs < 1)
+            OR (NOT (b.batch_kind = 'WRITE_OFF' OR (b.batch_kind = 'UNALLOCATION' AND orig.batch_kind = 'WRITE_OFF')) AND b.expected_legs < 2)
           )
     );
 
@@ -2557,8 +2570,10 @@ BEGIN
     SELECT RAISE(ABORT, 'ERR_SETTLEMENT_IMBALANCE')
     WHERE EXISTS (
         SELECT 1 FROM fin_settlement_batch b
+        LEFT JOIN fin_settlement_batch orig
+          ON orig.org_id = b.org_id AND orig.id = b.reversal_of_batch_id
         WHERE b.org_id = NEW.org_id AND b.id = NEW.batch_id
-          AND b.batch_kind <> 'WRITE_OFF'
+          AND NOT (b.batch_kind = 'WRITE_OFF' OR (b.batch_kind = 'UNALLOCATION' AND orig.batch_kind = 'WRITE_OFF'))
           AND (
             NOT EXISTS (SELECT 1 FROM fin_settlement_leg l WHERE l.org_id = b.org_id AND l.batch_id = b.id AND l.leg_role = 'DEBIT_OBLIGATION')
             OR NOT EXISTS (SELECT 1 FROM fin_settlement_leg l WHERE l.org_id = b.org_id AND l.batch_id = b.id AND l.leg_role = 'CREDIT_SETTLEMENT')

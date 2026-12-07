@@ -83,9 +83,7 @@ pub fn dispatch(
         .ok_or_else(|| db_err("SQLite settlement operation yielded"))??;
     if let Some(raw) = &result {
         let receipt: Value = serde_json::from_str(raw).map_err(db_err)?;
-        let entry = receipt["entryId"]
-            .as_str()
-            .ok_or_else(|| db_err("missing settlement receipt entryId"))?;
+        let entry = receipt["entryId"].as_str().unwrap_or(ctx.org_id.as_str());
         conn.execute(
             include_str!("../../../sql/queries/metadata/enqueue_effect.sql"),
             rusqlite::params![

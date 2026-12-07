@@ -5,31 +5,153 @@ use aifina_core::{BusinessDate, Money, ProblemDetails, QtyMicro};
 use crate::application::settlement_gl::{
     GlContext, hot_slots, make_line, make_pair, resolve_code, zero_money,
 };
+use crate::application::settlement_unalloc_gl::PerEntryLineReversals;
 use crate::domain::coa::{BookScope, LegSide};
 use crate::domain::journal::sealed::{LineReversalRef, SealedGroup};
 use crate::domain::journal::storno::{Reversal, StornoMode, StornoScope, reverse_full_entry};
 use crate::domain::journal::{JournalEntry, PostingGroup, ReconBridgeCode};
 use crate::domain::settlement::{
-    PinnedAdvanceVatCoordinator, SettlementAccountMap, SettlementSide, VatSheetKind,
-    invalid_settlement,
+    PinnedAdvanceVatCoordinator, SettlementAccountMap, SettlementSide, TelescopicVatAllocator,
+    VatSheetKind, invalid_settlement, neg_money,
 };
 use crate::ports::settlement::SettlementRepository;
 
-/// Builds a 4-leg open-period `settlement_reclass` group preserving historical payment lines on legs 1-2.
+/// One positive advance source slice available under `fin_storno_ceiling` (`I3`).
+pub(crate) struct ReclassSourceSlice<'a> {
+    /// Original payment or unallocation restoration group.
+    pub group: &'a SealedGroup,
+    /// Transaction amount drawn from this source (`> 0`).
+    pub amount: Money,
+    /// Functional base amount drawn from this source (`>= 0`).
+    pub base: Money,
+}
+
+fn find_positive_pair_indices(
+    entry: &JournalEntry,
+    ident: &crate::domain::journal::sealed::EntryIdentity,
+    cash_side: LegSide,
+    adv_side: LegSide,
+) -> Result<(usize, usize), ProblemDetails> {
+    let is_pos = |i: usize, side: LegSide| {
+        entry.lines[i].leg.side == side
+            && entry.lines[i].leg.amount.minor > 0
+            && ident
+                .line_reversals
+                .get(i)
+                .and_then(Option::as_ref)
+                .is_none()
+    };
+    let cash_idx = (0..entry.lines.len())
+        .rev()
+        .find(|&i| is_pos(i, cash_side))
+        .ok_or_else(|| {
+            invalid_settlement(
+                "aifina.ledger.reclass_source_invalid",
+                "missing positive bank leg on payment entry",
+            )
+        })?;
+    let adv_idx = (0..entry.lines.len())
+        .rev()
+        .find(|&i| is_pos(i, adv_side))
+        .ok_or_else(|| {
+            invalid_settlement(
+                "aifina.ledger.reclass_source_invalid",
+                "missing positive advance leg on payment entry",
+            )
+        })?;
+    Ok((cash_idx, adv_idx))
+}
+
+/// Allocates `(reclass_amount, reclass_base)` across one or more positive advance source groups
+/// respecting per-line `fin_storno_ceiling` (`I3`).
+pub(crate) async fn plan_reclass_sources<'a, R: SettlementRepository>(
+    repo: &mut R,
+    sources: &'a [SealedGroup],
+    side: SettlementSide,
+    reclass_amount: Money,
+    reclass_base: Money,
+    rounding: aifina_core::RoundingMode,
+) -> Result<Vec<ReclassSourceSlice<'a>>, ProblemDetails> {
+    let (cash_side, adv_side) = match side {
+        SettlementSide::Ar => (LegSide::Debit, LegSide::Credit),
+        SettlementSide::Ap => (LegSide::Credit, LegSide::Debit),
+    };
+    let mut rem_amt = reclass_amount;
+    let mut rem_base = reclass_base;
+    let mut out = Vec::new();
+    for group in sources {
+        if rem_amt.minor == 0 {
+            break;
+        }
+        let mut avail_amt = i64::MAX;
+        let mut avail_base = i64::MAX;
+        for (entry, ident) in group.posting.entries.iter().zip(&group.identities) {
+            let (c_idx, a_idx) = find_positive_pair_indices(entry, ident, cash_side, adv_side)?;
+            for idx in [c_idx, a_idx] {
+                let (used_a, used_b) = repo.load_line_storno_used(&ident.line_ids[idx]).await?;
+                let line = &entry.lines[idx];
+                avail_amt = avail_amt.min(line.leg.amount.minor.saturating_sub(used_a));
+                avail_base = avail_base.min(line.leg.base_amount.minor.saturating_sub(used_b));
+            }
+        }
+        if avail_amt <= 0 {
+            continue;
+        }
+        let take_a_minor = rem_amt.minor.min(avail_amt);
+        let take_amt = Money::new(take_a_minor, reclass_amount.currency)
+            .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
+        let take_base = if take_a_minor == rem_amt.minor {
+            rem_base
+        } else {
+            let prop = TelescopicVatAllocator::allocate_measure_slice(
+                take_amt, rem_amt, rem_base, rounding,
+            )?;
+            Money::new(prop.minor.min(avail_base), reclass_base.currency)
+                .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?
+        };
+        if take_base.minor > avail_base {
+            continue;
+        }
+        out.push(ReclassSourceSlice {
+            group,
+            amount: take_amt,
+            base: take_base,
+        });
+        rem_amt = rem_amt
+            .checked_sub(take_amt)
+            .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
+        rem_base = rem_base
+            .checked_sub(take_base)
+            .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
+    }
+    if rem_amt.minor != 0 {
+        return Err(invalid_settlement(
+            "aifina.ledger.storno_overflow",
+            "insufficient un-stornoed payment capacity for retro_reclass",
+        ));
+    }
+    Ok(out)
+}
+
+/// Builds an open-period `settlement_reclass` group preserving historical payment lines on red legs
+/// and posting reclassified obligation settlement on positive legs.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_four_leg_reclass_group<R: SettlementRepository>(
     repo: &mut R,
-    orig_payment: &SealedGroup,
+    slices: &[ReclassSourceSlice<'_>],
     ctx: &GlContext<'_>,
     side: SettlementSide,
     accounts: &SettlementAccountMap,
     reclass_amount: Money,
     reclass_base: Money,
-) -> Result<(PostingGroup, Vec<Vec<Option<LineReversalRef>>>), ProblemDetails> {
+) -> Result<(PostingGroup, PerEntryLineReversals), ProblemDetails> {
+    let first = slices.first().ok_or_else(|| {
+        invalid_settlement(
+            "aifina.ledger.reclass_source_invalid",
+            "empty reclass source slice list",
+        )
+    })?;
     let zero = zero_money(ctx.functional_currency)?;
-    let neg_amount = crate::domain::settlement::neg_money(reclass_amount)?;
-    let neg_base = crate::domain::settlement::neg_money(reclass_base)?;
-
     let s_cash = resolve_code(
         repo,
         BookScope::Rsbu,
@@ -67,57 +189,19 @@ pub(crate) async fn build_four_leg_reclass_group<R: SettlementRepository>(
     )
     .await?;
 
+    let (cash_side, adv_side) = match side {
+        SettlementSide::Ar => (LegSide::Debit, LegSide::Credit),
+        SettlementSide::Ap => (LegSide::Credit, LegSide::Debit),
+    };
     let slots = hot_slots(ctx, None);
     let extra = ctx.extra_dims.clone();
     let dim_id = ctx.dimension_set_id.cloned();
+    let mut entries = Vec::with_capacity(first.group.posting.entries.len());
+    let mut line_reversals = Vec::with_capacity(first.group.posting.entries.len());
 
-    let mut entries = Vec::with_capacity(orig_payment.posting.entries.len());
-    let mut line_reversals = Vec::with_capacity(orig_payment.posting.entries.len());
-
-    for (orig_entry, orig_ident) in orig_payment
-        .posting
-        .entries
-        .iter()
-        .zip(&orig_payment.identities)
-    {
-        let (cash_side, adv_side) = match side {
-            SettlementSide::Ar => (LegSide::Debit, LegSide::Credit),
-            SettlementSide::Ap => (LegSide::Credit, LegSide::Debit),
-        };
-        let cash_idx = orig_entry
-            .lines
-            .iter()
-            .rposition(|l| l.leg.side == cash_side)
-            .ok_or_else(|| {
-                invalid_settlement(
-                    "aifina.ledger.reclass_source_invalid",
-                    "missing bank leg on payment entry",
-                )
-            })?;
-        let adv_idx = orig_entry
-            .lines
-            .iter()
-            .rposition(|l| l.leg.side == adv_side)
-            .ok_or_else(|| {
-                invalid_settlement(
-                    "aifina.ledger.reclass_source_invalid",
-                    "missing advance leg on payment entry",
-                )
-            })?;
-
-        let mut red_cash = orig_entry.lines[cash_idx].clone();
-        red_cash.leg.amount = neg_amount;
-        red_cash.leg.base_amount = neg_base;
-        red_cash.nu_amount = zero;
-        red_cash.qty_micro = QtyMicro(0);
-
-        let mut red_adv = orig_entry.lines[adv_idx].clone();
-        red_adv.leg.amount = neg_amount;
-        red_adv.leg.base_amount = neg_base;
-        red_adv.nu_amount = zero;
-        red_adv.qty_micro = QtyMicro(0);
-
-        let (cash_av, obl_av) = match orig_entry.book_code {
+    for book_entry in &first.group.posting.entries {
+        let book = book_entry.book_code;
+        let (cash_av, obl_av) = match book {
             BookScope::Rsbu => (&s_cash, &s_obl),
             BookScope::Mgmt => (&m_cash, &m_obl),
             _ => {
@@ -127,6 +211,65 @@ pub(crate) async fn build_four_leg_reclass_group<R: SettlementRepository>(
                 ));
             }
         };
+        let mut lines = Vec::with_capacity(slices.len() * 2 + 2);
+        let mut pairs = Vec::with_capacity(slices.len() + 1);
+        let mut refs = Vec::with_capacity(slices.len() * 2 + 2);
+
+        for slice in slices {
+            let (orig_entry, orig_ident) = slice
+                .group
+                .posting
+                .entries
+                .iter()
+                .zip(&slice.group.identities)
+                .find(|(e, _)| e.book_code == book)
+                .ok_or_else(|| {
+                    invalid_settlement(
+                        "aifina.ledger.reclass_source_invalid",
+                        "missing book emission on payment source",
+                    )
+                })?;
+            let (c_idx, a_idx) =
+                find_positive_pair_indices(orig_entry, orig_ident, cash_side, adv_side)?;
+            let neg_amt = neg_money(slice.amount)?;
+            let neg_base = neg_money(slice.base)?;
+
+            let mut red_cash = orig_entry.lines[c_idx].clone();
+            red_cash.leg.amount = neg_amt;
+            red_cash.leg.base_amount = neg_base;
+            red_cash.nu_amount = zero;
+            red_cash.qty_micro = QtyMicro(0);
+
+            let mut red_adv = orig_entry.lines[a_idx].clone();
+            red_adv.leg.amount = neg_amt;
+            red_adv.leg.base_amount = neg_base;
+            red_adv.nu_amount = zero;
+            red_adv.qty_micro = QtyMicro(0);
+
+            let base_no = (lines.len() as u16) + 1;
+            let c_ref = Some(LineReversalRef {
+                original_line_id: orig_ident.line_ids[c_idx].clone(),
+            });
+            let a_ref = Some(LineReversalRef {
+                original_line_id: orig_ident.line_ids[a_idx].clone(),
+            });
+            match side {
+                SettlementSide::Ar => {
+                    lines.push(red_cash);
+                    lines.push(red_adv);
+                    refs.push(c_ref);
+                    refs.push(a_ref);
+                }
+                SettlementSide::Ap => {
+                    lines.push(red_adv);
+                    lines.push(red_cash);
+                    refs.push(a_ref);
+                    refs.push(c_ref);
+                }
+            }
+            pairs.push(make_pair(base_no, base_no + 1, neg_base, zero));
+        }
+
         let pos_cash = make_line(
             cash_av,
             cash_side,
@@ -147,45 +290,23 @@ pub(crate) async fn build_four_leg_reclass_group<R: SettlementRepository>(
             extra.clone(),
             dim_id.clone(),
         );
+        let pos_no = (lines.len() as u16) + 1;
+        match side {
+            SettlementSide::Ar => {
+                lines.push(pos_cash);
+                lines.push(pos_obl);
+            }
+            SettlementSide::Ap => {
+                lines.push(pos_obl);
+                lines.push(pos_cash);
+            }
+        }
+        refs.push(None);
+        refs.push(None);
+        pairs.push(make_pair(pos_no, pos_no + 1, reclass_base, zero));
 
-        let (lines, pairs, refs) = match side {
-            SettlementSide::Ar => (
-                vec![red_cash, red_adv, pos_cash, pos_obl],
-                vec![
-                    make_pair(1, 2, neg_base, zero),
-                    make_pair(3, 4, reclass_base, zero),
-                ],
-                vec![
-                    Some(LineReversalRef {
-                        original_line_id: orig_ident.line_ids[cash_idx].clone(),
-                    }),
-                    Some(LineReversalRef {
-                        original_line_id: orig_ident.line_ids[adv_idx].clone(),
-                    }),
-                    None,
-                    None,
-                ],
-            ),
-            SettlementSide::Ap => (
-                vec![red_adv, red_cash, pos_obl, pos_cash],
-                vec![
-                    make_pair(1, 2, neg_base, zero),
-                    make_pair(3, 4, reclass_base, zero),
-                ],
-                vec![
-                    Some(LineReversalRef {
-                        original_line_id: orig_ident.line_ids[adv_idx].clone(),
-                    }),
-                    Some(LineReversalRef {
-                        original_line_id: orig_ident.line_ids[cash_idx].clone(),
-                    }),
-                    None,
-                    None,
-                ],
-            ),
-        };
         entries.push(JournalEntry {
-            book_code: orig_entry.book_code,
+            book_code: book,
             lines,
             pairs,
         });
@@ -215,7 +336,7 @@ pub(crate) fn build_vat_red_storno_group(
     occurred_on: BusinessDate,
 ) -> Result<(PostingGroup, Vec<Option<Reversal>>), ProblemDetails> {
     let zero = zero_money(orig_vat.posting.functional_currency)?;
-    let neg_vat = crate::domain::settlement::neg_money(reclass_vat)?;
+    let neg_vat = neg_money(reclass_vat)?;
     let mut entries = Vec::with_capacity(orig_vat.posting.entries.len());
     let mut reversals = Vec::with_capacity(orig_vat.posting.entries.len());
 

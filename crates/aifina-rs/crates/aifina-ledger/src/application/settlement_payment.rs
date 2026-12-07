@@ -8,10 +8,11 @@ use crate::application::settlement_commands::{PostSettlementPaymentCommand, Sett
 use crate::application::settlement_gl::{
     GlContext, build_advance_vat_group, build_payment_group, rsbu_entry_id, zero_money,
 };
+use crate::application::settlement_payment_clearing::{build_payment_open_item, split_measure};
 use crate::domain::coa::BookScope;
 use crate::domain::settlement::{
-    AllocationMode, OpenItem, OpenItemKind, OpenItemStatus, SettlementBatch, SettlementBatchKind,
-    SettlementLeg, SettlementMatcher, SettlementScopeKey, SettlementSide, TelescopicVatAllocator,
+    AllocationMode, OpenItem, OpenItemKind, SettlementBatch, SettlementBatchKind, SettlementLeg,
+    SettlementMatcher, SettlementScopeKey, SettlementSide, TelescopicVatAllocator,
     invalid_settlement, verify_inv_settle_zero,
 };
 use crate::ports::settlement::{
@@ -49,6 +50,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
         let dim_set_id = self.intern_extra_dims(&cmd.extra_dims, now_ms).await?;
         self.lock_single_contract(&cmd.party_id, &cmd.contract_id)
             .await?;
+        let accounts = self.require_account_map().await?;
 
         let (obl_kind, overpay_kind, adv_kind) = match cmd.side {
             SettlementSide::Ar => (
@@ -78,6 +80,13 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             currency: cmd.amount.currency,
             agency_principal_party_id: cmd.agency_principal_party_id.clone(),
         };
+        let did_rewind = if cmd.target_invoice_id.is_none() {
+            self.maybe_rewind_affected_batches(&filter, cmd.side, cmd.economic_date, false, now_ms)
+                .await?
+        } else {
+            false
+        };
+
         let all_items = self.repo.load_scope_open_items(&filter).await?;
         let open_obligations = SettlementMatcher::select_candidates(
             &scope,
@@ -116,34 +125,20 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
         let advance_amount = Money::new(remaining, cmd.amount.currency)
             .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
-        let direct_base = if direct_minor > 0 {
-            TelescopicVatAllocator::allocate_measure_slice(
-                direct_amount,
-                cmd.amount,
-                cmd.bu_base,
-                cmd.rounding,
-            )?
-        } else {
-            zero_money(cmd.functional_currency)?
-        };
-        let advance_base = cmd
-            .bu_base
-            .checked_sub(direct_base)
-            .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
-        let direct_nu = if direct_minor > 0 {
-            TelescopicVatAllocator::allocate_measure_slice(
-                direct_amount,
-                cmd.amount,
-                cmd.nu_base,
-                cmd.rounding,
-            )?
-        } else {
-            zero_money(cmd.functional_currency)?
-        };
-        let advance_nu = cmd
-            .nu_base
-            .checked_sub(direct_nu)
-            .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
+        let (direct_base, advance_base) = split_measure(
+            direct_amount,
+            cmd.amount,
+            cmd.bu_base,
+            cmd.functional_currency,
+            cmd.rounding,
+        )?;
+        let (direct_nu, advance_nu) = split_measure(
+            direct_amount,
+            cmd.amount,
+            cmd.nu_base,
+            cmd.functional_currency,
+            cmd.rounding,
+        )?;
 
         // Validate advance VAT basis BEFORE any DB write when R > 0.
         let vat_plan = if advance_amount.minor > 0 {
@@ -152,7 +147,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                 advance_amount,
                 cmd.occurred_on,
                 cmd.advance_vat_basis.as_ref(),
-                &cmd.accounts,
+                &accounts,
             )?)
         } else {
             None
@@ -175,7 +170,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             self.repo,
             &gl_ctx,
             cmd.side,
-            &cmd.accounts,
+            &accounts,
             direct_amount,
             direct_base,
             advance_amount,
@@ -189,44 +184,27 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
         let zero_vat = zero_money(cmd.amount.currency)?;
         let mut batch_ids = Vec::new();
         let mut cleared_vat_ids = Vec::new();
+        let mut selected_policy = None;
+        let mut selected_sheet = None;
         let mut primary_open_item_id = None;
         let mut advance_open_item_id = None;
 
         if !direct_matches.is_empty() {
             let overpay_id = PrefixedUlid::generate("oit")
                 .map_err(|e| invalid_settlement("aifina.ledger.id_error", e.to_string()))?;
-            let overpay_item = OpenItem {
-                id: overpay_id.clone(),
-                org_id: self.repo.org_id(),
-                book_code: BookScope::Rsbu,
-                item_kind: overpay_kind,
-                party_id: cmd.party_id.clone(),
-                contract_id: cmd.contract_id.clone(),
-                agency_principal_party_id: cmd.agency_principal_party_id.clone(),
-                source_document_id: cmd.document_id.clone(),
-                source_entry_id: pay_entry_id.clone(),
-                vat_entry_id: None,
-                economic_date: cmd.economic_date,
-                currency: cmd.amount.currency,
-                fx_settlement_mode: cmd.fx_settlement_mode,
-                orig_amount: direct_amount,
-                open_amount: direct_amount,
-                orig_bu_base: direct_base,
-                open_bu_base: direct_base,
-                orig_nu_base: direct_nu,
-                open_nu_base: direct_nu,
-                vat_rate_code: None,
-                vat_rate_num: None,
-                vat_rate_den: None,
-                vat_rounding_mode: None,
-                vat_subaccount_code: None,
-                orig_vat: zero_vat,
-                open_vat: zero_vat,
-                advance_vat_invoice_id: None,
-                status: OpenItemStatus::Open,
-                created_at_ms: now_ms,
-                updated_at_ms: now_ms,
-            };
+            let overpay_item = build_payment_open_item(
+                self.repo.org_id(),
+                &cmd,
+                overpay_id.clone(),
+                overpay_kind,
+                pay_entry_id.clone(),
+                None,
+                direct_amount,
+                direct_base,
+                direct_nu,
+                zero_vat,
+                now_ms,
+            );
             overpay_item.validate_invariants()?;
             self.repo.insert_open_item(&overpay_item).await?;
             primary_open_item_id = Some(overpay_id.clone());
@@ -306,45 +284,33 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             } else {
                 None
             };
+            let expected_vat_sub = match cmd.side {
+                SettlementSide::Ar => accounts.statutory_ar_advance_vat_code.as_str(),
+                SettlementSide::Ap => accounts.statutory_ap_advance_vat_code.as_str(),
+            };
             let basis = cmd.advance_vat_basis.as_ref();
             let adv_id = PrefixedUlid::generate("oit")
                 .map_err(|e| invalid_settlement("aifina.ledger.id_error", e.to_string()))?;
-            let mut adv_item = OpenItem {
-                id: adv_id.clone(),
-                org_id: self.repo.org_id(),
-                book_code: BookScope::Rsbu,
-                item_kind: adv_kind,
-                party_id: cmd.party_id.clone(),
-                contract_id: cmd.contract_id.clone(),
-                agency_principal_party_id: cmd.agency_principal_party_id.clone(),
-                source_document_id: cmd.document_id.clone(),
-                source_entry_id: pay_entry_id.clone(),
+            let mut adv_item = build_payment_open_item(
+                self.repo.org_id(),
+                &cmd,
+                adv_id.clone(),
+                adv_kind,
+                pay_entry_id.clone(),
                 vat_entry_id,
-                economic_date: cmd.economic_date,
-                currency: cmd.amount.currency,
-                fx_settlement_mode: cmd.fx_settlement_mode,
-                orig_amount: advance_amount,
-                open_amount: advance_amount,
-                orig_bu_base: advance_base,
-                open_bu_base: advance_base,
-                orig_nu_base: advance_nu,
-                open_nu_base: advance_nu,
-                vat_rate_code: basis.and_then(|b| b.rate_code.clone()),
-                vat_rate_num: basis.map(|b| b.rate.num),
-                vat_rate_den: basis.map(|b| b.rate.den),
-                vat_rounding_mode: basis.map(|b| b.rounding),
-                vat_subaccount_code: if plan.vat_amount.minor > 0 {
-                    basis.map(|b| b.vat_subaccount_code.clone())
-                } else {
-                    None
-                },
-                orig_vat: plan.vat_amount,
-                open_vat: plan.vat_amount,
-                advance_vat_invoice_id: basis.and_then(|b| b.advance_vat_invoice_id.clone()),
-                status: OpenItemStatus::Open,
-                created_at_ms: now_ms,
-                updated_at_ms: now_ms,
-            };
+                advance_amount,
+                advance_base,
+                advance_nu,
+                plan.vat_amount,
+                now_ms,
+            );
+            adv_item.vat_rate_code = basis.and_then(|b| b.rate_code.clone());
+            adv_item.vat_rate_num = basis.map(|b| b.rate.num);
+            adv_item.vat_rate_den = basis.map(|b| b.rate.den);
+            adv_item.vat_rounding_mode = basis.map(|b| b.rounding);
+            adv_item.vat_subaccount_code =
+                (plan.vat_amount.minor > 0).then(|| expected_vat_sub.to_owned());
+            adv_item.advance_vat_invoice_id = basis.and_then(|b| b.advance_vat_invoice_id.clone());
             adv_item.validate_invariants()?;
             self.repo.insert_open_item(&adv_item).await?;
             if primary_open_item_id.is_none() {
@@ -352,18 +318,39 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             }
             advance_open_item_id = Some(adv_id);
 
-            self.clear_later_obligations_from_advance(
-                &mut adv_item,
-                &later_obligations,
-                &gl_ctx,
+            if !did_rewind {
+                self.clear_later_obligations_from_advance(
+                    &mut adv_item,
+                    &later_obligations,
+                    &gl_ctx,
+                    cmd.side,
+                    obl_kind,
+                    adv_kind,
+                    &accounts,
+                    cmd.rounding,
+                    now_ms,
+                    &mut batch_ids,
+                    &mut cleared_vat_ids,
+                )
+                .await?;
+            }
+        }
+
+        if did_rewind {
+            self.replay_open_scope_chronologically(
+                &filter,
+                &scope,
                 cmd.side,
-                obl_kind,
-                adv_kind,
-                &cmd.accounts,
+                &accounts,
+                &gl_ctx,
+                None,
+                None,
                 cmd.rounding,
                 now_ms,
                 &mut batch_ids,
                 &mut cleared_vat_ids,
+                &mut selected_policy,
+                &mut selected_sheet,
             )
             .await?;
         }
@@ -378,8 +365,8 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             advance_open_item_id,
             batch_ids,
             cleared_advance_vat_invoice_ids: cleared_vat_ids,
-            reclass_policy: None,
-            vat_sheet_kind: None,
+            reclass_policy: selected_policy,
+            vat_sheet_kind: selected_sheet,
         })
     }
 }

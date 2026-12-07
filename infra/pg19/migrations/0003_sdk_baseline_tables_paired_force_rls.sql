@@ -1628,6 +1628,20 @@ CREATE TRIGGER trg_worm_fin_dimension_set_entry_stmt BEFORE UPDATE OR DELETE ON 
 DROP TRIGGER IF EXISTS trg_worm_fin_dimension_set_entry_trunc ON public.fin_dimension_set_entry;
 CREATE TRIGGER trg_worm_fin_dimension_set_entry_trunc BEFORE TRUNCATE ON public.fin_dimension_set_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.fin_settlement_account_role
+CREATE TABLE IF NOT EXISTS public.fin_settlement_account_role (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    role_code TEXT COLLATE "C" NOT NULL CHECK (role_code IN ('STATUTORY_CASH', 'STATUTORY_AR', 'STATUTORY_AR_ADVANCE', 'STATUTORY_AP', 'STATUTORY_AP_ADVANCE', 'STATUTORY_VAT_PAYABLE', 'STATUTORY_AR_ADVANCE_VAT', 'STATUTORY_AP_ADVANCE_VAT', 'STATUTORY_REVENUE', 'STATUTORY_EXPENSE', 'MGMT_CASH', 'MGMT_AR', 'MGMT_ADV_IN', 'MGMT_AP', 'MGMT_ADV_OUT', 'MGMT_VAT_PAY', 'MGMT_VAT_REC', 'MGMT_REVENUE', 'MGMT_EXPENSE')),
+    book_scope TEXT COLLATE "C" NOT NULL CHECK (book_scope IN ('RSBU', 'MGMT')),
+    account_code TEXT COLLATE "C" NOT NULL CHECK (length(trim(account_code)) > 0),
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, role_code),
+    FOREIGN KEY (org_id, book_scope, account_code) REFERENCES fin_account (org_id, book_scope, code) ON DELETE RESTRICT
+);
+CALL axioma.install_paired_force_rls('public', 'fin_settlement_account_role', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_settlement_account_role_trunc ON public.fin_settlement_account_role;
+CREATE TRIGGER trg_worm_fin_settlement_account_role_trunc BEFORE TRUNCATE ON public.fin_settlement_account_role FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.fin_open_item
 CREATE TABLE IF NOT EXISTS public.fin_open_item (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
@@ -1746,7 +1760,7 @@ CREATE TABLE IF NOT EXISTS public.fin_settlement_batch (
     CHECK ((batch_kind = 'UNALLOCATION') = (reversal_of_batch_id IS NOT NULL)),
     CHECK ((batch_kind = 'UNALLOCATION') = (allocation_mode = 'unallocation_storno')),
     CHECK (reversal_of_batch_id IS NULL OR reversal_of_batch_id <> id),
-    CHECK ((batch_kind = 'WRITE_OFF' AND expected_legs >= 1) OR (batch_kind <> 'WRITE_OFF' AND expected_legs >= 2)),
+    CHECK ((batch_kind IN ('WRITE_OFF', 'UNALLOCATION') AND expected_legs >= 1) OR (batch_kind NOT IN ('WRITE_OFF', 'UNALLOCATION') AND expected_legs >= 2)),
     CHECK ((batch_kind = 'WRITE_OFF') = (write_off_reason IS NOT NULL AND length(trim(write_off_reason)) > 0))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_batch_reversal_uq ON public.fin_settlement_batch (org_id, reversal_of_batch_id) WHERE (reversal_of_batch_id IS NOT NULL);
@@ -3367,6 +3381,8 @@ DECLARE
     v_cr_amt          NUMERIC;
     v_dr_bu           NUMERIC;
     v_cr_bu           NUMERIC;
+    v_orig_kind       TEXT;
+    v_single_leg_ok   BOOLEAN;
 BEGIN
     SELECT
         COUNT(*),
@@ -3384,9 +3400,18 @@ BEGIN
       ON oi.org_id = l.org_id AND oi.id = l.open_item_id
     WHERE l.org_id = NEW.org_id AND l.batch_id = NEW.id;
 
+    IF NEW.batch_kind = 'UNALLOCATION' THEN
+        SELECT orig.batch_kind INTO v_orig_kind
+        FROM public.fin_settlement_batch orig
+        WHERE orig.org_id = NEW.org_id AND orig.id = NEW.reversal_of_batch_id;
+    END IF;
+
+    v_single_leg_ok := NEW.batch_kind = 'WRITE_OFF'
+        OR (NEW.batch_kind = 'UNALLOCATION' AND v_orig_kind = 'WRITE_OFF');
+
     IF v_leg_count <> NEW.expected_legs
-       OR (NEW.batch_kind = 'WRITE_OFF' AND v_leg_count < 1)
-       OR (NEW.batch_kind <> 'WRITE_OFF' AND v_leg_count < 2) THEN
+       OR (v_single_leg_ok AND v_leg_count < 1)
+       OR (NOT v_single_leg_ok AND v_leg_count < 2) THEN
         RAISE EXCEPTION 'ERR_SETTLEMENT_MIN_LEGS: batch % (%) has %/% legs', NEW.id, NEW.batch_kind, v_leg_count, NEW.expected_legs
             USING ERRCODE = '23514';
     END IF;
@@ -3401,7 +3426,7 @@ BEGIN
             USING ERRCODE = '23514';
     END IF;
 
-    IF NEW.batch_kind <> 'WRITE_OFF' THEN
+    IF NOT v_single_leg_ok THEN
         IF v_dr_cnt = 0 OR v_cr_cnt = 0 THEN
             RAISE EXCEPTION 'ERR_SETTLEMENT_IMBALANCE: batch % requires both DEBIT_OBLIGATION and CREDIT_SETTLEMENT legs', NEW.id
                 USING ERRCODE = '23514';

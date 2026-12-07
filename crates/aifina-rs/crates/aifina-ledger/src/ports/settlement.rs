@@ -17,6 +17,21 @@ use crate::ports::coa::CoaRepository;
 use crate::ports::dimensions::DimensionSetRepository;
 use crate::ports::journal::JournalRepository;
 
+/// One recipient obligation participating in a multi-recipient advance clearing batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchVatClearingRecipient<'a> {
+    /// Deterministic recipient open-item ID (used for keyed Hamilton byte-order tie-break).
+    pub recipient_id: &'a str,
+    /// Principal settled for this recipient.
+    pub settle_amount: Money,
+    /// Effective posting date for this recipient's VAT entry.
+    pub occurred_on: BusinessDate,
+    /// VAT tax period (`YYYY-Qn`).
+    pub vat_period: String,
+    /// VAT register sheet kind.
+    pub vat_sheet_kind: VatSheetKind,
+}
+
 /// Pure coordinator port decoupling core settlement clearing from jurisdiction tax packs.
 ///
 /// Implemented in P3.4 by [`crate::domain::settlement::PinnedAdvanceVatCoordinator`] over stored
@@ -44,6 +59,16 @@ pub trait AdvanceVatCoordinatorPort {
         rounding: RoundingMode,
         accounts: &SettlementAccountMap,
     ) -> Result<AdvanceVatPostingPlan, ProblemDetails>;
+
+    /// Computes multi-recipient VAT deductions/restorations from a single advance using keyed
+    /// Hamilton largest-remainder allocation `(remainder DESC, weight DESC, recipient_id ASC)`.
+    fn on_advance_cleared_batch(
+        &self,
+        advance: &OpenItem,
+        recipients: &[BatchVatClearingRecipient<'_>],
+        rounding: RoundingMode,
+        accounts: &SettlementAccountMap,
+    ) -> Result<Vec<AdvanceVatPostingPlan>, ProblemDetails>;
 
     /// Computes red storno of an earlier advance VAT posting during open-period `retro_reclass`.
     #[allow(clippy::too_many_arguments)]
@@ -160,4 +185,30 @@ pub trait SettlementRepository: JournalRepository + CoaRepository + DimensionSet
         &mut self,
         entry_id: &JournalEntryId,
     ) -> Result<JournalEntryId, ProblemDetails>;
+
+    /// Loads the organization's authoritative CoA role-to-code mapping configured via `ledger.coa.manage`.
+    async fn load_settlement_account_map(
+        &mut self,
+    ) -> Result<Option<SettlementAccountMap>, ProblemDetails>;
+
+    /// Persists the organization's authoritative CoA role-to-code mapping (`fin_settlement_account_role`).
+    async fn save_settlement_account_map(
+        &mut self,
+        accounts: &SettlementAccountMap,
+        updated_at_ms: i64,
+    ) -> Result<(), ProblemDetails>;
+
+    /// Loads positive restoration `(clearing_entry_id, vat_deduction_entry_id)` entries created by
+    /// prior `UNALLOCATION` reversals of `retro_reclass` batches touching `open_item_id`.
+    async fn load_reclass_restorations(
+        &mut self,
+        open_item_id: &PrefixedUlid,
+    ) -> Result<Vec<(JournalEntryId, Option<JournalEntryId>)>, ProblemDetails>;
+
+    /// Returns cumulative `(cum_amount_minor, cum_base_minor)` already consumed from `fin_storno_ceiling`
+    /// for `line_id` (`(0, 0)` when no storno has referenced `line_id` yet).
+    async fn load_line_storno_used(
+        &mut self,
+        line_id: &PrefixedUlid,
+    ) -> Result<(i64, i64), ProblemDetails>;
 }

@@ -38,6 +38,8 @@ pub(super) fn parse_rounding_mode(raw: &str) -> Result<RoundingMode, ProblemDeta
 pub(super) fn open_item_from_row(row: &PgRow) -> Result<OpenItem, ProblemDetails> {
     let currency_s: String = row.try_get("currency").map_err(db_err)?;
     let currency = CurrencyCode::parse(&currency_s).map_err(db_err)?;
+    let func_ccy_s: String = row.try_get("functional_currency").map_err(db_err)?;
+    let func_currency = CurrencyCode::parse(&func_ccy_s).map_err(db_err)?;
     let parse_opt_ulid = |col: &str| -> Result<Option<PrefixedUlid>, ProblemDetails> {
         let v: Option<String> = row.try_get(col).map_err(db_err)?;
         v.map(|s| PrefixedUlid::parse(&s).map_err(db_err))
@@ -54,9 +56,9 @@ pub(super) fn open_item_from_row(row: &PgRow) -> Result<OpenItem, ProblemDetails
     };
     let vat_rm_s: Option<String> = row.try_get("vat_rounding_mode").map_err(db_err)?;
     let vat_rounding_mode = vat_rm_s.as_deref().map(parse_rounding_mode).transpose()?;
-    let money = |col: &str| -> Result<Money, ProblemDetails> {
+    let money = |col: &str, ccy: CurrencyCode| -> Result<Money, ProblemDetails> {
         let m: i64 = row.try_get(col).map_err(db_err)?;
-        Money::new(m, currency).map_err(db_err)
+        Money::new(m, ccy).map_err(db_err)
     };
     Ok(OpenItem {
         id: PrefixedUlid::parse(&row.try_get::<String, _>("id").map_err(db_err)?)
@@ -90,19 +92,19 @@ pub(super) fn open_item_from_row(row: &PgRow) -> Result<OpenItem, ProblemDetails
             &row.try_get::<String, _>("fx_settlement_mode")
                 .map_err(db_err)?,
         )?,
-        orig_amount: money("orig_amount_minor")?,
-        open_amount: money("open_amount_minor")?,
-        orig_bu_base: money("orig_bu_base_minor")?,
-        open_bu_base: money("open_bu_base_minor")?,
-        orig_nu_base: money("orig_nu_base_minor")?,
-        open_nu_base: money("open_nu_base_minor")?,
+        orig_amount: money("orig_amount_minor", currency)?,
+        open_amount: money("open_amount_minor", currency)?,
+        orig_bu_base: money("orig_bu_base_minor", func_currency)?,
+        open_bu_base: money("open_bu_base_minor", func_currency)?,
+        orig_nu_base: money("orig_nu_base_minor", func_currency)?,
+        open_nu_base: money("open_nu_base_minor", func_currency)?,
         vat_rate_code: row.try_get("vat_rate_code").map_err(db_err)?,
         vat_rate_num: row.try_get("vat_rate_num").map_err(db_err)?,
         vat_rate_den: row.try_get("vat_rate_den").map_err(db_err)?,
         vat_rounding_mode,
         vat_subaccount_code: row.try_get("vat_subaccount_code").map_err(db_err)?,
-        orig_vat: money("orig_vat_minor")?,
-        open_vat: money("open_vat_minor")?,
+        orig_vat: money("orig_vat_minor", currency)?,
+        open_vat: money("open_vat_minor", currency)?,
         advance_vat_invoice_id: parse_opt_ulid("advance_vat_invoice_id")?,
         status: OpenItemStatus::parse(&row.try_get::<String, _>("status").map_err(db_err)?)?,
         created_at_ms: row.try_get("created_at").map_err(db_err)?,

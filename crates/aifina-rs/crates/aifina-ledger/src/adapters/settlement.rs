@@ -4,8 +4,8 @@ use aifina_core::{ProblemDetails, canonicalize_jcs_string, scan_json_strict};
 
 use crate::application::settlement_allocation_engine::SettlementAllocationEngine;
 use crate::application::settlement_commands::{
-    PostSettlementInvoiceCommand, PostSettlementPaymentCommand, SettlementConfig,
-    TripartiteNettingCommand, UnallocateBatchCommand, WriteOffOpenItemCommand,
+    ConfigureSettlementAccountsCommand, PostSettlementInvoiceCommand, PostSettlementPaymentCommand,
+    SettlementConfig, TripartiteNettingCommand, UnallocateBatchCommand, WriteOffOpenItemCommand,
 };
 use crate::domain::settlement::{PinnedAdvanceVatCoordinator, invalid_settlement};
 use crate::ports::settlement::SettlementRepository;
@@ -14,6 +14,7 @@ use crate::ports::settlement::SettlementRepository;
 #[must_use]
 pub fn ability(key: &str) -> Option<&'static str> {
     match key {
+        "settlement.accounts.configure" => Some("ledger.coa.manage"),
         "settlement.invoice.post"
         | "settlement.payment.post"
         | "settlement.item.write_off"
@@ -51,6 +52,14 @@ pub async fn dispatch<R: SettlementRepository>(
     })?;
     let vat = PinnedAdvanceVatCoordinator;
     let mut engine = SettlementAllocationEngine::new(repo, &vat, config);
+    if key == "settlement.accounts.configure" {
+        let cmd: ConfigureSettlementAccountsCommand = serde_json::from_str(payload_jcs)
+            .map_err(|e| invalid_settlement("aifina.validation.invalid_payload", e.to_string()))?;
+        let receipt = engine.configure_accounts(cmd, now_ms).await?;
+        return canonicalize_jcs_string(&receipt)
+            .map(Some)
+            .map_err(|e| invalid_settlement("aifina.ledger.invalid_receipt", e.to_string()));
+    }
     let receipt = match key {
         "settlement.invoice.post" => {
             let cmd: PostSettlementInvoiceCommand =

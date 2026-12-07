@@ -1,13 +1,18 @@
 //! Shared end-to-end settlement scenario exercised on BOTH PG 19 and encrypted SQLite hosts.
 
 mod checks;
+mod checks_extra;
 mod post_restart;
 
 use crate::document_scenario::Call;
 use checks::{
-    MANAGEMENT, STATUTORY, assert_money, find_open_item, id, invoice_call, payment_call,
-    run_negative_wire_and_guard_checks, seed_party_contract, vat_basis,
+    MANAGEMENT, STATUTORY, accounts_94n, assert_money, find_open_item, id, invoice_call,
+    payment_call, run_negative_wire_and_guard_checks, seed_party_contract, vat_basis,
     verify_extra_dim_permutation,
+};
+use checks_extra::{
+    verify_fx_base_currency_readback, verify_hamilton_multi_recipient_clearing,
+    verify_retro_reclass_vat_and_unalloc,
 };
 use serde_json::{Value, json};
 
@@ -47,8 +52,9 @@ pub struct SettlementScenario {
     pub rc_contract: String,
 }
 
-/// Runs Part 1 BEFORE host restart: CoA bootstrap, Mode 1 (AR/AP), Tranche 1 of Mode 2 (AR/AP),
-/// Mode 3 (`retro_reclass` AR/AP with OSV verification), extra-dim permutation reuse, and negative guards.
+/// Runs Part 1 BEFORE host restart: CoA bootstrap, authoritative account roles, Mode 1 (AR/AP),
+/// Tranche 1 of Mode 2 (AR/AP), Mode 3 (`retro_reclass` AR/AP with OSV & unalloc), FX base readback,
+/// Hamilton tie-break, extra-dim permutation reuse, and negative guards.
 pub async fn exercise_before_restart(
     mut dispatch: impl AsyncFnMut(Call) -> Result<(String, bool), String>,
     mut query: impl AsyncFnMut(&str, Value) -> Result<Value, String>,
@@ -76,36 +82,57 @@ pub async fn exercise_before_restart(
     ))
     .await?;
 
+    // Reject invalid role binding, then persist authoritative CoA settlement account-role bindings.
+    let mut bad_roles = accounts_94n();
+    bad_roles["statutoryArCode"] = Value::String("51".to_owned());
+    if dispatch(Call::new(
+        "settlement.accounts.configure",
+        "settle-roles-bad",
+        json!({"effectiveOn": "2026-01-01", "accounts": bad_roles}),
+    ))
+    .await
+    .is_ok()
+    {
+        return Err("invalid settlement account role binding must be rejected".to_owned());
+    }
+    dispatch(Call::new(
+        "settlement.accounts.configure",
+        "settle-roles-ok",
+        json!({"effectiveOn": "2026-01-01", "accounts": accounts_94n()}),
+    ))
+    .await?;
+
     verify_extra_dim_permutation(&mut dispatch, &mut query).await?;
+    verify_fx_base_currency_readback(&mut dispatch, &mut query, &dir, &art).await?;
+    verify_hamilton_multi_recipient_clearing(&mut dispatch, &mut query, &dir, &art).await?;
+    verify_retro_reclass_vat_and_unalloc(&mut dispatch, &mut query, &dir, &art).await?;
+
+    let inv = |idem: &str, side: &str, p: &str, c: &str, d: &str, m: i64| {
+        invoice_call(idem, side, p, c, &dir, &art, d, d, m, None, None)
+    };
+    let pay = |idem: &str, side: &str, p: &str, c: &str, d: &str, m: i64, b: Option<Value>| {
+        payment_call(idem, side, p, c, &dir, &art, d, d, m, b, None)
+    };
 
     // 1. Mode 1 (`direct_on_pay`) AR + AP.
     let (ar_p, ar_c) = seed_party_contract(&mut dispatch, "ar-m1", "BUYER").await?;
-    let (ar_inv_entry, _) = dispatch(invoice_call(
+    let (ar_inv_entry, _) = dispatch(inv(
         "ar-m1-inv",
         "AR",
         &ar_p,
         &ar_c,
-        &dir,
-        &art,
-        "2026-03-01",
         "2026-03-01",
         10_000_000,
-        None,
-        None,
     ))
     .await?;
-    dispatch(payment_call(
+    dispatch(pay(
         "ar-m1-pay",
         "AR",
         &ar_p,
         &ar_c,
-        &dir,
-        &art,
-        "2026-03-05",
         "2026-03-05",
         15_000_000,
-        Some(vat_basis("AR", 22, 122, false)?),
-        None,
+        Some(vat_basis(22, 122, false)?),
     ))
     .await?;
     let ar_items = query(
@@ -123,38 +150,36 @@ pub async fn exercise_before_restart(
     let batches = query("fin.settlement_batches", json!({})).await?;
     let ar_direct_batch_id = batches
         .as_array()
-        .and_then(|a| a.first())
+        .and_then(|a| {
+            a.iter().find(|b| {
+                b["legs"].as_array().is_some_and(|ls| {
+                    ls.iter()
+                        .any(|l| l["openItemId"].as_str() == Some(&ar_direct_item_id))
+                })
+            })
+        })
         .and_then(|b| b["batch"]["id"].as_str())
-        .ok_or("missing batch id")?
+        .ok_or("missing direct batch id")?
         .to_owned();
 
     let (ap_p, ap_c) = seed_party_contract(&mut dispatch, "ap-m1", "SUPPLIER").await?;
-    dispatch(invoice_call(
+    dispatch(inv(
         "ap-m1-bill",
         "AP",
         &ap_p,
         &ap_c,
-        &dir,
-        &art,
-        "2026-03-01",
         "2026-03-01",
         10_000_000,
-        None,
-        None,
     ))
     .await?;
-    dispatch(payment_call(
+    dispatch(pay(
         "ap-m1-pay",
         "AP",
         &ap_p,
         &ap_c,
-        &dir,
-        &art,
-        "2026-03-05",
         "2026-03-05",
         15_000_000,
-        Some(vat_basis("AP", 22, 122, false)?),
-        None,
+        Some(vat_basis(22, 122, false)?),
     ))
     .await?;
     let ap_items = query(
@@ -172,32 +197,23 @@ pub async fn exercise_before_restart(
     // 2. Mode 2 (`clearing_entry`) — open AR/AP telescopic + transitional advances, post Tranche 1 BEFORE restart!
     let (ar_tel_party, ar_tel_contract) =
         seed_party_contract(&mut dispatch, "ar-tel", "BUYER").await?;
-    dispatch(payment_call(
+    dispatch(pay(
         "ar-tel-adv",
         "AR",
         &ar_tel_party,
         &ar_tel_contract,
-        &dir,
-        &art,
-        "2026-03-01",
         "2026-03-01",
         1_000_000,
-        Some(vat_basis("AR", 22, 122, false)?),
-        None,
+        Some(vat_basis(22, 122, false)?),
     ))
     .await?;
-    let replay_call = invoice_call(
+    let replay_call = inv(
         "ar-tel-t1",
         "AR",
         &ar_tel_party,
         &ar_tel_contract,
-        &dir,
-        &art,
-        "2026-03-02",
         "2026-03-02",
         333_333,
-        None,
-        None,
     );
     let (replay_entry_id, replayed) = dispatch(replay_call.clone()).await?;
     if replayed {
@@ -206,80 +222,58 @@ pub async fn exercise_before_restart(
 
     let (ap_tel_party, ap_tel_contract) =
         seed_party_contract(&mut dispatch, "ap-tel", "SUPPLIER").await?;
-    dispatch(payment_call(
+    dispatch(pay(
         "ap-tel-adv",
         "AP",
         &ap_tel_party,
         &ap_tel_contract,
-        &dir,
-        &art,
-        "2026-03-01",
         "2026-03-01",
         1_000_000,
-        Some(vat_basis("AP", 22, 122, false)?),
-        None,
+        Some(vat_basis(22, 122, false)?),
     ))
     .await?;
-    dispatch(invoice_call(
+    dispatch(inv(
         "ap-tel-t1",
         "AP",
         &ap_tel_party,
         &ap_tel_contract,
-        &dir,
-        &art,
-        "2026-03-02",
         "2026-03-02",
         333_333,
-        None,
-        None,
     ))
     .await?;
 
     let (trans_party, trans_contract) =
         seed_party_contract(&mut dispatch, "trans", "BUYER").await?;
-    dispatch(payment_call(
+    dispatch(pay(
         "trans-adv",
         "AR",
         &trans_party,
         &trans_contract,
-        &dir,
-        &art,
-        "2026-03-01",
         "2026-03-01",
         12_000_000,
-        Some(vat_basis("AR", 20, 120, false)?),
-        None,
+        Some(vat_basis(20, 120, false)?),
     ))
     .await?;
 
     // 3. Mode 3 (`retro_reclass`) open-period 4-leg AR & AP + OSV check.
     let (rc_party, rc_contract) = seed_party_contract(&mut dispatch, "rc-ar", "BUYER").await?;
-    dispatch(payment_call(
+    dispatch(pay(
         "rc-ar-pay",
         "AR",
         &rc_party,
         &rc_contract,
-        &dir,
-        &art,
-        "2026-03-15",
         "2026-03-15",
         12_200_000,
-        Some(vat_basis("AR", 22, 122, false)?),
-        None,
+        Some(vat_basis(22, 122, false)?),
     ))
     .await?;
-    dispatch(invoice_call(
+    dispatch(inv(
         "rc-ar-late-inv",
         "AR",
         &rc_party,
         &rc_contract,
-        &dir,
-        &art,
-        "2026-03-10",
         "2026-03-10",
         12_200_000,
-        None,
-        None,
     ))
     .await?;
     let bal = query("fin.settlement_balances", json!({"bookCode": "RSBU", "currency": "RUB", "partyId": rc_party, "contractId": rc_contract})).await?;
@@ -313,7 +307,7 @@ pub async fn exercise_before_restart(
         "2026-03-15",
         "2026-03-15",
         12_200_000,
-        Some(vat_basis("AP", 22, 122, false)?),
+        Some(vat_basis(22, 122, false)?),
         None,
     ))
     .await?;
@@ -332,7 +326,7 @@ pub async fn exercise_before_restart(
     ))
     .await?;
 
-    // 4. Negative wire, missing VAT rollback, cross-currency, and storno-of-allocated guard checks.
+    // 4. Negative wire, caller-override, cross-currency, and storno-of-allocated guard checks.
     run_negative_wire_and_guard_checks(
         &mut dispatch,
         &mut query,
@@ -356,7 +350,7 @@ pub async fn exercise_before_restart(
         "2026-03-01",
         "2026-03-01",
         12_200_000,
-        Some(vat_basis("AR", 22, 122, false)?),
+        Some(vat_basis(22, 122, false)?),
         None,
     ))
     .await?;

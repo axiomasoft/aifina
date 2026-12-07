@@ -32,6 +32,44 @@ pub(super) fn verify_p33_upgrade_and_direct_guards() -> Result<(), String> {
     apply_journal_migration(&conn).map_err(|e| e.to_string())?;
     conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
 
+    let pre_has_open_item: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fin_open_item')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if pre_has_open_item {
+        return Err("P3.3 predecessor SQLite DB must not yet contain fin_open_item".to_owned());
+    }
+    let snapshot_lines =
+        |c: &aifina_store_sqlite::rusqlite::Connection| -> Result<Vec<String>, String> {
+            let mut s = c
+            .prepare(
+                "SELECT id || '|' || org_id || '|' || entry_id || '|' || book_code || '|' || line_no || '|' || amount_minor || '|' || base_amount_minor || '|' || COALESCE(open_item_id, '<NULL>')
+                 FROM fin_journal_line ORDER BY id COLLATE BINARY ASC",
+            )
+            .map_err(|e| e.to_string())?;
+            s.query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())
+        };
+    let snapshot_seals =
+        |c: &aifina_store_sqlite::rusqlite::Connection| -> Result<Vec<String>, String> {
+            let mut s = c
+                .prepare(
+                    "SELECT org_id || '|' || entry_id || '|' || sealed_at || '|' || sealed_by
+                 FROM fin_entry_seal ORDER BY entry_id COLLATE BINARY ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            s.query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())
+        };
+    let pre_lines = snapshot_lines(&conn)?;
+    let pre_seals = snapshot_seals(&conn)?;
     let pre_count: i64 = conn
         .query_row(RECOVERED, [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
@@ -51,6 +89,9 @@ pub(super) fn verify_p33_upgrade_and_direct_guards() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     apply_settlement_migration(&conn).map_err(|e| e.to_string())?;
     conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+    if snapshot_lines(&conn)? != pre_lines || snapshot_seals(&conn)? != pre_seals {
+        return Err("SQLite P3.3 upgrade mutated fin_journal_line or fin_entry_seal".to_owned());
+    }
 
     // 3. Assert `PRAGMA foreign_key_list('fin_journal_line')` has real composite FK to `fin_open_item`!
     let fk_cols: Vec<(String, String)> = {
@@ -246,5 +287,54 @@ pub(super) fn verify_p33_upgrade_and_direct_guards() -> Result<(), String> {
         ));
     }
 
+    Ok(())
+}
+
+/// Audits the reopened encrypted SQLite standalone store directly after `exercise_after_restart`
+/// to prove that mid-TX rollback after the first clearing leg left 0 `local_cmd_receipt` and 0
+/// `sync_outbox` rows for the aborted 200k payment, while the 100k retry persisted 1 of each.
+pub(super) fn verify_sqlite_rollback_receipt_and_outbox(
+    store_dir: &std::path::Path,
+    org_id: &str,
+    password: &str,
+) -> Result<(), String> {
+    let ks = aifina_store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile::read_from_file(
+        &store_dir.join("standalone.aifina.keystore"),
+    )
+    .map_err(|e| e.to_string())?;
+    let bundle = ks
+        .unlock_with_master_password(password.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let dek = bundle.dek_zeroizing();
+    let (conn, _lock) = open_hardened_connection(
+        &store_dir.join("standalone.aifina"),
+        &dek,
+        false,
+        SyncProfile::Normal,
+        DeviceProfile::Desktop,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let count = |sql: &str| -> Result<i64, String> {
+        conn.query_row(sql, params![org_id], |r| r.get(0))
+            .map_err(|e| e.to_string())
+    };
+    let bad_r = count(
+        "SELECT COUNT(*) FROM local_cmd_receipt WHERE org_id = ?1 AND idempotency_key = 'metadata-contract-rb-audit-no-receipt'",
+    )?;
+    let ok_r = count(
+        "SELECT COUNT(*) FROM local_cmd_receipt WHERE org_id = ?1 AND idempotency_key = 'metadata-contract-rb-after-first-leg'",
+    )?;
+    let bad_o = count(
+        "SELECT COUNT(*) FROM sync_outbox WHERE org_id = ?1 AND idempotency_key = 'metadata-contract-rb-audit-no-receipt'",
+    )?;
+    let ok_o = count(
+        "SELECT COUNT(*) FROM sync_outbox WHERE org_id = ?1 AND idempotency_key = 'metadata-contract-rb-after-first-leg'",
+    )?;
+    if bad_r != 0 || ok_r != 1 || bad_o != 0 || ok_o != 1 {
+        return Err(format!(
+            "SQLite rollback receipt/outbox mismatch: bad_r={bad_r} ok_r={ok_r} bad_o={bad_o} ok_o={ok_o}"
+        ));
+    }
     Ok(())
 }

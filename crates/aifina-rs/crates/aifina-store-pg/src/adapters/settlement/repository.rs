@@ -301,65 +301,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         batch: &SettlementBatch,
         legs: &[SettlementLeg],
     ) -> Result<(), ProblemDetails> {
-        sqlx::query(include_str!(
-            "../../../sql/settlement/queries/insert_batch.sql"
-        ))
-        .bind(batch.id.as_str())
-        .bind(batch.org_id.as_str())
-        .bind(batch.book_code.as_str())
-        .bind(batch.batch_kind.as_str())
-        .bind(batch.allocation_mode.as_str())
-        .bind(i64::from(batch.expected_legs))
-        .bind(
-            batch
-                .reversal_of_batch_id
-                .as_ref()
-                .map(PrefixedUlid::as_str),
-        )
-        .bind(batch.clearing_entry_id.as_str())
-        .bind(
-            batch
-                .vat_deduction_entry_id
-                .as_ref()
-                .map(JournalEntryId::as_str),
-        )
-        .bind(
-            batch
-                .fx_realized_entry_id
-                .as_ref()
-                .map(JournalEntryId::as_str),
-        )
-        .bind(batch.write_off_reason.as_deref())
-        .bind(batch.created_at_ms)
-        .execute(&mut *self.conn)
-        .await
-        .map_err(db_err)?;
-
-        for leg in legs {
-            sqlx::query(include_str!(
-                "../../../sql/settlement/queries/insert_leg.sql"
-            ))
-            .bind(leg.id.as_str())
-            .bind(leg.org_id.as_str())
-            .bind(leg.batch_id.as_str())
-            .bind(i64::from(leg.leg_no))
-            .bind(leg.open_item_id.as_str())
-            .bind(leg.leg_role.as_str())
-            .bind(leg.delta_amount.minor)
-            .bind(leg.delta_bu_base.minor)
-            .bind(leg.delta_nu_base.minor)
-            .bind(leg.delta_vat.minor)
-            .bind(leg.created_at_ms)
-            .execute(&mut *self.conn)
-            .await
-            .map_err(db_err)?;
-        }
-
-        sqlx::raw_sql("SET CONSTRAINTS fk_batch_requires_last_leg, trg_fin_settlement_batch_conservation IMMEDIATE; SET CONSTRAINTS fk_batch_requires_last_leg, trg_fin_settlement_batch_conservation DEFERRED")
-            .execute(&mut *self.conn)
-            .await
-            .map_err(db_err)?;
-        Ok(())
+        super::repo_helpers::insert_settlement_batch(self.conn, batch, legs).await
     }
 
     async fn verify_scope_ownership(
@@ -383,5 +325,46 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         entry_id: &JournalEntryId,
     ) -> Result<JournalEntryId, ProblemDetails> {
         super::repo_helpers::group_id_for_entry(self.conn, self.ctx.org_id.as_str(), entry_id).await
+    }
+
+    async fn load_settlement_account_map(
+        &mut self,
+    ) -> Result<Option<aifina_ledger::domain::settlement::SettlementAccountMap>, ProblemDetails>
+    {
+        super::repo_helpers::load_settlement_account_map(self.conn, self.ctx.org_id.as_str()).await
+    }
+
+    async fn save_settlement_account_map(
+        &mut self,
+        accounts: &aifina_ledger::domain::settlement::SettlementAccountMap,
+        updated_at_ms: i64,
+    ) -> Result<(), ProblemDetails> {
+        super::repo_helpers::save_settlement_account_map(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            accounts,
+            updated_at_ms,
+        )
+        .await
+    }
+
+    async fn load_reclass_restorations(
+        &mut self,
+        open_item_id: &PrefixedUlid,
+    ) -> Result<Vec<(JournalEntryId, Option<JournalEntryId>)>, ProblemDetails> {
+        super::repo_helpers::load_reclass_restorations(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            open_item_id,
+        )
+        .await
+    }
+
+    async fn load_line_storno_used(
+        &mut self,
+        line_id: &PrefixedUlid,
+    ) -> Result<(i64, i64), ProblemDetails> {
+        super::repo_helpers::load_line_storno_used(self.conn, self.ctx.org_id.as_str(), line_id)
+            .await
     }
 }

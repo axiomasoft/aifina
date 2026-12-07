@@ -45,6 +45,26 @@ impl SettlementConfig {
     }
 }
 
+/// Admin command (`ledger.coa.manage`) binding the organization's authoritative settlement account roles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConfigureSettlementAccountsCommand {
+    /// Business date on which all bound account versions must be active and postable.
+    pub effective_on: BusinessDate,
+    /// Complete role-to-code mapping validated against the installed CoA profiles.
+    pub accounts: SettlementAccountMap,
+}
+
+/// Receipt returned by `settlement.accounts.configure`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettlementAccountsReceipt {
+    /// Total number of settlement account roles bound.
+    pub configured_roles: usize,
+    /// Persistence timestamp in Unix ms.
+    pub updated_at_ms: i64,
+}
+
 /// Command to post an invoice/bill and automatically clear open advances (Mode 2 or Mode 3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -87,8 +107,6 @@ pub struct PostSettlementInvoiceCommand {
     pub extra_dims: BTreeMap<ExtraDimTypeCode, PrefixedUlid>,
     /// Explicit rounding mode (L02).
     pub rounding: RoundingMode,
-    /// CoA role-to-code mapping resolved from the organization's profile.
-    pub accounts: SettlementAccountMap,
 }
 
 /// Command to post a payment and automatically clear open invoices (Mode 1 `direct_on_pay`)
@@ -137,8 +155,6 @@ pub struct PostSettlementPaymentCommand {
     pub extra_dims: BTreeMap<ExtraDimTypeCode, PrefixedUlid>,
     /// Explicit rounding mode (L02).
     pub rounding: RoundingMode,
-    /// CoA role-to-code mapping.
-    pub accounts: SettlementAccountMap,
 }
 
 /// Command to unallocate a previously committed settlement batch (prerequisite for storno).
@@ -169,8 +185,6 @@ pub struct WriteOffOpenItemCommand {
     pub article_id: PrefixedUlid,
     /// Functional currency.
     pub functional_currency: CurrencyCode,
-    /// CoA role-to-code mapping.
-    pub accounts: SettlementAccountMap,
 }
 
 /// One leg input for multi-contract / tripartite netting.
@@ -203,8 +217,6 @@ pub struct TripartiteNettingCommand {
     pub credit_legs: Vec<NettingLegInput>,
     /// Explicit rounding mode.
     pub rounding: RoundingMode,
-    /// CoA role-to-code mapping.
-    pub accounts: SettlementAccountMap,
 }
 
 /// Typed receipt returned by all settlement commands (0 `serde_json::Value`).

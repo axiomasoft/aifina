@@ -7,11 +7,56 @@
 
 use std::collections::BTreeMap;
 
-use aifina_core::{Money, MoneyAllocation, ProblemDetails, RationalRate, RoundingMode};
+use aifina_core::{
+    BusinessDate, Money, MoneyAllocation, PrefixedUlid, ProblemDetails, RationalRate, RoundingMode,
+};
+use serde::{Deserialize, Serialize};
 
 use crate::domain::coa::AccountPolicyValidator;
 
 use super::invalid_settlement;
+use super::types::VatSheetKind;
+
+/// One pure balanced GL delta emitted by the advance VAT coordinator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdvanceVatGlDelta {
+    /// Debit account code in statutory book (resolved from pinned CoA profile).
+    pub statutory_debit_code: String,
+    /// Credit account code in statutory book (resolved from pinned CoA profile).
+    pub statutory_credit_code: String,
+    /// Debit account code in management book.
+    pub mgmt_debit_code: String,
+    /// Credit account code in management book.
+    pub mgmt_credit_code: String,
+    /// Signed or positive VAT amount (negative only for red storno).
+    pub amount: Money,
+    /// Effective posting date for the VAT entry.
+    pub occurred_on: BusinessDate,
+    /// VAT tax period (`YYYY-Qn`).
+    pub vat_period: String,
+    /// Main or additional tax register sheet.
+    pub vat_sheet_kind: VatSheetKind,
+    /// True when this delta represents a red storno of an earlier advance VAT entry.
+    pub is_red_storno: bool,
+    /// Optional advance VAT invoice document cleared or cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advance_vat_invoice_id: Option<PrefixedUlid>,
+}
+
+/// Result produced by `AdvanceVatCoordinatorPort` operations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdvanceVatPostingPlan {
+    /// Computed VAT amount (`0` when explicitly exempt or advance has `open_vat == 0`).
+    pub vat_amount: Money,
+    /// Optional balanced GL delta to commit via `PostingPipeline`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gl_delta: Option<AdvanceVatGlDelta>,
+    /// Advance VAT invoice identifiers cleared/referenced by this operation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleared_advance_vat_invoice_ids: Vec<PrefixedUlid>,
+}
 
 /// Pure telescopic allocator for advance VAT, BU base, and NU base slices.
 pub struct TelescopicVatAllocator;

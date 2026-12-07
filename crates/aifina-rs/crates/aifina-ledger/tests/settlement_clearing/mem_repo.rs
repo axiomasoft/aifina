@@ -1,5 +1,7 @@
 //! In-memory `SettlementRepository` for fast domain & property tests (0 SQL, 0 country tokens).
+#![allow(dead_code)]
 
+mod mem_repo_setup;
 mod mem_repo_traits;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,18 +9,15 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use aifina_core::{
-    AccountId, ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, JournalEntryId,
-    Money, OrgId, PartyId, PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId,
-    domain::temporal::ValidInterval,
+    BusinessDate, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
-use aifina_ledger::domain::coa::{
-    AccountClass, AccountKind, AccountVersion, BookScope, FxRevalMode, LegSide, ReportingRole,
-};
-use aifina_ledger::domain::dimensions::{InternedDimensionSet, SubkontoSchema};
+use aifina_ledger::domain::coa::{AccountVersion, BookScope};
+use aifina_ledger::domain::dimensions::InternedDimensionSet;
 use aifina_ledger::domain::journal::sealed::SealedGroup;
 use aifina_ledger::domain::settlement::{
-    OpenItem, OpenItemStatus, PeriodLockState, SettlementAccountMap, SettlementBatch,
-    SettlementBatchWithLegs, SettlementLeg, TaxPeriodLockState,
+    AllocationMode, OpenItem, OpenItemStatus, PeriodLockState, SettlementAccountMap,
+    SettlementBatch, SettlementBatchKind, SettlementBatchWithLegs, SettlementLeg,
+    TaxPeriodLockState,
 };
 use aifina_ledger::ports::settlement::{SettlementRepository, SettlementScopeFilter};
 
@@ -35,10 +34,13 @@ pub(crate) struct MemSettlementRepo {
     pub ctx: TenantCtx,
     pub accounts_by_code: BTreeMap<(BookScope, String), AccountVersion>,
     pub accounts_by_ver: BTreeMap<PrefixedUlid, AccountVersion>,
+    pub configured_accounts: Option<SettlementAccountMap>,
     pub dim_sets: BTreeMap<PrefixedUlid, InternedDimensionSet>,
     pub dim_by_hash: BTreeMap<String, PrefixedUlid>,
     pub groups: BTreeMap<JournalEntryId, SealedGroup>,
     pub entry_to_group: BTreeMap<JournalEntryId, JournalEntryId>,
+    pub line_originals: BTreeMap<PrefixedUlid, (i64, i64)>,
+    pub storno_ceiling: BTreeMap<PrefixedUlid, (i64, i64)>,
     pub open_items: BTreeMap<PrefixedUlid, OpenItem>,
     pub batches: BTreeMap<PrefixedUlid, SettlementBatchWithLegs>,
     pub locked_periods: BTreeMap<(BookScope, String), PeriodLockState>,
@@ -50,125 +52,14 @@ pub(crate) struct MemSettlementRepo {
 
 impl MemSettlementRepo {
     pub(crate) fn new(accounts: &SettlementAccountMap) -> Self {
-        let ctx = TenantCtx {
-            org_id: OrgId::generate(),
-            actor_id: ActorId::generate(),
-            actor_kind: ActorKind::Human,
-            tenant_id: TenantId::generate(),
-            session_id: SessionId::generate(),
-            active_role_id: "owner".to_owned(),
-            policy_epoch: 1,
-            staff_epoch: 1,
-            correlation_id: CommandReceiptId::generate(),
-            visible_direction_ids: "*".to_owned(),
-            read_sensitive: true,
-        };
-        let mut repo = Self {
-            ctx,
-            accounts_by_code: BTreeMap::new(),
-            accounts_by_ver: BTreeMap::new(),
-            dim_sets: BTreeMap::new(),
-            dim_by_hash: BTreeMap::new(),
-            groups: BTreeMap::new(),
-            entry_to_group: BTreeMap::new(),
-            open_items: BTreeMap::new(),
-            batches: BTreeMap::new(),
-            locked_periods: BTreeMap::new(),
-            locked_tax_periods: BTreeMap::new(),
-            owned_parties: BTreeSet::new(),
-            owned_contracts: BTreeMap::new(),
-            last_locked_keys: Vec::new(),
-        };
-        for (book, code) in [
-            (BookScope::Rsbu, &accounts.statutory_cash_code),
-            (BookScope::Rsbu, &accounts.statutory_ar_code),
-            (BookScope::Rsbu, &accounts.statutory_ar_advance_code),
-            (BookScope::Rsbu, &accounts.statutory_ap_code),
-            (BookScope::Rsbu, &accounts.statutory_ap_advance_code),
-            (BookScope::Rsbu, &accounts.statutory_revenue_code),
-            (BookScope::Rsbu, &accounts.statutory_expense_code),
-            (BookScope::Rsbu, &accounts.statutory_vat_payable_code),
-            (BookScope::Rsbu, &accounts.statutory_ar_advance_vat_code),
-            (BookScope::Rsbu, &accounts.statutory_ap_advance_vat_code),
-            (BookScope::Mgmt, &accounts.mgmt_cash_code),
-            (BookScope::Mgmt, &accounts.mgmt_ar_code),
-            (BookScope::Mgmt, &accounts.mgmt_adv_in_code),
-            (BookScope::Mgmt, &accounts.mgmt_ap_code),
-            (BookScope::Mgmt, &accounts.mgmt_adv_out_code),
-            (BookScope::Mgmt, &accounts.mgmt_revenue_code),
-            (BookScope::Mgmt, &accounts.mgmt_expense_code),
-            (BookScope::Mgmt, &accounts.mgmt_vat_pay_code),
-            (BookScope::Mgmt, &accounts.mgmt_vat_rec_code),
-        ] {
-            repo.register_account(book, code);
-        }
+        let mut repo = Self::empty(accounts);
+        repo.seed_default_accounts(accounts);
         repo
-    }
-
-    pub(crate) fn register_account(&mut self, book: BookScope, code: &str) {
-        let ver_id = PrefixedUlid::generate("acv").expect("ulid");
-        let acc_id = AccountId::generate();
-        let ver = AccountVersion {
-            id: ver_id.clone(),
-            account_id: acc_id,
-            book_scope: book,
-            code: code.to_owned(),
-            name_i18n_jcs: format!("{{\"en\":\"{code}\"}}"),
-            parent_path: "/".to_owned(),
-            account_class: AccountClass::Balance,
-            account_kind: AccountKind::ActivePassive,
-            is_postable: true,
-            disallow_negative_balance: false,
-            is_tax_tracked: false,
-            fx_reval_mode: FxRevalMode::None,
-            deferred_tax_category: "NONE".to_owned(),
-            subkonto_schema: SubkontoSchema::default(),
-            reporting_role: ReportingRole::None,
-            valid: ValidInterval {
-                valid_from: BusinessDate::parse("2020-01-01").expect("date"),
-                valid_to: None,
-            },
-            recorded_at_ms: 0,
-            superseded_at_ms: None,
-            superseded_by_id: None,
-        };
-        self.accounts_by_code
-            .insert((book, code.to_owned()), ver.clone());
-        self.accounts_by_ver.insert(ver_id, ver);
     }
 
     pub(crate) fn register_scope(&mut self, party: &PartyId, contract: &PrefixedUlid) {
         self.owned_parties.insert(party.clone());
         self.owned_contracts.insert(contract.clone(), party.clone());
-    }
-
-    pub(crate) fn account_turnover_and_saldo(
-        &self,
-        book: BookScope,
-        code: &str,
-        ccy: CurrencyCode,
-    ) -> (i64, i64, i64) {
-        let Some(ver) = self.accounts_by_code.get(&(book, code.to_owned())) else {
-            return (0, 0, 0);
-        };
-        let mut dr = 0_i64;
-        let mut cr = 0_i64;
-        for group in self.groups.values() {
-            for entry in &group.posting.entries {
-                if entry.book_code != book {
-                    continue;
-                }
-                for line in &entry.lines {
-                    if line.leg.account_version_id == ver.id && line.leg.amount.currency == ccy {
-                        match line.leg.side {
-                            LegSide::Debit => dr += line.leg.amount.minor,
-                            LegSide::Credit => cr += line.leg.amount.minor,
-                        }
-                    }
-                }
-            }
-        }
-        (dr, cr, dr - cr)
     }
 }
 
@@ -218,12 +109,24 @@ impl SettlementRepository for MemSettlementRepo {
 
     async fn load_active_batches_for_scope(
         &mut self,
-        _f: &SettlementScopeFilter,
+        f: &SettlementScopeFilter,
     ) -> Result<Vec<SettlementBatchWithLegs>, ProblemDetails> {
         Ok(self
             .batches
             .values()
-            .filter(|b| !b.is_unallocated)
+            .filter(|b| {
+                !b.is_unallocated
+                    && b.batch.batch_kind != SettlementBatchKind::Unallocation
+                    && b.legs.iter().any(|l| {
+                        self.open_items.get(&l.open_item_id).is_some_and(|i| {
+                            i.book_code == f.book_code
+                                && i.party_id == f.party_id
+                                && i.contract_id == f.contract_id
+                                && f.currency.is_none_or(|c| i.currency == c)
+                                && i.agency_principal_party_id == f.agency_principal_party_id
+                        })
+                    })
+            })
             .cloned()
             .collect())
     }
@@ -300,6 +203,23 @@ impl SettlementRepository for MemSettlementRepo {
         batch: &SettlementBatch,
         legs: &[SettlementLeg],
     ) -> Result<(), ProblemDetails> {
+        let single_leg_ok = batch.batch_kind == SettlementBatchKind::WriteOff
+            || (batch.batch_kind == SettlementBatchKind::Unallocation
+                && batch
+                    .reversal_of_batch_id
+                    .as_ref()
+                    .and_then(|id| self.batches.get(id))
+                    .is_some_and(|orig| orig.batch.batch_kind == SettlementBatchKind::WriteOff));
+        if legs.len() != usize::from(batch.expected_legs)
+            || (!single_leg_ok && legs.len() < 2)
+            || (single_leg_ok && legs.is_empty())
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.ledger.invalid_settlement_batch",
+                "ERR_SETTLEMENT_MIN_LEGS",
+            )
+            .with_status(422));
+        }
         for leg in legs {
             let item = self.open_items.get_mut(&leg.open_item_id).ok_or_else(|| {
                 ProblemDetails::from_code("aifina.ledger.not_found", "missing item")
@@ -332,7 +252,11 @@ impl SettlementRepository for MemSettlementRepo {
             item.open_nu_base = Money::new(new_nu, item.orig_nu_base.currency).expect("m");
             item.open_vat = Money::new(new_vat, item.currency).expect("m");
             item.status = if new_amt == 0 {
-                OpenItemStatus::Cleared
+                if batch.batch_kind == SettlementBatchKind::WriteOff {
+                    OpenItemStatus::WrittenOff
+                } else {
+                    OpenItemStatus::Cleared
+                }
             } else {
                 OpenItemStatus::Open
             };
@@ -387,5 +311,58 @@ impl SettlementRepository for MemSettlementRepo {
             .get(entry_id)
             .cloned()
             .ok_or_else(|| ProblemDetails::from_code("aifina.ledger.not_found", "missing entry"))
+    }
+
+    async fn load_settlement_account_map(
+        &mut self,
+    ) -> Result<Option<SettlementAccountMap>, ProblemDetails> {
+        Ok(self.configured_accounts.clone())
+    }
+
+    async fn save_settlement_account_map(
+        &mut self,
+        accounts: &SettlementAccountMap,
+        _updated_at_ms: i64,
+    ) -> Result<(), ProblemDetails> {
+        self.configured_accounts = Some(accounts.clone());
+        Ok(())
+    }
+
+    async fn load_reclass_restorations(
+        &mut self,
+        open_item_id: &PrefixedUlid,
+    ) -> Result<Vec<(JournalEntryId, Option<JournalEntryId>)>, ProblemDetails> {
+        let mut out: Vec<(i64, String, JournalEntryId, Option<JournalEntryId>)> = self
+            .batches
+            .values()
+            .filter(|u| {
+                u.batch.batch_kind == SettlementBatchKind::Unallocation
+                    && u.legs.iter().any(|l| &l.open_item_id == open_item_id)
+                    && u.batch
+                        .reversal_of_batch_id
+                        .as_ref()
+                        .and_then(|orig_id| self.batches.get(orig_id))
+                        .is_some_and(|orig| {
+                            orig.batch.allocation_mode == AllocationMode::RetroReclass
+                        })
+            })
+            .map(|u| {
+                (
+                    u.batch.created_at_ms,
+                    u.batch.id.as_str().to_owned(),
+                    u.batch.clearing_entry_id.clone(),
+                    u.batch.vat_deduction_entry_id.clone(),
+                )
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        Ok(out.into_iter().map(|(_, _, c, v)| (c, v)).collect())
+    }
+
+    async fn load_line_storno_used(
+        &mut self,
+        line_id: &PrefixedUlid,
+    ) -> Result<(i64, i64), ProblemDetails> {
+        Ok(self.storno_ceiling.get(line_id).copied().unwrap_or((0, 0)))
     }
 }

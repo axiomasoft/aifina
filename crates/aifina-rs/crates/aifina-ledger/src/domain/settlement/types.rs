@@ -28,8 +28,9 @@ pub struct AdvanceVatBasis {
     /// Advance tax invoice document identifier (populated when issued/received).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advance_vat_invoice_id: Option<PrefixedUlid>,
-    /// Account code for the advance VAT subaccount resolved from the pinned CoA profile.
-    pub vat_subaccount_code: String,
+    /// Optional account code for the advance VAT subaccount (must match org profile role if supplied).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vat_subaccount_code: Option<String>,
     /// Explicit zero-VAT exemption marker (zero VAT without explicit exemption is rejected).
     #[serde(default)]
     pub tax_exempt: bool,
@@ -77,6 +78,110 @@ pub struct SettlementAccountMap {
     pub mgmt_revenue_code: String,
     /// Management book expense counterpart account code.
     pub mgmt_expense_code: String,
+}
+
+impl SettlementAccountMap {
+    /// Returns all 19 canonical `(role_code, book_scope, account_code)` bindings in stable order.
+    #[must_use]
+    pub fn as_role_bindings(&self) -> [(&'static str, BookScope, &str); 19] {
+        [
+            ("STATUTORY_CASH", BookScope::Rsbu, &self.statutory_cash_code),
+            ("STATUTORY_AR", BookScope::Rsbu, &self.statutory_ar_code),
+            (
+                "STATUTORY_AR_ADVANCE",
+                BookScope::Rsbu,
+                &self.statutory_ar_advance_code,
+            ),
+            ("STATUTORY_AP", BookScope::Rsbu, &self.statutory_ap_code),
+            (
+                "STATUTORY_AP_ADVANCE",
+                BookScope::Rsbu,
+                &self.statutory_ap_advance_code,
+            ),
+            (
+                "STATUTORY_VAT_PAYABLE",
+                BookScope::Rsbu,
+                &self.statutory_vat_payable_code,
+            ),
+            (
+                "STATUTORY_AR_ADVANCE_VAT",
+                BookScope::Rsbu,
+                &self.statutory_ar_advance_vat_code,
+            ),
+            (
+                "STATUTORY_AP_ADVANCE_VAT",
+                BookScope::Rsbu,
+                &self.statutory_ap_advance_vat_code,
+            ),
+            (
+                "STATUTORY_REVENUE",
+                BookScope::Rsbu,
+                &self.statutory_revenue_code,
+            ),
+            (
+                "STATUTORY_EXPENSE",
+                BookScope::Rsbu,
+                &self.statutory_expense_code,
+            ),
+            ("MGMT_CASH", BookScope::Mgmt, &self.mgmt_cash_code),
+            ("MGMT_AR", BookScope::Mgmt, &self.mgmt_ar_code),
+            ("MGMT_ADV_IN", BookScope::Mgmt, &self.mgmt_adv_in_code),
+            ("MGMT_AP", BookScope::Mgmt, &self.mgmt_ap_code),
+            ("MGMT_ADV_OUT", BookScope::Mgmt, &self.mgmt_adv_out_code),
+            ("MGMT_VAT_PAY", BookScope::Mgmt, &self.mgmt_vat_pay_code),
+            ("MGMT_VAT_REC", BookScope::Mgmt, &self.mgmt_vat_rec_code),
+            ("MGMT_REVENUE", BookScope::Mgmt, &self.mgmt_revenue_code),
+            ("MGMT_EXPENSE", BookScope::Mgmt, &self.mgmt_expense_code),
+        ]
+    }
+
+    /// Reconstructs a complete [`SettlementAccountMap`] from persisted role rows (`None` if empty).
+    pub fn from_role_bindings(
+        rows: &[(String, BookScope, String)],
+    ) -> Result<Option<Self>, ProblemDetails> {
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let get = |role: &str, expected_book: BookScope| -> Result<String, ProblemDetails> {
+            let found = rows.iter().find(|(r, _, _)| r == role).ok_or_else(|| {
+                invalid_settlement(
+                    "aifina.ledger.settlement_accounts_incomplete",
+                    format!("missing configured settlement account role `{role}`"),
+                )
+            })?;
+            if found.1 != expected_book {
+                return Err(invalid_settlement(
+                    "aifina.ledger.account_role_mismatch",
+                    format!(
+                        "settlement role `{role}` bound to book `{}`, expected `{expected_book}`",
+                        found.1
+                    ),
+                ));
+            }
+            Ok(found.2.clone())
+        };
+        Ok(Some(Self {
+            statutory_cash_code: get("STATUTORY_CASH", BookScope::Rsbu)?,
+            statutory_ar_code: get("STATUTORY_AR", BookScope::Rsbu)?,
+            statutory_ar_advance_code: get("STATUTORY_AR_ADVANCE", BookScope::Rsbu)?,
+            statutory_ap_code: get("STATUTORY_AP", BookScope::Rsbu)?,
+            statutory_ap_advance_code: get("STATUTORY_AP_ADVANCE", BookScope::Rsbu)?,
+            statutory_vat_payable_code: get("STATUTORY_VAT_PAYABLE", BookScope::Rsbu)?,
+            statutory_ar_advance_vat_code: get("STATUTORY_AR_ADVANCE_VAT", BookScope::Rsbu)?,
+            statutory_ap_advance_vat_code: get("STATUTORY_AP_ADVANCE_VAT", BookScope::Rsbu)?,
+            statutory_revenue_code: get("STATUTORY_REVENUE", BookScope::Rsbu)?,
+            statutory_expense_code: get("STATUTORY_EXPENSE", BookScope::Rsbu)?,
+            mgmt_cash_code: get("MGMT_CASH", BookScope::Mgmt)?,
+            mgmt_ar_code: get("MGMT_AR", BookScope::Mgmt)?,
+            mgmt_adv_in_code: get("MGMT_ADV_IN", BookScope::Mgmt)?,
+            mgmt_ap_code: get("MGMT_AP", BookScope::Mgmt)?,
+            mgmt_adv_out_code: get("MGMT_ADV_OUT", BookScope::Mgmt)?,
+            mgmt_vat_pay_code: get("MGMT_VAT_PAY", BookScope::Mgmt)?,
+            mgmt_vat_rec_code: get("MGMT_VAT_REC", BookScope::Mgmt)?,
+            mgmt_revenue_code: get("MGMT_REVENUE", BookScope::Mgmt)?,
+            mgmt_expense_code: get("MGMT_EXPENSE", BookScope::Mgmt)?,
+        }))
+    }
 }
 
 /// Persisted open-item record (`fin_open_item`).
@@ -167,6 +272,15 @@ impl OpenItem {
             return Err(invalid_settlement(
                 "aifina.ledger.currency_mismatch",
                 "open item amount currency mismatch",
+            ));
+        }
+        if self.orig_bu_base.currency != self.open_bu_base.currency
+            || self.orig_nu_base.currency != self.open_nu_base.currency
+            || self.orig_bu_base.currency != self.orig_nu_base.currency
+        {
+            return Err(invalid_settlement(
+                "aifina.ledger.currency_mismatch",
+                "open item base currency mismatch",
             ));
         }
         if self.orig_amount.minor <= 0

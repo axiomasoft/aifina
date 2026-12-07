@@ -134,5 +134,8 @@ async fn settlement_survives_encrypted_native_restart_and_enforces_sqlite_guards
     shutdown_graceful(&reopened, 5000)
         .await
         .map_err(|e| e.to_string())?;
+    drop(reopened);
+
+    direct_and_upgrade::verify_sqlite_rollback_receipt_and_outbox(&dir, org.as_str(), password)?;
     Ok(())
 }

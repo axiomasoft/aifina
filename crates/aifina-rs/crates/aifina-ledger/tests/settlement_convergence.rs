@@ -1,10 +1,11 @@
-//! `PROP-P3.4-01`: Order-independent chronological settlement convergence (1000 proptest cases).
+//! `PROP-P3.4-01`: Order-independent chronological settlement convergence (1000 proptest cases)
+//! with taxable `22/122` `HalfUp` advance VAT across both AR and AP contours.
 #![allow(clippy::expect_used, clippy::panic)]
 
 #[path = "settlement_clearing/mem_repo.rs"]
 mod mem_repo;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, Money, PartyId, PrefixedUlid, RationalRate,
@@ -64,11 +65,22 @@ fn event_strategy() -> impl Strategy<Value = EventSpec> {
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EngineOutcome {
+    cash_saldo: Money,
+    obl_saldo: Money,
+    adv_saldo: Money,
+    vat_saldo: Money,
+    open_obl: Money,
+    open_adv: Money,
+    open_vat: Money,
+}
+
 fn run_engine_sequence(
     side: SettlementSide,
     ccy: CurrencyCode,
     events: &[EventSpec],
-) -> (Money, Money, Money, Money, Money) {
+) -> EngineOutcome {
     let accs = neutral_accounts();
     let mut repo = MemSettlementRepo::new(&accs);
     let party = PartyId::generate();
@@ -89,10 +101,6 @@ fn run_engine_sequence(
             SettlementConfig::new(64, 5_000).expect("cfg"),
         );
         if ev.is_payment {
-            let vat_sub = match side {
-                SettlementSide::Ar => accs.statutory_ar_advance_vat_code.clone(),
-                SettlementSide::Ap => accs.statutory_ap_advance_vat_code.clone(),
-            };
             run(engine.post_payment(
                 PostSettlementPaymentCommand {
                     document_id: DocumentId::generate(),
@@ -110,17 +118,16 @@ fn run_engine_sequence(
                     rounding: RoundingMode::HalfUp,
                     target_invoice_id: None,
                     advance_vat_basis: Some(AdvanceVatBasis {
-                        rate_code: Some("TAX_EXEMPT".to_owned()),
-                        rate: RationalRate::new(0, 1).expect("0"),
+                        rate_code: Some("STD".to_owned()),
+                        rate: RationalRate::new(22, 122).expect("22/122"),
                         rounding: RoundingMode::HalfUp,
-                        vat_subaccount_code: vat_sub,
+                        vat_subaccount_code: None,
                         advance_vat_invoice_id: None,
-                        tax_exempt: true,
+                        tax_exempt: false,
                     }),
                     direction_id: dir.clone(),
                     article_id: art.clone(),
                     extra_dims: BTreeMap::new(),
-                    accounts: accs.clone(),
                 },
                 now,
             ))
@@ -145,7 +152,6 @@ fn run_engine_sequence(
                     direction_id: dir.clone(),
                     article_id: art.clone(),
                     extra_dims: BTreeMap::new(),
-                    accounts: accs.clone(),
                 },
                 now,
             ))
@@ -158,12 +164,21 @@ fn run_engine_sequence(
 
     let (_, _, cash_saldo) =
         repo.account_turnover_and_saldo(BookScope::Rsbu, &accs.statutory_cash_code, ccy);
-    let (obl_code, adv_code) = match side {
-        SettlementSide::Ar => (&accs.statutory_ar_code, &accs.statutory_ar_advance_code),
-        SettlementSide::Ap => (&accs.statutory_ap_code, &accs.statutory_ap_advance_code),
+    let (obl_code, adv_code, vat_code) = match side {
+        SettlementSide::Ar => (
+            &accs.statutory_ar_code,
+            &accs.statutory_ar_advance_code,
+            &accs.statutory_ar_advance_vat_code,
+        ),
+        SettlementSide::Ap => (
+            &accs.statutory_ap_code,
+            &accs.statutory_ap_advance_code,
+            &accs.statutory_ap_advance_vat_code,
+        ),
     };
     let (_, _, obl_saldo) = repo.account_turnover_and_saldo(BookScope::Rsbu, obl_code, ccy);
     let (_, _, adv_saldo) = repo.account_turnover_and_saldo(BookScope::Rsbu, adv_code, ccy);
+    let (_, _, vat_saldo) = repo.account_turnover_and_saldo(BookScope::Rsbu, vat_code, ccy);
     let open_obl: i64 = items
         .iter()
         .filter(|i| i.item_kind.is_obligation())
@@ -174,14 +189,21 @@ fn run_engine_sequence(
         .filter(|i| i.item_kind.is_advance())
         .map(|i| i.open_amount.minor)
         .sum();
+    let open_vat: i64 = items
+        .iter()
+        .filter(|i| i.item_kind.is_advance())
+        .map(|i| i.open_vat.minor)
+        .sum();
 
-    (
-        Money::new(cash_saldo, ccy).expect("m"),
-        Money::new(obl_saldo, ccy).expect("m"),
-        Money::new(adv_saldo, ccy).expect("m"),
-        Money::new(open_obl, ccy).expect("m"),
-        Money::new(open_adv, ccy).expect("m"),
-    )
+    EngineOutcome {
+        cash_saldo: Money::new(cash_saldo, ccy).expect("m"),
+        obl_saldo: Money::new(obl_saldo, ccy).expect("m"),
+        adv_saldo: Money::new(adv_saldo, ccy).expect("m"),
+        vat_saldo: Money::new(vat_saldo, ccy).expect("m"),
+        open_obl: Money::new(open_obl, ccy).expect("m"),
+        open_adv: Money::new(open_adv, ccy).expect("m"),
+        open_vat: Money::new(open_vat, ccy).expect("m"),
+    }
 }
 
 proptest! {
@@ -191,10 +213,19 @@ proptest! {
     fn prop_chronological_and_engine_convergence_ar_and_ap(
         is_ap in any::<bool>(),
         use_eur in any::<bool>(),
-        events in prop::collection::vec(event_strategy(), 1..=8),
+        raw_events in prop::collection::vec(event_strategy(), 1..=8),
     ) {
         let side = if is_ap { SettlementSide::Ap } else { SettlementSide::Ar };
         let ccy = CurrencyCode::parse(if use_eur { "EUR" } else { "USD" }).expect("ccy");
+
+        // Keep at most one event per (day, kind) so FIFO order is uniquely determined by
+        // (economic_date, kind) while still exercising same-day (invoice, payment) pairs.
+        let mut seen = BTreeSet::new();
+        let events: Vec<EventSpec> = raw_events
+            .into_iter()
+            .filter(|e| seen.insert((e.day, e.is_payment)))
+            .collect();
+        prop_assume!(!events.is_empty());
 
         let mut facts: Vec<ChronologicalFact> = events
             .iter()
@@ -217,13 +248,16 @@ proptest! {
         prop_assert_eq!(out_a.bank_turnover, out_b.bank_turnover);
         prop_assert!(out_a.open_obligation_balance.minor == 0 || out_a.open_advance_balance.minor == 0);
 
-        let mut chrono = events.clone();
+        let mut chrono = events;
         chrono.sort_by_key(|e| (e.day, e.is_payment));
         let mut reversed = chrono.clone();
         reversed.reverse();
 
         let bal_chrono = run_engine_sequence(side, ccy, &chrono);
         let bal_rev = run_engine_sequence(side, ccy, &reversed);
-        prop_assert_eq!(bal_chrono, bal_rev);
+        prop_assert_eq!(&bal_chrono, &bal_rev);
+        prop_assert_eq!(bal_chrono.open_obl, out_a.open_obligation_balance);
+        prop_assert_eq!(bal_chrono.open_adv, out_a.open_advance_balance);
+        prop_assert_eq!(bal_chrono.open_vat, out_a.open_advance_vat_balance);
     }
 }

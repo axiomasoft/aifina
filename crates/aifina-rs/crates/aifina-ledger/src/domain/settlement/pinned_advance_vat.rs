@@ -7,67 +7,110 @@
 //!   `open_vat` via [`TelescopicVatAllocator`], never re-multiplying by current tax rates.
 //! - Builds concrete GL delta plans and tracks cleared `advance_vat_invoice_id` references.
 
-use aifina_core::{BusinessDate, Money, PrefixedUlid, ProblemDetails, RoundingMode};
-use serde::{Deserialize, Serialize};
+use aifina_core::{BusinessDate, Money, ProblemDetails, RationalRate, RoundingMode};
 
 use crate::domain::coa::AccountPolicyValidator;
-use crate::ports::settlement::AdvanceVatCoordinatorPort;
+use crate::ports::settlement::{AdvanceVatCoordinatorPort, BatchVatClearingRecipient};
 
 use super::invalid_settlement;
-use super::telescopic_vat::TelescopicVatAllocator;
+pub use super::telescopic_vat::{AdvanceVatGlDelta, AdvanceVatPostingPlan, TelescopicVatAllocator};
 use super::types::{AdvanceVatBasis, OpenItem, SettlementAccountMap, SettlementSide, VatSheetKind};
-
-/// One pure balanced GL delta emitted by the advance VAT coordinator.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AdvanceVatGlDelta {
-    /// Debit account code in statutory book (resolved from pinned CoA profile).
-    pub statutory_debit_code: String,
-    /// Credit account code in statutory book (resolved from pinned CoA profile).
-    pub statutory_credit_code: String,
-    /// Debit account code in management book.
-    pub mgmt_debit_code: String,
-    /// Credit account code in management book.
-    pub mgmt_credit_code: String,
-    /// Signed or positive VAT amount (negative only for red storno).
-    pub amount: Money,
-    /// Effective posting date for the VAT entry.
-    pub occurred_on: BusinessDate,
-    /// VAT tax period (`YYYY-Qn`).
-    pub vat_period: String,
-    /// Main or additional tax register sheet.
-    pub vat_sheet_kind: VatSheetKind,
-    /// True when this delta represents a red storno of an earlier advance VAT entry.
-    pub is_red_storno: bool,
-    /// Optional advance VAT invoice document cleared or cancelled.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub advance_vat_invoice_id: Option<PrefixedUlid>,
-}
-
-/// Result produced by [`AdvanceVatCoordinatorPort`] operations.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AdvanceVatPostingPlan {
-    /// Computed VAT amount (`0` when explicitly exempt or advance has `open_vat == 0`).
-    pub vat_amount: Money,
-    /// Optional balanced GL delta to commit via `PostingPipeline`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gl_delta: Option<AdvanceVatGlDelta>,
-    /// Advance VAT invoice identifiers cleared/referenced by this operation.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cleared_advance_vat_invoice_ids: Vec<PrefixedUlid>,
-}
 
 /// Pure coordinator operating strictly on pinned advance VAT bases stored in the ledger.
 pub struct PinnedAdvanceVatCoordinator;
 
+fn ovf(e: impl ToString) -> ProblemDetails {
+    invalid_settlement("aifina.ledger.amount_overflow", e.to_string())
+}
+
+fn err(code: &str, msg: &str) -> ProblemDetails {
+    invalid_settlement(code, msg)
+}
+
+fn vat_gl_sides(
+    side: SettlementSide,
+    open: bool,
+    vat_sub: &str,
+    a: &SettlementAccountMap,
+) -> (String, String, String, String) {
+    match (side, open) {
+        (SettlementSide::Ar, true) | (SettlementSide::Ap, false) => (
+            vat_sub.to_owned(),
+            a.statutory_vat_payable_code.clone(),
+            a.mgmt_vat_rec_code.clone(),
+            a.mgmt_vat_pay_code.clone(),
+        ),
+        (SettlementSide::Ar, false) | (SettlementSide::Ap, true) => (
+            a.statutory_vat_payable_code.clone(),
+            vat_sub.to_owned(),
+            a.mgmt_vat_pay_code.clone(),
+            a.mgmt_vat_rec_code.clone(),
+        ),
+    }
+}
+
 impl PinnedAdvanceVatCoordinator {
-    /// Derives canonical quarterly VAT period (`YYYY-Q1`..`YYYY-Q4`) from a business date.
+    /// Derives canonical quarterly VAT period (`YYYY-Qn`) from a business date.
     #[must_use]
     pub fn vat_period_for_date(date: BusinessDate) -> String {
         let d = date.inner();
         let q = ((d.month() - 1) / 3) + 1;
         format!("{:04}-Q{q}", d.year())
+    }
+
+    fn build_clearing_plan(
+        advance: &OpenItem,
+        vat_slice: Money,
+        occurred_on: BusinessDate,
+        vat_period: String,
+        vat_sheet_kind: VatSheetKind,
+        is_red_storno: bool,
+        accounts: &SettlementAccountMap,
+    ) -> Result<AdvanceVatPostingPlan, ProblemDetails> {
+        if vat_slice.minor == 0 {
+            return Ok(AdvanceVatPostingPlan {
+                vat_amount: vat_slice,
+                gl_delta: None,
+                cleared_advance_vat_invoice_ids: Vec::new(),
+            });
+        }
+        let vat_sub = advance
+            .vat_subaccount_code
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                invalid_settlement(
+                    "aifina.ledger.missing_advance_vat_basis",
+                    "advance with positive open_vat lacks pinned vat_subaccount_code",
+                )
+            })?;
+        let (stat_dr, stat_cr, mgmt_dr, mgmt_cr) =
+            vat_gl_sides(advance.item_kind.side(), is_red_storno, vat_sub, accounts);
+        let gl_amount = if is_red_storno {
+            super::neg_money(vat_slice)?
+        } else {
+            vat_slice
+        };
+        Ok(AdvanceVatPostingPlan {
+            vat_amount: vat_slice,
+            gl_delta: Some(AdvanceVatGlDelta {
+                statutory_debit_code: stat_dr,
+                statutory_credit_code: stat_cr,
+                mgmt_debit_code: mgmt_dr,
+                mgmt_credit_code: mgmt_cr,
+                amount: gl_amount,
+                occurred_on,
+                vat_period,
+                vat_sheet_kind,
+                is_red_storno,
+                advance_vat_invoice_id: advance.advance_vat_invoice_id.clone(),
+            }),
+            cleared_advance_vat_invoice_ids: advance
+                .advance_vat_invoice_id
+                .clone()
+                .into_iter()
+                .collect(),
+        })
     }
 }
 
@@ -81,36 +124,46 @@ impl AdvanceVatCoordinatorPort for PinnedAdvanceVatCoordinator {
         accounts: &SettlementAccountMap,
     ) -> Result<AdvanceVatPostingPlan, ProblemDetails> {
         if advance_amount.minor <= 0 {
-            return Err(invalid_settlement(
+            return Err(err(
                 "aifina.ledger.invalid_advance_amount",
                 "advance amount must be > 0",
             ));
         }
         let basis = basis.ok_or_else(|| {
-            invalid_settlement(
+            err(
                 "aifina.ledger.missing_advance_vat_basis",
                 "ERR_MISSING_ADVANCE_VAT_BASIS: taxable advance requires pinned VAT basis (or explicit tax_exempt=true)",
             )
         })?;
+        let expected_vat_sub = match side {
+            SettlementSide::Ar => accounts.statutory_ar_advance_vat_code.as_str(),
+            SettlementSide::Ap => accounts.statutory_ap_advance_vat_code.as_str(),
+        };
+        if let Some(supplied) = basis.vat_subaccount_code.as_deref()
+            && supplied.trim() != expected_vat_sub
+        {
+            return Err(invalid_settlement(
+                "aifina.ledger.account_role_mismatch",
+                format!("advance VAT subaccount `{supplied}` != configured `{expected_vat_sub}`"),
+            ));
+        }
         if basis.tax_exempt {
             if basis.rate.num != 0 {
-                return Err(invalid_settlement(
+                return Err(err(
                     "aifina.ledger.invalid_advance_vat_basis",
-                    "tax_exempt advance must specify zero rate numerator",
+                    "tax_exempt advance requires zero rate",
                 ));
             }
             return Ok(AdvanceVatPostingPlan {
-                vat_amount: Money::new(0, advance_amount.currency).map_err(|e| {
-                    invalid_settlement("aifina.ledger.amount_overflow", e.to_string())
-                })?,
+                vat_amount: Money::new(0, advance_amount.currency).map_err(ovf)?,
                 gl_delta: None,
                 cleared_advance_vat_invoice_ids: Vec::new(),
             });
         }
-        if basis.rate.num <= 0 || basis.vat_subaccount_code.trim().is_empty() {
-            return Err(invalid_settlement(
+        if basis.rate.num <= 0 || expected_vat_sub.trim().is_empty() {
+            return Err(err(
                 "aifina.ledger.invalid_advance_vat_basis",
-                "taxable advance requires positive rational rate and pinned vat_subaccount_code",
+                "taxable advance requires positive rational rate",
             ));
         }
         let vat_amount = AccountPolicyValidator::allocate_monetary_share(
@@ -119,25 +172,13 @@ impl AdvanceVatCoordinatorPort for PinnedAdvanceVatCoordinator {
             basis.rounding,
         )?;
         if vat_amount.minor <= 0 {
-            return Err(invalid_settlement(
+            return Err(err(
                 "aifina.ledger.invalid_advance_vat_basis",
-                "taxable advance computed non-positive VAT; set tax_exempt=true for zero-VAT advances",
+                "taxable advance computed non-positive VAT",
             ));
         }
-        let (stat_dr, stat_cr, mgmt_dr, mgmt_cr) = match side {
-            SettlementSide::Ar => (
-                basis.vat_subaccount_code.clone(),
-                accounts.statutory_vat_payable_code.clone(),
-                accounts.mgmt_vat_rec_code.clone(),
-                accounts.mgmt_vat_pay_code.clone(),
-            ),
-            SettlementSide::Ap => (
-                accounts.statutory_vat_payable_code.clone(),
-                basis.vat_subaccount_code.clone(),
-                accounts.mgmt_vat_pay_code.clone(),
-                accounts.mgmt_vat_rec_code.clone(),
-            ),
-        };
+        let (stat_dr, stat_cr, mgmt_dr, mgmt_cr) =
+            vat_gl_sides(side, true, expected_vat_sub, accounts);
         Ok(AdvanceVatPostingPlan {
             vat_amount,
             gl_delta: Some(AdvanceVatGlDelta {
@@ -173,54 +214,103 @@ impl AdvanceVatCoordinatorPort for PinnedAdvanceVatCoordinator {
             advance.open_vat,
             effective_rounding,
         )?;
-        if vat_slice.minor == 0 {
-            return Ok(AdvanceVatPostingPlan {
-                vat_amount: vat_slice,
-                gl_delta: None,
-                cleared_advance_vat_invoice_ids: Vec::new(),
-            });
+        Self::build_clearing_plan(
+            advance,
+            vat_slice,
+            occurred_on,
+            vat_period,
+            vat_sheet_kind,
+            false,
+            accounts,
+        )
+    }
+
+    fn on_advance_cleared_batch(
+        &self,
+        advance: &OpenItem,
+        recipients: &[BatchVatClearingRecipient<'_>],
+        rounding: RoundingMode,
+        accounts: &SettlementAccountMap,
+    ) -> Result<Vec<AdvanceVatPostingPlan>, ProblemDetails> {
+        if recipients.is_empty() {
+            return Ok(Vec::new());
         }
-        let vat_sub = advance
-            .vat_subaccount_code
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                invalid_settlement(
-                    "aifina.ledger.missing_advance_vat_basis",
-                    "advance with positive open_vat lacks pinned vat_subaccount_code",
-                )
-            })?;
-        let (stat_dr, stat_cr, mgmt_dr, mgmt_cr) = match advance.item_kind.side() {
-            SettlementSide::Ar => (
-                accounts.statutory_vat_payable_code.clone(),
-                vat_sub.to_owned(),
-                accounts.mgmt_vat_pay_code.clone(),
-                accounts.mgmt_vat_rec_code.clone(),
-            ),
-            SettlementSide::Ap => (
-                vat_sub.to_owned(),
-                accounts.statutory_vat_payable_code.clone(),
-                accounts.mgmt_vat_rec_code.clone(),
-                accounts.mgmt_vat_pay_code.clone(),
-            ),
+        let effective_rounding = advance.vat_rounding_mode.unwrap_or(rounding);
+        let mut total_minor: i128 = 0;
+        for r in recipients {
+            if r.settle_amount.currency != advance.open_amount.currency {
+                return Err(invalid_settlement(
+                    "aifina.ledger.currency_mismatch",
+                    "batch clearing currency mismatch",
+                ));
+            }
+            total_minor = total_minor
+                .checked_add(i128::from(r.settle_amount.minor))
+                .ok_or_else(|| invalid_settlement("aifina.ledger.amount_overflow", "overflow"))?;
+        }
+        let total_settle = Money::new(
+            i64::try_from(total_minor).map_err(|_| ovf("overflow"))?,
+            advance.currency,
+        )
+        .map_err(ovf)?;
+
+        let total_vat = if total_settle.minor == advance.open_amount.minor {
+            advance.open_vat
+        } else if recipients.len() == 1 {
+            TelescopicVatAllocator::allocate_vat_slice(
+                total_settle,
+                advance.open_amount,
+                advance.open_vat,
+                effective_rounding,
+            )?
+        } else {
+            let (mut rem_amt, mut rem_vat) = (advance.open_amount, advance.open_vat);
+            for r in recipients {
+                let slice = TelescopicVatAllocator::allocate_vat_slice(
+                    r.settle_amount,
+                    rem_amt,
+                    rem_vat,
+                    effective_rounding,
+                )?;
+                rem_amt = rem_amt.checked_sub(r.settle_amount).map_err(ovf)?;
+                rem_vat = rem_vat.checked_sub(slice).map_err(ovf)?;
+            }
+            advance.open_vat.checked_sub(rem_vat).map_err(ovf)?
         };
-        let cleared_ids = advance.advance_vat_invoice_id.clone().into_iter().collect();
-        Ok(AdvanceVatPostingPlan {
-            vat_amount: vat_slice,
-            gl_delta: Some(AdvanceVatGlDelta {
-                statutory_debit_code: stat_dr,
-                statutory_credit_code: stat_cr,
-                mgmt_debit_code: mgmt_dr,
-                mgmt_credit_code: mgmt_cr,
-                amount: vat_slice,
-                occurred_on,
-                vat_period,
-                vat_sheet_kind,
-                is_red_storno: false,
-                advance_vat_invoice_id: advance.advance_vat_invoice_id.clone(),
-            }),
-            cleared_advance_vat_invoice_ids: cleared_ids,
-        })
+
+        let slices: Vec<Money> = if recipients.len() == 1 {
+            vec![total_vat]
+        } else {
+            let weights: Vec<(&str, i128)> = recipients
+                .iter()
+                .map(|r| (r.recipient_id, i128::from(r.settle_amount.minor)))
+                .collect();
+            let allocated = TelescopicVatAllocator::allocate_batch_shares(total_vat, &weights)?;
+            recipients
+                .iter()
+                .map(|r| {
+                    allocated.get(r.recipient_id).copied().ok_or_else(|| {
+                        invalid_settlement("aifina.ledger.batch_allocation_error", "missing share")
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+
+        recipients
+            .iter()
+            .zip(slices)
+            .map(|(r, vat_slice)| {
+                Self::build_clearing_plan(
+                    advance,
+                    vat_slice,
+                    r.occurred_on,
+                    r.vat_period.clone(),
+                    r.vat_sheet_kind,
+                    false,
+                    accounts,
+                )
+            })
+            .collect()
     }
 
     fn on_advance_reclassified_storno(
@@ -234,61 +324,61 @@ impl AdvanceVatCoordinatorPort for PinnedAdvanceVatCoordinator {
         accounts: &SettlementAccountMap,
     ) -> Result<AdvanceVatPostingPlan, ProblemDetails> {
         let effective_rounding = advance.vat_rounding_mode.unwrap_or(rounding);
-        let vat_slice = TelescopicVatAllocator::allocate_vat_slice(
-            reclass_amount,
-            advance.open_amount,
-            advance.open_vat,
-            effective_rounding,
-        )?;
-        if vat_slice.minor == 0 {
-            return Ok(AdvanceVatPostingPlan {
-                vat_amount: vat_slice,
-                gl_delta: None,
-                cleared_advance_vat_invoice_ids: Vec::new(),
-            });
-        }
-        let vat_sub = advance
-            .vat_subaccount_code
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                invalid_settlement(
-                    "aifina.ledger.missing_advance_vat_basis",
-                    "advance with positive open_vat lacks pinned vat_subaccount_code",
-                )
+        let vat_slice = if advance.open_vat.minor == 0 {
+            Money::new(0, advance.currency)
+                .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?
+        } else if reclass_amount.minor == advance.open_amount.minor {
+            advance.open_vat
+        } else if let (Some(num), Some(den)) = (advance.vat_rate_num, advance.vat_rate_den)
+            && num > 0
+            && den > 0
+        {
+            if reclass_amount.currency != advance.open_amount.currency {
+                return Err(err(
+                    "aifina.ledger.currency_mismatch",
+                    "reclass currency mismatch",
+                ));
+            }
+            if reclass_amount.minor <= 0 || reclass_amount.minor > advance.open_amount.minor {
+                return Err(err(
+                    "aifina.ledger.invalid_telescopic_slice",
+                    "reclass amount out of bounds",
+                ));
+            }
+            let remaining = advance
+                .open_amount
+                .checked_sub(reclass_amount)
+                .map_err(ovf)?;
+            let rate = RationalRate::new(num, den).map_err(|e| {
+                invalid_settlement("aifina.ledger.invalid_advance_vat_basis", e.to_string())
             })?;
-        // Red storno keeps the ORIGINAL opening sides with negative amount.
-        let neg_vat = super::neg_money(vat_slice)?;
-        let (stat_dr, stat_cr, mgmt_dr, mgmt_cr) = match advance.item_kind.side() {
-            SettlementSide::Ar => (
-                vat_sub.to_owned(),
-                accounts.statutory_vat_payable_code.clone(),
-                accounts.mgmt_vat_rec_code.clone(),
-                accounts.mgmt_vat_pay_code.clone(),
-            ),
-            SettlementSide::Ap => (
-                accounts.statutory_vat_payable_code.clone(),
-                vat_sub.to_owned(),
-                accounts.mgmt_vat_pay_code.clone(),
-                accounts.mgmt_vat_rec_code.clone(),
-            ),
+            let target_remaining = AccountPolicyValidator::allocate_monetary_share(
+                remaining,
+                rate,
+                effective_rounding,
+            )?;
+            let delta = advance
+                .open_vat
+                .minor
+                .saturating_sub(target_remaining.minor)
+                .clamp(0, advance.open_vat.minor);
+            Money::new(delta, advance.currency).map_err(ovf)?
+        } else {
+            TelescopicVatAllocator::allocate_vat_slice(
+                reclass_amount,
+                advance.open_amount,
+                advance.open_vat,
+                effective_rounding,
+            )?
         };
-        let cleared_ids = advance.advance_vat_invoice_id.clone().into_iter().collect();
-        Ok(AdvanceVatPostingPlan {
-            vat_amount: vat_slice,
-            gl_delta: Some(AdvanceVatGlDelta {
-                statutory_debit_code: stat_dr,
-                statutory_credit_code: stat_cr,
-                mgmt_debit_code: mgmt_dr,
-                mgmt_credit_code: mgmt_cr,
-                amount: neg_vat,
-                occurred_on,
-                vat_period,
-                vat_sheet_kind,
-                is_red_storno: true,
-                advance_vat_invoice_id: advance.advance_vat_invoice_id.clone(),
-            }),
-            cleared_advance_vat_invoice_ids: cleared_ids,
-        })
+        Self::build_clearing_plan(
+            advance,
+            vat_slice,
+            occurred_on,
+            vat_period,
+            vat_sheet_kind,
+            true,
+            accounts,
+        )
     }
 }

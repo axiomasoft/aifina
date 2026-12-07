@@ -1,5 +1,7 @@
 //! Shared predecessor catalog and immutable history for both database upgrade tests.
-use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs, universal_journal_tables};
+use aifina_schema_gen::{
+    DualDbDdlCompiler, baseline_table_specs, settlement_tables, universal_journal_tables,
+};
 use std::collections::BTreeSet;
 
 /// Build the accepted predecessor catalog before any universal journal extensions exist.
@@ -10,7 +12,7 @@ pub fn predecessor_schema(postgres: bool) -> Result<String, String> {
         .collect();
     let mut ddl = String::new();
     for mut table in baseline_table_specs() {
-        if new.contains(table.name) {
+        if new.contains(table.name) || settlement_tables::is_settlement_table(table.name) {
             continue;
         }
         let added = universal_journal_tables::columns(table.name);
@@ -24,12 +26,19 @@ pub fn predecessor_schema(postgres: bool) -> Result<String, String> {
             table.rls.direction_column = None;
             table.rls.sensitive_column = None;
         }
-        let sql = if postgres {
+        let mut sql = if postgres {
             DualDbDdlCompiler::compile_pg19(&table)
         } else {
             DualDbDdlCompiler::compile_sqlite_strict(&table)
-        };
-        ddl.push_str(&sql.map_err(|e| e.to_string())?);
+        }
+        .map_err(|e| e.to_string())?;
+        if table.name == "fin_journal_line" {
+            sql = sql.replace(
+                ",\n    FOREIGN KEY (org_id, book_code, open_item_id) REFERENCES fin_open_item (org_id, book_code, id) ON DELETE RESTRICT",
+                "",
+            );
+        }
+        ddl.push_str(&sql);
     }
     Ok(ddl)
 }
