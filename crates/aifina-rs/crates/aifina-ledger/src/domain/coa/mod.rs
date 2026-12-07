@@ -11,8 +11,8 @@ pub use account_policy_validator::{
 };
 pub use off_balance_bridge::{BRIDGE_ACCOUNT_CODE, OffBalanceBridge};
 pub use profile::{
-    CoaProfile, CoaProfileAccount, CoaProfileRecord, NewAccountIdentity, PreparedCoaAccount,
-    ValidatedCoaProfile,
+    CoaProfile, CoaProfileAccount, CoaProfileRecord, MGMT_BASELINE_PROFILE_JCS, NewAccountIdentity,
+    PreparedCoaAccount, ValidatedCoaProfile,
 };
 pub use settlement_balance::{
     ContractAccountBalance, ContractSettlementLine, CurrencySettlementTotals,

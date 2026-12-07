@@ -24,6 +24,8 @@ mod database;
 mod rls_and_guards;
 #[path = "coa_pg_restart/scenarios.rs"]
 mod scenarios;
+#[path = "coa_pg_restart/temporal_and_ownership.rs"]
+mod temporal_and_ownership;
 #[path = "coa_pg_restart/upgrade_and_http.rs"]
 mod upgrade_and_http;
 
@@ -225,11 +227,16 @@ async fn coa_94n_blake3_dimensions_rls_upgrade_and_restart_contract() -> Result<
     )
     .await?;
 
-    // 3. Concurrent & permutation-invariant BLAKE3 dimension set interning + empty -> NULL + tenant isolation.
+    // 3. Register tenant-owned ITEM + WAREHOUSE, test BLAKE3 interning, empty -> NULL & isolation.
     let itm = PrefixedUlid::generate("itm").map_err(|e| e.to_string())?;
     let whs = PrefixedUlid::generate("whs").map_err(|e| e.to_string())?;
+    let itm_b = PrefixedUlid::generate("itm").map_err(|e| e.to_string())?;
+    let whs_b = PrefixedUlid::generate("whs").map_err(|e| e.to_string())?;
+    temporal_and_ownership::seed_dim_targets(&bus, &ctx_a, &ctx_b, &itm, &whs, &itm_b, &whs_b)
+        .await?;
     let p_fwd = json!({"dimensions": [{"dimTypeCode": "ITEM", "targetUlid": itm}, {"dimTypeCode": "WAREHOUSE", "targetUlid": whs}]});
     let p_rev = json!({"dimensions": [{"dimTypeCode": "WAREHOUSE", "targetUlid": whs}, {"dimTypeCode": "ITEM", "targetUlid": itm}]});
+    let p_b = json!({"dimensions": [{"dimTypeCode": "ITEM", "targetUlid": itm_b}, {"dimTypeCode": "WAREHOUSE", "targetUlid": whs_b}]});
     let (d1, d2) = tokio::join!(
         dispatch(
             &bus,
@@ -279,10 +286,11 @@ async fn coa_94n_blake3_dimensions_rls_upgrade_and_restart_contract() -> Result<
         &ctx_b,
         "coa.dimension_set.intern",
         "coa-dim-intern-tenantb-01",
-        p_fwd.clone(),
+        p_b,
     )
     .await?;
     assert_ne!(dim_b["dimensionSet"]["dimensionSetId"], dim_id);
+    temporal_and_ownership::exercise(&bus, &reads, &ctx_a, &itm, &whs, &itm_b, &active_51).await?;
 
     let outbox_before_restart: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM public.sys_outbox WHERE org_id = $1")

@@ -169,4 +169,74 @@ impl DimensionSetRepository for SqliteCoaRepository<'_> {
             .map(|s| PrefixedUlid::parse(&s).map_err(invalid))
             .collect()
     }
+
+    async fn verify_extra_dim_target_owned(
+        &mut self,
+        ctx: &TenantCtx,
+        dim_type: ExtraDimTypeCode,
+        target: &PrefixedUlid,
+    ) -> Result<bool, ProblemDetails> {
+        let exists: i64 = match dim_type {
+            ExtraDimTypeCode::Item => self
+                .conn
+                .query_row(
+                    include_str!("../../../sql/coa_dimensions/queries/check_extra_item_owned.sql"),
+                    rusqlite::params![ctx.org_id.as_str(), target.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?,
+            ExtraDimTypeCode::Warehouse => self
+                .conn
+                .query_row(
+                    include_str!(
+                        "../../../sql/coa_dimensions/queries/check_extra_warehouse_owned.sql"
+                    ),
+                    rusqlite::params![ctx.org_id.as_str(), target.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?,
+            ExtraDimTypeCode::TaxObligation => self
+                .conn
+                .query_row(
+                    include_str!(
+                        "../../../sql/coa_dimensions/queries/check_extra_tax_obligation_owned.sql"
+                    ),
+                    rusqlite::params![ctx.org_id.as_str(), target.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?,
+            ExtraDimTypeCode::CstObject => self
+                .conn
+                .query_row(
+                    include_str!(
+                        "../../../sql/coa_dimensions/queries/check_extra_cst_object_owned.sql"
+                    ),
+                    rusqlite::params![ctx.org_id.as_str(), target.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?,
+            ExtraDimTypeCode::LeaseContract | ExtraDimTypeCode::IgkRef => self
+                .conn
+                .query_row(
+                    include_str!(
+                        "../../../sql/coa_dimensions/queries/check_extra_contract_ref_owned.sql"
+                    ),
+                    rusqlite::params![ctx.org_id.as_str(), target.as_str(), dim_type.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?,
+            ExtraDimTypeCode::CostLot | ExtraDimTypeCode::FaAsset | ExtraDimTypeCode::MpCabinet => {
+                self.conn
+                    .query_row(
+                        include_str!(
+                            "../../../sql/coa_dimensions/queries/check_extra_registered_owned.sql"
+                        ),
+                        rusqlite::params![ctx.org_id.as_str(), target.as_str(), dim_type.as_str()],
+                        |r| r.get(0),
+                    )
+                    .map_err(db_err)?
+            }
+        };
+        Ok(exists != 0)
+    }
 }

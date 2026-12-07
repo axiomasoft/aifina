@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ledger::adapters::coa::{CoaQuery, command_ability as ledger_command_ability};
-use aifina_ledger::domain::coa::{BookScope, OffBalanceBridge};
+use aifina_ledger::domain::coa::{
+    BookScope, CoaProfile, MGMT_BASELINE_PROFILE_JCS, OffBalanceBridge,
+};
 use aifina_ledger::ports::coa::CoaRepository;
 use aifina_ledger::ports::dimensions::DimensionSetRepository;
 use serde_json::Value;
@@ -30,9 +32,10 @@ impl<'a> PgCoaRepository<'a> {
 }
 
 /// Applies the versioned CoA & Dimensions Data Plane migration (`01_accounts` -> `02_dimensions`
-/// -> `03_guards` + CDC trigger refresh) atomically in one transaction.
+/// -> `03_guards` + CDC trigger refresh) atomically in one transaction, transferring legacy
+/// `fin_account.book_scope` assignments from verified baseline & installed CoA profiles.
 pub async fn apply_coa_dimensions_migration(pool: &PgPool) -> Result<(), PgStoreError> {
-    apply_coa_dimensions_migration_with_book_map(pool, &BTreeMap::new()).await
+    apply_coa_dimensions_migration_inner(pool, None).await
 }
 
 /// Applies the CoA & Dimensions Data Plane migration while transferring existing `fin_account`
@@ -42,6 +45,38 @@ pub async fn apply_coa_dimensions_migration_with_book_map(
     pool: &PgPool,
     book_scope_by_code: &BTreeMap<String, BookScope>,
 ) -> Result<(), PgStoreError> {
+    apply_coa_dimensions_migration_inner(pool, Some(book_scope_by_code)).await
+}
+
+async fn load_default_book_scope_map(
+    conn: &mut sqlx::PgConnection,
+) -> Result<BTreeMap<String, BookScope>, PgStoreError> {
+    let mut profiles: Vec<String> = vec![MGMT_BASELINE_PROFILE_JCS.to_owned()];
+    let has_templates: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.regc_coa_template') IS NOT NULL")
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(backend)?;
+    if has_templates {
+        let payloads: Vec<String> =
+            sqlx::query_scalar("SELECT payload FROM public.regc_coa_template ORDER BY id ASC")
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(backend)?;
+        for payload in payloads {
+            if CoaProfile::parse_strict_jcs(&payload).is_ok() {
+                profiles.push(payload);
+            }
+        }
+    }
+    let refs: Vec<&str> = profiles.iter().map(String::as_str).collect();
+    CoaProfile::verified_book_scope_map(&refs).map_err(|e| PgStoreError::Backend(e.detail))
+}
+
+async fn apply_coa_dimensions_migration_inner(
+    pool: &PgPool,
+    explicit_book_map: Option<&BTreeMap<String, BookScope>>,
+) -> Result<(), PgStoreError> {
     let mut tx = pool.begin().await.map_err(backend)?;
     sqlx::raw_sql(include_str!(
         "../../../sql/coa_dimensions/queries/lock_migration.sql"
@@ -50,17 +85,33 @@ pub async fn apply_coa_dimensions_migration_with_book_map(
     .await
     .map_err(backend)?;
 
+    let legacy_upgrade: bool = sqlx::query_scalar(include_str!(
+        "../../../sql/coa_dimensions/queries/check_legacy_upgrade.sql"
+    ))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(backend)?;
+
+    let effective_map = if legacy_upgrade {
+        match explicit_book_map {
+            Some(map) => map.clone(),
+            None => load_default_book_scope_map(&mut tx).await?,
+        }
+    } else {
+        BTreeMap::new()
+    };
+
     sqlx::raw_sql(include_str!("../../../sql/coa_dimensions/01_accounts.sql"))
         .execute(&mut *tx)
         .await
         .map_err(backend)?;
 
-    if !book_scope_by_code.is_empty() {
+    if legacy_upgrade && !effective_map.is_empty() {
         sqlx::query("SET LOCAL session_replication_role = replica")
             .execute(&mut *tx)
             .await
             .map_err(backend)?;
-        for (code, scope) in book_scope_by_code {
+        for (code, scope) in &effective_map {
             sqlx::query(include_str!(
                 "../../../sql/coa_dimensions/queries/update_account_book_scope.sql"
             ))

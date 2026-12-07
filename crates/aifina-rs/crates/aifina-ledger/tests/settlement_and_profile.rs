@@ -3,16 +3,18 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aifina_core::{
-    CurrencyCode, MAX_GL_MINOR, Money, PartyId, PrefixedUlid, ProblemDetails, RationalRate,
-    RoundingMode, scan_json_strict,
+    AccountId, BusinessDate, CurrencyCode, MAX_GL_MINOR, Money, PartyId, PrefixedUlid,
+    ProblemDetails, RationalRate, RoundingMode, domain::temporal::ValidInterval, scan_json_strict,
 };
 use aifina_ledger::domain::coa::{
-    AccountKind, AccountPolicyValidator, BookScope, CoaProfile, ContractAccountBalance,
-    ReportingRole,
+    AccountClass, AccountKind, AccountPolicyValidator, AccountVersion, BookScope, CoaProfile,
+    ContractAccountBalance, FxRevalMode, LegInput, LegSide, MGMT_BASELINE_PROFILE_JCS,
+    ReportingRole, ValidatedEntrySummary,
 };
+use aifina_ledger::domain::dimensions::{HotDimensionSlots, SubkontoSchema};
 
 fn ulid(prefix: &str) -> Result<PrefixedUlid, String> {
     PrefixedUlid::generate(prefix).map_err(|e| e.to_string())
@@ -230,5 +232,99 @@ fn expanded_settlement_balances_wire_money_and_explicit_rounding() -> Result<(),
             .map_err(|e| e.detail)?;
     assert_eq!(down.minor, 33);
     assert_eq!(up.minor, 34);
+    Ok(())
+}
+
+#[test]
+fn entry_validator_enforces_uniform_base_currency_and_wire_money_summary() -> Result<(), String> {
+    let usd = CurrencyCode::parse("USD").map_err(|e| e.to_string())?;
+    let eur = CurrencyCode::parse("EUR").map_err(|e| e.to_string())?;
+    let av = AccountVersion {
+        id: ulid("acv")?,
+        account_id: AccountId::generate(),
+        book_scope: BookScope::Mgmt,
+        code: String::from("M.CASH"),
+        name_i18n_jcs: String::from(r#"{"en":"Cash"}"#),
+        parent_path: String::from("/"),
+        account_class: AccountClass::Balance,
+        account_kind: AccountKind::Active,
+        is_postable: true,
+        disallow_negative_balance: false,
+        is_tax_tracked: false,
+        fx_reval_mode: FxRevalMode::None,
+        deferred_tax_category: String::from("excluded"),
+        subkonto_schema: SubkontoSchema::default(),
+        reporting_role: ReportingRole::None,
+        valid: ValidInterval {
+            valid_from: BusinessDate::parse("2026-01-01").map_err(|e| e.to_string())?,
+            valid_to: None,
+        },
+        recorded_at_ms: 1000,
+        superseded_at_ms: None,
+        superseded_by_id: None,
+    };
+    let accounts = BTreeMap::from([(av.id.clone(), av.clone())]);
+
+    let mixed_legs = vec![
+        LegInput {
+            account_version_id: av.id.clone(),
+            side: LegSide::Debit,
+            amount: Money::new(100, usd).map_err(|e| e.to_string())?,
+            base_amount: Money::new(100, usd).map_err(|e| e.to_string())?,
+            hot_slots: HotDimensionSlots::default(),
+            extra_dims: BTreeMap::new(),
+        },
+        LegInput {
+            account_version_id: av.id.clone(),
+            side: LegSide::Credit,
+            amount: Money::new(100, eur).map_err(|e| e.to_string())?,
+            base_amount: Money::new(100, eur).map_err(|e| e.to_string())?,
+            hot_slots: HotDimensionSlots::default(),
+            extra_dims: BTreeMap::new(),
+        },
+    ];
+    assert_eq!(
+        err_code(AccountPolicyValidator::validate_entry_legs(
+            BookScope::Mgmt,
+            &mixed_legs,
+            &accounts,
+            &[],
+        ))?,
+        "aifina.ledger.base_currency_mismatch"
+    );
+
+    let uniform_legs = vec![
+        LegInput {
+            account_version_id: av.id.clone(),
+            side: LegSide::Debit,
+            amount: Money::new(100, eur).map_err(|e| e.to_string())?,
+            base_amount: Money::new(12500, usd).map_err(|e| e.to_string())?,
+            hot_slots: HotDimensionSlots::default(),
+            extra_dims: BTreeMap::new(),
+        },
+        LegInput {
+            account_version_id: av.id,
+            side: LegSide::Credit,
+            amount: Money::new(12500, usd).map_err(|e| e.to_string())?,
+            base_amount: Money::new(12500, usd).map_err(|e| e.to_string())?,
+            hot_slots: HotDimensionSlots::default(),
+            extra_dims: BTreeMap::new(),
+        },
+    ];
+    let summary =
+        AccountPolicyValidator::validate_entry_legs(BookScope::Mgmt, &uniform_legs, &accounts, &[])
+            .map_err(|e| e.detail)?;
+    let jcs = aifina_core::canonicalize_jcs_string(&summary).map_err(|e| e.to_string())?;
+    assert_eq!(
+        jcs,
+        r#"{"balanceTurnover":{"currency":"USD","minor":"12500"},"legCount":2,"offBalanceTurnover":{"currency":"USD","minor":"0"}}"#
+    );
+    let roundtrip: ValidatedEntrySummary = serde_json::from_str(&jcs).map_err(|e| e.to_string())?;
+    assert_eq!(roundtrip, summary);
+
+    let book_map =
+        CoaProfile::verified_book_scope_map(&[MGMT_BASELINE_PROFILE_JCS]).map_err(|e| e.detail)?;
+    assert_eq!(book_map.get("M.CASH"), Some(&BookScope::Mgmt));
+    assert!(!book_map.contains_key("000.OB"));
     Ok(())
 }

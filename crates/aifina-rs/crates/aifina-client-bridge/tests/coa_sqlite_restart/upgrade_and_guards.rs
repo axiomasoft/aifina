@@ -4,16 +4,14 @@
 use std::collections::BTreeMap;
 
 use aifina_core::{
-    AccountId, ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx,
-    TenantId,
+    AccountId, ActorId, ActorKind, BusinessDate, CommandReceiptId, OrgId, PrefixedUlid, SessionId,
+    TenantCtx, TenantId, domain::temporal::TemporalSlice,
 };
 use aifina_ledger::domain::coa::BookScope;
 use aifina_ledger::domain::dimensions::{ExtraDimTypeCode, canonicalize_extra_dimensions};
+use aifina_ledger::ports::coa::CoaRepository;
 use aifina_ledger::ports::dimensions::DimensionSetRepository;
-use aifina_store_sqlite::adapters::coa::{
-    SqliteCoaRepository, apply_coa_dimensions_migration,
-    apply_coa_dimensions_migration_with_book_map,
-};
+use aifina_store_sqlite::adapters::coa::{SqliteCoaRepository, apply_coa_dimensions_migration};
 use aifina_store_sqlite::rusqlite::Connection;
 
 const LEGACY_PRE_P32_SQLITE_DDL: &str = r#"
@@ -71,6 +69,9 @@ CREATE TABLE fin_journal_line (
     article_id TEXT,
     PRIMARY KEY (org_id, id)
 ) STRICT;
+CREATE INDEX fin_journal_line_org_idx ON fin_journal_line (org_id, id);
+CREATE TRIGGER trg_sqlite_worm_fin_journal_line_upd BEFORE UPDATE ON fin_journal_line BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER trg_sqlite_worm_fin_journal_line_del BEFORE DELETE ON fin_journal_line BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 "#;
 
 pub(super) async fn exercise() -> Result<(), String> {
@@ -126,17 +127,15 @@ pub(super) async fn exercise() -> Result<(), String> {
         "old unique index must remain intact on rollback"
     );
 
-    // 2. Fix conflict, run atomic upgrade with verified book map (`M.CASH` -> `MGMT`), preserve ID & interval!
+    // 2. Fix conflict, run PRODUCTION upgrade entry point (NO manual book map!) -> M.CASH gets MGMT!
     conn.execute(
         "DELETE FROM fin_account_version WHERE id = ?1",
         aifina_store_sqlite::rusqlite::params![bad_ver.as_str()],
     )
     .map_err(|e| e.to_string())?;
-    let mut book_map = BTreeMap::new();
-    book_map.insert(String::from("M.CASH"), BookScope::Mgmt);
     conn.execute_batch("BEGIN IMMEDIATE;")
         .map_err(|e| e.to_string())?;
-    apply_coa_dimensions_migration_with_book_map(&conn, &book_map).map_err(|e| e.to_string())?;
+    apply_coa_dimensions_migration(&conn).map_err(|e| e.to_string())?;
     conn.execute_batch("COMMIT;").map_err(|e| e.to_string())?;
 
     let (kept_id, kept_scope): (String, String) = conn
@@ -148,6 +147,75 @@ pub(super) async fn exercise() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     assert_eq!(kept_id, legacy_acc.as_str());
     assert_eq!(kept_scope, "MGMT");
+
+    // Verify PRAGMA foreign_key_list(fin_journal_line) carries all 5 composite ON DELETE RESTRICT FKs!
+    let fk_tables: Vec<String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT \"table\" FROM pragma_foreign_key_list('fin_journal_line')
+                 WHERE on_delete = 'RESTRICT' ORDER BY \"table\" ASC;",
+            )
+            .map_err(|e| e.to_string())?;
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+    };
+    assert_eq!(
+        fk_tables,
+        vec![
+            "cat_contract",
+            "fin_dimension_set",
+            "party_party",
+            "ref_article",
+            "ref_direction"
+        ],
+        "SQLite upgrade must install all composite ON DELETE RESTRICT FKs on fin_journal_line"
+    );
+
+    // Verify ON DELETE RESTRICT actually prevents deleting a referenced party_party row!
+    let own_party = PrefixedUlid::generate("pty").map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO party_party (org_id, id) VALUES (?1, ?2)",
+        aifina_store_sqlite::rusqlite::params![org_a.as_str(), own_party.as_str()],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO fin_journal_line (id, org_id, party_id) VALUES (?1, ?2, ?3)",
+        aifina_store_sqlite::rusqlite::params![
+            PrefixedUlid::generate("jln")
+                .map_err(|e| e.to_string())?
+                .as_str(),
+            org_a.as_str(),
+            own_party.as_str()
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(
+        conn.execute(
+            "DELETE FROM party_party WHERE org_id = ?1 AND id = ?2",
+            aifina_store_sqlite::rusqlite::params![org_a.as_str(), own_party.as_str()],
+        )
+        .is_err(),
+        "ON DELETE RESTRICT composite FK must block deleting referenced party"
+    );
+    // Preserved index & WORM triggers survive fin_journal_line rebuild, and second migration is idempotent!
+    let preserved_objs: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE tbl_name = 'fin_journal_line'
+             AND name IN ('fin_journal_line_org_idx', 'trg_sqlite_worm_fin_journal_line_upd', 'trg_sqlite_worm_fin_journal_line_del')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        preserved_objs, 3,
+        "rebuild must preserve indexes & WORM triggers"
+    );
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|e| e.to_string())?;
+    apply_coa_dimensions_migration(&conn).map_err(|e| e.to_string())?;
+    conn.execute_batch("COMMIT;").map_err(|e| e.to_string())?;
 
     // 3. Direct SQLite guard checks under PRAGMA foreign_keys = ON:
     // 3a. Fake bridge '000.FAKE' rejected.
@@ -294,6 +362,20 @@ pub(super) async fn exercise() -> Result<(), String> {
         read_sensitive: true,
     };
     let mut repo = SqliteCoaRepository::new(&conn);
+    let resolved_mgmt = repo
+        .resolve_account_by_code(
+            &ctx_a,
+            BookScope::Mgmt,
+            "M.CASH",
+            TemporalSlice {
+                valid_on: BusinessDate::parse("2025-06-01").map_err(|e| e.to_string())?,
+                known_at_ms: 2500,
+            },
+        )
+        .await
+        .map_err(|e| e.detail)?
+        .ok_or("expected MGMT M.CASH historical version")?;
+    assert_eq!(resolved_mgmt.account_id, legacy_acc);
     let cand = PrefixedUlid::generate("dim").map_err(|e| e.to_string())?;
     let res = repo
         .intern_canonical_set(&ctx_a, &canonical, &cand, 2000)

@@ -144,8 +144,10 @@ fn off_balance_bridge_constructors_and_trial_balance_visibility() -> Result<(), 
         }],
     )
     .map_err(|e| e.detail)?;
-    assert_eq!(summary.balance_turnover_minor, 0);
-    assert_eq!(summary.off_balance_turnover_minor, 50_000);
+    assert_eq!(summary.balance_turnover.minor, 0);
+    assert_eq!(summary.balance_turnover.currency.as_str(), "USD");
+    assert_eq!(summary.off_balance_turnover.minor, 50_000);
+    assert_eq!(summary.off_balance_turnover.currency.as_str(), "USD");
 
     let disposal = OffBalanceBridge::build_single_off_balance_legs(
         ob1.id.clone(),

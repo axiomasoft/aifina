@@ -193,6 +193,26 @@ impl CoaRepository for SqliteCoaRepository<'_> {
         Ok((AccountId::parse(&existing_id).map_err(invalid)?, false))
     }
 
+    async fn find_account_identity(
+        &mut self,
+        ctx: &TenantCtx,
+        account_id: &AccountId,
+    ) -> Result<Option<(BookScope, String)>, ProblemDetails> {
+        let row: Option<(String, String)> = self
+            .conn
+            .query_row(
+                include_str!("../../../sql/coa_dimensions/queries/find_account_identity.sql"),
+                rusqlite::params![ctx.org_id.as_str(), account_id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match row {
+            Some((book_s, code)) => Ok(Some((BookScope::parse(&book_s)?, code))),
+            None => Ok(None),
+        }
+    }
+
     async fn resolve_account_by_code(
         &mut self,
         ctx: &TenantCtx,

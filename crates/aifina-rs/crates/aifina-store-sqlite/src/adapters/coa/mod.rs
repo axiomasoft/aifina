@@ -2,17 +2,17 @@
 
 mod account_versions;
 mod dimension_sets;
+mod migration;
 mod profiles;
-
-use std::collections::BTreeMap;
 
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ledger::adapters::coa::{CoaQuery, command_ability as ledger_command_ability};
-use aifina_ledger::domain::coa::{BookScope, OffBalanceBridge};
+use aifina_ledger::domain::coa::OffBalanceBridge;
 use aifina_ledger::ports::coa::CoaRepository;
 use aifina_ledger::ports::dimensions::DimensionSetRepository;
 use futures_util::FutureExt;
-use rusqlite::{Connection, OptionalExtension};
+pub use migration::{apply_coa_dimensions_migration, apply_coa_dimensions_migration_with_book_map};
+use rusqlite::Connection;
 use serde_json::Value;
 
 use crate::standalone_db_opener::SqliteOpenError;
@@ -28,156 +28,6 @@ impl<'a> SqliteCoaRepository<'a> {
     pub fn new(conn: &'a Connection) -> Self {
         Self { conn }
     }
-}
-
-/// Applies the versioned CoA & Dimensions Data Plane migration inside the caller's `BEGIN IMMEDIATE` TX.
-pub fn apply_coa_dimensions_migration(conn: &Connection) -> Result<(), SqliteOpenError> {
-    apply_coa_dimensions_migration_with_book_map(conn, &BTreeMap::new())
-}
-
-/// Applies the CoA & Dimensions migration while transferring `fin_account.book_scope` from a
-/// verified profile map. Any conflict aborts before switching uniqueness.
-pub fn apply_coa_dimensions_migration_with_book_map(
-    conn: &Connection,
-    book_scope_by_code: &BTreeMap<String, BookScope>,
-) -> Result<(), SqliteOpenError> {
-    if conn.is_autocommit() {
-        return Err(backend(
-            "coa_dimensions migration requires an active BEGIN IMMEDIATE transaction",
-        ));
-    }
-
-    // 1. Pre-flight conflict validation BEFORE modifying schema.
-    if let Some(bad_id) = conn
-        .query_row(
-            include_str!("../../../sql/coa_dimensions/queries/check_orphan_version.sql"),
-            [],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(backend)?
-    {
-        return Err(backend(format!(
-            "ERR_COA_MIGRATION_CONFLICT: fin_account_version {bad_id} does not match fin_account (org_id, id, code)"
-        )));
-    }
-    if let Some(bad_id) = conn
-        .query_row(
-            include_str!("../../../sql/coa_dimensions/queries/check_bad_version_class.sql"),
-            [],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(backend)?
-    {
-        return Err(backend(format!(
-            "ERR_COA_MIGRATION_CONFLICT: fin_account_version {bad_id} violates account_kind or 000.OB bridge rule"
-        )));
-    }
-
-    // 2. Additive column upgrades for pre-P3.2 baseline databases.
-    add_column_if_missing(
-        conn,
-        "fin_account",
-        "book_scope",
-        "ALTER TABLE fin_account ADD COLUMN book_scope TEXT NOT NULL COLLATE BINARY DEFAULT 'RSBU' CHECK (book_scope IN ('RSBU', 'MGMT', 'MGMT_ELIM', 'SHARED'));",
-    )?;
-    for (code, scope) in book_scope_by_code {
-        conn.execute(
-            include_str!("../../../sql/coa_dimensions/queries/update_account_book_scope.sql"),
-            rusqlite::params![code, scope.as_str()],
-        )
-        .map_err(backend)?;
-    }
-    if let Some(dup) = conn
-        .query_row(
-            include_str!("../../../sql/coa_dimensions/queries/check_dup_account_scope.sql"),
-            [],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(backend)?
-    {
-        return Err(backend(format!(
-            "ERR_COA_MIGRATION_CONFLICT: duplicate (org_id, book_scope, code) {dup}"
-        )));
-    }
-
-    for (col_name, ddl) in [
-        (
-            "disallow_negative_balance",
-            "ALTER TABLE fin_account_version ADD COLUMN disallow_negative_balance INTEGER NOT NULL DEFAULT 0 CHECK (disallow_negative_balance IN (0, 1));",
-        ),
-        (
-            "is_tax_tracked_nu",
-            "ALTER TABLE fin_account_version ADD COLUMN is_tax_tracked_nu INTEGER NOT NULL DEFAULT 0 CHECK (is_tax_tracked_nu IN (0, 1));",
-        ),
-        (
-            "fx_reval_mode",
-            "ALTER TABLE fin_account_version ADD COLUMN fx_reval_mode TEXT NOT NULL COLLATE BINARY DEFAULT 'none';",
-        ),
-        (
-            "pbu18_category",
-            "ALTER TABLE fin_account_version ADD COLUMN pbu18_category TEXT NOT NULL COLLATE BINARY DEFAULT 'excluded';",
-        ),
-        (
-            "subkonto_schema",
-            "ALTER TABLE fin_account_version ADD COLUMN subkonto_schema TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(subkonto_schema) = 1);",
-        ),
-        (
-            "reporting_role",
-            "ALTER TABLE fin_account_version ADD COLUMN reporting_role TEXT NOT NULL COLLATE BINARY DEFAULT 'none';",
-        ),
-    ] {
-        add_column_if_missing(conn, "fin_account_version", col_name, ddl)?;
-    }
-
-    for (col_name, ddl) in [
-        (
-            "contract_id",
-            "ALTER TABLE fin_journal_line ADD COLUMN contract_id TEXT COLLATE BINARY CHECK (contract_id IS NULL OR length(contract_id) BETWEEN 30 AND 31);",
-        ),
-        (
-            "dimension_set_id",
-            "ALTER TABLE fin_journal_line ADD COLUMN dimension_set_id TEXT COLLATE BINARY CHECK (dimension_set_id IS NULL OR length(dimension_set_id) BETWEEN 30 AND 31);",
-        ),
-        (
-            "open_item_id",
-            "ALTER TABLE fin_journal_line ADD COLUMN open_item_id TEXT COLLATE BINARY CHECK (open_item_id IS NULL OR length(open_item_id) BETWEEN 30 AND 31);",
-        ),
-    ] {
-        add_column_if_missing(conn, "fin_journal_line", col_name, ddl)?;
-    }
-
-    // 3. Apply ordered migration parts 01_accounts -> 02_dimensions -> 03_guards.
-    conn.execute_batch(include_str!("../../../sql/coa_dimensions/01_accounts.sql"))
-        .map_err(backend)?;
-    conn.execute_batch(include_str!(
-        "../../../sql/coa_dimensions/02_dimensions.sql"
-    ))
-    .map_err(backend)?;
-    conn.execute_batch(include_str!("../../../sql/coa_dimensions/03_guards.sql"))
-        .map_err(backend)?;
-    Ok(())
-}
-
-fn add_column_if_missing(
-    conn: &Connection,
-    table: &str,
-    column: &str,
-    alter_sql: &str,
-) -> Result<(), SqliteOpenError> {
-    let exists: bool = conn
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2);",
-            rusqlite::params![table, column],
-            |r| r.get(0),
-        )
-        .map_err(backend)?;
-    if !exists {
-        conn.execute_batch(alter_sql).map_err(backend)?;
-    }
-    Ok(())
 }
 
 /// Authorization capability required by a CoA / dimensions command key.
@@ -297,6 +147,6 @@ pub(super) fn db_err(e: rusqlite::Error) -> ProblemDetails {
     ProblemDetails::from_code("aifina.ledger.storage_error", detail).with_status(500)
 }
 
-fn backend(e: impl ToString) -> SqliteOpenError {
+pub(super) fn backend(e: impl ToString) -> SqliteOpenError {
     SqliteOpenError::Backend(e.to_string())
 }

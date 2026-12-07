@@ -176,6 +176,25 @@ impl CoaRepository for PgCoaRepository<'_> {
         Ok((AccountId::parse(&existing_id).map_err(invalid)?, false))
     }
 
+    async fn find_account_identity(
+        &mut self,
+        ctx: &TenantCtx,
+        account_id: &AccountId,
+    ) -> Result<Option<(BookScope, String)>, ProblemDetails> {
+        let row: Option<(String, String)> = sqlx::query_as(include_str!(
+            "../../../sql/coa_dimensions/queries/find_account_identity.sql"
+        ))
+        .bind(ctx.org_id.as_str())
+        .bind(account_id.as_str())
+        .fetch_optional(&mut *self.conn)
+        .await
+        .map_err(db_err)?;
+        match row {
+            Some((book_s, code)) => Ok(Some((BookScope::parse(&book_s)?, code))),
+            None => Ok(None),
+        }
+    }
+
     async fn resolve_account_by_code(
         &mut self,
         ctx: &TenantCtx,

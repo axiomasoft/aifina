@@ -36,4 +36,12 @@ pub trait DimensionSetRepository {
         dim_type: ExtraDimTypeCode,
         target_ulid: &PrefixedUlid,
     ) -> Result<Vec<PrefixedUlid>, ProblemDetails>;
+
+    /// Verifies fail-closed that an extra dimension target ULID exists and belongs to `ctx.org_id`.
+    async fn verify_extra_dim_target_owned(
+        &mut self,
+        ctx: &TenantCtx,
+        dim_type: ExtraDimTypeCode,
+        target: &PrefixedUlid,
+    ) -> Result<bool, ProblemDetails>;
 }

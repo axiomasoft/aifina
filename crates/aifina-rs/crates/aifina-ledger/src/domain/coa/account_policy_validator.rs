@@ -23,14 +23,14 @@ pub struct CorrespondencePair {
     pub credit_leg_index: usize,
 }
 
-/// Summary of validated partitioned totals (in functional currency minor units).
+/// Summary of validated partitioned totals in the entry's functional currency (`Money` wire format).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ValidatedEntrySummary {
     /// Total debit (= credit) balance-sheet turnover (`I1a`).
-    pub balance_turnover_minor: i64,
+    pub balance_turnover: Money,
     /// Total debit (= credit) off-balance turnover (`I1b`).
-    pub off_balance_turnover_minor: i64,
+    pub off_balance_turnover: Money,
     /// Validated number of journal legs.
     pub leg_count: usize,
 }
@@ -61,6 +61,7 @@ impl AccountPolicyValidator {
             .with_status(422));
         }
 
+        let base_currency = legs[0].base_amount.currency;
         let mut resolved: Vec<&AccountVersion> = Vec::with_capacity(legs.len());
         let mut bal_dr: i128 = 0;
         let mut bal_cr: i128 = 0;
@@ -68,6 +69,16 @@ impl AccountPolicyValidator {
         let mut ob_cr: i128 = 0;
 
         for leg in legs {
+            if leg.base_amount.currency != base_currency {
+                return Err(ProblemDetails::from_code(
+                    "aifina.ledger.base_currency_mismatch",
+                    format!(
+                        "ERR_BASE_CURRENCY_MISMATCH: leg base currency `{}` does not match entry base currency `{base_currency}`",
+                        leg.base_amount.currency
+                    ),
+                )
+                .with_status(422));
+            }
             let av = accounts.get(&leg.account_version_id).ok_or_else(|| {
                 ProblemDetails::from_code(
                     "aifina.ledger.account_version_missing",
@@ -186,9 +197,19 @@ impl AccountPolicyValidator {
             .with_status(422));
         }
 
+        let balance_turnover = Money::new(checked_gl_i64(bal_dr)?, base_currency).map_err(|e| {
+            ProblemDetails::from_code("aifina.ledger.amount_overflow", e.to_string())
+                .with_status(422)
+        })?;
+        let off_balance_turnover =
+            Money::new(checked_gl_i64(ob_dr)?, base_currency).map_err(|e| {
+                ProblemDetails::from_code("aifina.ledger.amount_overflow", e.to_string())
+                    .with_status(422)
+            })?;
+
         Ok(ValidatedEntrySummary {
-            balance_turnover_minor: checked_gl_i64(bal_dr)?,
-            off_balance_turnover_minor: checked_gl_i64(ob_dr)?,
+            balance_turnover,
+            off_balance_turnover,
             leg_count: legs.len(),
         })
     }

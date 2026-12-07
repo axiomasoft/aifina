@@ -81,6 +81,23 @@ impl<'a, R: DimensionSetRepository> Blake3DimensionSetService<'a, R> {
         let Some(canonical) = canonicalize_extra_dimensions(extra_dims)? else {
             return Ok(None);
         };
+        for (&dim_type, target) in &canonical.entries {
+            if !self
+                .repo
+                .verify_extra_dim_target_owned(ctx, dim_type, target)
+                .await?
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.ledger.foreign_dimension_target",
+                    format!(
+                        "ERR_FOREIGN_DIMENSION_TARGET: {} target `{}` does not belong to current org",
+                        dim_type.as_str(),
+                        target
+                    ),
+                )
+                .with_status(422));
+            }
+        }
         let candidate_id = PrefixedUlid::generate("dim").map_err(|e| {
             ProblemDetails::from_code("aifina.ledger.id_generation_failed", e.to_string())
                 .with_status(500)

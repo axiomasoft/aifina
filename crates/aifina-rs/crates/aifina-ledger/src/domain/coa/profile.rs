@@ -14,6 +14,10 @@ use super::off_balance_bridge::OffBalanceBridge;
 use super::types::{AccountClass, AccountKind, BookScope, FxRevalMode, ReportingRole};
 use crate::domain::dimensions::SubkontoSchema;
 
+/// Universal canonical RFC 8785 JCS management accounting baseline profile (`MGMT`, zero country tokens).
+pub const MGMT_BASELINE_PROFILE_JCS: &str =
+    include_str!("../../../assets/coa/mgmt_baseline.jcs.json");
+
 /// One declarative account entry inside a CoA data profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -350,5 +354,39 @@ impl CoaProfile {
             profile_sha256,
             ordered_accounts,
         })
+    }
+
+    /// Builds a verified `account_code -> BookScope` transfer map from canonical CoA profiles.
+    ///
+    /// Excludes the shared technical bridge (`000.OB`) so cross-book migrations do not reassign
+    /// ambiguous bridge codes unless explicitly provided; aborts if two profiles conflict on any
+    /// non-bridge account code.
+    pub fn verified_book_scope_map(
+        profiles_jcs: &[&str],
+    ) -> Result<BTreeMap<String, BookScope>, ProblemDetails> {
+        let mut map: BTreeMap<String, BookScope> = BTreeMap::new();
+        for raw in profiles_jcs {
+            let validated = Self::parse_strict_jcs(raw)?;
+            for prep in validated.ordered_accounts {
+                let acc = prep.account;
+                if acc.account_kind == AccountKind::OffBalanceBridge {
+                    continue;
+                }
+                if let Some(&prev) = map.get(&acc.code)
+                    && prev != acc.book_scope
+                {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.ledger.coa_migration_conflict",
+                        format!(
+                            "ERR_COA_MIGRATION_CONFLICT: conflicting book_scope for `{}` (`{prev}` vs `{}`)",
+                            acc.code, acc.book_scope
+                        ),
+                    )
+                    .with_status(422));
+                }
+                map.insert(acc.code, acc.book_scope);
+            }
+        }
+        Ok(map)
     }
 }

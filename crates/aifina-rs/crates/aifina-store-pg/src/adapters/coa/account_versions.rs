@@ -5,6 +5,7 @@ use aifina_core::{
     domain::temporal::{TemporalSlice, ValidInterval},
 };
 use aifina_ledger::domain::coa::AccountVersion;
+use aifina_ledger::ports::coa::CoaRepository;
 use aifina_ports::ports::temporal::TemporalRepository;
 
 use super::profiles::decode_account_version_row;
@@ -42,6 +43,34 @@ impl TemporalRepository<AccountId, AccountVersion> for PgCoaRepository<'_> {
     ) -> Result<(), ProblemDetails> {
         if !valid.is_valid() || previous == Some(id) {
             return Err(invalid("invalid account version interval or successor"));
+        }
+        let (actual_scope, actual_code) =
+            self.find_account_identity(ctx, key).await?.ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.ledger.account_identity_mismatch",
+                    format!("ERR_ACCOUNT_IDENTITY_MISMATCH: account `{key}` not found"),
+                )
+                .with_status(422)
+            })?;
+        if actual_scope != value.book_scope {
+            return Err(ProblemDetails::from_code(
+                "aifina.ledger.book_scope_mismatch",
+                format!(
+                    "ERR_BOOK_SCOPE_MISMATCH: account `{key}` belongs to `{actual_scope}`, not `{}`",
+                    value.book_scope
+                ),
+            )
+            .with_status(422));
+        }
+        if actual_code != value.code {
+            return Err(ProblemDetails::from_code(
+                "aifina.ledger.account_identity_mismatch",
+                format!(
+                    "ERR_ACCOUNT_IDENTITY_MISMATCH: account `{key}` has code `{actual_code}`, not `{}`",
+                    value.code
+                ),
+            )
+            .with_status(422));
         }
         if let Some(prev) = previous {
             let affected = sqlx::query(include_str!(

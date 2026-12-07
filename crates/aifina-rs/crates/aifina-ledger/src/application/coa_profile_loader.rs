@@ -17,6 +17,7 @@ use crate::domain::coa::{
     CorrespondencePair, LegInput, NewAccountIdentity, ValidatedEntrySummary,
 };
 use crate::ports::coa::CoaRepository;
+use crate::ports::dimensions::DimensionSetRepository;
 
 /// Validated operational configuration for [`CoaProfileLoader`].
 #[derive(Debug, Clone)]
@@ -160,9 +161,10 @@ impl<'a, R: CoaRepository> CoaProfileLoader<'a, R> {
                 ProblemDetails::from_code("aifina.ledger.id_generation_failed", e.to_string())
                     .with_status(500)
             })?;
+            let inherited_valid_to = existing.as_ref().and_then(|cur| cur.valid.valid_to);
             let valid = ValidInterval {
                 valid_from: effective_on,
-                valid_to: None,
+                valid_to: inherited_valid_to,
             };
             let version = AccountVersion {
                 id: new_version_id.clone(),
@@ -198,6 +200,42 @@ impl<'a, R: CoaRepository> CoaProfileLoader<'a, R> {
                 )
                 .await?;
             versions_appended += 1;
+
+            // Preserve the historical prefix `[cur.valid_from, effective_on)` as an active
+            // non-overlapping slice so prior-period postings validated after the import still
+            // resolve the policy that was effective before `effective_on`.
+            if let Some(cur) = existing
+                && cur.valid.valid_from < effective_on
+            {
+                let hist_id = PrefixedUlid::generate("acv").map_err(|e| {
+                    ProblemDetails::from_code("aifina.ledger.id_generation_failed", e.to_string())
+                        .with_status(500)
+                })?;
+                let hist_valid = ValidInterval {
+                    valid_from: cur.valid.valid_from,
+                    valid_to: Some(effective_on),
+                };
+                let hist_version = AccountVersion {
+                    id: hist_id.clone(),
+                    valid: hist_valid,
+                    recorded_at_ms: now_ms,
+                    superseded_at_ms: None,
+                    superseded_by_id: None,
+                    ..cur
+                };
+                self.repo
+                    .append_version(
+                        ctx,
+                        &account_id,
+                        &hist_id,
+                        None,
+                        hist_valid,
+                        now_ms,
+                        &hist_version,
+                    )
+                    .await?;
+                versions_appended += 1;
+            }
         }
 
         let existing_profile = self
@@ -226,9 +264,11 @@ impl<'a, R: CoaRepository> CoaProfileLoader<'a, R> {
             account_ids,
         })
     }
+}
 
+impl<'a, R: CoaRepository + DimensionSetRepository> CoaProfileLoader<'a, R> {
     /// Validates a candidate entry against live persisted account versions on `occurred_on`
-    /// and verifies tenant ownership of all referenced hot-slot targets.
+    /// and verifies tenant ownership of all referenced hot-slot and extra-dimension targets.
     pub async fn validate_entry_against_coa(
         &mut self,
         ctx: &TenantCtx,
@@ -283,6 +323,23 @@ impl<'a, R: CoaRepository> CoaProfileLoader<'a, R> {
                         format!(
                             "ERR_FOREIGN_DIMENSION_TARGET: {} target `{}` does not belong to current org",
                             slot.as_str(),
+                            target
+                        ),
+                    )
+                    .with_status(422));
+                }
+            }
+            for (&dim_type, target) in &leg.extra_dims {
+                if !self
+                    .repo
+                    .verify_extra_dim_target_owned(ctx, dim_type, target)
+                    .await?
+                {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.ledger.foreign_dimension_target",
+                        format!(
+                            "ERR_FOREIGN_DIMENSION_TARGET: {} target `{}` does not belong to current org",
+                            dim_type.as_str(),
                             target
                         ),
                     )

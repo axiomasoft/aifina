@@ -12,6 +12,8 @@ use aifina_ledger::domain::coa::{AccountPolicyValidator, AccountVersion, Contrac
 use aifina_testkit::license::{signed_license, write_test_axlic_keys};
 use serde_json::{Value, json};
 
+#[path = "coa_sqlite_restart/temporal_and_ownership.rs"]
+mod temporal_and_ownership;
 #[path = "coa_sqlite_restart/upgrade_and_guards.rs"]
 mod upgrade_and_guards;
 
@@ -211,9 +213,10 @@ async fn coa_94n_and_blake3_dimensions_survive_encrypted_native_restart() -> Res
     );
     assert_eq!(report.totals_by_currency[0].payables_total.minor, 100_000);
 
-    // 3. BLAKE3 permutation-invariant dimension set interning & reverse lookup + negative cases.
+    // 3. Register owned ITEM + WAREHOUSE, then test BLAKE3 permutation-invariant interning & reverse lookup.
     let itm = PrefixedUlid::generate("itm").map_err(|e| e.to_string())?;
     let whs = PrefixedUlid::generate("whs").map_err(|e| e.to_string())?;
+    temporal_and_ownership::seed_dim_targets(&init, &org, &itm, &whs).await?;
     let p_fwd = json!({"dimensions": [{"dimTypeCode": "ITEM", "targetUlid": itm}, {"dimTypeCode": "WAREHOUSE", "targetUlid": whs}]});
     let p_rev = json!({"dimensions": [{"dimTypeCode": "WAREHOUSE", "targetUlid": whs}, {"dimTypeCode": "ITEM", "targetUlid": itm}]});
     let (rcpt_dim, _) = send!(
@@ -302,6 +305,8 @@ async fn coa_94n_and_blake3_dimensions_survive_encrypted_native_restart() -> Res
         .await
         .is_err()
     );
+
+    temporal_and_ownership::exercise(&init, &org, &itm, &whs, a51).await?;
 
     let pre_dim_jcs = canonicalize_jcs_string(&read!(
         init.core,

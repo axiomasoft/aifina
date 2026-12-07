@@ -39,6 +39,13 @@ pub trait CoaRepository: TemporalRepository<AccountId, AccountVersion> {
         identity: &NewAccountIdentity,
     ) -> Result<(AccountId, bool), ProblemDetails>;
 
+    /// Resolves the authoritative `(book_scope, code)` identity of `fin_account` for `ctx.org_id`.
+    async fn find_account_identity(
+        &mut self,
+        ctx: &TenantCtx,
+        account_id: &AccountId,
+    ) -> Result<Option<(BookScope, String)>, ProblemDetails>;
+
     /// Resolves the active `AccountVersion` for `(book_scope, code)` at `(valid_on, known_at_ms)`.
     async fn resolve_account_by_code(
         &mut self,

@@ -1,16 +1,14 @@
 //! Pre-P3.2 PG baseline upgrade migration (with conflict rollback + ID/interval preservation)
 //! and live Axum HTTP TX1 lease -> TX2 commit -> restart replay contract for CoA & dimensions.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{AccountId, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
-use aifina_ledger::domain::coa::BookScope;
 use aifina_store_pg::{
     PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery,
-    adapters::coa::{apply_coa_dimensions_migration, apply_coa_dimensions_migration_with_book_map},
+    adapters::coa::apply_coa_dimensions_migration,
 };
 use aifina_testkit::TestPg19;
 use axum::{
@@ -134,7 +132,7 @@ async fn exercise_pre_p32_upgrade(pg: &TestPg19, ctx: &TenantCtx) -> Result<(), 
         "failed upgrade must leave old uniqueness untouched"
     );
 
-    // 2. Remove bad row, run upgrade with verified book map (`M.CASH` -> `MGMT`), verify ID & interval preserved!
+    // 2. Remove bad row, run PRODUCTION upgrade entry point (NO manual book map!) -> M.CASH gets MGMT!
     let mut fix_tx = up.begin().await.map_err(|e| e.to_string())?;
     sqlx::query("SET LOCAL session_replication_role = replica")
         .execute(&mut *fix_tx)
@@ -147,9 +145,7 @@ async fn exercise_pre_p32_upgrade(pg: &TestPg19, ctx: &TenantCtx) -> Result<(), 
         .map_err(|e| e.to_string())?;
     fix_tx.commit().await.map_err(|e| e.to_string())?;
 
-    let mut book_map = BTreeMap::new();
-    book_map.insert(String::from("M.CASH"), BookScope::Mgmt);
-    apply_coa_dimensions_migration_with_book_map(&up, &book_map)
+    apply_coa_dimensions_migration(&up)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -189,6 +185,19 @@ async fn exercise_pre_p32_upgrade(pg: &TestPg19, ctx: &TenantCtx) -> Result<(), 
     .await
     .map_err(|e| e.to_string())?;
     coexist_tx.commit().await.map_err(|e| e.to_string())?;
+
+    // Re-running production migration on already-migrated DB is idempotent and preserves both scopes!
+    apply_coa_dimensions_migration(&up)
+        .await
+        .map_err(|e| e.to_string())?;
+    let scopes_after_rerun: Vec<String> = sqlx::query_scalar(
+        "SELECT book_scope FROM public.fin_account WHERE org_id = $1 AND code = 'M.CASH' ORDER BY book_scope ASC",
+    )
+    .bind(ctx.org_id.as_str())
+    .fetch_all(&up)
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(scopes_after_rerun, vec!["MGMT", "RSBU"]);
 
     up.close().await;
     Ok(())

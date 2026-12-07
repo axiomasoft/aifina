@@ -157,4 +157,68 @@ impl DimensionSetRepository for PgCoaRepository<'_> {
             .map(|s| PrefixedUlid::parse(&s).map_err(invalid))
             .collect()
     }
+
+    async fn verify_extra_dim_target_owned(
+        &mut self,
+        ctx: &TenantCtx,
+        dim_type: ExtraDimTypeCode,
+        target: &PrefixedUlid,
+    ) -> Result<bool, ProblemDetails> {
+        match dim_type {
+            ExtraDimTypeCode::Item => sqlx::query_scalar::<_, bool>(include_str!(
+                "../../../sql/coa_dimensions/queries/check_extra_item_owned.sql"
+            ))
+            .bind(ctx.org_id.as_str())
+            .bind(target.as_str())
+            .fetch_one(&mut *self.conn)
+            .await
+            .map_err(db_err),
+            ExtraDimTypeCode::Warehouse => sqlx::query_scalar::<_, bool>(include_str!(
+                "../../../sql/coa_dimensions/queries/check_extra_warehouse_owned.sql"
+            ))
+            .bind(ctx.org_id.as_str())
+            .bind(target.as_str())
+            .fetch_one(&mut *self.conn)
+            .await
+            .map_err(db_err),
+            ExtraDimTypeCode::TaxObligation => sqlx::query_scalar::<_, bool>(include_str!(
+                "../../../sql/coa_dimensions/queries/check_extra_tax_obligation_owned.sql"
+            ))
+            .bind(ctx.org_id.as_str())
+            .bind(target.as_str())
+            .fetch_one(&mut *self.conn)
+            .await
+            .map_err(db_err),
+            ExtraDimTypeCode::CstObject => sqlx::query_scalar::<_, bool>(include_str!(
+                "../../../sql/coa_dimensions/queries/check_extra_cst_object_owned.sql"
+            ))
+            .bind(ctx.org_id.as_str())
+            .bind(target.as_str())
+            .fetch_one(&mut *self.conn)
+            .await
+            .map_err(db_err),
+            ExtraDimTypeCode::LeaseContract | ExtraDimTypeCode::IgkRef => {
+                sqlx::query_scalar::<_, bool>(include_str!(
+                    "../../../sql/coa_dimensions/queries/check_extra_contract_ref_owned.sql"
+                ))
+                .bind(ctx.org_id.as_str())
+                .bind(target.as_str())
+                .bind(dim_type.as_str())
+                .fetch_one(&mut *self.conn)
+                .await
+                .map_err(db_err)
+            }
+            ExtraDimTypeCode::CostLot | ExtraDimTypeCode::FaAsset | ExtraDimTypeCode::MpCabinet => {
+                sqlx::query_scalar::<_, bool>(include_str!(
+                    "../../../sql/coa_dimensions/queries/check_extra_registered_owned.sql"
+                ))
+                .bind(ctx.org_id.as_str())
+                .bind(target.as_str())
+                .bind(dim_type.as_str())
+                .fetch_one(&mut *self.conn)
+                .await
+                .map_err(db_err)
+            }
+        }
+    }
 }
