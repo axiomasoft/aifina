@@ -217,9 +217,19 @@ impl CommandBus for AuthzCommandBus {
             };
 
             if let Some(plan) = sod_plan {
+                // M3: An idempotent replay returned a cached receipt without re-executing the
+                // mutation; NEVER mutate latches, lifecycle steps, or audit state on replay!
+                if receipt.idempotency_replayed {
+                    if let Some(ref apr_id) = plan.consumed_approval_id {
+                        let _ = self.authz.with_lock(|st| {
+                            st.sod.approvals.rollback_consumption(apr_id);
+                            Ok(())
+                        });
+                    }
+                    return Ok(receipt);
+                }
                 if plan.staged_audit.is_some()
                     && self.router.is_some()
-                    && !receipt.idempotency_replayed
                     && !db_audit_written.load(Ordering::SeqCst)
                 {
                     if let Some(ref apr_id) = plan.consumed_approval_id {
@@ -372,28 +382,10 @@ impl AuthzCommandBus {
                 .copied()
                 .unwrap_or(SodGovernanceMode::ControlledMatrix);
 
-            // Step-A lifecycle commands do not mutate latches/steps until inner.dispatch succeeds!
-            if matches!(
-                ability_key,
-                "org.party.bank_account.upsert"
-                    | "treasury.payment_request.create"
-                    | "payroll.run.calculate"
-                    | "payroll.run.post"
-                    | "ledger.entry.reverse"
-                    | "doc.primary.post_incoming"
-                    | "inventory.stocktake.record"
-                    | "studio.package.edit_sandbox"
-            ) {
-                return Ok(Some(SodPreDispatchPlan {
-                    ability_key,
-                    principal,
-                    resource_id,
-                    bank_account,
-                    staged_audit: None,
-                    consumed_approval_id: None,
-                }));
-            }
-
+            // B3: Evaluate SoD AND organization dual-control policy for ALL commands (including
+            // step-A lifecycle commands such as `treasury.payment_request.create` and
+            // `org.party.bank_account.upsert`); post-dispatch latches/steps still commit ONLY after
+            // `inner.dispatch` succeeds without replay.
             let prior = st
                 .lifecycle_steps
                 .get(&(ctx.org_id.as_str().to_owned(), resource_id.clone()))

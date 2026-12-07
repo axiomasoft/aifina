@@ -217,9 +217,13 @@ CREATE TABLE IF NOT EXISTS public.fin_journal_line_classification (
     org_id                  TEXT COLLATE "C" NOT NULL,
     entry_id                TEXT COLLATE "C" NOT NULL,
     is_executive_secret     BOOLEAN          NOT NULL DEFAULT FALSE,
+    executive_resource_type TEXT COLLATE "C",
     executive_resource_id   TEXT COLLATE "C",
     PRIMARY KEY (org_id, entry_id)
 );
+
+ALTER TABLE public.fin_journal_line_classification
+    ADD COLUMN IF NOT EXISTS executive_resource_type TEXT COLLATE "C";
 
 CALL axioma.install_paired_force_rls('public', 'fin_journal_line_classification', 'org_id', NULL, NULL, FALSE, FALSE, FALSE);
 
@@ -230,6 +234,20 @@ DO $$
 BEGIN
     IF to_regclass('public.authz_read_audit') IS NOT NULL THEN
         GRANT INSERT ON TABLE public.authz_read_audit TO axioma_ledger_guard;
+    END IF;
+    IF to_regclass('public.authz_ability') IS NOT NULL THEN
+        INSERT INTO public.authz_ability
+            (id, created_at, version, key, source, resource_type, action,
+             sensitivity, risk_class, ai_forbidden, title, status)
+        VALUES
+            ('abi_01J00000000000000000000066', 0, 1, 'payroll.sensitive.read', 'core',
+             'pay_gl_subledger_link', 'read', 'executive_payroll', 'tier_0_read', FALSE,
+             'Sensitive Payroll Read', 'active')
+        ON CONFLICT DO NOTHING;
+    END IF;
+    IF to_regclass('public.authz_rules_version') IS NOT NULL THEN
+        CREATE UNIQUE INDEX IF NOT EXISTS authz_rules_version_org_version_uq
+            ON public.authz_rules_version (org_id, version);
     END IF;
 END
 $$;

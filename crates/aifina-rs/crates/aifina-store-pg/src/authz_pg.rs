@@ -2,6 +2,8 @@
 //! `authz_read_audit` (`Δ1` fail-closed same-TX WORM insert), `sys_audit_record`,
 //! `core_membership.last_active_persona`, `authz_rules_version`, and FLS ledger reads.
 
+use std::collections::BTreeSet;
+
 use aifina_authz::{
     JournalLineRow, MandatorySecurityRewriter, QuerySecurityMode, ReadAuditEntry,
     RewrittenJournalResult, SodAuditRecord, SubjectSnapshot, requires_audit_read,
@@ -11,6 +13,9 @@ use sqlx::Row;
 
 use crate::pool_factory::PgStoreError;
 use crate::tenant_tx::{TenantPrologueCtx, TenantTx, map_sqlx_error};
+
+/// Canonical `authz_ability.key` required on `authz_resource_grant` rows for executive-secret access.
+pub const EXECUTIVE_PAYROLL_ABILITY_KEY: &str = "payroll.sensitive.read";
 
 /// Reads back all 8 transaction-local `axioma.*` GUCs from the live PostgreSQL connection.
 pub async fn read_current_8guc_context(
@@ -154,7 +159,8 @@ pub async fn persist_last_active_persona_in_tx(
     Ok(res.rows_affected())
 }
 
-/// Inserts a monotonic `authz_rules_version` bump inside the active `TenantTx` (`0 TTL`).
+/// Inserts a strictly monotonic `authz_rules_version` bump inside the active `TenantTx` (`0 TTL`),
+/// serialized per `org_id` via `pg_advisory_xact_lock` with monotonic CAS (`version > current_max`).
 pub async fn bump_authz_rules_version_in_tx(
     tx: &mut TenantTx<'_>,
     org_id: &str,
@@ -163,6 +169,28 @@ pub async fn bump_authz_rules_version_in_tx(
     bumped_at_ms: i64,
     cause: &str,
 ) -> Result<(), PgStoreError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('authz_rules_version:' || $1, 0))")
+        .bind(org_id)
+        .execute(tx.conn())
+        .await
+        .map_err(|e| map_sqlx_error(e, org_id))?;
+
+    let current_max: Option<i64> =
+        sqlx::query("SELECT MAX(version) FROM public.authz_rules_version WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_one(tx.conn())
+            .await
+            .map_err(|e| map_sqlx_error(e, org_id))?
+            .try_get(0)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+
+    if version <= 0 || current_max.is_some_and(|max_ver| version <= max_ver) {
+        return Err(PgStoreError::IdempotencyRevisionMismatch(format!(
+            "authz_rules_version CAS conflict for org `{org_id}`: requested {version} <= persisted {:?}",
+            current_max.unwrap_or(0)
+        )));
+    }
+
     let id = PrefixedUlid::generate("arv")
         .map_or_else(|_| format!("arv_{bumped_at_ms}"), |u| u.to_string());
     sqlx::query(
@@ -183,36 +211,73 @@ pub async fn bump_authz_rules_version_in_tx(
 }
 
 /// Reads `fin_journal_line` joined with `fin_journal_entry` inside `TenantTx` (under PG 19
-/// `FORCE RLS`), loads live `authz_resource_grant` rows for executive-secret access, and applies
-/// `MandatorySecurityRewriter` dual-leg filtering before aggregation.
+/// `FORCE RLS`), loads live `authz_resource_grant` rows for executive-secret access validated
+/// against PostgreSQL `NOW()`, exact ability `payroll.sensitive.read`, and executive-payroll
+/// `resource_type`, and applies `MandatorySecurityRewriter` dual-leg filtering before aggregation.
 pub async fn query_journal_lines_fls_in_tx(
     tx: &mut TenantTx<'_>,
     snapshot: &SubjectSnapshot,
     mode: QuerySecurityMode,
 ) -> Result<RewrittenJournalResult, PgStoreError> {
-    let org_id = snapshot.org_id.to_string();
-    let now_ms = snapshot.compiled_at_secs.saturating_mul(1000);
+    query_journal_lines_fls_at_in_tx(tx, snapshot, mode, None).await
+}
 
-    // Merge active PG `authz_resource_grant` grants for this user in the same TenantTx.
+/// Same as [`query_journal_lines_fls_in_tx`], also enforcing an optional live caller UTC
+/// evaluation timestamp (`evaluation_now_ms`, strictly `>= NOW()` via `GREATEST`, NEVER the
+/// cached `snapshot.compiled_at_secs`).
+pub async fn query_journal_lines_fls_at_in_tx(
+    tx: &mut TenantTx<'_>,
+    snapshot: &SubjectSnapshot,
+    mode: QuerySecurityMode,
+    evaluation_now_ms: Option<i64>,
+) -> Result<RewrittenJournalResult, PgStoreError> {
+    let org_id = snapshot.org_id.to_string();
+
+    // B5: Load ONLY active `allow` grants matching exact `payroll.sensitive.read` ability and
+    // executive-payroll resource_type, checking expiry strictly against live PostgreSQL `NOW()`
+    // (and optional live caller timestamp via GREATEST) — NEVER cached `snapshot.compiled_at_secs`!
     let mut effective_snap = snapshot.clone();
     let grant_rows = sqlx::query(
-        "SELECT resource_id
-         FROM public.authz_resource_grant
-         WHERE org_id = $1
-           AND subject_user_id = $2
-           AND (valid_to IS NULL OR valid_to > $3)",
+        "SELECT g.resource_type, g.resource_id
+         FROM public.authz_resource_grant g
+         JOIN public.authz_ability a
+           ON a.id = g.ability_id
+         WHERE g.org_id = $1
+           AND g.subject_user_id = $2
+           AND g.edge_kind = 'allow'
+           AND a.key = $3
+           AND a.status = 'active'
+           AND g.resource_type IN (
+               'payroll_register',
+               'pay_calc_register',
+               'pay_gl_subledger_link',
+               'executive_payroll'
+           )
+           AND (
+               g.valid_to IS NULL
+               OR g.valid_to > GREATEST(
+                   (FLOOR(EXTRACT(EPOCH FROM NOW()) * 1000))::BIGINT,
+                   COALESCE($4::BIGINT, (FLOOR(EXTRACT(EPOCH FROM NOW()) * 1000))::BIGINT)
+               )
+           )",
     )
     .bind(&org_id)
     .bind(&snapshot.user_id)
-    .bind(now_ms)
+    .bind(EXECUTIVE_PAYROLL_ABILITY_KEY)
+    .bind(evaluation_now_ms)
     .fetch_all(tx.conn())
     .await
     .map_err(|e| map_sqlx_error(e, &org_id))?;
+
+    let mut pg_grants: BTreeSet<(String, String)> = BTreeSet::new();
     for grow in grant_rows {
-        let rid: String = grow
+        let rtype: String = grow
             .try_get(0)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-        effective_snap.executive_secret_grants.insert(rid);
+        let rid: String = grow
+            .try_get(1)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        pg_grants.insert((rtype, rid));
     }
 
     let rows = sqlx::query(
@@ -222,6 +287,7 @@ pub async fn query_journal_lines_fls_in_tx(
                 CASE WHEN l.side = 'credit' THEN l.amount_minor ELSE 0 END AS credit_minor,
                 l.is_sensitive_entry AS is_sens,
                 (COALESCE(cls.is_executive_secret, FALSE) OR COALESCE(ra.article_kind = 'executive_payroll', FALSE)) AS is_exec_secret,
+                cls.executive_resource_type AS exec_res_type,
                 COALESCE(
                     cls.executive_resource_id,
                     CASE
@@ -268,9 +334,32 @@ pub async fn query_journal_lines_fls_in_tx(
         let is_exec_secret: bool = row
             .try_get(8)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-        let exec_res_id: Option<String> = row
+        let exec_res_type: Option<String> = row
             .try_get(9)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        let exec_res_id: Option<String> = row
+            .try_get(10)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+
+        let matched_exec_res_id = if is_exec_secret {
+            exec_res_id.and_then(|rid| {
+                let in_pg = match exec_res_type.as_deref() {
+                    Some(req_rt) => pg_grants.contains(&(req_rt.to_owned(), rid.clone())),
+                    None => pg_grants.iter().any(|(_, id)| id == &rid),
+                };
+                if in_pg {
+                    effective_snap.executive_secret_grants.insert(rid.clone());
+                    Some(rid)
+                } else if snapshot.executive_secret_grants.contains(&rid) {
+                    Some(rid)
+                } else {
+                    None
+                }
+            })
+        } else {
+            exec_res_id
+        };
+
         lines.push(JournalLineRow {
             entry_id: row
                 .try_get(0)
@@ -294,7 +383,7 @@ pub async fn query_journal_lines_fls_in_tx(
             },
             is_sensitive_entry: is_sens || is_exec_secret,
             is_executive_secret: is_exec_secret,
-            executive_resource_id: exec_res_id,
+            executive_resource_id: matched_exec_res_id,
         });
     }
 

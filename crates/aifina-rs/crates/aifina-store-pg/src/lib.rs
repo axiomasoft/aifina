@@ -28,8 +28,9 @@ pub use authority::{
     VerifiedAuthorityClaims, external_effect_idempotency_key, generate_lineage_uuid_v4,
 };
 pub use authz_pg::{
-    bump_authz_rules_version_in_tx, commit_audited_pg_read, insert_authz_read_audit_in_tx,
-    insert_sys_audit_record_in_tx, persist_last_active_persona_in_tx,
+    EXECUTIVE_PAYROLL_ABILITY_KEY, bump_authz_rules_version_in_tx, commit_audited_pg_read,
+    insert_authz_read_audit_in_tx, insert_sys_audit_record_in_tx,
+    persist_last_active_persona_in_tx, query_journal_lines_fls_at_in_tx,
     query_journal_lines_fls_in_tx, read_current_8guc_context,
 };
 pub use migration::{

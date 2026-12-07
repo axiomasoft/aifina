@@ -9,7 +9,7 @@ use aifina_authz::{
     AdaptiveSodEngine, ApprovalDecision, PersonaId, RoleAbilityGrant, SodGovernanceMode,
     UserRoleAssignment,
 };
-use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_core::{CommandReceiptId, PrefixedUlid, ProblemDetails, TenantCtx};
 use aifina_ports::{CommandEnvelope, CommandReceipt};
 use aifina_store_pg::{
     PlacementRouter, TenantPrologueCtx, TenantTx, TenantTxPrologue, bump_authz_rules_version_in_tx,
@@ -64,6 +64,9 @@ async fn handle_activate_persona(
             format!("unknown persona `{raw_target}`"),
         )
     })?;
+
+    // M1: Serialize control-plane mutations (`stage -> PG commit -> live publish`).
+    let _cp_guard = authz.lock_control_plane_write().await;
 
     // Stage-validate without mutating live in-memory state first.
     let (staged_read_sensitive, inject_pg_fail) = authz.with_lock(|st| {
@@ -233,6 +236,10 @@ async fn handle_clone_role(
         .unwrap_or(new_key);
     let parsed_grants = parse_ability_grants(&cmd.payload)?;
 
+    // M1: Serialize control-plane mutations (`stage -> PG commit -> live publish`) so concurrent
+    // role clones/grants never stage the same `authz_rules_version` or diverge from PostgreSQL.
+    let _cp_guard = authz.lock_control_plane_write().await;
+
     // Stage-validate on a cloned registry first (zero live mutation before PG commit!).
     let (staged_ver, inject_pg_fail) = authz.with_lock(|st| {
         let mode = st
@@ -323,8 +330,12 @@ async fn handle_grant_role(
         .unwrap_or("role_grant")
         .to_owned();
 
+    let assignment_id = PrefixedUlid::generate("asn").map_or_else(
+        |_| format!("asn_{target_user}_{now_secs}"),
+        |u| u.to_string(),
+    );
     let assignment = UserRoleAssignment {
-        id: format!("asn_{target_user}_{now_secs}"),
+        id: assignment_id,
         org_id: ctx.org_id.clone(),
         user_id: target_user.to_owned(),
         role_id: role_id.to_owned(),
@@ -333,6 +344,10 @@ async fn handle_grant_role(
         granted_by: ctx.actor_id.to_string(),
         grant_reason: reason,
     };
+
+    // M1: Serialize `stage -> PG monotonic CAS commit -> live publish` so concurrent grants never
+    // stage the same `authz_rules_version` or diverge from PostgreSQL persisted rules version!
+    let _cp_guard = authz.lock_control_plane_write().await;
 
     // Stage-validate on cloned registry first so a failed PG write leaves ZERO published grant.
     let (staged_ver, inject_pg_fail) = authz.with_lock(|st| {

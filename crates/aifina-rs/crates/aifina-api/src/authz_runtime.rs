@@ -257,6 +257,9 @@ pub fn build_default_mcp_registry() -> Result<McpToolRegistry, ProblemDetails> {
 #[derive(Clone)]
 pub struct AuthzRuntime {
     inner: Arc<Mutex<AuthzInner>>,
+    /// Serializes control-plane mutations (`stage -> PG commit -> live publish`) so concurrent
+    /// grants/clones never race on `authz_rules_version` or static SoD validation.
+    control_plane_write_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for AuthzRuntime {
@@ -292,11 +295,19 @@ impl Default for AuthzRuntime {
                 inject_sod_audit_failure: false,
                 inject_control_plane_pg_failure: false,
             })),
+            control_plane_write_gate: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 }
 
 impl AuthzRuntime {
+    /// Acquires the async control-plane write serialization lock (`stage -> PG commit -> publish`).
+    pub async fn lock_control_plane_write(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.control_plane_write_gate)
+            .lock_owned()
+            .await
+    }
+
     /// Executes closure with locked [`AuthzInner`].
     pub fn with_lock<R>(
         &self,
@@ -401,6 +412,16 @@ impl AuthzRuntime {
                 .entry(org_id.as_str().to_owned())
                 .or_default()
                 .insert(ability_key.to_owned());
+            Ok(())
+        });
+    }
+
+    /// Configures a monetary threshold (minor units) above which commands in `CONTROLLED_MATRIX`
+    /// require dual control for `org_id`.
+    pub fn set_dual_control_threshold(&self, org_id: &OrgId, threshold_minor: i64) {
+        let _ = self.with_lock(|st| {
+            st.dual_control_thresholds
+                .insert(org_id.as_str().to_owned(), threshold_minor);
             Ok(())
         });
     }

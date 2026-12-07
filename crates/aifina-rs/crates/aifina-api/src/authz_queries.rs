@@ -14,7 +14,7 @@ use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_stri
 use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
 use aifina_store_pg::{
     PlacementRouter, TenantPrologueCtx, TenantTx, TenantTxPrologue, insert_authz_read_audit_in_tx,
-    query_journal_lines_fls_in_tx,
+    query_journal_lines_fls_at_in_tx,
 };
 use serde_json::{Value, json};
 
@@ -282,13 +282,14 @@ impl AuthzSemanticQuery {
             let mut tx = TenantTx::begin(&route.rw_pool, TenantTxPrologue::write(prologue))
                 .await
                 .map_err(|e| e.to_problem_details())?;
-            let fls = query_journal_lines_fls_in_tx(
+            let fls = query_journal_lines_fls_at_in_tx(
                 &mut tx,
                 &snap,
                 QuerySecurityMode {
                     is_sandbox,
                     is_export,
                 },
+                Some(now_secs.saturating_mul(1000)),
             )
             .await
             .map_err(|e| e.to_problem_details())?;
@@ -447,9 +448,11 @@ impl AuthzSemanticQuery {
                 })
                 .collect();
             let people: BTreeSet<_> = filtered.iter().map(|r| r.person_id.clone()).collect();
-            guard_mcp_payroll_sample(people.len())?;
-            // M4: Reuse persistent fiscal-year `StickyPayrollRouter`!
+            // M4: Record fiscal-year direction suppression in persistent `StickyPayrollRouter`
+            // BEFORE returning at the sample-size guard so a suppressed direction cannot reappear
+            // later in the same fiscal year once headcount reaches k >= 3!
             let buckets = st.sticky_payroll_router.aggregate_summary(&filtered);
+            guard_mcp_payroll_sample(people.len())?;
             let count = i64::try_from(buckets.len()).unwrap_or(i64::MAX);
             Ok((
                 snap,
