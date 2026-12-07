@@ -158,6 +158,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             document_id: Some(cmd.document_id.clone()),
             economic_date: cmd.occurred_on,
             doc_signed_on: cmd.occurred_on,
+            edo_received_on: None,
             occurred_on: cmd.occurred_on,
             tax_period_nu: None,
             vat_period: None,
@@ -167,11 +168,13 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             entries: vec![
                 JournalEntry {
                     book_code: BookScope::Rsbu,
+                    occurred_on: None,
                     lines: rsbu_lines,
                     pairs: pairs.clone(),
                 },
                 JournalEntry {
                     book_code: BookScope::Mgmt,
+                    occurred_on: None,
                     lines: mgmt_lines,
                     pairs,
                 },

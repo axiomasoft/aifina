@@ -17,7 +17,7 @@ BEGIN
            l.book_code,l.period_id,actor,l.lock_epoch,posting->>'reason'
     FROM jsonb_array_elements(posting->'posting'->'entries') WITH ORDINALITY AS item(e,n)
     JOIN public.fin_period_lock l ON l.org_id=org AND l.book_code=item.e->>'bookCode'
-      AND l.period_id=substr(posting->'posting'->>'occurredOn',1,7)
+      AND l.period_id=substr(coalesce(item.e->>'occurredOn', posting->'posting'->>'occurredOn'),1,7)
     WHERE l.lock_status='SOFT_CLOSED' ORDER BY l.book_code FOR SHARE OF l;
     IF NOT FOUND THEN RAISE EXCEPTION 'ERR_NO_SOFT_PERIOD'; END IF;
 END $$;

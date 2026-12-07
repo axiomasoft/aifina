@@ -2135,7 +2135,8 @@ where
         }
 
         let is_journal = aifina_ledger::adapters::journal::ability(logical_cmd).is_some()
-            || aifina_ledger::adapters::settlement::ability(logical_cmd).is_some();
+            || aifina_ledger::adapters::settlement::ability(logical_cmd).is_some()
+            || aifina_ledger::adapters::periods::routing_ability(logical_cmd).is_some();
         let mut frozen_jcs = frozen_jcs;
         let post_commit_lsn = if let Some((_receipt_id, lsn)) = bridge.take_committed() {
             if is_journal {
@@ -2244,6 +2245,7 @@ where
 
     if aifina_ledger::adapters::journal::ability(logical_cmd).is_some()
         || aifina_ledger::adapters::settlement::ability(logical_cmd).is_some()
+        || aifina_ledger::adapters::periods::routing_ability(logical_cmd).is_some()
     {
         return jcs_problem_response(
             &ProblemDetails::from_code(

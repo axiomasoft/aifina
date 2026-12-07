@@ -33,6 +33,15 @@ pub struct ReverseCommand {
     pub mode: Option<StornoMode>,
     /// One allocation per original book, in emission order.
     pub partial: Option<Vec<PartialEmission>>,
+    /// Override income-tax period when reversing into a newer open quarter (e.g. UKD).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax_period_nu: Option<String>,
+    /// Override VAT declaration quarter when reversing into a newer open quarter (e.g. UKD).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vat_period: Option<String>,
+    /// Override VAT register sheet (`main` / `additional_sheet`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vat_sheet_kind: Option<String>,
 }
 /// Reverse a sealed group within the caller's transaction.
 pub struct RedStornoService;
@@ -49,6 +58,15 @@ impl RedStornoService {
         let original = repo.original_group(&cmd.entry_id).await?;
         let mut posting = original.posting.clone();
         posting.occurred_on = cmd.occurred_on;
+        if let Some(nu) = cmd.tax_period_nu {
+            posting.tax_period_nu = Some(nu);
+        }
+        if let Some(vp) = cmd.vat_period {
+            posting.vat_period = Some(vp);
+        }
+        if let Some(vs) = cmd.vat_sheet_kind {
+            posting.vat_sheet_kind = Some(vs);
+        }
         let mode = cmd.mode.unwrap_or(StornoMode::RedNegative);
         let scope = if cmd.partial.is_some() {
             StornoScope::Partial
@@ -70,7 +88,9 @@ impl RedStornoService {
                 (part.entry, part.original_lines)
             } else {
                 let count = u16::try_from(entry.lines.len()).map_err(invalid)?;
-                (reverse_full_entry(entry, mode)?, (1..=count).collect())
+                let mut rev = reverse_full_entry(entry, mode)?;
+                rev.occurred_on = None;
+                (rev, (1..=count).collect())
             };
             let link = Reversal {
                 entry_id: identity.id,

@@ -36,6 +36,10 @@ pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
     }
     match key {
         "fin.period_lock"
+        | "fin.tax_period_lock"
+        | "fin.tax_amended_delta"
+        | "fin.vat_register"
+        | "fin.lot_lineage"
         | "fin.trial_balance"
         | "fin.journal_entry"
         | "fin.profit_reconciliation_bridge"

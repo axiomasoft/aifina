@@ -1095,6 +1095,25 @@ impl CommandBus for SqliteLocalCommandBus {
                         })?
                         .entry_id
                         .map_or_else(|| ctx.org_id.to_string(), |id| id.to_string());
+                } else if let Some(result) = aifina_store_sqlite::adapters::periods::dispatch(
+                    conn,
+                    ctx,
+                    &cmd.command_key,
+                    user_payload,
+                    &cmd.idempotency_key,
+                    now_ms,
+                )? {
+                    let parsed: serde_json::Value = serde_json::from_str(&result).map_err(|e| {
+                        ProblemDetails::from_code("aifina.ledger.invalid_receipt", e.to_string())
+                    })?;
+                    aggregate_id = parsed
+                        .get("entryId")
+                        .or_else(|| parsed.get("consentId"))
+                        .or_else(|| parsed.get("cancellationId"))
+                        .or_else(|| parsed.get("linkId"))
+                        .or_else(|| parsed.get("lotId"))
+                        .and_then(serde_json::Value::as_str)
+                        .map_or_else(|| ctx.org_id.to_string(), str::to_owned);
                 } else {
                     aifina_store_sqlite::adapters::metadata::dispatch(
                         conn,

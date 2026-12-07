@@ -19,6 +19,7 @@ fn posting(n: i64) -> Result<PostingGroup, TestCaseError> {
         document_id: None,
         economic_date: date,
         doc_signed_on: date,
+        edo_received_on: None,
         occurred_on: date,
         tax_period_nu: Some("2026-Q1".into()),
         vat_period: Some("2026-Q1".into()),
@@ -58,6 +59,7 @@ fn posting(n: i64) -> Result<PostingGroup, TestCaseError> {
         }
         group.entries.push(JournalEntry {
             book_code: book,
+            occurred_on: None,
             lines,
             pairs: vec![JournalPair {
                 debit_line_no: 1,

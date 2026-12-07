@@ -15,6 +15,8 @@ pub enum JournalEntryKind {
     SettlementClearing,
     /// Four-leg open-period payment reclassification (`retro_reclass`, mixed red/positive lines).
     SettlementReclass,
+    /// Late cost allocation over stock lot lineage (`cost_adjustment`).
+    CostAdjustment,
 }
 
 impl JournalEntryKind {
@@ -26,6 +28,7 @@ impl JournalEntryKind {
             Self::Storno => "storno",
             Self::SettlementClearing => "settlement_clearing",
             Self::SettlementReclass => "settlement_reclass",
+            Self::CostAdjustment => "cost_adjustment",
         }
     }
 }

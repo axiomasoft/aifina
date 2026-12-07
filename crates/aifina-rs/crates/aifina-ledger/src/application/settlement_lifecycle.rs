@@ -83,6 +83,9 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                         reason: reason.clone(),
                         mode: Some(crate::domain::journal::storno::StornoMode::RedNegative),
                         partial: None,
+                        tax_period_nu: None,
+                        vat_period: None,
+                        vat_sheet_kind: None,
                     },
                     now_ms,
                 )
@@ -96,6 +99,9 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                             reason,
                             mode: Some(crate::domain::journal::storno::StornoMode::RedNegative),
                             partial: None,
+                            tax_period_nu: None,
+                            vat_period: None,
+                            vat_sheet_kind: None,
                         },
                         now_ms,
                     )

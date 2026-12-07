@@ -1,9 +1,14 @@
-//! Perform an explicitly authorized override inside the journal receipt transaction.
+//! Orchestration for soft-closed overrides, statutory late postings, VAT adjustments and delta costing.
+pub mod cost_adjustment;
+mod helpers;
+pub mod policy_commands;
+pub mod statutory_posting;
+pub mod vat_adjustment;
+
 use crate::{
     application::posting_pipeline::PostingPipeline,
     domain::journal::{invalid, sealed::SealedGroup},
-    ports::journal::JournalRepository,
-    ports::periods::SoftPost,
+    ports::{journal::JournalRepository, periods::SoftPost},
 };
 use aifina_core::ProblemDetails;
 

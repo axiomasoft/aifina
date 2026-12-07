@@ -1,11 +1,45 @@
-//! Close via native dispatch and read the fenced epoch after reopening the encrypted file.
+//! Native encrypted SQLite restart tests for period locks, PBU 22/Art. 54, UKD/ISF,
+//! delta costing, rollback receipt/outbox counts, and authorizer guards.
 use aifina_client_bridge::api::*;
 use aifina_core::canonicalize_jcs_string;
-use aifina_testkit::period_scenario;
+use aifina_store_sqlite::{
+    rusqlite::params,
+    standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection},
+    three_slot_keystore::ThreeSlotKeystoreFile,
+};
+use aifina_testkit::{
+    document_scenario::Call,
+    period_scenario::{self, exercise_statutory_and_adjustments, tax_pack_seed::seed_tax_pack_sql},
+};
+use std::path::Path;
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;
 use journal_host::*;
+
+const PASSWORD: &str = "StoreTesting#2026!";
+
+fn with_encrypted_conn<R>(
+    store_dir: &Path,
+    f: impl FnOnce(&aifina_store_sqlite::rusqlite::Connection) -> Result<R, String>,
+) -> Result<R, String> {
+    let ks = ThreeSlotKeystoreFile::read_from_file(&store_dir.join("standalone.aifina.keystore"))
+        .map_err(|e| e.to_string())?;
+    let bundle = ks
+        .unlock_with_master_password(PASSWORD.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let dek = bundle.dek_zeroizing();
+    let (conn, _lock) = open_hardened_connection(
+        &store_dir.join("standalone.aifina"),
+        &dek,
+        false,
+        SyncProfile::Normal,
+        DeviceProfile::Desktop,
+    )
+    .map_err(|e| e.to_string())?;
+    f(&conn)
+}
+
 #[tokio::test]
 async fn book_epoch_survives_native_restart() -> Result<(), String> {
     let (_root, dir, seal, org, init) = initialize().await?;
@@ -21,7 +55,7 @@ async fn book_epoch_survives_native_restart() -> Result<(), String> {
         dir,
         org.to_string(),
         "in_memory_empty_test".into(),
-        KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
+        KeystoreUnlockCredential::master_password(PASSWORD.into(), false),
         seal,
     )
     .await
@@ -40,5 +74,120 @@ async fn book_epoch_survives_native_restart() -> Result<(), String> {
     shutdown_graceful(&reopened, 5000)
         .await
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn statutory_ukd_isf_and_cost_adjustment_survive_native_restart() -> Result<(), String> {
+    let (root, dir, seal, org, init) = initialize().await?;
+    shutdown_graceful(&init.core, 5000)
+        .await
+        .map_err(|e| e.to_string())?;
+    drop(init);
+
+    // Install verified tax pack rules into the encrypted standalone DB before reopening.
+    with_encrypted_conn(&root.path().join("store"), |conn| {
+        conn.execute_batch(&seed_tax_pack_sql())
+            .map_err(|e| e.to_string())
+    })?;
+
+    let core = open_local_core(
+        dir.clone(),
+        org.to_string(),
+        "in_memory_empty_test".into(),
+        KeystoreUnlockCredential::master_password(PASSWORD.into(), false),
+        seal.clone(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let scenario = exercise_statutory_and_adjustments(
+        callbacks!(dispatch, core, org),
+        callbacks!(query, core),
+    )
+    .await?;
+
+    shutdown_graceful(&core, 5000)
+        .await
+        .map_err(|e| e.to_string())?;
+    drop(core);
+
+    let reopened = open_local_core(
+        dir,
+        org.to_string(),
+        "in_memory_empty_test".into(),
+        KeystoreUnlockCredential::master_password(PASSWORD.into(), false),
+        seal,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    scenario
+        .verify_restart(
+            callbacks!(dispatch, reopened, org),
+            callbacks!(query, reopened),
+        )
+        .await?;
+
+    shutdown_graceful(&reopened, 5000)
+        .await
+        .map_err(|e| e.to_string())?;
+    drop(reopened);
+
+    // Direct SQLite audit: rollback left 0 receipt/outbox rows, committed commands left 1 each,
+    // and authorizer + BFO triggers block forged writes.
+    with_encrypted_conn(&root.path().join("store"), |conn| {
+        let count = |sql: &str, key: &str| -> Result<i64, String> {
+            conn.query_row(sql, params![org.as_str(), key], |r| r.get(0))
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM local_cmd_receipt WHERE org_id=?1 AND idempotency_key=?2",
+                "metadata-contract-isf-atomic-rollback"
+            )?,
+            0
+        );
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM sync_outbox WHERE org_id=?1 AND idempotency_key=?2",
+                "metadata-contract-isf-atomic-rollback"
+            )?,
+            0
+        );
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM local_cmd_receipt WHERE org_id=?1 AND idempotency_key=?2",
+                "metadata-contract-late-sme-2024"
+            )?,
+            1
+        );
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM sync_outbox WHERE org_id=?1 AND idempotency_key=?2",
+                "metadata-contract-freight-50m"
+            )?,
+            1
+        );
+        assert!(
+            conn.execute(
+                "UPDATE fin_period_lock SET lock_status='OPEN', lock_epoch=5 WHERE period_id='2024-11'",
+                []
+            )
+            .err()
+            .is_some_and(|e| e.to_string().contains("ERR_SEALED_BFO_IMMUTABLE"))
+        );
+        assert!(
+            conn.execute("DELETE FROM fin_tax_amended_delta", [])
+                .err()
+                .is_some_and(|e| e.to_string().contains("not authorized"))
+        );
+        assert!(
+            conn.execute("DELETE FROM fin_tax_amended_snapshot_link", [])
+                .err()
+                .is_some_and(|e| e.to_string().contains("not authorized"))
+        );
+        Ok(())
+    })?;
     Ok(())
 }

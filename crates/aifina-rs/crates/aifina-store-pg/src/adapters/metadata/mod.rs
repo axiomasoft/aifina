@@ -68,7 +68,7 @@ pub async fn dispatch(
     now: i64,
     sandbox: bool,
 ) -> Result<(), ProblemDetails> {
-    if aifina_ledger::adapters::periods::ability(key).is_some() {
+    if aifina_ledger::adapters::periods::lock_ability(key).is_some() {
         return crate::adapters::periods::locks::apply(
             conn,
             ctx,

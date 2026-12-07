@@ -29,6 +29,24 @@ pub(crate) fn query(
                 .map_err(db)?;
             Ok(state.map_or(Value::Null, |(status,epoch)|json!({"lockStatus":status,"lockEpoch":epoch,"bookCode":book,"postingPeriod":&date[..7]})))
         }
+        JournalQuery::TaxPeriod(regime, period) => {
+            crate::adapters::periods::reads::read_tax_period(conn, ctx, &regime, &period)
+        }
+        JournalQuery::AmendedDeltas(doc_id) => {
+            crate::adapters::periods::reads::read_amended_deltas(conn, ctx, &doc_id)
+        }
+        JournalQuery::VatRegister {
+            document_id,
+            vat_period,
+        } => crate::adapters::periods::reads::read_vat_register(
+            conn,
+            ctx,
+            document_id.as_ref(),
+            vat_period.as_deref(),
+        ),
+        JournalQuery::LotLineage(lot_id) => {
+            crate::adapters::periods::reads::read_lot_lineage_view(conn, ctx, &lot_id)
+        }
         JournalQuery::Entry(id) => {
             let raw = conn
                 .query_row(

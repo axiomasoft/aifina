@@ -60,6 +60,26 @@ impl PostingPipeline {
         .await
     }
 
+    /// Commit a late cost-adjustment group (`entry_kind = 'cost_adjustment'`).
+    pub async fn commit_cost_adjustment<R: JournalRepository>(
+        repo: &mut R,
+        posting: PostingGroup,
+        reason: Option<String>,
+        now: i64,
+    ) -> Result<SealedGroup, ProblemDetails> {
+        let reversals = vec![None; posting.entries.len()];
+        Self::commit_extended(
+            repo,
+            posting,
+            reversals,
+            reason,
+            Some(JournalEntryKind::CostAdjustment),
+            Vec::new(),
+            now,
+        )
+        .await
+    }
+
     /// Commit an entry-level reversal group (full or partial red storno).
     pub async fn commit_reversal_group<R: JournalRepository>(
         repo: &mut R,

@@ -28,6 +28,27 @@ pub(crate) async fn query(
                     .map_err(db)?;
             Ok(state.map_or(Value::Null, |(status,epoch)|json!({"lockStatus":status,"lockEpoch":epoch,"bookCode":book,"postingPeriod":&date[..7]})))
         }
+        JournalQuery::TaxPeriod(regime, period) => {
+            crate::adapters::periods::reads::read_tax_period(conn, ctx, &regime, &period).await
+        }
+        JournalQuery::AmendedDeltas(doc_id) => {
+            crate::adapters::periods::reads::read_amended_deltas(conn, ctx, &doc_id).await
+        }
+        JournalQuery::VatRegister {
+            document_id,
+            vat_period,
+        } => {
+            crate::adapters::periods::reads::read_vat_register(
+                conn,
+                ctx,
+                document_id.as_ref(),
+                vat_period.as_deref(),
+            )
+            .await
+        }
+        JournalQuery::LotLineage(lot_id) => {
+            crate::adapters::periods::reads::read_lot_lineage_view(conn, ctx, &lot_id).await
+        }
         JournalQuery::Entry(id) => {
             let raw = sqlx::query_scalar::<_, String>(include_str!(
                 "../../../sql/universal_journal/queries/original_group.sql"

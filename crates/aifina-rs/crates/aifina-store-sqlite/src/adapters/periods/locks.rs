@@ -1,10 +1,13 @@
-//! Native transition with an epoch CAS under the host's immediate write transaction.
+//! Native book and tax period transitions with epoch CAS under `LocalImmediateTx`.
+use super::db_err;
 use aifina_core::{ProblemDetails, TenantCtx};
-use aifina_ledger::domain::{
-    periods::period_lock_state_machine::{PeriodLockStateMachine, PeriodTransition},
-    settlement::PeriodLockState,
+use aifina_ledger::{
+    domain::{
+        periods::period_lock_state_machine::{PeriodLockStateMachine, PeriodTransition},
+        settlement::PeriodLockState,
+    },
+    ports::periods::{LockCommand, TaxLockTargetStatus, TaxPeriodLockCommand},
 };
-use aifina_ledger::ports::periods::LockCommand;
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub(crate) fn apply(
@@ -17,12 +20,58 @@ pub(crate) fn apply(
     let err = |e: String| {
         ProblemDetails::from_code("aifina.ledger.invalid_period_transition", e).with_status(409)
     };
-    let cmd: LockCommand = serde_json::from_str(raw).map_err(|e| err(e.to_string()))?;
-    cmd.validate(key, ctx)?;
     if conn.is_autocommit() {
         return Err(err("receipt transaction required".into()));
     }
     let org = ctx.org_id.as_str();
+    if key == "ledger.period.file_tax_period" {
+        let cmd: TaxPeriodLockCommand =
+            serde_json::from_str(raw).map_err(|e| err(e.to_string()))?;
+        cmd.validate(ctx)?;
+        let changed = match cmd.next_status {
+            TaxLockTargetStatus::DeclarationFiled => {
+                conn.execute(
+                    include_str!("../../../sql/periods/queries/open_tax_lock.sql"),
+                    params![org, &cmd.tax_regime, &cmd.period_id],
+                )
+                .map_err(db_err)?;
+                conn.execute(
+                    include_str!("../../../sql/periods/queries/file_tax_lock.sql"),
+                    params![
+                        org,
+                        &cmd.tax_regime,
+                        &cmd.period_id,
+                        cmd.expected_epoch,
+                        cmd.filing_unit_id.as_str(),
+                        &cmd.pack_sha256,
+                        &cmd.rule_snapshot_hash
+                    ],
+                )
+                .map_err(db_err)?
+            }
+            TaxLockTargetStatus::CameralClosedSealed => conn
+                .execute(
+                    include_str!("../../../sql/periods/queries/seal_cameral_tax_lock.sql"),
+                    params![
+                        org,
+                        &cmd.tax_regime,
+                        &cmd.period_id,
+                        cmd.expected_epoch,
+                        cmd.filing_unit_id.as_str(),
+                        &cmd.pack_sha256,
+                        &cmd.rule_snapshot_hash
+                    ],
+                )
+                .map_err(db_err)?,
+        };
+        if changed != 1 {
+            return Err(err("ERR_TAX_LOCK_IMMUTABLE".into()));
+        }
+        return Ok(());
+    }
+
+    let cmd: LockCommand = serde_json::from_str(raw).map_err(|e| err(e.to_string()))?;
+    cmd.validate(key, ctx)?;
     let book = cmd.book_code.as_str();
     let date = cmd.period_date.to_string();
     let period = &date[..7];
@@ -45,7 +94,11 @@ pub(crate) fn apply(
         .ok_or_else(|| err("missing book period".into()))?;
     let state = PeriodLockState::parse(&state)?;
     if state == PeriodLockState::BfoApprovedSealed {
-        return Err(err("ERR_SEALED_BFO_IMMUTABLE".into()));
+        return Err(ProblemDetails::from_code(
+            "aifina.ledger.sealed_bfo_immutable",
+            "ERR_SEALED_BFO_IMMUTABLE",
+        )
+        .with_status(409));
     }
     if key == "ledger.period.approve_reopen" {
         if state != PeriodLockState::HardClosed || epoch != cmd.expected_epoch {
@@ -69,16 +122,28 @@ pub(crate) fn apply(
         ])
         .map_err(|e| err(e.to_string()))?;
     } else {
-        let action = if key == "ledger.period.reopen" {
-            // The UPDATE trigger validates the approval and annual seal on the same connection.
-            PeriodTransition::Reopen {
+        let action = match key {
+            "ledger.period.soft_close" => PeriodTransition::SoftClose,
+            "ledger.period.hard_close" => {
+                let quarantined: bool = conn
+                    .query_row(
+                        include_str!("../../../sql/periods/queries/has_open_quarantine.sql"),
+                        params![org],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| err(e.to_string()))?;
+                PeriodTransition::HardClose { quarantined }
+            }
+            "ledger.period.seal_bfo" => PeriodTransition::Seal {
+                owners_approved: !cmd.reason.trim().is_empty(),
+            },
+            "ledger.period.reopen" => PeriodTransition::Reopen {
                 approved: cmd.approval_id.is_some(),
                 year_sealed: false,
-            }
-        } else {
-            PeriodTransition::SoftClose
+            },
+            _ => return Err(err("unsupported period action".into())),
         };
-        let (_, next) =
+        let (next_state, next_epoch) =
             PeriodLockStateMachine::transition(state, epoch, cmd.expected_epoch, action)?;
         let changed = conn
             .execute(
@@ -89,12 +154,13 @@ pub(crate) fn apply(
                     period,
                     actor,
                     now,
-                    next,
+                    next_epoch,
                     cmd.approval_id.map(|id| id.to_string()),
-                    epoch
+                    epoch,
+                    next_state.as_str()
                 ],
             )
-            .map_err(|e| err(e.to_string()))?;
+            .map_err(db_err)?;
         if changed != 1 {
             return Err(err("period epoch conflict".into()));
         }

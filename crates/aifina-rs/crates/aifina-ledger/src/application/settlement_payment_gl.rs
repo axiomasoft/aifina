@@ -157,6 +157,7 @@ pub(crate) async fn build_payment_group<R: SettlementRepository>(
         }
         JournalEntry {
             book_code: book,
+            occurred_on: None,
             lines,
             pairs,
         }
@@ -166,6 +167,7 @@ pub(crate) async fn build_payment_group<R: SettlementRepository>(
         document_id: ctx.document_id.clone(),
         economic_date: ctx.economic_date,
         doc_signed_on: ctx.economic_date,
+        edo_received_on: None,
         occurred_on: ctx.occurred_on,
         tax_period_nu: None,
         vat_period: None,

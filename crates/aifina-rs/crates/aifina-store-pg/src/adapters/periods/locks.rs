@@ -1,6 +1,7 @@
-//! Lock transitions in the caller's receipt transaction.
+//! Book and tax period lock transitions in the caller's receipt transaction.
+use super::db_err;
 use aifina_core::{ProblemDetails, TenantCtx};
-use aifina_ledger::ports::periods::LockCommand;
+use aifina_ledger::ports::periods::{LockCommand, TaxPeriodLockCommand};
 
 pub(crate) async fn apply(
     conn: &mut sqlx::PgConnection,
@@ -9,10 +10,29 @@ pub(crate) async fn apply(
     raw: &str,
     now: i64,
 ) -> Result<(), ProblemDetails> {
-    let err = |e: String| {
-        ProblemDetails::from_code("aifina.ledger.invalid_period_transition", e).with_status(409)
+    let parse_err = |e: serde_json::Error| {
+        ProblemDetails::from_code("aifina.ledger.invalid_period_transition", e.to_string())
+            .with_status(409)
     };
-    let cmd: LockCommand = serde_json::from_str(raw).map_err(|e| err(e.to_string()))?;
+    if key == "ledger.period.file_tax_period" {
+        let cmd: TaxPeriodLockCommand = serde_json::from_str(raw).map_err(parse_err)?;
+        cmd.validate(ctx)?;
+        sqlx::query(include_str!(
+            "../../../sql/periods/queries/file_tax_lock.sql"
+        ))
+        .bind(&cmd.tax_regime)
+        .bind(&cmd.period_id)
+        .bind(cmd.next_status.as_str())
+        .bind(cmd.expected_epoch)
+        .bind(cmd.filing_unit_id.as_str())
+        .bind(&cmd.pack_sha256)
+        .bind(&cmd.rule_snapshot_hash)
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+        return Ok(());
+    }
+    let cmd: LockCommand = serde_json::from_str(raw).map_err(parse_err)?;
     cmd.validate(key, ctx)?;
     sqlx::query(include_str!("../../../sql/periods/lock_command.sql"))
         .bind(key)
@@ -26,6 +46,14 @@ pub(crate) async fn apply(
         .bind(now)
         .execute(conn)
         .await
-        .map_err(|e| err(e.to_string()))?;
+        .map_err(|e| {
+            let mapped = db_err(e);
+            if mapped.code == "aifina.ledger.storage_error" {
+                ProblemDetails::from_code("aifina.ledger.invalid_period_transition", mapped.detail)
+                    .with_status(409)
+            } else {
+                mapped
+            }
+        })?;
     Ok(())
 }

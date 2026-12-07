@@ -40,6 +40,7 @@ pub fn columns(name: &str) -> Vec<C> {
             opt("recon_bridge_code", Text).with_check(BRIDGE_CODES),
             opt("economic_date", Date),
             opt("doc_signed_on", Date),
+            opt("edo_received_on", Date),
             opt("tax_period_nu", Text),
             opt("vat_period", Text),
             opt("vat_sheet_kind", Text).with_check("vat_sheet_kind IN ('main','additional_sheet')"),

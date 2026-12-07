@@ -14,13 +14,13 @@ use aifina_ledger::adapters::journal;
 pub(crate) use reads::query;
 use serde_json::Value;
 
-struct Repository<'a> {
-    conn: &'a mut sqlx::PgConnection,
-    ctx: &'a TenantCtx,
-    now: i64,
-    soft_override: bool,
-    request_hash: String,
-    key: &'a str,
+pub(crate) struct Repository<'a> {
+    pub(crate) conn: &'a mut sqlx::PgConnection,
+    pub(crate) ctx: &'a TenantCtx,
+    pub(crate) now: i64,
+    pub(crate) soft_override: bool,
+    pub(crate) request_hash: String,
+    pub(crate) key: &'a str,
 }
 fn db(error: impl ToString) -> ProblemDetails {
     let detail = error.to_string();

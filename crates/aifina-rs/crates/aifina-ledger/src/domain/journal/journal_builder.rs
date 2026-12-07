@@ -21,6 +21,9 @@ pub struct PostingGroup {
     pub economic_date: BusinessDate,
     /// Date of signature.
     pub doc_signed_on: BusinessDate,
+    /// Actual electronic receipt date, if evidenced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edo_received_on: Option<BusinessDate>,
     /// Date determining the financial posting period.
     pub occurred_on: BusinessDate,
     /// Applicable income tax period.
@@ -96,10 +99,23 @@ impl PostingGroup {
 pub struct JournalEntry {
     /// Emission book.
     pub book_code: BookScope,
+    /// Book-specific effective posting date when books diverge (defaults to group `occurred_on`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurred_on: Option<BusinessDate>,
     /// Position determines the one-based persisted line number.
     pub lines: Vec<JournalLine>,
     /// Correspondences of this entry only.
     pub pairs: Vec<JournalPair>,
+}
+impl JournalEntry {
+    /// Effective posting date for this book emission.
+    #[must_use]
+    pub const fn effective_occurred_on(&self, group: &PostingGroup) -> BusinessDate {
+        match self.occurred_on {
+            Some(date) => date,
+            None => group.occurred_on,
+        }
+    }
 }
 /// Four signed measures and historical accounting dimensions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,7 +244,7 @@ impl JournalBuilder {
                     .get(&leg.account_version_id)
                     .ok_or_else(|| invalid("missing account version"))?;
                 let slice = TemporalSlice {
-                    valid_on: group.occurred_on,
+                    valid_on: entry.effective_occurred_on(group),
                     known_at_ms,
                 };
                 let is_historical_reversal = reversal.is_some() || line_red;

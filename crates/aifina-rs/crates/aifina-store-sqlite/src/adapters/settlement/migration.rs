@@ -51,7 +51,9 @@ pub fn install_connection_authorizer(conn: &mut Connection) -> Result<(), Sqlite
             }
             AuthAction::Insert { table_name }
                 if (table_name.eq_ignore_ascii_case("fin_soft_post_admission")
-                    || table_name.eq_ignore_ascii_case("fin_period_reopen_approval"))
+                    || table_name.eq_ignore_ascii_case("fin_period_reopen_approval")
+                    || table_name.eq_ignore_ascii_case("fin_tax_amended_delta")
+                    || table_name.eq_ignore_ascii_case("fin_tax_amended_snapshot_link"))
                     && ctx.accessor.is_none()
                     && crate::adapters::periods::admission::issuing() =>
             {
@@ -61,7 +63,9 @@ pub fn install_connection_authorizer(conn: &mut Connection) -> Result<(), Sqlite
             | AuthAction::Update { table_name, .. }
             | AuthAction::Delete { table_name }
                 if table_name.eq_ignore_ascii_case("fin_soft_post_admission")
-                    || table_name.eq_ignore_ascii_case("fin_period_reopen_approval") =>
+                    || table_name.eq_ignore_ascii_case("fin_period_reopen_approval")
+                    || table_name.eq_ignore_ascii_case("fin_tax_amended_delta")
+                    || table_name.eq_ignore_ascii_case("fin_tax_amended_snapshot_link") =>
             {
                 Authorization::Deny
             }

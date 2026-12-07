@@ -1,4 +1,5 @@
-CREATE TRIGGER IF NOT EXISTS journal_seal_group BEFORE INSERT ON fin_entry_seal FOR EACH ROW BEGIN
+DROP TRIGGER IF EXISTS journal_seal_group;
+CREATE TRIGGER journal_seal_group BEFORE INSERT ON fin_entry_seal FOR EACH ROW BEGIN
 SELECT RAISE(ABORT,'ERR_CORR_PAIR_SUM_MISMATCH') WHERE EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=NEW.org_id AND l.entry_id=NEW.entry_id AND l.base_amount_minor<>coalesce((SELECT sum(p.base_amount_minor) FROM fin_journal_corr_pair p WHERE p.org_id=l.org_id AND p.entry_id=l.entry_id AND ((l.side='debit' AND p.debit_line_no=l.line_no) OR (l.side='credit' AND p.credit_line_no=l.line_no))),0));
 SELECT RAISE(ABORT,'ERR_FULL_STORNO_INCOMPLETE') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h JOIN fin_journal_line o ON o.org_id=h.org_id AND o.entry_id=h.reversal_of_id WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.storno_scope='full' AND NOT EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id AND l.storno_of_line_id=o.id AND abs(l.amount_minor)=o.amount_minor AND abs(l.base_amount_minor)=o.base_amount_minor AND abs(l.nu_amount_minor)=o.nu_amount_minor AND abs(l.qty_micro)=o.qty_micro));
 SELECT RAISE(ABORT,'ERR_RECON_BRIDGE_VIOLATION') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND (
@@ -17,7 +18,8 @@ SELECT RAISE(ABORT,'ERR_RECON_BRIDGE_VIOLATION') WHERE EXISTS(SELECT 1 FROM fin_
  AND g.payload -> 'posting' ->> 'vatSheetKind' IS h.vat_sheet_kind
  AND e.value ->> 'bookCode'=h.book_code AND g.payload -> 'posting' ->> 'functionalCurrency'=h.functional_currency
  AND g.payload -> 'posting' ->> 'reconBridgeCode'=h.recon_bridge_code AND g.payload -> 'posting' ->> 'documentId' IS h.document_id
- AND g.payload -> 'posting' ->> 'occurredOn'=h.occurred_on AND g.payload -> 'posting' ->> 'docSignedOn'=h.doc_signed_on
+ AND coalesce(e.value ->> 'occurredOn', g.payload -> 'posting' ->> 'occurredOn')=h.occurred_on AND g.payload -> 'posting' ->> 'docSignedOn'=h.doc_signed_on
+ AND g.payload -> 'posting' ->> 'edoReceivedOn' IS h.edo_received_on
  AND g.payload -> 'posting' ->> 'economicDate'=h.economic_date
  AND (g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'reversal' ->> 'entryId' IS h.reversal_of_id AND (g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'reversal' ->> 'mode' IS h.storno_mode
  AND (g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'reversal' ->> 'scope' IS h.storno_scope

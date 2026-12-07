@@ -62,7 +62,7 @@ PERFORM CASE WHEN EXISTS (SELECT 1 FROM fin_period_lock l WHERE l.org_id=NEW.org
              THEN pg_advisory_xact_lock_shared(hashtextextended(NEW.org_id||':period:'||k,0))
              ELSE pg_advisory_xact_lock(hashtextextended(NEW.org_id||':period:'||k,0)) END
 FROM (
-    SELECT (e->>'bookCode')||':'||NEW.posting_period AS k
+    SELECT (e->>'bookCode')||':'||substr(coalesce(e->>'occurredOn', g.payload::jsonb->'posting'->>'occurredOn'),1,7) AS k
     FROM fin_posting_group g CROSS JOIN LATERAL jsonb_array_elements(g.payload::jsonb->'posting'->'entries') e
     WHERE g.org_id=NEW.org_id AND g.id=NEW.posting_group_id
     UNION SELECT 'VAT:'||NEW.vat_period WHERE NEW.vat_period IS NOT NULL

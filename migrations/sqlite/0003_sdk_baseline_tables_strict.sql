@@ -1173,6 +1173,7 @@ CREATE TABLE IF NOT EXISTS fin_journal_entry (
     recon_bridge_code TEXT COLLATE BINARY CHECK (recon_bridge_code IN ('IDENTICAL','VAT_EXTRACTION_BRIDGE','TIMING_ACCRUAL_DIFF','VALUATION_POLICY_DIFF','SCOPE_MGMT_ONLY','TAX_NON_DEDUCTIBLE_PERM','CURRENT_PROFIT_TAX','TAX_TEMPORARY_DIFF','PRIOR_PERIOD_RESTATEMENT_84','INTERCOMPANY_ELIMINATION')),
     economic_date TEXT COLLATE BINARY CHECK ((economic_date IS NULL OR (length(economic_date) = 10 AND date(economic_date, '+0 days') IS economic_date))),
     doc_signed_on TEXT COLLATE BINARY CHECK ((doc_signed_on IS NULL OR (length(doc_signed_on) = 10 AND date(doc_signed_on, '+0 days') IS doc_signed_on))),
+    edo_received_on TEXT COLLATE BINARY CHECK ((edo_received_on IS NULL OR (length(edo_received_on) = 10 AND date(edo_received_on, '+0 days') IS edo_received_on))),
     tax_period_nu TEXT COLLATE BINARY,
     vat_period TEXT COLLATE BINARY,
     vat_sheet_kind TEXT COLLATE BINARY CHECK (vat_sheet_kind IN ('main','additional_sheet')),
@@ -2168,6 +2169,8 @@ CREATE TABLE IF NOT EXISTS fin_tax_amended_delta (
     tax_delta_minor INTEGER NOT NULL,
     amended_status TEXT NOT NULL COLLATE BINARY CHECK (amended_status IN ('PENDING_AMENDED_RETURN','INCLUDED_IN_SNAPSHOT')),
     retro_bfo_restatement_year INTEGER,
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256)=64),
+    rule_snapshot_hash TEXT NOT NULL COLLATE BINARY CHECK (length(rule_snapshot_hash)=64),
     created_at_ms INTEGER NOT NULL,
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id,source_document_id) REFERENCES doc_header(org_id,id),
@@ -2176,6 +2179,99 @@ CREATE TABLE IF NOT EXISTS fin_tax_amended_delta (
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_tax_amended_delta_upd BEFORE UPDATE ON fin_tax_amended_delta BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_tax_amended_delta_del BEFORE DELETE ON fin_tax_amended_delta BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: fin_tax_amended_snapshot_link
+CREATE TABLE IF NOT EXISTS fin_tax_amended_snapshot_link (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    amended_delta_id TEXT NOT NULL COLLATE BINARY CHECK (length(amended_delta_id) BETWEEN 30 AND 31),
+    filing_unit_id TEXT NOT NULL COLLATE BINARY CHECK (length(filing_unit_id) BETWEEN 30 AND 31),
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256)=64),
+    rule_snapshot_hash TEXT NOT NULL COLLATE BINARY CHECK (length(rule_snapshot_hash)=64),
+    linked_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,amended_delta_id) REFERENCES fin_tax_amended_delta(org_id,id),
+    UNIQUE (org_id,amended_delta_id,filing_unit_id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_tax_amended_snapshot_link_upd BEFORE UPDATE ON fin_tax_amended_snapshot_link BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_tax_amended_snapshot_link_del BEFORE DELETE ON fin_tax_amended_snapshot_link BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: fin_vat_buyer_consent
+CREATE TABLE IF NOT EXISTS fin_vat_buyer_consent (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    original_document_id TEXT NOT NULL COLLATE BINARY CHECK (length(original_document_id) BETWEEN 30 AND 31),
+    adjustment_document_id TEXT NOT NULL COLLATE BINARY CHECK (length(adjustment_document_id) BETWEEN 30 AND 31),
+    party_id TEXT NOT NULL COLLATE BINARY CHECK (length(party_id) BETWEEN 30 AND 31),
+    consent_date TEXT NOT NULL COLLATE BINARY CHECK (length(consent_date) = 10 AND date(consent_date, '+0 days') IS consent_date),
+    evidence_ref TEXT NOT NULL COLLATE BINARY CHECK (length(trim(evidence_ref))>0),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,original_document_id) REFERENCES doc_header(org_id,id),
+    FOREIGN KEY (org_id,adjustment_document_id) REFERENCES doc_header(org_id,id),
+    FOREIGN KEY (org_id,party_id) REFERENCES party_party(org_id,id),
+    UNIQUE (org_id,original_document_id,adjustment_document_id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_vat_buyer_consent_upd BEFORE UPDATE ON fin_vat_buyer_consent BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_vat_buyer_consent_del BEFORE DELETE ON fin_vat_buyer_consent BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: fin_vat_register_entry
+CREATE TABLE IF NOT EXISTS fin_vat_register_entry (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    source_document_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_document_id) BETWEEN 30 AND 31),
+    original_entry_id TEXT COLLATE BINARY CHECK ((original_entry_id IS NULL OR (length(original_entry_id) BETWEEN 30 AND 31))),
+    source_entry_id TEXT COLLATE BINARY CHECK ((source_entry_id IS NULL OR (length(source_entry_id) BETWEEN 30 AND 31))),
+    adjustment_kind TEXT NOT NULL COLLATE BINARY CHECK (adjustment_kind IN ('primary','agreed_change_ukd','error_correction_isf')),
+    entry_role TEXT NOT NULL COLLATE BINARY CHECK (entry_role IN ('primary','agreed_change','cancellation','replacement')),
+    party_role TEXT NOT NULL COLLATE BINARY CHECK (party_role IN ('seller','buyer')),
+    vat_period TEXT NOT NULL COLLATE BINARY,
+    vat_sheet_kind TEXT NOT NULL COLLATE BINARY CHECK (vat_sheet_kind IN ('main','additional_sheet')),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency)=3),
+    vat_amount_minor INTEGER NOT NULL,
+    tax_point_date_override TEXT COLLATE BINARY CHECK ((tax_point_date_override IS NULL OR (length(tax_point_date_override) = 10 AND date(tax_point_date_override, '+0 days') IS tax_point_date_override))),
+    applied_rate_num INTEGER NOT NULL CHECK (applied_rate_num>=0),
+    applied_rate_den INTEGER NOT NULL CHECK (applied_rate_den>0),
+    applied_rule_version_id TEXT NOT NULL COLLATE BINARY CHECK (length(applied_rule_version_id) BETWEEN 30 AND 31),
+    buyer_consent_id TEXT COLLATE BINARY CHECK ((buyer_consent_id IS NULL OR (length(buyer_consent_id) BETWEEN 30 AND 31))),
+    cancels_register_entry_id TEXT COLLATE BINARY CHECK ((cancels_register_entry_id IS NULL OR (length(cancels_register_entry_id) BETWEEN 30 AND 31))),
+    snapshot_filing_unit_id TEXT COLLATE BINARY CHECK ((snapshot_filing_unit_id IS NULL OR (length(snapshot_filing_unit_id) BETWEEN 30 AND 31))),
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256)=64),
+    rule_snapshot_hash TEXT NOT NULL COLLATE BINARY CHECK (length(rule_snapshot_hash)=64),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,source_document_id) REFERENCES doc_header(org_id,id),
+    FOREIGN KEY (org_id,original_entry_id) REFERENCES fin_journal_entry(org_id,id),
+    FOREIGN KEY (org_id,source_entry_id) REFERENCES fin_journal_entry(org_id,id),
+    FOREIGN KEY (org_id,buyer_consent_id) REFERENCES fin_vat_buyer_consent(org_id,id),
+    FOREIGN KEY (org_id,cancels_register_entry_id) REFERENCES fin_vat_register_entry(org_id,id),
+    CHECK (adjustment_kind<>'agreed_change_ukd' OR (vat_sheet_kind='main' AND tax_point_date_override IS NOT NULL AND buyer_consent_id IS NOT NULL)),
+    UNIQUE (org_id,source_document_id,party_role,adjustment_kind,entry_role)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_vat_register_entry_upd BEFORE UPDATE ON fin_vat_register_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_vat_register_entry_del BEFORE DELETE ON fin_vat_register_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: fin_lot_lineage_edge
+CREATE TABLE IF NOT EXISTS fin_lot_lineage_edge (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    lot_id TEXT NOT NULL COLLATE BINARY CHECK (length(lot_id) BETWEEN 30 AND 31),
+    edge_kind TEXT NOT NULL COLLATE BINARY CHECK (edge_kind IN ('initial','transfer','retained')),
+    from_node TEXT NOT NULL COLLATE BINARY CHECK (length(trim(from_node))>0),
+    to_node TEXT NOT NULL COLLATE BINARY CHECK (length(trim(to_node))>0),
+    qty_micro INTEGER NOT NULL CHECK (qty_micro>0),
+    account_code TEXT COLLATE BINARY,
+    mgmt_account_code TEXT COLLATE BINARY,
+    target_economic_date TEXT COLLATE BINARY CHECK ((target_economic_date IS NULL OR (length(target_economic_date) = 10 AND date(target_economic_date, '+0 days') IS target_economic_date))),
+    source_entry_id TEXT COLLATE BINARY CHECK ((source_entry_id IS NULL OR (length(source_entry_id) BETWEEN 30 AND 31))),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,source_entry_id) REFERENCES fin_journal_entry(org_id,id),
+    CHECK (edge_kind<>'retained' OR (account_code IS NOT NULL AND mgmt_account_code IS NOT NULL AND target_economic_date IS NOT NULL)),
+    UNIQUE (org_id,lot_id,edge_kind,from_node,to_node)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_lot_lineage_edge_upd BEFORE UPDATE ON fin_lot_lineage_edge BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_lot_lineage_edge_del BEFORE DELETE ON fin_lot_lineage_edge BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
@@ -2305,7 +2401,8 @@ CREATE TRIGGER IF NOT EXISTS journal_posting_line_insert INSTEAD OF INSERT ON fi
     INSERT INTO fin_journal_line(id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, article_id, direction_id, party_id, storno_of_line_id, is_red_storno, is_sensitive_entry, contract_id, dimension_set_id, open_item_id, analytic_slice_blake3, nu_amount_minor, recon_bridge_code, pbu18_origin, tax_diff_code, tax_calculation_id)
     VALUES (NEW.id, NEW.org_id, NEW.created_at, NEW.entry_id, NEW.book_code, NEW.line_no, NEW.side, NEW.account_version_id, NEW.amount_minor, NEW.currency, NEW.base_amount_minor, NEW.qty_micro, NEW.article_id, NEW.direction_id, NEW.party_id, NEW.storno_of_line_id, NEW.is_red_storno, NEW.is_sensitive_entry, NEW.contract_id, NEW.dimension_set_id, NEW.open_item_id, NEW.analytic_slice_blake3, NEW.nu_amount_minor, NEW.recon_bridge_code, NEW.pbu18_origin, NEW.tax_diff_code, NEW.tax_calculation_id);
 END;
-CREATE TRIGGER IF NOT EXISTS journal_seal_group BEFORE INSERT ON fin_entry_seal FOR EACH ROW BEGIN
+DROP TRIGGER IF EXISTS journal_seal_group;
+CREATE TRIGGER journal_seal_group BEFORE INSERT ON fin_entry_seal FOR EACH ROW BEGIN
 SELECT RAISE(ABORT,'ERR_CORR_PAIR_SUM_MISMATCH') WHERE EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=NEW.org_id AND l.entry_id=NEW.entry_id AND l.base_amount_minor<>coalesce((SELECT sum(p.base_amount_minor) FROM fin_journal_corr_pair p WHERE p.org_id=l.org_id AND p.entry_id=l.entry_id AND ((l.side='debit' AND p.debit_line_no=l.line_no) OR (l.side='credit' AND p.credit_line_no=l.line_no))),0));
 SELECT RAISE(ABORT,'ERR_FULL_STORNO_INCOMPLETE') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h JOIN fin_journal_line o ON o.org_id=h.org_id AND o.entry_id=h.reversal_of_id WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.storno_scope='full' AND NOT EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id AND l.storno_of_line_id=o.id AND abs(l.amount_minor)=o.amount_minor AND abs(l.base_amount_minor)=o.base_amount_minor AND abs(l.nu_amount_minor)=o.nu_amount_minor AND abs(l.qty_micro)=o.qty_micro));
 SELECT RAISE(ABORT,'ERR_RECON_BRIDGE_VIOLATION') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND (
@@ -2324,7 +2421,8 @@ SELECT RAISE(ABORT,'ERR_RECON_BRIDGE_VIOLATION') WHERE EXISTS(SELECT 1 FROM fin_
  AND g.payload -> 'posting' ->> 'vatSheetKind' IS h.vat_sheet_kind
  AND e.value ->> 'bookCode'=h.book_code AND g.payload -> 'posting' ->> 'functionalCurrency'=h.functional_currency
  AND g.payload -> 'posting' ->> 'reconBridgeCode'=h.recon_bridge_code AND g.payload -> 'posting' ->> 'documentId' IS h.document_id
- AND g.payload -> 'posting' ->> 'occurredOn'=h.occurred_on AND g.payload -> 'posting' ->> 'docSignedOn'=h.doc_signed_on
+ AND coalesce(e.value ->> 'occurredOn', g.payload -> 'posting' ->> 'occurredOn')=h.occurred_on AND g.payload -> 'posting' ->> 'docSignedOn'=h.doc_signed_on
+ AND g.payload -> 'posting' ->> 'edoReceivedOn' IS h.edo_received_on
  AND g.payload -> 'posting' ->> 'economicDate'=h.economic_date
  AND (g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'reversal' ->> 'entryId' IS h.reversal_of_id AND (g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'reversal' ->> 'mode' IS h.storno_mode
  AND (g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'reversal' ->> 'scope' IS h.storno_scope
@@ -2432,6 +2530,22 @@ WHEN NOT EXISTS (
     WHERE e.org_id=NEW.org_id AND e.id=NEW.source_entry_id AND e.document_id=NEW.source_document_id
     AND e.posting_period=NEW.detected_posting_period AND e.functional_currency=NEW.currency
 ) BEGIN SELECT RAISE(ABORT,'ERR_AMENDMENT_SOURCE'); END;
+DROP TRIGGER IF EXISTS period_guard_vat_register;
+CREATE TRIGGER period_guard_vat_register BEFORE INSERT ON fin_vat_register_entry FOR EACH ROW BEGIN
+    SELECT RAISE(ABORT,'ERR_VAT_MAIN_PERIOD_FILED') WHERE NEW.vat_sheet_kind='main' AND EXISTS (
+        SELECT 1 FROM fin_tax_period_lock t WHERE t.org_id=NEW.org_id AND t.tax_regime='VAT'
+        AND t.period_id=NEW.vat_period AND t.lock_status<>'OPEN'
+    );
+    SELECT RAISE(ABORT,'ERR_VAT_SNAPSHOT_MISMATCH') WHERE NEW.vat_sheet_kind='additional_sheet' AND EXISTS (
+        SELECT 1 FROM fin_tax_period_lock t WHERE t.org_id=NEW.org_id AND t.tax_regime='VAT'
+        AND t.period_id=NEW.vat_period AND t.lock_status<>'OPEN'
+        AND t.filing_unit_id IS NOT NEW.snapshot_filing_unit_id
+    );
+    SELECT RAISE(ABORT,'ERR_VAT_CONSENT_REQUIRED') WHERE NEW.adjustment_kind='agreed_change_ukd' AND NOT EXISTS (
+        SELECT 1 FROM fin_vat_buyer_consent c WHERE c.org_id=NEW.org_id
+        AND c.id=NEW.buyer_consent_id AND c.adjustment_document_id=NEW.source_document_id
+    );
+END;
 -- SQLite STRICT settlement open items: FIFO partial index, book-scoped uniqueness,
 -- and initial-balance + source-book guard.
 

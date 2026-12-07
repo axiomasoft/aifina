@@ -307,6 +307,7 @@ pub(crate) async fn build_four_leg_reclass_group<R: SettlementRepository>(
 
         entries.push(JournalEntry {
             book_code: book,
+            occurred_on: None,
             lines,
             pairs,
         });
@@ -317,6 +318,7 @@ pub(crate) async fn build_four_leg_reclass_group<R: SettlementRepository>(
         document_id: ctx.document_id.clone(),
         economic_date: ctx.economic_date,
         doc_signed_on: ctx.economic_date,
+        edo_received_on: None,
         occurred_on: ctx.occurred_on,
         tax_period_nu: None,
         vat_period: None,
@@ -358,6 +360,7 @@ pub(crate) fn build_vat_red_storno_group(
                 .collect();
             JournalEntry {
                 book_code: orig_entry.book_code,
+                occurred_on: None,
                 lines,
                 pairs,
             }
@@ -380,6 +383,7 @@ pub(crate) fn build_vat_red_storno_group(
         document_id: orig_vat.posting.document_id.clone(),
         economic_date: occurred_on,
         doc_signed_on: occurred_on,
+        edo_received_on: None,
         occurred_on,
         tax_period_nu: None,
         vat_period: Some(PinnedAdvanceVatCoordinator::vat_period_for_date(

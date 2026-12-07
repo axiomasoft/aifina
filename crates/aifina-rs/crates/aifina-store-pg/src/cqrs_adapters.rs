@@ -567,7 +567,21 @@ impl CommandBus for PgCommandBus {
                                 } else {
                                     None
                                 };
-                                let domain_result = journal.or(settlement);
+                                let period_routing = if journal.is_none() && settlement.is_none() {
+                                    crate::adapters::periods::dispatch(
+                                        tx.conn(),
+                                        &ctx_inner,
+                                        &ck_inner,
+                                        &pl_inner,
+                                        &idempotency,
+                                        now_ms,
+                                    )
+                                    .await
+                                    .map_err(PgStoreError::Metadata)?
+                                } else {
+                                    None
+                                };
+                                let domain_result = journal.or(settlement).or(period_routing);
                                 if domain_result.is_none()
                                     && crate::adapters::coa::dispatch(
                                         tx.conn(),
@@ -744,6 +758,18 @@ impl CommandBus for PgCommandBus {
                                         )
                                         .await
                                         .map_err(PgStoreError::Metadata)?
+                                    {
+                                        result
+                                    } else if let Some(result) = crate::adapters::periods::dispatch(
+                                        tx.conn(),
+                                        &ctx_inner,
+                                        &ck,
+                                        &pl_inner,
+                                        &ik,
+                                        now_ms,
+                                    )
+                                    .await
+                                    .map_err(PgStoreError::Metadata)?
                                     {
                                         result
                                     } else if let Some(coa_jcs) = crate::adapters::coa::dispatch(

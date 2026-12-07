@@ -29,7 +29,8 @@ IF EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=N
  AND g.payload::jsonb -> 'posting' ->> 'vatSheetKind' IS NOT DISTINCT FROM h.vat_sheet_kind
  AND e.value ->> 'bookCode'=h.book_code AND g.payload::jsonb -> 'posting' ->> 'functionalCurrency'=h.functional_currency
  AND g.payload::jsonb -> 'posting' ->> 'reconBridgeCode'=h.recon_bridge_code AND g.payload::jsonb -> 'posting' ->> 'documentId' IS NOT DISTINCT FROM h.document_id
- AND g.payload::jsonb -> 'posting' ->> 'occurredOn'=h.occurred_on AND g.payload::jsonb -> 'posting' ->> 'docSignedOn'=h.doc_signed_on
+ AND coalesce(e.value ->> 'occurredOn', g.payload::jsonb -> 'posting' ->> 'occurredOn')=h.occurred_on AND g.payload::jsonb -> 'posting' ->> 'docSignedOn'=h.doc_signed_on
+ AND g.payload::jsonb -> 'posting' ->> 'edoReceivedOn' IS NOT DISTINCT FROM h.edo_received_on
  AND g.payload::jsonb -> 'posting' ->> 'economicDate'=h.economic_date
  AND (g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) -> 'reversal' ->> 'entryId' IS NOT DISTINCT FROM h.reversal_of_id AND (g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) -> 'reversal' ->> 'mode' IS NOT DISTINCT FROM h.storno_mode
  AND (g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) -> 'reversal' ->> 'scope' IS NOT DISTINCT FROM h.storno_scope

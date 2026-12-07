@@ -1545,6 +1545,7 @@ CREATE TABLE IF NOT EXISTS public.fin_journal_entry (
     recon_bridge_code TEXT COLLATE "C" CHECK (recon_bridge_code IN ('IDENTICAL','VAT_EXTRACTION_BRIDGE','TIMING_ACCRUAL_DIFF','VALUATION_POLICY_DIFF','SCOPE_MGMT_ONLY','TAX_NON_DEDUCTIBLE_PERM','CURRENT_PROFIT_TAX','TAX_TEMPORARY_DIFF','PRIOR_PERIOD_RESTATEMENT_84','INTERCOMPANY_ELIMINATION')),
     economic_date TEXT COLLATE "C" CHECK ((economic_date IS NULL OR (axioma.is_valid_iso_date(economic_date)))),
     doc_signed_on TEXT COLLATE "C" CHECK ((doc_signed_on IS NULL OR (axioma.is_valid_iso_date(doc_signed_on)))),
+    edo_received_on TEXT COLLATE "C" CHECK ((edo_received_on IS NULL OR (axioma.is_valid_iso_date(edo_received_on)))),
     tax_period_nu TEXT COLLATE "C",
     vat_period TEXT COLLATE "C",
     vat_sheet_kind TEXT COLLATE "C" CHECK (vat_sheet_kind IN ('main','additional_sheet')),
@@ -2783,6 +2784,8 @@ CREATE TABLE IF NOT EXISTS public.fin_tax_amended_delta (
     tax_delta_minor BIGINT NOT NULL,
     amended_status TEXT COLLATE "C" NOT NULL CHECK (amended_status IN ('PENDING_AMENDED_RETURN','INCLUDED_IN_SNAPSHOT')),
     retro_bfo_restatement_year BIGINT,
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256)=64),
+    rule_snapshot_hash TEXT COLLATE "C" NOT NULL CHECK (length(rule_snapshot_hash)=64),
     created_at_ms BIGINT NOT NULL,
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id,source_document_id) REFERENCES doc_header(org_id,id),
@@ -2796,6 +2799,119 @@ DROP TRIGGER IF EXISTS trg_worm_fin_tax_amended_delta_stmt ON public.fin_tax_ame
 CREATE TRIGGER trg_worm_fin_tax_amended_delta_stmt BEFORE UPDATE OR DELETE ON public.fin_tax_amended_delta FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_fin_tax_amended_delta_trunc ON public.fin_tax_amended_delta;
 CREATE TRIGGER trg_worm_fin_tax_amended_delta_trunc BEFORE TRUNCATE ON public.fin_tax_amended_delta FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fin_tax_amended_snapshot_link
+CREATE TABLE IF NOT EXISTS public.fin_tax_amended_snapshot_link (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    amended_delta_id TEXT COLLATE "C" NOT NULL CHECK (amended_delta_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    filing_unit_id TEXT COLLATE "C" NOT NULL CHECK (filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256)=64),
+    rule_snapshot_hash TEXT COLLATE "C" NOT NULL CHECK (length(rule_snapshot_hash)=64),
+    linked_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,amended_delta_id) REFERENCES fin_tax_amended_delta(org_id,id),
+    UNIQUE (org_id,amended_delta_id,filing_unit_id)
+);
+CALL axioma.install_paired_force_rls('public', 'fin_tax_amended_snapshot_link', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_tax_amended_snapshot_link ON public.fin_tax_amended_snapshot_link;
+CREATE TRIGGER trg_worm_fin_tax_amended_snapshot_link BEFORE UPDATE OR DELETE ON public.fin_tax_amended_snapshot_link FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_tax_amended_snapshot_link_stmt ON public.fin_tax_amended_snapshot_link;
+CREATE TRIGGER trg_worm_fin_tax_amended_snapshot_link_stmt BEFORE UPDATE OR DELETE ON public.fin_tax_amended_snapshot_link FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_tax_amended_snapshot_link_trunc ON public.fin_tax_amended_snapshot_link;
+CREATE TRIGGER trg_worm_fin_tax_amended_snapshot_link_trunc BEFORE TRUNCATE ON public.fin_tax_amended_snapshot_link FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fin_vat_buyer_consent
+CREATE TABLE IF NOT EXISTS public.fin_vat_buyer_consent (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    original_document_id TEXT COLLATE "C" NOT NULL CHECK (original_document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    adjustment_document_id TEXT COLLATE "C" NOT NULL CHECK (adjustment_document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    party_id TEXT COLLATE "C" NOT NULL CHECK (party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    consent_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(consent_date)),
+    evidence_ref TEXT COLLATE "C" NOT NULL CHECK (length(trim(evidence_ref))>0),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,original_document_id) REFERENCES doc_header(org_id,id),
+    FOREIGN KEY (org_id,adjustment_document_id) REFERENCES doc_header(org_id,id),
+    FOREIGN KEY (org_id,party_id) REFERENCES party_party(org_id,id),
+    UNIQUE (org_id,original_document_id,adjustment_document_id)
+);
+CALL axioma.install_paired_force_rls('public', 'fin_vat_buyer_consent', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_vat_buyer_consent ON public.fin_vat_buyer_consent;
+CREATE TRIGGER trg_worm_fin_vat_buyer_consent BEFORE UPDATE OR DELETE ON public.fin_vat_buyer_consent FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_vat_buyer_consent_stmt ON public.fin_vat_buyer_consent;
+CREATE TRIGGER trg_worm_fin_vat_buyer_consent_stmt BEFORE UPDATE OR DELETE ON public.fin_vat_buyer_consent FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_vat_buyer_consent_trunc ON public.fin_vat_buyer_consent;
+CREATE TRIGGER trg_worm_fin_vat_buyer_consent_trunc BEFORE TRUNCATE ON public.fin_vat_buyer_consent FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fin_vat_register_entry
+CREATE TABLE IF NOT EXISTS public.fin_vat_register_entry (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_document_id TEXT COLLATE "C" NOT NULL CHECK (source_document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    original_entry_id TEXT COLLATE "C" CHECK ((original_entry_id IS NULL OR (original_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    source_entry_id TEXT COLLATE "C" CHECK ((source_entry_id IS NULL OR (source_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    adjustment_kind TEXT COLLATE "C" NOT NULL CHECK (adjustment_kind IN ('primary','agreed_change_ukd','error_correction_isf')),
+    entry_role TEXT COLLATE "C" NOT NULL CHECK (entry_role IN ('primary','agreed_change','cancellation','replacement')),
+    party_role TEXT COLLATE "C" NOT NULL CHECK (party_role IN ('seller','buyer')),
+    vat_period TEXT COLLATE "C" NOT NULL,
+    vat_sheet_kind TEXT COLLATE "C" NOT NULL CHECK (vat_sheet_kind IN ('main','additional_sheet')),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency)=3),
+    vat_amount_minor BIGINT NOT NULL,
+    tax_point_date_override TEXT COLLATE "C" CHECK ((tax_point_date_override IS NULL OR (axioma.is_valid_iso_date(tax_point_date_override)))),
+    applied_rate_num BIGINT NOT NULL CHECK (applied_rate_num>=0),
+    applied_rate_den BIGINT NOT NULL CHECK (applied_rate_den>0),
+    applied_rule_version_id TEXT COLLATE "C" NOT NULL CHECK (applied_rule_version_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    buyer_consent_id TEXT COLLATE "C" CHECK ((buyer_consent_id IS NULL OR (buyer_consent_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    cancels_register_entry_id TEXT COLLATE "C" CHECK ((cancels_register_entry_id IS NULL OR (cancels_register_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    snapshot_filing_unit_id TEXT COLLATE "C" CHECK ((snapshot_filing_unit_id IS NULL OR (snapshot_filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256)=64),
+    rule_snapshot_hash TEXT COLLATE "C" NOT NULL CHECK (length(rule_snapshot_hash)=64),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,source_document_id) REFERENCES doc_header(org_id,id),
+    FOREIGN KEY (org_id,original_entry_id) REFERENCES fin_journal_entry(org_id,id),
+    FOREIGN KEY (org_id,source_entry_id) REFERENCES fin_journal_entry(org_id,id),
+    FOREIGN KEY (org_id,buyer_consent_id) REFERENCES fin_vat_buyer_consent(org_id,id),
+    FOREIGN KEY (org_id,cancels_register_entry_id) REFERENCES fin_vat_register_entry(org_id,id),
+    CHECK (adjustment_kind<>'agreed_change_ukd' OR (vat_sheet_kind='main' AND tax_point_date_override IS NOT NULL AND buyer_consent_id IS NOT NULL)),
+    UNIQUE (org_id,source_document_id,party_role,adjustment_kind,entry_role)
+);
+CALL axioma.install_paired_force_rls('public', 'fin_vat_register_entry', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_vat_register_entry ON public.fin_vat_register_entry;
+CREATE TRIGGER trg_worm_fin_vat_register_entry BEFORE UPDATE OR DELETE ON public.fin_vat_register_entry FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_vat_register_entry_stmt ON public.fin_vat_register_entry;
+CREATE TRIGGER trg_worm_fin_vat_register_entry_stmt BEFORE UPDATE OR DELETE ON public.fin_vat_register_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_vat_register_entry_trunc ON public.fin_vat_register_entry;
+CREATE TRIGGER trg_worm_fin_vat_register_entry_trunc BEFORE TRUNCATE ON public.fin_vat_register_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fin_lot_lineage_edge
+CREATE TABLE IF NOT EXISTS public.fin_lot_lineage_edge (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    lot_id TEXT COLLATE "C" NOT NULL CHECK (lot_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    edge_kind TEXT COLLATE "C" NOT NULL CHECK (edge_kind IN ('initial','transfer','retained')),
+    from_node TEXT COLLATE "C" NOT NULL CHECK (length(trim(from_node))>0),
+    to_node TEXT COLLATE "C" NOT NULL CHECK (length(trim(to_node))>0),
+    qty_micro BIGINT NOT NULL CHECK (qty_micro>0),
+    account_code TEXT COLLATE "C",
+    mgmt_account_code TEXT COLLATE "C",
+    target_economic_date TEXT COLLATE "C" CHECK ((target_economic_date IS NULL OR (axioma.is_valid_iso_date(target_economic_date)))),
+    source_entry_id TEXT COLLATE "C" CHECK ((source_entry_id IS NULL OR (source_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,source_entry_id) REFERENCES fin_journal_entry(org_id,id),
+    CHECK (edge_kind<>'retained' OR (account_code IS NOT NULL AND mgmt_account_code IS NOT NULL AND target_economic_date IS NOT NULL)),
+    UNIQUE (org_id,lot_id,edge_kind,from_node,to_node)
+);
+CALL axioma.install_paired_force_rls('public', 'fin_lot_lineage_edge', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_lot_lineage_edge ON public.fin_lot_lineage_edge;
+CREATE TRIGGER trg_worm_fin_lot_lineage_edge BEFORE UPDATE OR DELETE ON public.fin_lot_lineage_edge FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_lot_lineage_edge_stmt ON public.fin_lot_lineage_edge;
+CREATE TRIGGER trg_worm_fin_lot_lineage_edge_stmt BEFORE UPDATE OR DELETE ON public.fin_lot_lineage_edge FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_lot_lineage_edge_trunc ON public.fin_lot_lineage_edge;
+CREATE TRIGGER trg_worm_fin_lot_lineage_edge_trunc BEFORE TRUNCATE ON public.fin_lot_lineage_edge FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
@@ -2924,7 +3040,7 @@ PERFORM CASE WHEN EXISTS (SELECT 1 FROM fin_period_lock l WHERE l.org_id=NEW.org
              THEN pg_advisory_xact_lock_shared(hashtextextended(NEW.org_id||':period:'||k,0))
              ELSE pg_advisory_xact_lock(hashtextextended(NEW.org_id||':period:'||k,0)) END
 FROM (
-    SELECT (e->>'bookCode')||':'||NEW.posting_period AS k
+    SELECT (e->>'bookCode')||':'||substr(coalesce(e->>'occurredOn', g.payload::jsonb->'posting'->>'occurredOn'),1,7) AS k
     FROM fin_posting_group g CROSS JOIN LATERAL jsonb_array_elements(g.payload::jsonb->'posting'->'entries') e
     WHERE g.org_id=NEW.org_id AND g.id=NEW.posting_group_id
     UNION SELECT 'VAT:'||NEW.vat_period WHERE NEW.vat_period IS NOT NULL
@@ -3032,7 +3148,8 @@ IF EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=N
  AND g.payload::jsonb -> 'posting' ->> 'vatSheetKind' IS NOT DISTINCT FROM h.vat_sheet_kind
  AND e.value ->> 'bookCode'=h.book_code AND g.payload::jsonb -> 'posting' ->> 'functionalCurrency'=h.functional_currency
  AND g.payload::jsonb -> 'posting' ->> 'reconBridgeCode'=h.recon_bridge_code AND g.payload::jsonb -> 'posting' ->> 'documentId' IS NOT DISTINCT FROM h.document_id
- AND g.payload::jsonb -> 'posting' ->> 'occurredOn'=h.occurred_on AND g.payload::jsonb -> 'posting' ->> 'docSignedOn'=h.doc_signed_on
+ AND coalesce(e.value ->> 'occurredOn', g.payload::jsonb -> 'posting' ->> 'occurredOn')=h.occurred_on AND g.payload::jsonb -> 'posting' ->> 'docSignedOn'=h.doc_signed_on
+ AND g.payload::jsonb -> 'posting' ->> 'edoReceivedOn' IS NOT DISTINCT FROM h.edo_received_on
  AND g.payload::jsonb -> 'posting' ->> 'economicDate'=h.economic_date
  AND (g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) -> 'reversal' ->> 'entryId' IS NOT DISTINCT FROM h.reversal_of_id AND (g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) -> 'reversal' ->> 'mode' IS NOT DISTINCT FROM h.storno_mode
  AND (g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) -> 'reversal' ->> 'scope' IS NOT DISTINCT FROM h.storno_scope
@@ -3172,8 +3289,8 @@ CREATE TRIGGER journal_publish_rollups AFTER INSERT ON fin_entry_seal FOR EACH R
 
 CREATE OR REPLACE VIEW journal_schema_version AS SELECT 1 AS version;
 GRANT SELECT ON journal_schema_version TO axioma_app,axioma_ledger_guard;
-REVOKE INSERT,UPDATE,DELETE ON fin_period_reopen_approval,fin_tax_amended_delta FROM axioma_app;
-GRANT INSERT ON fin_period_reopen_approval,fin_tax_amended_delta TO axioma_ledger_guard;
+REVOKE INSERT,UPDATE,DELETE ON fin_period_reopen_approval,fin_tax_amended_delta,fin_tax_amended_snapshot_link FROM axioma_app;
+GRANT INSERT ON fin_period_reopen_approval,fin_tax_amended_delta,fin_tax_amended_snapshot_link TO axioma_ledger_guard;
 CREATE OR REPLACE FUNCTION axioma.guard_period_transition() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 BEGIN
@@ -3214,6 +3331,21 @@ BEGIN
         VALUES(org,book,month_id,'OPEN',1,actor,now_ms) ON CONFLICT DO NOTHING;
         UPDATE fin_period_lock SET lock_status='SOFT_CLOSED',lock_epoch=lock_epoch+1,updated_by=actor,updated_at=now_ms
         WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch AND lock_status='OPEN';
+    ELSIF action='ledger.period.hard_close' AND persona IN ('owner','chief_accountant','cfo') THEN
+        SELECT lock_status INTO state FROM fin_period_lock WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch FOR UPDATE;
+        IF state='BFO_APPROVED_SEALED' THEN RAISE EXCEPTION 'ERR_SEALED_BFO_IMMUTABLE'; END IF;
+        IF state IS DISTINCT FROM 'SOFT_CLOSED' THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH'; END IF;
+        IF EXISTS(SELECT 1 FROM doc_draft_entry WHERE org_id=org AND bec_quarantine_flag=TRUE AND status<>'POSTED') THEN
+            RAISE EXCEPTION 'ERR_PERIOD_QUARANTINE';
+        END IF;
+        UPDATE fin_period_lock SET lock_status='HARD_CLOSED',lock_epoch=lock_epoch+1,updated_by=actor,updated_at=now_ms
+        WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch AND lock_status='SOFT_CLOSED';
+    ELSIF action='ledger.period.seal_bfo' AND persona IN ('owner','chief_accountant','cfo') THEN
+        SELECT lock_status INTO state FROM fin_period_lock WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch FOR UPDATE;
+        IF state='BFO_APPROVED_SEALED' THEN RAISE EXCEPTION 'ERR_SEALED_BFO_IMMUTABLE'; END IF;
+        IF state IS DISTINCT FROM 'HARD_CLOSED' THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH'; END IF;
+        UPDATE fin_period_lock SET lock_status='BFO_APPROVED_SEALED',lock_epoch=lock_epoch+1,updated_by=actor,updated_at=now_ms
+        WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch AND lock_status='HARD_CLOSED';
     ELSIF persona IN ('owner','chief_accountant') AND action IN ('ledger.period.approve_reopen','ledger.period.reopen') THEN
         SELECT lock_status INTO state FROM fin_period_lock WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch FOR UPDATE;
         IF state='BFO_APPROVED_SEALED' THEN RAISE EXCEPTION 'ERR_SEALED_BFO_IMMUTABLE'; END IF;
@@ -3232,6 +3364,33 @@ END $$;
 ALTER FUNCTION axioma.transition_book_period(text,text,text,bigint,text,text,text,text,bigint) OWNER TO axioma_ledger_guard;
 REVOKE ALL ON FUNCTION axioma.transition_book_period(text,text,text,bigint,text,text,text,text,bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION axioma.transition_book_period(text,text,text,bigint,text,text,text,text,bigint) TO axioma_app;
+CREATE OR REPLACE FUNCTION axioma.transition_tax_period(regime text,period text,next_status text,
+    expected_epoch bigint,filing_unit text,pack_hash text,rule_hash text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE
+    org text := current_setting('axioma.org_id');
+    persona text := regexp_replace(current_setting('axioma.active_persona'), '^builtin[.]', '');
+BEGIN
+    IF current_setting('axioma.visible_direction_ids')<>'*' OR persona NOT IN ('owner','chief_accountant','cfo')
+       OR regime NOT IN ('VAT','PROFIT_TAX') OR next_status NOT IN ('DECLARATION_FILED','CAMERAL_CLOSED_SEALED')
+       OR length(pack_hash)<>64 OR length(rule_hash)<>64 THEN RAISE EXCEPTION 'ERR_TAX_PERIOD_AUTHORITY'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(org||':period:'||regime||':'||period,0));
+    IF next_status='DECLARATION_FILED' THEN
+        INSERT INTO fin_tax_period_lock(org_id,tax_regime,period_id,lock_status,lock_epoch)
+        VALUES(org,regime,period,'OPEN',1) ON CONFLICT DO NOTHING;
+        UPDATE fin_tax_period_lock SET lock_status='DECLARATION_FILED',lock_epoch=lock_epoch+1,
+            filing_unit_id=filing_unit,pack_sha256=pack_hash,rule_snapshot_hash=rule_hash
+        WHERE org_id=org AND tax_regime=regime AND period_id=period AND lock_status='OPEN' AND lock_epoch=expected_epoch;
+    ELSE
+        UPDATE fin_tax_period_lock SET lock_status='CAMERAL_CLOSED_SEALED',lock_epoch=lock_epoch+1
+        WHERE org_id=org AND tax_regime=regime AND period_id=period AND lock_status='DECLARATION_FILED'
+          AND lock_epoch=expected_epoch AND filing_unit_id=filing_unit AND pack_sha256=pack_hash AND rule_snapshot_hash=rule_hash;
+    END IF;
+    IF NOT FOUND THEN RAISE EXCEPTION 'ERR_TAX_LOCK_IMMUTABLE'; END IF;
+END $$;
+ALTER FUNCTION axioma.transition_tax_period(text,text,text,bigint,text,text,text) OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.transition_tax_period(text,text,text,bigint,text,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.transition_tax_period(text,text,text,bigint,text,text,text) TO axioma_app;
 DROP POLICY IF EXISTS period_book_read ON fin_period_lock;
 CREATE POLICY period_book_read ON fin_period_lock AS RESTRICTIVE FOR SELECT TO axioma_app
 USING (current_setting('axioma.visible_direction_ids',true)='*' OR book_code='REGISTER');
@@ -3246,6 +3405,18 @@ CREATE POLICY period_book_read ON fin_period_reopen_approval AS RESTRICTIVE FOR 
 USING (current_setting('axioma.visible_direction_ids',true)='*');
 DROP POLICY IF EXISTS period_book_read ON fin_tax_amended_delta;
 CREATE POLICY period_book_read ON fin_tax_amended_delta AS RESTRICTIVE FOR SELECT TO axioma_app
+USING (current_setting('axioma.visible_direction_ids',true)='*');
+DROP POLICY IF EXISTS period_book_read ON fin_tax_amended_snapshot_link;
+CREATE POLICY period_book_read ON fin_tax_amended_snapshot_link AS RESTRICTIVE FOR SELECT TO axioma_app
+USING (current_setting('axioma.visible_direction_ids',true)='*');
+DROP POLICY IF EXISTS period_book_read ON fin_vat_buyer_consent;
+CREATE POLICY period_book_read ON fin_vat_buyer_consent AS RESTRICTIVE FOR SELECT TO axioma_app
+USING (current_setting('axioma.visible_direction_ids',true)='*');
+DROP POLICY IF EXISTS period_book_read ON fin_vat_register_entry;
+CREATE POLICY period_book_read ON fin_vat_register_entry AS RESTRICTIVE FOR SELECT TO axioma_app
+USING (current_setting('axioma.visible_direction_ids',true)='*');
+DROP POLICY IF EXISTS period_book_read ON fin_lot_lineage_edge;
+CREATE POLICY period_book_read ON fin_lot_lineage_edge AS RESTRICTIVE FOR SELECT TO axioma_app
 USING (current_setting('axioma.visible_direction_ids',true)='*');
 CREATE OR REPLACE FUNCTION axioma.admit_soft_post(p_group text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
@@ -3266,7 +3437,7 @@ BEGIN
            l.book_code,l.period_id,actor,l.lock_epoch,posting->>'reason'
     FROM jsonb_array_elements(posting->'posting'->'entries') WITH ORDINALITY AS item(e,n)
     JOIN public.fin_period_lock l ON l.org_id=org AND l.book_code=item.e->>'bookCode'
-      AND l.period_id=substr(posting->'posting'->>'occurredOn',1,7)
+      AND l.period_id=substr(coalesce(item.e->>'occurredOn', posting->'posting'->>'occurredOn'),1,7)
     WHERE l.lock_status='SOFT_CLOSED' ORDER BY l.book_code FOR SHARE OF l;
     IF NOT FOUND THEN RAISE EXCEPTION 'ERR_NO_SOFT_PERIOD'; END IF;
 END $$;
@@ -3301,6 +3472,59 @@ ALTER FUNCTION axioma.guard_amendment_source() OWNER TO axioma_ledger_guard;
 REVOKE ALL ON FUNCTION axioma.guard_amendment_source() FROM PUBLIC;
 DROP TRIGGER IF EXISTS period_amendment_source ON fin_tax_amended_delta;
 CREATE TRIGGER period_amendment_source BEFORE INSERT ON fin_tax_amended_delta FOR EACH ROW EXECUTE FUNCTION axioma.guard_amendment_source();
+CREATE OR REPLACE FUNCTION axioma.record_tax_amended_delta(
+    delta_id text,doc_id text,entry_id text,err_year bigint,detected_period text,tax_code_arg text,
+    curr text,base_minor bigint,r_num bigint,r_den bigint,r_bps bigint,tax_minor bigint,
+    restatement_year bigint,pack_hash text,rule_hash text,now_ms bigint) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE org text := current_setting('axioma.org_id');
+BEGIN
+    IF current_setting('axioma.visible_direction_ids')<>'*' THEN RAISE EXCEPTION 'ERR_PERIOD_AUTHORITY'; END IF;
+    INSERT INTO public.fin_tax_amended_delta(
+        org_id,id,source_document_id,source_entry_id,err_fiscal_year,detected_posting_period,tax_code,
+        currency,base_delta_minor,err_year_rate_num,err_year_rate_den,err_year_tax_rate_bps,
+        tax_delta_minor,amended_status,retro_bfo_restatement_year,pack_sha256,rule_snapshot_hash,created_at_ms)
+    VALUES(org,delta_id,doc_id,entry_id,err_year,detected_period,tax_code_arg,curr,base_minor,
+        r_num,r_den,r_bps,tax_minor,'PENDING_AMENDED_RETURN',restatement_year,pack_hash,rule_hash,now_ms);
+END $$;
+ALTER FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint) OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint) TO axioma_app;
+CREATE OR REPLACE FUNCTION axioma.link_tax_amended_snapshot(
+    link_id text,delta_id text,filing_unit text,pack_hash text,rule_hash text,now_ms bigint) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE org text := current_setting('axioma.org_id');
+BEGIN
+    IF current_setting('axioma.visible_direction_ids')<>'*' THEN RAISE EXCEPTION 'ERR_PERIOD_AUTHORITY'; END IF;
+    INSERT INTO public.fin_tax_amended_snapshot_link(
+        org_id,id,amended_delta_id,filing_unit_id,pack_sha256,rule_snapshot_hash,linked_at_ms)
+    VALUES(org,link_id,delta_id,filing_unit,pack_hash,rule_hash,now_ms);
+END $$;
+ALTER FUNCTION axioma.link_tax_amended_snapshot(text,text,text,text,text,bigint) OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.link_tax_amended_snapshot(text,text,text,text,text,bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.link_tax_amended_snapshot(text,text,text,text,text,bigint) TO axioma_app;
+CREATE OR REPLACE FUNCTION axioma.guard_vat_register() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+    IF NEW.vat_sheet_kind='main' AND EXISTS (
+        SELECT 1 FROM fin_tax_period_lock t WHERE t.org_id=NEW.org_id AND t.tax_regime='VAT'
+        AND t.period_id=NEW.vat_period AND t.lock_status<>'OPEN'
+    ) THEN RAISE EXCEPTION 'ERR_VAT_MAIN_PERIOD_FILED' USING ERRCODE='23514'; END IF;
+    IF NEW.vat_sheet_kind='additional_sheet' AND EXISTS (
+        SELECT 1 FROM fin_tax_period_lock t WHERE t.org_id=NEW.org_id AND t.tax_regime='VAT'
+        AND t.period_id=NEW.vat_period AND t.lock_status<>'OPEN'
+        AND t.filing_unit_id IS DISTINCT FROM NEW.snapshot_filing_unit_id
+    ) THEN RAISE EXCEPTION 'ERR_VAT_SNAPSHOT_MISMATCH' USING ERRCODE='23514'; END IF;
+    IF NEW.adjustment_kind='agreed_change_ukd' AND NOT EXISTS (
+        SELECT 1 FROM fin_vat_buyer_consent c WHERE c.org_id=NEW.org_id
+        AND c.id=NEW.buyer_consent_id AND c.adjustment_document_id=NEW.source_document_id
+    ) THEN RAISE EXCEPTION 'ERR_VAT_CONSENT_REQUIRED' USING ERRCODE='23514'; END IF;
+    RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.guard_vat_register() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.guard_vat_register() FROM PUBLIC;
+DROP TRIGGER IF EXISTS period_guard_vat_register ON fin_vat_register_entry;
+CREATE TRIGGER period_guard_vat_register BEFORE INSERT ON fin_vat_register_entry FOR EACH ROW EXECUTE FUNCTION axioma.guard_vat_register();
 -- Settlement open items: FIFO partial index, book-scoped uniqueness, composite FK from fin_journal_line,
 -- privilege hardening (only trigger updates balances/status), and initial-balance guard.
 

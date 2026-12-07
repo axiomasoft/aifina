@@ -95,6 +95,10 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "fin_soft_post_admission",
     "fin_period_reopen_approval",
     "fin_tax_amended_delta",
+    "fin_tax_amended_snapshot_link",
+    "fin_vat_buyer_consent",
+    "fin_vat_register_entry",
+    "fin_lot_lineage_edge",
     "fin_storno_ceiling",
     // Tax, RegC, Sync, Fiscal, Print
     "tax_obligation",

@@ -1,5 +1,18 @@
-//! Authorization of period commands at the journal boundary.
-use aifina_core::{ActorKind, ProblemDetails, TenantCtx};
+//! Authorization and typed CQRS dispatch for period lock transitions and statutory routing.
+use crate::{
+    application::periods::{
+        cost_adjustment::{post_cost_adjustment, record_lot_lineage},
+        policy_commands::{link_amended_snapshot, pin_policy, record_fiscal_tax_state},
+        statutory_posting::post_late_document,
+        vat_adjustment::{post_isf_correction, post_ukd_adjustment, record_buyer_consent},
+    },
+    domain::journal::invalid,
+    ports::periods::PeriodRoutingRepository,
+};
+use aifina_core::{ActorKind, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+
+/// Command identifier used by both hosts for soft-closed posting override.
+pub const SOFT_POST: &str = "ledger.post_soft_closed";
 
 /// Admit privileged human personas from the authenticated context.
 pub fn authorize_override(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
@@ -20,14 +33,87 @@ pub fn authorize_override(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
         .with_status(403))
     }
 }
-/// Command identifier used by both hosts.
-pub const SOFT_POST: &str = "ledger.post_soft_closed";
 
-/// Commands on financial book locks.
-pub fn ability(key: &str) -> Option<&'static str> {
+/// Lock-transition commands handled directly by the period lock adapter.
+pub fn lock_ability(key: &str) -> Option<&'static str> {
     match key {
         "ledger.period.soft_close" => Some("ledger.period.soft_close"),
-        "ledger.period.approve_reopen" | "ledger.period.reopen" => Some("ledger.period.hard_seal"),
+        "ledger.period.hard_close"
+        | "ledger.period.seal_bfo"
+        | "ledger.period.approve_reopen"
+        | "ledger.period.reopen"
+        | "ledger.period.file_tax_period" => Some("ledger.period.hard_seal"),
         _ => None,
+    }
+}
+
+/// Statutory routing, VAT adjustment, and delta-costing commands returning structured receipts.
+pub fn routing_ability(key: &str) -> Option<&'static str> {
+    match key {
+        "ledger.period.pin_policy"
+        | "ledger.period.record_fiscal_tax_state"
+        | "ledger.period.post_late_document"
+        | "ledger.period.link_amended_snapshot"
+        | "ledger.vat.record_buyer_consent"
+        | "ledger.vat.post_ukd_adjustment"
+        | "ledger.vat.post_isf_correction"
+        | "ledger.stock.record_lot_lineage"
+        | "ledger.period.post_cost_adjustment" => Some("ledger.entry.post"),
+        _ => None,
+    }
+}
+
+/// Combined authorization capability lookup for all period commands.
+pub fn ability(key: &str) -> Option<&'static str> {
+    lock_ability(key).or_else(|| routing_ability(key))
+}
+
+/// Dispatch a statutory routing, VAT adjustment, or cost-adjustment command in the active TX.
+pub async fn dispatch_routing<R: PeriodRoutingRepository>(
+    repo: &mut R,
+    key: &str,
+    payload: &str,
+    now_ms: i64,
+) -> Result<Option<String>, ProblemDetails> {
+    fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, ProblemDetails> {
+        serde_json::from_str(raw).map_err(invalid)
+    }
+    fn jcs<T: serde::Serialize>(v: &T) -> Result<String, ProblemDetails> {
+        canonicalize_jcs_string(v).map_err(invalid)
+    }
+    match key {
+        "ledger.period.pin_policy" => Ok(Some(pin_policy(repo, parse(payload)?, now_ms).await?)),
+        "ledger.period.record_fiscal_tax_state" => Ok(Some(
+            record_fiscal_tax_state(repo, parse(payload)?, now_ms).await?,
+        )),
+        "ledger.period.post_late_document" => {
+            let r = post_late_document(repo, parse(payload)?, now_ms).await?;
+            Ok(Some(jcs(&r)?))
+        }
+        "ledger.period.link_amended_snapshot" => {
+            let r = link_amended_snapshot(repo, parse(payload)?, now_ms).await?;
+            Ok(Some(jcs(&r)?))
+        }
+        "ledger.vat.record_buyer_consent" => {
+            let r = record_buyer_consent(repo, parse(payload)?, now_ms).await?;
+            Ok(Some(jcs(&r)?))
+        }
+        "ledger.vat.post_ukd_adjustment" => {
+            let r = post_ukd_adjustment(repo, parse(payload)?, now_ms).await?;
+            Ok(Some(jcs(&r)?))
+        }
+        "ledger.vat.post_isf_correction" => {
+            let r = post_isf_correction(repo, parse(payload)?, now_ms).await?;
+            Ok(Some(jcs(&r)?))
+        }
+        "ledger.stock.record_lot_lineage" => {
+            let r = record_lot_lineage(repo, parse(payload)?, now_ms).await?;
+            Ok(Some(jcs(&r)?))
+        }
+        "ledger.period.post_cost_adjustment" => {
+            let r = post_cost_adjustment(repo, parse(payload)?, now_ms).await?;
+            Ok(Some(jcs(&r)?))
+        }
+        _ => Ok(None),
     }
 }

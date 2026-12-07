@@ -26,6 +26,17 @@ impl PeriodLockState {
         matches!(self, Self::Open)
     }
 
+    /// Canonical SQL/wire status string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN",
+            Self::SoftClosed => "SOFT_CLOSED",
+            Self::HardClosed => "HARD_CLOSED",
+            Self::BfoApprovedSealed => "BFO_APPROVED_SEALED",
+        }
+    }
+
     /// Parses canonical SQL status string.
     pub fn parse(raw: &str) -> Result<Self, ProblemDetails> {
         match raw {

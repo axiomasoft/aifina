@@ -1,5 +1,13 @@
-//! Concurrent first close and journal posting, scoped override, and durable replay.
-use aifina_testkit::{TestPg19, document_scenario::Call, journal_scenario, period_scenario};
+//! Concurrent first close and journal posting, scoped override, statutory routing,
+//! UKD/ISF adjustments, delta costing, RLS isolation, and durable replay on PG 19.
+use aifina_core::{DocumentId, TenantCtx};
+use aifina_store_pg::{PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue};
+use aifina_testkit::{
+    TestPg19,
+    document_scenario::Call,
+    journal_scenario,
+    period_scenario::{self, exercise_statutory_and_adjustments, tax_pack_seed::seed_tax_pack_sql},
+};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
@@ -9,16 +17,54 @@ mod http_host;
 #[path = "support/journal_host.rs"]
 mod journal_host;
 use journal_host::*;
+
 const DB: &str = "period_restart";
-#[tokio::test]
-async fn close_and_post_serialize_and_override_survives_restart() -> Result<(), String> {
+
+fn shared_pg() -> Result<&'static TestPg19, String> {
     static INSTANCE: OnceLock<Result<TestPg19, String>> = OnceLock::new();
-    let pg = INSTANCE
+    INSTANCE
         .get_or_init(|| TestPg19::start("metadata", DB, "metadata_admin"))
         .as_ref()
-        .map_err(Clone::clone)?;
+        .map_err(Clone::clone)
+}
+
+async fn ensure_schema_and_orgs(pg: &TestPg19, contexts: &[&TenantCtx]) -> Result<PgPool, String> {
+    static SCHEMA_READY: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+    let admin = PgPool::connect(&pg.dsn(DB, "postgres", "metadata_admin"))
+        .await
+        .map_err(|e| e.to_string())?;
+    SCHEMA_READY
+        .get_or_try_init(|| async {
+            let boot = initialize(pg, &[]).await?;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(seed_tax_pack_sql()))
+                .execute(&boot)
+                .await
+                .map_err(|e| e.to_string())?;
+            boot.close().await;
+            Ok::<(), String>(())
+        })
+        .await?;
+    static SEED_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = SEED_LOCK.lock().await;
+    for context in contexts {
+        database::seed_pg_org_and_accounts(
+            &admin,
+            context.tenant_id.as_str(),
+            context.org_id.as_str(),
+            1,
+            "ACTIVE",
+            false,
+        )
+        .await?;
+    }
+    Ok(admin)
+}
+
+#[tokio::test]
+async fn close_and_post_serialize_and_override_survives_restart() -> Result<(), String> {
+    let pg = shared_pg()?;
     let owner = ctx();
-    let admin = initialize(pg, &[&owner]).await?;
+    let admin = ensure_schema_and_orgs(pg, &[&owner]).await?;
     let (pool, bus, reads) = open(pg, &[&owner]).await?;
     let data = journal_scenario::exercise(
         async |c| command(&bus, &owner, c).await,
@@ -66,6 +112,129 @@ async fn close_and_post_serialize_and_override_survives_restart() -> Result<(), 
     let group = query(&reads, &owner, "fin.journal_entry", json!({"entryId":id})).await?;
     assert_eq!(group["reason"], "signed correction");
     drop((bus, reads));
+    pool.close().await;
+    admin.close().await;
+    Ok(())
+}
+
+async fn assert_foreign_rls_zero(pool: &PgPool, foreign: &TenantCtx) -> Result<(), String> {
+    let prologue = TenantPrologueCtx::from_verified_tenant_ctx(foreign, 1, false)
+        .map_err(|e| e.to_string())?;
+    let mut tx = TenantTx::begin(pool, TenantTxPrologue::read(prologue))
+        .await
+        .map_err(|e| e.to_string())?;
+    for table in [
+        "fin_period_lock",
+        "fin_tax_period_lock",
+        "fin_soft_post_admission",
+        "fin_period_reopen_approval",
+        "fin_tax_amended_delta",
+        "fin_tax_amended_snapshot_link",
+        "fin_vat_buyer_consent",
+        "fin_vat_register_entry",
+        "fin_lot_lineage_edge",
+    ] {
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM public.{table}"
+        )))
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|e| format!("{table}: {e}"))?;
+        assert_eq!(count, 0, "foreign tenant must see 0 rows in {table}");
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn statutory_ukd_isf_and_cost_adjustment_survive_pg_restart() -> Result<(), String> {
+    let pg = shared_pg()?;
+    let owner = ctx();
+    let foreign = ctx();
+    let admin = ensure_schema_and_orgs(pg, &[&owner, &foreign]).await?;
+
+    let (pool, bus, reads) = open(pg, &[&owner, &foreign]).await?;
+    let scenario = exercise_statutory_and_adjustments(
+        async |c| command(&bus, &owner, c).await,
+        async |k: &str, v| query(&reads, &owner, k, v).await,
+    )
+    .await?;
+
+    // Verify leased Axum HTTP route parity on statutory late-document posting.
+    let http_doc = DocumentId::generate();
+    command(
+        &bus,
+        &owner,
+        Call::new(
+            "doc.draft.create",
+            "doc-http-late",
+            json!({"docId":http_doc,"docType":"PRIMARY_ACT","directionId":scenario.direction_id,"economicDate":"2024-11-18","currency":"RUB"}),
+        ),
+    )
+    .await?;
+    let (http_pool, app) = http_host::host(pg, &owner).await?;
+    let (status, replayed, body) = http_host::post(
+        &app,
+        "/api/v1/metadata/commands/ledger.period.post_late_document",
+        "http-late-doc-2024",
+        &json!({
+            "documentId": http_doc,
+            "economicDate": "2024-11-18",
+            "docSignedOn": "2024-11-18",
+            "acceptedOn": "2024-11-18",
+            "edoReceivedOn": "2026-05-18",
+            "firstOpenDate": "2026-05-18",
+            "netAmount": {"minor": "10000000", "currency": "RUB"},
+            "vatAmount": {"minor": "2000000", "currency": "RUB"},
+            "isBuyer": true,
+            "hotSlots": scenario.hot_slots,
+            "reason": "HTTP leased late statutory act"
+        }),
+    )
+    .await?;
+    assert!(status.is_success(), "{}", String::from_utf8_lossy(&body));
+    assert!(!replayed);
+    let reply: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    assert_eq!(reply["data"]["nuAmount"]["minor"], json!("0"));
+    assert_eq!(reply["data"]["retroBfoRestatementYear"], json!(2024));
+    assert!(reply["data"]["amendedDeltaId"].as_str().is_some());
+    drop(app);
+    http_pool.close().await;
+
+    // Cross-tenant RLS isolation on ALL 9 period tables.
+    assert_foreign_rls_zero(&pool, &foreign).await?;
+    assert_eq!(
+        query(
+            &reads,
+            &foreign,
+            "fin.tax_amended_delta",
+            json!({"sourceDocumentId": scenario.doc_sme_2024}),
+        )
+        .await?,
+        json!([])
+    );
+
+    // Full pool shutdown & restart verification.
+    drop((reads, bus));
+    pool.close().await;
+    let (pool, bus, reads) = open(pg, &[&owner, &foreign]).await?;
+    scenario
+        .verify_restart(
+            async |c| command(&bus, &owner, c).await,
+            async |k: &str, v| query(&reads, &owner, k, v).await,
+        )
+        .await?;
+    let http_deltas = query(
+        &reads,
+        &owner,
+        "fin.tax_amended_delta",
+        json!({"sourceDocumentId": http_doc}),
+    )
+    .await?;
+    assert_eq!(http_deltas[0]["baseDelta"]["minor"], json!("-10000000"));
+    assert_eq!(http_deltas[0]["taxDelta"]["minor"], json!("-2000000"));
+
+    drop((reads, bus));
     pool.close().await;
     admin.close().await;
     Ok(())

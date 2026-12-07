@@ -76,6 +76,7 @@ pub fn recover_group(
         document_id: first.document.clone(),
         economic_date: BusinessDate::parse(economic_date).map_err(invalid)?,
         doc_signed_on: source.doc_signed_on.unwrap_or(first.date),
+        edo_received_on: None,
         occurred_on: first.date,
         tax_period_nu: source.tax_period_nu,
         vat_period: source.vat_period,
@@ -188,6 +189,7 @@ pub fn recover_group(
         });
         posting.entries.push(JournalEntry {
             book_code: header.book,
+            occurred_on: (header.date != posting.occurred_on).then_some(header.date),
             lines,
             pairs,
         });

@@ -4,6 +4,8 @@ pub mod delta_costing_allocator;
 pub mod five_date_vector;
 pub mod late_document_router;
 pub mod period_lock_state_machine;
+pub mod statutory_policy;
+pub mod vat_lineage_types;
 pub mod vat_registration;
 
 use aifina_core::ProblemDetails;
