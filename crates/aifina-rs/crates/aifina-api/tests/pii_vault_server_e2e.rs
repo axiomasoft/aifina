@@ -36,7 +36,7 @@ use aifina_api::pii_vault_runtime::{
 use aifina_api::workers::crypto_shredding_scheduler::run_scheduled_expiry_tick;
 use aifina_api::{ApiConfig, ApiState, BearerSession, PgServerConfig, build_router};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
-use aifina_ci::rls_mutation_suite::IsolatedPg19WithOdyssey;
+use aifina_ci::pg19_odyssey::IsolatedPg19WithOdyssey;
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,

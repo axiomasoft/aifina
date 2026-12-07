@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
-use aifina_ci::rls_mutation_suite::IsolatedPg19WithOdyssey;
+use aifina_ci::pg19_odyssey::IsolatedPg19WithOdyssey;
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,

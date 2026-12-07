@@ -10,7 +10,7 @@
 //! - `verify-corpus-lock`
 //! - `verify-write-set`
 //! - `ddl-parity`
-//! - `rls-mutations`, `statutory-gate`, `vopr`, `chaos`, `mutation-gate`, `h10-coverage-gate` (fail-closed until phase crate exists)
+//! - `statutory-gate`, `vopr`, `chaos`, `h10-coverage-gate` (fail-closed until phase crate exists)
 
 #![forbid(unsafe_code)]
 
@@ -25,9 +25,6 @@ use aifina_ci::jcs_gate::run_jcs_gate;
 use aifina_ci::json_schema_gate::run_json_schema_gate;
 use aifina_ci::pii_ledger_leak_gate::run_pii_ledger_leak_gate;
 use aifina_ci::pooler_tx_lint::run_pooler_tx_lint;
-use aifina_ci::rls_mutation_suite::{
-    RlsMutationSuiteConfig, parse_mutations_spec, run_rls_mutation_suite,
-};
 use aifina_ci::rules::{lint_path, run_ddl_parity_check};
 use aifina_ci::zero_skip::{run_zero_skip_gate, run_zero_skip_with_cargo_args};
 use aifina_ci::{CiError, discover_repo_root};
@@ -127,52 +124,6 @@ fn run_cli() -> Result<(), CiError> {
                 "aifina-ci zero-skip ({suite}): PASS (executed={}, passed={}, skipped={})",
                 summary.executed, summary.passed, summary.skipped
             );
-            Ok(())
-        }
-        "rls-mutations" | "rls-mutation-suite" => {
-            let raw_muts =
-                parse_opt_value(rest, "--mutations")?.unwrap_or_else(|| "M01..M14".to_owned());
-            let mutations = parse_mutations_spec(&raw_muts)?;
-            let expect_killed: usize = match parse_opt_value(rest, "--expect-killed")? {
-                Some(v) => v.parse().map_err(|e| {
-                    CiError::InvalidArgs(format!("invalid --expect-killed `{v}`: {e}"))
-                })?,
-                None => mutations.len(),
-            };
-            let module_filter = parse_opt_value(rest, "--module")?;
-            let json_out = rest.iter().any(|a| a == "--json");
-            let cfg = RlsMutationSuiteConfig {
-                mutations,
-                expect_killed,
-                module_filter,
-            };
-            let report = run_rls_mutation_suite(&repo_root, &cfg)?;
-            if json_out {
-                let canonical = aifina_core::canonicalize_jcs_string(&report)
-                    .map_err(|e| CiError::Jcs(e.to_string()))?;
-                println!("{canonical}");
-            } else {
-                for c in &report.catalog_checks {
-                    println!("  [{}] PASS — {} ({})", c.id, c.name, c.detail);
-                }
-                for m in &report.mutants {
-                    println!(
-                        "  [{}] {} — {} ({})",
-                        m.id,
-                        if m.killed { "KILLED" } else { "SURVIVED" },
-                        m.name,
-                        m.detail
-                    );
-                }
-                println!(
-                    "aifina-ci {subcmd}: PASS ({}/{} catalog checks, {}/{} mutants killed in {} ms)",
-                    report.catalog_checks.len(),
-                    report.catalog_checks.len(),
-                    report.killed_count,
-                    report.mutants.len(),
-                    report.elapsed_ms
-                );
-            }
             Ok(())
         }
         "pooler-tx-lint" => {

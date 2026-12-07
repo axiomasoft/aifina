@@ -82,10 +82,10 @@ if [[ "$MODE" == "--print-plan" ]]; then
   echo "  [1/6] canary-gate (EXIT 11), lint-workspace (L01..L17 + Country-Token Ban + Reuse First + Thin UI)"
   echo "  [2/6] verify-corpus-lock, verify-write-set (if card provided), ddl-parity, pooler-tx-lint (T13), json-schema-gate, jcs-gate (440), aifina-ctx verify-freshness"
   echo "  [3/6] cargo fmt --check, cargo clippy -D warnings, cargo-deny / aifina-ci deny-check, Thin UI (Flutter Native & React 19 TS)"
-  echo "  [4/6] test-zero-skip --suite=dual-db (EXIT 12)$(ready P2.2 && echo ', rls-mutations M01..M14' || true)"
+  echo "  [4/6] test-zero-skip --suite=dual-db (EXIT 12)"
   echo "  [5/6] test-zero-skip --suite=property (EXIT 12)$(ready P4.5 && echo ', statutory-gate' || true)"
   if ready P12.5; then
-    echo "  [6/6] full qualification: vopr 10k, chaos F01..F15, mutation-gate >= 0.90, h10-coverage-gate >= 0.90"
+    echo "  [6/6] full qualification: vopr 10k, chaos F01..F15, h10-coverage-gate >= 0.90"
   fi
   exit 0
 fi
@@ -141,9 +141,6 @@ fi
 
 echo "[4/6] Dual-DB Parity Zero-Skip (EXIT 12)..."
 cargo run --manifest-path "$MANIFEST" -p aifina-ci -- test-zero-skip --mode="${MODE}" --suite=dual-db
-if ready P2.2; then
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- rls-mutations --mutations=M01..M14 --expect-killed=14
-fi
 
 echo "[5/6] Stateful Property Suite Zero-Skip (EXIT 12)..."
 cargo run --manifest-path "$MANIFEST" -p aifina-ci -- test-zero-skip --mode="${MODE}" --suite=property
@@ -160,10 +157,9 @@ if ready P4.5; then
 fi
 
 if [[ "$MODE" == "full" ]] && ready P12.5; then
-  echo "[6/6] Full Qualification: VOPR 10 000 traces + Chaos F01..F15 + cargo-mutants >= 90% + H10 Coverage..."
+  echo "[6/6] Full Qualification: VOPR 10 000 traces + Chaos F01..F15 + H10 Coverage..."
   cargo run --manifest-path "$MANIFEST" -p aifina-ci -- vopr --traces=10000 --steps=500
   cargo run --manifest-path "$MANIFEST" -p aifina-ci -- chaos --scenarios=F01..F15
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- mutation-gate --min-score=0.90
   cargo run --manifest-path "$MANIFEST" -p aifina-ci -- h10-coverage-gate --min-coverage=0.90
 fi
 

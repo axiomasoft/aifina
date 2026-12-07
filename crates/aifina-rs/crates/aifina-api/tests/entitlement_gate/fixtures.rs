@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aifina_api::{ApiConfig, ApiState, BearerSession, PgServerConfig, build_router};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
-use aifina_ci::rls_mutation_suite::IsolatedPg19WithOdyssey;
+use aifina_ci::pg19_odyssey::IsolatedPg19WithOdyssey;
 use aifina_core::{
     ActorId, ActorKind, OrgId, SessionId, TenantId, canonicalize_jcs_bytes, canonicalize_jcs_string,
 };

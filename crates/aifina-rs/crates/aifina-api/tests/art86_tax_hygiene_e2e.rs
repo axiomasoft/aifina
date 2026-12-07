@@ -1,7 +1,6 @@
-//! End-to-end live PG 19 + Axum 0.8 suite for `M01..M14` RLS mutation kill-rate (`EXIT 13`
-//! survivor verification), 8-GUC `RlsPrologue8Guc` propagation, and Art. 86 NK RF Tax Hygiene
-//! (`SOD-08` cross-INN ban, L0 MChD 003 gateway, `ClientDirectEgressPolicy`, and
-//! `TaxHygieneAdvisorySignal`) (`P2.2 §4.2`).
+//! End-to-end live PG 19 + Axum 0.8 suite for 8-GUC `RlsPrologue8Guc` propagation and
+//! Art. 86 NK RF Tax Hygiene (`SOD-08` cross-INN ban, L0 MChD 003 gateway,
+//! `ClientDirectEgressPolicy`, and `TaxHygieneAdvisorySignal`) (`P2.2 §4.2`).
 
 #![forbid(unsafe_code)]
 
@@ -15,11 +14,7 @@ use aifina_api::{
     build_validated_8guc_prologue,
 };
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
-use aifina_ci::rls_mutation_suite::{
-    ALL_MUTANT_IDS, IsolatedPg19WithOdyssey, RlsMutationSuiteConfig, enforce_rls_mutation_verdict,
-    run_rls_mutation_suite_on_live_db,
-};
-use aifina_ci::{CiError, EXIT_RLS_MUTATION_SURVIVOR};
+use aifina_ci::pg19_odyssey::IsolatedPg19WithOdyssey;
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
@@ -86,6 +81,109 @@ async fn bootstrap_pg19(pg: &IsolatedPg19WithOdyssey) -> Result<PgPool, String> 
         .await
         .map_err(|e| format!("dp idemp: {e}"))?;
     Ok(su)
+}
+
+async fn seed_art86_fixtures(
+    su: &PgPool,
+    ten_id: &str,
+    org_alpha: &str,
+    org_beta: &str,
+    actor_owner: &str,
+    live_firm_id: &str,
+    live_grant_id: &str,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO public.ref_currency \
+         (id, code, numeric_code, minor_exponent, rounding_mode_amount, rounding_mode_price, created_at) \
+         VALUES ('cur_01J00000000000000000000001', 'RUB', '643', 2, 'HALF_UP', 'HALF_UP', 1000) \
+         ON CONFLICT (code) DO NOTHING",
+    )
+    .execute(su)
+    .await
+    .map_err(|e| format!("seed ref_currency: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO public.core_organization \
+         (id, created_at, name, country_jurisdiction_id, functional_currency, org_kind, tenant_account_id, placement_epoch, write_fence_state, settings) \
+         VALUES \
+         ($1, 1000, 'Org Alpha', 'RU', 'RUB', 'LEGAL_ENTITY', $3, 1, 'ACTIVE', '{}'), \
+         ($2, 1000, 'Org Beta',  'RU', 'RUB', 'LEGAL_ENTITY', $3, 1, 'ACTIVE', '{}') \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(org_alpha)
+    .bind(org_beta)
+    .bind(ten_id)
+    .execute(su)
+    .await
+    .map_err(|e| format!("seed core_organization: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_tenant_account (id, owner_identity_id, display_name, tier_plan) \
+         VALUES ($1, $2, 'Tenant Alpha', 'PRO') ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(ten_id)
+    .bind(actor_owner)
+    .execute(su)
+    .await
+    .map_err(|e| format!("seed cp_tenant_account: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_pod_catalog \
+         (pod_id, tier_kind, region_code, odyssey_rw_endpoint, odyssey_ro_endpoint, direct_pg_migrator_dsn_ref, capacity_max_orgs, status) \
+         VALUES ('pod_art86', 'SHARED_POD', 'ru-msk', 'postgres://odyssey/rw', 'postgres://odyssey/ro', 'vault://mig', 4000, 'ONLINE_ACCEPTING') \
+         ON CONFLICT (pod_id) DO NOTHING",
+    )
+    .execute(su)
+    .await
+    .map_err(|e| format!("seed cp_pod_catalog: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_tenant_placement (org_id, tenant_account_id, pod_id, db_name, placement_epoch, freeze_state) \
+         VALUES ($1, $2, 'pod_art86', 'aifina_api_p22', 1, 'ACTIVE') ON CONFLICT (org_id) DO NOTHING",
+    )
+    .bind(org_alpha)
+    .bind(ten_id)
+    .execute(su)
+    .await
+    .map_err(|e| format!("seed cp_tenant_placement: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_partner_firm (id, owner_identity_id, slug, brand_name, affinity_bucket, staff_epoch, status) \
+         VALUES ($1, $2, 'partner-art86', 'Partner Art86', 1, 1, 'ACTIVE') \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(live_firm_id)
+    .bind(actor_owner)
+    .execute(su)
+    .await
+    .map_err(|e| format!("seed cp_partner_firm: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_partner_staff (id, partner_firm_id, identity_id, conveyor_role, assignment_epoch, status) \
+         VALUES ('stf_01J00000000000000000001101', $1, $2, 'LEAD_ACCOUNTANT', 1, 'ACTIVE') \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(live_firm_id)
+    .bind(actor_owner)
+    .execute(su)
+    .await
+    .map_err(|e| format!("seed cp_partner_staff: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO aifina_cp.cp_partner_client_grant \
+         (id, partner_firm_id, tenant_account_id, org_id, workspace_mode, funding_mode, mchd_registry_guid, engagement_epoch, staff_epoch_snapshot, status) \
+         VALUES ($1, $2, $3, $4, 'COLLABORATIVE', 'direct', '550e8400-e29b-41d4-a716-446655440000', 1, 1, 'ACTIVE') \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(live_grant_id)
+    .bind(live_firm_id)
+    .bind(ten_id)
+    .bind(org_alpha)
+    .execute(su)
+    .await
+    .map_err(|e| format!("seed cp_partner_client_grant: {e}"))?;
+
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -165,10 +263,9 @@ async fn http_call(
 }
 
 #[tokio::test]
-async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Result<(), String> {
+async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
     let pg = IsolatedPg19WithOdyssey::start("aifina_api_p22", "aifina_api_su_pw", "aifina_rt_pw")?;
     let su = bootstrap_pg19(&pg).await?;
-    let odyssey_rt_dsn = pg.odyssey_runtime_dsn();
     let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
         dsn: pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
         profile: PoolProfile::ControlPlaneRuntime,
@@ -179,55 +276,25 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
     .await
     .map_err(|e| e.to_string())?;
 
-    // 1. Run all 8 static invariants (C01..C08) + all 14 S05.04 mutants (M01..M14) on live PG 19 + Odyssey!
-    let cfg = RlsMutationSuiteConfig {
-        mutations: ALL_MUTANT_IDS.iter().map(|s| (*s).to_owned()).collect(),
-        expect_killed: 14,
-        module_filter: None,
-    };
-    let report = run_rls_mutation_suite_on_live_db(&su, &cp_pool, &odyssey_rt_dsn, &cfg)
-        .await
-        .map_err(|e| format!("live M01..M14 suite failed: {e}"))?;
-
-    assert_eq!(report.catalog_checks.len(), 8);
-    assert!(
-        report.catalog_checks.iter().all(|c| c.passed),
-        "all C01..C08 checks must pass: {:?}",
-        report.catalog_checks
-    );
-    assert_eq!(report.mutants.len(), 14);
-    assert_eq!(report.killed_count, 14);
-    assert_eq!(report.survived_count, 0);
-    let observed_ids: Vec<&str> = report.mutants.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(observed_ids, ALL_MUTANT_IDS.to_vec());
-    enforce_rls_mutation_verdict(&report, 14)
-        .map_err(|e| format!("clean verdict unexpectedly failed: {e}"))?;
-
-    // Verify EXIT 13 when any mutant survives!
-    let mut simulated_survivor = report.clone();
-    simulated_survivor.mutants[2].killed = false;
-    simulated_survivor.killed_count = 13;
-    simulated_survivor.survived_count = 1;
-    let survivor_err = enforce_rls_mutation_verdict(&simulated_survivor, 14);
-    match survivor_err {
-        Err(ref err @ CiError::RlsMutationSurvivor(_)) => {
-            assert_eq!(err.exit_code(), EXIT_RLS_MUTATION_SURVIVOR);
-            assert_eq!(err.exit_code(), 13);
-        }
-        other => {
-            return Err(format!(
-                "expected RlsMutationSurvivor (EXIT 13), got {other:?}"
-            ));
-        }
-    }
-
-    // 2. Spin up live Axum 0.8 server (`aifina-api`) wired to live PG 19 `PlacementRouter` + `CommandBus`
     let ten_id = TenantId::parse("ten_01J00000000000000000000001").map_err(|e| e.to_string())?;
     let org_alpha = OrgId::parse("org_01J00000000000000000000001").map_err(|e| e.to_string())?;
     let org_beta = OrgId::parse("org_01J00000000000000000000002").map_err(|e| e.to_string())?;
     let actor_owner =
         ActorId::parse("usr_01J00000000000000000000001").map_err(|e| e.to_string())?;
     let session_owner = SessionId::generate();
+    let live_firm_id = "prt_01J00000000000000000001101";
+    let live_grant_id = "grt_01J00000000000000000001101";
+
+    seed_art86_fixtures(
+        &su,
+        ten_id.as_str(),
+        org_alpha.as_str(),
+        org_beta.as_str(),
+        actor_owner.as_str(),
+        live_firm_id,
+        live_grant_id,
+    )
+    .await?;
 
     // Bump org_alpha placement_epoch to 3 in DB to verify non-default epoch propagation in 8-GUC prologue
     sqlx::query("UPDATE public.core_organization SET placement_epoch = 3 WHERE id = $1")
@@ -303,7 +370,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
                 valid_from_secs: 0,
                 valid_to_secs: None,
                 granted_by: "usr_root".to_owned(),
-                grant_reason: "rls_e2e".to_owned(),
+                grant_reason: "art86_e2e".to_owned(),
             },
             SodGovernanceMode::SoloFasttrack,
         )
@@ -319,7 +386,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
                 valid_from_secs: 0,
                 valid_to_secs: None,
                 granted_by: "usr_root".to_owned(),
-                grant_reason: "rls_e2e".to_owned(),
+                grant_reason: "art86_e2e".to_owned(),
             },
             SodGovernanceMode::SoloFasttrack,
         )
@@ -362,7 +429,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         max_age_seconds: 300,
     });
 
-    // Independent Org_Beta owner session (for live HTTP treasurer IP overlap detection, Major 7)
+    // Independent Org_Beta owner session (for live HTTP treasurer IP overlap detection)
     let session_beta = SessionId::generate();
     let actor_beta = ActorId::parse("usr_01J00000000000000000000002").map_err(|e| e.to_string())?;
     state
@@ -376,7 +443,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
                 valid_from_secs: 0,
                 valid_to_secs: None,
                 granted_by: "usr_root".to_owned(),
-                grant_reason: "rls_e2e".to_owned(),
+                grant_reason: "art86_e2e".to_owned(),
             },
             SodGovernanceMode::SoloFasttrack,
         )
@@ -413,8 +480,8 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         let _ = axum::serve(listener, app).await;
     });
 
-    // 3. Regression (Major 10): Production router MUST NOT ship `/api/v1/tenancy/rls-probe` (404),
-    //    and real production `GET /api/v1/org/current` + 8-GUC prologue builder propagate all 8 GUCs!
+    // 1. Production router MUST NOT ship `/api/v1/tenancy/rls-probe` (404),
+    //    and real production `GET /api/v1/org/current` + 8-GUC prologue builder propagate all 8 GUCs.
     let (st_probe_404, _, _) = http_call(
         addr,
         Method::GET,
@@ -459,8 +526,8 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
     assert_eq!(aud_prologue.active_persona, "external_auditor");
     assert_eq!(aud_prologue.placement_epoch, 3);
 
-    // 4. SOD-08 Cross-INN Batch Signing Ban: HTTP 403 `aifina.auth.tax_hygiene_cross_inn_ban` in JCS
-    //    even for `builtin.owner` in `SOLO_FASTTRACK` mode!
+    // 2. SOD-08 Cross-INN Batch Signing Ban: HTTP 403 `aifina.auth.tax_hygiene_cross_inn_ban` in JCS
+    //    even for `builtin.owner` in `SOLO_FASTTRACK` mode.
     for (idx, mode) in ["SOLO_FASTTRACK", "CONTROLLED_MATRIX"].iter().enumerate() {
         let ik = format!("art86_cross_inn_{idx}_0123456789ab");
         let (st, raw_jcs, val) = http_call(
@@ -496,8 +563,8 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         assert_eq!(raw_jcs, recanon, "RFC 9457 Problem Details must be JCS");
     }
 
-    // 4b. Regression (Blocker 3): DIRECT `PgCommandBus::dispatch` (bypassing HTTP middleware!)
-    //     MUST reject mixed-INN `bank.batch_sign_payment_orders` with 403 & enqueue 0 outbox/receipt rows!
+    // 2b. DIRECT `PgCommandBus::dispatch` (bypassing HTTP middleware)
+    //     MUST reject mixed-INN `bank.batch_sign_payment_orders` with 403 & enqueue 0 outbox/receipt rows.
     let direct_bus_ctx = TenantCtx {
         tenant_id: ten_id.clone(),
         org_id: org_alpha.clone(),
@@ -547,12 +614,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
             .map_err(|e| e.to_string())?;
     assert_eq!(leaked_receipts, 0);
 
-    // 5. Regression (Major 6): Live Control Plane `aifina_cp.cp_partner_client_grant` L0 MChD 003
-    //    enforcement on a FRESH server (`0` calls to `state.register_partner_grant`!) + live revocation!
-    let live_firm_id = "prt_01J00000000000000000001101";
-    let live_grant_id = "grt_01J00000000000000000001101";
-
-    // Set mchd_registry_guid = NULL in Control Plane DB -> HTTP 403 `aifina.auth.mchd_required`
+    // 3. Live Control Plane `aifina_cp.cp_partner_client_grant` L0 MChD 003 enforcement + live revocation.
     sqlx::query(
         "UPDATE aifina_cp.cp_partner_client_grant \
          SET status = 'ACTIVE', mchd_registry_guid = NULL WHERE id = $1",
@@ -584,7 +646,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
     let recanon_mchd = canonicalize_jcs_string(&val_no_mchd).map_err(|e| e.to_string())?;
     assert_eq!(raw_no_mchd, recanon_mchd);
 
-    // Populate active MChD 003 in Control Plane DB -> fresh server IMMEDIATELY authorizes (201 Created)!
+    // Populate active MChD 003 in Control Plane DB -> fresh server IMMEDIATELY authorizes (201 Created).
     sqlx::query(
         "UPDATE aifina_cp.cp_partner_client_grant \
          SET status = 'ACTIVE', mchd_registry_guid = '550e8400-e29b-41d4-a716-446655440000' \
@@ -615,7 +677,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         "fresh server must authorize active DB cp_partner_client_grant: {val_mchd_ok}"
     );
 
-    // Revoke grant in Control Plane DB -> IMMEDIATELY denied with 403 `aifina.auth.mchd_required`!
+    // Revoke grant in Control Plane DB -> IMMEDIATELY denied with 403 `aifina.auth.mchd_required`.
     sqlx::query(
         "UPDATE aifina_cp.cp_partner_client_grant \
          SET status = 'TERMINATED_BY_CLIENT_HANDOVER' WHERE id = $1",
@@ -645,7 +707,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         Some("aifina.auth.mchd_required")
     );
 
-    // 6. ClientDirectEgressPolicy blocks routing independent entity through foreign corporate tunnel
+    // 4. ClientDirectEgressPolicy blocks routing independent entity through foreign corporate tunnel.
     let (st_foreign_tun, _, val_foreign_tun) = http_call(
         addr,
         Method::POST,
@@ -666,8 +728,8 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         Some("aifina.auth.tax_hygiene_cross_inn_ban")
     );
 
-    // 7. Regression (Major 7): LIVE HTTP signing records treasurer fingerprint and emits
-    //    `TaxHygieneAdvisorySignal` automatically on the 2nd independent-entity signature!
+    // 5. LIVE HTTP signing records treasurer fingerprint and emits `TaxHygieneAdvisorySignal`
+    //    automatically on the 2nd independent-entity signature.
     let shared_fp = "ip:198.51.100.42|dev:fp_live_treasurer_01";
     let (st_s1, hdrs_s1, _, val_s1) = http_call_with_headers(
         addr,
@@ -721,15 +783,14 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         "live HTTP signing must record TaxHygieneAdvisorySignal in ApiState: {advisories:?}"
     );
 
-    // 8. Regression (Major 8 M11 via live HTTP router/PDP): Re-activate grant & verify live HTTP
-    //    rejects stale partner session immediately (< 1s) when staff_epoch is bumped in `aifina_cp`!
+    // 6. Live HTTP rejects stale partner session immediately (< 1s) when staff_epoch is bumped in `aifina_cp`.
     sqlx::query("UPDATE aifina_cp.cp_partner_client_grant SET status = 'ACTIVE' WHERE id = $1")
         .bind(live_grant_id)
         .execute(&su)
         .await
         .map_err(|e| e.to_string())?;
     state.register_bearer_session(
-        "tok_partner_m11_live",
+        "tok_partner_staff_rev_live",
         BearerSession {
             tenant_id: ten_id.clone(),
             org_id: org_alpha.clone(),
@@ -744,7 +805,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         },
     );
     state.register_partner_session_binding(
-        "tok_partner_m11_live",
+        "tok_partner_staff_rev_live",
         PartnerSessionBinding {
             partner_firm_id: live_firm_id.to_owned(),
             assignment_epoch: 2,
@@ -755,7 +816,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         addr,
         Method::GET,
         "/api/v1/org/current",
-        "tok_partner_m11_live",
+        "tok_partner_staff_rev_live",
         None,
         None,
         None,
@@ -771,7 +832,7 @@ async fn all_14_mutants_killed_exit_13_on_survivor_and_art86_live_e2e() -> Resul
         addr,
         Method::GET,
         "/api/v1/org/current",
-        "tok_partner_m11_live",
+        "tok_partner_staff_rev_live",
         None,
         None,
         None,

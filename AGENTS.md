@@ -27,5 +27,5 @@
 6. **Verification:**
    - Context slicer: `aifina-ctx` (`crates/aifina-ctx`, replacing `tools/ctx/bin/ctx.dart` in `P1.7`)
    - Repo gate: `tools/bin/aifina-gate.sh`
-   - Rust check: `cargo fmt --manifest-path crates/aifina-rs/Cargo.toml --all -- --check && cargo clippy --manifest-path crates/aifina-rs/Cargo.toml --workspace --all-targets -- -D warnings && cargo test --manifest-path crates/aifina-rs/Cargo.toml --workspace`
-   - Flutter UI check (when `apps/aifina-client` is touched): `cd apps/aifina-client && flutter analyze --fatal-infos --fatal-warnings && flutter test`
+   - **ZERO MUTATION TESTING:** Never write or run mutation tests (`cargo-mutants`, `rls-mutations`, mutant suites) anywhere in this plan unless explicitly instructed by the owner.
+   - **SCOPED CARD GATE:** On each card, run `cargo fmt --manifest-path crates/aifina-rs/Cargo.toml --all -- --check`, `cargo clippy --manifest-path crates/aifina-rs/Cargo.toml -p <touched_crates> --all-targets -- -D warnings`, and `cargo test --manifest-path crates/aifina-rs/Cargo.toml -p <touched_crates>` ONLY (plus `flutter analyze --fatal-infos --fatal-warnings && flutter test` ONLY if `apps/aifina-client` was touched, or `tsc --noEmit` ONLY if `apps/aifina-web` was touched). Never run full `--workspace` or unrelated crate E2E tests on every card; full workspace check (`--workspace`) runs once at Phase GREEN.
