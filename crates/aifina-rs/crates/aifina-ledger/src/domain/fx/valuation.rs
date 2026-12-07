@@ -264,6 +264,23 @@ impl MultimodeFxValuation {
                 422,
             ));
         }
+        if open_bu_base.currency != quote.currency_to || open_nu_base.currency != quote.currency_to
+        {
+            return Err(fx_error(
+                "aifina.ledger.functional_currency_mismatch",
+                "open item base currency differs from valuation target currency",
+                422,
+            ));
+        }
+        if settled_payment_override
+            .is_some_and(|ov| ov.currency != quote.currency_to || ov.minor < 0)
+        {
+            return Err(fx_error(
+                "aifina.ledger.currency_mismatch",
+                "settlement payment override currency or sign invalid",
+                422,
+            ));
+        }
         if open_foreign.currency == quote.currency_to
             || matches!(mode, FxRevalMode::None | FxRevalMode::NonMonetaryHistorical)
             || (mode == FxRevalMode::ContractDriven
@@ -290,7 +307,7 @@ impl MultimodeFxValuation {
         }
         let eff = Self::effective_quote(quote, contract_rule)?;
         let is_full = pay_foreign.minor == open_foreign.minor;
-        let full_target = if is_full && let Some(ov) = settled_payment_override {
+        let mut full_target = if is_full && let Some(ov) = settled_payment_override {
             ov.minor
         } else {
             FxRateResolver::convert_money_to_base(open_foreign, &eff, rounding)?.minor
@@ -302,6 +319,9 @@ impl MultimodeFxValuation {
         } else {
             FxRateResolver::convert_money_to_base(pay_foreign, &eff, rounding)?.minor
         };
+        if !is_full && full_target < pay_val {
+            full_target = pay_val;
+        }
         let delta_bu = sub_i64(full_target, open_bu_base.minor)?;
         let nu_hist_slice = TelescopicVatAllocator::allocate_measure_slice(
             pay_foreign,

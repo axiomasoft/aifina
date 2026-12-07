@@ -19,6 +19,8 @@ mod database;
 mod direct_rls_and_upgrade;
 #[path = "settlement_pg_restart/fx.rs"]
 mod fx;
+#[path = "settlement_pg_restart/fx_atomicity.rs"]
+mod fx_atomicity;
 #[path = "settlement_pg_restart/http_and_race.rs"]
 mod http_and_race;
 #[path = "metadata_restart/http_host.rs"]
@@ -60,7 +62,7 @@ pub(crate) fn placement(pool: &PgPool, contexts: &[&TenantCtx]) -> Arc<Placement
     router
 }
 
-async fn open(
+pub(crate) async fn open(
     pg: &TestPg19,
     contexts: &[&TenantCtx],
 ) -> Result<(PgPool, PgCommandBus, PgSemanticQuery), String> {
@@ -233,6 +235,7 @@ async fn settlement_pg19_restart_rls_upgrade_http_and_concurrent_race() -> Resul
 
     // 6. Real Axum HTTP pre-admitted route + replay after restart + view read + FX HTTP/RBAC.
     http_and_race::verify_http_pre_admitted_route(pg, &c, &scenario).await?;
+    fx_atomicity::verify_pg_fx_atomicity_and_race(pg, &admin, &c, &other, &fx_state).await?;
     fx::verify_http_fx_revalue_and_rbac(pg, &c, &fx_state).await?;
 
     drop((bus, reads));

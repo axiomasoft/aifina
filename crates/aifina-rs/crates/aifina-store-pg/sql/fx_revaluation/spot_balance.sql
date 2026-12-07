@@ -6,7 +6,9 @@ SELECT
             SELECT 1 FROM public.fin_journal_entry o WHERE o.org_id = e.org_id AND o.id = e.reversal_of_id AND o.entry_kind = 'fx_revaluation'
         )) THEN (CASE WHEN l.side = 'debit' THEN l.nu_amount_minor ELSE -l.nu_amount_minor END)
         ELSE (CASE WHEN l.side = 'debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END)
-    END), 0)::BIGINT AS nu_m
+    END), 0)::BIGINT AS nu_m,
+    MIN(e.functional_currency) AS func_ccy,
+    COUNT(DISTINCT e.functional_currency)::BIGINT AS distinct_fc
 FROM public.fin_journal_line l
 JOIN public.fin_journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
 JOIN public.fin_entry_seal s ON s.org_id = e.org_id AND s.entry_id = e.id

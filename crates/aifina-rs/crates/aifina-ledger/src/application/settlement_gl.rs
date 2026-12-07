@@ -232,7 +232,7 @@ pub(crate) async fn build_two_leg_group<R: SettlementRepository>(
 }
 
 pub(crate) use crate::application::settlement_payment_gl::{
-    build_advance_vat_group, build_payment_group,
+    PaymentGlAmounts, build_advance_vat_group, build_payment_group,
 };
 
 /// Extracts the RSBU entry ID from a sealed posting group.

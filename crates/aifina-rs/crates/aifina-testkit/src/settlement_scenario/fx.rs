@@ -6,8 +6,10 @@ use serde_json::{Value, json};
 use crate::document_scenario::Call;
 
 use super::checks::{assert_money, find_open_item, id, vat_basis};
-use super::fx_helpers::{fx_inv, fx_pay, fx_policy_call, seed_fx_party_contract};
-pub use super::fx_helpers::{legacy_p34_open_item_sqlite_ddl, seed_fx_reference_sql};
+use super::fx_helpers::{fx_inv, seed_fx_party_contract};
+pub use super::fx_helpers::{
+    fx_pay, fx_policy_call, legacy_p34_open_item_sqlite_ddl, seed_fx_reference_sql,
+};
 
 /// Persisted FX handles carried across a mid-cycle host restart (between month-end and settlements).
 pub struct FxScenarioState {
@@ -29,10 +31,24 @@ pub struct FxScenarioState {
     pub ue_fix_party: String,
     /// UE `FIXED_RATE` contract ID.
     pub ue_fix_contract: String,
+    /// UE `FIXED_RATE` invoice open item ID.
+    pub ue_fix_item_id: String,
+    /// UE `CBR_PLUS_PCT` party ID.
+    pub ue_pct_party: String,
+    /// UE `CBR_PLUS_PCT` contract ID.
+    pub ue_pct_contract: String,
+    /// UE `CBR_PLUS_PCT` invoice open item ID.
+    pub ue_pct_item_id: String,
     /// UE `CBR_SPOT` final-tail party ID.
     pub ue_tail_party: String,
     /// UE `CBR_SPOT` final-tail contract ID.
     pub ue_tail_contract: String,
+    /// Dedicated `FX-363FZ-005` party for concurrent race & BU/NU fault-injection atomicity tests.
+    pub atomicity_party: String,
+    /// Dedicated `FX-363FZ-005` contract for concurrent race & BU/NU fault-injection atomicity tests.
+    pub atomicity_contract: String,
+    /// Dedicated `FX-363FZ-005` open item revalued to 95M BU / 90M NU for atomicity & race tests.
+    pub atomicity_item_id: String,
     /// Stage 2 month-end close call replayed after host restart.
     pub replay_reval_call: Call,
     /// Stage 2 close run ID persisted before restart.
@@ -181,8 +197,21 @@ pub async fn exercise_fx_before_restart(
         "UE_CONTRACT_RATE",
     ))
     .await?;
+    let fix_items = query(
+        "fin.open_items",
+        json!({"bookCode": "RSBU", "partyId": ue_fix_party, "contractId": ue_fix_contract}),
+    )
+    .await?;
+    let ue_fix_item_id = find_open_item(
+        fix_items.as_array().ok_or("fix arr")?,
+        "AR_INVOICE",
+        "100000",
+    )?["id"]
+        .as_str()
+        .ok_or("ue fix item id")?
+        .to_owned();
 
-    let (ue_pct_p, ue_pct_c) = seed_fx_party_contract(
+    let (ue_pct_party, ue_pct_contract) = seed_fx_party_contract(
         &mut dispatch,
         "ue-pct",
         "BUYER",
@@ -194,14 +223,14 @@ pub async fn exercise_fx_before_restart(
     dispatch(Call::new(
         "ledger.fx.contract_rule.upsert",
         "fx-rule-pct",
-        json!({"rule": {"contractId": ue_pct_c, "clauseMode": "CBR_PLUS_PCT", "rateDateShiftDays": -2, "spreadBps": 200, "validFrom": "2026-01-01"}}),
+        json!({"rule": {"contractId": ue_pct_contract, "clauseMode": "CBR_PLUS_PCT", "rateDateShiftDays": -2, "spreadBps": 200, "validFrom": "2026-01-01"}}),
     ))
     .await?;
     dispatch(fx_inv(
         "fx-ue-pct-inv",
         "AR",
-        &ue_pct_p,
-        &ue_pct_c,
+        &ue_pct_party,
+        &ue_pct_contract,
         dir,
         art,
         "2026-03-12",
@@ -212,7 +241,7 @@ pub async fn exercise_fx_before_restart(
     .await?;
     let pct_items = query(
         "fin.open_items",
-        json!({"bookCode": "RSBU", "partyId": ue_pct_p, "contractId": ue_pct_c}),
+        json!({"bookCode": "RSBU", "partyId": ue_pct_party, "contractId": ue_pct_contract}),
     )
     .await?;
     let pct_inv = find_open_item(
@@ -220,7 +249,37 @@ pub async fn exercise_fx_before_restart(
         "AR_INVOICE",
         "100000",
     )?;
+    let ue_pct_item_id = pct_inv["id"].as_str().ok_or("ue pct item id")?.to_owned();
     assert_money(&pct_inv["origBuBase"], "9180000", "RUB")?;
+
+    let (atomicity_party, atomicity_contract) =
+        seed_fx_party_contract(&mut dispatch, "atom-363", "BUYER", "USD", "NONE", None).await?;
+    dispatch(fx_inv(
+        "fx-atom-inv",
+        "AR",
+        &atomicity_party,
+        &atomicity_contract,
+        dir,
+        art,
+        "2026-03-10",
+        1_000_000,
+        "USD",
+        "MONETARY_SPOT",
+    ))
+    .await?;
+    let atom_items = query(
+        "fin.open_items",
+        json!({"bookCode": "RSBU", "partyId": atomicity_party, "contractId": atomicity_contract}),
+    )
+    .await?;
+    let atomicity_item_id = find_open_item(
+        atom_items.as_array().ok_or("atom arr")?,
+        "AR_INVOICE",
+        "1000000",
+    )?["id"]
+        .as_str()
+        .ok_or("atom item id")?
+        .to_owned();
 
     let (ue_tail_party, ue_tail_contract) =
         seed_fx_party_contract(&mut dispatch, "ue-tail", "BUYER", "USD", "CBR_SPOT", None).await?;
@@ -307,6 +366,14 @@ pub async fn exercise_fx_before_restart(
     }
     let sample_fact_id = fact["id"].as_str().ok_or("fact id")?.to_owned();
 
+    super::fx_conversion_checks::verify_month_end_ue_and_currency_guard(
+        &mut dispatch,
+        &mut query,
+        &ue_pct_item_id,
+        &run2,
+    )
+    .await?;
+
     dispatch(stage2_call("fx-me-run2-dupkey", &run2)).await?;
     let audit_after = query(
         "fin.fx_revaluations",
@@ -327,8 +394,15 @@ pub async fn exercise_fx_before_restart(
         ap_contract,
         ue_fix_party,
         ue_fix_contract,
+        ue_fix_item_id,
+        ue_pct_party,
+        ue_pct_contract,
+        ue_pct_item_id,
         ue_tail_party,
         ue_tail_contract,
+        atomicity_party,
+        atomicity_contract,
+        atomicity_item_id,
         replay_reval_call,
         close_run_id: run2,
         sample_fact_id,

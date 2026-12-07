@@ -64,9 +64,12 @@ pub fn seed_fx_reference_sql(postgres: bool) -> Result<String, String> {
         ("USD", "RUB", "2026-03-31", 95_000_000_000, 1),
         ("USD", "RUB", "2026-04-08", 91_000_000_000, 1),
         ("USD", "RUB", "2026-04-10", 92_333_333_333, 1),
+        ("USD", "RUB", "2026-04-11", 90_000_000_000, 1),
+        ("USD", "RUB", "2026-04-12", 90_500_000_000, 1),
         ("USD", "RUB", "2026-04-15", 92_000_000_000, 1),
         ("USD", "RUB", "2026-04-20", 93_000_000_000, 1),
         ("USD", "RUB", "2026-05-10", 100_000_000_000, 1),
+        ("USD", "EUR", "2026-03-01", 920_000_000, 1),
         ("EUR", "RUB", "2026-03-01", 98_000_000_000, 1),
         ("EUR", "RUB", "2026-03-31", 102_000_000_000, 1),
         ("JPY", "RUB", "2026-03-01", 60_000_000_000, 100),
@@ -84,7 +87,8 @@ pub fn seed_fx_reference_sql(postgres: bool) -> Result<String, String> {
     Ok(sql)
 }
 
-pub(super) fn fx_policy_call(idem: &str, tax_sys: &str, allow_usn_exp: bool) -> Call {
+/// Builds a `ledger.fx.policy.configure` call pinning OSNO or USN policy and statutory transit `57.01`.
+pub fn fx_policy_call(idem: &str, tax_sys: &str, allow_usn_exp: bool) -> Call {
     Call::new(
         "ledger.fx.policy.configure",
         idem,
@@ -100,7 +104,7 @@ pub(super) fn fx_policy_call(idem: &str, tax_sys: &str, allow_usn_exp: bool) -> 
                     "fxGainAccountCode": "91.01",
                     "fxLossAccountCode": "91.02",
                     "ociEquityAccountCode": "83.01",
-                    "fxTransitAccountCode": "52.тр",
+                    "fxTransitAccountCode": "57.01",
                     "mgmtFxGainAccountCode": "M.REV",
                     "mgmtFxLossAccountCode": "M.FIN_EXP",
                     "mgmtFxTransitAccountCode": "M.CASH",
@@ -181,8 +185,9 @@ pub(super) fn fx_inv(
     )
 }
 
+/// Builds a `settlement.payment.post` command for FX or UE settlement tests.
 #[expect(clippy::too_many_arguments, reason = "shared FX payment test builder")]
-pub(super) fn fx_pay(
+pub fn fx_pay(
     idem: &str,
     side: &str,
     party: &str,

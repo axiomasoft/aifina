@@ -1,6 +1,6 @@
 //! Contractual UE rate calculation (`CBR_SPOT`, `CBR_PLUS_PCT`, `CORRIDOR`, `FIXED_RATE`).
 
-use aifina_core::{BusinessDate, Money, ProblemDetails, RoundingMode, div_rounded};
+use aifina_core::{BusinessDate, Money, PrefixedUlid, ProblemDetails, RoundingMode, div_rounded};
 
 use super::{
     ContractFxRule, ExchangeQuote, FxClauseMode, FxRateResolver, MAX_GL_MINOR, RATE_NANO_SCALE,
@@ -132,5 +132,45 @@ impl ContractUeCalculator {
         }
         Money::new(ue, quote.currency_from)
             .map_err(|e| fx_error("aifina.ledger.fx_overflow", e.to_string(), 422))
+    }
+
+    /// Computes which active `existing` rules overlap `incoming` and returns
+    /// `(ids_to_supersede, surviving_split_slices)` preserving non-overlapping earlier/later intervals.
+    #[must_use]
+    pub fn split_overlapping_rules(
+        existing: &[ContractFxRule],
+        incoming: &ContractFxRule,
+    ) -> (Vec<PrefixedUlid>, Vec<ContractFxRule>) {
+        let mut superseded_ids = Vec::new();
+        let mut slices = Vec::new();
+        for rule in existing {
+            let overlaps = rule.valid_to.is_none_or(|et| incoming.valid_from < et)
+                && incoming.valid_to.is_none_or(|nt| rule.valid_from < nt);
+            if !overlaps {
+                continue;
+            }
+            if let Some(id) = &rule.id {
+                superseded_ids.push(id.clone());
+            }
+            if rule.valid_from < incoming.valid_from {
+                slices.push(ContractFxRule {
+                    id: None,
+                    valid_from: rule.valid_from,
+                    valid_to: Some(incoming.valid_from),
+                    ..rule.clone()
+                });
+            }
+            if let Some(nt) = incoming.valid_to
+                && rule.valid_to.is_none_or(|et| nt < et)
+            {
+                slices.push(ContractFxRule {
+                    id: None,
+                    valid_from: nt,
+                    valid_to: rule.valid_to,
+                    ..rule.clone()
+                });
+            }
+        }
+        (superseded_ids, slices)
     }
 }

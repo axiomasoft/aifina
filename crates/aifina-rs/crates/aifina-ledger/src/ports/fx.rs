@@ -247,6 +247,49 @@ pub struct FxConversionReceipt {
     pub kudir_expense: Money,
     /// True if single-source KUDIR outbox event emitted.
     pub kudir_event_emitted: bool,
+    /// Optional spot revaluation fact ID committed for the affected FX cash account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spot_revaluation_id: Option<PrefixedUlid>,
+    /// Optional spot revaluation journal entry ID committed for the affected FX cash account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spot_reval_entry_id: Option<JournalEntryId>,
+}
+
+/// Aggregated spot-account carrying balance and stored functional-currency check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpotAccountBalance {
+    /// Net signed foreign amount in minor units.
+    pub foreign_minor: i64,
+    /// Net signed BU functional base in minor units.
+    pub bu_base_minor: i64,
+    /// Net signed NU functional base in minor units.
+    pub nu_base_minor: i64,
+    /// Stored functional currency of sealed lines (`None` when account has 0 lines).
+    pub functional_currency: Option<CurrencyCode>,
+    /// Count of distinct functional currencies observed on sealed lines.
+    pub distinct_func_currencies: i64,
+}
+
+impl SpotAccountBalance {
+    /// Rejects revaluation when stored lines carry a different or mixed functional currency.
+    pub fn validate_functional_currency(
+        &self,
+        target: CurrencyCode,
+        account_code: &str,
+    ) -> Result<(), ProblemDetails> {
+        if self.distinct_func_currencies > 1
+            || self.functional_currency.is_some_and(|fc| fc != target)
+        {
+            return Err(crate::domain::fx::fx_error(
+                "aifina.ledger.functional_currency_mismatch",
+                format!(
+                    "spot account `{account_code}` carried in different functional currency than `{target}`"
+                ),
+                422,
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Single-source KUDIR event written to `sync_outbox` (`item_type = 'tax.kudir.fx_spread'`).
@@ -341,14 +384,14 @@ pub trait FxValuationRepository: SettlementRepository {
         account_code: &str,
         currency: CurrencyCode,
     ) -> Result<(), ProblemDetails>;
-    /// Loads `(signed_foreign, signed_bu_base, signed_nu_base)` for a spot account.
+    /// Loads carrying balance and stored functional currency for a spot account.
     async fn load_spot_account_balance(
         &mut self,
         book_code: BookScope,
         account_code: &str,
         currency: CurrencyCode,
         eval_date: BusinessDate,
-    ) -> Result<(i64, i64, i64), ProblemDetails>;
+    ) -> Result<SpotAccountBalance, ProblemDetails>;
     /// Loads active unreversed Stage 2 facts for `(book, eval_date, optional close_run_id)`.
     async fn load_active_stage2_revaluations(
         &mut self,

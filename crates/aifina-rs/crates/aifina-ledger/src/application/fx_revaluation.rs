@@ -2,9 +2,10 @@
 
 use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails};
 
-use crate::application::fx_posting::{EntryCtx, FactCtx, money, push_unique};
+use crate::application::fx_conversion::SpotRevalInput;
+use crate::application::fx_posting::{EntryCtx, FactCtx, push_unique};
 use crate::application::settlement_gl::resolve_code;
-use crate::domain::coa::{AccountKind, AccountVersion, BookScope, FxRevalMode};
+use crate::domain::coa::{AccountVersion, BookScope, FxRevalMode};
 use crate::domain::dimensions::HotDimensionSlots;
 use crate::domain::fx::{
     ContractFxRule, ContractUeCalculator, ExchangeQuote, FxClauseMode, FxRevalTrigger,
@@ -118,6 +119,83 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
             .or_else(|| cmd.source_id.clone())
             .unwrap_or_else(|| format!("fx:{}:{}", cmd.book_code.as_str(), cmd.eval_date));
 
+        let mut spot_avs = Vec::with_capacity(cmd.spot_targets.len());
+        for t in &cmd.spot_targets {
+            let av = resolve_code(
+                self.repo,
+                cmd.book_code,
+                &t.account_code,
+                cmd.eval_date,
+                now_ms,
+            )
+            .await?;
+            if av.fx_reval_mode == FxRevalMode::NonMonetaryHistorical {
+                return Err(fx_error(
+                    "aifina.ledger.non_monetary_reval_forbidden",
+                    "ERR_NON_MONETARY_REVAL_FORBIDDEN",
+                    422,
+                ));
+            }
+            self.repo
+                .lock_spot_account(cmd.book_code, &av.code, t.currency)
+                .await?;
+            self.repo
+                .load_spot_account_balance(cmd.book_code, &av.code, t.currency, cmd.eval_date)
+                .await?
+                .validate_functional_currency(cmd.functional_currency, &av.code)?;
+            spot_avs.push(av);
+        }
+
+        let mut locked_items = Vec::new();
+        if cmd.include_open_items {
+            let pre = self
+                .repo
+                .load_open_items_for_reval(cmd.book_code, cmd.eval_date)
+                .await?;
+            let keys: Vec<_> = pre
+                .iter()
+                .map(|b| ContractLockKey {
+                    org_id: b.item.org_id.clone(),
+                    party_id: b.item.party_id.clone(),
+                    contract_id: b.item.contract_id.clone(),
+                })
+                .collect();
+            if !keys.is_empty() {
+                self.repo
+                    .lock_contracts(&ContractAdvisoryLock::ordered_keys(&keys))
+                    .await?;
+            }
+            locked_items = self
+                .repo
+                .load_open_items_for_reval(cmd.book_code, cmd.eval_date)
+                .await?;
+            for b in &locked_items {
+                if b.item.item_kind.is_advance()
+                    || matches!(
+                        b.account_version.fx_reval_mode,
+                        FxRevalMode::None | FxRevalMode::NonMonetaryHistorical
+                    )
+                {
+                    continue;
+                }
+                if b.item.open_bu_base.currency != cmd.functional_currency
+                    || b.item.open_nu_base.currency != cmd.functional_currency
+                {
+                    return Err(fx_error(
+                        "aifina.ledger.functional_currency_mismatch",
+                        format!(
+                            "open item `{}` carried in `{}`/`{}`, cannot revalue into `{}`",
+                            b.item.id,
+                            b.item.open_bu_base.currency,
+                            b.item.open_nu_base.currency,
+                            cmd.functional_currency
+                        ),
+                        422,
+                    ));
+                }
+            }
+        }
+
         let mut reversed_count = 0usize;
         if cmd.trigger == FxRevalTrigger::MonthEndStage2 {
             let prior = self
@@ -150,53 +228,7 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
         }
 
         let (mut reval_ids, mut entry_ids) = (Vec::new(), Vec::new());
-        for t in &cmd.spot_targets {
-            let av = resolve_code(
-                self.repo,
-                cmd.book_code,
-                &t.account_code,
-                cmd.eval_date,
-                now_ms,
-            )
-            .await?;
-            if av.fx_reval_mode == FxRevalMode::NonMonetaryHistorical {
-                return Err(fx_error(
-                    "aifina.ledger.non_monetary_reval_forbidden",
-                    "ERR_NON_MONETARY_REVAL_FORBIDDEN",
-                    422,
-                ));
-            }
-            self.repo
-                .lock_spot_account(cmd.book_code, &av.code, t.currency)
-                .await?;
-            let (fm, pbu, pnu) = self
-                .repo
-                .load_spot_account_balance(cmd.book_code, &av.code, t.currency, cmd.eval_date)
-                .await?;
-            let quote = self
-                .repo
-                .load_exchange_quote(t.currency, cmd.functional_currency, cmd.eval_date)
-                .await?;
-            if fm == 0 && pbu == 0 && pnu == 0 {
-                continue;
-            }
-            let f_m = money(fm.abs(), t.currency)?;
-            let plan = MultimodeFxValuation::evaluate_period_end(
-                cmd.book_code,
-                av.fx_reval_mode,
-                f_m,
-                pbu.abs(),
-                pnu.abs(),
-                &quote,
-                cmd.eval_date,
-                &cfg.policy,
-                None,
-                true,
-                cmd.rounding,
-            )?;
-            if plan.delta_bu_minor == 0 && plan.delta_nu_realized_minor == 0 {
-                continue;
-            }
+        for (t, av) in cmd.spot_targets.iter().zip(&spot_avs) {
             let slots = HotDimensionSlots {
                 party_id: t.party_id.clone(),
                 contract_id: t.contract_id.clone(),
@@ -204,63 +236,38 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
                 article_id: Some(t.article_id.clone()),
                 open_item_id: None,
             };
-            let (fid, bu, nu) = self
-                .commit_plan(
-                    &EntryCtx {
-                        book: cmd.book_code,
-                        pos_av: &av,
-                        nature: acct_nature(av.account_kind, fm),
-                        f_ccy: t.currency,
-                        func_ccy: cmd.functional_currency,
-                        eval_date: cmd.eval_date,
-                        slots: &slots,
-                        policy: &cfg.policy,
-                        now_ms,
-                    },
-                    &FactCtx {
-                        book: cmd.book_code,
-                        trigger: cmd.trigger,
-                        eval_date: cmd.eval_date,
-                        close_run_id: cmd.close_run_id.clone(),
-                        source_id: src.clone(),
-                        av_id: av.id.clone(),
-                        open_item_id: None,
-                        rule_id: None,
-                        quote: &quote,
-                        foreign: f_m,
-                        policy: &cfg.policy,
-                        now_ms,
-                    },
-                    &plan,
-                )
-                .await?;
-            reval_ids.push(fid);
-            push_unique(&mut entry_ids, bu, nu);
+            if let Some((fid, bu, nu)) = self
+                .revalue_spot_account(SpotRevalInput {
+                    book: cmd.book_code,
+                    trigger: cmd.trigger,
+                    eval_date: cmd.eval_date,
+                    close_run_id: cmd.close_run_id.clone(),
+                    source_id: src.clone(),
+                    av,
+                    f_ccy: t.currency,
+                    func_ccy: cmd.functional_currency,
+                    slots,
+                    policy: &cfg.policy,
+                    forced: true,
+                    rounding: cmd.rounding,
+                    now_ms,
+                })
+                .await?
+            {
+                reval_ids.push(fid);
+                push_unique(&mut entry_ids, bu, nu);
+            }
         }
 
         if cmd.include_open_items {
-            let pre = self
-                .repo
-                .load_open_items_for_reval(cmd.book_code, cmd.eval_date)
-                .await?;
-            let keys: Vec<_> = pre
-                .iter()
-                .map(|b| ContractLockKey {
-                    org_id: b.item.org_id.clone(),
-                    party_id: b.item.party_id.clone(),
-                    contract_id: b.item.contract_id.clone(),
-                })
-                .collect();
-            if !keys.is_empty() {
+            let items = if reversed_count > 0 {
                 self.repo
-                    .lock_contracts(&ContractAdvisoryLock::ordered_keys(&keys))
-                    .await?;
-            }
-            for b in self
-                .repo
-                .load_open_items_for_reval(cmd.book_code, cmd.eval_date)
-                .await?
-            {
+                    .load_open_items_for_reval(cmd.book_code, cmd.eval_date)
+                    .await?
+            } else {
+                locked_items
+            };
+            for b in items {
                 if b.item.currency == cmd.functional_currency
                     || b.item.item_kind.is_advance()
                     || matches!(
@@ -280,8 +287,8 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
                 {
                     continue;
                 }
-                let quote = self
-                    .resolve_quote_for_rule(
+                let base_quote = self
+                    .load_base_quote_for_rule(
                         b.item.currency,
                         cmd.functional_currency,
                         cmd.eval_date,
@@ -294,7 +301,7 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
                     b.item.open_amount,
                     b.item.open_bu_base.minor,
                     b.item.open_nu_base.minor,
-                    &quote,
+                    &base_quote,
                     cmd.eval_date,
                     &cfg.policy,
                     Some(&rule),
@@ -333,7 +340,7 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
                             av_id: b.account_version.id.clone(),
                             open_item_id: Some(b.item.id),
                             rule_id: rule.id,
-                            quote: &quote,
+                            quote: &base_quote,
                             foreign: b.item.open_amount,
                             policy: &cfg.policy,
                             now_ms,
@@ -364,7 +371,8 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
         })
     }
 
-    pub(crate) async fn resolve_quote_for_rule(
+    /// Loads the unadjusted base quote (shifted date or fixed rate) before clause modifiers.
+    pub(crate) async fn load_base_quote_for_rule(
         &mut self,
         from: CurrencyCode,
         to: CurrencyCode,
@@ -386,7 +394,20 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
             });
         }
         let lookup = ContractUeCalculator::quote_lookup_date(eval_date, rule.rate_date_shift_days)?;
-        let base = self.repo.load_exchange_quote(from, to, lookup).await?;
+        self.repo.load_exchange_quote(from, to, lookup).await
+    }
+
+    /// Resolves effective quote applying any contractual FX clause exactly once.
+    pub(crate) async fn resolve_quote_for_rule(
+        &mut self,
+        from: CurrencyCode,
+        to: CurrencyCode,
+        eval_date: BusinessDate,
+        rule: &ContractFxRule,
+    ) -> Result<ExchangeQuote, ProblemDetails> {
+        let base = self
+            .load_base_quote_for_rule(from, to, eval_date, rule)
+            .await?;
         MultimodeFxValuation::effective_quote(&base, Some(rule))
     }
 }
@@ -401,15 +422,6 @@ pub(crate) fn item_nature(k: OpenItemKind) -> PositionNature {
         | OpenItemKind::ArAdvance
         | OpenItemKind::ArCreditMemo
         | OpenItemKind::ArOverpayment => PositionNature::Liability,
-    }
-}
-
-fn acct_nature(k: AccountKind, signed: i64) -> PositionNature {
-    match k {
-        AccountKind::Active => PositionNature::Asset,
-        AccountKind::Passive => PositionNature::Liability,
-        _ if signed >= 0 => PositionNature::Asset,
-        _ => PositionNature::Liability,
     }
 }
 

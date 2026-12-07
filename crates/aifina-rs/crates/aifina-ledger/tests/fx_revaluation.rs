@@ -168,50 +168,30 @@ fn fx_363fz_vector_ap_reverse_cutoff_and_mgmt() -> Res {
         (46_000_000, 45_000_000)
     );
 
-    let last = MultimodeFxValuation::evaluate_period_end(
-        BookScope::Rsbu,
-        FxRevalMode::MonetaryDeferredTax,
-        Money::new(100_000, usd)?,
-        9_000_000,
-        9_000_000,
-        &q95,
-        dt("2029-12-31")?,
-        &pol,
-        None,
-        false,
-        RoundingMode::HalfUp,
-    )?;
-    let next = MultimodeFxValuation::evaluate_period_end(
-        BookScope::Rsbu,
-        FxRevalMode::MonetaryDeferredTax,
-        Money::new(100_000, usd)?,
-        9_000_000,
-        9_000_000,
-        &q95,
-        dt("2030-01-01")?,
-        &pol,
-        None,
-        false,
-        RoundingMode::HalfUp,
-    )?;
+    let eval_1k = |book, d: &str, pnu| -> Result<_, Box<dyn std::error::Error>> {
+        Ok(MultimodeFxValuation::evaluate_period_end(
+            book,
+            FxRevalMode::MonetaryDeferredTax,
+            Money::new(100_000, usd)?,
+            9_000_000,
+            pnu,
+            &q95,
+            dt(d)?,
+            &pol,
+            None,
+            false,
+            RoundingMode::HalfUp,
+        )?)
+    };
+    let (last, next) = (
+        eval_1k(BookScope::Rsbu, "2029-12-31", 9_000_000)?,
+        eval_1k(BookScope::Rsbu, "2030-01-01", 9_000_000)?,
+    );
     assert_eq!(
         (last.delta_nu_realized_minor, next.delta_nu_realized_minor),
         (0, 500_000)
     );
-
-    let mgmt = MultimodeFxValuation::evaluate_period_end(
-        BookScope::Mgmt,
-        FxRevalMode::MonetaryDeferredTax,
-        Money::new(100_000, usd)?,
-        9_000_000,
-        0,
-        &q95,
-        dt("2026-03-31")?,
-        &pol,
-        None,
-        false,
-        RoundingMode::HalfUp,
-    )?;
+    let mgmt = eval_1k(BookScope::Mgmt, "2026-03-31", 0)?;
     assert_eq!(
         (mgmt.delta_bu_minor, mgmt.delta_nu_realized_minor),
         (500_000, 0)
@@ -396,5 +376,66 @@ fn modes_ue_clauses_oci_non_monetary_and_usn_spreads() -> Res {
             (sp, ki, ke, cat)
         );
     }
+
+    // Verify UE CBR_PLUS_PCT applies spread once, interval splitting preserves earlier ranges,
+    // and settlement valuation rejects functional-currency mismatches.
+    let apr = ContractFxRule {
+        id: Some(PrefixedUlid::generate("fxr")?),
+        ..mk_rule(FxClauseMode::CbrPlusPct, 0, 200, None, None, None)?
+    };
+    let may = ContractFxRule {
+        valid_from: dt("2026-05-01")?,
+        ..mk_rule(FxClauseMode::CbrPlusPct, 0, 500, None, None, None)?
+    };
+    let (sup, slices) =
+        ContractUeCalculator::split_overlapping_rules(std::slice::from_ref(&apr), &may);
+    assert_eq!((sup.len(), slices.len()), (1, 1));
+    assert_eq!(
+        (
+            slices[0].valid_from,
+            slices[0].valid_to,
+            slices[0].spread_bps
+        ),
+        (dt("2026-01-01")?, Some(dt("2026-05-01")?), 200)
+    );
+    let ue_me = MultimodeFxValuation::evaluate_period_end(
+        BookScope::Rsbu,
+        FxRevalMode::ContractDriven,
+        Money::new(100_000, usd)?,
+        9_000_000,
+        9_000_000,
+        &q90,
+        dt("2026-03-31")?,
+        &pol_osno,
+        Some(&apr),
+        false,
+        RoundingMode::HalfUp,
+    )?;
+    assert_eq!(
+        (
+            ue_me.effective_rate_nano,
+            ue_me.new_bu_base_minor,
+            ue_me.delta_bu_minor
+        ),
+        (91_800_000_000, 9_180_000, 180_000)
+    );
+    let q_eur = quote("USD", "EUR", "2026-03-31", 920_000_000, 1, 2, 2)?;
+    assert!(
+        MultimodeFxValuation::evaluate_settlement(
+            BookScope::Rsbu,
+            FxRevalMode::MonetaryDeferredTax,
+            Money::new(100_000, usd)?,
+            Money::new(50_000, usd)?,
+            Money::new(9_000_000, rub)?,
+            Money::new(9_000_000, rub)?,
+            &q_eur,
+            dt("2026-03-31")?,
+            &pol_osno,
+            None,
+            None,
+            RoundingMode::HalfUp,
+        )
+        .is_err()
+    );
     Ok(())
 }

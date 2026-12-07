@@ -8,7 +8,8 @@ use crate::application::posting_pipeline::PostingPipeline;
 use crate::application::settlement_allocation_engine::SettlementAllocationEngine;
 use crate::application::settlement_commands::{PostSettlementPaymentCommand, SettlementReceipt};
 use crate::application::settlement_gl::{
-    GlContext, build_advance_vat_group, build_payment_group, rsbu_entry_id, zero_money,
+    GlContext, PaymentGlAmounts, build_advance_vat_group, build_payment_group, rsbu_entry_id,
+    zero_money,
 };
 use crate::application::settlement_payment_clearing::{build_payment_open_item, split_measure};
 use crate::domain::coa::BookScope;
@@ -24,6 +25,7 @@ use crate::ports::settlement::{
 pub(crate) struct PaymentFxOverride {
     pub(crate) accounts: crate::domain::settlement::SettlementAccountMap,
     pub(crate) batch_id: PrefixedUlid,
+    pub(crate) obligation_amount: Money,
     pub(crate) fx_realized_entry_id: Option<JournalEntryId>,
     pub(crate) fx_reval_entry_ids: Vec<JournalEntryId>,
     pub(crate) settled_slices: BTreeMap<PrefixedUlid, (Money, Money)>,
@@ -86,11 +88,13 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                 OpenItemKind::ApAdvance,
             ),
         };
+        let cash_amount = cmd.amount;
+        let match_amount = fx_ov.as_ref().map_or(cmd.amount, |o| o.obligation_amount);
         let filter = SettlementScopeFilter {
             book_code: BookScope::Rsbu,
             party_id: cmd.party_id.clone(),
             contract_id: cmd.contract_id.clone(),
-            currency: Some(cmd.amount.currency),
+            currency: Some(match_amount.currency),
             agency_principal_party_id: cmd.agency_principal_party_id.clone(),
         };
         let scope = SettlementScopeKey {
@@ -99,7 +103,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             side: cmd.side,
             party_id: cmd.party_id.clone(),
             contract_id: cmd.contract_id.clone(),
-            currency: cmd.amount.currency,
+            currency: match_amount.currency,
             agency_principal_party_id: cmd.agency_principal_party_id.clone(),
         };
         let did_rewind = if cmd.target_invoice_id.is_none() {
@@ -117,7 +121,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             cmd.target_invoice_id.as_ref(),
         )?;
 
-        let mut remaining = cmd.amount.minor;
+        let mut remaining = match_amount.minor;
         let mut direct_matches: Vec<(&OpenItem, Money)> = Vec::new();
         let mut later_obligations: Vec<&OpenItem> = Vec::new();
         let mut direct_minor: i64 = 0;
@@ -125,7 +129,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             if obl.economic_date <= cmd.economic_date {
                 if remaining > 0 {
                     let take = remaining.min(obl.open_amount.minor);
-                    let take_m = Money::new(take, cmd.amount.currency).map_err(|e| {
+                    let take_m = Money::new(take, match_amount.currency).map_err(|e| {
                         invalid_settlement("aifina.ledger.amount_overflow", e.to_string())
                     })?;
                     direct_matches.push((obl, take_m));
@@ -143,20 +147,20 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             ));
         }
 
-        let direct_amount = Money::new(direct_minor, cmd.amount.currency)
+        let direct_amount = Money::new(direct_minor, match_amount.currency)
             .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
-        let advance_amount = Money::new(remaining, cmd.amount.currency)
+        let advance_amount = Money::new(remaining, match_amount.currency)
             .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
         let (direct_base, advance_base) = split_measure(
             direct_amount,
-            cmd.amount,
+            match_amount,
             cmd.bu_base,
             cmd.functional_currency,
             cmd.rounding,
         )?;
         let (direct_nu, advance_nu) = split_measure(
             direct_amount,
-            cmd.amount,
+            match_amount,
             cmd.nu_base,
             cmd.functional_currency,
             cmd.rounding,
@@ -193,17 +197,20 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             &gl_ctx,
             cmd.side,
             &accounts,
-            direct_amount,
-            direct_base,
-            advance_amount,
-            advance_base,
+            PaymentGlAmounts {
+                cash_amount,
+                direct_amount,
+                direct_base,
+                advance_amount,
+                advance_base,
+            },
         )
         .await?;
         let sealed_pay =
             PostingPipeline::commit_posting_group(self.repo, pay_group, now_ms).await?;
         let pay_entry_id = rsbu_entry_id(&sealed_pay)?;
 
-        let zero_vat = zero_money(cmd.amount.currency)?;
+        let zero_vat = zero_money(match_amount.currency)?;
         let mut batch_ids = Vec::new();
         let mut cleared_vat_ids = Vec::new();
         let mut selected_policy = None;

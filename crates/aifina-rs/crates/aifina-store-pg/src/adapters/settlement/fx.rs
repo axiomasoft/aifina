@@ -6,13 +6,14 @@ use aifina_core::{
 use aifina_ledger::adapters::settlement_queries::FxRevaluationQueryFilter;
 use aifina_ledger::domain::coa::BookScope;
 use aifina_ledger::domain::fx::{
-    ContractFxRule, ExchangeQuote, FxClauseMode, date_to_epoch_ms, epoch_ms_to_date, fx_error,
-    gen_fx_id,
+    ContractFxRule, ContractUeCalculator, ExchangeQuote, date_to_epoch_ms, epoch_ms_to_date,
+    fx_error, gen_fx_id,
 };
 use aifina_ledger::domain::settlement::OpenItem;
 use aifina_ledger::ports::coa::CoaRepository;
 use aifina_ledger::ports::fx::{
     FxOpenItemBasis, FxRevaluationRecord, FxValuationRepository, KudirSpreadEvent, PinnedFxConfig,
+    SpotAccountBalance,
 };
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
@@ -121,7 +122,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
         &mut self,
         contract_id: &PrefixedUlid,
         as_of: BusinessDate,
-        now_ms: i64,
+        _now_ms: i64,
     ) -> Result<(CurrencyCode, ContractFxRule), ProblemDetails> {
         let org = self.ctx.org_id.as_str();
         let (ccy_s, rule_json): (String, String) = sqlx::query_as(
@@ -132,18 +133,17 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
                  'fixedRateNano',r.fixed_rate_nano,'validFrom',r.valid_from,'validTo',r.valid_to)::text \
                FROM public.fin_contract_fx_rule r \
                WHERE r.org_id=c.org_id AND r.contract_id=c.id AND r.superseded_by_id IS NULL \
-                 AND r.valid_from<=$3 AND (r.valid_to IS NULL OR r.valid_to>$3) AND r.recorded_at<=$4 \
+                 AND r.valid_from<=$3 AND (r.valid_to IS NULL OR r.valid_to>$3) \
                ORDER BY r.valid_from DESC,r.recorded_at DESC LIMIT 1\
              ), jsonb_build_object('contractId',c.id,'clauseMode',COALESCE(c.fx_clause_mode,'NONE'),\
                'spreadBps',COALESCE(c.fx_spread_bps,0),'corridorMinNano',c.fx_corridor_min_nano,\
                'corridorMaxNano',c.fx_corridor_max_nano,'fixedRateNano',c.fx_fixed_rate_nano,'validFrom',$3)::text) \
              FROM public.cat_contract c WHERE c.org_id=$1 AND c.id=$2",
         )
-        .bind(org).bind(contract_id.as_str()).bind(as_of.to_string()).bind(now_ms)
+        .bind(org).bind(contract_id.as_str()).bind(as_of.to_string())
         .fetch_optional(&mut *self.conn).await.map_err(db_err)?
         .ok_or_else(|| fx_error("aifina.ledger.foreign_scope_ref", "contract not found", 422))?;
         let rule: ContractFxRule = serde_json::from_str(&rule_json).map_err(db_err)?;
-        let _ = FxClauseMode::None;
         Ok((CurrencyCode::parse(&ccy_s).map_err(db_err)?, rule))
     }
 
@@ -156,25 +156,36 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
             self.ctx.org_id.as_str(),
             rule.id.clone().unwrap_or(gen_fx_id("fxr")?),
         );
-        let prev: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM public.fin_contract_fx_rule WHERE org_id=$1 AND contract_id=$2 AND superseded_by_id IS NULL",
+        let raw_active: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT jsonb_build_object('id',id,'contractId',contract_id,'clauseMode',fx_clause_mode,\
+               'rateDateShiftDays',rate_date_shift_days,'spreadBps',spread_bps,\
+               'corridorMinNano',corridor_min_nano,'corridorMaxNano',corridor_max_nano,\
+               'fixedRateNano',fixed_rate_nano,'validFrom',valid_from,'validTo',valid_to)::text, recorded_at \
+             FROM public.fin_contract_fx_rule WHERE org_id=$1 AND contract_id=$2 AND superseded_by_id IS NULL",
         )
         .bind(org).bind(rule.contract_id.as_str()).fetch_all(&mut *self.conn).await.map_err(db_err)?;
-        for pid in prev {
+        let active: Vec<(ContractFxRule, i64)> = raw_active
+            .into_iter()
+            .map(|(j, rec)| Ok((serde_json::from_str(&j).map_err(db_err)?, rec)))
+            .collect::<Result<_, ProblemDetails>>()?;
+        let existing: Vec<ContractFxRule> = active.iter().map(|(r, _)| r.clone()).collect();
+        let (superseded_ids, split_slices) =
+            ContractUeCalculator::split_overlapping_rules(&existing, rule);
+        let eff_now_ms = active
+            .iter()
+            .filter(|(r, _)| r.id.as_ref().is_some_and(|id| superseded_ids.contains(id)))
+            .map(|(_, rec)| rec.saturating_add(1))
+            .fold(now_ms, i64::max);
+        for pid in &superseded_ids {
             sqlx::query("UPDATE public.fin_contract_fx_rule SET superseded_by_id=$3,superseded_at=$4 WHERE org_id=$1 AND id=$2")
-                .bind(org).bind(&pid).bind(new_id.as_str()).bind(now_ms)
+                .bind(org).bind(pid.as_str()).bind(new_id.as_str()).bind(eff_now_ms)
                 .execute(&mut *self.conn).await.map_err(db_err)?;
         }
-        let jcs = canonicalize_jcs_string(rule).map_err(db_err)?;
-        sqlx::query(
-            "WITH d AS (SELECT $3::text::jsonb AS j) \
-             INSERT INTO public.fin_contract_fx_rule (id,org_id,contract_id,fx_clause_mode,rate_date_shift_days,spread_bps,corridor_min_nano,corridor_max_nano,fixed_rate_nano,valid_from,valid_to,recorded_at,created_at_ms) \
-             SELECT $1,$2,j->>'contractId',j->>'clauseMode',CAST(j->>'rateDateShiftDays' AS BIGINT),CAST(j->>'spreadBps' AS BIGINT),\
-               CAST(j->>'corridorMinNano' AS BIGINT),CAST(j->>'corridorMaxNano' AS BIGINT),CAST(j->>'fixedRateNano' AS BIGINT),\
-               j->>'validFrom',j->>'validTo',$4,$4 FROM d",
-        )
-        .bind(new_id.as_str()).bind(org).bind(&jcs).bind(now_ms)
-        .execute(&mut *self.conn).await.map_err(db_err)?;
+        insert_pg_contract_rule(self.conn, org, &new_id, rule, eff_now_ms).await?;
+        for slice in &split_slices {
+            let sid = gen_fx_id("fxr")?;
+            insert_pg_contract_rule(self.conn, org, &sid, slice, eff_now_ms).await?;
+        }
         Ok(new_id)
     }
 
@@ -213,16 +224,28 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
         code: &str,
         ccy: CurrencyCode,
         eval_date: BusinessDate,
-    ) -> Result<(i64, i64, i64), ProblemDetails> {
-        sqlx::query_as(include_str!("../../../sql/fx_revaluation/spot_balance.sql"))
-            .bind(self.ctx.org_id.as_str())
-            .bind(book.as_str())
-            .bind(code)
-            .bind(ccy.as_str())
-            .bind(eval_date.to_string())
-            .fetch_one(&mut *self.conn)
-            .await
-            .map_err(db_err)
+    ) -> Result<SpotAccountBalance, ProblemDetails> {
+        let (f_m, bu_m, nu_m, fc_opt, distinct_fc): (i64, i64, i64, Option<String>, i64) =
+            sqlx::query_as(include_str!("../../../sql/fx_revaluation/spot_balance.sql"))
+                .bind(self.ctx.org_id.as_str())
+                .bind(book.as_str())
+                .bind(code)
+                .bind(ccy.as_str())
+                .bind(eval_date.to_string())
+                .fetch_one(&mut *self.conn)
+                .await
+                .map_err(db_err)?;
+        Ok(SpotAccountBalance {
+            foreign_minor: f_m,
+            bu_base_minor: bu_m,
+            nu_base_minor: nu_m,
+            functional_currency: fc_opt
+                .as_deref()
+                .map(CurrencyCode::parse)
+                .transpose()
+                .map_err(db_err)?,
+            distinct_func_currencies: distinct_fc,
+        })
     }
 
     async fn load_active_stage2_revaluations(
@@ -298,6 +321,26 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
         .execute(&mut *self.conn).await.map_err(db_err)?;
         Ok(())
     }
+}
+
+async fn insert_pg_contract_rule(
+    conn: &mut PgConnection,
+    org: &str,
+    id: &PrefixedUlid,
+    rule: &ContractFxRule,
+    recorded_at: i64,
+) -> Result<(), ProblemDetails> {
+    let jcs = canonicalize_jcs_string(rule).map_err(db_err)?;
+    sqlx::query(
+        "WITH d AS (SELECT $3::text::jsonb AS j) \
+         INSERT INTO public.fin_contract_fx_rule (id,org_id,contract_id,fx_clause_mode,rate_date_shift_days,spread_bps,corridor_min_nano,corridor_max_nano,fixed_rate_nano,valid_from,valid_to,recorded_at,created_at_ms) \
+         SELECT $1,$2,j->>'contractId',j->>'clauseMode',CAST(j->>'rateDateShiftDays' AS BIGINT),CAST(j->>'spreadBps' AS BIGINT),\
+           CAST(j->>'corridorMinNano' AS BIGINT),CAST(j->>'corridorMaxNano' AS BIGINT),CAST(j->>'fixedRateNano' AS BIGINT),\
+           j->>'validFrom',j->>'validTo',$4,$4 FROM d",
+    )
+    .bind(id.as_str()).bind(org).bind(&jcs).bind(recorded_at)
+    .execute(&mut *conn).await.map_err(db_err)?;
+    Ok(())
 }
 
 async fn load_basis(

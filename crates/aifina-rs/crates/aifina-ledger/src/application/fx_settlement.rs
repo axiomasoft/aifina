@@ -101,13 +101,20 @@ impl<R: FxValuationRepository, V: AdvanceVatCoordinatorPort> SettlementAllocatio
             cmd.target_invoice_id.as_ref(),
         )?;
         let (pay_in_obl, total_base) = if is_ue {
-            let single = (open_obls.len() == 1 && open_obls[0].economic_date <= cmd.economic_date)
-                .then(|| open_obls[0].open_amount);
+            let eligible_minor: i64 = open_obls
+                .iter()
+                .filter(|o| o.economic_date <= cmd.economic_date)
+                .map(|o| o.open_amount.minor)
+                .sum();
+            let open_hint = (eligible_minor > 0)
+                .then(|| Money::new(eligible_minor, obl_ccy))
+                .transpose()
+                .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
             (
                 ContractUeCalculator::convert_payment_to_ue(
                     cmd.amount,
                     &quote,
-                    single,
+                    open_hint,
                     cmd.is_final_payment,
                     cmd.rounding,
                 )?,
@@ -144,10 +151,29 @@ impl<R: FxValuationRepository, V: AdvanceVatCoordinatorPort> SettlementAllocatio
             cmd.functional_currency,
             cmd.rounding,
         )?;
-        let single_match = direct_matches.len() == 1;
+        let base_shares = if !direct_matches.is_empty() && direct_base.minor > 0 {
+            let weights: Vec<(&str, i128)> = direct_matches
+                .iter()
+                .map(|(obl, m)| (obl.id.as_str(), i128::from(m.minor)))
+                .collect();
+            Some(
+                crate::domain::settlement::TelescopicVatAllocator::allocate_batch_shares(
+                    direct_base,
+                    &weights,
+                )?,
+            )
+        } else {
+            None
+        };
+        let multi_match = direct_matches.len() > 1;
         for (obl, take_m) in direct_matches {
-            let pay_ov = (is_ue && single_match && take_m.minor == obl.open_amount.minor)
-                .then_some(direct_base);
+            let pay_ov = if is_ue || multi_match {
+                base_shares
+                    .as_ref()
+                    .and_then(|shares| shares.get(obl.id.as_str()).copied())
+            } else {
+                None
+            };
             let (plan, fx_eid) = FxRevaluationService::new(self.repo)
                 .revalue_for_settlement(
                     obl,
@@ -172,7 +198,6 @@ impl<R: FxValuationRepository, V: AdvanceVatCoordinatorPort> SettlementAllocatio
                 .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
             slices.insert(obl.id.clone(), (bu_s, nu_s));
         }
-        cmd.amount = pay_in_obl;
         cmd.bu_base = total_base;
         cmd.nu_base = total_base;
         cmd.fx_settlement_mode = if is_ue {
@@ -183,6 +208,7 @@ impl<R: FxValuationRepository, V: AdvanceVatCoordinatorPort> SettlementAllocatio
         let ov = PaymentFxOverride {
             accounts,
             batch_id,
+            obligation_amount: pay_in_obl,
             fx_realized_entry_id: primary_fx,
             fx_reval_entry_ids: fx_ids,
             settled_slices: slices,
@@ -211,8 +237,8 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
             .load_contract_fx_rule(&item.contract_id, eval_date, now_ms)
             .await?;
         let mode = effective_mode(&b.account_version, item, &rule);
-        let quote = self
-            .resolve_quote_for_rule(item.currency, func_ccy, eval_date, &rule)
+        let base_quote = self
+            .load_base_quote_for_rule(item.currency, func_ccy, eval_date, &rule)
             .await?;
         let plan = MultimodeFxValuation::evaluate_settlement(
             item.book_code,
@@ -221,7 +247,7 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
             pay_foreign,
             item.open_bu_base,
             item.open_nu_base,
-            &quote,
+            &base_quote,
             eval_date,
             &cfg.policy,
             Some(&rule),
@@ -261,7 +287,7 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
                         av_id: b.account_version.id.clone(),
                         open_item_id: Some(item.id.clone()),
                         rule_id: rule.id,
-                        quote: &quote,
+                        quote: &base_quote,
                         foreign: item.open_amount,
                         policy: &cfg.policy,
                         now_ms,

@@ -6,12 +6,14 @@ use aifina_core::{
 use aifina_ledger::adapters::settlement_queries::FxRevaluationQueryFilter;
 use aifina_ledger::domain::coa::BookScope;
 use aifina_ledger::domain::fx::{
-    ContractFxRule, ExchangeQuote, date_to_epoch_ms, epoch_ms_to_date, fx_error, gen_fx_id,
+    ContractFxRule, ContractUeCalculator, ExchangeQuote, date_to_epoch_ms, epoch_ms_to_date,
+    fx_error, gen_fx_id,
 };
 use aifina_ledger::domain::settlement::OpenItem;
 use aifina_ledger::ports::coa::CoaRepository;
 use aifina_ledger::ports::fx::{
     FxOpenItemBasis, FxRevaluationRecord, FxValuationRepository, KudirSpreadEvent, PinnedFxConfig,
+    SpotAccountBalance,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -127,7 +129,7 @@ impl FxValuationRepository for SqliteSettlementRepository<'_> {
         &mut self,
         contract_id: &PrefixedUlid,
         as_of: BusinessDate,
-        now_ms: i64,
+        _now_ms: i64,
     ) -> Result<(CurrencyCode, ContractFxRule), ProblemDetails> {
         let (ccy_s, rule_json): (String, String) = self
             .conn
@@ -139,13 +141,13 @@ impl FxValuationRepository for SqliteSettlementRepository<'_> {
                      'fixedRateNano',r.fixed_rate_nano,'validFrom',r.valid_from,'validTo',r.valid_to) \
                    FROM fin_contract_fx_rule r \
                    WHERE r.org_id=c.org_id AND r.contract_id=c.id AND r.superseded_by_id IS NULL \
-                     AND r.valid_from<=?3 AND (r.valid_to IS NULL OR r.valid_to>?3) AND r.recorded_at<=?4 \
+                     AND r.valid_from<=?3 AND (r.valid_to IS NULL OR r.valid_to>?3) \
                    ORDER BY r.valid_from DESC,r.recorded_at DESC LIMIT 1\
                  ), json_object('contractId',c.id,'clauseMode',COALESCE(c.fx_clause_mode,'NONE'),\
                    'spreadBps',COALESCE(c.fx_spread_bps,0),'corridorMinNano',c.fx_corridor_min_nano,\
                    'corridorMaxNano',c.fx_corridor_max_nano,'fixedRateNano',c.fx_fixed_rate_nano,'validFrom',?3)) \
                  FROM cat_contract c WHERE c.org_id=?1 AND c.id=?2",
-                params![self.ctx.org_id.as_str(), contract_id.as_str(), as_of.to_string(), now_ms],
+                params![self.ctx.org_id.as_str(), contract_id.as_str(), as_of.to_string()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
@@ -164,24 +166,41 @@ impl FxValuationRepository for SqliteSettlementRepository<'_> {
             self.ctx.org_id.as_str(),
             rule.id.clone().unwrap_or(gen_fx_id("fxr")?),
         );
-        let prev: Vec<String> = {
-            let mut st = self.conn.prepare("SELECT id FROM fin_contract_fx_rule WHERE org_id=?1 AND contract_id=?2 AND superseded_by_id IS NULL").map_err(db_err)?;
-            st.query_map(params![org, rule.contract_id.as_str()], |r| r.get(0))
-                .map_err(db_err)?
-                .collect::<Result<_, _>>()
-                .map_err(db_err)?
+        let raw_active: Vec<(String, i64)> = {
+            let mut st = self.conn.prepare(
+                "SELECT json_object('id',id,'contractId',contract_id,'clauseMode',fx_clause_mode,\
+                   'rateDateShiftDays',rate_date_shift_days,'spreadBps',spread_bps,\
+                   'corridorMinNano',corridor_min_nano,'corridorMaxNano',corridor_max_nano,\
+                   'fixedRateNano',fixed_rate_nano,'validFrom',valid_from,'validTo',valid_to), recorded_at \
+                 FROM fin_contract_fx_rule WHERE org_id=?1 AND contract_id=?2 AND superseded_by_id IS NULL",
+            ).map_err(db_err)?;
+            st.query_map(params![org, rule.contract_id.as_str()], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .map_err(db_err)?
+            .collect::<Result<_, _>>()
+            .map_err(db_err)?
         };
-        for pid in prev {
-            self.conn.execute("UPDATE fin_contract_fx_rule SET superseded_by_id=?3,superseded_at=?4 WHERE org_id=?1 AND id=?2", params![org, pid, new_id.as_str(), now_ms]).map_err(db_err)?;
+        let active: Vec<(ContractFxRule, i64)> = raw_active
+            .into_iter()
+            .map(|(j, rec)| Ok((serde_json::from_str(&j).map_err(db_err)?, rec)))
+            .collect::<Result<_, ProblemDetails>>()?;
+        let existing: Vec<ContractFxRule> = active.iter().map(|(r, _)| r.clone()).collect();
+        let (superseded_ids, split_slices) =
+            ContractUeCalculator::split_overlapping_rules(&existing, rule);
+        let eff_now_ms = active
+            .iter()
+            .filter(|(r, _)| r.id.as_ref().is_some_and(|id| superseded_ids.contains(id)))
+            .map(|(_, rec)| rec.saturating_add(1))
+            .fold(now_ms, i64::max);
+        for pid in &superseded_ids {
+            self.conn.execute("UPDATE fin_contract_fx_rule SET superseded_by_id=?3,superseded_at=?4 WHERE org_id=?1 AND id=?2", params![org, pid.as_str(), new_id.as_str(), eff_now_ms]).map_err(db_err)?;
         }
-        let jcs = canonicalize_jcs_string(rule).map_err(db_err)?;
-        self.conn.execute(
-            "INSERT INTO fin_contract_fx_rule (id,org_id,contract_id,fx_clause_mode,rate_date_shift_days,spread_bps,corridor_min_nano,corridor_max_nano,fixed_rate_nano,valid_from,valid_to,recorded_at,created_at_ms) \
-             SELECT ?1,?2,?3->>'contractId',?3->>'clauseMode',CAST(?3->>'rateDateShiftDays' AS INTEGER),CAST(?3->>'spreadBps' AS INTEGER),\
-               CAST(?3->>'corridorMinNano' AS INTEGER),CAST(?3->>'corridorMaxNano' AS INTEGER),CAST(?3->>'fixedRateNano' AS INTEGER),\
-               ?3->>'validFrom',?3->>'validTo',?4,?4",
-            params![new_id.as_str(), org, &jcs, now_ms],
-        ).map_err(db_err)?;
+        insert_sqlite_contract_rule(self.conn, org, &new_id, rule, eff_now_ms)?;
+        for slice in &split_slices {
+            let sid = gen_fx_id("fxr")?;
+            insert_sqlite_contract_rule(self.conn, org, &sid, slice, eff_now_ms)?;
+        }
         Ok(new_id)
     }
 
@@ -219,8 +238,9 @@ impl FxValuationRepository for SqliteSettlementRepository<'_> {
         code: &str,
         ccy: CurrencyCode,
         eval_date: BusinessDate,
-    ) -> Result<(i64, i64, i64), ProblemDetails> {
-        self.conn
+    ) -> Result<SpotAccountBalance, ProblemDetails> {
+        let (f_m, bu_m, nu_m, fc_opt, distinct_fc): (i64, i64, i64, Option<String>, i64) = self
+            .conn
             .query_row(
                 include_str!("../../../sql/fx_revaluation/spot_balance.sql"),
                 params![
@@ -230,9 +250,20 @@ impl FxValuationRepository for SqliteSettlementRepository<'_> {
                     ccy.as_str(),
                     eval_date.to_string()
                 ],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
-            .map_err(db_err)
+            .map_err(db_err)?;
+        Ok(SpotAccountBalance {
+            foreign_minor: f_m,
+            bu_base_minor: bu_m,
+            nu_base_minor: nu_m,
+            functional_currency: fc_opt
+                .as_deref()
+                .map(CurrencyCode::parse)
+                .transpose()
+                .map_err(db_err)?,
+            distinct_func_currencies: distinct_fc,
+        })
     }
 
     async fn load_active_stage2_revaluations(
@@ -305,6 +336,24 @@ impl FxValuationRepository for SqliteSettlementRepository<'_> {
             .map_err(db_err)?;
         Ok(())
     }
+}
+
+fn insert_sqlite_contract_rule(
+    conn: &Connection,
+    org: &str,
+    id: &PrefixedUlid,
+    rule: &ContractFxRule,
+    recorded_at: i64,
+) -> Result<(), ProblemDetails> {
+    let jcs = canonicalize_jcs_string(rule).map_err(db_err)?;
+    conn.execute(
+        "INSERT INTO fin_contract_fx_rule (id,org_id,contract_id,fx_clause_mode,rate_date_shift_days,spread_bps,corridor_min_nano,corridor_max_nano,fixed_rate_nano,valid_from,valid_to,recorded_at,created_at_ms) \
+         SELECT ?1,?2,?3->>'contractId',?3->>'clauseMode',CAST(?3->>'rateDateShiftDays' AS INTEGER),CAST(?3->>'spreadBps' AS INTEGER),\
+           CAST(?3->>'corridorMinNano' AS INTEGER),CAST(?3->>'corridorMaxNano' AS INTEGER),CAST(?3->>'fixedRateNano' AS INTEGER),\
+           ?3->>'validFrom',?3->>'validTo',?4,?4",
+        params![id.as_str(), org, &jcs, recorded_at],
+    ).map_err(db_err)?;
+    Ok(())
 }
 
 fn read_json_records(

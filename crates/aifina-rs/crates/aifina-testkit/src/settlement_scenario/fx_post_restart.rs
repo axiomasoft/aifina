@@ -1,14 +1,13 @@
 //! Post-restart FX scenario checks: replay/conflict, `FX-363FZ-005` partial settlements,
 //! AP unallocation restoring bases, UE `FIXED_RATE` / 1-kopeck tail, and USN conversion spreads.
 
-use aifina_core::DocumentId;
 use serde_json::{Value, json};
 
 use crate::document_scenario::Call;
 
 use super::checks::{assert_money, find_open_item};
 use super::fx::FxScenarioState;
-use super::fx_helpers::{fx_pay, fx_policy_call, money_val};
+use super::fx_helpers::fx_pay;
 
 impl FxScenarioState {
     /// Runs FX Part 2 AFTER host restart: replay/conflict, `FX-363FZ-005` partial settlements
@@ -178,33 +177,7 @@ impl FxScenarioState {
         assert_money(&apr["openBuBase"], "95000000", "RUB")?;
         assert_money(&apr["openNuBase"], "90000000", "RUB")?;
 
-        // 4. UE FIXED_RATE & UE 1-kopeck final tail settle cleanly to 0!
-        dispatch(fx_pay(
-            "fx-ue-fix-pay",
-            "AR",
-            &self.ue_fix_party,
-            &self.ue_fix_contract,
-            &self.dir,
-            &self.art,
-            "2026-04-15",
-            8_900_000,
-            "RUB",
-            "UE_CONTRACT_RATE",
-            None,
-            false,
-        ))
-        .await?;
-        let fix_after = query(
-            "fin.open_items",
-            json!({"bookCode": "RSBU", "partyId": self.ue_fix_party, "contractId": self.ue_fix_contract}),
-        )
-        .await?;
-        assert_money(
-            &find_open_item(fix_after.as_array().ok_or("fix")?, "AR_INVOICE", "100000")?["openAmount"],
-            "0",
-            "USD",
-        )?;
-
+        // 4. UE 1-kopeck final tail closes cleanly to 0!
         dispatch(fx_pay(
             "fx-ue-tail-pay",
             "AR",
@@ -230,51 +203,15 @@ impl FxScenarioState {
         assert_money(&ti["openBuBase"], "0", "RUB")?;
         assert_money(&ti["openNuBase"], "0", "RUB")?;
 
-        // 5. USN Income-Expense conversion spreads & spot 52 revaluation (NU == 0)!
-        dispatch(fx_policy_call("fx-pol-usn-on", "USN_INCOME_EXPENSE", true)).await?;
-        let conv = |idem: &str, side: &str, bank: i64| {
-            Call::new(
-                "ledger.fx.convert",
-                idem,
-                json!({
-                    "documentId": DocumentId::generate().to_string(),
-                    "side": side, "dealDate": "2026-05-10",
-                    "foreignAmount": money_val(100, "USD"), "bankAmount": money_val(bank, "RUB"),
-                    "rounding": "HALF_UP", "directionId": self.dir, "articleId": self.art
-                }),
-            )
-        };
-        dispatch(conv("fx-conv-buy-loss-on", "BUY_FOREIGN", 10_100)).await?;
-        dispatch(conv("fx-conv-sell-gain", "SELL_FOREIGN", 10_100)).await?;
-        dispatch(conv("fx-conv-parity", "SELL_FOREIGN", 10_000)).await?;
-
-        dispatch(Call::new(
-            "ledger.fx.revalue",
-            "fx-spot-52",
-            json!({
-                "bookCode": "RSBU", "trigger": "ACCOUNT_OPERATION", "evalDate": "2026-05-10",
-                "functionalCurrency": "RUB", "sourceId": "spot-52-2026-05-10", "includeOpenItems": false,
-                "rounding": "HALF_UP",
-                "spotTargets": [{"accountCode": "52", "currency": "USD", "directionId": self.dir, "articleId": self.art}]
-            }),
-        ))
-        .await?;
-        let spot_aud = query(
-            "fin.fx_revaluations",
-            json!({"bookCode": "RSBU", "evalDate": "2026-05-10"}),
+        // 5. UE CBR_PLUS_PCT partial, FIXED_RATE dual-currency, multi-invoice Hamilton,
+        //    April/May rule intervals, spot currency guard, in-TX 52 spot reval, and 57.01 transit!
+        super::fx_clauses::verify_ue_clauses_and_multi_invoice(self, &mut dispatch, &mut query)
+            .await?;
+        super::fx_conversion_checks::verify_spot_guards_and_conversions(
+            self,
+            &mut dispatch,
+            &mut query,
         )
-        .await?;
-        for r in spot_aud.as_array().ok_or("spot aud")? {
-            assert_money(&r["deltaNuRealized"], "0", "RUB")?;
-        }
-
-        dispatch(fx_policy_call(
-            "fx-pol-usn-off",
-            "USN_INCOME_EXPENSE",
-            false,
-        ))
-        .await?;
-        dispatch(conv("fx-conv-buy-loss-off", "BUY_FOREIGN", 10_100)).await?;
-        Ok(())
+        .await
     }
 }

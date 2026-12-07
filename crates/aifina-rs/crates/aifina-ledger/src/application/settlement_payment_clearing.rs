@@ -61,7 +61,7 @@ pub(super) fn build_payment_open_item(
         source_entry_id,
         vat_entry_id,
         economic_date: cmd.economic_date,
-        currency: cmd.amount.currency,
+        currency: amount.currency,
         fx_settlement_mode: cmd.fx_settlement_mode,
         orig_amount: amount,
         open_amount: amount,

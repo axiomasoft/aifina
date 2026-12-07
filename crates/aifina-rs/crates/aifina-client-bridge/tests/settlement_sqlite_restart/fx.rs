@@ -18,7 +18,7 @@ use aifina_testkit::{
     },
 };
 
-fn open_standalone(store_dir: &Path, password: &str) -> Result<Connection, String> {
+pub(super) fn open_standalone(store_dir: &Path, password: &str) -> Result<Connection, String> {
     let ks = ThreeSlotKeystoreFile::read_from_file(&store_dir.join("standalone.aifina.keystore"))
         .map_err(|e| e.to_string())?;
     let dek = ks

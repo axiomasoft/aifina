@@ -4,6 +4,8 @@
 mod direct_and_upgrade;
 #[path = "settlement_sqlite_restart/fx.rs"]
 mod fx;
+#[path = "settlement_sqlite_restart/fx_atomicity.rs"]
+mod fx_atomicity;
 
 use aifina_client_bridge::api::*;
 use aifina_core::{CommandReceiptId, OrgId, canonicalize_jcs_string};
@@ -14,7 +16,7 @@ use aifina_testkit::{
 };
 use serde_json::Value;
 
-fn envelope(org: &OrgId, c: Call) -> Result<CommandEnvelopeDto, String> {
+pub(crate) fn envelope(org: &OrgId, c: Call) -> Result<CommandEnvelopeDto, String> {
     Ok(CommandEnvelopeDto {
         cmd_id: CommandReceiptId::generate().to_string(),
         idempotency_key: c.idempotency,
@@ -153,7 +155,7 @@ async fn settlement_survives_encrypted_native_restart_and_enforces_sqlite_guards
         org.to_string(),
         "in_memory_empty_test".into(),
         KeystoreUnlockCredential::master_password(password.into(), false),
-        seal,
+        seal.clone(),
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -172,5 +174,7 @@ async fn settlement_survives_encrypted_native_restart_and_enforces_sqlite_guards
 
     direct_and_upgrade::verify_sqlite_rollback_receipt_and_outbox(&dir, org.as_str(), password)?;
     fx::verify_sqlite_fx_guards(&dir, org.as_str(), password, &fx_state)?;
+    fx_atomicity::verify_sqlite_fx_atomicity_and_race(&dir, &org, password, &seal, &fx_state)
+        .await?;
     Ok(())
 }

@@ -11,20 +11,32 @@ use crate::domain::settlement::pinned_advance_vat::AdvanceVatGlDelta;
 use crate::domain::settlement::{SettlementAccountMap, SettlementSide, invalid_settlement};
 use crate::ports::settlement::SettlementRepository;
 
+/// Payment amounts distinguishing original bank/cash currency from obligation clearing currency.
+pub(crate) struct PaymentGlAmounts {
+    pub(crate) cash_amount: Money,
+    pub(crate) direct_amount: Money,
+    pub(crate) direct_base: Money,
+    pub(crate) advance_amount: Money,
+    pub(crate) advance_base: Money,
+}
+
 /// Builds a two-book payment posting group splitting `direct_on_pay` and `advance` legs.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_payment_group<R: SettlementRepository>(
     repo: &mut R,
     ctx: &GlContext<'_>,
     side: SettlementSide,
     accounts: &SettlementAccountMap,
-    direct_amount: Money,
-    direct_base: Money,
-    advance_amount: Money,
-    advance_base: Money,
+    amounts: PaymentGlAmounts,
 ) -> Result<PostingGroup, ProblemDetails> {
+    let PaymentGlAmounts {
+        cash_amount,
+        direct_amount,
+        direct_base,
+        advance_amount,
+        advance_base,
+    } = amounts;
     let zero = zero_money(ctx.functional_currency)?;
-    let total_amount = direct_amount
+    let _ = direct_amount
         .checked_add(advance_amount)
         .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
     let total_base = direct_base
@@ -110,7 +122,7 @@ pub(crate) async fn build_payment_group<R: SettlementRepository>(
         lines.push(make_line(
             cash_av,
             cash_side,
-            total_amount,
+            cash_amount,
             total_base,
             zero,
             slots.clone(),
