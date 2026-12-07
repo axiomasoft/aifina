@@ -1,0 +1,1 @@
+SELECT CAST(value_json AS TEXT) FROM party_party_version WHERE org_id=?1 AND party_id=?2 AND valid_from <= ?3 AND (valid_to IS NULL OR valid_to > ?3) AND recorded_at <= ?4 AND (superseded_at IS NULL OR superseded_at > ?4);

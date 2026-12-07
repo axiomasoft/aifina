@@ -179,6 +179,27 @@ BEGIN
 
     IF TG_TABLE_NAME = 'core_organization' THEN
         v_pk_jcs := jsonb_build_object('id', v_org_id)::text;
+    ELSIF TG_TABLE_NAME = 'inv_availability_slot' THEN
+        v_pk_jcs := jsonb_build_object('org_id',v_org_id,
+            'scope_kind', COALESCE(v_rec->>'scope_kind',v_old_rec->>'scope_kind'),
+            'warehouse_id', COALESCE(v_rec->>'warehouse_id',v_old_rec->>'warehouse_id'),
+            'item_variant_id', COALESCE(v_rec->>'item_variant_id',v_old_rec->>'item_variant_id'),
+            'slot_no', COALESCE(v_rec->>'slot_no',v_old_rec->>'slot_no'))::text;
+    ELSIF TG_TABLE_NAME = 'doc_number_sequence' THEN
+        v_pk_jcs := jsonb_build_object('org_id',v_org_id,
+            'doc_type', COALESCE(v_rec->>'doc_type',v_old_rec->>'doc_type'),
+            'fiscal_year', COALESCE(v_rec->>'fiscal_year',v_old_rec->>'fiscal_year'),
+            'node_subprefix', COALESCE(v_rec->>'node_subprefix',v_old_rec->>'node_subprefix'))::text;
+    ELSIF TG_TABLE_NAME = 'accum_movement_clock' THEN
+        v_pk_jcs := jsonb_build_object('org_id',v_org_id)::text;
+    ELSIF TG_TABLE_NAME = 'accum_generic_month_bucket' THEN
+        v_pk_jcs := jsonb_build_object('org_id',v_org_id,
+            'scope_kind', COALESCE(v_rec->>'scope_kind',v_old_rec->>'scope_kind'),
+            'warehouse_id', COALESCE(v_rec->>'warehouse_id',v_old_rec->>'warehouse_id'),
+            'item_variant_id', COALESCE(v_rec->>'item_variant_id',v_old_rec->>'item_variant_id'),
+            'direction_id', COALESCE(v_rec->>'direction_id',v_old_rec->>'direction_id'),
+            'currency', COALESCE(v_rec->>'currency',v_old_rec->>'currency'),
+            'through_date', COALESCE(v_rec->>'through_date',v_old_rec->>'through_date'))::text;
     ELSIF TG_TABLE_NAME = 'cmd_receipt' THEN
         v_pk_jcs := jsonb_build_object(
             'org_id', v_org_id,

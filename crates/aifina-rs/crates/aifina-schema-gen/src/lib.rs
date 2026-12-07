@@ -25,3 +25,40 @@ pub use rls_manifest::{
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-schema-gen";
+
+mod metadata_tables;
+
+/// Metadata constraints, indexes and compatibility view for pg.
+pub const METADATA_PG_GUARDS: &str = concat!(
+    include_str!("../../aifina-store-pg/sql/metadata/catalogs.sql"),
+    include_str!("../../aifina-store-pg/sql/metadata/registers.sql"),
+    include_str!("../../aifina-store-pg/sql/metadata/guards.sql"),
+    include_str!("../../aifina-store-pg/sql/metadata/legacy_documents.sql"),
+);
+
+/// Metadata constraints, indexes and compatibility view for sqlite.
+pub const METADATA_SQLITE_GUARDS: &str = concat!(
+    include_str!("../../aifina-store-sqlite/sql/metadata/catalogs.sql"),
+    include_str!("../../aifina-store-sqlite/sql/metadata/registers.sql"),
+    include_str!("../../aifina-store-sqlite/sql/metadata/guards.sql"),
+    include_str!("../../aifina-store-sqlite/sql/metadata/legacy_documents.sql"),
+);
+
+/// Tables materialized by the metadata upgrade on an existing baseline.
+pub fn is_metadata_table(name: &str) -> bool {
+    matches!(
+        name,
+        "ext_identity_alias"
+            | "doc_header"
+            | "party_party_version"
+            | "info_register_version"
+            | "accum_generic_movement"
+            | "accum_movement_clock"
+            | "accum_generic_month_bucket"
+            | "doc_number_sequence"
+            | "inv_availability_slot"
+            | "calc_accrual_entry"
+            | "cst_record"
+            | "cst_module_link"
+    )
+}

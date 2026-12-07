@@ -1276,6 +1276,16 @@ impl PlacementRouter {
         let org_id = ctx.org_id.as_str().to_owned();
         let route = self.resolve(&org_id).await?;
         if let Some((db_path, dek)) = self.sqlite_pod_for(&route.pod_id) {
+            if crate::adapters::metadata::command_ability(
+                &outbox_event.topic,
+                crate::current_pg_sandbox_mode(),
+            )
+            .is_some()
+            {
+                return Err(PgStoreError::PlacementFenced(
+                    "Metadata HTTP writes require the admitted PostgreSQL transaction or the local authority host".into(),
+                ));
+            }
             match complete_sqlite_atomic_write_tx2(
                 db_path,
                 dek.as_ref(),

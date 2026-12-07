@@ -1,0 +1,9 @@
+ALTER TABLE cat_contract ADD COLUMN contract_kind TEXT;
+ALTER TABLE cat_contract ADD COLUMN fx_clause_mode TEXT;
+ALTER TABLE cat_contract ADD COLUMN fx_spread_bps INTEGER;
+ALTER TABLE cat_contract ADD COLUMN fx_fixed_rate_nano INTEGER;
+ALTER TABLE cat_contract ADD COLUMN fx_corridor_min_nano INTEGER;
+ALTER TABLE cat_contract ADD COLUMN fx_corridor_max_nano INTEGER;
+ALTER TABLE cat_contract ADD COLUMN igk_code TEXT;
+ALTER TABLE cat_contract ADD COLUMN vat_agent_kvo TEXT;
+ALTER TABLE cat_contract ADD COLUMN ic_partner_org_id TEXT;

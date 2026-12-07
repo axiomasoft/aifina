@@ -79,6 +79,7 @@ pub fn upsert_sqlite_row(
                 }
             }
             ColBindType::Text
+            | ColBindType::Json
             | ColBindType::Numeric
             | ColBindType::Bytea
             | ColBindType::Timestamptz
@@ -177,7 +178,7 @@ pub fn fetch_sqlite_row_by_pk(
         };
         obj.insert(col.name.clone(), json_val);
     }
-    Ok(Some(Value::Object(obj)))
+    super::table_io::portable_row(table_name, Value::Object(obj), true).map(Some)
 }
 
 /// Deletes a single SQLite row by primary key.

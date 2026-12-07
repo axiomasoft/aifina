@@ -166,3 +166,5 @@ pub const PG19_SDK_BASELINE_TABLES_RLS_SQL: &str = include_str!(
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-store-pg";
+
+pub mod adapters;

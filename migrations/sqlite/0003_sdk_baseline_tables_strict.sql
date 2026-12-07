@@ -428,6 +428,15 @@ CREATE TABLE IF NOT EXISTS cat_contract (
     contract_date TEXT NOT NULL COLLATE BINARY CHECK (length(contract_date) = 10 AND date(contract_date, '+0 days') IS contract_date),
     currency TEXT NOT NULL COLLATE BINARY,
     is_active INTEGER NOT NULL CHECK (is_active IN (0, 1)),
+    contract_kind TEXT COLLATE BINARY,
+    fx_clause_mode TEXT COLLATE BINARY,
+    fx_spread_bps INTEGER,
+    fx_fixed_rate_nano INTEGER,
+    fx_corridor_min_nano INTEGER,
+    fx_corridor_max_nano INTEGER,
+    igk_code TEXT COLLATE BINARY,
+    vat_agent_kvo TEXT COLLATE BINARY,
+    ic_partner_org_id TEXT COLLATE BINARY CHECK ((ic_partner_org_id IS NULL OR (length(ic_partner_org_id) BETWEEN 30 AND 31))),
     PRIMARY KEY (org_id, id)
 ) STRICT;
 
@@ -440,23 +449,28 @@ CREATE TABLE IF NOT EXISTS ext_identity_link (
     external_id TEXT NOT NULL COLLATE BINARY,
     entity_kind TEXT NOT NULL COLLATE BINARY,
     internal_id TEXT NOT NULL COLLATE BINARY CHECK (length(internal_id) BETWEEN 30 AND 31),
+    external_bigint_id INTEGER,
+    valid_from INTEGER,
+    valid_to INTEGER CHECK (valid_to IS NULL OR valid_to > COALESCE(valid_from, created_at)),
     PRIMARY KEY (org_id, id)
 ) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS ext_identity_link_uq ON ext_identity_link (org_id, external_system, external_id, entity_kind);
+CREATE UNIQUE INDEX IF NOT EXISTS ext_identity_window_uq ON ext_identity_link (org_id, external_system, entity_kind, external_id, valid_from);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ext_identity_link_upd BEFORE UPDATE ON ext_identity_link BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ext_identity_link_del BEFORE DELETE ON ext_identity_link BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
--- Table: doc_document
-CREATE TABLE IF NOT EXISTS doc_document (
+-- Table: doc_header
+CREATE TABLE IF NOT EXISTS doc_header (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
     org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
     created_at INTEGER NOT NULL,
     doc_type TEXT NOT NULL COLLATE BINARY,
-    doc_number TEXT COLLATE BINARY,
+    number TEXT COLLATE BINARY,
     doc_date INTEGER NOT NULL,
     economic_date TEXT NOT NULL COLLATE BINARY CHECK (length(economic_date) = 10 AND date(economic_date, '+0 days') IS economic_date),
     party_id TEXT COLLATE BINARY CHECK ((party_id IS NULL OR (length(party_id) BETWEEN 30 AND 31))),
     contract_id TEXT COLLATE BINARY CHECK ((contract_id IS NULL OR (length(contract_id) BETWEEN 30 AND 31))),
     direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
-    status TEXT NOT NULL COLLATE BINARY,
+    status TEXT NOT NULL COLLATE BINARY CHECK (((status = 'DRAFT' AND number IS NULL AND posted_at IS NULL AND posted_by IS NULL) OR (status IN ('POSTED','REVERSED','SUPERSEDED_BY_ADJUSTMENT') AND number IS NOT NULL AND posted_at IS NOT NULL AND posted_by IS NOT NULL))),
     currency TEXT NOT NULL COLLATE BINARY,
     total_minor INTEGER NOT NULL,
     total_tax_minor INTEGER NOT NULL,
@@ -465,9 +479,12 @@ CREATE TABLE IF NOT EXISTS doc_document (
     ext TEXT NOT NULL CHECK (json_valid(ext) = 1),
     posted_at INTEGER,
     posted_by TEXT COLLATE BINARY,
-    PRIMARY KEY (org_id, id)
+    draft_revision INTEGER NOT NULL CHECK (draft_revision >= 0),
+    corrects_doc_id TEXT COLLATE BINARY CHECK ((corrects_doc_id IS NULL OR (length(corrects_doc_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,corrects_doc_id) REFERENCES doc_header(org_id,id)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS doc_document_org_dir_date_idx ON doc_document (org_id, direction_id, economic_date, id);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_header_number_uq ON doc_header (org_id, doc_type, number) WHERE (number IS NOT NULL);
 
 -- Table: doc_line
 CREATE TABLE IF NOT EXISTS doc_line (
@@ -483,7 +500,8 @@ CREATE TABLE IF NOT EXISTS doc_line (
     tax_rule_version_id TEXT COLLATE BINARY CHECK ((tax_rule_version_id IS NULL OR (length(tax_rule_version_id) BETWEEN 30 AND 31))),
     tax_amount_minor INTEGER NOT NULL,
     ext TEXT NOT NULL CHECK (json_valid(ext) = 1),
-    PRIMARY KEY (org_id, id)
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,document_id) REFERENCES doc_header(org_id,id) ON DELETE RESTRICT
 ) STRICT;
 
 -- Table: doc_draft_entry
@@ -1604,3 +1622,229 @@ CREATE TABLE IF NOT EXISTS receipt_print_journal (
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_receipt_print_journal_upd BEFORE UPDATE ON receipt_print_journal BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_receipt_print_journal_del BEFORE DELETE ON receipt_print_journal BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: ext_identity_alias
+CREATE TABLE IF NOT EXISTS ext_identity_alias (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    external_system TEXT NOT NULL COLLATE BINARY,
+    entity_kind TEXT NOT NULL COLLATE BINARY,
+    alias_external_id TEXT NOT NULL COLLATE BINARY,
+    canonical_link_id TEXT NOT NULL COLLATE BINARY CHECK (length(canonical_link_id) BETWEEN 30 AND 31),
+    canonical_internal_ulid TEXT NOT NULL COLLATE BINARY CHECK (length(canonical_internal_ulid) BETWEEN 30 AND 31),
+    merged_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ext_alias_source_uq ON ext_identity_alias (org_id, external_system, entity_kind, alias_external_id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ext_identity_alias_upd BEFORE UPDATE ON ext_identity_alias BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ext_identity_alias_del BEFORE DELETE ON ext_identity_alias BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: cst_record
+CREATE TABLE IF NOT EXISTS cst_record (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    is_sandbox INTEGER NOT NULL CHECK (is_sandbox IN (0, 1)),
+    entity_key TEXT NOT NULL COLLATE BINARY,
+    data_json TEXT NOT NULL CHECK (json_valid(data_json) = 1),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id)
+) STRICT;
+
+-- Table: cst_module_link
+CREATE TABLE IF NOT EXISTS cst_module_link (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    is_sandbox INTEGER NOT NULL CHECK (is_sandbox IN (0, 1)),
+    source_entity TEXT NOT NULL COLLATE BINARY,
+    source_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_id) BETWEEN 30 AND 31),
+    link_name TEXT NOT NULL COLLATE BINARY,
+    target_entity TEXT NOT NULL COLLATE BINARY,
+    target_id TEXT NOT NULL COLLATE BINARY CHECK (length(target_id) BETWEEN 30 AND 31),
+    ext_json TEXT NOT NULL CHECK (json_valid(ext_json) = 1),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS cst_module_link_source_uq ON cst_module_link (org_id, is_sandbox, source_entity, source_id, link_name);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cst_module_link_upd BEFORE UPDATE ON cst_module_link BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cst_module_link_del BEFORE DELETE ON cst_module_link BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: party_party_version
+CREATE TABLE IF NOT EXISTS party_party_version (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    party_id TEXT NOT NULL COLLATE BINARY CHECK (length(party_id) BETWEEN 30 AND 31),
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to))),
+    recorded_at INTEGER NOT NULL,
+    superseded_by_id TEXT COLLATE BINARY CHECK ((superseded_by_id IS NULL OR (length(superseded_by_id) BETWEEN 30 AND 31))),
+    superseded_at INTEGER CHECK (superseded_at IS NULL OR superseded_at > recorded_at),
+    value_json TEXT NOT NULL CHECK (json_valid(value_json) = 1),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,party_id) REFERENCES party_party(org_id,id) ON DELETE RESTRICT,
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES party_party_version (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_party_version_no_overlap BEFORE INSERT ON party_party_version FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM party_party_version e WHERE e.org_id = NEW.org_id AND e.party_id = NEW.party_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_party_version_supersede_only BEFORE UPDATE ON party_party_version FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.org_id IS NOT OLD.org_id OR NEW.id IS NOT OLD.id OR NEW.party_id IS NOT OLD.party_id OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.value_json IS NOT OLD.value_json BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_party_party_version_del BEFORE DELETE ON party_party_version BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: info_register_version
+CREATE TABLE IF NOT EXISTS info_register_version (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    resource_id TEXT NOT NULL COLLATE BINARY CHECK (length(resource_id) BETWEEN 30 AND 31),
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to))),
+    recorded_at INTEGER NOT NULL,
+    superseded_by_id TEXT COLLATE BINARY CHECK ((superseded_by_id IS NULL OR (length(superseded_by_id) BETWEEN 30 AND 31))),
+    superseded_at INTEGER CHECK (superseded_at IS NULL OR superseded_at > recorded_at),
+    value_json TEXT NOT NULL CHECK (json_valid(value_json) = 1),
+    PRIMARY KEY (org_id, id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES info_register_version (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_info_register_version_no_overlap BEFORE INSERT ON info_register_version FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM info_register_version e WHERE e.org_id = NEW.org_id AND e.resource_id = NEW.resource_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_info_register_version_supersede_only BEFORE UPDATE ON info_register_version FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.org_id IS NOT OLD.org_id OR NEW.id IS NOT OLD.id OR NEW.resource_id IS NOT OLD.resource_id OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.value_json IS NOT OLD.value_json BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_info_register_version_del BEFORE DELETE ON info_register_version BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: doc_number_sequence
+CREATE TABLE IF NOT EXISTS doc_number_sequence (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    doc_type TEXT NOT NULL COLLATE BINARY,
+    fiscal_year INTEGER NOT NULL,
+    node_subprefix TEXT NOT NULL COLLATE BINARY,
+    prefix_pattern TEXT NOT NULL COLLATE BINARY,
+    pad_width INTEGER NOT NULL CHECK (pad_width BETWEEN 1 AND 12),
+    last_number INTEGER NOT NULL CHECK (last_number >= 0),
+    PRIMARY KEY (org_id, doc_type, fiscal_year, node_subprefix)
+) STRICT;
+
+-- Table: inv_availability_slot
+CREATE TABLE IF NOT EXISTS inv_availability_slot (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    scope_kind TEXT NOT NULL COLLATE BINARY CHECK (scope_kind IN ('STOCK_SKU','CASH_DESK_50','QUOTA_LIMIT')),
+    warehouse_id TEXT NOT NULL COLLATE BINARY CHECK (length(warehouse_id) BETWEEN 30 AND 31),
+    item_variant_id TEXT NOT NULL COLLATE BINARY CHECK (length(item_variant_id) BETWEEN 30 AND 31),
+    slot_no INTEGER NOT NULL CHECK (slot_no BETWEEN 0 AND 15),
+    available_qty_micro INTEGER NOT NULL CHECK (available_qty_micro >= 0),
+    PRIMARY KEY (org_id, scope_kind, warehouse_id, item_variant_id, slot_no)
+) STRICT;
+
+-- Table: accum_generic_movement
+CREATE TABLE IF NOT EXISTS accum_generic_movement (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    seq INTEGER NOT NULL,
+    economic_date TEXT NOT NULL COLLATE BINARY CHECK (length(economic_date) = 10 AND date(economic_date, '+0 days') IS economic_date),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    recorder_doc_id TEXT NOT NULL COLLATE BINARY CHECK (length(recorder_doc_id) BETWEEN 30 AND 31),
+    scope_kind TEXT NOT NULL COLLATE BINARY,
+    warehouse_id TEXT NOT NULL COLLATE BINARY CHECK (length(warehouse_id) BETWEEN 30 AND 31),
+    item_variant_id TEXT NOT NULL COLLATE BINARY CHECK (length(item_variant_id) BETWEEN 30 AND 31),
+    movement_sign INTEGER NOT NULL CHECK (movement_sign IN (-1,1)),
+    qty_micro INTEGER NOT NULL CHECK (qty_micro >= 0),
+    amount_minor INTEGER NOT NULL,
+    currency TEXT NOT NULL COLLATE BINARY,
+    is_red_storno INTEGER NOT NULL CHECK (is_red_storno IN (0, 1)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,recorder_doc_id) REFERENCES doc_header(org_id,id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS accum_movement_seq_uq ON accum_generic_movement (org_id, seq);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_accum_generic_movement_upd BEFORE UPDATE ON accum_generic_movement BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_accum_generic_movement_del BEFORE DELETE ON accum_generic_movement BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: accum_movement_clock
+CREATE TABLE IF NOT EXISTS accum_movement_clock (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    last_seq INTEGER NOT NULL CHECK (last_seq > 0),
+    PRIMARY KEY (org_id)
+) STRICT;
+
+-- Table: accum_generic_month_bucket
+CREATE TABLE IF NOT EXISTS accum_generic_month_bucket (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    scope_kind TEXT NOT NULL COLLATE BINARY,
+    warehouse_id TEXT NOT NULL COLLATE BINARY CHECK (length(warehouse_id) BETWEEN 30 AND 31),
+    item_variant_id TEXT NOT NULL COLLATE BINARY CHECK (length(item_variant_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    through_date TEXT NOT NULL COLLATE BINARY CHECK (length(through_date) = 10 AND date(through_date, '+0 days') IS through_date),
+    currency TEXT NOT NULL COLLATE BINARY,
+    opening_minor INTEGER NOT NULL,
+    in_turnover_minor INTEGER NOT NULL,
+    out_turnover_minor INTEGER NOT NULL,
+    closing_minor INTEGER NOT NULL,
+    source_watermark INTEGER NOT NULL,
+    PRIMARY KEY (org_id, scope_kind, warehouse_id, item_variant_id, direction_id, currency, through_date)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_accum_generic_month_bucket_upd BEFORE UPDATE ON accum_generic_month_bucket BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_accum_generic_month_bucket_del BEFORE DELETE ON accum_generic_month_bucket BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: calc_accrual_entry
+CREATE TABLE IF NOT EXISTS calc_accrual_entry (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    registration_period TEXT NOT NULL COLLATE BINARY CHECK (length(registration_period) = 10 AND date(registration_period, '+0 days') IS registration_period),
+    action_start TEXT NOT NULL COLLATE BINARY CHECK (length(action_start) = 10 AND date(action_start, '+0 days') IS action_start),
+    action_end TEXT NOT NULL COLLATE BINARY CHECK (length(action_end) = 10 AND date(action_end, '+0 days') IS action_end AND action_end >= action_start),
+    base_start TEXT NOT NULL COLLATE BINARY CHECK (length(base_start) = 10 AND date(base_start, '+0 days') IS base_start),
+    base_end TEXT NOT NULL COLLATE BINARY CHECK (length(base_end) = 10 AND date(base_end, '+0 days') IS base_end AND base_end >= base_start),
+    displaces_entry_id TEXT COLLATE BINARY CHECK ((displaces_entry_id IS NULL OR (length(displaces_entry_id) BETWEEN 30 AND 31))),
+    effective_days_milli INTEGER NOT NULL CHECK (effective_days_milli >= 0),
+    amount_minor INTEGER NOT NULL,
+    currency TEXT NOT NULL COLLATE BINARY,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,displaces_entry_id) REFERENCES calc_accrual_entry(org_id,id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS calc_displacement_uq ON calc_accrual_entry (org_id, registration_period, displaces_entry_id) WHERE (displaces_entry_id IS NOT NULL);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_calc_accrual_entry_upd BEFORE UPDATE ON calc_accrual_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_calc_accrual_entry_del BEFORE DELETE ON calc_accrual_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
+CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party
+WHEN NEW.kind='person' AND (NEW.name <> 'Физлицо #' || NEW.id OR NEW.pii_subject_id IS NULL OR NEW.name_sort_key NOT IN (NEW.name,'физлицо #' || lower(NEW.id)))
+BEGIN SELECT RAISE(ABORT,'INV-PII-ZERO-LEDGER'); END;
+CREATE TRIGGER IF NOT EXISTS party_private_update BEFORE UPDATE ON party_party
+WHEN NEW.kind='person' AND (NEW.name <> 'Физлицо #' || NEW.id OR NEW.pii_subject_id IS NULL OR NEW.name_sort_key NOT IN (NEW.name,'физлицо #' || lower(NEW.id)))
+BEGIN SELECT RAISE(ABORT,'INV-PII-ZERO-LEDGER'); END;
+INSERT INTO party_identifier_scheme(id,created_at,scheme_key,validation) VALUES
+('sch_00000000000000000000000001',0,'ru.inn','{}'),
+('sch_00000000000000000000000002',0,'ru.kpp','{}'),
+('sch_00000000000000000000000003',0,'ru.ogrn','{}'),
+('sch_00000000000000000000000004',0,'ru.ogrnip','{}'),
+('sch_00000000000000000000000005',0,'ru.snils','{}'),
+('sch_00000000000000000000000006',0,'ru.okpo','{}'),
+('sch_00000000000000000000000007',0,'1c.guid','{}'),
+('sch_00000000000000000000000008',0,'edo.participant_id','{}')
+ON CONFLICT(scheme_key) DO NOTHING;
+DROP INDEX IF EXISTS ext_identity_link_uq;
+CREATE TRIGGER IF NOT EXISTS ext_identity_overlap BEFORE INSERT ON ext_identity_link
+WHEN EXISTS(SELECT 1 FROM ext_identity_link l WHERE l.org_id=NEW.org_id AND l.external_system=NEW.external_system AND l.entity_kind=NEW.entity_kind AND l.external_id=NEW.external_id
+AND (l.valid_to IS NULL OR COALESCE(NEW.valid_from,NEW.created_at)<l.valid_to) AND (NEW.valid_to IS NULL OR COALESCE(l.valid_from,l.created_at)<NEW.valid_to))
+BEGIN SELECT RAISE(ABORT,'ERR_TEMPORAL_OVERLAP'); END;
+CREATE TRIGGER IF NOT EXISTS article_class_insert BEFORE INSERT ON ref_article WHEN NOT (NEW.article_kind IN ('PNL_REV','PNL_EXP','CF_OP','CF_INV','CF_FIN','BALANCE_OTHER') AND NEW.nu_deductible_mode IN ('DEDUCTIBLE_100','NORMATIVE_4PCT_FOT','NORMATIVE_1PCT_REV','NON_DEDUCTIBLE_270'))
+BEGIN SELECT RAISE(ABORT,'invalid article classification'); END;
+CREATE TRIGGER IF NOT EXISTS article_class_update BEFORE UPDATE ON ref_article WHEN NOT (NEW.article_kind IN ('PNL_REV','PNL_EXP','CF_OP','CF_INV','CF_FIN','BALANCE_OTHER') AND NEW.nu_deductible_mode IN ('DEDUCTIBLE_100','NORMATIVE_4PCT_FOT','NORMATIVE_1PCT_REV','NON_DEDUCTIBLE_270'))
+BEGIN SELECT RAISE(ABORT,'invalid article classification'); END;
+CREATE INDEX IF NOT EXISTS accumulation_tail_idx ON accum_generic_movement(org_id,scope_kind,warehouse_id,item_variant_id,direction_id,currency,economic_date,seq);
+CREATE INDEX IF NOT EXISTS party_known_idx ON party_party_version(org_id,party_id,recorded_at);
+CREATE INDEX IF NOT EXISTS info_known_idx ON info_register_version(org_id,resource_id,recorded_at);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_correction_original_uq ON doc_header(org_id,corrects_doc_id) WHERE corrects_doc_id IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS posted_header_update BEFORE UPDATE ON doc_header WHEN OLD.status <> 'DRAFT' AND NOT (OLD.status='POSTED' AND NEW.status='REVERSED' AND NEW.id IS OLD.id AND NEW.org_id IS OLD.org_id AND NEW.created_at IS OLD.created_at AND NEW.doc_type IS OLD.doc_type AND NEW.number IS OLD.number AND NEW.doc_date IS OLD.doc_date AND NEW.economic_date IS OLD.economic_date AND NEW.party_id IS OLD.party_id AND NEW.contract_id IS OLD.contract_id AND NEW.direction_id IS OLD.direction_id AND NEW.currency IS OLD.currency AND NEW.total_minor IS OLD.total_minor AND NEW.total_tax_minor IS OLD.total_tax_minor AND NEW.tax_calculation_id IS OLD.tax_calculation_id AND NEW.origin IS OLD.origin AND NEW.ext IS OLD.ext AND NEW.posted_at IS OLD.posted_at AND NEW.posted_by IS OLD.posted_by AND NEW.draft_revision IS OLD.draft_revision AND NEW.corrects_doc_id IS OLD.corrects_doc_id AND EXISTS(SELECT 1 FROM doc_header correction WHERE correction.org_id=OLD.org_id AND correction.corrects_doc_id=OLD.id AND correction.status='POSTED'))
+BEGIN SELECT RAISE(ABORT,'ERR_IMMUTABLE_POSTED_DOC'); END;
+CREATE TRIGGER IF NOT EXISTS posted_header_delete BEFORE DELETE ON doc_header WHEN OLD.status <> 'DRAFT'
+BEGIN SELECT RAISE(ABORT,'ERR_IMMUTABLE_POSTED_DOC'); END;
+CREATE TRIGGER IF NOT EXISTS guard_line_insert BEFORE INSERT ON doc_line WHEN
+NOT EXISTS(SELECT 1 FROM doc_header WHERE org_id=NEW.org_id AND id=NEW.document_id AND status='DRAFT')
+BEGIN SELECT RAISE(ABORT,'ERR_IMMUTABLE_POSTED_DOC'); END;
+CREATE TRIGGER IF NOT EXISTS guard_line_update BEFORE UPDATE ON doc_line WHEN
+NOT EXISTS(SELECT 1 FROM doc_header WHERE org_id=OLD.org_id AND id=OLD.document_id AND status='DRAFT') OR NOT EXISTS(SELECT 1 FROM doc_header WHERE org_id=NEW.org_id AND id=NEW.document_id AND status='DRAFT')
+BEGIN SELECT RAISE(ABORT,'ERR_IMMUTABLE_POSTED_DOC'); END;
+CREATE TRIGGER IF NOT EXISTS guard_line_delete BEFORE DELETE ON doc_line WHEN
+NOT EXISTS(SELECT 1 FROM doc_header WHERE org_id=OLD.org_id AND id=OLD.document_id AND status='DRAFT')
+BEGIN SELECT RAISE(ABORT,'ERR_IMMUTABLE_POSTED_DOC'); END;
+CREATE VIEW IF NOT EXISTS doc_document AS
+SELECT id,org_id,created_at,doc_type,number AS doc_number,doc_date,economic_date,party_id,contract_id,direction_id,status,currency,total_minor,total_tax_minor,tax_calculation_id,origin,ext,posted_at,posted_by FROM doc_header;

@@ -1,0 +1,1 @@
+SELECT EXISTS(SELECT 1 FROM pg_class WHERE oid=to_regclass('public.doc_document') AND relkind='v') AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('public.doc_line') AND tgname='guard_document_line');

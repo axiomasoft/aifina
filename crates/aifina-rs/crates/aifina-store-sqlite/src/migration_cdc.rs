@@ -450,6 +450,49 @@ fn sqlite_table_select_and_bools(table_name: &str) -> Result<(String, HashSet<St
     }
 }
 
+/// Canonical text representation of JSON columns shared by snapshot, CDC and digest readers.
+pub fn canonical_json_columns(
+    table: &str,
+    row: &mut Value,
+    sqlite_text: bool,
+) -> Result<(), String> {
+    use std::{collections::BTreeMap, sync::OnceLock};
+    static COLUMNS: OnceLock<BTreeMap<&str, Vec<&str>>> = OnceLock::new();
+    let tables = COLUMNS.get_or_init(|| {
+        baseline_table_specs()
+            .into_iter()
+            .map(|spec| {
+                (
+                    spec.name,
+                    spec.columns
+                        .iter()
+                        .filter(|col| col.ty == LogicalType::SearchableJson)
+                        .map(|col| col.name)
+                        .collect(),
+                )
+            })
+            .collect()
+    });
+    for col in tables.get(table).into_iter().flatten() {
+        if let Some(value) = row.get_mut(*col)
+            && !value.is_null()
+        {
+            let text = if sqlite_text {
+                let raw = value
+                    .as_str()
+                    .ok_or_else(|| format!("{table}.{col}: expected JSON text"))?;
+                let parsed: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+                aifina_core::canonicalize_jcs_string(&parsed)
+            } else {
+                aifina_core::canonicalize_jcs_string(value)
+            }
+            .map_err(|e| e.to_string())?;
+            *value = Value::String(text);
+        }
+    }
+    Ok(())
+}
+
 /// Reads all rows for `org_id` from `table_name` with all `INTEGER`s stringified and bools normalized.
 pub fn read_sqlite_table_canonical_rows(
     conn: &Connection,
@@ -486,7 +529,9 @@ pub fn read_sqlite_table_canonical_rows(
             };
             obj.insert(col.clone(), json_val);
         }
-        out.push(Value::Object(obj));
+        let mut row = Value::Object(obj);
+        canonical_json_columns(table_name, &mut row, true)?;
+        out.push(row);
     }
     Ok(out)
 }

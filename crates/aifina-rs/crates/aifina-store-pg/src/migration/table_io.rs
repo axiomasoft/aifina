@@ -41,7 +41,18 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "party_registration",
     "cat_contract",
     "ext_identity_link",
-    "doc_document",
+    "ext_identity_alias",
+    "doc_header",
+    "party_party_version",
+    "info_register_version",
+    "cst_record",
+    "cst_module_link",
+    "doc_number_sequence",
+    "inv_availability_slot",
+    "accum_movement_clock",
+    "accum_generic_movement",
+    "accum_generic_month_bucket",
+    "calc_accrual_entry",
     "doc_line",
     "doc_draft_entry",
     "doc_attachment",
@@ -96,6 +107,7 @@ pub(crate) enum ColBindType {
     BigInt,
     Bool,
     Numeric,
+    Json,
     Bytea,
     Timestamptz,
     Xid8,
@@ -370,12 +382,12 @@ fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
                         LogicalType::MoneyMinorI64
                         | LogicalType::QtyMicroI64
                         | LogicalType::UnixEpochMsI64 => ColBindType::BigInt,
+                        LogicalType::SearchableJson => ColBindType::Json,
                         LogicalType::QtyScaled11 => ColBindType::Numeric,
                         LogicalType::DigestBlob => ColBindType::Bytea,
                         LogicalType::PrefixedUlid
                         | LogicalType::BusinessDate
                         | LogicalType::SignedJcsText
-                        | LogicalType::SearchableJson
                         | LogicalType::CanonicalText => ColBindType::Text,
                     };
                     ColMeta {
@@ -399,6 +411,8 @@ fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
             let bucket_col = match spec.name {
                 "fin_entry_seal" => "entry_id",
                 "fin_period_lock" => "period_id",
+                "doc_number_sequence" | "accum_movement_clock" => "org_id",
+                "inv_availability_slot" | "accum_generic_month_bucket" => "warehouse_id",
                 "fin_storno_ceiling" => "orig_line_id",
                 _ => "id",
             }
@@ -486,6 +500,27 @@ pub(super) fn b_opt(row: &Value, key: &str) -> Result<Option<bool>, PgStoreError
     }
 }
 
+pub(super) fn portable_row(
+    table: &str,
+    mut value: Value,
+    sqlite_text: bool,
+) -> Result<Value, PgStoreError> {
+    aifina_store_sqlite::migration_cdc::canonical_json_columns(table, &mut value, sqlite_text)
+        .map_err(PgStoreError::Backend)?;
+    Ok(stringify_row_numbers(value))
+}
+pub(super) fn parse_portable_row(
+    table: &str,
+    raw: &str,
+    sqlite_text: bool,
+) -> Result<Value, PgStoreError> {
+    portable_row(
+        table,
+        serde_json::from_str(raw).map_err(|e| PgStoreError::Backend(format!("{table}: {e}")))?,
+        sqlite_text,
+    )
+}
+
 /// Reads all rows of `table_name` for `org_id` from PostgreSQL with `i64`s stringified.
 pub async fn read_pg_table_canonical_rows(
     conn: &mut PgConnection,
@@ -531,7 +566,7 @@ pub async fn read_pg_table_canonical_rows(
         let j_str: String = r.get("j");
         let val: Value = serde_json::from_str(&j_str)
             .map_err(|e| PgStoreError::Backend(format!("parse row json `{table_name}`: {e}")))?;
-        out.push(stringify_row_numbers(val));
+        out.push(portable_row(table_name, val, false)?);
     }
     Ok(out)
 }
@@ -576,9 +611,7 @@ pub async fn fetch_pg_row_by_pk(
 
     row.map(|r| {
         let s: String = r.get("j");
-        serde_json::from_str::<Value>(&s)
-            .map(stringify_row_numbers)
-            .map_err(|e| PgStoreError::Backend(format!("parse row pk json `{table_name}`: {e}")))
+        parse_portable_row(table_name, &s, false)
     })
     .transpose()
 }
@@ -598,7 +631,8 @@ pub async fn upsert_pg_row(
         .map(|(i, c)| {
             let p = i + 1;
             match c.ty {
-                ColBindType::Numeric => format!("${p}::NUMERIC"),
+                ColBindType::Numeric => format!("${p}::TEXT::NUMERIC"),
+                ColBindType::Json => format!("${p}::TEXT::JSONB"),
                 ColBindType::Bytea => format!("${p}::BYTEA"),
                 ColBindType::Timestamptz => format!("${p}::TIMESTAMPTZ"),
                 ColBindType::Xid8 => format!("${p}::TEXT::xid8"),
@@ -664,6 +698,7 @@ pub async fn upsert_pg_row(
                 }
             }
             ColBindType::Text
+            | ColBindType::Json
             | ColBindType::Numeric
             | ColBindType::Bytea
             | ColBindType::Timestamptz

@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aifina-ledger.workspace = true
 aifina-core = { workspace = true }
 aifina-licensing = { workspace = true }
 aifina-partners = { workspace = true }
@@ -48,6 +49,7 @@ tracing = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+aifina-testkit.workspace = true
 aifina-ci = { workspace = true }
 aifina-schema-gen = { workspace = true }
 aifina-store-sqlite = { workspace = true }

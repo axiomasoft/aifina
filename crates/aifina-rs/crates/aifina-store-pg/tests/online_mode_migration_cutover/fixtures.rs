@@ -1,20 +1,17 @@
 //! Shared PG 19 Docker, SQLite STRICT WAL, 10k-row data generator, and live Axum 0.8 fixtures.
 
-use std::net::{SocketAddr, TcpListener as StdTcpListener};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
 use aifina_core::{ActorId, ActorKind, OrgId, PrefixedUlid, SessionId, TenantId};
 use aifina_ports::{CommandBus, SemanticQuery};
 use aifina_schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
 use aifina_store_pg::{
-    DATA_PLANE_IDEMPOTENCY_DDL_SQL, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
-    PG19_SDK_BASELINE_TABLES_RLS_SQL, PerOrgTokenBucket, PgCommandBus, PgSemanticQuery,
-    PlacementRouter, apply_control_plane_migrations, apply_data_plane_p23_migrations,
+    PerOrgTokenBucket, PgCommandBus, PgSemanticQuery, PlacementRouter,
+    apply_control_plane_migrations,
 };
 use aifina_store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL;
 use aifina_store_sqlite::migration_cdc::seed_sqlite_org_authority_and_epoch;
@@ -54,98 +51,7 @@ impl Drop for TempDirGuard {
     }
 }
 
-pub(crate) struct TestPg19 {
-    container: String,
-    port: u16,
-    pub(crate) src_db: String,
-}
-
-impl TestPg19 {
-    pub(crate) fn start(tag: &str) -> Result<Self, String> {
-        let l = StdTcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let port = l.local_addr().map_err(|e| e.to_string())?.port();
-        drop(l);
-        let container = format!("aifina-p23-{tag}-{}-{port}", std::process::id());
-        let _ = Command::new("docker")
-            .args(["rm", "-f", &container])
-            .output();
-        let out = Command::new("docker")
-            .args([
-                "run",
-                "-d",
-                "--rm",
-                "--name",
-                &container,
-                "-e",
-                "POSTGRES_PASSWORD=aifina_p23_su_pw",
-                "-e",
-                "POSTGRES_DB=aifina_p23_src",
-                "-p",
-                &format!("127.0.0.1:{port}:5432"),
-                "postgres:19.0-trixie",
-                "postgres",
-                "-c",
-                "password_encryption=scram-sha-256",
-                "-c",
-                "jit=off",
-                "-c",
-                "timezone=UTC",
-            ])
-            .output()
-            .map_err(|e| format!("docker run failed: {e}"))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-        }
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            let ok = Command::new("docker")
-                .args([
-                    "exec",
-                    "-e",
-                    "PGPASSWORD=aifina_p23_su_pw",
-                    &container,
-                    "psql",
-                    "-h",
-                    "127.0.0.1",
-                    "-U",
-                    "postgres",
-                    "-d",
-                    "aifina_p23_src",
-                    "-c",
-                    "SELECT 1",
-                ])
-                .output()
-                .is_ok_and(|o| o.status.success());
-            if ok && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                let _ = Command::new("docker")
-                    .args(["rm", "-f", &container])
-                    .output();
-                return Err("timed out waiting for pg19 container".to_owned());
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        Ok(Self {
-            container,
-            port,
-            src_db: "aifina_p23_src".to_owned(),
-        })
-    }
-
-    pub(crate) fn dsn(&self, db: &str, user: &str, pw: &str) -> String {
-        format!("postgres://{user}:{pw}@127.0.0.1:{}/{db}", self.port)
-    }
-}
-
-impl Drop for TestPg19 {
-    fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["rm", "-f", &self.container])
-            .output();
-    }
-}
+pub(crate) use aifina_testkit::TestPg19;
 
 pub(crate) async fn connect_raw(dsn: &str, max_conns: u32) -> Result<PgPool, String> {
     let opts = PgConnectOptions::from_str(dsn).map_err(|e| e.to_string())?;
@@ -197,63 +103,10 @@ pub(crate) async fn bootstrap_pg_src_and_dst(
     Ok((su_src, su_dst))
 }
 
-async fn apply_dp_ddl(su: &PgPool) -> Result<(), String> {
-    sqlx::raw_sql(AssertSqlSafe(PG19_8GUC_AND_PAIRED_RLS_DDL_SQL.to_owned()))
-        .execute(su)
-        .await
-        .map_err(|e| format!("0002: {e}"))?;
-    sqlx::raw_sql(AssertSqlSafe(PG19_SDK_BASELINE_TABLES_RLS_SQL.to_owned()))
-        .execute(su)
-        .await
-        .map_err(|e| format!("0003: {e}"))?;
-    sqlx::raw_sql(AssertSqlSafe(DATA_PLANE_IDEMPOTENCY_DDL_SQL.to_owned()))
-        .execute(su)
-        .await
-        .map_err(|e| format!("idemp: {e}"))?;
-    apply_data_plane_p23_migrations(su)
-        .await
-        .map_err(|e| format!("p23dp: {e}"))?;
-    Ok(())
-}
-
-pub(crate) async fn seed_pg_org_and_accounts(
-    su: &PgPool,
-    ten_id: &str,
-    org_id: &str,
-    epoch: i64,
-    fence_state: &str,
-    write_fenced: bool,
-) -> Result<(), String> {
-    let mut tx = su.begin().await.map_err(|e| e.to_string())?;
-    sqlx::query("SET LOCAL session_replication_role = replica")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.ref_currency (id, code, numeric_code, minor_exponent, rounding_mode_amount, rounding_mode_price, created_at)
-         VALUES ('cur_01J00000000000000000000001', 'USD', '840', 2, 'HALF_UP', 'HALF_UP', 1000) ON CONFLICT (code) DO NOTHING",
-    ).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.core_organization
-         (id, created_at, name, country_jurisdiction_id, functional_currency, org_kind, tenant_account_id, placement_epoch, write_fence_state, settings)
-         VALUES ($1, 1000, 'Org Test', 'ZZ', 'USD', 'LEGAL_ENTITY', $2, $3, $4, '{}')
-         ON CONFLICT (id) DO UPDATE SET placement_epoch = EXCLUDED.placement_epoch, write_fence_state = EXCLUDED.write_fence_state",
-    ).bind(org_id).bind(ten_id).bind(epoch).bind(fence_state).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.sys_org_local_epoch (org_id, active_epoch, write_fenced, cdc_capture_on, fenced_reason, updated_at)
-         VALUES ($1, $2, $3, FALSE, NULL, 1000)
-         ON CONFLICT (org_id) DO UPDATE SET active_epoch = EXCLUDED.active_epoch, write_fenced = EXCLUDED.write_fenced",
-    ).bind(org_id).bind(epoch).bind(write_fenced).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    let lin_origin = format!("lin_orig_{org_id}");
-    sqlx::query(
-        "INSERT INTO public.sys_runtime_lineage (org_id, origin_lineage_id, lineage_id, db_writer_epoch, last_external_effect_seq, high_water_hlc, fenced_read_only, reconciliation_status, updated_at)
-         VALUES ($1, $2, $2, 1, 0, '0', FALSE, 'CLEAN', 1000) ON CONFLICT (org_id) DO NOTHING",
-    ).bind(org_id).bind(&lin_origin).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    sqlx::query("INSERT INTO public.sys_tenant_sync_seq (org_id, last_commit_seq) VALUES ($1, 0) ON CONFLICT (org_id) DO NOTHING")
-        .bind(org_id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    tx.commit().await.map_err(|e| e.to_string())?;
-    Ok(())
-}
+#[path = "../support/metadata_database.rs"]
+mod database;
+use database::apply_dp_ddl;
+pub(crate) use database::seed_pg_org_and_accounts;
 
 pub(crate) async fn seed_pg_10k_or_n_rows(
     su: &PgPool,
@@ -276,9 +129,9 @@ pub(crate) async fn seed_pg_10k_or_n_rows(
     }
     for chunk in doc_ids.chunks(500) {
         sqlx::query(
-            "INSERT INTO public.doc_document
-             (id, org_id, created_at, doc_type, doc_number, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
-             SELECT d, $1, 1000, 'INVOICE', 'N-' || d, 20260601, '2026-06-01', 'DRAFT', 'USD', 10000, 0, 'API', '{}'
+            "INSERT INTO public.doc_header
+             (id, org_id, created_at, doc_type, draft_revision, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
+             SELECT d, $1, 1000, 'INVOICE', 0, 20260601, '2026-06-01', 'DRAFT', 'USD', 10000, 0, 'API', '{}'
              FROM UNNEST($2::text[]) AS d ON CONFLICT DO NOTHING",
         ).bind(org_id).bind(chunk).execute(&mut *tx).await.map_err(|e| e.to_string())?;
     }

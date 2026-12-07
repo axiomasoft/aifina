@@ -377,13 +377,15 @@ pub(crate) async fn poll_cdc_pg(
         let pk_str: String = r.get("pk_tuple_jcs");
         let new_str: Option<String> = r.get("row_payload_jcs");
         let old_str: Option<String> = r.get("old_row_payload_jcs");
+        let table: String = r.get("table_name");
+        let parse = |s: &str| super::table_io::parse_portable_row(&table, s, false);
         out.push(CdcEventRow {
             cdc_seq: r.get("cdc_seq"),
-            table_name: r.get("table_name"),
+            table_name: table.clone(),
             op_kind: r.get("op_kind"),
             pk_tuple: parse_canonical_json(&pk_str)?,
-            new_row: new_str.as_deref().map(parse_canonical_json).transpose()?,
-            old_row: old_str.as_deref().map(parse_canonical_json).transpose()?,
+            new_row: new_str.as_deref().map(parse).transpose()?,
+            old_row: old_str.as_deref().map(parse).transpose()?,
         });
     }
     Ok(out)
@@ -511,11 +513,12 @@ pub(crate) async fn ack_cdc_pg(
         let op: String = r.get("op_kind");
         let old_s: Option<String> = r.get("old_row_payload_jcs");
         let new_s: Option<String> = r.get("row_payload_jcs");
+        let parse = |s: &str| super::table_io::parse_portable_row(&tbl, s, false);
         out.push((
-            tbl,
+            tbl.clone(),
             op,
-            old_s.as_deref().map(parse_canonical_json).transpose()?,
-            new_s.as_deref().map(parse_canonical_json).transpose()?,
+            old_s.as_deref().map(parse).transpose()?,
+            new_s.as_deref().map(parse).transpose()?,
         ));
     }
     Ok(out)

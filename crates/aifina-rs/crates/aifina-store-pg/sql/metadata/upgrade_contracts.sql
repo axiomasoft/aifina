@@ -1,0 +1,9 @@
+ALTER TABLE cat_contract ADD COLUMN IF NOT EXISTS contract_kind TEXT;
+ALTER TABLE cat_contract ADD COLUMN IF NOT EXISTS fx_clause_mode TEXT;
+ALTER TABLE cat_contract ADD COLUMN IF NOT EXISTS fx_spread_bps BIGINT;
+ALTER TABLE cat_contract ADD COLUMN IF NOT EXISTS fx_fixed_rate_nano BIGINT;
+ALTER TABLE cat_contract ADD COLUMN IF NOT EXISTS fx_corridor_min_nano BIGINT;
+ALTER TABLE cat_contract ADD COLUMN IF NOT EXISTS fx_corridor_max_nano BIGINT;
+ALTER TABLE cat_contract ADD COLUMN IF NOT EXISTS igk_code TEXT;
+ALTER TABLE cat_contract ADD COLUMN IF NOT EXISTS vat_agent_kvo TEXT;
+ALTER TABLE cat_contract ADD COLUMN IF NOT EXISTS ic_partner_org_id TEXT;

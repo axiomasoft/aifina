@@ -91,3 +91,5 @@ pub use xsd::{XsdValidationReport, XsdValidator, XsdViolation};
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-ports";
+
+pub mod ports;

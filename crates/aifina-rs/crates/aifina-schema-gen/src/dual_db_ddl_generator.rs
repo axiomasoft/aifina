@@ -360,6 +360,7 @@ impl DualDbDdlCompiler {
         }
 
         out.push_str(&format!("    PRIMARY KEY ({})", t.primary_key.join(", ")));
+        out.push_str(crate::metadata_tables::foreign_keys(t.name));
 
         if let MutabilityPolicy::LedgerSealedHeader = t.mutability {
             out.push_str(&format!(
@@ -597,6 +598,7 @@ impl DualDbDdlCompiler {
         }
 
         out.push_str(&format!("    PRIMARY KEY ({})", t.primary_key.join(", ")));
+        out.push_str(crate::metadata_tables::foreign_keys(t.name));
 
         if let MutabilityPolicy::LedgerSealedHeader = t.mutability {
             out.push_str(

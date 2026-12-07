@@ -577,6 +577,15 @@ CREATE TABLE IF NOT EXISTS public.cat_contract (
     contract_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(contract_date)),
     currency TEXT COLLATE "C" NOT NULL,
     is_active BOOLEAN NOT NULL,
+    contract_kind TEXT COLLATE "C",
+    fx_clause_mode TEXT COLLATE "C",
+    fx_spread_bps BIGINT,
+    fx_fixed_rate_nano BIGINT,
+    fx_corridor_min_nano BIGINT,
+    fx_corridor_max_nano BIGINT,
+    igk_code TEXT COLLATE "C",
+    vat_agent_kvo TEXT COLLATE "C",
+    ic_partner_org_id TEXT COLLATE "C" CHECK ((ic_partner_org_id IS NULL OR (ic_partner_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     PRIMARY KEY (org_id, id)
 );
 CALL axioma.install_paired_force_rls('public', 'cat_contract', 'org_id', NULL, NULL, false, false, false);
@@ -592,26 +601,33 @@ CREATE TABLE IF NOT EXISTS public.ext_identity_link (
     external_id TEXT COLLATE "C" NOT NULL,
     entity_kind TEXT COLLATE "C" NOT NULL,
     internal_id TEXT COLLATE "C" NOT NULL CHECK (internal_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    external_bigint_id BIGINT,
+    valid_from BIGINT,
+    valid_to BIGINT CHECK (valid_to IS NULL OR valid_to > COALESCE(valid_from, created_at)),
     PRIMARY KEY (org_id, id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ext_identity_link_uq ON public.ext_identity_link (org_id, external_system, external_id, entity_kind);
-CALL axioma.install_paired_force_rls('public', 'ext_identity_link', 'org_id', NULL, NULL, false, true, false);
+CREATE UNIQUE INDEX IF NOT EXISTS ext_identity_window_uq ON public.ext_identity_link (org_id, external_system, entity_kind, external_id, valid_from);
+CALL axioma.install_paired_force_rls('public', 'ext_identity_link', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ext_identity_link ON public.ext_identity_link;
+CREATE TRIGGER trg_worm_ext_identity_link BEFORE UPDATE OR DELETE ON public.ext_identity_link FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ext_identity_link_stmt ON public.ext_identity_link;
+CREATE TRIGGER trg_worm_ext_identity_link_stmt BEFORE UPDATE OR DELETE ON public.ext_identity_link FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_ext_identity_link_trunc ON public.ext_identity_link;
 CREATE TRIGGER trg_worm_ext_identity_link_trunc BEFORE TRUNCATE ON public.ext_identity_link FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
--- Table: public.doc_document
-CREATE TABLE IF NOT EXISTS public.doc_document (
+-- Table: public.doc_header
+CREATE TABLE IF NOT EXISTS public.doc_header (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     created_at BIGINT NOT NULL,
     doc_type TEXT COLLATE "C" NOT NULL,
-    doc_number TEXT COLLATE "C",
+    number TEXT COLLATE "C",
     doc_date BIGINT NOT NULL,
     economic_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(economic_date)),
     party_id TEXT COLLATE "C" CHECK ((party_id IS NULL OR (party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     contract_id TEXT COLLATE "C" CHECK ((contract_id IS NULL OR (contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     direction_id TEXT COLLATE "C" CHECK ((direction_id IS NULL OR (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
-    status TEXT COLLATE "C" NOT NULL,
+    status TEXT COLLATE "C" NOT NULL CHECK (((status = 'DRAFT' AND number IS NULL AND posted_at IS NULL AND posted_by IS NULL) OR (status IN ('POSTED','REVERSED','SUPERSEDED_BY_ADJUSTMENT') AND number IS NOT NULL AND posted_at IS NOT NULL AND posted_by IS NOT NULL))),
     currency TEXT COLLATE "C" NOT NULL,
     total_minor BIGINT NOT NULL,
     total_tax_minor BIGINT NOT NULL,
@@ -620,12 +636,15 @@ CREATE TABLE IF NOT EXISTS public.doc_document (
     ext TEXT COLLATE "C" NOT NULL CHECK ((ext::jsonb IS NOT NULL)),
     posted_at BIGINT,
     posted_by TEXT COLLATE "C",
-    PRIMARY KEY (org_id, id)
+    draft_revision BIGINT NOT NULL CHECK (draft_revision >= 0),
+    corrects_doc_id TEXT COLLATE "C" CHECK ((corrects_doc_id IS NULL OR (corrects_doc_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,corrects_doc_id) REFERENCES doc_header(org_id,id)
 );
-CREATE INDEX IF NOT EXISTS doc_document_org_dir_date_idx ON public.doc_document (org_id, direction_id, economic_date, id);
-CALL axioma.install_paired_force_rls('public', 'doc_document', 'org_id', 'direction_id', NULL, false, false, false);
-DROP TRIGGER IF EXISTS trg_worm_doc_document_trunc ON public.doc_document;
-CREATE TRIGGER trg_worm_doc_document_trunc BEFORE TRUNCATE ON public.doc_document FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE UNIQUE INDEX IF NOT EXISTS doc_header_number_uq ON public.doc_header (org_id, doc_type, number) WHERE (number IS NOT NULL);
+CALL axioma.install_paired_force_rls('public', 'doc_header', 'org_id', 'direction_id', NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_header_trunc ON public.doc_header;
+CREATE TRIGGER trg_worm_doc_header_trunc BEFORE TRUNCATE ON public.doc_header FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 -- Table: public.doc_line
 CREATE TABLE IF NOT EXISTS public.doc_line (
@@ -641,7 +660,8 @@ CREATE TABLE IF NOT EXISTS public.doc_line (
     tax_rule_version_id TEXT COLLATE "C" CHECK ((tax_rule_version_id IS NULL OR (tax_rule_version_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     tax_amount_minor BIGINT NOT NULL,
     ext TEXT COLLATE "C" NOT NULL CHECK ((ext::jsonb IS NOT NULL)),
-    PRIMARY KEY (org_id, id)
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,document_id) REFERENCES doc_header(org_id,id) ON DELETE RESTRICT
 );
 CALL axioma.install_paired_force_rls('public', 'doc_line', 'org_id', NULL, NULL, false, true, false);
 DROP TRIGGER IF EXISTS trg_worm_doc_line_trunc ON public.doc_line;
@@ -2101,4 +2121,290 @@ CREATE TRIGGER trg_worm_receipt_print_journal_stmt BEFORE UPDATE OR DELETE ON pu
 DROP TRIGGER IF EXISTS trg_worm_receipt_print_journal_trunc ON public.receipt_print_journal;
 CREATE TRIGGER trg_worm_receipt_print_journal_trunc BEFORE TRUNCATE ON public.receipt_print_journal FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.ext_identity_alias
+CREATE TABLE IF NOT EXISTS public.ext_identity_alias (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    external_system TEXT COLLATE "C" NOT NULL,
+    entity_kind TEXT COLLATE "C" NOT NULL,
+    alias_external_id TEXT COLLATE "C" NOT NULL,
+    canonical_link_id TEXT COLLATE "C" NOT NULL CHECK (canonical_link_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    canonical_internal_ulid TEXT COLLATE "C" NOT NULL CHECK (canonical_internal_ulid ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    merged_at BIGINT NOT NULL,
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ext_alias_source_uq ON public.ext_identity_alias (org_id, external_system, entity_kind, alias_external_id);
+CALL axioma.install_paired_force_rls('public', 'ext_identity_alias', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ext_identity_alias ON public.ext_identity_alias;
+CREATE TRIGGER trg_worm_ext_identity_alias BEFORE UPDATE OR DELETE ON public.ext_identity_alias FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ext_identity_alias_stmt ON public.ext_identity_alias;
+CREATE TRIGGER trg_worm_ext_identity_alias_stmt BEFORE UPDATE OR DELETE ON public.ext_identity_alias FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ext_identity_alias_trunc ON public.ext_identity_alias;
+CREATE TRIGGER trg_worm_ext_identity_alias_trunc BEFORE TRUNCATE ON public.ext_identity_alias FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cst_record
+CREATE TABLE IF NOT EXISTS public.cst_record (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sandbox BOOLEAN NOT NULL,
+    entity_key TEXT COLLATE "C" NOT NULL,
+    data_json JSONB NOT NULL,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id)
+);
+CALL axioma.install_paired_force_rls('public', 'cst_record', 'org_id', NULL, NULL, false, false, true);
+DROP TRIGGER IF EXISTS trg_worm_cst_record_trunc ON public.cst_record;
+CREATE TRIGGER trg_worm_cst_record_trunc BEFORE TRUNCATE ON public.cst_record FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cst_module_link
+CREATE TABLE IF NOT EXISTS public.cst_module_link (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sandbox BOOLEAN NOT NULL,
+    source_entity TEXT COLLATE "C" NOT NULL,
+    source_id TEXT COLLATE "C" NOT NULL CHECK (source_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    link_name TEXT COLLATE "C" NOT NULL,
+    target_entity TEXT COLLATE "C" NOT NULL,
+    target_id TEXT COLLATE "C" NOT NULL CHECK (target_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    ext_json JSONB NOT NULL,
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cst_module_link_source_uq ON public.cst_module_link (org_id, is_sandbox, source_entity, source_id, link_name);
+CALL axioma.install_paired_force_rls('public', 'cst_module_link', 'org_id', NULL, NULL, true, false, true);
+DROP TRIGGER IF EXISTS trg_worm_cst_module_link ON public.cst_module_link;
+CREATE TRIGGER trg_worm_cst_module_link BEFORE UPDATE OR DELETE ON public.cst_module_link FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_cst_module_link_stmt ON public.cst_module_link;
+CREATE TRIGGER trg_worm_cst_module_link_stmt BEFORE UPDATE OR DELETE ON public.cst_module_link FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_cst_module_link_trunc ON public.cst_module_link;
+CREATE TRIGGER trg_worm_cst_module_link_trunc BEFORE TRUNCATE ON public.cst_module_link FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.party_party_version
+CREATE TABLE IF NOT EXISTS public.party_party_version (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    party_id TEXT COLLATE "C" NOT NULL CHECK (party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to)))),
+    recorded_at BIGINT NOT NULL,
+    superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    superseded_at BIGINT CHECK (superseded_at IS NULL OR superseded_at > recorded_at),
+    value_json JSONB NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,party_id) REFERENCES party_party(org_id,id) ON DELETE RESTRICT,
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES public.party_party_version (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_party_party_version_active_slice EXCLUDE USING gist (org_id WITH =, party_id WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
+);
+CALL axioma.install_paired_force_rls('public', 'party_party_version', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_party_party_version_supersede_only ON public.party_party_version;
+CREATE TRIGGER trg_party_party_version_supersede_only BEFORE UPDATE ON public.party_party_version FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_party_party_version_del ON public.party_party_version;
+CREATE TRIGGER trg_worm_party_party_version_del BEFORE DELETE ON public.party_party_version FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_party_party_version_trunc ON public.party_party_version;
+CREATE TRIGGER trg_worm_party_party_version_trunc BEFORE TRUNCATE ON public.party_party_version FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.info_register_version
+CREATE TABLE IF NOT EXISTS public.info_register_version (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    resource_id TEXT COLLATE "C" NOT NULL CHECK (resource_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to)))),
+    recorded_at BIGINT NOT NULL,
+    superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    superseded_at BIGINT CHECK (superseded_at IS NULL OR superseded_at > recorded_at),
+    value_json JSONB NOT NULL,
+    PRIMARY KEY (org_id, id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES public.info_register_version (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_info_register_version_active_slice EXCLUDE USING gist (org_id WITH =, resource_id WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
+);
+CALL axioma.install_paired_force_rls('public', 'info_register_version', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_info_register_version_supersede_only ON public.info_register_version;
+CREATE TRIGGER trg_info_register_version_supersede_only BEFORE UPDATE ON public.info_register_version FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_info_register_version_del ON public.info_register_version;
+CREATE TRIGGER trg_worm_info_register_version_del BEFORE DELETE ON public.info_register_version FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_info_register_version_trunc ON public.info_register_version;
+CREATE TRIGGER trg_worm_info_register_version_trunc BEFORE TRUNCATE ON public.info_register_version FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.doc_number_sequence
+CREATE TABLE IF NOT EXISTS public.doc_number_sequence (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    doc_type TEXT COLLATE "C" NOT NULL,
+    fiscal_year BIGINT NOT NULL,
+    node_subprefix TEXT COLLATE "C" NOT NULL,
+    prefix_pattern TEXT COLLATE "C" NOT NULL,
+    pad_width BIGINT NOT NULL CHECK (pad_width BETWEEN 1 AND 12),
+    last_number BIGINT NOT NULL CHECK (last_number >= 0),
+    PRIMARY KEY (org_id, doc_type, fiscal_year, node_subprefix)
+);
+CALL axioma.install_paired_force_rls('public', 'doc_number_sequence', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_number_sequence_trunc ON public.doc_number_sequence;
+CREATE TRIGGER trg_worm_doc_number_sequence_trunc BEFORE TRUNCATE ON public.doc_number_sequence FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.inv_availability_slot
+CREATE TABLE IF NOT EXISTS public.inv_availability_slot (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    scope_kind TEXT COLLATE "C" NOT NULL CHECK (scope_kind IN ('STOCK_SKU','CASH_DESK_50','QUOTA_LIMIT')),
+    warehouse_id TEXT COLLATE "C" NOT NULL CHECK (warehouse_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    item_variant_id TEXT COLLATE "C" NOT NULL CHECK (item_variant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    slot_no BIGINT NOT NULL CHECK (slot_no BETWEEN 0 AND 15),
+    available_qty_micro BIGINT NOT NULL CHECK (available_qty_micro >= 0),
+    PRIMARY KEY (org_id, scope_kind, warehouse_id, item_variant_id, slot_no)
+);
+CALL axioma.install_paired_force_rls('public', 'inv_availability_slot', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_inv_availability_slot_trunc ON public.inv_availability_slot;
+CREATE TRIGGER trg_worm_inv_availability_slot_trunc BEFORE TRUNCATE ON public.inv_availability_slot FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.accum_generic_movement
+CREATE TABLE IF NOT EXISTS public.accum_generic_movement (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    seq BIGINT NOT NULL,
+    economic_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(economic_date)),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    recorder_doc_id TEXT COLLATE "C" NOT NULL CHECK (recorder_doc_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    scope_kind TEXT COLLATE "C" NOT NULL,
+    warehouse_id TEXT COLLATE "C" NOT NULL CHECK (warehouse_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    item_variant_id TEXT COLLATE "C" NOT NULL CHECK (item_variant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    movement_sign BIGINT NOT NULL CHECK (movement_sign IN (-1,1)),
+    qty_micro BIGINT NOT NULL CHECK (qty_micro >= 0),
+    amount_minor BIGINT NOT NULL,
+    currency TEXT COLLATE "C" NOT NULL,
+    is_red_storno BOOLEAN NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,recorder_doc_id) REFERENCES doc_header(org_id,id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS accum_movement_seq_uq ON public.accum_generic_movement (org_id, seq);
+CALL axioma.install_paired_force_rls('public', 'accum_generic_movement', 'org_id', 'direction_id', NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_accum_generic_movement ON public.accum_generic_movement;
+CREATE TRIGGER trg_worm_accum_generic_movement BEFORE UPDATE OR DELETE ON public.accum_generic_movement FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_accum_generic_movement_stmt ON public.accum_generic_movement;
+CREATE TRIGGER trg_worm_accum_generic_movement_stmt BEFORE UPDATE OR DELETE ON public.accum_generic_movement FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_accum_generic_movement_trunc ON public.accum_generic_movement;
+CREATE TRIGGER trg_worm_accum_generic_movement_trunc BEFORE TRUNCATE ON public.accum_generic_movement FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.accum_movement_clock
+CREATE TABLE IF NOT EXISTS public.accum_movement_clock (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    last_seq BIGINT NOT NULL CHECK (last_seq > 0),
+    PRIMARY KEY (org_id)
+);
+CALL axioma.install_paired_force_rls('public', 'accum_movement_clock', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_accum_movement_clock_trunc ON public.accum_movement_clock;
+CREATE TRIGGER trg_worm_accum_movement_clock_trunc BEFORE TRUNCATE ON public.accum_movement_clock FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.accum_generic_month_bucket
+CREATE TABLE IF NOT EXISTS public.accum_generic_month_bucket (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    scope_kind TEXT COLLATE "C" NOT NULL,
+    warehouse_id TEXT COLLATE "C" NOT NULL CHECK (warehouse_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    item_variant_id TEXT COLLATE "C" NOT NULL CHECK (item_variant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    through_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(through_date)),
+    currency TEXT COLLATE "C" NOT NULL,
+    opening_minor BIGINT NOT NULL,
+    in_turnover_minor BIGINT NOT NULL,
+    out_turnover_minor BIGINT NOT NULL,
+    closing_minor BIGINT NOT NULL,
+    source_watermark BIGINT NOT NULL,
+    PRIMARY KEY (org_id, scope_kind, warehouse_id, item_variant_id, direction_id, currency, through_date)
+);
+CALL axioma.install_paired_force_rls('public', 'accum_generic_month_bucket', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_accum_generic_month_bucket ON public.accum_generic_month_bucket;
+CREATE TRIGGER trg_worm_accum_generic_month_bucket BEFORE UPDATE OR DELETE ON public.accum_generic_month_bucket FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_accum_generic_month_bucket_stmt ON public.accum_generic_month_bucket;
+CREATE TRIGGER trg_worm_accum_generic_month_bucket_stmt BEFORE UPDATE OR DELETE ON public.accum_generic_month_bucket FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_accum_generic_month_bucket_trunc ON public.accum_generic_month_bucket;
+CREATE TRIGGER trg_worm_accum_generic_month_bucket_trunc BEFORE TRUNCATE ON public.accum_generic_month_bucket FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.calc_accrual_entry
+CREATE TABLE IF NOT EXISTS public.calc_accrual_entry (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    registration_period TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(registration_period)),
+    action_start TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(action_start)),
+    action_end TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(action_end) AND action_end >= action_start),
+    base_start TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(base_start)),
+    base_end TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(base_end) AND base_end >= base_start),
+    displaces_entry_id TEXT COLLATE "C" CHECK ((displaces_entry_id IS NULL OR (displaces_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    effective_days_milli BIGINT NOT NULL CHECK (effective_days_milli >= 0),
+    amount_minor BIGINT NOT NULL,
+    currency TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,displaces_entry_id) REFERENCES calc_accrual_entry(org_id,id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS calc_displacement_uq ON public.calc_accrual_entry (org_id, registration_period, displaces_entry_id) WHERE (displaces_entry_id IS NOT NULL);
+CALL axioma.install_paired_force_rls('public', 'calc_accrual_entry', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_calc_accrual_entry ON public.calc_accrual_entry;
+CREATE TRIGGER trg_worm_calc_accrual_entry BEFORE UPDATE OR DELETE ON public.calc_accrual_entry FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_calc_accrual_entry_stmt ON public.calc_accrual_entry;
+CREATE TRIGGER trg_worm_calc_accrual_entry_stmt BEFORE UPDATE OR DELETE ON public.calc_accrual_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_calc_accrual_entry_trunc ON public.calc_accrual_entry;
+CREATE TRIGGER trg_worm_calc_accrual_entry_trunc BEFORE TRUNCATE ON public.calc_accrual_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
+CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
+ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;
+ALTER TABLE party_party ADD CONSTRAINT chk_party_person_privacy CHECK (kind <> 'person' OR (name = 'Физлицо #' || id AND pii_subject_id IS NOT NULL AND name_sort_key=lower(name)));
+CREATE INDEX IF NOT EXISTS custom_data_search_idx ON cst_record USING GIN(data_json jsonb_path_ops);
+DROP POLICY IF EXISTS custom_record_sandbox ON cst_record;
+CREATE POLICY custom_record_sandbox ON cst_record AS RESTRICTIVE FOR ALL USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+DROP POLICY IF EXISTS custom_link_sandbox ON cst_module_link;
+CREATE POLICY custom_link_sandbox ON cst_module_link AS RESTRICTIVE FOR ALL USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+INSERT INTO party_identifier_scheme(id,created_at,scheme_key,validation) VALUES
+('sch_00000000000000000000000001',0,'ru.inn','{}'),
+('sch_00000000000000000000000002',0,'ru.kpp','{}'),
+('sch_00000000000000000000000003',0,'ru.ogrn','{}'),
+('sch_00000000000000000000000004',0,'ru.ogrnip','{}'),
+('sch_00000000000000000000000005',0,'ru.snils','{}'),
+('sch_00000000000000000000000006',0,'ru.okpo','{}'),
+('sch_00000000000000000000000007',0,'1c.guid','{}'),
+('sch_00000000000000000000000008',0,'edo.participant_id','{}')
+ON CONFLICT(scheme_key) DO NOTHING;
+DROP INDEX IF EXISTS ext_identity_link_uq;
+ALTER TABLE ext_identity_link DROP CONSTRAINT IF EXISTS ext_identity_active_range;
+ALTER TABLE ext_identity_link ADD CONSTRAINT ext_identity_active_range EXCLUDE USING gist(org_id WITH =,external_system WITH =,entity_kind WITH =,external_id WITH =,int8range(COALESCE(valid_from,created_at),valid_to,'[)') WITH &&);
+ALTER TABLE ref_article DROP CONSTRAINT IF EXISTS article_classification;
+ALTER TABLE ref_article ADD CONSTRAINT article_classification CHECK (article_kind IN ('PNL_REV','PNL_EXP','CF_OP','CF_INV','CF_FIN','BALANCE_OTHER') AND nu_deductible_mode IN ('DEDUCTIBLE_100','NORMATIVE_4PCT_FOT','NORMATIVE_1PCT_REV','NON_DEDUCTIBLE_270')) NOT VALID;
+CREATE INDEX IF NOT EXISTS accumulation_tail_idx ON accum_generic_movement(org_id,scope_kind,warehouse_id,item_variant_id,direction_id,currency,economic_date,seq);
+CREATE INDEX IF NOT EXISTS party_known_idx ON party_party_version(org_id,party_id,recorded_at);
+CREATE INDEX IF NOT EXISTS info_known_idx ON info_register_version(org_id,resource_id,recorded_at);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_correction_original_uq ON doc_header(org_id,corrects_doc_id) WHERE corrects_doc_id IS NOT NULL;
+CREATE OR REPLACE FUNCTION axioma.guard_posted_header() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP='UPDATE' AND OLD.status='POSTED' AND NEW.status='REVERSED' AND (to_jsonb(OLD)-'status')=(to_jsonb(NEW)-'status') AND EXISTS(SELECT 1 FROM doc_header correction WHERE correction.org_id=OLD.org_id AND correction.corrects_doc_id=OLD.id AND correction.status='POSTED') THEN RETURN NEW; END IF;
+    IF OLD.status <> 'DRAFT' THEN RAISE EXCEPTION 'ERR_IMMUTABLE_POSTED_DOC' USING ERRCODE='55000'; END IF;
+    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER guard_posted_header BEFORE UPDATE OR DELETE ON doc_header FOR EACH ROW EXECUTE FUNCTION axioma.guard_posted_header();
+CREATE OR REPLACE FUNCTION axioma.guard_document_line() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        PERFORM 1 FROM doc_header WHERE org_id=OLD.org_id AND id=OLD.document_id AND status='DRAFT' FOR UPDATE;
+        IF NOT FOUND THEN RAISE EXCEPTION 'ERR_IMMUTABLE_POSTED_DOC' USING ERRCODE='55000'; END IF;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        PERFORM 1 FROM doc_header WHERE org_id=NEW.org_id AND id=NEW.document_id AND status='DRAFT' FOR UPDATE;
+        IF NOT FOUND THEN RAISE EXCEPTION 'ERR_IMMUTABLE_POSTED_DOC' USING ERRCODE='55000'; END IF;
+        RETURN NEW;
+    END IF;
+    RETURN OLD;
+END $$;
+CREATE OR REPLACE TRIGGER guard_document_line BEFORE INSERT OR UPDATE OR DELETE ON doc_line FOR EACH ROW EXECUTE FUNCTION axioma.guard_document_line();
+ALTER TABLE doc_header ALTER COLUMN draft_revision SET DEFAULT 0;
+
+DROP POLICY IF EXISTS doc_line_header_scope ON doc_line;
+CREATE POLICY doc_line_header_scope ON doc_line AS RESTRICTIVE FOR ALL TO axioma_app
+USING (EXISTS(SELECT 1 FROM doc_header d WHERE d.org_id=doc_line.org_id AND d.id=doc_line.document_id))
+WITH CHECK (EXISTS(SELECT 1 FROM doc_header d WHERE d.org_id=doc_line.org_id AND d.id=doc_line.document_id));
+CREATE OR REPLACE VIEW doc_document WITH (security_invoker = true) AS
+SELECT id,org_id,created_at,doc_type,number AS doc_number,doc_date,economic_date,party_id,contract_id,direction_id,status,currency,total_minor,total_tax_minor,tax_calculation_id,origin,ext,posted_at,posted_by FROM doc_header;
+GRANT SELECT, INSERT, UPDATE, DELETE ON doc_document TO axioma_app;
 COMMIT;

@@ -50,3 +50,5 @@ pub use rusqlite;
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-store-sqlite";
+
+pub mod adapters;

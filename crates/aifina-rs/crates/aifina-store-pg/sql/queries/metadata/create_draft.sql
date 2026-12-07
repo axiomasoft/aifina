@@ -1,0 +1,1 @@
+INSERT INTO doc_header(org_id,id,doc_type,economic_date,currency,direction_id,created_at,doc_date,status,total_minor,total_tax_minor,origin,ext,draft_revision) VALUES($1,$2,$3,$4,$5,$6,$7,$7,'DRAFT',0,0,'NATIVE','{}',0);

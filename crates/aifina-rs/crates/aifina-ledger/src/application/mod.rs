@@ -1,0 +1,130 @@
+//! Draft editing and posting within the caller's transaction.
+use crate::domain::posting::{DocumentPostingContributor, RegisterMovementContributor};
+use crate::{
+    domain::{
+        balance::{aggregate, invalid},
+        documents::{PatchDocumentLinesDiffCommand, Post},
+    },
+    ports::DocumentRepository,
+};
+use aifina_core::{CurrencyCode, Money, ProblemDetails};
+use std::num::NonZeroUsize;
+
+/// Operational draft editing limit and writer subseries.
+pub struct DocumentConfig {
+    limit: NonZeroUsize,
+    node: String,
+    contributors: &'static [&'static dyn DocumentPostingContributor],
+}
+impl DocumentConfig {
+    /// Bind limits and series to the host configuration.
+    pub fn new(limit: usize, node: &str) -> Result<Self, ProblemDetails> {
+        let limit = NonZeroUsize::new(limit).ok_or_else(|| invalid("empty patch limit"))?;
+        if node.is_empty() || !node.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+            return Err(invalid("invalid writer subseries"));
+        }
+        Ok(Self {
+            limit,
+            node: node.to_owned(),
+            contributors: &[&RegisterMovementContributor],
+        })
+    }
+}
+/// Ordered workflows for editing and posting.
+pub struct DocumentLifecycleService<'a, R> {
+    repo: &'a mut R,
+    config: &'a DocumentConfig,
+}
+impl<'a, R: DocumentRepository> DocumentLifecycleService<'a, R> {
+    /// Bind repository already enlisted in the receipt transaction.
+    pub fn new(repo: &'a mut R, config: &'a DocumentConfig) -> Self {
+        Self { repo, config }
+    }
+    /// Patch only named identities and recalculate totals from all final rows.
+    pub async fn patch(
+        &mut self,
+        patch: PatchDocumentLinesDiffCommand,
+    ) -> Result<(), ProblemDetails> {
+        let id = &patch.doc_id;
+        let (_, _, currency) = self
+            .repo
+            .lock_draft(id, patch.expected_draft_revision)
+            .await?;
+        patch.validate(currency, self.config.limit.get())?;
+        for line in &patch.added_lines {
+            self.repo.insert_line(id, line).await?
+        }
+        for line in &patch.updated_lines {
+            self.repo.update_line(id, line).await?
+        }
+        for line in &patch.removed_line_ids {
+            self.repo.remove_line(id, line).await?
+        }
+        let (total, tax) = totals(currency, self.repo.amounts(id).await?)?;
+        self.repo
+            .finish_patch(id, patch.expected_draft_revision, total, tax)
+            .await
+    }
+    /// Run period admission, contributor validation, guard, late allocation and sealing.
+    pub async fn post_document(
+        &mut self,
+        post: Post,
+        idempotency: &str,
+    ) -> Result<(), ProblemDetails> {
+        let id = &post.doc_id;
+        let (kind, date, _) = self
+            .repo
+            .lock_draft(id, post.expected_draft_revision)
+            .await?;
+        self.repo.check_period(date).await?;
+        let contributor = self
+            .config
+            .contributors
+            .iter()
+            .find(|c| c.document_type() == kind)
+            .ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.ledger.missing_contributor",
+                    "Required posting contributor is unavailable",
+                )
+                .with_status(409)
+            })?;
+        let moves = contributor.prepare(self.repo.posting_lines(id).await?)?;
+        for (resource, delta) in aggregate(moves.iter().map(|m| (m.resource.clone(), m.delta)))? {
+            self.repo.adjust(&resource, delta, idempotency).await?;
+        }
+        let number = self
+            .repo
+            .next_number(&kind, date.inner().year(), &self.config.node)
+            .await?;
+        for movement in &moves {
+            self.repo.record(id, date, movement).await?
+        }
+        self.repo
+            .seal(id, &number, post.expected_draft_revision)
+            .await
+    }
+}
+/// Sum in checked wide intermediates before enforcing the monetary ceiling.
+pub fn totals(
+    currency: CurrencyCode,
+    rows: Vec<(i64, i64)>,
+) -> Result<(Money, Money), ProblemDetails> {
+    let (mut amount, mut tax) = (0_i128, 0_i128);
+    for (a, t) in rows {
+        amount = amount
+            .checked_add(i128::from(a))
+            .ok_or_else(|| invalid("amount overflow"))?;
+        tax = tax
+            .checked_add(i128::from(t))
+            .ok_or_else(|| invalid("tax overflow"))?;
+    }
+    let money = |v| {
+        Money::new(
+            i64::try_from(v).map_err(|_| invalid("total exceeds i64"))?,
+            currency,
+        )
+        .map_err(|e| invalid(&e.to_string()))
+    };
+    Ok((money(amount)?, money(tax)?))
+}

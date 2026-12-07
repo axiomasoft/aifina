@@ -112,6 +112,22 @@ impl SemanticQuery for AuthzSemanticQuery {
                 }
             }
 
+            if let Some(key) = crate::adapters::metadata::query_ability(&query.view_key) {
+                self.authz.with_lock(|st| {
+                    let snap = compile_snapshot_locked(st, ctx, now_secs)?;
+                    if aifina_authz::lookup_ability(key)
+                        .is_some_and(|s| snap.effective_mask.contains_bit(s.bit_index))
+                    {
+                        Ok(())
+                    } else {
+                        Err(ProblemDetails::from_code(
+                            "aifina.authz.access_denied",
+                            "Metadata view outside active persona",
+                        )
+                        .with_status(403))
+                    }
+                })?;
+            }
             match query.view_key.as_str() {
                 "personas.available" => self.query_available_personas(ctx, now_secs),
                 "personas.effective_abilities" => self.query_effective_abilities(ctx, now_secs),

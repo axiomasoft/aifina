@@ -24,3 +24,5 @@ pub mod runtime;
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-client-bridge";
+
+mod adapters;

@@ -402,14 +402,32 @@ pub(crate) async fn import_snapshot_sqlite(
             )
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
 
+            let mut headers_to_seal = Vec::new();
             for &tbl in MIGRATION_TABLE_DAG {
                 if let Some(rows) = snap_cloned.tables.get(tbl) {
                     for chunk in rows.chunks(MAX_MIGRATION_BATCH_ROWS) {
                         for row in chunk {
-                            upsert_sqlite_row(conn, tbl, row)?;
+                            if matches!(tbl, "doc_header" | "doc_line") &&
+                                fetch_sqlite_row_by_pk(conn, &snap_cloned.org_id, tbl, row)?.as_ref() == Some(row) {
+                                continue;
+                            }
+                            if tbl == "doc_header" && row["status"] != "DRAFT" {
+                                // Restore lines while the header is a draft. The immutable final
+                                // state becomes visible only when the entire snapshot commits.
+                                let mut draft = row.clone();
+                                draft["status"] = Value::String("DRAFT".into());
+                                for col in ["number", "posted_at", "posted_by"] { draft[col] = Value::Null; }
+                                upsert_sqlite_row(conn, tbl, &draft)?;
+                                headers_to_seal.push(row);
+                            } else {
+                                upsert_sqlite_row(conn, tbl, row)?;
+                            }
                         }
                     }
                 }
+            }
+            for header in headers_to_seal {
+                upsert_sqlite_row(conn, "doc_header", header)?;
             }
 
             conn.execute(
@@ -471,21 +489,14 @@ pub(crate) async fn poll_cdc_sqlite(
 
     recs.into_iter()
         .map(|r| {
+            let parse = |s: &str| super::table_io::parse_portable_row(&r.table_name, s, true);
             Ok(CdcEventRow {
                 cdc_seq: r.cdc_seq,
-                table_name: r.table_name,
+                table_name: r.table_name.clone(),
                 op_kind: r.op_kind,
                 pk_tuple: parse_canonical_json(&r.pk_tuple_jcs)?,
-                new_row: r
-                    .row_payload_jcs
-                    .as_deref()
-                    .map(parse_canonical_json)
-                    .transpose()?,
-                old_row: r
-                    .old_row_payload_jcs
-                    .as_deref()
-                    .map(parse_canonical_json)
-                    .transpose()?,
+                new_row: r.row_payload_jcs.as_deref().map(parse).transpose()?,
+                old_row: r.old_row_payload_jcs.as_deref().map(parse).transpose()?,
             })
         })
         .collect()
@@ -633,17 +644,12 @@ pub(crate) async fn ack_cdc_sqlite(
     .map_err(|e| PgStoreError::Backend(format!("sqlite ack join error: {e}")))??;
     recs.into_iter()
         .map(|r| {
+            let parse = |s: &str| super::table_io::parse_portable_row(&r.table_name, s, true);
             Ok((
-                r.table_name,
+                r.table_name.clone(),
                 r.op_kind,
-                r.old_row_payload_jcs
-                    .as_deref()
-                    .map(parse_canonical_json)
-                    .transpose()?,
-                r.row_payload_jcs
-                    .as_deref()
-                    .map(parse_canonical_json)
-                    .transpose()?,
+                r.old_row_payload_jcs.as_deref().map(parse).transpose()?,
+                r.row_payload_jcs.as_deref().map(parse).transpose()?,
             ))
         })
         .collect()

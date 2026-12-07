@@ -1,0 +1,120 @@
+//! Transaction-bound Data Plane metadata adapters.
+mod accruals;
+mod drafts;
+mod migration;
+pub use migration::apply_metadata_migration;
+mod balances;
+mod catalogs;
+mod checkpoints;
+mod contracts;
+mod corrections;
+mod identity;
+mod periods;
+mod reads;
+mod registers;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ledger::application::DocumentConfig;
+pub use reads::query_metadata;
+use serde_json::Value;
+pub(super) struct Repository<'a> {
+    pub(super) conn: &'a rusqlite::Connection,
+    pub(super) ctx: &'a TenantCtx,
+    pub(super) now: i64,
+    pub(super) sandbox: bool,
+}
+pub(super) fn invalid(detail: impl ToString) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.validation.invalid_payload", detail.to_string())
+}
+pub(super) fn db(e: rusqlite::Error) -> ProblemDetails {
+    let detail = e.to_string();
+    if detail.contains("ERR_TEMPORAL_OVERLAP") || detail.contains("active_slice") {
+        return ProblemDetails::from_code(
+            "aifina.metadata.temporal_overlap",
+            "Overlapping version",
+        )
+        .with_status(409);
+    }
+    if detail.contains("ERR_IMMUTABLE_POSTED_DOC") {
+        return ProblemDetails::from_code(
+            "aifina.ledger.immutable_posted_doc",
+            "Posted document is immutable",
+        )
+        .with_status(409);
+    }
+    ProblemDetails::from_code("aifina.metadata.storage_error", detail)
+}
+/// Execute metadata inside an admitted receipt transaction.
+pub fn dispatch(
+    conn: &rusqlite::Connection,
+    ctx: &TenantCtx,
+    key: &str,
+    v: &Value,
+    idempotency: &str,
+    now: i64,
+    sandbox: bool,
+) -> Result<(), ProblemDetails> {
+    use futures_util::FutureExt;
+    async {
+        let mut repo = Repository {
+            conn,
+            ctx,
+            now,
+            sandbox,
+        };
+        let node = if aifina_ledger::adapters::ability(key).is_some() {
+            repo.writer_node()?
+        } else {
+            String::from("MAIN")
+        };
+        let config = DocumentConfig::new(9000, &node)?;
+        let handled = aifina_ledger::adapters::dispatch(&mut repo, &config, key, v, idempotency)
+            .await?
+            || aifina_parties::adapters::dispatch(&mut repo, ctx, key, v, now).await?
+            || aifina_studio::adapters::dispatch(
+                &mut repo,
+                aifina_studio::application::StudioConfig {
+                    allowed_entity_namespaces: &["custom", "cst"],
+                },
+                key,
+                v,
+            )
+            .await?
+            || aifina_org::adapters::dispatch(&mut repo, ctx, key, v, now).await?;
+        if !handled {
+            repo.register_command(key, v).await?;
+        }
+        if handled
+            || matches!(
+                key,
+                "info.version.supersede"
+                    | "register.period.open"
+                    | "accum.checkpoint"
+                    | "calc.accrual.record"
+            )
+        {
+            let aggregate = v
+                .get("docId")
+                .or_else(|| v.get("partyId"))
+                .or_else(|| v.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or(ctx.org_id.as_str());
+            repo.conn
+                .execute(
+                    include_str!("../../../sql/queries/metadata/enqueue_effect.sql"),
+                    rusqlite::params![
+                        ctx.org_id.as_str(),
+                        ctx.correlation_id.as_str(),
+                        now,
+                        idempotency,
+                        key,
+                        aggregate,
+                        aifina_core::canonicalize_jcs_string(v).map_err(invalid)?
+                    ],
+                )
+                .map_err(db)?;
+        }
+        Ok(())
+    }
+    .now_or_never()
+    .ok_or_else(|| invalid("SQLite operation unexpectedly yielded"))?
+}

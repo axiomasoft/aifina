@@ -37,3 +37,5 @@ pub use ulid::{
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-core";
+
+pub mod domain;

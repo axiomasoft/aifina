@@ -1037,7 +1037,11 @@ impl CommandBus for SqliteLocalCommandBus {
             }
 
             // 6. New command: stage receipt & monotonic `_aifina_authority_state.effect_seq` inside tx.
-            let aggregate_id = format!("doc_{}", &org_id_str[4..]);
+            let aggregate_id = user_payload
+                .get("docId")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|id| aifina_core::DocumentId::parse(id).ok())
+                .map_or_else(|| format!("doc_{}", &org_id_str[4..]), |id| id.to_string());
             let new_version = expected_version.saturating_add(1);
             let new_version_i64 = i64::try_from(new_version).unwrap_or(i64::MAX);
 
@@ -1046,6 +1050,15 @@ impl CommandBus for SqliteLocalCommandBus {
                     ProblemDetails::from_code("aifina.infra.sqlite_write_failed", e.to_string())
                         .with_status(500)
                 })?;
+                aifina_store_sqlite::adapters::metadata::dispatch(
+                    conn,
+                    ctx,
+                    &cmd.command_key,
+                    user_payload,
+                    &cmd.idempotency_key,
+                    now_ms,
+                    false,
+                )?;
                 conn.execute(
                     "INSERT INTO local_cmd_receipt
                      (org_id, idempotency_key, cmd_receipt_id, aggregate_id, expected_version, new_version, command_type, payload_jcs, committed_at_utc_ms)
@@ -1479,6 +1492,7 @@ impl LocalCoreEngine {
                         e.to_string(),
                     )
                 })?;
+                aifina_store_sqlite::adapters::metadata::apply_metadata_migration(conn)?;
                 aifina_store_sqlite::licensing::apply_sqlite_licensing_migrations(conn).map_err(
                     |p| {
                         aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
@@ -1822,6 +1836,7 @@ impl LocalCoreEngine {
             tx_lic
                 .conn()
                 .and_then(|c| {
+                    aifina_store_sqlite::adapters::metadata::apply_metadata_migration(c)?;
                     aifina_store_sqlite::licensing::apply_sqlite_licensing_migrations(c).map_err(
                         |p| {
                             aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
@@ -1883,6 +1898,87 @@ impl LocalCoreEngine {
     }
 
     /// Routes write command strictly through `self.command_bus` (`aifina_ports::CommandBus`).
+    fn local_tenant_context(
+        &self,
+        correlation_id: CommandReceiptId,
+    ) -> Result<TenantCtx, ProblemDetailsDto> {
+        let org_suffix = &self.org_id.as_str()[4..];
+        let tenant_id =
+            TenantId::parse(&format!("{}_{org_suffix}", TenantId::PREFIX)).map_err(|e| {
+                ProblemDetailsDto::from_parts(
+                    500,
+                    "urn:aifina:problem:core:invalid_tenant_id",
+                    "aifina.core.invalid_tenant_id",
+                    "Tenant Context Error",
+                    e.to_string(),
+                    None,
+                )
+            })?;
+        let actor_id =
+            ActorId::parse(&format!("{}_{org_suffix}", ActorId::PREFIX)).map_err(|e| {
+                ProblemDetailsDto::from_parts(
+                    500,
+                    "urn:aifina:problem:core:invalid_actor_id",
+                    "aifina.core.invalid_actor_id",
+                    "Actor Context Error",
+                    e.to_string(),
+                    None,
+                )
+            })?;
+        let session_id =
+            SessionId::parse(&format!("{}_{org_suffix}", SessionId::PREFIX)).map_err(|e| {
+                ProblemDetailsDto::from_parts(
+                    500,
+                    "urn:aifina:problem:core:invalid_session_id",
+                    "aifina.core.invalid_session_id",
+                    "Session Context Error",
+                    e.to_string(),
+                    None,
+                )
+            })?;
+
+        Ok(TenantCtx {
+            tenant_id,
+            org_id: self.org_id.clone(),
+            actor_id,
+            actor_kind: ActorKind::Human,
+            session_id,
+            active_role_id: "standalone_owner".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            correlation_id,
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: true,
+        })
+    }
+
+    pub(crate) async fn read_metadata(
+        &self,
+        key: String,
+        filters: &str,
+    ) -> Result<String, ProblemDetailsDto> {
+        use aifina_ports::SemanticQuery;
+        let invalid = |e: String| {
+            problem_from_core(ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                e,
+            ))
+        };
+        scan_json_strict(filters.as_bytes()).map_err(|e| invalid(e.to_string()))?;
+        let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
+        let query = aifina_ports::QueryRequest {
+            view_key: key,
+            filters: serde_json::from_str(filters).map_err(|e| invalid(e.to_string()))?,
+            cursor: None,
+            limit: 1,
+        };
+        let page = crate::adapters::NativeSemanticQuery(self.host.clone())
+            .execute(&ctx, query)
+            .await
+            .map_err(problem_from_core)?;
+        canonicalize_jcs_string(&page.data).map_err(|e| invalid(e.to_string()))
+    }
+
     pub(crate) async fn dispatch_command(
         &self,
         envelope: CommandEnvelopeDto,
@@ -1942,54 +2038,7 @@ impl LocalCoreEngine {
             )
         })?;
 
-        let org_suffix = &self.org_id.as_str()[4..];
-        let tenant_id =
-            TenantId::parse(&format!("{}_{org_suffix}", TenantId::PREFIX)).map_err(|e| {
-                ProblemDetailsDto::from_parts(
-                    500,
-                    "urn:aifina:problem:core:invalid_tenant_id",
-                    "aifina.core.invalid_tenant_id",
-                    "Tenant Context Error",
-                    e.to_string(),
-                    None,
-                )
-            })?;
-        let actor_id =
-            ActorId::parse(&format!("{}_{org_suffix}", ActorId::PREFIX)).map_err(|e| {
-                ProblemDetailsDto::from_parts(
-                    500,
-                    "urn:aifina:problem:core:invalid_actor_id",
-                    "aifina.core.invalid_actor_id",
-                    "Actor Context Error",
-                    e.to_string(),
-                    None,
-                )
-            })?;
-        let session_id =
-            SessionId::parse(&format!("{}_{org_suffix}", SessionId::PREFIX)).map_err(|e| {
-                ProblemDetailsDto::from_parts(
-                    500,
-                    "urn:aifina:problem:core:invalid_session_id",
-                    "aifina.core.invalid_session_id",
-                    "Session Context Error",
-                    e.to_string(),
-                    None,
-                )
-            })?;
-
-        let ctx = TenantCtx {
-            tenant_id,
-            org_id: self.org_id.clone(),
-            actor_id,
-            actor_kind: ActorKind::Human,
-            session_id,
-            active_role_id: "standalone_owner".to_owned(),
-            policy_epoch: 1,
-            staff_epoch: 1,
-            correlation_id,
-            visible_direction_ids: "*".to_owned(),
-            read_sensitive: true,
-        };
+        let ctx = self.local_tenant_context(correlation_id)?;
 
         if envelope.command_type == "lic.envelope.override" {
             let proof_ok = envelope.actor_proof.as_ref().is_some_and(|p| {

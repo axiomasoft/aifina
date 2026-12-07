@@ -23,7 +23,7 @@ use super::fixtures::{
 
 #[tokio::test]
 async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Result<(), String> {
-    let pg = TestPg19::start("sync")?;
+    let pg = TestPg19::start("sync", "aifina_p23_src", "aifina_p23_su_pw")?;
     let (su_src, _) = bootstrap_pg_src_and_dst(&pg, "aifina_p23_sync_unused").await?;
     let tmp = TempDirGuard::new("sync")?;
 
@@ -82,7 +82,7 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
         commit_tenant_tx_with_sync_seq(
             tx,
             &[SyncChangelogDraft {
-                entity_table: "doc_document".to_owned(),
+                entity_table: "doc_header".to_owned(),
                 id: format!("doc_01J0000000000000000000060{i}"),
                 op_kind: "UPSERT".to_owned(),
                 row_version: 1,
@@ -120,7 +120,7 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
         idempotency_key: "idem-sync-push-1".to_owned(),
         command_type: "UPSERT_DRAFT".to_owned(),
         target_entity_id: "doc_01J00000000000000000000699".to_owned(),
-        entity_table: "doc_document".to_owned(),
+        entity_table: "doc_header".to_owned(),
         expected_lock_version: None,
         command_payload_jcs: payload_jcs.clone(),
         payload_sha256: "ab".repeat(32),
@@ -163,7 +163,7 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
             idempotency_key: "idem-m5-race-fresh-a".to_owned(),
             command_type: "UPSERT_DRAFT".to_owned(),
             target_entity_id: target_fresh.to_owned(),
-            entity_table: "doc_document".to_owned(),
+            entity_table: "doc_header".to_owned(),
             expected_lock_version: None,
             command_payload_jcs: "{\"who\":\"A\"}".to_owned(),
             payload_sha256: "11".repeat(32),
@@ -172,7 +172,7 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
             idempotency_key: "idem-m5-race-fresh-b".to_owned(),
             command_type: "UPSERT_DRAFT".to_owned(),
             target_entity_id: target_fresh.to_owned(),
-            entity_table: "doc_document".to_owned(),
+            entity_table: "doc_header".to_owned(),
             expected_lock_version: None,
             command_payload_jcs: "{\"who\":\"B\"}".to_owned(),
             payload_sha256: "22".repeat(32),
@@ -488,7 +488,7 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
             "idempotencyKey": "idem-m7-forbid-post",
             "commandType": "POST_DOCUMENT",
             "targetEntityId": "doc_01J00000000000000000000901",
-            "entityTable": "doc_document",
+            "entityTable": "doc_header",
             "commandPayloadJcs": "{\"status\":\"POSTED\"}",
             "payloadSha256": "aa".repeat(32),
         }))
@@ -518,7 +518,7 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
             "idempotencyKey": "idem-m7-allow-draft",
             "commandType": "UPSERT_DRAFT",
             "targetEntityId": "doc_01J00000000000000000000902",
-            "entityTable": "doc_document",
+            "entityTable": "doc_header",
             "commandPayloadJcs": "{\"draft\":\"via_cmd_bus\"}",
             "payloadSha256": "bb".repeat(32),
         }))

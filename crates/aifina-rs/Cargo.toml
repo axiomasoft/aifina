@@ -33,6 +33,11 @@ members = [
 
     # --- Layer 2A: Core SDK Modules (Strict Acyclic DAG, 0% country code) ---
     "crates/aifina-org",
+    "crates/aifina-parties",
+    "crates/aifina-ledger",
+    "crates/aifina-studio",
+    "crates/aifina-testkit",
+
 
     # --- Layer 2B: Platform Modules ---
     "crates/aifina-licensing",
@@ -99,6 +104,11 @@ aifina-ctx            = { path = "crates/aifina-ctx", default-features = false }
 aifina-licensing      = { path = "crates/aifina-licensing", default-features = false }
 aifina-partners       = { path = "crates/aifina-partners", default-features = false }
 aifina-migration      = { path = "crates/aifina-migration", default-features = false }
+
+aifina-parties        = { path = "crates/aifina-parties", default-features = false }
+aifina-ledger         = { path = "crates/aifina-ledger", default-features = false }
+aifina-studio         = { path = "crates/aifina-studio", default-features = false }
+aifina-testkit        = { path = "crates/aifina-testkit", default-features = false }
 
 # 1. Runtime, Time (`jiff 0.2`), HTTP/WS Server, OpenAPI 3.1 & Stateless MCP
 tokio              = { version = "1.43", features = ["full"] }

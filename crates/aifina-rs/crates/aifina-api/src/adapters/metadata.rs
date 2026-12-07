@@ -1,0 +1,117 @@
+//! Metadata command and query transport on the hardened pipeline.
+use crate::{
+    middleware::PipelineRequestContext,
+    router::{ApiState, dispatch_idempotent_command},
+    wire::{ResponseMeta, SuccessEnvelope, jcs_json_response, jcs_problem_response},
+};
+use aifina_core::{ProblemDetails, scan_json_strict};
+use aifina_ports::QueryRequest;
+use axum::{
+    Router,
+    body::Body,
+    extract::{Extension, Path, Query, State},
+    http::StatusCode,
+    response::Response,
+    routing::{get, post},
+};
+use serde::Deserialize;
+use std::sync::Arc;
+
+pub(crate) fn router() -> Router<Arc<ApiState>> {
+    Router::new()
+        .route("/api/v1/metadata/commands/{key}", post(command))
+        .route("/api/v1/metadata/views/{key}", get(read))
+}
+pub(crate) fn command_ability(key: &str) -> Option<&'static str> {
+    aifina_store_pg::adapters::metadata::command_ability(
+        key,
+        aifina_store_pg::current_pg_sandbox_mode(),
+    )
+}
+pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
+    match key {
+        "org.direction.tree" => Some("org.profile.read"),
+        "doc.header" => Some("doc.primary.read"),
+        "party.version.as_of" => Some("org.party.read"),
+        "studio.record" => Some("studio.package.edit_sandbox"),
+        "info.as_of" | "accum.balance_as_of" => Some("doc.primary.read"),
+        _ => None,
+    }
+}
+async fn command(
+    State(s): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+    Path(key): Path<String>,
+) -> Response<Body> {
+    if command_ability(&key).is_none() {
+        return unknown();
+    }
+    dispatch_idempotent_command(s, ctx, &key, StatusCode::CREATED, Clone::clone).await
+}
+#[derive(Deserialize)]
+struct Filters {
+    filters: String,
+}
+async fn read(
+    State(s): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+    Path(key): Path<String>,
+    Query(q): Query<Filters>,
+) -> Response<Body> {
+    if query_ability(&key).is_none() {
+        return unknown();
+    }
+    if let Err(e) = scan_json_strict(q.filters.as_bytes()) {
+        return jcs_problem_response(&ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            e.to_string(),
+        ));
+    }
+    let filters = match serde_json::from_str(&q.filters) {
+        Ok(v) => v,
+        Err(e) => {
+            return jcs_problem_response(&ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                e.to_string(),
+            ));
+        }
+    };
+    match s
+        .semantic_query
+        .execute(
+            &ctx.tenant_ctx,
+            QueryRequest {
+                view_key: key,
+                filters,
+                cursor: None,
+                limit: 1,
+            },
+        )
+        .await
+    {
+        Ok(page) => jcs_json_response(
+            StatusCode::OK,
+            &SuccessEnvelope {
+                data: page.data,
+                meta: ResponseMeta {
+                    request_id: ctx.tenant_ctx.correlation_id.to_string(),
+                    cmd_receipt_id: None,
+                    idempotency_replayed: false,
+                    policy_epoch: ctx.tenant_ctx.policy_epoch,
+                    next_cursor: page.next_cursor,
+                },
+            },
+            &[],
+        ),
+        Err(e) => jcs_problem_response(&e),
+    }
+}
+fn unknown() -> Response<Body> {
+    jcs_problem_response(
+        &ProblemDetails::from_code(
+            "aifina.metadata.unknown_operation",
+            "Unknown metadata operation",
+        )
+        .with_status(404),
+    )
+}

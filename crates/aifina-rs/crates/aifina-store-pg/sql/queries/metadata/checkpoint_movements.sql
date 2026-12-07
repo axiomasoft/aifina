@@ -1,0 +1,1 @@
+SELECT economic_date,seq,amount_minor FROM accum_generic_movement WHERE org_id=$1 AND scope_kind=$2 AND warehouse_id=$3 AND item_variant_id=$4 AND direction_id=$5 AND currency=$6 AND economic_date <= $7;

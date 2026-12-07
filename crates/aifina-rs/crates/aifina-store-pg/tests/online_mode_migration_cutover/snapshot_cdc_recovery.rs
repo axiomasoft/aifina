@@ -42,7 +42,7 @@ impl ExternalEffectGatewayPort for StubReconcileGateway {
 
 #[tokio::test]
 async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(), String> {
-    let pg = TestPg19::start("cdc")?;
+    let pg = TestPg19::start("cdc", "aifina_p23_src", "aifina_p23_su_pw")?;
     let (su_src, su_dst) = bootstrap_pg_src_and_dst(&pg, "aifina_p23_cdc_dst").await?;
     let tmp = TempDirGuard::new("cdc")?;
 
@@ -108,10 +108,10 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
         sqlx::query("SELECT set_config('axioma.org_id', $1, true), set_config('axioma.placement_epoch', '1', true)")
             .bind(org).execute(&mut *tx).await.map_err(|e| e.to_string())?;
         sqlx::query(
-            "INSERT INTO public.doc_document
-             (id, org_id, created_at, doc_type, doc_number, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
-             VALUES ('doc_01A00000000000000000000700', $1, 1000, 'INVOICE', 'UNTOUCHED-BKT', 20260601, '2026-06-01', 'DRAFT', 'USD', 55500, 0, 'API', '{}'),
-                    ('doc_01J00000000000000000000701', $1, 1000, 'INVOICE', 'BND-1', 20260601, '2026-06-01', 'DRAFT', 'USD', 11100, 0, 'API', '{}')",
+            "INSERT INTO public.doc_header
+             (id, org_id, created_at, doc_type, draft_revision, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
+             VALUES ('doc_01A00000000000000000000700', $1, 1000, 'INVOICE', 0, 20260601, '2026-06-01', 'DRAFT', 'USD', 55500, 0, 'API', '{}'),
+                    ('doc_01J00000000000000000000701', $1, 1000, 'INVOICE', 0, 20260601, '2026-06-01', 'DRAFT', 'USD', 11100, 0, 'API', '{}')",
         ).bind(org).execute(&mut *tx).await.map_err(|e| e.to_string())?;
         tx.commit().await.map_err(|e| e.to_string())?;
     }
@@ -136,11 +136,11 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
         let mut tx = su_src.begin().await.map_err(|e| e.to_string())?;
         sqlx::query("SELECT set_config('axioma.org_id', $1, true), set_config('axioma.placement_epoch', '1', true)")
             .bind(org).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        sqlx::query("UPDATE public.doc_document SET total_minor = 22200 WHERE org_id = $1 AND id = 'doc_01J00000000000000000000701'")
+        sqlx::query("UPDATE public.doc_header SET total_minor = 22200 WHERE org_id = $1 AND id = 'doc_01J00000000000000000000701'")
             .bind(org).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        sqlx::query("UPDATE public.doc_document SET total_minor = 33300 WHERE org_id = $1 AND id = 'doc_01J00000000000000000000701'")
+        sqlx::query("UPDATE public.doc_header SET total_minor = 33300 WHERE org_id = $1 AND id = 'doc_01J00000000000000000000701'")
             .bind(org).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        sqlx::query("DELETE FROM public.doc_document WHERE org_id = $1 AND id = 'doc_01J00000000000000000000701'")
+        sqlx::query("DELETE FROM public.doc_header WHERE org_id = $1 AND id = 'doc_01J00000000000000000000701'")
             .bind(org).execute(&mut *tx).await.map_err(|e| e.to_string())?;
         sqlx::query(
             "INSERT INTO public.party_party
@@ -208,12 +208,12 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
     .map_err(|e| e.to_string())?;
     assert!(replayed >= 1);
     assert_eq!(
-        src_v["doc_document"].xor_digest, fresh_dst_v["doc_document"].xor_digest,
+        src_v["doc_header"].xor_digest, fresh_dst_v["doc_header"].xor_digest,
         "fresh restarted coordinator MUST recover exact crash-atomic XOR digest from sys_migration_digest_state"
     );
     assert_eq!(
-        src_v["doc_document"].row_count,
-        fresh_dst_v["doc_document"].row_count
+        src_v["doc_header"].row_count,
+        fresh_dst_v["doc_header"].row_count
     );
     assert_eq!(
         src_v["party_party"].xor_digest,
@@ -228,7 +228,7 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
         "B1: core_organization catch-up digest MUST match after restart"
     );
     assert!(
-        fresh_dst_v["doc_document"]
+        fresh_dst_v["doc_header"]
             .bucket_digests
             .contains_key("01A000"),
         "M4: untouched populated bucket 01A000 MUST survive restart reload into empty verifier"
@@ -279,9 +279,9 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
     {
         let conn = rusqlite::Connection::open(&sq_path).map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO doc_document
-             (id, org_id, created_at, doc_type, doc_number, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
-             VALUES ('doc_01J00000000000000000000801', ?1, 1000, 'INVOICE', 'SQ-1', 20260601, '2026-06-01', 'DRAFT', 'USD', 900, 0, 'API', '{}')",
+            "INSERT INTO doc_header
+             (id, org_id, created_at, doc_type, draft_revision, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
+             VALUES ('doc_01J00000000000000000000801', ?1, 1000, 'INVOICE', 0, 20260601, '2026-06-01', 'DRAFT', 'USD', 900, 0, 'API', '{}')",
             rusqlite::params![org],
         ).map_err(|e| e.to_string())?;
     }
@@ -290,8 +290,8 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
         .map_err(|e| e.to_string())?;
     assert!(!sq_snap.covered_cdc_seqs.is_empty());
     let _check_v: BTreeMap<_, _> = [(
-        "doc_document".to_owned(),
-        precompute_table_buckets("doc_document", &Vec::<Value>::new())?,
+        "doc_header".to_owned(),
+        precompute_table_buckets("doc_header", &Vec::<Value>::new())?,
     )]
     .into_iter()
     .collect();
@@ -457,9 +457,9 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
         sqlx::query("SELECT set_config('axioma.org_id', $1, true), set_config('axioma.placement_epoch', '1', true)")
             .bind(org_m4).execute(&mut *tx).await.map_err(|e| e.to_string())?;
         sqlx::query(
-            "INSERT INTO public.doc_document
-             (id, org_id, created_at, doc_type, doc_number, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
-             VALUES ('doc_01A00000000000000000000901', $1, 1000, 'INVOICE', 'M4-UNTOUCHED', 20260601, '2026-06-01', 'DRAFT', 'USD', 10000, 0, 'API', '{}')",
+            "INSERT INTO public.doc_header
+             (id, org_id, created_at, doc_type, draft_revision, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
+             VALUES ('doc_01A00000000000000000000901', $1, 1000, 'INVOICE', 0, 20260601, '2026-06-01', 'DRAFT', 'USD', 10000, 0, 'API', '{}')",
         ).bind(org_m4).execute(&mut *tx).await.map_err(|e| e.to_string())?;
         tx.commit().await.map_err(|e| e.to_string())?;
     }
@@ -504,9 +504,9 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
         sqlx::query("SELECT set_config('axioma.org_id', $1, true), set_config('axioma.placement_epoch', '1', true)")
             .bind(org_m4).execute(&mut *tx).await.map_err(|e| e.to_string())?;
         sqlx::query(
-            "INSERT INTO public.doc_document
-             (id, org_id, created_at, doc_type, doc_number, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
-             VALUES ('doc_01K00000000000000000000902', $1, 1000, 'INVOICE', 'M4-DIRTY', 20260601, '2026-06-01', 'DRAFT', 'USD', 20000, 0, 'API', '{}')",
+            "INSERT INTO public.doc_header
+             (id, org_id, created_at, doc_type, draft_revision, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
+             VALUES ('doc_01K00000000000000000000902', $1, 1000, 'INVOICE', 0, 20260601, '2026-06-01', 'DRAFT', 'USD', 20000, 0, 'API', '{}')",
         ).bind(org_m4).execute(&mut *tx).await.map_err(|e| e.to_string())?;
         sqlx::query(
             "UPDATE public.core_organization SET settings = '{\"m4Restart\":true}', period_locked_until = 202607 WHERE id = $1",
@@ -554,7 +554,7 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
     .map_err(|e| e.to_string())?;
     assert!(m4_replayed >= 2);
     assert!(
-        !restarted_dirty.contains(&("doc_document".to_owned(), "01A000".to_owned())),
+        !restarted_dirty.contains(&("doc_header".to_owned(), "01A000".to_owned())),
         "01A000 bucket must remain untouched (not dirty)"
     );
 

@@ -1,0 +1,1 @@
+SELECT through_date,source_watermark,closing_minor FROM accum_generic_month_bucket WHERE org_id=$1 AND scope_kind=$2 AND warehouse_id=$3 AND item_variant_id=$4 AND direction_id=$5 AND currency=$6 AND through_date <= $7 ORDER BY through_date DESC LIMIT 1;

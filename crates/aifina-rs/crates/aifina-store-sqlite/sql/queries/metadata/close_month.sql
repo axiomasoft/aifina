@@ -1,0 +1,1 @@
+INSERT INTO accum_generic_month_bucket(org_id,scope_kind,warehouse_id,item_variant_id,direction_id,currency,through_date,opening_minor,in_turnover_minor,out_turnover_minor,closing_minor,source_watermark) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12);

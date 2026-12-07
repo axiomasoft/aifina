@@ -67,6 +67,9 @@ impl AuthzCommandBus {
 }
 
 pub(crate) fn map_command_to_ability(command_key: &str) -> Option<&'static str> {
+    if let Some(ability) = crate::adapters::metadata::command_ability(command_key) {
+        return Some(ability);
+    }
     match command_key {
         "personas.activate" => Some("authz.persona.switch"),
         "personas.approvals.decide" => Some("authz.approval.decide"),

@@ -32,7 +32,7 @@ use super::fixtures::{
 #[tokio::test]
 async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() -> Result<(), String>
 {
-    let pg = TestPg19::start("live10k")?;
+    let pg = TestPg19::start("live10k", "aifina_p23_src", "aifina_p23_su_pw")?;
     let (su_src, su_dst) = bootstrap_pg_src_and_dst(&pg, "aifina_p23_10k_dst").await?;
     let tmp = TempDirGuard::new("live10k")?;
 
@@ -380,9 +380,9 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
         for n in 0..10_000usize {
             let did = format!("doc_01J00000000000000000{:06}", n);
             tx.execute(
-                "INSERT INTO doc_document
-                 (id, org_id, created_at, doc_type, doc_number, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
-                 VALUES (?1, ?2, 1000, 'INVOICE', 'SA', 20260601, '2026-06-01', 'DRAFT', 'USD', 100, 0, 'API', '{}')",
+                "INSERT INTO doc_header
+                 (id, org_id, created_at, doc_type, draft_revision, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
+                 VALUES (?1, ?2, 1000, 'INVOICE', 0, 20260601, '2026-06-01', 'DRAFT', 'USD', 100, 0, 'API', '{}')",
                 rusqlite::params![did, org2.as_str()],
             ).map_err(|e| e.to_string())?;
         }
@@ -640,7 +640,7 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
     );
 
     let cnt_sa_dst: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM public.doc_document WHERE org_id = $1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM public.doc_header WHERE org_id = $1")
             .bind(org2.as_str())
             .fetch_one(&su_dst)
             .await

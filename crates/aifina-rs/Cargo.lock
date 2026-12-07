@@ -90,6 +90,7 @@ dependencies = [
  "aifina-authz",
  "aifina-ci",
  "aifina-core",
+ "aifina-ledger",
  "aifina-licensing",
  "aifina-org",
  "aifina-parser-sandbox",
@@ -99,6 +100,7 @@ dependencies = [
  "aifina-schema-gen",
  "aifina-store-pg",
  "aifina-store-sqlite",
+ "aifina-testkit",
  "aifina-wasm-host",
  "arc-swap",
  "axum",
@@ -181,10 +183,12 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-crypto-gost",
+ "aifina-ledger",
  "aifina-licensing",
  "aifina-ports",
  "aifina-render",
  "aifina-store-sqlite",
+ "aifina-testkit",
  "base64 0.22.1",
  "ed25519-dalek",
  "flutter_rust_bridge",
@@ -195,6 +199,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -282,6 +287,18 @@ dependencies = [
  "url",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "aifina-ledger"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ports",
+ "proptest",
+ "serde",
+ "serde_json",
+ "twox-hash 2.1.5",
 ]
 
 [[package]]
@@ -380,6 +397,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-parties"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ports",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aifina-partners"
 version = "0.1.0"
 dependencies = [
@@ -473,12 +500,16 @@ dependencies = [
  "aifina-api",
  "aifina-authz",
  "aifina-core",
+ "aifina-ledger",
  "aifina-licensing",
  "aifina-org",
+ "aifina-parties",
  "aifina-partners",
  "aifina-ports",
  "aifina-schema-gen",
  "aifina-store-sqlite",
+ "aifina-studio",
+ "aifina-testkit",
  "axum",
  "blake3",
  "ed25519-dalek",
@@ -509,10 +540,13 @@ name = "aifina-store-sqlite"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
+ "aifina-ledger",
  "aifina-licensing",
  "aifina-org",
+ "aifina-parties",
  "aifina-ports",
  "aifina-schema-gen",
+ "aifina-studio",
  "android-native-keyring-store",
  "apple-native-keyring-store",
  "argon2",
@@ -520,6 +554,7 @@ dependencies = [
  "blake3",
  "chacha20poly1305",
  "ed25519-dalek",
+ "futures-util",
  "getrandom 0.3.4",
  "hex",
  "hkdf 0.12.4",
@@ -548,6 +583,26 @@ dependencies = [
  "windows-sys 0.59.0",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "aifina-studio"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ports",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aifina-testkit"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "serde_json",
 ]
 
 [[package]]

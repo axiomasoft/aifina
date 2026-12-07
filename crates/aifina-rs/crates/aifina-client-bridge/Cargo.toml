@@ -10,7 +10,7 @@ publish.workspace = true
 
 [lib]
 name = "aifina_client_bridge"
-crate-type = ["cdylib", "staticlib"]
+crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
 default = ["native-c-abi"]
@@ -21,6 +21,7 @@ biometric-proof = []
 test-hooks = []
 
 [dependencies]
+aifina-ledger.workspace = true
 aifina-core = { workspace = true }
 aifina-licensing = { workspace = true }
 aifina-ports = { workspace = true }
@@ -43,6 +44,8 @@ tracing = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+tempfile = "3"
+aifina-testkit.workspace = true
 base64 = { workspace = true }
 
 [lints.rust]

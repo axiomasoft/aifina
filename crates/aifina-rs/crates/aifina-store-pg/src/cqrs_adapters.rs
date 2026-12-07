@@ -481,6 +481,9 @@ impl CommandBus for PgCommandBus {
             let command_key = cmd.command_key.clone();
             let idemp_key = cmd.idempotency_key.clone();
             let result_jcs_to_store = payload_jcs.clone();
+            let is_metadata =
+                crate::adapters::metadata::command_ability(&command_key, current_pg_sandbox_mode())
+                    .is_some();
 
             let extra_hook = EXTRA_PG_TX_HOOK.try_with(Arc::clone).ok();
 
@@ -496,6 +499,7 @@ impl CommandBus for PgCommandBus {
                     tx_hook,
                 )) = bridge.match_claim(&org_id, &idemp_key)
             {
+                let idempotency_for_bridge = idemp_key.clone();
                 let extra_for_bridge = extra_hook.clone();
                 let lic_for_bridge = self.entitlement_store.clone();
                 let cp_for_bridge = self.router.cp_pool().cloned();
@@ -514,6 +518,7 @@ impl CommandBus for PgCommandBus {
                         &cached_response_jcs,
                         event,
                         move |tx| {
+                            let idempotency = idempotency_for_bridge.clone();
                             let hook = tx_hook.clone();
                             let extra = extra_for_bridge.clone();
                             let lic = lic_for_bridge.clone();
@@ -536,6 +541,17 @@ impl CommandBus for PgCommandBus {
                                         )
                                         .await?;
                                 }
+                                crate::adapters::metadata::dispatch(
+                                    tx.conn(),
+                                    &ctx_inner,
+                                    &ck_inner,
+                                    &pl_inner,
+                                    &idempotency,
+                                    now_ms,
+                                    current_pg_sandbox_mode(),
+                                )
+                                .await
+                                .map_err(PgStoreError::Metadata)?;
                                 if let Some(h) = hook {
                                     h(tx).await?;
                                 }
@@ -578,7 +594,7 @@ impl CommandBus for PgCommandBus {
                     CommandReceiptId::parse(&receipt_id_str).unwrap_or_else(|_| event_id.clone());
                 let mut data: Value = serde_json::from_str(&cached_response_jcs)
                     .unwrap_or_else(|_| cmd.payload.clone());
-                if let Value::Object(ref mut map) = data {
+                if !is_metadata && let Value::Object(ref mut map) = data {
                     map.insert("walLsn".to_owned(), Value::String(post_lsn));
                 }
                 return Ok(CommandReceipt {
@@ -660,6 +676,17 @@ impl CommandBus for PgCommandBus {
                                             )
                                             .await?;
                                     }
+                                    crate::adapters::metadata::dispatch(
+                                        tx.conn(),
+                                        &ctx_inner,
+                                        &ck,
+                                        &pl_inner,
+                                        &ik,
+                                        now_ms,
+                                        current_pg_sandbox_mode(),
+                                    )
+                                    .await
+                                    .map_err(PgStoreError::Metadata)?;
                                     if let Some(eh) = extra {
                                         eh(tx).await?;
                                     }
@@ -726,7 +753,10 @@ impl CommandBus for PgCommandBus {
                 CommandReceiptId::parse(&receipt_id_str).unwrap_or_else(|_| event_id.clone());
             let mut data: Value =
                 serde_json::from_str(&stored_jcs).unwrap_or_else(|_| cmd.payload.clone());
-            if !replayed && let Value::Object(ref mut map) = data {
+            if !replayed
+                && !is_metadata
+                && let Value::Object(ref mut map) = data
+            {
                 map.insert("walLsn".to_owned(), Value::String(post_lsn));
             }
 
@@ -787,7 +817,29 @@ impl SemanticQuery for PgSemanticQuery {
                 .resolve(ctx.org_id.as_str())
                 .await
                 .map_err(|e| e.to_problem_details())?;
+            let metadata_query =
+                aifina_ledger::adapters::queries::query(&query.view_key, &query.filters)?;
             if let Some((db_path, dek)) = self.router.sqlite_pod_for(&route.pod_id) {
+                if let Some(selector) = metadata_query {
+                    let ctx = ctx.clone();
+                    let sandbox = current_pg_sandbox_mode();
+                    return tokio::task::spawn_blocking(move || {
+                        let conn =
+                            crate::migration::snapshot_and_cdc_sqlite::open_sqlite_migrator_ro(
+                                &db_path,
+                                dek.as_ref(),
+                            )
+                            .map_err(|e| e.to_problem_details())?;
+                        let tx = conn.unchecked_transaction().map_err(|e| {
+                            PgStoreError::Backend(e.to_string()).to_problem_details()
+                        })?;
+                        aifina_store_sqlite::adapters::metadata::query_metadata(
+                            &tx, &ctx, sandbox, selector,
+                        )
+                    })
+                    .await
+                    .map_err(|e| PgStoreError::Backend(e.to_string()).to_problem_details())?;
+                }
                 let summary = crate::sqlite_pod_ops::read_sqlite_org_summary(
                     db_path,
                     dek,
@@ -815,6 +867,35 @@ impl SemanticQuery for PgSemanticQuery {
                 });
             }
 
+            if let Some(selector) = metadata_query {
+                let ctx_copy = ctx.clone();
+                let (page, _) = self
+                    .router
+                    .execute_consistent_read(
+                        ctx,
+                        &ctx.visible_direction_ids,
+                        ctx.read_sensitive,
+                        explicit_lsn.as_deref(),
+                        self.wait_timeout_ms,
+                        move |tx| {
+                            let selector = selector.clone();
+                            let ctx = ctx_copy.clone();
+                            Box::pin(async move {
+                                crate::adapters::metadata::query_metadata(
+                                    tx.conn(),
+                                    &ctx,
+                                    current_pg_sandbox_mode(),
+                                    selector,
+                                )
+                                .await
+                                .map_err(PgStoreError::Metadata)
+                            })
+                        },
+                    )
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+                return Ok(page);
+            }
             let ((org_found, outbox_count), target) = self
                 .router
                 .execute_consistent_read(

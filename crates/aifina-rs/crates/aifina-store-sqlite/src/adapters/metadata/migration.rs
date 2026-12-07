@@ -1,0 +1,125 @@
+//! Native bootstrap and atomic upgrade use the host's immediate write transaction.
+use crate::standalone_db_opener::SqliteOpenError;
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+use rusqlite::{Connection, OptionalExtension};
+fn backend(e: impl ToString) -> SqliteOpenError {
+    SqliteOpenError::Backend(e.to_string())
+}
+/// Initialize or upgrade metadata without performing an inner commit.
+pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError> {
+    if conn.is_autocommit() {
+        return Err(backend(
+            "metadata upgrade requires an active write transaction",
+        ));
+    }
+    let installed: bool = conn
+        .query_row(
+            include_str!("../../../sql/metadata/is_installed.sql"),
+            [],
+            |r| r.get(0),
+        )
+        .map_err(backend)?;
+    if installed {
+        return Ok(());
+    }
+    let legacy: bool = conn
+        .query_row(
+            include_str!("../../../sql/metadata/has_legacy_table.sql"),
+            [],
+            |r| r.get(0),
+        )
+        .map_err(backend)?;
+    if legacy
+        && let Some(id) = conn
+            .query_row(
+                include_str!("../../../sql/metadata/invalid_legacy.sql"),
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(backend)?
+    {
+        return Err(backend(format!(
+            "Cannot recover legacy document or line {id}"
+        )));
+    }
+    let upgrade: bool = conn
+        .query_row(
+            include_str!("../../../sql/metadata/needs_identity_upgrade.sql"),
+            [],
+            |r| r.get(0),
+        )
+        .map_err(backend)?;
+    if upgrade {
+        conn.execute_batch(include_str!("../../../sql/metadata/upgrade_identities.sql"))
+            .map_err(backend)?;
+    }
+    for spec in baseline_table_specs() {
+        let ddl = DualDbDdlCompiler::compile_sqlite_strict(&spec).map_err(backend)?;
+        conn.execute_batch(&ddl).map_err(backend)?;
+    }
+    let upgrade: bool = conn
+        .query_row(
+            include_str!("../../../sql/metadata/needs_contract_upgrade.sql"),
+            [],
+            |r| r.get(0),
+        )
+        .map_err(backend)?;
+    if upgrade {
+        conn.execute_batch(include_str!("../../../sql/metadata/upgrade_contracts.sql"))
+            .map_err(backend)?;
+    }
+    if legacy {
+        conn.execute_batch(include_str!("../../../sql/metadata/documents.sql"))
+            .map_err(backend)?;
+        let line = baseline_table_specs()
+            .into_iter()
+            .find(|t| t.name == "doc_line")
+            .ok_or_else(|| backend("missing doc_line manifest"))?;
+        conn.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&line).map_err(backend)?)
+            .map_err(backend)?;
+        conn.execute_batch(include_str!("../../../sql/metadata/restore_lines.sql"))
+            .map_err(backend)?;
+        let mut stmt = conn
+            .prepare(include_str!("../../../sql/metadata/previous_numbers.sql"))
+            .map_err(backend)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(backend)?;
+        for row in rows {
+            let (id, org, kind, number) = row.map_err(backend)?;
+            if let Some(series) = aifina_ledger::domain::sequence::recover_series(&number)
+                .map_err(|e| backend(format!("{id}: {e}")))?
+                && conn
+                    .execute(
+                        include_str!("../../../sql/metadata/recover_watermarks.sql"),
+                        rusqlite::params![
+                            org,
+                            kind,
+                            i64::from(series.year),
+                            series.node,
+                            series.prefix,
+                            series.width,
+                            series.counter
+                        ],
+                    )
+                    .map_err(backend)?
+                    != 1
+            {
+                return Err(backend(format!(
+                    "Conflicting number format in document {id}"
+                )));
+            }
+        }
+    }
+    conn.execute_batch(aifina_schema_gen::METADATA_SQLITE_GUARDS)
+        .map_err(backend)?;
+    Ok(())
+}

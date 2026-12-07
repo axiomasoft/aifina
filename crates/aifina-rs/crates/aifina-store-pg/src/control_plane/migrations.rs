@@ -60,6 +60,7 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
                 PgStoreError::Backend(format!("data-plane {label} migration failed: {e}"))
             })?;
     }
+    crate::adapters::metadata::apply_metadata_migration(admin_pool).await?;
     Ok(())
 }
 

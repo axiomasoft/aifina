@@ -1,0 +1,1 @@
+ROLLBACK TO SAVEPOINT stripe_probe;

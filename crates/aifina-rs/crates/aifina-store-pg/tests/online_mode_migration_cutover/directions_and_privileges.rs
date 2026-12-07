@@ -20,7 +20,7 @@ use super::fixtures::{
 
 #[tokio::test]
 async fn all_five_directions_migrator_rls_and_p23_sys_tables_isolated() -> Result<(), String> {
-    let pg = TestPg19::start("dir5")?;
+    let pg = TestPg19::start("dir5", "aifina_p23_src", "aifina_p23_su_pw")?;
     let (su_src, su_dst) = bootstrap_pg_src_and_dst(&pg, "aifina_p23_dst").await?;
     let tmp = TempDirGuard::new("dir5")?;
 
@@ -94,9 +94,9 @@ async fn all_five_directions_migrator_rls_and_p23_sys_tables_isolated() -> Resul
         .await
         .map_err(|e| e.to_string())?;
         sqlx::query(
-            "INSERT INTO public.doc_document
-             (id, org_id, created_at, doc_type, doc_number, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
-             VALUES ('doc_01J00000000000000000000111', $1, 1000, 'INVOICE', 'LINE-HOST', 20260601, '2026-06-01', 'DRAFT', 'USD', 25000, 0, 'API', '{}')",
+            "INSERT INTO public.doc_header
+             (id, org_id, created_at, doc_type, draft_revision, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
+             VALUES ('doc_01J00000000000000000000111', $1, 1000, 'INVOICE', 0, 20260601, '2026-06-01', 'DRAFT', 'USD', 25000, 0, 'API', '{}')",
         )
         .bind(org_alpha)
         .execute(&mut *tx)
@@ -144,7 +144,7 @@ async fn all_five_directions_migrator_rls_and_p23_sys_tables_isolated() -> Resul
         .await
         .map_err(|e| e.to_string())?;
     let cross_org_err = sqlx::query(
-        "INSERT INTO public.doc_document
+        "INSERT INTO public.doc_header
          (id, org_id, created_at, doc_type, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
          VALUES ('doc_01J00000000000000000000999', $1, 1000, 'INVOICE', 20260601, '2026-06-01', 'DRAFT', 'USD', 100, 0, 'API', '{}')",
     )
@@ -185,7 +185,7 @@ async fn all_five_directions_migrator_rls_and_p23_sys_tables_isolated() -> Resul
     .await
     .map_err(|e| e.to_string())?;
     let sb_err = sqlx::query(
-        "INSERT INTO public.doc_document
+        "INSERT INTO public.doc_header
          (id, org_id, created_at, doc_type, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
          VALUES ('doc_01J00000000000000000000998', $1, 1000, 'INVOICE', 20260601, '2026-06-01', 'DRAFT', 'USD', 100, 0, 'API', '{}')",
     )
@@ -350,9 +350,9 @@ async fn all_five_directions_migrator_rls_and_p23_sys_tables_isolated() -> Resul
         )
         .map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO doc_document
-             (id, org_id, created_at, doc_type, doc_number, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
-             VALUES ('doc_01J00000000000000000000511', ?1, 1000, 'INVOICE', 'B2-1', 20260601, '2026-06-01', 'DRAFT', 'USD', 1000, 0, 'API', '{}')",
+            "INSERT INTO doc_header
+             (id, org_id, created_at, doc_type, draft_revision, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
+             VALUES ('doc_01J00000000000000000000511', ?1, 1000, 'INVOICE', 0, 20260601, '2026-06-01', 'DRAFT', 'USD', 1000, 0, 'API', '{}')",
             rusqlite::params![org_alpha],
         )
         .map_err(|e| e.to_string())?;
@@ -534,9 +534,9 @@ async fn all_five_directions_migrator_rls_and_p23_sys_tables_isolated() -> Resul
         )
         .map_err(|e| format!("reopen encrypted sa2: {e}"))?;
         conn.execute(
-            "INSERT INTO doc_document
-             (id, org_id, created_at, doc_type, doc_number, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
-             VALUES ('doc_01J00000000000000000000555', ?1, 1000, 'INVOICE', 'SA-1', 20260601, '2026-06-01', 'DRAFT', 'USD', 77700, 0, 'API', '{}')",
+            "INSERT INTO doc_header
+             (id, org_id, created_at, doc_type, draft_revision, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
+             VALUES ('doc_01J00000000000000000000555', ?1, 1000, 'INVOICE', 0, 20260601, '2026-06-01', 'DRAFT', 'USD', 77700, 0, 'API', '{}')",
             rusqlite::params![org_sa],
         ).map_err(|e| e.to_string())?;
         conn.execute(

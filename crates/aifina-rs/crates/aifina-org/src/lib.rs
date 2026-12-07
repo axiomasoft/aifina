@@ -34,3 +34,8 @@ pub const SQLITE_STRICT_PII_VAULT_DDL: &str =
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-org";
+
+pub mod adapters;
+pub mod application;
+pub mod domain;
+pub mod ports;

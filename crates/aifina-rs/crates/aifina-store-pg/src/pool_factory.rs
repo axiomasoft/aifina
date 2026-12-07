@@ -144,6 +144,10 @@ pub enum PgStoreError {
     #[error("mode migration cutover aborted: {0}")]
     CutoverAborted(String),
 
+    /// Domain error from a transactional metadata command.
+    #[error("metadata operation rejected: {0}")]
+    Metadata(ProblemDetails),
+
     /// Licensing / slot / grace RFC 9457 error (`402`/`409`/`403`).
     #[error("license enforcement rejected operation: {0}")]
     LicenseProblem(ProblemDetails),
@@ -227,7 +231,9 @@ impl PgStoreError {
                 "invalid storno target",
             )
             .with_status(422),
-            Self::LicenseProblem(p) | Self::LicenseTamperDetected { problem: p, .. } => p.clone(),
+            Self::Metadata(p)
+            | Self::LicenseProblem(p)
+            | Self::LicenseTamperDetected { problem: p, .. } => p.clone(),
             Self::Backend(msg) => {
                 ProblemDetails::from_code("aifina.infra.upstream_unavailable", msg.clone())
                     .with_status(503)

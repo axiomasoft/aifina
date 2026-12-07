@@ -34,12 +34,12 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
     let r2 = stringify_row_numbers(
         json!({ "id": "doc_01J00000000000000000000001", "total_minor": 9_007_199_254_740_993_i64 }),
     );
-    let h1 = hash_canonical_row_blake3("doc_document", &r1)?;
-    let h2 = hash_canonical_row_blake3("doc_document", &r2)?;
+    let h1 = hash_canonical_row_blake3("doc_header", &r1)?;
+    let h2 = hash_canonical_row_blake3("doc_header", &r2)?;
     assert_ne!(h1, h2, "JCS + BLAKE3 MUST distinguish 2^53 from 2^53 + 1");
     assert_ne!(remaining_budget_ms(std::time::Instant::now(), 4000), -1);
 
-    let pg = TestPg19::start("faults")?;
+    let pg = TestPg19::start("faults", "aifina_p23_src", "aifina_p23_su_pw")?;
     let (su_src, su_dst) = bootstrap_pg_src_and_dst(&pg, "aifina_p23_flt_dst").await?;
     let tmp = TempDirGuard::new("faults")?;
 
@@ -90,9 +90,9 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
         sqlx::query("SELECT set_config('axioma.org_id', $1, true), set_config('axioma.placement_epoch', '1', true)")
             .bind(org.as_str()).execute(&mut *tx).await.map_err(|e| e.to_string())?;
         sqlx::query(
-            "INSERT INTO public.doc_document
-             (id, org_id, created_at, doc_type, doc_number, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
-             VALUES ('doc_01J00000000000000000000411', $1, 1000, 'INVOICE', 'F-1', 20260601, '2026-06-01', 'DRAFT', 'USD', 9007199254740993, 0, 'API', '{}')",
+            "INSERT INTO public.doc_header
+             (id, org_id, created_at, doc_type, draft_revision, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
+             VALUES ('doc_01J00000000000000000000411', $1, 1000, 'INVOICE', 0, 20260601, '2026-06-01', 'DRAFT', 'USD', 9007199254740993, 0, 'API', '{}')",
         ).bind(org.as_str()).execute(&mut *tx).await.map_err(|e| e.to_string())?;
         tx.commit().await.map_err(|e| e.to_string())?;
     }
@@ -184,7 +184,7 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
             .await
             .map_err(|e| e.to_string())?;
         sqlx::query(
-            "UPDATE public.doc_document SET total_minor = total_minor - 1
+            "UPDATE public.doc_header SET total_minor = total_minor - 1
              WHERE org_id = $1 AND id = 'doc_01J00000000000000000000411'",
         )
         .bind(org.as_str())

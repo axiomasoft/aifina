@@ -1,0 +1,1 @@
+INSERT INTO cat_contract(org_id,id,party_id,contract_number,contract_date,currency,created_at,is_active,contract_kind,fx_clause_mode,fx_spread_bps,fx_fixed_rate_nano,fx_corridor_min_nano,fx_corridor_max_nano,igk_code,vat_agent_kvo,ic_partner_org_id) VALUES(?1,?2,?3,?4,?5,?6,?7,TRUE,?8,?9,?10,?11,?12,?13,?14,?15,?16);
