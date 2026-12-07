@@ -39,3 +39,6 @@ pub use ulid::{
 pub const CRATE_NAME: &str = "aifina-core";
 
 pub mod domain;
+pub use domain::money_allocation::{
+    AllocationError, MoneyAllocation, PlannedTargetDelta, TargetBucket,
+};

@@ -110,3 +110,4 @@ mod register_scenario;
 
 pub mod journal_history;
 pub mod journal_probe;
+pub mod settlement_scenario;

@@ -62,11 +62,16 @@ pub enum MetadataQuery {
     Journal(super::journal_queries::JournalQuery),
     /// Chart of Accounts or BLAKE3 dimension set query.
     Coa(CoaQuery),
+    /// Settlement open items, N-ary batches, allocations view, and account turnovers.
+    Settlement(super::settlement_queries::SettlementQuery),
 }
 /// Decode supported views, preserving legacy dispatch for other keys.
 pub fn query(key: &str, filters_json: &str) -> Result<Option<MetadataQuery>, ProblemDetails> {
     if let Some(q) = super::journal_queries::query(key, filters_json)? {
         return Ok(Some(MetadataQuery::Journal(q)));
+    }
+    if let Some(q) = super::settlement_queries::parse_query(key, filters_json)? {
+        return Ok(Some(MetadataQuery::Settlement(q)));
     }
     if let Some(coa) = crate::adapters::coa::parse_query(key, filters_json)? {
         return Ok(Some(MetadataQuery::Coa(coa)));

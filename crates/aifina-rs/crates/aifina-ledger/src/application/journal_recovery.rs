@@ -183,6 +183,8 @@ pub fn recover_group(
                 .collect::<Result<_, _>>()?,
             analytic_slices: lines.iter().map(analytic_slice).collect::<Result<_, _>>()?,
             reversal,
+            entry_kind: None,
+            line_reversals: Vec::new(),
         });
         posting.entries.push(JournalEntry {
             book_code: header.book,

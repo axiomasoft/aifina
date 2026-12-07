@@ -148,6 +148,9 @@ impl Repository<'_> {
                 crate::adapters::journal::query(self.conn, self.ctx, q).await
             }
             MetadataQuery::Coa(q) => crate::adapters::coa::query_coa(self.conn, self.ctx, q).await,
+            MetadataQuery::Settlement(q) => {
+                crate::adapters::settlement::query(self.conn, self.ctx, q).await
+            }
         }
     }
 }

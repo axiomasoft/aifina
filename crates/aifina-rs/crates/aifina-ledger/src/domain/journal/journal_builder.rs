@@ -154,13 +154,34 @@ impl JournalBuilder {
         known_at_ms: i64,
         reversal: Option<super::storno::StornoMode>,
     ) -> Result<BTreeMap<BookScope, i128>, ProblemDetails> {
+        Self::build_with_line_reversals(group, accounts, known_at_ms, reversal, &[])
+    }
+
+    /// Build a checked profit vector with optional per-line red-reversal flags (used by 4-leg
+    /// `settlement_reclass` entries that mix red storno legs and positive reclass legs).
+    pub fn build_with_line_reversals(
+        group: &PostingGroup,
+        accounts: &BTreeMap<PrefixedUlid, AccountVersion>,
+        known_at_ms: i64,
+        reversal: Option<super::storno::StornoMode>,
+        per_entry_red_lines: &[Vec<bool>],
+    ) -> Result<BTreeMap<BookScope, i128>, ProblemDetails> {
         group.validate_tax_periods()?;
         let mut profits = BTreeMap::new();
-        let red = reversal == Some(super::storno::StornoMode::RedNegative);
-        for entry in &group.entries {
+        let entry_red = reversal == Some(super::storno::StornoMode::RedNegative);
+        for (entry_idx, entry) in group.entries.iter().enumerate() {
             if entry.lines.len() > 9000 {
                 return Err(invalid("line number exceeds 9000"));
             }
+            let red_flags: Vec<bool> = match per_entry_red_lines.get(entry_idx) {
+                Some(flags) if !flags.is_empty() => {
+                    if flags.len() != entry.lines.len() {
+                        return Err(invalid("line reversal flags length mismatch"));
+                    }
+                    flags.clone()
+                }
+                _ => vec![entry_red; entry.lines.len()],
+            };
             let mut endpoints = Vec::new();
             let mut used = BTreeSet::new();
             let mut sums = vec![0_i128; entry.lines.len()];
@@ -173,8 +194,12 @@ impl JournalBuilder {
                 if d >= sums.len() || c >= sums.len() || !used.insert((d, c)) {
                     return Err(invalid("invalid or duplicate pair"));
                 }
+                if red_flags[d] != red_flags[c] {
+                    return Err(invalid("correspondence pair mixes red and positive legs"));
+                }
+                let pair_red = red_flags[d];
                 for m in [pair.base_amount, pair.nu_amount] {
-                    check_sign(m.minor, red)?;
+                    check_sign(m.minor, pair_red)?;
                     if m.currency != group.functional_currency {
                         return Err(invalid("pair currency mismatch"));
                     }
@@ -197,7 +222,7 @@ impl JournalBuilder {
                 &endpoints,
             )?;
             let mut pnl = 0_i128;
-            for (line, sum) in entry.lines.iter().zip(sums) {
+            for ((line, sum), &line_red) in entry.lines.iter().zip(sums).zip(&red_flags) {
                 let leg = &line.leg;
                 let av = accounts
                     .get(&leg.account_version_id)
@@ -206,7 +231,8 @@ impl JournalBuilder {
                     valid_on: group.occurred_on,
                     known_at_ms,
                 };
-                if reversal.is_none()
+                let is_historical_reversal = reversal.is_some() || line_red;
+                if !is_historical_reversal
                     && !av
                         .valid
                         .visible(slice, av.recorded_at_ms, av.superseded_at_ms)
@@ -217,7 +243,7 @@ impl JournalBuilder {
                     return Err(invalid("empty journal leg"));
                 }
                 for n in line.measures() {
-                    check_sign(n, red)?;
+                    check_sign(n, line_red)?;
                 }
                 if leg.base_amount.currency != group.functional_currency
                     || line.nu_amount.currency != group.functional_currency

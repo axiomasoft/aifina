@@ -2,6 +2,42 @@
 use super::{PostingGroup, storno::Reversal};
 use aifina_core::{JournalEntryId, PrefixedUlid};
 use serde::{Deserialize, Serialize};
+
+/// Persisted journal entry classification (`fin_journal_entry.entry_kind`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JournalEntryKind {
+    /// Standard posting entry.
+    Regular,
+    /// Full or partial reversal entry.
+    Storno,
+    /// Advance-to-obligation clearing entry (`clearing_entry` / closed-period reclass).
+    SettlementClearing,
+    /// Four-leg open-period payment reclassification (`retro_reclass`, mixed red/positive lines).
+    SettlementReclass,
+}
+
+impl JournalEntryKind {
+    /// Canonical database string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Regular => "regular",
+            Self::Storno => "storno",
+            Self::SettlementClearing => "settlement_clearing",
+            Self::SettlementReclass => "settlement_reclass",
+        }
+    }
+}
+
+/// Per-line reversal link for mixed reclassification entries (`settlement_reclass`).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LineReversalRef {
+    /// Original sealed `fin_journal_line.id` reversed by this red line.
+    pub original_line_id: PrefixedUlid,
+}
+
 /// Assigned identities retained in the receipt transaction.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -16,6 +52,12 @@ pub struct EntryIdentity {
     pub analytic_slices: Vec<String>,
     /// Maps reversal lines to original lines.
     pub reversal: Option<Reversal>,
+    /// Explicit entry classification when other than regular/storno.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_kind: Option<JournalEntryKind>,
+    /// Per-line reversal links for `settlement_reclass` (empty for regular/storno entries).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub line_reversals: Vec<Option<LineReversalRef>>,
 }
 /// Tenant-owned immutable group with all identities needed for replay and reversal.
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -1072,6 +1072,28 @@ impl CommandBus for SqliteLocalCommandBus {
                         })?
                         .entry_id
                         .to_string();
+                } else if let Some(result) = aifina_store_sqlite::adapters::settlement::dispatch(
+                    conn,
+                    ctx,
+                    &cmd.command_key,
+                    user_payload,
+                    &cmd.idempotency_key,
+                    now_ms,
+                )? {
+                    #[derive(serde::Deserialize)]
+                    #[serde(rename_all = "camelCase")]
+                    struct Settled {
+                        entry_id: aifina_core::JournalEntryId,
+                    }
+                    aggregate_id = serde_json::from_str::<Settled>(&result)
+                        .map_err(|e| {
+                            ProblemDetails::from_code(
+                                "aifina.ledger.invalid_receipt",
+                                e.to_string(),
+                            )
+                        })?
+                        .entry_id
+                        .to_string();
                 } else {
                     aifina_store_sqlite::adapters::metadata::dispatch(
                         conn,
@@ -1519,6 +1541,7 @@ impl LocalCoreEngine {
                 aifina_store_sqlite::adapters::metadata::apply_metadata_migration(conn)?;
                 aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(conn)?;
                 aifina_store_sqlite::apply_journal_migration(conn)?;
+                aifina_store_sqlite::apply_settlement_migration(conn)?;
                 aifina_store_sqlite::licensing::apply_sqlite_licensing_migrations(conn).map_err(
                     |p| {
                         aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
@@ -1865,6 +1888,7 @@ impl LocalCoreEngine {
                     aifina_store_sqlite::adapters::metadata::apply_metadata_migration(c)?;
                     aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(c)?;
                     aifina_store_sqlite::apply_journal_migration(c)?;
+                    aifina_store_sqlite::apply_settlement_migration(c)?;
                     aifina_store_sqlite::licensing::apply_sqlite_licensing_migrations(c).map_err(
                         |p| {
                             aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(

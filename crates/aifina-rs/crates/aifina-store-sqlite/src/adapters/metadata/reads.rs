@@ -201,6 +201,9 @@ impl Repository<'_> {
             }
             MetadataQuery::Journal(q) => crate::adapters::journal::query(self.conn, self.ctx, q),
             MetadataQuery::Coa(q) => crate::adapters::coa::query_coa(self.conn, self.ctx, q),
+            MetadataQuery::Settlement(q) => {
+                crate::adapters::settlement::query(self.conn, self.ctx, q)
+            }
         }
     }
 }

@@ -8,3 +8,4 @@ pub mod journal;
 pub mod posting;
 pub mod registers;
 pub mod sequence;
+pub mod settlement;

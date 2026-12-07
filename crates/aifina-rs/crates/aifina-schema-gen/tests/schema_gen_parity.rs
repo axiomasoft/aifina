@@ -188,6 +188,40 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
     ));
     assert!(sq1.contains("FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT"));
 
+    // Settlement open items, N-ary WORM batches/legs, 4-component zero-drift CHECK, deferred seal FK & view
+    for tbl in [
+        "fin_open_item",
+        "fin_settlement_batch",
+        "fin_settlement_leg",
+    ] {
+        assert!(
+            tenant_scoped_table_names().contains(&tbl),
+            "missing tenant-scoped settlement table `{tbl}`"
+        );
+        assert!(
+            pg1.contains(&format!(
+                "CALL axioma.install_paired_force_rls('public', '{tbl}', 'org_id',"
+            )),
+            "settlement table `{tbl}` must install paired FORCE RLS"
+        );
+    }
+    for worm_tbl in ["fin_settlement_batch", "fin_settlement_leg"] {
+        assert!(
+            worm_table_names().contains(&worm_tbl),
+            "settlement table `{worm_tbl}` must be WORM"
+        );
+    }
+    assert!(pg1.contains("fin_open_item_active_fifo_idx"));
+    assert!(sq1.contains("fin_open_item_active_fifo_idx"));
+    assert!(pg1.contains("open_amount_minor = 0 AND open_vat_minor = 0 AND open_bu_base_minor = 0 AND open_nu_base_minor = 0 AND status <> 'OPEN'"));
+    assert!(sq1.contains("open_amount_minor = 0 AND open_vat_minor = 0 AND open_bu_base_minor = 0 AND open_nu_base_minor = 0 AND status <> 'OPEN'"));
+    assert!(pg1.contains("FOREIGN KEY (org_id, book_code, open_item_id) REFERENCES fin_open_item (org_id, book_code, id) ON DELETE RESTRICT"));
+    assert!(sq1.contains("FOREIGN KEY (org_id, book_code, open_item_id) REFERENCES fin_open_item (org_id, book_code, id) ON DELETE RESTRICT"));
+    assert!(pg1.contains("fk_batch_requires_last_leg"));
+    assert!(sq1.contains("FOREIGN KEY (org_id, id, expected_legs) REFERENCES fin_settlement_leg (org_id, batch_id, leg_no) DEFERRABLE INITIALLY DEFERRED"));
+    assert!(pg1.contains("CREATE OR REPLACE VIEW public.fin_settlement_allocation"));
+    assert!(sq1.contains("CREATE VIEW IF NOT EXISTS fin_settlement_allocation"));
+
     Ok(())
 }
 

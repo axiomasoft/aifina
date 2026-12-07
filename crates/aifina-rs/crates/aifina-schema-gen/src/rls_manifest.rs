@@ -33,6 +33,7 @@ pub fn baseline_table_specs() -> Vec<TableSpec> {
     crate::metadata_tables::extend(&mut specs);
     crate::coa_dimensions_tables::extend(&mut specs);
     crate::universal_journal_tables::extend(&mut specs);
+    crate::settlement_tables::extend(&mut specs);
     specs
 }
 

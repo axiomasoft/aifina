@@ -1,0 +1,138 @@
+//! SQLite 3.54+ STRICT settlement restart E2E, P3.3 upgrade path, and trigger/authorizer parity.
+
+#[path = "settlement_sqlite_restart/direct_and_upgrade.rs"]
+mod direct_and_upgrade;
+
+use aifina_client_bridge::api::*;
+use aifina_core::{CommandReceiptId, OrgId, canonicalize_jcs_string};
+use aifina_testkit::{
+    document_scenario::Call,
+    license::{signed_license, write_test_axlic_keys},
+    settlement_scenario::exercise_before_restart,
+};
+use serde_json::Value;
+
+fn envelope(org: &OrgId, c: Call) -> Result<CommandEnvelopeDto, String> {
+    Ok(CommandEnvelopeDto {
+        cmd_id: CommandReceiptId::generate().to_string(),
+        idempotency_key: c.idempotency,
+        org_id: org.to_string(),
+        command_type: c.key.to_owned(),
+        payload_jcs: canonicalize_jcs_string(&c.body).map_err(|e| e.to_string())?,
+        expected_version: None,
+        actor_proof: None,
+    })
+}
+
+macro_rules! callbacks {
+    (dispatch,$core:expr,$org:expr) => {
+        async |c: Call| {
+            let r = dispatch_command(&$core, envelope(&$org, c)?)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok((r.aggregate_id, r.idempotency_replayed))
+        }
+    };
+    (query,$core:expr) => {
+        async |key: &str, v: Value| {
+            let raw = query_metadata(
+                &$core,
+                key.to_owned(),
+                canonicalize_jcs_string(&v).map_err(|e| e.to_string())?,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            serde_json::from_str(&raw).map_err(|e| e.to_string())
+        }
+    };
+}
+
+#[tokio::test]
+async fn settlement_survives_encrypted_native_restart_and_enforces_sqlite_guards()
+-> Result<(), String> {
+    // 1. Upgrade path of a filled P3.3 SQLite DB calling production `apply_settlement_migration` verbatim,
+    //    plus direct SQLite trigger / authorizer / FK / WORM / view parity checks.
+    direct_and_upgrade::verify_p33_upgrade_and_direct_guards()?;
+
+    // 2. Clean encrypted native host with mid-tranche shutdown + reopen.
+    let root = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let dir = root.path().join("store");
+    std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    let sk = write_test_axlic_keys(&dir)?;
+    let dir_s = dir.to_string_lossy().into_owned();
+    let seal = root.path().join("seal").to_string_lossy().into_owned();
+    let org = OrgId::generate();
+    let password = "StoreTesting#2026!";
+
+    let init = initialize_local_core(
+        dir_s.clone(),
+        org.to_string(),
+        "in_memory_test".into(),
+        password.into(),
+        seal.clone(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut activation = envelope(
+        &org,
+        Call::new("lic.envelope.override", "license", Value::Null),
+    )?;
+    activation.payload_jcs = signed_license(&sk)?;
+    activation.actor_proof = Some(HumanActorProofDto {
+        challenge_id: "settlement-test".into(),
+        key_id: "key".into(),
+        algorithm: "Ed25519".into(),
+        digest_hex: "0".repeat(64),
+        signature_b64: "c2ln".into(),
+        attestation_level: "HardwareBacked".into(),
+    });
+    dispatch_command(&init.core, activation)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let scenario = exercise_before_restart(
+        callbacks!(dispatch, init.core, org),
+        callbacks!(query, init.core),
+    )
+    .await?;
+
+    // Foreign organization command rejected.
+    if dispatch_command(
+        &init.core,
+        envelope(&OrgId::generate(), scenario.replay_call.clone())?,
+    )
+    .await
+    .is_ok()
+    {
+        return Err("foreign organization settlement command must fail".to_owned());
+    }
+
+    // Mid-tranche shutdown & encrypted reopen!
+    shutdown_graceful(&init.core, 5000)
+        .await
+        .map_err(|e| e.to_string())?;
+    drop(init);
+
+    let reopened = open_local_core(
+        dir_s,
+        org.to_string(),
+        "in_memory_empty_test".into(),
+        KeystoreUnlockCredential::master_password(password.into(), false),
+        seal,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    scenario
+        .exercise_after_restart(
+            callbacks!(dispatch, reopened, org),
+            callbacks!(query, reopened),
+        )
+        .await?;
+
+    shutdown_graceful(&reopened, 5000)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}

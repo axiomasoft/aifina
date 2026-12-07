@@ -2,4 +2,5 @@
 pub mod coa;
 pub mod journal;
 pub mod metadata;
+pub mod settlement;
 mod temporal;

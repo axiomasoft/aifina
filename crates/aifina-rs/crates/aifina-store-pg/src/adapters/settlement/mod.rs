@@ -1,0 +1,75 @@
+//! PostgreSQL 19 transaction-bound settlement repository, advisory locking, migration, and queries.
+
+mod codec;
+mod journal_bridge;
+mod locks;
+mod migration;
+mod reads;
+mod repo_helpers;
+mod repository;
+
+pub use migration::apply_settlement_migration;
+pub(crate) use reads::query;
+
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ledger::adapters::settlement;
+use aifina_ledger::application::settlement_commands::SettlementConfig;
+use serde_json::Value;
+
+use repository::PgSettlementRepository;
+
+pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
+    let detail = error.to_string();
+    let (code, status) = if detail.contains("ERR_STORNO_REQUIRES_UNALLOCATION") {
+        ("aifina.ledger.storno_requires_unallocation", 409)
+    } else if detail.contains("ERR_LEDGER_IMMUTABLE") {
+        ("aifina.ledger.immutable", 409)
+    } else if detail.contains("ERR_SETTLEMENT_BATCH_SEALED") {
+        ("aifina.ledger.batch_sealed", 409)
+    } else if detail.contains("ERR_SETTLEMENT_IMBALANCE") {
+        ("aifina.ledger.settlement_imbalance", 422)
+    } else if detail.contains("ERR_AGENCY_OWN_NETTING_FORBIDDEN") {
+        ("aifina.ledger.agency_netting_forbidden", 422)
+    } else if detail.contains("ERR_SETTLEMENT_FX_BASIS_REQUIRED") {
+        ("aifina.ledger.fx_basis_required", 422)
+    } else if detail.contains("ERR_SETTLEMENT_MIN_LEGS")
+        || detail.contains("ERR_SETTLEMENT_LEG_MISMATCH")
+        || detail.contains("ERR_SETTLEMENT_LEG_SEQUENCE")
+        || detail.contains("ERR_UNALLOCATION_SIGN")
+        || detail.contains("ERR_CLEARING_SIGN")
+    {
+        ("aifina.ledger.invalid_settlement_batch", 422)
+    } else if detail.contains("ERR_PERIOD_CLOSED") || detail.contains("ERR_TAX_PERIOD_CLOSED") {
+        ("aifina.ledger.period_closed", 409)
+    } else if detail.contains("I3_STORNO_OVERFLOW") {
+        ("aifina.ledger.storno_overflow", 409)
+    } else if detail.contains("ERR_STORNO_ANALYTIC_MISMATCH") {
+        ("aifina.ledger.storno_analytic_mismatch", 422)
+    } else if detail.contains("lock timeout") {
+        ("aifina.ledger.lock_timeout", 409)
+    } else if detail.contains("fin_settlement_batch_reversal_uq") {
+        ("aifina.ledger.batch_already_unallocated", 409)
+    } else {
+        ("aifina.ledger.storage_error", 500)
+    };
+    ProblemDetails::from_code(code, detail).with_status(status)
+}
+
+/// Dispatches a registered settlement command inside the caller's admitted PostgreSQL TX2.
+pub async fn dispatch(
+    conn: &mut sqlx::PgConnection,
+    ctx: &TenantCtx,
+    key: &str,
+    payload: &Value,
+    idempotency: &str,
+    now_ms: i64,
+) -> Result<Option<String>, ProblemDetails> {
+    if settlement::ability(key).is_none() {
+        return Ok(None);
+    }
+    let config = SettlementConfig::new(1000, 5_000)?;
+    let request_hash = jcs_sha256_hex(payload).map_err(db_err)?;
+    let raw_jcs = canonicalize_jcs_string(payload).map_err(db_err)?;
+    let mut repo = PgSettlementRepository::new(conn, ctx, now_ms, request_hash, idempotency);
+    settlement::dispatch(&mut repo, key, &raw_jcs, now_ms, config).await
+}

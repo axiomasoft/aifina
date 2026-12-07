@@ -267,6 +267,7 @@ fn open_hardened_connection_unlocked(
 
     verify_foreign_keys_barrier(&conn)?;
     crate::adapters::journal::protect_ceiling(&mut conn)?;
+    crate::adapters::settlement::install_connection_authorizer(&mut conn)?;
 
     Ok(conn)
 }

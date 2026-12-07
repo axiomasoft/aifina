@@ -170,6 +170,8 @@ pub fn omitted_tax_line(
                         .map(analytic_slice)
                         .collect::<Result<_, _>>()?,
                     reversal: None,
+                    entry_kind: None,
+                    line_reversals: Vec::new(),
                 });
             }
             Ok(ids)

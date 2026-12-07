@@ -1628,6 +1628,53 @@ CREATE TRIGGER trg_worm_fin_dimension_set_entry_stmt BEFORE UPDATE OR DELETE ON 
 DROP TRIGGER IF EXISTS trg_worm_fin_dimension_set_entry_trunc ON public.fin_dimension_set_entry;
 CREATE TRIGGER trg_worm_fin_dimension_set_entry_trunc BEFORE TRUNCATE ON public.fin_dimension_set_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.fin_open_item
+CREATE TABLE IF NOT EXISTS public.fin_open_item (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    book_code TEXT COLLATE "C" NOT NULL DEFAULT 'RSBU' CHECK (book_code IN ('RSBU', 'MGMT')),
+    item_kind TEXT COLLATE "C" NOT NULL CHECK (item_kind IN ('AR_INVOICE', 'AR_ADVANCE', 'AP_BILL', 'AP_ADVANCE', 'AR_CREDIT_MEMO', 'AP_DEBIT_MEMO', 'AR_OVERPAYMENT', 'AP_OVERPAYMENT')),
+    party_id TEXT COLLATE "C" NOT NULL CHECK (party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    contract_id TEXT COLLATE "C" NOT NULL CHECK (contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    agency_principal_party_id TEXT COLLATE "C" CHECK ((agency_principal_party_id IS NULL OR (agency_principal_party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    source_document_id TEXT COLLATE "C" NOT NULL CHECK (source_document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_entry_id TEXT COLLATE "C" NOT NULL CHECK (source_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    vat_entry_id TEXT COLLATE "C" CHECK ((vat_entry_id IS NULL OR (vat_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    economic_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(economic_date)),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    fx_settlement_mode TEXT COLLATE "C" NOT NULL DEFAULT 'NONE' CHECK (fx_settlement_mode IN ('NONE', 'MONETARY_SPOT', 'ADVANCE_HISTORICAL_LOCKED', 'UE_CONTRACT_RATE')),
+    orig_amount_minor BIGINT NOT NULL CHECK (orig_amount_minor > 0),
+    open_amount_minor BIGINT NOT NULL CHECK (open_amount_minor >= 0 AND open_amount_minor <= orig_amount_minor),
+    orig_bu_base_minor BIGINT NOT NULL CHECK (orig_bu_base_minor >= 0),
+    open_bu_base_minor BIGINT NOT NULL CHECK (open_bu_base_minor >= 0 AND open_bu_base_minor <= orig_bu_base_minor),
+    orig_nu_base_minor BIGINT NOT NULL CHECK (orig_nu_base_minor >= 0),
+    open_nu_base_minor BIGINT NOT NULL CHECK (open_nu_base_minor >= 0 AND open_nu_base_minor <= orig_nu_base_minor),
+    vat_rate_code TEXT COLLATE "C",
+    vat_rate_num BIGINT CHECK (vat_rate_num IS NULL OR vat_rate_num >= 0),
+    vat_rate_den BIGINT CHECK (vat_rate_den IS NULL OR vat_rate_den > 0),
+    vat_rounding_mode TEXT COLLATE "C" CHECK (vat_rounding_mode IS NULL OR vat_rounding_mode IN ('HALF_UP', 'HALF_EVEN', 'FLOOR', 'CEIL', 'WHOLE_UNIT_HALF_UP')),
+    vat_subaccount_code TEXT COLLATE "C",
+    orig_vat_minor BIGINT NOT NULL DEFAULT 0 CHECK (orig_vat_minor >= 0),
+    open_vat_minor BIGINT NOT NULL DEFAULT 0 CHECK (open_vat_minor >= 0 AND open_vat_minor <= orig_vat_minor),
+    advance_vat_invoice_id TEXT COLLATE "C" CHECK ((advance_vat_invoice_id IS NULL OR (advance_vat_invoice_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    status TEXT COLLATE "C" NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'CLEARED', 'WRITTEN_OFF')),
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, agency_principal_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, source_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, vat_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    CHECK ((item_kind IN ('AR_ADVANCE', 'AP_ADVANCE') AND (orig_vat_minor = 0 OR (vat_subaccount_code IS NOT NULL AND length(trim(vat_subaccount_code)) > 0))) OR (item_kind NOT IN ('AR_ADVANCE', 'AP_ADVANCE') AND vat_subaccount_code IS NULL AND orig_vat_minor = 0 AND open_vat_minor = 0)),
+    CHECK ((open_amount_minor = 0 AND open_vat_minor = 0 AND open_bu_base_minor = 0 AND open_nu_base_minor = 0 AND status <> 'OPEN') OR (open_amount_minor > 0 AND status = 'OPEN'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_open_item_org_book_id_uq ON public.fin_open_item (org_id, book_code, id);
+CREATE INDEX IF NOT EXISTS fin_open_item_active_fifo_idx ON public.fin_open_item (org_id, book_code, party_id, contract_id, item_kind, economic_date, id) WHERE (status = 'OPEN');
+CALL axioma.install_paired_force_rls('public', 'fin_open_item', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_open_item_trunc ON public.fin_open_item;
+CREATE TRIGGER trg_worm_fin_open_item_trunc BEFORE TRUNCATE ON public.fin_open_item FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.fin_journal_line
 CREATE TABLE IF NOT EXISTS public.fin_journal_line (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
@@ -1662,7 +1709,8 @@ CREATE TABLE IF NOT EXISTS public.fin_journal_line (
     FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, article_id) REFERENCES ref_article (org_id, id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT
+    FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, book_code, open_item_id) REFERENCES fin_open_item (org_id, book_code, id) ON DELETE RESTRICT
 );
 CREATE INDEX IF NOT EXISTS fin_journal_line_org_entry_idx ON public.fin_journal_line (org_id, entry_id, line_no);
 CREATE UNIQUE INDEX IF NOT EXISTS fin_line_number_uq ON public.fin_journal_line (org_id, entry_id, line_no);
@@ -1675,6 +1723,68 @@ DROP TRIGGER IF EXISTS trg_worm_fin_journal_line_trunc ON public.fin_journal_lin
 CREATE TRIGGER trg_worm_fin_journal_line_trunc BEFORE TRUNCATE ON public.fin_journal_line FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_fin_line_01_no_post_after_seal ON public.fin_journal_line;
 CREATE TRIGGER trg_fin_line_01_no_post_after_seal BEFORE INSERT ON public.fin_journal_line FOR EACH ROW EXECUTE FUNCTION axioma.fn_forbid_line_append_after_seal();
+
+-- Table: public.fin_settlement_batch
+CREATE TABLE IF NOT EXISTS public.fin_settlement_batch (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    book_code TEXT COLLATE "C" NOT NULL CHECK (book_code IN ('RSBU', 'MGMT')),
+    batch_kind TEXT COLLATE "C" NOT NULL DEFAULT 'CLEARING' CHECK (batch_kind IN ('CLEARING', 'TRIPARTITE_NETTING', 'UKD_ADJUSTMENT', 'UNALLOCATION', 'WRITE_OFF')),
+    allocation_mode TEXT COLLATE "C" NOT NULL CHECK (allocation_mode IN ('direct_on_pay', 'clearing_entry', 'retro_reclass', 'tripartite_410gk', 'unallocation_storno')),
+    expected_legs BIGINT NOT NULL CHECK (expected_legs BETWEEN 1 AND 1000),
+    reversal_of_batch_id TEXT COLLATE "C" CHECK ((reversal_of_batch_id IS NULL OR (reversal_of_batch_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    clearing_entry_id TEXT COLLATE "C" NOT NULL CHECK (clearing_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    vat_deduction_entry_id TEXT COLLATE "C" CHECK ((vat_deduction_entry_id IS NULL OR (vat_deduction_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    fx_realized_entry_id TEXT COLLATE "C" CHECK ((fx_realized_entry_id IS NULL OR (fx_realized_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    write_off_reason TEXT COLLATE "C",
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, reversal_of_batch_id) REFERENCES fin_settlement_batch (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, clearing_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, vat_deduction_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, fx_realized_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    CHECK ((batch_kind = 'UNALLOCATION') = (reversal_of_batch_id IS NOT NULL)),
+    CHECK ((batch_kind = 'UNALLOCATION') = (allocation_mode = 'unallocation_storno')),
+    CHECK (reversal_of_batch_id IS NULL OR reversal_of_batch_id <> id),
+    CHECK ((batch_kind = 'WRITE_OFF' AND expected_legs >= 1) OR (batch_kind <> 'WRITE_OFF' AND expected_legs >= 2)),
+    CHECK ((batch_kind = 'WRITE_OFF') = (write_off_reason IS NOT NULL AND length(trim(write_off_reason)) > 0))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_batch_reversal_uq ON public.fin_settlement_batch (org_id, reversal_of_batch_id) WHERE (reversal_of_batch_id IS NOT NULL);
+CALL axioma.install_paired_force_rls('public', 'fin_settlement_batch', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_settlement_batch ON public.fin_settlement_batch;
+CREATE TRIGGER trg_worm_fin_settlement_batch BEFORE UPDATE OR DELETE ON public.fin_settlement_batch FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_settlement_batch_stmt ON public.fin_settlement_batch;
+CREATE TRIGGER trg_worm_fin_settlement_batch_stmt BEFORE UPDATE OR DELETE ON public.fin_settlement_batch FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_settlement_batch_trunc ON public.fin_settlement_batch;
+CREATE TRIGGER trg_worm_fin_settlement_batch_trunc BEFORE TRUNCATE ON public.fin_settlement_batch FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fin_settlement_leg
+CREATE TABLE IF NOT EXISTS public.fin_settlement_leg (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    batch_id TEXT COLLATE "C" NOT NULL CHECK (batch_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    leg_no BIGINT NOT NULL CHECK (leg_no BETWEEN 1 AND 1000),
+    open_item_id TEXT COLLATE "C" NOT NULL CHECK (open_item_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    leg_role TEXT COLLATE "C" NOT NULL CHECK (leg_role IN ('DEBIT_OBLIGATION', 'CREDIT_SETTLEMENT')),
+    delta_amount_minor BIGINT NOT NULL CHECK (delta_amount_minor <> 0),
+    delta_bu_base_minor BIGINT NOT NULL,
+    delta_nu_base_minor BIGINT NOT NULL,
+    delta_vat_minor BIGINT NOT NULL DEFAULT 0,
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, batch_id) REFERENCES fin_settlement_batch (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, open_item_id) REFERENCES fin_open_item (org_id, id) ON DELETE RESTRICT,
+    CHECK ((delta_amount_minor > 0 AND delta_bu_base_minor >= 0 AND delta_nu_base_minor >= 0 AND delta_vat_minor >= 0) OR (delta_amount_minor < 0 AND delta_bu_base_minor <= 0 AND delta_nu_base_minor <= 0 AND delta_vat_minor <= 0))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_leg_batch_leg_no_uq ON public.fin_settlement_leg (org_id, batch_id, leg_no);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_leg_batch_item_uq ON public.fin_settlement_leg (org_id, batch_id, open_item_id);
+CALL axioma.install_paired_force_rls('public', 'fin_settlement_leg', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_settlement_leg ON public.fin_settlement_leg;
+CREATE TRIGGER trg_worm_fin_settlement_leg BEFORE UPDATE OR DELETE ON public.fin_settlement_leg FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_settlement_leg_stmt ON public.fin_settlement_leg;
+CREATE TRIGGER trg_worm_fin_settlement_leg_stmt BEFORE UPDATE OR DELETE ON public.fin_settlement_leg FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_settlement_leg_trunc ON public.fin_settlement_leg;
+CREATE TRIGGER trg_worm_fin_settlement_leg_trunc BEFORE TRUNCATE ON public.fin_settlement_leg FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 -- Table: public.fin_posting_group
 CREATE TABLE IF NOT EXISTS public.fin_posting_group (
@@ -2973,4 +3083,465 @@ CREATE TRIGGER journal_publish_rollups AFTER INSERT ON fin_entry_seal FOR EACH R
 
 CREATE OR REPLACE VIEW journal_schema_version AS SELECT 1 AS version;
 GRANT SELECT ON journal_schema_version TO axioma_app,axioma_ledger_guard;
+-- Settlement open items: FIFO partial index, book-scoped uniqueness, composite FK from fin_journal_line,
+-- privilege hardening (only trigger updates balances/status), and initial-balance guard.
+
+CREATE UNIQUE INDEX IF NOT EXISTS fin_open_item_org_book_id_uq
+    ON public.fin_open_item (org_id, book_code, id);
+
+CREATE INDEX IF NOT EXISTS fin_open_item_active_fifo_idx
+    ON public.fin_open_item (org_id, book_code, party_id, contract_id, item_kind, economic_date, id)
+    WHERE status = 'OPEN';
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'fk_fin_journal_line_open_item'
+          AND conrelid = 'public.fin_journal_line'::regclass
+    ) THEN
+        ALTER TABLE public.fin_journal_line
+            ADD CONSTRAINT fk_fin_journal_line_open_item
+            FOREIGN KEY (org_id, book_code, open_item_id)
+            REFERENCES public.fin_open_item (org_id, book_code, id)
+            ON DELETE RESTRICT;
+    END IF;
+END
+$$;
+
+REVOKE UPDATE, DELETE ON TABLE public.fin_open_item FROM axioma_app;
+GRANT SELECT, INSERT ON TABLE public.fin_open_item TO axioma_app;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.fin_open_item TO axioma_ledger_guard;
+
+CREATE OR REPLACE FUNCTION axioma.fn_guard_open_item_insert()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF NEW.open_amount_minor <> NEW.orig_amount_minor
+       OR NEW.open_bu_base_minor <> NEW.orig_bu_base_minor
+       OR NEW.open_nu_base_minor <> NEW.orig_nu_base_minor
+       OR NEW.open_vat_minor <> NEW.orig_vat_minor
+       OR NEW.status <> 'OPEN' THEN
+        RAISE EXCEPTION 'ERR_OPEN_ITEM_INITIAL_BALANCE: new open item % must start OPEN with open == orig across all 4 measures', NEW.id
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM public.fin_journal_entry e
+        WHERE e.org_id = NEW.org_id AND e.id = NEW.source_entry_id AND e.book_code = NEW.book_code
+    ) THEN
+        RAISE EXCEPTION 'ERR_OPEN_ITEM_BOOK_MISMATCH: source entry % not found in book %', NEW.source_entry_id, NEW.book_code
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF NEW.vat_entry_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM public.fin_journal_entry e
+        WHERE e.org_id = NEW.org_id AND e.id = NEW.vat_entry_id AND e.book_code = NEW.book_code
+    ) THEN
+        RAISE EXCEPTION 'ERR_OPEN_ITEM_BOOK_MISMATCH: vat entry % not found in book %', NEW.vat_entry_id, NEW.book_code
+            USING ERRCODE = '23514';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION axioma.fn_guard_open_item_insert() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_guard_open_item_insert() FROM PUBLIC;
+
+DROP TRIGGER IF EXISTS trg_fin_open_item_init_guard ON public.fin_open_item;
+CREATE TRIGGER trg_fin_open_item_init_guard
+    BEFORE INSERT ON public.fin_open_item
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_open_item_insert();
+
+-- Settlement batches and legs: uniqueness constraints, deferred batch-seal FK,
+-- and 2-leg compatibility view `fin_settlement_allocation` (zero N*M row explosion).
+
+CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_batch_reversal_uq
+    ON public.fin_settlement_batch (org_id, reversal_of_batch_id)
+    WHERE reversal_of_batch_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_leg_batch_leg_no_uq
+    ON public.fin_settlement_leg (org_id, batch_id, leg_no);
+
+CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_leg_batch_item_uq
+    ON public.fin_settlement_leg (org_id, batch_id, open_item_id);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'fk_batch_requires_last_leg'
+          AND conrelid = 'public.fin_settlement_batch'::regclass
+    ) THEN
+        ALTER TABLE public.fin_settlement_batch
+            ADD CONSTRAINT fk_batch_requires_last_leg
+            FOREIGN KEY (org_id, id, expected_legs)
+            REFERENCES public.fin_settlement_leg (org_id, batch_id, leg_no)
+            DEFERRABLE INITIALLY DEFERRED;
+    END IF;
+END
+$$;
+
+CREATE OR REPLACE VIEW public.fin_settlement_allocation
+    WITH (security_invoker = true)
+AS
+SELECT
+    b.id,
+    b.org_id,
+    b.book_code,
+    inv.open_item_id              AS invoice_item_id,
+    adv.open_item_id              AS advance_item_id,
+    b.allocation_mode,
+    ABS(inv.delta_amount_minor)   AS allocated_amount_minor,
+    ABS(inv.delta_bu_base_minor)  AS allocated_bu_base_minor,
+    ABS(adv.delta_vat_minor)      AS allocated_vat_minor,
+    b.clearing_entry_id,
+    b.vat_deduction_entry_id,
+    b.fx_realized_entry_id,
+    b.created_at
+FROM public.fin_settlement_batch b
+JOIN public.fin_settlement_leg inv
+  ON inv.org_id = b.org_id AND inv.batch_id = b.id AND inv.leg_role = 'DEBIT_OBLIGATION'
+JOIN public.fin_settlement_leg adv
+  ON adv.org_id = b.org_id AND adv.batch_id = b.id AND adv.leg_role = 'CREDIT_SETTLEMENT'
+WHERE b.expected_legs = 2;
+
+ALTER VIEW public.fin_settlement_allocation OWNER TO aifina_owner;
+GRANT SELECT ON public.fin_settlement_allocation TO axioma_app, axioma_ledger_guard;
+
+-- Settlement leg validation (contiguous 1..expected_legs, post-seal append ban, UNALLOCATION mirror)
+-- and relative 4-measure delta application to `fin_open_item`.
+
+CREATE OR REPLACE FUNCTION axioma.fn_guard_settlement_leg_before()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_batch RECORD;
+    v_item_book TEXT;
+BEGIN
+    SELECT id, book_code, batch_kind, expected_legs, reversal_of_batch_id
+    INTO v_batch
+    FROM public.fin_settlement_batch
+    WHERE org_id = NEW.org_id AND id = NEW.batch_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'ERR_SETTLEMENT_BATCH_NOT_FOUND: batch % missing', NEW.batch_id
+            USING ERRCODE = '23503';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM public.fin_settlement_leg x
+        WHERE x.org_id = NEW.org_id AND x.batch_id = NEW.batch_id AND x.leg_no = v_batch.expected_legs
+    ) THEN
+        RAISE EXCEPTION 'ERR_SETTLEMENT_BATCH_SEALED: batch % already finalized at leg %', NEW.batch_id, v_batch.expected_legs
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF NEW.leg_no > v_batch.expected_legs THEN
+        RAISE EXCEPTION 'ERR_SETTLEMENT_LEG_MISMATCH: leg_no % exceeds expected_legs %', NEW.leg_no, v_batch.expected_legs
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF NEW.leg_no > 1 AND NOT EXISTS (
+        SELECT 1 FROM public.fin_settlement_leg prev
+        WHERE prev.org_id = NEW.org_id AND prev.batch_id = NEW.batch_id AND prev.leg_no = NEW.leg_no - 1
+    ) THEN
+        RAISE EXCEPTION 'ERR_SETTLEMENT_LEG_SEQUENCE: leg_no % requires contiguous predecessor', NEW.leg_no
+            USING ERRCODE = '23514';
+    END IF;
+
+    SELECT book_code INTO v_item_book
+    FROM public.fin_open_item
+    WHERE org_id = NEW.org_id AND id = NEW.open_item_id;
+
+    IF NOT FOUND OR v_item_book <> v_batch.book_code THEN
+        RAISE EXCEPTION 'ERR_SETTLEMENT_LEG_MISMATCH: open_item % book mismatch', NEW.open_item_id
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF v_batch.batch_kind = 'UNALLOCATION' AND NEW.delta_amount_minor <= 0 THEN
+        RAISE EXCEPTION 'ERR_UNALLOCATION_SIGN: UNALLOCATION leg % must have positive delta', NEW.id
+            USING ERRCODE = '23514';
+    ELSIF v_batch.batch_kind <> 'UNALLOCATION' AND NEW.delta_amount_minor >= 0 THEN
+        RAISE EXCEPTION 'ERR_CLEARING_SIGN: clearing leg % must have negative delta', NEW.id
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF v_batch.batch_kind = 'UNALLOCATION' AND NOT EXISTS (
+        SELECT 1
+        FROM public.fin_settlement_batch orig
+        JOIN public.fin_settlement_leg l
+          ON l.org_id = orig.org_id AND l.batch_id = orig.id
+        WHERE orig.org_id = NEW.org_id
+          AND orig.id = v_batch.reversal_of_batch_id
+          AND orig.batch_kind <> 'UNALLOCATION'
+          AND orig.book_code = v_batch.book_code
+          AND orig.expected_legs = v_batch.expected_legs
+          AND l.open_item_id = NEW.open_item_id
+          AND l.leg_role = NEW.leg_role
+          AND l.delta_amount_minor = -NEW.delta_amount_minor
+          AND l.delta_bu_base_minor = -NEW.delta_bu_base_minor
+          AND l.delta_nu_base_minor = -NEW.delta_nu_base_minor
+          AND l.delta_vat_minor = -NEW.delta_vat_minor
+    ) THEN
+        RAISE EXCEPTION 'ERR_SETTLEMENT_LEG_MISMATCH: UNALLOCATION leg % does not invert original leg', NEW.id
+            USING ERRCODE = '23514';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION axioma.fn_guard_settlement_leg_before() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_guard_settlement_leg_before() FROM PUBLIC;
+
+DROP TRIGGER IF EXISTS trg_fin_settlement_leg_before ON public.fin_settlement_leg;
+CREATE TRIGGER trg_fin_settlement_leg_before
+    BEFORE INSERT ON public.fin_settlement_leg
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_settlement_leg_before();
+
+CREATE OR REPLACE FUNCTION axioma.fn_apply_settlement_leg_delta()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_batch_kind TEXT;
+BEGIN
+    SELECT batch_kind INTO v_batch_kind
+    FROM public.fin_settlement_batch
+    WHERE org_id = NEW.org_id AND id = NEW.batch_id;
+
+    UPDATE public.fin_open_item
+    SET
+        open_amount_minor  = open_amount_minor  + NEW.delta_amount_minor,
+        open_bu_base_minor = open_bu_base_minor + NEW.delta_bu_base_minor,
+        open_nu_base_minor = open_nu_base_minor + NEW.delta_nu_base_minor,
+        open_vat_minor     = open_vat_minor     + NEW.delta_vat_minor,
+        status = CASE
+            WHEN open_amount_minor + NEW.delta_amount_minor = 0 THEN
+                CASE WHEN v_batch_kind = 'WRITE_OFF' THEN 'WRITTEN_OFF' ELSE 'CLEARED' END
+            ELSE 'OPEN'
+        END,
+        updated_at = NEW.created_at
+    WHERE org_id = NEW.org_id AND id = NEW.open_item_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'ERR_OPEN_ITEM_NOT_FOUND: open_item % not found in org %', NEW.open_item_id, NEW.org_id
+            USING ERRCODE = '23503';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION axioma.fn_apply_settlement_leg_delta() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_apply_settlement_leg_delta() FROM PUBLIC;
+
+DROP TRIGGER IF EXISTS trg_fin_settlement_leg_apply_delta ON public.fin_settlement_leg;
+CREATE TRIGGER trg_fin_settlement_leg_apply_delta
+    AFTER INSERT ON public.fin_settlement_leg
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_apply_settlement_leg_delta();
+
+-- Deferred batch conservation guard, storno unallocation guard (`ERR_STORNO_REQUIRES_UNALLOCATION`),
+-- and mixed-line `settlement_reclass` support in journal line & ceiling triggers.
+
+CREATE OR REPLACE FUNCTION axioma.fn_verify_settlement_batch_conservation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_leg_count       BIGINT;
+    v_ccy_count       BIGINT;
+    v_agency_mismatch BIGINT;
+    v_dr_cnt          BIGINT;
+    v_cr_cnt          BIGINT;
+    v_dr_amt          NUMERIC;
+    v_cr_amt          NUMERIC;
+    v_dr_bu           NUMERIC;
+    v_cr_bu           NUMERIC;
+BEGIN
+    SELECT
+        COUNT(*),
+        COUNT(DISTINCT oi.currency),
+        COUNT(DISTINCT COALESCE(oi.agency_principal_party_id, '__OWN__')),
+        COUNT(*) FILTER (WHERE l.leg_role = 'DEBIT_OBLIGATION'),
+        COUNT(*) FILTER (WHERE l.leg_role = 'CREDIT_SETTLEMENT'),
+        COALESCE(SUM(ABS(l.delta_amount_minor)) FILTER (WHERE l.leg_role = 'DEBIT_OBLIGATION'), 0),
+        COALESCE(SUM(ABS(l.delta_amount_minor)) FILTER (WHERE l.leg_role = 'CREDIT_SETTLEMENT'), 0),
+        COALESCE(SUM(ABS(l.delta_bu_base_minor)) FILTER (WHERE l.leg_role = 'DEBIT_OBLIGATION'), 0),
+        COALESCE(SUM(ABS(l.delta_bu_base_minor)) FILTER (WHERE l.leg_role = 'CREDIT_SETTLEMENT'), 0)
+    INTO v_leg_count, v_ccy_count, v_agency_mismatch, v_dr_cnt, v_cr_cnt, v_dr_amt, v_cr_amt, v_dr_bu, v_cr_bu
+    FROM public.fin_settlement_leg l
+    JOIN public.fin_open_item oi
+      ON oi.org_id = l.org_id AND oi.id = l.open_item_id
+    WHERE l.org_id = NEW.org_id AND l.batch_id = NEW.id;
+
+    IF v_leg_count <> NEW.expected_legs
+       OR (NEW.batch_kind = 'WRITE_OFF' AND v_leg_count < 1)
+       OR (NEW.batch_kind <> 'WRITE_OFF' AND v_leg_count < 2) THEN
+        RAISE EXCEPTION 'ERR_SETTLEMENT_MIN_LEGS: batch % (%) has %/% legs', NEW.id, NEW.batch_kind, v_leg_count, NEW.expected_legs
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF v_agency_mismatch > 1 THEN
+        RAISE EXCEPTION 'ERR_AGENCY_OWN_NETTING_FORBIDDEN: batch % mixes agent principal and own open items', NEW.id
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF v_ccy_count > 1 AND NEW.fx_realized_entry_id IS NULL THEN
+        RAISE EXCEPTION 'ERR_SETTLEMENT_FX_BASIS_REQUIRED: batch % crosses currencies without fx_realized_entry_id', NEW.id
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF NEW.batch_kind <> 'WRITE_OFF' THEN
+        IF v_dr_cnt = 0 OR v_cr_cnt = 0 THEN
+            RAISE EXCEPTION 'ERR_SETTLEMENT_IMBALANCE: batch % requires both DEBIT_OBLIGATION and CREDIT_SETTLEMENT legs', NEW.id
+                USING ERRCODE = '23514';
+        END IF;
+        IF v_ccy_count = 1 AND v_dr_amt <> v_cr_amt THEN
+            RAISE EXCEPTION 'ERR_SETTLEMENT_IMBALANCE: batch % debit legs % <> credit legs %', NEW.id, v_dr_amt, v_cr_amt
+                USING ERRCODE = '23514';
+        END IF;
+        IF v_ccy_count > 1 AND v_dr_bu <> v_cr_bu THEN
+            RAISE EXCEPTION 'ERR_SETTLEMENT_IMBALANCE: batch % base debit % <> base credit %', NEW.id, v_dr_bu, v_cr_bu
+                USING ERRCODE = '23514';
+        END IF;
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+ALTER FUNCTION axioma.fn_verify_settlement_batch_conservation() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_verify_settlement_batch_conservation() FROM PUBLIC;
+
+DROP TRIGGER IF EXISTS trg_fin_settlement_batch_conservation ON public.fin_settlement_batch;
+CREATE CONSTRAINT TRIGGER trg_fin_settlement_batch_conservation
+    AFTER INSERT ON public.fin_settlement_batch
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_verify_settlement_batch_conservation();
+
+CREATE OR REPLACE FUNCTION axioma.fn_guard_storno_allocated_open_item()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_orig_entry_id TEXT;
+    v_entry_kind    TEXT;
+BEGIN
+    IF NEW.storno_of_line_id IS NULL THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT entry_id INTO v_orig_entry_id
+    FROM public.fin_journal_line
+    WHERE org_id = NEW.org_id AND id = NEW.storno_of_line_id;
+
+    SELECT entry_kind INTO v_entry_kind
+    FROM public.fin_journal_entry
+    WHERE org_id = NEW.org_id AND id = NEW.entry_id;
+
+    IF v_entry_kind = 'settlement_reclass' THEN
+        IF EXISTS (
+            SELECT 1 FROM public.fin_open_item oi
+            WHERE oi.org_id = NEW.org_id
+              AND oi.source_entry_id = v_orig_entry_id
+              AND oi.item_kind IN ('AR_ADVANCE', 'AP_ADVANCE')
+              AND oi.open_amount_minor < ABS(NEW.amount_minor)
+        ) THEN
+            RAISE EXCEPTION 'ERR_STORNO_REQUIRES_UNALLOCATION: advance open balance insufficient for reclass'
+                USING ERRCODE = '23514';
+        END IF;
+    ELSE
+        IF EXISTS (
+            SELECT 1 FROM public.fin_open_item oi
+            WHERE oi.org_id = NEW.org_id
+              AND oi.source_entry_id = v_orig_entry_id
+              AND oi.open_amount_minor < oi.orig_amount_minor
+        ) THEN
+            RAISE EXCEPTION 'ERR_STORNO_REQUIRES_UNALLOCATION: allocated open items must be unallocated before storno'
+                USING ERRCODE = '23514';
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION axioma.fn_guard_storno_allocated_open_item() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.fn_guard_storno_allocated_open_item() FROM PUBLIC;
+
+DROP TRIGGER IF EXISTS trg_fin_line_02_storno_unalloc_guard ON public.fin_journal_line;
+CREATE TRIGGER trg_fin_line_02_storno_unalloc_guard
+    BEFORE INSERT ON public.fin_journal_line
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_storno_allocated_open_item();
+
+CREATE OR REPLACE FUNCTION axioma.journal_line_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+IF NOT EXISTS(
+    SELECT 1 FROM fin_journal_entry e
+    WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.book_code=NEW.book_code
+      AND e.is_sensitive_entry=NEW.is_sensitive_entry AND e.recon_bridge_code=NEW.recon_bridge_code
+      AND (
+        (e.entry_kind='settlement_reclass' AND NOT e.is_red_storno AND e.reversal_of_id IS NULL AND NEW.is_red_storno=(NEW.storno_of_line_id IS NOT NULL))
+        OR (e.entry_kind<>'settlement_reclass' AND e.is_red_storno=NEW.is_red_storno AND (e.reversal_of_id IS NULL)=(NEW.storno_of_line_id IS NULL))
+      )
+) THEN RAISE EXCEPTION 'ERR_JOURNAL_LINE_HEADER' USING ERRCODE='23514'; END IF;
+IF EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id) THEN RAISE EXCEPTION 'ERR_ENTRY_ALREADY_SEALED' USING ERRCODE='23514'; END IF;
+IF (NEW.amount_minor=0 AND NEW.base_amount_minor=0 AND NEW.nu_amount_minor=0 AND NEW.qty_micro=0) OR ((NEW.is_red_storno AND NEW.amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.amount_minor<0) OR (NEW.is_red_storno AND NEW.base_amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.base_amount_minor<0) OR (NEW.is_red_storno AND NEW.nu_amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.nu_amount_minor<0) OR (NEW.is_red_storno AND NEW.qty_micro>0) OR (NOT NEW.is_red_storno AND NEW.qty_micro<0)) THEN RAISE EXCEPTION 'ERR_JOURNAL_SIGN' USING ERRCODE='23514'; END IF;
+IF NOT EXISTS(SELECT 1 FROM fin_account_version v JOIN fin_account a ON a.org_id=v.org_id AND a.id=v.account_id JOIN fin_journal_entry e ON e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.book_code=NEW.book_code
+ WHERE v.org_id=NEW.org_id AND v.id=NEW.account_version_id AND v.is_postable AND a.book_scope IN ('SHARED',NEW.book_code)
+ AND (NEW.storno_of_line_id IS NOT NULL OR (v.valid_from<=e.occurred_on AND (v.valid_to IS NULL OR v.valid_to>e.occurred_on) AND v.recorded_at<=e.posted_at AND (v.superseded_at IS NULL OR v.superseded_at>e.posted_at)))) THEN RAISE EXCEPTION 'ERR_ACCOUNT_VERSION_MISSING' USING ERRCODE='23514'; END IF;
+IF NEW.nu_amount_minor<>0 AND (NEW.book_code<>'RSBU' OR NOT EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.tax_period_nu IS NOT NULL) OR NOT EXISTS(SELECT 1 FROM fin_account_version WHERE org_id=NEW.org_id AND id=NEW.account_version_id AND is_tax_tracked_nu)) THEN RAISE EXCEPTION 'ERR_NU_NOT_TRACKED_ON_ACCOUNT' USING ERRCODE='23514'; END IF;
+IF NOT NEW.is_sensitive_entry AND EXISTS(SELECT 1 FROM ref_article WHERE org_id=NEW.org_id AND id=NEW.article_id AND is_sensitive) THEN RAISE EXCEPTION 'ERR_SENSITIVE_ASYMMETRY' USING ERRCODE='23514'; END IF;
+RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.journal_line_guard() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.journal_line_guard() FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION axioma.journal_consume_ceiling() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+IF NEW.storno_of_line_id IS NOT NULL AND NOT EXISTS(
+ SELECT 1 FROM fin_journal_line o
+ JOIN fin_entry_seal s ON s.org_id=o.org_id AND s.entry_id=o.entry_id
+ JOIN fin_journal_entry e ON e.org_id=o.org_id AND e.id=NEW.entry_id AND (e.reversal_of_id=o.entry_id OR (e.entry_kind='settlement_reclass' AND NEW.is_red_storno))
+ WHERE o.org_id=NEW.org_id AND o.id=NEW.storno_of_line_id AND o.storno_of_line_id IS NULL AND (o.side=NEW.side)=NEW.is_red_storno
+ AND o.account_version_id IS NOT DISTINCT FROM NEW.account_version_id
+ AND o.currency IS NOT DISTINCT FROM NEW.currency
+ AND o.book_code IS NOT DISTINCT FROM NEW.book_code
+ AND o.party_id IS NOT DISTINCT FROM NEW.party_id
+ AND o.contract_id IS NOT DISTINCT FROM NEW.contract_id
+ AND o.article_id IS NOT DISTINCT FROM NEW.article_id
+ AND o.direction_id IS NOT DISTINCT FROM NEW.direction_id
+ AND o.dimension_set_id IS NOT DISTINCT FROM NEW.dimension_set_id
+ AND o.open_item_id IS NOT DISTINCT FROM NEW.open_item_id
+ AND o.pbu18_origin IS NOT DISTINCT FROM NEW.pbu18_origin
+ AND o.tax_diff_code IS NOT DISTINCT FROM NEW.tax_diff_code
+ AND o.tax_calculation_id IS NOT DISTINCT FROM NEW.tax_calculation_id
+ AND o.is_sensitive_entry IS NOT DISTINCT FROM NEW.is_sensitive_entry) THEN RAISE EXCEPTION 'ERR_STORNO_ANALYTIC_MISMATCH' USING ERRCODE='23514'; END IF;
+INSERT INTO fin_storno_ceiling(org_id,orig_line_id,book_code,cum_amount_minor,cum_base_minor,cum_nu_minor,cum_qty_micro,updated_at)
+ SELECT NEW.org_id,NEW.storno_of_line_id,NEW.book_code,abs(NEW.amount_minor),abs(NEW.base_amount_minor),abs(NEW.nu_amount_minor),abs(NEW.qty_micro),NEW.created_at WHERE NEW.storno_of_line_id IS NOT NULL
+ ON CONFLICT(org_id,orig_line_id) DO UPDATE SET cum_amount_minor=fin_storno_ceiling.cum_amount_minor+excluded.cum_amount_minor,
+ cum_base_minor=fin_storno_ceiling.cum_base_minor+excluded.cum_base_minor,
+ cum_nu_minor=fin_storno_ceiling.cum_nu_minor+excluded.cum_nu_minor,
+ cum_qty_micro=fin_storno_ceiling.cum_qty_micro+excluded.cum_qty_micro,updated_at=excluded.updated_at;
+IF EXISTS(SELECT 1 FROM fin_storno_ceiling c JOIN fin_journal_line o ON o.org_id=c.org_id AND o.id=c.orig_line_id WHERE c.org_id=NEW.org_id AND c.orig_line_id=NEW.storno_of_line_id AND (c.cum_amount_minor>o.amount_minor OR c.cum_base_minor>o.base_amount_minor OR c.cum_nu_minor>o.nu_amount_minor OR c.cum_qty_micro>o.qty_micro)) THEN RAISE EXCEPTION 'I3_STORNO_OVERFLOW' USING ERRCODE='23514'; END IF;
+RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.journal_consume_ceiling() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.journal_consume_ceiling() FROM PUBLIC;
+
+CREATE OR REPLACE VIEW public.settlement_schema_version AS SELECT 1 AS version;
+GRANT SELECT ON public.settlement_schema_version TO axioma_app, axioma_ledger_guard;
+
 COMMIT;

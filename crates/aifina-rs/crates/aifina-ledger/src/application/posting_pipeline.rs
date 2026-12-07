@@ -1,5 +1,7 @@
 //! Validate an entire economic event before allocating a sequence or inserting a row.
-use crate::domain::journal::sealed::{EntryIdentity, SealedGroup};
+use crate::domain::journal::sealed::{
+    EntryIdentity, JournalEntryKind, LineReversalRef, SealedGroup,
+};
 use crate::domain::journal::{JournalBuilder, PostingGroup, invalid, storno::Reversal};
 use crate::ports::journal::JournalRepository;
 use aifina_core::{JournalEntryId, PrefixedUlid, ProblemDetails};
@@ -15,13 +17,77 @@ impl PostingPipeline {
         now: i64,
     ) -> Result<SealedGroup, ProblemDetails> {
         let reversals = vec![None; posting.entries.len()];
-        Self::commit(repo, posting, reversals, None, now).await
+        Self::commit_extended(repo, posting, reversals, None, None, Vec::new(), now).await
     }
+
+    /// Commit a settlement clearing group (`entry_kind = 'settlement_clearing'`).
+    pub async fn commit_settlement_clearing<R: JournalRepository>(
+        repo: &mut R,
+        posting: PostingGroup,
+        now: i64,
+    ) -> Result<SealedGroup, ProblemDetails> {
+        let reversals = vec![None; posting.entries.len()];
+        Self::commit_extended(
+            repo,
+            posting,
+            reversals,
+            None,
+            Some(JournalEntryKind::SettlementClearing),
+            Vec::new(),
+            now,
+        )
+        .await
+    }
+
+    /// Commit a 4-leg settlement reclassification group (`entry_kind = 'settlement_reclass'`)
+    /// with per-line reversal references on its red storno legs.
+    pub async fn commit_settlement_reclass<R: JournalRepository>(
+        repo: &mut R,
+        posting: PostingGroup,
+        per_entry_line_reversals: Vec<Vec<Option<LineReversalRef>>>,
+        now: i64,
+    ) -> Result<SealedGroup, ProblemDetails> {
+        let reversals = vec![None; posting.entries.len()];
+        Self::commit_extended(
+            repo,
+            posting,
+            reversals,
+            None,
+            Some(JournalEntryKind::SettlementReclass),
+            per_entry_line_reversals,
+            now,
+        )
+        .await
+    }
+
+    /// Commit an entry-level reversal group (full or partial red storno).
+    pub async fn commit_reversal_group<R: JournalRepository>(
+        repo: &mut R,
+        posting: PostingGroup,
+        reversals: Vec<Option<Reversal>>,
+        reason: Option<String>,
+        now: i64,
+    ) -> Result<SealedGroup, ProblemDetails> {
+        Self::commit_extended(repo, posting, reversals, reason, None, Vec::new(), now).await
+    }
+
     pub(super) async fn commit<R: JournalRepository>(
         repo: &mut R,
         posting: PostingGroup,
         reversals: Vec<Option<Reversal>>,
         reason: Option<String>,
+        now: i64,
+    ) -> Result<SealedGroup, ProblemDetails> {
+        Self::commit_extended(repo, posting, reversals, reason, None, Vec::new(), now).await
+    }
+
+    async fn commit_extended<R: JournalRepository>(
+        repo: &mut R,
+        posting: PostingGroup,
+        reversals: Vec<Option<Reversal>>,
+        reason: Option<String>,
+        entry_kind: Option<JournalEntryKind>,
+        per_entry_line_reversals: Vec<Vec<Option<LineReversalRef>>>,
         now: i64,
     ) -> Result<SealedGroup, ProblemDetails> {
         let mut accounts = BTreeMap::new();
@@ -35,17 +101,23 @@ impl PostingPipeline {
                 }
             }
         }
-        JournalBuilder::build(
+        let red_flags: Vec<Vec<bool>> = per_entry_line_reversals
+            .iter()
+            .map(|refs| refs.iter().map(Option::is_some).collect())
+            .collect();
+        JournalBuilder::build_with_line_reversals(
             &posting,
             &accounts,
             now,
             reversals.first().and_then(Option::as_ref).map(|r| r.mode),
+            &red_flags,
         )?;
         let identities = posting
             .entries
             .iter()
+            .enumerate()
             .zip(reversals)
-            .map(|(entry, reversal)| {
+            .map(|((idx, entry), reversal)| {
                 let line_ids = (0..entry.lines.len())
                     .map(|_| PrefixedUlid::generate("jln").map_err(invalid))
                     .collect::<Result<_, _>>()?;
@@ -57,12 +129,18 @@ impl PostingPipeline {
                 let pair_ids = (0..entry.pairs.len())
                     .map(|_| PrefixedUlid::generate("jcp").map_err(invalid))
                     .collect::<Result<_, _>>()?;
+                let line_reversals = per_entry_line_reversals
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or_default();
                 Ok(EntryIdentity {
                     pair_ids,
                     analytic_slices,
                     id: JournalEntryId::generate(),
                     line_ids,
                     reversal,
+                    entry_kind,
+                    line_reversals,
                 })
             })
             .collect::<Result<_, ProblemDetails>>()?;

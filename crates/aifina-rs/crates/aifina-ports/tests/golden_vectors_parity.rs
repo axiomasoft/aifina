@@ -9,100 +9,23 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use aifina_core::{
-    CurrencyCode, IJSON_MAX_SAFE_INT, MAX_GL_MINOR, Money, RationalRate, RoundingMode,
-    apply_rational_rate, canonicalize_jcs_value, jcs_sha256_hex, scan_json_strict,
+    CurrencyCode, IJSON_MAX_SAFE_INT, MAX_GL_MINOR, Money, MoneyAllocation, PlannedTargetDelta,
+    RationalRate, RoundingMode, TargetBucket as CoreTargetBucket, apply_rational_rate,
+    canonicalize_jcs_value, jcs_sha256_hex, scan_json_strict,
 };
 use serde_json::{Map, Value, json};
 
-/// Exact Hamilton largest-remainder allocation ported from `axioma_utils/lib/src/money/allocation.dart`.
+/// Exact Hamilton largest-remainder allocation delegating to `aifina_core::MoneyAllocation`.
 fn allocate_indexed(total: Money, weights: &[i64]) -> Result<Vec<Money>, String> {
-    if weights.is_empty() {
-        return Err("weights must be non-empty".to_owned());
-    }
-    if weights.iter().any(|&w| w < 0) {
-        return Err("weights must be >= 0".to_owned());
-    }
-    let big_weights: Vec<i128> = weights.iter().map(|&w| i128::from(w)).collect();
-    let distributed = hamilton_distribute(total.minor, &big_weights, |a, b| a.cmp(&b))?;
-    distributed
-        .into_iter()
-        .map(|m| {
-            let minor = i64::try_from(m).map_err(|_| "overflow".to_owned())?;
-            Money::new(minor, total.currency).map_err(|e| e.to_string())
-        })
-        .collect()
+    MoneyAllocation::allocate_indexed(total, weights).map_err(|e| e.to_string())
 }
 
-/// Keyed Hamilton largest-remainder allocation ported from `MoneyAllocation.allocateKeyed`.
+/// Keyed Hamilton largest-remainder allocation delegating to `aifina_core::MoneyAllocation`.
 fn allocate_keyed(
     total: Money,
     buckets: &[(&str, i128)],
 ) -> Result<BTreeMap<String, Money>, String> {
-    if buckets.is_empty() {
-        return Err("buckets must be non-empty".to_owned());
-    }
-    let mut sorted: Vec<(&str, i128)> = buckets.to_vec();
-    sorted.sort_by(|a, b| a.0.cmp(b.0));
-    for pair in sorted.windows(2) {
-        if pair[0].0 == pair[1].0 {
-            return Err(format!("duplicate bucket key `{}`", pair[0].0));
-        }
-    }
-    if sorted.iter().any(|(_, w)| *w < 0) {
-        return Err("weights must be >= 0".to_owned());
-    }
-    let weights: Vec<i128> = sorted.iter().map(|(_, w)| *w).collect();
-    let distributed = hamilton_distribute(total.minor, &weights, |a, b| {
-        sorted[b]
-            .1
-            .cmp(&sorted[a].1)
-            .then_with(|| sorted[a].0.cmp(sorted[b].0))
-    })?;
-    let mut out = BTreeMap::new();
-    for (idx, (k, _)) in sorted.into_iter().enumerate() {
-        let minor = i64::try_from(distributed[idx]).map_err(|_| "overflow".to_owned())?;
-        let money = Money::new(minor, total.currency).map_err(|e| e.to_string())?;
-        out.insert(k.to_owned(), money);
-    }
-    Ok(out)
-}
-
-fn hamilton_distribute<F>(
-    amount_minor: i64,
-    weights: &[i128],
-    tie_break: F,
-) -> Result<Vec<i128>, String>
-where
-    F: Fn(usize, usize) -> std::cmp::Ordering,
-{
-    let sum_weights: i128 = weights.iter().copied().sum();
-    if sum_weights <= 0 {
-        return Err("sum of weights must be > 0".to_owned());
-    }
-    let negative = amount_minor < 0;
-    let abs_total = i128::from(amount_minor).abs();
-    let mut base = vec![0i128; weights.len()];
-    let mut rem = vec![0i128; weights.len()];
-    let mut assigned = 0i128;
-    for i in 0..weights.len() {
-        let product = abs_total
-            .checked_mul(weights[i])
-            .ok_or_else(|| "i128 overflow in allocation".to_owned())?;
-        base[i] = product / sum_weights;
-        rem[i] = product % sum_weights;
-        assigned += base[i];
-    }
-    let leftover =
-        usize::try_from(abs_total - assigned).map_err(|_| "leftover overflow".to_owned())?;
-    let mut order: Vec<usize> = (0..weights.len()).collect();
-    order.sort_by(|&a, &b| rem[b].cmp(&rem[a]).then_with(|| tie_break(a, b)));
-    for &idx in order.iter().take(leftover) {
-        base[idx] += 1;
-    }
-    Ok(base
-        .into_iter()
-        .map(|v| if negative { -v } else { v })
-        .collect())
+    MoneyAllocation::allocate_keyed(total, buckets).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,45 +35,24 @@ struct TargetBucket<'a> {
     weight: i128,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PlannedTargetDelta {
-    key_id: String,
-    target_minor: i64,
-    current_balance_minor: i64,
-    delta_minor: i64,
-    is_red_storno: bool,
-}
-
-/// Ported `CumulativeTargetPoster.planAggregate` (`axioma_finance`).
+/// Delegates `CumulativeTargetPoster.planAggregate` to `aifina_core::MoneyAllocation`.
 fn plan_cumulative_aggregate(
     aggregate_target: Money,
     buckets: &[TargetBucket<'_>],
 ) -> Result<Vec<PlannedTargetDelta>, String> {
-    if buckets.is_empty() {
-        return Ok(Vec::new());
-    }
-    let weighted: Vec<(&str, i128)> = buckets.iter().map(|b| (b.key_id, b.weight)).collect();
-    let allocated = allocate_keyed(aggregate_target, &weighted)?;
-    let mut result = Vec::new();
-    for b in buckets {
-        let target = allocated
-            .get(b.key_id)
-            .ok_or_else(|| format!("missing bucket `{}`", b.key_id))?
-            .minor;
-        let delta = target
-            .checked_sub(b.current_balance_minor)
-            .ok_or_else(|| "delta overflow".to_owned())?;
-        if delta != 0 {
-            result.push(PlannedTargetDelta {
-                key_id: b.key_id.to_owned(),
-                target_minor: target,
-                current_balance_minor: b.current_balance_minor,
-                delta_minor: delta,
-                is_red_storno: delta < 0,
-            });
-        }
-    }
-    Ok(result)
+    let core_buckets: Vec<CoreTargetBucket<'_>> = buckets
+        .iter()
+        .map(|b| {
+            Ok(CoreTargetBucket {
+                key_id: b.key_id,
+                current_balance: Money::new(b.current_balance_minor, aggregate_target.currency)
+                    .map_err(|e| e.to_string())?,
+                weight: b.weight,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    MoneyAllocation::plan_cumulative_aggregate(aggregate_target, &core_buckets)
+        .map_err(|e| e.to_string())
 }
 
 #[test]
@@ -272,9 +174,9 @@ fn golden_erp_sdk_cumulative_target_poster_prevents_delta_of_delta_drift() -> Re
         ],
     )?;
     assert_eq!(run1.len(), 2);
-    assert_eq!(run1[0].delta_minor, 667);
+    assert_eq!(run1[0].delta.minor, 667);
     assert!(!run1[0].is_red_storno);
-    assert_eq!(run1[1].delta_minor, 333);
+    assert_eq!(run1[1].delta.minor, 333);
 
     // Run 2: Idempotent re-run at same target 1000 -> 0 deltas
     let run2 = plan_cumulative_aggregate(
@@ -312,9 +214,9 @@ fn golden_erp_sdk_cumulative_target_poster_prevents_delta_of_delta_drift() -> Re
     )?;
     assert_eq!(run3.len(), 2);
     assert!(run3.iter().all(|d| d.is_red_storno));
-    assert_eq!(run3[0].delta_minor, -200);
-    assert_eq!(run3[1].delta_minor, -100);
-    assert_eq!(run3.iter().map(|d| d.target_minor).sum::<i64>(), 700);
+    assert_eq!(run3[0].delta.minor, -200);
+    assert_eq!(run3[1].delta.minor, -100);
+    assert_eq!(run3.iter().map(|d| d.target.minor).sum::<i64>(), 700);
     Ok(())
 }
 
