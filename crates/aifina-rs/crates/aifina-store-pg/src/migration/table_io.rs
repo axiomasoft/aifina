@@ -75,12 +75,20 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "fin_coa_profile",
     "fin_dimension_set",
     "fin_dimension_set_entry",
+    "fin_journal_sequence",
+    "fin_tax_period_lock",
+    "fin_posting_group",
     "fin_journal_entry",
     "fin_journal_line",
+    "fin_journal_corr_pair",
     "fin_entry_seal",
-    "fin_posting_group",
+    "fin_group_anchor",
+    "rpt_rollup_account_day",
+    "rpt_rollup_analytic_month",
+    "rpt_rollup_corr_month",
     "fin_period_close",
     "fin_period_lock",
+    "fin_soft_post_admission",
     "fin_storno_ceiling",
     // Tax, RegC, Sync, Fiscal, Print
     "tax_obligation",
@@ -387,6 +395,7 @@ fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
                         | LogicalType::UnixEpochMsI64 => ColBindType::BigInt,
                         LogicalType::SearchableJson => ColBindType::Json,
                         LogicalType::QtyScaled11 => ColBindType::Numeric,
+                        LogicalType::SnapshotXid => ColBindType::Xid8,
                         LogicalType::DigestBlob => ColBindType::Bytea,
                         LogicalType::PrefixedUlid
                         | LogicalType::BusinessDate
@@ -412,9 +421,14 @@ fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
             };
 
             let bucket_col = match spec.name {
-                "fin_entry_seal" => "entry_id",
-                "fin_period_lock" => "period_id",
-                "doc_number_sequence" | "accum_movement_clock" => "org_id",
+                "fin_entry_seal"
+                | "fin_soft_post_admission"
+                | "rpt_rollup_account_day"
+                | "rpt_rollup_analytic_month"
+                | "rpt_rollup_corr_month" => "entry_id",
+                "fin_group_anchor" => "posting_group_id",
+                "fin_period_lock" | "fin_tax_period_lock" => "period_id",
+                "doc_number_sequence" | "accum_movement_clock" | "fin_journal_sequence" => "org_id",
                 "inv_availability_slot" | "accum_generic_month_bucket" => "warehouse_id",
                 "fin_storno_ceiling" => "orig_line_id",
                 _ => "id",

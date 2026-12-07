@@ -57,7 +57,12 @@ pub(super) async fn exercise(
 ) -> Result<(), String> {
     // 1. Import changed MGMT profile v2 effective 2026-07-01; June posting must still validate!
     let mut v2: Value = serde_json::from_str(MGMT_JCS).map_err(|e| e.to_string())?;
-    v2["profileVersion"] = json!(2);
+    v2["profileVersion"] = json!(
+        v2["profileVersion"]
+            .as_i64()
+            .ok_or("missing profile version")?
+            + 1
+    );
     if let Some(arr) = v2["accounts"].as_array_mut() {
         for acc in arr.iter_mut() {
             if acc["code"] == "M.VAT_REC" {

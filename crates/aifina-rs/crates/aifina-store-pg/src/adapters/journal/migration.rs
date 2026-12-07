@@ -1,0 +1,114 @@
+//! Apply the journal upgrade atomically under a migration lock.
+use crate::PgStoreError;
+use aifina_schema_gen::{DualDbDdlCompiler, universal_journal_tables};
+use sqlx::{AssertSqlSafe, PgPool};
+pub(super) fn backend(e: impl ToString) -> PgStoreError {
+    PgStoreError::Backend(e.to_string())
+}
+/// Upgrade the predecessor and install journal constraints in one transaction.
+pub async fn apply_journal_migration(pool: &PgPool) -> Result<(), PgStoreError> {
+    let mut tx = pool.begin().await.map_err(backend)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(7320030301)")
+        .execute(&mut *tx)
+        .await
+        .map_err(backend)?;
+    for table in universal_journal_tables::PREDECESSOR_TABLES {
+        for column in universal_journal_tables::columns(table) {
+            let sql = format!(
+                "ALTER TABLE public.{table} ADD COLUMN IF NOT EXISTS {}",
+                DualDbDdlCompiler::pg19_column(&column)
+            );
+            sqlx::raw_sql(AssertSqlSafe(sql))
+                .execute(&mut *tx)
+                .await
+                .map_err(backend)?;
+        }
+    }
+    sqlx::raw_sql(include_str!(
+        "../../../sql/universal_journal/queries/upgrade_indexes.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .map_err(backend)?;
+    for table in universal_journal_tables::new_tables() {
+        let sql = DualDbDdlCompiler::compile_pg19(&table).map_err(backend)?;
+        sqlx::raw_sql(AssertSqlSafe(sql))
+            .execute(&mut *tx)
+            .await
+            .map_err(backend)?;
+    }
+    // The deploy role owns these FORCE RLS relations but has no cross-tenant read policy.
+    // Exclusive DDL locks keep the temporary owner visibility private until FORCE is restored.
+    let migration_tables = [
+        "fin_posting_group",
+        "fin_journal_entry",
+        "fin_journal_line",
+        "fin_entry_seal",
+        "fin_tax_period_lock",
+        "fin_account_version",
+        "fin_dimension_set",
+        "ref_article",
+        "fin_group_anchor",
+        "fin_journal_corr_pair",
+        "fin_journal_sequence",
+        "rpt_rollup_account_day",
+        "rpt_rollup_analytic_month",
+        "rpt_rollup_corr_month",
+    ];
+    for table in migration_tables {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "ALTER TABLE public.{table} NO FORCE ROW LEVEL SECURITY"
+        )))
+        .execute(&mut *tx)
+        .await
+        .map_err(backend)?;
+    }
+    super::tax_history::restore(&mut tx).await?;
+    super::recovery::recover(&mut tx).await?;
+    if let Some(id) = sqlx::query_scalar::<_, String>(include_str!(
+        "../../../sql/universal_journal/queries/legacy_group.sql"
+    ))
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(backend)?
+    {
+        return Err(backend(format!(
+            "Cannot establish legacy journal correspondence for {id}"
+        )));
+    }
+    sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+        .execute(&mut *tx)
+        .await
+        .map_err(backend)?;
+    for table in migration_tables {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY"
+        )))
+        .execute(&mut *tx)
+        .await
+        .map_err(backend)?;
+    }
+    for spec in aifina_schema_gen::baseline_table_specs()
+        .iter()
+        .filter(|s| matches!(s.name, "fin_posting_group" | "fin_journal_entry"))
+    {
+        let rls = aifina_schema_gen::rls_compiler::compile_pg19_rls_block(spec);
+        sqlx::raw_sql(AssertSqlSafe(rls))
+            .execute(&mut *tx)
+            .await
+            .map_err(backend)?;
+    }
+    sqlx::raw_sql(AssertSqlSafe(
+        universal_journal_tables::PG_GUARDS.to_owned(),
+    ))
+    .execute(&mut *tx)
+    .await
+    .map_err(backend)?;
+    sqlx::raw_sql(AssertSqlSafe(
+        crate::ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL.to_owned(),
+    ))
+    .execute(&mut *tx)
+    .await
+    .map_err(backend)?;
+    tx.commit().await.map_err(backend)
+}

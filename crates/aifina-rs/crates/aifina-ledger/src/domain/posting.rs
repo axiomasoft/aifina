@@ -11,10 +11,31 @@ pub struct PostingLine {
     /// Signed amount in the header currency.
     pub amount: i64,
 }
+/// Complete proposed effects before a document number is allocated.
+pub struct PostingEmissions {
+    /// Changes to the operational registers.
+    pub movements: Vec<Movement>,
+    /// General ledger emissions across all expected books.
+    pub journal: Option<super::journal::PostingGroup>,
+}
 /// A posting contributor calculates its emissions without storage or network access.
 pub trait DocumentPostingContributor: Sync {
     /// Document type for which all required emissions are implemented.
     fn document_type(&self) -> &'static str;
+    /// Build the required emissions for the locked primary document.
+    fn prepare_emissions(
+        &self,
+        lines: Vec<PostingLine>,
+        journal: Option<super::journal::PostingGroup>,
+    ) -> Result<PostingEmissions, ProblemDetails> {
+        if journal.is_some() {
+            return Err(invalid("unexpected document journal emission"));
+        }
+        Ok(PostingEmissions {
+            movements: self.prepare(lines)?,
+            journal: None,
+        })
+    }
     /// Build and validate the posting buffer before the guard acquires any lock.
     fn prepare(&self, lines: Vec<PostingLine>) -> Result<Vec<Movement>, ProblemDetails>;
 }
@@ -45,5 +66,33 @@ impl DocumentPostingContributor for RegisterMovementContributor {
                 })
             })
             .collect()
+    }
+}
+
+/// Combined register and journal document with an explicit balanced allocation.
+pub struct JournalDocumentContributor;
+impl DocumentPostingContributor for JournalDocumentContributor {
+    fn document_type(&self) -> &'static str {
+        "REGISTER_AND_JOURNAL"
+    }
+    fn prepare_emissions(
+        &self,
+        lines: Vec<PostingLine>,
+        journal: Option<super::journal::PostingGroup>,
+    ) -> Result<PostingEmissions, ProblemDetails> {
+        use super::coa::BookScope;
+        let group = journal.ok_or_else(|| invalid("missing document journal emission"))?;
+        if group.recon_bridge_code.books() != [BookScope::Rsbu, BookScope::Mgmt] {
+            return Err(invalid(
+                "document requires statutory and management emissions",
+            ));
+        }
+        Ok(PostingEmissions {
+            movements: self.prepare(lines)?,
+            journal: Some(group),
+        })
+    }
+    fn prepare(&self, lines: Vec<PostingLine>) -> Result<Vec<Movement>, ProblemDetails> {
+        RegisterMovementContributor.prepare(lines)
     }
 }

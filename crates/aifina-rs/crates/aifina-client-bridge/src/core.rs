@@ -1037,7 +1037,7 @@ impl CommandBus for SqliteLocalCommandBus {
             }
 
             // 6. New command: stage receipt & monotonic `_aifina_authority_state.effect_seq` inside tx.
-            let aggregate_id = user_payload
+            let mut aggregate_id = user_payload
                 .get("docId")
                 .and_then(serde_json::Value::as_str)
                 .and_then(|id| aifina_core::DocumentId::parse(id).ok())
@@ -1050,15 +1050,39 @@ impl CommandBus for SqliteLocalCommandBus {
                     ProblemDetails::from_code("aifina.infra.sqlite_write_failed", e.to_string())
                         .with_status(500)
                 })?;
-                aifina_store_sqlite::adapters::metadata::dispatch(
+                if let Some(result) = aifina_store_sqlite::adapters::journal::dispatch(
                     conn,
                     ctx,
                     &cmd.command_key,
                     user_payload,
                     &cmd.idempotency_key,
                     now_ms,
-                    false,
-                )?;
+                )? {
+                    #[derive(serde::Deserialize)]
+                    #[serde(rename_all = "camelCase")]
+                    struct Posted {
+                        entry_id: aifina_core::JournalEntryId,
+                    }
+                    aggregate_id = serde_json::from_str::<Posted>(&result)
+                        .map_err(|e| {
+                            ProblemDetails::from_code(
+                                "aifina.ledger.invalid_receipt",
+                                e.to_string(),
+                            )
+                        })?
+                        .entry_id
+                        .to_string();
+                } else {
+                    aifina_store_sqlite::adapters::metadata::dispatch(
+                        conn,
+                        ctx,
+                        &cmd.command_key,
+                        user_payload,
+                        &cmd.idempotency_key,
+                        now_ms,
+                        false,
+                    )?;
+                }
                 conn.execute(
                     "INSERT INTO local_cmd_receipt
                      (org_id, idempotency_key, cmd_receipt_id, aggregate_id, expected_version, new_version, command_type, payload_jcs, committed_at_utc_ms)
@@ -1494,6 +1518,7 @@ impl LocalCoreEngine {
                 })?;
                 aifina_store_sqlite::adapters::metadata::apply_metadata_migration(conn)?;
                 aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(conn)?;
+                aifina_store_sqlite::apply_journal_migration(conn)?;
                 aifina_store_sqlite::licensing::apply_sqlite_licensing_migrations(conn).map_err(
                     |p| {
                         aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
@@ -1839,6 +1864,7 @@ impl LocalCoreEngine {
                 .and_then(|c| {
                     aifina_store_sqlite::adapters::metadata::apply_metadata_migration(c)?;
                     aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(c)?;
+                    aifina_store_sqlite::apply_journal_migration(c)?;
                     aifina_store_sqlite::licensing::apply_sqlite_licensing_migrations(c).map_err(
                         |p| {
                             aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(

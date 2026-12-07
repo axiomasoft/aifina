@@ -104,5 +104,9 @@ impl Drop for TestPg19 {
 pub mod document_scenario;
 pub mod license;
 
+pub mod journal_scenario;
 pub mod number_scenario;
 mod register_scenario;
+
+pub mod journal_history;
+pub mod journal_probe;

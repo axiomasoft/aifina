@@ -82,6 +82,8 @@ impl PatchDocumentLinesDiffCommand {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Post {
+    /// Journal allocation of a register-and-journal document.
+    pub journal: Option<super::journal::PostingGroup>,
     /// Draft identity.
     pub doc_id: DocumentId,
     /// Expected revision.

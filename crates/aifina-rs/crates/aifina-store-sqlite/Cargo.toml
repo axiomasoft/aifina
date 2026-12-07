@@ -22,7 +22,7 @@ aifina-licensing = { workspace = true }
 aifina-org = { workspace = true }
 aifina-ports = { workspace = true }
 aifina-schema-gen = { workspace = true }
-rusqlite = { workspace = true }
+rusqlite = { workspace = true, features = ["hooks"] }
 libsqlite3-sys = { workspace = true, features = ["sqlite3mc"] }
 sea-query = { workspace = true }
 serde = { workspace = true }

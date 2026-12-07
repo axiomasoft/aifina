@@ -1,0 +1,98 @@
+//! Atomic upgrade of the encrypted SQLite journal and connection-level ceiling protection.
+use crate::standalone_db_opener::SqliteOpenError;
+use aifina_schema_gen::{DualDbDdlCompiler, universal_journal_tables};
+use rusqlite::{
+    Connection, OptionalExtension,
+    hooks::{AuthAction, AuthContext, Authorization},
+};
+pub(super) fn backend(e: impl ToString) -> SqliteOpenError {
+    SqliteOpenError::Backend(e.to_string())
+}
+/// Install on every working connection. Only the journal line trigger may consume a ceiling.
+pub(crate) fn protect_ceiling(conn: &mut Connection) -> Result<(), SqliteOpenError> {
+    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Insert { table_name }
+        | AuthAction::Update { table_name, .. }
+        | AuthAction::Delete { table_name }
+            if table_name.eq_ignore_ascii_case("fin_storno_ceiling")
+                && ctx.accessor != Some("journal_consume_ceiling") =>
+        {
+            Authorization::Deny
+        }
+        AuthAction::Insert { table_name }
+        | AuthAction::Update { table_name, .. }
+        | AuthAction::Delete { table_name }
+            if table_name.eq_ignore_ascii_case("fin_soft_post_admission") =>
+        {
+            Authorization::Deny
+        }
+        AuthAction::CreateTempTrigger { trigger_name, .. }
+        | AuthAction::DropTrigger { trigger_name, .. }
+            if trigger_name.eq_ignore_ascii_case("journal_consume_ceiling") =>
+        {
+            Authorization::Deny
+        }
+        AuthAction::Pragma {
+            pragma_name,
+            pragma_value: Some(_),
+        } if pragma_name.eq_ignore_ascii_case("writable_schema") => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))
+    .map_err(backend)
+}
+/// Requires the caller's existing immediate transaction.
+pub fn apply_journal_migration(conn: &Connection) -> Result<(), SqliteOpenError> {
+    if conn.is_autocommit() {
+        return Err(backend("journal migration requires writer transaction"));
+    }
+    for table in universal_journal_tables::PREDECESSOR_TABLES {
+        for column in universal_journal_tables::columns(table) {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                    [table, column.name],
+                    |r| r.get(0),
+                )
+                .map_err(backend)?;
+            if !exists {
+                conn.execute_batch(&format!(
+                    "ALTER TABLE {table} ADD COLUMN {}",
+                    DualDbDdlCompiler::sqlite_strict_column(&column)
+                ))
+                .map_err(backend)?;
+            }
+        }
+    }
+    conn.execute_batch(include_str!(
+        "../../../sql/universal_journal/queries/upgrade_indexes.sql"
+    ))
+    .map_err(backend)?;
+    for table in universal_journal_tables::new_tables() {
+        conn.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&table).map_err(backend)?)
+            .map_err(backend)?;
+    }
+    super::tax_history::restore(conn)?;
+    super::recovery::recover(conn)?;
+    if let Some(id) = conn
+        .query_row(
+            include_str!("../../../sql/universal_journal/queries/legacy_group.sql"),
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(backend)?
+    {
+        return Err(backend(format!(
+            "Cannot establish legacy journal correspondence for {id}"
+        )));
+    }
+    let settlement_installed: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='fin_open_item' AND type='table')", [], |row| row.get(0)).map_err(backend)?;
+    if settlement_installed {
+        conn.execute_batch(include_str!(
+            "../../../sql/universal_journal/queries/settlement_guard.sql"
+        ))
+        .map_err(backend)?;
+    }
+    conn.execute_batch(universal_journal_tables::SQLITE_GUARDS)
+        .map_err(backend)
+}

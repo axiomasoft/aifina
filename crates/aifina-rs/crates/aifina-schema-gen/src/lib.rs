@@ -65,3 +65,4 @@ pub fn is_metadata_table(name: &str) -> bool {
             | "cst_module_link"
     )
 }
+pub mod universal_journal_tables;

@@ -1,0 +1,1 @@
+INSERT INTO fin_journal_sequence(org_id,committed_seq) SELECT org_id,sequence FROM fin_posting_group WHERE org_id=$1 AND id=$2 ON CONFLICT(org_id) DO UPDATE SET committed_seq=excluded.committed_seq WHERE excluded.committed_seq>fin_journal_sequence.committed_seq;

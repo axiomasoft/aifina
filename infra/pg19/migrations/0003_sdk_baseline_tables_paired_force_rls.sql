@@ -1490,6 +1490,7 @@ CREATE TABLE IF NOT EXISTS public.fin_account_version (
     pbu18_category TEXT COLLATE "C" NOT NULL DEFAULT 'excluded',
     subkonto_schema TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((subkonto_schema::jsonb IS NOT NULL)),
     reporting_role TEXT COLLATE "C" NOT NULL DEFAULT 'none' CHECK (reporting_role IN ('none', 'receivable_asset', 'receivable_vat_contra', 'payable_liability', 'payable_vat_contra')),
+    is_pre_tax_profit BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (org_id, id),
     CONSTRAINT chk_fin_account_version_bridge_000ob CHECK ((account_kind = 'off_balance_bridge' AND code = '000.OB' AND account_class = 'off_balance' AND is_postable = TRUE) OR (account_kind <> 'off_balance_bridge' AND code <> '000.OB')),
     CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
@@ -1540,13 +1541,32 @@ CREATE TABLE IF NOT EXISTS public.fin_journal_entry (
     is_red_storno BOOLEAN NOT NULL,
     posted_by TEXT COLLATE "C" NOT NULL,
     functional_currency TEXT COLLATE "C" NOT NULL,
+    posting_group_id TEXT COLLATE "C" CHECK ((posting_group_id IS NULL OR (posting_group_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    recon_bridge_code TEXT COLLATE "C" CHECK (recon_bridge_code IN ('IDENTICAL','VAT_EXTRACTION_BRIDGE','TIMING_ACCRUAL_DIFF','VALUATION_POLICY_DIFF','SCOPE_MGMT_ONLY','TAX_NON_DEDUCTIBLE_PERM','CURRENT_PROFIT_TAX','TAX_TEMPORARY_DIFF','PRIOR_PERIOD_RESTATEMENT_84','INTERCOMPANY_ELIMINATION')),
+    economic_date TEXT COLLATE "C" CHECK ((economic_date IS NULL OR (axioma.is_valid_iso_date(economic_date)))),
+    doc_signed_on TEXT COLLATE "C" CHECK ((doc_signed_on IS NULL OR (axioma.is_valid_iso_date(doc_signed_on)))),
+    tax_period_nu TEXT COLLATE "C",
+    vat_period TEXT COLLATE "C",
+    vat_sheet_kind TEXT COLLATE "C" CHECK (vat_sheet_kind IN ('main','additional_sheet')),
+    sequence BIGINT,
+    group_count BIGINT,
+    request_hash TEXT COLLATE "C",
+    classification_version BIGINT NOT NULL DEFAULT 1,
+    exact_emissions TEXT COLLATE "C",
+    close_run_id TEXT COLLATE "C" CHECK ((close_run_id IS NULL OR (close_run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    idempotency_key TEXT COLLATE "C",
+    storno_mode TEXT COLLATE "C" CHECK (storno_mode IN ('red_negative','counter_entry')),
+    storno_scope TEXT COLLATE "C" CHECK (storno_scope IN ('full','partial')),
+    is_sensitive_entry BOOLEAN NOT NULL DEFAULT FALSE,
+    direction_id TEXT COLLATE "C" CHECK ((direction_id IS NULL OR (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     PRIMARY KEY (org_id, id),
     CONSTRAINT chk_fin_journal_entry_seal_self CHECK (seal_entry_id = id),
     CONSTRAINT fk_fin_entry_seal FOREIGN KEY (org_id, seal_entry_id) REFERENCES public.fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED
 );
 DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.fin_journal_entry'::regclass AND conname = 'chk_fin_journal_entry_seal_self') THEN ALTER TABLE public.fin_journal_entry ADD CONSTRAINT chk_fin_journal_entry_seal_self CHECK (seal_entry_id = id); END IF; END $$;
 CREATE INDEX IF NOT EXISTS fin_journal_entry_org_period_idx ON public.fin_journal_entry (org_id, book_code, posting_period, id);
-CALL axioma.install_paired_force_rls('public', 'fin_journal_entry', 'org_id', NULL, NULL, true, false, false);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_anchor_uq ON public.fin_journal_entry (org_id, id, posting_group_id);
+CALL axioma.install_paired_force_rls('public', 'fin_journal_entry', 'org_id', 'direction_id', 'is_sensitive_entry', true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_journal_entry ON public.fin_journal_entry;
 CREATE TRIGGER trg_worm_fin_journal_entry BEFORE UPDATE OR DELETE ON public.fin_journal_entry FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_fin_journal_entry_stmt ON public.fin_journal_entry;
@@ -1631,6 +1651,12 @@ CREATE TABLE IF NOT EXISTS public.fin_journal_line (
     contract_id TEXT COLLATE "C" CHECK ((contract_id IS NULL OR (contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     dimension_set_id TEXT COLLATE "C" CHECK ((dimension_set_id IS NULL OR (dimension_set_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     open_item_id TEXT COLLATE "C" CHECK ((open_item_id IS NULL OR (open_item_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    analytic_slice_blake3 TEXT COLLATE "C",
+    nu_amount_minor BIGINT NOT NULL DEFAULT 0 CHECK (nu_amount_minor BETWEEN -999999999999999 AND 999999999999999 AND (amount_minor<>0 OR base_amount_minor<>0 OR nu_amount_minor<>0 OR qty_micro<>0) AND ((is_red_storno AND amount_minor<=0 AND base_amount_minor<=0 AND nu_amount_minor<=0 AND qty_micro<=0) OR (NOT is_red_storno AND amount_minor>=0 AND base_amount_minor>=0 AND nu_amount_minor>=0 AND qty_micro>=0))),
+    recon_bridge_code TEXT COLLATE "C" CHECK (recon_bridge_code IN ('IDENTICAL','VAT_EXTRACTION_BRIDGE','TIMING_ACCRUAL_DIFF','VALUATION_POLICY_DIFF','SCOPE_MGMT_ONLY','TAX_NON_DEDUCTIBLE_PERM','CURRENT_PROFIT_TAX','TAX_TEMPORARY_DIFF','PRIOR_PERIOD_RESTATEMENT_84','INTERCOMPANY_ELIMINATION')),
+    pbu18_origin TEXT COLLATE "C" CHECK (pbu18_origin IN ('pnl_99','oci_83','equity_84')),
+    tax_diff_code TEXT COLLATE "C" CHECK (tax_diff_code IN ('PERM_ART270_NONDED','PERM_ART264_CAP_EXCESS','PERM_ART54_PRIOR_YEAR_RATE','PERM_ART251_EXEMPT','PERM_ART251_INCOME_EXEMPT_NEG','STRUCT_VAT_EXTRACTION','TEMP_CARRYING_DIFF','TEMP_LOSS_283','RATE_CHANGE_REMEASURE')),
+    tax_calculation_id TEXT COLLATE "C" CHECK ((tax_calculation_id IS NULL OR (tax_calculation_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id) ON DELETE RESTRICT,
@@ -1639,6 +1665,7 @@ CREATE TABLE IF NOT EXISTS public.fin_journal_line (
     FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT
 );
 CREATE INDEX IF NOT EXISTS fin_journal_line_org_entry_idx ON public.fin_journal_line (org_id, entry_id, line_no);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_line_number_uq ON public.fin_journal_line (org_id, entry_id, line_no);
 CALL axioma.install_paired_force_rls('public', 'fin_journal_line', 'org_id', 'direction_id', 'is_sensitive_entry', true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_journal_line ON public.fin_journal_line;
 CREATE TRIGGER trg_worm_fin_journal_line BEFORE UPDATE OR DELETE ON public.fin_journal_line FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -1658,9 +1685,14 @@ CREATE TABLE IF NOT EXISTS public.fin_posting_group (
     sequence BIGINT NOT NULL,
     effective_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(effective_date)),
     payload TEXT COLLATE "C" NOT NULL CHECK ((payload::jsonb IS NOT NULL)),
+    legacy_payload TEXT COLLATE "C",
+    source_document_id TEXT COLLATE "C" CHECK ((source_document_id IS NULL OR (source_document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    recon_bridge_code TEXT COLLATE "C" CHECK (recon_bridge_code IN ('IDENTICAL','VAT_EXTRACTION_BRIDGE','TIMING_ACCRUAL_DIFF','VALUATION_POLICY_DIFF','SCOPE_MGMT_ONLY','TAX_NON_DEDUCTIBLE_PERM','CURRENT_PROFIT_TAX','TAX_TEMPORARY_DIFF','PRIOR_PERIOD_RESTATEMENT_84','INTERCOMPANY_ELIMINATION')),
+    is_sensitive_entry BOOLEAN NOT NULL DEFAULT FALSE,
+    direction_id TEXT COLLATE "C" CHECK ((direction_id IS NULL OR (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     PRIMARY KEY (org_id, id)
 );
-CALL axioma.install_paired_force_rls('public', 'fin_posting_group', 'org_id', NULL, NULL, true, false, false);
+CALL axioma.install_paired_force_rls('public', 'fin_posting_group', 'org_id', 'direction_id', 'is_sensitive_entry', true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_posting_group ON public.fin_posting_group;
 CREATE TRIGGER trg_worm_fin_posting_group BEFORE UPDATE OR DELETE ON public.fin_posting_group FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_fin_posting_group_stmt ON public.fin_posting_group;
@@ -2419,6 +2451,172 @@ CREATE TRIGGER trg_worm_calc_accrual_entry_stmt BEFORE UPDATE OR DELETE ON publi
 DROP TRIGGER IF EXISTS trg_worm_calc_accrual_entry_trunc ON public.calc_accrual_entry;
 CREATE TRIGGER trg_worm_calc_accrual_entry_trunc BEFORE TRUNCATE ON public.calc_accrual_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.fin_journal_corr_pair
+CREATE TABLE IF NOT EXISTS public.fin_journal_corr_pair (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    entry_id TEXT COLLATE "C" NOT NULL CHECK (entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    book_code TEXT COLLATE "C" NOT NULL,
+    debit_line_no BIGINT NOT NULL,
+    credit_line_no BIGINT NOT NULL,
+    debit_account_ver_id TEXT COLLATE "C" NOT NULL CHECK (debit_account_ver_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    credit_account_ver_id TEXT COLLATE "C" NOT NULL CHECK (credit_account_ver_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    base_amount_minor BIGINT NOT NULL,
+    nu_amount_minor BIGINT NOT NULL,
+    is_sensitive_entry BOOLEAN NOT NULL,
+    direction_id TEXT COLLATE "C" CHECK ((direction_id IS NULL OR (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,entry_id,debit_line_no) REFERENCES fin_journal_line(org_id,entry_id,line_no),
+    FOREIGN KEY (org_id,entry_id,credit_line_no) REFERENCES fin_journal_line(org_id,entry_id,line_no)
+);
+CALL axioma.install_paired_force_rls('public', 'fin_journal_corr_pair', 'org_id', 'direction_id', 'is_sensitive_entry', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_journal_corr_pair ON public.fin_journal_corr_pair;
+CREATE TRIGGER trg_worm_fin_journal_corr_pair BEFORE UPDATE OR DELETE ON public.fin_journal_corr_pair FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_journal_corr_pair_stmt ON public.fin_journal_corr_pair;
+CREATE TRIGGER trg_worm_fin_journal_corr_pair_stmt BEFORE UPDATE OR DELETE ON public.fin_journal_corr_pair FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_journal_corr_pair_trunc ON public.fin_journal_corr_pair;
+CREATE TRIGGER trg_worm_fin_journal_corr_pair_trunc BEFORE TRUNCATE ON public.fin_journal_corr_pair FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fin_tax_period_lock
+CREATE TABLE IF NOT EXISTS public.fin_tax_period_lock (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tax_regime TEXT COLLATE "C" NOT NULL CHECK (tax_regime IN ('VAT','PROFIT_TAX')),
+    period_id TEXT COLLATE "C" NOT NULL,
+    lock_status TEXT COLLATE "C" NOT NULL CHECK (lock_status IN ('OPEN','FILED_LOCKED')),
+    lock_epoch BIGINT NOT NULL CHECK (lock_epoch >= 1),
+    filing_unit_id TEXT COLLATE "C" CHECK ((filing_unit_id IS NULL OR (filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    pack_sha256 TEXT COLLATE "C",
+    rule_snapshot_hash TEXT COLLATE "C",
+    PRIMARY KEY (org_id, tax_regime, period_id)
+);
+CALL axioma.install_paired_force_rls('public', 'fin_tax_period_lock', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_tax_period_lock_trunc ON public.fin_tax_period_lock;
+CREATE TRIGGER trg_worm_fin_tax_period_lock_trunc BEFORE TRUNCATE ON public.fin_tax_period_lock FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fin_journal_sequence
+CREATE TABLE IF NOT EXISTS public.fin_journal_sequence (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    committed_seq BIGINT NOT NULL,
+    PRIMARY KEY (org_id)
+);
+CALL axioma.install_paired_force_rls('public', 'fin_journal_sequence', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_journal_sequence_trunc ON public.fin_journal_sequence;
+CREATE TRIGGER trg_worm_fin_journal_sequence_trunc BEFORE TRUNCATE ON public.fin_journal_sequence FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fin_soft_post_admission
+CREATE TABLE IF NOT EXISTS public.fin_soft_post_admission (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    entry_id TEXT COLLATE "C" NOT NULL CHECK (entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    book_code TEXT COLLATE "C" NOT NULL,
+    period_id TEXT COLLATE "C" NOT NULL,
+    actor_id TEXT COLLATE "C" NOT NULL,
+    lock_epoch BIGINT NOT NULL CHECK (lock_epoch>=1),
+    close_run_id TEXT COLLATE "C" CHECK ((close_run_id IS NULL OR (close_run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    override_reason TEXT COLLATE "C",
+    PRIMARY KEY (org_id, entry_id),
+    FOREIGN KEY (org_id,book_code,period_id) REFERENCES fin_period_lock(org_id,book_code,period_id),
+    CHECK ((close_run_id IS NULL AND length(trim(override_reason))>0 AND override_reason IS NOT NULL) OR (close_run_id IS NOT NULL AND override_reason IS NULL))
+);
+CALL axioma.install_paired_force_rls('public', 'fin_soft_post_admission', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_soft_post_admission ON public.fin_soft_post_admission;
+CREATE TRIGGER trg_worm_fin_soft_post_admission BEFORE UPDATE OR DELETE ON public.fin_soft_post_admission FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_soft_post_admission_stmt ON public.fin_soft_post_admission;
+CREATE TRIGGER trg_worm_fin_soft_post_admission_stmt BEFORE UPDATE OR DELETE ON public.fin_soft_post_admission FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_soft_post_admission_trunc ON public.fin_soft_post_admission;
+CREATE TRIGGER trg_worm_fin_soft_post_admission_trunc BEFORE TRUNCATE ON public.fin_soft_post_admission FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fin_group_anchor
+CREATE TABLE IF NOT EXISTS public.fin_group_anchor (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    entry_id TEXT COLLATE "C" NOT NULL CHECK (entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    posting_group_id TEXT COLLATE "C" NOT NULL CHECK (posting_group_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    PRIMARY KEY (org_id, posting_group_id),
+    FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id),
+    FOREIGN KEY (org_id,entry_id,posting_group_id) REFERENCES fin_journal_entry(org_id,id,posting_group_id) DEFERRABLE INITIALLY DEFERRED
+);
+CALL axioma.install_paired_force_rls('public', 'fin_group_anchor', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_group_anchor ON public.fin_group_anchor;
+CREATE TRIGGER trg_worm_fin_group_anchor BEFORE UPDATE OR DELETE ON public.fin_group_anchor FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_group_anchor_stmt ON public.fin_group_anchor;
+CREATE TRIGGER trg_worm_fin_group_anchor_stmt BEFORE UPDATE OR DELETE ON public.fin_group_anchor FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_group_anchor_trunc ON public.fin_group_anchor;
+CREATE TRIGGER trg_worm_fin_group_anchor_trunc BEFORE TRUNCATE ON public.fin_group_anchor FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.rpt_rollup_account_day
+CREATE TABLE IF NOT EXISTS public.rpt_rollup_account_day (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    entry_id TEXT COLLATE "C" NOT NULL CHECK (entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    book_code TEXT COLLATE "C" NOT NULL,
+    period_id TEXT COLLATE "C" NOT NULL,
+    account_version_id TEXT COLLATE "C" NOT NULL CHECK (account_version_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    slice_key TEXT COLLATE "C" NOT NULL,
+    currency TEXT COLLATE "C" NOT NULL,
+    turnover_dr BIGINT NOT NULL,
+    turnover_cr BIGINT NOT NULL,
+    committed_seq BIGINT NOT NULL,
+    snapshot_xmin xid8 NOT NULL,
+    is_sensitive_entry BOOLEAN NOT NULL,
+    direction_id TEXT COLLATE "C" CHECK ((direction_id IS NULL OR (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    PRIMARY KEY (org_id, entry_id, account_version_id, slice_key)
+);
+CALL axioma.install_paired_force_rls('public', 'rpt_rollup_account_day', 'org_id', 'direction_id', 'is_sensitive_entry', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_rpt_rollup_account_day ON public.rpt_rollup_account_day;
+CREATE TRIGGER trg_worm_rpt_rollup_account_day BEFORE UPDATE OR DELETE ON public.rpt_rollup_account_day FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_rpt_rollup_account_day_stmt ON public.rpt_rollup_account_day;
+CREATE TRIGGER trg_worm_rpt_rollup_account_day_stmt BEFORE UPDATE OR DELETE ON public.rpt_rollup_account_day FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_rpt_rollup_account_day_trunc ON public.rpt_rollup_account_day;
+CREATE TRIGGER trg_worm_rpt_rollup_account_day_trunc BEFORE TRUNCATE ON public.rpt_rollup_account_day FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.rpt_rollup_analytic_month
+CREATE TABLE IF NOT EXISTS public.rpt_rollup_analytic_month (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    entry_id TEXT COLLATE "C" NOT NULL CHECK (entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    book_code TEXT COLLATE "C" NOT NULL,
+    period_id TEXT COLLATE "C" NOT NULL,
+    account_version_id TEXT COLLATE "C" NOT NULL CHECK (account_version_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    analytic_slice_blake3 TEXT COLLATE "C" NOT NULL,
+    currency TEXT COLLATE "C" NOT NULL,
+    turnover_dr BIGINT NOT NULL,
+    turnover_cr BIGINT NOT NULL,
+    committed_seq BIGINT NOT NULL,
+    snapshot_xmin xid8 NOT NULL,
+    is_sensitive_entry BOOLEAN NOT NULL,
+    direction_id TEXT COLLATE "C" CHECK ((direction_id IS NULL OR (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    PRIMARY KEY (org_id, entry_id, account_version_id, analytic_slice_blake3)
+);
+CALL axioma.install_paired_force_rls('public', 'rpt_rollup_analytic_month', 'org_id', 'direction_id', 'is_sensitive_entry', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_rpt_rollup_analytic_month ON public.rpt_rollup_analytic_month;
+CREATE TRIGGER trg_worm_rpt_rollup_analytic_month BEFORE UPDATE OR DELETE ON public.rpt_rollup_analytic_month FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_rpt_rollup_analytic_month_stmt ON public.rpt_rollup_analytic_month;
+CREATE TRIGGER trg_worm_rpt_rollup_analytic_month_stmt BEFORE UPDATE OR DELETE ON public.rpt_rollup_analytic_month FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_rpt_rollup_analytic_month_trunc ON public.rpt_rollup_analytic_month;
+CREATE TRIGGER trg_worm_rpt_rollup_analytic_month_trunc BEFORE TRUNCATE ON public.rpt_rollup_analytic_month FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.rpt_rollup_corr_month
+CREATE TABLE IF NOT EXISTS public.rpt_rollup_corr_month (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    entry_id TEXT COLLATE "C" NOT NULL CHECK (entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    book_code TEXT COLLATE "C" NOT NULL,
+    period_id TEXT COLLATE "C" NOT NULL,
+    account_version_id TEXT COLLATE "C" NOT NULL CHECK (account_version_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    credit_account_ver_id TEXT COLLATE "C" NOT NULL,
+    currency TEXT COLLATE "C" NOT NULL,
+    turnover_dr BIGINT NOT NULL,
+    turnover_cr BIGINT NOT NULL,
+    committed_seq BIGINT NOT NULL,
+    snapshot_xmin xid8 NOT NULL,
+    is_sensitive_entry BOOLEAN NOT NULL,
+    direction_id TEXT COLLATE "C" CHECK ((direction_id IS NULL OR (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    PRIMARY KEY (org_id, entry_id, account_version_id, credit_account_ver_id)
+);
+CALL axioma.install_paired_force_rls('public', 'rpt_rollup_corr_month', 'org_id', 'direction_id', 'is_sensitive_entry', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_rpt_rollup_corr_month ON public.rpt_rollup_corr_month;
+CREATE TRIGGER trg_worm_rpt_rollup_corr_month BEFORE UPDATE OR DELETE ON public.rpt_rollup_corr_month FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_rpt_rollup_corr_month_stmt ON public.rpt_rollup_corr_month;
+CREATE TRIGGER trg_worm_rpt_rollup_corr_month_stmt BEFORE UPDATE OR DELETE ON public.rpt_rollup_corr_month FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_rpt_rollup_corr_month_trunc ON public.rpt_rollup_corr_month;
+CREATE TRIGGER trg_worm_rpt_rollup_corr_month_trunc BEFORE TRUNCATE ON public.rpt_rollup_corr_month FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;
@@ -2482,4 +2680,297 @@ SELECT id,org_id,created_at,doc_type,number AS doc_number,doc_date,economic_date
 ALTER VIEW public.doc_document OWNER TO aifina_owner;
 GRANT SELECT, INSERT, UPDATE, DELETE ON doc_document TO axioma_app;
 GRANT SELECT ON doc_document TO axioma_ledger_guard;
+CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_book_seq_uq ON fin_journal_entry(org_id,book_code,sequence);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_book_request_uq ON fin_journal_entry(org_id,book_code,idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_full_storno_once_uq ON fin_journal_entry(org_id,book_code,reversal_of_id) WHERE entry_kind='storno' AND storno_scope='full';
+CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_group_book_uq ON fin_journal_entry(org_id,posting_group_id,book_code);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_line_reversal_uq ON fin_journal_line(org_id,entry_id,storno_of_line_id) WHERE storno_of_line_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS fin_journal_pair_uq ON fin_journal_corr_pair(org_id,entry_id,debit_line_no,credit_line_no);
+CREATE OR REPLACE FUNCTION axioma.journal_period_epoch() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+IF NEW.lock_epoch <= OLD.lock_epoch OR OLD.lock_status='BFO_APPROVED_SEALED' THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH' USING ERRCODE='23514'; END IF;
+RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.journal_period_epoch() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.journal_period_epoch() FROM PUBLIC;
+DROP TRIGGER IF EXISTS journal_period_epoch ON fin_period_lock;
+CREATE TRIGGER journal_period_epoch BEFORE UPDATE ON fin_period_lock FOR EACH ROW EXECUTE FUNCTION axioma.journal_period_epoch();
+CREATE OR REPLACE FUNCTION axioma.journal_tax_lock() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+IF NEW.lock_epoch<=OLD.lock_epoch OR OLD.lock_status='FILED_LOCKED' THEN RAISE EXCEPTION 'ERR_TAX_LOCK_IMMUTABLE' USING ERRCODE='23514'; END IF;
+RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.journal_tax_lock() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.journal_tax_lock() FROM PUBLIC;
+DROP TRIGGER IF EXISTS journal_tax_lock ON fin_tax_period_lock;
+CREATE TRIGGER journal_tax_lock BEFORE UPDATE ON fin_tax_period_lock FOR EACH ROW EXECUTE FUNCTION axioma.journal_tax_lock();
+CREATE OR REPLACE FUNCTION axioma.journal_tax_evidence() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+IF NEW.lock_status='FILED_LOCKED' AND (NEW.filing_unit_id IS NULL OR NEW.pack_sha256 IS NULL OR NEW.rule_snapshot_hash IS NULL) THEN RAISE EXCEPTION 'ERR_TAX_EVIDENCE' USING ERRCODE='23514'; END IF;
+RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.journal_tax_evidence() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.journal_tax_evidence() FROM PUBLIC;
+DROP TRIGGER IF EXISTS journal_tax_evidence ON fin_tax_period_lock;
+CREATE TRIGGER journal_tax_evidence BEFORE INSERT OR UPDATE ON fin_tax_period_lock FOR EACH ROW EXECUTE FUNCTION axioma.journal_tax_evidence();
+CREATE OR REPLACE FUNCTION axioma.journal_entry_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+IF NEW.id NOT LIKE 'jrn\_%' ESCAPE '\' OR NEW.posting_group_id IS NULL OR NEW.recon_bridge_code IS NULL
+ OR NEW.sequence IS NULL OR NEW.sequence<1 OR NEW.economic_date IS NULL OR NEW.doc_signed_on IS NULL OR NEW.request_hash IS NULL OR NEW.group_count IS NULL OR NEW.exact_emissions IS NULL
+ OR (NEW.recon_bridge_code='VAT_EXTRACTION_BRIDGE' AND NEW.vat_period IS NULL)
+ OR ((NEW.vat_period IS NULL)<>(NEW.vat_sheet_kind IS NULL))
+ OR NEW.book_code NOT IN ('RSBU','MGMT','MGMT_ELIM') OR NEW.posting_period<>substr(NEW.occurred_on,1,7)
+ OR NOT EXISTS(SELECT 1 FROM fin_posting_group g WHERE g.org_id=NEW.org_id AND g.id=NEW.posting_group_id AND g.recon_bridge_code=NEW.recon_bridge_code AND g.is_sensitive_entry=NEW.is_sensitive_entry AND g.direction_id IS NOT DISTINCT FROM NEW.direction_id)
+ OR EXISTS(SELECT 1 FROM fin_journal_entry e JOIN fin_entry_seal s ON s.org_id=e.org_id AND s.entry_id=e.id WHERE e.org_id=NEW.org_id AND e.posting_group_id=NEW.posting_group_id) THEN RAISE EXCEPTION 'ERR_JOURNAL_HEADER' USING ERRCODE='23514'; END IF;
+IF NEW.entry_kind NOT IN ('regular','storno','settlement_clearing','settlement_reclass','fx_revaluation','cost_adjustment','month_close','year_reformation','opening_balance','vgo_elimination')
+ OR (NEW.entry_kind='storno')<>(NEW.reversal_of_id IS NOT NULL)
+ OR (NEW.entry_kind='storno')<>(NEW.storno_scope IS NOT NULL)
+ OR (NEW.entry_kind='storno')<>(NEW.storno_mode IS NOT NULL)
+ OR NEW.is_red_storno<>coalesce(NEW.storno_mode='red_negative',FALSE) THEN RAISE EXCEPTION 'ERR_REVERSAL_MODE' USING ERRCODE='23514'; END IF;
+INSERT INTO fin_period_lock(org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at)
+VALUES(NEW.org_id,NEW.book_code,NEW.posting_period,'OPEN',1,NEW.posted_by,NEW.created_at) ON CONFLICT DO NOTHING;
+PERFORM 1 FROM fin_period_lock WHERE org_id=NEW.org_id AND book_code=NEW.book_code AND period_id=NEW.posting_period FOR SHARE;
+IF EXISTS(SELECT 1 FROM fin_period_lock WHERE org_id=NEW.org_id AND book_code=NEW.book_code AND period_id=NEW.posting_period AND (lock_status IN ('HARD_CLOSED','BFO_APPROVED_SEALED') OR (lock_status='SOFT_CLOSED' AND NOT EXISTS(SELECT 1 FROM fin_soft_post_admission a WHERE a.org_id=NEW.org_id AND a.entry_id=NEW.id AND a.actor_id=NEW.posted_by AND a.period_id=NEW.posting_period AND a.book_code=NEW.book_code AND a.lock_epoch=fin_period_lock.lock_epoch AND a.close_run_id IS NOT DISTINCT FROM NEW.close_run_id)))) THEN RAISE EXCEPTION 'ERR_PERIOD_CLOSED' USING ERRCODE='23514'; END IF;
+INSERT INTO fin_tax_period_lock(org_id,tax_regime,period_id,lock_status,lock_epoch) SELECT NEW.org_id,'PROFIT_TAX',NEW.tax_period_nu,'OPEN',1 WHERE NEW.tax_period_nu IS NOT NULL ON CONFLICT DO NOTHING;
+INSERT INTO fin_tax_period_lock(org_id,tax_regime,period_id,lock_status,lock_epoch) SELECT NEW.org_id,'VAT',NEW.vat_period,'OPEN',1 WHERE NEW.vat_period IS NOT NULL ON CONFLICT DO NOTHING;
+PERFORM 1 FROM fin_tax_period_lock WHERE org_id=NEW.org_id AND ((tax_regime='VAT' AND period_id=NEW.vat_period) OR (tax_regime='PROFIT_TAX' AND period_id=NEW.tax_period_nu)) ORDER BY tax_regime,period_id FOR SHARE;
+IF NEW.vat_sheet_kind='main' AND EXISTS(SELECT 1 FROM fin_tax_period_lock WHERE org_id=NEW.org_id AND tax_regime='VAT' AND period_id=NEW.vat_period AND lock_status='FILED_LOCKED') THEN RAISE EXCEPTION 'ERR_TAX_PERIOD_CLOSED' USING ERRCODE='23514'; END IF;
+RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.journal_entry_guard() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.journal_entry_guard() FROM PUBLIC;
+DROP TRIGGER IF EXISTS journal_entry_guard ON fin_journal_entry;
+CREATE TRIGGER journal_entry_guard BEFORE INSERT ON fin_journal_entry FOR EACH ROW EXECUTE FUNCTION axioma.journal_entry_guard();
+
+CREATE OR REPLACE FUNCTION axioma.journal_anchor() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+    INSERT INTO fin_group_anchor(org_id,entry_id,posting_group_id) VALUES(NEW.org_id,NEW.entry_id,NEW.id);
+    RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.journal_anchor() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.journal_anchor() FROM PUBLIC;
+REVOKE INSERT ON fin_group_anchor FROM axioma_app;
+GRANT INSERT ON fin_group_anchor TO axioma_ledger_guard;
+DROP TRIGGER IF EXISTS journal_anchor ON fin_posting_group;
+CREATE TRIGGER journal_anchor AFTER INSERT ON fin_posting_group FOR EACH ROW EXECUTE FUNCTION axioma.journal_anchor();
+
+REVOKE INSERT,UPDATE,DELETE ON fin_tax_period_lock,fin_soft_post_admission FROM axioma_app;
+GRANT INSERT,UPDATE ON fin_period_lock,fin_tax_period_lock TO axioma_ledger_guard;
+GRANT INSERT ON fin_soft_post_admission TO axioma_ledger_guard;
+
+-- Register operations use their existing admission path on the shared lock relation.
+DROP POLICY IF EXISTS register_period_insert ON fin_period_lock;
+CREATE POLICY register_period_insert ON fin_period_lock AS RESTRICTIVE FOR INSERT TO axioma_app WITH CHECK (book_code='REGISTER');
+DROP POLICY IF EXISTS register_period_update ON fin_period_lock;
+CREATE POLICY register_period_update ON fin_period_lock AS RESTRICTIVE FOR UPDATE TO axioma_app USING (book_code='REGISTER') WITH CHECK (book_code='REGISTER');
+CREATE OR REPLACE FUNCTION axioma.journal_line_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+IF NOT EXISTS(SELECT 1 FROM fin_journal_entry e WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.book_code=NEW.book_code AND e.is_red_storno=NEW.is_red_storno AND e.is_sensitive_entry=NEW.is_sensitive_entry AND e.recon_bridge_code=NEW.recon_bridge_code AND (e.reversal_of_id IS NULL)=(NEW.storno_of_line_id IS NULL)) THEN RAISE EXCEPTION 'ERR_JOURNAL_LINE_HEADER' USING ERRCODE='23514'; END IF;
+IF EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id) THEN RAISE EXCEPTION 'ERR_ENTRY_ALREADY_SEALED' USING ERRCODE='23514'; END IF;
+IF (NEW.amount_minor=0 AND NEW.base_amount_minor=0 AND NEW.nu_amount_minor=0 AND NEW.qty_micro=0) OR ((NEW.is_red_storno AND NEW.amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.amount_minor<0) OR (NEW.is_red_storno AND NEW.base_amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.base_amount_minor<0) OR (NEW.is_red_storno AND NEW.nu_amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.nu_amount_minor<0) OR (NEW.is_red_storno AND NEW.qty_micro>0) OR (NOT NEW.is_red_storno AND NEW.qty_micro<0)) THEN RAISE EXCEPTION 'ERR_JOURNAL_SIGN' USING ERRCODE='23514'; END IF;
+IF NOT EXISTS(SELECT 1 FROM fin_account_version v JOIN fin_account a ON a.org_id=v.org_id AND a.id=v.account_id JOIN fin_journal_entry e ON e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.book_code=NEW.book_code
+ WHERE v.org_id=NEW.org_id AND v.id=NEW.account_version_id AND v.is_postable AND a.book_scope IN ('SHARED',NEW.book_code)
+ AND (NEW.storno_of_line_id IS NOT NULL OR (v.valid_from<=e.occurred_on AND (v.valid_to IS NULL OR v.valid_to>e.occurred_on) AND v.recorded_at<=e.posted_at AND (v.superseded_at IS NULL OR v.superseded_at>e.posted_at)))) THEN RAISE EXCEPTION 'ERR_ACCOUNT_VERSION_MISSING' USING ERRCODE='23514'; END IF;
+IF NEW.nu_amount_minor<>0 AND (NEW.book_code<>'RSBU' OR NOT EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.tax_period_nu IS NOT NULL) OR NOT EXISTS(SELECT 1 FROM fin_account_version WHERE org_id=NEW.org_id AND id=NEW.account_version_id AND is_tax_tracked_nu)) THEN RAISE EXCEPTION 'ERR_NU_NOT_TRACKED_ON_ACCOUNT' USING ERRCODE='23514'; END IF;
+IF NOT NEW.is_sensitive_entry AND EXISTS(SELECT 1 FROM ref_article WHERE org_id=NEW.org_id AND id=NEW.article_id AND is_sensitive) THEN RAISE EXCEPTION 'ERR_SENSITIVE_ASYMMETRY' USING ERRCODE='23514'; END IF;
+RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.journal_line_guard() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.journal_line_guard() FROM PUBLIC;
+DROP TRIGGER IF EXISTS journal_line_guard ON fin_journal_line;
+CREATE TRIGGER journal_line_guard BEFORE INSERT ON fin_journal_line FOR EACH ROW EXECUTE FUNCTION axioma.journal_line_guard();
+CREATE OR REPLACE FUNCTION axioma.journal_pair_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+IF EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id) THEN RAISE EXCEPTION 'ERR_ENTRY_ALREADY_SEALED' USING ERRCODE='23514'; END IF;
+IF NOT EXISTS(SELECT 1 FROM fin_journal_line d JOIN fin_journal_line c ON c.org_id=d.org_id AND c.entry_id=d.entry_id
+ JOIN fin_account_version dv ON dv.org_id=d.org_id AND dv.id=d.account_version_id JOIN fin_account_version cv ON cv.org_id=c.org_id AND cv.id=c.account_version_id
+ WHERE d.org_id=NEW.org_id AND d.entry_id=NEW.entry_id AND d.book_code=NEW.book_code AND c.book_code=NEW.book_code
+ AND d.line_no=NEW.debit_line_no AND c.line_no=NEW.credit_line_no AND d.side='debit' AND c.side='credit' AND d.account_version_id=NEW.debit_account_ver_id AND c.account_version_id=NEW.credit_account_ver_id
+ AND d.is_sensitive_entry=NEW.is_sensitive_entry AND c.is_sensitive_entry=NEW.is_sensitive_entry AND dv.account_class=cv.account_class
+ AND ((d.is_red_storno AND NEW.base_amount_minor<=0 AND NEW.nu_amount_minor<=0) OR (NOT d.is_red_storno AND NEW.base_amount_minor>=0 AND NEW.nu_amount_minor>=0))) THEN RAISE EXCEPTION 'ERR_CORR_PAIR_ENDPOINT' USING ERRCODE='23514'; END IF;
+RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.journal_pair_guard() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.journal_pair_guard() FROM PUBLIC;
+DROP TRIGGER IF EXISTS journal_pair_guard ON fin_journal_corr_pair;
+CREATE TRIGGER journal_pair_guard BEFORE INSERT ON fin_journal_corr_pair FOR EACH ROW EXECUTE FUNCTION axioma.journal_pair_guard();
+CREATE OR REPLACE VIEW fin_posting_line WITH (security_invoker=true) AS SELECT * FROM fin_journal_line;
+GRANT SELECT, INSERT ON fin_posting_line TO axioma_app;
+CREATE OR REPLACE FUNCTION axioma.journal_seal_group() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE original_entry TEXT;
+BEGIN
+SELECT h.reversal_of_id INTO original_entry FROM fin_journal_entry h
+ WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.storno_scope='full';
+IF original_entry IS NOT NULL AND to_regclass('public.fin_open_item') IS NOT NULL THEN
+ IF EXISTS(SELECT 1 FROM public.fin_open_item oi WHERE oi.org_id=NEW.org_id AND oi.source_entry_id=original_entry
+  AND oi.open_amount_minor < oi.orig_amount_minor) THEN
+  RAISE EXCEPTION 'ERR_STORNO_REQUIRES_UNALLOCATION' USING ERRCODE='23514';
+ END IF;
+END IF;
+IF EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=NEW.org_id AND l.entry_id=NEW.entry_id AND l.base_amount_minor<>coalesce((SELECT sum(p.base_amount_minor) FROM fin_journal_corr_pair p WHERE p.org_id=l.org_id AND p.entry_id=l.entry_id AND ((l.side='debit' AND p.debit_line_no=l.line_no) OR (l.side='credit' AND p.credit_line_no=l.line_no))),0)) THEN RAISE EXCEPTION 'ERR_CORR_PAIR_SUM_MISMATCH' USING ERRCODE='23514'; END IF;
+IF EXISTS(SELECT 1 FROM fin_journal_entry h JOIN fin_journal_line o ON o.org_id=h.org_id AND o.entry_id=h.reversal_of_id WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.storno_scope='full' AND NOT EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id AND l.storno_of_line_id=o.id AND abs(l.amount_minor)=o.amount_minor AND abs(l.base_amount_minor)=o.base_amount_minor AND abs(l.nu_amount_minor)=o.nu_amount_minor AND abs(l.qty_micro)=o.qty_micro)) THEN RAISE EXCEPTION 'ERR_FULL_STORNO_INCOMPLETE' USING ERRCODE='23514'; END IF;
+IF EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND (
+ h.exact_emissions<>CASE h.recon_bridge_code WHEN 'SCOPE_MGMT_ONLY' THEN '["MGMT"]' WHEN 'INTERCOMPANY_ELIMINATION' THEN '["MGMT_ELIM"]' ELSE '["RSBU","MGMT"]' END OR
+ h.group_count<>CASE WHEN h.recon_bridge_code IN ('SCOPE_MGMT_ONLY','INTERCOMPANY_ELIMINATION') THEN 1 ELSE 2 END OR h.group_count<>(SELECT count(*) FROM fin_journal_entry e WHERE e.org_id=h.org_id AND e.posting_group_id=h.posting_group_id)
+ OR EXISTS(SELECT 1 FROM fin_journal_entry e WHERE e.org_id=h.org_id AND e.posting_group_id=h.posting_group_id AND (e.functional_currency<>h.functional_currency OR
+ CASE h.recon_bridge_code WHEN 'SCOPE_MGMT_ONLY' THEN e.book_code<>'MGMT' WHEN 'INTERCOMPANY_ELIMINATION' THEN e.book_code<>'MGMT_ELIM' ELSE e.book_code NOT IN ('RSBU','MGMT') END))
+ OR (h.recon_bridge_code IN ('IDENTICAL','VAT_EXTRACTION_BRIDGE','TAX_NON_DEDUCTIBLE_PERM') AND 0<>coalesce((SELECT sum(l.base_amount_minor * CASE WHEN l.side='credit' THEN 1 ELSE -1 END * CASE WHEN e.book_code='MGMT' THEN 1 ELSE -1 END)
+ FROM fin_journal_entry e JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id JOIN fin_account_version v ON v.org_id=l.org_id AND v.id=l.account_version_id
+ WHERE e.org_id=h.org_id AND e.posting_group_id=h.posting_group_id AND v.is_pre_tax_profit),0)))) THEN RAISE EXCEPTION 'ERR_RECON_BRIDGE_VIOLATION' USING ERRCODE='23514'; END IF;
+IF EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND NOT EXISTS(
+ SELECT 1 FROM fin_posting_group g CROSS JOIN jsonb_array_elements(g.payload::jsonb -> 'posting' -> 'entries') WITH ORDINALITY AS e(value,ord)
+ WHERE g.org_id=h.org_id AND g.id=h.posting_group_id AND g.payload::jsonb ->> 'id'=g.id AND g.id LIKE 'jrn\_%' ESCAPE '\'
+ AND g.payload::jsonb -> 'identities' -> 0 ->> 'id'=g.entry_id AND (g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) ->> 'id'=h.id
+ AND g.payload::jsonb -> 'posting' ->> 'taxPeriodNu' IS NOT DISTINCT FROM h.tax_period_nu
+ AND g.payload::jsonb -> 'posting' ->> 'vatPeriod' IS NOT DISTINCT FROM h.vat_period
+ AND g.payload::jsonb -> 'posting' ->> 'vatSheetKind' IS NOT DISTINCT FROM h.vat_sheet_kind
+ AND e.value ->> 'bookCode'=h.book_code AND g.payload::jsonb -> 'posting' ->> 'functionalCurrency'=h.functional_currency
+ AND g.payload::jsonb -> 'posting' ->> 'reconBridgeCode'=h.recon_bridge_code AND g.payload::jsonb -> 'posting' ->> 'documentId' IS NOT DISTINCT FROM h.document_id
+ AND g.payload::jsonb -> 'posting' ->> 'occurredOn'=h.occurred_on AND g.payload::jsonb -> 'posting' ->> 'docSignedOn'=h.doc_signed_on
+ AND g.payload::jsonb -> 'posting' ->> 'economicDate'=h.economic_date
+ AND (g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) -> 'reversal' ->> 'entryId' IS NOT DISTINCT FROM h.reversal_of_id AND (g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) -> 'reversal' ->> 'mode' IS NOT DISTINCT FROM h.storno_mode
+ AND (g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) -> 'reversal' ->> 'scope' IS NOT DISTINCT FROM h.storno_scope
+ AND jsonb_array_length(g.payload::jsonb -> 'identities')=h.group_count AND jsonb_array_length(g.payload::jsonb -> 'posting' -> 'entries')=h.group_count
+ AND jsonb_array_length(e.value -> 'lines')=(SELECT count(*) FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id)
+ AND jsonb_array_length(e.value -> 'lines')=jsonb_array_length((g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) -> 'lineIds')
+ AND jsonb_array_length(e.value -> 'pairs')=jsonb_array_length((g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) -> 'pairIds')
+ AND jsonb_array_length(e.value -> 'pairs')=(SELECT count(*) FROM fin_journal_corr_pair p WHERE p.org_id=h.org_id AND p.entry_id=h.id)
+ AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(e.value -> 'lines') WITH ORDINALITY AS v(value,ord) WHERE NOT EXISTS(
+    SELECT 1 FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id AND l.line_no=CAST(v.ord-1 AS integer)+1
+    AND l.id=(g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) -> 'lineIds' ->> CAST(v.ord-1 AS integer) AND l.account_version_id=v.value -> 'leg' ->> 'accountVersionId'
+    AND l.analytic_slice_blake3=(g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) -> 'analyticSlices' ->> CAST(v.ord-1 AS integer)
+    AND l.side=v.value -> 'leg' ->> 'side' AND l.currency=v.value -> 'leg' -> 'amount' ->> 'currency'
+    AND h.functional_currency=v.value -> 'leg' -> 'baseAmount' ->> 'currency' AND h.functional_currency=v.value -> 'nuAmount' ->> 'currency'
+    AND CAST(l.amount_minor AS text)=v.value -> 'leg' -> 'amount' ->> 'minor'
+    AND CAST(l.base_amount_minor AS text)=v.value -> 'leg' -> 'baseAmount' ->> 'minor'
+    AND CAST(l.nu_amount_minor AS text)=v.value -> 'nuAmount' ->> 'minor'
+    AND CAST(l.qty_micro AS text)=v.value ->> 'qtyMicro'
+    AND l.party_id IS NOT DISTINCT FROM v.value -> 'leg' -> 'hotSlots' ->> 'partyId'
+    AND l.contract_id IS NOT DISTINCT FROM v.value -> 'leg' -> 'hotSlots' ->> 'contractId'
+    AND l.direction_id IS NOT DISTINCT FROM v.value -> 'leg' -> 'hotSlots' ->> 'directionId'
+    AND l.article_id IS NOT DISTINCT FROM v.value -> 'leg' -> 'hotSlots' ->> 'articleId'
+    AND l.open_item_id IS NOT DISTINCT FROM v.value -> 'leg' -> 'hotSlots' ->> 'openItemId'
+    AND l.dimension_set_id IS NOT DISTINCT FROM v.value ->> 'dimensionSetId'
+    AND l.pbu18_origin IS NOT DISTINCT FROM v.value ->> 'pbu18Origin'
+    AND l.tax_diff_code IS NOT DISTINCT FROM v.value ->> 'taxDiffCode'
+    AND l.tax_calculation_id IS NOT DISTINCT FROM v.value ->> 'taxCalculationId'))
+ AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(e.value -> 'pairs') WITH ORDINALITY AS v(value,ord) WHERE NOT EXISTS(
+    SELECT 1 FROM fin_journal_corr_pair p WHERE p.org_id=h.org_id AND p.entry_id=h.id
+    AND p.id=(g.payload::jsonb -> 'identities' -> CAST(e.ord-1 AS integer)) -> 'pairIds' ->> CAST(v.ord-1 AS integer)
+    AND p.debit_line_no=CAST(v.value ->> 'debitLineNo' AS integer) AND p.credit_line_no=CAST(v.value ->> 'creditLineNo' AS integer)
+    AND CAST(p.base_amount_minor AS text)=v.value -> 'baseAmount' ->> 'minor' AND CAST(p.nu_amount_minor AS text)=v.value -> 'nuAmount' ->> 'minor'))
+)) THEN RAISE EXCEPTION 'ERR_JOURNAL_SNAPSHOT' USING ERRCODE='23514'; END IF;
+RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.journal_seal_group() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.journal_seal_group() FROM PUBLIC;
+DROP TRIGGER IF EXISTS journal_seal_group ON fin_entry_seal;
+CREATE CONSTRAINT TRIGGER journal_seal_group AFTER INSERT ON fin_entry_seal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION axioma.journal_seal_group();
+REVOKE INSERT,UPDATE,DELETE ON fin_storno_ceiling FROM axioma_app;
+CREATE OR REPLACE FUNCTION axioma.journal_consume_ceiling() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+IF NEW.storno_of_line_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM fin_journal_line o JOIN fin_entry_seal s ON s.org_id=o.org_id AND s.entry_id=o.entry_id JOIN fin_journal_entry e ON e.org_id=o.org_id AND e.id=NEW.entry_id AND e.reversal_of_id=o.entry_id
+ WHERE o.org_id=NEW.org_id AND o.id=NEW.storno_of_line_id AND o.storno_of_line_id IS NULL AND (o.side=NEW.side)=NEW.is_red_storno
+ AND o.account_version_id IS NOT DISTINCT FROM NEW.account_version_id
+ AND o.currency IS NOT DISTINCT FROM NEW.currency
+ AND o.book_code IS NOT DISTINCT FROM NEW.book_code
+ AND o.party_id IS NOT DISTINCT FROM NEW.party_id
+ AND o.contract_id IS NOT DISTINCT FROM NEW.contract_id
+ AND o.article_id IS NOT DISTINCT FROM NEW.article_id
+ AND o.direction_id IS NOT DISTINCT FROM NEW.direction_id
+ AND o.dimension_set_id IS NOT DISTINCT FROM NEW.dimension_set_id
+ AND o.open_item_id IS NOT DISTINCT FROM NEW.open_item_id
+ AND o.pbu18_origin IS NOT DISTINCT FROM NEW.pbu18_origin
+ AND o.tax_diff_code IS NOT DISTINCT FROM NEW.tax_diff_code
+ AND o.tax_calculation_id IS NOT DISTINCT FROM NEW.tax_calculation_id
+ AND o.is_sensitive_entry IS NOT DISTINCT FROM NEW.is_sensitive_entry) THEN RAISE EXCEPTION 'ERR_STORNO_ANALYTIC_MISMATCH' USING ERRCODE='23514'; END IF;
+INSERT INTO fin_storno_ceiling(org_id,orig_line_id,book_code,cum_amount_minor,cum_base_minor,cum_nu_minor,cum_qty_micro,updated_at)
+ SELECT NEW.org_id,NEW.storno_of_line_id,NEW.book_code,abs(NEW.amount_minor),abs(NEW.base_amount_minor),abs(NEW.nu_amount_minor),abs(NEW.qty_micro),NEW.created_at WHERE NEW.storno_of_line_id IS NOT NULL
+ ON CONFLICT(org_id,orig_line_id) DO UPDATE SET cum_amount_minor=fin_storno_ceiling.cum_amount_minor+excluded.cum_amount_minor,
+ cum_base_minor=fin_storno_ceiling.cum_base_minor+excluded.cum_base_minor,
+ cum_nu_minor=fin_storno_ceiling.cum_nu_minor+excluded.cum_nu_minor,
+ cum_qty_micro=fin_storno_ceiling.cum_qty_micro+excluded.cum_qty_micro,updated_at=excluded.updated_at;
+IF EXISTS(SELECT 1 FROM fin_storno_ceiling c JOIN fin_journal_line o ON o.org_id=c.org_id AND o.id=c.orig_line_id WHERE c.org_id=NEW.org_id AND c.orig_line_id=NEW.storno_of_line_id AND (c.cum_amount_minor>o.amount_minor OR c.cum_base_minor>o.base_amount_minor OR c.cum_nu_minor>o.nu_amount_minor OR c.cum_qty_micro>o.qty_micro)) THEN RAISE EXCEPTION 'I3_STORNO_OVERFLOW' USING ERRCODE='23514'; END IF;
+RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.journal_consume_ceiling() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.journal_consume_ceiling() FROM PUBLIC;
+DROP TRIGGER IF EXISTS journal_consume_ceiling ON fin_journal_line;
+CREATE TRIGGER journal_consume_ceiling AFTER INSERT ON fin_journal_line FOR EACH ROW EXECUTE FUNCTION axioma.journal_consume_ceiling();
+CREATE INDEX IF NOT EXISTS rpt_account_day_period_idx ON rpt_rollup_account_day(org_id,book_code,period_id,account_version_id);
+CREATE INDEX IF NOT EXISTS rpt_analytic_month_period_idx ON rpt_rollup_analytic_month(org_id,book_code,period_id,account_version_id);
+CREATE INDEX IF NOT EXISTS rpt_corr_month_period_idx ON rpt_rollup_corr_month(org_id,book_code,period_id,account_version_id);
+
+DROP POLICY IF EXISTS journal_group_directions ON fin_posting_group;
+CREATE POLICY journal_group_directions ON fin_posting_group AS RESTRICTIVE FOR SELECT TO axioma_app USING (
+    (SELECT axioma.scope_all_directions()) OR NOT EXISTS (
+        SELECT 1 FROM jsonb_array_elements(payload::jsonb -> 'posting' -> 'entries') e,
+             jsonb_array_elements(e -> 'lines') l
+        WHERE l -> 'leg' -> 'hotSlots' ->> 'directionId' IS NOT NULL
+          AND NOT ((l -> 'leg' -> 'hotSlots' ->> 'directionId') = ANY(axioma.visible_direction_ids()))
+    )
+);
+DROP POLICY IF EXISTS journal_group_scope ON fin_journal_entry;
+CREATE POLICY journal_group_scope ON fin_journal_entry AS RESTRICTIVE FOR SELECT TO axioma_app
+USING (EXISTS (SELECT 1 FROM fin_posting_group g WHERE g.org_id=fin_journal_entry.org_id AND g.id=fin_journal_entry.posting_group_id));
+DROP POLICY IF EXISTS journal_entry_scope ON fin_journal_line;
+CREATE POLICY journal_entry_scope ON fin_journal_line AS RESTRICTIVE FOR SELECT TO axioma_app
+USING (EXISTS (SELECT 1 FROM fin_journal_entry h WHERE h.org_id=fin_journal_line.org_id AND h.id=fin_journal_line.entry_id));
+DROP POLICY IF EXISTS journal_entry_scope ON fin_journal_corr_pair;
+CREATE POLICY journal_entry_scope ON fin_journal_corr_pair AS RESTRICTIVE FOR SELECT TO axioma_app
+USING (EXISTS (SELECT 1 FROM fin_journal_entry h WHERE h.org_id=fin_journal_corr_pair.org_id AND h.id=fin_journal_corr_pair.entry_id));
+DROP POLICY IF EXISTS journal_entry_scope ON fin_entry_seal;
+CREATE POLICY journal_entry_scope ON fin_entry_seal AS RESTRICTIVE FOR SELECT TO axioma_app
+USING (EXISTS (SELECT 1 FROM fin_journal_entry h WHERE h.org_id=fin_entry_seal.org_id AND h.id=fin_entry_seal.entry_id));
+DROP POLICY IF EXISTS journal_entry_scope ON fin_group_anchor;
+CREATE POLICY journal_entry_scope ON fin_group_anchor AS RESTRICTIVE FOR SELECT TO axioma_app
+USING (EXISTS (SELECT 1 FROM fin_journal_entry h WHERE h.org_id=fin_group_anchor.org_id AND h.id=fin_group_anchor.entry_id));
+DROP POLICY IF EXISTS journal_entry_scope ON rpt_rollup_account_day;
+CREATE POLICY journal_entry_scope ON rpt_rollup_account_day AS RESTRICTIVE FOR SELECT TO axioma_app
+USING (EXISTS (SELECT 1 FROM fin_journal_entry h WHERE h.org_id=rpt_rollup_account_day.org_id AND h.id=rpt_rollup_account_day.entry_id));
+DROP POLICY IF EXISTS journal_entry_scope ON rpt_rollup_analytic_month;
+CREATE POLICY journal_entry_scope ON rpt_rollup_analytic_month AS RESTRICTIVE FOR SELECT TO axioma_app
+USING (EXISTS (SELECT 1 FROM fin_journal_entry h WHERE h.org_id=rpt_rollup_analytic_month.org_id AND h.id=rpt_rollup_analytic_month.entry_id));
+DROP POLICY IF EXISTS journal_entry_scope ON rpt_rollup_corr_month;
+CREATE POLICY journal_entry_scope ON rpt_rollup_corr_month AS RESTRICTIVE FOR SELECT TO axioma_app
+USING (EXISTS (SELECT 1 FROM fin_journal_entry h WHERE h.org_id=rpt_rollup_corr_month.org_id AND h.id=rpt_rollup_corr_month.entry_id));
+
+CREATE OR REPLACE FUNCTION axioma.journal_publish_rollups() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+INSERT INTO rpt_rollup_account_day(org_id,entry_id,book_code,period_id,account_version_id,slice_key,currency,turnover_dr,turnover_cr,committed_seq,snapshot_xmin,is_sensitive_entry,direction_id)
+SELECT e.org_id,e.id,e.book_code,e.occurred_on,l.account_version_id,'',e.functional_currency,
+ CAST(sum(CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE 0 END) AS BIGINT),CAST(sum(CASE WHEN l.side='credit' THEN l.base_amount_minor ELSE 0 END) AS BIGINT),e.sequence,pg_snapshot_xmin(pg_current_snapshot()),e.is_sensitive_entry,e.direction_id
+FROM fin_journal_entry e JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id
+ WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id GROUP BY e.org_id,e.id,l.account_version_id;
+INSERT INTO rpt_rollup_analytic_month(org_id,entry_id,book_code,period_id,account_version_id,analytic_slice_blake3,currency,turnover_dr,turnover_cr,committed_seq,snapshot_xmin,is_sensitive_entry,direction_id)
+SELECT e.org_id,e.id,e.book_code,e.posting_period,l.account_version_id,l.analytic_slice_blake3,e.functional_currency,
+ CAST(sum(CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE 0 END) AS BIGINT),CAST(sum(CASE WHEN l.side='credit' THEN l.base_amount_minor ELSE 0 END) AS BIGINT),e.sequence,pg_snapshot_xmin(pg_current_snapshot()),e.is_sensitive_entry,e.direction_id
+FROM fin_journal_entry e JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id
+ WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id GROUP BY e.org_id,e.id,l.account_version_id,l.analytic_slice_blake3;
+INSERT INTO rpt_rollup_corr_month(org_id,entry_id,book_code,period_id,account_version_id,credit_account_ver_id,currency,turnover_dr,turnover_cr,committed_seq,snapshot_xmin,is_sensitive_entry,direction_id)
+SELECT e.org_id,e.id,e.book_code,e.posting_period,l.debit_account_ver_id,l.credit_account_ver_id,e.functional_currency,
+ CAST(sum(l.base_amount_minor) AS BIGINT),0,e.sequence,pg_snapshot_xmin(pg_current_snapshot()),e.is_sensitive_entry,e.direction_id
+FROM fin_journal_entry e JOIN fin_journal_corr_pair l ON l.org_id=e.org_id AND l.entry_id=e.id
+ WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id GROUP BY e.org_id,e.id,l.debit_account_ver_id,l.credit_account_ver_id;
+
+RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.journal_publish_rollups() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.journal_publish_rollups() FROM PUBLIC;
+REVOKE INSERT ON rpt_rollup_account_day,rpt_rollup_analytic_month,rpt_rollup_corr_month FROM axioma_app;
+GRANT INSERT ON rpt_rollup_account_day,rpt_rollup_analytic_month,rpt_rollup_corr_month TO axioma_ledger_guard;
+DROP TRIGGER IF EXISTS journal_publish_rollups ON fin_entry_seal;
+CREATE TRIGGER journal_publish_rollups AFTER INSERT ON fin_entry_seal FOR EACH ROW EXECUTE FUNCTION axioma.journal_publish_rollups();
+
+CREATE OR REPLACE VIEW journal_schema_version AS SELECT 1 AS version;
+GRANT SELECT ON journal_schema_version TO axioma_app,axioma_ledger_guard;
 COMMIT;

@@ -1474,13 +1474,7 @@ async fn handle_post_manual_memo(
         pctx,
         "ledger.post_manual_memo",
         StatusCode::CREATED,
-        |body| {
-            json!({
-                "entryId": aifina_core::JournalEntryId::generate().to_string(),
-                "bookCode": body.get("bookCode").cloned().unwrap_or_else(|| json!("RSBU")),
-                "accepted": true,
-            })
-        },
+        |_| Value::Null,
     )
     .await
 }
@@ -1490,28 +1484,28 @@ async fn handle_red_storno(
     AxumPath(entry_id): AxumPath<String>,
     Extension(mut pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
-    // Bind authoritative URL `{entryId}` into the command payload so Barrier 9 TX2 licensing
-    // resolves the target entry's `posting_period` from `public.fin_journal_entry`.
-    match &mut pctx.parsed_body {
-        Value::Object(map) => {
-            map.insert("entryId".to_owned(), Value::String(entry_id.clone()));
-        }
-        _ => {
-            pctx.parsed_body = json!({ "entryId": entry_id });
-        }
+    if aifina_core::JournalEntryId::parse(&entry_id).is_err()
+        || !pctx.parsed_body.is_object()
+        || pctx
+            .parsed_body
+            .get("entryId")
+            .is_some_and(|id| id.as_str() != Some(entry_id.as_str()))
+    {
+        return jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                "Invalid or conflicting journal entry ID",
+            )
+            .with_status(422),
+        );
     }
+    pctx.parsed_body["entryId"] = Value::String(entry_id);
     dispatch_idempotent_command(
         state,
         pctx,
         "ledger.red_storno",
         StatusCode::CREATED,
-        move |_body| {
-            json!({
-                "reversedEntryId": entry_id,
-                "stornoEntryId": aifina_core::JournalEntryId::generate().to_string(),
-                "isRedStorno": true,
-            })
-        },
+        |_| Value::Null,
     )
     .await
 }
@@ -2140,9 +2134,43 @@ where
             return resp;
         }
 
+        let is_journal = aifina_ledger::adapters::journal::ability(logical_cmd).is_some();
+        let mut frozen_jcs = frozen_jcs;
         let post_commit_lsn = if let Some((_receipt_id, lsn)) = bridge.take_committed() {
+            if is_journal {
+                let Ok(receipt) = bus_res else {
+                    return jcs_problem_response(
+                        &ProblemDetails::from_code(
+                            "aifina.ledger.invalid_receipt",
+                            "invalid journal receipt",
+                        )
+                        .with_status(500),
+                    );
+                };
+                frozen_jcs = match canonicalize_jcs_string(&receipt.data) {
+                    Ok(body) => body,
+                    Err(_) => {
+                        return jcs_problem_response(
+                            &ProblemDetails::from_code(
+                                "aifina.ledger.invalid_receipt",
+                                "invalid journal receipt",
+                            )
+                            .with_status(500),
+                        );
+                    }
+                };
+            }
             lsn
         } else {
+            if is_journal {
+                return jcs_problem_response(
+                    &ProblemDetails::from_code(
+                        "aifina.ledger.storage_error",
+                        "Journal receipt transaction unavailable",
+                    )
+                    .with_status(503),
+                );
+            }
             let payload_jcs = match canonicalize_jcs_string(&pctx.parsed_body) {
                 Ok(s) => s,
                 Err(e) => {
@@ -2213,6 +2241,15 @@ where
             .unwrap_or_else(|_| Response::new(Body::empty()));
     }
 
+    if aifina_ledger::adapters::journal::ability(logical_cmd).is_some() {
+        return jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.ledger.storage_error",
+                "Journal receipt transaction unavailable",
+            )
+            .with_status(503),
+        );
+    }
     // In-memory test/standalone path: Acquire exclusive TX2 CAS lock STRICTLY BEFORE dispatching
     // any business command so a stale worker whose lease expired and was stolen can NEVER apply
     // a duplicate financial write!

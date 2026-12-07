@@ -12,6 +12,14 @@ use aifina_ledger::{
 };
 use rusqlite::OptionalExtension;
 impl DocumentRepository for Repository<'_> {
+    async fn commit_journal(
+        &mut self,
+        group: aifina_ledger::domain::journal::PostingGroup,
+        key: &str,
+    ) -> Result<(), ProblemDetails> {
+        crate::adapters::journal::commit_document(self.conn, self.ctx, group, key, self.now).await
+    }
+
     async fn reversal_draft(
         &mut self,
         c: &aifina_ledger::domain::documents::Correction,

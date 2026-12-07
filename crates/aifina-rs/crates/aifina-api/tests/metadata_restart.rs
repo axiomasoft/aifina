@@ -16,6 +16,8 @@ use std::sync::{Arc, OnceLock};
 mod database;
 #[path = "metadata_restart/http.rs"]
 mod http;
+#[path = "metadata_restart/http_host.rs"]
+mod http_host;
 #[path = "metadata_restart/stripes.rs"]
 mod stripes;
 const DB: &str = "metadata_restart";

@@ -1129,6 +1129,7 @@ CREATE TABLE IF NOT EXISTS fin_account_version (
     pbu18_category TEXT NOT NULL COLLATE BINARY DEFAULT 'excluded',
     subkonto_schema TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(subkonto_schema) = 1),
     reporting_role TEXT NOT NULL COLLATE BINARY DEFAULT 'none' CHECK (reporting_role IN ('none', 'receivable_asset', 'receivable_vat_contra', 'payable_liability', 'payable_vat_contra')),
+    is_pre_tax_profit INTEGER NOT NULL DEFAULT 0 CHECK (is_pre_tax_profit IN (0, 1)),
     PRIMARY KEY (org_id, id),
     CHECK ((account_kind = 'off_balance_bridge' AND code = '000.OB' AND account_class = 'off_balance' AND is_postable = 1) OR (account_kind <> 'off_balance_bridge' AND code <> '000.OB')),
     CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
@@ -1136,7 +1137,7 @@ CREATE TABLE IF NOT EXISTS fin_account_version (
     FOREIGN KEY (org_id, superseded_by_id) REFERENCES fin_account_version (org_id, id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_account_version_no_overlap BEFORE INSERT ON fin_account_version FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM fin_account_version e WHERE e.org_id = NEW.org_id AND e.account_id = NEW.account_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_account_version_supersede_only BEFORE UPDATE ON fin_account_version FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.created_at IS NOT OLD.created_at OR NEW.account_id IS NOT OLD.account_id OR NEW.code IS NOT OLD.code OR NEW.account_class IS NOT OLD.account_class OR NEW.account_kind IS NOT OLD.account_kind OR NEW.is_postable IS NOT OLD.is_postable OR NEW.name_i18n IS NOT OLD.name_i18n OR NEW.parent_path IS NOT OLD.parent_path OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.disallow_negative_balance IS NOT OLD.disallow_negative_balance OR NEW.is_tax_tracked_nu IS NOT OLD.is_tax_tracked_nu OR NEW.fx_reval_mode IS NOT OLD.fx_reval_mode OR NEW.pbu18_category IS NOT OLD.pbu18_category OR NEW.subkonto_schema IS NOT OLD.subkonto_schema OR NEW.reporting_role IS NOT OLD.reporting_role BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_account_version_supersede_only BEFORE UPDATE ON fin_account_version FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.created_at IS NOT OLD.created_at OR NEW.account_id IS NOT OLD.account_id OR NEW.code IS NOT OLD.code OR NEW.account_class IS NOT OLD.account_class OR NEW.account_kind IS NOT OLD.account_kind OR NEW.is_postable IS NOT OLD.is_postable OR NEW.name_i18n IS NOT OLD.name_i18n OR NEW.parent_path IS NOT OLD.parent_path OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.disallow_negative_balance IS NOT OLD.disallow_negative_balance OR NEW.is_tax_tracked_nu IS NOT OLD.is_tax_tracked_nu OR NEW.fx_reval_mode IS NOT OLD.fx_reval_mode OR NEW.pbu18_category IS NOT OLD.pbu18_category OR NEW.subkonto_schema IS NOT OLD.subkonto_schema OR NEW.reporting_role IS NOT OLD.reporting_role OR NEW.is_pre_tax_profit IS NOT OLD.is_pre_tax_profit BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_account_version_del BEFORE DELETE ON fin_account_version BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
 -- Table: fin_entry_seal
@@ -1168,11 +1169,30 @@ CREATE TABLE IF NOT EXISTS fin_journal_entry (
     is_red_storno INTEGER NOT NULL CHECK (is_red_storno IN (0, 1)),
     posted_by TEXT NOT NULL COLLATE BINARY,
     functional_currency TEXT NOT NULL COLLATE BINARY,
+    posting_group_id TEXT COLLATE BINARY CHECK ((posting_group_id IS NULL OR (length(posting_group_id) BETWEEN 30 AND 31))),
+    recon_bridge_code TEXT COLLATE BINARY CHECK (recon_bridge_code IN ('IDENTICAL','VAT_EXTRACTION_BRIDGE','TIMING_ACCRUAL_DIFF','VALUATION_POLICY_DIFF','SCOPE_MGMT_ONLY','TAX_NON_DEDUCTIBLE_PERM','CURRENT_PROFIT_TAX','TAX_TEMPORARY_DIFF','PRIOR_PERIOD_RESTATEMENT_84','INTERCOMPANY_ELIMINATION')),
+    economic_date TEXT COLLATE BINARY CHECK ((economic_date IS NULL OR (length(economic_date) = 10 AND date(economic_date, '+0 days') IS economic_date))),
+    doc_signed_on TEXT COLLATE BINARY CHECK ((doc_signed_on IS NULL OR (length(doc_signed_on) = 10 AND date(doc_signed_on, '+0 days') IS doc_signed_on))),
+    tax_period_nu TEXT COLLATE BINARY,
+    vat_period TEXT COLLATE BINARY,
+    vat_sheet_kind TEXT COLLATE BINARY CHECK (vat_sheet_kind IN ('main','additional_sheet')),
+    sequence INTEGER,
+    group_count INTEGER,
+    request_hash TEXT COLLATE BINARY,
+    classification_version INTEGER NOT NULL DEFAULT 1,
+    exact_emissions TEXT COLLATE BINARY,
+    close_run_id TEXT COLLATE BINARY CHECK ((close_run_id IS NULL OR (length(close_run_id) BETWEEN 30 AND 31))),
+    idempotency_key TEXT COLLATE BINARY,
+    storno_mode TEXT COLLATE BINARY CHECK (storno_mode IN ('red_negative','counter_entry')),
+    storno_scope TEXT COLLATE BINARY CHECK (storno_scope IN ('full','partial')),
+    is_sensitive_entry INTEGER NOT NULL DEFAULT 0 CHECK (is_sensitive_entry IN (0, 1)),
+    direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
     PRIMARY KEY (org_id, id),
     CHECK (seal_entry_id = id),
     FOREIGN KEY (org_id, seal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE INDEX IF NOT EXISTS fin_journal_entry_org_period_idx ON fin_journal_entry (org_id, book_code, posting_period, id);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_anchor_uq ON fin_journal_entry (org_id, id, posting_group_id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_entry_upd BEFORE UPDATE ON fin_journal_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_entry_del BEFORE DELETE ON fin_journal_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -1240,6 +1260,12 @@ CREATE TABLE IF NOT EXISTS fin_journal_line (
     contract_id TEXT COLLATE BINARY CHECK ((contract_id IS NULL OR (length(contract_id) BETWEEN 30 AND 31))),
     dimension_set_id TEXT COLLATE BINARY CHECK ((dimension_set_id IS NULL OR (length(dimension_set_id) BETWEEN 30 AND 31))),
     open_item_id TEXT COLLATE BINARY CHECK ((open_item_id IS NULL OR (length(open_item_id) BETWEEN 30 AND 31))),
+    analytic_slice_blake3 TEXT COLLATE BINARY,
+    nu_amount_minor INTEGER NOT NULL DEFAULT 0 CHECK (nu_amount_minor BETWEEN -999999999999999 AND 999999999999999 AND (amount_minor<>0 OR base_amount_minor<>0 OR nu_amount_minor<>0 OR qty_micro<>0) AND ((is_red_storno AND amount_minor<=0 AND base_amount_minor<=0 AND nu_amount_minor<=0 AND qty_micro<=0) OR (NOT is_red_storno AND amount_minor>=0 AND base_amount_minor>=0 AND nu_amount_minor>=0 AND qty_micro>=0))),
+    recon_bridge_code TEXT COLLATE BINARY CHECK (recon_bridge_code IN ('IDENTICAL','VAT_EXTRACTION_BRIDGE','TIMING_ACCRUAL_DIFF','VALUATION_POLICY_DIFF','SCOPE_MGMT_ONLY','TAX_NON_DEDUCTIBLE_PERM','CURRENT_PROFIT_TAX','TAX_TEMPORARY_DIFF','PRIOR_PERIOD_RESTATEMENT_84','INTERCOMPANY_ELIMINATION')),
+    pbu18_origin TEXT COLLATE BINARY CHECK (pbu18_origin IN ('pnl_99','oci_83','equity_84')),
+    tax_diff_code TEXT COLLATE BINARY CHECK (tax_diff_code IN ('PERM_ART270_NONDED','PERM_ART264_CAP_EXCESS','PERM_ART54_PRIOR_YEAR_RATE','PERM_ART251_EXEMPT','PERM_ART251_INCOME_EXEMPT_NEG','STRUCT_VAT_EXTRACTION','TEMP_CARRYING_DIFF','TEMP_LOSS_283','RATE_CHANGE_REMEASURE')),
+    tax_calculation_id TEXT COLLATE BINARY CHECK ((tax_calculation_id IS NULL OR (length(tax_calculation_id) BETWEEN 30 AND 31))),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id) ON DELETE RESTRICT,
@@ -1248,6 +1274,7 @@ CREATE TABLE IF NOT EXISTS fin_journal_line (
     FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS fin_journal_line_org_entry_idx ON fin_journal_line (org_id, entry_id, line_no);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_line_number_uq ON fin_journal_line (org_id, entry_id, line_no);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_line_upd BEFORE UPDATE ON fin_journal_line BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_line_del BEFORE DELETE ON fin_journal_line BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_line_no_post_after_seal BEFORE INSERT ON fin_journal_line FOR EACH ROW WHEN EXISTS (SELECT 1 FROM fin_entry_seal s WHERE s.org_id = NEW.org_id AND s.entry_id = NEW.entry_id) BEGIN SELECT RAISE(ABORT, 'ERR_ENTRY_ALREADY_SEALED'); END;
@@ -1261,6 +1288,11 @@ CREATE TABLE IF NOT EXISTS fin_posting_group (
     sequence INTEGER NOT NULL,
     effective_date TEXT NOT NULL COLLATE BINARY CHECK (length(effective_date) = 10 AND date(effective_date, '+0 days') IS effective_date),
     payload TEXT NOT NULL CHECK (json_valid(payload) = 1),
+    legacy_payload TEXT COLLATE BINARY,
+    source_document_id TEXT COLLATE BINARY CHECK ((source_document_id IS NULL OR (length(source_document_id) BETWEEN 30 AND 31))),
+    recon_bridge_code TEXT COLLATE BINARY CHECK (recon_bridge_code IN ('IDENTICAL','VAT_EXTRACTION_BRIDGE','TIMING_ACCRUAL_DIFF','VALUATION_POLICY_DIFF','SCOPE_MGMT_ONLY','TAX_NON_DEDUCTIBLE_PERM','CURRENT_PROFIT_TAX','TAX_TEMPORARY_DIFF','PRIOR_PERIOD_RESTATEMENT_84','INTERCOMPANY_ELIMINATION')),
+    is_sensitive_entry INTEGER NOT NULL DEFAULT 0 CHECK (is_sensitive_entry IN (0, 1)),
+    direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
     PRIMARY KEY (org_id, id)
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_posting_group_upd BEFORE UPDATE ON fin_posting_group BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
@@ -1860,6 +1892,136 @@ CREATE UNIQUE INDEX IF NOT EXISTS calc_displacement_uq ON calc_accrual_entry (or
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_calc_accrual_entry_upd BEFORE UPDATE ON calc_accrual_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_calc_accrual_entry_del BEFORE DELETE ON calc_accrual_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: fin_journal_corr_pair
+CREATE TABLE IF NOT EXISTS fin_journal_corr_pair (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(entry_id) BETWEEN 30 AND 31),
+    book_code TEXT NOT NULL COLLATE BINARY,
+    debit_line_no INTEGER NOT NULL,
+    credit_line_no INTEGER NOT NULL,
+    debit_account_ver_id TEXT NOT NULL COLLATE BINARY CHECK (length(debit_account_ver_id) BETWEEN 30 AND 31),
+    credit_account_ver_id TEXT NOT NULL COLLATE BINARY CHECK (length(credit_account_ver_id) BETWEEN 30 AND 31),
+    base_amount_minor INTEGER NOT NULL,
+    nu_amount_minor INTEGER NOT NULL,
+    is_sensitive_entry INTEGER NOT NULL CHECK (is_sensitive_entry IN (0, 1)),
+    direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,entry_id,debit_line_no) REFERENCES fin_journal_line(org_id,entry_id,line_no),
+    FOREIGN KEY (org_id,entry_id,credit_line_no) REFERENCES fin_journal_line(org_id,entry_id,line_no)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_corr_pair_upd BEFORE UPDATE ON fin_journal_corr_pair BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_corr_pair_del BEFORE DELETE ON fin_journal_corr_pair BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: fin_tax_period_lock
+CREATE TABLE IF NOT EXISTS fin_tax_period_lock (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tax_regime TEXT NOT NULL COLLATE BINARY CHECK (tax_regime IN ('VAT','PROFIT_TAX')),
+    period_id TEXT NOT NULL COLLATE BINARY,
+    lock_status TEXT NOT NULL COLLATE BINARY CHECK (lock_status IN ('OPEN','FILED_LOCKED')),
+    lock_epoch INTEGER NOT NULL CHECK (lock_epoch >= 1),
+    filing_unit_id TEXT COLLATE BINARY CHECK ((filing_unit_id IS NULL OR (length(filing_unit_id) BETWEEN 30 AND 31))),
+    pack_sha256 TEXT COLLATE BINARY,
+    rule_snapshot_hash TEXT COLLATE BINARY,
+    PRIMARY KEY (org_id, tax_regime, period_id)
+) STRICT;
+
+-- Table: fin_journal_sequence
+CREATE TABLE IF NOT EXISTS fin_journal_sequence (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    committed_seq INTEGER NOT NULL,
+    PRIMARY KEY (org_id)
+) STRICT;
+
+-- Table: fin_soft_post_admission
+CREATE TABLE IF NOT EXISTS fin_soft_post_admission (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(entry_id) BETWEEN 30 AND 31),
+    book_code TEXT NOT NULL COLLATE BINARY,
+    period_id TEXT NOT NULL COLLATE BINARY,
+    actor_id TEXT NOT NULL COLLATE BINARY,
+    lock_epoch INTEGER NOT NULL CHECK (lock_epoch>=1),
+    close_run_id TEXT COLLATE BINARY CHECK ((close_run_id IS NULL OR (length(close_run_id) BETWEEN 30 AND 31))),
+    override_reason TEXT COLLATE BINARY,
+    PRIMARY KEY (org_id, entry_id),
+    FOREIGN KEY (org_id,book_code,period_id) REFERENCES fin_period_lock(org_id,book_code,period_id),
+    CHECK ((close_run_id IS NULL AND length(trim(override_reason))>0 AND override_reason IS NOT NULL) OR (close_run_id IS NOT NULL AND override_reason IS NULL))
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_soft_post_admission_upd BEFORE UPDATE ON fin_soft_post_admission BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_soft_post_admission_del BEFORE DELETE ON fin_soft_post_admission BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: fin_group_anchor
+CREATE TABLE IF NOT EXISTS fin_group_anchor (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(entry_id) BETWEEN 30 AND 31),
+    posting_group_id TEXT NOT NULL COLLATE BINARY CHECK (length(posting_group_id) BETWEEN 30 AND 31),
+    PRIMARY KEY (org_id, posting_group_id),
+    FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id),
+    FOREIGN KEY (org_id,entry_id,posting_group_id) REFERENCES fin_journal_entry(org_id,id,posting_group_id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_group_anchor_upd BEFORE UPDATE ON fin_group_anchor BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_group_anchor_del BEFORE DELETE ON fin_group_anchor BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: rpt_rollup_account_day
+CREATE TABLE IF NOT EXISTS rpt_rollup_account_day (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(entry_id) BETWEEN 30 AND 31),
+    book_code TEXT NOT NULL COLLATE BINARY,
+    period_id TEXT NOT NULL COLLATE BINARY,
+    account_version_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_version_id) BETWEEN 30 AND 31),
+    slice_key TEXT NOT NULL COLLATE BINARY,
+    currency TEXT NOT NULL COLLATE BINARY,
+    turnover_dr INTEGER NOT NULL,
+    turnover_cr INTEGER NOT NULL,
+    committed_seq INTEGER NOT NULL,
+    snapshot_xmin TEXT NOT NULL,
+    is_sensitive_entry INTEGER NOT NULL CHECK (is_sensitive_entry IN (0, 1)),
+    direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, entry_id, account_version_id, slice_key)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_account_day_upd BEFORE UPDATE ON rpt_rollup_account_day BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_account_day_del BEFORE DELETE ON rpt_rollup_account_day BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: rpt_rollup_analytic_month
+CREATE TABLE IF NOT EXISTS rpt_rollup_analytic_month (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(entry_id) BETWEEN 30 AND 31),
+    book_code TEXT NOT NULL COLLATE BINARY,
+    period_id TEXT NOT NULL COLLATE BINARY,
+    account_version_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_version_id) BETWEEN 30 AND 31),
+    analytic_slice_blake3 TEXT NOT NULL COLLATE BINARY,
+    currency TEXT NOT NULL COLLATE BINARY,
+    turnover_dr INTEGER NOT NULL,
+    turnover_cr INTEGER NOT NULL,
+    committed_seq INTEGER NOT NULL,
+    snapshot_xmin TEXT NOT NULL,
+    is_sensitive_entry INTEGER NOT NULL CHECK (is_sensitive_entry IN (0, 1)),
+    direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, entry_id, account_version_id, analytic_slice_blake3)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_analytic_month_upd BEFORE UPDATE ON rpt_rollup_analytic_month BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_analytic_month_del BEFORE DELETE ON rpt_rollup_analytic_month BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: rpt_rollup_corr_month
+CREATE TABLE IF NOT EXISTS rpt_rollup_corr_month (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(entry_id) BETWEEN 30 AND 31),
+    book_code TEXT NOT NULL COLLATE BINARY,
+    period_id TEXT NOT NULL COLLATE BINARY,
+    account_version_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_version_id) BETWEEN 30 AND 31),
+    credit_account_ver_id TEXT NOT NULL COLLATE BINARY,
+    currency TEXT NOT NULL COLLATE BINARY,
+    turnover_dr INTEGER NOT NULL,
+    turnover_cr INTEGER NOT NULL,
+    committed_seq INTEGER NOT NULL,
+    snapshot_xmin TEXT NOT NULL,
+    is_sensitive_entry INTEGER NOT NULL CHECK (is_sensitive_entry IN (0, 1)),
+    direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, entry_id, account_version_id, credit_account_ver_id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_corr_month_upd BEFORE UPDATE ON rpt_rollup_corr_month BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_corr_month_del BEFORE DELETE ON rpt_rollup_corr_month BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party
@@ -1906,3 +2068,175 @@ NOT EXISTS(SELECT 1 FROM doc_header WHERE org_id=OLD.org_id AND id=OLD.document_
 BEGIN SELECT RAISE(ABORT,'ERR_IMMUTABLE_POSTED_DOC'); END;
 CREATE VIEW IF NOT EXISTS doc_document AS
 SELECT id,org_id,created_at,doc_type,number AS doc_number,doc_date,economic_date,party_id,contract_id,direction_id,status,currency,total_minor,total_tax_minor,tax_calculation_id,origin,ext,posted_at,posted_by FROM doc_header;
+CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_book_seq_uq ON fin_journal_entry(org_id,book_code,sequence);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_book_request_uq ON fin_journal_entry(org_id,book_code,idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_full_storno_once_uq ON fin_journal_entry(org_id,book_code,reversal_of_id) WHERE entry_kind='storno' AND storno_scope='full';
+CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_group_book_uq ON fin_journal_entry(org_id,posting_group_id,book_code);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_line_reversal_uq ON fin_journal_line(org_id,entry_id,storno_of_line_id) WHERE storno_of_line_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS fin_journal_pair_uq ON fin_journal_corr_pair(org_id,entry_id,debit_line_no,credit_line_no);
+CREATE TRIGGER IF NOT EXISTS journal_period_epoch BEFORE UPDATE ON fin_period_lock FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_PERIOD_EPOCH') WHERE NEW.lock_epoch <= OLD.lock_epoch OR OLD.lock_status='BFO_APPROVED_SEALED';
+END;
+CREATE TRIGGER IF NOT EXISTS journal_tax_lock BEFORE UPDATE ON fin_tax_period_lock FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_TAX_LOCK_IMMUTABLE') WHERE NEW.lock_epoch<=OLD.lock_epoch OR OLD.lock_status='FILED_LOCKED';
+END;
+CREATE TRIGGER IF NOT EXISTS journal_tax_evidence BEFORE INSERT ON fin_tax_period_lock FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_TAX_EVIDENCE') WHERE NEW.lock_status='FILED_LOCKED' AND (NEW.filing_unit_id IS NULL OR NEW.pack_sha256 IS NULL OR NEW.rule_snapshot_hash IS NULL);
+END;
+CREATE TRIGGER IF NOT EXISTS journal_tax_evidence_update BEFORE UPDATE ON fin_tax_period_lock FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_TAX_EVIDENCE') WHERE NEW.lock_status='FILED_LOCKED' AND (NEW.filing_unit_id IS NULL OR NEW.pack_sha256 IS NULL OR NEW.rule_snapshot_hash IS NULL);
+END;
+CREATE TRIGGER IF NOT EXISTS journal_entry_guard BEFORE INSERT ON fin_journal_entry FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_JOURNAL_HEADER') WHERE NEW.id NOT LIKE 'jrn\_%' ESCAPE '\' OR NEW.posting_group_id IS NULL OR NEW.recon_bridge_code IS NULL
+ OR NEW.sequence IS NULL OR NEW.sequence<1 OR NEW.economic_date IS NULL OR NEW.doc_signed_on IS NULL OR NEW.request_hash IS NULL OR NEW.group_count IS NULL OR NEW.exact_emissions IS NULL
+ OR (NEW.recon_bridge_code='VAT_EXTRACTION_BRIDGE' AND NEW.vat_period IS NULL)
+ OR ((NEW.vat_period IS NULL)<>(NEW.vat_sheet_kind IS NULL))
+ OR NEW.book_code NOT IN ('RSBU','MGMT','MGMT_ELIM') OR NEW.posting_period<>substr(NEW.occurred_on,1,7)
+ OR NOT EXISTS(SELECT 1 FROM fin_posting_group g WHERE g.org_id=NEW.org_id AND g.id=NEW.posting_group_id AND g.recon_bridge_code=NEW.recon_bridge_code AND g.is_sensitive_entry=NEW.is_sensitive_entry AND g.direction_id IS NEW.direction_id)
+ OR EXISTS(SELECT 1 FROM fin_journal_entry e JOIN fin_entry_seal s ON s.org_id=e.org_id AND s.entry_id=e.id WHERE e.org_id=NEW.org_id AND e.posting_group_id=NEW.posting_group_id);
+SELECT RAISE(ABORT,'ERR_REVERSAL_MODE') WHERE NEW.entry_kind NOT IN ('regular','storno','settlement_clearing','settlement_reclass','fx_revaluation','cost_adjustment','month_close','year_reformation','opening_balance','vgo_elimination')
+ OR (NEW.entry_kind='storno')<>(NEW.reversal_of_id IS NOT NULL)
+ OR (NEW.entry_kind='storno')<>(NEW.storno_scope IS NOT NULL)
+ OR (NEW.entry_kind='storno')<>(NEW.storno_mode IS NOT NULL)
+ OR NEW.is_red_storno<>coalesce(NEW.storno_mode='red_negative',FALSE);
+INSERT INTO fin_period_lock(org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at)
+VALUES(NEW.org_id,NEW.book_code,NEW.posting_period,'OPEN',1,NEW.posted_by,NEW.created_at) ON CONFLICT DO NOTHING;
+
+SELECT RAISE(ABORT,'ERR_PERIOD_CLOSED') WHERE EXISTS(SELECT 1 FROM fin_period_lock WHERE org_id=NEW.org_id AND book_code=NEW.book_code AND period_id=NEW.posting_period AND (lock_status IN ('HARD_CLOSED','BFO_APPROVED_SEALED') OR (lock_status='SOFT_CLOSED' AND NOT EXISTS(SELECT 1 FROM fin_soft_post_admission a WHERE a.org_id=NEW.org_id AND a.entry_id=NEW.id AND a.actor_id=NEW.posted_by AND a.period_id=NEW.posting_period AND a.book_code=NEW.book_code AND a.lock_epoch=fin_period_lock.lock_epoch AND a.close_run_id IS NEW.close_run_id))));
+INSERT INTO fin_tax_period_lock(org_id,tax_regime,period_id,lock_status,lock_epoch) SELECT NEW.org_id,'PROFIT_TAX',NEW.tax_period_nu,'OPEN',1 WHERE NEW.tax_period_nu IS NOT NULL ON CONFLICT DO NOTHING;
+INSERT INTO fin_tax_period_lock(org_id,tax_regime,period_id,lock_status,lock_epoch) SELECT NEW.org_id,'VAT',NEW.vat_period,'OPEN',1 WHERE NEW.vat_period IS NOT NULL ON CONFLICT DO NOTHING;
+
+SELECT RAISE(ABORT,'ERR_TAX_PERIOD_CLOSED') WHERE NEW.vat_sheet_kind='main' AND EXISTS(SELECT 1 FROM fin_tax_period_lock WHERE org_id=NEW.org_id AND tax_regime='VAT' AND period_id=NEW.vat_period AND lock_status='FILED_LOCKED');
+END;
+
+CREATE TRIGGER IF NOT EXISTS journal_anchor AFTER INSERT ON fin_posting_group BEGIN
+    INSERT INTO fin_group_anchor(org_id,entry_id,posting_group_id) VALUES(NEW.org_id,NEW.entry_id,NEW.id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS journal_tax_lock_delete BEFORE DELETE ON fin_tax_period_lock BEGIN SELECT RAISE(ABORT,'ERR_TAX_LOCK_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS journal_period_lock_delete BEFORE DELETE ON fin_period_lock BEGIN SELECT RAISE(ABORT,'ERR_PERIOD_EPOCH'); END;
+CREATE TRIGGER IF NOT EXISTS journal_line_guard BEFORE INSERT ON fin_journal_line FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_JOURNAL_LINE_HEADER') WHERE NOT EXISTS(SELECT 1 FROM fin_journal_entry e WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.book_code=NEW.book_code AND e.is_red_storno=NEW.is_red_storno AND e.is_sensitive_entry=NEW.is_sensitive_entry AND e.recon_bridge_code=NEW.recon_bridge_code AND (e.reversal_of_id IS NULL)=(NEW.storno_of_line_id IS NULL));
+SELECT RAISE(ABORT,'ERR_ENTRY_ALREADY_SEALED') WHERE EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id);
+SELECT RAISE(ABORT,'ERR_JOURNAL_SIGN') WHERE (NEW.amount_minor=0 AND NEW.base_amount_minor=0 AND NEW.nu_amount_minor=0 AND NEW.qty_micro=0) OR ((NEW.is_red_storno AND NEW.amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.amount_minor<0) OR (NEW.is_red_storno AND NEW.base_amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.base_amount_minor<0) OR (NEW.is_red_storno AND NEW.nu_amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.nu_amount_minor<0) OR (NEW.is_red_storno AND NEW.qty_micro>0) OR (NOT NEW.is_red_storno AND NEW.qty_micro<0));
+SELECT RAISE(ABORT,'ERR_ACCOUNT_VERSION_MISSING') WHERE NOT EXISTS(SELECT 1 FROM fin_account_version v JOIN fin_account a ON a.org_id=v.org_id AND a.id=v.account_id JOIN fin_journal_entry e ON e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.book_code=NEW.book_code
+ WHERE v.org_id=NEW.org_id AND v.id=NEW.account_version_id AND v.is_postable AND a.book_scope IN ('SHARED',NEW.book_code)
+ AND (NEW.storno_of_line_id IS NOT NULL OR (v.valid_from<=e.occurred_on AND (v.valid_to IS NULL OR v.valid_to>e.occurred_on) AND v.recorded_at<=e.posted_at AND (v.superseded_at IS NULL OR v.superseded_at>e.posted_at))));
+SELECT RAISE(ABORT,'ERR_NU_NOT_TRACKED_ON_ACCOUNT') WHERE NEW.nu_amount_minor<>0 AND (NEW.book_code<>'RSBU' OR NOT EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.tax_period_nu IS NOT NULL) OR NOT EXISTS(SELECT 1 FROM fin_account_version WHERE org_id=NEW.org_id AND id=NEW.account_version_id AND is_tax_tracked_nu));
+SELECT RAISE(ABORT,'ERR_SENSITIVE_ASYMMETRY') WHERE NOT NEW.is_sensitive_entry AND EXISTS(SELECT 1 FROM ref_article WHERE org_id=NEW.org_id AND id=NEW.article_id AND is_sensitive);
+END;
+CREATE TRIGGER IF NOT EXISTS journal_pair_guard BEFORE INSERT ON fin_journal_corr_pair FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_ENTRY_ALREADY_SEALED') WHERE EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id);
+SELECT RAISE(ABORT,'ERR_CORR_PAIR_ENDPOINT') WHERE NOT EXISTS(SELECT 1 FROM fin_journal_line d JOIN fin_journal_line c ON c.org_id=d.org_id AND c.entry_id=d.entry_id
+ JOIN fin_account_version dv ON dv.org_id=d.org_id AND dv.id=d.account_version_id JOIN fin_account_version cv ON cv.org_id=c.org_id AND cv.id=c.account_version_id
+ WHERE d.org_id=NEW.org_id AND d.entry_id=NEW.entry_id AND d.book_code=NEW.book_code AND c.book_code=NEW.book_code
+ AND d.line_no=NEW.debit_line_no AND c.line_no=NEW.credit_line_no AND d.side='debit' AND c.side='credit' AND d.account_version_id=NEW.debit_account_ver_id AND c.account_version_id=NEW.credit_account_ver_id
+ AND d.is_sensitive_entry=NEW.is_sensitive_entry AND c.is_sensitive_entry=NEW.is_sensitive_entry AND dv.account_class=cv.account_class
+ AND ((d.is_red_storno AND NEW.base_amount_minor<=0 AND NEW.nu_amount_minor<=0) OR (NOT d.is_red_storno AND NEW.base_amount_minor>=0 AND NEW.nu_amount_minor>=0)));
+END;
+CREATE VIEW IF NOT EXISTS fin_posting_line AS SELECT * FROM fin_journal_line;
+CREATE TRIGGER IF NOT EXISTS journal_posting_line_insert INSTEAD OF INSERT ON fin_posting_line BEGIN
+    INSERT INTO fin_journal_line(id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, article_id, direction_id, party_id, storno_of_line_id, is_red_storno, is_sensitive_entry, contract_id, dimension_set_id, open_item_id, analytic_slice_blake3, nu_amount_minor, recon_bridge_code, pbu18_origin, tax_diff_code, tax_calculation_id)
+    VALUES (NEW.id, NEW.org_id, NEW.created_at, NEW.entry_id, NEW.book_code, NEW.line_no, NEW.side, NEW.account_version_id, NEW.amount_minor, NEW.currency, NEW.base_amount_minor, NEW.qty_micro, NEW.article_id, NEW.direction_id, NEW.party_id, NEW.storno_of_line_id, NEW.is_red_storno, NEW.is_sensitive_entry, NEW.contract_id, NEW.dimension_set_id, NEW.open_item_id, NEW.analytic_slice_blake3, NEW.nu_amount_minor, NEW.recon_bridge_code, NEW.pbu18_origin, NEW.tax_diff_code, NEW.tax_calculation_id);
+END;
+CREATE TRIGGER IF NOT EXISTS journal_seal_group BEFORE INSERT ON fin_entry_seal FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_CORR_PAIR_SUM_MISMATCH') WHERE EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=NEW.org_id AND l.entry_id=NEW.entry_id AND l.base_amount_minor<>coalesce((SELECT sum(p.base_amount_minor) FROM fin_journal_corr_pair p WHERE p.org_id=l.org_id AND p.entry_id=l.entry_id AND ((l.side='debit' AND p.debit_line_no=l.line_no) OR (l.side='credit' AND p.credit_line_no=l.line_no))),0));
+SELECT RAISE(ABORT,'ERR_FULL_STORNO_INCOMPLETE') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h JOIN fin_journal_line o ON o.org_id=h.org_id AND o.entry_id=h.reversal_of_id WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.storno_scope='full' AND NOT EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id AND l.storno_of_line_id=o.id AND abs(l.amount_minor)=o.amount_minor AND abs(l.base_amount_minor)=o.base_amount_minor AND abs(l.nu_amount_minor)=o.nu_amount_minor AND abs(l.qty_micro)=o.qty_micro));
+SELECT RAISE(ABORT,'ERR_RECON_BRIDGE_VIOLATION') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND (
+ h.exact_emissions<>CASE h.recon_bridge_code WHEN 'SCOPE_MGMT_ONLY' THEN '["MGMT"]' WHEN 'INTERCOMPANY_ELIMINATION' THEN '["MGMT_ELIM"]' ELSE '["RSBU","MGMT"]' END OR
+ h.group_count<>CASE WHEN h.recon_bridge_code IN ('SCOPE_MGMT_ONLY','INTERCOMPANY_ELIMINATION') THEN 1 ELSE 2 END OR h.group_count<>(SELECT count(*) FROM fin_journal_entry e WHERE e.org_id=h.org_id AND e.posting_group_id=h.posting_group_id)
+ OR EXISTS(SELECT 1 FROM fin_journal_entry e WHERE e.org_id=h.org_id AND e.posting_group_id=h.posting_group_id AND (e.functional_currency<>h.functional_currency OR
+ CASE h.recon_bridge_code WHEN 'SCOPE_MGMT_ONLY' THEN e.book_code<>'MGMT' WHEN 'INTERCOMPANY_ELIMINATION' THEN e.book_code<>'MGMT_ELIM' ELSE e.book_code NOT IN ('RSBU','MGMT') END))
+ OR (h.recon_bridge_code IN ('IDENTICAL','VAT_EXTRACTION_BRIDGE','TAX_NON_DEDUCTIBLE_PERM') AND 0<>coalesce((SELECT sum(l.base_amount_minor * CASE WHEN l.side='credit' THEN 1 ELSE -1 END * CASE WHEN e.book_code='MGMT' THEN 1 ELSE -1 END)
+ FROM fin_journal_entry e JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id JOIN fin_account_version v ON v.org_id=l.org_id AND v.id=l.account_version_id
+ WHERE e.org_id=h.org_id AND e.posting_group_id=h.posting_group_id AND v.is_pre_tax_profit),0))));SELECT RAISE(ABORT,'ERR_JOURNAL_SNAPSHOT') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND NOT EXISTS(
+ SELECT 1 FROM fin_posting_group g CROSS JOIN json_each(g.payload -> 'posting' -> 'entries') AS e
+ WHERE g.org_id=h.org_id AND g.id=h.posting_group_id AND g.payload ->> 'id'=g.id AND g.id LIKE 'jrn\_%' ESCAPE '\'
+ AND g.payload -> 'identities' -> 0 ->> 'id'=g.entry_id AND (g.payload -> 'identities' -> CAST(e.key AS integer)) ->> 'id'=h.id
+ AND g.payload -> 'posting' ->> 'taxPeriodNu' IS h.tax_period_nu
+ AND g.payload -> 'posting' ->> 'vatPeriod' IS h.vat_period
+ AND g.payload -> 'posting' ->> 'vatSheetKind' IS h.vat_sheet_kind
+ AND e.value ->> 'bookCode'=h.book_code AND g.payload -> 'posting' ->> 'functionalCurrency'=h.functional_currency
+ AND g.payload -> 'posting' ->> 'reconBridgeCode'=h.recon_bridge_code AND g.payload -> 'posting' ->> 'documentId' IS h.document_id
+ AND g.payload -> 'posting' ->> 'occurredOn'=h.occurred_on AND g.payload -> 'posting' ->> 'docSignedOn'=h.doc_signed_on
+ AND g.payload -> 'posting' ->> 'economicDate'=h.economic_date
+ AND (g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'reversal' ->> 'entryId' IS h.reversal_of_id AND (g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'reversal' ->> 'mode' IS h.storno_mode
+ AND (g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'reversal' ->> 'scope' IS h.storno_scope
+ AND json_array_length(g.payload -> 'identities')=h.group_count AND json_array_length(g.payload -> 'posting' -> 'entries')=h.group_count
+ AND json_array_length(e.value -> 'lines')=(SELECT count(*) FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id)
+ AND json_array_length(e.value -> 'lines')=json_array_length((g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'lineIds')
+ AND json_array_length(e.value -> 'pairs')=json_array_length((g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'pairIds')
+ AND json_array_length(e.value -> 'pairs')=(SELECT count(*) FROM fin_journal_corr_pair p WHERE p.org_id=h.org_id AND p.entry_id=h.id)
+ AND NOT EXISTS(SELECT 1 FROM json_each(e.value -> 'lines') AS v WHERE NOT EXISTS(
+    SELECT 1 FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id AND l.line_no=CAST(v.key AS integer)+1
+    AND l.id=(g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'lineIds' ->> CAST(v.key AS integer) AND l.account_version_id=v.value -> 'leg' ->> 'accountVersionId'
+    AND l.analytic_slice_blake3=(g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'analyticSlices' ->> CAST(v.key AS integer)
+    AND l.side=v.value -> 'leg' ->> 'side' AND l.currency=v.value -> 'leg' -> 'amount' ->> 'currency'
+    AND h.functional_currency=v.value -> 'leg' -> 'baseAmount' ->> 'currency' AND h.functional_currency=v.value -> 'nuAmount' ->> 'currency'
+    AND CAST(l.amount_minor AS text)=v.value -> 'leg' -> 'amount' ->> 'minor'
+    AND CAST(l.base_amount_minor AS text)=v.value -> 'leg' -> 'baseAmount' ->> 'minor'
+    AND CAST(l.nu_amount_minor AS text)=v.value -> 'nuAmount' ->> 'minor'
+    AND CAST(l.qty_micro AS text)=v.value ->> 'qtyMicro'
+    AND l.party_id IS v.value -> 'leg' -> 'hotSlots' ->> 'partyId'
+    AND l.contract_id IS v.value -> 'leg' -> 'hotSlots' ->> 'contractId'
+    AND l.direction_id IS v.value -> 'leg' -> 'hotSlots' ->> 'directionId'
+    AND l.article_id IS v.value -> 'leg' -> 'hotSlots' ->> 'articleId'
+    AND l.open_item_id IS v.value -> 'leg' -> 'hotSlots' ->> 'openItemId'
+    AND l.dimension_set_id IS v.value ->> 'dimensionSetId'
+    AND l.pbu18_origin IS v.value ->> 'pbu18Origin'
+    AND l.tax_diff_code IS v.value ->> 'taxDiffCode'
+    AND l.tax_calculation_id IS v.value ->> 'taxCalculationId'))
+ AND NOT EXISTS(SELECT 1 FROM json_each(e.value -> 'pairs') AS v WHERE NOT EXISTS(
+    SELECT 1 FROM fin_journal_corr_pair p WHERE p.org_id=h.org_id AND p.entry_id=h.id
+    AND p.id=(g.payload -> 'identities' -> CAST(e.key AS integer)) -> 'pairIds' ->> CAST(v.key AS integer)
+    AND p.debit_line_no=CAST(v.value ->> 'debitLineNo' AS integer) AND p.credit_line_no=CAST(v.value ->> 'creditLineNo' AS integer)
+    AND CAST(p.base_amount_minor AS text)=v.value -> 'baseAmount' ->> 'minor' AND CAST(p.nu_amount_minor AS text)=v.value -> 'nuAmount' ->> 'minor'))
+));
+END;
+CREATE TRIGGER IF NOT EXISTS journal_consume_ceiling AFTER INSERT ON fin_journal_line FOR EACH ROW BEGIN
+SELECT RAISE(ABORT,'ERR_STORNO_ANALYTIC_MISMATCH') WHERE NEW.storno_of_line_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM fin_journal_line o JOIN fin_entry_seal s ON s.org_id=o.org_id AND s.entry_id=o.entry_id JOIN fin_journal_entry e ON e.org_id=o.org_id AND e.id=NEW.entry_id AND e.reversal_of_id=o.entry_id
+ WHERE o.org_id=NEW.org_id AND o.id=NEW.storno_of_line_id AND o.storno_of_line_id IS NULL AND (o.side=NEW.side)=NEW.is_red_storno
+ AND o.account_version_id IS NEW.account_version_id
+ AND o.currency IS NEW.currency
+ AND o.book_code IS NEW.book_code
+ AND o.party_id IS NEW.party_id
+ AND o.contract_id IS NEW.contract_id
+ AND o.article_id IS NEW.article_id
+ AND o.direction_id IS NEW.direction_id
+ AND o.dimension_set_id IS NEW.dimension_set_id
+ AND o.open_item_id IS NEW.open_item_id
+ AND o.pbu18_origin IS NEW.pbu18_origin
+ AND o.tax_diff_code IS NEW.tax_diff_code
+ AND o.tax_calculation_id IS NEW.tax_calculation_id
+ AND o.is_sensitive_entry IS NEW.is_sensitive_entry);
+INSERT INTO fin_storno_ceiling(org_id,orig_line_id,book_code,cum_amount_minor,cum_base_minor,cum_nu_minor,cum_qty_micro,updated_at)
+ SELECT NEW.org_id,NEW.storno_of_line_id,NEW.book_code,abs(NEW.amount_minor),abs(NEW.base_amount_minor),abs(NEW.nu_amount_minor),abs(NEW.qty_micro),NEW.created_at WHERE NEW.storno_of_line_id IS NOT NULL
+ ON CONFLICT(org_id,orig_line_id) DO UPDATE SET cum_amount_minor=fin_storno_ceiling.cum_amount_minor+excluded.cum_amount_minor,
+ cum_base_minor=fin_storno_ceiling.cum_base_minor+excluded.cum_base_minor,
+ cum_nu_minor=fin_storno_ceiling.cum_nu_minor+excluded.cum_nu_minor,
+ cum_qty_micro=fin_storno_ceiling.cum_qty_micro+excluded.cum_qty_micro,updated_at=excluded.updated_at;
+SELECT RAISE(ABORT,'I3_STORNO_OVERFLOW') WHERE EXISTS(SELECT 1 FROM fin_storno_ceiling c JOIN fin_journal_line o ON o.org_id=c.org_id AND o.id=c.orig_line_id WHERE c.org_id=NEW.org_id AND c.orig_line_id=NEW.storno_of_line_id AND (c.cum_amount_minor>o.amount_minor OR c.cum_base_minor>o.base_amount_minor OR c.cum_nu_minor>o.nu_amount_minor OR c.cum_qty_micro>o.qty_micro));
+END;
+CREATE INDEX IF NOT EXISTS rpt_account_day_period_idx ON rpt_rollup_account_day(org_id,book_code,period_id,account_version_id);
+CREATE INDEX IF NOT EXISTS rpt_analytic_month_period_idx ON rpt_rollup_analytic_month(org_id,book_code,period_id,account_version_id);
+CREATE INDEX IF NOT EXISTS rpt_corr_month_period_idx ON rpt_rollup_corr_month(org_id,book_code,period_id,account_version_id);
+
+CREATE TRIGGER IF NOT EXISTS journal_publish_rollups AFTER INSERT ON fin_entry_seal BEGIN
+INSERT INTO rpt_rollup_account_day(org_id,entry_id,book_code,period_id,account_version_id,slice_key,currency,turnover_dr,turnover_cr,committed_seq,snapshot_xmin,is_sensitive_entry,direction_id)
+SELECT e.org_id,e.id,e.book_code,e.occurred_on,l.account_version_id,'',e.functional_currency,
+ CAST(sum(CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE 0 END) AS INTEGER),CAST(sum(CASE WHEN l.side='credit' THEN l.base_amount_minor ELSE 0 END) AS INTEGER),e.sequence,CAST(e.sequence AS TEXT),e.is_sensitive_entry,e.direction_id
+FROM fin_journal_entry e JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id
+ WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id GROUP BY e.org_id,e.id,l.account_version_id;
+INSERT INTO rpt_rollup_analytic_month(org_id,entry_id,book_code,period_id,account_version_id,analytic_slice_blake3,currency,turnover_dr,turnover_cr,committed_seq,snapshot_xmin,is_sensitive_entry,direction_id)
+SELECT e.org_id,e.id,e.book_code,e.posting_period,l.account_version_id,l.analytic_slice_blake3,e.functional_currency,
+ CAST(sum(CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE 0 END) AS INTEGER),CAST(sum(CASE WHEN l.side='credit' THEN l.base_amount_minor ELSE 0 END) AS INTEGER),e.sequence,CAST(e.sequence AS TEXT),e.is_sensitive_entry,e.direction_id
+FROM fin_journal_entry e JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id
+ WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id GROUP BY e.org_id,e.id,l.account_version_id,l.analytic_slice_blake3;
+INSERT INTO rpt_rollup_corr_month(org_id,entry_id,book_code,period_id,account_version_id,credit_account_ver_id,currency,turnover_dr,turnover_cr,committed_seq,snapshot_xmin,is_sensitive_entry,direction_id)
+SELECT e.org_id,e.id,e.book_code,e.posting_period,l.debit_account_ver_id,l.credit_account_ver_id,e.functional_currency,
+ CAST(sum(l.base_amount_minor) AS INTEGER),0,e.sequence,CAST(e.sequence AS TEXT),e.is_sensitive_entry,e.direction_id
+FROM fin_journal_entry e JOIN fin_journal_corr_pair l ON l.org_id=e.org_id AND l.entry_id=e.id
+ WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id GROUP BY e.org_id,e.id,l.debit_account_ver_id,l.credit_account_ver_id;
+END;
+
+CREATE VIEW IF NOT EXISTS journal_schema_version AS SELECT 1 AS version;

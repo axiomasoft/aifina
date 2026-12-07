@@ -163,7 +163,7 @@ fn open_hardened_connection_unlocked(
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_URI
     };
-    let conn = Connection::open_with_flags(path, flags)
+    let mut conn = Connection::open_with_flags(path, flags)
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
 
     // Encode raw 32-byte DEK into `raw:hex:<64_lowercase_hex>` inside `Zeroizing<String>`.
@@ -249,6 +249,7 @@ fn open_hardened_connection_unlocked(
          PRAGMA secure_delete = ON;
          PRAGMA temp_store = MEMORY;
          PRAGMA foreign_keys = ON;
+         PRAGMA recursive_triggers = ON;
          PRAGMA defer_foreign_keys = OFF;
          PRAGMA busy_timeout = 5000;
          PRAGMA cache_size = {cache_kib};"
@@ -265,6 +266,7 @@ fn open_hardened_connection_unlocked(
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
 
     verify_foreign_keys_barrier(&conn)?;
+    crate::adapters::journal::protect_ceiling(&mut conn)?;
 
     Ok(conn)
 }

@@ -127,6 +127,7 @@ pub fn compile_all_pg19_migration(specs: &[TableSpec]) -> Result<String, SchemaG
 
     if specs.iter().any(|s| s.name == "doc_header") {
         out.push_str(crate::METADATA_PG_GUARDS);
+        out.push_str(crate::universal_journal_tables::PG_GUARDS);
     }
     out.push_str("COMMIT;\n");
     Ok(out)
@@ -150,6 +151,7 @@ pub fn compile_all_sqlite_migration(specs: &[TableSpec]) -> Result<String, Schem
 
     if specs.iter().any(|s| s.name == "doc_header") {
         out.push_str(crate::METADATA_SQLITE_GUARDS);
+        out.push_str(crate::universal_journal_tables::SQLITE_GUARDS);
     }
     Ok(out)
 }

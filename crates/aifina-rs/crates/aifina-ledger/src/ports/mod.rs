@@ -12,6 +12,13 @@ use aifina_core::{BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, P
 /// Storage operations within one authorized write transaction.
 #[allow(async_fn_in_trait)]
 pub trait DocumentRepository {
+    /// Persist the prepared journal in the same transaction as the subledger effects.
+    async fn commit_journal(
+        &mut self,
+        group: crate::domain::journal::PostingGroup,
+        key: &str,
+    ) -> Result<(), ProblemDetails>;
+
     /// Lock the original and copy negated amounts into a linked draft.
     async fn reversal_draft(
         &mut self,
@@ -80,3 +87,4 @@ pub trait DocumentRepository {
         revision: i64,
     ) -> Result<(), ProblemDetails>;
 }
+pub mod journal;

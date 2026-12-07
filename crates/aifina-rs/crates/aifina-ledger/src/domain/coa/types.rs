@@ -221,6 +221,8 @@ pub enum ReportingRole {
     /// No special expanded-settlement presentation role.
     #[default]
     None,
+    /// Pre-tax income or expense in the reconciliation bridge.
+    PreTaxProfit,
     /// Receivable asset balance contributing positively to expanded receivables line.
     ReceivableAsset,
     /// Contra credit VAT balance on advances issued, subtracted from expanded receivables line.
@@ -237,6 +239,7 @@ impl ReportingRole {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
+            Self::PreTaxProfit => "pre_tax_profit",
             Self::ReceivableAsset => "receivable_asset",
             Self::ReceivableVatContra => "receivable_vat_contra",
             Self::PayableLiability => "payable_liability",
@@ -248,6 +251,7 @@ impl ReportingRole {
     pub fn parse(raw: &str) -> Result<Self, ProblemDetails> {
         match raw {
             "none" => Ok(Self::None),
+            "pre_tax_profit" => Ok(Self::PreTaxProfit),
             "receivable_asset" => Ok(Self::ReceivableAsset),
             "receivable_vat_contra" => Ok(Self::ReceivableVatContra),
             "payable_liability" => Ok(Self::PayableLiability),

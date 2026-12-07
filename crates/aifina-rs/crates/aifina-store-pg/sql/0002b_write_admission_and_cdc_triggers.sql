@@ -190,7 +190,7 @@ BEGIN
             'doc_type', COALESCE(v_rec->>'doc_type',v_old_rec->>'doc_type'),
             'fiscal_year', COALESCE(v_rec->>'fiscal_year',v_old_rec->>'fiscal_year'),
             'node_subprefix', COALESCE(v_rec->>'node_subprefix',v_old_rec->>'node_subprefix'))::text;
-    ELSIF TG_TABLE_NAME = 'accum_movement_clock' THEN
+    ELSIF TG_TABLE_NAME IN ('accum_movement_clock','fin_journal_sequence') THEN
         v_pk_jcs := jsonb_build_object('org_id',v_org_id)::text;
     ELSIF TG_TABLE_NAME = 'accum_generic_month_bucket' THEN
         v_pk_jcs := jsonb_build_object('org_id',v_org_id,
@@ -205,11 +205,32 @@ BEGIN
             'org_id', v_org_id,
             'idempotency_key', COALESCE(v_rec->>'idempotency_key', v_old_rec->>'idempotency_key')
         )::text;
-    ELSIF TG_TABLE_NAME = 'fin_entry_seal' THEN
+    ELSIF TG_TABLE_NAME IN ('fin_entry_seal','fin_soft_post_admission') THEN
         v_pk_jcs := jsonb_build_object(
             'org_id', v_org_id,
             'entry_id', COALESCE(v_rec->>'entry_id', v_old_rec->>'entry_id')
         )::text;
+    ELSIF TG_TABLE_NAME = 'rpt_rollup_corr_month' THEN
+        v_pk_jcs := jsonb_build_object('org_id',v_org_id,
+            'entry_id', COALESCE(v_rec->>'entry_id',v_old_rec->>'entry_id'),
+            'account_version_id', COALESCE(v_rec->>'account_version_id',v_old_rec->>'account_version_id'),
+            'credit_account_ver_id', COALESCE(v_rec->>'credit_account_ver_id',v_old_rec->>'credit_account_ver_id'))::text;
+    ELSIF TG_TABLE_NAME = 'rpt_rollup_analytic_month' THEN
+        v_pk_jcs := jsonb_build_object('org_id',v_org_id,
+            'entry_id', COALESCE(v_rec->>'entry_id',v_old_rec->>'entry_id'),
+            'account_version_id', COALESCE(v_rec->>'account_version_id',v_old_rec->>'account_version_id'),
+            'analytic_slice_blake3', COALESCE(v_rec->>'analytic_slice_blake3',v_old_rec->>'analytic_slice_blake3'))::text;
+    ELSIF TG_TABLE_NAME = 'rpt_rollup_account_day' THEN
+        v_pk_jcs := jsonb_build_object('org_id',v_org_id,
+            'entry_id', COALESCE(v_rec->>'entry_id',v_old_rec->>'entry_id'),
+            'account_version_id', COALESCE(v_rec->>'account_version_id',v_old_rec->>'account_version_id'),
+            'slice_key', COALESCE(v_rec->>'slice_key',v_old_rec->>'slice_key'))::text;
+    ELSIF TG_TABLE_NAME = 'fin_tax_period_lock' THEN
+        v_pk_jcs := jsonb_build_object('org_id',v_org_id,'tax_regime',COALESCE(v_rec->>'tax_regime',v_old_rec->>'tax_regime'),
+            'period_id', COALESCE(v_rec->>'period_id',v_old_rec->>'period_id'))::text;
+    ELSIF TG_TABLE_NAME = 'fin_group_anchor' THEN
+        v_pk_jcs := jsonb_build_object('org_id',v_org_id,
+            'posting_group_id', COALESCE(v_rec->>'posting_group_id',v_old_rec->>'posting_group_id'))::text;
     ELSIF TG_TABLE_NAME = 'fin_period_lock' THEN
         v_pk_jcs := jsonb_build_object(
             'org_id', v_org_id,

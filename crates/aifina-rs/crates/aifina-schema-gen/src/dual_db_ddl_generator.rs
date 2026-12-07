@@ -45,6 +45,8 @@ pub enum LogicalType {
     CanonicalText,
     /// Raw binary digest or ciphertext (`BYTEA` / `BLOB`).
     DigestBlob,
+    /// PostgreSQL full transaction identifier, or the standalone sequence as text.
+    SnapshotXid,
 }
 
 /// Mutability and trigger enforcement policy compiled symmetrically to PG 19 and SQLite STRICT.
@@ -320,6 +322,121 @@ impl DualDbDdlCompiler {
         Ok(())
     }
 
+    /// Column declaration used for installation and additive upgrades.
+    pub fn pg19_column(c: &ColumnSpec) -> String {
+        let (ty_sql, auto_chk) = match c.ty {
+            LogicalType::PrefixedUlid => (
+                r#"TEXT COLLATE "C""#,
+                Some(format!(
+                    "{} ~ '^[a-z]{{3,4}}_[0-7][0-9A-HJKMNP-TV-Z]{{25}}$'",
+                    c.name
+                )),
+            ),
+            LogicalType::MoneyMinorI64 | LogicalType::QtyMicroI64 | LogicalType::UnixEpochMsI64 => {
+                ("BIGINT", None)
+            }
+            LogicalType::QtyScaled11 => ("NUMERIC(28, 0)", None),
+            LogicalType::BusinessDate => (
+                r#"TEXT COLLATE "C""#,
+                Some(format!("axioma.is_valid_iso_date({})", c.name)),
+            ),
+            LogicalType::BoolFlag => ("BOOLEAN", None),
+            LogicalType::SignedJcsText => (
+                r#"TEXT COLLATE "C""#,
+                Some(format!("({}::jsonb IS NOT NULL)", c.name)),
+            ),
+            LogicalType::SearchableJson => ("JSONB", None),
+            LogicalType::CanonicalText => (r#"TEXT COLLATE "C""#, None),
+            LogicalType::DigestBlob => ("BYTEA", None),
+            LogicalType::SnapshotXid => ("xid8", None),
+        };
+        let null_sql = if c.nullable { "" } else { " NOT NULL" };
+        let mut checks = Vec::new();
+        if let Some(ch) = auto_chk {
+            if c.nullable {
+                checks.push(format!("({} IS NULL OR ({ch}))", c.name));
+            } else {
+                checks.push(ch);
+            }
+        }
+        if let Some(ex) = c.extra_check {
+            checks.push(ex.to_owned());
+        }
+        let chk_sql = if checks.is_empty() {
+            String::new()
+        } else {
+            format!(" CHECK ({})", checks.join(" AND "))
+        };
+        let def_sql = c
+            .default_pg
+            .map_or(String::new(), |d| format!(" DEFAULT {d}"));
+        format!("{} {}{}{}{}", c.name, ty_sql, null_sql, def_sql, chk_sql)
+    }
+
+    /// Column declaration used for installation and additive upgrades.
+    pub fn sqlite_strict_column(c: &ColumnSpec) -> String {
+        let (ty_sql, collate_sql, auto_chk) = match c.ty {
+            LogicalType::PrefixedUlid => (
+                "TEXT",
+                " COLLATE BINARY",
+                Some(format!("length({}) BETWEEN 30 AND 31", c.name)),
+            ),
+            LogicalType::MoneyMinorI64 | LogicalType::QtyMicroI64 | LogicalType::UnixEpochMsI64 => {
+                ("INTEGER", "", None)
+            }
+            LogicalType::QtyScaled11 => (
+                "TEXT",
+                " COLLATE BINARY",
+                Some(format!(
+                    "instr(hex({0}), '00') = 0 AND length(CAST({0} AS BLOB)) = length({0}) AND ({0} = '0' OR (length({0}) BETWEEN 1 AND 28 AND substr({0}, 1, 1) BETWEEN '1' AND '9' AND {0} NOT GLOB '*[^0-9]*') OR (length({0}) BETWEEN 2 AND 29 AND substr({0}, 1, 1) = '-' AND substr({0}, 2, 1) BETWEEN '1' AND '9' AND substr({0}, 2) NOT GLOB '*[^0-9]*'))",
+                    c.name
+                )),
+            ),
+            LogicalType::BusinessDate => (
+                "TEXT",
+                " COLLATE BINARY",
+                Some(format!(
+                    "length({0}) = 10 AND date({0}, '+0 days') IS {0}",
+                    c.name
+                )),
+            ),
+            LogicalType::BoolFlag => ("INTEGER", "", Some(format!("{} IN (0, 1)", c.name))),
+            LogicalType::SignedJcsText | LogicalType::SearchableJson => (
+                "TEXT",
+                "",
+                // RFC 8259 text check (`json_valid(col) = 1`; NEVER flag 8 which expects binary JSONB!)
+                Some(format!("json_valid({}) = 1", c.name)),
+            ),
+            LogicalType::CanonicalText => ("TEXT", " COLLATE BINARY", None),
+            LogicalType::DigestBlob => ("BLOB", "", None),
+            LogicalType::SnapshotXid => ("TEXT", "", None),
+        };
+        let null_sql = if c.nullable { "" } else { " NOT NULL" };
+        let mut checks = Vec::new();
+        if let Some(ch) = auto_chk {
+            if c.nullable {
+                checks.push(format!("({} IS NULL OR ({ch}))", c.name));
+            } else {
+                checks.push(ch);
+            }
+        }
+        if let Some(ex) = c.extra_check {
+            checks.push(ex.to_owned());
+        }
+        let chk_sql = if checks.is_empty() {
+            String::new()
+        } else {
+            format!(" CHECK ({})", checks.join(" AND "))
+        };
+        let def_sql = c
+            .default_sqlite
+            .map_or(String::new(), |d| format!(" DEFAULT {d}"));
+        format!(
+            "{} {}{}{}{}{}",
+            c.name, ty_sql, null_sql, collate_sql, def_sql, chk_sql
+        )
+    }
+
     /// Compiles a single [`TableSpec`] into deterministic PostgreSQL 19.0 DDL, Paired `FORCE RLS`,
     /// indexes, and WORM / temporal triggers.
     pub fn compile_pg19(t: &TableSpec) -> Result<String, SchemaGenError> {
@@ -327,59 +444,12 @@ impl DualDbDdlCompiler {
         let mut out = format!("CREATE TABLE IF NOT EXISTS {}.{} (\n", t.schema, t.name);
 
         for c in &t.columns {
-            let (ty_sql, auto_chk) = match c.ty {
-                LogicalType::PrefixedUlid => (
-                    r#"TEXT COLLATE "C""#,
-                    Some(format!(
-                        "{} ~ '^[a-z]{{3,4}}_[0-7][0-9A-HJKMNP-TV-Z]{{25}}$'",
-                        c.name
-                    )),
-                ),
-                LogicalType::MoneyMinorI64
-                | LogicalType::QtyMicroI64
-                | LogicalType::UnixEpochMsI64 => ("BIGINT", None),
-                LogicalType::QtyScaled11 => ("NUMERIC(28, 0)", None),
-                LogicalType::BusinessDate => (
-                    r#"TEXT COLLATE "C""#,
-                    Some(format!("axioma.is_valid_iso_date({})", c.name)),
-                ),
-                LogicalType::BoolFlag => ("BOOLEAN", None),
-                LogicalType::SignedJcsText => (
-                    r#"TEXT COLLATE "C""#,
-                    Some(format!("({}::jsonb IS NOT NULL)", c.name)),
-                ),
-                LogicalType::SearchableJson => ("JSONB", None),
-                LogicalType::CanonicalText => (r#"TEXT COLLATE "C""#, None),
-                LogicalType::DigestBlob => ("BYTEA", None),
-            };
-            let null_sql = if c.nullable { "" } else { " NOT NULL" };
-            let mut checks = Vec::new();
-            if let Some(ch) = auto_chk {
-                if c.nullable {
-                    checks.push(format!("({} IS NULL OR ({ch}))", c.name));
-                } else {
-                    checks.push(ch);
-                }
-            }
-            if let Some(ex) = c.extra_check {
-                checks.push(ex.to_owned());
-            }
-            let chk_sql = if checks.is_empty() {
-                String::new()
-            } else {
-                format!(" CHECK ({})", checks.join(" AND "))
-            };
-            let def_sql = c
-                .default_pg
-                .map_or(String::new(), |d| format!(" DEFAULT {d}"));
-            out.push_str(&format!(
-                "    {} {}{}{}{},\n",
-                c.name, ty_sql, null_sql, def_sql, chk_sql
-            ));
+            out.push_str(&format!("    {},\n", Self::pg19_column(c)));
         }
 
         out.push_str(&format!("    PRIMARY KEY ({})", t.primary_key.join(", ")));
         out.push_str(crate::metadata_tables::foreign_keys(t.name));
+        out.push_str(crate::universal_journal_tables::references(t.name));
         out.push_str(crate::coa_dimensions_tables::foreign_keys(t.name));
         out.push_str(crate::coa_dimensions_tables::pg_table_checks(t.name));
 
@@ -560,69 +630,12 @@ impl DualDbDdlCompiler {
         let mut out = format!("CREATE TABLE IF NOT EXISTS {} (\n", t.name);
 
         for c in &t.columns {
-            let (ty_sql, collate_sql, auto_chk) = match c.ty {
-                LogicalType::PrefixedUlid => (
-                    "TEXT",
-                    " COLLATE BINARY",
-                    Some(format!("length({}) BETWEEN 30 AND 31", c.name)),
-                ),
-                LogicalType::MoneyMinorI64
-                | LogicalType::QtyMicroI64
-                | LogicalType::UnixEpochMsI64 => ("INTEGER", "", None),
-                LogicalType::QtyScaled11 => (
-                    "TEXT",
-                    " COLLATE BINARY",
-                    Some(format!(
-                        "instr(hex({0}), '00') = 0 AND length(CAST({0} AS BLOB)) = length({0}) AND ({0} = '0' OR (length({0}) BETWEEN 1 AND 28 AND substr({0}, 1, 1) BETWEEN '1' AND '9' AND {0} NOT GLOB '*[^0-9]*') OR (length({0}) BETWEEN 2 AND 29 AND substr({0}, 1, 1) = '-' AND substr({0}, 2, 1) BETWEEN '1' AND '9' AND substr({0}, 2) NOT GLOB '*[^0-9]*'))",
-                        c.name
-                    )),
-                ),
-                LogicalType::BusinessDate => (
-                    "TEXT",
-                    " COLLATE BINARY",
-                    Some(format!(
-                        "length({0}) = 10 AND date({0}, '+0 days') IS {0}",
-                        c.name
-                    )),
-                ),
-                LogicalType::BoolFlag => ("INTEGER", "", Some(format!("{} IN (0, 1)", c.name))),
-                LogicalType::SignedJcsText | LogicalType::SearchableJson => (
-                    "TEXT",
-                    "",
-                    // RFC 8259 text check (`json_valid(col) = 1`; NEVER flag 8 which expects binary JSONB!)
-                    Some(format!("json_valid({}) = 1", c.name)),
-                ),
-                LogicalType::CanonicalText => ("TEXT", " COLLATE BINARY", None),
-                LogicalType::DigestBlob => ("BLOB", "", None),
-            };
-            let null_sql = if c.nullable { "" } else { " NOT NULL" };
-            let mut checks = Vec::new();
-            if let Some(ch) = auto_chk {
-                if c.nullable {
-                    checks.push(format!("({} IS NULL OR ({ch}))", c.name));
-                } else {
-                    checks.push(ch);
-                }
-            }
-            if let Some(ex) = c.extra_check {
-                checks.push(ex.to_owned());
-            }
-            let chk_sql = if checks.is_empty() {
-                String::new()
-            } else {
-                format!(" CHECK ({})", checks.join(" AND "))
-            };
-            let def_sql = c
-                .default_sqlite
-                .map_or(String::new(), |d| format!(" DEFAULT {d}"));
-            out.push_str(&format!(
-                "    {} {}{}{}{}{},\n",
-                c.name, ty_sql, null_sql, collate_sql, def_sql, chk_sql
-            ));
+            out.push_str(&format!("    {},\n", Self::sqlite_strict_column(c)));
         }
 
         out.push_str(&format!("    PRIMARY KEY ({})", t.primary_key.join(", ")));
         out.push_str(crate::metadata_tables::foreign_keys(t.name));
+        out.push_str(crate::universal_journal_tables::references(t.name));
         out.push_str(crate::coa_dimensions_tables::foreign_keys(t.name));
         out.push_str(crate::coa_dimensions_tables::sqlite_table_checks(t.name));
 

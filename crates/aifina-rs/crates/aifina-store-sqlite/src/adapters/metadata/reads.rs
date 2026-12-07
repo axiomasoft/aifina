@@ -199,6 +199,7 @@ impl Repository<'_> {
                 let total = balance_as_of(date, checkpoint, moves)?;
                 serde_json::to_value(Money::new(total, currency).map_err(invalid)?).map_err(invalid)
             }
+            MetadataQuery::Journal(q) => crate::adapters::journal::query(self.conn, self.ctx, q),
             MetadataQuery::Coa(q) => crate::adapters::coa::query_coa(self.conn, self.ctx, q),
         }
     }

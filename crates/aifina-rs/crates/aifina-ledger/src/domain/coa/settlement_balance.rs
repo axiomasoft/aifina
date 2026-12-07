@@ -155,7 +155,7 @@ pub fn compute_expanded_settlement_balances(
             ReportingRole::PayableVatContra => {
                 acc.pay_vat_contra = checked_add_i128(acc.pay_vat_contra, normal)?;
             }
-            ReportingRole::None => {}
+            ReportingRole::None | ReportingRole::PreTaxProfit => {}
         }
     }
 

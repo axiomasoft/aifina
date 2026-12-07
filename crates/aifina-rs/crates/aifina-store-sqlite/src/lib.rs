@@ -52,3 +52,4 @@ pub use rusqlite;
 pub const CRATE_NAME: &str = "aifina-store-sqlite";
 
 pub mod adapters;
+pub use adapters::journal::apply_journal_migration;

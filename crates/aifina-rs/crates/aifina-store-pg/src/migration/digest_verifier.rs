@@ -68,8 +68,14 @@ pub fn ulid_bucket_key(prefixed_ulid: &str) -> &str {
 #[must_use]
 pub fn row_bucket_key(table_name: &str, row: &Value) -> String {
     let id_str = match table_name {
-        "fin_entry_seal" => row.get("entry_id").and_then(Value::as_str),
-        "fin_period_lock" => row.get("period_id").and_then(Value::as_str),
+        "fin_entry_seal"
+        | "fin_soft_post_admission"
+        | "rpt_rollup_account_day"
+        | "rpt_rollup_analytic_month"
+        | "rpt_rollup_corr_month" => row.get("entry_id").and_then(Value::as_str),
+        "fin_journal_sequence" => row.get("org_id").and_then(Value::as_str),
+        "fin_group_anchor" => row.get("posting_group_id").and_then(Value::as_str),
+        "fin_period_lock" | "fin_tax_period_lock" => row.get("period_id").and_then(Value::as_str),
         "fin_storno_ceiling" => row.get("orig_line_id").and_then(Value::as_str),
         "sys_outbox" => row.get("event_id").and_then(Value::as_str),
         "sys_external_effect_intent" => row.get("cmd_id").and_then(Value::as_str),

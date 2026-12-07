@@ -641,6 +641,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     | LogicalType::SignedJcsText
                     | LogicalType::SearchableJson
                     | LogicalType::CanonicalText
+                    | LogicalType::SnapshotXid
                     | LogicalType::DigestBlob => ColKind::Text,
                 };
                 (c.name, kind, c.nullable)

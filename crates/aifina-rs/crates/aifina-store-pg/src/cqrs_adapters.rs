@@ -506,9 +506,10 @@ impl CommandBus for PgCommandBus {
                 let ctx_for_bridge = ctx.clone();
                 let cmd_key_for_bridge = command_key.clone();
                 let payload_for_bridge = cmd.payload.clone();
+                let envelope = cached_response_jcs.clone();
                 let tx2_res = self
                     .router
-                    .execute_atomic_idempotent_write(
+                    .execute_atomic_idempotent_write_with_result(
                         ctx,
                         &self.admission,
                         held_shared_pod_permit,
@@ -519,6 +520,7 @@ impl CommandBus for PgCommandBus {
                         event,
                         move |tx| {
                             let idempotency = idempotency_for_bridge.clone();
+                            let envelope = envelope.clone();
                             let hook = tx_hook.clone();
                             let extra = extra_for_bridge.clone();
                             let lic = lic_for_bridge.clone();
@@ -541,16 +543,27 @@ impl CommandBus for PgCommandBus {
                                         )
                                         .await?;
                                 }
-                                if crate::adapters::coa::dispatch(
+                                let journal = crate::adapters::journal::dispatch(
                                     tx.conn(),
                                     &ctx_inner,
                                     &ck_inner,
                                     &pl_inner,
+                                    &idempotency,
                                     now_ms,
                                 )
                                 .await
-                                .map_err(PgStoreError::Metadata)?
-                                .is_none()
+                                .map_err(PgStoreError::Metadata)?;
+                                if journal.is_none()
+                                    && crate::adapters::coa::dispatch(
+                                        tx.conn(),
+                                        &ctx_inner,
+                                        &ck_inner,
+                                        &pl_inner,
+                                        now_ms,
+                                    )
+                                    .await
+                                    .map_err(PgStoreError::Metadata)?
+                                    .is_none()
                                 {
                                     crate::adapters::metadata::dispatch(
                                         tx.conn(),
@@ -570,12 +583,16 @@ impl CommandBus for PgCommandBus {
                                 if let Some(eh) = extra {
                                     eh(tx).await?;
                                 }
-                                Ok(())
+                                journal
+                                    .map(|s| {
+                                        crate::adapters::journal::receipt_envelope(&envelope, &s)
+                                    })
+                                    .transpose()
                             })
                         },
                     )
                     .await;
-                let (receipt_id_str, post_lsn) = match tx2_res {
+                let (receipt_id_str, post_lsn, cached_response_jcs) = match tx2_res {
                     Ok(v) => v,
                     Err(crate::pool_factory::PgStoreError::LicenseTamperDetected {
                         account_id,
@@ -688,16 +705,28 @@ impl CommandBus for PgCommandBus {
                                             )
                                             .await?;
                                     }
-                                    let stored_result_jcs = if let Some(coa_jcs) =
-                                        crate::adapters::coa::dispatch(
+                                    let stored_result_jcs = if let Some(result) =
+                                        crate::adapters::journal::dispatch(
                                             tx.conn(),
                                             &ctx_inner,
                                             &ck,
                                             &pl_inner,
+                                            &ik,
                                             now_ms,
                                         )
                                         .await
                                         .map_err(PgStoreError::Metadata)?
+                                    {
+                                        result
+                                    } else if let Some(coa_jcs) = crate::adapters::coa::dispatch(
+                                        tx.conn(),
+                                        &ctx_inner,
+                                        &ck,
+                                        &pl_inner,
+                                        now_ms,
+                                    )
+                                    .await
+                                    .map_err(PgStoreError::Metadata)?
                                     {
                                         coa_jcs
                                     } else {

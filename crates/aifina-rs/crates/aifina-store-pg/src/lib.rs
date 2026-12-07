@@ -168,3 +168,4 @@ pub const PG19_SDK_BASELINE_TABLES_RLS_SQL: &str = include_str!(
 pub const CRATE_NAME: &str = "aifina-store-pg";
 
 pub mod adapters;
+pub use adapters::journal::apply_journal_migration;

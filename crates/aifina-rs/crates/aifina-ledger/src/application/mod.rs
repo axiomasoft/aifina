@@ -28,7 +28,10 @@ impl DocumentConfig {
         Ok(Self {
             limit,
             node: node.to_owned(),
-            contributors: &[&RegisterMovementContributor],
+            contributors: &[
+                &RegisterMovementContributor,
+                &crate::domain::posting::JournalDocumentContributor,
+            ],
         })
     }
 }
@@ -74,7 +77,7 @@ impl<'a, R: DocumentRepository> DocumentLifecycleService<'a, R> {
         idempotency: &str,
     ) -> Result<(), ProblemDetails> {
         let id = &post.doc_id;
-        let (kind, date, _) = self
+        let (kind, date, currency) = self
             .repo
             .lock_draft(id, post.expected_draft_revision)
             .await?;
@@ -91,7 +94,18 @@ impl<'a, R: DocumentRepository> DocumentLifecycleService<'a, R> {
                 )
                 .with_status(409)
             })?;
-        let moves = contributor.prepare(self.repo.posting_lines(id).await?)?;
+        let emissions =
+            contributor.prepare_emissions(self.repo.posting_lines(id).await?, post.journal)?;
+        let moves = emissions.movements;
+        if let Some(group) = emissions.journal {
+            if group.document_id.as_ref() != Some(id)
+                || group.economic_date != date
+                || group.functional_currency != currency
+            {
+                return Err(invalid("document journal identity mismatch"));
+            }
+            self.repo.commit_journal(group, idempotency).await?;
+        }
         for (resource, delta) in aggregate(moves.iter().map(|m| (m.resource.clone(), m.delta)))? {
             self.repo.adjust(&resource, delta, idempotency).await?;
         }
@@ -130,3 +144,8 @@ pub fn totals(
     };
     Ok((money(amount)?, money(tax)?))
 }
+pub mod journal_recovery;
+pub mod posting_pipeline;
+pub mod profit_reconciliation_bridge_metric;
+pub mod red_storno_service;
+pub mod rollup_projection_builder;

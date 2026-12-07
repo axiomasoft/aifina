@@ -1273,6 +1273,49 @@ impl PlacementRouter {
             + Sync
             + 'static,
     {
+        self.execute_atomic_idempotent_write_with_result(
+            ctx,
+            admission,
+            already_holds_shared_permit,
+            idempotency_key,
+            lease_token,
+            status_code,
+            result_jcs,
+            outbox_event,
+            move |tx| {
+                let fut = tx_hook(tx);
+                Box::pin(async move {
+                    fut.await?;
+                    Ok(None)
+                })
+            },
+        )
+        .await
+        .map(|(id, lsn, _)| (id, lsn))
+    }
+
+    /// Finalize the HTTP receipt with a result produced inside its business transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn execute_atomic_idempotent_write_with_result<F>(
+        &self,
+        ctx: &TenantCtx,
+        admission: &PerOrgTokenBucket,
+        already_holds_shared_permit: bool,
+        idempotency_key: &str,
+        lease_token: &str,
+        status_code: i32,
+        result_jcs: &str,
+        outbox_event: OutboxEvent,
+        tx_hook: F,
+    ) -> Result<(String, String, String), PgStoreError>
+    where
+        F: for<'tx, 'conn> Fn(
+                &'tx mut TenantTx<'conn>,
+            ) -> BoxFuture<'tx, Result<Option<String>, PgStoreError>>
+            + Send
+            + Sync
+            + 'static,
+    {
         let org_id = ctx.org_id.as_str().to_owned();
         let route = self.resolve(&org_id).await?;
         if let Some((db_path, dek)) = self.sqlite_pod_for(&route.pod_id) {
@@ -1298,7 +1341,7 @@ impl PlacementRouter {
             )
             .await
             {
-                Ok(receipt_id) => return Ok((receipt_id, "0/0".to_owned())),
+                Ok(receipt_id) => return Ok((receipt_id, "0/0".to_owned(), result_jcs.to_owned())),
                 Err(PgStoreError::PlacementFenced(reason)) => {
                     self.sqlite_fenced_write_rejections
                         .fetch_add(1, Ordering::Relaxed);
@@ -1322,7 +1365,7 @@ impl PlacementRouter {
         let res_jcs = result_jcs.to_owned();
         let hook_arc = std::sync::Arc::new(tx_hook);
 
-        let (receipt_id, post_lsn) = self
+        let ((receipt_id, response), post_lsn) = self
             .execute_fenced_write_with_admission(
                 ctx,
                 admission,
@@ -1337,7 +1380,7 @@ impl PlacementRouter {
                     let ev = outbox_event.clone();
                     let hook = std::sync::Arc::clone(&hook_arc);
                     Box::pin(async move {
-                        hook(tx).await?;
+                        let r = hook(tx).await?.unwrap_or(r);
                         enqueue_outbox_event_on_conn(tx.conn(), &ev).await?;
                         let receipt_id =
                             complete_cmd_receipt_cas_pg19(tx.conn(), &org, &k, &t, status_code, &r)
@@ -1352,14 +1395,14 @@ impl PlacementRouter {
                             },
                             ev.occurred_at_utc_ms,
                         );
-                        Ok(receipt_id)
+                        Ok((receipt_id, r))
                     })
                 },
             )
             .await?;
         self.persist_cmd_receipt_wal_lsn_best_effort(ctx, idempotency_key, &post_lsn)
             .await;
-        Ok((receipt_id, post_lsn))
+        Ok((receipt_id, post_lsn, response))
     }
 
     /// Executes a consistent read transaction using `WAIT FOR LSN` (`MODE 'standby_replay'`,

@@ -58,11 +58,16 @@ pub enum MetadataQuery {
     Balance(Resource, BusinessDate, PrefixedUlid, CurrencyCode),
     /// One extension record.
     Custom(CustomRecordId),
+    /// Universal journal entry, signed turnover or reconciliation metric.
+    Journal(super::journal_queries::JournalQuery),
     /// Chart of Accounts or BLAKE3 dimension set query.
     Coa(CoaQuery),
 }
 /// Decode supported views, preserving legacy dispatch for other keys.
 pub fn query(key: &str, filters_json: &str) -> Result<Option<MetadataQuery>, ProblemDetails> {
+    if let Some(q) = super::journal_queries::query(key, filters_json)? {
+        return Ok(Some(MetadataQuery::Journal(q)));
+    }
     if let Some(coa) = crate::adapters::coa::parse_query(key, filters_json)? {
         return Ok(Some(MetadataQuery::Coa(coa)));
     }
