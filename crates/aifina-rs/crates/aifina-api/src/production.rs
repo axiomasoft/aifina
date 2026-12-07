@@ -477,6 +477,19 @@ impl ApiState {
         ));
         state.configure_authority_anchor(cp_anchor, trusted);
         state.enable_authority_enforcement(true);
+
+        if let Some(ref epoch_repo) = state.partner_epoch_repo {
+            use aifina_partners::staff_epoch_revoker::PartnerEpochRepository as _;
+            let revisions = epoch_repo
+                .load_trusted_revision()
+                .await
+                .map_err(|e| e.to_problem_details())?;
+            let now_ms = jiff::Timestamp::now().as_millisecond();
+            state
+                .partner_epoch_cache
+                .seed_trusted_revision(revisions, now_ms);
+        }
+
         Ok(state)
     }
 }

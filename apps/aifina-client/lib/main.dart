@@ -13,6 +13,7 @@ import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/widgets.dart';
 
 import 'main_desktop.dart';
+import 'src/theme/af_whitelabel_theme_consumer.dart';
 import 'src/transport/aifina_transport.dart';
 
 /// Runtime launch configuration parsed from CLI args or environment variables.
@@ -170,11 +171,17 @@ final class AifinaApp extends StatefulWidget {
   const AifinaApp({
     required this.session,
     this.previewAmount,
+    this.activePartnerFirmId,
+    this.activeOrgId,
+    this.dtcgBrandTokensJcs,
     super.key,
   });
 
   final BootstrappedAifinaClient session;
   final MoneyDto? previewAmount;
+  final String? activePartnerFirmId;
+  final String? activeOrgId;
+  final String? dtcgBrandTokensJcs;
 
   @override
   State<AifinaApp> createState() => _AifinaAppState();
@@ -189,11 +196,22 @@ final class _AifinaAppState extends State<AifinaApp> {
 
   @override
   Widget build(BuildContext context) {
+    final AfWhitelabelThemeExtension brandTheme = widget.dtcgBrandTokensJcs != null
+        ? AfWhitelabelThemeConsumer.consumeDtcgTokens(
+            dtcgBrandTokensJcs: widget.dtcgBrandTokensJcs!,
+            activePartnerFirmId: widget.activePartnerFirmId,
+            activeOrgId: widget.activeOrgId,
+            brightness: Brightness.light,
+          )
+        : AfWhitelabelThemeConsumer.reset(brightness: Brightness.light);
     final UiSchemaV2? schema = widget.session.initialSchema;
     if (schema != null) {
-      return ManagedFormShellView(
-        schema: schema,
-        previewAmount: widget.previewAmount,
+      return AfWhitelabelThemeScope(
+        theme: brandTheme,
+        child: ManagedFormShellView(
+          schema: schema,
+          previewAmount: widget.previewAmount,
+        ),
       );
     }
     final ProblemDetails? err = widget.session.unlockProblem;

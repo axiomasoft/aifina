@@ -93,6 +93,7 @@ dependencies = [
  "aifina-licensing",
  "aifina-org",
  "aifina-parser-sandbox",
+ "aifina-partners",
  "aifina-ports",
  "aifina-render",
  "aifina-schema-gen",
@@ -378,6 +379,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-partners"
+version = "0.1.0"
+dependencies = [
+ "aifina-authz",
+ "aifina-core",
+ "aifina-licensing",
+ "aifina-ports",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "hex",
+ "jiff 0.2.46",
+ "rand_chacha 0.9.0",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "aifina-ports"
 version = "0.1.0"
 dependencies = [
@@ -452,6 +474,7 @@ dependencies = [
  "aifina-core",
  "aifina-licensing",
  "aifina-org",
+ "aifina-partners",
  "aifina-ports",
  "aifina-schema-gen",
  "aifina-store-sqlite",

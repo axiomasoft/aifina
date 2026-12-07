@@ -404,7 +404,7 @@ async fn send_close_frame(
     reason: &'static str,
 ) {
     let _ = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
+        std::time::Duration::from_millis(800),
         sink.send(Message::Close(Some(CloseFrame {
             code,
             reason: reason.into(),
@@ -464,6 +464,7 @@ async fn drive_ws_session(
 
     let allowed_org_prefix = format!("org.{}.", rec.org_id);
     let my_org_id = rec.org_id.to_string();
+    let mut last_sent_seq: u64 = 0;
 
     // Immediately verify revocation on session entry to catch any bump during HTTP 101 handoff.
     if is_actor_revoked(&hub, &rec, check_epoch.as_ref()) {
@@ -504,12 +505,12 @@ async fn drive_ws_session(
                 }
                 match ev_res {
                     Ok(ev) => {
-                        if ev.org_id == my_org_id
-                            && let Ok(txt) = canonicalize_jcs_string(&serde_json::json!({
+                        if ev.org_id == my_org_id && ev.seq > last_sent_seq {
+                            last_sent_seq = ev.seq;
+                            if let Ok(txt) = canonicalize_jcs_string(&serde_json::json!({
                                 "type": "intent",
                                 "event": ev,
-                            }))
-                            && matches!(
+                            })) && matches!(
                                 send_text_checking_revocation(
                                     &mut sink,
                                     &hub,
@@ -521,9 +522,9 @@ async fn drive_ws_session(
                                 )
                                 .await,
                                 WsSendOutcome::Closed
-                            )
-                        {
-                            break 'session;
+                            ) {
+                                break 'session;
+                            }
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -598,6 +599,10 @@ async fn drive_ws_session(
                                 match hub.resume_for_org(&my_org_id, &last_event_id) {
                                     RingBufferResume::Resumed(events) => {
                                         for ev in events {
+                                            if ev.seq <= last_sent_seq {
+                                                continue;
+                                            }
+                                            last_sent_seq = ev.seq;
                                             if let Ok(frame) = canonicalize_jcs_string(&serde_json::json!({
                                                 "type": "intent",
                                                 "replayed": true,

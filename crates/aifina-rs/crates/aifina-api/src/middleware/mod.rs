@@ -87,6 +87,8 @@ pub struct PipelineRequestContext {
     /// `false` if admitted on a `DEDICATED_DB` (or without router), so any retry onto a
     /// `SHARED_POD` MUST acquire a permit before touching PG.
     pub held_shared_pod_permit: bool,
+    /// Optional partner session binding for B2B2C outsourcer requests (`P2.7`).
+    pub partner_binding: Option<crate::router::PartnerSessionBinding>,
 }
 
 /// Active `TX1` idempotency lease held across Barrier 9 handler execution.
@@ -922,6 +924,13 @@ async fn execute_barriers_2_to_9(
             None
         };
 
+        let partner_binding = parts
+            .headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|h| h.strip_prefix("Bearer "))
+            .and_then(|tok| state.lookup_partner_session_binding(tok));
+
         let mut rebuilt = Request::from_parts(parts, Body::from(body_bytes.clone()));
         if is_cas_binary_patch {
             rebuilt
@@ -936,6 +945,7 @@ async fn execute_barriers_2_to_9(
             idempotency_claim,
             human_actor_proof,
             held_shared_pod_permit,
+            partner_binding,
         });
         next.run(rebuilt).await
     })
@@ -1067,21 +1077,116 @@ async fn authenticate_and_verify_persona(
 
     // Live Control Plane partner epoch check (`staff_epoch`, `assignment_epoch`, `engagement_epoch`)
     // ensuring instant `< 1s` revocation across all three authoritative epochs (`M11`).
-    if let Some(binding) = state.lookup_partner_session_binding(token)
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0i64, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    if let Some(assertion_hdr) = headers
+        .get("X-Partner-Assertion")
+        .and_then(|h| h.to_str().ok())
+    {
+        let signed: aifina_partners::assertion::SignedPartnerAssertion =
+            serde_json::from_str(assertion_hdr).map_err(|e| {
+                ProblemDetails::from_code(
+                    "aifina.auth.unauthenticated",
+                    format!("malformed X-Partner-Assertion JSON: {e}"),
+                )
+            })?;
+        let verifier = state.partner_assertion_verifier.read().await;
+        let payload = verifier
+            .verify(&signed, now_secs)
+            .map_err(|e| e.to_problem_details())?;
+        if payload.target_org_id != session.org_id.as_str()
+            || payload.staff_identity_id != session.actor_id.as_str()
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.partner_staff_revoked",
+                "partner assertion target_org_id or staff_identity_id mismatch",
+            ));
+        }
+        let Some(ref epoch_repo) = state.partner_epoch_repo else {
+            return Err(ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "partner epoch repository unavailable",
+            )
+            .with_status(503));
+        };
+        let cache_verdict = state.partner_epoch_cache.check_cached_fresh(
+            &payload.partner_firm_id,
+            &payload.staff_identity_id,
+            payload.staff_epoch,
+            payload.assignment_epoch,
+            now_ms,
+        );
+        match cache_verdict {
+            Some(Err(e)) => return Err(e.to_problem_details()),
+            Some(Ok(())) => {}
+            None => {
+                use aifina_partners::staff_epoch_revoker::PartnerEpochRepository as _;
+                let live = epoch_repo
+                    .get_live_epochs(
+                        &payload.partner_firm_id,
+                        &payload.staff_identity_id,
+                        &payload.target_org_id,
+                    )
+                    .await
+                    .map_err(|e| e.to_problem_details())?
+                    .ok_or_else(|| {
+                        aifina_partners::PartnerError::Revoked(
+                            "no active partner firm/staff/grant binding".to_owned(),
+                        )
+                        .to_problem_details()
+                    })?;
+                live.validate_against(
+                    payload.staff_epoch,
+                    payload.assignment_epoch,
+                    payload.engagement_epoch,
+                    Some(payload.lane_role),
+                )
+                .map_err(|e| e.to_problem_details())?;
+                state.partner_epoch_cache.record_observation(
+                    &payload.partner_firm_id,
+                    &payload.staff_identity_id,
+                    live.staff_epoch,
+                    live.assignment_epoch,
+                    &live.staff_status,
+                    now_ms,
+                );
+            }
+        }
+    } else if let Some(binding) = state.lookup_partner_session_binding(token)
         && let Some(router) = &state.placement_router
     {
         let sess_staff_i64 = i64::try_from(session.staff_epoch).unwrap_or(i64::MAX);
-        router
-            .validate_partner_session_epochs(
-                &binding.partner_firm_id,
-                session.actor_id.as_str(),
-                session.org_id.as_str(),
-                sess_staff_i64,
-                binding.assignment_epoch,
-                binding.engagement_epoch,
-            )
-            .await
-            .map_err(|e| e.to_problem_details())?;
+        match state.partner_epoch_cache.check_cached_fresh(
+            &binding.partner_firm_id,
+            session.actor_id.as_str(),
+            sess_staff_i64,
+            binding.assignment_epoch,
+            now_ms,
+        ) {
+            Some(Err(e)) => return Err(e.to_problem_details()),
+            Some(Ok(())) | None => {
+                router
+                    .validate_partner_session_epochs(
+                        &binding.partner_firm_id,
+                        session.actor_id.as_str(),
+                        session.org_id.as_str(),
+                        sess_staff_i64,
+                        binding.assignment_epoch,
+                        binding.engagement_epoch,
+                    )
+                    .await
+                    .map_err(|e| e.to_problem_details())?;
+                state.partner_epoch_cache.record_observation(
+                    &binding.partner_firm_id,
+                    session.actor_id.as_str(),
+                    sess_staff_i64,
+                    binding.assignment_epoch,
+                    "ACTIVE",
+                    now_ms,
+                );
+            }
+        }
     }
 
     Ok(TenantCtx {

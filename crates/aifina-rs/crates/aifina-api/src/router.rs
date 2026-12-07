@@ -176,6 +176,24 @@ pub struct ApiState {
     pub entitlement_store: Option<Arc<PgEntitlementStore>>,
     /// Optional single-signer `.axlic` issuer service (present on issuer nodes ONLY).
     pub axlic_issuer: Option<Arc<aifina_licensing::AxlicIssuerService>>,
+    /// Bounded-staleness (`<= 500ms`) partner staff epoch cache + lossless revocation watch (`P2.7`).
+    pub partner_epoch_cache: Arc<aifina_partners::staff_epoch_revoker::PartnerStaffEpochCache>,
+    /// Control Plane partner epoch repository (`P2.7`).
+    pub partner_epoch_repo: Option<Arc<aifina_store_pg::PgPartnerEpochRepository>>,
+    /// Control Plane zero-fan-out partner radar repository (`P2.7`).
+    pub partner_radar_repo: Option<Arc<aifina_store_pg::PgPartnerRadarRepository>>,
+    /// Control Plane + Pod TX2 partner handover repository (`P2.7`).
+    pub partner_handover_repo: Option<Arc<aifina_store_pg::PgPartnerHandoverRepository>>,
+    /// Control Plane partner white-label brand repository (`P2.7`).
+    pub partner_brand_repo: Option<Arc<aifina_store_pg::PgPartnerBrandRepository>>,
+    /// Dedicated PureEdDSA Ed25519 signer for partner context-switch assertions (`P2.7`).
+    pub partner_assertion_signer: Option<Arc<aifina_partners::assertion::PartnerAssertionSigner>>,
+    /// Trusted verifying key ring for partner context-switch assertions (`P2.7`).
+    pub partner_assertion_verifier:
+        Arc<tokio::sync::RwLock<aifina_partners::assertion::PartnerAssertionVerifier>>,
+    /// Tariffler snapshot provider for direct `.axlic` issuance during Client Handover (`P2.7`).
+    pub partner_handover_snapshot_provider:
+        Option<Arc<dyn aifina_partners::client_handover::HandoverTarifflerSnapshotProvider>>,
     /// When `true` (production PG nodes), unverified orgs & readiness fail closed (`ReadOnlyDeterministic` / `503`).
     pub production_fail_closed: AtomicBool,
     bearer_sessions: Mutex<HashMap<String, BearerSession>>,
@@ -266,6 +284,20 @@ impl ApiState {
             admission_control: Arc::new(PerOrgTokenBucket::new()),
             entitlement_store: None,
             axlic_issuer: None,
+            partner_epoch_cache: Arc::new(
+                aifina_partners::staff_epoch_revoker::PartnerStaffEpochCache::new(
+                    aifina_partners::staff_epoch_revoker::MAX_CACHE_STALENESS_MS,
+                ),
+            ),
+            partner_epoch_repo: None,
+            partner_radar_repo: None,
+            partner_handover_repo: None,
+            partner_brand_repo: None,
+            partner_assertion_signer: None,
+            partner_assertion_verifier: Arc::new(tokio::sync::RwLock::new(
+                aifina_partners::assertion::PartnerAssertionVerifier::new(),
+            )),
+            partner_handover_snapshot_provider: None,
             production_fail_closed: AtomicBool::new(false),
             bearer_sessions: Mutex::new(HashMap::new()),
             partner_session_bindings: Mutex::new(HashMap::new()),
@@ -623,6 +655,31 @@ impl ApiState {
             router_opt,
             clock_fn,
         ));
+        let (partner_epoch_repo, partner_radar_repo, partner_handover_repo, partner_brand_repo) =
+            if let Some(cp_pool) = placement_router.cp_pool() {
+                (
+                    Some(Arc::new(aifina_store_pg::PgPartnerEpochRepository::new(
+                        cp_pool.clone(),
+                    ))),
+                    Some(Arc::new(aifina_store_pg::PgPartnerRadarRepository::new(
+                        cp_pool.clone(),
+                    ))),
+                    Some(Arc::new(aifina_store_pg::PgPartnerHandoverRepository::new(
+                        cp_pool.clone(),
+                        Arc::clone(&placement_router),
+                    ))),
+                    Some(Arc::new(aifina_store_pg::PgPartnerBrandRepository::new(
+                        cp_pool.clone(),
+                    ))),
+                )
+            } else {
+                (None, None, None, None)
+            };
+        let partner_epoch_cache = Arc::new(
+            aifina_partners::staff_epoch_revoker::PartnerStaffEpochCache::new(
+                aifina_partners::staff_epoch_revoker::MAX_CACHE_STALENESS_MS,
+            ),
+        );
         Self {
             config,
             ready: AtomicBool::new(true),
@@ -645,6 +702,16 @@ impl ApiState {
             admission_control,
             entitlement_store,
             axlic_issuer,
+            partner_epoch_cache,
+            partner_epoch_repo,
+            partner_radar_repo,
+            partner_handover_repo,
+            partner_brand_repo,
+            partner_assertion_signer: None,
+            partner_assertion_verifier: Arc::new(tokio::sync::RwLock::new(
+                aifina_partners::assertion::PartnerAssertionVerifier::new(),
+            )),
+            partner_handover_snapshot_provider: None,
             production_fail_closed: AtomicBool::new(production_fail_closed),
             bearer_sessions: Mutex::new(HashMap::new()),
             partner_session_bindings: Mutex::new(HashMap::new()),
@@ -1161,6 +1228,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             post(crate::cas_sync_routes::handle_claim_dr_writer),
         )
         .merge(crate::routes::entitlements::entitlements_router())
+        .merge(crate::routes::partner::partner_router())
         .merge(crate::routes::personas::personas_router())
         .merge(crate::routes::pii_vault::pii_vault_router())
         .layer(from_fn_with_state(

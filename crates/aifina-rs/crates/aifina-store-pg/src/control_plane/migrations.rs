@@ -5,8 +5,9 @@ use sqlx::{AssertSqlSafe, PgPool};
 use crate::pool_factory::PgStoreError;
 use crate::{
     CONTROL_PLANE_DDL_SQL, CONTROL_PLANE_P23_DDL_SQL, CONTROL_PLANE_P26_CREDITS_DDL_SQL,
-    CONTROL_PLANE_P26_LICENSING_DDL_SQL, DATA_PLANE_P26_CREDITS_DDL_SQL,
-    DATA_PLANE_P26_LICENSING_DDL_SQL, ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
+    CONTROL_PLANE_P26_LICENSING_DDL_SQL, CONTROL_PLANE_P27_PARTNERS_DDL_SQL,
+    DATA_PLANE_P26_CREDITS_DDL_SQL, DATA_PLANE_P26_LICENSING_DDL_SQL,
+    DATA_PLANE_P27_PARTNER_TX2_DDL_SQL, ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
     ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL, ORG_LOCAL_EPOCH_COORDINATOR_HELPERS_DDL_SQL,
 };
 
@@ -33,6 +34,12 @@ pub async fn apply_control_plane_migrations(admin_pool: &PgPool) -> Result<(), P
         .map_err(|e| {
             PgStoreError::Backend(format!("aifina_cp p2.6 credits migration failed: {e}"))
         })?;
+    sqlx::raw_sql(AssertSqlSafe(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.to_owned()))
+        .execute(admin_pool)
+        .await
+        .map_err(|e| {
+            PgStoreError::Backend(format!("aifina_cp p2.7 partners migration failed: {e}"))
+        })?;
     Ok(())
 }
 
@@ -44,6 +51,7 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
         ("p23_helpers", ORG_LOCAL_EPOCH_COORDINATOR_HELPERS_DDL_SQL),
         ("p26_licensing", DATA_PLANE_P26_LICENSING_DDL_SQL),
         ("p26_credits", DATA_PLANE_P26_CREDITS_DDL_SQL),
+        ("p27_partner_tx2", DATA_PLANE_P27_PARTNER_TX2_DDL_SQL),
     ] {
         sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
             .execute(admin_pool)
@@ -62,6 +70,7 @@ pub async fn apply_data_plane_p26_licensing_migrations(
     for (label, sql) in [
         ("p26_licensing", DATA_PLANE_P26_LICENSING_DDL_SQL),
         ("p26_credits", DATA_PLANE_P26_CREDITS_DDL_SQL),
+        ("p27_partner_tx2", DATA_PLANE_P27_PARTNER_TX2_DDL_SQL),
     ] {
         sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
             .execute(admin_pool)

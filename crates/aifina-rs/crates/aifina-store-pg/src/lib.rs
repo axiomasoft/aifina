@@ -12,6 +12,7 @@ pub mod custody;
 pub mod licensing;
 pub mod migration;
 pub mod outbox;
+pub mod partners;
 pub mod pii_vault_pg;
 pub mod placement_router;
 pub mod pool_factory;
@@ -83,6 +84,10 @@ pub use outbox::{
     probe_cmd_receipt_pg19, record_cmd_receipt_wal_lsn_pg19, release_cmd_receipt_lease_pg19,
     t07_safe_chunk_rows,
 };
+pub use partners::{
+    PgPartnerBrandRepository, PgPartnerEpochRepository, PgPartnerHandoverRepository,
+    PgPartnerRadarRepository, acquire_cp_partner_shared_lock,
+};
 pub use placement_router::{
     AuthorityDrContext, PlacementFreezeState, PlacementRouter, PodRoute, ReadRouteTarget,
     acquire_consistent_ro_or_primary, normalize_pg19_wal_lsn, parse_valid_pg_lsn,
@@ -118,6 +123,12 @@ pub const CONTROL_PLANE_P26_LICENSING_DDL_SQL: &str = include_str!("../sql/0004_
 /// Control Plane `aifina_cp` P2.6 credit transitions (`cp_reserve/settle/expire_release`).
 pub const CONTROL_PLANE_P26_CREDITS_DDL_SQL: &str =
     include_str!("../sql/0004b_cp_licensing_credits.sql");
+
+/// Control Plane `aifina_cp` P2.7 partner conveyor, instant revocation, radar & handover.
+pub const CONTROL_PLANE_P27_PARTNERS_DDL_SQL: &str = include_str!("../sql/0005_cp_partners.sql");
+
+/// Data Plane `pod` P2.7 partner TX2 cutover, autonomy grants, tokens & deferred authz guard.
+pub const DATA_PLANE_P27_PARTNER_TX2_DDL_SQL: &str = include_str!("../sql/0005_partner_tx2.sql");
 
 /// Data Plane P2.6 DDL Part 1/2 (licensing state, clock anchor, org bindings, close_run admission).
 pub const DATA_PLANE_P26_LICENSING_DDL_SQL: &str = include_str!("../sql/0004_licensing.sql");
