@@ -20,15 +20,53 @@ use aifina_ports::BoxFuture;
 use sqlx::{PgPool, Row};
 
 use crate::placement_router::PlacementRouter;
+use crate::pool_factory::PgStoreError;
 use crate::tenant_tx::{TenantPrologueCtx, TenantTx, TenantTxPrologue};
 
 use self::mutations::{
     apply_destruction_in_pg, insert_bundle_in_pg, register_hold_in_pg, release_hold_in_pg,
 };
 use self::queries::{
-    load_destruction_act_in_conn, load_subject_blind_indexes_in_conn, load_subject_state_in_conn,
-    map_sqlx_pii_err,
+    load_committed_destruction_acts_in_conn, load_destruction_act_in_conn,
+    load_subject_blind_indexes_in_conn, load_subject_state_in_conn, map_sqlx_pii_err,
 };
+
+/// Inserts `public.party_party` and the complete encrypted PII Vault subject bundle
+/// (`pii_vault_subject`, `pii_vault_key`, `pii_vault_cipher`, `pii_vault_blind_index`) inside an
+/// ALREADY-OPEN [`TenantTx`] so `POST /api/v1/org/parties` atomically co-commits party, vault
+/// subject, sanitized `sys_outbox`, and `cmd_receipt` (`201 Created`) in ONE PostgreSQL TX2
+/// (`Blocker 2` regression fix: failed creation NEVER caches `201 Created`!).
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_person_party_and_subject_bundle_in_tx(
+    tx: &mut TenantTx<'_>,
+    party_id: &str,
+    party_kind: &str,
+    party_name: &str,
+    subject: &SubjectRecord,
+    keys: &[VaultKeyRecord],
+    ciphers: &[VaultCipherRecord],
+    blind_indexes: &[BlindIndexRecord],
+    created_at_ms: i64,
+) -> Result<(), PgStoreError> {
+    sqlx::query(
+        "INSERT INTO public.party_party
+         (id, org_id, created_at, kind, name, name_sort_key, ext, is_active, is_folder, hierarchy_path, pii_subject_id)
+         VALUES ($1, $2, $3, $4, $5, $5, '{}', TRUE, FALSE, '/', $6)",
+    )
+    .bind(party_id)
+    .bind(&subject.org_id)
+    .bind(created_at_ms)
+    .bind(party_kind)
+    .bind(party_name)
+    .bind(&subject.id)
+    .execute(tx.conn())
+    .await
+    .map_err(|e| PgStoreError::Backend(format!("party_party insert failed: {e}")))?;
+
+    insert_bundle_in_pg(tx.conn(), subject, keys, ciphers, blind_indexes)
+        .await
+        .map_err(|e| PgStoreError::Backend(format!("pii_vault subject bundle insert failed: {e}")))
+}
 
 enum PgPoolSource {
     Static { pool: PgPool, placement_epoch: i64 },
@@ -668,6 +706,23 @@ impl PiiVaultStore for PgPiiVaultStore {
                 .await
                 .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
             Ok(ids)
+        })
+    }
+
+    fn list_committed_destruction_acts<'a>(
+        &'a self,
+        org_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<DestructionActRecord>, PiiVaultError>> {
+        Box::pin(async move {
+            let (pool, prologue) = self.resolve_pool_and_prologue(org_id, false).await?;
+            let mut tx = TenantTx::begin(&pool, prologue)
+                .await
+                .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
+            let acts = load_committed_destruction_acts_in_conn(tx.conn(), org_id).await?;
+            tx.commit()
+                .await
+                .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
+            Ok(acts)
         })
     }
 }

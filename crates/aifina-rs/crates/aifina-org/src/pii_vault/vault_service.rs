@@ -2,15 +2,17 @@
 //! (`pii.subject.read` / `pii.statutory_archive.read`), hold management, and
 //! consent-withdrawal vs explicit full-shredding entrypoint (`ADR-013`).
 
+use std::fmt;
 use std::sync::Arc;
 
-use aifina_core::{ActorKind, PrefixedUlid, canonicalize_jcs_string};
+use aifina_core::{ActorKind, IJSON_MAX_SAFE_INT, IJSON_MIN_SAFE_INT, PrefixedUlid};
 use aifina_ports::{
     DocumentRenderPort, ExternalRetentionKeyringPort, FileCustodyPort, SubjectKeySlotRef,
 };
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use jiff::Timestamp;
-use serde_json::{Map, Value};
+use serde::Deserialize;
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use zeroize::Zeroizing;
 
 use crate::pii_vault::blind_index::{BlindIndexFieldKind, compute_blind_index_hmac};
@@ -18,6 +20,7 @@ use crate::pii_vault::envelope_crypto::{AadContextParts, PiiEnvelopeCrypto};
 use crate::pii_vault::records::{
     BlindIndexRecord, RetentionHoldRecord, SubjectRecord, VaultCipherRecord, VaultKeyRecord,
 };
+use crate::pii_vault::replay_and_bundle::WormDestructionHistorySink;
 use crate::pii_vault::retention::{retention_bucket_for_iso_date, utc_date_from_epoch_secs};
 use crate::pii_vault::rkn179_act_builder::{
     Rkn179EntityDetails, Rkn179Signer, Rkn179SignerEvidenceMode,
@@ -34,9 +37,9 @@ use crate::pii_vault::vault_orchestrator::{
 };
 
 /// Strict allowlist of statutory keys permitted inside `CORE_PII` (`CORE_STATUTORY_DEK`).
-/// Operational contact fields (`phone`, `email`, `notes`, messengers, marketing preferences, etc.)
-/// MUST live exclusively in `OPERATIONAL_PII` (`OPT_OPERATIONAL_DEK`) so consent withdrawal under
-/// hold immediately and irreversibly destroys them (Blocker 3 invariant).
+/// Operational contact fields (`phone`, `mobilePhone`, `email`, `notes`, messengers, marketing
+/// preferences, etc.) MUST live exclusively in `OPERATIONAL_PII` (`OPT_OPERATIONAL_DEK`) so
+/// consent withdrawal under hold immediately and irreversibly destroys them (`Blocker 3` invariant).
 const CORE_STATUTORY_ALLOWED_KEYS: &[&str] = &[
     "fio",
     "fullName",
@@ -63,31 +66,299 @@ const CORE_STATUTORY_ALLOWED_KEYS: &[&str] = &[
     "employmentRecord",
 ];
 
-const FORBIDDEN_OPERATIONAL_KEYS_IN_CORE: &[&str] = &[
+/// Operational/contact key tokens forbidden even inside nested objects of statutory `CORE_PII` fields.
+const FORBIDDEN_NESTED_OPERATIONAL_TOKENS: &[&str] = &[
     "phone",
-    "phones",
     "mobile",
     "telephone",
     "email",
-    "emails",
     "mail",
     "telegram",
     "whatsapp",
+    "viber",
     "messenger",
-    "notes",
+    "skype",
     "note",
     "comment",
-    "comments",
     "marketing",
-    "marketingConsent",
     "channel",
-    "contactAddress",
-    "correspondenceAddress",
+    "contact",
+    "correspondence",
+    "sms",
+    "chat",
 ];
+
+/// Zeroizing JSON object key wrapper so deserialized keys are wiped on drop (`Major 7`).
+struct ZeroizingJsonKey(Zeroizing<String>);
+
+impl<'de> Deserialize<'de> for ZeroizingJsonKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct KeyVisitor;
+        impl Visitor<'_> for KeyVisitor {
+            type Value = ZeroizingJsonKey;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object key string")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(ZeroizingJsonKey(Zeroizing::new(v.to_owned())))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(ZeroizingJsonKey(Zeroizing::new(v)))
+            }
+        }
+        deserializer.deserialize_string(KeyVisitor)
+    }
+}
+
+/// Zeroizing JSON AST used for PII payload partitioning and validation (`Major 7`).
+///
+/// Every string and object key allocation is wrapped in [`Zeroizing<String>`] from creation and
+/// moved (never cloned) during partitioning, so zero unzeroized plaintext copies are dropped.
+enum ZeroizingPiiValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    UInt(u64),
+    String(Zeroizing<String>),
+    Array(Vec<ZeroizingPiiValue>),
+    Object(Vec<(Zeroizing<String>, ZeroizingPiiValue)>),
+}
+
+impl ZeroizingPiiValue {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn estimated_json_bytes(&self) -> usize {
+        match self {
+            Self::Null | Self::Bool(_) => 5,
+            Self::Int(_) | Self::UInt(_) => 24,
+            Self::String(s) => s.len().saturating_mul(2).saturating_add(4),
+            Self::Array(items) => items
+                .iter()
+                .map(|i| i.estimated_json_bytes().saturating_add(1))
+                .sum::<usize>()
+                .saturating_add(2),
+            Self::Object(entries) => entries
+                .iter()
+                .map(|(k, v)| {
+                    k.len()
+                        .saturating_mul(2)
+                        .saturating_add(v.estimated_json_bytes())
+                        .saturating_add(5)
+                })
+                .sum::<usize>()
+                .saturating_add(2),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ZeroizingPiiValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PiiValueVisitor;
+        impl<'de> Visitor<'de> for PiiValueVisitor {
+            type Value = ZeroizingPiiValue;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a Zero-Float I-JSON value")
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ZeroizingPiiValue::Null)
+            }
+
+            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(ZeroizingPiiValue::Bool(v))
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                if !(IJSON_MIN_SAFE_INT..=IJSON_MAX_SAFE_INT).contains(&v) {
+                    return Err(E::custom("integer exceeds I-JSON safe integer range"));
+                }
+                Ok(ZeroizingPiiValue::Int(v))
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                if v > IJSON_MAX_SAFE_INT as u64 {
+                    return Err(E::custom("integer exceeds I-JSON safe integer range"));
+                }
+                Ok(ZeroizingPiiValue::UInt(v))
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(ZeroizingPiiValue::String(Zeroizing::new(v.to_owned())))
+            }
+
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(ZeroizingPiiValue::String(Zeroizing::new(v)))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(el) = seq.next_element::<ZeroizingPiiValue>()? {
+                    items.push(el);
+                }
+                Ok(ZeroizingPiiValue::Array(items))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::with_capacity(map.size_hint().unwrap_or(0));
+                while let Some((ZeroizingJsonKey(k), v)) =
+                    map.next_entry::<ZeroizingJsonKey, ZeroizingPiiValue>()?
+                {
+                    entries.push((k, v));
+                }
+                Ok(ZeroizingPiiValue::Object(entries))
+            }
+        }
+        deserializer.deserialize_any(PiiValueVisitor)
+    }
+}
+
+fn upsert_zeroizing_entry(
+    entries: &mut Vec<(Zeroizing<String>, ZeroizingPiiValue)>,
+    key: Zeroizing<String>,
+    val: ZeroizingPiiValue,
+) {
+    if let Some((_, existing_val)) = entries.iter_mut().find(|(k, _)| k.as_str() == key.as_str()) {
+        *existing_val = val;
+    } else {
+        entries.push((key, val));
+    }
+}
+
+fn find_entry_str<'a>(
+    entries: &'a [(Zeroizing<String>, ZeroizingPiiValue)],
+    key: &str,
+) -> Option<&'a str> {
+    entries
+        .iter()
+        .find(|(k, _)| k.as_str() == key)
+        .and_then(|(_, v)| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn write_jcs_zeroizing_value(
+    val: &ZeroizingPiiValue,
+    out: &mut Zeroizing<Vec<u8>>,
+) -> Result<(), PiiVaultError> {
+    match val {
+        ZeroizingPiiValue::Null => out.extend_from_slice(b"null"),
+        ZeroizingPiiValue::Bool(true) => out.extend_from_slice(b"true"),
+        ZeroizingPiiValue::Bool(false) => out.extend_from_slice(b"false"),
+        ZeroizingPiiValue::Int(i) => {
+            if !(IJSON_MIN_SAFE_INT..=IJSON_MAX_SAFE_INT).contains(i) {
+                return Err(PiiVaultError::InvalidIdentifier(
+                    "integer exceeds I-JSON safe range".to_owned(),
+                ));
+            }
+            serde_json::to_writer(&mut **out, i)
+                .map_err(|e| PiiVaultError::InvalidIdentifier(format!("PII JCS int error: {e}")))?;
+        }
+        ZeroizingPiiValue::UInt(u) => {
+            if *u > IJSON_MAX_SAFE_INT as u64 {
+                return Err(PiiVaultError::InvalidIdentifier(
+                    "integer exceeds I-JSON safe range".to_owned(),
+                ));
+            }
+            serde_json::to_writer(&mut **out, u).map_err(|e| {
+                PiiVaultError::InvalidIdentifier(format!("PII JCS uint error: {e}"))
+            })?;
+        }
+        ZeroizingPiiValue::String(s) => {
+            serde_json::to_writer(&mut **out, s.as_str()).map_err(|e| {
+                PiiVaultError::InvalidIdentifier(format!("PII JCS string error: {e}"))
+            })?;
+        }
+        ZeroizingPiiValue::Array(items) => {
+            out.push(b'[');
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(b',');
+                }
+                write_jcs_zeroizing_value(item, out)?;
+            }
+            out.push(b']');
+        }
+        ZeroizingPiiValue::Object(entries) => {
+            let mut order: Vec<usize> = (0..entries.len()).collect();
+            // RFC 8785 §3.2.3: sort object keys by UTF-16 code unit order.
+            order.sort_by(|&a, &b| entries[a].0.encode_utf16().cmp(entries[b].0.encode_utf16()));
+            out.push(b'{');
+            for (idx, pos) in order.into_iter().enumerate() {
+                if idx > 0 {
+                    out.push(b',');
+                }
+                serde_json::to_writer(&mut **out, entries[pos].0.as_str()).map_err(|e| {
+                    PiiVaultError::InvalidIdentifier(format!("PII JCS key error: {e}"))
+                })?;
+                out.push(b':');
+                write_jcs_zeroizing_value(&entries[pos].1, out)?;
+            }
+            out.push(b'}');
+        }
+    }
+    Ok(())
+}
+
+fn serialize_zeroizing_object_jcs(
+    entries: Vec<(Zeroizing<String>, ZeroizingPiiValue)>,
+) -> Result<Zeroizing<Vec<u8>>, PiiVaultError> {
+    let obj = ZeroizingPiiValue::Object(entries);
+    // Pre-allocate full upper bound so the Vec never reallocates & abandons unwiped plaintext.
+    let mut out = Zeroizing::new(Vec::with_capacity(obj.estimated_json_bytes().max(64)));
+    write_jcs_zeroizing_value(&obj, &mut out)?;
+    Ok(out)
+}
+
+fn is_core_statutory_allowed_key(key: &str) -> bool {
+    CORE_STATUTORY_ALLOWED_KEYS
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(key))
+}
+
+fn is_forbidden_nested_operational_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    if lower == "tel" {
+        return true;
+    }
+    FORBIDDEN_NESTED_OPERATIONAL_TOKENS
+        .iter()
+        .any(|tok| lower.contains(tok))
+}
+
+fn check_no_nested_operational_keys(val: &ZeroizingPiiValue) -> Result<(), PiiVaultError> {
+    match val {
+        ZeroizingPiiValue::Object(entries) => {
+            for (k, v) in entries {
+                if is_forbidden_nested_operational_key(k.as_str()) {
+                    return Err(PiiVaultError::InvalidIdentifier(format!(
+                        "operational contact field '{}' must be stored in OPERATIONAL_PII, not CORE_PII",
+                        k.as_str()
+                    )));
+                }
+                check_no_nested_operational_keys(v)?;
+            }
+            Ok(())
+        }
+        ZeroizingPiiValue::Array(items) => {
+            for item in items {
+                check_no_nested_operational_keys(item)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
 
 /// Partitions a person's raw `piiPayload` UTF-8 JSON bytes into strictly separated, zeroizing
 /// `(core_pii_json, operational_pii_json, blind_index_fields)` so statutory archive data
-/// (`CORE_STATUTORY_DEK`) NEVER retains personal contacts (`phone`, `email`, `notes`, etc.).
+/// (`CORE_STATUTORY_DEK`) NEVER retains personal contacts (`phone`, `mobilePhone`, `email`,
+/// `notes`, etc.) and intermediate plaintext strings are wiped automatically on drop (`Blocker 3`, `Major 7`).
 #[allow(clippy::type_complexity)]
 pub fn partition_person_pii_payload_bytes(
     raw_json_bytes: Option<&[u8]>,
@@ -99,123 +370,172 @@ pub fn partition_person_pii_payload_bytes(
     ),
     PiiVaultError,
 > {
-    let parsed: Option<Value> = match raw_json_bytes {
+    let parsed: Option<ZeroizingPiiValue> = match raw_json_bytes {
         Some(bytes) if !bytes.is_empty() => Some(serde_json::from_slice(bytes).map_err(|e| {
             PiiVaultError::InvalidIdentifier(format!("invalid person piiPayload JSON: {e}"))
         })?),
         _ => None,
     };
-    let mut core_map = Map::new();
-    let mut opt_map = Map::new();
+    let mut core_entries: Vec<(Zeroizing<String>, ZeroizingPiiValue)> = Vec::new();
+    let mut opt_entries: Vec<(Zeroizing<String>, ZeroizingPiiValue)> = Vec::new();
     let mut blind_fields = Vec::new();
 
-    if let Some(Value::Object(obj)) = parsed.as_ref() {
-        if let Some(Value::Object(explicit_core)) = obj.get("core") {
-            for (k, v) in explicit_core {
-                if is_forbidden_operational_key(k) {
-                    return Err(PiiVaultError::InvalidIdentifier(format!(
-                        "operational contact field '{k}' is forbidden inside CORE_PII slot"
-                    )));
+    match parsed {
+        None | Some(ZeroizingPiiValue::Null) => {}
+        Some(ZeroizingPiiValue::Object(top_entries)) => {
+            let mut explicit_core: Option<Vec<(Zeroizing<String>, ZeroizingPiiValue)>> = None;
+            let mut explicit_opt: Option<Vec<(Zeroizing<String>, ZeroizingPiiValue)>> = None;
+            let mut remaining: Vec<(Zeroizing<String>, ZeroizingPiiValue)> = Vec::new();
+
+            for (k, v) in top_entries {
+                if k.as_str() == "core" {
+                    if explicit_core.is_some() {
+                        return Err(PiiVaultError::InvalidIdentifier(
+                            "duplicate 'core' section in person piiPayload is forbidden".to_owned(),
+                        ));
+                    }
+                    match v {
+                        ZeroizingPiiValue::Null => {}
+                        ZeroizingPiiValue::Object(entries) => explicit_core = Some(entries),
+                        _ => {
+                            return Err(PiiVaultError::InvalidIdentifier(
+                                "explicit 'core' section in piiPayload must be a JSON object"
+                                    .to_owned(),
+                            ));
+                        }
+                    }
+                } else if k.as_str() == "operational" {
+                    if explicit_opt.is_some() {
+                        return Err(PiiVaultError::InvalidIdentifier(
+                            "duplicate 'operational' section in person piiPayload is forbidden"
+                                .to_owned(),
+                        ));
+                    }
+                    match v {
+                        ZeroizingPiiValue::Null => {}
+                        ZeroizingPiiValue::Object(entries) => explicit_opt = Some(entries),
+                        _ => {
+                            return Err(PiiVaultError::InvalidIdentifier(
+                                "explicit 'operational' section in piiPayload must be a JSON object"
+                                    .to_owned(),
+                            ));
+                        }
+                    }
+                } else {
+                    remaining.push((k, v));
                 }
-                core_map.insert(k.clone(), v.clone());
             }
-        }
-        if let Some(Value::Object(explicit_opt)) = obj.get("operational") {
-            for (k, v) in explicit_opt {
-                opt_map.insert(k.clone(), v.clone());
+
+            // Blocker 3 root invariant: Apply the EXACT SAME strict statutory allowlist (plus
+            // recursive nested operational-contact rejection) to explicit `"core"` entries!
+            if let Some(core_sub) = explicit_core {
+                for (k, v) in core_sub {
+                    if !is_core_statutory_allowed_key(k.as_str()) {
+                        return Err(PiiVaultError::InvalidIdentifier(format!(
+                            "field '{}' is not on the statutory CORE_PII allowlist; operational/contact fields must be placed in OPERATIONAL_PII",
+                            k.as_str()
+                        )));
+                    }
+                    check_no_nested_operational_keys(&v)?;
+                    upsert_zeroizing_entry(&mut core_entries, k, v);
+                }
             }
-        }
-        for (k, v) in obj {
-            if k == "core" || k == "operational" {
-                continue;
+            if let Some(opt_sub) = explicit_opt {
+                for (k, v) in opt_sub {
+                    upsert_zeroizing_entry(&mut opt_entries, k, v);
+                }
             }
-            if CORE_STATUTORY_ALLOWED_KEYS
-                .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(k))
+            for (k, v) in remaining {
+                if is_core_statutory_allowed_key(k.as_str()) {
+                    check_no_nested_operational_keys(&v)?;
+                    upsert_zeroizing_entry(&mut core_entries, k, v);
+                } else {
+                    upsert_zeroizing_entry(&mut opt_entries, k, v);
+                }
+            }
+
+            let extract_core_or_opt = |key: &str| -> Option<Zeroizing<String>> {
+                find_entry_str(&core_entries, key)
+                    .or_else(|| find_entry_str(&opt_entries, key))
+                    .map(|s| Zeroizing::new(s.to_owned()))
+            };
+            let extract_opt = |key: &str| -> Option<Zeroizing<String>> {
+                find_entry_str(&opt_entries, key).map(|s| Zeroizing::new(s.to_owned()))
+            };
+
+            if let Some(snils) = extract_core_or_opt("snils") {
+                blind_fields.push((BlindIndexFieldKind::Snils11, snils));
+            }
+            if let Some(inn) = extract_core_or_opt("inn").or_else(|| extract_core_or_opt("innFl")) {
+                blind_fields.push((BlindIndexFieldKind::InnFl12, inn));
+            }
+            if let Some(passport) = extract_core_or_opt("passport") {
+                blind_fields.push((BlindIndexFieldKind::PassportHash, passport));
+            }
+            if let Some(phone) = extract_opt("phone")
+                .or_else(|| extract_opt("mobile"))
+                .or_else(|| extract_opt("mobilePhone"))
+                .or_else(|| extract_opt("contactPhone"))
             {
-                core_map.insert(k.clone(), v.clone());
-            } else {
-                opt_map.insert(k.clone(), v.clone());
+                blind_fields.push((BlindIndexFieldKind::PhoneE164, phone));
+            }
+            if let Some(email) = extract_opt("email").or_else(|| extract_opt("workEmail")) {
+                blind_fields.push((BlindIndexFieldKind::EmailNorm, email));
             }
         }
-
-        let extract_str = |key: &str| -> Option<String> {
-            core_map
-                .get(key)
-                .or_else(|| opt_map.get(key))
-                .or_else(|| obj.get(key))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-        };
-        if let Some(snils) = extract_str("snils") {
-            blind_fields.push((BlindIndexFieldKind::Snils11, Zeroizing::new(snils)));
-        }
-        if let Some(inn) = extract_str("inn").or_else(|| extract_str("innFl")) {
-            blind_fields.push((BlindIndexFieldKind::InnFl12, Zeroizing::new(inn)));
-        }
-        if let Some(passport) = extract_str("passport") {
-            blind_fields.push((BlindIndexFieldKind::PassportHash, Zeroizing::new(passport)));
-        }
-        if let Some(phone) = extract_str("phone").or_else(|| extract_str("mobile")) {
-            blind_fields.push((BlindIndexFieldKind::PhoneE164, Zeroizing::new(phone)));
-        }
-        if let Some(email) = extract_str("email") {
-            blind_fields.push((BlindIndexFieldKind::EmailNorm, Zeroizing::new(email)));
+        Some(_) => {
+            return Err(PiiVaultError::InvalidIdentifier(
+                "person piiPayload must be a JSON object".to_owned(),
+            ));
         }
     }
 
-    let core_json = canonicalize_jcs_string(&Value::Object(core_map))
-        .map_err(|e| PiiVaultError::InvalidIdentifier(format!("core PII JCS error: {e}")))?;
-    let opt_json = canonicalize_jcs_string(&Value::Object(opt_map))
-        .map_err(|e| PiiVaultError::InvalidIdentifier(format!("operational PII JCS error: {e}")))?;
-    Ok((
-        Zeroizing::new(core_json.into_bytes()),
-        Zeroizing::new(opt_json.into_bytes()),
-        blind_fields,
-    ))
+    let core_bytes = serialize_zeroizing_object_jcs(core_entries)?;
+    let opt_bytes = serialize_zeroizing_object_jcs(opt_entries)?;
+    Ok((core_bytes, opt_bytes, blind_fields))
 }
 
-fn is_forbidden_operational_key(key: &str) -> bool {
-    FORBIDDEN_OPERATIONAL_KEYS_IN_CORE
-        .iter()
-        .any(|f| f.eq_ignore_ascii_case(key))
-}
-
-fn check_no_operational_keys_recursive(val: &Value) -> Result<(), PiiVaultError> {
-    match val {
-        Value::Object(map) => {
-            for (k, v) in map {
-                if is_forbidden_operational_key(k) {
-                    return Err(PiiVaultError::InvalidIdentifier(format!(
-                        "operational contact field '{k}' must be stored in OPERATIONAL_PII, not CORE_PII"
-                    )));
-                }
-                check_no_operational_keys_recursive(v)?;
-            }
-            Ok(())
-        }
-        Value::Array(arr) => {
-            for item in arr {
-                check_no_operational_keys_recursive(item)?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-/// Validates that a `CORE_PII` JSON payload contains zero operational contact fields (`phone`,
-/// `email`, `notes`, messengers, etc.) so consent withdrawal under hold never leaves contacts behind.
+/// Validates that a `CORE_PII` JSON payload contains ONLY statutory allowlisted top-level fields
+/// and ZERO operational contact fields (`phone`, `mobilePhone`, `email`, `notes`, messengers, etc.)
+/// even inside nested objects, wiping all intermediate plaintext strings on drop (`Blocker 3`, `Major 7`).
 pub fn validate_core_pii_has_no_operational_fields(core_bytes: &[u8]) -> Result<(), PiiVaultError> {
     if core_bytes.is_empty() {
         return Ok(());
     }
-    if let Ok(val) = serde_json::from_slice::<Value>(core_bytes) {
-        check_no_operational_keys_recursive(&val)?;
+    let val: ZeroizingPiiValue = serde_json::from_slice(core_bytes).map_err(|e| {
+        PiiVaultError::InvalidIdentifier(format!("invalid CORE_PII JSON payload: {e}"))
+    })?;
+    match val {
+        ZeroizingPiiValue::Object(entries) => {
+            for (k, v) in &entries {
+                if !is_core_statutory_allowed_key(k.as_str()) {
+                    return Err(PiiVaultError::InvalidIdentifier(format!(
+                        "field '{}' is not on the statutory CORE_PII allowlist; operational/contact fields must be stored in OPERATIONAL_PII",
+                        k.as_str()
+                    )));
+                }
+                check_no_nested_operational_keys(v)?;
+            }
+            Ok(())
+        }
+        _ => Err(PiiVaultError::InvalidIdentifier(
+            "CORE_PII payload must be a JSON object".to_owned(),
+        )),
     }
-    Ok(())
+}
+
+/// Prepared, encrypted PII Vault subject bundle ready to be persisted atomically inside one DB
+/// transaction (`PiiVaultStore::insert_subject_bundle` or a co-committed PG `HttpTx2Bridge` hook).
+#[derive(Debug, Clone)]
+pub struct PreparedSubjectBundle {
+    /// Subject metadata row.
+    pub subject: SubjectRecord,
+    /// Wrapped DEK rows (`CORE_STATUTORY_DEK` + `OPT_OPERATIONAL_DEK`).
+    pub keys: Vec<VaultKeyRecord>,
+    /// XChaCha20-Poly1305 AEAD cipher rows (`CORE_PII` + `OPERATIONAL_PII`).
+    pub ciphers: Vec<VaultCipherRecord>,
+    /// HMAC-SHA256 blind index rows across all active BIK versions.
+    pub blind_indexes: Vec<BlindIndexRecord>,
 }
 
 /// High-level 152-FZ PII Vault domain service coordinating crypto, authorization, audit, and custody.
@@ -228,6 +548,7 @@ pub struct PiiVaultService<S: PiiVaultStore> {
     operator: Rkn179EntityDetails,
     processor: Option<Rkn179EntityDetails>,
     signer_mode: Rkn179SignerEvidenceMode,
+    worm_sink: Option<Arc<dyn WormDestructionHistorySink>>,
 }
 
 impl<S: PiiVaultStore> PiiVaultService<S> {
@@ -253,16 +574,25 @@ impl<S: PiiVaultStore> PiiVaultService<S> {
             operator,
             processor,
             signer_mode,
+            worm_sink: None,
         }
     }
 
-    /// Creates a new subject with two independent 32-byte DEKs (`CORE_STATUTORY_DEK` and
-    /// `OPT_OPERATIONAL_DEK`), externally wrapped through [`ExternalRetentionKeyringPort`],
-    /// separate AEAD ciphertexts, and versioned blind indexes.
-    pub async fn create_subject(
+    /// Attaches a write-ahead external [`WormDestructionHistorySink`] invoked strictly BEFORE
+    /// Phase 4 database destruction commits (`Blocker 6`).
+    #[must_use]
+    pub fn with_worm_sink(mut self, sink: Arc<dyn WormDestructionHistorySink>) -> Self {
+        self.worm_sink = Some(sink);
+        self
+    }
+
+    /// Validates, encrypts, wraps DEKs, and builds blind indexes for a new subject without yet
+    /// committing to storage — enabling atomic co-commit with `party_party`, `sys_outbox`, and
+    /// `cmd_receipt` inside a single PostgreSQL `TenantTx` (`Blocker 2` atomicity invariant).
+    pub fn prepare_subject_bundle(
         &self,
         input: CreateSubjectInput,
-    ) -> Result<SubjectRecord, PiiVaultError> {
+    ) -> Result<PreparedSubjectBundle, PiiVaultError> {
         validate_core_pii_has_no_operational_fields(input.core_pii_json.as_slice())?;
         let deks = PiiEnvelopeCrypto::generate_subject_deks()?;
         let bucket_date = input
@@ -329,10 +659,31 @@ impl<S: PiiVaultStore> PiiVaultService<S> {
             }
         }
 
+        Ok(PreparedSubjectBundle {
+            subject,
+            keys,
+            ciphers,
+            blind_indexes,
+        })
+    }
+
+    /// Creates a new subject with two independent 32-byte DEKs (`CORE_STATUTORY_DEK` and
+    /// `OPT_OPERATIONAL_DEK`), externally wrapped through [`ExternalRetentionKeyringPort`],
+    /// separate AEAD ciphertexts, and versioned blind indexes.
+    pub async fn create_subject(
+        &self,
+        input: CreateSubjectInput,
+    ) -> Result<SubjectRecord, PiiVaultError> {
+        let bundle = self.prepare_subject_bundle(input)?;
         self.store
-            .insert_subject_bundle(&subject, &keys, &ciphers, &blind_indexes)
+            .insert_subject_bundle(
+                &bundle.subject,
+                &bundle.keys,
+                &bundle.ciphers,
+                &bundle.blind_indexes,
+            )
             .await?;
-        Ok(subject)
+        Ok(bundle.subject)
     }
 
     /// Reads ordinary subject PII (`pii.subject.read`).
@@ -654,7 +1005,7 @@ impl<S: PiiVaultStore> PiiVaultService<S> {
     }
 
     fn orchestrator(&self) -> PiiDestructionOrchestrator<S> {
-        PiiDestructionOrchestrator::new(
+        let orch = PiiDestructionOrchestrator::new(
             Arc::clone(&self.store),
             Arc::clone(&self.keyring),
             Arc::clone(&self.renderer),
@@ -663,7 +1014,11 @@ impl<S: PiiVaultStore> PiiVaultService<S> {
             self.operator.clone(),
             self.processor.clone(),
             self.signer_mode,
-        )
+        );
+        match self.worm_sink {
+            Some(ref sink) => orch.with_worm_sink(Arc::clone(sink)),
+            None => orch,
+        }
     }
 
     fn decrypt_slot_bytes(

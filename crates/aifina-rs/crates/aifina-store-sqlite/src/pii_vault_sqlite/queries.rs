@@ -256,6 +256,52 @@ pub(super) fn query_subject_state(
     Ok((subj, keys, ciphers, holds))
 }
 
+pub(super) fn query_committed_destruction_acts(
+    conn: &Connection,
+    org_id: &str,
+) -> Result<Vec<DestructionActRecord>, PiiVaultError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, org_id, operation_id, act_number, subject_id, destroyed_slot,
+                    destroyed_key_sha256, destruction_reason_code, ispdn_identifier,
+                    destruction_method, executed_by_actor_id, ukep_signature_id,
+                    vaulter_pdfa_node_ref, journal_extract_node_ref, pdfa_sha256_hex,
+                    signature_sha256_hex, journal_audit_record_id, retain_act_until, created_at
+             FROM pii_vault_destruction_act
+             WHERE org_id = ?1
+             ORDER BY created_at ASC, id ASC",
+        )
+        .map_err(map_sqlite_err)?;
+    let rows = stmt
+        .query_map(params![org_id], |r| {
+            Ok(DestructionActRecord {
+                id: r.get(0)?,
+                org_id: r.get(1)?,
+                operation_id: r.get(2)?,
+                act_number: r.get(3)?,
+                subject_id: r.get(4)?,
+                destroyed_slot: parse_destruction_slot(&r.get::<_, String>(5)?),
+                destroyed_key_sha256: r.get(6)?,
+                destruction_reason_code: parse_reason(&r.get::<_, String>(7)?),
+                ispdn_identifier: r.get(8)?,
+                destruction_method: r.get(9)?,
+                executed_by_actor_id: r.get(10)?,
+                ukep_signature_id: r.get(11)?,
+                vaulter_pdfa_node_ref: r.get(12)?,
+                journal_extract_node_ref: r.get(13)?,
+                pdfa_sha256_hex: r.get(14)?,
+                signature_sha256_hex: r.get(15)?,
+                journal_audit_record_id: r.get(16)?,
+                retain_act_until: r.get(17)?,
+                created_at: r.get(18)?,
+            })
+        })
+        .map_err(map_sqlite_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(map_sqlite_err)?;
+    Ok(rows)
+}
+
 pub(super) fn query_destruction_act(
     conn: &Connection,
     org_id: &str,

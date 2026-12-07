@@ -173,6 +173,7 @@ fn is_ai_forbidden_route(method: &Method, path: &str) -> bool {
             || path.ends_with("/seal-year")
             || path.ends_with("/activate-axlic")
             || path.ends_with("/revoke")
+            || path == "/api/v1/org/pii/retention-mandates"
             || path.ends_with("/claim-dr-writer")
             || path == "/api/v1/authz/roles/grant"
             || path.ends_with("/shred")

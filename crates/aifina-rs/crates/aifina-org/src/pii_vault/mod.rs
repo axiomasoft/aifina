@@ -35,7 +35,7 @@ pub use records::{
 };
 pub use replay_and_bundle::{
     PiiVaultBundle, ReplayReport, SignedWormActEntry, SignedWormActHistory,
-    export_pii_vault_bundle, import_pii_vault_bundle_and_reapply,
+    WormDestructionHistorySink, export_pii_vault_bundle, import_pii_vault_bundle_and_reapply,
     reapply_post_cutoff_destruction_acts,
 };
 pub use retention::{
@@ -63,6 +63,6 @@ pub use vault_orchestrator::{
     PiiDestructionOrchestrator,
 };
 pub use vault_service::{
-    PiiVaultService, partition_person_pii_payload_bytes,
+    PiiVaultService, PreparedSubjectBundle, partition_person_pii_payload_bytes,
     validate_core_pii_has_no_operational_fields,
 };

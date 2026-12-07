@@ -48,7 +48,7 @@ pub use migration::{
     verify_ledger_balance_and_seals_pg, verify_ledger_balance_and_seals_sqlite,
     verify_pg_referential_integrity,
 };
-pub use pii_vault_pg::PgPiiVaultStore;
+pub use pii_vault_pg::{PgPiiVaultStore, insert_person_party_and_subject_bundle_in_tx};
 pub use sync::{
     CAS_CHUNK_BYTES, CasHeadState, CasUploadMeta, DELTA_PULL_MAX_LIMIT, DeltaItem, DeltaPage,
     OfflineOutboxPushItem, OfflinePushOutcome, OfflineSyncOperation, PullCursor, ResumableCasStore,

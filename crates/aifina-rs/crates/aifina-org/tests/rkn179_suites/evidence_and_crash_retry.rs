@@ -226,9 +226,10 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
     );
 
     // Verify ControlledSignedOriginalWithCommissionNames mode works explicitly when enabled.
+    let ctrl_keyring = Arc::new(InMemoryExternalRetentionKeyring::new());
     let ctrl_svc = PiiVaultService::new(
         Arc::clone(&store),
-        Arc::new(InMemoryExternalRetentionKeyring::new()),
+        ctrl_keyring.clone(),
         Arc::new(TypstDocumentRenderAdapter::new()),
         Arc::clone(&custody),
         signing_key.clone(),
@@ -438,6 +439,164 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
             .await
             .is_err(),
         "Blocker 7: fabricated CERT-UKEP-* thumbprint MUST be rejected"
+    );
+
+    // Blocker 6: Write-ahead external WORM history ordering invariant!
+    // 1) If external WORM sink fails BEFORE Phase 4 DB commit, DB MUST NOT commit destruction!
+    use aifina_org::pii_vault::{PiiVaultStore as _, VaultStatus};
+    struct FailingWormSink;
+    impl aifina_org::pii_vault::WormDestructionHistorySink for FailingWormSink {
+        fn append_and_fsync_act(
+            &self,
+            _act: &aifina_org::pii_vault::DestructionActRecord,
+            _journal_payload_jcs: &str,
+            _verified_through_utc_ms: i64,
+        ) -> Result<(), aifina_org::pii_vault::PiiVaultError> {
+            Err(
+                aifina_org::pii_vault::PiiVaultError::WormHistoryUnverifiable(
+                    "injected WORM fsync failure".to_owned(),
+                ),
+            )
+        }
+    }
+
+    let failing_worm_svc = PiiVaultService::new(
+        Arc::clone(&store),
+        ctrl_keyring.clone(),
+        Arc::new(TypstDocumentRenderAdapter::new()),
+        Arc::clone(&custody),
+        signing_key.clone(),
+        default_operator(),
+        None,
+        Rkn179SignerEvidenceMode::ControlledSignedOriginalWithCommissionNames,
+    )
+    .with_worm_sink(Arc::new(FailingWormSink));
+
+    assert!(
+        failing_worm_svc
+            .shred_subject_all_keys(
+                &authz,
+                &s_fake,
+                DestructionReasonCode::RetentionExpired,
+                default_signers(actor, Some("Председатель Комиссии А.А."), &vk),
+                "cmd_worm_fail_before_db",
+                None,
+            )
+            .await
+            .is_err(),
+        "Blocker 6: failing write-ahead WORM sink MUST abort before Phase 4 DB commit"
+    );
+    let (still_uncommitted, _, _, _) = store
+        .load_subject_state(org_id.as_str(), &s_fake)
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_ne!(
+        still_uncommitted.vault_status,
+        VaultStatus::CryptoShredded,
+        "Blocker 6: DB MUST remain uncommitted when write-ahead WORM append fails"
+    );
+    assert!(
+        store
+            .load_destruction_act(org_id.as_str(), &s_fake, DestructionSlot::AllSubjectKeys)
+            .await
+            .map_err(|e| e.to_string())?
+            .is_none(),
+        "Blocker 6: NO destruction act row may be committed when WORM append fails"
+    );
+
+    // 2) Crash AFTER write-ahead WORM append+fsync (Phase 3.5) and BEFORE Phase 4 DB commit:
+    //    external WORM history ALREADY has the signed act, and replay at cutoff=0 finishes DB destruction!
+    let worm_recorded: Arc<
+        std::sync::Mutex<Vec<(aifina_org::pii_vault::DestructionActRecord, String, i64)>>,
+    > = Arc::new(std::sync::Mutex::new(Vec::new()));
+    struct RecordingWormSink(
+        Arc<std::sync::Mutex<Vec<(aifina_org::pii_vault::DestructionActRecord, String, i64)>>>,
+    );
+    impl aifina_org::pii_vault::WormDestructionHistorySink for RecordingWormSink {
+        fn append_and_fsync_act(
+            &self,
+            act: &aifina_org::pii_vault::DestructionActRecord,
+            journal_payload_jcs: &str,
+            verified_through_utc_ms: i64,
+        ) -> Result<(), aifina_org::pii_vault::PiiVaultError> {
+            let mut g = self.0.lock().map_err(|_| {
+                aifina_org::pii_vault::PiiVaultError::Storage("recording lock poisoned".to_owned())
+            })?;
+            g.push((
+                act.clone(),
+                journal_payload_jcs.to_owned(),
+                verified_through_utc_ms,
+            ));
+            Ok(())
+        }
+    }
+    let rec_worm_svc = PiiVaultService::new(
+        Arc::clone(&store),
+        ctrl_keyring.clone(),
+        Arc::new(TypstDocumentRenderAdapter::new()),
+        Arc::clone(&custody),
+        signing_key.clone(),
+        default_operator(),
+        None,
+        Rkn179SignerEvidenceMode::ControlledSignedOriginalWithCommissionNames,
+    )
+    .with_worm_sink(Arc::new(RecordingWormSink(Arc::clone(&worm_recorded))));
+
+    assert!(
+        rec_worm_svc
+            .shred_subject_all_keys(
+                &authz,
+                &s_fake,
+                DestructionReasonCode::RetentionExpired,
+                default_signers(actor, Some("Председатель Комиссии А.А."), &vk),
+                "cmd_worm_crash_after_fsync",
+                Some(CrashBoundary::AfterWormBeforeDbCommit),
+            )
+            .await
+            .is_err()
+    );
+    let recorded_entries = worm_recorded
+        .lock()
+        .map_err(|_| "recording lock poisoned".to_owned())?
+        .clone();
+    assert_eq!(
+        recorded_entries.len(),
+        1,
+        "Blocker 6: external WORM history MUST contain the act before DB commit"
+    );
+    let mut all_acts: Vec<(aifina_org::pii_vault::DestructionActRecord, String)> = store
+        .list_committed_destruction_acts(org_id.as_str())
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|a| (a, "{}".to_owned()))
+        .collect();
+    let max_ts = recorded_entries[0].2;
+    all_acts.push((recorded_entries[0].0.clone(), recorded_entries[0].1.clone()));
+    let signed_history =
+        aifina_org::pii_vault::SignedWormActHistory::build_signed(max_ts, &all_acts, &signing_key)
+            .map_err(|e| e.to_string())?;
+    let rep = aifina_org::pii_vault::reapply_post_cutoff_destruction_acts(
+        store.as_ref(),
+        ctrl_keyring.as_ref(),
+        org_id.as_str(),
+        0,
+        Some(&signed_history),
+        &vk,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(
+        rep.reapplied_count, 1,
+        "Blocker 6: replay MUST complete the pre-commit WORM act on DB recovery"
+    );
+    let (shredded_after_replay, _, _, _) = store
+        .load_subject_state(org_id.as_str(), &s_fake)
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        shredded_after_replay.vault_status,
+        VaultStatus::CryptoShredded
     );
     Ok(())
 }

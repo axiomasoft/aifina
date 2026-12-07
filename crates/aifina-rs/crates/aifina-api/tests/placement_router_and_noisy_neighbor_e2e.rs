@@ -620,6 +620,8 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             pii_worm_history_path: None,
             pii_worm_signing_key_path: None,
             pii_operator: None,
+            pii_signers_config_path: None,
+            pii_retention_mandates_path: None,
         },
         CancellationToken::new(),
     )
@@ -647,6 +649,8 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             pii_worm_history_path: None,
             pii_worm_signing_key_path: None,
             pii_operator: None,
+            pii_signers_config_path: None,
+            pii_retention_mandates_path: None,
         },
         CancellationToken::new(),
     )
@@ -904,6 +908,8 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         pii_worm_history_path: None,
         pii_worm_signing_key_path: None,
         pii_operator: None,
+        pii_signers_config_path: None,
+        pii_retention_mandates_path: None,
     };
     let prod_state = Arc::new(
         ApiState::new_production_pg(

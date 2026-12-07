@@ -349,6 +349,24 @@ impl PlacementRouter {
         Ok(rows)
     }
 
+    /// Looks up the authoritative `tenant_account_id` for `org_id` from `aifina_cp.cp_tenant_placement`.
+    pub async fn lookup_tenant_id_for_org(
+        &self,
+        org_id: &str,
+    ) -> Result<Option<String>, PgStoreError> {
+        let Some(cp) = &self.cp_pool else {
+            return Ok(None);
+        };
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT tenant_account_id FROM aifina_cp.cp_tenant_placement WHERE org_id = $1",
+        )
+        .bind(org_id)
+        .fetch_optional(cp)
+        .await
+        .map_err(|e| PgStoreError::Backend(format!("lookup_tenant_id_for_org failed: {e}")))?;
+        Ok(row.map(|(t,)| t))
+    }
+
     /// Returns the attached Control Plane `PgPool`, if configured.
     #[must_use]
     pub const fn cp_pool(&self) -> Option<&PgPool> {

@@ -30,7 +30,9 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aifina_api::pii_vault_runtime::{RegisteredRkn179Signer, ServerPiiVaultStore};
+use aifina_api::pii_vault_runtime::{
+    RegisteredRkn179Signer, Rkn179SignerConfigEntry, ServerPiiVaultStore,
+};
 use aifina_api::workers::crypto_shredding_scheduler::run_scheduled_expiry_tick;
 use aifina_api::{ApiConfig, ApiState, BearerSession, PgServerConfig, build_router};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
@@ -487,8 +489,37 @@ async fn live_axum_pii_vault_423_ai_403_sanitizer_422_person_surrogate_and_sched
         writes_before
     );
 
+    // 5a. Blocker 3: Explicit `"core"` sub-object with operational contact (`mobilePhone`) MUST be rejected!
+    let (st_bad_core, raw_bad_core, json_bad_core) = http_call(
+        addr,
+        Method::POST,
+        "/api/v1/org/parties",
+        &[
+            ("Authorization", "Bearer tok_acct"),
+            ("Idempotency-Key", "idem_p25_party_bad_core_01"),
+        ],
+        Some(json!({
+            "partyId": "pty_01J00000000000000000000554",
+            "kind": "person",
+            "name": "Нарушитель Слота",
+            "piiPayload": {
+                "core": {
+                    "fio": "Нарушитель Слота",
+                    "mobilePhone": "+79998887766"
+                }
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_bad_core,
+        StatusCode::BAD_REQUEST,
+        "Blocker 3: explicit core.mobilePhone MUST be rejected with 400 invalid_payload: raw={raw_bad_core}"
+    );
+    assert_eq!(json_bad_core["code"], "aifina.validation.invalid_payload");
+
     // 5. Blocker 3: Live POST /api/v1/org/parties (kind='person') partitions CORE vs OPERATIONAL;
-    //    subsequent consent_withdrawal destroys phone, email, and notes from the archive!
+    //    subsequent consent_withdrawal destroys phone, mobilePhone, email, and notes from the archive!
     let pty_id = "pty_01J00000000000000000000555";
     let (st_pty, raw_pty, json_pty) = http_call(
         addr,
@@ -506,6 +537,7 @@ async fn live_axum_pii_vault_423_ai_403_sanitizer_422_person_surrogate_and_sched
                 "fio": "Смирнов Алексей Викторович",
                 "snils": "112-233-445 95",
                 "phone": "+79995550055",
+                "mobilePhone": "+79995550099",
                 "email": "smirnov@example.ru",
                 "notes": "предпочитает звонки после 18:00"
             }
@@ -534,7 +566,7 @@ async fn live_axum_pii_vault_423_ai_403_sanitizer_422_person_surrogate_and_sched
     .await?;
     assert_eq!(st_p_wd, StatusCode::OK, "raw={raw_p_wd}");
 
-    // Archive read MUST return statutory FIO + SNILS and MUST NOT contain phone, email, or notes!
+    // Archive read MUST return statutory FIO + SNILS and MUST NOT contain phone, mobilePhone, email, or notes!
     let (st_p_arch, raw_p_arch, json_p_arch) = http_call(
         addr,
         Method::GET,
@@ -554,8 +586,10 @@ async fn live_axum_pii_vault_423_ai_403_sanitizer_422_person_surrogate_and_sched
     assert_eq!(json_p_arch["data"]["payload"]["snils"], "112-233-445 95");
     assert!(
         json_p_arch["data"]["payload"].get("phone").is_none()
-            && !raw_p_arch.contains("+79995550055"),
-        "Blocker 3: phone MUST NOT survive consent withdrawal in CORE archive: {raw_p_arch}"
+            && json_p_arch["data"]["payload"].get("mobilePhone").is_none()
+            && !raw_p_arch.contains("+79995550055")
+            && !raw_p_arch.contains("+79995550099"),
+        "Blocker 3: phone/mobilePhone MUST NOT survive consent withdrawal in CORE archive: {raw_p_arch}"
     );
     assert!(
         json_p_arch["data"]["payload"].get("email").is_none()
@@ -786,8 +820,30 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
     let ext_kr = base_dir.join("external_custody/retention.jcs");
     let worm_path = base_dir.join("external_worm/destruction_history.jcs");
     let worm_key_path = base_dir.join("external_worm/worm_signing.key");
+    let signers_dir = base_dir.join("external_signers");
+    let officer_key_path = signers_dir.join("officer_volkov.key");
+    let signers_cfg_path = signers_dir.join("rkn179_signers.json");
+    let mandates_path = base_dir.join("external_mandates/retention_mandates.jcs");
     let pg_data_dir = base_dir.join("pg_data");
     std::fs::create_dir_all(&pg_data_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&signers_dir).map_err(|e| e.to_string())?;
+
+    // Blocker 7: Write real production officer Ed25519 key & RKN-179 signers config JSON on disk
+    // so production `ApiState::new_production_pg` loads responsible signers WITHOUT test hooks!
+    let officer_sk = SigningKey::from_bytes(&[0xC3u8; 32]);
+    std::fs::write(&officer_key_path, hex::encode(officer_sk.to_bytes()))
+        .map_err(|e| e.to_string())?;
+    let signers_cfg = vec![Rkn179SignerConfigEntry {
+        actor_id: admin_actor.to_string(),
+        full_name: "Волков Дмитрий Олегович".to_owned(),
+        position: "Ответственный за организацию обработки ПДн".to_owned(),
+        signing_key_path: officer_key_path.clone(),
+    }];
+    std::fs::write(
+        &signers_cfg_path,
+        canonicalize_jcs_string(&signers_cfg).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
 
     // Blocker 1: `ApiState::new_production_pg` MUST FAIL CLOSED when no persistent keyring path is given!
     let missing_kr_res = ApiState::new_production_pg(
@@ -804,6 +860,8 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
             pii_worm_history_path: None,
             pii_worm_signing_key_path: None,
             pii_operator: None,
+            pii_signers_config_path: None,
+            pii_retention_mandates_path: None,
         },
         CancellationToken::new(),
     )
@@ -811,6 +869,32 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
     assert!(
         missing_kr_res.is_err(),
         "Blocker 1: new_production_pg MUST reject missing persistent external keyring"
+    );
+
+    // Blocker 7: `ApiState::new_production_pg` MUST FAIL CLOSED when operator is set without signers config!
+    let missing_signers_res = ApiState::new_production_pg(
+        ApiConfig::default(),
+        PgServerConfig {
+            cp_dsn: pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
+            default_pod_id: Some(pod_id.to_owned()),
+            default_pod_rw_dsn: Some(pg.odyssey_runtime_dsn()),
+            default_pod_ro_dsn: Some(pg.odyssey_runtime_dsn()),
+            default_pod_worker_dsn: None,
+            default_pod_migrator_dsn: None,
+            pii_retention_keyring_path: Some(ext_kr.clone()),
+            pii_db_data_dir: Some(pg_data_dir.clone()),
+            pii_worm_history_path: Some(worm_path.clone()),
+            pii_worm_signing_key_path: Some(worm_key_path.clone()),
+            pii_operator: Some(deployment_operator()),
+            pii_signers_config_path: None,
+            pii_retention_mandates_path: None,
+        },
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(
+        missing_signers_res.is_err(),
+        "Blocker 7: new_production_pg MUST reject operator configured without responsible signers config"
     );
 
     let pg_cfg = PgServerConfig {
@@ -825,12 +909,21 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
         pii_worm_history_path: Some(worm_path.clone()),
         pii_worm_signing_key_path: Some(worm_key_path.clone()),
         pii_operator: Some(deployment_operator()),
+        pii_signers_config_path: Some(signers_cfg_path.clone()),
+        pii_retention_mandates_path: Some(mandates_path.clone()),
     };
 
     let now_secs = now_utc_secs();
-    let officer_sk = SigningKey::from_bytes(&[0xC3u8; 32]);
+    let today_iso = utc_date_from_epoch_secs(now_secs);
+    let yesterday_iso = today_iso
+        .parse::<jiff::civil::Date>()
+        .map_err(|e| e.to_string())?
+        .checked_sub(1.day())
+        .map_err(|e| e.to_string())?
+        .to_string();
 
     // Helper to boot an isolated production PG ApiState instance & register bearer sessions.
+    // ZERO test-only `register_responsible_signer` or `register_retention_mandate` calls!
     let boot_instance = |cfg: PgServerConfig| {
         let ten_id = ten_id.clone();
         let org_id = org_id.clone();
@@ -838,7 +931,6 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
         let admin_actor = admin_actor.clone();
         let acct_ses = acct_ses.clone();
         let admin_ses = admin_ses.clone();
-        let officer_sk = officer_sk.clone();
         async move {
             let state = Arc::new(
                 ApiState::new_production_pg(ApiConfig::default(), cfg, CancellationToken::new())
@@ -851,18 +943,11 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
                 state.pii_vault.is_pg_backed(),
                 "Blocker 1: new_production_pg MUST wire PostgreSQL PII Vault store"
             );
-            state
-                .pii_vault
-                .register_responsible_signer(
-                    RegisteredRkn179Signer::new(
-                        admin_actor.as_str(),
-                        "Волков Дмитрий Олегович",
-                        "Ответственный за организацию обработки ПДн",
-                        officer_sk,
-                    )
-                    .map_err(|e| e.to_string())?,
-                )
-                .map_err(|e| e.to_string())?;
+            assert_eq!(
+                state.pii_vault.registered_signer_count(),
+                1,
+                "Blocker 7: new_production_pg MUST load responsible signers from production config"
+            );
             for (aid, role) in [
                 (acct_actor.as_str(), "builtin.chief_accountant"),
                 (admin_actor.as_str(), "builtin.instance_admin"),
@@ -932,7 +1017,7 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
         }
     };
 
-    // --- INSTANCE 1: Create person party via HTTP + read PII (writes PG vault + PG authz_read_audit) ---
+    // --- INSTANCE 1: Create person party via HTTP + test B2 atomic rollback + register persistent mandate ---
     let state1 = boot_instance(pg_cfg.clone()).await?;
     let listener1 = TcpListener::bind("127.0.0.1:0")
         .await
@@ -970,6 +1055,138 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
         .as_str()
         .ok_or("missing piiSubjectId")?
         .to_owned();
+
+    // Blocker 2 regression test: duplicate SNILS blind index fails INSIDE PG TX2 after `party_party`
+    // and `pii_vault_subject` inserts! PG MUST roll back the entire TX2 so ZERO `201 Created` receipt,
+    // ZERO orphan party, and ZERO orphan subject are committed — and retrying the SAME Idempotency-Key
+    // MUST NOT replay `201 Created`!
+    let pty_dup_id = "pty_01J00000000000000000000656";
+    let dup_body = json!({
+        "partyId": pty_dup_id,
+        "kind": "person",
+        "name": "Дубль СНИЛС Ошибка",
+        "piiPayload": {
+            "fio": "Дубль СНИЛС Ошибка",
+            "snils": "112-233-445 95",
+            "phone": "+79996660099",
+            "email": "dup@example.ru"
+        }
+    });
+    let (st_dup1, raw_dup1, _) = http_call(
+        addr1,
+        Method::POST,
+        "/api/v1/org/parties",
+        &[
+            ("Authorization", "Bearer tok_pg_acct"),
+            ("Idempotency-Key", "idem_pg19_party_dup_fail"),
+        ],
+        Some(dup_body.clone()),
+    )
+    .await?;
+    assert_ne!(
+        st_dup1,
+        StatusCode::CREATED,
+        "Blocker 2 regression: failed subject creation MUST NOT return 201 Created: raw={raw_dup1}"
+    );
+    let dup_party_cnt: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM public.party_party WHERE org_id = $1 AND id = $2")
+            .bind(org_id.as_str())
+            .bind(pty_dup_id)
+            .fetch_one(&su)
+            .await
+            .map_err(|e| e.to_string())?;
+    assert_eq!(
+        dup_party_cnt, 0,
+        "Blocker 2 regression: failed TX2 MUST roll back party_party insert"
+    );
+    let dup_completed_receipts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM public.cmd_receipt
+         WHERE org_id = $1 AND idempotency_key = 'idem_pg19_party_dup_fail' AND status = 'COMPLETED'",
+    )
+    .bind(org_id.as_str())
+    .fetch_one(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(
+        dup_completed_receipts, 0,
+        "Blocker 2 regression: failed subject creation MUST NOT cache a COMPLETED 201 cmd_receipt"
+    );
+    let (st_dup2, raw_dup2, _) = http_call(
+        addr1,
+        Method::POST,
+        "/api/v1/org/parties",
+        &[
+            ("Authorization", "Bearer tok_pg_acct"),
+            ("Idempotency-Key", "idem_pg19_party_dup_fail"),
+        ],
+        Some(dup_body),
+    )
+    .await?;
+    assert_ne!(
+        st_dup2,
+        StatusCode::CREATED,
+        "Blocker 2 regression: retry with same Idempotency-Key MUST NOT replay cached 201 Created: raw={raw_dup2}"
+    );
+
+    // Seed an expired CANDIDATE_30D subject on PG, and register a standing retention mandate via
+    // production HTTP `POST /api/v1/org/pii/retention-mandates` (persisted atomically to disk, Major 6!).
+    let exp_pg_sid = "pii_01J00000000000000000000699".to_owned();
+    let seed_ctx = TenantCtx {
+        tenant_id: ten_id.clone(),
+        org_id: org_id.clone(),
+        actor_id: acct_actor.clone(),
+        actor_kind: ActorKind::Service,
+        session_id: acct_ses.clone(),
+        active_role_id: "sys.worker".to_owned(),
+        policy_epoch: 1,
+        staff_epoch: 1,
+        correlation_id: CommandReceiptId::generate(),
+        visible_direction_ids: "*".to_owned(),
+        read_sensitive: true,
+    };
+    state1
+        .pii_vault
+        .create_person_subject_for_ctx(
+            &seed_ctx,
+            Arc::clone(&state1.custody),
+            exp_pg_sid.clone(),
+            None,
+            SubjectCategory::Candidate,
+            RetentionBasis::Candidate30d,
+            Some(yesterday_iso.clone()),
+            false,
+            false,
+            Zeroizing::new(r#"{"fio":"Кандидат ПГ Истёкший"}"#.as_bytes().to_vec()),
+            Zeroizing::new(br#"{"phone":"+79997770099"}"#.to_vec()),
+            vec![],
+            now_secs * 1000,
+            yesterday_iso,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let (st_mnd, raw_mnd, json_mnd) = http_call(
+        addr1,
+        Method::POST,
+        "/api/v1/org/pii/retention-mandates",
+        &[
+            ("Authorization", "Bearer tok_pg_admin"),
+            ("Idempotency-Key", "idem_pg19_mandate_0001"),
+            ("X-Human-Actor-Proof", "mfa_pg_admin"),
+        ],
+        Some(json!({
+            "mandateId": "mnd_pg19_prod_001",
+            "validFromSecs": now_secs - 60,
+            "validUntilSecs": now_secs + 7200
+        })),
+    )
+    .await?;
+    assert_eq!(st_mnd, StatusCode::CREATED, "raw={raw_mnd}");
+    assert_eq!(json_mnd["data"]["mandateId"], "mnd_pg19_prod_001");
+    assert!(
+        mandates_path.exists(),
+        "Major 6: retention mandate MUST be persisted durably on disk across restarts"
+    );
 
     // Perform an audited read on Instance 1 so `authz_read_audit` is written in PG!
     let (st_r1, raw_r1, json_r1) = http_call(
@@ -1035,8 +1252,13 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
     srv1.abort();
     drop(state1);
 
-    // --- INSTANCE 2: Fresh process restart against SAME PG + SAME external keyring! ---
+    // --- INSTANCE 2: Fresh process restart against SAME PG + SAME external keyring/signers/mandates! ---
     let state2 = boot_instance(pg_cfg.clone()).await?;
+    assert_eq!(
+        state2.pii_vault.registered_mandates().len(),
+        1,
+        "Major 6: persisted retention mandate MUST reload automatically on fresh server boot"
+    );
     let listener2 = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;
@@ -1045,6 +1267,34 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
     let srv2 = tokio::spawn(async move {
         let _ = axum::serve(listener2, app2).await;
     });
+
+    // Major 6: Production scheduler tick on Instance 2 sweeps real PG org using the persisted
+    // mandate loaded at boot (0 test hooks!), shredding `exp_pg_sid` and write-ahead appending to WORM!
+    let pg_sched_reports = run_scheduled_expiry_tick(state2.as_ref(), now_secs)
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_eq!(pg_sched_reports.len(), 1);
+    assert!(
+        pg_sched_reports[0]
+            .shredded_subject_ids
+            .contains(&exp_pg_sid),
+        "Major 6: scheduler tick after restart MUST shred expired PG subject"
+    );
+    assert!(
+        !pg_sched_reports[0]
+            .shredded_subject_ids
+            .contains(&created_sid),
+        "held subject MUST NOT be shredded by scheduler"
+    );
+    let exp_pg_status: String = sqlx::query_scalar(
+        "SELECT vault_status FROM public.pii_vault_subject WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id.as_str())
+    .bind(&exp_pg_sid)
+    .fetch_one(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(exp_pg_status, "CRYPTO_SHREDDED");
 
     // Blocker 1: Subject, keys, hold, AND authz_read_audit ALL survived restart!
     let (st_r2, raw_r2, json_r2) = http_call(
@@ -1090,7 +1340,8 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
     .await?;
     assert_eq!(st_423, StatusCode::LOCKED, "raw={raw_423}");
 
-    // Consent withdrawal on Instance 2 records act in PG AND appends to external signed WORM history!
+    // Blocker 7 + Blocker 6: Consent withdrawal on Instance 2 works purely from loaded production
+    // signer config AND write-ahead fsyncs external signed WORM history BEFORE PG DB commit!
     let (st_wd2, raw_wd2, _) = http_call(
         addr2,
         Method::POST,
@@ -1109,32 +1360,59 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
         "committed destruction act MUST persist to external WORM history file"
     );
 
-    // Blocker 6: PG pre-traffic boot gate (`verify_all_hosted_orgs_on_boot`, the exact call made
-    // by `aifina-server` BEFORE binding HTTP!) FAILS CLOSED when WORM history is stale, and
-    // SUCCEEDS + replays post-cutoff acts once valid surviving WORM history covers the cutoff!
-    let future_cutoff_ms = (now_secs + 3600) * 1000;
-    let boot_stale_err = state2
-        .verify_all_hosted_orgs_on_boot(Some(pod_id), future_cutoff_ms)
-        .await
-        .err()
-        .ok_or(
-            "Blocker 6: verify_all_hosted_orgs_on_boot MUST fail closed on stale WORM history",
-        )?;
-    assert_eq!(boot_stale_err.code, "aifina.sys.fenced_reconciliation");
-    state2
-        .pii_vault
-        .checkpoint_worm_history(future_cutoff_ms)
-        .map_err(|e| e.to_string())?;
-    let verified_orgs = state2
-        .verify_all_hosted_orgs_on_boot(Some(pod_id), future_cutoff_ms)
+    srv2.abort();
+    drop(state2);
+
+    // --- INSTANCE 3: Ordinary restart 1 hour later (ZERO artificial future checkpointing!) ---
+    let state3 = boot_instance(pg_cfg.clone()).await?;
+    let ordinary_restart_boot_ms = (now_secs + 3600) * 1000;
+    let verified_orgs = state3
+        .verify_all_hosted_orgs_on_boot(Some(pod_id), ordinary_restart_boot_ms)
         .await
         .map_err(|p| {
             format!(
-                "boot admission should pass with valid WORM history: {}",
+                "Blocker 6: ordinary restart 1h later MUST pass with intact pre-restart WORM history: {}",
                 p.detail
             )
         })?;
     assert_eq!(verified_orgs, 1);
+
+    // Blocker 6 fail-closed check: Truncated / stale external WORM history behind DB's committed
+    // destruction timestamp MUST fail closed at boot admission!
+    let intact_worm_bytes = std::fs::read(&worm_path).map_err(|e| e.to_string())?;
+    let worm_sk =
+        aifina_api::pii_vault_runtime::load_or_init_external_signing_key(&worm_key_path, false)
+            .map_err(|e| e.to_string())?;
+    let stale_history = aifina_org::pii_vault::SignedWormActHistory::build_signed(
+        (now_secs - 3600) * 1000,
+        &[],
+        &worm_sk,
+    )
+    .map_err(|e| e.to_string())?;
+    stale_history
+        .save_atomic_jcs(&worm_path)
+        .map_err(|e| e.to_string())?;
+    let boot_stale_err = state3
+        .verify_all_hosted_orgs_on_boot(Some(pod_id), ordinary_restart_boot_ms)
+        .await
+        .err()
+        .ok_or(
+            "Blocker 6: verify_all_hosted_orgs_on_boot MUST fail closed when WORM history is stale/behind DB",
+        )?;
+    assert_eq!(boot_stale_err.code, "aifina.sys.fenced_reconciliation");
+
+    // Restore intact external WORM history -> boot passes cleanly and scans BOTH committed acts!
+    std::fs::write(&worm_path, &intact_worm_bytes).map_err(|e| e.to_string())?;
+    let verified_after_restore = state3
+        .verify_all_hosted_orgs_on_boot(Some(pod_id), ordinary_restart_boot_ms)
+        .await
+        .map_err(|p| {
+            format!(
+                "boot admission should pass after restoring intact WORM: {}",
+                p.detail
+            )
+        })?;
+    assert_eq!(verified_after_restore, 1);
 
     let boot_ctx = TenantCtx {
         tenant_id: ten_id.clone(),
@@ -1149,15 +1427,129 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
         visible_direction_ids: "*".to_owned(),
         read_sensitive: true,
     };
-    let rep = state2
+    let rep = state3
         .pii_vault
-        .verify_and_replay_worm_history_for_org(&boot_ctx, future_cutoff_ms)
+        .verify_and_replay_worm_history_for_org(&boot_ctx, 0)
         .await
         .map_err(|e| e.to_string())?;
-    assert_eq!(rep.verified_acts_scanned, 1);
-    assert_eq!(rep.already_applied_count, 1);
+    assert_eq!(rep.verified_acts_scanned, 2);
+    assert_eq!(rep.already_applied_count, 2);
 
-    srv2.abort();
+    // Blocker 6 live PG 19 crash-between-WORM-and-DB-commit proof:
+    // Seed a 3rd expired subject, run destruction with `CrashBoundary::AfterWormBeforeDbCommit`
+    // (external WORM fsyncs BEFORE Phase 4 PG DB commit!), verify PG DB is still uncommitted while
+    // external WORM already holds the act, then run boot admission (`verify_all_hosted_orgs_on_boot`)
+    // and prove boot replay completes the destruction on PostgreSQL 19 BEFORE traffic opens!
+    let crash_pg_sid = "pii_01J00000000000000000000698".to_owned();
+    let crash_yesterday = utc_date_from_epoch_secs(now_secs)
+        .parse::<jiff::civil::Date>()
+        .map_err(|e| e.to_string())?
+        .checked_sub(1.day())
+        .map_err(|e| e.to_string())?
+        .to_string();
+    state3
+        .pii_vault
+        .create_person_subject_for_ctx(
+            &boot_ctx,
+            Arc::clone(&state3.custody),
+            crash_pg_sid.clone(),
+            None,
+            SubjectCategory::Candidate,
+            RetentionBasis::Candidate30d,
+            Some(crash_yesterday.clone()),
+            false,
+            false,
+            Zeroizing::new(r#"{"fio":"Краш Ворм ПГ"}"#.as_bytes().to_vec()),
+            Zeroizing::new(br#"{"phone":"+79997770098"}"#.to_vec()),
+            vec![],
+            now_secs * 1000,
+            crash_yesterday,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let signer = state3
+        .pii_vault
+        .resolve_responsible_signer(admin_actor.as_str())
+        .map_err(|e| e.to_string())?;
+    let aifina_api::pii_vault_runtime::ResolvedPiiVaultStore::Pg(pg_store) = state3
+        .pii_vault
+        .store_for_ctx(&boot_ctx)
+        .map_err(|e| e.to_string())?
+    else {
+        return Err("expected PG store".to_owned());
+    };
+    let crash_svc = state3
+        .pii_vault
+        .service_for_signer(
+            pg_store,
+            Arc::clone(&state3.custody),
+            signer.signing_key.clone(),
+        )
+        .map_err(|e| e.to_string())?;
+    let crash_authz = aifina_org::pii_vault::PiiVaultAuthzContext {
+        org_id: org_id.clone(),
+        actor_id: admin_actor.to_string(),
+        actor_kind: ActorKind::Human,
+        can_read_subject: true,
+        can_read_statutory_archive: true,
+        can_shred_subject: true,
+        human_proof: Some(HumanActorProof {
+            actor_user_id: admin_actor.clone(),
+            session_id: admin_ses.clone(),
+            proof_token: "mfa_pg_admin".to_owned(),
+            issued_at_epoch_seconds: now_secs,
+            max_age_seconds: 300,
+        }),
+        now_epoch_secs: now_secs,
+    };
+    let crash_res = aifina_store_pg::with_pg_custody_context(
+        boot_ctx.clone(),
+        false,
+        crash_svc.shred_subject_all_keys(
+            &crash_authz,
+            &crash_pg_sid,
+            aifina_org::pii_vault::DestructionReasonCode::RetentionExpired,
+            vec![signer.to_rkn179_signer()],
+            "cmd_pg_crash_after_worm",
+            Some(aifina_org::pii_vault::CrashBoundary::AfterWormBeforeDbCommit),
+        ),
+    )
+    .await;
+    assert!(
+        crash_res.is_err(),
+        "injected crash after WORM fsync before PG commit must return error"
+    );
+    let status_before_boot: String = sqlx::query_scalar(
+        "SELECT vault_status FROM public.pii_vault_subject WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id.as_str())
+    .bind(&crash_pg_sid)
+    .fetch_one(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_ne!(
+        status_before_boot, "CRYPTO_SHREDDED",
+        "PG DB must not yet be committed before boot replay"
+    );
+    // Boot admission replays the pre-commit WORM act onto PG BEFORE traffic opens!
+    let verified_after_crash = state3
+        .verify_all_hosted_orgs_on_boot(Some(pod_id), ordinary_restart_boot_ms)
+        .await
+        .map_err(|p| format!("boot replay after WORM crash failed: {}", p.detail))?;
+    assert_eq!(verified_after_crash, 1);
+    let status_after_boot: String = sqlx::query_scalar(
+        "SELECT vault_status FROM public.pii_vault_subject WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id.as_str())
+    .bind(&crash_pg_sid)
+    .fetch_one(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(
+        status_after_boot, "CRYPTO_SHREDDED",
+        "Blocker 6: PG boot replay MUST finish pre-commit WORM destruction before traffic opens"
+    );
+
     let _ = std::fs::remove_dir_all(&base_dir);
     Ok(())
 }

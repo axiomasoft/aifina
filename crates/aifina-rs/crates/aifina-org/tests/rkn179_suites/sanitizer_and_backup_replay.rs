@@ -234,7 +234,7 @@ async fn backup_restore_and_bundle_import_reapply_partial_and_full_acts_fail_clo
             active_fz402_hold: fz_hold,
             litigation_hold: false,
             core_pii_json: Zeroizing::new(
-                format!(r#"{{"subject":"{sid}","core":"secret"}}"#).into_bytes(),
+                format!(r#"{{"fio":"Архив {sid}","statutoryBasis":"FZ402_NK_5Y"}}"#).into_bytes(),
             ),
             operational_pii_json: Zeroizing::new(format!(r#"{{"phone":"{phone}"}}"#).into_bytes()),
             blind_index_fields: vec![(

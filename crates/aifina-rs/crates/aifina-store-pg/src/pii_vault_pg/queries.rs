@@ -233,6 +233,56 @@ pub(super) async fn load_subject_state_in_conn(
     Ok((subj, keys, ciphers, holds))
 }
 
+pub(super) async fn load_committed_destruction_acts_in_conn(
+    conn: &mut PgConnection,
+    org_id: &str,
+) -> Result<Vec<DestructionActRecord>, PiiVaultError> {
+    let rows = sqlx::query(
+        "SELECT id, org_id, operation_id, act_number, subject_id, destroyed_slot,
+                destroyed_key_sha256, destruction_reason_code, ispdn_identifier,
+                destruction_method, executed_by_actor_id, ukep_signature_id,
+                vaulter_pdfa_node_ref, journal_extract_node_ref, pdfa_sha256_hex,
+                signature_sha256_hex, journal_audit_record_id, retain_act_until, created_at
+         FROM public.pii_vault_destruction_act
+         WHERE org_id = $1
+         ORDER BY created_at ASC, id ASC",
+    )
+    .bind(org_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_pii_err)?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.push(DestructionActRecord {
+            id: r.try_get(0).map_err(map_sqlx_pii_err)?,
+            org_id: r.try_get(1).map_err(map_sqlx_pii_err)?,
+            operation_id: r.try_get(2).map_err(map_sqlx_pii_err)?,
+            act_number: r.try_get(3).map_err(map_sqlx_pii_err)?,
+            subject_id: r.try_get(4).map_err(map_sqlx_pii_err)?,
+            destroyed_slot: parse_destruction_slot(
+                &r.try_get::<String, _>(5).map_err(map_sqlx_pii_err)?,
+            ),
+            destroyed_key_sha256: r.try_get(6).map_err(map_sqlx_pii_err)?,
+            destruction_reason_code: parse_reason(
+                &r.try_get::<String, _>(7).map_err(map_sqlx_pii_err)?,
+            ),
+            ispdn_identifier: r.try_get(8).map_err(map_sqlx_pii_err)?,
+            destruction_method: r.try_get(9).map_err(map_sqlx_pii_err)?,
+            executed_by_actor_id: r.try_get(10).map_err(map_sqlx_pii_err)?,
+            ukep_signature_id: r.try_get(11).map_err(map_sqlx_pii_err)?,
+            vaulter_pdfa_node_ref: r.try_get(12).map_err(map_sqlx_pii_err)?,
+            journal_extract_node_ref: r.try_get(13).map_err(map_sqlx_pii_err)?,
+            pdfa_sha256_hex: r.try_get(14).map_err(map_sqlx_pii_err)?,
+            signature_sha256_hex: r.try_get(15).map_err(map_sqlx_pii_err)?,
+            journal_audit_record_id: r.try_get(16).map_err(map_sqlx_pii_err)?,
+            retain_act_until: r.try_get(17).map_err(map_sqlx_pii_err)?,
+            created_at: r.try_get(18).map_err(map_sqlx_pii_err)?,
+        });
+    }
+    Ok(out)
+}
+
 pub(super) async fn load_destruction_act_in_conn(
     conn: &mut PgConnection,
     org_id: &str,

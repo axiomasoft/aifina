@@ -191,21 +191,23 @@ impl ScheduledRetentionMandate {
         })
     }
 
-    /// Cryptographically verifies the officer's signature, org scope, and time validity window.
-    pub fn verify(
+    /// Cryptographically verifies the officer's Ed25519 signature, org scope, and basic bounds
+    /// (independent of current wall-clock time, used on boot when loading persisted mandates so
+    /// tampered/forged mandates fail closed immediately while naturally expired mandates don't
+    /// wedge startup of other organizations).
+    pub fn verify_signature(
         &self,
         expected_org_id: &OrgId,
         officer_verifying_key: &VerifyingKey,
-        now_epoch_secs: i64,
     ) -> Result<(), PiiVaultError> {
+        if self.mandate_id.trim().is_empty() || self.valid_until_secs < self.valid_from_secs {
+            return Err(PiiVaultError::Forbidden(
+                "invalid scheduled retention mandate parameters".to_owned(),
+            ));
+        }
         if &self.org_id != expected_org_id {
             return Err(PiiVaultError::Forbidden(
                 "scheduled retention mandate org_id mismatch".to_owned(),
-            ));
-        }
-        if now_epoch_secs < self.valid_from_secs || now_epoch_secs > self.valid_until_secs {
-            return Err(PiiVaultError::Forbidden(
-                "scheduled retention mandate is expired or not yet active".to_owned(),
             ));
         }
         let sig_bytes = hex::decode(&self.signature_hex).map_err(|_| {
@@ -229,6 +231,22 @@ impl ScheduledRetentionMandate {
                 "scheduled retention mandate Ed25519 signature verification failed".to_owned(),
             )
         })
+    }
+
+    /// Cryptographically verifies the officer's signature, org scope, and time validity window.
+    pub fn verify(
+        &self,
+        expected_org_id: &OrgId,
+        officer_verifying_key: &VerifyingKey,
+        now_epoch_secs: i64,
+    ) -> Result<(), PiiVaultError> {
+        self.verify_signature(expected_org_id, officer_verifying_key)?;
+        if now_epoch_secs < self.valid_from_secs || now_epoch_secs > self.valid_until_secs {
+            return Err(PiiVaultError::Forbidden(
+                "scheduled retention mandate is expired or not yet active".to_owned(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -463,4 +481,11 @@ pub trait PiiVaultStore: Send + Sync {
         org_id: &'a str,
         today_utc_iso: &'a str,
     ) -> BoxFuture<'a, Result<Vec<String>, PiiVaultError>>;
+
+    /// Lists all committed destruction acts for `org_id` (used at boot admission to derive the
+    /// DB's last committed destruction timestamp and verify external WORM history completeness).
+    fn list_committed_destruction_acts<'a>(
+        &'a self,
+        org_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<DestructionActRecord>, PiiVaultError>>;
 }

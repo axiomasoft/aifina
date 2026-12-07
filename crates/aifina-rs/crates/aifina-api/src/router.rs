@@ -143,6 +143,12 @@ pub struct PgServerConfig {
     pub pii_worm_signing_key_path: Option<PathBuf>,
     /// Deployment-specific RKN Order 179 operator legal entity details (`Blocker 7`).
     pub pii_operator: Option<Rkn179EntityDetails>,
+    /// Persistent JSON config file listing registered RKN-179 responsible signers (`Blocker 7`).
+    /// Mandatory whenever `pii_operator` is configured; fails closed on invalid/missing entries.
+    pub pii_signers_config_path: Option<PathBuf>,
+    /// Persistent JSON file storing Ed25519-signed [`aifina_org::pii_vault::ScheduledRetentionMandate`]
+    /// records loaded on boot and atomically persisted across restarts (`Major 6`).
+    pub pii_retention_mandates_path: Option<PathBuf>,
 }
 
 impl PgServerConfig {
@@ -196,7 +202,14 @@ impl PgServerConfig {
                 inn,
                 address,
             }),
-            _ => None,
+            (None, None, None) => None,
+            _ => {
+                return Err(ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "incomplete RKN-179 operator env vars: set all of AIFINA_RKN179_OPERATOR_LEGAL_NAME, AIFINA_RKN179_OPERATOR_INN, AIFINA_RKN179_OPERATOR_ADDRESS",
+                )
+                .with_status(503));
+            }
         };
 
         Ok(Self {
@@ -212,6 +225,9 @@ impl PgServerConfig {
             pii_worm_signing_key_path: opt_var("AIFINA_PII_WORM_SIGNING_KEY_PATH")
                 .map(PathBuf::from),
             pii_operator,
+            pii_signers_config_path: opt_var("AIFINA_PII_SIGNERS_CONFIG_PATH").map(PathBuf::from),
+            pii_retention_mandates_path: opt_var("AIFINA_PII_RETENTION_MANDATES_PATH")
+                .map(PathBuf::from),
         })
     }
 }
@@ -510,10 +526,36 @@ impl ApiState {
             .configure_persistent_keyring(keyring_path, &db_data_dir)
             .map_err(|e| e.to_problem_details())?;
 
+        let operator_configured = pg_config.pii_operator.is_some();
         if let Some(op) = pg_config.pii_operator {
             state
                 .pii_vault
                 .configure_operator(op, None)
+                .map_err(|e| e.to_problem_details())?;
+        }
+
+        // Blocker 7 root invariant: Production RKN-179 signers MUST be loaded and validated
+        // fail-closed from production config (never relying on test-only registration hooks!).
+        if let Some(signers_path) = pg_config.pii_signers_config_path {
+            state
+                .pii_vault
+                .load_responsible_signers_from_file(&signers_path)
+                .map_err(|e| e.to_problem_details())?;
+        } else if operator_configured {
+            return Err(ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "RKN-179 operator is configured without pii_signers_config_path / AIFINA_PII_SIGNERS_CONFIG_PATH; refusing to start with an empty responsible signer registry",
+            )
+            .with_status(503));
+        }
+
+        // Major 6 root invariant: Load & verify persisted officer-signed ScheduledRetentionMandates
+        // strictly AFTER signers are loaded so the production expiry scheduler inspects real orgs
+        // across restarts!
+        if let Some(mandates_path) = pg_config.pii_retention_mandates_path {
+            state
+                .pii_vault
+                .configure_and_load_retention_mandates_file(mandates_path)
                 .map_err(|e| e.to_problem_details())?;
         }
 
@@ -719,7 +761,9 @@ impl ApiState {
         {
             Ok(_) => {
                 // Blocker 6 root invariant: Before opening PG traffic / after PITR, verify
-                // surviving external WORM destruction history and replay ALL post-cutoff acts for
+                // surviving external WORM destruction history against the DB's last committed
+                // destruction timestamp (NOT future wall-clock boot time, so ordinary restarts
+                // pass with intact pre-restart WORM history!) and replay ALL surviving acts for
                 // every org whose database hosts `public.pii_vault_subject` (fail-closed!).
                 if let Ok(ResolvedPiiVaultStore::Pg(pg_store)) = self.pii_vault.store_for_ctx(ctx)
                     && pg_store
@@ -728,7 +772,7 @@ impl ApiState {
                         .map_err(|e| e.to_problem_details())?
                     && let Err(err) = self
                         .pii_vault
-                        .verify_and_replay_worm_history_for_org(ctx, now_utc_ms)
+                        .verify_and_replay_worm_history_for_org(ctx, 0)
                         .await
                 {
                     let reason =

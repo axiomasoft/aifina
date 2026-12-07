@@ -19,6 +19,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::pii_vault::envelope_crypto::PiiEnvelopeCrypto;
+use crate::pii_vault::replay_and_bundle::WormDestructionHistorySink;
 use crate::pii_vault::retention::utc_date_from_epoch_secs;
 use crate::pii_vault::rkn179_act_builder::{
     Rkn179ActInput, Rkn179BuiltEvidence, Rkn179EntityDetails, Rkn179Signer,
@@ -39,8 +40,10 @@ pub enum CrashBoundary {
     AfterFenceBeforeKeyring,
     /// Crash immediately after external keyring revocation (before PDF/A render/custody).
     AfterKeyringBeforeEvidence,
-    /// Crash immediately after durable custody storage (before final DB commit).
+    /// Crash immediately after durable custody storage (before external WORM write / final DB commit).
     AfterEvidenceBeforeDbCommit,
+    /// Crash immediately after write-ahead external WORM history append+fsync (before final DB commit).
+    AfterWormBeforeDbCommit,
 }
 
 /// Stage of a durable destruction operation persisted in `pii_vault_subject.pending_op_state_json`.
@@ -118,7 +121,8 @@ pub struct DestructionOutcome {
     pub idempotent_replay: bool,
 }
 
-/// Orchestrator driving the 4-phase durable destruction protocol.
+/// Orchestrator driving the 5-phase durable destruction protocol (fence -> keyring revoke ->
+/// custody evidence -> write-ahead external WORM append+fsync -> guarded DB commit).
 pub struct PiiDestructionOrchestrator<S: PiiVaultStore> {
     store: Arc<S>,
     keyring: Arc<dyn ExternalRetentionKeyringPort>,
@@ -128,6 +132,7 @@ pub struct PiiDestructionOrchestrator<S: PiiVaultStore> {
     operator: Rkn179EntityDetails,
     processor: Option<Rkn179EntityDetails>,
     signer_mode: Rkn179SignerEvidenceMode,
+    worm_sink: Option<Arc<dyn WormDestructionHistorySink>>,
 }
 
 impl<S: PiiVaultStore> PiiDestructionOrchestrator<S> {
@@ -153,7 +158,16 @@ impl<S: PiiVaultStore> PiiDestructionOrchestrator<S> {
             operator,
             processor,
             signer_mode,
+            worm_sink: None,
         }
+    }
+
+    /// Attaches a write-ahead external [`WormDestructionHistorySink`] invoked strictly BEFORE
+    /// Phase 4 DB commit (`Blocker 6` anti-gap invariant).
+    #[must_use]
+    pub fn with_worm_sink(mut self, sink: Arc<dyn WormDestructionHistorySink>) -> Self {
+        self.worm_sink = Some(sink);
+        self
     }
 
     /// Executes or resumes a durable destruction operation for `(org_id, subject_id, target_slot)`.
@@ -334,8 +348,11 @@ impl<S: PiiVaultStore> PiiDestructionOrchestrator<S> {
             now_ms
         };
 
-        // Phase 4: Final guarded DB commit (null DEKs/ciphertexts/nonces, delete scoped blind indexes,
-        // insert WORM sys_audit_record + pii_vault_destruction_act, update vault_status).
+        // Phase 3.5 (Blocker 6 write-ahead invariant): Durably append & fsync the destruction act
+        // to the external signed WORM history STRICTLY BEFORE committing Phase 4 DB state!
+        // A crash between Phase 3.5 and Phase 4 leaves the act in external WORM history (replayed
+        // idempotently on retry or boot); a crash before Phase 3.5 leaves the DB uncommitted and
+        // fenced — so NO committed DB destruction can EVER be missing from external WORM history!
         let act = DestructionActRecord {
             id: op_state.act_id.clone(),
             org_id: org_s.to_owned(),
@@ -358,6 +375,19 @@ impl<S: PiiVaultStore> PiiDestructionOrchestrator<S> {
             created_at: commit_ts_ms,
         };
 
+        if let Some(ref sink) = self.worm_sink {
+            sink.append_and_fsync_act(&act, &evidence.journal_extract_jcs, commit_ts_ms)?;
+        }
+
+        if req.crash_at == Some(CrashBoundary::AfterWormBeforeDbCommit) {
+            return Err(PiiVaultError::Storage(
+                "injected crash after Phase 3.5 external WORM fsync (before final DB commit)"
+                    .to_owned(),
+            ));
+        }
+
+        // Phase 4: Final guarded DB commit (null DEKs/ciphertexts/nonces, delete scoped blind indexes,
+        // insert WORM sys_audit_record + pii_vault_destruction_act, update vault_status).
         let committed_subject = self
             .store
             .commit_destruction_guarded(

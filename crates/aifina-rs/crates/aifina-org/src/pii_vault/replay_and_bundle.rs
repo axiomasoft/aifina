@@ -24,6 +24,23 @@ use crate::pii_vault::{
     RetentionHoldRecord, SubjectRecord, VaultCipherRecord, VaultKeyRecord,
 };
 
+/// Durable write-ahead external WORM destruction history sink invoked strictly BEFORE
+/// Phase 4 database destruction commit (`Blocker 6` anti-gap / anti-resurrection invariant).
+///
+/// Implementations MUST serialize writers, verify the existing hash chain, append and re-sign
+/// the act idempotently, and durably `fsync` both the file and parent directory before returning
+/// `Ok(())`. Returning `Err` aborts Phase 4 DB commit so no committed destruction can ever be
+/// absent from external WORM history.
+pub trait WormDestructionHistorySink: Send + Sync {
+    /// Durably appends and fsyncs `act` + `journal_payload_jcs` to external signed WORM history.
+    fn append_and_fsync_act(
+        &self,
+        act: &DestructionActRecord,
+        journal_payload_jcs: &str,
+        verified_through_utc_ms: i64,
+    ) -> Result<(), PiiVaultError>;
+}
+
 /// Single hash-chained entry inside an independently surviving external WORM destruction log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -196,6 +213,15 @@ impl SignedWormActHistory {
         }
         fs::rename(&tmp, path)
             .map_err(|e| PiiVaultError::Storage(format!("rename WORM history tmp: {e}")))?;
+        #[cfg(unix)]
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Ok(dir) = fs::File::open(parent)
+        {
+            dir.sync_all().map_err(|e| {
+                PiiVaultError::Storage(format!("fsync WORM history parent dir: {e}"))
+            })?;
+        }
         Ok(())
     }
 
@@ -293,7 +319,30 @@ pub async fn reapply_post_cutoff_destruction_acts<S: PiiVaultStore>(
                 .to_owned(),
         )
     })?;
-    history.verify_through_cutoff(required_cutoff_utc_ms, verifying_key)?;
+    let committed_acts = store.list_committed_destruction_acts(org_id).await?;
+    let db_last_destruction_ms = committed_acts
+        .iter()
+        .map(|a| a.created_at)
+        .max()
+        .unwrap_or(0);
+    let effective_cutoff_ms = required_cutoff_utc_ms.max(db_last_destruction_ms);
+    history.verify_through_cutoff(effective_cutoff_ms, verifying_key)?;
+
+    for db_act in &committed_acts {
+        let present = history.entries.iter().any(|e| {
+            e.act.org_id == db_act.org_id
+                && e.act.subject_id == db_act.subject_id
+                && e.act.destroyed_slot == db_act.destroyed_slot
+                && e.act.act_number == db_act.act_number
+                && e.act.destroyed_key_sha256 == db_act.destroyed_key_sha256
+        });
+        if !present {
+            return Err(PiiVaultError::WormHistoryUnverifiable(format!(
+                "committed DB destruction act '{}' ({}, {:?}) is missing from external WORM history",
+                db_act.act_number, db_act.subject_id, db_act.destroyed_slot
+            )));
+        }
+    }
 
     let mut report = ReplayReport {
         verified_acts_scanned: 0,

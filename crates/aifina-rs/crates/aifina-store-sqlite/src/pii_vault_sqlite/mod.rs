@@ -27,7 +27,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use self::mutations::{apply_destruction_in_sqlite_tx, insert_bundle_in_tx};
 pub use self::queries::SQLITE_PII_AUDIT_DDL;
 use self::queries::{
-    map_sqlite_err, query_destruction_act, query_subject_blind_indexes, query_subject_state,
+    map_sqlite_err, query_committed_destruction_acts, query_destruction_act,
+    query_subject_blind_indexes, query_subject_state,
 };
 
 /// Thread-safe SQLite 3.54+ `STRICT` adapter for [`PiiVaultStore`].
@@ -52,6 +53,54 @@ impl SqlitePiiVaultStore {
     /// Toggles fault injection for `authz_read_audit` writes (proves fail-closed disclosure!).
     pub fn set_inject_audit_failure(&self, fail: bool) {
         self.inject_audit_failure.store(fail, Ordering::SeqCst);
+    }
+
+    /// Atomically inserts `party_party` and the full PII Vault subject bundle inside ONE SQLite
+    /// `BEGIN IMMEDIATE` transaction (`Blocker 2` atomicity parity).
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_person_party_and_subject_bundle(
+        &self,
+        org_id: &str,
+        party_id: &str,
+        party_kind: &str,
+        party_name: &str,
+        subject: &SubjectRecord,
+        keys: &[VaultKeyRecord],
+        ciphers: &[VaultCipherRecord],
+        blind_indexes: &[BlindIndexRecord],
+        created_at_ms: i64,
+    ) -> Result<(), PiiVaultError> {
+        let mut g = self
+            .conn
+            .lock()
+            .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
+        let tx = g
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sqlite_err)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO core_organization
+             (id, created_at, name, country_jurisdiction_id, functional_currency)
+             VALUES (?1, 1000, 'Standalone Org', 'RU', 'RUB')",
+            params![org_id],
+        )
+        .map_err(map_sqlite_err)?;
+        tx.execute(
+            "INSERT INTO party_party
+             (id, org_id, created_at, kind, name, name_sort_key, pii_subject_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+            params![
+                party_id,
+                org_id,
+                created_at_ms,
+                party_kind,
+                party_name,
+                Some(subject.id.as_str())
+            ],
+        )
+        .map_err(map_sqlite_err)?;
+        insert_bundle_in_tx(&tx, subject, keys, ciphers, blind_indexes)?;
+        tx.commit().map_err(map_sqlite_err)?;
+        Ok(())
     }
 
     /// Runs a read-only or inspection closure directly against the underlying SQLite connection.
@@ -569,6 +618,19 @@ impl PiiVaultStore for SqlitePiiVaultStore {
                 .collect::<Result<Vec<String>, _>>()
                 .map_err(map_sqlite_err)?;
             Ok(rows)
+        })
+    }
+
+    fn list_committed_destruction_acts<'a>(
+        &'a self,
+        org_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<DestructionActRecord>, PiiVaultError>> {
+        Box::pin(async move {
+            let g = self
+                .conn
+                .lock()
+                .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
+            query_committed_destruction_acts(&g, org_id)
         })
     }
 }

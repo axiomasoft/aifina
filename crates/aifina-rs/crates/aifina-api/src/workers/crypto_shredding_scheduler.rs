@@ -15,7 +15,9 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aifina_core::{ActorId, ActorKind, CommandReceiptId, PrefixedUlid, SessionId, TenantCtx};
+use aifina_core::{
+    ActorId, ActorKind, CommandReceiptId, PrefixedUlid, SessionId, TenantCtx, TenantId,
+};
 use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
 use aifina_org::pii_vault::{
     DestructionOutcome, PiiVaultError, PiiVaultService, PiiVaultStore, Rkn179Signer,
@@ -106,7 +108,8 @@ pub async fn run_expiry_sweep_for_org<S: PiiVaultStore>(
 }
 
 /// Executes one production scheduler tick across every organization with a registered,
-/// officer-signed [`ScheduledRetentionMandate`] on `state.pii_vault`.
+/// officer-signed [`ScheduledRetentionMandate`] on `state.pii_vault` (loaded on boot from
+/// persistent config/file storage and updated via `POST /api/v1/org/pii/retention-mandates`).
 ///
 /// Called periodically by [`spawn_crypto_shredding_scheduler`] inside `aifina-server` and
 /// directly invocable in deterministic E2E tests.
@@ -122,9 +125,40 @@ pub async fn run_scheduled_expiry_tick(
             .pii_vault
             .resolve_responsible_signer(mandate.authorized_by_officer_id.as_str())?;
         let officer_vk = officer.verifying_key();
+        // Verify cryptographic signature fail-closed; skip naturally expired/not-yet-active
+        // mandates with a warning so one expired org mandate cannot starve other orgs' sweeps.
+        mandate.verify_signature(&mandate.org_id, &officer_vk)?;
+        if now_epoch_secs < mandate.valid_from_secs || now_epoch_secs > mandate.valid_until_secs {
+            tracing::warn!(
+                org_id = %mandate.org_id,
+                mandate_id = %mandate.mandate_id,
+                valid_from_secs = mandate.valid_from_secs,
+                valid_until_secs = mandate.valid_until_secs,
+                now_epoch_secs,
+                "skipping scheduled retention mandate outside validity window"
+            );
+            continue;
+        }
         let signers = vec![officer.to_rkn179_signer()];
+        let tenant_id = if let Some(ref router) = state.placement_router {
+            match router
+                .lookup_tenant_id_for_org(mandate.org_id.as_str())
+                .await
+                .map_err(|e| PiiVaultError::Storage(e.to_string()))?
+            {
+                Some(raw_tid) => TenantId::parse(&raw_tid).map_err(|e| {
+                    PiiVaultError::Storage(format!(
+                        "invalid CP tenant_account_id '{raw_tid}' for org '{}': {e}",
+                        mandate.org_id
+                    ))
+                })?,
+                None => state.default_tenant_id.clone(),
+            }
+        } else {
+            state.default_tenant_id.clone()
+        };
         let service_ctx = TenantCtx {
-            tenant_id: state.default_tenant_id.clone(),
+            tenant_id,
             org_id: mandate.org_id.clone(),
             actor_id: ActorId::from_parts(1_700_000_000_000, 0, 1),
             actor_kind: ActorKind::Service,
@@ -137,7 +171,10 @@ pub async fn run_scheduled_expiry_tick(
             read_sensitive: true,
         };
 
-        let (report, outcomes) = with_pg_custody_context(service_ctx.clone(), false, async {
+        // Blocker 6 invariant: `service_for_signer` wires the write-ahead external WORM sink into
+        // `PiiDestructionOrchestrator`, so every scheduled destruction act is appended & fsynced
+        // to external WORM history STRICTLY BEFORE Phase 4 DB commit!
+        let (report, _outcomes) = with_pg_custody_context(service_ctx.clone(), false, async {
             match state.pii_vault.store_for_ctx(&service_ctx)? {
                 ResolvedPiiVaultStore::Sqlite(s) => {
                     let svc = state.pii_vault.service_for_signer(
@@ -175,16 +212,6 @@ pub async fn run_scheduled_expiry_tick(
         })
         .await?;
 
-        let now_ms = now_epoch_secs.saturating_mul(1000);
-        for outcome in outcomes {
-            if let Some(ev) = outcome.evidence {
-                state.pii_vault.record_committed_act_to_worm_history(
-                    outcome.act,
-                    ev.journal_extract_jcs,
-                    now_ms,
-                )?;
-            }
-        }
         reports.push(report);
     }
 
