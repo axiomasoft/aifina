@@ -83,28 +83,34 @@ pub fn dispatch(
         };
         let config = DocumentConfig::new(9000, &node)?;
         let payload_json = aifina_core::canonicalize_jcs_string(v).map_err(invalid)?;
-        let handled =
-            aifina_ledger::adapters::dispatch(&mut repo, &config, key, &payload_json, idempotency)
-                .await?
-                || aifina_parties::adapters::dispatch(
-                    &mut repo,
-                    ctx,
-                    &PARTY_IDENTIFIER_SCHEMES,
-                    key,
-                    &payload_json,
-                    now,
-                )
-                .await?
-                || aifina_studio::adapters::dispatch(
-                    &mut repo,
-                    aifina_studio::application::StudioConfig {
-                        allowed_entity_namespaces: &["custom", "cst"],
-                    },
-                    key,
-                    v,
-                )
-                .await?
-                || aifina_org::adapters::dispatch(&mut repo, ctx, key, &payload_json, now).await?;
+        let handled = crate::adapters::coa::dispatch(conn, ctx, key, v, now)?.is_some()
+            || aifina_ledger::adapters::dispatch(
+                &mut repo,
+                &config,
+                key,
+                &payload_json,
+                idempotency,
+            )
+            .await?
+            || aifina_parties::adapters::dispatch(
+                &mut repo,
+                ctx,
+                &PARTY_IDENTIFIER_SCHEMES,
+                key,
+                &payload_json,
+                now,
+            )
+            .await?
+            || aifina_studio::adapters::dispatch(
+                &mut repo,
+                aifina_studio::application::StudioConfig {
+                    allowed_entity_namespaces: &["custom", "cst"],
+                },
+                key,
+                v,
+            )
+            .await?
+            || aifina_org::adapters::dispatch(&mut repo, ctx, key, &payload_json, now).await?;
         if !handled {
             repo.register_command(key, v).await?;
         }

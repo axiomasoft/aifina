@@ -1,4 +1,5 @@
 //! Typed selectors shared by native and server read routes.
+use crate::adapters::coa::CoaQuery;
 use crate::domain::balance::Resource;
 use aifina_core::{
     BusinessDate, CurrencyCode, CustomRecordId, DocumentId, PartyId, PrefixedUlid, ProblemDetails,
@@ -57,9 +58,14 @@ pub enum MetadataQuery {
     Balance(Resource, BusinessDate, PrefixedUlid, CurrencyCode),
     /// One extension record.
     Custom(CustomRecordId),
+    /// Chart of Accounts or BLAKE3 dimension set query.
+    Coa(CoaQuery),
 }
 /// Decode supported views, preserving legacy dispatch for other keys.
 pub fn query(key: &str, filters_json: &str) -> Result<Option<MetadataQuery>, ProblemDetails> {
+    if let Some(coa) = crate::adapters::coa::parse_query(key, filters_json)? {
+        return Ok(Some(MetadataQuery::Coa(coa)));
+    }
     fn parse<T: for<'de> Deserialize<'de>>(raw: &str, key: &str) -> Result<T, ProblemDetails> {
         serde_json::from_str(raw).map_err(|e| {
             ProblemDetails::from_code("aifina.validation.invalid_payload", format!("{key}: {e}"))

@@ -1,4 +1,6 @@
-//! Draft editing and posting within the caller's transaction.
+//! Draft editing, posting, Chart of Accounts loading, and dimension interning within the caller's transaction.
+pub mod coa_profile_loader;
+pub mod intern_dimension_set;
 use crate::domain::posting::{DocumentPostingContributor, RegisterMovementContributor};
 use crate::{
     domain::{

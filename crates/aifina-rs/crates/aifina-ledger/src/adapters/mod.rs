@@ -1,4 +1,5 @@
 //! Typed CQRS registration shared by HTTP, direct and native callers.
+pub mod coa;
 pub mod queries;
 use crate::{
     application::{DocumentConfig, DocumentLifecycleService},

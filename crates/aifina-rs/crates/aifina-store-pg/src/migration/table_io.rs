@@ -72,6 +72,9 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     // Ledger (`fin_journal_entry` + `fin_journal_line` BEFORE `fin_entry_seal`!)
     "fin_account",
     "fin_account_version",
+    "fin_coa_profile",
+    "fin_dimension_set",
+    "fin_dimension_set_entry",
     "fin_journal_entry",
     "fin_journal_line",
     "fin_entry_seal",

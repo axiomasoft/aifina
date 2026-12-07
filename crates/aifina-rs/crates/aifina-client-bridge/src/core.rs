@@ -1493,6 +1493,7 @@ impl LocalCoreEngine {
                     )
                 })?;
                 aifina_store_sqlite::adapters::metadata::apply_metadata_migration(conn)?;
+                aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(conn)?;
                 aifina_store_sqlite::licensing::apply_sqlite_licensing_migrations(conn).map_err(
                     |p| {
                         aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
@@ -1837,6 +1838,7 @@ impl LocalCoreEngine {
                 .conn()
                 .and_then(|c| {
                     aifina_store_sqlite::adapters::metadata::apply_metadata_migration(c)?;
+                    aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(c)?;
                     aifina_store_sqlite::licensing::apply_sqlite_licensing_migrations(c).map_err(
                         |p| {
                             aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(

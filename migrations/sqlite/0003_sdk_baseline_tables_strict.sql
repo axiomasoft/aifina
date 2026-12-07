@@ -1100,9 +1100,11 @@ CREATE TABLE IF NOT EXISTS fin_account (
     currency TEXT NOT NULL COLLATE BINARY,
     opened_on TEXT NOT NULL COLLATE BINARY CHECK (length(opened_on) = 10 AND date(opened_on, '+0 days') IS opened_on),
     closed_on TEXT COLLATE BINARY CHECK ((closed_on IS NULL OR (length(closed_on) = 10 AND date(closed_on, '+0 days') IS closed_on))),
+    book_scope TEXT NOT NULL COLLATE BINARY DEFAULT 'RSBU' CHECK (book_scope IN ('RSBU', 'MGMT', 'MGMT_ELIM', 'SHARED')),
     PRIMARY KEY (org_id, id)
 ) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS fin_account_org_code_uq ON fin_account (org_id, code);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_account_org_book_code_uq ON fin_account (org_id, book_scope, code);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_account_org_id_code_uq ON fin_account (org_id, id, code);
 
 -- Table: fin_account_version
 CREATE TABLE IF NOT EXISTS fin_account_version (
@@ -1112,7 +1114,7 @@ CREATE TABLE IF NOT EXISTS fin_account_version (
     account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
     code TEXT NOT NULL COLLATE BINARY,
     account_class TEXT NOT NULL COLLATE BINARY CHECK (account_class IN ('balance', 'off_balance')),
-    account_kind TEXT NOT NULL COLLATE BINARY,
+    account_kind TEXT NOT NULL COLLATE BINARY CHECK (account_kind IN ('active', 'passive', 'active_passive', 'suspense', 'off_balance', 'off_balance_bridge')),
     is_postable INTEGER NOT NULL CHECK (is_postable IN (0, 1)),
     name_i18n TEXT NOT NULL CHECK (json_valid(name_i18n) = 1),
     parent_path TEXT NOT NULL COLLATE BINARY,
@@ -1121,13 +1123,20 @@ CREATE TABLE IF NOT EXISTS fin_account_version (
     recorded_at INTEGER NOT NULL,
     superseded_by_id TEXT COLLATE BINARY CHECK ((superseded_by_id IS NULL OR (length(superseded_by_id) BETWEEN 30 AND 31))),
     superseded_at INTEGER,
+    disallow_negative_balance INTEGER NOT NULL DEFAULT 0 CHECK (disallow_negative_balance IN (0, 1)),
+    is_tax_tracked_nu INTEGER NOT NULL DEFAULT 0 CHECK (is_tax_tracked_nu IN (0, 1)),
+    fx_reval_mode TEXT NOT NULL COLLATE BINARY DEFAULT 'none' CHECK (fx_reval_mode IN ('none', 'monetary_spot', 'monetary_deferred_nu', 'contract_driven', 'net_foreign_investment', 'non_monetary_historical')),
+    pbu18_category TEXT NOT NULL COLLATE BINARY DEFAULT 'excluded',
+    subkonto_schema TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(subkonto_schema) = 1),
+    reporting_role TEXT NOT NULL COLLATE BINARY DEFAULT 'none' CHECK (reporting_role IN ('none', 'receivable_asset', 'receivable_vat_contra', 'payable_liability', 'payable_vat_contra')),
     PRIMARY KEY (org_id, id),
+    CHECK ((account_kind = 'off_balance_bridge' AND code = '000.OB' AND account_class = 'off_balance' AND is_postable = 1) OR (account_kind <> 'off_balance_bridge' AND code <> '000.OB')),
     CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
     CHECK (valid_to IS NULL OR valid_to > valid_from),
     FOREIGN KEY (org_id, superseded_by_id) REFERENCES fin_account_version (org_id, id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_account_version_no_overlap BEFORE INSERT ON fin_account_version FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM fin_account_version e WHERE e.org_id = NEW.org_id AND e.account_id = NEW.account_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_account_version_supersede_only BEFORE UPDATE ON fin_account_version FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.created_at IS NOT OLD.created_at OR NEW.account_id IS NOT OLD.account_id OR NEW.code IS NOT OLD.code OR NEW.account_class IS NOT OLD.account_class OR NEW.account_kind IS NOT OLD.account_kind OR NEW.is_postable IS NOT OLD.is_postable OR NEW.name_i18n IS NOT OLD.name_i18n OR NEW.parent_path IS NOT OLD.parent_path OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_account_version_supersede_only BEFORE UPDATE ON fin_account_version FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.created_at IS NOT OLD.created_at OR NEW.account_id IS NOT OLD.account_id OR NEW.code IS NOT OLD.code OR NEW.account_class IS NOT OLD.account_class OR NEW.account_kind IS NOT OLD.account_kind OR NEW.is_postable IS NOT OLD.is_postable OR NEW.name_i18n IS NOT OLD.name_i18n OR NEW.parent_path IS NOT OLD.parent_path OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.disallow_negative_balance IS NOT OLD.disallow_negative_balance OR NEW.is_tax_tracked_nu IS NOT OLD.is_tax_tracked_nu OR NEW.fx_reval_mode IS NOT OLD.fx_reval_mode OR NEW.pbu18_category IS NOT OLD.pbu18_category OR NEW.subkonto_schema IS NOT OLD.subkonto_schema OR NEW.reporting_role IS NOT OLD.reporting_role BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_account_version_del BEFORE DELETE ON fin_account_version BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
 -- Table: fin_entry_seal
@@ -1167,6 +1176,47 @@ CREATE INDEX IF NOT EXISTS fin_journal_entry_org_period_idx ON fin_journal_entry
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_entry_upd BEFORE UPDATE ON fin_journal_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_entry_del BEFORE DELETE ON fin_journal_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: fin_coa_profile
+CREATE TABLE IF NOT EXISTS fin_coa_profile (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    profile_id TEXT NOT NULL COLLATE BINARY,
+    book_scope TEXT NOT NULL COLLATE BINARY CHECK (book_scope IN ('RSBU', 'MGMT', 'MGMT_ELIM', 'SHARED')),
+    profile_version INTEGER NOT NULL CHECK (profile_version >= 1),
+    profile_sha256 TEXT NOT NULL COLLATE BINARY,
+    installed_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, profile_id),
+    CHECK (length(profile_sha256) = 64 AND profile_sha256 NOT GLOB '*[^0-9a-f]*')
+) STRICT;
+
+-- Table: fin_dimension_set
+CREATE TABLE IF NOT EXISTS fin_dimension_set (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    created_at INTEGER NOT NULL,
+    canonical_blake3_hex TEXT NOT NULL COLLATE BINARY,
+    dims_jcs TEXT NOT NULL CHECK (json_valid(dims_jcs) = 1),
+    dim_count INTEGER NOT NULL CHECK (dim_count BETWEEN 1 AND 16),
+    PRIMARY KEY (org_id, id),
+    CHECK (length(canonical_blake3_hex) = 64 AND canonical_blake3_hex NOT GLOB '*[^0-9a-f]*')
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS fin_dimension_set_org_blake3_uq ON fin_dimension_set (org_id, canonical_blake3_hex);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_dimension_set_upd BEFORE UPDATE ON fin_dimension_set BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_dimension_set_del BEFORE DELETE ON fin_dimension_set BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: fin_dimension_set_entry
+CREATE TABLE IF NOT EXISTS fin_dimension_set_entry (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    dimension_set_id TEXT NOT NULL COLLATE BINARY CHECK (length(dimension_set_id) BETWEEN 30 AND 31),
+    dim_type_code TEXT NOT NULL COLLATE BINARY CHECK (dim_type_code IN ('ITEM', 'WAREHOUSE', 'COST_LOT', 'FA_ASSET', 'LEASE_CONTRACT', 'MP_CABINET', 'CST_OBJECT', 'TAX_OBLIGATION', 'IGK_REF')),
+    target_ulid TEXT NOT NULL COLLATE BINARY CHECK (length(target_ulid) BETWEEN 30 AND 31),
+    PRIMARY KEY (org_id, dimension_set_id, dim_type_code),
+    FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE INDEX IF NOT EXISTS fin_dim_entry_reverse_lookup_idx ON fin_dimension_set_entry (org_id, dim_type_code, target_ulid, dimension_set_id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_dimension_set_entry_upd BEFORE UPDATE ON fin_dimension_set_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_dimension_set_entry_del BEFORE DELETE ON fin_dimension_set_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: fin_journal_line
 CREATE TABLE IF NOT EXISTS fin_journal_line (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
@@ -1187,7 +1237,15 @@ CREATE TABLE IF NOT EXISTS fin_journal_line (
     storno_of_line_id TEXT COLLATE BINARY CHECK ((storno_of_line_id IS NULL OR (length(storno_of_line_id) BETWEEN 30 AND 31))),
     is_red_storno INTEGER NOT NULL CHECK (is_red_storno IN (0, 1)),
     is_sensitive_entry INTEGER NOT NULL CHECK (is_sensitive_entry IN (0, 1)),
-    PRIMARY KEY (org_id, id)
+    contract_id TEXT COLLATE BINARY CHECK ((contract_id IS NULL OR (length(contract_id) BETWEEN 30 AND 31))),
+    dimension_set_id TEXT COLLATE BINARY CHECK ((dimension_set_id IS NULL OR (length(dimension_set_id) BETWEEN 30 AND 31))),
+    open_item_id TEXT COLLATE BINARY CHECK ((open_item_id IS NULL OR (length(open_item_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, article_id) REFERENCES ref_article (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS fin_journal_line_org_entry_idx ON fin_journal_line (org_id, entry_id, line_no);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_line_upd BEFORE UPDATE ON fin_journal_line BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;

@@ -295,6 +295,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-ports",
+ "blake3",
  "proptest",
  "serde",
  "serde_json",

@@ -541,17 +541,29 @@ impl CommandBus for PgCommandBus {
                                         )
                                         .await?;
                                 }
-                                crate::adapters::metadata::dispatch(
+                                if crate::adapters::coa::dispatch(
                                     tx.conn(),
                                     &ctx_inner,
                                     &ck_inner,
                                     &pl_inner,
-                                    &idempotency,
                                     now_ms,
-                                    current_pg_sandbox_mode(),
                                 )
                                 .await
-                                .map_err(PgStoreError::Metadata)?;
+                                .map_err(PgStoreError::Metadata)?
+                                .is_none()
+                                {
+                                    crate::adapters::metadata::dispatch(
+                                        tx.conn(),
+                                        &ctx_inner,
+                                        &ck_inner,
+                                        &pl_inner,
+                                        &idempotency,
+                                        now_ms,
+                                        current_pg_sandbox_mode(),
+                                    )
+                                    .await
+                                    .map_err(PgStoreError::Metadata)?;
+                                }
                                 if let Some(h) = hook {
                                     h(tx).await?;
                                 }
@@ -676,17 +688,32 @@ impl CommandBus for PgCommandBus {
                                             )
                                             .await?;
                                     }
-                                    crate::adapters::metadata::dispatch(
-                                        tx.conn(),
-                                        &ctx_inner,
-                                        &ck,
-                                        &pl_inner,
-                                        &ik,
-                                        now_ms,
-                                        current_pg_sandbox_mode(),
-                                    )
-                                    .await
-                                    .map_err(PgStoreError::Metadata)?;
+                                    let stored_result_jcs = if let Some(coa_jcs) =
+                                        crate::adapters::coa::dispatch(
+                                            tx.conn(),
+                                            &ctx_inner,
+                                            &ck,
+                                            &pl_inner,
+                                            now_ms,
+                                        )
+                                        .await
+                                        .map_err(PgStoreError::Metadata)?
+                                    {
+                                        coa_jcs
+                                    } else {
+                                        crate::adapters::metadata::dispatch(
+                                            tx.conn(),
+                                            &ctx_inner,
+                                            &ck,
+                                            &pl_inner,
+                                            &ik,
+                                            now_ms,
+                                            current_pg_sandbox_mode(),
+                                        )
+                                        .await
+                                        .map_err(PgStoreError::Metadata)?;
+                                        rjcs
+                                    };
                                     if let Some(eh) = extra {
                                         eh(tx).await?;
                                     }
@@ -697,7 +724,7 @@ impl CommandBus for PgCommandBus {
                                         &ik,
                                         &lease_token,
                                         201,
-                                        &rjcs,
+                                        &stored_result_jcs,
                                     )
                                     .await?;
                                     tx.stage_sync_change(
@@ -710,7 +737,7 @@ impl CommandBus for PgCommandBus {
                                         },
                                         ev.occurred_at_utc_ms,
                                     );
-                                    Ok((completed_id, 201, rjcs, false))
+                                    Ok((completed_id, 201, stored_result_jcs, false))
                                 }
                             }
                         })

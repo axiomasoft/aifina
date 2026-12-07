@@ -29,6 +29,9 @@ pub(crate) fn command_ability(key: &str) -> Option<&'static str> {
     )
 }
 pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
+    if let Some(a) = aifina_ledger::adapters::coa::query_ability(key) {
+        return Some(a);
+    }
     match key {
         "org.direction.tree" => Some("org.profile.read"),
         "doc.header" => Some("doc.primary.read"),

@@ -154,6 +154,40 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
     assert!(sq1.contains("length(CAST(qty_scaled11 AS BLOB)) = length(qty_scaled11)"));
     assert!(sq1.contains("NOT GLOB '*[^0-9]*'"));
 
+    // CoA book_scope uniqueness, 000.OB bridge exclusivity, BLAKE3 dimension sets & hot-slot FKs
+    assert!(
+        pg1.contains(
+            "fin_account_org_book_code_uq ON public.fin_account (org_id, book_scope, code)"
+        )
+    );
+    assert!(sq1.contains("fin_account_org_book_code_uq ON fin_account (org_id, book_scope, code)"));
+    assert!(pg1.contains("chk_fin_account_version_bridge_000ob"));
+    assert!(sq1.contains("account_kind = 'off_balance_bridge' AND code = '000.OB'"));
+    for tbl in [
+        "fin_coa_profile",
+        "fin_dimension_set",
+        "fin_dimension_set_entry",
+    ] {
+        assert!(
+            tenant_scoped_table_names().contains(&tbl),
+            "missing tenant-scoped table `{tbl}`"
+        );
+        assert!(
+            pg1.contains(&format!(
+                "CALL axioma.install_paired_force_rls('public', '{tbl}', 'org_id',"
+            )),
+            "table `{tbl}` must install paired FORCE RLS"
+        );
+    }
+    assert!(pg1.contains("dim_count BETWEEN 1 AND 16"));
+    assert!(sq1.contains("dim_count BETWEEN 1 AND 16"));
+    assert!(pg1.contains("fin_dim_entry_reverse_lookup_idx"));
+    assert!(sq1.contains("fin_dim_entry_reverse_lookup_idx"));
+    assert!(pg1.contains(
+        "FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id) ON DELETE RESTRICT"
+    ));
+    assert!(sq1.contains("FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT"));
+
     Ok(())
 }
 

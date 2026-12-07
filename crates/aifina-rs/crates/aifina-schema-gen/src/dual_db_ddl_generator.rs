@@ -140,6 +140,10 @@ pub struct ColumnSpec {
     pub nullable: bool,
     /// Optional extra SQL `CHECK (...)` predicate (dialect-neutral).
     pub extra_check: Option<&'static str>,
+    /// Optional PostgreSQL `DEFAULT ...` expression.
+    pub default_pg: Option<&'static str>,
+    /// Optional SQLite `DEFAULT ...` expression.
+    pub default_sqlite: Option<&'static str>,
 }
 
 impl ColumnSpec {
@@ -151,6 +155,8 @@ impl ColumnSpec {
             ty,
             nullable: false,
             extra_check: None,
+            default_pg: None,
+            default_sqlite: None,
         }
     }
 
@@ -162,6 +168,8 @@ impl ColumnSpec {
             ty,
             nullable: true,
             extra_check: None,
+            default_pg: None,
+            default_sqlite: None,
         }
     }
 
@@ -169,6 +177,14 @@ impl ColumnSpec {
     #[must_use]
     pub const fn with_check(mut self, check: &'static str) -> Self {
         self.extra_check = Some(check);
+        self
+    }
+
+    /// Attaches dialect-specific constant `DEFAULT` expressions to this column.
+    #[must_use]
+    pub const fn with_default(mut self, pg: &'static str, sqlite: &'static str) -> Self {
+        self.default_pg = Some(pg);
+        self.default_sqlite = Some(sqlite);
         self
     }
 }
@@ -353,14 +369,19 @@ impl DualDbDdlCompiler {
             } else {
                 format!(" CHECK ({})", checks.join(" AND "))
             };
+            let def_sql = c
+                .default_pg
+                .map_or(String::new(), |d| format!(" DEFAULT {d}"));
             out.push_str(&format!(
-                "    {} {}{}{},\n",
-                c.name, ty_sql, null_sql, chk_sql
+                "    {} {}{}{}{},\n",
+                c.name, ty_sql, null_sql, def_sql, chk_sql
             ));
         }
 
         out.push_str(&format!("    PRIMARY KEY ({})", t.primary_key.join(", ")));
         out.push_str(crate::metadata_tables::foreign_keys(t.name));
+        out.push_str(crate::coa_dimensions_tables::foreign_keys(t.name));
+        out.push_str(crate::coa_dimensions_tables::pg_table_checks(t.name));
 
         if let MutabilityPolicy::LedgerSealedHeader = t.mutability {
             out.push_str(&format!(
@@ -591,14 +612,19 @@ impl DualDbDdlCompiler {
             } else {
                 format!(" CHECK ({})", checks.join(" AND "))
             };
+            let def_sql = c
+                .default_sqlite
+                .map_or(String::new(), |d| format!(" DEFAULT {d}"));
             out.push_str(&format!(
-                "    {} {}{}{}{},\n",
-                c.name, ty_sql, null_sql, collate_sql, chk_sql
+                "    {} {}{}{}{}{},\n",
+                c.name, ty_sql, null_sql, collate_sql, def_sql, chk_sql
             ));
         }
 
         out.push_str(&format!("    PRIMARY KEY ({})", t.primary_key.join(", ")));
         out.push_str(crate::metadata_tables::foreign_keys(t.name));
+        out.push_str(crate::coa_dimensions_tables::foreign_keys(t.name));
+        out.push_str(crate::coa_dimensions_tables::sqlite_table_checks(t.name));
 
         if let MutabilityPolicy::LedgerSealedHeader = t.mutability {
             out.push_str(

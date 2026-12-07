@@ -26,7 +26,10 @@ pub use rls_manifest::{
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-schema-gen";
 
+mod coa_dimensions_tables;
 mod metadata_tables;
+
+pub use coa_dimensions_tables::is_coa_dimensions_table;
 
 /// Metadata constraints, indexes and compatibility view for pg.
 pub const METADATA_PG_GUARDS: &str = concat!(

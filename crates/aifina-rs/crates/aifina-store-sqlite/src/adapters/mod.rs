@@ -1,3 +1,4 @@
-//! Data Plane metadata and temporal repositories.
+//! Data Plane metadata, CoA/dimensions, and temporal repositories.
+pub mod coa;
 pub mod metadata;
 mod temporal;

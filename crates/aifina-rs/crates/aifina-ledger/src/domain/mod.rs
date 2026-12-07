@@ -1,5 +1,7 @@
 //! Rules shared by both storage engines.
 pub mod balance;
+pub mod coa;
+pub mod dimensions;
 pub mod documents;
 pub mod information;
 pub mod posting;

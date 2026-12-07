@@ -31,6 +31,7 @@ pub fn baseline_table_specs() -> Vec<TableSpec> {
     specs.extend(tables::ref_rpt_sys_tables());
     specs.extend(tables::ledger_tax_queue_tables());
     crate::metadata_tables::extend(&mut specs);
+    crate::coa_dimensions_tables::extend(&mut specs);
     specs
 }
 

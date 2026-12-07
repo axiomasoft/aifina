@@ -125,6 +125,7 @@ pub fn command_ability(key: &str, sandbox: bool) -> Option<&'static str> {
             "studio.package.publish_prod"
         }),
         "info.version.supersede" | "calc.accrual.record" => Some("ledger.entry.post"),
-        _ => aifina_ledger::adapters::ability(key),
+        _ => crate::adapters::coa::command_ability(key)
+            .or_else(|| aifina_ledger::adapters::ability(key)),
     }
 }

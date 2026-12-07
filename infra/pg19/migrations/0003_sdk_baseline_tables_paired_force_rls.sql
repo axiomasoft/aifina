@@ -1458,9 +1458,11 @@ CREATE TABLE IF NOT EXISTS public.fin_account (
     currency TEXT COLLATE "C" NOT NULL,
     opened_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(opened_on)),
     closed_on TEXT COLLATE "C" CHECK ((closed_on IS NULL OR (axioma.is_valid_iso_date(closed_on)))),
+    book_scope TEXT COLLATE "C" NOT NULL DEFAULT 'RSBU' CHECK (book_scope IN ('RSBU', 'MGMT', 'MGMT_ELIM', 'SHARED')),
     PRIMARY KEY (org_id, id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS fin_account_org_code_uq ON public.fin_account (org_id, code);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_account_org_book_code_uq ON public.fin_account (org_id, book_scope, code);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_account_org_id_code_uq ON public.fin_account (org_id, id, code);
 CALL axioma.install_paired_force_rls('public', 'fin_account', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_account_trunc ON public.fin_account;
 CREATE TRIGGER trg_worm_fin_account_trunc BEFORE TRUNCATE ON public.fin_account FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -1473,7 +1475,7 @@ CREATE TABLE IF NOT EXISTS public.fin_account_version (
     account_id TEXT COLLATE "C" NOT NULL CHECK (account_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     code TEXT COLLATE "C" NOT NULL,
     account_class TEXT COLLATE "C" NOT NULL CHECK (account_class IN ('balance', 'off_balance')),
-    account_kind TEXT COLLATE "C" NOT NULL,
+    account_kind TEXT COLLATE "C" NOT NULL CHECK (account_kind IN ('active', 'passive', 'active_passive', 'suspense', 'off_balance', 'off_balance_bridge')),
     is_postable BOOLEAN NOT NULL,
     name_i18n TEXT COLLATE "C" NOT NULL CHECK ((name_i18n::jsonb IS NOT NULL)),
     parent_path TEXT COLLATE "C" NOT NULL,
@@ -1482,7 +1484,14 @@ CREATE TABLE IF NOT EXISTS public.fin_account_version (
     recorded_at BIGINT NOT NULL,
     superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     superseded_at BIGINT,
+    disallow_negative_balance BOOLEAN NOT NULL DEFAULT FALSE,
+    is_tax_tracked_nu BOOLEAN NOT NULL DEFAULT FALSE,
+    fx_reval_mode TEXT COLLATE "C" NOT NULL DEFAULT 'none' CHECK (fx_reval_mode IN ('none', 'monetary_spot', 'monetary_deferred_nu', 'contract_driven', 'net_foreign_investment', 'non_monetary_historical')),
+    pbu18_category TEXT COLLATE "C" NOT NULL DEFAULT 'excluded',
+    subkonto_schema TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((subkonto_schema::jsonb IS NOT NULL)),
+    reporting_role TEXT COLLATE "C" NOT NULL DEFAULT 'none' CHECK (reporting_role IN ('none', 'receivable_asset', 'receivable_vat_contra', 'payable_liability', 'payable_vat_contra')),
     PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_fin_account_version_bridge_000ob CHECK ((account_kind = 'off_balance_bridge' AND code = '000.OB' AND account_class = 'off_balance' AND is_postable = TRUE) OR (account_kind <> 'off_balance_bridge' AND code <> '000.OB')),
     CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
     CHECK (valid_to IS NULL OR valid_to > valid_from),
     FOREIGN KEY (org_id, superseded_by_id) REFERENCES public.fin_account_version (org_id, id) DEFERRABLE INITIALLY DEFERRED,
@@ -1545,6 +1554,60 @@ CREATE TRIGGER trg_worm_fin_journal_entry_stmt BEFORE UPDATE OR DELETE ON public
 DROP TRIGGER IF EXISTS trg_worm_fin_journal_entry_trunc ON public.fin_journal_entry;
 CREATE TRIGGER trg_worm_fin_journal_entry_trunc BEFORE TRUNCATE ON public.fin_journal_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.fin_coa_profile
+CREATE TABLE IF NOT EXISTS public.fin_coa_profile (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    profile_id TEXT COLLATE "C" NOT NULL,
+    book_scope TEXT COLLATE "C" NOT NULL CHECK (book_scope IN ('RSBU', 'MGMT', 'MGMT_ELIM', 'SHARED')),
+    profile_version BIGINT NOT NULL CHECK (profile_version >= 1),
+    profile_sha256 TEXT COLLATE "C" NOT NULL,
+    installed_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, profile_id),
+    CONSTRAINT chk_fin_coa_profile_sha256_hex CHECK (profile_sha256 ~ '^[0-9a-f]{64}$')
+);
+CALL axioma.install_paired_force_rls('public', 'fin_coa_profile', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_coa_profile_trunc ON public.fin_coa_profile;
+CREATE TRIGGER trg_worm_fin_coa_profile_trunc BEFORE TRUNCATE ON public.fin_coa_profile FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fin_dimension_set
+CREATE TABLE IF NOT EXISTS public.fin_dimension_set (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    created_at BIGINT NOT NULL,
+    canonical_blake3_hex TEXT COLLATE "C" NOT NULL,
+    dims_jcs TEXT COLLATE "C" NOT NULL CHECK ((dims_jcs::jsonb IS NOT NULL)),
+    dim_count BIGINT NOT NULL CHECK (dim_count BETWEEN 1 AND 16),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_fin_dimension_set_blake3_hex CHECK (canonical_blake3_hex ~ '^[0-9a-f]{64}$')
+);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_dimension_set_org_blake3_uq ON public.fin_dimension_set (org_id, canonical_blake3_hex);
+CALL axioma.install_paired_force_rls('public', 'fin_dimension_set', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_dimension_set ON public.fin_dimension_set;
+CREATE TRIGGER trg_worm_fin_dimension_set BEFORE UPDATE OR DELETE ON public.fin_dimension_set FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_dimension_set_stmt ON public.fin_dimension_set;
+CREATE TRIGGER trg_worm_fin_dimension_set_stmt BEFORE UPDATE OR DELETE ON public.fin_dimension_set FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_dimension_set_trunc ON public.fin_dimension_set;
+CREATE TRIGGER trg_worm_fin_dimension_set_trunc BEFORE TRUNCATE ON public.fin_dimension_set FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fin_dimension_set_entry
+CREATE TABLE IF NOT EXISTS public.fin_dimension_set_entry (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    dimension_set_id TEXT COLLATE "C" NOT NULL CHECK (dimension_set_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    dim_type_code TEXT COLLATE "C" NOT NULL CHECK (dim_type_code IN ('ITEM', 'WAREHOUSE', 'COST_LOT', 'FA_ASSET', 'LEASE_CONTRACT', 'MP_CABINET', 'CST_OBJECT', 'TAX_OBLIGATION', 'IGK_REF')),
+    target_ulid TEXT COLLATE "C" NOT NULL CHECK (target_ulid ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    PRIMARY KEY (org_id, dimension_set_id, dim_type_code),
+    FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS fin_dim_entry_reverse_lookup_idx ON public.fin_dimension_set_entry (org_id, dim_type_code, target_ulid, dimension_set_id);
+CALL axioma.install_paired_force_rls('public', 'fin_dimension_set_entry', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_dimension_set_entry ON public.fin_dimension_set_entry;
+CREATE TRIGGER trg_worm_fin_dimension_set_entry BEFORE UPDATE OR DELETE ON public.fin_dimension_set_entry FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_dimension_set_entry_stmt ON public.fin_dimension_set_entry;
+CREATE TRIGGER trg_worm_fin_dimension_set_entry_stmt BEFORE UPDATE OR DELETE ON public.fin_dimension_set_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_dimension_set_entry_trunc ON public.fin_dimension_set_entry;
+CREATE TRIGGER trg_worm_fin_dimension_set_entry_trunc BEFORE TRUNCATE ON public.fin_dimension_set_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.fin_journal_line
 CREATE TABLE IF NOT EXISTS public.fin_journal_line (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
@@ -1565,7 +1628,15 @@ CREATE TABLE IF NOT EXISTS public.fin_journal_line (
     storno_of_line_id TEXT COLLATE "C" CHECK ((storno_of_line_id IS NULL OR (storno_of_line_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     is_red_storno BOOLEAN NOT NULL,
     is_sensitive_entry BOOLEAN NOT NULL,
-    PRIMARY KEY (org_id, id)
+    contract_id TEXT COLLATE "C" CHECK ((contract_id IS NULL OR (contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    dimension_set_id TEXT COLLATE "C" CHECK ((dimension_set_id IS NULL OR (dimension_set_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    open_item_id TEXT COLLATE "C" CHECK ((open_item_id IS NULL OR (open_item_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, article_id) REFERENCES ref_article (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT
 );
 CREATE INDEX IF NOT EXISTS fin_journal_line_org_entry_idx ON public.fin_journal_line (org_id, entry_id, line_no);
 CALL axioma.install_paired_force_rls('public', 'fin_journal_line', 'org_id', 'direction_id', 'is_sensitive_entry', true, false, false);
