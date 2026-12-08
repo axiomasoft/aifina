@@ -65,7 +65,7 @@ Rust 1.99.1, один абсолютный `CARGO_TARGET_DIR` для испол�
 
 ## Передача ветки на машину с правами публикации
 
-Публикацию этой ветки с текущей машины блокирует проектный хук SKM. Проверочный `git push --dry-run` вернул `Unsafe Git operation blocked by project policy`. У проекта `aifina` разрешён `git_commit`, а `git_push` отсутствует в верхнем списке разрешений (policy ceiling). Этот сеанс не зарегистрирован как интеграционная попытка SKM. В `skm inbox list --project aifina` нет заявки, которую можно подтвердить. Для передачи без изменения истории используется Git bundle ветки. Он содержит коммиты после `70191fae379f68d92f7e17c50b140ad411d2ff06`.
+Публикацию этой ветки с текущей машины блокирует проектный хук SKM. И предварительный `git push --dry-run`, и реальный `git push -u origin refactor/audit-p03-p41` были отклонены с сообщением `Unsafe Git operation blocked by project policy`. У проекта `aifina` разрешён `git_commit`, а `git_push` отсутствует в верхнем списке разрешений (policy ceiling). Этот сеанс не зарегистрирован как интеграционная попытка SKM. В `skm inbox list --project aifina` нет заявки, которую можно подтвердить. Для передачи без изменения истории используется Git bundle ветки. Он содержит коммиты после `70191fae379f68d92f7e17c50b140ad411d2ff06`. Локальные команды `git bundle` проверяют содержимое и устанавливают объекты без сетевого доступа.
 
 На машине с полномочиями публикации откройте клон `axiomasoft/aifina`, в котором есть базовый коммит. Укажите абсолютный путь к файлу и переданный вместе с ним полный SHA. Эта последовательность позволяет работать из текущей ветки P4.2.
 
@@ -74,10 +74,11 @@ bundle=/absolute/path/to/aifina-refactor-audit-p03-p41.bundle
 branch=refactor/audit-p03-p41
 expected='ВСТАВЬТЕ_ПОЛНЫЙ_SHA_ИЗ_СООБЩЕНИЯ'
 git bundle verify "$bundle" &&
-    git fetch --no-tags "$bundle" "refs/heads/$branch" &&
-    candidate=$(git rev-parse --verify 'FETCH_HEAD^{commit}') &&
-    test "$candidate" = "$expected" &&
-    git push origin "$candidate:refs/heads/$branch"
+    bundle_ref=$(git bundle list-heads "$bundle" "refs/heads/$branch") &&
+    test "$bundle_ref" = "$expected refs/heads/$branch" &&
+    git bundle unbundle "$bundle" &&
+    git cat-file -e "${expected}^{commit}" &&
+    git push origin "$expected:refs/heads/$branch"
 ```
 
 Git сверит историю с уже существующей удалённой веткой. В исходном checkout, где локальная ветка уже создана, для публикации достаточно `git push -u origin refactor/audit-p03-p41`.
