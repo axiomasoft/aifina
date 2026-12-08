@@ -154,3 +154,4 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 
 - [PASS-2] P5.5a — `crates/aifina-rs/crates/aifina-treasury/src/payment_request.rs:312` (`settle`) and `financial_contracts.rs:72`. Exercise concurrent reservation/settlement replay and contractual rounding/day-count boundaries across all seven instruments.
 - [PASS-2] P5.5a — `crates/aifina-rs/crates/aifina-schema-gen/src/treasury_tables.rs:89`. Exercise PG19 application-role isolation, SQLite3MC reopen, and populated upgrade/foreign-key parity through the slice b adapters.
+- **[PASS-2] P5.5a (Treasury Core):** Exercise all 7 contract-kind rounding/day-count boundary matrices, concurrent reservation/settlement replay, and live PG19 FORCE RLS (`axioma_app`) + SQLite3MC upgrade/restart/FK suites once P5.5b adapters land.
