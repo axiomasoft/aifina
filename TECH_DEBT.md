@@ -59,3 +59,7 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 - [PASS-2] P4.5a §6a.3 · `crates/aifina-rs/crates/aifina-ci/src/statutory_vector.rs:1`. Exercise all five tamper cases on isolated copies, including overlay authorization and independently recomputed digests. Expand statutory scenario coverage beyond the core monetary examples.
 - [PASS-2] P4.5a §6a.3 · `tools/statutory_harness/xsd_mirror/xsd_manifest.lock.json:1`. Qualify the mirrored XSD bytes against official distributions, complete the remaining forms and supplements, and validate filed XML offline. The initial mirror records the upstream Git revision and SHA-256 for each available schema.
 - [PASS-2] P4.5a §6a.3 · `packs/ru/connector/src/bin/build_atcp_pack.rs:1`. Exercise archive and guest policy boundaries, reproducibility across clean hosts, all territorial rate overrides, and the complete categorized catalogs. Production signing uses externally provisioned keys.
+
+### P4.5a (RU Baseline 2026 .atcp Pack, 15 Overlays, AE Pack & 324 Golden Vectors) — [PASS-1: CORE] Deferred [PASS-2] Notes
+- `[PASS-2]` `crates/aifina-rs/crates/aifina-ci/src/statutory_vector.rs`: exercise all 5 isolated D6-2 tamper and unauthorized overlay-slot negative cases plus full offline XSD mirror validation.
+- `[PASS-2]` `packs/ru/connector/src/bin/build_atcp_pack.rs`: complete remaining territorial schedules, full categorized catalogs, and production HSM key signing.
