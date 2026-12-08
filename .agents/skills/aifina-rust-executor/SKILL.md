@@ -42,7 +42,8 @@ Before writing any new struct, helper, SQL wrapper, mapper, or test fixture, cli
 | "I'll run `cargo test --workspace` to be safe." | Forbidden on single cards — run scoped `tools/bin/card-gate.sh -p <touched_crates>` only. |
 
 ## Fast-Loop Compilation & 3-Minute Pre-Commit Self-Audit
-- **Fast-Loop Compilation (`incremental = false`):** Iterate exclusively with `cargo check -p <domain_crate>` and fast domain unit/proptests (`< 2s`). Compile and run heavy crates (`aifina-api`, `aifina-client-bridge`, `aifina-wasm-host`, PG19/SQLite restart E2E) **once at the end** when all edits are complete — never thrash heavy recompiles per small tweak.
+- **Fast-Loop Compilation:** Iterate exclusively with `cargo check -p <domain_crate>` and fast domain `--lib`/unit tests (`< 2s`). Compile and run heavy crates (`aifina-api`, `aifina-client-bridge`, `aifina-wasm-host`, PG19/SQLite `*_restart` E2E) **at most twice** per pass (once for verification, once after final fix).
+- **Surgical Edits Over Full Rewrites:** Prefer targeted `edit_file` patches over full-file `write_file` rewrites during R2 fixes or LOC trims; never burn 20+ minutes shaving LOC on an already-oversized diff — pause and flag if diff exceeds 85% of slice LOC cap.
 - **3-Minute Pre-Commit Self-Audit (R1 APPROVED Guard):** Before committing, re-read every active `§6` check and verify:
   1. **Zero/Empty-Base & Boundary Guards:** Check zero revenue / zero cost / missing policy / empty batch cases BEFORE election or percentage shortcuts.
   2. **Error Precedence & Parity:** Verify lock/auth/security errors (`403`/`409`) fire BEFORE validation (`422`), and PG19 + SQLite map DB trigger errors to identical `AppError` / HTTP status codes.

@@ -1,6 +1,6 @@
 [build]
-# Prevent multi-GB debug/incremental disk bloat across worktree/agent builds.
-incremental = false
+# Keep incremental enabled (debug = 0 in Cargo.toml prevents multi-GB DWARF bloat).
+incremental = true
 
 [env]
 # Propagate the single workspace clippy.toml to every member crate under crates/aifina-rs.

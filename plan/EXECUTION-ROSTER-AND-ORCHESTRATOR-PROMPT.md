@@ -408,3 +408,7 @@ agy --model gemini-4-carbon-medium --effort "$REVIEW_EFFORT" --mode plan --sandb
 ### Post-Merge Disk & Docker Hygiene (Mandatory after every card/slice merge)
 - Reap leaked `OnceLock` PG19 test containers whose test PID is dead (`docker ps -a --format '{{.ID}} {{.Names}}' | grep -E ' aifina-'`, extract PID `s/^aifina-.+-([0-9]+)-[0-9]+$/\1/p`, `kill -0 "$pid"` -> if dead, `docker rm -f -v "$cid"`), then `docker volume prune -f`.
 - Prune stale shared Cargo build artifacts (`find "$STATE_DIR/cargo-target/debug/deps" -maxdepth 1 -type f -mmin +90 -delete` and `find "$STATE_DIR/cargo-target/debug/incremental" -maxdepth 1 -mindepth 1 -mmin +90 -exec rm -rf {} +`) and remove merged `worktrees/` & `ro-bundles/`.
+
+### Speed & R2 Escalation Override (v2.4.1 — Forensic Audit)
+- **No `neon-xhigh` auto-jump on R2:** Even when R1 has `>= 3` Blockers, run R2 on `neon-high` (Pair B) or `gpt-6.2-astra (high)` (Pair A). Reserve `neon-xhigh` strictly for R3 Recovery after RCA (saves 25–40m per R2).
+- **Separate `CARGO_TARGET_DIR` for Audit/Refactor branches:** Non-card branches (e.g. `audit-verify`) MUST use `CARGO_TARGET_DIR="$STATE_DIR/cargo-target-audit"` to avoid cross-branch cache invalidation and lock contention with active cards.

@@ -258,17 +258,35 @@ panic = "unwind"
 strip = "none"
 overflow-checks = true
 
-# Keep dev/test builds lean: avoid DWARF/incremental bloat from wasmtime/typst/arrow.
+# Keep dev/test builds lean: debug = 0 avoids DWARF bloat while incremental speeds up edit cycles.
 [profile.dev]
 debug = 0
-incremental = false
+incremental = true
 
 [profile.test]
 debug = 0
-incremental = false
+incremental = true
 
-# Optimize pure crypto & RFC 8785 JCS hot loops in dev/test builds so sub-80ms
-# radar & sub-second revocation gates are not distorted by opt-level=0 bigint overhead.
+# Optimize pure crypto, SQLite3MC & RFC 8785 JCS hot loops in dev/test builds so
+# encrypted SQLite restart tests and sub-second gates don't pay opt-level=0 overhead.
+[profile.dev.package.argon2]
+opt-level = 2
+
+[profile.dev.package.blake3]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2
+
+[profile.dev.package.streebog]
+opt-level = 2
+
+[profile.dev.package.rusqlite]
+opt-level = 2
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
+
 [profile.dev.package.curve25519-dalek]
 opt-level = 3
 
