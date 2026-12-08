@@ -4,7 +4,10 @@
 
 #[path = "month_close_pg_restart/licensed_host.rs"]
 mod licensed_host;
-use licensed_host::{ensure_schema_and_orgs, licensed_bus};
+use licensed_host::{ensure_schema_and_orgs, open_with_payroll};
+#[path = "support/licensed_bus.rs"]
+mod licensed_bus;
+use licensed_bus::licensed_bus;
 
 #[path = "month_close_pg_restart/guards_and_upgrade.rs"]
 mod guards_and_upgrade;
@@ -17,11 +20,10 @@ use std::sync::{Arc, OnceLock};
 
 use aifina_config_payroll::adapters::PayrollHandler;
 use aifina_config_payroll::application::hr::HrVaultKeys;
-use aifina_core::{PrefixedUlid, TenantCtx};
+use aifina_core::PrefixedUlid;
 use aifina_ports::ports::payroll::PayrollCommandHandler;
 use aifina_store_pg::{
-    PgCommandBus, PgPool, PgSemanticQuery, PgStoreError, TenantPrologueCtx, TenantTx,
-    TenantTxPrologue, with_pg_tx_hook,
+    PgStoreError, TenantPrologueCtx, TenantTx, TenantTxPrologue, with_pg_tx_hook,
 };
 use aifina_testkit::TestPg19;
 use aifina_testkit::document_scenario::Call;
@@ -63,20 +65,6 @@ fn payroll_handler(
         PayrollHandler::new(HrVaultKeys::derive_from_host_secret(&TEST_HOST_SECRET))
             .with_egress(eg),
     )
-}
-
-async fn open_with_payroll(
-    pg: &TestPg19,
-    contexts: &[&TenantCtx],
-    journal: Arc<aifina_testkit::payroll_egress::ReceiptJournal>,
-) -> Result<(PgPool, PgCommandBus, PgSemanticQuery), String> {
-    let (pool, bus, reads) = open(pg, contexts).await?;
-    let bus = licensed_bus(bus, placement(&pool, contexts))?;
-    Ok((
-        pool,
-        bus.with_payroll_handler(payroll_handler(journal)),
-        reads,
-    ))
 }
 
 #[tokio::test]
@@ -217,8 +205,7 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
     drop((first_body, app));
     http_pool.close().await;
 
-    // Read frozen receipt directly from `cmd_receipt` after discarding the first HTTP response,
-    // then reopen a fresh Axum HTTP host & pool and compare full canonical `data` on replay!
+    // The restarted HTTP host must replay the exact bytes persisted before the response was lost.
     let frozen_raw: String = sqlx::query_scalar(
         "SELECT result_json FROM public.cmd_receipt WHERE org_id=$1 AND idempotency_key='http-mc-lease-commit'",
     )
@@ -227,9 +214,9 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
     .await
     .map_err(|e| e.to_string())?;
     let frozen_receipt: Value = serde_json::from_str(&frozen_raw).map_err(|e| e.to_string())?;
-    assert_eq!(frozen_receipt["outcome"], json!("EXECUTED_FRESH"));
+    assert_eq!(frozen_receipt["data"]["outcome"], json!("EXECUTED_FRESH"));
     assert!(
-        !frozen_receipt["emittedEntryIds"]
+        !frozen_receipt["data"]["emittedEntryIds"]
             .as_array()
             .is_none_or(Vec::is_empty)
     );
@@ -250,7 +237,8 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
         "reopened HTTP host must replay committed lease receipt"
     );
     let rep_json: Value = serde_json::from_slice(&rep_bytes).map_err(|e| e.to_string())?;
-    assert_eq!(rep_json["data"], frozen_receipt);
+    assert_eq!(rep_bytes.as_ref(), frozen_raw.as_bytes());
+    assert_eq!(rep_json, frozen_receipt);
     assert_eq!(
         rep_json["data"]["closeRunId"],
         json!(snap_after_http.runs[0].0)
