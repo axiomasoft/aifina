@@ -872,6 +872,7 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
     let missing_kr_res = ApiState::new_production_pg(
         ApiConfig::default(),
         PgServerConfig {
+            payroll_egress_config_path: None,
             cp_dsn: pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
             default_pod_id: Some(pod_id.to_owned()),
             default_pod_rw_dsn: Some(pg.odyssey_runtime_dsn()),
@@ -912,6 +913,7 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
     let missing_signers_res = ApiState::new_production_pg(
         ApiConfig::default(),
         PgServerConfig {
+            payroll_egress_config_path: None,
             cp_dsn: pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
             default_pod_id: Some(pod_id.to_owned()),
             default_pod_rw_dsn: Some(pg.odyssey_runtime_dsn()),
@@ -949,6 +951,7 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
     );
 
     let pg_cfg = PgServerConfig {
+        payroll_egress_config_path: None,
         cp_dsn: pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
         default_pod_id: Some(pod_id.to_owned()),
         default_pod_rw_dsn: Some(pg.odyssey_runtime_dsn()),

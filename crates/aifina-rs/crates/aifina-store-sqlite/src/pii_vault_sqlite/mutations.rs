@@ -284,7 +284,7 @@ pub fn insert_party_row(
         conn.execute(
             "INSERT INTO party_party
              (id, org_id, created_at, kind, name, name_sort_key, pii_subject_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+             VALUES (?1, ?2, ?3, ?4, ?5, lower(?5), ?6)",
             params![party_id, org_id, created_at_ms, kind, name, pii_subject_id],
         )
         .map_err(map_sqlite_err)?;
