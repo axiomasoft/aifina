@@ -12,6 +12,7 @@ pub mod pg19_odyssey;
 pub mod pii_ledger_leak_gate;
 pub mod pooler_tx_lint;
 pub mod rules;
+pub mod statutory_gate;
 mod statutory_vector;
 pub mod zero_skip;
 
@@ -234,4 +235,203 @@ pub fn sort_hits(hits: &mut [LintHit]) {
             .then_with(|| a.line.cmp(&b.line))
             .then_with(|| a.message.cmp(&b.message))
     });
+}
+
+// CI binding to the same transaction-bound tax handlers used by the native bridge.
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{
+    BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
+};
+use aifina_store_sqlite::{adapters::tax, standalone_db_opener::SqliteLifecycleHost};
+use aifina_tax::adapters::storage::failure;
+
+struct StatutorySqlite(SqliteLifecycleHost);
+impl CommandBus for StatutorySqlite {
+    fn dispatch<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        cmd: CommandEnvelope,
+    ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+        Box::pin(async move {
+            let tx = self.0.begin_immediate_write().await.map_err(failure)?;
+            let conn = tx.conn().map_err(failure)?;
+            let key = &cmd.command_key;
+            tax::authorize(ctx, tax::command_ability(key), true)?;
+            let org = ctx.org_id.as_str();
+            let digest = aifina_core::jcs_sha256_hex(&cmd.payload).map_err(failure)?;
+            use rusqlite::{OptionalExtension, params};
+            let previous = conn.query_row(
+                "SELECT r.id, r.command_type, r.payload_sha256, r.result_json FROM cmd_receipt r JOIN core_organization o ON o.id=r.org_id WHERE r.org_id=?1 AND o.tenant_account_id=?2 AND r.idempotency_key=?3",
+                params![org, ctx.tenant_id.as_str(), cmd.idempotency_key],
+                |r| Ok((r.get::<_, String>("id")?,r.get::<_, String>("command_type")?, r.get::<_, String>("payload_sha256")?, r.get::<_, String>("result_json")?))
+            ).optional().map_err(failure)?;
+            let replayed = previous.is_some();
+            let (id, raw) = if let Some((id, old_key, old_digest, raw)) = previous {
+                if old_key != *key || digest != old_digest {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.idempotency.payload_mismatch",
+                        "statutory receipt differs",
+                    )
+                    .with_status(409));
+                }
+                (
+                    aifina_core::CommandReceiptId::parse(&id).map_err(failure)?,
+                    raw,
+                )
+            } else {
+                let now = jiff::Timestamp::now().as_millisecond();
+                let raw = tax::command(conn, ctx, key, &cmd.payload, &cmd.idempotency_key, now)?;
+                let id = &ctx.correlation_id;
+                conn.execute("INSERT INTO cmd_receipt(org_id,id,created_at,updated_at,command_type,idempotency_key,payload_sha256,status,status_code,result_json) VALUES(?1,?2,?3,?3,?4,?5,?6,'COMPLETED',200,?7)",
+                    params![org,id.as_str(),now,key,cmd.idempotency_key,digest,raw]).map_err(failure)?;
+                (id.clone(), raw)
+            };
+            let data = serde_json::from_str(&raw).map_err(failure)?;
+            tx.commit().map_err(failure)?;
+            tax::check_receipt(key, &raw)?;
+            Ok(CommandReceipt {
+                cmd_receipt_id: id,
+                status_code: 200,
+                data,
+                idempotency_replayed: replayed,
+            })
+        })
+    }
+}
+impl SemanticQuery for StatutorySqlite {
+    fn execute<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        req: QueryRequest,
+    ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
+        let ctx = ctx.clone();
+        Box::pin(async move {
+            self.0
+                .with_reader(move |conn| {
+                    let snapshot = conn.unchecked_transaction().map_err(|e| {
+                        aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
+                            e.to_string(),
+                        )
+                    })?;
+                    Ok(tax::query(
+                        &snapshot,
+                        &ctx,
+                        &req.view_key,
+                        &req.filters,
+                        jiff::Timestamp::now().as_millisecond(),
+                    ))
+                })
+                .await
+                .map_err(failure)?
+        })
+    }
+}
+
+/// Run the same golden examples in an isolated PG19 database through the API's production CQRS services.
+pub async fn statutory_postgres(holding: statutory_gate::Holding) -> Result<usize, CiError> {
+    use aifina_store_pg::{
+        PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementFreezeState,
+        PlacementRouter, PodRoute, PodTierKind, TenantPrologueCtx, TenantTx, TenantTxPrologue,
+    };
+    use aifina_tax::application::engine::UniversalTaxEngine;
+    use sqlx::AssertSqlSafe;
+    use statutory_gate::fail;
+    use std::sync::Arc;
+    const DB: &str = "statutory_holding";
+    let server =
+        aifina_testkit::TestPg19::start("statutory", DB, "statutory_fixture").map_err(fail)?;
+    let admin = PgPool::connect(&server.dsn(DB, "postgres", "statutory_fixture"))
+        .await
+        .map_err(fail)?;
+    for ddl in [
+        include_str!("../../../../../infra/pg19/init/00_cluster_roles_and_extensions.sql"),
+        aifina_store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
+        aifina_store_pg::PG19_SDK_BASELINE_TABLES_RLS_SQL,
+        aifina_store_pg::DATA_PLANE_IDEMPOTENCY_DDL_SQL,
+        "ALTER ROLE aifina_runtime PASSWORD 'statutory_runtime'",
+    ] {
+        sqlx::raw_sql(ddl).execute(&admin).await.map_err(fail)?;
+    }
+    aifina_store_pg::apply_data_plane_p23_migrations(&admin)
+        .await
+        .map_err(fail)?;
+    let pool = PgPool::connect(&server.dsn(DB, "aifina_runtime", "statutory_runtime"))
+        .await
+        .map_err(fail)?;
+    let router = Arc::new(PlacementRouter::new_empty());
+    router.register_pod_pools(DB, pool.clone(), pool.clone());
+    for ctx in [&holding.ru, &holding.ae] {
+        let prologue = TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false).map_err(fail)?;
+        let mut tx = TenantTx::begin(&admin, TenantTxPrologue::write(prologue))
+            .await
+            .map_err(fail)?;
+        if ctx.org_id == holding.ru.org_id {
+            sqlx::raw_sql(AssertSqlSafe(holding.catalog()?))
+                .execute(tx.conn())
+                .await
+                .map_err(fail)?;
+        }
+        sqlx::raw_sql(AssertSqlSafe(holding.taxpayer(ctx, true)?))
+            .execute(tx.conn())
+            .await
+            .map_err(fail)?;
+        tx.commit().await.map_err(fail)?;
+        router.seed_l1_route(PodRoute {
+            org_id: ctx.org_id.to_string(),
+            pod_id: DB.into(),
+            db_name: DB.into(),
+            tier_kind: PodTierKind::DedicatedDb,
+            placement_epoch: 1,
+            freeze_state: PlacementFreezeState::Active,
+            rw_pool: pool.clone(),
+            ro_pool: pool.clone(),
+        });
+    }
+    let bus = PgCommandBus::new(router.clone(), Arc::new(PerOrgTokenBucket::new()));
+    let queries = PgSemanticQuery::new(router);
+    holding
+        .exercise(UniversalTaxEngine {
+            commands: &bus,
+            queries: &queries,
+        })
+        .await
+}
+
+/// Run a single holding on an ephemeral encrypted SQLite3MC store.
+pub async fn statutory_sqlite(holding: statutory_gate::Holding) -> Result<usize, CiError> {
+    use aifina_store_sqlite::{
+        adapters, licensing,
+        standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
+    };
+    use aifina_tax::application::engine::UniversalTaxEngine;
+    use statutory_gate::fail;
+    let dir = tempfile::tempdir().map_err(fail)?;
+    let mut dek = zeroize::Zeroizing::new([0; 32]);
+    getrandom::fill(dek.as_mut()).map_err(fail)?;
+    let store = StatutorySqlite(
+        SqliteLifecycleHost::open(
+            dir.path().join("holding.db"),
+            &dek,
+            SyncProfile::Normal,
+            DeviceProfile::Desktop,
+            1,
+        )
+        .map_err(fail)?,
+    );
+    let tx = store.0.begin_immediate_write().await.map_err(fail)?;
+    let conn = tx.conn().map_err(fail)?;
+    adapters::apply_data_plane_migrations(conn).map_err(fail)?;
+    licensing::apply_sqlite_licensing_migrations(conn).map_err(fail)?;
+    conn.execute_batch(&holding.catalog()?).map_err(fail)?;
+    for ctx in [&holding.ru, &holding.ae] {
+        conn.execute_batch(&holding.taxpayer(ctx, false)?)
+            .map_err(fail)?;
+    }
+    tx.commit().map_err(fail)?;
+    holding
+        .exercise(UniversalTaxEngine {
+            commands: &store,
+            queries: &store,
+        })
+        .await
 }

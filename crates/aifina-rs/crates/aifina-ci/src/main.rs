@@ -10,7 +10,7 @@
 //! - `verify-corpus-lock`
 //! - `verify-write-set`
 //! - `ddl-parity`
-//! - `statutory-gate`, `vopr`, `chaos`, `h10-coverage-gate` (fail-closed until phase crate exists)
+//! - `statutory-gate`
 
 #![forbid(unsafe_code)]
 
@@ -44,7 +44,7 @@ fn run_cli() -> Result<(), CiError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(subcmd) = args.first().map(String::as_str) else {
         return Err(CiError::InvalidArgs(
-            "usage: aifina-ci <lint|canary|zero-skip|pooler-tx-lint|json-schema|jcs-gate|verify-corpus-lock|verify-write-set|ddl-parity> [flags]".to_owned(),
+            "usage: aifina-ci <lint|canary|zero-skip|pooler-tx-lint|json-schema|jcs-gate|verify-corpus-lock|verify-write-set|ddl-parity|statutory-gate> [flags]".to_owned(),
         ));
     };
     let rest = &args[1..];
@@ -202,6 +202,7 @@ fn run_cli() -> Result<(), CiError> {
             );
             Ok(())
         }
+        "statutory-gate" => statutory(&repo_root, rest),
         "deny-check" => {
             let hits = check_workspace_dag_and_deny(&repo_root.join("crates/aifina-rs"))?;
             if !hits.is_empty() {
@@ -262,4 +263,137 @@ fn parse_multi_opt_values(args: &[String], flag: &str) -> Result<Vec<String>, Ci
         i += 1;
     }
     Ok(out)
+}
+
+fn statutory(root: &std::path::Path, args: &[String]) -> Result<(), CiError> {
+    use aifina_ci::statutory_gate::{Holding, StatutoryVector};
+    use sha2::Digest;
+    use std::collections::{BTreeMap, BTreeSet};
+    let invalid = |s: &str| CiError::InvalidArgs(s.to_owned());
+    let mut flags = BTreeMap::new();
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let (key, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        let v = match key {
+            "--all" | "--offline-xsd" if inline.is_none() => "",
+            "--dbs" | "--mode" | "--family" | "--families" | "--filter" | "--expect-vectors"
+            | "--up-to-phase" | "--target-phases" | "--parity-pack" => inline
+                .or_else(|| args.next())
+                .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                .ok_or_else(|| invalid(arg))?,
+            "--shadow-uppsala" if inline.is_none() => "",
+            _ => return Err(invalid(arg)),
+        };
+        if flags.insert(key, v).is_some() {
+            return Err(invalid(arg));
+        }
+    }
+    let get = |k: &str| flags.get(k).copied();
+    let list = |k: &str| {
+        get(k)
+            .into_iter()
+            .flat_map(|v| v.split(','))
+            .collect::<BTreeSet<_>>()
+    };
+    let databases = get("--dbs")
+        .unwrap_or("sqlite")
+        .split(',')
+        .collect::<Vec<_>>();
+    if databases.iter().any(|d| !matches!(*d, "sqlite" | "pg"))
+        || databases.iter().collect::<BTreeSet<_>>().len() != databases.len()
+    {
+        return Err(invalid("--dbs requires distinct sqlite or pg adapters"));
+    }
+    if get("--parity-pack").is_some_and(|p| p != "ae") {
+        return Err(invalid("unknown parity pack"));
+    }
+    let default_mode = if get("--up-to-phase").is_some() {
+        "full"
+    } else {
+        "fast"
+    };
+    let full = match get("--mode").unwrap_or(default_mode) {
+        "fast" => flags.contains_key("--all"),
+        "full" => true,
+        _ => return Err(invalid("--mode must be fast or full")),
+    };
+    let phases = list("--target-phases");
+    let ceiling = get("--up-to-phase");
+    for p in phases.iter().copied().chain(ceiling) {
+        if p.len() != 3
+            || !p.starts_with('P')
+            || !p[1..].bytes().all(|b| b.is_ascii_digit())
+            || !("P01"..="P12").contains(&p)
+        {
+            return Err(invalid("invalid target phase"));
+        }
+    }
+    let mut families = list("--families");
+    families.extend(list("--family"));
+    let expected: Option<usize> = get("--expect-vectors")
+        .map(str::parse)
+        .transpose()
+        .map_err(|_| invalid("--expect-vectors requires a count"))?;
+    let harness = root.join("tools/statutory_harness");
+    let lock = harness.join("vectors.lock.json");
+    verify_corpus_lock(root, &lock)?;
+    #[derive(serde::Deserialize)]
+    struct Lock {
+        vectors: BTreeMap<String, String>,
+    }
+    let manifest: Lock = serde_json::from_str(&aifina_ci::read_utf8_file(&lock)?)
+        .map_err(|e| CiError::Corpus(e.to_string()))?;
+    let mut cases = Vec::new();
+    let mut matching = 0;
+    for (path, digest) in manifest.vectors {
+        let raw = aifina_ci::read_utf8_file(&harness.join(&path))?;
+        if hex::encode(sha2::Sha256::digest(raw.as_bytes())) != digest {
+            return Err(CiError::Corpus(path));
+        }
+        let v: StatutoryVector =
+            serde_json::from_str(&raw).map_err(|e| CiError::Corpus(e.to_string()))?;
+        let (id, phase, family) = (v.id.as_str(), v.target_phase.as_str(), v.family.as_str());
+        if (!phases.is_empty() && !phases.contains(phase))
+            || ceiling.is_some_and(|last| phase > last)
+            || (!families.is_empty()
+                && !families.contains(family)
+                && !families.contains(&family[..2]))
+            || get("--filter").is_some_and(|pattern| !id.contains(pattern))
+        {
+            continue;
+        }
+        matching += 1;
+        let id = v.id.clone();
+        if let Some(case) = v.into_vat_example()? {
+            cases.push(case);
+        } else if full {
+            return Err(CiError::Gate(format!(
+                "full execution unavailable for {id}"
+            )));
+        }
+    }
+    if cases.is_empty() || expected.is_some_and(|n| n != cases.len()) {
+        return Err(CiError::Gate(format!(
+            "selection matched {matching}, executable VAT vectors {}, expected {expected:?}",
+            cases.len()
+        )));
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| CiError::Gate(e.to_string()))?;
+    for db in databases {
+        let holding = Holding::load(root, cases.clone())?;
+        let count = if db == "sqlite" {
+            runtime.block_on(aifina_ci::statutory_sqlite(holding))?
+        } else {
+            runtime.block_on(aifina_ci::statutory_postgres(holding))?
+        };
+        println!(
+            "statutory-gate {db}: {count} sealed VAT vectors, 1 regional and 1 AE golden example passed ({matching} matched corpus entries)"
+        );
+    }
+    Ok(())
 }
