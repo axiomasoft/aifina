@@ -51,7 +51,9 @@ pub(crate) fn admit(
     now: i64,
 ) -> Result<(), ProblemDetails> {
     let ability = match template {
-        super::edo::LIST => "edo.envelope.read",
+        super::ukep::PREPARE | super::ukep::SUBMIT => aifina_pack_ru_connector::ukep::SUBMIT,
+        super::ukep::VALIDATE => "edo.mchd.manage",
+        super::ukep::MANDATES | super::edo::LIST => "edo.envelope.read",
         super::edo::SYNC | super::edo::REPLY => "edo.envelope.stage_reply",
         ROOT => "doc.primary.draft",
         ONE | RENDER => "doc.primary.read",
@@ -65,7 +67,10 @@ pub(crate) fn admit(
     {
         return Err(p);
     }
-    if matches!(template, POST | super::edo::REPLY) {
+    if matches!(
+        template,
+        POST | super::edo::REPLY | super::ukep::PREPARE | super::ukep::SUBMIT
+    ) {
         let field = if template == POST {
             "docId"
         } else {

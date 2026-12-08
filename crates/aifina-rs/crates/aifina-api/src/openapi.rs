@@ -1,5 +1,4 @@
 //! OpenAPI 3.1 with JCS, a SHA-256 schemaHash and explicit mutation idempotency.
-
 use aifina_core::{canonicalize_jcs_string, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,7 +14,6 @@ pub struct MoneyDto {
     #[schema(value_type = String, example = "1250050")]
     pub minor: String,
 }
-
 /// Canonical RFC 9457 Problem Details schema with AI/UI remediation `hint`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -38,7 +36,6 @@ pub struct ProblemDetailsDto {
     /// Actionable remediation hint for AI IDE agents and UI renderers.
     pub hint: Option<String>,
 }
-
 /// Health check response payload (`GET /healthz`).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -48,7 +45,6 @@ pub struct HealthResponseDto {
     /// Service name (`"aifina-server"`).
     pub service: String,
 }
-
 /// Readiness check response payload (`GET /readyz`).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -60,7 +56,6 @@ pub struct ReadinessResponseDto {
     /// Active WASM sandbox readiness.
     pub wasm_ready: bool,
 }
-
 /// Request payload for posting a balanced manual accounting memo (`POST /api/v1/ledger/manual-operations`).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -248,6 +243,10 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::edo::envelopes,
         crate::routes::edo::sync,
         crate::routes::edo::reply,
+        crate::routes::ukep::prepare,
+        crate::routes::ukep::submit,
+        crate::routes::ukep::validate,
+        crate::routes::ukep::mandates,
         crate::routes::primary_docs::create,
         crate::routes::primary_docs::get,
         crate::routes::primary_docs::post_doc,

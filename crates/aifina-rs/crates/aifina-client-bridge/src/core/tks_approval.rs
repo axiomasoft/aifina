@@ -18,7 +18,7 @@ struct Enrolled {
     public_key_b64: String,
 }
 
-fn verify_factor(
+pub(super) fn verify_factor(
     ctx: &TenantCtx,
     env: &CommandEnvelopeDto,
     body: &Value,

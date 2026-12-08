@@ -190,7 +190,7 @@ pub async fn command(
     let digest = aifina_crypto_gost::streebog_256(&xml);
     if cms.digest_oid != "1.2.643.7.1.1.2.2"
         || !cms.has_signing_cert_v2
-        || cms.content_digest_hex != format!("0420{}", hex::encode(digest))
+        || cms.content_digest_hex != hex::encode(digest)
     {
         return Err(invalid("CAdES-BES must bind the exact validated return"));
     }

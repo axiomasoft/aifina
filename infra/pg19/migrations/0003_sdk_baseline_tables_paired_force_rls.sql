@@ -5055,6 +5055,24 @@ CALL axioma.install_paired_force_rls('public', 'doc_edo_delivery', 'org_id', NUL
 DROP TRIGGER IF EXISTS trg_worm_doc_edo_delivery_trunc ON public.doc_edo_delivery;
 CREATE TRIGGER trg_worm_doc_edo_delivery_trunc BEFORE TRUNCATE ON public.doc_edo_delivery FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.doc_ukep_challenge
+CREATE TABLE IF NOT EXISTS public.doc_ukep_challenge (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    envelope_id TEXT COLLATE "C" NOT NULL CHECK (envelope_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    actor_id TEXT COLLATE "C" NOT NULL CHECK (actor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    session_id TEXT COLLATE "C" NOT NULL CHECK (session_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    challenge_jcs TEXT COLLATE "C" NOT NULL CHECK ((challenge_jcs::jsonb IS NOT NULL)),
+    payload_ref TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, envelope_id) REFERENCES doc_edo_envelope (org_id, id)
+);
+CREATE INDEX IF NOT EXISTS doc_ukep_envelope_challenge_idx ON public.doc_ukep_challenge (org_id, envelope_id, id);
+CALL axioma.install_paired_force_rls('public', 'doc_ukep_challenge', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_ukep_challenge_trunc ON public.doc_ukep_challenge;
+CREATE TRIGGER trg_worm_doc_ukep_challenge_trunc BEFORE TRUNCATE ON public.doc_ukep_challenge FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.doc_mchd_registry
 CREATE TABLE IF NOT EXISTS public.doc_mchd_registry (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),

@@ -11,6 +11,7 @@ use crate::{
 const CURSOR: &str = "doc_edo_sync_cursor";
 const ENVELOPE: &str = "doc_edo_envelope";
 
+const CHALLENGE: &str = "doc_ukep_challenge";
 const SIGNATURE: &str = "doc_ukep_signature";
 const QUEUE: &str = "local_cades_enhance_queue";
 const REGISTRY: &str = "doc_mchd_registry";
@@ -97,6 +98,21 @@ pub(crate) fn tables() -> Vec<TableSpec> {
             vec![uq(
                 "doc_edo_delivery_key_uq",
                 vec!["org_id", "delivery_key"],
+            )],
+        ),
+        tbl(
+            CHALLENGE,
+            vec![
+                req("envelope_id", Id),
+                req("actor_id", Id),
+                req("session_id", Id),
+                req("challenge_jcs", Jcs),
+                req("payload_ref", Text),
+            ],
+            policy,
+            vec![ix(
+                "doc_ukep_envelope_challenge_idx",
+                vec!["org_id", "envelope_id", "id"],
             )],
         ),
         tbl(
@@ -188,6 +204,7 @@ pub(crate) fn append_foreign_keys(table: &str, ddl: &mut String) {
         table,
         CURSOR
             | ENVELOPE
+            | CHALLENGE
             | SIGNATURE
             | QUEUE
             | CACHE
@@ -202,6 +219,7 @@ pub(crate) fn append_foreign_keys(table: &str, ddl: &mut String) {
     }
     let references: &[(&str, &str)] = match table {
         REGISTRY => &[("representative_vault_id", "hr_pii_vault")],
+        CHALLENGE => &[("envelope_id", ENVELOPE)],
         CACHE => &[("mchd_id", REGISTRY)],
         SIGNATURE => &[
             ("signer_vault_id", "hr_pii_vault"),
@@ -228,7 +246,7 @@ pub(crate) fn append_foreign_keys(table: &str, ddl: &mut String) {
 
 // The shared SQLite ID type checks length. Match PG's Crockford alphabet and prefix here.
 pub(crate) fn append_sqlite_id_checks(table: &TableSpec, ddl: &mut String) {
-    if !matches!(table.name, SIGNATURE | REGISTRY | CACHE | QUEUE) {
+    if !matches!(table.name, SIGNATURE | REGISTRY | CACHE | QUEUE | CHALLENGE) {
         return;
     }
     for column in table.columns.iter().filter(|col| col.ty == Id) {

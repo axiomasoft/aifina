@@ -126,6 +126,7 @@ type AuthorityDrDepsTuple = (
 
 /// Shared application state powering `aifina-api`.
 pub struct ApiState {
+    pub(crate) ukep: Option<Arc<aifina_pack_ru_connector::ukep::Runtime>>,
     pub(crate) edo: Option<Arc<crate::routes::edo::Relay>>,
     pub(crate) bank: Option<Arc<crate::routes::bank_runtime::BankRuntime>>,
     /// Runtime configuration (`enable_migrations = false`).
@@ -302,6 +303,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             get(forecast::read).post(forecast::generate),
         )
         .merge(crate::routes::edo::router())
+        .merge(crate::routes::ukep::router())
         .merge(crate::routes::primary_docs::router())
         .merge(crate::routes::treasury::router())
         .merge(crate::routes::partner::partner_router())

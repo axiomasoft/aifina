@@ -44,6 +44,12 @@ impl CommandBus for PgCommandBus {
             // enforced directly at the CommandBus boundary regardless of caller transport!
             enforce_command_bus_art86_barriers(ctx, &cmd, &self.router).await?;
 
+            aifina_pack_ru_connector::ukep::admit(
+                ctx,
+                &cmd.command_key,
+                &cmd.payload,
+                jiff::Timestamp::now().as_millisecond(),
+            )?;
             if let Some(receipt) = self.dispatch_special(ctx, &cmd).await? {
                 return Ok(receipt);
             }

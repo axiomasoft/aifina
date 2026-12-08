@@ -1,0 +1,318 @@
+use super::mandate::Mandate;
+use super::*;
+use aifina_authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
+use aifina_core::{ActorId, BusinessDate, OrgId};
+use aifina_crypto_gost::{
+    SkziCryptoProvider, SkziIdentity,
+    detached_signature::{SignatureSubmission, SigningTarget, prepare_signature, submit_signature},
+    streebog_256,
+};
+use aifina_ports::{
+    CadesLevel, CmsSignature, CryptoProvider, DetachedCadesBesSignature, EgressPort,
+    FileCustodyPort, HumanActorProof, QueryRequest, SemanticQuery, XsdValidator,
+};
+use ed25519_dalek::SigningKey;
+use std::path::PathBuf;
+
+/// Operator-controlled key assignments, SKZI installation, mandate file root and pinned CPRR gateway.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Settings {
+    signers: Vec<Signer>,
+    mandate_dir: PathBuf,
+    libcades_path: String,
+    skzi_product: String,
+    skzi_version: String,
+    tsa_url: String,
+    pub(super) cprr_url: String,
+    pub(super) cprr_pin: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Signer {
+    org_id: OrgId,
+    actor_id: ActorId,
+    principal_inn: String,
+    cert_thumbprint: String,
+    vault_id: PrefixedUlid,
+    requires_mandate: bool,
+}
+/// Server- or hardware-verified factor bound to the current session.
+pub type Factors = (HumanActorProof, TrustedMfaEvidence);
+
+/// Signing and CPRR preflight outside the writer transaction.
+pub struct Runtime {
+    pub(super) settings: Settings,
+    issuer: SigningKey,
+    pub(super) egress: Arc<dyn EgressPort>,
+    pub(super) xsd: Arc<dyn XsdValidator>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Request {
+    envelope_id: DocumentId,
+    challenge: Option<OneTimeSignChallenge>,
+    signature: Option<DetachedCadesBesSignature>,
+    #[serde(default)]
+    offline: bool,
+    #[serde(rename = "approvalIssuedAt")]
+    _approval_issued_at: Option<i64>,
+}
+impl Runtime {
+    /// Construct from trusted deployment configuration. Public enrollment never contains a GOST private key.
+    pub fn new(
+        settings: Settings,
+        issuer: SigningKey,
+        egress: Arc<dyn EgressPort>,
+        xsd: Arc<dyn XsdValidator>,
+    ) -> Result<Self, ProblemDetails> {
+        let url = url::Url::parse(&settings.cprr_url).map_err(invalid)?;
+        if url.scheme() != "https"
+            || url.host().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || hex::decode(&settings.cprr_pin).map_or(true, |p| p.len() != 32)
+        {
+            return Err(invalid("invalid CPRR endpoint or TLS pin"));
+        }
+        Ok(Self {
+            settings,
+            issuer,
+            egress,
+            xsd,
+        })
+    }
+    /// Resolve the immutable envelope, authenticate the actor and run certified checks before dispatch.
+    pub async fn preflight(
+        &self,
+        ctx: &TenantCtx,
+        key: &str,
+        body: &Value,
+        io: (&dyn SemanticQuery, &dyn FileCustodyPort),
+        factors: Option<&Factors>,
+        native: bool,
+    ) -> Result<Prepared, ProblemDetails> {
+        let now = jiff::Timestamp::now();
+        let mut crypto = SkziCryptoProvider::new(
+            SkziIdentity {
+                product: self.settings.skzi_product.clone(),
+                version: self.settings.skzi_version.clone(),
+            },
+            BusinessDate::from_utc_ms(now.as_millisecond()).map_err(invalid)?,
+            now.as_second(),
+        );
+        crypto.libcades_path = self.settings.libcades_path.clone();
+        crypto.tsa_url = Some(self.settings.tsa_url.clone());
+        self.verify(ctx, key, body, io, factors, native, &crypto)
+            .await
+    }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Explicit trusted transport and SKZI dependencies"
+    )]
+    /// Use a deployment-provided certified provider for this preflight.
+    pub async fn verify(
+        &self,
+        ctx: &TenantCtx,
+        key: &str,
+        body: &Value,
+        (queries, cas): (&dyn SemanticQuery, &dyn FileCustodyPort),
+        factors: Option<&Factors>,
+        native: bool,
+        crypto: &dyn CryptoProvider,
+    ) -> Result<Prepared, ProblemDetails> {
+        let now = jiff::Timestamp::now().as_second();
+        let mut expires = now + 60;
+        let ability = command_ability(key).ok_or_else(denied)?;
+        if ctx.actor_kind != ActorKind::Human {
+            return Err(denied());
+        }
+        let (proof, ev) = factors.ok_or_else(denied)?;
+        HumanActorProofVerifier::verify(
+            Some(proof),
+            Some(ev),
+            &ctx.actor_id,
+            &ctx.session_id,
+            Some(&OperationProofBinding::from_payload(
+                ability,
+                &ctx.org_id,
+                body,
+            )),
+            now,
+        )?;
+        expires = expires.min(
+            proof
+                .issued_at_epoch_seconds
+                .saturating_add(proof.max_age_seconds.min(300))
+                .saturating_add(1),
+        );
+        let signer = if matches!(key, PREPARE | SUBMIT) {
+            Some((
+                self.settings
+                    .signers
+                    .iter()
+                    .find(|s| s.org_id == ctx.org_id && s.actor_id == ctx.actor_id)
+                    .ok_or_else(denied)?,
+                proof,
+            ))
+        } else {
+            None
+        };
+        let r: Request = serde_json::from_value(body.clone()).map_err(invalid)?;
+        if (r.offline && (!native || key != SUBMIT))
+            || (key != SUBMIT && (r.challenge.is_some() || r.signature.is_some()))
+        {
+            return Err(invalid("unexpected signing fields"));
+        }
+        let page = queries
+            .execute(
+                ctx,
+                QueryRequest {
+                    view_key: SOURCE.into(),
+                    filters: json!({"envelopeId":r.envelope_id}),
+                    cursor: None,
+                    limit: 1,
+                },
+            )
+            .await?;
+        let source: Source = serde_json::from_value(page.data).map_err(invalid)?;
+        if key != VALIDATE
+            && matches!(
+                source.state.as_str(),
+                "IN_HOLD_MCHD_2007" | "IN_PENDING_CPRR_RETRY"
+            )
+        {
+            return Err(conflict());
+        }
+        let payload = cas
+            .get_blob_stream(
+                &ctx.org_id,
+                source
+                    .artifacts
+                    .first()
+                    .ok_or_else(|| invalid("missing envelope artifact"))?,
+                None,
+                None,
+            )
+            .await?;
+        let digest = streebog_256(&payload);
+        // Binding is provisioned by the trusted document intake, never selected by the caller.
+        let mandate = || -> Result<Mandate, ProblemDetails> {
+            let path = self
+                .settings
+                .mandate_dir
+                .join(ctx.org_id.as_str())
+                .join(r.envelope_id.as_str())
+                .join(format!("{}.json", hex::encode(digest)));
+            serde_json::from_slice(&std::fs::read(path).map_err(|_| unavailable())?)
+                .map_err(|_| unavailable())
+        };
+        let mut checked = None;
+        let action = if let Some((signer, proof)) = signer {
+            let target = SigningTarget {
+                actor: ctx.actor_id.clone(),
+                org: ctx.org_id.clone(),
+                principal_inn: signer.principal_inn.clone(),
+                envelope: source.envelope.clone(),
+                cert_thumbprint: signer.cert_thumbprint.clone(),
+            };
+            if key == PREPARE {
+                Action::Prepare(
+                    prepare_signature(&target, &payload, now, &self.issuer)?,
+                    payload,
+                )
+            } else {
+                let challenge = r.challenge.ok_or_else(|| invalid("challenge required"))?;
+                let bes = r
+                    .signature
+                    .ok_or_else(|| invalid("detached BES required"))?;
+                expires = expires.min(challenge.issued_at_epoch_seconds.saturating_add(60));
+                let submission = SignatureSubmission {
+                    target: &target,
+                    session_org: &ctx.org_id,
+                    session_inn: &signer.principal_inn,
+                    proof,
+                    payload: &payload,
+                    challenge: &challenge,
+                    now_seconds: now,
+                };
+                // The writer performs the durable claim using this exact verified ID.
+                let mut claim = None;
+                let verified = submit_signature(
+                    &submission,
+                    &bes,
+                    &self.issuer.verifying_key(),
+                    |p| if p == proof { Ok(()) } else { Err(denied()) },
+                    |id| Ok(claim.replace(id.clone()).is_none()),
+                    crypto,
+                )?;
+                let (cms, time) = if r.offline {
+                    (verified.signature().clone(), None)
+                } else {
+                    let (cms, t) = verified.enhance(&payload, crypto)?;
+                    if signer.requires_mandate {
+                        let m = mandate()?;
+                        if !m.matches_signer(&signer.principal_inn, &signer.vault_id) {
+                            return Err(denied());
+                        }
+                        let report = crypto.verify_detached(&payload, &cms)?;
+                        let check = self
+                            .check_mandate(m, &ctx.org_id, cas, crypto, &report)
+                            .await?;
+                        match check {
+                            RegistryCheck::Valid(_) => checked = Some(check),
+                            RegistryCheck::Hold(_) => return Err(denied()),
+                            RegistryCheck::Pending => return Err(unavailable()),
+                        }
+                    }
+                    (cms, Some(t))
+                };
+                Action::Signature {
+                    challenge: claim.ok_or_else(denied)?,
+                    vault: signer.vault_id.clone(),
+                    digest,
+                    cms: cms.der_bytes,
+                    time,
+                }
+            }
+        } else if key == VALIDATE {
+            let sig = source
+                .artifacts
+                .get(1)
+                .ok_or_else(|| invalid("incoming detached signature absent"))?;
+            let cms = CmsSignature {
+                level: CadesLevel::CadesXLongType1,
+                detached: true,
+                der_bytes: cas.get_blob_stream(&ctx.org_id, sig, None, None).await?,
+            };
+            let report = crypto.verify_detached(&payload, &cms)?;
+            if !report.valid
+                || report.status_code != 0
+                || !matches!(
+                    report.cades_level,
+                    CadesLevel::CadesXLongType1 | CadesLevel::CadesEA
+                )
+                || report.trusted_tsp_gen_time_ms.is_none()
+            {
+                return Err(invalid("verified timestamped incoming signature required"));
+            }
+            checked = Some(
+                self.check_mandate(mandate()?, &ctx.org_id, cas, crypto, &report)
+                    .await?,
+            );
+            Action::Validate
+        } else {
+            return Err(invalid("unknown signing operation"));
+        };
+        Ok(Prepared {
+            ctx: ctx.clone(),
+            key: key.into(),
+            source,
+            envelope_id: r.envelope_id,
+            body_hash: body_hash(body)?,
+            expires,
+            action,
+            mandate: checked,
+        })
+    }
+}

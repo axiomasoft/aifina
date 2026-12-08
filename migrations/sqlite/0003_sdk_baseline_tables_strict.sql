@@ -4066,6 +4066,26 @@ CREATE TABLE IF NOT EXISTS doc_edo_delivery (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS doc_edo_delivery_key_uq ON doc_edo_delivery (org_id, delivery_key);
 
+-- Table: doc_ukep_challenge
+CREATE TABLE IF NOT EXISTS doc_ukep_challenge (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    envelope_id TEXT NOT NULL COLLATE BINARY CHECK (length(envelope_id) BETWEEN 30 AND 31),
+    actor_id TEXT NOT NULL COLLATE BINARY CHECK (length(actor_id) BETWEEN 30 AND 31),
+    session_id TEXT NOT NULL COLLATE BINARY CHECK (length(session_id) BETWEEN 30 AND 31),
+    challenge_jcs TEXT NOT NULL CHECK (json_valid(challenge_jcs) = 1),
+    payload_ref TEXT NOT NULL COLLATE BINARY,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, envelope_id) REFERENCES doc_edo_envelope (org_id, id),
+    CHECK ((id GLOB '[a-z][a-z][a-z]_[0-7]*' OR id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(id,instr(id,'_')+1)) = 26 AND substr(id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((org_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR org_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(org_id,instr(org_id,'_')+1)) = 26 AND substr(org_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((envelope_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR envelope_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(envelope_id,instr(envelope_id,'_')+1)) = 26 AND substr(envelope_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((actor_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR actor_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(actor_id,instr(actor_id,'_')+1)) = 26 AND substr(actor_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((session_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR session_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(session_id,instr(session_id,'_')+1)) = 26 AND substr(session_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+) STRICT;
+CREATE INDEX IF NOT EXISTS doc_ukep_envelope_challenge_idx ON doc_ukep_challenge (org_id, envelope_id, id);
+
 -- Table: doc_mchd_registry
 CREATE TABLE IF NOT EXISTS doc_mchd_registry (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),

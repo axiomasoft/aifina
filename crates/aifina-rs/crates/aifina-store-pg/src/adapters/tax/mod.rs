@@ -47,10 +47,11 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
 
 pub(crate) mod transaction;
 use aifina_pack_ru_bank::storage as bank;
-use aifina_pack_ru_connector::edo_commands as edo;
+use aifina_pack_ru_connector::{edo_commands as edo, ukep};
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
     super::primary_docs::command_ability(key)
+        .or_else(|| ukep::command_ability(key))
         .or_else(|| edo::command_ability(key))
         .or_else(|| bank::command_ability(key))
         .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::command_ability(key))
@@ -58,6 +59,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 /// Semantic views served by this transaction adapter.
 pub fn query_ability(key: &str) -> Option<&'static str> {
     aifina_docs::storage::query_ability(key)
+        .or_else(|| ukep::query_ability(key))
         .or_else(|| edo::query_ability(key))
         .or_else(|| bank::query_ability(key))
         .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::query_ability(key))
@@ -87,6 +89,9 @@ pub async fn command(
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
     if super::primary_docs::command_ability(key).is_some() {
         return super::primary_docs::command(conn, ctx, key, &raw, idempotency, now).await;
+    }
+    if ukep::command_ability(key).is_some() {
+        return super::ukep_mchd::command(conn, ctx, key, payload, now).await;
     }
     if edo::command_ability(key).is_some() {
         if crate::current_pg_sandbox_mode() {
@@ -146,6 +151,9 @@ pub async fn query(
             now,
         )
         .await;
+    }
+    if ukep::query_ability(key).is_some() {
+        return ukep::query(&mut transaction::Transaction(conn), ctx, key, filters, now).await;
     }
     if edo::query_ability(key).is_some() {
         return edo::envelopes(&mut transaction::Transaction(conn), ctx).await;

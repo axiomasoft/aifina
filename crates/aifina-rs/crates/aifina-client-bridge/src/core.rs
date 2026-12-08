@@ -22,6 +22,7 @@ mod open;
 mod operations;
 mod receipts;
 mod tks_approval;
+mod ukep;
 #[cfg(test)]
 #[macro_use]
 #[path = "../tests/support/journal_host.rs"]
@@ -229,3 +230,6 @@ impl LocalCoreEngine {
             .await
     }
 }
+
+#[cfg(test)]
+mod ukep_smoke;

@@ -163,3 +163,74 @@ async fn edo_mailbox_custody_and_quarantine() -> Result<(), Error> {
     assert_eq!(read(cursor).await?, saved);
     Ok(())
 }
+
+#[tokio::test]
+async fn ukep_http_proof_and_prepared_custody_bytes() -> Result<(), Error> {
+    use aifina_pack_ru_connector::ukep::Runtime;
+    let mut f = setup_for(true).await?;
+    let session = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;
+    let now = jiff::Timestamp::now().as_second();
+    let proof = HumanActorProof {
+        actor_user_id: session.actor_id.clone(),
+        session_id: session.session_id.clone(),
+        proof_token: "signing-approval".into(),
+        issued_at_epoch_seconds: now,
+        max_age_seconds: 60,
+    };
+    let config = json!({"signers":[{"actorId":session.actor_id,"orgId":f.org,"principalInn":"7700000001","certThumbprint":"ab".repeat(32),"vaultId":aifina_core::PrefixedUlid::generate("pii")?,"requiresMandate":false}],"mandateDir":f._dir.path(),"libcadesPath":"","skziProduct":"fixture","skziVersion":"1","tsaUrl":"","cprrUrl":"https://registry.test/check","cprrPin":"12".repeat(32)});
+    let runtime = Runtime::new(
+        serde_json::from_value(config)?,
+        SigningKey::from_bytes(&[17; 32]),
+        Arc::new(Operator::default()),
+        Arc::new(aifina_xml_xsd::Libxml2XsdValidator::new()),
+    )?;
+    f.state.register_human_actor_proof(proof);
+    f.state.register_bearer_session("operator", session);
+    let cas = Arc::new(LocalVaultCasAdapter::new(
+        f._dir.path().join("cas"),
+        Zeroizing::new([2; 32]),
+    )?);
+    let blob = cas
+        .put_immutable_blob(
+            &f.org,
+            b"\xcf\xee\xe4",
+            "application/octet-stream",
+            "original-title",
+        )
+        .await?
+        .blob_ref;
+    let id = aifina_core::DocumentId::generate();
+    let tx = f.host.begin_immediate_write().await?;
+    tx.conn()?.execute("INSERT INTO doc_edo_envelope(org_id,id,operator_code,box_id,counterparty_participant_id,message_id,entity_id) VALUES(?1,?2,'DIADOC','box','party','message','entity')",(f.org.as_str(),id.as_str()))?;
+    tx.conn()?.execute("INSERT INTO doc_edo_artifact(org_id,id,edo_state,custody_refs_jcs) VALUES(?1,?2,'IN_RECEIVED_RAW',?3)",(f.org.as_str(),id.as_str(),aifina_core::canonicalize_jcs_string(&[blob])?))?;
+    tx.commit()?;
+    f.app = Router::new();
+    let state = Arc::get_mut(&mut f.state).ok_or("state shared")?;
+    state.ukep = Some(Arc::new(runtime));
+    state.custody = cas;
+    f.app = build_router(f.state.clone());
+    let root = format!("/api/v1/edo/envelopes/{id}");
+    let path = format!("{root}/prepare-sign");
+    let (status, _) = call(
+        &f.app,
+        &format!("{root}/submit-signature"),
+        Some(&json!({})),
+        "",
+    )
+    .await?;
+    assert_eq!(status, 403);
+    let (status, bytes) = call_with_key(
+        &f.app,
+        &path,
+        Some(&json!({"humanProofToken":"signing-approval"})),
+        "",
+        "signing-prepare-http-001",
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let body: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(body["data"]["payloadB64"], "z+7k");
+    assert_eq!(body["data"]["challenge"]["ttlSeconds"], 60);
+    assert_eq!(call(&f.app, "/api/v1/edo/mchd", None, "").await?.0, 200);
+    Ok(())
+}

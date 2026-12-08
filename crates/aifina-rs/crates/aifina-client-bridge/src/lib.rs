@@ -40,3 +40,8 @@ tokio::task_local! {
     /// Native EDO operator configuration for the current host dispatch.
     pub static EDO_CONNECTOR: std::sync::Arc<aifina_pack_ru_connector::edo_sync_worker::EdoRuntime>;
 }
+
+tokio::task_local! {
+    /// Native host's configured SKZI, signing enrollment and registry gateway.
+    pub static UKEP_CONNECTOR: std::sync::Arc<aifina_pack_ru_connector::ukep::Runtime>;
+}

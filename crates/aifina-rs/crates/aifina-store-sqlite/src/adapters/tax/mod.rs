@@ -48,10 +48,11 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
 
 pub(crate) mod transaction;
 use aifina_pack_ru_bank::storage as bank;
-use aifina_pack_ru_connector::edo_commands as edo;
+use aifina_pack_ru_connector::{edo_commands as edo, ukep};
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
     super::primary_docs::command_ability(key)
+        .or_else(|| ukep::command_ability(key))
         .or_else(|| edo::command_ability(key))
         .or_else(|| bank::command_ability(key))
         .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::command_ability(key))
@@ -59,6 +60,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 /// Semantic views served by this transaction adapter.
 pub fn query_ability(key: &str) -> Option<&'static str> {
     aifina_docs::storage::query_ability(key)
+        .or_else(|| ukep::query_ability(key))
         .or_else(|| edo::query_ability(key))
         .or_else(|| bank::query_ability(key))
         .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::query_ability(key))
@@ -88,6 +90,8 @@ pub fn command(
         super::primary_docs::command(conn, ctx, key, &raw, idempotency, now)
             .now_or_never()
             .ok_or_else(|| failure("SQLite command yielded"))??
+    } else if ukep::command_ability(key).is_some() {
+        super::ukep_mchd::command(conn, ctx, key, payload, now)?
     } else if edo::command_ability(key).is_some() {
         edo::enqueue(
             &mut transaction::Transaction(conn),
@@ -158,6 +162,11 @@ pub fn query(
         )
         .now_or_never()
         .ok_or_else(|| failure("SQLite query yielded"))?;
+    }
+    if ukep::query_ability(key).is_some() {
+        return ukep::query(&mut transaction::Transaction(conn), ctx, key, filters, now)
+            .now_or_never()
+            .ok_or_else(|| failure("SQLite signing read yielded"))?;
     }
     if edo::query_ability(key).is_some() {
         return edo::envelopes(&mut transaction::Transaction(conn), ctx)

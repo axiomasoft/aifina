@@ -273,6 +273,9 @@ impl ApiState {
             true,
             shutdown_token.clone(),
         );
+        state.ukep = std::env::var_os("AIFINA_UKEP_CONFIG")
+            .map(|path| crate::routes::ukep::open(std::path::Path::new(&path)))
+            .transpose()?;
         state.edo = edo;
         state.bank = bank;
         state.partner_assertion_signer = Some(partner_signer);

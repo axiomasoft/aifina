@@ -168,6 +168,12 @@ fn route_ability_for_human_proof(path: &str) -> Option<&'static str> {
         Some("authz.role.grant")
     } else if path == "/api/v1/authz/roles/clone" {
         Some("authz.role.clone_edit")
+    } else if path == "/api/v1/edo/mchd/validate" {
+        Some("edo.mchd.manage")
+    } else if path.starts_with("/api/v1/edo/envelopes/")
+        && (path.ends_with("/prepare-sign") || path.ends_with("/submit-signature"))
+    {
+        Some(aifina_pack_ru_connector::ukep::SUBMIT)
     } else if path.ends_with("/submit") || path.ends_with("/submit-signature") {
         Some("tax.declaration.sign_submit")
     } else if path.ends_with("/sign-ukep") {
@@ -191,6 +197,8 @@ fn is_ai_forbidden_route(method: &Method, path: &str) -> bool {
             || path.ends_with("/push-draft")
             || path.ends_with("/push-unsigned")
             || path.ends_with("/batch-sign")
+            || path == "/api/v1/edo/mchd/validate"
+            || path.ends_with("/prepare-sign")
             || path.ends_with("/submit-signature")
             || path.ends_with("/submit")
             || path.ends_with("/seal-year")

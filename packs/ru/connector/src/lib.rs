@@ -245,3 +245,6 @@ impl RuVatPackConfig {
         }
     }
 }
+
+/// Tenant-scoped split-signature and mandate command handlers.
+pub mod ukep;

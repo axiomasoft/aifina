@@ -77,6 +77,12 @@ impl CommandBus for SqliteLocalCommandBus {
                     (exp, &cmd.payload)
                 };
 
+            aifina_pack_ru_connector::ukep::admit(
+                ctx,
+                &cmd.command_key,
+                user_payload,
+                jiff::Timestamp::now().as_millisecond(),
+            )?;
             aifina_store_sqlite::adapters::ru_tks::approval::check(
                 &cmd.command_key,
                 ctx,

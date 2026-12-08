@@ -64,6 +64,7 @@ impl ApiState {
         ));
         Self {
             edo: None,
+            ukep: None,
             bank: None,
             config,
             ready: AtomicBool::new(true),
@@ -217,6 +218,7 @@ impl ApiState {
         );
         Self {
             edo: None,
+            ukep: None,
             bank: None,
             config,
             ready: AtomicBool::new(true),

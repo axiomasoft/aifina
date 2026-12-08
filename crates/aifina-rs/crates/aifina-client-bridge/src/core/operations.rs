@@ -7,7 +7,7 @@ use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, ProblemDetails, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string, scan_json_strict,
 };
-use aifina_ports::{CommandEnvelope as PortsCommandEnvelope, CustodyBlobRef, FileCustodyPort};
+use aifina_ports::{CustodyBlobRef, FileCustodyPort};
 use aifina_store_sqlite::local_authority_anchor::InstanceWriteMode;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
@@ -230,14 +230,7 @@ impl LocalCoreEngine {
         } else {
             None
         };
-        let dispatch = self.command_bus.dispatch(
-            &ctx,
-            PortsCommandEnvelope {
-                command_key: envelope.command_type,
-                idempotency_key: envelope.idempotency_key,
-                payload: wrapped_payload,
-            },
-        );
+        let dispatch = self.dispatch_with_signing(&ctx, &envelope, &payload_val, wrapped_payload);
         let run = async {
             let receipt = match approval {
                 Some(a) => a.run(dispatch).await,

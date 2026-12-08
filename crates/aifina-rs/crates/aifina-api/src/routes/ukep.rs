@@ -1,0 +1,166 @@
+//! Interactive signing routes on the authenticated EDO command bus.
+use crate::{
+    adapters::payroll_egress::PayrollGateway,
+    middleware::PipelineRequestContext,
+    router::{ApiState, dispatch_idempotent_command},
+    wire::jcs_problem_response,
+};
+use aifina_core::ProblemDetails;
+use aifina_pack_ru_connector::ukep::{self, Runtime};
+use axum::{
+    Router,
+    extract::{Extension, State},
+    http::StatusCode,
+    response::Response,
+    routing::{get, post},
+};
+use ed25519_dalek::SigningKey;
+use serde_json::json;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use zeroize::Zeroizing;
+
+pub(super) const PREPARE: &str = "/api/v1/edo/envelopes/{envId}/prepare-sign";
+pub(super) const SUBMIT: &str = "/api/v1/edo/envelopes/{envId}/submit-signature";
+pub(super) const VALIDATE: &str = "/api/v1/edo/mchd/validate";
+pub(super) const MANDATES: &str = "/api/v1/edo/mchd";
+pub(crate) fn router() -> Router<Arc<ApiState>> {
+    Router::new()
+        .route(PREPARE, post(prepare))
+        .route(SUBMIT, post(submit))
+        .route(VALIDATE, post(validate))
+        .route(MANDATES, get(mandates))
+}
+#[utoipa::path(post,path="/api/v1/edo/envelopes/{envId}/prepare-sign",tag="edo",params(("envId"=String,Path),("Idempotency-Key"=String,Header),("X-Human-Actor-Proof"=String,Header)),request_body=Object,responses((status=200,description="Original payloadB64 and 60-second signing challenge"),(status=403,description="Interactive approval required")))]
+pub(crate) async fn prepare(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    run(s, c, ukep::PREPARE).await
+}
+#[utoipa::path(post,path="/api/v1/edo/envelopes/{envId}/submit-signature",tag="edo",params(("envId"=String,Path),("Idempotency-Key"=String,Header),("X-Human-Actor-Proof"=String,Header)),request_body(content=Object,description="Issued challenge and detached BES signature"),responses((status=200,description="Verified CAdES-X Long Type 1"),(status=403,description="Interactive approval required"),(status=409,description="Challenge already consumed")))]
+pub(crate) async fn submit(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    run(s, c, ukep::SUBMIT).await
+}
+#[utoipa::path(post,path="/api/v1/edo/mchd/validate",tag="edo",params(("Idempotency-Key"=String,Header),("X-Human-Actor-Proof"=String,Header)),request_body(content=Object,description="envelopeId of the incoming signed document"),responses((status=200,description="Verified or held with one US 2007 delivery"),(status=503,description="Registry unavailable, retry pending")))]
+pub(crate) async fn validate(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    run(s, c, ukep::VALIDATE).await
+}
+#[utoipa::path(get,path="/api/v1/edo/mchd",tag="edo",responses((status=200,description="Organization mandate display. ACTIVE expires after 300 seconds.")))]
+pub(crate) async fn mandates(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    super::personas::execute_query_view(s, c, ukep::MANDATES, json!({})).await
+}
+async fn run(s: Arc<ApiState>, c: PipelineRequestContext, key: &str) -> Response {
+    let Some(runtime) = s.ukep.as_ref() else {
+        return jcs_problem_response(&ukep::unavailable());
+    };
+    let factors = c.human_actor_proof.clone().and_then(|p| {
+        s.authz
+            .with_lock(|st| Ok(st.trusted_mfa.get(&p.proof_token).cloned()))
+            .ok()
+            .flatten()
+            .map(|ev| (p, ev))
+    });
+    let preflight = runtime.preflight(
+        &c.tenant_ctx,
+        key,
+        &c.parsed_body,
+        (s.semantic_query.as_ref(), s.custody.as_ref()),
+        factors.as_ref(),
+        false,
+    );
+    let p = match aifina_store_pg::with_pg_custody_context(c.tenant_ctx.clone(), false, preflight)
+        .await
+    {
+        Ok(p) => p,
+        Err(e) => return jcs_problem_response(&e),
+    };
+    let status = if p.pending() {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
+    };
+    let data = json!(p.receipt());
+    let hold = (data["status"] == "IN_HOLD_MCHD_2007").then(|| {
+        format!(
+            "mchd-2007-{}",
+            c.parsed_body["envelopeId"].as_str().unwrap_or_default()
+        )
+    });
+    let ctx = c.tenant_ctx.clone();
+    let result = p
+        .run(dispatch_idempotent_command(
+            s.clone(),
+            c,
+            key,
+            status,
+            |_| data,
+        ))
+        .await;
+    if result.status().is_success()
+        && let (Some(key), Some(relay)) = (hold, s.edo.clone())
+    {
+        tokio::spawn(async move {
+            let work = relay.0.deliver(
+                &ctx,
+                &key,
+                relay.1.as_ref(),
+                s.custody.as_ref(),
+                jiff::Timestamp::now(),
+            );
+            if let Err(e) = aifina_store_pg::with_pg_custody_context(ctx.clone(), false, work).await
+            {
+                tracing::warn!(org=%ctx.org_id,code=%e.code,"MChD hold receipt pending")
+            }
+        });
+    }
+    result
+}
+pub(crate) fn open(path: &Path) -> Result<Arc<Runtime>, ProblemDetails> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Config {
+        settings: ukep::Settings,
+        challenge_key_file: PathBuf,
+        gateway_config: PathBuf,
+        schema_dir: PathBuf,
+    }
+    let cfg: Config =
+        serde_json::from_slice(&std::fs::read(path).map_err(|_| ukep::unavailable())?)
+            .map_err(|_| ukep::unavailable())?;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let seed = Zeroizing::new(
+        std::fs::read(dir.join(cfg.challenge_key_file)).map_err(|_| ukep::unavailable())?,
+    );
+    let key = SigningKey::from_bytes(
+        seed.as_slice()
+            .try_into()
+            .map_err(|_| ukep::unavailable())?,
+    );
+    let worker =
+        aifina_parser_sandbox::resolve_parser_worker_binary().ok_or_else(ukep::unavailable)?;
+    let schemas = dir
+        .join(cfg.schema_dir)
+        .canonicalize()
+        .map_err(|_| ukep::unavailable())?;
+    let validator = aifina_parser_sandbox::SandboxedParserHost::new(worker, Some(schemas));
+    let gateway = PayrollGateway::open(&dir.join(cfg.gateway_config))?;
+    Runtime::new(
+        cfg.settings,
+        key,
+        Arc::new(super::bank_runtime::Gateway(gateway)),
+        Arc::new(validator),
+    )
+    .map(Arc::new)
+}
