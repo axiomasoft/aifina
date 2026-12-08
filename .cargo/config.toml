@@ -1,3 +1,7 @@
+[build]
+# Prevent multi-GB debug/incremental disk bloat across worktree/agent builds.
+incremental = false
+
 [env]
 # Propagate the single workspace clippy.toml to every member crate under crates/aifina-rs.
 CLIPPY_CONF_DIR = { value = "crates/aifina-rs", relative = true }
