@@ -53,3 +53,9 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 ### P4.4b (OSNO 25%, AUSN, PSN, Tourist/Property Dual-DB Wiring) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2]` `packs/ru/connector/src/regimes/osno_close_adapter.rs:125`: run shared PG19 + encrypted SQLite3MC upgrade/restart CQRS & Stage 8 E2E parity matrix.
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-store-pg/src/adapters/ru_regimes/mod.rs`: run multi-tenant/multi-org `axioma_app` Paired FORCE RLS negative isolation matrix & concurrent contention tests.
+
+### P4.5a statutory packs and corpus
+
+- [PASS-2] P4.5a §6a.3 · `crates/aifina-rs/crates/aifina-ci/src/statutory_vector.rs:1`. Exercise all five tamper cases on isolated copies, including overlay authorization and independently recomputed digests. Expand statutory scenario coverage beyond the core monetary examples.
+- [PASS-2] P4.5a §6a.3 · `tools/statutory_harness/xsd_mirror/xsd_manifest.lock.json:1`. Qualify the mirrored XSD bytes against official distributions, complete the remaining forms and supplements, and validate filed XML offline. The initial mirror records the upstream Git revision and SHA-256 for each available schema.
+- [PASS-2] P4.5a §6a.3 · `packs/ru/connector/src/bin/build_atcp_pack.rs:1`. Exercise archive and guest policy boundaries, reproducibility across clean hosts, all territorial rate overrides, and the complete categorized catalogs. Production signing uses externally provisioned keys.

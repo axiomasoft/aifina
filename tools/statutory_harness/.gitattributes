@@ -1,0 +1,2 @@
+# Upstream schema encodings and line endings are part of the sealed digest.
+xsd_mirror/*.xsd binary

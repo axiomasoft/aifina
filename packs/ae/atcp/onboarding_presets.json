@@ -1,0 +1,1 @@
+[{"accounting_basis":"ACCRUAL","coa_profile":"uae_ifrs","code":"ae_mainland_vat","currency":"AED","deduction_mode":"PROPORTIONAL_CREDIT","eligibility":"turnover_minor >= 0","exponent":2,"filing_cadence":"QUARTERLY","name":"Mainland VAT","tax_family":"INDIRECT_VAT_GST","threshold":{"currency":"AED","minor":"37500000"},"threshold_rule":"ae.vat.sale_AE-AZ"}]

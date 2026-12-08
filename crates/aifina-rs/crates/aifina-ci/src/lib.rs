@@ -12,6 +12,7 @@ pub mod pg19_odyssey;
 pub mod pii_ledger_leak_gate;
 pub mod pooler_tx_lint;
 pub mod rules;
+mod statutory_vector;
 pub mod zero_skip;
 
 use std::path::{Path, PathBuf};
@@ -137,6 +138,10 @@ pub enum CiError {
     #[error("invalid CLI or DAG configuration: {0}")]
     InvalidArgs(String),
 
+    /// Statutory corpus verification failed.
+    #[error("ERR_STATUTORY_CORPUS_TAMPERED: {0}")]
+    Corpus(String),
+
     /// General CI gate violation (`EXIT 1`).
     #[error("CI gate failed: {0}")]
     Gate(String),
@@ -147,6 +152,7 @@ impl CiError {
     #[must_use]
     pub const fn exit_code(&self) -> i32 {
         match self {
+            Self::Corpus(_) => 42,
             Self::Canary(_) => EXIT_CANARY_SILENT_FAILURE,
             Self::ZeroSkip(_) => EXIT_ZERO_SKIP_VIOLATION,
             Self::InvalidArgs(_) => EXIT_INVALID_CLI_OR_DAG,

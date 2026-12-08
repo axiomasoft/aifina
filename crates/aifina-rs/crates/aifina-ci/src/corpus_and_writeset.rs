@@ -8,9 +8,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
-use sha2::{Digest, Sha256};
-
 use crate::{CiError, LintHit, read_utf8_file};
 
 /// Canonical banned crates per `specs/v2/01 §4.1` and `crates/aifina-rs/Cargo.toml`.
@@ -49,77 +46,23 @@ pub const DOMAIN_FORBID_UNSAFE_CRATES: [&str; 17] = [
 
 /// Verifies `tools/statutory_harness/vectors.lock.json` integrity and locked vector SHA-256 digests (`D6-2`).
 pub fn verify_corpus_lock(repo_root: &Path, manifest_path: &Path) -> Result<(), CiError> {
-    let resolved = if manifest_path.is_absolute() {
-        manifest_path.to_path_buf()
-    } else {
-        repo_root.join(manifest_path)
-    };
-    let raw = read_utf8_file(&resolved)?;
-    let parsed: Value = serde_json::from_str(&raw).map_err(|e| CiError::Json {
-        path: resolved.display().to_string(),
-        detail: e.to_string(),
-    })?;
-    let schema_ver = parsed
-        .get("schema_version")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| {
-            CiError::Gate("vectors.lock.json missing integer `schema_version`".to_owned())
-        })?;
-    if schema_ver != 1 {
-        return Err(CiError::Gate(format!(
-            "unsupported vectors.lock.json schema_version `{schema_ver}`"
-        )));
-    }
-    let vectors = parsed
-        .get("vectors")
-        .and_then(Value::as_object)
-        .ok_or_else(|| CiError::Gate("vectors.lock.json missing `vectors` object".to_owned()))?;
-
-    let harness_dir = resolved.parent().unwrap_or(repo_root);
-    for (rel_file, expected_val) in vectors {
-        let expected_sha = expected_val
-            .as_str()
-            .or_else(|| expected_val.get("sha256").and_then(Value::as_str))
-            .ok_or_else(|| {
-                CiError::Gate(format!(
-                    "vectors.lock.json entry `{rel_file}` missing sha256 string"
-                ))
-            })?;
-        let target = if rel_file.starts_with("tools/") {
-            repo_root.join(rel_file)
-        } else {
-            harness_dir.join(rel_file)
-        };
-        let bytes = std::fs::read(&target).map_err(|e| CiError::Io {
-            path: target.display().to_string(),
-            source: e,
-        })?;
-        let actual_sha = hex::encode(Sha256::digest(&bytes));
-        if actual_sha != expected_sha {
-            return Err(CiError::Gate(format!(
-                "D6-2 corpus lock mismatch for `{rel_file}`: expected {expected_sha}, got {actual_sha}"
-            )));
-        }
-    }
-
+    let resolved = repo_root.join(manifest_path);
+    super::statutory_vector::verify(&resolved)?;
     // If inside a git checkout, fail closed if `tools/statutory_harness` has local mutations.
     if repo_root.join(".git").exists() {
         let output = Command::new("git")
             .args(["status", "--porcelain", "--", "tools/statutory_harness"])
             .current_dir(repo_root)
             .output()
-            .map_err(|e| CiError::Io {
-                path: "git".to_owned(),
-                source: e,
-            })?;
+            .map_err(|e| CiError::Corpus(e.to_string()))?;
         if !output.status.success() {
-            return Err(CiError::Gate(
+            return Err(CiError::Corpus(
                 "git status failed while verifying statutory_harness lock".to_owned(),
             ));
         }
         let dirty = String::from_utf8_lossy(&output.stdout);
         if !dirty.trim().is_empty() {
-            return Err(CiError::Gate(format!(
+            return Err(CiError::Corpus(format!(
                 "D6-2 forbidden mutation detected in tools/statutory_harness:\n{dirty}"
             )));
         }
