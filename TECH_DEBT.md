@@ -33,3 +33,8 @@
 - [PASS-2] P4.3b §6b.1,5,6 · `crates/aifina-rs/crates/aifina-schema-gen/src/ru_usn_tables.rs:10`. Run the populated predecessor upgrade, role isolation, fault/rollback, concurrent natural-key and host restart matrices against PG19 and encrypted SQLite3MC.
 - [PASS-2] P4.3b §6b.3 · `packs/ru/connector/src/usn/cash.rs:17`. Extend effective-dated book decisions to universal filing-unit supersession and the catch-up invoice work queue on loss of USN. Cover backdated reassessment, non-exempt cash refunds, special-election exit, multi-period and overlay histories.
 - [PASS-2] P4.3b §6b.3–4 · `packs/ru/connector/src/usn/lot.rs:112`. Exercise the automatic all-lot transition, reverse VAT restoration, four-event and 1,000-lot batches, quarter-end asset scheduling and period locks. PASS-1 applies the forward VAT cut on its posted source line through the purchase-book writer.
+
+### P4.3b (USN/KUDIR Dual-DB Wiring & Adapters) — [PASS-1: CORE] Deferred [PASS-2] Notes
+- `[PASS-2]` `crates/aifina-rs/crates/aifina-schema-gen/src/ru_usn_tables.rs:10`: add PG19/SQLite restart E2E, populated predecessor upgrade, RLS/WORM negative role matrix, and concurrent/fault rollback tests.
+- `[PASS-2]` `packs/ru/connector/src/usn/cash.rs:17`: extend effective-dated book decisions to `tax_filing_unit` supersession, OSNO catch-up ISF work queue, 12Q lock exit, and non-exempt cash refunds.
+- `[PASS-2]` `packs/ru/connector/src/usn/lot.rs:110`: exercise automatic all-lot `LOT_VAT_REGIME_CUT` & reverse VAT restoration, 24-perm/1,000-lot Dual-DB parity batch, and FA/service schedules.
