@@ -14,7 +14,7 @@ use aifina_ledger::domain::month_close::inputs::{
     CostPoolLedgerBalances, PnlAndTaxLedgerFacts, PriorDeferredTaxBalance, Vat170Input,
 };
 use aifina_ledger::domain::month_close::stages_tax::{Vat170Plan, Vat170ProportionSnapshot};
-use aifina_ledger::domain::month_close::{CloseRunStatus, CloseStage};
+use aifina_ledger::domain::month_close::{CloseRunStatus, CloseStage, QuarterVatTurnover};
 use aifina_ledger::domain::periods::statutory_policy::{
     MonthCloseAccountRoles, OrgClosePolicyElections, PinnedMonthClosePolicy,
 };
@@ -39,25 +39,6 @@ use super::snapshots::{
     persist_deferred_balance_snap, persist_deferred_item_snap, persist_vat_170_snapshot,
     upsert_setting,
 };
-
-fn parse_status(raw: &str) -> Result<CloseRunStatus, ProblemDetails> {
-    match raw {
-        "RUNNING" => Ok(CloseRunStatus::Running),
-        "SUCCEEDED" => Ok(CloseRunStatus::Succeeded),
-        "SUPERSEDED" => Ok(CloseRunStatus::Superseded),
-        "FAILED_ROLLED_BACK" => Ok(CloseRunStatus::FailedRolledBack),
-        o => Err(db_err(format!("invalid close status `{o}`"))),
-    }
-}
-
-fn parse_book(raw: &str) -> Result<BookScope, ProblemDetails> {
-    match raw {
-        "RSBU" => Ok(BookScope::Rsbu),
-        "MGMT" => Ok(BookScope::Mgmt),
-        "MGMT_ELIM" => Ok(BookScope::MgmtElim),
-        o => Err(db_err(format!("invalid book_code `{o}`"))),
-    }
-}
 
 impl MonthCloseRepository for PgSettlementRepository<'_> {
     async fn resolve_month_close_policy(
@@ -117,9 +98,9 @@ impl MonthCloseRepository for PgSettlementRepository<'_> {
             .await
             .map_err(db_err)?;
         let row = sqlx::query(
-            "SELECT id,book_code,posting_period,is_year_reformation,license_admission_epoch,\
+            "SELECT id,is_year_reformation,license_admission_epoch,\
                     input_fingerprint,superseded_run_id,precheck_36_report_jcs,\
-                    pbu18_rounded_terms_count,pbu18_identity_residual_minor,status,started_at,completed_at \
+                    pbu18_rounded_terms_count,pbu18_identity_residual_minor,started_at,completed_at \
              FROM public.fin_month_close_run \
              WHERE org_id=$1 AND book_code=$2 AND posting_period=$3 AND status='SUCCEEDED' FOR UPDATE",
         )
@@ -133,8 +114,8 @@ impl MonthCloseRepository for PgSettlementRepository<'_> {
             Ok(MonthCloseRunRecord {
                 id: PrefixedUlid::parse(&r.try_get::<String, _>("id").map_err(db_err)?)
                     .map_err(db_err)?,
-                book_code: parse_book(&r.try_get::<String, _>("book_code").map_err(db_err)?)?,
-                posting_period: r.try_get("posting_period").map_err(db_err)?,
+                book_code: book,
+                posting_period: period.to_owned(),
                 is_year_reformation: r.try_get("is_year_reformation").map_err(db_err)?,
                 license_admission_epoch: r.try_get("license_admission_epoch").map_err(db_err)?,
                 input_fingerprint: r.try_get("input_fingerprint").map_err(db_err)?,
@@ -153,7 +134,7 @@ impl MonthCloseRepository for PgSettlementRepository<'_> {
                 pbu18_identity_residual_minor: r
                     .try_get("pbu18_identity_residual_minor")
                     .map_err(db_err)?,
-                status: parse_status(&r.try_get::<String, _>("status").map_err(db_err)?)?,
+                status: CloseRunStatus::Succeeded,
                 started_at: r.try_get("started_at").map_err(db_err)?,
                 completed_at: r.try_get("completed_at").map_err(db_err)?,
             })
@@ -324,22 +305,20 @@ impl MonthCloseRepository for PgSettlementRepository<'_> {
         qtr: &str,
         input: &Vat170Input,
         pol: &PinnedMonthClosePolicy,
-        cur: aifina_core::CurrencyCode,
-    ) -> Result<Option<Vat170Plan>, ProblemDetails> {
-        let res = crate::adapters::ru_vat::stage_6v::try_resolve_stage_6v_wasm(
+        turnover: &QuarterVatTurnover,
+    ) -> Result<Vat170Plan, ProblemDetails> {
+        let (plan, pending) = crate::adapters::ru_vat::stage_6v::resolve_stage_6v_wasm(
             self.conn,
             self.ctx.org_id.as_str(),
             qtr,
             input,
             pol,
-            cur,
+            turnover,
             self.now_ms,
         )
         .await?;
-        Ok(res.map(|(plan, pending)| {
-            self.pending_ru_vat_prop = Some(pending);
-            plan
-        }))
+        self.pending_ru_vat_prop = Some(pending);
+        Ok(plan)
     }
 
     async fn persist_vat_170_snapshot(

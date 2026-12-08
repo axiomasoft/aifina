@@ -3,7 +3,7 @@
 mod codec;
 mod fx;
 mod journal_bridge;
-mod locks;
+pub(crate) mod locks;
 mod migration;
 mod reads;
 mod repo_helpers;

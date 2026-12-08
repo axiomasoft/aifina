@@ -36,6 +36,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
         restorations: &[(JournalEntryId, Option<JournalEntryId>)],
         vat_amount: Money,
         occurred_on: aifina_core::BusinessDate,
+        rounding: RoundingMode,
         now_ms: i64,
     ) -> Result<Option<JournalEntryId>, ProblemDetails> {
         if vat_amount.minor == 0 {
@@ -56,12 +57,13 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
         }
 
         let mut rem = vat_amount.minor;
-        let mut planned: Vec<(usize, Money, bool)> = Vec::new();
+        let mut planned: Vec<(usize, Money, Money, bool)> = Vec::new();
         for (src_idx, src) in vat_sources.iter().enumerate() {
             if rem == 0 {
                 break;
             }
             let mut avail = i64::MAX;
+            let mut base_available = i64::MAX;
             let mut any_used = false;
             let mut line_orig = 0_i64;
             for (entry, ident) in src.posting.entries.iter().zip(&src.identities) {
@@ -74,7 +76,8 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                     line_orig = line.leg.amount.minor;
                     let rem_a = line.leg.amount.minor.saturating_sub(used_a);
                     let rem_b = line.leg.base_amount.minor.saturating_sub(used_b);
-                    avail = avail.min(rem_a).min(rem_b);
+                    avail = avail.min(rem_a);
+                    base_available = base_available.min(rem_b);
                 }
             }
             if avail <= 0 {
@@ -84,7 +87,17 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             let take_m = Money::new(take, vat_amount.currency)
                 .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
             let is_full = !any_used && take == line_orig;
-            planned.push((src_idx, take_m, is_full));
+            let remaining = Money::new(avail, take_m.currency)
+                .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
+            let remaining_base = Money::new(base_available, src.posting.functional_currency)
+                .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
+            let base = crate::domain::settlement::TelescopicVatAllocator::allocate_measure_slice(
+                take_m,
+                remaining,
+                remaining_base,
+                rounding,
+            )?;
+            planned.push((src_idx, take_m, base, is_full));
             rem -= take;
         }
         if rem != 0 {
@@ -95,9 +108,9 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
         }
 
         let sealed_v = if planned.len() == 1 {
-            let (idx, amt, is_full) = planned[0];
+            let (idx, amt, base, is_full) = planned[0];
             let (storno_group, revs) =
-                build_vat_red_storno_group(&vat_sources[idx], amt, is_full, occurred_on)?;
+                build_vat_red_storno_group(&vat_sources[idx], amt, base, is_full, occurred_on)?;
             PostingPipeline::commit_reversal_group(
                 self.repo,
                 storno_group,
@@ -107,9 +120,9 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             )
             .await?
         } else {
-            let slices: Vec<(&SealedGroup, Money)> = planned
+            let slices: Vec<(&SealedGroup, Money, Money)> = planned
                 .iter()
-                .map(|&(idx, amt, _)| (&vat_sources[idx], amt))
+                .map(|&(idx, amt, base, _)| (&vat_sources[idx], amt, base))
                 .collect();
             let (storno_group, line_revs) =
                 build_multi_source_vat_storno_group(&slices, occurred_on)?;
@@ -219,6 +232,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                     &restorations,
                     vat_plan.vat_amount,
                     decision.clearing_occurred_on,
+                    adv.vat_rounding_mode.unwrap_or(rounding),
                     now_ms,
                 )
                 .await?;
@@ -260,7 +274,14 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                 accounts,
             )?;
             let vat_eid = if let Some(delta) = &vat_plan.gl_delta {
-                let vg = build_advance_vat_group(self.repo, &reclass_ctx, delta, None).await?;
+                let vg = build_advance_vat_group(
+                    self.repo,
+                    &reclass_ctx,
+                    delta,
+                    PinnedAdvanceVatCoordinator::functional_vat_slice(adv, delta.amount)?,
+                    Some(adv.id.clone()),
+                )
+                .await?;
                 let sealed_v =
                     PostingPipeline::commit_settlement_clearing(self.repo, vg, now_ms).await?;
                 Some(rsbu_entry_id(&sealed_v)?)

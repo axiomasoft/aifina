@@ -3,7 +3,9 @@
 
 #![forbid(unsafe_code)]
 
-use aifina_core::{BusinessDate, JournalEntryId, Money, OrgId, PartyId, ProblemDetails, TaxId};
+use aifina_core::{
+    BusinessDate, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid, ProblemDetails, TaxId,
+};
 
 use crate::ports::{
     AdvanceSfLink, RuVatAdvanceLedgerKind, RuVatAdvanceLedgerRow, RuVatBookLineRate, RuVatInvoice,
@@ -49,6 +51,8 @@ pub struct AdvanceOpenBookInput {
     pub invoice_date: BusinessDate,
     /// Optional original advance SF ID (for `RateTopupKsf`).
     pub orig_vat_invoice_id: Option<TaxId>,
+    /// Settlement position verified against the source advance, when one exists.
+    pub open_item_id: Option<PrefixedUlid>,
     /// Gross advance amount.
     pub gross: Money,
     /// Advance VAT amount.
@@ -254,7 +258,7 @@ pub fn plan_advance_open_books(
         org_id: i.org_id,
         ledger_kind: RuVatAdvanceLedgerKind::Received76Av,
         vat_invoice_id: invoice.id.clone(),
-        open_item_id: None,
+        open_item_id: i.open_item_id,
         party_id: i.buyer_party_id,
         orig_vat: i.vat,
         open_vat: i.vat,

@@ -17,7 +17,7 @@ use futures_util::FutureExt;
 use rusqlite::Connection;
 use serde_json::Value;
 
-use driver::SqliteVatDriver;
+pub(crate) use driver::SqliteVatDriver;
 
 /// Dispatches a registered `ru.vat.*` command inside the caller's active `LocalImmediateTx`.
 pub fn command(

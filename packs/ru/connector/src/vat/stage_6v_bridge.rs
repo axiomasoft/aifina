@@ -61,8 +61,19 @@ pub struct PreparedStage6vWasm {
     pub snap: Art170BatchSnapshot,
     /// Canonical JCS payload for `ru.vat.art170_5pct`.
     pub batch_jcs: String,
-    /// Statutory VAT payable account code (`68.02`).
-    pub vat_payable_code: String,
+}
+
+pub(super) fn installed_stage_6v_pack(
+    pack_data_jcs: &str,
+    manifest_jcs: &str,
+) -> Result<Option<(String, RuVatPackConfig)>, ProblemDetails> {
+    let manifest: aifina_tax::domain::pack::Manifest =
+        serde_json::from_str(manifest_jcs).map_err(db_err)?;
+    let Some(digest) = manifest.wasm_module_sha256 else {
+        return Ok(None);
+    };
+    let pack = RuVatPackConfig::from_installed_pack_data(pack_data_jcs, manifest_jcs)?;
+    Ok(Some((digest, pack)))
 }
 
 /// Parses installed pack manifest/data and prepares the Stage 6V WASM batch snapshot.
@@ -73,20 +84,15 @@ pub fn prepare_stage_6v_wasm(
     input: &Vat170Input,
     pol: &PinnedMonthClosePolicy,
 ) -> Result<Option<PreparedStage6vWasm>, ProblemDetails> {
-    let manifest: aifina_tax::domain::pack::Manifest =
-        serde_json::from_str(manifest_jcs).map_err(db_err)?;
-    let Some(digest) = manifest.wasm_module_sha256 else {
+    let Some((digest, pack)) = installed_stage_6v_pack(pack_data_jcs, manifest_jcs)? else {
         return Ok(None);
     };
-    let pack = RuVatPackConfig::from_installed_pack_data(pack_data_jcs, manifest_jcs)?;
-    let vat_payable_code = pack.coa_code("vat_payable")?.to_owned();
     let (snap, batch_jcs) = build_art170_batch_from_close_input(qtr, input, pol, &pack)?;
     Ok(Some(PreparedStage6vWasm {
         digest,
         pack,
         snap,
         batch_jcs,
-        vat_payable_code,
     }))
 }
 

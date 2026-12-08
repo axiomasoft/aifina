@@ -37,18 +37,18 @@ pub(crate) async fn handle_purchase_claim<R: RuVatDispatchPort>(
     // Validate filing-unit agreement for an existing invoice BEFORE checking period lock.
     let existing = match (&cmd.vat_invoice_id, &cmd.new_invoice) {
         (Some(id), None) => {
-            let Some((inv, inv_fu, inv_rate)) = repo.load_invoice_with_meta(id).await? else {
+            let Some((inv, source)) = repo.load_invoice_with_meta(id).await? else {
                 return Err(err(
                     404,
                     "aifina.tax.invoice_not_found",
                     format!("invoice `{id}` missing"),
                 ));
             };
-            if inv_fu != cmd.filing_unit_id {
+            if source.filing_unit_id != cmd.filing_unit_id {
                 return Err(err(
                     422,
                     "aifina.tax.filing_unit_mismatch",
-                    format!("invoice `{id}` on `{inv_fu}`"),
+                    format!("invoice `{id}` on `{}`", source.filing_unit_id),
                 ));
             }
             let Some(cap) = repo.load_deduction_cap(id).await? else {
@@ -58,7 +58,7 @@ pub(crate) async fn handle_purchase_claim<R: RuVatDispatchPort>(
                     format!("cap `{id}` missing"),
                 ));
             };
-            Some((inv, cap, inv_rate))
+            Some((inv, cap, source))
         }
         (None, Some(_)) => None,
         _ => {
@@ -87,9 +87,9 @@ pub(crate) async fn handle_purchase_claim<R: RuVatDispatchPort>(
     })?;
 
     let req_acc = cmd.title_transfer_date.max(cmd.physical_receipt_date);
-    let (inv, cap, rate_code, origin, src_doc) = if let Some((i, c, rc)) = existing {
+    let (inv, cap, src, origin) = if let Some((i, c, src)) = existing {
         let orig = add_years_inclusive(c.window_expires_on, -win_years)?;
-        (i, c, rc, orig, None)
+        (i, c, src, orig)
     } else {
         let Some(ni) = cmd.new_invoice else {
             return Err(err(
@@ -111,7 +111,7 @@ pub(crate) async fn handle_purchase_claim<R: RuVatDispatchPort>(
         let inv = RuVatInvoice {
             id: TaxId::generate(),
             org_id: org_id.clone(),
-            tax_event_id: src.tax_event_id,
+            tax_event_id: src.tax_event_id.clone(),
             direction: RuVatInvoiceDirection::Received,
             invoice_kind: ni.invoice_kind,
             number: ni.number,
@@ -144,7 +144,7 @@ pub(crate) async fn handle_purchase_claim<R: RuVatDispatchPort>(
         };
         repo.insert_invoice(&inv).await?;
         repo.init_deduction_cap(&cap).await?;
-        (inv, cap, src.vat_rate_code, req_acc, Some(ni.source_doc_id))
+        (inv, cap, src, req_acc)
     };
 
     svc.validate_deduction_claim(&DeductionClaimCheck {
@@ -170,8 +170,14 @@ pub(crate) async fn handle_purchase_claim<R: RuVatDispatchPort>(
     } else {
         goods_acc
     };
+    let already_sealed = repo.sealed_deductions(&cap, &src).await?;
+    let cumulative = cap
+        .cum_deducted
+        .checked_add(cmd.claim_vat)
+        .map_err(crate::vat::codec::map_db_error)?;
+    let base_amount = src.deduction_reporting(cumulative, already_sealed)?;
     let post = VatGlPosting {
-        document_id: src_doc,
+        document_id: src.source_doc_id,
         economic_date: cmd.claim_date,
         vat_period: dec.resolved_vat_period.clone(),
         vat_sheet_kind: dec.resolved_sheet_kind,
@@ -179,6 +185,7 @@ pub(crate) async fn handle_purchase_claim<R: RuVatDispatchPort>(
             debit_account: vp_acc,
             credit_account: cr_acc,
             amount: cmd.claim_vat,
+            base_amount,
             party_id: None,
             contract_id: None,
         }],
@@ -213,7 +220,7 @@ pub(crate) async fn handle_purchase_claim<R: RuVatDispatchPort>(
         org_id: org_id.clone(),
         book_kind: "PURCHASE".into(),
         book_row_id: row.id.clone(),
-        vat_rate_code: rate_code,
+        vat_rate_code: src.vat_rate_code,
         base: inv.net,
         vat: cmd.claim_vat,
         created_at_ms: now_ms,
@@ -272,7 +279,7 @@ pub(crate) async fn handle_sales_record<R: RuVatDispatchPort>(
         .and_then(|ii| ii.invoice_date)
         .unwrap_or(src.economic_date);
     let post = VatGlPosting {
-        document_id: Some(cmd.source_doc_id),
+        document_id: src.source_doc_id,
         economic_date: post_date,
         vat_period: cmd.vat_period.clone(),
         vat_sheet_kind: cmd.sheet_kind,
@@ -280,6 +287,7 @@ pub(crate) async fn handle_sales_record<R: RuVatDispatchPort>(
             debit_account: pack.coa_code("sales_vat")?.to_owned(),
             credit_account: pack.coa_code("vat_payable")?.to_owned(),
             amount: src.vat,
+            base_amount: src.reporting_vat,
             party_id: None,
             contract_id: None,
         }],

@@ -91,6 +91,10 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                 )
                 .await?;
                 let vat_rev = if let Some(vid) = &orig.batch.vat_deduction_entry_id {
+                    let sheet = self.repo.settlement_vat_reversal_sheet(batch_id).await?;
+                    let (vat_period, vat_sheet_kind) = sheet
+                        .map(|(period, sheet)| (period, sheet.as_str().to_owned()))
+                        .unzip();
                     let g = RedStornoService::reverse(
                         self.repo,
                         ReverseCommand {
@@ -100,8 +104,8 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                             mode: Some(crate::domain::journal::storno::StornoMode::RedNegative),
                             partial: None,
                             tax_period_nu: None,
-                            vat_period: None,
-                            vat_sheet_kind: None,
+                            vat_period,
+                            vat_sheet_kind,
                         },
                         now_ms,
                     )

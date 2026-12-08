@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+mod common;
+
 use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid,
     RationalRate, RoundingMode, TaxId,
@@ -77,8 +79,8 @@ fn adv_basis(n: i64, d: i64) -> AdvanceVatBasis {
 }
 
 #[test]
-fn bundled_signed_atcp_pack_validates_all_rates_and_temporal_boundary() {
-    let pack = RuVatPackConfig::bundled_signed_pack().expect("pack");
+fn classified_release_validates_all_rates_and_temporal_boundary() {
+    let pack = common::candidate_config().expect("pack");
     assert_eq!((pack.rules.len(), pack.art170.barrier_ppm), (14, 50_000));
     assert_eq!(pack.coa_code("vat_advance_received").expect("76"), "76.АВ");
     assert_eq!(pack.coa_code("vat_payable").expect("68"), "68.02");
@@ -102,7 +104,7 @@ fn bundled_signed_atcp_pack_validates_all_rates_and_temporal_boundary() {
 
 #[test]
 fn e2e_07_advance_12200000_shipment_line5b_col11a_col7a_and_tamper_guard() {
-    let pack = RuVatPackConfig::bundled_signed_pack().expect("pack");
+    let pack = common::candidate_config().expect("pack");
     let coord = RuAdvanceVat76Coordinator::from_pack(&pack).expect("coord");
     let (b, d8) = (adv_basis(22, 122), date("2026-04-08"));
     let mut bad = ru_accounts(&pack);
@@ -123,6 +125,7 @@ fn e2e_07_advance_12200000_shipment_line5b_col11a_col7a_and_tamper_guard() {
 
     let (org, fu, buyer) = (OrgId::generate(), TaxId::generate(), PartyId::generate());
     let o_in = AdvanceOpenBookInput {
+        open_item_id: None,
         org_id: org.clone(),
         filing_unit_id: fu.clone(),
         tax_event_id: TaxId::generate(),
@@ -214,7 +217,7 @@ proptest! {
         is_ap in any::<bool>(),
         rate_num in prop_oneof![Just(22_i64), Just(20_i64), Just(10_i64), Just(7_i64), Just(5_i64)],
     ) {
-        let pack = RuVatPackConfig::bundled_signed_pack().expect("pack");
+        let pack = common::candidate_config().expect("pack");
         let coord = RuAdvanceVat76Coordinator::from_pack(&pack).expect("coord");
         let acc = ru_accounts(&pack);
         let (rate_den, total) = (100 + rate_num, s1 + s2 + s3);

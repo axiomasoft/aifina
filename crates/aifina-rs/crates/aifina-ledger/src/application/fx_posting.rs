@@ -17,6 +17,7 @@ use crate::domain::fx::{
 };
 use crate::domain::journal::storno::StornoMode;
 use crate::domain::journal::{JournalEntry, JournalLine, PostingGroup, ReconBridgeCode};
+use crate::domain::periods::five_date_vector::quarter;
 use crate::ports::fx::{FxRevaluationRecord, FxValuationRepository};
 
 pub(crate) struct FactCtx<'a> {
@@ -237,7 +238,7 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
             doc_signed_on: ec.eval_date,
             edo_received_on: None,
             occurred_on: ec.eval_date,
-            tax_period_nu: (nu_m.minor > 0).then(|| quarter_period(ec.eval_date)),
+            tax_period_nu: (nu_m.minor > 0).then(|| quarter(ec.eval_date)),
             vat_period: None,
             vat_sheet_kind: None,
             functional_currency: ec.func_ccy,
@@ -394,11 +395,6 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
 
 pub(crate) fn money(m: i64, c: CurrencyCode) -> Result<Money, ProblemDetails> {
     Money::new(m, c).map_err(|e| fx_error("aifina.ledger.fx_overflow", e.to_string(), 422))
-}
-
-pub(crate) fn quarter_period(d: BusinessDate) -> String {
-    let m = u8::try_from(d.inner().month()).unwrap_or(1);
-    format!("{:04}-Q{}", d.inner().year(), (m - 1) / 3 + 1)
 }
 
 pub(crate) fn push_unique(

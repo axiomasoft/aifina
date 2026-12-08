@@ -245,7 +245,7 @@ pub(crate) async fn build_vat_storno_restoration_group<R: SettlementRepository>(
 /// Builds a multi-source all-red `settlement_reclass` VAT storno group when `vat_slice`
 /// must draw across more than one un-stornoed VAT source entry (`I3` ceiling).
 pub(crate) fn build_multi_source_vat_storno_group(
-    slices: &[(&SealedGroup, Money)],
+    slices: &[(&SealedGroup, Money, Money)],
     occurred_on: BusinessDate,
 ) -> Result<(PostingGroup, PerEntryLineReversals), ProblemDetails> {
     let first = slices.first().ok_or_else(|| {
@@ -261,7 +261,7 @@ pub(crate) fn build_multi_source_vat_storno_group(
         let mut lines = Vec::new();
         let mut pairs = Vec::new();
         let mut refs = Vec::new();
-        for (src, amt) in slices {
+        for (src, amt, base) in slices {
             let (orig_entry, orig_ident) = src
                 .posting
                 .entries
@@ -272,11 +272,12 @@ pub(crate) fn build_multi_source_vat_storno_group(
                     invalid_settlement("aifina.ledger.missing_vat_entry", "missing VAT book")
                 })?;
             let neg_vat = neg_money(*amt)?;
+            let neg_base = neg_money(*base)?;
             let offset = lines.len() as u16;
             for (idx, orig_line) in orig_entry.lines.iter().enumerate() {
                 let mut line = orig_line.clone();
                 line.leg.amount = neg_vat;
-                line.leg.base_amount = neg_vat;
+                line.leg.base_amount = neg_base;
                 line.nu_amount = zero;
                 line.qty_micro = QtyMicro(0);
                 lines.push(line);
@@ -288,7 +289,7 @@ pub(crate) fn build_multi_source_vat_storno_group(
                 pairs.push(make_pair(
                     p.debit_line_no + offset,
                     p.credit_line_no + offset,
-                    neg_vat,
+                    neg_base,
                     zero,
                 ));
             }

@@ -17,7 +17,9 @@ pub mod stages_tax;
 /// Strict L0 decimal-string `serde` helpers for signed `i64` minor units on wire boundaries.
 pub mod wire_i64;
 
-use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails, jcs_sha256_hex};
+use aifina_core::{
+    BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails, WireMoney, jcs_sha256_hex,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -230,6 +232,20 @@ impl CloseRunStatus {
     }
 }
 
+/// Ordinary postings to a pack's VAT payable account in one statutory quarter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuarterVatTurnover {
+    /// Content hash of the pack which selected the account.
+    pub pack_sha256: String,
+    /// Highest posting sequence among the matching journal lines.
+    pub last_sequence: i64,
+    /// Counts every matching line, including offsetting entries.
+    pub line_count: i64,
+    /// Functional credit turnover less debit turnover before close-generated entries.
+    pub balance: WireMoney,
+}
+
 /// Deterministic fingerprint source (`INV-CLOSE-IDEMP`) excluding close-generated entries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -244,6 +260,9 @@ pub struct MonthCloseFingerprintInput {
     pub regular_watermark_seq: i64,
     /// Count of regular/primary entries.
     pub regular_entry_count: i64,
+    /// Quarter-end input shared with the statutory VAT rounding calculation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quarter_vat_turnover: Option<QuarterVatTurnover>,
     /// Content pack SHA-256.
     pub pack_sha256: String,
     /// Pinned policy snapshot hash.

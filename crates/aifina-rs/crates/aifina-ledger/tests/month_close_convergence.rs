@@ -167,21 +167,9 @@ fn broken_reversal_detected_and_three_timezones_derive_identical_civil_dates() -
         let qtr = quarter_for_period(&period).map_err(|e| e.detail)?;
         assert_eq!(qtr, civil_quarter(d));
         let end = period_end_date(&period).map_err(|e| e.detail)?;
-        let fp = MonthCloseFingerprintInput {
-            book_code: BookScope::Rsbu,
-            posting_period: period.clone(),
-            is_year_reformation: false,
-            regular_watermark_seq: 42,
-            regular_entry_count: 17,
-            pack_sha256: "a".repeat(64),
-            rule_snapshot_hash: "b".repeat(64),
-            coa_profile_sha256: "c".repeat(64),
-            fx_rates_digest: "d".repeat(64),
-            payroll_register_digest: "e".repeat(64),
-            subledger_inputs_digest: "f".repeat(64),
-        }
-        .compute_sha256()
-        .map_err(|e| e.detail)?;
+        let fp = fingerprint_input(&period)
+            .compute_sha256()
+            .map_err(|e| e.detail)?;
         derived.push((period, qtr, end.to_string(), fp));
     }
     assert_eq!(derived[0], derived[1]);
@@ -194,5 +182,50 @@ fn broken_reversal_detected_and_three_timezones_derive_identical_civil_dates() -
         ),
         ("2026-03", "2026-Q1", "2026-03-31")
     );
+    Ok(())
+}
+
+fn fingerprint_input(period: &str) -> MonthCloseFingerprintInput {
+    MonthCloseFingerprintInput {
+        book_code: BookScope::Rsbu,
+        posting_period: period.to_owned(),
+        is_year_reformation: false,
+        regular_watermark_seq: 42,
+        regular_entry_count: 17,
+        quarter_vat_turnover: None,
+        pack_sha256: "a".repeat(64),
+        rule_snapshot_hash: "b".repeat(64),
+        coa_profile_sha256: "c".repeat(64),
+        fx_rates_digest: "d".repeat(64),
+        payroll_register_digest: "e".repeat(64),
+        subledger_inputs_digest: "f".repeat(64),
+    }
+}
+
+#[test]
+fn quarterly_fingerprint_tracks_offsetting_postings_with_the_same_payable_balance()
+-> Result<(), String> {
+    use aifina_core::WireMoney;
+    use aifina_ledger::domain::month_close::QuarterVatTurnover;
+
+    let mut input = fingerprint_input("2026-03");
+    let legacy = serde_json::to_value(&input).map_err(|e| e.to_string())?;
+    assert!(legacy.get("quarterVatTurnover").is_none());
+    let turnover = QuarterVatTurnover {
+        pack_sha256: input.pack_sha256.clone(),
+        last_sequence: 123,
+        line_count: 7,
+        balance: WireMoney::new(25, CurrencyCode::RUB),
+    };
+    input.quarter_vat_turnover = Some(turnover.clone());
+    let original = input.compute_sha256().map_err(|e| e.detail)?;
+    input.quarter_vat_turnover = Some(QuarterVatTurnover {
+        last_sequence: 125,
+        line_count: 9,
+        ..turnover
+    });
+    let revised = input.compute_sha256().map_err(|e| e.detail)?;
+    assert_ne!(original, revised);
+    assert_eq!(input.compute_sha256().map_err(|e| e.detail)?, revised);
     Ok(())
 }

@@ -163,6 +163,7 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
             is_year_reformation: cmd.is_year_reformation,
             regular_watermark_seq: b.regular_watermark_seq,
             regular_entry_count: b.regular_entry_count,
+            quarter_vat_turnover: b.quarter_vat_turnover.clone(),
             pack_sha256: pol.pack_sha256.clone(),
             rule_snapshot_hash: pol.rule_snapshot_hash.clone(),
             coa_profile_sha256: b.coa_profile_sha256.clone(),
@@ -294,12 +295,12 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
             && let Some(vi) = sd.vat_170.as_ref()
         {
             let qtr = quarter_for_period(pp)?;
-            let vp = match self
-                .repo
-                .resolve_stage_6v_vat_plan(&qtr, vi, &pol, cur)
-                .await?
-            {
-                Some(plan) => plan,
+            let vp = match &b.quarter_vat_turnover {
+                Some(turnover) => {
+                    self.repo
+                        .resolve_stage_6v_vat_plan(&qtr, vi, &pol, turnover)
+                        .await?
+                }
                 None => fallback_vp,
             };
             let last = pc.post(self.repo, &vp.entries, false).await?;

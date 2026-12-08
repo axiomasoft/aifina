@@ -2,15 +2,17 @@
 
 use std::collections::BTreeSet;
 
+use crate::adapters::ru_vat::SqliteVatDriver;
 use aifina_core::{
     BusinessDate, JournalEntryId, OrgId, PartyId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
 use aifina_ledger::domain::coa::BookScope;
 use aifina_ledger::domain::settlement::{
     OpenItem, PeriodLockState, SettlementBatch, SettlementBatchWithLegs, SettlementLeg,
-    TaxPeriodLockState,
+    TaxPeriodLockState, VatSheetKind,
 };
 use aifina_ledger::ports::settlement::{SettlementRepository, SettlementScopeFilter};
+use aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo;
 use rusqlite::{Connection, OptionalExtension};
 
 use super::codec::{batch_from_row, leg_from_row, open_item_from_row, rounding_mode_as_str};
@@ -31,6 +33,14 @@ pub(crate) struct SqliteSettlementRepository<'a> {
 }
 
 impl<'a> SqliteSettlementRepository<'a> {
+    fn vat_repo(&mut self) -> SqlRuVatRepo<SqliteVatDriver<'_>> {
+        SqlRuVatRepo(SqliteVatDriver::with_ctx(
+            self.conn,
+            self.ctx,
+            self.idempotency_key,
+        ))
+    }
+
     pub(crate) fn new(
         conn: &'a Connection,
         ctx: &'a TenantCtx,
@@ -331,12 +341,38 @@ impl SettlementRepository for SqliteSettlementRepository<'_> {
         Ok(())
     }
 
+    async fn settlement_vat_reversal_sheet(
+        &mut self,
+        batch_id: &PrefixedUlid,
+    ) -> Result<Option<(String, VatSheetKind)>, ProblemDetails> {
+        self.vat_repo().advance_reversal_sheet(batch_id).await
+    }
+
+    async fn rebook_settlement_vat(
+        &mut self,
+        original: &PrefixedUlid,
+        replacement: &PrefixedUlid,
+        now_ms: i64,
+    ) -> Result<(), ProblemDetails> {
+        self.vat_repo()
+            .rebook_advance_deduction(original, replacement, now_ms)
+            .await
+    }
+
     async fn insert_settlement_batch(
         &mut self,
         batch: &SettlementBatch,
         legs: &[SettlementLeg],
     ) -> Result<(), ProblemDetails> {
-        super::repo_helpers::insert_settlement_batch(self.conn, batch, legs)
+        super::repo_helpers::insert_settlement_batch(self.conn, batch, legs)?;
+        if let (Some(original), Some(storno)) =
+            (&batch.reversal_of_batch_id, &batch.vat_deduction_entry_id)
+        {
+            self.vat_repo()
+                .restore_settled_advance(original, storno, batch.created_at_ms)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn verify_scope_ownership(

@@ -17,7 +17,7 @@ use aifina_ledger::domain::journal::sealed::SealedGroup;
 use aifina_ledger::domain::settlement::{
     AllocationMode, OpenItem, OpenItemStatus, PeriodLockState, SettlementAccountMap,
     SettlementBatch, SettlementBatchKind, SettlementBatchWithLegs, SettlementLeg,
-    TaxPeriodLockState,
+    TaxPeriodLockState, VatSheetKind,
 };
 use aifina_ledger::ports::settlement::{SettlementRepository, SettlementScopeFilter};
 
@@ -148,6 +148,22 @@ impl SettlementRepository for MemSettlementRepo {
             .get(&(book, period.to_owned()))
             .copied()
             .unwrap_or(PeriodLockState::Open))
+    }
+
+    async fn settlement_vat_reversal_sheet(
+        &mut self,
+        _batch_id: &PrefixedUlid,
+    ) -> Result<Option<(String, VatSheetKind)>, ProblemDetails> {
+        Ok(None)
+    }
+
+    async fn rebook_settlement_vat(
+        &mut self,
+        _original: &PrefixedUlid,
+        _replacement: &PrefixedUlid,
+        _now_ms: i64,
+    ) -> Result<(), ProblemDetails> {
+        Ok(())
     }
 
     async fn load_tax_period_lock(

@@ -7,7 +7,7 @@ use super::db_err;
 
 /// Acquires `pg_advisory_xact_lock(hashtextextended($1, 0))` for each key in strict C-order.
 /// Zero session-level advisory locks are ever issued.
-pub(super) async fn acquire_contract_advisory_locks(
+pub(crate) async fn acquire_contract_advisory_locks(
     conn: &mut PgConnection,
     ordered_keys: &[String],
 ) -> Result<(), ProblemDetails> {

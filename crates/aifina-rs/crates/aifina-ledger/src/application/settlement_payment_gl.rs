@@ -198,6 +198,7 @@ pub(crate) async fn build_advance_vat_group<R: SettlementRepository>(
     repo: &mut R,
     ctx: &GlContext<'_>,
     delta: &AdvanceVatGlDelta,
+    base_amount: Money,
     open_item_id: Option<PrefixedUlid>,
 ) -> Result<PostingGroup, ProblemDetails> {
     let vat_ctx = GlContext {
@@ -221,7 +222,7 @@ pub(crate) async fn build_advance_vat_group<R: SettlementRepository>(
         &delta.mgmt_debit_code,
         &delta.mgmt_credit_code,
         delta.amount,
-        delta.amount,
+        base_amount,
         open_item_id,
         Some(delta.vat_period.clone()),
         Some(delta.vat_sheet_kind),

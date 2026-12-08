@@ -14,7 +14,7 @@ use aifina_ledger::domain::month_close::inputs::{
     CostPoolLedgerBalances, PnlAndTaxLedgerFacts, PriorDeferredTaxBalance, Vat170Input,
 };
 use aifina_ledger::domain::month_close::stages_tax::{Vat170Plan, Vat170ProportionSnapshot};
-use aifina_ledger::domain::month_close::{CloseRunStatus, CloseStage};
+use aifina_ledger::domain::month_close::{CloseRunStatus, CloseStage, QuarterVatTurnover};
 use aifina_ledger::domain::periods::statutory_policy::{
     MonthCloseAccountRoles, OrgClosePolicyElections, PinnedMonthClosePolicy,
 };
@@ -39,25 +39,6 @@ use super::snapshots::{
     ensure_period_soft_closed, finalize_close_run, persist_deferred_balance_snap,
     persist_deferred_item_snap, persist_vat_170_snapshot, upsert_setting,
 };
-
-fn parse_status(raw: &str) -> Result<CloseRunStatus, ProblemDetails> {
-    match raw {
-        "RUNNING" => Ok(CloseRunStatus::Running),
-        "SUCCEEDED" => Ok(CloseRunStatus::Succeeded),
-        "SUPERSEDED" => Ok(CloseRunStatus::Superseded),
-        "FAILED_ROLLED_BACK" => Ok(CloseRunStatus::FailedRolledBack),
-        o => Err(db_err(format!("invalid close status `{o}`"))),
-    }
-}
-
-fn parse_book(raw: &str) -> Result<BookScope, ProblemDetails> {
-    match raw {
-        "RSBU" => Ok(BookScope::Rsbu),
-        "MGMT" => Ok(BookScope::Mgmt),
-        "MGMT_ELIM" => Ok(BookScope::MgmtElim),
-        o => Err(db_err(format!("invalid book_code `{o}`"))),
-    }
-}
 
 impl MonthCloseRepository for SqliteSettlementRepository<'_> {
     async fn resolve_month_close_policy(
@@ -110,9 +91,9 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id,book_code,posting_period,is_year_reformation,license_admission_epoch,\
+                "SELECT id,is_year_reformation,license_admission_epoch,\
                         input_fingerprint,superseded_run_id,precheck_36_report_jcs,\
-                        pbu18_rounded_terms_count,pbu18_identity_residual_minor,status,started_at,completed_at \
+                        pbu18_rounded_terms_count,pbu18_identity_residual_minor,started_at,completed_at \
                  FROM fin_month_close_run \
                  WHERE org_id=?1 AND book_code=?2 AND posting_period=?3 AND status='SUCCEEDED'",
             )
@@ -123,8 +104,6 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
                 |r| {
                     Ok((
                         r.get::<_, String>("id")?,
-                        r.get::<_, String>("book_code")?,
-                        r.get::<_, String>("posting_period")?,
                         r.get::<_, i64>("is_year_reformation")?,
                         r.get::<_, i64>("license_admission_epoch")?,
                         r.get::<_, String>("input_fingerprint")?,
@@ -132,7 +111,6 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
                         r.get::<_, String>("precheck_36_report_jcs")?,
                         r.get::<_, i64>("pbu18_rounded_terms_count")?,
                         r.get::<_, i64>("pbu18_identity_residual_minor")?,
-                        r.get::<_, String>("status")?,
                         r.get::<_, i64>("started_at")?,
                         r.get::<_, Option<i64>>("completed_at")?,
                     ))
@@ -143,22 +121,22 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
         row.map(|t| {
             Ok(MonthCloseRunRecord {
                 id: PrefixedUlid::parse(&t.0).map_err(db_err)?,
-                book_code: parse_book(&t.1)?,
-                posting_period: t.2,
-                is_year_reformation: t.3 != 0,
-                license_admission_epoch: t.4,
-                input_fingerprint: t.5,
+                book_code: book,
+                posting_period: period.to_owned(),
+                is_year_reformation: t.1 != 0,
+                license_admission_epoch: t.2,
+                input_fingerprint: t.3,
                 superseded_run_id: t
-                    .6
+                    .4
                     .map(|s| PrefixedUlid::parse(&s))
                     .transpose()
                     .map_err(db_err)?,
-                precheck_36_report_jcs: t.7,
-                pbu18_rounded_terms_count: i32::try_from(t.8).map_err(db_err)?,
-                pbu18_identity_residual_minor: t.9,
-                status: parse_status(&t.10)?,
-                started_at: t.11,
-                completed_at: t.12,
+                precheck_36_report_jcs: t.5,
+                pbu18_rounded_terms_count: i32::try_from(t.6).map_err(db_err)?,
+                pbu18_identity_residual_minor: t.7,
+                status: CloseRunStatus::Succeeded,
+                started_at: t.8,
+                completed_at: t.9,
             })
         })
         .transpose()
@@ -335,22 +313,19 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
         qtr: &str,
         input: &Vat170Input,
         pol: &PinnedMonthClosePolicy,
-        cur: aifina_core::CurrencyCode,
-    ) -> Result<Option<Vat170Plan>, ProblemDetails> {
-        let org = self.ctx.org_id.as_str();
-        let res = crate::adapters::ru_vat::stage_6v::try_resolve_stage_6v_wasm(
+        turnover: &QuarterVatTurnover,
+    ) -> Result<Vat170Plan, ProblemDetails> {
+        let (plan, pending) = crate::adapters::ru_vat::stage_6v::resolve_stage_6v_wasm(
             self.conn,
-            org,
+            self.ctx.org_id.as_str(),
             qtr,
             input,
             pol,
-            cur,
+            turnover,
             self.now_ms,
         )?;
-        Ok(res.map(|(plan, pending)| {
-            self.pending_ru_vat_prop = Some(pending);
-            plan
-        }))
+        self.pending_ru_vat_prop = Some(pending);
+        Ok(plan)
     }
 
     async fn persist_vat_170_snapshot(
