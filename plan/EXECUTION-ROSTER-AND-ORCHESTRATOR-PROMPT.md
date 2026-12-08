@@ -404,3 +404,7 @@ agy --model gemini-4-carbon-medium --effort "$REVIEW_EFFORT" --mode plan --sandb
    - `Post-Card Retro Loop` (`Neon Medium`) и `aifina-primitives-curator` запускаются **один раз на родительскую карточку `P(N)`** сразу после мержа финального слайса.
    - **Исключение (ранний мини-ретро):** если слайс `P(N)a` ушёл в `R2` или `RCA`, запустить быстрый 1-минутный мини-ретро сразу после мержа `P(N)a`, чтобы урок попал в дельта-бриф `P(N)b`.
    - При старте/финише слайса формат чата (1–3 строки) сохраняется с суффиксом слайса: `▶ [P4.2a] START · exec=astra-high · rev=carbon-med · base=<sha7>`.
+
+### Post-Merge Disk & Docker Hygiene (Mandatory after every card/slice merge)
+- Reap leaked `OnceLock` PG19 test containers whose test PID is dead (`docker ps -a --format '{{.ID}} {{.Names}}' | grep -E ' aifina-'`, extract PID `s/^aifina-.+-([0-9]+)-[0-9]+$/\1/p`, `kill -0 "$pid"` -> if dead, `docker rm -f -v "$cid"`), then `docker volume prune -f`.
+- Prune stale shared Cargo build artifacts (`find "$STATE_DIR/cargo-target/debug/deps" -maxdepth 1 -type f -mmin +90 -delete` and `find "$STATE_DIR/cargo-target/debug/incremental" -maxdepth 1 -mindepth 1 -mmin +90 -exec rm -rf {} +`) and remove merged `worktrees/` & `ro-bundles/`.
