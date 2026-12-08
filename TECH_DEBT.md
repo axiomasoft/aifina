@@ -168,3 +168,4 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 
 - [PASS-2] P6.1a — `crates/aifina-rs/crates/aifina-docs/src/ports.rs:7`. Проверить транзакционные адаптеры на повтор команды, одновременную запись, блокировку проведённого документа и чужие ссылки. Для лимита наличных проверить блокировку накопленной суммы по договору.
 - [PASS-2] P6.1a — `crates/aifina-rs/crates/aifina-schema-gen/src/primary_doc_tables.rs:28`. На существующих базах проверить обновление, перезапуск, составные внешние ключи SQLite и изоляцию двух организаций под ролью axioma_app в PG19.
+- **[PASS-2] P6.1a (Primary Docs Core + Schema):** Exercise live PG19 FORCE RLS (`axioma_app`) + SQLite3MC upgrade/reopen/composite-FK suites, idempotent command replay/concurrency, posted-doc mutation locks, and agreement-level cumulative cash-limit locking once P6.1b storage adapters land.
