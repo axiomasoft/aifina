@@ -1,6 +1,8 @@
 //! SQLite 3.54+ STRICT transaction-bound month-close repository, migration, and query dispatch.
 
+mod ledger_facts;
 mod period_bridge;
+mod policy_loader;
 mod reads;
 mod repo;
 mod snapshots;
@@ -20,6 +22,13 @@ use crate::standalone_db_opener::SqliteOpenError;
 pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     let detail = error.to_string();
     let (code, status) = if detail.contains("ERR_MONTH_CLOSE_FINALIZE_GUARD")
+        || detail.contains("ERR_MONTH_CLOSE_PRECHECK_INCOMPLETE")
+        || detail.contains("ERR_MONTH_CLOSE_STAGES_INCOMPLETE")
+        || detail.contains("ERR_MONTH_CLOSE_VAT170_MISSING")
+        || detail.contains("ERR_MONTH_CLOSE_REFORMATION_MISSING")
+        || detail.contains("ERR_MONTH_CLOSE_PERIOD_NOT_SOFT_CLOSED")
+        || detail.contains("ERR_MONTH_CLOSE_PNL_UNCLOSED")
+        || detail.contains("ERR_MONTH_CLOSE_REFORMATION_UNCLOSED")
         || detail.contains("ERR_PBU18_RECONCILIATION_MISMATCH")
         || detail.contains("ERR_PBU18_AGGREGATE_MISMATCH")
     {
@@ -53,6 +62,7 @@ pub fn dispatch(
     payload: &Value,
     idempotency: &str,
     now_ms: i64,
+    license_admission_epoch: Option<i64>,
 ) -> Result<Option<String>, ProblemDetails> {
     if month_close::ability(key).is_none() {
         return Ok(None);
@@ -64,7 +74,8 @@ pub fn dispatch(
     }
     let request_hash = jcs_sha256_hex(payload).map_err(db_err)?;
     let raw_jcs = canonicalize_jcs_string(payload).map_err(db_err)?;
-    let mut repo = SqliteSettlementRepository::new(conn, ctx, now_ms, request_hash, idempotency);
+    let mut repo = SqliteSettlementRepository::new(conn, ctx, now_ms, request_hash, idempotency)
+        .with_license_admission_epoch(license_admission_epoch);
     let result = month_close::dispatch(&mut repo, key, &raw_jcs, now_ms)
         .now_or_never()
         .ok_or_else(|| db_err("SQLite month-close operation yielded"))??;
@@ -91,6 +102,10 @@ pub fn dispatch(
 }
 
 /// Dispatches month-close or host-injected payroll commands inside an active SQLite TX.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "TX dispatcher carries connection, tenant context, command envelope, and admitted license epoch"
+)]
 pub fn dispatch_or_payroll(
     handler: Option<&dyn aifina_ports::ports::payroll::PayrollCommandHandler>,
     conn: &Connection,
@@ -99,8 +114,17 @@ pub fn dispatch_or_payroll(
     payload: &Value,
     idempotency: &str,
     now_ms: i64,
+    license_admission_epoch: Option<i64>,
 ) -> Result<Option<String>, ProblemDetails> {
-    if let Some(res) = dispatch(conn, ctx, key, payload, idempotency, now_ms)? {
+    if let Some(res) = dispatch(
+        conn,
+        ctx,
+        key,
+        payload,
+        idempotency,
+        now_ms,
+        license_admission_epoch,
+    )? {
         return Ok(Some(res));
     }
     crate::adapters::payroll::dispatch(handler, conn, ctx, key, payload, idempotency, now_ms)

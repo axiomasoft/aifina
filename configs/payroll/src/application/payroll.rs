@@ -1,11 +1,14 @@
-//! M1 Payroll Lite run (`payroll.run.post`), pure calculation, and 1C:ZUP reflection importer.
+//! M1 Payroll Lite run (`payroll.run.post`), FNS NPD receipt storage, and pure salary proration.
 
 use aifina_core::{
-    BusinessDate, CurrencyCode, JournalEntryId, PrefixedUlid, ProblemDetails, TenantCtx,
+    BusinessDate, CurrencyCode, JournalEntryId, Money, PartyId, PrefixedUlid, ProblemDetails,
+    TenantCtx,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::application::egress_verify::{ConfirmNpdReceiptReceipt, verify_npd_attestation_hmac};
 use crate::application::gen_hr_id;
+use crate::application::hr::HrVaultKeys;
 pub use crate::application::zup_import::{
     ImportZupReflectionCommand, ImportZupReflectionReceipt, ZupReflectionLine,
     import_zup_reflection, parse_zup_reflection_xml,
@@ -16,7 +19,7 @@ use crate::domain::{
 };
 use crate::ports::{
     PayCalcRegisterRecord, PayrollRepo, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
-    PayrollRepoReceipt, SensitivePayrollPosting, VerifiedNpdReceiptProof,
+    PayrollRepoReceipt, SensitivePayrollPosting, VerifiedNpdReceiptRecord,
 };
 
 /// Payroll accrual kind supported in Stage 1 `M1 HR Lite`.
@@ -33,7 +36,7 @@ pub enum PayrollAccrualKind {
     NpdSelfEmployedPayout,
 }
 
-/// Command `payroll.run.post`.
+/// Command `payroll.run.post` (L0 `Money` wire; NPD payouts reference stored confirmation ID).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PostPayrollLiteCommand {
@@ -58,52 +61,124 @@ pub struct PostPayrollLiteCommand {
     /// Salary proration parameters.
     #[serde(default)]
     pub salary_input: Option<SalaryProrationInput>,
-    /// Flat gross amount for bonus/GPH/NPD.
+    /// Flat gross amount for bonus/GPH/NPD (`Money` wire).
     #[serde(default)]
-    pub flat_gross_minor: Option<i64>,
-    /// Optional PIT withholding (`70.01 -> 68.01`).
+    pub flat_gross: Option<Money>,
+    /// Optional PIT withholding (`70.01 -> 68.01`, `Money` wire).
     #[serde(default)]
-    pub pit_withheld_minor: i64,
-    /// Optional social contributions (`cost -> 69.09`).
+    pub pit_withheld: Option<Money>,
+    /// Optional social contributions (`cost -> 69.09`, `Money` wire).
     #[serde(default)]
-    pub contrib_minor: i64,
+    pub contrib: Option<Money>,
     /// Retro delta flag (must be `false` in M1 Lite).
     #[serde(default)]
     pub is_retro_delta: bool,
     /// Displaced entry ID (must be `None` in M1 Lite).
     #[serde(default)]
     pub displaces_entry_id: Option<PrefixedUlid>,
-    /// Verified FNS NPD receipt proof.
+    /// Stored server-verified NPD confirmation ID obtained via `payroll.npd.confirm_receipt`.
     #[serde(default)]
-    pub npd_receipt_proof: Option<VerifiedNpdReceiptProof>,
-    /// Payee INN blind index.
-    #[serde(default)]
-    pub payee_inn_blind_idx: Option<String>,
+    pub npd_confirmation_id: Option<PrefixedUlid>,
     /// Optional article hot slot.
     #[serde(default)]
     pub article_id: Option<PrefixedUlid>,
+    /// Optional counterparty hot slot (required when settling NPD/GPH on `76.09`).
+    #[serde(default)]
+    pub party_id: Option<PartyId>,
+    /// Optional contract hot slot (required when settling NPD/GPH on `76.09`).
+    #[serde(default)]
+    pub contract_id: Option<PrefixedUlid>,
 }
 
-/// Receipt returned by `payroll.run.post`.
+/// Receipt returned by `payroll.run.post` (strict L0 `Money` wire objects).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PostPayrollLiteReceipt {
     /// Inserted `pay_calc_register.id`.
     pub register_row_id: PrefixedUlid,
-    /// Gross minor units.
-    pub gross_minor: i64,
-    /// First-half advance minor units.
-    pub advance_minor: i64,
+    /// Gross payout amount.
+    pub gross: Money,
+    /// First-half advance amount.
+    pub advance: Money,
     /// Remainder before withholding.
-    pub remainder_minor: i64,
+    pub remainder: Money,
     /// Sealed sensitive GL entry IDs.
     pub entry_ids: Vec<JournalEntryId>,
+}
+
+fn check_money_currency(
+    opt: Option<Money>,
+    expected: CurrencyCode,
+    field: &str,
+) -> Result<i64, ProblemDetails> {
+    let Some(m) = opt else {
+        return Ok(0);
+    };
+    if m.currency != expected {
+        return Err(payroll_err(
+            "aifina.payroll.currency_mismatch",
+            format!("{field} currency `{}` != `{expected}`", m.currency),
+            422,
+        ));
+    }
+    if m.minor < 0 {
+        return Err(payroll_err(
+            "aifina.payroll.invalid_amount",
+            format!("{field} cannot be negative"),
+            422,
+        ));
+    }
+    Ok(m.minor)
+}
+
+/// Persists an `EgressPort`-verified NPD receipt confirmation after re-checking host attestation
+/// and verifying the FNS payee INN matches the stored `hr_person.inn_blind_idx`.
+pub async fn store_verified_npd_receipt<R: PayrollRepo>(
+    repo: &mut R,
+    ctx: &TenantCtx,
+    keys: &HrVaultKeys,
+    rec: VerifiedNpdReceiptRecord,
+    now: i64,
+) -> Result<ConfirmNpdReceiptReceipt, ProblemDetails> {
+    verify_npd_attestation_hmac(keys, &ctx.org_id, &rec)?;
+    let person = match repo
+        .query(PayrollRepoQuery::LoadPerson(rec.person_id.clone()))
+        .await?
+    {
+        PayrollRepoAnswer::Person(Some(p)) => p,
+        _ => {
+            return Err(payroll_err(
+                "aifina.payroll.person_not_found",
+                "unknown person for NPD receipt confirmation",
+                404,
+            ));
+        }
+    };
+    if person.inn_blind_idx.as_deref() != Some(rec.payee_inn_blind_idx.as_str()) {
+        return Err(payroll_err(
+            "aifina.payroll.npd_receipt_invalid",
+            "ERR_NPD_RECEIPT_INVALID: FNS receipt payee INN does not match stored hr_person INN",
+            422,
+        ));
+    }
+    let out = ConfirmNpdReceiptReceipt {
+        confirmation_id: rec.id.clone(),
+        receipt_uuid: rec.receipt_uuid.clone(),
+        issued_on: rec.issued_on,
+        amount: Money::new(rec.amount_minor, rec.currency)
+            .map_err(|e| payroll_err("aifina.payroll.overflow", e.to_string(), 422))?,
+        status: rec.status.clone(),
+    };
+    repo.mutate(PayrollRepoMutation::StoreVerifiedNpdReceipt(rec), now)
+        .await?;
+    Ok(out)
 }
 
 /// Executes `payroll.run.post`.
 pub async fn post_payroll_lite<R: PayrollRepo>(
     repo: &mut R,
-    _ctx: &TenantCtx,
+    ctx: &TenantCtx,
+    keys: &HrVaultKeys,
     cmd: PostPayrollLiteCommand,
     now: i64,
 ) -> Result<PostPayrollLiteReceipt, ProblemDetails> {
@@ -154,17 +229,27 @@ pub async fn post_payroll_lite<R: PayrollRepo>(
             422,
         ));
     }
+    let pit_minor = check_money_currency(cmd.pit_withheld, cmd.currency, "pitWithheld")?;
+    let contrib_minor = check_money_currency(cmd.contrib, cmd.currency, "contrib")?;
+    let mut consumed_npd_id: Option<PrefixedUlid> = None;
 
     let (gross, adv, rem, cls, code, wm, cr_acc) = match cmd.kind {
         PayrollAccrualKind::SalaryProrated => {
             let s = cmd.salary_input.ok_or_else(|| {
                 payroll_err("aifina.payroll.missing_salary_input", "salaryInput", 422)
             })?;
+            if s.monthly_salary.currency != cmd.currency {
+                return Err(payroll_err(
+                    "aifina.payroll.currency_mismatch",
+                    "salaryInput currency mismatch",
+                    422,
+                ));
+            }
             let r = M1PayrollLiteCalculator::calculate_salary_proration(&s)?;
             (
-                r.monthly_gross_minor,
-                r.advance_first_half_minor,
-                r.remainder_before_withholding_minor,
+                r.monthly_gross.minor,
+                r.advance_first_half.minor,
+                r.remainder_before_withholding.minor,
                 "TIME_BASED",
                 "SALARY",
                 s.worked_units_total * 1000,
@@ -172,7 +257,7 @@ pub async fn post_payroll_lite<R: PayrollRepo>(
             )
         }
         PayrollAccrualKind::OneTimeBonus | PayrollAccrualKind::GphServiceFee => {
-            let g = cmd.flat_gross_minor.unwrap_or(0);
+            let g = check_money_currency(cmd.flat_gross, cmd.currency, "flatGross")?;
             if g <= 0 {
                 return Err(payroll_err(
                     "aifina.payroll.invalid_amount",
@@ -188,7 +273,27 @@ pub async fn post_payroll_lite<R: PayrollRepo>(
             (g, 0, g, "LUMP_SUM", c, 0, a)
         }
         PayrollAccrualKind::NpdSelfEmployedPayout => {
-            let g = cmd.flat_gross_minor.unwrap_or(0);
+            let g = check_money_currency(cmd.flat_gross, cmd.currency, "flatGross")?;
+            let person = match repo
+                .query(PayrollRepoQuery::LoadPerson(cmd.person_id.clone()))
+                .await?
+            {
+                PayrollRepoAnswer::Person(Some(p)) => p,
+                _ => {
+                    return Err(payroll_err(
+                        "aifina.payroll.person_not_found",
+                        "unknown person",
+                        404,
+                    ));
+                }
+            };
+            let stored_inn = person.inn_blind_idx.as_deref().ok_or_else(|| {
+                payroll_err(
+                    "aifina.payroll.npd_receipt_invalid",
+                    "stored hr_person lacks INN blind index for NPD verification",
+                    422,
+                )
+            })?;
             let emps = match repo
                 .query(PayrollRepoQuery::LoadPersonEmployments(
                     cmd.person_id.clone(),
@@ -198,13 +303,30 @@ pub async fn post_payroll_lite<R: PayrollRepo>(
                 PayrollRepoAnswer::Employments(v) => v,
                 _ => Vec::new(),
             };
+            let conf = match cmd.npd_confirmation_id {
+                Some(ref cid) => match repo
+                    .query(PayrollRepoQuery::LoadVerifiedNpdReceipt(cid.clone()))
+                    .await?
+                {
+                    PayrollRepoAnswer::VerifiedNpdReceipt(Some(rec)) => {
+                        verify_npd_attestation_hmac(keys, &ctx.org_id, &rec)?;
+                        Some(rec)
+                    }
+                    _ => None,
+                },
+                None => None,
+            };
             NpdSelfEmployedGate::check_payout(
                 &emps,
-                cmd.payee_inn_blind_idx.as_deref().unwrap_or(""),
+                stored_inn,
+                &cmd.person_id,
+                cmd.for_start_date,
                 cmd.for_end_date,
                 g,
-                cmd.npd_receipt_proof.as_ref(),
+                cmd.currency,
+                conf.as_ref(),
             )?;
+            consumed_npd_id = conf.map(|c| c.id);
             (g, 0, g, "LUMP_SUM", "NPD_FEE", 0, "76.09")
         }
     };
@@ -221,15 +343,10 @@ pub async fn post_payroll_lite<R: PayrollRepo>(
         (
             cmd.cost_account_code.as_str(),
             "69.09",
-            cmd.contrib_minor,
+            contrib_minor,
             "payroll contrib".into(),
         ),
-        (
-            cr_acc,
-            "68.01",
-            cmd.pit_withheld_minor,
-            "payroll PIT".into(),
-        ),
+        (cr_acc, "68.01", pit_minor, "payroll PIT".into()),
     ] {
         if amt <= 0 {
             continue;
@@ -242,6 +359,8 @@ pub async fn post_payroll_lite<R: PayrollRepo>(
             amount_minor: amt,
             direction_id: pdir.clone(),
             article_id: cmd.article_id.clone(),
+            party_id: cmd.party_id.clone(),
+            contract_id: cmd.contract_id.clone(),
             description: desc,
         };
         if let PayrollRepoReceipt::Entry(id) = repo
@@ -283,11 +402,22 @@ pub async fn post_payroll_lite<R: PayrollRepo>(
     };
     repo.mutate(PayrollRepoMutation::InsertPayRegisterRow(row), now)
         .await?;
+    if let Some(cid) = consumed_npd_id {
+        repo.mutate(
+            PayrollRepoMutation::MarkNpdReceiptConsumed(cid, rid.clone()),
+            now,
+        )
+        .await?;
+    }
+    let mk_m = |v: i64| {
+        Money::new(v, cmd.currency)
+            .map_err(|e| payroll_err("aifina.payroll.overflow", e.to_string(), 422))
+    };
     Ok(PostPayrollLiteReceipt {
         register_row_id: rid,
-        gross_minor: gross,
-        advance_minor: adv,
-        remainder_minor: rem,
+        gross: mk_m(gross)?,
+        advance: mk_m(adv)?,
+        remainder: mk_m(rem)?,
         entry_ids,
     })
 }

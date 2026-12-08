@@ -17,7 +17,6 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::{
     middleware::PipelineRequestContext,
@@ -28,17 +27,9 @@ use crate::{
 /// Derives host-bound HR vault keys deterministically from the host external signing secret.
 #[must_use]
 pub(crate) fn build_payroll_handler(host_secret: &[u8; 32]) -> Arc<dyn PayrollCommandHandler> {
-    let derive = |tag: &[u8]| -> [u8; 32] {
-        let mut h = Sha256::new();
-        h.update(host_secret);
-        h.update(tag);
-        h.finalize().into()
-    };
-    Arc::new(PayrollHandler::new(HrVaultKeys {
-        bik_master: derive(b"aifina.payroll.bik_master.v1"),
-        operational_dek: derive(b"aifina.payroll.op_dek.v1"),
-        statutory_dek: derive(b"aifina.payroll.stat_dek.v1"),
-    }))
+    Arc::new(PayrollHandler::new(HrVaultKeys::derive_from_host_secret(
+        host_secret,
+    )))
 }
 
 /// Mounts month-close HTTP routes onto `aifina-api`.

@@ -1,20 +1,27 @@
 //! Transaction-bound repository port and typed command/receipt DTOs for `MonthCloseDAG`.
 
-use aifina_core::{BusinessDate, CurrencyCode, JournalEntryId, PrefixedUlid, ProblemDetails};
+use std::collections::BTreeMap;
+
+use aifina_core::{
+    BusinessDate, CurrencyCode, JournalEntryId, Money, PrefixedUlid, ProblemDetails,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::coa::BookScope;
-use crate::domain::month_close::CloseRunStatus;
+use crate::domain::dimensions::ExtraDimTypeCode;
 use crate::domain::month_close::deferred_tax::{DeferredTaxBalanceSnap, DeferredTaxItemSnap};
 use crate::domain::month_close::inputs::{
-    AssetScheduleInput, AvcoTrueUpInput, CostClosingInput, DeferredTaxObjectInput,
-    DoubtfulDebtInput, NormativeExpenseInput, PayrollCloseSummary, PeriodPnlBalances,
-    PrecheckFacts, PrepaidDeferredInput, PriorDeferredTaxBalance, VacationReserveInput,
-    Vat170Input,
+    AssetScheduleInput, AvcoTrueUpInput, CostAllocationSchedule, CostPoolLedgerBalances,
+    DeferredTaxObjectInput, DoubtfulDebtInput, NormativeExpenseInput, PayrollCloseSummary,
+    PnlAndTaxLedgerFacts, PrecheckFacts, PrepaidDeferredInput, PriorDeferredTaxBalance,
+    VacationReserveInput, Vat170Input,
 };
 use crate::domain::month_close::precheck::PrecheckReport;
 use crate::domain::month_close::stages_tax::Vat170ProportionSnapshot;
-use crate::domain::periods::statutory_policy::PinnedMonthClosePolicy;
+use crate::domain::month_close::{CloseRunStatus, CloseStage};
+use crate::domain::periods::statutory_policy::{
+    MonthCloseAccountRoles, OrgClosePolicyElections, PinnedMonthClosePolicy,
+};
 use crate::ports::fx::{FxValuationRepository, SpotAccountTarget};
 use crate::ports::periods::PeriodRoutingRepository;
 
@@ -70,18 +77,19 @@ pub struct MonthCloseStageData {
     /// Stage 6V quarterly VAT 170 input.
     #[serde(default)]
     pub vat_170: Option<Vat170Input>,
-    /// Stage 5..6 cost closing input.
+    /// Stage 5..6 cost allocation weights, WIP retention, and Art. 320 inventory basis.
+    /// Actual cost-pool balances are loaded from live `fin_journal_line` inside the close TX.
     #[serde(default)]
-    pub cost_closing: CostClosingInput,
-    /// Stage 7..11 P&L and year-end summary balances.
-    #[serde(default)]
-    pub pnl_balances: PeriodPnlBalances,
-    /// Stage 9 per-object PBU 18/02 inputs.
+    pub cost_allocation: CostAllocationSchedule,
+    /// Available Art. 283 tax loss carryforward register balance.
+    #[serde(default, with = "crate::domain::month_close::wire_i64")]
+    pub available_loss_carryforward_minor: i64,
+    /// Stage 9 per-object PBU 18/02 valuation schedules.
     #[serde(default)]
     pub deferred_tax_objects: Vec<DeferredTaxObjectInput>,
-    /// Stage 9 prior closing balances on `09`/`77`.
+    /// Stage 9 opening `09`/`77` balances used only when no prior `SUCCEEDED` run exists.
     #[serde(default)]
-    pub prior_deferred_balances: Vec<PriorDeferredTaxBalance>,
+    pub opening_prior_deferred_balances: Vec<PriorDeferredTaxBalance>,
     /// Default direction ID for close postings.
     #[serde(default)]
     pub default_direction_id: Option<PrefixedUlid>,
@@ -109,6 +117,8 @@ impl InventoryAvcoTrueUpPort for MonthCloseStageData {
 /// Complete transactional input bundle read for `MonthCloseDAG`.
 #[derive(Debug, Clone)]
 pub struct LoadedCloseBundle {
+    /// Functional currency resolved from `core_organization`.
+    pub functional_currency: CurrencyCode,
     /// Active CoA profile SHA-256.
     pub coa_profile_sha256: String,
     /// Max regular/primary committed sequence.
@@ -119,9 +129,11 @@ pub struct LoadedCloseBundle {
     pub fx_rates_digest: String,
     /// Payroll summary & register digest.
     pub payroll: PayrollCloseSummary,
-    /// Persisted stage schedule data.
+    /// Live GL precheck facts (negative disallowed balances, imbalance, FX quotes, calendar).
+    pub live_precheck: PrecheckFacts,
+    /// Persisted stage schedule data (fails closed if missing).
     pub stage_data: MonthCloseStageData,
-    /// Current license epoch pinned at run admission.
+    /// License admission epoch captured at command admission (independent of period lock epoch).
     pub license_admission_epoch: i64,
 }
 
@@ -163,14 +175,15 @@ pub struct MonthCloseRunRecord {
     pub completed_at: Option<i64>,
 }
 
-/// Command `ledger.month_close.policy.configure`.
+/// Command `ledger.month_close.policy.configure` accepting ONLY org-level elections.
+/// Statutory rates, rounding, pack digests, and CoA roles are resolved from DB pack & CoA profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConfigureMonthClosePolicyCommand {
-    /// Effective date for CoA validation.
+    /// Effective date for verifying installed pack rules and CoA close roles.
     pub effective_on: BusinessDate,
-    /// Pinned policy snapshot.
-    pub policy: PinnedMonthClosePolicy,
+    /// Organization accounting policy elections.
+    pub elections: OrgClosePolicyElections,
 }
 
 /// Command `ledger.month_close.inputs.set`.
@@ -193,8 +206,9 @@ pub struct RunMonthCloseCommand {
     pub book_code: BookScope,
     /// Civil month (`YYYY-MM`).
     pub posting_period: String,
-    /// Functional currency.
-    pub functional_currency: CurrencyCode,
+    /// Optional asserted currency (always resolved from `core_organization`; mismatch rejected).
+    #[serde(default)]
+    pub functional_currency: Option<CurrencyCode>,
     /// December reformation flag.
     #[serde(default)]
     pub is_year_reformation: bool,
@@ -234,8 +248,8 @@ pub struct MonthCloseReceipt {
     pub emitted_entry_ids: Vec<JournalEntryId>,
     /// Rounded terms count `k`.
     pub pbu18_rounded_terms_count: i32,
-    /// Signed PBU 18 §20 residual.
-    pub pbu18_identity_residual_minor: i64,
+    /// Signed PBU 18 §20 residual in canonical L0 Money wire format (`{"currency":"...","minor":"..."}`).
+    pub pbu18_identity_residual: Money,
     /// MC-01..MC-36 report.
     pub precheck: PrecheckReport,
 }
@@ -246,17 +260,20 @@ pub struct MonthCloseReceipt {
     reason = "transaction-bound internal repository trait"
 )]
 pub trait MonthCloseRepository: FxValuationRepository + PeriodRoutingRepository {
-    /// Loads pinned month-close policy from `org_setting`.
-    async fn load_month_close_policy(
+    /// Resolves full policy from org elections, installed CoA profile `closeRoles`, and verified
+    /// `regc_package`/`tax_rule` pack as of `as_of`. Fails closed if any rule or role is missing.
+    async fn resolve_month_close_policy(
         &mut self,
-    ) -> Result<Option<PinnedMonthClosePolicy>, ProblemDetails>;
-    /// Persists pinned month-close policy in `org_setting`.
-    async fn save_month_close_policy(
+        book: BookScope,
+        as_of: BusinessDate,
+    ) -> Result<PinnedMonthClosePolicy, ProblemDetails>;
+    /// Persists org-level policy elections in `org_setting`.
+    async fn save_month_close_elections(
         &mut self,
-        policy: &PinnedMonthClosePolicy,
+        elections: &OrgClosePolicyElections,
         now_ms: i64,
     ) -> Result<(), ProblemDetails>;
-    /// Persists structured stage inputs for `(book, period)`.
+    /// Persists structured stage schedules for `(book, period)`.
     async fn save_month_close_stage_data(
         &mut self,
         book: BookScope,
@@ -270,13 +287,43 @@ pub trait MonthCloseRepository: FxValuationRepository + PeriodRoutingRepository 
         book: BookScope,
         period: &str,
     ) -> Result<Option<MonthCloseRunRecord>, ProblemDetails>;
-    /// Loads consistent watermarks, digests, payroll summary, and stage inputs.
+    /// Loads consistent currency, watermarks, digests, payroll summary, live precheck, and schedules.
+    /// Fails closed when required stage schedules are absent.
     async fn load_month_close_bundle(
         &mut self,
         book: BookScope,
         period: &str,
         end: BusinessDate,
     ) -> Result<LoadedCloseBundle, ProblemDetails>;
+    /// Loads live cost pool balances (`29/23/25/20/26/44`) from `fin_journal_line` right before Stage 5..6.
+    async fn load_cost_pool_ledger_balances(
+        &mut self,
+        book: BookScope,
+        period: &str,
+        roles: &MonthCloseAccountRoles,
+    ) -> Result<CostPoolLedgerBalances, ProblemDetails>;
+    /// Loads live P&L (`90.*`/`91.*`), signed `PERM_*` lines, unclassified BU/NU diffs, and prior YTD tax
+    /// strictly from `fin_journal_line` inside the close TX right before Stage 7.
+    async fn load_pnl_and_tax_ledger_facts(
+        &mut self,
+        book: BookScope,
+        period: &str,
+        roles: &MonthCloseAccountRoles,
+        special_tax_regime: bool,
+    ) -> Result<PnlAndTaxLedgerFacts, ProblemDetails>;
+    /// Loads live YTD `90.*`/`91.*`/`99.*` balances from `fin_journal_line` right before Stage 11.
+    async fn load_year_end_ledger_balances(
+        &mut self,
+        book: BookScope,
+        year: &str,
+        roles: &MonthCloseAccountRoles,
+    ) -> Result<BTreeMap<String, i64>, ProblemDetails>;
+    /// Loads opening `09`/`77` balances from the latest prior-period `SUCCEEDED` close run, if any.
+    async fn load_prior_deferred_balances(
+        &mut self,
+        book: BookScope,
+        period: &str,
+    ) -> Result<Option<Vec<PriorDeferredTaxBalance>>, ProblemDetails>;
     /// Inserts new `RUNNING` `fin_month_close_run`.
     async fn admit_close_run(&mut self, run: &MonthCloseRunRecord) -> Result<(), ProblemDetails>;
     /// Records `precheck_36_report_jcs` on the `RUNNING` run.
@@ -284,6 +331,12 @@ pub trait MonthCloseRepository: FxValuationRepository + PeriodRoutingRepository 
         &mut self,
         run_id: &PrefixedUlid,
         jcs: &str,
+    ) -> Result<(), ProblemDetails>;
+    /// Persists stage completion evidence on the `RUNNING` run for DB finalization guard verification.
+    async fn record_stage_completed(
+        &mut self,
+        run_id: &PrefixedUlid,
+        stage: CloseStage,
     ) -> Result<(), ProblemDetails>;
     /// Lists original posting-group entry IDs emitted by `run_id`.
     async fn load_close_run_entry_ids(
@@ -334,4 +387,10 @@ pub trait MonthCloseRepository: FxValuationRepository + PeriodRoutingRepository 
         residual: i64,
         completed_at_ms: i64,
     ) -> Result<(), ProblemDetails>;
+    /// Interns extra analytical dimensions (`5..N`, e.g., `FA_ASSET`) inside the active close TX.
+    async fn intern_close_extra_dims(
+        &mut self,
+        extra: &BTreeMap<ExtraDimTypeCode, PrefixedUlid>,
+        now_ms: i64,
+    ) -> Result<Option<PrefixedUlid>, ProblemDetails>;
 }

@@ -77,4 +77,15 @@ pub trait CoaRepository: TemporalRepository<AccountId, AccountVersion> {
         slot: HotSlotCode,
         target: &PrefixedUlid,
     ) -> Result<bool, ProblemDetails>;
+
+    /// Persists the installed profile's canonical close-role bindings for `book_scope`.
+    async fn save_profile_close_roles(
+        &mut self,
+        _ctx: &TenantCtx,
+        _book_scope: BookScope,
+        _roles_jcs: &str,
+        _now_ms: i64,
+    ) -> Result<(), ProblemDetails> {
+        Ok(())
+    }
 }

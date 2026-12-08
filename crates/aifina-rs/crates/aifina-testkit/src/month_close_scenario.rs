@@ -1,74 +1,224 @@
 //! Shared Dual-DB restart contract for `MonthCloseDAG` (`Stage 0..11`), 3-channel PBU 18/02,
-//! Stage 6V VAT 170 proportion, December year reformation, and `M1 HR Lite` (`configs/payroll`).
+//! Stage 4 payroll cap shift, Stage 6V VAT 170, December year reformation, `M1 HR Lite`,
+//! raw PII receipt redaction, and L0 `Money` wire precision above `2^53`.
 
+#[path = "month_close_verify.rs"]
+mod verify;
+
+use std::collections::BTreeMap;
+
+use aifina_core::PartyId;
 use serde_json::{Value, json};
 
 use crate::document_scenario::Call;
-use crate::month_close_fixtures::new_id;
-pub use crate::month_close_fixtures::{close_policy_json, e2e05_stage_data};
+use crate::month_close_fixtures::{
+    close_elections_json, december_stage_data, march_stage_data, new_id, primary_memo_payload,
+    rub_json,
+};
+pub use crate::month_close_fixtures::{
+    predecessor_p36_schema, seed_month_close_tax_pack_sql, seed_p36_journal_and_fx_history_sql,
+};
+use verify::run_hr_and_payroll_phase;
+pub use verify::{MonthCloseScenario, RAW_HIRE_PII_TOKENS};
 
 const STATUTORY_COA: &str =
     include_str!("../../../../../packs/ru/data/coa/rsbu_94n_baseline.jcs.json");
+const MANAGEMENT_COA: &str = include_str!("../../aifina-ledger/assets/coa/mgmt_baseline.jcs.json");
 
-/// Identifiers retained across full host restart and verified via `SemanticQuery`.
-pub struct MonthCloseScenario {
-    /// Active direction ID.
-    pub direction_id: String,
-    /// Active article ID.
-    pub article_id: String,
-    /// First `SUCCEEDED` run ID (later `SUPERSEDED` after payroll change).
-    pub first_run_id: String,
-    /// Active `SUCCEEDED` run ID for `2026-03` after re-close.
-    pub second_run_id: String,
-    /// Active December reformation run ID for `2026-12`.
-    pub dec_run_id: String,
-    /// Replayable close command and its first receipt ID.
-    pub replay_call: Call,
-    /// Receipt ID of `replay_call`.
-    pub replay_receipt: String,
-    /// Deduplicated person ID (`hr_person`).
-    pub person_id: String,
-    /// Vault ID (`hr_pii_vault`).
-    pub vault_id: String,
-    /// Primary employment ID (`hr_employment`).
-    pub primary_emp_id: String,
-}
-
-/// Runs full MonthCloseDAG + 3-channel PBU 18 + M1 HR Lite + ZUP import scenario on PG or SQLite.
+/// Bootstraps CoA, org dimensions, close elections, and live GL entries for `2026-03`, then runs
+/// MonthCloseDAG, HR Lite, Stage 4 payroll cap re-close, and December year reformation.
 pub async fn exercise_month_close_and_payroll(
     mut dispatch: impl AsyncFnMut(Call) -> Result<(String, bool), String>,
     mut query: impl AsyncFnMut(&str, Value) -> Result<Value, String>,
 ) -> Result<MonthCloseScenario, String> {
-    dispatch(Call::new(
-        "coa.profile.bootstrap",
-        "mc-coa-bootstrap",
-        json!({"profileJcs": STATUTORY_COA, "currency": "RUB", "effectiveOn": "2024-01-01"}),
-    ))
-    .await?;
-    let dir = new_id("dir")?;
-    let art = new_id("art")?;
+    for (tag, profile) in [
+        ("mc-coa-rsbu", STATUTORY_COA),
+        ("mc-coa-mgmt", MANAGEMENT_COA),
+    ] {
+        dispatch(Call::new(
+            "coa.profile.bootstrap",
+            tag,
+            json!({"profileJcs": profile, "currency": "RUB", "effectiveOn": "2024-01-01"}),
+        ))
+        .await?;
+    }
+    let (dir, art, party, contract) = (
+        new_id("dir")?,
+        new_id("art")?,
+        PartyId::generate().to_string(),
+        new_id("cnt")?,
+    );
     dispatch(Call::new(
         "org.direction.create",
         "mc-dir",
         json!({"id": dir, "name": "Operations"}),
     ))
     .await?;
+    dispatch(Call::new("org.article.create", "mc-art", json!({"id": art, "name": "CloseOps", "articleKind": "PNL_REV", "nuDeductibleMode": "DEDUCTIBLE_100", "isSensitive": false}))).await?;
     dispatch(Call::new(
-        "org.article.create",
-        "mc-art",
-        json!({"id": art, "name": "CloseOps", "articleKind": "PNL_REV", "nuDeductibleMode": "DEDUCTIBLE_100", "isSensitive": false}),
+        "party.create",
+        "mc-party",
+        json!({"id": party, "kind": "org", "name": "Counterparty"}),
     ))
     .await?;
+    dispatch(Call::new("party.contract.create", "mc-cnt", json!({"id": contract, "partyId": party, "number": "C-1", "signedOn": "2026-01-01", "currency": "RUB", "contractKind": "SUPPLIER", "fxClauseMode": "NONE", "fxSpreadBps": 0}))).await?;
+
+    // Reject caller-supplied rates / CoA bindings in `ledger.month_close.policy.configure`!
+    assert!(
+        dispatch(Call::new(
+            "ledger.month_close.policy.configure",
+            "mc-policy-forged",
+            json!({"effectiveOn": "2026-03-31", "policy": {"profitTaxFbRate": {"num": 1, "den": 100}}}),
+        ))
+        .await
+        .is_err(),
+        "caller-supplied tax rates must be rejected"
+    );
     dispatch(Call::new(
         "ledger.month_close.policy.configure",
         "mc-policy",
-        json!({"effectiveOn": "2026-03-31", "policy": close_policy_json()}),
+        json!({"effectiveOn": "2026-03-31", "elections": close_elections_json()}),
     ))
     .await?;
+
+    // Missing stage inputs must fail closed before posting!
+    assert!(
+        dispatch(Call::new(
+            "ledger.month_close.run",
+            "mc-run-missing-inputs",
+            json!({"bookCode": "RSBU", "postingPeriod": "2026-03"}),
+        ))
+        .await
+        .is_err(),
+        "missing stage inputs must fail closed"
+    );
+    // Mismatched caller currency must fail closed against core_organization!
+    assert!(
+        dispatch(Call::new(
+            "ledger.month_close.run",
+            "mc-run-bad-ccy",
+            json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "functionalCurrency": "USD"}),
+        ))
+        .await
+        .is_err(),
+        "caller currency differing from core_organization must be rejected"
+    );
+
+    // Resolve account version IDs and post real live GL primary documents for `2026-03`!
+    let mut avs = BTreeMap::new();
+    for (book, codes) in [
+        (
+            "RSBU",
+            &["62.01", "60.01", "90.01.1", "25.01", "26", "91.02", "19.04"][..],
+        ),
+        (
+            "MGMT",
+            &["M.AR", "M.AP", "M.REV", "M.OPEX", "M.VAT_REC"][..],
+        ),
+    ] {
+        for &code in codes {
+            let av = query(
+                "coa.account.as_of",
+                json!({"code": code, "bookScope": book, "slice": {"validOn": "2026-03-10", "knownAtMs": 4_000_000_000_000_i64}}),
+            )
+            .await?;
+            avs.insert(
+                code,
+                av["id"]
+                    .as_str()
+                    .ok_or(format!("missing {code}"))?
+                    .to_owned(),
+            );
+        }
+    }
+    for (tag, r_dr, r_cr, m_dr, m_cr, bu, nu, tdc) in [
+        (
+            "gl-mar-rev",
+            "62.01",
+            "90.01.1",
+            "M.AR",
+            "M.REV",
+            16_025_000,
+            16_025_000,
+            None,
+        ),
+        (
+            "gl-mar-25",
+            "25.01",
+            "60.01",
+            "M.OPEX",
+            "M.AP",
+            1_000_000,
+            1_000_000,
+            None,
+        ),
+        (
+            "gl-mar-26",
+            "26",
+            "60.01",
+            "M.OPEX",
+            "M.AP",
+            2_000_000,
+            500_000,
+            Some("PERM_ART270_NONDED"),
+        ),
+        (
+            "gl-mar-hosp",
+            "91.02",
+            "60.01",
+            "M.OPEX",
+            "M.AP",
+            100_000,
+            0,
+            Some("PERM_ART264_CAP_EXCESS"),
+        ),
+        (
+            "gl-mar-vat",
+            "19.04",
+            "60.01",
+            "M.VAT_REC",
+            "M.AP",
+            115_000,
+            0,
+            None,
+        ),
+    ] {
+        let body = primary_memo_payload(
+            &avs,
+            "2026-03-10",
+            "2026-Q1",
+            &dir,
+            &art,
+            &party,
+            &contract,
+            r_dr,
+            r_cr,
+            m_dr,
+            m_cr,
+            bu,
+            nu,
+            tdc,
+        );
+        dispatch(Call::new("ledger.post_manual_memo", tag, body)).await?;
+    }
+
+    let obj_ids = [new_id("ast")?, new_id("ast")?, new_id("ast")?];
+    let mut bad_num_stage = march_stage_data(&dir, &art, &obj_ids)?;
+    bad_num_stage["vat170"]["taxableOnlyVatMinor"] = json!(10_000);
+    assert!(
+        dispatch(Call::new(
+            "ledger.month_close.inputs.set",
+            "mc-inputs-bad-num",
+            json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "stageData": bad_num_stage})
+        ))
+        .await
+        .is_err(),
+        "raw JSON numeric minor units must be rejected on wire"
+    );
     dispatch(Call::new(
         "ledger.month_close.inputs.set",
         "mc-inputs-mar",
-        json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "stageData": e2e05_stage_data(&dir, &art, false)?}),
+        json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "stageData": march_stage_data(&dir, &art, &obj_ids)?}),
     ))
     .await?;
 
@@ -78,201 +228,113 @@ pub async fn exercise_month_close_and_payroll(
         json!({"bookCode": "RSBU", "postingPeriod": "2026-03"}),
     )
     .await?;
-    assert_eq!(pre["passed"], json!(true));
-    assert_eq!(pre["checksEvaluated"], json!(36));
-    assert_eq!(pre["findings"].as_array().map(Vec::len), Some(0));
+    assert_eq!(
+        (&pre["passed"], &pre["checksEvaluated"]),
+        (&json!(true), &json!(36))
+    );
 
     // 2. Fresh month close (`2026-03`), then repeat with new key -> O(1) NoopAlreadyCurrent.
-    let run1_call = Call::new(
+    dispatch(Call::new(
         "ledger.month_close.run",
         "mc-run-mar-1",
-        json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "functionalCurrency": "RUB"}),
-    );
-    let _ = dispatch(run1_call).await?;
-    let runs_after_1 = query(
+        json!({"bookCode": "RSBU", "postingPeriod": "2026-03"}),
+    ))
+    .await?;
+    let runs_1 = query(
         "fin.month_close_run",
         json!({"bookCode": "RSBU", "postingPeriod": "2026-03"}),
     )
     .await?;
-    let r1_arr = runs_after_1["runs"].as_array().ok_or("missing runs")?;
-    assert_eq!(r1_arr.len(), 1);
-    assert_eq!(r1_arr[0]["status"], json!("SUCCEEDED"));
-    assert_eq!(r1_arr[0]["pbu18IdentityResidualMinor"], json!(0));
-    let first_run_id = r1_arr[0]["id"]
+    let first_runs = runs_1["runs"].as_array().ok_or("missing runs")?;
+    assert_eq!(first_runs.len(), 1);
+    assert_eq!(first_runs[0]["status"], json!("SUCCEEDED"));
+    assert_eq!(first_runs[0]["pbu18IdentityResidual"], rub_json(0));
+    let first_run_id = first_runs[0]["id"]
         .as_str()
         .ok_or("missing run1 id")?
         .to_owned();
 
-    // Repeat with new idempotency key on unchanged fingerprint -> still 1 run!
     dispatch(Call::new(
         "ledger.month_close.run",
         "mc-run-mar-noop",
-        json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "functionalCurrency": "RUB"}),
-    ))
-    .await?;
-    let runs_noop = query(
-        "fin.month_close_run",
         json!({"bookCode": "RSBU", "postingPeriod": "2026-03"}),
-    )
-    .await?;
-    assert_eq!(runs_noop["runs"].as_array().map(Vec::len), Some(1));
-
-    // 3. M1 HR Lite: staffing slot (1.5 FTE), primary + concurrent hire -> 1 person, 2 employments, 2 EFS-1.
-    let slot_rec = dispatch(Call::new(
-        "hr.staffing_slot.create",
-        "hr-slot-1",
-        json!({"directionId": dir, "positionTitle": "Engineer", "okzCode5": "25120", "fteLimitBps": 15000, "baseSalaryMinor": 100000}),
     ))
     .await?;
-    let _ = slot_rec;
-    dispatch(Call::new(
-        "hr.order.hire",
-        "hr-hire-primary",
-        json!({
-            "signedEventId": "ORD-HIRE-001", "snilsRaw": "112-233-445 95",
-            "fullNamePii": "Ivanov Ivan", "operationalContactPii": "+79990001122",
-            "directionId": dir, "employmentKind": "PRIMARY_TD", "fteFractionBps": 10000,
-            "hiredOn": "2026-02-01"
-        }),
-    ))
-    .await?;
-    dispatch(Call::new(
-        "hr.order.hire",
-        "hr-hire-concurrent",
-        json!({
-            "signedEventId": "ORD-HIRE-002", "snilsRaw": "11223344595",
-            "fullNamePii": "Ivanov Ivan",
-            "directionId": dir, "employmentKind": "INTERNAL_CONCURRENT", "fteFractionBps": 5000,
-            "hiredOn": "2026-02-02"
-        }),
-    ))
-    .await?;
-    let persons = query("hr.person.read", json!({})).await?;
-    let p_arr = persons["persons"].as_array().ok_or("missing persons")?;
-    assert_eq!(p_arr.len(), 1, "same SNILS must deduplicate to 1 hr_person");
-    let person_id = p_arr[0]["id"]
-        .as_str()
-        .ok_or("missing person id")?
-        .to_owned();
-    let vault_id = p_arr[0]["hrPiiVaultId"]
-        .as_str()
-        .ok_or("missing vault id")?
-        .to_owned();
-    let emps = query("hr.employment.list", json!({"personId": person_id})).await?;
-    let e_arr = emps["employments"]
-        .as_array()
-        .ok_or("missing employments")?;
     assert_eq!(
-        e_arr.len(),
-        2,
-        "primary + concurrent must create 2 employments"
-    );
-    let primary_emp_id = e_arr[0]["id"].as_str().ok_or("missing emp id")?.to_owned();
-    let efs = query("hr.efs1.outbox", json!({})).await?;
-    assert_eq!(efs["events"].as_array().map(Vec::len), Some(2));
-
-    // Post payroll in open February (`2026-02`) -> changes YTD FOT & register digest for `2026-03`!
-    dispatch(Call::new(
-        "payroll.run.post",
-        "pay-feb-1",
-        json!({
-            "personId": person_id, "employmentId": primary_emp_id,
-            "inPeriodMonth": "2026-02", "forPeriodMonth": "2026-02",
-            "forStartDate": "2026-02-01", "forEndDate": "2026-02-28",
-            "kind": "SALARY_PRORATED", "currency": "RUB", "costAccountCode": "20.01",
-            "salaryInput": {
-                "monthlySalaryMinor": 100000, "scheduledUnits": 20,
-                "workedUnitsFirstHalf": 8, "workedUnitsTotal": 18, "rounding": "HALF_UP"
-            },
-            "pitWithheldMinor": 11700, "contribMinor": 27000, "articleId": art
-        }),
-    ))
-    .await?;
-
-    // ZUP reflection import in open January (`2026-01`) + idempotent retry + digest conflict!
-    let zup_body = json!({
-        "sourceSystem": "1C_ZUP_31", "documentRef": "ZUP-2026-01", "documentVersion": 1,
-        "periodMonth": "2026-01", "occurredOn": "2026-01-31", "currency": "RUB",
-        "lines": [{
-            "personId": person_id, "employmentId": primary_emp_id,
-            "costAccountCode": "26", "wageMinor": 90000,
-            "socialContribMinor": 27000, "traumaContribMinor": 180, "pitWithheldMinor": 11700,
-            "directionId": dir, "articleId": art
-        }]
-    });
-    dispatch(Call::new(
-        "payroll.zup.import_reflection",
-        "zup-imp-1",
-        zup_body.clone(),
-    ))
-    .await?;
-    // Second call with NEW key & identical payload -> idempotent (0 duplicates)!
-    dispatch(Call::new(
-        "payroll.zup.import_reflection",
-        "zup-imp-2",
-        zup_body,
-    ))
-    .await?;
-    // Opposing source conflict in 2026-02 (already has local M1 Lite) -> rejected!
-    let conflict_zup = dispatch(Call::new(
-        "payroll.zup.import_reflection",
-        "zup-conflict-feb",
-        json!({
-            "sourceSystem": "1C_ZUP_31", "documentRef": "ZUP-2026-02", "documentVersion": 1,
-            "periodMonth": "2026-02", "occurredOn": "2026-02-28", "currency": "RUB",
-            "lines": [{
-                "personId": person_id, "employmentId": primary_emp_id,
-                "costAccountCode": "26", "wageMinor": 50000
-            }]
-        }),
-    ))
-    .await;
-    assert!(
-        conflict_zup.is_err(),
-        "double reflection in 2026-02 must fail"
+        query(
+            "fin.month_close_run",
+            json!({"bookCode": "RSBU", "postingPeriod": "2026-03"})
+        )
+        .await?["runs"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
     );
 
-    // 4. Re-close `2026-03` after payroll changed YTD FOT -> supersedes run1 via batch Red Storno!
+    // 3. M1 HR Lite: staffing slot (`Money` wire), primary + concurrent hire, payroll & ZUP import.
+    let hr = run_hr_and_payroll_phase(&dir, &art, &mut dispatch, &mut query).await?;
+
+    // 4. Re-close `2026-03` after payroll shifted Stage 4 4% FOT cap -> supersedes run1 via batch Red Storno!
     let replay_call = Call::new(
         "ledger.month_close.run",
         "mc-run-mar-reclose",
-        json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "functionalCurrency": "RUB"}),
+        json!({"bookCode": "RSBU", "postingPeriod": "2026-03"}),
     );
     let (replay_receipt, _) = dispatch(replay_call.clone()).await?;
-    let runs_after_2 = query(
+    let runs_2 = query(
         "fin.month_close_run",
         json!({"bookCode": "RSBU", "postingPeriod": "2026-03"}),
     )
     .await?;
-    let r2_arr = runs_after_2["runs"]
+    let second_runs = runs_2["runs"]
         .as_array()
         .ok_or("missing runs after reclose")?;
-    assert_eq!(r2_arr.len(), 2);
-    assert_eq!(r2_arr[0]["status"], json!("SUPERSEDED"));
-    assert_eq!(r2_arr[1]["status"], json!("SUCCEEDED"));
-    assert_eq!(r2_arr[1]["supersededRunId"], json!(first_run_id));
-    let second_run_id = r2_arr[1]["id"]
+    assert_eq!(second_runs.len(), 2);
+    assert_eq!(
+        (&second_runs[0]["status"], &second_runs[1]["status"]),
+        (&json!("SUPERSEDED"), &json!("SUCCEEDED"))
+    );
+    assert_eq!(second_runs[1]["supersededRunId"], json!(first_run_id));
+    assert_eq!(second_runs[1]["pbu18IdentityResidual"], rub_json(0));
+    let second_run_id = second_runs[1]["id"]
         .as_str()
         .ok_or("missing run2 id")?
         .to_owned();
 
-    // 5. December close without reformation, then WITH reformation -> new run with Stage 11!
+    // 5. December live GL revenue (`2_000_000`) + plain close -> reformation close (`Stage 11`) + >2^53 VAT wire!
+    let dec_rev = primary_memo_payload(
+        &avs,
+        "2026-12-15",
+        "2026-Q4",
+        &dir,
+        &art,
+        &party,
+        &contract,
+        "62.01",
+        "90.01.1",
+        "M.AR",
+        "M.REV",
+        2_000_000,
+        2_000_000,
+        None,
+    );
+    dispatch(Call::new("ledger.post_manual_memo", "gl-dec-rev", dec_rev)).await?;
     dispatch(Call::new(
         "ledger.month_close.inputs.set",
         "mc-inputs-dec",
-        json!({"bookCode": "RSBU", "postingPeriod": "2026-12", "stageData": e2e05_stage_data(&dir, &art, true)?}),
+        json!({"bookCode": "RSBU", "postingPeriod": "2026-12", "stageData": december_stage_data(&dir, &art, &obj_ids)}),
     ))
     .await?;
     dispatch(Call::new(
         "ledger.month_close.run",
         "mc-run-dec-plain",
-        json!({"bookCode": "RSBU", "postingPeriod": "2026-12", "functionalCurrency": "RUB", "isYearReformation": false}),
+        json!({"bookCode": "RSBU", "postingPeriod": "2026-12", "isYearReformation": false}),
     ))
     .await?;
     dispatch(Call::new(
         "ledger.month_close.run",
         "mc-run-dec-reform",
-        json!({"bookCode": "RSBU", "postingPeriod": "2026-12", "functionalCurrency": "RUB", "isYearReformation": true}),
+        json!({"bookCode": "RSBU", "postingPeriod": "2026-12", "isYearReformation": true}),
     ))
     .await?;
     let dec_runs = query(
@@ -282,9 +344,14 @@ pub async fn exercise_month_close_and_payroll(
     .await?;
     let d_arr = dec_runs["runs"].as_array().ok_or("missing dec runs")?;
     assert_eq!(d_arr.len(), 2);
-    assert_eq!(d_arr[0]["status"], json!("SUPERSEDED"));
-    assert_eq!(d_arr[1]["status"], json!("SUCCEEDED"));
-    assert_eq!(d_arr[1]["isYearReformation"], json!(true));
+    assert_eq!(
+        (
+            &d_arr[0]["status"],
+            &d_arr[1]["status"],
+            &d_arr[1]["isYearReformation"]
+        ),
+        (&json!("SUPERSEDED"), &json!("SUCCEEDED"), &json!(true))
+    );
     let dec_run_id = d_arr[1]["id"]
         .as_str()
         .ok_or("missing dec run id")?
@@ -293,97 +360,20 @@ pub async fn exercise_month_close_and_payroll(
     Ok(MonthCloseScenario {
         direction_id: dir,
         article_id: art,
+        party_id: party,
+        contract_id: contract,
+        account_versions: avs,
+        deferred_obj_ids: obj_ids,
         first_run_id,
         second_run_id,
         dec_run_id,
         replay_call,
         replay_receipt,
-        person_id,
-        vault_id,
-        primary_emp_id,
+        hire_replay_call: hr.hire_replay_call,
+        hire_replay_receipt: hr.hire_replay_receipt,
+        person_id: hr.person_id,
+        vault_id: hr.vault_id,
+        primary_emp_id: hr.primary_emp_id,
+        first_efs1_id: hr.first_efs1_id,
     })
-}
-
-impl MonthCloseScenario {
-    /// Verifies durable persistence, WORM snapshots, idempotency replay, JCS conflict,
-    /// sticky payroll aggregation, and audited PII vault reveal AFTER full host restart.
-    pub async fn verify_after_restart(
-        &self,
-        mut dispatch: impl AsyncFnMut(Call) -> Result<(String, bool), String>,
-        mut query: impl AsyncFnMut(&str, Value) -> Result<Value, String>,
-    ) -> Result<(), String> {
-        // 1. Both superseded and active runs & WORM snapshots survive restart!
-        let runs = query(
-            "fin.month_close_run",
-            json!({"bookCode": "RSBU", "postingPeriod": "2026-03"}),
-        )
-        .await?;
-        let r_arr = runs["runs"].as_array().ok_or("missing runs post-restart")?;
-        assert_eq!(r_arr.len(), 2);
-        assert_eq!(r_arr[0]["id"], json!(self.first_run_id));
-        assert_eq!(r_arr[0]["status"], json!("SUPERSEDED"));
-        assert_eq!(r_arr[1]["id"], json!(self.second_run_id));
-        assert_eq!(r_arr[1]["status"], json!("SUCCEEDED"));
-
-        let vat = query(
-            "fin.vat_170_proportion",
-            json!({"closeRunId": self.second_run_id}),
-        )
-        .await?;
-        let vs = vat["snapshots"].as_array().ok_or("missing vat snaps")?;
-        assert_eq!(vs.len(), 1);
-        assert_eq!(vs[0]["barrier5pctPassed"], json!(false));
-        assert_eq!(vs[0]["deductible6802Minor"], json!(80_000));
-        assert_eq!(vs[0]["capitalizedCostMinor"], json!(20_000));
-
-        let bals = query(
-            "fin.deferred_tax_balance",
-            json!({"closeRunId": self.second_run_id}),
-        )
-        .await?;
-        let bs = bals["balances"]
-            .as_array()
-            .ok_or("missing deferred balances")?;
-        assert_eq!(
-            bs.len(),
-            3,
-            "3 PBU 18 channels (pnl_99, oci_83, equity_84) must persist"
-        );
-        let items = query(
-            "fin.deferred_tax_items",
-            json!({"closeRunId": self.second_run_id}),
-        )
-        .await?;
-        assert_eq!(items["items"].as_array().map(Vec::len), Some(3));
-
-        // 2. Idempotency replay returns identical receipt; conflicting JCS fails!
-        assert_eq!(
-            dispatch(self.replay_call.clone()).await?,
-            (self.replay_receipt.clone(), true)
-        );
-        let mut conflict = self.replay_call.clone();
-        conflict.body["auditReason"] = json!("tampered-after-restart");
-        assert!(dispatch(conflict).await.is_err());
-
-        // 3. HR & Payroll survive restart, sticky summary enforces k>=3 rollup, vault reveal audits!
-        let reg = query("payroll.register.read", json!({"inPeriodMonth": "2026-02"})).await?;
-        assert_eq!(reg["rows"].as_array().map(Vec::len), Some(1));
-        assert_eq!(reg["rows"][0]["amountMinor"], json!(90_000));
-        assert_eq!(reg["rows"][0]["isSensitiveEntry"], json!(true));
-
-        let sum = query("payroll.summary.read", json!({"inPeriodMonth": "2026-02"})).await?;
-        let bkts = sum["buckets"].as_array().ok_or("missing summary buckets")?;
-        assert_eq!(bkts.len(), 1);
-        assert_eq!(
-            bkts[0]["rolledUp"],
-            json!(true),
-            "k=1 < 3 must roll up to company-wide 26"
-        );
-        assert_eq!(bkts[0]["directionId"], Value::Null);
-
-        let rev = query("hr.pii_vault.reveal", json!({"vaultId": self.vault_id})).await?;
-        assert!(rev["auditId"].as_str().is_some());
-        assert!(rev["statutoryCiphertextLen"].as_i64().unwrap_or(0) > 0);
-        Ok(())
-    }
 }

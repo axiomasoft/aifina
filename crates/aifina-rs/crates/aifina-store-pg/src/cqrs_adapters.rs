@@ -480,18 +480,30 @@ impl CommandBus for PgCommandBus {
             let now_ts = jiff::Timestamp::now();
             let now_ms = now_ts.as_millisecond();
             let now_secs = now_ts.as_second();
+            let org_id = ctx.org_id.as_str().to_owned();
+            let (safe_event_jcs, dispatch_payload) =
+                crate::adapters::month_close::prepare_command_before_tx(
+                    &self.router,
+                    self.payroll_handler.as_deref(),
+                    ctx,
+                    &cmd.command_key,
+                    &cmd.idempotency_key,
+                    &cmd.payload,
+                    &payload_jcs,
+                    now_ms,
+                )
+                .await?;
             let event_id = CommandReceiptId::generate();
             let event = OutboxEvent {
                 event_id: event_id.clone().into(),
                 org_id: ctx.org_id.clone(),
                 topic: cmd.command_key.clone(),
-                payload_jcs: payload_jcs.clone(),
+                payload_jcs: safe_event_jcs.clone(),
                 occurred_at_utc_ms: now_ms,
             };
-            let org_id = ctx.org_id.as_str().to_owned();
             let command_key = cmd.command_key.clone();
             let idemp_key = cmd.idempotency_key.clone();
-            let result_jcs_to_store = payload_jcs.clone();
+            let result_jcs_to_store = safe_event_jcs;
             let is_metadata =
                 crate::adapters::metadata::command_ability(&command_key, current_pg_sandbox_mode())
                     .is_some();
@@ -517,7 +529,7 @@ impl CommandBus for PgCommandBus {
                 let cp_for_bridge = self.router.cp_pool().cloned();
                 let ctx_for_bridge = ctx.clone();
                 let cmd_key_for_bridge = command_key.clone();
-                let payload_for_bridge = cmd.payload.clone();
+                let payload_for_bridge = dispatch_payload.clone();
                 let envelope = cached_response_jcs.clone();
                 let tx2_res = self
                     .router
@@ -549,13 +561,15 @@ impl CommandBus for PgCommandBus {
                                     &pl_inner,
                                 )
                                 .await?;
-                                if let Some(lic_store) = lic {
-                                    lic_store
-                                        .enforce_command_in_tx(
+                                let admitted_lic_epoch = match lic {
+                                    Some(s) => {
+                                        s.enforce_command_in_tx(
                                             tx, &ctx_inner, &ck_inner, &pl_inner, now_secs,
                                         )
-                                        .await?;
-                                }
+                                        .await?
+                                    }
+                                    None => None,
+                                };
                                 let journal = crate::adapters::journal::dispatch(
                                     tx.conn(),
                                     &ctx_inner,
@@ -606,6 +620,7 @@ impl CommandBus for PgCommandBus {
                                         &pl_inner,
                                         &idempotency,
                                         now_ms,
+                                        admitted_lic_epoch,
                                     )
                                     .await
                                     .map_err(PgStoreError::Metadata)?
@@ -700,7 +715,7 @@ impl CommandBus for PgCommandBus {
             let pay_for_direct = self.payroll_handler.clone();
             let cp_for_direct = self.router.cp_pool().cloned();
             let ctx_for_direct = ctx.clone();
-            let payload_for_direct = cmd.payload.clone();
+            let payload_for_direct = dispatch_payload;
             let direct_res = self
                 .router
                 .execute_fenced_write_with_admission(
@@ -761,13 +776,15 @@ impl CommandBus for PgCommandBus {
                                         &pl_inner,
                                     )
                                     .await?;
-                                    if let Some(lic_store) = lic {
-                                        lic_store
-                                            .enforce_command_in_tx(
+                                    let admitted_lic_epoch = match lic {
+                                        Some(s) => {
+                                            s.enforce_command_in_tx(
                                                 tx, &ctx_inner, &ck, &pl_inner, now_secs,
                                             )
-                                            .await?;
-                                    }
+                                            .await?
+                                        }
+                                        None => None,
+                                    };
                                     let stored_result_jcs = if let Some(result) =
                                         crate::adapters::journal::dispatch(
                                             tx.conn(),
@@ -815,6 +832,7 @@ impl CommandBus for PgCommandBus {
                                             &pl_inner,
                                             &ik,
                                             now_ms,
+                                            admitted_lic_epoch,
                                         )
                                         .await
                                         .map_err(PgStoreError::Metadata)?
@@ -981,18 +999,18 @@ impl SemanticQuery for PgSemanticQuery {
                 })?;
             let metadata_query =
                 aifina_ledger::adapters::queries::query(&query.view_key, &filters_json)?;
+            if crate::adapters::payroll::reads::query_ability(&query.view_key).is_some() {
+                return crate::adapters::payroll::reads::execute_routed_query(
+                    &self.router,
+                    ctx,
+                    &query.view_key,
+                    &query.filters,
+                    explicit_lsn.as_deref(),
+                    self.wait_timeout_ms,
+                )
+                .await;
+            }
             if let Some((db_path, dek)) = self.router.sqlite_pod_for(&route.pod_id) {
-                if crate::adapters::payroll::reads::query_ability(&query.view_key).is_some() {
-                    return crate::adapters::payroll::reads::execute_routed_query(
-                        &self.router,
-                        ctx,
-                        &query.view_key,
-                        &query.filters,
-                        explicit_lsn.as_deref(),
-                        self.wait_timeout_ms,
-                    )
-                    .await;
-                }
                 if let Some(selector) = metadata_query {
                     let ctx = ctx.clone();
                     let sandbox = current_pg_sandbox_mode();
@@ -1040,17 +1058,6 @@ impl SemanticQuery for PgSemanticQuery {
                 });
             }
 
-            if crate::adapters::payroll::reads::query_ability(&query.view_key).is_some() {
-                return crate::adapters::payroll::reads::execute_routed_query(
-                    &self.router,
-                    ctx,
-                    &query.view_key,
-                    &query.filters,
-                    explicit_lsn.as_deref(),
-                    self.wait_timeout_ms,
-                )
-                .await;
-            }
             if let Some(selector) = metadata_query {
                 let ctx_copy = ctx.clone();
                 let (page, _) = self

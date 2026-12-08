@@ -8,8 +8,9 @@ use aifina_core::{
 };
 use aifina_ports::BoxFuture;
 use aifina_ports::ports::payroll::{
-    DynAsyncPayrollRepo, HrEmploymentRecord, HrPersonRecord, PayrollCommandHandler,
-    PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery, PayrollRepoReceipt,
+    DynAsyncPayrollRepo, HrEfs1OutboxRecord, HrEmploymentRecord, HrPersonRecord,
+    PayrollCommandHandler, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
+    PayrollRepoReceipt, VerifiedNpdReceiptRecord,
 };
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
@@ -49,7 +50,9 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         | "hr.order.terminate"
         | "hr.efs1.submit_signed" => Some("hr.order.manage"),
         "payroll.run.calculate" => Some("payroll.run.calculate"),
-        "payroll.run.post" | "payroll.zup.import_reflection" => Some("payroll.run.post"),
+        "payroll.run.post" | "payroll.npd.confirm_receipt" | "payroll.zup.import_reflection" => {
+            Some("payroll.run.post")
+        }
         _ => None,
     }
 }
@@ -240,6 +243,99 @@ impl DynAsyncPayrollRepo for PgPayrollRepo<'_> {
                         .await
                         .map_err(db_err)?;
                     Ok(PayrollRepoAnswer::Bool(exists))
+                }
+                PayrollRepoQuery::LoadPerson(pid) => {
+                    let row = sqlx::query(
+                        "SELECT id,hr_pii_vault_id,snils_blind_idx,inn_blind_idx,tax_residency_kind,\
+                                is_eio_director,children_deduction_spec_jcs \
+                         FROM public.hr_person WHERE org_id=$1 AND id=$2",
+                    )
+                    .bind(org)
+                    .bind(pid.as_str())
+                    .fetch_optional(&mut *self.conn)
+                    .await
+                    .map_err(db_err)?;
+                    let person = row
+                        .map(|r| {
+                            Ok(HrPersonRecord {
+                                id: PrefixedUlid::parse(
+                                    &r.try_get::<String, _>("id").map_err(db_err)?,
+                                )
+                                .map_err(db_err)?,
+                                hr_pii_vault_id: PrefixedUlid::parse(
+                                    &r.try_get::<String, _>("hr_pii_vault_id").map_err(db_err)?,
+                                )
+                                .map_err(db_err)?,
+                                snils_blind_idx: r.try_get("snils_blind_idx").map_err(db_err)?,
+                                inn_blind_idx: r.try_get("inn_blind_idx").map_err(db_err)?,
+                                tax_residency_kind: r
+                                    .try_get("tax_residency_kind")
+                                    .map_err(db_err)?,
+                                is_eio_director: r.try_get("is_eio_director").map_err(db_err)?,
+                                children_deduction_spec_jcs: r
+                                    .try_get("children_deduction_spec_jcs")
+                                    .map_err(db_err)?,
+                            })
+                        })
+                        .transpose()?;
+                    Ok(PayrollRepoAnswer::Person(person))
+                }
+                PayrollRepoQuery::LoadEfs1Event(fid) => {
+                    let row = sqlx::query(
+                        "SELECT id,employment_id,signed_event_id,event_code,gph_trauma_insured,\
+                                event_date,statutory_deadline_ts,status,xml_vaulter_ref \
+                         FROM public.hr_efs1_outbox WHERE org_id=$1 AND id=$2",
+                    )
+                    .bind(org)
+                    .bind(fid.as_str())
+                    .fetch_optional(&mut *self.conn)
+                    .await
+                    .map_err(db_err)?;
+                    let ev = row
+                        .map(|r| {
+                            Ok(HrEfs1OutboxRecord {
+                                id: PrefixedUlid::parse(
+                                    &r.try_get::<String, _>("id").map_err(db_err)?,
+                                )
+                                .map_err(db_err)?,
+                                employment_id: PrefixedUlid::parse(
+                                    &r.try_get::<String, _>("employment_id").map_err(db_err)?,
+                                )
+                                .map_err(db_err)?,
+                                signed_event_id: r.try_get("signed_event_id").map_err(db_err)?,
+                                event_code: r.try_get("event_code").map_err(db_err)?,
+                                gph_trauma_insured: r
+                                    .try_get("gph_trauma_insured")
+                                    .map_err(db_err)?,
+                                event_date: BusinessDate::parse(
+                                    &r.try_get::<String, _>("event_date").map_err(db_err)?,
+                                )
+                                .map_err(db_err)?,
+                                statutory_deadline_ts: r
+                                    .try_get("statutory_deadline_ts")
+                                    .map_err(db_err)?,
+                                status: r.try_get("status").map_err(db_err)?,
+                                xml_vaulter_ref: r.try_get("xml_vaulter_ref").map_err(db_err)?,
+                            })
+                        })
+                        .transpose()?;
+                    Ok(PayrollRepoAnswer::Efs1Event(ev))
+                }
+                PayrollRepoQuery::LoadVerifiedNpdReceipt(cid) => {
+                    let key = format!("payroll.npd_confirmation.{}", cid.as_str());
+                    let raw: Option<String> = sqlx::query_scalar(
+                        "SELECT value FROM public.org_setting WHERE org_id=$1 AND key=$2",
+                    )
+                    .bind(org)
+                    .bind(&key)
+                    .fetch_optional(&mut *self.conn)
+                    .await
+                    .map_err(db_err)?;
+                    let rec: Option<VerifiedNpdReceiptRecord> = raw
+                        .as_deref()
+                        .map(|s| serde_json::from_str(s).map_err(db_err))
+                        .transpose()?;
+                    Ok(PayrollRepoAnswer::VerifiedNpdReceipt(rec))
                 }
                 PayrollRepoQuery::FindImportDigest(key) => {
                     let dig: Option<String> = sqlx::query_scalar(

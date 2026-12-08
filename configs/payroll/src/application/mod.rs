@@ -1,5 +1,7 @@
 //! Application use cases for `M1 HR Lite` (`configs/payroll`).
 
+/// Pre-transaction controlled egress verification and step-up HumanActorProof binding.
+pub mod egress_verify;
 /// HR staffing slots, hire/concurrent dedup, termination, and EFS-1 submission.
 pub mod hr;
 /// M1 payroll runs, salary proration, and NPD payouts.

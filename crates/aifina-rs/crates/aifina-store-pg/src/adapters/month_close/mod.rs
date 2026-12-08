@@ -1,6 +1,8 @@
 //! PostgreSQL 19 transaction-bound month-close repository, migration, and query dispatch.
 
+mod ledger_facts;
 mod period_bridge;
+mod policy_loader;
 mod reads;
 mod repo;
 mod snapshots;
@@ -9,8 +11,11 @@ pub(crate) use reads::query;
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
 use aifina_ledger::adapters::month_close;
+use aifina_ports::ports::payroll::PayrollCommandHandler;
 use aifina_schema_gen::{DualDbDdlCompiler, month_close_tables, payroll_tables};
-use serde_json::Value;
+use hmac::{Hmac, Mac};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, PgPool};
 
 use crate::PgStoreError;
@@ -19,12 +24,21 @@ use crate::adapters::settlement::PgSettlementRepository;
 pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     let detail = error.to_string();
     let (code, status) = if detail.contains("ERR_MONTH_CLOSE_FINALIZE_GUARD")
+        || detail.contains("ERR_MONTH_CLOSE_PRECHECK_INCOMPLETE")
+        || detail.contains("ERR_MONTH_CLOSE_STAGES_INCOMPLETE")
+        || detail.contains("ERR_MONTH_CLOSE_VAT170_MISSING")
+        || detail.contains("ERR_MONTH_CLOSE_REFORMATION_MISSING")
+        || detail.contains("ERR_MONTH_CLOSE_PERIOD_NOT_SOFT_CLOSED")
+        || detail.contains("ERR_MONTH_CLOSE_PNL_UNCLOSED")
+        || detail.contains("ERR_MONTH_CLOSE_REFORMATION_UNCLOSED")
         || detail.contains("ERR_PBU18_RECONCILIATION_MISMATCH")
         || detail.contains("ERR_PBU18_AGGREGATE_MISMATCH")
     {
         ("aifina.ledger.pbu18_reconciliation_mismatch", 422)
     } else if detail.contains("ERR_MONTH_CLOSE_INVALID_TRANSITION")
         || detail.contains("ERR_MONTH_CLOSE_MUST_START_RUNNING")
+        || detail.contains("ERR_MONTH_CLOSE_STAGE_GUARD")
+        || detail.contains("ERR_MONTH_CLOSE_INVALID_STAGE")
         || detail.contains("ERR_MONTH_CLOSE_IMMUTABLE")
         || detail.contains("ERR_MONTH_CLOSE_RUN_IMMUTABLE")
         || detail.contains("ERR_CLOSE_RUN_NOT_RUNNING")
@@ -43,6 +57,118 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code(code, detail).with_status(status)
 }
 
+/// Redacts HR PII from outbox/changelog payloads with a host-keyed HMAC and runs pre-TX egress
+/// verification ONLY when `(org_id, idempotency_key)` is not already completed in `cmd_receipt`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pre-TX preparation takes router, handler, tenant ctx, command key, idempotency key, payload, raw JCS, and timestamp"
+)]
+pub(crate) async fn prepare_command_before_tx(
+    router: &crate::PlacementRouter,
+    handler: Option<&dyn PayrollCommandHandler>,
+    ctx: &TenantCtx,
+    key: &str,
+    idemp_key: &str,
+    payload: &Value,
+    raw_jcs: &str,
+    now_ms: i64,
+) -> Result<(String, Value), ProblemDetails> {
+    let org_id = ctx.org_id.as_str();
+    let has_pii = key == "hr.order.hire"
+        || payload.as_object().is_some_and(|m| {
+            m.contains_key("snilsRaw")
+                || m.contains_key("innRaw")
+                || m.contains_key("fullNamePii")
+                || m.contains_key("operationalContactPii")
+        });
+    let safe_jcs = if has_pii {
+        let secret = handler
+            .and_then(PayrollCommandHandler::redaction_key_material)
+            .ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.payroll.handler_not_configured",
+                    "host-derived redaction key missing for sensitive HR command",
+                )
+                .with_status(503)
+            })?;
+        let mut kh = Sha256::new();
+        kh.update(b"aifina.pg.outbox_pii_key.v1|");
+        kh.update(secret);
+        kh.update(b"|");
+        kh.update(org_id.as_bytes());
+        let hkey: [u8; 32] = kh.finalize().into();
+        let mut mac = <Hmac<Sha256>>::new_from_slice(&hkey).map_err(db_err)?;
+        mac.update(org_id.as_bytes());
+        mac.update(b"|");
+        mac.update(key.as_bytes());
+        mac.update(b"|");
+        mac.update(raw_jcs.as_bytes());
+        let mut red = serde_json::Map::new();
+        red.insert("sensitivePayloadRedacted".into(), Value::Bool(true));
+        red.insert(
+            "requestDigestHmac".into(),
+            Value::String(hex::encode(mac.finalize().into_bytes())),
+        );
+        if let Some(obj) = payload.as_object() {
+            for k in [
+                "directionId",
+                "staffingSlotId",
+                "signedEventId",
+                "employmentKind",
+                "hiredOn",
+            ] {
+                if let Some(v) = obj.get(k) {
+                    red.insert(k.into(), v.clone());
+                }
+            }
+        }
+        canonicalize_jcs_string(&json!(red)).map_err(db_err)?
+    } else {
+        raw_jcs.to_owned()
+    };
+
+    if !matches!(key, "payroll.npd.confirm_receipt" | "hr.efs1.submit_signed") {
+        return Ok((safe_jcs, payload.clone()));
+    }
+    // Skip outbound egress on idempotent replay if this key is already COMPLETED in cmd_receipt.
+    let ik = idemp_key.to_owned();
+    let org_c = org_id.to_owned();
+    let already_done = router
+        .execute_consistent_read(ctx, "*", false, None, 0, move |tx| {
+            let (o, i) = (org_c.clone(), ik.clone());
+            Box::pin(async move {
+                let done: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM public.cmd_receipt \
+                     WHERE org_id=$1 AND idempotency_key=$2 AND status='COMPLETED')",
+                )
+                .bind(&o)
+                .bind(&i)
+                .fetch_one(tx.conn())
+                .await
+                .unwrap_or(false);
+                Ok(done)
+            })
+        })
+        .await
+        .map(|(b, _)| b)
+        .unwrap_or(false);
+    if already_done {
+        return Ok((safe_jcs, payload.clone()));
+    }
+    let Some(h) = handler else {
+        return Err(ProblemDetails::from_code(
+            "aifina.payroll.handler_not_configured",
+            "payroll handler not registered on PgCommandBus",
+        )
+        .with_status(503));
+    };
+    let prepared = match h.pre_tx_prepare(ctx, key, raw_jcs, now_ms).await? {
+        Some(p) => serde_json::from_str(&p).map_err(db_err)?,
+        None => payload.clone(),
+    };
+    Ok((safe_jcs, prepared))
+}
+
 /// Dispatches a registered month-close write command inside the caller's admitted PG TX2.
 pub async fn dispatch(
     conn: &mut sqlx::PgConnection,
@@ -51,17 +177,23 @@ pub async fn dispatch(
     payload: &Value,
     idempotency: &str,
     now_ms: i64,
+    license_admission_epoch: Option<i64>,
 ) -> Result<Option<String>, ProblemDetails> {
     if month_close::ability(key).is_none() {
         return Ok(None);
     }
     let request_hash = jcs_sha256_hex(payload).map_err(db_err)?;
     let raw_jcs = canonicalize_jcs_string(payload).map_err(db_err)?;
-    let mut repo = PgSettlementRepository::new(conn, ctx, now_ms, request_hash, idempotency);
+    let mut repo = PgSettlementRepository::new(conn, ctx, now_ms, request_hash, idempotency)
+        .with_license_admission_epoch(license_admission_epoch);
     month_close::dispatch(&mut repo, key, &raw_jcs, now_ms).await
 }
 
 /// Dispatches month-close or host-injected payroll commands inside an admitted PG TX2.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "TX2 dispatcher carries connection, tenant context, command envelope, and admitted license epoch"
+)]
 pub async fn dispatch_or_payroll(
     handler: Option<&dyn aifina_ports::ports::payroll::PayrollCommandHandler>,
     conn: &mut sqlx::PgConnection,
@@ -70,8 +202,19 @@ pub async fn dispatch_or_payroll(
     payload: &Value,
     idempotency: &str,
     now_ms: i64,
+    license_admission_epoch: Option<i64>,
 ) -> Result<Option<String>, ProblemDetails> {
-    if let Some(res) = dispatch(conn, ctx, key, payload, idempotency, now_ms).await? {
+    if let Some(res) = dispatch(
+        conn,
+        ctx,
+        key,
+        payload,
+        idempotency,
+        now_ms,
+        license_admission_epoch,
+    )
+    .await?
+    {
         return Ok(Some(res));
     }
     crate::adapters::payroll::dispatch(handler, conn, ctx, key, payload, idempotency, now_ms).await

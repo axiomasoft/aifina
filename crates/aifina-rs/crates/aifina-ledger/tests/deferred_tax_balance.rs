@@ -25,6 +25,7 @@ const POLICY_JSON: &str = r#"{
   "forcePeriodCostFrom":"2026-01-01","directCostingEnabled":false,"transitMaxBusinessDays":3,
   "vatBarrierThreshold":{"num":5,"den":100},"lossCarryforwardCap":{"num":50,"den":100},
   "profitTaxFbRate":{"num":8,"den":100},"profitTaxRbRate":{"num":17,"den":100},
+  "normativeFotCapRate":{"num":4,"den":100},"normativeRevCapRate":{"num":1,"den":100},
   "rounding":"HALF_UP","specialTaxRegime":false,
   "packSha256":"1111111111111111111111111111111111111111111111111111111111111111",
   "ruleSnapshotHash":"2222222222222222222222222222222222222222222222222222222222222222",
@@ -41,7 +42,7 @@ const POLICY_JSON: &str = r#"{
     "profit_tax_payable":"68.04.1","special_tax_payable":"68.12","vat_payable":"68.02",
     "vat_input_pool":"19.04","deferred_tax_asset":"09","deferred_tax_liability":"77",
     "deferred_tax_oci":"83.09","retained_earnings":"84.01","uncovered_loss":"84.02",
-    "cash_in_transit":"57.01"
+    "cash_in_transit":"57.01","tax_norm_clearing":"76.02"
   }}
 }"#;
 
@@ -112,6 +113,8 @@ fn tgt(k: &str, rv: i64, lb: i64, mt: i64) -> CostAllocationTarget {
         direct_labor_weight: lb,
         direct_material_weight: mt,
         wip_retain_bps: 0,
+        direct_20_bu_minor: 0,
+        direct_20_nu_minor: 0,
     }
 }
 
@@ -393,6 +396,7 @@ fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), St
             allocated_ohr_exempt_minor: 0,
             total_aggregate_cost_minor: 1_000_000,
             zero_revenue_policy_basis: None,
+            zero_cost_policy_basis: None,
         };
         let vp = plan_stage_6v_vat_proportion("2026-Q1", &vin, &p, cur).map_err(|e| e.detail)?;
         assert_eq!(

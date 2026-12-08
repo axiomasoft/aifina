@@ -139,6 +139,31 @@ impl CoaRepository for PgCoaRepository<'_> {
         Ok(())
     }
 
+    async fn save_profile_close_roles(
+        &mut self,
+        ctx: &TenantCtx,
+        book_scope: BookScope,
+        roles_jcs: &str,
+        now_ms: i64,
+    ) -> Result<(), ProblemDetails> {
+        let id = PrefixedUlid::generate("set").map_err(invalid)?;
+        let key = format!("coa.profile.close_roles.{}", book_scope.as_str());
+        sqlx::query(
+            "INSERT INTO public.org_setting (id,org_id,created_at,key,value,value_type,declaration_version,updated_at) \
+             VALUES ($1,$2,$3,$4,$5,'json',1,$3) \
+             ON CONFLICT (org_id,key) DO UPDATE SET value=EXCLUDED.value,declaration_version=public.org_setting.declaration_version+1,updated_at=EXCLUDED.updated_at",
+        )
+        .bind(id.as_str())
+        .bind(ctx.org_id.as_str())
+        .bind(now_ms)
+        .bind(&key)
+        .bind(roles_jcs)
+        .execute(&mut *self.conn)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
     async fn find_or_create_account(
         &mut self,
         ctx: &TenantCtx,

@@ -76,6 +76,9 @@ pub struct CoaProfile {
     pub default_book_scope: BookScope,
     /// Declarative account definitions.
     pub accounts: Vec<CoaProfileAccount>,
+    /// Optional canonical month-close role-to-account bindings embedded in the profile.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub close_roles: BTreeMap<String, String>,
 }
 
 /// Validated profile ready for transactional installation in topological parent-first order.
@@ -249,6 +252,34 @@ impl CoaProfile {
                         acc.code,
                         acc.book_scope.as_str()
                     ),
+                )
+                .with_status(422));
+            }
+        }
+
+        for (role, code) in &self.close_roles {
+            if role.trim().is_empty() || code.trim().is_empty() {
+                return Err(ProblemDetails::from_code(
+                    "aifina.ledger.invalid_coa_profile",
+                    "closeRoles keys and account codes must be non-empty",
+                )
+                .with_status(422));
+            }
+            let found = by_key
+                .get(&(self.default_book_scope, code.clone()))
+                .or_else(|| by_key.get(&(BookScope::Shared, code.clone())))
+                .copied();
+            let Some(aidx) = found else {
+                return Err(ProblemDetails::from_code(
+                    "aifina.ledger.missing_close_role",
+                    format!("closeRole `{role}` references missing account `{code}`"),
+                )
+                .with_status(422));
+            };
+            if !self.accounts[aidx].is_postable {
+                return Err(ProblemDetails::from_code(
+                    "aifina.ledger.missing_close_role",
+                    format!("closeRole `{role}` references non-postable account `{code}`"),
                 )
                 .with_status(422));
             }

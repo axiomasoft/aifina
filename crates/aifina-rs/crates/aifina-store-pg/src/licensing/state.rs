@@ -178,6 +178,7 @@ impl PgEntitlementStore {
     }
 
     /// Enforces licensing, clock guard, slots & statutory periods INSIDE an open PG write `TenantTx`.
+    /// Returns the admitted license envelope sequence (`license_admission_epoch`) when bound.
     pub async fn enforce_command_in_tx(
         &self,
         tx: &mut TenantTx<'_>,
@@ -185,14 +186,14 @@ impl PgEntitlementStore {
         command_key: &str,
         payload: &serde_json::Value,
         now_secs: i64,
-    ) -> Result<(), PgStoreError> {
+    ) -> Result<Option<i64>, PgStoreError> {
         if matches!(
             command_key,
             "partner.client.handover"
                 | "partner.staff.revoke_instant"
                 | "partner.whitelabel.theme.update"
         ) {
-            return Ok(());
+            return Ok(None);
         }
         let op = classify_command_operation(command_key);
         if matches!(
@@ -200,7 +201,7 @@ impl PgEntitlementStore {
             OperationLicenseClass::LicenseActivation
                 | OperationLicenseClass::ControlPlaneNonCommercial
         ) {
-            return Ok(());
+            return Ok(None);
         }
         let target = AuthoritativePeriodTarget::from_command_payload(payload);
         match self
@@ -222,9 +223,9 @@ impl PgEntitlementStore {
                     .await
                     .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()))?;
                 }
-                Ok(())
+                Ok(Some(scope.envelope_seq))
             }
-            Ok(None) => Ok(()),
+            Ok(None) => Ok(None),
             Err(TamperOrProblem::Tamper {
                 account_id,
                 scope_key,

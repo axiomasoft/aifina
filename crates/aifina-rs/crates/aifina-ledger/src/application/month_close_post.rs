@@ -9,14 +9,91 @@ use crate::application::posting_pipeline::PostingPipeline;
 use crate::application::red_storno_service::{RedStornoService, ReverseCommand};
 use crate::application::settlement_gl::{make_pair, resolve_code};
 use crate::domain::coa::{AccountVersion, BookScope, LegInput, LegSide};
-use crate::domain::dimensions::HotDimensionSlots;
+use crate::domain::dimensions::{DimCode, ExtraDimTypeCode, HotDimensionSlots};
 use crate::domain::journal::sealed::JournalEntryKind;
 use crate::domain::journal::storno::StornoMode;
 use crate::domain::journal::{JournalEntry, JournalLine, PostingGroup, ReconBridgeCode};
+use crate::domain::month_close::deferred_tax::DeferredTaxPlan;
+use crate::domain::month_close::inputs::{
+    CostAllocationSchedule, CostClosingInput, CostPoolLedgerBalances, PrecheckFacts,
+};
 use crate::domain::month_close::{
     CloseStage, PlannedCloseEntry, month_close_err, quarter_for_period,
 };
+use crate::domain::periods::statutory_policy::PinnedMonthClosePolicy;
 use crate::ports::month_close::MonthCloseRepository;
+
+pub(crate) fn merge_precheck(
+    live: &PrecheckFacts,
+    sub: &PrecheckFacts,
+    missing_sched: &[String],
+) -> PrecheckFacts {
+    let mut out = sub.clone();
+    for (k, v) in &live.negative_disallowed_balances {
+        out.negative_disallowed_balances.insert(k.clone(), *v);
+    }
+    out.missing_subkonto_lines
+        .extend(live.missing_subkonto_lines.iter().cloned());
+    out.trial_balance_imbalance_minor += live.trial_balance_imbalance_minor;
+    for d in &live.non_working_dates {
+        if !out.non_working_dates.contains(d) {
+            out.non_working_dates.push(*d);
+        }
+    }
+    for c in &live.missing_fx_quote_currencies {
+        if !out.missing_fx_quote_currencies.contains(c) {
+            out.missing_fx_quote_currencies.push(*c);
+        }
+    }
+    for obj in missing_sched {
+        if !out.missing_object_schedules.contains(obj) {
+            out.missing_object_schedules.push(obj.clone());
+        }
+    }
+    out
+}
+
+pub(crate) fn build_cost_closing_input(
+    pools: CostPoolLedgerBalances,
+    sched: &CostAllocationSchedule,
+) -> CostClosingInput {
+    CostClosingInput {
+        service_29_bu_minor: pools.service_29.0,
+        service_29_nu_minor: pools.service_29.1,
+        auxiliary_23_bu_minor: pools.auxiliary_23.0,
+        auxiliary_23_nu_minor: pools.auxiliary_23.1,
+        overhead_25_bu_minor: pools.overhead_25.0,
+        overhead_25_nu_minor: pools.overhead_25.1,
+        direct_20_bu_minor: pools.direct_20.0,
+        direct_20_nu_minor: pools.direct_20.1,
+        admin_26_bu_minor: pools.admin_26.0,
+        admin_26_nu_minor: pools.admin_26.1,
+        admin_26_diff_buckets: pools.admin_26_diff_buckets,
+        selling_44_bu_minor: pools.selling_44.0,
+        selling_44_nu_minor: pools.selling_44.1,
+        unsold_inventory_minor: sched.unsold_inventory_minor,
+        total_merchandise_base_minor: sched.total_merchandise_base_minor,
+        targets: sched.targets.clone(),
+    }
+}
+
+pub(crate) async fn verify_role_accounts<R: MonthCloseRepository>(
+    repo: &mut R,
+    book: BookScope,
+    pol: &PinnedMonthClosePolicy,
+    as_of: BusinessDate,
+    now_ms: i64,
+) -> Result<(), ProblemDetails> {
+    pol.validate()?;
+    for code in pol.roles.all_codes() {
+        let av = resolve_code(repo, book, code, as_of, now_ms).await?;
+        if !av.is_postable {
+            let m = format!("role `{code}` not postable");
+            return Err(month_close_err("aifina.ledger.missing_close_role", m, 422));
+        }
+    }
+    Ok(())
+}
 
 pub(crate) struct ClosePostCtx {
     pub(crate) run_id: PrefixedUlid,
@@ -59,25 +136,45 @@ impl ClosePostCtx {
             .await?;
             let bm = Money::new(p.base_minor, p.currency)
                 .map_err(|e| month_close_err("aifina.ledger.overflow", e.to_string(), 422))?;
-            let nv = if self.book == BookScope::Rsbu && dr.is_tax_tracked && cr.is_tax_tracked {
+            let dr_nv = if self.book == BookScope::Rsbu && dr.is_tax_tracked {
                 p.nu_minor
             } else {
                 0
             };
-            let nm = Money::new(nv, p.currency)
+            let cr_nv = if self.book == BookScope::Rsbu && cr.is_tax_tracked {
+                p.nu_minor
+            } else {
+                0
+            };
+            if bm.minor == 0 && (dr_nv == 0 || cr_nv == 0) {
+                continue;
+            }
+            let dr_nm = Money::new(dr_nv, p.currency)
                 .map_err(|e| month_close_err("aifina.ledger.overflow", e.to_string(), 422))?;
-            let mk = |av: &AccountVersion, side| JournalLine {
+            let cr_nm = Money::new(cr_nv, p.currency)
+                .map_err(|e| month_close_err("aifina.ledger.overflow", e.to_string(), 422))?;
+            let pair_nm = Money::new(if dr_nv != 0 { dr_nv } else { cr_nv }, p.currency)
+                .map_err(|e| month_close_err("aifina.ledger.overflow", e.to_string(), 422))?;
+            let dr_extra = extra_dims_for(&dr, p.analytic_key.as_deref());
+            let cr_extra = extra_dims_for(&cr, p.analytic_key.as_deref());
+            let dr_dim_id = repo.intern_close_extra_dims(&dr_extra, self.now_ms).await?;
+            let cr_dim_id = repo.intern_close_extra_dims(&cr_extra, self.now_ms).await?;
+            let mk = |av: &AccountVersion,
+                      side,
+                      nm: Money,
+                      extra_dims: BTreeMap<ExtraDimTypeCode, PrefixedUlid>,
+                      dimension_set_id: Option<PrefixedUlid>| JournalLine {
                 leg: LegInput {
                     account_version_id: av.id.clone(),
                     side,
                     amount: bm,
                     base_amount: bm,
                     hot_slots: slots_for(av, &self.slots),
-                    extra_dims: BTreeMap::new(),
+                    extra_dims,
                 },
                 nu_amount: nm,
                 qty_micro: QtyMicro(0),
-                dimension_set_id: None,
+                dimension_set_id,
                 pbu18_origin: p.pbu18_origin.clone(),
                 tax_diff_code: p.tax_diff_code.clone(),
                 tax_calculation_id: None,
@@ -94,7 +191,7 @@ impl ClosePostCtx {
                 doc_signed_on: self.period_end,
                 edo_received_on: None,
                 occurred_on: self.period_end,
-                tax_period_nu: (nm.minor != 0).then(|| qtr.clone()),
+                tax_period_nu: (dr_nv != 0 || cr_nv != 0).then(|| qtr.clone()),
                 vat_period: None,
                 vat_sheet_kind: None,
                 functional_currency: p.currency,
@@ -102,11 +199,19 @@ impl ClosePostCtx {
                 entries: vec![JournalEntry {
                     book_code: self.book,
                     occurred_on: None,
-                    lines: vec![mk(&dr, LegSide::Debit), mk(&cr, LegSide::Credit)],
-                    pairs: vec![make_pair(1, 2, bm, nm)],
+                    lines: vec![
+                        mk(&dr, LegSide::Debit, dr_nm, dr_extra, dr_dim_id),
+                        mk(&cr, LegSide::Credit, cr_nm, cr_extra, cr_dim_id),
+                    ],
+                    pairs: vec![make_pair(1, 2, bm, pair_nm)],
                 }],
             };
-            let desc = Some(p.description.clone());
+            let desc = Some(match &p.analytic_key {
+                Some(k) if !p.description.contains(k.as_str()) => {
+                    format!("{} [target={k}]", p.description)
+                }
+                _ => p.description.clone(),
+            });
             let sealed = if is_reformation {
                 PostingPipeline::commit_year_reformation(
                     repo,
@@ -132,6 +237,24 @@ impl ClosePostCtx {
         }
         Ok(last)
     }
+}
+
+pub(crate) async fn persist_deferred_snapshots<R: MonthCloseRepository>(
+    repo: &mut R,
+    rid: &PrefixedUlid,
+    period: &str,
+    dt: &DeferredTaxPlan,
+    last_entry: Option<&JournalEntryId>,
+    now: i64,
+) -> Result<(), ProblemDetails> {
+    for it in &dt.items {
+        repo.persist_deferred_item_snap(rid, it, now).await?;
+    }
+    for bal in &dt.balances {
+        repo.persist_deferred_balance_snap(rid, period, bal, last_entry, now)
+            .await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn supersede_prior_run<R: MonthCloseRepository>(
@@ -201,4 +324,25 @@ fn slots_for(av: &AccountVersion, d: &HotDimensionSlots) -> HotDimensionSlots {
         article_id: has("ARTICLE").then(|| d.article_id.clone()).flatten(),
         open_item_id: None,
     }
+}
+
+fn extra_dims_for(
+    av: &AccountVersion,
+    analytic_key: Option<&str>,
+) -> BTreeMap<ExtraDimTypeCode, PrefixedUlid> {
+    let mut out = BTreeMap::new();
+    let Some(id) = analytic_key.and_then(|raw| PrefixedUlid::parse(raw).ok()) else {
+        return out;
+    };
+    for req in &av.subkonto_schema.required_dims {
+        if let DimCode::Extra(code) = req
+            && matches!(
+                code,
+                ExtraDimTypeCode::FaAsset | ExtraDimTypeCode::LeaseContract
+            )
+        {
+            out.insert(*code, id.clone());
+        }
+    }
+    out
 }

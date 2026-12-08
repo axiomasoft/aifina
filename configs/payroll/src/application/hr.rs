@@ -1,12 +1,16 @@
 //! HR staffing slot, hire/concurrent (`hr_person != hr_employment`), terminate, and EFS-1 submit.
 
 use aifina_core::{
-    ActorKind, BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
+    BusinessDate, Money, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
 };
 use aifina_org::pii_vault::BlindIndexFieldKind;
 use aifina_ports::HumanActorProof;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
+use crate::application::egress_verify::{
+    PreparedSubmitSignedEfs1, verify_efs1_delivery_attestation, verify_efs1_human_proof,
+};
 use crate::application::gen_hr_id;
 use crate::domain::{
     compute_efs1_deadline_ms, encrypt_dual_slot_pii, payroll_err, tenant_blind_index,
@@ -17,7 +21,7 @@ use crate::ports::{
     PayrollRepo, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
 };
 
-/// Host-injected HR PII vault cryptographic keys (zero hardcoded seeds).
+/// Host-injected HR PII vault & attestation cryptographic keys (zero hardcoded seeds).
 #[derive(Clone)]
 pub struct HrVaultKeys {
     /// Tenant blind-index HMAC master key.
@@ -26,6 +30,30 @@ pub struct HrVaultKeys {
     pub operational_dek: [u8; 32],
     /// Statutory 125-FZ archive PII AEAD key.
     pub statutory_dek: [u8; 32],
+    /// Step-up `HumanActorProof` HMAC binding key.
+    pub step_up_secret: [u8; 32],
+    /// Pre-TX egress verification attestation HMAC key.
+    pub attestation_secret: [u8; 32],
+}
+
+impl HrVaultKeys {
+    /// Derives domain-separated HR vault, step-up proof, and egress attestation keys from a 32-byte host secret.
+    #[must_use]
+    pub fn derive_from_host_secret(host_secret: &[u8; 32]) -> Self {
+        let derive = |tag: &[u8]| -> [u8; 32] {
+            let mut h = Sha256::new();
+            h.update(host_secret);
+            h.update(tag);
+            h.finalize().into()
+        };
+        Self {
+            bik_master: derive(b"aifina.payroll.bik_master.v1"),
+            operational_dek: derive(b"aifina.payroll.op_dek.v1"),
+            statutory_dek: derive(b"aifina.payroll.stat_dek.v1"),
+            step_up_secret: derive(b"aifina.payroll.step_up.v1"),
+            attestation_secret: derive(b"aifina.payroll.attestation.v1"),
+        }
+    }
 }
 
 fn def_sout() -> String {
@@ -53,8 +81,8 @@ pub struct CreateStaffingSlotCommand {
     pub sout_hazard_class: String,
     /// FTE limit bps (`10000 = 1.00`).
     pub fte_limit_bps: i64,
-    /// Monthly base salary minor units.
-    pub base_salary_minor: i64,
+    /// Monthly base salary (`Money` wire format).
+    pub base_salary: Money,
 }
 
 /// Command `hr.order.hire`.
@@ -151,7 +179,7 @@ pub async fn create_staffing_slot<R: PayrollRepo>(
     cmd: CreateStaffingSlotCommand,
     now_ms: i64,
 ) -> Result<PrefixedUlid, ProblemDetails> {
-    if cmd.okz_code_5.len() != 5 || cmd.fte_limit_bps <= 0 || cmd.base_salary_minor < 0 {
+    if cmd.okz_code_5.len() != 5 || cmd.fte_limit_bps <= 0 || cmd.base_salary.minor < 0 {
         return Err(payroll_err(
             "aifina.payroll.invalid_staffing_slot",
             "invalid slot",
@@ -166,7 +194,7 @@ pub async fn create_staffing_slot<R: PayrollRepo>(
         okz_code_5: cmd.okz_code_5,
         sout_hazard_class: cmd.sout_hazard_class,
         fte_limit_bps: cmd.fte_limit_bps,
-        base_salary_minor: cmd.base_salary_minor,
+        base_salary_minor: cmd.base_salary.minor,
         is_active: true,
     };
     repo.mutate(PayrollRepoMutation::InsertStaffingSlot(slot), now_ms)
@@ -367,32 +395,49 @@ pub async fn terminate_employment<R: PayrollRepo>(
     Ok(fid)
 }
 
-/// Executes `hr.efs1.submit_signed` gated strictly by [`HumanActorProof`].
+/// Executes `hr.efs1.submit_signed` gated strictly by bound step-up [`HumanActorProof`],
+/// confirmed `EgressPort` delivery attestation, and an existing `QUEUED` outbox event.
 pub async fn submit_signed_efs1<R: PayrollRepo>(
     repo: &mut R,
     ctx: &TenantCtx,
-    cmd: SubmitSignedEfs1Command,
+    keys: &HrVaultKeys,
+    prepared: PreparedSubmitSignedEfs1,
     now: i64,
 ) -> Result<PrefixedUlid, ProblemDetails> {
-    if ctx.actor_kind != ActorKind::Human {
-        return Err(payroll_err(
-            "aifina.authz.human_actor_proof_required",
-            "ERR_AI_FORBIDDEN",
-            403,
-        ));
-    }
-    let Some(p) = cmd.human_actor_proof else {
-        return Err(payroll_err(
-            "aifina.authz.human_actor_proof_required",
-            "ERR_HUMAN_ACTOR_PROOF_REQUIRED",
-            403,
-        ));
+    let cmd = prepared.command;
+    verify_efs1_human_proof(
+        keys,
+        ctx,
+        &cmd.efs1_id,
+        &cmd.xml_vaulter_ref,
+        cmd.human_actor_proof.as_ref(),
+        now / 1000,
+    )?;
+    verify_efs1_delivery_attestation(
+        keys,
+        &ctx.org_id,
+        &cmd.efs1_id,
+        &cmd.xml_vaulter_ref,
+        &prepared.delivery,
+    )?;
+    let ev = match repo
+        .query(PayrollRepoQuery::LoadEfs1Event(cmd.efs1_id.clone()))
+        .await?
+    {
+        PayrollRepoAnswer::Efs1Event(Some(e)) => e,
+        _ => {
+            return Err(payroll_err(
+                "aifina.payroll.efs1_not_found",
+                "EFS-1 not found",
+                404,
+            ));
+        }
     };
-    if p.actor_user_id != ctx.actor_id || !p.is_valid_at(now / 1000) {
+    if ev.status != "QUEUED" {
         return Err(payroll_err(
-            "aifina.authz.human_actor_proof_invalid",
-            "invalid proof",
-            403,
+            "aifina.payroll.efs1_not_queued",
+            format!("EFS-1 status `{}` != QUEUED", ev.status),
+            409,
         ));
     }
     repo.mutate(

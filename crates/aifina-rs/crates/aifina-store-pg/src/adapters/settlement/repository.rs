@@ -25,6 +25,7 @@ pub(crate) struct PgSettlementRepository<'a> {
     pub(crate) idempotency_key: &'a str,
     pub(super) group_seq: u32,
     pub(crate) active_close_run_id: Option<PrefixedUlid>,
+    pub(crate) license_admission_epoch: Option<i64>,
 }
 
 impl<'a> PgSettlementRepository<'a> {
@@ -43,7 +44,13 @@ impl<'a> PgSettlementRepository<'a> {
             idempotency_key,
             group_seq: 0,
             active_close_run_id: None,
+            license_admission_epoch: None,
         }
+    }
+
+    pub(crate) fn with_license_admission_epoch(mut self, epoch: Option<i64>) -> Self {
+        self.license_admission_epoch = epoch;
+        self
     }
 }
 

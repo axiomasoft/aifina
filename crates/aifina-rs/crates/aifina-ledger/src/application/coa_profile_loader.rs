@@ -252,6 +252,19 @@ impl<'a, R: CoaRepository> CoaProfileLoader<'a, R> {
             updated_at_ms: now_ms,
         };
         self.repo.upsert_profile(ctx, &record).await?;
+        if !validated.profile.close_roles.is_empty() {
+            let roles_jcs = aifina_core::canonicalize_jcs_string(&validated.profile.close_roles)
+                .map_err(|e| {
+                    ProblemDetails::from_code(
+                        "aifina.ledger.invalid_coa_profile",
+                        format!("failed to canonicalize closeRoles: {e}"),
+                    )
+                    .with_status(500)
+                })?;
+            self.repo
+                .save_profile_close_roles(ctx, record.book_scope, &roles_jcs, now_ms)
+                .await?;
+        }
 
         Ok(CoaBootstrapResult {
             profile_id: record.profile_id,

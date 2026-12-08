@@ -1,7 +1,7 @@
 //! Idempotent external 1C:ZUP 3.1 `ОтражениеЗарплатыВБухучете` importer (`payroll.zup.import_reflection`).
 
 use aifina_core::{
-    BusinessDate, CurrencyCode, JournalEntryId, PrefixedUlid, ProblemDetails, jcs_sha256_hex,
+    BusinessDate, CurrencyCode, JournalEntryId, Money, PrefixedUlid, ProblemDetails, jcs_sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,7 @@ use crate::ports::{
     PayrollRepoReceipt, SensitivePayrollPosting,
 };
 
-/// One accrual/contribution/PIT line from external 1C:ZUP 3.1.
+/// One accrual/contribution/PIT line from external 1C:ZUP 3.1 (L0 `Money` wire).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ZupReflectionLine {
@@ -23,16 +23,16 @@ pub struct ZupReflectionLine {
     /// Cost account (`20.01`, `25.01`, `26`, `44.01`).
     pub cost_account_code: String,
     /// Wage accrual (`cost -> 70.01`).
-    pub wage_minor: i64,
+    pub wage: Money,
     /// Social contributions (`cost -> 69.09`).
     #[serde(default)]
-    pub social_contrib_minor: i64,
+    pub social_contrib: Option<Money>,
     /// Trauma contributions (`cost -> 69.11`).
     #[serde(default)]
-    pub trauma_contrib_minor: i64,
+    pub trauma_contrib: Option<Money>,
     /// Withheld PIT (`70.01 -> 68.01`).
     #[serde(default)]
-    pub pit_withheld_minor: i64,
+    pub pit_withheld: Option<Money>,
     /// Optional direction ID.
     #[serde(default)]
     pub direction_id: Option<PrefixedUlid>,
@@ -80,7 +80,10 @@ pub struct ImportZupReflectionReceipt {
 }
 
 /// Parses `<Line .../>` / `<Строка .../>` reflection XML via `quick-xml`.
-pub fn parse_zup_reflection_xml(xml: &str) -> Result<Vec<ZupReflectionLine>, ProblemDetails> {
+pub fn parse_zup_reflection_xml(
+    xml: &str,
+    currency: CurrencyCode,
+) -> Result<Vec<ZupReflectionLine>, ProblemDetails> {
     use quick_xml::{Reader, events::Event};
     let (mut r, mut out) = (Reader::from_str(xml), Vec::new());
     let bad = |m: String| payroll_err("aifina.payroll.invalid_zup_xml", m, 422);
@@ -115,16 +118,21 @@ pub fn parse_zup_reflection_xml(xml: &str) -> Result<Vec<ZupReflectionLine>, Pro
                         .transpose()
                         .map_err(|e| bad(e.to_string()))
                 };
+                let mk_m = |v: i64| Money::new(v, currency).map_err(|e| bad(e.to_string()));
+                let opt_m = |k: &str| -> Result<Option<Money>, ProblemDetails> {
+                    let v = num(k)?;
+                    if v == 0 { Ok(None) } else { Ok(Some(mk_m(v)?)) }
+                };
                 out.push(ZupReflectionLine {
                     person_id: PrefixedUlid::parse(&req("personId")?)
                         .map_err(|e| bad(e.to_string()))?,
                     employment_id: PrefixedUlid::parse(&req("employmentId")?)
                         .map_err(|e| bad(e.to_string()))?,
                     cost_account_code: req("costAccountCode")?,
-                    wage_minor: num("wageMinor")?,
-                    social_contrib_minor: num("socialContribMinor")?,
-                    trauma_contrib_minor: num("traumaContribMinor")?,
-                    pit_withheld_minor: num("pitWithheldMinor")?,
+                    wage: mk_m(num("wageMinor")?)?,
+                    social_contrib: opt_m("socialContribMinor")?,
+                    trauma_contrib: opt_m("traumaContribMinor")?,
+                    pit_withheld: opt_m("pitWithheldMinor")?,
                     direction_id: uid("directionId")?,
                     article_id: uid("articleId")?,
                 });
@@ -154,7 +162,7 @@ pub async fn import_zup_reflection<R: PayrollRepo>(
         ));
     }
     let lines = match &cmd.xml_payload {
-        Some(x) => parse_zup_reflection_xml(x)?,
+        Some(x) => parse_zup_reflection_xml(x, cmd.currency)?,
         None => cmd.lines.clone(),
     };
     if lines.is_empty() {
@@ -214,27 +222,48 @@ pub async fn import_zup_reflection<R: PayrollRepo>(
                 409,
             ));
         }
+        let opt_minor = |m: Option<Money>| -> Result<i64, ProblemDetails> {
+            let Some(v) = m else { return Ok(0) };
+            if v.currency != cmd.currency {
+                return Err(payroll_err(
+                    "aifina.payroll.currency_mismatch",
+                    "ZUP line currency mismatch",
+                    422,
+                ));
+            }
+            Ok(v.minor)
+        };
+        if ln.wage.currency != cmd.currency {
+            return Err(payroll_err(
+                "aifina.payroll.currency_mismatch",
+                "ZUP wage currency mismatch",
+                422,
+            ));
+        }
+        let social_m = opt_minor(ln.social_contrib)?;
+        let trauma_m = opt_minor(ln.trauma_contrib)?;
+        let pit_m = opt_minor(ln.pit_withheld)?;
         let mut primary = None;
         for (dr, cr, amt, tag) in [
             (
                 ln.cost_account_code.as_str(),
                 "70.01",
-                ln.wage_minor,
+                ln.wage.minor,
                 "ZUP wage",
             ),
             (
                 ln.cost_account_code.as_str(),
                 "69.09",
-                ln.social_contrib_minor,
+                social_m,
                 "ZUP social",
             ),
             (
                 ln.cost_account_code.as_str(),
                 "69.11",
-                ln.trauma_contrib_minor,
+                trauma_m,
                 "ZUP trauma",
             ),
-            ("70.01", "68.01", ln.pit_withheld_minor, "ZUP PIT"),
+            ("70.01", "68.01", pit_m, "ZUP PIT"),
         ] {
             if amt <= 0 {
                 continue;
@@ -247,6 +276,8 @@ pub async fn import_zup_reflection<R: PayrollRepo>(
                 amount_minor: amt,
                 direction_id: ln.direction_id.clone(),
                 article_id: ln.article_id.clone(),
+                party_id: None,
+                contract_id: None,
                 description: format!("{tag} {key}"),
             };
             if let PayrollRepoReceipt::Entry(id) = repo
@@ -276,7 +307,7 @@ pub async fn import_zup_reflection<R: PayrollRepo>(
             is_superseded: false,
             displaces_entry_id: None,
             worked_days_milli: 0,
-            amount_minor: ln.wage_minor,
+            amount_minor: ln.wage.minor,
             is_sensitive_entry: true,
             source_import_key: Some(if i == 0 {
                 key.clone()

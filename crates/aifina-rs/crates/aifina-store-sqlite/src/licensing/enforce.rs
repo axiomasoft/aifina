@@ -27,6 +27,7 @@ pub(crate) struct LoadedSqliteScope {
 impl SqliteEntitlementStore {
     /// Enforces licensing, clock anchor, pair consistency, and slots inside an open SQLite TX.
     /// Resolves statutory completion accounting periods strictly from authoritative SQLite tables.
+    /// Returns the admitted license envelope sequence (`license_admission_epoch`) when bound.
     pub fn enforce_command_on_conn(
         &self,
         conn: &Connection,
@@ -34,21 +35,21 @@ impl SqliteEntitlementStore {
         command_key: &str,
         payload: &Value,
         now_secs: i64,
-    ) -> Result<(), SqliteLicenseReject> {
+    ) -> Result<Option<i64>, SqliteLicenseReject> {
         let op = classify_command_operation(command_key);
         if matches!(
             op,
             OperationLicenseClass::LicenseActivation
                 | OperationLicenseClass::ControlPlaneNonCommercial
         ) {
-            return Ok(());
+            return Ok(None);
         }
 
         let loaded = match Self::load_scope_on_conn(conn, org_id)? {
             Some(s) => s,
             None => {
                 if matches!(op, OperationLicenseClass::ReadOrExport) {
-                    return Ok(());
+                    return Ok(None);
                 }
                 return Err(SqliteLicenseReject::Problem(ProblemDetails::from_code(
                     "aifina.license.read_only_grace_expired",
@@ -106,7 +107,7 @@ impl SqliteEntitlementStore {
             )
             .map_err(|e| SqliteLicenseReject::Problem(sqlite_err(e)))?;
         }
-        Ok(())
+        Ok(Some(loaded.envelope_seq))
     }
 
     fn load_scope_on_conn(

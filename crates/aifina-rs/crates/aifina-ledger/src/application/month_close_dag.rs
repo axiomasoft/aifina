@@ -1,15 +1,18 @@
 //! `MonthCloseDAG` (`Stage 0..11`) transactional orchestrator integrating real P3.6 FX,
 //! Hamilton cost closing, Art. 170 VAT proportion, 3-channel PBU 18/02, and year reformation.
 
-use aifina_core::{PrefixedUlid, ProblemDetails, jcs_sha256_hex};
+use aifina_core::{Money, PrefixedUlid, ProblemDetails, jcs_sha256_hex};
 
 use crate::application::fx_revaluation::FxRevaluationService;
-use crate::application::month_close_post::{ClosePostCtx, supersede_prior_run};
-use crate::application::settlement_gl::resolve_code;
+use crate::application::month_close_post::{
+    ClosePostCtx, build_cost_closing_input, merge_precheck, persist_deferred_snapshots,
+    supersede_prior_run, verify_role_accounts,
+};
 use crate::domain::coa::BookScope;
 use crate::domain::dimensions::HotDimensionSlots;
 use crate::domain::fx::FxRevalTrigger;
 use crate::domain::month_close::deferred_tax::{Pbu18BalanceService, Pbu18ReconciliationInput};
+use crate::domain::month_close::inputs::Vat170Input;
 use crate::domain::month_close::precheck::{PrecheckAuditEngine, PrecheckReport};
 use crate::domain::month_close::stages_ops::{
     evaluate_stage_4_normative_expenses, plan_stage_1a_assets, plan_stage_1b_prepaid_deferred,
@@ -23,7 +26,6 @@ use crate::domain::month_close::{
     CloseRunStatus, CloseStage, MonthCloseFingerprintInput, StageDependencyGuard, gen_close_id,
     is_quarter_end_period, month_close_err, period_end_date, quarter_for_period,
 };
-use crate::domain::periods::statutory_policy::PinnedMonthClosePolicy;
 use crate::domain::settlement::PeriodLockState;
 use crate::ports::fx::RunFxRevaluationCommand;
 use crate::ports::month_close::{
@@ -42,24 +44,22 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         Self { repo }
     }
 
-    /// Validates all close role codes against the installed CoA and persists the pinned policy.
+    /// Persists org-level accounting policy elections and verifies that the installed CoA profile
+    /// and verified tax pack resolve every required close role and statutory rule on `effective_on`.
     pub async fn configure_policy(
         &mut self,
         cmd: ConfigureMonthClosePolicyCommand,
         now_ms: i64,
     ) -> Result<PrefixedUlid, ProblemDetails> {
-        cmd.policy.validate()?;
-        for code in cmd.policy.roles.all_codes() {
-            let av =
-                resolve_code(self.repo, BookScope::Rsbu, code, cmd.effective_on, now_ms).await?;
-            if !av.is_postable {
-                let m = format!("role `{code}` not postable");
-                return Err(month_close_err("aifina.ledger.missing_close_role", m, 422));
-            }
-        }
+        cmd.elections.validate()?;
         self.repo
-            .save_month_close_policy(&cmd.policy, now_ms)
+            .save_month_close_elections(&cmd.elections, now_ms)
             .await?;
+        let pol = self
+            .repo
+            .resolve_month_close_policy(BookScope::Rsbu, cmd.effective_on)
+            .await?;
+        verify_role_accounts(self.repo, BookScope::Rsbu, &pol, cmd.effective_on, now_ms).await?;
         gen_close_id("mcp")
     }
 
@@ -83,14 +83,22 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         bk: BookScope,
         pp: &str,
     ) -> Result<PrecheckReport, ProblemDetails> {
-        let pol = self.require_policy().await?;
         let end = period_end_date(pp)?;
+        let pol = self.repo.resolve_month_close_policy(bk, end).await?;
         let b = self.repo.load_month_close_bundle(bk, pp, end).await?;
+        let ms: Vec<String> = b
+            .stage_data
+            .assets
+            .iter()
+            .filter(|a| !a.schedule_present)
+            .map(|a| a.object_id.to_string())
+            .collect();
+        let facts = merge_precheck(&b.live_precheck, &b.stage_data.precheck, &ms);
         Ok(PrecheckAuditEngine::evaluate(
             pp,
             end,
             pol.transit_max_business_days,
-            &b.stage_data.precheck,
+            &facts,
         ))
     }
 
@@ -100,11 +108,7 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         cmd: RunMonthCloseCommand,
         now: i64,
     ) -> Result<MonthCloseReceipt, ProblemDetails> {
-        let (bk, pp, cur) = (
-            cmd.book_code,
-            cmd.posting_period.as_str(),
-            cmd.functional_currency,
-        );
+        let (bk, pp) = (cmd.book_code, cmd.posting_period.as_str());
         if !matches!(bk, BookScope::Rsbu | BookScope::Mgmt) {
             return Err(month_close_err(
                 "aifina.ledger.invalid_book_scope",
@@ -119,8 +123,9 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
                 422,
             ));
         }
-        let pol = self.require_policy().await?;
         let end = period_end_date(pp)?;
+        let pol = self.repo.resolve_month_close_policy(bk, end).await?;
+        verify_role_accounts(self.repo, bk, &pol, end, now).await?;
         let lock = self.repo.load_period_lock(bk, pp).await?;
         if matches!(
             lock,
@@ -135,6 +140,16 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
 
         let prior = self.repo.lock_and_load_active_close_run(bk, pp).await?;
         let b = self.repo.load_month_close_bundle(bk, pp, end).await?;
+        let cur = b.functional_currency;
+        if let Some(req_cur) = cmd.functional_currency
+            && req_cur != cur
+        {
+            return Err(month_close_err(
+                "aifina.ledger.currency_mismatch",
+                format!("org functional currency is `{cur}`, caller supplied `{req_cur}`"),
+                422,
+            ));
+        }
         let sub_d = jcs_sha256_hex(&b.stage_data).map_err(|e| {
             month_close_err("aifina.ledger.close_fingerprint_failed", e.to_string(), 500)
         })?;
@@ -163,6 +178,8 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
                     passed: true,
                     findings: Vec::new(),
                 });
+            let res_m = Money::new(prev.pbu18_identity_residual_minor, cur)
+                .map_err(|e| month_close_err("aifina.ledger.overflow", e.to_string(), 500))?;
             return Ok(MonthCloseReceipt {
                 close_run_id: prev.id.clone(),
                 outcome: CloseRunOutcomeKind::NoopAlreadyCurrent,
@@ -171,7 +188,7 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
                 reversed_entry_count: 0,
                 emitted_entry_ids: Vec::new(),
                 pbu18_rounded_terms_count: prev.pbu18_rounded_terms_count,
-                pbu18_identity_residual_minor: prev.pbu18_identity_residual_minor,
+                pbu18_identity_residual: res_m,
                 precheck: pre,
             });
         }
@@ -179,12 +196,15 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         let rid = gen_close_id("mcr")?;
         let sup_id = prior.as_ref().map(|r| r.id.clone());
         let mut g = StageDependencyGuard::new(pp);
-        let pre = PrecheckAuditEngine::evaluate(
-            pp,
-            end,
-            pol.transit_max_business_days,
-            &b.stage_data.precheck,
-        );
+        let ms: Vec<String> = b
+            .stage_data
+            .assets
+            .iter()
+            .filter(|a| !a.schedule_present)
+            .map(|a| a.object_id.to_string())
+            .collect();
+        let pf = merge_precheck(&b.live_precheck, &b.stage_data.precheck, &ms);
+        let pre = PrecheckAuditEngine::evaluate(pp, end, pol.transit_max_business_days, &pf);
         let pre_jcs = pre.to_jcs()?;
         let rec = MonthCloseRunRecord {
             id: rid.clone(),
@@ -204,6 +224,9 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         self.repo.admit_close_run(&rec).await?;
         self.repo.record_precheck_report(&rid, &pre_jcs).await?;
         g.mark_completed(CloseStage::Stage0Precheck)?;
+        self.repo
+            .record_stage_completed(&rid, CloseStage::Stage0Precheck)
+            .await?;
         pre.require_passed()?;
 
         let rev_cnt = match sup_id {
@@ -226,40 +249,30 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
             },
         };
 
-        g.mark_completed(CloseStage::Stage1aAssets)?;
-        pc.post(
-            self.repo,
-            &plan_stage_1a_assets(&sd.assets, &pol.roles, cur)?,
-            false,
-        )
-        .await?;
-        g.mark_completed(CloseStage::Stage1bPrepaidDeferred)?;
-        pc.post(
-            self.repo,
-            &plan_stage_1b_prepaid_deferred(&sd.prepaids, &pol.roles, cur)?,
-            false,
-        )
-        .await?;
-        g.mark_completed(CloseStage::Stage1cVacationReserve)?;
-        if let Some(ref v) = sd.vacation_reserve {
-            pc.post(
-                self.repo,
-                &plan_stage_1c_vacation_reserve(v, &pol.roles, cur)?,
-                false,
-            )
+        let s1a = plan_stage_1a_assets(&sd.assets, &pol.roles, cur)?;
+        pc.post(self.repo, &s1a, false).await?;
+        self.mark_stage(&mut g, &rid, CloseStage::Stage1aAssets)
             .await?;
-        }
-        g.mark_completed(CloseStage::Stage1dAvcoTrueUp)?;
-        if let Some(ref a) = sd.avco_true_up {
-            pc.post(
-                self.repo,
-                &plan_stage_1d_avco_true_up(a, &pol.roles, cur)?,
-                false,
-            )
-            .await?;
-        }
 
-        g.mark_completed(CloseStage::Stage2FxRevaluation)?;
+        let s1b = plan_stage_1b_prepaid_deferred(&sd.prepaids, &pol.roles, cur)?;
+        pc.post(self.repo, &s1b, false).await?;
+        self.mark_stage(&mut g, &rid, CloseStage::Stage1bPrepaidDeferred)
+            .await?;
+
+        if let Some(ref v) = sd.vacation_reserve {
+            let s1c = plan_stage_1c_vacation_reserve(v, &pol.roles, cur)?;
+            pc.post(self.repo, &s1c, false).await?;
+        }
+        self.mark_stage(&mut g, &rid, CloseStage::Stage1cVacationReserve)
+            .await?;
+
+        if let Some(ref a) = sd.avco_true_up {
+            let s1d = plan_stage_1d_avco_true_up(a, &pol.roles, cur)?;
+            pc.post(self.repo, &s1d, false).await?;
+        }
+        self.mark_stage(&mut g, &rid, CloseStage::Stage1dAvcoTrueUp)
+            .await?;
+
         if self.repo.load_fx_config().await?.is_some() {
             let fcmd = RunFxRevaluationCommand {
                 book_code: bk,
@@ -277,33 +290,59 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
                 .await?;
             pc.emitted.extend(fx.entry_ids);
         }
+        self.mark_stage(&mut g, &rid, CloseStage::Stage2FxRevaluation)
+            .await?;
 
-        g.mark_completed(CloseStage::Stage3DoubtfulDebt)?;
         let p3 = plan_stage_3_doubtful_debt(&sd.doubtful_debts, &pol.roles, cur, pol.rounding)?;
         pc.post(self.repo, &p3, false).await?;
-        g.mark_completed(CloseStage::Stage4NormativeExpenses)?;
-        let _ = evaluate_stage_4_normative_expenses(&sd.normative_expenses, pol.rounding)?;
+        self.mark_stage(&mut g, &rid, CloseStage::Stage3DoubtfulDebt)
+            .await?;
 
-        let mut xvat = 0i64;
+        let s4 = evaluate_stage_4_normative_expenses(
+            &sd.normative_expenses,
+            b.payroll.ytd_fot_minor,
+            &pol,
+            cur,
+        )?;
+        pc.post(self.repo, &s4.entries, false).await?;
+        self.mark_stage(&mut g, &rid, CloseStage::Stage4NormativeExpenses)
+            .await?;
+
         if is_quarter_end_period(pp) {
-            g.mark_completed(CloseStage::Stage6vVatProportion)?;
-            if let Some(ref vi) = sd.vat_170 {
-                let vp = plan_stage_6v_vat_proportion(&quarter_for_period(pp)?, vi, &pol, cur)?;
-                let last = pc.post(self.repo, &vp.entries, false).await?;
-                self.repo
-                    .persist_vat_170_snapshot(&rid, &vp.snapshot, last.as_ref(), now)
-                    .await?;
-                xvat = vp.total_non_deductible_cost_minor;
-            }
+            let zero_vat = Vat170Input::default();
+            let vi = sd.vat_170.as_ref().unwrap_or(&zero_vat);
+            let vp = plan_stage_6v_vat_proportion(&quarter_for_period(pp)?, vi, &pol, cur)?;
+            let last = pc.post(self.repo, &vp.entries, false).await?;
+            self.repo
+                .persist_vat_170_snapshot(&rid, &vp.snapshot, last.as_ref(), now)
+                .await?;
+            self.mark_stage(&mut g, &rid, CloseStage::Stage6vVatProportion)
+                .await?;
         }
 
-        g.mark_completed(CloseStage::Stage5CostPools)?;
-        g.mark_completed(CloseStage::Stage6AdminSelling)?;
-        let cp = plan_stage_5_6_cost_closing(&sd.cost_closing, xvat, xvat, end, &pol, cur)?;
-        pc.post(self.repo, &cp.entries, false).await?;
+        // Load live cost-pool balances (already including Stage 1..4 and Stage 6V non-deductible VAT!).
+        let pools = self
+            .repo
+            .load_cost_pool_ledger_balances(bk, pp, &pol.roles)
+            .await?;
+        let c_in = build_cost_closing_input(pools, &sd.cost_allocation);
+        let cp = plan_stage_5_6_cost_closing(&c_in, 0, 0, end, &pol, cur)?;
+        let (s5_e, s6_e): (Vec<_>, Vec<_>) = cp
+            .entries
+            .into_iter()
+            .partition(|e| e.stage == CloseStage::Stage5CostPools);
+        pc.post(self.repo, &s5_e, false).await?;
+        self.mark_stage(&mut g, &rid, CloseStage::Stage5CostPools)
+            .await?;
+        pc.post(self.repo, &s6_e, false).await?;
+        self.mark_stage(&mut g, &rid, CloseStage::Stage6AdminSelling)
+            .await?;
 
-        g.mark_completed(CloseStage::Stage7FinancialResult)?;
-        let pnl = &sd.pnl_balances;
+        // Load live P&L (90.*/91.*), signed PERM_* lines, unclassified diffs, and prior YTD tax from GL.
+        let pnl = self
+            .repo
+            .load_pnl_and_tax_ledger_facts(bk, pp, &pol.roles, pol.special_tax_regime)
+            .await?;
         let s7 = plan_stage_7_financial_result(
             pnl.sales_bu_minor,
             pnl.sales_nu_minor,
@@ -313,8 +352,9 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
             cur,
         )?;
         pc.post(self.repo, &s7, false).await?;
+        self.mark_stage(&mut g, &rid, CloseStage::Stage7FinancialResult)
+            .await?;
 
-        g.mark_completed(CloseStage::Stage8CurrentTax)?;
         let (ebt_bu, ebt_nu) = (
             pnl.sales_bu_minor + pnl.other_bu_minor,
             pnl.sales_nu_minor + pnl.other_nu_minor,
@@ -323,13 +363,19 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
             pnl.prior_ytd_tax_base_minor,
             ebt_nu,
             pnl.prior_ytd_current_tax_minor,
-            pnl.available_loss_carryforward_minor,
+            sd.available_loss_carryforward_minor,
             &pol,
             cur,
         )?;
         pc.post(self.repo, &tp.entries, false).await?;
+        self.mark_stage(&mut g, &rid, CloseStage::Stage8CurrentTax)
+            .await?;
 
-        g.mark_completed(CloseStage::Stage9DeferredTax)?;
+        let prior_dt = self
+            .repo
+            .load_prior_deferred_balances(bk, pp)
+            .await?
+            .unwrap_or_else(|| sd.opening_prior_deferred_balances.clone());
         let recon = Pbu18ReconciliationInput {
             ebt_bu_minor: ebt_bu,
             perm_diff_signed_minor: pnl.perm_diff_signed_minor,
@@ -338,34 +384,26 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
             prior_period_tax_pnl99_minor: pnl.prior_period_tax_pnl99_minor,
             stage8_rounded_terms_k: tp.rounded_terms_k,
         };
-        let dt = Pbu18BalanceService::compute(
-            &sd.deferred_tax_objects,
-            &sd.prior_deferred_balances,
-            recon,
-            &pol,
-            cur,
-        )?;
+        let dt =
+            Pbu18BalanceService::compute(&sd.deferred_tax_objects, &prior_dt, recon, &pol, cur)?;
         let ldt = pc.post(self.repo, &dt.entries, false).await?;
-        for it in &dt.items {
-            self.repo.persist_deferred_item_snap(&rid, it, now).await?;
-        }
-        for bal in &dt.balances {
-            self.repo
-                .persist_deferred_balance_snap(&rid, pp, bal, ldt.as_ref(), now)
-                .await?;
-        }
+        persist_deferred_snapshots(self.repo, &rid, pp, &dt, ldt.as_ref(), now).await?;
+        self.mark_stage(&mut g, &rid, CloseStage::Stage9DeferredTax)
+            .await?;
 
-        g.mark_completed(CloseStage::Stage10Finalize)?;
         self.repo.ensure_period_soft_closed(bk, pp, now).await?;
+        self.mark_stage(&mut g, &rid, CloseStage::Stage10Finalize)
+            .await?;
+
         if cmd.is_year_reformation {
-            g.mark_completed(CloseStage::Stage11YearReformation)?;
-            let rp = plan_stage_11_year_reformation(
-                pp,
-                &pnl.year_end_subaccount_balances,
-                &pol.roles,
-                cur,
-            )?;
+            let ytd_bals = self
+                .repo
+                .load_year_end_ledger_balances(bk, &pp[..4], &pol.roles)
+                .await?;
+            let rp = plan_stage_11_year_reformation(pp, &ytd_bals, &pol.roles, cur)?;
             pc.post(self.repo, &rp.entries, true).await?;
+            self.mark_stage(&mut g, &rid, CloseStage::Stage11YearReformation)
+                .await?;
         }
         self.repo
             .finalize_close_run(
@@ -380,6 +418,8 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         } else {
             CloseRunOutcomeKind::ExecutedFresh
         };
+        let res_m = Money::new(dt.identity_residual_minor, cur)
+            .map_err(|e| month_close_err("aifina.ledger.overflow", e.to_string(), 500))?;
         Ok(MonthCloseReceipt {
             close_run_id: rid,
             outcome: out,
@@ -388,18 +428,18 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
             reversed_entry_count: rev_cnt,
             emitted_entry_ids: pc.emitted,
             pbu18_rounded_terms_count: dt.rounded_terms_count,
-            pbu18_identity_residual_minor: dt.identity_residual_minor,
+            pbu18_identity_residual: res_m,
             precheck: pre,
         })
     }
 
-    async fn require_policy(&mut self) -> Result<PinnedMonthClosePolicy, ProblemDetails> {
-        self.repo.load_month_close_policy().await?.ok_or_else(|| {
-            month_close_err(
-                "aifina.ledger.missing_month_close_policy",
-                "ERR_MISSING_MONTH_CLOSE_POLICY",
-                422,
-            )
-        })
+    async fn mark_stage(
+        &mut self,
+        g: &mut StageDependencyGuard,
+        rid: &PrefixedUlid,
+        stage: CloseStage,
+    ) -> Result<(), ProblemDetails> {
+        g.mark_completed(stage)?;
+        self.repo.record_stage_completed(rid, stage).await
     }
 }

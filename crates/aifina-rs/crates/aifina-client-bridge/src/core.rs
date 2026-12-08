@@ -729,6 +729,25 @@ impl CommandBus for SqliteLocalCommandBus {
             let cmd_receipt_id_str = ctx.correlation_id.as_str().to_owned();
             let expected_version = expected_version_opt.unwrap_or(0);
             let now_ms = jiff::Timestamp::now().as_millisecond();
+            let host_secret_bytes = self.authority_signing_key.as_ref().map(|sk| sk.to_bytes());
+            let receipt_payload_jcs = crate::adapters::redact_receipt_payload_jcs(
+                &cmd.command_key,
+                &payload_jcs,
+                user_payload,
+                host_secret_bytes.as_ref(),
+                &org_id_str,
+            )?;
+            let prepared_payload = crate::adapters::pre_tx_prepare_payroll(
+                &self.host,
+                host_secret_bytes.as_ref(),
+                ctx,
+                &cmd.command_key,
+                &cmd.idempotency_key,
+                user_payload,
+                now_ms,
+            )
+            .await?;
+            let dispatch_payload = prepared_payload.as_ref().unwrap_or(user_payload);
 
             // 4. Execute inside a serialized `BEGIN IMMEDIATE` SQLite transaction.
             let tx = self.host.begin_immediate_write().await.map_err(|e| {
@@ -845,7 +864,7 @@ impl CommandBus for SqliteLocalCommandBus {
                 drop(tx);
                 // M3: Include `expected_version` strictly in idempotency conflict check!
                 if stored_cmd_type != cmd.command_key
-                    || stored_payload_jcs != payload_jcs
+                    || stored_payload_jcs != receipt_payload_jcs
                     || stored_expected_version != expected_version_i64
                 {
                     return Err(ProblemDetails::from_code(
@@ -873,6 +892,7 @@ impl CommandBus for SqliteLocalCommandBus {
             }
 
             // 5. Licensing & Command admission BEFORE staging receipt/seal mutations.
+            let mut admitted_lic_epoch: Option<i64> = None;
             let now_secs = now_ms / 1000;
             let op_class = aifina_licensing::classify_command_operation(&cmd.command_key);
             if cmd.command_key == "lic.envelope.override" {
@@ -1010,27 +1030,30 @@ impl CommandBus for SqliteLocalCommandBus {
                         ),
                     }
                 };
-                if let Err(rej) = lic_check {
-                    drop(tx);
-                    match rej {
-                        aifina_store_sqlite::licensing::state::SqliteLicenseReject::Tamper {
-                            scope_key,
-                            hwm,
-                            reason,
-                            problem,
-                        } => {
-                            if let Ok(tx_t) = self.host.begin_immediate_write().await {
-                                if let Ok(c) = tx_t.conn() {
-                                    let _ = aifina_store_sqlite::licensing::SqliteEntitlementStore::persist_tamper_on_conn(
-                                        c, &scope_key, hwm, &reason, now_secs,
-                                    );
+                match lic_check {
+                    Ok(ep) => admitted_lic_epoch = ep,
+                    Err(rej) => {
+                        drop(tx);
+                        match rej {
+                            aifina_store_sqlite::licensing::state::SqliteLicenseReject::Tamper {
+                                scope_key,
+                                hwm,
+                                reason,
+                                problem,
+                            } => {
+                                if let Ok(tx_t) = self.host.begin_immediate_write().await {
+                                    if let Ok(c) = tx_t.conn() {
+                                        let _ = aifina_store_sqlite::licensing::SqliteEntitlementStore::persist_tamper_on_conn(
+                                            c, &scope_key, hwm, &reason, now_secs,
+                                        );
+                                    }
+                                    let _ = tx_t.commit();
                                 }
-                                let _ = tx_t.commit();
+                                return Err(problem);
                             }
-                            return Err(problem);
-                        }
-                        aifina_store_sqlite::licensing::state::SqliteLicenseReject::Problem(p) => {
-                            return Err(p);
+                            aifina_store_sqlite::licensing::state::SqliteLicenseReject::Problem(p) => {
+                                return Err(p);
+                            }
                         }
                     }
                 }
@@ -1116,16 +1139,17 @@ impl CommandBus for SqliteLocalCommandBus {
                         .map_or_else(|| ctx.org_id.to_string(), str::to_owned);
                 } else if let Some(result) =
                     aifina_store_sqlite::adapters::month_close::dispatch_or_payroll(
-                        self.authority_signing_key
+                        host_secret_bytes
                             .as_ref()
-                            .map(|sk| crate::adapters::build_payroll_handler(&sk.to_bytes()))
+                            .map(crate::adapters::build_payroll_handler)
                             .as_deref(),
                         conn,
                         ctx,
                         &cmd.command_key,
-                        user_payload,
+                        dispatch_payload,
                         &cmd.idempotency_key,
                         now_ms,
+                        admitted_lic_epoch,
                     )?
                 {
                     let parsed: serde_json::Value = serde_json::from_str(&result).map_err(|e| {
@@ -1134,6 +1158,7 @@ impl CommandBus for SqliteLocalCommandBus {
                     aggregate_id = parsed
                         .get("closeRunId")
                         .or_else(|| parsed.get("registerRowId"))
+                        .or_else(|| parsed.get("confirmationId"))
                         .or_else(|| parsed.get("employmentId"))
                         .or_else(|| parsed.get("staffingSlotId"))
                         .or_else(|| parsed.get("efs1OutboxId"))
@@ -1163,7 +1188,7 @@ impl CommandBus for SqliteLocalCommandBus {
                         expected_version_i64,
                         new_version_i64,
                         &cmd.command_key,
-                        &payload_jcs,
+                        &receipt_payload_jcs,
                         now_ms
                     ],
                 )

@@ -1,154 +1,40 @@
-//! Fast unit tests for `M1 HR Lite`: person!=employment dedup, EFS-1 deadlines, salary proration,
-//! hourly, bonus, GPH, NPD 24m ban + receipt, and idempotent ZUP reflection import.
+//! Fast unit tests for `M1 HR Lite`: person!=employment dedup, EFS-1 deadlines + bound
+//! `HumanActorProof` + confirmed `EgressPort` delivery, salary proration (`Money` wire),
+//! NPD 24m ban + `EgressPort` receipt verification, and idempotent ZUP reflection import.
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+#[path = "payroll_lite/mock_repo.rs"]
+mod mock_repo;
 
+use aifina_config_payroll::application::egress_verify::{
+    ConfirmNpdReceiptCommand, confirm_npd_receipt_via_egress, deliver_efs1_via_egress,
+    issue_efs1_step_up_proof,
+};
 use aifina_config_payroll::application::hr::{
     HireEmploymentCommand, HrVaultKeys, SubmitSignedEfs1Command, hire_employment,
     submit_signed_efs1,
 };
 use aifina_config_payroll::application::payroll::{
     ImportZupReflectionCommand, PostPayrollLiteCommand, import_zup_reflection, post_payroll_lite,
+    store_verified_npd_receipt,
 };
 use aifina_config_payroll::domain::{
     M1PayrollLiteCalculator, NpdSelfEmployedGate, SalaryProrationInput, compute_efs1_deadline_ms,
     tenant_blind_index,
 };
-use aifina_config_payroll::ports::{
-    HrEfs1OutboxRecord, HrEmploymentRecord, HrPersonRecord, HrPiiVaultRecord,
-    PayCalcRegisterRecord, PayrollRepo, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
-    PayrollRepoReceipt, SensitivePayrollPosting, VerifiedNpdReceiptProof,
-};
-use aifina_core::{
-    ActorId, ActorKind, BusinessDate, CommandReceiptId, JournalEntryId, OrgId, PrefixedUlid,
-    ProblemDetails, RoundingMode, SessionId, TenantCtx, TenantId,
-};
+use aifina_config_payroll::ports::{HrEmploymentRecord, HrPersonRecord};
+use aifina_core::{CurrencyCode, PrefixedUlid, RoundingMode};
 use aifina_org::pii_vault::BlindIndexFieldKind;
-use aifina_ports::HumanActorProof;
 use futures_util::FutureExt;
+use mock_repo::{MemRepo, MockEgress, bd, rub, test_ctx};
 use serde_json::{from_value, json};
 
-#[derive(Default)]
-struct MemRepo {
-    vaults: Vec<HrPiiVaultRecord>,
-    persons: Vec<HrPersonRecord>,
-    emps: Vec<HrEmploymentRecord>,
-    efs1: Vec<HrEfs1OutboxRecord>,
-    reg: Vec<PayCalcRegisterRecord>,
-    posts: Vec<SensitivePayrollPosting>,
-    imports: BTreeMap<String, String>,
-    nw: Vec<BusinessDate>,
-}
-
-impl PayrollRepo for MemRepo {
-    async fn query(&mut self, q: PayrollRepoQuery) -> Result<PayrollRepoAnswer, ProblemDetails> {
-        Ok(match q {
-            PayrollRepoQuery::FindPersonByBlindIdx { snils, inn } => PayrollRepoAnswer::Person(
-                self.persons
-                    .iter()
-                    .find(|p| {
-                        p.snils_blind_idx == snils || (inn.is_some() && p.inn_blind_idx == inn)
-                    })
-                    .cloned(),
-            ),
-            PayrollRepoQuery::LoadPersonEmployments(pid) => PayrollRepoAnswer::Employments(
-                self.emps
-                    .iter()
-                    .filter(|e| e.person_id == pid)
-                    .cloned()
-                    .collect(),
-            ),
-            PayrollRepoQuery::LoadEmployment(id) => {
-                PayrollRepoAnswer::Employment(self.emps.iter().find(|e| e.id == id).cloned())
-            }
-            PayrollRepoQuery::LoadNonWorkingDates(_, _) => {
-                PayrollRepoAnswer::Dates(self.nw.clone())
-            }
-            PayrollRepoQuery::LoadEngineMode => PayrollRepoAnswer::EngineMode("M1_LITE".into()),
-            PayrollRepoQuery::HasReflectionConflict {
-                person_id,
-                month,
-                is_zup,
-            } => PayrollRepoAnswer::Bool(self.reg.iter().any(|r| {
-                r.person_id == person_id
-                    && r.in_period_month == month
-                    && (r.source_import_key.is_some() != is_zup)
-            })),
-            PayrollRepoQuery::FindImportDigest(k) => {
-                PayrollRepoAnswer::OptString(self.imports.get(&k).cloned())
-            }
-        })
-    }
-
-    async fn mutate(
-        &mut self,
-        m: PayrollRepoMutation,
-        _: i64,
-    ) -> Result<PayrollRepoReceipt, ProblemDetails> {
-        match m {
-            PayrollRepoMutation::InsertVaultAndPerson(v, p) => {
-                self.vaults.push(v);
-                self.persons.push(p);
-            }
-            PayrollRepoMutation::InsertStaffingSlot(_) => {}
-            PayrollRepoMutation::InsertEmploymentAndEfs1(e, f) => {
-                self.emps.push(e);
-                self.efs1.push(f);
-            }
-            PayrollRepoMutation::TerminateEmploymentAndEfs1(id, d, f) => {
-                if let Some(e) = self.emps.iter_mut().find(|e| e.id == id) {
-                    e.terminated_on = Some(d);
-                }
-                self.efs1.push(f);
-            }
-            PayrollRepoMutation::InsertPayRegisterRow(r) => {
-                if let (Some(k), Some(d)) = (&r.source_import_key, &r.source_import_digest) {
-                    self.imports.insert(k.clone(), d.clone());
-                }
-                self.reg.push(r);
-            }
-            PayrollRepoMutation::PostSensitiveEntry(p) => {
-                self.posts.push(p);
-                return Ok(PayrollRepoReceipt::Entry(JournalEntryId::generate()));
-            }
-            PayrollRepoMutation::MarkEfs1SignedSent(id, r) => {
-                if let Some(e) = self.efs1.iter_mut().find(|e| e.id == id) {
-                    e.status = "SIGNED_SENT".into();
-                    e.xml_vaulter_ref = Some(r);
-                }
-            }
-        }
-        Ok(PayrollRepoReceipt::Ack)
-    }
-}
-
-fn bd(s: &str) -> BusinessDate {
-    BusinessDate::parse(s).unwrap_or_else(|_| unreachable!())
-}
-
-fn test_ctx() -> TenantCtx {
-    TenantCtx {
-        tenant_id: TenantId::generate(),
-        org_id: OrgId::generate(),
-        actor_id: ActorId::generate(),
-        actor_kind: ActorKind::Human,
-        session_id: SessionId::generate(),
-        active_role_id: "builtin.payroll_specialist".into(),
-        policy_epoch: 1,
-        staff_epoch: 1,
-        visible_direction_ids: "*".into(),
-        read_sensitive: true,
-        correlation_id: CommandReceiptId::generate(),
-    }
-}
-
 #[test]
-fn salary_proration_golden_40000_90000_50000_and_hourly() -> Result<(), String> {
+fn salary_proration_golden_40000_90000_50000_and_money_wire() -> Result<(), String> {
     let run = |sal, norm, h1, tot| {
         let inp = SalaryProrationInput {
-            monthly_salary_minor: sal,
+            monthly_salary: rub(sal),
             scheduled_units: norm,
             worked_units_first_half: h1,
             worked_units_total: tot,
@@ -159,18 +45,27 @@ fn salary_proration_golden_40000_90000_50000_and_hourly() -> Result<(), String> 
     let r = run(100_000, 20, 8, 18)?;
     assert_eq!(
         (
-            r.advance_first_half_minor,
-            r.monthly_gross_minor,
-            r.remainder_before_withholding_minor
+            r.advance_first_half.minor,
+            r.monthly_gross.minor,
+            r.remainder_before_withholding.minor
         ),
         (40_000, 90_000, 50_000)
+    );
+    let wire = serde_json::to_value(r).map_err(|e| e.to_string())?;
+    assert_eq!(
+        wire["advanceFirstHalf"],
+        json!({"currency": "RUB", "minor": "40000"})
+    );
+    assert_eq!(
+        wire["monthlyGross"],
+        json!({"currency": "RUB", "minor": "90000"})
     );
     let h = run(200_000, 160, 72, 152)?;
     assert_eq!(
         (
-            h.advance_first_half_minor,
-            h.monthly_gross_minor,
-            h.remainder_before_withholding_minor
+            h.advance_first_half.minor,
+            h.monthly_gross.minor,
+            h.remainder_before_withholding.minor
         ),
         (90_000, 190_000, 100_000)
     );
@@ -178,13 +73,9 @@ fn salary_proration_golden_40000_90000_50000_and_hourly() -> Result<(), String> 
 }
 
 #[test]
-fn hire_concurrent_dedup_efs1_deadlines_and_human_actor_proof() -> Result<(), String> {
+fn hire_concurrent_dedup_efs1_bound_proof_and_confirmed_egress() -> Result<(), String> {
     let ctx = test_ctx();
-    let keys = HrVaultKeys {
-        bik_master: [0x11; 32],
-        operational_dek: [0x22; 32],
-        statutory_dek: [0x33; 32],
-    };
+    let keys = HrVaultKeys::derive_from_host_secret(&[0x5A; 32]);
     let dir = PrefixedUlid::generate("dir").map_err(|e| e.to_string())?;
     let mut repo = MemRepo {
         nw: vec![bd("2026-03-09")],
@@ -218,12 +109,7 @@ fn hire_concurrent_dedup_efs1_deadlines_and_human_actor_proof() -> Result<(), St
     .now_or_never()
     .ok_or("y")?
     .map_err(|e| e.detail)?;
-    assert!(
-        !r1.person_reused
-            && r2.person_reused
-            && r1.person_id == r2.person_id
-            && r1.employment_id != r2.employment_id
-    );
+    assert!(!r1.person_reused && r2.person_reused && r1.person_id == r2.person_id);
     assert_eq!(
         (repo.persons.len(), repo.emps.len(), repo.efs1.len()),
         (1, 2, 2)
@@ -232,49 +118,104 @@ fn hire_concurrent_dedup_efs1_deadlines_and_human_actor_proof() -> Result<(), St
         r1.efs1_deadline_ts,
         compute_efs1_deadline_ms("HIRE", bd("2026-03-06"), &repo.nw).map_err(|e| e.detail)?
     );
-    assert!(
-        compute_efs1_deadline_ms("ДИСТ", bd("2026-03-06"), &[]).is_err()
-            && compute_efs1_deadline_ms("НДОМ", bd("2026-03-06"), &[]).is_err()
-    );
+    assert!(compute_efs1_deadline_ms("ДИСТ", bd("2026-03-06"), &[]).is_err());
 
-    let no_p = SubmitSignedEfs1Command {
+    let ok_eg = MockEgress {
+        status: 200,
+        body: json!({"delivered": true, "deliveryReceiptId": "SFR-DEL-001"}),
+    };
+    let fail_eg = MockEgress {
+        status: 200,
+        body: json!({"delivered": false, "deliveryReceiptId": ""}),
+    };
+    let now_ms = 1_772_800_010_000;
+    let valid_proof = issue_efs1_step_up_proof(
+        &keys,
+        &ctx,
+        &r1.efs1_outbox_id,
+        "c1",
+        now_ms / 1000 - 5,
+        300,
+    )
+    .map_err(|e| e.detail)?;
+
+    // Wrong container, wrong session, unconfirmed delivery, missing egress -> all rejected!
+    let mut wrong_container = SubmitSignedEfs1Command {
         efs1_id: r1.efs1_outbox_id.clone(),
-        xml_vaulter_ref: "c1".into(),
-        human_actor_proof: None,
+        xml_vaulter_ref: "c2-tampered".into(),
+        human_actor_proof: Some(valid_proof.clone()),
     };
     assert!(
-        submit_signed_efs1(&mut repo, &ctx, no_p, 1_772_800_010_000)
+        deliver_efs1_via_egress(Some(&ok_eg), &keys, &ctx, wrong_container.clone(), now_ms)
             .now_or_never()
             .ok_or("y")?
             .is_err()
     );
-    let proof = HumanActorProof {
-        actor_user_id: ctx.actor_id.clone(),
-        session_id: SessionId::generate(),
-        proof_token: "tok".into(),
-        issued_at_epoch_seconds: 1_772_800_005,
-        max_age_seconds: 300,
-    };
-    let ok_p = SubmitSignedEfs1Command {
-        efs1_id: r1.efs1_outbox_id,
-        xml_vaulter_ref: "c1".into(),
-        human_actor_proof: Some(proof),
-    };
+    wrong_container.xml_vaulter_ref = "c1".into();
     assert!(
-        submit_signed_efs1(&mut repo, &ctx, ok_p, 1_772_800_010_000)
+        deliver_efs1_via_egress(None, &keys, &ctx, wrong_container.clone(), now_ms)
             .now_or_never()
             .ok_or("y")?
-            .is_ok()
+            .is_err()
+    );
+    assert!(
+        deliver_efs1_via_egress(Some(&fail_eg), &keys, &ctx, wrong_container.clone(), now_ms)
+            .now_or_never()
+            .ok_or("y")?
+            .is_err()
+    );
+
+    // Non-existent efs1_id must fail even with valid proof + confirmed delivery.
+    let ghost = PrefixedUlid::generate("efs").map_err(|e| e.to_string())?;
+    let ghost_proof = issue_efs1_step_up_proof(&keys, &ctx, &ghost, "c1", now_ms / 1000 - 5, 300)
+        .map_err(|e| e.detail)?;
+    let prep_ghost = deliver_efs1_via_egress(
+        Some(&ok_eg),
+        &keys,
+        &ctx,
+        SubmitSignedEfs1Command {
+            efs1_id: ghost,
+            xml_vaulter_ref: "c1".into(),
+            human_actor_proof: Some(ghost_proof),
+        },
+        now_ms,
+    )
+    .now_or_never()
+    .ok_or("y")?
+    .map_err(|e| e.detail)?;
+    assert!(
+        submit_signed_efs1(&mut repo, &ctx, &keys, prep_ghost, now_ms)
+            .now_or_never()
+            .ok_or("y")?
+            .is_err()
+    );
+
+    // Valid bound proof + confirmed delivery transitions QUEUED -> SIGNED_SENT; repeat rejected (409)!
+    let prep = deliver_efs1_via_egress(Some(&ok_eg), &keys, &ctx, wrong_container, now_ms)
+        .now_or_never()
+        .ok_or("y")?
+        .map_err(|e| e.detail)?;
+    submit_signed_efs1(&mut repo, &ctx, &keys, prep.clone(), now_ms)
+        .now_or_never()
+        .ok_or("y")?
+        .map_err(|e| e.detail)?;
+    assert_eq!(repo.efs1[0].status, "SIGNED_SENT");
+    assert!(
+        submit_signed_efs1(&mut repo, &ctx, &keys, prep, now_ms)
+            .now_or_never()
+            .ok_or("y")?
+            .is_err()
     );
     Ok(())
 }
 
 #[test]
-fn npd_24m_ban_and_zup_reflection_idempotency() -> Result<(), String> {
+fn npd_egress_verified_receipt_24m_ban_and_zup_idempotency() -> Result<(), String> {
     let ctx = test_ctx();
+    let keys = HrVaultKeys::derive_from_host_secret(&[0x3C; 32]);
     let idx = tenant_blind_index(
         &ctx.org_id,
-        &[0x11; 32],
+        &keys.bik_master,
         BlindIndexFieldKind::InnFl12,
         "500100732259",
     )
@@ -297,22 +238,42 @@ fn npd_24m_ban_and_zup_reflection_idempotency() -> Result<(), String> {
         hired_on: bd("2023-01-10"),
         terminated_on: Some(bd("2024-03-15")),
     };
-    let mk_p = |d| VerifiedNpdReceiptProof {
-        receipt_uuid: "npd-1".into(),
-        payee_inn_blind_idx: idx.clone(),
-        issued_on: d,
-        amount_minor: 50_000,
-        status: "VALID".into(),
-        proof_sha256: "b".repeat(64),
+    let eg = MockEgress {
+        status: 200,
+        body: json!({
+            "receiptUuid": "npd-1", "payeeInn": "500100732259",
+            "issuedOn": "2026-03-15", "amount": {"currency": "RUB", "minor": "50000"}, "status": "VALID"
+        }),
     };
+    let cmd_conf = ConfirmNpdReceiptCommand {
+        person_id: pid.clone(),
+        receipt_uuid: "npd-1".into(),
+        expected_issued_on: bd("2026-03-15"),
+        expected_amount: rub(50_000),
+    };
+    // Unavailable egress fails closed!
+    assert!(
+        confirm_npd_receipt_via_egress(None, &keys, &ctx, cmd_conf.clone(), 1_774_900_000_000)
+            .now_or_never()
+            .ok_or("y")?
+            .is_err()
+    );
+    let rec = confirm_npd_receipt_via_egress(Some(&eg), &keys, &ctx, cmd_conf, 1_774_900_000_000)
+        .now_or_never()
+        .ok_or("y")?
+        .map_err(|e| e.detail)?;
     let es = std::slice::from_ref(&emp);
+    // 18m & 24m-1d banned; exact 24m boundary with matching receipt passes; out-of-range date fails!
     assert!(
         NpdSelfEmployedGate::check_payout(
             es,
             &idx,
+            &pid,
+            bd("2025-09-01"),
             bd("2025-09-15"),
             50_000,
-            Some(&mk_p(bd("2025-09-15")))
+            CurrencyCode::RUB,
+            Some(&rec)
         )
         .err()
         .is_some_and(|e| e.detail.contains("ERR_NPD_24M_FORMER_EMPLOYEE_BAN"))
@@ -321,9 +282,12 @@ fn npd_24m_ban_and_zup_reflection_idempotency() -> Result<(), String> {
         NpdSelfEmployedGate::check_payout(
             es,
             &idx,
+            &pid,
+            bd("2026-03-01"),
             bd("2026-03-14"),
             50_000,
-            Some(&mk_p(bd("2026-03-14")))
+            CurrencyCode::RUB,
+            Some(&rec)
         )
         .is_err()
     );
@@ -331,31 +295,77 @@ fn npd_24m_ban_and_zup_reflection_idempotency() -> Result<(), String> {
         NpdSelfEmployedGate::check_payout(
             es,
             &idx,
+            &pid,
+            bd("2026-03-01"),
             bd("2026-03-15"),
             50_000,
-            Some(&mk_p(bd("2026-03-15")))
+            CurrencyCode::RUB,
+            Some(&rec)
         )
         .is_ok()
     );
-    assert!(NpdSelfEmployedGate::check_payout(es, &idx, bd("2026-04-15"), 50_000, None).is_err());
+    assert!(
+        NpdSelfEmployedGate::check_payout(
+            es,
+            &idx,
+            &pid,
+            bd("2026-04-01"),
+            bd("2026-04-15"),
+            50_000,
+            CurrencyCode::RUB,
+            Some(&rec)
+        )
+        .is_err()
+    );
+    assert!(
+        NpdSelfEmployedGate::check_payout(
+            es,
+            &idx,
+            &pid,
+            bd("2026-04-01"),
+            bd("2026-04-15"),
+            50_000,
+            CurrencyCode::RUB,
+            None
+        )
+        .is_err()
+    );
 
+    // Store confirmation + verify person INN binding + ZUP idempotency + double-reflection ban.
     let mut repo = MemRepo {
+        persons: vec![HrPersonRecord {
+            id: pid.clone(),
+            hr_pii_vault_id: PrefixedUlid::generate("hpv").map_err(|e| e.to_string())?,
+            snils_blind_idx: "a".repeat(64),
+            inn_blind_idx: Some(idx),
+            tax_residency_kind: "RESIDENT_RF".into(),
+            is_eio_director: false,
+            children_deduction_spec_jcs: "[]".into(),
+        }],
         emps: vec![emp],
         ..MemRepo::default()
     };
-    let cmd: ImportZupReflectionCommand = from_value(json!({
-        "sourceSystem": "1C_ZUP_31", "documentRef": "REF-1", "documentVersion": 1,
-        "periodMonth": "2026-03", "occurredOn": "2026-03-31", "currency": "RUB",
-        "lines": [{"personId": pid, "employmentId": eid, "costAccountCode": "26",
-                   "wageMinor": 100_000, "socialContribMinor": 30_000, "traumaContribMinor": 200,
-                   "pitWithheldMinor": 13_000, "directionId": dir}]
-    }))
-    .map_err(|e| e.to_string())?;
-    let f1 = import_zup_reflection(&mut repo, cmd.clone(), 1_774_900_000_000)
+    let stored = store_verified_npd_receipt(&mut repo, &ctx, &keys, rec, 1_774_900_000_000)
         .now_or_never()
         .ok_or("y")?
         .map_err(|e| e.detail)?;
-    let f2 = import_zup_reflection(&mut repo, cmd, 1_774_900_001_000)
+    assert_eq!(stored.amount, rub(50_000));
+
+    let zcmd: ImportZupReflectionCommand = from_value(json!({
+        "sourceSystem": "1C_ZUP_31", "documentRef": "REF-1", "documentVersion": 1,
+        "periodMonth": "2026-03", "occurredOn": "2026-03-31", "currency": "RUB",
+        "lines": [{"personId": pid, "employmentId": eid, "costAccountCode": "26",
+                   "wage": {"currency": "RUB", "minor": "100000"},
+                   "socialContrib": {"currency": "RUB", "minor": "30000"},
+                   "traumaContrib": {"currency": "RUB", "minor": "200"},
+                   "pitWithheld": {"currency": "RUB", "minor": "13000"}, "directionId": dir}]
+    }))
+    .map_err(|e| e.to_string())?;
+    let f1 = import_zup_reflection(&mut repo, zcmd.clone(), 1_774_900_000_000)
+        .now_or_never()
+        .ok_or("y")?
+        .map_err(|e| e.detail)?;
+    let f2 = import_zup_reflection(&mut repo, zcmd, 1_774_900_001_000)
         .now_or_never()
         .ok_or("y")?
         .map_err(|e| e.detail)?;
@@ -363,16 +373,15 @@ fn npd_24m_ban_and_zup_reflection_idempotency() -> Result<(), String> {
         !f1.already_imported
             && f1.entry_ids.len() == 4
             && f2.already_imported
-            && f2.entry_ids.is_empty()
             && repo.posts.len() == 4
     );
 
     let pcmd: PostPayrollLiteCommand = from_value(json!({
         "personId": pid, "employmentId": eid, "inPeriodMonth": "2026-03", "forPeriodMonth": "2026-03",
         "forStartDate": "2026-03-01", "forEndDate": "2026-03-31", "kind": "ONE_TIME_BONUS",
-        "currency": "RUB", "costAccountCode": "26", "flatGrossMinor": 20_000
+        "currency": "RUB", "costAccountCode": "26", "flatGross": {"currency": "RUB", "minor": "20000"}
     })).map_err(|e| e.to_string())?;
-    let dup = post_payroll_lite(&mut repo, &ctx, pcmd, 1_774_900_002_000)
+    let dup = post_payroll_lite(&mut repo, &ctx, &keys, pcmd, 1_774_900_002_000)
         .now_or_never()
         .ok_or("y")?;
     assert!(

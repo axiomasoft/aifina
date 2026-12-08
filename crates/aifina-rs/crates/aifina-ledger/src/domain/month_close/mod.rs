@@ -6,12 +6,16 @@ pub mod cost_allocation;
 pub mod deferred_tax;
 /// Typed zero-float stage input structures loaded transactionally for `MonthCloseDAG`.
 pub mod inputs;
+/// Tax, precheck, payroll summary, and live ledger fact input structures.
+pub mod inputs_tax;
 /// Stage 0: MC-01..MC-36 read-only precheck audit.
 pub mod precheck;
 /// Pure calculators for Stages 1A..1D, 3..4, and 5..7.
 pub mod stages_ops;
 /// Pure calculators for Stages 6V, 8, and 11.
 pub mod stages_tax;
+/// Strict L0 decimal-string `serde` helpers for signed `i64` minor units on wire boundaries.
+pub mod wire_i64;
 
 use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
@@ -58,6 +62,29 @@ pub enum CloseStage {
 }
 
 impl CloseStage {
+    /// Canonical uppercase stage token persisted in `fin_month_close_run.completed_stages_jcs`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stage0Precheck => "STAGE0_PRECHECK",
+            Self::Stage1aAssets => "STAGE1A_ASSETS",
+            Self::Stage1bPrepaidDeferred => "STAGE1B_PREPAID_DEFERRED",
+            Self::Stage1cVacationReserve => "STAGE1C_VACATION_RESERVE",
+            Self::Stage1dAvcoTrueUp => "STAGE1D_AVCO_TRUE_UP",
+            Self::Stage2FxRevaluation => "STAGE2_FX_REVALUATION",
+            Self::Stage3DoubtfulDebt => "STAGE3_DOUBTFUL_DEBT",
+            Self::Stage4NormativeExpenses => "STAGE4_NORMATIVE_EXPENSES",
+            Self::Stage6vVatProportion => "STAGE6V_VAT_PROPORTION",
+            Self::Stage5CostPools => "STAGE5_COST_POOLS",
+            Self::Stage6AdminSelling => "STAGE6_ADMIN_SELLING",
+            Self::Stage7FinancialResult => "STAGE7_FINANCIAL_RESULT",
+            Self::Stage8CurrentTax => "STAGE8_CURRENT_TAX",
+            Self::Stage9DeferredTax => "STAGE9_DEFERRED_TAX",
+            Self::Stage10Finalize => "STAGE10_FINALIZE",
+            Self::Stage11YearReformation => "STAGE11_YEAR_REFORMATION",
+        }
+    }
+
     /// Canonical execution order for a civil month and reformation flag.
     #[must_use]
     pub fn canonical_plan(period: &str, is_reformation: bool) -> Vec<Self> {
@@ -306,6 +333,14 @@ pub fn quarter_for_period(period: &str) -> Result<String, ProblemDetails> {
         }
     };
     Ok(format!("{y}-{q}"))
+}
+
+/// Maps UTC epoch milliseconds to canonical civil posting period `YYYY-MM` (timezone independent).
+pub fn period_from_utc_ms(utc_ms: i64) -> Result<String, ProblemDetails> {
+    let bd = BusinessDate::from_utc_ms(utc_ms)
+        .map_err(|e| month_close_err("aifina.validation.invalid_payload", e.to_string(), 422))?;
+    let d = bd.inner();
+    Ok(format!("{:04}-{:02}", d.year(), d.month()))
 }
 
 /// Exact civil last day of `YYYY-MM` (leap-year accurate, timezone independent).

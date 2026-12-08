@@ -237,7 +237,7 @@ pub const REQUIRED_CLOSE_ROLES: [&str; 25] = [
 ];
 
 /// Additional tax/equity/year-end close roles.
-pub const EXTRA_CLOSE_ROLES: [&str; 12] = [
+pub const EXTRA_CLOSE_ROLES: [&str; 13] = [
     "special_regime_pnl",
     "year_reformation_hub",
     "profit_tax_payable",
@@ -250,6 +250,7 @@ pub const EXTRA_CLOSE_ROLES: [&str; 12] = [
     "retained_earnings",
     "uncovered_loss",
     "cash_in_transit",
+    "tax_norm_clearing",
 ];
 
 impl MonthCloseAccountRoles {
@@ -294,7 +295,35 @@ impl MonthCloseAccountRoles {
     }
 }
 
-/// Pinned month-close policy snapshot persisted in `org_setting` (`ledger.month_close_policy`).
+/// Organization-level accounting policy elections persisted in `org_setting` (`ledger.month_close_policy`).
+///
+/// Rates, rounding, FSBU 10 cutover date, pack digests, and CoA roles are NEVER accepted from
+/// callers here; they are resolved strictly from the verified tax pack and installed CoA profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OrgClosePolicyElections {
+    /// Whether direct costing is enabled prior to pack `force_period_cost_from`.
+    #[serde(default)]
+    pub direct_costing_enabled: bool,
+    /// Maximum allowed business days for stale cash-in-transit items (`57.01`).
+    pub transit_max_business_days: u16,
+    /// Whether special simplified tax regime applies instead of general profit tax.
+    #[serde(default)]
+    pub special_tax_regime: bool,
+}
+
+impl OrgClosePolicyElections {
+    /// Validates organization policy elections.
+    pub fn validate(&self) -> Result<(), ProblemDetails> {
+        if self.transit_max_business_days == 0 {
+            return Err(invalid("transitMaxBusinessDays must be >= 1"));
+        }
+        Ok(())
+    }
+}
+
+/// Resolved month-close policy snapshot assembled inside the TX from org elections,
+/// verified `regc_package`/`tax_rule` pack, and installed CoA profile close roles.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PinnedMonthClosePolicy {
@@ -312,6 +341,10 @@ pub struct PinnedMonthClosePolicy {
     pub profit_tax_fb_rate: RationalRate,
     /// Regional budget share of total profit tax rate.
     pub profit_tax_rb_rate: RationalRate,
+    /// Normative representation expense cap rate on YTD FOT (`4/100`).
+    pub normative_fot_cap_rate: RationalRate,
+    /// Normative advertising prize cap rate on YTD revenue (`1/100`).
+    pub normative_rev_cap_rate: RationalRate,
     /// Explicit rounding mode for all tax/close calculations.
     pub rounding: RoundingMode,
     /// Whether special simplified tax regime applies instead of general profit tax.

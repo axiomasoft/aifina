@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use aifina_core::{Money, PrefixedUlid, ProblemDetails, QtyMicro, domain::temporal::TemporalSlice};
+use aifina_core::{
+    Money, PrefixedUlid, ProblemDetails, QtyMicro, canonicalize_jcs_string,
+    domain::temporal::TemporalSlice,
+};
 use aifina_ledger::application::posting_pipeline::PostingPipeline;
 use aifina_ledger::domain::coa::{AccountVersion, BookScope, LegInput, LegSide};
 use aifina_ledger::domain::dimensions::HotDimensionSlots;
@@ -48,25 +51,34 @@ async fn post_sensitive_gl(
             ))
         })?;
     let m = Money::new(p.amount_minor, p.currency).map_err(db_err)?;
-    let nu_m = if dr_v.is_tax_tracked && cr_v.is_tax_tracked {
-        m
-    } else {
-        Money::new(0, p.currency).map_err(db_err)?
-    };
+    let zero_m = Money::new(0, p.currency).map_err(db_err)?;
+    let dr_nu = if dr_v.is_tax_tracked { m } else { zero_m };
+    let cr_nu = if cr_v.is_tax_tracked { m } else { zero_m };
+    let pair_nu = if dr_nu.minor != 0 { dr_nu } else { cr_nu };
     let d = p.occurred_on.inner();
     let qtr = format!("{:04}-Q{}", d.year(), (d.month() - 1) / 3 + 1);
-    let slots = HotDimensionSlots {
-        direction_id: p.direction_id.clone(),
-        article_id: p.article_id.clone(),
-        ..HotDimensionSlots::default()
+    let slots_for = |av: &AccountVersion| {
+        let req = |k: &str| {
+            av.subkonto_schema
+                .required_dims
+                .iter()
+                .any(|d| d.as_str() == k)
+        };
+        HotDimensionSlots {
+            party_id: req("PARTY").then(|| p.party_id.clone()).flatten(),
+            contract_id: req("CONTRACT").then(|| p.contract_id.clone()).flatten(),
+            direction_id: p.direction_id.clone(),
+            article_id: p.article_id.clone(),
+            open_item_id: None,
+        }
     };
-    let mk = |av: &AccountVersion, side: LegSide| JournalLine {
+    let mk = |av: &AccountVersion, side: LegSide, nu_m: Money| JournalLine {
         leg: LegInput {
             account_version_id: av.id.clone(),
             side,
             amount: m,
             base_amount: m,
-            hot_slots: slots.clone(),
+            hot_slots: slots_for(av),
             extra_dims: BTreeMap::new(),
         },
         nu_amount: nu_m,
@@ -82,7 +94,7 @@ async fn post_sensitive_gl(
         doc_signed_on: p.occurred_on,
         edo_received_on: None,
         occurred_on: p.occurred_on,
-        tax_period_nu: (nu_m.minor != 0).then_some(qtr),
+        tax_period_nu: (dr_nu.minor != 0 || cr_nu.minor != 0).then_some(qtr),
         vat_period: None,
         vat_sheet_kind: None,
         functional_currency: p.currency,
@@ -90,12 +102,15 @@ async fn post_sensitive_gl(
         entries: vec![JournalEntry {
             book_code: BookScope::Rsbu,
             occurred_on: None,
-            lines: vec![mk(&dr_v, LegSide::Debit), mk(&cr_v, LegSide::Credit)],
+            lines: vec![
+                mk(&dr_v, LegSide::Debit, dr_nu),
+                mk(&cr_v, LegSide::Credit, cr_nu),
+            ],
             pairs: vec![JournalPair {
                 debit_line_no: 1,
                 credit_line_no: 2,
                 base_amount: m,
-                nu_amount: nu_m,
+                nu_amount: pair_nu,
             }],
         }],
     };
@@ -239,10 +254,59 @@ pub(super) async fn execute_mutation(
             Ok(PayrollRepoReceipt::Ack)
         }
         PayrollRepoMutation::PostSensitiveEntry(p) => post_sensitive_gl(repo, &p, now_ms).await,
-        PayrollRepoMutation::MarkEfs1SignedSent(fid, vref) => {
+        PayrollRepoMutation::StoreVerifiedNpdReceipt(rec) => {
+            let sid = PrefixedUlid::generate("set").map_err(db_err)?;
+            let key = format!("payroll.npd_confirmation.{}", rec.id.as_str());
+            let jcs = canonicalize_jcs_string(&rec).map_err(db_err)?;
             sqlx::query(
+                "INSERT INTO public.org_setting (id,org_id,created_at,key,value,value_type,declaration_version,updated_at) \
+                 VALUES ($1,$2,$3,$4,$5,'json',1,$3) \
+                 ON CONFLICT (org_id,key) DO UPDATE SET value=EXCLUDED.value,declaration_version=public.org_setting.declaration_version+1,updated_at=EXCLUDED.updated_at",
+            )
+            .bind(sid.as_str()).bind(org).bind(now_ms).bind(&key).bind(&jcs)
+            .execute(&mut *repo.conn).await.map_err(db_err)?;
+            Ok(PayrollRepoReceipt::Ack)
+        }
+        PayrollRepoMutation::MarkNpdReceiptConsumed(cid, rid) => {
+            let key = format!("payroll.npd_confirmation.{}", cid.as_str());
+            let raw: Option<String> = sqlx::query_scalar(
+                "SELECT value FROM public.org_setting WHERE org_id=$1 AND key=$2 FOR UPDATE",
+            )
+            .bind(org)
+            .bind(&key)
+            .fetch_optional(&mut *repo.conn)
+            .await
+            .map_err(db_err)?;
+            let Some(s) = raw else {
+                return Err(ProblemDetails::from_code(
+                    "aifina.payroll.npd_receipt_required",
+                    "verified NPD confirmation missing",
+                )
+                .with_status(422));
+            };
+            let mut rec: aifina_ports::ports::payroll::VerifiedNpdReceiptRecord =
+                serde_json::from_str(&s).map_err(db_err)?;
+            if rec.consumed_by_register_id.is_some() {
+                return Err(ProblemDetails::from_code(
+                    "aifina.payroll.npd_receipt_already_consumed",
+                    "ERR_NPD_RECEIPT_ALREADY_CONSUMED",
+                )
+                .with_status(409));
+            }
+            rec.consumed_by_register_id = Some(rid);
+            let jcs = canonicalize_jcs_string(&rec).map_err(db_err)?;
+            sqlx::query(
+                "UPDATE public.org_setting SET value=$3,declaration_version=declaration_version+1,updated_at=$4 \
+                 WHERE org_id=$1 AND key=$2",
+            )
+            .bind(org).bind(&key).bind(&jcs).bind(now_ms)
+            .execute(&mut *repo.conn).await.map_err(db_err)?;
+            Ok(PayrollRepoReceipt::Ack)
+        }
+        PayrollRepoMutation::MarkEfs1SignedSent(fid, vref) => {
+            let res = sqlx::query(
                 "UPDATE public.hr_efs1_outbox SET status='SIGNED_SENT', xml_vaulter_ref=$3 \
-                 WHERE org_id=$1 AND id=$2",
+                 WHERE org_id=$1 AND id=$2 AND status='QUEUED'",
             )
             .bind(org)
             .bind(fid.as_str())
@@ -250,6 +314,13 @@ pub(super) async fn execute_mutation(
             .execute(&mut *repo.conn)
             .await
             .map_err(db_err)?;
+            if res.rows_affected() != 1 {
+                return Err(ProblemDetails::from_code(
+                    "aifina.payroll.efs1_not_queued",
+                    format!("EFS-1 outbox row `{fid}` missing or not in QUEUED status"),
+                )
+                .with_status(409));
+            }
             Ok(PayrollRepoReceipt::Ack)
         }
     }

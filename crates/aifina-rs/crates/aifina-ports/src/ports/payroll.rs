@@ -4,11 +4,43 @@
 //! [`DynSyncPayrollRepo`], while `configs/payroll` implements [`PayrollCommandHandler`].
 
 use aifina_core::{
-    BusinessDate, CurrencyCode, JournalEntryId, OrgId, PrefixedUlid, ProblemDetails, TenantCtx,
+    BusinessDate, CurrencyCode, JournalEntryId, OrgId, PartyId, PrefixedUlid, ProblemDetails,
+    TenantCtx,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
+
+/// Stored server-verified FNS NPD receipt confirmation (`EgressPort` verified before write TX).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifiedNpdReceiptRecord {
+    /// Confirmation ULID (`npc_...`).
+    pub id: PrefixedUlid,
+    /// Target natural person ULID (`pty_...`).
+    pub person_id: PrefixedUlid,
+    /// FNS receipt UUID.
+    pub receipt_uuid: String,
+    /// Payee INN blind index derived from FNS response (never caller-claimed).
+    pub payee_inn_blind_idx: String,
+    /// Receipt issue date confirmed by FNS.
+    pub issued_on: BusinessDate,
+    /// Verified receipt amount in minor units.
+    pub amount_minor: i64,
+    /// Verified receipt currency.
+    pub currency: CurrencyCode,
+    /// Confirmed receipt status (`"VALID"`).
+    pub status: String,
+    /// SHA-256 hex digest of verified FNS response payload.
+    pub proof_sha256: String,
+    /// Host HMAC-SHA256 attestation over the verified confirmation envelope.
+    pub attestation_hmac: String,
+    /// Verification timestamp in UTC ms.
+    pub verified_at_ms: i64,
+    /// Register row ID that consumed this receipt (prevents reuse across payouts).
+    #[serde(default)]
+    pub consumed_by_register_id: Option<PrefixedUlid>,
+}
 
 /// Fiscal-year payroll register projection row for `StickyPayrollRouter`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +243,10 @@ pub struct SensitivePayrollPosting {
     pub direction_id: Option<PrefixedUlid>,
     /// Optional article hot slot.
     pub article_id: Option<PrefixedUlid>,
+    /// Optional counterparty hot slot (required when posting to `76.09` for NPD/GPH).
+    pub party_id: Option<PartyId>,
+    /// Optional contract hot slot (required when posting to `76.09` for NPD/GPH).
+    pub contract_id: Option<PrefixedUlid>,
     /// Audit description (zero raw PII).
     pub description: String,
 }
@@ -242,6 +278,12 @@ pub enum PayrollRepoQuery {
         /// `true` if caller is ZUP import, `false` if local M1 Lite.
         is_zup: bool,
     },
+    /// Looks up a single person by `person_id`.
+    LoadPerson(PrefixedUlid),
+    /// Loads a single EFS-1 outbox row by ID.
+    LoadEfs1Event(PrefixedUlid),
+    /// Loads a stored `EgressPort`-verified NPD receipt confirmation by ID.
+    LoadVerifiedNpdReceipt(PrefixedUlid),
     /// Looks up prior ZUP import digest by `import_key`.
     FindImportDigest(String),
 }
@@ -249,12 +291,16 @@ pub enum PayrollRepoQuery {
 /// Typed read answer returned by Dual-DB store repositories.
 #[derive(Debug, Clone)]
 pub enum PayrollRepoAnswer {
-    /// Result of `FindPersonByBlindIdx`.
+    /// Result of `FindPersonByBlindIdx` or `LoadPerson`.
     Person(Option<HrPersonRecord>),
     /// Result of `LoadPersonEmployments`.
     Employments(Vec<HrEmploymentRecord>),
     /// Result of `LoadEmployment`.
     Employment(Option<HrEmploymentRecord>),
+    /// Result of `LoadEfs1Event`.
+    Efs1Event(Option<HrEfs1OutboxRecord>),
+    /// Result of `LoadVerifiedNpdReceipt`.
+    VerifiedNpdReceipt(Option<VerifiedNpdReceiptRecord>),
     /// Result of `LoadNonWorkingDates`.
     Dates(Vec<BusinessDate>),
     /// Result of `LoadEngineMode`.
@@ -280,7 +326,11 @@ pub enum PayrollRepoMutation {
     InsertPayRegisterRow(PayCalcRegisterRecord),
     /// Posts one sealed sensitive GL entry (`is_sensitive_entry = true`).
     PostSensitiveEntry(SensitivePayrollPosting),
-    /// Marks EFS-1 outbox row `SIGNED_SENT`.
+    /// Persists an `EgressPort`-verified NPD receipt confirmation.
+    StoreVerifiedNpdReceipt(VerifiedNpdReceiptRecord),
+    /// Marks a verified NPD receipt confirmation consumed by a posted register row.
+    MarkNpdReceiptConsumed(PrefixedUlid, PrefixedUlid),
+    /// Marks a `QUEUED` EFS-1 outbox row `SIGNED_SENT` (fails with 409 if not `QUEUED`).
     MarkEfs1SignedSent(PrefixedUlid, String),
 }
 
@@ -324,6 +374,22 @@ pub trait DynSyncPayrollRepo {
 pub trait PayrollCommandHandler: Send + Sync {
     /// Returns the required RBAC ability for `key`, or `None` if not a payroll/HR command.
     fn ability(&self, key: &str) -> Option<&'static str>;
+    /// Optional 32-byte host-derived secret used to key outbox/receipt PII redaction HMAC digests.
+    fn redaction_key_material(&self) -> Option<[u8; 32]> {
+        None
+    }
+    /// Optional pre-transaction network/egress verification step executed strictly BEFORE opening
+    /// any DB write transaction (e.g. FNS NPD receipt confirmation, SFR EFS-1 container delivery).
+    /// Returns `Ok(Some(prepared_json))` to substitute into TX dispatch, or `Ok(None)` when none needed.
+    fn pre_tx_prepare<'a>(
+        &'a self,
+        _ctx: &'a TenantCtx,
+        _key: &'a str,
+        _raw_json: &'a str,
+        _now_ms: i64,
+    ) -> BoxFuture<'a, Result<Option<String>, ProblemDetails>> {
+        Box::pin(async { Ok(None) })
+    }
     /// Dispatches a payroll/HR command inside an async PG TX2.
     fn dispatch_async<'a>(
         &'a self,

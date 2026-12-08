@@ -4,12 +4,39 @@
 use std::collections::BTreeMap;
 
 use aifina_authz::{PayrollAccrualInput, StickyPayrollRouter};
-use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_core::{CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx};
 use aifina_ports::QueryPage;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 
 use super::db_err;
+
+fn dir_allowed(ctx: &TenantCtx, dir: Option<&str>) -> bool {
+    if ctx.visible_direction_ids == "*" {
+        return true;
+    }
+    dir.is_some_and(|d| ctx.visible_direction_ids.split(',').any(|s| s.trim() == d))
+}
+
+async fn load_org_currency(
+    conn: &mut PgConnection,
+    org: &str,
+) -> Result<CurrencyCode, ProblemDetails> {
+    let raw: Option<String> =
+        sqlx::query_scalar("SELECT functional_currency FROM public.core_organization WHERE id=$1")
+            .bind(org)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    let s = raw.ok_or_else(|| {
+        ProblemDetails::from_code(
+            "aifina.payroll.missing_org_currency",
+            format!("organization `{org}` functional_currency not found"),
+        )
+        .with_status(422)
+    })?;
+    CurrencyCode::parse(&s).map_err(db_err)
+}
 
 /// Executes a registered HR / payroll query via [`PlacementRouter`] (primary RW TX for fail-closed
 /// `hr.pii_vault.reveal` audit writes; consistent read TX for all other payroll views).
@@ -118,49 +145,55 @@ pub async fn query(
             )
             .bind(org).bind(pid)
             .fetch_all(&mut *conn).await.map_err(db_err)?;
-            let items: Vec<Value> = rows
-                .iter()
-                .map(|r| {
-                    Ok(json!({
-                        "id": r.try_get::<String, _>("id").map_err(db_err)?,
-                        "personId": r.try_get::<String, _>("person_id").map_err(db_err)?,
-                        "staffingSlotId": r.try_get::<Option<String>, _>("staffing_slot_id").map_err(db_err)?,
-                        "directionId": r.try_get::<String, _>("direction_id").map_err(db_err)?,
-                        "employmentKind": r.try_get::<String, _>("employment_kind").map_err(db_err)?,
-                        "fteFractionBps": r.try_get::<i64, _>("fte_fraction_bps").map_err(db_err)?,
-                        "isExecutiveSecret": r.try_get::<bool, _>("is_executive_secret").map_err(db_err)?,
-                        "hiredOn": r.try_get::<String, _>("hired_on").map_err(db_err)?,
-                        "terminatedOn": r.try_get::<Option<String>, _>("terminated_on").map_err(db_err)?,
-                    }))
-                })
-                .collect::<Result<_, ProblemDetails>>()?;
+            let mut items = Vec::with_capacity(rows.len());
+            for r in &rows {
+                let d: String = r.try_get("direction_id").map_err(db_err)?;
+                if !dir_allowed(ctx, Some(&d)) {
+                    continue;
+                }
+                items.push(json!({
+                    "id": r.try_get::<String, _>("id").map_err(db_err)?,
+                    "personId": r.try_get::<String, _>("person_id").map_err(db_err)?,
+                    "staffingSlotId": r.try_get::<Option<String>, _>("staffing_slot_id").map_err(db_err)?,
+                    "directionId": d,
+                    "employmentKind": r.try_get::<String, _>("employment_kind").map_err(db_err)?,
+                    "fteFractionBps": r.try_get::<i64, _>("fte_fraction_bps").map_err(db_err)?,
+                    "isExecutiveSecret": r.try_get::<bool, _>("is_executive_secret").map_err(db_err)?,
+                    "hiredOn": r.try_get::<String, _>("hired_on").map_err(db_err)?,
+                    "terminatedOn": r.try_get::<Option<String>, _>("terminated_on").map_err(db_err)?,
+                }));
+            }
             json!({ "employments": items })
         }
         "hr.efs1.outbox" => {
             let eid = filters.get("employmentId").and_then(Value::as_str);
             let rows = sqlx::query(
-                "SELECT id,employment_id,signed_event_id,event_code,gph_trauma_insured,event_date,\
-                        statutory_deadline_ts,status,xml_vaulter_ref \
-                 FROM public.hr_efs1_outbox WHERE org_id=$1 AND ($2::text IS NULL OR employment_id=$2) ORDER BY created_at, id",
+                "SELECT o.id,o.employment_id,o.signed_event_id,o.event_code,o.gph_trauma_insured,\
+                        o.event_date,o.statutory_deadline_ts,o.status,o.xml_vaulter_ref,e.direction_id \
+                 FROM public.hr_efs1_outbox o \
+                 JOIN public.hr_employment e ON e.org_id=o.org_id AND e.id=o.employment_id \
+                 WHERE o.org_id=$1 AND ($2::text IS NULL OR o.employment_id=$2) ORDER BY o.created_at, o.id",
             )
             .bind(org).bind(eid)
             .fetch_all(&mut *conn).await.map_err(db_err)?;
-            let items: Vec<Value> = rows
-                .iter()
-                .map(|r| {
-                    Ok(json!({
-                        "id": r.try_get::<String, _>("id").map_err(db_err)?,
-                        "employmentId": r.try_get::<String, _>("employment_id").map_err(db_err)?,
-                        "signedEventId": r.try_get::<String, _>("signed_event_id").map_err(db_err)?,
-                        "eventCode": r.try_get::<String, _>("event_code").map_err(db_err)?,
-                        "gphTraumaInsured": r.try_get::<bool, _>("gph_trauma_insured").map_err(db_err)?,
-                        "eventDate": r.try_get::<String, _>("event_date").map_err(db_err)?,
-                        "statutoryDeadlineTs": r.try_get::<i64, _>("statutory_deadline_ts").map_err(db_err)?,
-                        "status": r.try_get::<String, _>("status").map_err(db_err)?,
-                        "xmlVaulterRef": r.try_get::<Option<String>, _>("xml_vaulter_ref").map_err(db_err)?,
-                    }))
-                })
-                .collect::<Result<_, ProblemDetails>>()?;
+            let mut items = Vec::new();
+            for r in &rows {
+                let d: String = r.try_get("direction_id").map_err(db_err)?;
+                if !dir_allowed(ctx, Some(&d)) {
+                    continue;
+                }
+                items.push(json!({
+                    "id": r.try_get::<String, _>("id").map_err(db_err)?,
+                    "employmentId": r.try_get::<String, _>("employment_id").map_err(db_err)?,
+                    "signedEventId": r.try_get::<String, _>("signed_event_id").map_err(db_err)?,
+                    "eventCode": r.try_get::<String, _>("event_code").map_err(db_err)?,
+                    "gphTraumaInsured": r.try_get::<bool, _>("gph_trauma_insured").map_err(db_err)?,
+                    "eventDate": r.try_get::<String, _>("event_date").map_err(db_err)?,
+                    "statutoryDeadlineTs": r.try_get::<i64, _>("statutory_deadline_ts").map_err(db_err)?,
+                    "status": r.try_get::<String, _>("status").map_err(db_err)?,
+                    "xmlVaulterRef": r.try_get::<Option<String>, _>("xml_vaulter_ref").map_err(db_err)?,
+                }));
+            }
             json!({ "events": items })
         }
         "payroll.register.read" => {
@@ -171,6 +204,7 @@ pub async fn query(
                 )
                 .with_status(403));
             }
+            let cur = load_org_currency(conn, org).await?;
             let month = filters.get("inPeriodMonth").and_then(Value::as_str);
             let rows = sqlx::query(
                 "SELECT id,person_id,employment_id,direction_id,in_period_month,for_period_month,\
@@ -180,27 +214,31 @@ pub async fn query(
             )
             .bind(org).bind(month)
             .fetch_all(&mut *conn).await.map_err(db_err)?;
-            let items: Vec<Value> = rows
-                .iter()
-                .map(|r| {
-                    Ok(json!({
-                        "id": r.try_get::<String, _>("id").map_err(db_err)?,
-                        "personId": r.try_get::<String, _>("person_id").map_err(db_err)?,
-                        "employmentId": r.try_get::<String, _>("employment_id").map_err(db_err)?,
-                        "directionId": r.try_get::<Option<String>, _>("direction_id").map_err(db_err)?,
-                        "inPeriodMonth": r.try_get::<String, _>("in_period_month").map_err(db_err)?,
-                        "forPeriodMonth": r.try_get::<String, _>("for_period_month").map_err(db_err)?,
-                        "componentCode": r.try_get::<String, _>("component_code").map_err(db_err)?,
-                        "amountMinor": r.try_get::<i64, _>("amount_minor").map_err(db_err)?,
-                        "isSensitiveEntry": r.try_get::<bool, _>("is_sensitive_entry").map_err(db_err)?,
-                        "sourceImportKey": r.try_get::<Option<String>, _>("source_import_key").map_err(db_err)?,
-                        "postedEntryId": r.try_get::<Option<String>, _>("posted_entry_id").map_err(db_err)?,
-                    }))
-                })
-                .collect::<Result<_, ProblemDetails>>()?;
+            let mut items = Vec::with_capacity(rows.len());
+            for r in &rows {
+                let d: Option<String> = r.try_get("direction_id").map_err(db_err)?;
+                if !dir_allowed(ctx, d.as_deref()) {
+                    continue;
+                }
+                let amt: i64 = r.try_get("amount_minor").map_err(db_err)?;
+                items.push(json!({
+                    "id": r.try_get::<String, _>("id").map_err(db_err)?,
+                    "personId": r.try_get::<String, _>("person_id").map_err(db_err)?,
+                    "employmentId": r.try_get::<String, _>("employment_id").map_err(db_err)?,
+                    "directionId": d,
+                    "inPeriodMonth": r.try_get::<String, _>("in_period_month").map_err(db_err)?,
+                    "forPeriodMonth": r.try_get::<String, _>("for_period_month").map_err(db_err)?,
+                    "componentCode": r.try_get::<String, _>("component_code").map_err(db_err)?,
+                    "amount": { "currency": cur.as_str(), "minor": amt.to_string() },
+                    "isSensitiveEntry": r.try_get::<bool, _>("is_sensitive_entry").map_err(db_err)?,
+                    "sourceImportKey": r.try_get::<Option<String>, _>("source_import_key").map_err(db_err)?,
+                    "postedEntryId": r.try_get::<Option<String>, _>("posted_entry_id").map_err(db_err)?,
+                }));
+            }
             json!({ "rows": items })
         }
         "payroll.summary.read" => {
+            let cur = load_org_currency(conn, org).await?;
             let month = filters
                 .get("inPeriodMonth")
                 .and_then(Value::as_str)
@@ -221,11 +259,15 @@ pub async fn query(
             .fetch_all(&mut *conn).await.map_err(db_err)?;
             let mut by_month: BTreeMap<String, Vec<PayrollAccrualInput>> = BTreeMap::new();
             for r in &rows {
+                let d: Option<String> = r.try_get("direction_id").map_err(db_err)?;
+                if !dir_allowed(ctx, d.as_deref()) {
+                    continue;
+                }
                 let m: String = r.try_get("in_period_month").map_err(db_err)?;
                 by_month.entry(m).or_default().push(PayrollAccrualInput {
                     org_id: ctx.org_id.clone(),
                     fiscal_year: fy,
-                    direction_id: r.try_get("direction_id").map_err(db_err)?,
+                    direction_id: d,
                     cost_account: "20.01".into(),
                     person_id: r.try_get("person_id").map_err(db_err)?,
                     gross_minor: r.try_get("amount_minor").map_err(db_err)?,
@@ -240,7 +282,19 @@ pub async fn query(
                     buckets = b;
                 }
             }
-            json!({ "buckets": buckets })
+            let wire_buckets: Vec<Value> = buckets
+                .into_iter()
+                .map(|b| {
+                    json!({
+                        "directionId": b.direction_id,
+                        "costAccount": b.cost_account,
+                        "distinctPeople": b.distinct_people,
+                        "totalGross": { "currency": cur.as_str(), "minor": b.total_gross_minor.to_string() },
+                        "rolledUp": b.rolled_up,
+                    })
+                })
+                .collect();
+            json!({ "buckets": wire_buckets })
         }
         "hr.pii_vault.reveal" => {
             if !ctx.read_sensitive {

@@ -1,36 +1,42 @@
 //! SQLite 3.54+ STRICT implementation of `MonthCloseRepository` on [`SqliteSettlementRepository`].
 
+use std::collections::BTreeMap;
+
 use aifina_core::{
     BusinessDate, JournalEntryId, PrefixedUlid, ProblemDetails, canonicalize_jcs_string,
-    jcs_sha256_hex,
 };
 use aifina_ledger::domain::coa::BookScope;
-use aifina_ledger::domain::month_close::CloseRunStatus;
+use aifina_ledger::domain::dimensions::{ExtraDimTypeCode, canonicalize_extra_dimensions};
 use aifina_ledger::domain::month_close::deferred_tax::{
     DeferredTaxBalanceSnap, DeferredTaxItemSnap,
 };
-use aifina_ledger::domain::month_close::inputs::PayrollCloseSummary;
+use aifina_ledger::domain::month_close::inputs::{
+    CostPoolLedgerBalances, PnlAndTaxLedgerFacts, PriorDeferredTaxBalance,
+};
 use aifina_ledger::domain::month_close::stages_tax::Vat170ProportionSnapshot;
-use aifina_ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
+use aifina_ledger::domain::month_close::{CloseRunStatus, CloseStage};
+use aifina_ledger::domain::periods::statutory_policy::{
+    MonthCloseAccountRoles, OrgClosePolicyElections, PinnedMonthClosePolicy,
+};
+use aifina_ledger::ports::dimensions::DimensionSetRepository;
 use aifina_ledger::ports::month_close::{
     LoadedCloseBundle, MonthCloseRepository, MonthCloseRunRecord, MonthCloseStageData,
 };
-use aifina_ledger::ports::periods::PinnedPolicyRepository;
 use rusqlite::{OptionalExtension, params};
 
+use crate::adapters::coa::SqliteCoaRepository;
 use crate::adapters::settlement::SqliteSettlementRepository;
 
 use super::db_err;
+use super::ledger_facts::{
+    load_cost_pool_balances, load_pnl_and_tax_facts, load_prior_deferred_balances,
+    load_year_end_balances,
+};
+use super::policy_loader::{POLICY_KEY, inputs_key, load_close_bundle, resolve_policy_from_pack};
 use super::snapshots::{
     ensure_period_soft_closed, finalize_close_run, persist_deferred_balance_snap,
     persist_deferred_item_snap, persist_vat_170_snapshot, upsert_setting,
 };
-
-const POLICY_KEY: &str = "ledger.month_close_policy";
-
-fn inputs_key(book: BookScope, period: &str) -> String {
-    format!("ledger.month_close_inputs.{}.{period}", book.as_str())
-}
 
 fn parse_status(raw: &str) -> Result<CloseRunStatus, ProblemDetails> {
     match raw {
@@ -51,38 +57,21 @@ fn parse_book(raw: &str) -> Result<BookScope, ProblemDetails> {
     }
 }
 
-fn end_epoch_ms(d: BusinessDate) -> Result<i64, ProblemDetails> {
-    d.inner()
-        .at(23, 59, 59, 999_000_000)
-        .in_tz("UTC")
-        .map(|z| z.timestamp().as_millisecond())
-        .map_err(db_err)
-}
-
 impl MonthCloseRepository for SqliteSettlementRepository<'_> {
-    async fn load_month_close_policy(
+    async fn resolve_month_close_policy(
         &mut self,
-    ) -> Result<Option<PinnedMonthClosePolicy>, ProblemDetails> {
-        let raw: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT value FROM org_setting WHERE org_id=?1 AND key=?2",
-                params![self.ctx.org_id.as_str(), POLICY_KEY],
-                |r| r.get("value"),
-            )
-            .optional()
-            .map_err(db_err)?;
-        raw.as_deref()
-            .map(|s| serde_json::from_str(s).map_err(db_err))
-            .transpose()
+        book: BookScope,
+        as_of: BusinessDate,
+    ) -> Result<PinnedMonthClosePolicy, ProblemDetails> {
+        resolve_policy_from_pack(self.conn, self.ctx.org_id.as_str(), book, as_of)
     }
 
-    async fn save_month_close_policy(
+    async fn save_month_close_elections(
         &mut self,
-        policy: &PinnedMonthClosePolicy,
+        elections: &OrgClosePolicyElections,
         now_ms: i64,
     ) -> Result<(), ProblemDetails> {
-        let jcs = canonicalize_jcs_string(policy).map_err(db_err)?;
+        let jcs = canonicalize_jcs_string(elections).map_err(db_err)?;
         upsert_setting(
             self.conn,
             self.ctx.org_id.as_str(),
@@ -177,106 +166,57 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
         period: &str,
         end: BusinessDate,
     ) -> Result<LoadedCloseBundle, ProblemDetails> {
-        let org = self.ctx.org_id.as_str();
-        let coa_sha: String = self
-            .conn
-            .query_row(
-                "SELECT profile_sha256 FROM fin_coa_profile WHERE org_id=?1 AND book_scope IN (?2,'SHARED') ORDER BY updated_at DESC LIMIT 1",
-                params![org, book.as_str()],
-                |r| r.get("profile_sha256"),
-            )
-            .optional()
-            .map_err(db_err)?
-            .unwrap_or_else(|| "0".repeat(64));
-        let (max_seq, cnt): (i64, i64) = self
-            .conn
-            .query_row(
-                "SELECT COALESCE(MAX(sequence), 0) AS max_seq, COUNT(*) AS cnt \
-                 FROM fin_journal_entry \
-                 WHERE org_id=?1 AND book_code=?2 AND posting_period=?3 \
-                   AND entry_kind NOT IN ('month_close','year_reformation') AND close_run_id IS NULL",
-                params![org, book.as_str(), period],
-                |r| Ok((r.get("max_seq")?, r.get("cnt")?)),
-            )
-            .map_err(db_err)?;
-        let mut fx_stmt = self
-            .conn
-            .prepare(
-                "SELECT currency_from,currency_to,rate_date,rate_nano,unit_scale \
-                 FROM ref_exchange_rate WHERE rate_date <= ?1 \
-                 ORDER BY currency_from,currency_to,rate_date,created_at",
-            )
-            .map_err(db_err)?;
-        let fx_vec: Vec<(String, String, i64, i64, i64)> = fx_stmt
-            .query_map(params![end_epoch_ms(end)?], |r| {
-                Ok((
-                    r.get("currency_from")?,
-                    r.get("currency_to")?,
-                    r.get("rate_date")?,
-                    r.get("rate_nano")?,
-                    r.get("unit_scale")?,
-                ))
-            })
-            .map_err(db_err)?
-            .collect::<Result<_, _>>()
-            .map_err(db_err)?;
-        let fx_rates_digest = jcs_sha256_hex(&fx_vec).map_err(db_err)?;
-        let year_prefix = format!("{}-%", &period[..4]);
-        let mut p_stmt = self
-            .conn
-            .prepare(
-                "SELECT id,in_period_month,amount_minor FROM pay_calc_register \
-                 WHERE org_id=?1 AND in_period_month LIKE ?2 AND in_period_month <= ?3 \
-                 ORDER BY in_period_month, id",
-            )
-            .map_err(db_err)?;
-        let pay_rows: Vec<(String, String, i64)> = p_stmt
-            .query_map(params![org, year_prefix, period], |r| {
-                Ok((
-                    r.get("id")?,
-                    r.get("in_period_month")?,
-                    r.get("amount_minor")?,
-                ))
-            })
-            .map_err(db_err)?
-            .collect::<Result<_, _>>()
-            .map_err(db_err)?;
-        let (mut ytd, mut per) = (0i64, 0i64);
-        for (_, m, a) in &pay_rows {
-            ytd = ytd.saturating_add(*a);
-            if m == period {
-                per = per.saturating_add(*a);
-            }
-        }
-        let pay_digest = jcs_sha256_hex(&pay_rows).map_err(db_err)?;
-        let sd_raw: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT value FROM org_setting WHERE org_id=?1 AND key=?2",
-                params![org, inputs_key(book, period)],
-                |r| r.get("value"),
-            )
-            .optional()
-            .map_err(db_err)?;
-        let stage_data = sd_raw
-            .as_deref()
-            .map(|s| serde_json::from_str(s).map_err(db_err))
-            .transpose()?
-            .unwrap_or_default();
-        let (_, epoch) = self.read_book_period_state(book, period).await?;
-        Ok(LoadedCloseBundle {
-            coa_profile_sha256: coa_sha,
-            regular_watermark_seq: max_seq,
-            regular_entry_count: cnt,
-            fx_rates_digest,
-            payroll: PayrollCloseSummary {
-                ytd_fot_minor: ytd,
-                period_gross_minor: per,
-                register_version_digest: pay_digest,
-            },
-            stage_data,
-            license_admission_epoch: epoch,
-        })
+        load_close_bundle(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            book,
+            period,
+            end,
+            self.license_admission_epoch,
+        )
+    }
+
+    async fn load_cost_pool_ledger_balances(
+        &mut self,
+        book: BookScope,
+        period: &str,
+        roles: &MonthCloseAccountRoles,
+    ) -> Result<CostPoolLedgerBalances, ProblemDetails> {
+        load_cost_pool_balances(self.conn, self.ctx.org_id.as_str(), book, period, roles)
+    }
+
+    async fn load_pnl_and_tax_ledger_facts(
+        &mut self,
+        book: BookScope,
+        period: &str,
+        roles: &MonthCloseAccountRoles,
+        special_tax_regime: bool,
+    ) -> Result<PnlAndTaxLedgerFacts, ProblemDetails> {
+        load_pnl_and_tax_facts(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            book,
+            period,
+            roles,
+            special_tax_regime,
+        )
+    }
+
+    async fn load_year_end_ledger_balances(
+        &mut self,
+        book: BookScope,
+        year: &str,
+        _roles: &MonthCloseAccountRoles,
+    ) -> Result<BTreeMap<String, i64>, ProblemDetails> {
+        load_year_end_balances(self.conn, self.ctx.org_id.as_str(), book, year)
+    }
+
+    async fn load_prior_deferred_balances(
+        &mut self,
+        book: BookScope,
+        period: &str,
+    ) -> Result<Option<Vec<PriorDeferredTaxBalance>>, ProblemDetails> {
+        load_prior_deferred_balances(self.conn, self.ctx.org_id.as_str(), book, period)
     }
 
     async fn admit_close_run(&mut self, run: &MonthCloseRunRecord) -> Result<(), ProblemDetails> {
@@ -284,9 +224,9 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
             .execute(
                 "INSERT INTO fin_month_close_run \
                  (id,org_id,book_code,posting_period,is_year_reformation,license_admission_epoch,\
-                  input_fingerprint,superseded_run_id,precheck_36_report_jcs,\
+                  input_fingerprint,superseded_run_id,precheck_36_report_jcs,completed_stages_jcs,\
                   pbu18_rounded_terms_count,pbu18_identity_residual_minor,status,started_at,completed_at) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'RUNNING',?12,NULL)",
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'[]',?10,?11,'RUNNING',?12,NULL)",
                 params![
                     run.id.as_str(),
                     self.ctx.org_id.as_str(),
@@ -318,6 +258,34 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
                 params![self.ctx.org_id.as_str(), run_id.as_str(), jcs],
             )
             .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn record_stage_completed(
+        &mut self,
+        run_id: &PrefixedUlid,
+        stage: CloseStage,
+    ) -> Result<(), ProblemDetails> {
+        let raw: String = self
+            .conn
+            .query_row(
+                "SELECT completed_stages_jcs FROM fin_month_close_run WHERE org_id=?1 AND id=?2 AND status='RUNNING'",
+                params![self.ctx.org_id.as_str(), run_id.as_str()],
+                |r| r.get("completed_stages_jcs"),
+            )
+            .map_err(db_err)?;
+        let mut stages: Vec<String> = serde_json::from_str(&raw).map_err(db_err)?;
+        let code = stage.as_str().to_owned();
+        if !stages.contains(&code) {
+            stages.push(code);
+            let next = canonicalize_jcs_string(&stages).map_err(db_err)?;
+            self.conn
+                .execute(
+                    "UPDATE fin_month_close_run SET completed_stages_jcs=?3 WHERE org_id=?1 AND id=?2 AND status='RUNNING'",
+                    params![self.ctx.org_id.as_str(), run_id.as_str(), next],
+                )
+                .map_err(db_err)?;
+        }
         Ok(())
     }
 
@@ -434,5 +402,20 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
             residual,
             completed_at_ms,
         )
+    }
+
+    async fn intern_close_extra_dims(
+        &mut self,
+        extra: &BTreeMap<ExtraDimTypeCode, PrefixedUlid>,
+        now_ms: i64,
+    ) -> Result<Option<PrefixedUlid>, ProblemDetails> {
+        let Some(canonical) = canonicalize_extra_dimensions(extra)? else {
+            return Ok(None);
+        };
+        let cand = PrefixedUlid::generate("dim").map_err(db_err)?;
+        let interned = SqliteCoaRepository::new(self.conn)
+            .intern_canonical_set(self.ctx, &canonical, &cand, now_ms)
+            .await?;
+        Ok(Some(interned.dimension_set_id))
     }
 }

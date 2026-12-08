@@ -1,29 +1,159 @@
-//! Native semantic query adapter and host payroll handler wiring for the encrypted standalone store.
+//! Native semantic query adapter, host payroll handler wiring, PII receipt redaction,
+//! and pre-TX controlled egress verification for the encrypted standalone store.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use aifina_config_payroll::adapters::PayrollHandler;
 use aifina_config_payroll::application::hr::HrVaultKeys;
-use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use aifina_ports::ports::payroll::PayrollCommandHandler;
-use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
+use aifina_ports::{BoxFuture, EgressPort, QueryPage, QueryRequest, SemanticQuery};
 use aifina_store_sqlite::standalone_db_opener::{SqliteLifecycleHost, SqliteOpenError};
+use hmac::{Hmac, Mac};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-/// Derives host-bound HR vault keys deterministically from the standalone authority key.
+tokio::task_local! {
+    static SCOPED_LOCAL_EGRESS: Arc<dyn EgressPort>;
+}
+
+/// Runs `fut` with a task-scoped controlled [`EgressPort`] for standalone local commands
+/// (e.g. FNS NPD receipt confirmation & SFR EFS-1 delivery). Without a bound egress port,
+/// outbound verification commands fail closed with `503`.
+pub fn with_local_egress_port<F>(
+    egress: Arc<dyn EgressPort>,
+    fut: F,
+) -> impl Future<Output = F::Output>
+where
+    F: Future,
+{
+    SCOPED_LOCAL_EGRESS.scope(egress, fut)
+}
+
+fn current_local_egress() -> Option<Arc<dyn EgressPort>> {
+    SCOPED_LOCAL_EGRESS.try_with(Arc::clone).ok()
+}
+
+/// Derives host-bound HR vault, step-up proof, and egress attestation keys from the standalone authority key.
 #[must_use]
 pub(crate) fn build_payroll_handler(host_secret: &[u8; 32]) -> Arc<dyn PayrollCommandHandler> {
-    let derive = |tag: &[u8]| -> [u8; 32] {
-        let mut h = Sha256::new();
-        h.update(host_secret);
-        h.update(tag);
-        h.finalize().into()
+    let handler = PayrollHandler::new(HrVaultKeys::derive_from_host_secret(host_secret));
+    match current_local_egress() {
+        Some(eg) => Arc::new(handler.with_egress(eg)),
+        None => Arc::new(handler),
+    }
+}
+
+/// Redacts sensitive HR PII fields before storing `local_cmd_receipt.payload_jcs`, preserving
+/// exact idempotency replay and conflict detection via a host-keyed HMAC-SHA256 digest + opaque IDs.
+pub(crate) fn redact_receipt_payload_jcs(
+    cmd_key: &str,
+    raw_jcs: &str,
+    payload: &Value,
+    host_secret: Option<&[u8; 32]>,
+    org_id: &str,
+) -> Result<String, ProblemDetails> {
+    let has_pii = cmd_key == "hr.order.hire"
+        || payload.as_object().is_some_and(|m| {
+            m.contains_key("snilsRaw")
+                || m.contains_key("innRaw")
+                || m.contains_key("fullNamePii")
+                || m.contains_key("operationalContactPii")
+        });
+    if !has_pii {
+        return Ok(raw_jcs.to_owned());
+    }
+    let Some(sec) = host_secret else {
+        return Err(ProblemDetails::from_code(
+            "aifina.payroll.handler_not_configured",
+            "host authority key required to redact sensitive HR receipt payload",
+        )
+        .with_status(503));
     };
-    Arc::new(PayrollHandler::new(HrVaultKeys {
-        bik_master: derive(b"aifina.payroll.bik_master.v1"),
-        operational_dek: derive(b"aifina.payroll.op_dek.v1"),
-        statutory_dek: derive(b"aifina.payroll.stat_dek.v1"),
-    }))
+    let mut kh = Sha256::new();
+    kh.update(b"aifina.sqlite.receipt_pii_key.v1|");
+    kh.update(sec);
+    kh.update(b"|");
+    kh.update(org_id.as_bytes());
+    let key: [u8; 32] = kh.finalize().into();
+    let mut mac = <Hmac<Sha256>>::new_from_slice(&key).map_err(|e| {
+        ProblemDetails::from_code("aifina.core.crypto_error", e.to_string()).with_status(500)
+    })?;
+    mac.update(org_id.as_bytes());
+    mac.update(b"|");
+    mac.update(cmd_key.as_bytes());
+    mac.update(b"|");
+    mac.update(raw_jcs.as_bytes());
+    let digest = hex::encode(mac.finalize().into_bytes());
+    let mut red = serde_json::Map::new();
+    red.insert("sensitivePayloadRedacted".into(), Value::Bool(true));
+    red.insert("requestDigestHmac".into(), Value::String(digest));
+    if let Some(obj) = payload.as_object() {
+        for k in [
+            "directionId",
+            "staffingSlotId",
+            "signedEventId",
+            "employmentKind",
+            "hiredOn",
+        ] {
+            if let Some(v) = obj.get(k) {
+                red.insert(k.into(), v.clone());
+            }
+        }
+    }
+    canonicalize_jcs_string(&json!(red))
+        .map_err(|e| ProblemDetails::from_code("aifina.core.invalid_payload", e.to_string()))
+}
+
+/// Runs optional pre-TX controlled egress verification strictly BEFORE opening SQLite write TX,
+/// skipping outbound egress if `(org_id, idempotency_key)` is already committed in `local_cmd_receipt`.
+pub(crate) async fn pre_tx_prepare_payroll(
+    host: &SqliteLifecycleHost,
+    host_secret: Option<&[u8; 32]>,
+    ctx: &TenantCtx,
+    key: &str,
+    idempotency_key: &str,
+    payload: &Value,
+    now_ms: i64,
+) -> Result<Option<Value>, ProblemDetails> {
+    if !matches!(key, "payroll.npd.confirm_receipt" | "hr.efs1.submit_signed") {
+        return Ok(None);
+    }
+    let org_c = ctx.org_id.as_str().to_owned();
+    let ik_c = idempotency_key.to_owned();
+    let already_done = host
+        .with_reader(move |conn| {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM local_cmd_receipt WHERE org_id = ?1 AND idempotency_key = ?2",
+                    aifina_store_sqlite::rusqlite::params![org_c, ik_c],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            Ok(exists > 0)
+        })
+        .await
+        .unwrap_or(false);
+    if already_done {
+        return Ok(None);
+    }
+    let Some(sec) = host_secret else {
+        return Err(ProblemDetails::from_code(
+            "aifina.payroll.handler_not_configured",
+            "authority key missing for standalone payroll command",
+        )
+        .with_status(503));
+    };
+    let handler = build_payroll_handler(sec);
+    let raw = canonicalize_jcs_string(payload)
+        .map_err(|e| ProblemDetails::from_code("aifina.core.invalid_payload", e.to_string()))?;
+    match handler.pre_tx_prepare(ctx, key, &raw, now_ms).await? {
+        Some(prepared) => Ok(Some(serde_json::from_str(&prepared).map_err(|e| {
+            ProblemDetails::from_code("aifina.payroll.invalid_prepared_payload", e.to_string())
+        })?)),
+        None => Ok(None),
+    }
 }
 
 pub(crate) struct NativeSemanticQuery(pub(crate) Arc<SqliteLifecycleHost>);

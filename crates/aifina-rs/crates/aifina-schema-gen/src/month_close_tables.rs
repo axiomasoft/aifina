@@ -32,6 +32,7 @@ pub fn new_tables() -> Vec<TableSpec> {
             col("input_fingerprint", Text).with_check("length(input_fingerprint) = 64"),
             opt("superseded_run_id", Id),
             col("precheck_36_report_jcs", Jcs).with_default("'{}'", "'{}'"),
+            col("completed_stages_jcs", Jcs).with_default("'[]'", "'[]'"),
             col("pbu18_rounded_terms_count", Int)
                 .with_default("0", "0")
                 .with_check("pbu18_rounded_terms_count >= 0"),
@@ -226,6 +227,7 @@ pub(crate) fn pg_table_checks(table: &str) -> &'static str {
         }
         "tax_vat_170_proportion_snap" => concat!(
             ",\n    CHECK (total_aggregate_cost_minor = 0 OR barrier_5pct_passed = ((direct_exempt_cost_minor::numeric + allocated_ohr_exempt_minor) * 100 <= total_aggregate_cost_minor::numeric * 5))",
+            ",\n    CHECK (total_aggregate_cost_minor > 0 OR NOT barrier_5pct_passed)",
             ",\n    CHECK (NOT barrier_5pct_passed OR capitalized_cost_minor = 0)",
             ",\n    CHECK (deductible_6802_minor + capitalized_cost_minor = mixed_pool_vat_19_minor)"
         ),
@@ -244,6 +246,7 @@ pub(crate) fn sqlite_table_checks(table: &str) -> &'static str {
         }
         "tax_vat_170_proportion_snap" => concat!(
             ",\n    CHECK (total_aggregate_cost_minor = 0 OR barrier_5pct_passed = (((direct_exempt_cost_minor + allocated_ohr_exempt_minor) * 100) <= (total_aggregate_cost_minor * 5)))",
+            ",\n    CHECK (total_aggregate_cost_minor > 0 OR barrier_5pct_passed = 0)",
             ",\n    CHECK (NOT barrier_5pct_passed OR capitalized_cost_minor = 0)",
             ",\n    CHECK (deductible_6802_minor + capitalized_cost_minor = mixed_pool_vat_19_minor)"
         ),

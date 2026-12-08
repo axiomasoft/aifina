@@ -1,12 +1,18 @@
 //! Host-injectable [`PayrollCommandHandler`] adapter bridging `configs/payroll` into PG & SQLite.
 
+use std::sync::Arc;
+
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use aifina_ports::BoxFuture;
 use aifina_ports::ports::payroll::{
-    DynAsyncPayrollRepo, DynSyncPayrollRepo, PayrollCommandHandler,
+    DynAsyncPayrollRepo, DynSyncPayrollRepo, PayrollCommandHandler, VerifiedNpdReceiptRecord,
 };
+use aifina_ports::{BoxFuture, EgressPort};
 use futures_util::FutureExt;
 
+use crate::application::egress_verify::{
+    ConfirmNpdReceiptCommand, PreparedSubmitSignedEfs1, confirm_npd_receipt_via_egress,
+    deliver_efs1_via_egress,
+};
 use crate::application::hr::{
     CreateStaffingSlotCommand, HireEmploymentCommand, HrVaultKeys, SubmitSignedEfs1Command,
     TerminateEmploymentCommand, create_staffing_slot, hire_employment, submit_signed_efs1,
@@ -14,7 +20,7 @@ use crate::application::hr::{
 };
 use crate::application::payroll::{
     ImportZupReflectionCommand, PostPayrollLiteCommand, calculate_salary_only,
-    import_zup_reflection, post_payroll_lite,
+    import_zup_reflection, post_payroll_lite, store_verified_npd_receipt,
 };
 use crate::domain::{SalaryProrationInput, payroll_err};
 use crate::ports::{AsyncRepoAdapter, PayrollRepo, SyncRepoAdapter};
@@ -23,13 +29,27 @@ use crate::ports::{AsyncRepoAdapter, PayrollRepo, SyncRepoAdapter};
 #[derive(Clone)]
 pub struct PayrollHandler {
     keys: HrVaultKeys,
+    egress: Option<Arc<dyn EgressPort>>,
 }
 
 impl PayrollHandler {
-    /// Creates a handler bound to host-provisioned HR vault keys.
+    /// Creates a handler bound to host-provisioned HR vault keys (fail-closed egress until configured).
     #[must_use]
     pub fn new(keys: HrVaultKeys) -> Self {
-        Self { keys }
+        Self { keys, egress: None }
+    }
+
+    /// Attaches a controlled [`EgressPort`] for FNS NPD receipt confirmation and SFR EFS-1 delivery.
+    #[must_use]
+    pub fn with_egress(mut self, egress: Arc<dyn EgressPort>) -> Self {
+        self.egress = Some(egress);
+        self
+    }
+
+    /// Returns the host HR vault & step-up key bundle.
+    #[must_use]
+    pub fn keys(&self) -> &HrVaultKeys {
+        &self.keys
     }
 }
 
@@ -42,7 +62,9 @@ pub fn payroll_command_ability(key: &str) -> Option<&'static str> {
         | "hr.order.terminate"
         | "hr.efs1.submit_signed" => Some("hr.order.manage"),
         "payroll.run.calculate" => Some("payroll.run.calculate"),
-        "payroll.run.post" | "payroll.zup.import_reflection" => Some("payroll.run.post"),
+        "payroll.run.post" | "payroll.npd.confirm_receipt" | "payroll.zup.import_reflection" => {
+            Some("payroll.run.post")
+        }
         _ => None,
     }
 }
@@ -100,12 +122,19 @@ async fn dispatch_inner<R: PayrollRepo>(
             canonicalize_jcs_string(&serde_json::json!({"efs1OutboxId": id}))
         }
         "hr.efs1.submit_signed" => {
-            let id =
-                submit_signed_efs1(repo, ctx, parse::<SubmitSignedEfs1Command>(raw, key)?, now)
-                    .await?;
-            canonicalize_jcs_string(
-                &serde_json::json!({"efs1OutboxId": id, "status": "SIGNED_SENT"}),
-            )
+            let prepared = parse::<PreparedSubmitSignedEfs1>(raw, key)?;
+            let delivery_id = prepared.delivery.delivery_receipt_id.clone();
+            let id = submit_signed_efs1(repo, ctx, keys, prepared, now).await?;
+            canonicalize_jcs_string(&serde_json::json!({
+                "efs1OutboxId": id,
+                "status": "SIGNED_SENT",
+                "deliveryReceiptId": delivery_id,
+            }))
+        }
+        "payroll.npd.confirm_receipt" => {
+            let rec = parse::<VerifiedNpdReceiptRecord>(raw, key)?;
+            let r = store_verified_npd_receipt(repo, ctx, keys, rec, now).await?;
+            canonicalize_jcs_string(&r)
         }
         "payroll.run.calculate" => {
             canonicalize_jcs_string(&calculate_salary_only(&parse::<SalaryProrationInput>(
@@ -113,8 +142,14 @@ async fn dispatch_inner<R: PayrollRepo>(
             )?)?)
         }
         "payroll.run.post" => {
-            let r = post_payroll_lite(repo, ctx, parse::<PostPayrollLiteCommand>(raw, key)?, now)
-                .await?;
+            let r = post_payroll_lite(
+                repo,
+                ctx,
+                keys,
+                parse::<PostPayrollLiteCommand>(raw, key)?,
+                now,
+            )
+            .await?;
             canonicalize_jcs_string(&r)
         }
         "payroll.zup.import_reflection" => {
@@ -133,6 +168,55 @@ impl PayrollCommandHandler for PayrollHandler {
     fn ability(&self, key: &str) -> Option<&'static str> {
         payroll_command_ability(key)
     }
+
+    fn redaction_key_material(&self) -> Option<[u8; 32]> {
+        Some(self.keys.attestation_secret)
+    }
+
+    fn pre_tx_prepare<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        key: &'a str,
+        raw: &'a str,
+        now_ms: i64,
+    ) -> BoxFuture<'a, Result<Option<String>, ProblemDetails>> {
+        Box::pin(async move {
+            match key {
+                "payroll.npd.confirm_receipt" => {
+                    let cmd: ConfirmNpdReceiptCommand = parse(raw, key)?;
+                    let rec = confirm_npd_receipt_via_egress(
+                        self.egress.as_deref(),
+                        &self.keys,
+                        ctx,
+                        cmd,
+                        now_ms,
+                    )
+                    .await?;
+                    let jcs = canonicalize_jcs_string(&rec).map_err(|e| {
+                        payroll_err("aifina.payroll.serialize_failed", e.to_string(), 500)
+                    })?;
+                    Ok(Some(jcs))
+                }
+                "hr.efs1.submit_signed" => {
+                    let cmd: SubmitSignedEfs1Command = parse(raw, key)?;
+                    let prepared = deliver_efs1_via_egress(
+                        self.egress.as_deref(),
+                        &self.keys,
+                        ctx,
+                        cmd,
+                        now_ms,
+                    )
+                    .await?;
+                    let jcs = canonicalize_jcs_string(&prepared).map_err(|e| {
+                        payroll_err("aifina.payroll.serialize_failed", e.to_string(), 500)
+                    })?;
+                    Ok(Some(jcs))
+                }
+                _ => Ok(None),
+            }
+        })
+    }
+
     fn dispatch_async<'a>(
         &'a self,
         ctx: &'a TenantCtx,
@@ -146,6 +230,7 @@ impl PayrollCommandHandler for PayrollHandler {
             dispatch_inner(&self.keys, ctx, &mut ad, key, raw, now).await
         })
     }
+
     fn dispatch_sync(
         &self,
         ctx: &TenantCtx,

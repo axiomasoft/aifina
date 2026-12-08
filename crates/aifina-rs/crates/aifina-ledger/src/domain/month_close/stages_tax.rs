@@ -114,11 +114,26 @@ pub fn plan_stage_6v_vat_proportion(
     }
     let ex = i128::from(v.direct_exempt_cost_minor) + i128::from(v.allocated_ohr_exempt_minor);
     let tot = i128::from(v.total_aggregate_cost_minor);
-    if tot > 0 && ex > tot {
+    if ex > tot {
         return Err(bad("exempt > total"));
     }
     let thr = pol.vat_barrier_threshold;
-    let pass = tot == 0 || ex * i128::from(thr.den) <= tot * i128::from(thr.num);
+    let pass = if tot == 0 {
+        if v.mixed_pool_vat_minor > 0
+            && v.zero_cost_policy_basis
+                .as_deref()
+                .is_none_or(|b| b.trim().is_empty())
+        {
+            return Err(month_close_err(
+                "aifina.ledger.vat170_missing_base",
+                "ERR_VAT170_MISSING_BASE: missing total_aggregate_cost_minor for nonzero mixed VAT pool",
+                422,
+            ));
+        }
+        false
+    } else {
+        ex * i128::from(thr.den) <= tot * i128::from(thr.num)
+    };
     let ppm = if tot == 0 {
         0
     } else {

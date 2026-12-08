@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aifina_authz::{PayrollAccrualInput, PayrollPostingBucket, StickyPayrollRouter};
 use aifina_core::{
-    BusinessDate, OrgId, ProblemDetails, RationalRate, RoundingMode, apply_rational_rate,
+    BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails, RationalRate,
+    RoundingMode, apply_rational_rate,
 };
 use aifina_org::pii_vault::{
     AadContextParts, BlindIndexFieldKind, PiiEnvelopeCrypto, compute_blind_index_hmac,
@@ -13,7 +14,7 @@ use aifina_org::pii_vault::{
 use aifina_ports::ports::payroll::{FiscalYearPayrollRow, HrEmploymentRecord};
 use serde::{Deserialize, Serialize};
 
-use crate::ports::VerifiedNpdReceiptProof;
+use crate::ports::VerifiedNpdReceiptRecord;
 
 /// Constructs a typed [`ProblemDetails`] with explicit HTTP status.
 #[must_use]
@@ -175,13 +176,21 @@ pub fn encrypt_dual_slot_pii(
 pub struct NpdSelfEmployedGate;
 
 impl NpdSelfEmployedGate {
-    /// Verifies eligibility across all labor contracts of the person and validates FNS receipt proof.
+    /// Verifies eligibility across all labor contracts of `person_id` and validates stored
+    /// `EgressPort`-verified FNS receipt confirmation against person, stored INN, period, and amount.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "NPD gate validates contracts, person, stored INN, period bounds, amount/currency, and confirmation"
+    )]
     pub fn check_payout(
         employments: &[HrEmploymentRecord],
-        payee_inn_idx: &str,
-        payout_date: BusinessDate,
+        stored_person_inn_idx: &str,
+        person_id: &PrefixedUlid,
+        period_start: BusinessDate,
+        period_end: BusinessDate,
         amount_minor: i64,
-        receipt: Option<&VerifiedNpdReceiptProof>,
+        currency: CurrencyCode,
+        receipt: Option<&VerifiedNpdReceiptRecord>,
     ) -> Result<(), ProblemDetails> {
         if amount_minor <= 0 {
             return Err(payroll_err(
@@ -208,7 +217,7 @@ impl NpdSelfEmployedGate {
                 }
                 Some(term) => {
                     let allow_on = add_24_months(term)?;
-                    if payout_date.inner() < allow_on.inner() {
+                    if period_end.inner() < allow_on.inner() {
                         let m = format!("ERR_NPD_24M_FORMER_EMPLOYEE_BAN: allowed from {allow_on}");
                         return Err(payroll_err(
                             "aifina.payroll.npd_former_employee_ban",
@@ -226,9 +235,21 @@ impl NpdSelfEmployedGate {
                 422,
             ));
         };
+        if r.consumed_by_register_id.is_some() {
+            return Err(payroll_err(
+                "aifina.payroll.npd_receipt_already_consumed",
+                "ERR_NPD_RECEIPT_ALREADY_CONSUMED",
+                409,
+            ));
+        }
+        let date_ok = r.issued_on.inner() >= period_start.inner()
+            && r.issued_on.inner() <= period_end.inner();
         let valid = r.status == "VALID"
+            && r.person_id == *person_id
+            && r.payee_inn_blind_idx == stored_person_inn_idx
+            && date_ok
             && r.amount_minor == amount_minor
-            && r.payee_inn_blind_idx == payee_inn_idx
+            && r.currency == currency
             && r.proof_sha256.len() == 64;
         if !valid {
             return Err(payroll_err(
@@ -251,12 +272,12 @@ fn add_24_months(d: BusinessDate) -> Result<BusinessDate, ProblemDetails> {
         .map_err(|e| payroll_err("aifina.payroll.date_overflow", e.to_string(), 500))
 }
 
-/// Daily or hourly salary calculation input for `M1PayrollLiteCalculator`.
+/// Daily or hourly salary calculation input for `M1PayrollLiteCalculator` (L0 `Money` wire).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SalaryProrationInput {
-    /// Monthly full-time base salary (`>= 0`).
-    pub monthly_salary_minor: i64,
+    /// Monthly full-time base salary (`>= 0`, L0 `{ "minor": "...", "currency": "..." }`).
+    pub monthly_salary: Money,
     /// Scheduled working days or hours (`> 0`).
     pub scheduled_units: i64,
     /// Units worked in first half (`1..15`).
@@ -267,16 +288,16 @@ pub struct SalaryProrationInput {
     pub rounding: RoundingMode,
 }
 
-/// Result of prorating salary into first-half advance, monthly total, and remainder.
+/// Result of prorating salary into first-half advance, monthly total, and remainder (`Money` wire).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SalaryProrationResult {
     /// First-half advance (`1..15`).
-    pub advance_first_half_minor: i64,
+    pub advance_first_half: Money,
     /// Full-month gross accrual.
-    pub monthly_gross_minor: i64,
+    pub monthly_gross: Money,
     /// Remainder before withholdings.
-    pub remainder_before_withholding_minor: i64,
+    pub remainder_before_withholding: Money,
 }
 
 /// Pure Stage 1 `M1PayrollLiteCalculator` (`#![forbid(unsafe_code)]`, 0 floats).
@@ -287,7 +308,7 @@ impl M1PayrollLiteCalculator {
     pub fn calculate_salary_proration(
         i: &SalaryProrationInput,
     ) -> Result<SalaryProrationResult, ProblemDetails> {
-        let bad = i.monthly_salary_minor < 0
+        let bad = i.monthly_salary.minor < 0
             || i.scheduled_units <= 0
             || i.worked_units_first_half < 0
             || i.worked_units_total < i.worked_units_first_half
@@ -303,14 +324,18 @@ impl M1PayrollLiteCalculator {
             .map_err(|e| payroll_err("aifina.payroll.invalid_rate", e.to_string(), 422))?;
         let r2 = RationalRate::new(i.worked_units_total, i.scheduled_units)
             .map_err(|e| payroll_err("aifina.payroll.invalid_rate", e.to_string(), 422))?;
-        let adv = apply_rational_rate(i.monthly_salary_minor, r1, i.rounding)
+        let adv = apply_rational_rate(i.monthly_salary.minor, r1, i.rounding)
             .map_err(|e| payroll_err("aifina.payroll.overflow", e.to_string(), 422))?;
-        let tot = apply_rational_rate(i.monthly_salary_minor, r2, i.rounding)
+        let tot = apply_rational_rate(i.monthly_salary.minor, r2, i.rounding)
             .map_err(|e| payroll_err("aifina.payroll.overflow", e.to_string(), 422))?;
+        let cur = i.monthly_salary.currency;
         Ok(SalaryProrationResult {
-            advance_first_half_minor: adv,
-            monthly_gross_minor: tot,
-            remainder_before_withholding_minor: tot - adv,
+            advance_first_half: Money::new(adv, cur)
+                .map_err(|e| payroll_err("aifina.payroll.overflow", e.to_string(), 422))?,
+            monthly_gross: Money::new(tot, cur)
+                .map_err(|e| payroll_err("aifina.payroll.overflow", e.to_string(), 422))?,
+            remainder_before_withholding: Money::new(tot - adv, cur)
+                .map_err(|e| payroll_err("aifina.payroll.overflow", e.to_string(), 422))?,
         })
     }
 
