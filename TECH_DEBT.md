@@ -49,3 +49,7 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 ### P4.4b (Dual-DB PG19/SQLite Wiring & Core Adapters for OSNO 25%, AUSN, PSN, Tourist/Property) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2]` P4.4b §6b.3 — `crates/aifina-rs/crates/aifina-store-pg/src/adapters/ru_regimes/mod.rs:1` & `crates/aifina-rs/crates/aifina-store-sqlite/src/adapters/ru_regimes/mod.rs:1`: run shared PG19 + encrypted SQLite3MC upgrade/restart E2E matrix through production `CommandBus`/`SemanticQuery` and Stage 8 `MonthCloseDAG`, asserting identical balances, statuses, `sys_outbox` records, and SQLite `PRAGMA foreign_key_list` / FK integrity.
 - `[PASS-2]` P4.4b §6b.4 — `crates/aifina-rs/crates/aifina-store-pg/src/adapters/ru_regimes/mod.rs:33` & `packs/ru/connector/src/regimes/ausn_bank_markup_outbox.rs:1`: run multi-tenant/multi-org `axioma_app` Paired FORCE RLS isolation matrix on `ru_tax_loss_pool`, `ru_ausn_monthly_settlement`, and `ru_patent_registry`, plus concurrent close/markup contention and idempotent outbox redelivery tests.
+
+### P4.4b (OSNO 25%, AUSN, PSN, Tourist/Property Dual-DB Wiring) — [PASS-1: CORE] Deferred [PASS-2] Notes
+- `[PASS-2]` `packs/ru/connector/src/regimes/osno_close_adapter.rs:125`: run shared PG19 + encrypted SQLite3MC upgrade/restart CQRS & Stage 8 E2E parity matrix.
+- `[PASS-2]` `crates/aifina-rs/crates/aifina-store-pg/src/adapters/ru_regimes/mod.rs`: run multi-tenant/multi-org `axioma_app` Paired FORCE RLS negative isolation matrix & concurrent contention tests.
