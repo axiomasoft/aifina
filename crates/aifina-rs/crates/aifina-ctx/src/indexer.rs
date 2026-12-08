@@ -17,6 +17,8 @@ use walkdir::WalkDir;
 
 use crate::{CtxError, MAX_LOCATE_BYTES, MAX_SLICE_BYTES, relative_slash_path};
 
+mod sql_tables;
+
 /// Relative path of the generated canonical AST facts artifact.
 pub const AST_FACTS_REL_PATH: &str = "architecture/generated/ast-facts.json";
 
@@ -147,18 +149,7 @@ fn collect_indexed_files(repo_root: &Path) -> Result<Vec<PathBuf>, CtxError> {
         }
     }
 
-    // Index migrations
-    let mig_dir = repo_root.join("plan/examples/migrations");
-    if mig_dir.is_dir() {
-        for entry in WalkDir::new(&mig_dir).max_depth(1).into_iter() {
-            let entry = entry.map_err(|e| CtxError::InvalidArgs(e.to_string()))?;
-            if entry.file_type().is_file()
-                && entry.path().extension().and_then(|e| e.to_str()) == Some("sql")
-            {
-                files.insert(entry.path().to_path_buf());
-            }
-        }
-    }
+    files.extend(sql_tables::migration_files(repo_root)?);
 
     // Index UI app manifests and sources (`apps/aifina-client`, `apps/aifina-web`)
     for ui_rel in ["apps/aifina-client", "apps/aifina-web"] {
@@ -345,7 +336,7 @@ pub fn build_ast_facts(repo_root: &Path) -> Result<AstFactsIndex, CtxError> {
         });
     }
 
-    let tables = collect_sql_tables(repo_root)?;
+    let tables = sql_tables::collect(repo_root)?;
     let ui_apps = collect_ui_apps(repo_root)?;
 
     Ok(AstFactsIndex {
@@ -705,63 +696,6 @@ fn compact_type(ty: &Type) -> String {
         Type::Slice(s) => format!("[{}]", compact_type(&s.elem)),
         _ => "_".to_owned(),
     }
-}
-
-fn collect_sql_tables(repo_root: &Path) -> Result<Vec<TableFact>, CtxError> {
-    let mut tables = Vec::new();
-    let mig_dir = repo_root.join("plan/examples/migrations");
-    if !mig_dir.is_dir() {
-        return Ok(tables);
-    }
-    let mut sql_files = Vec::new();
-    for entry in WalkDir::new(&mig_dir).max_depth(1).into_iter() {
-        let entry = entry.map_err(|e| CtxError::InvalidArgs(e.to_string()))?;
-        if entry.file_type().is_file()
-            && entry.path().extension().and_then(|e| e.to_str()) == Some("sql")
-        {
-            sql_files.push(entry.path().to_path_buf());
-        }
-    }
-    sql_files.sort();
-    for path in sql_files {
-        let rel = relative_slash_path(repo_root, &path)?;
-        let content = read_utf8(&path)?;
-        let mut current: Option<(u32, String, bool)> = None;
-        for (idx, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-            let low = trimmed.to_ascii_lowercase();
-            if low.starts_with("create table ") {
-                let after = low.trim_start_matches("create table ");
-                let after = after.trim_start_matches("if not exists ");
-                let after = after.trim_start_matches("public.");
-                let name = after
-                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                    .next()
-                    .unwrap_or("")
-                    .to_owned();
-                if !name.is_empty() {
-                    current = Some((u32::try_from(idx + 1).unwrap_or(1), name, false));
-                }
-            }
-            if let Some((start_line, ref name, ref mut has_org)) = current {
-                if low.contains("org_id") {
-                    *has_org = true;
-                }
-                if trimmed.contains(';') {
-                    tables.push(TableFact {
-                        name: name.clone(),
-                        tenant_scoped: *has_org,
-                        file: rel.clone(),
-                        line: start_line,
-                    });
-                    current = None;
-                }
-            }
-        }
-    }
-    tables.sort();
-    tables.dedup();
-    Ok(tables)
 }
 
 fn collect_ui_apps(repo_root: &Path) -> Result<Vec<UiAppFact>, CtxError> {

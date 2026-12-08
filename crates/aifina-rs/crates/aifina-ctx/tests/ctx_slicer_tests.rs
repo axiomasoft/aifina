@@ -2,9 +2,9 @@
 //! `slice <= 12288 B < 150 ms`, byte-for-byte JCS determinism, and fail-closed AST parsing).
 
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
-use aifina_core::canonicalize_jcs_string;
+use aifina_core::{PrefixedUlid, canonicalize_jcs_string};
 use aifina_ctx::indexer::{
     AST_FACTS_REL_PATH, build_ast_facts, load_ast_facts, locate_query, slice_module,
     verify_freshness, write_ast_facts_atomic,
@@ -16,6 +16,75 @@ fn repo_root() -> Result<PathBuf, String> {
         .join("../../../..")
         .canonicalize()
         .map_err(|e| e.to_string())
+}
+
+fn temporary_repo_root() -> Result<PathBuf, String> {
+    let id = PrefixedUlid::generate("tst").map_err(|e| e.to_string())?;
+    Ok(std::env::temp_dir().join(format!("aifina_ctx_{id}")))
+}
+
+#[test]
+fn sql_tables_prefer_shipped_declarations_and_track_each_source()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = temporary_repo_root()?;
+    std::fs::create_dir_all(tmp.join("crates/aifina-rs"))?;
+    std::fs::write(
+        tmp.join("crates/aifina-rs/Cargo.toml"),
+        "[workspace]\nmembers = []\n",
+    )?;
+    let pg = "migrations/pg/base.sql";
+    let sqlite = "migrations/sqlite/base.sql";
+    let example = "plan/examples/migrations/sample.sql";
+    let sources = [
+        (
+            pg,
+            "-- shipped\nCREATE TABLE IF NOT EXISTS public.shared (org_id TEXT);",
+        ),
+        (
+            sqlite,
+            "CREATE TABLE shared (id TEXT);\nCREATE TABLE local_only (owner_org_id TEXT) STRICT;",
+        ),
+        (
+            example,
+            "CREATE TABLE shared (id TEXT);\nCREATE TABLE guide_only (id TEXT DEFAULT '--'); -- guide",
+        ),
+    ];
+    for (rel, sql) in sources {
+        let path = tmp.join(rel);
+        std::fs::create_dir_all(path.parent().ok_or("missing migration parent")?)?;
+        std::fs::write(path, sql)?;
+    }
+
+    let facts = build_ast_facts(&tmp)?;
+    let declarations: Vec<_> = facts
+        .tables
+        .iter()
+        .map(|t| (t.name.as_str(), t.file.as_str(), t.line, t.tenant_scoped))
+        .collect();
+    assert_eq!(
+        declarations,
+        [
+            ("guide_only", example, 2, false),
+            ("local_only", sqlite, 2, false),
+            ("shared", pg, 2, true),
+        ]
+    );
+    let lookup: serde_json::Value = serde_json::from_str(&locate_query(&facts, "shared")?)?;
+    assert_eq!(lookup["total"], 1);
+    assert_eq!(lookup["matches"][0]["file"], pg);
+    write_ast_facts_atomic(&tmp, &facts)?;
+    for (rel, sql) in sources {
+        let path = tmp.join(rel);
+        std::fs::write(&path, format!("{sql}\n-- source changed\n"))?;
+        assert!(
+            matches!(verify_freshness(&tmp), Err(aifina_ctx::CtxError::Stale(_))),
+            "{rel}"
+        );
+        std::fs::write(path, sql)?;
+        verify_freshness(&tmp)?;
+    }
+    std::fs::remove_dir_all(&tmp)?;
+    Ok(())
 }
 
 #[test]
@@ -67,11 +136,7 @@ fn ast_facts_build_is_byte_deterministic_and_within_budgets() -> Result<(), Stri
 
 #[test]
 fn verify_freshness_fails_on_mutation_and_ast_parser_fails_closed() -> Result<(), String> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_nanos();
-    let tmp = std::env::temp_dir().join(format!("aifina_ctx_test_{}_{nanos}", std::process::id()));
+    let tmp = temporary_repo_root()?;
     std::fs::create_dir_all(tmp.join("crates/aifina-rs/crates/aifina-sample/src"))
         .map_err(|e| e.to_string())?;
 
