@@ -160,3 +160,6 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 - [PASS-2] P5.6a — `crates/aifina-rs/crates/aifina-schema-gen/src/treasury_tables.rs:16`. Verify snapshot isolation under the PG application role and SQLite3MC upgrade/reopen through the persistence adapters.
 - [PASS-2] P5.6a — `crates/aifina-rs/crates/aifina-treasury/src/forecast/cash_gap_engine.rs:10`. Extend boundary coverage for aggregate overflow, overlapping commitments, and production calendar overrides when wiring the forecast data sources.
 - **[PASS-2] P5.6a (Cash Forecast & ENS Reserve Core):** Verify live PG19 FORCE RLS (`axioma_app`) + SQLite3MC upgrade/reopen persistence adapters, aggregate `i64` overflow boundaries, overlapping commitment dedup, and production work-calendar feeds in PASS-2.
+
+- [PASS-2] P5.6b §6b.3 — `packs/ru/connector/bank/src/ru_ens_piggy_bank.rs:24`. Compare PG19 and SQLite3MC daily-series hashes after reopen and populated upgrades in Asia/Kamchatka, including June 29 and December 30 statutory dates and SQLite foreign keys.
+- [PASS-2] P5.6b §6b.4 — `packs/ru/connector/bank/src/forecast/mod.rs:39`. Exercise concurrent generation, receipt replay, rollback, and cross-tenant/org reads and writes as axioma_app and through the native host.

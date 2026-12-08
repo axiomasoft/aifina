@@ -1,4 +1,5 @@
 mod acquiring_repo;
+mod forecast_repo;
 mod treasury_repo;
 pub(crate) const MIGRATION: &str = include_str!("../../sql/treasury/bank.sql");
 use crate::{
@@ -47,6 +48,7 @@ impl BankWorkStore for PgBankStore {
 }
 
 impl aifina_pack_ru_bank::statement::StatementStore for Transaction<'_> {
+    const BANK_LEDGER_ACCOUNT: &'static str = forecast_repo::BANK_LEDGER_ACCOUNT;
     async fn lock_budget(&mut self, org: &str, id: &str) -> Result<(), ProblemDetails> {
         treasury_repo::lock(self, org, id).await
     }

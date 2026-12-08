@@ -7,6 +7,7 @@ mod command_dispatch;
 mod defaults;
 mod endpoints;
 mod export;
+pub(crate) mod forecast;
 pub(crate) mod payments;
 pub(crate) use payments::handle_push_payment_draft;
 mod readiness;
@@ -294,6 +295,10 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         .merge(crate::routes::bank_payment_orders::router())
         .merge(crate::routes::bank_statements::router())
         .merge(crate::routes::bank_acquiring::router())
+        .route(
+            "/api/v1/treasury/forecast",
+            get(forecast::read).post(forecast::generate),
+        )
         .merge(crate::routes::treasury::router())
         .merge(crate::routes::partner::partner_router())
         .merge(crate::routes::personas::personas_router())

@@ -39,3 +39,31 @@ async fn treasury_request_smoke_native_limit_receipt_and_view()
     assert_eq!(lines[0]["reserved"]["minor"], "0");
     Ok(())
 }
+
+#[tokio::test]
+async fn forecast_native_command_receipt_and_ninety_day_projection()
+-> Result<(), Box<dyn std::error::Error>> {
+    use aifina_pack_ru_bank::forecast::{GENERATE, VIEW};
+    let (_root, _dir, _seal, org, init) = initialize().await?;
+    let tx = init.core.engine.host.begin_immediate_write().await?;
+    tx.conn()?.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
+        VALUES(?1,1,'Company','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}') ON CONFLICT(id) DO NOTHING",[org.as_str()])?;
+    tx.commit()?;
+    let args = json!({"asOfDay":"2026-06-05","currency":"RUB","horizonDays":90});
+    let cmd = || envelope(&org, Call::new(GENERATE, "forecast-native", args.clone()));
+    let first = dispatch_command(&init.core, cmd()?).await?;
+    let repeat = dispatch_command(&init.core, cmd()?).await?;
+    assert!(repeat.idempotency_replayed);
+    assert_eq!(first.aggregate_id, repeat.aggregate_id);
+    let snap: Value = (callbacks!(query, init.core))(VIEW, args).await?;
+    assert_eq!(snap["id"], first.aggregate_id);
+    assert_eq!(
+        snap["dailySeries"].as_array().ok_or("daily series")?.len(),
+        90
+    );
+    assert_eq!(
+        snap["minBalance"]["p10"],
+        json!({"currency":"RUB","minor":"0"})
+    );
+    Ok(())
+}

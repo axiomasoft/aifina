@@ -88,8 +88,8 @@ fn inaccessible() -> ProblemDetails {
     .with_status(403)
 }
 
-type Row = BTreeMap<String, String>;
-fn field<'a>(row: &'a Row, key: &str) -> Result<&'a str, ProblemDetails> {
+pub(crate) type Row = BTreeMap<String, String>;
+pub(crate) fn field<'a>(row: &'a Row, key: &str) -> Result<&'a str, ProblemDetails> {
     row.get(key)
         .map(String::as_str)
         .ok_or_else(|| invalid(format!("Missing treasury field {key}")))

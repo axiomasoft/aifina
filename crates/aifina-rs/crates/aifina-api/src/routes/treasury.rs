@@ -23,9 +23,9 @@ const LIMITS: &str = "/api/v1/treasury/bdds-limits";
 
 pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
     match (method, path) {
-        ("GET", CALENDAR | LIMITS) => Some(treasury::READ),
+        ("GET", CALENDAR | LIMITS | "/api/v1/treasury/forecast") => Some(treasury::READ),
         ("PUT", LIMITS) => Some(treasury::MANAGE),
-        ("POST", REQUESTS) => Some(treasury::CREATE),
+        ("POST", REQUESTS | "/api/v1/treasury/forecast") => Some(treasury::CREATE),
         ("POST", APPROVAL) => Some(treasury::APPROVE),
         _ => None,
     }

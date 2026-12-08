@@ -153,6 +153,7 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "trs_payment_instruction",
     "trs_financial_contract",
     "trs_contract_schedule",
+    "trs_cash_forecast_snap",
     "ru_tax_submission_outbox",
     "ru_tks_docflow",
     "ru_tks_demand",

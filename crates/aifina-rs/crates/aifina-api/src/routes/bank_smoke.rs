@@ -444,3 +444,6 @@ mod acquiring;
 
 #[path = "treasury_smoke.rs"]
 mod treasury;
+
+#[path = "forecast_smoke.rs"]
+mod forecast;

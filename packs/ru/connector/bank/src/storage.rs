@@ -23,6 +23,7 @@ pub const CONNECTIONS: &str = "bank.connections";
 /// Capability checked before command replay and on mutation.
 pub fn command_ability(key: &str) -> Option<&'static str> {
     match key {
+        crate::forecast::GENERATE => Some(crate::treasury_requests::CREATE),
         DRAFT => Some("bank.draft.push_unsigned"),
         QR | payment_orders::CREATE => Some("bank.draft.create"),
         crate::acquiring::RECONCILE | statement::CATEGORIZE => Some("bank.statement.post"),
@@ -37,7 +38,9 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
     }
     if matches!(
         key,
-        crate::treasury_requests::CALENDAR | crate::treasury_requests::LIMITS
+        crate::forecast::VIEW
+            | crate::treasury_requests::CALENDAR
+            | crate::treasury_requests::LIMITS
     ) {
         return Some(crate::treasury_requests::READ);
     }
@@ -122,6 +125,7 @@ pub async fn enqueue(
         return crate::treasury_requests::command(db, ctx, key, raw, now).await;
     }
     let (kind, sql, args, body) = match key {
+        crate::forecast::GENERATE => return crate::forecast::generate(db, ctx, raw).await,
         crate::acquiring::RECONCILE => return crate::acquiring::reconcile(db, ctx, raw, now).await,
         payment_orders::CREATE => return payment_orders::create(db, ctx, raw).await,
         DRAFT => return payment_orders::enqueue(db, ctx, raw, idem, now).await,
@@ -371,6 +375,7 @@ pub async fn query(
     filters: &str,
 ) -> Result<String, ProblemDetails> {
     match key {
+        crate::forecast::VIEW => crate::forecast::read(db, ctx, filters).await,
         crate::treasury_requests::BINDING
         | crate::treasury_requests::CALENDAR
         | crate::treasury_requests::LIMITS => {

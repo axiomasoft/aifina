@@ -1,0 +1,177 @@
+use super::*;
+use crate::{ru_ens_piggy_bank as ens, statement::StatementStore};
+use aifina_treasury::{
+    forecast::{
+        ForecastInputs,
+        b2c_projector::PendingSettlement,
+        free_cash_b0::CashPosition,
+        tax_piggy_bank::{OutflowKind, ScheduledOutflow},
+    },
+    payment_calendar::AccountRestriction,
+    payment_request::PaymentRequestState,
+};
+
+pub(super) async fn load<S: StatementStore>(
+    db: &mut S,
+    ctx: &TenantCtx,
+    q: &CashGapForecastQuery,
+) -> Result<ForecastInputs, ProblemDetails> {
+    let end = q
+        .as_of_day
+        .checked_add_days(q.horizon_days.into())
+        .map_err(invalid)?;
+    let first = q.as_of_day.checked_add_days(1).map_err(invalid)?;
+    let history = q.as_of_day.checked_add_days(-55).map_err(invalid)?;
+    let sql =
+        include_str!("inputs.sql").replace("/* mapped ledger account */", S::BANK_LEDGER_ACCOUNT);
+    let facts = db
+        .rows(
+            &sql,
+            vec![
+                ctx.org_id.as_str().into(),
+                ctx.tenant_id.as_str().into(),
+                q.currency.as_str().into(),
+                q.as_of_day.to_string().into(),
+                end.to_string().into(),
+                history.to_string().into(),
+                first.to_utc_midnight_ms().map_err(invalid)?.into(),
+            ],
+        )
+        .await?;
+    if !facts.iter().any(|r| {
+        r.get("kind").is_some_and(|k| k == "jurisdiction")
+            && r.get("status").is_some_and(|s| s == "RU")
+    }) {
+        return Err(invalid(
+            "Expected an organization in the installed RU treasury jurisdiction",
+        ));
+    }
+    let mut inputs = ForecastInputs {
+        org_id: ctx.org_id.clone(),
+        as_of_day: q.as_of_day,
+        accounts: Vec::new(),
+        ens_credit: Money::zero(q.currency),
+        outflows: Vec::new(),
+        receivables: Vec::new(),
+        acquiring: Default::default(),
+        calendar: Default::default(),
+        cover_options: Vec::new(),
+    };
+    let mut injury_payments = Vec::new();
+    for row in facts {
+        let kind = field(&row, "kind")?;
+        let amount = || Money::new(number(&row, "amount")?, q.currency).map_err(invalid);
+        let id = || field(&row, "id")?.parse().map_err(invalid);
+        let day = || field(&row, "tag")?.parse().map_err(invalid);
+        match kind {
+            "jurisdiction" => (),
+            "injury" => injury_payments.push(ScheduledOutflow {
+                source_id: id()?,
+                due_day: day()?,
+                outstanding: amount()?,
+                kind: OutflowKind::Payroll,
+            }),
+            "cash" => {
+                if row.get("status").map(String::as_str) != Some("RECONCILED") {
+                    return Err(invalid(
+                        "Missing reconciled closing bank balance for asOfDay",
+                    ));
+                }
+                let code = field(&row, "tag")?;
+                let operating = ["51", "52", "55.09"].iter().any(|root| {
+                    code == *root || code.strip_prefix(root).is_some_and(|s| s.starts_with('.'))
+                });
+                let restriction = if let Some(contract) = row.get("igk_contract_id") {
+                    AccountRestriction::Earmarked(contract.parse().map_err(invalid)?)
+                } else if let Some(maturity) = row.get("maturity") {
+                    AccountRestriction::IrrevocableDeposit(maturity.parse().map_err(invalid)?)
+                } else {
+                    AccountRestriction::Operating
+                };
+                let settled = amount()?;
+                let (balance, frozen) =
+                    if operating && matches!(restriction, AccountRestriction::Operating) {
+                        super::terms::available(&row, settled, number(&row, "held")?)?
+                    } else {
+                        (settled, Money::zero(q.currency))
+                    };
+                inputs.accounts.push(CashPosition {
+                    account_id: id()?,
+                    ledger_code: code.into(),
+                    fin_cash_scope: operating,
+                    restriction,
+                    balance,
+                    frozen,
+                });
+            }
+            "invoice" => {
+                let (invoice, offer) = super::terms::invoice(&row, amount()?)?;
+                inputs.receivables.push(invoice);
+                inputs.cover_options.extend(offer);
+            }
+            "payroll" => inputs
+                .outflows
+                .extend(super::terms::payroll(&row, q.currency)?),
+            "day" => {
+                if inputs
+                    .calendar
+                    .overrides
+                    .insert(day()?, ens::working(field(&row, "status")?)?)
+                    .is_some()
+                {
+                    return Err(invalid("Ambiguous statutory calendar date"));
+                }
+            }
+            "credit" => {
+                inputs.ens_credit =
+                    Money::new(number(&row, "amount")?.max(0), q.currency).map_err(invalid)?
+            }
+            "tax" | "request" | "installment" => {
+                let (kind, outstanding) = match kind {
+                    "tax" => (
+                        OutflowKind::EnsTax,
+                        ens::outstanding(amount()?, number(&row, "held")?)?,
+                    ),
+                    "installment" => (OutflowKind::Contract, amount()?),
+                    _ => (
+                        OutflowKind::Request(if field(&row, "status")? == "PARTIALLY_PAID" {
+                            PaymentRequestState::PartiallyPaid
+                        } else {
+                            PaymentRequestState::ApprovedInCalendar
+                        }),
+                        amount()?,
+                    ),
+                };
+                inputs.outflows.push(ScheduledOutflow {
+                    source_id: id()?,
+                    due_day: day()?,
+                    outstanding,
+                    kind,
+                });
+            }
+            "sales" => {
+                inputs.acquiring.daily_sales.insert(day()?, amount()?);
+            }
+            "clearing" => inputs.acquiring.clearing.push(PendingSettlement {
+                source_id: id()?,
+                value_day: day()?,
+                net: amount()?,
+            }),
+            _ => return Err(invalid("Unknown forecast source")),
+        }
+    }
+    for row in &inputs.outflows {
+        if row.kind == OutflowKind::EnsTax {
+            ens::verify_due(&inputs.calendar, first, end, row)?;
+        }
+    }
+    // Statutory injury premiums are payroll debits outside the unified tax account.
+    for mut payment in injury_payments {
+        ens::verify_due(&inputs.calendar, first, end, &payment)?;
+        payment.due_day = inputs
+            .calendar
+            .payment_workday(first.max(payment.due_day))?;
+        inputs.outflows.push(payment);
+    }
+    Ok(inputs)
+}

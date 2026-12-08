@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Reuse the ledger's currency-specific sealed account balance on the active transaction.
 pub trait StatementStore: TaxStorePort + crate::acquiring::AcquiringJournal {
+    /// SQL expression resolving the configured bank-to-ledger account within an organization.
+    const BANK_LEDGER_ACCOUNT: &'static str;
     /// Lock the budget before reading or changing its commitments.
     fn lock_budget(
         &mut self,

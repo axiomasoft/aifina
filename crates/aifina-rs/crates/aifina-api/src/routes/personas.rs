@@ -66,6 +66,14 @@ pub(super) async fn execute_query_view(
         cursor: None,
         limit: 100,
     };
+    execute_query(state, pctx, query).await
+}
+
+pub(crate) async fn execute_query(
+    state: Arc<ApiState>,
+    pctx: PipelineRequestContext,
+    query: QueryRequest,
+) -> Response<Body> {
     match state.semantic_query.execute(&pctx.tenant_ctx, query).await {
         Ok(page) => {
             let env = SuccessEnvelope {

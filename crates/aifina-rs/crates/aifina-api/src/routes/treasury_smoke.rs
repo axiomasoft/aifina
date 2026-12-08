@@ -37,26 +37,7 @@ async fn treasury_request_smoke_http_approval_calendar_and_visibility() -> Resul
     db.execute("INSERT INTO ref_article(org_id,id,created_at,name,name_sort_key,is_active,parent_path,is_sensitive,article_kind,nu_deductible_mode) VALUES(?1,?2,1,'Rent','rent',TRUE,'/',TRUE,'CF_OP','DEDUCTIBLE_100')",[f.org.as_str(),article.as_str()])?;
     db.execute("INSERT INTO party_party(org_id,id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path) VALUES(?1,?2,1,'COMPANY','Payee','payee','{}',TRUE,FALSE,'/')",[f.org.as_str(),payee.as_str()])?;
     tx.commit()?;
-    let mut session = f
-        .state
-        .lookup_bearer_session("operator")
-        .ok_or("operator")?;
-    session.actor_id = ActorId::generate();
-    session.session_id = SessionId::generate();
-    session.active_role_id = PersonaId::Cfo.as_str().into();
-    f.state.authz.grant_role(
-        UserRoleAssignment {
-            id: "finance".into(),
-            org_id: f.org.clone(),
-            user_id: session.actor_id.to_string(),
-            role_id: PersonaId::Cfo.builtin_role_key().into(),
-            valid_from_secs: 0,
-            valid_to_secs: None,
-            granted_by: "owner".into(),
-            grant_reason: "treasury smoke".into(),
-        },
-        SodGovernanceMode::SoloFasttrack,
-    )?;
+    let session = finance_session(&f)?;
     let now = jiff::Timestamp::now().as_second();
     let proof = HumanActorProof {
         actor_user_id: session.actor_id.clone(),
@@ -176,4 +157,28 @@ async fn treasury_request_smoke_http_approval_calendar_and_visibility() -> Resul
     assert_eq!(tx.conn()?.query_row("SELECT count(*) FROM bnk_payment_order_58n WHERE id=?1 AND state='DRAFT' AND amount_minor=1250050",[id.as_str()],|r|r.get::<_,i64>(0))?,1);
     assert_eq!(tx.conn()?.query_row("SELECT count(*) FROM sys_audit_record WHERE object_id=?1 AND action='authz.sod.advisory_bypass'",[id.as_str()],|r|r.get::<_,i64>(0))?,1);
     Ok(())
+}
+
+pub(super) fn finance_session(f: &BankFixture) -> Result<BearerSession, Error> {
+    let mut session = f
+        .state
+        .lookup_bearer_session("operator")
+        .ok_or("operator")?;
+    session.actor_id = ActorId::generate();
+    session.session_id = SessionId::generate();
+    session.active_role_id = PersonaId::Cfo.as_str().into();
+    f.state.authz.grant_role(
+        UserRoleAssignment {
+            id: "finance".into(),
+            org_id: f.org.clone(),
+            user_id: session.actor_id.to_string(),
+            role_id: PersonaId::Cfo.builtin_role_key().into(),
+            valid_from_secs: 0,
+            valid_to_secs: None,
+            granted_by: "owner".into(),
+            grant_reason: "treasury smoke".into(),
+        },
+        SodGovernanceMode::SoloFasttrack,
+    )?;
+    Ok(session)
 }
