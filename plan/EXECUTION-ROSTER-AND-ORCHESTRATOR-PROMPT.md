@@ -432,3 +432,7 @@ Applies starting from `P4.3+` (`P4.3..P12.6`) to deliver a real, compiling, L0-c
 ### External Dependency Gate: Billium Rust (`P9.1` FinBridge)
 - Billing core & FinBridge producer (`billium.accounting.fact.v1` + `payment.observation.v1` + thin Laravel bridge) are developed in the separate repository **`axiomasoft/billium-rust`** (`/home/vostrikov/projects/billium-rust`).
 - Before starting **`P9.1`** (`aifina-bridges::finbridge`), verify that `axiomasoft/billium-rust` is ready and sync against its canonical `billium.accounting.fact.v1` contract & JCS test vectors.
+
+### Compact PASS-1 Scout & Executor Speed Rule (v3.1)
+- **Compact `PASS-1` Scout Brief (`<= 1,500` tokens):** In `PASS-1`, `Stage 0 Scout` MUST strip all `§6-PASS2` / deep hardening / PG19 restart matrices and emit a ultra-compact actionable brief: exact 3–8 files to create/edit, exact symbols to reuse, and 2–3 fast `< 5s` unit/smoke tests. The `PASS-1` Stage 1 executor reads **ONLY the Scout brief + `AGENTS.md`** (skipping the full 300-line card spec unless a contract detail is missing).
+- **Default `PASS-1` Pairing:** Run `PASS-1` Stage 1 on `gpt-6.2-astra (high)` (proven 15–20m/slice) with `gemini-4-carbon-medium` for 1–2 min `PASS-1` Smoke Review.
