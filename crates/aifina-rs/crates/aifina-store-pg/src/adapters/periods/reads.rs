@@ -1,5 +1,5 @@
 //! Semantic read views for tax period locks, amendment deltas, VAT registers, and lot lineage.
-use super::db_err;
+use super::{db_err, sql_error};
 use aifina_core::{CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, TenantCtx};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -22,7 +22,7 @@ pub(crate) async fn read_tax_period(
     .bind(period)
     .fetch_optional(conn)
     .await
-    .map_err(db_err)?;
+    .map_err(sql_error)?;
     Ok(
         row.map_or(Value::Null, |(status, epoch, filing, pack, rule)| {
             json!({
@@ -53,7 +53,7 @@ pub(crate) async fn read_amended_deltas(
     .bind(doc_id.as_str())
     .fetch_all(&mut *conn)
     .await
-    .map_err(db_err)?;
+    .map_err(sql_error)?;
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         let id: String = r.try_get(0).map_err(db_err)?;
@@ -68,7 +68,7 @@ pub(crate) async fn read_amended_deltas(
         .bind(&id)
         .fetch_all(&mut *conn)
         .await
-        .map_err(db_err)?;
+        .map_err(sql_error)?;
         let snapshot_links: Vec<Value> = links
             .into_iter()
             .map(|(lid, _, fu, pk, rl, ts)| {
@@ -79,6 +79,7 @@ pub(crate) async fn read_amended_deltas(
             "id": id,
             "sourceDocumentId": r.try_get::<String, _>(1).map_err(db_err)?,
             "sourceEntryId": r.try_get::<String, _>(2).map_err(db_err)?,
+            "sourceLineNo": r.try_get::<i64, _>(16).map_err(db_err)?,
             "errFiscalYear": r.try_get::<i64, _>(3).map_err(db_err)?,
             "detectedPostingPeriod": r.try_get::<String, _>(4).map_err(db_err)?,
             "taxCode": r.try_get::<String, _>(5).map_err(db_err)?,
@@ -114,7 +115,7 @@ pub(crate) async fn read_vat_register(
     .bind(vat_period)
     .fetch_all(conn)
     .await
-    .map_err(db_err)?;
+    .map_err(sql_error)?;
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         let curr =

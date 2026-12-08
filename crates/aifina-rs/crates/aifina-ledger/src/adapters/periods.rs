@@ -1,4 +1,6 @@
 //! Authorization and typed CQRS dispatch for period lock transitions and statutory routing.
+pub mod storage;
+
 use crate::{
     application::periods::{
         cost_adjustment::{post_cost_adjustment, record_lot_lineage},
@@ -10,6 +12,31 @@ use crate::{
     ports::periods::PeriodRoutingRepository,
 };
 use aifina_core::{ActorKind, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+
+/// Resolve the run, book, fiscal month and entry ID of each emission requiring close-run admission.
+pub fn close_run_entries(
+    group: &crate::domain::journal::sealed::SealedGroup,
+) -> impl Iterator<Item = (&str, &'static str, String, &str)> {
+    group
+        .posting
+        .entries
+        .iter()
+        .zip(&group.identities)
+        .filter_map(|(entry, identity)| {
+            let run = identity.close_run_id.as_ref()?;
+            let date = entry
+                .occurred_on
+                .unwrap_or(group.posting.occurred_on)
+                .inner();
+            let month = format!("{:04}-{:02}", date.year(), date.month());
+            Some((
+                run.as_str(),
+                entry.book_code.as_str(),
+                month,
+                identity.id.as_str(),
+            ))
+        })
+}
 
 /// Command identifier used by both hosts for soft-closed posting override.
 pub const SOFT_POST: &str = "ledger.post_soft_closed";

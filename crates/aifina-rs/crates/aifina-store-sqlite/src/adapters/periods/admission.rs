@@ -48,8 +48,19 @@ pub(crate) fn admit(
     Ok(())
 }
 
-/// Admits one journal entry for an active `RUNNING` month-close run in a `SOFT_CLOSED` period.
-pub(crate) fn admit_close_run_entry(
+/// Check each month-close entry against the run that owns its admission.
+pub(crate) fn admit_close_run_entries(
+    conn: &rusqlite::Connection,
+    ctx: &TenantCtx,
+    group: &SealedGroup,
+) -> Result<(), ProblemDetails> {
+    for (run, book, month, entry) in aifina_ledger::adapters::periods::close_run_entries(group) {
+        admit_close_run_entry(conn, ctx, run, book, &month, entry)?;
+    }
+    Ok(())
+}
+
+fn admit_close_run_entry(
     conn: &rusqlite::Connection,
     ctx: &TenantCtx,
     close_run_id: &str,
@@ -59,9 +70,6 @@ pub(crate) fn admit_close_run_entry(
 ) -> Result<(), ProblemDetails> {
     use rusqlite::{OptionalExtension, params};
     let org = ctx.org_id.as_str();
-    let err = |e: rusqlite::Error| {
-        ProblemDetails::from_code("aifina.ledger.period_closed", e.to_string()).with_status(409)
-    };
     let running: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM fin_month_close_run \
@@ -69,13 +77,9 @@ pub(crate) fn admit_close_run_entry(
             params![org, close_run_id, book_code, period_id],
             |r| r.get(0),
         )
-        .map_err(err)?;
+        .map_err(super::db_err)?;
     if running != 1 {
-        return Err(ProblemDetails::from_code(
-            "aifina.ledger.invalid_period_transition",
-            "ERR_CLOSE_RUN_NOT_RUNNING",
-        )
-        .with_status(409));
+        return Err(super::db_err("ERR_CLOSE_RUN_NOT_RUNNING"));
     }
     let lock: Option<(String, i64)> = conn
         .query_row(
@@ -84,7 +88,7 @@ pub(crate) fn admit_close_run_entry(
             |r| Ok((r.get("lock_status")?, r.get("lock_epoch")?)),
         )
         .optional()
-        .map_err(err)?;
+        .map_err(super::db_err)?;
     if let Some((status, epoch)) = lock {
         if status == "SOFT_CLOSED" {
             let mut stmt = prepare_permission(
@@ -93,7 +97,7 @@ pub(crate) fn admit_close_run_entry(
                  (org_id,entry_id,book_code,period_id,actor_id,lock_epoch,close_run_id,override_reason) \
                  VALUES (?1,?2,?3,?4,?5,?6,?7,NULL)",
             )
-            .map_err(err)?;
+            .map_err(super::db_err)?;
             stmt.execute(params![
                 org,
                 entry_id,
@@ -103,7 +107,7 @@ pub(crate) fn admit_close_run_entry(
                 epoch,
                 close_run_id
             ])
-            .map_err(err)?;
+            .map_err(super::db_err)?;
         } else if matches!(status.as_str(), "HARD_CLOSED" | "BFO_APPROVED_SEALED") {
             return Err(ProblemDetails::from_code(
                 "aifina.ledger.period_closed",

@@ -37,7 +37,8 @@ pub(super) fn record_tax_amended_delta(
         delta.retro_bfo_restatement_year.map(i64::from),
         &delta.pack_sha256,
         &delta.rule_snapshot_hash,
-        delta.created_at_ms
+        delta.created_at_ms,
+        i64::from(delta.source_line_no)
     ])
     .map_err(db_err)?;
     Ok(())

@@ -3,7 +3,7 @@
 use aifina_client_bridge::api::*;
 use aifina_core::canonicalize_jcs_string;
 use aifina_store_sqlite::{
-    rusqlite::params,
+    rusqlite::{OptionalExtension, params},
     standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection},
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
@@ -137,6 +137,31 @@ async fn statutory_ukd_isf_and_cost_adjustment_survive_native_restart() -> Resul
     // Direct SQLite audit: rollback left 0 receipt/outbox rows, committed commands left 1 each,
     // and authorizer + BFO triggers block forged writes.
     with_encrypted_conn(&root.path().join("store"), |conn| {
+        let available: i64 = conn
+            .query_row(
+                "SELECT MIN(recorded_at) FROM fin_statutory_policy_version WHERE org_id=?1",
+                [org.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let as_of = |at| {
+            conn.query_row(
+                include_str!("../../aifina-store-sqlite/sql/periods/queries/read_policy.sql"),
+                params![org.as_str(), "2026-05-19", at],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+        };
+        assert!(as_of(available - 1)?.is_none());
+        assert!(as_of(available)?.is_some());
+        assert!(
+            conn.execute(
+                "DELETE FROM fin_statutory_policy_version WHERE org_id=?1",
+                [org.as_str()]
+            )
+            .is_err()
+        );
         let count = |sql: &str, key: &str| -> Result<i64, String> {
             conn.query_row(sql, params![org.as_str(), key], |r| r.get(0))
                 .map_err(|e| e.to_string())

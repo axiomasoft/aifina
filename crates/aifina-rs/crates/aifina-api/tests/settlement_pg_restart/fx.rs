@@ -38,13 +38,14 @@ async fn begin<'a>(pool: &'a PgPool, c: &TenantCtx) -> Result<TenantTx<'a>, Stri
     .map_err(|e| e.to_string())
 }
 
-pub(super) async fn seed_pg_fx_reference(admin: &PgPool) -> Result<(), String> {
-    let sql = seed_fx_reference_sql(true)?;
+pub(super) async fn seed_pg_fx_reference(admin: &PgPool, owner: &TenantCtx) -> Result<(), String> {
+    let mut tx = begin(admin, owner).await?;
+    let sql = seed_fx_reference_sql(true, &owner.org_id)?;
     sqlx::raw_sql(AssertSqlSafe(sql))
-        .execute(admin)
+        .execute(tx.conn())
         .await
         .map_err(|e| format!("seed pg fx reference: {e}"))?;
-    Ok(())
+    tx.commit().await.map_err(|e| e.to_string())
 }
 
 /// Verifies upgrading a filled P3.4 `fin_open_item` table with legacy `open <= orig` CHECK
@@ -214,12 +215,13 @@ pub(super) async fn verify_http_fx_revalue_and_rbac(
     c: &TenantCtx,
     fx: &FxScenarioState,
 ) -> Result<(), String> {
+    let run = PrefixedUlid::generate("mcr").map_err(|e| e.to_string())?;
     let payload = json!({
         "bookCode": "RSBU",
         "trigger": "MONTH_END_STAGE2",
         "evalDate": "2026-04-30",
         "functionalCurrency": "RUB",
-        "closeRunId": PrefixedUlid::generate("run").map_err(|e| e.to_string())?.to_string(),
+        "closeRunId": run,
         "rounding": "HALF_UP"
     });
 
@@ -294,6 +296,20 @@ pub(super) async fn verify_http_fx_revalue_and_rbac(
 
     // 2. Authorized `chief_accountant` -> 201 Created, restart pool, replay byte-identically!
     let (pool, app) = host(pg, c).await?;
+    let (missing, _, body) = post(
+        &app,
+        "/api/v1/ledger/fx/revalue",
+        "fx-http-missing-run",
+        &payload,
+    )
+    .await?;
+    let problem: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    assert_eq!(missing, StatusCode::CONFLICT, "{problem}");
+    assert_eq!(problem["code"], "aifina.ledger.invalid_period_transition");
+    let mut tx = begin(&pool, c).await?;
+    sqlx::query("INSERT INTO fin_month_close_run (id,org_id,book_code,posting_period,input_fingerprint,status,started_at) VALUES ($1,$2,'RSBU','2026-04',repeat('c',64),'RUNNING',2)")
+        .bind(run.as_str()).bind(c.org_id.as_str()).execute(tx.conn()).await.map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     let (st, rep, body) = post(
         &app,
         "/api/v1/ledger/fx/revalue",

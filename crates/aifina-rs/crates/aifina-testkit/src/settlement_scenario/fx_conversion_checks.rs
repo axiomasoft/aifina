@@ -53,10 +53,8 @@ pub(super) async fn verify_month_end_ue_and_currency_guard(
         json!({"bookCode": "RSBU", "openItemId": ue_pct_item_id, "closeRunId": close_run_id}),
     )
     .await?;
-    let pf = pct_aud
-        .as_array()
-        .and_then(|a| a.first())
-        .ok_or("missing ue_pct run2 audit")?;
+    let (reversal, pf) = super::fx_helpers::rerun_facts(&pct_aud)?;
+    assert_money(&reversal["deltaBu"], "-255000", "RUB")?;
     if pf["newRateNano"].as_i64() != Some(94_350_000_000) {
         return Err(format!("expected single-applied rate 94.35, got {pf}"));
     }

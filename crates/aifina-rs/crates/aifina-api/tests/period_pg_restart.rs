@@ -10,10 +10,11 @@ use aifina_testkit::{
 };
 use serde_json::{Value, json};
 use std::sync::OnceLock;
+#[path = "support/authenticated_http.rs"]
+mod authenticated_http;
 #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
 mod database;
-#[path = "metadata_restart/http_host.rs"]
-mod http_host;
+use authenticated_http::{http_post_as, open_http_host};
 #[path = "support/journal_host.rs"]
 mod journal_host;
 use journal_host::*;
@@ -85,9 +86,18 @@ async fn close_and_post_serialize_and_override_survives_restart() -> Result<(), 
     }
     let after = Call::new("ledger.post_manual_memo", "after-close", post);
     assert!(command(&bus, &owner, after).await.is_err());
-    let (http_pool, app) = http_host::host(pg, &owner).await?;
-    let (status, _, body) = http_host::post(
+    let (http_pool, app) = open_http_host(
+        pg,
+        DB,
+        &owner,
+        placement,
+        |bus, _| Ok(bus),
+        &[("chief", "chief_accountant"), ("cfo", "cfo")],
+    )
+    .await?;
+    let (status, _, body) = http_post_as(
         &app,
+        "chief",
         "/api/v1/metadata/commands/ledger.post_soft_closed",
         "period-override-from-chief",
         &json!({"posting":data.manual,"reason":"signed correction"}),
@@ -98,6 +108,16 @@ async fn close_and_post_serialize_and_override_survives_restart() -> Result<(), 
     let id = reply["data"]["entryId"]
         .as_str()
         .ok_or("missing override entry")?;
+    let (conflict, _, body) = http_post_as(
+        &app,
+        "cfo",
+        "/api/v1/metadata/commands/ledger.period.soft_close",
+        "stale-http-epoch",
+        &json!({"periodDate":"2026-03-31","bookCode":"RSBU","expectedEpoch":1,"reason":"stale epoch"}),
+    ).await?;
+    assert_eq!(conflict.as_u16(), 409, "{}", String::from_utf8_lossy(&body));
+    let problem: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    assert_eq!(problem["code"], "aifina.ledger.invalid_period_transition");
     drop(app);
     http_pool.close().await;
     drop((reads, bus));
@@ -128,6 +148,7 @@ async fn assert_foreign_rls_zero(pool: &PgPool, foreign: &TenantCtx) -> Result<(
         "fin_tax_period_lock",
         "fin_soft_post_admission",
         "fin_period_reopen_approval",
+        "fin_statutory_policy_version",
         "fin_tax_amended_delta",
         "fin_tax_amended_snapshot_link",
         "fin_vat_buyer_consent",
@@ -172,9 +193,18 @@ async fn statutory_ukd_isf_and_cost_adjustment_survive_pg_restart() -> Result<()
         ),
     )
     .await?;
-    let (http_pool, app) = http_host::host(pg, &owner).await?;
-    let (status, replayed, body) = http_host::post(
+    let (http_pool, app) = open_http_host(
+        pg,
+        DB,
+        &owner,
+        placement,
+        |bus, _| Ok(bus),
+        &[("chief", "chief_accountant")],
+    )
+    .await?;
+    let (status, replayed, body) = http_post_as(
         &app,
+        "chief",
         "/api/v1/metadata/commands/ledger.period.post_late_document",
         "http-late-doc-2024",
         &json!({
@@ -183,7 +213,7 @@ async fn statutory_ukd_isf_and_cost_adjustment_survive_pg_restart() -> Result<()
             "docSignedOn": "2024-11-18",
             "acceptedOn": "2024-11-18",
             "edoReceivedOn": "2026-05-18",
-            "firstOpenDate": "2026-05-18",
+            "firstOpenDate": "2026-05-19",
             "netAmount": {"minor": "10000000", "currency": "RUB"},
             "vatAmount": {"minor": "2000000", "currency": "RUB"},
             "isBuyer": true,
@@ -201,7 +231,26 @@ async fn statutory_ukd_isf_and_cost_adjustment_survive_pg_restart() -> Result<()
     drop(app);
     http_pool.close().await;
 
-    // Cross-tenant RLS isolation on ALL 9 period tables.
+    let available: i64 = sqlx::query_scalar(
+        "SELECT MIN(recorded_at) FROM fin_statutory_policy_version WHERE org_id=$1",
+    )
+    .bind(owner.org_id.as_str())
+    .fetch_one(&admin)
+    .await
+    .map_err(|e| e.to_string())?;
+    for (at, visible) in [(available - 1, false), (available, true)] {
+        let version: Option<String> = sqlx::query_scalar(include_str!(
+            "../../aifina-store-pg/sql/periods/queries/read_policy.sql"
+        ))
+        .bind(owner.org_id.as_str())
+        .bind("2026-05-19")
+        .bind(at)
+        .fetch_optional(&admin)
+        .await
+        .map_err(|e| e.to_string())?;
+        assert_eq!(version.is_some(), visible);
+    }
+    // Cross-tenant RLS isolation on the period tables.
     assert_foreign_rls_zero(&pool, &foreign).await?;
     assert_eq!(
         query(

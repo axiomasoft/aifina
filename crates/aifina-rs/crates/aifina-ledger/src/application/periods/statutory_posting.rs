@@ -135,6 +135,7 @@ pub async fn post_late_document<R: PeriodRoutingRepository>(
                 PriorYearNuInput {
                     policy: &policy,
                     doc_id: &cmd.document_id,
+                    source_line_no: 1,
                     signed_net: cmd.net_amount,
                     economic_date: cmd.economic_date,
                     detected_date: route.occurred_on,

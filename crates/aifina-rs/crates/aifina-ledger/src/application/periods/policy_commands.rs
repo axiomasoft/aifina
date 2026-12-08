@@ -8,13 +8,15 @@ use crate::{
     },
     ports::periods::PeriodRoutingRepository,
 };
-use aifina_core::{PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
+use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
 use serde::{Deserialize, Serialize};
 
-/// Command to pin the organization's statutory policy in `org_setting`.
+/// Command to pin a statutory policy from its inclusive business date.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PinPolicyCommand {
+    /// First business date on which the version applies.
+    pub valid_from: BusinessDate,
     /// Complete validated policy document.
     pub policy: PinnedStatutoryPolicy,
 }
@@ -60,7 +62,8 @@ pub async fn pin_policy<R: PeriodRoutingRepository>(
     now_ms: i64,
 ) -> Result<String, ProblemDetails> {
     cmd.policy.validate()?;
-    repo.save_statutory_policy(&cmd.policy, now_ms).await?;
+    repo.save_statutory_policy(&cmd.policy, cmd.valid_from, now_ms)
+        .await?;
     canonicalize_jcs_string(&serde_json::json!({
         "packSha256": cmd.policy.pack_sha256,
         "ruleSnapshotHash": cmd.policy.rule_snapshot_hash,

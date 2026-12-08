@@ -18,8 +18,9 @@ pub(super) fn money(n: i64) -> Value {
     json!({"minor": n.to_string(), "currency": "RUB"})
 }
 
-pub(super) fn policy_payload(simplified: bool) -> Value {
+pub(super) fn policy_payload(simplified: bool, valid_from: &str) -> Value {
     json!({
+        "validFrom": valid_from,
         "policy": {
             "materiality": money(10_000_000),
             "simplified": simplified,
@@ -104,15 +105,17 @@ pub(super) async fn exercise(
     seal_month_bfo(dispatch, "rsbu-2025-11", "2025-11-30").await?;
 
     // BFO_APPROVED_SEALED rejects any further transition.
+    let rejection = dispatch(Call::new(
+        "ledger.period.soft_close",
+        "rsbu-2024-11-immutable",
+        json!({"bookCode":"RSBU","periodDate":"2024-11-30","expectedEpoch":4,"reason":"tamper"}),
+    ))
+    .await
+    .err()
+    .ok_or("a sealed period accepted a transition")?;
     assert!(
-        dispatch(Call::new(
-            "ledger.period.soft_close",
-            "rsbu-2024-11-immutable",
-            json!({"bookCode":"RSBU","periodDate":"2024-11-30","expectedEpoch":4,"reason":"tamper"}),
-        ))
-        .await
-        .is_err(),
-        "BFO_APPROVED_SEALED must reject transitions"
+        rejection.starts_with("[409") && rejection.contains("aifina.ledger.sealed_bfo_immutable"),
+        "{rejection}"
     );
 
     let sme_body = json!({
@@ -128,23 +131,34 @@ pub(super) async fn exercise(
         "hotSlots": hot_slots,
         "reason": "late act 2024 SME"
     });
-    // Fail closed before policy is pinned.
+    // A scheduled version must leave earlier postings on the SME policy.
+    dispatch(Call::new(
+        "ledger.period.pin_policy",
+        "pin-large",
+        policy_payload(false, "2026-05-19"),
+    ))
+    .await?;
+
+    // No version is effective yet on May 18.
+    let rejection = dispatch(Call::new(
+        "ledger.period.post_late_document",
+        "late-before-policy",
+        sme_body.clone(),
+    ))
+    .await
+    .err()
+    .ok_or("accepted a posting before the first effective policy")?;
     assert!(
-        dispatch(Call::new(
-            "ledger.period.post_late_document",
-            "late-before-policy",
-            sme_body.clone(),
-        ))
-        .await
-        .is_err(),
-        "late posting must fail closed when statutory policy is unpinned"
+        rejection.starts_with("[422")
+            && rejection.contains("aifina.ledger.missing_statutory_policy"),
+        "{rejection}"
     );
 
     // Pin SME policy + fiscal year bases (2024, 2025, 2026 profitable).
     dispatch(Call::new(
         "ledger.period.pin_policy",
         "pin-sme",
-        policy_payload(true),
+        policy_payload(true, "2024-01-01"),
     ))
     .await?;
     for (year, paid) in [
@@ -226,12 +240,6 @@ pub(super) async fn exercise(
     assert_eq!(sme_vat[0]["vatAmount"], money(2_000_000));
 
     // 2. Material error (simplified=false, net=10M >= materiality=10M) -> 84.01, equity_84, retro year 2024.
-    dispatch(Call::new(
-        "ledger.period.pin_policy",
-        "pin-large",
-        policy_payload(false),
-    ))
-    .await?;
     let (mat_entry_id, _) = dispatch(Call::new(
         "ledger.period.post_late_document",
         "late-mat-2024",
@@ -241,7 +249,7 @@ pub(super) async fn exercise(
             "docSignedOn": "2024-11-18",
             "acceptedOn": "2024-11-18",
             "edoReceivedOn": "2026-05-18",
-            "firstOpenDate": "2026-05-18",
+            "firstOpenDate": "2026-05-19",
             "netAmount": money(10_000_000),
             "vatAmount": money(2_000_000),
             "isBuyer": true,

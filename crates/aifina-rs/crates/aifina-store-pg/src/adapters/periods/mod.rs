@@ -9,30 +9,13 @@ use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256
 use aifina_ledger::adapters::periods;
 use serde_json::Value;
 
-pub(crate) fn db_err(error: impl ToString) -> ProblemDetails {
-    let detail = error.to_string();
-    let (code, status) = if detail.contains("ERR_SEALED_BFO_IMMUTABLE") {
-        ("aifina.ledger.sealed_bfo_immutable", 409)
-    } else if detail.contains("ERR_PERIOD_QUARANTINE") {
-        ("aifina.ledger.period_close_blocked_by_quarantine", 409)
-    } else if detail.contains("ERR_VAT_MAIN_PERIOD_FILED")
-        || detail.contains("ERR_PERIOD_CLOSED")
-        || detail.contains("ERR_TAX_PERIOD_CLOSED")
-    {
-        ("aifina.ledger.period_closed", 409)
-    } else if detail.contains("ERR_VAT_CONSENT_REQUIRED") {
-        ("aifina.ledger.buyer_consent_required", 422)
-    } else if detail.contains("ERR_VAT_SNAPSHOT_MISMATCH")
-        || detail.contains("ERR_TAX_LOCK_IMMUTABLE")
-        || detail.contains("ERR_AMENDMENT_SOURCE")
-    {
-        ("aifina.ledger.invalid_period_transition", 409)
-    } else if detail.contains("I3_STORNO_OVERFLOW") {
-        ("aifina.ledger.storno_overflow", 409)
-    } else {
-        ("aifina.ledger.storage_error", 500)
-    };
-    ProblemDetails::from_code(code, detail).with_status(status)
+pub(crate) use periods::storage::storage_problem as db_err;
+
+fn sql_error(error: sqlx::Error) -> ProblemDetails {
+    match error.as_database_error() {
+        Some(database) => db_err(database.message()),
+        None => db_err(error),
+    }
 }
 
 /// Dispatch a registered period routing, VAT adjustment, or cost-adjustment command in TX2.

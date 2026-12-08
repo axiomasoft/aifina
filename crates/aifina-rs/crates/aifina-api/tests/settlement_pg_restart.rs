@@ -155,7 +155,6 @@ async fn settlement_pg19_restart_rls_upgrade_http_and_concurrent_race() -> Resul
 
     // 1. Apply DP DDL (including P3.4 settlement guards + paired FORCE RLS) and verify TRUE P3.3 upgrade.
     database::apply_dp_ddl(&admin).await?;
-    fx::seed_pg_fx_reference(&admin).await?;
     for context in [&c, &other] {
         database::seed_pg_org_and_accounts(
             &admin,
@@ -167,6 +166,7 @@ async fn settlement_pg19_restart_rls_upgrade_http_and_concurrent_race() -> Resul
         )
         .await?;
     }
+    fx::seed_pg_fx_reference(&admin, &c).await?;
     direct_rls_and_upgrade::verify_p33_upgrade_preserves_legacy_seal(pg, &admin).await?;
     sqlx::raw_sql(
         "ALTER ROLE aifina_runtime PASSWORD 'metadata_runtime';

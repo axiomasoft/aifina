@@ -151,29 +151,20 @@ impl<R: FxValuationRepository, V: AdvanceVatCoordinatorPort> SettlementAllocatio
             cmd.functional_currency,
             cmd.rounding,
         )?;
-        let base_shares = if !direct_matches.is_empty() && direct_base.minor > 0 {
+        let base_shares = if !direct_matches.is_empty() && (is_ue || direct_matches.len() > 1) {
             let weights: Vec<(&str, i128)> = direct_matches
                 .iter()
                 .map(|(obl, m)| (obl.id.as_str(), i128::from(m.minor)))
                 .collect();
-            Some(
-                crate::domain::settlement::TelescopicVatAllocator::allocate_batch_shares(
-                    direct_base,
-                    &weights,
-                )?,
-            )
+            crate::domain::settlement::TelescopicVatAllocator::allocate_batch_shares(
+                direct_base,
+                &weights,
+            )?
         } else {
-            None
+            BTreeMap::new()
         };
-        let multi_match = direct_matches.len() > 1;
         for (obl, take_m) in direct_matches {
-            let pay_ov = if is_ue || multi_match {
-                base_shares
-                    .as_ref()
-                    .and_then(|shares| shares.get(obl.id.as_str()).copied())
-            } else {
-                None
-            };
+            let pay_ov = base_shares.get(obl.id.as_str()).copied();
             let (plan, fx_eid) = FxRevaluationService::new(self.repo)
                 .revalue_for_settlement(
                     obl,

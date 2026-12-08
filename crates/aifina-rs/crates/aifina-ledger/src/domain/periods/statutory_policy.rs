@@ -173,6 +173,8 @@ pub struct AmendedTaxDeltaRecord {
     pub source_document_id: DocumentId,
     /// Sealed statutory journal entry identifier.
     pub source_entry_id: JournalEntryId,
+    /// Number of the statutory line whose tax basis is being amended.
+    pub source_line_no: u16,
     /// Fiscal year of the underlying error.
     pub err_fiscal_year: i16,
     /// Detection posting period (`YYYY-MM`).
@@ -295,6 +297,24 @@ impl MonthCloseAccountRoles {
     }
 }
 
+/// Organization elections for missing denominators in quarterly VAT apportionment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VatFallbacks {
+    /// Authorizes apportionment by revenue when the cost denominator is zero.
+    #[serde(default)]
+    pub revenue_proportion: bool,
+    /// Authorizes capitalization of the shared pool when the revenue denominator is zero.
+    #[serde(default)]
+    pub capitalize_without_revenue: bool,
+}
+
+impl VatFallbacks {
+    fn is_empty(&self) -> bool {
+        !self.revenue_proportion && !self.capitalize_without_revenue
+    }
+}
+
 /// Organization-level accounting policy elections persisted in `org_setting` (`ledger.month_close_policy`).
 ///
 /// Rates, rounding, FSBU 10 cutover date, pack digests, and CoA roles are NEVER accepted from
@@ -305,6 +325,9 @@ pub struct OrgClosePolicyElections {
     /// Whether direct costing is enabled prior to pack `force_period_cost_from`.
     #[serde(default)]
     pub direct_costing_enabled: bool,
+    /// Pinned alternatives when quarterly VAT apportionment has no denominator.
+    #[serde(default, skip_serializing_if = "VatFallbacks::is_empty")]
+    pub vat_fallbacks: VatFallbacks,
     /// Maximum allowed business days for stale cash-in-transit items (`57.01`).
     pub transit_max_business_days: u16,
     /// Whether special simplified tax regime applies instead of general profit tax.
@@ -331,6 +354,9 @@ pub struct PinnedMonthClosePolicy {
     pub force_period_cost_from: BusinessDate,
     /// Whether direct costing is enabled prior to `force_period_cost_from`.
     pub direct_costing_enabled: bool,
+    /// Pinned alternatives when quarterly VAT apportionment has no denominator.
+    #[serde(default, skip_serializing_if = "VatFallbacks::is_empty")]
+    pub vat_fallbacks: VatFallbacks,
     /// Maximum allowed business days for stale cash-in-transit items (`57.01`).
     pub transit_max_business_days: u16,
     /// Exact rational threshold for separate-VAT de-minimis barrier (`5/100`).

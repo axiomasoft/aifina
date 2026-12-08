@@ -3,9 +3,9 @@ use super::{amendments, db_err};
 use crate::adapters::{coa::SqliteCoaRepository, journal::Repository as SqliteJournalRepo};
 use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, PrefixedUlid, ProblemDetails,
-    RationalRate, RoundingMode, TenantCtx, canonicalize_jcs_string,
-    domain::temporal::TemporalSlice, jcs_sha256_hex,
+    TenantCtx, canonicalize_jcs_string, domain::temporal::TemporalSlice,
 };
+use aifina_ledger::adapters::periods::storage::{decode_policy, decode_tax_rate};
 use aifina_ledger::{
     domain::{
         coa::{AccountVersion, BookScope},
@@ -13,7 +13,7 @@ use aifina_ledger::{
         periods::{
             statutory_policy::{
                 AmendedTaxDeltaRecord, FiscalYearTaxState, PinnedStatutoryPolicy, PinnedTaxRate,
-                TaxPeriodLockSnapshot, require_sha256_hex,
+                TaxPeriodLockSnapshot,
             },
             vat_lineage_types::{
                 BuyerConsentRecord, LotLineageGraph, LotLineageRecord, VatRegisterRecord,
@@ -28,7 +28,6 @@ use aifina_ledger::{
     },
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::json;
 
 pub(crate) struct SqlitePeriodRoutingRepo<'a> {
     conn: &'a Connection,
@@ -67,17 +66,6 @@ impl<'a> SqlitePeriodRoutingRepo<'a> {
     }
 }
 
-fn parse_rounding(raw: &str) -> Result<RoundingMode, ProblemDetails> {
-    match raw {
-        "HALF_UP" => Ok(RoundingMode::HalfUp),
-        "HALF_EVEN" => Ok(RoundingMode::HalfEven),
-        "FLOOR" => Ok(RoundingMode::Floor),
-        "CEIL" => Ok(RoundingMode::Ceil),
-        "WHOLE_UNIT_HALF_UP" => Ok(RoundingMode::WholeUnitHalfUp),
-        other => Err(db_err(format!("unsupported rounding_mode `{other}`"))),
-    }
-}
-
 impl JournalRepository for SqlitePeriodRoutingRepo<'_> {
     async fn account_version(
         &mut self,
@@ -98,27 +86,18 @@ impl JournalRepository for SqlitePeriodRoutingRepo<'_> {
 impl PinnedPolicyRepository for SqlitePeriodRoutingRepo<'_> {
     async fn load_statutory_policy(
         &mut self,
-        _valid_on: BusinessDate,
+        valid_on: BusinessDate,
     ) -> Result<PinnedStatutoryPolicy, ProblemDetails> {
         let raw: Option<String> = self
             .conn
             .query_row(
                 include_str!("../../../sql/periods/queries/read_policy.sql"),
-                params![self.ctx.org_id.as_str()],
+                params![self.ctx.org_id.as_str(), valid_on.to_string(), self.now_ms],
                 |r| r.get(0),
             )
             .optional()
             .map_err(db_err)?;
-        let raw = raw.ok_or_else(|| {
-            ProblemDetails::from_code(
-                "aifina.ledger.missing_statutory_policy",
-                "pinned statutory policy is required before late posting",
-            )
-            .with_status(422)
-        })?;
-        let policy: PinnedStatutoryPolicy = serde_json::from_str(&raw).map_err(db_err)?;
-        policy.validate()?;
-        Ok(policy)
+        decode_policy(raw)
     }
 
     async fn resolve_tax_rate(
@@ -153,36 +132,7 @@ impl PinnedPolicyRepository for SqlitePeriodRoutingRepo<'_> {
             )
             .optional()
             .map_err(db_err)?;
-        let (id, num, den, rounding_raw, pack_sha256, rule_key, valid_from, valid_to) = row
-            .ok_or_else(|| {
-                ProblemDetails::from_code(
-                    "aifina.ledger.missing_tax_rate",
-                    format!("no pinned tax_rule for {tax_code} on {tax_point_date}"),
-                )
-                .with_status(422)
-            })?;
-        require_sha256_hex("packSha256", &pack_sha256)?;
-        let rounding = parse_rounding(&rounding_raw)?;
-        let rate = RationalRate::new(num, den).map_err(db_err)?;
-        let rule_snapshot_hash = jcs_sha256_hex(&json!({
-            "packSha256": pack_sha256,
-            "rateDen": den.to_string(),
-            "rateNum": num.to_string(),
-            "roundingMode": rounding_raw,
-            "ruleId": id,
-            "ruleKey": rule_key,
-            "taxCode": tax_code,
-            "validFrom": valid_from,
-            "validTo": valid_to,
-        }))
-        .map_err(db_err)?;
-        Ok(PinnedTaxRate {
-            rule_version_id: PrefixedUlid::parse(&id).map_err(db_err)?,
-            rate,
-            rounding,
-            pack_sha256,
-            rule_snapshot_hash,
-        })
+        decode_tax_rate(row, tax_code, tax_point_date)
     }
 
     async fn load_fiscal_year_tax_state(
@@ -326,14 +276,21 @@ impl PeriodRoutingRepository for SqlitePeriodRoutingRepo<'_> {
     async fn save_statutory_policy(
         &mut self,
         policy: &PinnedStatutoryPolicy,
+        valid_from: BusinessDate,
         now_ms: i64,
     ) -> Result<(), ProblemDetails> {
         let id = PrefixedUlid::generate("cfg").map_err(db_err)?;
         let jcs = canonicalize_jcs_string(policy).map_err(db_err)?;
         self.conn
             .execute(
-                include_str!("../../../sql/periods/queries/upsert_policy.sql"),
-                params![id.as_str(), self.ctx.org_id.as_str(), now_ms, jcs],
+                include_str!("../../../sql/periods/queries/insert_policy.sql"),
+                params![
+                    self.ctx.org_id.as_str(),
+                    id.as_str(),
+                    valid_from.to_string(),
+                    now_ms,
+                    jcs
+                ],
             )
             .map_err(db_err)?;
         Ok(())
