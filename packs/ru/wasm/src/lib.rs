@@ -23,6 +23,9 @@ pub mod ausn {
     /// Monthly AUSN settlement, bank markup validation, and SFR `69.11` accrual.
     pub mod monthly_settlement;
 }
+/// Statutory declaration compilers for compact and streaming filings.
+pub mod declarations;
+pub use declarations::compile_return_xml;
 /// Strict zero-float JSON parser and RFC 8785 JCS serializer.
 pub mod json;
 /// Municipal tourist tax and corporate property tax verification engines.
@@ -43,7 +46,6 @@ mod usn;
 /// Pure RU VAT period procedures.
 pub mod vat;
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -69,32 +71,6 @@ pub fn dispatch_procedure(code: &str, snapshot: &str) -> Result<Vec<vat::DeltaOu
         }
         _ => vat::dispatch_procedure(code, snapshot),
     }
-}
-
-/// Pure return compilation shared between compact and streaming exports.
-pub fn compile_return_xml(
-    form_code: &str,
-    format_version: &str,
-    period: &str,
-    boxes: &[(String, i64)],
-    rows_count: usize,
-) -> Vec<u8> {
-    let mut out = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><VatReturn form=\"{}\" version=\"{}\" period=\"{}\" rows=\"{}\">",
-        escape_xml(form_code),
-        escape_xml(format_version),
-        escape_xml(period),
-        rows_count
-    );
-    for (tag, minor) in boxes {
-        out.push_str(&format!(
-            "<Box code=\"{}\" minor=\"{}\"/>",
-            escape_xml(tag),
-            minor
-        ));
-    }
-    out.push_str("</VatReturn>");
-    out.into_bytes()
 }
 
 fn escape_xml(raw: &str) -> String {
@@ -130,9 +106,10 @@ pub fn parse_chunk_rows(chunk_jcs: &str) -> Result<usize, PackErr> {
     reason = "wit-bindgen generates canonical WASI 0.2 ABI export shims"
 )]
 mod wit_export {
+    use crate::{declarations::ReturnCompiler, math::PackErr};
     use alloc::string::String;
     use alloc::vec::Vec;
-    use core::cell::Cell;
+    use core::cell::RefCell;
 
     wit_bindgen::generate!({
         path: "../../../contracts/wit/aifina-tax.wit",
@@ -143,14 +120,7 @@ mod wit_export {
 
     struct RuVatPack;
 
-    struct RuStreamCompiler {
-        form_code: String,
-        format_version: String,
-        period: String,
-        boxes: Vec<(String, i64)>,
-        row_count: Cell<usize>,
-    }
-
+    struct RuStreamCompiler(RefCell<Result<Option<ReturnCompiler>, PackErr>>);
     fn map_err(err: crate::math::PackErr) -> PackError {
         PackError {
             code: err.code,
@@ -187,31 +157,22 @@ mod wit_export {
             boxes: Vec<TagAggregate>,
             batch_snapshot_jcs: String,
         ) -> Result<ReturnOutput, PackError> {
-            let rows_count = match crate::json::parse_json(&batch_snapshot_jcs).map_err(map_err)? {
-                crate::json::JVal::Array(arr) => arr.len(),
-                crate::json::JVal::Object(map) => map
-                    .get("input")
-                    .and_then(|v| match v {
-                        crate::json::JVal::Object(inner) => inner.get("rows"),
-                        _ => None,
-                    })
-                    .and_then(|v| match v {
-                        crate::json::JVal::Array(arr) => Some(arr.len()),
-                        _ => None,
-                    })
-                    .unwrap_or(0),
-                _ => 0,
-            };
             let pairs: Vec<(String, i64)> = boxes
                 .iter()
                 .map(|b| (b.tag_code.clone(), b.total_minor))
                 .collect();
-            let payload_bytes =
-                crate::compile_return_xml(&form_code, &format_version, &period, &pairs, rows_count);
+            let (payload_bytes, encoding) = crate::declarations::compact(
+                &form_code,
+                &format_version,
+                &period,
+                &pairs,
+                &batch_snapshot_jcs,
+            )
+            .map_err(map_err)?;
             Ok(ReturnOutput {
                 form_code,
                 format_version,
-                encoding: "UTF-8".into(),
+                encoding: encoding.into(),
                 payload_bytes,
                 boxes,
             })
@@ -227,44 +188,43 @@ mod wit_export {
             form_code: String,
             format_version: String,
             period: String,
-            _header_jcs: String,
+            header_jcs: String,
             boxes: Vec<TagAggregate>,
         ) -> Self {
-            Self {
-                form_code,
-                format_version,
-                period,
-                boxes: boxes
-                    .into_iter()
-                    .map(|b| (b.tag_code, b.total_minor))
-                    .collect(),
-                row_count: Cell::new(0),
-            }
+            let pairs = boxes
+                .into_iter()
+                .map(|b| (b.tag_code, b.total_minor))
+                .collect::<Vec<_>>();
+            Self(RefCell::new(
+                ReturnCompiler::new(&form_code, &format_version, &period, &pairs, &header_jcs)
+                    .map(Some),
+            ))
         }
 
         fn push_chunk(
             &self,
-            _section_code: String,
+            section_code: String,
             chunk_jcs: String,
         ) -> Result<Vec<u8>, PackError> {
-            let count = crate::parse_chunk_rows(&chunk_jcs).map_err(map_err)?;
-            let next = self
-                .row_count
-                .get()
-                .checked_add(count)
-                .ok_or_else(|| map_err(crate::math::PackErr::invalid("row count overflow")))?;
-            self.row_count.set(next);
-            Ok(Vec::new())
+            self.0
+                .borrow_mut()
+                .as_mut()
+                .map_err(|e| map_err(e.clone()))?
+                .as_mut()
+                .ok_or_else(|| map_err(PackErr::invalid("stream already finished")))?
+                .push_chunk(&section_code, &chunk_jcs)
+                .map_err(map_err)
         }
 
         fn finish(&self) -> Result<Vec<u8>, PackError> {
-            Ok(crate::compile_return_xml(
-                &self.form_code,
-                &self.format_version,
-                &self.period,
-                &self.boxes,
-                self.row_count.get(),
-            ))
+            self.0
+                .borrow_mut()
+                .as_mut()
+                .map_err(|e| map_err(e.clone()))?
+                .take()
+                .ok_or_else(|| map_err(PackErr::invalid("stream already finished")))?
+                .finish()
+                .map_err(map_err)
         }
     }
 

@@ -90,3 +90,8 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 ### P4.6b (RegCloud / Law Watch Dual-DB Wiring & Worker) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-api/src/routes/tax_regcontent.rs`: run PG19 + SQLite3MC populated upgrade/restart/FK, `axioma_app` Paired FORCE RLS negative isolation, concurrent `apply-bundle`, and lost-response replay matrices.
 - `[PASS-2]` `packs/ru/connector/worker/src/lib.rs`: exercise full 6-feed sandbox E2E, SQL row persistence into `regcloud_*` tables + `RevokedPackImpactScanner` `revocationAdvisory` wiring, and YubiKey `1-of-2 -> 2-of-3` TUF rotation/expiry.
+
+### P4.7a statutory submission core
+
+- [PASS-2] P4.7a · `packs/ru/wasm/src/declarations/xml_return_compiler.rs:1` and `packs/ru/connector/src/tks/demand_504_builder.rs:1`. Verify statutory XML against the authority XSD inventory, large books, amended returns and the signed production calendar. Exercise the authority-specific MChD signature/authorization matrix with the submission adapter.
+- [PASS-2] P4.7a · `crates/aifina-rs/crates/aifina-schema-gen/src/ru_tks_tables.rs:1`. Verify populated upgrades, restart, concurrent deduplication and tenant isolation on PostgreSQL 19 and SQLite3MC with the slice-b adapters.

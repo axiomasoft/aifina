@@ -462,9 +462,11 @@ dependencies = [
  "aifina-wasm-host",
  "cel",
  "ed25519-dalek",
+ "encoding_rs",
  "hex",
  "jiff 0.2.46",
  "proptest",
+ "quick-xml 0.41.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -475,7 +477,10 @@ dependencies = [
 name = "aifina-pack-ru-wasm"
 version = "0.1.0"
 dependencies = [
+ "aifina-core",
+ "aifina-ledger",
  "dlmalloc",
+ "encoding_rs",
  "proptest",
  "rlibc",
  "wit-bindgen",

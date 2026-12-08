@@ -12,6 +12,8 @@ pub mod ports;
 pub mod regimes;
 /// Candidate generation for the external RU publisher.
 pub mod release_candidate;
+/// Statutory submission envelopes and demand responses.
+pub mod tks;
 /// Simplified-tax book and onboarding coordinators.
 pub mod usn;
 /// VAT 2026 application services: `76.AV` coordinator and Books 1137 / PP No. 26 service.

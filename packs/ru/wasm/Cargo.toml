@@ -17,7 +17,12 @@ dlmalloc = { version = "0.2", features = ["global"] }
 rlibc = "1"
 wit-bindgen = { workspace = true }
 
+[dependencies]
+encoding_rs.workspace = true
+
 [dev-dependencies]
+aifina-core.workspace = true
+aifina-ledger.workspace = true
 proptest = { workspace = true }
 
 [lints.rust]

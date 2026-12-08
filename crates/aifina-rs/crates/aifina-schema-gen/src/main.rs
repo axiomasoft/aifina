@@ -41,7 +41,11 @@ fn run_cli() -> Result<(), String> {
     let check = args.iter().any(|a| a == "--check");
     if check || args.is_empty() || args.iter().any(|a| a == "--emit-migrations") {
         type EmitFn = fn(bool) -> Result<String, aifina_schema_gen::SchemaGenError>;
-        let specs: [(&str, EmitFn); 3] = [
+        let specs: [(&str, EmitFn); 4] = [
+            (
+                aifina_schema_gen::ru_tks_tables::MIGRATION,
+                aifina_schema_gen::ru_tks_tables::upgrade_sql,
+            ),
             (
                 aifina_schema_gen::regcloud_tables::MIGRATION,
                 aifina_schema_gen::regcloud_tables::upgrade_sql,

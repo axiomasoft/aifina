@@ -80,6 +80,8 @@ pub mod regcloud_tables;
 
 /// OSNO loss pool, AUSN monthly settlement, and PSN patent registry schema.
 pub mod ru_regimes_tables;
+/// Statutory submission, operator docflows and incoming demands.
+pub mod ru_tks_tables;
 /// Simplified-tax book and lot journal schema.
 pub mod ru_usn_tables;
 pub mod ru_vat_tables;
