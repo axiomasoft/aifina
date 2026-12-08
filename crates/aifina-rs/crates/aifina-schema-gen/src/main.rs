@@ -48,7 +48,7 @@ fn run_cli() -> Result<(), String> {
                 } else {
                     aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict
                 };
-                aifina_schema_gen::bank_tables::tables()
+                aifina_schema_gen::bank_tables::store_tables()
                     .iter()
                     .map(compile)
                     .collect()

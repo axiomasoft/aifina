@@ -5,6 +5,9 @@ mod acquiring_tables;
 #[path = "payment_order_table.rs"]
 mod payment_order_table;
 
+#[path = "treasury_tables.rs"]
+mod treasury_tables;
+
 use crate::{
     LogicalType::{CanonicalText as Text, MoneyMinorI64, PrefixedUlid, UnixEpochMsI64 as Int},
     MutabilityPolicy, TableSpec,
@@ -100,6 +103,13 @@ pub fn tables() -> Vec<TableSpec> {
     tables
 }
 
+/// Tables installed by the treasury store migration, in foreign-key order.
+pub fn store_tables() -> Vec<TableSpec> {
+    let mut specs = tables();
+    specs.extend(treasury_tables::tables());
+    specs
+}
+
 pub(crate) fn append_constraints(name: &str, ddl: &mut String, postgres: bool) {
     match name {
         CONNECTION | "bnk_provider_quota" => (),
@@ -114,6 +124,7 @@ pub(crate) fn append_constraints(name: &str, ddl: &mut String, postgres: bool) {
         }
         QR => ddl.push_str(",\n    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT"),
         payment_order_table::NAME => payment_order_table::append_constraints(ddl),
+        _ if treasury_tables::append_constraints(name, ddl) => (),
         _ if acquiring_tables::append_constraints(name, ddl) => (),
         _ if crate::bank_statement_tables::append_constraints(name, ddl) => (),
         _ => return,

@@ -2,14 +2,19 @@
 #![forbid(unsafe_code)]
 
 pub mod acquiring;
+pub mod bdds_guard;
 pub mod categorizer;
 mod connector_router;
 pub mod dedup;
+pub mod financial_contracts;
 mod models;
 mod oauth_fencing;
+pub mod payment_calendar;
+pub mod payment_request;
 pub mod payments;
 pub mod reconciler;
 pub mod sync_worker;
+pub mod treasury_commands;
 
 pub use connector_router::BankConnectorRouter;
 pub use models::{RefreshDecision, RefreshLease};
