@@ -9,9 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 
-const DEFAULT_TARBALL_PATH: &str =
-    "/home/vostrikov/.local/state/aifina-supervisor/vendor-cache/libxml2-2.15.4.tar.gz";
-
 fn fail(msg: &str) -> ! {
     println!("cargo::error={msg}");
     std::process::exit(1);
@@ -219,7 +216,7 @@ fn prepare_tarball_source(tarball_path: &Path, patches_dir: &Path, out_dir: &Pat
     }
 
     let tar_status = Command::new("tar")
-        .arg("-xzf")
+        .arg("-xf")
         .arg(tarball_path)
         .arg("-C")
         .arg(&extract_root)
@@ -408,10 +405,34 @@ fn main() {
         return;
     }
 
-    let default_tarball = Path::new(DEFAULT_TARBALL_PATH);
-    if default_tarball.is_file() {
-        build_static_from_tarball(default_tarball, &manifest_dir, &out_dir);
-    } else {
-        link_system_pkg_config();
+    for name in [
+        "AIFINA_SUPERVISOR_STATE_DIR",
+        "XDG_STATE_HOME",
+        "HOME",
+        "PKG_CONFIG_PATH",
+        "PKG_CONFIG_LIBDIR",
+    ] {
+        println!("cargo::rerun-if-env-changed={name}");
     }
+    let state_dir = env::var_os("AIFINA_SUPERVISOR_STATE_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let state = env::var_os("XDG_STATE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
+                })?;
+            Some(state.join("aifina-supervisor"))
+        });
+    if let Some(state) = state_dir {
+        let cache = state.join("vendor-cache");
+        for name in ["libxml2-2.15.4.tar.xz", "libxml2-2.15.4.tar.gz"] {
+            let path = cache.join(name);
+            if path.is_file() {
+                build_static_from_tarball(&path, &manifest_dir, &out_dir);
+                return;
+            }
+        }
+    }
+    link_system_pkg_config();
 }
