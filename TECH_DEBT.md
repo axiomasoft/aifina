@@ -42,3 +42,6 @@
 ### P4.4a (OSNO 25% + PBU 18/02 121n, AUSN 8%/20%, PSN 20M->15M->10M, Tourist & Property Core + Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2]` P4.4a §6a.4 — `packs/ru/wasm/src/osno/mod.rs:175` & `packs/ru/wasm/src/osno/branch_appendix5_allocator.rs:34`: add full §4 golden matrix (depreciation bonus 10%/30% + related-party recapture < 5y, all 3 PBU 18/02 channels under multi-rate & negative base, AUSN unauthorized-bank/headcount/branch/60M-cap & loss carryforward, PSN short <=6m vs 6..12m 1/3+2/3 & retro USN credit, all 4 tourist tax states incl. negative base storno, corporate property 2026 vs 2027 FNS reconciliation) plus `proptest` (`PROP-P4.4-01`: 500 random 1..25 branch Appendix 5 conservation & 1,000 PBU 18/02 portfolios).
 - `[PASS-2]` P4.4a — `packs/ru/atcp/manifest.jcs.sig` (`version: 2026.9.0`) is signed with a deterministic dev publisher key (`RU_PACK_PUBLISHER_PUBKEY_HEX`) and must be re-signed by the release HSM publisher key before production release.
+
+### P4.4a (Profit 25%, Regional Split, Patent/NPD/ESHN/AUSN Pure Core & Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
+- `[PASS-2]` `packs/ru/wasm/src/math.rs:212`: add Appendix 5 tie-breaker test (2-kopeck allocation with weights 1 and 3 where larger weight wins even if smaller branch is headquarters).
