@@ -114,3 +114,19 @@ pub(super) fn parse(
     }
     Ok(file)
 }
+
+impl aifina_ports::tabular::AcquiringRegistryParserPort for SandboxedParserHost {
+    fn parse_acquiring(
+        &self,
+        format: aifina_ports::tabular::AcquiringFormat,
+        bytes: &[u8],
+    ) -> Result<aifina_ports::tabular::ParsedAcquiringRegistry, ProblemDetails> {
+        let quota = SandboxQuota::default_spreadsheet();
+        let request = WorkerRequest::ParseAcquiring {
+            format,
+            quota: quota.clone(),
+        };
+        let outcome = self.execute_raw(&quota, &request, bytes)?;
+        serde_json::from_value(extract_worker_payload(outcome)?).map_err(invalid)
+    }
+}

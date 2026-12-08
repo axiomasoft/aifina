@@ -2,7 +2,7 @@
 mod balance;
 mod draft;
 pub mod model;
-mod rows;
+pub(crate) mod rows;
 
 use crate::storage::{encode, invalid};
 use aifina_core::{
@@ -20,7 +20,7 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Reuse the ledger's currency-specific sealed account balance on the active transaction.
-pub trait StatementStore: TaxStorePort {
+pub trait StatementStore: TaxStorePort + crate::acquiring::AcquiringJournal {
     /// Read the statutory account's signed foreign-currency balance through the given day.
     fn account_balance(
         &mut self,

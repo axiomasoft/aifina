@@ -1,3 +1,6 @@
+mod acquiring_upgrade;
+pub(crate) use acquiring_upgrade::upgrade_acquiring;
+mod acquiring_repo;
 pub(crate) const MIGRATION: &str = include_str!("../../sql/treasury/bank.sql");
 use crate::{
     adapters::tax::transaction::Transaction, local_authority_anchor::LocalAuthorityAnchor,

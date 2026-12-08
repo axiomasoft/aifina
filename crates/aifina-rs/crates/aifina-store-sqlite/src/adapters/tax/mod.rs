@@ -27,6 +27,7 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     );
     sql.push_str(include_str!("../../../sql/sys_outbox.sql"));
     sql.push_str(super::ru_tks::MIGRATION);
+    crate::treasury::upgrade_acquiring(conn).map_err(backend)?;
     sql.push_str(crate::treasury::MIGRATION);
     conn.execute_batch(&sql).map_err(backend)?;
     let legacy_bank:bool=conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('bnk_connection') WHERE name='refresh_pending')",[],|row|row.get(0)).map_err(backend)?;

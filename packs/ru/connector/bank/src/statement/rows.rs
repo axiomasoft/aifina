@@ -12,7 +12,7 @@ const PROJECTION: &str =
     counterparty_name,counterparty_inn,purpose FROM bnk_statement_tx WHERE org_id=$1";
 
 /// Read only account-owned rows. The caller holds the import lock before merging.
-pub(super) async fn load(
+pub(crate) async fn load(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     predicate: &str,

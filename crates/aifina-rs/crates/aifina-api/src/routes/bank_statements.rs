@@ -25,8 +25,8 @@ const CATEGORIZE: &str = "/api/v1/bank/transactions/{tx_id}/categorize";
 pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
     match (method, path) {
         ("POST", SYNC | IMPORT) => Some("bank.statement.import_match"),
-        ("POST", CATEGORIZE) => Some("bank.statement.post"),
-        ("GET", LIST) => Some("bank.statement.read"),
+        ("POST", CATEGORIZE | super::bank_acquiring::RECONCILE) => Some("bank.statement.post"),
+        ("GET", LIST | super::bank_acquiring::BATCH) => Some("bank.statement.read"),
         _ => None,
     }
 }

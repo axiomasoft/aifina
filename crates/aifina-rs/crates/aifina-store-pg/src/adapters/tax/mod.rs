@@ -22,6 +22,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
             .map_err(|e| PgStoreError::Backend(e.to_string()))?,
     );
     ddl.push_str(super::ru_tks::MIGRATION);
+    ddl.push_str(&aifina_schema_gen::bank_tables::acquiring_pg_upgrade());
     ddl.push_str(crate::treasury::MIGRATION);
     ddl.push_str("ALTER TABLE bnk_connection ADD COLUMN IF NOT EXISTS expires_at_ms BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS refresh_pending BIGINT NOT NULL DEFAULT 0 CHECK (refresh_pending IN (0,1));");
     sqlx::raw_sql(AssertSqlSafe(ddl))

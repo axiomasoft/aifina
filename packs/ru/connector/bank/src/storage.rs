@@ -25,7 +25,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
     match key {
         DRAFT => Some("bank.draft.push_unsigned"),
         QR | payment_orders::CREATE => Some("bank.draft.create"),
-        statement::CATEGORIZE => Some("bank.statement.post"),
+        crate::acquiring::RECONCILE | statement::CATEGORIZE => Some("bank.statement.post"),
         statement::IMPORT | statement::SYNC | NOTICE => Some("bank.statement.import_match"),
         _ => None,
     }
@@ -37,7 +37,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
     }
     matches!(
         key,
-        CONNECTIONS | payment_orders::VIEW | statement::TRANSACTIONS
+        CONNECTIONS | payment_orders::VIEW | statement::TRANSACTIONS | crate::acquiring::VIEW
     )
     .then_some("bank.statement.read")
 }
@@ -96,6 +96,7 @@ pub async fn enqueue(
     scope(db, ctx).await?;
     let org = ctx.org_id.as_str();
     let (kind, sql, args, body) = match key {
+        crate::acquiring::RECONCILE => return crate::acquiring::reconcile(db, ctx, raw, now).await,
         payment_orders::CREATE => return payment_orders::create(db, ctx, raw).await,
         DRAFT => return payment_orders::enqueue(db, ctx, raw, idem, now).await,
         statement::IMPORT => return statement::import_file(db, ctx, raw).await,
@@ -344,6 +345,7 @@ pub async fn query(
     filters: &str,
 ) -> Result<String, ProblemDetails> {
     match key {
+        crate::acquiring::VIEW => crate::acquiring::view(db, ctx, filters).await,
         payment_orders::VIEW => payment_orders::view(db, ctx, filters).await,
         CONNECTIONS => connections(db, ctx).await,
         statement::TRANSACTIONS => statement::transactions(db, ctx).await,

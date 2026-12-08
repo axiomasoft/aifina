@@ -15,6 +15,11 @@ const CONNECTION: &str = "bnk_connection";
 const ACCOUNT: &str = "bnk_account";
 const QR: &str = "bnk_sbp_qr";
 
+/// Upgrade SQL for deployed PG acquiring tables before the idempotent install.
+pub fn acquiring_pg_upgrade() -> String {
+    acquiring_tables::pg_upgrade()
+}
+
 /// Bank tables in parent-first installation order.
 pub fn tables() -> Vec<TableSpec> {
     let policy = MutabilityPolicy::MutableTenant {

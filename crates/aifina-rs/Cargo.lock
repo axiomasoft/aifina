@@ -462,6 +462,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-authz",
  "aifina-core",
+ "aifina-ledger",
  "aifina-parser-sandbox",
  "aifina-ports",
  "aifina-tax",
@@ -847,6 +848,7 @@ dependencies = [
  "blake3",
  "calamine",
  "cc",
+ "csv",
  "encoding_rs",
  "hex",
  "jiff 0.2.46",

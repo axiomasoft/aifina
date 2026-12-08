@@ -10,7 +10,13 @@ use crate::{
 const BATCH: &str = "bnk_acquiring_batch";
 const SLIP: &str = "bnk_acquiring_slip";
 
-pub(super) fn tables() -> [TableSpec; 2] {
+const FINAL_CONSTRAINTS: [&str; 3] = [
+    "FOREIGN KEY (org_id, fee_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT",
+    "CHECK (refunds_minor >= 0 AND chargebacks_minor >= 0 AND representments_minor >= 0 AND reserve_hold_minor >= 0 AND reserve_release_minor >= 0)",
+    "CHECK (gross_minor - refunds_minor - chargebacks_minor + representments_minor - reserve_hold_minor + reserve_release_minor + carry_in_minor - carry_out_minor - fee_gross_minor = net_minor)",
+];
+
+pub(super) fn tables() -> [TableSpec; 3] {
     let policy = MutabilityPolicy::MutableTenant {
         allow_delete: false,
     };
@@ -34,6 +40,18 @@ pub(super) fn tables() -> [TableSpec; 2] {
         currency,
     ];
     batch.extend(amounts.clone());
+    for name in [
+        "refunds_minor",
+        "chargebacks_minor",
+        "representments_minor",
+        "reserve_hold_minor",
+        "reserve_release_minor",
+        "carry_in_minor",
+        "carry_out_minor",
+    ] {
+        batch.push(req(name, Minor).with_default("0", "0"));
+    }
+    batch.extend([opt("fee_entry_id", Id), opt("registry_hash", Text)]);
     let mut slip = vec![
         req("batch_id", Id),
         req("provider_slip_id", Text).with_check("length(trim(provider_slip_id)) > 0"),
@@ -56,6 +74,24 @@ pub(super) fn tables() -> [TableSpec; 2] {
             )],
         ),
         tbl(
+            "bnk_acquiring_receipt",
+            vec![
+                req("account_id", Id),
+                req("shift_id", Id),
+                req("closed_on", BusinessDate),
+                req("currency_code", Text),
+                req("gross_minor", Minor).with_check("gross_minor > 0"),
+                req("expected_minor", Minor).with_check("expected_minor BETWEEN 0 AND gross_minor"),
+                req("network_id", Text),
+                opt("batch_id", Id),
+            ],
+            policy,
+            vec![uq(
+                "bnk_acquiring_receipt_ref_uq",
+                vec!["org_id", "account_id", "network_id"],
+            )],
+        ),
+        tbl(
             SLIP,
             slip,
             policy,
@@ -69,24 +105,56 @@ pub(super) fn tables() -> [TableSpec; 2] {
 
 pub(super) fn append_constraints(name: &str, ddl: &mut String) -> bool {
     match name {
+        "bnk_acquiring_receipt" => {
+            ddl.push_str(",\n    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id),\n    FOREIGN KEY (org_id, batch_id) REFERENCES bnk_acquiring_batch (org_id, id)");
+            return true;
+        }
         BATCH => ddl.push_str(concat!(
             ",\n    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT",
             ",\n    FOREIGN KEY (org_id, settlement_tx_id) REFERENCES bnk_statement_tx (org_id, id) ON DELETE RESTRICT",
             ",\n    FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT",
-            ",\n    CHECK (status <> 'RECONCILED' OR settlement_tx_id IS NOT NULL)",
-            ",\n    CHECK (status = 'RECONCILED' OR journal_entry_id IS NULL)"
+            ",\n    CHECK (status <> 'RECONCILED' OR settlement_tx_id IS NOT NULL)"
         )),
         SLIP => ddl.push_str(concat!(
             ",\n    FOREIGN KEY (org_id, batch_id) REFERENCES bnk_acquiring_batch (org_id, id) ON DELETE RESTRICT",
-            ",\n    CHECK (NOT is_sbp OR fee_vat_minor = 0)"
+            ",\n    CHECK (NOT is_sbp OR fee_vat_minor = 0),\n    CHECK (gross_minor = net_minor + fee_gross_minor)"
         )),
         _ => return false,
     }
-    ddl.push_str(concat!(
-        ",\n    CHECK (gross_minor = net_minor + fee_gross_minor)",
-        ",\n    CHECK (fee_gross_minor = fee_net_minor + fee_vat_minor)"
-    ));
+    if name == BATCH {
+        for constraint in FINAL_CONSTRAINTS {
+            ddl.push_str(",\n    ");
+            ddl.push_str(constraint);
+        }
+    }
+    ddl.push_str(",\n    CHECK (fee_gross_minor = fee_net_minor + fee_vat_minor)");
     true
+}
+
+/// Extend the merged register-only schema using the current column definitions.
+pub(super) fn pg_upgrade() -> String {
+    let [batch, _, _] = tables();
+    let mut clauses = Vec::new();
+    for column in batch
+        .columns
+        .iter()
+        .skip_while(|c| c.name != "refunds_minor")
+    {
+        clauses.push(format!(
+            "ADD COLUMN {}",
+            crate::DualDbDdlCompiler::pg19_column(column)
+        ));
+    }
+    clauses.extend(FINAL_CONSTRAINTS.map(|c| format!("ADD {c}")));
+    format!("DO $upgrade$ DECLARE c record; BEGIN
+      IF to_regclass('public.bnk_acquiring_batch') IS NOT NULL AND NOT EXISTS
+        (SELECT FROM information_schema.columns WHERE table_schema='public' AND table_name='bnk_acquiring_batch' AND column_name='refunds_minor') THEN
+        FOR c IN SELECT conname FROM pg_constraint WHERE conrelid=to_regclass('public.bnk_acquiring_batch') AND contype='c' AND
+         ((pg_get_constraintdef(oid) LIKE '%status%' AND pg_get_constraintdef(oid) LIKE '%journal_entry_id%') OR
+          (pg_get_constraintdef(oid) LIKE '%gross_minor =%' AND pg_get_constraintdef(oid) LIKE '%net_minor + fee_gross_minor%'))
+        LOOP EXECUTE format('ALTER TABLE public.bnk_acquiring_batch DROP CONSTRAINT %I', c.conname); END LOOP;
+        ALTER TABLE public.bnk_acquiring_batch {};
+      END IF; END $upgrade$;",clauses.join(", "))
 }
 
 #[cfg(test)]
@@ -120,7 +188,9 @@ mod tests {
             );
             assert!(pg.contains(&format!("CALL axioma.install_paired_force_rls('public', '{}', 'org_id', NULL, NULL, false, false, false);", table.name)));
             for ddl in [pg, sqlite] {
-                assert!(ddl.contains("CHECK (gross_minor = net_minor + fee_gross_minor)"));
+                if table.name == "bnk_acquiring_receipt" {
+                    continue;
+                }
                 assert!(ddl.contains("CHECK (fee_gross_minor = fee_net_minor + fee_vat_minor)"));
                 assert!(ddl.contains("FOREIGN KEY (org_id) REFERENCES core_organization (id)"));
                 if table.name == BATCH {
@@ -131,9 +201,9 @@ mod tests {
                             .any(|c| c.name == "settlement_tx_id" && c.nullable)
                     );
                     assert!(ddl.contains("FOREIGN KEY (org_id, settlement_tx_id) REFERENCES bnk_statement_tx (org_id, id)"));
-                    assert!(
-                        ddl.contains("CHECK (status = 'RECONCILED' OR journal_entry_id IS NULL)")
-                    );
+                    assert!(ddl.contains(
+                        "carry_in_minor - carry_out_minor - fee_gross_minor = net_minor"
+                    ));
                 } else {
                     assert!(ddl.contains(
                         "FOREIGN KEY (org_id, batch_id) REFERENCES bnk_acquiring_batch (org_id, id)"

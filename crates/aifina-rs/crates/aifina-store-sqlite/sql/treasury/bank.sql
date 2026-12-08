@@ -182,17 +182,44 @@ CREATE TABLE IF NOT EXISTS bnk_acquiring_batch (
     fee_gross_minor INTEGER NOT NULL CHECK (fee_gross_minor BETWEEN 0 AND 999999999999999),
     fee_net_minor INTEGER NOT NULL CHECK (fee_net_minor BETWEEN 0 AND 999999999999999),
     fee_vat_minor INTEGER NOT NULL CHECK (fee_vat_minor BETWEEN 0 AND 999999999999999),
+    refunds_minor INTEGER NOT NULL DEFAULT 0,
+    chargebacks_minor INTEGER NOT NULL DEFAULT 0,
+    representments_minor INTEGER NOT NULL DEFAULT 0,
+    reserve_hold_minor INTEGER NOT NULL DEFAULT 0,
+    reserve_release_minor INTEGER NOT NULL DEFAULT 0,
+    carry_in_minor INTEGER NOT NULL DEFAULT 0,
+    carry_out_minor INTEGER NOT NULL DEFAULT 0,
+    fee_entry_id TEXT COLLATE BINARY CHECK ((fee_entry_id IS NULL OR (length(fee_entry_id) BETWEEN 30 AND 31))),
+    registry_hash TEXT COLLATE BINARY,
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, settlement_tx_id) REFERENCES bnk_statement_tx (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
     CHECK (status <> 'RECONCILED' OR settlement_tx_id IS NOT NULL),
-    CHECK (status = 'RECONCILED' OR journal_entry_id IS NULL),
-    CHECK (gross_minor = net_minor + fee_gross_minor),
+    FOREIGN KEY (org_id, fee_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    CHECK (refunds_minor >= 0 AND chargebacks_minor >= 0 AND representments_minor >= 0 AND reserve_hold_minor >= 0 AND reserve_release_minor >= 0),
+    CHECK (gross_minor - refunds_minor - chargebacks_minor + representments_minor - reserve_hold_minor + reserve_release_minor + carry_in_minor - carry_out_minor - fee_gross_minor = net_minor),
     CHECK (fee_gross_minor = fee_net_minor + fee_vat_minor),
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_settlement_uq ON bnk_acquiring_batch (org_id, settlement_tx_id);
+CREATE TABLE IF NOT EXISTS bnk_acquiring_receipt (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
+    shift_id TEXT NOT NULL COLLATE BINARY CHECK (length(shift_id) BETWEEN 30 AND 31),
+    closed_on TEXT NOT NULL COLLATE BINARY CHECK (length(closed_on) = 10 AND date(closed_on, '+0 days') IS closed_on),
+    currency_code TEXT NOT NULL COLLATE BINARY,
+    gross_minor INTEGER NOT NULL CHECK (gross_minor > 0),
+    expected_minor INTEGER NOT NULL CHECK (expected_minor BETWEEN 0 AND gross_minor),
+    network_id TEXT NOT NULL COLLATE BINARY,
+    batch_id TEXT COLLATE BINARY CHECK ((batch_id IS NULL OR (length(batch_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id),
+    FOREIGN KEY (org_id, batch_id) REFERENCES bnk_acquiring_batch (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_receipt_ref_uq ON bnk_acquiring_receipt (org_id, account_id, network_id);
 CREATE TABLE IF NOT EXISTS bnk_acquiring_slip (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
     org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),

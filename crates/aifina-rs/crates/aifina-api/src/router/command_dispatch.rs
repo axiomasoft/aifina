@@ -337,7 +337,9 @@ where
     };
     let frozen_jcs = if matches!(
         logical_cmd,
-        aifina_pack_ru_bank::statement::IMPORT | aifina_pack_ru_bank::statement::CATEGORIZE
+        aifina_pack_ru_bank::acquiring::RECONCILE
+            | aifina_pack_ru_bank::statement::IMPORT
+            | aifina_pack_ru_bank::statement::CATEGORIZE
     ) {
         match canonicalize_jcs_string(&SuccessEnvelope {
             data: receipt.data,

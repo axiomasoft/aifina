@@ -44,7 +44,7 @@ impl<E: TaxEngine> AcquiringPostingService for RuAcquiringPostingService<'_, E> 
     }
 }
 
-fn settlement(
+pub(crate) fn settlement(
     date: BusinessDate,
     slip: &AcquiringSlip,
     quote: Option<&Quote>,

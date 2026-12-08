@@ -206,6 +206,12 @@ fn dispatch_worker_request(
     schema_dir: &Path,
 ) -> (WorkerResponse, Vec<u8>) {
     match req {
+        WorkerRequest::ParseAcquiring { format, quota } => {
+            match aifina_xml_xsd::acquiring_registry_parser::parse(format, body, &quota) {
+                Ok(registry) => ok_body_response(&registry),
+                Err(error) => err_response(&error.code, error.detail),
+            }
+        }
         WorkerRequest::ParseBankStatement { catalog } => {
             match crate::bank_statement_worker::parse(&catalog, body) {
                 Ok(file) => ok_body_response(&file),

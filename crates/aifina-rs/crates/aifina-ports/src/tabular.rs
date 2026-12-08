@@ -167,3 +167,35 @@ pub trait BankStatementParserPort: TabularParserPort {
         bytes: &[u8],
     ) -> Result<ParsedBankFile, ProblemDetails>;
 }
+
+/// Format of a provider's settlement register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum AcquiringFormat {
+    /// UTF-8 comma-separated records.
+    Csv,
+    /// Binary Excel.
+    Xls,
+    /// OOXML spreadsheet.
+    Xlsx,
+}
+
+/// Registry and the provider network reference for each slip.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedAcquiringRegistry {
+    /// Provider date and exact monetary amounts.
+    pub registry: crate::AcquiringSlipRegistry,
+    /// Provider slip ID to fiscal network reference.
+    pub network_ids: std::collections::BTreeMap<String, String>,
+}
+
+/// Typed acquiring import through the isolated tabular parser.
+pub trait AcquiringRegistryParserPort: TabularParserPort {
+    /// Parse the file with the hardened spreadsheet limits.
+    fn parse_acquiring(
+        &self,
+        format: AcquiringFormat,
+        bytes: &[u8],
+    ) -> Result<ParsedAcquiringRegistry, ProblemDetails>;
+}

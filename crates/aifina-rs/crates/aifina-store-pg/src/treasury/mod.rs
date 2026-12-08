@@ -1,3 +1,4 @@
+mod acquiring_repo;
 pub(crate) const MIGRATION: &str = include_str!("../../sql/treasury/bank.sql");
 use crate::{
     PerOrgTokenBucket, PgStoreError, PlacementRouter, adapters::tax::transaction::Transaction,

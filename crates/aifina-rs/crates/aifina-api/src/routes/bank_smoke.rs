@@ -216,6 +216,9 @@ async fn setup() -> Result<BankFixture, Error> {
     setup_for(false).await
 }
 async fn setup_for(payment: bool) -> Result<BankFixture, Error> {
+    setup_schema(payment, false).await
+}
+async fn setup_schema(payment: bool, acquiring: bool) -> Result<BankFixture, Error> {
     let dir = tempfile::tempdir()?;
     let db_dir = dir.path().join("db");
     std::fs::create_dir(&db_dir)?;
@@ -245,15 +248,19 @@ async fn setup_for(payment: bool) -> Result<BankFixture, Error> {
     let account = PaymentId::generate();
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
-    db.execute_batch("CREATE TABLE core_organization(id TEXT PRIMARY KEY,tenant_account_id TEXT) STRICT;
-        CREATE TABLE _aifina_authority_state(id INTEGER PRIMARY KEY,writer_epoch INTEGER,active_lineage_id TEXT) STRICT;
-        INSERT INTO _aifina_authority_state VALUES(1,1,'local');
+    db.execute_batch("CREATE TABLE _aifina_authority_state(id INTEGER PRIMARY KEY,writer_epoch INTEGER,active_lineage_id TEXT) STRICT;
+        INSERT INTO _aifina_authority_state VALUES(1,1,'local');")?;
+    if acquiring {
+        acquiring::install(db, &org, &tenant)?;
+    } else {
+        db.execute_batch("CREATE TABLE core_organization(id TEXT PRIMARY KEY,tenant_account_id TEXT) STRICT;
         CREATE TABLE sync_outbox(org_id TEXT,id TEXT,created_at INTEGER,idempotency_key TEXT,item_type TEXT,aggregate_id TEXT,logical_version INTEGER,payload TEXT,policy TEXT,status TEXT,attempt_count INTEGER) STRICT;")?;
+        db.execute(
+            "INSERT INTO core_organization VALUES(?1,?2)",
+            [org.as_str(), tenant.as_str()],
+        )?;
+    }
     tax::migrate(db)?;
-    db.execute(
-        "INSERT INTO core_organization VALUES(?1,?2)",
-        [org.as_str(), tenant.as_str()],
-    )?;
     db.execute("INSERT INTO bnk_connection(id,org_id,provider_code,proxyma_secret_ref,expires_at_ms) VALUES(?1,?2,'tochka','sec_01J00000000000000000000001',4000000000000)",[conn.as_str(),org.as_str()])?;
     db.execute(
         "INSERT INTO bnk_account VALUES(?1,?2,?3,'12345678901234567890','123456789','RUB')",
@@ -431,3 +438,6 @@ mod statements;
 
 #[path = "payment_order_smoke.rs"]
 mod payment_orders;
+
+#[path = "acquiring_smoke.rs"]
+mod acquiring;

@@ -21,6 +21,7 @@ sha2.workspace = true
 tempfile = "3"
 
 [dependencies]
+csv = "=1.4.0"
 jiff.workspace = true
 aifina-core = { workspace = true }
 aifina-ports = { workspace = true }

@@ -270,3 +270,4 @@ pub use zip_bomb_guard::{
     ZipGuardPolicy, inspect_zip_archive, stream_zip_entries, stream_zip_reader,
     validate_archive_entry_path,
 };
+pub mod acquiring_registry_parser;

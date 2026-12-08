@@ -242,6 +242,8 @@ fn openapi_finbridge_wakeup() {}
         openapi_org_current,
         openapi_ws_ticket,
         crate::routes::tax_regcontent::apply_bundle,
+        crate::routes::bank_acquiring::reconcile,
+        crate::routes::bank_acquiring::batch,
         crate::routes::bank_statements::sync,
         crate::routes::bank_statements::import_file,
         crate::routes::bank_statements::transactions,
