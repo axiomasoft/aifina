@@ -177,17 +177,7 @@ pub(crate) fn init_sqlite_p23_conn(
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
-    for migrate in [
-        adapters::metadata::apply_metadata_migration,
-        adapters::coa::apply_coa_dimensions_migration,
-        aifina_store_sqlite::apply_journal_migration,
-        aifina_store_sqlite::apply_settlement_migration,
-        aifina_store_sqlite::apply_month_close_migration,
-        adapters::tax::migrate,
-        adapters::ru_vat::migrate,
-    ] {
-        migrate(&tx).map_err(|e| e.to_string())?;
-    }
+    adapters::apply_data_plane_migrations(&tx).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     conn.execute_batch(SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)
         .map_err(|e| e.to_string())?;

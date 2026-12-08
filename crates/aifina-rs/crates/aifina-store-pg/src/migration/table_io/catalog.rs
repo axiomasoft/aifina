@@ -118,6 +118,16 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "tax_event",
     "tax_ledger_entry",
     "tax_entry_tag",
+    // Both books reference invoices and sealed entries. Rate rows reference a book,
+    // and an advance clearance references its purchase-book row and settlement leg.
+    "ru_vat_invoice",
+    "ru_vat_purchase_book",
+    "ru_vat_sales_book",
+    "ru_vat_book_line_rate",
+    "ru_vat_deduction_cap",
+    "ru_vat_advance_ledger",
+    "ru_vat_advance_clear",
+    "ru_vat_separate_prop",
     "tax_threshold_state",
     "tax_return_snapshot",
     "tax_return_file",
@@ -153,6 +163,8 @@ pub(crate) enum ColBindType {
     Numeric,
     Json,
     Bytea,
+    /// Operational custody blobs use PostgreSQL BYTEA and canonical hex TEXT in SQLite.
+    ByteaAsSqliteText,
     Timestamptz,
     Xid8,
 }

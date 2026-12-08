@@ -202,7 +202,7 @@ pub(super) fn extra_table_metas() -> Vec<MigrationTableMeta> {
                 },
                 ColMeta {
                     name: "payload_bytes".into(),
-                    ty: ColBindType::Bytea,
+                    ty: ColBindType::ByteaAsSqliteText,
                     nullable: false,
                 },
                 ColMeta {

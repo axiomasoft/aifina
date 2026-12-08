@@ -5,7 +5,7 @@ use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value};
 
 use crate::migration::table_io::{
-    ColBindType, b_opt, b_req, i_opt, i_req, s_opt, s_req, table_meta,
+    ColBindType, b_opt, b_req, binary_value, i_opt, i_req, s_opt, s_req, table_meta,
 };
 use crate::pool_factory::PgStoreError;
 
@@ -58,6 +58,9 @@ pub fn upsert_sqlite_row(
     let mut params_vec: Vec<SqlValue> = Vec::with_capacity(meta.columns.len());
     for col in &meta.columns {
         let v = match col.ty {
+            ColBindType::Bytea => {
+                binary_value(row, &col.name, col.nullable)?.map_or(SqlValue::Null, SqlValue::Blob)
+            }
             ColBindType::BigInt => {
                 if col.nullable {
                     match i_opt(row, &col.name)? {
@@ -81,7 +84,7 @@ pub fn upsert_sqlite_row(
             ColBindType::Text
             | ColBindType::Json
             | ColBindType::Numeric
-            | ColBindType::Bytea
+            | ColBindType::ByteaAsSqliteText
             | ColBindType::Timestamptz
             | ColBindType::Xid8 => {
                 if col.nullable {
