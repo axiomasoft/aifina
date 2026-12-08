@@ -5,6 +5,8 @@ pub mod metadata;
 pub mod month_close;
 pub mod payroll;
 pub mod periods;
+/// RU OSNO 25%, AUSN 8%/20%, PSN, tourist & corporate property CQRS adapters, Stage 8 WASM, and migrations.
+pub mod ru_regimes;
 /// RU VAT 2026 operational books, `76.AV` coordinator, Stage 6V WASM, and migrations.
 pub mod ru_vat;
 mod schema_upgrade;
@@ -23,5 +25,6 @@ pub fn apply_data_plane_migrations(
     settlement::apply_settlement_migration(conn)?;
     month_close::apply_month_close_migration(conn)?;
     tax::migrate(conn)?;
-    ru_vat::migrate(conn)
+    ru_vat::migrate(conn)?;
+    ru_regimes::migrate(conn)
 }

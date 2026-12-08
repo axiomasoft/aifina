@@ -57,6 +57,8 @@ fn to_val(p: SqlParam) -> SqliteValue {
         SqlParam::OptText(Some(s)) => SqliteValue::Text(s),
         SqlParam::OptText(None) => SqliteValue::Null,
         SqlParam::Int(v) => SqliteValue::Integer(v),
+        SqlParam::OptInt(Some(v)) => SqliteValue::Integer(v),
+        SqlParam::OptInt(None) => SqliteValue::Null,
         SqlParam::Bool(v) => SqliteValue::Integer(i64::from(v)),
     }
 }

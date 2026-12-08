@@ -62,6 +62,7 @@ impl SemanticQuery for PgSemanticQuery {
             if crate::adapters::payroll::reads::query_ability(&query.view_key).is_some()
                 || crate::adapters::tax::query_ability(&query.view_key).is_some()
                 || crate::adapters::ru_vat::query_ability(&query.view_key).is_some()
+                || crate::adapters::ru_regimes::query_ability(&query.view_key).is_some()
             {
                 return crate::adapters::payroll::reads::execute_routed_query(
                     &self.router,

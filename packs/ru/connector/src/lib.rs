@@ -7,6 +7,8 @@
 
 /// Typed domain records, signed `.atcp` pack configuration, and outbound storage port.
 pub mod ports;
+/// RU OSNO 25% + PBU 18/02, AUSN 8%/20%, PSN, municipal tourist & corporate property coordinators.
+pub mod regimes;
 /// Candidate generation for the external RU publisher.
 pub mod release_candidate;
 /// Simplified-tax book and onboarding coordinators.

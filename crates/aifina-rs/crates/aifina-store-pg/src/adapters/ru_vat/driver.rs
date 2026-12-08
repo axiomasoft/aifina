@@ -57,6 +57,7 @@ fn bind_all<'q>(
             SqlParam::Text(s) => q.bind(s),
             SqlParam::OptText(s) => q.bind(s),
             SqlParam::Int(v) => q.bind(v),
+            SqlParam::OptInt(v) => q.bind(v),
             SqlParam::Bool(v) => q.bind(v),
         };
     }

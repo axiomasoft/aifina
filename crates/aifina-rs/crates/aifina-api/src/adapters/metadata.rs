@@ -35,6 +35,7 @@ pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
         .or_else(|| aifina_store_pg::adapters::payroll::reads::query_ability(key))
         .or_else(|| aifina_store_pg::adapters::tax::query_ability(key))
         .or_else(|| aifina_store_pg::adapters::ru_vat::query_ability(key))
+        .or_else(|| aifina_store_pg::adapters::ru_regimes::query_ability(key))
     {
         return Some(a);
     }
@@ -146,5 +147,13 @@ mod tests {
             Some("tax.calculation.run")
         );
         assert_eq!(query_ability("tax.usn.kudir"), Some("tax.register.read"));
+        assert_eq!(
+            command_ability("ru.regimes.ausn.settle"),
+            Some("tax.calculation.run")
+        );
+        assert_eq!(
+            query_ability("ru.regimes.ausn_settlement"),
+            Some("tax.register.read")
+        );
     }
 }

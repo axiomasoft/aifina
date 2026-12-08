@@ -26,6 +26,7 @@ impl CommandBus for PgCommandBus {
         Box::pin(async move {
             if let Some(ability) = crate::adapters::tax::command_ability(&cmd.command_key)
                 .or_else(|| crate::adapters::ru_vat::command_ability(&cmd.command_key))
+                .or_else(|| crate::adapters::ru_regimes::command_ability(&cmd.command_key))
             {
                 aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
             }
@@ -190,6 +191,7 @@ impl CommandBus for PgCommandBus {
                         Box::pin(async move {
                             if crate::adapters::tax::command_ability(&ck).is_some()
                                 || crate::adapters::ru_vat::command_ability(&ck).is_some()
+                                || crate::adapters::ru_regimes::command_ability(&ck).is_some()
                             {
                                 crate::adapters::tax::verify_org(tx.conn(), &write.ctx).await?;
                             }

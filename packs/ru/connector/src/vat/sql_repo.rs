@@ -47,6 +47,10 @@ impl Args {
         self.0.push(SqlParam::Int(v));
         self
     }
+    pub(crate) fn oi(mut self, v: Option<i64>) -> Self {
+        self.0.push(SqlParam::OptInt(v));
+        self
+    }
     pub(crate) fn b(mut self, v: bool) -> Self {
         self.0.push(SqlParam::Bool(v));
         self

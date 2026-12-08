@@ -117,6 +117,9 @@ pub async fn query(
     if crate::adapters::ru_vat::query_ability(key).is_some() {
         return crate::adapters::ru_vat::query(conn, ctx, key, filters).await;
     }
+    if crate::adapters::ru_regimes::query_ability(key).is_some() {
+        return crate::adapters::ru_regimes::query(conn, ctx, key, filters).await;
+    }
     let org = ctx.org_id.as_str();
     let data = match key {
         "hr.person.read" => {

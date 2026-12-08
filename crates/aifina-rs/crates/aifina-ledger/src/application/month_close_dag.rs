@@ -350,14 +350,28 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
             sum_minor([pnl.sales_bu_minor, pnl.other_bu_minor])?,
             sum_minor([pnl.sales_nu_minor, pnl.other_nu_minor])?,
         );
-        let tp = plan_stage_8_current_tax(
-            pnl.prior_ytd_tax_base_minor,
-            ebt_nu,
-            pnl.prior_ytd_current_tax_minor,
-            sd.available_loss_carryforward_minor,
-            &pol,
-            cur,
-        )?;
+        let tp = match self
+            .repo
+            .resolve_stage_8_current_tax_plan(
+                pp,
+                &pnl,
+                ebt_nu,
+                sd.available_loss_carryforward_minor,
+                &pol,
+                cur,
+            )
+            .await?
+        {
+            Some(plan) => plan,
+            None => plan_stage_8_current_tax(
+                pnl.prior_ytd_tax_base_minor,
+                ebt_nu,
+                pnl.prior_ytd_current_tax_minor,
+                sd.available_loss_carryforward_minor,
+                &pol,
+                cur,
+            )?,
+        };
         pc.post(self.repo, &tp.entries, false).await?;
         self.mark_stage(&mut g, &rid, CloseStage::Stage8CurrentTax)
             .await?;

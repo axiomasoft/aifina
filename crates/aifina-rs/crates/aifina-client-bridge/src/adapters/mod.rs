@@ -173,8 +173,11 @@ impl SemanticQuery for NativeSemanticQuery {
             let tax = aifina_store_sqlite::adapters::tax::query_ability(&q.view_key).is_some();
             let ru_vat =
                 aifina_store_sqlite::adapters::ru_vat::query_ability(&q.view_key).is_some();
+            let ru_regimes =
+                aifina_store_sqlite::adapters::ru_regimes::query_ability(&q.view_key).is_some();
             if tax
                 || ru_vat
+                || ru_regimes
                 || aifina_store_sqlite::adapters::payroll::reads::query_ability(&q.view_key)
                     .is_some()
             {
@@ -210,6 +213,10 @@ impl SemanticQuery for NativeSemanticQuery {
                             )
                         } else if ru_vat {
                             aifina_store_sqlite::adapters::ru_vat::query(
+                                &tx, &ctx_c, &key, &filters,
+                            )
+                        } else if ru_regimes {
+                            aifina_store_sqlite::adapters::ru_regimes::query(
                                 &tx, &ctx_c, &key, &filters,
                             )
                         } else {

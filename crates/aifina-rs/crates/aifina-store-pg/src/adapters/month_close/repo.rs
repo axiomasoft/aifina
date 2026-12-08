@@ -321,6 +321,30 @@ impl MonthCloseRepository for PgSettlementRepository<'_> {
         Ok(plan)
     }
 
+    async fn resolve_stage_8_current_tax_plan(
+        &mut self,
+        period: &str,
+        pnl: &PnlAndTaxLedgerFacts,
+        ebt_nu: i64,
+        avail_loss: i64,
+        pol: &PinnedMonthClosePolicy,
+        cur: aifina_core::CurrencyCode,
+    ) -> Result<
+        Option<aifina_ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan>,
+        ProblemDetails,
+    > {
+        let inp = aifina_pack_ru_connector::regimes::osno_close_adapter::Stage8CloseInput {
+            period,
+            pnl,
+            ebt_nu,
+            avail_loss,
+            pol,
+            cur,
+            now: self.now_ms,
+        };
+        crate::adapters::ru_regimes::try_resolve_stage_8_wasm(self.conn, self.ctx, inp).await
+    }
+
     async fn persist_vat_170_snapshot(
         &mut self,
         run_id: &PrefixedUlid,

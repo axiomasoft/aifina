@@ -13,10 +13,14 @@ impl CommandBus for SqliteLocalCommandBus {
         cmd: PortsCommandEnvelope,
     ) -> BoxFuture<'a, Result<PortsCommandReceipt, ProblemDetails>> {
         Box::pin(async move {
-            if let Some(ability) = aifina_store_sqlite::adapters::tax::command_ability(
-                &cmd.command_key,
-            )
-            .or_else(|| aifina_store_sqlite::adapters::ru_vat::command_ability(&cmd.command_key))
+            if let Some(ability) =
+                aifina_store_sqlite::adapters::tax::command_ability(&cmd.command_key)
+                    .or_else(|| {
+                        aifina_store_sqlite::adapters::ru_vat::command_ability(&cmd.command_key)
+                    })
+                    .or_else(|| {
+                        aifina_store_sqlite::adapters::ru_regimes::command_ability(&cmd.command_key)
+                    })
             {
                 aifina_store_sqlite::adapters::tax::authorize(ctx, Some(ability), true)?;
             }
@@ -235,6 +239,22 @@ impl CommandBus for SqliteLocalCommandBus {
                         .to_owned();
                     tax_result = Some(result);
                 } else if let Some(result) = aifina_store_sqlite::adapters::ru_vat::command(
+                    conn,
+                    ctx,
+                    &cmd.command_key,
+                    user_payload,
+                    &cmd.idempotency_key,
+                    now_ms,
+                )? {
+                    let value: serde_json::Value = serde_json::from_str(&result).map_err(|e| {
+                        ProblemDetails::from_code("aifina.tax.invalid_receipt", e.to_string())
+                    })?;
+                    aggregate_id = value["aggregateId"]
+                        .as_str()
+                        .unwrap_or(ctx.org_id.as_str())
+                        .to_owned();
+                    tax_result = Some(result);
+                } else if let Some(result) = aifina_store_sqlite::adapters::ru_regimes::command(
                     conn,
                     ctx,
                     &cmd.command_key,

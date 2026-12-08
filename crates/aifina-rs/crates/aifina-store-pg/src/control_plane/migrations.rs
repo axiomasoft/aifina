@@ -67,6 +67,7 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
     crate::apply_month_close_migration(admin_pool).await?;
     crate::adapters::tax::migrate(admin_pool).await?;
     crate::adapters::ru_vat::migrate(admin_pool).await?;
+    crate::adapters::ru_regimes::migrate(admin_pool).await?;
     Ok(())
 }
 
