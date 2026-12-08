@@ -63,6 +63,7 @@ impl ApiState {
             clock_fn,
         ));
         Self {
+            bank: None,
             config,
             ready: AtomicBool::new(true),
             active_tx_count: AtomicU64::new(0),
@@ -214,6 +215,7 @@ impl ApiState {
             ),
         );
         Self {
+            bank: None,
             config,
             ready: AtomicBool::new(true),
             active_tx_count: AtomicU64::new(0),

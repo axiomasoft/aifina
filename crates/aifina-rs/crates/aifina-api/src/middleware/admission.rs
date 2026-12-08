@@ -103,6 +103,40 @@ pub(super) async fn execute_barriers_2_to_9(
         }
     }
 
+    if let Some(ability) = match (method.as_str(), route_template.as_str()) {
+        ("POST", crate::routes::bank_connections::QR) => Some("bank.draft.create"),
+        ("POST", crate::routes::bank_connections::WEBHOOK) => Some("bank.statement.import_match"),
+        ("GET", "/api/v1/bank/connections") => Some("bank.statement.read"),
+        _ => None,
+    } {
+        let auth = state
+            .authz
+            .evaluate_and_record_trace(&tenant_ctx, ability, &Default::default(), now_secs)
+            .and_then(|(_, denial)| {
+                denial.map_or_else(
+                    || aifina_pack_ru_bank::storage::full_scope(&tenant_ctx),
+                    Err,
+                )
+            });
+        if let Err(e) = auth {
+            return jcs_problem_response(&e);
+        }
+    }
+    let bank_notice =
+        if method == Method::POST && route_template == crate::routes::bank_connections::WEBHOOK {
+            match crate::routes::bank_connections::verify(
+                &state,
+                &tenant_ctx,
+                path.rsplit('/').next().unwrap_or_default(),
+                &mut parts.headers,
+                &mut parsed_body,
+            ) {
+                Ok(verified) => Some(verified),
+                Err(e) => return jcs_problem_response(&e),
+            }
+        } else {
+            None
+        };
     if method == Method::POST
         && path == crate::routes::tax_regcontent::PATH
         && let Err(problem) =
@@ -161,6 +195,11 @@ pub(super) async fn execute_barriers_2_to_9(
 
     if let Some(fields) = parsed_body.as_object_mut() {
         fields.remove("humanProofToken");
+        if path.ends_with("/push-draft")
+            && let Some(payee) = fields.get("payeeAccount20").cloned()
+        {
+            fields.insert("bankAccount".into(), payee);
+        }
     }
 
     let human_actor_proof = if is_ai_forbidden_route(&method, &path) {
@@ -383,7 +422,7 @@ pub(super) async fn execute_barriers_2_to_9(
         partner_binding: None,
         partner_context,
     };
-    aifina_store_pg::with_pg_sandbox_mode(
+    let dispatch = aifina_store_pg::with_pg_sandbox_mode(
         sandbox,
         authorized::dispatch(
             state,
@@ -394,6 +433,9 @@ pub(super) async fn execute_barriers_2_to_9(
             preserved_fenced_claim,
             now_secs,
         ),
-    )
-    .await
+    );
+    match bank_notice {
+        Some(v) => v.run(dispatch).await,
+        None => dispatch.await,
+    }
 }

@@ -173,3 +173,6 @@ pub mod adapters;
 pub use adapters::journal::apply_journal_migration;
 pub use adapters::month_close::apply_month_close_migration;
 pub use adapters::settlement::apply_settlement_migration;
+
+/// Bank connector transactions and writer fencing.
+pub mod treasury;

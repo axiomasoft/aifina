@@ -27,12 +27,27 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     );
     sql.push_str(include_str!("../../../sql/sys_outbox.sql"));
     sql.push_str(super::ru_tks::MIGRATION);
+    sql.push_str(crate::treasury::MIGRATION);
     conn.execute_batch(&sql).map_err(backend)?;
+    let legacy_bank:bool=conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('bnk_connection') WHERE name='refresh_pending')",[],|row|row.get(0)).map_err(backend)?;
+    if legacy_bank {
+        conn.execute_batch("ALTER TABLE bnk_connection ADD COLUMN expires_at_ms INTEGER NOT NULL DEFAULT 0; ALTER TABLE bnk_connection ADD COLUMN refresh_pending INTEGER NOT NULL DEFAULT 0 CHECK (refresh_pending IN (0,1));").map_err(backend)?;
+    }
     crate::standalone_db_opener::verify_foreign_keys_barrier(conn)
 }
 
 pub(crate) mod transaction;
-pub use aifina_pack_ru_connector::tks::submission_orchestrator::{command_ability, query_ability};
+use aifina_pack_ru_bank::storage as bank;
+/// Capability registry shared with direct CQRS and the native bridge.
+pub fn command_ability(key: &str) -> Option<&'static str> {
+    bank::command_ability(key)
+        .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::command_ability(key))
+}
+/// Semantic views served by this transaction adapter.
+pub fn query_ability(key: &str) -> Option<&'static str> {
+    bank::query_ability(key)
+        .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::query_ability(key))
+}
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 pub use aifina_tax::adapters::dispatch::{authorize, check_receipt};
@@ -53,18 +68,31 @@ pub fn command(
     }
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(failure)?;
-    let result = aifina_pack_ru_connector::tks::submission_orchestrator::command(
-        &mut transaction::Transaction(conn),
-        &aifina_wasm_host::tax_pack_host::CountryPackHost,
-        ctx,
-        key,
-        &raw,
-        idempotency,
-        now,
-        "hex(f.payload)",
-    )
-    .now_or_never()
-    .ok_or_else(|| failure("unexpected asynchronous storage call"))??;
+    let result = if bank::command_ability(key).is_some() {
+        bank::enqueue(
+            &mut transaction::Transaction(conn),
+            ctx,
+            key,
+            &raw,
+            idempotency,
+            now,
+        )
+        .now_or_never()
+        .ok_or_else(|| failure("asynchronous SQLite write"))??
+    } else {
+        aifina_pack_ru_connector::tks::submission_orchestrator::command(
+            &mut transaction::Transaction(conn),
+            &aifina_wasm_host::tax_pack_host::CountryPackHost,
+            ctx,
+            key,
+            &raw,
+            idempotency,
+            now,
+            "hex(f.payload)",
+        )
+        .now_or_never()
+        .ok_or_else(|| failure("unexpected asynchronous storage call"))??
+    };
     let item: Value = serde_json::from_str(&result).map_err(failure)?;
     conn.execute(
         include_str!("../../../sql/queries/metadata/enqueue_effect.sql"),
@@ -90,6 +118,15 @@ pub fn query(
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
+    if key == bank::CONNECTIONS {
+        let raw = bank::connections(&mut transaction::Transaction(conn), ctx)
+            .now_or_never()
+            .ok_or_else(|| failure("asynchronous SQLite read"))??;
+        return Ok(aifina_ports::QueryPage {
+            data: serde_json::from_str(&raw).map_err(aifina_tax::adapters::storage::failure)?,
+            next_cursor: None,
+        });
+    }
     let raw = canonicalize_jcs_string(filters).map_err(failure)?;
     let result = aifina_pack_ru_connector::tks::submission_orchestrator::query(
         &mut transaction::Transaction(conn),

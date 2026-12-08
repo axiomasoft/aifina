@@ -244,6 +244,14 @@ impl ApiState {
         let semantic_query: Arc<dyn SemanticQuery> =
             Arc::new(PgSemanticQuery::new(Arc::clone(&router)));
 
+        let bank = std::env::var_os("AIFINA_BANK_CONFIG")
+            .map(|p| {
+                crate::routes::bank_runtime::BankRuntime::open(
+                    std::path::Path::new(&p),
+                    aifina_store_pg::treasury::PgBankStore(router.clone(), admission.clone()),
+                )
+            })
+            .transpose()?;
         let mut state = Self::assemble_pg_state(
             config,
             router,
@@ -257,6 +265,7 @@ impl ApiState {
             true,
             shutdown_token.clone(),
         );
+        state.bank = bank;
         state.partner_assertion_signer = Some(partner_signer);
         state.partner_assertion_verifier = Arc::new(tokio::sync::RwLock::new(partner_verifier));
         state.partner_handover_snapshot_provider = Some(Arc::new(

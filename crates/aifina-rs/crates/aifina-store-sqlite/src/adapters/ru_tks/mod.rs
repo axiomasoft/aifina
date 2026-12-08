@@ -25,6 +25,25 @@ impl DeliveryStore for SqliteDeliveryStore<'_> {
         change: Transition,
         now: i64,
     ) -> Result<Claim, ProblemDetails> {
+        self.with_writer(|conn| {
+            transition(
+                &mut super::tax::transaction::Transaction(conn),
+                ctx,
+                id,
+                change,
+                now,
+            )
+            .now_or_never()
+            .ok_or_else(|| failure("asynchronous SQLite storage"))?
+        })
+        .await
+    }
+}
+impl SqliteDeliveryStore<'_> {
+    pub(crate) async fn with_writer<T>(
+        &self,
+        op: impl FnOnce(&rusqlite::Connection) -> Result<T, ProblemDetails>,
+    ) -> Result<T, ProblemDetails> {
         let tx = self.0.begin_immediate_write().await.map_err(failure)?;
         let conn = tx.conn().map_err(failure)?;
         let anchor = self
@@ -48,15 +67,8 @@ impl DeliveryStore for SqliteDeliveryStore<'_> {
             )
             .with_status(409));
         }
-        let result = transition(
-            &mut super::tax::transaction::Transaction(conn),
-            ctx,
-            id,
-            change,
-            now,
-        )
-        .now_or_never()
-        .ok_or_else(|| failure("asynchronous SQLite storage"))??;
+
+        let result = op(conn)?;
         tx.commit().map_err(failure)?;
         Ok(result)
     }

@@ -192,6 +192,8 @@ impl LocalCoreEngine {
         } else {
             None
         };
+        let bank_key = (envelope.command_type == aifina_pack_ru_bank::storage::QR)
+            .then(|| envelope.idempotency_key.clone());
         let dispatch = self.command_bus.dispatch(
             &ctx,
             PortsCommandEnvelope {
@@ -205,6 +207,18 @@ impl LocalCoreEngine {
             None => dispatch.await,
         }
         .map_err(problem_from_core)?;
+
+        if let Some(key) = bank_key
+            && let Ok(proxy) = crate::BANK_CONNECTOR.try_with(std::sync::Arc::clone)
+        {
+            let store = aifina_store_sqlite::treasury::SqliteBankStore(
+                self.host.clone(),
+                self.authority.clone(),
+            );
+            aifina_pack_ru_bank::proxyma::deliver(&store, proxy.as_ref(), &ctx, &key)
+                .await
+                .map_err(problem_from_core)?;
+        }
 
         let aggregate_id = receipt
             .data

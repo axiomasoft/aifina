@@ -128,6 +128,7 @@ aifina-studio         = { path = "crates/aifina-studio", default-features = fals
 aifina-testkit        = { path = "crates/aifina-testkit", default-features = false }
 aifina-config-payroll = { path = "../../configs/payroll", default-features = false }
 aifina-pack-ru-wasm      = { path = "../../packs/ru/wasm", default-features = false }
+aifina-pack-ru-bank = { path = "../../packs/ru/connector/bank", default-features = false }
 aifina-pack-ru-connector = { path = "../../packs/ru/connector", default-features = false }
 
 # 1. Runtime, Time (`jiff 0.2`), HTTP/WS Server, OpenAPI 3.1 & Stateless MCP

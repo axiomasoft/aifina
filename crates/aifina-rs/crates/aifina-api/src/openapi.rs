@@ -1,12 +1,9 @@
-//! OpenAPI 3.1.0 specification generated via `utoipa 6` (`jiff_0_2`), strictly serialized via
-//! RFC 8785 JCS with deterministic SHA-256 `schemaHash`, `MoneyDto.minor` strictly `type: "string"`
-//! without `format`, and `x-aifina-idempotency` on every mutating operation.
+//! OpenAPI 3.1 with JCS, a SHA-256 schemaHash and explicit mutation idempotency.
 
 use aifina_core::{canonicalize_jcs_string, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use utoipa::{OpenApi, ToSchema};
-
 /// Canonical wire representation of Money (`minor` strictly `type: "string"`, NO `format`!).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -191,16 +188,16 @@ fn openapi_post_manual_memo() {}
 )]
 #[allow(dead_code)]
 fn openapi_red_storno() {}
-
 /// Push unsigned payment order draft to bank (`POST /api/v1/bank/payment-orders/{orderId}/push-draft`, `ai_forbidden = true`).
 #[utoipa::path(
     post,
     path = "/api/v1/bank/payment-orders/{orderId}/push-draft",
     tag = "bank",
     params(("orderId" = String, Path, description = "Payment order prefixed ULID (`pay_...`)")),
-    request_body = PushPaymentDraftDto,
+    request_body(content = Object, description = "ValidatedPaymentOrder58n fields and a session-bound humanProofToken for the exact amount and payee account"),
     responses(
-        (status = 201, description = "Unsigned payment draft pushed (`for-sign`)"),
+        (status = 201, description = "Development receipt for an unsigned draft"),
+        (status = 202, description = "Unsigned payment order queued for draft upload"),
         (status = 403, description = "AI execution forbidden (`ai_forbidden = true`)", body = ProblemDetailsDto)
     )
 )]
@@ -261,6 +258,9 @@ fn openapi_finbridge_wakeup() {}
         openapi_org_current,
         openapi_ws_ticket,
         crate::routes::tax_regcontent::apply_bundle,
+        crate::routes::bank_connections::connections,
+        crate::routes::bank_connections::qr,
+        crate::routes::bank_connections::webhook,
         crate::routes::tax_returns::generate,
         crate::routes::tax_returns::submit,
         crate::routes::tax_returns::demands,

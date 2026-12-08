@@ -123,6 +123,7 @@ type AuthorityDrDepsTuple = (
 
 /// Shared application state powering `aifina-api`.
 pub struct ApiState {
+    pub(crate) bank: Option<Arc<crate::routes::bank_runtime::BankRuntime>>,
     /// Runtime configuration (`enable_migrations = false`).
     pub config: ApiConfig,
     /// Readiness flag flipped to `false` on shutdown (`GET /readyz` -> `503`).
@@ -288,6 +289,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         .merge(crate::adapters::metadata::router())
         .merge(crate::routes::tax_regcontent::router())
         .merge(crate::routes::tax_returns::router())
+        .merge(crate::routes::bank_connections::router())
         .merge(crate::routes::partner::partner_router())
         .merge(crate::routes::personas::personas_router())
         .merge(crate::routes::pii_vault::pii_vault_router())

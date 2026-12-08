@@ -30,3 +30,8 @@ pub use adapters::with_local_egress_port;
 
 #[cfg(test)]
 extern crate self as aifina_client_bridge;
+
+tokio::task_local! {
+    /// A native host binds its configured Proxyma gateway around an online bank command.
+    pub static BANK_CONNECTOR: std::sync::Arc<aifina_pack_ru_bank::proxyma::Proxyma>;
+}

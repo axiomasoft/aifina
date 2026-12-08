@@ -3,10 +3,13 @@
 
 pub mod alfa;
 pub mod modulbank;
+pub mod proxyma;
 pub mod sber_gost;
+pub mod storage;
 pub mod tbank;
 pub mod tochka;
 pub mod vtb_cbr_fapi;
+pub mod webhook_verifier;
 
 use aifina_core::{BusinessDate, JcsError, Money, PaymentId, canonicalize_jcs_bytes};
 use aifina_ports::{

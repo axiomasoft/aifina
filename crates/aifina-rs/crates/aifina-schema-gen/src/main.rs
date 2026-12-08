@@ -41,7 +41,18 @@ fn run_cli() -> Result<(), String> {
     let check = args.iter().any(|a| a == "--check");
     if check || args.is_empty() || args.iter().any(|a| a == "--emit-migrations") {
         type EmitFn = fn(bool) -> Result<String, aifina_schema_gen::SchemaGenError>;
-        let specs: [(&str, EmitFn); 4] = [
+        let specs: [(&str, EmitFn); 5] = [
+            ("bank.sql", |pg| {
+                let compile = if pg {
+                    aifina_schema_gen::DualDbDdlCompiler::compile_pg19
+                } else {
+                    aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict
+                };
+                aifina_schema_gen::bank_tables::tables()
+                    .iter()
+                    .map(compile)
+                    .collect()
+            }),
             (
                 aifina_schema_gen::ru_tks_tables::MIGRATION,
                 aifina_schema_gen::ru_tks_tables::upgrade_sql,
@@ -61,22 +72,23 @@ fn run_cli() -> Result<(), String> {
         ];
         for (file, emit) in specs {
             for (dialect, pg) in [("pg", true), ("sqlite", false)] {
-                let path = repo_root
-                    .join("packs/ru/connector/migrations")
-                    .join(dialect)
-                    .join(file);
+                let dir = if file == "bank.sql" {
+                    repo_root.join(format!(
+                        "crates/aifina-rs/crates/aifina-store-{dialect}/sql/treasury"
+                    ))
+                } else {
+                    repo_root
+                        .join("packs/ru/connector/migrations")
+                        .join(dialect)
+                };
+                let path = dir.join(file);
                 let ddl = emit(pg).map_err(|e| e.to_string())?;
                 if check {
                     if std::fs::read_to_string(&path).map_err(|e| e.to_string())? != ddl {
                         return Err(format!("schema drift in {}", path.display()));
                     }
                 } else {
-                    std::fs::create_dir_all(
-                        repo_root
-                            .join("packs/ru/connector/migrations")
-                            .join(dialect),
-                    )
-                    .map_err(|e| e.to_string())?;
+                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                     std::fs::write(path, ddl).map_err(|e| e.to_string())?;
                 }
             }

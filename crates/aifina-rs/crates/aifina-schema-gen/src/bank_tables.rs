@@ -23,6 +23,10 @@ pub fn tables() -> Vec<TableSpec> {
             vec![
                 req("provider_code", Text).with_check("length(trim(provider_code)) > 0"),
                 req("proxyma_secret_ref", Text).with_check("length(trim(proxyma_secret_ref)) > 0"),
+                req("expires_at_ms", Int).with_default("0", "0"),
+                req("refresh_pending", Int)
+                    .with_check("refresh_pending IN (0,1)")
+                    .with_default("0", "0"),
                 req("token_generation", Int)
                     .with_check("token_generation >= 0")
                     .with_default("0", "0"),
@@ -61,12 +65,31 @@ pub fn tables() -> Vec<TableSpec> {
             policy,
             vec![uq("bnk_sbp_qr_qrc_uq", vec!["org_id", "qrc_id"])],
         ),
+        tbl(
+            "bnk_sync_job",
+            vec![
+                req("connection_id", PrefixedUlid),
+                req("job_kind", Text).with_check("job_kind IN ('QR','STATEMENT','DRAFT')"),
+                req("request_key", Text),
+                req("request_jcs", Text),
+                req("state", Text).with_check("state IN ('QUEUED','DISPATCHING','DONE')"),
+            ],
+            policy,
+            vec![uq("bnk_sync_request_uq", vec!["org_id", "request_key"])],
+        ),
+        tbl(
+            "bnk_provider_quota",
+            vec![req("provider_code", Text), req("next_ms", Int)],
+            policy,
+            vec![uq("bnk_provider_quota_uq", vec!["org_id", "provider_code"])],
+        ),
     ]
 }
 
 pub(crate) fn append_constraints(name: &str, ddl: &mut String, postgres: bool) {
     match name {
-        CONNECTION => (),
+        CONNECTION | "bnk_provider_quota" => (),
+        "bnk_sync_job" => ddl.push_str(",\n    FOREIGN KEY (org_id, connection_id) REFERENCES bnk_connection (org_id, id) ON DELETE RESTRICT"),
         ACCOUNT => {
             ddl.push_str(",\n    FOREIGN KEY (org_id, connection_id) REFERENCES bnk_connection (org_id, id) ON DELETE RESTRICT");
             ddl.push_str(if postgres {
@@ -110,11 +133,13 @@ mod tests {
                             "org_id",
                             "provider_code",
                             "proxyma_secret_ref",
+                            "expires_at_ms",
+                            "refresh_pending",
                             "token_generation",
                             "fencing_token_seq"
                         ]
                     );
-                } else {
+                } else if [QR, ACCOUNT].contains(&table.name) {
                     let (column, parent, index, keys) = if table.name == ACCOUNT {
                         (
                             "connection_id",

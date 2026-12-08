@@ -21,6 +21,7 @@ biometric-proof = []
 test-hooks = []
 
 [dependencies]
+aifina-pack-ru-bank.workspace = true
 base64.workspace = true
 aifina-authz.workspace = true
 ring = "0.17.14"

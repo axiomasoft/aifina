@@ -123,20 +123,45 @@ pub(super) async fn handle_push_payment_draft(
         pctx.parsed_body.get("egressMode").and_then(Value::as_str) == Some("partner_l0_gateway");
     let state_for_hygiene = Arc::clone(&state);
 
-    let mut resp = dispatch_idempotent_command(
-        state,
-        pctx,
-        "bank.push_payment_order_draft",
-        StatusCode::CREATED,
-        move |_body| {
-            json!({
-                "orderId": order_id,
-                "bankStatus": "for-sign",
-                "autoDebit": false,
-            })
-        },
-    )
-    .await;
+    let mut resp = if state.bank.is_some()
+        || state
+            .production_fail_closed
+            .load(std::sync::atomic::Ordering::Acquire)
+    {
+        let approval = pctx.human_actor_proof.clone().and_then(|p| {
+            state
+                .authz
+                .with_lock(|st| Ok(st.trusted_mfa.get(&p.proof_token).cloned()))
+                .ok()
+                .flatten()
+                .map(|ev| (p, ev))
+        });
+        aifina_pack_ru_bank::proxyma::DRAFT_APPROVAL
+            .scope(
+                approval,
+                crate::routes::bank_connections::enqueue(
+                    state,
+                    pctx,
+                    aifina_pack_ru_bank::storage::DRAFT,
+                ),
+            )
+            .await
+    } else {
+        dispatch_idempotent_command(
+            state,
+            pctx,
+            "bank.push_payment_order_draft",
+            StatusCode::CREATED,
+            move |_body| {
+                json!({
+                    "orderId": order_id,
+                    "bankStatus": "for-sign",
+                    "autoDebit": false,
+                })
+            },
+        )
+        .await
+    };
 
     if resp.status().is_success()
         && let Some(fp) = fingerprint

@@ -22,6 +22,8 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
             .map_err(|e| PgStoreError::Backend(e.to_string()))?,
     );
     ddl.push_str(super::ru_tks::MIGRATION);
+    ddl.push_str(crate::treasury::MIGRATION);
+    ddl.push_str("ALTER TABLE bnk_connection ADD COLUMN IF NOT EXISTS expires_at_ms BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS refresh_pending BIGINT NOT NULL DEFAULT 0 CHECK (refresh_pending IN (0,1));");
     sqlx::raw_sql(AssertSqlSafe(ddl))
         .execute(&mut *tx)
         .await
@@ -34,7 +36,17 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
 }
 
 pub(crate) mod transaction;
-pub use aifina_pack_ru_connector::tks::submission_orchestrator::{command_ability, query_ability};
+use aifina_pack_ru_bank::storage as bank;
+/// Capability registry shared with direct CQRS and the native bridge.
+pub fn command_ability(key: &str) -> Option<&'static str> {
+    bank::command_ability(key)
+        .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::command_ability(key))
+}
+/// Semantic views served by this transaction adapter.
+pub fn query_ability(key: &str) -> Option<&'static str> {
+    bank::query_ability(key)
+        .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::query_ability(key))
+}
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 pub use aifina_tax::adapters::dispatch::check_receipt;
@@ -58,6 +70,17 @@ pub async fn command(
 ) -> Result<String, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
+    if bank::command_ability(key).is_some() {
+        return bank::enqueue(
+            &mut transaction::Transaction(conn),
+            ctx,
+            key,
+            &raw,
+            idempotency,
+            now,
+        )
+        .await;
+    }
     aifina_pack_ru_connector::tks::submission_orchestrator::command(
         &mut transaction::Transaction(conn),
         &aifina_wasm_host::tax_pack_host::CountryPackHost,
@@ -79,6 +102,13 @@ pub async fn query(
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), false)?;
+    if key == bank::CONNECTIONS {
+        let raw = bank::connections(&mut transaction::Transaction(conn), ctx).await?;
+        return Ok(aifina_ports::QueryPage {
+            data: serde_json::from_str(&raw).map_err(aifina_tax::adapters::storage::failure)?,
+            next_cursor: None,
+        });
+    }
     let raw = canonicalize_jcs_string(filters).map_err(aifina_tax::adapters::storage::failure)?;
     let result = aifina_pack_ru_connector::tks::submission_orchestrator::query(
         &mut transaction::Transaction(conn),

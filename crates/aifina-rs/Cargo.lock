@@ -94,6 +94,7 @@ dependencies = [
  "aifina-ledger",
  "aifina-licensing",
  "aifina-org",
+ "aifina-pack-ru-bank",
  "aifina-pack-ru-connector",
  "aifina-parser-sandbox",
  "aifina-partners",
@@ -103,6 +104,7 @@ dependencies = [
  "aifina-store-pg",
  "aifina-store-sqlite",
  "aifina-testkit",
+ "aifina-treasury",
  "aifina-wasm-host",
  "arc-swap",
  "axum",
@@ -202,6 +204,7 @@ dependencies = [
  "aifina-crypto-gost",
  "aifina-ledger",
  "aifina-licensing",
+ "aifina-pack-ru-bank",
  "aifina-pack-ru-connector",
  "aifina-ports",
  "aifina-render",
@@ -457,15 +460,19 @@ dependencies = [
 name = "aifina-pack-ru-bank"
 version = "0.1.0"
 dependencies = [
+ "aifina-authz",
  "aifina-core",
  "aifina-ports",
+ "aifina-tax",
  "aifina-treasury",
  "base64 0.22.1",
+ "ed25519-dalek",
  "jiff 0.2.46",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -643,6 +650,7 @@ dependencies = [
  "aifina-ledger",
  "aifina-licensing",
  "aifina-org",
+ "aifina-pack-ru-bank",
  "aifina-pack-ru-connector",
  "aifina-parties",
  "aifina-partners",
@@ -652,6 +660,7 @@ dependencies = [
  "aifina-studio",
  "aifina-tax",
  "aifina-testkit",
+ "aifina-treasury",
  "aifina-wasm-host",
  "axum",
  "blake3",
@@ -688,12 +697,14 @@ dependencies = [
  "aifina-ledger",
  "aifina-licensing",
  "aifina-org",
+ "aifina-pack-ru-bank",
  "aifina-pack-ru-connector",
  "aifina-parties",
  "aifina-ports",
  "aifina-schema-gen",
  "aifina-studio",
  "aifina-tax",
+ "aifina-treasury",
  "aifina-wasm-host",
  "android-native-keyring-store",
  "apple-native-keyring-store",
@@ -787,6 +798,12 @@ dependencies = [
 [[package]]
 name = "aifina-treasury"
 version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ports",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "aifina-wasm-host"
