@@ -15,6 +15,10 @@ ci-shadow-uppsala = ["dep:uppsala"]
 
 [build-dependencies]
 cc = "1"
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
 
 [dependencies]
 aifina-core = { workspace = true }
