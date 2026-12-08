@@ -112,3 +112,7 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 
 - [PASS-2] P5.1a · `crates/aifina-rs/crates/aifina-schema-gen/src/bank_tables.rs:14` — verify populated upgrades, cross-tenant enforcement and restart on PostgreSQL 19 and SQLite3MC when the store adapters land in P5.1b.
 - [PASS-2] P5.1a · `crates/aifina-rs/crates/aifina-treasury/src/oauth_fencing.rs:4` and `packs/ru/connector/bank/src/lib.rs:1` — exercise refresh races with persisted leases/CAS and check provider wire fixtures, webhook verification and egress through the production adapters in P5.1b.
+
+### P5.1a (Bank Connectors, Treasury OAuth Fencing & Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
+- `[PASS-2]` `packs/ru/connector/bank/src/lib.rs:81` & `aifina-treasury/src/oauth_fencing.rs:17`: add heterogeneous per-provider wire-fixture parsers and negative boundary matrices (expired/mismatched QR, malformed rail IDs/PKCE verifiers).
+- `[PASS-2]` `crates/aifina-rs/crates/aifina-schema-gen/src/bank_tables.rs:14`: verify checked-in PG19/SQLite3MC upgrade migrations, live `axioma_app` Paired FORCE RLS isolation, restart/FK checks, and persisted CAS refresh-lease races.
