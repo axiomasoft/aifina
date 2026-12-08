@@ -30,44 +30,49 @@ DECLARE
     actor text := current_setting('axioma.actor_id');
     persona text := regexp_replace(current_setting('axioma.active_persona'), '^builtin[.]', '');
     state text;
+    current_epoch bigint;
 BEGIN
     IF current_setting('axioma.visible_direction_ids')<>'*' OR book NOT IN ('RSBU','MGMT','MGMT_ELIM')
        OR month_id !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' OR nullif(btrim(reason_text),'') IS NULL
        THEN RAISE EXCEPTION 'ERR_PERIOD_AUTHORITY'; END IF;
+    IF NOT (CASE
+        WHEN action='ledger.period.soft_close' THEN persona IN ('owner','cfo')
+        WHEN action IN ('ledger.period.hard_close','ledger.period.seal_bfo') THEN persona IN ('owner','chief_accountant','cfo')
+        WHEN action IN ('ledger.period.approve_reopen','ledger.period.reopen') THEN persona IN ('owner','chief_accountant')
+        ELSE FALSE END) THEN RAISE EXCEPTION 'ERR_PERIOD_AUTHORITY'; END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended(org||':period:'||book||':'||month_id,0));
-    IF action='ledger.period.soft_close' AND persona IN ('owner','cfo') THEN
+    SELECT lock_status,lock_epoch INTO state,current_epoch FROM fin_period_lock
+    WHERE org_id=org AND book_code=book AND period_id=month_id FOR UPDATE;
+    IF state='BFO_APPROVED_SEALED' THEN RAISE EXCEPTION 'ERR_SEALED_BFO_IMMUTABLE'; END IF;
+    IF current_epoch IS NOT NULL AND current_epoch<>epoch THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH'; END IF;
+    IF action='ledger.period.soft_close' THEN
         INSERT INTO fin_period_lock(org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at)
         VALUES(org,book,month_id,'OPEN',1,actor,now_ms) ON CONFLICT DO NOTHING;
         UPDATE fin_period_lock SET lock_status='SOFT_CLOSED',lock_epoch=lock_epoch+1,updated_by=actor,updated_at=now_ms
         WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch AND lock_status='OPEN';
-    ELSIF action='ledger.period.hard_close' AND persona IN ('owner','chief_accountant','cfo') THEN
-        SELECT lock_status INTO state FROM fin_period_lock WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch FOR UPDATE;
-        IF state='BFO_APPROVED_SEALED' THEN RAISE EXCEPTION 'ERR_SEALED_BFO_IMMUTABLE'; END IF;
+    ELSIF action='ledger.period.hard_close' THEN
         IF state IS DISTINCT FROM 'SOFT_CLOSED' THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH'; END IF;
         IF EXISTS(SELECT 1 FROM doc_draft_entry WHERE org_id=org AND bec_quarantine_flag=TRUE AND status<>'POSTED') THEN
             RAISE EXCEPTION 'ERR_PERIOD_QUARANTINE';
         END IF;
         UPDATE fin_period_lock SET lock_status='HARD_CLOSED',lock_epoch=lock_epoch+1,updated_by=actor,updated_at=now_ms
         WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch AND lock_status='SOFT_CLOSED';
-    ELSIF action='ledger.period.seal_bfo' AND persona IN ('owner','chief_accountant','cfo') THEN
-        SELECT lock_status INTO state FROM fin_period_lock WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch FOR UPDATE;
-        IF state='BFO_APPROVED_SEALED' THEN RAISE EXCEPTION 'ERR_SEALED_BFO_IMMUTABLE'; END IF;
+    ELSIF action='ledger.period.seal_bfo' THEN
         IF state IS DISTINCT FROM 'HARD_CLOSED' THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH'; END IF;
         UPDATE fin_period_lock SET lock_status='BFO_APPROVED_SEALED',lock_epoch=lock_epoch+1,updated_by=actor,updated_at=now_ms
         WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch AND lock_status='HARD_CLOSED';
-    ELSIF persona IN ('owner','chief_accountant') AND action IN ('ledger.period.approve_reopen','ledger.period.reopen') THEN
-        SELECT lock_status INTO state FROM fin_period_lock WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch FOR UPDATE;
-        IF state='BFO_APPROVED_SEALED' THEN RAISE EXCEPTION 'ERR_SEALED_BFO_IMMUTABLE'; END IF;
+    ELSE
         IF state IS DISTINCT FROM 'HARD_CLOSED' THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH'; END IF;
         IF action='ledger.period.approve_reopen' THEN
             INSERT INTO fin_period_reopen_approval(org_id,id,book_code,period_id,lock_epoch,approver_id,requester_id,reason,created_at_ms)
-            VALUES(org,decision,book,month_id,epoch,actor,requester,reason_text,now_ms);
+            VALUES(org,decision,book,month_id,epoch,actor,requester,reason_text,now_ms)
+            ON CONFLICT (org_id,book_code,period_id,lock_epoch) DO NOTHING;
         ELSE
             UPDATE fin_period_lock SET lock_status='SOFT_CLOSED',lock_epoch=lock_epoch+1,
                 updated_by=actor,updated_at=now_ms,reopen_approval_id=approval
             WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch;
         END IF;
-    ELSE RAISE EXCEPTION 'ERR_PERIOD_AUTHORITY'; END IF;
+    END IF;
     IF NOT FOUND THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH'; END IF;
 END $$;
 ALTER FUNCTION axioma.transition_book_period(text,text,text,bigint,text,text,text,text,bigint) OWNER TO axioma_ledger_guard;

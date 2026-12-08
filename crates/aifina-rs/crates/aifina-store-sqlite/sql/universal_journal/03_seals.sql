@@ -1,5 +1,6 @@
 DROP TRIGGER IF EXISTS journal_seal_group;
-CREATE TRIGGER journal_seal_group BEFORE INSERT ON fin_entry_seal FOR EACH ROW BEGIN
+-- Validate the snapshot after the common balance guard has admitted the seal.
+CREATE TRIGGER journal_seal_group AFTER INSERT ON fin_entry_seal FOR EACH ROW BEGIN
 SELECT RAISE(ABORT,'ERR_CORR_PAIR_SUM_MISMATCH') WHERE EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=NEW.org_id AND l.entry_id=NEW.entry_id AND l.base_amount_minor<>coalesce((SELECT sum(p.base_amount_minor) FROM fin_journal_corr_pair p WHERE p.org_id=l.org_id AND p.entry_id=l.entry_id AND ((l.side='debit' AND p.debit_line_no=l.line_no) OR (l.side='credit' AND p.credit_line_no=l.line_no))),0));
 SELECT RAISE(ABORT,'ERR_FULL_STORNO_INCOMPLETE') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h JOIN fin_journal_line o ON o.org_id=h.org_id AND o.entry_id=h.reversal_of_id WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.storno_scope='full' AND NOT EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id AND l.storno_of_line_id=o.id AND abs(l.amount_minor)=o.amount_minor AND abs(l.base_amount_minor)=o.base_amount_minor AND abs(l.nu_amount_minor)=o.nu_amount_minor AND abs(l.qty_micro)=o.qty_micro));
 SELECT RAISE(ABORT,'ERR_RECON_BRIDGE_VIOLATION') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND (

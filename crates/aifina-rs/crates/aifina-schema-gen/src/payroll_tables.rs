@@ -16,7 +16,9 @@ const fn opt(n: &'static str, t: T) -> C {
     C::nullable(n, t)
 }
 
-/// Returns the 6 HR / payroll tables in FK topological order.
+mod evidence;
+
+/// Returns the HR and payroll tables in FK topological order.
 #[must_use]
 pub fn new_tables() -> Vec<TableSpec> {
     let mut_no_del = Policy::MutableTenant {
@@ -254,7 +256,16 @@ pub fn new_tables() -> Vec<TableSpec> {
         ],
     };
 
-    vec![pii_vault, person, slot, employment, efs1, register]
+    vec![
+        pii_vault,
+        person,
+        slot,
+        employment,
+        efs1,
+        register,
+        evidence::delivery_claim(),
+        evidence::npd_receipt(),
+    ]
 }
 
 pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
@@ -276,6 +287,12 @@ pub(crate) fn foreign_keys(table: &str) -> &'static str {
         ),
         "hr_efs1_outbox" => {
             ",\n    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id) ON DELETE RESTRICT"
+        }
+        "hr_efs1_delivery_claim" => {
+            ",\n    FOREIGN KEY (org_id, id) REFERENCES hr_efs1_outbox (org_id, id) ON DELETE RESTRICT"
+        }
+        "pay_npd_receipt" => {
+            ",\n    FOREIGN KEY (org_id, consumed_by_register_id) REFERENCES pay_calc_register (org_id, id) ON DELETE RESTRICT"
         }
         "pay_calc_register" => concat!(
             ",\n    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT",
@@ -310,7 +327,7 @@ pub const SQLITE_GUARDS: &str = concat!(
     "\n",
 );
 
-/// Returns true iff `name` is one of the 6 HR / payroll tables.
+/// Returns true iff `name` is an HR or payroll table.
 #[must_use]
 pub fn is_payroll_table(name: &str) -> bool {
     matches!(
@@ -321,5 +338,7 @@ pub fn is_payroll_table(name: &str) -> bool {
             | "hr_employment"
             | "hr_efs1_outbox"
             | "pay_calc_register"
+            | "hr_efs1_delivery_claim"
+            | "pay_npd_receipt"
     )
 }

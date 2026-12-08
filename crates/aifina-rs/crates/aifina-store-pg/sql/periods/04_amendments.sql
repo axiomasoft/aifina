@@ -29,7 +29,7 @@ CREATE TRIGGER period_amendment_source BEFORE INSERT ON fin_tax_amended_delta FO
 CREATE OR REPLACE FUNCTION axioma.record_tax_amended_delta(
     delta_id text,doc_id text,entry_id text,err_year bigint,detected_period text,tax_code_arg text,
     curr text,base_minor bigint,r_num bigint,r_den bigint,r_bps bigint,tax_minor bigint,
-    restatement_year bigint,pack_hash text,rule_hash text,now_ms bigint) RETURNS void
+    restatement_year bigint,pack_hash text,rule_hash text,now_ms bigint,source_line bigint) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 DECLARE org text := current_setting('axioma.org_id');
 BEGIN
@@ -37,13 +37,13 @@ BEGIN
     INSERT INTO public.fin_tax_amended_delta(
         org_id,id,source_document_id,source_entry_id,err_fiscal_year,detected_posting_period,tax_code,
         currency,base_delta_minor,err_year_rate_num,err_year_rate_den,err_year_tax_rate_bps,
-        tax_delta_minor,amended_status,retro_bfo_restatement_year,pack_sha256,rule_snapshot_hash,created_at_ms)
+        tax_delta_minor,amended_status,retro_bfo_restatement_year,pack_sha256,rule_snapshot_hash,created_at_ms,source_line_no)
     VALUES(org,delta_id,doc_id,entry_id,err_year,detected_period,tax_code_arg,curr,base_minor,
-        r_num,r_den,r_bps,tax_minor,'PENDING_AMENDED_RETURN',restatement_year,pack_hash,rule_hash,now_ms);
+        r_num,r_den,r_bps,tax_minor,'PENDING_AMENDED_RETURN',restatement_year,pack_hash,rule_hash,now_ms,source_line);
 END $$;
-ALTER FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint) OWNER TO axioma_ledger_guard;
-REVOKE ALL ON FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint) TO axioma_app;
+ALTER FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint,bigint) OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint,bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint,bigint) TO axioma_app;
 CREATE OR REPLACE FUNCTION axioma.link_tax_amended_snapshot(
     link_id text,delta_id text,filing_unit text,pack_hash text,rule_hash text,now_ms bigint) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
