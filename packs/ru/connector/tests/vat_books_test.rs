@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+mod common;
+
 use aifina_core::{BusinessDate, CurrencyCode, Money, RationalRate, RoundingMode};
 use aifina_ledger::domain::month_close::inputs::{
     Vat170Input, Vat170MonthlyRevenueInput, Vat170ObjectItemInput, Vat170PoolKind,
@@ -11,7 +13,7 @@ use aifina_ledger::domain::periods::statutory_policy::{
     MonthCloseAccountRoles, PinnedMonthClosePolicy,
 };
 use aifina_ledger::domain::settlement::TaxPeriodLockState;
-use aifina_pack_ru_connector::ports::{RuVatPackConfig, RuVatSheetKind};
+use aifina_pack_ru_connector::ports::RuVatSheetKind;
 use aifina_pack_ru_connector::vat::stage_6v_bridge::{
     build_art170_batch_from_close_input, finalize_stage_6v_with_rounding,
 };
@@ -33,7 +35,7 @@ fn date(s: &str) -> BusinessDate {
 
 #[test]
 fn four_date_cutoff_three_timezones_25th_26th_ukd_consent_and_locked_409() {
-    let svc = VatBooks1137Service::new(RuVatPackConfig::bundled_signed_pack().expect("pack"));
+    let svc = VatBooks1137Service::new(common::candidate_config().expect("pack"));
     let cut = |i: &FourDateCutoffInput| svc.evaluate_four_date_cutoff(i);
     let err_c = |i: &FourDateCutoffInput| cut(i).expect_err("err").code;
     let ts = jiff::Timestamp::from_second(1_777_152_600)
@@ -97,7 +99,7 @@ fn four_date_cutoff_three_timezones_25th_26th_ukd_consent_and_locked_409() {
 
 #[test]
 fn deduction_window_os_lock_cap_carryover_section3_rounding_and_stage6v_bridge() {
-    let svc = VatBooks1137Service::new(RuVatPackConfig::bundled_signed_pack().expect("pack"));
+    let svc = VatBooks1137Service::new(common::candidate_config().expect("pack"));
     let clm = |c: &DeductionClaimCheck| svc.validate_deduction_claim(c);
     let mut claim = DeductionClaimCheck {
         origin_kind: DeductionOriginKind::FixedOrIntangibleAsset,
@@ -234,7 +236,7 @@ fn deduction_window_os_lock_cap_carryover_section3_rounding_and_stage6v_bridge()
 
 #[test]
 fn stage6v_bridge_propagates_nma_monthly_elections_and_section3_rounding() {
-    let pack = RuVatPackConfig::bundled_signed_pack().expect("pack");
+    let pack = common::candidate_config().expect("pack");
     let rate = |n, d| RationalRate::new(n, d).expect("rate");
     let pol = PinnedMonthClosePolicy {
         force_period_cost_from: date("2026-01-01"),

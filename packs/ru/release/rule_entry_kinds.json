@@ -1,0 +1,16 @@
+{
+  "ru.vat.20.direct.pre2026": "TAX_OUTPUT",
+  "ru.vat.20_120.advance.pre2026": "TAX_ADVANCE",
+  "ru.vat.22.direct": "TAX_OUTPUT",
+  "ru.vat.22_122.advance": "TAX_ADVANCE",
+  "ru.vat.10.direct": "TAX_OUTPUT",
+  "ru.vat.10_110.advance": "TAX_ADVANCE",
+  "ru.vat.5.direct": "TAX_OUTPUT",
+  "ru.vat.5_105.advance": "TAX_ADVANCE",
+  "ru.vat.7.direct": "TAX_OUTPUT",
+  "ru.vat.7_107.advance": "TAX_ADVANCE",
+  "ru.vat.0.export": "TAX_BASE",
+  "ru.vat.input.22": "TAX_INPUT",
+  "ru.vat.agent.22_122": "TAX_WITHHELD",
+  "ru.vat.22.rate_topup": "TAX_ADVANCE"
+}
