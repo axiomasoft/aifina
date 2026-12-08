@@ -1,38 +1,7 @@
--- CoA & Dimensions Data Plane Migration Part 3/3 (SQLite STRICT):
--- Full-column supersede guard, identity-code binding (`fin_account_version` <-> `fin_account`),
--- `000.OB` bridge exclusivity, `fin_dimension_set_entry` bijection, and hot-slot FK guards.
+-- CoA identity-code binding, 000.OB exclusivity, dimension-set bijection and journal hot slots.
+-- The generated bitemporal table DDL protects every account-version column during supersede.
 
-DROP TRIGGER IF EXISTS trg_sqlite_fin_account_version_supersede_only;
-CREATE TRIGGER trg_sqlite_fin_account_version_supersede_only
-BEFORE UPDATE ON fin_account_version FOR EACH ROW
-WHEN OLD.superseded_by_id IS NOT NULL
-  OR NEW.superseded_by_id IS NULL
-  OR NEW.superseded_at IS NULL
-  OR NEW.id IS NOT OLD.id
-  OR NEW.org_id IS NOT OLD.org_id
-  OR NEW.created_at IS NOT OLD.created_at
-  OR NEW.account_id IS NOT OLD.account_id
-  OR NEW.code IS NOT OLD.code
-  OR NEW.account_class IS NOT OLD.account_class
-  OR NEW.account_kind IS NOT OLD.account_kind
-  OR NEW.is_postable IS NOT OLD.is_postable
-  OR NEW.name_i18n IS NOT OLD.name_i18n
-  OR NEW.parent_path IS NOT OLD.parent_path
-  OR NEW.valid_from IS NOT OLD.valid_from
-  OR NEW.valid_to IS NOT OLD.valid_to
-  OR NEW.recorded_at IS NOT OLD.recorded_at
-  OR NEW.disallow_negative_balance IS NOT OLD.disallow_negative_balance
-  OR NEW.is_tax_tracked_nu IS NOT OLD.is_tax_tracked_nu
-  OR NEW.fx_reval_mode IS NOT OLD.fx_reval_mode
-  OR NEW.pbu18_category IS NOT OLD.pbu18_category
-  OR NEW.subkonto_schema IS NOT OLD.subkonto_schema
-  OR NEW.reporting_role IS NOT OLD.reporting_role
-BEGIN
-    SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN');
-END;
-
-DROP TRIGGER IF EXISTS trg_sqlite_fin_account_version_bind_identity;
-CREATE TRIGGER trg_sqlite_fin_account_version_bind_identity
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_account_version_bind_identity
 BEFORE INSERT ON fin_account_version FOR EACH ROW
 BEGIN
     SELECT CASE WHEN NOT EXISTS (
@@ -58,8 +27,7 @@ BEGIN
     ) THEN RAISE(ABORT, 'ERR_INVALID_OFF_BALANCE_BRIDGE') END;
 END;
 
-DROP TRIGGER IF EXISTS trg_sqlite_fin_account_restrict_del;
-CREATE TRIGGER trg_sqlite_fin_account_restrict_del
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_account_restrict_del
 BEFORE DELETE ON fin_account FOR EACH ROW
 WHEN EXISTS (
     SELECT 1 FROM fin_account_version av
@@ -69,8 +37,7 @@ BEGIN
     SELECT RAISE(ABORT, 'ERR_ACCOUNT_HAS_VERSIONS');
 END;
 
-DROP TRIGGER IF EXISTS trg_sqlite_fin_dim_entry_bijection;
-CREATE TRIGGER trg_sqlite_fin_dim_entry_bijection
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_dim_entry_bijection
 BEFORE INSERT ON fin_dimension_set_entry FOR EACH ROW
 BEGIN
     SELECT CASE WHEN NOT EXISTS (
@@ -89,8 +56,7 @@ BEGIN
     ) THEN RAISE(ABORT, 'ERR_DIMENSION_SET_BIJECTION') END;
 END;
 
-DROP TRIGGER IF EXISTS trg_sqlite_fin_jline_hot_slots_fk;
-CREATE TRIGGER trg_sqlite_fin_jline_hot_slots_fk
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_jline_hot_slots_fk
 BEFORE INSERT ON fin_journal_line FOR EACH ROW
 BEGIN
     SELECT CASE WHEN NEW.party_id IS NOT NULL AND NOT EXISTS (

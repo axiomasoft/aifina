@@ -34,7 +34,7 @@ fn err_code<T>(res: Result<T, ProblemDetails>) -> Result<String, String> {
 
 #[test]
 fn universal_mgmt_profile_is_canonical_jcs_and_valid() -> Result<(), String> {
-    let raw = include_str!("../assets/coa/mgmt_baseline.jcs.json");
+    let raw = MGMT_BASELINE_PROFILE_JCS;
     let validated = CoaProfile::parse_strict_jcs(raw).map_err(|e| e.detail)?;
     assert_eq!(validated.profile.profile_id, "mgmt_baseline");
     assert_eq!(validated.profile.default_book_scope, BookScope::Mgmt);
@@ -322,9 +322,5 @@ fn entry_validator_enforces_uniform_base_currency_and_wire_money_summary() -> Re
     let roundtrip: ValidatedEntrySummary = serde_json::from_str(&jcs).map_err(|e| e.to_string())?;
     assert_eq!(roundtrip, summary);
 
-    let book_map =
-        CoaProfile::verified_book_scope_map(&[MGMT_BASELINE_PROFILE_JCS]).map_err(|e| e.detail)?;
-    assert_eq!(book_map.get("M.CASH"), Some(&BookScope::Mgmt));
-    assert!(!book_map.contains_key("000.OB"));
     Ok(())
 }

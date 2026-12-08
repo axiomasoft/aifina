@@ -1,6 +1,6 @@
 //! PostgreSQL 19 integration & restart contract for CoA profiles (94н + MGMT), `000.OB` bridge,
 //! expanded settlement balances (FSBU 4/2023 p.12), `BLAKE3` dimension interning, replay,
-//! concurrency, tenant isolation, RLS catalog checks, DB guards, upgrade migration, and HTTP lease.
+//! concurrency, tenant isolation, RLS catalog checks, DB guards, and HTTP lease replay.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
@@ -24,10 +24,10 @@ mod database;
 mod rls_and_guards;
 #[path = "coa_pg_restart/scenarios.rs"]
 mod scenarios;
+#[path = "coa_pg_restart/schema_and_http.rs"]
+mod schema_and_http;
 #[path = "coa_pg_restart/temporal_and_ownership.rs"]
 mod temporal_and_ownership;
-#[path = "coa_pg_restart/upgrade_and_http.rs"]
-mod upgrade_and_http;
 
 pub(crate) const DB: &str = "coa_restart";
 pub(crate) const RSBU_94N_JCS: &str =
@@ -127,7 +127,7 @@ pub(crate) async fn query(
 }
 
 #[tokio::test]
-async fn coa_94n_blake3_dimensions_rls_upgrade_and_restart_contract() -> Result<(), String> {
+async fn coa_book_scopes_dimensions_and_guards_survive_restart() -> Result<(), String> {
     static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
     let pg = PG
         .get_or_init(|| TestPg19::start("coa_pg", DB, "coa_admin_pw"))
@@ -378,7 +378,6 @@ async fn coa_94n_blake3_dimensions_rls_upgrade_and_restart_contract() -> Result<
         .collect();
     assert_eq!(unique_books.len(), 2);
 
-    // 5. Run RLS/guard verification, pre-P3.2 upgrade migration + conflict rollback, and live HTTP lease tests.
     rls_and_guards::exercise(
         &admin,
         &pool,
@@ -390,7 +389,7 @@ async fn coa_94n_blake3_dimensions_rls_upgrade_and_restart_contract() -> Result<
         &contract_b,
     )
     .await?;
-    upgrade_and_http::exercise(pg, &ctx_a).await?;
+    schema_and_http::exercise(pg, &ctx_a).await?;
 
     drop((bus, reads));
     pool.close().await;

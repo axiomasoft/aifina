@@ -10,6 +10,7 @@ pub mod journal_scenario;
 pub mod number_scenario;
 mod register_scenario;
 
+pub mod journal_fixture;
 pub mod journal_history;
 pub mod journal_probe;
 pub mod month_close_fixtures;
