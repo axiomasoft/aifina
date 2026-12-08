@@ -72,10 +72,12 @@ struct FnsNpdVerifyResponse {
     status: String,
 }
 
-pub(super) fn hmac_hex(secret: &[u8; 32], message: &[u8]) -> Result<String, ProblemDetails> {
+fn hmac_jcs<T: Serialize>(secret: &[u8; 32], fields: &T) -> Result<String, ProblemDetails> {
+    let bytes = aifina_core::canonicalize_jcs_bytes(fields)
+        .map_err(|e| payroll_err("aifina.payroll.serialize_failed", e.to_string(), 500))?;
     let mut mac = HmacSha256::new_from_slice(secret)
         .map_err(|e| payroll_err("aifina.payroll.crypto_error", e.to_string(), 500))?;
-    mac.update(message);
+    mac.update(&bytes);
     Ok(hex::encode(mac.finalize().into_bytes()))
 }
 
@@ -83,20 +85,26 @@ fn ct_eq_hex(a: &str, b: &str) -> bool {
     a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
-fn efs1_token_msg(
+fn efs1_proof_hmac(
+    keys: &HrVaultKeys,
     ctx: &TenantCtx,
-    efs1_id: &PrefixedUlid,
-    xml_vaulter_ref: &str,
-    issued_at_secs: i64,
-) -> String {
-    format!(
-        "efs1.submit|{}|{}|{}|{}|{}|{}",
-        ctx.org_id.as_str(),
-        ctx.actor_id.as_str(),
-        ctx.session_id.as_str(),
-        efs1_id.as_str(),
-        xml_vaulter_ref,
-        issued_at_secs
+    event: &PrefixedUlid,
+    container: &str,
+    issued_at: i64,
+    max_age: i64,
+) -> Result<String, ProblemDetails> {
+    hmac_jcs(
+        &keys.step_up_secret,
+        &(
+            "efs1.submit",
+            &ctx.org_id,
+            &ctx.actor_id,
+            &ctx.session_id,
+            event,
+            container,
+            issued_at,
+            max_age,
+        ),
     )
 }
 
@@ -109,8 +117,14 @@ pub fn issue_efs1_step_up_proof(
     issued_at_epoch_seconds: i64,
     max_age_seconds: i64,
 ) -> Result<HumanActorProof, ProblemDetails> {
-    let msg = efs1_token_msg(ctx, efs1_id, xml_vaulter_ref, issued_at_epoch_seconds);
-    let token = hmac_hex(&keys.step_up_secret, msg.as_bytes())?;
+    let token = efs1_proof_hmac(
+        keys,
+        ctx,
+        efs1_id,
+        xml_vaulter_ref,
+        issued_at_epoch_seconds,
+        max_age_seconds,
+    )?;
     Ok(HumanActorProof {
         actor_user_id: ctx.actor_id.clone(),
         session_id: ctx.session_id.clone(),
@@ -150,8 +164,14 @@ pub fn verify_efs1_human_proof(
             403,
         ));
     };
-    let expected_msg = efs1_token_msg(ctx, efs1_id, xml_vaulter_ref, p.issued_at_epoch_seconds);
-    let expected_tok = hmac_hex(&keys.step_up_secret, expected_msg.as_bytes())?;
+    let expected_tok = efs1_proof_hmac(
+        keys,
+        ctx,
+        efs1_id,
+        xml_vaulter_ref,
+        p.issued_at_epoch_seconds,
+        p.max_age_seconds,
+    )?;
     if !ct_eq_hex(&p.proof_token, &expected_tok) {
         return Err(payroll_err(
             "aifina.authz.human_actor_proof_invalid",
@@ -192,20 +212,23 @@ pub fn compute_npd_attestation_hmac(
     org_id: &OrgId,
     r: &VerifiedNpdReceiptRecord,
 ) -> Result<String, ProblemDetails> {
-    let msg = format!(
-        "npd.confirm|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-        org_id.as_str(),
-        r.id.as_str(),
-        r.person_id.as_str(),
-        r.receipt_uuid,
-        r.payee_inn_blind_idx,
-        r.issued_on,
-        r.amount_minor,
-        r.currency.as_str(),
-        r.status,
-        r.proof_sha256
-    );
-    hmac_hex(&keys.attestation_secret, msg.as_bytes())
+    hmac_jcs(
+        &keys.attestation_secret,
+        &(
+            "npd.confirm",
+            org_id,
+            &r.id,
+            &r.person_id,
+            &r.receipt_uuid,
+            &r.payee_inn_blind_idx,
+            &r.issued_on,
+            r.amount_minor.to_string(),
+            r.currency.as_str(),
+            &r.status,
+            &r.proof_sha256,
+            r.verified_at_ms,
+        ),
+    )
 }
 
 /// Verifies host HMAC attestation on a stored or prepared NPD receipt record in constant time.
@@ -232,10 +255,10 @@ pub(super) fn efs1_delivery_hmac(
     container: &str,
     receipt: &str,
 ) -> Result<String, ProblemDetails> {
-    let bytes =
-        aifina_core::canonicalize_jcs_bytes(&("efs1.delivered", org_id, event, container, receipt))
-            .map_err(|e| payroll_err("aifina.payroll.serialize_failed", e.to_string(), 500))?;
-    hmac_hex(&keys.attestation_secret, &bytes)
+    hmac_jcs(
+        &keys.attestation_secret,
+        &("efs1.delivered", org_id, event, container, receipt),
+    )
 }
 
 /// Verifies host HMAC attestation on an EFS-1 delivery confirmation in constant time.

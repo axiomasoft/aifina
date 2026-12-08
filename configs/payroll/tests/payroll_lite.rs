@@ -9,7 +9,7 @@ mod mock_repo;
 
 use aifina_config_payroll::application::egress_verify::{
     ConfirmNpdReceiptCommand, confirm_npd_receipt_via_egress, deliver_efs1_via_egress,
-    issue_efs1_step_up_proof,
+    issue_efs1_step_up_proof, verify_npd_attestation_hmac,
 };
 use aifina_config_payroll::application::hr::{
     HireEmploymentCommand, HrVaultKeys, SubmitSignedEfs1Command, hire_employment,
@@ -156,6 +156,14 @@ fn hire_concurrent_dedup_efs1_bound_proof_and_confirmed_egress() -> Result<(), S
     assert!(prepare(Some(&ok_eg), command.clone(), &claims)?.is_err());
     command.xml_vaulter_ref = "c1".into();
     assert!(prepare(None, command.clone(), &claims)?.is_err());
+    let mut extended = command.clone();
+    let mut short_proof =
+        issue_efs1_step_up_proof(&keys, &ctx, &r1.efs1_outbox_id, "c1", now_ms / 1000 - 5, 30)
+            .map_err(|e| e.detail)?;
+    short_proof.max_age_seconds = 300;
+    extended.human_actor_proof = Some(short_proof);
+    assert!(prepare(Some(&ok_eg), extended, &claims)?.is_err());
+    assert_eq!(ok_eg.calls(), 0);
 
     let ghost = PrefixedUlid::generate("efs").map_err(|e| e.to_string())?;
     let ghost_proof = issue_efs1_step_up_proof(&keys, &ctx, &ghost, "c1", now_ms / 1000 - 5, 300)
@@ -284,6 +292,9 @@ fn npd_egress_verified_receipt_24m_ban_and_zup_idempotency() -> Result<(), Strin
         .now_or_never()
         .ok_or("y")?
         .map_err(|e| e.detail)?;
+    let mut altered = rec.clone();
+    altered.verified_at_ms += 1;
+    assert!(verify_npd_attestation_hmac(&keys, &ctx.org_id, &altered).is_err());
     let es = std::slice::from_ref(&emp);
     // 18m & 24m-1d banned; exact 24m boundary with matching receipt passes; out-of-range date fails!
     assert!(
