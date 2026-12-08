@@ -112,8 +112,10 @@ pub use token_bucket::{
 };
 
 /// Control Plane `aifina_cp` 11-table + 2-view + CAS functions DDL.
-pub const CONTROL_PLANE_DDL_SQL: &str =
-    include_str!("../sql/0001_aifina_cp_roles_and_11_tables.sql");
+pub const CONTROL_PLANE_DDL_SQL: &str = concat!(
+    include_str!("../sql/0001_aifina_cp_roles_and_11_tables.sql"),
+    include_str!("../sql/control_plane_epoch_guards.sql")
+);
 
 /// Data Plane `cmd_receipt` + `sys_outbox` + `assert_write_admission` DDL.
 pub const DATA_PLANE_IDEMPOTENCY_DDL_SQL: &str =

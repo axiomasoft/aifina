@@ -28,9 +28,6 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-pub(crate) const CLUSTER_INIT_SQL: &str =
-    include_str!("../../../../../../infra/pg19/init/00_cluster_roles_and_extensions.sql");
-
 pub(crate) struct TempDirGuard {
     pub(crate) path: PathBuf,
 }
@@ -50,7 +47,42 @@ impl Drop for TempDirGuard {
     }
 }
 
-pub(crate) use aifina_testkit::TestPg19;
+#[path = "../support/pg_databases.rs"]
+mod pg_databases;
+pub(crate) use pg_databases::TestDatabases;
+
+impl TestDatabases {
+    pub(crate) async fn migration(
+        src: &'static str,
+        dst: Option<&'static str>,
+    ) -> Result<Self, String> {
+        Self::create("online-migration", src, dst, apply_dp_ddl).await
+    }
+
+    pub(crate) async fn pool(
+        &self,
+        db: &str,
+        profile: aifina_store_pg::PoolProfile,
+        max_connections: u32,
+    ) -> Result<PgPool, String> {
+        use aifina_store_pg::{DataPlanePoolFactory, PoolFactoryConfig, PoolProfile};
+        let password = match profile {
+            PoolProfile::HttpOltp | PoolProfile::ReadOnlyStandby => "aifina_rt_pw",
+            PoolProfile::BackgroundWorker => "aifina_wrk_pw",
+            PoolProfile::ControlPlaneRuntime => "aifina_cp_pw",
+            PoolProfile::DirectMigrator => "aifina_mig_pw",
+        };
+        DataPlanePoolFactory::connect(&PoolFactoryConfig {
+            dsn: self.dsn(db, profile.expected_role(), password),
+            profile,
+            max_connections,
+            acquire_timeout_ms: 5_000,
+            enable_migrations: false,
+        })
+        .await
+        .map_err(|e| e.to_string())
+    }
+}
 
 pub(crate) async fn connect_raw(dsn: &str, max_conns: u32) -> Result<PgPool, String> {
     let opts = PgConnectOptions::from_str(dsn).map_err(|e| e.to_string())?;
@@ -61,44 +93,20 @@ pub(crate) async fn connect_raw(dsn: &str, max_conns: u32) -> Result<PgPool, Str
         .map_err(|e| e.to_string())
 }
 
+pub(crate) async fn bootstrap_source(pg: &TestDatabases) -> Result<PgPool, String> {
+    let su_src = pg.superuser(pg.src_db).await?;
+    apply_control_plane_migrations(&su_src)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(su_src)
+}
+
 pub(crate) async fn bootstrap_pg_src_and_dst(
-    pg: &TestPg19,
+    pg: &TestDatabases,
     dst_db: &str,
 ) -> Result<(PgPool, PgPool), String> {
-    let su_src = connect_raw(&pg.dsn(&pg.src_db, "postgres", "aifina_p23_su_pw"), 8).await?;
-    sqlx::raw_sql(AssertSqlSafe(CLUSTER_INIT_SQL.to_owned()))
-        .execute(&su_src)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::raw_sql(
-        "ALTER ROLE aifina_migrator   WITH PASSWORD 'aifina_mig_pw'; \
-         ALTER ROLE aifina_runtime    WITH PASSWORD 'aifina_rt_pw'; \
-         ALTER ROLE aifina_worker     WITH PASSWORD 'aifina_wrk_pw'; \
-         ALTER ROLE aifina_cp_runtime WITH PASSWORD 'aifina_cp_pw'; \
-         ALTER ROLE aifina_replicator WITH PASSWORD 'aifina_rep_pw';",
-    )
-    .execute(&su_src)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {dst_db};")))
-        .execute(&su_src)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    for (idx, su) in [&su_src].into_iter().enumerate() {
-        let _ = idx;
-        apply_dp_ddl(su).await?;
-        apply_control_plane_migrations(su)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    let su_dst = connect_raw(&pg.dsn(dst_db, "postgres", "aifina_p23_su_pw"), 8).await?;
-    sqlx::raw_sql(AssertSqlSafe(CLUSTER_INIT_SQL.to_owned()))
-        .execute(&su_dst)
-        .await
-        .map_err(|e| e.to_string())?;
-    apply_dp_ddl(&su_dst).await?;
+    let su_src = bootstrap_source(pg).await?;
+    let su_dst = pg.superuser(dst_db).await?;
     Ok((su_src, su_dst))
 }
 
@@ -176,6 +184,7 @@ pub(crate) fn init_sqlite_p23_conn(
         aifina_store_sqlite::apply_settlement_migration,
         aifina_store_sqlite::apply_month_close_migration,
         adapters::tax::migrate,
+        adapters::ru_vat::migrate,
     ] {
         migrate(&tx).map_err(|e| e.to_string())?;
     }

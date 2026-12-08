@@ -11,17 +11,17 @@ use std::time::Duration;
 
 use aifina_core::{ActorId, OrgId, PrefixedUlid, TenantId};
 use aifina_store_pg::{
-    CutoverOutcome, DataPlanePoolFactory, FaultInjectionHooks, MigrationDirection,
-    MigrationEndpoint, OnlineModeMigrationOrchestrator, PlacementRouter, PoolFactoryConfig,
-    PoolProfile, enable_cdc_capture_drained, execute_4s_cutover,
-    export_consistent_snapshot_with_boundary, hash_canonical_row_blake3, import_snapshot_scoped,
-    initiate_durable_abort, recover_abandoned_cutover, remaining_budget_ms, stringify_row_numbers,
+    CutoverOutcome, FaultInjectionHooks, MigrationDirection, MigrationEndpoint,
+    OnlineModeMigrationOrchestrator, PlacementRouter, PoolProfile, enable_cdc_capture_drained,
+    execute_4s_cutover, export_consistent_snapshot_with_boundary, hash_canonical_row_blake3,
+    import_snapshot_scoped, initiate_durable_abort, recover_abandoned_cutover, remaining_budget_ms,
+    stringify_row_numbers,
 };
 use hyper::{Method, StatusCode};
 use serde_json::json;
 
 use super::fixtures::{
-    TempDirGuard, TestPg19, bootstrap_pg_src_and_dst, register_cp_org_placement,
+    TempDirGuard, TestDatabases, bootstrap_pg_src_and_dst, register_cp_org_placement,
     seed_pg_org_and_accounts, send_http_req, start_live_http,
 };
 
@@ -39,37 +39,17 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
     assert_ne!(h1, h2, "JCS + BLAKE3 MUST distinguish 2^53 from 2^53 + 1");
     assert_ne!(remaining_budget_ms(std::time::Instant::now(), 4000), -1);
 
-    let pg = TestPg19::start("faults", "aifina_p23_src", "aifina_p23_su_pw")?;
+    let pg = TestDatabases::migration("cutover_faults", Some("aifina_p23_flt_dst")).await?;
     let (su_src, su_dst) = bootstrap_pg_src_and_dst(&pg, "aifina_p23_flt_dst").await?;
     let tmp = TempDirGuard::new("faults")?;
 
-    let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.dsn(&pg.src_db, "aifina_cp_runtime", "aifina_cp_pw"),
-        profile: PoolProfile::ControlPlaneRuntime,
-        max_connections: 8,
-        acquire_timeout_ms: 5_000,
-        enable_migrations: false,
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    let mig_src = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.dsn(&pg.src_db, "aifina_migrator", "aifina_mig_pw"),
-        profile: PoolProfile::DirectMigrator,
-        max_connections: 4,
-        acquire_timeout_ms: 5_000,
-        enable_migrations: false,
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    let mig_dst = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.dsn("aifina_p23_flt_dst", "aifina_migrator", "aifina_mig_pw"),
-        profile: PoolProfile::DirectMigrator,
-        max_connections: 4,
-        acquire_timeout_ms: 5_000,
-        enable_migrations: false,
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    let cp_pool = pg
+        .pool(pg.src_db, PoolProfile::ControlPlaneRuntime, 8)
+        .await?;
+    let mig_src = pg.pool(pg.src_db, PoolProfile::DirectMigrator, 4).await?;
+    let mig_dst = pg
+        .pool("aifina_p23_flt_dst", PoolProfile::DirectMigrator, 4)
+        .await?;
 
     let ten = TenantId::parse("ten_01J00000000000000000000401").map_err(|e| e.to_string())?;
     let org = OrgId::parse("org_01J00000000000000000000401").map_err(|e| e.to_string())?;
@@ -101,7 +81,7 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
         ten.as_str(),
         org.as_str(),
         "pod_s1",
-        &pg.src_db,
+        pg.src_db,
         "pod_d2",
         "aifina_p23_flt_dst",
         1,
@@ -118,7 +98,7 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
 
     // 2. M1 regression: Inject 10_000 ms stall before CAS -> active 3800 ms soft-abort MUST interrupt
     // well before 10 s (< 4_600 ms), exclude CAS, and reopen source N=1!
-    let t_abort = std::time::Instant::now();
+    let (observed, fence_transitions) = std::sync::mpsc::channel();
     let abort_rep = orch
         .run(
             ten.as_str(),
@@ -132,19 +112,28 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
             None,
             &FaultInjectionHooks {
                 delay_before_cas_ms: 10_000,
+                on_fence_state_change: Some(Arc::new(move |fenced| {
+                    let _ = observed.send((fenced, std::time::Instant::now()));
+                })),
                 ..Default::default()
             },
         )
         .await
         .map_err(|e| e.to_string())?;
-    let abort_elapsed = t_abort.elapsed().as_millis();
+    let transitions: Vec<_> = fence_transitions.try_iter().collect();
+    let [(true, fenced_at), (false, reopened_at)] = transitions.as_slice() else {
+        return Err(format!(
+            "expected a committed fence and a reopened source, observed {transitions:?}"
+        ));
+    };
+    let abort_elapsed = reopened_at.duration_since(*fenced_at).as_millis();
     assert!(
         abort_elapsed < 4_600,
-        "M1: 3800 ms soft-abort timeout MUST actively interrupt 10s stall, took {abort_elapsed} ms"
+        "3800 ms soft-abort left the source fenced for {abort_elapsed} ms"
     );
     assert!(matches!(
-        abort_rep.outcome,
-        CutoverOutcome::AbortedSourceReopened { .. }
+        &abort_rep.outcome,
+        CutoverOutcome::AbortedSourceReopened { reason } if reason.contains("actively interrupted pre-CAS work")
     ));
 
     // Confirm delayed CAS on that already-aborted job is REJECTED by CP!
@@ -156,68 +145,8 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
         "delayed CAS MUST be rejected after durable abort"
     );
 
-    // 3. B3 regression: corrupt a REAL row in an untouched target DB bucket (NOT the in-memory verifier!),
-    // with `dirty_buckets` completely empty -> `execute_4s_cutover` MUST detect target corruption via live
-    // target DB readback and abort!
-    enable_cdc_capture_drained(&ep_src, ten.as_str(), org.as_str(), 1, 2100)
-        .await
-        .map_err(|e| e.to_string())?;
-    let snap = export_consistent_snapshot_with_boundary(&ep_src, ten.as_str(), org.as_str(), 1)
-        .await
-        .map_err(|e| e.to_string())?;
-    let tamper_job = PrefixedUlid::generate("job")
-        .map_err(|e| e.to_string())?
-        .to_string();
-    sqlx::query(
-        "INSERT INTO aifina_cp.cp_mode_migration_job (id, org_id, migration_kind, source_pod_id, target_pod_id, source_epoch, target_epoch, state)
-         VALUES ($1, $2, 'SHARED_TO_DEDICATED', 'pod_s1', 'pod_d2', 1, 2, 'WRITE_FENCED_CUTOVER')",
-    ).bind(&tamper_job).bind(org.as_str()).execute(&cp_pool).await.map_err(|e| e.to_string())?;
-    let mut tv = import_snapshot_scoped(&ep_dst, &tamper_job, &snap, 2200)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    // Tamper directly in `su_dst` on an untouched bucket (1-minor-unit / 1-bit change in total_minor)!
-    {
-        let mut tx = su_dst.begin().await.map_err(|e| e.to_string())?;
-        sqlx::query("SET LOCAL session_replication_role = replica")
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
-        sqlx::query(
-            "UPDATE public.doc_header SET total_minor = total_minor - 1
-             WHERE org_id = $1 AND id = 'doc_01J00000000000000000000411'",
-        )
-        .bind(org.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-        tx.commit().await.map_err(|e| e.to_string())?;
-    }
-
-    let mut sv = snap.verifiers.clone();
-    let tamper_out = execute_4s_cutover(
-        &cp_pool,
-        &ep_src,
-        &ep_dst,
-        ten.as_str(),
-        org.as_str(),
-        &tamper_job,
-        1,
-        "pod_d2",
-        "aifina_p23_flt_dst",
-        &mut sv,
-        &mut tv,
-        &mut BTreeSet::new(),
-        2300,
-        &FaultInjectionHooks::default(),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    assert!(
-        matches!(tamper_out, CutoverOutcome::AbortedSourceReopened { .. }),
-        "B3: untouched-bucket target DB corruption MUST block cutover, got {tamper_out:?}"
-    );
-
+    let tamper_job =
+        digest_integrity::detect_tampering(&ep_src, &ep_dst, &su_dst, &cp_pool, &ten, &org).await?;
     // 4. CP unreachable during abort -> writes MUST stay fenced (AbortedRemainsFenced)
     let cp_down = initiate_durable_abort(
         &cp_pool,
@@ -352,27 +281,14 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
 
     // 6. Tower 4500 ms timeout -> RFC 9457 503 `aifina.migration.cutover_aborted` + same-key replay recovery!
     let router = Arc::new(PlacementRouter::with_control_plane(cp_pool.clone()));
-    let rw_dst = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.dsn("aifina_p23_flt_dst", "aifina_runtime", "aifina_rt_pw"),
-        profile: PoolProfile::HttpOltp,
-        max_connections: 8,
-        acquire_timeout_ms: 5_000,
-        enable_migrations: false,
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    let rw_dst = pg
+        .pool("aifina_p23_flt_dst", PoolProfile::HttpOltp, 8)
+        .await?;
     router.register_pod_pools(
         "pod_d2",
         rw_dst,
-        DataPlanePoolFactory::connect(&PoolFactoryConfig {
-            dsn: pg.dsn("aifina_p23_flt_dst", "aifina_runtime", "aifina_rt_pw"),
-            profile: PoolProfile::ReadOnlyStandby,
-            max_connections: 4,
-            acquire_timeout_ms: 5_000,
-            enable_migrations: false,
-        })
-        .await
-        .map_err(|e| e.to_string())?,
+        pg.pool("aifina_p23_flt_dst", PoolProfile::ReadOnlyStandby, 4)
+            .await?,
     );
 
     // Put placement in MIGRATING_FENCED via official CP CAS (2 -> 3) so retry loop exercises 4500ms timeout -> 503,
@@ -474,3 +390,6 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
     let _ = srv_h.await;
     Ok(())
 }
+
+#[path = "faults_and_jcs/digest_integrity.rs"]
+mod digest_integrity;

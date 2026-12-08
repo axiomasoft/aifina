@@ -6,17 +6,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aifina_ports::BoxFuture;
 use aifina_store_pg::{
-    CutoverOutcome, DataPlanePoolFactory, ExternalEffectGatewayPort, ExternalEffectSendRequest,
-    ExternalGatewayOutcome, FaultInjectionHooks, MigrationDirection, MigrationEndpoint,
-    OnlineModeMigrationOrchestrator, PgStoreError, PoolFactoryConfig, PoolProfile,
-    TenantPrologueCtx, TenantTx, TenantTxPrologue, ack_covered_boundary_on_source,
-    enable_cdc_capture_drained, execute_4s_cutover, export_consistent_snapshot_with_boundary,
-    import_snapshot_scoped, poll_and_apply_cdc_batch, precompute_table_buckets,
+    CutoverOutcome, ExternalEffectGatewayPort, ExternalEffectSendRequest, ExternalGatewayOutcome,
+    FaultInjectionHooks, MigrationDirection, MigrationEndpoint, OnlineModeMigrationOrchestrator,
+    PgStoreError, PoolProfile, TenantPrologueCtx, TenantTx, TenantTxPrologue,
+    ack_covered_boundary_on_source, enable_cdc_capture_drained, execute_4s_cutover,
+    export_consistent_snapshot_with_boundary, import_snapshot_scoped, poll_and_apply_cdc_batch,
+    precompute_table_buckets,
 };
 use serde_json::Value;
 
 use super::fixtures::{
-    TempDirGuard, TestPg19, bootstrap_pg_src_and_dst, bootstrap_sqlite_p23, connect_raw,
+    TempDirGuard, TestDatabases, bootstrap_pg_src_and_dst, bootstrap_sqlite_p23, connect_raw,
     register_cp_org_placement, seed_pg_10k_or_n_rows, seed_pg_org_and_accounts,
 };
 
@@ -42,37 +42,17 @@ impl ExternalEffectGatewayPort for StubReconcileGateway {
 
 #[tokio::test]
 async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(), String> {
-    let pg = TestPg19::start("cdc", "aifina_p23_src", "aifina_p23_su_pw")?;
+    let pg = TestDatabases::migration("snapshot_recovery", Some("aifina_p23_cdc_dst")).await?;
     let (su_src, su_dst) = bootstrap_pg_src_and_dst(&pg, "aifina_p23_cdc_dst").await?;
     let tmp = TempDirGuard::new("cdc")?;
 
-    let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.dsn(&pg.src_db, "aifina_cp_runtime", "aifina_cp_pw"),
-        profile: PoolProfile::ControlPlaneRuntime,
-        max_connections: 4,
-        acquire_timeout_ms: 5_000,
-        enable_migrations: false,
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    let mig_src = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.dsn(&pg.src_db, "aifina_migrator", "aifina_mig_pw"),
-        profile: PoolProfile::DirectMigrator,
-        max_connections: 4,
-        acquire_timeout_ms: 5_000,
-        enable_migrations: false,
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    let mig_dst = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.dsn("aifina_p23_cdc_dst", "aifina_migrator", "aifina_mig_pw"),
-        profile: PoolProfile::DirectMigrator,
-        max_connections: 4,
-        acquire_timeout_ms: 5_000,
-        enable_migrations: false,
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    let cp_pool = pg
+        .pool(pg.src_db, PoolProfile::ControlPlaneRuntime, 4)
+        .await?;
+    let mig_src = pg.pool(pg.src_db, PoolProfile::DirectMigrator, 4).await?;
+    let mig_dst = pg
+        .pool("aifina_p23_cdc_dst", PoolProfile::DirectMigrator, 4)
+        .await?;
 
     let ten = "ten_01J00000000000000000000201";
     let org = "org_01J00000000000000000000201";
@@ -85,7 +65,7 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
         ten,
         org,
         "pod_s1",
-        &pg.src_db,
+        pg.src_db,
         "pod_d2",
         "aifina_p23_cdc_dst",
         1,
@@ -99,176 +79,7 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
         migrator_pool: mig_dst.clone(),
     };
 
-    // 1. Drained CDC enable + snapshot boundary with an overlapping PG write TX
-    enable_cdc_capture_drained(&ep_src, ten, org, 1, 1000)
-        .await
-        .map_err(|e| e.to_string())?;
-    {
-        let mut tx = su_src.begin().await.map_err(|e| e.to_string())?;
-        sqlx::query("SELECT set_config('axioma.org_id', $1, true), set_config('axioma.placement_epoch', '1', true)")
-            .bind(org).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        sqlx::query(
-            "INSERT INTO public.doc_header
-             (id, org_id, created_at, doc_type, draft_revision, doc_date, economic_date, status, currency, total_minor, total_tax_minor, origin, ext)
-             VALUES ('doc_01A00000000000000000000700', $1, 1000, 'INVOICE', 0, 20260601, '2026-06-01', 'DRAFT', 'USD', 55500, 0, 'API', '{}'),
-                    ('doc_01J00000000000000000000701', $1, 1000, 'INVOICE', 0, 20260601, '2026-06-01', 'DRAFT', 'USD', 11100, 0, 'API', '{}')",
-        ).bind(org).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        tx.commit().await.map_err(|e| e.to_string())?;
-    }
-
-    let snap = export_consistent_snapshot_with_boundary(&ep_src, ten, org, 1)
-        .await
-        .map_err(|e| e.to_string())?;
-    assert!(
-        !snap.covered_cdc_seqs.is_empty(),
-        "snapshot boundary MUST capture pre-snapshot cdc_seq"
-    );
-    let job_id = "job_01J00000000000000000000201";
-    let mut dst_v = import_snapshot_scoped(&ep_dst, job_id, &snap, 2000)
-        .await
-        .map_err(|e| e.to_string())?;
-    ack_covered_boundary_on_source(&ep_src, ten, org, 1, &snap.covered_cdc_seqs, 2000)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    // 2. Inject repeated UPDATES + DELETE + non-6-table (`party_party`, `sys_outbox`) CDC writes after snapshot!
-    {
-        let mut tx = su_src.begin().await.map_err(|e| e.to_string())?;
-        sqlx::query("SELECT set_config('axioma.org_id', $1, true), set_config('axioma.placement_epoch', '1', true)")
-            .bind(org).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        sqlx::query("UPDATE public.doc_header SET total_minor = 22200 WHERE org_id = $1 AND id = 'doc_01J00000000000000000000701'")
-            .bind(org).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        sqlx::query("UPDATE public.doc_header SET total_minor = 33300 WHERE org_id = $1 AND id = 'doc_01J00000000000000000000701'")
-            .bind(org).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        sqlx::query("DELETE FROM public.doc_header WHERE org_id = $1 AND id = 'doc_01J00000000000000000000701'")
-            .bind(org).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        sqlx::query(
-            "INSERT INTO public.party_party
-             (id, org_id, created_at, kind, name, name_sort_key, ext, is_active, is_folder, hierarchy_path)
-             VALUES ('pty_01J00000000000000000000701', $1, 1000, 'COUNTERPARTY', 'CDC Party', 'cdc party', '{}', TRUE, FALSE, '/')",
-        )
-        .bind(org)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-        // B1 regression: mutate `core_organization.settings` AND `period_locked_until` during catch-up!
-        sqlx::query(
-            "UPDATE public.core_organization
-             SET settings = '{\"fiscalMode\":\"USN_6\",\"lockStrict\":true}', period_locked_until = 202606
-             WHERE id = $1",
-        )
-        .bind(org)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-        sqlx::query(
-            "INSERT INTO public.sys_outbox
-             (event_id, org_id, topic, payload_jcs, status, occurred_at_ms, created_at_ms)
-             VALUES ('evt_01J00000000000000000000701', $1, 'cdc.party', '{\"id\":\"pty_01J00000000000000000000701\"}', 'PENDING', 1000, 1000)",
-        )
-        .bind(org)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-        tx.commit().await.map_err(|e| e.to_string())?;
-    }
-
-    // Kill between target CDC commit and source ack -> target committed + receipt + durable digest state committed,
-    // source applied_at IS NULL!
-    let mut src_v = snap.verifiers.clone();
-    let mut dirty = BTreeSet::new();
-    let crash_res = poll_and_apply_cdc_batch(
-        &ep_src, &ep_dst, ten, org, job_id, 1, 500, &mut src_v, &mut dst_v, &mut dirty, 3000, true,
-    )
-    .await;
-    assert!(matches!(crash_res, Err(PgStoreError::CutoverAborted(_))));
-
-    // M4 regression: simulate real process restart by DROPPING the old in-memory `dst_v` & `dirty` maps
-    // completely and starting from fresh empty maps. `poll_and_apply_cdc_batch` MUST reload the crash-atomic
-    // `sys_migration_digest_state` from target DB without losing the committed digest delta!
-    drop(dst_v);
-    drop(dirty);
-    let mut fresh_dst_v = BTreeMap::new();
-    let mut fresh_dirty = BTreeSet::new();
-    let replayed = poll_and_apply_cdc_batch(
-        &ep_src,
-        &ep_dst,
-        ten,
-        org,
-        job_id,
-        1,
-        500,
-        &mut src_v,
-        &mut fresh_dst_v,
-        &mut fresh_dirty,
-        3100,
-        false,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    assert!(replayed >= 1);
-    assert_eq!(
-        src_v["doc_header"].xor_digest, fresh_dst_v["doc_header"].xor_digest,
-        "fresh restarted coordinator MUST recover exact crash-atomic XOR digest from sys_migration_digest_state"
-    );
-    assert_eq!(
-        src_v["doc_header"].row_count,
-        fresh_dst_v["doc_header"].row_count
-    );
-    assert_eq!(
-        src_v["party_party"].xor_digest,
-        fresh_dst_v["party_party"].xor_digest
-    );
-    assert_eq!(
-        src_v["sys_outbox"].xor_digest,
-        fresh_dst_v["sys_outbox"].xor_digest
-    );
-    assert_eq!(
-        src_v["core_organization"].xor_digest, fresh_dst_v["core_organization"].xor_digest,
-        "B1: core_organization catch-up digest MUST match after restart"
-    );
-    assert!(
-        fresh_dst_v["doc_header"]
-            .bucket_digests
-            .contains_key("01A000"),
-        "M4: untouched populated bucket 01A000 MUST survive restart reload into empty verifier"
-    );
-    let (dst_org_settings, dst_org_lock, dst_org_fence): (String, Option<i64>, String) =
-        sqlx::query_as(
-            "SELECT settings, period_locked_until, write_fence_state FROM public.core_organization WHERE id = $1",
-        )
-        .bind(org)
-        .fetch_one(&su_dst)
-        .await
-        .map_err(|e| e.to_string())?;
-    assert_eq!(
-        dst_org_settings, "{\"fiscalMode\":\"USN_6\",\"lockStrict\":true}",
-        "B1: core_organization.settings change during catch-up MUST reach target"
-    );
-    assert_eq!(
-        dst_org_lock,
-        Some(202606),
-        "B1: core_organization.period_locked_until change during catch-up MUST reach target"
-    );
-    assert_eq!(
-        dst_org_fence, "DRAINING_FREEZE",
-        "B1: target core_organization.write_fence_state MUST remain fenced before cutover"
-    );
-    let pty_dst_cnt: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM public.party_party WHERE org_id = $1")
-            .bind(org)
-            .fetch_one(&su_dst)
-            .await
-            .map_err(|e| e.to_string())?;
-    let outbox_dst_cnt: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM public.sys_outbox WHERE org_id = $1")
-            .bind(org)
-            .fetch_one(&su_dst)
-            .await
-            .map_err(|e| e.to_string())?;
-    assert_eq!(pty_dst_cnt, 1, "B1: party_party CDC must reach target");
-    assert_eq!(outbox_dst_cnt, 1, "B1: sys_outbox CDC must reach target");
-
+    snapshot_replay::verify_snapshot_replay(&ep_src, &ep_dst, &su_src, &su_dst, ten, org).await?;
     // 3. SQLite boundary test: spanning TX during capture enablement
     let sq_path = tmp.path.join("bnd.sqlite");
     bootstrap_sqlite_p23(&sq_path, ten, org, 1, "ACTIVE", false)?;
@@ -321,7 +132,7 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
             .map_err(|e| e.to_string())?;
         mig_tx.commit().await.map_err(|e| e.to_string())?;
 
-        let rt_src = connect_raw(&pg.dsn(&pg.src_db, "aifina_runtime", "aifina_rt_pw"), 2).await?;
+        let rt_src = connect_raw(&pg.dsn(pg.src_db, "aifina_runtime", "aifina_rt_pw"), 2).await?;
         let mut w_tx = TenantTx::begin(
             &rt_src,
             TenantTxPrologue::write(TenantPrologueCtx {
@@ -379,7 +190,7 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
     // Also proves positive case of B8: once effect admission is open again, `aifina_runtime` via TenantTx
     // CAN insert a DISPATCHING intent!
     {
-        let rt_src = connect_raw(&pg.dsn(&pg.src_db, "aifina_runtime", "aifina_rt_pw"), 2).await?;
+        let rt_src = connect_raw(&pg.dsn(pg.src_db, "aifina_runtime", "aifina_rt_pw"), 2).await?;
         let mut w_tx = TenantTx::begin(
             &rt_src,
             TenantTxPrologue::write(TenantPrologueCtx {
@@ -468,7 +279,7 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
         ten,
         org_m4,
         "pod_s1",
-        &pg.src_db,
+        pg.src_db,
         "pod_d2",
         "aifina_p23_cdc_dst",
         1,
@@ -591,3 +402,6 @@ async fn snapshot_boundary_cdc_crash_recovery_and_dispatch_drain() -> Result<(),
     assert_eq!(m4_dst_lock, Some(202607));
     Ok(())
 }
+
+#[path = "snapshot_cdc_recovery/snapshot_replay.rs"]
+mod snapshot_replay;
