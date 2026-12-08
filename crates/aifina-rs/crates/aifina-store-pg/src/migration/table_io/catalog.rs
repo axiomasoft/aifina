@@ -1,0 +1,278 @@
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use super::operational_tables::extra_table_metas;
+use crate::pool_factory::PgStoreError;
+use aifina_schema_gen::{LogicalType, MutabilityPolicy, baseline_table_specs};
+
+/// Canonical topological order for migrating 100% of tenant tables (`fin_journal_entry` +
+/// `fin_journal_line` precede `fin_entry_seal` so SQLite's `BEFORE INSERT` balance/seal trigger
+/// succeeds alongside PG's `DEFERRABLE INITIALLY DEFERRED` FK).
+pub const MIGRATION_TABLE_DAG: &[&str] = &[
+    // Core & AuthZ (`core_organization` FIRST so portable org settings & period_locked_until migrate and verify)
+    "core_organization",
+    "core_membership",
+    "authz_role",
+    "authz_role_ability",
+    "authz_user_role",
+    "authz_policy",
+    "authz_delegation",
+    "authz_resource_grant",
+    "authz_sod_rule",
+    "authz_role_review",
+    "authz_read_audit",
+    "authz_approval",
+    "authz_rules_version",
+    "mode_migration_run",
+    "sync_authority",
+    "cmd_receipt",
+    // Parties, Contracts, Docs, Ext, Import
+    "party_party",
+    "party_identifier",
+    "party_industry_code",
+    "party_status",
+    "party_registration",
+    "cat_contract",
+    "fin_contract_fx_rule",
+    "ext_identity_link",
+    "ext_identity_alias",
+    "doc_header",
+    "party_party_version",
+    "info_register_version",
+    "cst_record",
+    "cst_module_link",
+    "doc_number_sequence",
+    "inv_availability_slot",
+    "accum_movement_clock",
+    "accum_generic_movement",
+    "accum_generic_month_bucket",
+    "calc_accrual_entry",
+    "doc_line",
+    "doc_draft_entry",
+    "doc_attachment",
+    "ext_field_def",
+    "ext_plugin_org",
+    "imp_batch",
+    "imp_row",
+    // Refs, Reports, Settings, Audit
+    "ref_article",
+    "ref_direction",
+    "rpt_saved_view",
+    "rpt_run",
+    "rpt_rollup",
+    "sys_audit_record",
+    "sys_projection_state",
+    "org_setting",
+    // Ledger (`fin_journal_entry` + `fin_journal_line` BEFORE `fin_entry_seal`!)
+    "fin_account",
+    "fin_account_version",
+    "fin_coa_profile",
+    "fin_settlement_account_role",
+    "fin_dimension_set",
+    "fin_dimension_set_entry",
+    "fin_journal_sequence",
+    "fin_tax_period_lock",
+    "fin_posting_group",
+    "fin_journal_entry",
+    "fin_open_item",
+    "fin_journal_line",
+    "fin_settlement_batch",
+    "fin_settlement_leg",
+    "fin_fx_revaluation",
+    "fin_journal_corr_pair",
+    "fin_entry_seal",
+    "fin_group_anchor",
+    "rpt_rollup_account_day",
+    "rpt_rollup_analytic_month",
+    "rpt_rollup_corr_month",
+    "fin_period_close",
+    "fin_period_lock",
+    "fin_statutory_policy_version",
+    "fin_soft_post_admission",
+    "fin_period_reopen_approval",
+    "fin_tax_amended_delta",
+    "fin_tax_amended_snapshot_link",
+    "fin_vat_buyer_consent",
+    "fin_vat_register_entry",
+    "fin_lot_lineage_edge",
+    "fin_storno_ceiling",
+    "fin_month_close_run",
+    "tax_vat_170_proportion_snap",
+    "tax_deferred_item_snap",
+    "tax_deferred_balance_snap",
+    // HR & Payroll (FK order: vault -> person -> slot -> employment -> efs1 & register)
+    "hr_pii_vault",
+    "hr_person",
+    "hr_staffing_slot",
+    "hr_employment",
+    "hr_efs1_outbox",
+    "hr_efs1_delivery_claim",
+    "pay_calc_register",
+    "pay_npd_receipt",
+    // Tax, RegC, Sync, Fiscal, Print
+    "tax_pack_install",
+    "tax_regime",
+    "tax_filing_unit",
+    "tax_rule",
+    "tax_period_lock",
+    "tax_event",
+    "tax_ledger_entry",
+    "tax_entry_tag",
+    "tax_threshold_state",
+    "tax_return_snapshot",
+    "tax_return_file",
+    "tax_control_finding",
+    "tax_pack_apply_log",
+    "tax_amendment_proposal",
+    "tax_obligation",
+    "tax_payer_state",
+    "tax_calculation",
+    "tax_calc_step",
+    "regc_channel_subscription",
+    "sync_outbox",
+    "sync_inbox",
+    "sync_conflict_log",
+    "sync_conflict_delivery",
+    "fiscal_job",
+    "fiscal_journal",
+    "receipt_print_job",
+    "receipt_print_journal",
+    // P2.2 / P2.3 Data-Plane operational tables
+    "sys_outbox",
+    "sync_entity_changelog",
+    "sys_external_effect_intent",
+    "custody_blob",
+];
+
+/// Logical SQL binding type for schema-driven PG/SQLite row I/O.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ColBindType {
+    Text,
+    BigInt,
+    Bool,
+    Numeric,
+    Json,
+    Bytea,
+    Timestamptz,
+    Xid8,
+}
+
+/// Column descriptor derived from `aifina-schema-gen` or operational DDL.
+#[derive(Debug, Clone)]
+pub(crate) struct ColMeta {
+    pub name: String,
+    pub ty: ColBindType,
+    pub nullable: bool,
+}
+
+/// Full migration metadata for one tenant table.
+#[derive(Debug, Clone)]
+pub(crate) struct MigrationTableMeta {
+    pub name: String,
+    pub org_col: String,
+    pub pk_cols: Vec<String>,
+    pub conflict_cols: Vec<String>,
+    pub bucket_col: String,
+    pub columns: Vec<ColMeta>,
+    pub append_only_do_nothing: bool,
+}
+
+fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
+    static MAP: OnceLock<HashMap<String, MigrationTableMeta>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut map = HashMap::new();
+        for spec in baseline_table_specs() {
+            if !(spec.rls.tenant_scoped || spec.rls.shared_nullable_org) {
+                continue;
+            }
+            let columns: Vec<ColMeta> = spec
+                .columns
+                .iter()
+                // `core_organization.placement_epoch` and `write_fence_state` are pod-local
+                // cutover control fields managed per-pod; all portable domain fields (`settings`,
+                // `period_locked_until`, `name`, etc.) are migrated, CDC-captured, and verified.
+                .filter(|c| {
+                    !(spec.name == "core_organization"
+                        && matches!(c.name, "placement_epoch" | "write_fence_state"))
+                })
+                .map(|c| {
+                    let ty = match c.ty {
+                        LogicalType::BoolFlag => ColBindType::Bool,
+                        LogicalType::MoneyMinorI64
+                        | LogicalType::QtyMicroI64
+                        | LogicalType::UnixEpochMsI64 => ColBindType::BigInt,
+                        LogicalType::SearchableJson => ColBindType::Json,
+                        LogicalType::QtyScaled11 => ColBindType::Numeric,
+                        LogicalType::SnapshotXid => ColBindType::Xid8,
+                        LogicalType::DigestBlob => ColBindType::Bytea,
+                        LogicalType::PrefixedUlid
+                        | LogicalType::BusinessDate
+                        | LogicalType::SignedJcsText
+                        | LogicalType::CanonicalText => ColBindType::Text,
+                    };
+                    ColMeta {
+                        name: c.name.to_owned(),
+                        ty,
+                        nullable: c.nullable,
+                    }
+                })
+                .collect();
+
+            let (pk_cols, conflict_cols) = if spec.name == "cmd_receipt" {
+                (
+                    vec!["org_id".to_owned(), "idempotency_key".to_owned()],
+                    vec!["org_id".to_owned(), "idempotency_key".to_owned()],
+                )
+            } else {
+                let pks: Vec<String> = spec.primary_key.iter().map(|s| (*s).to_owned()).collect();
+                (pks.clone(), pks)
+            };
+
+            let bucket_col = match spec.name {
+                "fin_entry_seal"
+                | "fin_soft_post_admission"
+                | "rpt_rollup_account_day"
+                | "rpt_rollup_analytic_month"
+                | "rpt_rollup_corr_month" => "entry_id",
+                "fin_group_anchor" => "posting_group_id",
+                "fin_period_lock" | "fin_tax_period_lock" => "period_id",
+                "doc_number_sequence" | "accum_movement_clock" | "fin_journal_sequence" => "org_id",
+                "inv_availability_slot" | "accum_generic_month_bucket" => "warehouse_id",
+                "fin_storno_ceiling" => "orig_line_id",
+                "fin_settlement_account_role" => "role_code",
+                _ => "id",
+            }
+            .to_owned();
+
+            let append_only_do_nothing = matches!(
+                spec.mutability,
+                MutabilityPolicy::AppendOnlyWorm | MutabilityPolicy::LedgerSealedHeader
+            );
+
+            map.insert(
+                spec.name.to_owned(),
+                MigrationTableMeta {
+                    name: spec.name.to_owned(),
+                    org_col: spec.rls.org_column.to_owned(),
+                    pk_cols,
+                    conflict_cols,
+                    bucket_col,
+                    columns,
+                    append_only_do_nothing,
+                },
+            );
+        }
+        for extra in extra_table_metas() {
+            map.insert(extra.name.clone(), extra);
+        }
+        map
+    })
+}
+
+pub(crate) fn table_meta(table_name: &str) -> Result<&'static MigrationTableMeta, PgStoreError> {
+    catalog_map().get(table_name).ok_or_else(|| {
+        PgStoreError::CutoverAborted(format!(
+            "unsupported or unmapped migration table `{table_name}` (fail-closed, 0 silent skips)"
+        ))
+    })
+}

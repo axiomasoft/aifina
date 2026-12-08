@@ -388,11 +388,11 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
     )
     .await?;
 
-    let payload = serde_json::to_vec(&json!({ "bookCode": "IFRS" })).unwrap_or_default();
+    let payload = json!({ "orgId": org.as_str() }).to_string().into_bytes();
     let (st_503, body_503) = send_http_req(
         addr,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/org/switch",
         &bearer,
         &[
             ("Content-Type", "application/json"),
@@ -439,10 +439,10 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
         ttx.commit().await.map_err(|e| e.to_string())?;
     }
     router.invalidate(org.as_str());
-    let (st_201, body_201) = send_http_req(
+    let (st_replay, body_replay) = send_http_req(
         addr,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/org/switch",
         &bearer,
         &[
             ("Content-Type", "application/json"),
@@ -451,9 +451,21 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
         payload,
     )
     .await?;
-    assert!(
-        st_201.is_success(),
-        "same-key replay after 503 MUST recover the single commit outcome: {st_201} {body_201}"
+    assert_eq!(
+        st_replay,
+        StatusCode::OK,
+        "same-key replay after 503 MUST recover the single commit outcome: {body_replay}"
+    );
+    let switch_events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM public.sys_outbox WHERE org_id = $1 AND topic = 'org.switch'",
+    )
+    .bind(org.as_str())
+    .fetch_one(&su_dst)
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(
+        switch_events, 1,
+        "same-key recovery emitted duplicate events"
     );
 
     let _ = Duration::from_millis(1);

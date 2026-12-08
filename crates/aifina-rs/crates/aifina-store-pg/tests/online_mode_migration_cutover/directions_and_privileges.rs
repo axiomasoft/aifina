@@ -6,6 +6,7 @@ use aifina_store_pg::{
     CutoverOutcome, DataPlanePoolFactory, FaultInjectionHooks, MigrationDirection,
     MigrationEndpoint, OnlineModeMigrationOrchestrator, PgStoreError, PoolFactoryConfig,
     PoolProfile, TenantPrologueCtx, TenantTx, TenantTxPrologue, enable_cdc_capture_drained,
+    export_consistent_snapshot_with_boundary, import_snapshot_scoped,
 };
 use aifina_store_sqlite::standalone_db_opener::{
     DeviceProfile, SyncProfile, open_hardened_connection,
@@ -294,6 +295,40 @@ async fn all_five_directions_migrator_rls_and_p23_sys_tables_isolated() -> Resul
             "hop {dir:?} at epoch {epoch} did not commit cleanly: {:?}",
             rep.outcome
         );
+        if dir == MigrationDirection::CloudToOnprem {
+            let mut snap =
+                export_consistent_snapshot_with_boundary(&ep_onprem, ten, org_alpha, epoch + 1)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            let rollup = snap
+                .tables
+                .get_mut("rpt_rollup_account_day")
+                .and_then(|rows| rows.first_mut())
+                .ok_or("missing posted account rollup")?;
+            rollup["snapshot_xmin"] = serde_json::json!("0");
+            let err = import_snapshot_scoped(&ep_onprem, "divergent_rollup", &snap, 2500)
+                .await
+                .err()
+                .ok_or("conflicting immutable rollup did not abort the import")?;
+            assert!(
+                matches!(err, PgStoreError::CutoverAborted(ref reason)
+                if reason.contains("rpt_rollup_account_day")),
+                "{err}"
+            );
+            let check = rusqlite::Connection::open(&onprem_sqlite).map_err(|e| e.to_string())?;
+            let (fenced, installed): (bool, bool) = check
+                .query_row(
+                    "SELECT write_fenced, EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger'
+                   AND name='journal_publish_rollups') FROM sys_org_local_epoch WHERE org_id=?1",
+                    [org_alpha],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(|e| e.to_string())?;
+            assert!(
+                !fenced && installed,
+                "rollback must preserve active placement and its projection"
+            );
+        }
     }
 
     // Verify B1 full-table parity survived ALL 4 PG <-> SQLite hops onto `su_dst` (`party_party`, `doc_line`, `sys_outbox`)

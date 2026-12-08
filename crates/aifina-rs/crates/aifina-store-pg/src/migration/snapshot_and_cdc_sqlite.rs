@@ -17,17 +17,15 @@ use zeroize::Zeroizing;
 use crate::migration::digest_verifier::{
     TableMerkleVerifier, hash_canonical_row_blake3, row_bucket_key, stringify_row_numbers,
 };
-use crate::migration::snapshot_and_cdc::{
-    CdcEventRow, MAX_MIGRATION_BATCH_ROWS, PersistedTableDigestState, SnapshotPackage,
-};
+use crate::migration::snapshot_and_cdc::{CdcEventRow, PersistedTableDigestState};
 use crate::migration::snapshot_and_cdc_pg::{
     decode_bucket_digests_json, encode_bucket_digests_json, xor_hex_toggle,
 };
-use crate::migration::table_io::{MIGRATION_TABLE_DAG, table_meta};
-use crate::migration::table_io_sqlite::{
-    delete_sqlite_row, fetch_sqlite_row_by_pk, upsert_sqlite_row,
-};
+use crate::migration::table_io::MIGRATION_TABLE_DAG;
 use crate::pool_factory::PgStoreError;
+
+mod replay;
+pub(crate) use replay::{apply_cdc_sqlite, import_snapshot_sqlite};
 
 fn inproc_sqlite_rw_lock_for(db_path: &Path) -> Arc<TokioMutex<()>> {
     static LOCKS: OnceLock<StdMutex<HashMap<PathBuf, Arc<TokioMutex<()>>>>> = OnceLock::new();
@@ -374,102 +372,6 @@ pub(crate) async fn export_snapshot_sqlite(
     .map_err(|e| PgStoreError::Backend(format!("sqlite snapshot join error: {e}")))?
 }
 
-pub(crate) async fn import_snapshot_sqlite(
-    db_path: &Path,
-    dek: Option<&Zeroizing<[u8; 32]>>,
-    job_id: &str,
-    snap: &SnapshotPackage,
-    now_ms: i64,
-) -> Result<(), PgStoreError> {
-    let path = db_path.to_path_buf();
-    let dek_c = clone_dek(dek);
-    let snap_cloned = snap.clone();
-    let job = job_id.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
-        let conn = &guarded.conn;
-        conn.execute_batch("BEGIN IMMEDIATE; PRAGMA defer_foreign_keys = ON;")
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-        let res = (|| -> Result<(), PgStoreError> {
-            conn.execute(
-                "UPDATE core_organization SET write_fence_state = 'ACTIVE', placement_epoch = ?2 WHERE id = ?1",
-                rusqlite::params![&snap_cloned.org_id, snap_cloned.source_epoch],
-            )
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-            conn.execute(
-                "UPDATE sys_org_local_epoch SET write_fenced = 0, effect_admission_open = 1, active_epoch = ?2, updated_at = ?3 WHERE org_id = ?1",
-                rusqlite::params![&snap_cloned.org_id, snap_cloned.source_epoch, now_ms],
-            )
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-
-            let mut headers_to_seal = Vec::new();
-            for &tbl in MIGRATION_TABLE_DAG {
-                if let Some(rows) = snap_cloned.tables.get(tbl) {
-                    for chunk in rows.chunks(MAX_MIGRATION_BATCH_ROWS) {
-                        for row in chunk {
-                            if matches!(tbl, "doc_header" | "doc_line") &&
-                                fetch_sqlite_row_by_pk(conn, &snap_cloned.org_id, tbl, row)?.as_ref() == Some(row) {
-                                continue;
-                            }
-                            if tbl == "doc_header" && row["status"] != "DRAFT" {
-                                // Restore lines while the header is a draft. The immutable final
-                                // state becomes visible only when the entire snapshot commits.
-                                let mut draft = row.clone();
-                                draft["status"] = Value::String("DRAFT".into());
-                                for col in ["number", "posted_at", "posted_by"] { draft[col] = Value::Null; }
-                                upsert_sqlite_row(conn, tbl, &draft)?;
-                                headers_to_seal.push(row);
-                            } else {
-                                upsert_sqlite_row(conn, tbl, row)?;
-                            }
-                        }
-                    }
-                }
-            }
-            for header in headers_to_seal {
-                upsert_sqlite_row(conn, "doc_header", header)?;
-            }
-
-            conn.execute(
-                "INSERT INTO sys_tenant_sync_seq (org_id, last_commit_seq) VALUES (?1, ?2)
-                 ON CONFLICT (org_id) DO UPDATE SET last_commit_seq = MAX(last_commit_seq, excluded.last_commit_seq)",
-                rusqlite::params![&snap_cloned.org_id, snap_cloned.sync_seq],
-            )
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-
-            for &seq in &snap_cloned.covered_cdc_seqs {
-                conn.execute(
-                    "INSERT INTO sys_migration_cdc_receipt (org_id, job_id, cdc_seq, applied_at_ms)
-                     VALUES (?1, ?2, ?3, ?4) ON CONFLICT (org_id, job_id, cdc_seq) DO NOTHING",
-                    rusqlite::params![&snap_cloned.org_id, &job, seq, now_ms],
-                )
-                .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-            }
-
-            conn.execute(
-                "UPDATE core_organization SET write_fence_state = 'DRAINING_FREEZE' WHERE id = ?1",
-                rusqlite::params![&snap_cloned.org_id],
-            )
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-            conn.execute(
-                "UPDATE sys_org_local_epoch SET write_fenced = 1, effect_admission_open = 0, fenced_reason = 'TARGET_IMPORT_PRE_CUTOVER', updated_at = ?2 WHERE org_id = ?1",
-                rusqlite::params![&snap_cloned.org_id, now_ms],
-            )
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-            Ok(())
-        })();
-        match res {
-            Ok(()) => conn.execute_batch("COMMIT;").map_err(|e| PgStoreError::Backend(e.to_string())),
-            Err(e) => {
-                let _ = conn.execute_batch("ROLLBACK;");
-                Err(e)
-            }
-        }
-    })
-    .await
-    .map_err(|e| PgStoreError::Backend(format!("sqlite import join error: {e}")))?
-}
-
 pub(crate) async fn poll_cdc_sqlite(
     db_path: &Path,
     dek: Option<&Zeroizing<[u8; 32]>>,
@@ -500,123 +402,6 @@ pub(crate) async fn poll_cdc_sqlite(
             })
         })
         .collect()
-}
-
-pub(crate) async fn apply_cdc_sqlite(
-    db_path: &Path,
-    dek: Option<&Zeroizing<[u8; 32]>>,
-    org_id: &str,
-    job_id: &str,
-    source_epoch: i64,
-    batch: &[CdcEventRow],
-    now_ms: i64,
-) -> Result<Vec<(CdcEventRow, Option<Value>)>, PgStoreError> {
-    let path = db_path.to_path_buf();
-    let dek_c = clone_dek(dek);
-    let org = org_id.to_owned();
-    let job = job_id.to_owned();
-    let batch_owned = batch.to_vec();
-    tokio::task::spawn_blocking(move || {
-        let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
-        let conn = &guarded.conn;
-        conn.execute_batch("BEGIN IMMEDIATE; PRAGMA defer_foreign_keys = ON;")
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-        let res = (|| -> Result<Vec<(CdcEventRow, Option<Value>)>, PgStoreError> {
-            conn.execute(
-                "UPDATE core_organization SET write_fence_state = 'ACTIVE', placement_epoch = ?2 WHERE id = ?1",
-                rusqlite::params![&org, source_epoch],
-            )
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-            conn.execute(
-                "UPDATE sys_org_local_epoch SET write_fenced = 0, effect_admission_open = 1, active_epoch = ?2, updated_at = ?3 WHERE org_id = ?1",
-                rusqlite::params![&org, source_epoch, now_ms],
-            )
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-
-            let mut applied = Vec::new();
-            for ev in batch_owned {
-                if ev.table_name != "sys_tenant_sync_seq" {
-                    let _ = table_meta(&ev.table_name)?;
-                }
-
-                let inserted: Option<i64> = conn
-                    .query_row(
-                        "INSERT INTO sys_migration_cdc_receipt (org_id, job_id, cdc_seq, applied_at_ms)
-                         VALUES (?1, ?2, ?3, ?4) ON CONFLICT (org_id, job_id, cdc_seq) DO NOTHING RETURNING cdc_seq",
-                        rusqlite::params![&org, &job, ev.cdc_seq, now_ms],
-                        |r| r.get(0),
-                    )
-                    .ok();
-                if inserted.is_none() {
-                    continue;
-                }
-                if ev.table_name == "sys_tenant_sync_seq" {
-                    if let Some(ref nr) = ev.new_row
-                        && let Some(seq_str) = nr.get("last_commit_seq").and_then(Value::as_str)
-                        && let Ok(seq_val) = seq_str.parse::<i64>()
-                    {
-                        conn.execute(
-                            "INSERT INTO sys_tenant_sync_seq (org_id, last_commit_seq) VALUES (?1, ?2)
-                             ON CONFLICT (org_id) DO UPDATE SET last_commit_seq = MAX(last_commit_seq, excluded.last_commit_seq)",
-                            rusqlite::params![&org, seq_val],
-                        )
-                        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-                    }
-                    continue;
-                }
-
-                let prev = fetch_sqlite_row_by_pk(conn, &org, &ev.table_name, &ev.pk_tuple)?;
-                match ev.op_kind.as_str() {
-                    "I" | "U" => {
-                        if let Some(ref nr) = ev.new_row {
-                            upsert_sqlite_row(conn, &ev.table_name, nr)?;
-                        }
-                    }
-                    "D" => delete_sqlite_row(conn, &org, &ev.table_name, &ev.pk_tuple)?,
-                    other => return Err(PgStoreError::Backend(format!("unknown CDC op `{other}`"))),
-                }
-                let next_img = if ev.op_kind == "D" {
-                    None
-                } else {
-                    ev.new_row.as_ref()
-                };
-                apply_sqlite_digest_state_delta(
-                    conn,
-                    &org,
-                    &job,
-                    &ev.table_name,
-                    prev.as_ref(),
-                    next_img,
-                    now_ms,
-                )?;
-                applied.push((ev, prev));
-            }
-
-            conn.execute(
-                "UPDATE core_organization SET write_fence_state = 'DRAINING_FREEZE' WHERE id = ?1",
-                rusqlite::params![&org],
-            )
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-            conn.execute(
-                "UPDATE sys_org_local_epoch SET write_fenced = 1, effect_admission_open = 0, fenced_reason = 'TARGET_IMPORT_PRE_CUTOVER', updated_at = ?2 WHERE org_id = ?1",
-                rusqlite::params![&org, now_ms],
-            )
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-            Ok(applied)
-        })();
-        match res {
-            Ok(applied) => {
-                conn.execute_batch("COMMIT;").map_err(|e| PgStoreError::Backend(e.to_string()))?;
-                Ok(applied)
-            }
-            Err(e) => {
-                let _ = conn.execute_batch("ROLLBACK;");
-                Err(e)
-            }
-        }
-    })
-    .await
-    .map_err(|e| PgStoreError::Backend(format!("sqlite apply join error: {e}")))?
 }
 
 pub(crate) async fn ack_cdc_sqlite(

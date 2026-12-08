@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use aifina_core::{ActorId, OrgId, TenantId};
 use aifina_store_pg::{
-    CAS_CHUNK_BYTES, DataPlanePoolFactory, OfflineOutboxPushItem, OfflineSyncOperation,
+    CAS_CHUNK_BYTES, DataPlanePoolFactory, DeltaPage, OfflineOutboxPushItem, OfflineSyncOperation,
     PlacementRouter, PoolFactoryConfig, PoolProfile, PullCursor, SyncChangelogDraft,
     TenantPrologueCtx, TenantTx, TenantTxPrologue, commit_tenant_tx_with_sync_seq,
     pull_tenant_deltas, push_outbox_t14_idempotent,
@@ -290,7 +290,7 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
         .map_err(|e| e.to_string())?,
     );
     let (addr, bearer, stop_tok, srv_h) =
-        start_live_http(router, ten, org, act, &tmp.path.join("cas_srv")).await?;
+        start_live_http(router, ten, org.clone(), act, &tmp.path.join("cas_srv")).await?;
 
     let mut blob = vec![0x5Au8; CAS_CHUNK_BYTES + 123];
     blob[CAS_CHUNK_BYTES + 10] = 0x7E;
@@ -421,56 +421,61 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
         "B10: non-BLAKE3 blob digest MUST be rejected with 400"
     );
 
-    // 6. M6 regression: normal HTTP CommandBus write (`POST /api/v1/ledger/manual-operations`)
+    // 6. M6 regression: normal HTTP CommandBus write (`POST /api/v1/org/switch`)
     // MUST automatically publish to `sys_tenant_sync_seq` & `sync_entity_changelog` visible via `GET /api/v1/sync/deltas`!
     let (st_d0, d0_body) = send_http_req(
         addr,
         Method::GET,
-        "/api/v1/sync/deltas?afterSeq=0&limit=500",
+        "/api/v1/sync/deltas?limit=500",
         &bearer,
         &[],
         Vec::new(),
     )
     .await?;
     assert_eq!(st_d0, StatusCode::OK);
-    let seq_before = d0_body
-        .get("nextCursor")
-        .and_then(|c| c.get("serverCommitSeq"))
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(0);
+    let before: DeltaPage = serde_json::from_value(d0_body).map_err(|e| e.to_string())?;
+    assert!(!before.has_more);
+    let cursor = before.next_cursor;
 
-    let (st_op, _) = send_http_req(
+    let (st_op, op_body) = send_http_req(
         addr,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/org/switch",
         &bearer,
         &[
             ("Content-Type", "application/json"),
             ("Idempotency-Key", "idem-m6-delta-pub"),
         ],
-        serde_json::to_vec(&json!({ "bookCode": "IFRS", "memo": "m6-check" })).unwrap_or_default(),
+        json!({ "orgId": org.as_str() }).to_string().into_bytes(),
     )
     .await?;
-    assert!(st_op.is_success(), "manual operation write must succeed");
+    assert_eq!(st_op, StatusCode::OK, "org switch failed: {op_body}");
+    let receipt_id = op_body["meta"]["cmdReceiptId"]
+        .as_str()
+        .ok_or("org switch returned no receipt")?;
 
     let (st_d1, d1_body) = send_http_req(
         addr,
         Method::GET,
-        &format!("/api/v1/sync/deltas?afterSeq={seq_before}&limit=50"),
+        &format!(
+            "/api/v1/sync/deltas?serverCommitSeq={}&lastEntityId={}&limit=50",
+            cursor.server_commit_seq, cursor.last_entity_id
+        ),
         &bearer,
         &[],
         Vec::new(),
     )
     .await?;
     assert_eq!(st_d1, StatusCode::OK);
-    let new_items = d1_body
-        .get("items")
-        .and_then(|v| v.as_array())
-        .map_or(0, Vec::len);
+    let after: DeltaPage = serde_json::from_value(d1_body).map_err(|e| e.to_string())?;
     assert!(
-        new_items >= 1,
-        "M6: ordinary CommandBus commit MUST publish delta entry visible in GET /api/v1/sync/deltas: {d1_body}"
+        after
+            .items
+            .iter()
+            .any(|item| item.entity_table == "cmd_receipt"
+                && item.id == receipt_id
+                && item.server_commit_seq > cursor.server_commit_seq),
+        "committed receipt {receipt_id} missing from delta page: {after:?}"
     );
 
     // 7. M7 regression: `POST /api/v1/sync/push` routes through `CommandBus` and MUST reject disallowed

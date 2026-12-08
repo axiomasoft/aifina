@@ -8,16 +8,15 @@ use std::sync::Arc;
 use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
 use aifina_core::{ActorId, ActorKind, OrgId, PrefixedUlid, SessionId, TenantId};
 use aifina_ports::{CommandBus, SemanticQuery};
-use aifina_schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
 use aifina_store_pg::{
     PerOrgTokenBucket, PgCommandBus, PgSemanticQuery, PlacementRouter,
     apply_control_plane_migrations,
 };
-use aifina_store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL;
 use aifina_store_sqlite::migration_cdc::seed_sqlite_org_authority_and_epoch;
 use aifina_store_sqlite::standalone_db_opener::{
     DeviceProfile, SyncProfile, open_hardened_connection,
 };
+use aifina_store_sqlite::{SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL, adapters};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
@@ -115,8 +114,8 @@ pub(crate) async fn seed_pg_10k_or_n_rows(
     doc_count: usize,
 ) -> Result<(), String> {
     let mut tx = su.begin().await.map_err(|e| e.to_string())?;
-    sqlx::query("SET LOCAL session_replication_role = replica")
-        .execute(&mut *tx)
+    sqlx::query("SELECT set_config('axioma.org_id',$1,true),set_config('axioma.placement_epoch',placement_epoch::text,true),set_config('axioma.actor_id',$2,true),set_config('app.read_sensitive','true',true) FROM core_organization WHERE id=$1")
+        .bind(org_id).bind(actor_id).execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
     let mut doc_ids = Vec::with_capacity(doc_count);
@@ -135,56 +134,52 @@ pub(crate) async fn seed_pg_10k_or_n_rows(
              FROM UNNEST($2::text[]) AS d ON CONFLICT DO NOTHING",
         ).bind(org_id).bind(chunk).execute(&mut *tx).await.map_err(|e| e.to_string())?;
     }
-    let jrn_id = PrefixedUlid::generate("jrn")
-        .map_err(|e| e.to_string())?
-        .to_string();
-    let l1 = PrefixedUlid::generate("jln")
-        .map_err(|e| e.to_string())?
-        .to_string();
-    let l2 = PrefixedUlid::generate("jln")
-        .map_err(|e| e.to_string())?
-        .to_string();
-    sqlx::query(
-        "INSERT INTO public.fin_account_version
-         (id, org_id, created_at, account_id, code, account_class, account_kind, is_postable, name_i18n, parent_path, valid_from, recorded_at)
-         VALUES
-         ('acv_01J00000000000000000000051', $1, 1000, 'acc_01J00000000000000000000051', '51', 'balance', 'active', TRUE, '{\"en\":\"Cash\"}', '/', '2026-01-01', 1000),
-         ('acv_01J00000000000000000000062', $1, 1000, 'acc_01J00000000000000000000062', '62', 'balance', 'active_passive', TRUE, '{\"en\":\"AR\"}', '/', '2026-01-01', 1000)
-         ON CONFLICT (org_id, id) DO NOTHING",
-    )
-    .bind(org_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.fin_journal_entry
-         (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency)
-         VALUES ($1, $2, 1000, $1, 'IFRS', '2026-06-01', '2026-06', 1000, 'Balanced Seed', 'regular', FALSE, $3, 'USD')",
-    ).bind(&jrn_id).bind(org_id).bind(actor_id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.fin_journal_line
-         (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, is_red_storno, is_sensitive_entry)
-         VALUES
-         ($1, $3, 1000, $4, 'IFRS', 1, 'debit',  'acv_01J00000000000000000000051', 50000, 'USD', 50000, 0, FALSE, FALSE),
-         ($2, $3, 1000, $4, 'IFRS', 2, 'credit', 'acv_01J00000000000000000000062', 50000, 'USD', 50000, 0, FALSE, FALSE)",
-    ).bind(&l1).bind(&l2).bind(org_id).bind(&jrn_id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    sqlx::query("INSERT INTO public.fin_entry_seal (org_id, entry_id, sealed_at, sealed_by) VALUES ($1, $2, 1000, $3)")
-        .bind(org_id).bind(&jrn_id).bind(actor_id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    use aifina_testkit::journal_fixture::{
+        CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
+    };
+    let entry = aifina_core::JournalEntryId::generate();
+    let mut fixture = JournalFixture::new(
+        org_id,
+        actor_id,
+        entry.as_str(),
+        "2026-06-01",
+        CASH_VERSION,
+        RECEIVABLE_VERSION,
+    );
+    fixture.amount = 50_000;
+    fixture.currency = "USD";
+    let statements =
+        cash_and_receivable_accounts(org_id, fixture.currency) + &fixture.sql()?.complete();
+    sqlx::raw_sql(AssertSqlSafe(statements))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("seed posted journal: {e}"))?;
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(())
 }
 
 pub(crate) fn init_sqlite_p23_conn(
-    conn: &rusqlite::Connection,
+    conn: &mut rusqlite::Connection,
     ten_id: &str,
     org_id: &str,
     epoch: i64,
     fence_state: &str,
     write_fenced: bool,
 ) -> Result<(), String> {
-    let base_sql =
-        compile_all_sqlite_migration(&baseline_table_specs()).map_err(|e| e.to_string())?;
-    conn.execute_batch(&base_sql).map_err(|e| e.to_string())?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    for migrate in [
+        adapters::metadata::apply_metadata_migration,
+        adapters::coa::apply_coa_dimensions_migration,
+        aifina_store_sqlite::apply_journal_migration,
+        aifina_store_sqlite::apply_settlement_migration,
+        aifina_store_sqlite::apply_month_close_migration,
+        adapters::tax::migrate,
+    ] {
+        migrate(&tx).map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
     conn.execute_batch(SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)
         .map_err(|e| e.to_string())?;
     conn.execute(
@@ -209,15 +204,10 @@ pub(crate) fn init_sqlite_p23_conn(
     )
     .map_err(|e| e.to_string())?;
     if !write_fenced {
-        conn.execute(
-            "INSERT OR IGNORE INTO fin_account_version
-             (id, org_id, created_at, account_id, code, account_class, account_kind, is_postable, name_i18n, parent_path, valid_from, recorded_at)
-             VALUES
-             ('acv_01J00000000000000000000051', ?1, 1000, 'acc_01J00000000000000000000051', '51', 'balance', 'active', 1, '{\"en\":\"Cash\"}', '/', '2026-01-01', 1000),
-             ('acv_01J00000000000000000000062', ?1, 1000, 'acc_01J00000000000000000000062', '62', 'balance', 'active_passive', 1, '{\"en\":\"AR\"}', '/', '2026-01-01', 1000)",
-            rusqlite::params![org_id],
+        conn.execute_batch(
+            &aifina_testkit::journal_fixture::cash_and_receivable_accounts(org_id, "USD"),
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("seed SQLite accounts: {e}"))?;
     }
     conn.execute(
         "UPDATE core_organization SET write_fence_state = ?2 WHERE id = ?1",
@@ -242,10 +232,10 @@ pub(crate) fn bootstrap_sqlite_p23(
     fence_state: &str,
     write_fenced: bool,
 ) -> Result<(), String> {
-    let conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
         .map_err(|e| e.to_string())?;
-    init_sqlite_p23_conn(&conn, ten_id, org_id, epoch, fence_state, write_fenced)
+    init_sqlite_p23_conn(&mut conn, ten_id, org_id, epoch, fence_state, write_fenced)
 }
 
 pub(crate) fn bootstrap_sqlite_p23_encrypted(
@@ -257,7 +247,7 @@ pub(crate) fn bootstrap_sqlite_p23_encrypted(
     fence_state: &str,
     write_fenced: bool,
 ) -> Result<(), String> {
-    let (conn, _guard) = open_hardened_connection(
+    let (mut conn, _guard) = open_hardened_connection(
         path,
         dek,
         false,
@@ -265,7 +255,7 @@ pub(crate) fn bootstrap_sqlite_p23_encrypted(
         DeviceProfile::Desktop,
     )
     .map_err(|e| format!("open encrypted bootstrap: {e}"))?;
-    init_sqlite_p23_conn(&conn, ten_id, org_id, epoch, fence_state, write_fenced)
+    init_sqlite_p23_conn(&mut conn, ten_id, org_id, epoch, fence_state, write_fenced)
 }
 
 #[allow(clippy::too_many_arguments)]
