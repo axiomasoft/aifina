@@ -221,7 +221,7 @@ pub fn quote_lines<I: Interrupt>(
         let mut matched = None;
         let aggregates = Arc::new(Aggregates::default());
         for (value, facts) in lines {
-            if p.evaluate(facts, aggregates.clone(), basis.exponent, &deadline())
+            if p.evaluate(facts, aggregates.clone(), basis.exponent, &deadline)
                 .map_err(super::cel::RuleError::problem)?
             {
                 matched = Some(
