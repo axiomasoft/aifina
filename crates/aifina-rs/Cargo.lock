@@ -799,10 +799,13 @@ dependencies = [
 name = "aifina-treasury"
 version = "0.1.0"
 dependencies = [
+ "aifina-authz",
  "aifina-core",
+ "aifina-ledger",
  "aifina-ports",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -844,6 +847,7 @@ dependencies = [
  "cc",
  "encoding_rs",
  "hex",
+ "jiff 0.2.46",
  "libc",
  "quick-xml 0.41.0",
  "rust_decimal",

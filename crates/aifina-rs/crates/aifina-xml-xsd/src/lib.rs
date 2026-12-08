@@ -7,6 +7,7 @@
 
 pub mod afmig_unpacker;
 pub mod encoding_1c;
+pub mod iso20022_camt_pain;
 pub mod libxml2_ffi;
 pub mod spreadsheet_calamine;
 pub mod transcode;

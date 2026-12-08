@@ -6,7 +6,8 @@ pub fn parse_client_bank_1c(raw: &[u8]) -> Result<ClientBankExchangeDoc, XmlXsdE
     let mut header_fields = BTreeMap::new();
     let mut documents = Vec::new();
     let mut current_doc: Option<ClientBankDocument> = None;
-    let mut in_account_section = false;
+    let mut accounts = Vec::new();
+    let mut account = None;
     let mut saw_magic = false;
 
     for raw_line in decoded.decoded_utf8.lines() {
@@ -22,11 +23,18 @@ pub fn parse_client_bank_1c(raw: &[u8]) -> Result<ClientBankExchangeDoc, XmlXsdE
             break;
         }
         if line == "СекцияРасчСчет" {
-            in_account_section = true;
+            if account.is_some() || current_doc.is_some() {
+                return Err(invalid("nested account section"));
+            }
+            account = Some(BTreeMap::new());
             continue;
         }
         if line == "КонецРасчСчет" {
-            in_account_section = false;
+            accounts.push(
+                account
+                    .take()
+                    .ok_or_else(|| invalid("unmatched account section"))?,
+            );
             continue;
         }
         if line == "КонецДокумента" {
@@ -40,6 +48,9 @@ pub fn parse_client_bank_1c(raw: &[u8]) -> Result<ClientBankExchangeDoc, XmlXsdE
             let k = key.trim();
             let v = value.trim();
             if k == "СекцияДокумент" {
+                if account.is_some() {
+                    return Err(invalid("unterminated account section"));
+                }
                 if let Some(prev) = current_doc.take() {
                     documents.push(prev);
                 }
@@ -63,12 +74,17 @@ pub fn parse_client_bank_1c(raw: &[u8]) -> Result<ClientBankExchangeDoc, XmlXsdE
                     _ => {}
                 }
                 doc.fields.insert(k.to_owned(), v.to_owned());
-            } else if !in_account_section {
+            } else if let Some(fields) = &mut account {
+                fields.insert(k.to_owned(), v.to_owned());
+            } else {
                 header_fields.insert(k.to_owned(), v.to_owned());
             }
         }
     }
 
+    if account.is_some() {
+        return Err(invalid("unterminated account section"));
+    }
     if !saw_magic {
         return Err(XmlXsdError::XmlMalformedOrEncoding(
             "missing '1CClientBankExchange' header line".to_owned(),
@@ -86,6 +102,7 @@ pub fn parse_client_bank_1c(raw: &[u8]) -> Result<ClientBankExchangeDoc, XmlXsdE
         sender: header_fields.get("Отправитель").cloned(),
         receiver: header_fields.get("Получатель").cloned(),
         header_fields,
+        accounts,
         documents,
     })
 }
@@ -94,7 +111,7 @@ pub fn parse_client_bank_1c(raw: &[u8]) -> Result<ClientBankExchangeDoc, XmlXsdE
 /// using `rust_decimal` (zero floating-point arithmetic).
 pub fn parse_decimal_to_minor_i64(raw: &str) -> Result<i64, XmlXsdError> {
     let normalized = raw.trim().replace(',', ".");
-    let dec = Decimal::from_str(&normalized).map_err(|err| {
+    let dec = Decimal::from_str_exact(&normalized).map_err(|err| {
         XmlXsdError::XmlMalformedOrEncoding(format!("invalid decimal amount '{raw}': {err}"))
     })?;
     let scaled = dec
@@ -108,4 +125,118 @@ pub fn parse_decimal_to_minor_i64(raw: &str) -> Result<i64, XmlXsdError> {
     i64::try_from(scaled).map_err(|err| {
         XmlXsdError::XmlMalformedOrEncoding(format!("amount '{raw}' out of i64 range: {err}"))
     })
+}
+
+use aifina_core::{BusinessDate, CurrencyCode, DateRange, Money};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
+
+/// Outcome for one account section. Unknown accounts require explicit onboarding.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AccountImport {
+    /// Normalized entries for a recognized account.
+    Known(RawBankStatementBatch),
+    /// Bank-supplied account number proposed for review.
+    UnknownAccountProposal(String),
+}
+
+fn invalid(reason: impl ToString) -> XmlXsdError {
+    XmlXsdError::XmlMalformedOrEncoding(reason.to_string())
+}
+
+fn date(raw: &str) -> Result<BusinessDate, XmlXsdError> {
+    let mut parts = raw.split('.');
+    let (Some(d), Some(m), Some(y), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(invalid("invalid statement date"));
+    };
+    BusinessDate::parse(&format!("{y}-{m}-{d}")).map_err(invalid)
+}
+
+/// Resolves known two-decimal accounts without creating accounts or booking entries.
+/// The original document fields retain all budget details for pack-specific rules.
+pub fn import_client_bank_accounts(
+    doc: &ClientBankExchangeDoc,
+    known: &BTreeMap<String, CurrencyCode>,
+) -> Result<Vec<AccountImport>, XmlXsdError> {
+    doc.accounts
+        .iter()
+        .map(|section| {
+            let field = |key| {
+                section
+                    .get(key)
+                    .ok_or_else(|| invalid(format!("missing {key}")))
+            };
+            let number = field("РасчСчет")?;
+            let Some(&currency) = known.get(number) else {
+                return Ok(AccountImport::UnknownAccountProposal(number.clone()));
+            };
+            let period = DateRange::new(date(field("ДатаНачала")?)?, date(field("ДатаКонца")?)?)
+                .map_err(invalid)?;
+            let mut entries = Vec::new();
+            for row in &doc.documents {
+                let value = |key| row.fields.get(key).map_or("", String::as_str);
+                let credit = value("ПолучательСчет") == number;
+                let debit = value("ПлательщикСчет") == number;
+                if !credit && !debit {
+                    continue;
+                }
+                if credit && debit {
+                    return Err(invalid("ambiguous same-account transfer"));
+                }
+                let booked = value(if credit {
+                    "ДатаПоступило"
+                } else {
+                    "ДатаСписано"
+                });
+                let minor = row
+                    .amount_minor
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| invalid("missing or negative amount"))?;
+                entries.push(RawBankStatementEntry {
+                    external_entry_id: row.number.clone().unwrap_or_default(),
+                    provider_tx_id_mutable: true,
+                    rrn: None,
+                    sbp_trx_id: None,
+                    settled_rail: None,
+                    status: if booked.is_empty() {
+                        BankStatementEntryStatus::PendingHold
+                    } else {
+                        BankStatementEntryStatus::PostedSettled
+                    },
+                    booking_date: if booked.is_empty() {
+                        row.date
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .map(date)
+                            .transpose()?
+                            .unwrap_or(period.end)
+                    } else {
+                        date(booked)?
+                    },
+                    amount: Money::new(minor, currency).map_err(invalid)?,
+                    is_credit: credit,
+                    counterparty_name: value(if credit {
+                        "Плательщик"
+                    } else {
+                        "Получатель"
+                    })
+                    .to_owned(),
+                    counterparty_inn: value(if credit {
+                        "ПлательщикИНН"
+                    } else {
+                        "ПолучательИНН"
+                    })
+                    .to_owned(),
+                    purpose: value("НазначениеПлатежа").to_owned(),
+                    occurrence_seq: 0,
+                });
+            }
+            Ok(AccountImport::Known(RawBankStatementBatch {
+                account20: number.clone(),
+                period,
+                entries,
+            }))
+        })
+        .collect()
 }

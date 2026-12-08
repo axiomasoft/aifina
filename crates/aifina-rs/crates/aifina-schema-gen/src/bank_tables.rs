@@ -17,7 +17,7 @@ pub fn tables() -> Vec<TableSpec> {
     };
     let currency = req("currency_code", Text)
         .with_check("length(currency_code) = 3 AND upper(currency_code) = currency_code");
-    vec![
+    let mut tables = vec![
         tbl(
             CONNECTION,
             vec![
@@ -83,7 +83,9 @@ pub fn tables() -> Vec<TableSpec> {
             policy,
             vec![uq("bnk_provider_quota_uq", vec!["org_id", "provider_code"])],
         ),
-    ]
+    ];
+    tables.extend(crate::bank_statement_tables::tables());
+    tables
 }
 
 pub(crate) fn append_constraints(name: &str, ddl: &mut String, postgres: bool) {
@@ -99,6 +101,7 @@ pub(crate) fn append_constraints(name: &str, ddl: &mut String, postgres: bool) {
             });
         }
         QR => ddl.push_str(",\n    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT"),
+        _ if crate::bank_statement_tables::append_constraints(name, ddl) => (),
         _ => return,
     }
     ddl.push_str(
@@ -118,7 +121,7 @@ mod tests {
             assert!(baseline.contains(&table));
             let pg = DualDbDdlCompiler::compile_pg19(&table)?;
             let sqlite = DualDbDdlCompiler::compile_sqlite_strict(&table)?;
-            assert!(pg.contains(&format!("CALL axioma.install_paired_force_rls('public', '{}', 'org_id', NULL, NULL, false, false, false)", table.name)));
+            assert!(pg.contains(&format!("CALL axioma.install_paired_force_rls('public', '{}', 'org_id', NULL, NULL, {}, false, false)", table.name, matches!(table.mutability, MutabilityPolicy::AppendOnlyWorm))));
             assert!(sqlite.contains(") STRICT;"));
             for ddl in [pg, sqlite] {
                 assert!(ddl.contains("FOREIGN KEY (org_id) REFERENCES core_organization (id)"));

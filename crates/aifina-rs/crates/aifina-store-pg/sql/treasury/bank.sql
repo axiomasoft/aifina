@@ -74,3 +74,96 @@ CREATE UNIQUE INDEX IF NOT EXISTS bnk_provider_quota_uq ON public.bnk_provider_q
 CALL axioma.install_paired_force_rls('public', 'bnk_provider_quota', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_bnk_provider_quota_trunc ON public.bnk_provider_quota;
 CREATE TRIGGER trg_worm_bnk_provider_quota_trunc BEFORE TRUNCATE ON public.bnk_provider_quota FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE TABLE IF NOT EXISTS public.bnk_statement_import (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    account_id TEXT COLLATE "C" NOT NULL CHECK (account_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(source_sha256) = 64),
+    period_start TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(period_start)),
+    period_end TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(period_end) AND period_end >= period_start),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_import_source_uq ON public.bnk_statement_import (org_id, account_id, source_sha256);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_import_account_id_uq ON public.bnk_statement_import (org_id, account_id, id);
+CALL axioma.install_paired_force_rls('public', 'bnk_statement_import', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_bnk_statement_import ON public.bnk_statement_import;
+CREATE TRIGGER trg_worm_bnk_statement_import BEFORE UPDATE OR DELETE ON public.bnk_statement_import FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_bnk_statement_import_stmt ON public.bnk_statement_import;
+CREATE TRIGGER trg_worm_bnk_statement_import_stmt BEFORE UPDATE OR DELETE ON public.bnk_statement_import FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_bnk_statement_import_trunc ON public.bnk_statement_import;
+CREATE TRIGGER trg_worm_bnk_statement_import_trunc BEFORE TRUNCATE ON public.bnk_statement_import FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE TABLE IF NOT EXISTS public.bnk_statement_tx (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    account_id TEXT COLLATE "C" NOT NULL CHECK (account_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    import_id TEXT COLLATE "C" NOT NULL CHECK (import_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    booking_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(booking_date)),
+    amount_minor BIGINT NOT NULL CHECK (amount_minor BETWEEN 0 AND 999999999999999),
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    is_credit BOOLEAN NOT NULL,
+    provider_tx_id TEXT COLLATE "C",
+    provider_tx_id_mutable BOOLEAN NOT NULL,
+    rrn TEXT COLLATE "C",
+    sbp_trx_id TEXT COLLATE "C",
+    settled_rail TEXT COLLATE "C",
+    econ_fp_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(econ_fp_sha256) = 64),
+    occurrence_seq BIGINT NOT NULL CHECK (occurrence_seq >= 0),
+    dedup_slot_key TEXT COLLATE "C" NOT NULL,
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('PENDING_HOLD','POSTED_SETTLED','EXPIRED_HOLD')),
+    journal_entry_id TEXT COLLATE "C" CHECK ((journal_entry_id IS NULL OR (journal_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    counterparty_name TEXT COLLATE "C" NOT NULL,
+    counterparty_inn TEXT COLLATE "C" NOT NULL,
+    purpose TEXT COLLATE "C" NOT NULL,
+    purpose_taint_source TEXT COLLATE "C" NOT NULL DEFAULT 'BANK_MEMO' CHECK (purpose_taint_source = 'BANK_MEMO'),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, account_id, import_id) REFERENCES bnk_statement_import (org_id, account_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    CONSTRAINT "INV-BNK-02" CHECK (status = 'POSTED_SETTLED' OR journal_entry_id IS NULL),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_tx_provider_uq ON public.bnk_statement_tx (org_id, account_id, provider_tx_id) WHERE (provider_tx_id IS NOT NULL AND NOT provider_tx_id_mutable);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_tx_rail_uq ON public.bnk_statement_tx (org_id, account_id, sbp_trx_id) WHERE (sbp_trx_id IS NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_tx_slot_uq ON public.bnk_statement_tx (org_id, account_id, dedup_slot_key);
+CALL axioma.install_paired_force_rls('public', 'bnk_statement_tx', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_bnk_statement_tx_trunc ON public.bnk_statement_tx;
+CREATE TRIGGER trg_worm_bnk_statement_tx_trunc BEFORE TRUNCATE ON public.bnk_statement_tx FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE TABLE IF NOT EXISTS public.bnk_daily_balance (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    account_id TEXT COLLATE "C" NOT NULL CHECK (account_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    balance_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(balance_date)),
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    opening_minor BIGINT NOT NULL,
+    inflow_minor BIGINT NOT NULL CHECK (inflow_minor >= 0),
+    outflow_minor BIGINT NOT NULL CHECK (outflow_minor >= 0),
+    closing_minor BIGINT NOT NULL,
+    gl_closing_minor BIGINT NOT NULL,
+    movement_variance_minor BIGINT NOT NULL,
+    variance_minor BIGINT NOT NULL,
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('RECONCILED','GAP_DETECTED')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
+    CHECK ((status = 'RECONCILED') = (variance_minor = 0 AND movement_variance_minor = 0)),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_daily_date_uq ON public.bnk_daily_balance (org_id, account_id, balance_date, currency_code);
+CALL axioma.install_paired_force_rls('public', 'bnk_daily_balance', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_bnk_daily_balance_trunc ON public.bnk_daily_balance;
+CREATE TRIGGER trg_worm_bnk_daily_balance_trunc BEFORE TRUNCATE ON public.bnk_daily_balance FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE TABLE IF NOT EXISTS public.bnk_cat_rule (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    rule_code TEXT COLLATE "C" NOT NULL,
+    priority BIGINT NOT NULL CHECK (priority IN (10,20,30,40,50,60)),
+    predicate_jcs TEXT COLLATE "C" NOT NULL CHECK ((predicate_jcs::jsonb IS NOT NULL)),
+    account_code TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_cat_rule_code_uq ON public.bnk_cat_rule (org_id, rule_code);
+CALL axioma.install_paired_force_rls('public', 'bnk_cat_rule', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_bnk_cat_rule_trunc ON public.bnk_cat_rule;
+CREATE TRIGGER trg_worm_bnk_cat_rule_trunc BEFORE TRUNCATE ON public.bnk_cat_rule FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();

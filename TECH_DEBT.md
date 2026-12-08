@@ -125,3 +125,5 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 - `[PASS-2]` `packs/ru/connector/bank/src/{webhook_verifier.rs,storage.rs}`: add provider-native webhook verifiers (RS256/CIDR/SHA1/GOST JWS), restart sweeper for stuck `refresh_pending`/`DISPATCHING` jobs, and positive draft E2E.
 - `[PASS-2]` `packs/ru/connector/bank/src/storage.rs`: run 16-task × 1,000 proptest OAuth refresh-fencing race, lease TTL expiry, writer-handover/PITR lost-ACK, and full 6-bank + CBR FAPI wire/429 matrices.
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-store-pg/src/treasury/mod.rs`: run live TestPg19 `axioma_app` Paired FORCE RLS cross-org isolation, populated upgrade/restart/FK E2E.
+
+- [PASS-2] P5.2a — `aifina-xml-xsd/src/iso20022_camt_pain.rs:1`, `aifina-treasury/src/dedup.rs:1`, `aifina-schema-gen/src/bank_statement_tables.rs:1`. Extend bank/vendor format, identity-conflict, closed-day and restriction boundary matrices. Verify generated DDL through upgrade/restart, tenant isolation and concurrent replay in the adapter slice.

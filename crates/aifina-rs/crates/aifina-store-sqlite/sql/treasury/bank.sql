@@ -59,3 +59,82 @@ CREATE TABLE IF NOT EXISTS bnk_provider_quota (
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS bnk_provider_quota_uq ON bnk_provider_quota (org_id, provider_code);
+CREATE TABLE IF NOT EXISTS bnk_statement_import (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
+    source_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(source_sha256) = 64),
+    period_start TEXT NOT NULL COLLATE BINARY CHECK (length(period_start) = 10 AND date(period_start, '+0 days') IS period_start),
+    period_end TEXT NOT NULL COLLATE BINARY CHECK (length(period_end) = 10 AND date(period_end, '+0 days') IS period_end AND period_end >= period_start),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_import_source_uq ON bnk_statement_import (org_id, account_id, source_sha256);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_import_account_id_uq ON bnk_statement_import (org_id, account_id, id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_bnk_statement_import_upd BEFORE UPDATE ON bnk_statement_import BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_bnk_statement_import_del BEFORE DELETE ON bnk_statement_import BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TABLE IF NOT EXISTS bnk_statement_tx (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
+    import_id TEXT NOT NULL COLLATE BINARY CHECK (length(import_id) BETWEEN 30 AND 31),
+    booking_date TEXT NOT NULL COLLATE BINARY CHECK (length(booking_date) = 10 AND date(booking_date, '+0 days') IS booking_date),
+    amount_minor INTEGER NOT NULL CHECK (amount_minor BETWEEN 0 AND 999999999999999),
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    is_credit INTEGER NOT NULL CHECK (is_credit IN (0, 1)),
+    provider_tx_id TEXT COLLATE BINARY,
+    provider_tx_id_mutable INTEGER NOT NULL CHECK (provider_tx_id_mutable IN (0, 1)),
+    rrn TEXT COLLATE BINARY,
+    sbp_trx_id TEXT COLLATE BINARY,
+    settled_rail TEXT COLLATE BINARY,
+    econ_fp_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(econ_fp_sha256) = 64),
+    occurrence_seq INTEGER NOT NULL CHECK (occurrence_seq >= 0),
+    dedup_slot_key TEXT NOT NULL COLLATE BINARY,
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('PENDING_HOLD','POSTED_SETTLED','EXPIRED_HOLD')),
+    journal_entry_id TEXT COLLATE BINARY CHECK ((journal_entry_id IS NULL OR (length(journal_entry_id) BETWEEN 30 AND 31))),
+    counterparty_name TEXT NOT NULL COLLATE BINARY,
+    counterparty_inn TEXT NOT NULL COLLATE BINARY,
+    purpose TEXT NOT NULL COLLATE BINARY,
+    purpose_taint_source TEXT NOT NULL COLLATE BINARY DEFAULT 'BANK_MEMO' CHECK (purpose_taint_source = 'BANK_MEMO'),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, account_id, import_id) REFERENCES bnk_statement_import (org_id, account_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    CONSTRAINT "INV-BNK-02" CHECK (status = 'POSTED_SETTLED' OR journal_entry_id IS NULL),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_tx_provider_uq ON bnk_statement_tx (org_id, account_id, provider_tx_id) WHERE (provider_tx_id IS NOT NULL AND NOT provider_tx_id_mutable);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_tx_rail_uq ON bnk_statement_tx (org_id, account_id, sbp_trx_id) WHERE (sbp_trx_id IS NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_tx_slot_uq ON bnk_statement_tx (org_id, account_id, dedup_slot_key);
+CREATE TABLE IF NOT EXISTS bnk_daily_balance (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
+    balance_date TEXT NOT NULL COLLATE BINARY CHECK (length(balance_date) = 10 AND date(balance_date, '+0 days') IS balance_date),
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    opening_minor INTEGER NOT NULL,
+    inflow_minor INTEGER NOT NULL CHECK (inflow_minor >= 0),
+    outflow_minor INTEGER NOT NULL CHECK (outflow_minor >= 0),
+    closing_minor INTEGER NOT NULL,
+    gl_closing_minor INTEGER NOT NULL,
+    movement_variance_minor INTEGER NOT NULL,
+    variance_minor INTEGER NOT NULL,
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('RECONCILED','GAP_DETECTED')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
+    CHECK ((status = 'RECONCILED') = (variance_minor = 0 AND movement_variance_minor = 0)),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_daily_date_uq ON bnk_daily_balance (org_id, account_id, balance_date, currency_code);
+CREATE TABLE IF NOT EXISTS bnk_cat_rule (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    rule_code TEXT NOT NULL COLLATE BINARY,
+    priority INTEGER NOT NULL CHECK (priority IN (10,20,30,40,50,60)),
+    predicate_jcs TEXT NOT NULL CHECK (json_valid(predicate_jcs) = 1),
+    account_code TEXT NOT NULL COLLATE BINARY,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_cat_rule_code_uq ON bnk_cat_rule (org_id, rule_code);

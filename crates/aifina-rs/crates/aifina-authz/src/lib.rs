@@ -16,6 +16,7 @@ pub mod ability_catalog;
 mod ability_catalog_part_a;
 mod ability_catalog_part_b;
 pub mod adaptive_sod;
+pub mod bank_memo;
 mod boundary_abac;
 pub mod human_actor_proof;
 mod payroll_aggregation;

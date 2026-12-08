@@ -4,6 +4,7 @@
 pub mod alfa;
 pub mod modulbank;
 pub mod proxyma;
+pub mod ru_categorizer_rules;
 pub mod sber_gost;
 pub mod storage;
 pub mod tbank;
@@ -216,6 +217,41 @@ mod tests {
             purpose: "Invoice 42".into(),
             rrn: Some("000000000081".into()),
         }
+    }
+
+    #[test]
+    fn statement_smoke_categorizer_taint_and_schema() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ru_categorizer_rules::{PayrollBudgetCodes, statement_rules};
+        use aifina_tax::domain::pack::PackData;
+        use aifina_treasury::categorizer::rule_engine::{Category, L2RuleEngine};
+        let payroll: PayrollBudgetCodes = serde_json::from_slice(include_bytes!(
+            "../../../atcp/baseline/payroll_catalog.json"
+        ))?;
+        let pack = PackData {
+            accounts: serde_json::from_slice(include_bytes!("../../../atcp/coa_profile.json"))?,
+            rules: serde_json::from_slice(include_bytes!("../../../atcp/rules/rules.json"))?,
+            parent: None,
+            catalog_attrs: Default::default(),
+            presets: Vec::new(),
+            forms: Default::default(),
+            schemas: Default::default(),
+            coverage: Default::default(),
+        };
+        let day = BusinessDate::parse("2026-12-08")?;
+        let amount = Money::new(10000, CurrencyCode::RUB)?;
+        let entry = line(day, amount).normalize(BankStatementEntryStatus::PostedSettled, 0)?;
+        let mut facts = statement_rules(&pack, &payroll, day, Some("18210102010011000110"), "51");
+        facts.has_contract = true;
+        assert_eq!(
+            L2RuleEngine::categorize(&entry, &facts),
+            Category::Account(20, "68.01")
+        );
+        let fx = statement_rules(&pack, &payroll, day, None, "52.тр");
+        assert_eq!(
+            L2RuleEngine::categorize(&entry, &fx),
+            Category::FxRevaluation("52.тр")
+        );
+        Ok(())
     }
 
     #[test]

@@ -9,6 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aifina-authz.workspace = true
+aifina-ledger.workspace = true
+thiserror.workspace = true
 aifina-core.workspace = true
 aifina-ports.workspace = true
 serde.workspace = true

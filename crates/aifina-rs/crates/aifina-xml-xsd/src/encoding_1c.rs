@@ -5,11 +5,10 @@
 //! be verified over the exact original `windows-1251` bytes without re-encoding drift.
 
 mod client_bank;
-pub use client_bank::parse_client_bank_1c;
 pub use client_bank::parse_decimal_to_minor_i64;
+pub use client_bank::{AccountImport, import_client_bank_accounts, parse_client_bank_1c};
 
 use std::collections::BTreeMap;
-use std::str::FromStr;
 
 use encoding_rs::{IBM866, UTF_8, WINDOWS_1251};
 use rust_decimal::Decimal;
@@ -90,6 +89,9 @@ pub struct ClientBankExchangeDoc {
     pub receiver: Option<String>,
     /// Header key-value map prior to sections.
     pub header_fields: BTreeMap<String, String>,
+    /// Ordered account balance sections, including opening and closing totals.
+    #[serde(default)]
+    pub accounts: Vec<BTreeMap<String, String>>,
     /// Parsed payment documents.
     pub documents: Vec<ClientBankDocument>,
 }
@@ -110,35 +112,9 @@ fn detect_client_bank_directive(raw: &[u8]) -> Option<DetectedEncoding> {
         (KEY_CP866, DetectedEncoding::Ibm866),
     ];
 
-    for (key_bytes, key_enc) in patterns {
-        if let Some(pos) = find_subslice(head, key_bytes) {
-            let val_start = pos + key_bytes.len();
-            let val_end = head[val_start..]
-                .iter()
-                .position(|&b| b == b'\r' || b == b'\n')
-                .map_or(head.len(), |off| val_start + off);
-            let val_slice = &head[val_start..val_end];
-            let val_ascii = String::from_utf8_lossy(val_slice)
-                .trim()
-                .to_ascii_lowercase();
-            if val_ascii.contains("windows") || val_ascii.contains("1251") {
-                return Some(DetectedEncoding::Windows1251);
-            }
-            if val_ascii.contains("dos") || val_ascii.contains("866") {
-                return Some(DetectedEncoding::Ibm866);
-            }
-            if val_ascii.contains("utf-8") || val_ascii.contains("utf8") {
-                return Some(if raw.starts_with(UTF8_BOM) {
-                    DetectedEncoding::Utf8Bom
-                } else {
-                    DetectedEncoding::Utf8
-                });
-            }
-            // Value not recognized, fall back to the encoding that matched the key itself.
-            return Some(key_enc);
-        }
-    }
-    None
+    patterns
+        .into_iter()
+        .find_map(|(key, encoding)| find_subslice(head, key).map(|_| encoding))
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -207,6 +183,17 @@ fn score_cyrillic_single_byte(raw: &[u8]) -> DetectedEncoding {
     }
 }
 
+/// Detects the encoding from the bytes, even when the declared encoding is stale.
+pub fn detect_1c_encoding(raw: &[u8]) -> DetectedEncoding {
+    if raw.starts_with(UTF8_BOM) {
+        DetectedEncoding::Utf8Bom
+    } else if std::str::from_utf8(raw).is_ok() {
+        DetectedEncoding::Utf8
+    } else {
+        detect_client_bank_directive(raw).unwrap_or_else(|| score_cyrillic_single_byte(raw))
+    }
+}
+
 /// Decodes a `1CClientBankExchange 1.03` payload using BOM, `Кодировка=` directive, and
 /// deterministic Cyrillic byte heuristics, preserving `raw` verbatim.
 pub fn decode_client_bank_1c(raw: &[u8]) -> Result<DecodedText<'_>, XmlXsdError> {
@@ -216,16 +203,7 @@ pub fn decode_client_bank_1c(raw: &[u8]) -> Result<DecodedText<'_>, XmlXsdError>
         ));
     }
 
-    let encoding = if raw.starts_with(UTF8_BOM) {
-        DetectedEncoding::Utf8Bom
-    } else if let Some(dir_enc) = detect_client_bank_directive(raw) {
-        dir_enc
-    } else if std::str::from_utf8(raw).is_ok() {
-        DetectedEncoding::Utf8
-    } else {
-        score_cyrillic_single_byte(raw)
-    };
-
+    let encoding = detect_1c_encoding(raw);
     let decoded_utf8 = decode_with_encoding(raw, encoding)?;
     Ok(DecodedText {
         raw_bytes: raw,
