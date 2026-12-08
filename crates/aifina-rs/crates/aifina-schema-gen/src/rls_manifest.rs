@@ -25,6 +25,14 @@ pub enum RlsTableCategory {
 /// before `fin_journal_entry`).
 #[must_use]
 pub fn baseline_table_specs() -> Vec<TableSpec> {
+    let mut specs = pre_ru_vat_table_specs();
+    crate::ru_vat_tables::extend(&mut specs);
+    specs
+}
+
+/// Catalog immediately preceding the RU VAT 2026 operational tables (exact P4.1 baseline for upgrades).
+#[must_use]
+pub fn pre_ru_vat_table_specs() -> Vec<TableSpec> {
     let mut specs = pre_tax_table_specs();
     crate::tax_tables::extend(&mut specs);
     specs

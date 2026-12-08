@@ -3703,6 +3703,237 @@ CREATE TRIGGER trg_worm_tax_amendment_proposal_stmt BEFORE UPDATE OR DELETE ON p
 DROP TRIGGER IF EXISTS trg_worm_tax_amendment_proposal_trunc ON public.tax_amendment_proposal;
 CREATE TRIGGER trg_worm_tax_amendment_proposal_trunc BEFORE TRUNCATE ON public.tax_amendment_proposal FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.ru_vat_invoice
+CREATE TABLE IF NOT EXISTS public.ru_vat_invoice (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tax_event_id TEXT COLLATE "C" NOT NULL CHECK (tax_event_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction TEXT COLLATE "C" NOT NULL CHECK (direction IN ('ISSUED', 'RECEIVED')),
+    invoice_kind TEXT COLLATE "C" NOT NULL CHECK (invoice_kind IN ('SHIPMENT_UPD1', 'ADVANCE_ASCHF', 'RATE_TOPUP_KSF', 'UKD_502', 'KSF', 'ISF', 'TAX_AGENT_161')),
+    number TEXT COLLATE "C" NOT NULL,
+    invoice_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(invoice_date)),
+    correction_no BIGINT NOT NULL DEFAULT 0 CHECK (correction_no >= 0),
+    correction_date TEXT COLLATE "C" CHECK ((correction_date IS NULL OR (axioma.is_valid_iso_date(correction_date)))),
+    orig_vat_invoice_id TEXT COLLATE "C" CHECK ((orig_vat_invoice_id IS NULL OR (orig_vat_invoice_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    tax_point_date_override TEXT COLLATE "C" CHECK ((tax_point_date_override IS NULL OR (axioma.is_valid_iso_date(tax_point_date_override)))),
+    counterparty_id TEXT COLLATE "C" NOT NULL CHECK (counterparty_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    ip_ogrnip TEXT COLLATE "C",
+    ip_ogrnip_date TEXT COLLATE "C" CHECK ((ip_ogrnip_date IS NULL OR (axioma.is_valid_iso_date(ip_ogrnip_date)))),
+    line_5_payment_docs_jcs TEXT COLLATE "C" NOT NULL DEFAULT '[]' CHECK ((line_5_payment_docs_jcs::jsonb IS NOT NULL)),
+    line_5a_shipping_docs_jcs TEXT COLLATE "C" NOT NULL DEFAULT '[]' CHECK ((line_5a_shipping_docs_jcs::jsonb IS NOT NULL)),
+    line_5b_advance_sf_jcs TEXT COLLATE "C" NOT NULL DEFAULT '[]' CHECK ((line_5b_advance_sf_jcs::jsonb IS NOT NULL)),
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    net_minor BIGINT NOT NULL,
+    vat_minor BIGINT NOT NULL,
+    gross_minor BIGINT NOT NULL,
+    no_partial_split BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, tax_event_id) REFERENCES tax_event (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, counterparty_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, orig_vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
+    CHECK (net_minor + vat_minor = gross_minor)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_invoice_org_doc_uq ON public.ru_vat_invoice (org_id, direction, counterparty_id, number, invoice_date, correction_no);
+CREATE INDEX IF NOT EXISTS ru_vat_invoice_org_date_idx ON public.ru_vat_invoice (org_id, direction, invoice_date, id);
+CALL axioma.install_paired_force_rls('public', 'ru_vat_invoice', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_invoice ON public.ru_vat_invoice;
+CREATE TRIGGER trg_worm_ru_vat_invoice BEFORE UPDATE OR DELETE ON public.ru_vat_invoice FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_invoice_stmt ON public.ru_vat_invoice;
+CREATE TRIGGER trg_worm_ru_vat_invoice_stmt BEFORE UPDATE OR DELETE ON public.ru_vat_invoice FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_invoice_trunc ON public.ru_vat_invoice;
+CREATE TRIGGER trg_worm_ru_vat_invoice_trunc BEFORE TRUNCATE ON public.ru_vat_invoice FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.ru_vat_purchase_book
+CREATE TABLE IF NOT EXISTS public.ru_vat_purchase_book (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    filing_unit_id TEXT COLLATE "C" NOT NULL CHECK (filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    vat_period TEXT COLLATE "C" NOT NULL CHECK (length(vat_period) = 7),
+    sheet_kind TEXT COLLATE "C" NOT NULL DEFAULT 'main' CHECK (sheet_kind IN ('main', 'additional_sheet')),
+    supplement_no BIGINT NOT NULL DEFAULT 0 CHECK (supplement_no >= 0),
+    kvo_code TEXT COLLATE "C" NOT NULL,
+    vat_invoice_id TEXT COLLATE "C" NOT NULL CHECK (vat_invoice_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    col_7a_shipment_sf_ref TEXT COLLATE "C",
+    seller_party_id TEXT COLLATE "C" NOT NULL CHECK (seller_party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    accepted_on_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(accepted_on_date)),
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    purchase_gross_minor BIGINT NOT NULL,
+    deductible_vat_minor BIGINT NOT NULL,
+    rnpt_trace_jcs TEXT COLLATE "C" NOT NULL DEFAULT '[]' CHECK ((rnpt_trace_jcs::jsonb IS NOT NULL)),
+    source_entry_id TEXT COLLATE "C" NOT NULL CHECK (source_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    allocation_key TEXT COLLATE "C" NOT NULL DEFAULT '__DIRECT__',
+    corrects_row_id TEXT COLLATE "C" CHECK ((corrects_row_id IS NULL OR (corrects_row_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, seller_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, source_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, corrects_row_id) REFERENCES ru_vat_purchase_book (org_id, id) ON DELETE RESTRICT,
+    CHECK ((sheet_kind = 'main' AND supplement_no = 0) OR (sheet_kind = 'additional_sheet' AND supplement_no >= 1))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_purchase_book_idem_uq ON public.ru_vat_purchase_book (org_id, filing_unit_id, vat_period, sheet_kind, supplement_no, source_entry_id, allocation_key, kvo_code);
+CREATE INDEX IF NOT EXISTS ru_vat_purchase_book_period_idx ON public.ru_vat_purchase_book (org_id, filing_unit_id, vat_period, sheet_kind, id);
+CALL axioma.install_paired_force_rls('public', 'ru_vat_purchase_book', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_purchase_book ON public.ru_vat_purchase_book;
+CREATE TRIGGER trg_worm_ru_vat_purchase_book BEFORE UPDATE OR DELETE ON public.ru_vat_purchase_book FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_purchase_book_stmt ON public.ru_vat_purchase_book;
+CREATE TRIGGER trg_worm_ru_vat_purchase_book_stmt BEFORE UPDATE OR DELETE ON public.ru_vat_purchase_book FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_purchase_book_trunc ON public.ru_vat_purchase_book;
+CREATE TRIGGER trg_worm_ru_vat_purchase_book_trunc BEFORE TRUNCATE ON public.ru_vat_purchase_book FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.ru_vat_sales_book
+CREATE TABLE IF NOT EXISTS public.ru_vat_sales_book (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    filing_unit_id TEXT COLLATE "C" NOT NULL CHECK (filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    vat_period TEXT COLLATE "C" NOT NULL CHECK (length(vat_period) = 7),
+    sheet_kind TEXT COLLATE "C" NOT NULL DEFAULT 'main' CHECK (sheet_kind IN ('main', 'additional_sheet')),
+    supplement_no BIGINT NOT NULL DEFAULT 0 CHECK (supplement_no >= 0),
+    kvo_code TEXT COLLATE "C" NOT NULL,
+    vat_invoice_id TEXT COLLATE "C" CHECK ((vat_invoice_id IS NULL OR (vat_invoice_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    col_11a_advance_sf_line5b TEXT COLLATE "C",
+    buyer_party_id TEXT COLLATE "C" CHECK ((buyer_party_id IS NULL OR (buyer_party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    sales_gross_minor BIGINT NOT NULL,
+    base_22_minor BIGINT NOT NULL DEFAULT 0,
+    vat_22_minor BIGINT NOT NULL DEFAULT 0,
+    base_10_minor BIGINT NOT NULL DEFAULT 0,
+    vat_10_minor BIGINT NOT NULL DEFAULT 0,
+    base_7_minor BIGINT NOT NULL DEFAULT 0,
+    vat_7_minor BIGINT NOT NULL DEFAULT 0,
+    base_5_minor BIGINT NOT NULL DEFAULT 0,
+    vat_5_minor BIGINT NOT NULL DEFAULT 0,
+    base_0_minor BIGINT NOT NULL DEFAULT 0,
+    col_14a_pre2026_base_minor BIGINT NOT NULL DEFAULT 0,
+    col_17a_pre2026_vat20_minor BIGINT NOT NULL DEFAULT 0,
+    rnpt_trace_cost_minor BIGINT NOT NULL DEFAULT 0,
+    source_entry_id TEXT COLLATE "C" NOT NULL CHECK (source_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    allocation_key TEXT COLLATE "C" NOT NULL DEFAULT '__DIRECT__',
+    corrects_row_id TEXT COLLATE "C" CHECK ((corrects_row_id IS NULL OR (corrects_row_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, buyer_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, source_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, corrects_row_id) REFERENCES ru_vat_sales_book (org_id, id) ON DELETE RESTRICT,
+    CHECK ((sheet_kind = 'main' AND supplement_no = 0) OR (sheet_kind = 'additional_sheet' AND supplement_no >= 1))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_sales_book_idem_uq ON public.ru_vat_sales_book (org_id, filing_unit_id, vat_period, sheet_kind, supplement_no, source_entry_id, allocation_key, kvo_code);
+CREATE INDEX IF NOT EXISTS ru_vat_sales_book_period_idx ON public.ru_vat_sales_book (org_id, filing_unit_id, vat_period, sheet_kind, id);
+CALL axioma.install_paired_force_rls('public', 'ru_vat_sales_book', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_sales_book ON public.ru_vat_sales_book;
+CREATE TRIGGER trg_worm_ru_vat_sales_book BEFORE UPDATE OR DELETE ON public.ru_vat_sales_book FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_sales_book_stmt ON public.ru_vat_sales_book;
+CREATE TRIGGER trg_worm_ru_vat_sales_book_stmt BEFORE UPDATE OR DELETE ON public.ru_vat_sales_book FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_sales_book_trunc ON public.ru_vat_sales_book;
+CREATE TRIGGER trg_worm_ru_vat_sales_book_trunc BEFORE TRUNCATE ON public.ru_vat_sales_book FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.ru_vat_book_line_rate
+CREATE TABLE IF NOT EXISTS public.ru_vat_book_line_rate (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    book_kind TEXT COLLATE "C" NOT NULL CHECK (book_kind IN ('SALES', 'PURCHASE')),
+    sales_book_id TEXT COLLATE "C" CHECK ((sales_book_id IS NULL OR (sales_book_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    purchase_book_id TEXT COLLATE "C" CHECK ((purchase_book_id IS NULL OR (purchase_book_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    vat_rate_code TEXT COLLATE "C" NOT NULL CHECK (vat_rate_code IN ('22', '22/122', '20', '20/120', '10', '10/110', '7', '7/107', '5', '5/105', '0', 'WITHOUT_VAT')),
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    base_minor BIGINT NOT NULL,
+    vat_minor BIGINT NOT NULL,
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, sales_book_id) REFERENCES ru_vat_sales_book (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, purchase_book_id) REFERENCES ru_vat_purchase_book (org_id, id) ON DELETE RESTRICT,
+    CHECK ((book_kind = 'SALES' AND sales_book_id IS NOT NULL AND purchase_book_id IS NULL) OR (book_kind = 'PURCHASE' AND purchase_book_id IS NOT NULL AND sales_book_id IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_book_line_rate_sales_uq ON public.ru_vat_book_line_rate (org_id, sales_book_id, vat_rate_code) WHERE (sales_book_id IS NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_book_line_rate_purch_uq ON public.ru_vat_book_line_rate (org_id, purchase_book_id, vat_rate_code) WHERE (purchase_book_id IS NOT NULL);
+CALL axioma.install_paired_force_rls('public', 'ru_vat_book_line_rate', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_book_line_rate ON public.ru_vat_book_line_rate;
+CREATE TRIGGER trg_worm_ru_vat_book_line_rate BEFORE UPDATE OR DELETE ON public.ru_vat_book_line_rate FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_book_line_rate_stmt ON public.ru_vat_book_line_rate;
+CREATE TRIGGER trg_worm_ru_vat_book_line_rate_stmt BEFORE UPDATE OR DELETE ON public.ru_vat_book_line_rate FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_book_line_rate_trunc ON public.ru_vat_book_line_rate;
+CREATE TRIGGER trg_worm_ru_vat_book_line_rate_trunc BEFORE TRUNCATE ON public.ru_vat_book_line_rate FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.ru_vat_deduction_cap
+CREATE TABLE IF NOT EXISTS public.ru_vat_deduction_cap (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    vat_invoice_id TEXT COLLATE "C" NOT NULL CHECK (vat_invoice_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    orig_vat_minor BIGINT NOT NULL CHECK (orig_vat_minor > 0),
+    cum_deducted_minor BIGINT NOT NULL DEFAULT 0 CHECK (cum_deducted_minor >= 0),
+    window_expires_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(window_expires_on)),
+    no_partial_split BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
+    CHECK (cum_deducted_minor <= orig_vat_minor),
+    CHECK (NOT no_partial_split OR cum_deducted_minor = 0 OR cum_deducted_minor = orig_vat_minor)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_deduction_cap_invoice_uq ON public.ru_vat_deduction_cap (org_id, vat_invoice_id);
+CALL axioma.install_paired_force_rls('public', 'ru_vat_deduction_cap', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_deduction_cap_trunc ON public.ru_vat_deduction_cap;
+CREATE TRIGGER trg_worm_ru_vat_deduction_cap_trunc BEFORE TRUNCATE ON public.ru_vat_deduction_cap FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.ru_vat_advance_ledger
+CREATE TABLE IF NOT EXISTS public.ru_vat_advance_ledger (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    ledger_kind TEXT COLLATE "C" NOT NULL CHECK (ledger_kind IN ('RECEIVED_76AV', 'ISSUED_76VA')),
+    vat_invoice_id TEXT COLLATE "C" NOT NULL CHECK (vat_invoice_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    open_item_id TEXT COLLATE "C" CHECK ((open_item_id IS NULL OR (open_item_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    party_id TEXT COLLATE "C" NOT NULL CHECK (party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    orig_vat_minor BIGINT NOT NULL CHECK (orig_vat_minor > 0),
+    open_vat_minor BIGINT NOT NULL CHECK (open_vat_minor >= 0),
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    CHECK (open_vat_minor <= orig_vat_minor)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_advance_ledger_inv_uq ON public.ru_vat_advance_ledger (org_id, ledger_kind, vat_invoice_id);
+CREATE INDEX IF NOT EXISTS ru_vat_advance_ledger_party_idx ON public.ru_vat_advance_ledger (org_id, ledger_kind, party_id, open_vat_minor);
+CALL axioma.install_paired_force_rls('public', 'ru_vat_advance_ledger', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_advance_ledger_trunc ON public.ru_vat_advance_ledger;
+CREATE TRIGGER trg_worm_ru_vat_advance_ledger_trunc BEFORE TRUNCATE ON public.ru_vat_advance_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.ru_vat_separate_prop
+CREATE TABLE IF NOT EXISTS public.ru_vat_separate_prop (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    vat_period TEXT COLLATE "C" NOT NULL CHECK (length(vat_period) = 7),
+    stage_6v_snap_id TEXT COLLATE "C" CHECK ((stage_6v_snap_id IS NULL OR (stage_6v_snap_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    exp_total_minor BIGINT NOT NULL CHECK (exp_total_minor >= 0),
+    exp_exempt_minor BIGINT NOT NULL CHECK (exp_exempt_minor >= 0),
+    ratio_exempt_ppm BIGINT NOT NULL CHECK (ratio_exempt_ppm BETWEEN 0 AND 1000000),
+    is_within_5pct_barrier BOOLEAN NOT NULL,
+    deductible_share_nano BIGINT NOT NULL CHECK (deductible_share_nano BETWEEN 0 AND 1000000000),
+    pool_19_total_minor BIGINT NOT NULL CHECK (pool_19_total_minor >= 0),
+    vat_deducted_minor BIGINT NOT NULL CHECK (vat_deducted_minor >= 0),
+    vat_to_cost_minor BIGINT NOT NULL CHECK (vat_to_cost_minor >= 0),
+    adjustment_entry_id TEXT COLLATE "C" CHECK ((adjustment_entry_id IS NULL OR (adjustment_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, stage_6v_snap_id) REFERENCES tax_vat_170_proportion_snap (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, adjustment_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    CHECK (exp_exempt_minor <= exp_total_minor),
+    CHECK (vat_deducted_minor + vat_to_cost_minor = pool_19_total_minor)
+);
+CREATE INDEX IF NOT EXISTS ru_vat_separate_prop_period_idx ON public.ru_vat_separate_prop (org_id, vat_period, created_at_ms, id);
+CALL axioma.install_paired_force_rls('public', 'ru_vat_separate_prop', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_separate_prop ON public.ru_vat_separate_prop;
+CREATE TRIGGER trg_worm_ru_vat_separate_prop BEFORE UPDATE OR DELETE ON public.ru_vat_separate_prop FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_separate_prop_stmt ON public.ru_vat_separate_prop;
+CREATE TRIGGER trg_worm_ru_vat_separate_prop_stmt BEFORE UPDATE OR DELETE ON public.ru_vat_separate_prop FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_separate_prop_trunc ON public.ru_vat_separate_prop;
+CREATE TRIGGER trg_worm_ru_vat_separate_prop_trunc BEFORE TRUNCATE ON public.ru_vat_separate_prop FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;
@@ -5480,4 +5711,78 @@ BEFORE UPDATE OF id,org_id,tenant_id,pack_code,jurisdiction_id,semver,content_sh
     signature_ed25519,plugin_abi_version,installed_at_ms,package_id,manifest_jcs,pack_data_jcs,
     module_bytes,pack_bytes,trust_state_jcs ON tax_pack_install
 FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+-- PostgreSQL 19 guards for `ru_vat_*` operational books, deduction ceilings, and period locks.
+
+CREATE OR REPLACE FUNCTION axioma.fn_ru_vat_deduction_cap_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NEW.vat_invoice_id <> OLD.vat_invoice_id
+        OR NEW.orig_vat_minor <> OLD.orig_vat_minor
+        OR NEW.no_partial_split <> OLD.no_partial_split
+        OR NEW.window_expires_on <> OLD.window_expires_on
+        OR NEW.currency_code <> OLD.currency_code
+    THEN
+        RAISE EXCEPTION 'ERR_RU_VAT_CAP_HEADER_IMMUTABLE' USING ERRCODE = 'P0001';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_ru_vat_deduction_cap_guard ON public.ru_vat_deduction_cap;
+CREATE TRIGGER trg_ru_vat_deduction_cap_guard
+    BEFORE UPDATE ON public.ru_vat_deduction_cap
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_ru_vat_deduction_cap_guard();
+
+CREATE OR REPLACE FUNCTION axioma.fn_ru_vat_advance_ledger_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NEW.ledger_kind <> OLD.ledger_kind
+        OR NEW.vat_invoice_id <> OLD.vat_invoice_id
+        OR NEW.party_id <> OLD.party_id
+        OR NEW.currency_code <> OLD.currency_code
+    THEN
+        RAISE EXCEPTION 'ERR_RU_VAT_ADVANCE_HEADER_IMMUTABLE' USING ERRCODE = 'P0001';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_ru_vat_advance_ledger_guard ON public.ru_vat_advance_ledger;
+CREATE TRIGGER trg_ru_vat_advance_ledger_guard
+    BEFORE UPDATE ON public.ru_vat_advance_ledger
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_ru_vat_advance_ledger_guard();
+
+CREATE OR REPLACE FUNCTION axioma.fn_ru_vat_book_period_lock_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NEW.sheet_kind = 'main' AND EXISTS (
+        SELECT 1
+        FROM public.tax_period_lock l
+        WHERE l.org_id = NEW.org_id
+          AND l.filing_unit_id = NEW.filing_unit_id
+          AND l.reporting_period = NEW.vat_period
+          AND l.lock_status = 'FILED_LOCKED'
+    ) THEN
+        RAISE EXCEPTION 'ERR_TAX_PERIOD_LOCKED' USING ERRCODE = 'P0001';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_ru_vat_purchase_book_lock ON public.ru_vat_purchase_book;
+CREATE TRIGGER trg_ru_vat_purchase_book_lock
+    BEFORE INSERT ON public.ru_vat_purchase_book
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_ru_vat_book_period_lock_guard();
+
+DROP TRIGGER IF EXISTS trg_ru_vat_sales_book_lock ON public.ru_vat_sales_book;
+CREATE TRIGGER trg_ru_vat_sales_book_lock
+    BEFORE INSERT ON public.ru_vat_sales_book
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_ru_vat_book_period_lock_guard();
+
 COMMIT;

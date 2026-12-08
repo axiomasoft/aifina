@@ -1,0 +1,17 @@
+{
+  "KND1151001": {
+    "procedure": "ru.vat.art170_5pct",
+    "version": "5.12",
+    "schema": "schemas/knd1151001_5_12.xsd",
+    "cells": {
+      "S3": {
+        "L010": "RU:VAT:S3:L010:TAX",
+        "L020": "RU:VAT:S3:L020:TAX",
+        "L070": "RU:VAT:S3:L070:TAX"
+      }
+    },
+    "controls": {
+      "KS_VAT_S3_L010_NONNEG": "tag_sum('RU:VAT:S3:L010:TAX') >= 0"
+    }
+  }
+}

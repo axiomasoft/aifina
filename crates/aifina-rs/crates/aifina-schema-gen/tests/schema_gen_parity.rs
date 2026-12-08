@@ -301,6 +301,69 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
     assert!(pg1.contains("excl_pay_calc_active_time_overlap"));
     assert!(sq1.contains("ERR_PAY_TIME_OVERLAP"));
 
+    // RU VAT 2026 (PP No. 26) operational books, ceilings, advance ledger & Art. 170 proportion
+    for tbl in [
+        "ru_vat_invoice",
+        "ru_vat_purchase_book",
+        "ru_vat_sales_book",
+        "ru_vat_book_line_rate",
+        "ru_vat_deduction_cap",
+        "ru_vat_advance_ledger",
+        "ru_vat_separate_prop",
+    ] {
+        assert!(
+            tenant_scoped_table_names().contains(&tbl),
+            "missing `{tbl}`"
+        );
+        assert!(
+            pg1.contains(&format!(
+                "CALL axioma.install_paired_force_rls('public', '{tbl}', 'org_id',"
+            )),
+            "`{tbl}` must install paired FORCE RLS"
+        );
+    }
+    for worm_tbl in [
+        "ru_vat_invoice",
+        "ru_vat_purchase_book",
+        "ru_vat_sales_book",
+        "ru_vat_book_line_rate",
+        "ru_vat_separate_prop",
+    ] {
+        assert!(
+            worm_table_names().contains(&worm_tbl),
+            "`{worm_tbl}` must be WORM"
+        );
+    }
+    for token in [
+        "line_5b_advance_sf_jcs",
+        "col_7a_shipment_sf_ref",
+        "col_11a_advance_sf_line5b",
+        "col_14a_pre2026_base_minor",
+        "col_17a_pre2026_vat20_minor",
+        "FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT",
+        "l.filing_unit_id = NEW.filing_unit_id",
+        "net_minor + vat_minor = gross_minor",
+        "cum_deducted_minor <= orig_vat_minor",
+        "vat_deducted_minor + vat_to_cost_minor = pool_19_total_minor",
+        "ERR_RU_VAT_CAP_HEADER_IMMUTABLE",
+        "ERR_TAX_PERIOD_LOCKED",
+    ] {
+        assert!(pg1.contains(token), "PG migration missing `{token}`");
+        assert!(sq1.contains(token), "SQLite migration missing `{token}`");
+    }
+    let up_pg = aifina_schema_gen::ru_vat_tables::upgrade_sql(true)?;
+    let up_sq = aifina_schema_gen::ru_vat_tables::upgrade_sql(false)?;
+    assert!(
+        up_pg.contains("ru_vat_invoice")
+            && up_pg.contains("l.filing_unit_id = NEW.filing_unit_id")
+            && up_pg.contains("ERR_TAX_PERIOD_LOCKED")
+    );
+    assert!(
+        up_sq.contains("ru_vat_invoice")
+            && up_sq.contains("l.filing_unit_id = NEW.filing_unit_id")
+            && up_sq.contains("ERR_TAX_PERIOD_LOCKED")
+    );
+
     Ok(())
 }
 
