@@ -121,6 +121,9 @@ pub(super) async fn execute_barriers_2_to_9(
                 );
             }
         };
+        if key == aifina_store_pg::adapters::ru_tks::submission_orchestrator::SUBMIT {
+            return jcs_problem_response(&aifina_store_pg::adapters::ru_tks::approval::forbidden());
+        }
         if key == crate::routes::tax_regcontent::COMMAND
             && let Err(problem) =
                 crate::routes::tax_regcontent::authorize(&state, &tenant_ctx, now_secs)
@@ -206,6 +209,15 @@ pub(super) async fn execute_barriers_2_to_9(
             .with_lock(|st| Ok(st.trusted_mfa.get(token.as_str()).cloned()))
             .ok()
             .flatten();
+        if path.starts_with("/api/v1/tax/returns/")
+            && path.ends_with("/submit")
+            && trusted_ev
+                .as_ref()
+                .and_then(|e| e.bound_operation.as_deref())
+                != Some(aifina_store_pg::adapters::ru_tks::approval::ABILITY)
+        {
+            return jcs_problem_response(&aifina_store_pg::adapters::ru_tks::approval::forbidden());
+        }
         let binding = route_ability_for_human_proof(&path).map(|ability_key| {
             aifina_authz::OperationProofBinding {
                 ability_key: ability_key.to_owned(),

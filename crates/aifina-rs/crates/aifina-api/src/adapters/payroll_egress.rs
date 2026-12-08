@@ -112,6 +112,25 @@ impl PayrollGateway {
             config,
         })
     }
+    pub(crate) async fn forward(
+        &self,
+        request: &EgressRequest,
+    ) -> Result<EgressResponse, ProblemDetails> {
+        let body = canonicalize_jcs_bytes(request)
+            .map_err(|_| unavailable("Cannot encode payroll gateway request"))?;
+        let response = self
+            .client
+            .post(self.url.clone())
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| unavailable("Payroll gateway request failed"))?;
+        if !response.status().is_success() {
+            return Err(unavailable("Payroll gateway rejected the request"));
+        }
+        self.decode(response).await
+    }
     async fn decode(
         &self,
         mut response: reqwest::Response,
@@ -166,20 +185,7 @@ impl EgressPort for PayrollGateway {
                 &self.config.sfr_efs1_pin_sha256
             };
             outbound.tls_pin_sha256 = Some(pin.to_ascii_lowercase());
-            let body = canonicalize_jcs_bytes(&outbound)
-                .map_err(|_| unavailable("Cannot encode payroll gateway request"))?;
-            let response = self
-                .client
-                .post(self.url.clone())
-                .header("content-type", "application/json")
-                .body(body)
-                .send()
-                .await
-                .map_err(|_| unavailable("Payroll gateway request failed"))?;
-            if !response.status().is_success() {
-                return Err(unavailable("Payroll gateway rejected the request"));
-            }
-            self.decode(response).await
+            self.forward(&outbound).await
         })
     }
 

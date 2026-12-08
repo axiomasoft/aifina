@@ -24,7 +24,7 @@ impl LocalCoreEngine {
     }
 
     /// Routes write command strictly through `self.command_bus` (`aifina_ports::CommandBus`).
-    fn local_tenant_context(
+    pub(super) fn local_tenant_context(
         &self,
         correlation_id: CommandReceiptId,
     ) -> Result<TenantCtx, ProblemDetailsDto> {
@@ -182,18 +182,29 @@ impl LocalCoreEngine {
             }
         }
 
-        let receipt = self
-            .command_bus
-            .dispatch(
-                &ctx,
-                PortsCommandEnvelope {
-                    command_key: envelope.command_type,
-                    idempotency_key: envelope.idempotency_key,
-                    payload: wrapped_payload,
-                },
+        let approval = if envelope.command_type
+            == aifina_store_sqlite::adapters::ru_tks::submission_orchestrator::SUBMIT
+        {
+            Some(
+                super::tks_approval::verify(&ctx, &envelope, &payload_val)
+                    .map_err(problem_from_core)?,
             )
-            .await
-            .map_err(problem_from_core)?;
+        } else {
+            None
+        };
+        let dispatch = self.command_bus.dispatch(
+            &ctx,
+            PortsCommandEnvelope {
+                command_key: envelope.command_type,
+                idempotency_key: envelope.idempotency_key,
+                payload: wrapped_payload,
+            },
+        );
+        let receipt = match approval {
+            Some(a) => a.run(dispatch).await,
+            None => dispatch.await,
+        }
+        .map_err(problem_from_core)?;
 
         let aggregate_id = receipt
             .data

@@ -25,12 +25,14 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
         &aifina_schema_gen::ru_usn_tables::upgrade_sql(false)
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
     );
+    sql.push_str(include_str!("../../../sql/sys_outbox.sql"));
+    sql.push_str(super::ru_tks::MIGRATION);
     conn.execute_batch(&sql).map_err(backend)?;
     crate::standalone_db_opener::verify_foreign_keys_barrier(conn)
 }
 
 pub(crate) mod transaction;
-pub use aifina_pack_ru_connector::usn::{command_ability, query_ability};
+pub use aifina_pack_ru_connector::tks::submission_orchestrator::{command_ability, query_ability};
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 pub use aifina_tax::adapters::dispatch::{authorize, check_receipt};
@@ -51,7 +53,7 @@ pub fn command(
     }
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(failure)?;
-    let result = aifina_pack_ru_connector::usn::command(
+    let result = aifina_pack_ru_connector::tks::submission_orchestrator::command(
         &mut transaction::Transaction(conn),
         &aifina_wasm_host::tax_pack_host::CountryPackHost,
         ctx,
@@ -59,6 +61,7 @@ pub fn command(
         &raw,
         idempotency,
         now,
+        "hex(f.payload)",
     )
     .now_or_never()
     .ok_or_else(|| failure("unexpected asynchronous storage call"))??;
@@ -88,12 +91,13 @@ pub fn query(
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
     let raw = canonicalize_jcs_string(filters).map_err(failure)?;
-    let result = aifina_pack_ru_connector::usn::query(
+    let result = aifina_pack_ru_connector::tks::submission_orchestrator::query(
         &mut transaction::Transaction(conn),
         ctx,
         key,
         &raw,
         now,
+        "hex(f.payload)",
     )
     .now_or_never()
     .ok_or_else(|| failure("unexpected asynchronous read"))??;

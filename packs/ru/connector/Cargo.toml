@@ -10,6 +10,11 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aifina-authz.workspace = true
+aifina-crypto-gost.workspace = true
+aifina-render.workspace = true
+tokio.workspace = true
+base64.workspace = true
 cel.workspace = true
 aifina-core.workspace = true
 aifina-ledger.workspace = true

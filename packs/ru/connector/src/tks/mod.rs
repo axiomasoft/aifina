@@ -1,7 +1,11 @@
 //! Pure TKS document preparation. Signing and transmission belong to the port.
 
+pub mod approval;
+pub mod delivery;
 pub mod demand_504_builder;
 pub mod mchd_envelope;
+pub mod operator;
+pub mod submission_orchestrator;
 
 use aifina_core::ProblemDetails;
 

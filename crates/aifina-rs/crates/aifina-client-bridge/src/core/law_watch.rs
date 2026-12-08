@@ -1,15 +1,13 @@
 //! Apply a signed update against encrypted, filed evidence through the native transport.
+use super::journal_host;
 use crate::api::*;
 use aifina_core::{TaxId, canonicalize_jcs_string};
 use aifina_testkit::{
     document_scenario::Call,
     tax_bundle::{DOCUMENT, catalog_sql, dated_release, release},
 };
-use serde_json::{Value, json};
-#[macro_use]
-#[path = "../../tests/support/journal_host.rs"]
-mod journal_host;
 use journal_host::envelope;
+use serde_json::{Value, json};
 
 #[tokio::test]
 async fn law_watch_signed_update_preserves_filed_evidence() -> Result<(), Box<dyn std::error::Error>>

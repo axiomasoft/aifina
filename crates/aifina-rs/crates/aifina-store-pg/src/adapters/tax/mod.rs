@@ -21,6 +21,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
         &aifina_schema_gen::ru_usn_tables::upgrade_sql(true)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?,
     );
+    ddl.push_str(super::ru_tks::MIGRATION);
     sqlx::raw_sql(AssertSqlSafe(ddl))
         .execute(&mut *tx)
         .await
@@ -33,7 +34,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
 }
 
 pub(crate) mod transaction;
-pub use aifina_pack_ru_connector::usn::{command_ability, query_ability};
+pub use aifina_pack_ru_connector::tks::submission_orchestrator::{command_ability, query_ability};
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 pub use aifina_tax::adapters::dispatch::check_receipt;
@@ -57,7 +58,7 @@ pub async fn command(
 ) -> Result<String, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
-    aifina_pack_ru_connector::usn::command(
+    aifina_pack_ru_connector::tks::submission_orchestrator::command(
         &mut transaction::Transaction(conn),
         &aifina_wasm_host::tax_pack_host::CountryPackHost,
         ctx,
@@ -65,6 +66,7 @@ pub async fn command(
         &raw,
         idempotency,
         now,
+        "encode(f.payload,'hex')",
     )
     .await
 }
@@ -78,12 +80,13 @@ pub async fn query(
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), false)?;
     let raw = canonicalize_jcs_string(filters).map_err(aifina_tax::adapters::storage::failure)?;
-    let result = aifina_pack_ru_connector::usn::query(
+    let result = aifina_pack_ru_connector::tks::submission_orchestrator::query(
         &mut transaction::Transaction(conn),
         ctx,
         key,
         &raw,
         now,
+        "encode(f.payload,'hex')",
     )
     .await?;
     Ok(aifina_ports::QueryPage {

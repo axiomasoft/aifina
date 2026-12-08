@@ -21,6 +21,13 @@ mod lifecycle;
 mod open;
 mod operations;
 mod receipts;
+mod tks_approval;
+#[cfg(test)]
+#[macro_use]
+#[path = "../tests/support/journal_host.rs"]
+mod journal_host;
+#[cfg(test)]
+mod tks_smoke;
 
 use crate::api::ProblemDetailsDto;
 use aifina_core::{OrgId, ProblemDetails};

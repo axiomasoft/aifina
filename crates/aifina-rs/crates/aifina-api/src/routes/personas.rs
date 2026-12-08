@@ -54,7 +54,7 @@ pub fn personas_router() -> Router<Arc<ApiState>> {
         )
 }
 
-async fn execute_query_view(
+pub(super) async fn execute_query_view(
     state: Arc<ApiState>,
     pctx: PipelineRequestContext,
     view_key: &str,

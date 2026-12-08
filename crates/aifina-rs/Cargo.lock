@@ -94,6 +94,7 @@ dependencies = [
  "aifina-ledger",
  "aifina-licensing",
  "aifina-org",
+ "aifina-pack-ru-connector",
  "aifina-parser-sandbox",
  "aifina-partners",
  "aifina-ports",
@@ -195,11 +196,13 @@ dependencies = [
 name = "aifina-client-bridge"
 version = "0.1.0"
 dependencies = [
+ "aifina-authz",
  "aifina-config-payroll",
  "aifina-core",
  "aifina-crypto-gost",
  "aifina-ledger",
  "aifina-licensing",
+ "aifina-pack-ru-connector",
  "aifina-ports",
  "aifina-render",
  "aifina-store-sqlite",
@@ -212,6 +215,7 @@ dependencies = [
  "hmac 0.12.1",
  "jiff 0.2.46",
  "log",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -453,13 +457,17 @@ dependencies = [
 name = "aifina-pack-ru-connector"
 version = "0.1.0"
 dependencies = [
+ "aifina-authz",
  "aifina-core",
+ "aifina-crypto-gost",
  "aifina-ledger",
  "aifina-pack-ru-wasm",
  "aifina-parser-sandbox",
  "aifina-ports",
+ "aifina-render",
  "aifina-tax",
  "aifina-wasm-host",
+ "base64 0.22.1",
  "cel",
  "ed25519-dalek",
  "encoding_rs",
@@ -470,6 +478,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tokio",
  "zip",
 ]
 

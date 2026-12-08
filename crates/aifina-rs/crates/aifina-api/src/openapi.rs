@@ -261,6 +261,12 @@ fn openapi_finbridge_wakeup() {}
         openapi_org_current,
         openapi_ws_ticket,
         crate::routes::tax_regcontent::apply_bundle,
+        crate::routes::tax_returns::generate,
+        crate::routes::tax_returns::submit,
+        crate::routes::tax_returns::demands,
+        crate::routes::tax_returns::build_package,
+        crate::routes::tax_returns::books,
+        crate::routes::tax_returns::kudir,
         openapi_post_manual_memo,
         openapi_red_storno,
         openapi_push_payment_draft,
@@ -308,9 +314,7 @@ fn openapi_get_entitlements() {}
 #[allow(dead_code)]
 fn openapi_activate_axlic() {}
 
-/// P2.6 3-Plane Licensing & Entitlements OpenAPI extension (`GET /api/v1/org/entitlements`,
-/// `POST /api/v1/org/entitlements/activate-axlic`), kept separate from [`AifinaOpenApi`] so
-/// `contracts/openapi/aifina-v1.openapi.json` stays byte-identical outside its write-set lock.
+/// Extended licensing and entitlement routes.
 #[derive(OpenApi)]
 #[openapi(
     info(title = "AiFina 2.0 Licensing & Entitlements API", version = "1.0.0"),
@@ -334,8 +338,7 @@ pub struct EntitlementsOpenApi;
 #[expect(dead_code, reason = "utoipa path marker for OpenAPI extension")]
 fn openapi_fx_revalue() {}
 
-/// Multi-mode FX revaluation OpenAPI extension kept separate from [`AifinaOpenApi`] so
-/// `contracts/openapi/aifina-v1.openapi.json` stays byte-identical outside its write-set lock.
+/// Extended FX revaluation routes.
 #[derive(OpenApi)]
 #[openapi(
     info(title = "AiFina 2.0 FX Revaluation API", version = "1.0.0"),
@@ -379,9 +382,7 @@ fn openapi_ru_vat_view() {}
 )]
 pub struct RuVatOpenApi;
 
-/// Builds the canonical OpenAPI `3.1.0` JSON [`Value`] with `x-aifina-idempotency` on every
-/// mutation, `MoneyDto.minor` strictly `type: "string"` without `format`, and deterministic
-/// `schemaHash` (SHA-256 over canonical JCS of the document without `schemaHash`).
+/// Canonical OpenAPI document with idempotency metadata and a JCS schema digest.
 #[must_use]
 pub fn build_canonical_openapi_document() -> Value {
     let mut doc = serde_json::to_value(AifinaOpenApi::openapi()).unwrap_or_else(|_| json!({}));

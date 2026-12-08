@@ -239,6 +239,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let base_sql = fs::read_to_string("sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql")?;
     let partner_tx2_sql = fs::read_to_string("sql/0005_partner_tx2.sql")?;
     let mut full = String::with_capacity(base_sql.len() + partner_tx2_sql.len() + 128 * 1024);
+    full.push_str(include_str!("sql/sys_outbox.sql"));
     full.push_str(&base_sql);
     full.push('\n');
     full.push_str(&partner_tx2_sql);

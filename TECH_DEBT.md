@@ -99,3 +99,6 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 ### P4.7a (TKS, KND Declarations, MChD & ON_OTTRNDS 5.04 Pure Core & Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2]` `packs/ru/wasm/src/declarations/xml_return_compiler.rs` & `packs/ru/connector/src/tks/demand_504_builder.rs`: validate emitted KND/ON_OTTRNDS Windows-1251 XML against official FNS XSDs, >2000-row multi-chunk streams, and signed `.atcp` calendar/MChD signature matrices.
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-schema-gen/src/ru_tks_tables.rs`: run live PG19 Paired FORCE RLS/WORM + SQLite3MC populated 0017 upgrade, restart, FK, and concurrent dedup suites once P4.7b adapters land.
+
+- [PASS-2] P4.7b · `packs/ru/connector/src/tks/delivery.rs:1` — exercise E2E-11 against operator sandboxes and certified SKZI, six authoritative XSDs, MChD authority/expiry, XXE/CEL/AI refusals, retention and primary outage with lost ACK.
+- [PASS-2] P4.7b · `crates/aifina-rs/crates/aifina-store-pg/src/adapters/ru_tks/mod.rs:1` and the SQLite counterpart — populated upgrade/restart, FK inspection, paired RLS across tenants, concurrent claims/replay and writer handover with an unresolved operator receipt.

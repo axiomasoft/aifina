@@ -74,6 +74,12 @@ impl CommandBus for SqliteLocalCommandBus {
                     (exp, &cmd.payload)
                 };
 
+            aifina_store_sqlite::adapters::ru_tks::approval::check(
+                &cmd.command_key,
+                ctx,
+                user_payload,
+                jiff::Timestamp::now().as_second(),
+            )?;
             let expected_version_i64: Option<i64> = match expected_version_opt {
                 None => None,
                 Some(v) => {

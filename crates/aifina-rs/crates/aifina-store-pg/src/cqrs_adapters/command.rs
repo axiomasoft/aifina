@@ -24,6 +24,12 @@ impl CommandBus for PgCommandBus {
         cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         Box::pin(async move {
+            crate::adapters::ru_tks::approval::check(
+                &cmd.command_key,
+                ctx,
+                &cmd.payload,
+                jiff::Timestamp::now().as_second(),
+            )?;
             if let Some(ability) = crate::adapters::tax::command_ability(&cmd.command_key)
                 .or_else(|| crate::adapters::ru_vat::command_ability(&cmd.command_key))
                 .or_else(|| crate::adapters::ru_regimes::command_ability(&cmd.command_key))
