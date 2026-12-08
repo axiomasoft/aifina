@@ -106,11 +106,12 @@ async fn tax_survives_encrypted_restart() -> Result<(), String> {
                     r.get("events")?,
                     r.get("tags")?,
                     r.get("prov")?,
+                    r.get("classified")?,
                     r.get("balance")?,
                 ])
             })
             .map_err(|e| e.to_string())?;
-        assert_eq!(audit, [1, 3, 1, 7, 9, 1, 0]);
+        assert_eq!(audit, [1, 3, 1, 7, 9, 1, 8, 0]);
         const CHILD: &str = "tax_ledger_entry tax_entry_tag tax_threshold_state tax_return_file tax_control_finding tax_amendment_proposal";
         for t in CHILD.split_whitespace() {
             let q = format!(

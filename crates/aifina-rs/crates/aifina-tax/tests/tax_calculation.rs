@@ -3,6 +3,65 @@ use aifina_core::{CurrencyCode, Money, RationalRate, RoundingMode};
 use aifina_tax::domain::calculator::calculate;
 use proptest::prelude::*;
 
+#[test]
+fn signed_classification_and_minimum_follow_the_taxable_basis()
+-> Result<(), Box<dyn std::error::Error>> {
+    use aifina_core::{BusinessDate, TaxId};
+    use aifina_tax::domain::{
+        entry_kind::EntryKind,
+        quote::{Basis, Rule, quote, rule_hash},
+    };
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    let mut signed = json!({
+        "rule_code": "fixed", "valid_from": "2026-03-01", "rate_num": 0, "rate_den": 1,
+        "rounding_mode": "HALF_EVEN", "condition_cel": "true", "gl_role": "settlement",
+        "repartition": {"charge": 1}, "legal_source_ref": "schedule",
+        "minimum": {"currency":"XXX","minor":"5"}
+    });
+    assert!(serde_json::from_value::<Rule>(signed.clone()).is_err());
+    for bad in [json!("UNKNOWN"), json!("tax_input"), json!(null)] {
+        signed["entry_kind"] = bad;
+        assert!(serde_json::from_value::<Rule>(signed.clone()).is_err());
+    }
+    signed["entry_kind"] = json!("TAX_INPUT");
+    let input_rule: Rule = serde_json::from_value(signed.clone())?;
+    signed["entry_kind"] = json!("TAX_REVERSE_CHARGE");
+    let reverse_rule: Rule = serde_json::from_value(signed)?;
+    assert_ne!(rule_hash([&input_rule])?, rule_hash([&reverse_rule])?);
+    let date = BusinessDate::parse("2026-03-01")?;
+    let doc = CurrencyCode::parse("XXX")?;
+    let report = CurrencyCode::parse("XTS")?;
+    let id = TaxId::generate();
+    for (basis_minor, numerator, want) in
+        [(0, 0, 0), (1, 0, 5), (-1, 0, -5), (1, -1, -5), (-1, -1, 5)]
+    {
+        let basis = Basis {
+            amount: Money::new(basis_minor, doc)?,
+            reporting_amount: Money::new(basis_minor * 2, report)?,
+            exponent: 2,
+            reporting_exponent: 2,
+        };
+        let rule = Rule {
+            rate_num: numerator,
+            ..reverse_rule.clone()
+        };
+        let q = quote(
+            basis,
+            date,
+            &BTreeMap::from([(id.clone(), rule)]),
+            &BTreeMap::new(),
+            || || false,
+        )?;
+        assert_eq!(q.legs.len(), 1);
+        assert_eq!(q.legs[0].entry_kind, EntryKind::TaxReverseCharge);
+        assert_eq!(q.legs[0].tax, Money::new(want, doc)?);
+        assert_eq!(q.legs[0].reporting_tax, Money::new(want * 2, report)?);
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1000))]
     #[test]
@@ -47,6 +106,7 @@ fn aggregate_only_taxable_lines_before_rounding() -> Result<(), Box<dyn std::err
         maximum: None,
         repartition: BTreeMap::from([("alpha".into(), 1), ("beta".into(), 1)]),
         gl_role: "charge".into(),
+        entry_kind: aifina_tax::domain::entry_kind::EntryKind::TaxOutput,
         legal_source_ref: "contract".into(),
     };
     let id = TaxId::generate();
