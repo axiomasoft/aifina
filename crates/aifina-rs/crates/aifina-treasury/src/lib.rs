@@ -1,6 +1,7 @@
 //! Pure treasury decisions shared by bank adapters.
 #![forbid(unsafe_code)]
 
+pub mod acquiring;
 pub mod categorizer;
 mod connector_router;
 pub mod dedup;
