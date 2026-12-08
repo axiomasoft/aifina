@@ -26,7 +26,7 @@ pub use ports::{
 
 /// Trusted Ed25519 publisher verifying key hex for `packs/ru/atcp/manifest.jcs.sig` (dedicated non-test trust root).
 pub const RU_PACK_PUBLISHER_PUBKEY_HEX: &str =
-    "4d638915df4b50d4b457ffc6eb24abe0e86792e6f9fce8d9d24031372897f81e";
+    "8533db4a5b9828180ca9a54c7fa122e65ed3ade645b830b07fdc0b61e00d5fa1";
 /// Embedded signed `.atcp` rules JSON (`packs/ru/atcp/rules/rules.json`).
 pub const BUNDLED_VAT_RULES_JSON: &str = include_str!("../../atcp/rules/rules.json");
 /// Embedded signed `.atcp` KVO & KKT 1199 catalog JSON (`packs/ru/atcp/catalogs/vat_kvo_and_kkt1199.json`).
