@@ -54,6 +54,7 @@ fn register_payroll_mfa(state: &aifina_api::ApiState, ctx: &aifina_core::TenantC
             factor_kind: "webauthn".into(),
             verified: true,
             issued_at_epoch_seconds: now,
+            payment_scope: None,
             bound_operation: Some("payroll.run.post".into()),
             bound_amount_minor: None,
             bound_account: None,

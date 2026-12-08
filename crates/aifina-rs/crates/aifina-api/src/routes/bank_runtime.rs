@@ -13,7 +13,7 @@ use std::{
     sync::Arc,
 };
 
-pub(super) fn unavailable() -> ProblemDetails {
+pub(crate) fn unavailable() -> ProblemDetails {
     ProblemDetails::from_code(
         "aifina.bank.unavailable",
         "bank gateway configuration unavailable",
@@ -30,6 +30,8 @@ impl EgressPort for Gateway {
     }
 }
 pub(crate) struct BankRuntime {
+    pub(crate) preflight_dir: PathBuf,
+    pub(super) payment_mfa_keys: TrustedKeyRing,
     pub(super) keys: TrustedKeyRing,
     pub(super) store: Arc<dyn BankWorkStore>,
     pub(super) transport: Arc<dyn BankTransport>,
@@ -40,9 +42,13 @@ impl BankRuntime {
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Config {
             gateway_config: PathBuf,
+            #[serde(default)]
+            preflight_dir: Option<PathBuf>,
             endpoint: String,
             pin: String,
             webhook_keys: BTreeMap<String, String>,
+            #[serde(default)]
+            payment_mfa_keys: BTreeMap<String, String>,
         }
         let config: Config =
             serde_json::from_slice(&std::fs::read(path).map_err(|_| unavailable())?)
@@ -70,6 +76,19 @@ impl BankRuntime {
                 .map_err(|_| unavailable())?,
         )?;
         Ok(Arc::new(Self {
+            payment_mfa_keys: if config.payment_mfa_keys.is_empty() {
+                TrustedKeyRing::empty()
+            } else {
+                TrustedKeyRing::from_json_str(
+                    &aifina_core::canonicalize_jcs_string(&config.payment_mfa_keys)
+                        .map_err(|_| unavailable())?,
+                )?
+            },
+            preflight_dir: path.parent().unwrap_or(Path::new(".")).join(
+                config
+                    .preflight_dir
+                    .unwrap_or_else(|| "payee-preflight".into()),
+            ),
             keys,
             store: Arc::new(store),
             transport: Arc::new(Proxyma {
@@ -102,6 +121,21 @@ impl BankTransport for WriterTransport<'_> {
                 self.0
                     .verify_authority_boot_admission(ctx, 0, None, now)
                     .await?;
+            }
+            if matches!(
+                w.operation,
+                aifina_treasury::sync_worker::Operation::Draft { .. }
+            ) {
+                self.0.authz.with_lock(|st| {
+                    if st.ai_delegated_sessions.contains(ctx.session_id.as_str()) {
+                        Err(ProblemDetails::from_code(
+                            "aifina.auth.ai_execution_forbidden",
+                            "AI-delegated session",
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                })?;
             }
             self.1.exchange(ctx, w, now).await
         })

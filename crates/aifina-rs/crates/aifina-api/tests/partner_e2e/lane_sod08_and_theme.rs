@@ -231,7 +231,7 @@ async fn p27_live_server_lane_isolation_assertions_sod08_and_theme() -> Result<(
     .await?;
     assert_eq!(st_bsign, StatusCode::FORBIDDEN, "batch sign: {val_bsign}");
 
-    // (d) Allowed: push unsigned payment draft with operation-bound HumanActorProof -> 201!
+    // (d) Allowed: push unsigned payment draft with legacy MFA lacking an order binding must stop before TX2.
     let draft_ts = now_secs();
     let bank_aid = ActorId::parse(&bank_ident).map_err(|e| e.to_string())?;
     let bank_sid = SessionId::parse(&make_ulid("ses", 22)).map_err(|e| e.to_string())?;
@@ -250,6 +250,7 @@ async fn p27_live_server_lane_isolation_assertions_sod08_and_theme() -> Result<(
             factor_kind: "webauthn_passkey".to_owned(),
             verified: true,
             issued_at_epoch_seconds: draft_ts,
+            payment_scope: None,
             bound_operation: Some("bank.draft.push_unsigned".to_owned()),
             bound_amount_minor: Some(150_000),
             bound_account: Some("40702810000000000001".to_owned()),
@@ -272,19 +273,16 @@ async fn p27_live_server_lane_isolation_assertions_sod08_and_theme() -> Result<(
         })),
     )
     .await?;
-    assert_eq!(st_draft, StatusCode::CREATED, "push-draft: {val_draft}");
+    assert_eq!(st_draft, StatusCode::FORBIDDEN, "push-draft: {val_draft}");
     let payloads: Vec<String> = sqlx::query_scalar(
         "SELECT payload_jcs FROM sys_outbox WHERE org_id=$1 AND topic='bank.push_payment_order_draft'
          UNION ALL SELECT c.payload_jcs FROM sync_entity_changelog c JOIN cmd_receipt r
          ON r.org_id=c.org_id AND r.id=c.id WHERE r.org_id=$1 AND r.idempotency_key='idem_bank_draft_01'",
     ).bind(&org_assigned).fetch_all(&cluster.su_pod1).await.map_err(|e| e.to_string())?;
-    assert_eq!(payloads.len(), 2);
-    for raw in payloads {
-        let saved: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        assert_eq!(saved["orderId"], "pay_01J00000000000000000000027");
-        assert!(saved.get("humanProofToken").is_none());
-        assert!(!raw.contains("hp_bank_draft_bound"));
-    }
+    assert!(
+        payloads.is_empty(),
+        "denied partner push must not persist a payment event"
+    );
 
     // 3. `LEAD_ACCOUNTANT` SOD-08 cross-INN ban on `/api/v1/partner/tax/batch-sign`.
     let (st_lead_iss, lead_hdr, _) = issue_assertion_header(

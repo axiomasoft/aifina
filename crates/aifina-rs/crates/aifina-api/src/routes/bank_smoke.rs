@@ -39,7 +39,7 @@ impl CommandBus for Local {
                 &cmd.command_key,
                 &cmd.payload,
                 &cmd.idempotency_key,
-                1,
+                jiff::Timestamp::now().as_millisecond(),
             )?;
             tx.commit().expect("commit");
             Ok(CommandReceipt {
@@ -58,7 +58,8 @@ impl SemanticQuery for Local {
         q: QueryRequest,
     ) -> BoxFuture<'a, Result<QueryPage, aifina_core::ProblemDetails>> {
         Box::pin(async move {
-            let c = self.1.get_or_init(|| ctx.clone()).clone();
+            self.1.get_or_init(|| ctx.clone());
+            let c = ctx.clone();
             self.0
                 .with_reader(move |db| Ok(tax::query(db, &c, &q.view_key, &q.filters, 1)))
                 .await
@@ -66,7 +67,8 @@ impl SemanticQuery for Local {
         })
     }
 }
-struct Gateway;
+#[derive(Default)]
+struct Gateway(std::sync::atomic::AtomicUsize);
 impl EgressPort for Gateway {
     fn send_signed_or_pinned_request<'a>(
         &'a self,
@@ -76,6 +78,17 @@ impl EgressPort for Gateway {
             let body: Value =
                 serde_json::from_slice(r.body_bytes.as_deref().expect("body")).expect("JCS");
             let reply = match body["operation"].as_str() {
+                Some("draft.upload") => {
+                    self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert!(r.enforce_draft_only_payload_guard);
+                    assert_eq!(
+                        r.headers.get("Idempotency-Key"),
+                        body["data"]["orderId"].as_str().map(str::to_owned).as_ref()
+                    );
+                    assert_eq!(body["data"]["102"], "0");
+                    assert_eq!(body["data"]["status"], "for-sign");
+                    json!({"bankDraftId":"external-17","bankSignoffUrl":"https://bank.test/drafts/17","bankStatus":"for-sign","uploadedAtEpochSeconds":1234})
+                }
                 Some("qr.register") => {
                     json!({"amount":body["data"]["amount"],"qrcId":"Q17","payloadUrl":"https://qr.nspk.ru/Q17","expiresAtEpochSeconds":4_000_000_000_i64})
                 }
@@ -160,6 +173,32 @@ async fn wait_for(host: &SqliteLifecycleHost, sql: &'static str) -> Result<(), E
     Ok(())
 }
 
+fn install_journal_tables(db: &aifina_store_sqlite::rusqlite::Connection) -> Result<(), Error> {
+    // Use the shipped definitions, including the journal and draft constraints.
+    let baseline =
+        include_str!("../../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql");
+    for name in [
+        "ref_currency",
+        "fin_account",
+        "fin_account_version",
+        "fin_journal_entry",
+        "fin_journal_line",
+        "fin_entry_seal",
+        "doc_draft_entry",
+    ] {
+        let prefix = format!("CREATE TABLE IF NOT EXISTS {name} (");
+        let body = baseline
+            .split_once(&prefix)
+            .expect("generated table")
+            .1
+            .split_once(") STRICT;")
+            .expect("STRICT")
+            .0;
+        db.execute_batch(&format!("{prefix}{body}) STRICT;"))?;
+    }
+    Ok(())
+}
+
 struct BankFixture {
     _dir: tempfile::TempDir,
     app: Router,
@@ -170,8 +209,13 @@ struct BankFixture {
     org: OrgId,
     conn: PaymentId,
     account: PaymentId,
+    state: Arc<ApiState>,
+    gateway: Arc<Gateway>,
 }
 async fn setup() -> Result<BankFixture, Error> {
+    setup_for(false).await
+}
+async fn setup_for(payment: bool) -> Result<BankFixture, Error> {
     let dir = tempfile::tempdir()?;
     let db_dir = dir.path().join("db");
     std::fs::create_dir(&db_dir)?;
@@ -220,17 +264,33 @@ async fn setup() -> Result<BankFixture, Error> {
     let store = Arc::new(SqliteBankStore(host.clone(), Arc::new(RwLock::new(seal))));
     let mut keys = aifina_licensing::TrustedKeyRing::empty();
     keys.insert("tochka", sk.verifying_key());
+    let gateway = Arc::new(Gateway::default());
     state.bank = Some(Arc::new(BankRuntime {
+        payment_mfa_keys: {
+            let mut issuers = aifina_licensing::TrustedKeyRing::empty();
+            issuers.insert("operator-mfa", sk.verifying_key());
+            issuers
+        },
+        preflight_dir: dir.path().join("preflight"),
         keys,
         store: store.clone(),
         transport: Arc::new(Proxyma {
-            egress: Arc::new(Gateway),
+            egress: gateway.clone(),
             endpoint: "https://bank.test".into(),
             pin: "00".repeat(32),
         }),
     }));
     let local = Arc::new(Local(host.clone(), OnceLock::new()));
-    state.command_bus = local.clone();
+    state.command_bus = if payment {
+        Arc::new(crate::authz_cqrs::AuthzCommandBus::new(
+            local.clone(),
+            state.authz.clone(),
+            None,
+            Arc::new(|| jiff::Timestamp::now().as_second()),
+        ))
+    } else {
+        local.clone()
+    };
     state.semantic_query = local.clone();
     let role = PersonaId::BankTreasuryOperator;
     let session = BearerSession {
@@ -259,7 +319,8 @@ async fn setup() -> Result<BankFixture, Error> {
         SodGovernanceMode::SoloFasttrack,
     )?;
     state.register_bearer_session("operator", session);
-    let app = build_router(Arc::new(state));
+    let state = Arc::new(state);
+    let app = build_router(state.clone());
     Ok(BankFixture {
         _dir: dir,
         app,
@@ -270,6 +331,8 @@ async fn setup() -> Result<BankFixture, Error> {
         org,
         conn,
         account,
+        state,
+        gateway,
     })
 }
 
@@ -285,6 +348,7 @@ async fn bank_smoke_router_queue_ticket_webhook_and_refresh_cas() -> Result<(), 
         org,
         conn,
         account,
+        ..
     } = setup().await?;
     let draft_path = format!("/api/v1/bank/payment-orders/{account}/push-draft");
     assert_eq!(call(&app, &draft_path, Some(&json!({})), "").await?.0, 403);
@@ -364,3 +428,6 @@ async fn bank_smoke_router_queue_ticket_webhook_and_refresh_cas() -> Result<(), 
 
 #[path = "statement_smoke.rs"]
 mod statements;
+
+#[path = "payment_order_smoke.rs"]
+mod payment_orders;

@@ -7,7 +7,8 @@ mod command_dispatch;
 mod defaults;
 mod endpoints;
 mod export;
-mod payments;
+pub(crate) mod payments;
+pub(crate) use payments::handle_push_payment_draft;
 mod readiness;
 mod sessions;
 
@@ -21,7 +22,7 @@ use endpoints::{
 use export::handle_export_xlsx;
 use payments::{
     handle_batch_sign_payments, handle_finbridge_wakeup, handle_flexcrm_deal_invoices,
-    handle_push_payment_draft, handle_submit_statutory_report,
+    handle_submit_statutory_report,
 };
 
 use crate::authz_runtime::AuthzRuntime;
@@ -290,6 +291,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         .merge(crate::routes::tax_regcontent::router())
         .merge(crate::routes::tax_returns::router())
         .merge(crate::routes::bank_connections::router())
+        .merge(crate::routes::bank_payment_orders::router())
         .merge(crate::routes::bank_statements::router())
         .merge(crate::routes::partner::partner_router())
         .merge(crate::routes::personas::personas_router())

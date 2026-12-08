@@ -202,6 +202,7 @@ fn b4_unsigned_bank_draft_forbids_unbound_proof_path() -> Result<(), String> {
         factor_kind: "webauthn_passkey".to_owned(),
         verified: true,
         issued_at_epoch_seconds: now - 5,
+        payment_scope: None,
         bound_operation: None,
         bound_amount_minor: None,
         bound_account: None,

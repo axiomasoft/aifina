@@ -290,6 +290,7 @@ fn sod01_73h_latch_delegation_run_as_dual_control_and_break_glass() -> Result<()
         factor_kind: "webauthn_passkey".to_owned(),
         verified: true,
         issued_at_epoch_seconds: t0 - 5,
+        payment_scope: None,
         bound_operation: Some("bank.payment.sign_send".to_owned()),
         bound_amount_minor: None,
         bound_account: None,

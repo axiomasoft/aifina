@@ -18,11 +18,13 @@ struct Enrolled {
     public_key_b64: String,
 }
 
-pub(super) fn verify(
+fn verify_factor(
     ctx: &TenantCtx,
     env: &CommandEnvelopeDto,
     body: &Value,
-) -> Result<Approval, ProblemDetails> {
+    ability: &str,
+    key_source: &str,
+) -> Result<(HumanActorProof, TrustedMfaEvidence), ProblemDetails> {
     let p = env.actor_proof.as_ref().ok_or_else(forbidden)?;
     let issued = body
         .get("approvalIssuedAt")
@@ -32,7 +34,7 @@ pub(super) fn verify(
     if p.algorithm != "ES256_HARDWARE" {
         return Err(forbidden());
     }
-    let path = std::env::var_os("AIFINA_TKS_HUMAN_KEYS").ok_or_else(forbidden)?;
+    let path = std::env::var_os(key_source).ok_or_else(forbidden)?;
     let keys: Vec<Enrolled> =
         serde_json::from_slice(&std::fs::read(path).map_err(|_| forbidden())?)
             .map_err(|_| forbidden())?;
@@ -44,7 +46,7 @@ pub(super) fn verify(
                 && k.key_id == p.key_id
         })
         .ok_or_else(forbidden)?;
-    let message=canonicalize_jcs_bytes(&json!({"ability":ABILITY,"orgId":ctx.org_id,"actorId":ctx.actor_id,"sessionId":ctx.session_id,"commandId":env.cmd_id,"idempotencyKey":env.idempotency_key,"challengeId":p.challenge_id,"payload":body})).map_err(|_|forbidden())?;
+    let message=canonicalize_jcs_bytes(&json!({"ability":ability,"orgId":ctx.org_id,"actorId":ctx.actor_id,"sessionId":ctx.session_id,"commandId":env.cmd_id,"idempotencyKey":env.idempotency_key,"challengeId":p.challenge_id,"payload":body})).map_err(|_|forbidden())?;
     if hex::encode(Sha256::digest(&message)) != p.digest_hex {
         return Err(forbidden());
     }
@@ -72,10 +74,20 @@ pub(super) fn verify(
         factor_kind: "webauthn_passkey".into(),
         verified: true,
         issued_at_epoch_seconds: issued,
-        bound_operation: Some(ABILITY.into()),
+        payment_scope: None,
+        bound_operation: Some(ability.into()),
         bound_amount_minor: None,
         bound_account: None,
     };
+    Ok((proof, ev))
+}
+
+pub(super) fn verify(
+    ctx: &TenantCtx,
+    env: &CommandEnvelopeDto,
+    body: &Value,
+) -> Result<Approval, ProblemDetails> {
+    let (proof, ev) = verify_factor(ctx, env, body, ABILITY, "AIFINA_TKS_HUMAN_KEYS")?;
     Approval::verify(
         ctx,
         body,
@@ -84,4 +96,47 @@ pub(super) fn verify(
         false,
         jiff::Timestamp::now().as_second(),
     )
+}
+
+/// The enrolled hardware key signs the exact order, amount, account, organization and session.
+pub(super) fn payment(
+    ctx: &TenantCtx,
+    env: &CommandEnvelopeDto,
+    body: &Value,
+) -> Result<aifina_pack_ru_bank::proxyma::Approval, ProblemDetails> {
+    let deny = || {
+        ProblemDetails::from_code(
+            "aifina.auth.ai_execution_forbidden",
+            "verified hardware payment approval required",
+        )
+    };
+    let (proof, mut evidence) = verify_factor(
+        ctx,
+        env,
+        body,
+        "bank.draft.push_unsigned",
+        "AIFINA_BANK_HUMAN_KEYS",
+    )
+    .map_err(|_| deny())?;
+    let id = body["orderId"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(deny)?;
+    let amount: aifina_core::Money =
+        serde_json::from_value(body["amount"].clone()).map_err(|_| deny())?;
+    let account = body["payeeAccount20"].as_str().ok_or_else(deny)?;
+    evidence.payment_scope = Some((ctx.org_id.clone(), id));
+    evidence.bound_amount_minor = Some(amount.minor);
+    evidence.bound_account = Some(account.to_owned());
+    if !proof.is_valid_at(jiff::Timestamp::now().as_second()) {
+        return Err(deny());
+    }
+    let registry_dir = std::env::var_os("AIFINA_BANK_PREFLIGHT_DIR")
+        .ok_or_else(deny)?
+        .into();
+    Ok(aifina_pack_ru_bank::proxyma::Approval {
+        proof,
+        evidence,
+        registry_dir,
+    })
 }

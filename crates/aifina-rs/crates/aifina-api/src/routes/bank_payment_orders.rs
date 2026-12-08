@@ -1,0 +1,204 @@
+//! Tenant-scoped payment form commands and projections.
+use super::personas::execute_query_view;
+use crate::{
+    middleware::PipelineRequestContext,
+    router::{ApiState, dispatch_idempotent_command},
+};
+use aifina_core::PaymentId;
+use aifina_pack_ru_bank::payment_orders;
+use axum::{
+    Router,
+    extract::{Extension, Path, State},
+    http::StatusCode,
+    response::Response,
+    routing::{get, post},
+};
+use serde_json::json;
+use std::sync::Arc;
+
+pub(crate) const ORDERS: &str = "/api/v1/bank/payment-orders";
+pub(crate) const ORDER: &str = "/api/v1/bank/payment-orders/{orderId}";
+pub(crate) fn router() -> Router<Arc<ApiState>> {
+    Router::new()
+        .route(ORDERS, post(create))
+        .route(ORDER, get(get_order))
+}
+#[utoipa::path(post,path="/api/v1/bank/payment-orders",tag="bank",params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="accountId, payeePartyId and form with 58n requisites"),responses((status=201,description="Local draft saved")))]
+pub(crate) async fn create(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    dispatch_idempotent_command(
+        s,
+        c,
+        payment_orders::CREATE,
+        StatusCode::CREATED,
+        |body| json!({"aggregateId":body["form"]["orderId"],"status":"DRAFT"}),
+    )
+    .await
+}
+#[utoipa::path(get,path="/api/v1/bank/payment-orders/{orderId}",tag="bank",params(("orderId"=String,Path)),responses((status=200,description="Saved form, draft status and sign-off receipt")))]
+pub(crate) async fn get_order(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    Path(id): Path<PaymentId>,
+) -> Response {
+    execute_query_view(s, c, payment_orders::VIEW, json!({"orderId":id})).await
+}
+
+/// Rebuild the PDP amount and account from the same immutable order used by the store.
+pub(crate) async fn bind_saved(
+    state: &ApiState,
+    ctx: &aifina_core::TenantCtx,
+    path: &str,
+    body: &mut serde_json::Value,
+    evidence: Option<&aifina_authz::TrustedMfaEvidence>,
+) -> Result<(), aifina_core::ProblemDetails> {
+    let forbidden = || {
+        aifina_core::ProblemDetails::from_code(
+            "aifina.auth.ai_execution_forbidden",
+            "payment proof binding mismatch",
+        )
+    };
+    let id = path.split('/').rev().nth(1).ok_or_else(forbidden)?;
+    evidence
+        .ok_or_else(forbidden)?
+        .verify_payment_scope(&ctx.org_id, id)?;
+    let q = aifina_ports::QueryRequest {
+        view_key: payment_orders::VIEW.into(),
+        filters: json!({"orderId":id}),
+        cursor: None,
+        limit: 1,
+    };
+    let page = state.semantic_query.execute(ctx, q).await?;
+    let order: aifina_ports::ValidatedPaymentOrder58n =
+        serde_json::from_value(page.data["form"].clone()).map_err(|_| forbidden())?;
+    if order.order_id.as_str() != id {
+        return Err(forbidden());
+    }
+    let fields = body.as_object_mut().ok_or_else(forbidden)?;
+    if fields
+        .get("payeeAccount20")
+        .is_some_and(|v| v.as_str() != Some(&order.payee_account20))
+    {
+        return Err(forbidden());
+    }
+    for (key, value) in [
+        ("orderId", json!(id)),
+        ("amount", json!(order.amount)),
+        ("bankAccount", json!(order.payee_account20)),
+    ] {
+        if fields
+            .insert(key.into(), value.clone())
+            .is_some_and(|existing| existing != value)
+        {
+            return Err(forbidden());
+        }
+    }
+    Ok(())
+}
+
+#[utoipa::path(post,path="/api/v1/bank/payment-orders/{orderId}/push-unsigned",tag="bank",params(("orderId"=String,Path)),request_body(content=Object,description="Human proof token for the saved payment order"),responses((status=202,description="Unsigned payment order queued"),(status=403,description="Interactive MFA required")))]
+pub(crate) async fn push_unsigned(
+    s: State<Arc<ApiState>>,
+    headers: axum::http::HeaderMap,
+    id: Path<String>,
+    ctx: Extension<PipelineRequestContext>,
+) -> Response {
+    crate::router::handle_push_payment_draft(s, headers, id, ctx).await
+}
+
+pub(crate) fn lookup_proof(
+    state: &ApiState,
+    ctx: &aifina_core::TenantCtx,
+    path: &str,
+    token: &str,
+    now: i64,
+) -> Option<aifina_ports::HumanActorProof> {
+    let proof = state.lookup_human_actor_proof(token).or_else(|| {
+        if path.ends_with("/push-draft") || path.ends_with("/push-unsigned") {
+            issuer_proof(state, ctx, token, now)
+        } else {
+            None
+        }
+    })?;
+    (proof.is_valid_at(now)
+        && proof.session_id == ctx.session_id
+        && proof.actor_user_id == ctx.actor_id)
+        .then_some(proof)
+}
+
+/// Admit a canonical payment assertion from a deployment-enrolled MFA issuer.
+fn issuer_proof(
+    state: &ApiState,
+    ctx: &aifina_core::TenantCtx,
+    token: &str,
+    now: i64,
+) -> Option<aifina_ports::HumanActorProof> {
+    use aifina_core::{ActorId, Money, OrgId, SessionId, canonicalize_jcs_bytes};
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use serde::{Deserialize, Serialize};
+    #[derive(Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Assertion {
+        ability: String,
+        org_id: OrgId,
+        actor_id: ActorId,
+        session_id: SessionId,
+        order_id: PaymentId,
+        amount: Money,
+        payee_account20: String,
+        issued_at: i64,
+        factor: String,
+    }
+    if token.len() > 4096 {
+        return None;
+    }
+    let (kid, rest) = token.split_once('.')?;
+    let (payload, sig) = rest.split_once('.')?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    let key = state.bank.as_ref()?.payment_mfa_keys.get(kid)?;
+    let signature =
+        ed25519_dalek::Signature::from_slice(&URL_SAFE_NO_PAD.decode(sig).ok()?).ok()?;
+    key.verify_strict(&bytes, &signature).ok()?;
+    let claims: Assertion = serde_json::from_slice(&bytes).ok()?;
+    if canonicalize_jcs_bytes(&claims).ok()? != bytes
+        || claims.org_id != ctx.org_id
+        || claims.actor_id != ctx.actor_id
+        || claims.session_id != ctx.session_id
+        || claims.ability != "bank.draft.push_unsigned"
+        || !matches!(
+            claims.factor.as_str(),
+            "webauthn_passkey" | "totp" | "gost_ukep" | "bank_dbo"
+        )
+    {
+        return None;
+    }
+    let proof = aifina_ports::HumanActorProof {
+        actor_user_id: claims.actor_id.clone(),
+        session_id: claims.session_id.clone(),
+        proof_token: token.into(),
+        issued_at_epoch_seconds: claims.issued_at,
+        max_age_seconds: 300,
+    };
+    if !proof.is_valid_at(now) {
+        return None;
+    }
+    state
+        .register_payment_proof(
+            proof.clone(),
+            aifina_authz::TrustedMfaEvidence {
+                actor_user_id: claims.actor_id,
+                session_id: claims.session_id,
+                factor_kind: claims.factor,
+                verified: true,
+                issued_at_epoch_seconds: claims.issued_at,
+                payment_scope: Some((claims.org_id, claims.order_id)),
+                bound_operation: Some(claims.ability),
+                bound_amount_minor: Some(claims.amount.minor),
+                bound_account: Some(claims.payee_account20),
+            },
+        )
+        .ok()?;
+    Some(proof)
+}

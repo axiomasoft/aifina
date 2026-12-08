@@ -104,6 +104,8 @@ pub(super) async fn execute_barriers_2_to_9(
     }
 
     if let Some(ability) = match (method.as_str(), route_template.as_str()) {
+        ("POST", crate::routes::bank_payment_orders::ORDERS) => Some("bank.draft.create"),
+        ("GET", crate::routes::bank_payment_orders::ORDER) => Some("bank.statement.read"),
         ("POST", crate::routes::bank_connections::QR) => Some("bank.draft.create"),
         ("POST", crate::routes::bank_connections::WEBHOOK) => Some("bank.statement.import_match"),
         ("GET", "/api/v1/bank/connections") => Some("bank.statement.read"),
@@ -195,11 +197,6 @@ pub(super) async fn execute_barriers_2_to_9(
 
     if let Some(fields) = parsed_body.as_object_mut() {
         fields.remove("humanProofToken");
-        if path.ends_with("/push-draft")
-            && let Some(payee) = fields.get("payeeAccount20").cloned()
-        {
-            fields.insert("bankAccount".into(), payee);
-        }
     }
 
     let human_actor_proof = if is_ai_forbidden_route(&method, &path) {
@@ -210,7 +207,7 @@ pub(super) async fn execute_barriers_2_to_9(
                     .ai_delegated_sessions
                     .contains(tenant_ctx.session_id.as_str()))
             })
-            .unwrap_or(false);
+            .unwrap_or(true);
         if tenant_ctx.actor_kind != ActorKind::Human || delegated_by_ai {
             let prob = ProblemDetails::from_code(
                 "aifina.auth.ai_execution_forbidden",
@@ -234,7 +231,13 @@ pub(super) async fn execute_barriers_2_to_9(
             .with_correlation_id(correlation_id.to_string());
             return jcs_problem_response(&prob);
         };
-        let Some(proof) = state.lookup_human_actor_proof(token) else {
+        let Some(proof) = crate::routes::bank_payment_orders::lookup_proof(
+            &state,
+            &tenant_ctx,
+            &path,
+            token,
+            now_secs,
+        ) else {
             let prob = ProblemDetails::from_code(
                 "aifina.auth.ai_execution_forbidden",
                 "HumanActorProof token is unknown or unverified",
@@ -257,19 +260,24 @@ pub(super) async fn execute_barriers_2_to_9(
         {
             return jcs_problem_response(&aifina_store_pg::adapters::ru_tks::approval::forbidden());
         }
+        if route_ability_for_human_proof(&path) == Some("bank.draft.push_unsigned")
+            && let Err(error) = crate::routes::bank_payment_orders::bind_saved(
+                &state,
+                &tenant_ctx,
+                &path,
+                &mut parsed_body,
+                trusted_ev.as_ref(),
+            )
+            .await
+        {
+            return jcs_problem_response(&error);
+        }
         let binding = route_ability_for_human_proof(&path).map(|ability_key| {
-            aifina_authz::OperationProofBinding {
-                ability_key: ability_key.to_owned(),
-                amount_minor: parsed_body
-                    .get("amount")
-                    .and_then(|a| a.get("minor"))
-                    .and_then(Value::as_str)
-                    .and_then(|s| s.parse::<i64>().ok()),
-                account: parsed_body
-                    .get("bankAccount")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            }
+            aifina_authz::OperationProofBinding::from_payload(
+                ability_key,
+                &tenant_ctx.org_id,
+                &parsed_body,
+            )
         });
         if let Err(prob) = aifina_authz::HumanActorProofVerifier::verify(
             Some(&proof),

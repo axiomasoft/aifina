@@ -52,3 +52,45 @@ impl aifina_pack_ru_bank::statement::StatementStore for Transaction<'_> {
         )
     }
 }
+
+#[test]
+fn payment_order_smoke_direct_insert_rejects_nonzero_payer_kpp() -> rusqlite::Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    db.execute_batch(
+        "PRAGMA foreign_keys=ON; CREATE TABLE core_organization (id TEXT PRIMARY KEY) STRICT;",
+    )?;
+    db.execute_batch(MIGRATION)?;
+    let org = aifina_core::OrgId::generate();
+    let account = aifina_core::PaymentId::generate();
+    let conn = aifina_core::PaymentId::generate();
+    let order = aifina_core::PaymentId::generate();
+    let payee = aifina_core::PartyId::generate();
+    db.execute("INSERT INTO core_organization VALUES (?1)", [org.as_str()])?;
+    db.execute("INSERT INTO bnk_connection (id,org_id,provider_code,proxyma_secret_ref) VALUES (?1,?2,'tochka','secret')",[conn.as_str(),org.as_str()])?;
+    db.execute(
+        "INSERT INTO bnk_account VALUES (?1,?2,?3,'12345678901234567890','123456789','RUB')",
+        [account.as_str(), org.as_str(), conn.as_str()],
+    )?;
+    let sql = "INSERT INTO bnk_payment_order_58n (id,org_id,account_id,payee_party_id,order_kind,document_number,document_date,amount_minor,currency_code,state,purpose_24,payee_account,payee_bic,payer_status_101,payer_kpp_102,payee_kpp_103,kbk_104,municipality_105,uin_22,order_jcs) VALUES (?1,?2,?3,?4,'BUDGET_ENP_58N','42','2026-12-08',105,'RUB','DRAFT','test','12345678901234567890','123456789','01',?5,'123456789','12345678901234567890','0','0','{}')";
+    let insert = |kpp| {
+        db.execute(
+            sql,
+            [
+                order.as_str(),
+                org.as_str(),
+                account.as_str(),
+                payee.as_str(),
+                kpp,
+            ],
+        )
+    };
+    assert_eq!(
+        insert("123456789")
+            .expect_err("CHECK")
+            .sqlite_error()
+            .map(|e| e.extended_code),
+        Some(rusqlite::ffi::SQLITE_CONSTRAINT_CHECK)
+    );
+    assert_eq!(insert("0")?, 1);
+    Ok(())
+}

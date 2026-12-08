@@ -139,6 +139,8 @@ pub struct ValidatedPaymentOrder58n {
 pub struct BankDraftUploadReceipt {
     /// Bank-side draft identifier.
     pub bank_draft_id: String,
+    /// Bank HTTPS URL for interactive sign-off.
+    pub bank_signoff_url: String,
     /// Strictly `"for-sign"` or `"CREATED"`.
     pub bank_status: String,
     /// Upload timestamp in Unix epoch seconds.

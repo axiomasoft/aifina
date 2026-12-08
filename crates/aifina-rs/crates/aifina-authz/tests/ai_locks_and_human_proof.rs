@@ -67,6 +67,7 @@ fn nine_ai_locks_mcp_registration_and_human_proof_edges() -> Result<(), String> 
         factor_kind: "webauthn_passkey".to_owned(),
         verified: true,
         issued_at_epoch_seconds: now - 10,
+        payment_scope: Some((org.clone(), aifina_core::PaymentId::generate())),
         bound_operation: Some("bank.draft.push_unsigned".to_owned()),
         bound_amount_minor: Some(250_000),
         bound_account: Some("40702810900000001234".to_owned()),
@@ -137,6 +138,7 @@ fn nine_ai_locks_mcp_registration_and_human_proof_edges() -> Result<(), String> 
 
     // Proof edge cases: 300s passes, 301s with max_age_seconds=600 fails, future fails, wrong session fails.
     let op_bind = OperationProofBinding {
+        payment_scope: fresh_ev.payment_scope.clone(),
         ability_key: "bank.draft.push_unsigned".to_owned(),
         amount_minor: Some(250_000),
         account: Some("40702810900000001234".to_owned()),
@@ -201,6 +203,7 @@ fn nine_ai_locks_mcp_registration_and_human_proof_edges() -> Result<(), String> 
         .is_err()
     );
     let wrong_amt = OperationProofBinding {
+        payment_scope: fresh_ev.payment_scope.clone(),
         ability_key: "bank.draft.push_unsigned".to_owned(),
         amount_minor: Some(999_999),
         account: Some("40702810900000001234".to_owned()),

@@ -16,7 +16,7 @@ use aifina_core::{ProblemDetails, canonicalize_jcs_string};
 use aifina_ports::{CommandEnvelope, QueryRequest};
 
 use crate::authz_cqrs::with_human_proof_ctx;
-use crate::middleware::{PipelineRequestContext, current_epoch_secs};
+use crate::middleware::PipelineRequestContext;
 use crate::router::ApiState;
 use crate::wire::{ResponseMeta, SuccessEnvelope, jcs_json_response, jcs_problem_response};
 
@@ -50,7 +50,7 @@ pub fn personas_router() -> Router<Arc<ApiState>> {
         )
         .route(
             "/api/v1/bank/payment-orders/{orderId}/push-unsigned",
-            post(handle_push_unsigned_draft),
+            post(super::bank_payment_orders::push_unsigned),
         )
 }
 
@@ -369,27 +369,4 @@ async fn handle_export_stream_get(
             &prob.with_correlation_id(pctx.tenant_ctx.correlation_id.to_string()),
         ),
     }
-}
-
-async fn handle_push_unsigned_draft(
-    State(state): State<Arc<ApiState>>,
-    AxumPath(order_id): AxumPath<String>,
-    Extension(pctx): Extension<PipelineRequestContext>,
-) -> Response<Body> {
-    let _ = current_epoch_secs(&state);
-    let mut payload = pctx.parsed_body.clone();
-    if let Some(obj) = payload.as_object_mut() {
-        obj.entry("resourceId".to_owned())
-            .or_insert_with(|| json!(order_id));
-    } else {
-        payload = json!({ "resourceId": order_id });
-    }
-    execute_command_route(
-        state,
-        pctx,
-        "bank.draft.push_unsigned",
-        payload,
-        Some(StatusCode::CREATED),
-    )
-    .await
 }

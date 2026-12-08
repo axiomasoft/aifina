@@ -393,6 +393,11 @@ impl AdaptiveSodEngine {
             ));
         }
         let op_binding = OperationProofBinding {
+            payment_scope: ctx
+                .resource_id
+                .parse()
+                .ok()
+                .map(|id| (ctx.org_id.clone(), id)),
             ability_key: ctx.ability_key.clone(),
             amount_minor: ctx.amount_minor,
             account: ctx.bank_account_key.clone(),

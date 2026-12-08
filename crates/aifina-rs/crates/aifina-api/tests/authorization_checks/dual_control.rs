@@ -26,6 +26,7 @@ pub(super) async fn approve_once(
             factor_kind: "webauthn".to_owned(),
             verified: true,
             issued_at_epoch_seconds: now - 5,
+            payment_scope: None,
             bound_operation: Some("bank.payment.sign_send".to_owned()),
             bound_amount_minor: None,
             bound_account: None,

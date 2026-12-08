@@ -9,7 +9,7 @@ use aifina_treasury::{
 };
 use serde::Serialize;
 
-use crate::{statement, webhook_verifier::Notice};
+use crate::{payment_orders, statement, webhook_verifier::Notice};
 
 /// CQRS key for unsigned draft upload.
 pub const DRAFT: &str = "bank.push_payment_order_draft";
@@ -24,7 +24,7 @@ pub const CONNECTIONS: &str = "bank.connections";
 pub fn command_ability(key: &str) -> Option<&'static str> {
     match key {
         DRAFT => Some("bank.draft.push_unsigned"),
-        QR => Some("bank.draft.create"),
+        QR | payment_orders::CREATE => Some("bank.draft.create"),
         statement::CATEGORIZE => Some("bank.statement.post"),
         statement::IMPORT | statement::SYNC | NOTICE => Some("bank.statement.import_match"),
         _ => None,
@@ -35,7 +35,11 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
     if key == statement::model::PREVIEW {
         return Some("bank.statement.post");
     }
-    matches!(key, CONNECTIONS | statement::TRANSACTIONS).then_some("bank.statement.read")
+    matches!(
+        key,
+        CONNECTIONS | payment_orders::VIEW | statement::TRANSACTIONS
+    )
+    .then_some("bank.statement.read")
 }
 
 pub(crate) fn invalid(_: impl std::fmt::Display) -> ProblemDetails {
@@ -92,6 +96,8 @@ pub async fn enqueue(
     scope(db, ctx).await?;
     let org = ctx.org_id.as_str();
     let (kind, sql, args, body) = match key {
+        payment_orders::CREATE => return payment_orders::create(db, ctx, raw).await,
+        DRAFT => return payment_orders::enqueue(db, ctx, raw, idem, now).await,
         statement::IMPORT => return statement::import_file(db, ctx, raw).await,
         statement::CATEGORIZE => return statement::categorize(db, ctx, raw, now).await,
         statement::SYNC => {
@@ -134,21 +140,6 @@ pub async fn enqueue(
                     qr.amount.currency.as_str().into(),
                 ],
                 encode(&qr)?,
-            )
-        }
-        DRAFT => {
-            let order: aifina_ports::ValidatedPaymentOrder58n =
-                serde_json::from_str(raw).map_err(invalid)?;
-            crate::proxyma::approval(ctx, &order, now / 1000)?;
-            (
-                "DRAFT",
-                "SELECT min(connection_id) AS connection_id FROM bnk_account WHERE org_id=$1 AND account_20=$2 AND currency_code=$3 HAVING count(*)=1",
-                vec![
-                    org.into(),
-                    order.payer_account20.as_str().into(),
-                    order.amount.currency.as_str().into(),
-                ],
-                encode(&order)?,
             )
         }
         NOTICE => {
@@ -234,7 +225,7 @@ async fn claim(
             return Ok(Progress::Idle);
         }
         if s("job_kind")? == "DRAFT" {
-            Operation::Draft(serde_json::from_str(s("request_jcs")?).map_err(invalid)?)
+            payment_orders::operation(s("request_jcs")?)?
         } else if s("job_kind")? == "QR" {
             Operation::Qr(serde_json::from_str(s("request_jcs")?).map_err(invalid)?)
         } else {
@@ -284,26 +275,34 @@ pub async fn transition(
             db.execute("UPDATE bnk_connection SET expires_at_ms=0 WHERE org_id=$1 AND id=$2 AND token_generation=$3 AND fencing_token_seq=$4",vec![org.into(),w.connection.as_str().into(),generation.into(),fence.into()]).await?;
             db.execute("UPDATE bnk_sync_job SET state='QUEUED' WHERE org_id=$1 AND id=$2 AND state='DISPATCHING'",vec![org.into(),w.job.as_str().into()]).await?
         }
-        Transition::Complete(w,Reply::Statement(batch))=>{
+        Transition::Complete(w, Reply::Statement(batch)) => {
             match &w.operation {
-                Operation::Statement(_)=>(),
-                Operation::Poll(poll) if poll.account20==batch.account20 && poll.period==batch.period=>(),
-                _=>return Err(invalid("unexpected statement scope")),
+                Operation::Statement(_) => (),
+                Operation::Poll(poll)
+                    if poll.account20 == batch.account20 && poll.period == batch.period => {}
+                _ => return Err(invalid("unexpected statement scope")),
             }
             // Win the reservation before applying any rows; import failure rolls the CAS back.
-            let (generation,fence)=numbers(&w)?;
+            let (generation, fence) = numbers(&w)?;
             let changed=db.execute(
                 "UPDATE bnk_sync_job SET state='DONE' WHERE org_id=$1 AND id=$2 AND connection_id=$3 AND state='DISPATCHING'
                  AND EXISTS (SELECT 1 FROM bnk_connection WHERE org_id=$1 AND id=$3 AND token_generation=$4 AND fencing_token_seq=$5)",
                 vec![org.into(),w.job.as_str().into(),w.connection.as_str().into(),generation.into(),fence.into()],
             ).await?;
-            if changed==0 {return Ok(Progress::Idle);}
-            let receipt=statement::import_poll(db,ctx,&w.connection,&batch).await?;
-            db.execute("UPDATE bnk_sync_job SET request_jcs=$1 WHERE org_id=$2 AND id=$3",
-                vec![receipt.into(),org.into(),w.job.as_str().into()]).await?
+            if changed == 0 {
+                return Ok(Progress::Idle);
+            }
+            let receipt = statement::import_poll(db, ctx, &w.connection, &batch).await?;
+            db.execute(
+                "UPDATE bnk_sync_job SET request_jcs=$1 WHERE org_id=$2 AND id=$3",
+                vec![receipt.into(), org.into(), w.job.as_str().into()],
+            )
+            .await?
         }
-        Transition::Complete(w,Reply::Draft(draft)) if matches!(w.operation,Operation::Draft(_))=>{
-            db.execute("UPDATE bnk_sync_job SET state='DONE',request_jcs=$1 WHERE org_id=$2 AND id=$3 AND state='DISPATCHING'",vec![encode(&draft)?.into(),org.into(),w.job.as_str().into()]).await?
+        Transition::Complete(w, Reply::Draft(draft))
+            if matches!(w.operation, Operation::Draft { .. }) =>
+        {
+            payment_orders::complete(db, org, &w.job, &draft).await?
         }
         Transition::Complete(w, Reply::Ticket(t)) => {
             let Operation::Qr(q) = w.operation else {
@@ -345,6 +344,7 @@ pub async fn query(
     filters: &str,
 ) -> Result<String, ProblemDetails> {
     match key {
+        payment_orders::VIEW => payment_orders::view(db, ctx, filters).await,
         CONNECTIONS => connections(db, ctx).await,
         statement::TRANSACTIONS => statement::transactions(db, ctx).await,
         statement::model::PREVIEW => {

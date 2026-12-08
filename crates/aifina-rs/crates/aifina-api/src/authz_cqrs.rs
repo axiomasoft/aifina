@@ -309,21 +309,7 @@ impl AuthzCommandBus {
             Ok((del, ev))
         })?;
 
-        let binding = OperationProofBinding {
-            ability_key: ability_key.to_owned(),
-            amount_minor: cmd
-                .payload
-                .get("amount")
-                .and_then(|a| a.get("minor"))
-                .and_then(Value::as_str)
-                .and_then(|s| s.parse::<i64>().ok()),
-            account: cmd
-                .payload
-                .get("bankAccount")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        };
-
+        let binding = OperationProofBinding::from_payload(ability_key, &ctx.org_id, &cmd.payload);
         let spec = lookup_ability(ability_key);
         if spec.is_some_and(|s| {
             s.ai_forbidden || s.requires_mfa || s.write_tier == WriteTier::Tier3Critical

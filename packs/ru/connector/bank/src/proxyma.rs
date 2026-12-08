@@ -15,7 +15,15 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::sync::Arc;
 
 /// Trusted interactive evidence scoped to one admitted draft and its post-commit upload.
-pub type Approval = (HumanActorProof, TrustedMfaEvidence);
+#[derive(Clone)]
+pub struct Approval {
+    /// Verified interactive factor.
+    pub proof: HumanActorProof,
+    /// Trusted evidence retained by the issuer.
+    pub evidence: TrustedMfaEvidence,
+    /// Deployment-managed payee registry, outside user-controlled storage.
+    pub registry_dir: std::path::PathBuf,
+}
 tokio::task_local! {
     /// Authenticated evidence retained in memory across the short commit and dispatch.
     pub static DRAFT_APPROVAL: Option<Approval>;
@@ -36,7 +44,7 @@ pub(crate) fn approval(
             )
             .with_status(403)
         })?;
-    verify_order(ctx, &pair.0, Some(&pair.1), order, now)?;
+    verify_order(ctx, &pair.proof, Some(&pair.evidence), order, now)?;
     Ok(pair)
 }
 fn verify_order(
@@ -54,6 +62,12 @@ fn verify_order(
         .with_status(403));
     }
     let binding = OperationProofBinding {
+        payment_scope: order
+            .order_id
+            .as_str()
+            .parse()
+            .ok()
+            .map(|id| (ctx.org_id.clone(), id)),
         ability_key: "bank.draft.push_unsigned".into(),
         amount_minor: Some(order.amount.minor),
         account: Some(order.payee_account20.clone()),
@@ -102,6 +116,18 @@ pub struct Proxyma {
 }
 fn upstream() -> ProblemDetails {
     ProblemDetails::from_code("aifina.bank.upstream", "unconfirmed bank response").with_status(502)
+}
+fn https_url(raw: &str) -> Result<url::Url, ProblemDetails> {
+    let url = url::Url::parse(raw).map_err(|_| upstream())?;
+    if url.scheme() != "https"
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(upstream());
+    }
+    Ok(url)
 }
 fn decode<T: DeserializeOwned>(response: &EgressResponse) -> Result<T, ProblemDetails> {
     if !(200..300).contains(&response.status_code) {
@@ -183,8 +209,8 @@ impl BankTransport for Proxyma {
                 now,
             };
             let response=match &work.operation{
-                Operation::Draft(order)=>{
-                    let (proof,ev)=approval(ctx,order,now/1000)?;
+                Operation::Draft{order,..}=>{
+                    let Approval {proof,evidence:ev,..}=approval(ctx,order,now/1000)?;
                     let connector=Connector{evidence:Some(&ev),..c};
                     return connector.push_payment_order_draft(&ctx.org_id,&BankConnectionId(work.connection.as_prefixed().clone()),&proof,order).await.map(Reply::Draft)
                 }
@@ -197,7 +223,7 @@ impl BankTransport for Proxyma {
                 return Ok(Reply::Unauthorized);
             }
             Ok(match &work.operation {
-                Operation::Draft(_) => return Err(upstream()),
+                Operation::Draft { .. } => return Err(upstream()),
                 Operation::Refresh => Reply::Rotated(decode(&response)?),
                 Operation::Qr(q) => Reply::Ticket(
                     decode::<QrRegistration>(&response)?
@@ -265,13 +291,40 @@ impl BankConnectorPort for Connector<'_> {
         Box::pin(async move {
             self.bind(org, conn)?;
             verify_order(self.ctx, proof, self.evidence, order, self.now / 1000)?;
-            let bytes = self
-                .profile()?
-                .draft_payload(order)
+            let Operation::Draft {
+                order: reserved,
+                form_jcs,
+            } = &self.work.operation
+            else {
+                return Err(upstream());
+            };
+            if **reserved != *order || self.work.job.as_str() != order.order_id.as_str() {
+                return Err(upstream());
+            }
+            let status = self.profile()?.draft_status();
+            let url = https_url(&self.proxy.endpoint)?;
+            if url.query().is_some() {
+                return Err(upstream());
+            }
+            let bytes =
+                aifina_treasury::payments::draft_only_enforcer::DraftOnlyEgressEnforcer::prepare(
+                    url.path(),
+                    form_jcs.as_bytes(),
+                    status,
+                )
                 .map_err(|_| upstream())?;
             let data: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| upstream())?;
+            if serde_json::from_value::<ValidatedPaymentOrder58n>(data.clone())
+                .map_err(|_| upstream())?
+                != *order
+            {
+                return Err(upstream());
+            }
             let receipt: BankDraftUploadReceipt = decode(&self.call("draft.upload", &data).await?)?;
-            if !matches!(receipt.bank_status.as_str(), "for-sign" | "CREATED") {
+            https_url(&receipt.bank_signoff_url)?;
+            if receipt.bank_draft_id.trim().is_empty()
+                || !matches!(receipt.bank_status.as_str(), "for-sign" | "CREATED")
+            {
                 return Err(upstream());
             }
             Ok(receipt)

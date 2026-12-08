@@ -4616,6 +4616,41 @@ CALL axioma.install_paired_force_rls('public', 'bnk_cat_rule', 'org_id', NULL, N
 DROP TRIGGER IF EXISTS trg_worm_bnk_cat_rule_trunc ON public.bnk_cat_rule;
 CREATE TRIGGER trg_worm_bnk_cat_rule_trunc BEFORE TRUNCATE ON public.bnk_cat_rule FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.bnk_payment_order_58n
+CREATE TABLE IF NOT EXISTS public.bnk_payment_order_58n (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    account_id TEXT COLLATE "C" NOT NULL CHECK (account_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    payee_party_id TEXT COLLATE "C" NOT NULL CHECK (payee_party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    order_kind TEXT COLLATE "C" NOT NULL CHECK (order_kind IN ('COMMERCIAL', 'BUDGET_ENP_58N')),
+    document_number TEXT COLLATE "C" NOT NULL CHECK (length(trim(document_number)) > 0),
+    document_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(document_date)),
+    amount_minor BIGINT NOT NULL CHECK (amount_minor BETWEEN 1 AND 999999999999999),
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    state TEXT COLLATE "C" NOT NULL CHECK (state IN ('DRAFT', 'VALIDATED', 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK')),
+    purpose_24 TEXT COLLATE "C" NOT NULL CHECK (length(trim(purpose_24)) > 0),
+    payee_account TEXT COLLATE "C" NOT NULL CHECK (length(payee_account) = 20),
+    payee_bic TEXT COLLATE "C" NOT NULL CHECK (length(payee_bic) = 9),
+    payer_status_101 TEXT COLLATE "C",
+    payer_kpp_102 TEXT COLLATE "C",
+    payee_kpp_103 TEXT COLLATE "C",
+    kbk_104 TEXT COLLATE "C",
+    municipality_105 TEXT COLLATE "C",
+    uin_22 TEXT COLLATE "C",
+    order_jcs TEXT COLLATE "C" NOT NULL CHECK ((order_jcs::jsonb IS NOT NULL)),
+    external_draft_id TEXT COLLATE "C",
+    bank_signoff_url TEXT COLLATE "C",
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
+    CHECK (state <> 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK' OR (external_draft_id IS NOT NULL AND bank_signoff_url IS NOT NULL)),
+    CHECK (substr(id, 1, 4) = 'pay_'),
+    CHECK (order_kind <> 'BUDGET_ENP_58N' OR (payer_status_101 IS NOT NULL AND length(payer_status_101) = 2 AND payer_kpp_102 IS NOT NULL AND length(trim(payer_kpp_102)) > 0 AND payee_kpp_103 IS NOT NULL AND length(payee_kpp_103) = 9 AND kbk_104 IS NOT NULL AND length(kbk_104) = 20 AND municipality_105 IS NOT NULL AND length(trim(municipality_105)) > 0 AND uin_22 IS NOT NULL AND length(trim(uin_22)) > 0 AND payer_status_101 = '01' AND payer_kpp_102 = '0' AND municipality_105 = '0')),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CALL axioma.install_paired_force_rls('public', 'bnk_payment_order_58n', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_bnk_payment_order_58n_trunc ON public.bnk_payment_order_58n;
+CREATE TRIGGER trg_worm_bnk_payment_order_58n_trunc BEFORE TRUNCATE ON public.bnk_payment_order_58n FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;

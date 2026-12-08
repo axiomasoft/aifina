@@ -192,9 +192,27 @@ impl LocalCoreEngine {
         } else {
             None
         };
+        let draft_approval = if envelope.command_type == aifina_pack_ru_bank::storage::DRAFT {
+            let approval = super::tks_approval::payment(&ctx, &envelope, &payload_val)
+                .map_err(problem_from_core)?;
+            if crate::BANK_CONNECTOR.try_with(|_| ()).is_err() {
+                return Err(problem_from_core(
+                    ProblemDetails::from_code(
+                        "aifina.bank.unavailable",
+                        "native bank gateway unavailable",
+                    )
+                    .with_status(503),
+                ));
+            }
+            Some(approval)
+        } else {
+            None
+        };
         let bank_key = matches!(
             envelope.command_type.as_str(),
-            aifina_pack_ru_bank::storage::QR | aifina_pack_ru_bank::statement::SYNC
+            aifina_pack_ru_bank::storage::QR
+                | aifina_pack_ru_bank::statement::SYNC
+                | aifina_pack_ru_bank::storage::DRAFT
         )
         .then(|| envelope.idempotency_key.clone());
         let prediction = if envelope.command_type == aifina_pack_ru_bank::statement::CATEGORIZE
@@ -217,27 +235,33 @@ impl LocalCoreEngine {
                 payload: wrapped_payload,
             },
         );
-        let receipt = match approval {
-            Some(a) => a.run(dispatch).await,
-            None => match prediction {
-                Some(prediction) => prediction.run(dispatch).await,
-                None => dispatch.await,
-            },
-        }
-        .map_err(problem_from_core)?;
+        let run = async {
+            let receipt = match approval {
+                Some(a) => a.run(dispatch).await,
+                None => match prediction {
+                    Some(prediction) => prediction.run(dispatch).await,
+                    None => dispatch.await,
+                },
+            }
+            .map_err(problem_from_core)?;
 
-        if let Some(key) = bank_key
-            && let Ok(proxy) = crate::BANK_CONNECTOR.try_with(std::sync::Arc::clone)
-        {
-            let store = aifina_store_sqlite::treasury::SqliteBankStore(
-                self.host.clone(),
-                self.authority.clone(),
-            );
-            aifina_pack_ru_bank::proxyma::deliver(&store, proxy.as_ref(), &ctx, &key)
-                .await
-                .map_err(problem_from_core)?;
-        }
+            if let Some(key) = bank_key
+                && let Ok(proxy) = crate::BANK_CONNECTOR.try_with(std::sync::Arc::clone)
+            {
+                let store = aifina_store_sqlite::treasury::SqliteBankStore(
+                    self.host.clone(),
+                    self.authority.clone(),
+                );
+                aifina_pack_ru_bank::proxyma::deliver(&store, proxy.as_ref(), &ctx, &key)
+                    .await
+                    .map_err(problem_from_core)?;
+            }
 
+            Ok::<_, ProblemDetailsDto>(receipt)
+        };
+        let receipt = aifina_pack_ru_bank::proxyma::DRAFT_APPROVAL
+            .scope(draft_approval, run)
+            .await?;
         let aggregate_id = receipt
             .data
             .get("aggregateId")

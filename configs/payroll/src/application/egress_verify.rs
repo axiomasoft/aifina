@@ -186,11 +186,13 @@ pub fn verify_efs1_human_proof(
         factor_kind: "webauthn_passkey".into(),
         verified: true,
         issued_at_epoch_seconds: p.issued_at_epoch_seconds,
+        payment_scope: None,
         bound_operation: Some("hr.efs1.submit_signed".into()),
         bound_amount_minor: None,
         bound_account: Some(bound_ref.clone()),
     };
     let binding = OperationProofBinding {
+        payment_scope: None,
         ability_key: "hr.efs1.submit_signed".into(),
         amount_minor: None,
         account: Some(bound_ref),

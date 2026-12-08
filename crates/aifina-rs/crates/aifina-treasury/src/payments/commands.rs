@@ -86,6 +86,7 @@ mod tests {
             ..facts
         })?;
         let mut receipt = BankDraftUploadReceipt {
+            bank_signoff_url: "https://bank.example/drafts/1".into(),
             bank_draft_id: "draft-42".into(),
             bank_status: "CREATED".into(),
             uploaded_at_epoch_seconds: 1,

@@ -41,6 +41,7 @@ impl AuthzRuntime {
             factor_kind: "webauthn_passkey".to_owned(),
             verified: true,
             issued_at_epoch_seconds: proof.issued_at_epoch_seconds,
+            payment_scope: None,
             bound_operation: None,
             bound_amount_minor: None,
             bound_account: None,

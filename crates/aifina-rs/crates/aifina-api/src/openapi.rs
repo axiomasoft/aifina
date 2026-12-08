@@ -188,22 +188,6 @@ fn openapi_post_manual_memo() {}
 )]
 #[allow(dead_code)]
 fn openapi_red_storno() {}
-/// Push unsigned payment order draft to bank (`POST /api/v1/bank/payment-orders/{orderId}/push-draft`, `ai_forbidden = true`).
-#[utoipa::path(
-    post,
-    path = "/api/v1/bank/payment-orders/{orderId}/push-draft",
-    tag = "bank",
-    params(("orderId" = String, Path, description = "Payment order prefixed ULID (`pay_...`)")),
-    request_body(content = Object, description = "ValidatedPaymentOrder58n fields and a session-bound humanProofToken for the exact amount and payee account"),
-    responses(
-        (status = 201, description = "Development receipt for an unsigned draft"),
-        (status = 202, description = "Unsigned payment order queued for draft upload"),
-        (status = 403, description = "AI execution forbidden (`ai_forbidden = true`)", body = ProblemDetailsDto)
-    )
-)]
-#[allow(dead_code)]
-fn openapi_push_payment_draft() {}
-
 /// Stream `.xlsx` export artifact (`POST /api/v1/reports/export/xlsx`, `streaming_artifact`).
 #[utoipa::path(
     post,
@@ -262,6 +246,8 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::bank_statements::import_file,
         crate::routes::bank_statements::transactions,
         crate::routes::bank_statements::categorize,
+        crate::routes::bank_payment_orders::create,
+        crate::routes::bank_payment_orders::get_order,
         crate::routes::bank_connections::connections,
         crate::routes::bank_connections::qr,
         crate::routes::bank_connections::webhook,
@@ -273,7 +259,8 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::tax_returns::kudir,
         openapi_post_manual_memo,
         openapi_red_storno,
-        openapi_push_payment_draft,
+        crate::router::payments::handle_push_payment_draft,
+        crate::routes::bank_payment_orders::push_unsigned,
         openapi_export_xlsx,
         openapi_mcp_v1,
         openapi_finbridge_wakeup

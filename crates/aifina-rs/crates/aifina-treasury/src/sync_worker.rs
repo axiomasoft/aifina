@@ -62,7 +62,12 @@ pub enum Operation {
     /// Pull an account statement for a verified booking interval.
     Poll(StatementPoll),
     /// Unsigned, interactively authorized order.
-    Draft(Box<aifina_ports::ValidatedPaymentOrder58n>),
+    Draft {
+        /// Bank port projection.
+        order: Box<aifina_ports::ValidatedPaymentOrder58n>,
+        /// Canonical form including budget fields.
+        form_jcs: String,
+    },
 }
 
 /// Scoped provider request for an explicit statement pull.

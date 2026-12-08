@@ -14,6 +14,7 @@ pub(super) fn table() -> TableSpec {
         NAME,
         vec![
             req("account_id", PrefixedUlid),
+            req("payee_party_id", PrefixedUlid),
             req("order_kind", Text).with_check("order_kind IN ('COMMERCIAL', 'BUDGET_ENP_58N')"),
             req("document_number", Text).with_check("length(trim(document_number)) > 0"),
             req("document_date", BusinessDate),
@@ -21,7 +22,8 @@ pub(super) fn table() -> TableSpec {
                 .with_check("amount_minor BETWEEN 1 AND 999999999999999"),
             req("currency_code", Text)
                 .with_check("length(currency_code) = 3 AND upper(currency_code) = currency_code"),
-            req("state", Text).with_check("state IN ('DRAFT', 'VALIDATED', 'UPLOADED_DRAFT')"),
+            req("state", Text)
+                .with_check("state IN ('DRAFT', 'VALIDATED', 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK')"),
             req("purpose_24", Text).with_check("length(trim(purpose_24)) > 0"),
             req("payee_account", Text).with_check("length(payee_account) = 20"),
             req("payee_bic", Text).with_check("length(payee_bic) = 9"),
@@ -32,6 +34,8 @@ pub(super) fn table() -> TableSpec {
             opt("municipality_105", Text),
             opt("uin_22", Text),
             req("order_jcs", SignedJcsText),
+            opt("external_draft_id", Text),
+            opt("bank_signoff_url", Text),
         ],
         MutabilityPolicy::MutableTenant {
             allow_delete: false,
@@ -42,6 +46,7 @@ pub(super) fn table() -> TableSpec {
 
 pub(super) fn append_constraints(ddl: &mut String) {
     ddl.push_str(concat!(",\n    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT",
+        ",\n    CHECK (state <> 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK' OR (external_draft_id IS NOT NULL AND bank_signoff_url IS NOT NULL))",
         ",\n    CHECK (substr(id, 1, 4) = 'pay_')",
         ",\n    CHECK (order_kind <> 'BUDGET_ENP_58N' OR (",
         "payer_status_101 IS NOT NULL AND length(payer_status_101) = 2 AND ",
@@ -49,7 +54,8 @@ pub(super) fn append_constraints(ddl: &mut String) {
         "payee_kpp_103 IS NOT NULL AND length(payee_kpp_103) = 9 AND ",
         "kbk_104 IS NOT NULL AND length(kbk_104) = 20 AND ",
         "municipality_105 IS NOT NULL AND length(trim(municipality_105)) > 0 AND ",
-        "uin_22 IS NOT NULL AND length(trim(uin_22)) > 0))"));
+        "uin_22 IS NOT NULL AND length(trim(uin_22)) > 0 AND ",
+        "payer_status_101 = '01' AND payer_kpp_102 = '0' AND municipality_105 = '0'))"));
 }
 
 #[cfg(test)]

@@ -47,7 +47,7 @@ impl DraftOnlyEgressEnforcer {
         status: DraftStatus,
     ) -> Result<Vec<u8>, DraftEgressError> {
         let segments = path.strip_prefix('/').ok_or(DraftEgressError::Endpoint)?;
-        for segment in segments.split('/') {
+        for segment in segments.split('/').filter(|_| !segments.is_empty()) {
             if segment.is_empty()
                 || matches!(segment, "." | "..")
                 || !segment

@@ -6,6 +6,8 @@ pub mod bic_key_515;
 pub mod modulbank;
 pub mod order_58n_builder;
 pub mod order_58n_loader;
+pub mod payment_orders;
+mod payment_preflight;
 pub mod proxyma;
 pub mod ru_categorizer_rules;
 pub mod ru_preflight_checks;
@@ -181,6 +183,12 @@ impl QrRegistration {
 }
 
 impl BankProfile {
+    fn draft_status(self) -> DraftStatus {
+        match self {
+            Self::Modulbank | Self::Tochka | Self::Alfa => DraftStatus::ForSign,
+            Self::SberGost | Self::VtbCbrFapi | Self::Tbank => DraftStatus::Created,
+        }
+    }
     /// Canonical unsigned order for the selected bank's draft queue.
     /// Only the proof-gated port may upload the prepared payload.
     pub fn draft_payload(self, order: &ValidatedPaymentOrder58n) -> Result<Vec<u8>, BankDataError> {
@@ -196,10 +204,7 @@ impl BankProfile {
             #[serde(flatten)]
             order: &'a ValidatedPaymentOrder58n,
         }
-        let status = match self {
-            Self::Modulbank | Self::Tochka | Self::Alfa => DraftStatus::ForSign,
-            Self::SberGost | Self::VtbCbrFapi | Self::Tbank => DraftStatus::Created,
-        };
+        let status = self.draft_status();
         Ok(canonicalize_jcs_bytes(&Draft {
             status: status.as_str(),
             order,

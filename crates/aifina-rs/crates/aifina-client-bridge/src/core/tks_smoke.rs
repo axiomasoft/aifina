@@ -89,6 +89,7 @@ async fn tks_smoke_signed_queue_replays_one_receipt() -> Result<(), Box<dyn std:
         issued_at_epoch_seconds: now,
         factor_kind: "webauthn_passkey".into(),
         verified: true,
+        payment_scope: None,
         bound_operation: Some(ABILITY.into()),
         bound_account: None,
         bound_amount_minor: None,

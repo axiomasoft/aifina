@@ -42,6 +42,7 @@ impl Approval {
             return Err(forbidden());
         }
         let binding = OperationProofBinding {
+            payment_scope: None,
             ability_key: ABILITY.into(),
             amount_minor: None,
             account: None,

@@ -3690,6 +3690,38 @@ CREATE TABLE IF NOT EXISTS bnk_cat_rule (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS bnk_cat_rule_code_uq ON bnk_cat_rule (org_id, rule_code);
 
+-- Table: bnk_payment_order_58n
+CREATE TABLE IF NOT EXISTS bnk_payment_order_58n (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
+    payee_party_id TEXT NOT NULL COLLATE BINARY CHECK (length(payee_party_id) BETWEEN 30 AND 31),
+    order_kind TEXT NOT NULL COLLATE BINARY CHECK (order_kind IN ('COMMERCIAL', 'BUDGET_ENP_58N')),
+    document_number TEXT NOT NULL COLLATE BINARY CHECK (length(trim(document_number)) > 0),
+    document_date TEXT NOT NULL COLLATE BINARY CHECK (length(document_date) = 10 AND date(document_date, '+0 days') IS document_date),
+    amount_minor INTEGER NOT NULL CHECK (amount_minor BETWEEN 1 AND 999999999999999),
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    state TEXT NOT NULL COLLATE BINARY CHECK (state IN ('DRAFT', 'VALIDATED', 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK')),
+    purpose_24 TEXT NOT NULL COLLATE BINARY CHECK (length(trim(purpose_24)) > 0),
+    payee_account TEXT NOT NULL COLLATE BINARY CHECK (length(payee_account) = 20),
+    payee_bic TEXT NOT NULL COLLATE BINARY CHECK (length(payee_bic) = 9),
+    payer_status_101 TEXT COLLATE BINARY,
+    payer_kpp_102 TEXT COLLATE BINARY,
+    payee_kpp_103 TEXT COLLATE BINARY,
+    kbk_104 TEXT COLLATE BINARY,
+    municipality_105 TEXT COLLATE BINARY,
+    uin_22 TEXT COLLATE BINARY,
+    order_jcs TEXT NOT NULL CHECK (json_valid(order_jcs) = 1),
+    external_draft_id TEXT COLLATE BINARY,
+    bank_signoff_url TEXT COLLATE BINARY,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
+    CHECK (state <> 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK' OR (external_draft_id IS NOT NULL AND bank_signoff_url IS NOT NULL)),
+    CHECK (substr(id, 1, 4) = 'pay_'),
+    CHECK (order_kind <> 'BUDGET_ENP_58N' OR (payer_status_101 IS NOT NULL AND length(payer_status_101) = 2 AND payer_kpp_102 IS NOT NULL AND length(trim(payer_kpp_102)) > 0 AND payee_kpp_103 IS NOT NULL AND length(payee_kpp_103) = 9 AND kbk_104 IS NOT NULL AND length(kbk_104) = 20 AND municipality_105 IS NOT NULL AND length(trim(municipality_105)) > 0 AND uin_22 IS NOT NULL AND length(trim(uin_22)) > 0 AND payer_status_101 = '01' AND payer_kpp_102 = '0' AND municipality_105 = '0')),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party

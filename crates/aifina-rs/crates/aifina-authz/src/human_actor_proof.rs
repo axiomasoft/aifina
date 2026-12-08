@@ -25,6 +25,9 @@ pub struct TrustedMfaEvidence {
     pub verified: bool,
     /// Server-verified issuance timestamp (must match `HumanActorProof::issued_at_epoch_seconds`).
     pub issued_at_epoch_seconds: i64,
+    /// Exact organization and payment ID confirmed in the MFA ceremony.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_scope: Option<(aifina_core::OrgId, aifina_core::PaymentId)>,
     /// Optional bound ability key (mandatory for `bank.draft.push_unsigned` and strict Tier 3 ops).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bound_operation: Option<String>,
@@ -39,12 +42,53 @@ pub struct TrustedMfaEvidence {
 /// Operation binding expected for a `HumanActorProof` check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationProofBinding {
+    /// Organization and order selected by the authenticated command.
+    pub payment_scope: Option<(aifina_core::OrgId, aifina_core::PaymentId)>,
     /// Canonical ability key (e.g. `"bank.draft.push_unsigned"`).
     pub ability_key: String,
     /// Target amount in minor units (required for `bank.draft.push_unsigned`).
     pub amount_minor: Option<i64>,
     /// Target destination/source account (required for `bank.draft.push_unsigned`).
     pub account: Option<String>,
+}
+
+impl OperationProofBinding {
+    /// Resolve the same operation, amount, account and order at HTTP admission and command commit.
+    pub fn from_payload(ability: &str, org: &aifina_core::OrgId, payload: &Value) -> Self {
+        Self {
+            payment_scope: payload["orderId"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .map(|id| (org.clone(), id)),
+            ability_key: ability.to_owned(),
+            amount_minor: payload["amount"]["minor"]
+                .as_str()
+                .and_then(|s| s.parse().ok()),
+            account: payload["bankAccount"].as_str().map(str::to_owned),
+        }
+    }
+}
+
+impl TrustedMfaEvidence {
+    /// Require the target authenticated by the factor before admitting a draft or replay.
+    pub fn verify_payment_scope(
+        &self,
+        org: &aifina_core::OrgId,
+        order: &str,
+    ) -> Result<(), ProblemDetails> {
+        if self
+            .payment_scope
+            .as_ref()
+            .is_some_and(|(o, p)| o == org && p.as_str() == order)
+        {
+            Ok(())
+        } else {
+            Err(ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "MFA does not authorize this payment order",
+            ))
+        }
+    }
 }
 
 /// Fail-closed verifier for `aifina_ports::HumanActorProof` (`0 <= age <= min(max_age, 300s)`).
@@ -113,6 +157,12 @@ impl HumanActorProofVerifier {
                 ));
             }
             if op.ability_key == "bank.draft.push_unsigned" {
+                if op.payment_scope.is_none() || op.payment_scope != ev.payment_scope {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.auth.ai_execution_forbidden",
+                        "MFA does not authorize this organization and payment order",
+                    ));
+                }
                 if ev.bound_operation.as_deref() != Some("bank.draft.push_unsigned") {
                     return Err(ProblemDetails::from_code(
                         "aifina.auth.ai_execution_forbidden",
@@ -322,4 +372,36 @@ impl McpToolRegistry {
     pub fn get(&self, name: &str) -> Option<&McpToolDescriptor> {
         self.tools.get(name)
     }
+}
+
+#[test]
+fn payment_order_smoke_evidence_cannot_cross_order_or_organization() {
+    let org = aifina_core::OrgId::generate();
+    let order = aifina_core::PaymentId::generate();
+    let evidence = TrustedMfaEvidence {
+        actor_user_id: ActorId::generate(),
+        session_id: SessionId::generate(),
+        factor_kind: "webauthn_passkey".into(),
+        verified: true,
+        issued_at_epoch_seconds: 100,
+        bound_operation: Some("bank.draft.push_unsigned".into()),
+        bound_amount_minor: Some(105),
+        bound_account: Some("12345678901234567890".into()),
+        payment_scope: Some((org.clone(), order.clone())),
+    };
+    assert!(evidence.verify_payment_scope(&org, order.as_str()).is_ok());
+    assert_eq!(
+        evidence
+            .verify_payment_scope(&org, aifina_core::PaymentId::generate().as_str())
+            .expect_err("other order")
+            .status,
+        403
+    );
+    assert_eq!(
+        evidence
+            .verify_payment_scope(&aifina_core::OrgId::generate(), order.as_str())
+            .expect_err("other organization")
+            .status,
+        403
+    );
 }

@@ -6,28 +6,7 @@ async fn statement_smoke_sandbox_merge_query_draft_and_close() -> Result<(), Err
     let f = setup().await?;
     let tx = f.host.begin_immediate_write().await?;
     let db = tx.conn()?;
-    // Use the shipped definitions, including the journal and draft constraints.
-    let baseline =
-        include_str!("../../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql");
-    for name in [
-        "ref_currency",
-        "fin_account",
-        "fin_account_version",
-        "fin_journal_entry",
-        "fin_journal_line",
-        "fin_entry_seal",
-        "doc_draft_entry",
-    ] {
-        let prefix = format!("CREATE TABLE IF NOT EXISTS {name} (");
-        let body = baseline
-            .split_once(&prefix)
-            .expect("generated table")
-            .1
-            .split_once(") STRICT;")
-            .expect("STRICT")
-            .0;
-        db.execute_batch(&format!("{prefix}{body}) STRICT;"))?;
-    }
+    install_journal_tables(db)?;
     let gl = aifina_core::AccountId::generate();
     db.execute_batch(
         "ALTER TABLE core_organization ADD COLUMN settings TEXT NOT NULL DEFAULT '{}'",

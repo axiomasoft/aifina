@@ -298,7 +298,7 @@ async fn persona_switch_p99_boundary_mcp_and_human_proof_e2e() -> Result<(), Str
     .await?;
     assert_eq!(st_pay_blk, StatusCode::FORBIDDEN);
 
-    // Unsigned draft egress (`bank.draft.push_unsigned`): 300s accepted vs 301s (max_age=600) rejected.
+    // A fresh unscoped proof cannot authorize a payment. An expired proof is refused at admission.
     let (op_id, op_ses) = register_user(
         &srv,
         "tok_treasury_op",
@@ -325,6 +325,7 @@ async fn persona_switch_p99_boundary_mcp_and_human_proof_e2e() -> Result<(), Str
             factor_kind: "webauthn".to_owned(),
             verified: true,
             issued_at_epoch_seconds: now - 300,
+            payment_scope: None,
             bound_operation: Some("bank.draft.push_unsigned".to_owned()),
             bound_amount_minor: Some(250_000),
             bound_account: Some("40702810900000001234".to_owned()),
@@ -345,7 +346,11 @@ async fn persona_switch_p99_boundary_mcp_and_human_proof_e2e() -> Result<(), Str
         })),
     )
     .await?;
-    assert_eq!(st_300, StatusCode::CREATED, "draft 300s failed: {raw_300}");
+    assert_eq!(
+        st_300,
+        StatusCode::FORBIDDEN,
+        "unscoped draft proof: {raw_300}"
+    );
 
     srv.state.set_clock_override_epoch_secs(Some(now + 1));
     let (st_301, v_301, _) = send_http(

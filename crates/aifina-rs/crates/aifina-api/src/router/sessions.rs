@@ -115,6 +115,35 @@ impl ApiState {
         }
     }
 
+    /// Register the order scope supplied by a trusted MFA issuer at verification time.
+    pub(crate) fn register_payment_proof(
+        &self,
+        proof: HumanActorProof,
+        evidence: aifina_authz::TrustedMfaEvidence,
+    ) -> Result<(), ProblemDetails> {
+        let mut proofs = self.human_actor_proofs.lock().map_err(|_| {
+            ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "proof registry unavailable",
+            )
+        })?;
+        self.authz.with_lock(|s| {
+            let now = crate::middleware::current_epoch_secs(self);
+            proofs.retain(|token, prior| {
+                if prior.issued_at_epoch_seconds <= now && !prior.is_valid_at(now) {
+                    s.trusted_mfa.remove(token);
+                    false
+                } else {
+                    true
+                }
+            });
+            s.trusted_mfa.insert(proof.proof_token.clone(), evidence);
+            Ok(())
+        })?;
+        proofs.insert(proof.proof_token.clone(), proof);
+        Ok(())
+    }
+
     /// Looks up a registered [`HumanActorProof`] by its proof token.
     #[must_use]
     pub fn lookup_human_actor_proof(&self, token: &str) -> Option<HumanActorProof> {

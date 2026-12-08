@@ -63,3 +63,16 @@ impl aifina_pack_ru_bank::statement::StatementStore for Transaction<'_> {
             .map_err(aifina_tax::adapters::storage::failure)
     }
 }
+
+#[test]
+fn payment_order_smoke_migration_installs_tenant_guard_and_order_constraints() {
+    let ddl = MIGRATION
+        .split_once("CREATE TABLE IF NOT EXISTS public.bnk_payment_order_58n")
+        .expect("payment order")
+        .1;
+    assert!(ddl.contains("payer_kpp_102 = '0'"));
+    assert!(ddl.contains("FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id)"));
+    assert!(ddl.contains(
+        "CALL axioma.install_paired_force_rls('public', 'bnk_payment_order_58n', 'org_id'"
+    ));
+}

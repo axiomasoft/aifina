@@ -146,3 +146,6 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 ### P5.3a (Payment Orders 58n, Draft-Only Enforcer, Payee Preflight & Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2]` `packs/ru/connector/bank/src/order_58n_builder.rs:83`: expand non-ENP/SFR custom 102/105/22 overrides, field-24 length/multi-marker prefix boundaries, and SQL digit-regex checks.
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-schema-gen/src/payment_order_table.rs:12`: verify live PG19 Paired FORCE RLS + SQLite3MC upgrade/restart/FK and runtime `BankConnectorPort` egress wiring.
+
+- [PASS-2] P5.3b §6b.4 — `crates/aifina-rs/crates/aifina-store-pg/src/treasury/mod.rs:1` and the matching SQLite opener. Exercise populated upgrade and restart, SQLite foreign-key inspection, cross-dialect CHECK parity and application-role isolation.
+- [PASS-2] P5.3b §6b.5 — `packs/ru/connector/bank/src/payment_orders.rs:188` and `packs/ru/connector/bank/src/proxyma.rs:1`. Exercise concurrent submissions, lost acknowledgements and recovery, settlement exclusively from statements, and the full MFA, registry and egress refusal matrices.

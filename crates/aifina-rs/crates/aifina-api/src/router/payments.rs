@@ -45,7 +45,20 @@ fn attach_tax_hygiene_advisory_headers(
     }
 }
 
-pub(super) async fn handle_push_payment_draft(
+/// Push unsigned payment order draft to bank (`POST /api/v1/bank/payment-orders/{orderId}/push-draft`, `ai_forbidden = true`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/bank/payment-orders/{orderId}/push-draft",
+    operation_id = "openapi_push_payment_draft",
+    tag = "bank",
+    params(("orderId" = String, Path, description = "Payment order prefixed ULID (`pay_...`)")),
+    request_body(content = Object, description = "Human proof token for the saved order, organization, amount and payee account"),
+    responses(
+        (status = 202, description = "Unsigned payment order queued for draft upload"),
+        (status = 403, description = "AI execution forbidden (`ai_forbidden = true`)", body = crate::openapi::ProblemDetailsDto)
+    )
+)]
+pub(crate) async fn handle_push_payment_draft(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     AxumPath(order_id): AxumPath<String>,
@@ -123,45 +136,30 @@ pub(super) async fn handle_push_payment_draft(
         pctx.parsed_body.get("egressMode").and_then(Value::as_str) == Some("partner_l0_gateway");
     let state_for_hygiene = Arc::clone(&state);
 
-    let mut resp = if state.bank.is_some()
-        || state
-            .production_fail_closed
-            .load(std::sync::atomic::Ordering::Acquire)
-    {
-        let approval = pctx.human_actor_proof.clone().and_then(|p| {
-            state
-                .authz
-                .with_lock(|st| Ok(st.trusted_mfa.get(&p.proof_token).cloned()))
-                .ok()
-                .flatten()
-                .map(|ev| (p, ev))
-        });
-        aifina_pack_ru_bank::proxyma::DRAFT_APPROVAL
-            .scope(
-                approval,
-                crate::routes::bank_connections::enqueue(
-                    state,
-                    pctx,
-                    aifina_pack_ru_bank::storage::DRAFT,
-                ),
-            )
-            .await
-    } else {
-        dispatch_idempotent_command(
-            state,
-            pctx,
-            "bank.push_payment_order_draft",
-            StatusCode::CREATED,
-            move |_body| {
-                json!({
-                    "orderId": order_id,
-                    "bankStatus": "for-sign",
-                    "autoDebit": false,
-                })
-            },
-        )
-        .await
+    let Some(runtime) = &state.bank else {
+        return jcs_problem_response(&crate::routes::bank_runtime::unavailable());
     };
+    let approval = pctx.human_actor_proof.clone().and_then(|proof| {
+        let evidence = state
+            .authz
+            .with_lock(|st| Ok(st.trusted_mfa.get(&proof.proof_token).cloned()))
+            .ok()??;
+        Some(aifina_pack_ru_bank::proxyma::Approval {
+            proof,
+            evidence,
+            registry_dir: runtime.preflight_dir.clone(),
+        })
+    });
+    let mut resp = aifina_pack_ru_bank::proxyma::DRAFT_APPROVAL
+        .scope(
+            approval,
+            crate::routes::bank_connections::enqueue(
+                state,
+                pctx,
+                aifina_pack_ru_bank::storage::DRAFT,
+            ),
+        )
+        .await;
 
     if resp.status().is_success()
         && let Some(fp) = fingerprint
