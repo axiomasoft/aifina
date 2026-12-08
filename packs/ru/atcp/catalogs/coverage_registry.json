@@ -1,3 +1,7 @@
 {
-  "RU": "VerifiedRateActive"
+  "RU": "VerifiedRateActive",
+  "RU-KDA": "ConditionalExemption",
+  "RU-MOW": "VerifiedNotIntroduced",
+  "RU-PRI": "UnverifiedNoPackCoverage",
+  "RU-SPE": "VerifiedRateActive"
 }

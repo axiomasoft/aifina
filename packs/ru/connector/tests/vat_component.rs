@@ -4,7 +4,9 @@
 
 #![forbid(unsafe_code)]
 
-use aifina_core::{TaxId, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_core::{
+    BusinessDate, CurrencyCode, Money, TaxId, canonicalize_jcs_bytes, scan_json_strict,
+};
 use aifina_pack_ru_connector::{
     BUNDLED_MANIFEST_JCS, BUNDLED_MANIFEST_SIG, RU_PACK_PUBLISHER_PUBKEY_HEX, bundled_archive,
 };
@@ -114,6 +116,31 @@ fn atcp_inventory_matches_data_and_wasm_component_passes_zero_float_policy() {
     archive
         .golden(&rmap, &|_, _, _| Ok(()))
         .expect("Archive::golden");
+    let (date, rub) = (
+        BusinessDate::parse("2026-06-15").expect("d"),
+        CurrencyCode::parse("RUB").expect("c"),
+    );
+    let active: BTreeMap<_, _> = rmap
+        .into_iter()
+        .filter(|(_, r)| r.valid_from <= date && r.valid_to.is_none_or(|t| date < t))
+        .collect();
+    for (b, want) in [(300_000_i64, 10_000_i64), (-300_000, -10_000)] {
+        let amt = Money::new(b, rub).expect("m");
+        let basis = aifina_tax::domain::quote::Basis {
+            amount: amt,
+            reporting_amount: amt,
+            exponent: 2,
+            reporting_exponent: 2,
+        };
+        let facts = BTreeMap::from([
+            ("base_minor".into(), b.into()),
+            ("currency".into(), "RUB".into()),
+            ("doc_type".into(), "tourist_stay_zero_rate".into()),
+        ]);
+        let q =
+            aifina_tax::domain::quote::quote(basis, date, &active, &facts, || || false).expect("q");
+        assert_eq!((q.legs.len(), q.legs[0].tax.minor), (1, want));
+    }
 }
 
 #[test]
@@ -250,6 +277,24 @@ fn usn_component_matches_native_deltas_for_each_batch_entrypoint() {
             "ru.kudir.evaluate_lattice",
             json!({"rows":[lot]}),
             vec![(5_000_000, 0), (1_100_000, 0)],
+        ),
+        (
+            "RU_OSNO_PROFIT_25",
+            json!({"reporting_date":"2026-12-31","coa_profile":parsed.accounts,
+            "ytd_tax_base_before_adjustments":amount("1000000000"),
+            "loss_pool_fifo":[{"loss_id":"l25","origin_year":2025,"remaining":amount("800000000")}]}),
+            vec![
+                (500_000_000, 40_000_000),
+                (500_000_000, 85_000_000),
+                (500_000_000, 75_000_000),
+            ],
+        ),
+        (
+            "RU_TOURIST_TAX",
+            json!({"territory_code":"RU-SPE","coa_profile":parsed.accounts,
+            "coverage_registry":parsed.coverage,"tax_year":2026,"rate_num":0,"stay_days":3,
+            "stay_net_ex_vat":amount("900000")}),
+            vec![(900_000, 30_000)],
         ),
     ] {
         batch["catalog_attrs"] = json!(parsed.catalog_attrs);

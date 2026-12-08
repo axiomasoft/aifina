@@ -91,7 +91,7 @@ fn delta(kind: &str, base: i64, tax: i64, metadata_json: String) -> DeltaOut {
 }
 
 // Fixed-width ISO dates sort chronologically in both store snapshots.
-fn date_parts(date: &str) -> Result<(i64, u8, u8), PackErr> {
+pub(crate) fn date_parts(date: &str) -> Result<(i64, u8, u8), PackErr> {
     let bad = || PackErr::invalid("expected YYYY-MM-DD");
     let bytes = date.as_bytes();
     if bytes.len() != 10

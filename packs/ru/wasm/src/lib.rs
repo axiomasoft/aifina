@@ -18,10 +18,27 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     core::arch::wasm32::unreachable()
 }
 
+/// Automated simplified tax regime (`AUSN 8%/20%`, protocol `1.3.3`).
+pub mod ausn {
+    /// Monthly AUSN settlement, bank markup validation, and SFR `69.11` accrual.
+    pub mod monthly_settlement;
+}
 /// Strict zero-float JSON parser and RFC 8785 JCS serializer.
 pub mod json;
+/// Municipal tourist tax and corporate property tax verification engines.
+pub mod local_taxes {
+    /// Four-state `TerritoryCoverageState` tourist tax and 425-FZ corporate property verifier.
+    pub mod tourist_and_property;
+}
 /// Checked integer arithmetic, explicit rounding modes, and Hamilton allocation.
 pub mod math;
+/// Corporate profit tax (`25%` / IT `5%`), PBU 18/02 No. 121n, and Appendix 5 branch allocator.
+pub mod osno;
+/// Patent tax system (`PSN 6%`) and asymmetric `USN + PSN` cross-limit engine.
+pub mod psn {
+    /// Day-prorated patent calculation and `20M -> 15M -> 10M` cross-limit evaluator.
+    pub mod patent_and_cross_limit;
+}
 mod usn;
 /// Pure RU VAT period procedures.
 pub mod vat;
@@ -40,6 +57,16 @@ pub fn dispatch_procedure(code: &str, snapshot: &str) -> Result<Vec<vat::DeltaOu
         | "RU_USN_TAX_AND_IP_CALC"
         | "RU_USN_KUDIR_LATTICE"
         | "ru.kudir.evaluate_lattice" => usn::run(code, snapshot),
+        "RU_OSNO_PROFIT_25"
+        | "RU_OSNO_PBU18_121N"
+        | "ru.cit.pbu18_balance_method"
+        | "RU_OSNO_BRANCH_APP5" => osno::run(code, snapshot),
+        "RU_AUSN_MONTHLY" => ausn::monthly_settlement::run_ausn_monthly(snapshot),
+        "RU_PSN_CROSS_LIMIT" => psn::patent_and_cross_limit::run_psn_cross_limit(snapshot),
+        "RU_TOURIST_TAX" => local_taxes::tourist_and_property::run_tourist_tax(snapshot),
+        "RU_CORP_PROPERTY_VERIFY" => {
+            local_taxes::tourist_and_property::run_corp_property_verify(snapshot)
+        }
         _ => vat::dispatch_procedure(code, snapshot),
     }
 }
