@@ -51,6 +51,7 @@ use tokio_util::sync::CancellationToken;
 
 struct CountingCommandBus {
     dispatches: Arc<AtomicU64>,
+    last_payload: Arc<std::sync::Mutex<Value>>,
 }
 
 impl CommandBus for CountingCommandBus {
@@ -62,6 +63,10 @@ impl CommandBus for CountingCommandBus {
         let dispatches = Arc::clone(&self.dispatches);
         Box::pin(async move {
             dispatches.fetch_add(1, Ordering::SeqCst);
+            self.last_payload
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone_from(&cmd.payload);
             Ok(CommandReceipt {
                 cmd_receipt_id: CommandReceiptId::generate(),
                 status_code: 201,
@@ -76,6 +81,7 @@ struct TestServer {
     addr: SocketAddr,
     state: Arc<ApiState>,
     command_dispatches: Arc<AtomicU64>,
+    last_payload: Arc<std::sync::Mutex<Value>>,
     human_token: String,
     ai_token: String,
     service_token: String,
@@ -91,7 +97,9 @@ async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServer, String> 
     let shutdown = CancellationToken::new();
     let mut state_inner = ApiState::new(config, shutdown);
     let command_dispatches = Arc::new(AtomicU64::new(0));
+    let last_payload = Arc::new(std::sync::Mutex::new(Value::Null));
     state_inner.command_bus = Arc::new(CountingCommandBus {
+        last_payload: Arc::clone(&last_payload),
         dispatches: Arc::clone(&command_dispatches),
     });
 
@@ -204,6 +212,7 @@ async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServer, String> 
         addr,
         state,
         command_dispatches,
+        last_payload,
         human_token,
         ai_token,
         service_token,
@@ -1188,27 +1197,29 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
     assert_eq!(srv.command_dispatches.load(Ordering::SeqCst), 0);
 
     // 3e. Human session with FRESH, actor+session+operation+amount+account-bound proof succeeds (201)!
-    srv.state.register_human_actor_proof(HumanActorProof {
-        actor_user_id: srv.actor_id.clone(),
-        session_id: srv.session_id.clone(),
-        proof_token: "mfa-valid-fresh-001".to_owned(),
-        issued_at_epoch_seconds: now - 10,
-        max_age_seconds: 300,
-    });
-    srv.state.authz.register_verified_mfa(
-        "mfa-valid-fresh-001",
-        TrustedMfaEvidence {
+    for token in ["mfa-valid-fresh-001", "mfa-valid-fresh-002"] {
+        srv.state.register_human_actor_proof(HumanActorProof {
             actor_user_id: srv.actor_id.clone(),
             session_id: srv.session_id.clone(),
-            factor_kind: "webauthn_passkey".to_owned(),
-            verified: true,
+            proof_token: token.to_owned(),
             issued_at_epoch_seconds: now - 10,
-            bound_operation: Some("bank.draft.push_unsigned".to_owned()),
-            bound_amount_minor: Some(10_000),
-            bound_account: Some("40702810900000001234".to_owned()),
-        },
-    );
-    let (st_ok_push, _, _) = http_request(
+            max_age_seconds: 300,
+        });
+        srv.state.authz.register_verified_mfa(
+            token,
+            TrustedMfaEvidence {
+                actor_user_id: srv.actor_id.clone(),
+                session_id: srv.session_id.clone(),
+                factor_kind: "webauthn_passkey".to_owned(),
+                verified: true,
+                issued_at_epoch_seconds: now - 10,
+                bound_operation: Some("bank.draft.push_unsigned".to_owned()),
+                bound_amount_minor: Some(10_000),
+                bound_account: Some("40702810900000001234".to_owned()),
+            },
+        );
+    }
+    let (st_ok_push, _, first_body) = http_request(
         srv.addr,
         Method::POST,
         push_path,
@@ -1222,6 +1233,43 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
     )
     .await?;
     assert_eq!(st_ok_push, StatusCode::CREATED);
+    assert_eq!(srv.command_dispatches.load(Ordering::SeqCst), 1);
+
+    let stored = srv
+        .last_payload
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    assert_eq!(stored["orderId"], "pay_01J00000000000000000000010");
+    assert!(stored.get("humanProofToken").is_none());
+    let (status, _, replay) = http_request(
+        srv.addr, Method::POST, push_path, &[
+            ("Authorization", &human_auth), ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-push-valid-001"),
+        ],
+        br#"{"amount":{"currency":"RUB","minor":"10000"},"bankAccount":"40702810900000001234","humanProofToken":"mfa-valid-fresh-002"}"#.to_vec(),
+    ).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(replay, first_body);
+    assert_eq!(srv.command_dispatches.load(Ordering::SeqCst), 1);
+
+    let (conflicting_order, _, problem) = http_request(
+        srv.addr,
+        Method::POST,
+        push_path,
+        &[
+            ("Authorization", &human_auth),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", "idem-push-conflicting-order"),
+        ],
+        br#"{"amount":{"currency":"RUB","minor":"10000"},"bankAccount":"40702810900000001234","humanProofToken":"mfa-valid-fresh-002","orderId":"pay_01J00000000000000000000011"}"#.to_vec(),
+    )
+    .await?;
+    assert_eq!(conflicting_order, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&problem).map_err(|e| e.to_string())?["code"],
+        "aifina.validation.invalid_payload"
+    );
     assert_eq!(srv.command_dispatches.load(Ordering::SeqCst), 1);
 
     // --- Major 1: Sibling token per-org policy_epoch & strict identity parsing (0 defaults!) ---

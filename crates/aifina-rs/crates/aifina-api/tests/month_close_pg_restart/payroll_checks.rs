@@ -4,113 +4,54 @@
 use aifina_config_payroll::application::egress_verify::issue_efs1_step_up_proof;
 use aifina_config_payroll::application::hr::HrVaultKeys;
 use aifina_core::{PrefixedUlid, TenantCtx};
-use aifina_store_pg::{PgCommandBus, PgPool, PgSemanticQuery};
+use aifina_store_pg::{PgCommandBus, PgSemanticQuery};
 use aifina_testkit::document_scenario::Call;
-use aifina_testkit::month_close_fixtures::{rub_json, valid_inn12, valid_snils};
+use aifina_testkit::month_close_fixtures::{rub_json, valid_snils};
 use aifina_testkit::month_close_scenario::MonthCloseScenario;
 use serde_json::{Value, json};
 
 pub(super) async fn exercise_pg_egress_and_direction_summary(
-    hosts: (&PgPool, &PgCommandBus, &PgSemanticQuery),
+    hosts: (&PgCommandBus, &PgSemanticQuery),
     owner: &TenantCtx,
     scenario: &MonthCloseScenario,
     host_secret: &[u8; 32],
-    mut run_cmd: impl AsyncFnMut(&PgCommandBus, &TenantCtx, Call) -> Result<(String, bool), String>,
-    mut run_qry: impl AsyncFnMut(&PgSemanticQuery, &TenantCtx, &str, Value) -> Result<Value, String>,
-) -> Result<(), String> {
-    let (admin, bus, reads) = hosts;
+    run_cmd: impl AsyncFn(&PgCommandBus, &TenantCtx, Call) -> Result<(String, bool), String>,
+    run_qry: impl AsyncFn(&PgSemanticQuery, &TenantCtx, &str, Value) -> Result<Value, String>,
+) -> Result<Call, String> {
+    let (bus, reads) = hosts;
     let keys = HrVaultKeys::derive_from_host_secret(host_secret);
+    let mut payroll_user = owner.clone();
+    payroll_user.active_role_id = "hr_payroll".into();
     let efs_id = PrefixedUlid::parse(&scenario.first_efs1_id).map_err(|e| e.to_string())?;
     let proof = issue_efs1_step_up_proof(
         &keys,
-        owner,
+        &payroll_user,
         &efs_id,
-        "sfr-pg-001",
+        "sfr-vault-001",
         jiff::Timestamp::now().as_second() - 2,
         300,
     )
     .map_err(|e| e.detail)?;
-    run_cmd(
-        bus,
-        owner,
-        Call::new(
-            "hr.efs1.submit_signed",
-            "pg-efs1-ok",
-            json!({"efs1Id": scenario.first_efs1_id, "xmlVaulterRef": "sfr-pg-001", "humanActorProof": proof}),
-        ),
+    let denied = run_cmd(bus,owner,Call::new("hr.efs1.submit_signed","payroll-wrong-persona",json!({
+        "efs1Id":scenario.first_efs1_id,"xmlVaulterRef":"sfr-vault-001","humanActorProof":proof
+    }))).await.err().ok_or("owner without HR ability submitted EFS-1")?;
+    assert!(denied.contains("access_denied"), "{denied}");
+    let confirmed = aifina_testkit::payroll_egress::exercise(
+        scenario,
+        serde_json::to_value(proof).map_err(|e| e.to_string())?,
+        async |call| run_cmd(bus, &payroll_user, call).await,
+        async |key, value| run_qry(reads, &payroll_user, key, value).await,
     )
     .await?;
-    run_cmd(
-        bus,
-        owner,
-        Call::new(
-            "hr.order.hire",
-            "pg-hire-npd",
-            json!({
-                "signedEventId": "ORD-PG-NPD",
-                "snilsRaw": valid_snils(987_654_321),
-                "innRaw": valid_inn12([7, 7, 0, 7, 0, 8, 3, 8, 9, 3]),
-                "fullNamePii": "Npd Contractor",
-                "directionId": scenario.direction_id,
-                "employmentKind": "NPD_SELF_EMPLOYED",
-                "fteFractionBps": 0,
-                "hiredOn": "2026-04-01"
-            }),
-        ),
-    )
-    .await?;
-    let p_list = run_qry(reads, owner, "hr.person.read", json!({})).await?;
-    let npd_pid = p_list["persons"]
-        .as_array()
-        .and_then(|a| a.last())
-        .and_then(|p| p["id"].as_str())
-        .ok_or("missing npd pid")?
-        .to_owned();
-    let e_list = run_qry(
-        reads,
-        owner,
-        "hr.employment.list",
-        json!({"personId": npd_pid}),
-    )
-    .await?;
-    let npd_eid = e_list["employments"][0]["id"]
-        .as_str()
-        .ok_or("missing npd eid")?
-        .to_owned();
-    let _ = run_cmd(
-        bus,
-        owner,
-        Call::new(
-            "payroll.npd.confirm_receipt",
-            "pg-npd-conf",
-            json!({"personId": npd_pid, "receiptUuid": "fns-pg-99", "expectedIssuedOn": "2026-04-10", "expectedAmount": rub_json(50_000)}),
-        ),
-    )
-    .await?;
-    let conf_id: String = sqlx::query_scalar(
-        "SELECT substring(key from 'payroll\\.npd_confirmation\\.(.*)') FROM public.org_setting WHERE org_id=$1 AND key LIKE 'payroll.npd_confirmation.%' LIMIT 1",
-    )
-    .bind(owner.org_id.as_str())
-    .fetch_one(admin)
-    .await
-    .map_err(|e| e.to_string())?;
-    run_cmd(
-        bus,
-        owner,
-        Call::new(
-            "payroll.run.post",
-            "pg-npd-pay",
-            json!({
-                "personId": npd_pid, "employmentId": npd_eid,
-                "inPeriodMonth": "2026-04", "forPeriodMonth": "2026-04",
-                "forStartDate": "2026-04-01", "forEndDate": "2026-04-30",
-                "kind": "NPD_SELF_EMPLOYED_PAYOUT", "currency": "RUB", "costAccountCode": "26",
-                "flatGross": rub_json(50_000), "npdConfirmationId": conf_id, "articleId": scenario.article_id,
-                "partyId": scenario.party_id, "contractId": scenario.contract_id
-            }),
-        ),
-    )
-    .await?;
+
+    let denied = run_cmd(bus, owner, confirmed.clone())
+        .await
+        .err()
+        .ok_or("revoked payroll role replayed a completed NPD receipt")?;
+    assert!(
+        denied.contains("403 aifina.authz.access_denied"),
+        "{denied}"
+    );
 
     // Restricted-direction payroll summary isolation (two departments with k=3 independently publishable totals).
     let (dir_a, dir_b) = (
@@ -218,5 +159,86 @@ pub(super) async fn exercise_pg_egress_and_direction_summary(
     assert_eq!(bkts.len(), 1);
     assert_eq!(bkts[0]["directionId"], json!(dir_a));
     assert_eq!(bkts[0]["totalGross"], rub_json(300_000));
+    Ok(confirmed)
+}
+
+/// Exercise the HTTP lease on the same command accepted by the standalone PG bus.
+pub(super) async fn exercise_http_payroll(
+    app: &axum::Router,
+    pool: &aifina_store_pg::PgPool,
+    bus: &PgCommandBus,
+    owner: &TenantCtx,
+    mut confirmation: Call,
+    journal: &aifina_testkit::payroll_egress::ReceiptJournal,
+) -> Result<(), String> {
+    use aifina_store_pg::{TenantPrologueCtx, begin_write_tx, claim_idempotency_lease_pg19};
+    use axum::http::StatusCode;
+    let mut hr = owner.clone();
+    hr.active_role_id = "hr_payroll".into();
+    let prologue =
+        TenantPrologueCtx::from_verified_tenant_ctx(&hr, 1, false).map_err(|e| e.to_string())?;
+    let mut tx = begin_write_tx(pool, &prologue)
+        .await
+        .map_err(|e| e.to_string())?;
+    confirmation.idempotency = "npd-http-active-lease".into();
+    confirmation.body["receiptUuid"] = json!("fns-npd-http-43");
+    claim_idempotency_lease_pg19(
+        tx.conn(),
+        hr.org_id.as_str(),
+        confirmation.key,
+        &confirmation.idempotency,
+        &"a".repeat(64),
+        jiff::Timestamp::now().as_second(),
+        30,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    let prior = journal.npd_calls();
+    let conflict = super::command(bus, &hr, confirmation.clone())
+        .await
+        .err()
+        .ok_or("direct command used an active HTTP lease")?;
+    assert!(conflict.contains("409"), "{conflict}");
+    assert_eq!(journal.npd_calls(), prior);
+
+    let path = "/api/v1/metadata/commands/payroll.npd.confirm_receipt";
+    let key = "npd-http-payroll-confirmation";
+    confirmation.body["humanProofToken"] = json!("payroll-webauthn");
+    let (fresh, replayed, body) =
+        super::http_post_as(app, "payroll-session", path, key, &confirmation.body).await?;
+    assert_eq!(
+        fresh,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let receipt: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    assert!(
+        receipt["data"]["confirmationId"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("npc_")),
+        "{receipt}"
+    );
+    assert!(!replayed);
+    let (status, replayed, _) =
+        super::http_post_as(app, "payroll-session", path, key, &confirmation.body).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(replayed);
+    for route in [
+        path,
+        "/api/v1/metadata/commands/payroll%2Enpd.confirm_receipt",
+    ] {
+        let (status, replayed, body) =
+            super::http_post_as(app, "owner-session", route, key, &confirmation.body).await?;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        assert!(!replayed);
+    }
+    assert_eq!(journal.npd_calls(), prior + 1);
     Ok(())
 }

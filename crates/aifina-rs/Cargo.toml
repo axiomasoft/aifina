@@ -122,6 +122,7 @@ aifina-testkit        = { path = "crates/aifina-testkit", default-features = fal
 aifina-config-payroll = { path = "../../configs/payroll", default-features = false }
 
 # 1. Runtime, Time (`jiff 0.2`), HTTP/WS Server, OpenAPI 3.1 & Stateless MCP
+reqwest            = { version = "0.12.28", default-features = false, features = ["rustls-tls-manual-roots"] }
 tokio              = { version = "1.43", features = ["full"] }
 tokio-util         = { version = "0.7", features = ["rt", "io"] }
 jiff               = "0.2"

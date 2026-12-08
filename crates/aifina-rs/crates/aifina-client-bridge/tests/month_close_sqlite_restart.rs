@@ -18,12 +18,12 @@ use aifina_core::{
 };
 use aifina_store_sqlite::rusqlite::params;
 use aifina_testkit::document_scenario::Call;
-use aifina_testkit::month_close_fixtures::{march_stage_data, rub_json, valid_inn12, valid_snils};
+use aifina_testkit::month_close_fixtures::{march_stage_data, rub_json, valid_snils};
 use aifina_testkit::month_close_scenario::{
     exercise_month_close_and_payroll, seed_month_close_tax_pack_sql,
 };
 use guards_and_upgrade::{
-    MockEgressPort, assert_restricted_direction_payroll_summary, assert_sqlite_guards_and_fk,
+    assert_restricted_direction_payroll_summary, assert_sqlite_guards_and_fk,
     assert_zero_raw_pii_outside_vault, capture_rollback_snap, verify_p36_sqlite_upgrade,
 };
 use serde_json::{Value, json};
@@ -63,6 +63,57 @@ fn local_ctx_for(org: &OrgId) -> Result<TenantCtx, String> {
         read_sensitive: true,
         correlation_id: CommandReceiptId::generate(),
     })
+}
+
+async fn verify_payroll_replay_role(
+    store: &Path,
+    keys: &HrVaultKeys,
+    ctx: &TenantCtx,
+    confirmed: &Call,
+) -> Result<(), String> {
+    use aifina_store_sqlite::{
+        adapters::payroll::delivery::SqliteDeliveryClaims,
+        standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
+        three_slot_keystore::ThreeSlotKeystoreFile,
+    };
+    let keystore = ThreeSlotKeystoreFile::read_from_file(&store.join("standalone.aifina.keystore"))
+        .map_err(|e| e.to_string())?;
+    let bundle = keystore
+        .unlock_with_master_password(PASSWORD.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let host = SqliteLifecycleHost::open(
+        store.join("standalone.aifina"),
+        &bundle.dek_zeroizing(),
+        SyncProfile::Normal,
+        DeviceProfile::Desktop,
+        0,
+    )
+    .map_err(|e| e.to_string())?;
+    let handler = aifina_config_payroll::adapters::PayrollHandler::for_local_core(keys.clone());
+    for (role, allowed) in [("standalone_owner", true), ("owner", false)] {
+        let mut current = ctx.clone();
+        current.active_role_id = role.into();
+        let claims = SqliteDeliveryClaims::new(&host, &current, &confirmed.idempotency);
+        let result = claims
+            .preflight(
+                &handler,
+                None,
+                confirmed.key,
+                &confirmed.body,
+                jiff::Timestamp::now().as_second(),
+            )
+            .await;
+        if allowed {
+            assert!(result.map_err(|e| e.to_string())?);
+        } else {
+            let denied = result
+                .err()
+                .ok_or("revoked payroll role replayed a completed local NPD receipt")?;
+            assert_eq!(denied.status, 403);
+            assert_eq!(denied.code, "aifina.authz.access_denied");
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -121,11 +172,7 @@ async fn month_close_pbu18_and_hr_lite_survive_encrypted_sqlite_restart() -> Res
     let efs_id = PrefixedUlid::parse(&scenario.first_efs1_id).map_err(|e| e.to_string())?;
     let proof = issue_efs1_step_up_proof(&keys, &ctx, &efs_id, "sfr-vault-001", now_s - 2, 300)
         .map_err(|e| e.detail)?;
-    let egress = Arc::new(MockEgressPort {
-        npd_inn: valid_inn12([7, 7, 0, 7, 0, 8, 3, 8, 9, 3]),
-        npd_issued_on: "2026-04-10".into(),
-        npd_amount_minor: 50_000,
-    });
+    let egress = Arc::new(aifina_testkit::payroll_egress::ReceiptJournal::default());
     // Without egress bound, EFS-1 submit fails closed (503).
     assert!(
         dispatch_command(
@@ -142,94 +189,18 @@ async fn month_close_pbu18_and_hr_lite_survive_encrypted_sqlite_restart() -> Res
         .await
         .is_err()
     );
-    // With egress bound + exact proof -> SIGNED_SENT!
-    with_local_egress_port(egress.clone(), async {
-        dispatch_command(
-            &core,
-            envelope(
-                &org,
-                Call::new(
-                    "hr.efs1.submit_signed",
-                    "efs1-submit-ok",
-                    json!({"efs1Id": scenario.first_efs1_id, "xmlVaulterRef": "sfr-vault-001", "humanActorProof": proof}),
-                ),
-            )?,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        // Hire an NPD contractor + confirm receipt via EgressPort + post NPD payout!
-        dispatch_command(
-            &core,
-            envelope(
-                &org,
-                Call::new(
-                    "hr.order.hire",
-                    "hr-hire-npd",
-                    json!({
-                        "signedEventId": "ORD-NPD-01", "snilsRaw": valid_snils(987_654_321), "innRaw": valid_inn12([7, 7, 0, 7, 0, 8, 3, 8, 9, 3]),
-                        "fullNamePii": "Npd Contractor", "directionId": scenario.direction_id,
-                        "employmentKind": "NPD_SELF_EMPLOYED", "fteFractionBps": 0, "hiredOn": "2026-04-01"
-                    }),
-                ),
-            )?,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        let persons_raw = query_metadata(&core, "hr.person.read".into(), "{}".into())
-            .await
-            .map_err(|e| e.to_string())?;
-        let persons: Value = serde_json::from_str(&persons_raw).map_err(|e| e.to_string())?;
-        let npd_pid = persons["persons"]
-            .as_array()
-            .and_then(|a| a.last())
-            .and_then(|p| p["id"].as_str())
-            .ok_or("missing npd person")?
-            .to_owned();
-        let emps_raw = query_metadata(
-            &core,
-            "hr.employment.list".into(),
-            canonicalize_jcs_string(&json!({"personId": npd_pid})).map_err(|e| e.to_string())?,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        let emps: Value = serde_json::from_str(&emps_raw).map_err(|e| e.to_string())?;
-        let npd_eid = emps["employments"][0]["id"].as_str().ok_or("missing npd emp")?.to_owned();
-        let conf = dispatch_command(
-            &core,
-            envelope(
-                &org,
-                Call::new(
-                    "payroll.npd.confirm_receipt",
-                    "npd-conf-1",
-                    json!({"personId": npd_pid, "receiptUuid": "fns-npd-42", "expectedIssuedOn": "2026-04-10", "expectedAmount": rub_json(50_000)}),
-                ),
-            )?,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        dispatch_command(
-            &core,
-            envelope(
-                &org,
-                Call::new(
-                    "payroll.run.post",
-                    "npd-pay-1",
-                    json!({
-                        "personId": npd_pid, "employmentId": npd_eid,
-                        "inPeriodMonth": "2026-04", "forPeriodMonth": "2026-04",
-                        "forStartDate": "2026-04-01", "forEndDate": "2026-04-30",
-                        "kind": "NPD_SELF_EMPLOYED_PAYOUT", "currency": "RUB", "costAccountCode": "26",
-                        "flatGross": rub_json(50_000), "npdConfirmationId": conf.aggregate_id, "articleId": scenario.article_id,
-                        "partyId": scenario.party_id, "contractId": scenario.contract_id
-                    }),
-                ),
-            )?,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        Ok::<(), String>(())
-    })
+    let confirmed = with_local_egress_port(
+        egress.clone(),
+        aifina_testkit::payroll_egress::exercise(
+            &scenario,
+            serde_json::to_value(proof).map_err(|e| e.to_string())?,
+            callbacks!(dispatch, core, org),
+            callbacks!(query, core),
+        ),
+    )
     .await?;
+
+    assert_eq!(egress.npd_calls(), 2);
 
     // Seed two independently publishable departments (`dir_a`, `dir_b`, k=3 each in 2026-04) for Blocker 11!
     let (dir_a, dir_b) = (
@@ -315,6 +286,7 @@ async fn month_close_pbu18_and_hr_lite_survive_encrypted_sqlite_restart() -> Res
         .map_err(|e| e.to_string())?;
     drop(core);
 
+    verify_payroll_replay_role(&root.path().join("store"), &keys, &ctx, &confirmed).await?;
     let reopened = open_local_core(
         dir.clone(),
         org.to_string(),
@@ -325,6 +297,10 @@ async fn month_close_pbu18_and_hr_lite_survive_encrypted_sqlite_restart() -> Res
     .await
     .map_err(|e| e.to_string())?;
 
+    let result = dispatch_command(&reopened, envelope(&org, confirmed)?)
+        .await
+        .map_err(|e| e.to_string())?;
+    assert!(result.idempotency_replayed);
     scenario
         .verify_after_restart(
             callbacks!(dispatch, reopened, org),
@@ -345,7 +321,7 @@ async fn month_close_pbu18_and_hr_lite_survive_encrypted_sqlite_restart() -> Res
             .to_string(),
     ];
     let mut bad_stage = march_stage_data(&scenario.direction_id, &scenario.article_id, &bad_objs)?;
-    bad_stage["deferredTaxObjects"][0]["carryingBuMinor"] = json!("2900000");
+    bad_stage["deferredTaxObjects"][0]["carryingBuMinor"] = rub_json(2_900_000);
     dispatch_command(
         &reopened,
         envelope(

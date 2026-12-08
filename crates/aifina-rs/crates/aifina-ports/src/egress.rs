@@ -60,4 +60,14 @@ pub trait EgressPort: Send + Sync {
         &'a self,
         request: &'a EgressRequest,
     ) -> BoxFuture<'a, Result<EgressResponse, ProblemDetails>>;
+
+    /// Read the gateway's durable provider acknowledgement by the original organization and
+    /// delivery key. This operation must never initiate or repeat external delivery.
+    fn lookup_delivery_receipt<'a>(
+        &'a self,
+        _org: &'a OrgId,
+        _delivery_key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<EgressResponse>, ProblemDetails>> {
+        Box::pin(async { Ok(None) })
+    }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use aifina_config_payroll::adapters::PayrollHandler;
 use aifina_config_payroll::application::hr::HrVaultKeys;
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use aifina_ports::ports::payroll::PayrollCommandHandler;
+use aifina_ports::ports::payroll::{PayrollCommandHandler, uses_controlled_egress};
 use aifina_ports::{BoxFuture, EgressPort, QueryPage, QueryRequest, SemanticQuery};
 use aifina_store_sqlite::standalone_db_opener::{SqliteLifecycleHost, SqliteOpenError};
 use hmac::{Hmac, Mac};
@@ -38,7 +38,7 @@ fn current_local_egress() -> Option<Arc<dyn EgressPort>> {
 /// Derives host-bound HR vault, step-up proof, and egress attestation keys from the standalone authority key.
 #[must_use]
 pub(crate) fn build_payroll_handler(host_secret: &[u8; 32]) -> Arc<dyn PayrollCommandHandler> {
-    let handler = PayrollHandler::new(HrVaultKeys::derive_from_host_secret(host_secret));
+    let handler = PayrollHandler::for_local_core(HrVaultKeys::derive_from_host_secret(host_secret));
     match current_local_egress() {
         Some(eg) => Arc::new(handler.with_egress(eg)),
         None => Arc::new(handler),
@@ -54,13 +54,15 @@ pub(crate) fn redact_receipt_payload_jcs(
     host_secret: Option<&[u8; 32]>,
     org_id: &str,
 ) -> Result<String, ProblemDetails> {
-    let has_pii = cmd_key == "hr.order.hire"
-        || payload.as_object().is_some_and(|m| {
-            m.contains_key("snilsRaw")
-                || m.contains_key("innRaw")
-                || m.contains_key("fullNamePii")
-                || m.contains_key("operationalContactPii")
-        });
+    let has_pii = matches!(
+        cmd_key,
+        "hr.order.hire" | "hr.efs1.submit_signed" | "payroll.npd.confirm_receipt"
+    ) || payload.as_object().is_some_and(|m| {
+        m.contains_key("snilsRaw")
+            || m.contains_key("innRaw")
+            || m.contains_key("fullNamePii")
+            || m.contains_key("operationalContactPii")
+    });
     if !has_pii {
         return Ok(raw_jcs.to_owned());
     }
@@ -108,8 +110,13 @@ pub(crate) fn redact_receipt_payload_jcs(
 
 /// Runs optional pre-TX controlled egress verification strictly BEFORE opening SQLite write TX,
 /// skipping outbound egress if `(org_id, idempotency_key)` is already committed in `local_cmd_receipt`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "preparation uses the same host, license, identity and command as the business transaction"
+)]
 pub(crate) async fn pre_tx_prepare_payroll(
     host: &SqliteLifecycleHost,
+    entitlement: Option<&aifina_store_sqlite::licensing::SqliteEntitlementStore>,
     host_secret: Option<&[u8; 32]>,
     ctx: &TenantCtx,
     key: &str,
@@ -117,25 +124,7 @@ pub(crate) async fn pre_tx_prepare_payroll(
     payload: &Value,
     now_ms: i64,
 ) -> Result<Option<Value>, ProblemDetails> {
-    if !matches!(key, "payroll.npd.confirm_receipt" | "hr.efs1.submit_signed") {
-        return Ok(None);
-    }
-    let org_c = ctx.org_id.as_str().to_owned();
-    let ik_c = idempotency_key.to_owned();
-    let already_done = host
-        .with_reader(move |conn| {
-            let exists: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM local_cmd_receipt WHERE org_id = ?1 AND idempotency_key = ?2",
-                    aifina_store_sqlite::rusqlite::params![org_c, ik_c],
-                    |r| r.get(0),
-                )
-                .unwrap_or(0);
-            Ok(exists > 0)
-        })
-        .await
-        .unwrap_or(false);
-    if already_done {
+    if !uses_controlled_egress(key) {
         return Ok(None);
     }
     let Some(sec) = host_secret else {
@@ -146,9 +135,23 @@ pub(crate) async fn pre_tx_prepare_payroll(
         .with_status(503));
     };
     let handler = build_payroll_handler(sec);
+    let claims = aifina_store_sqlite::adapters::payroll::delivery::SqliteDeliveryClaims::new(
+        host,
+        ctx,
+        idempotency_key,
+    );
+    if claims
+        .preflight(handler.as_ref(), entitlement, key, payload, now_ms / 1000)
+        .await?
+    {
+        return Ok(None);
+    }
     let raw = canonicalize_jcs_string(payload)
         .map_err(|e| ProblemDetails::from_code("aifina.core.invalid_payload", e.to_string()))?;
-    match handler.pre_tx_prepare(ctx, key, &raw, now_ms).await? {
+    match handler
+        .pre_tx_prepare(ctx, key, &raw, now_ms, &claims)
+        .await?
+    {
         Some(prepared) => Ok(Some(serde_json::from_str(&prepared).map_err(|e| {
             ProblemDetails::from_code("aifina.payroll.invalid_prepared_payload", e.to_string())
         })?)),

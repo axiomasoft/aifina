@@ -17,6 +17,7 @@ jiff.workspace = true
 sha2.workspace = true
 hex.workspace = true
 aifina-core.workspace = true
+aifina-ports.workspace = true
 aifina-ledger.workspace = true
 aifina-schema-gen.workspace = true
 serde_json.workspace = true

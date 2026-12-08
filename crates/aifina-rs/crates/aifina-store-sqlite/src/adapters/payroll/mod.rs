@@ -1,5 +1,6 @@
 //! SQLite 3.54+ STRICT dependency-inverted `DynSyncPayrollRepo` implementation for `configs/payroll`.
 
+pub mod delivery;
 mod mutations;
 pub mod reads;
 
@@ -344,19 +345,18 @@ impl DynSyncPayrollRepo for SqlitePayrollRepo<'_> {
                 Ok(PayrollRepoAnswer::Efs1Event(ev))
             }
             PayrollRepoQuery::LoadVerifiedNpdReceipt(cid) => {
-                let key = format!("payroll.npd_confirmation.{}", cid.as_str());
-                let raw: Option<String> = self
-                    .conn
-                    .query_row(
-                        "SELECT value FROM org_setting WHERE org_id=?1 AND key=?2",
-                        params![org, key],
-                        |r| r.get("value"),
-                    )
-                    .optional()
-                    .map_err(db_err)?;
-                let rec: Option<VerifiedNpdReceiptRecord> = raw
-                    .as_deref()
-                    .map(|s| serde_json::from_str(s).map_err(db_err))
+                let row: Option<(String, Option<String>)> = self.conn.query_row("SELECT confirmation_jcs, consumed_by_register_id FROM pay_npd_receipt WHERE org_id = ?1 AND id = ?2", params![org,cid.as_str()], |row| Ok((row.get(0)?,row.get(1)?))).optional().map_err(db_err)?;
+                let rec = row
+                    .map(|(jcs, consumed)| {
+                        let mut record: VerifiedNpdReceiptRecord =
+                            serde_json::from_str(&jcs).map_err(db_err)?;
+                        record.consumed_by_register_id = consumed
+                            .as_deref()
+                            .map(PrefixedUlid::parse)
+                            .transpose()
+                            .map_err(db_err)?;
+                        Ok::<_, ProblemDetails>(record)
+                    })
                     .transpose()?;
                 Ok(PayrollRepoAnswer::VerifiedNpdReceipt(rec))
             }

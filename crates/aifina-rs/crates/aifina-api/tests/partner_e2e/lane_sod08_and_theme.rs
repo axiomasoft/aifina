@@ -258,21 +258,33 @@ async fn p27_live_server_lane_isolation_assertions_sod08_and_theme() -> Result<(
     let (st_draft, val_draft) = http_req(
         addr,
         Method::POST,
-        "/api/v1/bank/payment-orders/ord_p27_01/push-draft",
+        "/api/v1/bank/payment-orders/pay_01J00000000000000000000027/push-draft",
         "tok_bank_op",
         &[
             ("X-Partner-Assertion", &bank_hdr),
             ("Idempotency-Key", "idem_bank_draft_01"),
-            ("X-Human-Actor-Proof", "hp_bank_draft_bound"),
         ],
         Some(json!({
             "inn": "7707083893",
+            "humanProofToken": "hp_bank_draft_bound",
             "bankAccount": "40702810000000000001",
             "amount": { "minor": "150000", "currency": "RUB" }
         })),
     )
     .await?;
     assert_eq!(st_draft, StatusCode::CREATED, "push-draft: {val_draft}");
+    let payloads: Vec<String> = sqlx::query_scalar(
+        "SELECT payload_jcs FROM sys_outbox WHERE org_id=$1 AND topic='bank.push_payment_order_draft'
+         UNION ALL SELECT c.payload_jcs FROM sync_entity_changelog c JOIN cmd_receipt r
+         ON r.org_id=c.org_id AND r.id=c.id WHERE r.org_id=$1 AND r.idempotency_key='idem_bank_draft_01'",
+    ).bind(&org_assigned).fetch_all(&cluster.su_pod1).await.map_err(|e| e.to_string())?;
+    assert_eq!(payloads.len(), 2);
+    for raw in payloads {
+        let saved: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        assert_eq!(saved["orderId"], "pay_01J00000000000000000000027");
+        assert!(saved.get("humanProofToken").is_none());
+        assert!(!raw.contains("hp_bank_draft_bound"));
+    }
 
     // 3. `LEAD_ACCOUNTANT` SOD-08 cross-INN ban on `/api/v1/partner/tax/batch-sign`.
     let (st_lead_iss, lead_hdr, _) = issue_assertion_header(

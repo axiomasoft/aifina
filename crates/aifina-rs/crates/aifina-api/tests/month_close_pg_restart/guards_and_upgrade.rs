@@ -1,48 +1,9 @@
 //! PG 19 DB guards (incomplete RUNNING run, offsetting PBU 18 categories, WORM),
 //! redacted HR PII verification, org/license setup, mock EgressPort, and rollback snapshot helpers.
 
-use std::collections::BTreeMap;
-
-use aifina_core::{PrefixedUlid, TenantCtx};
-use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::TenantCtx;
 use aifina_store_pg::{PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue};
 use aifina_testkit::month_close_scenario::RAW_HIRE_PII_TOKENS;
-use serde_json::json;
-
-/// Controlled mock `EgressPort` for FNS NPD receipt confirmation and SFR EFS-1 delivery.
-pub(super) struct MockEgressPort {
-    pub(super) npd_inn: String,
-    pub(super) npd_issued_on: String,
-    pub(super) npd_amount_minor: i64,
-}
-
-impl EgressPort for MockEgressPort {
-    fn send_signed_or_pinned_request<'a>(
-        &'a self,
-        req: &'a EgressRequest,
-    ) -> BoxFuture<'a, Result<EgressResponse, aifina_core::ProblemDetails>> {
-        let body = if req.connector_key == "fns_npd" {
-            let uuid = req.target_uri.rsplit('/').next().unwrap_or("npd-1");
-            json!({
-                "receiptUuid": uuid,
-                "payeeInn": self.npd_inn,
-                "issuedOn": self.npd_issued_on,
-                "amount": {"currency": "RUB", "minor": self.npd_amount_minor.to_string()},
-                "status": "VALID"
-            })
-        } else {
-            json!({"delivered": true, "deliveryReceiptId": "SFR-PG-DEL-001"})
-        };
-        let bytes = serde_json::to_vec(&body).unwrap_or_default();
-        Box::pin(async move {
-            Ok(EgressResponse {
-                status_code: 200,
-                headers: BTreeMap::new(),
-                body_bytes: bytes,
-            })
-        })
-    }
-}
 
 /// Snapshot of durable PG 19 state for exact rollback comparison across late failures.
 #[derive(Debug, PartialEq, Eq)]
@@ -113,12 +74,10 @@ pub(super) async fn capture_pg_rollback_snap(
     })
 }
 
-/// Seeds a real PG `lic_state` + `lic_scope_state` + `lic_org_scope_binding` with deliberate
-/// `license_epoch` distinct from `fin_period_lock.lock_epoch`, and updates `core_organization` to `RUB`.
-pub(super) async fn configure_pg_org_rub_and_license(
+/// Configure the functional currency and create an open period with a distinct lock epoch.
+pub(super) async fn configure_pg_org_and_period(
     admin: &PgPool,
     ctx: &TenantCtx,
-    license_epoch: i64,
     period_lock_epoch: i64,
 ) -> Result<(), String> {
     let mut tx = admin.begin().await.map_err(|e| e.to_string())?;
@@ -138,45 +97,6 @@ pub(super) async fn configure_pg_org_rub_and_license(
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
-    let lid = PrefixedUlid::generate("lic").map_err(|e| e.to_string())?;
-    let bid = PrefixedUlid::generate("lob").map_err(|e| e.to_string())?;
-    let sk = format!("scope:{}", ctx.org_id.as_str());
-    let sha = "c".repeat(64);
-    sqlx::query(
-        "INSERT INTO public.lic_state (id,created_at,verification_state,updated_at,scope_key,account_id,envelope_seq,payload_sha256,signed_envelope_jcs,plane_a_state) \
-         VALUES ($1,1000,'VERIFIED_ACTIVE',1000,$2,$3,$4,$5,'{}','VALID') ON CONFLICT (id) DO NOTHING",
-    )
-    .bind(lid.as_str())
-    .bind(&sk)
-    .bind(ctx.tenant_id.as_str())
-    .bind(license_epoch)
-    .bind(&sha)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.lic_scope_state (scope_key,lic_state_id,account_id,last_accepted_envelope_seq,payload_sha256,signed_envelope_jcs,plane_a_state,updated_at) \
-         VALUES ($1,$2,$3,$4,$5,'{}','VALID',1000) ON CONFLICT (scope_key) DO UPDATE SET last_accepted_envelope_seq=EXCLUDED.last_accepted_envelope_seq",
-    )
-    .bind(&sk)
-    .bind(lid.as_str())
-    .bind(ctx.tenant_id.as_str())
-    .bind(license_epoch)
-    .bind(&sha)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.lic_org_scope_binding (id,org_id,scope_key,account_id,quota_rank,over_quota_demoted,updated_at) \
-         VALUES ($1,$2,$3,$4,1,FALSE,1000) ON CONFLICT (org_id) DO UPDATE SET scope_key=EXCLUDED.scope_key",
-    )
-    .bind(bid.as_str())
-    .bind(ctx.org_id.as_str())
-    .bind(&sk)
-    .bind(ctx.tenant_id.as_str())
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
     sqlx::query(
         "INSERT INTO public.fin_period_lock (org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at) \
          VALUES ($1,'RSBU','2026-03','OPEN',$2,$3,1000) ON CONFLICT (org_id,book_code,period_id) DO UPDATE SET lock_epoch=EXCLUDED.lock_epoch",

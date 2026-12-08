@@ -11,7 +11,7 @@ pub(crate) use reads::query;
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
 use aifina_ledger::adapters::month_close;
-use aifina_ports::ports::payroll::PayrollCommandHandler;
+use aifina_ports::ports::payroll::{PayrollCommandHandler, uses_controlled_egress};
 use aifina_schema_gen::{DualDbDdlCompiler, month_close_tables, payroll_tables};
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
@@ -66,6 +66,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
 pub(crate) async fn prepare_command_before_tx(
     router: &crate::PlacementRouter,
     handler: Option<&dyn PayrollCommandHandler>,
+    entitlement: Option<&crate::PgEntitlementStore>,
     ctx: &TenantCtx,
     key: &str,
     idemp_key: &str,
@@ -74,13 +75,15 @@ pub(crate) async fn prepare_command_before_tx(
     now_ms: i64,
 ) -> Result<(String, Value), ProblemDetails> {
     let org_id = ctx.org_id.as_str();
-    let has_pii = key == "hr.order.hire"
-        || payload.as_object().is_some_and(|m| {
-            m.contains_key("snilsRaw")
-                || m.contains_key("innRaw")
-                || m.contains_key("fullNamePii")
-                || m.contains_key("operationalContactPii")
-        });
+    let has_pii = matches!(
+        key,
+        "hr.order.hire" | "hr.efs1.submit_signed" | "payroll.npd.confirm_receipt"
+    ) || payload.as_object().is_some_and(|m| {
+        m.contains_key("snilsRaw")
+            || m.contains_key("innRaw")
+            || m.contains_key("fullNamePii")
+            || m.contains_key("operationalContactPii")
+    });
     let safe_jcs = if has_pii {
         let secret = handler
             .and_then(PayrollCommandHandler::redaction_key_material)
@@ -127,32 +130,7 @@ pub(crate) async fn prepare_command_before_tx(
         raw_jcs.to_owned()
     };
 
-    if !matches!(key, "payroll.npd.confirm_receipt" | "hr.efs1.submit_signed") {
-        return Ok((safe_jcs, payload.clone()));
-    }
-    // Skip outbound egress on idempotent replay if this key is already COMPLETED in cmd_receipt.
-    let ik = idemp_key.to_owned();
-    let org_c = org_id.to_owned();
-    let already_done = router
-        .execute_consistent_read(ctx, "*", false, None, 0, move |tx| {
-            let (o, i) = (org_c.clone(), ik.clone());
-            Box::pin(async move {
-                let done: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM public.cmd_receipt \
-                     WHERE org_id=$1 AND idempotency_key=$2 AND status='COMPLETED')",
-                )
-                .bind(&o)
-                .bind(&i)
-                .fetch_one(tx.conn())
-                .await
-                .unwrap_or(false);
-                Ok(done)
-            })
-        })
-        .await
-        .map(|(b, _)| b)
-        .unwrap_or(false);
-    if already_done {
+    if !uses_controlled_egress(key) {
         return Ok((safe_jcs, payload.clone()));
     }
     let Some(h) = handler else {
@@ -162,7 +140,16 @@ pub(crate) async fn prepare_command_before_tx(
         )
         .with_status(503));
     };
-    let prepared = match h.pre_tx_prepare(ctx, key, raw_jcs, now_ms).await? {
+    h.authorize_egress(ctx, key)?;
+    let claims =
+        crate::adapters::payroll::delivery::PgDeliveryClaims::new(router, ctx, idemp_key).await?;
+    if claims
+        .preflight(entitlement, key, payload, now_ms / 1000)
+        .await?
+    {
+        return Ok((safe_jcs, payload.clone()));
+    }
+    let prepared = match h.pre_tx_prepare(ctx, key, raw_jcs, now_ms, &claims).await? {
         Some(p) => serde_json::from_str(&p).map_err(db_err)?,
         None => payload.clone(),
     };

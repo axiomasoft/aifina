@@ -1,6 +1,15 @@
 //! In-memory `PayrollRepo` and `EgressPort` test doubles for fast `M1 HR Lite` unit tests.
 
-use std::collections::BTreeMap;
+use aifina_ports::ports::payroll::{
+    Efs1DeliveryClaim, Efs1DeliveryClaims, Efs1DeliveryConfirmation,
+};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use aifina_config_payroll::ports::{
     HrEfs1OutboxRecord, HrEmploymentRecord, HrPersonRecord, HrPiiVaultRecord,
@@ -133,8 +142,15 @@ impl PayrollRepo for MemRepo {
 }
 
 pub(super) struct MockEgress {
+    pub(super) count: AtomicUsize,
     pub(super) status: u16,
     pub(super) body: Value,
+}
+
+impl MockEgress {
+    pub(super) fn calls(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
+    }
 }
 
 impl EgressPort for MockEgress {
@@ -142,6 +158,7 @@ impl EgressPort for MockEgress {
         &'a self,
         _: &'a EgressRequest,
     ) -> BoxFuture<'a, Result<EgressResponse, ProblemDetails>> {
+        self.count.fetch_add(1, Ordering::SeqCst);
         let (st, bytes) = (
             self.status,
             serde_json::to_vec(&self.body).unwrap_or_default(),
@@ -153,6 +170,17 @@ impl EgressPort for MockEgress {
                 body_bytes: bytes,
             })
         })
+    }
+}
+
+pub(super) struct UnansweredSubmission;
+
+impl EgressPort for UnansweredSubmission {
+    fn send_signed_or_pinned_request<'a>(
+        &'a self,
+        _: &'a EgressRequest,
+    ) -> BoxFuture<'a, Result<EgressResponse, ProblemDetails>> {
+        Box::pin(std::future::pending())
     }
 }
 
@@ -177,5 +205,63 @@ pub(super) fn test_ctx() -> TenantCtx {
         visible_direction_ids: "*".into(),
         read_sensitive: true,
         correlation_id: CommandReceiptId::generate(),
+    }
+}
+
+pub(super) struct Claims {
+    event: PrefixedUlid,
+    state: Mutex<Option<Efs1DeliveryClaim>>,
+}
+
+impl Claims {
+    pub(super) fn new(event: PrefixedUlid) -> Self {
+        Self {
+            event,
+            state: Mutex::default(),
+        }
+    }
+}
+
+impl Efs1DeliveryClaims for Claims {
+    fn claim<'a>(
+        &'a self,
+        event: &'a PrefixedUlid,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Efs1DeliveryClaim, ProblemDetails>> {
+        Box::pin(async move {
+            if *event != self.event {
+                return Err(Efs1DeliveryClaim::conflict());
+            }
+            let mut s = self
+                .state
+                .lock()
+                .map_err(|_| Efs1DeliveryClaim::conflict())?;
+            match s.as_ref() {
+                None => {
+                    *s = Some(Efs1DeliveryClaim::Acquired);
+                    Ok(Efs1DeliveryClaim::Acquired)
+                }
+                Some(Efs1DeliveryClaim::Confirmed(a)) => {
+                    Ok(Efs1DeliveryClaim::Confirmed(a.clone()))
+                }
+                Some(_) => Ok(Efs1DeliveryClaim::AwaitingAcknowledgement),
+            }
+        })
+    }
+
+    fn acknowledge<'a>(
+        &'a self,
+        _: &'a PrefixedUlid,
+        _: &'a str,
+        ack: &'a Efs1DeliveryConfirmation,
+    ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
+        Box::pin(async move {
+            *self
+                .state
+                .lock()
+                .map_err(|_| Efs1DeliveryClaim::conflict())? =
+                Some(Efs1DeliveryClaim::Confirmed(ack.clone()));
+            Ok(())
+        })
     }
 }

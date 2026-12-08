@@ -9,10 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aifina_core::ProblemDetails;
-use aifina_licensing::{
-    AxlicIssuerService, HwTraitKind, TrustedKeyRing, parse_hw_traits_json, probe_local_hw_traits,
-};
-use aifina_org::pii_vault::Rkn179EntityDetails;
+use aifina_licensing::{AxlicIssuerService, probe_local_hw_traits};
 use aifina_ports::{CommandBus, SemanticQuery};
 use aifina_store_pg::{
     CpRuntimeAuthorityIssuer, DataPlanePoolFactory, ExternalAuthorityAnchor, PerOrgTokenBucket,
@@ -26,219 +23,9 @@ use crate::partner_runtime::{load_partner_assertion_keys, spawn_pg_partner_inval
 use crate::pii_vault_runtime::{PiiVaultRuntime, load_or_init_external_signing_key};
 use crate::router::{ApiConfig, ApiState};
 
-/// Fail-closed PostgreSQL runtime configuration for production [`ApiState::new_production_pg`].
-#[derive(Debug, Clone)]
-pub struct PgServerConfig {
-    /// Control Plane PostgreSQL 19 DSN (`aifina_cp_runtime`).
-    pub cp_dsn: String,
-    /// Optional pre-warmed Data Plane pod ID.
-    pub default_pod_id: Option<String>,
-    /// Optional pre-warmed Data Plane RW Odyssey DSN (`aifina_runtime`).
-    pub default_pod_rw_dsn: Option<String>,
-    /// Optional pre-warmed Data Plane RO Odyssey/standby DSN (`aifina_runtime`).
-    pub default_pod_ro_dsn: Option<String>,
-    /// Optional isolated Data Plane background worker DSN (`aifina_worker`, `PoolProfile::BackgroundWorker`).
-    pub default_pod_worker_dsn: Option<String>,
-    /// Optional privileged Data Plane migrator/authority DSN (`aifina_migrator`, `PoolProfile::DirectMigrator`).
-    pub default_pod_migrator_dsn: Option<String>,
-    /// Persistent external 152-FZ PII retention keyring path (MUST reside strictly outside DB data dir).
-    pub pii_retention_keyring_path: Option<PathBuf>,
-    /// Database data directory path used to enforce physical isolation of `pii_retention_keyring_path`.
-    pub pii_db_data_dir: Option<PathBuf>,
-    /// Persistent external Ed25519-signed WORM destruction history path.
-    pub pii_worm_history_path: Option<PathBuf>,
-    /// Persistent external Ed25519 signing key file (`0o600`) for WORM history signatures.
-    pub pii_worm_signing_key_path: Option<PathBuf>,
-    /// Deployment-specific RKN Order 179 operator legal entity details.
-    pub pii_operator: Option<Rkn179EntityDetails>,
-    /// Persistent JSON config file listing registered RKN-179 responsible signers.
-    pub pii_signers_config_path: Option<PathBuf>,
-    /// Persistent JSON file storing Ed25519-signed `ScheduledRetentionMandate` records.
-    pub pii_retention_mandates_path: Option<PathBuf>,
-    /// Mandatory external Control Plane runtime authority Ed25519 signing key path (`0o600`).
-    pub cp_authority_signing_key_path: Option<PathBuf>,
-    /// Key identifier for CP runtime authority signatures (`cp_boot_verifier` when omitted).
-    pub cp_authority_key_id: Option<String>,
-    /// Mandatory `.axlic` trusted public verifying key ring JSON file (`keyId -> base64 pubkey`).
-    pub axlic_verifying_keys_path: Option<PathBuf>,
-    /// Inline JSON alternative to `axlic_verifying_keys_path` (`{"keys": {"keyId": "<b64>"}}`).
-    pub axlic_verifying_keys_json: Option<String>,
-    /// Optional custom Draft 2020-12 `.axlic` JSON schema path (overrides embedded schema when set).
-    pub axlic_schema_path: Option<PathBuf>,
-    /// Optional local instance ULID (`inst_...`) for `standalone_solo` / `onprem_enterprise`.
-    pub local_instance_id: Option<String>,
-    /// Optional explicit local `3-of-5` hardware traits (defaults to real host probe when `None`).
-    pub local_hw_traits: Option<BTreeMap<HwTraitKind, String>>,
-    /// Optional `.axlic` single-signer Ed25519 key path (issuer nodes ONLY; absent on verifier nodes).
-    pub axlic_issuer_signing_key_path: Option<PathBuf>,
-    /// Key ID matching `axlic_issuer_signing_key_path` (`axioma-lic-ed25519-YYYY-qN`).
-    pub axlic_issuer_key_id: Option<String>,
-    /// `Tariffler` public verifying key ring JSON path (required whenever `axlic_issuer_signing_key_path` is set).
-    pub tariffler_verifying_keys_path: Option<PathBuf>,
-    /// Mandatory dedicated Ed25519 signing key file (`0o600`) for partner context-switch assertions (`P2.7`).
-    pub partner_assertion_signing_key_path: Option<PathBuf>,
-    /// Dedicated key ID for partner context-switch assertions (distinct from `cp_authority_key_id`).
-    pub partner_assertion_key_id: Option<String>,
-    /// Optional additional trusted public verifying key ring JSON file for partner assertions (key rotation).
-    pub partner_assertion_verifying_keys_path: Option<PathBuf>,
-    /// Optional inline JSON alternative to `partner_assertion_verifying_keys_path`.
-    pub partner_assertion_verifying_keys_json: Option<String>,
-}
-
-impl PgServerConfig {
-    /// Loads mandatory PostgreSQL runtime configuration from environment variables,
-    /// failing closed when required DB, keyring, CP authority, or `.axlic` keys are missing.
-    pub fn from_env() -> Result<Self, ProblemDetails> {
-        if let Ok(mig) = std::env::var("AIFINA_ENABLE_MIGRATIONS")
-            && (mig.eq_ignore_ascii_case("true") || mig == "1")
-        {
-            return Err(ProblemDetails::from_code(
-                "aifina.infra.migrations_forbidden",
-                "AIFINA_ENABLE_MIGRATIONS must never be enabled on HTTP server nodes",
-            ));
-        }
-
-        let opt_var = |k: &str| {
-            std::env::var(k)
-                .ok()
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-        };
-        let req_var = |k: &str, desc: &str| {
-            opt_var(k).ok_or_else(|| {
-                ProblemDetails::from_code(
-                    "aifina.infra.upstream_unavailable",
-                    format!("missing mandatory `{k}` for {desc}"),
-                )
-                .with_status(503)
-            })
-        };
-
-        let cp_dsn = req_var("AIFINA_CP_PG_DSN", "production Control Plane startup")?;
-        let pii_retention_keyring_path = PathBuf::from(req_var(
-            "AIFINA_PII_RETENTION_KEYRING_PATH",
-            "persistent 152-FZ external keyring",
-        )?);
-        let cp_authority_signing_key_path = PathBuf::from(req_var(
-            "AIFINA_CP_AUTHORITY_SIGNING_KEY_PATH",
-            "CP runtime authority signing key",
-        )?);
-        let partner_assertion_signing_key_path = PathBuf::from(req_var(
-            "AIFINA_PARTNER_ASSERTION_SIGNING_KEY_PATH",
-            "dedicated partner context-switch assertion signing key",
-        )?);
-
-        let axlic_verifying_keys_path =
-            opt_var("AIFINA_AXLIC_VERIFYING_KEYS_PATH").map(PathBuf::from);
-        let axlic_verifying_keys_json = opt_var("AIFINA_AXLIC_VERIFYING_KEYS_JSON");
-        if axlic_verifying_keys_path.is_none() && axlic_verifying_keys_json.is_none() {
-            return Err(ProblemDetails::from_code(
-                "aifina.infra.upstream_unavailable",
-                "missing mandatory AIFINA_AXLIC_VERIFYING_KEYS_PATH or AIFINA_AXLIC_VERIFYING_KEYS_JSON",
-            )
-            .with_status(503));
-        }
-
-        let pii_operator = match (
-            opt_var("AIFINA_RKN179_OPERATOR_LEGAL_NAME"),
-            opt_var("AIFINA_RKN179_OPERATOR_INN"),
-            opt_var("AIFINA_RKN179_OPERATOR_ADDRESS"),
-        ) {
-            (Some(legal_name), Some(inn), Some(address)) => Some(Rkn179EntityDetails {
-                legal_name,
-                inn,
-                address,
-            }),
-            (None, None, None) => None,
-            _ => {
-                return Err(ProblemDetails::from_code(
-                    "aifina.infra.upstream_unavailable",
-                    "incomplete RKN-179 operator env vars",
-                )
-                .with_status(503));
-            }
-        };
-
-        let local_hw_traits = if let Some(p) = opt_var("AIFINA_HW_TRAITS_PATH") {
-            let raw = std::fs::read_to_string(&p).map_err(|e| {
-                ProblemDetails::from_code(
-                    "aifina.infra.upstream_unavailable",
-                    format!("failed to read AIFINA_HW_TRAITS_PATH `{p}`: {e}"),
-                )
-                .with_status(503)
-            })?;
-            Some(parse_hw_traits_json(&raw)?)
-        } else if let Some(raw) = opt_var("AIFINA_HW_TRAITS_JSON") {
-            Some(parse_hw_traits_json(&raw)?)
-        } else {
-            None
-        };
-
-        Ok(Self {
-            cp_dsn,
-            default_pod_id: opt_var("AIFINA_DP_POD_ID"),
-            default_pod_rw_dsn: opt_var("AIFINA_DP_RW_DSN"),
-            default_pod_ro_dsn: opt_var("AIFINA_DP_RO_DSN"),
-            default_pod_worker_dsn: opt_var("AIFINA_DP_WORKER_DSN"),
-            default_pod_migrator_dsn: opt_var("AIFINA_DP_MIGRATOR_DSN"),
-            pii_retention_keyring_path: Some(pii_retention_keyring_path),
-            pii_db_data_dir: opt_var("AIFINA_PG_DATA_DIR").map(PathBuf::from),
-            pii_worm_history_path: opt_var("AIFINA_PII_WORM_HISTORY_PATH").map(PathBuf::from),
-            pii_worm_signing_key_path: opt_var("AIFINA_PII_WORM_SIGNING_KEY_PATH")
-                .map(PathBuf::from),
-            pii_operator,
-            pii_signers_config_path: opt_var("AIFINA_PII_SIGNERS_CONFIG_PATH").map(PathBuf::from),
-            pii_retention_mandates_path: opt_var("AIFINA_PII_RETENTION_MANDATES_PATH")
-                .map(PathBuf::from),
-            cp_authority_signing_key_path: Some(cp_authority_signing_key_path),
-            cp_authority_key_id: opt_var("AIFINA_CP_AUTHORITY_KEY_ID"),
-            axlic_verifying_keys_path,
-            axlic_verifying_keys_json,
-            axlic_schema_path: opt_var("AIFINA_AXLIC_SCHEMA_PATH").map(PathBuf::from),
-            local_instance_id: opt_var("AIFINA_INSTANCE_ID"),
-            local_hw_traits,
-            axlic_issuer_signing_key_path: opt_var("AIFINA_AXLIC_ISSUER_SIGNING_KEY_PATH")
-                .map(PathBuf::from),
-            axlic_issuer_key_id: opt_var("AIFINA_AXLIC_ISSUER_KEY_ID"),
-            tariffler_verifying_keys_path: opt_var("AIFINA_TARIFFLER_VERIFYING_KEYS_PATH")
-                .map(PathBuf::from),
-            partner_assertion_signing_key_path: Some(partner_assertion_signing_key_path),
-            partner_assertion_key_id: opt_var("AIFINA_PARTNER_ASSERTION_KEY_ID"),
-            partner_assertion_verifying_keys_path: opt_var(
-                "AIFINA_PARTNER_ASSERTION_VERIFYING_KEYS_PATH",
-            )
-            .map(PathBuf::from),
-            partner_assertion_verifying_keys_json: opt_var(
-                "AIFINA_PARTNER_ASSERTION_VERIFYING_KEYS_JSON",
-            ),
-        })
-    }
-}
-
-fn load_verifying_key_ring(
-    path: Option<&PathBuf>,
-    inline_json: Option<&str>,
-    label: &str,
-) -> Result<TrustedKeyRing, ProblemDetails> {
-    let raw = if let Some(p) = path {
-        std::fs::read_to_string(p).map_err(|e| {
-            ProblemDetails::from_code(
-                "aifina.infra.upstream_unavailable",
-                format!("failed to read {label} `{}`: {e}", p.display()),
-            )
-            .with_status(503)
-        })?
-    } else if let Some(j) = inline_json {
-        j.to_owned()
-    } else {
-        return Err(ProblemDetails::from_code(
-            "aifina.infra.upstream_unavailable",
-            format!("missing mandatory {label} configuration"),
-        )
-        .with_status(503));
-    };
-    TrustedKeyRing::from_json_str(&raw)
-}
+mod config;
+pub use config::PgServerConfig;
+use config::load_verifying_key_ring;
 
 impl ApiState {
     /// Production fail-closed server constructor wiring PostgreSQL Control Plane,
@@ -257,6 +44,11 @@ impl ApiState {
         }
 
         // Fail closed BEFORE touching DB if required keys / schema are missing or invalid.
+        let payroll_egress = pg_config
+            .payroll_egress_config_path
+            .as_deref()
+            .map(crate::adapters::payroll_egress::PayrollGateway::open)
+            .transpose()?;
         let cp_auth_key_path = pg_config
             .cp_authority_signing_key_path
             .as_ref()
@@ -440,8 +232,10 @@ impl ApiState {
         ));
 
         let admission = Arc::new(PerOrgTokenBucket::new());
-        let payroll_handler =
-            crate::adapters::month_close::build_payroll_handler(&cp_issuer_sk.to_bytes());
+        let payroll_handler = crate::adapters::month_close::build_payroll_handler(
+            &cp_issuer_sk.to_bytes(),
+            payroll_egress.map(|p| Arc::new(p) as Arc<dyn aifina_ports::EgressPort>),
+        );
         let command_bus: Arc<dyn CommandBus> = Arc::new(
             PgCommandBus::new_pre_admitted(Arc::clone(&router), Arc::clone(&admission))
                 .with_entitlement_store(Arc::clone(&entitlement_store))

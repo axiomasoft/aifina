@@ -2,12 +2,9 @@
 //! redacted HR PII verification, restricted direction payroll summary isolation,
 //! late rollback snapshot comparison, and real P3.6 predecessor upgrade.
 
-use std::collections::BTreeMap;
-
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx, TenantId,
 };
-use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use aifina_store_sqlite::{
     apply_journal_migration, apply_month_close_migration, apply_settlement_migration,
     rusqlite::{Connection, params},
@@ -18,41 +15,6 @@ use aifina_testkit::month_close_scenario::{
 };
 use serde_json::json;
 use zeroize::Zeroizing;
-
-/// Controlled mock `EgressPort` for FNS NPD receipt confirmation and SFR EFS-1 delivery.
-pub(super) struct MockEgressPort {
-    pub(super) npd_inn: String,
-    pub(super) npd_issued_on: String,
-    pub(super) npd_amount_minor: i64,
-}
-
-impl EgressPort for MockEgressPort {
-    fn send_signed_or_pinned_request<'a>(
-        &'a self,
-        req: &'a EgressRequest,
-    ) -> BoxFuture<'a, Result<EgressResponse, aifina_core::ProblemDetails>> {
-        let body = if req.connector_key == "fns_npd" {
-            let uuid = req.target_uri.rsplit('/').next().unwrap_or("npd-1");
-            json!({
-                "receiptUuid": uuid,
-                "payeeInn": self.npd_inn,
-                "issuedOn": self.npd_issued_on,
-                "amount": {"currency": "RUB", "minor": self.npd_amount_minor.to_string()},
-                "status": "VALID"
-            })
-        } else {
-            json!({"delivered": true, "deliveryReceiptId": "SFR-SQLITE-DEL-001"})
-        };
-        let bytes = serde_json::to_vec(&body).unwrap_or_default();
-        Box::pin(async move {
-            Ok(EgressResponse {
-                status_code: 200,
-                headers: BTreeMap::new(),
-                body_bytes: bytes,
-            })
-        })
-    }
-}
 
 /// Snapshot of durable SQLite state for exact rollback comparison across late failures.
 #[derive(Debug, PartialEq, Eq)]

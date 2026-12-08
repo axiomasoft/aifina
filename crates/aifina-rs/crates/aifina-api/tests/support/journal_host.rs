@@ -77,6 +77,7 @@ pub(super) async fn command(
             .data
             .get("entryId")
             .or_else(|| result.data.get("aggregateId"))
+            .or_else(|| result.data.get("confirmationId"))
             .and_then(Value::as_str)
             .unwrap_or(result.cmd_receipt_id.as_str())
             .to_owned(),

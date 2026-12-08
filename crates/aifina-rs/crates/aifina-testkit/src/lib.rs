@@ -15,6 +15,7 @@ pub mod journal_history;
 pub mod journal_probe;
 pub mod month_close_fixtures;
 pub mod month_close_scenario;
+pub mod payroll_egress;
 pub mod period_scenario;
 pub mod settlement_scenario;
 pub mod tax_bundle;
