@@ -152,3 +152,9 @@ flowchart TB
 3. **`P1.7`:** Rust + Thin Flutter Anti-Decay CI, негативная канарейка, `Zero-Skip`, `pooler_tx_lint`, `crates/aifina-ctx` и `tools/bin/aifina-gate.sh`.
 4. **`P2..P12` (JIT-адаптация):** перед стартом каждой следующей фазы обновляются только §2 (пути) и §5 (команды) её карточек под живой код (без переписки всего плана заранее).
 5. **Единый источник истины по проверкам:** устаревший аудит бумажного плана (`verify.mjs`) удалён; источником истины является живой CI репозитория (`tools/bin/aifina-gate.sh` + `aifina-ci`).
+
+---
+
+## Future Extraction Boundary: ERP SDK (Platform Crates)
+- Keep platform/utility crates (`aifina-core`, `aifina-ports`, `aifina-authz`, `aifina-licensing` / `ControLLM`, `aifina-schema-gen`, `aifina-studio`, `aifina-parser-sandbox`, `aifina-wasm-host`, and the future `rmcp`/agentools MCP layer) **100% domain-agnostic** (zero accounting/GL/country coupling).
+- Do NOT extract them prematurely while ERP SDK is still evolving; once ERP SDK is ready (e.g. for `AiResto` / `Billium` / `AiFina`), these crates will lift cleanly into ERP SDK with zero rewrite.
