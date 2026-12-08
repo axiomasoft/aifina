@@ -249,6 +249,8 @@ pub(super) async fn resolve_policy_from_pack(
         normative_rev_cap_rate: rules["NORMATIVE_1PCT_REV"].rate,
         rounding: pt.rounding,
         special_tax_regime: elections.special_tax_regime,
+        vat_5pct_rule_enabled: elections.vat_5pct_rule_enabled,
+        vat_os_monthly_proportion: elections.vat_os_monthly_proportion,
         pack_sha256,
         rule_snapshot_hash,
         roles,

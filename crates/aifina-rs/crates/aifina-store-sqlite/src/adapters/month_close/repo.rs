@@ -330,7 +330,7 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
         &mut self,
         qtr: &str,
         input: &Vat170Input,
-        _pol: &PinnedMonthClosePolicy,
+        pol: &PinnedMonthClosePolicy,
         cur: aifina_core::CurrencyCode,
     ) -> Result<Option<Vat170Plan>, ProblemDetails> {
         let org = self.ctx.org_id.as_str();
@@ -339,6 +339,7 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
             org,
             qtr,
             input,
+            pol,
             cur,
             self.now_ms,
         )?;

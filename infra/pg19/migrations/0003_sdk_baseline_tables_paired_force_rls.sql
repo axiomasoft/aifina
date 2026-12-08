@@ -2995,7 +2995,7 @@ CREATE TABLE IF NOT EXISTS public.tax_vat_170_proportion_snap (
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, close_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
-    CHECK (total_aggregate_cost_minor = 0 OR barrier_5pct_passed = ((direct_exempt_cost_minor::numeric + allocated_ohr_exempt_minor) * 100 <= total_aggregate_cost_minor::numeric * 5)),
+    CHECK (NOT barrier_5pct_passed OR (total_aggregate_cost_minor > 0 AND (direct_exempt_cost_minor::numeric + allocated_ohr_exempt_minor) * 100 <= total_aggregate_cost_minor::numeric * 5)),
     CHECK (total_aggregate_cost_minor > 0 OR NOT barrier_5pct_passed),
     CHECK (NOT barrier_5pct_passed OR capitalized_cost_minor = 0),
     CHECK (deductible_6802_minor + capitalized_cost_minor = mixed_pool_vat_19_minor)

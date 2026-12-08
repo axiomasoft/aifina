@@ -1,10 +1,10 @@
 //! Shared RU VAT 2026 E2E acceptance scenario exercised identically on PG 19 and encrypted SQLite3MC.
 
-/// Purchase-book deduction rules exercise (Rule of 25th, OS/NMA lock, guards, rollback, cap).
+/// Purchase-book deduction rules exercise (Rule of 25th, OS/NMA lock, persisted 3y window, guards, rollback, cap).
 pub mod books;
-/// Reproducible RU VAT TUF-delegated release, Dual-DB seeds, and predecessor upgrade fixtures.
+/// Reproducible RU VAT TUF-delegated release, Dual-DB seeds, and immutable P4.1 upgrade fixtures.
 pub mod fixtures;
-/// Shared Stage 6V quarterly close WASM Art. 170 exercise.
+/// Shared Stage 6V quarterly close WASM Art. 170 + NMA `19.02` + Section 3 ruble rounding exercise.
 pub mod stage_6v;
 
 use serde_json::{Value, json};
@@ -12,44 +12,72 @@ use serde_json::{Value, json};
 use crate::document_scenario::Call;
 use crate::tax_bundle::Release;
 use fixtures::{
-    BUYER_PARTY, DOC_ADV_2025, DOC_ADV_2026, DOC_PURCH_2026, DOC_PURCH_OS, DOC_SHP_2026,
-    DOC_TOPUP_2026, DOC_UKD_2025,
+    BUYER_CONTRACT, BUYER_PARTY, DOC_ADV_2025, DOC_ADV_2026, DOC_ADV_USD_2026, DOC_B2C_2026,
+    DOC_SHP_2026, DOC_SHP_S1_2026, DOC_TOPUP_2026, DOC_UKD_2025, SELLER_PARTY,
 };
 
-/// Durable evidence returned by [`exercise`] for post-restart, replay, RLS, and concurrency checks.
+/// Durable evidence returned by [`exercise`] for post-restart, replay, RLS, lock-order, and concurrency checks.
 pub struct VatEvidence {
-    /// Provisioned `ru_osno_vat_22` filing unit ID.
+    /// Provisioned primary `ru_osno_vat_22` filing unit ID (`2025-10-01..2026-06-30`, `2026-Q2`).
     pub filing_unit_id: String,
+    /// Secondary `ru_osno_vat_22` filing unit ID (`2026-10-01..2026-12-31`, `2026-Q4`) for locked-mismatch tests.
+    pub filing_unit_2_id: String,
     /// Compiled `KND1151001` return snapshot ID.
     pub knd_snapshot_id: String,
     /// E2E-07 shipment invoice ID (`SHIPMENT_UPD1` with `line_5b`).
     pub shipment_invoice_id: String,
-    /// Standard purchase invoice ID with `1,200,000` remaining deduction cap (for concurrency race!).
+    /// Standard purchase invoice ID with `1,100,000` remaining deduction cap (for concurrency race).
     pub partial_cap_invoice_id: String,
+    /// Open USD advance invoice ID (`22,000` USD remaining after rejected RUB clearings).
+    pub usd_advance_invoice_id: String,
     /// Exact committed `ru.vat.advance.open` call for post-restart idempotency replay.
     pub replay_advance_call: Call,
     /// Aggregate ID of `replay_advance_call`.
     pub replay_advance_id: String,
-    /// Genuine sealed RSBU journal entry ID posted via `ledger.post_manual_memo`.
-    pub source_entry_id: String,
 }
 
-fn rub(minor: i64) -> Value {
-    json!({"currency": "RUB", "minor": minor.to_string()})
+fn ccy(code: &str, minor: i64) -> Value {
+    json!({"currency": code, "minor": minor.to_string()})
 }
 
-/// Runs the full RU VAT 2026 scenario (TUF delegated install, `KND1151001`, E2E-07, transition
-/// scenarios 1 & 4, B2C KVO 26, 4-date cutoff, OS/NMA lock, cap/carryover/window, rollback, Stage 6V).
+fn adv_open_call(
+    idem: &str,
+    fu: &str,
+    doc: &str,
+    kind: &str,
+    num: &str,
+    orig: Option<&str>,
+) -> Call {
+    let mut b = json!({
+        "filingUnitId": fu, "sourceDocId": doc, "buyerPartyId": BUYER_PARTY, "contractId": BUYER_CONTRACT,
+        "invoiceKind": kind, "number": num, "kvoCode": "02"
+    });
+    if let Some(o) = orig {
+        b["origVatInvoiceId"] = json!(o);
+    }
+    Call::new("ru.vat.advance.open", idem, b)
+}
+
+fn adv_clear_call(idem: &str, fu: &str, doc: &str, buyer: &str, sf: &str, items: Value) -> Call {
+    Call::new(
+        "ru.vat.advance.clear",
+        idem,
+        json!({
+            "filingUnitId": fu, "sourceDocId": doc, "buyerPartyId": buyer, "contractId": BUYER_CONTRACT,
+            "shipmentSfNo": sf, "salesKvo": "01", "advanceDeductionKvo": "22", "clearedAdvances": items
+        }),
+    )
+}
+
+/// Runs the full RU VAT 2026 scenario across authoritative `tax_event` + GL + books, E2E-07,
+/// USD/counterparty guards, transition scenarios 1 & 4, B2C KVO 26, `KND1151001`, purchase book rules,
+/// and production Stage 6V + NMA `19.02` + Section 3 ruble rounding.
 pub async fn exercise(
     write: impl AsyncFn(Call) -> Result<(String, bool), String>,
     mut query: impl AsyncFnMut(&str, Value) -> Result<Value, String>,
     rel: &Release,
 ) -> Result<VatEvidence, String> {
-    // 0. Bootstrap RSBU + MGMT CoA and post genuine sealed GL entries for composite FK + Stage 6V.
     let gl = stage_6v::bootstrap_gl(&write, &mut query).await?;
-    let src = &gl.entry_id;
-
-    // 1. Install real signed RU pack via TUF publisher key delegation + idempotent concurrent join.
     let inst = |k| Call::new("tax.install_pack", k, rel.request.clone());
     let (a, b) =
         futures_util::future::join(write(inst("ru-vat-inst-a")), write(inst("ru-vat-inst-b")))
@@ -59,228 +87,175 @@ pub async fn exercise(
         "idempotent RU pack install must return same install ID"
     );
 
-    // 2. Provision OSNO VAT 22% filing unit (2026-Q2 covering 2026-01-01..2026-06-30) and a second unit.
-    let (fu, _) = write(Call::new(
-        "tax.provision_filing_unit",
-        "ru-vat-unit-osno",
-        json!({"packCode":"pack.ru.vat.2026","preset":"ru_osno_vat_22","period":"2026-Q2","start":"2026-01-01","end":"2026-06-30"}),
-    ))
-    .await?;
-    let (fu2, _) = write(Call::new(
-        "tax.provision_filing_unit",
-        "ru-vat-unit-usn5",
-        json!({"packCode":"pack.ru.vat.2026","preset":"ru_osno_vat_22","period":"2026-Q1","start":"2026-01-01","end":"2026-03-31"}),
-    ))
-    .await?;
+    let (fu, _) = write(Call::new("tax.provision_filing_unit", "ru-vat-unit-osno",
+        json!({"packCode":"pack.ru.vat.2026","preset":"ru_osno_vat_22","period":"2026-Q2","start":"2025-10-01","end":"2026-06-30"}))).await?;
+    let (fu2, _) = write(Call::new("tax.provision_filing_unit", "ru-vat-unit-alt",
+        json!({"packCode":"pack.ru.vat.2026","preset":"ru_osno_vat_22","period":"2026-Q4","start":"2026-10-01","end":"2026-12-31"}))).await?;
 
-    // 3. Quote 2026 22/122 advance & 2026 22/100 shipment via installed signed RU pack rules.
-    for (doc, want) in [(DOC_ADV_2026, "2200000"), (DOC_SHP_2026, "2200000")] {
-        let q = query("tax.quote", json!({"filingUnitId": fu, "sourceDocId": doc})).await?;
-        assert_eq!(q["legs"][0]["tax"]["minor"], want, "quote {doc}");
+    for (doc, want) in [
+        (DOC_ADV_2026, "2200000"),
+        (DOC_SHP_2026, "2200000"),
+        (DOC_ADV_2025, "2000000"),
+        (DOC_TOPUP_2026, "200000"),
+        (DOC_UKD_2025, "400000"),
+    ] {
+        assert_eq!(
+            query("tax.quote", json!({"filingUnitId": fu, "sourceDocId": doc})).await?["legs"][0]["tax"]
+                ["minor"],
+            want,
+            "quote {doc}"
+        );
     }
 
-    // 4. Commit immutable tax events for all documents and compile KND1151001 return!
-    let mut ev_ids = Vec::new();
-    for (idx, (doc, per)) in [
-        (DOC_ADV_2026, "2026-Q2"),
-        (DOC_SHP_2026, "2026-Q2"),
-        (DOC_ADV_2025, "2026-Q2"),
-        (DOC_TOPUP_2026, "2026-Q2"),
-        (DOC_UKD_2025, "2026-Q2"),
-        (DOC_PURCH_2026, "2026-Q2"),
-        (DOC_PURCH_OS, "2026-Q2"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let (ev, _) = write(Call::new(
-            "tax.commit",
-            &format!("ru-vat-commit-{idx:02}"),
-            json!({"filingUnitId": fu, "sourceDocId": doc, "reportingPeriod": per}),
-        ))
-        .await?;
-        ev_ids.push(ev);
-    }
-    let (ev_adv26, ev_shp26, ev_adv25, ev_topup, ev_ukd25, ev_purch, ev_os) = (
-        &ev_ids[0], &ev_ids[1], &ev_ids[2], &ev_ids[3], &ev_ids[4], &ev_ids[5], &ev_ids[6],
+    // E2E-07: Authoritative advance.open (`tax_event` + sealed GL `76.AV/68.02` + books in ONE TX).
+    let mut replay_adv_call = adv_open_call(
+        "ru-vat-adv-open-e2e07",
+        &fu,
+        DOC_ADV_2026,
+        "ADVANCE_ASCHF",
+        "АСЧФ-2026/01",
+        None,
     );
+    (
+        replay_adv_call.body["ipOgrnip"],
+        replay_adv_call.body["ipOgrnipDate"],
+    ) = (json!("326774600123457"), json!("2026-01-15"));
+    let (adv26_inv, _) = write(replay_adv_call.clone()).await?;
+    let adv_chk = query("ru.vat.invoice", json!({"invoiceId": adv26_inv})).await?;
+    let a0 = &adv_chk["invoices"][0];
+    assert_eq!(
+        (
+            &a0["invoiceDate"],
+            &a0["vat"]["minor"],
+            &a0["gross"]["minor"]
+        ),
+        (&json!("2026-04-08"), &json!("2200000"), &json!("12200000"))
+    );
+    let adv_sb = query("ru.vat.sales_book", json!({"filingUnitId": fu})).await?;
+    let adv_gl_id = adv_sb["rows"][0]["sourceEntryId"]
+        .as_str()
+        .ok_or("missing adv sourceEntryId")?;
+    let adv_gl = query("fin.journal_entry", json!({"entryId": adv_gl_id})).await?;
+    let ls = &adv_gl["posting"]["entries"][0]["lines"];
+    assert_eq!(
+        (
+            &ls[0]["leg"]["accountVersionId"],
+            &ls[1]["leg"]["accountVersionId"],
+            &ls[0]["leg"]["baseAmount"]["minor"]
+        ),
+        (
+            &json!(gl.versions["76.АВ"]),
+            &json!(gl.versions["68.02"]),
+            &json!("2200000")
+        )
+    );
+
+    // Counterparty mismatch & USD cross-currency clearings rejected without mutating open balances.
+    let wp = write(adv_clear_call(
+        "ru-vat-adv-wrong-party-deny",
+        &fu,
+        DOC_SHP_2026,
+        SELLER_PARTY,
+        "УПД-BAD-PARTY",
+        json!([{"advanceInvoiceId": adv26_inv, "clearVat": ccy("RUB", 2_200_000)}]),
+    ))
+    .await;
+    assert!(
+        matches!(wp, Err(ref e) if e.contains("aifina.tax.counterparty_mismatch")),
+        "got {wp:?}"
+    );
+    let (usd_adv_inv, _) = write(adv_open_call(
+        "ru-vat-adv-open-usd",
+        &fu,
+        DOC_ADV_USD_2026,
+        "ADVANCE_ASCHF",
+        "АСЧФ-USD/01",
+        None,
+    ))
+    .await?;
+    for (tag, cv) in [
+        ("ru-vat-usd-ccy-rub-deny", ccy("RUB", 22_000)),
+        ("ru-vat-usd-ccy-nobatch-deny", ccy("USD", 22_000)),
+    ] {
+        let bad = write(adv_clear_call(
+            tag,
+            &fu,
+            DOC_SHP_2026,
+            BUYER_PARTY,
+            "УПД-BAD-CCY",
+            json!([{"advanceInvoiceId": usd_adv_inv, "clearVat": cv}]),
+        ))
+        .await;
+        assert!(
+            matches!(bad, Err(ref e) if e.contains("aifina.tax.currency_mismatch")),
+            "{tag}: {bad:?}"
+        );
+    }
+
+    // E2E-07 RUB shipment clearing + Transition Scenario 1 (2025 advance + 2026 RATE_TOPUP_KSF).
+    let (shp26_inv, _) = write(adv_clear_call(
+        "ru-vat-adv-clear-e2e07",
+        &fu,
+        DOC_SHP_2026,
+        BUYER_PARTY,
+        "УПД-2026/20",
+        json!([{"advanceInvoiceId": adv26_inv, "clearVat": ccy("RUB", 2_200_000)}]),
+    ))
+    .await?;
+    let (adv25_inv, _) = write(adv_open_call(
+        "ru-vat-s1-adv25",
+        &fu,
+        DOC_ADV_2025,
+        "ADVANCE_ASCHF",
+        "А-2025/15",
+        None,
+    ))
+    .await?;
+    let (topup_inv, _) = write(adv_open_call(
+        "ru-vat-s1-topup26",
+        &fu,
+        DOC_TOPUP_2026,
+        "RATE_TOPUP_KSF",
+        "КСФ-2026/10",
+        Some(&adv25_inv),
+    ))
+    .await?;
+    write(adv_clear_call("ru-vat-s1-clear-both", &fu, DOC_SHP_S1_2026, BUYER_PARTY, "УПД-2026/25",
+        json!([{"advanceInvoiceId": adv25_inv, "clearVat": ccy("RUB", 2_000_000)}, {"advanceInvoiceId": topup_inv, "clearVat": ccy("RUB", 200_000)}]))).await?;
+
+    // Transition Scenario 4 (archival 2025 UKD -> col 14a/17a) & B2C KVO 26 (NULL invoice).
+    write(Call::new("ru.vat.sales_book.record", "ru-vat-s4-ukd-14a17a", json!({
+        "filingUnitId": fu, "sourceDocId": DOC_UKD_2025,
+        "issueInvoice": {"invoiceKind": "UKD502", "number": "УКД-2026/01", "invoiceDate": "2026-02-05", "counterpartyId": BUYER_PARTY},
+        "vatPeriod": "2026-Q1", "sheetKind": "main", "kvoCode": "18", "buyerPartyId": BUYER_PARTY
+    }))).await?;
+    write(Call::new("ru.vat.sales_book.record", "ru-vat-b2c-kvo26-null-sf", json!({
+        "filingUnitId": fu, "sourceDocId": DOC_B2C_2026, "vatPeriod": "2026-Q2", "sheetKind": "main", "kvoCode": "26"
+    }))).await?;
+
+    let cap_inv = books::exercise_purchase_book(
+        &write,
+        &mut query,
+        &books::PurchaseBookCtx { fu: &fu, fu2: &fu2 },
+    )
+    .await?;
     let (knd_snap, _) = write(Call::new(
         "tax.compile_return",
         "ru-vat-knd-1151001",
         json!({"filingUnitId": fu, "period": "2026-Q2", "formCode": "KND1151001"}),
     ))
     .await?;
-
-    // 5. E2E-07: Advance 12,200,000 -> VAT 2,200,000 -> Shipment clearing 2026-04-20 (line 5b, col 11a, col 7a, 76.AV = 0).
-    let replay_adv_call = Call::new(
-        "ru.vat.advance.open",
-        "ru-vat-adv-open-e2e07",
-        json!({
-            "filingUnitId": fu,
-            "taxEventId": ev_adv26,
-            "buyerPartyId": BUYER_PARTY,
-            "sourceEntryId": src,
-            "invoiceKind": "ADVANCE_ASCHF",
-            "number": "АСЧФ-2026/01",
-            "invoiceDate": "2026-04-08",
-            "gross": rub(12_200_000),
-            "vat": rub(2_200_000),
-            "vatRateCode": "22/122",
-            "kvoCode": "02",
-            "ipOgrnip": "326774600123456",
-            "ipOgrnipDate": "2026-01-15"
-        }),
-    );
-    let (adv26_inv, _) = write(replay_adv_call.clone()).await?;
-    let (shp26_inv, _) = write(Call::new(
-        "ru.vat.advance.clear",
-        "ru-vat-adv-clear-e2e07",
-        json!({
-            "filingUnitId": fu,
-            "taxEventId": ev_shp26,
-            "buyerPartyId": BUYER_PARTY,
-            "sourceEntryId": src,
-            "shipmentSfNo": "УПД-2026/20",
-            "shipmentSfDate": "2026-04-20",
-            "shipmentGross": rub(12_200_000),
-            "shipmentVat": rub(2_200_000),
-            "shipmentVatRateCode": "22",
-            "salesKvo": "01",
-            "advanceDeductionKvo": "22",
-            "clearedAdvances": [{"advanceInvoiceId": adv26_inv, "clearVat": rub(2_200_000)}]
-        }),
-    ))
-    .await?;
-
-    // 6. Transition Scenario 1: 2025 advance (2,000,000) + 2026 RATE_TOPUP_KSF (+200,000) -> both cleared in line 5b!
-    let (adv25_inv, _) = write(Call::new(
-        "ru.vat.advance.open",
-        "ru-vat-s1-adv25",
-        json!({
-            "filingUnitId": fu,
-            "taxEventId": ev_adv25,
-            "buyerPartyId": BUYER_PARTY,
-            "sourceEntryId": src,
-            "invoiceKind": "ADVANCE_ASCHF",
-            "number": "А-2025/15",
-            "invoiceDate": "2025-12-15",
-            "gross": rub(12_000_000),
-            "vat": rub(2_000_000),
-            "vatRateCode": "20/120",
-            "kvoCode": "02"
-        }),
-    ))
-    .await?;
-    let (topup_inv, _) = write(Call::new(
-        "ru.vat.advance.open",
-        "ru-vat-s1-topup26",
-        json!({
-            "filingUnitId": fu,
-            "taxEventId": ev_topup,
-            "buyerPartyId": BUYER_PARTY,
-            "sourceEntryId": src,
-            "invoiceKind": "RATE_TOPUP_KSF",
-            "number": "КСФ-2026/10",
-            "invoiceDate": "2026-01-10",
-            "origVatInvoiceId": adv25_inv,
-            "gross": rub(200_000),
-            "vat": rub(200_000),
-            "vatRateCode": "22",
-            "kvoCode": "02"
-        }),
-    ))
-    .await?;
-    write(Call::new(
-        "ru.vat.advance.clear",
-        "ru-vat-s1-clear-both",
-        json!({
-            "filingUnitId": fu,
-            "taxEventId": ev_topup,
-            "buyerPartyId": BUYER_PARTY,
-            "sourceEntryId": src,
-            "shipmentSfNo": "УПД-2026/25",
-            "shipmentSfDate": "2026-01-25",
-            "shipmentGross": rub(12_200_000),
-            "shipmentVat": rub(2_200_000),
-            "shipmentVatRateCode": "22",
-            "salesKvo": "01",
-            "advanceDeductionKvo": "22",
-            "clearedAdvances": [
-                {"advanceInvoiceId": adv25_inv, "clearVat": rub(2_000_000)},
-                {"advanceInvoiceId": topup_inv, "clearVat": rub(200_000)}
-            ]
-        }),
-    ))
-    .await?;
-
-    // 7. Transition Scenario 4 (UKD 2025 -> col 14a/17a = 2,000,000 / 400,000) & B2C KVO 26 (NULL invoice).
-    write(Call::new(
-        "ru.vat.sales_book.record",
-        "ru-vat-s4-ukd-14a17a",
-        json!({
-            "filingUnitId": fu,
-            "issueInvoice": {
-                "taxEventId": ev_ukd25,
-                "invoiceKind": "UKD502",
-                "number": "УКД-2026/01",
-                "invoiceDate": "2026-02-05",
-                "taxPointDateOverride": "2025-12-18",
-                "counterpartyId": BUYER_PARTY
-            },
-            "vatPeriod": "2026-Q1",
-            "sheetKind": "main",
-            "kvoCode": "18",
-            "buyerPartyId": BUYER_PARTY,
-            "salesGross": rub(2_400_000),
-            "base": rub(2_000_000),
-            "vat": rub(400_000),
-            "vatRateCode": "20",
-            "sourceEntryId": src
-        }),
-    ))
-    .await?;
-    write(Call::new(
-        "ru.vat.sales_book.record",
-        "ru-vat-b2c-kvo26-null-sf",
-        json!({
-            "filingUnitId": fu,
-            "vatPeriod": "2026-Q2",
-            "sheetKind": "main",
-            "kvoCode": "26",
-            "salesGross": rub(122_000),
-            "base": rub(100_000),
-            "vat": rub(22_000),
-            "vatRateCode": "22",
-            "sourceEntryId": src
-        }),
-    ))
-    .await?;
-
-    // 8. Purchase-book rules, filing-unit guard, atomic rollback & partial cap.
-    let cap_inv = books::exercise_purchase_book(
-        &write,
-        &mut query,
-        &books::PurchaseBookCtx {
-            fu: &fu,
-            fu2: &fu2,
-            ev_purch,
-            ev_os,
-            src_entry: src,
-        },
-    )
-    .await?;
-
-    // 9. Stage 6V quarterly close via production `ledger.month_close.run` (WASM Art. 170 80k -> noop -> 42k).
     stage_6v::exercise_stage_6v_close(&write, &mut query, &gl).await?;
 
     Ok(VatEvidence {
         filing_unit_id: fu,
+        filing_unit_2_id: fu2,
         knd_snapshot_id: knd_snap,
         shipment_invoice_id: shp26_inv,
         partial_cap_invoice_id: cap_inv,
+        usd_advance_invoice_id: usd_adv_inv,
         replay_advance_call: replay_adv_call,
         replay_advance_id: adv26_inv,
-        source_entry_id: gl.entry_id,
     })
 }
 
@@ -295,14 +270,24 @@ pub async fn verify_after_restart(
     )
     .await?;
     let i0 = &inv["invoices"][0];
-    assert_eq!(i0["invoiceKind"], "SHIPMENT_UPD1");
-    assert_eq!(i0["vat"]["currency"], "RUB");
-    assert_eq!(i0["vat"]["minor"], "2200000");
+    assert_eq!(
+        (
+            &i0["invoiceKind"],
+            &i0["invoiceDate"],
+            &i0["vat"]["currency"],
+            &i0["vat"]["minor"]
+        ),
+        (
+            &json!("SHIPMENT_UPD1"),
+            &json!("2026-04-20"),
+            &json!("RUB"),
+            &json!("2200000")
+        )
+    );
     assert!(
         i0["line5bAdvanceSfJcs"]
             .as_str()
-            .is_some_and(|s| s.contains("АСЧФ-2026/01") && s.contains("2026-04-08")),
-        "missing line 5b after restart: {i0}"
+            .is_some_and(|s| s.contains("АСЧФ-2026/01") && s.contains("2026-04-08"))
     );
 
     let sales = query(
@@ -312,8 +297,8 @@ pub async fn verify_after_restart(
     .await?;
     let srows = sales["rows"].as_array().ok_or("missing sales rows")?;
     assert!(
-        srows.len() >= 7,
-        "expected >= 7 sales rows, got {}",
+        srows.len() >= 8,
+        "expected >= 8 sales rows, got {}",
         srows.len()
     );
     assert!(srows.iter().any(|r| {
@@ -340,8 +325,8 @@ pub async fn verify_after_restart(
     .await?;
     let prows = purch["rows"].as_array().ok_or("missing purchase rows")?;
     assert!(
-        prows.len() >= 4,
-        "expected >= 4 purchase rows, got {}",
+        prows.len() >= 5,
+        "expected >= 5 purchase rows, got {}",
         prows.len()
     );
     assert!(prows.iter().any(|r| {
@@ -353,32 +338,43 @@ pub async fn verify_after_restart(
 
     let adv = query("ru.vat.advance_ledger", json!({"partyId": BUYER_PARTY})).await?;
     let arows = adv["rows"].as_array().ok_or("missing advance rows")?;
-    assert_eq!(
-        arows.len(),
-        3,
-        "expected 3 advance ledger rows (all cleared to 0)"
-    );
+    assert_eq!(arows.len(), 4);
     for r in arows {
-        assert_eq!(
-            r["openVat"]["minor"], "0",
-            "76.AV must be 0 after clear: {r}"
-        );
+        if r["vatInvoiceId"] == ev.usd_advance_invoice_id {
+            assert_eq!(
+                (&r["openVat"]["currency"], &r["openVat"]["minor"]),
+                (&json!("USD"), &json!("22000"))
+            );
+        } else {
+            assert_eq!(r["openVat"]["minor"], "0", "RUB 76.AV must be 0: {r}");
+        }
     }
 
     let props = query("ru.vat.separate_prop", json!({"vatPeriod": "2026-Q1"})).await?;
-    let prows = props["rows"]
+    let sp = props["rows"]
         .as_array()
         .ok_or("missing separate_prop rows")?;
+    assert_eq!(sp.len(), 3);
     assert_eq!(
-        prows.len(),
-        2,
-        "expected 2 immutable WORM separate_prop snapshots (80k + 42k)"
+        (&sp[0]["vatDeducted"]["minor"], &sp[0]["vatToCost"]["minor"]),
+        (&json!("5780000"), &json!("1820000"))
     );
-    assert_eq!(prows[0]["vatDeducted"]["minor"], "5280000");
-    assert_eq!(prows[0]["vatToCost"]["minor"], "1320000");
-    assert_eq!(prows[1]["ratioExemptPpm"], 42_000);
-    assert_eq!(prows[1]["isWithin5pctBarrier"], true);
-    assert_eq!(prows[1]["vatDeducted"]["minor"], "6600000");
-    assert_eq!(prows[1]["vatToCost"]["minor"], "0");
+    assert_eq!(
+        (
+            &sp[1]["ratioExemptPpm"],
+            &sp[1]["isWithin5pctBarrier"],
+            &sp[1]["vatToCost"]["minor"]
+        ),
+        (&json!(42_000), &json!(false), &json!("1820000"))
+    );
+    assert_eq!(
+        (
+            &sp[2]["ratioExemptPpm"],
+            &sp[2]["isWithin5pctBarrier"],
+            &sp[2]["vatDeducted"]["minor"],
+            &sp[2]["vatToCost"]["minor"]
+        ),
+        (&json!(42_000), &json!(true), &json!("7599990"), &json!("0"))
+    );
     Ok(())
 }

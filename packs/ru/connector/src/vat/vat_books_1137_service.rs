@@ -45,7 +45,10 @@ fn local_date_from_ms(ms: i64, tz_min: i32) -> Result<BusinessDate, ProblemDetai
         .date();
     BusinessDate::new(d.year(), d.month(), d.day()).map_err(bad_err)
 }
-fn add_years_inclusive(date: BusinessDate, years: i32) -> Result<BusinessDate, ProblemDetails> {
+pub(crate) fn add_years_inclusive(
+    date: BusinessDate,
+    years: i32,
+) -> Result<BusinessDate, ProblemDetails> {
     let d = date.inner();
     let ty = i32::from(d.year())
         .checked_add(years)
@@ -96,7 +99,8 @@ pub struct FourDateCutoffDecision {
 }
 
 /// Origin classification governing carryover eligibility (Art. 172).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DeductionOriginKind {
     /// Standard purchase of goods/services (carryover allowed within 3 years).
     StandardPurchase,
@@ -121,6 +125,8 @@ pub struct DeductionClaimCheck {
     pub claim_period: String,
     /// Origination date starting the 3-year window.
     pub orig_acceptance_date: BusinessDate,
+    /// Persisted immutable 3-year expiry ceiling from `ru_vat_deduction_cap` when claiming an existing invoice.
+    pub window_expires_on: Option<BusinessDate>,
     /// Claim date checked against the 3-year expiry ceiling.
     pub claim_date: BusinessDate,
     /// Original incoming invoice VAT.
@@ -233,7 +239,10 @@ impl VatBooks1137Service {
             ));
         }
         let yrs = self.pack.statutory_limits.deduction_window_years;
-        let exp = add_years_inclusive(c.orig_acceptance_date, yrs)?;
+        let exp = match c.window_expires_on {
+            Some(pinned) => pinned,
+            None => add_years_inclusive(c.orig_acceptance_date, yrs)?,
+        };
         if c.claim_date > exp {
             let m = format!("claim {} > expiry {exp}", c.claim_date);
             return Err(err(422, "aifina.tax.vat_deduction_window_expired", m));

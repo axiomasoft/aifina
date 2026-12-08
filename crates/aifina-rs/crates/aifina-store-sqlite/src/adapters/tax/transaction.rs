@@ -7,7 +7,7 @@ use aifina_tax::{
 use rusqlite::{Connection, params_from_iter, types::Value};
 use std::{collections::BTreeMap, future::ready};
 
-pub(super) struct Transaction<'a>(pub &'a Connection);
+pub(crate) struct Transaction<'a>(pub &'a Connection);
 fn bind(params: Vec<Param>) -> impl Iterator<Item = Value> {
     params.into_iter().map(|p| match p {
         Param::Text(s) | Param::Json(s) => Value::Text(s),

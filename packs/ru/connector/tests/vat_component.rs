@@ -86,7 +86,13 @@ fn signed_atcp_manifest_matches_data_and_wasm_component_passes_zero_float_policy
         ),
         ("pack.ru.vat.2026", "RU", Some(wasm_sha.as_str()))
     );
-    assert!((d.rules.len(), d.presets.len()) == (13, 3) && d.forms.contains_key("KND1151001"));
+    assert!(
+        (d.rules.len(), d.presets.len()) == (14, 3)
+            && d.forms.contains_key("KND1151001")
+            && d.rules
+                .iter()
+                .any(|r| r.rule_code == "ru.vat.22.rate_topup")
+    );
     assert!(matches!(
         d.coverage.get("RU"),
         Some(Coverage::VerifiedRateActive)

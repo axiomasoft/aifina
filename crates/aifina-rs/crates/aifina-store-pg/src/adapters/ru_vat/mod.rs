@@ -1,9 +1,7 @@
 //! PostgreSQL 19 RU VAT 2026 operational books, `76.AV` coordinator, Stage 6V WASM, and migrations.
 
-mod advances;
-mod books;
+mod driver;
 mod migration;
-mod reads;
 pub(crate) mod stage_6v;
 
 pub use aifina_pack_ru_connector::vat::dispatch::{command_ability, query_ability};
@@ -11,11 +9,14 @@ pub use migration::migrate;
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use aifina_pack_ru_connector::vat::RuAdvanceVat76Coordinator;
+use aifina_pack_ru_connector::vat::codec::map_db_error;
+use aifina_pack_ru_connector::vat::row_codec::query_view;
+use aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo;
 use aifina_ports::QueryPage;
 use serde_json::Value;
 use sqlx::PgConnection;
 
-use books::{PgRuVatRepo, db_err};
+use driver::PgVatDriver;
 
 /// Dispatches a registered `ru.vat.*` command inside the caller's admitted PostgreSQL `TenantTx`.
 pub async fn command(
@@ -23,6 +24,7 @@ pub async fn command(
     ctx: &TenantCtx,
     key: &str,
     payload: &Value,
+    idempotency: &str,
     now_ms: i64,
 ) -> Result<Option<String>, ProblemDetails> {
     let Some(ability) = command_ability(key) else {
@@ -32,10 +34,17 @@ pub async fn command(
     crate::adapters::tax::verify_org(conn, ctx)
         .await
         .map_err(|e| e.to_problem_details())?;
-    let raw = canonicalize_jcs_string(payload).map_err(db_err)?;
-    let mut repo = PgRuVatRepo { conn, ctx };
-    aifina_pack_ru_connector::vat::dispatch::dispatch(&mut repo, &ctx.org_id, key, &raw, now_ms)
-        .await
+    let raw = canonicalize_jcs_string(payload).map_err(map_db_error)?;
+    let mut repo = SqlRuVatRepo(PgVatDriver::with_ctx(conn, ctx, idempotency));
+    aifina_pack_ru_connector::vat::dispatch::dispatch(
+        &mut repo,
+        &ctx.org_id,
+        key,
+        &raw,
+        idempotency,
+        now_ms,
+    )
+    .await
 }
 
 /// Executes a registered `ru.vat.*` semantic query inside a tenant-scoped PG read transaction.
@@ -49,7 +58,11 @@ pub async fn query(
     crate::adapters::tax::verify_org(conn, ctx)
         .await
         .map_err(|e| e.to_problem_details())?;
-    reads::query(conn, ctx, key, filters).await
+    let mut drv = PgVatDriver::with_ctx(conn, ctx, "");
+    Ok(QueryPage {
+        data: query_view(&mut drv, key, filters).await?,
+        next_cursor: None,
+    })
 }
 
 /// Loads [`RuAdvanceVat76Coordinator`] from the active installed RU VAT pack if present.

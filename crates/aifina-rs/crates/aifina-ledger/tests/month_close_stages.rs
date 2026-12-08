@@ -46,6 +46,8 @@ fn policy() -> PinnedMonthClosePolicy {
         normative_rev_cap_rate: r(1, 100),
         rounding: RoundingMode::HalfUp,
         special_tax_regime: false,
+        vat_5pct_rule_enabled: true,
+        vat_os_monthly_proportion: true,
         pack_sha256: "a".repeat(64),
         rule_snapshot_hash: "b".repeat(64),
         roles: MonthCloseAccountRoles::from_pairs(&[

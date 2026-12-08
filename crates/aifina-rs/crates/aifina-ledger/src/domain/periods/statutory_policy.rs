@@ -295,6 +295,10 @@ impl MonthCloseAccountRoles {
     }
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Organization-level accounting policy elections persisted in `org_setting` (`ledger.month_close_policy`).
 ///
 /// Rates, rounding, FSBU 10 cutover date, pack digests, and CoA roles are NEVER accepted from
@@ -310,6 +314,12 @@ pub struct OrgClosePolicyElections {
     /// Whether special simplified tax regime applies instead of general profit tax.
     #[serde(default)]
     pub special_tax_regime: bool,
+    /// Whether the Stage 6V Art. 170 5% de-minimis relief rule is elected by the organization.
+    #[serde(default = "default_true")]
+    pub vat_5pct_rule_enabled: bool,
+    /// Whether fixed/intangible assets acquired in month 1 or 2 use monthly shipment proportion.
+    #[serde(default = "default_true")]
+    pub vat_os_monthly_proportion: bool,
 }
 
 impl OrgClosePolicyElections {
@@ -350,6 +360,12 @@ pub struct PinnedMonthClosePolicy {
     /// Whether special simplified tax regime applies instead of general profit tax.
     #[serde(default)]
     pub special_tax_regime: bool,
+    /// Whether Stage 6V 5% de-minimis relief is enabled by the organization's pinned elections.
+    #[serde(default = "default_true")]
+    pub vat_5pct_rule_enabled: bool,
+    /// Whether month 1/2 OS/NMA items use monthly shipment proportion in Stage 6V.
+    #[serde(default = "default_true")]
+    pub vat_os_monthly_proportion: bool,
     /// Verified content package SHA-256 hex digest.
     pub pack_sha256: String,
     /// Canonical JCS SHA-256 digest of this pinned policy snapshot.

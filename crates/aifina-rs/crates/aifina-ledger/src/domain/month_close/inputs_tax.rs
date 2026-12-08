@@ -8,6 +8,59 @@ use serde::{Deserialize, Serialize};
 use super::inputs::CostPoolDiffBucket;
 use super::wire_i64;
 
+/// Monthly revenue breakdown (`month: 1..=3`) for Stage 6V Art. 170 p. 4.1 OS/NMA proportion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Vat170MonthlyRevenueInput {
+    /// Month ordinal within quarter (`1..=3`).
+    pub month: u8,
+    /// Taxable revenue excluding VAT.
+    #[serde(with = "wire_i64")]
+    pub taxable_revenue_minor: i64,
+    /// Exempt revenue (Art. 149) excluding VAT.
+    #[serde(with = "wire_i64")]
+    pub exempt_revenue_minor: i64,
+}
+
+/// Account-19 input VAT pool classification for per-object Stage 6V rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Vat170PoolKind {
+    /// Directly attributable to taxable operations.
+    DirectTaxable,
+    /// Directly attributable to exempt operations.
+    DirectExempt,
+    /// Shared mixed pool subject to barrier/proportion.
+    SharedOverhead,
+}
+
+/// Per-object persisted input VAT row for Stage 6V (preserving OS/NMA, month, and target accounts).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Vat170ObjectItemInput {
+    /// Stable entry/document identifier.
+    pub entry_id: String,
+    /// Input VAT pool classification.
+    pub pool: Vat170PoolKind,
+    /// Acquisition month within quarter (`1..=3`).
+    pub month_in_quarter: u8,
+    /// True for fixed assets (`19.01`) or intangible assets (`19.02`).
+    #[serde(default)]
+    pub is_os_nma: bool,
+    /// True specifically for intangible assets (`19.02` vs OS `19.01`).
+    #[serde(default)]
+    pub is_nma: bool,
+    /// Input VAT amount in minor units (`>= 0`).
+    #[serde(with = "wire_i64")]
+    pub vat_minor: i64,
+    /// Optional explicit input VAT account code (resolved from signed profile when omitted).
+    #[serde(default)]
+    pub input_vat_account: Option<String>,
+    /// Optional target cost/capex account code.
+    #[serde(default)]
+    pub target_cost_account: Option<String>,
+}
+
 /// Stage 6V quarterly separate-VAT proportion inputs (`Art. 170`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -42,6 +95,12 @@ pub struct Vat170Input {
     /// Optional explicit policy basis when total aggregate quarterly cost is zero.
     #[serde(default)]
     pub zero_cost_policy_basis: Option<String>,
+    /// Optional monthly revenue breakdown for OS/NMA acquired in month 1 or 2.
+    #[serde(default)]
+    pub monthly_revenues: Vec<Vat170MonthlyRevenueInput>,
+    /// Optional persisted per-object account-19 input VAT items.
+    #[serde(default)]
+    pub object_items: Vec<Vat170ObjectItemInput>,
 }
 
 /// Balance-sheet nature determining TD sign (`ASSET` vs `LIABILITY`/`CONTRA_ASSET`).

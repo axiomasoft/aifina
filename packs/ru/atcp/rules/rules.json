@@ -180,5 +180,19 @@
     "repartition": { "RU:VAT:S2:L060:TAX": 1 },
     "gl_role": "vat_tax_agent_payable",
     "legal_source_ref": "NK_RF:art161_174_2"
+  },
+  {
+    "rule_code": "ru.vat.22.rate_topup",
+    "valid_from": "2026-01-01",
+    "valid_to": null,
+    "rate_num": 1,
+    "rate_den": 1,
+    "rounding_mode": "HALF_UP",
+    "condition_cel": "doc_type == 'vat_rate_topup_22' && base_minor > 0",
+    "minimum": null,
+    "maximum": null,
+    "repartition": { "RU:VAT:S3:L070:TAX": 1 },
+    "gl_role": "vat_advance_received",
+    "legal_source_ref": "FNS:SD-4-3/11802:rate_topup"
   }
 ]

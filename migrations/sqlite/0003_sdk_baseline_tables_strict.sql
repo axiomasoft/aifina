@@ -2354,7 +2354,7 @@ CREATE TABLE IF NOT EXISTS tax_vat_170_proportion_snap (
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, close_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
-    CHECK (total_aggregate_cost_minor = 0 OR barrier_5pct_passed = (((direct_exempt_cost_minor + allocated_ohr_exempt_minor) * 100) <= (total_aggregate_cost_minor * 5))),
+    CHECK (barrier_5pct_passed = 0 OR (total_aggregate_cost_minor > 0 AND ((direct_exempt_cost_minor + allocated_ohr_exempt_minor) * 100) <= (total_aggregate_cost_minor * 5))),
     CHECK (total_aggregate_cost_minor > 0 OR barrier_5pct_passed = 0),
     CHECK (NOT barrier_5pct_passed OR capitalized_cost_minor = 0),
     CHECK (deductible_6802_minor + capitalized_cost_minor = mixed_pool_vat_19_minor)
@@ -4181,61 +4181,55 @@ BEGIN
     SELECT RAISE(ABORT, 'ERR_RU_VAT_ADVANCE_HEADER_IMMUTABLE');
 END;
 
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_ru_vat_purchase_book_fu_match
+DROP TRIGGER IF EXISTS trg_sqlite_ru_vat_purchase_book_fu_match;
+DROP TRIGGER IF EXISTS trg_sqlite_ru_vat_purchase_book_lock;
+CREATE TRIGGER trg_sqlite_ru_vat_purchase_book_lock
 BEFORE INSERT ON ru_vat_purchase_book FOR EACH ROW
-WHEN NEW.vat_invoice_id IS NOT NULL AND NOT EXISTS (
-    SELECT 1
-    FROM ru_vat_invoice inv
-    JOIN tax_event ev
-      ON ev.org_id = inv.org_id AND ev.id = inv.tax_event_id
-    WHERE inv.org_id = NEW.org_id
-      AND inv.id = NEW.vat_invoice_id
-      AND ev.filing_unit_id = NEW.filing_unit_id
-)
 BEGIN
-    SELECT RAISE(ABORT, 'ERR_RU_VAT_FILING_UNIT_MISMATCH');
+    SELECT CASE
+        WHEN NEW.vat_invoice_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1
+            FROM ru_vat_invoice inv
+            JOIN tax_event ev
+              ON ev.org_id = inv.org_id AND ev.id = inv.tax_event_id
+            WHERE inv.org_id = NEW.org_id
+              AND inv.id = NEW.vat_invoice_id
+              AND ev.filing_unit_id = NEW.filing_unit_id
+        ) THEN RAISE(ABORT, 'ERR_RU_VAT_FILING_UNIT_MISMATCH')
+        WHEN NEW.sheet_kind = 'main' AND EXISTS (
+            SELECT 1
+            FROM tax_period_lock l
+            WHERE l.org_id = NEW.org_id
+              AND l.filing_unit_id = NEW.filing_unit_id
+              AND l.reporting_period = NEW.vat_period
+              AND l.lock_status = 'FILED_LOCKED'
+        ) THEN RAISE(ABORT, 'ERR_TAX_PERIOD_LOCKED')
+    END;
 END;
 
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_ru_vat_purchase_book_lock
-BEFORE INSERT ON ru_vat_purchase_book FOR EACH ROW
-WHEN NEW.sheet_kind = 'main' AND EXISTS (
-    SELECT 1
-    FROM tax_period_lock l
-    WHERE l.org_id = NEW.org_id
-      AND l.filing_unit_id = NEW.filing_unit_id
-      AND l.reporting_period = NEW.vat_period
-      AND l.lock_status = 'FILED_LOCKED'
-)
-BEGIN
-    SELECT RAISE(ABORT, 'ERR_TAX_PERIOD_LOCKED');
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_ru_vat_sales_book_fu_match
+DROP TRIGGER IF EXISTS trg_sqlite_ru_vat_sales_book_fu_match;
+DROP TRIGGER IF EXISTS trg_sqlite_ru_vat_sales_book_lock;
+CREATE TRIGGER trg_sqlite_ru_vat_sales_book_lock
 BEFORE INSERT ON ru_vat_sales_book FOR EACH ROW
-WHEN NEW.vat_invoice_id IS NOT NULL AND NOT EXISTS (
-    SELECT 1
-    FROM ru_vat_invoice inv
-    JOIN tax_event ev
-      ON ev.org_id = inv.org_id AND ev.id = inv.tax_event_id
-    WHERE inv.org_id = NEW.org_id
-      AND inv.id = NEW.vat_invoice_id
-      AND ev.filing_unit_id = NEW.filing_unit_id
-)
 BEGIN
-    SELECT RAISE(ABORT, 'ERR_RU_VAT_FILING_UNIT_MISMATCH');
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_ru_vat_sales_book_lock
-BEFORE INSERT ON ru_vat_sales_book FOR EACH ROW
-WHEN NEW.sheet_kind = 'main' AND EXISTS (
-    SELECT 1
-    FROM tax_period_lock l
-    WHERE l.org_id = NEW.org_id
-      AND l.filing_unit_id = NEW.filing_unit_id
-      AND l.reporting_period = NEW.vat_period
-      AND l.lock_status = 'FILED_LOCKED'
-)
-BEGIN
-    SELECT RAISE(ABORT, 'ERR_TAX_PERIOD_LOCKED');
+    SELECT CASE
+        WHEN NEW.vat_invoice_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1
+            FROM ru_vat_invoice inv
+            JOIN tax_event ev
+              ON ev.org_id = inv.org_id AND ev.id = inv.tax_event_id
+            WHERE inv.org_id = NEW.org_id
+              AND inv.id = NEW.vat_invoice_id
+              AND ev.filing_unit_id = NEW.filing_unit_id
+        ) THEN RAISE(ABORT, 'ERR_RU_VAT_FILING_UNIT_MISMATCH')
+        WHEN NEW.sheet_kind = 'main' AND EXISTS (
+            SELECT 1
+            FROM tax_period_lock l
+            WHERE l.org_id = NEW.org_id
+              AND l.filing_unit_id = NEW.filing_unit_id
+              AND l.reporting_period = NEW.vat_period
+              AND l.lock_status = 'FILED_LOCKED'
+        ) THEN RAISE(ABORT, 'ERR_TAX_PERIOD_LOCKED')
+    END;
 END;
 

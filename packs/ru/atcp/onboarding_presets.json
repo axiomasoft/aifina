@@ -11,7 +11,7 @@
     "exponent": 2,
     "coa_profile": "rsbu_94n",
     "threshold": { "minor": "2000000000", "currency": "RUB" },
-    "threshold_rule": "ru.vat.22.direct"
+    "threshold_rule": "ru.vat.0.export"
   },
   {
     "code": "ru_usn_vat_5",

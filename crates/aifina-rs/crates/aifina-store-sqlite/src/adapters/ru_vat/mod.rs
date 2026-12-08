@@ -1,9 +1,7 @@
 //! SQLite 3.54+ STRICT RU VAT 2026 operational books, `76.AV` coordinator, Stage 6V WASM, and migrations.
 
-mod advances;
-mod books;
+mod driver;
 mod migration;
-mod reads;
 pub(crate) mod stage_6v;
 
 pub use aifina_pack_ru_connector::vat::dispatch::{command_ability, query_ability};
@@ -11,12 +9,15 @@ pub use migration::migrate;
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use aifina_pack_ru_connector::vat::RuAdvanceVat76Coordinator;
+use aifina_pack_ru_connector::vat::codec::map_db_error as db_err;
+use aifina_pack_ru_connector::vat::row_codec::query_view;
+use aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo;
 use aifina_ports::QueryPage;
 use futures_util::FutureExt;
 use rusqlite::Connection;
 use serde_json::Value;
 
-use books::{SqliteRuVatRepo, db_err};
+use driver::SqliteVatDriver;
 
 /// Dispatches a registered `ru.vat.*` command inside the caller's active `LocalImmediateTx`.
 pub fn command(
@@ -35,12 +36,13 @@ pub fn command(
     }
     aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(db_err)?;
-    let mut repo = SqliteRuVatRepo { conn, ctx };
+    let mut repo = SqlRuVatRepo(SqliteVatDriver::with_ctx(conn, ctx, idempotency));
     let res = aifina_pack_ru_connector::vat::dispatch::dispatch(
         &mut repo,
         &ctx.org_id,
         key,
         &raw,
+        idempotency,
         now_ms,
     )
     .now_or_never()
@@ -72,7 +74,14 @@ pub fn query(
     filters: &Value,
 ) -> Result<QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
-    reads::query(conn, ctx, key, filters)
+    let mut drv = SqliteVatDriver::with_ctx(conn, ctx, "");
+    let data = query_view(&mut drv, key, filters)
+        .now_or_never()
+        .ok_or_else(|| db_err("unexpected async query"))??;
+    Ok(QueryPage {
+        data,
+        next_cursor: None,
+    })
 }
 
 /// Loads [`RuAdvanceVat76Coordinator`] from the active installed RU VAT pack if present.

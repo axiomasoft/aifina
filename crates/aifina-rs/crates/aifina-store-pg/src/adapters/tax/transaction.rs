@@ -7,7 +7,7 @@ use aifina_tax::{
 use sqlx::{Arguments, AssertSqlSafe, Column, PgConnection, Row, postgres::PgArguments};
 use std::collections::BTreeMap;
 
-pub(super) struct Transaction<'a>(pub &'a mut PgConnection);
+pub(crate) struct Transaction<'a>(pub &'a mut PgConnection);
 fn bind(params: Vec<Param>) -> Result<PgArguments, ProblemDetails> {
     let mut args = PgArguments::default();
     for p in params {
