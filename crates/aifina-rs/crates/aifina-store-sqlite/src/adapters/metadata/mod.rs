@@ -40,24 +40,7 @@ pub(super) struct Repository<'a> {
 pub(super) fn invalid(detail: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.validation.invalid_payload", detail.to_string())
 }
-pub(super) fn db(e: rusqlite::Error) -> ProblemDetails {
-    let detail = e.to_string();
-    if detail.contains("ERR_TEMPORAL_OVERLAP") || detail.contains("active_slice") {
-        return ProblemDetails::from_code(
-            "aifina.metadata.temporal_overlap",
-            "Overlapping version",
-        )
-        .with_status(409);
-    }
-    if detail.contains("ERR_IMMUTABLE_POSTED_DOC") {
-        return ProblemDetails::from_code(
-            "aifina.ledger.immutable_posted_doc",
-            "Posted document is immutable",
-        )
-        .with_status(409);
-    }
-    ProblemDetails::from_code("aifina.metadata.storage_error", detail)
-}
+pub(super) use aifina_ledger::adapters::storage_errors::metadata as db;
 /// Execute metadata inside an admitted receipt transaction.
 pub fn dispatch(
     conn: &rusqlite::Connection,

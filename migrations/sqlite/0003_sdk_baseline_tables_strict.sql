@@ -2368,8 +2368,8 @@ CREATE TABLE IF NOT EXISTS tax_vat_170_proportion_snap (
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, close_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
-    CHECK (barrier_5pct_passed = 0 OR (total_aggregate_cost_minor > 0 AND ((direct_exempt_cost_minor + allocated_ohr_exempt_minor) * 100) <= (total_aggregate_cost_minor * 5))),
-    CHECK (total_aggregate_cost_minor > 0 OR barrier_5pct_passed = 0),
+    CONSTRAINT vat_170_elected_barrier CHECK (NOT barrier_5pct_passed OR (total_aggregate_cost_minor > 0 AND direct_exempt_cost_minor <= total_aggregate_cost_minor / 20 - allocated_ohr_exempt_minor)),
+    CHECK (total_aggregate_cost_minor > 0 OR NOT barrier_5pct_passed),
     CHECK (NOT barrier_5pct_passed OR capitalized_cost_minor = 0),
     CHECK (deductible_6802_minor + capitalized_cost_minor = mixed_pool_vat_19_minor)
 ) STRICT;
@@ -3030,6 +3030,8 @@ CREATE TABLE IF NOT EXISTS ru_vat_purchase_book (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_purchase_book_idem_uq ON ru_vat_purchase_book (org_id, filing_unit_id, vat_period, sheet_kind, supplement_no, source_entry_id, allocation_key, kvo_code);
 CREATE INDEX IF NOT EXISTS ru_vat_purchase_book_period_idx ON ru_vat_purchase_book (org_id, filing_unit_id, vat_period, sheet_kind, id);
+CREATE INDEX IF NOT EXISTS ru_vat_purchase_book_invoice_idx ON ru_vat_purchase_book (org_id, vat_invoice_id);
+CREATE INDEX IF NOT EXISTS ru_vat_purchase_book_source_idx ON ru_vat_purchase_book (org_id, source_entry_id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_purchase_book_upd BEFORE UPDATE ON ru_vat_purchase_book BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_purchase_book_del BEFORE DELETE ON ru_vat_purchase_book BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -3131,10 +3133,25 @@ CREATE TABLE IF NOT EXISTS ru_vat_advance_ledger (
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, open_item_id) REFERENCES fin_open_item (org_id, id) ON DELETE RESTRICT,
     CHECK (open_vat_minor <= orig_vat_minor)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_advance_ledger_inv_uq ON ru_vat_advance_ledger (org_id, ledger_kind, vat_invoice_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_advance_item_uq ON ru_vat_advance_ledger (org_id, ledger_kind, open_item_id) WHERE (open_item_id IS NOT NULL);
 CREATE INDEX IF NOT EXISTS ru_vat_advance_ledger_party_idx ON ru_vat_advance_ledger (org_id, ledger_kind, party_id, open_vat_minor);
+
+-- Table: ru_vat_advance_clear
+CREATE TABLE IF NOT EXISTS ru_vat_advance_clear (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    purchase_book_id TEXT NOT NULL COLLATE BINARY CHECK (length(purchase_book_id) BETWEEN 30 AND 31),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, id) REFERENCES fin_settlement_leg (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, purchase_book_id) REFERENCES ru_vat_purchase_book (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_advance_clear_purchase_uq ON ru_vat_advance_clear (org_id, purchase_book_id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_advance_clear_upd BEFORE UPDATE ON ru_vat_advance_clear BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_advance_clear_del BEFORE DELETE ON ru_vat_advance_clear BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
 -- Table: ru_vat_separate_prop
 CREATE TABLE IF NOT EXISTS ru_vat_separate_prop (
@@ -4384,9 +4401,12 @@ BEGIN
     SELECT RAISE(ABORT, 'ERR_RU_VAT_CAP_HEADER_IMMUTABLE');
 END;
 
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_ru_vat_advance_ledger_guard
+DROP TRIGGER IF EXISTS trg_sqlite_ru_vat_advance_ledger_guard;
+CREATE TRIGGER trg_sqlite_ru_vat_advance_ledger_guard
 BEFORE UPDATE ON ru_vat_advance_ledger FOR EACH ROW
 WHEN NEW.ledger_kind IS NOT OLD.ledger_kind
+  OR NEW.open_item_id IS NOT OLD.open_item_id
+  OR NEW.orig_vat_minor IS NOT OLD.orig_vat_minor
   OR NEW.vat_invoice_id IS NOT OLD.vat_invoice_id
   OR NEW.party_id IS NOT OLD.party_id
   OR NEW.currency_code IS NOT OLD.currency_code

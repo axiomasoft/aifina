@@ -23,7 +23,7 @@ use crate::domain::month_close::inputs::{
 };
 use crate::domain::month_close::precheck::PrecheckReport;
 use crate::domain::month_close::stages_tax::{Vat170Plan, Vat170ProportionSnapshot};
-use crate::domain::month_close::{CloseRunStatus, CloseStage};
+use crate::domain::month_close::{CloseRunStatus, CloseStage, QuarterVatTurnover};
 use crate::domain::periods::statutory_policy::{
     MonthCloseAccountRoles, OrgClosePolicyElections, PinnedMonthClosePolicy,
 };
@@ -138,6 +138,8 @@ pub struct LoadedCloseBundle {
     pub regular_watermark_seq: i64,
     /// Regular/primary entry count.
     pub regular_entry_count: i64,
+    /// Quarter-end VAT postings selected by the installed statutory pack.
+    pub quarter_vat_turnover: Option<QuarterVatTurnover>,
     /// Period-end FX rates digest.
     pub fx_rates_digest: String,
     /// Payroll summary & register digest.
@@ -361,16 +363,14 @@ pub trait MonthCloseRepository: FxValuationRepository + PeriodRoutingRepository 
         &mut self,
         prior_run_id: &PrefixedUlid,
     ) -> Result<(), ProblemDetails>;
-    /// Optional country-pack Stage 6V VAT proportion evaluator (`Ok(None)` keeps default domain calculator).
+    /// Evaluates Stage 6V against the same quarter snapshot used for the close fingerprint.
     async fn resolve_stage_6v_vat_plan(
         &mut self,
-        _qtr: &str,
-        _input: &Vat170Input,
-        _pol: &PinnedMonthClosePolicy,
-        _cur: CurrencyCode,
-    ) -> Result<Option<Vat170Plan>, ProblemDetails> {
-        Ok(None)
-    }
+        qtr: &str,
+        input: &Vat170Input,
+        pol: &PinnedMonthClosePolicy,
+        turnover: &QuarterVatTurnover,
+    ) -> Result<Vat170Plan, ProblemDetails>;
     /// Persists WORM `tax_vat_170_proportion_snap`.
     async fn persist_vat_170_snapshot(
         &mut self,

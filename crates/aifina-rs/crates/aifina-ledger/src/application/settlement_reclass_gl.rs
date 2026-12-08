@@ -334,11 +334,13 @@ pub(crate) async fn build_four_leg_reclass_group<R: SettlementRepository>(
 pub(crate) fn build_vat_red_storno_group(
     orig_vat: &SealedGroup,
     reclass_vat: Money,
+    reclass_base: Money,
     is_full: bool,
     occurred_on: BusinessDate,
 ) -> Result<(PostingGroup, Vec<Option<Reversal>>), ProblemDetails> {
     let zero = zero_money(orig_vat.posting.functional_currency)?;
     let neg_vat = neg_money(reclass_vat)?;
+    let neg_base = neg_money(reclass_base)?;
     let mut entries = Vec::with_capacity(orig_vat.posting.entries.len());
     let mut reversals = Vec::with_capacity(orig_vat.posting.entries.len());
 
@@ -349,14 +351,14 @@ pub(crate) fn build_vat_red_storno_group(
             let mut lines = orig_entry.lines.clone();
             for line in &mut lines {
                 line.leg.amount = neg_vat;
-                line.leg.base_amount = neg_vat;
+                line.leg.base_amount = neg_base;
                 line.nu_amount = zero;
                 line.qty_micro = QtyMicro(0);
             }
             let pairs = orig_entry
                 .pairs
                 .iter()
-                .map(|p| make_pair(p.debit_line_no, p.credit_line_no, neg_vat, zero))
+                .map(|p| make_pair(p.debit_line_no, p.credit_line_no, neg_base, zero))
                 .collect();
             JournalEntry {
                 book_code: orig_entry.book_code,

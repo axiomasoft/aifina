@@ -118,10 +118,12 @@ impl<'a, R: SettlementRepository, V: AdvanceVatCoordinatorPort>
             currency: Some(cmd.amount.currency),
             agency_principal_party_id: cmd.agency_principal_party_id.clone(),
         };
-        if cmd.target_advance_id.is_none() {
+        let mut replay = if cmd.target_advance_id.is_none() {
             self.maybe_rewind_affected_batches(&filter, cmd.side, cmd.economic_date, true, now_ms)
-                .await?;
-        }
+                .await?
+        } else {
+            Default::default()
+        };
 
         let (stat_dr, stat_cr, mgmt_dr, mgmt_cr, item_kind) = match cmd.side {
             SettlementSide::Ar => (
@@ -227,6 +229,7 @@ impl<'a, R: SettlementRepository, V: AdvanceVatCoordinatorPort>
             &mut cleared_vat_ids,
             &mut selected_policy,
             &mut selected_sheet,
+            &mut replay,
         )
         .await?;
 

@@ -158,6 +158,7 @@ pub(crate) async fn build_two_leg_group<R: SettlementRepository>(
     )
     .await?;
     let slots = hot_slots(ctx, open_item_id);
+    let mgmt_slots = hot_slots(ctx, None);
     let extra = ctx.extra_dims.clone();
     let dim_id = ctx.dimension_set_id.cloned();
 
@@ -210,7 +211,7 @@ pub(crate) async fn build_two_leg_group<R: SettlementRepository>(
                         amount,
                         base_amount,
                         zero,
-                        slots.clone(),
+                        mgmt_slots.clone(),
                         extra.clone(),
                         dim_id.clone(),
                     ),
@@ -220,7 +221,7 @@ pub(crate) async fn build_two_leg_group<R: SettlementRepository>(
                         amount,
                         base_amount,
                         zero,
-                        slots,
+                        mgmt_slots,
                         extra,
                         dim_id,
                     ),

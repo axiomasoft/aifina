@@ -9,393 +9,16 @@ use std::path::PathBuf;
 
 use aifina_schema_gen::{LogicalType, baseline_table_specs};
 
-struct ExtraCol {
-    name: &'static str,
-    kind: ColKind,
-    nullable: bool,
-}
-
-#[derive(Clone, Copy)]
-enum ColKind {
-    Text,
-    Int,
-    Bool,
-}
-
-struct ExtraTable {
-    name: &'static str,
-    pk_cols: &'static [&'static str],
-    admission_trigger: bool,
-    cols: &'static [ExtraCol],
-}
-
-const EXTRA_TABLES: &[ExtraTable] = &[
-    ExtraTable {
-        name: "sys_outbox",
-        pk_cols: &["event_id"],
-        admission_trigger: true,
-        cols: &[
-            ExtraCol {
-                name: "event_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "org_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "topic",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "payload_jcs",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "status",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "occurred_at_ms",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "created_at_ms",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "tx_xid",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-        ],
-    },
-    ExtraTable {
-        name: "sync_entity_changelog",
-        pk_cols: &["org_id", "id"],
-        admission_trigger: true,
-        cols: &[
-            ExtraCol {
-                name: "org_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "entity_table",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "server_commit_seq",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "op_kind",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "row_version",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "payload_jcs",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "updated_at_ms",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-        ],
-    },
-    ExtraTable {
-        name: "sys_external_effect_intent",
-        pk_cols: &["org_id", "cmd_id"],
-        admission_trigger: false,
-        cols: &[
-            ExtraCol {
-                name: "org_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "cmd_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "idempotency_key",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "effect_seq",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "placement_epoch",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "writer_epoch",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "gateway_kind",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "payload_jcs",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "state",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "external_receipt_ref",
-                kind: ColKind::Text,
-                nullable: true,
-            },
-            ExtraCol {
-                name: "updated_at_ms",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-        ],
-    },
-    ExtraTable {
-        name: "custody_blob",
-        pk_cols: &["org_id", "blob_ref"],
-        admission_trigger: true,
-        cols: &[
-            ExtraCol {
-                name: "org_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "blob_ref",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "sha256_hex",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "content_type",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "size_bytes",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "payload_bytes",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "hold_mode",
-                kind: ColKind::Text,
-                nullable: true,
-            },
-            ExtraCol {
-                name: "retain_until_epoch_secs",
-                kind: ColKind::Int,
-                nullable: true,
-            },
-            ExtraCol {
-                name: "created_at",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-        ],
-    },
-    ExtraTable {
-        name: "sys_tenant_sync_seq",
-        pk_cols: &["org_id"],
-        admission_trigger: true,
-        cols: &[
-            ExtraCol {
-                name: "org_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "last_commit_seq",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-        ],
-    },
-    ExtraTable {
-        name: "agt_autonomy_grants",
-        pk_cols: &["id"],
-        admission_trigger: true,
-        cols: &[
-            ExtraCol {
-                name: "id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "tenant_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "org_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "issuer_identity_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "issuer_engagement_id",
-                kind: ColKind::Text,
-                nullable: true,
-            },
-            ExtraCol {
-                name: "engagement_epoch",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "status",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "revoked_at",
-                kind: ColKind::Int,
-                nullable: true,
-            },
-            ExtraCol {
-                name: "created_at",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-        ],
-    },
-    ExtraTable {
-        name: "partner_confirmation_tokens",
-        pk_cols: &["token_id"],
-        admission_trigger: true,
-        cols: &[
-            ExtraCol {
-                name: "token_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "tenant_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "org_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "engagement_epoch",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "status",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "invalidated_at",
-                kind: ColKind::Int,
-                nullable: true,
-            },
-            ExtraCol {
-                name: "created_at",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-        ],
-    },
-    ExtraTable {
-        name: "partner_handover_step_log",
-        pk_cols: &["handover_id", "engagement_epoch", "step_name"],
-        admission_trigger: true,
-        cols: &[
-            ExtraCol {
-                name: "handover_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "tenant_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "org_id",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "engagement_epoch",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "step_name",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "result_jcs",
-                kind: ColKind::Text,
-                nullable: false,
-            },
-            ExtraCol {
-                name: "completed_at",
-                kind: ColKind::Int,
-                nullable: false,
-            },
-        ],
-    },
-];
+#[path = "build_support/extra_tables.rs"]
+mod extra_tables;
+use extra_tables::{ColKind, EXTRA_TABLES};
 
 fn col_expr(prefix: &str, name: &str, kind: ColKind, nullable: bool) -> String {
     match kind {
         ColKind::Text => format!("{prefix}.{name}"),
+        ColKind::Blob => format!(
+            r"CASE WHEN {prefix}.{name} IS NULL THEN NULL ELSE '\x' || lower(hex({prefix}.{name})) END"
+        ),
         ColKind::Int => {
             if nullable {
                 format!(
@@ -530,6 +153,7 @@ fn emit_cdc_triggers(
     nullable_org: bool,
     update_diff_only: bool,
 ) {
+    let replace_legacy_blob_encoding = cols.iter().any(|(_, k, _)| matches!(k, ColKind::Blob));
     let new_obj = json_obj_expr("NEW", cols);
     let old_obj = json_obj_expr("OLD", cols);
     let pk_new = pk_obj_expr("NEW", table, pk_cols);
@@ -584,6 +208,9 @@ fn emit_cdc_triggers(
         } else {
             ""
         };
+        if replace_legacy_blob_encoding {
+            let _ = writeln!(out, "DROP TRIGGER IF EXISTS trg_{table}_cdc_{suffix};");
+        }
         let _ = writeln!(
             out,
             "CREATE TRIGGER IF NOT EXISTS trg_{table}_cdc_{suffix}\n\
@@ -608,7 +235,6 @@ fn emit_cdc_triggers(
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql");
     println!("cargo:rerun-if-changed=sql/0005_partner_tx2.sql");
-    println!("cargo:rerun-if-changed=../aifina-schema-gen/src/rls_manifest_tables.rs");
 
     let base_sql = fs::read_to_string("sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql")?;
     let partner_tx2_sql = fs::read_to_string("sql/0005_partner_tx2.sql")?;
@@ -632,6 +258,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|c| {
                 let kind = match c.ty {
                     LogicalType::BoolFlag => ColKind::Bool,
+                    LogicalType::DigestBlob => ColKind::Blob,
                     LogicalType::MoneyMinorI64
                     | LogicalType::QtyMicroI64
                     | LogicalType::UnixEpochMsI64 => ColKind::Int,
@@ -641,8 +268,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     | LogicalType::SignedJcsText
                     | LogicalType::SearchableJson
                     | LogicalType::CanonicalText
-                    | LogicalType::SnapshotXid
-                    | LogicalType::DigestBlob => ColKind::Text,
+                    | LogicalType::SnapshotXid => ColKind::Text,
                 };
                 (c.name, kind, c.nullable)
             })
@@ -670,11 +296,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     for extra in EXTRA_TABLES {
-        let cols: Vec<(&str, ColKind, bool)> = extra
-            .cols
-            .iter()
-            .map(|c| (c.name, c.kind, c.nullable))
-            .collect();
         if extra.admission_trigger {
             emit_admission_triggers(&mut full, extra.name, false);
         }
@@ -683,7 +304,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             extra.name,
             "org_id",
             extra.pk_cols,
-            &cols,
+            extra.cols,
             false,
             false,
         );

@@ -28,6 +28,8 @@ LANGUAGE plpgsql
 AS $$
 BEGIN
     IF NEW.ledger_kind <> OLD.ledger_kind
+        OR NEW.open_item_id IS DISTINCT FROM OLD.open_item_id
+        OR NEW.orig_vat_minor <> OLD.orig_vat_minor
         OR NEW.vat_invoice_id <> OLD.vat_invoice_id
         OR NEW.party_id <> OLD.party_id
         OR NEW.currency_code <> OLD.currency_code

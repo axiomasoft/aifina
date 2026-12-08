@@ -19,7 +19,7 @@ pub(super) fn rub(minor: i64) -> Value {
     json!({"minor": minor.to_string(), "currency": "RUB"})
 }
 
-pub(super) fn accounts_94n() -> Value {
+pub(crate) fn accounts_94n() -> Value {
     json!({
         "statutoryCashCode": "51",
         "statutoryArCode": "62.01",

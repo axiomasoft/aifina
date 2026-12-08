@@ -91,6 +91,10 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                 )
                 .await?;
                 let vat_rev = if let Some(vid) = &orig.batch.vat_deduction_entry_id {
+                    let sheet = self.repo.settlement_vat_reversal_sheet(batch_id).await?;
+                    let (vat_period, vat_sheet_kind) = sheet
+                        .map(|(period, sheet)| (period, sheet.as_str().to_owned()))
+                        .unzip();
                     let g = RedStornoService::reverse(
                         self.repo,
                         ReverseCommand {
@@ -100,8 +104,8 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                             mode: Some(crate::domain::journal::storno::StornoMode::RedNegative),
                             partial: None,
                             tax_period_nu: None,
-                            vat_period: None,
-                            vat_sheet_kind: None,
+                            vat_period,
+                            vat_sheet_kind,
                         },
                         now_ms,
                     )
@@ -129,17 +133,28 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                 .await?;
                 let vat_rev = if let Some(vid) = &orig.batch.vat_deduction_entry_id {
                     let orig_vat = self.repo.original_group(vid).await?;
-                    let vat_period = PinnedAdvanceVatCoordinator::vat_period_for_date(occurred_on);
-                    let vat_lock = self.repo.load_tax_period_lock("VAT", &vat_period).await?;
-                    let sheet = if vat_lock == TaxPeriodLockState::FiledLocked {
-                        VatSheetKind::AdditionalSheet
-                    } else {
-                        VatSheetKind::Main
-                    };
+                    let (vat_period, sheet) =
+                        match self.repo.settlement_vat_reversal_sheet(batch_id).await? {
+                            Some(booked) => booked,
+                            None => {
+                                let period =
+                                    PinnedAdvanceVatCoordinator::vat_period_for_date(occurred_on);
+                                let sheet =
+                                    if self.repo.load_tax_period_lock("VAT", &period).await?
+                                        == TaxPeriodLockState::FiledLocked
+                                    {
+                                        VatSheetKind::AdditionalSheet
+                                    } else {
+                                        VatSheetKind::Main
+                                    };
+                                (period, sheet)
+                            }
+                        };
                     let restore_group = build_vat_storno_restoration_group(
                         self.repo,
                         &orig_vat,
                         occurred_on,
+                        vat_period,
                         sheet,
                         now_ms,
                     )

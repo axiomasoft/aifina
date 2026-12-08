@@ -4,6 +4,19 @@
 pub mod books;
 /// Reproducible RU VAT TUF-delegated release, Dual-DB seeds, and immutable P4.1 upgrade fixtures.
 pub mod fixtures;
+/// Foreign-currency invoices and immutable event-to-GL evidence.
+pub mod foreign_invoice;
+/// Historical FX deduction sealed using the original conversion of document VAT.
+pub mod foreign_purchase_history;
+mod fx_advances;
+mod fx_reclassification;
+mod fx_rewind;
+/// Settlement unallocation and its statutory VAT book inverse across both stores.
+pub mod fx_unallocation;
+/// Durable evidence for a failed purchase deduction and same-key retry.
+pub mod rollback;
+/// Persisted Art. 170 snapshot evidence.
+pub mod snapshots;
 /// Shared Stage 6V quarterly close WASM Art. 170 + NMA `19.02` + Section 3 ruble rounding exercise.
 pub mod stage_6v;
 
@@ -30,6 +43,9 @@ pub struct VatEvidence {
     pub partial_cap_invoice_id: String,
     /// Open USD advance invoice ID (`22,000` USD remaining after rejected RUB clearings).
     pub usd_advance_invoice_id: String,
+    /// Old purchase-book row and statutory journal evidence for post-restart claims.
+    pub historic_purchase: foreign_purchase_history::HistoricDeductions,
+    settled_advance: fx_advances::Evidence,
     /// Exact committed `ru.vat.advance.open` call for post-restart idempotency replay.
     pub replay_advance_call: Call,
     /// Aggregate ID of `replay_advance_call`.
@@ -77,8 +93,32 @@ pub async fn exercise(
     mut query: impl AsyncFnMut(&str, Value) -> Result<Value, String>,
     rel: &Release,
 ) -> Result<VatEvidence, String> {
+    let write = async |call: Call| {
+        let idempotency = call.idempotency.clone();
+        let operation = call.key;
+        write(call)
+            .await
+            .map_err(|e| format!("{operation} ({idempotency}): {e}"))
+    };
+    let mut query = async |key: &str, filters: Value| {
+        let context = filters.to_string();
+        query(key, filters)
+            .await
+            .map_err(|e| format!("{key} {context}: {e}"))
+    };
     let gl = stage_6v::bootstrap_gl(&write, &mut query).await?;
     let inst = |k| Call::new("tax.install_pack", k, rel.request.clone());
+    let mut mismatched = inst("ru-vat-mismatched-component");
+    // A valid empty WASI component has a different digest from the signed release.
+    mismatched.body["module"] = json!("AGFzbQ0AAQA=");
+    let rejected = write(mismatched)
+        .await
+        .err()
+        .ok_or("installer accepted a mismatched WASM digest")?;
+    assert!(
+        rejected.contains("companion component digest mismatch"),
+        "{rejected}"
+    );
     let (a, b) =
         futures_util::future::join(write(inst("ru-vat-inst-a")), write(inst("ru-vat-inst-b")))
             .await;
@@ -192,6 +232,8 @@ pub async fn exercise(
         );
     }
 
+    let settled_advance = fx_advances::exercise(&write, &mut query, &fu, &gl, &usd_adv_inv).await?;
+
     // E2E-07 RUB shipment clearing + Transition Scenario 1 (2025 advance + 2026 RATE_TOPUP_KSF).
     let (shp26_inv, _) = write(adv_clear_call(
         "ru-vat-adv-clear-e2e07",
@@ -246,6 +288,8 @@ pub async fn exercise(
     ))
     .await?;
     stage_6v::exercise_stage_6v_close(&write, &mut query, &gl).await?;
+    foreign_invoice::exercise(&write, &mut query, &fu).await?;
+    let historic_purchase = foreign_purchase_history::prepare(&write, &mut query, &fu, &gl).await?;
 
     Ok(VatEvidence {
         filing_unit_id: fu,
@@ -254,6 +298,8 @@ pub async fn exercise(
         shipment_invoice_id: shp26_inv,
         partial_cap_invoice_id: cap_inv,
         usd_advance_invoice_id: usd_adv_inv,
+        historic_purchase,
+        settled_advance,
         replay_advance_call: replay_adv_call,
         replay_advance_id: adv26_inv,
     })
@@ -338,15 +384,16 @@ pub async fn verify_after_restart(
 
     let adv = query("ru.vat.advance_ledger", json!({"partyId": BUYER_PARTY})).await?;
     let arows = adv["rows"].as_array().ok_or("missing advance rows")?;
-    assert_eq!(arows.len(), 4);
+    ev.settled_advance.verify(arows)?;
+    assert_eq!(arows.len(), 6);
     for r in arows {
         if r["vatInvoiceId"] == ev.usd_advance_invoice_id {
             assert_eq!(
                 (&r["openVat"]["currency"], &r["openVat"]["minor"]),
                 (&json!("USD"), &json!("22000"))
             );
-        } else {
-            assert_eq!(r["openVat"]["minor"], "0", "RUB 76.AV must be 0: {r}");
+        } else if r["openVat"]["currency"] == "RUB" {
+            assert_eq!(r["openVat"]["minor"], "0", "RUB 76.АВ must be 0: {r}");
         }
     }
 
@@ -354,7 +401,7 @@ pub async fn verify_after_restart(
     let sp = props["rows"]
         .as_array()
         .ok_or("missing separate_prop rows")?;
-    assert_eq!(sp.len(), 3);
+    assert_eq!(sp.len(), 4);
     assert_eq!(
         (&sp[0]["vatDeducted"]["minor"], &sp[0]["vatToCost"]["minor"]),
         (&json!("5780000"), &json!("1820000"))

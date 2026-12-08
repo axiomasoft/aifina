@@ -7,7 +7,7 @@ use aifina_core::{
     RoundingMode,
 };
 
-use crate::application::fx_posting::{EntryCtx, FactCtx, money, quarter_period};
+use crate::application::fx_posting::{EntryCtx, FactCtx, money};
 use crate::application::fx_revaluation::FxRevaluationService;
 use crate::application::posting_pipeline::PostingPipeline;
 use crate::application::settlement_gl::{make_pair, resolve_code, rsbu_entry_id};
@@ -18,6 +18,7 @@ use crate::domain::fx::{
     UsnFxSpreadCalculator, fx_error,
 };
 use crate::domain::journal::{JournalEntry, JournalLine, PostingGroup, ReconBridgeCode};
+use crate::domain::periods::five_date_vector::quarter;
 use crate::ports::fx::{
     ConvertCurrencyCommand, FxConversionReceipt, FxValuationRepository, KudirSpreadEvent,
 };
@@ -379,7 +380,7 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
             doc_signed_on: cmd.deal_date,
             edo_received_on: None,
             occurred_on: cmd.deal_date,
-            tax_period_nu: nu_used.then(|| quarter_period(cmd.deal_date)),
+            tax_period_nu: nu_used.then(|| quarter(cmd.deal_date)),
             vat_period: None,
             vat_sheet_kind: None,
             functional_currency: fc,

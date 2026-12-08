@@ -16,7 +16,7 @@ use aifina_ports::QueryPage;
 use serde_json::Value;
 use sqlx::PgConnection;
 
-use driver::PgVatDriver;
+pub(crate) use driver::PgVatDriver;
 
 /// Dispatches a registered `ru.vat.*` command inside the caller's admitted PostgreSQL `TenantTx`.
 pub async fn command(

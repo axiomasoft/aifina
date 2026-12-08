@@ -106,11 +106,11 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             currency: match_amount.currency,
             agency_principal_party_id: cmd.agency_principal_party_id.clone(),
         };
-        let did_rewind = if cmd.target_invoice_id.is_none() {
+        let mut replay = if cmd.target_invoice_id.is_none() {
             self.maybe_rewind_affected_batches(&filter, cmd.side, cmd.economic_date, false, now_ms)
                 .await?
         } else {
-            false
+            Default::default()
         };
 
         let all_items = self.repo.load_scope_open_items(&filter).await?;
@@ -132,6 +132,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                     let take_m = Money::new(take, match_amount.currency).map_err(|e| {
                         invalid_settlement("aifina.ledger.amount_overflow", e.to_string())
                     })?;
+                    replay.consume_direct(&obl.id, take);
                     direct_matches.push((obl, take_m));
                     direct_minor += take;
                     remaining -= take;
@@ -319,7 +320,18 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
 
         if let Some(plan) = vat_plan {
             let vat_entry_id = if let Some(delta) = &plan.gl_delta {
-                let vg = build_advance_vat_group(self.repo, &gl_ctx, delta, None).await?;
+                let basis = cmd.advance_vat_basis.as_ref().ok_or_else(|| {
+                    invalid_settlement(
+                        "aifina.ledger.missing_advance_vat_basis",
+                        "taxable advance requires its pinned rate",
+                    )
+                })?;
+                let base_vat = crate::domain::coa::AccountPolicyValidator::allocate_monetary_share(
+                    advance_base,
+                    basis.rate,
+                    basis.rounding,
+                )?;
+                let vg = build_advance_vat_group(self.repo, &gl_ctx, delta, base_vat, None).await?;
                 let sealed_v = PostingPipeline::commit_posting_group(self.repo, vg, now_ms).await?;
                 Some(rsbu_entry_id(&sealed_v)?)
             } else {
@@ -363,7 +375,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             }
             advance_open_item_id = Some(adv_id);
 
-            if !did_rewind {
+            if !replay.rewound {
                 self.clear_later_obligations_from_advance(
                     &mut adv_item,
                     &later_obligations,
@@ -381,7 +393,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             }
         }
 
-        if did_rewind {
+        if replay.rewound {
             self.replay_open_scope_chronologically(
                 &filter,
                 &scope,
@@ -396,6 +408,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                 &mut cleared_vat_ids,
                 &mut selected_policy,
                 &mut selected_sheet,
+                &mut replay,
             )
             .await?;
         }

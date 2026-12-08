@@ -204,8 +204,10 @@ pub fn primary_memo_payload(
     tax_diff_code: Option<&str>,
 ) -> Value {
     let slots = |code: &str| match code {
-        "60.01" | "62.01" | "M.AP" | "M.AR" => json!({"partyId": party, "contractId": contract}),
-        "19.04" | "M.VAT_REC" => json!({}),
+        "60.01" | "62.01" | "76.АВ" | "M.AP" | "M.AR" => {
+            json!({"partyId": party, "contractId": contract})
+        }
+        "19.02" | "19.04" | "68.02" | "M.VAT_REC" | "M.VAT_PAY" => json!({}),
         _ => json!({"directionId": dir, "articleId": art}),
     };
     let line = |code: &str, side: &str, amt: i64, l_nu: i64, tdc: Option<&str>| {

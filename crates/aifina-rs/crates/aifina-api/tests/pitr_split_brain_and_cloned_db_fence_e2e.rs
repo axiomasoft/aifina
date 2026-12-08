@@ -6,6 +6,8 @@
 
 #[path = "pitr_split_brain/fixtures.rs"]
 mod fixtures;
+#[path = "support/pg_database.rs"]
+mod pg_database;
 
 #[path = "pitr_split_brain/pitr_dr_promotion.rs"]
 mod pitr_dr_promotion;

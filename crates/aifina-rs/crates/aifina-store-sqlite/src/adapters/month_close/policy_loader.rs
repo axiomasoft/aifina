@@ -320,6 +320,9 @@ pub(super) fn load_close_bundle(
         coa_profile_sha256: coa_sha,
         regular_watermark_seq: max_seq,
         regular_entry_count: cnt,
+        quarter_vat_turnover: crate::adapters::ru_vat::stage_6v::quarter_vat_turnover(
+            conn, org, book, period, cur,
+        )?,
         fx_rates_digest,
         payroll: PayrollCloseSummary {
             ytd_fot_minor: ytd,

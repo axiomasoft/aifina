@@ -44,12 +44,16 @@ pub enum SqlCell {
 pub struct SqlRow(pub BTreeMap<String, SqlCell>);
 
 impl SqlRow {
-    /// Reads a required `TEXT` column.
-    pub fn s(&self, col: &str) -> Result<String, ProblemDetails> {
+    /// Borrows a required text column, including large serialized event snapshots.
+    pub(crate) fn text(&self, col: &str) -> Result<&str, ProblemDetails> {
         match self.0.get(col) {
-            Some(SqlCell::Text(v)) => Ok(v.clone()),
+            Some(SqlCell::Text(v)) => Ok(v),
             _ => Err(db_err(format!("missing text col `{col}`"))),
         }
+    }
+    /// Reads a required `TEXT` column.
+    pub fn s(&self, col: &str) -> Result<String, ProblemDetails> {
+        self.text(col).map(ToOwned::to_owned)
     }
     /// Reads an optional `TEXT` column.
     pub fn os(&self, col: &str) -> Result<Option<String>, ProblemDetails> {

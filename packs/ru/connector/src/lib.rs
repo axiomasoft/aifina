@@ -7,6 +7,8 @@
 
 /// Typed domain records, signed `.atcp` pack configuration, and outbound storage port.
 pub mod ports;
+/// Candidate generation for the external RU publisher.
+pub mod release_candidate;
 /// Simplified-tax book and onboarding coordinators.
 pub mod usn;
 /// VAT 2026 application services: `76.AV` coordinator and Books 1137 / PP No. 26 service.

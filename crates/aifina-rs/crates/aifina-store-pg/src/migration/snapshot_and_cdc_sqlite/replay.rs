@@ -7,6 +7,7 @@ use crate::migration::table_io_sqlite::{
 };
 use crate::pool_factory::PgStoreError;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -59,6 +60,58 @@ fn replay_transaction<T>(
     Ok(result)
 }
 
+fn restore_snapshot_rows(
+    conn: &rusqlite::Connection,
+    org_id: &str,
+    tables: &BTreeMap<String, Vec<Value>>,
+) -> Result<(), PgStoreError> {
+    let mut final_states = Vec::new();
+    for &table in MIGRATION_TABLE_DAG {
+        let Some(rows) = tables.get(table) else {
+            continue;
+        };
+        for batch in rows.chunks(MAX_MIGRATION_BATCH_ROWS) {
+            for row in batch {
+                let previous = fetch_sqlite_row_by_pk(conn, org_id, table, row)?;
+                if replayed_sqlite_row_matches(table, previous.as_ref(), row)? {
+                    continue;
+                }
+                match table {
+                    "doc_header" if row["status"] != "DRAFT" => {
+                        let mut draft = row.clone();
+                        draft["status"] = Value::String("DRAFT".into());
+                        for column in ["number", "posted_at", "posted_by"] {
+                            draft[column] = Value::Null;
+                        }
+                        upsert_sqlite_row(conn, table, &draft)?;
+                    }
+                    "tax_period_lock" if row["lock_status"] == "FILED_LOCKED" => {
+                        // The tax ledger requires an open filing unit while its entries are inserted.
+                        let mut open = row.clone();
+                        open["lock_status"] = Value::String("OPEN".into());
+                        upsert_sqlite_row(conn, table, &open)?;
+                    }
+                    // Journal posting creates its own OPEN locks. Install the source filing
+                    // evidence only after both journal and VAT main-book history are present.
+                    "fin_tax_period_lock" if row["lock_status"] != "OPEN" => {}
+                    _ => {
+                        upsert_sqlite_row(conn, table, row)?;
+                        continue;
+                    }
+                }
+                final_states.push((table, row));
+            }
+        }
+    }
+    for (table, row) in final_states {
+        upsert_sqlite_row(conn, table, row)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod filed_period;
+
 pub(crate) async fn import_snapshot_sqlite(
     db_path: &Path,
     dek: Option<&Zeroizing<[u8; 32]>>,
@@ -85,35 +138,7 @@ pub(crate) async fn import_snapshot_sqlite(
             )
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
 
-            let mut headers_to_seal = Vec::new();
-            for &tbl in MIGRATION_TABLE_DAG {
-                if let Some(rows) = snap_cloned.tables.get(tbl) {
-                    for chunk in rows.chunks(MAX_MIGRATION_BATCH_ROWS) {
-                        for row in chunk {
-                            // Replaying an identical row is a no-op, including period locks
-                            // already installed by the journal and immutable sealed entries.
-                            let previous = fetch_sqlite_row_by_pk(conn, &snap_cloned.org_id, tbl, row)?;
-                            if replayed_sqlite_row_matches(tbl, previous.as_ref(), row)? {
-                                continue;
-                            }
-                            if tbl == "doc_header" && row["status"] != "DRAFT" {
-                                // Restore lines while the header is a draft. The immutable final
-                                // state becomes visible only when the entire snapshot commits.
-                                let mut draft = row.clone();
-                                draft["status"] = Value::String("DRAFT".into());
-                                for col in ["number", "posted_at", "posted_by"] { draft[col] = Value::Null; }
-                                upsert_sqlite_row(conn, tbl, &draft)?;
-                                headers_to_seal.push(row);
-                            } else {
-                                upsert_sqlite_row(conn, tbl, row)?;
-                            }
-                        }
-                    }
-                }
-            }
-            for header in headers_to_seal {
-                upsert_sqlite_row(conn, "doc_header", header)?;
-            }
+            restore_snapshot_rows(conn, &snap_cloned.org_id, &snap_cloned.tables)?;
 
             conn.execute(
                 "INSERT INTO sys_tenant_sync_seq (org_id, last_commit_seq) VALUES (?1, ?2)

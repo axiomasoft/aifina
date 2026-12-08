@@ -316,6 +316,10 @@ pub(super) async fn load_close_bundle(
         coa_profile_sha256: coa_sha,
         regular_watermark_seq: wm.try_get("max_seq").map_err(db_err)?,
         regular_entry_count: wm.try_get("cnt").map_err(db_err)?,
+        quarter_vat_turnover: crate::adapters::ru_vat::stage_6v::quarter_vat_turnover(
+            conn, org, book, period, cur,
+        )
+        .await?,
         fx_rates_digest,
         payroll: PayrollCloseSummary {
             ytd_fot_minor: ytd,

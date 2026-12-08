@@ -3014,7 +3014,7 @@ CREATE TABLE IF NOT EXISTS public.tax_vat_170_proportion_snap (
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, close_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
-    CHECK (NOT barrier_5pct_passed OR (total_aggregate_cost_minor > 0 AND (direct_exempt_cost_minor::numeric + allocated_ohr_exempt_minor) * 100 <= total_aggregate_cost_minor::numeric * 5)),
+    CONSTRAINT vat_170_elected_barrier CHECK (NOT barrier_5pct_passed OR (total_aggregate_cost_minor > 0 AND direct_exempt_cost_minor <= total_aggregate_cost_minor / 20 - allocated_ohr_exempt_minor)),
     CHECK (total_aggregate_cost_minor > 0 OR NOT barrier_5pct_passed),
     CHECK (NOT barrier_5pct_passed OR capitalized_cost_minor = 0),
     CHECK (deductible_6802_minor + capitalized_cost_minor = mixed_pool_vat_19_minor)
@@ -3825,6 +3825,8 @@ CREATE TABLE IF NOT EXISTS public.ru_vat_purchase_book (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_purchase_book_idem_uq ON public.ru_vat_purchase_book (org_id, filing_unit_id, vat_period, sheet_kind, supplement_no, source_entry_id, allocation_key, kvo_code);
 CREATE INDEX IF NOT EXISTS ru_vat_purchase_book_period_idx ON public.ru_vat_purchase_book (org_id, filing_unit_id, vat_period, sheet_kind, id);
+CREATE INDEX IF NOT EXISTS ru_vat_purchase_book_invoice_idx ON public.ru_vat_purchase_book (org_id, vat_invoice_id);
+CREATE INDEX IF NOT EXISTS ru_vat_purchase_book_source_idx ON public.ru_vat_purchase_book (org_id, source_entry_id);
 CALL axioma.install_paired_force_rls('public', 'ru_vat_purchase_book', 'org_id', NULL, NULL, true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_ru_vat_purchase_book ON public.ru_vat_purchase_book;
 CREATE TRIGGER trg_worm_ru_vat_purchase_book BEFORE UPDATE OR DELETE ON public.ru_vat_purchase_book FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -3944,13 +3946,33 @@ CREATE TABLE IF NOT EXISTS public.ru_vat_advance_ledger (
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, open_item_id) REFERENCES fin_open_item (org_id, id) ON DELETE RESTRICT,
     CHECK (open_vat_minor <= orig_vat_minor)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_advance_ledger_inv_uq ON public.ru_vat_advance_ledger (org_id, ledger_kind, vat_invoice_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_advance_item_uq ON public.ru_vat_advance_ledger (org_id, ledger_kind, open_item_id) WHERE (open_item_id IS NOT NULL);
 CREATE INDEX IF NOT EXISTS ru_vat_advance_ledger_party_idx ON public.ru_vat_advance_ledger (org_id, ledger_kind, party_id, open_vat_minor);
 CALL axioma.install_paired_force_rls('public', 'ru_vat_advance_ledger', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_ru_vat_advance_ledger_trunc ON public.ru_vat_advance_ledger;
 CREATE TRIGGER trg_worm_ru_vat_advance_ledger_trunc BEFORE TRUNCATE ON public.ru_vat_advance_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.ru_vat_advance_clear
+CREATE TABLE IF NOT EXISTS public.ru_vat_advance_clear (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    purchase_book_id TEXT COLLATE "C" NOT NULL CHECK (purchase_book_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, id) REFERENCES fin_settlement_leg (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, purchase_book_id) REFERENCES ru_vat_purchase_book (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_advance_clear_purchase_uq ON public.ru_vat_advance_clear (org_id, purchase_book_id);
+CALL axioma.install_paired_force_rls('public', 'ru_vat_advance_clear', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_advance_clear ON public.ru_vat_advance_clear;
+CREATE TRIGGER trg_worm_ru_vat_advance_clear BEFORE UPDATE OR DELETE ON public.ru_vat_advance_clear FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_advance_clear_stmt ON public.ru_vat_advance_clear;
+CREATE TRIGGER trg_worm_ru_vat_advance_clear_stmt BEFORE UPDATE OR DELETE ON public.ru_vat_advance_clear FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_vat_advance_clear_trunc ON public.ru_vat_advance_clear;
+CREATE TRIGGER trg_worm_ru_vat_advance_clear_trunc BEFORE TRUNCATE ON public.ru_vat_advance_clear FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 -- Table: public.ru_vat_separate_prop
 CREATE TABLE IF NOT EXISTS public.ru_vat_separate_prop (
@@ -5990,6 +6012,8 @@ LANGUAGE plpgsql
 AS $$
 BEGIN
     IF NEW.ledger_kind <> OLD.ledger_kind
+        OR NEW.open_item_id IS DISTINCT FROM OLD.open_item_id
+        OR NEW.orig_vat_minor <> OLD.orig_vat_minor
         OR NEW.vat_invoice_id <> OLD.vat_invoice_id
         OR NEW.party_id <> OLD.party_id
         OR NEW.currency_code <> OLD.currency_code

@@ -12,9 +12,13 @@ use serde_json::json;
 mod journal_host;
 #[path = "support/encrypted_connection.rs"]
 mod encrypted_connection;
+#[path = "support/vat_rollback.rs"]
+mod vat_rollback;
 
 use encrypted_connection::with_encrypted_conn;
 use journal_host::*;
+#[path = "vat_sqlite_restart/upgrade.rs"]
+mod upgrade;
 
 type TestRes<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const PASSWORD: &str = "StoreTesting#2026!";
@@ -42,22 +46,6 @@ async fn ru_vat_books_stage6v_and_knd_survive_encrypted_restart() -> TestRes {
 
     let rel = fixtures::build_ru_vat_release(jiff::Timestamp::now().as_second())?;
     let path = root.path().join("store");
-    with_encrypted_conn(&path, |conn| {
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        for (oid, name) in [(org.as_str(), "RU VAT Org"), (sib.as_str(), "Sibling Org")] {
-            tx.execute(
-                "INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) \
-                 VALUES(?1,1000,?2,'RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}') ON CONFLICT(id) DO NOTHING",
-                [oid, name],
-            ).map_err(|e| e.to_string())?;
-        }
-        tx.execute_batch(&fixtures::seed_ru_vat_sql(&org, &rel, false)?)
-            .map_err(|e| e.to_string())?;
-        tx.execute_batch(fixtures::rollback_injection_trigger_sql(false))
-            .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())
-    })?;
-
     let cred = KeystoreUnlockCredential::master_password(PASSWORD.into(), false);
     let reopen = async |target: &OrgId| {
         open_local_core(
@@ -71,7 +59,54 @@ async fn ru_vat_books_stage6v_and_knd_survive_encrypted_restart() -> TestRes {
         .map_err(|e| e.to_string())
     };
 
+    upgrade::reopen_previous_store(&path, &org, async || close_core(reopen(&org).await?).await)
+        .await?;
+    with_encrypted_conn(&path, |conn| {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        for (oid, name) in [(org.as_str(), "RU VAT Org"), (sib.as_str(), "Sibling Org")] {
+            tx.execute(
+                "INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) \
+                 VALUES(?1,1000,?2,'RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}') ON CONFLICT(id) DO NOTHING",
+                [oid, name],
+            ).map_err(|e| e.to_string())?;
+        }
+        tx.execute_batch(&fixtures::seed_ru_vat_sql(&org, &rel, false)?)
+            .map_err(|e| e.to_string())?;
+        tx.execute_batch(fixtures::rollback_injection_trigger_sql(false))
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        conn.execute_batch(aifina_store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)
+            .map_err(|e| e.to_string())?;
+        for owner in [&org, &sib] {
+            let lineage = format!("lin_{owner}");
+            aifina_store_sqlite::migration_cdc::seed_sqlite_org_authority_and_epoch(
+                conn,
+                owner.as_str(),
+                1,
+                &lineage,
+                &lineage,
+                1,
+                1000,
+            )?;
+        }
+        aifina_store_sqlite::migration_cdc::enable_sqlite_cdc_capture_drained(
+            conn,
+            org.as_str(),
+            1000,
+        )
+    })?;
+
     let core = reopen(&org).await?;
+    let sk = aifina_testkit::license::write_test_axlic_keys(&path)?;
+    dispatch_command(
+        &core,
+        license_envelope(
+            &org,
+            "upgrade-license",
+            aifina_testkit::license::signed_license(&sk)?,
+        )?,
+    )
+    .await?;
     let ev = vat_scenario::exercise(
         callbacks!(dispatch, core, org),
         callbacks!(query, core),
@@ -80,8 +115,46 @@ async fn ru_vat_books_stage6v_and_knd_survive_encrypted_restart() -> TestRes {
     .await?;
     close_core(core).await?;
 
+    with_encrypted_conn(&path, |conn| {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(&ev.historic_purchase.registry_sql(&org))
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    })?;
+    let request = vat_scenario::rollback::purchase(&ev.filing_unit_id);
+    let retry = envelope(&org, request.clone())?;
+    vat_rollback::verify(
+        &path,
+        &org,
+        &ev.filing_unit_id,
+        &request.idempotency,
+        async || {
+            let core = reopen(&org).await?;
+            let result = dispatch_command(&core, retry.clone()).await;
+            shutdown_graceful(&core, 5_000)
+                .await
+                .map_err(|e| e.to_string())?;
+            result
+                .map(|r| (r.aggregate_id, r.idempotency_replayed))
+                .map_err(|e| e.to_string())
+        },
+    )
+    .await?;
+
     let core = reopen(&org).await?;
     vat_scenario::verify_after_restart(callbacks!(query, core), &ev).await?;
+    ev.historic_purchase
+        .complete(
+            &callbacks!(dispatch, core, org),
+            &mut callbacks!(query, core),
+        )
+        .await?;
+    let expected_rates = ev
+        .unallocate_open_advances(
+            &callbacks!(dispatch, core, org),
+            &mut callbacks!(query, core),
+        )
+        .await?;
     let rep = dispatch_command(&core, envelope(&org, ev.replay_advance_call.clone())?).await?;
     assert_eq!(
         (rep.aggregate_id, rep.idempotency_replayed),
@@ -90,6 +163,17 @@ async fn ru_vat_books_stage6v_and_knd_survive_encrypted_restart() -> TestRes {
     close_core(core).await?;
 
     with_encrypted_conn(&path, |conn| {
+        let closed: i64 = conn
+            .query_row(
+                vat_scenario::snapshots::UNELECTED_CLOSE_COUNT,
+                [org.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            closed, 1,
+            "reopened Art. 170 snapshot for the unelected 42,000 ppm close"
+        );
         for (f, p) in [
             (&ev.filing_unit_id, "2026-Q2"),
             (&ev.filing_unit_2_id, "2026-Q4"),
@@ -97,10 +181,23 @@ async fn ru_vat_books_stage6v_and_knd_survive_encrypted_restart() -> TestRes {
             conn.execute_batch(&fixtures::seal_vat_period_lock_sql(org.as_str(), f, p))
                 .map_err(|e| e.to_string())?;
         }
+        let mut stmt = conn
+            .prepare(vat_scenario::foreign_invoice::EVENT_AMOUNTS)
+            .map_err(|e| e.to_string())?;
+        let amounts = stmt
+            .query_map([org.as_str()], |row| row.get::<_, String>(0))
+            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(amounts, vat_scenario::foreign_invoice::EXPECTED_AMOUNTS);
         Ok(())
     })?;
 
     let core = reopen(&org).await?;
+    ev.unallocate_filed_advance(
+        &callbacks!(dispatch, core, org),
+        &mut callbacks!(query, core),
+    )
+    .await?;
     books::verify_locked_precedence(&callbacks!(dispatch, core, org), &ev, "sq-lk").await?;
     let add = books::claim_ex(
         "sq-add-sheet-ok",
@@ -121,6 +218,28 @@ async fn ru_vat_books_stage6v_and_knd_survive_encrypted_restart() -> TestRes {
         .map(Vec::len);
     close_core(core).await?;
 
+    with_encrypted_conn(&path, |conn| {
+        let mut stmt = conn
+            .prepare(vat_scenario::fx_unallocation::INVERSE_RATES)
+            .map_err(|e| e.to_string())?;
+        let rates = stmt
+            .query_map([org.as_str()], |r| r.get::<_, String>(0))
+            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(rates, expected_rates);
+        let mut stmt = conn
+            .prepare(vat_scenario::fx_unallocation::REBOOKED_RATES)
+            .map_err(|e| e.to_string())?;
+        let rebooked = stmt
+            .query_map([org.as_str()], |r| r.get::<_, String>(0))
+            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            rebooked,
+            ["RUB/1437/363", "RUB/3055/635", "USD/-50/-11", "USD/50/11"]
+        );
+        Ok(())
+    })?;
     let sib_core = reopen(&sib).await?;
     let sk = aifina_testkit::license::write_test_axlic_keys(&path)?;
     dispatch_command(
@@ -136,7 +255,7 @@ async fn ru_vat_books_stage6v_and_knd_survive_encrypted_restart() -> TestRes {
         &callbacks!(dispatch, sib_core, sib),
         callbacks!(query, sib_core),
         &rel,
-        &ev.partial_cap_invoice_id,
+        ev.historic_purchase.invoice_id(),
         "sq-sib",
     )
     .await?;
@@ -192,7 +311,13 @@ async fn ru_vat_books_stage6v_and_knd_survive_encrypted_restart() -> TestRes {
             .map_err(|e| e.to_string())?,
             0
         );
-        for tbl in fixtures::RU_VAT_TABLES_7 {
+        let (covered, tables) =
+            aifina_store_sqlite::migration_cdc::export_sqlite_snapshot_with_boundary(
+                conn,
+                org.as_str(),
+                &fixtures::RU_VAT_TABLES,
+            )?;
+        for (tbl, rows) in tables {
             let q = format!(
                 "SELECT (SELECT COUNT(*) FROM {tbl} WHERE org_id=?1), (SELECT COUNT(*) FROM {tbl} WHERE org_id=?2)"
             );
@@ -202,110 +327,19 @@ async fn ru_vat_books_stage6v_and_knd_survive_encrypted_restart() -> TestRes {
                 })
                 .map_err(|e| e.to_string())?;
             assert!(own > 0 && s == 0, "{tbl}: own={own} sib={s}");
+            assert_eq!(usize::try_from(own).map_err(|e| e.to_string())?, rows.len());
+            assert!(rows.iter().all(|r| r["org_id"] == org.as_str()));
+            let first = conn
+                .query_row(
+                    "SELECT cdc_seq FROM sys_migration_cdc_log WHERE org_id=?1 AND table_name=?2
+                ORDER BY cdc_seq LIMIT 1",
+                    [org.as_str(), &tbl],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map_err(|e| e.to_string())?;
+            assert!(covered.contains(&first), "missing CDC boundary for {tbl}");
         }
         Ok(())
     })?;
-    Ok(())
-}
-
-#[test]
-fn predecessor_to_ru_vat_sqlite_upgrade_preserves_history_and_fks() -> TestRes {
-    use aifina_store_sqlite::adapters::ru_vat;
-    use aifina_store_sqlite::rusqlite::TransactionBehavior;
-    use aifina_store_sqlite::standalone_db_opener::{
-        DeviceProfile, SyncProfile, open_hardened_connection,
-    };
-    use aifina_testkit::tax_history;
-
-    let dir = tempfile::tempdir()?;
-    let db_path = dir.path().join("predecessor.aifina");
-    let key = zeroize::Zeroizing::new([9; 32]);
-    let open_db = || {
-        open_hardened_connection(
-            &db_path,
-            &key,
-            false,
-            SyncProfile::Normal,
-            DeviceProfile::Desktop,
-        )
-    };
-    let q_ev = |db: &aifina_store_sqlite::rusqlite::Connection, sql: &str| {
-        db.prepare(sql)?
-            .query_map([], |r| r.get::<_, String>("evidence"))?
-            .collect::<Result<Vec<_>, _>>()
-    };
-
-    let (mut conn, lock) = open_db()?;
-    let (base_ddl, guards_ddl) = fixtures::predecessor_p41_schema(false)?;
-    conn.execute_batch(&base_ddl)?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(&tax_history::seed(false))?;
-    tx.execute_batch(&fixtures::seed_p41_tax_event_history_sql(false))?;
-    tx.commit()?;
-    conn.execute_batch(&guards_ddl)?;
-    let (b_gl, b_p41) = (
-        q_ev(&conn, tax_history::EVIDENCE)?,
-        q_ev(&conn, fixtures::P41_TAX_EVIDENCE)?,
-    );
-    assert_eq!((b_gl.len(), b_p41.len()), (2, 1));
-    for _ in 0..2 {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ru_vat::migrate(&tx)?;
-        tx.commit()?;
-    }
-    drop((conn, lock));
-
-    let (mut conn2, _lock2) = open_db()?;
-    assert_eq!(
-        (
-            q_ev(&conn2, tax_history::EVIDENCE)?,
-            q_ev(&conn2, fixtures::P41_TAX_EVIDENCE)?
-        ),
-        (b_gl, b_p41)
-    );
-    assert_eq!(
-        conn2.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r
-            .get::<_, i64>(
-            0
-        ))?,
-        0
-    );
-    for tbl in fixtures::RU_VAT_TABLES_7 {
-        assert_eq!(
-            conn2.query_row(
-                "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name=?1",
-                [tbl],
-                |r| r.get::<_, i64>(0)
-            )?,
-            1
-        );
-    }
-    for (tbl, parent, col) in [
-        ("ru_vat_invoice", "tax_event", "tax_event_id"),
-        ("ru_vat_purchase_book", "ru_vat_invoice", "vat_invoice_id"),
-        ("ru_vat_sales_book", "tax_filing_unit", "filing_unit_id"),
-        ("ru_vat_deduction_cap", "ru_vat_invoice", "vat_invoice_id"),
-        ("ru_vat_advance_ledger", "ru_vat_invoice", "vat_invoice_id"),
-        (
-            "ru_vat_separate_prop",
-            "tax_vat_170_proportion_snap",
-            "stage_6v_snap_id",
-        ),
-    ] {
-        let q = format!(
-            "SELECT COUNT(*) FROM pragma_foreign_key_list('{tbl}') WHERE \"table\"='{parent}' AND ((\"from\"='org_id' AND \"to\"='org_id') OR (\"from\"='{col}' AND \"to\"='id'))"
-        );
-        assert_eq!(
-            conn2.query_row(&q, [], |r| r.get::<_, i64>(0))?,
-            2,
-            "FK {tbl}.{col}->{parent}"
-        );
-    }
-    let tx = conn2.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute(
-        "INSERT INTO ru_vat_invoice(id,org_id,tax_event_id,direction,invoice_kind,number,invoice_date,correction_no,counterparty_id,line_5_payment_docs_jcs,line_5a_shipping_docs_jcs,line_5b_advance_sf_jcs,currency_code,net_minor,vat_minor,gross_minor,no_partial_split,created_at_ms) VALUES(?1,?2,?3,'ISSUED','SHIPMENT_UPD1','P41-MIG-1','2025-12-20',0,?4,'[]','[]','[]','RUB',1000000,200000,1200000,0,2000)",
-        [TaxId::generate().as_str(), fixtures::P41_ORG_ID, fixtures::P41_EVENT_ID, fixtures::P41_PARTY_ID],
-    )?;
-    tx.commit()?;
     Ok(())
 }

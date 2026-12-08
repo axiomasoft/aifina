@@ -3,7 +3,9 @@
 
 #![forbid(unsafe_code)]
 
-use aifina_core::{BusinessDate, JournalEntryId, Money, OrgId, PartyId, ProblemDetails, TaxId};
+use aifina_core::{
+    BusinessDate, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid, ProblemDetails, TaxId,
+};
 
 use crate::ports::{
     AdvanceSfLink, RuVatAdvanceLedgerKind, RuVatAdvanceLedgerRow, RuVatBookLineRate, RuVatInvoice,
@@ -49,6 +51,8 @@ pub struct AdvanceOpenBookInput {
     pub invoice_date: BusinessDate,
     /// Optional original advance SF ID (for `RateTopupKsf`).
     pub orig_vat_invoice_id: Option<TaxId>,
+    /// Settlement position verified against the source advance, when one exists.
+    pub open_item_id: Option<PrefixedUlid>,
     /// Gross advance amount.
     pub gross: Money,
     /// Advance VAT amount.
@@ -196,7 +200,27 @@ fn build_issue_and_sales(
         corrects_row_id: None,
         created_at_ms: now_ms,
     };
-    match rate_code.split('/').next().unwrap_or(&rate_code) {
+    set_sales_rate(&mut row, &rate_code, net, vat)?;
+    let rate = RuVatBookLineRate {
+        id: TaxId::generate(),
+        org_id,
+        book_kind: "SALES".to_owned(),
+        book_row_id: sales_id,
+        vat_rate_code: rate_code,
+        base: net,
+        vat,
+        created_at_ms: now_ms,
+    };
+    Ok((invoice, row, rate))
+}
+
+pub(super) fn set_sales_rate(
+    row: &mut RuVatSalesBookRow,
+    rate_code: &str,
+    net: Money,
+    vat: Money,
+) -> Result<(), ProblemDetails> {
+    match rate_code.split('/').next().unwrap_or(rate_code) {
         "22" => (row.base_22, row.vat_22) = (net, vat),
         "10" => (row.base_10, row.vat_10) = (net, vat),
         "7" => (row.base_7, row.vat_7) = (net, vat),
@@ -210,17 +234,7 @@ fn build_issue_and_sales(
             ));
         }
     }
-    let rate = RuVatBookLineRate {
-        id: TaxId::generate(),
-        org_id,
-        book_kind: "SALES".to_owned(),
-        book_row_id: sales_id,
-        vat_rate_code: rate_code,
-        base: net,
-        vat,
-        created_at_ms: now_ms,
-    };
-    Ok((invoice, row, rate))
+    Ok(())
 }
 
 /// Plans pure operational records for an advance receipt (`ADVANCE_ASCHF` / `RATE_TOPUP_KSF`).
@@ -254,7 +268,7 @@ pub fn plan_advance_open_books(
         org_id: i.org_id,
         ledger_kind: RuVatAdvanceLedgerKind::Received76Av,
         vat_invoice_id: invoice.id.clone(),
-        open_item_id: None,
+        open_item_id: i.open_item_id,
         party_id: i.buyer_party_id,
         orig_vat: i.vat,
         open_vat: i.vat,

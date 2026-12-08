@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use aifina_core::{
-    BusinessDate, CurrencyCode, Money, PartyId, PrefixedUlid, ProblemDetails, QtyMicro,
-    RoundingMode, TenantCtx, div_rounded, domain::temporal::TemporalSlice, jcs_sha256_hex,
+    BusinessDate, CurrencyCode, Money, PartyId, PrefixedUlid, ProblemDetails, QtyMicro, TenantCtx,
+    domain::temporal::TemporalSlice, jcs_sha256_hex,
 };
 use aifina_ledger::domain::coa::{AccountVersion, BookScope, LegInput, LegSide};
 use aifina_ledger::domain::dimensions::HotDimensionSlots;
@@ -111,23 +111,6 @@ pub fn validate_advance_clear(
         ));
     }
     Ok(row.open_vat.minor - clear_vat.minor)
-}
-
-/// Converts a foreign minor amount to `func_ccy` using pinned `(rate_nano, unit_scale)` (`HALF_UP`).
-pub fn scale_fx_minor(
-    foreign: i64,
-    rate_nano: i64,
-    unit_scale: i64,
-    ccy: CurrencyCode,
-) -> Result<Money, ProblemDetails> {
-    let den = i128::from(unit_scale)
-        .checked_mul(1_000_000_000)
-        .ok_or_else(|| map_db_error("fx scale ovf"))?;
-    let num = i128::from(foreign)
-        .checked_mul(i128::from(rate_nano))
-        .ok_or_else(|| map_db_error("fx mul ovf"))?;
-    let q = div_rounded(num, den, RoundingMode::HalfUp).map_err(map_db_error)?;
-    Money::new(i64::try_from(q).map_err(map_db_error)?, ccy).map_err(map_db_error)
 }
 
 macro_rules! sql_enum {
@@ -299,7 +282,6 @@ pub async fn resolve_vat_posting_group<C: CoaRepository>(
     ctx: &TenantCtx,
     post: &VatGlPosting,
     func_ccy: CurrencyCode,
-    base_amounts: &[Money],
     now_ms: i64,
 ) -> Result<(PostingGroup, String), ProblemDetails> {
     let slice = TemporalSlice {
@@ -307,7 +289,7 @@ pub async fn resolve_vat_posting_group<C: CoaRepository>(
         known_at_ms: now_ms,
     };
     let mut resolved = Vec::with_capacity(post.legs.len());
-    for (leg, &base_amount) in post.legs.iter().zip(base_amounts.iter()) {
+    for leg in &post.legs {
         let dr = coa
             .resolve_account_by_code(ctx, BookScope::Rsbu, &leg.debit_account, slice)
             .await?
@@ -320,7 +302,7 @@ pub async fn resolve_vat_posting_group<C: CoaRepository>(
             debit_av: dr,
             credit_av: cr,
             tx_amount: leg.amount,
-            base_amount,
+            base_amount: leg.base_amount,
             party_id: leg.party_id.clone(),
             contract_id: leg.contract_id.clone(),
         });
@@ -383,8 +365,45 @@ pub fn build_vat_posting_group(
             .ok_or_else(|| map_db_error("vat GL sum overflow"))?;
     }
     let m = Money::new(total, func_ccy).map_err(map_db_error)?;
+    // A positive foreign deduction can have a zero functional remainder. Keep its transaction
+    // amounts on the management mirror so its lines still carry a monetary measure.
+    let (mgmt_lines, mgmt_pairs) = if m.minor == 0 {
+        let mirror = lines
+            .iter()
+            .map(|line| {
+                let account = if line.leg.side == LegSide::Debit {
+                    mgmt_dr
+                } else {
+                    mgmt_cr
+                };
+                mk_line(
+                    account,
+                    line.leg.side,
+                    line.leg.amount,
+                    line.leg.base_amount,
+                    zero,
+                    None,
+                    None,
+                )
+            })
+            .collect();
+        (mirror, pairs.clone())
+    } else {
+        (
+            vec![
+                mk_line(mgmt_dr, LegSide::Debit, m, m, zero, None, None),
+                mk_line(mgmt_cr, LegSide::Credit, m, m, zero, None, None),
+            ],
+            vec![JournalPair {
+                debit_line_no: 1,
+                credit_line_no: 2,
+                base_amount: m,
+                nu_amount: zero,
+            }],
+        )
+    };
     Ok(PostingGroup {
-        document_id: post.document_id.clone(),
+        document_id: Some(post.document_id.clone()),
         economic_date: post.economic_date,
         doc_signed_on: post.economic_date,
         edo_received_on: None,
@@ -404,16 +423,8 @@ pub fn build_vat_posting_group(
             JournalEntry {
                 book_code: BookScope::Mgmt,
                 occurred_on: None,
-                lines: vec![
-                    mk_line(mgmt_dr, LegSide::Debit, m, m, zero, None, None),
-                    mk_line(mgmt_cr, LegSide::Credit, m, m, zero, None, None),
-                ],
-                pairs: vec![JournalPair {
-                    debit_line_no: 1,
-                    credit_line_no: 2,
-                    base_amount: m,
-                    nu_amount: zero,
-                }],
+                lines: mgmt_lines,
+                pairs: mgmt_pairs,
             },
         ],
     })

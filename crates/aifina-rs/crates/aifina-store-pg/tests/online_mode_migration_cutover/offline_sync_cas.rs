@@ -5,10 +5,9 @@ use std::sync::Arc;
 
 use aifina_core::{ActorId, OrgId, TenantId};
 use aifina_store_pg::{
-    CAS_CHUNK_BYTES, DataPlanePoolFactory, DeltaPage, OfflineOutboxPushItem, OfflineSyncOperation,
-    PlacementRouter, PoolFactoryConfig, PoolProfile, PullCursor, SyncChangelogDraft,
-    TenantPrologueCtx, TenantTx, TenantTxPrologue, commit_tenant_tx_with_sync_seq,
-    pull_tenant_deltas, push_outbox_t14_idempotent,
+    CAS_CHUNK_BYTES, DeltaPage, OfflineOutboxPushItem, OfflineSyncOperation, PlacementRouter,
+    PoolProfile, PullCursor, SyncChangelogDraft, TenantPrologueCtx, TenantTx, TenantTxPrologue,
+    commit_tenant_tx_with_sync_seq, pull_tenant_deltas, push_outbox_t14_idempotent,
 };
 use aifina_store_sqlite::migration_cdc::{
     OfflineSyncOperation as SqOp, archive_sync_conflict, assert_sqlite_sync_operation_allowed,
@@ -17,34 +16,20 @@ use hyper::{Method, StatusCode};
 use serde_json::json;
 
 use super::fixtures::{
-    TempDirGuard, TestPg19, bootstrap_pg_src_and_dst, bootstrap_sqlite_p23,
-    register_cp_org_placement, seed_pg_org_and_accounts, send_http_req, start_live_http,
+    TempDirGuard, TestDatabases, bootstrap_source, bootstrap_sqlite_p23, register_cp_org_placement,
+    seed_pg_org_and_accounts, send_http_req, start_live_http,
 };
 
 #[tokio::test]
 async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Result<(), String> {
-    let pg = TestPg19::start("sync", "aifina_p23_src", "aifina_p23_su_pw")?;
-    let (su_src, _) = bootstrap_pg_src_and_dst(&pg, "aifina_p23_sync_unused").await?;
+    let pg = TestDatabases::migration("offline_sync", None).await?;
+    let su_src = bootstrap_source(&pg).await?;
     let tmp = TempDirGuard::new("sync")?;
 
-    let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.dsn(&pg.src_db, "aifina_cp_runtime", "aifina_cp_pw"),
-        profile: PoolProfile::ControlPlaneRuntime,
-        max_connections: 8,
-        acquire_timeout_ms: 5_000,
-        enable_migrations: false,
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    let rt_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.dsn(&pg.src_db, "aifina_runtime", "aifina_rt_pw"),
-        profile: PoolProfile::HttpOltp,
-        max_connections: 8,
-        acquire_timeout_ms: 5_000,
-        enable_migrations: false,
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    let cp_pool = pg
+        .pool(pg.src_db, PoolProfile::ControlPlaneRuntime, 8)
+        .await?;
+    let rt_pool = pg.pool(pg.src_db, PoolProfile::HttpOltp, 8).await?;
 
     let ten = TenantId::parse("ten_01J00000000000000000000501").map_err(|e| e.to_string())?;
     let org = OrgId::parse("org_01J00000000000000000000501").map_err(|e| e.to_string())?;
@@ -56,7 +41,7 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
         ten.as_str(),
         org.as_str(),
         "pod_s1",
-        &pg.src_db,
+        pg.src_db,
         "pod_d2",
         "aifina_p23_sync_unused",
         1,
@@ -279,148 +264,12 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
     router.register_pod_pools(
         "pod_s1",
         rt_pool.clone(),
-        DataPlanePoolFactory::connect(&PoolFactoryConfig {
-            dsn: pg.dsn(&pg.src_db, "aifina_runtime", "aifina_rt_pw"),
-            profile: PoolProfile::ReadOnlyStandby,
-            max_connections: 4,
-            acquire_timeout_ms: 5_000,
-            enable_migrations: false,
-        })
-        .await
-        .map_err(|e| e.to_string())?,
+        pg.pool(pg.src_db, PoolProfile::ReadOnlyStandby, 4).await?,
     );
     let (addr, bearer, stop_tok, srv_h) =
         start_live_http(router, ten, org.clone(), act, &tmp.path.join("cas_srv")).await?;
 
-    let mut blob = vec![0x5Au8; CAS_CHUNK_BYTES + 123];
-    blob[CAS_CHUNK_BYTES + 10] = 0x7E;
-    let blob_hash = blake3::hash(&blob).to_hex().to_string();
-    let chunk1 = &blob[..CAS_CHUNK_BYTES];
-    let chunk2 = &blob[CAS_CHUNK_BYTES..];
-
-    let (st_init, _) = send_http_req(
-        addr, Method::POST, "/api/v1/cas/uploads", &bearer,
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({ "uploadId": "up_1", "expectedBlake3Hex": blob_hash, "totalBytes": blob.len().to_string() })).unwrap_or_default(),
-    ).await?;
-    assert_eq!(st_init, StatusCode::CREATED);
-
-    // Bad chunk hash -> 422 aifina.cas.chunk_blake3_mismatch
-    let (st_bad, bad_body) = send_http_req(
-        addr,
-        Method::PATCH,
-        "/api/v1/cas/uploads/up_1",
-        &bearer,
-        &[("Upload-Offset", "0"), ("X-Chunk-Blake3", &"00".repeat(32))],
-        chunk1.to_vec(),
-    )
-    .await?;
-    assert_eq!(st_bad, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        bad_body.get("code").and_then(|v| v.as_str()),
-        Some("aifina.cas.chunk_blake3_mismatch")
-    );
-
-    let (st_c1, _) = send_http_req(
-        addr,
-        Method::PATCH,
-        "/api/v1/cas/uploads/up_1",
-        &bearer,
-        &[
-            ("Upload-Offset", "0"),
-            ("X-Chunk-Blake3", blake3::hash(chunk1).to_hex().as_str()),
-        ],
-        chunk1.to_vec(),
-    )
-    .await?;
-    assert_eq!(st_c1, StatusCode::NO_CONTENT);
-
-    let (st_head, _) = send_http_req(
-        addr,
-        Method::HEAD,
-        "/api/v1/cas/uploads/up_1",
-        &bearer,
-        &[],
-        Vec::new(),
-    )
-    .await?;
-    assert_eq!(st_head, StatusCode::OK);
-
-    let (st_c2, _) = send_http_req(
-        addr,
-        Method::PATCH,
-        "/api/v1/cas/uploads/up_1",
-        &bearer,
-        &[
-            ("Upload-Offset", &CAS_CHUNK_BYTES.to_string()),
-            ("X-Chunk-Blake3", blake3::hash(chunk2).to_hex().as_str()),
-        ],
-        chunk2.to_vec(),
-    )
-    .await?;
-    assert_eq!(st_c2, StatusCode::NO_CONTENT);
-
-    let (st_rng, rng_body) = send_http_req(
-        addr,
-        Method::GET,
-        &format!("/api/v1/cas/{blob_hash}"),
-        &bearer,
-        &[(
-            "Range",
-            &format!("bytes={}-{}", CAS_CHUNK_BYTES, blob.len() - 1),
-        )],
-        Vec::new(),
-    )
-    .await?;
-    assert_eq!(st_rng, StatusCode::PARTIAL_CONTENT);
-    assert_eq!(rng_body.get("rawLen").and_then(|v| v.as_u64()), Some(123));
-
-    let (st_416, _) = send_http_req(
-        addr,
-        Method::GET,
-        &format!("/api/v1/cas/{blob_hash}"),
-        &bearer,
-        &[("Range", "bytes=99999999-100000000")],
-        Vec::new(),
-    )
-    .await?;
-    assert_eq!(st_416, StatusCode::RANGE_NOT_SATISFIABLE);
-
-    // 5. B10 regression: HTTP CAS path-traversal uploadId and non-BLAKE3 blob path MUST fail with 400!
-    let (st_bad_up, _) = send_http_req(
-        addr,
-        Method::POST,
-        "/api/v1/cas/uploads",
-        &bearer,
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({
-            "uploadId": "../escape",
-            "expectedBlake3Hex": blob_hash,
-            "totalBytes": "10",
-        }))
-        .unwrap_or_default(),
-    )
-    .await?;
-    assert_eq!(
-        st_bad_up,
-        StatusCode::BAD_REQUEST,
-        "B10: traversal uploadId MUST be rejected with 400"
-    );
-    let (st_bad_blob, _) = send_http_req(
-        addr,
-        Method::GET,
-        "/api/v1/cas/not-a-valid-blake3-digest",
-        &bearer,
-        &[],
-        Vec::new(),
-    )
-    .await?;
-    assert_eq!(
-        st_bad_blob,
-        StatusCode::BAD_REQUEST,
-        "B10: non-BLAKE3 blob digest MUST be rejected with 400"
-    );
-
+    resumable_upload::verify_resumable_upload(addr, &bearer).await?;
     // 6. M6 regression: normal HTTP CommandBus write (`POST /api/v1/org/switch`)
     // MUST automatically publish to `sys_tenant_sync_seq` & `sync_entity_changelog` visible via `GET /api/v1/sync/deltas`!
     let (st_d0, d0_body) = send_http_req(
@@ -541,3 +390,6 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
     let _ = srv_h.await;
     Ok(())
 }
+
+#[path = "offline_sync_cas/resumable_upload.rs"]
+mod resumable_upload;

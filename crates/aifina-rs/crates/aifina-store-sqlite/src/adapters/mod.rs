@@ -7,7 +7,21 @@ pub mod payroll;
 pub mod periods;
 /// RU VAT 2026 operational books, `76.AV` coordinator, Stage 6V WASM, and migrations.
 pub mod ru_vat;
+mod schema_upgrade;
 pub mod settlement;
 /// Signed tax pack storage and upgrades.
 pub mod tax;
 mod temporal;
+
+/// Installs or upgrades the portable data plane inside the caller's write transaction.
+pub fn apply_data_plane_migrations(
+    conn: &rusqlite::Connection,
+) -> Result<(), crate::standalone_db_opener::SqliteOpenError> {
+    metadata::apply_metadata_migration(conn)?;
+    coa::apply_coa_dimensions_migration(conn)?;
+    journal::apply_journal_migration(conn)?;
+    settlement::apply_settlement_migration(conn)?;
+    month_close::apply_month_close_migration(conn)?;
+    tax::migrate(conn)?;
+    ru_vat::migrate(conn)
+}

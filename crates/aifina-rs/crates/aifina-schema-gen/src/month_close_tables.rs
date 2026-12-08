@@ -56,7 +56,13 @@ pub fn new_tables() -> Vec<TableSpec> {
         }],
     };
 
-    let vat_170 = TableSpec {
+    let vat_170 = vat_snapshot();
+
+    vec![run, vat_170, deferred_item(), deferred_balance()]
+}
+
+pub(crate) fn vat_snapshot() -> TableSpec {
+    TableSpec {
         schema: "public",
         name: "tax_vat_170_proportion_snap",
         columns: vec![
@@ -93,9 +99,11 @@ pub fn new_tables() -> Vec<TableSpec> {
             unique: true,
             where_clause: None,
         }],
-    };
+    }
+}
 
-    let item_snap = TableSpec {
+fn deferred_item() -> TableSpec {
+    TableSpec {
         schema: "public",
         name: "tax_deferred_item_snap",
         columns: vec![
@@ -148,9 +156,11 @@ pub fn new_tables() -> Vec<TableSpec> {
                 where_clause: None,
             },
         ],
-    };
+    }
+}
 
-    let balance_snap = TableSpec {
+fn deferred_balance() -> TableSpec {
+    TableSpec {
         schema: "public",
         name: "tax_deferred_balance_snap",
         columns: vec![
@@ -195,9 +205,7 @@ pub fn new_tables() -> Vec<TableSpec> {
             unique: true,
             where_clause: None,
         }],
-    };
-
-    vec![run, vat_170, item_snap, balance_snap]
+    }
 }
 
 pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
@@ -220,41 +228,30 @@ pub(crate) fn foreign_keys(table: &str) -> &'static str {
     }
 }
 
-pub(crate) fn pg_table_checks(table: &str) -> &'static str {
-    match table {
-        "fin_month_close_run" => {
-            ",\n    CHECK (ABS(pbu18_identity_residual_minor) <= ((pbu18_rounded_terms_count + 1) / 2))"
-        }
-        "tax_vat_170_proportion_snap" => concat!(
-            ",\n    CHECK (NOT barrier_5pct_passed OR (total_aggregate_cost_minor > 0 AND (direct_exempt_cost_minor::numeric + allocated_ohr_exempt_minor) * 100 <= total_aggregate_cost_minor::numeric * 5))",
-            ",\n    CHECK (total_aggregate_cost_minor > 0 OR NOT barrier_5pct_passed)",
-            ",\n    CHECK (NOT barrier_5pct_passed OR capitalized_cost_minor = 0)",
-            ",\n    CHECK (deductible_6802_minor + capitalized_cost_minor = mixed_pool_vat_19_minor)"
-        ),
-        "tax_deferred_item_snap" => concat!(
-            ",\n    CHECK (opening_td_minor + originated_td_minor - settled_td_minor = closing_td_minor)",
-            ",\n    CHECK (closing_td_minor = CASE WHEN balance_nature = 'ASSET' THEN carrying_bu_minor - carrying_nu_minor ELSE carrying_nu_minor - carrying_bu_minor END)"
-        ),
-        _ => "",
-    }
-}
+// All three cost columns are nonnegative integers. Dividing the total first
+// keeps the inclusive 5% comparison exact even at i64::MAX on both engines.
+pub(crate) const VAT_BARRIER_CHECK: &str = "CONSTRAINT vat_170_elected_barrier CHECK (NOT barrier_5pct_passed OR (total_aggregate_cost_minor > 0 AND direct_exempt_cost_minor <= total_aggregate_cost_minor / 20 - allocated_ohr_exempt_minor))";
 
-pub(crate) fn sqlite_table_checks(table: &str) -> &'static str {
-    match table {
+pub(crate) fn append_table_checks(table: &str, ddl: &mut String) {
+    let checks: &[&str] = match table {
         "fin_month_close_run" => {
-            ",\n    CHECK (ABS(pbu18_identity_residual_minor) <= ((pbu18_rounded_terms_count + 1) / 2))"
+            &["CHECK (ABS(pbu18_identity_residual_minor) <= ((pbu18_rounded_terms_count + 1) / 2))"]
         }
-        "tax_vat_170_proportion_snap" => concat!(
-            ",\n    CHECK (barrier_5pct_passed = 0 OR (total_aggregate_cost_minor > 0 AND ((direct_exempt_cost_minor + allocated_ohr_exempt_minor) * 100) <= (total_aggregate_cost_minor * 5)))",
-            ",\n    CHECK (total_aggregate_cost_minor > 0 OR barrier_5pct_passed = 0)",
-            ",\n    CHECK (NOT barrier_5pct_passed OR capitalized_cost_minor = 0)",
-            ",\n    CHECK (deductible_6802_minor + capitalized_cost_minor = mixed_pool_vat_19_minor)"
-        ),
-        "tax_deferred_item_snap" => concat!(
-            ",\n    CHECK (opening_td_minor + originated_td_minor - settled_td_minor = closing_td_minor)",
-            ",\n    CHECK (closing_td_minor = CASE WHEN balance_nature = 'ASSET' THEN carrying_bu_minor - carrying_nu_minor ELSE carrying_nu_minor - carrying_bu_minor END)"
-        ),
-        _ => "",
+        "tax_vat_170_proportion_snap" => &[
+            VAT_BARRIER_CHECK,
+            "CHECK (total_aggregate_cost_minor > 0 OR NOT barrier_5pct_passed)",
+            "CHECK (NOT barrier_5pct_passed OR capitalized_cost_minor = 0)",
+            "CHECK (deductible_6802_minor + capitalized_cost_minor = mixed_pool_vat_19_minor)",
+        ],
+        "tax_deferred_item_snap" => &[
+            "CHECK (opening_td_minor + originated_td_minor - settled_td_minor = closing_td_minor)",
+            "CHECK (closing_td_minor = CASE WHEN balance_nature = 'ASSET' THEN carrying_bu_minor - carrying_nu_minor ELSE carrying_nu_minor - carrying_bu_minor END)",
+        ],
+        _ => &[],
+    };
+    for check in checks {
+        ddl.push_str(",\n    ");
+        ddl.push_str(check);
     }
 }
 

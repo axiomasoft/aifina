@@ -243,7 +243,14 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             let clr_id = rsbu_entry_id(&sealed_clr)?;
             cleared_vat_ids.extend(vplan.cleared_advance_vat_invoice_ids);
             let vat_eid = if let Some(delta) = &vplan.gl_delta {
-                let vg = build_advance_vat_group(self.repo, &clr_ctx, delta, None).await?;
+                let vg = build_advance_vat_group(
+                    self.repo,
+                    &clr_ctx,
+                    delta,
+                    PinnedAdvanceVatCoordinator::functional_vat_slice(adv_item, delta.amount)?,
+                    Some(adv_item.id.clone()),
+                )
+                .await?;
                 Some(rsbu_entry_id(
                     &PostingPipeline::commit_settlement_clearing(self.repo, vg, now_ms).await?,
                 )?)

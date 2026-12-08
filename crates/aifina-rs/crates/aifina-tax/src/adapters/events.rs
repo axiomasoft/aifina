@@ -6,7 +6,14 @@ use super::{
 use crate::ports::{Param, TaxStorePort};
 use aifina_core::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
 
+mod snapshot;
+use snapshot::DocumentSnapshot;
+pub use snapshot::{
+    CommittedLegAmounts, CommittedQuoteAmounts, CommittedRuleTerms, read_committed_quote,
+};
+
 pub use crate::ports::contracts::EventReceipt;
+
 async fn update_threshold(
     db: &mut impl TaxStorePort,
     org: &str,
@@ -44,8 +51,8 @@ pub async fn commit(
     let event = TaxId::generate();
     let q = &res.quote;
     let basis = &q.basis;
-    let snapshot =
-        canonicalize_jcs_string(&(input, &res.document, &res.rules, &q)).map_err(missing)?;
+    let snapshot = canonicalize_jcs_string(&DocumentSnapshot(input, &res.document, &res.rules, q))
+        .map_err(missing)?;
     let jurisdiction = field(&res.unit, "jurisdiction_id")?;
     insert(
         db,

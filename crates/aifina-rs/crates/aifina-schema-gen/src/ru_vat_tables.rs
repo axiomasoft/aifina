@@ -69,6 +69,7 @@ fn book_tbl(
     idem_ix: &'static str,
     period_ix: &'static str,
     mid_cols: Vec<C>,
+    lookup_indexes: Vec<IndexSpec>,
 ) -> TableSpec {
     let mut cols = vec![
         req("filing_unit_id", Id),
@@ -99,12 +100,9 @@ fn book_tbl(
         "kvo_code",
     ];
     let p_cols = vec!["org_id", "filing_unit_id", "vat_period", "sheet_kind", "id"];
-    tbl(
-        name,
-        cols,
-        Policy::AppendOnlyWorm,
-        vec![uq(idem_ix, idem_cols), ix(period_ix, p_cols)],
-    )
+    let mut indexes = vec![uq(idem_ix, idem_cols), ix(period_ix, p_cols)];
+    indexes.extend(lookup_indexes);
+    tbl(name, cols, Policy::AppendOnlyWorm, indexes)
 }
 
 /// Ordered PostgreSQL 19 guards for `ru_vat_*` tables.
@@ -112,7 +110,7 @@ pub const PG_GUARDS: &str = concat!(include_str!("../sql/ru_vat_pg_guards.sql"),
 /// Ordered SQLite STRICT guards for `ru_vat_*` tables.
 pub const SQLITE_GUARDS: &str = concat!(include_str!("../sql/ru_vat_sqlite_guards.sql"), "\n");
 
-/// Returns all 7 `ru_vat_*` tables in FK dependency order.
+/// Returns the operational VAT tables in FK dependency order.
 #[must_use]
 pub fn new_tables() -> Vec<TableSpec> {
     let mut_no_del = Policy::MutableTenant {
@@ -166,6 +164,10 @@ pub fn new_tables() -> Vec<TableSpec> {
                 req("deductible_vat_minor", Minor),
                 req("rnpt_trace_jcs", Jcs).with_default("'[]'", "'[]'"),
             ],
+            vec![
+                ix("ru_vat_purchase_book_invoice_idx", vec!["org_id", "vat_invoice_id"]),
+                ix("ru_vat_purchase_book_source_idx", vec!["org_id", "source_entry_id"]),
+            ],
         ),
         book_tbl(
             "ru_vat_sales_book",
@@ -190,6 +192,7 @@ pub fn new_tables() -> Vec<TableSpec> {
                 .map(zmin),
             )
             .collect(),
+            vec![],
         ),
         tbl(
             "ru_vat_book_line_rate",
@@ -240,8 +243,16 @@ pub fn new_tables() -> Vec<TableSpec> {
             mut_no_del,
             vec![
                 uq("ru_vat_advance_ledger_inv_uq", vec!["org_id", "ledger_kind", "vat_invoice_id"]),
+                uqw("ru_vat_advance_item_uq", vec!["org_id", "ledger_kind", "open_item_id"], "open_item_id IS NOT NULL"),
                 ix("ru_vat_advance_ledger_party_idx", vec!["org_id", "ledger_kind", "party_id", "open_vat_minor"]),
             ],
+        ),
+        // The row id is the consumed settlement leg. One leg can fund one purchase-book deduction.
+        tbl(
+            "ru_vat_advance_clear",
+            vec![req("purchase_book_id", Id)],
+            Policy::AppendOnlyWorm,
+            vec![uq("ru_vat_advance_clear_purchase_uq", vec!["org_id", "purchase_book_id"])],
         ),
         tbl(
             "ru_vat_separate_prop",
@@ -288,7 +299,10 @@ pub(crate) fn foreign_keys(table: &str) -> &'static str {
             ",\n    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT"
         }
         "ru_vat_advance_ledger" => {
-            ",\n    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT"
+            ",\n    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, open_item_id) REFERENCES fin_open_item (org_id, id) ON DELETE RESTRICT"
+        }
+        "ru_vat_advance_clear" => {
+            ",\n    FOREIGN KEY (org_id, id) REFERENCES fin_settlement_leg (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, purchase_book_id) REFERENCES ru_vat_purchase_book (org_id, id) ON DELETE RESTRICT"
         }
         "ru_vat_separate_prop" => {
             ",\n    FOREIGN KEY (org_id, stage_6v_snap_id) REFERENCES tax_vat_170_proportion_snap (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, adjustment_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT"
@@ -325,15 +339,71 @@ pub(crate) fn sqlite_table_checks(table: &str) -> &'static str {
     }
 }
 
-/// Returns true iff `name` is one of the 7 `ru_vat_*` operational tables.
+/// Returns true iff `name` is a RU VAT operational table.
 #[must_use]
 pub fn is_ru_vat_table(name: &str) -> bool {
     !foreign_keys(name).is_empty()
 }
 
-/// Emits idempotent upgrade DDL + RLS + guards for existing P4.1 stores (`postgres = true` for PG 19).
-pub fn upgrade_sql(postgres: bool) -> Result<String, SchemaGenError> {
-    let mut sql = String::new();
+/// Migration target and the on-disk SQLite objects to restore when replacing the snapshot CHECK.
+pub enum UpgradeTarget<'a> {
+    /// Alter the existing PostgreSQL constraint under the migration transaction lock.
+    Postgres,
+    /// SQLite has no ALTER CHECK. Supply the snapshot table's indexes and triggers
+    /// only when its DDL predates the elected barrier constraint.
+    Sqlite {
+        /// Existing index and trigger declarations in catalog order, or `None` on current stores.
+        legacy_snapshot_objects: Option<&'a [String]>,
+    },
+}
+
+/// Emits the snapshot constraint upgrade, operational tables, RLS and guards.
+pub fn upgrade_sql(target: UpgradeTarget<'_>) -> Result<String, SchemaGenError> {
+    let postgres = matches!(target, UpgradeTarget::Postgres);
+    let mut sql = match target {
+        UpgradeTarget::Postgres => format!(
+            "DO $vat$ BEGIN
+             IF EXISTS (SELECT 1 FROM pg_constraint
+                 WHERE conrelid='public.tax_vat_170_proportion_snap'::regclass
+                   AND conname='tax_vat_170_proportion_snap_check' AND contype='c'
+                   AND pg_get_constraintdef(oid) LIKE '%direct_exempt_cost_minor%'
+                   AND pg_get_constraintdef(oid) LIKE '%barrier_5pct_passed%') THEN
+                 ALTER TABLE public.tax_vat_170_proportion_snap
+                     DROP CONSTRAINT tax_vat_170_proportion_snap_check, ADD {};
+             END IF; END $vat$;\n",
+            crate::month_close_tables::VAT_BARRIER_CHECK
+        ),
+        UpgradeTarget::Sqlite {
+            legacy_snapshot_objects: Some(objects),
+        } => {
+            let snap = crate::month_close_tables::vat_snapshot();
+            let cols = snap
+                .columns
+                .iter()
+                .map(|c| c.name)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let table = snap.name;
+            // Staging stays inside the encrypted DB. Copy rows before reinstalling
+            // triggers so restoring history cannot create new CDC/outbox events.
+            let mut ddl = format!(
+                "PRAGMA defer_foreign_keys=ON;\n\
+                 CREATE TABLE vat_170_saved_snap AS SELECT {cols} FROM {table};\n\
+                 DROP TABLE {table};\n{}\
+                 INSERT INTO {table} ({cols}) SELECT {cols} FROM vat_170_saved_snap;\n\
+                 DROP TABLE vat_170_saved_snap;\n",
+                DualDbDdlCompiler::sqlite_table(&snap)?
+            );
+            for object in objects {
+                ddl.push_str(object);
+                ddl.push_str(";\n");
+            }
+            ddl
+        }
+        UpgradeTarget::Sqlite {
+            legacy_snapshot_objects: None,
+        } => String::new(),
+    };
     for table in new_tables() {
         let ddl = if postgres {
             DualDbDdlCompiler::compile_pg19(&table)?

@@ -166,6 +166,7 @@ pub mod settlement_payment_clearing;
 pub mod settlement_payment_gl;
 pub mod settlement_reclass_exec;
 pub mod settlement_reclass_gl;
+mod settlement_replay;
 pub mod settlement_rewind;
 pub mod settlement_unalloc_gl;
 

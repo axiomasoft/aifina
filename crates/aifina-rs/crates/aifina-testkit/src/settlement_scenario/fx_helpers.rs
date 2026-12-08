@@ -188,7 +188,7 @@ pub(super) fn money_val(minor: i64, ccy: &str) -> Value {
 }
 
 #[expect(clippy::too_many_arguments, reason = "shared FX invoice test builder")]
-pub(super) fn fx_inv(
+pub(crate) fn fx_inv(
     idem: &str,
     side: &str,
     party: &str,

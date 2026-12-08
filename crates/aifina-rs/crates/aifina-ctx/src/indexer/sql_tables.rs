@@ -30,12 +30,12 @@ pub(super) fn migration_files(repo_root: &Path) -> Result<Vec<PathBuf>, CtxError
     Ok(files)
 }
 
-pub(super) fn collect(repo_root: &Path) -> Result<Vec<TableFact>, CtxError> {
+pub(super) fn collect(repo_root: &Path, files: &[PathBuf]) -> Result<Vec<TableFact>, CtxError> {
     let mut tables = BTreeMap::new();
-    for path in migration_files(repo_root)? {
-        let file = relative_slash_path(repo_root, &path)?;
+    for path in files {
+        let file = relative_slash_path(repo_root, path)?;
         let mut current = None;
-        for (i, line) in read_utf8(&path)?.lines().enumerate() {
+        for (i, line) in read_utf8(path)?.lines().enumerate() {
             let line = before_line_comment(line).trim().to_ascii_lowercase();
             let mut columns = line.as_str();
             if let Some(after) = line.strip_prefix("create table ") {

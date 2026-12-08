@@ -179,6 +179,7 @@ pub(crate) async fn build_vat_storno_restoration_group<R: SettlementRepository>(
     repo: &mut R,
     orig_vat_storno: &SealedGroup,
     occurred_on: BusinessDate,
+    vat_period: String,
     vat_sheet_kind: VatSheetKind,
     now_ms: i64,
 ) -> Result<PostingGroup, ProblemDetails> {
@@ -232,9 +233,7 @@ pub(crate) async fn build_vat_storno_restoration_group<R: SettlementRepository>(
         edo_received_on: None,
         occurred_on,
         tax_period_nu: None,
-        vat_period: Some(PinnedAdvanceVatCoordinator::vat_period_for_date(
-            occurred_on,
-        )),
+        vat_period: Some(vat_period),
         vat_sheet_kind: Some(vat_sheet_kind.as_str().to_owned()),
         functional_currency: orig_vat_storno.posting.functional_currency,
         recon_bridge_code: orig_vat_storno.posting.recon_bridge_code,
@@ -245,7 +244,7 @@ pub(crate) async fn build_vat_storno_restoration_group<R: SettlementRepository>(
 /// Builds a multi-source all-red `settlement_reclass` VAT storno group when `vat_slice`
 /// must draw across more than one un-stornoed VAT source entry (`I3` ceiling).
 pub(crate) fn build_multi_source_vat_storno_group(
-    slices: &[(&SealedGroup, Money)],
+    slices: &[(&SealedGroup, Money, Money)],
     occurred_on: BusinessDate,
 ) -> Result<(PostingGroup, PerEntryLineReversals), ProblemDetails> {
     let first = slices.first().ok_or_else(|| {
@@ -261,7 +260,7 @@ pub(crate) fn build_multi_source_vat_storno_group(
         let mut lines = Vec::new();
         let mut pairs = Vec::new();
         let mut refs = Vec::new();
-        for (src, amt) in slices {
+        for (src, amt, base) in slices {
             let (orig_entry, orig_ident) = src
                 .posting
                 .entries
@@ -272,11 +271,12 @@ pub(crate) fn build_multi_source_vat_storno_group(
                     invalid_settlement("aifina.ledger.missing_vat_entry", "missing VAT book")
                 })?;
             let neg_vat = neg_money(*amt)?;
+            let neg_base = neg_money(*base)?;
             let offset = lines.len() as u16;
             for (idx, orig_line) in orig_entry.lines.iter().enumerate() {
                 let mut line = orig_line.clone();
                 line.leg.amount = neg_vat;
-                line.leg.base_amount = neg_vat;
+                line.leg.base_amount = neg_base;
                 line.nu_amount = zero;
                 line.qty_micro = QtyMicro(0);
                 lines.push(line);
@@ -288,7 +288,7 @@ pub(crate) fn build_multi_source_vat_storno_group(
                 pairs.push(make_pair(
                     p.debit_line_no + offset,
                     p.credit_line_no + offset,
-                    neg_vat,
+                    neg_base,
                     zero,
                 ));
             }

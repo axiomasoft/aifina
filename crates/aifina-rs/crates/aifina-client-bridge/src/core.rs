@@ -189,17 +189,8 @@ fn write_problem(error: impl std::fmt::Display) -> ProblemDetails {
 fn apply_local_schema(
     conn: &aifina_store_sqlite::rusqlite::Connection,
 ) -> Result<(), aifina_store_sqlite::standalone_db_opener::SqliteOpenError> {
-    use aifina_store_sqlite::{
-        adapters, apply_journal_migration, apply_month_close_migration, apply_settlement_migration,
-        licensing, standalone_db_opener::SqliteOpenError,
-    };
-    adapters::metadata::apply_metadata_migration(conn)?;
-    adapters::coa::apply_coa_dimensions_migration(conn)?;
-    apply_journal_migration(conn)?;
-    apply_settlement_migration(conn)?;
-    apply_month_close_migration(conn)?;
-    adapters::tax::migrate(conn)?;
-    adapters::ru_vat::migrate(conn)?;
+    use aifina_store_sqlite::{adapters, licensing, standalone_db_opener::SqliteOpenError};
+    adapters::apply_data_plane_migrations(conn)?;
     licensing::apply_sqlite_licensing_migrations(conn)
         .map_err(|p| SqliteOpenError::Backend(p.detail))
 }

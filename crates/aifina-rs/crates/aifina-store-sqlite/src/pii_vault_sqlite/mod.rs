@@ -6,6 +6,9 @@
 /// SQLite `STRICT` PII Vault write & bootstrap helpers.
 pub mod mutations;
 mod queries;
+mod replay;
+mod retention;
+pub use replay::reapply_worm_history_on_sqlite_conn;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -103,6 +106,22 @@ impl SqlitePiiVaultStore {
         Ok(())
     }
 
+    fn with_immediate_transaction<T>(
+        &self,
+        work: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, PiiVaultError>,
+    ) -> Result<T, PiiVaultError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sqlite_err)?;
+        let value = work(&tx)?;
+        tx.commit().map_err(map_sqlite_err)?;
+        Ok(value)
+    }
+
     /// Runs a read-only or inspection closure directly against the underlying SQLite connection.
     pub fn with_conn<T, F: FnOnce(&Connection) -> Result<T, PiiVaultError>>(
         &self,
@@ -125,16 +144,9 @@ impl PiiVaultStore for SqlitePiiVaultStore {
         blind_indexes: &'a [BlindIndexRecord],
     ) -> BoxFuture<'a, Result<(), PiiVaultError>> {
         Box::pin(async move {
-            let mut g = self
-                .conn
-                .lock()
-                .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
-            let tx = g
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_err)?;
-            insert_bundle_in_tx(&tx, subject, keys, ciphers, blind_indexes)?;
-            tx.commit().map_err(map_sqlite_err)?;
-            Ok(())
+            self.with_immediate_transaction(|tx| {
+                insert_bundle_in_tx(tx, subject, keys, ciphers, blind_indexes)
+            })
         })
     }
 
@@ -143,13 +155,9 @@ impl PiiVaultStore for SqlitePiiVaultStore {
         org_id: &'a str,
         subject_id: &'a str,
     ) -> BoxFuture<'a, Result<LoadedSubjectState, PiiVaultError>> {
-        Box::pin(async move {
-            let g = self
-                .conn
-                .lock()
-                .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
-            query_subject_state(&g, org_id, subject_id)
-        })
+        Box::pin(
+            async move { self.with_conn(|conn| query_subject_state(conn, org_id, subject_id)) },
+        )
     }
 
     fn load_destruction_act<'a>(
@@ -159,11 +167,7 @@ impl PiiVaultStore for SqlitePiiVaultStore {
         slot: DestructionSlot,
     ) -> BoxFuture<'a, Result<Option<DestructionActRecord>, PiiVaultError>> {
         Box::pin(async move {
-            let g = self
-                .conn
-                .lock()
-                .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
-            query_destruction_act(&g, org_id, subject_id, slot)
+            self.with_conn(|conn| query_destruction_act(conn, org_id, subject_id, slot))
         })
     }
 
@@ -177,13 +181,7 @@ impl PiiVaultStore for SqlitePiiVaultStore {
                     "injected authz_read_audit durable write failure".to_owned(),
                 ));
             }
-            let mut g = self
-                .conn
-                .lock()
-                .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
-            let tx = g
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_err)?;
+            self.with_immediate_transaction(|tx| {
             let audit_id = PrefixedUlid::generate("aud")
                 .map_err(|e| PiiVaultError::Storage(e.to_string()))?
                 .to_string();
@@ -206,8 +204,8 @@ impl PiiVaultStore for SqlitePiiVaultStore {
                 ],
             )
             .map_err(map_sqlite_err)?;
-            tx.commit().map_err(map_sqlite_err)?;
             Ok(())
+            })
         })
     }
 
@@ -215,59 +213,7 @@ impl PiiVaultStore for SqlitePiiVaultStore {
         &'a self,
         hold: &'a RetentionHoldRecord,
     ) -> BoxFuture<'a, Result<SubjectRecord, PiiVaultError>> {
-        Box::pin(async move {
-            let mut g = self
-                .conn
-                .lock()
-                .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
-            let tx = g
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_err)?;
-            let (subj_before, _, _, _) = query_subject_state(&tx, &hold.org_id, &hold.subject_id)?;
-            if subj_before.vault_status == VaultStatus::CryptoShredded
-                || subj_before.pending_destruction_slot == Some(DestructionSlot::AllSubjectKeys)
-            {
-                return Err(PiiVaultError::AlreadyShredded(format!(
-                    "cannot register retention hold on subject {} during or after full destruction",
-                    hold.subject_id
-                )));
-            }
-            tx.execute(
-                "INSERT INTO pii_vault_retention_hold
-                 (id, org_id, subject_id, hold_basis, hold_ref_id, retain_years_after_release,
-                  opened_at, released_at, released_by_actor_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    hold.id,
-                    hold.org_id,
-                    hold.subject_id,
-                    hold.hold_basis.as_sql(),
-                    hold.hold_ref_id,
-                    i64::from(hold.retain_years_after_release),
-                    hold.opened_at,
-                    hold.released_at,
-                    hold.released_by_actor_id
-                ],
-            )
-            .map_err(map_sqlite_err)?;
-            if hold.released_at.is_none() {
-                let col = if hold.hold_basis == HoldBasis::LitigationHold {
-                    "litigation_hold"
-                } else {
-                    "active_fz402_hold"
-                };
-                tx.execute(
-                    &format!(
-                        "UPDATE pii_vault_subject SET {col} = 1 WHERE org_id = ?1 AND id = ?2"
-                    ),
-                    params![hold.org_id, hold.subject_id],
-                )
-                .map_err(map_sqlite_err)?;
-            }
-            let (subj, _, _, _) = query_subject_state(&tx, &hold.org_id, &hold.subject_id)?;
-            tx.commit().map_err(map_sqlite_err)?;
-            Ok(subj)
-        })
+        Box::pin(async move { self.with_immediate_transaction(|tx| retention::register(tx, hold)) })
     }
 
     fn release_retention_hold<'a>(
@@ -280,88 +226,17 @@ impl PiiVaultStore for SqlitePiiVaultStore {
         released_at_ms: i64,
     ) -> BoxFuture<'a, Result<SubjectRecord, PiiVaultError>> {
         Box::pin(async move {
-            let mut g = self
-                .conn
-                .lock()
-                .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
-            let tx = g
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_err)?;
-            let (subj_before, _, _, _) = query_subject_state(&tx, org_id, subject_id)?;
-            let retain_years_i64: Option<i64> = tx
-                .query_row(
-                    "SELECT retain_years_after_release FROM pii_vault_retention_hold
-                     WHERE org_id = ?1 AND subject_id = ?2 AND id = ?3 AND released_at IS NULL",
-                    params![org_id, subject_id, hold_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(map_sqlite_err)?;
-            let Some(retain_years_i64) = retain_years_i64 else {
-                return Err(PiiVaultError::Storage(format!(
-                    "open retention hold '{hold_id}' not found for subject '{subject_id}'"
-                )));
-            };
-            let retain_years = u16::try_from(retain_years_i64).map_err(|_| {
-                PiiVaultError::InvalidIdentifier(
-                    "stored retain_years_after_release out of range".to_owned(),
-                )
-            })?;
-            let computed = compute_release_retain_until(release_year, retain_years)?;
-            let extended = extend_retention_deadline(
-                subj_before.effective_retain_until.as_deref(),
-                &computed,
-            )?;
-
-            tx.execute(
-                "UPDATE pii_vault_retention_hold
-                 SET released_at = ?4, released_by_actor_id = ?5
-                 WHERE org_id = ?1 AND subject_id = ?2 AND id = ?3 AND released_at IS NULL",
-                params![
+            self.with_immediate_transaction(|tx| {
+                retention::release(
+                    tx,
                     org_id,
                     subject_id,
                     hold_id,
+                    released_by_actor_id,
+                    release_year,
                     released_at_ms,
-                    released_by_actor_id
-                ],
-            )
-            .map_err(map_sqlite_err)?;
-            let open_fz: i64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM pii_vault_retention_hold
-                     WHERE org_id = ?1 AND subject_id = ?2 AND released_at IS NULL AND hold_basis <> 'LITIGATION_HOLD'",
-                    params![org_id, subject_id],
-                    |r| r.get(0),
                 )
-                .map_err(map_sqlite_err)?;
-            let open_lit: i64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM pii_vault_retention_hold
-                     WHERE org_id = ?1 AND subject_id = ?2 AND released_at IS NULL AND hold_basis = 'LITIGATION_HOLD'",
-                    params![org_id, subject_id],
-                    |r| r.get(0),
-                )
-                .map_err(map_sqlite_err)?;
-            tx.execute(
-                "UPDATE pii_vault_subject
-                 SET effective_retain_until = CASE
-                     WHEN effective_retain_until IS NULL OR effective_retain_until < ?3 THEN ?3
-                     ELSE effective_retain_until END,
-                     active_fz402_hold = ?4,
-                     litigation_hold = ?5
-                 WHERE org_id = ?1 AND id = ?2",
-                params![
-                    org_id,
-                    subject_id,
-                    extended,
-                    i64::from(open_fz > 0),
-                    i64::from(open_lit > 0)
-                ],
-            )
-            .map_err(map_sqlite_err)?;
-            let (subj, _, _, _) = query_subject_state(&tx, org_id, subject_id)?;
-            tx.commit().map_err(map_sqlite_err)?;
-            Ok(subj)
+            })
         })
     }
 
@@ -376,14 +251,8 @@ impl PiiVaultStore for SqlitePiiVaultStore {
         today_utc_iso: &'a str,
     ) -> BoxFuture<'a, Result<FencedDestructionState, PiiVaultError>> {
         Box::pin(async move {
-            let mut g = self
-                .conn
-                .lock()
-                .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
-            let tx = g
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_err)?;
-            let (subj, keys, _ciphers, holds) = query_subject_state(&tx, org_id, subject_id)?;
+            self.with_immediate_transaction(|tx| {
+            let (subj, keys, _ciphers, holds) = query_subject_state(tx, org_id, subject_id)?;
             // Major 2 invariant: NEVER reuse a pending operation belonging to a different scope!
             if subj.pending_destruction_op_id.is_some()
                 && subj.pending_destruction_slot != Some(slot)
@@ -416,9 +285,9 @@ impl PiiVaultStore for SqlitePiiVaultStore {
                 )
                 .map_err(map_sqlite_err)?;
             }
-            let (updated, _, _, _) = query_subject_state(&tx, org_id, subject_id)?;
-            tx.commit().map_err(map_sqlite_err)?;
+            let (updated, _, _, _) = query_subject_state(tx, org_id, subject_id)?;
             Ok((updated, keys, holds))
+            })
         })
     }
 
@@ -430,22 +299,16 @@ impl PiiVaultStore for SqlitePiiVaultStore {
         state_json: &'a str,
     ) -> BoxFuture<'a, Result<(), PiiVaultError>> {
         Box::pin(async move {
-            let mut g = self
-                .conn
-                .lock()
-                .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
-            let tx = g
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_err)?;
-            tx.execute(
-                "UPDATE pii_vault_subject
+            self.with_immediate_transaction(|tx| {
+                tx.execute(
+                    "UPDATE pii_vault_subject
                  SET pending_op_state_json = ?4
                  WHERE org_id = ?1 AND id = ?2 AND pending_destruction_op_id = ?3",
-                params![org_id, subject_id, operation_id, state_json],
-            )
-            .map_err(map_sqlite_err)?;
-            tx.commit().map_err(map_sqlite_err)?;
-            Ok(())
+                    params![org_id, subject_id, operation_id, state_json],
+                )
+                .map_err(map_sqlite_err)?;
+                Ok(())
+            })
         })
     }
 
@@ -458,24 +321,18 @@ impl PiiVaultStore for SqlitePiiVaultStore {
         audit_attribution: &'a DestructionAuditAttribution,
     ) -> BoxFuture<'a, Result<SubjectRecord, PiiVaultError>> {
         Box::pin(async move {
-            let mut g = self
-                .conn
-                .lock()
-                .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
-            let tx = g
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_err)?;
-            apply_destruction_in_sqlite_tx(
-                &tx,
-                act,
-                destroyed_at_ms,
-                journal_payload_jcs,
-                correlation_id,
-                audit_attribution,
-            )?;
-            let (subj, _, _, _) = query_subject_state(&tx, &act.org_id, &act.subject_id)?;
-            tx.commit().map_err(map_sqlite_err)?;
-            Ok(subj)
+            self.with_immediate_transaction(|tx| {
+                apply_destruction_in_sqlite_tx(
+                    tx,
+                    act,
+                    destroyed_at_ms,
+                    journal_payload_jcs,
+                    correlation_id,
+                    audit_attribution,
+                )?;
+                let (subj, _, _, _) = query_subject_state(tx, &act.org_id, &act.subject_id)?;
+                Ok(subj)
+            })
         })
     }
 
@@ -485,11 +342,7 @@ impl PiiVaultStore for SqlitePiiVaultStore {
         subject_id: &'a str,
     ) -> BoxFuture<'a, Result<Vec<BlindIndexRecord>, PiiVaultError>> {
         Box::pin(async move {
-            let g = self
-                .conn
-                .lock()
-                .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
-            query_subject_blind_indexes(&g, org_id, subject_id)
+            self.with_conn(|conn| query_subject_blind_indexes(conn, org_id, subject_id))
         })
     }
 
@@ -527,63 +380,12 @@ impl PiiVaultStore for SqlitePiiVaultStore {
         journal_payload_jcs: &'a str,
     ) -> BoxFuture<'a, Result<bool, PiiVaultError>> {
         Box::pin(async move {
-            let mut g = self
-                .conn
-                .lock()
-                .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
-            let tx = g
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_err)?;
-            let subject_exists: i64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM pii_vault_subject WHERE org_id = ?1 AND id = ?2",
-                    params![act.org_id, act.subject_id],
-                    |r| r.get(0),
-                )
-                .map_err(map_sqlite_err)?;
-            if subject_exists == 0 {
-                tx.commit().map_err(map_sqlite_err)?;
-                return Ok(false);
-            }
-            let exists_act: i64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM pii_vault_destruction_act
-                     WHERE org_id = ?1 AND subject_id = ?2 AND destroyed_slot = ?3",
-                    params![act.org_id, act.subject_id, act.destroyed_slot.as_sql()],
-                    |r| r.get(0),
-                )
-                .map_err(map_sqlite_err)?;
-            if exists_act > 0 {
-                tx.commit().map_err(map_sqlite_err)?;
-                return Ok(false);
-            }
-            if act.destroyed_slot == DestructionSlot::AllSubjectKeys {
-                tx.execute(
-                    "UPDATE pii_vault_retention_hold
-                     SET released_at = ?3
-                     WHERE org_id = ?1 AND subject_id = ?2 AND released_at IS NULL",
-                    params![act.org_id, act.subject_id, act.created_at],
-                )
-                .map_err(map_sqlite_err)?;
-                tx.execute(
-                    "UPDATE pii_vault_subject
-                     SET active_fz402_hold = 0, litigation_hold = 0
-                     WHERE org_id = ?1 AND id = ?2 AND vault_status <> 'CRYPTO_SHREDDED'",
-                    params![act.org_id, act.subject_id],
-                )
-                .map_err(map_sqlite_err)?;
-            }
-            let replay_attr = DestructionAuditAttribution::human(&act.executed_by_actor_id);
-            apply_destruction_in_sqlite_tx(
-                &tx,
-                act,
-                act.created_at,
-                journal_payload_jcs,
-                &act.operation_id,
-                &replay_attr,
-            )?;
-            tx.commit().map_err(map_sqlite_err)?;
-            Ok(true)
+            self.with_immediate_transaction(|tx| {
+                if !replay::subject_exists(tx, act)? {
+                    return Ok(false);
+                }
+                replay::apply_act(tx, act, journal_payload_jcs)
+            })
         })
     }
 
@@ -625,117 +427,8 @@ impl PiiVaultStore for SqlitePiiVaultStore {
         &'a self,
         org_id: &'a str,
     ) -> BoxFuture<'a, Result<Vec<DestructionActRecord>, PiiVaultError>> {
-        Box::pin(async move {
-            let g = self
-                .conn
-                .lock()
-                .map_err(|_| PiiVaultError::Storage("sqlite mutex poisoned".to_owned()))?;
-            query_committed_destruction_acts(&g, org_id)
-        })
+        Box::pin(
+            async move { self.with_conn(|conn| query_committed_destruction_acts(conn, org_id)) },
+        )
     }
-}
-
-/// Synchronously verifies an independently surviving [`SignedWormActHistory`] and replays all
-/// post-cutoff destruction acts directly against a staged SQLite `db.aifina` connection strictly
-/// BEFORE atomic publication (`Blocker 6` pre-traffic anti-resurrection invariant).
-pub fn reapply_worm_history_on_sqlite_conn(
-    conn: &mut Connection,
-    keyring: &dyn ExternalRetentionKeyringPort,
-    required_cutoff_utc_ms: i64,
-    worm_history: &SignedWormActHistory,
-    verifying_key: &VerifyingKey,
-) -> Result<ReplayReport, PiiVaultError> {
-    worm_history.verify_through_cutoff(required_cutoff_utc_ms, verifying_key)?;
-    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON;")
-        .map_err(map_sqlite_err)?;
-    conn.execute_batch(SQLITE_PII_AUDIT_DDL)
-        .map_err(map_sqlite_err)?;
-
-    let mut report = ReplayReport {
-        verified_acts_scanned: 0,
-        reapplied_count: 0,
-        already_applied_count: 0,
-    };
-
-    for entry in &worm_history.entries {
-        let act = &entry.act;
-        // Skip acts belonging to orgs/subjects not present in this SQLite database.
-        let subject_exists: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM pii_vault_subject WHERE org_id = ?1 AND id = ?2",
-                params![act.org_id, act.subject_id],
-                |r| r.get(0),
-            )
-            .map_err(map_sqlite_err)?;
-        if subject_exists == 0 {
-            continue;
-        }
-        report.verified_acts_scanned += 1;
-
-        if let Ok((_subj, keys, _ciphers, _holds)) =
-            query_subject_state(conn, &act.org_id, &act.subject_id)
-        {
-            for k in &keys {
-                let should_revoke = match act.destroyed_slot {
-                    DestructionSlot::OptOperationalDek => k.key_slot == KeySlot::OptOperationalDek,
-                    DestructionSlot::AllSubjectKeys => true,
-                };
-                if should_revoke {
-                    let slot_ref = SubjectKeySlotRef::new(
-                        &k.org_id,
-                        &k.retention_bucket_id,
-                        &k.subject_id,
-                        k.key_slot.as_sql(),
-                    );
-                    keyring.revoke_subject_slot(&slot_ref)?;
-                }
-            }
-        }
-
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(map_sqlite_err)?;
-        let exists_act: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM pii_vault_destruction_act
-                 WHERE org_id = ?1 AND subject_id = ?2 AND destroyed_slot = ?3",
-                params![act.org_id, act.subject_id, act.destroyed_slot.as_sql()],
-                |r| r.get(0),
-            )
-            .map_err(map_sqlite_err)?;
-        if exists_act > 0 {
-            tx.commit().map_err(map_sqlite_err)?;
-            report.already_applied_count += 1;
-            continue;
-        }
-        if act.destroyed_slot == DestructionSlot::AllSubjectKeys {
-            tx.execute(
-                "UPDATE pii_vault_retention_hold
-                 SET released_at = ?3
-                 WHERE org_id = ?1 AND subject_id = ?2 AND released_at IS NULL",
-                params![act.org_id, act.subject_id, act.created_at],
-            )
-            .map_err(map_sqlite_err)?;
-            tx.execute(
-                "UPDATE pii_vault_subject
-                 SET active_fz402_hold = 0, litigation_hold = 0
-                 WHERE org_id = ?1 AND id = ?2 AND vault_status <> 'CRYPTO_SHREDDED'",
-                params![act.org_id, act.subject_id],
-            )
-            .map_err(map_sqlite_err)?;
-        }
-        let replay_attr = DestructionAuditAttribution::human(&act.executed_by_actor_id);
-        apply_destruction_in_sqlite_tx(
-            &tx,
-            act,
-            act.created_at,
-            &entry.journal_payload_jcs,
-            &act.operation_id,
-            &replay_attr,
-        )?;
-        tx.commit().map_err(map_sqlite_err)?;
-        report.reapplied_count += 1;
-    }
-
-    Ok(report)
 }

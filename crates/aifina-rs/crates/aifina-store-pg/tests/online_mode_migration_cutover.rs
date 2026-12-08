@@ -6,6 +6,9 @@
 #[path = "online_mode_migration_cutover/fixtures.rs"]
 mod fixtures;
 
+#[path = "online_mode_migration_cutover/coordinator_lock.rs"]
+mod coordinator_lock;
+
 #[path = "online_mode_migration_cutover/directions_and_privileges.rs"]
 mod directions_and_privileges;
 

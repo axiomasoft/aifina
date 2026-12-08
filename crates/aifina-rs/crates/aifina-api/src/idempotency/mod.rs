@@ -2,6 +2,12 @@
 //! RFC 8785 JCS fingerprint, `lease_token` CAS (`TX1`/`TX2`), and `streaming_artifact` custody replay
 //! with HTTP `Range`/`206 Partial Content`.
 
+mod fingerprint;
+pub use fingerprint::RequestTupleFingerprint;
+pub use fingerprint::canonicalize_query_map;
+pub use fingerprint::compute_request_fingerprint;
+pub use fingerprint::validate_idempotency_key;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
@@ -14,73 +20,6 @@ use serde_json::Value;
 pub const DEFAULT_LEASE_TTL_SECONDS: i64 = 30;
 /// `Retry-After` seconds emitted on `409 aifina.idempotency.command_in_progress`.
 pub const IN_PROGRESS_RETRY_AFTER_SECONDS: u64 = 2;
-
-/// Validates `Idempotency-Key` strictly against `^[\x21-\x7E]{16,128}$`.
-pub fn validate_idempotency_key(raw: Option<&str>) -> Result<&str, ProblemDetails> {
-    let Some(key) = raw else {
-        return Err(ProblemDetails::from_code(
-            "aifina.idempotency.key_missing",
-            "Idempotency-Key header is required on mutating requests",
-        ));
-    };
-    let bytes = key.as_bytes();
-    if !(16..=128).contains(&bytes.len()) || !bytes.iter().all(|b| (0x21..=0x7E).contains(b)) {
-        return Err(ProblemDetails::from_code(
-            "aifina.idempotency.key_missing",
-            "Idempotency-Key must be 16..=128 printable ASCII chars without whitespace",
-        ));
-    }
-    Ok(key)
-}
-
-/// Canonical 6-component request tuple hashed by RFC 8785 JCS (`S03.01 §4`).
-#[derive(Debug, Clone, Serialize)]
-pub struct RequestTupleFingerprint<'a> {
-    /// Parsed JSON body or `Value::Null`.
-    pub b: &'a Value,
-    /// HTTP method (`POST`, `PUT`, `PATCH`, `DELETE`).
-    pub m: &'a str,
-    /// Active organization ID (`org_...`).
-    pub o: &'a str,
-    /// Route template path (e.g. `"/api/v1/ledger/entries/{entryId}/red-storno"`).
-    pub p: &'a str,
-    /// Canonical sorted query parameters.
-    pub q: BTreeMap<String, Vec<String>>,
-    /// Route path parameters (e.g. `{"entryId": "jrn_..."}`).
-    pub r: BTreeMap<String, String>,
-}
-
-/// Computes lowercase hex SHA-256 over the RFC 8785 JCS encoding of `{"b","m","o","p","q","r"}`.
-pub fn compute_request_fingerprint(
-    tuple: &RequestTupleFingerprint<'_>,
-) -> Result<String, ProblemDetails> {
-    jcs_sha256_hex(tuple).map_err(|e| {
-        ProblemDetails::from_code(
-            "aifina.validation.invalid_payload",
-            format!("failed to compute JCS idempotency fingerprint: {e}"),
-        )
-    })
-}
-
-/// Canonicalizes a raw URL query string into a sorted `BTreeMap<String, Vec<String>>`.
-#[must_use]
-pub fn canonicalize_query_map(raw_query: Option<&str>) -> BTreeMap<String, Vec<String>> {
-    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let Some(q) = raw_query else {
-        return map;
-    };
-    for pair in q.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        map.entry(k.to_owned()).or_default().push(v.to_owned());
-    }
-    for vals in map.values_mut() {
-        vals.sort();
-    }
-    map
-}
 
 /// Stored descriptor for `streaming_artifact` idempotency replay via `FileCustodyPort`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

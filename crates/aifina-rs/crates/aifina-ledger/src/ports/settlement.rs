@@ -154,6 +154,20 @@ pub trait SettlementRepository: JournalRepository + CoaRepository + DimensionSet
         period_id: &str,
     ) -> Result<TaxPeriodLockState, ProblemDetails>;
 
+    /// Returns the original declaration period and current sheet for a booked VAT allocation.
+    async fn settlement_vat_reversal_sheet(
+        &mut self,
+        batch_id: &PrefixedUlid,
+    ) -> Result<Option<(String, VatSheetKind)>, ProblemDetails>;
+
+    /// Moves a registered deduction to an exact replacement leg for the same rewound obligation.
+    async fn rebook_settlement_vat(
+        &mut self,
+        original: &PrefixedUlid,
+        replacement: &PrefixedUlid,
+        now_ms: i64,
+    ) -> Result<(), ProblemDetails>;
+
     /// Resolves the earliest open business date `>= on_or_after` for `book`.
     async fn find_first_open_date(
         &mut self,
@@ -165,6 +179,7 @@ pub trait SettlementRepository: JournalRepository + CoaRepository + DimensionSet
     async fn insert_open_item(&mut self, item: &OpenItem) -> Result<(), ProblemDetails>;
 
     /// Inserts an immutable WORM settlement batch and all `1..=expected_legs` legs atomically.
+    /// An unallocation also restores any booked VAT and records the statutory inverse against its sealed entry.
     async fn insert_settlement_batch(
         &mut self,
         batch: &SettlementBatch,

@@ -1,23 +1,18 @@
 //! Shared PG 19 + mock external gateway + Axum 0.8 + `HumanActorProof` fixtures for PITR split-brain tests.
 
 use std::collections::BTreeMap;
-use std::net::{SocketAddr, TcpListener as StdTcpListener};
-use std::process::Command;
-use std::str::FromStr;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId};
 use aifina_ports::{BoxFuture, CommandBus, HumanActorProof, SemanticQuery};
 use aifina_store_pg::{
-    CpRuntimeAuthorityIssuer, DATA_PLANE_IDEMPOTENCY_DDL_SQL, ExternalEffectGatewayPort,
-    ExternalEffectSendRequest, ExternalGatewayOutcome, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
-    PG19_SDK_BASELINE_TABLES_RLS_SQL, PerOrgTokenBucket, PgCommandBus, PgSemanticQuery,
-    PlacementRouter, ResumableCasStore, apply_control_plane_migrations,
-    apply_data_plane_p23_migrations,
+    CpRuntimeAuthorityIssuer, ExternalEffectGatewayPort, ExternalEffectSendRequest,
+    ExternalGatewayOutcome, PerOrgTokenBucket, PgCommandBus, PgSemanticQuery, PlacementRouter,
+    ResumableCasStore, apply_data_plane_p23_migrations,
 };
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use http_body_util::{BodyExt, Full};
@@ -25,187 +20,21 @@ use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) const CLUSTER_INIT_SQL: &str =
-    include_str!("../../../../../../infra/pg19/init/00_cluster_roles_and_extensions.sql");
+use crate::pg_database::TestDatabase;
 
-pub(crate) struct TestPg19 {
-    container: String,
-    port: u16,
-    pub(crate) db: String,
-}
-
-impl TestPg19 {
-    pub(crate) fn start(tag: &str) -> Result<Self, String> {
-        let l = StdTcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let port = l.local_addr().map_err(|e| e.to_string())?.port();
-        drop(l);
-        let container = format!("aifina-pitr-{tag}-{}-{port}", std::process::id());
-        let _ = Command::new("docker")
-            .args(["rm", "-f", &container])
-            .output();
-        let out = Command::new("docker")
-            .args([
-                "run",
-                "-d",
-                "--rm",
-                "--name",
-                &container,
-                "-e",
-                "POSTGRES_PASSWORD=aifina_pitr_su_pw",
-                "-e",
-                "POSTGRES_DB=aifina_pitr_db",
-                "-p",
-                &format!("127.0.0.1:{port}:5432"),
-                "postgres:19.0-trixie",
-                "postgres",
-                "-c",
-                "password_encryption=scram-sha-256",
-                "-c",
-                "jit=off",
-                "-c",
-                "timezone=UTC",
-            ])
-            .output()
-            .map_err(|e| format!("docker run failed: {e}"))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-        }
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            let ok = Command::new("docker")
-                .args([
-                    "exec",
-                    "-e",
-                    "PGPASSWORD=aifina_pitr_su_pw",
-                    &container,
-                    "psql",
-                    "-h",
-                    "127.0.0.1",
-                    "-U",
-                    "postgres",
-                    "-d",
-                    "aifina_pitr_db",
-                    "-c",
-                    "SELECT 1",
-                ])
-                .output()
-                .is_ok_and(|o| o.status.success());
-            if ok && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                let _ = Command::new("docker")
-                    .args(["rm", "-f", &container])
-                    .output();
-                return Err("timed out waiting for pg19".to_owned());
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        Ok(Self {
-            container,
-            port,
-            db: "aifina_pitr_db".to_owned(),
-        })
-    }
-
-    pub(crate) fn dsn(&self, user: &str, pw: &str) -> String {
-        format!("postgres://{user}:{pw}@127.0.0.1:{}/{}", self.port, self.db)
-    }
-
-    pub(crate) fn dsn_for_db(&self, db: &str, user: &str, pw: &str) -> String {
-        format!("postgres://{user}:{pw}@127.0.0.1:{}/{db}", self.port)
-    }
-}
-
-impl Drop for TestPg19 {
-    fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["rm", "-f", &self.container])
-            .output();
-    }
-}
-
-pub(crate) async fn connect_raw(dsn: &str, max_conns: u32) -> Result<PgPool, String> {
-    let opts = PgConnectOptions::from_str(dsn).map_err(|e| e.to_string())?;
-    PgPoolOptions::new()
-        .max_connections(max_conns)
-        .connect_with(opts)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-pub(crate) async fn bootstrap_pg_authority(pg: &TestPg19) -> Result<PgPool, String> {
-    let su = connect_raw(&pg.dsn("postgres", "aifina_pitr_su_pw"), 8).await?;
-    sqlx::raw_sql(AssertSqlSafe(CLUSTER_INIT_SQL.to_owned()))
-        .execute(&su)
+pub(crate) async fn authority_database(
+    name: &'static str,
+    control_plane: bool,
+) -> Result<(TestDatabase, PgPool), String> {
+    let (db, pool) = TestDatabase::create(name, control_plane).await?;
+    apply_data_plane_p23_migrations(&pool)
         .await
         .map_err(|e| e.to_string())?;
-    sqlx::raw_sql(
-        "ALTER ROLE aifina_migrator   WITH PASSWORD 'aifina_mig_pw'; \
-         ALTER ROLE aifina_runtime    WITH PASSWORD 'aifina_rt_pw'; \
-         ALTER ROLE aifina_worker     WITH PASSWORD 'aifina_wrk_pw'; \
-         ALTER ROLE aifina_cp_runtime WITH PASSWORD 'aifina_cp_pw'; \
-         ALTER ROLE aifina_replicator WITH PASSWORD 'aifina_rep_pw';",
-    )
-    .execute(&su)
-    .await
-    .map_err(|e| e.to_string())?;
-    sqlx::raw_sql(AssertSqlSafe(PG19_8GUC_AND_PAIRED_RLS_DDL_SQL.to_owned()))
-        .execute(&su)
-        .await
-        .map_err(|e| e.to_string())?;
-    apply_control_plane_migrations(&su)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::raw_sql(AssertSqlSafe(PG19_SDK_BASELINE_TABLES_RLS_SQL.to_owned()))
-        .execute(&su)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::raw_sql(AssertSqlSafe(DATA_PLANE_IDEMPOTENCY_DDL_SQL.to_owned()))
-        .execute(&su)
-        .await
-        .map_err(|e| e.to_string())?;
-    apply_data_plane_p23_migrations(&su)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(su)
-}
-
-pub(crate) async fn bootstrap_pg_second_pod_db(
-    pg: &TestPg19,
-    su_main: &PgPool,
-    pod2_db: &str,
-) -> Result<PgPool, String> {
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {pod2_db};")))
-        .execute(su_main)
-        .await
-        .map_err(|e| e.to_string())?;
-    let su2 = connect_raw(&pg.dsn_for_db(pod2_db, "postgres", "aifina_pitr_su_pw"), 8).await?;
-    sqlx::raw_sql(AssertSqlSafe(CLUSTER_INIT_SQL.to_owned()))
-        .execute(&su2)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::raw_sql(AssertSqlSafe(PG19_8GUC_AND_PAIRED_RLS_DDL_SQL.to_owned()))
-        .execute(&su2)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::raw_sql(AssertSqlSafe(PG19_SDK_BASELINE_TABLES_RLS_SQL.to_owned()))
-        .execute(&su2)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::raw_sql(AssertSqlSafe(DATA_PLANE_IDEMPOTENCY_DDL_SQL.to_owned()))
-        .execute(&su2)
-        .await
-        .map_err(|e| e.to_string())?;
-    apply_data_plane_p23_migrations(&su2)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(su2)
+    Ok((db, pool))
 }
 
 #[derive(Default)]

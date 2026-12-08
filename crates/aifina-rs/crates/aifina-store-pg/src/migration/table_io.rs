@@ -28,6 +28,22 @@ pub(super) fn s_req(row: &Value, key: &str) -> Result<String, PgStoreError> {
     s_opt(row, key).ok_or_else(|| PgStoreError::Backend(format!("missing text col `{key}`")))
 }
 
+pub(super) fn binary_value(
+    row: &Value,
+    key: &str,
+    nullable: bool,
+) -> Result<Option<Vec<u8>>, PgStoreError> {
+    match row.get(key) {
+        None | Some(Value::Null) if nullable => Ok(None),
+        Some(Value::String(s)) if s.starts_with(r"\x") => hex::decode(&s[2..])
+            .map(Some)
+            .map_err(|e| PgStoreError::Backend(format!("invalid binary column {key}: {e}"))),
+        _ => Err(PgStoreError::Backend(format!(
+            "invalid binary column {key}"
+        ))),
+    }
+}
+
 pub(super) fn i_req(row: &Value, key: &str) -> Result<i64, PgStoreError> {
     match row.get(key) {
         Some(Value::String(s)) => s
@@ -205,7 +221,7 @@ pub async fn upsert_pg_row(
             match c.ty {
                 ColBindType::Numeric => format!("${p}::TEXT::NUMERIC"),
                 ColBindType::Json => format!("${p}::TEXT::JSONB"),
-                ColBindType::Bytea => format!("${p}::BYTEA"),
+                ColBindType::Bytea | ColBindType::ByteaAsSqliteText => format!("${p}::BYTEA"),
                 ColBindType::Timestamptz => format!("${p}::TIMESTAMPTZ"),
                 ColBindType::Xid8 => format!("${p}::TEXT::xid8"),
                 ColBindType::Text | ColBindType::BigInt | ColBindType::Bool => format!("${p}"),
@@ -255,6 +271,9 @@ pub async fn upsert_pg_row(
     let mut q = sqlx::query(AssertSqlSafe(sql));
     for col in &meta.columns {
         match col.ty {
+            ColBindType::Bytea | ColBindType::ByteaAsSqliteText => {
+                q = q.bind(binary_value(row, &col.name, col.nullable)?);
+            }
             ColBindType::BigInt => {
                 if col.nullable {
                     q = q.bind(i_opt(row, &col.name)?);
@@ -272,7 +291,6 @@ pub async fn upsert_pg_row(
             ColBindType::Text
             | ColBindType::Json
             | ColBindType::Numeric
-            | ColBindType::Bytea
             | ColBindType::Timestamptz
             | ColBindType::Xid8 => {
                 if col.nullable {
@@ -373,6 +391,11 @@ mod tests {
     #[test]
     fn migration_dag_covers_every_baseline_tenant_and_shared_table() {
         let dag_set: BTreeSet<&str> = MIGRATION_TABLE_DAG.iter().copied().collect();
+        assert_eq!(
+            dag_set.len(),
+            MIGRATION_TABLE_DAG.len(),
+            "duplicate migration table"
+        );
         for spec in baseline_table_specs() {
             if spec.rls.tenant_scoped || spec.rls.shared_nullable_org {
                 assert!(

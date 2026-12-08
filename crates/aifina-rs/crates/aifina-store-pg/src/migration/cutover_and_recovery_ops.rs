@@ -32,9 +32,9 @@ pub(crate) async fn set_effect_admission_state(
 ) -> Result<(), PgStoreError> {
     match ep {
         MigrationEndpoint::Pg { migrator_pool } => {
-            let mut ttx = TenantTx::begin(
+            let mut ttx = TenantTx::begin_migration_control(
                 migrator_pool,
-                TenantTxPrologue::write(migrator_ctx(tenant_id, org_id, epoch)),
+                migrator_ctx(tenant_id, org_id, epoch),
             )
             .await?;
             sqlx::query("SELECT axioma.set_org_effect_admission($1, $2, $3)")
@@ -108,9 +108,9 @@ pub(crate) async fn fence_source_bounded(
         MigrationEndpoint::Pg { migrator_pool } => {
             let rem = remaining_budget_ms(started_at, CUTOVER_BUDGET_MS).max(1);
             let stmt_ms = statement_cap_ms(rem);
-            let mut ttx = TenantTx::begin(
+            let mut ttx = TenantTx::begin_migration_control(
                 migrator_pool,
-                TenantTxPrologue::write(migrator_ctx(tenant_id, org_id, epoch)),
+                migrator_ctx(tenant_id, org_id, epoch),
             )
             .await?;
             sqlx::query("SELECT set_config('lock_timeout', $1, true)")
@@ -170,9 +170,9 @@ pub(crate) async fn promote_target_and_seal_source(
 ) -> Result<(), PgStoreError> {
     match target {
         MigrationEndpoint::Pg { migrator_pool } => {
-            let mut ttx = TenantTx::begin(
+            let mut ttx = TenantTx::begin_migration_control(
                 migrator_pool,
-                TenantTxPrologue::write(migrator_ctx(tenant_id, org_id, new_epoch)),
+                migrator_ctx(tenant_id, org_id, new_epoch),
             )
             .await?;
             sqlx::query("SELECT axioma.promote_org_local_epoch($1, $2, $3)")

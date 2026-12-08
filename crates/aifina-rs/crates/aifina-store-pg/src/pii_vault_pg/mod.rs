@@ -1,8 +1,13 @@
 //! Real PostgreSQL 19.0 (`TenantTx` + Paired `FORCE RLS` + `SELECT ... FOR UPDATE`)
 //! implementation of [`aifina_org::pii_vault::PiiVaultStore`].
 
+mod storage;
+pub use storage::PgPiiVaultStore;
+pub use storage::insert_person_party_and_subject_bundle_in_tx;
+
 mod mutations;
 mod queries;
+mod retention;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,196 +35,6 @@ use self::queries::{
     load_committed_destruction_acts_in_conn, load_destruction_act_in_conn,
     load_subject_blind_indexes_in_conn, load_subject_state_in_conn, map_sqlx_pii_err,
 };
-
-/// Inserts `public.party_party` and the complete encrypted PII Vault subject bundle
-/// (`pii_vault_subject`, `pii_vault_key`, `pii_vault_cipher`, `pii_vault_blind_index`) inside an
-/// ALREADY-OPEN [`TenantTx`] so `POST /api/v1/org/parties` atomically co-commits party, vault
-/// subject, sanitized `sys_outbox`, and `cmd_receipt` (`201 Created`) in ONE PostgreSQL TX2
-/// (`Blocker 2` regression fix: failed creation NEVER caches `201 Created`!).
-#[allow(clippy::too_many_arguments)]
-pub async fn insert_person_party_and_subject_bundle_in_tx(
-    tx: &mut TenantTx<'_>,
-    party_id: &str,
-    party_kind: &str,
-    party_name: &str,
-    subject: &SubjectRecord,
-    keys: &[VaultKeyRecord],
-    ciphers: &[VaultCipherRecord],
-    blind_indexes: &[BlindIndexRecord],
-    created_at_ms: i64,
-) -> Result<(), PgStoreError> {
-    sqlx::query(
-        "INSERT INTO public.party_party
-         (id, org_id, created_at, kind, name, name_sort_key, ext, is_active, is_folder, hierarchy_path, pii_subject_id)
-         VALUES ($1, $2, $3, $4, $5, lower($5 COLLATE \"C\"), '{}', TRUE, FALSE, '/', $6)",
-    )
-    .bind(party_id)
-    .bind(&subject.org_id)
-    .bind(created_at_ms)
-    .bind(party_kind)
-    .bind(party_name)
-    .bind(&subject.id)
-    .execute(tx.conn())
-    .await
-    .map_err(|e| PgStoreError::Backend(format!("party_party insert failed: {e}")))?;
-
-    insert_bundle_in_pg(tx.conn(), subject, keys, ciphers, blind_indexes)
-        .await
-        .map_err(|e| PgStoreError::Backend(format!("pii_vault subject bundle insert failed: {e}")))
-}
-
-enum PgPoolSource {
-    Static { pool: PgPool, placement_epoch: i64 },
-    Routed(Arc<PlacementRouter>),
-}
-
-/// PostgreSQL 19.0 `FORCE RLS` adapter for [`PiiVaultStore`] running as the application role
-/// (`aifina_runtime` / `axioma_app`) via [`TenantTx`].
-///
-/// Supports both a static [`PgPool`] (direct tests / single-pod tools) and dynamic
-/// [`PlacementRouter`] resolution (production multi-pod PG server, `Blocker 1`).
-pub struct PgPiiVaultStore {
-    source: PgPoolSource,
-    tenant_id: String,
-    actor_id: String,
-    active_persona: String,
-    inject_audit_failure: AtomicBool,
-}
-
-impl PgPiiVaultStore {
-    /// Creates a [`PgPiiVaultStore`] bound to an application-role (`aifina_runtime`) [`PgPool`].
-    #[must_use]
-    pub fn new(
-        pool: PgPool,
-        tenant_id: impl Into<String>,
-        actor_id: impl Into<String>,
-        active_persona: impl Into<String>,
-        placement_epoch: i64,
-    ) -> Self {
-        Self {
-            source: PgPoolSource::Static {
-                pool,
-                placement_epoch,
-            },
-            tenant_id: tenant_id.into(),
-            actor_id: actor_id.into(),
-            active_persona: active_persona.into(),
-            inject_audit_failure: AtomicBool::new(false),
-        }
-    }
-
-    /// Creates a [`PgPiiVaultStore`] dynamically resolving each org's Data Plane `rw_pool` and
-    /// `placement_epoch` through [`PlacementRouter`] (`Blocker 1` production PG persistence).
-    #[must_use]
-    pub fn from_router(
-        router: Arc<PlacementRouter>,
-        tenant_id: impl Into<String>,
-        actor_id: impl Into<String>,
-        active_persona: impl Into<String>,
-    ) -> Self {
-        Self {
-            source: PgPoolSource::Routed(router),
-            tenant_id: tenant_id.into(),
-            actor_id: actor_id.into(),
-            active_persona: active_persona.into(),
-            inject_audit_failure: AtomicBool::new(false),
-        }
-    }
-
-    /// Toggles fault injection for durable `authz_read_audit` writes (proves fail-closed disclosure!).
-    pub fn set_inject_audit_failure(&self, fail: bool) {
-        self.inject_audit_failure.store(fail, Ordering::SeqCst);
-    }
-
-    async fn resolve_pool_and_prologue(
-        &self,
-        org_id: &str,
-        is_write: bool,
-    ) -> Result<(PgPool, TenantTxPrologue), PiiVaultError> {
-        let (pool, placement_epoch) = match &self.source {
-            PgPoolSource::Static {
-                pool,
-                placement_epoch,
-            } => (pool.clone(), *placement_epoch),
-            PgPoolSource::Routed(router) => {
-                let route = router
-                    .resolve(org_id)
-                    .await
-                    .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-                (route.rw_pool, route.placement_epoch)
-            }
-        };
-        let ctx = TenantPrologueCtx {
-            tenant_id: self.tenant_id.clone(),
-            org_id: org_id.to_owned(),
-            actor_id: self.actor_id.clone(),
-            active_persona: self.active_persona.clone(),
-            visible_direction_ids: "*".to_owned(),
-            read_sensitive: true,
-            sandbox: false,
-            placement_epoch,
-        };
-        let prologue = if is_write {
-            TenantTxPrologue::write(ctx)
-        } else {
-            TenantTxPrologue::read(ctx)
-        };
-        Ok((pool, prologue))
-    }
-
-    /// Returns `true` iff `public.pii_vault_subject` exists in the resolved PG database for `org_id`.
-    pub async fn has_pii_vault_schema(&self, org_id: &str) -> Result<bool, PiiVaultError> {
-        let (pool, prologue) = self.resolve_pool_and_prologue(org_id, false).await?;
-        let mut tx = TenantTx::begin(&pool, prologue)
-            .await
-            .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-        let exists: bool =
-            sqlx::query_scalar("SELECT to_regclass('public.pii_vault_subject') IS NOT NULL")
-                .fetch_one(tx.conn())
-                .await
-                .map_err(map_sqlx_pii_err)?;
-        tx.commit()
-            .await
-            .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-        Ok(exists)
-    }
-
-    /// Persists a `party_party` row in PostgreSQL under `TenantTx` + `FORCE RLS`
-    /// (strictly using surrogate name `Физлицо #<party_id>` for `kind = 'person'`).
-    pub async fn insert_party_row(
-        &self,
-        org_id: &str,
-        party_id: &str,
-        kind: &str,
-        name: &str,
-        pii_subject_id: Option<&str>,
-        created_at_ms: i64,
-    ) -> Result<(), PiiVaultError> {
-        let (pool, prologue) = self.resolve_pool_and_prologue(org_id, true).await?;
-        let mut tx = TenantTx::begin(&pool, prologue)
-            .await
-            .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-        sqlx::query(
-            "INSERT INTO public.party_party
-             (id, org_id, created_at, kind, name, name_sort_key, ext, is_active, is_folder, hierarchy_path, pii_subject_id)
-             VALUES ($1, $2, $3, $4, $5, lower($5 COLLATE \"C\"), '{}', TRUE, FALSE, '/', $6)
-             ON CONFLICT (org_id, id) DO NOTHING",
-        )
-        .bind(party_id)
-        .bind(org_id)
-        .bind(created_at_ms)
-        .bind(kind)
-        .bind(name)
-        .bind(pii_subject_id)
-        .execute(tx.conn())
-        .await
-        .map_err(map_sqlx_pii_err)?;
-        tx.commit()
-            .await
-            .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-        Ok(())
-    }
-}
 
 impl PiiVaultStore for PgPiiVaultStore {
     fn insert_subject_bundle<'a>(
@@ -330,30 +145,7 @@ impl PiiVaultStore for PgPiiVaultStore {
         &'a self,
         hold: &'a RetentionHoldRecord,
     ) -> BoxFuture<'a, Result<SubjectRecord, PiiVaultError>> {
-        Box::pin(async move {
-            let (pool, prologue) = self.resolve_pool_and_prologue(&hold.org_id, true).await?;
-            let mut tx = TenantTx::begin(&pool, prologue)
-                .await
-                .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-            let (subj_before, _, _, _) =
-                load_subject_state_in_conn(tx.conn(), &hold.org_id, &hold.subject_id, true).await?;
-            if subj_before.vault_status == VaultStatus::CryptoShredded
-                || subj_before.pending_destruction_slot == Some(DestructionSlot::AllSubjectKeys)
-            {
-                return Err(PiiVaultError::AlreadyShredded(format!(
-                    "cannot register retention hold on subject {} during or after full destruction",
-                    hold.subject_id
-                )));
-            }
-            register_hold_in_pg(tx.conn(), hold).await?;
-            let (subj, _, _, _) =
-                load_subject_state_in_conn(tx.conn(), &hold.org_id, &hold.subject_id, false)
-                    .await?;
-            tx.commit()
-                .await
-                .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-            Ok(subj)
-        })
+        Box::pin(self.register_hold(hold))
     }
 
     fn release_retention_hold<'a>(
@@ -365,55 +157,14 @@ impl PiiVaultStore for PgPiiVaultStore {
         release_year: i16,
         released_at_ms: i64,
     ) -> BoxFuture<'a, Result<SubjectRecord, PiiVaultError>> {
-        Box::pin(async move {
-            let (pool, prologue) = self.resolve_pool_and_prologue(org_id, true).await?;
-            let mut tx = TenantTx::begin(&pool, prologue)
-                .await
-                .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-            let (subj_before, _, _, _) =
-                load_subject_state_in_conn(tx.conn(), org_id, subject_id, true).await?;
-            let retain_years_opt: Option<i32> = sqlx::query_scalar(
-                "SELECT retain_years_after_release FROM public.pii_vault_retention_hold
-                 WHERE org_id = $1 AND subject_id = $2 AND id = $3 AND released_at IS NULL",
-            )
-            .bind(org_id)
-            .bind(subject_id)
-            .bind(hold_id)
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(map_sqlx_pii_err)?;
-            let Some(retain_years_i32) = retain_years_opt else {
-                return Err(PiiVaultError::Storage(format!(
-                    "open retention hold '{hold_id}' not found for subject '{subject_id}'"
-                )));
-            };
-            let retain_years = u16::try_from(retain_years_i32).map_err(|_| {
-                PiiVaultError::InvalidIdentifier(
-                    "stored retain_years_after_release out of range".to_owned(),
-                )
-            })?;
-            let computed = compute_release_retain_until(release_year, retain_years)?;
-            let extended = extend_retention_deadline(
-                subj_before.effective_retain_until.as_deref(),
-                &computed,
-            )?;
-            release_hold_in_pg(
-                tx.conn(),
-                org_id,
-                subject_id,
-                hold_id,
-                released_by_actor_id,
-                released_at_ms,
-                &extended,
-            )
-            .await?;
-            let (subj, _, _, _) =
-                load_subject_state_in_conn(tx.conn(), org_id, subject_id, false).await?;
-            tx.commit()
-                .await
-                .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-            Ok(subj)
-        })
+        Box::pin(self.release_hold(
+            org_id,
+            subject_id,
+            hold_id,
+            released_by_actor_id,
+            release_year,
+            released_at_ms,
+        ))
     }
 
     fn fence_destruction_operation<'a>(
@@ -593,81 +344,7 @@ impl PiiVaultStore for PgPiiVaultStore {
         act: &'a DestructionActRecord,
         journal_payload_jcs: &'a str,
     ) -> BoxFuture<'a, Result<bool, PiiVaultError>> {
-        Box::pin(async move {
-            let (pool, prologue) = self.resolve_pool_and_prologue(&act.org_id, true).await?;
-            let mut tx = TenantTx::begin(&pool, prologue)
-                .await
-                .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-            let subject_exists: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM public.pii_vault_subject WHERE org_id = $1 AND id = $2",
-            )
-            .bind(&act.org_id)
-            .bind(&act.subject_id)
-            .fetch_one(tx.conn())
-            .await
-            .map_err(map_sqlx_pii_err)?;
-            if subject_exists == 0 {
-                tx.commit()
-                    .await
-                    .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-                return Ok(false);
-            }
-            let _ =
-                load_subject_state_in_conn(tx.conn(), &act.org_id, &act.subject_id, true).await?;
-            let existing: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM public.pii_vault_destruction_act
-                 WHERE org_id = $1 AND subject_id = $2 AND destroyed_slot = $3",
-            )
-            .bind(&act.org_id)
-            .bind(&act.subject_id)
-            .bind(act.destroyed_slot.as_sql())
-            .fetch_one(tx.conn())
-            .await
-            .map_err(map_sqlx_pii_err)?;
-            if existing > 0 {
-                tx.commit()
-                    .await
-                    .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-                return Ok(false);
-            }
-            if act.destroyed_slot == DestructionSlot::AllSubjectKeys {
-                sqlx::query(
-                    "UPDATE public.pii_vault_retention_hold
-                     SET released_at = $3
-                     WHERE org_id = $1 AND subject_id = $2 AND released_at IS NULL",
-                )
-                .bind(&act.org_id)
-                .bind(&act.subject_id)
-                .bind(act.created_at)
-                .execute(tx.conn())
-                .await
-                .map_err(map_sqlx_pii_err)?;
-                sqlx::query(
-                    "UPDATE public.pii_vault_subject
-                     SET active_fz402_hold = FALSE, litigation_hold = FALSE
-                     WHERE org_id = $1 AND id = $2 AND vault_status <> 'CRYPTO_SHREDDED'",
-                )
-                .bind(&act.org_id)
-                .bind(&act.subject_id)
-                .execute(tx.conn())
-                .await
-                .map_err(map_sqlx_pii_err)?;
-            }
-            let replay_attr = DestructionAuditAttribution::human(&act.executed_by_actor_id);
-            apply_destruction_in_pg(
-                tx.conn(),
-                act,
-                act.created_at,
-                journal_payload_jcs,
-                &act.operation_id,
-                &replay_attr,
-            )
-            .await?;
-            tx.commit()
-                .await
-                .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-            Ok(true)
-        })
+        Box::pin(self.replay_act(act, journal_payload_jcs))
     }
 
     fn list_expired_subject_ids<'a>(

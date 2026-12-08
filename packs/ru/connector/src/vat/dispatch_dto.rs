@@ -3,8 +3,8 @@
 #![forbid(unsafe_code)]
 
 use aifina_core::{
-    BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, PartyId, PrefixedUlid,
-    ProblemDetails, TaxId,
+    BusinessDate, DocumentId, JournalEntryId, Money, PartyId, PrefixedUlid, ProblemDetails,
+    RoundingMode, TaxId,
 };
 use serde::Deserialize;
 
@@ -22,6 +22,7 @@ pub(crate) struct OpenAdvanceVatCommand {
     pub(crate) reporting_period: Option<String>,
     pub(crate) buyer_party_id: PartyId,
     pub(crate) contract_id: PrefixedUlid,
+    pub(crate) open_item_id: Option<PrefixedUlid>,
     pub(crate) invoice_kind: RuVatInvoiceKind,
     pub(crate) number: String,
     pub(crate) orig_vat_invoice_id: Option<TaxId>,
@@ -135,6 +136,8 @@ pub(crate) struct RecordSalesBookCommand {
 pub struct CommittedTaxSource {
     /// Committed `tax_event.id`.
     pub tax_event_id: TaxId,
+    /// Primary document pinned by the event, including for later invoice deductions.
+    pub source_doc_id: DocumentId,
     /// Authoritative `tax_event.filing_unit_id`.
     pub filing_unit_id: TaxId,
     /// Document economic / tax-point date.
@@ -145,6 +148,10 @@ pub struct CommittedTaxSource {
     pub net: Money,
     /// Computed VAT amount.
     pub vat: Money,
+    /// Sum of the reporting-currency tax legs from the committed quote.
+    pub reporting_vat: Money,
+    /// Signed rule's allocation rounding; absent for exempt documents without legs.
+    pub rounding: Option<RoundingMode>,
     /// Gross amount (`net + vat`).
     pub gross: Money,
     /// Normalized VAT rate code derived from committed `tax_rule`.
@@ -160,6 +167,8 @@ pub struct VatGlLeg {
     pub credit_account: String,
     /// Transaction-currency amount (`> 0`).
     pub amount: Money,
+    /// Functional amount pinned by the tax event or its settlement allocation.
+    pub base_amount: Money,
     /// Optional party subkonto slot.
     pub party_id: Option<PartyId>,
     /// Optional contract subkonto slot.
@@ -169,8 +178,8 @@ pub struct VatGlLeg {
 /// Request to post and seal balanced RSBU + MGMT VAT journal entry inside the active TX.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VatGlPosting {
-    /// Optional source primary document ID.
-    pub document_id: Option<DocumentId>,
+    /// Source primary document ID.
+    pub document_id: DocumentId,
     /// Economic / posting date.
     pub economic_date: BusinessDate,
     /// VAT period (`YYYY-Qn`).
@@ -186,12 +195,18 @@ pub struct VatGlPosting {
 /// Verified pinned settlement allocation amounts for FX or settlement-linked advance clearing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinnedSettlementClear {
-    /// Counterparty pinned on the settlement open item.
-    pub party_id: PartyId,
+    /// Immutable settlement leg consumed by this purchase-book deduction.
+    pub leg_id: PrefixedUlid,
+    /// Existing sealed statutory deduction entry.
+    pub entry_id: JournalEntryId,
     /// Advance VAT amount cleared in the advance currency.
     pub advance_vat: Money,
-    /// Corresponding VAT amount pinned in the functional/shipment currency.
+    /// VAT amount in the functional currency of the sealed deduction.
     pub functional_vat: Money,
+    /// Gross allocation in the open-item currency.
+    pub gross: Money,
+    /// Gross allocation in functional currency.
+    pub functional_gross: Money,
 }
 
 /// Extended transaction-bound port shared by PG 19 and SQLite3MC adapters for RU VAT commands.
@@ -199,7 +214,9 @@ pub struct PinnedSettlementClear {
     async_fn_in_trait,
     reason = "Workspace transaction-bound repository port"
 )]
-pub trait RuVatDispatchPort: RuVatRepository {
+pub trait RuVatDispatchPort:
+    RuVatRepository + crate::vat::settlement_pins::VatSettlementPort
+{
     /// Loads the active signed `pack.ru.vat.2026` configuration installed in this organization.
     async fn load_active_ru_pack(&mut self) -> Result<RuVatPackConfig, ProblemDetails>;
     /// Commits `tax_event` + `tax_ledger_entry` inside the current TX and returns derived amounts.
@@ -217,25 +234,17 @@ pub trait RuVatDispatchPort: RuVatRepository {
         post: &VatGlPosting,
         now_ms: i64,
     ) -> Result<JournalEntryId, ProblemDetails>;
-    /// Loads a `ru_vat_invoice` with its owning `tax_event.filing_unit_id` and derived rate code.
+    /// Loads an invoice with its original document and immutable committed tax valuation.
     async fn load_invoice_with_meta(
         &mut self,
         inv_id: &TaxId,
-    ) -> Result<Option<(RuVatInvoice, TaxId, String)>, ProblemDetails>;
+    ) -> Result<Option<(RuVatInvoice, CommittedTaxSource)>, ProblemDetails>;
     /// Loads a `ru_vat_advance_ledger` row without mutating it.
     async fn load_advance_ledger(
         &mut self,
         kind: RuVatAdvanceLedgerKind,
         inv_id: &TaxId,
     ) -> Result<Option<RuVatAdvanceLedgerRow>, ProblemDetails>;
-    /// Loads a pinned settlement allocation validating party, currency, and dual-currency VAT amounts.
-    async fn load_pinned_settlement_clear(
-        &mut self,
-        batch_id: &PrefixedUlid,
-        party_id: &PartyId,
-        open_item_id: Option<&PrefixedUlid>,
-        advance_currency: CurrencyCode,
-    ) -> Result<Option<PinnedSettlementClear>, ProblemDetails>;
     /// Inserts the initial `ru_vat_deduction_cap` row for a newly registered received invoice.
     async fn init_deduction_cap(&mut self, cap: &RuVatDeductionCap) -> Result<(), ProblemDetails>;
     /// Loads a `ru_vat_deduction_cap` by incoming VAT invoice ID.
@@ -243,6 +252,12 @@ pub trait RuVatDispatchPort: RuVatRepository {
         &mut self,
         inv_id: &TaxId,
     ) -> Result<Option<RuVatDeductionCap>, ProblemDetails>;
+    /// Reads the actual reporting VAT of the locked invoice's prior sealed deductions.
+    async fn sealed_deductions(
+        &mut self,
+        cap: &RuVatDeductionCap,
+        source: &CommittedTaxSource,
+    ) -> Result<Money, ProblemDetails>;
     /// Atomically decrements `ru_vat_advance_ledger.open_vat_minor` enforcing party and currency equality.
     async fn clear_advance_ledger(
         &mut self,

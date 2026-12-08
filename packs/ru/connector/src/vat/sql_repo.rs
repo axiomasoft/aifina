@@ -58,6 +58,10 @@ impl Args {
 pub trait VatSqlDriver {
     /// Active organization scope for all queries.
     fn org_id(&self) -> &OrgId;
+    /// Serializes purchase-history reads with tax reversals in the same filing unit.
+    async fn lock_tax_unit(&mut self, unit: &TaxId) -> Result<(), ProblemDetails>;
+    /// Serializes VAT clearing with settlement changes for this canonical contract key.
+    async fn lock_settlement_contract(&mut self, key: String) -> Result<(), ProblemDetails>;
     /// Executes a DML statement (`$1..$N` PG placeholders; SQLite translates `$` -> `?`).
     async fn exec(&mut self, sql: &'static str, args: Vec<SqlParam>)
     -> Result<u64, ProblemDetails>;
@@ -81,16 +85,8 @@ pub trait VatSqlDriver {
         &mut self,
         post: &VatGlPosting,
         func_ccy: CurrencyCode,
-        base_amounts: &[Money],
         now_ms: i64,
     ) -> Result<JournalEntryId, ProblemDetails>;
-    /// Sums live RSBU credit-minus-debit balance on `account_code` over `[m_start, m_end]`.
-    async fn quarter_vat_payable_balance(
-        &mut self,
-        m_start: &str,
-        m_end: &str,
-        account_code: &str,
-    ) -> Result<i64, ProblemDetails>;
 }
 
 /// Driver-agnostic RU VAT repository implementing [`RuVatRepository`] and [`RuVatDispatchPort`].

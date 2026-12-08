@@ -1,13 +1,16 @@
 //! PostgreSQL 19 Stage 6V Art. 170 WASM execution, Section 3 rounding & `ru_vat_separate_prop` hook.
 
 use aifina_core::{CurrencyCode, JournalEntryId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::QuarterVatTurnover;
 use aifina_ledger::domain::month_close::inputs::Vat170Input;
 use aifina_ledger::domain::month_close::stages_tax::Vat170Plan;
 use aifina_ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
 use aifina_pack_ru_connector::ports::{RuVatPackConfig, RuVatRepository};
 use aifina_pack_ru_connector::vat::codec::err_pd;
-use aifina_pack_ru_connector::vat::sql_dispatch::{
-    active_ru_pack_sha256 as sql_pack_sha, load_optional_ru_pack, resolve_stage_6v_with_runner,
+use aifina_pack_ru_connector::vat::pack_storage::{
+    active_ru_pack_sha256 as sql_pack_sha, load_optional_ru_pack,
+    quarter_vat_turnover as load_turnover, resolve_stage_6v_with_runner,
 };
 use aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo;
 use aifina_pack_ru_connector::vat::stage_6v_bridge::{
@@ -32,34 +35,51 @@ pub(crate) async fn load_optional_ru_pack_config(
     load_optional_ru_pack(&mut PgVatDriver::read_org(conn, org)?).await
 }
 
-pub(crate) async fn try_resolve_stage_6v_wasm(
+pub(crate) async fn quarter_vat_turnover(
+    conn: &mut PgConnection,
+    org: &str,
+    book: BookScope,
+    period: &str,
+    cur: CurrencyCode,
+) -> Result<Option<QuarterVatTurnover>, ProblemDetails> {
+    load_turnover(&mut PgVatDriver::read_org(conn, org)?, book, period, cur).await
+}
+
+pub(crate) async fn resolve_stage_6v_wasm(
     conn: &mut PgConnection,
     org: &str,
     qtr: &str,
     input: &Vat170Input,
     pol: &PinnedMonthClosePolicy,
-    cur: CurrencyCode,
+    turnover: &QuarterVatTurnover,
     now_ms: i64,
-) -> Result<Option<(Vat170Plan, PendingSeparateProp)>, ProblemDetails> {
+) -> Result<(Vat170Plan, PendingSeparateProp), ProblemDetails> {
     let mut drv = PgVatDriver::read_org(conn, org)?;
-    resolve_stage_6v_with_runner(&mut drv, qtr, input, pol, cur, |wasm, digest, batch| {
-        let mut host = TaxPackHost::from_verified_source(wasm, digest, org, now_ms)
-            .map_err(map_wasm_art170_err)?;
-        let deltas = host
-            .run_period_procedure("ru.vat.art170_5pct", batch)
-            .map_err(map_wasm_art170_err)?;
-        deltas
-            .into_iter()
-            .next()
-            .map(|d| d.metadata_json)
-            .ok_or_else(|| {
-                err_pd(
-                    422,
-                    "aifina.ledger.vat170_wasm_empty",
-                    "empty WASM Art.170 output",
-                )
-            })
-    })
+    resolve_stage_6v_with_runner(
+        &mut drv,
+        qtr,
+        input,
+        pol,
+        turnover,
+        |wasm, digest, batch| {
+            let mut host = TaxPackHost::from_verified_source(wasm, digest, org, now_ms)
+                .map_err(map_wasm_art170_err)?;
+            let deltas = host
+                .run_period_procedure("ru.vat.art170_5pct", batch)
+                .map_err(map_wasm_art170_err)?;
+            deltas
+                .into_iter()
+                .next()
+                .map(|d| d.metadata_json)
+                .ok_or_else(|| {
+                    err_pd(
+                        422,
+                        "aifina.ledger.vat170_wasm_empty",
+                        "empty WASM Art.170 output",
+                    )
+                })
+        },
+    )
     .await
 }
 

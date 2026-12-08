@@ -1,36 +1,25 @@
 //! Production entitlement activation for PostgreSQL restart and replay tests.
 use super::{
-    DB, command, database, guards_and_upgrade::configure_pg_org_and_period, initialize,
-    open_with_payroll,
+    DB, database, guards_and_upgrade::configure_pg_org_and_period, initialize, licensed_bus, open,
+    payroll_handler, placement,
 };
 use aifina_core::TenantCtx;
-use aifina_store_pg::{PgCommandBus, PgPool};
-use aifina_testkit::{
-    TestPg19, document_scenario::Call, month_close_scenario::seed_month_close_tax_pack_sql,
-};
+use aifina_store_pg::{PgCommandBus, PgPool, PgSemanticQuery};
+use aifina_testkit::{TestPg19, month_close_scenario::seed_month_close_tax_pack_sql};
 use std::sync::Arc;
 
-pub(super) fn licensed_bus(
-    bus: PgCommandBus,
-    router: Arc<aifina_store_pg::PlacementRouter>,
-) -> Result<PgCommandBus, String> {
-    let mut keys = aifina_licensing::TrustedKeyRing::empty();
-    keys.insert(
-        "axioma-lic-ed25519-2026-q4",
-        aifina_testkit::license::test_signing_key().verifying_key(),
-    );
-    let store = aifina_store_pg::PgEntitlementStore::try_new(
-        router,
-        None,
-        aifina_store_pg::PgLicensingConfig {
-            verifying_keys: keys,
-            custom_schema_json: None,
-            local_instance_id: None,
-            local_hw_traits: None,
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(bus.with_entitlement_store(Arc::new(store)))
+pub(super) async fn open_with_payroll(
+    pg: &TestPg19,
+    contexts: &[&TenantCtx],
+    journal: Arc<aifina_testkit::payroll_egress::ReceiptJournal>,
+) -> Result<(PgPool, PgCommandBus, PgSemanticQuery), String> {
+    let (pool, bus, reads) = open(pg, contexts).await?;
+    let bus = licensed_bus(bus, placement(&pool, contexts))?;
+    Ok((
+        pool,
+        bus.with_payroll_handler(payroll_handler(journal)),
+        reads,
+    ))
 }
 
 pub(super) async fn ensure_schema_and_orgs(
@@ -70,19 +59,7 @@ pub(super) async fn ensure_schema_and_orgs(
     }
     let (pool, bus, _) = open_with_payroll(pg, contexts, Arc::default()).await?;
     for c in contexts {
-        let license = aifina_testkit::license::signed_license_for_account(
-            &aifina_testkit::license::test_signing_key(),
-            c.tenant_id.as_str(),
-            lic_epoch,
-            "2029-12-31T23:59:59Z",
-        )?;
-        let body = serde_json::from_str(&license).map_err(|e| e.to_string())?;
-        command(
-            &bus,
-            c,
-            Call::new("lic.envelope.override", "close-license-activation", body),
-        )
-        .await?;
+        super::licensed_bus::activate_license(&bus, c, lic_epoch).await?;
     }
     pool.close().await;
     Ok(admin)

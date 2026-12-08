@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
-use aifina_core::{OrgId, PrefixedUlid, TenantCtx, TenantId, canonicalize_jcs_string};
+use aifina_core::{TenantCtx, canonicalize_jcs_string};
 use aifina_ports::HumanActorProof;
 use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
 use aifina_testkit::{TestPg19, document_scenario::Call};
@@ -18,45 +18,26 @@ use tower::ServiceExt;
 
 pub(super) type TestRes<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-pub(super) async fn seed_license(
-    conn: &mut sqlx::PgConnection,
-    ten: &TenantId,
-    orgs: &[&OrgId],
-) -> TestRes {
-    let raw =
-        aifina_testkit::license::signed_license(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]))?;
-    let env = canonicalize_jcs_string(&serde_json::from_str::<Value>(&raw)?["envelope"])?;
-    let scope = format!("scope:{ten}");
-    let (id, sha) = (PrefixedUlid::generate("lic")?, "c".repeat(64));
-    sqlx::query("INSERT INTO lic_state(id,created_at,verification_state,updated_at,scope_key,account_id,envelope_seq,payload_sha256,signed_envelope_jcs,plane_a_state) VALUES($1,1000,'VERIFIED_ACTIVE',1000,$2,$3,1,$4,$5,'VALID')")
-        .bind(id.as_str()).bind(&scope).bind(ten.as_str()).bind(&sha).bind(&env).execute(&mut *conn).await?;
-    sqlx::query("INSERT INTO lic_scope_state(scope_key,lic_state_id,account_id,last_accepted_envelope_seq,payload_sha256,signed_envelope_jcs,plane_a_state,updated_at) VALUES($1,$2,$3,1,$4,$5,'VALID',1000)")
-        .bind(&scope).bind(id.as_str()).bind(ten.as_str()).bind(&sha).bind(&env).execute(&mut *conn).await?;
-    for org in orgs {
-        let bind = PrefixedUlid::generate("lob")?;
-        sqlx::query("INSERT INTO lic_org_scope_binding(id,org_id,scope_key,account_id,updated_at) VALUES($1,$2,$3,$4,1000)")
-            .bind(bind.as_str()).bind(org.as_str()).bind(&scope).bind(ten.as_str()).execute(&mut *conn).await?;
-    }
-    Ok(())
-}
-
 pub(super) async fn open_http(
     pg: &TestPg19,
     db: &str,
     router_fn: impl FnOnce(&PgPool, &[&TenantCtx]) -> Arc<PlacementRouter>,
     routes: &[&TenantCtx],
     sessions: &[(&str, &TenantCtx, &str)],
-) -> TestRes<(PgPool, Router)> {
+) -> TestRes<(PgPool, Router, Arc<PgCommandBus>)> {
     let pool = PgPool::connect(&pg.dsn(db, "aifina_runtime", "metadata_runtime")).await?;
     let router = router_fn(&pool, routes);
     let adm = Arc::new(PerOrgTokenBucket::new());
-    let bus = Arc::new(PgCommandBus::new_pre_admitted(router.clone(), adm.clone()));
+    let bus = Arc::new(super::licensed_bus::licensed_bus(
+        PgCommandBus::new_pre_admitted(router.clone(), adm.clone()),
+        router.clone(),
+    )?);
     let q = Arc::new(PgSemanticQuery::new(router.clone()));
     let state = ApiState::with_pg_components(
         ApiConfig::default(),
         router,
         adm,
-        bus,
+        bus.clone(),
         q,
         CancellationToken::new(),
     );
@@ -102,7 +83,7 @@ pub(super) async fn open_http(
             max_age_seconds: 300,
         });
     }
-    Ok((pool, build_router(Arc::new(state))))
+    Ok((pool, build_router(Arc::new(state)), bus))
 }
 
 pub(super) async fn http_post(

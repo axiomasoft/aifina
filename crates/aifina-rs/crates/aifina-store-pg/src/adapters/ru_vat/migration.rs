@@ -1,5 +1,6 @@
-//! Idempotent PostgreSQL 19 migration for the 7 `ru_vat_*` operational tables and guards.
+//! Idempotent PostgreSQL 19 migration for the `ru_vat_*` operational tables and guards.
 
+use aifina_schema_gen::ru_vat_tables::{UpgradeTarget, upgrade_sql};
 use sqlx::{AssertSqlSafe, PgPool};
 
 use crate::PgStoreError;
@@ -12,8 +13,8 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
         .execute(&mut *tx)
         .await
         .map_err(backend)?;
-    let ddl = aifina_schema_gen::ru_vat_tables::upgrade_sql(true)
-        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    let ddl =
+        upgrade_sql(UpgradeTarget::Postgres).map_err(|e| PgStoreError::Backend(e.to_string()))?;
     sqlx::raw_sql(AssertSqlSafe(ddl))
         .execute(&mut *tx)
         .await

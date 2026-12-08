@@ -4,11 +4,13 @@
 
 #![forbid(unsafe_code)]
 
-use aifina_core::{
-    BusinessDate, CurrencyCode, Money, TaxId, canonicalize_jcs_bytes, scan_json_strict,
-};
+#[path = "../release/verification.rs"]
+mod verification;
+
+use aifina_core::{BusinessDate, CurrencyCode, Money, TaxId, canonicalize_jcs_bytes};
 use aifina_pack_ru_connector::{
     BUNDLED_MANIFEST_JCS, BUNDLED_MANIFEST_SIG, RU_PACK_PUBLISHER_PUBKEY_HEX, bundled_archive,
+    release_candidate::prepare_release,
 };
 use aifina_tax::domain::pack::Coverage;
 use aifina_wasm_host::tax_pack_host::{TagAggregate, TaxPackHost};
@@ -34,12 +36,14 @@ fn resolve_wasm_path() -> PathBuf {
 }
 
 #[test]
-fn atcp_manifest_has_trusted_publisher_signature() {
+fn published_manifest_authenticates_the_data_inventory() {
+    let digest =
+        verification::verified_component_digest().expect("signed RU manifest and file inventory");
     let pub_bytes: [u8; 32] = hex::decode(RU_PACK_PUBLISHER_PUBKEY_HEX)
         .expect("hex")
         .try_into()
         .expect("32b");
-    for seed in [0x42_u8, 11, 12, 13, 0] {
+    for seed in [0x42_u8, 11, 12, 13, 21, 22, 23, 24, 25, 0] {
         assert_ne!(
             pub_bytes,
             SigningKey::from_bytes(&[seed; 32])
@@ -50,49 +54,39 @@ fn atcp_manifest_has_trusted_publisher_signature() {
     }
     let vk = VerifyingKey::from_bytes(&pub_bytes).expect("vk");
     let sig = Signature::from_slice(BUNDLED_MANIFEST_SIG).expect("sig");
-    vk.verify_strict(BUNDLED_MANIFEST_JCS.as_bytes(), &sig)
-        .expect("ed25519 verify");
     let mut altered = BUNDLED_MANIFEST_JCS.as_bytes().to_vec();
     altered.push(b' ');
     assert!(vk.verify_strict(&altered, &sig).is_err());
+    let manifest: aifina_tax::domain::pack::Manifest =
+        serde_json::from_slice(&bundled_archive(None).manifest).expect("published pack identity");
+    assert_eq!(manifest.version.to_string(), "2026.9.0");
+    assert_eq!(
+        manifest.wasm_module_sha256.as_deref(),
+        Some(digest.as_str())
+    );
 }
 
 #[test]
-fn atcp_inventory_matches_data_and_wasm_component_passes_zero_float_policy() {
-    let wasm = std::fs::read(resolve_wasm_path()).expect("compiled wasm32-wasip2 component");
-    validate_wasm_policy(&wasm, 16 << 20, true).expect("0-float & zero-IO WASI 0.2 policy");
-    let wasm_sha = hex::encode(Sha256::digest(&wasm));
-
-    let raw: serde_json::Value = serde_json::from_str(BUNDLED_MANIFEST_JCS).expect("json");
-    assert_eq!(
-        canonicalize_jcs_bytes(&raw).expect("jcs"),
-        BUNDLED_MANIFEST_JCS.as_bytes()
+fn candidate_rules_pass_the_live_schema_and_golden_vectors() {
+    let wasm = std::fs::read(resolve_wasm_path()).expect("locally built component");
+    verification::verify_published_component(&wasm).expect("signed RU component and archive");
+    let digest = hex::encode(Sha256::digest(&wasm));
+    let archive =
+        prepare_release("2026.9.1-test.1", wasm).expect("classified RU release candidate");
+    assert!(
+        archive.signature.is_empty(),
+        "the previous signature must not be used for a new release"
     );
-    let archive = bundled_archive(Some(wasm));
-    let inv = raw["files"].as_array().expect("files");
-    assert_eq!(inv.len(), archive.files.len());
-    for (rel, content) in &archive.files {
-        if rel.ends_with(".json") {
-            scan_json_strict(content).expect("strict json");
-        }
-        let e = inv
-            .iter()
-            .find(|x| x["path"].as_str() == Some(rel.as_str()))
-            .expect("entry");
-        assert_eq!(
-            e["sha256"].as_str(),
-            Some(hex::encode(Sha256::digest(content)).as_str())
-        );
-        assert_eq!(e["size_bytes"].as_u64(), Some(content.len() as u64));
-    }
-    let (m, d) = archive.parse().expect("Archive::parse must accept RU pack");
+    let (m, d) = archive
+        .parse()
+        .expect("Archive::parse must accept the RU candidate");
     assert_eq!(
         (
             m.pack_id.as_str(),
             m.jurisdiction.as_str(),
             m.wasm_module_sha256.as_deref()
         ),
-        ("pack.ru.vat.2026", "RU", Some(wasm_sha.as_str()))
+        ("pack.ru.vat.2026", "RU", Some(digest.as_str()))
     );
     assert!(
         d.presets.iter().any(|p| p.code == "ru_osno_vat_22")
@@ -144,8 +138,22 @@ fn atcp_inventory_matches_data_and_wasm_component_passes_zero_float_policy() {
 }
 
 #[test]
+fn published_release_rejects_an_unrelated_component() {
+    let empty_component = b"\0asm\x0d\0\x01\0";
+    let error = verification::verify_published_component(empty_component)
+        .expect_err("the published manifest requires its exact component");
+    assert!(
+        error
+            .to_string()
+            .contains("published component digest mismatch"),
+        "{error}"
+    );
+}
+
+#[test]
 fn wasmtime_batch_host_executes_art170_transition_agent_fiscal_and_streaming() {
     let wasm = std::fs::read(resolve_wasm_path()).expect("wasm");
+    validate_wasm_policy(&wasm, 16 << 20, true).expect("0-float & zero-IO WASI 0.2 policy");
     let sha = hex::encode(Sha256::digest(&wasm));
     let mut host = TaxPackHost::from_verified_source(&wasm, &sha, ORG, 1_770_000_000_000)
         .expect("empty-linker batch engine");

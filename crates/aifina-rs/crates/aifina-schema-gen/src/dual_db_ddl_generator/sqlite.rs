@@ -67,9 +67,7 @@ impl DualDbDdlCompiler {
         )
     }
 
-    /// Compiles a single [`TableSpec`] into deterministic SQLite 3.54+ `STRICT` DDL, indexes,
-    /// `DEFERRABLE INITIALLY DEFERRED` FK parity (`T12`), and WORM / full-column supersede triggers.
-    pub fn compile_sqlite_strict(t: &TableSpec) -> Result<String, SchemaGenError> {
+    pub(crate) fn sqlite_table(t: &TableSpec) -> Result<String, SchemaGenError> {
         Self::validate(t)?;
         let mut out = format!("CREATE TABLE IF NOT EXISTS {} (\n", t.name);
 
@@ -89,7 +87,7 @@ impl DualDbDdlCompiler {
         out.push_str(crate::fx_revaluation_tables::foreign_keys(t.name));
         out.push_str(crate::fx_revaluation_tables::table_checks(t.name));
         out.push_str(crate::month_close_tables::foreign_keys(t.name));
-        out.push_str(crate::month_close_tables::sqlite_table_checks(t.name));
+        crate::month_close_tables::append_table_checks(t.name, &mut out);
         out.push_str(crate::payroll_tables::foreign_keys(t.name));
         out.push_str(crate::payroll_tables::table_checks(t.name));
         out.push_str(crate::tax_tables::constraints(t));
@@ -134,6 +132,13 @@ impl DualDbDdlCompiler {
         }
 
         out.push_str("\n) STRICT;\n");
+        Ok(out)
+    }
+
+    /// Compiles a single [`TableSpec`] into deterministic SQLite 3.54+ `STRICT` DDL, indexes,
+    /// `DEFERRABLE INITIALLY DEFERRED` FK parity (`T12`), and WORM / full-column supersede triggers.
+    pub fn compile_sqlite_strict(t: &TableSpec) -> Result<String, SchemaGenError> {
+        let mut out = Self::sqlite_table(t)?;
 
         // Secondary & partial unique indexes (`T10`)
         for idx in &t.indexes {

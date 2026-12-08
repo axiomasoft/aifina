@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use aifina_core::{
-    CurrencyCode, DocumentId, JournalEntryId, Money, OrgId, ProblemDetails, TaxId, TenantCtx,
+    CurrencyCode, DocumentId, JournalEntryId, OrgId, ProblemDetails, TaxId, TenantCtx,
 };
 use aifina_ledger::application::posting_pipeline::PostingPipeline;
 use aifina_pack_ru_connector::vat::codec::{map_db_error as db_err, resolve_vat_posting_group};
@@ -11,13 +11,14 @@ use aifina_pack_ru_connector::vat::dispatch_dto::VatGlPosting;
 use aifina_pack_ru_connector::vat::row_codec::{SqlCell, SqlParam, SqlRow};
 use aifina_pack_ru_connector::vat::sql_repo::VatSqlDriver;
 use aifina_tax::adapters::records::TaxContext;
+use aifina_tax::ports::TaxStorePort;
 use rusqlite::{Connection, params_from_iter, types::Value as SqliteValue, types::ValueRef};
 
 use crate::adapters::coa::SqliteCoaRepository;
 use crate::adapters::journal::Repository as SqliteJournalRepo;
 use crate::adapters::tax::transaction::Transaction as SqliteTaxTx;
 
-pub(super) struct SqliteVatDriver<'a> {
+pub(crate) struct SqliteVatDriver<'a> {
     pub(super) conn: &'a Connection,
     pub(super) org: OrgId,
     pub(super) ctx: Option<&'a TenantCtx>,
@@ -25,7 +26,7 @@ pub(super) struct SqliteVatDriver<'a> {
 }
 
 impl<'a> SqliteVatDriver<'a> {
-    pub(super) fn with_ctx(conn: &'a Connection, ctx: &'a TenantCtx, idempotency: &'a str) -> Self {
+    pub(crate) fn with_ctx(conn: &'a Connection, ctx: &'a TenantCtx, idempotency: &'a str) -> Self {
         Self {
             conn,
             org: ctx.org_id.clone(),
@@ -63,6 +64,16 @@ fn to_val(p: SqlParam) -> SqliteValue {
 impl VatSqlDriver for SqliteVatDriver<'_> {
     fn org_id(&self) -> &OrgId {
         &self.org
+    }
+
+    async fn lock_tax_unit(&mut self, unit: &TaxId) -> Result<(), ProblemDetails> {
+        SqliteTaxTx(self.conn)
+            .lock(self.org.as_str(), unit.as_str())
+            .await
+    }
+
+    async fn lock_settlement_contract(&mut self, _key: String) -> Result<(), ProblemDetails> {
+        crate::adapters::settlement::locks::verify_writer_lock(self.conn)
     }
 
     async fn exec(
@@ -144,13 +155,12 @@ impl VatSqlDriver for SqliteVatDriver<'_> {
         &mut self,
         post: &VatGlPosting,
         func_ccy: CurrencyCode,
-        base_amounts: &[Money],
         now_ms: i64,
     ) -> Result<JournalEntryId, ProblemDetails> {
         let ctx = self.ctx.ok_or_else(|| db_err("missing tenant ctx"))?;
         let mut coa = SqliteCoaRepository::new(self.conn);
         let (group, request_hash) =
-            resolve_vat_posting_group(&mut coa, ctx, post, func_ccy, base_amounts, now_ms).await?;
+            resolve_vat_posting_group(&mut coa, ctx, post, func_ccy, now_ms).await?;
         let gl_key = format!("{}:gl", self.idempotency);
         let mut jrepo = SqliteJournalRepo {
             conn: self.conn,
@@ -167,23 +177,5 @@ impl VatSqlDriver for SqliteVatDriver<'_> {
                 .id
                 .clone(),
         )
-    }
-
-    async fn quarter_vat_payable_balance(
-        &mut self,
-        m_start: &str,
-        m_end: &str,
-        account_code: &str,
-    ) -> Result<i64, ProblemDetails> {
-        self.conn
-            .query_row(
-                "SELECT COALESCE(SUM(CASE WHEN l.side='credit' THEN l.base_amount_minor ELSE -l.base_amount_minor END), 0) \
-                 FROM fin_journal_line l JOIN fin_journal_entry e ON e.org_id=l.org_id AND e.id=l.entry_id \
-                 JOIN fin_account_version av ON av.org_id=l.org_id AND av.id=l.account_version_id \
-                 WHERE l.org_id=?1 AND e.book_code='RSBU' AND e.posting_period>=?2 AND e.posting_period<=?3 AND av.code=?4",
-                rusqlite::params![self.org.as_str(), m_start, m_end, account_code],
-                |r| r.get(0),
-            )
-            .map_err(db_err)
     }
 }

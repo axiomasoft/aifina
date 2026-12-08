@@ -1,12 +1,12 @@
 //! Shared end-to-end settlement scenario exercised on BOTH PG 19 and encrypted SQLite hosts.
 
-mod checks;
+pub(crate) mod checks;
 mod checks_extra;
 /// Shared multi-mode FX revaluation, UE clause, and USN conversion spread E2E scenario.
 pub mod fx;
 mod fx_clauses;
 mod fx_conversion_checks;
-mod fx_helpers;
+pub(crate) mod fx_helpers;
 mod fx_post_restart;
 mod post_restart;
 

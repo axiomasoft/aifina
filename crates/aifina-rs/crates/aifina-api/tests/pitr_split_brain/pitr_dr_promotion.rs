@@ -3,6 +3,11 @@
 //! reconciles receipts `3..=5` (`SENT_EXTERNAL_RECONCILED`, `RPO=0`, promotion `<= 30 s`),
 //! and zombie PC A gets `409 WRITER_SUPERSEDED_BY_RECOVERY` on renewal AND dispatch.
 
+#[path = "pitr_dr_promotion/quarantine.rs"]
+mod quarantine;
+#[path = "pitr_dr_promotion/restored_pod.rs"]
+mod restored_pod;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -19,15 +24,13 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::fixtures::{
-    MockExternalGateway, TestPg19, bootstrap_pg_authority, bootstrap_pg_second_pod_db, send_http,
-    setup_http_with_authority,
+    MockExternalGateway, authority_database, send_http, setup_http_with_authority,
 };
 
 #[tokio::test]
 async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -> Result<(), String>
 {
-    let pg = TestPg19::start("dr")?;
-    let su = bootstrap_pg_authority(&pg).await?;
+    let (pg, su) = authority_database("pitr_promotion", true).await?;
 
     let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
         dsn: pg.dsn("aifina_cp_runtime", "aifina_cp_pw"),
@@ -228,76 +231,15 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
         "boot fence MUST allow ZERO additional sends"
     );
 
-    // Blocker 6 regression: ordinary DB roles (`aifina_runtime` AND `aifina_worker`) MUST NOT be
-    // able to clear quarantine via direct UPDATE, promote_runtime_lineage_dr, or quarantine helper!
-    for (role_label, pool_ref) in [
-        ("aifina_runtime", &rw_pool),
-        ("aifina_worker", worker_pool.pool()),
-    ] {
-        let mut rtx = aifina_store_pg::TenantTx::begin(
-            pool_ref,
-            aifina_store_pg::TenantTxPrologue::write(
-                aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&ctx, 1, false)
-                    .map_err(|e| e.to_string())?,
-            ),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        let direct_upd = sqlx::query(
-            "UPDATE public.sys_runtime_lineage SET fenced_read_only = FALSE, reconciliation_status = 'CLEAN' WHERE org_id = $1",
-        )
-        .bind(org.as_str())
-        .execute(rtx.conn())
-        .await;
-        assert!(
-            direct_upd.is_err(),
-            "{role_label} MUST NOT have UPDATE privilege on sys_runtime_lineage (Blocker 6)"
-        );
-        let _ = rtx.rollback().await;
-
-        let mut rtx2 = aifina_store_pg::TenantTx::begin(
-            pool_ref,
-            aifina_store_pg::TenantTxPrologue::write(
-                aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&ctx, 1, false)
-                    .map_err(|e| e.to_string())?,
-            ),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        let priv_fn = sqlx::query(
-            "SELECT axioma.promote_runtime_lineage_dr($1, $2, 99, 5, '{}', repeat('a', 128), $3)",
-        )
-        .bind(org.as_str())
-        .bind(&origin_lin)
-        .bind(now_ms)
-        .execute(rtx2.conn())
-        .await;
-        assert!(
-            priv_fn.is_err(),
-            "{role_label} MUST NOT be allowed to execute promote_runtime_lineage_dr (Blocker 6)"
-        );
-        let _ = rtx2.rollback().await;
-
-        let mut rtx3 = aifina_store_pg::TenantTx::begin(
-            pool_ref,
-            aifina_store_pg::TenantTxPrologue::write(
-                aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&ctx, 1, false)
-                    .map_err(|e| e.to_string())?,
-            ),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        let clean_q = sqlx::query("SELECT axioma.quarantine_runtime_lineage($1, 'CLEAN', $2)")
-            .bind(org.as_str())
-            .bind(now_ms)
-            .execute(rtx3.conn())
-            .await;
-        assert!(
-            clean_q.is_err(),
-            "{role_label} MUST NOT be able to pass 'CLEAN' to quarantine_runtime_lineage (Blocker 6)"
-        );
-        let _ = rtx3.rollback().await;
-    }
+    quarantine::assert_protected_writer_state(
+        &rw_pool,
+        &worker_pool,
+        &ctx,
+        &org,
+        &origin_lin,
+        now_ms,
+    )
+    .await?;
 
     // Ordinary HTTP mutation MUST return JCS 423 `aifina.sys.fenced_reconciliation`, while GET succeeds!
     let (st_423, body_423) = send_http(
@@ -446,145 +388,18 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
         external_effect_idempotency_key(&origin_lin, org.as_str(), "b")
     );
 
-    // 5. B5 Round-3 regression: org ALREADY passed boot verification on `pod_1` (epoch 1).
-    //    Now move placement to `pod_2` (epoch 2), where `pod_2` is an unchecked restored DB
-    //    locally claiming `reconciliation_status = 'CLEAN', fenced_read_only = FALSE` with stale
-    //    lineage/writer_epoch. Cached verification for `(org, pod_1, 1)` MUST NOT carry over to
-    //    `(org, pod_2, 2)` — HTTP mutation MUST trigger fresh external-anchor verification, return
-    //    `423 LOCKED` (`aifina.sys.fenced_reconciliation`), quarantine `pod_2`, and commit ZERO writes!
-    assert!(
-        state.is_org_boot_verified(org.as_str(), "pod_1", 1),
-        "pod_1 at epoch 1 must be cached as boot-verified after DR promotion"
-    );
-    assert!(
-        !state.is_org_boot_verified(org.as_str(), "pod_2", 2),
-        "B5: pod_2 at epoch 2 MUST NOT inherit pod_1 boot verification"
-    );
-
-    let su_pod2 = bootstrap_pg_second_pod_db(&pg, &su, "aifina_pitr_pod2").await?;
-    {
-        let mut tx = su_pod2.begin().await.map_err(|e| e.to_string())?;
-        sqlx::query("SET LOCAL session_replication_role = replica")
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
-        sqlx::query(
-            "INSERT INTO public.core_organization
-             (id, created_at, name, country_jurisdiction_id, functional_currency, org_kind, tenant_account_id, placement_epoch, write_fence_state, settings)
-             VALUES ($1, 1000, 'PITR Org Restored Pod2', 'ZZ', 'USD', 'LEGAL_ENTITY', $2, 2, 'ACTIVE', '{}')",
-        )
-        .bind(org.as_str())
-        .bind(ten.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-        sqlx::query(
-            "INSERT INTO public.sys_org_local_epoch (org_id, active_epoch, write_fenced, cdc_capture_on, updated_at)
-             VALUES ($1, 2, FALSE, FALSE, 1000)",
-        )
-        .bind(org.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-        // Restored DB locally reports `CLEAN` + `fenced_read_only = FALSE`, but has STALE lineage & epoch 1!
-        sqlx::query(
-            "INSERT INTO public.sys_runtime_lineage
-             (org_id, origin_lineage_id, lineage_id, db_writer_epoch, last_external_effect_seq, high_water_hlc, fenced_read_only, reconciliation_status, updated_at)
-             VALUES ($1, $2, $3, 1, 2, '0', FALSE, 'CLEAN', 1000)",
-        )
-        .bind(org.as_str())
-        .bind(&origin_lin)
-        .bind(&active_lin_a)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-        tx.commit().await.map_err(|e| e.to_string())?;
-    }
-
-    let rw_pod2 = DataPlanePoolFactory::connect(&PoolFactoryConfig {
-        dsn: pg.dsn_for_db("aifina_pitr_pod2", "aifina_runtime", "aifina_rt_pw"),
-        profile: PoolProfile::HttpOltp,
-        max_connections: 8,
-        acquire_timeout_ms: 5_000,
-        enable_migrations: false,
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    if let Some(ref router) = state.placement_router {
-        router.register_pod_pools("pod_2", rw_pod2.clone(), rw_pod2);
-    }
-
-    // Fence pod_1 and move CP placement from pod_1 (epoch 1) -> pod_2 (epoch 2) WITHOUT clearing L1 cache first!
-    {
-        let mut tx = su.begin().await.map_err(|e| e.to_string())?;
-        sqlx::query("SET LOCAL session_replication_role = replica")
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
-        sqlx::query("UPDATE public.core_organization SET write_fence_state = 'MOVED_READ_ONLY' WHERE id = $1")
-            .bind(org.as_str())
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
-        sqlx::query("UPDATE public.sys_org_local_epoch SET write_fenced = TRUE WHERE org_id = $1")
-            .bind(org.as_str())
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
-        tx.commit().await.map_err(|e| e.to_string())?;
-    }
-    let moved_ep: i64 = sqlx::query_scalar(
-        "SELECT aifina_cp.cp_cas_placement($1, 1, 'pod_2', 'aifina_pitr_pod2', 'ACTIVE')",
-    )
-    .bind(org.as_str())
-    .fetch_one(&cp_pool)
-    .await
-    .map_err(|e| e.to_string())?;
-    assert_eq!(moved_ep, 2);
-
-    // Send ordinary HTTP mutation: MUST NOT trust pod_1's cached verification for pod_2!
-    let (st_pod2_423, body_pod2_423) = send_http(
+    restored_pod::verify_moved_placement(restored_pod::VerifyMovedPlacementContext {
+        state: &state,
+        su: &su,
+        cp_pool: &cp_pool,
+        org: &org,
+        ten: &ten,
+        origin_lin: &origin_lin,
+        active_lin_a: &active_lin_a,
         addr,
-        Method::POST,
-        "/api/v1/metadata/commands/org.direction.create",
-        &bearer,
-        &[("Idempotency-Key", "idem-unchecked-pod2-must-fail-1")],
-        Some(json!({ "id": "dir_01J00000000000000000000001", "name": "Recovered writer" })),
-    )
+        bearer: &bearer,
+    })
     .await?;
-    assert_eq!(
-        st_pod2_423,
-        StatusCode::LOCKED,
-        "B5: moving from verified pod_1 to unchecked restored pod_2 MUST return 423 LOCKED, got {st_pod2_423}: {body_pod2_423}"
-    );
-    assert_eq!(
-        body_pod2_423.get("code").and_then(|v| v.as_str()),
-        Some("aifina.sys.fenced_reconciliation")
-    );
-
-    // Verify ZERO receipts were written to pod_2 AND pod_2 was quarantined in sys_runtime_lineage!
-    let pod2_receipts: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM public.cmd_receipt WHERE org_id = $1")
-            .bind(org.as_str())
-            .fetch_one(&su_pod2)
-            .await
-            .map_err(|e| e.to_string())?;
-    assert_eq!(
-        pod2_receipts, 0,
-        "B5: ZERO writes may commit on unchecked restored pod_2"
-    );
-    let (pod2_fenced, pod2_status): (bool, String) = sqlx::query_as(
-        "SELECT fenced_read_only, reconciliation_status FROM public.sys_runtime_lineage WHERE org_id = $1",
-    )
-    .bind(org.as_str())
-    .fetch_one(&su_pod2)
-    .await
-    .map_err(|e| e.to_string())?;
-    assert!(
-        pod2_fenced && pod2_status != "CLEAN",
-        "B5: fresh external-anchor boot check MUST quarantine unchecked restored pod_2 (got fenced={pod2_fenced}, status={pod2_status})"
-    );
-
     stop_tok.cancel();
     let _ = srv_h.await;
     Ok(())
