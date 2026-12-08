@@ -127,3 +127,8 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-store-pg/src/treasury/mod.rs`: run live TestPg19 `axioma_app` Paired FORCE RLS cross-org isolation, populated upgrade/restart/FK E2E.
 
 - [PASS-2] P5.2a — `aifina-xml-xsd/src/iso20022_camt_pain.rs:1`, `aifina-treasury/src/dedup.rs:1`, `aifina-schema-gen/src/bank_statement_tables.rs:1`. Extend bank/vendor format, identity-conflict, closed-day and restriction boundary matrices. Verify generated DDL through upgrade/restart, tenant isolation and concurrent replay in the adapter slice.
+
+### P5.2a (Bank Statement Import: 1CClientBankExchange, ISO 20022, Dedup, Categorizer & Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
+- `[PASS-2]` `crates/aifina-rs/crates/aifina-xml-xsd/src/iso20022_camt_pain.rs:171`: extract `RltdPties` counterparty name/tax ID from `TxDtls` and add vendor XML/encoding boundary matrix.
+- `[PASS-2]` `crates/aifina-rs/crates/aifina-treasury/src/dedup.rs:85`: exercise incremental partial-batch `occurrence_seq` seeding against persisted prior rows and `EXPIRED_HOLD` persistence mapping.
+- `[PASS-2]` `crates/aifina-rs/crates/aifina-schema-gen/src/bank_statement_tables.rs:17`: execute live PG19 `axioma_app` Paired FORCE RLS, SQLite3MC upgrade/restart/FK, and concurrent replay suites.
