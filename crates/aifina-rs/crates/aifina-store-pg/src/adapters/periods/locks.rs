@@ -1,5 +1,5 @@
 //! Book and tax period lock transitions in the caller's receipt transaction.
-use super::db_err;
+use super::sql_error;
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ledger::ports::periods::{LockCommand, TaxPeriodLockCommand};
 
@@ -29,7 +29,7 @@ pub(crate) async fn apply(
         .bind(&cmd.rule_snapshot_hash)
         .execute(conn)
         .await
-        .map_err(db_err)?;
+        .map_err(sql_error)?;
         return Ok(());
     }
     let cmd: LockCommand = serde_json::from_str(raw).map_err(parse_err)?;
@@ -46,14 +46,6 @@ pub(crate) async fn apply(
         .bind(now)
         .execute(conn)
         .await
-        .map_err(|e| {
-            let mapped = db_err(e);
-            if mapped.code == "aifina.ledger.storage_error" {
-                ProblemDetails::from_code("aifina.ledger.invalid_period_transition", mapped.detail)
-                    .with_status(409)
-            } else {
-                mapped
-            }
-        })?;
+        .map_err(sql_error)?;
     Ok(())
 }

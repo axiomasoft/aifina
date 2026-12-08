@@ -255,62 +255,41 @@ pub(super) async fn execute_mutation(
         }
         PayrollRepoMutation::PostSensitiveEntry(p) => post_sensitive_gl(repo, &p, now_ms).await,
         PayrollRepoMutation::StoreVerifiedNpdReceipt(rec) => {
-            let sid = PrefixedUlid::generate("set").map_err(db_err)?;
-            let key = format!("payroll.npd_confirmation.{}", rec.id.as_str());
             let jcs = canonicalize_jcs_string(&rec).map_err(db_err)?;
-            sqlx::query(
-                "INSERT INTO public.org_setting (id,org_id,created_at,key,value,value_type,declaration_version,updated_at) \
-                 VALUES ($1,$2,$3,$4,$5,'json',1,$3) \
-                 ON CONFLICT (org_id,key) DO UPDATE SET value=EXCLUDED.value,declaration_version=public.org_setting.declaration_version+1,updated_at=EXCLUDED.updated_at",
-            )
-            .bind(sid.as_str()).bind(org).bind(now_ms).bind(&key).bind(&jcs)
-            .execute(&mut *repo.conn).await.map_err(db_err)?;
+            let n = sqlx::query("INSERT INTO pay_npd_receipt(org_id,id,fns_receipt_uuid,confirmation_jcs) VALUES ($1,$2,lower($3),$4) ON CONFLICT (org_id, fns_receipt_uuid) DO NOTHING")
+                .bind(org).bind(rec.id.as_str()).bind(&rec.receipt_uuid).bind(&jcs)
+                .execute(&mut *repo.conn).await.map_err(db_err)?.rows_affected();
+            if n != 1 {
+                return Err(ProblemDetails::from_code(
+                    "aifina.payroll.npd_receipt_already_confirmed",
+                    "NPD receipt UUID already confirmed for this organization",
+                )
+                .with_status(409));
+            }
             Ok(PayrollRepoReceipt::Ack)
         }
         PayrollRepoMutation::MarkNpdReceiptConsumed(cid, rid) => {
-            let key = format!("payroll.npd_confirmation.{}", cid.as_str());
-            let raw: Option<String> = sqlx::query_scalar(
-                "SELECT value FROM public.org_setting WHERE org_id=$1 AND key=$2 FOR UPDATE",
-            )
-            .bind(org)
-            .bind(&key)
-            .fetch_optional(&mut *repo.conn)
-            .await
-            .map_err(db_err)?;
-            let Some(s) = raw else {
-                return Err(ProblemDetails::from_code(
-                    "aifina.payroll.npd_receipt_required",
-                    "verified NPD confirmation missing",
-                )
-                .with_status(422));
-            };
-            let mut rec: aifina_ports::ports::payroll::VerifiedNpdReceiptRecord =
-                serde_json::from_str(&s).map_err(db_err)?;
-            if rec.consumed_by_register_id.is_some() {
+            let n = sqlx::query("UPDATE pay_npd_receipt SET consumed_by_register_id=$3 WHERE org_id=$1 AND id=$2 AND consumed_by_register_id IS NULL").bind(org).bind(cid.as_str()).bind(rid.as_str())
+                .execute(&mut *repo.conn).await.map_err(db_err)?.rows_affected();
+            if n != 1 {
                 return Err(ProblemDetails::from_code(
                     "aifina.payroll.npd_receipt_already_consumed",
                     "ERR_NPD_RECEIPT_ALREADY_CONSUMED",
                 )
                 .with_status(409));
             }
-            rec.consumed_by_register_id = Some(rid);
-            let jcs = canonicalize_jcs_string(&rec).map_err(db_err)?;
-            sqlx::query(
-                "UPDATE public.org_setting SET value=$3,declaration_version=declaration_version+1,updated_at=$4 \
-                 WHERE org_id=$1 AND key=$2",
-            )
-            .bind(org).bind(&key).bind(&jcs).bind(now_ms)
-            .execute(&mut *repo.conn).await.map_err(db_err)?;
             Ok(PayrollRepoReceipt::Ack)
         }
         PayrollRepoMutation::MarkEfs1SignedSent(fid, vref) => {
             let res = sqlx::query(
                 "UPDATE public.hr_efs1_outbox SET status='SIGNED_SENT', xml_vaulter_ref=$3 \
-                 WHERE org_id=$1 AND id=$2 AND status='QUEUED'",
+                 WHERE org_id=$1 AND id=$2 AND status='QUEUED' \
+                    AND EXISTS (SELECT 1 FROM hr_efs1_delivery_claim WHERE org_id=$1 AND id=$2 \
+                       AND xml_vaulter_ref=$3 AND idempotency_key=$4 AND actor_id=$5 AND delivery_jcs IS NOT NULL)",
             )
             .bind(org)
             .bind(fid.as_str())
-            .bind(&vref)
+            .bind(&vref).bind(repo.idempotency).bind(repo.ctx.actor_id.as_str())
             .execute(&mut *repo.conn)
             .await
             .map_err(db_err)?;

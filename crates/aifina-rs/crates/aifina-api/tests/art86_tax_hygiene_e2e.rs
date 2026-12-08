@@ -185,12 +185,11 @@ async fn seed_art86_fixtures(
 
     sqlx::query(
         "INSERT INTO aifina_cp.cp_partner_pool_assignment \
-         (id, partner_firm_id, staff_id, staff_identity_id, org_id, lane_role, assignment_epoch, engagement_epoch, status) \
-         VALUES ('pas_01J00000000000000000001101', $1, 'stf_01J00000000000000000001101', $2, $3, 'LEAD_ACCOUNTANT', 1, 1, 'ACTIVE') \
+         (id, partner_firm_id, staff_id, pool_code, client_org_id, conveyor_role, assignment_epoch, engagement_epoch, is_active) \
+         VALUES ('pas_01J00000000000000000001101', $1, 'stf_01J00000000000000000001101', 'art86', $2, 'LEAD_ACCOUNTANT', 1, 1, TRUE) \
          ON CONFLICT (id) DO NOTHING",
     )
     .bind(live_firm_id)
-    .bind(actor_owner)
     .bind(org_alpha)
     .execute(su)
     .await
@@ -802,6 +801,15 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
         .execute(&su)
         .await
         .map_err(|e| e.to_string())?;
+    let epochs = TenantPodRepo::get_partner_session_epochs(
+        &cp_pool,
+        live_firm_id,
+        actor_owner.as_str(),
+        org_alpha.as_str(),
+    )
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or("missing partner binding")?;
     state.register_bearer_session(
         "tok_partner_staff_rev_live",
         BearerSession {
@@ -812,7 +820,7 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
             session_id: SessionId::generate(),
             active_role_id: "chief_accountant".to_owned(),
             policy_epoch: 1,
-            staff_epoch: 2,
+            staff_epoch: u64::try_from(epochs.staff_epoch).map_err(|e| e.to_string())?,
             visible_direction_ids: "*".to_owned(),
             read_sensitive: false,
         },
@@ -821,12 +829,12 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
         "tok_partner_staff_rev_live",
         PartnerSessionBinding {
             partner_firm_id: live_firm_id.to_owned(),
-            assignment_epoch: 1,
-            engagement_epoch: 1,
+            assignment_epoch: epochs.assignment_epoch,
+            engagement_epoch: epochs.engagement_epoch,
             lane_role: Some(aifina_partners::conveyor::ConveyorRole::LeadAccountant),
         },
     );
-    let (st_partner_ok, _, _) = http_call(
+    let (st_partner_ok, _, body_partner_ok) = http_call(
         addr,
         Method::GET,
         "/api/v1/org/current",
@@ -836,12 +844,13 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
         None,
     )
     .await?;
-    assert_eq!(st_partner_ok, StatusCode::OK);
+    assert_eq!(st_partner_ok, StatusCode::OK, "{body_partner_ok}");
 
     let t_bump = Instant::now();
-    let _ = TenantPodRepo::bump_partner_staff_epoch(&cp_pool, live_firm_id, 2)
+    let next = TenantPodRepo::bump_partner_staff_epoch(&cp_pool, live_firm_id, epochs.staff_epoch)
         .await
         .map_err(|e| e.to_string())?;
+    assert_eq!(next, epochs.staff_epoch + 1);
     let (st_partner_revoked, _, val_partner_revoked) = http_call(
         addr,
         Method::GET,

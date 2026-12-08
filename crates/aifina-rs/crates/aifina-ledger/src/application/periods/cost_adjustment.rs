@@ -225,6 +225,7 @@ pub async fn post_cost_adjustment<R: PeriodRoutingRepository>(
     let mut pending_deltas = Vec::new();
 
     for (idx, sink) in ordered_sinks.iter().enumerate() {
+        let line_no = u16::try_from(idx + 1).map_err(invalid)?;
         let share = *allocations
             .get(&sink.node_key)
             .ok_or_else(|| invalid("missing allocated share"))?;
@@ -247,7 +248,9 @@ pub async fn post_cost_adjustment<R: PeriodRoutingRepository>(
                 cmd.occurred_on,
                 sink_state,
             )?;
-            bridge = route.bridge;
+            if bridge != ReconBridgeCode::PriorPeriodRestatement84 {
+                bridge = route.bridge;
+            }
             let code = match route.origin {
                 CorrectionOrigin::Equity => policy.roles.equity_expense_code.as_str(),
                 CorrectionOrigin::ProfitAndLoss => policy.roles.pnl_expense_code.as_str(),
@@ -263,6 +266,7 @@ pub async fn post_cost_adjustment<R: PeriodRoutingRepository>(
                 PriorYearNuInput {
                     policy: &policy,
                     doc_id: &cmd.document_id,
+                    source_line_no: line_no,
                     signed_net: share,
                     economic_date: sink.target_economic_date,
                     detected_date: cmd.occurred_on,
@@ -313,7 +317,6 @@ pub async fn post_cost_adjustment<R: PeriodRoutingRepository>(
         };
         let (r_set, r_extra) = dims(&rsbu_av);
         let (m_set, m_extra) = dims(&mgmt_av);
-        let line_no = u16::try_from(idx + 1).map_err(invalid)?;
         rsbu_lines.push(build_line(LineSpec {
             account_version_id: rsbu_av.id,
             side: LegSide::Debit,

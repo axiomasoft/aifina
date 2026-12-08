@@ -16,6 +16,10 @@ MODE="${1:-fast}"
 CARD_MANIFEST="${2:-}"
 case "$MODE" in
   fast|full|--print-plan) ;;
+  -h|--help)
+    echo "Usage: $0 <fast|full|--print-plan> [card_manifest]"
+    exit 0
+    ;;
   *)
     echo "Usage: $0 <fast|full|--print-plan> [card_manifest]" >&2
     exit 2
@@ -89,6 +93,8 @@ if [[ "$MODE" == "--print-plan" ]]; then
   fi
   exit 0
 fi
+
+source "$SCRIPT_DIR/../build-cache-lock.sh"
 
 echo "[1/6] Canary Gate (EXIT 11), Country-Token Ban, Reuse First (>250 LOC) & Thin UI Guards..."
 cargo run --manifest-path "$MANIFEST" -p aifina-ci -- canary-gate --expect=17

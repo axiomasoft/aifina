@@ -1,0 +1,342 @@
+use super::{
+    ApiConfig, ApiState,
+    defaults::{DefaultInMemoryCommandBus, DefaultInMemorySemanticQuery, InMemoryFileCustody},
+};
+use crate::authz_cqrs::AuthzCommandBus;
+use crate::authz_queries::AuthzSemanticQuery;
+use crate::authz_runtime::AuthzRuntime;
+use crate::idempotency::IdempotencyCoordinator;
+use crate::middleware::KillSwitchSnapshot;
+use crate::pii_vault_runtime::PiiVaultRuntime;
+use crate::tenancy::SessionHygieneTracker;
+use crate::wire::JtiReplayStore;
+use crate::ws::WsIntentHub;
+use aifina_core::{OrgId, TenantId};
+use aifina_org::pii_vault::PiiLedgerSanitizerMiddleware;
+use aifina_ports::{FileCustodyPort, SemanticQuery};
+use aifina_store_pg::{
+    PerOrgTokenBucket, PgEntitlementStore, PgFileCustody, PlacementRouter, ResumableCasStore,
+    WorkerPool,
+};
+use arc_swap::ArcSwap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio_util::sync::CancellationToken;
+
+fn make_clock_fn(clock_override: Arc<AtomicI64>) -> Arc<dyn Fn() -> i64 + Send + Sync> {
+    Arc::new(move || {
+        let v = clock_override.load(Ordering::Acquire);
+        if v >= 0 {
+            return v;
+        }
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0i64, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+    })
+}
+
+impl ApiState {
+    /// Constructs an [`ApiState`] wired with default in-memory `CommandBus`, `SemanticQuery`,
+    /// and WORM `FileCustodyPort` implementations.
+    #[must_use]
+    pub fn new(config: ApiConfig, shutdown_token: CancellationToken) -> Self {
+        let ws_hub = Arc::new(WsIntentHub::new(config.ws_ring_capacity, shutdown_token));
+        let authz = AuthzRuntime::default();
+        let clock_override = Arc::new(AtomicI64::new(-1));
+        let clock_fn = make_clock_fn(Arc::clone(&clock_override));
+        let raw_bus: Arc<dyn CommandBus> = Arc::new(DefaultInMemoryCommandBus);
+        let raw_query: Arc<dyn SemanticQuery> = Arc::new(DefaultInMemorySemanticQuery);
+        let authz_bus: Arc<dyn CommandBus> = Arc::new(AuthzCommandBus::new(
+            raw_bus,
+            authz.clone(),
+            None,
+            Arc::clone(&clock_fn),
+        ));
+        let command_bus: Arc<dyn CommandBus> =
+            Arc::new(PiiLedgerSanitizerMiddleware::new(authz_bus));
+        let semantic_query: Arc<dyn SemanticQuery> = Arc::new(AuthzSemanticQuery::new(
+            raw_query,
+            authz.clone(),
+            None,
+            clock_fn,
+        ));
+        Self {
+            config,
+            ready: AtomicBool::new(true),
+            active_tx_count: AtomicU64::new(0),
+            kill_switch: ArcSwap::from_pointee(KillSwitchSnapshot::default()),
+            authz,
+            pii_vault: Arc::new(PiiVaultRuntime::new_standalone_sqlite()),
+            idempotency: IdempotencyCoordinator::new(),
+            ws_hub,
+            jti_replay_store: JtiReplayStore::default(),
+            sibling_verifying_keys: HashMap::new(),
+            wire_verifying_keys: HashMap::new(),
+            default_tenant_id: TenantId::from_parts(1_700_000_000_000, 0, 1),
+            default_org_id: OrgId::from_parts(1_700_000_000_000, 0, 1),
+            command_bus,
+            semantic_query,
+            custody: Arc::new(InMemoryFileCustody::default()),
+            placement_router: None,
+            worker_pool: None,
+            admission_control: Arc::new(PerOrgTokenBucket::new()),
+            entitlement_store: None,
+            axlic_issuer: None,
+            partner_epoch_cache: Arc::new(
+                aifina_partners::staff_epoch_revoker::PartnerStaffEpochCache::new(
+                    aifina_partners::staff_epoch_revoker::MAX_CACHE_STALENESS_MS,
+                ),
+            ),
+            partner_epoch_repo: None,
+            partner_radar_repo: None,
+            partner_handover_repo: None,
+            partner_brand_repo: None,
+            partner_assertion_signer: None,
+            partner_assertion_verifier: Arc::new(tokio::sync::RwLock::new(
+                aifina_partners::assertion::PartnerAssertionVerifier::new(),
+            )),
+            partner_handover_snapshot_provider: None,
+            partner_signal_delivery_paused: Arc::new(AtomicBool::new(false)),
+            production_fail_closed: AtomicBool::new(false),
+            bearer_sessions: Mutex::new(HashMap::new()),
+            partner_session_bindings: Mutex::new(HashMap::new()),
+            human_actor_proofs: Mutex::new(HashMap::new()),
+            entitlement_modes: Mutex::new(HashMap::new()),
+            policy_epochs: Mutex::new(HashMap::new()),
+            staff_epochs: Mutex::new(HashMap::new()),
+            partner_grants: Mutex::new(HashMap::new()),
+            sandbox_sessions: Mutex::new(HashMap::new()),
+            session_hygiene: SessionHygieneTracker::default(),
+            tax_hygiene_advisories: Mutex::new(Vec::new()),
+            clock_override_secs: clock_override,
+            committed_business_writes: AtomicU64::new(0),
+            simulated_handler_delay_ms: AtomicU64::new(0),
+            pg_tx_slow_hold: Mutex::new(None),
+            active_slow_org_pg_tx: AtomicUsize::new(0),
+            peak_slow_org_pg_tx: AtomicUsize::new(0),
+            cas_store: Arc::new(
+                ResumableCasStore::new(
+                    std::env::temp_dir().join(format!("aifina-cas-{}", std::process::id())),
+                )
+                .unwrap_or_else(|_| {
+                    ResumableCasStore::new("/tmp/aifina-cas-fallback")
+                        .unwrap_or_else(|_e| std::process::abort())
+                }),
+            ),
+            authority_enforcement_enabled: Arc::new(AtomicBool::new(false)),
+            boot_verified_orgs: Arc::new(Mutex::new(HashSet::new())),
+            authority_fenced_orgs: Mutex::new(HashMap::new()),
+            authority_anchor: Mutex::new(None),
+            authority_dr_deps: Mutex::new(None),
+            authority_trusted_keys: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Directly constructs a PostgreSQL-backed [`ApiState`] without EVER calling `Self::new` or
+    /// instantiating in-memory `CommandBus`, `SemanticQuery`, `FileCustodyPort`, or SQLite PII Vault.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub(crate) fn assemble_pg_state(
+        config: ApiConfig,
+        placement_router: Arc<PlacementRouter>,
+        admission_control: Arc<PerOrgTokenBucket>,
+        command_bus: Arc<dyn CommandBus>,
+        semantic_query: Arc<dyn SemanticQuery>,
+        pii_vault: Arc<PiiVaultRuntime>,
+        worker_pool: Option<WorkerPool>,
+        entitlement_store: Option<Arc<PgEntitlementStore>>,
+        axlic_issuer: Option<Arc<aifina_licensing::AxlicIssuerService>>,
+        production_fail_closed: bool,
+        shutdown_token: CancellationToken,
+    ) -> Self {
+        let ws_hub = Arc::new(WsIntentHub::new(config.ws_ring_capacity, shutdown_token));
+        let authz = AuthzRuntime::default();
+        let clock_override = Arc::new(AtomicI64::new(-1));
+        let clock_fn = make_clock_fn(Arc::clone(&clock_override));
+        let authority_enforcement_enabled = Arc::new(AtomicBool::new(false));
+        let boot_verified_orgs: Arc<Mutex<HashSet<(String, String, i64)>>> =
+            Arc::new(Mutex::new(HashSet::new()));
+        let enforced_flag = Arc::clone(&authority_enforcement_enabled);
+        let verified_set = Arc::clone(&boot_verified_orgs);
+        placement_router.set_boot_verified_predicate(Arc::new(move |org, pod, epoch| {
+            if !enforced_flag.load(Ordering::Acquire) {
+                return true;
+            }
+            verified_set
+                .lock()
+                .ok()
+                .is_some_and(|g| g.contains(&(org.to_owned(), pod.to_owned(), epoch)))
+        }));
+        let custody: Arc<dyn FileCustodyPort> = Arc::new(PgFileCustody::new(
+            Arc::clone(&placement_router),
+            Arc::clone(&admission_control),
+        ));
+        let router_opt = Some(Arc::clone(&placement_router));
+        let authz_bus: Arc<dyn CommandBus> = Arc::new(AuthzCommandBus::new(
+            command_bus,
+            authz.clone(),
+            router_opt.clone(),
+            Arc::clone(&clock_fn),
+        ));
+        let wrapped_bus: Arc<dyn CommandBus> =
+            Arc::new(PiiLedgerSanitizerMiddleware::new(authz_bus));
+        let wrapped_query: Arc<dyn SemanticQuery> = Arc::new(AuthzSemanticQuery::new(
+            semantic_query,
+            authz.clone(),
+            router_opt,
+            clock_fn,
+        ));
+        let (partner_epoch_repo, partner_radar_repo, partner_handover_repo, partner_brand_repo) =
+            if let Some(cp_pool) = placement_router.cp_pool() {
+                (
+                    Some(Arc::new(aifina_store_pg::PgPartnerEpochRepository::new(
+                        cp_pool.clone(),
+                    ))),
+                    Some(Arc::new(aifina_store_pg::PgPartnerRadarRepository::new(
+                        cp_pool.clone(),
+                    ))),
+                    Some(Arc::new(aifina_store_pg::PgPartnerHandoverRepository::new(
+                        cp_pool.clone(),
+                        Arc::clone(&placement_router),
+                    ))),
+                    Some(Arc::new(aifina_store_pg::PgPartnerBrandRepository::new(
+                        cp_pool.clone(),
+                    ))),
+                )
+            } else {
+                (None, None, None, None)
+            };
+        let partner_epoch_cache = Arc::new(
+            aifina_partners::staff_epoch_revoker::PartnerStaffEpochCache::new(
+                aifina_partners::staff_epoch_revoker::MAX_CACHE_STALENESS_MS,
+            ),
+        );
+        Self {
+            config,
+            ready: AtomicBool::new(true),
+            active_tx_count: AtomicU64::new(0),
+            kill_switch: ArcSwap::from_pointee(KillSwitchSnapshot::default()),
+            authz,
+            pii_vault,
+            idempotency: IdempotencyCoordinator::new(),
+            ws_hub,
+            jti_replay_store: JtiReplayStore::default(),
+            sibling_verifying_keys: HashMap::new(),
+            wire_verifying_keys: HashMap::new(),
+            default_tenant_id: TenantId::from_parts(1_700_000_000_000, 0, 1),
+            default_org_id: OrgId::from_parts(1_700_000_000_000, 0, 1),
+            command_bus: wrapped_bus,
+            semantic_query: wrapped_query,
+            custody,
+            placement_router: Some(placement_router),
+            worker_pool,
+            admission_control,
+            entitlement_store,
+            axlic_issuer,
+            partner_epoch_cache,
+            partner_epoch_repo,
+            partner_radar_repo,
+            partner_handover_repo,
+            partner_brand_repo,
+            partner_assertion_signer: None,
+            partner_assertion_verifier: Arc::new(tokio::sync::RwLock::new(
+                aifina_partners::assertion::PartnerAssertionVerifier::new(),
+            )),
+            partner_handover_snapshot_provider: None,
+            partner_signal_delivery_paused: Arc::new(AtomicBool::new(false)),
+            production_fail_closed: AtomicBool::new(production_fail_closed),
+            bearer_sessions: Mutex::new(HashMap::new()),
+            partner_session_bindings: Mutex::new(HashMap::new()),
+            human_actor_proofs: Mutex::new(HashMap::new()),
+            entitlement_modes: Mutex::new(HashMap::new()),
+            policy_epochs: Mutex::new(HashMap::new()),
+            staff_epochs: Mutex::new(HashMap::new()),
+            partner_grants: Mutex::new(HashMap::new()),
+            sandbox_sessions: Mutex::new(HashMap::new()),
+            session_hygiene: SessionHygieneTracker::default(),
+            tax_hygiene_advisories: Mutex::new(Vec::new()),
+            clock_override_secs: clock_override,
+            committed_business_writes: AtomicU64::new(0),
+            simulated_handler_delay_ms: AtomicU64::new(0),
+            pg_tx_slow_hold: Mutex::new(None),
+            active_slow_org_pg_tx: AtomicUsize::new(0),
+            peak_slow_org_pg_tx: AtomicUsize::new(0),
+            cas_store: Arc::new(
+                ResumableCasStore::new(
+                    std::env::temp_dir().join(format!("aifina-cas-{}", std::process::id())),
+                )
+                .unwrap_or_else(|_| {
+                    ResumableCasStore::new("/tmp/aifina-cas-fallback")
+                        .unwrap_or_else(|_e| std::process::abort())
+                }),
+            ),
+            authority_enforcement_enabled,
+            boot_verified_orgs,
+            authority_fenced_orgs: Mutex::new(HashMap::new()),
+            authority_anchor: Mutex::new(None),
+            authority_dr_deps: Mutex::new(None),
+            authority_trusted_keys: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Constructs an [`ApiState`] wired with explicit [`PlacementRouter`],
+    /// [`PerOrgTokenBucket`], [`CommandBus`], and [`SemanticQuery`] components
+    /// without invoking `Self::new` or constructing any in-memory adapters.
+    #[must_use]
+    pub fn with_pg_components(
+        config: ApiConfig,
+        placement_router: Arc<PlacementRouter>,
+        admission_control: Arc<PerOrgTokenBucket>,
+        command_bus: Arc<dyn CommandBus>,
+        semantic_query: Arc<dyn SemanticQuery>,
+        shutdown_token: CancellationToken,
+    ) -> Self {
+        let pii_vault = Arc::new(PiiVaultRuntime::new_pg_routed(Arc::clone(
+            &placement_router,
+        )));
+        Self::assemble_pg_state(
+            config,
+            placement_router,
+            admission_control,
+            command_bus,
+            semantic_query,
+            pii_vault,
+            None,
+            None,
+            None,
+            false,
+            shutdown_token,
+        )
+    }
+
+    /// Constructs a standalone [`ApiState`] wrapping custom inner [`CommandBus`] and
+    /// [`SemanticQuery`] implementations with the P2.4 [`AuthzCommandBus`] and
+    /// [`AuthzSemanticQuery`] decorators.
+    #[must_use]
+    pub fn with_inner_cqrs(
+        config: ApiConfig,
+        command_bus: Arc<dyn CommandBus>,
+        semantic_query: Arc<dyn SemanticQuery>,
+        shutdown_token: CancellationToken,
+    ) -> Self {
+        let mut state = Self::new(config, shutdown_token);
+        let clock_fn = make_clock_fn(Arc::clone(&state.clock_override_secs));
+        let authz_bus: Arc<dyn CommandBus> = Arc::new(AuthzCommandBus::new(
+            command_bus,
+            state.authz.clone(),
+            None,
+            Arc::clone(&clock_fn),
+        ));
+        state.command_bus = Arc::new(PiiLedgerSanitizerMiddleware::new(authz_bus));
+        state.semantic_query = Arc::new(AuthzSemanticQuery::new(
+            semantic_query,
+            state.authz.clone(),
+            None,
+            clock_fn,
+        ));
+        state
+    }
+}
+use aifina_ports::CommandBus;

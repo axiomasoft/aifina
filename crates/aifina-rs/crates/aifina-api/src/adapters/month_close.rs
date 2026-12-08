@@ -26,10 +26,15 @@ use crate::{
 
 /// Derives host-bound HR vault keys deterministically from the host external signing secret.
 #[must_use]
-pub(crate) fn build_payroll_handler(host_secret: &[u8; 32]) -> Arc<dyn PayrollCommandHandler> {
-    Arc::new(PayrollHandler::new(HrVaultKeys::derive_from_host_secret(
-        host_secret,
-    )))
+pub(crate) fn build_payroll_handler(
+    host_secret: &[u8; 32],
+    egress: Option<Arc<dyn aifina_ports::EgressPort>>,
+) -> Arc<dyn PayrollCommandHandler> {
+    let handler = PayrollHandler::new(HrVaultKeys::derive_from_host_secret(host_secret));
+    match egress {
+        Some(port) => Arc::new(handler.with_egress(port)),
+        None => Arc::new(handler),
+    }
 }
 
 /// Mounts month-close HTTP routes onto `aifina-api`.

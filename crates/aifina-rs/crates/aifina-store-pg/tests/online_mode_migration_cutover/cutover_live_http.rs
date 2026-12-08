@@ -180,7 +180,9 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
     // so Tower `FencedWriteRetryLayer` is guaranteed to hold & replay live writes across the fence!
     let pg_fence_notify = Arc::new(Notify::new());
     let mut writer_handles = Vec::new();
+    let switch_body = json!({ "orgId": org.as_str() }).to_string().into_bytes();
     for i in 0..4usize {
+        let body = switch_body.clone();
         let b_w = bearer.clone();
         let notify = Arc::clone(&pg_fence_notify);
         writer_handles.push(tokio::spawn(async move {
@@ -188,8 +190,6 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
                 notify.notified().await;
                 tokio::time::sleep(Duration::from_millis((i as u64) * 20)).await;
             }
-            let body = serde_json::to_vec(&json!({ "bookCode": "IFRS", "memo": format!("w-{i}") }))
-                .unwrap_or_default();
             let idem = format!("idem-live-cutover-{i}");
             let mut tries = 0usize;
             loop {
@@ -197,7 +197,7 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
                 let res = send_http_req(
                     addr,
                     Method::POST,
-                    "/api/v1/ledger/manual-operations",
+                    "/api/v1/org/switch",
                     &b_w,
                     &[
                         ("Content-Type", "application/json"),
@@ -339,6 +339,7 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
     let (d_dr, d_cr) = verify_ledger_balance_and_seals_pg(&mut su_dst_conn, org.as_str())
         .await
         .map_err(|e| e.to_string())?;
+    assert!(s_dr > 0, "source snapshot must contain posted turnover");
     assert_eq!((s_dr, s_cr), (d_dr, d_cr));
 
     // Verify 4 keyed writers produced exact 4 distinct COMPLETED receipts on target pod (0 loss, 0 duplicates)
@@ -414,19 +415,18 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
     .await?;
 
     // Verify pre-cutover HTTP write commits directly into the encrypted SQLite source BEFORE cutover!
+    let sa_switch_body = json!({ "orgId": org2.as_str() }).to_string().into_bytes();
     {
-        let pre_body = serde_json::to_vec(&json!({ "bookCode": "IFRS", "memo": "sa-pre-fence-0" }))
-            .unwrap_or_default();
         let (st_pre, val_pre) = send_http_req(
             addr,
             Method::POST,
-            "/api/v1/ledger/manual-operations",
+            "/api/v1/org/switch",
             &bearer2,
             &[
                 ("Content-Type", "application/json"),
                 ("Idempotency-Key", "idem-sa-live-cutover-0"),
             ],
-            pre_body,
+            sa_switch_body.clone(),
         )
         .await?;
         assert!(
@@ -516,14 +516,12 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
 
     let mut sa_writer_handles = Vec::new();
     for i in 1..4usize {
+        let body = sa_switch_body.clone();
         let b_w = bearer2.clone();
         let notify = Arc::clone(&sa_fence_notify);
         sa_writer_handles.push(tokio::spawn(async move {
             notify.notified().await;
             tokio::time::sleep(Duration::from_millis(((i - 1) as u64) * 20)).await;
-            let body =
-                serde_json::to_vec(&json!({ "bookCode": "IFRS", "memo": format!("sa-w-{i}") }))
-                    .unwrap_or_default();
             let idem = format!("idem-sa-live-cutover-{i}");
             let mut tries = 0usize;
             loop {
@@ -531,7 +529,7 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
                 let res = send_http_req(
                     addr,
                     Method::POST,
-                    "/api/v1/ledger/manual-operations",
+                    "/api/v1/org/switch",
                     &b_w,
                     &[
                         ("Content-Type", "application/json"),

@@ -2778,6 +2778,24 @@ CREATE TRIGGER trg_worm_rpt_rollup_corr_month_stmt BEFORE UPDATE OR DELETE ON pu
 DROP TRIGGER IF EXISTS trg_worm_rpt_rollup_corr_month_trunc ON public.rpt_rollup_corr_month;
 CREATE TRIGGER trg_worm_rpt_rollup_corr_month_trunc BEFORE TRUNCATE ON public.rpt_rollup_corr_month FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.fin_statutory_policy_version
+CREATE TABLE IF NOT EXISTS public.fin_statutory_policy_version (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    recorded_at BIGINT NOT NULL,
+    policy_jcs TEXT COLLATE "C" NOT NULL CHECK ((policy_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id)
+);
+CREATE INDEX IF NOT EXISTS fin_statutory_policy_slice_idx ON public.fin_statutory_policy_version (org_id, valid_from, recorded_at, id);
+CALL axioma.install_paired_force_rls('public', 'fin_statutory_policy_version', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_statutory_policy_version ON public.fin_statutory_policy_version;
+CREATE TRIGGER trg_worm_fin_statutory_policy_version BEFORE UPDATE OR DELETE ON public.fin_statutory_policy_version FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_statutory_policy_version_stmt ON public.fin_statutory_policy_version;
+CREATE TRIGGER trg_worm_fin_statutory_policy_version_stmt BEFORE UPDATE OR DELETE ON public.fin_statutory_policy_version FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fin_statutory_policy_version_trunc ON public.fin_statutory_policy_version;
+CREATE TRIGGER trg_worm_fin_statutory_policy_version_trunc BEFORE TRUNCATE ON public.fin_statutory_policy_version FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.fin_period_reopen_approval
 CREATE TABLE IF NOT EXISTS public.fin_period_reopen_approval (
     org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
@@ -2808,6 +2826,7 @@ CREATE TABLE IF NOT EXISTS public.fin_tax_amended_delta (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     source_document_id TEXT COLLATE "C" NOT NULL CHECK (source_document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     source_entry_id TEXT COLLATE "C" NOT NULL CHECK (source_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_line_no BIGINT NOT NULL CHECK (source_line_no BETWEEN 1 AND 65535),
     err_fiscal_year BIGINT NOT NULL,
     detected_posting_period TEXT COLLATE "C" NOT NULL,
     tax_code TEXT COLLATE "C" NOT NULL,
@@ -2824,8 +2843,8 @@ CREATE TABLE IF NOT EXISTS public.fin_tax_amended_delta (
     created_at_ms BIGINT NOT NULL,
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id,source_document_id) REFERENCES doc_header(org_id,id),
-    FOREIGN KEY (org_id,source_entry_id) REFERENCES fin_journal_entry(org_id,id),
-    UNIQUE (org_id,source_document_id,source_entry_id,tax_code)
+    FOREIGN KEY (org_id,source_entry_id,source_line_no) REFERENCES fin_journal_line(org_id,entry_id,line_no),
+    UNIQUE (org_id,source_document_id,source_entry_id,source_line_no,tax_code)
 );
 CALL axioma.install_paired_force_rls('public', 'fin_tax_amended_delta', 'org_id', NULL, NULL, true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_tax_amended_delta ON public.fin_tax_amended_delta;
@@ -3223,6 +3242,37 @@ CREATE INDEX IF NOT EXISTS pay_calc_person_periods_idx ON public.pay_calc_regist
 CALL axioma.install_paired_force_rls('public', 'pay_calc_register', 'org_id', 'direction_id', 'is_sensitive_entry', false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_pay_calc_register_trunc ON public.pay_calc_register;
 CREATE TRIGGER trg_worm_pay_calc_register_trunc BEFORE TRUNCATE ON public.pay_calc_register FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.hr_efs1_delivery_claim
+CREATE TABLE IF NOT EXISTS public.hr_efs1_delivery_claim (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    actor_id TEXT COLLATE "C" NOT NULL CHECK (actor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    idempotency_key TEXT COLLATE "C" NOT NULL,
+    xml_vaulter_ref TEXT COLLATE "C" NOT NULL,
+    delivery_jcs TEXT COLLATE "C" CHECK ((delivery_jcs IS NULL OR ((delivery_jcs::jsonb IS NOT NULL)))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, id) REFERENCES hr_efs1_outbox (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS hr_efs1_delivery_key_uq ON public.hr_efs1_delivery_claim (org_id, idempotency_key);
+CALL axioma.install_paired_force_rls('public', 'hr_efs1_delivery_claim', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_hr_efs1_delivery_claim_trunc ON public.hr_efs1_delivery_claim;
+CREATE TRIGGER trg_worm_hr_efs1_delivery_claim_trunc BEFORE TRUNCATE ON public.hr_efs1_delivery_claim FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_npd_receipt
+CREATE TABLE IF NOT EXISTS public.pay_npd_receipt (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    fns_receipt_uuid TEXT COLLATE "C" NOT NULL CHECK (fns_receipt_uuid = lower(fns_receipt_uuid)),
+    confirmation_jcs TEXT COLLATE "C" NOT NULL CHECK ((confirmation_jcs::jsonb IS NOT NULL)),
+    consumed_by_register_id TEXT COLLATE "C" CHECK ((consumed_by_register_id IS NULL OR (consumed_by_register_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, consumed_by_register_id) REFERENCES pay_calc_register (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_npd_receipt_uuid_uq ON public.pay_npd_receipt (org_id, fns_receipt_uuid);
+CALL axioma.install_paired_force_rls('public', 'pay_npd_receipt', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_npd_receipt_trunc ON public.pay_npd_receipt;
+CREATE TRIGGER trg_worm_pay_npd_receipt_trunc BEFORE TRUNCATE ON public.pay_npd_receipt FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 -- Table: public.tax_jurisdiction
 CREATE TABLE IF NOT EXISTS public.tax_jurisdiction (
@@ -4107,7 +4157,7 @@ CREATE OR REPLACE FUNCTION axioma.journal_line_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 BEGIN
 IF NOT EXISTS(SELECT 1 FROM fin_journal_entry e WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.book_code=NEW.book_code AND e.is_red_storno=NEW.is_red_storno AND e.is_sensitive_entry=NEW.is_sensitive_entry AND e.recon_bridge_code=NEW.recon_bridge_code AND (e.reversal_of_id IS NULL)=(NEW.storno_of_line_id IS NULL)) THEN RAISE EXCEPTION 'ERR_JOURNAL_LINE_HEADER' USING ERRCODE='23514'; END IF;
-IF EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id) THEN RAISE EXCEPTION 'ERR_ENTRY_ALREADY_SEALED' USING ERRCODE='23514'; END IF;
+IF EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id) THEN RAISE EXCEPTION 'ERR_ENTRY_ALREADY_SEALED' USING ERRCODE='55000'; END IF;
 IF (NEW.amount_minor=0 AND NEW.base_amount_minor=0 AND NEW.nu_amount_minor=0 AND NEW.qty_micro=0) OR ((NEW.is_red_storno AND NEW.amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.amount_minor<0) OR (NEW.is_red_storno AND NEW.base_amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.base_amount_minor<0) OR (NEW.is_red_storno AND NEW.nu_amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.nu_amount_minor<0) OR (NEW.is_red_storno AND NEW.qty_micro>0) OR (NOT NEW.is_red_storno AND NEW.qty_micro<0)) THEN RAISE EXCEPTION 'ERR_JOURNAL_SIGN' USING ERRCODE='23514'; END IF;
 IF NOT EXISTS(SELECT 1 FROM fin_account_version v JOIN fin_account a ON a.org_id=v.org_id AND a.id=v.account_id JOIN fin_journal_entry e ON e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.book_code=NEW.book_code
  WHERE v.org_id=NEW.org_id AND v.id=NEW.account_version_id AND v.is_postable AND a.book_scope IN ('SHARED',NEW.book_code)
@@ -4123,7 +4173,7 @@ CREATE TRIGGER journal_line_guard BEFORE INSERT ON fin_journal_line FOR EACH ROW
 CREATE OR REPLACE FUNCTION axioma.journal_pair_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 BEGIN
-IF EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id) THEN RAISE EXCEPTION 'ERR_ENTRY_ALREADY_SEALED' USING ERRCODE='23514'; END IF;
+IF EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id) THEN RAISE EXCEPTION 'ERR_ENTRY_ALREADY_SEALED' USING ERRCODE='55000'; END IF;
 IF NOT EXISTS(SELECT 1 FROM fin_journal_line d JOIN fin_journal_line c ON c.org_id=d.org_id AND c.entry_id=d.entry_id
  JOIN fin_account_version dv ON dv.org_id=d.org_id AND dv.id=d.account_version_id JOIN fin_account_version cv ON cv.org_id=c.org_id AND cv.id=c.account_version_id
  WHERE d.org_id=NEW.org_id AND d.entry_id=NEW.entry_id AND d.book_code=NEW.book_code AND c.book_code=NEW.book_code
@@ -4342,44 +4392,49 @@ DECLARE
     actor text := current_setting('axioma.actor_id');
     persona text := regexp_replace(current_setting('axioma.active_persona'), '^builtin[.]', '');
     state text;
+    current_epoch bigint;
 BEGIN
     IF current_setting('axioma.visible_direction_ids')<>'*' OR book NOT IN ('RSBU','MGMT','MGMT_ELIM')
        OR month_id !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' OR nullif(btrim(reason_text),'') IS NULL
        THEN RAISE EXCEPTION 'ERR_PERIOD_AUTHORITY'; END IF;
+    IF NOT (CASE
+        WHEN action='ledger.period.soft_close' THEN persona IN ('owner','cfo')
+        WHEN action IN ('ledger.period.hard_close','ledger.period.seal_bfo') THEN persona IN ('owner','chief_accountant','cfo')
+        WHEN action IN ('ledger.period.approve_reopen','ledger.period.reopen') THEN persona IN ('owner','chief_accountant')
+        ELSE FALSE END) THEN RAISE EXCEPTION 'ERR_PERIOD_AUTHORITY'; END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended(org||':period:'||book||':'||month_id,0));
-    IF action='ledger.period.soft_close' AND persona IN ('owner','cfo') THEN
+    SELECT lock_status,lock_epoch INTO state,current_epoch FROM fin_period_lock
+    WHERE org_id=org AND book_code=book AND period_id=month_id FOR UPDATE;
+    IF state='BFO_APPROVED_SEALED' THEN RAISE EXCEPTION 'ERR_SEALED_BFO_IMMUTABLE'; END IF;
+    IF current_epoch IS NOT NULL AND current_epoch<>epoch THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH'; END IF;
+    IF action='ledger.period.soft_close' THEN
         INSERT INTO fin_period_lock(org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at)
         VALUES(org,book,month_id,'OPEN',1,actor,now_ms) ON CONFLICT DO NOTHING;
         UPDATE fin_period_lock SET lock_status='SOFT_CLOSED',lock_epoch=lock_epoch+1,updated_by=actor,updated_at=now_ms
         WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch AND lock_status='OPEN';
-    ELSIF action='ledger.period.hard_close' AND persona IN ('owner','chief_accountant','cfo') THEN
-        SELECT lock_status INTO state FROM fin_period_lock WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch FOR UPDATE;
-        IF state='BFO_APPROVED_SEALED' THEN RAISE EXCEPTION 'ERR_SEALED_BFO_IMMUTABLE'; END IF;
+    ELSIF action='ledger.period.hard_close' THEN
         IF state IS DISTINCT FROM 'SOFT_CLOSED' THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH'; END IF;
         IF EXISTS(SELECT 1 FROM doc_draft_entry WHERE org_id=org AND bec_quarantine_flag=TRUE AND status<>'POSTED') THEN
             RAISE EXCEPTION 'ERR_PERIOD_QUARANTINE';
         END IF;
         UPDATE fin_period_lock SET lock_status='HARD_CLOSED',lock_epoch=lock_epoch+1,updated_by=actor,updated_at=now_ms
         WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch AND lock_status='SOFT_CLOSED';
-    ELSIF action='ledger.period.seal_bfo' AND persona IN ('owner','chief_accountant','cfo') THEN
-        SELECT lock_status INTO state FROM fin_period_lock WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch FOR UPDATE;
-        IF state='BFO_APPROVED_SEALED' THEN RAISE EXCEPTION 'ERR_SEALED_BFO_IMMUTABLE'; END IF;
+    ELSIF action='ledger.period.seal_bfo' THEN
         IF state IS DISTINCT FROM 'HARD_CLOSED' THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH'; END IF;
         UPDATE fin_period_lock SET lock_status='BFO_APPROVED_SEALED',lock_epoch=lock_epoch+1,updated_by=actor,updated_at=now_ms
         WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch AND lock_status='HARD_CLOSED';
-    ELSIF persona IN ('owner','chief_accountant') AND action IN ('ledger.period.approve_reopen','ledger.period.reopen') THEN
-        SELECT lock_status INTO state FROM fin_period_lock WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch FOR UPDATE;
-        IF state='BFO_APPROVED_SEALED' THEN RAISE EXCEPTION 'ERR_SEALED_BFO_IMMUTABLE'; END IF;
+    ELSE
         IF state IS DISTINCT FROM 'HARD_CLOSED' THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH'; END IF;
         IF action='ledger.period.approve_reopen' THEN
             INSERT INTO fin_period_reopen_approval(org_id,id,book_code,period_id,lock_epoch,approver_id,requester_id,reason,created_at_ms)
-            VALUES(org,decision,book,month_id,epoch,actor,requester,reason_text,now_ms);
+            VALUES(org,decision,book,month_id,epoch,actor,requester,reason_text,now_ms)
+            ON CONFLICT (org_id,book_code,period_id,lock_epoch) DO NOTHING;
         ELSE
             UPDATE fin_period_lock SET lock_status='SOFT_CLOSED',lock_epoch=lock_epoch+1,
                 updated_by=actor,updated_at=now_ms,reopen_approval_id=approval
             WHERE org_id=org AND book_code=book AND period_id=month_id AND lock_epoch=epoch;
         END IF;
-    ELSE RAISE EXCEPTION 'ERR_PERIOD_AUTHORITY'; END IF;
+    END IF;
     IF NOT FOUND THEN RAISE EXCEPTION 'ERR_PERIOD_EPOCH'; END IF;
 END $$;
 ALTER FUNCTION axioma.transition_book_period(text,text,text,bigint,text,text,text,text,bigint) OWNER TO axioma_ledger_guard;
@@ -4496,7 +4551,7 @@ CREATE TRIGGER period_amendment_source BEFORE INSERT ON fin_tax_amended_delta FO
 CREATE OR REPLACE FUNCTION axioma.record_tax_amended_delta(
     delta_id text,doc_id text,entry_id text,err_year bigint,detected_period text,tax_code_arg text,
     curr text,base_minor bigint,r_num bigint,r_den bigint,r_bps bigint,tax_minor bigint,
-    restatement_year bigint,pack_hash text,rule_hash text,now_ms bigint) RETURNS void
+    restatement_year bigint,pack_hash text,rule_hash text,now_ms bigint,source_line bigint) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 DECLARE org text := current_setting('axioma.org_id');
 BEGIN
@@ -4504,13 +4559,13 @@ BEGIN
     INSERT INTO public.fin_tax_amended_delta(
         org_id,id,source_document_id,source_entry_id,err_fiscal_year,detected_posting_period,tax_code,
         currency,base_delta_minor,err_year_rate_num,err_year_rate_den,err_year_tax_rate_bps,
-        tax_delta_minor,amended_status,retro_bfo_restatement_year,pack_sha256,rule_snapshot_hash,created_at_ms)
+        tax_delta_minor,amended_status,retro_bfo_restatement_year,pack_sha256,rule_snapshot_hash,created_at_ms,source_line_no)
     VALUES(org,delta_id,doc_id,entry_id,err_year,detected_period,tax_code_arg,curr,base_minor,
-        r_num,r_den,r_bps,tax_minor,'PENDING_AMENDED_RETURN',restatement_year,pack_hash,rule_hash,now_ms);
+        r_num,r_den,r_bps,tax_minor,'PENDING_AMENDED_RETURN',restatement_year,pack_hash,rule_hash,now_ms,source_line);
 END $$;
-ALTER FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint) OWNER TO axioma_ledger_guard;
-REVOKE ALL ON FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint) TO axioma_app;
+ALTER FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint,bigint) OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint,bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.record_tax_amended_delta(text,text,text,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,text,bigint,bigint) TO axioma_app;
 CREATE OR REPLACE FUNCTION axioma.link_tax_amended_snapshot(
     link_id text,delta_id text,filing_unit text,pack_hash text,rule_hash text,now_ms bigint) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
@@ -4971,7 +5026,7 @@ IF NOT EXISTS(
         OR (e.entry_kind<>'settlement_reclass' AND e.is_red_storno=NEW.is_red_storno AND (e.reversal_of_id IS NULL)=(NEW.storno_of_line_id IS NULL))
       )
 ) THEN RAISE EXCEPTION 'ERR_JOURNAL_LINE_HEADER' USING ERRCODE='23514'; END IF;
-IF EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id) THEN RAISE EXCEPTION 'ERR_ENTRY_ALREADY_SEALED' USING ERRCODE='23514'; END IF;
+IF EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id) THEN RAISE EXCEPTION 'ERR_ENTRY_ALREADY_SEALED' USING ERRCODE='55000'; END IF;
 IF (NEW.amount_minor=0 AND NEW.base_amount_minor=0 AND NEW.nu_amount_minor=0 AND NEW.qty_micro=0) OR ((NEW.is_red_storno AND NEW.amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.amount_minor<0) OR (NEW.is_red_storno AND NEW.base_amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.base_amount_minor<0) OR (NEW.is_red_storno AND NEW.nu_amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.nu_amount_minor<0) OR (NEW.is_red_storno AND NEW.qty_micro>0) OR (NOT NEW.is_red_storno AND NEW.qty_micro<0)) THEN RAISE EXCEPTION 'ERR_JOURNAL_SIGN' USING ERRCODE='23514'; END IF;
 IF NOT EXISTS(SELECT 1 FROM fin_account_version v JOIN fin_account a ON a.org_id=v.org_id AND a.id=v.account_id JOIN fin_journal_entry e ON e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.book_code=NEW.book_code
  WHERE v.org_id=NEW.org_id AND v.id=NEW.account_version_id AND v.is_postable AND a.book_scope IN ('SHARED',NEW.book_code)
@@ -5170,7 +5225,7 @@ IF NOT EXISTS(
         OR (e.entry_kind<>'settlement_reclass' AND e.is_red_storno=NEW.is_red_storno AND (e.reversal_of_id IS NULL)=(NEW.storno_of_line_id IS NULL))
       )
 ) THEN RAISE EXCEPTION 'ERR_JOURNAL_LINE_HEADER' USING ERRCODE='23514'; END IF;
-IF EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id) THEN RAISE EXCEPTION 'ERR_ENTRY_ALREADY_SEALED' USING ERRCODE='23514'; END IF;
+IF EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=NEW.org_id AND entry_id=NEW.entry_id) THEN RAISE EXCEPTION 'ERR_ENTRY_ALREADY_SEALED' USING ERRCODE='55000'; END IF;
 IF (NEW.amount_minor=0 AND NEW.base_amount_minor=0 AND NEW.nu_amount_minor=0 AND NEW.qty_micro=0) OR ((NEW.is_red_storno AND NEW.amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.amount_minor<0) OR (NEW.is_red_storno AND NEW.base_amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.base_amount_minor<0) OR (NEW.is_red_storno AND NEW.nu_amount_minor>0) OR (NOT NEW.is_red_storno AND NEW.nu_amount_minor<0) OR (NEW.is_red_storno AND NEW.qty_micro>0) OR (NOT NEW.is_red_storno AND NEW.qty_micro<0)) THEN RAISE EXCEPTION 'ERR_JOURNAL_SIGN' USING ERRCODE='23514'; END IF;
 IF NOT EXISTS(SELECT 1 FROM fin_account_version v JOIN fin_account a ON a.org_id=v.org_id AND a.id=v.account_id JOIN fin_journal_entry e ON e.org_id=NEW.org_id AND e.id=NEW.entry_id AND e.book_code=NEW.book_code
  WHERE v.org_id=NEW.org_id AND v.id=NEW.account_version_id AND v.is_postable AND a.book_scope IN ('SHARED',NEW.book_code)

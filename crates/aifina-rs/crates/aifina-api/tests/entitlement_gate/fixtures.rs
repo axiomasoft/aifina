@@ -257,6 +257,7 @@ impl P26PgHarness {
         let pub_b64 = B64_STANDARD.encode(sk.verifying_key().to_bytes());
         let keys_json = json!({ "keys": { TEST_AXLIC_KEY_ID: pub_b64 } }).to_string();
         PgServerConfig {
+            payroll_egress_config_path: None,
             cp_dsn: self.pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
             default_pod_id: Some(self.pod_id.clone()),
             default_pod_rw_dsn: Some(self.pg.odyssey_runtime_dsn()),

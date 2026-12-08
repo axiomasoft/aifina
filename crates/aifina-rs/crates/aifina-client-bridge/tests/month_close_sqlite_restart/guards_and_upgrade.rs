@@ -2,12 +2,9 @@
 //! redacted HR PII verification, restricted direction payroll summary isolation,
 //! late rollback snapshot comparison, and real P3.6 predecessor upgrade.
 
-use std::collections::BTreeMap;
-
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx, TenantId,
 };
-use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use aifina_store_sqlite::{
     apply_journal_migration, apply_month_close_migration, apply_settlement_migration,
     rusqlite::{Connection, params},
@@ -19,53 +16,42 @@ use aifina_testkit::month_close_scenario::{
 use serde_json::json;
 use zeroize::Zeroizing;
 
-/// Controlled mock `EgressPort` for FNS NPD receipt confirmation and SFR EFS-1 delivery.
-pub(super) struct MockEgressPort {
-    pub(super) npd_inn: String,
-    pub(super) npd_issued_on: String,
-    pub(super) npd_amount_minor: i64,
-}
-
-impl EgressPort for MockEgressPort {
-    fn send_signed_or_pinned_request<'a>(
-        &'a self,
-        req: &'a EgressRequest,
-    ) -> BoxFuture<'a, Result<EgressResponse, aifina_core::ProblemDetails>> {
-        let body = if req.connector_key == "fns_npd" {
-            let uuid = req.target_uri.rsplit('/').next().unwrap_or("npd-1");
-            json!({
-                "receiptUuid": uuid,
-                "payeeInn": self.npd_inn,
-                "issuedOn": self.npd_issued_on,
-                "amount": {"currency": "RUB", "minor": self.npd_amount_minor.to_string()},
-                "status": "VALID"
-            })
-        } else {
-            json!({"delivered": true, "deliveryReceiptId": "SFR-SQLITE-DEL-001"})
-        };
-        let bytes = serde_json::to_vec(&body).unwrap_or_default();
-        Box::pin(async move {
-            Ok(EgressResponse {
-                status_code: 200,
-                headers: BTreeMap::new(),
-                body_bytes: bytes,
-            })
-        })
-    }
-}
-
-/// Snapshot of durable SQLite state for exact rollback comparison across late failures.
+/// Deterministic key-ordered snapshot of durable SQLite rows (including `fin_journal_line`)
+/// for exact rollback verification across late replacement failures.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct SqliteRollbackSnap {
     pub(super) period_state: (String, i64),
     pub(super) runs: Vec<(String, String)>,
-    pub(super) entries: i64,
-    pub(super) seals: i64,
-    pub(super) vat_snaps: i64,
-    pub(super) dt_items: i64,
-    pub(super) dt_bals: i64,
-    pub(super) outbox: i64,
-    pub(super) receipts: i64,
+    pub(super) table_rows: Vec<(&'static str, Vec<String>)>,
+}
+
+fn dump_ordered_rows(conn: &Connection, sql: &str, org: &str) -> Result<Vec<String>, String> {
+    use aifina_store_sqlite::rusqlite::types::ValueRef;
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let ncols = stmt.column_count();
+    let rows = stmt
+        .query_map(params![org], |r| {
+            let mut out = String::new();
+            for i in 0..ncols {
+                if i > 0 {
+                    out.push('|');
+                }
+                match r.get_ref(i)? {
+                    ValueRef::Null => out.push_str("NULL"),
+                    ValueRef::Integer(v) => out.push_str(&v.to_string()),
+                    ValueRef::Real(_) => {
+                        return Err(aifina_store_sqlite::rusqlite::Error::InvalidQuery);
+                    }
+                    ValueRef::Text(b) => out.push_str(&String::from_utf8_lossy(b)),
+                    ValueRef::Blob(b) => out.push_str(&hex::encode(b)),
+                }
+            }
+            Ok(out)
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(rows)
 }
 
 pub(super) fn capture_rollback_snap(
@@ -88,20 +74,24 @@ pub(super) fn capture_rollback_snap(
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
-    let cnt = |sql: &str| -> Result<i64, String> {
-        conn.query_row(sql, params![org], |r| r.get(0))
-            .map_err(|e| e.to_string())
-    };
+    let mut table_rows = Vec::with_capacity(8);
+    for (tbl, ord) in [
+        ("fin_journal_entry", "id"),
+        ("fin_journal_line", "entry_id, line_no"),
+        ("fin_entry_seal", "entry_id"),
+        ("tax_vat_170_proportion_snap", "id"),
+        ("tax_deferred_item_snap", "id"),
+        ("tax_deferred_balance_snap", "id"),
+        ("sync_outbox", "id"),
+        ("local_cmd_receipt", "idempotency_key"),
+    ] {
+        let sql = format!("SELECT * FROM {tbl} WHERE org_id=?1 ORDER BY {ord}");
+        table_rows.push((tbl, dump_ordered_rows(conn, &sql, org)?));
+    }
     Ok(SqliteRollbackSnap {
         period_state,
         runs,
-        entries: cnt("SELECT COUNT(*) FROM fin_journal_entry WHERE org_id=?1")?,
-        seals: cnt("SELECT COUNT(*) FROM fin_entry_seal WHERE org_id=?1")?,
-        vat_snaps: cnt("SELECT COUNT(*) FROM tax_vat_170_proportion_snap WHERE org_id=?1")?,
-        dt_items: cnt("SELECT COUNT(*) FROM tax_deferred_item_snap WHERE org_id=?1")?,
-        dt_bals: cnt("SELECT COUNT(*) FROM tax_deferred_balance_snap WHERE org_id=?1")?,
-        outbox: cnt("SELECT COUNT(*) FROM sync_outbox WHERE org_id=?1")?,
-        receipts: cnt("SELECT COUNT(*) FROM local_cmd_receipt WHERE org_id=?1")?,
+        table_rows,
     })
 }
 

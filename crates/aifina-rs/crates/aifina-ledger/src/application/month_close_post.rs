@@ -15,42 +15,37 @@ use crate::domain::journal::storno::StornoMode;
 use crate::domain::journal::{JournalEntry, JournalLine, PostingGroup, ReconBridgeCode};
 use crate::domain::month_close::deferred_tax::DeferredTaxPlan;
 use crate::domain::month_close::inputs::{
-    CostAllocationSchedule, CostClosingInput, CostPoolLedgerBalances, PrecheckFacts,
+    CostAllocationSchedule, CostClosingInput, CostPoolLedgerBalances,
 };
 use crate::domain::month_close::{
     CloseStage, PlannedCloseEntry, month_close_err, quarter_for_period,
 };
 use crate::domain::periods::statutory_policy::PinnedMonthClosePolicy;
-use crate::ports::month_close::MonthCloseRepository;
+use crate::ports::month_close::{
+    CloseRunOutcomeKind, MonthCloseReceipt, MonthCloseRepository, MonthCloseRunRecord,
+};
 
-pub(crate) fn merge_precheck(
-    live: &PrecheckFacts,
-    sub: &PrecheckFacts,
-    missing_sched: &[String],
-) -> PrecheckFacts {
-    let mut out = sub.clone();
-    for (k, v) in &live.negative_disallowed_balances {
-        out.negative_disallowed_balances.insert(k.clone(), *v);
-    }
-    out.missing_subkonto_lines
-        .extend(live.missing_subkonto_lines.iter().cloned());
-    out.trial_balance_imbalance_minor += live.trial_balance_imbalance_minor;
-    for d in &live.non_working_dates {
-        if !out.non_working_dates.contains(d) {
-            out.non_working_dates.push(*d);
-        }
-    }
-    for c in &live.missing_fx_quote_currencies {
-        if !out.missing_fx_quote_currencies.contains(c) {
-            out.missing_fx_quote_currencies.push(*c);
-        }
-    }
-    for obj in missing_sched {
-        if !out.missing_object_schedules.contains(obj) {
-            out.missing_object_schedules.push(obj.clone());
-        }
-    }
-    out
+pub(crate) fn noop_receipt(
+    prev: &MonthCloseRunRecord,
+    fp: String,
+    cur: aifina_core::CurrencyCode,
+) -> Result<MonthCloseReceipt, ProblemDetails> {
+    let pre = serde_json::from_str(&prev.precheck_36_report_jcs).map_err(|e| {
+        month_close_err("aifina.ledger.invalid_precheck_report", e.to_string(), 500)
+    })?;
+    let res_m = Money::new(prev.pbu18_identity_residual_minor, cur)
+        .map_err(|e| month_close_err("aifina.ledger.overflow", e.to_string(), 500))?;
+    Ok(MonthCloseReceipt {
+        close_run_id: prev.id.clone(),
+        outcome: CloseRunOutcomeKind::NoopAlreadyCurrent,
+        input_fingerprint: fp,
+        superseded_run_id: None,
+        reversed_entry_count: 0,
+        emitted_entry_ids: Vec::new(),
+        pbu18_rounded_terms_count: prev.pbu18_rounded_terms_count,
+        pbu18_identity_residual: res_m,
+        precheck: pre,
+    })
 }
 
 pub(crate) fn build_cost_closing_input(
@@ -112,6 +107,33 @@ impl ClosePostCtx {
         is_reformation: bool,
     ) -> Result<Option<JournalEntryId>, ProblemDetails> {
         let mut last = None;
+        for movement in planned {
+            if let Some(id) = self
+                .post_entry(repo, std::slice::from_ref(movement), is_reformation)
+                .await?
+            {
+                last = Some(id);
+            }
+        }
+        Ok(last)
+    }
+
+    async fn post_entry<R: MonthCloseRepository>(
+        &mut self,
+        repo: &mut R,
+        planned: &[PlannedCloseEntry],
+        is_reformation: bool,
+    ) -> Result<Option<JournalEntryId>, ProblemDetails> {
+        let Some(first) = planned.first() else {
+            return Ok(None);
+        };
+        let mut entry = JournalEntry {
+            book_code: self.book,
+            occurred_on: None,
+            lines: Vec::with_capacity(planned.len() * 2),
+            pairs: Vec::with_capacity(planned.len()),
+        };
+        let mut has_nu = false;
         let d = self.period_end.inner();
         let qtr = quarter_for_period(&format!("{:04}-{:02}", d.year(), d.month()))?;
         for p in planned {
@@ -179,80 +201,89 @@ impl ClosePostCtx {
                 tax_diff_code: p.tax_diff_code.clone(),
                 tax_calculation_id: None,
             };
-            let bridge = match p.stage {
-                CloseStage::Stage8CurrentTax => ReconBridgeCode::CurrentProfitTax,
-                CloseStage::Stage9DeferredTax => ReconBridgeCode::TaxTemporaryDiff,
-                _ if self.book == BookScope::Mgmt => ReconBridgeCode::ScopeMgmtOnly,
-                _ => ReconBridgeCode::ValuationPolicyDiff,
-            };
-            let group = PostingGroup {
-                document_id: None,
-                economic_date: self.period_end,
-                doc_signed_on: self.period_end,
-                edo_received_on: None,
-                occurred_on: self.period_end,
-                tax_period_nu: (dr_nv != 0 || cr_nv != 0).then(|| qtr.clone()),
-                vat_period: None,
-                vat_sheet_kind: None,
-                functional_currency: p.currency,
-                recon_bridge_code: bridge,
-                entries: vec![JournalEntry {
-                    book_code: self.book,
-                    occurred_on: None,
-                    lines: vec![
-                        mk(&dr, LegSide::Debit, dr_nm, dr_extra, dr_dim_id),
-                        mk(&cr, LegSide::Credit, cr_nm, cr_extra, cr_dim_id),
-                    ],
-                    pairs: vec![make_pair(1, 2, bm, pair_nm)],
-                }],
-            };
-            let desc = Some(match &p.analytic_key {
-                Some(k) if !p.description.contains(k.as_str()) => {
-                    format!("{} [target={k}]", p.description)
-                }
-                _ => p.description.clone(),
-            });
-            let sealed = if is_reformation {
-                PostingPipeline::commit_year_reformation(
-                    repo,
-                    group,
-                    self.run_id.clone(),
-                    desc,
-                    self.now_ms,
-                )
-                .await?
-            } else {
-                PostingPipeline::commit_month_close(
-                    repo,
-                    group,
-                    self.run_id.clone(),
-                    desc,
-                    self.now_ms,
-                )
-                .await?
-            };
-            let eid = sealed.identities[0].id.clone();
-            self.emitted.push(eid.clone());
-            last = Some(eid);
+            let debit_no = u16::try_from(entry.lines.len() + 1)
+                .map_err(|e| month_close_err("aifina.ledger.overflow", e.to_string(), 422))?;
+            let credit_no = debit_no.checked_add(1).ok_or_else(|| {
+                month_close_err("aifina.ledger.overflow", "journal line counter", 422)
+            })?;
+            entry
+                .lines
+                .push(mk(&dr, LegSide::Debit, dr_nm, dr_extra, dr_dim_id));
+            entry
+                .lines
+                .push(mk(&cr, LegSide::Credit, cr_nm, cr_extra, cr_dim_id));
+            entry
+                .pairs
+                .push(make_pair(debit_no, credit_no, bm, pair_nm));
+            has_nu |= dr_nv != 0 || cr_nv != 0;
         }
-        Ok(last)
+        if entry.pairs.is_empty() {
+            return Ok(None);
+        }
+        let bridge = match first.stage {
+            CloseStage::Stage8CurrentTax => ReconBridgeCode::CurrentProfitTax,
+            CloseStage::Stage9DeferredTax => ReconBridgeCode::TaxTemporaryDiff,
+            _ if self.book == BookScope::Mgmt => ReconBridgeCode::ScopeMgmtOnly,
+            _ => ReconBridgeCode::ValuationPolicyDiff,
+        };
+        let group = PostingGroup {
+            document_id: None,
+            economic_date: self.period_end,
+            doc_signed_on: self.period_end,
+            edo_received_on: None,
+            occurred_on: self.period_end,
+            tax_period_nu: has_nu.then_some(qtr),
+            vat_period: None,
+            vat_sheet_kind: None,
+            functional_currency: first.currency,
+            recon_bridge_code: bridge,
+            entries: vec![entry],
+        };
+        let desc = Some(match &first.analytic_key {
+            Some(k) if !first.description.contains(k.as_str()) => {
+                format!("{} [target={k}]", first.description)
+            }
+            _ => first.description.clone(),
+        });
+        let sealed = if is_reformation {
+            PostingPipeline::commit_year_reformation(
+                repo,
+                group,
+                self.run_id.clone(),
+                desc,
+                self.now_ms,
+            )
+            .await?
+        } else {
+            PostingPipeline::commit_month_close(repo, group, self.run_id.clone(), desc, self.now_ms)
+                .await?
+        };
+        let eid = sealed.identities[0].id.clone();
+        self.emitted.push(eid.clone());
+        Ok(Some(eid))
     }
 }
 
 pub(crate) async fn persist_deferred_snapshots<R: MonthCloseRepository>(
     repo: &mut R,
-    rid: &PrefixedUlid,
+    ctx: &mut ClosePostCtx,
     period: &str,
     dt: &DeferredTaxPlan,
-    last_entry: Option<&JournalEntryId>,
-    now: i64,
 ) -> Result<(), ProblemDetails> {
     for it in &dt.items {
-        repo.persist_deferred_item_snap(rid, it, now).await?;
+        repo.persist_deferred_item_snap(&ctx.run_id, it, ctx.now_ms)
+            .await?;
     }
     for bal in &dt.balances {
-        repo.persist_deferred_balance_snap(rid, period, bal, last_entry, now)
-            .await?;
+        let entry_id = ctx.post_entry(repo, &bal.movements, false).await?;
+        repo.persist_deferred_balance_snap(
+            &ctx.run_id,
+            period,
+            &bal.snapshot,
+            entry_id.as_ref(),
+            ctx.now_ms,
+        )
+        .await?;
     }
     Ok(())
 }

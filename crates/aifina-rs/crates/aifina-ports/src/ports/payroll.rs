@@ -11,6 +11,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
+mod delivery;
+pub use delivery::{Efs1DeliveryClaim, Efs1DeliveryClaims, Efs1DeliveryConfirmation};
+
+/// HR commands whose verification or delivery uses an external provider.
+#[must_use]
+pub fn uses_controlled_egress(key: &str) -> bool {
+    matches!(key, "payroll.npd.confirm_receipt" | "hr.efs1.submit_signed")
+}
+
 /// Stored server-verified FNS NPD receipt confirmation (`EgressPort` verified before write TX).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -374,12 +383,14 @@ pub trait DynSyncPayrollRepo {
 pub trait PayrollCommandHandler: Send + Sync {
     /// Returns the required RBAC ability for `key`, or `None` if not a payroll/HR command.
     fn ability(&self, key: &str) -> Option<&'static str>;
+    /// Checks the current role on every call, including lookups of previously completed egress commands.
+    fn authorize_egress(&self, ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails>;
     /// Optional 32-byte host-derived secret used to key outbox/receipt PII redaction HMAC digests.
     fn redaction_key_material(&self) -> Option<[u8; 32]> {
         None
     }
     /// Optional pre-transaction network/egress verification step executed strictly BEFORE opening
-    /// any DB write transaction (e.g. FNS NPD receipt confirmation, SFR EFS-1 container delivery).
+    /// the business write transaction (e.g. FNS NPD receipt confirmation, SFR EFS-1 container delivery).
     /// Returns `Ok(Some(prepared_json))` to substitute into TX dispatch, or `Ok(None)` when none needed.
     fn pre_tx_prepare<'a>(
         &'a self,
@@ -387,6 +398,7 @@ pub trait PayrollCommandHandler: Send + Sync {
         _key: &'a str,
         _raw_json: &'a str,
         _now_ms: i64,
+        _claims: &'a dyn Efs1DeliveryClaims,
     ) -> BoxFuture<'a, Result<Option<String>, ProblemDetails>> {
         Box::pin(async { Ok(None) })
     }

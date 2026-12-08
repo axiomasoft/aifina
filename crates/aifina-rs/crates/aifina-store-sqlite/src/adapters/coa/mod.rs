@@ -2,7 +2,6 @@
 
 mod account_versions;
 mod dimension_sets;
-mod migration;
 mod profiles;
 
 use aifina_core::{ProblemDetails, TenantCtx};
@@ -11,11 +10,21 @@ use aifina_ledger::domain::coa::OffBalanceBridge;
 use aifina_ledger::ports::coa::CoaRepository;
 use aifina_ledger::ports::dimensions::DimensionSetRepository;
 use futures_util::FutureExt;
-pub use migration::{apply_coa_dimensions_migration, apply_coa_dimensions_migration_with_book_map};
 use rusqlite::Connection;
 use serde_json::Value;
 
 use crate::standalone_db_opener::SqliteOpenError;
+
+/// Installs the CoA guards on the current generated SQLite schema inside the caller's transaction.
+pub fn apply_coa_dimensions_migration(conn: &Connection) -> Result<(), SqliteOpenError> {
+    if conn.is_autocommit() {
+        return Err(backend(
+            "CoA schema installation requires an active write transaction",
+        ));
+    }
+    conn.execute_batch(include_str!("../../../sql/coa_dimensions/guards.sql"))
+        .map_err(backend)
+}
 
 /// Transaction-scoped SQLite repository implementing [`CoaRepository`],
 /// [`TemporalRepository<AccountId, AccountVersion>`], and [`DimensionSetRepository`].

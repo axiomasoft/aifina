@@ -96,7 +96,9 @@ async fn persisted_tax_receipts_and_storno() -> Result<(), String> {
         ("chief-session", "chief_accountant"),
         ("viewer-session", "owner"),
     ];
-    let (hp, app) = authenticated_http::open_http_host(pg, DB, &c, placement, None, &sess).await?;
+    let (hp, app) =
+        authenticated_http::open_http_host(pg, DB, &c, placement, |bus, _| Ok(bus), &sess, |_| {})
+            .await?;
     let body =
         serde_json::json!({"filingUnitId":evidence.unit,"period":"2026-03","formCode":"critical"});
     let denied = post_code(
@@ -129,8 +131,16 @@ async fn persisted_tax_receipts_and_storno() -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     command(&bus, &c, evidence.late_correction()).await?;
-    let (hp2, app2) =
-        authenticated_http::open_http_host(pg, DB, &c, placement, None, &sess[..1]).await?;
+    let (hp2, app2) = authenticated_http::open_http_host(
+        pg,
+        DB,
+        &c,
+        placement,
+        |bus, _| Ok(bus),
+        &sess[..1],
+        |_| {},
+    )
+    .await?;
     let locked = post_code(
         &app2,
         "chief-session",
@@ -170,6 +180,7 @@ async fn persisted_tax_receipts_and_storno() -> Result<(), String> {
         ("events", 7),
         ("tags", 9),
         ("prov", 1),
+        ("classified", 8),
     ] {
         assert_eq!(
             audit.try_get::<i64, _>(f).map_err(|e| e.to_string())?,

@@ -1,5 +1,8 @@
 //! Application use cases for `M1 HR Lite` (`configs/payroll`).
 
+mod efs1_delivery;
+/// Downstream resources exposed by the controlled payroll gateway.
+pub mod egress_routes;
 /// Pre-transaction controlled egress verification and step-up HumanActorProof binding.
 pub mod egress_verify;
 /// HR staffing slots, hire/concurrent dedup, termination, and EFS-1 submission.

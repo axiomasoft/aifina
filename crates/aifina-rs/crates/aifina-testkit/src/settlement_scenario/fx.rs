@@ -1,12 +1,11 @@
 //! Shared Dual-DB multi-mode FX revaluation, UE clause, advance locking, and USN spread scenario.
 
-use aifina_core::PrefixedUlid;
 use serde_json::{Value, json};
 
 use crate::document_scenario::Call;
 
 use super::checks::{assert_money, find_open_item, id, vat_basis};
-use super::fx_helpers::{fx_inv, seed_fx_party_contract};
+use super::fx_helpers::{STAGE2_RUNS, fx_inv, seed_fx_party_contract};
 pub use super::fx_helpers::{
     fx_pay, fx_policy_call, legacy_p34_open_item_sqlite_ddl, seed_fx_reference_sql,
 };
@@ -317,12 +316,7 @@ pub async fn exercise_fx_before_restart(
         }
     }
 
-    let run1 = PrefixedUlid::generate("run")
-        .map_err(|e| e.to_string())?
-        .to_string();
-    let run2 = PrefixedUlid::generate("run")
-        .map_err(|e| e.to_string())?
-        .to_string();
+    let [run1, run2] = STAGE2_RUNS;
     let stage2_call = |idem: &str, run: &str| {
         Call::new(
             "ledger.fx.revalue",
@@ -333,8 +327,8 @@ pub async fn exercise_fx_before_restart(
             }),
         )
     };
-    dispatch(stage2_call("fx-me-run1", &run1)).await?;
-    let replay_reval_call = stage2_call("fx-me-run2", &run2);
+    dispatch(stage2_call("fx-me-run1", run1)).await?;
+    let replay_reval_call = stage2_call("fx-me-run2", run2);
     dispatch(replay_reval_call.clone()).await?;
 
     let ar_post = query(
@@ -355,10 +349,8 @@ pub async fn exercise_fx_before_restart(
         json!({"bookCode": "RSBU", "openItemId": ar_item_id, "closeRunId": run2}),
     )
     .await?;
-    let fact = audit
-        .as_array()
-        .and_then(|a| a.first())
-        .ok_or("missing run2 audit row")?;
+    let (reversal, fact) = super::fx_helpers::rerun_facts(&audit)?;
+    assert_money(&reversal["deltaBu"], "-5000000", "RUB")?;
     assert_money(&fact["deltaBu"], "5000000", "RUB")?;
     assert_money(&fact["deltaNuRealized"], "0", "RUB")?;
     if fact["buEntryId"].as_str().is_none() || !fact["nuEntryId"].is_null() {
@@ -370,17 +362,17 @@ pub async fn exercise_fx_before_restart(
         &mut dispatch,
         &mut query,
         &ue_pct_item_id,
-        &run2,
+        run2,
     )
     .await?;
 
-    dispatch(stage2_call("fx-me-run2-dupkey", &run2)).await?;
+    dispatch(stage2_call("fx-me-run2-dupkey", run2)).await?;
     let audit_after = query(
         "fin.fx_revaluations",
         json!({"bookCode": "RSBU", "openItemId": ar_item_id, "closeRunId": run2}),
     )
     .await?;
-    if audit_after.as_array().map(Vec::len) != Some(1) {
+    if audit_after != audit {
         return Err(format!("duplicate run2 created extra facts: {audit_after}"));
     }
 
@@ -404,7 +396,7 @@ pub async fn exercise_fx_before_restart(
         atomicity_contract,
         atomicity_item_id,
         replay_reval_call,
-        close_run_id: run2,
+        close_run_id: run2.to_owned(),
         sample_fact_id,
         sample_rule_id,
     })

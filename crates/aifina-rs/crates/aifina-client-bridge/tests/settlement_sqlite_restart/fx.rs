@@ -37,9 +37,13 @@ pub(super) fn open_standalone(store_dir: &Path, password: &str) -> Result<Connec
 }
 
 /// Seeds `ref_currency` and `ref_exchange_rate` into the encrypted standalone SQLite DB.
-pub(super) fn seed_sqlite_fx_reference(store_dir: &Path, password: &str) -> Result<(), String> {
+pub(super) fn seed_sqlite_fx_reference(
+    store_dir: &Path,
+    password: &str,
+    org: &aifina_core::OrgId,
+) -> Result<(), String> {
     let conn = open_standalone(store_dir, password)?;
-    let sql = seed_fx_reference_sql(false)?;
+    let sql = seed_fx_reference_sql(false, org)?;
     conn.execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
     conn.execute_batch(&sql).map_err(|e| e.to_string())?;

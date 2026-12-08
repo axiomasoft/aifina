@@ -100,12 +100,12 @@ pub async fn compile<R: CountryTaxPackRunner>(
     let mut findings = Vec::new();
     let exp = u8::try_from(amount(&pack, "exponent")?).map_err(missing)?;
     for (code, expr) in &form.controls {
-        let live = super::live_deadline();
-        let interrupt =
-            || input.base_snapshot_id.is_none() && cel::Interrupt::is_interrupted(&live);
         if !Predicate::compile(expr)
             .map_err(crate::domain::cel::RuleError::problem)?
-            .evaluate(&facts, aggregates.clone(), exp, &interrupt)
+            .evaluate(&facts, aggregates.clone(), exp, || {
+                let live = input.base_snapshot_id.is_none().then(super::live_deadline);
+                move || live.as_ref().is_some_and(cel::Interrupt::is_interrupted)
+            })
             .map_err(crate::domain::cel::RuleError::problem)?
         {
             findings.push(code);

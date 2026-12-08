@@ -17,7 +17,7 @@ use super::{
 
 #[tokio::test]
 async fn p27_real_pg_500orgs_radar_p95_zero_pod_sql_and_subsecond_revoke() -> Result<(), String> {
-    let cluster = PgPartnerCluster::start("radar500").await?;
+    let cluster = PgPartnerCluster::start_with_statement_stats("radar500").await?;
     let (rep_a, addr_a, cancel_a) = cluster.boot_production_replica().await?;
     let (rep_b, addr_b, cancel_b) = cluster.boot_production_replica().await?;
 
@@ -278,36 +278,36 @@ async fn p27_real_pg_500orgs_radar_p95_zero_pod_sql_and_subsecond_revoke() -> Re
         Some("hp_firm2_owner"),
     )?;
 
-    // Positive control: prove pod_xact_counts increments on real pod_01 & pod_02 reads
-    // (wait >500ms PGSTAT_MIN_INTERVAL so PG backends flush per-db xact counters to pg_stat_database).
-    tokio::time::sleep(std::time::Duration::from_millis(550)).await;
-    let (ctrl_p1_before, ctrl_p2_before) = cluster.pod_xact_counts().await?;
-    let (st_c1, _) = http_req(
-        addr_a,
-        Method::GET,
-        "/api/v1/org/current",
-        &staff_assertions[0].0,
-        &[("X-Partner-Assertion", &staff_assertions[0].1)],
-        None,
-    )
-    .await?;
-    assert_eq!(st_c1, StatusCode::OK);
-    let (st_c2, _) = http_req(
-        addr_a,
-        Method::GET,
-        "/api/v1/org/current",
-        &staff_assertions[3].0,
-        &[("X-Partner-Assertion", &staff_assertions[3].1)],
-        None,
-    )
-    .await?;
-    assert_eq!(st_c2, StatusCode::OK);
-    tokio::time::sleep(std::time::Duration::from_millis(550)).await;
-    let (ctrl_p1_after, ctrl_p2_after) = cluster.pod_xact_counts().await?;
-    assert!(
-        ctrl_p1_after > ctrl_p1_before && ctrl_p2_after > ctrl_p2_before,
-        "positive control must observe pod SQL on pod_01 & pod_02"
-    );
+    // Verify each routed read advances only that pod's statement counter.
+    let mut before = cluster.pod_statement_counts().await?;
+    for (pod, index) in [(0, 0), (1, 3)] {
+        let (token, assertion, org) = &staff_assertions[index];
+        let (status, body) = http_req(
+            addr_a,
+            Method::GET,
+            "/api/v1/org/current",
+            token,
+            &[("X-Partner-Assertion", assertion)],
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["orgId"].as_str(), Some(org.as_str()));
+        assert_eq!(body["data"]["orgVisible"], true);
+        let after = cluster.pod_statement_counts().await?;
+        let delta = after.delta_since(&before)?;
+        assert!(delta[pod] > 0, "positive control on pod {pod}: {delta:?}");
+        assert_eq!(
+            delta[1 - pod],
+            0,
+            "read also reached the other pod: {delta:?}"
+        );
+        println!(
+            "radar positive control org={org} pod_01_sql_delta={} pod_02_sql_delta={}",
+            delta[0], delta[1]
+        );
+        before = after;
+    }
 
     // Cross-firm radar query MUST be rejected 403!
     let (st_xfirm, _) = http_req(
@@ -346,8 +346,7 @@ async fn p27_real_pg_500orgs_radar_p95_zero_pod_sql_and_subsecond_revoke() -> Re
         assert_eq!(st, StatusCode::OK);
     }
 
-    tokio::time::sleep(std::time::Duration::from_millis(550)).await;
-    let (p1_before, p2_before) = cluster.pod_xact_counts().await?;
+    let before = cluster.pod_statement_counts().await?;
     let series = http_get_keepalive_series_us(
         addr_a,
         30,
@@ -368,10 +367,7 @@ async fn p27_real_pg_500orgs_radar_p95_zero_pod_sql_and_subsecond_revoke() -> Re
             "2nd-firm row leaked into Firm 1 radar"
         );
     }
-    tokio::time::sleep(std::time::Duration::from_millis(550)).await;
-    let (p1_after, p2_after) = cluster.pod_xact_counts().await?;
-    let pod1_delta = p1_after - p1_before;
-    let pod2_delta = p2_after - p2_before;
+    let [pod1_delta, pod2_delta] = cluster.pod_statement_counts().await?.delta_since(&before)?;
     let p95_us = compute_p95_us(&latencies_us);
     let p95_display = fmt_us_as_ms(p95_us);
     println!(

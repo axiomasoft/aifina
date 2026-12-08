@@ -281,10 +281,11 @@ impl MultimodeFxValuation {
                 422,
             ));
         }
+        let fixed = mode == FxRevalMode::ContractDriven
+            && contract_rule.is_some_and(|r| r.clause_mode == FxClauseMode::FixedRate);
         if open_foreign.currency == quote.currency_to
             || matches!(mode, FxRevalMode::None | FxRevalMode::NonMonetaryHistorical)
-            || (mode == FxRevalMode::ContractDriven
-                && contract_rule.is_some_and(|r| r.clause_mode == FxClauseMode::FixedRate))
+            || (fixed && settled_payment_override.is_none())
         {
             let bu_s = TelescopicVatAllocator::allocate_measure_slice(
                 pay_foreign,
@@ -307,10 +308,20 @@ impl MultimodeFxValuation {
         }
         let eff = Self::effective_quote(quote, contract_rule)?;
         let is_full = pay_foreign.minor == open_foreign.minor;
-        let mut full_target = if is_full && let Some(ov) = settled_payment_override {
-            ov.minor
-        } else {
-            FxRateResolver::convert_money_to_base(open_foreign, &eff, rounding)?.minor
+        // A combined payment can round differently from separately recognized fixed-rate
+        // invoices. Replace just the cleared slice with its share of the actual payment.
+        let mut full_target = match settled_payment_override {
+            Some(paid) if is_full => paid.minor,
+            Some(paid) if fixed => {
+                let historical = TelescopicVatAllocator::allocate_measure_slice(
+                    pay_foreign,
+                    open_foreign,
+                    open_bu_base,
+                    rounding,
+                )?;
+                replace_cleared_slice(open_bu_base, historical, paid)?
+            }
+            _ => FxRateResolver::convert_money_to_base(open_foreign, &eff, rounding)?.minor,
         };
         let pay_val = if is_full {
             full_target
@@ -323,13 +334,13 @@ impl MultimodeFxValuation {
             full_target = pay_val;
         }
         let delta_bu = sub_i64(full_target, open_bu_base.minor)?;
-        let nu_hist_slice = TelescopicVatAllocator::allocate_measure_slice(
+        let nu_slice = TelescopicVatAllocator::allocate_measure_slice(
             pay_foreign,
             open_foreign,
             open_nu_base,
             rounding,
-        )?
-        .minor;
+        )?;
+        let nu_hist_slice = nu_slice.minor;
         let is_osno = book == BookScope::Rsbu && policy.tax_system == TaxSystemKind::Osno;
         let is_deferred = matches!(
             mode,
@@ -348,9 +359,14 @@ impl MultimodeFxValuation {
                 delta_bu != d_real,
             )
         } else {
-            let d_nu = sub_i64(full_target, open_nu_base.minor)?;
+            let nu_target = if let Some(paid) = settled_payment_override.filter(|_| fixed) {
+                replace_cleared_slice(open_nu_base, nu_slice, paid)?
+            } else {
+                full_target
+            };
+            let d_nu = sub_i64(nu_target, open_nu_base.minor)?;
             (
-                full_target,
+                nu_target,
                 d_nu,
                 pay_val,
                 d_nu,
@@ -375,6 +391,17 @@ impl MultimodeFxValuation {
             separate_bu_nu_entries: sep,
         })
     }
+}
+
+fn replace_cleared_slice(
+    open: Money,
+    historical: Money,
+    paid: Money,
+) -> Result<i64, ProblemDetails> {
+    open.checked_sub(historical)
+        .and_then(|remaining| remaining.checked_add(paid))
+        .map(|amount| amount.minor)
+        .map_err(|error| fx_error("aifina.ledger.fx_overflow", error.to_string(), 422))
 }
 
 fn sub_i64(a: i64, b: i64) -> Result<i64, ProblemDetails> {

@@ -20,7 +20,7 @@ use aifina_ledger::domain::periods::statutory_policy::{
 };
 use aifina_ledger::ports::dimensions::DimensionSetRepository;
 use aifina_ledger::ports::month_close::{
-    LoadedCloseBundle, MonthCloseRepository, MonthCloseRunRecord, MonthCloseStageData,
+    LoadedCloseBundle, MonthCloseInputs, MonthCloseRepository, MonthCloseRunRecord,
 };
 use sqlx::Row;
 
@@ -32,7 +32,9 @@ use super::ledger_facts::{
     load_cost_pool_balances, load_pnl_and_tax_facts, load_prior_deferred_balances,
     load_year_end_balances,
 };
-use super::policy_loader::{POLICY_KEY, inputs_key, load_close_bundle, resolve_policy_from_pack};
+use super::policy_loader::{
+    POLICY_KEY, inputs_key, load_close_bundle, load_org_currency, resolve_policy_from_pack,
+};
 use super::snapshots::{
     persist_deferred_balance_snap, persist_deferred_item_snap, persist_vat_170_snapshot,
     upsert_setting,
@@ -86,10 +88,12 @@ impl MonthCloseRepository for PgSettlementRepository<'_> {
         &mut self,
         book: BookScope,
         period: &str,
-        data: &MonthCloseStageData,
+        data: MonthCloseInputs,
         now_ms: i64,
     ) -> Result<(), ProblemDetails> {
-        let jcs = canonicalize_jcs_string(data).map_err(db_err)?;
+        let currency = load_org_currency(self.conn, self.ctx.org_id.as_str()).await?;
+        let jcs = canonicalize_jcs_string(&data).map_err(db_err)?;
+        data.into_minor_units(currency)?;
         upsert_setting(
             self.conn,
             self.ctx.org_id.as_str(),

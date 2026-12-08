@@ -8,6 +8,9 @@ use aifina_ledger::domain::fx::{
     TaxSystemKind, UsnFxSpreadCalculator,
 };
 
+#[path = "fx_revaluation/fixed_rate.rs"]
+mod fixed_rate;
+
 type Res = Result<(), Box<dyn std::error::Error>>;
 
 fn dt(s: &str) -> Result<BusinessDate, Box<dyn std::error::Error>> {

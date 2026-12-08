@@ -9,7 +9,7 @@ mod mock_repo;
 
 use aifina_config_payroll::application::egress_verify::{
     ConfirmNpdReceiptCommand, confirm_npd_receipt_via_egress, deliver_efs1_via_egress,
-    issue_efs1_step_up_proof,
+    issue_efs1_step_up_proof, verify_npd_attestation_hmac,
 };
 use aifina_config_payroll::application::hr::{
     HireEmploymentCommand, HrVaultKeys, SubmitSignedEfs1Command, hire_employment,
@@ -121,10 +121,12 @@ fn hire_concurrent_dedup_efs1_bound_proof_and_confirmed_egress() -> Result<(), S
     assert!(compute_efs1_deadline_ms("ДИСТ", bd("2026-03-06"), &[]).is_err());
 
     let ok_eg = MockEgress {
+        count: Default::default(),
         status: 200,
         body: json!({"delivered": true, "deliveryReceiptId": "SFR-DEL-001"}),
     };
     let fail_eg = MockEgress {
+        count: Default::default(),
         status: 200,
         body: json!({"delivered": false, "deliveryReceiptId": ""}),
     };
@@ -139,62 +141,89 @@ fn hire_concurrent_dedup_efs1_bound_proof_and_confirmed_egress() -> Result<(), S
     )
     .map_err(|e| e.detail)?;
 
-    // Wrong container, wrong session, unconfirmed delivery, missing egress -> all rejected!
-    let mut wrong_container = SubmitSignedEfs1Command {
+    let claims = mock_repo::Claims::new(r1.efs1_outbox_id.clone());
+    let mut command = SubmitSignedEfs1Command {
         efs1_id: r1.efs1_outbox_id.clone(),
         xml_vaulter_ref: "c2-tampered".into(),
-        human_actor_proof: Some(valid_proof.clone()),
+        human_actor_proof: Some(valid_proof),
     };
-    assert!(
-        deliver_efs1_via_egress(Some(&ok_eg), &keys, &ctx, wrong_container.clone(), now_ms)
-            .now_or_never()
-            .ok_or("y")?
-            .is_err()
-    );
-    wrong_container.xml_vaulter_ref = "c1".into();
-    assert!(
-        deliver_efs1_via_egress(None, &keys, &ctx, wrong_container.clone(), now_ms)
-            .now_or_never()
-            .ok_or("y")?
-            .is_err()
-    );
-    assert!(
-        deliver_efs1_via_egress(Some(&fail_eg), &keys, &ctx, wrong_container.clone(), now_ms)
-            .now_or_never()
-            .ok_or("y")?
-            .is_err()
-    );
+    let prepare =
+        |egress: Option<&dyn aifina_ports::EgressPort>, command, claims: &mock_repo::Claims| {
+            deliver_efs1_via_egress(egress, &keys, &ctx, command, now_ms, claims)
+                .now_or_never()
+                .ok_or("future unexpectedly pending")
+        };
+    assert!(prepare(Some(&ok_eg), command.clone(), &claims)?.is_err());
+    command.xml_vaulter_ref = "c1".into();
+    assert!(prepare(None, command.clone(), &claims)?.is_err());
+    let mut extended = command.clone();
+    let mut short_proof =
+        issue_efs1_step_up_proof(&keys, &ctx, &r1.efs1_outbox_id, "c1", now_ms / 1000 - 5, 30)
+            .map_err(|e| e.detail)?;
+    short_proof.max_age_seconds = 300;
+    extended.human_actor_proof = Some(short_proof);
+    assert!(prepare(Some(&ok_eg), extended, &claims)?.is_err());
+    assert_eq!(ok_eg.calls(), 0);
 
-    // Non-existent efs1_id must fail even with valid proof + confirmed delivery.
     let ghost = PrefixedUlid::generate("efs").map_err(|e| e.to_string())?;
     let ghost_proof = issue_efs1_step_up_proof(&keys, &ctx, &ghost, "c1", now_ms / 1000 - 5, 300)
         .map_err(|e| e.detail)?;
-    let prep_ghost = deliver_efs1_via_egress(
-        Some(&ok_eg),
-        &keys,
-        &ctx,
-        SubmitSignedEfs1Command {
-            efs1_id: ghost,
-            xml_vaulter_ref: "c1".into(),
-            human_actor_proof: Some(ghost_proof),
-        },
-        now_ms,
-    )
-    .now_or_never()
-    .ok_or("y")?
-    .map_err(|e| e.detail)?;
-    assert!(
-        submit_signed_efs1(&mut repo, &ctx, &keys, prep_ghost, now_ms)
-            .now_or_never()
-            .ok_or("y")?
-            .is_err()
+    let ghost_command = SubmitSignedEfs1Command {
+        efs1_id: ghost,
+        xml_vaulter_ref: "c1".into(),
+        human_actor_proof: Some(ghost_proof),
+    };
+    assert_eq!(
+        prepare(Some(&ok_eg), ghost_command, &claims)?
+            .err()
+            .ok_or("ghost accepted")?
+            .status,
+        409
     );
+    assert_eq!(ok_eg.calls(), 0);
 
-    // Valid bound proof + confirmed delivery transitions QUEUED -> SIGNED_SENT; repeat rejected (409)!
-    let prep = deliver_efs1_via_egress(Some(&ok_eg), &keys, &ctx, wrong_container, now_ms)
+    // A provider error can arrive after it accepted a submission. Retrying cannot send it again.
+    let other_claims = mock_repo::Claims::new(r1.efs1_outbox_id.clone());
+    assert_eq!(
+        prepare(Some(&fail_eg), command.clone(), &other_claims)?
+            .err()
+            .ok_or("failed acknowledgement accepted")?
+            .status,
+        502
+    );
+    assert_eq!(
+        prepare(Some(&ok_eg), command.clone(), &other_claims)?
+            .err()
+            .ok_or("duplicate delivery")?
+            .status,
+        409
+    );
+    assert_eq!((ok_eg.calls(), fail_eg.calls()), (0, 1));
+
+    let cancelled_claim = mock_repo::Claims::new(r1.efs1_outbox_id.clone());
+    // Drop the future while the gateway is still waiting for a provider response.
+    assert!(
+        deliver_efs1_via_egress(
+            Some(&mock_repo::UnansweredSubmission),
+            &keys,
+            &ctx,
+            command.clone(),
+            now_ms,
+            &cancelled_claim
+        )
         .now_or_never()
-        .ok_or("y")?
-        .map_err(|e| e.detail)?;
+        .is_none()
+    );
+    let cancelled = prepare(Some(&ok_eg), command.clone(), &cancelled_claim)?
+        .err()
+        .ok_or("cancelled submission was sent twice")?;
+    assert_eq!(cancelled.status, 409);
+    assert_eq!(ok_eg.calls(), 0);
+
+    let prep = prepare(Some(&ok_eg), command.clone(), &claims)?.map_err(|e| e.detail)?;
+    let recovered = prepare(Some(&fail_eg), command, &claims)?.map_err(|e| e.detail)?;
+    assert_eq!(recovered.delivery, prep.delivery);
+    assert_eq!((ok_eg.calls(), fail_eg.calls()), (1, 1));
     submit_signed_efs1(&mut repo, &ctx, &keys, prep.clone(), now_ms)
         .now_or_never()
         .ok_or("y")?
@@ -239,6 +268,7 @@ fn npd_egress_verified_receipt_24m_ban_and_zup_idempotency() -> Result<(), Strin
         terminated_on: Some(bd("2024-03-15")),
     };
     let eg = MockEgress {
+        count: Default::default(),
         status: 200,
         body: json!({
             "receiptUuid": "npd-1", "payeeInn": "500100732259",
@@ -262,6 +292,9 @@ fn npd_egress_verified_receipt_24m_ban_and_zup_idempotency() -> Result<(), Strin
         .now_or_never()
         .ok_or("y")?
         .map_err(|e| e.detail)?;
+    let mut altered = rec.clone();
+    altered.verified_at_ms += 1;
+    assert!(verify_npd_attestation_hmac(&keys, &ctx.org_id, &altered).is_err());
     let es = std::slice::from_ref(&emp);
     // 18m & 24m-1d banned; exact 24m boundary with matching receipt passes; out-of-range date fails!
     assert!(

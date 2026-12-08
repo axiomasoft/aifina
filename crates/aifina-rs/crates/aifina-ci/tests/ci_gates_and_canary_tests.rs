@@ -359,10 +359,10 @@ fn json_schema_jcs_pooler_tx_and_write_set_gates_work() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     assert!(clean_hits.is_empty(), "unexpected T13 hits: {clean_hits:?}");
 
+    let repo_hits = run_pooler_tx_lint(&root).map_err(|e| e.to_string())?;
     assert!(
-        run_pooler_tx_lint(&root)
-            .map_err(|e| e.to_string())?
-            .is_empty()
+        repo_hits.is_empty(),
+        "unexpected repository T13 hits: {repo_hits:?}"
     );
 
     // D6-2 write-set guard: forbids golden-vectors mutation, allows expansion inside repo

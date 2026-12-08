@@ -51,7 +51,7 @@ pub async fn insert_person_party_and_subject_bundle_in_tx(
     sqlx::query(
         "INSERT INTO public.party_party
          (id, org_id, created_at, kind, name, name_sort_key, ext, is_active, is_folder, hierarchy_path, pii_subject_id)
-         VALUES ($1, $2, $3, $4, $5, $5, '{}', TRUE, FALSE, '/', $6)",
+         VALUES ($1, $2, $3, $4, $5, lower($5 COLLATE \"C\"), '{}', TRUE, FALSE, '/', $6)",
     )
     .bind(party_id)
     .bind(&subject.org_id)
@@ -202,7 +202,7 @@ impl PgPiiVaultStore {
         sqlx::query(
             "INSERT INTO public.party_party
              (id, org_id, created_at, kind, name, name_sort_key, ext, is_active, is_folder, hierarchy_path, pii_subject_id)
-             VALUES ($1, $2, $3, $4, $5, $5, '{}', TRUE, FALSE, '/', $6)
+             VALUES ($1, $2, $3, $4, $5, lower($5 COLLATE \"C\"), '{}', TRUE, FALSE, '/', $6)
              ON CONFLICT (org_id, id) DO NOTHING",
         )
         .bind(party_id)

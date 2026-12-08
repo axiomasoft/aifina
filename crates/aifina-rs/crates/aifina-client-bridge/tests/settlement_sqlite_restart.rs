@@ -118,7 +118,7 @@ async fn settlement_survives_encrypted_native_restart_and_enforces_sqlite_guards
         .await
         .map_err(|e| e.to_string())?;
     drop(init);
-    fx::seed_sqlite_fx_reference(&dir, password)?;
+    fx::seed_sqlite_fx_reference(&dir, password, &org)?;
 
     let reopened = open_local_core(
         dir_s.clone(),

@@ -87,12 +87,10 @@ pub async fn commit(
     .await?;
     for leg in &q.legs {
         let entry = TaxId::generate();
-        let account = one(
-            db,
-            "SELECT r.gl_account_code FROM tax_rule r WHERE r.org_id=$1 AND r.id=$2 AND EXISTS(SELECT 1 FROM fin_account_version a WHERE a.org_id=r.org_id AND a.code=r.gl_account_code AND a.valid_from<=$3 AND (a.valid_to IS NULL OR a.valid_to>$3) AND a.is_postable AND a.recorded_at<=$4 AND (a.superseded_at IS NULL OR a.superseded_at>$4))",
-            vec![org.into(), leg.rule_id.as_str().into(),date.as_str().into(),now.into()],
-        )
-        .await?;
+        let account = res
+            .posting_accounts
+            .get(&leg.rule_id)
+            .ok_or_else(|| missing("rule has no effective posting account"))?;
         insert(
             db,
             "tax_ledger_entry",
@@ -103,7 +101,7 @@ pub async fn commit(
                 ("filing_unit_id", unit.into()),
                 ("jurisdiction_id", jurisdiction.into()),
                 ("rule_id", leg.rule_id.as_str().into()),
-                ("entry_kind", "TAX_OUTPUT".into()),
+                ("entry_kind", leg.entry_kind.as_str().into()),
                 ("sign", 1.into()),
                 ("base_amount_minor", leg.base.minor.into()),
                 ("tax_amount_minor", leg.tax.minor.into()),
@@ -114,10 +112,7 @@ pub async fn commit(
                     "reporting_currency",
                     leg.reporting_tax.currency.as_str().into(),
                 ),
-                (
-                    "gl_account_code",
-                    field(&account, "gl_account_code")?.into(),
-                ),
+                ("gl_account_code", account.as_str().into()),
                 ("tax_point_date", date.clone().into()),
                 ("reporting_period", period.into()),
                 ("recorded_at_ms", now.into()),

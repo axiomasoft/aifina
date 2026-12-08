@@ -11,6 +11,7 @@ pub use crate::ports::contracts::TaxContext;
 pub(super) struct Resolved {
     pub quote: Quote,
     pub rules: BTreeMap<TaxId, Rule>,
+    pub posting_accounts: BTreeMap<TaxId, String>,
     pub document: Row,
     pub unit: Row,
     pub date: BusinessDate,
@@ -63,10 +64,23 @@ pub(super) async fn resolve(
             rate,
         )
     };
-    let rows=db.rows("SELECT r.id,r.rule_jcs AS rule,i.content_sha256,i.semver FROM tax_rule r JOIN tax_pack_install i ON i.id=r.pack_install_id AND i.org_id=r.org_id WHERE r.org_id=$1 AND i.tenant_id=$2 AND i.pack_code=$3 AND r.jurisdiction_id=$4 AND r.valid_from<=$5 AND (r.valid_to IS NULL OR r.valid_to>$5) AND r.recorded_at<=$6 AND (r.superseded_at IS NULL OR r.superseded_at>$6) ORDER BY r.rule_key,r.id",vec![org.into(),ctx.tenant_id.as_str().into(),field(&unit,"pack_code")?.into(),field(&unit,"jurisdiction_id")?.into(),date.to_string().into(),now.into()]).await?;
+    let rows = db
+        .rows(
+            include_str!("../../sql/effective_document_rules.sql"),
+            vec![
+                org.into(),
+                ctx.tenant_id.as_str().into(),
+                field(&unit, "pack_code")?.into(),
+                field(&unit, "jurisdiction_id")?.into(),
+                date.to_string().into(),
+                now.into(),
+            ],
+        )
+        .await?;
     let mut rules = BTreeMap::new();
+    let mut posting_accounts = BTreeMap::new();
     let mut unit = unit;
-    for row in rows {
+    for mut row in rows {
         for k in ["content_sha256", "semver"] {
             let v = field(&row, k)?;
             if unit.insert(k.into(), v.into()).is_some_and(|p| p != v) {
@@ -74,7 +88,11 @@ pub(super) async fn resolve(
             }
         }
         let rule: Rule = serde_json::from_str(field(&row, "rule")?).map_err(missing)?;
-        rules.insert(TaxId::parse(field(&row, "id")?).map_err(missing)?, rule);
+        let id = TaxId::parse(field(&row, "id")?).map_err(missing)?;
+        if let Some(code) = row.remove("posting_account") {
+            posting_accounts.insert(id.clone(), code);
+        }
+        rules.insert(id, rule);
     }
     let facts = BTreeMap::from([
         ("base_minor".into(), cel::Value::Int(base.minor)),
@@ -118,6 +136,7 @@ pub(super) async fn resolve(
     Ok(Resolved {
         quote,
         rules,
+        posting_accounts,
         document,
         unit,
         date,

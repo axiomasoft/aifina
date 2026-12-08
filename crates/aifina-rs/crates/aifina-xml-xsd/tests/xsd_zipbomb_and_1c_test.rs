@@ -244,7 +244,7 @@ fn libxml2_validates_win1251_transcoded_xml_and_catches_xsd_violations() -> Resu
     let mut validator = Libxml2XsdValidator::new();
     validator.register_schema("UPD_503", xsd.to_vec());
 
-    // 1. Valid windows-1251 XML -> transcoded cleanly & passes patched libxml2 2.15.4
+    // 1. Valid windows-1251 XML is transcoded and passes XSD validation.
     let upd_utf8 = r#"<?xml version="1.0" encoding="windows-1251"?>
 <Файл ВерсФорм="5.03">
   <СвПрод ИННЮЛ="7707083893" Наим="ООО Ромашка"/>
@@ -266,7 +266,10 @@ fn libxml2_validates_win1251_transcoded_xml_and_catches_xsd_violations() -> Resu
         .validate(&upd_win1251, "UPD_503")
         .map_err(|e| e.detail)?;
     assert!(ok_rep.valid, "violations: {:?}", ok_rep.violations);
+    #[cfg(aifina_vendored_libxml2)]
     assert_eq!(ok_rep.engine, "libxml2-2.15.4-patched");
+    #[cfg(not(aifina_vendored_libxml2))]
+    assert_eq!(ok_rep.engine, "libxml2-system");
 
     // 2. Invalid INN pattern -> valid == false with libxml2 violation
     let bad_inn_utf8 = upd_utf8.replace("7707083893", "BAD_INN");

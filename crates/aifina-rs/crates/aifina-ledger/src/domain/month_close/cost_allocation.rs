@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use super::inputs::{CostAllocationTarget, CostClosingInput};
 use super::stages_ops::{bad, pe, push_signed_bu_nu, rate_err, split_two};
-use super::{CloseStage, PlannedCloseEntry};
+use super::{CloseStage, PlannedCloseEntry, sum_minor};
 use crate::domain::periods::statutory_policy::{MonthCloseAccountRoles, PinnedMonthClosePolicy};
 
 /// Fallback hierarchy when monthly revenue base is zero.
@@ -46,37 +46,57 @@ pub fn allocate_cost_pool_hamilton(
     cur: CurrencyCode,
     tgts: &[CostAllocationTarget],
 ) -> Result<(AllocationBaseKind, BTreeMap<String, Money>), ProblemDetails> {
-    if pool == 0 {
-        return Ok((AllocationBaseKind::DirectCogs, BTreeMap::new()));
-    }
-    let m = Money::new(pool, cur).map_err(rate_err)?;
-    type WeightFn = fn(&CostAllocationTarget) -> i64;
-    let bases: [(AllocationBaseKind, WeightFn); 3] = [
-        (AllocationBaseKind::Revenue, |t| t.revenue_weight),
-        (AllocationBaseKind::DirectLabor, |t| t.direct_labor_weight),
-        (AllocationBaseKind::DirectMaterials, |t| {
-            t.direct_material_weight
-        }),
-    ];
-    for (kind, f) in bases {
-        let mut w = Vec::with_capacity(tgts.len());
-        let mut sum = 0i128;
-        for t in tgts {
-            let v = i128::from(f(t));
-            if v < 0 {
+    let basis = AllocationBasis::resolve(tgts)?;
+    Ok((basis.kind, basis.allocate(pool, cur)?))
+}
+
+struct AllocationBasis<'a> {
+    kind: AllocationBaseKind,
+    weights: Vec<(&'a str, i128)>,
+}
+
+impl<'a> AllocationBasis<'a> {
+    fn resolve(targets: &'a [CostAllocationTarget]) -> Result<Self, ProblemDetails> {
+        type Weight = fn(&CostAllocationTarget) -> i64;
+        let bases: [(AllocationBaseKind, Weight); 3] = [
+            (AllocationBaseKind::Revenue, |t| t.revenue_weight),
+            (AllocationBaseKind::DirectLabor, |t| t.direct_labor_weight),
+            (AllocationBaseKind::DirectMaterials, |t| {
+                t.direct_material_weight
+            }),
+        ];
+        for (kind, weight) in bases {
+            let weights: Vec<_> = targets
+                .iter()
+                .map(|t| (t.target_key.as_str(), i128::from(weight(t))))
+                .collect();
+            if weights.iter().any(|(_, n)| *n < 0) {
                 return Err(bad("weight < 0"));
             }
-            sum += v;
-            w.push((t.target_key.as_str(), v));
+            if weights.iter().any(|(_, n)| *n > 0) {
+                return Ok(Self { kind, weights });
+            }
         }
-        if sum > 0 {
-            return Ok((
-                kind,
-                MoneyAllocation::allocate_keyed(m, &w).map_err(rate_err)?,
-            ));
-        }
+        Ok(Self {
+            kind: AllocationBaseKind::DirectCogs,
+            weights: Vec::new(),
+        })
     }
-    Ok((AllocationBaseKind::DirectCogs, BTreeMap::new()))
+
+    fn allocate(
+        &self,
+        minor: i64,
+        currency: CurrencyCode,
+    ) -> Result<BTreeMap<String, Money>, ProblemDetails> {
+        if minor == 0 || self.weights.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        MoneyAllocation::allocate_keyed(
+            Money::new(minor, currency).map_err(rate_err)?,
+            &self.weights,
+        )
+        .map_err(rate_err)
+    }
 }
 
 /// Stages 5..6: cost pool closing (`29 -> 23 -> 25 -> 20 -> 90.02.1`, `26 -> 90.08.1`, `44 -> 90.07.1`).
@@ -103,8 +123,8 @@ pub fn plan_stage_5_6_cost_closing(
         ));
     }
     let (p23b, p23n) = (
-        c.auxiliary_23_bu_minor + c.service_29_bu_minor,
-        c.auxiliary_23_nu_minor + c.service_29_nu_minor,
+        sum_minor([c.auxiliary_23_bu_minor, c.service_29_bu_minor])?,
+        sum_minor([c.auxiliary_23_nu_minor, c.service_29_nu_minor])?,
     );
     if p23b > 0 || p23n > 0 {
         entries.push(pe(
@@ -124,9 +144,14 @@ pub fn plan_stage_5_6_cost_closing(
             return Err(bad("invalid target wip_retain_bps or direct_20"));
         }
     }
-    let (p25b, p25n) = (c.overhead_25_bu_minor + p23b, c.overhead_25_nu_minor + p23n);
-    let (base_used, b_sh) = allocate_cost_pool_hamilton(p25b, cur, &c.targets)?;
-    let (_, n_sh) = allocate_cost_pool_hamilton(p25n, cur, &c.targets)?;
+    let (p25b, p25n) = (
+        sum_minor([c.overhead_25_bu_minor, p23b])?,
+        sum_minor([c.overhead_25_nu_minor, p23n])?,
+    );
+    let basis = AllocationBasis::resolve(&c.targets)?;
+    let base_used = basis.kind;
+    let b_sh = basis.allocate(p25b, cur)?;
+    let n_sh = basis.allocate(p25n, cur)?;
     let mut oh_shares = BTreeMap::new();
     let mut wip_by_tgt = BTreeMap::new();
     let (mut wip_b_sum, mut wip_n_sum) = (0i64, 0i64);
@@ -162,74 +187,64 @@ pub fn plan_stage_5_6_cost_closing(
     }
 
     // Apply each order's WIP retention independently to its own allocated BU & NU costs before summing.
-    let explicit_dir_b: i64 = c.targets.iter().map(|t| t.direct_20_bu_minor).sum();
-    let explicit_dir_n: i64 = c.targets.iter().map(|t| t.direct_20_nu_minor).sum();
+    let explicit_dir_b: i64 = sum_minor(c.targets.iter().map(|t| t.direct_20_bu_minor))?;
+    let explicit_dir_n: i64 = sum_minor(c.targets.iter().map(|t| t.direct_20_nu_minor))?;
     if explicit_dir_b > c.direct_20_bu_minor || explicit_dir_n > c.direct_20_nu_minor {
         return Err(bad("target direct_20 exceeds ledger 20 balance"));
     }
     let rem_dir_b = c.direct_20_bu_minor - explicit_dir_b;
     let rem_dir_n = c.direct_20_nu_minor - explicit_dir_n;
-    let (dir_base, dir_b_sh) = allocate_cost_pool_hamilton(rem_dir_b, cur, &c.targets)?;
-    let (_, dir_n_sh) = allocate_cost_pool_hamilton(rem_dir_n, cur, &c.targets)?;
-
-    if !c.targets.is_empty()
-        && (base_used != AllocationBaseKind::DirectCogs
-            || dir_base != AllocationBaseKind::DirectCogs
-            || explicit_dir_b > 0
-            || explicit_dir_n > 0)
-    {
-        for t in &c.targets {
-            let ob = t.direct_20_bu_minor
-                + b_sh.get(&t.target_key).map_or(0, |m| m.minor)
-                + dir_b_sh.get(&t.target_key).map_or(0, |m| m.minor);
-            let on = t.direct_20_nu_minor
-                + n_sh.get(&t.target_key).map_or(0, |m| m.minor)
-                + dir_n_sh.get(&t.target_key).map_or(0, |m| m.minor);
-            if ob == 0 && on == 0 {
-                continue;
-            }
-            let keep = i128::from(t.wip_retain_bps);
-            let close = i128::from(10_000 - t.wip_retain_bps);
-            let (wb, cb) = split_two(ob, cur, keep, close)?;
-            let (wn, cn) = split_two(on, cur, keep, close)?;
-            wip_b_sum += wb;
-            wip_n_sum += wn;
-            if wb > 0 {
-                wip_by_tgt.insert(t.target_key.clone(), wb);
-            }
-            if cb > 0 || cn > 0 {
-                let diff = (cb != cn).then_some("TEMP_CARRYING_DIFF");
-                entries.push(
-                    PlannedCloseEntry::new(
-                        s5,
-                        cogs,
-                        mp,
-                        cb,
-                        cn,
-                        cur,
-                        Some(t.target_key.clone()),
-                        format!("Stage5 20->90.02 [{}]", t.target_key),
-                    )
-                    .with_tax(Some("pnl_99"), diff),
-                );
-            }
+    let dir_b_sh = basis.allocate(rem_dir_b, cur)?;
+    let dir_n_sh = basis.allocate(rem_dir_n, cur)?;
+    for t in &c.targets {
+        let ob = sum_minor([
+            t.direct_20_bu_minor,
+            b_sh.get(&t.target_key).map_or(0, |m| m.minor),
+            dir_b_sh.get(&t.target_key).map_or(0, |m| m.minor),
+        ])?;
+        let on = sum_minor([
+            t.direct_20_nu_minor,
+            n_sh.get(&t.target_key).map_or(0, |m| m.minor),
+            dir_n_sh.get(&t.target_key).map_or(0, |m| m.minor),
+        ])?;
+        if ob == 0 && on == 0 {
+            continue;
         }
-    } else if c.direct_20_bu_minor > 0 || c.direct_20_nu_minor > 0 {
-        let diff = (c.direct_20_bu_minor != c.direct_20_nu_minor).then_some("TEMP_CARRYING_DIFF");
-        entries.push(
-            pe(
-                s5,
-                cogs,
-                mp,
-                c.direct_20_bu_minor,
-                c.direct_20_nu_minor,
-                cur,
-            )
-            .with_tax(Some("pnl_99"), diff),
-        );
+        let keep = i128::from(t.wip_retain_bps);
+        let close = i128::from(10_000 - t.wip_retain_bps);
+        let (wb, cb) = split_two(ob, cur, keep, close)?;
+        let (wn, cn) = split_two(on, cur, keep, close)?;
+        wip_b_sum = sum_minor([wip_b_sum, wb])?;
+        wip_n_sum = sum_minor([wip_n_sum, wn])?;
+        if wb > 0 {
+            wip_by_tgt.insert(t.target_key.clone(), wb);
+        }
+        if cb > 0 || cn > 0 {
+            let diff = (cb != cn).then_some("TEMP_CARRYING_DIFF");
+            entries.push(
+                PlannedCloseEntry::new(
+                    s5,
+                    cogs,
+                    mp,
+                    cb,
+                    cn,
+                    cur,
+                    Some(t.target_key.clone()),
+                    format!("Stage5 20->90.02 [{}]", t.target_key),
+                )
+                .with_tax(Some("pnl_99"), diff),
+            );
+        }
+    }
+    if base_used == AllocationBaseKind::DirectCogs && (rem_dir_b > 0 || rem_dir_n > 0) {
+        let diff = (rem_dir_b != rem_dir_n).then_some("TEMP_CARRYING_DIFF");
+        entries.push(pe(s5, cogs, mp, rem_dir_b, rem_dir_n, cur).with_tax(Some("pnl_99"), diff));
     }
 
-    let (a26b, a26n) = (c.admin_26_bu_minor + vat_bu, c.admin_26_nu_minor + vat_nu);
+    let (a26b, a26n) = (
+        sum_minor([c.admin_26_bu_minor, vat_bu])?,
+        sum_minor([c.admin_26_nu_minor, vat_nu])?,
+    );
     if a26b > 0 || a26n > 0 {
         let force = pol.direct_costing_enabled || end.inner() >= pol.force_period_cost_from.inner();
         let tgt = if force { r.code("admin_close")? } else { cogs };
@@ -318,7 +333,7 @@ pub fn plan_stage_7_financial_result(
             cur,
             None,
             None,
-        );
+        )?;
     }
     Ok(out)
 }

@@ -1,5 +1,6 @@
 //! PostgreSQL 19 dependency-inverted `DynAsyncPayrollRepo` implementation for `configs/payroll`.
 
+pub(crate) mod delivery;
 mod mutations;
 pub mod reads;
 
@@ -322,18 +323,19 @@ impl DynAsyncPayrollRepo for PgPayrollRepo<'_> {
                     Ok(PayrollRepoAnswer::Efs1Event(ev))
                 }
                 PayrollRepoQuery::LoadVerifiedNpdReceipt(cid) => {
-                    let key = format!("payroll.npd_confirmation.{}", cid.as_str());
-                    let raw: Option<String> = sqlx::query_scalar(
-                        "SELECT value FROM public.org_setting WHERE org_id=$1 AND key=$2",
-                    )
-                    .bind(org)
-                    .bind(&key)
-                    .fetch_optional(&mut *self.conn)
-                    .await
-                    .map_err(db_err)?;
-                    let rec: Option<VerifiedNpdReceiptRecord> = raw
-                        .as_deref()
-                        .map(|s| serde_json::from_str(s).map_err(db_err))
+                    let row: Option<(String, Option<String>)> = sqlx::query_as("SELECT confirmation_jcs, consumed_by_register_id FROM pay_npd_receipt WHERE org_id = $1 AND id = $2")
+                    .bind(org).bind(cid.as_str()).fetch_optional(&mut *self.conn).await.map_err(db_err)?;
+                    let rec = row
+                        .map(|(jcs, consumed)| {
+                            let mut record: VerifiedNpdReceiptRecord =
+                                serde_json::from_str(&jcs).map_err(db_err)?;
+                            record.consumed_by_register_id = consumed
+                                .as_deref()
+                                .map(PrefixedUlid::parse)
+                                .transpose()
+                                .map_err(db_err)?;
+                            Ok::<_, ProblemDetails>(record)
+                        })
                         .transpose()?;
                     Ok(PayrollRepoAnswer::VerifiedNpdReceipt(rec))
                 }

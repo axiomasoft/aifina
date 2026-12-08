@@ -21,7 +21,7 @@ pub(crate) fn apply(
         ProblemDetails::from_code("aifina.ledger.invalid_period_transition", e).with_status(409)
     };
     if conn.is_autocommit() {
-        return Err(err("receipt transaction required".into()));
+        return Err(db_err("receipt transaction required"));
     }
     let org = ctx.org_id.as_str();
     if key == "ledger.period.file_tax_period" {
@@ -81,7 +81,7 @@ pub(crate) fn apply(
             include_str!("../../../sql/periods/open_book.sql"),
             params![org, book, period, actor, now],
         )
-        .map_err(|e| err(e.to_string()))?;
+        .map_err(db_err)?;
     }
     let (state, epoch): (String, i64) = conn
         .query_row(
@@ -90,7 +90,7 @@ pub(crate) fn apply(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
-        .map_err(|e| err(e.to_string()))?
+        .map_err(db_err)?
         .ok_or_else(|| err("missing book period".into()))?;
     let state = PeriodLockState::parse(&state)?;
     if state == PeriodLockState::BfoApprovedSealed {
@@ -108,19 +108,23 @@ pub(crate) fn apply(
             conn,
             include_str!("../../../sql/periods/approve_reopen.sql"),
         )
-        .map_err(|e| err(e.to_string()))?;
-        stmt.execute(params![
-            org,
-            ctx.correlation_id.as_str(),
-            book,
-            period,
-            epoch,
-            actor,
-            cmd.requester_id.map(|id| id.to_string()),
-            cmd.reason,
-            now
-        ])
-        .map_err(|e| err(e.to_string()))?;
+        .map_err(db_err)?;
+        let changed = stmt
+            .execute(params![
+                org,
+                ctx.correlation_id.as_str(),
+                book,
+                period,
+                epoch,
+                actor,
+                cmd.requester_id.map(|id| id.to_string()),
+                cmd.reason,
+                now
+            ])
+            .map_err(db_err)?;
+        if changed != 1 {
+            return Err(db_err("ERR_PERIOD_EPOCH"));
+        }
     } else {
         let action = match key {
             "ledger.period.soft_close" => PeriodTransition::SoftClose,
@@ -131,7 +135,7 @@ pub(crate) fn apply(
                         params![org],
                         |r| r.get(0),
                     )
-                    .map_err(|e| err(e.to_string()))?;
+                    .map_err(db_err)?;
                 PeriodTransition::HardClose { quarantined }
             }
             "ledger.period.seal_bfo" => PeriodTransition::Seal {

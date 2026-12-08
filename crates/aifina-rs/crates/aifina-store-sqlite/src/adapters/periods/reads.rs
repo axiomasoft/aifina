@@ -76,6 +76,7 @@ pub(crate) fn read_amended_deltas(
                 r.get::<_, Option<i64>>(13)?,
                 r.get::<_, String>(14)?,
                 r.get::<_, String>(15)?,
+                r.get::<_, i64>(16)?,
             ))
         })
         .map_err(db_err)?
@@ -100,6 +101,7 @@ pub(crate) fn read_amended_deltas(
             retro_year,
             pack,
             rule,
+            source_line_no,
         ) = row;
         let curr = CurrencyCode::parse(&curr_str).map_err(db_err)?;
         let base = Money::new(base_minor, curr).map_err(db_err)?;
@@ -126,6 +128,7 @@ pub(crate) fn read_amended_deltas(
             "id": id,
             "sourceDocumentId": sdoc,
             "sourceEntryId": sentry,
+            "sourceLineNo": source_line_no,
             "errFiscalYear": year,
             "detectedPostingPeriod": period,
             "taxCode": tax_code,

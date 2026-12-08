@@ -11,31 +11,23 @@ use super::wire_i64;
 /// Stage 6V quarterly separate-VAT proportion inputs (`Art. 170`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Vat170Input {
+pub struct Vat170Input<Amount = i64> {
     /// Direct taxable-only input VAT.
-    #[serde(with = "wire_i64")]
-    pub taxable_only_vat_minor: i64,
+    pub taxable_only_vat_minor: Amount,
     /// Direct exempt-only input VAT.
-    #[serde(with = "wire_i64")]
-    pub exempt_only_vat_minor: i64,
+    pub exempt_only_vat_minor: Amount,
     /// Shared mixed input VAT pool.
-    #[serde(with = "wire_i64")]
-    pub mixed_pool_vat_minor: i64,
+    pub mixed_pool_vat_minor: Amount,
     /// Quarterly taxable revenue.
-    #[serde(with = "wire_i64")]
-    pub taxable_revenue_minor: i64,
+    pub taxable_revenue_minor: Amount,
     /// Quarterly exempt revenue (Art. 149).
-    #[serde(with = "wire_i64")]
-    pub exempt_revenue_minor: i64,
+    pub exempt_revenue_minor: Amount,
     /// Direct exempt costs.
-    #[serde(with = "wire_i64")]
-    pub direct_exempt_cost_minor: i64,
+    pub direct_exempt_cost_minor: Amount,
     /// Allocated OHR for exempt operations.
-    #[serde(with = "wire_i64")]
-    pub allocated_ohr_exempt_minor: i64,
+    pub allocated_ohr_exempt_minor: Amount,
     /// Total aggregate quarterly costs.
-    #[serde(with = "wire_i64")]
-    pub total_aggregate_cost_minor: i64,
+    pub total_aggregate_cost_minor: Amount,
     /// Optional explicit policy basis when revenue is zero.
     #[serde(default)]
     pub zero_revenue_policy_basis: Option<String>,
@@ -105,7 +97,7 @@ impl Pbu18Origin {
 /// Per-object Stage 9 balance-sheet valuation input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DeferredTaxObjectInput {
+pub struct DeferredTaxObjectInput<Amount = i64> {
     /// PBU 18 category.
     pub pbu18_category: String,
     /// Recognition channel.
@@ -117,14 +109,11 @@ pub struct DeferredTaxObjectInput {
     /// Underlying object ULID.
     pub object_ulid: PrefixedUlid,
     /// BU carrying value.
-    #[serde(with = "wire_i64")]
-    pub carrying_bu_minor: i64,
+    pub carrying_bu_minor: Amount,
     /// NU carrying value.
-    #[serde(with = "wire_i64")]
-    pub carrying_nu_minor: i64,
+    pub carrying_nu_minor: Amount,
     /// Opening TD from prior period.
-    #[serde(with = "wire_i64")]
-    pub opening_td_minor: i64,
+    pub opening_td_minor: Amount,
     /// Applicable profit tax rate.
     pub rate: RationalRate,
     /// Prior period rate if changed.
@@ -138,7 +127,7 @@ pub struct DeferredTaxObjectInput {
 /// Prior closing `09`/`77` balance for cumulative delta calculation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PriorDeferredTaxBalance {
+pub struct PriorDeferredTaxBalance<Amount = i64> {
     /// PBU 18 category.
     pub pbu18_category: String,
     /// Channel.
@@ -146,35 +135,41 @@ pub struct PriorDeferredTaxBalance {
     /// Applicable tax rate.
     pub rate: RationalRate,
     /// Opening `09` balance.
-    #[serde(with = "wire_i64")]
-    pub opening_ona_09_minor: i64,
+    pub opening_ona_09_minor: Amount,
     /// Opening `77` balance.
-    #[serde(with = "wire_i64")]
-    pub opening_ono_77_minor: i64,
+    pub opening_ono_77_minor: Amount,
 }
 
 /// Stage 0 precheck facts loaded from live ledger & subledgers.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PrecheckFacts {
+#[serde(bound(
+    serialize = "Amount: Serialize, OptionalAmount: Serialize + Default + PartialEq",
+    deserialize = "Amount: Deserialize<'de>, OptionalAmount: Deserialize<'de> + Default"
+))]
+pub struct PrecheckFacts<Amount = i64, OptionalAmount = i64> {
     /// Accounts violating `disallow_negative_balance`.
-    #[serde(default, with = "wire_i64::map")]
-    pub negative_disallowed_balances: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub negative_disallowed_balances: BTreeMap<String, Amount>,
     /// Lines missing mandatory subkonto.
     #[serde(default)]
     pub missing_subkonto_lines: Vec<PrefixedUlid>,
     /// Unclosed AR advance overlaps (`62.01`/`62.02`).
-    #[serde(default, with = "wire_i64::map")]
-    pub unclosed_ar_advances: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub unclosed_ar_advances: BTreeMap<String, Amount>,
     /// Unclosed AP advance overlaps (`60.01`/`60.02`).
-    #[serde(default, with = "wire_i64::map")]
-    pub unclosed_ap_advances: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub unclosed_ap_advances: BTreeMap<String, Amount>,
     /// Advance VAT balance mismatches (`76.АВ`/`76.ВА`).
-    #[serde(default, with = "wire_i64::map")]
-    pub advance_vat_mismatches: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub advance_vat_mismatches: BTreeMap<String, Amount>,
     /// Trial balance imbalance.
-    #[serde(default, with = "wire_i64")]
-    pub trial_balance_imbalance_minor: i64,
+    #[serde(
+        default,
+        skip_serializing_if = "wire_i64::amount_omitted",
+        deserialize_with = "wire_i64::present_amount"
+    )]
+    pub trial_balance_imbalance_minor: OptionalAmount,
     /// Bank `51` statement gaps.
     #[serde(default)]
     pub bank_51_gap_refs: Vec<String>,
@@ -193,6 +188,25 @@ pub struct PrecheckFacts {
     /// Existing objects missing required schedules/rates.
     #[serde(default)]
     pub missing_object_schedules: Vec<String>,
+}
+
+impl<Amount, OptionalAmount: Default> Default for PrecheckFacts<Amount, OptionalAmount> {
+    fn default() -> Self {
+        Self {
+            negative_disallowed_balances: BTreeMap::new(),
+            missing_subkonto_lines: Vec::new(),
+            unclosed_ar_advances: BTreeMap::new(),
+            unclosed_ap_advances: BTreeMap::new(),
+            advance_vat_mismatches: BTreeMap::new(),
+            trial_balance_imbalance_minor: OptionalAmount::default(),
+            bank_51_gap_refs: Vec::new(),
+            open_finbridge_quarantines: Vec::new(),
+            open_transit_5701: Vec::new(),
+            non_working_dates: Vec::new(),
+            missing_fx_quote_currencies: Vec::new(),
+            missing_object_schedules: Vec::new(),
+        }
+    }
 }
 
 /// Payroll subledger summary fed into fingerprint and Stage 4.

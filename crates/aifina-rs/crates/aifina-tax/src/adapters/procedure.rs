@@ -4,7 +4,7 @@ use super::{
     storage::{Row, amount, field, insert, missing},
 };
 use crate::{
-    domain::pack::PackData,
+    domain::{entry_kind::EntryKind, pack::PackData},
     ports::{Param, TaxStorePort},
 };
 use aifina_core::{
@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Delta {
-    entry_kind: String,
+    entry_kind: EntryKind,
     sign: i64,
     base_minor: String,
     tax_minor: String,

@@ -6,6 +6,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::api::tests::direction_payload;
 use crate::api::{
     AifinaLocalCore, CommandEnvelopeDto, HumanActorProofDto, KeystoreUnlockCredential,
     ProblemDetailsDto, dispatch_command, init_bridge, initialize_local_core, open_local_core,
@@ -210,8 +211,8 @@ async fn frb_sqlite_conflict_quarantine_clock_rollback_policy_epoch_and_hw_probe
             cmd_id: aifina_core::CommandReceiptId::generate().to_string(),
             idempotency_key: "idem_r2_q_post_write_01".to_owned(),
             org_id: org_id.to_owned(),
-            command_type: "ledger.post_manual_memo".to_owned(),
-            payload_jcs: r#"{"seq":1}"#.to_owned(),
+            command_type: "org.direction.create".to_owned(),
+            payload_jcs: direction_payload("Operations")?,
             expected_version: Some(0),
             actor_proof: None,
         },
@@ -270,8 +271,8 @@ async fn frb_sqlite_conflict_quarantine_clock_rollback_policy_epoch_and_hw_probe
             cmd_id: aifina_core::CommandReceiptId::generate().to_string(),
             idempotency_key: "idem_r2_hw_write_000001".to_owned(),
             org_id: org_id.to_owned(),
-            command_type: "ledger.post_manual_memo".to_owned(),
-            payload_jcs: r#"{"ok":true}"#.to_owned(),
+            command_type: "org.direction.create".to_owned(),
+            payload_jcs: direction_payload("Operations")?,
             expected_version: Some(0),
             actor_proof: None,
         },
@@ -321,8 +322,8 @@ async fn frb_sqlite_conflict_quarantine_clock_rollback_policy_epoch_and_hw_probe
             cmd_id: aifina_core::CommandReceiptId::generate().to_string(),
             idempotency_key: "idem_r2_hw_post_rb_0001".to_owned(),
             org_id: org_id.to_owned(),
-            command_type: "ledger.post_manual_memo".to_owned(),
-            payload_jcs: r#"{"ok":false}"#.to_owned(),
+            command_type: "org.direction.create".to_owned(),
+            payload_jcs: direction_payload("Operations")?,
             expected_version: Some(1),
             actor_proof: None,
         },

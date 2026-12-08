@@ -2170,6 +2170,19 @@ CREATE TABLE IF NOT EXISTS rpt_rollup_corr_month (
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_corr_month_upd BEFORE UPDATE ON rpt_rollup_corr_month BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_corr_month_del BEFORE DELETE ON rpt_rollup_corr_month BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: fin_statutory_policy_version
+CREATE TABLE IF NOT EXISTS fin_statutory_policy_version (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    recorded_at INTEGER NOT NULL,
+    policy_jcs TEXT NOT NULL CHECK (json_valid(policy_jcs) = 1),
+    PRIMARY KEY (org_id, id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS fin_statutory_policy_slice_idx ON fin_statutory_policy_version (org_id, valid_from, recorded_at, id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_statutory_policy_version_upd BEFORE UPDATE ON fin_statutory_policy_version BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_statutory_policy_version_del BEFORE DELETE ON fin_statutory_policy_version BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: fin_period_reopen_approval
 CREATE TABLE IF NOT EXISTS fin_period_reopen_approval (
     org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
@@ -2195,6 +2208,7 @@ CREATE TABLE IF NOT EXISTS fin_tax_amended_delta (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
     source_document_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_document_id) BETWEEN 30 AND 31),
     source_entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_entry_id) BETWEEN 30 AND 31),
+    source_line_no INTEGER NOT NULL CHECK (source_line_no BETWEEN 1 AND 65535),
     err_fiscal_year INTEGER NOT NULL,
     detected_posting_period TEXT NOT NULL COLLATE BINARY,
     tax_code TEXT NOT NULL COLLATE BINARY,
@@ -2211,8 +2225,8 @@ CREATE TABLE IF NOT EXISTS fin_tax_amended_delta (
     created_at_ms INTEGER NOT NULL,
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id,source_document_id) REFERENCES doc_header(org_id,id),
-    FOREIGN KEY (org_id,source_entry_id) REFERENCES fin_journal_entry(org_id,id),
-    UNIQUE (org_id,source_document_id,source_entry_id,tax_code)
+    FOREIGN KEY (org_id,source_entry_id,source_line_no) REFERENCES fin_journal_line(org_id,entry_id,line_no),
+    UNIQUE (org_id,source_document_id,source_entry_id,source_line_no,tax_code)
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_tax_amended_delta_upd BEFORE UPDATE ON fin_tax_amended_delta BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_tax_amended_delta_del BEFORE DELETE ON fin_tax_amended_delta BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
@@ -2549,6 +2563,31 @@ CREATE TABLE IF NOT EXISTS pay_calc_register (
 CREATE UNIQUE INDEX IF NOT EXISTS pay_calc_displace_uq ON pay_calc_register (org_id, displaces_entry_id, in_period_month) WHERE (displaces_entry_id IS NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS pay_calc_import_key_uq ON pay_calc_register (org_id, source_import_key) WHERE (source_import_key IS NOT NULL);
 CREATE INDEX IF NOT EXISTS pay_calc_person_periods_idx ON pay_calc_register (org_id, person_id, in_period_month, for_period_month);
+
+-- Table: hr_efs1_delivery_claim
+CREATE TABLE IF NOT EXISTS hr_efs1_delivery_claim (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    actor_id TEXT NOT NULL COLLATE BINARY CHECK (length(actor_id) BETWEEN 30 AND 31),
+    idempotency_key TEXT NOT NULL COLLATE BINARY,
+    xml_vaulter_ref TEXT NOT NULL COLLATE BINARY,
+    delivery_jcs TEXT CHECK ((delivery_jcs IS NULL OR (json_valid(delivery_jcs) = 1))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, id) REFERENCES hr_efs1_outbox (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS hr_efs1_delivery_key_uq ON hr_efs1_delivery_claim (org_id, idempotency_key);
+
+-- Table: pay_npd_receipt
+CREATE TABLE IF NOT EXISTS pay_npd_receipt (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    fns_receipt_uuid TEXT NOT NULL COLLATE BINARY CHECK (fns_receipt_uuid = lower(fns_receipt_uuid)),
+    confirmation_jcs TEXT NOT NULL CHECK (json_valid(confirmation_jcs) = 1),
+    consumed_by_register_id TEXT COLLATE BINARY CHECK ((consumed_by_register_id IS NULL OR (length(consumed_by_register_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, consumed_by_register_id) REFERENCES pay_calc_register (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_npd_receipt_uuid_uq ON pay_npd_receipt (org_id, fns_receipt_uuid);
 
 -- Table: tax_jurisdiction
 CREATE TABLE IF NOT EXISTS tax_jurisdiction (
@@ -3253,7 +3292,8 @@ CREATE TRIGGER IF NOT EXISTS journal_posting_line_insert INSTEAD OF INSERT ON fi
     VALUES (NEW.id, NEW.org_id, NEW.created_at, NEW.entry_id, NEW.book_code, NEW.line_no, NEW.side, NEW.account_version_id, NEW.amount_minor, NEW.currency, NEW.base_amount_minor, NEW.qty_micro, NEW.article_id, NEW.direction_id, NEW.party_id, NEW.storno_of_line_id, NEW.is_red_storno, NEW.is_sensitive_entry, NEW.contract_id, NEW.dimension_set_id, NEW.open_item_id, NEW.analytic_slice_blake3, NEW.nu_amount_minor, NEW.recon_bridge_code, NEW.pbu18_origin, NEW.tax_diff_code, NEW.tax_calculation_id);
 END;
 DROP TRIGGER IF EXISTS journal_seal_group;
-CREATE TRIGGER journal_seal_group BEFORE INSERT ON fin_entry_seal FOR EACH ROW BEGIN
+-- Validate the snapshot after the common balance guard has admitted the seal.
+CREATE TRIGGER journal_seal_group AFTER INSERT ON fin_entry_seal FOR EACH ROW BEGIN
 SELECT RAISE(ABORT,'ERR_CORR_PAIR_SUM_MISMATCH') WHERE EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=NEW.org_id AND l.entry_id=NEW.entry_id AND l.base_amount_minor<>coalesce((SELECT sum(p.base_amount_minor) FROM fin_journal_corr_pair p WHERE p.org_id=l.org_id AND p.entry_id=l.entry_id AND ((l.side='debit' AND p.debit_line_no=l.line_no) OR (l.side='credit' AND p.credit_line_no=l.line_no))),0));
 SELECT RAISE(ABORT,'ERR_FULL_STORNO_INCOMPLETE') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h JOIN fin_journal_line o ON o.org_id=h.org_id AND o.entry_id=h.reversal_of_id WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.storno_scope='full' AND NOT EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id AND l.storno_of_line_id=o.id AND abs(l.amount_minor)=o.amount_minor AND abs(l.base_amount_minor)=o.base_amount_minor AND abs(l.nu_amount_minor)=o.nu_amount_minor AND abs(l.qty_micro)=o.qty_micro));
 SELECT RAISE(ABORT,'ERR_RECON_BRIDGE_VIOLATION') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND (
@@ -3813,7 +3853,8 @@ SELECT RAISE(ABORT,'ERR_SENSITIVE_ASYMMETRY') WHERE NOT NEW.is_sensitive_entry A
 END;
 
 DROP TRIGGER IF EXISTS journal_seal_group;
-CREATE TRIGGER journal_seal_group BEFORE INSERT ON fin_entry_seal FOR EACH ROW BEGIN
+-- Validate the snapshot after the common balance guard has admitted the seal.
+CREATE TRIGGER journal_seal_group AFTER INSERT ON fin_entry_seal FOR EACH ROW BEGIN
 SELECT RAISE(ABORT,'ERR_CORR_PAIR_SUM_MISMATCH') WHERE EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=NEW.org_id AND l.entry_id=NEW.entry_id AND l.base_amount_minor<>coalesce((SELECT sum(p.base_amount_minor) FROM fin_journal_corr_pair p WHERE p.org_id=l.org_id AND p.entry_id=l.entry_id AND ((l.side='debit' AND p.debit_line_no=l.line_no) OR (l.side='credit' AND p.credit_line_no=l.line_no))),0));
 SELECT RAISE(ABORT,'ERR_FULL_STORNO_INCOMPLETE') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h JOIN fin_journal_line o ON o.org_id=h.org_id AND o.entry_id=h.reversal_of_id WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.storno_scope='full' AND NOT EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id AND l.storno_of_line_id=o.id AND abs(l.amount_minor)=o.amount_minor AND abs(l.base_amount_minor)=o.base_amount_minor AND abs(l.nu_amount_minor)=o.nu_amount_minor AND abs(l.qty_micro)=o.qty_micro));
 SELECT RAISE(ABORT,'ERR_RECON_BRIDGE_VIOLATION') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND (

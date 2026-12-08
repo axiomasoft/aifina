@@ -343,7 +343,6 @@ impl PgPartnerCluster {
         .execute(&mut *seed_tx)
         .await
         .map_err(|e| e.to_string())?;
-        seed_tx.commit().await.map_err(|e| e.to_string())?;
 
         sqlx::query(
             "INSERT INTO public.partner_confirmation_tokens \
@@ -353,7 +352,7 @@ impl PgPartnerCluster {
         .bind(tok_confirm_id)
         .bind(tenant_id)
         .bind(org_id)
-        .execute(&self.su_pod1)
+        .execute(&mut *seed_tx)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -367,9 +366,10 @@ impl PgPartnerCluster {
         .bind(org_id)
         .bind(staff_ident)
         .bind(grant_id)
-        .execute(&self.su_pod1)
+        .execute(&mut *seed_tx)
         .await
         .map_err(|e| e.to_string())?;
+        seed_tx.commit().await.map_err(|e| e.to_string())?;
         Ok(())
     }
 }

@@ -32,7 +32,7 @@ use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
 use aifina_ports::{EntitlementMode, HumanActorProof};
 use aifina_store_pg::{IdempotentClaimOutcome, PgStoreError, with_pg_custody_context};
 use axum::body::{Body, Bytes};
-use axum::extract::{MatchedPath, Request, State};
+use axum::extract::{FromRequestParts, MatchedPath, Path, Request, State};
 use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use axum::http::{HeaderValue, Method, Response, StatusCode};
 use axum::middleware::Next;
@@ -295,6 +295,7 @@ async fn execute_barriers_2_to_9(
     correlation_id: CommandReceiptId,
     traceparent: String,
 ) -> Response<Body> {
+    let request_start = std::time::Instant::now();
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
     let raw_query = req.uri().query().map(str::to_owned);
@@ -357,7 +358,7 @@ async fn execute_barriers_2_to_9(
     // --- BARRIER 5: PdpAndRlsPrologueLayer ---
     // 5a. Lexical JSON scan (exempt binary CAS chunk PATCH uploads).
     let is_cas_binary_patch = method == Method::PATCH && path.starts_with("/api/v1/cas/uploads/");
-    let parsed_body = if is_cas_binary_patch {
+    let mut parsed_body = if is_cas_binary_patch {
         Value::Null
     } else {
         match parse_json_body_strict(&body_bytes) {
@@ -390,6 +391,28 @@ async fn execute_barriers_2_to_9(
         }
     }
 
+    // Completed receipts can be returned by Barrier 6 without re-entering the command bus.
+    if method == Method::POST && route_template == "/api/v1/metadata/commands/{key}" {
+        let key = match Path::<String>::from_request_parts(&mut parts, &state).await {
+            Ok(Path(key)) => key,
+            Err(e) => {
+                return jcs_problem_response(
+                    &ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+                        .with_status(400),
+                );
+            }
+        };
+        if let Err(problem) =
+            aifina_config_payroll::adapters::authorize_server_egress(&tenant_ctx, &key)
+        {
+            return jcs_problem_response(
+                &problem
+                    .with_instance(path)
+                    .with_correlation_id(correlation_id.to_string()),
+            );
+        }
+    }
+
     // 5c. ai_forbidden barrier: ONLY interactive `ActorKind::Human` (not AI-delegated) with a
     //     fresh, bound `HumanActorProof` (`<= 300s`) may invoke external legal/banking actions.
     //     Also extract optional proof headers/fields when provided on SoD / Break-Glass routes.
@@ -407,6 +430,10 @@ async fn execute_barriers_2_to_9(
                 .filter(|s| !s.is_empty())
         })
         .map(str::to_owned);
+
+    if let Some(fields) = parsed_body.as_object_mut() {
+        fields.remove("humanProofToken");
+    }
 
     let human_actor_proof = if is_ai_forbidden_route(&method, &path) {
         let delegated_by_ai = state
@@ -511,10 +538,11 @@ async fn execute_barriers_2_to_9(
     //     rejects override headers fail-closed, and bounds Shared-Pod DB concurrency <= 4 across
     //     Barriers 6, 8, and 9).
     let (_shared_pod_permit, resolved_pod_id, placement_epoch) =
-        match placement_and_rate_limit::admit_placement_with_route(
+        match placement_and_rate_limit::admit_placement_since(
             &state,
             &parts.headers,
             tenant_ctx.org_id.as_str(),
+            request_start,
         )
         .await
         {

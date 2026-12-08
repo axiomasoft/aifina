@@ -31,6 +31,7 @@ pub(super) struct PriorYearNuDecision {
 pub(super) struct PriorYearNuInput<'a> {
     pub policy: &'a PinnedStatutoryPolicy,
     pub doc_id: &'a DocumentId,
+    pub source_line_no: u16,
     pub signed_net: Money,
     pub economic_date: BusinessDate,
     pub detected_date: BusinessDate,
@@ -110,6 +111,7 @@ pub(super) async fn evaluate_prior_year_nu<R: PeriodRoutingRepository>(
                 id: PrefixedUlid::generate("tax").map_err(invalid)?,
                 source_document_id: input.doc_id.clone(),
                 source_entry_id: JournalEntryId::generate(),
+                source_line_no: input.source_line_no,
                 err_fiscal_year: econ_year,
                 detected_posting_period: month_key(input.detected_date),
                 tax_code: "PROFIT_TAX".to_owned(),

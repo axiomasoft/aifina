@@ -1,4 +1,5 @@
 //! Shared close, stale epoch, statutory posting, UKD/ISF, and delta-costing restart contract.
+mod cost_restatement;
 mod statutory_flows;
 pub mod tax_pack_seed;
 mod vat_and_cost_flows;
@@ -39,7 +40,15 @@ pub async fn verify(
     assert_eq!(dispatch(close()).await?, (receipt.to_owned(), true));
     let mut stale = close();
     stale.idempotency.push_str("-again");
-    assert!(dispatch(stale).await.is_err());
+    let rejection = dispatch(stale)
+        .await
+        .err()
+        .ok_or("repeated close against a stale epoch succeeded")?;
+    assert!(
+        rejection.starts_with("[409")
+            && rejection.contains("aifina.ledger.invalid_period_transition"),
+        "{rejection}"
+    );
     let mut conflict = close();
     conflict.body["reason"] = json!("changed after commit");
     assert!(dispatch(conflict).await.is_err());

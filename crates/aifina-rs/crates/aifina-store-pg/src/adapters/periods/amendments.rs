@@ -1,5 +1,5 @@
 //! Persistence of amendment deltas, snapshot links, buyer consent, VAT register and lot lineage.
-use super::db_err;
+use super::{db_err, sql_error};
 use aifina_core::{BusinessDate, DocumentId, PrefixedUlid, ProblemDetails, QtyMicro, TenantCtx};
 use aifina_ledger::domain::periods::{
     statutory_policy::AmendedTaxDeltaRecord,
@@ -32,9 +32,10 @@ pub(super) async fn record_tax_amended_delta(
     .bind(&delta.pack_sha256)
     .bind(&delta.rule_snapshot_hash)
     .bind(delta.created_at_ms)
+    .bind(i64::from(delta.source_line_no))
     .execute(conn)
     .await
-    .map_err(db_err)?;
+    .map_err(sql_error)?;
     Ok(())
 }
 
@@ -58,7 +59,7 @@ pub(super) async fn link_amended_delta_snapshot(
     .bind(linked_at_ms)
     .execute(conn)
     .await
-    .map_err(db_err)?;
+    .map_err(sql_error)?;
     Ok(())
 }
 
@@ -80,7 +81,7 @@ pub(super) async fn record_buyer_consent(
     .bind(consent.created_at_ms)
     .execute(conn)
     .await
-    .map_err(db_err)?;
+    .map_err(sql_error)?;
     Ok(())
 }
 
@@ -98,7 +99,7 @@ pub(super) async fn load_buyer_consent(
     .bind(adjustment_doc_id.as_str())
     .fetch_optional(conn)
     .await
-    .map_err(db_err)?;
+    .map_err(sql_error)?;
     row.map(|(id, date)| {
         Ok((
             PrefixedUlid::parse(&id).map_err(db_err)?,
@@ -140,7 +141,7 @@ pub(super) async fn record_vat_registration(
     .bind(rec.created_at_ms)
     .execute(conn)
     .await
-    .map_err(db_err)?;
+    .map_err(sql_error)?;
     Ok(())
 }
 
@@ -166,7 +167,7 @@ pub(super) async fn record_lot_lineage_edge(
     .bind(edge.created_at_ms)
     .execute(conn)
     .await
-    .map_err(db_err)?;
+    .map_err(sql_error)?;
     Ok(())
 }
 
@@ -191,7 +192,7 @@ pub(super) async fn read_lot_lineage(
     .bind(lot_id.as_str())
     .fetch_all(conn)
     .await
-    .map_err(db_err)?;
+    .map_err(sql_error)?;
     let mut root: Option<(String, QtyMicro)> = None;
     let mut transfers = Vec::new();
     let mut retained = Vec::new();

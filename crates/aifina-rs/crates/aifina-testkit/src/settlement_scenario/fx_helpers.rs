@@ -1,11 +1,33 @@
 //! Shared FX reference seeding, legacy P3.4 SQLite DDL, and typed command builders.
 
-use aifina_core::{BusinessDate, DocumentId, PartyId};
+use aifina_core::{BusinessDate, DocumentId, OrgId, PartyId};
 use serde_json::{Value, json};
 
 use crate::document_scenario::Call;
 
 use super::checks::id;
+
+pub(super) const STAGE2_RUNS: [&str; 2] = [
+    "mcr_01J00000000000000000000031",
+    "mcr_01J00000000000000000000032",
+];
+
+/// A completed Stage 2 rerun records a reversal of the prior valuation and its replacement.
+pub(super) fn rerun_facts(rows: &Value) -> Result<(&Value, &Value), String> {
+    let rows = rows.as_array().ok_or("missing Stage 2 audit facts")?;
+    if rows.len() != 2 {
+        return Err(format!("expected two Stage 2 audit facts, got {rows:?}"));
+    }
+    let reversal = rows
+        .iter()
+        .find(|r| r["reversalOfId"].is_string())
+        .ok_or("missing prior Stage 2 reversal")?;
+    let replacement = rows
+        .iter()
+        .find(|r| r["reversalOfId"].is_null())
+        .ok_or("missing Stage 2 replacement")?;
+    Ok((reversal, replacement))
+}
 
 const PACK_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const RULE_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -27,8 +49,8 @@ pub fn legacy_p34_open_item_sqlite_ddl() -> Result<String, String> {
     )
 }
 
-/// Generates idempotent SQL seeding `ref_currency` and `ref_exchange_rate` for Dual-DB FX tests.
-pub fn seed_fx_reference_sql(postgres: bool) -> Result<String, String> {
+/// Seed shared currency quotes and the two running March close jobs used by the FX scenario.
+pub fn seed_fx_reference_sql(postgres: bool, org: &OrgId) -> Result<String, String> {
     let tbl_cur = if postgres {
         "public.ref_currency"
     } else {
@@ -82,6 +104,13 @@ pub fn seed_fx_reference_sql(postgres: bool) -> Result<String, String> {
         sql.push_str(&format!(
             "INSERT INTO {tbl_rate} (id,created_at,currency_from,currency_to,rate_type,rate_date,source,rate_nano,unit_scale,method) \
              VALUES ('{rid}',1000,'{from}','{to}','CBR_OFFICIAL',{ms},'CBR',{rate},{scale},'DIRECT') ON CONFLICT DO NOTHING;\n"
+        ));
+    }
+    for run in STAGE2_RUNS {
+        sql.push_str(&format!(
+            "INSERT INTO fin_month_close_run (id,org_id,book_code,posting_period,input_fingerprint,status,started_at) \
+             VALUES ('{run}','{org}','RSBU','2026-03','{}','RUNNING',1) ON CONFLICT (org_id,id) DO NOTHING;\n",
+            "a".repeat(64)
         ));
     }
     Ok(sql)

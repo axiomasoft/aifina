@@ -394,6 +394,8 @@ pub(super) async fn exercise(
     assert_eq!(by_av[ctx.versions["90.02.1"].as_str()], "10000000");
     assert_eq!(by_av[ctx.versions["60.01"].as_str()], "50000000");
 
+    super::cost_restatement::verify(ctx, dispatch, query).await?;
+
     let metric = query(
         "fin.profit_reconciliation_bridge",
         json!({"currency": "RUB"}),

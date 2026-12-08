@@ -2,6 +2,7 @@
 use super::{
     calculator::calculate,
     cel::{Aggregates, Predicate},
+    entry_kind::EntryKind,
 };
 use aifina_core::{
     BusinessDate, CurrencyCode, Money, MoneyAllocation, ProblemDetails, RationalRate, RoundingMode,
@@ -38,6 +39,8 @@ pub struct Rule {
     pub repartition: BTreeMap<String, i64>,
     /// Reference into the active chart of accounts.
     pub gl_role: String,
+    /// Ledger classification supplied by the signed rule.
+    pub entry_kind: EntryKind,
     /// Binding to the rule's source of law.
     pub legal_source_ref: String,
 }
@@ -62,6 +65,8 @@ pub struct Leg {
     pub tag: String,
     /// GL role resolved by the store before committing.
     pub gl_role: String,
+    /// Classification from the pinned rule.
+    pub entry_kind: EntryKind,
     /// Allocated document basis.
     pub base: Money,
     /// Allocated functional basis.
@@ -108,8 +113,14 @@ impl Rule {
         }
         Predicate::compile(&self.condition_cel).map_err(super::cel::RuleError::problem)
     }
-    fn tax(&self, base: Money, exp: u8) -> Result<Money, ProblemDetails> {
-        let mut tax = calculate(
+    fn tax(
+        &self,
+        base: Money,
+        exp: u8,
+        source: Money,
+        convert_bound: impl Fn(Money) -> Result<Money, ProblemDetails>,
+    ) -> Result<Money, ProblemDetails> {
+        let tax = calculate(
             base,
             RationalRate {
                 num: self.rate_num,
@@ -120,20 +131,30 @@ impl Rule {
         )
         .map_err(invalid)?;
         for bound in self.minimum.iter().chain(&self.maximum) {
-            if bound.currency != base.currency {
+            if bound.currency != source.currency {
                 return Err(invalid("bound currency mismatch"));
             }
         }
-        if base.minor != 0 {
-            let sign = base.minor.signum() * self.rate_num.signum();
-            let abs = tax
-                .minor
-                .abs()
-                .max(self.minimum.map_or(0, |m| m.minor))
-                .min(self.maximum.map_or(i64::MAX, |m| m.minor));
-            tax.minor = abs * sign;
+        if source.minor == 0 {
+            return Ok(Money::zero(base.currency));
         }
-        Ok(tax)
+        let floor = self
+            .minimum
+            .map(&convert_bound)
+            .transpose()?
+            .map_or(0, |m| m.minor);
+        let cap = self
+            .maximum
+            .map(convert_bound)
+            .transpose()?
+            .map_or(i64::MAX, |m| m.minor);
+        // A fixed minimum follows the source charge or credit, including when its rate is zero.
+        let direction = if self.rate_num < 0 {
+            -source.minor.signum()
+        } else {
+            source.minor.signum()
+        };
+        Money::new(tax.minor.abs().clamp(floor, cap) * direction, base.currency).map_err(invalid)
     }
 }
 
@@ -159,6 +180,11 @@ pub fn quote_lines<I: Interrupt>(
 ) -> Result<Quote, ProblemDetails> {
     if total(basis.amount.currency, lines.iter().map(|(value, _)| *value))? != basis.amount {
         return Err(invalid("line amounts differ from document basis"));
+    }
+    if basis.reporting_amount.minor != 0
+        && basis.reporting_amount.minor.signum() != basis.amount.minor.signum()
+    {
+        return Err(invalid("inconsistent posted valuation"));
     }
     let convert = |m: Money| -> Result<Money, ProblemDetails> {
         if m.currency != basis.amount.currency {
@@ -195,7 +221,7 @@ pub fn quote_lines<I: Interrupt>(
         let mut matched = None;
         let aggregates = Arc::new(Aggregates::default());
         for (value, facts) in lines {
-            if p.evaluate(facts, aggregates.clone(), basis.exponent, &deadline())
+            if p.evaluate(facts, aggregates.clone(), basis.exponent, &deadline)
                 .map_err(super::cel::RuleError::problem)?
             {
                 matched = Some(
@@ -208,13 +234,8 @@ pub fn quote_lines<I: Interrupt>(
         }
         let Some(matched) = matched else { continue };
         let functional = convert(matched)?;
-        let amount = rule.tax(matched, basis.exponent)?;
-        let reporting_rule = Rule {
-            minimum: rule.minimum.map(convert).transpose()?,
-            maximum: rule.maximum.map(convert).transpose()?,
-            ..rule.clone()
-        };
-        let report = reporting_rule.tax(functional, basis.reporting_exponent)?;
+        let amount = rule.tax(matched, basis.exponent, matched, Ok)?;
+        let report = rule.tax(functional, basis.reporting_exponent, matched, convert)?;
         let weights = rule
             .repartition
             .iter()
@@ -236,6 +257,7 @@ pub fn quote_lines<I: Interrupt>(
                     .ok_or_else(|| invalid("missing allocated tag"))?,
                 tag,
                 gl_role: rule.gl_role.clone(),
+                entry_kind: rule.entry_kind,
                 tax,
             });
         }

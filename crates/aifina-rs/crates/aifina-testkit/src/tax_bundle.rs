@@ -117,9 +117,9 @@ pub fn dated_release(
 ) -> Result<Release, String> {
     let ver = format!("{rev}.0.0");
     let rules = json!([
-        {"rule_code":"standard","valid_from":from,"rate_num":num,"rate_den":10,"rounding_mode":"HALF_UP","condition_cel":"doc_type == 'invoice' && base_minor > 0","repartition":{"net":1},"gl_role":"liability","legal_source_ref":"schedule/1"},
-        {"rule_code":"credit_input","valid_from":from,"rate_num":1,"rate_den":10,"rounding_mode":"HALF_UP","condition_cel":"doc_type == 'bill' && base_minor > 0","repartition":{"credit":1},"gl_role":"credit","legal_source_ref":"schedule/2"},
-        {"rule_code":"transit_advance","valid_from":from,"rate_num":1,"rate_den":11,"rounding_mode":"HALF_UP","condition_cel":"doc_type == 'advance' && base_minor > 0","repartition":{"transit_a":1,"transit_b":1},"gl_role":"transit","legal_source_ref":"schedule/3"}
+        {"rule_code":"standard","valid_from":from,"rate_num":num,"rate_den":10,"rounding_mode":"HALF_UP","condition_cel":"doc_type == 'invoice' && base_minor > 0","repartition":{"net":1},"entry_kind":"TAX_OUTPUT","gl_role":"liability","legal_source_ref":"schedule/1"},
+        {"rule_code":"credit_input","valid_from":from,"rate_num":1,"rate_den":10,"rounding_mode":"HALF_UP","condition_cel":"doc_type == 'bill' && base_minor > 0","repartition":{"credit":1},"entry_kind":"TAX_INPUT","gl_role":"credit","legal_source_ref":"schedule/2"},
+        {"rule_code":"transit_advance","valid_from":from,"rate_num":1,"rate_den":11,"rounding_mode":"HALF_UP","condition_cel":"doc_type == 'advance' && base_minor > 0","repartition":{"transit_a":1,"transit_b":1},"entry_kind":"TAX_ADVANCE","gl_role":"transit","legal_source_ref":"schedule/3"}
     ]);
     let pr = |code: &str, elig: &str| json!({"code":code,"eligibility":elig,"name":"General","tax_family":"SALES_USE","accounting_basis":"ACCRUAL","deduction_mode":"NONE","filing_cadence":"MONTHLY","currency":"USD","exponent":2,"coa_profile":"general","threshold":money_usd(1000),"threshold_rule":"standard"});
     let basis = json!({"amount":money_usd(1005),"reporting_amount":money_usd(1005),"exponent":2,"reporting_exponent":2});
@@ -181,7 +181,7 @@ pub fn regional_overlay(
     slot: &str,
 ) -> Result<Release, String> {
     let basis = json!({"amount":money_usd(1005),"reporting_amount":money_usd(1005),"exponent":2,"reporting_exponent":2});
-    let rule = json!({"rule_code":slot,"valid_from":"2020-01-01","rate_num":1,"rate_den":20,"rounding_mode":"HALF_UP","condition_cel":"doc_type == 'regional' && base_minor > 0","repartition":{"net":1},"gl_role":"liability","legal_source_ref":"regional/1"});
+    let rule = json!({"rule_code":slot,"valid_from":"2020-01-01","rate_num":1,"rate_den":20,"rounding_mode":"HALF_UP","condition_cel":"doc_type == 'regional' && base_minor > 0","repartition":{"net":1},"entry_kind":"TAX_OUTPUT","gl_role":"liability","legal_source_ref":"regional/1"});
     let mut files = BTreeMap::new();
     put(
         &mut files,

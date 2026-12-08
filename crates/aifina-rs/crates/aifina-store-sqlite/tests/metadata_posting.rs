@@ -219,10 +219,11 @@ fn closed_register_period_blocks_accrual_and_allows_negative_displacement_in_ope
             .is_err()
     );
     // Closing the register period forbids any further calc_accrual_entry inserts into it
-    c.execute(
-        "UPDATE fin_period_lock SET lock_status='HARD_CLOSED' WHERE org_id=?1 AND book_code='REGISTER' AND period_id='2026-03'",
+    let closed = c.execute(
+        "UPDATE fin_period_lock SET lock_status='HARD_CLOSED',lock_epoch=lock_epoch+1 WHERE org_id=?1 AND book_code='REGISTER' AND period_id='2026-03' AND lock_status='OPEN'",
         [ctx.org_id.as_str()],
     )?;
+    assert_eq!(closed, 1);
     let err = run(
         &mut c,
         &mut ctx,

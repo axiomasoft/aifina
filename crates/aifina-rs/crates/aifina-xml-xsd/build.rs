@@ -3,50 +3,25 @@
 //! with `vendor/patches/*.patch` applied and C-preprocessor verification of
 //! `libxml/xmlversion.h` macros, or system `pkg-config` fallback when absent.
 
+use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::UNIX_EPOCH;
 
-const DEFAULT_TARBALL_PATH: &str =
-    "/home/vostrikov/.local/state/aifina-supervisor/vendor-cache/libxml2-2.15.4.tar.gz";
+#[path = "build_support/vendor_patch.rs"]
+mod vendor_patch;
 
 fn fail(msg: &str) -> ! {
     println!("cargo::error={msg}");
     std::process::exit(1);
 }
 
-fn verify_xmlversion_hardening(build_dir: &Path, vendor_include: &Path, out_dir: &Path) {
-    const FORBIDDEN_MACROS: &[&str] = &[
-        "LIBXML_READER_ENABLED",
-        "LIBXML_SCHEMATRON_ENABLED",
-        "LIBXML_XINCLUDE_ENABLED",
-        "LIBXML_HTTP_ENABLED",
-        "LIBXML_FTP_ENABLED",
-        "LIBXML_CATALOG_ENABLED",
-        "LIBXML_XPATH_ENABLED",
-        "LIBXML_RELAXNG_ENABLED",
-    ];
-    let mut probe = String::from("#include <libxml/xmlversion.h>\n");
-    for m in FORBIDDEN_MACROS {
-        probe.push_str(&format!(
-            "#ifdef {m}\n#error \"SECURITY GATE FAIL: {m}\"\n#endif\n"
-        ));
-    }
-    probe.push_str(
-        "#ifndef LIBXML_SCHEMAS_ENABLED\n#error \"LIBXML_SCHEMAS_ENABLED required\"\n#endif\n",
-    );
-    probe.push_str("int aifina_xmlversion_probe(void) { return 0; }\n");
-
-    let path = out_dir.join("xmlversion_probe.c");
-    if let Err(e) = fs::write(&path, probe) {
-        fail(&format!("cannot write xmlversion probe: {e}"));
-    }
+fn verify_xmlversion_hardening(build_dir: &Path, vendor_include: &Path) {
     if let Err(e) = cc::Build::new()
         .include(build_dir)
         .include(vendor_include)
-        .file(&path)
+        .file("build_support/xmlversion_probe.c")
         .try_compile("xmlversion_probe")
     {
         fail(&format!("libxml2 hardening gate failed: {e}"));
@@ -80,28 +55,19 @@ fn collect_sorted_patches(patches_dir: &Path) -> Vec<PathBuf> {
 }
 
 fn compute_stamp(tarball_path: &Path, patches: &[PathBuf]) -> String {
-    let mut stamp = format!("tarball={}\n", tarball_path.display());
-    if let Ok(meta) = fs::metadata(tarball_path) {
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        stamp.push_str(&format!("len={} mtime={mtime}\n", meta.len()));
+    let mut digest = Sha256::new();
+    digest.update(include_bytes!("build.rs"));
+    digest.update(include_bytes!("build_support/vendor_patch.rs"));
+    digest.update(include_bytes!("build_support/xmlversion_probe.c"));
+    for input in std::iter::once(tarball_path).chain(patches.iter().map(PathBuf::as_path)) {
+        let mut file = fs::File::open(input)
+            .unwrap_or_else(|e| fail(&format!("cannot open {}: {e}", input.display())));
+        let mut file_hash = Sha256::new();
+        std::io::copy(&mut file, &mut file_hash)
+            .unwrap_or_else(|e| fail(&format!("cannot hash {}: {e}", input.display())));
+        digest.update(file_hash.finalize());
     }
-    for patch in patches {
-        let mtime = fs::metadata(patch)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        let len = fs::metadata(patch).map_or(0, |m| m.len());
-        stamp.push_str(&format!(
-            "patch={} len={len} mtime={mtime}\n",
-            patch.display()
-        ));
-    }
-    stamp
+    format!("{:x}", digest.finalize())
 }
 
 fn locate_unpacked_src(extract_root: &Path) -> PathBuf {
@@ -128,66 +94,6 @@ fn locate_unpacked_src(extract_root: &Path) -> PathBuf {
     ));
 }
 
-fn patch_has_hunks(patch_path: &Path) -> bool {
-    let content = match fs::read_to_string(patch_path) {
-        Ok(c) => c,
-        Err(e) => fail(&format!(
-            "cannot read patch file {}: {e}",
-            patch_path.display()
-        )),
-    };
-    let has_minus = content.lines().any(|line| line.starts_with("--- "));
-    let has_plus = content.lines().any(|line| line.starts_with("+++ "));
-    has_minus && has_plus
-}
-
-fn apply_patches(vendor_src: &Path, patches: &[PathBuf]) {
-    for patch_path in patches {
-        if !patch_has_hunks(patch_path) {
-            continue;
-        }
-        let already_applied = Command::new("patch")
-            .arg("-p1")
-            .arg("-R")
-            .arg("--dry-run")
-            .arg("--batch")
-            .arg("--silent")
-            .arg("-d")
-            .arg(vendor_src)
-            .arg("-i")
-            .arg(patch_path)
-            .status();
-
-        if let Ok(st) = already_applied
-            && st.success()
-        {
-            continue;
-        }
-
-        let apply_status = Command::new("patch")
-            .arg("-p1")
-            .arg("-N")
-            .arg("--batch")
-            .arg("-d")
-            .arg(vendor_src)
-            .arg("-i")
-            .arg(patch_path)
-            .status();
-
-        match apply_status {
-            Ok(st) if st.success() => {}
-            Ok(st) => fail(&format!(
-                "patch {} failed with status {st}",
-                patch_path.display()
-            )),
-            Err(e) => fail(&format!(
-                "failed to spawn `patch` for {}: {e}",
-                patch_path.display()
-            )),
-        }
-    }
-}
-
 fn prepare_tarball_source(tarball_path: &Path, patches_dir: &Path, out_dir: &Path) -> PathBuf {
     println!("cargo::rerun-if-changed={}", tarball_path.display());
     let patches = collect_sorted_patches(patches_dir);
@@ -209,17 +115,24 @@ fn prepare_tarball_source(tarball_path: &Path, patches_dir: &Path, out_dir: &Pat
         }
     }
 
-    if extract_root.exists()
-        && let Err(e) = fs::remove_dir_all(&extract_root)
+    if stamp_path.exists()
+        && let Err(e) = fs::remove_file(&stamp_path)
     {
-        fail(&format!("cannot clean {}: {e}", extract_root.display()));
+        fail(&format!("cannot invalidate {}: {e}", stamp_path.display()));
+    }
+    for dir in [&extract_root, &out_dir.join("libxml2-build")] {
+        if dir.exists()
+            && let Err(e) = fs::remove_dir_all(dir)
+        {
+            fail(&format!("cannot clean {}: {e}", dir.display()));
+        }
     }
     if let Err(e) = fs::create_dir_all(&extract_root) {
         fail(&format!("cannot create {}: {e}", extract_root.display()));
     }
 
     let tar_status = Command::new("tar")
-        .arg("-xzf")
+        .arg("-xf")
         .arg(tarball_path)
         .arg("-C")
         .arg(&extract_root)
@@ -235,7 +148,9 @@ fn prepare_tarball_source(tarball_path: &Path, patches_dir: &Path, out_dir: &Pat
     }
 
     let vendor_src = locate_unpacked_src(&extract_root);
-    apply_patches(&vendor_src, &patches);
+    for patch in &patches {
+        vendor_patch::apply(&vendor_src, patch).unwrap_or_else(|e| fail(&e));
+    }
 
     if let Err(e) = fs::write(&stamp_path, desired_stamp) {
         fail(&format!(
@@ -327,7 +242,7 @@ fn build_static_from_tarball(tarball_path: &Path, manifest_dir: &Path, out_dir: 
     }
 
     // Verify xmlversion.h via real C preprocessor probe (catches any accidental feature enablement).
-    verify_xmlversion_hardening(&build_dir, &vendor_src.join("include"), out_dir);
+    verify_xmlversion_hardening(&build_dir, &vendor_src.join("include"));
 
     println!("cargo::rustc-link-search=native={}", build_dir.display());
     if cfg!(target_env = "msvc") {
@@ -339,6 +254,7 @@ fn build_static_from_tarball(tarball_path: &Path, manifest_dir: &Path, out_dir: 
     } else {
         println!("cargo::rustc-link-lib=static=xml2");
     }
+    println!("cargo::rustc-cfg=aifina_vendored_libxml2");
 }
 
 fn link_system_pkg_config() {
@@ -388,6 +304,9 @@ fn main() {
         fail("CARGO_MANIFEST_DIR and OUT_DIR must be set");
     }
 
+    println!("cargo::rerun-if-changed=build_support/vendor_patch.rs");
+    println!("cargo::rerun-if-changed=build_support/xmlversion_probe.c");
+    println!("cargo::rustc-check-cfg=cfg(aifina_vendored_libxml2)");
     println!("cargo::rerun-if-env-changed=AIFINA_LIBXML2_TARBALL");
     println!(
         "cargo::rerun-if-changed={}",
@@ -408,10 +327,34 @@ fn main() {
         return;
     }
 
-    let default_tarball = Path::new(DEFAULT_TARBALL_PATH);
-    if default_tarball.is_file() {
-        build_static_from_tarball(default_tarball, &manifest_dir, &out_dir);
-    } else {
-        link_system_pkg_config();
+    for name in [
+        "AIFINA_SUPERVISOR_STATE_DIR",
+        "XDG_STATE_HOME",
+        "HOME",
+        "PKG_CONFIG_PATH",
+        "PKG_CONFIG_LIBDIR",
+    ] {
+        println!("cargo::rerun-if-env-changed={name}");
     }
+    let state_dir = env::var_os("AIFINA_SUPERVISOR_STATE_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let state = env::var_os("XDG_STATE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
+                })?;
+            Some(state.join("aifina-supervisor"))
+        });
+    if let Some(state) = state_dir {
+        let cache = state.join("vendor-cache");
+        for name in ["libxml2-2.15.4.tar.xz", "libxml2-2.15.4.tar.gz"] {
+            let path = cache.join(name);
+            if path.is_file() {
+                build_static_from_tarball(&path, &manifest_dir, &out_dir);
+                return;
+            }
+        }
+    }
+    link_system_pkg_config();
 }

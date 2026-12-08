@@ -212,10 +212,11 @@ pub trait PinnedPolicyRepository {
 /// Transaction-bound repository for statutory posting, VAT adjustments, and lot cost allocation.
 #[expect(async_fn_in_trait, reason = "internal hexagonal repository port")]
 pub trait PeriodRoutingRepository: PinnedPolicyRepository + JournalRepository {
-    /// Persist the tenant's pinned statutory policy in `org_setting`.
+    /// Append a version of the tenant policy effective from the given business date.
     async fn save_statutory_policy(
         &mut self,
         policy: &PinnedStatutoryPolicy,
+        valid_from: BusinessDate,
         now_ms: i64,
     ) -> Result<(), ProblemDetails>;
     /// Persist taxable profit base and payment date in `tax_payer_state`.

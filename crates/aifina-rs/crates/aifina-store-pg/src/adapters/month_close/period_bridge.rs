@@ -85,9 +85,12 @@ impl PeriodRoutingRepository for PgSettlementRepository<'_> {
     async fn save_statutory_policy(
         &mut self,
         p: &PinnedStatutoryPolicy,
+        valid_from: BusinessDate,
         now: i64,
     ) -> Result<(), ProblemDetails> {
-        self.period_repo().save_statutory_policy(p, now).await
+        self.period_repo()
+            .save_statutory_policy(p, valid_from, now)
+            .await
     }
 
     async fn save_fiscal_year_tax_state(

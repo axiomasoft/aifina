@@ -9,9 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use super::inputs::{BalanceNature, DeferredTaxObjectInput, Pbu18Origin, PriorDeferredTaxBalance};
-use super::stages_ops::pe;
 use super::stages_tax::combine_rates;
-use super::{CloseStage, PlannedCloseEntry, month_close_err};
+use super::{CloseStage, PlannedCloseEntry, abs_minor, month_close_err, sub_minor, sum_minor};
 use crate::domain::periods::statutory_policy::PinnedMonthClosePolicy;
 
 /// Per-object WORM snapshot (`tax_deferred_item_snap`).
@@ -119,15 +118,22 @@ pub struct Pbu18ReconciliationInput {
     pub stage8_rounded_terms_k: i32,
 }
 
+/// A category/channel/rate snapshot and the 09 and 77 movements that substantiate it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeferredTaxBalancePlan {
+    /// Category closing balance and its deltas.
+    pub snapshot: DeferredTaxBalanceSnap,
+    /// Correspondences to seal in a single journal entry for this snapshot.
+    pub movements: Vec<PlannedCloseEntry>,
+}
+
 /// Verified Stage 9 outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeferredTaxPlan {
     /// Per-object snapshots.
     pub items: Vec<DeferredTaxItemSnap>,
     /// Category balance summaries.
-    pub balances: Vec<DeferredTaxBalanceSnap>,
-    /// Planned 3-channel entries.
-    pub entries: Vec<PlannedCloseEntry>,
+    pub balances: Vec<DeferredTaxBalancePlan>,
     /// Total independently rounded terms `k`.
     pub rounded_terms_count: i32,
     /// Signed §20 residual (`theoretical - actual`).
@@ -185,7 +191,7 @@ impl Pbu18BalanceService {
                     .or_default()
                     .push(i);
             }
-            prep.push((o, td, d.max(0), (-d).max(0)));
+            prep.push((o, td, d.max(0), abs_minor(d.min(0))?));
         }
 
         let mut item_tax = vec![0i64; prep.len()];
@@ -227,8 +233,8 @@ impl Pbu18BalanceService {
                 pb.rate.den,
             );
             let e = pmap.entry(k.clone()).or_insert((0, 0));
-            e.0 += pb.opening_ona_09_minor;
-            e.1 += pb.opening_ono_77_minor;
+            e.0 = sum_minor([e.0, pb.opening_ona_09_minor])?;
+            e.1 = sum_minor([e.1, pb.opening_ono_77_minor])?;
             cats.entry(k).or_insert_with(|| {
                 DeferredTaxBalanceSnap::empty(&pb.pbu18_category, pb.pbu18_origin, pb.rate)
             });
@@ -263,32 +269,34 @@ impl Pbu18BalanceService {
             let s = cats.entry(k).or_insert_with(|| {
                 DeferredTaxBalanceSnap::empty(&o.pbu18_category, o.pbu18_origin, o.rate)
             });
-            s.carrying_bu_minor += o.carrying_bu_minor;
-            s.carrying_nu_minor += o.carrying_nu_minor;
+            s.carrying_bu_minor = sum_minor([s.carrying_bu_minor, o.carrying_bu_minor])?;
+            s.carrying_nu_minor = sum_minor([s.carrying_nu_minor, o.carrying_nu_minor])?;
             if td > 0 {
-                s.taxable_td_sum_minor += td;
-                s.target_ono_77_minor += sh;
+                s.taxable_td_sum_minor = sum_minor([s.taxable_td_sum_minor, td])?;
+                s.target_ono_77_minor = sum_minor([s.target_ono_77_minor, sh])?;
             } else if td < 0 {
-                s.deductible_td_sum_minor += td.abs();
-                s.target_ona_09_minor += sh.abs();
+                s.deductible_td_sum_minor = sum_minor([s.deductible_td_sum_minor, abs_minor(td)?])?;
+                s.target_ona_09_minor = sum_minor([s.target_ona_09_minor, abs_minor(sh)?])?;
             }
             if let Some(pr) = o.prior_rate
                 && pr != o.rate
                 && o.opening_td_minor != 0
             {
-                let ot = apply_rational_rate(o.opening_td_minor.abs(), pr, pol.rounding)
+                let opening = abs_minor(o.opening_td_minor)?;
+                let ot = apply_rational_rate(opening, pr, pol.rounding)
                     .map_err(|e| ovf(&e.to_string()))?;
-                let nt = apply_rational_rate(o.opening_td_minor.abs(), o.rate, pol.rounding)
+                let nt = apply_rational_rate(opening, o.rate, pol.rounding)
                     .map_err(|e| ovf(&e.to_string()))?;
-                s.rate_change_remeasure_minor += if o.opening_td_minor > 0 {
-                    nt - ot
+                let change = if o.opening_td_minor > 0 {
+                    sub_minor(nt, ot)?
                 } else {
-                    ot - nt
+                    sub_minor(ot, nt)?
                 };
+                s.rate_change_remeasure_minor = sum_minor([s.rate_change_remeasure_minor, change])?;
             }
         }
 
-        let (mut balances, mut entries) = (Vec::with_capacity(cats.len()), Vec::new());
+        let mut balances = Vec::with_capacity(cats.len());
         let (mut net_pnl, mut net_oci, mut net_eq, mut rem_pnl) = (0i64, 0i64, 0i64, 0i64);
         let (c_pnl, c_oci, c_ret, c_loss, c09, c77) = (
             pol.roles.code("deferred_tax_pnl")?,
@@ -300,8 +308,8 @@ impl Pbu18BalanceService {
         );
         for (k, mut s) in cats {
             let (o09, o77) = pmap.get(&k).copied().unwrap_or((0, 0));
-            s.delta_ona_09_minor = s.target_ona_09_minor - o09;
-            s.delta_ono_77_minor = s.target_ono_77_minor - o77;
+            s.delta_ona_09_minor = sub_minor(s.target_ona_09_minor, o09)?;
+            s.delta_ono_77_minor = sub_minor(s.target_ono_77_minor, o77)?;
             let ch = |dr: bool| match s.pbu18_origin {
                 Pbu18Origin::Pnl99 => c_pnl,
                 Pbu18Origin::Oci83 => c_oci,
@@ -319,52 +327,46 @@ impl Pbu18BalanceService {
                 "TEMP_CARRYING_DIFF"
             };
             let os = s.pbu18_origin.as_str();
-            if s.delta_ona_09_minor != 0 {
-                let (dr, cr) = if s.delta_ona_09_minor > 0 {
-                    (c09, ch(false))
-                } else {
-                    (ch(true), c09)
-                };
-                entries.push(
-                    pe(
+            let mut movements = Vec::new();
+            for (delta, increase, release) in [
+                (s.delta_ona_09_minor, (c09, ch(false)), (ch(true), c09)),
+                (s.delta_ono_77_minor, (ch(true), c77), (c77, ch(false))),
+            ] {
+                if delta == 0 {
+                    continue;
+                }
+                let (dr, cr) = if delta > 0 { increase } else { release };
+                let description = format!(
+                    "Stage9 {} {} {}/{}",
+                    s.pbu18_category, os, s.profit_tax_rate_num, s.profit_tax_rate_den
+                );
+                movements.push(
+                    PlannedCloseEntry::new(
                         CloseStage::Stage9DeferredTax,
                         dr,
                         cr,
-                        s.delta_ona_09_minor.abs(),
+                        abs_minor(delta)?,
                         0,
                         cur,
+                        None,
+                        description,
                     )
                     .with_tax(Some(os), Some(td)),
                 );
             }
-            if s.delta_ono_77_minor != 0 {
-                let (dr, cr) = if s.delta_ono_77_minor > 0 {
-                    (ch(true), c77)
-                } else {
-                    (c77, ch(false))
-                };
-                entries.push(
-                    pe(
-                        CloseStage::Stage9DeferredTax,
-                        dr,
-                        cr,
-                        s.delta_ono_77_minor.abs(),
-                        0,
-                        cur,
-                    )
-                    .with_tax(Some(os), Some(td)),
-                );
-            }
-            let net = s.delta_ono_77_minor - s.delta_ona_09_minor;
+            let net = sub_minor(s.delta_ono_77_minor, s.delta_ona_09_minor)?;
             match s.pbu18_origin {
                 Pbu18Origin::Pnl99 => {
-                    net_pnl += net;
-                    rem_pnl += s.rate_change_remeasure_minor;
+                    net_pnl = sum_minor([net_pnl, net])?;
+                    rem_pnl = sum_minor([rem_pnl, s.rate_change_remeasure_minor])?;
                 }
-                Pbu18Origin::Oci83 => net_oci += net,
-                Pbu18Origin::Equity84 => net_eq += net,
+                Pbu18Origin::Oci83 => net_oci = sum_minor([net_oci, net])?,
+                Pbu18Origin::Equity84 => net_eq = sum_minor([net_eq, net])?,
             }
-            balances.push(s);
+            balances.push(DeferredTaxBalancePlan {
+                snapshot: s,
+                movements,
+            });
         }
 
         let rate = combine_rates(pol.profit_tax_fb_rate, pol.profit_tax_rb_rate)?;
@@ -375,15 +377,19 @@ impl Pbu18BalanceService {
         let theo = if ep == 0 || rate.num == 0 {
             0
         } else {
-            let t = apply_rational_rate(ep.abs(), rate, pol.rounding)
+            let t = apply_rational_rate(abs_minor(ep)?, rate, pol.rounding)
                 .map_err(|e| ovf(&e.to_string()))?;
-            if ep < 0 { -t } else { t }
+            if ep < 0 { sub_minor(0, t)? } else { t }
         };
         let k = i32::from(ep != 0 && rate.num > 0) + recon.stage8_rounded_terms_k + pnl_k;
-        let act =
-            recon.current_tax_6804_minor + net_pnl - rem_pnl - recon.prior_period_tax_pnl99_minor;
-        let res = theo - act;
-        if res.abs() > (i64::from(k) + 1) / 2 {
+        let act = i64::try_from(
+            i128::from(recon.current_tax_6804_minor) + i128::from(net_pnl)
+                - i128::from(rem_pnl)
+                - i128::from(recon.prior_period_tax_pnl99_minor),
+        )
+        .map_err(|_| ovf("actual P&L tax expense"))?;
+        let res = sub_minor(theo, act)?;
+        if i128::from(res).abs() > i128::from((i64::from(k) + 1) / 2) {
             let msg = format!("ERR_PBU18_RECONCILIATION_MISMATCH: |{res}| > ceil({k}/2)");
             return Err(month_close_err(
                 "aifina.ledger.pbu18_reconciliation_mismatch",
@@ -394,7 +400,6 @@ impl Pbu18BalanceService {
         Ok(DeferredTaxPlan {
             items,
             balances,
-            entries,
             rounded_terms_count: k,
             identity_residual_minor: res,
             theoretical_tax_minor: theo,

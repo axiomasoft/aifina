@@ -1,7 +1,10 @@
 //! Admissible transitions evaluated against facts read under the period lock.
-use super::invalid;
 use crate::domain::settlement::PeriodLockState;
 use aifina_core::ProblemDetails;
+
+fn invalid_transition(detail: &str) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.ledger.invalid_period_transition", detail).with_status(409)
+}
 
 /// Evidence supplied by the transaction that owns the lock.
 pub enum PeriodTransition {
@@ -38,10 +41,14 @@ impl PeriodLockStateMachine {
         use PeriodLockState as S;
         use PeriodTransition as T;
         if state == S::BfoApprovedSealed {
-            return Err(invalid("ERR_SEALED_BFO_IMMUTABLE"));
+            return Err(ProblemDetails::from_code(
+                "aifina.ledger.sealed_bfo_immutable",
+                "ERR_SEALED_BFO_IMMUTABLE",
+            )
+            .with_status(409));
         }
         if epoch < 1 || epoch != expected {
-            return Err(invalid("stale period epoch"));
+            return Err(invalid_transition("stale period epoch"));
         }
         let next = match (state, action) {
             (S::Open, T::SoftClose)
@@ -57,7 +64,8 @@ impl PeriodLockStateMachine {
                 return Err(ProblemDetails::from_code(
                     "aifina.ledger.period_close_blocked_by_quarantine",
                     "resolve quarantine before close",
-                ));
+                )
+                .with_status(409));
             }
             (
                 S::HardClosed,
@@ -65,13 +73,13 @@ impl PeriodLockStateMachine {
                     owners_approved: true,
                 },
             ) => S::BfoApprovedSealed,
-            _ => return Err(invalid("unauthorized period transition")),
+            _ => return Err(invalid_transition("unauthorized period transition")),
         };
         Ok((
             next,
             epoch
                 .checked_add(1)
-                .ok_or_else(|| invalid("period epoch exhausted"))?,
+                .ok_or_else(|| invalid_transition("period epoch exhausted"))?,
         ))
     }
 }

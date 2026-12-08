@@ -5,14 +5,13 @@ use aifina_core::{Money, PrefixedUlid, ProblemDetails, jcs_sha256_hex};
 
 use crate::application::fx_revaluation::FxRevaluationService;
 use crate::application::month_close_post::{
-    ClosePostCtx, build_cost_closing_input, merge_precheck, persist_deferred_snapshots,
+    ClosePostCtx, build_cost_closing_input, noop_receipt, persist_deferred_snapshots,
     supersede_prior_run, verify_role_accounts,
 };
 use crate::domain::coa::BookScope;
 use crate::domain::dimensions::HotDimensionSlots;
 use crate::domain::fx::FxRevalTrigger;
 use crate::domain::month_close::deferred_tax::{Pbu18BalanceService, Pbu18ReconciliationInput};
-use crate::domain::month_close::inputs::Vat170Input;
 use crate::domain::month_close::precheck::{PrecheckAuditEngine, PrecheckReport};
 use crate::domain::month_close::stages_ops::{
     evaluate_stage_4_normative_expenses, plan_stage_1a_assets, plan_stage_1b_prepaid_deferred,
@@ -20,11 +19,11 @@ use crate::domain::month_close::stages_ops::{
     plan_stage_5_6_cost_closing, plan_stage_7_financial_result,
 };
 use crate::domain::month_close::stages_tax::{
-    plan_stage_6v_vat_proportion, plan_stage_8_current_tax, plan_stage_11_year_reformation,
+    plan_stage_8_current_tax, plan_stage_11_year_reformation, resolve_period_vat_170_plan,
 };
 use crate::domain::month_close::{
     CloseRunStatus, CloseStage, MonthCloseFingerprintInput, StageDependencyGuard, gen_close_id,
-    is_quarter_end_period, month_close_err, period_end_date, quarter_for_period,
+    month_close_err, period_end_date, sum_minor,
 };
 use crate::domain::settlement::PeriodLockState;
 use crate::ports::fx::RunFxRevaluationCommand;
@@ -70,7 +69,7 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         now_ms: i64,
     ) -> Result<PrefixedUlid, ProblemDetails> {
         let _ = period_end_date(&cmd.posting_period)?;
-        let (bk, pp, sd) = (cmd.book_code, &cmd.posting_period, &cmd.stage_data);
+        let (bk, pp, sd) = (cmd.book_code, &cmd.posting_period, cmd.stage_data);
         self.repo
             .save_month_close_stage_data(bk, pp, sd, now_ms)
             .await?;
@@ -86,19 +85,14 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         let end = period_end_date(pp)?;
         let pol = self.repo.resolve_month_close_policy(bk, end).await?;
         let b = self.repo.load_month_close_bundle(bk, pp, end).await?;
-        let ms: Vec<String> = b
-            .stage_data
-            .assets
-            .iter()
-            .filter(|a| !a.schedule_present)
-            .map(|a| a.object_id.to_string())
-            .collect();
-        let facts = merge_precheck(&b.live_precheck, &b.stage_data.precheck, &ms);
-        Ok(PrecheckAuditEngine::evaluate(
+        let sd = b.stage_data.into_minor_units(b.functional_currency)?;
+        Ok(PrecheckAuditEngine::from_sources(
             pp,
             end,
             pol.transit_max_business_days,
-            &facts,
+            &sd.precheck,
+            b.live_precheck,
+            &sd.assets,
         ))
     }
 
@@ -140,6 +134,16 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
 
         let prior = self.repo.lock_and_load_active_close_run(bk, pp).await?;
         let b = self.repo.load_month_close_bundle(bk, pp, end).await?;
+        let license_admission_epoch = b
+            .license_admission_epoch
+            .filter(|epoch| *epoch > 0)
+            .ok_or_else(|| {
+                month_close_err(
+                    "aifina.license.admission_required",
+                    "Month close requires a captured license admission epoch",
+                    403,
+                )
+            })?;
         let cur = b.functional_currency;
         if let Some(req_cur) = cmd.functional_currency
             && req_cur != cur
@@ -171,47 +175,29 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         if let Some(ref prev) = prior
             && prev.input_fingerprint == fp
         {
-            let pre =
-                serde_json::from_str(&prev.precheck_36_report_jcs).unwrap_or(PrecheckReport {
-                    posting_period: pp.to_owned(),
-                    checks_evaluated: 36,
-                    passed: true,
-                    findings: Vec::new(),
-                });
-            let res_m = Money::new(prev.pbu18_identity_residual_minor, cur)
-                .map_err(|e| month_close_err("aifina.ledger.overflow", e.to_string(), 500))?;
-            return Ok(MonthCloseReceipt {
-                close_run_id: prev.id.clone(),
-                outcome: CloseRunOutcomeKind::NoopAlreadyCurrent,
-                input_fingerprint: fp,
-                superseded_run_id: None,
-                reversed_entry_count: 0,
-                emitted_entry_ids: Vec::new(),
-                pbu18_rounded_terms_count: prev.pbu18_rounded_terms_count,
-                pbu18_identity_residual: res_m,
-                precheck: pre,
-            });
+            return noop_receipt(prev, fp, cur);
         }
 
+        let sd = b.stage_data.into_minor_units(cur)?;
+        let vat_plan = resolve_period_vat_170_plan(pp, sd.vat_170.as_ref(), &pol, cur)?;
         let rid = gen_close_id("mcr")?;
         let sup_id = prior.as_ref().map(|r| r.id.clone());
         let mut g = StageDependencyGuard::new(pp);
-        let ms: Vec<String> = b
-            .stage_data
-            .assets
-            .iter()
-            .filter(|a| !a.schedule_present)
-            .map(|a| a.object_id.to_string())
-            .collect();
-        let pf = merge_precheck(&b.live_precheck, &b.stage_data.precheck, &ms);
-        let pre = PrecheckAuditEngine::evaluate(pp, end, pol.transit_max_business_days, &pf);
+        let pre = PrecheckAuditEngine::from_sources(
+            pp,
+            end,
+            pol.transit_max_business_days,
+            &sd.precheck,
+            b.live_precheck,
+            &sd.assets,
+        );
         let pre_jcs = pre.to_jcs()?;
         let rec = MonthCloseRunRecord {
             id: rid.clone(),
             book_code: bk,
             posting_period: pp.to_owned(),
             is_year_reformation: cmd.is_year_reformation,
-            license_admission_epoch: b.license_admission_epoch,
+            license_admission_epoch,
             input_fingerprint: fp.clone(),
             superseded_run_id: sup_id.clone(),
             precheck_36_report_jcs: pre_jcs.clone(),
@@ -233,7 +219,6 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
             Some(ref pid) => supersede_prior_run(self.repo, bk, end, pid, &rid, now).await?,
             None => 0,
         };
-        let sd = &b.stage_data;
         let mut pc = ClosePostCtx {
             run_id: rid.clone(),
             book: bk,
@@ -308,10 +293,7 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         self.mark_stage(&mut g, &rid, CloseStage::Stage4NormativeExpenses)
             .await?;
 
-        if is_quarter_end_period(pp) {
-            let zero_vat = Vat170Input::default();
-            let vi = sd.vat_170.as_ref().unwrap_or(&zero_vat);
-            let vp = plan_stage_6v_vat_proportion(&quarter_for_period(pp)?, vi, &pol, cur)?;
+        if let Some(vp) = vat_plan {
             let last = pc.post(self.repo, &vp.entries, false).await?;
             self.repo
                 .persist_vat_170_snapshot(&rid, &vp.snapshot, last.as_ref(), now)
@@ -356,8 +338,8 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
             .await?;
 
         let (ebt_bu, ebt_nu) = (
-            pnl.sales_bu_minor + pnl.other_bu_minor,
-            pnl.sales_nu_minor + pnl.other_nu_minor,
+            sum_minor([pnl.sales_bu_minor, pnl.other_bu_minor])?,
+            sum_minor([pnl.sales_nu_minor, pnl.other_nu_minor])?,
         );
         let tp = plan_stage_8_current_tax(
             pnl.prior_ytd_tax_base_minor,
@@ -386,8 +368,7 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         };
         let dt =
             Pbu18BalanceService::compute(&sd.deferred_tax_objects, &prior_dt, recon, &pol, cur)?;
-        let ldt = pc.post(self.repo, &dt.entries, false).await?;
-        persist_deferred_snapshots(self.repo, &rid, pp, &dt, ldt.as_ref(), now).await?;
+        persist_deferred_snapshots(self.repo, &mut pc, pp, &dt).await?;
         self.mark_stage(&mut g, &rid, CloseStage::Stage9DeferredTax)
             .await?;
 

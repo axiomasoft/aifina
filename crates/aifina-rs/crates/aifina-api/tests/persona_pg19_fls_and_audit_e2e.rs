@@ -150,10 +150,10 @@ async fn live_pg19_8guc_switch_fls_dual_leg_and_audit_read_delta1_rollback() -> 
          VALUES ('mem_01J00000000000000000000071', '{org_s}', 1000, '{actor_owner}', 'owner', 'owner'),
                 ('mem_01J00000000000000000000072', '{org_s}', 1000, '{actor_aud}', 'external_auditor', 'external_auditor')
          ON CONFLICT DO NOTHING;
-         INSERT INTO public.fin_account (id, org_id, created_at, code, kind, currency, opened_on) VALUES
-         ('acc_01J00000000000000000000026', '{org_s}', 1000, '26', 'active', 'RUB', '2026-01-01'),
-         ('acc_01J00000000000000000000051', '{org_s}', 1000, '51', 'active', 'RUB', '2026-01-01'),
-         ('acc_01J00000000000000000000070', '{org_s}', 1000, '70', 'passive', 'RUB', '2026-01-01')
+         INSERT INTO public.fin_account (id, org_id, created_at, code, book_scope, kind, currency, opened_on) VALUES
+         ('acc_01J00000000000000000000026', '{org_s}', 1000, '26', 'MGMT','active', 'RUB', '2026-01-01'),
+         ('acc_01J00000000000000000000051', '{org_s}', 1000, '51', 'MGMT','active', 'RUB', '2026-01-01'),
+         ('acc_01J00000000000000000000070', '{org_s}', 1000, '70', 'MGMT','passive', 'RUB', '2026-01-01')
          ON CONFLICT DO NOTHING;
          INSERT INTO public.fin_account_version
          (id, org_id, created_at, account_id, code, account_class, account_kind, is_postable, name_i18n, parent_path, valid_from, recorded_at) VALUES
@@ -175,31 +175,45 @@ async fn live_pg19_8guc_switch_fls_dual_leg_and_audit_read_delta1_rollback() -> 
     .execute(&mut *seed_tx)
     .await
     .map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.fin_journal_entry
-         (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency)
-         VALUES
-         ('jrn_01J00000000000000000000901', $1, 1000, 'jrn_01J00000000000000000000901', 'RSBU', '2026-06-15', '2026-06', 1000, 'Sensitive Payroll', 'regular', FALSE, $2, 'RUB'),
-         ('jrn_01J00000000000000000000902', $1, 1000, 'jrn_01J00000000000000000000902', 'RSBU', '2026-06-15', '2026-06', 1000, 'Commercial Rent',   'regular', FALSE, $2, 'RUB'),
-         ('jrn_01J00000000000000000000903', $1, 1000, 'jrn_01J00000000000000000000903', 'RSBU', '2026-06-15', '2026-06', 1000, 'Executive Bonus',   'regular', FALSE, $2, 'RUB')
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(&org_s).bind(actor_owner.as_str())
-    .execute(&mut *seed_tx).await.map_err(|e| e.to_string())?;
-
-    sqlx::query(
-        "INSERT INTO public.fin_journal_line
-         (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, is_red_storno, is_sensitive_entry)
-         VALUES
-         ('jln_01J00000000000000000000901', $1, 1000, 'jrn_01J00000000000000000000901', 'RSBU', 1, 'debit',  'acv_01J00000000000000000000026', 500000, 'RUB', 500000, 0, FALSE, TRUE),
-         ('jln_01J00000000000000000000902', $1, 1000, 'jrn_01J00000000000000000000901', 'RSBU', 2, 'credit', 'acv_01J00000000000000000000070', 500000, 'RUB', 500000, 0, FALSE, TRUE),
-         ('jln_01J00000000000000000000903', $1, 1000, 'jrn_01J00000000000000000000902', 'RSBU', 1, 'debit',  'acv_01J00000000000000000000026', 120000, 'RUB', 120000, 0, FALSE, FALSE),
-         ('jln_01J00000000000000000000904', $1, 1000, 'jrn_01J00000000000000000000902', 'RSBU', 2, 'credit', 'acv_01J00000000000000000000051', 120000, 'RUB', 120000, 0, FALSE, FALSE),
-         ('jln_01J00000000000000000000905', $1, 1000, 'jrn_01J00000000000000000000903', 'RSBU', 1, 'debit',  'acv_01J00000000000000000000026', 900000, 'RUB', 900000, 0, FALSE, TRUE),
-         ('jln_01J00000000000000000000906', $1, 1000, 'jrn_01J00000000000000000000903', 'RSBU', 2, 'credit', 'acv_01J00000000000000000000070', 900000, 'RUB', 900000, 0, FALSE, TRUE)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(&org_s).execute(&mut *seed_tx).await.map_err(|e| e.to_string())?;
+    for (entry, credit, amount, description, sensitive) in [
+        (
+            "jrn_01J00000000000000000000901",
+            "acv_01J00000000000000000000070",
+            500_000,
+            "Sensitive Payroll",
+            true,
+        ),
+        (
+            "jrn_01J00000000000000000000902",
+            "acv_01J00000000000000000000051",
+            120_000,
+            "Commercial Rent",
+            false,
+        ),
+        (
+            "jrn_01J00000000000000000000903",
+            "acv_01J00000000000000000000070",
+            900_000,
+            "Executive Bonus",
+            true,
+        ),
+    ] {
+        let mut fixture = aifina_testkit::journal_fixture::JournalFixture::new(
+            &org_s,
+            actor_owner.as_str(),
+            entry,
+            "2026-06-15",
+            "acv_01J00000000000000000000026",
+            credit,
+        );
+        fixture.amount = amount;
+        fixture.description = description;
+        fixture.sensitive = sensitive;
+        sqlx::raw_sql(AssertSqlSafe(fixture.sql()?.complete()))
+            .execute(&mut *seed_tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
 
     sqlx::query(
         "INSERT INTO public.fin_journal_line_classification
@@ -212,19 +226,6 @@ async fn live_pg19_8guc_switch_fls_dual_leg_and_audit_read_delta1_rollback() -> 
     .await
     .map_err(|e| e.to_string())?;
 
-    sqlx::query(
-        "INSERT INTO public.fin_entry_seal (org_id, entry_id, sealed_at, sealed_by)
-         VALUES
-         ($1, 'jrn_01J00000000000000000000901', 1000, $2),
-         ($1, 'jrn_01J00000000000000000000902', 1000, $2),
-         ($1, 'jrn_01J00000000000000000000903', 1000, $2)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(&org_s)
-    .bind(actor_owner.as_str())
-    .execute(&mut *seed_tx)
-    .await
-    .map_err(|e| e.to_string())?;
     seed_tx.commit().await.map_err(|e| e.to_string())?;
 
     let rt_dsn = pg.direct_dsn("aifina_runtime", "aifina_rt_pw");
@@ -641,10 +642,10 @@ async fn live_pg19_round3_b5_grant_expiry_matching_m1_concurrent_grants_and_m3_r
          VALUES
          ('abi_01J00000000000000000000065', 0, 1, 'payroll.summary.read', 'core', 'fin_journal_line', 'read', 'commercial', 'tier_0_read', FALSE, 'Payroll Summary Read', 'active')
          ON CONFLICT DO NOTHING;
-         INSERT INTO public.fin_account (id, org_id, created_at, code, kind, currency, opened_on) VALUES
-         ('acc_01J00000000000000000000126', '{org_s}', 1000, '26', 'active', 'RUB', '2026-01-01'),
-         ('acc_01J00000000000000000000151', '{org_s}', 1000, '51', 'active', 'RUB', '2026-01-01'),
-         ('acc_01J00000000000000000000170', '{org_s}', 1000, '70', 'passive', 'RUB', '2026-01-01')
+         INSERT INTO public.fin_account (id, org_id, created_at, code, book_scope, kind, currency, opened_on) VALUES
+         ('acc_01J00000000000000000000126', '{org_s}', 1000, '26', 'MGMT','active', 'RUB', '2026-01-01'),
+         ('acc_01J00000000000000000000151', '{org_s}', 1000, '51', 'MGMT','active', 'RUB', '2026-01-01'),
+         ('acc_01J00000000000000000000170', '{org_s}', 1000, '70', 'MGMT','passive', 'RUB', '2026-01-01')
          ON CONFLICT DO NOTHING;
          INSERT INTO public.fin_account_version
          (id, org_id, created_at, account_id, code, account_class, account_kind, is_postable, name_i18n, parent_path, valid_from, recorded_at) VALUES
@@ -666,33 +667,39 @@ async fn live_pg19_round3_b5_grant_expiry_matching_m1_concurrent_grants_and_m3_r
     .execute(&mut *seed_tx)
     .await
     .map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.fin_journal_entry
-         (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency)
-         VALUES
-         ('jrn_01J00000000000000000000911', $1, 1000, 'jrn_01J00000000000000000000911', 'RSBU', '2026-06-15', '2026-06', 1000, 'Commercial Rent', 'regular', FALSE, $2, 'RUB'),
-         ('jrn_01J00000000000000000000912', $1, 1000, 'jrn_01J00000000000000000000912', 'RSBU', '2026-06-15', '2026-06', 1000, 'Executive Bonus', 'regular', FALSE, $2, 'RUB')
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(&org_s)
-    .bind(actor_owner.as_str())
-    .execute(&mut *seed_tx)
-    .await
-    .map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.fin_journal_line
-         (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, is_red_storno, is_sensitive_entry)
-         VALUES
-         ('jln_01J00000000000000000000911', $1, 1000, 'jrn_01J00000000000000000000911', 'RSBU', 1, 'debit',  'acv_01J00000000000000000000126', 120000, 'RUB', 120000, 0, FALSE, FALSE),
-         ('jln_01J00000000000000000000912', $1, 1000, 'jrn_01J00000000000000000000911', 'RSBU', 2, 'credit', 'acv_01J00000000000000000000151', 120000, 'RUB', 120000, 0, FALSE, FALSE),
-         ('jln_01J00000000000000000000913', $1, 1000, 'jrn_01J00000000000000000000912', 'RSBU', 1, 'debit',  'acv_01J00000000000000000000126', 900000, 'RUB', 900000, 0, FALSE, TRUE),
-         ('jln_01J00000000000000000000914', $1, 1000, 'jrn_01J00000000000000000000912', 'RSBU', 2, 'credit', 'acv_01J00000000000000000000170', 900000, 'RUB', 900000, 0, FALSE, TRUE)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(&org_s)
-    .execute(&mut *seed_tx)
-    .await
-    .map_err(|e| e.to_string())?;
+    for (entry, credit, amount, description, sensitive) in [
+        (
+            "jrn_01J00000000000000000000911",
+            "acv_01J00000000000000000000151",
+            120_000,
+            "Commercial Rent",
+            false,
+        ),
+        (
+            "jrn_01J00000000000000000000912",
+            "acv_01J00000000000000000000170",
+            900_000,
+            "Executive Bonus",
+            true,
+        ),
+    ] {
+        let mut fixture = aifina_testkit::journal_fixture::JournalFixture::new(
+            &org_s,
+            actor_owner.as_str(),
+            entry,
+            "2026-06-15",
+            "acv_01J00000000000000000000126",
+            credit,
+        );
+        fixture.amount = amount;
+        fixture.description = description;
+        fixture.sensitive = sensitive;
+        sqlx::raw_sql(AssertSqlSafe(fixture.sql()?.complete()))
+            .execute(&mut *seed_tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
     sqlx::query(
         "INSERT INTO public.fin_journal_line_classification
          (org_id, entry_id, is_executive_secret, executive_resource_id)
@@ -700,18 +707,6 @@ async fn live_pg19_round3_b5_grant_expiry_matching_m1_concurrent_grants_and_m3_r
          ON CONFLICT DO NOTHING",
     )
     .bind(&org_s)
-    .execute(&mut *seed_tx)
-    .await
-    .map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.fin_entry_seal (org_id, entry_id, sealed_at, sealed_by)
-         VALUES
-         ($1, 'jrn_01J00000000000000000000911', 1000, $2),
-         ($1, 'jrn_01J00000000000000000000912', 1000, $2)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(&org_s)
-    .bind(actor_owner.as_str())
     .execute(&mut *seed_tx)
     .await
     .map_err(|e| e.to_string())?;

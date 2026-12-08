@@ -1,5 +1,5 @@
 //! Immutable approvals, tax deltas, VAT registers and lot lineage retained across reopenings.
-use crate::{ColumnSpec as C, LogicalType as T, MutabilityPolicy, RlsConfig, TableSpec};
+use crate::{ColumnSpec as C, IndexSpec, LogicalType as T, MutabilityPolicy, RlsConfig, TableSpec};
 use T::{
     BusinessDate as Date, CanonicalText as Text, MoneyMinorI64 as Minor, PrefixedUlid as Id,
     QtyMicroI64 as Qty, UnixEpochMsI64 as Int,
@@ -19,6 +19,24 @@ pub fn new_tables() -> Vec<TableSpec> {
         indexes: vec![],
     };
     vec![
+        TableSpec {
+            indexes: vec![IndexSpec {
+                name: "fin_statutory_policy_slice_idx",
+                columns: vec!["org_id", "valid_from", "recorded_at", "id"],
+                unique: false,
+                where_clause: None,
+            }],
+            ..table(
+                "fin_statutory_policy_version",
+                vec![
+                    col("org_id", Id),
+                    col("id", Id),
+                    col("valid_from", Date),
+                    col("recorded_at", Int),
+                    col("policy_jcs", T::SignedJcsText),
+                ],
+            )
+        },
         table(
             "fin_period_reopen_approval",
             vec![
@@ -40,6 +58,7 @@ pub fn new_tables() -> Vec<TableSpec> {
                 col("id", Id),
                 col("source_document_id", Id),
                 col("source_entry_id", Id),
+                col("source_line_no", Int).with_check("source_line_no BETWEEN 1 AND 65535"),
                 col("err_fiscal_year", Int),
                 col("detected_posting_period", Text),
                 col("tax_code", Text),
@@ -141,7 +160,7 @@ pub(crate) fn constraints(name: &str) -> &'static str {
             ",\n    FOREIGN KEY (org_id,book_code,period_id) REFERENCES fin_period_lock(org_id,book_code,period_id),\n    CHECK (requester_id<>approver_id),\n    UNIQUE (org_id,book_code,period_id,lock_epoch)"
         }
         "fin_tax_amended_delta" => {
-            ",\n    FOREIGN KEY (org_id,source_document_id) REFERENCES doc_header(org_id,id),\n    FOREIGN KEY (org_id,source_entry_id) REFERENCES fin_journal_entry(org_id,id),\n    UNIQUE (org_id,source_document_id,source_entry_id,tax_code)"
+            ",\n    FOREIGN KEY (org_id,source_document_id) REFERENCES doc_header(org_id,id),\n    FOREIGN KEY (org_id,source_entry_id,source_line_no) REFERENCES fin_journal_line(org_id,entry_id,line_no),\n    UNIQUE (org_id,source_document_id,source_entry_id,source_line_no,tax_code)"
         }
         "fin_tax_amended_snapshot_link" => {
             ",\n    FOREIGN KEY (org_id,amended_delta_id) REFERENCES fin_tax_amended_delta(org_id,id),\n    UNIQUE (org_id,amended_delta_id,filing_unit_id)"

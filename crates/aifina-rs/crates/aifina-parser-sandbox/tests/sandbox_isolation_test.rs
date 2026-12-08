@@ -8,7 +8,7 @@
 //!   - `test_sandbox_kills_network_and_fork_syscalls`: `socket` and `fork` killed by kernel (`SIGSYS`)
 //!   - `test_sandbox_enforces_512mib_and_5s_limits`: `oom_600mib` fails under `RLIMIT_AS=512MiB`,
 //!     `cpu_loop` killed by `RLIMIT_CPU`/watchdog (`504` problem code), zero zombie processes
-//!   - Live sandboxed `libxml2 2.15.4` XSD validation (valid XML, invalid XML, XXE DOCTYPE rejected)
+//!   - Live sandboxed `libxml2` XSD validation (valid XML, invalid XML, XXE DOCTYPE rejected)
 //!     and live sandboxed `calamine 0.39` `.xlsx` parsing via `TabularParserPort`.
 
 use std::ffi::OsString;
@@ -179,7 +179,7 @@ fn test_sandbox_preflight_xsd_and_tabular_calamine_live() -> Result<(), String> 
     })?;
     assert!(resp.ok, "preflight failed: {:?}", resp.detail);
 
-    // 2. Live sandboxed libxml2 2.15.4 XSD validation (valid, invalid, XXE rejected)
+    // 2. Live sandboxed libxml2 XSD validation (valid, invalid, XXE rejected)
     let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
   <xs:element name="Doc">
@@ -199,7 +199,7 @@ fn test_sandbox_preflight_xsd_and_tabular_calamine_live() -> Result<(), String> 
         )
         .map_err(|e| e.detail)?;
     assert!(ok_rep.valid, "violations: {:?}", ok_rep.violations);
-    assert_eq!(ok_rep.engine, "libxml2-2.15.4-patched");
+    assert_eq!(ok_rep.engine, aifina_xml_xsd::Libxml2XsdValidator::ENGINE);
 
     let bad_rep = host
         .validate_xml_inline_xsd(

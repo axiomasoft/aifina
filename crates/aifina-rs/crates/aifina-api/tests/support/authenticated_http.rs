@@ -2,9 +2,8 @@
 use std::sync::Arc;
 
 use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
-use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{TenantCtx, canonicalize_jcs_string};
-use aifina_ports::ports::payroll::PayrollCommandHandler;
 use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery};
 use aifina_testkit::TestPg19;
 use axum::Router;
@@ -21,19 +20,20 @@ pub(super) async fn open_http_host(
     db: &str,
     ctx: &TenantCtx,
     router_fn: impl FnOnce(&PgPool, &[&TenantCtx]) -> Arc<aifina_store_pg::PlacementRouter>,
-    handler: Option<Arc<dyn PayrollCommandHandler>>,
+    configure_bus: impl FnOnce(
+        PgCommandBus,
+        Arc<aifina_store_pg::PlacementRouter>,
+    ) -> Result<PgCommandBus, String>,
     roles: &[(&str, &str)],
+    configure_state: impl FnOnce(&ApiState),
 ) -> Result<(PgPool, Router), String> {
     let pool = PgPool::connect(&pg.dsn(db, "aifina_runtime", "metadata_runtime"))
         .await
         .map_err(|e| e.to_string())?;
     let router = router_fn(&pool, &[ctx]);
     let admission = Arc::new(PerOrgTokenBucket::new());
-    let mut bus = PgCommandBus::new_pre_admitted(router.clone(), admission.clone());
-    if let Some(handler) = handler {
-        bus = bus.with_payroll_handler(handler);
-    }
-    let bus = Arc::new(bus);
+    let bus = PgCommandBus::new_pre_admitted(router.clone(), admission.clone());
+    let bus = Arc::new(configure_bus(bus, Arc::clone(&router))?);
     let reads = Arc::new(PgSemanticQuery::new(router.clone()));
     let state = ApiState::with_pg_components(
         ApiConfig::default(),
@@ -51,7 +51,10 @@ pub(super) async fn open_http_host(
                     id: format!("asn_{active_role}"),
                     org_id: ctx.org_id.clone(),
                     user_id: ctx.actor_id.to_string(),
-                    role_id: format!("builtin.{active_role}"),
+                    role_id: PersonaId::parse(active_role)
+                        .ok_or("unknown fixture persona")?
+                        .builtin_role_key()
+                        .to_owned(),
                     valid_from_secs: 0,
                     valid_to_secs: None,
                     granted_by: "usr_root".into(),
@@ -76,6 +79,7 @@ pub(super) async fn open_http_host(
             },
         );
     }
+    configure_state(&state);
     Ok((pool, build_router(Arc::new(state))))
 }
 

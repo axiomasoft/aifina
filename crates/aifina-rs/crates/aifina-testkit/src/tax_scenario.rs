@@ -68,6 +68,7 @@ pub async fn exercise(
         assert_eq!(quote["legs"][0]["tax"]["minor"], "10");
     }
     let quote = query("tax.quote", refs.clone()).await?;
+    assert_eq!(quote["legs"][0]["entry_kind"], "TAX_OUTPUT");
     assert_eq!(quote["legs"][0]["tax"]["minor"], "101");
     match write(Call::new("tax.commit", "refused-tag", refs.clone())).await {
         Err(e) if e.contains("injected tag failure") => (),
@@ -119,7 +120,7 @@ pub async fn exercise(
     })
 }
 /// Assert installed digest, trust watermark, failed audit, event/amendment provenance, and tags.
-pub const AUDIT: &str = "SELECT (SELECT COUNT(*) FROM tax_pack_install WHERE status='ACTIVE' AND semver='1.0.0' AND trust_state_jcs LIKE '%\"targets\":[1,%') AS active, (SELECT COUNT(*) FROM tax_rule WHERE org_id IS NOT NULL) AS rules, (SELECT COUNT(*) FROM tax_pack_apply_log WHERE NOT golden_passed) AS refused, (SELECT COUNT(*) FROM tax_event WHERE length(context_snapshot_jcs) > 2) AS events, (SELECT COUNT(*) FROM tax_entry_tag) AS tags, (SELECT COUNT(*) FROM tax_amendment_proposal a JOIN tax_event e ON e.org_id=a.org_id AND e.id=a.event_id AND a.pack_sha256=e.pack_sha256 AND a.rule_snapshot_hash=e.rule_snapshot_hash JOIN tax_pack_install i ON i.org_id=e.org_id AND i.content_sha256=e.pack_sha256 AND i.status='ACTIVE') AS prov, (SELECT SUM(sign*tax_amount_minor) FROM tax_ledger_entry) AS balance";
+pub const AUDIT: &str = "SELECT (SELECT COUNT(*) FROM tax_pack_install WHERE status='ACTIVE' AND semver='1.0.0' AND trust_state_jcs LIKE '%\"targets\":[1,%') AS active, (SELECT COUNT(*) FROM tax_rule WHERE org_id IS NOT NULL) AS rules, (SELECT COUNT(*) FROM tax_pack_apply_log WHERE NOT golden_passed) AS refused, (SELECT COUNT(*) FROM tax_event WHERE length(context_snapshot_jcs) > 2) AS events, (SELECT COUNT(*) FROM tax_entry_tag) AS tags, (SELECT COUNT(*) FROM tax_amendment_proposal a JOIN tax_event e ON e.org_id=a.org_id AND e.id=a.event_id AND a.pack_sha256=e.pack_sha256 AND a.rule_snapshot_hash=e.rule_snapshot_hash JOIN tax_pack_install i ON i.org_id=e.org_id AND i.content_sha256=e.pack_sha256 AND i.status='ACTIVE') AS prov, (SELECT COUNT(*) FROM tax_ledger_entry e JOIN tax_rule r ON r.org_id=e.org_id AND r.id=e.rule_id WHERE (r.rule_code='standard' AND e.entry_kind='TAX_OUTPUT') OR (r.rule_code='credit_input' AND e.entry_kind='TAX_INPUT') OR (r.rule_code='transit_advance' AND e.entry_kind='TAX_ADVANCE')) AS classified, (SELECT SUM(sign*tax_amount_minor) FROM tax_ledger_entry) AS balance";
 /// Exact 15 canonical P4.1 tax tables (`10` core + `5` return/audit/amendment tables).
 pub const TAX_TABLES_15: &str = "('tax_jurisdiction','tax_pack_install','tax_regime','tax_filing_unit','tax_rule','tax_period_lock','tax_event','tax_ledger_entry','tax_entry_tag','tax_threshold_state','tax_return_snapshot','tax_return_file','tax_control_finding','tax_pack_apply_log','tax_amendment_proposal')";
 

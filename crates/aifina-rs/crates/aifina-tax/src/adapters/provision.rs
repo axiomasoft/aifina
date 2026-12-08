@@ -85,7 +85,7 @@ pub async fn provision(
             &facts,
             Arc::new(Aggregates::default()),
             p.exponent,
-            &super::live_deadline(),
+            super::live_deadline,
         )
         .map_err(crate::domain::cel::RuleError::problem)?
     {

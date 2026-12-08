@@ -1,11 +1,11 @@
 //! PostgreSQL 19 implementation of `PinnedPolicyRepository`, `PeriodRoutingRepository` and `JournalRepository`.
-use super::{amendments, db_err};
+use super::{amendments, db_err, sql_error};
 use crate::adapters::{coa::PgCoaRepository, journal::Repository as PgJournalRepo};
 use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, PrefixedUlid, ProblemDetails,
-    RationalRate, RoundingMode, TenantCtx, canonicalize_jcs_string,
-    domain::temporal::TemporalSlice, jcs_sha256_hex,
+    TenantCtx, canonicalize_jcs_string, domain::temporal::TemporalSlice,
 };
+use aifina_ledger::adapters::periods::storage::{TaxRateRow, decode_policy, decode_tax_rate};
 use aifina_ledger::{
     domain::{
         coa::{AccountVersion, BookScope},
@@ -13,7 +13,7 @@ use aifina_ledger::{
         periods::{
             statutory_policy::{
                 AmendedTaxDeltaRecord, FiscalYearTaxState, PinnedStatutoryPolicy, PinnedTaxRate,
-                TaxPeriodLockSnapshot, require_sha256_hex,
+                TaxPeriodLockSnapshot,
             },
             vat_lineage_types::{
                 BuyerConsentRecord, LotLineageGraph, LotLineageRecord, VatRegisterRecord,
@@ -27,7 +27,6 @@ use aifina_ledger::{
         periods::{PeriodRoutingRepository, PinnedPolicyRepository},
     },
 };
-use serde_json::json;
 
 pub(crate) struct PgPeriodRoutingRepo<'a> {
     conn: &'a mut sqlx::PgConnection,
@@ -66,17 +65,6 @@ impl<'a> PgPeriodRoutingRepo<'a> {
     }
 }
 
-fn parse_rounding(raw: &str) -> Result<RoundingMode, ProblemDetails> {
-    match raw {
-        "HALF_UP" => Ok(RoundingMode::HalfUp),
-        "HALF_EVEN" => Ok(RoundingMode::HalfEven),
-        "FLOOR" => Ok(RoundingMode::Floor),
-        "CEIL" => Ok(RoundingMode::Ceil),
-        "WHOLE_UNIT_HALF_UP" => Ok(RoundingMode::WholeUnitHalfUp),
-        other => Err(db_err(format!("unsupported rounding_mode `{other}`"))),
-    }
-}
-
 impl JournalRepository for PgPeriodRoutingRepo<'_> {
     async fn account_version(
         &mut self,
@@ -97,24 +85,17 @@ impl JournalRepository for PgPeriodRoutingRepo<'_> {
 impl PinnedPolicyRepository for PgPeriodRoutingRepo<'_> {
     async fn load_statutory_policy(
         &mut self,
-        _valid_on: BusinessDate,
+        valid_on: BusinessDate,
     ) -> Result<PinnedStatutoryPolicy, ProblemDetails> {
         let raw: Option<String> =
             sqlx::query_scalar(include_str!("../../../sql/periods/queries/read_policy.sql"))
                 .bind(self.ctx.org_id.as_str())
+                .bind(valid_on.to_string())
+                .bind(self.now_ms)
                 .fetch_optional(&mut *self.conn)
                 .await
-                .map_err(db_err)?;
-        let raw = raw.ok_or_else(|| {
-            ProblemDetails::from_code(
-                "aifina.ledger.missing_statutory_policy",
-                "pinned statutory policy is required before late posting",
-            )
-            .with_status(422)
-        })?;
-        let policy: PinnedStatutoryPolicy = serde_json::from_str(&raw).map_err(db_err)?;
-        policy.validate()?;
-        Ok(policy)
+                .map_err(sql_error)?;
+        decode_policy(raw)
     }
 
     async fn resolve_tax_rate(
@@ -123,17 +104,7 @@ impl PinnedPolicyRepository for PgPeriodRoutingRepo<'_> {
         tax_point_date: BusinessDate,
     ) -> Result<PinnedTaxRate, ProblemDetails> {
         let policy = self.load_statutory_policy(tax_point_date).await?;
-        type Row = (
-            String,
-            i64,
-            i64,
-            String,
-            String,
-            String,
-            String,
-            Option<String>,
-        );
-        let row: Option<Row> = sqlx::query_as(include_str!(
+        let row: Option<TaxRateRow> = sqlx::query_as(include_str!(
             "../../../sql/periods/queries/resolve_tax_rate.sql"
         ))
         .bind(tax_code)
@@ -143,37 +114,8 @@ impl PinnedPolicyRepository for PgPeriodRoutingRepo<'_> {
         .bind(self.now_ms)
         .fetch_optional(&mut *self.conn)
         .await
-        .map_err(db_err)?;
-        let (id, num, den, rounding_raw, pack_sha256, rule_key, valid_from, valid_to) = row
-            .ok_or_else(|| {
-                ProblemDetails::from_code(
-                    "aifina.ledger.missing_tax_rate",
-                    format!("no pinned tax_rule for {tax_code} on {tax_point_date}"),
-                )
-                .with_status(422)
-            })?;
-        require_sha256_hex("packSha256", &pack_sha256)?;
-        let rounding = parse_rounding(&rounding_raw)?;
-        let rate = RationalRate::new(num, den).map_err(db_err)?;
-        let rule_snapshot_hash = jcs_sha256_hex(&json!({
-            "packSha256": pack_sha256,
-            "rateDen": den.to_string(),
-            "rateNum": num.to_string(),
-            "roundingMode": rounding_raw,
-            "ruleId": id,
-            "ruleKey": rule_key,
-            "taxCode": tax_code,
-            "validFrom": valid_from,
-            "validTo": valid_to,
-        }))
-        .map_err(db_err)?;
-        Ok(PinnedTaxRate {
-            rule_version_id: PrefixedUlid::parse(&id).map_err(db_err)?,
-            rate,
-            rounding,
-            pack_sha256,
-            rule_snapshot_hash,
-        })
+        .map_err(sql_error)?;
+        decode_tax_rate(row, tax_code, tax_point_date)
     }
 
     async fn load_fiscal_year_tax_state(
@@ -189,7 +131,7 @@ impl PinnedPolicyRepository for PgPeriodRoutingRepo<'_> {
         .bind(i64::from(fiscal_year))
         .fetch_optional(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(sql_error)?;
         let (base_minor, paid_on_raw, stored_currency) = base_row.ok_or_else(|| {
             ProblemDetails::from_code(
                 "aifina.ledger.missing_fiscal_tax_state",
@@ -222,7 +164,7 @@ impl PinnedPolicyRepository for PgPeriodRoutingRepo<'_> {
                 .bind(month)
                 .fetch_optional(&mut *self.conn)
                 .await
-                .map_err(db_err)?;
+                .map_err(sql_error)?;
         match row {
             Some((s, e)) => Ok((PeriodLockState::parse(&s)?, e)),
             None => Ok((PeriodLockState::Open, 1)),
@@ -243,7 +185,7 @@ impl PinnedPolicyRepository for PgPeriodRoutingRepo<'_> {
         .bind(period)
         .fetch_optional(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(sql_error)?;
         match row {
             Some((status, lock_epoch, filing_unit, pack_sha256, rule_snapshot_hash)) => {
                 Ok(TaxPeriodLockSnapshot {
@@ -299,20 +241,22 @@ impl PeriodRoutingRepository for PgPeriodRoutingRepo<'_> {
     async fn save_statutory_policy(
         &mut self,
         policy: &PinnedStatutoryPolicy,
+        valid_from: BusinessDate,
         now_ms: i64,
     ) -> Result<(), ProblemDetails> {
         let id = PrefixedUlid::generate("cfg").map_err(db_err)?;
         let jcs = canonicalize_jcs_string(policy).map_err(db_err)?;
         sqlx::query(include_str!(
-            "../../../sql/periods/queries/upsert_policy.sql"
+            "../../../sql/periods/queries/insert_policy.sql"
         ))
-        .bind(id.as_str())
         .bind(self.ctx.org_id.as_str())
+        .bind(id.as_str())
+        .bind(valid_from.to_string())
         .bind(now_ms)
         .bind(jcs)
         .execute(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(sql_error)?;
         Ok(())
     }
 
@@ -335,7 +279,7 @@ impl PeriodRoutingRepository for PgPeriodRoutingRepo<'_> {
         .bind(state.profit_base.currency.as_str())
         .execute(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(sql_error)?;
         Ok(())
     }
 

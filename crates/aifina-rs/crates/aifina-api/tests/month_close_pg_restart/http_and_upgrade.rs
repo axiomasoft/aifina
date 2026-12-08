@@ -25,13 +25,40 @@ pub(super) async fn open_http_host_with_owner(
         db,
         ctx,
         placement,
-        Some(handler),
+        |bus, router| super::licensed_bus(bus.with_payroll_handler(handler), router),
         &[
             ("chief-session", "chief_accountant"),
             ("owner-session", "owner"),
+            ("payroll-session", "hr_payroll"),
         ],
+        |state| register_payroll_mfa(state, ctx),
     )
     .await
+}
+
+fn register_payroll_mfa(state: &aifina_api::ApiState, ctx: &aifina_core::TenantCtx) {
+    let now = jiff::Timestamp::now().as_second();
+    let token = "payroll-webauthn";
+    state.register_human_actor_proof(aifina_ports::HumanActorProof {
+        actor_user_id: ctx.actor_id.clone(),
+        session_id: ctx.session_id.clone(),
+        proof_token: token.into(),
+        issued_at_epoch_seconds: now,
+        max_age_seconds: 300,
+    });
+    state.authz.register_verified_mfa(
+        token,
+        aifina_authz::TrustedMfaEvidence {
+            actor_user_id: ctx.actor_id.clone(),
+            session_id: ctx.session_id.clone(),
+            factor_kind: "webauthn".into(),
+            verified: true,
+            issued_at_epoch_seconds: now,
+            bound_operation: Some("payroll.run.post".into()),
+            bound_amount_minor: None,
+            bound_account: None,
+        },
+    );
 }
 
 /// Real P3.6 predecessor PG 19 upgrade (including accepted FX tables + seeded journal & FX history).

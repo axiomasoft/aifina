@@ -41,7 +41,7 @@ fn syntax_and_nested_fact_limits() -> Result<(), String> {
         assert_eq!(
             Predicate::compile(expr)
                 .map_err(|e| e.to_string())?
-                .evaluate(&facts, Arc::default(), 2, &|| false),
+                .evaluate(&facts, Arc::default(), 2, || || false),
             Err(RuleError::Float),
             "{expr}"
         );
@@ -49,7 +49,7 @@ fn syntax_and_nested_fact_limits() -> Result<(), String> {
     assert_eq!(
         Predicate::compile("true")
             .map_err(|e| e.to_string())?
-            .evaluate(&BTreeMap::new(), Arc::default(), 2, &|| true),
+            .evaluate(&BTreeMap::new(), Arc::default(), 2, || || true),
         Err(RuleError::Limit)
     );
     let nested = |n: usize| format!("{}matched{}", "!(".repeat(n), ")".repeat(n));
@@ -68,17 +68,17 @@ fn syntax_and_nested_fact_limits() -> Result<(), String> {
     assert_eq!(
         Predicate::compile("[[1, 2], [3, 4]].all(r, r.all(x, x > 0))")
             .map_err(|e| e.to_string())?
-            .evaluate(&BTreeMap::new(), Arc::default(), 2, &|| false),
+            .evaluate(&BTreeMap::new(), Arc::default(), 2, || || false),
         Ok(true)
     );
     let iter_pred = Predicate::compile("xs.all(x, x > 0)").map_err(|e| e.to_string())?;
     let mk_xs = |n| BTreeMap::from([("xs".into(), Value::List(Arc::new(vec![Value::Int(1); n])))]);
     assert_eq!(
-        iter_pred.evaluate(&mk_xs(1024), Arc::default(), 2, &|| false),
+        iter_pred.evaluate(&mk_xs(1024), Arc::default(), 2, || || false),
         Ok(true)
     );
     assert_eq!(
-        iter_pred.evaluate(&mk_xs(1025), Arc::default(), 2, &|| false),
+        iter_pred.evaluate(&mk_xs(1025), Arc::default(), 2, || || false),
         Err(RuleError::Limit)
     );
     let poll = PollGuard::new(&|| false);
@@ -116,7 +116,7 @@ fn integer_functions_and_control_bindings() -> Result<(), String> {
     ] {
         let pred = Predicate::compile(expr).map_err(|e| e.to_string())?;
         assert_eq!(
-            pred.evaluate(&BTreeMap::new(), Arc::clone(&agg), 2, &|| false),
+            pred.evaluate(&BTreeMap::new(), Arc::clone(&agg), 2, || || false),
             Ok(true),
             "{expr}"
         );
@@ -142,7 +142,7 @@ proptest! {
             data.rows.insert(("rows".into(),"amount".into(),"all".into()),sum);
             let facts=BTreeMap::from([("observed".into(), Value::Int(sum)), ("matched".into(),Value::Bool(sum==expected))]);
             let started = std::time::Instant::now();
-            prop_assert_eq!(compiled.evaluate(&facts,Arc::new(data),2,&||false),Ok((depth-base_depth)%2==0));
+            prop_assert_eq!(compiled.evaluate(&facts,Arc::new(data),2,|| ||false),Ok((depth-base_depth)%2==0));
             prop_assert!(started.elapsed() < std::time::Duration::from_millis(20));
         }
     }

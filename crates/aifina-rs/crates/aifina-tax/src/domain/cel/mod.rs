@@ -110,7 +110,10 @@ impl Interrupt for PollGuard<'_> {
 }
 
 /// A program whose complete expanded AST passed the pack policy.
-pub struct Predicate(IdedExpr);
+pub struct Predicate {
+    expression: IdedExpr,
+    uses_host_functions: bool,
+}
 
 impl Predicate {
     /// Compile and audit once before activating a rule.
@@ -132,32 +135,39 @@ impl Predicate {
                     RuleError::Invalid(e.to_string())
                 }
             })?;
-        ast::audit(&p, 1, 0, &mut 0)?;
-        Ok(Self(p))
+        let uses_host_functions = ast::audit(&p)?;
+        Ok(Self {
+            expression: p,
+            uses_host_functions,
+        })
     }
 
-    /// Evaluate against preloaded values. The host supplies a live deadline or replay interrupt.
-    pub fn evaluate(
+    /// Begin the per-evaluation watchdog after binding preloaded facts and host functions.
+    pub fn evaluate<I: Interrupt>(
         &self,
         facts: &BTreeMap<String, Value>,
         aggregates: Arc<Aggregates>,
         exponent: u8,
-        deadline: &dyn Interrupt,
+        begin_deadline: impl FnOnce() -> I,
     ) -> Result<bool, RuleError> {
         let facts = Facts {
             values: facts,
             invalid: AtomicBool::new(false),
         };
-        let guard = PollGuard::new(deadline);
-        let mut ctx = Context::with_env(env());
-        functions::register(&mut ctx, aggregates, exponent)
-            .map_err(|e| RuleError::Invalid(e.to_string()))?;
-        ctx.set_variable_resolver(&facts);
+        let mut prepared = Context::with_env(env());
+        if self.uses_host_functions {
+            functions::register(&mut prepared, aggregates, exponent)
+                .map_err(|e| RuleError::Invalid(e.to_string()))?;
+        }
+        prepared.set_variable_resolver(&facts);
+        let deadline = begin_deadline();
+        let guard = PollGuard::new(&deadline);
+        let mut ctx = prepared;
         ctx.set_interrupt(&guard);
         if deadline.is_interrupted() {
             return Err(RuleError::Limit);
         }
-        let result = Value::resolve(&self.0, &ctx);
+        let result = Value::resolve(&self.expression, &ctx);
         if facts.invalid.load(Ordering::Relaxed) {
             return Err(RuleError::Float);
         }

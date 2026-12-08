@@ -68,6 +68,15 @@ pub async fn admit_placement_with_route(
     headers: &HeaderMap,
     org_id: &str,
 ) -> Result<(Option<OwnedSemaphorePermit>, String, i64), (ProblemDetails, Option<u64>)> {
+    admit_placement_since(state, headers, org_id, std::time::Instant::now()).await
+}
+
+pub(super) async fn admit_placement_since(
+    state: &ApiState,
+    headers: &HeaderMap,
+    org_id: &str,
+    request_start: std::time::Instant,
+) -> Result<(Option<OwnedSemaphorePermit>, String, i64), (ProblemDetails, Option<u64>)> {
     let requested_wait = validate_no_rate_limit_override_headers(headers).map_err(|p| (p, None))?;
 
     let Some(router) = &state.placement_router else {
@@ -82,7 +91,8 @@ pub async fn admit_placement_with_route(
     if route.tier_kind == PodTierKind::SharedPod {
         let wait_ms = requested_wait
             .unwrap_or(DEFAULT_HTTP_SHARED_POD_WAIT_MS)
-            .min(HARD_MAX_WAIT_MS_PER_ORG);
+            .min(HARD_MAX_WAIT_MS_PER_ORG)
+            .saturating_sub(u64::try_from(request_start.elapsed().as_millis()).unwrap_or(u64::MAX));
         let permit = state
             .admission_control
             .acquire_shared_pod_slot(org_id, wait_ms)

@@ -4,6 +4,8 @@ use std::sync::{Arc, atomic::AtomicU8};
 use std::time::{Duration, Instant};
 use wasmtime::{Store, component::Component};
 
+mod component_cache;
+
 #[expect(
     missing_docs,
     reason = "The generated fields follow the canonical WIT verbatim"
@@ -88,20 +90,7 @@ impl TaxPackHost {
         org: &str,
         now: i64,
     ) -> Result<Self, aifina_core::ProblemDetails> {
-        use sha2::{Digest, Sha256};
-        use std::sync::OnceLock;
-        static RUNTIME: OnceLock<Result<WasmHostRuntime, String>> = OnceLock::new();
-        if hex::encode(Sha256::digest(wasm)) != digest {
-            return Err(problem("component digest mismatch"));
-        }
-        let runtime = RUNTIME
-            .get_or_init(|| {
-                WasmHostRuntime::new(crate::DeploymentProfile::OfficeDesktop4GiB, false)
-                    .map_err(|e| e.to_string())
-            })
-            .as_ref()
-            .map_err(problem)?;
-        let component = cache_component(runtime.batch_engine(), wasm, digest)?;
+        let (runtime, component) = component_cache::load(wasm, digest)?;
         Self::from_component(
             runtime,
             &component,
@@ -287,63 +276,4 @@ impl aifina_tax::adapters::dispatch::PackHost for CountryPackHost {
     ) -> Result<TaxPackHost, aifina_core::ProblemDetails> {
         TaxPackHost::from_verified_source(module, digest, org, now)
     }
-}
-
-/// Only locally compiled bytes enter the process-private cache under the batch engine key.
-fn cache_component(
-    engine: &wasmtime::Engine,
-    wasm: &[u8],
-    digest: &str,
-) -> Result<Component, aifina_core::ProblemDetails> {
-    use crate::{
-        AotCacheKey, SignedCwasmEnvelope, load_verified_cwasm_ram, precompile_from_verified_wasm,
-    };
-    use ed25519_dalek::{Signer, SigningKey};
-    use sha2::{Digest, Sha256};
-    use std::sync::{Mutex, OnceLock};
-    static LAST: Mutex<Option<(AotCacheKey, Component)>> = Mutex::new(None);
-    static SIGNER: OnceLock<Result<SigningKey, String>> = OnceLock::new();
-    let key = AotCacheKey::compute(engine, wasm, WorkloadClass::BatchPack);
-    let mut slot = LAST.lock().map_err(problem)?;
-    if let Some((cached, component)) = &*slot
-        && cached == &key
-    {
-        return Ok(component.clone());
-    }
-    let signer = SIGNER
-        .get_or_init(|| {
-            let mut seed = [0; 32];
-            getrandom::fill(&mut seed).map_err(|e| e.to_string())?;
-            Ok(SigningKey::from_bytes(&seed))
-        })
-        .as_ref()
-        .map_err(problem)?;
-    let (binary, key) = precompile_from_verified_wasm(engine, wasm, WorkloadClass::BatchPack, true)
-        .map_err(problem)?;
-    let wasm_sha256 = Sha256::digest(wasm).into();
-    let cwasm_sha256 = Sha256::digest(&binary).into();
-    let msg = SignedCwasmEnvelope::signing_message(
-        digest,
-        key.engine_compat_hash,
-        &wasm_sha256,
-        &cwasm_sha256,
-    );
-    let envelope = SignedCwasmEnvelope {
-        plugin_id: digest.into(),
-        cache_key: key.clone(),
-        wasm_sha256,
-        cwasm_sha256,
-        signature_ed25519: signer.sign(&msg).to_bytes().to_vec(),
-    };
-    let component = load_verified_cwasm_ram(
-        engine,
-        &binary,
-        &envelope,
-        &key,
-        &wasm_sha256,
-        &signer.verifying_key(),
-    )
-    .map_err(problem)?;
-    *slot = Some((key, component.clone()));
-    Ok(component)
 }

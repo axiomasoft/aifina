@@ -2,33 +2,22 @@
 
 use std::collections::BTreeMap;
 
-use aifina_core::{
-    BusinessDate, CurrencyCode, ProblemDetails, RationalRate, RoundingMode, jcs_sha256_hex,
+use aifina_core::{BusinessDate, CurrencyCode, ProblemDetails, jcs_sha256_hex};
+use aifina_ledger::adapters::month_close::policy_storage::{
+    OrgPackBinding, PackRuleCandidate, assemble_pinned_close_policy,
 };
 use aifina_ledger::domain::coa::BookScope;
 use aifina_ledger::domain::month_close::inputs::PayrollCloseSummary;
-use aifina_ledger::domain::month_close::stages_tax::combine_rates;
 use aifina_ledger::domain::periods::statutory_policy::{
     MonthCloseAccountRoles, OrgClosePolicyElections, PinnedMonthClosePolicy,
 };
-use aifina_ledger::ports::month_close::{LoadedCloseBundle, MonthCloseStageData};
+use aifina_ledger::ports::month_close::{LoadedCloseBundle, MonthCloseInputs};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::db_err;
 use super::ledger_facts::load_live_precheck_facts;
 
 pub(super) const POLICY_KEY: &str = "ledger.month_close_policy";
-
-const REQUIRED_TAX_CODES: [&str; 8] = [
-    "PROFIT_TAX",
-    "PROFIT_TAX_FB",
-    "PROFIT_TAX_RB",
-    "VAT_170_BARRIER",
-    "LOSS_CARRYFORWARD_CAP",
-    "FSBU10_FORCE_PERIOD_COST",
-    "NORMATIVE_4PCT_FOT",
-    "NORMATIVE_1PCT_REV",
-];
 
 pub(super) fn inputs_key(book: BookScope, period: &str) -> String {
     format!("ledger.month_close_inputs.{}.{period}", book.as_str())
@@ -44,20 +33,6 @@ pub(super) fn end_epoch_ms(d: BusinessDate) -> Result<i64, ProblemDetails> {
 
 fn err_422(code: &str, msg: impl Into<String>) -> ProblemDetails {
     ProblemDetails::from_code(code, msg.into()).with_status(422)
-}
-
-fn parse_rounding(raw: &str) -> Result<RoundingMode, ProblemDetails> {
-    match raw {
-        "HALF_UP" => Ok(RoundingMode::HalfUp),
-        "HALF_EVEN" => Ok(RoundingMode::HalfEven),
-        "FLOOR" => Ok(RoundingMode::Floor),
-        "CEIL" => Ok(RoundingMode::Ceil),
-        "WHOLE_UNIT_HALF_UP" => Ok(RoundingMode::WholeUnitHalfUp),
-        o => Err(err_422(
-            "aifina.ledger.invalid_tax_pack_rule",
-            format!("unsupported rounding_mode `{o}`"),
-        )),
-    }
 }
 
 pub(super) fn load_org_currency(
@@ -82,26 +57,64 @@ pub(super) fn load_org_currency(
         .map_err(|e| err_422("aifina.ledger.missing_org_currency", e.to_string()))
 }
 
-pub(super) fn load_license_admission_epoch(
+fn load_org_pack_binding(
     conn: &Connection,
     org: &str,
-    admitted: Option<i64>,
-) -> Result<i64, ProblemDetails> {
-    if let Some(ep) = admitted {
-        return Ok(ep);
-    }
-    let seq: Option<i64> = conn
+    as_of_s: &str,
+) -> Result<OrgPackBinding, ProblemDetails> {
+    let mut binding = OrgPackBinding::default();
+    let fu: Option<(String, String)> = conn
         .query_row(
-            "SELECT s.last_accepted_envelope_seq \
-             FROM lic_org_scope_binding b \
-             JOIN lic_scope_state s ON s.scope_key = b.scope_key \
-             WHERE b.org_id = ?1 LIMIT 1",
+            "SELECT i.content_sha256, rg.code \
+             FROM tax_filing_unit u \
+             JOIN tax_regime rg ON rg.org_id = u.org_id AND rg.id = u.regime_id \
+             JOIN tax_pack_install i ON i.org_id = u.org_id AND i.id = rg.pack_install_id \
+             WHERE u.org_id = ?1 AND u.effective_from <= ?2 \
+               AND (u.effective_to IS NULL OR u.effective_to > ?2) \
+               AND u.superseded_at_ms IS NULL AND i.status = 'ACTIVE' \
+             ORDER BY (u.parent_filing_unit_id IS NULL) DESC, u.effective_from DESC, u.recorded_at_ms DESC, u.id DESC LIMIT 1",
+            params![org, as_of_s],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(db_err)?;
+    if let Some((sha, reg)) = fu {
+        binding.pack_sha256 = Some(sha);
+        binding.regime_code = Some(reg);
+    }
+    if binding.pack_sha256.is_none() {
+        binding.pack_sha256 = conn
+            .query_row(
+                "SELECT content_sha256 FROM tax_pack_install \
+                 WHERE org_id = ?1 AND status = 'ACTIVE' ORDER BY installed_at_ms DESC, id DESC LIMIT 1",
+                params![org],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+    }
+    if binding.pack_sha256.is_none() {
+        let pol_jcs: Option<String> = conn
+            .query_row(
+                "SELECT policy_jcs FROM fin_statutory_policy_version \
+                 WHERE org_id = ?1 AND valid_from <= ?2 ORDER BY valid_from DESC, recorded_at DESC, id DESC LIMIT 1",
+                params![org, as_of_s],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        binding.apply_statutory_policy_jcs_fallback(pol_jcs.as_deref());
+    }
+    let settings_raw: Option<String> = conn
+        .query_row(
+            "SELECT CAST(settings AS TEXT) FROM core_organization WHERE id = ?1",
             params![org],
             |r| r.get(0),
         )
         .optional()
         .map_err(db_err)?;
-    Ok(seq.unwrap_or(1))
+    binding.apply_org_settings_fallback(settings_raw.as_deref());
+    Ok(binding)
 }
 
 pub(super) fn resolve_policy_from_pack(
@@ -152,116 +165,46 @@ pub(super) fn resolve_policy_from_pack(
     };
 
     let as_of_s = as_of.to_string();
+    let binding = load_org_pack_binding(conn, org, &as_of_s)?;
     let mut stmt = conn
         .prepare(
-            "SELECT tr.id, tr.tax_code, tr.valid_from, tr.rate_num, tr.rate_den, \
-                    tr.rounding_mode, rp.manifest_hash \
+            "SELECT tr.id, tr.tax_code, tr.regime_code, tr.valid_from, tr.rate_num, tr.rate_den, \
+                    tr.rounding_mode, tr.priority, (tr.org_id IS NOT NULL) AS is_org_scoped, \
+                    tr.content_package_id, rp.manifest_hash \
              FROM tax_rule tr \
              JOIN regc_package rp ON rp.id = tr.content_package_id \
-             WHERE tr.superseded_at IS NULL \
-               AND tr.valid_from <= ?1 \
-               AND (tr.valid_to IS NULL OR tr.valid_to > ?1) \
+             WHERE (tr.org_id IS NULL OR tr.org_id = ?1) \
+               AND rp.pack_kind IN ('tax_pack', 'federal_base') \
+               AND tr.superseded_at IS NULL AND tr.superseded_at_ms IS NULL \
+               AND tr.valid_from <= ?2 \
+               AND (tr.valid_to IS NULL OR tr.valid_to > ?2) \
+               AND tr.rate_num IS NOT NULL AND tr.rate_den IS NOT NULL \
                AND tr.tax_code IN ('PROFIT_TAX','PROFIT_TAX_FB','PROFIT_TAX_RB','VAT_170_BARRIER',\
                                    'LOSS_CARRYFORWARD_CAP','FSBU10_FORCE_PERIOD_COST',\
                                    'NORMATIVE_4PCT_FOT','NORMATIVE_1PCT_REV') \
-             ORDER BY tr.tax_code, tr.priority DESC, tr.valid_from DESC, tr.id DESC",
+             ORDER BY tr.content_package_id, tr.tax_code, (tr.org_id IS NOT NULL) DESC, tr.priority DESC, tr.valid_from DESC, tr.id DESC",
         )
         .map_err(db_err)?;
-    struct RuleRow {
-        id: String,
-        valid_from: String,
-        rate: RationalRate,
-        rounding: RoundingMode,
-        pack_sha256: String,
-    }
-    let rows = stmt
-        .query_map(params![as_of_s], |r| {
-            Ok((
-                r.get::<_, String>("id")?,
-                r.get::<_, String>("tax_code")?,
-                r.get::<_, String>("valid_from")?,
-                r.get::<_, i64>("rate_num")?,
-                r.get::<_, i64>("rate_den")?,
-                r.get::<_, String>("rounding_mode")?,
-                r.get::<_, String>("manifest_hash")?,
-            ))
+    let candidates: Vec<PackRuleCandidate> = stmt
+        .query_map(params![org, as_of_s], |r| {
+            Ok(PackRuleCandidate {
+                id: r.get("id")?,
+                tax_code: r.get("tax_code")?,
+                regime_code: r.get("regime_code")?,
+                valid_from: r.get("valid_from")?,
+                rate_num: r.get("rate_num")?,
+                rate_den: r.get("rate_den")?,
+                rounding_mode: r.get("rounding_mode")?,
+                priority: r.get("priority")?,
+                is_org_scoped: r.get::<_, i64>("is_org_scoped")? != 0,
+                content_package_id: r.get("content_package_id")?,
+                pack_sha256: r.get("manifest_hash")?,
+            })
         })
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
         .map_err(db_err)?;
-    let mut rules: BTreeMap<String, RuleRow> = BTreeMap::new();
-    for item in rows {
-        let (id, code, valid_from, num, den, rnd_s, pack_sha256) = item.map_err(db_err)?;
-        if rules.contains_key(&code) {
-            continue;
-        }
-        let rate = RationalRate::new(num, den)
-            .map_err(|e| err_422("aifina.ledger.invalid_tax_pack_rule", e.to_string()))?;
-        rules.insert(
-            code,
-            RuleRow {
-                id,
-                valid_from,
-                rate,
-                rounding: parse_rounding(&rnd_s)?,
-                pack_sha256,
-            },
-        );
-    }
-    for req in REQUIRED_TAX_CODES {
-        if !rules.contains_key(req) {
-            return Err(err_422(
-                "aifina.ledger.missing_tax_pack_rule",
-                format!("verified tax pack rule `{req}` missing as of {as_of_s}"),
-            ));
-        }
-    }
-    let pt = &rules["PROFIT_TAX"];
-    let fb = &rules["PROFIT_TAX_FB"];
-    let rb = &rules["PROFIT_TAX_RB"];
-    let pack_sha256 = pt.pack_sha256.clone();
-    let sum_r = combine_rates(fb.rate, rb.rate)?;
-    if i128::from(sum_r.num) * i128::from(pt.rate.den)
-        != i128::from(pt.rate.num) * i128::from(sum_r.den)
-    {
-        return Err(err_422(
-            "aifina.ledger.invalid_tax_pack_rule",
-            "PROFIT_TAX_FB + PROFIT_TAX_RB != PROFIT_TAX in verified tax pack",
-        ));
-    }
-    let fsbu10_from = BusinessDate::parse(&rules["FSBU10_FORCE_PERIOD_COST"].valid_from)
-        .map_err(|e| err_422("aifina.ledger.invalid_tax_pack_rule", e.to_string()))?;
-    let snap_tuple: Vec<(&str, &str, &str, i64, i64, &str)> = rules
-        .iter()
-        .map(|(k, v)| {
-            (
-                k.as_str(),
-                v.id.as_str(),
-                v.valid_from.as_str(),
-                v.rate.num,
-                v.rate.den,
-                v.pack_sha256.as_str(),
-            )
-        })
-        .collect();
-    let rule_snapshot_hash =
-        jcs_sha256_hex(&(&snap_tuple, &elections, &roles.bindings)).map_err(db_err)?;
-    let pol = PinnedMonthClosePolicy {
-        force_period_cost_from: fsbu10_from,
-        direct_costing_enabled: elections.direct_costing_enabled,
-        transit_max_business_days: elections.transit_max_business_days,
-        vat_barrier_threshold: rules["VAT_170_BARRIER"].rate,
-        loss_carryforward_cap: rules["LOSS_CARRYFORWARD_CAP"].rate,
-        profit_tax_fb_rate: fb.rate,
-        profit_tax_rb_rate: rb.rate,
-        normative_fot_cap_rate: rules["NORMATIVE_4PCT_FOT"].rate,
-        normative_rev_cap_rate: rules["NORMATIVE_1PCT_REV"].rate,
-        rounding: pt.rounding,
-        special_tax_regime: elections.special_tax_regime,
-        pack_sha256,
-        rule_snapshot_hash,
-        roles,
-    };
-    pol.validate()?;
-    Ok(pol)
+    assemble_pinned_close_policy(as_of, elections, roles, &binding, &candidates)
 }
 
 pub(super) fn load_close_bundle(
@@ -360,9 +303,8 @@ pub(super) fn load_close_bundle(
             format!("month-close inputs missing for {}/{period}", book.as_str()),
         )
     })?;
-    let stage_data: MonthCloseStageData = serde_json::from_str(&sd_str).map_err(db_err)?;
+    let stage_data: MonthCloseInputs = serde_json::from_str(&sd_str).map_err(db_err)?;
     let live_precheck = load_live_precheck_facts(conn, org, book, period, end_ms, cur)?;
-    let epoch = load_license_admission_epoch(conn, org, admitted_epoch)?;
     Ok(LoadedCloseBundle {
         functional_currency: cur,
         coa_profile_sha256: coa_sha,
@@ -376,6 +318,10 @@ pub(super) fn load_close_bundle(
         },
         stage_data,
         live_precheck,
-        license_admission_epoch: epoch,
+        license_admission_epoch: admitted_epoch,
     })
 }
+
+#[cfg(test)]
+#[path = "policy_loader_tests.rs"]
+mod tests;

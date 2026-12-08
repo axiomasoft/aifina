@@ -1,11 +1,15 @@
 //! Signed test entitlement for real native hosts.
+/// Publisher key shared by the test signer and host verifier.
+pub fn test_signing_key() -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(b"axioma-lic-ed25519-2026-q4-test1")
+}
+
 /// Install the public verification key in the test store.
 pub fn write_test_axlic_keys(
     app_dir: &std::path::Path,
 ) -> Result<ed25519_dalek::SigningKey, String> {
     use base64::Engine as _;
-    let seed: [u8; 32] = *b"axioma-lic-ed25519-2026-q4-test1";
-    let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let sk = test_signing_key();
     let pub_b64 = base64::engine::general_purpose::STANDARD.encode(sk.verifying_key().to_bytes());
     let json_str = serde_json::json!({
         "keys": {
@@ -28,13 +32,23 @@ pub fn signed_license_until(
     seq: i64,
     cutoff: &str,
 ) -> Result<String, String> {
+    signed_license_for_account(sk, "acc_01J9Z8K4M2N6P8Q0R2S4T6V8W0", seq, cutoff)
+}
+
+/// Sign an activation payload for a specific tenant in a routed host.
+pub fn signed_license_for_account(
+    sk: &ed25519_dalek::SigningKey,
+    account_id: &str,
+    seq: i64,
+    cutoff: &str,
+) -> Result<String, String> {
     use base64::Engine as _;
     use ed25519_dalek::Signer as _;
     let payload = serde_json::json!({
         "schema": "axioma.entitlement.envelope.v1",
         "envelopeId": "env_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
         "envelopeSeq": seq,
-        "accountId": "acc_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
+        "accountId": account_id,
         "issuedAt": "2026-01-01T00:00:00Z",
         "planeAInstance": {
             "contour": "smb_team",

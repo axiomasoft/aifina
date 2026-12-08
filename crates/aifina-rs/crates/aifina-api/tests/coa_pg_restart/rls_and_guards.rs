@@ -11,7 +11,7 @@ use aifina_store_pg::{
 use sqlx::AssertSqlSafe;
 use std::collections::BTreeMap;
 
-fn prologue(ctx: &TenantCtx) -> Result<TenantTxPrologue, String> {
+pub(super) fn prologue(ctx: &TenantCtx) -> Result<TenantTxPrologue, String> {
     Ok(TenantTxPrologue::write(
         TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false).map_err(|e| e.to_string())?,
     ))
@@ -212,21 +212,29 @@ pub(super) async fn exercise(
         .await
         .map_err(|e| e.to_string())?;
     let jrn = PrefixedUlid::generate("jrn").map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.fin_journal_entry
-         (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency)
-         VALUES ($1, $2, 1000, $1, 'RSBU', '2026-06-01', '2026-06', 1000, 'FK test', 'regular', FALSE, $3, 'RUB')",
-    )
-    .bind(jrn.as_str())
-    .bind(ctx_a.org_id.as_str())
-    .bind(ctx_a.actor_id.as_str())
-    .execute(tx.conn())
-    .await
-    .map_err(|e| e.to_string())?;
+    let mut fixture = aifina_testkit::journal_fixture::JournalFixture::new(
+        ctx_a.org_id.as_str(),
+        ctx_a.actor_id.as_str(),
+        jrn.as_str(),
+        "2026-06-01",
+        sample_account.id.as_str(),
+        sample_account.id.as_str(),
+    );
+    fixture.statutory = sample_account.book_scope.as_str() != "MGMT";
+    let book = if fixture.statutory { "RSBU" } else { "MGMT" };
+    let bridge = if fixture.statutory {
+        "IDENTICAL"
+    } else {
+        "SCOPE_MGMT_ONLY"
+    };
+    sqlx::raw_sql(AssertSqlSafe(fixture.sql()?.headers))
+        .execute(tx.conn())
+        .await
+        .map_err(|e| e.to_string())?;
     let bad_fk = sqlx::query(
         "INSERT INTO public.fin_journal_line
-         (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, party_id, contract_id, is_red_storno, is_sensitive_entry)
-         VALUES ($1, $2, 1000, $3, 'RSBU', 1, 'debit', $4, 100, 'RUB', 100, 0, $5, $6, FALSE, FALSE)",
+         (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, party_id, contract_id, is_red_storno, is_sensitive_entry,recon_bridge_code,analytic_slice_blake3)
+         VALUES ($1, $2, 1000, $3, $7, 1, 'debit', $4, 100, 'RUB', 100, 0, $5, $6, FALSE, FALSE,$8,repeat('0',64))",
     )
     .bind(PrefixedUlid::generate("jln").map_err(|e| e.to_string())?.as_str())
     .bind(ctx_a.org_id.as_str())
@@ -234,11 +242,13 @@ pub(super) async fn exercise(
     .bind(sample_account.id.as_str())
     .bind(party_b.as_str())
     .bind(contract_b.as_str())
+    .bind(book)
+    .bind(bridge)
     .execute(tx.conn())
     .await;
     assert!(
-        bad_fk.is_err(),
-        "fin_journal_line composite FK must reject tenant B hot slots"
+        matches!(&bad_fk, Err(sqlx::Error::Database(d)) if d.code().as_deref() == Some("23503")),
+        "fin_journal_line composite FK must reject tenant B hot slots: {bad_fk:?}"
     );
     tx.rollback().await.map_err(|e| e.to_string())?;
 

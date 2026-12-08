@@ -2,6 +2,11 @@
 
 use std::collections::BTreeMap;
 
+mod inputs;
+
+use crate::domain::month_close::wire_i64::{amount_omitted, present_amount};
+pub use inputs::MonthCloseInputs;
+
 use aifina_core::{
     BusinessDate, CurrencyCode, JournalEntryId, Money, PrefixedUlid, ProblemDetails,
 };
@@ -49,47 +54,55 @@ pub trait PayrollCloseInputPort {
 /// Persisted subledger inputs loaded atomically for one month-close run.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MonthCloseStageData {
+#[serde(bound(
+    serialize = "Amount: Serialize, OptionalAmount: Serialize + Default + PartialEq",
+    deserialize = "Amount: Deserialize<'de>, OptionalAmount: Deserialize<'de> + Default"
+))]
+pub struct MonthCloseStageData<Amount = i64, OptionalAmount = i64> {
     /// Stage 0 precheck facts.
     #[serde(default)]
-    pub precheck: PrecheckFacts,
+    pub precheck: PrecheckFacts<Amount, OptionalAmount>,
     /// Stage 1A asset/lease schedules.
     #[serde(default)]
-    pub assets: Vec<AssetScheduleInput>,
+    pub assets: Vec<AssetScheduleInput<Amount>>,
     /// Stage 1B prepaid/deferred schedules.
     #[serde(default)]
-    pub prepaids: Vec<PrepaidDeferredInput>,
+    pub prepaids: Vec<PrepaidDeferredInput<Amount>>,
     /// Stage 1C vacation reserve target.
     #[serde(default)]
-    pub vacation_reserve: Option<VacationReserveInput>,
+    pub vacation_reserve: Option<VacationReserveInput<Amount>>,
     /// Stage 1D AVCO true-up.
     #[serde(default)]
-    pub avco_true_up: Option<AvcoTrueUpInput>,
+    pub avco_true_up: Option<AvcoTrueUpInput<Amount>>,
     /// Stage 2 explicit spot FX targets.
     #[serde(default)]
     pub fx_spot_targets: Vec<SpotAccountTarget>,
     /// Stage 3 doubtful debt inputs.
     #[serde(default)]
-    pub doubtful_debts: Vec<DoubtfulDebtInput>,
+    pub doubtful_debts: Vec<DoubtfulDebtInput<Amount>>,
     /// Stage 4 YTD normative expenses.
     #[serde(default)]
-    pub normative_expenses: Vec<NormativeExpenseInput>,
+    pub normative_expenses: Vec<NormativeExpenseInput<Amount, OptionalAmount>>,
     /// Stage 6V quarterly VAT 170 input.
     #[serde(default)]
-    pub vat_170: Option<Vat170Input>,
+    pub vat_170: Option<Vat170Input<Amount>>,
     /// Stage 5..6 cost allocation weights, WIP retention, and Art. 320 inventory basis.
     /// Actual cost-pool balances are loaded from live `fin_journal_line` inside the close TX.
     #[serde(default)]
-    pub cost_allocation: CostAllocationSchedule,
+    pub cost_allocation: CostAllocationSchedule<OptionalAmount>,
     /// Available Art. 283 tax loss carryforward register balance.
-    #[serde(default, with = "crate::domain::month_close::wire_i64")]
-    pub available_loss_carryforward_minor: i64,
+    #[serde(
+        default,
+        skip_serializing_if = "amount_omitted",
+        deserialize_with = "present_amount"
+    )]
+    pub available_loss_carryforward_minor: OptionalAmount,
     /// Stage 9 per-object PBU 18/02 valuation schedules.
     #[serde(default)]
-    pub deferred_tax_objects: Vec<DeferredTaxObjectInput>,
+    pub deferred_tax_objects: Vec<DeferredTaxObjectInput<Amount>>,
     /// Stage 9 opening `09`/`77` balances used only when no prior `SUCCEEDED` run exists.
     #[serde(default)]
-    pub opening_prior_deferred_balances: Vec<PriorDeferredTaxBalance>,
+    pub opening_prior_deferred_balances: Vec<PriorDeferredTaxBalance<Amount>>,
     /// Default direction ID for close postings.
     #[serde(default)]
     pub default_direction_id: Option<PrefixedUlid>,
@@ -132,9 +145,9 @@ pub struct LoadedCloseBundle {
     /// Live GL precheck facts (negative disallowed balances, imbalance, FX quotes, calendar).
     pub live_precheck: PrecheckFacts,
     /// Persisted stage schedule data (fails closed if missing).
-    pub stage_data: MonthCloseStageData,
+    pub stage_data: MonthCloseInputs,
     /// License admission epoch captured at command admission (independent of period lock epoch).
-    pub license_admission_epoch: i64,
+    pub license_admission_epoch: Option<i64>,
 }
 
 impl PayrollCloseInputPort for LoadedCloseBundle {
@@ -194,8 +207,8 @@ pub struct SetMonthCloseInputsCommand {
     pub book_code: BookScope,
     /// Posting period (`YYYY-MM`).
     pub posting_period: String,
-    /// Stage input data.
-    pub stage_data: MonthCloseStageData,
+    /// Currency-tagged stage schedules.
+    pub stage_data: MonthCloseInputs,
 }
 
 /// Command `ledger.month_close.run`.
@@ -278,7 +291,7 @@ pub trait MonthCloseRepository: FxValuationRepository + PeriodRoutingRepository 
         &mut self,
         book: BookScope,
         period: &str,
-        data: &MonthCloseStageData,
+        data: MonthCloseInputs,
         now_ms: i64,
     ) -> Result<(), ProblemDetails>;
     /// Acquires period lock and loads active `SUCCEEDED` run if any.

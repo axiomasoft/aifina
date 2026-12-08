@@ -2,6 +2,10 @@
 //! redacted HR PII, EgressPort NPD & bound EFS-1, restricted direction summary, RLS,
 //! DB guards, late replacement fault rollback, concurrency, and real P3.6 upgrade tests.
 
+#[path = "month_close_pg_restart/licensed_host.rs"]
+mod licensed_host;
+use licensed_host::{ensure_schema_and_orgs, licensed_bus};
+
 #[path = "month_close_pg_restart/guards_and_upgrade.rs"]
 mod guards_and_upgrade;
 #[path = "month_close_pg_restart/http_and_upgrade.rs"]
@@ -22,15 +26,12 @@ use aifina_store_pg::{
 use aifina_testkit::TestPg19;
 use aifina_testkit::document_scenario::Call;
 use aifina_testkit::month_close_fixtures::{
-    december_stage_data, march_stage_data, primary_memo_payload, rub_json, valid_inn12,
+    december_stage_data, march_stage_data, primary_memo_payload, rub_json,
 };
-use aifina_testkit::month_close_scenario::{
-    exercise_month_close_and_payroll, seed_month_close_tax_pack_sql,
-};
+use aifina_testkit::month_close_scenario::exercise_month_close_and_payroll;
 use axum::http::{Request, StatusCode};
 use guards_and_upgrade::{
-    MockEgressPort, assert_pg_guards_under_axioma_app, assert_pg_zero_raw_pii,
-    capture_pg_rollback_snap, configure_pg_org_rub_and_license,
+    assert_pg_guards_under_axioma_app, assert_pg_zero_raw_pii, capture_pg_rollback_snap,
 };
 use http_and_upgrade::{http_post_as, open_http_host_with_owner, verify_p36_pg_upgrade};
 use http_body_util::BodyExt;
@@ -55,12 +56,9 @@ fn shared_pg() -> Result<&'static TestPg19, String> {
         .map_err(Clone::clone)
 }
 
-fn payroll_handler() -> Arc<dyn PayrollCommandHandler> {
-    let eg = Arc::new(MockEgressPort {
-        npd_inn: valid_inn12([7, 7, 0, 7, 0, 8, 3, 8, 9, 3]),
-        npd_issued_on: "2026-04-10".into(),
-        npd_amount_minor: 50_000,
-    });
+fn payroll_handler(
+    eg: Arc<aifina_testkit::payroll_egress::ReceiptJournal>,
+) -> Arc<dyn PayrollCommandHandler> {
     Arc::new(
         PayrollHandler::new(HrVaultKeys::derive_from_host_secret(&TEST_HOST_SECRET))
             .with_egress(eg),
@@ -70,47 +68,15 @@ fn payroll_handler() -> Arc<dyn PayrollCommandHandler> {
 async fn open_with_payroll(
     pg: &TestPg19,
     contexts: &[&TenantCtx],
+    journal: Arc<aifina_testkit::payroll_egress::ReceiptJournal>,
 ) -> Result<(PgPool, PgCommandBus, PgSemanticQuery), String> {
     let (pool, bus, reads) = open(pg, contexts).await?;
-    Ok((pool, bus.with_payroll_handler(payroll_handler()), reads))
-}
-
-async fn ensure_schema_and_orgs(
-    pg: &TestPg19,
-    contexts: &[&TenantCtx],
-    lic_epoch: i64,
-    period_epoch: i64,
-) -> Result<PgPool, String> {
-    static SCHEMA_READY: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
-    let admin = PgPool::connect(&pg.dsn(DB, "postgres", "metadata_admin"))
-        .await
-        .map_err(|e| e.to_string())?;
-    SCHEMA_READY
-        .get_or_try_init(|| async {
-            let boot = initialize(pg, &[]).await?;
-            sqlx::raw_sql(sqlx::AssertSqlSafe(seed_month_close_tax_pack_sql()))
-                .execute(&boot)
-                .await
-                .map_err(|e| e.to_string())?;
-            boot.close().await;
-            Ok::<(), String>(())
-        })
-        .await?;
-    static SEED_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _guard = SEED_LOCK.lock().await;
-    for c in contexts {
-        database::seed_pg_org_and_accounts(
-            &admin,
-            c.tenant_id.as_str(),
-            c.org_id.as_str(),
-            1,
-            "ACTIVE",
-            false,
-        )
-        .await?;
-        configure_pg_org_rub_and_license(&admin, c, lic_epoch, period_epoch).await?;
-    }
-    Ok(admin)
+    let bus = licensed_bus(bus, placement(&pool, contexts))?;
+    Ok((
+        pool,
+        bus.with_payroll_handler(payroll_handler(journal)),
+        reads,
+    ))
 }
 
 #[tokio::test]
@@ -120,7 +86,8 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
     let (lic_epoch, period_epoch) = (42_i64, 7_i64);
     let admin = ensure_schema_and_orgs(pg, &[&owner, &foreign], lic_epoch, period_epoch).await?;
 
-    let (pool, bus, reads) = open_with_payroll(pg, &[&owner, &foreign]).await?;
+    let journal = Arc::new(aifina_testkit::payroll_egress::ReceiptJournal::default());
+    let (pool, bus, reads) = open_with_payroll(pg, &[&owner, &foreign], journal.clone()).await?;
     let scenario = exercise_month_close_and_payroll(
         async |c| command(&bus, &owner, c).await,
         async |k: &str, v| query(&reads, &owner, k, v).await,
@@ -142,8 +109,8 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
     );
 
     // Verify EFS-1 bound HumanActorProof + EgressPort delivery, NPD payout, and direction-restricted summary!
-    exercise_pg_egress_and_direction_summary(
-        (&admin, &bus, &reads),
+    let confirmed = exercise_pg_egress_and_direction_summary(
+        (&bus, &reads),
         &owner,
         &scenario,
         &TEST_HOST_SECRET,
@@ -151,6 +118,8 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
         async |r, c, k, v| query(r, c, k, v).await,
     )
     .await?;
+
+    assert_eq!(journal.npd_calls(), 2);
 
     // HTTP 9-barrier pipeline: preflight OK, chief_accountant -> 403, authorized owner -> 201 commit via lease,
     // discard response, close & reopen HTTP host, replay -> X-Idempotency-Replayed: true & unchanged effects!
@@ -179,7 +148,9 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
     command(&bus, &owner, Call::new("ledger.month_close.inputs.set", "mc-inputs-may", json!({"bookCode": "RSBU", "postingPeriod": "2026-05", "stageData": december_stage_data(&scenario.direction_id, &scenario.article_id, &scenario.deferred_obj_ids)}))).await?;
 
     let (http_pool, app) =
-        open_http_host_with_owner(pg, DB, &owner, placement, payroll_handler()).await?;
+        open_http_host_with_owner(pg, DB, &owner, placement, payroll_handler(journal.clone()))
+            .await?;
+    payroll_checks::exercise_http_payroll(&app, &pool, &bus, &owner, confirmed, &journal).await?;
     let pre_req = Request::get("/api/v1/ledger/periods/2026-05/preflight?bookCode=RSBU")
         .header("Authorization", "Bearer chief-session")
         .body(axum::body::Body::empty())
@@ -202,6 +173,23 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
     assert_eq!(pre_v["data"]["passed"], json!(true));
 
     let may_body = json!({"bookCode": "RSBU", "postingPeriod": "2026-05"});
+    // Persisted license state cannot substitute for admission by this writer.
+    let (unchecked_pool, unchecked_bus, _) = open(pg, &[&owner]).await?;
+    let missing = command(
+        &unchecked_bus,
+        &owner,
+        Call::new(
+            "ledger.month_close.run",
+            "no-captured-license",
+            json!({"bookCode": "RSBU", "postingPeriod": "2026-05"}),
+        ),
+    )
+    .await;
+    assert!(
+        matches!(missing, Err(ref e) if e.contains("aifina.license.admission_required")),
+        "{missing:?}"
+    );
+    unchecked_pool.close().await;
     let (denied_st, _, _) = http_post_as(
         &app,
         "chief-session",
@@ -212,7 +200,7 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
     .await?;
     assert_eq!(denied_st, StatusCode::FORBIDDEN);
 
-    let (ok_st, rep1, _discarded_body) = http_post_as(
+    let (ok_st, rep1, first_body) = http_post_as(
         &app,
         "owner-session",
         "/api/v1/ledger/month-close/run",
@@ -226,12 +214,28 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
         capture_pg_rollback_snap(&admin, owner.org_id.as_str(), "2026-05").await?;
     assert_eq!(snap_after_http.runs.len(), 1);
     assert_eq!(snap_after_http.runs[0].1, "SUCCEEDED");
-    drop(app);
+    drop((first_body, app));
     http_pool.close().await;
 
-    // Reopen fresh Axum HTTP host & pool, replay same POST -> replayed receipt + unchanged effects + 409 on conflict!
+    // Read frozen receipt directly from `cmd_receipt` after discarding the first HTTP response,
+    // then reopen a fresh Axum HTTP host & pool and compare full canonical `data` on replay!
+    let frozen_raw: String = sqlx::query_scalar(
+        "SELECT result_json FROM public.cmd_receipt WHERE org_id=$1 AND idempotency_key='http-mc-lease-commit'",
+    )
+    .bind(owner.org_id.as_str())
+    .fetch_one(&admin)
+    .await
+    .map_err(|e| e.to_string())?;
+    let frozen_receipt: Value = serde_json::from_str(&frozen_raw).map_err(|e| e.to_string())?;
+    assert_eq!(frozen_receipt["outcome"], json!("EXECUTED_FRESH"));
+    assert!(
+        !frozen_receipt["emittedEntryIds"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
     let (http_pool2, app2) =
-        open_http_host_with_owner(pg, DB, &owner, placement, payroll_handler()).await?;
+        open_http_host_with_owner(pg, DB, &owner, placement, payroll_handler(Arc::default()))
+            .await?;
     let (rep_st, rep2, rep_bytes) = http_post_as(
         &app2,
         "owner-session",
@@ -246,6 +250,7 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
         "reopened HTTP host must replay committed lease receipt"
     );
     let rep_json: Value = serde_json::from_slice(&rep_bytes).map_err(|e| e.to_string())?;
+    assert_eq!(rep_json["data"], frozen_receipt);
     assert_eq!(
         rep_json["data"]["closeRunId"],
         json!(snap_after_http.runs[0].0)
@@ -274,7 +279,7 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
     drop(app2);
     http_pool2.close().await;
 
-    // Cross-tenant RLS across ALL 10 new tables under `axioma_app`!
+    // Another tenant cannot read month-close, payroll or external delivery evidence.
     let p_for = TenantPrologueCtx::from_verified_tenant_ctx(&foreign, 1, false)
         .map_err(|e| e.to_string())?;
     let mut rtx = TenantTx::begin(&pool, TenantTxPrologue::read(p_for))
@@ -290,7 +295,9 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
         "hr_staffing_slot",
         "hr_employment",
         "hr_efs1_outbox",
+        "hr_efs1_delivery_claim",
         "pay_calc_register",
+        "pay_npd_receipt",
     ] {
         let cnt: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM public.{tbl}"
@@ -305,7 +312,7 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
     // Full pool shutdown & reopen!
     drop((reads, bus));
     pool.close().await;
-    let (pool, bus, reads) = open_with_payroll(pg, &[&owner, &foreign]).await?;
+    let (pool, bus, reads) = open_with_payroll(pg, &[&owner, &foreign], Arc::default()).await?;
     scenario
         .verify_after_restart(
             async |c| command(&bus, &owner, c).await,
@@ -326,7 +333,7 @@ async fn concurrent_close_replacement_fault_rollback_and_p36_upgrade() -> Result
     let pg = shared_pg()?;
     let org_c = ctx();
     let admin = ensure_schema_and_orgs(pg, &[&org_c], 15, 3).await?;
-    let (pool, bus, reads) = open_with_payroll(pg, &[&org_c]).await?;
+    let (pool, bus, reads) = open_with_payroll(pg, &[&org_c], Arc::default()).await?;
 
     // 1. Complete a real SUCCEEDED Run 1 on `2026-03`, then inject late faults during replacement!
     let sc = exercise_month_close_and_payroll(

@@ -124,100 +124,118 @@ pub(super) async fn verify_ue_clauses_and_multi_invoice(
         assert_money(&leg["deltaBuBase"], "-8900000", "RUB")?;
     }
 
-    // 3. Multi-invoice UE clearing (two 0.01 USD invoices @ 90.00 paid with 181 RUB @ 90.50 -> 0 lost kopeck)!
-    let (mp, mc) =
-        seed_fx_party_contract(dispatch, "ue-multi", "BUYER", "USD", "CBR_SPOT", None).await?;
-    for idx in [1, 2] {
-        dispatch(fx_inv(
-            &format!("fx-ue-multi-inv{idx}"),
+    // Each invoice rounds separately. Clearing a combined payment must also reconcile the journal.
+    for (tag, clause, fixed_rate, turnover) in [
+        ("ue-multi", "CBR_SPOT", None, "181"),
+        ("ue-fixed-multi", "FIXED_RATE", Some(90_500_000_000), "182"),
+    ] {
+        let (mp, mc) =
+            seed_fx_party_contract(dispatch, tag, "BUYER", "USD", clause, fixed_rate).await?;
+        for idx in [1, 2] {
+            dispatch(fx_inv(
+                &format!("fx-{tag}-inv{idx}"),
+                "AR",
+                &mp,
+                &mc,
+                &fx.dir,
+                &fx.art,
+                "2026-04-11",
+                1,
+                "USD",
+                "UE_CONTRACT_RATE",
+            ))
+            .await?;
+        }
+        let (multi_pe_id, _) = dispatch(fx_pay(
+            &format!("fx-{tag}-pay"),
             "AR",
             &mp,
             &mc,
             &fx.dir,
             &fx.art,
-            "2026-04-11",
-            1,
-            "USD",
+            "2026-04-12",
+            181,
+            "RUB",
             "UE_CONTRACT_RATE",
+            None,
+            false,
         ))
         .await?;
-    }
-    let (multi_pe_id, _) = dispatch(fx_pay(
-        "fx-ue-multi-pay",
-        "AR",
-        &mp,
-        &mc,
-        &fx.dir,
-        &fx.art,
-        "2026-04-12",
-        181,
-        "RUB",
-        "UE_CONTRACT_RATE",
-        None,
-        false,
-    ))
-    .await?;
-    let multi_pe = query("fin.journal_entry", json!({"entryId": multi_pe_id})).await?;
-    let ml = &multi_pe["posting"]["entries"][0]["lines"];
-    assert_money(&ml[0]["leg"]["amount"], "181", "RUB")?;
-    assert_money(&ml[1]["leg"]["amount"], "2", "USD")?;
-    assert_money(&ml[1]["leg"]["baseAmount"], "181", "RUB")?;
-    let multi_items = query(
-        "fin.open_items",
-        json!({"bookCode": "RSBU", "partyId": mp, "contractId": mc}),
-    )
-    .await?;
-    let mut inv_id = None;
-    for it in multi_items.as_array().ok_or("multi items")? {
-        assert_money(&it["openAmount"], "0", "USD")?;
-        assert_money(&it["openBuBase"], "0", "RUB")?;
-        assert_money(&it["openNuBase"], "0", "RUB")?;
-        if it["itemKind"].as_str() == Some("AR_INVOICE") {
-            inv_id = it["id"].as_str().map(str::to_owned);
+        let multi_pe = query("fin.journal_entry", json!({"entryId": multi_pe_id})).await?;
+        let ml = &multi_pe["posting"]["entries"][0]["lines"];
+        assert_money(&ml[0]["leg"]["amount"], "181", "RUB")?;
+        assert_money(&ml[1]["leg"]["amount"], "2", "USD")?;
+        assert_money(&ml[1]["leg"]["baseAmount"], "181", "RUB")?;
+        let multi_items = query(
+            "fin.open_items",
+            json!({"bookCode": "RSBU", "partyId": mp, "contractId": mc}),
+        )
+        .await?;
+        let mut inv_id = None;
+        let mut fx_deltas = Vec::new();
+        for it in multi_items.as_array().ok_or("multi items")? {
+            assert_money(&it["openAmount"], "0", "USD")?;
+            assert_money(&it["openBuBase"], "0", "RUB")?;
+            assert_money(&it["openNuBase"], "0", "RUB")?;
+            if it["itemKind"].as_str() == Some("AR_INVOICE") {
+                inv_id = it["id"].as_str().map(str::to_owned);
+                let facts = query(
+                    "fin.fx_revaluations",
+                    json!({"bookCode":"RSBU", "openItemId": it["id"], "evalDate":"2026-04-12"}),
+                )
+                .await?;
+                for fact in facts.as_array().ok_or("settlement FX facts")? {
+                    fx_deltas.push((fact["deltaBu"].clone(), fact["deltaNuRealized"].clone()));
+                }
+            }
         }
-    }
-    let multi_batches = query(
-        "fin.settlement_batches",
-        json!({"openItemId": inv_id.ok_or("multi inv id")?}),
-    )
-    .await?;
-    let mb = multi_batches
-        .as_array()
-        .and_then(|a| a.first())
-        .ok_or("missing multi clearing batch")?;
-    let (mut dr_amt, mut dr_bu, mut cr_bu) = (0_i64, 0_i64, 0_i64);
-    for leg in mb["legs"].as_array().ok_or("multi legs")? {
-        let da: i64 = leg["deltaAmount"]["minor"]
-            .as_str()
-            .ok_or("da")?
-            .parse()
-            .map_err(|e| format!("{e}"))?;
-        let db: i64 = leg["deltaBuBase"]["minor"]
-            .as_str()
-            .ok_or("db")?
-            .parse()
-            .map_err(|e| format!("{e}"))?;
-        if leg["legRole"].as_str() == Some("DEBIT_OBLIGATION") {
-            dr_amt += da;
-            dr_bu += db;
-        } else {
-            cr_bu += db;
+        let residual = if fixed_rate.is_some() { "-1" } else { "1" };
+        assert_eq!(fx_deltas.len(), 1);
+        assert_money(&fx_deltas[0].0, residual, "RUB")?;
+        assert_money(&fx_deltas[0].1, residual, "RUB")?;
+        let multi_batches = query(
+            "fin.settlement_batches",
+            json!({"openItemId": inv_id.ok_or("multi inv id")?}),
+        )
+        .await?;
+        let mb = multi_batches
+            .as_array()
+            .and_then(|a| a.first())
+            .ok_or("missing multi clearing batch")?;
+        let (mut dr_amt, mut dr_bu, mut cr_bu) = (0_i64, 0_i64, 0_i64);
+        for leg in mb["legs"].as_array().ok_or("multi legs")? {
+            let da: i64 = leg["deltaAmount"]["minor"]
+                .as_str()
+                .ok_or("da")?
+                .parse()
+                .map_err(|e| format!("{e}"))?;
+            let db: i64 = leg["deltaBuBase"]["minor"]
+                .as_str()
+                .ok_or("db")?
+                .parse()
+                .map_err(|e| format!("{e}"))?;
+            if leg["legRole"].as_str() == Some("DEBIT_OBLIGATION") {
+                dr_amt += da;
+                dr_bu += db;
+            } else {
+                cr_bu += db;
+            }
         }
+        if (dr_amt, dr_bu, cr_bu) != (-2, -181, -181) {
+            return Err(format!(
+                "multi-invoice UE clearing mismatch: dr_amt={dr_amt} dr_bu={dr_bu} cr_bu={cr_bu}"
+            ));
+        }
+        assert_account_turnover(
+            query,
+            json!({"bookCode": "RSBU", "currency": "RUB", "partyId": mp, "contractId": mc}),
+            "62.31",
+            turnover,
+            turnover,
+            "0",
+        )
+        .await?;
     }
-    if (dr_amt, dr_bu, cr_bu) != (-2, -181, -181) {
-        return Err(format!(
-            "multi-invoice UE clearing mismatch: dr_amt={dr_amt} dr_bu={dr_bu} cr_bu={cr_bu}"
-        ));
-    }
-    assert_account_turnover(
-        query,
-        json!({"bookCode": "RSBU", "currency": "RUB", "partyId": mp, "contractId": mc}),
-        "62.31",
-        "181",
-        "181",
-        "0",
-    )
-    .await?;
 
     // 4. Contract rule interval preservation: scheduling May amendment preserves April rule!
     let (ap, ac) =

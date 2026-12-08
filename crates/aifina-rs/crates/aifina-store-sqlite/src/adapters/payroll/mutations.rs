@@ -14,10 +14,10 @@ use aifina_ledger::domain::journal::{
 };
 use aifina_ledger::ports::coa::CoaRepository;
 use aifina_ports::ports::payroll::{
-    PayrollRepoMutation, PayrollRepoReceipt, SensitivePayrollPosting, VerifiedNpdReceiptRecord,
+    PayrollRepoMutation, PayrollRepoReceipt, SensitivePayrollPosting,
 };
 use futures_util::FutureExt;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use crate::adapters::coa::SqliteCoaRepository;
 use crate::adapters::journal::Repository as SqliteJournalRepo;
@@ -280,54 +280,26 @@ pub(super) fn execute_mutation(
         }
         PayrollRepoMutation::PostSensitiveEntry(p) => post_sensitive_gl(repo, &p, now_ms),
         PayrollRepoMutation::StoreVerifiedNpdReceipt(rec) => {
-            let sid = PrefixedUlid::generate("set").map_err(db_err)?;
-            let key = format!("payroll.npd_confirmation.{}", rec.id.as_str());
             let jcs = canonicalize_jcs_string(&rec).map_err(db_err)?;
-            repo.conn
-                .execute(
-                    "INSERT INTO org_setting (id,org_id,created_at,key,value,value_type,declaration_version,updated_at) \
-                     VALUES (?1,?2,?3,?4,?5,'json',1,?3) \
-                     ON CONFLICT (org_id,key) DO UPDATE SET value=excluded.value,declaration_version=org_setting.declaration_version+1,updated_at=excluded.updated_at",
-                    params![sid.as_str(), org, now_ms, key, jcs],
+            let n = repo.conn.execute("INSERT INTO pay_npd_receipt(org_id,id,fns_receipt_uuid,confirmation_jcs) VALUES (?1,?2,lower(?3),?4) ON CONFLICT (org_id, fns_receipt_uuid) DO NOTHING",params![org,rec.id.as_str(),&rec.receipt_uuid,&jcs]).map_err(db_err)?;
+            if n != 1 {
+                return Err(ProblemDetails::from_code(
+                    "aifina.payroll.npd_receipt_already_confirmed",
+                    "NPD receipt UUID already confirmed for this organization",
                 )
-                .map_err(db_err)?;
+                .with_status(409));
+            }
             Ok(PayrollRepoReceipt::Ack)
         }
         PayrollRepoMutation::MarkNpdReceiptConsumed(cid, rid) => {
-            let key = format!("payroll.npd_confirmation.{}", cid.as_str());
-            let raw: Option<String> = repo
-                .conn
-                .query_row(
-                    "SELECT value FROM org_setting WHERE org_id=?1 AND key=?2",
-                    params![org, key],
-                    |r| r.get("value"),
-                )
-                .optional()
-                .map_err(db_err)?;
-            let Some(s) = raw else {
-                return Err(ProblemDetails::from_code(
-                    "aifina.payroll.npd_receipt_required",
-                    "verified NPD confirmation missing",
-                )
-                .with_status(422));
-            };
-            let mut rec: VerifiedNpdReceiptRecord = serde_json::from_str(&s).map_err(db_err)?;
-            if rec.consumed_by_register_id.is_some() {
+            let n = repo.conn.execute("UPDATE pay_npd_receipt SET consumed_by_register_id=?3 WHERE org_id=?1 AND id=?2 AND consumed_by_register_id IS NULL",params![org,cid.as_str(),rid.as_str()]).map_err(db_err)?;
+            if n != 1 {
                 return Err(ProblemDetails::from_code(
                     "aifina.payroll.npd_receipt_already_consumed",
                     "ERR_NPD_RECEIPT_ALREADY_CONSUMED",
                 )
                 .with_status(409));
             }
-            rec.consumed_by_register_id = Some(rid);
-            let jcs = canonicalize_jcs_string(&rec).map_err(db_err)?;
-            repo.conn
-                .execute(
-                    "UPDATE org_setting SET value=?3,declaration_version=declaration_version+1,updated_at=?4 \
-                     WHERE org_id=?1 AND key=?2",
-                    params![org, key, jcs, now_ms],
-                )
-                .map_err(db_err)?;
             Ok(PayrollRepoReceipt::Ack)
         }
         PayrollRepoMutation::MarkEfs1SignedSent(fid, vref) => {
@@ -335,8 +307,10 @@ pub(super) fn execute_mutation(
                 .conn
                 .execute(
                     "UPDATE hr_efs1_outbox SET status='SIGNED_SENT', xml_vaulter_ref=?3 \
-                     WHERE org_id=?1 AND id=?2 AND status='QUEUED'",
-                    params![org, fid.as_str(), vref],
+                     WHERE org_id=?1 AND id=?2 AND status='QUEUED' \
+                    AND EXISTS (SELECT 1 FROM hr_efs1_delivery_claim WHERE org_id=?1 AND id=?2 \
+                       AND xml_vaulter_ref=?3 AND idempotency_key=?4 AND actor_id=?5 AND delivery_jcs IS NOT NULL)",
+                    params![org, fid.as_str(), vref, repo.idempotency, repo.ctx.actor_id.as_str()],
                 )
                 .map_err(db_err)?;
             if n != 1 {

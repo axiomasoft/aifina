@@ -90,6 +90,7 @@ pub async fn reconcile_gl_and_roles(
     let bill = json!({"filingUnitId": unit, "sourceDocId": BILL_DOCUMENT});
     let adv = json!({"filingUnitId": unit, "sourceDocId": ADVANCE_DOCUMENT});
     let bq = query("tax.quote", bill.clone()).await?;
+    assert_eq!(bq["legs"][0]["entry_kind"], "TAX_INPUT");
     assert_eq!(
         (&bq["legs"][0]["tax"]["minor"], &bq["legs"][0]["gl_role"]),
         (&json!("51"), &json!("credit"))
@@ -100,6 +101,7 @@ pub async fn reconcile_gl_and_roles(
     let mut asum = 0i64;
     for l in alegs {
         assert_eq!(l["gl_role"], "transit");
+        assert_eq!(l["entry_kind"], "TAX_ADVANCE");
         asum += l["tax"]["minor"]
             .as_str()
             .unwrap_or("0")

@@ -384,7 +384,7 @@ async fn round2_blockers_b1_b2_b3_b4_b6_b7_b8_b9_and_majors_m1_m2_m3_m4_m5_m6_m7
     let (st_b4, v_b4, _) = send_http(
         addr,
         Method::POST,
-        "/api/v1/bank/payment-orders/ord_b4/push-draft",
+        "/api/v1/bank/payment-orders/pay_01J00000000000000000000004/push-draft",
         &[
             ("Authorization", "Bearer tok_own"),
             ("Idempotency-Key", "idem-r2-b4-unbound-01"),

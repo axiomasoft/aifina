@@ -172,9 +172,12 @@ pub async fn query(
             let eid = filters.get("employmentId").and_then(Value::as_str);
             let rows = sqlx::query(
                 "SELECT o.id,o.employment_id,o.signed_event_id,o.event_code,o.gph_trauma_insured,\
-                        o.event_date,o.statutory_deadline_ts,o.status,o.xml_vaulter_ref,e.direction_id \
+                        o.event_date,o.statutory_deadline_ts,CASE WHEN o.status='QUEUED' AND c.id IS NOT NULL \
+                        THEN CASE WHEN c.delivery_jcs IS NULL THEN 'DELIVERY_CLAIMED' ELSE 'DELIVERY_CONFIRMED' END \
+                        ELSE o.status END AS status,COALESCE(o.xml_vaulter_ref,c.xml_vaulter_ref) AS xml_vaulter_ref,e.direction_id \
                  FROM public.hr_efs1_outbox o \
-                 JOIN public.hr_employment e ON e.org_id=o.org_id AND e.id=o.employment_id \
+                 LEFT JOIN hr_efs1_delivery_claim c ON c.org_id=o.org_id AND c.id=o.id \
+                         JOIN public.hr_employment e ON e.org_id=o.org_id AND e.id=o.employment_id \
                  WHERE o.org_id=$1 AND ($2::text IS NULL OR o.employment_id=$2) ORDER BY o.created_at, o.id",
             )
             .bind(org).bind(eid)

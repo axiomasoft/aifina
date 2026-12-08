@@ -1,6 +1,6 @@
 //! Encrypted SQLite 3.54 STRICT native host restart contract for CoA profiles (94н + MGMT),
 //! `000.OB` bridge, expanded settlement balance (FSBU 4/2023 p.12), `BLAKE3` dimension interning,
-//! temporal supersede, negative checks, tenant isolation, replay across reopen, and upgrade guards.
+//! temporal supersede, negative checks, tenant isolation, replay across reopen, and direct schema guards.
 
 use std::collections::BTreeMap;
 
@@ -12,10 +12,10 @@ use aifina_ledger::domain::coa::{AccountPolicyValidator, AccountVersion, Contrac
 use aifina_testkit::license::{signed_license, write_test_axlic_keys};
 use serde_json::{Value, json};
 
+#[path = "coa_sqlite_restart/schema_guards.rs"]
+mod schema_guards;
 #[path = "coa_sqlite_restart/temporal_and_ownership.rs"]
 mod temporal_and_ownership;
-#[path = "coa_sqlite_restart/upgrade_and_guards.rs"]
-mod upgrade_and_guards;
 
 const RSBU_94N_JCS: &str =
     include_str!("../../../../../packs/ru/data/coa/rsbu_94n_baseline.jcs.json");
@@ -383,7 +383,6 @@ async fn coa_94n_and_blake3_dimensions_survive_encrypted_native_restart() -> Res
         .await
         .map_err(|e| e.to_string())?;
 
-    // 5. Run pre-P3.2 SQLite upgrade migration + conflict rollback + direct SQLite STRICT guard checks!
-    upgrade_and_guards::exercise().await?;
+    schema_guards::exercise().await.map_err(|e| e.to_string())?;
     Ok(())
 }
