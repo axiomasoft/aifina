@@ -94,5 +94,125 @@
       "exclusions": "64.92.6 65.11 65.30 92.1",
       "source": "4176-r:2025-12-30"
     }
+  },
+  "osno": {
+    "policy": {
+      "currency": "RUB",
+      "rounding_mode": "WHOLE_UNIT_HALF_UP",
+      "diff_rounding_mode": "HALF_UP",
+      "rate_den": "100",
+      "std_total_num": "25",
+      "std_fb_num": "8",
+      "std_rb_num": "17",
+      "it_total_num": "5",
+      "it_fb_num": "5",
+      "it_rb_num": "0",
+      "it_revenue_share_num": "70",
+      "it_revenue_share_den": "100",
+      "loss_cap_num": "5000",
+      "loss_cap_den": "10000",
+      "loss_50pct_cap_until": "2030-12-31",
+      "depr_bonus_std_num": "10",
+      "depr_bonus_high_num": "30",
+      "depr_bonus_recapture_years": "5",
+      "branch_share_scale": "10000000",
+      "advance_fraction_den": "3"
+    }
+  },
+  "ausn": {
+    "policy": {
+      "currency": "RUB",
+      "rounding_mode": "HALF_UP",
+      "rate_den": "100",
+      "income_rate_num": "8",
+      "profit_rate_num": "20",
+      "min_tax_rate_num": "3",
+      "ytd_income_cap_minor": "6000000000",
+      "max_headcount": "5",
+      "max_branches": "0",
+      "bank_markup_deadline_day": "7",
+      "fns_notify_day": "15",
+      "payment_due_day": "25",
+      "protocol_version": "1.3.3",
+      "months_per_year": "12",
+      "exempt_declarations": "USN_DECL NDFL_6 RSV"
+    }
+  },
+  "ausn_sfr_year": {
+    "2026": {
+      "annual_injury_minor": "295900",
+      "legal_source_ref": "17-FZ:PP_RF:2026"
+    },
+    "2027": {
+      "annual_injury_minor": "312000",
+      "legal_source_ref": "17-FZ:PP_RF:2027"
+    }
+  },
+  "psn": {
+    "policy": {
+      "currency": "RUB",
+      "rounding_mode": "HALF_UP",
+      "rate_num": "6",
+      "rate_den": "100",
+      "short_patent_max_months": "6",
+      "first_installment_days": "90",
+      "first_installment_num": "1",
+      "first_installment_den": "3",
+      "max_headcount": "15"
+    }
+  },
+  "psn_cross_cap": {
+    "2026": {
+      "cap_minor": "2000000000",
+      "prior_year_cap_minor": "2000000000",
+      "legal_source_ref": "NK_RF:art346_45:p6:2026"
+    },
+    "2027": {
+      "cap_minor": "1500000000",
+      "prior_year_cap_minor": "1500000000",
+      "legal_source_ref": "425-FZ:NK_RF:art346_45:p6:2027"
+    },
+    "2028": {
+      "cap_minor": "1000000000",
+      "prior_year_cap_minor": "1000000000",
+      "legal_source_ref": "425-FZ:NK_RF:art346_45:p6:2028"
+    }
+  },
+  "tourist": {
+    "policy": {
+      "currency": "RUB",
+      "rounding_mode": "HALF_UP",
+      "rate_den": "100",
+      "min_amount_minor": "10000",
+      "checkout_tax_point_from_year": "2027"
+    }
+  },
+  "tourist_year_cap": {
+    "2026": {
+      "max_rate_num": "2",
+      "legal_source_ref": "NK_RF:art418_5:2026"
+    },
+    "2027": {
+      "max_rate_num": "3",
+      "legal_source_ref": "NK_RF:art418_5:2027"
+    },
+    "2028": {
+      "max_rate_num": "4",
+      "legal_source_ref": "NK_RF:art418_5:2028"
+    },
+    "2029": {
+      "max_rate_num": "5",
+      "legal_source_ref": "NK_RF:art418_5:2029"
+    }
+  },
+  "corp_property": {
+    "policy": {
+      "currency": "RUB",
+      "rounding_mode": "WHOLE_UNIT_HALF_UP",
+      "suppress_1110355_from": "2027-01-01",
+      "advance_due_dates": "05-28 08-28 11-28",
+      "annual_due_date": "03-28",
+      "legal_source_ref": "425-FZ:NK_RF:art386"
+    }
   }
 }

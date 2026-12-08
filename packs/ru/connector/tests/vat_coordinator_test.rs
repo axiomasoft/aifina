@@ -79,7 +79,15 @@ fn adv_basis(n: i64, d: i64) -> AdvanceVatBasis {
 #[test]
 fn bundled_signed_atcp_pack_validates_all_rates_and_temporal_boundary() {
     let pack = RuVatPackConfig::bundled_signed_pack().expect("pack");
-    assert_eq!((pack.rules.len(), pack.art170.barrier_ppm), (14, 50_000));
+    let vat_n = pack
+        .rules
+        .iter()
+        .filter(|r| r.rule_code.starts_with("ru.vat."))
+        .count();
+    assert_eq!(
+        (vat_n, pack.rules.len(), pack.art170.barrier_ppm),
+        (14, 28, 50_000)
+    );
     assert_eq!(pack.coa_code("vat_advance_received").expect("76"), "76.АВ");
     assert_eq!(pack.coa_code("vat_payable").expect("68"), "68.02");
     assert_eq!(pack.coa_code("vat_tax_agent_payable").expect("32"), "68.32");
