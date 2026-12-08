@@ -116,4 +116,5 @@ pub mod period_scenario;
 pub mod settlement_scenario;
 pub mod tax_bundle;
 pub mod tax_history;
+pub mod tax_reconcile;
 pub mod tax_scenario;

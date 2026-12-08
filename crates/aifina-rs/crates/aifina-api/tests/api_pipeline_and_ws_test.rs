@@ -418,7 +418,7 @@ async fn test_idempotency_fingerprint_conflict_lease_409_cas_and_streaming_range
     let (st_a, _, _) = http_request(
         srv.addr,
         Method::POST,
-        "/api/v1/ledger/entries/ent_01J0000000000000000000000A/red-storno",
+        "/api/v1/ledger/entries/jrn_01J0000000000000000000000A/red-storno",
         &[
             ("Authorization", &auth),
             ("Content-Type", "application/json"),
@@ -432,7 +432,7 @@ async fn test_idempotency_fingerprint_conflict_lease_409_cas_and_streaming_range
     let (st_b, _, b_b) = http_request(
         srv.addr,
         Method::POST,
-        "/api/v1/ledger/entries/ent_01J0000000000000000000000B/red-storno",
+        "/api/v1/ledger/entries/jrn_01J0000000000000000000000B/red-storno",
         &[
             ("Authorization", &auth),
             ("Content-Type", "application/json"),

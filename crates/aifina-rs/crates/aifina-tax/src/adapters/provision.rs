@@ -45,16 +45,26 @@ pub async fn provision(
     {
         return Err(missing("overlay outside registered territory"));
     }
-    if jurisdiction != manifest.jurisdiction
-        || matches!(
-            data.coverage.get(territory),
-            None | Some(Coverage::UnverifiedNoPackCoverage | Coverage::VerifiedNotIntroduced)
-        )
-    {
-        return Err(missing(
-            "no active filing coverage in the organization's jurisdiction",
-        ));
+    if jurisdiction != manifest.jurisdiction {
+        return Err(missing("organization outside pack jurisdiction"));
     }
+    let deny = |c, m| ProblemDetails::from_code(c, m).with_status(422);
+    let coverage = match data.coverage.get(territory) {
+        Some(Coverage::VerifiedRateActive) => "VerifiedRateActive",
+        Some(Coverage::ConditionalExemption) => "ConditionalExemption",
+        Some(Coverage::VerifiedNotIntroduced) => {
+            return Err(deny(
+                "aifina.tax.territory_not_introduced",
+                "tax not introduced",
+            ));
+        }
+        None | Some(Coverage::UnverifiedNoPackCoverage) => {
+            return Err(deny(
+                "aifina.tax.territory_unverified_no_pack_coverage",
+                "no coverage",
+            ));
+        }
+    };
     let p = data
         .presets
         .iter()
@@ -67,6 +77,7 @@ pub async fn provision(
             cel::Value::Int(amount(&facts, "gross")?),
         ),
         ("jurisdiction".into(), jurisdiction.to_owned().into()),
+        ("coverage_state".into(), coverage.to_owned().into()),
     ]);
     if !Predicate::compile(&p.eligibility)
         .map_err(crate::domain::cel::RuleError::problem)?

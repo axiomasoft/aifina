@@ -52,13 +52,14 @@ fn aggregate_only_taxable_lines_before_rounding() -> Result<(), Box<dyn std::err
     let id = TaxId::generate();
     let mut rules = BTreeMap::from([(id.clone(), rule)]);
     let money = |minor, currency| Money { minor, currency };
+    let mk_b = |a, r| Basis {
+        amount: money(a, input),
+        reporting_amount: money(r, output),
+        exponent: 2,
+        reporting_exponent: 2,
+    };
     for polarity in [-1, 1] {
-        let basis = Basis {
-            amount: money(4 * polarity, input),
-            reporting_amount: money(362 * polarity, output),
-            exponent: 2,
-            reporting_exponent: 2,
-        };
+        let basis = mk_b(4 * polarity, 362 * polarity);
         let mut lines = [(1, true), (2, false), (1, true)].map(|(n, yes)| {
             (
                 money(n * polarity, input),
@@ -80,12 +81,7 @@ fn aggregate_only_taxable_lines_before_rounding() -> Result<(), Box<dyn std::err
         lines[0].0.currency = output;
         assert!(run(&lines).is_err());
     }
-    let basis = Basis {
-        amount: money(10, input),
-        reporting_amount: money(40, output),
-        exponent: 2,
-        reporting_exponent: 2,
-    };
+    let basis = mk_b(10, 40);
     let line = [(
         basis.amount,
         BTreeMap::from([("eligible".into(), cel::Value::Bool(true))]),
@@ -102,6 +98,41 @@ fn aggregate_only_taxable_lines_before_rounding() -> Result<(), Box<dyn std::err
 }
 
 #[test]
+fn boundary_rounding_errors_and_single_step_whole_unit() -> Result<(), Box<dyn std::error::Error>> {
+    use RoundingMode::*;
+    let m = |minor| Money::new(minor, CurrencyCode::USD);
+    for (base, num, den, exp) in [
+        (100, 1, 0, 2),
+        (100, 1, -2, 2),
+        (100, 1, 2, 7),
+        (aifina_core::MAX_GL_MINOR, 2, 1, 2),
+    ] {
+        assert!(calculate(m(base)?, RationalRate { num, den }, HalfUp, exp).is_err());
+    }
+    for (base, num, den, mode, exp, want) in [
+        (-1, 1, 2, Floor, 2, -1),
+        (-3, 1, 2, Floor, 2, -2),
+        (-1, 1, 2, Ceil, 2, 0),
+        (-1, 1, 2, HalfUp, 2, -1),
+        (-1, 1, 2, HalfEven, 2, 0),
+        (-3, 1, 2, HalfEven, 2, -2),
+        (1, 1, 2, WholeUnitHalfUp, 0, 1),
+        (-1, 1, 2, WholeUnitHalfUp, 0, -1),
+        (100, 499, 1000, WholeUnitHalfUp, 2, 0),
+        (100, 500, 1000, WholeUnitHalfUp, 2, 100),
+        (-100, 500, 1000, WholeUnitHalfUp, 2, -100),
+        (1000, 4999, 10000, WholeUnitHalfUp, 3, 0),
+        (1000, 5000, 10000, WholeUnitHalfUp, 3, 1000),
+    ] {
+        assert_eq!(
+            calculate(m(base)?, RationalRate { num, den }, mode, exp)?.minor,
+            want
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn version_matrix_and_parent_slot_authority() -> Result<(), Box<dyn std::error::Error>> {
     use aifina_tax::application::activation::{check_overlay, requires_install};
     use semver::{Version, VersionReq};
@@ -110,27 +141,29 @@ fn version_matrix_and_parent_slot_authority() -> Result<(), Box<dyn std::error::
     let next = Version::new(2, 0, 0);
     let current = Some((&v, "a"));
     assert!(!requires_install(current, &v, "a", &v, &v)?);
-    assert_eq!(
-        requires_install(current, &v, "b", &v, &v)
+    for (cur, ver, dig, min, want) in [
+        (current, &v, "b", &v, "aifina.tax.manifest_digest_conflict"),
+        (
+            Some((&next, "b")),
+            &v,
+            "a",
+            &v,
+            "aifina.tax.tuf_rollback_detected",
+        ),
+        (
+            current,
+            &next,
+            "b",
+            &next,
+            "aifina.tax.min_core_abi_unsupported",
+        ),
+    ] {
+        let code = requires_install(cur, ver, dig, min, &v)
             .err()
             .ok_or("accepted invalid version")?
-            .code,
-        "aifina.tax.manifest_digest_conflict"
-    );
-    assert_eq!(
-        requires_install(Some((&next, "b")), &v, "a", &v, &v)
-            .err()
-            .ok_or("accepted invalid version")?
-            .code,
-        "aifina.tax.tuf_rollback_detected"
-    );
-    assert_eq!(
-        requires_install(current, &next, "b", &next, &v)
-            .err()
-            .ok_or("accepted invalid version")?
-            .code,
-        "aifina.tax.min_core_abi_unsupported"
-    );
+            .code;
+        assert_eq!(code, want);
+    }
     assert!(requires_install(current, &next, "b", &v, &v)?);
     let slots = BTreeSet::from(["rate".into()]);
     check_overlay(&v, &VersionReq::parse("^1")?, &slots, &slots)?;

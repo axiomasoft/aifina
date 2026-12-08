@@ -83,6 +83,32 @@ impl VariableResolver for Facts<'_> {
     }
 }
 
+/// Deterministic poll-step ceiling combined with an optional live-deadline interrupt.
+pub struct PollGuard<'a> {
+    polls: AtomicU32,
+    max_polls: u32,
+    deadline: &'a dyn Interrupt,
+}
+
+impl<'a> PollGuard<'a> {
+    /// Enforce the 2,048-poll ceiling alongside a host deadline or replay interrupt.
+    #[must_use]
+    pub fn new(deadline: &'a dyn Interrupt) -> Self {
+        Self {
+            polls: AtomicU32::new(0),
+            max_polls: 2048,
+            deadline,
+        }
+    }
+}
+
+impl Interrupt for PollGuard<'_> {
+    fn is_interrupted(&self) -> bool {
+        self.polls.fetch_add(1, Ordering::Relaxed) >= self.max_polls
+            || self.deadline.is_interrupted()
+    }
+}
+
 /// A program whose complete expanded AST passed the pack policy.
 pub struct Predicate(IdedExpr);
 
@@ -122,8 +148,7 @@ impl Predicate {
             values: facts,
             invalid: AtomicBool::new(false),
         };
-        let polls = AtomicU32::new(0);
-        let guard = || polls.fetch_add(1, Ordering::Relaxed) >= 2048 || deadline.is_interrupted();
+        let guard = PollGuard::new(deadline);
         let mut ctx = Context::with_env(env());
         functions::register(&mut ctx, aggregates, exponent)
             .map_err(|e| RuleError::Invalid(e.to_string()))?;

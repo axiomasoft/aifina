@@ -7,132 +7,167 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Write};
 use zip::{ZipWriter, write::SimpleFileOptions};
-fn pack(files: &[(&str, &[u8])], canonical: bool) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+fn raw_zip(files: &[(&str, &[u8])]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut w = ZipWriter::new(Cursor::new(Vec::new()));
-    let mut inventory = Vec::new();
     for &(n, b) in files {
         w.start_file(n, SimpleFileOptions::default())?;
         w.write_all(b)?;
-        inventory
-            .push(json!({"path":n,"size_bytes":b.len(),"sha256":hex::encode(Sha256::digest(b))}));
     }
+    Ok(w.finish()?.into_inner())
+}
+fn pack(files: &[(&str, &[u8])], canonical: bool) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let inventory: Vec<_> = files
+        .iter()
+        .map(|&(n, b)| json!({"path":n,"size_bytes":b.len(),"sha256":hex::encode(Sha256::digest(b))}))
+        .collect();
     let mut manifest = canonicalize_jcs_bytes(&json!({"contentPackVersion":2,"files":inventory}))?;
     if !canonical {
         manifest.push(b' ');
     }
-    w.start_file("manifest.jcs.json", SimpleFileOptions::default())?;
-    w.write_all(&manifest)?;
-    w.start_file("manifest.jcs.sig", SimpleFileOptions::default())?;
-    w.write_all(&[0; 64])?;
-    Ok(w.finish()?.into_inner())
+    let mut all = files.to_vec();
+    all.extend([
+        ("manifest.jcs.json", manifest.as_slice()),
+        ("manifest.jcs.sig", &[0; 64]),
+    ]);
+    raw_zip(&all)
 }
 #[test]
 fn archive_allowlist_schema_and_inventory() -> Result<(), Box<dyn std::error::Error>> {
-    for name in [
-        "Hook.WASM",
-        "Hook.WASM/data.json",
-        "program.cwasm.json",
-        "x.mjs",
-        "x.js",
-        "x.py",
-        "x.lua",
-        "x.sh",
-        "x.so",
-        "x.dll",
-        "x.dylib",
-        "x.exe",
-        "TUF/root.json",
-        "data/tuf/root.json",
-        "/root.json",
-        "../root.json",
-    ] {
-        assert!(read_pack(&pack(&[(name, b"{}")], true)?).is_err(), "{name}");
+    let assert_p9 = |res: Result<_, aifina_core::ProblemDetails>,
+                     label: &str|
+     -> Result<(), Box<dyn std::error::Error>> {
+        let err = res
+            .err()
+            .ok_or_else(|| format!("expected P9 refusal for {label}"))?;
+        assert_eq!(err.code, "aifina.tax.atcp_p9_violation", "{label}: {err:?}");
+        Ok(())
+    };
+    const BAD_PATHS: &str = "Hook.WASM Hook.WASM/data.json program.cwasm.json calc.js x.mjs x.py x.lua x.sh x.so x.dll x.dylib x.exe TUF/root.json data/tuf/root.json ../../etc/passwd /root.json ../root.json";
+    for name in BAD_PATHS.split_whitespace() {
+        assert_p9(read_pack(&pack(&[(name, b"{}")], true)?), name)?;
     }
     for content in [
         b"<!DOCTYPE x><x/>".as_slice(),
         b"<!ENTITY unsafe 'data'><x/>",
+        b"<xs:import schemaLocation='http://evil.example/a.xsd'/>",
         b"<x schemaLocation = '../y'/>",
         b"<x schemaLocation='/a'/>",
         b"<x schemaLocation='urn:test'/>",
         b"<xsl:template/>",
         b"\xff",
     ] {
-        assert!(read_pack(&pack(&[("test.xsd", content)], true)?).is_err());
+        assert_p9(read_pack(&pack(&[("test.xsd", content)], true)?), "xsd")?;
     }
-    assert!(read_pack(&pack(&[("x.json", b"{}"), ("X.json", b"[]")], true)?).is_err());
-    assert!(read_pack(&pack(&[("x.json", b"{}")], false)?).is_err());
-    assert!(read_pack(&pack(&[("x.typ", b"#import \"@preview/test\"")], true)?).is_err());
+    let deep = |n: usize| format!("{}1{}", "[".repeat(n), "]".repeat(n));
+    assert!(read_pack(&pack(&[("ok.json", deep(24).as_bytes())], true)?).is_ok());
+    for (label, bytes) in [
+        (
+            "dup-case",
+            pack(&[("x.json", b"{}"), ("X.json", b"[]")], true)?,
+        ),
+        ("noncanonical", pack(&[("x.json", b"{}")], false)?),
+        (
+            "typst-preview",
+            pack(&[("x.typ", b"#import \"@preview/test\"")], true)?,
+        ),
+        (
+            "json-depth-25",
+            pack(&[("deep.json", deep(25).as_bytes())], true)?,
+        ),
+    ] {
+        assert_p9(read_pack(&bytes), label)?;
+    }
+    let mut bomb = ZipWriter::new(Cursor::new(Vec::new()));
+    bomb.start_file(
+        "bomb.json",
+        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+    )?;
+    let zeros = vec![b' '; 64 * 1024];
+    for _ in 0..1040 {
+        bomb.write_all(&zeros)?;
+    }
+    assert_p9(read_pack(&bomb.finish()?.into_inner()), "zip-bomb")?;
+    let manifest = canonicalize_jcs_bytes(
+        &json!({"contentPackVersion":2,"files":[{"path":"rules.json","size_bytes":2,"sha256":hex::encode(Sha256::digest(b"[]"))}]}),
+    )?;
+    assert_p9(
+        read_pack(&raw_zip(&[
+            ("rules.json", b"[]"),
+            ("unlisted.json", b"{}"),
+            ("manifest.jcs.json", &manifest),
+            ("manifest.jcs.sig", &[0; 64]),
+        ])?),
+        "unlisted",
+    )?;
+    assert_p9(
+        read_pack(&raw_zip(&[
+            ("rules.json", b"{}"),
+            ("manifest.jcs.json", &manifest),
+            ("manifest.jcs.sig", &[0; 64]),
+        ])?),
+        "tampered-sha",
+    )?;
     assert!(read_pack(&pack(&[("rules.json", b"[]")], true)?).is_ok());
+    let rel = release(1_800_000_000, 1, 101)?;
+    let req: InstallRequest = serde_json::from_value(rel.request)?;
+    let mut parsed = decode_archive(&req.archive, req.module.as_deref())?;
+    let mut rules: serde_json::Value =
+        serde_json::from_slice(parsed.files.get("rules.json").ok_or("missing rules")?)?;
+    rules[0]["condition_cel"] = json!(format!(
+        "{}base_minor > 0{}",
+        "!(".repeat(16),
+        ")".repeat(16)
+    ));
+    parsed
+        .files
+        .insert("rules.json".into(), canonicalize_jcs_bytes(&rules)?);
+    assert_eq!(
+        parsed
+            .parse()
+            .err()
+            .ok_or("expected CEL depth refusal")?
+            .code,
+        "aifina.tax.cel_dos_limit_exceeded"
+    );
     Ok(())
 }
 #[test]
 fn role_threshold_target_binding_and_restart_watermark() -> Result<(), Box<dyn std::error::Error>> {
     let at = 1_800_000_000;
-    let release = release(at, 1, 101)?;
-    let req: InstallRequest = serde_json::from_value(release.request)?;
-    let archive = decode_archive(&req.archive, req.module.as_deref())?;
-    let state = TrustState::from_anchor(&release.root)?;
-    let verify = |state: &TrustState, metadata: &_, ms, bytes: &[u8], sig: &[u8]| {
-        state.verify(metadata, ms, 0, &req.target, bytes, &archive.manifest, sig)
+    let rel = release(at, 1, 101)?;
+    let req: InstallRequest = serde_json::from_value(rel.request)?;
+    let a = decode_archive(&req.archive, req.module.as_deref())?;
+    let st = TrustState::from_anchor(&rel.root)?;
+    let v = |s: &TrustState, m: &_, ms, b: &[u8], sig: &[u8]| {
+        s.verify(m, ms, 0, &req.target, b, &a.manifest, sig)
     };
-    let next = verify(
-        &state,
-        &req.metadata,
-        at * 1000,
-        &archive.bytes,
-        &archive.signature,
-    )?;
-    let persisted = serde_json::from_str(&serde_json::to_string(&next)?)?;
+    let next = v(&st, &req.metadata, at * 1000, &a.bytes, &a.signature)?;
+    let pers: TrustState = serde_json::from_str(&serde_json::to_string(&next)?)?;
+    assert!(v(&pers, &req.metadata, at * 1000 - 1, &a.bytes, &a.signature).is_err());
     assert!(
-        verify(
-            &persisted,
-            &req.metadata,
-            at * 1000 - 1,
-            &archive.bytes,
-            &archive.signature
-        )
-        .is_err()
-    );
-    assert!(
-        verify(
-            &state,
+        v(
+            &st,
             &req.metadata,
             (at + 91 * 86400) * 1000,
-            &archive.bytes,
-            &archive.signature
+            &a.bytes,
+            &a.signature
         )
         .is_err()
     );
-    assert!(
-        verify(
-            &state,
-            &req.metadata,
-            at * 1000,
-            b"unsigned",
-            &archive.signature
-        )
-        .is_err()
-    );
-    assert!(verify(&state, &req.metadata, at * 1000, &archive.bytes, &[0; 64]).is_err());
+    assert!(v(&st, &req.metadata, at * 1000, b"unsigned", &a.signature).is_err());
+    assert!(v(&st, &req.metadata, at * 1000, &a.bytes, &[0; 64]).is_err());
     for name in ["timestamp", "snapshot", "targets", "export"] {
         let mut b = serde_json::to_value(&req.metadata)?;
-        let mut env: serde_json::Value =
-            serde_json::from_str(b[name].as_str().ok_or("missing metadata")?)?;
+        let mut env: serde_json::Value = serde_json::from_str(b[name].as_str().ok_or("missing")?)?;
         env["signed"]["version"] = json!(9);
         b[name] = json!(aifina_core::canonicalize_jcs_string(&env)?);
+        let m = serde_json::from_value(b)?;
         assert!(
-            verify(
-                &state,
-                &serde_json::from_value(b)?,
-                at * 1000,
-                &archive.bytes,
-                &archive.signature
-            )
-            .is_err(),
+            v(&st, &m, at * 1000, &a.bytes, &a.signature).is_err(),
             "{name}"
         );
     }
-    let mut root: serde_json::Value = serde_json::from_str(&release.root)?;
+    let mut root: serde_json::Value = serde_json::from_str(&rel.root)?;
     root["signatures"][1] = root["signatures"][0].clone();
     assert!(TrustState::from_anchor(&aifina_core::canonicalize_jcs_string(&root)?).is_err());
     Ok(())
@@ -160,31 +195,29 @@ fn export_boundary_and_root_rotation_thresholds() -> Result<(), Box<dyn std::err
     for (name, k) in [("d", &new_a), ("e", &new_b)] {
         root["keys"][name] = json!({"keytype":"ed25519","scheme":"ed25519","keyval":{"public":hex::encode(k.verifying_key().to_bytes())}});
     }
-    for signers in [
-        vec![("a", &old_a), ("b", &old_b)],
-        vec![("d", &new_a), ("e", &new_b)],
+    for s in [
+        [("a", &old_a), ("b", &old_b)],
+        [("d", &new_a), ("e", &new_b)],
     ] {
-        req.metadata.roots = vec![envelope(root.clone(), &signers)?];
+        req.metadata.roots = vec![envelope(root.clone(), &s)?];
         assert!(verify(&req.metadata, at * 1000).is_err());
     }
-    req.metadata.roots = vec![envelope(
-        root.clone(),
-        &[("a", &old_a), ("b", &old_b), ("d", &new_a), ("e", &new_b)],
-    )?];
+    let both = [("a", &old_a), ("b", &old_b), ("d", &new_a), ("e", &new_b)];
+    req.metadata.roots = vec![envelope(root.clone(), &both)?];
     verify(&req.metadata, at * 1000)?;
     let earlier = at - 2 * 86400;
     let sign = |v| envelope(v, &[("a", &old_a)]);
-    req.metadata.export = sign(
-        json!({"exportedAtUtc":jiff::Timestamp::from_second(earlier)?.to_string(),"targetSha256":rel.digest}),
-    )?;
-    // The independently signed timestamp and snapshot must also be live at the export.
+    let ts_str = |s| jiff::Timestamp::from_second(s).map(|t| t.to_string());
+    let exp_v = json!({"exportedAtUtc": ts_str(earlier)?, "targetSha256": rel.digest});
+    req.metadata.export = sign(exp_v)?;
     let mut snap: serde_json::Value = serde_json::from_str(&req.metadata.snapshot)?;
-    snap["signed"]["expires"] =
-        json!(jiff::Timestamp::from_second(earlier + 14 * 86400)?.to_string());
+    snap["signed"]["expires"] = json!(ts_str(earlier + 14 * 86400)?);
     req.metadata.snapshot = sign(snap["signed"].clone())?;
     let mut ts: serde_json::Value = serde_json::from_str(&req.metadata.timestamp)?;
-    ts["signed"]["expires"] = json!(jiff::Timestamp::from_second(earlier + 3 * 86400)?.to_string());
-    ts["signed"]["meta"]["snapshot.json"] = json!({"version":1,"length":req.metadata.snapshot.len(),"hashes":{"sha256":hex::encode(Sha256::digest(req.metadata.snapshot.as_bytes()))}});
+    ts["signed"]["expires"] = json!(ts_str(earlier + 3 * 86400)?);
+    let sn_sha = hex::encode(Sha256::digest(req.metadata.snapshot.as_bytes()));
+    ts["signed"]["meta"]["snapshot.json"] =
+        json!({"version":1,"length":req.metadata.snapshot.len(),"hashes":{"sha256":sn_sha}});
     req.metadata.timestamp = sign(ts["signed"].clone())?;
     let boundary = (earlier + 90 * 86400) * 1000;
     verify(&req.metadata, boundary)?;

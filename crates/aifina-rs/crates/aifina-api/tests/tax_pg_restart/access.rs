@@ -44,29 +44,45 @@ pub(super) async fn seal(
     Ok(())
 }
 
+async fn role_tx<'a>(
+    pool: &'a PgPool,
+    ctx: &TenantCtx,
+    role: &str,
+    write: bool,
+) -> Result<TenantTx<'a>, Box<dyn std::error::Error>> {
+    let p = TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)?;
+    let pr = if write {
+        TenantTxPrologue::write(p)
+    } else {
+        TenantTxPrologue::read(p)
+    };
+    let mut tx = TenantTx::begin(pool, pr).await?;
+    sqlx::query(AssertSqlSafe(format!("SET LOCAL ROLE {role}")))
+        .execute(tx.conn())
+        .await?;
+    Ok(tx)
+}
+
 pub(super) async fn verify(
     pool: &PgPool,
     owner: &TenantCtx,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let foreign = super::ctx();
+    let tables = aifina_schema_gen::tax_tables::tax_tables();
     for role in ["axioma_app", "axioma_ledger_guard"] {
         for ctx in [owner, &foreign] {
-            let p = TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)?;
-            let mut tx = TenantTx::begin(pool, TenantTxPrologue::read(p)).await?;
-            sqlx::query(AssertSqlSafe(format!("SET LOCAL ROLE {role}")))
-                .execute(tx.conn())
-                .await?;
-            for table in aifina_schema_gen::tax_tables::tax_tables() {
+            let mut tx = role_tx(pool, ctx, role, false).await?;
+            for table in &tables {
                 if table.name == "tax_jurisdiction" {
                     continue;
                 }
-                let query = format!("SELECT COUNT(*) FROM public.{} WHERE org_id=$1", table.name);
-                let count: i64 = sqlx::query_scalar(AssertSqlSafe(query))
+                let q = format!("SELECT COUNT(*) FROM public.{} WHERE org_id=$1", table.name);
+                let n: i64 = sqlx::query_scalar(AssertSqlSafe(q))
                     .bind(owner.org_id.as_str())
                     .fetch_one(tx.conn())
                     .await?;
                 assert_eq!(
-                    count > 0,
+                    n > 0,
                     ctx.org_id == owner.org_id,
                     "{} under {role}",
                     table.name
@@ -74,19 +90,14 @@ pub(super) async fn verify(
             }
             tx.rollback().await?;
         }
-        for table in aifina_schema_gen::tax_tables::tax_tables() {
-            let p = TenantPrologueCtx::from_verified_tenant_ctx(owner, 1, false)?;
-            let mut tx = TenantTx::begin(pool, TenantTxPrologue::write(p)).await?;
-            sqlx::query(AssertSqlSafe(format!("SET LOCAL ROLE {role}")))
-                .execute(tx.conn())
-                .await?;
-            let result = if table.name == "tax_jurisdiction" {
+        for table in &tables {
+            let mut tx = role_tx(pool, owner, role, true).await?;
+            let res = if table.name == "tax_jurisdiction" {
                 sqlx::query("INSERT INTO tax_jurisdiction SELECT * FROM tax_jurisdiction")
                     .execute(tx.conn())
                     .await
             } else {
-                let name = table.name;
-                let cols = table
+                let cols: Vec<_> = table
                     .columns
                     .iter()
                     .map(|c| {
@@ -96,10 +107,12 @@ pub(super) async fn verify(
                             c.name
                         }
                     })
-                    .collect::<Vec<_>>()
-                    .join(",");
+                    .collect();
                 let sql = format!(
-                    "INSERT INTO public.{name} SELECT {cols} FROM public.{name} WHERE org_id=$2 LIMIT 1"
+                    "INSERT INTO public.{} SELECT {} FROM public.{} WHERE org_id=$2 LIMIT 1",
+                    table.name,
+                    cols.join(","),
+                    table.name
                 );
                 sqlx::query(AssertSqlSafe(sql))
                     .bind(foreign.org_id.as_str())
@@ -108,25 +121,24 @@ pub(super) async fn verify(
                     .await
             };
             assert!(
-                result.is_err(),
+                res.is_err(),
                 "foreign write permitted on {} under {role}",
                 table.name
             );
             tx.rollback().await?;
         }
+        let mut tx = role_tx(pool, owner, role, true).await?;
+        let global_ins = sqlx::query("INSERT INTO public.tax_rule(id,org_id,created_at,rule_key,tax_code,valid_from,recorded_at,applicability,date_basis,rate_num,rate_den,rounding_mode,legal_source_id,content_package_id) VALUES('tax_01J00000000000000000000999',NULL,1,'g','g','2020-01-01',1,'all','economic_date',1,10,'HALF_UP','tax_01J00000000000000000000999','tax_01J00000000000000000000999')").execute(tx.conn()).await;
+        assert!(
+            global_ins.is_err(),
+            "global catalog insert permitted under {role}"
+        );
+        tx.rollback().await?;
     }
-    let p = TenantPrologueCtx::from_verified_tenant_ctx(owner, 1, false)?;
-    for &statement in super::tax_guards::IMMUTABLE {
-        let mut tx = TenantTx::begin(pool, TenantTxPrologue::write(p.clone())).await?;
-        sqlx::query("SET LOCAL ROLE axioma_app")
-            .execute(tx.conn())
-            .await?;
-        let err = sqlx::query(statement)
-            .execute(tx.conn())
-            .await
-            .err()
-            .ok_or(statement)?;
-        if statement.starts_with("INSERT INTO tax_ledger_entry") {
+    for &s in super::tax_guards::IMMUTABLE {
+        let mut tx = role_tx(pool, owner, "axioma_app", true).await?;
+        let err = sqlx::query(s).execute(tx.conn()).await.err().ok_or(s)?;
+        if s.starts_with("INSERT INTO tax_ledger_entry") {
             assert!(
                 err.to_string().contains("aifina.tax.period_locked"),
                 "{err}"

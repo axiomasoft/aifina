@@ -46,6 +46,11 @@ pub async fn exercise(
         let outcome=write(Call::new("tax.provision_filing_unit",preset,json!({"packCode":"general","preset":preset,"period":"2026-03","start":"2026-03-01","end":"2026-03-31"}))).await;
         assert!(outcome.is_err(), "unexpected provisioning for {preset}");
     }
+    assert_eq!(
+        query("tax.evaluate_thresholds", json!({"asOfDate":"2026-03-31"})).await?,
+        json!([]),
+        "failed onboarding must leave zero partial filing/threshold rows"
+    );
     let started = std::time::Instant::now();
     let (unit,_)=write(Call::new("tax.provision_filing_unit","unit",json!({"packCode":"general","preset":"general","period":"2026-03","start":"2026-03-01","end":"2026-03-31"}))).await?;
     assert!(
@@ -83,33 +88,26 @@ pub async fn exercise(
     let after = query("tax.evaluate_thresholds", cutoff).await?;
     assert_eq!(after[0]["gross"]["minor"], "0");
     assert_eq!(after[0]["txCount"], 0);
-    let ret = |form| json!({"filingUnitId":unit,"period":"2026-03","formCode":form});
-    let (snapshot, _) = write(Call::new("tax.compile_return", "ready", ret("general"))).await?;
-    match write(Call::new(
-        "tax.compile_return",
-        "blocking-control",
-        ret("critical"),
-    ))
-    .await
-    {
-        Err(e) if e.contains("aifina.tax.ks_critical_refusal") => (),
-        other => return Err(format!("expected critical control, got {other:?}")),
-    }
-    write(Call::new(
-        "tax.compile_return",
-        "book-difference",
-        ret("adjustment"),
-    ))
-    .await?;
-    match write(Call::new(
-        "tax.compile_return",
-        "bad-schema",
-        ret("invalid"),
-    ))
-    .await
-    {
-        Err(e) if e.contains("aifina.tax.xsd_validation_failed") => (),
-        other => return Err(format!("expected signed XSD refusal, got {other:?}")),
+    crate::tax_reconcile::reconcile_gl_and_roles(&unit, &write, &mut query).await?;
+    let ret = |k, form| {
+        let body = json!({"filingUnitId":unit,"period":"2026-03","formCode":form});
+        Call::new("tax.compile_return", k, body)
+    };
+    let (snapshot, _) = write(ret("ready", "general")).await?;
+    write(ret("book-difference", "adjustment")).await?;
+    for (k, f, code) in [
+        (
+            "blocking-control",
+            "critical",
+            "aifina.tax.ks_critical_refusal",
+        ),
+        ("bad-schema", "invalid", "aifina.tax.xsd_validation_failed"),
+    ] {
+        let res = write(ret(k, f)).await;
+        assert!(
+            matches!(res, Err(ref e) if e.contains(code)),
+            "{k}: {res:?}"
+        );
     }
     Ok(Evidence {
         initial_cutoff_ms: jiff::Timestamp::now().as_millisecond(),
@@ -120,8 +118,10 @@ pub async fn exercise(
         refused: rejected,
     })
 }
-/// Assert that the installed digest, failed audit, event, mirrored tax rows and tags survived.
-pub const AUDIT: &str = "SELECT (SELECT COUNT(*) FROM tax_pack_install WHERE status='ACTIVE' AND semver='1.0.0') AS active, (SELECT COUNT(*) FROM tax_rule WHERE org_id IS NOT NULL) AS rules, (SELECT COUNT(*) FROM tax_pack_apply_log WHERE NOT golden_passed) AS refused, (SELECT COUNT(*) FROM tax_event) AS events, (SELECT COUNT(*) FROM tax_entry_tag) AS tags,(SELECT SUM(sign*tax_amount_minor) FROM tax_ledger_entry) AS balance";
+/// Assert installed digest, trust watermark, failed audit, event/amendment provenance, and tags.
+pub const AUDIT: &str = "SELECT (SELECT COUNT(*) FROM tax_pack_install WHERE status='ACTIVE' AND semver='1.0.0' AND trust_state_jcs LIKE '%\"targets\":[1,%') AS active, (SELECT COUNT(*) FROM tax_rule WHERE org_id IS NOT NULL) AS rules, (SELECT COUNT(*) FROM tax_pack_apply_log WHERE NOT golden_passed) AS refused, (SELECT COUNT(*) FROM tax_event WHERE length(context_snapshot_jcs) > 2) AS events, (SELECT COUNT(*) FROM tax_entry_tag) AS tags, (SELECT COUNT(*) FROM tax_amendment_proposal a JOIN tax_event e ON e.org_id=a.org_id AND e.id=a.event_id AND a.pack_sha256=e.pack_sha256 AND a.rule_snapshot_hash=e.rule_snapshot_hash JOIN tax_pack_install i ON i.org_id=e.org_id AND i.content_sha256=e.pack_sha256 AND i.status='ACTIVE') AS prov, (SELECT SUM(sign*tax_amount_minor) FROM tax_ledger_entry) AS balance";
+/// Exact 15 canonical P4.1 tax tables (`10` core + `5` return/audit/amendment tables).
+pub const TAX_TABLES_15: &str = "('tax_jurisdiction','tax_pack_install','tax_regime','tax_filing_unit','tax_rule','tax_period_lock','tax_event','tax_ledger_entry','tax_entry_tag','tax_threshold_state','tax_return_snapshot','tax_return_file','tax_control_finding','tax_pack_apply_log','tax_amendment_proposal')";
 
 impl Evidence {
     /// Correction of a previously posted document after the filing was sealed.
@@ -205,27 +205,24 @@ pub async fn expired(
     write: impl AsyncFn(Call) -> Result<(String, bool), String>,
     read: impl AsyncFn(&str, Value) -> Result<Value, String>,
 ) -> Result<String, String> {
-    match write(Call::new(
+    let exp = write(Call::new(
         "tax.install_pack",
         "expired",
         new.request.clone(),
     ))
-    .await
-    {
-        Err(e) if e.contains("aifina.tax.subscription_expired") => (),
-        other => return Err(format!("expected expired update, got {other:?}")),
-    }
-    let quote = read(
+    .await;
+    assert!(
+        matches!(exp, Err(ref m) if m.contains("aifina.tax.subscription_expired")),
+        "{exp:?}"
+    );
+    let q = read(
         "tax.quote",
         json!({"sourceDocId":DOCUMENT,"filingUnitId":e.unit}),
     )
     .await?;
-    assert_eq!(quote["legs"][0]["tax"]["minor"], "101");
-    Ok(write(Call::new(
-        "tax.compile_return",
-        "stale-export",
-        json!({"formCode":"general","period":"2026-03","filingUnitId":e.unit}),
-    ))
-    .await?
-    .0)
+    assert_eq!(q["legs"][0]["tax"]["minor"], "101");
+    let body = json!({"formCode":"general","period":"2026-03","filingUnitId":e.unit});
+    Ok(write(Call::new("tax.compile_return", "stale-export", body))
+        .await?
+        .0)
 }

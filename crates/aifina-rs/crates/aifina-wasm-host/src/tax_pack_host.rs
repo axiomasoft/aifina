@@ -49,6 +49,10 @@ impl TaxPackHost {
         let guest = bindings::CountryTaxPack::instantiate(&mut store, component, &linker)?;
         Ok(Self { guest, store })
     }
+    /// Remaining fuel after the last export call (each export re-arms 50,000,000 fuel).
+    pub fn remaining_fuel(&self) -> wasmtime::Result<u64> {
+        self.store.get_fuel()
+    }
     /// Run a pure procedure against one prefetched snapshot.
     pub fn run_period_procedure(
         &mut self,
