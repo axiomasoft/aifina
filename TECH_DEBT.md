@@ -63,3 +63,8 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 ### P4.5a (RU Baseline 2026 .atcp Pack, 15 Overlays, AE Pack & 324 Golden Vectors) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-ci/src/statutory_vector.rs`: exercise all 5 isolated D6-2 tamper and unauthorized overlay-slot negative cases plus full offline XSD mirror validation.
 - `[PASS-2]` `packs/ru/connector/src/bin/build_atcp_pack.rs`: complete remaining territorial schedules, full categorized catalogs, and production HSM key signing.
+
+### P4.5b statutory runner and holding
+
+- [PASS-2] P4.5b §6b.3 · `crates/aifina-rs/crates/aifina-ci/src/statutory_gate.rs:26`. Extend the 20 sealed VAT sale/advance examples, region 77 overlay and AE VAT quote to all 136 P04 examples on both stores. Qualify all 15 overlays, country procedures, offline XML/XSD and CEL controls, the 15 property checks, savepoint refusal and active-version recovery after restart.
+- [PASS-2] P4.5b §6b.4 · `crates/aifina-rs/crates/aifina-ci/tests/holding_ru_ae_golden_parity.rs:1`. Run the PG19 runtime path, concurrent activation/idempotency and tenant/org isolation under paired FORCE RLS, plus encrypted SQLite restart, populated upgrade and foreign-key verification.

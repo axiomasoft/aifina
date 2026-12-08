@@ -161,11 +161,18 @@ name = "aifina-ci"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
+ "aifina-licensing",
  "aifina-org",
+ "aifina-ports",
  "aifina-schema-gen",
  "aifina-store-pg",
  "aifina-store-sqlite",
+ "aifina-tax",
+ "aifina-testkit",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
  "hex",
+ "jiff 0.2.46",
  "jsonschema",
  "proc-macro2",
  "regex",
@@ -176,10 +183,12 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "syn 2.0.119",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "toml",
  "walkdir",
+ "zeroize",
 ]
 
 [[package]]
