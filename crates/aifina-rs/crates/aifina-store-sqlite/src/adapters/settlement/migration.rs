@@ -10,6 +10,7 @@ use rusqlite::{
     hooks::{AuthAction, AuthContext, Authorization},
 };
 
+use crate::adapters::schema_upgrade::table_indexes_and_triggers;
 use crate::standalone_db_opener::SqliteOpenError;
 
 thread_local! {
@@ -383,23 +384,6 @@ fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, SqliteOp
             .map_err(backend)
     })
     .collect()
-}
-
-fn table_indexes_and_triggers(
-    conn: &Connection,
-    table: &str,
-) -> Result<Vec<String>, SqliteOpenError> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT sql FROM sqlite_master
-             WHERE type IN ('index', 'trigger') AND tbl_name = ?1 AND sql IS NOT NULL
-             ORDER BY type ASC, name ASC;",
-        )
-        .map_err(backend)?;
-    let rows = stmt
-        .query_map([table], |r| r.get::<_, String>(0))
-        .map_err(backend)?;
-    rows.map(|r| r.map_err(backend)).collect()
 }
 
 fn referencing_objects_for_table(

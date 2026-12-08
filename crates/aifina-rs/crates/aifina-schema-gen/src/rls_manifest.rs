@@ -1,9 +1,8 @@
 //! Declarative single-source manifest of all AiFina 2.0 SDK baseline tables (`DDL 01 §2.2-2.3`).
 //!
-//! Splits table definitions into focused domain builders (`rls_manifest_tables.rs`) and exposes
+//! Splits table definitions into focused domain builders and exposes
 //! deterministic category queries for `aifina-ci` (`C01..C08` and `M01..M14`).
 
-#[path = "rls_manifest_tables.rs"]
 mod tables;
 
 use crate::dual_db_ddl_generator::{MutabilityPolicy, TableSpec};
@@ -44,7 +43,9 @@ pub fn pre_tax_table_specs() -> Vec<TableSpec> {
     specs.extend(tables::core_and_authz_tables());
     specs.extend(tables::party_doc_ext_imp_tables());
     specs.extend(tables::ref_rpt_sys_tables());
-    specs.extend(tables::ledger_tax_queue_tables());
+    specs.extend(tables::ledger_tables());
+    specs.extend(tables::tax_tables());
+    specs.extend(tables::queues_and_regcontent_tables());
     crate::metadata_tables::extend(&mut specs);
     crate::coa_dimensions_tables::extend(&mut specs);
     crate::universal_journal_tables::extend(&mut specs);
@@ -113,7 +114,7 @@ pub fn worm_table_names() -> Vec<&'static str> {
 }
 
 pub(crate) fn legacy_tax_catalogs() -> Vec<TableSpec> {
-    tables::ledger_tax_queue_tables()
+    tables::tax_tables()
         .into_iter()
         .filter(|t| matches!(t.name, "tax_regime" | "tax_rule"))
         .collect()

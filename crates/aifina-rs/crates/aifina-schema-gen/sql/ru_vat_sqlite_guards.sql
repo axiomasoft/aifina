@@ -11,9 +11,12 @@ BEGIN
     SELECT RAISE(ABORT, 'ERR_RU_VAT_CAP_HEADER_IMMUTABLE');
 END;
 
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_ru_vat_advance_ledger_guard
+DROP TRIGGER IF EXISTS trg_sqlite_ru_vat_advance_ledger_guard;
+CREATE TRIGGER trg_sqlite_ru_vat_advance_ledger_guard
 BEFORE UPDATE ON ru_vat_advance_ledger FOR EACH ROW
 WHEN NEW.ledger_kind IS NOT OLD.ledger_kind
+  OR NEW.open_item_id IS NOT OLD.open_item_id
+  OR NEW.orig_vat_minor IS NOT OLD.orig_vat_minor
   OR NEW.vat_invoice_id IS NOT OLD.vat_invoice_id
   OR NEW.party_id IS NOT OLD.party_id
   OR NEW.currency_code IS NOT OLD.currency_code

@@ -310,6 +310,7 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
         "ru_vat_deduction_cap",
         "ru_vat_advance_ledger",
         "ru_vat_separate_prop",
+        "ru_vat_advance_clear",
     ] {
         assert!(
             tenant_scoped_table_names().contains(&tbl),
@@ -328,6 +329,7 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
         "ru_vat_sales_book",
         "ru_vat_book_line_rate",
         "ru_vat_separate_prop",
+        "ru_vat_advance_clear",
     ] {
         assert!(
             worm_table_names().contains(&worm_tbl),
@@ -352,8 +354,11 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
         assert!(pg1.contains(token), "PG migration missing `{token}`");
         assert!(sq1.contains(token), "SQLite migration missing `{token}`");
     }
-    let up_pg = aifina_schema_gen::ru_vat_tables::upgrade_sql(true)?;
-    let up_sq = aifina_schema_gen::ru_vat_tables::upgrade_sql(false)?;
+    use aifina_schema_gen::ru_vat_tables::{UpgradeTarget, upgrade_sql};
+    let up_pg = upgrade_sql(UpgradeTarget::Postgres)?;
+    let up_sq = upgrade_sql(UpgradeTarget::Sqlite {
+        legacy_snapshot_objects: None,
+    })?;
     assert!(
         up_pg.contains("ru_vat_invoice")
             && up_pg.contains("ERR_RU_VAT_FILING_UNIT_MISMATCH")
