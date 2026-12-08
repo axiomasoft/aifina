@@ -30,6 +30,16 @@ pub struct TestPg19 {
 impl TestPg19 {
     /// Start an isolated server for the selected database and bootstrap profile.
     pub fn start(tag: &str, database: &str, password: &str) -> Result<Self, String> {
+        Self::start_with_settings(tag, database, password, &[])
+    }
+
+    /// Start a server with additional PostgreSQL configuration settings (`name=value`).
+    pub fn start_with_settings(
+        tag: &str,
+        database: &str,
+        password: &str,
+        settings: &[&str],
+    ) -> Result<Self, String> {
         let id = PrefixedUlid::generate("tst").map_err(|e| e.to_string())?;
         let container = format!("aifina-{tag}-{id}");
         let docker = Command::new("docker")
@@ -61,6 +71,7 @@ impl TestPg19 {
                 "-c",
                 "timezone=UTC",
             ])
+            .args(settings.iter().flat_map(|setting| ["-c", *setting]))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()
@@ -134,6 +145,11 @@ impl TestPg19 {
     /// Connection URL for a test login.
     pub fn dsn(&self, db: &str, user: &str, pw: &str) -> String {
         format!("postgres://{user}:{pw}@127.0.0.1:{}/{db}", self.port)
+    }
+
+    /// Direct host port assigned by Docker.
+    pub fn port(&self) -> u16 {
+        self.port
     }
 }
 

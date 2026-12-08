@@ -1,23 +1,17 @@
-//! Native `flutter_rust_bridge = "=2.13.0"` API facade for Thin Flutter Native Desktop & Mobile.
-//!
-//! Enforces:
-//! - Zero `chrono`, zero Flutter Web WASM, explicit `RustOpaque<T>` only,
-//!   raw `Vec<u8>` CST+DCO binary transfers.
-//! - Money strictly serialized as decimal string `MoneyDto { minor: String, currency: String }`.
-//! - SSE (`#[frb(serialize)]`) for RPC/DTOs; CST+DCO zero-copy raw `Vec<u8>` for PDF/A & scans.
-//! - Managed Tokio runtime (`2..=4` workers) + `AifinaPanicContainmentListener` (`panic = "unwind"`).
-//! - Deterministic `suspend_storage` (`0xdead10cc`) and `shutdown_graceful` (WAL TRUNCATE).
+//! Native Flutter bridge for the offline core. Typed RPCs use SSE and binary transfers use
+//! CST+DCO. The desktop and mobile hosts share a managed runtime and WAL checkpoint lifecycle.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+mod conversions;
+mod standalone;
+
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
 
-use aifina_core::{CurrencyCode, Money};
 use flutter_rust_bridge::frb;
 use tokio_util::sync::CancellationToken;
 
 use crate::frb_generated::{RustOpaque, StreamSink};
-use crate::runtime::{AifinaFrbHandler, build_frb_handler, managed_runtime};
+use crate::runtime::{AifinaFrbHandler, build_frb_handler};
 
 /// Global isolate-agnostic FRB handler wired with bounded Tokio pool (`2..=4` workers) and
 /// `AifinaPanicContainmentListener` (`CatchUnwindWithBacktrace`, `panic = "unwind"`).
@@ -30,10 +24,6 @@ pub fn init_bridge() {
     flutter_rust_bridge::PanicBacktrace::setup();
 }
 
-// ============================================================================
-// 2. Canonical Wire DTOs (Parity with OpenAPI 3.1 `crates/aifina-api`, 0 float)
-// ============================================================================
-
 /// Canonical wire monetary DTO: `minor` is strictly a canonical decimal ASCII `i64` string.
 #[frb(serialize)]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -42,38 +32,6 @@ pub struct MoneyDto {
     pub minor: String,
     /// 3-letter uppercase ASCII ISO 4217 currency code (`"RUB"`, `"AED"`, `"USD"`).
     pub currency: String,
-}
-
-impl TryFrom<MoneyDto> for Money {
-    type Error = String;
-
-    fn try_from(dto: MoneyDto) -> Result<Self, Self::Error> {
-        if dto.minor.is_empty()
-            || dto.minor.contains('.')
-            || dto.minor.contains('e')
-            || dto.minor.contains('E')
-            || (dto.minor.starts_with('0') && dto.minor.len() > 1)
-            || dto.minor.starts_with("-0")
-        {
-            return Err("aifina.core.non_canonical_money_string".to_owned());
-        }
-        let minor = dto
-            .minor
-            .parse::<i64>()
-            .map_err(|_| "aifina.core.money_i64_overflow".to_owned())?;
-        let currency = CurrencyCode::parse(&dto.currency)
-            .map_err(|_| "aifina.core.invalid_iso4217_currency".to_owned())?;
-        Self::new(minor, currency).map_err(|_| "aifina.core.money_out_of_gl_range".to_owned())
-    }
-}
-
-impl From<Money> for MoneyDto {
-    fn from(m: Money) -> Self {
-        Self {
-            minor: m.minor.to_string(),
-            currency: m.currency.as_str().to_owned(),
-        }
-    }
 }
 
 /// Field-level validation violation matching RFC 6901 JSON Pointer.
@@ -111,32 +69,6 @@ pub struct ProblemDetailsDto {
     pub trace_id: String,
     /// Field-level violations.
     pub field_errors: Vec<FieldViolationDto>,
-}
-
-impl ProblemDetailsDto {
-    /// Helper constructor for local bridge RFC 9457 errors.
-    #[frb(ignore)]
-    #[must_use]
-    pub fn from_parts(
-        status: u16,
-        problem_type: &str,
-        code: &str,
-        title: &str,
-        detail: String,
-        hint: Option<String>,
-    ) -> Self {
-        Self {
-            r#type: problem_type.to_owned(),
-            code: code.to_owned(),
-            status,
-            title: title.to_owned(),
-            detail,
-            hint,
-            instance: "local".to_owned(),
-            trace_id: "local".to_owned(),
-            field_errors: Vec::new(),
-        }
-    }
 }
 
 /// Hardware-backed cryptographic actor proof (`0` boolean `local_auth` shortcuts).
@@ -283,10 +215,6 @@ pub struct IntentEvent {
     pub checkpoint_ok: Option<bool>,
 }
 
-// ============================================================================
-// 3. Explicit `RustOpaque<T>` Sessions (`T: Send + Sync`, 0 `RustAutoOpaque`)
-// ============================================================================
-
 /// Opaque handle owning the offline Rust core engine (`sqlite3mc` + CAS + CQRS).
 pub struct AifinaLocalCore {
     pub(crate) engine: Arc<crate::core::LocalCoreEngine>,
@@ -336,51 +264,6 @@ pub struct KeystoreUnlockCredential {
     pub rebind_os_vault: bool,
 }
 
-impl KeystoreUnlockCredential {
-    /// Constructs a `SLOT_1_OS_VAULT` unlock credential.
-    #[frb(ignore)]
-    #[must_use]
-    pub const fn os_vault() -> Self {
-        Self {
-            kind: KeystoreUnlockKind::OsVault,
-            password: None,
-            mnemonic_24_words: None,
-            new_master_password: None,
-            rebind_os_vault: false,
-        }
-    }
-
-    /// Constructs a `SLOT_2_MASTER_PASSWORD` unlock credential.
-    #[frb(ignore)]
-    #[must_use]
-    pub const fn master_password(password: String, rebind_os_vault: bool) -> Self {
-        Self {
-            kind: KeystoreUnlockKind::MasterPassword,
-            password: Some(password),
-            mnemonic_24_words: None,
-            new_master_password: None,
-            rebind_os_vault,
-        }
-    }
-
-    /// Constructs a `SLOT_3_RECOVERY_MNEMONIC` unlock credential.
-    #[frb(ignore)]
-    #[must_use]
-    pub const fn recovery_mnemonic(
-        mnemonic_24_words: String,
-        new_master_password: Option<String>,
-        rebind_os_vault: bool,
-    ) -> Self {
-        Self {
-            kind: KeystoreUnlockKind::RecoveryMnemonic,
-            password: None,
-            mnemonic_24_words: Some(mnemonic_24_words),
-            new_master_password,
-            rebind_os_vault,
-        }
-    }
-}
-
 /// Result returned when bootstrapping a brand-new standalone encrypted database & 3-slot keystore.
 pub struct InitializedLocalCore {
     /// Opened opaque local core handle.
@@ -394,14 +277,8 @@ pub struct InitializedLocalCore {
     /// Initial authority write mode (`"ACTIVE_WRITER"`).
     pub write_mode: String,
 }
-
-// ============================================================================
-// 4. Bridge Functions (SSE for DTOs, CST+DCO zero-copy `Vec<u8>` for binaries)
-// ============================================================================
-
-/// Bootstraps a brand-new standalone encrypted Rust core with a user-supplied master password
-/// (`>= 12` bytes), external Ed25519 `seal.jcs` strictly outside `app_data_dir`, and returns the
-/// 24-word BIP-39 recovery mnemonic (ZERO hardcoded passwords!).
+/// Initializes encrypted storage with a master password (at least 12 bytes) and an external
+/// Ed25519 seal, and returns the 24-word recovery mnemonic.
 #[frb(serialize)]
 pub async fn initialize_local_core(
     app_data_dir: String,
@@ -410,35 +287,14 @@ pub async fn initialize_local_core(
     master_password: String,
     authority_seal_dir: String,
 ) -> Result<InitializedLocalCore, ProblemDetailsDto> {
-    let rt = managed_runtime();
-    rt.shutting_down.store(false, Ordering::SeqCst);
-    {
-        let mut tok = rt.cancel_token.write().unwrap_or_else(|e| e.into_inner());
-        if tok.is_cancelled() {
-            *tok = CancellationToken::new();
-        }
-    }
-    let init = crate::core::LocalCoreEngine::initialize(
-        &app_data_dir,
-        &org_id,
-        &os_vault_mode,
-        zeroize::Zeroizing::new(master_password),
-        &authority_seal_dir,
+    standalone::initialize_local_core(
+        app_data_dir,
+        org_id,
+        os_vault_mode,
+        master_password,
+        authority_seal_dir,
     )
-    .await?;
-    let write_mode = format!("{:?}", init.engine.write_mode());
-    let mnemonic = (*init.recovery_mnemonic_24_words).clone();
-    Ok(InitializedLocalCore {
-        core: RustOpaque::new(AifinaLocalCore {
-            engine: Arc::new(init.engine),
-            shutting_down: AtomicBool::new(false),
-            cancel_token: CancellationToken::new(),
-        }),
-        recovery_mnemonic_24_words: mnemonic,
-        canonical_db_id: init.canonical_db_id,
-        seal_path: init.seal_path.to_string_lossy().into_owned(),
-        write_mode,
-    })
+    .await
 }
 
 /// Opens an EXISTING standalone encrypted Rust core (`StorageSafetyGate` -> explicit 3-slot
@@ -451,44 +307,21 @@ pub async fn open_local_core(
     credential: KeystoreUnlockCredential,
     authority_seal_dir: String,
 ) -> Result<RustOpaque<AifinaLocalCore>, ProblemDetailsDto> {
-    let rt = managed_runtime();
-    rt.shutting_down.store(false, Ordering::SeqCst);
-    {
-        let mut tok = rt.cancel_token.write().unwrap_or_else(|e| e.into_inner());
-        if tok.is_cancelled() {
-            *tok = CancellationToken::new();
-        }
-    }
-    let engine = crate::core::LocalCoreEngine::open(
-        &app_data_dir,
-        &org_id,
-        &os_vault_mode,
+    standalone::open_local_core(
+        app_data_dir,
+        org_id,
+        os_vault_mode,
         credential,
-        &authority_seal_dir,
+        authority_seal_dir,
     )
-    .await?;
-    Ok(RustOpaque::new(AifinaLocalCore {
-        engine: Arc::new(engine),
-        shutting_down: AtomicBool::new(false),
-        cancel_token: CancellationToken::new(),
-    }))
+    .await
 }
 
 /// Returns the current `LocalAuthorityAnchor` write mode (`"ACTIVE_WRITER"`,
 /// `"CLONED_INSTANCE_READ_ONLY"`, or `"FENCED_RECONCILIATION_MODE"`).
 #[frb(serialize)]
 pub fn authority_write_mode(core: &RustOpaque<AifinaLocalCore>) -> String {
-    match core.engine.write_mode() {
-        aifina_store_sqlite::local_authority_anchor::InstanceWriteMode::ActiveWriter => {
-            "ACTIVE_WRITER".to_owned()
-        }
-        aifina_store_sqlite::local_authority_anchor::InstanceWriteMode::ClonedInstanceReadOnly => {
-            "CLONED_INSTANCE_READ_ONLY".to_owned()
-        }
-        aifina_store_sqlite::local_authority_anchor::InstanceWriteMode::FencedReconciliationMode => {
-            "FENCED_RECONCILIATION_MODE".to_owned()
-        }
-    }
+    standalone::authority_write_mode(core)
 }
 
 /// Dispatches an idempotent write command through the local Rust core (`#[frb(serialize)]` SSE).
@@ -497,20 +330,7 @@ pub async fn dispatch_command(
     core: &RustOpaque<AifinaLocalCore>,
     envelope: CommandEnvelopeDto,
 ) -> Result<CommandReceiptDto, ProblemDetailsDto> {
-    if core.shutting_down.load(Ordering::Acquire) {
-        return Err(ProblemDetailsDto {
-            r#type: "urn:aifina:problem:runtime:shutting_down".into(),
-            code: "aifina.runtime.shutting_down".into(),
-            status: 503,
-            title: "Core Shutting Down".into(),
-            detail: "Local Rust core is flushing WAL and shutting down.".into(),
-            hint: Some("Retry the command with the same Idempotency-Key after restart.".into()),
-            instance: envelope.cmd_id,
-            trace_id: "local".into(),
-            field_errors: Vec::new(),
-        });
-    }
-    core.engine.dispatch_command(envelope).await
+    standalone::dispatch_command(core, envelope).await
 }
 
 /// Execute a metadata view inside the active standalone organization.
@@ -616,15 +436,7 @@ pub async fn shutdown_graceful(
     core: &RustOpaque<AifinaLocalCore>,
     timeout_ms: u32,
 ) -> Result<ShutdownReport, ProblemDetailsDto> {
-    core.shutting_down.store(true, Ordering::SeqCst);
-    core.cancel_token.cancel();
-
-    let report = core
-        .engine
-        .shutdown_wal_and_close(Duration::from_millis(u64::from(timeout_ms)))
-        .await?;
-
-    Ok(report)
+    standalone::shutdown_graceful(core, timeout_ms).await
 }
 
 /// Intentional panic hook enabled ONLY under `--features test-hooks` to verify `CatchUnwindWithBacktrace`.

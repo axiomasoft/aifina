@@ -1,5 +1,7 @@
 use super::*;
+use aifina_core::Money;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 static BRIDGE_TEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 
