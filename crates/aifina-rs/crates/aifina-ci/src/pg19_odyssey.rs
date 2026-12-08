@@ -39,6 +39,25 @@ impl IsolatedPg19WithOdyssey {
     /// Starts an isolated PostgreSQL 19.0 container + Yandex Odyssey 1.3+ transaction pooler
     /// (`pool "transaction"`, `pool_size 1`).
     pub fn start(db_name: &str, super_pw: &str, runtime_pw: &str) -> Result<Self, String> {
+        Self::start_inner(db_name, super_pw, runtime_pw, false)
+    }
+
+    /// Starts a test cluster with PostgreSQL's per-statement counters available to the control plane.
+    /// An externally provided PostgreSQL must preload `pg_stat_statements` itself.
+    pub fn start_with_statement_stats(
+        db_name: &str,
+        super_pw: &str,
+        runtime_pw: &str,
+    ) -> Result<Self, String> {
+        Self::start_inner(db_name, super_pw, runtime_pw, true)
+    }
+
+    fn start_inner(
+        db_name: &str,
+        super_pw: &str,
+        runtime_pw: &str,
+        statement_stats: bool,
+    ) -> Result<Self, String> {
         if let (Ok(host), Ok(port_s), Ok(ody_port_s), Ok(db), Ok(pw), Ok(rt_pw)) = (
             std::env::var("AIFINA_RLS_PG19_HOST"),
             std::env::var("AIFINA_RLS_PG19_PORT"),
@@ -67,32 +86,36 @@ impl IsolatedPg19WithOdyssey {
         let id = aifina_core::CommandReceiptId::generate();
         let pg_cname = format!("aifina-rls-pg-{id}");
         let ody_cname = format!("aifina-rls-ody-{id}");
-        let pg_out = Command::new("docker")
-            .args([
-                "run",
-                "-d",
-                "--rm",
-                "--name",
-                &pg_cname,
-                "-e",
-                &format!("POSTGRES_PASSWORD={super_pw}"),
-                "-e",
-                &format!("POSTGRES_DB={db_name}"),
-                "-p",
-                "127.0.0.1::5432",
-                "-p",
-                "127.0.0.1::6432",
-                "postgres:19.0-trixie",
-                "postgres",
-                "-c",
-                "password_encryption=scram-sha-256",
-                "-c",
-                "jit=off",
-                "-c",
-                "default_toast_compression=lz4",
-                "-c",
-                "timezone=UTC",
-            ])
+        let mut launch = Command::new("docker");
+        launch.args([
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &pg_cname,
+            "-e",
+            &format!("POSTGRES_PASSWORD={super_pw}"),
+            "-e",
+            &format!("POSTGRES_DB={db_name}"),
+            "-p",
+            "127.0.0.1::5432",
+            "-p",
+            "127.0.0.1::6432",
+            "postgres:19.0-trixie",
+            "postgres",
+            "-c",
+            "password_encryption=scram-sha-256",
+            "-c",
+            "jit=off",
+            "-c",
+            "default_toast_compression=lz4",
+            "-c",
+            "timezone=UTC",
+        ]);
+        if statement_stats {
+            launch.args(["-c", "shared_preload_libraries=pg_stat_statements"]);
+        }
+        let pg_out = launch
             .output()
             .map_err(|e| format!("failed to launch postgres:19.0-trixie: {e}"))?;
         if !pg_out.status.success() {

@@ -16,7 +16,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use ed25519_dalek::SigningKey;
 use serde_json::json;
-use sqlx::{AssertSqlSafe, PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
@@ -42,6 +42,27 @@ pub(crate) struct PgPartnerCluster {
 impl PgPartnerCluster {
     pub(crate) async fn start(tag: &str) -> Result<Self, String> {
         let pg = IsolatedPg19WithOdyssey::start("postgres", "postgres_su_pw", "aifina_rt_pw")?;
+        Self::open(tag, pg).await
+    }
+
+    pub(crate) async fn start_with_statement_stats(tag: &str) -> Result<Self, String> {
+        let pg = IsolatedPg19WithOdyssey::start_with_statement_stats(
+            "postgres",
+            "postgres_su_pw",
+            "aifina_rt_pw",
+        )?;
+        let cluster = Self::open(tag, pg).await?;
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&cluster.su_cp).await
+            .map_err(|e| format!("radar observer needs pg_stat_statements installed and preloaded on the test PostgreSQL server: {e}"))?;
+        let tracks: bool = sqlx::query_scalar("SELECT current_setting('pg_stat_statements.track') IN ('top','all') AND current_setting('pg_stat_statements.track_utility')::boolean AND current_setting('compute_query_id') IN ('on','auto')")
+            .fetch_one(&cluster.su_cp).await.map_err(|e| format!("radar observer requires shared_preload_libraries containing pg_stat_statements (restart PostgreSQL after configuring it): {e}"))?;
+        if !tracks {
+            return Err("radar observer needs compute_query_id=auto/on, pg_stat_statements.track=top/all and pg_stat_statements.track_utility=on".into());
+        }
+        Ok(cluster)
+    }
+
+    async fn open(tag: &str, pg: IsolatedPg19WithOdyssey) -> Result<Self, String> {
         let su_cp = connect_raw(&pg.direct_dsn("postgres", &pg.super_pw)).await?;
         sqlx::query("ALTER SYSTEM SET autovacuum = off")
             .execute(&su_cp)
@@ -265,32 +286,26 @@ impl PgPartnerCluster {
         Ok((state, addr, cancel))
     }
 
-    /// Reads exact `pg_stat_database` transaction totals for `pod_01` and `pod_02` from CP
-    /// (executes ZERO SQL on either pod database).
-    pub(crate) async fn pod_xact_counts(&self) -> Result<(i64, i64), String> {
-        sqlx::query("SELECT pg_stat_clear_snapshot()")
-            .execute(&self.su_cp)
-            .await
-            .map_err(|e| e.to_string())?;
-        let rows = sqlx::query(
-            "SELECT datname, (xact_commit + xact_rollback)::BIGINT AS total_xacts \
-             FROM pg_stat_database WHERE datname IN ('pod_01', 'pod_02')",
+    /// Counts completed SQL statements on both pod databases using only the control-plane connection.
+    pub(crate) async fn pod_statement_counts(&self) -> Result<PodStatementCounts, String> {
+        let (first, second, evictions, reset) = sqlx::query_as::<_, (i64, i64, i64, String)>(
+            "SELECT COALESCE(SUM(s.calls) FILTER (WHERE d.datname='pod_01'),0)::bigint, \
+                    COALESCE(SUM(s.calls) FILTER (WHERE d.datname='pod_02'),0)::bigint, \
+                    (SELECT dealloc FROM pg_stat_statements_info), \
+                    (SELECT stats_reset::text FROM pg_stat_statements_info) \
+             FROM pg_stat_statements(false) s JOIN pg_database d ON d.oid=s.dbid \
+             WHERE d.datname IN ('pod_01','pod_02')",
         )
-        .fetch_all(&self.su_cp)
+        .fetch_one(&self.su_cp)
         .await
-        .map_err(|e| e.to_string())?;
-        let mut p1 = 0i64;
-        let mut p2 = 0i64;
-        for r in rows {
-            let name: String = r.try_get("datname").map_err(|e| e.to_string())?;
-            let cnt: i64 = r.try_get("total_xacts").map_err(|e| e.to_string())?;
-            if name == "pod_01" {
-                p1 = cnt;
-            } else if name == "pod_02" {
-                p2 = cnt;
-            }
-        }
-        Ok((p1, p2))
+        .map_err(|e| {
+            format!("read radar SQL counters (pg_stat_statements must be preloaded): {e}")
+        })?;
+        Ok(PodStatementCounts {
+            calls: [first, second],
+            evictions,
+            reset,
+        })
     }
 
     pub(crate) fn pod_su(&self, pod_id: &str) -> &PgPool {
@@ -299,5 +314,25 @@ impl PgPartnerCluster {
         } else {
             &self.su_pod1
         }
+    }
+}
+
+pub(crate) struct PodStatementCounts {
+    calls: [i64; 2],
+    evictions: i64,
+    reset: String,
+}
+
+impl PodStatementCounts {
+    pub(crate) fn delta_since(&self, before: &Self) -> Result<[i64; 2], String> {
+        if self.evictions != before.evictions || self.reset != before.reset {
+            return Err(
+                "PostgreSQL reset or evicted statement counters during radar measurement".into(),
+            );
+        }
+        Ok([
+            self.calls[0] - before.calls[0],
+            self.calls[1] - before.calls[1],
+        ])
     }
 }
