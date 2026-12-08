@@ -2964,6 +2964,7 @@ CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_invoice_del BEFORE DELETE ON
 CREATE TABLE IF NOT EXISTS ru_vat_purchase_book (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
     org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    filing_unit_id TEXT NOT NULL COLLATE BINARY CHECK (length(filing_unit_id) BETWEEN 30 AND 31),
     vat_period TEXT NOT NULL COLLATE BINARY CHECK (length(vat_period) = 7),
     sheet_kind TEXT NOT NULL COLLATE BINARY DEFAULT 'main' CHECK (sheet_kind IN ('main', 'additional_sheet')),
     supplement_no INTEGER NOT NULL DEFAULT 0 CHECK (supplement_no >= 0),
@@ -2981,14 +2982,15 @@ CREATE TABLE IF NOT EXISTS ru_vat_purchase_book (
     corrects_row_id TEXT COLLATE BINARY CHECK ((corrects_row_id IS NULL OR (length(corrects_row_id) BETWEEN 30 AND 31))),
     created_at_ms INTEGER NOT NULL,
     PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, seller_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, source_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, corrects_row_id) REFERENCES ru_vat_purchase_book (org_id, id) ON DELETE RESTRICT,
     CHECK ((sheet_kind = 'main' AND supplement_no = 0) OR (sheet_kind = 'additional_sheet' AND supplement_no >= 1))
 ) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_purchase_book_idem_uq ON ru_vat_purchase_book (org_id, vat_period, sheet_kind, supplement_no, source_entry_id, allocation_key, kvo_code);
-CREATE INDEX IF NOT EXISTS ru_vat_purchase_book_period_idx ON ru_vat_purchase_book (org_id, vat_period, sheet_kind, id);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_purchase_book_idem_uq ON ru_vat_purchase_book (org_id, filing_unit_id, vat_period, sheet_kind, supplement_no, source_entry_id, allocation_key, kvo_code);
+CREATE INDEX IF NOT EXISTS ru_vat_purchase_book_period_idx ON ru_vat_purchase_book (org_id, filing_unit_id, vat_period, sheet_kind, id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_purchase_book_upd BEFORE UPDATE ON ru_vat_purchase_book BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_purchase_book_del BEFORE DELETE ON ru_vat_purchase_book BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -2996,6 +2998,7 @@ CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_purchase_book_del BEFORE DEL
 CREATE TABLE IF NOT EXISTS ru_vat_sales_book (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
     org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    filing_unit_id TEXT NOT NULL COLLATE BINARY CHECK (length(filing_unit_id) BETWEEN 30 AND 31),
     vat_period TEXT NOT NULL COLLATE BINARY CHECK (length(vat_period) = 7),
     sheet_kind TEXT NOT NULL COLLATE BINARY DEFAULT 'main' CHECK (sheet_kind IN ('main', 'additional_sheet')),
     supplement_no INTEGER NOT NULL DEFAULT 0 CHECK (supplement_no >= 0),
@@ -3022,14 +3025,15 @@ CREATE TABLE IF NOT EXISTS ru_vat_sales_book (
     corrects_row_id TEXT COLLATE BINARY CHECK ((corrects_row_id IS NULL OR (length(corrects_row_id) BETWEEN 30 AND 31))),
     created_at_ms INTEGER NOT NULL,
     PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, buyer_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, source_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, corrects_row_id) REFERENCES ru_vat_sales_book (org_id, id) ON DELETE RESTRICT,
     CHECK ((sheet_kind = 'main' AND supplement_no = 0) OR (sheet_kind = 'additional_sheet' AND supplement_no >= 1))
 ) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_sales_book_idem_uq ON ru_vat_sales_book (org_id, vat_period, sheet_kind, supplement_no, source_entry_id, allocation_key, kvo_code);
-CREATE INDEX IF NOT EXISTS ru_vat_sales_book_period_idx ON ru_vat_sales_book (org_id, vat_period, sheet_kind, id);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_sales_book_idem_uq ON ru_vat_sales_book (org_id, filing_unit_id, vat_period, sheet_kind, supplement_no, source_entry_id, allocation_key, kvo_code);
+CREATE INDEX IF NOT EXISTS ru_vat_sales_book_period_idx ON ru_vat_sales_book (org_id, filing_unit_id, vat_period, sheet_kind, id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_sales_book_upd BEFORE UPDATE ON ru_vat_sales_book BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_sales_book_del BEFORE DELETE ON ru_vat_sales_book BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -4183,6 +4187,7 @@ WHEN NEW.sheet_kind = 'main' AND EXISTS (
     SELECT 1
     FROM tax_period_lock l
     WHERE l.org_id = NEW.org_id
+      AND l.filing_unit_id = NEW.filing_unit_id
       AND l.reporting_period = NEW.vat_period
       AND l.lock_status = 'FILED_LOCKED'
 )
@@ -4196,6 +4201,7 @@ WHEN NEW.sheet_kind = 'main' AND EXISTS (
     SELECT 1
     FROM tax_period_lock l
     WHERE l.org_id = NEW.org_id
+      AND l.filing_unit_id = NEW.filing_unit_id
       AND l.reporting_period = NEW.vat_period
       AND l.lock_status = 'FILED_LOCKED'
 )

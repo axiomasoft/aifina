@@ -2,14 +2,12 @@
 
 #![forbid(unsafe_code)]
 
-use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::json::{
-    JVal, as_obj, opt_str, parse_json, req_bool, req_i64, req_minor_str, req_obj, req_str,
-    to_jcs_string,
+    JVal, as_obj, jcs_obj, opt_str, parse_json, req_bool, req_i64, req_minor_str, req_obj, req_str,
 };
 use crate::math::{PackErr, checked_gl_i64, div_rounded_i128, parse_rounding_mode};
 use crate::vat::DeltaOut;
@@ -103,34 +101,7 @@ pub fn evaluate_tax_agent(batch_jcs: &str) -> Result<TaxAgentOutcome, PackErr> {
         "TAX_REVERSE_CHARGE"
     };
 
-    let mut out_meta = BTreeMap::new();
-    out_meta.insert(
-        "operation_kind".to_string(),
-        JVal::Str(operation_kind.clone()),
-    );
-    out_meta.insert(
-        "taxpayer_regime".to_string(),
-        JVal::Str(taxpayer_regime.clone()),
-    );
-    out_meta.insert("date_basis".to_string(), JVal::Str(date_basis.clone()));
-    out_meta.insert(
-        "tax_point_date".to_string(),
-        JVal::Str(tax_point_date.clone()),
-    );
-    out_meta.insert("kvo_code".to_string(), JVal::Str(sales_kvo.clone()));
-    out_meta.insert(
-        "debit_account".to_string(),
-        JVal::Str(acc_agent_clearing.clone()),
-    );
-    out_meta.insert(
-        "credit_account".to_string(),
-        JVal::Str(acc_agent_payable.clone()),
-    );
-    out_meta.insert(
-        "has_deduction_right".to_string(),
-        JVal::Bool(has_deduction_right),
-    );
-
+    let js = |s: &str| JVal::Str(s.to_string());
     let mut deltas = vec![DeltaOut {
         entry_kind: entry_kind.to_string(),
         sign: 1,
@@ -138,30 +109,22 @@ pub fn evaluate_tax_agent(batch_jcs: &str) -> Result<TaxAgentOutcome, PackErr> {
         tax_minor: vat_minor,
         gl_account_code: Some(acc_agent_payable.clone()),
         tags: vec![("RU:VAT:S2:L060:TAX".to_string(), 1)],
-        metadata_json: to_jcs_string(&JVal::Object(out_meta)),
+        metadata_json: jcs_obj(&[
+            ("operation_kind", js(&operation_kind)),
+            ("taxpayer_regime", js(&taxpayer_regime)),
+            ("date_basis", js(&date_basis)),
+            ("tax_point_date", js(&tax_point_date)),
+            ("kvo_code", js(&sales_kvo)),
+            ("debit_account", js(&acc_agent_clearing)),
+            ("credit_account", js(&acc_agent_payable)),
+            ("has_deduction_right", JVal::Bool(has_deduction_right)),
+        ]),
     }];
 
     let (deductible_vat_minor, purchase_kvo) = if has_deduction_right {
         let pkvo = purchase_kvo_opt.ok_or_else(|| {
             PackErr::invalid("purchase_kvo is required when has_deduction_right is true")
         })?;
-        let mut ded_meta = BTreeMap::new();
-        ded_meta.insert(
-            "operation_kind".to_string(),
-            JVal::Str(operation_kind.clone()),
-        );
-        ded_meta.insert(
-            "taxpayer_regime".to_string(),
-            JVal::Str(taxpayer_regime.clone()),
-        );
-        ded_meta.insert("date_basis".to_string(), JVal::Str(date_basis.clone()));
-        ded_meta.insert(
-            "tax_point_date".to_string(),
-            JVal::Str(tax_point_date.clone()),
-        );
-        ded_meta.insert("kvo_code".to_string(), JVal::Str(pkvo.clone()));
-        ded_meta.insert("debit_account".to_string(), JVal::Str(acc_agent_payable));
-        ded_meta.insert("credit_account".to_string(), JVal::Str(acc_agent_clearing));
         deltas.push(DeltaOut {
             entry_kind: "TAX_INPUT".to_string(),
             sign: 1,
@@ -169,7 +132,15 @@ pub fn evaluate_tax_agent(batch_jcs: &str) -> Result<TaxAgentOutcome, PackErr> {
             tax_minor: vat_minor,
             gl_account_code: Some(req_str(coa, "vat_payable")?.to_string()),
             tags: vec![("RU:VAT:S3:L180:TAX".to_string(), 1)],
-            metadata_json: to_jcs_string(&JVal::Object(ded_meta)),
+            metadata_json: jcs_obj(&[
+                ("operation_kind", js(&operation_kind)),
+                ("taxpayer_regime", js(&taxpayer_regime)),
+                ("date_basis", js(&date_basis)),
+                ("tax_point_date", js(&tax_point_date)),
+                ("kvo_code", js(&pkvo)),
+                ("debit_account", js(&acc_agent_payable)),
+                ("credit_account", js(&acc_agent_clearing)),
+            ]),
         });
         (vat_minor, Some(pkvo))
     } else {

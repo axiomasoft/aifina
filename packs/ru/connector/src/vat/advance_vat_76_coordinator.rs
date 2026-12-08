@@ -56,75 +56,50 @@ impl AdvanceVatCoordinatorPort for RuAdvanceVat76Coordinator {
     fn on_advance_opened(
         &self,
         side: SettlementSide,
-        advance_amount: Money,
-        occurred_on: BusinessDate,
+        amt: Money,
+        on: BusinessDate,
         basis: Option<&AdvanceVatBasis>,
-        accounts: &SettlementAccountMap,
+        acc: &SettlementAccountMap,
     ) -> Result<AdvanceVatPostingPlan, ProblemDetails> {
-        self.verify_accounts(accounts)?;
-        PinnedAdvanceVatCoordinator.on_advance_opened(
-            side,
-            advance_amount,
-            occurred_on,
-            basis,
-            accounts,
-        )
+        self.verify_accounts(acc)?;
+        PinnedAdvanceVatCoordinator.on_advance_opened(side, amt, on, basis, acc)
     }
-
     fn on_advance_cleared(
         &self,
-        advance: &OpenItem,
-        settle_amount: Money,
-        occurred_on: BusinessDate,
-        vat_period: String,
-        vat_sheet_kind: VatSheetKind,
-        rounding: RoundingMode,
-        accounts: &SettlementAccountMap,
+        adv: &OpenItem,
+        amt: Money,
+        on: BusinessDate,
+        period: String,
+        sheet: VatSheetKind,
+        rm: RoundingMode,
+        acc: &SettlementAccountMap,
     ) -> Result<AdvanceVatPostingPlan, ProblemDetails> {
-        self.verify_accounts(accounts)?;
-        PinnedAdvanceVatCoordinator.on_advance_cleared(
-            advance,
-            settle_amount,
-            occurred_on,
-            vat_period,
-            vat_sheet_kind,
-            rounding,
-            accounts,
-        )
+        self.verify_accounts(acc)?;
+        PinnedAdvanceVatCoordinator.on_advance_cleared(adv, amt, on, period, sheet, rm, acc)
     }
-
     fn on_advance_cleared_batch(
         &self,
-        advance: &OpenItem,
-        recipients: &[BatchVatClearingRecipient<'_>],
-        rounding: RoundingMode,
-        accounts: &SettlementAccountMap,
+        adv: &OpenItem,
+        recips: &[BatchVatClearingRecipient<'_>],
+        rm: RoundingMode,
+        acc: &SettlementAccountMap,
     ) -> Result<Vec<AdvanceVatPostingPlan>, ProblemDetails> {
-        self.verify_accounts(accounts)?;
-        PinnedAdvanceVatCoordinator
-            .on_advance_cleared_batch(advance, recipients, rounding, accounts)
+        self.verify_accounts(acc)?;
+        PinnedAdvanceVatCoordinator.on_advance_cleared_batch(adv, recips, rm, acc)
     }
-
     fn on_advance_reclassified_storno(
         &self,
-        advance: &OpenItem,
-        reclass_amount: Money,
-        occurred_on: BusinessDate,
-        vat_period: String,
-        vat_sheet_kind: VatSheetKind,
-        rounding: RoundingMode,
-        accounts: &SettlementAccountMap,
+        adv: &OpenItem,
+        amt: Money,
+        on: BusinessDate,
+        period: String,
+        sheet: VatSheetKind,
+        rm: RoundingMode,
+        acc: &SettlementAccountMap,
     ) -> Result<AdvanceVatPostingPlan, ProblemDetails> {
-        self.verify_accounts(accounts)?;
-        PinnedAdvanceVatCoordinator.on_advance_reclassified_storno(
-            advance,
-            reclass_amount,
-            occurred_on,
-            vat_period,
-            vat_sheet_kind,
-            rounding,
-            accounts,
-        )
+        self.verify_accounts(acc)?;
+        PinnedAdvanceVatCoordinator
+            .on_advance_reclassified_storno(adv, amt, on, period, sheet, rm, acc)
     }
 }
 

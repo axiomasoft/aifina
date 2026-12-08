@@ -281,18 +281,30 @@ impl<'a> Parser<'a> {
 
 /// Typed object map alias.
 pub type JObj = BTreeMap<String, JVal>;
+/// Serializes key-value pairs into a canonical RFC 8785 JCS object string.
+#[must_use]
+pub fn jcs_obj(entries: &[(&str, JVal)]) -> String {
+    to_jcs_string(&JVal::Object(
+        entries
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect(),
+    ))
+}
 /// Extracts a JSON object reference.
 pub fn as_obj<'a>(v: &'a JVal, label: &str) -> Result<&'a JObj, PackErr> {
-    match v {
-        JVal::Object(m) => Ok(m),
-        _ => Err(PackErr::invalid(format!("`{label}` must be object"))),
+    if let JVal::Object(m) = v {
+        Ok(m)
+    } else {
+        Err(PackErr::invalid(format!("`{label}` must be object")))
     }
 }
 /// Extracts a required string field.
 pub fn req_str<'a>(obj: &'a JObj, key: &str) -> Result<&'a str, PackErr> {
-    match obj.get(key) {
-        Some(JVal::Str(s)) => Ok(s.as_str()),
-        _ => Err(PackErr::invalid(format!("missing string `{key}`"))),
+    if let Some(JVal::Str(s)) = obj.get(key) {
+        Ok(s.as_str())
+    } else {
+        Err(PackErr::invalid(format!("missing string `{key}`")))
     }
 }
 /// Extracts an optional string field.
@@ -305,9 +317,10 @@ pub fn opt_str<'a>(obj: &'a JObj, key: &str) -> Result<Option<&'a str>, PackErr>
 }
 /// Extracts a required integer field.
 pub fn req_i64(obj: &JObj, key: &str) -> Result<i64, PackErr> {
-    match obj.get(key) {
-        Some(JVal::Int(n)) => Ok(*n),
-        _ => Err(PackErr::invalid(format!("missing int `{key}`"))),
+    if let Some(JVal::Int(n)) = obj.get(key) {
+        Ok(*n)
+    } else {
+        Err(PackErr::invalid(format!("missing int `{key}`")))
     }
 }
 /// Extracts a required decimal-string monetary integer within GL bounds.
@@ -316,9 +329,10 @@ pub fn req_minor_str(obj: &JObj, key: &str) -> Result<i64, PackErr> {
 }
 /// Extracts a required boolean field.
 pub fn req_bool(obj: &JObj, key: &str) -> Result<bool, PackErr> {
-    match obj.get(key) {
-        Some(JVal::Bool(b)) => Ok(*b),
-        _ => Err(PackErr::invalid(format!("missing bool `{key}`"))),
+    if let Some(JVal::Bool(b)) = obj.get(key) {
+        Ok(*b)
+    } else {
+        Err(PackErr::invalid(format!("missing bool `{key}`")))
     }
 }
 /// Extracts an optional boolean field.
@@ -331,15 +345,17 @@ pub fn opt_bool(obj: &JObj, key: &str, fallback: bool) -> Result<bool, PackErr> 
 }
 /// Extracts a required object field.
 pub fn req_obj<'a>(obj: &'a JObj, key: &str) -> Result<&'a JObj, PackErr> {
-    match obj.get(key) {
-        Some(JVal::Object(m)) => Ok(m),
-        _ => Err(PackErr::invalid(format!("missing object `{key}`"))),
+    if let Some(JVal::Object(m)) = obj.get(key) {
+        Ok(m)
+    } else {
+        Err(PackErr::invalid(format!("missing object `{key}`")))
     }
 }
 /// Extracts a required array field.
 pub fn req_arr<'a>(obj: &'a JObj, key: &str) -> Result<&'a [JVal], PackErr> {
-    match obj.get(key) {
-        Some(JVal::Array(a)) => Ok(a.as_slice()),
-        _ => Err(PackErr::invalid(format!("missing array `{key}`"))),
+    if let Some(JVal::Array(a)) = obj.get(key) {
+        Ok(a.as_slice())
+    } else {
+        Err(PackErr::invalid(format!("missing array `{key}`")))
     }
 }

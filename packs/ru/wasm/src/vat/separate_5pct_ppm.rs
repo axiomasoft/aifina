@@ -7,12 +7,14 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::json::{JVal, to_jcs_string};
 use crate::math::{
     PackErr, RoundingMode, allocate_keyed_i64, checked_gl_i64, div_rounded_i128,
     parse_rounding_mode,
 };
 use crate::vat::DeltaOut;
+use crate::vat::separate_5pct_types::{
+    build_metadata_jcs, resolve_input_vat_account, validate_coa_and_items,
+};
 
 pub use crate::vat::separate_5pct_types::{
     Account19Item, Account19Pool, Art170BatchSnapshot, Art170CoaProfile, Art170ItemSplit,
@@ -40,10 +42,10 @@ pub fn evaluate_art170_5pct(snap: &Art170BatchSnapshot) -> Result<Art170Outcome,
         || snap.share_nano_scale <= 0
         || snap.barrier_ppm < 0
         || snap.barrier_ppm > snap.ppm_scale
-        || snap.account19_items.iter().any(|i| i.vat_minor < 0)
     {
-        return Err(PackErr::invalid("invalid scale, barrier, or negative VAT"));
+        return Err(PackErr::invalid("invalid scale or barrier"));
     }
+    validate_coa_and_items(snap)?;
     if snap.deduction_mode == "NO_CREDIT" {
         return eval_no_credit(snap);
     }
@@ -66,6 +68,16 @@ pub fn evaluate_art170_5pct(snap: &Art170BatchSnapshot) -> Result<Art170Outcome,
     {
         return Err(PackErr::invalid("expense and shipment bases must be >= 0"));
     }
+    let mut seen_months = [false; 4];
+    for m in &shp.monthly_breakdown {
+        if !(1..=3).contains(&m.month) || m.taxable_minor < 0 || m.exempt_minor < 0 {
+            return Err(PackErr::invalid("invalid monthly shipment entry"));
+        }
+        if seen_months[usize::from(m.month)] {
+            return Err(PackErr::invalid("duplicate month in monthly_breakdown"));
+        }
+        seen_months[usize::from(m.month)] = true;
+    }
     let (d_tax, d_exm, ovh) = (
         i128::from(exp.direct_taxable_minor),
         i128::from(exp.direct_exempt_minor),
@@ -81,15 +93,17 @@ pub fn evaluate_art170_5pct(snap: &Art170BatchSnapshot) -> Result<Art170Outcome,
         .account19_items
         .iter()
         .any(|i| i.pool == Account19Pool::SharedOverhead && i.vat_minor > 0);
-    if snap.deduction_mode == "PROPORTIONAL_CREDIT"
-        && has_shared
-        && total_exp == 0
-        && !snap.policy.allow_zero_expense_base
-    {
-        return Err(missing_base(
-            "missing total expense base for shared VAT pool",
-        ));
+    if snap.deduction_mode == "PROPORTIONAL_CREDIT" && has_shared {
+        if total_exp == 0 && !snap.policy.allow_zero_expense_base {
+            return Err(missing_base(
+                "missing total expense base for shared VAT pool",
+            ));
+        }
+        if q_tot == 0 && !snap.policy.allow_zero_revenue_base {
+            return Err(missing_base("missing shipment revenue base for shared VAT"));
+        }
     }
+    let zero_rev_to_cost = snap.deduction_mode == "PROPORTIONAL_CREDIT" && has_shared && q_tot == 0;
 
     let shared_exm = if ovh == 0 {
         0
@@ -110,6 +124,7 @@ pub fn evaluate_art170_5pct(snap: &Art170BatchSnapshot) -> Result<Art170Outcome,
     } else {
         0
     };
+    let allocated_ohr_exempt_minor = checked_gl_i64(shared_exm, "allocated_ohr_exempt_minor")?;
     let tot_exm = d_exm + shared_exm;
     let ratio_exempt_ppm = if total_exp == 0 {
         0
@@ -126,15 +141,14 @@ pub fn evaluate_art170_5pct(snap: &Art170BatchSnapshot) -> Result<Art170Outcome,
             <= total_exp
                 .checked_mul(i128::from(snap.barrier_ppm))
                 .ok_or_else(|| PackErr::invalid("barrier rhs overflow"))?;
-    let is_within =
-        snap.deduction_mode == "FULL_CREDIT" || (snap.policy.apply_5pct_rule && exact_within);
+    let is_within = snap.deduction_mode == "FULL_CREDIT"
+        || (!zero_rev_to_cost && snap.policy.apply_5pct_rule && exact_within);
 
-    let deductible_share_nano = if is_within {
+    let deductible_share_nano = if zero_rev_to_cost {
+        0
+    } else if is_within {
         snap.share_nano_scale
     } else if q_tot == 0 {
-        if has_shared && !snap.policy.allow_zero_revenue_base {
-            return Err(missing_base("missing shipment revenue base for shared VAT"));
-        }
         0
     } else {
         let num = q_tax
@@ -147,9 +161,13 @@ pub fn evaluate_art170_5pct(snap: &Art170BatchSnapshot) -> Result<Art170Outcome,
         snap,
         rm,
         is_within,
+        zero_rev_to_cost,
         (q_tax, q_tot),
-        ratio_exempt_ppm,
-        deductible_share_nano,
+        (
+            ratio_exempt_ppm,
+            allocated_ohr_exempt_minor,
+            deductible_share_nano,
+        ),
     )
 }
 
@@ -165,11 +183,13 @@ fn eval_no_credit(snap: &Art170BatchSnapshot) -> Result<Art170Outcome, PackErr> 
             entry_id: item.entry_id.clone(),
             deductible_minor: 0,
             to_cost_minor: item.vat_minor,
+            input_vat_account: resolve_input_vat_account(item, &snap.coa_profile).to_string(),
             target_cost_account: item.target_cost_account.clone(),
         });
     }
     Ok(Art170Outcome {
         ratio_exempt_ppm: snap.ppm_scale,
+        allocated_ohr_exempt_minor: 0,
         is_within_5pct_barrier: false,
         deductible_share_nano: 0,
         pool_19_total_minor: total_to_cost,
@@ -221,36 +241,28 @@ fn allocate_bucket(
     Ok(out)
 }
 
-fn month_rev(
-    snap: &Art170BatchSnapshot,
-    month: u8,
-    fallback: (i128, i128),
-) -> Result<(i128, i128), PackErr> {
-    if let Some(m) = snap
-        .quarterly_shipments_ex_vat
+fn month_rev(snap: &Art170BatchSnapshot, month: u8) -> (i128, i128) {
+    snap.quarterly_shipments_ex_vat
         .monthly_breakdown
         .iter()
         .find(|x| x.month == month)
-    {
-        if m.taxable_minor < 0 || m.exempt_minor < 0 {
-            return Err(PackErr::invalid("monthly shipment amounts must be >= 0"));
-        }
-        let mt = i128::from(m.taxable_minor);
-        return Ok((mt, mt + i128::from(m.exempt_minor)));
-    }
-    Ok(fallback)
+        .map_or((0, 0), |m| {
+            let mt = i128::from(m.taxable_minor);
+            (mt, mt + i128::from(m.exempt_minor))
+        })
 }
 
 fn allocate_all_buckets(
     snap: &Art170BatchSnapshot,
     rm: RoundingMode,
     is_within: bool,
+    zero_rev_to_cost: bool,
     q_rev: (i128, i128),
-    ratio_exempt_ppm: i64,
-    deductible_share_nano: i64,
+    metrics: (i64, i64, i64),
 ) -> Result<Art170Outcome, PackErr> {
+    let (ratio_exempt_ppm, allocated_ohr_exempt_minor, deductible_share_nano) = metrics;
     let (mut b_m1, mut b_m2, mut b_q) = (Vec::new(), Vec::new(), Vec::new());
-    if !is_within {
+    if !is_within && !zero_rev_to_cost {
         for (idx, item) in snap.account19_items.iter().enumerate() {
             if item.pool != Account19Pool::SharedOverhead || item.vat_minor == 0 {
                 continue;
@@ -268,14 +280,14 @@ fn allocate_all_buckets(
     ded_map.extend(allocate_bucket(
         &b_m1,
         &snap.account19_items,
-        month_rev(snap, 1, q_rev)?,
+        month_rev(snap, 1),
         allow,
         rm,
     )?);
     ded_map.extend(allocate_bucket(
         &b_m2,
         &snap.account19_items,
-        month_rev(snap, 2, q_rev)?,
+        month_rev(snap, 2),
         allow,
         rm,
     )?);
@@ -305,11 +317,13 @@ fn allocate_all_buckets(
             entry_id: item.entry_id.clone(),
             deductible_minor: ded,
             to_cost_minor: cost,
+            input_vat_account: resolve_input_vat_account(item, &snap.coa_profile).to_string(),
             target_cost_account: item.target_cost_account.clone(),
         });
     }
     Ok(Art170Outcome {
         ratio_exempt_ppm,
+        allocated_ohr_exempt_minor,
         is_within_5pct_barrier: is_within,
         deductible_share_nano,
         pool_19_total_minor: add64(tot_ded, tot_cost)?,
@@ -326,67 +340,63 @@ fn allocate_all_buckets(
 pub fn run_procedure(batch_jcs: &str) -> Result<Vec<DeltaOut>, PackErr> {
     let snap = parse_snapshot(batch_jcs)?;
     let out = evaluate_art170_5pct(&snap)?;
-    let meta = build_metadata_jcs(&snap, &out);
+    let (mut ded_groups, mut cost_groups) = (
+        BTreeMap::<(String, String), i64>::new(),
+        BTreeMap::<(String, String), i64>::new(),
+    );
+    for s in &out.item_splits {
+        if s.deductible_minor > 0 {
+            let k = (
+                snap.coa_profile.vat_payable.clone(),
+                s.input_vat_account.clone(),
+            );
+            let cur = ded_groups.get(&k).copied().unwrap_or(0);
+            ded_groups.insert(k, add64(cur, s.deductible_minor)?);
+        }
+        if s.to_cost_minor > 0 {
+            let k = (s.target_cost_account.clone(), s.input_vat_account.clone());
+            let cur = cost_groups.get(&k).copied().unwrap_or(0);
+            cost_groups.insert(k, add64(cur, s.to_cost_minor)?);
+        }
+    }
     let mut deltas = Vec::new();
-    if out.vat_deducted_minor > 0 {
+    for ((dr, cr), amt) in ded_groups {
         deltas.push(DeltaOut {
             entry_kind: "TAX_INPUT".to_string(),
             sign: 1,
             base_minor: out.pool_19_total_minor,
-            tax_minor: out.vat_deducted_minor,
-            gl_account_code: Some(snap.coa_profile.vat_payable.clone()),
+            tax_minor: amt,
+            gl_account_code: Some(dr.clone()),
             tags: vec![("RU:VAT:S3:L120:TAX".to_string(), 1)],
-            metadata_json: meta.clone(),
+            metadata_json: build_metadata_jcs(&snap, &out, &dr, &cr),
         });
     }
-    deltas.push(DeltaOut {
-        entry_kind: "cost_adjustment".to_string(),
-        sign: 1,
-        base_minor: out.pool_19_total_minor,
-        tax_minor: out.vat_to_cost_minor,
-        gl_account_code: Some(snap.coa_profile.cost_adjustment_default.clone()),
-        tags: vec![("RU:VAT:ART170:TO_COST".to_string(), 1)],
-        metadata_json: meta,
-    });
+    if cost_groups.is_empty() {
+        let (dr, cr) = (
+            &snap.coa_profile.cost_adjustment_default,
+            &snap.coa_profile.vat_input_overhead,
+        );
+        deltas.push(DeltaOut {
+            entry_kind: "cost_adjustment".to_string(),
+            sign: 1,
+            base_minor: out.pool_19_total_minor,
+            tax_minor: 0,
+            gl_account_code: Some(dr.clone()),
+            tags: vec![("RU:VAT:ART170:TO_COST".to_string(), 1)],
+            metadata_json: build_metadata_jcs(&snap, &out, dr, cr),
+        });
+    } else {
+        for ((dr, cr), amt) in cost_groups {
+            deltas.push(DeltaOut {
+                entry_kind: "cost_adjustment".to_string(),
+                sign: 1,
+                base_minor: out.pool_19_total_minor,
+                tax_minor: amt,
+                gl_account_code: Some(dr.clone()),
+                tags: vec![("RU:VAT:ART170:TO_COST".to_string(), 1)],
+                metadata_json: build_metadata_jcs(&snap, &out, &dr, &cr),
+            });
+        }
+    }
     Ok(deltas)
-}
-
-fn build_metadata_jcs(snap: &Art170BatchSnapshot, out: &Art170Outcome) -> String {
-    let kv = |k: &str, v: JVal| (k.to_string(), v);
-    let ms = |n: i64| JVal::Str(n.to_string());
-    let splits_arr = out
-        .item_splits
-        .iter()
-        .map(|s| {
-            JVal::Object(BTreeMap::from([
-                kv("entry_id", JVal::Str(s.entry_id.clone())),
-                kv("deductible_minor", ms(s.deductible_minor)),
-                kv("to_cost_minor", ms(s.to_cost_minor)),
-                kv(
-                    "target_cost_account",
-                    JVal::Str(s.target_cost_account.clone()),
-                ),
-            ]))
-        })
-        .collect();
-    to_jcs_string(&JVal::Object(BTreeMap::from([
-        kv("period", JVal::Str(snap.period.clone())),
-        kv("ratio_exempt_ppm", JVal::Int(out.ratio_exempt_ppm)),
-        kv(
-            "is_within_5pct_barrier",
-            JVal::Bool(out.is_within_5pct_barrier),
-        ),
-        kv(
-            "deductible_share_nano",
-            JVal::Int(out.deductible_share_nano),
-        ),
-        kv("pool_19_total_minor", ms(out.pool_19_total_minor)),
-        kv("shared_pool_minor", ms(out.shared_pool_minor)),
-        kv("shared_deducted_minor", ms(out.shared_deducted_minor)),
-        kv("shared_to_cost_minor", ms(out.shared_to_cost_minor)),
-        kv("vat_deducted_minor", ms(out.vat_deducted_minor)),
-        kv("vat_to_cost_minor", ms(out.vat_to_cost_minor)),
-        kv("nu_synced", JVal::Bool(true)),
-        kv("item_splits", JVal::Array(splits_arr)),
-    ])))
 }

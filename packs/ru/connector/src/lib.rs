@@ -11,6 +11,7 @@ pub mod ports;
 pub mod vat;
 
 use aifina_core::{ProblemDetails, scan_json_strict};
+use aifina_tax::domain::pack::Archive;
 use aifina_tax::domain::quote::Rule;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -23,8 +24,11 @@ pub use ports::{
     StatutoryLimitsConfig,
 };
 
-/// Embedded signed `.atcp` rules JSON (`packs/ru/atcp/rules/vat_2026_rules.json`).
-pub const BUNDLED_VAT_RULES_JSON: &str = include_str!("../../atcp/rules/vat_2026_rules.json");
+/// Trusted Ed25519 publisher verifying key hex for `packs/ru/atcp/manifest.jcs.sig` (dedicated non-test trust root).
+pub const RU_PACK_PUBLISHER_PUBKEY_HEX: &str =
+    "7c53669b55416b3a3938c10404c125ab66a58ccb6bb1555b103762a978a56cbf";
+/// Embedded signed `.atcp` rules JSON (`packs/ru/atcp/rules/rules.json`).
+pub const BUNDLED_VAT_RULES_JSON: &str = include_str!("../../atcp/rules/rules.json");
 /// Embedded signed `.atcp` KVO & KKT 1199 catalog JSON (`packs/ru/atcp/catalogs/vat_kvo_and_kkt1199.json`).
 pub const BUNDLED_VAT_CATALOGS_JSON: &str =
     include_str!("../../atcp/catalogs/vat_kvo_and_kkt1199.json");
@@ -34,6 +38,49 @@ pub const BUNDLED_COA_PROFILE_JSON: &str = include_str!("../../atcp/coa_profile.
 pub const BUNDLED_MANIFEST_JCS: &str = include_str!("../../atcp/manifest.jcs.json");
 /// Embedded Ed25519 manifest signature (`packs/ru/atcp/manifest.jcs.sig`).
 pub const BUNDLED_MANIFEST_SIG: &[u8] = include_bytes!("../../atcp/manifest.jcs.sig");
+
+/// Builds an [`Archive`] from the bundled signed `packs/ru/atcp/` files for [`Archive::parse`].
+#[must_use]
+pub fn bundled_archive(module: Option<Vec<u8>>) -> Archive {
+    let files = [
+        (
+            "catalogs/coverage_registry.json",
+            include_str!("../../atcp/catalogs/coverage_registry.json"),
+        ),
+        (
+            "catalogs/vat_kvo_and_kkt1199.json",
+            BUNDLED_VAT_CATALOGS_JSON,
+        ),
+        ("coa_profile.json", BUNDLED_COA_PROFILE_JSON),
+        (
+            "golden_tests/vat_2026.json",
+            include_str!("../../atcp/golden_tests/vat_2026.json"),
+        ),
+        (
+            "onboarding_presets.json",
+            include_str!("../../atcp/onboarding_presets.json"),
+        ),
+        (
+            "report_mappings.json",
+            include_str!("../../atcp/report_mappings.json"),
+        ),
+        ("rules/rules.json", BUNDLED_VAT_RULES_JSON),
+        (
+            "schemas/knd1151001_5_12.xsd",
+            include_str!("../../atcp/schemas/knd1151001_5_12.xsd"),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+    .collect();
+    Archive {
+        bytes: Vec::new(),
+        manifest: BUNDLED_MANIFEST_JCS.as_bytes().to_vec(),
+        signature: BUNDLED_MANIFEST_SIG.to_vec(),
+        files,
+        module,
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

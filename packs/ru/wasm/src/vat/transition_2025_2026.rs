@@ -10,7 +10,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::json::{
-    JVal, as_obj, opt_str, parse_json, req_i64, req_minor_str, req_obj, req_str, to_jcs_string,
+    JVal, as_obj, jcs_obj, opt_str, parse_json, req_i64, req_minor_str, req_obj, req_str,
+    to_jcs_string,
 };
 use crate::math::{PackErr, checked_gl_i64, div_rounded_i128, parse_rounding_mode};
 use crate::vat::DeltaOut;
@@ -133,6 +134,7 @@ fn eval_case1_topup(root: &BTreeMap<String, JVal>) -> Result<TransitionOutcome, 
         .checked_add(topup_tax)
         .ok_or_else(|| PackErr::invalid("ovf"))?;
     let refs_jcs = serialize_refs(&refs);
+    let s = |v: &str| JVal::Str(v.to_string());
     let deltas = vec![
         delta(
             "TAX_ADVANCE",
@@ -140,13 +142,10 @@ fn eval_case1_topup(root: &BTreeMap<String, JVal>) -> Result<TransitionOutcome, 
             topup_tax,
             acc_adv,
             "RU:VAT:S3:L070:TAX",
-            make_meta(&[
-                ("scenario", JVal::Str("ADVANCE_WITH_RATE_TOPUP".to_string())),
-                ("invoice_kind", JVal::Str("RATE_TOPUP_KSF".to_string())),
-                (
-                    "kvo_code",
-                    JVal::Str(req_str(root, "kvo_advance")?.to_string()),
-                ),
+            jcs_obj(&[
+                ("scenario", s("ADVANCE_WITH_RATE_TOPUP")),
+                ("invoice_kind", s("RATE_TOPUP_KSF")),
+                ("kvo_code", s(req_str(root, "kvo_advance")?)),
                 ("topup_tax_minor", JVal::Str(topup_tax.to_string())),
                 ("new_open_vat_minor", JVal::Str(total_vat.to_string())),
             ]),
@@ -157,15 +156,12 @@ fn eval_case1_topup(root: &BTreeMap<String, JVal>) -> Result<TransitionOutcome, 
             total_vat,
             acc_pay.clone(),
             "RU:VAT:S3:L010:TAX",
-            make_meta(&[
-                ("scenario", JVal::Str("ADVANCE_WITH_RATE_TOPUP".to_string())),
-                (
-                    "kvo_code",
-                    JVal::Str(req_str(root, "kvo_shipment")?.to_string()),
-                ),
+            jcs_obj(&[
+                ("scenario", s("ADVANCE_WITH_RATE_TOPUP")),
+                ("kvo_code", s(req_str(root, "kvo_shipment")?)),
                 ("nu_revenue_minor", JVal::Str(nu_revenue.to_string())),
                 ("line_5b_advance_sf_jcs", JVal::Str(refs_jcs.clone())),
-                ("residual_advance_vat_minor", JVal::Str("0".to_string())),
+                ("residual_advance_vat_minor", s("0")),
             ]),
         ),
         delta(
@@ -174,14 +170,11 @@ fn eval_case1_topup(root: &BTreeMap<String, JVal>) -> Result<TransitionOutcome, 
             total_vat,
             acc_pay,
             "RU:VAT:S3:L170:TAX",
-            make_meta(&[
-                ("scenario", JVal::Str("ADVANCE_WITH_RATE_TOPUP".to_string())),
-                (
-                    "kvo_code",
-                    JVal::Str(req_str(root, "kvo_advance_deduction")?.to_string()),
-                ),
+            jcs_obj(&[
+                ("scenario", s("ADVANCE_WITH_RATE_TOPUP")),
+                ("kvo_code", s(req_str(root, "kvo_advance_deduction")?)),
                 ("line_5b_advance_sf_jcs", JVal::Str(refs_jcs)),
-                ("residual_advance_vat_minor", JVal::Str("0".to_string())),
+                ("residual_advance_vat_minor", s("0")),
             ]),
         ),
     ];
@@ -220,6 +213,7 @@ fn eval_case2_fixed_price(root: &BTreeMap<String, JVal>) -> Result<TransitionOut
         advance_sf_date: req_str(root, "orig_advance_sf_date")?.to_string(),
     }];
     let refs_jcs = serialize_refs(&refs);
+    let s = |v: &str| JVal::Str(v.to_string());
     let deltas = vec![
         delta(
             "TAX_OUTPUT",
@@ -227,18 +221,12 @@ fn eval_case2_fixed_price(root: &BTreeMap<String, JVal>) -> Result<TransitionOut
             shipment_vat,
             acc_pay.clone(),
             "RU:VAT:S3:L010:TAX",
-            make_meta(&[
-                (
-                    "scenario",
-                    JVal::Str("ADVANCE_FIXED_PRICE_NO_TOPUP".to_string()),
-                ),
-                (
-                    "kvo_code",
-                    JVal::Str(req_str(root, "kvo_shipment")?.to_string()),
-                ),
+            jcs_obj(&[
+                ("scenario", s("ADVANCE_FIXED_PRICE_NO_TOPUP")),
+                ("kvo_code", s(req_str(root, "kvo_shipment")?)),
                 ("nu_revenue_minor", JVal::Str(nu_revenue.to_string())),
                 ("budget_topup_minor", JVal::Str(budget_topup.to_string())),
-                ("residual_advance_vat_minor", JVal::Str("0".to_string())),
+                ("residual_advance_vat_minor", s("0")),
                 ("line_5b_advance_sf_jcs", JVal::Str(refs_jcs.clone())),
             ]),
         ),
@@ -248,17 +236,11 @@ fn eval_case2_fixed_price(root: &BTreeMap<String, JVal>) -> Result<TransitionOut
             open_vat,
             acc_pay,
             "RU:VAT:S3:L170:TAX",
-            make_meta(&[
-                (
-                    "scenario",
-                    JVal::Str("ADVANCE_FIXED_PRICE_NO_TOPUP".to_string()),
-                ),
-                (
-                    "kvo_code",
-                    JVal::Str(req_str(root, "kvo_advance_deduction")?.to_string()),
-                ),
+            jcs_obj(&[
+                ("scenario", s("ADVANCE_FIXED_PRICE_NO_TOPUP")),
+                ("kvo_code", s(req_str(root, "kvo_advance_deduction")?)),
                 ("line_5b_advance_sf_jcs", JVal::Str(refs_jcs)),
-                ("residual_advance_vat_minor", JVal::Str("0".to_string())),
+                ("residual_advance_vat_minor", s("0")),
             ]),
         ),
     ];
@@ -304,16 +286,11 @@ fn eval_case4_return_ukd(root: &BTreeMap<String, JVal>) -> Result<TransitionOutc
         ("BUYER", false) => ("TAX_INPUT", "RU:VAT:S3:L120:TAX", 0, 0),
         _ => return Err(PackErr::invalid("actor_side must be SELLER or BUYER")),
     };
-    let meta = make_meta(&[
-        (
-            "scenario",
-            JVal::Str("RETURN_OR_UKD_PRE_CHANGE".to_string()),
-        ),
-        ("actor_side", JVal::Str(actor_side.to_string())),
-        (
-            "kvo_code",
-            JVal::Str(req_str(root, "kvo_code")?.to_string()),
-        ),
+    let s = |v: &str| JVal::Str(v.to_string());
+    let meta = jcs_obj(&[
+        ("scenario", s("RETURN_OR_UKD_PRE_CHANGE")),
+        ("actor_side", s(actor_side)),
+        ("kvo_code", s(req_str(root, "kvo_code")?)),
         ("tax_point_date_override", JVal::Str(orig_date.clone())),
         ("col_14a_pre2026_base_minor", JVal::Str(c14.to_string())),
         ("col_17a_pre2026_vat20_minor", JVal::Str(c17.to_string())),
@@ -347,13 +324,4 @@ fn serialize_refs(refs: &[AdvanceSfRef]) -> String {
         })
         .collect();
     to_jcs_string(&JVal::Array(items))
-}
-
-fn make_meta(entries: &[(&str, JVal)]) -> String {
-    to_jcs_string(&JVal::Object(
-        entries
-            .iter()
-            .map(|(k, v)| ((*k).to_string(), v.clone()))
-            .collect(),
-    ))
 }

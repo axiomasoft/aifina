@@ -16,6 +16,7 @@ fn item(id: &str, pool: Account19Pool, month: u8, os: bool, vat: i64, acc: &str)
         month_in_quarter: month,
         is_os_nma: os,
         vat_minor: vat,
+        input_vat_account: None,
         target_cost_account: acc.into(),
     }
 }
@@ -63,30 +64,17 @@ fn make_snap(
 
 #[test]
 fn art170_exact_boundaries_48k_50k_50001_and_half_up_25000001() {
+    use Account19Pool::{DirectExempt, SharedOverhead};
     let cases = [
         (48_000_000, 952_000_000, 48_000, true, 6_600_000, 5_500_000),
         (25_000_000, 475_000_000, 50_000, true, 6_600_000, 5_500_000),
         (25_000_001, 474_999_999, 50_000, false, 5_280_000, 6_820_000),
         (50_001_000, 949_999_000, 50_001, false, 5_280_000, 6_820_000),
     ];
-    for (exm, tax, exp_ppm, exp_within, exp_ded, exp_cost) in cases {
+    for (exm, tax, ppm, within, ded, cost) in cases {
         let items = vec![
-            item(
-                "d1",
-                Account19Pool::DirectExempt,
-                1,
-                false,
-                5_500_000,
-                "20.01",
-            ),
-            item(
-                "d2",
-                Account19Pool::SharedOverhead,
-                2,
-                false,
-                6_600_000,
-                "26",
-            ),
+            item("d1", DirectExempt, 1, false, 5_500_000, "20.01"),
+            item("d2", SharedOverhead, 2, false, 6_600_000, "26"),
         ];
         let s = make_snap(
             "2026-Q1",
@@ -96,10 +84,8 @@ fn art170_exact_boundaries_48k_50k_50001_and_half_up_25000001() {
             items,
         );
         let r = evaluate_art170_5pct(&s).expect("eval");
-        assert_eq!(r.ratio_exempt_ppm, exp_ppm);
-        assert_eq!(r.is_within_5pct_barrier, exp_within);
-        assert_eq!(r.vat_deducted_minor, exp_ded);
-        assert_eq!(r.vat_to_cost_minor, exp_cost);
+        assert!(r.ratio_exempt_ppm == ppm && r.is_within_5pct_barrier == within);
+        assert!(r.vat_deducted_minor == ded && r.vat_to_cost_minor == cost);
     }
 }
 
@@ -115,100 +101,126 @@ fn e2e_08_flow02_golden_vectors_42k_and_80k_ppm() {
         .replace("2026-Q1", "2026-Q2");
     let d80 = dispatch_procedure("ru.vat.art170_5pct", &j80).expect("80k");
     assert_eq!((d80[0].tax_minor, d80[1].tax_minor), (5_280_000, 1_320_000));
-    assert!(
-        d80[1]
-            .metadata_json
-            .contains("\"deductible_share_nano\":800000000")
-    );
-    assert!(d80[1].metadata_json.contains("\"ratio_exempt_ppm\":80000"));
-    assert!(d80[1].metadata_json.contains("\"nu_synced\":true"));
+    let meta = &d80[1].metadata_json;
+    assert!(meta.contains("\"deductible_share_nano\":800000000"));
+    assert!(meta.contains("\"ratio_exempt_ppm\":80000") && meta.contains("\"nu_synced\":true"));
 }
 
 #[test]
 fn os_nma_monthly_proportion_policy_toggle_and_missing_base_422() {
-    let monthly = vec![
-        MonthlyShipment {
-            month: 1,
-            taxable_minor: 90_000_000,
-            exempt_minor: 10_000_000,
-        },
-        MonthlyShipment {
-            month: 2,
-            taxable_minor: 50_000_000,
-            exempt_minor: 50_000_000,
-        },
-    ];
+    use Account19Pool::SharedOverhead;
+    let eval = evaluate_art170_5pct;
+    let err = |s: &Art170BatchSnapshot| eval(s).expect_err("err").code;
+    let m = |month, taxable_minor, exempt_minor| MonthlyShipment {
+        month,
+        taxable_minor,
+        exempt_minor,
+    };
     let items = vec![
-        item(
-            "m1",
-            Account19Pool::SharedOverhead,
-            1,
-            true,
-            1_000_000,
-            "08.04",
-        ),
-        item(
-            "m3",
-            Account19Pool::SharedOverhead,
-            3,
-            true,
-            1_000_000,
-            "08.04",
-        ),
+        item("m1", SharedOverhead, 1, true, 1_000_000, "08.04"),
+        item("m3", SharedOverhead, 3, true, 1_000_000, "08.04"),
     ];
-    let mut snap = make_snap(
+    let mb = vec![m(1, 90_000_000, 10_000_000), m(2, 50_000_000, 50_000_000)];
+    let mut s = make_snap(
         "2026-Q2",
         (900_000_000, 100_000_000, 0),
         (800_000_000, 200_000_000),
-        monthly,
+        mb,
         items,
     );
-    let out = evaluate_art170_5pct(&snap).expect("monthly OS");
-    assert_eq!(out.item_splits[0].deductible_minor, 900_000);
-    assert_eq!(out.item_splits[0].to_cost_minor, 100_000);
-    assert_eq!(out.item_splits[1].deductible_minor, 800_000);
-    assert_eq!(out.item_splits[1].to_cost_minor, 200_000);
+    let o = eval(&s).expect("monthly OS");
+    let sp = |i: usize| {
+        (
+            o.item_splits[i].deductible_minor,
+            o.item_splits[i].to_cost_minor,
+        )
+    };
+    assert_eq!((sp(0), sp(1)), ((900_000, 100_000), (800_000, 200_000)));
 
-    snap.quarterly_expenses_ex_vat.direct_exempt_minor = 10_000_000;
-    snap.policy.apply_5pct_rule = false;
-    assert!(
-        !evaluate_art170_5pct(&snap)
-            .expect("disabled")
-            .is_within_5pct_barrier
-    );
+    s.quarterly_expenses_ex_vat.direct_exempt_minor = 10_000_000;
+    s.policy.apply_5pct_rule = false;
+    assert!(!eval(&s).expect("disabled").is_within_5pct_barrier);
 
-    snap.quarterly_expenses_ex_vat = QuarterlyExpensesExVat {
+    s.quarterly_expenses_ex_vat = QuarterlyExpensesExVat {
         direct_taxable_minor: 0,
         direct_exempt_minor: 0,
         general_overhead_minor: 0,
     };
-    assert_eq!(
-        evaluate_art170_5pct(&snap).expect_err("zero exp").code,
-        "aifina.ledger.vat170_missing_base"
-    );
+    assert_eq!(err(&s), "aifina.ledger.vat170_missing_base");
 
-    snap.policy.allow_zero_expense_base = true;
-    snap.quarterly_shipments_ex_vat = QuarterlyShipmentsExVat {
+    s.policy.allow_zero_expense_base = true;
+    s.quarterly_shipments_ex_vat = QuarterlyShipmentsExVat {
         taxable_rf_and_art148_minor: 0,
         exempt_art149_minor: 0,
         monthly_breakdown: vec![],
     };
-    assert_eq!(
-        evaluate_art170_5pct(&snap).expect_err("zero rev").code,
-        "aifina.ledger.vat170_missing_base"
+    assert_eq!(err(&s), "aifina.ledger.vat170_missing_base");
+
+    s.policy.allow_zero_revenue_base = true;
+    let ok = eval(&s).expect("allowed zero rev");
+    assert!(ok.ratio_exempt_ppm == 0 && !ok.is_within_5pct_barrier);
+    assert!(ok.vat_deducted_minor == 0 && ok.vat_to_cost_minor == 2_000_000);
+}
+
+#[test]
+fn art170_absent_revenue_before_5pct_missing_month_ohr_and_grouped_accounts() {
+    use Account19Pool::SharedOverhead;
+    let eval = evaluate_art170_5pct;
+    let err = |s: &Art170BatchSnapshot| eval(s).expect_err("err").code;
+
+    let sh = vec![item("s1", SharedOverhead, 3, false, 100_000, "26")];
+    let mut zrev = make_snap("2026-Q2", (1_000_000, 0, 0), (0, 0), vec![], sh);
+    assert_eq!(err(&zrev), "aifina.ledger.vat170_missing_base");
+    zrev.policy.allow_zero_revenue_base = true;
+    let z = eval(&zrev).expect("zrev cost");
+    assert!(
+        !z.is_within_5pct_barrier && z.vat_deducted_minor == 0 && z.vat_to_cost_minor == 100_000
     );
 
-    snap.policy.allow_zero_revenue_base = true;
-    let ok = evaluate_art170_5pct(&snap).expect("allowed zero rev");
-    assert_eq!(
-        (
-            ok.ratio_exempt_ppm,
-            ok.is_within_5pct_barrier,
-            ok.vat_deducted_minor,
-            ok.vat_to_cost_minor
-        ),
-        (0, false, 0, 2_000_000)
+    let items_m = vec![
+        item("os1", SharedOverhead, 1, true, 1_000_000, "08.04"),
+        item("ov3", SharedOverhead, 3, false, 1_000_000, "26"),
+    ];
+    let mut ma = make_snap(
+        "2026-Q2",
+        (900_000_000, 100_000_000, 0),
+        (800_000_000, 200_000_000),
+        vec![],
+        items_m,
     );
+    assert_eq!(err(&ma), "aifina.ledger.vat170_missing_base");
+    ma.policy.allow_zero_revenue_base = true;
+    let mo = eval(&ma).expect("m1 cost");
+    let msp = |i: usize| {
+        (
+            mo.item_splits[i].deductible_minor,
+            mo.item_splits[i].to_cost_minor,
+        )
+    };
+    assert_eq!((msp(0), msp(1)), ((0, 1_000_000), (800_000, 200_000)));
+
+    let os3 = vec![item("os3", SharedOverhead, 3, true, 1_000_000, "08.04")];
+    let ohr = eval(&make_snap(
+        "2026-Q2",
+        (90, 10, 100),
+        (800_000_000, 200_000_000),
+        vec![],
+        os3,
+    ))
+    .expect("ohr");
+    assert!(ohr.allocated_ohr_exempt_minor == 10 && ohr.ratio_exempt_ppm == 100_000);
+    assert_eq!(ohr.item_splits[0].input_vat_account, "19.01");
+
+    let no_def = r#"{"period":"2026-Q2","deduction_mode":"PROPORTIONAL_CREDIT","barrier_ppm":50000,"ppm_scale":1000000,"share_nano_scale":1000000000,"rounding_mode":"HALF_UP","coa_profile":{"vat_payable":"68.02","vat_input_overhead":"19.04","vat_input_os":"19.01"},"policy":{"apply_5pct_rule":true},"quarterly_expenses_ex_vat":{"direct_taxable_minor":"90","direct_exempt_minor":"10","general_overhead_minor":"100"},"quarterly_shipments_ex_vat":{"taxable_rf_and_art148_minor":"800","exempt_art149_minor":"200","monthly_breakdown":[]},"account19_items":[]}"#;
+    assert!(dispatch_procedure("ru.vat.art170_5pct", no_def).is_err());
+
+    let grp = r#"{"period":"2026-Q2","deduction_mode":"PROPORTIONAL_CREDIT","barrier_ppm":50000,"ppm_scale":1000000,"share_nano_scale":1000000000,"rounding_mode":"HALF_UP","coa_profile":{"vat_payable":"68.02","vat_input_overhead":"19.04","vat_input_os":"19.01","cost_adjustment_default":"26"},"policy":{"apply_5pct_rule":true,"os_monthly_proportion":false},"quarterly_expenses_ex_vat":{"direct_taxable_minor":"90","direct_exempt_minor":"10","general_overhead_minor":"100"},"quarterly_shipments_ex_vat":{"taxable_rf_and_art148_minor":"800","exempt_art149_minor":"200","monthly_breakdown":[]},"account19_items":[{"entry_id":"a1","pool":"SHARED_OVERHEAD","month_in_quarter":3,"is_os_nma":true,"vat_minor":"1000000","target_cost_account":"08.04"},{"entry_id":"o1","pool":"SHARED_OVERHEAD","month_in_quarter":3,"is_os_nma":false,"vat_minor":"500000","target_cost_account":"26"}]}"#;
+    let ds = dispatch_procedure("ru.vat.art170_5pct", grp).expect("grouped");
+    assert_eq!(ds.len(), 4);
+    assert!(ds[2].gl_account_code.as_deref() == Some("08.04") && ds[2].tax_minor == 200_000);
+    assert!(ds[2].metadata_json.contains("\"credit_account\":\"19.01\""));
+    assert!(ds[3].gl_account_code.as_deref() == Some("26") && ds[3].tax_minor == 100_000);
+    assert!(ds[3].metadata_json.contains("\"credit_account\":\"19.04\""));
 }
 
 proptest! {

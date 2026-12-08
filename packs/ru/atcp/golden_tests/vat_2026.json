@@ -1,0 +1,35 @@
+[
+  {
+    "basis": {
+      "amount": { "minor": "10000000", "currency": "RUB" },
+      "reporting_amount": { "minor": "10000000", "currency": "RUB" },
+      "exponent": 2,
+      "reporting_exponent": 2
+    },
+    "date": "2026-04-20",
+    "doc_type": "vat_shipment_22",
+    "expected": { "minor": "2200000", "currency": "RUB" }
+  },
+  {
+    "basis": {
+      "amount": { "minor": "12200000", "currency": "RUB" },
+      "reporting_amount": { "minor": "12200000", "currency": "RUB" },
+      "exponent": 2,
+      "reporting_exponent": 2
+    },
+    "date": "2026-04-08",
+    "doc_type": "vat_advance_22",
+    "expected": { "minor": "2200000", "currency": "RUB" }
+  },
+  {
+    "basis": {
+      "amount": { "minor": "10000000", "currency": "RUB" },
+      "reporting_amount": { "minor": "10000000", "currency": "RUB" },
+      "exponent": 2,
+      "reporting_exponent": 2
+    },
+    "date": "2025-12-18",
+    "doc_type": "vat_shipment_20",
+    "expected": { "minor": "2000000", "currency": "RUB" }
+  }
+]

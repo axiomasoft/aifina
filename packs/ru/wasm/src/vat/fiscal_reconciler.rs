@@ -2,14 +2,13 @@
 
 #![forbid(unsafe_code)]
 
-use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::json::{
-    JVal, as_obj, parse_json, req_arr, req_i64, req_minor_str, req_obj, req_str, to_jcs_string,
+    JVal, as_obj, jcs_obj, parse_json, req_arr, req_i64, req_minor_str, req_obj, req_str,
 };
 use crate::math::PackErr;
 use crate::vat::DeltaOut;
@@ -46,6 +45,7 @@ pub fn evaluate_fiscal_reconcile(batch_jcs: &str) -> Result<FiscalReconcileOutco
     let coa = req_obj(root, "coa_profile")?;
     let acc_pay = req_str(coa, "vat_payable")?.to_string();
 
+    let js = |s: &str| JVal::Str(s.to_string());
     match mode.as_str() {
         "B2C_SUMMARY" => {
             let gross_minor = req_minor_str(root, "gross_minor")?;
@@ -53,28 +53,22 @@ pub fn evaluate_fiscal_reconcile(batch_jcs: &str) -> Result<FiscalReconcileOutco
             if gross_minor < 0 || tag_1200_vat < 0 || tag_1200_vat > gross_minor {
                 return Err(PackErr::invalid("invalid B2C tag 1200 VAT or gross amount"));
             }
-            let base_minor = gross_minor - tag_1200_vat;
-            let mut m = BTreeMap::new();
-            m.insert("mode".to_string(), JVal::Str(mode.clone()));
-            m.insert("kvo_code".to_string(), JVal::Str(kvo_code.clone()));
-            m.insert("tag_1199_code".to_string(), JVal::Int(tag_1199));
-            m.insert(
-                "vat_rate_code".to_string(),
-                JVal::Str(vat_rate_code.clone()),
-            );
-            m.insert("allow_null_invoice".to_string(), JVal::Bool(true));
-            m.insert(
-                "tag_1200_vat_minor".to_string(),
-                JVal::Str(tag_1200_vat.to_string()),
-            );
+            let metadata_json = jcs_obj(&[
+                ("mode", js(&mode)),
+                ("kvo_code", js(&kvo_code)),
+                ("tag_1199_code", JVal::Int(tag_1199)),
+                ("vat_rate_code", js(&vat_rate_code)),
+                ("allow_null_invoice", JVal::Bool(true)),
+                ("tag_1200_vat_minor", JVal::Str(tag_1200_vat.to_string())),
+            ]);
             let deltas = vec![DeltaOut {
                 entry_kind: "TAX_OUTPUT".to_string(),
                 sign: 1,
-                base_minor,
+                base_minor: gross_minor - tag_1200_vat,
                 tax_minor: tag_1200_vat,
                 gl_account_code: Some(acc_pay),
                 tags: vec![("RU:VAT:S9:B2C:TAX".to_string(), 1)],
-                metadata_json: to_jcs_string(&JVal::Object(m)),
+                metadata_json,
             }];
             Ok(FiscalReconcileOutcome {
                 mode,
@@ -108,29 +102,23 @@ pub fn evaluate_fiscal_reconcile(batch_jcs: &str) -> Result<FiscalReconcileOutco
                     "Issue a KKT correction receipt or reconcile per-line VAT totals",
                 ));
             }
-            let base_minor = gross_upd - vat_upd;
-            let mut m = BTreeMap::new();
-            m.insert("mode".to_string(), JVal::Str(mode.clone()));
-            m.insert("kvo_code".to_string(), JVal::Str(kvo_code.clone()));
-            m.insert("tag_1199_code".to_string(), JVal::Int(tag_1199));
-            m.insert(
-                "vat_rate_code".to_string(),
-                JVal::Str(vat_rate_code.clone()),
-            );
-            m.insert("line_count".to_string(), JVal::Int(line_count));
-            m.insert(
-                "rounding_delta_minor".to_string(),
-                JVal::Str(delta.to_string()),
-            );
-            m.insert("needs_correction_receipt".to_string(), JVal::Bool(false));
+            let metadata_json = jcs_obj(&[
+                ("mode", js(&mode)),
+                ("kvo_code", js(&kvo_code)),
+                ("tag_1199_code", JVal::Int(tag_1199)),
+                ("vat_rate_code", js(&vat_rate_code)),
+                ("line_count", JVal::Int(line_count)),
+                ("rounding_delta_minor", JVal::Str(delta.to_string())),
+                ("needs_correction_receipt", JVal::Bool(false)),
+            ]);
             let deltas = vec![DeltaOut {
                 entry_kind: "TAX_OUTPUT".to_string(),
                 sign: 1,
-                base_minor,
+                base_minor: gross_upd - vat_upd,
                 tax_minor: vat_upd,
                 gl_account_code: Some(acc_pay),
                 tags: vec![("RU:VAT:S9:B2B:TAX".to_string(), 1)],
-                metadata_json: to_jcs_string(&JVal::Object(m)),
+                metadata_json,
             }];
             Ok(FiscalReconcileOutcome {
                 mode,

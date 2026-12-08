@@ -2,12 +2,13 @@
 
 #![forbid(unsafe_code)]
 
+use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::json::{
-    JObj, JVal, as_obj, opt_bool, opt_str, parse_json, req_arr, req_bool, req_i64, req_minor_str,
-    req_obj, req_str,
+    JObj, JVal, as_obj, jcs_obj, opt_bool, opt_str, parse_json, req_arr, req_bool, req_i64,
+    req_minor_str, req_obj, req_str,
 };
 use crate::math::PackErr;
 
@@ -96,6 +97,8 @@ pub struct Account19Item {
     pub is_os_nma: bool,
     /// Input VAT amount in minor units (`>= 0`).
     pub vat_minor: i64,
+    /// Optional explicit input VAT account code (`19.01..19.04`); defaults to `vat_input_os` or `vat_input_overhead`.
+    pub input_vat_account: Option<String>,
     /// Target cost account from pinned profile.
     pub target_cost_account: String,
 }
@@ -136,6 +139,8 @@ pub struct Art170ItemSplit {
     pub deductible_minor: i64,
     /// Non-deductible VAT routed to `target_cost_account` in both BU and NU.
     pub to_cost_minor: i64,
+    /// Resolved credit input VAT account code (`19.xx`).
+    pub input_vat_account: String,
     /// Target cost account code.
     pub target_cost_account: String,
 }
@@ -145,6 +150,8 @@ pub struct Art170ItemSplit {
 pub struct Art170Outcome {
     /// Display ratio of exempt expenses in `ppm_scale` units (rounded explicitly).
     pub ratio_exempt_ppm: i64,
+    /// Allocated share of general overhead expenses attributable to exempt operations.
+    pub allocated_ohr_exempt_minor: i64,
     /// Exact `i128` cross-multiplied barrier result AND policy enablement.
     pub is_within_5pct_barrier: bool,
     /// Quarterly deductible shipment share scaled by `share_nano_scale`.
@@ -201,12 +208,10 @@ pub fn parse_snapshot(batch_jcs: &str) -> Result<Art170BatchSnapshot, PackErr> {
         share_nano_scale: req_i64(root, "share_nano_scale")?,
         rounding_mode: req_str(root, "rounding_mode")?.to_string(),
         coa_profile: Art170CoaProfile {
-            vat_payable: req_str(coa, "vat_payable")?.to_string(),
-            vat_input_overhead: req_str(coa, "vat_input_overhead")?.to_string(),
-            vat_input_os: req_str(coa, "vat_input_os")?.to_string(),
-            cost_adjustment_default: opt_str(coa, "cost_adjustment_default")?
-                .unwrap_or("26")
-                .to_string(),
+            vat_payable: req_non_empty(coa, "vat_payable")?,
+            vat_input_overhead: req_non_empty(coa, "vat_input_overhead")?,
+            vat_input_os: req_non_empty(coa, "vat_input_os")?,
+            cost_adjustment_default: req_non_empty(coa, "cost_adjustment_default")?,
         },
         policy: Art170Policy {
             apply_5pct_rule: req_bool(pol, "apply_5pct_rule")?,
@@ -245,12 +250,122 @@ fn parse_item(m: &JObj) -> Result<Account19Item, PackErr> {
     if !(1..=3).contains(&month_in_quarter) {
         return Err(PackErr::invalid("month_in_quarter must be 1..=3"));
     }
+    let input_vat_account = match opt_str(m, "input_vat_account")? {
+        Some(s) if s.trim().is_empty() => {
+            return Err(PackErr::invalid("input_vat_account must not be empty"));
+        }
+        Some(s) => Some(s.to_string()),
+        None => None,
+    };
     Ok(Account19Item {
-        entry_id: req_str(m, "entry_id")?.to_string(),
+        entry_id: req_non_empty(m, "entry_id")?,
         pool,
         month_in_quarter,
         is_os_nma: req_bool(m, "is_os_nma")?,
         vat_minor: req_minor_str(m, "vat_minor")?,
-        target_cost_account: req_str(m, "target_cost_account")?.to_string(),
+        input_vat_account,
+        target_cost_account: req_non_empty(m, "target_cost_account")?,
     })
+}
+
+fn req_non_empty(obj: &JObj, key: &str) -> Result<String, PackErr> {
+    let val = req_str(obj, key)?;
+    if val.trim().is_empty() {
+        return Err(PackErr::invalid(alloc::format!(
+            "empty required string `{key}`"
+        )));
+    }
+    Ok(val.to_string())
+}
+
+pub(crate) fn resolve_input_vat_account<'a>(
+    item: &'a Account19Item,
+    coa: &'a Art170CoaProfile,
+) -> &'a str {
+    if let Some(acc) = item.input_vat_account.as_deref() {
+        acc
+    } else if item.is_os_nma {
+        &coa.vat_input_os
+    } else {
+        &coa.vat_input_overhead
+    }
+}
+
+pub(crate) fn validate_coa_and_items(snap: &Art170BatchSnapshot) -> Result<(), PackErr> {
+    let c = &snap.coa_profile;
+    if [
+        c.vat_payable.as_str(),
+        c.vat_input_overhead.as_str(),
+        c.vat_input_os.as_str(),
+        c.cost_adjustment_default.as_str(),
+    ]
+    .iter()
+    .any(|s| s.trim().is_empty())
+    {
+        return Err(PackErr::invalid("coa_profile accounts must not be empty"));
+    }
+    for item in &snap.account19_items {
+        if item.vat_minor < 0
+            || item.target_cost_account.trim().is_empty()
+            || item
+                .input_vat_account
+                .as_deref()
+                .is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(PackErr::invalid("invalid item VAT or empty account code"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn build_metadata_jcs(
+    snap: &Art170BatchSnapshot,
+    out: &Art170Outcome,
+    dr: &str,
+    cr: &str,
+) -> String {
+    let kv = |k: &str, v: JVal| (k.to_string(), v);
+    let ms = |n: i64| JVal::Str(n.to_string());
+    let splits_arr = out
+        .item_splits
+        .iter()
+        .map(|s| {
+            JVal::Object(BTreeMap::from([
+                kv("entry_id", JVal::Str(s.entry_id.clone())),
+                kv("deductible_minor", ms(s.deductible_minor)),
+                kv("to_cost_minor", ms(s.to_cost_minor)),
+                kv("input_vat_account", JVal::Str(s.input_vat_account.clone())),
+                kv(
+                    "target_cost_account",
+                    JVal::Str(s.target_cost_account.clone()),
+                ),
+            ]))
+        })
+        .collect();
+    jcs_obj(&[
+        ("period", JVal::Str(snap.period.clone())),
+        ("debit_account", JVal::Str(dr.to_string())),
+        ("credit_account", JVal::Str(cr.to_string())),
+        ("ratio_exempt_ppm", JVal::Int(out.ratio_exempt_ppm)),
+        (
+            "allocated_ohr_exempt_minor",
+            ms(out.allocated_ohr_exempt_minor),
+        ),
+        (
+            "is_within_5pct_barrier",
+            JVal::Bool(out.is_within_5pct_barrier),
+        ),
+        (
+            "deductible_share_nano",
+            JVal::Int(out.deductible_share_nano),
+        ),
+        ("pool_19_total_minor", ms(out.pool_19_total_minor)),
+        ("shared_pool_minor", ms(out.shared_pool_minor)),
+        ("shared_deducted_minor", ms(out.shared_deducted_minor)),
+        ("shared_to_cost_minor", ms(out.shared_to_cost_minor)),
+        ("vat_deducted_minor", ms(out.vat_deducted_minor)),
+        ("vat_to_cost_minor", ms(out.vat_to_cost_minor)),
+        ("nu_synced", JVal::Bool(true)),
+        ("item_splits", JVal::Array(splits_arr)),
+    ])
 }

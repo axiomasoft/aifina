@@ -1,0 +1,44 @@
+[
+  {
+    "code": "ru_osno_vat_22",
+    "eligibility": "turnover_minor >= 0",
+    "name": "OSNO VAT 22% (Art. 164 p. 3, 425-FZ)",
+    "tax_family": "INDIRECT_VAT_GST",
+    "accounting_basis": "ACCRUAL",
+    "deduction_mode": "PROPORTIONAL_CREDIT",
+    "filing_cadence": "QUARTERLY",
+    "currency": "RUB",
+    "exponent": 2,
+    "coa_profile": "rsbu_94n",
+    "threshold": { "minor": "2000000000", "currency": "RUB" },
+    "threshold_rule": "ru.vat.22.direct"
+  },
+  {
+    "code": "ru_usn_vat_5",
+    "eligibility": "turnover_minor > 2000000000 && turnover_minor <= 25000000000",
+    "name": "USN Special VAT 5% (No Credit)",
+    "tax_family": "INDIRECT_VAT_GST",
+    "accounting_basis": "ACCRUAL",
+    "deduction_mode": "NO_CREDIT",
+    "filing_cadence": "QUARTERLY",
+    "currency": "RUB",
+    "exponent": 2,
+    "coa_profile": "rsbu_94n",
+    "threshold": { "minor": "25000000000", "currency": "RUB" },
+    "threshold_rule": "ru.vat.5.direct"
+  },
+  {
+    "code": "ru_usn_vat_7",
+    "eligibility": "turnover_minor > 25000000000 && turnover_minor <= 45000000000",
+    "name": "USN Special VAT 7% (No Credit)",
+    "tax_family": "INDIRECT_VAT_GST",
+    "accounting_basis": "ACCRUAL",
+    "deduction_mode": "NO_CREDIT",
+    "filing_cadence": "QUARTERLY",
+    "currency": "RUB",
+    "exponent": 2,
+    "coa_profile": "rsbu_94n",
+    "threshold": { "minor": "45000000000", "currency": "RUB" },
+    "threshold_rule": "ru.vat.7.direct"
+  }
+]

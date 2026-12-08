@@ -3748,6 +3748,7 @@ CREATE TRIGGER trg_worm_ru_vat_invoice_trunc BEFORE TRUNCATE ON public.ru_vat_in
 CREATE TABLE IF NOT EXISTS public.ru_vat_purchase_book (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    filing_unit_id TEXT COLLATE "C" NOT NULL CHECK (filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     vat_period TEXT COLLATE "C" NOT NULL CHECK (length(vat_period) = 7),
     sheet_kind TEXT COLLATE "C" NOT NULL DEFAULT 'main' CHECK (sheet_kind IN ('main', 'additional_sheet')),
     supplement_no BIGINT NOT NULL DEFAULT 0 CHECK (supplement_no >= 0),
@@ -3765,14 +3766,15 @@ CREATE TABLE IF NOT EXISTS public.ru_vat_purchase_book (
     corrects_row_id TEXT COLLATE "C" CHECK ((corrects_row_id IS NULL OR (corrects_row_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     created_at_ms BIGINT NOT NULL,
     PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, seller_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, source_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, corrects_row_id) REFERENCES ru_vat_purchase_book (org_id, id) ON DELETE RESTRICT,
     CHECK ((sheet_kind = 'main' AND supplement_no = 0) OR (sheet_kind = 'additional_sheet' AND supplement_no >= 1))
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_purchase_book_idem_uq ON public.ru_vat_purchase_book (org_id, vat_period, sheet_kind, supplement_no, source_entry_id, allocation_key, kvo_code);
-CREATE INDEX IF NOT EXISTS ru_vat_purchase_book_period_idx ON public.ru_vat_purchase_book (org_id, vat_period, sheet_kind, id);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_purchase_book_idem_uq ON public.ru_vat_purchase_book (org_id, filing_unit_id, vat_period, sheet_kind, supplement_no, source_entry_id, allocation_key, kvo_code);
+CREATE INDEX IF NOT EXISTS ru_vat_purchase_book_period_idx ON public.ru_vat_purchase_book (org_id, filing_unit_id, vat_period, sheet_kind, id);
 CALL axioma.install_paired_force_rls('public', 'ru_vat_purchase_book', 'org_id', NULL, NULL, true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_ru_vat_purchase_book ON public.ru_vat_purchase_book;
 CREATE TRIGGER trg_worm_ru_vat_purchase_book BEFORE UPDATE OR DELETE ON public.ru_vat_purchase_book FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -3785,6 +3787,7 @@ CREATE TRIGGER trg_worm_ru_vat_purchase_book_trunc BEFORE TRUNCATE ON public.ru_
 CREATE TABLE IF NOT EXISTS public.ru_vat_sales_book (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    filing_unit_id TEXT COLLATE "C" NOT NULL CHECK (filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     vat_period TEXT COLLATE "C" NOT NULL CHECK (length(vat_period) = 7),
     sheet_kind TEXT COLLATE "C" NOT NULL DEFAULT 'main' CHECK (sheet_kind IN ('main', 'additional_sheet')),
     supplement_no BIGINT NOT NULL DEFAULT 0 CHECK (supplement_no >= 0),
@@ -3811,14 +3814,15 @@ CREATE TABLE IF NOT EXISTS public.ru_vat_sales_book (
     corrects_row_id TEXT COLLATE "C" CHECK ((corrects_row_id IS NULL OR (corrects_row_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     created_at_ms BIGINT NOT NULL,
     PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, buyer_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, source_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, corrects_row_id) REFERENCES ru_vat_sales_book (org_id, id) ON DELETE RESTRICT,
     CHECK ((sheet_kind = 'main' AND supplement_no = 0) OR (sheet_kind = 'additional_sheet' AND supplement_no >= 1))
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_sales_book_idem_uq ON public.ru_vat_sales_book (org_id, vat_period, sheet_kind, supplement_no, source_entry_id, allocation_key, kvo_code);
-CREATE INDEX IF NOT EXISTS ru_vat_sales_book_period_idx ON public.ru_vat_sales_book (org_id, vat_period, sheet_kind, id);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_sales_book_idem_uq ON public.ru_vat_sales_book (org_id, filing_unit_id, vat_period, sheet_kind, supplement_no, source_entry_id, allocation_key, kvo_code);
+CREATE INDEX IF NOT EXISTS ru_vat_sales_book_period_idx ON public.ru_vat_sales_book (org_id, filing_unit_id, vat_period, sheet_kind, id);
 CALL axioma.install_paired_force_rls('public', 'ru_vat_sales_book', 'org_id', NULL, NULL, true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_ru_vat_sales_book ON public.ru_vat_sales_book;
 CREATE TRIGGER trg_worm_ru_vat_sales_book BEFORE UPDATE OR DELETE ON public.ru_vat_sales_book FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -5761,6 +5765,7 @@ BEGIN
         SELECT 1
         FROM public.tax_period_lock l
         WHERE l.org_id = NEW.org_id
+          AND l.filing_unit_id = NEW.filing_unit_id
           AND l.reporting_period = NEW.vat_period
           AND l.lock_status = 'FILED_LOCKED'
     ) THEN

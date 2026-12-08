@@ -15,52 +15,52 @@ const KKT: &str = r#"[{"code":1,"vat_rate_code":"20"},{"code":2,"vat_rate_code":
 
 #[test]
 fn transition_all_4_cases_match_flow02_kopeck_golden_vectors() {
-    // Case 1: Advance 2025 + 2% topup KSF closes 76.AV to 0
     let s1 = format!(
         r#"{{"scenario":"ADVANCE_WITH_RATE_TOPUP","orig_advance_gross_minor":"12000000","orig_advance_vat_minor":"2000000","topup_tax_minor":"200000","orig_advance_sf_no":"А-2025-15","orig_advance_sf_date":"2025-12-15","topup_ksf_no":"КСФ-2026-01","topup_ksf_date":"2026-01-14","kvo_advance":"02","kvo_shipment":"01","kvo_advance_deduction":"22","coa_profile":{COA}}}"#
     );
     let c1 = evaluate_transition(&s1).expect("case 1");
     assert_eq!(
+        (c1.shipment_vat_minor, c1.nu_revenue_minor),
+        (2_200_000, 10_000_000)
+    );
+    assert_eq!(
         (
-            c1.shipment_vat_minor,
-            c1.nu_revenue_minor,
             c1.advance_deduction_minor,
             c1.budget_topup_minor,
             c1.residual_advance_vat_minor
         ),
-        (2_200_000, 10_000_000, 2_200_000, 0, 0)
+        (2_200_000, 0, 0)
     );
-    assert_eq!(c1.line_5b_refs.len(), 2);
     assert_eq!(
         (
+            c1.line_5b_refs.len(),
             c1.deltas.len(),
             c1.deltas[0].tax_minor,
             c1.deltas[2].tax_minor
         ),
-        (3, 200_000, 2_200_000)
+        (2, 3, 200_000, 2_200_000)
     );
 
-    // Case 2: Fixed price no topup (22/122 -> 2_163_934, NU 9_836_066, deduction 2_000_000, topup 163_934)
     let s2 = format!(
         r#"{{"scenario":"ADVANCE_FIXED_PRICE_NO_TOPUP","shipment_gross_minor":"12000000","open_advance_vat_minor":"2000000","new_calc_rate_num":22,"new_calc_rate_den":122,"rounding_mode":"HALF_UP","orig_advance_sf_no":"А-2025-15","orig_advance_sf_date":"2025-12-15","kvo_shipment":"01","kvo_advance_deduction":"22","coa_profile":{COA}}}"#
     );
     let c2 = evaluate_transition(&s2).expect("case 2");
     assert_eq!(
+        (c2.shipment_vat_minor, c2.nu_revenue_minor),
+        (2_163_934, 9_836_066)
+    );
+    assert_eq!(
         (
-            c2.shipment_vat_minor,
-            c2.nu_revenue_minor,
             c2.advance_deduction_minor,
             c2.budget_topup_minor,
             c2.residual_advance_vat_minor
         ),
-        (2_163_934, 9_836_066, 2_000_000, 163_934, 0)
+        (2_000_000, 163_934, 0)
     );
 
-    // Case 3: Postpay 2026 -> 0 entries
     let c3 = evaluate_transition(r#"{"scenario":"SHIPMENT_PRE_CHANGE_POSTPAY"}"#).expect("case 3");
     assert!(c3.deltas.is_empty());
 
-    // Case 4: UKD -2_400_000 to 2025 -> archival 20% (-400_000), buyer cols 14a/17a = 2_000_000 / 400_000
     let s4b = format!(
         r#"{{"scenario":"RETURN_OR_UKD_PRE_CHANGE","delta_gross_minor":"-2400000","orig_calc_rate_num":20,"orig_calc_rate_den":120,"rounding_mode":"HALF_UP","orig_shipment_date":"2025-12-18","actor_side":"BUYER","kvo_code":"18","coa_profile":{COA}}}"#
     );
@@ -85,11 +85,9 @@ fn fiscal_reconciler_b2c_and_b2b_exact_line_count_boundaries() {
     let b2c = format!(
         r#"{{"mode":"B2C_SUMMARY","kvo_code":"26","tag_1199_code":12,"gross_minor":"12200000","tag_1200_vat_minor":"2200000","kkt_1199_catalog":{KKT},"coa_profile":{COA}}}"#
     );
-    let res = evaluate_fiscal_reconcile(&b2c).expect("B2C");
+    let r = evaluate_fiscal_reconcile(&b2c).expect("B2C");
     assert!(
-        res.allow_null_invoice
-            && res.vat_rate_code == "22/122"
-            && res.accepted_vat_minor == 2_200_000
+        r.allow_null_invoice && r.vat_rate_code == "22/122" && r.accepted_vat_minor == 2_200_000
     );
 
     let b2b = format!(
@@ -97,12 +95,8 @@ fn fiscal_reconciler_b2c_and_b2b_exact_line_count_boundaries() {
     );
     let ok = evaluate_fiscal_reconcile(&b2b).expect("line_count ok");
     assert_eq!((ok.allow_null_invoice, ok.rounding_delta_minor), (false, 5));
-    assert_eq!(
-        evaluate_fiscal_reconcile(&b2b.replace("2200005", "2200006"))
-            .expect_err("line_count+1")
-            .code,
-        "aifina.tax.kkt_rounding_tolerance_exceeded"
-    );
+    let err = evaluate_fiscal_reconcile(&b2b.replace("2200005", "2200006")).expect_err("tol");
+    assert_eq!(err.code, "aifina.tax.kkt_rounding_tolerance_exceeded");
 }
 
 #[test]

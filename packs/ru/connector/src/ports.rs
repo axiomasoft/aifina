@@ -197,6 +197,8 @@ pub struct RuVatPurchaseBookRow {
     pub id: TaxId,
     /// Owning organization.
     pub org_id: OrgId,
+    /// Authoritative filing unit (`tax_filing_unit.id`).
+    pub filing_unit_id: TaxId,
     /// Quarter (`YYYY-Q1..Q4`).
     pub vat_period: String,
     /// Sheet kind (`main` or `additional_sheet`).
@@ -237,6 +239,8 @@ pub struct RuVatSalesBookRow {
     pub id: TaxId,
     /// Owning organization.
     pub org_id: OrgId,
+    /// Authoritative filing unit (`tax_filing_unit.id`).
+    pub filing_unit_id: TaxId,
     /// Quarter (`YYYY-Q1..Q4`).
     pub vat_period: String,
     /// Sheet kind (`main` or `additional_sheet`).
@@ -392,48 +396,46 @@ pub struct RuVatSeparatePropRow {
 /// Narrow transaction-bound persistence port implemented in PG 19 and SQLite stores (Slice b).
 #[expect(
     async_fn_in_trait,
-    reason = "Matches workspace transaction-bound repository port convention"
+    reason = "Workspace transaction-bound repository port"
 )]
 pub trait RuVatRepository {
     /// Inserts an immutable `ru_vat_invoice`.
-    async fn insert_invoice(&mut self, row: &RuVatInvoice) -> Result<(), ProblemDetails>;
+    async fn insert_invoice(&mut self, r: &RuVatInvoice) -> Result<(), ProblemDetails>;
     /// Loads a `ru_vat_invoice` by ID in the current org scope.
     async fn load_invoice(&mut self, id: &TaxId) -> Result<Option<RuVatInvoice>, ProblemDetails>;
     /// Inserts an immutable `ru_vat_purchase_book` row.
     async fn insert_purchase_book_row(
         &mut self,
-        row: &RuVatPurchaseBookRow,
+        r: &RuVatPurchaseBookRow,
     ) -> Result<(), ProblemDetails>;
     /// Inserts an immutable `ru_vat_sales_book` row.
-    async fn insert_sales_book_row(
-        &mut self,
-        row: &RuVatSalesBookRow,
-    ) -> Result<(), ProblemDetails>;
+    async fn insert_sales_book_row(&mut self, r: &RuVatSalesBookRow) -> Result<(), ProblemDetails>;
     /// Inserts explicit `ru_vat_book_line_rate` rows.
     async fn insert_book_line_rates(
         &mut self,
-        rows: &[RuVatBookLineRate],
+        rs: &[RuVatBookLineRate],
     ) -> Result<(), ProblemDetails>;
     /// Atomically checks & increments `ru_vat_deduction_cap` under row lock / conditional UPDATE.
     async fn claim_deduction_cap(
         &mut self,
-        vat_invoice_id: &TaxId,
+        inv_id: &TaxId,
         claim_minor: i64,
         updated_at_ms: i64,
     ) -> Result<RuVatDeductionCap, ProblemDetails>;
     /// Creates or updates `ru_vat_advance_ledger` open balance transactionally.
     async fn upsert_advance_ledger(
         &mut self,
-        row: &RuVatAdvanceLedgerRow,
+        r: &RuVatAdvanceLedgerRow,
     ) -> Result<(), ProblemDetails>;
     /// Inserts an immutable `ru_vat_separate_prop` record.
     async fn insert_separate_prop(
         &mut self,
-        row: &RuVatSeparatePropRow,
+        r: &RuVatSeparatePropRow,
     ) -> Result<(), ProblemDetails>;
-    /// Reads the authoritative `tax_period_lock` state for `(org, vat_period)`.
+    /// Reads the authoritative `tax_period_lock` state for `(org, filing_unit_id, vat_period)`.
     async fn load_vat_period_lock(
         &mut self,
-        vat_period: &str,
+        fu: &TaxId,
+        p: &str,
     ) -> Result<TaxPeriodLockState, ProblemDetails>;
 }

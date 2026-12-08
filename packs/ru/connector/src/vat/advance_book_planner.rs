@@ -33,6 +33,8 @@ pub struct AdvanceOpenBookPlan {
 pub struct AdvanceOpenBookInput {
     /// Owning organization.
     pub org_id: OrgId,
+    /// Authoritative filing unit (`tax_filing_unit.id`).
+    pub filing_unit_id: TaxId,
     /// Linked immutable `tax_event` ID.
     pub tax_event_id: TaxId,
     /// Buyer party ID.
@@ -83,6 +85,8 @@ pub struct AdvanceClearBookPlan {
 pub struct AdvanceClearBookInput {
     /// Owning organization.
     pub org_id: OrgId,
+    /// Authoritative filing unit (`tax_filing_unit.id`).
+    pub filing_unit_id: TaxId,
     /// Linked immutable `tax_event` ID.
     pub tax_event_id: TaxId,
     /// Buyer party ID.
@@ -119,248 +123,62 @@ pub struct AdvanceClearBookInput {
     pub now_ms: i64,
 }
 
-/// Plans pure operational records for an advance receipt (`ADVANCE_ASCHF` / `RATE_TOPUP_KSF`).
-pub fn plan_advance_open_books(
-    pack: &RuVatPackConfig,
-    input: AdvanceOpenBookInput,
-) -> Result<AdvanceOpenBookPlan, ProblemDetails> {
-    pack.require_kvo(&input.kvo_code)?;
-    let net = sub_money(input.gross, input.vat)?;
-    let (inv_id, sales_id) = (TaxId::generate(), TaxId::generate());
-    let invoice = issued_invoice(
-        inv_id.clone(),
-        input.org_id.clone(),
-        input.tax_event_id,
-        input.invoice_kind,
-        input.number,
-        input.invoice_date,
-        input.orig_vat_invoice_id,
-        input.buyer_party_id.clone(),
-        input.ip_ogrnip,
-        input.ip_ogrnip_date,
-        "[]".to_owned(),
-        (net, input.vat, input.gross),
-        input.now_ms,
-    );
-    let sales_row = build_sales_row(
-        sales_id.clone(),
-        input.org_id.clone(),
-        vat_period_for_date(input.invoice_date),
-        input.kvo_code,
-        Some(inv_id.clone()),
-        None,
-        Some(input.buyer_party_id.clone()),
-        (input.gross, net, input.vat),
-        &input.vat_rate_code,
-        input.source_entry_id,
-        input.allocation_key,
-        input.now_ms,
-    )?;
-    let rate_row = sales_rate(
-        input.org_id.clone(),
-        sales_id,
-        input.vat_rate_code,
-        net,
-        input.vat,
-        input.now_ms,
-    );
-    let ledger_row = RuVatAdvanceLedgerRow {
-        id: TaxId::generate(),
-        org_id: input.org_id,
-        ledger_kind: RuVatAdvanceLedgerKind::Received76Av,
-        vat_invoice_id: inv_id,
-        open_item_id: None,
-        party_id: input.buyer_party_id,
-        orig_vat: input.vat,
-        open_vat: input.vat,
-        updated_at_ms: input.now_ms,
-    };
-    Ok(AdvanceOpenBookPlan {
-        invoice,
-        sales_row,
-        rate_row,
-        ledger_row,
-    })
-}
-
-/// Plans shipment `SHIPMENT_UPD1`, sales-book `col_11a`, and purchase-book `col_7a` records.
-pub fn plan_advance_clear_books(
-    pack: &RuVatPackConfig,
-    input: AdvanceClearBookInput,
-) -> Result<AdvanceClearBookPlan, ProblemDetails> {
-    pack.require_kvo(&input.sales_kvo)?;
-    pack.require_kvo(&input.advance_deduction_kvo)?;
-    let (line_5b_jcs, col_11a) = build_line_5b_and_col_11a(&input.cleared_advance_refs)?;
-    let col_7a = build_col_7a_shipment_ref(&input.shipment_sf_no, input.shipment_sf_date);
-    let net = sub_money(input.shipment_gross, input.shipment_vat)?;
-    let (ship_inv_id, sales_id) = (TaxId::generate(), TaxId::generate());
-    let period = vat_period_for_date(input.shipment_sf_date);
-    let shipment_invoice = issued_invoice(
-        ship_inv_id.clone(),
-        input.org_id.clone(),
-        input.tax_event_id,
-        RuVatInvoiceKind::ShipmentUpd1,
-        input.shipment_sf_no,
-        input.shipment_sf_date,
-        None,
-        input.buyer_party_id.clone(),
-        input.ip_ogrnip,
-        input.ip_ogrnip_date,
-        line_5b_jcs,
-        (net, input.shipment_vat, input.shipment_gross),
-        input.now_ms,
-    );
-    let sales_row = build_sales_row(
-        sales_id.clone(),
-        input.org_id.clone(),
-        period.clone(),
-        input.sales_kvo,
-        Some(ship_inv_id),
-        col_11a,
-        Some(input.buyer_party_id.clone()),
-        (input.shipment_gross, net, input.shipment_vat),
-        &input.shipment_vat_rate_code,
-        input.source_entry_id.clone(),
-        input.allocation_key.clone(),
-        input.now_ms,
-    )?;
-    let sales_rate_row = sales_rate(
-        input.org_id.clone(),
-        sales_id,
-        input.shipment_vat_rate_code,
-        net,
-        input.shipment_vat,
-        input.now_ms,
-    );
-    let advance_deduction_purchase_row = RuVatPurchaseBookRow {
-        id: TaxId::generate(),
-        org_id: input.org_id,
-        vat_period: period,
-        sheet_kind: RuVatSheetKind::Main,
-        supplement_no: 0,
-        kvo_code: input.advance_deduction_kvo,
-        vat_invoice_id: input.primary_advance_invoice_id,
-        col_7a_shipment_sf_ref: Some(col_7a),
-        seller_party_id: input.buyer_party_id,
-        accepted_on_date: input.shipment_sf_date,
-        purchase_gross: input.shipment_gross,
-        deductible_vat: input.advance_deducted_vat,
-        rnpt_trace_jcs: "[]".to_owned(),
-        source_entry_id: input.source_entry_id,
-        allocation_key: input.allocation_key,
-        corrects_row_id: None,
-        created_at_ms: input.now_ms,
-    };
-    Ok(AdvanceClearBookPlan {
-        shipment_invoice,
-        sales_row,
-        sales_rate_row,
-        advance_deduction_purchase_row,
-    })
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Shared issued invoice constructor"
-)]
-fn issued_invoice(
-    id: TaxId,
-    org_id: OrgId,
-    tax_event_id: TaxId,
-    invoice_kind: RuVatInvoiceKind,
-    number: String,
-    invoice_date: BusinessDate,
-    orig_vat_invoice_id: Option<TaxId>,
-    counterparty_id: PartyId,
-    ip_ogrnip: Option<String>,
-    ip_ogrnip_date: Option<BusinessDate>,
-    line_5b_advance_sf_jcs: String,
+struct CommonIssue {
+    ids: (OrgId, TaxId, TaxId, PartyId, JournalEntryId),
+    doc: (RuVatInvoiceKind, String, BusinessDate, Option<TaxId>),
     amounts: (Money, Money, Money),
-    created_at_ms: i64,
-) -> RuVatInvoice {
-    RuVatInvoice {
-        id,
-        org_id,
+    codes: (String, String, String),
+    ip: (Option<String>, Option<BusinessDate>),
+    refs: (String, Option<String>, i64),
+}
+
+fn build_issue_and_sales(
+    c: CommonIssue,
+) -> Result<(RuVatInvoice, RuVatSalesBookRow, RuVatBookLineRate), ProblemDetails> {
+    let (
+        (org_id, filing_unit_id, tax_event_id, buyer_party_id, source_entry_id),
+        (gross, net, vat),
+    ) = (c.ids, c.amounts);
+    let ((kind, number, date, orig_id), (rate_code, kvo_code, allocation_key)) = (c.doc, c.codes);
+    let (inv_id, sales_id, (line_5b, col_11a, now_ms)) =
+        (TaxId::generate(), TaxId::generate(), c.refs);
+    let invoice = RuVatInvoice {
+        id: inv_id.clone(),
+        org_id: org_id.clone(),
         tax_event_id,
         direction: RuVatInvoiceDirection::Issued,
-        invoice_kind,
+        invoice_kind: kind,
         number,
-        invoice_date,
+        invoice_date: date,
         correction_no: 0,
         correction_date: None,
-        orig_vat_invoice_id,
+        orig_vat_invoice_id: orig_id,
         tax_point_date_override: None,
-        counterparty_id,
-        ip_ogrnip,
-        ip_ogrnip_date,
+        counterparty_id: buyer_party_id.clone(),
+        ip_ogrnip: c.ip.0,
+        ip_ogrnip_date: c.ip.1,
         line_5_payment_docs_jcs: "[]".to_owned(),
         line_5a_shipping_docs_jcs: "[]".to_owned(),
-        line_5b_advance_sf_jcs,
-        net: amounts.0,
-        vat: amounts.1,
-        gross: amounts.2,
-        no_partial_split: false,
-        created_at_ms,
-    }
-}
-
-fn sales_rate(
-    org_id: OrgId,
-    book_row_id: TaxId,
-    vat_rate_code: String,
-    base: Money,
-    vat: Money,
-    created_at_ms: i64,
-) -> RuVatBookLineRate {
-    RuVatBookLineRate {
-        id: TaxId::generate(),
-        org_id,
-        book_kind: "SALES".to_owned(),
-        book_row_id,
-        vat_rate_code,
-        base,
+        line_5b_advance_sf_jcs: line_5b,
+        net,
         vat,
-        created_at_ms,
-    }
-}
-
-fn sub_money(gross: Money, vat: Money) -> Result<Money, ProblemDetails> {
-    gross.checked_sub(vat).map_err(|e| {
-        ProblemDetails::from_code("aifina.tax.invalid_amount", e.to_string()).with_status(422)
-    })
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Internal constructor populating RuVatSalesBookRow and rate bucket"
-)]
-fn build_sales_row(
-    id: TaxId,
-    org_id: OrgId,
-    vat_period: String,
-    kvo_code: String,
-    vat_invoice_id: Option<TaxId>,
-    col_11a_advance_sf_line5b: Option<String>,
-    buyer_party_id: Option<PartyId>,
-    amounts: (Money, Money, Money),
-    rate_code: &str,
-    source_entry_id: JournalEntryId,
-    allocation_key: String,
-    created_at_ms: i64,
-) -> Result<RuVatSalesBookRow, ProblemDetails> {
-    let (sales_gross, base, vat) = amounts;
-    let z = Money::zero(sales_gross.currency);
+        gross,
+        no_partial_split: false,
+        created_at_ms: now_ms,
+    };
+    let z = Money::zero(gross.currency);
     let mut row = RuVatSalesBookRow {
-        id,
-        org_id,
-        vat_period,
+        id: sales_id.clone(),
+        org_id: org_id.clone(),
+        filing_unit_id,
+        vat_period: vat_period_for_date(date),
         sheet_kind: RuVatSheetKind::Main,
         supplement_no: 0,
         kvo_code,
-        vat_invoice_id,
-        col_11a_advance_sf_line5b,
-        buyer_party_id,
-        sales_gross,
+        vat_invoice_id: Some(inv_id),
+        col_11a_advance_sf_line5b: col_11a,
+        buyer_party_id: Some(buyer_party_id),
+        sales_gross: gross,
         base_22: z,
         vat_22: z,
         base_10: z,
@@ -376,22 +194,153 @@ fn build_sales_row(
         source_entry_id,
         allocation_key,
         corrects_row_id: None,
-        created_at_ms,
+        created_at_ms: now_ms,
     };
-    match rate_code.split('/').next().unwrap_or(rate_code) {
-        "22" => (row.base_22, row.vat_22) = (base, vat),
-        "10" => (row.base_10, row.vat_10) = (base, vat),
-        "7" => (row.base_7, row.vat_7) = (base, vat),
-        "5" => (row.base_5, row.vat_5) = (base, vat),
-        "0" | "WITHOUT_VAT" => row.base_0 = base,
-        "20" => (row.col_14a_pre2026_base, row.col_17a_pre2026_vat20) = (base, vat),
+    match rate_code.split('/').next().unwrap_or(&rate_code) {
+        "22" => (row.base_22, row.vat_22) = (net, vat),
+        "10" => (row.base_10, row.vat_10) = (net, vat),
+        "7" => (row.base_7, row.vat_7) = (net, vat),
+        "5" => (row.base_5, row.vat_5) = (net, vat),
+        "0" | "WITHOUT_VAT" => row.base_0 = net,
+        "20" => (row.col_14a_pre2026_base, row.col_17a_pre2026_vat20) = (net, vat),
         other => {
-            return Err(ProblemDetails::from_code(
+            return Err(err(
                 "aifina.tax.invalid_vat_rate_code",
-                format!("unsupported vat_rate_code `{other}`"),
-            )
-            .with_status(422));
+                format!("bad rate `{other}`"),
+            ));
         }
     }
-    Ok(row)
+    let rate = RuVatBookLineRate {
+        id: TaxId::generate(),
+        org_id,
+        book_kind: "SALES".to_owned(),
+        book_row_id: sales_id,
+        vat_rate_code: rate_code,
+        base: net,
+        vat,
+        created_at_ms: now_ms,
+    };
+    Ok((invoice, row, rate))
+}
+
+/// Plans pure operational records for an advance receipt (`ADVANCE_ASCHF` / `RATE_TOPUP_KSF`).
+pub fn plan_advance_open_books(
+    pack: &RuVatPackConfig,
+    i: AdvanceOpenBookInput,
+) -> Result<AdvanceOpenBookPlan, ProblemDetails> {
+    pack.require_kvo(&i.kvo_code)?;
+    let net = sub_money(i.gross, i.vat)?;
+    let (invoice, sales_row, rate_row) = build_issue_and_sales(CommonIssue {
+        ids: (
+            i.org_id.clone(),
+            i.filing_unit_id,
+            i.tax_event_id,
+            i.buyer_party_id.clone(),
+            i.source_entry_id,
+        ),
+        doc: (
+            i.invoice_kind,
+            i.number,
+            i.invoice_date,
+            i.orig_vat_invoice_id,
+        ),
+        amounts: (i.gross, net, i.vat),
+        codes: (i.vat_rate_code, i.kvo_code, i.allocation_key),
+        ip: (i.ip_ogrnip, i.ip_ogrnip_date),
+        refs: ("[]".to_owned(), None, i.now_ms),
+    })?;
+    let ledger_row = RuVatAdvanceLedgerRow {
+        id: TaxId::generate(),
+        org_id: i.org_id,
+        ledger_kind: RuVatAdvanceLedgerKind::Received76Av,
+        vat_invoice_id: invoice.id.clone(),
+        open_item_id: None,
+        party_id: i.buyer_party_id,
+        orig_vat: i.vat,
+        open_vat: i.vat,
+        updated_at_ms: i.now_ms,
+    };
+    Ok(AdvanceOpenBookPlan {
+        invoice,
+        sales_row,
+        rate_row,
+        ledger_row,
+    })
+}
+
+/// Plans shipment `SHIPMENT_UPD1`, sales-book `col_11a`, and purchase-book `col_7a` records.
+pub fn plan_advance_clear_books(
+    pack: &RuVatPackConfig,
+    i: AdvanceClearBookInput,
+) -> Result<AdvanceClearBookPlan, ProblemDetails> {
+    pack.require_kvo(&i.sales_kvo)?;
+    pack.require_kvo(&i.advance_deduction_kvo)?;
+    if i.advance_deducted_vat.currency != i.shipment_gross.currency {
+        let m = format!(
+            "advance_deducted_vat {} != {}",
+            i.advance_deducted_vat.currency, i.shipment_gross.currency
+        );
+        return Err(err("aifina.tax.currency_mismatch", m));
+    }
+    let (line_5b, col_11a) = build_line_5b_and_col_11a(&i.cleared_advance_refs)?;
+    let col_7a = build_col_7a_shipment_ref(&i.shipment_sf_no, i.shipment_sf_date);
+    let net = sub_money(i.shipment_gross, i.shipment_vat)?;
+    let (shipment_invoice, sales_row, sales_rate_row) = build_issue_and_sales(CommonIssue {
+        ids: (
+            i.org_id.clone(),
+            i.filing_unit_id.clone(),
+            i.tax_event_id,
+            i.buyer_party_id.clone(),
+            i.source_entry_id.clone(),
+        ),
+        doc: (
+            RuVatInvoiceKind::ShipmentUpd1,
+            i.shipment_sf_no,
+            i.shipment_sf_date,
+            None,
+        ),
+        amounts: (i.shipment_gross, net, i.shipment_vat),
+        codes: (
+            i.shipment_vat_rate_code,
+            i.sales_kvo,
+            i.allocation_key.clone(),
+        ),
+        ip: (i.ip_ogrnip, i.ip_ogrnip_date),
+        refs: (line_5b, col_11a, i.now_ms),
+    })?;
+    let advance_deduction_purchase_row = RuVatPurchaseBookRow {
+        id: TaxId::generate(),
+        org_id: i.org_id,
+        filing_unit_id: i.filing_unit_id,
+        vat_period: sales_row.vat_period.clone(),
+        sheet_kind: RuVatSheetKind::Main,
+        supplement_no: 0,
+        kvo_code: i.advance_deduction_kvo,
+        vat_invoice_id: i.primary_advance_invoice_id,
+        col_7a_shipment_sf_ref: Some(col_7a),
+        seller_party_id: i.buyer_party_id,
+        accepted_on_date: i.shipment_sf_date,
+        purchase_gross: i.shipment_gross,
+        deductible_vat: i.advance_deducted_vat,
+        rnpt_trace_jcs: "[]".to_owned(),
+        source_entry_id: i.source_entry_id,
+        allocation_key: i.allocation_key,
+        corrects_row_id: None,
+        created_at_ms: i.now_ms,
+    };
+    Ok(AdvanceClearBookPlan {
+        shipment_invoice,
+        sales_row,
+        sales_rate_row,
+        advance_deduction_purchase_row,
+    })
+}
+
+fn sub_money(gross: Money, vat: Money) -> Result<Money, ProblemDetails> {
+    gross
+        .checked_sub(vat)
+        .map_err(|e| err("aifina.tax.invalid_amount", e))
+}
+fn err(code: &str, detail: impl ToString) -> ProblemDetails {
+    ProblemDetails::from_code(code, detail.to_string()).with_status(422)
 }

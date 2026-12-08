@@ -340,6 +340,8 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
         "col_11a_advance_sf_line5b",
         "col_14a_pre2026_base_minor",
         "col_17a_pre2026_vat20_minor",
+        "FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT",
+        "l.filing_unit_id = NEW.filing_unit_id",
         "net_minor + vat_minor = gross_minor",
         "cum_deducted_minor <= orig_vat_minor",
         "vat_deducted_minor + vat_to_cost_minor = pool_19_total_minor",
@@ -351,8 +353,16 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
     }
     let up_pg = aifina_schema_gen::ru_vat_tables::upgrade_sql(true)?;
     let up_sq = aifina_schema_gen::ru_vat_tables::upgrade_sql(false)?;
-    assert!(up_pg.contains("ru_vat_invoice") && up_pg.contains("ERR_TAX_PERIOD_LOCKED"));
-    assert!(up_sq.contains("ru_vat_invoice") && up_sq.contains("ERR_TAX_PERIOD_LOCKED"));
+    assert!(
+        up_pg.contains("ru_vat_invoice")
+            && up_pg.contains("l.filing_unit_id = NEW.filing_unit_id")
+            && up_pg.contains("ERR_TAX_PERIOD_LOCKED")
+    );
+    assert!(
+        up_sq.contains("ru_vat_invoice")
+            && up_sq.contains("l.filing_unit_id = NEW.filing_unit_id")
+            && up_sq.contains("ERR_TAX_PERIOD_LOCKED")
+    );
 
     Ok(())
 }

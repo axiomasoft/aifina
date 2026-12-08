@@ -9,50 +9,45 @@ use T::{
     PrefixedUlid as Id, SignedJcsText as Jcs, UnixEpochMsI64 as Int,
 };
 
-const fn req(name: &'static str, ty: T) -> C {
-    C::not_null(name, ty)
+const fn req(n: &'static str, ty: T) -> C {
+    C::not_null(n, ty)
 }
-const fn opt(name: &'static str, ty: T) -> C {
-    C::nullable(name, ty)
+const fn opt(n: &'static str, ty: T) -> C {
+    C::nullable(n, ty)
 }
-const fn zmin(name: &'static str) -> C {
-    C::not_null(name, Minor).with_default("0", "0")
+const fn zmin(n: &'static str) -> C {
+    C::not_null(n, Minor).with_default("0", "0")
 }
 const fn ccy() -> C {
     C::not_null("currency_code", Text)
         .with_default("'RUB'", "'RUB'")
         .with_check("length(currency_code) = 3")
 }
-fn uq(name: &'static str, columns: Vec<&'static str>) -> IndexSpec {
-    IndexSpec {
-        name,
-        columns,
-        unique: true,
-        where_clause: None,
-    }
-}
-fn ix(name: &'static str, columns: Vec<&'static str>) -> IndexSpec {
-    IndexSpec {
-        name,
-        columns,
-        unique: false,
-        where_clause: None,
-    }
-}
-fn uqw(name: &'static str, columns: Vec<&'static str>, w: &'static str) -> IndexSpec {
-    IndexSpec {
-        name,
-        columns,
-        unique: true,
-        where_clause: Some(w),
-    }
-}
-fn tbl(
+fn idx(
     name: &'static str,
-    columns: Vec<C>,
-    mutability: Policy,
-    indexes: Vec<IndexSpec>,
-) -> TableSpec {
+    columns: Vec<&'static str>,
+    unique: bool,
+    where_clause: Option<&'static str>,
+) -> IndexSpec {
+    IndexSpec {
+        name,
+        columns,
+        unique,
+        where_clause,
+    }
+}
+fn uq(n: &'static str, c: Vec<&'static str>) -> IndexSpec {
+    idx(n, c, true, None)
+}
+fn ix(n: &'static str, c: Vec<&'static str>) -> IndexSpec {
+    idx(n, c, false, None)
+}
+fn uqw(n: &'static str, c: Vec<&'static str>, w: &'static str) -> IndexSpec {
+    idx(n, c, true, Some(w))
+}
+fn tbl(name: &'static str, rest: Vec<C>, mutability: Policy, indexes: Vec<IndexSpec>) -> TableSpec {
+    let mut columns = vec![req("id", Id), req("org_id", Id)];
+    columns.extend(rest);
     TableSpec {
         schema: "public",
         name,
@@ -62,6 +57,49 @@ fn tbl(
         rls: RlsConfig::tenant(),
         indexes,
     }
+}
+
+fn book_tbl(
+    name: &'static str,
+    idem_ix: &'static str,
+    period_ix: &'static str,
+    mid_cols: Vec<C>,
+) -> TableSpec {
+    let mut cols = vec![
+        req("filing_unit_id", Id),
+        req("vat_period", Text).with_check("length(vat_period) = 7"),
+        req("sheet_kind", Text)
+            .with_default("'main'", "'main'")
+            .with_check("sheet_kind IN ('main', 'additional_sheet')"),
+        req("supplement_no", Int)
+            .with_default("0", "0")
+            .with_check("supplement_no >= 0"),
+        req("kvo_code", Text),
+    ];
+    cols.extend(mid_cols);
+    cols.extend([
+        req("source_entry_id", Id),
+        req("allocation_key", Text).with_default("'__DIRECT__'", "'__DIRECT__'"),
+        opt("corrects_row_id", Id),
+        req("created_at_ms", Int),
+    ]);
+    let idem_cols = vec![
+        "org_id",
+        "filing_unit_id",
+        "vat_period",
+        "sheet_kind",
+        "supplement_no",
+        "source_entry_id",
+        "allocation_key",
+        "kvo_code",
+    ];
+    let p_cols = vec!["org_id", "filing_unit_id", "vat_period", "sheet_kind", "id"];
+    tbl(
+        name,
+        cols,
+        Policy::AppendOnlyWorm,
+        vec![uq(idem_ix, idem_cols), ix(period_ix, p_cols)],
+    )
 }
 
 /// Ordered PostgreSQL 19 guards for `ru_vat_*` tables.
@@ -79,8 +117,6 @@ pub fn new_tables() -> Vec<TableSpec> {
         tbl(
             "ru_vat_invoice",
             vec![
-                req("id", Id),
-                req("org_id", Id),
                 req("tax_event_id", Id),
                 req("direction", Text).with_check("direction IN ('ISSUED', 'RECEIVED')"),
                 req("invoice_kind", Text).with_check(
@@ -88,9 +124,7 @@ pub fn new_tables() -> Vec<TableSpec> {
                 ),
                 req("number", Text),
                 req("invoice_date", Date),
-                req("correction_no", Int)
-                    .with_default("0", "0")
-                    .with_check("correction_no >= 0"),
+                req("correction_no", Int).with_default("0", "0").with_check("correction_no >= 0"),
                 opt("correction_date", Date),
                 opt("orig_vat_invoice_id", Id),
                 opt("tax_point_date_override", Date),
@@ -113,19 +147,11 @@ pub fn new_tables() -> Vec<TableSpec> {
                 ix("ru_vat_invoice_org_date_idx", vec!["org_id", "direction", "invoice_date", "id"]),
             ],
         ),
-        tbl(
+        book_tbl(
             "ru_vat_purchase_book",
+            "ru_vat_purchase_book_idem_uq",
+            "ru_vat_purchase_book_period_idx",
             vec![
-                req("id", Id),
-                req("org_id", Id),
-                req("vat_period", Text).with_check("length(vat_period) = 7"),
-                req("sheet_kind", Text)
-                    .with_default("'main'", "'main'")
-                    .with_check("sheet_kind IN ('main', 'additional_sheet')"),
-                req("supplement_no", Int)
-                    .with_default("0", "0")
-                    .with_check("supplement_no >= 0"),
-                req("kvo_code", Text),
                 req("vat_invoice_id", Id),
                 opt("col_7a_shipment_sf_ref", Text),
                 req("seller_party_id", Id),
@@ -134,63 +160,35 @@ pub fn new_tables() -> Vec<TableSpec> {
                 req("purchase_gross_minor", Minor),
                 req("deductible_vat_minor", Minor),
                 req("rnpt_trace_jcs", Jcs).with_default("'[]'", "'[]'"),
-                req("source_entry_id", Id),
-                req("allocation_key", Text).with_default("'__DIRECT__'", "'__DIRECT__'"),
-                opt("corrects_row_id", Id),
-                req("created_at_ms", Int),
-            ],
-            Policy::AppendOnlyWorm,
-            vec![
-                uq("ru_vat_purchase_book_idem_uq", vec!["org_id", "vat_period", "sheet_kind", "supplement_no", "source_entry_id", "allocation_key", "kvo_code"]),
-                ix("ru_vat_purchase_book_period_idx", vec!["org_id", "vat_period", "sheet_kind", "id"]),
             ],
         ),
-        tbl(
+        book_tbl(
             "ru_vat_sales_book",
-            vec![
-                req("id", Id),
-                req("org_id", Id),
-                req("vat_period", Text).with_check("length(vat_period) = 7"),
-                req("sheet_kind", Text)
-                    .with_default("'main'", "'main'")
-                    .with_check("sheet_kind IN ('main', 'additional_sheet')"),
-                req("supplement_no", Int)
-                    .with_default("0", "0")
-                    .with_check("supplement_no >= 0"),
-                req("kvo_code", Text),
+            "ru_vat_sales_book_idem_uq",
+            "ru_vat_sales_book_period_idx",
+            [
                 opt("vat_invoice_id", Id),
                 opt("col_11a_advance_sf_line5b", Text),
                 opt("buyer_party_id", Id),
                 ccy(),
                 req("sales_gross_minor", Minor),
-                zmin("base_22_minor"),
-                zmin("vat_22_minor"),
-                zmin("base_10_minor"),
-                zmin("vat_10_minor"),
-                zmin("base_7_minor"),
-                zmin("vat_7_minor"),
-                zmin("base_5_minor"),
-                zmin("vat_5_minor"),
-                zmin("base_0_minor"),
-                zmin("col_14a_pre2026_base_minor"),
-                zmin("col_17a_pre2026_vat20_minor"),
-                zmin("rnpt_trace_cost_minor"),
-                req("source_entry_id", Id),
-                req("allocation_key", Text).with_default("'__DIRECT__'", "'__DIRECT__'"),
-                opt("corrects_row_id", Id),
-                req("created_at_ms", Int),
-            ],
-            Policy::AppendOnlyWorm,
-            vec![
-                uq("ru_vat_sales_book_idem_uq", vec!["org_id", "vat_period", "sheet_kind", "supplement_no", "source_entry_id", "allocation_key", "kvo_code"]),
-                ix("ru_vat_sales_book_period_idx", vec!["org_id", "vat_period", "sheet_kind", "id"]),
-            ],
+            ]
+            .into_iter()
+            .chain(
+                [
+                    "base_22_minor", "vat_22_minor", "base_10_minor", "vat_10_minor",
+                    "base_7_minor", "vat_7_minor", "base_5_minor", "vat_5_minor",
+                    "base_0_minor", "col_14a_pre2026_base_minor", "col_17a_pre2026_vat20_minor",
+                    "rnpt_trace_cost_minor",
+                ]
+                .into_iter()
+                .map(zmin),
+            )
+            .collect(),
         ),
         tbl(
             "ru_vat_book_line_rate",
             vec![
-                req("id", Id),
-                req("org_id", Id),
                 req("book_kind", Text).with_check("book_kind IN ('SALES', 'PURCHASE')"),
                 opt("sales_book_id", Id),
                 opt("purchase_book_id", Id),
@@ -211,8 +209,6 @@ pub fn new_tables() -> Vec<TableSpec> {
         tbl(
             "ru_vat_deduction_cap",
             vec![
-                req("id", Id),
-                req("org_id", Id),
                 req("vat_invoice_id", Id),
                 ccy(),
                 req("orig_vat_minor", Minor).with_check("orig_vat_minor > 0"),
@@ -227,10 +223,7 @@ pub fn new_tables() -> Vec<TableSpec> {
         tbl(
             "ru_vat_advance_ledger",
             vec![
-                req("id", Id),
-                req("org_id", Id),
-                req("ledger_kind", Text)
-                    .with_check("ledger_kind IN ('RECEIVED_76AV', 'ISSUED_76VA')"),
+                req("ledger_kind", Text).with_check("ledger_kind IN ('RECEIVED_76AV', 'ISSUED_76VA')"),
                 req("vat_invoice_id", Id),
                 opt("open_item_id", Id),
                 req("party_id", Id),
@@ -248,8 +241,6 @@ pub fn new_tables() -> Vec<TableSpec> {
         tbl(
             "ru_vat_separate_prop",
             vec![
-                req("id", Id),
-                req("org_id", Id),
                 req("vat_period", Text).with_check("length(vat_period) = 7"),
                 opt("stage_6v_snap_id", Id),
                 ccy(),
@@ -257,8 +248,7 @@ pub fn new_tables() -> Vec<TableSpec> {
                 req("exp_exempt_minor", Minor).with_check("exp_exempt_minor >= 0"),
                 req("ratio_exempt_ppm", Int).with_check("ratio_exempt_ppm BETWEEN 0 AND 1000000"),
                 req("is_within_5pct_barrier", Bool),
-                req("deductible_share_nano", Int)
-                    .with_check("deductible_share_nano BETWEEN 0 AND 1000000000"),
+                req("deductible_share_nano", Int).with_check("deductible_share_nano BETWEEN 0 AND 1000000000"),
                 req("pool_19_total_minor", Minor).with_check("pool_19_total_minor >= 0"),
                 req("vat_deducted_minor", Minor).with_check("vat_deducted_minor >= 0"),
                 req("vat_to_cost_minor", Minor).with_check("vat_to_cost_minor >= 0"),
@@ -277,38 +267,27 @@ pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
 
 pub(crate) fn foreign_keys(table: &str) -> &'static str {
     match table {
-        "ru_vat_invoice" => concat!(
-            ",\n    FOREIGN KEY (org_id, tax_event_id) REFERENCES tax_event (org_id, id) ON DELETE RESTRICT",
-            ",\n    FOREIGN KEY (org_id, counterparty_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT",
-            ",\n    FOREIGN KEY (org_id, orig_vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT"
-        ),
-        "ru_vat_purchase_book" => concat!(
-            ",\n    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT",
-            ",\n    FOREIGN KEY (org_id, seller_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT",
-            ",\n    FOREIGN KEY (org_id, source_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT",
-            ",\n    FOREIGN KEY (org_id, corrects_row_id) REFERENCES ru_vat_purchase_book (org_id, id) ON DELETE RESTRICT"
-        ),
-        "ru_vat_sales_book" => concat!(
-            ",\n    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT",
-            ",\n    FOREIGN KEY (org_id, buyer_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT",
-            ",\n    FOREIGN KEY (org_id, source_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT",
-            ",\n    FOREIGN KEY (org_id, corrects_row_id) REFERENCES ru_vat_sales_book (org_id, id) ON DELETE RESTRICT"
-        ),
-        "ru_vat_book_line_rate" => concat!(
-            ",\n    FOREIGN KEY (org_id, sales_book_id) REFERENCES ru_vat_sales_book (org_id, id) ON DELETE RESTRICT",
-            ",\n    FOREIGN KEY (org_id, purchase_book_id) REFERENCES ru_vat_purchase_book (org_id, id) ON DELETE RESTRICT"
-        ),
+        "ru_vat_invoice" => {
+            ",\n    FOREIGN KEY (org_id, tax_event_id) REFERENCES tax_event (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, counterparty_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, orig_vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT"
+        }
+        "ru_vat_purchase_book" => {
+            ",\n    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, seller_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, source_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, corrects_row_id) REFERENCES ru_vat_purchase_book (org_id, id) ON DELETE RESTRICT"
+        }
+        "ru_vat_sales_book" => {
+            ",\n    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, buyer_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, source_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, corrects_row_id) REFERENCES ru_vat_sales_book (org_id, id) ON DELETE RESTRICT"
+        }
+        "ru_vat_book_line_rate" => {
+            ",\n    FOREIGN KEY (org_id, sales_book_id) REFERENCES ru_vat_sales_book (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, purchase_book_id) REFERENCES ru_vat_purchase_book (org_id, id) ON DELETE RESTRICT"
+        }
         "ru_vat_deduction_cap" => {
             ",\n    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT"
         }
-        "ru_vat_advance_ledger" => concat!(
-            ",\n    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT",
-            ",\n    FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT"
-        ),
-        "ru_vat_separate_prop" => concat!(
-            ",\n    FOREIGN KEY (org_id, stage_6v_snap_id) REFERENCES tax_vat_170_proportion_snap (org_id, id) ON DELETE RESTRICT",
-            ",\n    FOREIGN KEY (org_id, adjustment_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT"
-        ),
+        "ru_vat_advance_ledger" => {
+            ",\n    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT"
+        }
+        "ru_vat_separate_prop" => {
+            ",\n    FOREIGN KEY (org_id, stage_6v_snap_id) REFERENCES tax_vat_170_proportion_snap (org_id, id) ON DELETE RESTRICT,\n    FOREIGN KEY (org_id, adjustment_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT"
+        }
         _ => "",
     }
 }
@@ -322,42 +301,29 @@ pub(crate) fn pg_table_checks(table: &str) -> &'static str {
         "ru_vat_book_line_rate" => {
             ",\n    CHECK ((book_kind = 'SALES' AND sales_book_id IS NOT NULL AND purchase_book_id IS NULL) OR (book_kind = 'PURCHASE' AND purchase_book_id IS NOT NULL AND sales_book_id IS NULL))"
         }
-        "ru_vat_deduction_cap" => concat!(
-            ",\n    CHECK (cum_deducted_minor <= orig_vat_minor)",
-            ",\n    CHECK (NOT no_partial_split OR cum_deducted_minor = 0 OR cum_deducted_minor = orig_vat_minor)"
-        ),
+        "ru_vat_deduction_cap" => {
+            ",\n    CHECK (cum_deducted_minor <= orig_vat_minor),\n    CHECK (NOT no_partial_split OR cum_deducted_minor = 0 OR cum_deducted_minor = orig_vat_minor)"
+        }
         "ru_vat_advance_ledger" => ",\n    CHECK (open_vat_minor <= orig_vat_minor)",
-        "ru_vat_separate_prop" => concat!(
-            ",\n    CHECK (exp_exempt_minor <= exp_total_minor)",
-            ",\n    CHECK (vat_deducted_minor + vat_to_cost_minor = pool_19_total_minor)"
-        ),
+        "ru_vat_separate_prop" => {
+            ",\n    CHECK (exp_exempt_minor <= exp_total_minor),\n    CHECK (vat_deducted_minor + vat_to_cost_minor = pool_19_total_minor)"
+        }
         _ => "",
     }
 }
 
 pub(crate) fn sqlite_table_checks(table: &str) -> &'static str {
-    match table {
-        "ru_vat_deduction_cap" => concat!(
-            ",\n    CHECK (cum_deducted_minor <= orig_vat_minor)",
-            ",\n    CHECK (no_partial_split = 0 OR cum_deducted_minor = 0 OR cum_deducted_minor = orig_vat_minor)"
-        ),
-        _ => pg_table_checks(table),
+    if table == "ru_vat_deduction_cap" {
+        ",\n    CHECK (cum_deducted_minor <= orig_vat_minor),\n    CHECK (no_partial_split = 0 OR cum_deducted_minor = 0 OR cum_deducted_minor = orig_vat_minor)"
+    } else {
+        pg_table_checks(table)
     }
 }
 
 /// Returns true iff `name` is one of the 7 `ru_vat_*` operational tables.
 #[must_use]
 pub fn is_ru_vat_table(name: &str) -> bool {
-    matches!(
-        name,
-        "ru_vat_invoice"
-            | "ru_vat_purchase_book"
-            | "ru_vat_sales_book"
-            | "ru_vat_book_line_rate"
-            | "ru_vat_deduction_cap"
-            | "ru_vat_advance_ledger"
-            | "ru_vat_separate_prop"
-    )
+    !foreign_keys(name).is_empty()
 }
 
 /// Emits idempotent upgrade DDL + RLS + guards for existing P4.1 stores (`postgres = true` for PG 19).

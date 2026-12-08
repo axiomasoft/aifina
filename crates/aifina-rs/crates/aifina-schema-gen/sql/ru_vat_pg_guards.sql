@@ -52,6 +52,7 @@ BEGIN
         SELECT 1
         FROM public.tax_period_lock l
         WHERE l.org_id = NEW.org_id
+          AND l.filing_unit_id = NEW.filing_unit_id
           AND l.reporting_period = NEW.vat_period
           AND l.lock_status = 'FILED_LOCKED'
     ) THEN
