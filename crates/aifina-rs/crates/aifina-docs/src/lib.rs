@@ -6,6 +6,8 @@ pub mod model;
 pub mod ports;
 pub mod posting;
 pub mod scaled_qty_price;
+pub mod storage;
+pub mod transaction;
 
 use aifina_core::ProblemDetails;
 

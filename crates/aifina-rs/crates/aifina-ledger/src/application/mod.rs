@@ -55,10 +55,13 @@ impl<'a, R: DocumentRepository> DocumentLifecycleService<'a, R> {
         patch: PatchDocumentLinesDiffCommand,
     ) -> Result<(), ProblemDetails> {
         let id = &patch.doc_id;
-        let (_, _, currency) = self
+        let (kind, _, currency) = self
             .repo
             .lock_draft(id, patch.expected_draft_revision)
             .await?;
+        if kind == "PRIMARY_DOCUMENT" {
+            return Err(invalid("primary document owns its lines"));
+        }
         patch.validate(currency, self.config.limit.get())?;
         for line in &patch.added_lines {
             self.repo.insert_line(id, line).await?

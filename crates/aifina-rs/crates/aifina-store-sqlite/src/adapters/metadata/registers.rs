@@ -89,7 +89,7 @@ impl Repository<'_> {
             number,
         )
     }
-    pub(super) fn writer_node(&self) -> Result<String, ProblemDetails> {
+    pub(in crate::adapters) fn writer_node(&self) -> Result<String, ProblemDetails> {
         let (lineage,) = self
             .conn
             .query_row(

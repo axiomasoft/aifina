@@ -21,6 +21,10 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
         &aifina_schema_gen::ru_usn_tables::upgrade_sql(true)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?,
     );
+    ddl.push_str(
+        &aifina_schema_gen::primary_doc_tables::upgrade_sql(true)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?,
+    );
     ddl.push_str(super::ru_tks::MIGRATION);
     ddl.push_str(&aifina_schema_gen::bank_tables::acquiring_pg_upgrade());
     ddl.push_str(crate::treasury::MIGRATION);
@@ -40,12 +44,14 @@ pub(crate) mod transaction;
 use aifina_pack_ru_bank::storage as bank;
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
-    bank::command_ability(key)
+    super::primary_docs::command_ability(key)
+        .or_else(|| bank::command_ability(key))
         .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::command_ability(key))
 }
 /// Semantic views served by this transaction adapter.
 pub fn query_ability(key: &str) -> Option<&'static str> {
-    bank::query_ability(key)
+    aifina_docs::storage::query_ability(key)
+        .or_else(|| bank::query_ability(key))
         .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::query_ability(key))
 }
 
@@ -71,6 +77,9 @@ pub async fn command(
 ) -> Result<String, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
+    if super::primary_docs::command_ability(key).is_some() {
+        return super::primary_docs::command(conn, ctx, key, &raw, idempotency, now).await;
+    }
     if bank::command_ability(key).is_some() {
         return bank::enqueue(
             &mut transaction::Transaction(conn),
@@ -103,6 +112,16 @@ pub async fn query(
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), false)?;
+    if aifina_docs::storage::query_ability(key).is_some() {
+        return aifina_pack_ru_connector::primary_print::query(
+            &mut transaction::Transaction(conn),
+            ctx,
+            key,
+            filters["id"].as_str(),
+            now,
+        )
+        .await;
+    }
     if bank::query_ability(key).is_some() {
         let filters =
             canonicalize_jcs_string(filters).map_err(aifina_tax::adapters::storage::failure)?;

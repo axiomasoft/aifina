@@ -1,0 +1,46 @@
+{
+  "ON_CHETOP_1_998_01_05_01_04.xsd": {
+    "source": "https://developer.kontur.ru/doc/diadoc-api/xsd/ON_CHETOP_1_998_01_05_01_04.xsd",
+    "sha256": "ae56e25ae5744a7a1231cc174eab76a688fa6a4715d168ea61c5755fd46a2ee4"
+  },
+  "ON_NKORSCHFDOPPOK_1_996_04_05_02_01.xsd": {
+    "source": "https://developer.kontur.ru/doc/diadoc-api/xsd/ON_NKORSCHFDOPPOK_1_996_04_05_02_01.xsd",
+    "sha256": "1cf163c4dd515d552b40ec6bbd74cc9619ff045238e162501fbf24324cb1a628"
+  },
+  "ON_NKORSCHFDOPPR_1_996_03_05_02_01.xsd": {
+    "source": "https://developer.kontur.ru/doc/diadoc-api/xsd/ON_NKORSCHFDOPPR_1_996_03_05_02_01.xsd",
+    "sha256": "9637b5c712d4934ce8f8a16fbb117a79afba9b868b5c2ff1b0064d1d213cc328"
+  },
+  "ON_NSCHFDOPPOK_1_997_02_05_03_01.xsd": {
+    "source": "https://developer.kontur.ru/doc/diadoc-api/xsd/ON_NSCHFDOPPOK_1_997_02_05_03_01.xsd",
+    "sha256": "41f04bd6d880fda4d00f2d4cf685fe1be733eedba759df930ea9a9b27179ccdf"
+  },
+  "ON_NSCHFDOPPR_1_997_01_05_03_05.xsd": {
+    "source": "https://www.nalog.ru/html/sites/www.new.nalog.ru/files/about_fts/docs/xsd/14414412.zip",
+    "sha256": "9bd06a0c6eaffd33e011efc0a7bf96346bcbf14ea1da9b88049c96a30f1b8221"
+  },
+  "ON_TRNACLGROT_1_973_01_05_01_01_v1.xsd": {
+    "source": "https://developer.kontur.ru/doc/diadoc-api/xsd/ON_TRNACLGROT_1_973_01_05_01_01_v1.xsd",
+    "sha256": "7ea44955912aa233d6f70da6d4a19eddd0d3ef6f41246588b509b5724a630bea"
+  },
+  "ON_TRNACLGRPO_1_973_05_05_01_01_v1.xsd": {
+    "source": "https://developer.kontur.ru/doc/diadoc-api/xsd/ON_TRNACLGRPO_1_973_05_05_01_01_v1.xsd",
+    "sha256": "33da85b121a9de147fb8bfc25e1208dee3007dd127236d8cbe960c85ebbf2374"
+  },
+  "ON_TRNACLPPRIN_1_973_02_05_01_01_v1.xsd": {
+    "source": "https://developer.kontur.ru/doc/diadoc-api/xsd/ON_TRNACLPPRIN_1_973_02_05_01_01_v1.xsd",
+    "sha256": "f1549e164b2c4774838c83960c33ba62762c63609b3e7801d31f587866ddf11a"
+  },
+  "ON_TRNACLPVYN_1_973_06_05_01_01_v1.xsd": {
+    "source": "https://developer.kontur.ru/doc/diadoc-api/xsd/ON_TRNACLPVYN_1_973_06_05_01_01_v1.xsd",
+    "sha256": "fd1a17ed6419040b001d36fc443255b05c7840c5912129a3368eb3f900ae699d"
+  },
+  "ON_TRNPUDGO_1_973_08_05_01_01.xsd": {
+    "source": "https://developer.kontur.ru/doc/diadoc-api/xsd/ON_TRNPUDGO_1_973_08_05_01_01.xsd",
+    "sha256": "5593e644be03376486ec26ee1ef0e70d85b437e2125aaf05b1d49cbc07474169"
+  },
+  "ON_TRNPUDPER_1_973_07_05_01_02.xsd": {
+    "source": "https://developer.kontur.ru/doc/diadoc-api/xsd/ON_TRNPUDPER_1_973_07_05_01_02.xsd",
+    "sha256": "16a264c8b7f6b8fbc69025c8216145170a6de10723819aeb8e2a3e5b23e652ef"
+  }
+}

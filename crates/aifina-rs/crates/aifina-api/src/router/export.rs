@@ -21,18 +21,6 @@ pub(super) async fn handle_export_xlsx(
     headers: HeaderMap,
     Extension(pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
-    let Some(claim) = pctx.idempotency_claim.clone() else {
-        return jcs_problem_response(&ProblemDetails::from_code(
-            "aifina.idempotency.key_missing",
-            "Idempotency-Key required for streaming_artifact export",
-        ));
-    };
-    let mut tx_guard = ActiveTxCommitGuard::enter(
-        Arc::clone(&state),
-        pctx.tenant_ctx.org_id.to_string(),
-        &claim,
-    );
-
     let title = pctx
         .parsed_body
         .get("sheetTitle")
@@ -44,6 +32,28 @@ pub(super) async fn handle_export_xlsx(
     )
     .into_bytes();
     let content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+    serve_artifact(state, headers, pctx, artifact_bytes, content_type).await
+}
+
+pub(crate) async fn serve_artifact(
+    state: Arc<ApiState>,
+    headers: HeaderMap,
+    pctx: PipelineRequestContext,
+    artifact_bytes: Vec<u8>,
+    content_type: &'static str,
+) -> Response<Body> {
+    let Some(claim) = pctx.idempotency_claim.clone() else {
+        return jcs_problem_response(&ProblemDetails::from_code(
+            "aifina.idempotency.key_missing",
+            "Idempotency-Key required for streaming_artifact export",
+        ));
+    };
+    let mut tx_guard = ActiveTxCommitGuard::enter(
+        Arc::clone(&state),
+        pctx.tenant_ctx.org_id.to_string(),
+        &claim,
+    );
 
     // Acquire exclusive TX2 CAS lock BEFORE writing custody artifact!
     if let Some(router) = &state.placement_router {

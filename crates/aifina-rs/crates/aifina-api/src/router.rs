@@ -21,6 +21,7 @@ use endpoints::{
     handle_ws_intents,
 };
 use export::handle_export_xlsx;
+pub(crate) use export::serve_artifact;
 use payments::{
     handle_batch_sign_payments, handle_finbridge_wakeup, handle_flexcrm_deal_invoices,
     handle_submit_statutory_report,
@@ -299,6 +300,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             "/api/v1/treasury/forecast",
             get(forecast::read).post(forecast::generate),
         )
+        .merge(crate::routes::primary_docs::router())
         .merge(crate::routes::treasury::router())
         .merge(crate::routes::partner::partner_router())
         .merge(crate::routes::personas::personas_router())

@@ -122,7 +122,8 @@ impl Libxml2XsdValidator {
             }
         }
 
-        let violations = libxml2_ffi::validate_xml_against_xsd_libxml2(&utf8_xml, xsd_bytes)
+        let utf8_xsd = maybe_transcode_cp1251(xsd_bytes);
+        let violations = libxml2_ffi::validate_xml_against_xsd_libxml2(&utf8_xml, &utf8_xsd)
             .map_err(|err| {
                 if err == "doctype_or_entity_forbidden" {
                     ProblemDetails::from_code(

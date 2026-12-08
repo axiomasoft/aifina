@@ -1,0 +1,10 @@
+{
+  "expectedDraftRevision": 1,
+  "resources": {
+    "lin_00000000000000000000000002": {
+      "scopeKind": "STOCK_SKU",
+      "warehouseId": "whs_00000000000000000000000007",
+      "itemVariantId": "sku_00000000000000000000000008"
+    }
+  }
+}

@@ -14,6 +14,18 @@ const LINE: &str = "doc_primary_line";
 const ADVANCE: &str = "doc_advance_invoice_link";
 const TRACE: &str = "doc_line_marking_trace";
 
+/// Compile the primary extension for a fresh or previously initialized data plane.
+pub fn upgrade_sql(pg: bool) -> Result<String, crate::SchemaGenError> {
+    tables()
+        .iter()
+        .map(if pg {
+            crate::DualDbDdlCompiler::compile_pg19
+        } else {
+            crate::DualDbDdlCompiler::compile_sqlite_strict
+        })
+        .collect()
+}
+
 fn amounts(columns: &mut Vec<ColumnSpec>) {
     columns.extend([
         req("net_minor", Minor)

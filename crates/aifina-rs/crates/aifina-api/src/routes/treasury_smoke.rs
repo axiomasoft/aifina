@@ -160,19 +160,22 @@ async fn treasury_request_smoke_http_approval_calendar_and_visibility() -> Resul
 }
 
 pub(super) fn finance_session(f: &BankFixture) -> Result<BearerSession, Error> {
+    persona_session(f, PersonaId::Cfo)
+}
+pub(super) fn persona_session(f: &BankFixture, role: PersonaId) -> Result<BearerSession, Error> {
     let mut session = f
         .state
         .lookup_bearer_session("operator")
         .ok_or("operator")?;
     session.actor_id = ActorId::generate();
     session.session_id = SessionId::generate();
-    session.active_role_id = PersonaId::Cfo.as_str().into();
+    session.active_role_id = role.as_str().into();
     f.state.authz.grant_role(
         UserRoleAssignment {
             id: "finance".into(),
             org_id: f.org.clone(),
             user_id: session.actor_id.to_string(),
-            role_id: PersonaId::Cfo.builtin_role_key().into(),
+            role_id: role.builtin_role_key().into(),
             valid_from_secs: 0,
             valid_to_secs: None,
             granted_by: "owner".into(),

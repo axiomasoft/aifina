@@ -112,6 +112,13 @@ pub struct RenderedPdfaArtifact {
 
 /// Compiles a sandboxed Typst template into deterministic `PDF/A-2u` or `PDF/A-3u`.
 pub fn compile_pdfa(req: &RenderTypstPdfaRequest) -> Result<RenderedPdfaArtifact, RenderError> {
+    compile_with_relationship(req, AttachedFileRelationship::Alternative)
+}
+
+pub(crate) fn compile_with_relationship(
+    req: &RenderTypstPdfaRequest,
+    relationship: AttachedFileRelationship,
+) -> Result<RenderedPdfaArtifact, RenderError> {
     let started = Instant::now();
 
     // 1. Enforce statutory signature policy guard (blocks Facsimile on all statutory docs).
@@ -183,7 +190,7 @@ pub fn compile_pdfa(req: &RenderTypstPdfaRequest) -> Result<RenderedPdfaArtifact
     //     (auto-attaching without user-string interpolation if the template omitted `#pdf.attach`),
     //     and fail closed if no matching `AttachElem` is present before PDF export.
     if let Some((norm_xml, expected_rel_path, expected_bytes)) = expected_attach {
-        match inspect_attachment(&document, &expected_rel_path, expected_bytes)? {
+        match inspect_attachment(&document, &expected_rel_path, expected_bytes, relationship)? {
             AttachmentPresence::PresentMatching => {}
             AttachmentPresence::Missing => {
                 let meta_vpath = next_internal_virtual_path(&virtual_files);
@@ -191,8 +198,14 @@ pub fn compile_pdfa(req: &RenderTypstPdfaRequest) -> Result<RenderedPdfaArtifact
                 let mut augmented_main = req.template_bundle.main_typ.clone();
                 augmented_main.push_str("\n#pdf.attach(read(\"");
                 augmented_main.push_str(&meta_vpath);
+                augmented_main.push_str("\"), relationship: \"");
+                augmented_main.push_str(if relationship == AttachedFileRelationship::Source {
+                    "source"
+                } else {
+                    "alternative"
+                });
                 augmented_main.push_str(
-                    "\"), relationship: \"alternative\", mime-type: \"application/xml\", description: \"Embedded FNS XML\")\n",
+                    "\", mime-type: \"application/xml\", description: \"Embedded FNS XML\")\n",
                 );
                 document = compile_world(
                     &augmented_main,
@@ -202,7 +215,12 @@ pub fn compile_pdfa(req: &RenderTypstPdfaRequest) -> Result<RenderedPdfaArtifact
                     det_datetime,
                 )?;
                 if !matches!(
-                    inspect_attachment(&document, &expected_rel_path, expected_bytes)?,
+                    inspect_attachment(
+                        &document,
+                        &expected_rel_path,
+                        expected_bytes,
+                        relationship
+                    )?,
                     AttachmentPresence::PresentMatching
                 ) {
                     return Err(RenderError::PdfaConformanceFailed(format!(
@@ -285,6 +303,7 @@ fn inspect_attachment(
     document: &PagedDocument,
     expected_rel_path: &str,
     expected_bytes: &[u8],
+    expected_relationship: AttachedFileRelationship,
 ) -> Result<AttachmentPresence, RenderError> {
     let elements = document.introspector().query(&AttachElem::ELEM.select());
     for elem in &elements {
@@ -298,9 +317,9 @@ fn inspect_attachment(
             }
             let style = StyleChain::default();
             let relationship = attach.relationship.get(style);
-            if relationship != Some(AttachedFileRelationship::Alternative) {
+            if relationship != Some(expected_relationship) {
                 return Err(RenderError::PdfaConformanceFailed(format!(
-                    "embedded attachment '{expected_rel_path}' must have /AFRelationship /Alternative, got {relationship:?}"
+                    "embedded attachment '{expected_rel_path}' must have /AFRelationship {expected_relationship:?}, got {relationship:?}"
                 )));
             }
             let mime_type = attach.mime_type.get_ref(style);

@@ -74,7 +74,16 @@ pub(crate) async fn execute_query(
     pctx: PipelineRequestContext,
     query: QueryRequest,
 ) -> Response<Body> {
-    match state.semantic_query.execute(&pctx.tenant_ctx, query).await {
+    query_response(
+        &pctx,
+        state.semantic_query.execute(&pctx.tenant_ctx, query).await,
+    )
+}
+pub(super) fn query_response(
+    pctx: &PipelineRequestContext,
+    result: Result<aifina_ports::QueryPage, aifina_core::ProblemDetails>,
+) -> Response<Body> {
+    match result {
         Ok(page) => {
             let env = SuccessEnvelope {
                 data: page.data,

@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aifina-docs.workspace = true
 aifina-treasury.workspace = true
 aifina-pack-ru-bank.workspace = true
 aifina-pack-ru-connector.workspace = true

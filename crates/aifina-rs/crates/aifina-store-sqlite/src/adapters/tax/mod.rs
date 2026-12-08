@@ -26,6 +26,10 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
     );
     sql.push_str(include_str!("../../../sql/sys_outbox.sql"));
+    sql.push_str(
+        &aifina_schema_gen::primary_doc_tables::upgrade_sql(false)
+            .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
+    );
     sql.push_str(super::ru_tks::MIGRATION);
     crate::treasury::upgrade_acquiring(conn).map_err(backend)?;
     sql.push_str(crate::treasury::MIGRATION);
@@ -45,12 +49,14 @@ pub(crate) mod transaction;
 use aifina_pack_ru_bank::storage as bank;
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
-    bank::command_ability(key)
+    super::primary_docs::command_ability(key)
+        .or_else(|| bank::command_ability(key))
         .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::command_ability(key))
 }
 /// Semantic views served by this transaction adapter.
 pub fn query_ability(key: &str) -> Option<&'static str> {
-    bank::query_ability(key)
+    aifina_docs::storage::query_ability(key)
+        .or_else(|| bank::query_ability(key))
         .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::query_ability(key))
 }
 
@@ -74,7 +80,11 @@ pub fn command(
     }
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(failure)?;
-    let result = if bank::command_ability(key).is_some() {
+    let result = if super::primary_docs::command_ability(key).is_some() {
+        super::primary_docs::command(conn, ctx, key, &raw, idempotency, now)
+            .now_or_never()
+            .ok_or_else(|| failure("SQLite command yielded"))??
+    } else if bank::command_ability(key).is_some() {
         bank::enqueue(
             &mut transaction::Transaction(conn),
             ctx,
@@ -124,6 +134,17 @@ pub fn query(
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
+    if aifina_docs::storage::query_ability(key).is_some() {
+        return aifina_pack_ru_connector::primary_print::query(
+            &mut transaction::Transaction(conn),
+            ctx,
+            key,
+            filters["id"].as_str(),
+            now,
+        )
+        .now_or_never()
+        .ok_or_else(|| failure("SQLite query yielded"))?;
+    }
     if bank::query_ability(key).is_some() {
         let filters =
             canonicalize_jcs_string(filters).map_err(aifina_tax::adapters::storage::failure)?;

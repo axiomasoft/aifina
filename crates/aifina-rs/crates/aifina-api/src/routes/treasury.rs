@@ -148,6 +148,7 @@ pub(crate) async fn admit(
     body: &mut Value,
     now: i64,
 ) -> Result<(), ProblemDetails> {
+    super::primary_docs::admit(state, ctx, template, path, body, now)?;
     let ability = match (method, template) {
         ("POST", super::bank_payment_orders::ORDERS | super::bank_connections::QR) => {
             Some("bank.draft.create")

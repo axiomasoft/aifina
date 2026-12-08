@@ -1,0 +1,108 @@
+//! Ledger and graph adapters enlisted in the same externally owned receipt transaction.
+use crate::{invalid, model::PrimaryDocument, storage};
+use aifina_core::{DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ledger::ports::DocumentRepository;
+use aifina_ports::{
+    BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery,
+};
+use aifina_tax::ports::TaxStorePort;
+use serde_json::json;
+
+/// Borrow the same connection for the ledger, normalized graph and local number series.
+pub trait PrimaryTransaction: DocumentRepository {
+    /// Dialect for exact numeric bindings.
+    const POSTGRES: bool;
+    /// Existing transaction-bound row adapter.
+    fn data(&mut self) -> impl TaxStorePort;
+    /// Writer's numbering subseries.
+    fn writer_node(&self) -> Result<String, ProblemDetails>;
+}
+
+/// Stage the operation before the host's outbox and receipt CAS.
+pub async fn command<T: PrimaryTransaction>(
+    tx: &mut T,
+    ctx: &TenantCtx,
+    key: &str,
+    v: &str,
+    idempotency: &str,
+) -> Result<String, ProblemDetails> {
+    let id = if key == storage::POST {
+        let post: storage::Post = serde_json::from_str(v).map_err(invalid)?;
+        aifina_tax::adapters::dispatch::verify_org(&mut tx.data(), ctx).await?;
+        let (date, _) = storage::lock(tx, &post.doc_id, post.expected_draft_revision).await?;
+        let doc = storage::load(&mut tx.data(), ctx, &post.doc_id).await?;
+        let moves = storage::movements(&mut tx.data(), ctx, &doc, &post).await?;
+        let node = tx.writer_node()?;
+        storage::post(tx, &post, date, &node, idempotency, moves).await?;
+        post.doc_id
+    } else {
+        let (doc, draft) = storage::prepare(&mut tx.data(), ctx, key, v).await?;
+        if let Some((d, data)) = draft {
+            tx.create(&d).await?;
+            tx.data()
+                .execute(
+                    "UPDATE doc_header SET ext=$3 WHERE org_id=$1 AND id=$2 AND status='DRAFT'",
+                    vec![
+                        ctx.org_id.as_str().into(),
+                        d.doc_id.as_str().into(),
+                        data.into(),
+                    ],
+                )
+                .await?;
+        }
+        let h = &doc.header;
+        let (date, currency) = storage::lock(tx, &h.id, 0).await?;
+        if date != h.economic_date || currency != h.totals.net.currency {
+            return Err(invalid("ledger date or currency mismatch"));
+        }
+        storage::save(&mut tx.data(), ctx, &doc, T::POSTGRES).await?;
+        tx.finish_patch(&h.id, 0, h.totals.gross, h.totals.vat)
+            .await?;
+        h.id.clone()
+    };
+    canonicalize_jcs_string(&json!({"aggregateId":id})).map_err(invalid)
+}
+
+/// Typed repository over the configured PG or standalone CQRS host, retaining receipt admission.
+pub struct CqrsRepository<'a> {
+    /// Admitted production command bus.
+    pub commands: &'a dyn CommandBus,
+    /// Tenant-scoped production query router.
+    pub queries: &'a dyn SemanticQuery,
+}
+impl crate::ports::PrimaryDocumentRepository for CqrsRepository<'_> {
+    fn save<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        key: &'a str,
+        document: PrimaryDocument,
+    ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+        Box::pin(async move {
+            let cmd = CommandEnvelope {
+                command_key: crate::commands::SAVE.into(),
+                idempotency_key: key.into(),
+                payload: serde_json::to_value(document).map_err(invalid)?,
+            };
+            self.commands.dispatch(ctx, cmd).await
+        })
+    }
+    fn get<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        id: &'a DocumentId,
+    ) -> BoxFuture<'a, Result<Option<PrimaryDocument>, ProblemDetails>> {
+        Box::pin(async move {
+            let query = QueryRequest {
+                view_key: crate::commands::GET.into(),
+                filters: json!({"id":id}),
+                limit: 1,
+                cursor: None,
+            };
+            match self.queries.execute(ctx, query).await {
+                Ok(page) => serde_json::from_value(page.data).map(Some).map_err(invalid),
+                Err(p) if p.status == 404 => Ok(None),
+                Err(p) => Err(p),
+            }
+        })
+    }
+}

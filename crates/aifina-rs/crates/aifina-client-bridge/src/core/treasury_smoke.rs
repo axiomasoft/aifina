@@ -67,3 +67,50 @@ async fn forecast_native_command_receipt_and_ninety_day_projection()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn primary_doc_native_receipt_and_rollback() -> Result<(), Box<dyn std::error::Error>> {
+    let (_root, _dir, _seal, org, init) = initialize().await?;
+    let tx = init.core.engine.host.begin_immediate_write().await?;
+    tx.conn()?.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,1,'Company','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}') ON CONFLICT(id) DO NOTHING",[org.as_str()])?;
+    tx.conn()?.execute_batch(
+        &include_str!("../../../aifina-testkit/fixtures/primary_document/seed.sql")
+            .replace("{org}", org.as_str()),
+    )?;
+    tx.commit()?;
+    let create: Value = serde_json::from_str(include_str!(
+        "../../../aifina-testkit/fixtures/primary_document/create.json"
+    ))?;
+    let id = &create["document"]["header"]["id"];
+    let send = async |c: Call| -> Result<_, Box<dyn std::error::Error>> {
+        Ok(dispatch_command(&init.core, envelope(&org, c)?)
+            .await?
+            .idempotency_replayed)
+    };
+    send(Call::new(
+        "docs.create_primary",
+        "primary-draft",
+        create.clone(),
+    ))
+    .await?;
+    let mut post: Value = serde_json::from_str(include_str!(
+        "../../../aifina-testkit/fixtures/primary_document/post.json"
+    ))?;
+    post["docId"] = id.clone();
+    let mut stale = post.clone();
+    stale["expectedDraftRevision"] = json!(0);
+    assert!(
+        send(Call::new("docs.post_primary", "primary-stale", stale))
+            .await
+            .is_err()
+    );
+    let cmd = || Call::new("docs.post_primary", "primary-post", post.clone());
+    assert!(!send(cmd()).await?);
+    assert!(send(cmd()).await?);
+    let observed: Value = (callbacks!(query, init.core))("docs.primary", json!({"id":id})).await?;
+    assert_eq!(observed, create["document"]);
+    let tx = init.core.engine.host.begin_immediate_write().await?;
+    let facts:(i64,i64,i64)=tx.conn()?.query_row("SELECT (SELECT count(*) FROM local_cmd_receipt WHERE command_type='docs.post_primary'),count(*),sum(amount_minor) FROM accum_generic_movement WHERE org_id=?1",[org.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    assert_eq!(facts, (1, 1, 12200));
+    Ok(())
+}

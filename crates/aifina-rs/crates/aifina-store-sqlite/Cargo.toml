@@ -13,6 +13,7 @@ default = ["storage-safety-gate"]
 storage-safety-gate = []
 
 [dependencies]
+aifina-docs.workspace = true
 aifina-treasury.workspace = true
 aifina-pack-ru-bank.workspace = true
 aifina-pack-ru-connector.workspace = true

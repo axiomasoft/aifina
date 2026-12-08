@@ -1,0 +1,157 @@
+//! Authenticated primary-document commands, projection and immutable statutory artifacts.
+use crate::{
+    middleware::PipelineRequestContext,
+    router::{ApiState, dispatch_idempotent_command, serve_artifact},
+    wire::jcs_problem_response,
+};
+use aifina_core::{DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_docs::{commands::GET, storage};
+
+use aifina_ports::QueryRequest;
+use aifina_render::StampMode;
+use axum::{
+    Router,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
+    response::Response,
+    routing::post,
+};
+
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+const ROOT: &str = "/api/v1/docs/primary";
+const ONE: &str = "/api/v1/docs/primary/{docId}";
+const POST: &str = "/api/v1/docs/primary/{docId}/post";
+const RENDER: &str = "/api/v1/docs/primary/{docId}/render-pdf";
+fn bad(e: impl ToString) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string()).with_status(422)
+}
+fn document_query(key: &str, id: &str) -> QueryRequest {
+    QueryRequest {
+        view_key: key.into(),
+        filters: json!({"id": id}),
+        cursor: None,
+        limit: 1,
+    }
+}
+pub(crate) fn router() -> Router<Arc<ApiState>> {
+    Router::new()
+        .route(ROOT, post(create))
+        .route(ONE, axum::routing::get(get))
+        .route(POST, post(post_doc))
+        .route(RENDER, post(render))
+}
+pub(crate) fn admit(
+    s: &ApiState,
+    ctx: &TenantCtx,
+    template: &str,
+    path: &str,
+    body: &mut Value,
+    now: i64,
+) -> Result<(), ProblemDetails> {
+    let ability = match template {
+        ROOT => "doc.primary.draft",
+        ONE | RENDER => "doc.primary.read",
+        POST => "doc.primary.post",
+        _ => return Ok(()),
+    };
+    if let Some(p) = s
+        .authz
+        .evaluate_and_record_trace(ctx, ability, &Default::default(), now)?
+        .1
+    {
+        return Err(p);
+    }
+    if template == POST {
+        let id =
+            DocumentId::parse(path.split('/').rev().nth(1).unwrap_or_default()).map_err(bad)?;
+        let obj = body
+            .as_object_mut()
+            .ok_or_else(|| bad("posting fields required"))?;
+        if obj
+            .insert("docId".into(), json!(id))
+            .is_some_and(|v| v != json!(id))
+        {
+            return Err(bad("document identity conflicts with path"));
+        }
+    }
+    Ok(())
+}
+#[utoipa::path(post,path="/api/v1/docs/primary",tag="primary-docs",request_body(content=Object,description="directionId, document and optional immutable renderData"),params(("Idempotency-Key"=String,Header)),responses((status=201,description="Draft and primary graph saved")))]
+pub(crate) async fn create(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    dispatch_idempotent_command(
+        s,
+        c,
+        storage::CREATE,
+        StatusCode::CREATED,
+        |v| json!({"aggregateId":v["document"]["header"]["id"]}),
+    )
+    .await
+}
+#[utoipa::path(get,path="/api/v1/docs/primary/{docId}",tag="primary-docs",params(("docId"=String,Path)),responses((status=200,description="Primary document, ordered lines, marks and advance references")))]
+pub(crate) async fn get(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    Path(id): Path<String>,
+) -> Response {
+    use aifina_ports::SemanticQuery;
+    let repo = aifina_docs::transaction::CqrsRepository {
+        commands: s.command_bus.as_ref(),
+        queries: s.semantic_query.as_ref(),
+    };
+    super::personas::query_response(
+        &c,
+        aifina_docs::commands::PrimaryDocHandlers(repo)
+            .execute(&c.tenant_ctx, document_query(GET, &id))
+            .await,
+    )
+}
+#[utoipa::path(post,path="/api/v1/docs/primary/{docId}/post",tag="primary-docs",request_body(content=Object,description="expectedDraftRevision and resources keyed by primary line ID"),params(("docId"=String,Path),("Idempotency-Key"=String,Header)),responses((status=200,description="Posted and numbered inside the receipt transaction")))]
+pub(crate) async fn post_doc(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    dispatch_idempotent_command(
+        s,
+        c,
+        storage::POST,
+        StatusCode::OK,
+        |v| json!({"aggregateId":v["docId"]}),
+    )
+    .await
+}
+#[utoipa::path(post,path="/api/v1/docs/primary/{docId}/render-pdf",tag="primary-docs",request_body(content=Object,description="Optional stampMode"),params(("docId"=String,Path),("Idempotency-Key"=String,Header)),responses((status=200,description="Archival PDF with immutable source for electronic forms",content_type="application/pdf")))]
+pub(crate) async fn render(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let result = async {
+        let page = s
+            .semantic_query
+            .execute(&c.tenant_ctx, document_query(storage::PRINT, &id))
+            .await?;
+        let stamp = c
+            .parsed_body
+            .get("stampMode")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(bad)?
+            .unwrap_or(StampMode::None);
+        let projection = canonicalize_jcs_string(&page.data).map_err(bad)?;
+        aifina_pack_ru_connector::primary_print::render_saved(&projection, stamp)
+            .await
+            .map(|p| p.pdf_bytes)
+    }
+    .await;
+    match result {
+        Ok(bytes) => serve_artifact(s, headers, c, bytes, "application/pdf").await,
+        Err(p) => jcs_problem_response(&p),
+    }
+}

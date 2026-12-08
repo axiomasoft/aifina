@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 pub mod law_watch;
+pub mod primary_print;
+pub mod upd_503_ukd_502;
 
 /// Typed domain records, signed `.atcp` pack configuration, and outbound storage port.
 pub mod ports;

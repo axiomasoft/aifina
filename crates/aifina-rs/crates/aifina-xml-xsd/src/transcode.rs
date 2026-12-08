@@ -9,7 +9,7 @@ use encoding_rs::WINDOWS_1251;
 pub fn transcode_cp1251_xml(raw: &[u8]) -> Vec<u8> {
     let (decoded, _, _) = WINDOWS_1251.decode(raw);
     let mut s = decoded.into_owned();
-    let head_len = s.len().min(256);
+    let head_len = s.floor_char_boundary(s.len().min(256));
     if let Some(pos) = s[..head_len].to_ascii_lowercase().find("windows-1251") {
         let quote = s.as_bytes().get(pos + 12).copied().unwrap_or(b'"');
         if quote == b'"' || quote == b'\'' {

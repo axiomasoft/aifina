@@ -1,0 +1,91 @@
+{
+  "document": {
+    "header": {
+      "id": "doc_00000000000000000000000001",
+      "kind": "UPD_503",
+      "economic_date": "2026-04-15",
+      "doc_signed_on": "2026-04-15",
+      "edo_received_on": null,
+      "accepted_on": null,
+      "buyer_accept_code": null,
+      "minor_exponent": 2,
+      "totals": {
+        "net": {
+          "currency": "RUB",
+          "minor": "12200"
+        },
+        "vat": {
+          "currency": "RUB",
+          "minor": "2684"
+        },
+        "gross": {
+          "currency": "RUB",
+          "minor": "14884"
+        }
+      }
+    },
+    "lines": [
+      {
+        "id": "lin_00000000000000000000000002",
+        "qty_scaled_11": "200000000000",
+        "price_scaled_11": "6100000000000",
+        "accepted_qty_scaled_11": null,
+        "vat_rate": {
+          "num": 22,
+          "den": 100
+        },
+        "rounding": "HALF_UP",
+        "totals": {
+          "net": {
+            "currency": "RUB",
+            "minor": "12200"
+          },
+          "vat": {
+            "currency": "RUB",
+            "minor": "2684"
+          },
+          "gross": {
+            "currency": "RUB",
+            "minor": "14884"
+          }
+        },
+        "traces": [
+          {
+            "id": "trc_00000000000000000000000003",
+            "code": "LOT-7"
+          }
+        ]
+      }
+    ],
+    "advance_invoices": [
+      {
+        "id": "lnk_00000000000000000000000004",
+        "advance_invoice_id": "doc_00000000000000000000000005",
+        "invoice_number": "А-7",
+        "invoice_date": "2026-02-13"
+      }
+    ]
+  },
+  "directionId": "dir_00000000000000000000000006",
+  "renderData": {
+    "sellerTitle": {
+      "fileId": "ON_NSCHFDOPPR_2BM-7701_2BE-7702_20260415_8f14e45f-ceea-467a-9538-1234567890ab_0_0_0_0_0_00",
+      "number": "412",
+      "time": "14.20.00",
+      "seller": {
+        "name": "Продавец",
+        "inn": "7701234567"
+      },
+      "buyer": {
+        "name": "Покупатель",
+        "inn": "7707654321"
+      },
+      "signerName": "Иван",
+      "signerSurname": "Иванов",
+      "payment": {
+        "number": "88",
+        "date": "2026-03-10"
+      }
+    }
+  }
+}

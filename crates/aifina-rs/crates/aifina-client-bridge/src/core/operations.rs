@@ -379,6 +379,36 @@ impl LocalCoreEngine {
         document_id: &str,
         standard: &str,
     ) -> Result<(BinaryDocumentMeta, Vec<u8>), ProblemDetailsDto> {
+        if template_id == aifina_docs::commands::GET {
+            let filters =
+                canonicalize_jcs_string(&serde_json::json!({"id":document_id})).map_err(|e| {
+                    problem_from_core(ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        e.to_string(),
+                    ))
+                })?;
+            let raw = self
+                .read_metadata(aifina_docs::storage::PRINT.into(), &filters)
+                .await?;
+            let artifact = aifina_pack_ru_connector::primary_print::render_saved(
+                &raw,
+                aifina_render::StampMode::None,
+            )
+            .await
+            .map_err(problem_from_core)?;
+            let meta = BinaryDocumentMeta {
+                mime_type: "application/pdf".into(),
+                pdf_standard: artifact.profile.label().into(),
+                sha256_hex: hex::encode(Sha256::digest(&artifact.pdf_bytes)),
+                page_count: u32::try_from(artifact.page_count).map_err(|_| {
+                    problem_from_core(ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        "too many pages",
+                    ))
+                })?,
+            };
+            return Ok((meta, artifact.pdf_bytes));
+        }
         let payload = format!(
             "%PDF-1.7\n%AiFina template={template_id} doc={document_id} std={standard}\n%%EOF\n"
         )
