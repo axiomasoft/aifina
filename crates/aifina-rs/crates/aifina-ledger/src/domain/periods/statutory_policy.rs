@@ -333,6 +333,9 @@ pub struct OrgClosePolicyElections {
     /// Whether special simplified tax regime applies instead of general profit tax.
     #[serde(default)]
     pub special_tax_regime: bool,
+    /// Optional explicit tax regime code binding (`tax_rule.regime_code`) for multi-pack disambiguation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax_regime_code: Option<String>,
 }
 
 impl OrgClosePolicyElections {
@@ -340,6 +343,13 @@ impl OrgClosePolicyElections {
     pub fn validate(&self) -> Result<(), ProblemDetails> {
         if self.transit_max_business_days == 0 {
             return Err(invalid("transitMaxBusinessDays must be >= 1"));
+        }
+        if self
+            .tax_regime_code
+            .as_deref()
+            .is_some_and(|code| code.trim().is_empty())
+        {
+            return Err(invalid("taxRegimeCode must not be blank"));
         }
         Ok(())
     }
@@ -371,8 +381,14 @@ pub struct PinnedMonthClosePolicy {
     pub normative_fot_cap_rate: RationalRate,
     /// Normative advertising prize cap rate on YTD revenue (`1/100`).
     pub normative_rev_cap_rate: RationalRate,
-    /// Explicit rounding mode for all tax/close calculations.
+    /// Explicit rounding mode for general profit tax, FX, doubtful debt, and PBU 18/02.
     pub rounding: RoundingMode,
+    /// Explicit rounding mode for `LOSS_CARRYFORWARD_CAP` rule calculation.
+    pub loss_carryforward_rounding: RoundingMode,
+    /// Explicit rounding mode for `NORMATIVE_4PCT_FOT` ceiling calculation.
+    pub normative_fot_rounding: RoundingMode,
+    /// Explicit rounding mode for `NORMATIVE_1PCT_REV` ceiling calculation.
+    pub normative_rev_rounding: RoundingMode,
     /// Whether special simplified tax regime applies instead of general profit tax.
     #[serde(default)]
     pub special_tax_regime: bool,

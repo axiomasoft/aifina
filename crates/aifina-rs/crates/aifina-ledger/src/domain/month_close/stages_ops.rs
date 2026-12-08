@@ -315,20 +315,27 @@ pub fn plan_stage_3_doubtful_debt(
 }
 
 /// Stage 4: YTD normative expense ceilings (`4%` FOT / `1%` revenue) resolved from the verified pack,
-/// carrying the signed NU tax-ledger adjustment and `PERM_ART264_CAP_EXCESS` tag downstream.
+/// aggregating rows by `norm_code` so each annual statutory ceiling and rule rounding mode applies once,
+/// and carrying the signed NU tax-ledger adjustment and `PERM_ART264_CAP_EXCESS` tag downstream.
 pub fn evaluate_stage_4_normative_expenses(
     items: &[NormativeExpenseInput],
     live_ytd_fot_minor: i64,
     pol: &PinnedMonthClosePolicy,
     cur: CurrencyCode,
 ) -> Result<Stage4NormativePlan, ProblemDetails> {
+    #[derive(Default)]
+    struct RuleTotals {
+        ytd_actual_bu_minor: i64,
+        ytd_base_minor: Option<i64>,
+        already_admitted_nu_minor: i64,
+        period_booked_nu_minor: i64,
+    }
     let (oe, clr) = (
         pol.roles.code("other_expense")?,
         pol.roles.code("tax_norm_clearing")?,
     );
-    let mut outcomes = Vec::with_capacity(items.len());
-    let mut entries = Vec::new();
-    let (mut tot_adm, mut tot_exc) = (0i64, 0i64);
+    let mut grouped: std::collections::BTreeMap<String, RuleTotals> =
+        std::collections::BTreeMap::new();
     for it in items {
         if it.ytd_actual_bu_minor < 0
             || it.ytd_base_minor < 0
@@ -337,25 +344,59 @@ pub fn evaluate_stage_4_normative_expenses(
         {
             return Err(bad("Stage 4 < 0"));
         }
-        let (cap_rate, effective_base) = match it.norm_code.as_str() {
+        if !matches!(
+            it.norm_code.as_str(),
+            "NORMATIVE_4PCT_FOT" | "NORMATIVE_1PCT_REV"
+        ) {
+            return Err(bad(format!("unknown normative rule `{}`", it.norm_code)));
+        }
+        let acc = grouped.entry(it.norm_code.clone()).or_default();
+        acc.ytd_actual_bu_minor = sum_minor([acc.ytd_actual_bu_minor, it.ytd_actual_bu_minor])?;
+        acc.already_admitted_nu_minor =
+            sum_minor([acc.already_admitted_nu_minor, it.already_admitted_nu_minor])?;
+        acc.period_booked_nu_minor =
+            sum_minor([acc.period_booked_nu_minor, it.period_booked_nu_minor])?;
+        if it.ytd_base_minor > 0 {
+            match acc.ytd_base_minor {
+                Some(prev) if prev != it.ytd_base_minor => {
+                    return Err(bad(format!(
+                        "conflicting ytdBaseMinor ({prev} vs {}) for `{}`",
+                        it.ytd_base_minor, it.norm_code
+                    )));
+                }
+                _ => acc.ytd_base_minor = Some(it.ytd_base_minor),
+            }
+        }
+    }
+    let mut outcomes = Vec::with_capacity(grouped.len());
+    let mut entries = Vec::new();
+    let (mut tot_adm, mut tot_exc) = (0i64, 0i64);
+    for (norm_code, acc) in grouped {
+        let base_in = acc.ytd_base_minor.unwrap_or(0);
+        let (cap_rate, cap_rnd, effective_base) = match norm_code.as_str() {
             "NORMATIVE_4PCT_FOT" => (
                 pol.normative_fot_cap_rate,
-                it.ytd_base_minor
+                pol.normative_fot_rounding,
+                base_in
                     .checked_add(live_ytd_fot_minor.max(0))
                     .ok_or_else(|| rate_err("Stage 4 FOT overflow"))?,
             ),
-            "NORMATIVE_1PCT_REV" => (pol.normative_rev_cap_rate, it.ytd_base_minor),
+            "NORMATIVE_1PCT_REV" => (
+                pol.normative_rev_cap_rate,
+                pol.normative_rev_rounding,
+                base_in,
+            ),
             other => return Err(bad(format!("unknown normative rule `{other}`"))),
         };
-        let cap = apply_rational_rate(effective_base, cap_rate, pol.rounding).map_err(rate_err)?;
-        let ytd_adm = it.ytd_actual_bu_minor.min(cap);
+        let cap = apply_rational_rate(effective_base, cap_rate, cap_rnd).map_err(rate_err)?;
+        let ytd_adm = acc.ytd_actual_bu_minor.min(cap);
         let period_adm = ytd_adm
-            .checked_sub(it.already_admitted_nu_minor)
+            .checked_sub(acc.already_admitted_nu_minor)
             .ok_or_else(|| rate_err("Stage 4 admitted overflow"))?;
         let nu_adj = period_adm
-            .checked_sub(it.period_booked_nu_minor)
+            .checked_sub(acc.period_booked_nu_minor)
             .ok_or_else(|| rate_err("Stage 4 nu_adj overflow"))?;
-        let exc = sub_minor(it.ytd_actual_bu_minor, ytd_adm)?;
+        let exc = sub_minor(acc.ytd_actual_bu_minor, ytd_adm)?;
         if nu_adj != 0 {
             let (dr, cr) = if nu_adj > 0 { (oe, clr) } else { (clr, oe) };
             let entry = PlannedCloseEntry::new(
@@ -365,8 +406,8 @@ pub fn evaluate_stage_4_normative_expenses(
                 0,
                 abs_minor(nu_adj)?,
                 cur,
-                Some(it.norm_code.clone()),
-                format!("Stage4 {} NU adj", it.norm_code),
+                Some(norm_code.clone()),
+                format!("Stage4 {norm_code} NU adj"),
             )
             .with_tax(Some("pnl_99"), Some("PERM_ART264_CAP_EXCESS"));
             entries.push(entry);
@@ -374,7 +415,7 @@ pub fn evaluate_stage_4_normative_expenses(
         tot_adm = sum_minor([tot_adm, period_adm])?;
         tot_exc = sum_minor([tot_exc, exc])?;
         outcomes.push(NormativeCapOutcome {
-            norm_code: it.norm_code.clone(),
+            norm_code,
             ytd_cap_minor: cap,
             period_admitted_nu_minor: period_adm,
             period_nu_adjustment_minor: nu_adj,

@@ -92,6 +92,28 @@ pub fn combine_rates(a: RationalRate, b: RationalRate) -> Result<RationalRate, P
     RationalRate::new(rn, rd).map_err(rate_err)
 }
 
+/// Resolves period Stage 6V VAT 170 execution: non-quarter-end months return `Ok(None)`,
+/// while quarter-end months require an explicit [`Vat170Input`] (rejecting `None` and
+/// preserving an explicit all-zero schedule for an inactive quarter).
+pub fn resolve_period_vat_170_plan(
+    period: &str,
+    vat_170: Option<&Vat170Input>,
+    pol: &PinnedMonthClosePolicy,
+    cur: CurrencyCode,
+) -> Result<Option<Vat170Plan>, ProblemDetails> {
+    if !super::is_quarter_end_period(period) {
+        return Ok(None);
+    }
+    let vi = vat_170.ok_or_else(|| {
+        month_close_err(
+            "aifina.ledger.missing_vat170_schedule",
+            format!("ERR_MISSING_VAT170_SCHEDULE: quarter-end {period} requires explicit vat170"),
+            422,
+        )
+    })?;
+    plan_stage_6v_vat_proportion(&super::quarter_for_period(period)?, vi, pol, cur).map(Some)
+}
+
 /// Stage 6V: quarterly Art. 170 separate-VAT proportion and exact 5% barrier.
 pub fn plan_stage_6v_vat_proportion(
     qtr: &str,
@@ -226,8 +248,12 @@ pub fn plan_stage_8_current_tax(
     let comb = combine_rates(pol.profit_tax_fb_rate, pol.profit_tax_rb_rate)?;
     let ytd_pos = sum_minor([prior_base, ebt_nu])?.max(0);
     let ytd_base = if !pol.special_tax_regime && ytd_pos > 0 {
-        let cap = apply_rational_rate(ytd_pos, pol.loss_carryforward_cap, pol.rounding)
-            .map_err(rate_err)?;
+        let cap = apply_rational_rate(
+            ytd_pos,
+            pol.loss_carryforward_cap,
+            pol.loss_carryforward_rounding,
+        )
+        .map_err(rate_err)?;
         sub_minor(ytd_pos, avail_loss.min(cap))?
     } else {
         ytd_pos

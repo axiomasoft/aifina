@@ -214,10 +214,25 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
         capture_pg_rollback_snap(&admin, owner.org_id.as_str(), "2026-05").await?;
     assert_eq!(snap_after_http.runs.len(), 1);
     assert_eq!(snap_after_http.runs[0].1, "SUCCEEDED");
-    drop(app);
+    drop((first_body, app));
     http_pool.close().await;
 
-    // Reopen fresh Axum HTTP host & pool, replay same POST -> replayed receipt + unchanged effects + 409 on conflict!
+    // Read frozen receipt directly from `cmd_receipt` after discarding the first HTTP response,
+    // then reopen a fresh Axum HTTP host & pool and compare full canonical `data` on replay!
+    let frozen_raw: String = sqlx::query_scalar(
+        "SELECT result_json FROM public.cmd_receipt WHERE org_id=$1 AND idempotency_key='http-mc-lease-commit'",
+    )
+    .bind(owner.org_id.as_str())
+    .fetch_one(&admin)
+    .await
+    .map_err(|e| e.to_string())?;
+    let frozen_receipt: Value = serde_json::from_str(&frozen_raw).map_err(|e| e.to_string())?;
+    assert_eq!(frozen_receipt["outcome"], json!("EXECUTED_FRESH"));
+    assert!(
+        !frozen_receipt["emittedEntryIds"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
     let (http_pool2, app2) =
         open_http_host_with_owner(pg, DB, &owner, placement, payroll_handler(Arc::default()))
             .await?;
@@ -234,11 +249,8 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
         rep2,
         "reopened HTTP host must replay committed lease receipt"
     );
-    assert_eq!(
-        first_body, rep_bytes,
-        "first response and replay must be byte-identical"
-    );
     let rep_json: Value = serde_json::from_slice(&rep_bytes).map_err(|e| e.to_string())?;
+    assert_eq!(rep_json["data"], frozen_receipt);
     assert_eq!(
         rep_json["data"]["closeRunId"],
         json!(snap_after_http.runs[0].0)

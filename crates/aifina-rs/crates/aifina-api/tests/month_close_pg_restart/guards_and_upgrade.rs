@@ -5,18 +5,13 @@ use aifina_core::TenantCtx;
 use aifina_store_pg::{PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue};
 use aifina_testkit::month_close_scenario::RAW_HIRE_PII_TOKENS;
 
-/// Snapshot of durable PG 19 state for exact rollback comparison across late failures.
+/// Deterministic key-ordered snapshot of durable PG 19 rows (including `fin_journal_line`)
+/// for exact rollback verification across late replacement failures.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct PgRollbackSnap {
     pub(super) period_state: (String, i64),
     pub(super) runs: Vec<(String, String)>,
-    pub(super) entries: i64,
-    pub(super) seals: i64,
-    pub(super) vat_snaps: i64,
-    pub(super) dt_items: i64,
-    pub(super) dt_bals: i64,
-    pub(super) outbox: i64,
-    pub(super) receipts: i64,
+    pub(super) table_rows: Vec<(&'static str, Vec<String>)>,
 }
 
 pub(super) async fn capture_pg_rollback_snap(
@@ -40,37 +35,30 @@ pub(super) async fn capture_pg_rollback_snap(
     .fetch_all(admin)
     .await
     .map_err(|e| e.to_string())?;
-    let mut counts = [0_i64; 7];
-    for (idx, tbl) in [
-        "fin_journal_entry",
-        "fin_entry_seal",
-        "tax_vat_170_proportion_snap",
-        "tax_deferred_item_snap",
-        "tax_deferred_balance_snap",
-        "sys_outbox",
-        "cmd_receipt",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        counts[idx] = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM public.{tbl} WHERE org_id=$1"
+    let mut table_rows = Vec::with_capacity(8);
+    for (tbl, ord) in [
+        ("fin_journal_entry", "id"),
+        ("fin_journal_line", "entry_id, line_no"),
+        ("fin_entry_seal", "entry_id"),
+        ("tax_vat_170_proportion_snap", "id"),
+        ("tax_deferred_item_snap", "id"),
+        ("tax_deferred_balance_snap", "id"),
+        ("sys_outbox", "event_id"),
+        ("cmd_receipt", "idempotency_key"),
+    ] {
+        let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT row_to_json(t)::text FROM (SELECT * FROM public.{tbl} WHERE org_id=$1 ORDER BY {ord}) t"
         )))
         .bind(org)
-        .fetch_one(admin)
+        .fetch_all(admin)
         .await
         .map_err(|e| format!("{tbl}: {e}"))?;
+        table_rows.push((tbl, rows));
     }
     Ok(PgRollbackSnap {
         period_state,
         runs,
-        entries: counts[0],
-        seals: counts[1],
-        vat_snaps: counts[2],
-        dt_items: counts[3],
-        dt_bals: counts[4],
-        outbox: counts[5],
-        receipts: counts[6],
+        table_rows,
     })
 }
 

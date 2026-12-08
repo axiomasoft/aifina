@@ -5,14 +5,13 @@ use aifina_core::{Money, PrefixedUlid, ProblemDetails, jcs_sha256_hex};
 
 use crate::application::fx_revaluation::FxRevaluationService;
 use crate::application::month_close_post::{
-    ClosePostCtx, build_cost_closing_input, persist_deferred_snapshots, supersede_prior_run,
-    verify_role_accounts,
+    ClosePostCtx, build_cost_closing_input, noop_receipt, persist_deferred_snapshots,
+    supersede_prior_run, verify_role_accounts,
 };
 use crate::domain::coa::BookScope;
 use crate::domain::dimensions::HotDimensionSlots;
 use crate::domain::fx::FxRevalTrigger;
 use crate::domain::month_close::deferred_tax::{Pbu18BalanceService, Pbu18ReconciliationInput};
-use crate::domain::month_close::inputs::Vat170Input;
 use crate::domain::month_close::precheck::{PrecheckAuditEngine, PrecheckReport};
 use crate::domain::month_close::stages_ops::{
     evaluate_stage_4_normative_expenses, plan_stage_1a_assets, plan_stage_1b_prepaid_deferred,
@@ -20,11 +19,11 @@ use crate::domain::month_close::stages_ops::{
     plan_stage_5_6_cost_closing, plan_stage_7_financial_result,
 };
 use crate::domain::month_close::stages_tax::{
-    plan_stage_6v_vat_proportion, plan_stage_8_current_tax, plan_stage_11_year_reformation,
+    plan_stage_8_current_tax, plan_stage_11_year_reformation, resolve_period_vat_170_plan,
 };
 use crate::domain::month_close::{
     CloseRunStatus, CloseStage, MonthCloseFingerprintInput, StageDependencyGuard, gen_close_id,
-    is_quarter_end_period, month_close_err, period_end_date, quarter_for_period, sum_minor,
+    month_close_err, period_end_date, sum_minor,
 };
 use crate::domain::settlement::PeriodLockState;
 use crate::ports::fx::RunFxRevaluationCommand;
@@ -176,25 +175,11 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         if let Some(ref prev) = prior
             && prev.input_fingerprint == fp
         {
-            let pre = serde_json::from_str(&prev.precheck_36_report_jcs).map_err(|e| {
-                month_close_err("aifina.ledger.invalid_precheck_report", e.to_string(), 500)
-            })?;
-            let res_m = Money::new(prev.pbu18_identity_residual_minor, cur)
-                .map_err(|e| month_close_err("aifina.ledger.overflow", e.to_string(), 500))?;
-            return Ok(MonthCloseReceipt {
-                close_run_id: prev.id.clone(),
-                outcome: CloseRunOutcomeKind::NoopAlreadyCurrent,
-                input_fingerprint: fp,
-                superseded_run_id: None,
-                reversed_entry_count: 0,
-                emitted_entry_ids: Vec::new(),
-                pbu18_rounded_terms_count: prev.pbu18_rounded_terms_count,
-                pbu18_identity_residual: res_m,
-                precheck: pre,
-            });
+            return noop_receipt(prev, fp, cur);
         }
 
         let sd = b.stage_data.into_minor_units(cur)?;
+        let vat_plan = resolve_period_vat_170_plan(pp, sd.vat_170.as_ref(), &pol, cur)?;
         let rid = gen_close_id("mcr")?;
         let sup_id = prior.as_ref().map(|r| r.id.clone());
         let mut g = StageDependencyGuard::new(pp);
@@ -308,10 +293,7 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         self.mark_stage(&mut g, &rid, CloseStage::Stage4NormativeExpenses)
             .await?;
 
-        if is_quarter_end_period(pp) {
-            let zero_vat = Vat170Input::default();
-            let vi = sd.vat_170.as_ref().unwrap_or(&zero_vat);
-            let vp = plan_stage_6v_vat_proportion(&quarter_for_period(pp)?, vi, &pol, cur)?;
+        if let Some(vp) = vat_plan {
             let last = pc.post(self.repo, &vp.entries, false).await?;
             self.repo
                 .persist_vat_170_snapshot(&rid, &vp.snapshot, last.as_ref(), now)

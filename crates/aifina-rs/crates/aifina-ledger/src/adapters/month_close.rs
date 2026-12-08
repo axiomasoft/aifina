@@ -1,5 +1,8 @@
 //! Typed CQRS command and query dispatch for `MonthCloseDAG` (`Stage 0..11`).
 
+#[path = "month_close/policy_storage.rs"]
+pub mod policy_storage;
+
 use aifina_core::{PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
 use serde::Deserialize;
 

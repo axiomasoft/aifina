@@ -21,7 +21,32 @@ use crate::domain::month_close::{
     CloseStage, PlannedCloseEntry, month_close_err, quarter_for_period,
 };
 use crate::domain::periods::statutory_policy::PinnedMonthClosePolicy;
-use crate::ports::month_close::MonthCloseRepository;
+use crate::ports::month_close::{
+    CloseRunOutcomeKind, MonthCloseReceipt, MonthCloseRepository, MonthCloseRunRecord,
+};
+
+pub(crate) fn noop_receipt(
+    prev: &MonthCloseRunRecord,
+    fp: String,
+    cur: aifina_core::CurrencyCode,
+) -> Result<MonthCloseReceipt, ProblemDetails> {
+    let pre = serde_json::from_str(&prev.precheck_36_report_jcs).map_err(|e| {
+        month_close_err("aifina.ledger.invalid_precheck_report", e.to_string(), 500)
+    })?;
+    let res_m = Money::new(prev.pbu18_identity_residual_minor, cur)
+        .map_err(|e| month_close_err("aifina.ledger.overflow", e.to_string(), 500))?;
+    Ok(MonthCloseReceipt {
+        close_run_id: prev.id.clone(),
+        outcome: CloseRunOutcomeKind::NoopAlreadyCurrent,
+        input_fingerprint: fp,
+        superseded_run_id: None,
+        reversed_entry_count: 0,
+        emitted_entry_ids: Vec::new(),
+        pbu18_rounded_terms_count: prev.pbu18_rounded_terms_count,
+        pbu18_identity_residual: res_m,
+        precheck: pre,
+    })
+}
 
 pub(crate) fn build_cost_closing_input(
     pools: CostPoolLedgerBalances,
