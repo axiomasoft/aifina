@@ -120,3 +120,8 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 - [PASS-2] P5.1b · `packs/ru/connector/bank/src/storage.rs:144` — run the 16-contender refresh matrix, expired leases, delayed acknowledgements, writer handover and PITR. Verify gateway-side reconciliation of an ambiguous single-use exchange before releasing the pending generation.
 - [PASS-2] P5.1b · `crates/aifina-rs/crates/aifina-store-pg/src/treasury/mod.rs:1` and SQLite counterpart — populated upgrade/restart, QR and receipt durability, foreign-key inspection and cross-organization reads/writes under live application roles.
 - [PASS-2] P5.1b · `packs/ru/connector/bank/src/webhook_verifier.rs:1` — exercise six provider wire fixtures, provider-native JWT/JWS, source-network and mTLS checks at Proxyma, signing-key rotation and end-to-end redelivery.
+
+### P5.1b (Bank Connectors Dual-DB Wiring, Webhooks & OAuth CAS) — [PASS-1: CORE] Deferred [PASS-2] Notes
+- `[PASS-2]` `packs/ru/connector/bank/src/{webhook_verifier.rs,storage.rs}`: add provider-native webhook verifiers (RS256/CIDR/SHA1/GOST JWS), restart sweeper for stuck `refresh_pending`/`DISPATCHING` jobs, and positive draft E2E.
+- `[PASS-2]` `packs/ru/connector/bank/src/storage.rs`: run 16-task × 1,000 proptest OAuth refresh-fencing race, lease TTL expiry, writer-handover/PITR lost-ACK, and full 6-bank + CBR FAPI wire/429 matrices.
+- `[PASS-2]` `crates/aifina-rs/crates/aifina-store-pg/src/treasury/mod.rs`: run live TestPg19 `axioma_app` Paired FORCE RLS cross-org isolation, populated upgrade/restart/FK E2E.
