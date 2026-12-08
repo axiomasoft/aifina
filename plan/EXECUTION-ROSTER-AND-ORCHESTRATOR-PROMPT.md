@@ -412,3 +412,19 @@ agy --model gemini-4-carbon-medium --effort "$REVIEW_EFFORT" --mode plan --sandb
 ### Speed & R2 Escalation Override (v2.4.1 — Forensic Audit)
 - **No `neon-xhigh` auto-jump on R2:** Even when R1 has `>= 3` Blockers, run R2 on `neon-high` (Pair B) or `gpt-6.2-astra (high)` (Pair A). Reserve `neon-xhigh` strictly for R3 Recovery after RCA (saves 25–40m per R2).
 - **Separate `CARGO_TARGET_DIR` for Audit/Refactor branches:** Non-card branches (e.g. `audit-verify`) MUST use `CARGO_TARGET_DIR="$STATE_DIR/cargo-target-audit"` to avoid cross-branch cache invalidation and lock contention with active cards.
+
+## 9. Two-Pass Execution Mode (v3.0 — PASS-1 FAST_CORE vs PASS-2 DEEP_HARDEN)
+
+Applies starting from `P4.3+` (`P4.3..P12.6`) to deliver a real, compiling, L0-compliant working system across the full roadmap first, then systematically harden every card.
+
+1. **`PROGRESS.md` Status Tracking:**
+   - Every `P4.3+` card/slice carries an explicit pass badge in `PROGRESS.md`: `[PASS-1: CORE]` (merged after `PASS-1`) or `[PASS-2: HARDENED]` (promoted after `PASS-2` hardening completes and all card `[PASS-2]` `TECH_DEBT.md` entries are closed).
+2. **`PASS-1` (`FAST_CORE`) Loop (`P4.3..P12.6`):**
+   - **Goal & Target Cadence:** `15–25 min` per card/slice, **`MAX_ROUNDS = 1` (`R1` target)**. Deliver a real, compiling, L0-compliant minimal working copy: real domain types, ports, Dual-DB schema (`aifina-schema-gen`), happy-path logic, production `CommandBus`/`SemanticQuery` wiring, and fast `< 5s` `--lib`/unit/smoke tests covering `§6-PASS1`.
+   - **Non-Negotiable L0 Floor:** ZERO `todo!()`/`unimplemented!()`/`InMemory` stubs in production paths, ZERO floats (`f32`/`f64`), ZERO country tokens in core crates, ZERO `unsafe` in domain crates, ZERO PII leaks, RFC 8785 JCS on external seams, and `TenantTx`/Paired FORCE RLS on PG paths.
+   - **Fast Gate & Deferral:** Run scoped `fmt`, `clippy -D warnings`, and fast `--lib`/unit tests ONLY (`< 5s`; skip heavy Docker/PG19 restart, upgrade, and concurrency matrices). Reviewer blocks ONLY on compile/test failures, L0 violations, fake stubs, or unmet `§6-PASS1`; all edge-case and deep-E2E gaps are routed to `NOTE [PASS-2]` and logged to `TECH_DEBT.md` with tag `[PASS-2]` (`<TASK>`, `file:line`, deferred `§6-PASS2` item).
+   - **Merge:** Fast-forward merge into `main`, mark `[PASS-1: CORE]` in `PROGRESS.md`, and advance immediately to the next card.
+3. **`PASS-2` (`DEEP_HARDEN`) Loop (Sequential Post-PASS-1 or Parallel on 2nd Machine via `refactor/audit-*`):**
+   - **Scope:** Execute full `§6` / `§6-PASS2` hardening per card: exhaustive edge-case/boundary/negative coverage, PG19 + SQLite3MC restart/upgrade (`PRAGMA foreign_key_list`), Paired FORCE RLS isolation, concurrency/idempotency matrices, and full `tools/bin/card-gate.sh`.
+   - **Isolation:** Parallel `PASS-2` branches (`refactor/audit-*`) MUST use `CARGO_TARGET_DIR="$STATE_DIR/cargo-target-audit"` to avoid cache/lock contention with `PASS-1`.
+   - **Closure:** Close all `[PASS-2]` items for the card in `TECH_DEBT.md`, pass full `PASS-2` independent review, merge, and promote the card in `PROGRESS.md` from `[PASS-1: CORE]` to `[PASS-2: HARDENED]`.

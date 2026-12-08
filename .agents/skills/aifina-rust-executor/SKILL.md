@@ -10,6 +10,17 @@ description: >-
 
 # AiFina Stage 1 Rust Executor
 
+## Execution Mode: PASS-1 (FAST_CORE) vs PASS-2 (DEEP_HARDEN)
+Check `EXECUTION_MODE` in the task prompt (`PASS-1` or `PASS-2`; default `PASS-2` if omitted):
+- **`PASS-1 (FAST_CORE)` — Target 15–25 min, 1 round (`R1`):**
+  - Build a **real, compiling, L0-compliant minimal working copy** satisfying `§6-PASS1`: real domain types, ports, Dual-DB schema (`aifina-schema-gen`), happy-path logic, real production `CommandBus`/`SemanticQuery` wiring, and fast `< 5s` `--lib`/unit/smoke tests.
+  - **Never relax L0 laws:** ZERO `todo!()`/`unimplemented!()`/`InMemory` stubs in production paths, ZERO `f32`/`f64`, ZERO `pub serde_json::Value` leaks, ZERO country tokens in core crates, `#![forbid(unsafe_code)]`, RFC 8785 JCS on external seams, and `TenantTx` / Paired FORCE RLS `TO axioma_app` on PG paths.
+  - **Skip heavy matrices:** Do NOT write or run multi-minute Docker/PG19 restart/upgrade/concurrency torture suites or exhaustive edge-case matrices; verify via scoped `cargo fmt --check`, `cargo clippy -p <touched_crates> --all-targets -- -D warnings`, and fast `--lib`/unit tests (`< 5s`).
+  - **Log deferrals:** Record every deferred edge-case or `§6-PASS2` deep-test gap in `TECH_DEBT.md` with tag `[PASS-2]` (`<TASK>`, `file:line`, scope) and list them in your handoff.
+- **`PASS-2 (DEEP_HARDEN)` — Full §6 Hardening:**
+  - Implement complete `§6` / `§6-PASS2` coverage: exhaustive boundary/negative/zero-base/error-precedence tests, PG19 + SQLite3MC restart/upgrade (`PRAGMA foreign_key_list`), Paired FORCE RLS isolation, concurrency/idempotency suites, and full `tools/bin/card-gate.sh` verification.
+  - Close the card's `[PASS-2]` entries in `TECH_DEBT.md` so the card promotes from `[PASS-1: CORE]` to `[PASS-2: HARDENED]`.
+
 ## Core Discipline: The 7-Rung Reuse Ladder
 Before writing any new struct, helper, SQL wrapper, mapper, or test fixture, climb this ladder in order and stop at the earliest rung that satisfies the card:
 1. **Does it need to exist?** Drop anything not required by the card's `§6` acceptance criteria.

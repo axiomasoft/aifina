@@ -14,6 +14,12 @@ description: >-
 ## Objective
 Eliminate ambiguity and code bloat **before** `Stage 1 Executor` writes a line of Rust. Every refined card must be implementable within 20–35 minutes and reach `R1 APPROVED`.
 
+## PASS-1 Fast-Refinement Option (`P4.3+`)
+- When `EXECUTION_MODE=PASS-1`, run a compact 5–10 min refinement targeting a 15–25 min `R1` `FAST_CORE` implementation.
+- Emit a compact **Reuse Manifest** (key workspace `crate::Symbol` / `aifina-schema-gen` / `aifina-testkit` hooks + "Do NOT Re-Implement") and minimal file plan (`<= 480 LOC`/file).
+- Emit minimal **`§6-PASS1` (Core Checks)**: real types, ports, Dual-DB DDL, happy-path logic, prod wiring, L0 laws, and fast `< 5s` `--lib`/unit smoke tests (`0` stubs, `0` Docker).
+- Park deep edge-cases, PG19/SQLite restart/upgrade/RLS/concurrency suites, and torture tests in **`§6-PASS2` (Deferred Hardening)** for `PASS-2` (`TECH_DEBT.md` `[PASS-2]`).
+
 ## Mandatory Procedure (Execute in Order)
 0. **Classify `SINGLE` vs `SLICE (a, b[, c])` (P4.2+):** Check if the card exceeds `<= 3,500` total LOC (`<= 2,200` Rust LOC), bundles `>= 3` subsystems, mixes heavy pure domain/WASM with Dual-DB/API/restart E2E, or spans Rust core + Thin Flutter/React UI.
    - If `SINGLE`: proceed with unified `§2`, `§5`, `§6` (`--max-added-loc <= 2200`).
