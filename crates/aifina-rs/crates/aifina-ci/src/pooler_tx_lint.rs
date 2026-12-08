@@ -7,7 +7,7 @@
 //! - Bans `set_config(..., false)` (only transaction-local `set_config(..., true)` allowed).
 //! - Bans bare `PREPARE` / `EXECUTE` session statements outside `DO $$` / DDL bootstrap.
 //! - Bans `TEMP TABLE` / `TEMPORARY TABLE` without `ON COMMIT DROP`.
-//! - Bans `LISTEN` / `NOTIFY` / `pg_notify(`.
+//! - Bans `LISTEN` / `NOTIFY` / `pg_notify(` on the transaction-pooled Data Plane.
 //! - Bans session-level `pg_advisory_lock(` / `pg_try_advisory_lock(` (permits `*_xact_lock*`).
 
 use std::path::Path;
@@ -26,6 +26,7 @@ struct SqlPatterns {
     bare_execute: Regex,
     temp_table: Regex,
     listen_notify: Regex,
+    control_plane_function_body: Regex,
     advisory_session_lock: Regex,
 }
 
@@ -43,6 +44,9 @@ impl SqlPatterns {
             bare_execute: compile(r"(?i)^\s*EXECUTE\s+[a-z_][a-z0-9_]*\s*(?:\(|;|$)")?,
             temp_table: compile(r"(?i)\bCREATE\s+(?:TEMP|TEMPORARY)\s+TABLE\b")?,
             listen_notify: compile(r"(?i)(?:^\s*(?:LISTEN|NOTIFY)\s+[a-z_]|\bpg_notify\s*\()")?,
+            control_plane_function_body: compile(
+                r"(?im)^[ \t]*CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+aifina_cp\.\w+\s*\([^;$]*?\)[^;$]*?\bLANGUAGE\s+plpgsql\b[^;$]*?\bAS\s+(\$(?:[a-z_]\w*)?\$)",
+            )?,
             advisory_session_lock: compile(r"(?i)\bpg_(?:try_)?advisory_lock(?:_shared)?\s*\(")?,
         })
     }
@@ -56,9 +60,25 @@ pub fn scan_sql_fragment_for_pooler_violations(
     hits: &mut Vec<LintHit>,
 ) -> Result<(), CiError> {
     let patterns = SqlPatterns::compile()?;
-    let lines: Vec<&str> = sql_text.lines().collect();
+    let lines: Vec<&str> = sql_text.split_inclusive('\n').collect();
+    // The separate Control Plane PG publishes committed epoch changes to dedicated listeners.
+    // Only the server-side publisher inside a delimited CP routine gets this exception.
+    let mut cp_bodies = Vec::new();
+    if rel_path.ends_with(".sql") && sql_text.to_ascii_lowercase().contains("pg_notify") {
+        for header in patterns.control_plane_function_body.captures_iter(sql_text) {
+            if let Some(delimiter) = header.get(1) {
+                let start = delimiter.end();
+                if let Some(end) = sql_text[start..].find(delimiter.as_str()) {
+                    cp_bodies.push(start..start + end);
+                }
+            }
+        }
+    }
 
+    let mut next_line_offset = 0;
     for (idx, raw_line) in lines.iter().enumerate() {
+        let line_offset = next_line_offset;
+        next_line_offset += raw_line.len();
         let trimmed = raw_line.trim();
         if trimmed.is_empty() || trimmed.starts_with("--") {
             continue;
@@ -149,7 +169,11 @@ pub fn scan_sql_fragment_for_pooler_violations(
                 });
             }
         }
-        if patterns.listen_notify.is_match(line_no_comment) {
+        let cp_publisher = trimmed
+            .to_ascii_lowercase()
+            .starts_with("perform pg_notify(")
+            && cp_bodies.iter().any(|body| body.contains(&line_offset));
+        if patterns.listen_notify.is_match(line_no_comment) && !cp_publisher {
             hits.push(LintHit {
                 line: line_num,
                 relative_file: rel_path.to_owned(),

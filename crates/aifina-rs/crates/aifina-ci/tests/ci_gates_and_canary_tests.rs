@@ -359,10 +359,10 @@ fn json_schema_jcs_pooler_tx_and_write_set_gates_work() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     assert!(clean_hits.is_empty(), "unexpected T13 hits: {clean_hits:?}");
 
+    let repo_hits = run_pooler_tx_lint(&root).map_err(|e| e.to_string())?;
     assert!(
-        run_pooler_tx_lint(&root)
-            .map_err(|e| e.to_string())?
-            .is_empty()
+        repo_hits.is_empty(),
+        "unexpected repository T13 hits: {repo_hits:?}"
     );
 
     // D6-2 write-set guard: forbids golden-vectors mutation, allows expansion inside repo
@@ -384,6 +384,37 @@ fn json_schema_jcs_pooler_tx_and_write_set_gates_work() -> Result<(), String> {
             Some(&["crates/aifina-rs/Cargo.toml".to_owned()]),
         )
         .is_ok()
+    );
+    Ok(())
+}
+
+#[test]
+fn pooler_lint_allows_only_database_side_control_plane_publishers() -> Result<(), String> {
+    let ddl = "CREATE FUNCTION aifina_cp.publish() RETURNS void LANGUAGE plpgsql AS $signal$
+BEGIN
+    PERFORM pg_notify('invalidate','{}');
+    LISTEN channel_name;
+END;
+$signal$;
+SELECT pg_notify('unexpected','{}');
+CREATE FUNCTION public.publish() RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_notify('unexpected','{}');
+END;
+$$;";
+    let mut hits = Vec::new();
+    scan_sql_fragment_for_pooler_violations("control_plane.sql", 1, ddl, &mut hits)
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        hits.iter().map(|hit| hit.line).collect::<Vec<_>>(),
+        [4, 7, 10]
+    );
+    hits.clear();
+    scan_sql_fragment_for_pooler_violations("runtime.rs", 1, ddl, &mut hits)
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        hits.iter().map(|hit| hit.line).collect::<Vec<_>>(),
+        [3, 4, 7, 10]
     );
     Ok(())
 }
