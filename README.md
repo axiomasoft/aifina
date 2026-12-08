@@ -4,6 +4,8 @@
 
 ## Сборка Rust на Linux
 
+На чистой Ubuntu 24.04 для сборки и запуска worker установите `build-essential`, `cmake`, `patch`, `tar`, `xz-utils`, `curl`, `ca-certificates`, `pkg-config`, `util-linux` и `bubblewrap`. Для системного профиля XSD установите также `libxml2-dev` через APT вместе с его зависимостями. Подготовьте `rustup` и добавьте `$HOME/.cargo/bin` в `PATH`. [Официальная установка Rust](https://rust-lang.org/tools/install/)
+
 Из корня репозитория закрепите версию Rust и общий кеш. В сессии супервизора используйте уже экспортированные значения. Если среда разрешает запись только в checkout, перед следующим блоком выполните `export CARGO_TARGET_DIR="$(pwd -P)/crates/aifina-rs/target"` в основном дереве и передайте полученный абсолютный путь каждому worktree.
 
 ```bash
@@ -16,12 +18,29 @@ export AIFINA_BUILD_LOCK="${AIFINA_BUILD_LOCK:-$CARGO_TARGET_DIR/.audit-build.lo
 aifina_cargo() { flock -s "$AIFINA_BUILD_LOCK" cargo "$@"; }
 ```
 
-Все исполнители и процесс уборки должны использовать один и тот же файл блокировки. Если супервизор уже использует свой файл, задайте `AIFINA_BUILD_LOCK` равным его абсолютному пути. `aifina_cargo` берёт общую блокировку `flock` из util-linux. Уборка берёт эксклюзивную блокировку после мержа и удаляет истёкшие артефакты, сохраняя активные сборки. Профили workspace отключают incremental и отладочные символы для dev/test. Общий прогон тестов с rustdoc запускайте после завершения правок и адресных Cargo-сборок. Параллельная пересборка изменившегося крейта может заменить его метаданные между запуском тестов и rustdoc. [Правила оркестратора](plan/EXECUTION-ROSTER-AND-ORCHESTRATOR-PROMPT.md)
+Все исполнители и процесс уборки должны использовать один и тот же файл блокировки. Если супервизор уже использует свой файл, задайте `AIFINA_BUILD_LOCK` равным его абсолютному пути. `aifina_cargo` берёт общую блокировку `flock` из util-linux. При настроенном кеше `tools/bin/card-gate.sh` и `tools/bin/aifina-gate.sh` сами удерживают ту же блокировку в течение всего запуска. Уборка берёт эксклюзивную блокировку после мержа и удаляет истёкшие артефакты, сохраняя активные сборки. Профили workspace отключают incremental и отладочные символы для dev/test. Общий прогон тестов с rustdoc запускайте после завершения правок и адресных Cargo-сборок. Параллельная пересборка изменившегося крейта может заменить его метаданные между запуском тестов и rustdoc. [Правила оркестратора](plan/EXECUTION-ROSTER-AND-ORCHESTRATOR-PROMPT.md)
 
-Для закреплённой сборки установите `cmake`, C-компилятор, `make`, `patch`, `tar` и `xz-utils`. Поместите официальный релиз GNOME в общий vendor-cache, сверьте SHA-256 и соберите XSD. При ограничении записи каталогом проекта предварительно установите `export AIFINA_LIBXML2_VENDOR_CACHE="$CARGO_TARGET_DIR/vendor-cache"`. Build script применяет изменения исходников из файлов `01` и `04` в `aifina-xml-xsd/vendor/patches`, затем проверяет отключённые возможности препроцессором. Файлы `02`, `03` и `05` документируют меры защиты. При изменении архива, набора патчей или рецепта сборки Cargo пересобирает vendor-код в своём `OUT_DIR`. [Контрольная сумма GNOME](https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.sha256sum)
+Перед параллельной работой сравните `realpath "$CARGO_TARGET_DIR"`, `realpath "$AIFINA_BUILD_LOCK"` и `rustc -Vv` у всех исполнителей на одной машине. Cargo переиспользует артефакты совместимых сборок. При смене графа зависимостей, features или профиля в `debug/deps` могут появиться несколько бинарников одного теста с разными хешами. Например, добавление зависимости в build script библиотеки требует новой линковки тестов её потребителей. Для повторного прогона используйте ту же команду с теми же пакетами и features. После мержа супервизор под эксклюзивной блокировкой убирает ранее использованные артефакты старше 120 минут, учитывая активные worktree. На отдельной машине кэш ведётся локально.
+
+Если на Ubuntu 24.04 нет прав для установки CMake, его можно подготовить один раз в том же кеше. На проверенной машине из зависимостей CMake дополнительно понадобились `libjsoncpp25` и `librhash0`. Для другой установки проверьте `apt-cache depends cmake`. Для распаковки используется `dpkg-deb`, а для определения архитектуры — `dpkg-architecture` из `dpkg-dev`. Выполните их до сборки XSD.
 
 ```bash
-vendor_cache="${AIFINA_LIBXML2_VENDOR_CACHE:-$AIFINA_SUPERVISOR_STATE_DIR/vendor-cache}"
+cmake_dir="$CARGO_TARGET_DIR/cmake-tool"
+mkdir -p "$cmake_dir"
+(cd "$cmake_dir" && apt download cmake cmake-data libjsoncpp25 librhash0)
+for package in "$cmake_dir"/*.deb; do
+    dpkg-deb -x "$package" "$cmake_dir"
+done
+export PATH="$cmake_dir/usr/bin:$PATH"
+multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+export LD_LIBRARY_PATH="$cmake_dir/usr/lib/$multiarch${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+cmake --version
+```
+
+Для закреплённой сборки установите `cmake`, C-компилятор, `make`, `patch`, `tar` и `xz-utils`. Поместите официальный релиз GNOME в общий vendor-cache, сверьте SHA-256 и соберите XSD. По умолчанию архив расположен в `$CARGO_TARGET_DIR/vendor-cache`, доступном всем изолированным исполнителям через штатное монтирование. Если супервизор уже хранит архив в другом общем каталоге, задайте `AIFINA_LIBXML2_VENDOR_CACHE` и смонтируйте этот каталог по тому же абсолютному пути каждому исполнителю. Передайте им экспортированный `AIFINA_LIBXML2_TARBALL`. Build script применяет изменения исходников из файлов `01` и `04` в `aifina-xml-xsd/vendor/patches`, затем проверяет отключённые возможности препроцессором. Файлы `02`, `03` и `05` документируют меры защиты. При изменении архива, набора патчей или рецепта сборки Cargo пересобирает vendor-код в своём `OUT_DIR`. [Контрольная сумма GNOME](https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.sha256sum)
+
+```bash
+vendor_cache="${AIFINA_LIBXML2_VENDOR_CACHE:-$CARGO_TARGET_DIR/vendor-cache}"
 mkdir -p "$vendor_cache"
 export AIFINA_LIBXML2_TARBALL="$vendor_cache/libxml2-2.15.4.tar.xz"
 (
@@ -40,7 +59,7 @@ export AIFINA_LIBXML2_TARBALL="$vendor_cache/libxml2-2.15.4.tar.xz"
 
 В изолированной среде тот же проверенный архив можно передать с машины супервизора. Для существующего gzip-архива укажите его абсолютный путь в `AIFINA_LIBXML2_TARBALL` и сверьте контрольную сумму именно этого файла с поставщиком.
 
-Для локальной разработки с системной libxml2 сборка поддерживает `pkg-config`. В Ubuntu установите `pkg-config` и `libxml2-dev` или распакуйте пакеты в общий кеш без прав администратора. Для распаковки нужны `apt`, `dpkg-deb`, `dpkg-architecture` (пакет `dpkg-dev`) и доступ к репозиторию Ubuntu. Для второго варианта выполните из корня репозитория:
+Если `AIFINA_LIBXML2_TARBALL` не задан, сборщик ищет закреплённый архив в `$AIFINA_SUPERVISOR_STATE_DIR/vendor-cache`. При его отсутствии для локальной разработки используется системная libxml2 через `pkg-config`. Для перехода на скачанный архив после системной сборки задайте явный путь в `AIFINA_LIBXML2_TARBALL`, как в примере выше. В Ubuntu установите `pkg-config` и `libxml2-dev` или распакуйте пакеты в общий кеш без прав администратора. Для распаковки нужны работающий `pkg-config`, `apt`, `dpkg-deb`, `dpkg-architecture` (пакет `dpkg-dev`) и доступ к репозиторию Ubuntu. Команда `apt download` скачивает только перечисленные пакеты. Системные зависимости должны быть доступны на хосте. Для второго варианта выполните из корня репозитория:
 
 ```bash
 unset AIFINA_LIBXML2_TARBALL
@@ -58,14 +77,15 @@ pkg-config --modversion libxml-2.0
 aifina_cargo check --manifest-path crates/aifina-rs/Cargo.toml -p aifina-api -p aifina-client-bridge
 ```
 
-При системной сборке действует версия и профиль поставщика ОС. Подтверждение проектного профиля XSD требует сборки из закреплённого архива. Для проверки налоговых пакетов на чистом кеше заранее соберите worker в том же профиле. Дочерний процесс запускается рядом с тестовым бинарём или по явному пути.
+При системной сборке действует версия и профиль поставщика ОС. Подтверждение проектного профиля XSD требует сборки из закреплённого архива. Для проверки налоговых пакетов на чистом кеше заранее соберите worker в том же профиле. Дочерний процесс запускается рядом с тестовым бинарём или по явному пути. На Linux нужны `/usr/bin/bwrap` либо `/bin/bwrap` и делегированный процессу каталог cgroup v2 с доступом на запись и включёнными контроллерами `pids` и `memory`. Worker ищет такой каталог по `/proc/self/cgroup`. Для подготовленного администратором каталога можно задать его абсолютный путь в `AIFINA_CGROUP_LEAF_BASE`. Worker видит системные `/usr` и `/lib` и запускается с очищенным окружением. Для системного профиля в этих каталогах нужны runtime libxml2 и его зависимости. Распаковка dev-пакета в кеш обеспечивает линковку на машине, где этот runtime уже установлен.
 
 ```bash
 aifina_cargo build --manifest-path crates/aifina-rs/Cargo.toml -p aifina-parser-sandbox --bin aifina-parser-worker
 export AIFINA_PARSER_WORKER_BIN="$CARGO_TARGET_DIR/debug/aifina-parser-worker"
+aifina_cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-parser-sandbox --test sandbox_isolation_test test_sandbox_preflight_xsd_and_tabular_calamine_live -- --exact
 ```
 
-PG19 restart-тесты запускают Docker и поднимают собственные временные базы. SQLite3MC использует файловую БД в тестовом каталоге. При проверке лимита CEL в 100 мкс учитывается время вытеснения процесса планировщиком. Если нагруженный Linux-хост возвращает `aifina.tax.cel_dos_limit_exceeded`, для диагностики выберите свободное ядро из доступных процессу (`taskset -pc $`) и закрепите на нём целевой restart-тест через `taskset -c <CPU>`. Сравнивайте прогоны с одним профилем Cargo и одинаковым лимитом.
+PG19 restart-тесты запускают Docker и поднимают собственные временные базы. Для теста партнёрского радара Docker-стенд сам подключает `pg_stat_statements`. На внешнем стенде `AIFINA_RLS_*` установите это расширение для PG19, добавьте его в `shared_preload_libraries` и перезапустите тестовый PostgreSQL. Нужны `compute_query_id=auto` или `on`, `pg_stat_statements.track=top` или `all` и `pg_stat_statements.track_utility=on`. Тестовый суперпользователь создаёт расширение в управляющей БД, заданной `AIFINA_RLS_PG19_DB`. SQLite3MC использует файловую БД в тестовом каталоге. При проверке лимита CEL в 100 мкс учитывается время вытеснения процесса планировщиком. Если нагруженный Linux-хост возвращает `aifina.tax.cel_dos_limit_exceeded`, для диагностики выберите свободное ядро из доступных процессу (`taskset -pc $$`) и закрепите на нём целевой restart-тест через `taskset -c <CPU>`. Сравнивайте прогоны с одним профилем Cargo и одинаковым лимитом.
 
 ## Подключение payroll к шлюзу ФНС и СФР
 

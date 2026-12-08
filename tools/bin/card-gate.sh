@@ -27,7 +27,7 @@ while [[ $# -gt 0 ]]; do
     --max-file-loc) MAX_FILE_LOC="$2"; shift 2 ;;
     --skip-tests) SKIP_TESTS=1; shift ;;
     -h|--help)
-      sed -n '2,8p' "$0"
+      sed -n '2,8p' "$SCRIPT_DIR/card-gate.sh"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
@@ -38,6 +38,8 @@ if [[ ${#PKGS[@]} -eq 0 ]]; then
   echo "At least one -p <crate> is required (scoped card gate never runs --workspace)." >&2
   exit 2
 fi
+
+source "$SCRIPT_DIR/../build-cache-lock.sh"
 
 echo "[1/6] File & diff Rust LOC budget check (file<=${MAX_FILE_LOC}, added<=${MAX_ADDED_LOC}, base=${BASE_REF})..."
 CHANGED_RS=$(git -c core.quotepath=false diff --name-only --diff-filter=AMR "$BASE_REF" -- '*.rs' 2>/dev/null || true)
