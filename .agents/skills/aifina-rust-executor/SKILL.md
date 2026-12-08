@@ -27,6 +27,12 @@ Before writing any new struct, helper, SQL wrapper, mapper, or test fixture, cli
 - **Pre-Commit 4-Point Invariant Check:** (a) `{"minor","currency"}` + 0 `pub Value` / country tokens; (b) currency equality on sums + org-ownership on all dimensions; (c) period locks + split intervals on supersede + negative storno; (d) PG RLS `TO axioma_app`.
 - **File & Lint Discipline:** Every new `.rs`/`.sql` file `<= 400–450 LOC` (hard cap `480 LOC`). Prefer `#[expect(lint, reason = "...")]` over new `#[allow(...)]`. Zero mutation testing.
 
+## Slice Execution Discipline (When Assigned `P(N)a` / `P(N)b` / `P(N)c`)
+- **Strict Slice Fence:** Read `## Slice Manifest` in the card and implement **ONLY** the assigned slice's write set (`§2<x>`), gate (`§5<x>`), and checklist (`§6<x>`). Never pre-implement, stub, or scaffold files owned by a future slice (`§2b`/`§6b` when running `a`).
+- **Zero-Stub Slice Boundary Law:** On slice `a`, never wire `todo!()`, `unimplemented!()`, panicking handlers, or `InMemory` stubs into production constructors/routers for slice `b`'s features. Under Pattern 1 (Horizontal), export clean `domain`/`ports`/DDL/WASM engines covered by fast unit/proptests (`< 5s`); slice `b` wires Dual-DB adapters, `CommandBus`/`SemanticQuery` prod constructors, API routes, and restart E2E.
+- **Respect Prior Merged Slices:** On slice `b`/`c`, consume exact merged symbols from slice `a` at `HEAD` (verified via delta Stage 0 Scout brief); do not break or duplicate slice `a`'s public API or tests.
+- **Scoped Slice Gate:** Run the exact `§5<x>` `tools/bin/card-gate.sh -p <slice_crates> --max-added-loc <slice_budget>` command (`--base <BASE_SHA>`).
+
 ## Anti-Rationalization Rules
 | Temptation | Mandatory Correction |
 | :--- | :--- |
@@ -43,6 +49,7 @@ Before writing any new struct, helper, SQL wrapper, mapper, or test fixture, cli
 
 ## Handoff Receipt Format (Keep <= 40 Lines)
 - `Skill invoked: aifina-rust-executor`
+- **Slice:** `P(N)<x>` (or `SINGLE`) — `§6<x>` items verified.
 - **Reused Primitives:** exact `crate::Symbol` list reused.
 - **New Reusable Candidates:** any new helper `aifina-primitives-curator` should index post-merge.
 - **Diff Summary:** files touched + added/deleted Rust LOC vs budget.

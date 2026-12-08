@@ -16,6 +16,12 @@ description: >-
 - **Respect `plan/00-ARCHITECTURE-OVERRIDE.md` and Stage 0 Brief:** Never flag deviations from legacy Dart-server/FFI paths in older cards when the code follows the unified Rust Core override.
 - **Do not duplicate automated linters.** Assume `cargo fmt`, `clippy -D warnings`, `aifina-ci lint`, and scoped tests ran unless the diff shows bypassed lints (unjustified `#[allow]`) or skipped checks.
 
+## Slice-Scoped Review Discipline (When Reviewing `P(N)a` / `P(N)b` / `P(N)c`)
+- **Anchor on `ACTIVE_SLICE`:** Read `ACTIVE_SLICE` (`a`, `b`, `c`, or `SINGLE`) from the review prompt, inspect `## Slice Manifest`, and audit **strictly against `§6<ACTIVE_SLICE>`** (plus `AGENTS.md` L0 laws).
+- **Anti-False-Blocker Law (CRITICAL):** NEVER flag requirements explicitly owned by a subsequent slice (`§6b` / `§6c` / `DEFERRED_TO_SLICE(...)`) as `BLOCKER`, `MAJOR`, or "missing production wiring / stub". For example, on a Pattern 1 slice `a` (Domain+Ports+Schema+WASM+unit tests), the absence of PG19/SQLite repos or HTTP routes assigned to `§6b` is **expected by contract**, NOT a finding.
+- **What Remains a BLOCKER on Slice `a`:** Any `todo!()`/`unimplemented!()`/`InMemory` stub wired into a *production* constructor/router, broken `AGENTS.md` L0 laws (`Money`, JCS, `#![forbid(unsafe_code)]`, country tokens in core), unmet `§6a` items, or failing `§5a` tests.
+- **Final Slice (`b`/`c`) Integration Check:** Verify `§6<ACTIVE_SLICE>` PLUS end-to-end production wiring of merged slice `a` symbols (zero orphaned engines/traits left unwired, real restart parity).
+
 ## High-Leverage §6 Audit Checklist (Focus 80% of Effort Here)
 1. **Financial & Canonical Correctness:** Zero `f32`/`f64`, zero silent `as` truncation/overflow on money or quantities, explicit `RoundingMode`, currency-equality checks on sums, canonical RFC 8785 JCS on external JSON seams, zero `pub serde_json::Value` leaks.
 2. **Multi-Tenant & Paired FORCE RLS (PG 19 + Odyssey):** Every PG repo path runs inside `TenantTx` (8-GUC prologue); new PG tables declare Paired FORCE RLS `TO axioma_app`; SQLite offline mirror enforces explicit tenant/org filters and `PRAGMA foreign_key_list`.
@@ -35,6 +41,7 @@ description: >-
 Start with:
 - `Skill invoked: aifina-pragmatic-reviewer`
 - `VERDICT: APPROVED` **or** `VERDICT: CHANGES REQUESTED`
+- `SLICE: P(N)<x>` (or `SINGLE`)
 
 Followed by:
 1. `Verified Files Read` (exact paths read from disk)

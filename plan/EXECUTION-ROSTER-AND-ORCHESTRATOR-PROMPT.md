@@ -351,6 +351,7 @@ agy --model gemini-4-carbon-medium --effort "$REVIEW_EFFORT" --mode plan --sandb
    - R2 fail -> СТОП слепого повтора -> короткий RCA (SPEC_OR_PLAN_GAP -> пофиксить план/карточку; MODEL_CAPABILITY -> эскалация Hydrogen->Neon High / Neon High->Neon XHigh в чистом контексте; ENV_FLAKY -> починить среду) + запись в plan-retrospective-log.jsonl -> 1 финальный R3 Recovery.
    - R3 Blocker -> D6-1 Hard Stop (до 6 строк владельцу).
 5. Stage 3: `git merge --ff-only`, чистка worktree и ro-bundle, auto-prune неиспользуемых артефактов >120 мин и docker volume prune -f на CI после каждого merge, запись в PROGRESS.md, переход к следующей карточке (перед новой фазой P2..P12 — 15-минутная JIT-адаптация §2/§5). После preflight продолжи с первой неподтверждённой стадии по квитанциям и PROGRESS.md.
+   Для карточек P4.2+ применять §8 (Smart Card-Slicing v2.4): если в карточке задан ## Slice Manifest, прогонять P(N)a -> P(N)b[ -> P(N)c] последовательно через Stage 0/1/2/3, запуская фоновый Stage -1 для P(N+1) на старте финального слайса, а Post-Card Retro — один раз после финального слайса (или досрочно, если P(N)a ушёл в R2/RCA).
 ```
 
 ## 6. Жёсткое правило v2.2 (начиная с `P2.6`): `MAX_ROUNDS = 2` и Единый Чек-лист `§6`
@@ -378,4 +379,28 @@ agy --model gemini-4-carbon-medium --effort "$REVIEW_EFFORT" --mode plan --sandb
    - Явно вызывать профильный скилл из `.agents/skills/` (устраняет skill shadowing) и требовать маркер `Skill invoked: <name>` в первой строке ответа: `aifina-spec-refiner` (`Stage -1`), `aifina-rust-executor` (`Stage 1`), `aifina-pragmatic-reviewer` (`Stage 2`), `aifina-primitives-curator` (после merge).
    - Обнаружение в `bwrap` без `.git` и `worktree`: в корне закреплён маркер `.agent-root`; на раннере в `~/.codex/config.toml` задать `project_root_markers = [".git", ".agent-root"]`, держать `0` MCP-серверов в `Stage 1`/`Stage 2` (опционально `docs-rs-mcp` только в профиле `Stage -1 refiner`), держать глобальные папки скиллов воркеров пустыми и размещать `worktree` вне путей с ведущей точкой.
    - Быстрый точечный барьер `Stage 1`: `tools/bin/card-gate.sh -p <touched_crates> [--max-added-loc <budget>]` (LOC-бюджет файлов/диффа, опционально `jscpd`/`cargo-dupes`/`cargo-shear`, `cargo fmt --check`, точечный `clippy -D warnings` с общим `crates/aifina-rs/clippy.toml` через `.cargo/config.toml`, точечные тесты).
-8. **Post-Card Retro Loop (после КАЖДОЙ карточки, 0 простоя):** сразу после мержа `P(N)` в фоне запускается быстрый ретро-агент (`Neon Medium`), который находит просадки эффективности в `P(N)` и дописывает 1–2 конкретных урока в `$AIFINA_SUPERVISOR_STATE_DIR/lessons-learned.md`; `Stage -1 Astra (high)` для `P(N+2)` автоматически читает `lessons-learned.md` и вшивает правки в детализацию.
+9. **Post-Card Retro Loop (после КАЖДОЙ карточки, 0 простоя):** сразу после мержа `P(N)` в фоне запускается быстрый ретро-агент (`Neon Medium`), который находит просадки эффективности в `P(N)` и дописывает 1–2 конкретных урока в `$AIFINA_SUPERVISOR_STATE_DIR/lessons-learned.md`; `Stage -1 Astra (high)` для `P(N+2)` автоматически читает `lessons-learned.md` и вшивает правки в детализацию.
+
+## 8. Протокол умного слайсинга карточек v2.4 (начиная с `P4.2+`)
+
+1. **Один файл карточки — 1..3 атомарных слайса (`a`, `b`[, `c`]):**
+   - Карточка на диске **не дробится** на отдельные `.md`-файлы. Если оценка превышает порог (`> 3500` total LOC / `> 2200` Rust LOC, либо `>= 3` подсистем, либо Rust + Thin UI), `Stage -1 Astra (high)` вшивает в карточку таблицу `## Slice Manifest` и разбивает секции на `§2a/§2b[/§2c]`, `§5a/§5b[/§5c]`, `§6a/§6b[/§6c]` по одному из трёх паттернов:
+     - **Pattern 1 (Horizontal):** `a` = Domain + Ports + Schema/DDL + pure WASM/engine + быстрые unit/proptest (`< 5s`, 0 Docker); `b` = Dual-DB PG19/SQLite adapters + `CommandBus`/`SemanticQuery` prod wiring + API/Connectors + restart/race E2E.
+     - **Pattern 2 (Vertical):** каждый слайс реализует 1–2 независимых вертикальных подсистемы end-to-end.
+     - **Pattern 3 (UI/Platform):** `a` = Rust core + `UiSchemaV2`/OpenAPI/FRB v2 контракт; `b` (и `c` при тяжёлых обеих платформах) = Thin Flutter Native и/или Thin React 19 Web.
+   - **Zero-Stub Slice Boundary Law:** слайсу `a` запрещено регистрировать `todo!()`/`InMemory`-заглушки в production-конструкторах ради `b`. Каждый слайс обязан компилироваться, проходить свой `§5<x>`, получать независимый `APPROVED` и вливаться `git merge --ff-only` в `main`.
+2. **Цикл оркестратора для слайсированной карточки `P(N)` (`P(N)a -> P(N)b[ -> P(N)c]`):**
+   - `Stage -1` выполняется **один раз** на всю карточку `P(N)` и сразу записывает `## Slice Manifest` + все `§2x/§5x/§6x`.
+   - Для каждого слайса `x ∈ {a, b[, c]}` по порядку:
+     1. `BASE_SHA` = текущий принятый `HEAD` (для `b` — после `--ff-only` мержа `a`).
+     2. `Stage 0 Scout` (`gemini-4-hydrogen-low`): `python3 plan/supervisor.py scout-prompt P(N)<x>` (для `b`/`c` — короткий дельта-бриф 60–120 с с проверкой новых символов, влитых в предыдущем слайсе).
+     3. `Stage 1 Executor` (модель из `## Slice Manifest`, строго без `Hydrogen`; таймаут `3600s`, для `P7.3*`/`P8.7*`/`P12.5*`/`P12.6*` — `5400s`; env `AIFINA_GATE_CARD=P(N)`, `AIFINA_SLICE=<x>`).
+     4. `Stage 2 Reviewer` (`:ro` `bwrap` без `.git`, модель из `## Slice Manifest`, `ACTIVE_SLICE=<x>`): проверяет **строго `§6<x>`**; пункты будущих слайсов (`§6b`/`§6c`) **запрещено** считать `BLOCKER`/`MAJOR`/заглушкой.
+     5. `Stage 3`: `git merge --ff-only`, очистка worktree/ro-bundle, запись `P(N)<x>` в `PROGRESS.md`. Карточка `P(N)` считается закрытой (`AIFINA_ACCEPTED_CARDS += P(N)`) только после слияния финального слайса.
+3. **Тайминг Механической пары (`0` простоя) при слайсинге:**
+   - Для `SINGLE` карточки: старт `P(N)` запускает в фоне `Stage -1` + `Stage 0` для `P(N+1)` (как в §7 п. 5).
+   - Для `SLICE` карточки: при старте `P(N)a` карточка `P(N)` уже детализирована целиком (фоновый `Stage -1` не требуется); фоновый конвейер `Stage -1 Astra (high)` → `Stage 0 Scout` для `P(N+1)` запускается в момент старта **финального слайса** (`P(N)b` или `P(N)c`).
+4. **Тайминг `Post-Card Retro Loop` и `aifina-primitives-curator`:**
+   - `Post-Card Retro Loop` (`Neon Medium`) и `aifina-primitives-curator` запускаются **один раз на родительскую карточку `P(N)`** сразу после мержа финального слайса.
+   - **Исключение (ранний мини-ретро):** если слайс `P(N)a` ушёл в `R2` или `RCA`, запустить быстрый 1-минутный мини-ретро сразу после мержа `P(N)a`, чтобы урок попал в дельта-бриф `P(N)b`.
+   - При старте/финише слайса формат чата (1–3 строки) сохраняется с суффиксом слайса: `▶ [P4.2a] START · exec=astra-high · rev=carbon-med · base=<sha7>`.

@@ -18,12 +18,14 @@ FIRST_WAVE = ("P0.1", "P0.5", "P0.6", "P0.7")
 
 
 def card_for(task):
-    if not re.fullmatch(r"P\d+\.\d+", task):
+    m = re.fullmatch(r"(P\d+\.\d+)([a-c])?", task)
+    if not m:
         raise ValueError(f"Unknown task: {task}")
-    matches = list((PLAN / "phases").glob(f"*/{task}-*.md"))
+    base_task, slice_id = m.group(1), m.group(2)
+    matches = list((PLAN / "phases").glob(f"*/{base_task}-*.md"))
     if len(matches) != 1:
-        raise ValueError(f"Expected one card for {task}, found {len(matches)}")
-    return matches[0]
+        raise ValueError(f"Expected one card for {base_task}, found {len(matches)}")
+    return matches[0], base_task, slice_id
 
 
 def bases(task, source):
@@ -53,7 +55,7 @@ def preflight():
     wave = {}
     for task in FIRST_WAVE:
         try:
-            wave[task] = {"bases": bases(task, card_for(task).read_text())}
+            wave[task] = {"bases": bases(task, card_for(task)[0].read_text())}
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             wave[task] = {"error": str(error)}
     print(json.dumps({"tools": tools, "first_wave": wave}, ensure_ascii=False, indent=2))
@@ -61,15 +63,20 @@ def preflight():
 
 
 def scout_prompt(task):
-    card = card_for(task)
+    card, base_task, slice_id = card_for(task)
     raw = card.read_bytes()
     source = raw.decode("utf-8")
     start = re.search(r"^## 1\.", source, re.MULTILINE)
     end = re.search(r"^## 3\.", source, re.MULTILINE)
     if not start or not end:
         raise ValueError(f"Missing §1–2 in {card.name}")
-    pins = bases(task, source)
-    print(f"Stage 0 / {task} / read-only. Plan card: {card.relative_to(PLAN.parent)}")
+    manifest_match = re.search(r"^## Slice Manifest\b[\s\S]*?(?=^## |\Z)", source, re.MULTILINE)
+    pins = bases(base_task, source)
+    rel_path = card.relative_to(PLAN.parent)
+    if slice_id:
+        print(f"Stage 0 / {base_task}{slice_id} (SLICE {slice_id}) / read-only. Plan card: {rel_path}")
+    else:
+        print(f"Stage 0 / {base_task} / read-only. Plan card: {rel_path}")
     print("card_sha256", hashlib.sha256(raw).hexdigest())
     print(
         "MANDATORY OVERRIDE: Read plan/00-ARCHITECTURE-OVERRIDE.md and plan/specs/v2/01..08 first. "
@@ -80,13 +87,30 @@ def scout_prompt(task):
     print("Inspect these pinned repository snapshots:")
     for path, sha in pins.items():
         print(path, sha)
-    print(
-        "Use §1 and exact locations in §2. Verify EDIT paths, CREATE parents, symbols, tests, "
-        "dependency pins, migration or schema versions, and the fixture/runner each check needs. "
-        "Mark future outputs EXPECTED_FROM(task). Return a short Markdown brief with path:line "
-        "evidence, minimal test commands with working directories and actionable Unknowns. "
-        "Identify blockers separately. Stay within 8000 output tokens."
-    )
+    if slice_id:
+        delta_note = (
+            f"Run a delta verification at HEAD listing exact live path:line signatures newly merged by prior slice(s) ({'a' if slice_id == 'b' else 'a/b'}). "
+            if slice_id in ("b", "c")
+            else ""
+        )
+        print(
+            f"ACTIVE_SLICE: {slice_id}. Inspect ONLY ## Slice Manifest, §1, and §2{slice_id} (plus §6{slice_id} boundary notes). "
+            f"{delta_note}"
+            "Verify EDIT paths, CREATE parents, symbols, tests, dependency pins, migration or schema versions, and the fixture/runner each check needs. "
+            "Mark anything belonging to later slices as DEFERRED_TO_SLICE(<next>) — NEVER report future-slice items as Blockers or Unknowns. "
+            "Return a short Markdown brief with path:line evidence, minimal test commands with working directories, and actionable Unknowns. "
+            "Stay within 4500 output tokens."
+        )
+    else:
+        print(
+            "Use §1 and exact locations in §2. Verify EDIT paths, CREATE parents, symbols, tests, "
+            "dependency pins, migration or schema versions, and the fixture/runner each check needs. "
+            "Mark future outputs EXPECTED_FROM(task). Return a short Markdown brief with path:line "
+            "evidence, minimal test commands with working directories and actionable Unknowns. "
+            "Identify blockers separately. Stay within 8000 output tokens."
+        )
+    if manifest_match and (manifest_match.start() < start.start() or manifest_match.start() >= end.start()):
+        print(manifest_match.group(0).strip())
     print(source[start.start():end.start()].strip())
     return 0
 
