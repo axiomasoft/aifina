@@ -1,0 +1,1 @@
+[{"basis":{"amount":{"currency":"RUB","minor":"1000000"},"exponent":2,"reporting_amount":{"currency":"RUB","minor":"1000000"},"reporting_exponent":2},"date":"2026-02-01","doc_type":"osno_profit_25_rb","expected":{"currency":"RUB","minor":"170000"}}]

@@ -166,6 +166,13 @@ fn run_cli() -> Result<(), CiError> {
             let manifest = parse_opt_value(rest, "--manifest")?
                 .map(PathBuf::from)
                 .unwrap_or_else(|| repo_root.join("tools/statutory_harness/vectors.lock.json"));
+            if let Some(total) = parse_opt_value(rest, "--expect-total")?
+                && total != "324"
+            {
+                return Err(CiError::Corpus(format!(
+                    "expected {total} vectors, statutory quota is 324"
+                )));
+            }
             verify_corpus_lock(&repo_root, &manifest)?;
             println!("aifina-ci verify-corpus-lock: PASS");
             Ok(())

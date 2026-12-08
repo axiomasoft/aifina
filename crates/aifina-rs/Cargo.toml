@@ -48,6 +48,7 @@ members = [
     # --- Layer 8: Industry Configurations & Country Packs ---
     "../../configs/payroll",
     "../../packs/ru/wasm",
+    "../../packs/ae/wasm",
     "../../packs/ru/connector",
 ]
 

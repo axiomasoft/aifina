@@ -1,0 +1,9 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="VAT201"><xs:complexType><xs:sequence>
+    <xs:element name="Box" minOccurs="0" maxOccurs="unbounded"><xs:complexType>
+      <xs:attribute name="code" type="xs:string" use="required"/>
+      <xs:attribute name="minor" type="xs:long" use="required"/>
+    </xs:complexType></xs:element>
+    <xs:element name="Output" type="xs:long"/><xs:element name="Input" type="xs:long"/><xs:element name="Net" type="xs:long"/>
+  </xs:sequence><xs:attribute name="period" type="xs:string" use="required"/></xs:complexType></xs:element>
+</xs:schema>

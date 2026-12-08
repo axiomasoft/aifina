@@ -1,0 +1,1 @@
+{"VAT201":{"AE_CR_RCM_MIRROR_CAP":"tag_sum('AE:VAT201:BOX10:TAX') <= (tag_sum('AE:VAT201:BOX3:TAX') + tag_sum('AE:VAT201:BOX6:TAX') + tag_sum('AE:VAT201:BOX7:TAX'))","AE_CR_VAT201_NET":"tag_sum('AE:VAT201:BOX14:NET') == (tag_sum('AE:VAT201:BOX12:TOTAL_OUT') - tag_sum('AE:VAT201:BOX13:TOTAL_IN'))"}}

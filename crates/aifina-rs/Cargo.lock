@@ -409,12 +409,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-pack-ae-wasm"
+version = "0.1.0"
+dependencies = [
+ "dlmalloc",
+ "rlibc",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "aifina-pack-ru-connector"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-ledger",
  "aifina-pack-ru-wasm",
+ "aifina-parser-sandbox",
  "aifina-ports",
  "aifina-tax",
  "aifina-wasm-host",
