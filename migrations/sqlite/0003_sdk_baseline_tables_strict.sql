@@ -3940,6 +3940,80 @@ CREATE TABLE IF NOT EXISTS trs_payment_instruction (
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_trs_payment_instruction_upd BEFORE UPDATE ON trs_payment_instruction BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_trs_payment_instruction_del BEFORE DELETE ON trs_payment_instruction BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: doc_primary_header
+CREATE TABLE IF NOT EXISTS doc_primary_header (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    primary_kind TEXT NOT NULL COLLATE BINARY CHECK (primary_kind IN ('UPD_503','UKD_502','ETRN')),
+    economic_date TEXT NOT NULL COLLATE BINARY CHECK (length(economic_date) = 10 AND date(economic_date, '+0 days') IS economic_date),
+    doc_signed_on TEXT NOT NULL COLLATE BINARY CHECK (length(doc_signed_on) = 10 AND date(doc_signed_on, '+0 days') IS doc_signed_on),
+    edo_received_on TEXT COLLATE BINARY CHECK ((edo_received_on IS NULL OR (length(edo_received_on) = 10 AND date(edo_received_on, '+0 days') IS edo_received_on)) AND edo_received_on >= doc_signed_on),
+    accepted_on TEXT COLLATE BINARY CHECK ((accepted_on IS NULL OR (length(accepted_on) = 10 AND date(accepted_on, '+0 days') IS accepted_on)) AND accepted_on >= economic_date),
+    buyer_accept_code TEXT COLLATE BINARY CHECK (buyer_accept_code IS NULL OR (buyer_accept_code IN ('1','2') AND accepted_on IS NOT NULL)),
+    currency_code TEXT NOT NULL COLLATE BINARY,
+    minor_exponent INTEGER NOT NULL CHECK (minor_exponent BETWEEN 0 AND 4),
+    net_minor INTEGER NOT NULL CHECK (net_minor BETWEEN -999999999999999 AND 999999999999999),
+    vat_minor INTEGER NOT NULL CHECK (vat_minor BETWEEN -999999999999999 AND 999999999999999),
+    gross_minor INTEGER NOT NULL CHECK (gross_minor BETWEEN -999999999999999 AND 999999999999999),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, id) REFERENCES doc_header (org_id, id),
+    FOREIGN KEY (currency_code) REFERENCES ref_currency (code),
+    CHECK (net_minor + vat_minor = gross_minor)
+) STRICT;
+
+-- Table: doc_primary_line
+CREATE TABLE IF NOT EXISTS doc_primary_line (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    document_id TEXT NOT NULL COLLATE BINARY CHECK (length(document_id) BETWEEN 30 AND 31),
+    line_no INTEGER NOT NULL CHECK (line_no > 0),
+    qty_scaled_11 TEXT NOT NULL COLLATE BINARY CHECK (instr(hex(qty_scaled_11), '00') = 0 AND length(CAST(qty_scaled_11 AS BLOB)) = length(qty_scaled_11) AND (qty_scaled_11 = '0' OR (length(qty_scaled_11) BETWEEN 1 AND 28 AND substr(qty_scaled_11, 1, 1) BETWEEN '1' AND '9' AND qty_scaled_11 NOT GLOB '*[^0-9]*') OR (length(qty_scaled_11) BETWEEN 2 AND 29 AND substr(qty_scaled_11, 1, 1) = '-' AND substr(qty_scaled_11, 2, 1) BETWEEN '1' AND '9' AND substr(qty_scaled_11, 2) NOT GLOB '*[^0-9]*'))),
+    price_scaled_11 TEXT NOT NULL COLLATE BINARY CHECK (instr(hex(price_scaled_11), '00') = 0 AND length(CAST(price_scaled_11 AS BLOB)) = length(price_scaled_11) AND (price_scaled_11 = '0' OR (length(price_scaled_11) BETWEEN 1 AND 28 AND substr(price_scaled_11, 1, 1) BETWEEN '1' AND '9' AND price_scaled_11 NOT GLOB '*[^0-9]*') OR (length(price_scaled_11) BETWEEN 2 AND 29 AND substr(price_scaled_11, 1, 1) = '-' AND substr(price_scaled_11, 2, 1) BETWEEN '1' AND '9' AND substr(price_scaled_11, 2) NOT GLOB '*[^0-9]*')) AND price_scaled_11 >= '0'),
+    accepted_qty_scaled_11 TEXT COLLATE BINARY CHECK ((accepted_qty_scaled_11 IS NULL OR (instr(hex(accepted_qty_scaled_11), '00') = 0 AND length(CAST(accepted_qty_scaled_11 AS BLOB)) = length(accepted_qty_scaled_11) AND (accepted_qty_scaled_11 = '0' OR (length(accepted_qty_scaled_11) BETWEEN 1 AND 28 AND substr(accepted_qty_scaled_11, 1, 1) BETWEEN '1' AND '9' AND accepted_qty_scaled_11 NOT GLOB '*[^0-9]*') OR (length(accepted_qty_scaled_11) BETWEEN 2 AND 29 AND substr(accepted_qty_scaled_11, 1, 1) = '-' AND substr(accepted_qty_scaled_11, 2, 1) BETWEEN '1' AND '9' AND substr(accepted_qty_scaled_11, 2) NOT GLOB '*[^0-9]*'))))),
+    rate_num INTEGER NOT NULL CHECK (rate_num >= 0),
+    rate_den INTEGER NOT NULL CHECK (rate_den > 0),
+    rounding_mode TEXT NOT NULL COLLATE BINARY CHECK (rounding_mode IN ('HALF_UP','HALF_EVEN','FLOOR','CEIL','WHOLE_UNIT_HALF_UP')),
+    net_minor INTEGER NOT NULL CHECK (net_minor BETWEEN -999999999999999 AND 999999999999999),
+    vat_minor INTEGER NOT NULL CHECK (vat_minor BETWEEN -999999999999999 AND 999999999999999),
+    gross_minor INTEGER NOT NULL CHECK (gross_minor BETWEEN -999999999999999 AND 999999999999999),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, document_id) REFERENCES doc_primary_header (org_id, id),
+    CHECK (net_minor + vat_minor = gross_minor)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS doc_primary_line_no_uq ON doc_primary_line (org_id, document_id, line_no);
+
+-- Table: doc_advance_invoice_link
+CREATE TABLE IF NOT EXISTS doc_advance_invoice_link (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    document_id TEXT NOT NULL COLLATE BINARY CHECK (length(document_id) BETWEEN 30 AND 31),
+    advance_invoice_id TEXT NOT NULL COLLATE BINARY CHECK (length(advance_invoice_id) BETWEEN 30 AND 31 AND advance_invoice_id <> document_id),
+    link_no INTEGER NOT NULL CHECK (link_no > 0),
+    invoice_number TEXT NOT NULL COLLATE BINARY CHECK (length(trim(invoice_number)) > 0),
+    invoice_date TEXT NOT NULL COLLATE BINARY CHECK (length(invoice_date) = 10 AND date(invoice_date, '+0 days') IS invoice_date),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, document_id) REFERENCES doc_primary_header (org_id, id),
+    FOREIGN KEY (org_id, advance_invoice_id) REFERENCES doc_header (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS doc_advance_invoice_uq ON doc_advance_invoice_link (org_id, document_id, advance_invoice_id);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_advance_link_no_uq ON doc_advance_invoice_link (org_id, document_id, link_no);
+
+-- Table: doc_line_marking_trace
+CREATE TABLE IF NOT EXISTS doc_line_marking_trace (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    line_id TEXT NOT NULL COLLATE BINARY CHECK (length(line_id) BETWEEN 30 AND 31),
+    trace_no INTEGER NOT NULL CHECK (trace_no > 0),
+    code TEXT NOT NULL COLLATE BINARY CHECK (length(trim(code)) > 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, line_id) REFERENCES doc_primary_line (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS doc_marking_no_uq ON doc_line_marking_trace (org_id, line_id, trace_no);
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party

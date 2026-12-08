@@ -4905,6 +4905,92 @@ CREATE TRIGGER trg_worm_trs_payment_instruction_stmt BEFORE UPDATE OR DELETE ON 
 DROP TRIGGER IF EXISTS trg_worm_trs_payment_instruction_trunc ON public.trs_payment_instruction;
 CREATE TRIGGER trg_worm_trs_payment_instruction_trunc BEFORE TRUNCATE ON public.trs_payment_instruction FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.doc_primary_header
+CREATE TABLE IF NOT EXISTS public.doc_primary_header (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    primary_kind TEXT COLLATE "C" NOT NULL CHECK (primary_kind IN ('UPD_503','UKD_502','ETRN')),
+    economic_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(economic_date)),
+    doc_signed_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(doc_signed_on)),
+    edo_received_on TEXT COLLATE "C" CHECK ((edo_received_on IS NULL OR (axioma.is_valid_iso_date(edo_received_on))) AND edo_received_on >= doc_signed_on),
+    accepted_on TEXT COLLATE "C" CHECK ((accepted_on IS NULL OR (axioma.is_valid_iso_date(accepted_on))) AND accepted_on >= economic_date),
+    buyer_accept_code TEXT COLLATE "C" CHECK (buyer_accept_code IS NULL OR (buyer_accept_code IN ('1','2') AND accepted_on IS NOT NULL)),
+    currency_code TEXT COLLATE "C" NOT NULL,
+    minor_exponent BIGINT NOT NULL CHECK (minor_exponent BETWEEN 0 AND 4),
+    net_minor BIGINT NOT NULL CHECK (net_minor BETWEEN -999999999999999 AND 999999999999999),
+    vat_minor BIGINT NOT NULL CHECK (vat_minor BETWEEN -999999999999999 AND 999999999999999),
+    gross_minor BIGINT NOT NULL CHECK (gross_minor BETWEEN -999999999999999 AND 999999999999999),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, id) REFERENCES doc_header (org_id, id),
+    FOREIGN KEY (currency_code) REFERENCES ref_currency (code),
+    CHECK (net_minor + vat_minor = gross_minor)
+);
+CALL axioma.install_paired_force_rls('public', 'doc_primary_header', 'org_id', NULL, NULL, false, true, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_primary_header_trunc ON public.doc_primary_header;
+CREATE TRIGGER trg_worm_doc_primary_header_trunc BEFORE TRUNCATE ON public.doc_primary_header FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.doc_primary_line
+CREATE TABLE IF NOT EXISTS public.doc_primary_line (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    document_id TEXT COLLATE "C" NOT NULL CHECK (document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    line_no BIGINT NOT NULL CHECK (line_no > 0),
+    qty_scaled_11 NUMERIC(28, 0) NOT NULL,
+    price_scaled_11 NUMERIC(28, 0) NOT NULL CHECK (price_scaled_11 >= '0'),
+    accepted_qty_scaled_11 NUMERIC(28, 0),
+    rate_num BIGINT NOT NULL CHECK (rate_num >= 0),
+    rate_den BIGINT NOT NULL CHECK (rate_den > 0),
+    rounding_mode TEXT COLLATE "C" NOT NULL CHECK (rounding_mode IN ('HALF_UP','HALF_EVEN','FLOOR','CEIL','WHOLE_UNIT_HALF_UP')),
+    net_minor BIGINT NOT NULL CHECK (net_minor BETWEEN -999999999999999 AND 999999999999999),
+    vat_minor BIGINT NOT NULL CHECK (vat_minor BETWEEN -999999999999999 AND 999999999999999),
+    gross_minor BIGINT NOT NULL CHECK (gross_minor BETWEEN -999999999999999 AND 999999999999999),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, document_id) REFERENCES doc_primary_header (org_id, id),
+    CHECK (net_minor + vat_minor = gross_minor)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_primary_line_no_uq ON public.doc_primary_line (org_id, document_id, line_no);
+CALL axioma.install_paired_force_rls('public', 'doc_primary_line', 'org_id', NULL, NULL, false, true, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_primary_line_trunc ON public.doc_primary_line;
+CREATE TRIGGER trg_worm_doc_primary_line_trunc BEFORE TRUNCATE ON public.doc_primary_line FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.doc_advance_invoice_link
+CREATE TABLE IF NOT EXISTS public.doc_advance_invoice_link (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    document_id TEXT COLLATE "C" NOT NULL CHECK (document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    advance_invoice_id TEXT COLLATE "C" NOT NULL CHECK (advance_invoice_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND advance_invoice_id <> document_id),
+    link_no BIGINT NOT NULL CHECK (link_no > 0),
+    invoice_number TEXT COLLATE "C" NOT NULL CHECK (length(trim(invoice_number)) > 0),
+    invoice_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(invoice_date)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, document_id) REFERENCES doc_primary_header (org_id, id),
+    FOREIGN KEY (org_id, advance_invoice_id) REFERENCES doc_header (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_advance_invoice_uq ON public.doc_advance_invoice_link (org_id, document_id, advance_invoice_id);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_advance_link_no_uq ON public.doc_advance_invoice_link (org_id, document_id, link_no);
+CALL axioma.install_paired_force_rls('public', 'doc_advance_invoice_link', 'org_id', NULL, NULL, false, true, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_advance_invoice_link_trunc ON public.doc_advance_invoice_link;
+CREATE TRIGGER trg_worm_doc_advance_invoice_link_trunc BEFORE TRUNCATE ON public.doc_advance_invoice_link FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.doc_line_marking_trace
+CREATE TABLE IF NOT EXISTS public.doc_line_marking_trace (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    line_id TEXT COLLATE "C" NOT NULL CHECK (line_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    trace_no BIGINT NOT NULL CHECK (trace_no > 0),
+    code TEXT COLLATE "C" NOT NULL CHECK (length(trim(code)) > 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, line_id) REFERENCES doc_primary_line (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_marking_no_uq ON public.doc_line_marking_trace (org_id, line_id, trace_no);
+CALL axioma.install_paired_force_rls('public', 'doc_line_marking_trace', 'org_id', NULL, NULL, false, true, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_line_marking_trace_trunc ON public.doc_line_marking_trace;
+CREATE TRIGGER trg_worm_doc_line_marking_trace_trunc BEFORE TRUNCATE ON public.doc_line_marking_trace FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;

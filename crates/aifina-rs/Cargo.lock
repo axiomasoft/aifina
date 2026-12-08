@@ -308,6 +308,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-docs"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-ports",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aifina-launcher"
 version = "0.1.0"
 dependencies = [

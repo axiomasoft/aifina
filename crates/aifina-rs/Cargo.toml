@@ -35,6 +35,7 @@ members = [
     "crates/aifina-org",
     "crates/aifina-parties",
     "crates/aifina-ledger",
+    "crates/aifina-docs",
     "crates/aifina-tax",
     "crates/aifina-treasury",
     "crates/aifina-studio",
@@ -122,6 +123,7 @@ aifina-migration      = { path = "crates/aifina-migration", default-features = f
 
 aifina-parties        = { path = "crates/aifina-parties", default-features = false }
 aifina-ledger         = { path = "crates/aifina-ledger", default-features = false }
+aifina-docs           = { path = "crates/aifina-docs", default-features = false }
 aifina-treasury       = { path = "crates/aifina-treasury", default-features = false }
 aifina-tax            = { path = "crates/aifina-tax", default-features = false }
 aifina-studio         = { path = "crates/aifina-studio", default-features = false }

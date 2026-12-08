@@ -163,3 +163,8 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 
 - [PASS-2] P5.6b §6b.3 — `packs/ru/connector/bank/src/ru_ens_piggy_bank.rs:24`. Compare PG19 and SQLite3MC daily-series hashes after reopen and populated upgrades in Asia/Kamchatka, including June 29 and December 30 statutory dates and SQLite foreign keys.
 - [PASS-2] P5.6b §6b.4 — `packs/ru/connector/bank/src/forecast/mod.rs:39`. Exercise concurrent generation, receipt replay, rollback, and cross-tenant/org reads and writes as axioma_app and through the native host.
+
+## Первичные документы
+
+- [PASS-2] P6.1a — `crates/aifina-rs/crates/aifina-docs/src/ports.rs:7`. Проверить транзакционные адаптеры на повтор команды, одновременную запись, блокировку проведённого документа и чужие ссылки. Для лимита наличных проверить блокировку накопленной суммы по договору.
+- [PASS-2] P6.1a — `crates/aifina-rs/crates/aifina-schema-gen/src/primary_doc_tables.rs:28`. На существующих базах проверить обновление, перезапуск, составные внешние ключи SQLite и изоляцию двух организаций под ролью axioma_app в PG19.
