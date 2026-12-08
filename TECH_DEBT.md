@@ -77,3 +77,7 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 
 - [PASS-2] P4.6a · `crates/aifina-rs/crates/aifina-schema-gen/src/regcloud_tables.rs:1`. Exercise upgrades, restart and cross-organization RLS/FK enforcement once slice b installs the migrations.
 - [PASS-2] P4.6a · `packs/ru/connector/src/law_watch/mod.rs:1`. Expand independent-reader, regional replay and release-policy boundary cases using persisted evidence from the execution adapters.
+
+### P4.6a (Law Watch / RegCloud Pure Core & Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
+- `[PASS-2]` `packs/ru/connector/src/law_watch/{mod.rs,release.rs}`: expand host/quote normalization, extra-quorum vote handling, and persisted TUF cryptographic signature verification boundaries once P4.6b adapters land.
+- `[PASS-2]` `crates/aifina-rs/crates/aifina-schema-gen/src/regcloud_tables.rs` & `aifina-tax/src/domain/amendment.rs`: execute live PG19 Paired FORCE RLS + SQLite3MC migration/restart/FK isolation and superseded bitemporal/currency-mismatch matrices.
