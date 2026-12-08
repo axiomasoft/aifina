@@ -303,10 +303,10 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
     let (st_423, body_423) = send_http(
         addr,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.direction.create",
         &bearer,
         &[("Idempotency-Key", "idem-while-fenced-1")],
-        Some(json!({ "bookCode": "IFRS" })),
+        Some(json!({ "id": "dir_01J00000000000000000000001", "name": "Recovered writer" })),
     )
     .await?;
     assert_eq!(st_423, StatusCode::LOCKED);
@@ -393,10 +393,10 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
     let (st_ok, body_ok) = send_http(
         addr,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.direction.create",
         &bearer,
         &[("Idempotency-Key", "idem-after-dr-recovery-1")],
-        Some(json!({ "bookCode": "IFRS" })),
+        Some(json!({ "id": "dir_01J00000000000000000000001", "name": "Recovered writer" })),
     )
     .await?;
     assert!(
@@ -546,10 +546,10 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
     let (st_pod2_423, body_pod2_423) = send_http(
         addr,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.direction.create",
         &bearer,
         &[("Idempotency-Key", "idem-unchecked-pod2-must-fail-1")],
-        Some(json!({ "bookCode": "IFRS" })),
+        Some(json!({ "id": "dir_01J00000000000000000000001", "name": "Recovered writer" })),
     )
     .await?;
     assert_eq!(

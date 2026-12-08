@@ -22,10 +22,7 @@ async fn seed_balanced_journal_entry(
     su: &sqlx::PgPool,
     org_id: &str,
     entry_id: &str,
-    line_d_id: &str,
-    line_c_id: &str,
     occurred_on: &str,
-    posting_period: &str,
 ) -> Result<(), String> {
     let mut tx = su.begin().await.map_err(|e| e.to_string())?;
     sqlx::query(
@@ -36,9 +33,9 @@ async fn seed_balanced_journal_entry(
     .await
     .map_err(|e| e.to_string())?;
     sqlx::query(
-        "INSERT INTO public.fin_account (id, org_id, created_at, code, kind, currency, opened_on) VALUES
-         ('acc_01J00000000000000000000026', $1, 1000, '26', 'active', 'RUB', '2026-01-01'),
-         ('acc_01J00000000000000000000051', $1, 1000, '51', 'active', 'RUB', '2026-01-01')
+        "INSERT INTO public.fin_account (id, org_id, created_at, code, kind, currency, opened_on, book_scope) VALUES
+         ('acc_01J00000000000000000000026', $1, 1000, '26', 'active', 'RUB', '2026-01-01','SHARED'),
+         ('acc_01J00000000000000000000051', $1, 1000, '51', 'active', 'RUB', '2026-01-01','SHARED')
          ON CONFLICT DO NOTHING",
     )
     .bind(org_id)
@@ -56,41 +53,20 @@ async fn seed_balanced_journal_entry(
     .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.fin_journal_entry
-         (id, org_id, created_at, seal_entry_id, book_code, occurred_on, posting_period, posted_at, description, entry_kind, is_red_storno, posted_by, functional_currency)
-         VALUES ($1, $2, 1000, $1, 'RSBU', $3, $4, 1000, 'R2 Period Test', 'regular', FALSE, 'usr_01J00000000000000000000712', 'RUB')",
-    )
-    .bind(entry_id)
-    .bind(org_id)
-    .bind(occurred_on)
-    .bind(posting_period)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.fin_journal_line
-         (id, org_id, created_at, entry_id, book_code, line_no, side, account_version_id, amount_minor, currency, base_amount_minor, qty_micro, is_red_storno, is_sensitive_entry)
-         VALUES
-         ($1, $2, 1000, $3, 'RSBU', 1, 'debit',  'acv_01J00000000000000000000026', 10000, 'RUB', 10000, 0, FALSE, FALSE),
-         ($4, $2, 1000, $3, 'RSBU', 2, 'credit', 'acv_01J00000000000000000000051', 10000, 'RUB', 10000, 0, FALSE, FALSE)",
-    )
-    .bind(line_d_id)
-    .bind(org_id)
-    .bind(entry_id)
-    .bind(line_c_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO public.fin_entry_seal (org_id, entry_id, sealed_at, sealed_by)
-         VALUES ($1, $2, 1000, 'usr_01J00000000000000000000712')",
-    )
-    .bind(org_id)
-    .bind(entry_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
+    let mut entry = aifina_testkit::journal_fixture::JournalFixture::new(
+        org_id,
+        "usr_01J00000000000000000000712",
+        entry_id,
+        occurred_on,
+        "acv_01J00000000000000000000026",
+        "acv_01J00000000000000000000051",
+    );
+    entry.statutory = true;
+    entry.description = "Entitlement period fixture";
+    sqlx::raw_sql(sqlx::AssertSqlSafe(entry.sql()?.complete()))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -128,26 +104,14 @@ async fn r2_majors_2_3_authoritative_period_and_production_hw_quorum() -> Result
 
     let ent_paid = "jrn_01J00000000000000000000801";
     let ent_unpaid = "jrn_01J00000000000000000000802";
-    seed_balanced_journal_entry(
-        &h.su,
-        h.org_1.as_str(),
-        ent_paid,
-        "jln_01J00000000000000000000801",
-        "jln_01J00000000000000000000802",
-        "2026-10-15",
-        "2026-10",
-    )
-    .await?;
-    seed_balanced_journal_entry(
-        &h.su,
-        h.org_1.as_str(),
-        ent_unpaid,
-        "jln_01J00000000000000000000803",
-        "jln_01J00000000000000000000804",
-        "2026-12-01",
-        "2026-12",
-    )
-    .await?;
+    let ent_paid_direct = "jrn_01J00000000000000000000803";
+    for (id, date) in [
+        (ent_paid, "2026-10-15"),
+        (ent_paid_direct, "2026-10-16"),
+        (ent_unpaid, "2026-12-01"),
+    ] {
+        seed_balanced_journal_entry(&h.su, h.org_1.as_str(), id, date).await?;
+    }
 
     // HTTP Barrier 7: Paid-period red-storno succeeds 201 WITHOUT open close_run or payload period hint!
     let (st_paid_http, _, raw_paid_http, _) = http_call(
@@ -158,7 +122,7 @@ async fn r2_majors_2_3_authoritative_period_and_production_hw_quorum() -> Result
             ("authorization", "Bearer tok_owner"),
             ("idempotency-key", "idem_r2_paid_storno_http"),
         ],
-        Some(json!({ "reason": "paid period correction" })),
+        Some(json!({ "occurredOn":"2026-10-16", "reason": "paid period correction" })),
     )
     .await?;
     assert_eq!(
@@ -208,7 +172,7 @@ async fn r2_majors_2_3_authoritative_period_and_production_hw_quorum() -> Result
             CommandEnvelope {
                 command_key: "ledger.red_storno".to_owned(),
                 idempotency_key: "idem_r2_direct_paid_0001".to_owned(),
-                payload: json!({ "entryId": ent_paid }),
+                payload: json!({ "entryId": ent_paid_direct, "occurredOn":"2026-10-16", "reason":"direct paid period correction" }),
             },
         )
         .await
@@ -248,12 +212,7 @@ async fn r2_majors_2_3_authoritative_period_and_production_hw_quorum() -> Result
     // 3-of-5 quorum on unchanged hardware AND triggers HW_DRIFT when 3 of 5 traits change!
     let probed = probe_local_hw_traits();
     if probed.len() == 5 {
-        let memo = json!({
-            "description": "Hardware quorum write",
-            "debitAccount": "51",
-            "creditAccount": "62",
-            "amount": { "minor": "1000", "currency": "RUB" }
-        });
+        let direction = json!({"id":"dir_01J00000000000000000000523","name":"Hardware quorum"});
         let inst_id = "inst_01J00000000000000000000801";
         let binding = build_hw_binding_from_traits("00112233445566778899aabbccddeeff", &probed)
             .map_err(|e| e.to_string())?;
@@ -291,12 +250,12 @@ async fn r2_majors_2_3_authoritative_period_and_production_hw_quorum() -> Result
         let (st_hw_wr, _, raw_hw_wr, _) = http_call(
             addr,
             Method::POST,
-            "/api/v1/ledger/manual-operations",
+            "/api/v1/metadata/commands/org.direction.create",
             &[
                 ("authorization", "Bearer tok_owner"),
                 ("idempotency-key", "idem_r2_hw_unchanged_wr1"),
             ],
-            Some(memo.clone()),
+            Some(direction.clone()),
         )
         .await?;
         assert_eq!(
@@ -331,12 +290,12 @@ async fn r2_majors_2_3_authoritative_period_and_production_hw_quorum() -> Result
         let (st_drift_wr, _, raw_drift_wr, _) = http_call(
             drift_addr,
             Method::POST,
-            "/api/v1/ledger/manual-operations",
+            "/api/v1/metadata/commands/org.direction.create",
             &[
                 ("authorization", "Bearer tok_owner"),
                 ("idempotency-key", "idem_r2_hw_drifted_wr_01"),
             ],
-            Some(memo),
+            Some(direction),
         )
         .await?;
         assert_eq!(

@@ -28,22 +28,18 @@ async fn http_9barrier_grace_readonly_inv_bill_2_slots_and_idempotency_order() -
     assert_eq!(body_ready["ready"], true);
 
     // 1. Before any .axlic is activated -> commercial write blocked with 402 read_only_grace_expired.
-    let memo_body = json!({
-        "description": "Pre-license test entry",
-        "debitAccount": "51",
-        "creditAccount": "62",
-        "amount": { "minor": "10000", "currency": "RUB" }
-    });
+    let direction_body =
+        json!({"id":"dir_01J00000000000000000000521","name":"Licensed payroll operations"});
     let auth_owner = hdr("tok_owner");
     let (st_unlic, _, raw_unlic, json_unlic) = http_call(
         addr,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.direction.create",
         &[
             ("authorization", &auth_owner),
             ("idempotency-key", "idem_p26_prelic_0000001"),
         ],
-        Some(memo_body.clone()),
+        Some(direction_body.clone()),
     )
     .await?;
     assert_eq!(
@@ -164,12 +160,12 @@ async fn http_9barrier_grace_readonly_inv_bill_2_slots_and_idempotency_order() -
     let (st_m1, _, raw_m1, _) = http_call(
         addr,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.direction.create",
         &[
             ("authorization", &auth_owner),
             ("idempotency-key", idem_memo),
         ],
-        Some(memo_body.clone()),
+        Some(direction_body.clone()),
     )
     .await?;
     assert_eq!(
@@ -273,12 +269,12 @@ async fn http_9barrier_grace_readonly_inv_bill_2_slots_and_idempotency_order() -
     let (st_replay, hdr_replay, raw_replay, _) = http_call(
         addr,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.direction.create",
         &[
             ("authorization", &auth_owner),
             ("idempotency-key", idem_memo),
         ],
-        Some(memo_body.clone()),
+        Some(direction_body.clone()),
     )
     .await?;
     assert_eq!(
@@ -297,12 +293,12 @@ async fn http_9barrier_grace_readonly_inv_bill_2_slots_and_idempotency_order() -
     let (st_new_exp, _, _, j_new_exp) = http_call(
         addr,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.direction.create",
         &[
             ("authorization", &auth_owner),
             ("idempotency-key", "idem_p26_fresh_exp_0001"),
         ],
-        Some(memo_body),
+        Some(direction_body),
     )
     .await?;
     assert_eq!(st_new_exp, StatusCode::PAYMENT_REQUIRED);

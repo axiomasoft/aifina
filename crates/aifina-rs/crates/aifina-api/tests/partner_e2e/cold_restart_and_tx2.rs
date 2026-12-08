@@ -248,9 +248,9 @@ async fn p27_cold_restart_direct_command_bus_dual_control_bg_and_tx2_guard() -> 
         .dispatch(
             &revoked_ctx,
             CommandEnvelope {
-                command_key: "ledger.post_manual_memo".to_owned(),
+                command_key: "org.direction.create".to_owned(),
                 idempotency_key: "direct_revoked_cmd_01".to_owned(),
-                payload: json!({ "bookCode": "RSBU" }),
+                payload: json!({"id":"dir_01J00000000000000000000524","name":"Partner authorization check"}),
             },
         )
         .await;
@@ -331,9 +331,9 @@ async fn p27_cold_restart_direct_command_bus_dual_control_bg_and_tx2_guard() -> 
         rep_a.command_bus.dispatch(
             &acct_ctx,
             CommandEnvelope {
-                command_key: "ledger.post_manual_memo".to_owned(),
+                command_key: "org.direction.create".to_owned(),
                 idempotency_key: "expired_valid_until_tx2_01".to_owned(),
-                payload: json!({ "bookCode": "RSBU" }),
+                payload: json!({"id":"dir_01J00000000000000000000524","name":"Partner authorization check"}),
             },
         ),
     )

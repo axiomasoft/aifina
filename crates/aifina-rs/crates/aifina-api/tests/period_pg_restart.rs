@@ -93,6 +93,7 @@ async fn close_and_post_serialize_and_override_survives_restart() -> Result<(), 
         placement,
         |bus, _| Ok(bus),
         &[("chief", "chief_accountant"), ("cfo", "cfo")],
+        |_| {},
     )
     .await?;
     let (status, _, body) = http_post_as(
@@ -200,6 +201,7 @@ async fn statutory_ukd_isf_and_cost_adjustment_survive_pg_restart() -> Result<()
         placement,
         |bus, _| Ok(bus),
         &[("chief", "chief_accountant")],
+        |_| {},
     )
     .await?;
     let (status, replayed, body) = http_post_as(

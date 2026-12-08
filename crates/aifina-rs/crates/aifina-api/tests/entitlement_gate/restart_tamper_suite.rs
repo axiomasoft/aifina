@@ -133,21 +133,17 @@ async fn persistence_restart_clock_rollback_pair_tamper_cp_outbox_and_bypass() -
         .await
         .map_err(|e| e.to_string())?;
 
-    let memo = json!({
-        "description": "Tolerance boundary",
-        "debitAccount": "51",
-        "creditAccount": "62",
-        "amount": { "minor": "5000", "currency": "RUB" }
-    });
+    let direction =
+        json!({"id":"dir_01J00000000000000000000522","name":"Clock tolerance boundary"});
     let (st_300, _, raw_300, _) = http_call(
         addr1,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.direction.create",
         &[
             ("authorization", auth_owner),
             ("idempotency-key", "idem_p26_300s_ok_000001"),
         ],
-        Some(memo.clone()),
+        Some(direction.clone()),
     )
     .await?;
     assert_eq!(
@@ -225,12 +221,12 @@ async fn persistence_restart_clock_rollback_pair_tamper_cp_outbox_and_bypass() -
     let (st_after_restart, _, _, j_after_restart) = http_call(
         addr2,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.direction.create",
         &[
             ("authorization", auth_owner),
             ("idempotency-key", "idem_p26_after_restart_tamper_1"),
         ],
-        Some(memo),
+        Some(direction),
     )
     .await?;
     assert_eq!(st_after_restart, StatusCode::FORBIDDEN);

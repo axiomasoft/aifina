@@ -36,9 +36,9 @@ use aifina_store_pg::control_plane::{
 };
 use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, DataPlanePoolFactory, HARD_MAX_CONCURRENT_OLTP_PER_ORG,
-    PerOrgTokenBucket, PgCommandBus, PgSemanticQuery, PlacementFreezeState, PlacementRouter,
-    PodRoute, PoolFactoryConfig, PoolProfile, TenantPrologueCtx,
-    batch_insert_outbox_chunked_on_worker,
+    PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, PerOrgTokenBucket,
+    PgCommandBus, PgSemanticQuery, PlacementFreezeState, PlacementRouter, PodRoute,
+    PoolFactoryConfig, PoolProfile, TenantPrologueCtx, batch_insert_outbox_chunked_on_worker,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -50,11 +50,12 @@ use sqlx::{AssertSqlSafe, PgPool};
 use tokio::net::{TcpListener as TokioTcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
-const PG19_BOOTSTRAP_SQL: &str = include_str!(
-    "../../../../../plan/examples/migrations/0001_pg19_roles_gucs_and_paired_rls_helpers.sql"
-);
 const ODYSSEY_CONF: &str = include_str!("../../../../../infra/odyssey/odyssey.conf");
 const COMPOSE_YML: &str = include_str!("../../../../../infra/pg19/docker-compose.tiered-pg19.yml");
+
+fn article_body(serial: u64, name: &str) -> Result<Vec<u8>, String> {
+    aifina_core::canonicalize_jcs_bytes(&json!({"id":format!("art_{serial:026}"),"name":name,"articleKind":"PNL_REV","nuDeductibleMode":"DEDUCTIBLE_100","isSensitive":false})).map_err(|e|e.to_string())
+}
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -609,6 +610,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     let unreachable_res = ApiState::new_production_pg(
         ApiConfig::default(),
         PgServerConfig {
+            payroll_egress_config_path: None,
             cp_dsn: "postgres://aifina_cp_runtime:bad@127.0.0.1:1/nonexistent".to_owned(),
             default_pod_id: None,
             default_pod_rw_dsn: None,
@@ -652,6 +654,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
             ..ApiConfig::default()
         },
         PgServerConfig {
+            payroll_egress_config_path: None,
             cp_dsn: "postgres://aifina_cp_runtime:bad@127.0.0.1:5432/db".to_owned(),
             default_pod_id: None,
             default_pod_rw_dsn: None,
@@ -751,14 +754,16 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     apply_control_plane_migrations(&su_primary)
         .await
         .map_err(|e| e.to_string())?;
-    sqlx::raw_sql(PG19_BOOTSTRAP_SQL)
-        .execute(&su_primary)
-        .await
-        .map_err(|e| format!("PG19_BOOTSTRAP_SQL failed: {e}"))?;
-    sqlx::raw_sql(DATA_PLANE_IDEMPOTENCY_DDL_SQL)
-        .execute(&su_primary)
-        .await
-        .map_err(|e| format!("DATA_PLANE_IDEMPOTENCY_DDL_SQL failed: {e}"))?;
+    for (name, ddl) in [
+        ("tenant prologue", PG19_8GUC_AND_PAIRED_RLS_DDL_SQL),
+        ("SDK baseline", PG19_SDK_BASELINE_TABLES_RLS_SQL),
+        ("idempotency", DATA_PLANE_IDEMPOTENCY_DDL_SQL),
+    ] {
+        sqlx::raw_sql(AssertSqlSafe(ddl.to_owned()))
+            .execute(&su_primary)
+            .await
+            .map_err(|e| format!("{name}: {e}"))?;
+    }
     apply_data_plane_p23_migrations(&su_primary)
         .await
         .map_err(|e| format!("apply_data_plane_p23_migrations failed: {e}"))?;
@@ -941,6 +946,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     })
     .to_string();
     let pg_cfg = PgServerConfig {
+        payroll_egress_config_path: None,
         cp_dsn: pg.primary_dsn("aifina_cp_runtime", "aifina_cprt_pw"),
         default_pod_id: Some(pod_id.to_owned()),
         default_pod_rw_dsn: Some(pg.odyssey_rw_dsn("aifina_runtime", "aifina_rt_pw")),
@@ -1188,11 +1194,11 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     }
 
     // Write via POST on Org C -> propagates post-commit X-Wal-Lsn header
-    let body_c1 = br#"{"bookCode":"IFRS","memo":"Standby sync check 1"}"#.to_vec();
+    let body_c1 = article_body(100, "Standby sync check 1")?;
     let (st_w1, hdr_w1, resp_w1) = send_http(
         prod_addr,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.article.create",
         vec![
             ("Authorization", "Bearer tok_org_c"),
             ("Content-Type", "application/json"),
@@ -1250,7 +1256,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     let (st_replay, hdr_replay, body_replay) = send_http(
         prod_addr,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.article.create",
         vec![
             ("Authorization", "Bearer tok_org_c"),
             ("Content-Type", "application/json"),
@@ -1362,7 +1368,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     let (st_replay_2, hdr_replay_2, body_replay_2) = send_http(
         prod_addr_2,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.article.create",
         vec![
             ("Authorization", "Bearer tok_org_c_srv2"),
             ("Content-Type", "application/json"),
@@ -1439,7 +1445,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
 
     // Verify strictly 0 duplicate outbox events committed in PG across both replays!
     let outbox_cnt_after_replays: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.sys_outbox WHERE org_id = $1 AND topic = 'ledger.post_manual_memo'",
+        "SELECT count(*) FROM public.sys_outbox WHERE org_id = $1 AND topic = 'org.article.create'",
     )
     .bind(org_c.as_str())
     .fetch_one(&su_primary)
@@ -1503,11 +1509,11 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     .await
     .map_err(|e| e.to_string())?;
 
-    let m4_body = br#"{"bookCode":"IFRS","memo":"M4 post-commit LSN failure check"}"#.to_vec();
+    let m4_body = article_body(101, "M4 post-commit LSN failure check")?;
     let (st_m4_w1, _, _) = send_http(
         prod_addr,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.article.create",
         vec![
             ("Authorization", "Bearer tok_org_c"),
             ("Content-Type", "application/json"),
@@ -1526,7 +1532,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     let (st_m4_rep_fail, _, _) = send_http(
         prod_addr_2,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.article.create",
         vec![
             ("Authorization", "Bearer tok_org_c_srv2"),
             ("Content-Type", "application/json"),
@@ -1586,7 +1592,7 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     let (st_m4_rep_ok, hdr_m4_rep_ok, _) = send_http(
         prod_addr_2,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.article.create",
         vec![
             ("Authorization", "Bearer tok_org_c_srv2"),
             ("Content-Type", "application/json"),
@@ -1627,11 +1633,11 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     assert_eq!(json_m4_read_2["data"]["outboxCount"], json!(3));
 
     // Mutate again on primary while standby is paused, assert explicit X-Min-Wal-Lsn -> 500ms timeout -> primary_fallback!
-    let body_c2 = br#"{"bookCode":"IFRS","memo":"Primary fallback check 2"}"#.to_vec();
+    let body_c2 = article_body(102, "Primary fallback check 2")?;
     let (st_w2, hdr_w2, resp_w2) = send_http(
         prod_addr,
         Method::POST,
-        "/api/v1/ledger/manual-operations",
+        "/api/v1/metadata/commands/org.article.create",
         vec![
             ("Authorization", "Bearer tok_org_c"),
             ("Content-Type", "application/json"),
@@ -1800,13 +1806,13 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         let (st_rej, _, body_rej) = send_http(
             rej_addr,
             Method::POST,
-            "/api/v1/ledger/manual-operations",
+            "/api/v1/metadata/commands/org.article.create",
             vec![
                 ("Authorization", "Bearer tok_bus_rej"),
                 ("Content-Type", "application/json"),
                 ("Idempotency-Key", "idem-e2e-bus-reject-001"),
             ],
-            Some(br#"{"bookCode":"IFRS","memo":"must-be-rejected-by-bus"}"#.to_vec()),
+            Some(article_body(103, "must-be-rejected-by-bus")?),
         )
         .await?;
         assert_eq!(
@@ -1888,13 +1894,13 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
         let (st_wrap, hdr_wrap, body_wrap) = send_http(
             wrap_addr,
             Method::POST,
-            "/api/v1/ledger/manual-operations",
+            "/api/v1/metadata/commands/org.article.create",
             vec![
                 ("Authorization", "Bearer tok_bus_wrap"),
                 ("Content-Type", "application/json"),
                 ("Idempotency-Key", "idem-e2e-bus-reject-001"),
             ],
-            Some(br#"{"bookCode":"IFRS","memo":"must-be-rejected-by-bus"}"#.to_vec()),
+            Some(article_body(103, "must-be-rejected-by-bus")?),
         )
         .await?;
         assert_eq!(
@@ -2043,19 +2049,20 @@ async fn p21_placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(),
     let seq = Arc::new(AtomicU64::new(0));
     for _ in 0..20usize {
         let idx = seq.fetch_add(1, Ordering::SeqCst);
+        let slow_article = article_body(200 + idx, &format!("Slow {idx}"))?;
         handles.push(tokio::spawn(async move {
             let t0 = Instant::now();
             let idem = format!("idem-e2e-noisy-neighbor-a-{idx:02}");
             let res = send_http(
                 nn_addr,
                 Method::POST,
-                "/api/v1/ledger/manual-operations",
+                "/api/v1/metadata/commands/org.article.create",
                 vec![
                     ("Authorization", "Bearer tok_nn_a"),
                     ("Content-Type", "application/json"),
                     ("Idempotency-Key", &idem),
                 ],
-                Some(format!(r#"{{"bookCode":"IFRS","memo":"slow-{idx}"}}"#).into_bytes()),
+                Some(slow_article),
             )
             .await;
             (res, t0.elapsed())

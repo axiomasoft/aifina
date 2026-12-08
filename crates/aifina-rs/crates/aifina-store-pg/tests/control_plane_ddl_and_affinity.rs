@@ -459,11 +459,11 @@ async fn roles_are_nobypassrls_and_nosuperuser() -> Result<(), String> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cp_11_tables_and_epoch_checks() -> Result<(), String> {
+async fn control_plane_tables_owners_and_epoch_checks() -> Result<(), String> {
     let pg = shared_pg19()?;
     let su = bootstrap_pg19(&pg).await?;
 
-    // 1. Exactly 15 physical tables in aifina_cp (11 baseline + 4 P2.6 licensing/credit tables), all owned by aifina_cp_owner
+    // Check the installed control-plane table inventory and owner for each table.
     let cp_tables: Vec<(String, String)> = sqlx::query_as(
         "SELECT t.table_name::text, pt.tableowner::text
          FROM information_schema.tables t
@@ -475,17 +475,18 @@ async fn cp_11_tables_and_epoch_checks() -> Result<(), String> {
     .await
     .map_err(|e| e.to_string())?;
 
-    assert_eq!(
-        cp_tables.len(),
-        15,
-        "aifina_cp must have exactly 15 base tables (11 baseline + 4 P2.6): {cp_tables:?}"
-    );
     let expected_names: BTreeSet<&str> = [
         "cp_account_ai_credit_budget",
         "cp_account_ai_credit_reservation",
         "cp_account_entitlement",
         "cp_entitlement_instance_seq",
         "cp_entitlement_outbox",
+        "cp_handover_tariffler_snapshot",
+        "cp_org_eio_verification",
+        "cp_partner_delegation",
+        "cp_partner_handover",
+        "cp_partner_handover_outbox",
+        "cp_partner_staff_revocation_log",
         "cp_mode_migration_job",
         "cp_partner_client_grant",
         "cp_partner_client_radar",
@@ -499,6 +500,7 @@ async fn cp_11_tables_and_epoch_checks() -> Result<(), String> {
     ]
     .into_iter()
     .collect();
+    assert_eq!(cp_tables.len(), expected_names.len());
     for (tbl, owner) in &cp_tables {
         assert!(
             expected_names.contains(tbl.as_str()),

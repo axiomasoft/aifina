@@ -184,6 +184,7 @@ impl PgPartnerCluster {
         let lic_pub = B64_STD.encode(lic_sk.verifying_key().to_bytes());
         let axlic_keys_json = json!({ "keys": { TEST_AXLIC_KEY_ID: lic_pub } }).to_string();
         PgServerConfig {
+            payroll_egress_config_path: None,
             cp_dsn: self.pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
             default_pod_id: Some("pod_01".to_owned()),
             default_pod_rw_dsn: Some(self.pod1_dsn.clone()),
