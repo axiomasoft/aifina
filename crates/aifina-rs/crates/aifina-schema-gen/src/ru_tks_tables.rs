@@ -92,13 +92,66 @@ pub fn tables() -> Vec<TableSpec> {
     vec![outbox, flow, demand, item]
 }
 
+const RESPONSE: &str = "ru_tks_demand_archive_response";
+const RESPONSE_ITEM: &str = "ru_tks_demand_archive_item";
+
+/// A KND 1184076 submission has a demand as its parent. The existing
+/// return-submission outbox instead requires a tax-return snapshot.
+pub(crate) fn archive_response_tables() -> [TableSpec; 2] {
+    let authority =
+        req("fns_authority_code", CanonicalText).with_check("length(fns_authority_code) = 4");
+    let response = tbl(
+        RESPONSE,
+        vec![
+            req("demand_id", PrefixedUlid),
+            authority.clone(),
+            req("form_knd", CanonicalText).with_check("form_knd = '1184076'"),
+            req("inventory_sha256", crate::LogicalType::DigestBlob)
+                .with_check("length(inventory_sha256) = 32"),
+            req("notification_due_on", BusinessDate),
+            req("submitted_at_ms", UnixEpochMsI64),
+        ],
+        AppendOnlyWorm,
+        vec![uq(
+            "ru_tks_archive_response_authority_uq",
+            vec!["org_id", "id", "fns_authority_code"],
+        )],
+    );
+    let item = tbl(
+        RESPONSE_ITEM,
+        vec![
+            req("submission_id", PrefixedUlid),
+            req("item_code", CanonicalText).with_check("length(trim(item_code)) > 0"),
+            req("artifact_id", PrefixedUlid),
+            authority,
+            req("artifact_sha256", crate::LogicalType::DigestBlob)
+                .with_check("length(artifact_sha256) = 32"),
+        ],
+        AppendOnlyWorm,
+        vec![uq(
+            "ru_tks_demand_archive_digest_uq",
+            vec!["org_id", "fns_authority_code", "artifact_sha256"],
+        )],
+    );
+    [response, item]
+}
+
 pub(crate) fn append_foreign_keys(table: &str, ddl: &mut String) {
     let parents: &[(&str, &str)] = match table {
+        RESPONSE => &[("demand_id", DEMAND)],
+        RESPONSE_ITEM => {
+            ddl.push_str(",\n    FOREIGN KEY (org_id, artifact_id, artifact_sha256) REFERENCES doc_archive_artifact (org_id, id, artifact_sha256) ON DELETE RESTRICT");
+            ddl.push_str(",\n    FOREIGN KEY (org_id, submission_id, fns_authority_code) REFERENCES ru_tks_demand_archive_response (org_id, id, fns_authority_code) ON DELETE RESTRICT");
+            &[]
+        }
         OUTBOX => &[("snapshot_id", "tax_return_snapshot")],
         FLOW => &[("submission_id", OUTBOX)],
         DEMAND => &[("docflow_id", FLOW)],
         ITEM => &[("demand_id", DEMAND), ("submission_id", OUTBOX)],
-        _ => return,
+        _ => match crate::archive_tables::parents(table) {
+            Some(p) => p,
+            None => return,
+        },
     };
     ddl.push_str(
         ",\n    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT",

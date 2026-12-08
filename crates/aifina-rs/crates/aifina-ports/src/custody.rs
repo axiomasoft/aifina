@@ -104,3 +104,15 @@ pub trait FileCustodyPort: Send + Sync {
         blob_ref: &'a CustodyBlobRef,
     ) -> BoxFuture<'a, Result<(), ProblemDetails>>;
 }
+
+/// Optional custody capability for calendar-day archive holds.
+pub trait ArchiveCustodyPort: FileCustodyPort {
+    /// Atomically extends the inclusive horizon within this organization. NULL
+    /// denotes an indefinite hold. A shorter horizon must be refused.
+    fn extend_archive_hold<'a>(
+        &'a self,
+        org_id: &'a OrgId,
+        blob_ref: &'a CustodyBlobRef,
+        retain_until: Option<aifina_core::BusinessDate>,
+    ) -> BoxFuture<'a, Result<(), ProblemDetails>>;
+}

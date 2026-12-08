@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod art93_scan_normalizer;
 pub mod barcodes;
 pub mod hsv_stamp_filter;
 pub mod pdfa_compiler;

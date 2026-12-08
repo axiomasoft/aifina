@@ -235,3 +235,15 @@ pub trait GostSignerPort: Send + Sync {
         human_proof: &'a HumanActorProof,
     ) -> BoxFuture<'a, Result<DetachedCadesBesSignature, ProblemDetails>>;
 }
+
+/// Optional SKZI capability for adding an archive-time-stamp-v3 over the
+/// exact original content and detached CMS, including prior timestamps.
+pub trait ArchiveRestampPort: CryptoProvider {
+    /// Verify the prior signature against `original`, then return a detached
+    /// [`CadesLevel::CadesEA`] signature with a fresh verified timestamp.
+    fn restamp_cades_ea(
+        &self,
+        original: &[u8],
+        detached_cms: &CmsSignature,
+    ) -> Result<CmsSignature, ProblemDetails>;
+}

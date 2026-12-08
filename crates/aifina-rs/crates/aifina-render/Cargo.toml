@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 aifina-core = { workspace = true }
 aifina-ports = { workspace = true }
+lopdf = { workspace = true }
 sha2 = { workspace = true }
 typst = { workspace = true }
 typst-layout = { workspace = true }
@@ -32,7 +33,6 @@ rustix = { workspace = true }
 [dev-dependencies]
 calamine = { workspace = true }
 flate2 = "1.1"
-lopdf = { workspace = true }
 zip = { workspace = true }
 
 [lints]
