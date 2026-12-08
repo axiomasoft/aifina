@@ -72,3 +72,8 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 ### P4.5b (Dual-DB RU+Overlay+AE Pack Activation & Golden Runner) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-ci/src/statutory_gate.rs:53`: extend 20 VAT vectors + reg-77/AE-DU quotes to all 136 P04 vectors, 15 overlays, AE CT/SBR/RCM WIT ops, offline XSD/CEL, and 15 property/savepoint checks.
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-ci/tests/holding_ru_ae_golden_parity.rs:5`: execute live TestPg19 + SQLite3MC restart/upgrade/FK, concurrent activation, and `axioma_app` Paired FORCE RLS negative isolation suites.
+
+### P4.6a Law Watch and RegCloud
+
+- [PASS-2] P4.6a · `crates/aifina-rs/crates/aifina-schema-gen/src/regcloud_tables.rs:1`. Exercise upgrades, restart and cross-organization RLS/FK enforcement once slice b installs the migrations.
+- [PASS-2] P4.6a · `packs/ru/connector/src/law_watch/mod.rs:1`. Expand independent-reader, regional replay and release-policy boundary cases using persisted evidence from the execution adapters.

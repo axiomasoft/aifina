@@ -4,6 +4,7 @@
 //! 0 hardcoded tax rates or account codes — all parameters load from signed `packs/ru/atcp/`).
 
 #![forbid(unsafe_code)]
+pub mod law_watch;
 
 /// Typed domain records, signed `.atcp` pack configuration, and outbound storage port.
 pub mod ports;

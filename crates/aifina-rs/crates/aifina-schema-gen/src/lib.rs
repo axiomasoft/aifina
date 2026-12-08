@@ -76,6 +76,7 @@ pub use payroll_tables::is_payroll_table;
 pub use settlement_tables::is_settlement_table;
 
 pub mod period_tables;
+pub mod regcloud_tables;
 
 /// OSNO loss pool, AUSN monthly settlement, and PSN patent registry schema.
 pub mod ru_regimes_tables;

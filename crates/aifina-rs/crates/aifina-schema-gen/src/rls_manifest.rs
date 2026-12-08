@@ -28,6 +28,7 @@ pub fn baseline_table_specs() -> Vec<TableSpec> {
     crate::ru_vat_tables::extend(&mut specs);
     specs.extend(crate::ru_usn_tables::tables());
     specs.extend(crate::ru_regimes_tables::tables());
+    specs.extend(crate::regcloud_tables::tables());
     specs
 }
 
