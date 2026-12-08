@@ -68,3 +68,7 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 
 - [PASS-2] P4.5b §6b.3 · `crates/aifina-rs/crates/aifina-ci/src/statutory_gate.rs:26`. Extend the 20 sealed VAT sale/advance examples, region 77 overlay and AE VAT quote to all 136 P04 examples on both stores. Qualify all 15 overlays, country procedures, offline XML/XSD and CEL controls, the 15 property checks, savepoint refusal and active-version recovery after restart.
 - [PASS-2] P4.5b §6b.4 · `crates/aifina-rs/crates/aifina-ci/tests/holding_ru_ae_golden_parity.rs:1`. Run the PG19 runtime path, concurrent activation/idempotency and tenant/org isolation under paired FORCE RLS, plus encrypted SQLite restart, populated upgrade and foreign-key verification.
+
+### P4.5b (Dual-DB RU+Overlay+AE Pack Activation & Golden Runner) — [PASS-1: CORE] Deferred [PASS-2] Notes
+- `[PASS-2]` `crates/aifina-rs/crates/aifina-ci/src/statutory_gate.rs:53`: extend 20 VAT vectors + reg-77/AE-DU quotes to all 136 P04 vectors, 15 overlays, AE CT/SBR/RCM WIT ops, offline XSD/CEL, and 15 property/savepoint checks.
+- `[PASS-2]` `crates/aifina-rs/crates/aifina-ci/tests/holding_ru_ae_golden_parity.rs:5`: execute live TestPg19 + SQLite3MC restart/upgrade/FK, concurrent activation, and `axioma_app` Paired FORCE RLS negative isolation suites.
