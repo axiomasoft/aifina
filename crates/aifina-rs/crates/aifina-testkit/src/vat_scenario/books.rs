@@ -42,7 +42,14 @@ pub fn claim_ex(idem: &str, fu: &str, inv: &str, period: &str, vat: i64, patch: 
     Call::new("ru.vat.purchase_book.claim", idem, b)
 }
 
-fn claim_new(idem: &str, fu: &str, doc: &str, num: &str, vat: i64, patch: Value) -> Call {
+pub(super) fn claim_new(
+    idem: &str,
+    fu: &str,
+    doc: &str,
+    num: &str,
+    vat: i64,
+    patch: Value,
+) -> Call {
     let mut b = json!({
         "filingUnitId": fu,
         "newInvoice": {"sourceDocId": doc, "invoiceKind": "SHIPMENT_UPD1", "number": num, "sellerPartyId": SELLER_PARTY, "noPartialSplit": false},
@@ -94,34 +101,6 @@ pub async fn exercise_purchase_book(
         ))
         .await,
         "aifina.tax.deduction_period_too_early",
-    );
-
-    let inv_n = query("ru.vat.invoice", json!({})).await?["invoices"]
-        .as_array()
-        .map(Vec::len);
-    assert_err_has(
-        write(claim_new(
-            "ru-vat-rollback-inject",
-            fu,
-            DOC_PURCH_2026,
-            "П-2026/01",
-            1_000_000,
-            json!({"allocationKey": "__INJECT_ROLLBACK__"}),
-        ))
-        .await,
-        "injected ru_vat rollback",
-    );
-    assert_eq!(
-        query("ru.vat.invoice", json!({})).await?["invoices"]
-            .as_array()
-            .map(Vec::len),
-        inv_n
-    );
-    assert_eq!(
-        query("ru.vat.deduction_cap", json!({})).await?["rows"]
-            .as_array()
-            .map(Vec::len),
-        Some(0)
     );
 
     write(claim_new(
@@ -248,7 +227,9 @@ pub async fn verify_locked_precedence(
         .await,
         "aifina.tax.filing_unit_mismatch",
     );
-    Ok(())
+    ev.historic_purchase
+        .claim_after_amendment_proposal(write)
+        .await
 }
 
 /// Verifies Major 3 admitted sibling-org read isolation & foreign-reference write rejection.
@@ -293,10 +274,10 @@ pub async fn verify_sibling_isolation(
         &sib_fu,
         owner_inv,
         "2026-Q2",
-        100_000,
-        json!({"claimDate": "2026-04-15"}),
+        14,
+        json!({"claimDate": "2026-04-15", "claimVat": super::ccy("USD",14)}),
     ))
     .await;
-    assert!(bad.is_err(), "sibling foreign-ref write must fail");
+    assert_err_has(bad, "aifina.tax.invoice_not_found");
     Ok(())
 }

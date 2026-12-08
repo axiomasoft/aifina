@@ -5,9 +5,7 @@ use std::sync::OnceLock;
 
 use aifina_api::openapi::RuVatOpenApi;
 use aifina_core::{ActorId, OrgId, TaxId, TenantCtx, TenantId};
-use aifina_store_pg::{
-    PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue,
-};
+use aifina_store_pg::{PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue};
 use aifina_testkit::document_scenario::Call;
 use aifina_testkit::vat_scenario::{self, books, fixtures};
 use axum::http::StatusCode;
@@ -20,13 +18,25 @@ mod database;
 #[expect(dead_code, reason = "shared journal_host test fixtures")]
 #[path = "support/journal_host.rs"]
 mod journal_host;
+#[path = "support/licensed_bus.rs"]
+mod licensed_bus;
 #[path = "support/vat_http.rs"]
 mod vat_http;
+#[path = "support/vat_rollback.rs"]
+mod vat_rollback;
+
+#[path = "vat_pg_restart/upgrade.rs"]
+mod upgrade;
+use upgrade::reopen_predecessor_upgrade;
+
+#[path = "vat_pg_restart/online_transfer.rs"]
+mod online_transfer;
 
 use journal_host::{ctx, initialize, placement};
-use vat_http::{TestRes, http_cmd, http_post, http_view, open_http, seed_license, sess_for};
+use vat_http::{TestRes, http_cmd, http_post, http_view, open_http, sess_for};
 
 const DB: &str = "vat_restart";
+const HISTORY_DB: &str = "vat_history";
 
 #[tokio::test]
 async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
@@ -46,15 +56,42 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
     (sib.org_id, sib.actor_id) = (OrgId::generate(), ActorId::generate());
     (ft.tenant_id, ft.actor_id) = (TenantId::generate(), ActorId::generate());
 
-    let admin = initialize(pg, &[&c, &sib]).await?;
-    verify_predecessor_upgrade(pg, &admin).await?;
+    let fresh = initialize(pg, &[&c]).await?;
+    upgrade::check_purchase_lookup_indexes(&fresh).await?;
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='public.tax_vat_170_proportion_snap'::regclass
+         AND conname='vat_170_elected_barrier' AND convalidated)"
+    ).fetch_one(&fresh).await?);
+    let owner = TenantPrologueCtx::from_tenant_ctx(&c, 1, "*", false, false)?;
+    let mut fresh_write = TenantTx::begin(&fresh, TenantTxPrologue::write(owner)).await?;
+    sqlx::raw_sql(AssertSqlSafe(vat_scenario::snapshots::fresh_snapshot_sql(
+        &c.org_id,
+    )))
+    .execute(fresh_write.conn())
+    .await?;
+    fresh_write.rollback().await?;
+    sqlx::query("CREATE DATABASE vat_history")
+        .execute(&fresh)
+        .await?;
+    fresh.close().await;
+    let admin = reopen_predecessor_upgrade(pg).await?;
+    for who in [&c, &sib] {
+        database::seed_pg_org_and_accounts(
+            &admin,
+            who.tenant_id.as_str(),
+            who.org_id.as_str(),
+            1,
+            "ACTIVE",
+            false,
+        )
+        .await?;
+    }
 
     let rel = fixtures::build_ru_vat_release(jiff::Timestamp::now().as_second())?;
     let mut seed = admin.begin().await?;
     sqlx::query("SET LOCAL session_replication_role = replica")
         .execute(&mut *seed)
         .await?;
-    seed_license(&mut seed, &c.tenant_id, &[&c.org_id, &sib.org_id]).await?;
     sqlx::query("UPDATE core_organization SET country_jurisdiction_id='RU',functional_currency='RUB',settings='{}' WHERE id=$1")
         .bind(sib.org_id.as_str()).execute(&mut *seed).await?;
     sqlx::raw_sql(AssertSqlSafe(fixtures::seed_ru_vat_sql(
@@ -66,6 +103,7 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
         .execute(&mut *seed)
         .await?;
     seed.commit().await?;
+    let migration = online_transfer::capture(pg, &admin, &c).await?;
 
     let sessions = [
         ("chief-sess", &c, "chief_accountant"),
@@ -75,13 +113,24 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
         ("sib-admin", &sib, "org_admin"),
         ("ft-sess", &ft, "chief_accountant"),
     ];
-    let (hp1, app1) = open_http(pg, DB, placement, &[&c, &sib], &sessions).await?;
+    let (hp1, app1, bus) = open_http(pg, HISTORY_DB, placement, &[&c, &sib], &sessions).await?;
+    for org in [&c, &sib] {
+        licensed_bus::activate_license(&bus, org, 1).await?;
+    }
+    drop(bus);
     let ev = vat_scenario::exercise(
         async |call: Call| http_cmd(&app1, sess_for(call.key), call).await,
         async |k: &str, v: Value| http_view(&app1, "chief-sess", k, v).await,
         &rel,
     )
     .await?;
+    vat_rollback::verify(&admin, &app1, &c.org_id, &ev.filing_unit_id).await?;
+    let owner = TenantPrologueCtx::from_verified_tenant_ctx(&c, 1, false)?;
+    let mut previous = TenantTx::begin(&admin, TenantTxPrologue::write(owner)).await?;
+    sqlx::raw_sql(AssertSqlSafe(ev.historic_purchase.registry_sql(&c.org_id)))
+        .execute(previous.conn())
+        .await?;
+    previous.commit().await?;
     let deny = http_post(
         &app1,
         "owner-sess",
@@ -94,7 +143,13 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
     drop(app1);
     hp1.close().await;
 
-    let (hp2, app2) = open_http(pg, DB, placement, &[&c, &sib], &sessions).await?;
+    let (hp2, app2, _) = open_http(pg, HISTORY_DB, placement, &[&c, &sib], &sessions).await?;
+    ev.historic_purchase
+        .complete(
+            &async |call: Call| http_cmd(&app2, "chief-sess", call).await,
+            &mut async |k, v| http_view(&app2, "chief-sess", k, v).await,
+        )
+        .await?;
     vat_scenario::verify_after_restart(
         async |k: &str, v: Value| http_view(&app2, "chief-sess", k, v).await,
         &ev,
@@ -104,6 +159,13 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
         http_cmd(&app2, "chief-sess", ev.replay_advance_call.clone()).await?,
         (ev.replay_advance_id.clone(), true)
     );
+
+    let expected_rates = ev
+        .unallocate_open_advances(
+            &async |call| http_cmd(&app2, "chief-sess", call).await,
+            &mut async |k, v| http_view(&app2, "chief-sess", k, v).await,
+        )
+        .await?;
 
     // Concurrent cap race over HTTP: 2x 700,000 against 1,100,000 remaining cap in open 2026-Q3.
     let (fu, inv) = (&ev.filing_unit_id, &ev.partial_cap_invoice_id);
@@ -157,6 +219,22 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
     }
     ltx.commit().await?;
 
+    ev.unallocate_filed_advance(
+        &async |call| http_cmd(&app2, "chief-sess", call).await,
+        &mut async |k, v| http_view(&app2, "chief-sess", k, v).await,
+    )
+    .await?;
+    let rates = sqlx::query_scalar::<_, String>(vat_scenario::fx_unallocation::INVERSE_RATES)
+        .bind(c.org_id.as_str())
+        .fetch_all(&admin)
+        .await?;
+    assert_eq!(rates, expected_rates);
+    let rebooked = sqlx::query_scalar::<_, String>(vat_scenario::fx_unallocation::REBOOKED_RATES)
+        .bind(c.org_id.as_str())
+        .fetch_all(&admin)
+        .await?;
+    assert_eq!(rebooked, ["RUB/1437/363", "RUB/3055/635"]);
+
     books::verify_locked_precedence(
         &async |call| http_cmd(&app2, "chief-sess", call).await,
         &ev,
@@ -178,7 +256,7 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
         },
         async |k, v| http_view(&app2, "sib-chief", k, v).await,
         &rel,
-        inv,
+        ev.historic_purchase.invoice_id(),
         "pg-sib",
     )
     .await?;
@@ -224,6 +302,7 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
     );
 
     verify_rls_and_db_isolation(&admin, &hp2, &c, &sib, inv).await?;
+    online_transfer::verify(&migration, &admin, &c).await?;
     drop(app2);
     hp2.close().await;
     admin.close().await;
@@ -237,7 +316,7 @@ async fn verify_rls_and_db_isolation(
     sib: &TenantCtx,
     owner_inv: &str,
 ) -> TestRes {
-    for tbl in fixtures::RU_VAT_TABLES_7 {
+    for tbl in fixtures::RU_VAT_TABLES {
         let force: bool = sqlx::query_scalar("SELECT relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname=$1").bind(tbl).fetch_one(admin).await?;
         let pols: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pg_policies WHERE schemaname='public' AND tablename=$1 AND 'axioma_app'=ANY(roles)").bind(tbl).fetch_one(admin).await?;
         assert!(force && pols >= 2, "{tbl}: force={force} pols={pols}");
@@ -252,7 +331,20 @@ async fn verify_rls_and_db_isolation(
     }
     let pro = TenantPrologueCtx::from_tenant_ctx(owner, 1, "*", false, false)?;
     let mut tx = TenantTx::begin(app_pool, TenantTxPrologue::read(pro)).await?;
-    for tbl in fixtures::RU_VAT_TABLES_7 {
+    let closed = sqlx::query_scalar::<_, i64>(vat_scenario::snapshots::UNELECTED_CLOSE_COUNT)
+        .bind(owner.org_id.as_str())
+        .fetch_one(tx.conn())
+        .await?;
+    assert_eq!(
+        closed, 1,
+        "reopened Art. 170 snapshot for the unelected 42,000 ppm close"
+    );
+    let amounts = sqlx::query_scalar::<_, String>(vat_scenario::foreign_invoice::EVENT_AMOUNTS)
+        .bind(owner.org_id.as_str())
+        .fetch_all(tx.conn())
+        .await?;
+    assert_eq!(amounts, vat_scenario::foreign_invoice::EXPECTED_AMOUNTS);
+    for tbl in fixtures::RU_VAT_TABLES {
         let cnt: i64 =
             sqlx::query_scalar(AssertSqlSafe(format!("SELECT COUNT(*) FROM public.{tbl}")))
                 .fetch_one(tx.conn())
@@ -260,90 +352,5 @@ async fn verify_rls_and_db_isolation(
         assert!(cnt > 0, "owner missing rows in {tbl}");
     }
     tx.commit().await?;
-    Ok(())
-}
-
-async fn verify_predecessor_upgrade(pg: &aifina_testkit::TestPg19, admin: &PgPool) -> TestRes {
-    use aifina_store_pg::adapters::ru_vat;
-    use aifina_testkit::tax_history;
-    sqlx::query("DROP DATABASE IF EXISTS vat_history")
-        .execute(admin)
-        .await?;
-    sqlx::query("CREATE DATABASE vat_history")
-        .execute(admin)
-        .await?;
-    let dsn = pg.dsn("vat_history", "postgres", "metadata_admin");
-    let pool = PgPool::connect(&dsn).await?;
-    for sql in [
-        include_str!("../../../../../infra/pg19/init/00_cluster_roles_and_extensions.sql")
-            .to_owned(),
-        PG19_8GUC_AND_PAIRED_RLS_DDL_SQL.to_owned(),
-        fixtures::predecessor_p41_schema(true)?.0,
-        aifina_store_pg::ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL.to_owned(),
-        aifina_store_pg::ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL.to_owned(),
-    ] {
-        sqlx::raw_sql(AssertSqlSafe(sql)).execute(&pool).await?;
-    }
-    let p41_ten = "ten_01J00000000000000000000001";
-    database::seed_pg_org_and_accounts(&pool, p41_ten, fixtures::P41_ORG_ID, 1, "ACTIVE", false)
-        .await?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL session_replication_role = replica")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(AssertSqlSafe(tax_history::seed(true)))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(AssertSqlSafe(fixtures::seed_p41_tax_event_history_sql(
-        true,
-    )))
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    let b_gl = sqlx::query_scalar::<_, String>(tax_history::EVIDENCE)
-        .fetch_all(&pool)
-        .await?;
-    let b_p41 = sqlx::query_scalar::<_, String>(fixtures::P41_TAX_EVIDENCE)
-        .fetch_all(&pool)
-        .await?;
-    assert_eq!((b_gl.len(), b_p41.len()), (2, 1));
-    ru_vat::migrate(&pool).await?;
-    ru_vat::migrate(&pool).await?;
-    pool.close().await;
-
-    let pool2 = PgPool::connect(&dsn).await?;
-    assert_eq!(
-        sqlx::query_scalar::<_, String>(tax_history::EVIDENCE)
-            .fetch_all(&pool2)
-            .await?,
-        b_gl
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, String>(fixtures::P41_TAX_EVIDENCE)
-            .fetch_all(&pool2)
-            .await?,
-        b_p41
-    );
-    let cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public' AND table_name = ANY($1)").bind(&fixtures::RU_VAT_TABLES_7[..]).fetch_one(&pool2).await?;
-    assert_eq!(cnt, 7);
-    let mut hc = ctx();
-    (hc.tenant_id, hc.org_id) = (
-        TenantId::parse(p41_ten)?,
-        OrgId::parse(fixtures::P41_ORG_ID)?,
-    );
-    let app_hist =
-        PgPool::connect(&pg.dsn("vat_history", "aifina_runtime", "metadata_runtime")).await?;
-    let mut htx = TenantTx::begin(
-        &app_hist,
-        TenantTxPrologue::write(TenantPrologueCtx::from_tenant_ctx(
-            &hc, 1, "*", false, false,
-        )?),
-    )
-    .await?;
-    sqlx::query("INSERT INTO public.ru_vat_invoice(id,org_id,tax_event_id,direction,invoice_kind,number,invoice_date,correction_no,counterparty_id,line_5_payment_docs_jcs,line_5a_shipping_docs_jcs,line_5b_advance_sf_jcs,currency_code,net_minor,vat_minor,gross_minor,no_partial_split,created_at_ms) VALUES($1,$2,$3,'ISSUED','SHIPMENT_UPD1','P41-MIG-1','2025-12-20',0,$4,'[]','[]','[]','RUB',1000000,200000,1200000,FALSE,2000)")
-        .bind(TaxId::generate().as_str()).bind(fixtures::P41_ORG_ID).bind(fixtures::P41_EVENT_ID).bind(fixtures::P41_PARTY_ID).execute(htx.conn()).await?;
-    htx.commit().await?;
-    app_hist.close().await;
-    pool2.close().await;
     Ok(())
 }

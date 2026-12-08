@@ -1,164 +1,12 @@
 //! Shared Stage 6V quarterly close WASM Art. 170 + NMA monthly split + Section 3 ruble rounding E2E.
 
-use std::collections::BTreeMap;
+mod gl;
+pub use gl::{GlBootstrap, bootstrap_gl};
 
-use aifina_core::PartyId;
 use serde_json::{Value, json};
 
 use crate::document_scenario::Call;
-use crate::month_close_fixtures::{close_elections_json, new_id, primary_memo_payload, rub_json};
-
-const STATUTORY_COA: &str =
-    include_str!("../../../../../../packs/ru/data/coa/rsbu_94n_baseline.jcs.json");
-const MANAGEMENT_COA: &str =
-    include_str!("../../../aifina-ledger/assets/coa/mgmt_baseline.jcs.json");
-
-/// Bootstrapped GL context providing resolved account version IDs and default close dimensions.
-pub struct GlBootstrap {
-    /// Direction ID for Stage 6V close inputs.
-    pub dir: String,
-    /// Article ID for Stage 6V close inputs.
-    pub art: String,
-    /// Resolved RSBU/MGMT account version IDs keyed by code.
-    pub versions: BTreeMap<String, String>,
-}
-
-/// Bootstraps RSBU + MGMT CoA, month-close policy, and posts live 2026-03 revenue, `19.04`, `19.02`,
-/// and `76.AV -> 68.02` (`11,500,040`) so Stage 6V exercises NMA `19.02` + Section 3 rounding (`+40` / `-50`).
-pub async fn bootstrap_gl(
-    write: &impl AsyncFn(Call) -> Result<(String, bool), String>,
-    query: &mut impl AsyncFnMut(&str, Value) -> Result<Value, String>,
-) -> Result<GlBootstrap, String> {
-    for (tag, profile) in [
-        ("vat-coa-rsbu", STATUTORY_COA),
-        ("vat-coa-mgmt", MANAGEMENT_COA),
-    ] {
-        write(Call::new(
-            "coa.profile.bootstrap",
-            tag,
-            json!({"profileJcs": profile, "currency": "RUB", "effectiveOn": "2024-01-01"}),
-        ))
-        .await?;
-    }
-    let (dir, art, party, contract) = (
-        new_id("dir")?,
-        new_id("art")?,
-        PartyId::generate().to_string(),
-        new_id("cnt")?,
-    );
-    write(Call::new(
-        "org.direction.create",
-        "vat-mc-dir",
-        json!({"id": dir, "name": "VatCloseOps"}),
-    ))
-    .await?;
-    write(Call::new("org.article.create", "vat-mc-art", json!({"id": art, "name": "VatCloseArt", "articleKind": "PNL_REV", "nuDeductibleMode": "DEDUCTIBLE_100", "isSensitive": false}))).await?;
-    write(Call::new(
-        "party.create",
-        "vat-mc-party",
-        json!({"id": party, "kind": "org", "name": "VatCloseParty"}),
-    ))
-    .await?;
-    write(Call::new("party.contract.create", "vat-mc-cnt", json!({"id": contract, "partyId": party, "number": "VC-1", "signedOn": "2026-01-01", "currency": "RUB", "contractKind": "SUPPLIER", "fxClauseMode": "NONE", "fxSpreadBps": 0}))).await?;
-    let mut elec = close_elections_json();
-    (elec["vat5pctRuleEnabled"], elec["vatOsMonthlyProportion"]) = (json!(true), json!(true));
-    write(Call::new(
-        "ledger.month_close.policy.configure",
-        "vat-mc-policy",
-        json!({"effectiveOn": "2026-03-31", "elections": elec}),
-    ))
-    .await?;
-
-    let (mut vref, mut versions) = (BTreeMap::new(), BTreeMap::new());
-    for (book, code) in [
-        ("RSBU", "62.01"),
-        ("RSBU", "90.01.1"),
-        ("RSBU", "19.04"),
-        ("RSBU", "19.02"),
-        ("RSBU", "08.04"),
-        ("RSBU", "60.01"),
-        ("RSBU", "68.02"),
-        ("RSBU", "76.АВ"),
-        ("RSBU", "91.01"),
-        ("RSBU", "91.02"),
-        ("MGMT", "M.AR"),
-        ("MGMT", "M.REV"),
-        ("MGMT", "M.VAT_REC"),
-        ("MGMT", "M.VAT_PAY"),
-        ("MGMT", "M.AP"),
-    ] {
-        let p = query("coa.account.as_of", json!({"bookScope": book, "code": code, "slice": {"validOn": "2026-03-31", "knownAtMs": 4_000_000_000_000_i64}})).await?;
-        let id = p["id"]
-            .as_str()
-            .ok_or_else(|| format!("missing {book}:{code}"))?
-            .to_owned();
-        vref.insert(code, id.clone());
-        versions.insert(code.to_owned(), id);
-    }
-    let post = |tag, dt, dr: &str, cr: &str, mdr: &str, mcr: &str, bu: i64, nu: i64| {
-        let mut b = primary_memo_payload(
-            &vref, dt, "2026-Q1", &dir, &art, &party, &contract, dr, cr, mdr, mcr, bu, nu, None,
-        );
-        let slots = |c: &str| match c {
-            "60.01" | "62.01" | "76.АВ" | "M.AP" | "M.AR" => {
-                json!({"partyId": party, "contractId": contract})
-            }
-            "19.02" | "19.04" | "68.02" | "M.VAT_REC" | "M.VAT_PAY" => json!({}),
-            _ => json!({"directionId": dir, "articleId": art}),
-        };
-        for (ei, codes) in [(0, [dr, cr]), (1, [mdr, mcr])] {
-            for (li, c) in codes.into_iter().enumerate() {
-                b["entries"][ei]["lines"][li]["leg"]["hotSlots"] = slots(c);
-            }
-        }
-        Call::new("ledger.post_manual_memo", tag, b)
-    };
-    for (tag, dt, dr, cr, mdr, mcr, bu, nu) in [
-        (
-            "vat-mc-rev-2026-03",
-            "2026-03-20",
-            "62.01",
-            "90.01.1",
-            "M.AR",
-            "M.REV",
-            20_000_000,
-            20_000_000,
-        ),
-        (
-            "vat-mc-vat19-2026-03",
-            "2026-03-22",
-            "19.04",
-            "60.01",
-            "M.VAT_REC",
-            "M.AP",
-            6_600_000,
-            0,
-        ),
-        (
-            "vat-mc-vat1902-2026-03",
-            "2026-03-22",
-            "19.02",
-            "60.01",
-            "M.VAT_REC",
-            "M.AP",
-            1_000_000,
-            0,
-        ),
-        (
-            "vat-mc-vat68-2026-03",
-            "2026-03-25",
-            "76.АВ",
-            "68.02",
-            "M.VAT_REC",
-            "M.VAT_PAY",
-            11_500_040,
-            0,
-        ),
-    ] {
-        write(post(tag, dt, dr, cr, mdr, mcr, bu, nu)).await?;
-    }
-    Ok(GlBootstrap { dir, art, versions })
-}
+use crate::month_close_fixtures::{close_elections_json, rub_json};
 
 fn assert_rounding(
     entry: &Value,
@@ -171,28 +19,18 @@ fn assert_rounding(
         .as_array()
         .ok_or("missing rounding GL lines")?;
     assert_eq!(ls.len(), 2);
-    assert_eq!(
-        (
-            &ls[0]["leg"]["accountVersionId"],
-            &ls[1]["leg"]["accountVersionId"],
-            &ls[0]["leg"]["baseAmount"]["minor"]
-        ),
-        (&json!(dr), &json!(cr), &json!(minor))
-    );
-    assert_eq!(
-        (
-            &ls[0]["nuAmount"]["minor"],
-            &ls[1]["nuAmount"]["minor"],
-            &ls[0]["taxDiffCode"]
-        ),
-        (&json!("0"), &json!("0"), &json!(diff))
-    );
+    for (line, (side, account)) in ls.iter().zip([("debit", dr), ("credit", cr)]) {
+        assert_eq!(line["leg"]["side"], side);
+        assert_eq!(line["leg"]["accountVersionId"], account);
+        assert_eq!(line["leg"]["baseAmount"]["minor"], minor);
+        assert_eq!(line["nuAmount"]["minor"], "0");
+    }
+    assert_eq!(ls[0]["taxDiffCode"], diff);
     Ok(())
 }
 
-/// Exercises production `ledger.month_close.run` Stage 6V across 3 runs:
-/// `80,000 ppm` + month-1 NMA (`19.02 -> 08.04`) + `+40` kop rounding, `42,000 ppm` with disabled 5%
-/// election, and `42,000 ppm` with enabled 5% election + opposite `-50` kop rounding + idempotent noops.
+/// Exercises the quarterly elections, monthly NMA split and Section 3 rounding.
+/// A backdated January posting replaces the March close once. Subsequent calls reuse that result.
 pub async fn exercise_stage_6v_close(
     write: &impl AsyncFn(Call) -> Result<(String, bool), String>,
     query: &mut impl AsyncFnMut(&str, Value) -> Result<Value, String>,
@@ -371,5 +209,60 @@ pub async fn exercise_stage_6v_close(
         "50",
         "PERM_ART270_NONDED",
     )?;
+    let run_filter = json!({"bookCode": "RSBU", "postingPeriod": "2026-03"});
+    let prop_filter = json!({"vatPeriod": "2026-Q1"});
+    let vat_accounts = ["76.АВ", "68.02", "M.VAT_REC", "M.VAT_PAY"];
+    write(gl.memo("vat-next-quarter", "2026-04-01", vat_accounts, 7, 0)?).await?;
+    write(gl.memo(
+        "vat-other-account",
+        "2026-01-31",
+        ["19.04", "60.01", "M.VAT_REC", "M.AP"],
+        12,
+        0,
+    )?)
+    .await?;
+    write(run_close("vat-mc-unchanged-scope")).await?;
+    assert_eq!(query("fin.month_close_run", run_filter.clone()).await?, rs);
+
+    // The January adjustment moves the pre-rounding balance from 50 to 75 kopecks past a ruble.
+    write(gl.memo("vat-payable-january", "2026-01-31", vat_accounts, 25, 0)?).await?;
+    write(run_close("vat-mc-backdated")).await?;
+    let replaced = query("fin.month_close_run", run_filter.clone()).await?;
+    let runs = replaced["runs"].as_array().ok_or("missing replacement")?;
+    assert_eq!(runs.len(), 4);
+    assert_eq!(runs[2]["status"], "SUPERSEDED");
+    assert_eq!(runs[3]["status"], "SUCCEEDED");
+    assert_eq!(runs[3]["supersededRunId"], runs[2]["id"]);
+    assert_ne!(runs[3]["inputFingerprint"], runs[2]["inputFingerprint"]);
+    let props = query("ru.vat.separate_prop", prop_filter.clone()).await?;
+    let rows = props["rows"]
+        .as_array()
+        .ok_or("missing revised VAT snapshot")?;
+    assert_eq!(rows.len(), 4);
+    let entry = query(
+        "fin.journal_entry",
+        json!({"entryId": rows[3]["adjustmentEntryId"]}),
+    )
+    .await?;
+    assert_rounding(
+        &entry,
+        &gl.versions["91.02"],
+        &gl.versions["68.02"],
+        "25",
+        "PERM_ART270_NONDED",
+    )?;
+
+    let balances = query("fin.trial_balance", json!({"currency":"RUB"})).await?;
+    let (_, replayed) = write(run_close("vat-mc-backdated-noop")).await?;
+    assert!(
+        !replayed,
+        "fresh key must execute the close fingerprint check"
+    );
+    assert_eq!(query("fin.month_close_run", run_filter).await?, replaced);
+    assert_eq!(query("ru.vat.separate_prop", prop_filter).await?, props);
+    assert_eq!(
+        query("fin.trial_balance", json!({"currency": "RUB"})).await?,
+        balances
+    );
     Ok(())
 }
