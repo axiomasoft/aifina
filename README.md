@@ -65,7 +65,7 @@ aifina_cargo build --manifest-path crates/aifina-rs/Cargo.toml -p aifina-parser-
 export AIFINA_PARSER_WORKER_BIN="$CARGO_TARGET_DIR/debug/aifina-parser-worker"
 ```
 
-PG19 restart-тесты запускают Docker и поднимают собственные временные базы. SQLite3MC использует файловую БД в тестовом каталоге.
+PG19 restart-тесты запускают Docker и поднимают собственные временные базы. SQLite3MC использует файловую БД в тестовом каталоге. При проверке лимита CEL в 100 мкс учитывается время вытеснения процесса планировщиком. Если нагруженный Linux-хост возвращает `aifina.tax.cel_dos_limit_exceeded`, для диагностики выберите свободное ядро из доступных процессу (`taskset -pc $`) и закрепите на нём целевой restart-тест через `taskset -c <CPU>`. Сравнивайте прогоны с одним профилем Cargo и одинаковым лимитом.
 
 ## Подключение payroll к шлюзу ФНС и СФР
 
