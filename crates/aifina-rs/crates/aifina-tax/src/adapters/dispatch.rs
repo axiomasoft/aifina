@@ -12,6 +12,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 /// Registered ability for each tax write operation.
 pub fn command_ability(k: &str) -> Option<&'static str> {
     match k {
+        "tax.regcontent.apply_bundle" => Some("tax.regcontent.manage"),
         "tax.install_pack" => Some("studio.package.publish_prod"),
         "tax.provision_filing_unit" | "tax.commit" | "tax.reverse" | "tax.compile_return" => {
             Some("tax.calculation.run")
@@ -21,7 +22,11 @@ pub fn command_ability(k: &str) -> Option<&'static str> {
 }
 /// Registered ability for each tax query.
 pub fn query_ability(k: &str) -> Option<&'static str> {
-    matches!(k, "tax.quote" | "tax.evaluate_thresholds").then_some("tax.register.read")
+    matches!(
+        k,
+        "tax.quote" | "tax.evaluate_thresholds" | "tax.amendment_proposals"
+    )
+    .then_some("tax.register.read")
 }
 /// Check the verified active role on direct transports before touching tenant facts.
 pub fn authorize(
@@ -79,7 +84,7 @@ pub async fn command(
 ) -> Result<String, ProblemDetails> {
     verify_org(db, ctx).await?;
     let result = match key {
-        "tax.install_pack" => {
+        "tax.install_pack" | "tax.regcontent.apply_bundle" => {
             let req: InstallRequest = parse(payload)?;
             canonicalize_jcs_string(
                 &install::install(
@@ -173,6 +178,11 @@ pub async fn query(
                 .await?,
             )
         }
+        "tax.amendment_proposals" => {
+            let req: Reverse = parse(payload)?;
+            let rows = db.rows("SELECT p.id,p.pack_sha256,p.rule_snapshot_hash,p.proposed_snapshot_hash FROM tax_amendment_proposal p JOIN tax_event e ON e.org_id=p.org_id AND e.id=p.event_id WHERE p.org_id=$1 AND e.tenant_id=$2 AND p.event_id=$3 ORDER BY p.recorded_at_ms,p.id", vec![ctx.org_id.as_str().into(),ctx.tenant_id.as_str().into(),req.event_id.as_str().into()]).await?;
+            canonicalize_jcs_string(&rows)
+        }
         "tax.evaluate_thresholds" => canonicalize_jcs_string(
             &thresholds::evaluate(db, ctx, parse::<AsOf>(payload)?.as_of_date).await?,
         ),
@@ -184,7 +194,9 @@ pub async fn query(
 pub fn check_receipt(command: &str, raw: &str) -> Result<(), ProblemDetails> {
     let value: serde_json::Value = parse(raw)?;
     let code = match (command, value.get("outcome").and_then(|v| v.as_str())) {
-        ("tax.install_pack", Some("GoldenRefused")) => "aifina.tax.atcp_golden_dry_run_failed",
+        ("tax.install_pack" | "tax.regcontent.apply_bundle", Some("GoldenRefused")) => {
+            "aifina.tax.atcp_golden_dry_run_failed"
+        }
         ("tax.compile_return", Some("CriticalRefused")) => "aifina.tax.ks_critical_refusal",
         _ => return Ok(()),
     };

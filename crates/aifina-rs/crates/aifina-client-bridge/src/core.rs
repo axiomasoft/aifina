@@ -194,3 +194,6 @@ fn apply_local_schema(
     licensing::apply_sqlite_licensing_migrations(conn)
         .map_err(|p| SqliteOpenError::Backend(p.detail))
 }
+
+#[cfg(test)]
+mod law_watch;

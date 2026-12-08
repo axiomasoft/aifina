@@ -124,6 +124,21 @@ pub fn tables() -> Vec<TableSpec> {
     vec![cursor, raw, diff, patch, shadow, review, ceremony]
 }
 
+/// Checked-in connector upgrade generated from the same catalog as fresh installs.
+pub const MIGRATION: &str = "0016_ru_regcloud_law_watch_hitl_and_tuf.sql";
+
+/// Compile the seven evidence tables for an existing installation.
+pub fn upgrade_sql(postgres: bool) -> Result<String, crate::SchemaGenError> {
+    tables()
+        .iter()
+        .map(if postgres {
+            crate::DualDbDdlCompiler::compile_pg19
+        } else {
+            crate::DualDbDdlCompiler::compile_sqlite_strict
+        })
+        .collect()
+}
+
 pub(crate) fn append_foreign_keys(name: &str, ddl: &mut String) {
     let parent = match name {
         CURSOR => None,

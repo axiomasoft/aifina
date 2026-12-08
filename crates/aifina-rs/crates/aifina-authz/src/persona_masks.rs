@@ -266,6 +266,7 @@ fn mask_for_org_admin() -> AbilityBitMask {
         "studio.package.read",
         "studio.package.edit_sandbox",
         "studio.package.publish_prod",
+        "tax.regcontent.manage",
         "plugin.catalog.read",
         "plugin.org.enable",
         "edo.mchd.manage",

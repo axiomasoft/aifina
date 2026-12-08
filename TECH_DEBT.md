@@ -81,3 +81,8 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 ### P4.6a (Law Watch / RegCloud Pure Core & Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2]` `packs/ru/connector/src/law_watch/{mod.rs,release.rs}`: expand host/quote normalization, extra-quorum vote handling, and persisted TUF cryptographic signature verification boundaries once P4.6b adapters land.
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-schema-gen/src/regcloud_tables.rs` & `aifina-tax/src/domain/amendment.rs`: execute live PG19 Paired FORCE RLS + SQLite3MC migration/restart/FK isolation and superseded bitemporal/currency-mismatch matrices.
+
+### P4.6b Law Watch installation and publisher
+
+- [PASS-2] P4.6b §6b.4 · `crates/aifina-rs/crates/aifina-tax/src/adapters/amendments.rs:1`. Verify PostgreSQL 19 and SQLite3MC upgrades, restart and response-loss replay, composite FKs, role isolation, concurrent imports and rollback against populated installations.
+- [PASS-2] P4.6b §6b.5 · `packs/ru/connector/worker/src/main.rs:1`. Exercise the deployed six-feed service, independent provider binaries, hardware-backed threshold rotation, expiry/rollback and historical receipt replay after revocation. Compare canonical evidence across both stores.

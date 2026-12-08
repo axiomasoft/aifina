@@ -326,6 +326,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-law-watch-worker"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-pack-ru-connector",
+ "aifina-parser-sandbox",
+ "aifina-ports",
+ "aifina-store-sqlite",
+ "aifina-tax",
+ "base64 0.22.1",
+ "cel",
+ "ed25519-dalek",
+ "hex",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "aifina-ledger"
 version = "0.1.0"
 dependencies = [

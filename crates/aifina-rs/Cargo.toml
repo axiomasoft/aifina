@@ -50,6 +50,7 @@ members = [
     "../../packs/ru/wasm",
     "../../packs/ae/wasm",
     "../../packs/ru/connector",
+    "../../packs/ru/connector/worker",
 ]
 
 [workspace.package]

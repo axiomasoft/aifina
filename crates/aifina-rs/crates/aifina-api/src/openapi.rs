@@ -260,6 +260,7 @@ fn openapi_finbridge_wakeup() {}
         openapi_readyz,
         openapi_org_current,
         openapi_ws_ticket,
+        crate::routes::tax_regcontent::apply_bundle,
         openapi_post_manual_memo,
         openapi_red_storno,
         openapi_push_payment_draft,

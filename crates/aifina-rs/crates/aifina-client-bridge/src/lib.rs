@@ -27,3 +27,6 @@ pub const CRATE_NAME: &str = "aifina-client-bridge";
 
 mod adapters;
 pub use adapters::with_local_egress_port;
+
+#[cfg(test)]
+extern crate self as aifina_client_bridge;

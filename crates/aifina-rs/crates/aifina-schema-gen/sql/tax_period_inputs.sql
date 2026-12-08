@@ -12,5 +12,6 @@ WHERE d.org_id=$1 AND d.posting_period=$3 AND d.created_at<=$4 AND r.status='SUC
 UNION ALL
 SELECT 'filing',NULL,NULL,NULL,NULL,NULL,NULL,NULL,s.id,s.input_snapshot_jcs,s.reporting_period,s.form_code,s.status
 FROM tax_return_snapshot s WHERE s.org_id=$1 AND s.filing_unit_id=$2 AND s.knowledge_cutoff_at<=$4
+AND (s.base_snapshot_id IS NULL OR s.status <> 'DRAFT_CHECKED')
 AND (s.reporting_period<$3 OR (s.reporting_period=$3 AND s.form_code<>$5))
 ORDER BY kind,period,form,id,tag

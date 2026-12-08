@@ -18,6 +18,10 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     let mut sql = aifina_schema_gen::tax_tables::upgrade_sql(false, legacy)
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
     sql.push_str(
+        &aifina_schema_gen::regcloud_tables::upgrade_sql(false)
+            .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
+    );
+    sql.push_str(
         &aifina_schema_gen::ru_usn_tables::upgrade_sql(false)
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
     );

@@ -170,28 +170,16 @@ pub async fn reverse(
     let lock=one(db,"SELECT id,lock_status FROM tax_period_lock WHERE org_id=$1 AND filing_unit_id=$2 AND reporting_period=$3",vec![org.into(),unit.into(),period.into()]).await?;
     let id = TaxId::generate();
     if field(&lock, "lock_status")? == "FILED_LOCKED" {
-        insert(
-            db,
-            "tax_amendment_proposal",
-            vec![
-                ("id", id.as_str().into()),
-                ("org_id", org.into()),
-                ("event_id", original.as_str().into()),
-                ("period_lock_id", field(&lock, "id")?.into()),
-                ("pack_sha256", field(&r, "pack_sha256")?.into()),
-                (
-                    "rule_snapshot_hash",
-                    field(&r, "rule_snapshot_hash")?.into(),
-                ),
-                (
-                    "proposed_snapshot_hash",
-                    aifina_core::jcs_sha256_hex(&(original, "reverse"))
-                        .map_err(missing)?
-                        .into(),
-                ),
-                ("recorded_at_ms", now.into()),
-            ],
-        )
+        let proposed_hash = aifina_core::jcs_sha256_hex(&(original, "reverse")).map_err(missing)?;
+        super::amendments::ProposalRow {
+            id: &id,
+            event: original.as_str(),
+            lock: field(&lock, "id")?,
+            pack: field(&r, "pack_sha256")?,
+            original_hash: field(&r, "rule_snapshot_hash")?,
+            proposed_hash: &proposed_hash,
+        }
+        .insert(db, org, now)
         .await?;
         return Ok(EventReceipt {
             aggregate_id: id,

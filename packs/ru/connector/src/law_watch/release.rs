@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 pub(super) const PROFILES: u16 = 500;
 
 /// One result from replay of a fixed polygon profile under the same candidate.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ProfileResult<'a> {
     /// Stable index in the reference population, 0 through 499.
     pub profile: u16,
@@ -77,7 +77,7 @@ impl Candidate<'_> {
 }
 
 /// HITL review lane identified by the trusted triage policy.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ReviewQueue {
     /// QUEUE_A.
     A,

@@ -286,6 +286,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         .merge(crate::adapters::fx::router())
         .merge(crate::adapters::month_close::router())
         .merge(crate::adapters::metadata::router())
+        .merge(crate::routes::tax_regcontent::router())
         .merge(crate::routes::partner::partner_router())
         .merge(crate::routes::personas::personas_router())
         .merge(crate::routes::pii_vault::pii_vault_router())

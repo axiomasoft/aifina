@@ -290,7 +290,7 @@ pub async fn install(
             ("org_id", org.into()),
             ("pack_code", code.into()),
             ("semver", ver.into()),
-            ("content_sha256", hash.into()),
+            ("content_sha256", hash.as_str().into()),
             ("golden_passed", Param::Bool(passed)),
             ("recorded_at_ms", now.into()),
         ],
@@ -308,6 +308,9 @@ pub async fn install(
         vec![org.into(), id.as_str().into(), now.into()],
     )
     .await?;
+    if previous.is_some() {
+        super::amendments::stage(db, ctx, code, &id, &hash, &data, now).await?;
+    }
     Ok(InstallReceipt {
         aggregate_id: id,
         outcome: "Activated".into(),

@@ -1,6 +1,6 @@
 //! Pure clean-room decisions over regulatory evidence and independently reconstructed changes.
 use aifina_core::{BusinessDate, canonicalize_jcs_bytes};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 mod release;
@@ -47,7 +47,16 @@ impl VerifierInput<'_> {
     pub fn clean_room(&self) -> Result<(), Hold> {
         // Exact official hosts only. Aggregators, mirrors and lookalike domains fail closed.
         match self.host {
-            "publication.pravo.gov.ru" | "pravo.gov.ru" | "nalog.gov.ru" | "www.nalog.gov.ru"
+            "publication.pravo.gov.ru"
+            | "pravo.gov.ru"
+            | "sozd.duma.gov.ru"
+            | "regulation.gov.ru"
+            | "sfr.gov.ru"
+            | "rosstat.gov.ru"
+            | "fias.nalog.ru"
+            | "budget.gov.ru"
+            | "nalog.gov.ru"
+            | "www.nalog.gov.ru"
                 if !self.text.trim().is_empty() =>
             {
                 Ok(())
@@ -64,7 +73,7 @@ impl VerifierInput<'_> {
 }
 
 /// Normalized, data-only rule edit reconstructed separately by both readers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NormChange<'a> {
     /// Pack rule key under review.
     pub rule_code: &'a str,
@@ -83,7 +92,7 @@ pub struct NormChange<'a> {
 }
 
 /// Observed application of the candidate to two designated test profiles.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ExclusionPair {
     /// Positive and negative controls must refer to distinct polygon profiles.
     pub included_profile: u16,

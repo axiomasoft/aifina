@@ -8,7 +8,7 @@ use WriteTier::{Tier0Read as T0, Tier1Draft as T1, Tier2Commit as T2, Tier3Criti
 const N: bool = false;
 const Y: bool = true;
 
-pub(crate) const ABILITIES_PART_B: [AbilitySpec; 43] = [
+pub(crate) const ABILITIES_PART_B: [AbilitySpec; 44] = [
     ab(
         43,
         "bank.draft.push_unsigned",
@@ -365,6 +365,16 @@ pub(crate) const ABILITIES_PART_B: [AbilitySpec; 43] = [
         Pii,
         N,
         Y,
+        N,
+    ),
+    ab(
+        86,
+        "tax.regcontent.manage",
+        "tax_pack_install",
+        T2,
+        Com,
+        N,
+        N,
         N,
     ),
 ];

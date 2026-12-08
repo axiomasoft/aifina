@@ -1,4 +1,5 @@
 //! Transaction-bound persistence for the two tax stores.
+mod amendments;
 pub mod dispatch;
 pub mod events;
 mod filing_batch;

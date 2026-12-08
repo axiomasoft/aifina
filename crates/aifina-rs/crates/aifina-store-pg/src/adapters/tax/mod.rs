@@ -14,6 +14,10 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
     let mut ddl = aifina_schema_gen::tax_tables::upgrade_sql(true, legacy)
         .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     ddl.push_str(
+        &aifina_schema_gen::regcloud_tables::upgrade_sql(true)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?,
+    );
+    ddl.push_str(
         &aifina_schema_gen::ru_usn_tables::upgrade_sql(true)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?,
     );
