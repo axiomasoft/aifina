@@ -4835,6 +4835,37 @@ CALL axioma.install_paired_force_rls('public', 'trs_contract_schedule', 'org_id'
 DROP TRIGGER IF EXISTS trg_worm_trs_contract_schedule_trunc ON public.trs_contract_schedule;
 CREATE TRIGGER trg_worm_trs_contract_schedule_trunc BEFORE TRUNCATE ON public.trs_contract_schedule FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.trs_cash_forecast_snap
+CREATE TABLE IF NOT EXISTS public.trs_cash_forecast_snap (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    as_of_day TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(as_of_day)),
+    horizon_days BIGINT NOT NULL CHECK (horizon_days IN (30, 90)),
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    free_cash_b0_minor BIGINT NOT NULL,
+    ens_upcoming_reserve_minor BIGINT NOT NULL CHECK (ens_upcoming_reserve_minor >= 0),
+    min_balance_p10_minor BIGINT NOT NULL,
+    min_balance_p50_minor BIGINT NOT NULL,
+    min_balance_p90_minor BIGINT NOT NULL,
+    first_gap_p10_day TEXT COLLATE "C" CHECK ((first_gap_p10_day IS NULL OR (axioma.is_valid_iso_date(first_gap_p10_day)))),
+    first_gap_p50_day TEXT COLLATE "C" CHECK ((first_gap_p50_day IS NULL OR (axioma.is_valid_iso_date(first_gap_p50_day)))),
+    first_gap_p90_day TEXT COLLATE "C" CHECK ((first_gap_p90_day IS NULL OR (axioma.is_valid_iso_date(first_gap_p90_day)))),
+    daily_series_jcs TEXT COLLATE "C" NOT NULL CHECK ((daily_series_jcs::jsonb IS NOT NULL)),
+    narrative_summary_ru TEXT COLLATE "C" NOT NULL,
+    drilldown_trace_jcs TEXT COLLATE "C" NOT NULL CHECK ((drilldown_trace_jcs::jsonb IS NOT NULL)),
+    gap_cover_plan_jcs TEXT COLLATE "C" NOT NULL CHECK ((gap_cover_plan_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CHECK (min_balance_p10_minor <= min_balance_p50_minor AND min_balance_p50_minor <= min_balance_p90_minor),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CALL axioma.install_paired_force_rls('public', 'trs_cash_forecast_snap', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_trs_cash_forecast_snap ON public.trs_cash_forecast_snap;
+CREATE TRIGGER trg_worm_trs_cash_forecast_snap BEFORE UPDATE OR DELETE ON public.trs_cash_forecast_snap FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_trs_cash_forecast_snap_stmt ON public.trs_cash_forecast_snap;
+CREATE TRIGGER trg_worm_trs_cash_forecast_snap_stmt BEFORE UPDATE OR DELETE ON public.trs_cash_forecast_snap FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_trs_cash_forecast_snap_trunc ON public.trs_cash_forecast_snap;
+CREATE TRIGGER trg_worm_trs_cash_forecast_snap_trunc BEFORE TRUNCATE ON public.trs_cash_forecast_snap FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.trs_budget_scope
 CREATE TABLE IF NOT EXISTS public.trs_budget_scope (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),

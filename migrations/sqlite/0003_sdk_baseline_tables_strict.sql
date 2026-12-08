@@ -3885,6 +3885,32 @@ CREATE TABLE IF NOT EXISTS trs_contract_schedule (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS trs_contract_schedule_day_uq ON trs_contract_schedule (org_id, contract_id, due_day);
 
+-- Table: trs_cash_forecast_snap
+CREATE TABLE IF NOT EXISTS trs_cash_forecast_snap (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    as_of_day TEXT NOT NULL COLLATE BINARY CHECK (length(as_of_day) = 10 AND date(as_of_day, '+0 days') IS as_of_day),
+    horizon_days INTEGER NOT NULL CHECK (horizon_days IN (30, 90)),
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    free_cash_b0_minor INTEGER NOT NULL,
+    ens_upcoming_reserve_minor INTEGER NOT NULL CHECK (ens_upcoming_reserve_minor >= 0),
+    min_balance_p10_minor INTEGER NOT NULL,
+    min_balance_p50_minor INTEGER NOT NULL,
+    min_balance_p90_minor INTEGER NOT NULL,
+    first_gap_p10_day TEXT COLLATE BINARY CHECK ((first_gap_p10_day IS NULL OR (length(first_gap_p10_day) = 10 AND date(first_gap_p10_day, '+0 days') IS first_gap_p10_day))),
+    first_gap_p50_day TEXT COLLATE BINARY CHECK ((first_gap_p50_day IS NULL OR (length(first_gap_p50_day) = 10 AND date(first_gap_p50_day, '+0 days') IS first_gap_p50_day))),
+    first_gap_p90_day TEXT COLLATE BINARY CHECK ((first_gap_p90_day IS NULL OR (length(first_gap_p90_day) = 10 AND date(first_gap_p90_day, '+0 days') IS first_gap_p90_day))),
+    daily_series_jcs TEXT NOT NULL CHECK (json_valid(daily_series_jcs) = 1),
+    narrative_summary_ru TEXT NOT NULL COLLATE BINARY,
+    drilldown_trace_jcs TEXT NOT NULL CHECK (json_valid(drilldown_trace_jcs) = 1),
+    gap_cover_plan_jcs TEXT NOT NULL CHECK (json_valid(gap_cover_plan_jcs) = 1),
+    PRIMARY KEY (org_id, id),
+    CHECK (min_balance_p10_minor <= min_balance_p50_minor AND min_balance_p50_minor <= min_balance_p90_minor),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_trs_cash_forecast_snap_upd BEFORE UPDATE ON trs_cash_forecast_snap BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_trs_cash_forecast_snap_del BEFORE DELETE ON trs_cash_forecast_snap BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: trs_budget_scope
 CREATE TABLE IF NOT EXISTS trs_budget_scope (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),

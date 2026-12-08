@@ -8,6 +8,7 @@ use crate::{
     ru_vat_tables::{opt, req, tbl, uq},
 };
 
+const SNAP: &str = "trs_cash_forecast_snap";
 const LIMIT: &str = "trs_bdds_limit";
 const REQUEST: &str = "trs_payment_request";
 const CONTRACT: &str = "trs_financial_contract";
@@ -48,16 +49,34 @@ pub(super) fn tables() -> Vec<TableSpec> {
             req("rounding_mode", Text).with_check("rounding_mode IN ('HALF_UP','HALF_EVEN','FLOOR','CEIL','WHOLE_UNIT_HALF_UP')"),
         ], policy, vec![]),
         tbl(SCHEDULE, vec![
-            req("contract_id", Id), req("due_day", BusinessDate), currency,
+            req("contract_id", Id), req("due_day", BusinessDate), currency.clone(),
             req("principal_minor", Minor).with_check("principal_minor BETWEEN 0 AND 999999999999999"),
             req("interest_minor", Minor).with_check("interest_minor BETWEEN 0 AND 999999999999999"),
             opt("request_id", Id),
         ], policy, vec![uq("trs_contract_schedule_day_uq", vec!["org_id","contract_id","due_day"])]),
+        tbl(SNAP, vec![
+            req("as_of_day", BusinessDate),
+            req("horizon_days", Int).with_check("horizon_days IN (30, 90)"),
+            currency, req("free_cash_b0_minor", Minor),
+            req("ens_upcoming_reserve_minor", Minor).with_check("ens_upcoming_reserve_minor >= 0"),
+            req("min_balance_p10_minor", Minor), req("min_balance_p50_minor", Minor),
+            req("min_balance_p90_minor", Minor),
+            opt("first_gap_p10_day", BusinessDate), opt("first_gap_p50_day", BusinessDate),
+            opt("first_gap_p90_day", BusinessDate),
+            req("daily_series_jcs", crate::LogicalType::SignedJcsText),
+            req("narrative_summary_ru", Text),
+            req("drilldown_trace_jcs", crate::LogicalType::SignedJcsText),
+            req("gap_cover_plan_jcs", crate::LogicalType::SignedJcsText),
+        ], MutabilityPolicy::AppendOnlyWorm, vec![]),
     ]
 }
 
 pub(super) fn append_constraints(name: &str, ddl: &mut String) -> bool {
     let references: &[(&str, &str)] = match name {
+        SNAP => {
+            ddl.push_str(",\n    CHECK (min_balance_p10_minor <= min_balance_p50_minor AND min_balance_p50_minor <= min_balance_p90_minor)");
+            &[]
+        }
         LIMIT => {
             ddl.push_str(",\n    CHECK (reserved_minor + consumed_minor <= 999999999999999)");
             &[]
@@ -86,11 +105,47 @@ mod tests {
     use crate::{DualDbDdlCompiler, SchemaGenError};
 
     #[test]
+    fn forecast_snap_dual_db_ddl_smoke_test() -> Result<(), Box<dyn std::error::Error>> {
+        let spec = crate::baseline_table_specs()
+            .into_iter()
+            .find(|table| table.name == SNAP)
+            .ok_or("forecast table missing")?;
+        let pg = DualDbDdlCompiler::compile_pg19(&spec)?;
+        let sqlite = DualDbDdlCompiler::compile_sqlite_strict(&spec)?;
+        for ddl in [&pg, &sqlite] {
+            assert!(ddl.contains("CHECK (horizon_days IN (30, 90))"));
+            assert!(ddl.contains("CHECK (min_balance_p10_minor <= min_balance_p50_minor AND min_balance_p50_minor <= min_balance_p90_minor)"));
+            for column in [
+                "first_gap_p10_day",
+                "first_gap_p50_day",
+                "first_gap_p90_day",
+            ] {
+                let line = ddl
+                    .lines()
+                    .find(|line| line.trim_start().starts_with(column))
+                    .ok_or("gap day missing")?;
+                assert!(!line.contains("NOT NULL"));
+            }
+        }
+        assert!(sqlite.contains(") STRICT;"));
+        assert!(pg.contains(
+            "CALL axioma.install_paired_force_rls('public', 'trs_cash_forecast_snap', 'org_id'"
+        ));
+        let installer = include_str!(
+            "../../../../../infra/pg19/migrations/0002_8guc_initplan_helpers_and_paired_rls_installer.sql"
+        );
+        assert!(installer.contains("FORCE ROW LEVEL SECURITY"));
+        assert!(installer.contains("AS PERMISSIVE FOR SELECT TO axioma_app"));
+        assert!(installer.contains("AS RESTRICTIVE FOR ALL TO axioma_app"));
+        Ok(())
+    }
+
+    #[test]
     fn treasury_request_smoke_schema_ddl() -> Result<(), SchemaGenError> {
         let specs = tables();
         assert_eq!(
             specs.iter().map(|s| s.name).collect::<Vec<_>>(),
-            [LIMIT, REQUEST, CONTRACT, SCHEDULE]
+            [LIMIT, REQUEST, CONTRACT, SCHEDULE, SNAP]
         );
         let installer = include_str!(
             "../../../../../infra/pg19/migrations/0002_8guc_initplan_helpers_and_paired_rls_installer.sql"
@@ -102,7 +157,7 @@ mod tests {
         for spec in specs {
             let pg = DualDbDdlCompiler::compile_pg19(&spec)?;
             let sqlite = DualDbDdlCompiler::compile_sqlite_strict(&spec)?;
-            assert!(pg.contains(&format!("CALL axioma.install_paired_force_rls('public', '{}', 'org_id', NULL, NULL, false, false, false)", spec.name)));
+            assert!(pg.contains(&format!("CALL axioma.install_paired_force_rls('public', '{}', 'org_id', NULL, NULL, {}, false, false)", spec.name, spec.name == SNAP)));
             assert!(sqlite.contains(") STRICT;"));
             assert!(include_str!("../../aifina-store-pg/sql/treasury/bank.sql").contains(&pg));
             assert!(
