@@ -17,3 +17,8 @@
 - `crates/aifina-rs/crates/aifina-store-pg/src/cqrs_adapters.rs:779`: require captured `license_admission_epoch` on write path (no `1` fallback when `admitted: None`).
 - `crates/aifina-rs/crates/aifina-ledger/src/ports/month_close.rs:189`: migrate `ledger.month_close.inputs.set` money fields from bare decimal strings to shared `Money { minor, currency }` wire type.
 - See full R2 audit log at `$STATE_DIR/logs/launch.fuPuau4Z/P3.7.review.r2.out` for residual items 1–3 and test hardening M2/M3.
+
+### P4.1 (Universal Tax Engine, Signed .atcp Packs, CEL, Wasmtime) — R1 APPROVED Non-Blocking Notes
+- `crates/aifina-rs/crates/aifina-tax/src/domain/quote.rs:128`: `rate_num == 0` zeroes `sign`, suppressing `minimum` floor on zero-rate rules if fixed-fee rules are introduced later.
+- `crates/aifina-rs/crates/aifina-tax/src/adapters/events.rs:106`: `events::commit` defaults document quote legs to `TAX_OUTPUT`; future input-credit / reverse-charge rules in `P4.2+` can map `entry_kind` from signed rule metadata.
+- `crates/aifina-rs/crates/aifina-wasm-host/src/tax_pack_host.rs:304`: widen single-slot RAM AOT component cache (`LAST`) to a small bounded map when multi-jurisdiction packs run concurrently on one pod.
