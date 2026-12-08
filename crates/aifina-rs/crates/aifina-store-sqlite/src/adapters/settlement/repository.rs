@@ -26,6 +26,7 @@ pub(crate) struct SqliteSettlementRepository<'a> {
     pub(super) group_seq: u32,
     pub(crate) active_close_run_id: Option<PrefixedUlid>,
     pub(crate) license_admission_epoch: Option<i64>,
+    pub(crate) pending_ru_vat_prop: Option<crate::adapters::ru_vat::stage_6v::PendingSeparateProp>,
 }
 
 impl<'a> SqliteSettlementRepository<'a> {
@@ -45,6 +46,7 @@ impl<'a> SqliteSettlementRepository<'a> {
             group_seq: 0,
             active_close_run_id: None,
             license_admission_epoch: None,
+            pending_ru_vat_prop: None,
         }
     }
 

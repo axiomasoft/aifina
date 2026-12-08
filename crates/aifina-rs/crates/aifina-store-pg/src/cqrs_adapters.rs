@@ -267,7 +267,9 @@ impl CommandBus for PgCommandBus {
         cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         Box::pin(async move {
-            if let Some(ability) = crate::adapters::tax::command_ability(&cmd.command_key) {
+            if let Some(ability) = crate::adapters::tax::command_ability(&cmd.command_key)
+                .or_else(|| crate::adapters::ru_vat::command_ability(&cmd.command_key))
+            {
                 aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
             }
             // Non-disableable Art. 86 NK RF (`SOD-08` cross-INN batch signing ban +
@@ -742,7 +744,9 @@ impl CommandBus for PgCommandBus {
                         let ctx_inner = ctx_for_direct.clone();
                         let pl_inner = payload_for_direct.clone();
                         Box::pin(async move {
-                            if crate::adapters::tax::command_ability(&ck).is_some() {
+                            if crate::adapters::tax::command_ability(&ck).is_some()
+                                || crate::adapters::ru_vat::command_ability(&ck).is_some()
+                            {
                                 crate::adapters::tax::verify_org(tx.conn(), &ctx_inner).await?;
                             }
                             let claim = claim_idempotency_lease_pg19(
@@ -1015,6 +1019,7 @@ impl SemanticQuery for PgSemanticQuery {
                 aifina_ledger::adapters::queries::query(&query.view_key, &filters_json)?;
             if crate::adapters::payroll::reads::query_ability(&query.view_key).is_some()
                 || crate::adapters::tax::query_ability(&query.view_key).is_some()
+                || crate::adapters::ru_vat::query_ability(&query.view_key).is_some()
             {
                 return crate::adapters::payroll::reads::execute_routed_query(
                     &self.router,

@@ -168,7 +168,10 @@ impl SemanticQuery for NativeSemanticQuery {
             let map_err =
                 |e: aifina_store_sqlite::rusqlite::Error| SqliteOpenError::Backend(e.to_string());
             let tax = aifina_store_sqlite::adapters::tax::query_ability(&q.view_key).is_some();
+            let ru_vat =
+                aifina_store_sqlite::adapters::ru_vat::query_ability(&q.view_key).is_some();
             if tax
+                || ru_vat
                 || aifina_store_sqlite::adapters::payroll::reads::query_ability(&q.view_key)
                     .is_some()
             {
@@ -198,12 +201,19 @@ impl SemanticQuery for NativeSemanticQuery {
                     .0
                     .with_reader(move |conn| {
                         let tx = conn.unchecked_transaction().map_err(map_err)?;
-                        let read = if tax {
-                            aifina_store_sqlite::adapters::tax::query
+                        let page = if tax {
+                            aifina_store_sqlite::adapters::tax::query(
+                                &tx, &ctx_c, &key, &filters, now_ms,
+                            )
+                        } else if ru_vat {
+                            aifina_store_sqlite::adapters::ru_vat::query(
+                                &tx, &ctx_c, &key, &filters,
+                            )
                         } else {
-                            aifina_store_sqlite::adapters::payroll::reads::query
+                            aifina_store_sqlite::adapters::payroll::reads::query(
+                                &tx, &ctx_c, &key, &filters, now_ms,
+                            )
                         };
-                        let page = read(&tx, &ctx_c, &key, &filters, now_ms);
                         tx.commit().map_err(map_err)?;
                         Ok(page)
                     })

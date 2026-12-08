@@ -5,6 +5,8 @@ pub mod metadata;
 pub mod month_close;
 pub mod payroll;
 pub mod periods;
+/// RU VAT 2026 operational books, `76.AV` coordinator, Stage 6V WASM, and migrations.
+pub mod ru_vat;
 pub mod settlement;
 /// Signed tax pack storage and upgrades.
 pub mod tax;

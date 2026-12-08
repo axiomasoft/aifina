@@ -5761,6 +5761,17 @@ RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    IF NEW.vat_invoice_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1
+        FROM public.ru_vat_invoice inv
+        JOIN public.tax_event ev
+          ON ev.org_id = inv.org_id AND ev.id = inv.tax_event_id
+        WHERE inv.org_id = NEW.org_id
+          AND inv.id = NEW.vat_invoice_id
+          AND ev.filing_unit_id = NEW.filing_unit_id
+    ) THEN
+        RAISE EXCEPTION 'ERR_RU_VAT_FILING_UNIT_MISMATCH' USING ERRCODE = 'P0001';
+    END IF;
     IF NEW.sheet_kind = 'main' AND EXISTS (
         SELECT 1
         FROM public.tax_period_lock l

@@ -11,9 +11,9 @@ use aifina_ledger::domain::month_close::deferred_tax::{
     DeferredTaxBalanceSnap, DeferredTaxItemSnap,
 };
 use aifina_ledger::domain::month_close::inputs::{
-    CostPoolLedgerBalances, PnlAndTaxLedgerFacts, PriorDeferredTaxBalance,
+    CostPoolLedgerBalances, PnlAndTaxLedgerFacts, PriorDeferredTaxBalance, Vat170Input,
 };
-use aifina_ledger::domain::month_close::stages_tax::Vat170ProportionSnapshot;
+use aifina_ledger::domain::month_close::stages_tax::{Vat170Plan, Vat170ProportionSnapshot};
 use aifina_ledger::domain::month_close::{CloseRunStatus, CloseStage};
 use aifina_ledger::domain::periods::statutory_policy::{
     MonthCloseAccountRoles, OrgClosePolicyElections, PinnedMonthClosePolicy,
@@ -315,6 +315,28 @@ impl MonthCloseRepository for PgSettlementRepository<'_> {
         Ok(())
     }
 
+    async fn resolve_stage_6v_vat_plan(
+        &mut self,
+        qtr: &str,
+        input: &Vat170Input,
+        _pol: &PinnedMonthClosePolicy,
+        cur: aifina_core::CurrencyCode,
+    ) -> Result<Option<Vat170Plan>, ProblemDetails> {
+        let res = crate::adapters::ru_vat::stage_6v::try_resolve_stage_6v_wasm(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            qtr,
+            input,
+            cur,
+            self.now_ms,
+        )
+        .await?;
+        Ok(res.map(|(plan, pending)| {
+            self.pending_ru_vat_prop = Some(pending);
+            plan
+        }))
+    }
+
     async fn persist_vat_170_snapshot(
         &mut self,
         run_id: &PrefixedUlid,
@@ -322,7 +344,7 @@ impl MonthCloseRepository for PgSettlementRepository<'_> {
         entry_id: Option<&JournalEntryId>,
         now_ms: i64,
     ) -> Result<PrefixedUlid, ProblemDetails> {
-        persist_vat_170_snapshot(
+        let id = persist_vat_170_snapshot(
             self.conn,
             self.ctx.org_id.as_str(),
             run_id,
@@ -330,7 +352,14 @@ impl MonthCloseRepository for PgSettlementRepository<'_> {
             entry_id,
             now_ms,
         )
-        .await
+        .await?;
+        if let Some(pending) = self.pending_ru_vat_prop.take() {
+            crate::adapters::ru_vat::stage_6v::persist_pending_separate_prop(
+                self.conn, self.ctx, pending, &id, entry_id, now_ms,
+            )
+            .await?;
+        }
+        Ok(id)
     }
 
     async fn persist_deferred_item_snap(

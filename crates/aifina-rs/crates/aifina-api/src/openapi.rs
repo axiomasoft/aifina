@@ -343,6 +343,41 @@ fn openapi_fx_revalue() {}
 )]
 pub struct FxRevaluationOpenApi;
 
+/// Execute RU VAT 2026 commands (`advance.open`, `advance.clear`, `purchase_book.claim`, `sales_book.record`).
+#[utoipa::path(
+    post, path = "/api/v1/metadata/commands/ru.vat.{operation}", tag = "tax",
+    params(("operation" = String, Path, description = "RU VAT command key suffix")),
+    responses(
+        (status = 201, description = "RU VAT operation sealed"),
+        (status = 403, description = "Missing tax.calculation.run", body = ProblemDetailsDto),
+        (status = 409, description = "Period FILED_LOCKED or duplicate", body = ProblemDetailsDto),
+        (status = 422, description = "Cutoff, OS/NMA split ban, or deduction cap exceeded", body = ProblemDetailsDto)
+    )
+)]
+#[expect(dead_code, reason = "utoipa path marker for RU VAT OpenAPI extension")]
+fn openapi_ru_vat_command() {}
+
+/// Query RU VAT 2026 views (`invoice`, `purchase_book`, `sales_book`, `advance_ledger`, `deduction_cap`, `separate_prop`).
+#[utoipa::path(
+    get, path = "/api/v1/metadata/views/ru.vat.{view}", tag = "tax",
+    params(("view" = String, Path, description = "RU VAT view key suffix")),
+    responses(
+        (status = 200, description = "Consistent tenant-scoped RU VAT view"),
+        (status = 403, description = "Missing tax.register.read", body = ProblemDetailsDto)
+    )
+)]
+#[expect(dead_code, reason = "utoipa path marker for RU VAT OpenAPI extension")]
+fn openapi_ru_vat_view() {}
+
+/// RU VAT 2026 OpenAPI 3.1.0 extension (separate from locked [`AifinaOpenApi`]).
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "AiFina 2.0 RU VAT 2026 API", version = "1.0.0"),
+    paths(openapi_ru_vat_command, openapi_ru_vat_view),
+    components(schemas(MoneyDto, ProblemDetailsDto))
+)]
+pub struct RuVatOpenApi;
+
 /// Builds the canonical OpenAPI `3.1.0` JSON [`Value`] with `x-aifina-idempotency` on every
 /// mutation, `MoneyDto.minor` strictly `type: "string"` without `format`, and deterministic
 /// `schemaHash` (SHA-256 over canonical JCS of the document without `schemaHash`).

@@ -19,8 +19,10 @@ pub struct Art170CoaProfile {
     pub vat_payable: String,
     /// Shared input VAT overhead pool account.
     pub vat_input_overhead: String,
-    /// Fixed-asset input VAT account.
+    /// Fixed-asset input VAT account (`19.01`).
     pub vat_input_os: String,
+    /// Optional intangible-asset input VAT account (`19.02`); required when any item sets `is_nma = true` without explicit `input_vat_account`.
+    pub vat_input_nma: Option<String>,
     /// Default cost adjustment target account.
     pub cost_adjustment_default: String,
 }
@@ -95,6 +97,8 @@ pub struct Account19Item {
     pub month_in_quarter: u8,
     /// True for fixed/intangible assets eligible for monthly proportion in months 1-2.
     pub is_os_nma: bool,
+    /// True specifically for intangible assets (NMA, `19.02` vs OS `19.01`) when `input_vat_account` is omitted.
+    pub is_nma: bool,
     /// Input VAT amount in minor units (`>= 0`).
     pub vat_minor: i64,
     /// Optional explicit input VAT account code (`19.01..19.04`); defaults to `vat_input_os` or `vat_input_overhead`.
@@ -211,6 +215,13 @@ pub fn parse_snapshot(batch_jcs: &str) -> Result<Art170BatchSnapshot, PackErr> {
             vat_payable: req_non_empty(coa, "vat_payable")?,
             vat_input_overhead: req_non_empty(coa, "vat_input_overhead")?,
             vat_input_os: req_non_empty(coa, "vat_input_os")?,
+            vat_input_nma: match opt_str(coa, "vat_input_nma")? {
+                Some(s) if s.trim().is_empty() => {
+                    return Err(PackErr::invalid("empty string `vat_input_nma`"));
+                }
+                Some(s) => Some(s.to_string()),
+                None => None,
+            },
             cost_adjustment_default: req_non_empty(coa, "cost_adjustment_default")?,
         },
         policy: Art170Policy {
@@ -262,6 +273,7 @@ fn parse_item(m: &JObj) -> Result<Account19Item, PackErr> {
         pool,
         month_in_quarter,
         is_os_nma: req_bool(m, "is_os_nma")?,
+        is_nma: opt_bool(m, "is_nma", false)?,
         vat_minor: req_minor_str(m, "vat_minor")?,
         input_vat_account,
         target_cost_account: req_non_empty(m, "target_cost_account")?,
@@ -284,6 +296,8 @@ pub(crate) fn resolve_input_vat_account<'a>(
 ) -> &'a str {
     if let Some(acc) = item.input_vat_account.as_deref() {
         acc
+    } else if item.is_nma {
+        coa.vat_input_nma.as_deref().unwrap_or(&coa.vat_input_os)
     } else if item.is_os_nma {
         &coa.vat_input_os
     } else {
@@ -301,10 +315,18 @@ pub(crate) fn validate_coa_and_items(snap: &Art170BatchSnapshot) -> Result<(), P
     ]
     .iter()
     .any(|s| s.trim().is_empty())
+        || c.vat_input_nma
+            .as_deref()
+            .is_some_and(|s| s.trim().is_empty())
     {
         return Err(PackErr::invalid("coa_profile accounts must not be empty"));
     }
     for item in &snap.account19_items {
+        if item.is_nma && item.input_vat_account.is_none() && c.vat_input_nma.is_none() {
+            return Err(PackErr::invalid(
+                "coa_profile.vat_input_nma is required for NMA item without explicit input_vat_account",
+            ));
+        }
         if item.vat_minor < 0
             || item.target_cost_account.trim().is_empty()
             || item

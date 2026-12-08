@@ -167,6 +167,16 @@ impl VatBooks1137Service {
         i: &FourDateCutoffInput,
     ) -> Result<FourDateCutoffDecision, ProblemDetails> {
         let tgt = parse_vat_period(&i.target_vat_period)?;
+        let supplement_no = match i.target_sheet_kind {
+            RuVatSheetKind::AdditionalSheet => 1,
+            RuVatSheetKind::Main => {
+                if i.period_lock_status == TaxPeriodLockState::FiledLocked {
+                    let m = format!("{} main is FILED_LOCKED", i.target_vat_period);
+                    return Err(err(409, "aifina.tax.period_locked", m));
+                }
+                0
+            }
+        };
         let acc = vat_period_for_date(i.title_transfer_date.max(i.physical_receipt_date));
         let sf_local = local_date_from_ms(i.sf_received_at_ms, i.org_tz_offset_minutes)?;
         let sf_p = vat_period_for_date(sf_local);
@@ -194,16 +204,6 @@ impl VatBooks1137Service {
             let m = format!("target {} < earliest {min_p}", i.target_vat_period);
             return Err(err(422, "aifina.tax.deduction_period_too_early", m));
         }
-        let supplement_no = match i.target_sheet_kind {
-            RuVatSheetKind::AdditionalSheet => 1,
-            RuVatSheetKind::Main => {
-                if i.period_lock_status == TaxPeriodLockState::FiledLocked {
-                    let m = format!("{} main is FILED_LOCKED", i.target_vat_period);
-                    return Err(err(409, "aifina.tax.period_locked", m));
-                }
-                0
-            }
-        };
         Ok(FourDateCutoffDecision {
             resolved_vat_period: i.target_vat_period.clone(),
             resolved_sheet_kind: i.target_sheet_kind,
@@ -311,6 +311,11 @@ impl VatBooks1137Service {
             if actual != self.pack.coa_code(role)? {
                 return Err(role_mismatch("snapshot coa_profile mismatch"));
             }
+        }
+        if let Some(ref nma) = coa.vat_input_nma
+            && nma != self.pack.coa_code("vat_input_nma")?
+        {
+            return Err(role_mismatch("snapshot coa_profile vat_input_nma mismatch"));
         }
         let signed: BTreeSet<&str> = self.pack.coa_profile.values().map(String::as_str).collect();
         let inputs: BTreeSet<&str> = self

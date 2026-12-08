@@ -66,6 +66,12 @@ fn four_date_cutoff_three_timezones_25th_26th_ukd_consent_and_locked_409() {
     locked.period_lock_status = TaxPeriodLockState::FiledLocked;
     let err = cut(&locked).expect_err("locked");
     assert!(err.status == 409 && err.code == "aifina.tax.period_locked");
+    // Combined locked main + too-early period must return 409 period_locked BEFORE 422 deduction_period_too_early.
+    let mut locked_early = apr.clone();
+    locked_early.target_sheet_kind = RuVatSheetKind::Main;
+    locked_early.period_lock_status = TaxPeriodLockState::FiledLocked;
+    let le = cut(&locked_early).expect_err("locked+early");
+    assert!(le.status == 409 && le.code == "aifina.tax.period_locked");
     locked.target_sheet_kind = RuVatSheetKind::AdditionalSheet;
     let add = cut(&locked).expect("additional");
     assert!(add.resolved_sheet_kind == RuVatSheetKind::AdditionalSheet && add.supplement_no == 1);

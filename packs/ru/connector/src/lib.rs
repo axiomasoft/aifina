@@ -26,7 +26,7 @@ pub use ports::{
 
 /// Trusted Ed25519 publisher verifying key hex for `packs/ru/atcp/manifest.jcs.sig` (dedicated non-test trust root).
 pub const RU_PACK_PUBLISHER_PUBKEY_HEX: &str =
-    "7c53669b55416b3a3938c10404c125ab66a58ccb6bb1555b103762a978a56cbf";
+    "d3a26a22971d2ebf268228807999600888ab17b85eeb216ff211c49039022a53";
 /// Embedded signed `.atcp` rules JSON (`packs/ru/atcp/rules/rules.json`).
 pub const BUNDLED_VAT_RULES_JSON: &str = include_str!("../../atcp/rules/rules.json");
 /// Embedded signed `.atcp` KVO & KKT 1199 catalog JSON (`packs/ru/atcp/catalogs/vat_kvo_and_kkt1199.json`).
@@ -138,6 +138,56 @@ impl RuVatPackConfig {
         Ok(Self {
             rules,
             coa_profile,
+            kvo: catalog.kvo,
+            kkt_1199: catalog.kkt_1199,
+            art170: catalog.art170,
+            statutory_limits: catalog.statutory_limits,
+        })
+    }
+
+    /// Builds [`RuVatPackConfig`] from an active installed `tax_pack_install` row (`pack_data_jcs` + `manifest_jcs`).
+    ///
+    /// Rules and CoA role mappings are taken strictly from the DB-installed `PackData`; the KVO/KKT/Art. 170
+    /// catalog is verified against the signed manifest's file inventory digest when declared.
+    pub fn from_installed_pack_data(
+        pack_data_jcs: &str,
+        manifest_jcs: &str,
+    ) -> Result<Self, ProblemDetails> {
+        use sha2::{Digest, Sha256};
+        scan_json_strict(pack_data_jcs.as_bytes()).map_err(bad_pack)?;
+        scan_json_strict(manifest_jcs.as_bytes()).map_err(bad_pack)?;
+        let data: aifina_tax::domain::pack::PackData =
+            serde_json::from_str(pack_data_jcs).map_err(bad_pack)?;
+        let manifest_val: serde_json::Value =
+            serde_json::from_str(manifest_jcs).map_err(bad_pack)?;
+        if let Some(files) = manifest_val
+            .get("files")
+            .and_then(serde_json::Value::as_array)
+            && let Some(entry) = files
+                .iter()
+                .find(|f| f["path"].as_str() == Some("catalogs/vat_kvo_and_kkt1199.json"))
+        {
+            let got = hex::encode(Sha256::digest(BUNDLED_VAT_CATALOGS_JSON.as_bytes()));
+            if entry["sha256"].as_str() != Some(got.as_str()) {
+                return Err(bad_pack(
+                    "installed manifest catalogs/vat_kvo_and_kkt1199.json digest mismatch",
+                ));
+            }
+        }
+        let catalog: RawCatalogFile =
+            serde_json::from_str(BUNDLED_VAT_CATALOGS_JSON).map_err(bad_pack)?;
+        for r in &data.rules {
+            r.validate()?;
+            if !data.accounts.contains_key(&r.gl_role) {
+                return Err(bad_pack(format!(
+                    "rule `{}` references unknown CoA role `{}`",
+                    r.rule_code, r.gl_role
+                )));
+            }
+        }
+        Ok(Self {
+            rules: data.rules,
+            coa_profile: data.accounts,
             kvo: catalog.kvo,
             kkt_1199: catalog.kkt_1199,
             art170: catalog.art170,

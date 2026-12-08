@@ -139,6 +139,11 @@ fn wasmtime_batch_host_executes_art170_transition_agent_fiscal_and_streaming() {
         tag_code: "RU:VAT:S3:L010:TAX".into(),
         total_minor: 2_200_000,
     }];
+    let knd_batch = r#"{"boxes":{"RU:VAT:S3:L010:TAX":{"currency":"RUB","minor":"2200000"}},"cells":{"S3":{"L010":{"currency":"RUB","minor":"2200000"}}},"history":[],"rows":[]}"#;
+    let knd_deltas = host
+        .run_period_procedure("ru.vat.knd1151001_rollup", knd_batch)
+        .expect("knd1151001_rollup");
+    assert!(knd_deltas.is_empty());
     let compact = host
         .compile_return("KND1151001", "5.12", "2026-Q1", &boxes, "[1,2,3]")
         .expect("c");

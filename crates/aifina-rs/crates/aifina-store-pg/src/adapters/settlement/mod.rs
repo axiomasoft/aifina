@@ -79,6 +79,13 @@ pub async fn dispatch(
     let config = SettlementConfig::new(1000, 5_000)?;
     let request_hash = jcs_sha256_hex(payload).map_err(db_err)?;
     let raw_jcs = canonicalize_jcs_string(payload).map_err(db_err)?;
+    let ru_coord =
+        crate::adapters::ru_vat::load_optional_ru_coordinator(conn, ctx.org_id.as_str()).await?;
     let mut repo = PgSettlementRepository::new(conn, ctx, now_ms, request_hash, idempotency);
-    settlement::dispatch_with_fx(&mut repo, key, &raw_jcs, now_ms, config).await
+    if let Some(ref vat) = ru_coord {
+        settlement::dispatch_with_fx_and_coordinator(&mut repo, vat, key, &raw_jcs, now_ms, config)
+            .await
+    } else {
+        settlement::dispatch_with_fx(&mut repo, key, &raw_jcs, now_ms, config).await
+    }
 }

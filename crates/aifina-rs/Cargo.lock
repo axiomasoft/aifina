@@ -565,6 +565,7 @@ dependencies = [
  "aifina-ledger",
  "aifina-licensing",
  "aifina-org",
+ "aifina-pack-ru-connector",
  "aifina-parties",
  "aifina-partners",
  "aifina-ports",
@@ -609,6 +610,7 @@ dependencies = [
  "aifina-ledger",
  "aifina-licensing",
  "aifina-org",
+ "aifina-pack-ru-connector",
  "aifina-parties",
  "aifina-ports",
  "aifina-schema-gen",
@@ -689,6 +691,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-ledger",
+ "aifina-pack-ru-connector",
  "aifina-schema-gen",
  "base64 0.22.1",
  "ed25519-dalek",

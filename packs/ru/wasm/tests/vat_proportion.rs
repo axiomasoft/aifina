@@ -15,6 +15,7 @@ fn item(id: &str, pool: Account19Pool, month: u8, os: bool, vat: i64, acc: &str)
         pool,
         month_in_quarter: month,
         is_os_nma: os,
+        is_nma: false,
         vat_minor: vat,
         input_vat_account: None,
         target_cost_account: acc.into(),
@@ -39,6 +40,7 @@ fn make_snap(
             vat_payable: "68.02".into(),
             vat_input_overhead: "19.04".into(),
             vat_input_os: "19.01".into(),
+            vat_input_nma: Some("19.02".into()),
             cost_adjustment_default: "26".into(),
         },
         policy: Art170Policy {
@@ -221,6 +223,27 @@ fn art170_absent_revenue_before_5pct_missing_month_ohr_and_grouped_accounts() {
     assert!(ds[2].metadata_json.contains("\"credit_account\":\"19.01\""));
     assert!(ds[3].gl_account_code.as_deref() == Some("26") && ds[3].tax_minor == 100_000);
     assert!(ds[3].metadata_json.contains("\"credit_account\":\"19.04\""));
+
+    // Distinguish OS (19.01) vs NMA (19.02) when input_vat_account is omitted.
+    let mut nma_item = item("nma1", SharedOverhead, 3, true, 1_000_000, "08.05");
+    nma_item.is_nma = true;
+    let os_item = item("os2", SharedOverhead, 3, true, 1_000_000, "08.04");
+    let nma_out = eval(&make_snap(
+        "2026-Q2",
+        (90, 10, 100),
+        (800_000_000, 200_000_000),
+        vec![],
+        vec![os_item, nma_item],
+    ))
+    .expect("os vs nma");
+    assert_eq!(nma_out.item_splits[0].input_vat_account, "19.01");
+    assert_eq!(nma_out.item_splits[1].input_vat_account, "19.02");
+
+    // KND1151001 rollup procedure accepts filing_batch::Batch shape and rejects invalid shapes.
+    let batch_jcs = r#"{"boxes":{"RU:VAT:S3:L010:TAX":{"currency":"RUB","minor":"2200000"}},"cells":{"S3":{"L010":{"currency":"RUB","minor":"2200000"}}},"history":[],"rows":[]}"#;
+    let knd_deltas = dispatch_procedure("ru.vat.knd1151001_rollup", batch_jcs).expect("knd rollup");
+    assert!(knd_deltas.is_empty());
+    assert!(dispatch_procedure("ru.vat.knd1151001_rollup", r#"{"bad":1}"#).is_err());
 }
 
 proptest! {

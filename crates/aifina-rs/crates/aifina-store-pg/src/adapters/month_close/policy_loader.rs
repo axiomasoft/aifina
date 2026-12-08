@@ -205,7 +205,12 @@ pub(super) async fn resolve_policy_from_pack(
     let pt = &rules["PROFIT_TAX"];
     let fb = &rules["PROFIT_TAX_FB"];
     let rb = &rules["PROFIT_TAX_RB"];
-    let pack_sha256 = pt.pack_sha256.clone();
+    let mut pack_sha256 = pt.pack_sha256.clone();
+    if let Some(ru_sha) =
+        crate::adapters::ru_vat::stage_6v::active_ru_pack_sha256(conn, org).await?
+    {
+        pack_sha256 = jcs_sha256_hex(&(&pack_sha256, &ru_sha)).map_err(db_err)?;
+    }
     let sum_r = combine_rates(fb.rate, rb.rate)?;
     if i128::from(sum_r.num) * i128::from(pt.rate.den)
         != i128::from(pt.rate.num) * i128::from(sum_r.den)

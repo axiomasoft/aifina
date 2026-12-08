@@ -1,0 +1,87 @@
+//! SQLite 3.54+ STRICT RU VAT 2026 operational books, `76.AV` coordinator, Stage 6V WASM, and migrations.
+
+mod advances;
+mod books;
+mod migration;
+mod reads;
+pub(crate) mod stage_6v;
+
+pub use aifina_pack_ru_connector::vat::dispatch::{command_ability, query_ability};
+pub use migration::migrate;
+
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_pack_ru_connector::vat::RuAdvanceVat76Coordinator;
+use aifina_ports::QueryPage;
+use futures_util::FutureExt;
+use rusqlite::Connection;
+use serde_json::Value;
+
+use books::{SqliteRuVatRepo, db_err};
+
+/// Dispatches a registered `ru.vat.*` command inside the caller's active `LocalImmediateTx`.
+pub fn command(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    key: &str,
+    payload: &Value,
+    idempotency: &str,
+    now_ms: i64,
+) -> Result<Option<String>, ProblemDetails> {
+    let Some(ability) = command_ability(key) else {
+        return Ok(None);
+    };
+    if conn.is_autocommit() {
+        return Err(db_err("active transaction required"));
+    }
+    aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), true)?;
+    let raw = canonicalize_jcs_string(payload).map_err(db_err)?;
+    let mut repo = SqliteRuVatRepo { conn, ctx };
+    let res = aifina_pack_ru_connector::vat::dispatch::dispatch(
+        &mut repo,
+        &ctx.org_id,
+        key,
+        &raw,
+        now_ms,
+    )
+    .now_or_never()
+    .ok_or_else(|| db_err("unexpected asynchronous storage call"))??;
+    if let Some(ref result) = res {
+        let item: Value = serde_json::from_str(result).map_err(db_err)?;
+        conn.execute(
+            include_str!("../../../sql/queries/metadata/enqueue_effect.sql"),
+            rusqlite::params![
+                ctx.org_id.as_str(),
+                ctx.correlation_id.as_str(),
+                now_ms,
+                idempotency,
+                key,
+                item["aggregateId"].as_str(),
+                result
+            ],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(res)
+}
+
+/// Executes a registered `ru.vat.*` semantic query inside a standalone SQLite read snapshot.
+pub fn query(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    key: &str,
+    filters: &Value,
+) -> Result<QueryPage, ProblemDetails> {
+    aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
+    reads::query(conn, ctx, key, filters)
+}
+
+/// Loads [`RuAdvanceVat76Coordinator`] from the active installed RU VAT pack if present.
+pub(crate) fn load_optional_ru_coordinator(
+    conn: &Connection,
+    org: &str,
+) -> Result<Option<RuAdvanceVat76Coordinator>, ProblemDetails> {
+    match stage_6v::load_optional_ru_pack_config(conn, org)? {
+        Some(pack) => RuAdvanceVat76Coordinator::from_pack(&pack).map(Some),
+        None => Ok(None),
+    }
+}
