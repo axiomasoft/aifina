@@ -1,0 +1,54 @@
+{
+  "schema_version": "ru.vat.catalogs.v2",
+  "art170": {
+    "barrier_ppm": 50000,
+    "ppm_scale": 1000000,
+    "share_nano_scale": 1000000000,
+    "rounding_mode": "HALF_UP"
+  },
+  "statutory_limits": {
+    "deduction_window_years": 3,
+    "rule_25th_cutoff_day": 25,
+    "section3_ruble_rounding_max_minor": 50
+  },
+  "kvo": {
+    "01": { "title": "Shipment / purchase of goods, works, services", "book": "BOTH" },
+    "02": { "title": "Advance received / issued (ASCHF & RATE_TOPUP_KSF)", "book": "BOTH" },
+    "06": { "title": "Tax agent VAT withholding (Art. 161 p. 1-3, 174.2)", "book": "SALES" },
+    "16": { "title": "Purchase of goods returned by non-VAT buyer", "book": "PURCHASE" },
+    "17": { "title": "Retail / B2C cash refund return", "book": "PURCHASE" },
+    "18": { "title": "UKD / KSF decrease adjustment (seller deduction / buyer restoration)", "book": "BOTH" },
+    "19": { "title": "Import from EAEU", "book": "PURCHASE" },
+    "20": { "title": "Import from non-EAEU", "book": "PURCHASE" },
+    "21": { "title": "VAT restoration (Art. 170 p. 3, advance offset buyer)", "book": "SALES" },
+    "22": { "title": "Seller advance VAT deduction upon shipment (76.AV, col 7a)", "book": "PURCHASE" },
+    "26": { "title": "Consolidated B2C KKT retail summary (NULL invoice allowed)", "book": "SALES" },
+    "41": { "title": "Art. 161 p. 8 tax agent advance (scrap / raw hides / waste paper)", "book": "SALES" },
+    "42": { "title": "Art. 161 p. 8 tax agent shipment (scrap / raw hides / waste paper)", "book": "SALES" },
+    "43": { "title": "Art. 161 p. 8 tax agent advance deduction", "book": "PURCHASE" },
+    "44": { "title": "Art. 161 p. 8 tax agent shipment deduction", "book": "PURCHASE" },
+    "45": { "title": "Tax agent VAT deduction (Art. 161 p. 1-3, 174.2)", "book": "PURCHASE" },
+    "52": { "title": "Art. 161 p. 8 VSM shipment output", "book": "SALES" },
+    "53": { "title": "Art. 161 p. 8 VSM advance output", "book": "SALES" },
+    "54": { "title": "Art. 161 p. 8 VSM shipment deduction", "book": "PURCHASE" },
+    "55": { "title": "Art. 161 p. 8 VSM advance deduction", "book": "PURCHASE" },
+    "58": { "title": "Art. 161 p. 8 copper semi-finished advance output", "book": "SALES" },
+    "59": { "title": "Art. 161 p. 8 copper semi-finished shipment output", "book": "SALES" },
+    "60": { "title": "Art. 161 p. 8 copper semi-finished advance deduction", "book": "PURCHASE" },
+    "61": { "title": "Art. 161 p. 8 copper semi-finished shipment deduction", "book": "PURCHASE" }
+  },
+  "kkt_1199": [
+    { "code": 1, "vat_rate_code": "20", "rate_num": 20, "rate_den": 100 },
+    { "code": 2, "vat_rate_code": "10", "rate_num": 10, "rate_den": 100 },
+    { "code": 3, "vat_rate_code": "20/120", "rate_num": 20, "rate_den": 120 },
+    { "code": 4, "vat_rate_code": "10/110", "rate_num": 10, "rate_den": 110 },
+    { "code": 5, "vat_rate_code": "0", "rate_num": 0, "rate_den": 1 },
+    { "code": 6, "vat_rate_code": "WITHOUT_VAT", "rate_num": 0, "rate_den": 1 },
+    { "code": 7, "vat_rate_code": "5", "rate_num": 5, "rate_den": 100 },
+    { "code": 8, "vat_rate_code": "7", "rate_num": 7, "rate_den": 100 },
+    { "code": 9, "vat_rate_code": "5/105", "rate_num": 5, "rate_den": 105 },
+    { "code": 10, "vat_rate_code": "7/107", "rate_num": 7, "rate_den": 107 },
+    { "code": 11, "vat_rate_code": "22", "rate_num": 22, "rate_den": 100 },
+    { "code": 12, "vat_rate_code": "22/122", "rate_num": 22, "rate_den": 122 }
+  ]
+}

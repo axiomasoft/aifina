@@ -2924,6 +2924,202 @@ CREATE TABLE IF NOT EXISTS tax_amendment_proposal (
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_amendment_proposal_upd BEFORE UPDATE ON tax_amendment_proposal BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_amendment_proposal_del BEFORE DELETE ON tax_amendment_proposal BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: ru_vat_invoice
+CREATE TABLE IF NOT EXISTS ru_vat_invoice (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tax_event_id TEXT NOT NULL COLLATE BINARY CHECK (length(tax_event_id) BETWEEN 30 AND 31),
+    direction TEXT NOT NULL COLLATE BINARY CHECK (direction IN ('ISSUED', 'RECEIVED')),
+    invoice_kind TEXT NOT NULL COLLATE BINARY CHECK (invoice_kind IN ('SHIPMENT_UPD1', 'ADVANCE_ASCHF', 'RATE_TOPUP_KSF', 'UKD_502', 'KSF', 'ISF', 'TAX_AGENT_161')),
+    number TEXT NOT NULL COLLATE BINARY,
+    invoice_date TEXT NOT NULL COLLATE BINARY CHECK (length(invoice_date) = 10 AND date(invoice_date, '+0 days') IS invoice_date),
+    correction_no INTEGER NOT NULL DEFAULT 0 CHECK (correction_no >= 0),
+    correction_date TEXT COLLATE BINARY CHECK ((correction_date IS NULL OR (length(correction_date) = 10 AND date(correction_date, '+0 days') IS correction_date))),
+    orig_vat_invoice_id TEXT COLLATE BINARY CHECK ((orig_vat_invoice_id IS NULL OR (length(orig_vat_invoice_id) BETWEEN 30 AND 31))),
+    tax_point_date_override TEXT COLLATE BINARY CHECK ((tax_point_date_override IS NULL OR (length(tax_point_date_override) = 10 AND date(tax_point_date_override, '+0 days') IS tax_point_date_override))),
+    counterparty_id TEXT NOT NULL COLLATE BINARY CHECK (length(counterparty_id) BETWEEN 30 AND 31),
+    ip_ogrnip TEXT COLLATE BINARY,
+    ip_ogrnip_date TEXT COLLATE BINARY CHECK ((ip_ogrnip_date IS NULL OR (length(ip_ogrnip_date) = 10 AND date(ip_ogrnip_date, '+0 days') IS ip_ogrnip_date))),
+    line_5_payment_docs_jcs TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(line_5_payment_docs_jcs) = 1),
+    line_5a_shipping_docs_jcs TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(line_5a_shipping_docs_jcs) = 1),
+    line_5b_advance_sf_jcs TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(line_5b_advance_sf_jcs) = 1),
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    net_minor INTEGER NOT NULL,
+    vat_minor INTEGER NOT NULL,
+    gross_minor INTEGER NOT NULL,
+    no_partial_split INTEGER NOT NULL DEFAULT 0 CHECK (no_partial_split IN (0, 1)),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, tax_event_id) REFERENCES tax_event (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, counterparty_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, orig_vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
+    CHECK (net_minor + vat_minor = gross_minor)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_invoice_org_doc_uq ON ru_vat_invoice (org_id, direction, counterparty_id, number, invoice_date, correction_no);
+CREATE INDEX IF NOT EXISTS ru_vat_invoice_org_date_idx ON ru_vat_invoice (org_id, direction, invoice_date, id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_invoice_upd BEFORE UPDATE ON ru_vat_invoice BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_invoice_del BEFORE DELETE ON ru_vat_invoice BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: ru_vat_purchase_book
+CREATE TABLE IF NOT EXISTS ru_vat_purchase_book (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    vat_period TEXT NOT NULL COLLATE BINARY CHECK (length(vat_period) = 7),
+    sheet_kind TEXT NOT NULL COLLATE BINARY DEFAULT 'main' CHECK (sheet_kind IN ('main', 'additional_sheet')),
+    supplement_no INTEGER NOT NULL DEFAULT 0 CHECK (supplement_no >= 0),
+    kvo_code TEXT NOT NULL COLLATE BINARY,
+    vat_invoice_id TEXT NOT NULL COLLATE BINARY CHECK (length(vat_invoice_id) BETWEEN 30 AND 31),
+    col_7a_shipment_sf_ref TEXT COLLATE BINARY,
+    seller_party_id TEXT NOT NULL COLLATE BINARY CHECK (length(seller_party_id) BETWEEN 30 AND 31),
+    accepted_on_date TEXT NOT NULL COLLATE BINARY CHECK (length(accepted_on_date) = 10 AND date(accepted_on_date, '+0 days') IS accepted_on_date),
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    purchase_gross_minor INTEGER NOT NULL,
+    deductible_vat_minor INTEGER NOT NULL,
+    rnpt_trace_jcs TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(rnpt_trace_jcs) = 1),
+    source_entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_entry_id) BETWEEN 30 AND 31),
+    allocation_key TEXT NOT NULL COLLATE BINARY DEFAULT '__DIRECT__',
+    corrects_row_id TEXT COLLATE BINARY CHECK ((corrects_row_id IS NULL OR (length(corrects_row_id) BETWEEN 30 AND 31))),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, seller_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, source_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, corrects_row_id) REFERENCES ru_vat_purchase_book (org_id, id) ON DELETE RESTRICT,
+    CHECK ((sheet_kind = 'main' AND supplement_no = 0) OR (sheet_kind = 'additional_sheet' AND supplement_no >= 1))
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_purchase_book_idem_uq ON ru_vat_purchase_book (org_id, vat_period, sheet_kind, supplement_no, source_entry_id, allocation_key, kvo_code);
+CREATE INDEX IF NOT EXISTS ru_vat_purchase_book_period_idx ON ru_vat_purchase_book (org_id, vat_period, sheet_kind, id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_purchase_book_upd BEFORE UPDATE ON ru_vat_purchase_book BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_purchase_book_del BEFORE DELETE ON ru_vat_purchase_book BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: ru_vat_sales_book
+CREATE TABLE IF NOT EXISTS ru_vat_sales_book (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    vat_period TEXT NOT NULL COLLATE BINARY CHECK (length(vat_period) = 7),
+    sheet_kind TEXT NOT NULL COLLATE BINARY DEFAULT 'main' CHECK (sheet_kind IN ('main', 'additional_sheet')),
+    supplement_no INTEGER NOT NULL DEFAULT 0 CHECK (supplement_no >= 0),
+    kvo_code TEXT NOT NULL COLLATE BINARY,
+    vat_invoice_id TEXT COLLATE BINARY CHECK ((vat_invoice_id IS NULL OR (length(vat_invoice_id) BETWEEN 30 AND 31))),
+    col_11a_advance_sf_line5b TEXT COLLATE BINARY,
+    buyer_party_id TEXT COLLATE BINARY CHECK ((buyer_party_id IS NULL OR (length(buyer_party_id) BETWEEN 30 AND 31))),
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    sales_gross_minor INTEGER NOT NULL,
+    base_22_minor INTEGER NOT NULL DEFAULT 0,
+    vat_22_minor INTEGER NOT NULL DEFAULT 0,
+    base_10_minor INTEGER NOT NULL DEFAULT 0,
+    vat_10_minor INTEGER NOT NULL DEFAULT 0,
+    base_7_minor INTEGER NOT NULL DEFAULT 0,
+    vat_7_minor INTEGER NOT NULL DEFAULT 0,
+    base_5_minor INTEGER NOT NULL DEFAULT 0,
+    vat_5_minor INTEGER NOT NULL DEFAULT 0,
+    base_0_minor INTEGER NOT NULL DEFAULT 0,
+    col_14a_pre2026_base_minor INTEGER NOT NULL DEFAULT 0,
+    col_17a_pre2026_vat20_minor INTEGER NOT NULL DEFAULT 0,
+    rnpt_trace_cost_minor INTEGER NOT NULL DEFAULT 0,
+    source_entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_entry_id) BETWEEN 30 AND 31),
+    allocation_key TEXT NOT NULL COLLATE BINARY DEFAULT '__DIRECT__',
+    corrects_row_id TEXT COLLATE BINARY CHECK ((corrects_row_id IS NULL OR (length(corrects_row_id) BETWEEN 30 AND 31))),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, buyer_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, source_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, corrects_row_id) REFERENCES ru_vat_sales_book (org_id, id) ON DELETE RESTRICT,
+    CHECK ((sheet_kind = 'main' AND supplement_no = 0) OR (sheet_kind = 'additional_sheet' AND supplement_no >= 1))
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_sales_book_idem_uq ON ru_vat_sales_book (org_id, vat_period, sheet_kind, supplement_no, source_entry_id, allocation_key, kvo_code);
+CREATE INDEX IF NOT EXISTS ru_vat_sales_book_period_idx ON ru_vat_sales_book (org_id, vat_period, sheet_kind, id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_sales_book_upd BEFORE UPDATE ON ru_vat_sales_book BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_sales_book_del BEFORE DELETE ON ru_vat_sales_book BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: ru_vat_book_line_rate
+CREATE TABLE IF NOT EXISTS ru_vat_book_line_rate (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    book_kind TEXT NOT NULL COLLATE BINARY CHECK (book_kind IN ('SALES', 'PURCHASE')),
+    sales_book_id TEXT COLLATE BINARY CHECK ((sales_book_id IS NULL OR (length(sales_book_id) BETWEEN 30 AND 31))),
+    purchase_book_id TEXT COLLATE BINARY CHECK ((purchase_book_id IS NULL OR (length(purchase_book_id) BETWEEN 30 AND 31))),
+    vat_rate_code TEXT NOT NULL COLLATE BINARY CHECK (vat_rate_code IN ('22', '22/122', '20', '20/120', '10', '10/110', '7', '7/107', '5', '5/105', '0', 'WITHOUT_VAT')),
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    base_minor INTEGER NOT NULL,
+    vat_minor INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, sales_book_id) REFERENCES ru_vat_sales_book (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, purchase_book_id) REFERENCES ru_vat_purchase_book (org_id, id) ON DELETE RESTRICT,
+    CHECK ((book_kind = 'SALES' AND sales_book_id IS NOT NULL AND purchase_book_id IS NULL) OR (book_kind = 'PURCHASE' AND purchase_book_id IS NOT NULL AND sales_book_id IS NULL))
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_book_line_rate_sales_uq ON ru_vat_book_line_rate (org_id, sales_book_id, vat_rate_code) WHERE (sales_book_id IS NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_book_line_rate_purch_uq ON ru_vat_book_line_rate (org_id, purchase_book_id, vat_rate_code) WHERE (purchase_book_id IS NOT NULL);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_book_line_rate_upd BEFORE UPDATE ON ru_vat_book_line_rate BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_book_line_rate_del BEFORE DELETE ON ru_vat_book_line_rate BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: ru_vat_deduction_cap
+CREATE TABLE IF NOT EXISTS ru_vat_deduction_cap (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    vat_invoice_id TEXT NOT NULL COLLATE BINARY CHECK (length(vat_invoice_id) BETWEEN 30 AND 31),
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    orig_vat_minor INTEGER NOT NULL CHECK (orig_vat_minor > 0),
+    cum_deducted_minor INTEGER NOT NULL DEFAULT 0 CHECK (cum_deducted_minor >= 0),
+    window_expires_on TEXT NOT NULL COLLATE BINARY CHECK (length(window_expires_on) = 10 AND date(window_expires_on, '+0 days') IS window_expires_on),
+    no_partial_split INTEGER NOT NULL DEFAULT 0 CHECK (no_partial_split IN (0, 1)),
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
+    CHECK (cum_deducted_minor <= orig_vat_minor),
+    CHECK (no_partial_split = 0 OR cum_deducted_minor = 0 OR cum_deducted_minor = orig_vat_minor)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_deduction_cap_invoice_uq ON ru_vat_deduction_cap (org_id, vat_invoice_id);
+
+-- Table: ru_vat_advance_ledger
+CREATE TABLE IF NOT EXISTS ru_vat_advance_ledger (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    ledger_kind TEXT NOT NULL COLLATE BINARY CHECK (ledger_kind IN ('RECEIVED_76AV', 'ISSUED_76VA')),
+    vat_invoice_id TEXT NOT NULL COLLATE BINARY CHECK (length(vat_invoice_id) BETWEEN 30 AND 31),
+    open_item_id TEXT COLLATE BINARY CHECK ((open_item_id IS NULL OR (length(open_item_id) BETWEEN 30 AND 31))),
+    party_id TEXT NOT NULL COLLATE BINARY CHECK (length(party_id) BETWEEN 30 AND 31),
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    orig_vat_minor INTEGER NOT NULL CHECK (orig_vat_minor > 0),
+    open_vat_minor INTEGER NOT NULL CHECK (open_vat_minor >= 0),
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    CHECK (open_vat_minor <= orig_vat_minor)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_advance_ledger_inv_uq ON ru_vat_advance_ledger (org_id, ledger_kind, vat_invoice_id);
+CREATE INDEX IF NOT EXISTS ru_vat_advance_ledger_party_idx ON ru_vat_advance_ledger (org_id, ledger_kind, party_id, open_vat_minor);
+
+-- Table: ru_vat_separate_prop
+CREATE TABLE IF NOT EXISTS ru_vat_separate_prop (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    vat_period TEXT NOT NULL COLLATE BINARY CHECK (length(vat_period) = 7),
+    stage_6v_snap_id TEXT COLLATE BINARY CHECK ((stage_6v_snap_id IS NULL OR (length(stage_6v_snap_id) BETWEEN 30 AND 31))),
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    exp_total_minor INTEGER NOT NULL CHECK (exp_total_minor >= 0),
+    exp_exempt_minor INTEGER NOT NULL CHECK (exp_exempt_minor >= 0),
+    ratio_exempt_ppm INTEGER NOT NULL CHECK (ratio_exempt_ppm BETWEEN 0 AND 1000000),
+    is_within_5pct_barrier INTEGER NOT NULL CHECK (is_within_5pct_barrier IN (0, 1)),
+    deductible_share_nano INTEGER NOT NULL CHECK (deductible_share_nano BETWEEN 0 AND 1000000000),
+    pool_19_total_minor INTEGER NOT NULL CHECK (pool_19_total_minor >= 0),
+    vat_deducted_minor INTEGER NOT NULL CHECK (vat_deducted_minor >= 0),
+    vat_to_cost_minor INTEGER NOT NULL CHECK (vat_to_cost_minor >= 0),
+    adjustment_entry_id TEXT COLLATE BINARY CHECK ((adjustment_entry_id IS NULL OR (length(adjustment_entry_id) BETWEEN 30 AND 31))),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, stage_6v_snap_id) REFERENCES tax_vat_170_proportion_snap (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, adjustment_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    CHECK (exp_exempt_minor <= exp_total_minor),
+    CHECK (vat_deducted_minor + vat_to_cost_minor = pool_19_total_minor)
+) STRICT;
+CREATE INDEX IF NOT EXISTS ru_vat_separate_prop_period_idx ON ru_vat_separate_prop (org_id, vat_period, created_at_ms, id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_separate_prop_upd BEFORE UPDATE ON ru_vat_separate_prop BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_vat_separate_prop_del BEFORE DELETE ON ru_vat_separate_prop BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party
@@ -3958,3 +4154,52 @@ BEFORE UPDATE OF id,org_id,tenant_id,pack_code,jurisdiction_id,semver,content_sh
     signature_ed25519,plugin_abi_version,installed_at_ms,package_id,manifest_jcs,pack_data_jcs,
     module_bytes,pack_bytes,trust_state_jcs ON tax_pack_install
 BEGIN SELECT RAISE(ABORT,'aifina.tax.pack_immutable'); END;
+-- SQLite 3.54+ STRICT parity guards for `ru_vat_*` operational books, ceilings, and period locks.
+
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_ru_vat_deduction_cap_guard
+BEFORE UPDATE ON ru_vat_deduction_cap FOR EACH ROW
+WHEN NEW.vat_invoice_id IS NOT OLD.vat_invoice_id
+  OR NEW.orig_vat_minor IS NOT OLD.orig_vat_minor
+  OR NEW.no_partial_split IS NOT OLD.no_partial_split
+  OR NEW.window_expires_on IS NOT OLD.window_expires_on
+  OR NEW.currency_code IS NOT OLD.currency_code
+BEGIN
+    SELECT RAISE(ABORT, 'ERR_RU_VAT_CAP_HEADER_IMMUTABLE');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_ru_vat_advance_ledger_guard
+BEFORE UPDATE ON ru_vat_advance_ledger FOR EACH ROW
+WHEN NEW.ledger_kind IS NOT OLD.ledger_kind
+  OR NEW.vat_invoice_id IS NOT OLD.vat_invoice_id
+  OR NEW.party_id IS NOT OLD.party_id
+  OR NEW.currency_code IS NOT OLD.currency_code
+BEGIN
+    SELECT RAISE(ABORT, 'ERR_RU_VAT_ADVANCE_HEADER_IMMUTABLE');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_ru_vat_purchase_book_lock
+BEFORE INSERT ON ru_vat_purchase_book FOR EACH ROW
+WHEN NEW.sheet_kind = 'main' AND EXISTS (
+    SELECT 1
+    FROM tax_period_lock l
+    WHERE l.org_id = NEW.org_id
+      AND l.reporting_period = NEW.vat_period
+      AND l.lock_status = 'FILED_LOCKED'
+)
+BEGIN
+    SELECT RAISE(ABORT, 'ERR_TAX_PERIOD_LOCKED');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_ru_vat_sales_book_lock
+BEFORE INSERT ON ru_vat_sales_book FOR EACH ROW
+WHEN NEW.sheet_kind = 'main' AND EXISTS (
+    SELECT 1
+    FROM tax_period_lock l
+    WHERE l.org_id = NEW.org_id
+      AND l.reporting_period = NEW.vat_period
+      AND l.lock_status = 'FILED_LOCKED'
+)
+BEGIN
+    SELECT RAISE(ABORT, 'ERR_TAX_PERIOD_LOCKED');
+END;
+

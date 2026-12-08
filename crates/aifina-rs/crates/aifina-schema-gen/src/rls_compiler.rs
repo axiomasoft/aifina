@@ -133,6 +133,7 @@ pub fn compile_all_pg19_migration(specs: &[TableSpec]) -> Result<String, SchemaG
         out.push_str(crate::month_close_tables::PG_GUARDS);
         out.push_str(crate::payroll_tables::PG_GUARDS);
         out.push_str(crate::tax_tables::PG_GUARDS);
+        out.push_str(crate::ru_vat_tables::PG_GUARDS);
     }
     out.push_str("COMMIT;\n");
     Ok(out)
@@ -162,6 +163,7 @@ pub fn compile_all_sqlite_migration(specs: &[TableSpec]) -> Result<String, Schem
         out.push_str(crate::month_close_tables::SQLITE_GUARDS);
         out.push_str(crate::payroll_tables::SQLITE_GUARDS);
         out.push_str(crate::tax_tables::SQLITE_GUARDS);
+        out.push_str(crate::ru_vat_tables::SQLITE_GUARDS);
     }
     Ok(out)
 }

@@ -45,8 +45,10 @@ members = [
     "crates/aifina-partners",
     "crates/aifina-migration",
 
-    # --- Layer 8: Industry Configurations ---
+    # --- Layer 8: Industry Configurations & Country Packs ---
     "../../configs/payroll",
+    "../../packs/ru/wasm",
+    "../../packs/ru/connector",
 ]
 
 [workspace.package]
@@ -120,6 +122,8 @@ aifina-tax            = { path = "crates/aifina-tax", default-features = false }
 aifina-studio         = { path = "crates/aifina-studio", default-features = false }
 aifina-testkit        = { path = "crates/aifina-testkit", default-features = false }
 aifina-config-payroll = { path = "../../configs/payroll", default-features = false }
+aifina-pack-ru-wasm      = { path = "../../packs/ru/wasm", default-features = false }
+aifina-pack-ru-connector = { path = "../../packs/ru/connector", default-features = false }
 
 # 1. Runtime, Time (`jiff 0.2`), HTTP/WS Server, OpenAPI 3.1 & Stateless MCP
 tokio              = { version = "1.43", features = ["full"] }
@@ -143,6 +147,7 @@ futures-util       = "0.3"
 wasmtime           = { version = "=51.0.1", default-features = false, features = ["std", "runtime", "cranelift", "component-model", "pooling-allocator", "parallel-compilation"] }
 wasmtime-wasi      = { version = "=51.0.1", default-features = false, features = ["p2"] }
 wasmparser         = "0.228"
+wit-bindgen        = { version = "0.57.1", default-features = false, features = ["macros", "realloc"] }
 
 # 3. Document Rendering (`aifina-render`): Typst 0.15.1 PDF/A-2u/3u + lopdf XMP + rust_xlsxwriter
 typst              = "=0.15.1"
