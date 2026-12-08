@@ -24,7 +24,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
     ddl.push_str(super::ru_tks::MIGRATION);
     ddl.push_str(&aifina_schema_gen::bank_tables::acquiring_pg_upgrade());
     ddl.push_str(crate::treasury::MIGRATION);
-    ddl.push_str("ALTER TABLE bnk_connection ADD COLUMN IF NOT EXISTS expires_at_ms BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS refresh_pending BIGINT NOT NULL DEFAULT 0 CHECK (refresh_pending IN (0,1));");
+    ddl.push_str("ALTER TABLE bnk_connection ADD COLUMN IF NOT EXISTS igk_contract_id TEXT COLLATE \"C\", ADD COLUMN IF NOT EXISTS expires_at_ms BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS refresh_pending BIGINT NOT NULL DEFAULT 0 CHECK (refresh_pending IN (0,1));");
     sqlx::raw_sql(AssertSqlSafe(ddl))
         .execute(&mut *tx)
         .await
@@ -50,7 +50,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
 }
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-pub use aifina_tax::adapters::dispatch::check_receipt;
+pub use bank::check_receipt;
 use serde_json::Value;
 pub(crate) async fn verify_org(
     conn: &mut sqlx::PgConnection,

@@ -103,26 +103,18 @@ pub(super) async fn execute_barriers_2_to_9(
         }
     }
 
-    if let Some(ability) = match (method.as_str(), route_template.as_str()) {
-        ("POST", crate::routes::bank_payment_orders::ORDERS) => Some("bank.draft.create"),
-        ("GET", crate::routes::bank_payment_orders::ORDER) => Some("bank.statement.read"),
-        ("POST", crate::routes::bank_connections::QR) => Some("bank.draft.create"),
-        ("POST", crate::routes::bank_connections::WEBHOOK) => Some("bank.statement.import_match"),
-        ("GET", "/api/v1/bank/connections") => Some("bank.statement.read"),
-        (m, p) => crate::routes::bank_statements::ability(m, p),
-    } {
-        let auth = state
-            .authz
-            .evaluate_and_record_trace(&tenant_ctx, ability, &Default::default(), now_secs)
-            .and_then(|(_, denial)| {
-                denial.map_or_else(
-                    || aifina_pack_ru_bank::storage::full_scope(&tenant_ctx),
-                    Err,
-                )
-            });
-        if let Err(e) = auth {
-            return jcs_problem_response(&e);
-        }
+    if let Err(e) = crate::routes::treasury::admit(
+        &state,
+        &tenant_ctx,
+        method.as_str(),
+        &route_template,
+        &path,
+        &mut parsed_body,
+        now_secs,
+    )
+    .await
+    {
+        return jcs_problem_response(&e);
     }
     let bank_notice =
         if method == Method::POST && route_template == crate::routes::bank_connections::WEBHOOK {

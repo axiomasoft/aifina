@@ -4433,6 +4433,7 @@ CREATE TRIGGER trg_worm_ru_tks_demand_item_submission_trunc BEFORE TRUNCATE ON p
 CREATE TABLE IF NOT EXISTS public.bnk_connection (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    igk_contract_id TEXT COLLATE "C" CHECK ((igk_contract_id IS NULL OR (igk_contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     provider_code TEXT COLLATE "C" NOT NULL CHECK (length(trim(provider_code)) > 0),
     proxyma_secret_ref TEXT COLLATE "C" NOT NULL CHECK (length(trim(proxyma_secret_ref)) > 0),
     expires_at_ms BIGINT NOT NULL DEFAULT 0,
@@ -4741,6 +4742,137 @@ CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_batch_slip_uq ON public.bnk_acqu
 CALL axioma.install_paired_force_rls('public', 'bnk_acquiring_slip', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_bnk_acquiring_slip_trunc ON public.bnk_acquiring_slip;
 CREATE TRIGGER trg_worm_bnk_acquiring_slip_trunc BEFORE TRUNCATE ON public.bnk_acquiring_slip FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.trs_bdds_limit
+CREATE TABLE IF NOT EXISTS public.trs_bdds_limit (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    limit_minor BIGINT NOT NULL CHECK (limit_minor BETWEEN 0 AND 999999999999999),
+    reserved_minor BIGINT NOT NULL CHECK (reserved_minor BETWEEN 0 AND 999999999999999),
+    consumed_minor BIGINT NOT NULL CHECK (consumed_minor BETWEEN 0 AND 999999999999999),
+    policy TEXT COLLATE "C" NOT NULL CHECK (policy IN ('SIGNAL','BLOCKING_ESCALATE')),
+    PRIMARY KEY (org_id, id),
+    CHECK (reserved_minor + consumed_minor <= 999999999999999),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CALL axioma.install_paired_force_rls('public', 'trs_bdds_limit', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_trs_bdds_limit_trunc ON public.trs_bdds_limit;
+CREATE TRIGGER trg_worm_trs_bdds_limit_trunc BEFORE TRUNCATE ON public.trs_bdds_limit FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.trs_payment_request
+CREATE TABLE IF NOT EXISTS public.trs_payment_request (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    limit_id TEXT COLLATE "C" NOT NULL CHECK (limit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    payer_account_id TEXT COLLATE "C" NOT NULL CHECK (payer_account_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    payee_id TEXT COLLATE "C" NOT NULL CHECK (payee_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    initiator_principal_id TEXT COLLATE "C" NOT NULL CHECK (initiator_principal_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    payee_account TEXT COLLATE "C" NOT NULL,
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    earmarked_contract TEXT COLLATE "C" CHECK ((earmarked_contract IS NULL OR (earmarked_contract ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    planned_day TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(planned_day)),
+    statutory_priority_21 BIGINT NOT NULL CHECK (statutory_priority_21 BETWEEN 1 AND 5),
+    priority_bucket BIGINT NOT NULL CHECK (priority_bucket BETWEEN 0 AND 255),
+    amount_minor BIGINT NOT NULL CHECK (amount_minor BETWEEN 1 AND 999999999999999),
+    settled_rows_jcs TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((settled_rows_jcs::jsonb IS NOT NULL)),
+    paid_minor BIGINT NOT NULL CHECK (paid_minor BETWEEN 0 AND amount_minor),
+    state TEXT COLLATE "C" NOT NULL CHECK (state IN ('DRAFT','BEC_HOLD','ESCALATED_CFO','APPROVED_IN_CALENDAR','PARTIALLY_PAID','PAID','CANCELLED')),
+    bec_quarantine_hold BIGINT NOT NULL DEFAULT 0 CHECK (bec_quarantine_hold IN (0,1)),
+    PRIMARY KEY (org_id, id),
+    CHECK ((bec_quarantine_hold = 1) = (state = 'BEC_HOLD')),
+    CHECK (substr(id, 1, 4) = 'pay_'),
+    CHECK ((state = 'PAID') = (paid_minor = amount_minor)),
+    CHECK (state = 'CANCELLED' OR (state = 'PARTIALLY_PAID') = (paid_minor > 0 AND paid_minor < amount_minor)),
+    FOREIGN KEY (org_id, limit_id) REFERENCES trs_bdds_limit (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, payer_account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, payee_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CALL axioma.install_paired_force_rls('public', 'trs_payment_request', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_trs_payment_request_trunc ON public.trs_payment_request;
+CREATE TRIGGER trg_worm_trs_payment_request_trunc BEFORE TRUNCATE ON public.trs_payment_request FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.trs_financial_contract
+CREATE TABLE IF NOT EXISTS public.trs_financial_contract (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    account_id TEXT COLLATE "C" NOT NULL CHECK (account_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    contract_kind TEXT COLLATE "C" NOT NULL CHECK (contract_kind IN ('TERM_LOAN','CREDIT_LINE','OVERDRAFT','LEASING_FSBU25','DEPOSIT_CALLABLE','DEPOSIT_IRREVOCABLE','INTERCOMPANY_LOAN')),
+    side TEXT COLLATE "C" NOT NULL CHECK (side IN ('LENDER','BORROWER')),
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    principal_minor BIGINT NOT NULL CHECK (principal_minor BETWEEN 1 AND 999999999999999),
+    start_day TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(start_day)),
+    maturity_day TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(maturity_day) AND maturity_day > start_day),
+    rate_nano BIGINT NOT NULL CHECK (rate_nano >= 0),
+    day_basis BIGINT NOT NULL CHECK (day_basis BETWEEN 1 AND 65535),
+    rounding_mode TEXT COLLATE "C" NOT NULL CHECK (rounding_mode IN ('HALF_UP','HALF_EVEN','FLOOR','CEIL','WHOLE_UNIT_HALF_UP')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CALL axioma.install_paired_force_rls('public', 'trs_financial_contract', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_trs_financial_contract_trunc ON public.trs_financial_contract;
+CREATE TRIGGER trg_worm_trs_financial_contract_trunc BEFORE TRUNCATE ON public.trs_financial_contract FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.trs_contract_schedule
+CREATE TABLE IF NOT EXISTS public.trs_contract_schedule (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    contract_id TEXT COLLATE "C" NOT NULL CHECK (contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    due_day TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(due_day)),
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    principal_minor BIGINT NOT NULL CHECK (principal_minor BETWEEN 0 AND 999999999999999),
+    interest_minor BIGINT NOT NULL CHECK (interest_minor BETWEEN 0 AND 999999999999999),
+    request_id TEXT COLLATE "C" CHECK ((request_id IS NULL OR (request_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, contract_id) REFERENCES trs_financial_contract (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, request_id) REFERENCES trs_payment_request (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS trs_contract_schedule_day_uq ON public.trs_contract_schedule (org_id, contract_id, due_day);
+CALL axioma.install_paired_force_rls('public', 'trs_contract_schedule', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_trs_contract_schedule_trunc ON public.trs_contract_schedule;
+CREATE TRIGGER trg_worm_trs_contract_schedule_trunc BEFORE TRUNCATE ON public.trs_contract_schedule FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.trs_budget_scope
+CREATE TABLE IF NOT EXISTS public.trs_budget_scope (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    article_id TEXT COLLATE "C" NOT NULL CHECK (article_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    period_month TEXT COLLATE "C" NOT NULL CHECK (length(period_month) = 7),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,id) REFERENCES trs_bdds_limit(org_id,id),
+    FOREIGN KEY (org_id,direction_id) REFERENCES ref_direction(org_id,id),
+    FOREIGN KEY (org_id,article_id) REFERENCES ref_article(org_id,id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS trs_budget_scope_uq ON public.trs_budget_scope (org_id, direction_id, article_id, period_month);
+CALL axioma.install_paired_force_rls('public', 'trs_budget_scope', 'org_id', 'direction_id', NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_trs_budget_scope ON public.trs_budget_scope;
+CREATE TRIGGER trg_worm_trs_budget_scope BEFORE UPDATE OR DELETE ON public.trs_budget_scope FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_trs_budget_scope_stmt ON public.trs_budget_scope;
+CREATE TRIGGER trg_worm_trs_budget_scope_stmt BEFORE UPDATE OR DELETE ON public.trs_budget_scope FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_trs_budget_scope_trunc ON public.trs_budget_scope;
+CREATE TRIGGER trg_worm_trs_budget_scope_trunc BEFORE TRUNCATE ON public.trs_budget_scope FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.trs_payment_instruction
+CREATE TABLE IF NOT EXISTS public.trs_payment_instruction (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    form_jcs TEXT COLLATE "C" NOT NULL CHECK ((form_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,id) REFERENCES trs_payment_request(org_id,id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CALL axioma.install_paired_force_rls('public', 'trs_payment_instruction', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_trs_payment_instruction ON public.trs_payment_instruction;
+CREATE TRIGGER trg_worm_trs_payment_instruction BEFORE UPDATE OR DELETE ON public.trs_payment_instruction FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_trs_payment_instruction_stmt ON public.trs_payment_instruction;
+CREATE TRIGGER trg_worm_trs_payment_instruction_stmt BEFORE UPDATE OR DELETE ON public.trs_payment_instruction FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_trs_payment_instruction_trunc ON public.trs_payment_instruction;
+CREATE TRIGGER trg_worm_trs_payment_instruction_trunc BEFORE TRUNCATE ON public.trs_payment_instruction FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

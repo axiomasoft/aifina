@@ -294,6 +294,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         .merge(crate::routes::bank_payment_orders::router())
         .merge(crate::routes::bank_statements::router())
         .merge(crate::routes::bank_acquiring::router())
+        .merge(crate::routes::treasury::router())
         .merge(crate::routes::partner::partner_router())
         .merge(crate::routes::personas::personas_router())
         .merge(crate::routes::pii_vault::pii_vault_router())

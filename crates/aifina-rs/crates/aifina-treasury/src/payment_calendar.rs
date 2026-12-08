@@ -28,7 +28,8 @@ pub enum AccountRestriction {
 }
 
 impl AccountRestriction {
-    fn check_debit(
+    /// Validate a scheduled debit against the restriction on its funding account.
+    pub fn check_debit(
         &self,
         day: BusinessDate,
         linked: Option<&PrefixedUlid>,

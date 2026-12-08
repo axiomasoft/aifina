@@ -83,6 +83,10 @@ impl Form {
     }
 }
 
+pub(crate) fn validated_form(value: &Value) -> Result<ValidatedPaymentOrder58n, ProblemDetails> {
+    Ok(Form::parse(value.clone())?.order)
+}
+
 pub(crate) async fn create(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
@@ -194,6 +198,10 @@ pub(crate) async fn enqueue(
 ) -> Result<String, ProblemDetails> {
     let target: Target = serde_json::from_str(raw).map_err(storage::invalid)?;
     let id = target.order_id.as_str();
+    db.lock(ctx.org_id.as_str(), id).await?;
+    if !db.rows("SELECT id FROM trs_payment_request WHERE org_id=$1 AND id=$2 AND state<>'APPROVED_IN_CALENDAR'",vec![ctx.org_id.as_str().into(),id.into()]).await?.is_empty(){
+        return Err(conflict());
+    }
     let row = row(db, ctx, &target.order_id).await?;
     let form = Form::parse(serde_json::from_str(&row["order_jcs"]).map_err(storage::invalid)?)?;
     let approval = proxyma::approval(ctx, &form.order, now / 1000)?;

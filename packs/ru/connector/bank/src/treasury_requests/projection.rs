@@ -1,0 +1,134 @@
+//! Only scoped, approved outstanding payments enter calendar cells.
+use super::*;
+use aifina_core::BusinessDate;
+use aifina_treasury::payment_calendar::{
+    AccountDay, AccountRestriction, CalendarCell, CalendarMovement, PaymentCalendarMatrixService,
+};
+pub(super) async fn check_funding_account(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    d: &PaymentRequestDraft,
+) -> Result<(), ProblemDetails> {
+    let rows=db.rows("SELECT c.igk_contract_id, (SELECT MAX(f.maturity_day) FROM trs_financial_contract f WHERE f.org_id=b.org_id AND f.account_id=b.id AND f.contract_kind='DEPOSIT_IRREVOCABLE' AND f.start_day<=$3) AS maturity
+        FROM bnk_account b JOIN bnk_connection c ON c.org_id=b.org_id AND c.id=b.connection_id WHERE b.org_id=$1 AND b.id=$2",
+        vec![ctx.org_id.as_str().into(),d.payer_account_id.as_str().into(),d.planned_day.to_string().into()]).await?;
+    let r = rows.first().ok_or_else(inaccessible)?;
+    if let Some(contract) = r.get("igk_contract_id") {
+        AccountRestriction::Earmarked(contract.parse().map_err(invalid)?)
+            .check_debit(d.planned_day, d.earmarked_contract.as_ref())?;
+    }
+    if let Some(day) = r.get("maturity") {
+        AccountRestriction::IrrevocableDeposit(day.parse().map_err(invalid)?)
+            .check_debit(d.planned_day, None)?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn query(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    key: &str,
+    filters: &str,
+) -> Result<String, ProblemDetails> {
+    aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
+    let args = budget::scope_args(ctx);
+    if key == BINDING {
+        #[derive(Deserialize)]
+        struct Target {
+            id: PaymentId,
+        }
+        let target: Target = serde_json::from_str(filters).map_err(invalid)?;
+        let sql = format!(
+            "{} SELECT p.payee_account,p.currency_code,CAST(p.amount_minor AS TEXT) AS amount FROM trs_payment_request p JOIN visible v ON v.org_id=p.org_id AND v.id=p.limit_id WHERE p.id=$4",
+            budget::VISIBLE
+        );
+        let mut args = args;
+        args.push(target.id.as_str().into());
+        let r = db.rows(&sql, args).await?.pop().ok_or_else(inaccessible)?;
+        return encode(
+            &json!({"bankAccount":field(&r,"payee_account")?,"amount":money(&r,"amount")?}),
+        );
+    }
+    if key == LIMITS {
+        let sql = format!(
+            "{} {} ORDER BY v.period_month,v.direction_id,v.article_id,l.id",
+            budget::VISIBLE,
+            budget::BALANCES
+        );
+        let mut lines = Vec::new();
+        for r in db.rows(&sql, args).await? {
+            lines.push(json!({"id":r["id"],"articleId":r["article_id"],"directionId":r["direction_id"],"periodMonth":r["period_month"],"policy":r["policy"],
+                "limit":money(&r,"ceiling")?,"reserved":money(&r,"reserved")?,"consumed":money(&r,"consumed")?}));
+        }
+        return encode(&lines);
+    }
+    let sql=format!("{} SELECT p.id,p.planned_day,p.payer_account_id,p.currency_code,CAST(p.amount_minor-p.paid_minor AS TEXT) AS outstanding,
+        CAST(p.statutory_priority_21 AS TEXT) AS priority,CAST(p.priority_bucket AS TEXT) AS bucket,p.earmarked_contract,c.igk_contract_id,
+        CAST(b.opening_minor AS TEXT) AS opening
+        FROM trs_payment_request p JOIN visible v ON v.org_id=p.org_id AND v.id=p.limit_id
+        JOIN bnk_account a ON a.org_id=p.org_id AND a.id=p.payer_account_id
+        JOIN bnk_connection c ON c.org_id=a.org_id AND c.id=a.connection_id
+        LEFT JOIN bnk_daily_balance b ON b.org_id=p.org_id AND b.account_id=a.id AND b.balance_date=p.planned_day AND b.currency_code=p.currency_code AND $3 AND $2='*'
+        WHERE p.state IN ('APPROVED_IN_CALENDAR','PARTIALLY_PAID') AND p.bec_quarantine_hold=0",budget::VISIBLE);
+    let mut cells = BTreeMap::new();
+    let mut known_openings = std::collections::BTreeSet::new();
+    for row in db.rows(&sql, args).await? {
+        let amount = money(&row, "outstanding")?;
+        let key = CalendarCell {
+            day: BusinessDate::parse(field(&row, "planned_day")?).map_err(invalid)?,
+            org_id: ctx.org_id.clone(),
+            bnk_account_id: field(&row, "payer_account_id")?.parse().map_err(invalid)?,
+        };
+        let zero = Money::zero(amount.currency);
+        let opening = if row.contains_key("opening") {
+            known_openings.insert(key.clone());
+            money(&row, "opening")?
+        } else {
+            zero
+        };
+        let restriction = if let Some(contract) = row.get("igk_contract_id") {
+            AccountRestriction::Earmarked(contract.parse().map_err(invalid)?)
+        } else {
+            AccountRestriction::Operating
+        };
+        cells
+            .entry(key)
+            .or_insert_with(|| AccountDay {
+                opening,
+                restriction,
+                movements: Vec::new(),
+            })
+            .movements
+            .push(CalendarMovement {
+                id: field(&row, "id")?.parse().map_err(invalid)?,
+                statutory_priority_21: field(&row, "priority")?.parse().map_err(invalid)?,
+                priority_bucket: field(&row, "bucket")?.parse().map_err(invalid)?,
+                cash: zero.checked_sub(amount).map_err(invalid)?,
+                earmarked_contract: row
+                    .get("earmarked_contract")
+                    .map(|v| v.parse())
+                    .transpose()
+                    .map_err(invalid)?,
+            });
+    }
+    let calendar = PaymentCalendarMatrixService::project(cells)?;
+    let mut result = Vec::new();
+    for (key, day) in calendar.cells {
+        let closing = calendar.closing[&key];
+        let outflow = day.opening.checked_sub(closing).map_err(invalid)?;
+        let mut requests = Vec::new();
+        for m in day.movements {
+            let amount = Money::zero(m.cash.currency)
+                .checked_sub(m.cash)
+                .map_err(invalid)?;
+            requests.push(json!({"id":m.id,"amount":amount}));
+        }
+        let mut cell = json!({"day":key.day,"orgId":key.org_id,"accountId":key.bnk_account_id,"outflow":outflow,"requests":requests});
+        if known_openings.contains(&key) {
+            cell["closing"] = json!(closing);
+            cell["localAccountGap"] = json!(calendar.local_account_gaps.get(&key));
+        }
+        result.push(cell);
+    }
+    encode(&result)
+}

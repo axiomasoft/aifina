@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS bnk_connection (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
     org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    igk_contract_id TEXT COLLATE BINARY CHECK ((igk_contract_id IS NULL OR (length(igk_contract_id) BETWEEN 30 AND 31))),
     provider_code TEXT NOT NULL COLLATE BINARY CHECK (length(trim(provider_code)) > 0),
     proxyma_secret_ref TEXT NOT NULL COLLATE BINARY CHECK (length(trim(proxyma_secret_ref)) > 0),
     expires_at_ms INTEGER NOT NULL DEFAULT 0,
@@ -316,3 +317,28 @@ CREATE TABLE IF NOT EXISTS trs_contract_schedule (
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS trs_contract_schedule_day_uq ON trs_contract_schedule (org_id, contract_id, due_day);
+CREATE TABLE IF NOT EXISTS trs_budget_scope (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    article_id TEXT NOT NULL COLLATE BINARY CHECK (length(article_id) BETWEEN 30 AND 31),
+    period_month TEXT NOT NULL COLLATE BINARY CHECK (length(period_month) = 7),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,id) REFERENCES trs_bdds_limit(org_id,id),
+    FOREIGN KEY (org_id,direction_id) REFERENCES ref_direction(org_id,id),
+    FOREIGN KEY (org_id,article_id) REFERENCES ref_article(org_id,id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS trs_budget_scope_uq ON trs_budget_scope (org_id, direction_id, article_id, period_month);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_trs_budget_scope_upd BEFORE UPDATE ON trs_budget_scope BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_trs_budget_scope_del BEFORE DELETE ON trs_budget_scope BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TABLE IF NOT EXISTS trs_payment_instruction (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    form_jcs TEXT NOT NULL CHECK (json_valid(form_jcs) = 1),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,id) REFERENCES trs_payment_request(org_id,id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_trs_payment_instruction_upd BEFORE UPDATE ON trs_payment_instruction BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_trs_payment_instruction_del BEFORE DELETE ON trs_payment_instruction BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;

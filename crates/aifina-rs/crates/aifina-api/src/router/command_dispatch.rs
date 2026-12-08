@@ -337,7 +337,13 @@ where
     };
     let frozen_jcs = if matches!(
         logical_cmd,
-        aifina_pack_ru_bank::acquiring::RECONCILE
+        aifina_pack_ru_bank::treasury_requests::CREATE
+            | aifina_pack_ru_bank::treasury_requests::APPROVE
+            | aifina_pack_ru_bank::treasury_requests::CANCEL
+            | aifina_pack_ru_bank::treasury_requests::SETTLE
+            | aifina_pack_ru_bank::treasury_requests::BATCH
+            | aifina_pack_ru_bank::treasury_requests::MANAGE
+            | aifina_pack_ru_bank::acquiring::RECONCILE
             | aifina_pack_ru_bank::statement::IMPORT
             | aifina_pack_ru_bank::statement::CATEGORIZE
     ) {

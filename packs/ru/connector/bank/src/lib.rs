@@ -400,3 +400,5 @@ mod tests {
     }
 }
 pub mod acquiring;
+
+pub mod treasury_requests;

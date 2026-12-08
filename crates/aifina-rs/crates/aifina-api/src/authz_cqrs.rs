@@ -205,6 +205,66 @@ impl CommandBus for AuthzCommandBus {
             // M2: Co-commit SoD exception audit INSIDE the exact same PG mutation TX via
             // `with_pg_tx_hook`, while holding CP `FOR SHARE` locks + `axioma.authz_valid_until`!
             let db_audit_written = Arc::new(AtomicBool::new(false));
+            use aifina_pack_ru_bank::treasury_requests as treasury;
+            let treasury_auth = if matches!(
+                cmd.command_key.as_str(),
+                treasury::CREATE | treasury::APPROVE | treasury::BATCH
+            ) {
+                Some(self.authz.with_lock(|st| {
+                    let principal = st.resolve_verified_principal(ctx).parse().map_err(|_| {
+                        ProblemDetails::from_code(
+                            "aifina.auth.permission_denied",
+                            "Invalid verified treasury principal",
+                        )
+                    })?;
+                    let key = (
+                        ctx.org_id.to_string(),
+                        cmd.payload["id"].as_str().unwrap_or_default().to_owned(),
+                    );
+                    Ok(treasury::ApprovalContext {
+                        principal,
+                        mfa_verified: proof.is_some(),
+                        payroll_preparers: cmd.payload["requestIds"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| v.as_str())
+                            .filter_map(|id| {
+                                st.lifecycle_steps
+                                    .get(&(ctx.org_id.to_string(), id.into()))
+                                    .filter(|(_, ability)| {
+                                        matches!(
+                                            ability.as_str(),
+                                            "payroll.run.calculate" | "payroll.run.post"
+                                        )
+                                    })
+                                    .map(|(person, _)| (id, person))
+                            })
+                            .map(|(id, person)| {
+                                person.parse().map(|p| (id.into(), p)).map_err(|_| {
+                                    ProblemDetails::from_code(
+                                        "aifina.auth.permission_denied",
+                                        "Invalid payroll principal",
+                                    )
+                                })
+                            })
+                            .collect::<Result<_, _>>()?,
+                        mode: st
+                            .governance_modes
+                            .get(ctx.org_id.as_str())
+                            .copied()
+                            .unwrap_or(SodGovernanceMode::ControlledMatrix),
+                        engine: st.sod.clone(),
+                        prior_step: st.lifecycle_steps.get(&key).cloned(),
+                        match_threshold: st
+                            .three_way_match_limits
+                            .get(ctx.org_id.as_str())
+                            .copied(),
+                    })
+                })?)
+            } else {
+                None
+            };
             let dispatch_fut = async {
                 if let Some(ref plan) = sod_plan
                     && let Some(ref audit_entry) = plan.staged_audit
@@ -229,6 +289,13 @@ impl CommandBus for AuthzCommandBus {
                     with_pg_tx_hook(hook, self.inner.dispatch(ctx, cmd)).await
                 } else {
                     self.inner.dispatch(ctx, cmd).await
+                }
+            };
+            let dispatch_fut = async {
+                if let Some(auth) = treasury_auth {
+                    treasury::AUTHORIZATION.scope(auth, dispatch_fut).await
+                } else {
+                    dispatch_fut.await
                 }
             };
             let guarded_fut = async {

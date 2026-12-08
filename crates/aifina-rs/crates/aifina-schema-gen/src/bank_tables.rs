@@ -34,6 +34,7 @@ pub fn tables() -> Vec<TableSpec> {
         tbl(
             CONNECTION,
             vec![
+                crate::ru_vat_tables::opt("igk_contract_id", PrefixedUlid),
                 req("provider_code", Text).with_check("length(trim(provider_code)) > 0"),
                 req("proxyma_secret_ref", Text).with_check("length(trim(proxyma_secret_ref)) > 0"),
                 req("expires_at_ms", Int).with_default("0", "0"),
@@ -107,6 +108,27 @@ pub fn tables() -> Vec<TableSpec> {
 pub fn store_tables() -> Vec<TableSpec> {
     let mut specs = tables();
     specs.extend(treasury_tables::tables());
+    let mut scope = tbl(
+        "trs_budget_scope",
+        vec![
+            req("direction_id", PrefixedUlid),
+            req("article_id", PrefixedUlid),
+            req("period_month", Text).with_check("length(period_month) = 7"),
+        ],
+        MutabilityPolicy::AppendOnlyWorm,
+        vec![uq(
+            "trs_budget_scope_uq",
+            vec!["org_id", "direction_id", "article_id", "period_month"],
+        )],
+    );
+    scope.rls.direction_column = Some("direction_id");
+    specs.push(scope);
+    specs.push(tbl(
+        "trs_payment_instruction",
+        vec![req("form_jcs", crate::LogicalType::SignedJcsText)],
+        MutabilityPolicy::AppendOnlyWorm,
+        vec![],
+    ));
     specs
 }
 
@@ -123,6 +145,8 @@ pub(crate) fn append_constraints(name: &str, ddl: &mut String, postgres: bool) {
             });
         }
         QR => ddl.push_str(",\n    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT"),
+        "trs_budget_scope" => ddl.push_str(",\n    FOREIGN KEY (org_id,id) REFERENCES trs_bdds_limit(org_id,id),\n    FOREIGN KEY (org_id,direction_id) REFERENCES ref_direction(org_id,id),\n    FOREIGN KEY (org_id,article_id) REFERENCES ref_article(org_id,id)"),
+        "trs_payment_instruction" => ddl.push_str(",\n    FOREIGN KEY (org_id,id) REFERENCES trs_payment_request(org_id,id)"),
         payment_order_table::NAME => payment_order_table::append_constraints(ddl),
         _ if treasury_tables::append_constraints(name, ddl) => (),
         _ if acquiring_tables::append_constraints(name, ddl) => (),
@@ -159,6 +183,7 @@ mod tests {
                         [
                             "id",
                             "org_id",
+                            "igk_contract_id",
                             "provider_code",
                             "proxyma_secret_ref",
                             "expires_at_ms",

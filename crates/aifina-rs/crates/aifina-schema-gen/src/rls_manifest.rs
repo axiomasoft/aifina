@@ -30,7 +30,7 @@ pub fn baseline_table_specs() -> Vec<TableSpec> {
     specs.extend(crate::ru_regimes_tables::tables());
     specs.extend(crate::regcloud_tables::tables());
     specs.extend(crate::ru_tks_tables::tables());
-    specs.extend(crate::bank_tables::tables());
+    specs.extend(crate::bank_tables::store_tables());
     specs
 }
 

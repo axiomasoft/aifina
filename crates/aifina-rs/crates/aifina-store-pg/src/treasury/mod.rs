@@ -1,4 +1,5 @@
 mod acquiring_repo;
+mod treasury_repo;
 pub(crate) const MIGRATION: &str = include_str!("../../sql/treasury/bank.sql");
 use crate::{
     PerOrgTokenBucket, PgStoreError, PlacementRouter, adapters::tax::transaction::Transaction,
@@ -46,6 +47,9 @@ impl BankWorkStore for PgBankStore {
 }
 
 impl aifina_pack_ru_bank::statement::StatementStore for Transaction<'_> {
+    async fn lock_budget(&mut self, org: &str, id: &str) -> Result<(), ProblemDetails> {
+        treasury_repo::lock(self, org, id).await
+    }
     async fn account_balance(
         &mut self,
         org: &str,

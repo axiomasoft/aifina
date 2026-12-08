@@ -14,3 +14,4 @@ pub mod pii_vault;
 pub(crate) mod tax_regcontent;
 pub(crate) mod tax_returns;
 mod tks_worker;
+pub(crate) mod treasury;

@@ -441,3 +441,6 @@ mod payment_orders;
 
 #[path = "acquiring_smoke.rs"]
 mod acquiring;
+
+#[path = "treasury_smoke.rs"]
+mod treasury;

@@ -66,6 +66,18 @@ async fn command(
     if command_ability(&key).is_none() {
         return unknown();
     }
+    use aifina_pack_ru_bank::treasury_requests as treasury;
+    if matches!(
+        key.as_str(),
+        treasury::CREATE
+            | treasury::APPROVE
+            | treasury::MANAGE
+            | treasury::CANCEL
+            | treasury::SETTLE
+            | treasury::BATCH
+    ) {
+        return crate::routes::treasury::command(s, ctx, &key, StatusCode::CREATED).await;
+    }
     dispatch_idempotent_command(s, ctx, &key, StatusCode::CREATED, Clone::clone).await
 }
 #[derive(Deserialize)]

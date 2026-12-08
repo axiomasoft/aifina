@@ -3536,6 +3536,7 @@ CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tks_demand_item_submission_del B
 CREATE TABLE IF NOT EXISTS bnk_connection (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
     org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    igk_contract_id TEXT COLLATE BINARY CHECK ((igk_contract_id IS NULL OR (length(igk_contract_id) BETWEEN 30 AND 31))),
     provider_code TEXT NOT NULL COLLATE BINARY CHECK (length(trim(provider_code)) > 0),
     proxyma_secret_ref TEXT NOT NULL COLLATE BINARY CHECK (length(trim(proxyma_secret_ref)) > 0),
     expires_at_ms INTEGER NOT NULL DEFAULT 0,
@@ -3803,6 +3804,115 @@ CREATE TABLE IF NOT EXISTS bnk_acquiring_slip (
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_batch_slip_uq ON bnk_acquiring_slip (org_id, batch_id, provider_slip_id);
+
+-- Table: trs_bdds_limit
+CREATE TABLE IF NOT EXISTS trs_bdds_limit (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    limit_minor INTEGER NOT NULL CHECK (limit_minor BETWEEN 0 AND 999999999999999),
+    reserved_minor INTEGER NOT NULL CHECK (reserved_minor BETWEEN 0 AND 999999999999999),
+    consumed_minor INTEGER NOT NULL CHECK (consumed_minor BETWEEN 0 AND 999999999999999),
+    policy TEXT NOT NULL COLLATE BINARY CHECK (policy IN ('SIGNAL','BLOCKING_ESCALATE')),
+    PRIMARY KEY (org_id, id),
+    CHECK (reserved_minor + consumed_minor <= 999999999999999),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+
+-- Table: trs_payment_request
+CREATE TABLE IF NOT EXISTS trs_payment_request (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    limit_id TEXT NOT NULL COLLATE BINARY CHECK (length(limit_id) BETWEEN 30 AND 31),
+    payer_account_id TEXT NOT NULL COLLATE BINARY CHECK (length(payer_account_id) BETWEEN 30 AND 31),
+    payee_id TEXT NOT NULL COLLATE BINARY CHECK (length(payee_id) BETWEEN 30 AND 31),
+    initiator_principal_id TEXT NOT NULL COLLATE BINARY CHECK (length(initiator_principal_id) BETWEEN 30 AND 31),
+    payee_account TEXT NOT NULL COLLATE BINARY,
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    earmarked_contract TEXT COLLATE BINARY CHECK ((earmarked_contract IS NULL OR (length(earmarked_contract) BETWEEN 30 AND 31))),
+    planned_day TEXT NOT NULL COLLATE BINARY CHECK (length(planned_day) = 10 AND date(planned_day, '+0 days') IS planned_day),
+    statutory_priority_21 INTEGER NOT NULL CHECK (statutory_priority_21 BETWEEN 1 AND 5),
+    priority_bucket INTEGER NOT NULL CHECK (priority_bucket BETWEEN 0 AND 255),
+    amount_minor INTEGER NOT NULL CHECK (amount_minor BETWEEN 1 AND 999999999999999),
+    settled_rows_jcs TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(settled_rows_jcs) = 1),
+    paid_minor INTEGER NOT NULL CHECK (paid_minor BETWEEN 0 AND amount_minor),
+    state TEXT NOT NULL COLLATE BINARY CHECK (state IN ('DRAFT','BEC_HOLD','ESCALATED_CFO','APPROVED_IN_CALENDAR','PARTIALLY_PAID','PAID','CANCELLED')),
+    bec_quarantine_hold INTEGER NOT NULL DEFAULT 0 CHECK (bec_quarantine_hold IN (0,1)),
+    PRIMARY KEY (org_id, id),
+    CHECK ((bec_quarantine_hold = 1) = (state = 'BEC_HOLD')),
+    CHECK (substr(id, 1, 4) = 'pay_'),
+    CHECK ((state = 'PAID') = (paid_minor = amount_minor)),
+    CHECK (state = 'CANCELLED' OR (state = 'PARTIALLY_PAID') = (paid_minor > 0 AND paid_minor < amount_minor)),
+    FOREIGN KEY (org_id, limit_id) REFERENCES trs_bdds_limit (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, payer_account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, payee_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+
+-- Table: trs_financial_contract
+CREATE TABLE IF NOT EXISTS trs_financial_contract (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
+    contract_kind TEXT NOT NULL COLLATE BINARY CHECK (contract_kind IN ('TERM_LOAN','CREDIT_LINE','OVERDRAFT','LEASING_FSBU25','DEPOSIT_CALLABLE','DEPOSIT_IRREVOCABLE','INTERCOMPANY_LOAN')),
+    side TEXT NOT NULL COLLATE BINARY CHECK (side IN ('LENDER','BORROWER')),
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    principal_minor INTEGER NOT NULL CHECK (principal_minor BETWEEN 1 AND 999999999999999),
+    start_day TEXT NOT NULL COLLATE BINARY CHECK (length(start_day) = 10 AND date(start_day, '+0 days') IS start_day),
+    maturity_day TEXT NOT NULL COLLATE BINARY CHECK (length(maturity_day) = 10 AND date(maturity_day, '+0 days') IS maturity_day AND maturity_day > start_day),
+    rate_nano INTEGER NOT NULL CHECK (rate_nano >= 0),
+    day_basis INTEGER NOT NULL CHECK (day_basis BETWEEN 1 AND 65535),
+    rounding_mode TEXT NOT NULL COLLATE BINARY CHECK (rounding_mode IN ('HALF_UP','HALF_EVEN','FLOOR','CEIL','WHOLE_UNIT_HALF_UP')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+
+-- Table: trs_contract_schedule
+CREATE TABLE IF NOT EXISTS trs_contract_schedule (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    contract_id TEXT NOT NULL COLLATE BINARY CHECK (length(contract_id) BETWEEN 30 AND 31),
+    due_day TEXT NOT NULL COLLATE BINARY CHECK (length(due_day) = 10 AND date(due_day, '+0 days') IS due_day),
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    principal_minor INTEGER NOT NULL CHECK (principal_minor BETWEEN 0 AND 999999999999999),
+    interest_minor INTEGER NOT NULL CHECK (interest_minor BETWEEN 0 AND 999999999999999),
+    request_id TEXT COLLATE BINARY CHECK ((request_id IS NULL OR (length(request_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, contract_id) REFERENCES trs_financial_contract (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, request_id) REFERENCES trs_payment_request (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS trs_contract_schedule_day_uq ON trs_contract_schedule (org_id, contract_id, due_day);
+
+-- Table: trs_budget_scope
+CREATE TABLE IF NOT EXISTS trs_budget_scope (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    article_id TEXT NOT NULL COLLATE BINARY CHECK (length(article_id) BETWEEN 30 AND 31),
+    period_month TEXT NOT NULL COLLATE BINARY CHECK (length(period_month) = 7),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,id) REFERENCES trs_bdds_limit(org_id,id),
+    FOREIGN KEY (org_id,direction_id) REFERENCES ref_direction(org_id,id),
+    FOREIGN KEY (org_id,article_id) REFERENCES ref_article(org_id,id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS trs_budget_scope_uq ON trs_budget_scope (org_id, direction_id, article_id, period_month);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_trs_budget_scope_upd BEFORE UPDATE ON trs_budget_scope BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_trs_budget_scope_del BEFORE DELETE ON trs_budget_scope BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: trs_payment_instruction
+CREATE TABLE IF NOT EXISTS trs_payment_instruction (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    form_jcs TEXT NOT NULL CHECK (json_valid(form_jcs) = 1),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,id) REFERENCES trs_payment_request(org_id,id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_trs_payment_instruction_upd BEFORE UPDATE ON trs_payment_instruction BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_trs_payment_instruction_del BEFORE DELETE ON trs_payment_instruction BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

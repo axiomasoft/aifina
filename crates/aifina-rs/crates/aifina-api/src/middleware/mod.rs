@@ -154,6 +154,8 @@ fn is_export_route(path: &str) -> bool {
 fn route_ability_for_human_proof(path: &str) -> Option<&'static str> {
     if path.ends_with("/push-draft") || path.ends_with("/push-unsigned") {
         Some("bank.draft.push_unsigned")
+    } else if path.starts_with("/api/v1/treasury/requests/") && path.ends_with("/approve") {
+        Some(aifina_pack_ru_bank::treasury_requests::APPROVE)
     } else if path == "/api/v1/partner/tax/batch-sign" {
         Some("tax.declaration.sign_submit")
     } else if path.ends_with("/batch-sign") || path.ends_with("/sign-send") {
@@ -185,7 +187,8 @@ fn route_ability_for_human_proof(path: &str) -> Option<&'static str> {
 
 fn is_ai_forbidden_route(method: &Method, path: &str) -> bool {
     *method == Method::POST
-        && (path.ends_with("/push-draft")
+        && ((path.starts_with("/api/v1/treasury/requests/") && path.ends_with("/approve"))
+            || path.ends_with("/push-draft")
             || path.ends_with("/push-unsigned")
             || path.ends_with("/batch-sign")
             || path.ends_with("/submit-signature")

@@ -21,6 +21,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Reuse the ledger's currency-specific sealed account balance on the active transaction.
 pub trait StatementStore: TaxStorePort + crate::acquiring::AcquiringJournal {
+    /// Lock the budget before reading or changing its commitments.
+    fn lock_budget(
+        &mut self,
+        org: &str,
+        id: &str,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send;
     /// Read the statutory account's signed foreign-currency balance through the given day.
     fn account_balance(
         &mut self,

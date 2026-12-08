@@ -1,0 +1,177 @@
+//! Treasury REST commands and projections use the same registry as the native bridge.
+use super::personas::execute_query_view;
+use crate::{
+    middleware::PipelineRequestContext,
+    router::{ApiState, dispatch_idempotent_command},
+};
+use aifina_core::{PaymentId, ProblemDetails, TenantCtx};
+use aifina_pack_ru_bank::treasury_requests as treasury;
+use axum::{
+    Router,
+    extract::{Extension, State},
+    http::StatusCode,
+    response::Response,
+    routing::{get, post},
+};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+const REQUESTS: &str = "/api/v1/treasury/requests";
+pub(crate) const APPROVAL: &str = "/api/v1/treasury/requests/{reqId}/approve";
+const CALENDAR: &str = "/api/v1/treasury/calendar";
+const LIMITS: &str = "/api/v1/treasury/bdds-limits";
+
+pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
+    match (method, path) {
+        ("GET", CALENDAR | LIMITS) => Some(treasury::READ),
+        ("PUT", LIMITS) => Some(treasury::MANAGE),
+        ("POST", REQUESTS) => Some(treasury::CREATE),
+        ("POST", APPROVAL) => Some(treasury::APPROVE),
+        _ => None,
+    }
+}
+pub(crate) fn router() -> Router<Arc<ApiState>> {
+    Router::new()
+        .route(REQUESTS, post(create))
+        .route(APPROVAL, post(approve))
+        .route(CALENDAR, get(calendar))
+        .route(LIMITS, get(limits).put(manage))
+}
+/// Bind the path and trusted payment facts before the receipt fingerprint and MFA checks.
+pub(crate) async fn bind(
+    state: &ApiState,
+    ctx: &TenantCtx,
+    path: &str,
+    body: &mut Value,
+) -> Result<(), ProblemDetails> {
+    let invalid = || {
+        ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            "Invalid treasury approval binding",
+        )
+        .with_status(422)
+    };
+    let id: PaymentId = path
+        .split('/')
+        .rev()
+        .nth(1)
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
+    let page = state
+        .semantic_query
+        .execute(
+            ctx,
+            aifina_ports::QueryRequest {
+                view_key: treasury::BINDING.into(),
+                filters: json!({"id":id}),
+                cursor: None,
+                limit: 1,
+            },
+        )
+        .await?;
+    if body.is_null() {
+        *body = json!({});
+    }
+    let fields = body.as_object_mut().ok_or_else(invalid)?;
+    for (name, value) in [
+        ("id", json!(id)),
+        ("resourceId", json!(id)),
+        ("amount", page.data["amount"].clone()),
+        ("bankAccount", page.data["bankAccount"].clone()),
+    ] {
+        if fields
+            .insert(name.into(), value.clone())
+            .is_some_and(|v| v != value)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+pub(crate) async fn command(
+    s: Arc<ApiState>,
+    c: PipelineRequestContext,
+    key: &str,
+    status: StatusCode,
+) -> Response {
+    let dir = s.bank.as_ref().map(|b| b.preflight_dir.clone());
+    let dispatch = dispatch_idempotent_command(s, c, key, status, |_| json!({}));
+    if let Some(dir) = dir {
+        treasury::PREFLIGHT_DIR.scope(dir, dispatch).await
+    } else {
+        dispatch.await
+    }
+}
+#[utoipa::path(post,path="/api/v1/treasury/requests",tag="treasury",params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="id, limitId, payerAccountId, payeeId, payeeAccount, plannedDay, statutoryPriority21, priorityBucket, amount and optional unsigned payment form"),responses((status=201,description="Payment request saved")))]
+pub(crate) async fn create(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    command(s, c, treasury::CREATE, StatusCode::CREATED).await
+}
+#[utoipa::path(post,path="/api/v1/treasury/requests/{reqId}/approve",tag="treasury",params(("reqId"=String,Path),("Idempotency-Key"=String,Header),("X-Human-Actor-Proof"=String,Header)),request_body(content=Object,description="Optional approvalId and unsigned form if not previously supplied"),responses((status=200,description="Decision and budget status"),(status=403,description="SoD conflict"),(status=428,description="Dual control required")))]
+pub(crate) async fn approve(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    command(s, c, treasury::APPROVE, StatusCode::OK).await
+}
+#[utoipa::path(put,path="/api/v1/treasury/bdds-limits",tag="treasury",params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="id, directionId, articleId, periodMonth, limit money and policy (SIGNAL or BLOCKING_ESCALATE)"),responses((status=200,description="Updated budget ceiling")))]
+pub(crate) async fn manage(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    command(s, c, treasury::MANAGE, StatusCode::OK).await
+}
+#[utoipa::path(get,path="/api/v1/treasury/calendar",tag="treasury",responses((status=200,description="Visible calendar cells with ordered requests and outstanding outflows")))]
+pub(crate) async fn calendar(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    execute_query_view(s, c, treasury::CALENDAR, json!({})).await
+}
+#[utoipa::path(get,path="/api/v1/treasury/bdds-limits",tag="treasury",responses((status=200,description="Visible ceilings, commitments and expenditure")))]
+pub(crate) async fn limits(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    execute_query_view(s, c, treasury::LIMITS, json!({})).await
+}
+
+pub(crate) async fn admit(
+    state: &ApiState,
+    ctx: &TenantCtx,
+    method: &str,
+    template: &str,
+    path: &str,
+    body: &mut Value,
+    now: i64,
+) -> Result<(), ProblemDetails> {
+    let ability = match (method, template) {
+        ("POST", super::bank_payment_orders::ORDERS | super::bank_connections::QR) => {
+            Some("bank.draft.create")
+        }
+        ("GET", super::bank_payment_orders::ORDER | "/api/v1/bank/connections") => {
+            Some("bank.statement.read")
+        }
+        ("POST", super::bank_connections::WEBHOOK) => Some("bank.statement.import_match"),
+        (m, p) => super::bank_statements::ability(m, p).or_else(|| ability(m, p)),
+    };
+    if let Some(ability) = ability {
+        let (_, denial) =
+            state
+                .authz
+                .evaluate_and_record_trace(ctx, ability, &Default::default(), now)?;
+        if let Some(problem) = denial {
+            return Err(problem);
+        }
+        if ability != treasury::READ {
+            aifina_pack_ru_bank::storage::full_scope(ctx)?;
+        }
+        if template == APPROVAL {
+            bind(state, ctx, path, body).await?;
+        }
+    }
+    Ok(())
+}

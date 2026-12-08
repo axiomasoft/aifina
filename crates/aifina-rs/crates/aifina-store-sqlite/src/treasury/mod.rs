@@ -1,6 +1,7 @@
 mod acquiring_upgrade;
 pub(crate) use acquiring_upgrade::upgrade_acquiring;
 mod acquiring_repo;
+mod treasury_repo;
 pub(crate) const MIGRATION: &str = include_str!("../../sql/treasury/bank.sql");
 use crate::{
     adapters::tax::transaction::Transaction, local_authority_anchor::LocalAuthorityAnchor,
@@ -37,6 +38,13 @@ impl BankWorkStore for SqliteBankStore {
 }
 
 impl aifina_pack_ru_bank::statement::StatementStore for Transaction<'_> {
+    fn lock_budget(
+        &mut self,
+        org: &str,
+        id: &str,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
+        treasury_repo::lock(self, org, id)
+    }
     fn account_balance(
         &mut self,
         org: &str,

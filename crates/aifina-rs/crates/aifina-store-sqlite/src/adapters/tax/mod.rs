@@ -30,6 +30,10 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     crate::treasury::upgrade_acquiring(conn).map_err(backend)?;
     sql.push_str(crate::treasury::MIGRATION);
     conn.execute_batch(&sql).map_err(backend)?;
+    let has_earmark:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('bnk_connection') WHERE name='igk_contract_id')",[],|row|row.get(0)).map_err(backend)?;
+    if !has_earmark {
+        conn.execute_batch("ALTER TABLE bnk_connection ADD COLUMN igk_contract_id TEXT CHECK(igk_contract_id IS NULL OR length(igk_contract_id) BETWEEN 30 AND 31)").map_err(backend)?;
+    }
     let legacy_bank:bool=conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('bnk_connection') WHERE name='refresh_pending')",[],|row|row.get(0)).map_err(backend)?;
     if legacy_bank {
         conn.execute_batch("ALTER TABLE bnk_connection ADD COLUMN expires_at_ms INTEGER NOT NULL DEFAULT 0; ALTER TABLE bnk_connection ADD COLUMN refresh_pending INTEGER NOT NULL DEFAULT 0 CHECK (refresh_pending IN (0,1));").map_err(backend)?;
@@ -51,8 +55,9 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
 }
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-pub use aifina_tax::adapters::dispatch::{authorize, check_receipt};
+pub use aifina_tax::adapters::dispatch::authorize;
 use aifina_tax::adapters::storage::failure;
+pub use bank::check_receipt;
 use futures_util::FutureExt;
 use serde_json::Value;
 /// Dispatch inside the caller's LocalImmediateTx.

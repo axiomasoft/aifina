@@ -27,11 +27,20 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         QR | payment_orders::CREATE => Some("bank.draft.create"),
         crate::acquiring::RECONCILE | statement::CATEGORIZE => Some("bank.statement.post"),
         statement::IMPORT | statement::SYNC | NOTICE => Some("bank.statement.import_match"),
-        _ => None,
+        _ => crate::treasury_requests::command_ability(key),
     }
 }
 /// Capability protecting the connection projection.
 pub fn query_ability(key: &str) -> Option<&'static str> {
+    if key == crate::treasury_requests::BINDING {
+        return Some(crate::treasury_requests::APPROVE);
+    }
+    if matches!(
+        key,
+        crate::treasury_requests::CALENDAR | crate::treasury_requests::LIMITS
+    ) {
+        return Some(crate::treasury_requests::READ);
+    }
     if key == statement::model::PREVIEW {
         return Some("bank.statement.post");
     }
@@ -40,6 +49,20 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
         CONNECTIONS | payment_orders::VIEW | statement::TRANSACTIONS | crate::acquiring::VIEW
     )
     .then_some("bank.statement.read")
+}
+
+/// Translate a durable decision after its state and receipt have committed.
+pub fn check_receipt(key: &str, raw: &str) -> Result<(), ProblemDetails> {
+    if key == crate::treasury_requests::APPROVE {
+        let v: serde_json::Value = serde_json::from_str(raw).map_err(invalid)?;
+        if v["status"] == "BEC_HOLD" {
+            return Err(ProblemDetails::from_code(
+                "aifina.bank.bec_account_quarantined",
+                "Beneficiary requires independent confirmation",
+            ));
+        }
+    }
+    aifina_tax::adapters::dispatch::check_receipt(key, raw)
 }
 
 pub(crate) fn invalid(_: impl std::fmt::Display) -> ProblemDetails {
@@ -95,6 +118,9 @@ pub async fn enqueue(
 ) -> Result<String, ProblemDetails> {
     scope(db, ctx).await?;
     let org = ctx.org_id.as_str();
+    if crate::treasury_requests::command_ability(key).is_some() {
+        return crate::treasury_requests::command(db, ctx, key, raw, now).await;
+    }
     let (kind, sql, args, body) = match key {
         crate::acquiring::RECONCILE => return crate::acquiring::reconcile(db, ctx, raw, now).await,
         payment_orders::CREATE => return payment_orders::create(db, ctx, raw).await,
@@ -345,6 +371,11 @@ pub async fn query(
     filters: &str,
 ) -> Result<String, ProblemDetails> {
     match key {
+        crate::treasury_requests::BINDING
+        | crate::treasury_requests::CALENDAR
+        | crate::treasury_requests::LIMITS => {
+            crate::treasury_requests::query(db, ctx, key, filters).await
+        }
         crate::acquiring::VIEW => crate::acquiring::view(db, ctx, filters).await,
         payment_orders::VIEW => payment_orders::view(db, ctx, filters).await,
         CONNECTIONS => connections(db, ctx).await,

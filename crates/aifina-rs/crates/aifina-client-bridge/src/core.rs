@@ -32,6 +32,8 @@ mod payment_order_smoke;
 mod statement_smoke;
 #[cfg(test)]
 mod tks_smoke;
+#[cfg(test)]
+mod treasury_smoke;
 
 use crate::api::ProblemDetailsDto;
 use aifina_core::{OrgId, ProblemDetails};
