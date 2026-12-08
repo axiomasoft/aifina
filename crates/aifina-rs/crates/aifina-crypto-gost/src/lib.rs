@@ -12,7 +12,7 @@ pub use cms_inspection::inspect_cms_der;
 pub use cms_inspection::inspect_x509_serial_hex;
 pub use cms_inspection::streebog_256;
 pub use cms_inspection::streebog_512;
-mod detached_signature;
+pub mod detached_signature;
 pub(crate) use detached_signature::invoke_enhance_cades;
 pub(crate) use detached_signature::invoke_sign_detached;
 pub(crate) use detached_signature::invoke_verify_detached;

@@ -145,10 +145,15 @@ impl CryptoProvider for MockPorts {
 
     fn inspect_cms_metadata(&self, _sig: &CmsSignature) -> Result<CmsMetadata, ProblemDetails> {
         Ok(CmsMetadata {
+            signer_thumbprint: String::new(),
+            signature_value_digest: String::new(),
             digest_oid: "1.2.643.7.1.1.2.2".to_owned(),
             content_digest_hex: "00".to_owned(),
             has_signing_cert_v2: true,
             has_cades_xlt1_attrs_21_to_25: true,
+            t_sig_ms: None,
+            has_ocsp_response: false,
+            has_ats_hash_index_v3: false,
             archive_timestamp_v3_count: 0,
             tsa_cert_not_after_ms: Vec::new(),
             archive_gen_times_ms: Vec::new(),

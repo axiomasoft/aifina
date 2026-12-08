@@ -131,14 +131,7 @@ static const unsigned char EXPECTED_THUMB[20] = {
 static int STORE_SENTINEL = 1;
 
 static const unsigned char VALID_CMS_DER[] = {
-    0x30, 0x2F,
-    0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02,
-    0xA0, 0x22,
-    0x30, 0x20,
-    0x02, 0x01, 0x01,
-    0x31, 0x0C, 0x30, 0x0A, 0x06, 0x08, 0x2A, 0x85, 0x03, 0x07, 0x01, 0x01, 0x02, 0x02,
-    0x30, 0x0B, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x01,
-    0x31, 0x00
+    SIGNED_DATA_FIXTURE
 };
 
 static CRYPT_DATA_BLOB *alloc_cms_blob(void) {
@@ -264,7 +257,14 @@ int CadesEnhanceMessage(const CADES_ENHANCE_MESSAGE_PARA *pPara, unsigned int dw
     return (*ppOut != NULL) ? 1 : 0;
 }
 "#;
-    std::fs::write(&c_src, mock_c).map_err(|e| e.to_string())?;
+    let fixture =
+        include_bytes!("../../../aifina-client-bridge/tests/fixtures/tax_return_signature.der")
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+    std::fs::write(&c_src, mock_c.replace("SIGNED_DATA_FIXTURE", &fixture))
+        .map_err(|e| e.to_string())?;
     let status = std::process::Command::new("cc")
         .args(["-shared", "-fPIC", "-O2", "-o"])
         .arg(&so_path)

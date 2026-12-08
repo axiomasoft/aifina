@@ -77,6 +77,12 @@ pub struct VerificationReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CmsMetadata {
+    /// Streebog-256 thumbprint of the certificate identified by SignerInfo.
+    #[serde(default)]
+    pub signer_thumbprint: String,
+    /// Streebog-256 over the SignerInfo signature value (preserved by enhancement).
+    #[serde(default)]
+    pub signature_value_digest: String,
     /// Digest algorithm OID string.
     pub digest_oid: String,
     /// Hex-encoded `messageDigest` signed attribute value.
@@ -85,6 +91,16 @@ pub struct CmsMetadata {
     pub has_signing_cert_v2: bool,
     /// Whether CAdES-X Long Type 1 unsigned attributes (21..25) are present.
     pub has_cades_xlt1_attrs_21_to_25: bool,
+    /// RFC 3161 generation time in the signature-time-stamp (.14) token.
+    /// Trusted only after successful certified profile verification.
+    #[serde(default)]
+    pub t_sig_ms: Option<i64>,
+    /// Embedded OCSP response in the revocation-values (.24) attribute.
+    #[serde(default)]
+    pub has_ocsp_response: bool,
+    /// ATSHashIndexV3 in the archive timestamp token's signer attributes.
+    #[serde(default)]
+    pub has_ats_hash_index_v3: bool,
     /// Count of `archive-time-stamp-v3` attributes.
     pub archive_timestamp_v3_count: u32,
     /// TSA certificate expiration timestamps in Unix epoch milliseconds.
@@ -97,6 +113,24 @@ pub struct CmsMetadata {
     pub signer_snils: Option<String>,
     /// Hex-encoded signer certificate serial number.
     pub cert_serial_hex: String,
+}
+
+impl CmsMetadata {
+    /// Profile evidenced by inspection. Certificate and timestamp trust require SKZI verification.
+    #[must_use]
+    pub fn detected_level(&self) -> CadesLevel {
+        if self.t_sig_ms.is_some() && self.has_cades_xlt1_attrs_21_to_25 && self.has_ocsp_response {
+            if self.archive_timestamp_v3_count > 0 && self.has_ats_hash_index_v3 {
+                CadesLevel::CadesEA
+            } else {
+                CadesLevel::CadesXLongType1
+            }
+        } else if self.t_sig_ms.is_some() {
+            CadesLevel::CadesT
+        } else {
+            CadesLevel::CadesBes
+        }
+    }
 }
 
 /// Unified cryptographic provider port (`v2/01 §5` & Material #25 §2.1 exact signature).

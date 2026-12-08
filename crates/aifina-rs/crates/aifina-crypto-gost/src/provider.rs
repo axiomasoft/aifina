@@ -106,25 +106,25 @@ impl CryptoProvider for SkziCryptoProvider {
             )
             .with_status(503)
         })?;
-        let status_code = invoke_verify_detached(syms, payload, &sig.der_bytes).map_err(|e| {
+        let status_code = invoke_verify_detached(
+            syms,
+            payload,
+            &sig.der_bytes,
+            cades_level_to_code(meta.detected_level()),
+        )
+        .map_err(|e| {
             ProblemDetails::from_code(
                 "aifina.infra.upstream_unavailable",
                 format!("libcades verify_detached failed: {e}"),
             )
             .with_status(503)
         })?;
-        let cades_level = if meta.archive_timestamp_v3_count > 0 {
-            CadesLevel::CadesEA
-        } else if meta.has_cades_xlt1_attrs_21_to_25 {
-            CadesLevel::CadesXLongType1
-        } else {
-            sig.level
-        };
+        let cades_level = meta.detected_level();
         Ok(VerificationReport {
             valid: status_code == 0,
             cades_level,
             status_code,
-            trusted_tsp_gen_time_ms: meta.archive_gen_times_ms.first().copied(),
+            trusted_tsp_gen_time_ms: meta.t_sig_ms.filter(|_| status_code == 0),
             min_tsa_cert_not_after_ms: meta.tsa_cert_not_after_ms.iter().copied().min(),
             signer_inn: meta.signer_inn.unwrap_or_default(),
             signer_snils: meta.signer_snils,

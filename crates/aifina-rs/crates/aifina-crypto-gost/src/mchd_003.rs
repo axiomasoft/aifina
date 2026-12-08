@@ -1,6 +1,6 @@
-//! Compressed (`<= 250 LOC`) 7-step MChD `003` (`EMCHD_1`) validator (`v2/06 §2`, FNS Order 1001).
+//! Seven-step MChD `003` (`EMCHD_1`) validator (`v2/06 §2`, FNS Order 1001).
 
-use aifina_core::{BusinessDate, ProblemDetails};
+use aifina_core::{BusinessDate, Money, PrefixedUlid, ProblemDetails};
 use aifina_ports::{CadesLevel, CmsSignature, CryptoProvider, XsdValidator};
 use encoding_rs::WINDOWS_1251;
 use quick_xml::{Reader, XmlVersion, events::Event};
@@ -35,10 +35,14 @@ pub struct CprrThreeFieldEvidence {
     pub representative_inn: String,
     /// Reported CPRR status.
     pub status: CprrStatus,
-    /// Cache age in seconds (`0` = live online lookup).
-    pub cache_age_seconds: u64,
-    /// Optional revocation date.
-    pub revoked_on: Option<BusinessDate>,
+    /// Unique ID of the registry request that returned this response.
+    pub request_id: PrefixedUlid,
+    /// Trusted receipt time of that response.
+    pub received_at_ms: i64,
+    /// Registry-documented effective instant, required for persistent revoked evidence.
+    pub revocation_effective_at_ms: Option<i64>,
+    /// Optional ceiling for the requested authority, from the verified mandate.
+    pub amount_limit: Option<Money>,
 }
 
 /// Parent link in a sub-delegation chain (`<= 8` hops).
@@ -69,8 +73,14 @@ pub struct Mchd003ValidationInput<'a> {
     pub required_authority_code: &'a str,
     /// Required ESNSI authority display name matching `required_authority_code`.
     pub required_authority_name: &'a str,
-    /// Document signing business date.
-    pub signing_date: BusinessDate,
+    /// Trusted signature timestamp from verification of the signed document.
+    pub t_sig_ms: i64,
+    /// Verification time, supplied by the caller.
+    pub now_ms: i64,
+    /// ID of the current online lookup (absent when consulting persistent evidence).
+    pub request_id: Option<&'a PrefixedUlid>,
+    /// Amount authorized by this signature, in exact minor units.
+    pub document_amount: Option<Money>,
     /// True for FNS tax declarations (`TTL = 0` strictly online).
     pub is_tax_declaration: bool,
     /// 3-field CPRR evidence (`None` -> fail-closed 503).
@@ -122,11 +132,12 @@ fn parse_mchd(raw: &[u8]) -> Result<Parsed, ProblemDetails> {
             Event::Start(e) | Event::Empty(e) => {
                 let tag = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
                 let (mut code, mut name) = (String::new(), String::new());
-                for a in e.attributes().flatten() {
+                for attr in e.attributes() {
+                    let a = attr.map_err(|e| rej(e.to_string()))?;
                     let k = String::from_utf8_lossy(a.key.as_ref());
                     let v = a
                         .normalized_value(XmlVersion::default())
-                        .unwrap_or_default()
+                        .map_err(|e| rej(e.to_string()))?
                         .into_owned();
                     match (tag.as_str(), k.as_ref()) {
                         ("Доверенность" | "Файл", "ВерсФорм") => p.s[0] = v,
@@ -169,21 +180,24 @@ fn parse_mchd(raw: &[u8]) -> Result<Parsed, ProblemDetails> {
     Err(rej("malformed EMCHD_1 XML"))
 }
 
-/// Executes all 7 fail-closed MChD `003` (`EMCHD_1`) validation steps (`v2/06 §2`).
+/// Executes all seven checks. After validation, `consume_request` must atomically claim
+/// the registry-issued ID and return false if it has already been consumed. Persistent
+/// documented revocation is evaluated independently for each signature timestamp.
 pub fn validate_mchd_003(
     i: &Mchd003ValidationInput<'_>,
     xsd: &dyn XsdValidator,
     crypto: &dyn CryptoProvider,
+    consume_request: &mut dyn FnMut(&PrefixedUlid) -> Result<bool, ProblemDetails>,
 ) -> Result<Mchd003Verdict, ProblemDetails> {
     if !xsd.validate(i.xml_bytes, i.schema_id)?.valid {
         return Err(rej("Step 1: XSD error"));
     }
     let p = parse_mchd(i.xml_bytes)?;
     let [ver, guid, p_inn, r_inn, r_snils, r_fio, r_dob, from, to] = p.s;
-    if !ver.starts_with("EMCHD_1") && ver != "003" {
+    if !matches!(ver.as_str(), "003" | "EMCHD_1" | "EMCHD_1_003") {
         return Err(rej("Step 1: legacy format rejected"));
     }
-    if [r_fio.as_str(), &r_dob, &r_snils, &r_inn]
+    if [&r_fio, &r_dob, &r_snils, &r_inn, &guid, &p_inn]
         .iter()
         .any(|x| x.is_empty())
     {
@@ -205,38 +219,71 @@ pub fn validate_mchd_003(
         vr.cades_level,
         CadesLevel::CadesXLongType1 | CadesLevel::CadesEA
     );
-    if !vr.valid || !arch {
+    if !vr.valid || vr.status_code != 0 || !arch || vr.signer_inn != p_inn {
         return Err(rej("Step 3: invalid grantor QES"));
     }
     let cprr = i.cprr_evidence.ok_or_else(|| e503("CPRR unavailable"))?;
     if cprr.mchd_guid != guid || cprr.principal_inn != p_inn || cprr.representative_inn != r_inn {
         return Err(rej("Step 4: CPRR 3-tuple mismatch"));
     }
-    let ttl = if i.is_tax_declaration {
-        0
-    } else {
-        MAX_EDO_CPRR_TTL_SECONDS
-    };
-    if cprr.cache_age_seconds > ttl {
-        return Err(e503("CPRR cache TTL exceeded"));
+    if i.t_sig_ms > i.now_ms || cprr.received_at_ms > i.now_ms {
+        return Err(rej("Step 5: future evidence or signature time"));
     }
-    if cprr.status != CprrStatus::Active && cprr.revoked_on.is_none_or(|r| i.signing_date >= r) {
-        return Err(rej("Step 5: revoked or pending in CPRR"));
-    }
-    let bad_parent = |pl: &MchdParentLink| {
-        !pl.allows_subdelegation || !pl.authority_codes.iter().any(|c| c == req_c)
+    let single_use = match (cprr.status, cprr.revocation_effective_at_ms) {
+        (CprrStatus::Active, None) => true,
+        (CprrStatus::Revoked, Some(at)) if i.t_sig_ms < at => i.is_tax_declaration,
+        _ => {
+            return Err(rej(
+                "Step 5: revoked, pending or inconsistent CPRR evidence",
+            ));
+        }
     };
-    if i.parent_chain.len() > MAX_DELEGATION_DEPTH || i.parent_chain.iter().any(bad_parent) {
+    if single_use {
+        let age_ms = i.now_ms.checked_sub(cprr.received_at_ms);
+        let ttl_ms = if i.is_tax_declaration {
+            999
+        } else {
+            MAX_EDO_CPRR_TTL_SECONDS as i64 * 1000
+        };
+        if i.request_id != Some(&cprr.request_id)
+            || age_ms.is_none_or(|age| age > ttl_ms)
+            || cprr.received_at_ms < i.t_sig_ms
+        {
+            return Err(e503("A fresh matching CPRR lookup is required"));
+        }
+    }
+    if i.parent_chain.len() > MAX_DELEGATION_DEPTH {
+        return Err(rej("Step 6: sub-delegation depth exceeded"));
+    }
+    let mut ancestors = std::collections::BTreeSet::from([guid.as_str()]);
+    let invalid_chain = i.parent_chain.iter().any(|pl| {
+        pl.guid.trim().is_empty()
+            || !ancestors.insert(pl.guid.as_str())
+            || !pl.allows_subdelegation
+            || !pl.authority_codes.iter().any(|c| c == req_c)
+    });
+    if invalid_chain {
         return Err(rej("Step 6: invalid sub-delegation chain"));
     }
     let valid_from = BusinessDate::parse(&from).map_err(|e| rej(e.to_string()))?;
     let valid_to = BusinessDate::parse(&to).map_err(|e| rej(e.to_string()))?;
+    let signing_date = BusinessDate::from_utc_ms(i.t_sig_ms).map_err(|e| rej(e.to_string()))?;
+    if let Some(limit) = cprr.amount_limit
+        && i.document_amount.is_none_or(|value| {
+            value.currency != limit.currency || value.minor < 0 || value.minor > limit.minor
+        })
+    {
+        return Err(rej("Step 7: authority amount or currency mismatch"));
+    }
     if i.signer_inn != r_inn
         || i.signer_snils != r_snils
-        || i.signing_date < valid_from
-        || i.signing_date > valid_to
+        || signing_date < valid_from
+        || signing_date > valid_to
     {
         return Err(rej("Step 7: signer binding or validity window failed"));
+    }
+    if single_use && !consume_request(&cprr.request_id)? {
+        return Err(rej("Step 5: CPRR request was already consumed"));
     }
     Ok(Mchd003Verdict {
         mchd_guid: guid,
@@ -248,3 +295,6 @@ pub fn validate_mchd_003(
         authority_codes: p.auths.into_iter().map(|(c, _)| c).collect(),
     })
 }
+
+#[cfg(test)]
+mod tests;

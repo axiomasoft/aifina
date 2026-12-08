@@ -9,6 +9,7 @@ pub mod edo_commands;
 pub mod edo_sync_worker;
 mod gis_epd_adapter;
 pub mod law_watch;
+pub mod mchd_003_validator;
 mod offline_zip_edo_adapter;
 pub mod primary_print;
 pub mod saby_4tuple_adapter;

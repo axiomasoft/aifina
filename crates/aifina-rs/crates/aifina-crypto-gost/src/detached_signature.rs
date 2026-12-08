@@ -1,3 +1,4 @@
+//! Interactive UKEP signing and certified SKZI call parameters.
 use super::*;
 
 pub(crate) fn encode_wchar_nul(s: &str) -> Vec<WChar> {
@@ -115,6 +116,7 @@ pub(crate) fn invoke_verify_detached(
     syms: &CadesSymbols,
     payload: &[u8],
     sig_der: &[u8],
+    cades_type: u32,
 ) -> Result<u32, String> {
     let crypt_verify = CryptVerifyMessagePara {
         cb_size: size_of::<CryptVerifyMessagePara>() as std::ffi::c_uint,
@@ -130,7 +132,7 @@ pub(crate) fn invoke_verify_detached(
         h_store: std::ptr::null_mut(),
         b_reserved2: 0,
         p_reserved3: std::ptr::null_mut(),
-        dw_cades_type: 0,
+        dw_cades_type: cades_type,
         dw_flags: 0,
     };
     let para = CadesVerifyMessagePara {
@@ -157,3 +159,8 @@ pub(crate) fn invoke_enhance_cades(
     };
     syms.enhance_signature(&enh, sig_der)
 }
+
+mod submission;
+pub use submission::{
+    SignatureSubmission, SigningTarget, VerifiedDetachedBes, prepare_signature, submit_signature,
+};

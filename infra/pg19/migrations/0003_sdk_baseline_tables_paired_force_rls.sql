@@ -5055,6 +5055,95 @@ CALL axioma.install_paired_force_rls('public', 'doc_edo_delivery', 'org_id', NUL
 DROP TRIGGER IF EXISTS trg_worm_doc_edo_delivery_trunc ON public.doc_edo_delivery;
 CREATE TRIGGER trg_worm_doc_edo_delivery_trunc BEFORE TRUNCATE ON public.doc_edo_delivery FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.doc_mchd_registry
+CREATE TABLE IF NOT EXISTS public.doc_mchd_registry (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    mchd_guid TEXT COLLATE "C" NOT NULL CHECK (length(trim(mchd_guid)) > 0),
+    principal_inn TEXT COLLATE "C" NOT NULL,
+    representative_vault_id TEXT COLLATE "C" NOT NULL CHECK (representative_vault_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    valid_from_ms BIGINT NOT NULL,
+    valid_to_ms BIGINT NOT NULL CHECK (valid_from_ms <= valid_to_ms),
+    authority_jcs TEXT COLLATE "C" NOT NULL CHECK ((authority_jcs::jsonb IS NOT NULL)),
+    amount_limit_minor BIGINT CHECK (amount_limit_minor BETWEEN 0 AND 999999999999999),
+    currency TEXT COLLATE "C" CHECK ((currency IS NULL) = (amount_limit_minor IS NULL)),
+    amount_limit_jcs TEXT COLLATE "C" CHECK ((amount_limit_jcs IS NULL OR ((amount_limit_jcs::jsonb IS NOT NULL))) AND (amount_limit_jcs IS NULL) = (amount_limit_minor IS NULL)
+        AND (amount_limit_jcs IS NULL OR amount_limit_jcs = '{"currency":"' || currency || '","minor":"' || CAST(amount_limit_minor AS TEXT) || '"}')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (currency) REFERENCES ref_currency (code),
+    FOREIGN KEY (org_id, representative_vault_id) REFERENCES hr_pii_vault (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_mchd_registry_key_uq ON public.doc_mchd_registry (org_id, mchd_guid, principal_inn, representative_vault_id);
+CALL axioma.install_paired_force_rls('public', 'doc_mchd_registry', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_mchd_registry_trunc ON public.doc_mchd_registry;
+CREATE TRIGGER trg_worm_doc_mchd_registry_trunc BEFORE TRUNCATE ON public.doc_mchd_registry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.doc_mchd_cache
+CREATE TABLE IF NOT EXISTS public.doc_mchd_cache (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    mchd_id TEXT COLLATE "C" NOT NULL CHECK (mchd_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    request_id TEXT COLLATE "C" NOT NULL CHECK (request_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    received_at_ms BIGINT NOT NULL,
+    consumed_at_ms BIGINT,
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('ACTIVE','REVOCATION_PENDING','REVOKED')),
+    revocation_effective_at_ms BIGINT,
+    cache_mode TEXT COLLATE "C" NOT NULL CHECK (cache_mode IN ('SINGLE_USE','PERSISTENT')
+        AND (cache_mode <> 'PERSISTENT' OR (status = 'REVOKED' AND revocation_effective_at_ms IS NOT NULL))),
+    evidence_jcs TEXT COLLATE "C" NOT NULL CHECK ((evidence_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, mchd_id) REFERENCES doc_mchd_registry (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_mchd_cache_request_uq ON public.doc_mchd_cache (org_id, request_id);
+CALL axioma.install_paired_force_rls('public', 'doc_mchd_cache', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_mchd_cache_trunc ON public.doc_mchd_cache;
+CREATE TRIGGER trg_worm_doc_mchd_cache_trunc BEFORE TRUNCATE ON public.doc_mchd_cache FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.doc_ukep_signature
+CREATE TABLE IF NOT EXISTS public.doc_ukep_signature (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    envelope_id TEXT COLLATE "C" NOT NULL CHECK (envelope_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    actor_id TEXT COLLATE "C" NOT NULL CHECK (actor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    challenge_id TEXT COLLATE "C" NOT NULL CHECK (challenge_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    signer_vault_id TEXT COLLATE "C" NOT NULL CHECK (signer_vault_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    mchd_id TEXT COLLATE "C" CHECK ((mchd_id IS NULL OR (mchd_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    payload_streebog256 BYTEA NOT NULL CHECK (length(payload_streebog256) = 32),
+    cms_der BYTEA NOT NULL CHECK (length(cms_der) > 0),
+    cades_level TEXT COLLATE "C" NOT NULL CHECK (cades_level IN ('CADES_BES','CADES_X_LONG_TYPE1','CADES_E_A')),
+    t_sig_ms BIGINT CHECK (cades_level = 'CADES_BES' OR t_sig_ms IS NOT NULL),
+    next_restamp_at_ms BIGINT,
+    inspection_jcs TEXT COLLATE "C" NOT NULL CHECK ((inspection_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, signer_vault_id) REFERENCES hr_pii_vault (org_id, id),
+    FOREIGN KEY (org_id, envelope_id) REFERENCES doc_edo_envelope (org_id, id),
+    FOREIGN KEY (org_id, mchd_id) REFERENCES doc_mchd_registry (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_ukep_challenge_uq ON public.doc_ukep_signature (org_id, challenge_id);
+CREATE INDEX IF NOT EXISTS doc_ukep_restamp_idx ON public.doc_ukep_signature (org_id, next_restamp_at_ms);
+CALL axioma.install_paired_force_rls('public', 'doc_ukep_signature', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_ukep_signature_trunc ON public.doc_ukep_signature;
+CREATE TRIGGER trg_worm_doc_ukep_signature_trunc BEFORE TRUNCATE ON public.doc_ukep_signature FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.local_cades_enhance_queue
+CREATE TABLE IF NOT EXISTS public.local_cades_enhance_queue (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    signature_id TEXT COLLATE "C" NOT NULL CHECK (signature_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    next_attempt_at_ms BIGINT NOT NULL,
+    state TEXT COLLATE "C" NOT NULL CHECK (state IN ('PENDING','DONE')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, signature_id) REFERENCES doc_ukep_signature (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS local_cades_enhance_signature_uq ON public.local_cades_enhance_queue (org_id, signature_id);
+CALL axioma.install_paired_force_rls('public', 'local_cades_enhance_queue', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_local_cades_enhance_queue_trunc ON public.local_cades_enhance_queue;
+CREATE TRIGGER trg_worm_local_cades_enhance_queue_trunc BEFORE TRUNCATE ON public.local_cades_enhance_queue FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;

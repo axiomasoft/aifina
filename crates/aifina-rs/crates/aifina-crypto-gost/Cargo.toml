@@ -15,6 +15,8 @@ pkcs11-hardware = ["dep:cryptoki"]
 cryptopro-libcades = []
 
 [dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
 aifina-core = { workspace = true }
 aifina-ports = { workspace = true }
 cryptoki = { workspace = true, optional = true }

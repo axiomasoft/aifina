@@ -4066,6 +4066,100 @@ CREATE TABLE IF NOT EXISTS doc_edo_delivery (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS doc_edo_delivery_key_uq ON doc_edo_delivery (org_id, delivery_key);
 
+-- Table: doc_mchd_registry
+CREATE TABLE IF NOT EXISTS doc_mchd_registry (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    mchd_guid TEXT NOT NULL COLLATE BINARY CHECK (length(trim(mchd_guid)) > 0),
+    principal_inn TEXT NOT NULL COLLATE BINARY,
+    representative_vault_id TEXT NOT NULL COLLATE BINARY CHECK (length(representative_vault_id) BETWEEN 30 AND 31),
+    valid_from_ms INTEGER NOT NULL,
+    valid_to_ms INTEGER NOT NULL CHECK (valid_from_ms <= valid_to_ms),
+    authority_jcs TEXT NOT NULL CHECK (json_valid(authority_jcs) = 1),
+    amount_limit_minor INTEGER CHECK (amount_limit_minor BETWEEN 0 AND 999999999999999),
+    currency TEXT COLLATE BINARY CHECK ((currency IS NULL) = (amount_limit_minor IS NULL)),
+    amount_limit_jcs TEXT CHECK ((amount_limit_jcs IS NULL OR (json_valid(amount_limit_jcs) = 1)) AND (amount_limit_jcs IS NULL) = (amount_limit_minor IS NULL)
+        AND (amount_limit_jcs IS NULL OR amount_limit_jcs = '{"currency":"' || currency || '","minor":"' || CAST(amount_limit_minor AS TEXT) || '"}')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (currency) REFERENCES ref_currency (code),
+    FOREIGN KEY (org_id, representative_vault_id) REFERENCES hr_pii_vault (org_id, id),
+    CHECK ((id GLOB '[a-z][a-z][a-z]_[0-7]*' OR id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(id,instr(id,'_')+1)) = 26 AND substr(id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((org_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR org_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(org_id,instr(org_id,'_')+1)) = 26 AND substr(org_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((representative_vault_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR representative_vault_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(representative_vault_id,instr(representative_vault_id,'_')+1)) = 26 AND substr(representative_vault_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS doc_mchd_registry_key_uq ON doc_mchd_registry (org_id, mchd_guid, principal_inn, representative_vault_id);
+
+-- Table: doc_mchd_cache
+CREATE TABLE IF NOT EXISTS doc_mchd_cache (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    mchd_id TEXT NOT NULL COLLATE BINARY CHECK (length(mchd_id) BETWEEN 30 AND 31),
+    request_id TEXT NOT NULL COLLATE BINARY CHECK (length(request_id) BETWEEN 30 AND 31),
+    received_at_ms INTEGER NOT NULL,
+    consumed_at_ms INTEGER,
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('ACTIVE','REVOCATION_PENDING','REVOKED')),
+    revocation_effective_at_ms INTEGER,
+    cache_mode TEXT NOT NULL COLLATE BINARY CHECK (cache_mode IN ('SINGLE_USE','PERSISTENT')
+        AND (cache_mode <> 'PERSISTENT' OR (status = 'REVOKED' AND revocation_effective_at_ms IS NOT NULL))),
+    evidence_jcs TEXT NOT NULL CHECK (json_valid(evidence_jcs) = 1),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, mchd_id) REFERENCES doc_mchd_registry (org_id, id),
+    CHECK ((id GLOB '[a-z][a-z][a-z]_[0-7]*' OR id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(id,instr(id,'_')+1)) = 26 AND substr(id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((org_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR org_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(org_id,instr(org_id,'_')+1)) = 26 AND substr(org_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((mchd_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR mchd_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(mchd_id,instr(mchd_id,'_')+1)) = 26 AND substr(mchd_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((request_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR request_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(request_id,instr(request_id,'_')+1)) = 26 AND substr(request_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS doc_mchd_cache_request_uq ON doc_mchd_cache (org_id, request_id);
+
+-- Table: doc_ukep_signature
+CREATE TABLE IF NOT EXISTS doc_ukep_signature (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    envelope_id TEXT NOT NULL COLLATE BINARY CHECK (length(envelope_id) BETWEEN 30 AND 31),
+    actor_id TEXT NOT NULL COLLATE BINARY CHECK (length(actor_id) BETWEEN 30 AND 31),
+    challenge_id TEXT NOT NULL COLLATE BINARY CHECK (length(challenge_id) BETWEEN 30 AND 31),
+    signer_vault_id TEXT NOT NULL COLLATE BINARY CHECK (length(signer_vault_id) BETWEEN 30 AND 31),
+    mchd_id TEXT COLLATE BINARY CHECK ((mchd_id IS NULL OR (length(mchd_id) BETWEEN 30 AND 31))),
+    payload_streebog256 BLOB NOT NULL CHECK (length(payload_streebog256) = 32),
+    cms_der BLOB NOT NULL CHECK (length(cms_der) > 0),
+    cades_level TEXT NOT NULL COLLATE BINARY CHECK (cades_level IN ('CADES_BES','CADES_X_LONG_TYPE1','CADES_E_A')),
+    t_sig_ms INTEGER CHECK (cades_level = 'CADES_BES' OR t_sig_ms IS NOT NULL),
+    next_restamp_at_ms INTEGER,
+    inspection_jcs TEXT NOT NULL CHECK (json_valid(inspection_jcs) = 1),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, signer_vault_id) REFERENCES hr_pii_vault (org_id, id),
+    FOREIGN KEY (org_id, envelope_id) REFERENCES doc_edo_envelope (org_id, id),
+    FOREIGN KEY (org_id, mchd_id) REFERENCES doc_mchd_registry (org_id, id),
+    CHECK ((id GLOB '[a-z][a-z][a-z]_[0-7]*' OR id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(id,instr(id,'_')+1)) = 26 AND substr(id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((org_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR org_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(org_id,instr(org_id,'_')+1)) = 26 AND substr(org_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((envelope_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR envelope_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(envelope_id,instr(envelope_id,'_')+1)) = 26 AND substr(envelope_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((actor_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR actor_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(actor_id,instr(actor_id,'_')+1)) = 26 AND substr(actor_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((challenge_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR challenge_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(challenge_id,instr(challenge_id,'_')+1)) = 26 AND substr(challenge_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((signer_vault_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR signer_vault_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(signer_vault_id,instr(signer_vault_id,'_')+1)) = 26 AND substr(signer_vault_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((mchd_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR mchd_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(mchd_id,instr(mchd_id,'_')+1)) = 26 AND substr(mchd_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS doc_ukep_challenge_uq ON doc_ukep_signature (org_id, challenge_id);
+CREATE INDEX IF NOT EXISTS doc_ukep_restamp_idx ON doc_ukep_signature (org_id, next_restamp_at_ms);
+
+-- Table: local_cades_enhance_queue
+CREATE TABLE IF NOT EXISTS local_cades_enhance_queue (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    signature_id TEXT NOT NULL COLLATE BINARY CHECK (length(signature_id) BETWEEN 30 AND 31),
+    next_attempt_at_ms INTEGER NOT NULL,
+    state TEXT NOT NULL COLLATE BINARY CHECK (state IN ('PENDING','DONE')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, signature_id) REFERENCES doc_ukep_signature (org_id, id),
+    CHECK ((id GLOB '[a-z][a-z][a-z]_[0-7]*' OR id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(id,instr(id,'_')+1)) = 26 AND substr(id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((org_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR org_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(org_id,instr(org_id,'_')+1)) = 26 AND substr(org_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    CHECK ((signature_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR signature_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(signature_id,instr(signature_id,'_')+1)) = 26 AND substr(signature_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS local_cades_enhance_signature_uq ON local_cades_enhance_queue (org_id, signature_id);
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party
