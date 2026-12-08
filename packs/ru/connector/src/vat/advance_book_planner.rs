@@ -200,7 +200,27 @@ fn build_issue_and_sales(
         corrects_row_id: None,
         created_at_ms: now_ms,
     };
-    match rate_code.split('/').next().unwrap_or(&rate_code) {
+    set_sales_rate(&mut row, &rate_code, net, vat)?;
+    let rate = RuVatBookLineRate {
+        id: TaxId::generate(),
+        org_id,
+        book_kind: "SALES".to_owned(),
+        book_row_id: sales_id,
+        vat_rate_code: rate_code,
+        base: net,
+        vat,
+        created_at_ms: now_ms,
+    };
+    Ok((invoice, row, rate))
+}
+
+pub(super) fn set_sales_rate(
+    row: &mut RuVatSalesBookRow,
+    rate_code: &str,
+    net: Money,
+    vat: Money,
+) -> Result<(), ProblemDetails> {
+    match rate_code.split('/').next().unwrap_or(rate_code) {
         "22" => (row.base_22, row.vat_22) = (net, vat),
         "10" => (row.base_10, row.vat_10) = (net, vat),
         "7" => (row.base_7, row.vat_7) = (net, vat),
@@ -214,17 +234,7 @@ fn build_issue_and_sales(
             ));
         }
     }
-    let rate = RuVatBookLineRate {
-        id: TaxId::generate(),
-        org_id,
-        book_kind: "SALES".to_owned(),
-        book_row_id: sales_id,
-        vat_rate_code: rate_code,
-        base: net,
-        vat,
-        created_at_ms: now_ms,
-    };
-    Ok((invoice, row, rate))
+    Ok(())
 }
 
 /// Plans pure operational records for an advance receipt (`ADVANCE_ASCHF` / `RATE_TOPUP_KSF`).

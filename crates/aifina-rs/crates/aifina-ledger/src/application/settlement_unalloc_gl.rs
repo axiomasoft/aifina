@@ -179,6 +179,7 @@ pub(crate) async fn build_vat_storno_restoration_group<R: SettlementRepository>(
     repo: &mut R,
     orig_vat_storno: &SealedGroup,
     occurred_on: BusinessDate,
+    vat_period: String,
     vat_sheet_kind: VatSheetKind,
     now_ms: i64,
 ) -> Result<PostingGroup, ProblemDetails> {
@@ -232,9 +233,7 @@ pub(crate) async fn build_vat_storno_restoration_group<R: SettlementRepository>(
         edo_received_on: None,
         occurred_on,
         tax_period_nu: None,
-        vat_period: Some(PinnedAdvanceVatCoordinator::vat_period_for_date(
-            occurred_on,
-        )),
+        vat_period: Some(vat_period),
         vat_sheet_kind: Some(vat_sheet_kind.as_str().to_owned()),
         functional_currency: orig_vat_storno.posting.functional_currency,
         recon_bridge_code: orig_vat_storno.posting.recon_bridge_code,

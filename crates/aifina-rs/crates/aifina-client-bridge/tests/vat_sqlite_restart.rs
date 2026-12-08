@@ -234,7 +234,10 @@ async fn ru_vat_books_stage6v_and_knd_survive_encrypted_restart() -> TestRes {
             .query_map([org.as_str()], |r| r.get::<_, String>(0))
             .and_then(Iterator::collect::<Result<Vec<_>, _>>)
             .map_err(|e| e.to_string())?;
-        assert_eq!(rebooked, ["RUB/1437/363", "RUB/3055/635"]);
+        assert_eq!(
+            rebooked,
+            ["RUB/1437/363", "RUB/3055/635", "USD/-50/-11", "USD/50/11"]
+        );
         Ok(())
     })?;
     let sib_core = reopen(&sib).await?;

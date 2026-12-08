@@ -7,12 +7,16 @@ use super::{VatEvidence, adv_clear_call, ccy};
 use crate::document_scenario::Call;
 use crate::settlement_scenario::fx_helpers::fx_inv;
 
-/// Exact rate breakdown on both positive replacements of the originally booked shipment.
+/// Rate breakdown for replacement deductions and the red/positive sales corrections on a later payment.
 pub const REBOOKED_RATES: &str = "SELECT r.currency_code || '/' || CAST(r.base_minor AS TEXT) || '/' || CAST(r.vat_minor AS TEXT) \
     FROM ru_vat_book_line_rate r JOIN ru_vat_purchase_book p ON p.org_id=r.org_id AND p.id=r.purchase_book_id \
     JOIN ru_vat_advance_clear c ON c.org_id=p.org_id AND c.purchase_book_id=p.id \
     JOIN fin_settlement_leg l ON l.org_id=c.org_id AND l.id=c.id JOIN fin_open_item a ON a.org_id=l.org_id AND a.id=l.open_item_id \
-    WHERE r.org_id=$1 AND a.contract_id='cnt_01J00000000000000000000431' AND p.corrects_row_id IS NOT NULL ORDER BY r.base_minor";
+    WHERE r.org_id=$1 AND a.contract_id='cnt_01J00000000000000000000431' AND p.corrects_row_id IS NOT NULL \
+    UNION ALL SELECT r.currency_code || '/' || CAST(r.base_minor AS TEXT) || '/' || CAST(r.vat_minor AS TEXT) \
+    FROM ru_vat_sales_book p JOIN ru_vat_book_line_rate r ON r.org_id=p.org_id AND r.sales_book_id=p.id \
+    JOIN ru_vat_invoice i ON i.org_id=p.org_id AND i.id=p.vat_invoice_id \
+    WHERE p.org_id=$1 AND i.number='RC-B' AND p.corrects_row_id IS NOT NULL ORDER BY 1";
 
 /// Checks each original FX purchase rate against the immutable inverse rate (once per correction).
 pub const INVERSE_RATES: &str = "SELECT c.sheet_kind FROM ru_vat_purchase_book c \
@@ -238,6 +242,8 @@ impl VatEvidence {
             );
         }
         super::fx_rewind::exercise(self, write, query).await?;
+        super::fx_reclassification::exercise(self, write, query).await?;
+        sheets.push("main".to_owned());
         sheets.push("main".to_owned());
         Ok(sheets)
     }
@@ -273,6 +279,7 @@ impl VatEvidence {
             "2026-07-01",
         )
         .await?;
-        balances(self, 0, query, 22, 22).await
+        balances(self, 0, query, 22, 22).await?;
+        super::fx_reclassification::restore(self, write, query).await
     }
 }

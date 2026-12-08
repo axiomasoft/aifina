@@ -233,7 +233,10 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
         .bind(c.org_id.as_str())
         .fetch_all(&admin)
         .await?;
-    assert_eq!(rebooked, ["RUB/1437/363", "RUB/3055/635"]);
+    assert_eq!(
+        rebooked,
+        ["RUB/1437/363", "RUB/3055/635", "USD/-50/-11", "USD/50/11"]
+    );
 
     books::verify_locked_precedence(
         &async |call| http_cmd(&app2, "chief-sess", call).await,

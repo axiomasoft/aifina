@@ -6,6 +6,7 @@
 pub mod advance_book_planner;
 mod advance_clearing;
 mod advance_rebooking;
+mod advance_reclassification;
 mod advance_unallocation;
 /// Pure `AdvanceVatCoordinatorPort` implementation + line 5b / col 11a / col 7a builders.
 pub mod advance_vat_76_coordinator;

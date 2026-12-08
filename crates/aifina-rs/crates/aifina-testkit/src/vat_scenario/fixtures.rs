@@ -17,6 +17,7 @@ use crate::tax_bundle::{Release, envelope};
 pub const BUYER_PARTY: &str = "pty_01J00000000000000000000421";
 /// Seller party seeded for purchase book & OS/NMA scenarios.
 pub const SELLER_PARTY: &str = "pty_01J00000000000000000000422";
+pub(super) const RECLASS_CONTRACT: &str = "cnt_01J00000000000000000000432";
 pub(super) const REWIND_CONTRACT: &str = "cnt_01J00000000000000000000431";
 /// Contract seeded for `BUYER_PARTY`.
 pub const BUYER_CONTRACT: &str = "cnt_01J00000000000000000000421";
@@ -46,6 +47,10 @@ pub(super) const REVERSAL_PURCHASE: &str = "doc_01J0000000000000000000042D";
 pub(super) const HISTORIC_PURCHASE: &str = "doc_01J0000000000000000000042F";
 pub(super) const OVERVALUED_PURCHASE: &str = "doc_01J0000000000000000000042E";
 
+pub(super) const RECLASS_ADVANCE_A: &str = "doc_01J0000000000000000000045G";
+pub(super) const RECLASS_ADVANCE_B: &str = "doc_01J0000000000000000000045H";
+pub(super) const RECLASS_SHIPMENT: &str = "doc_01J0000000000000000000045J";
+pub(super) const RECLASS_EARLIER: &str = "doc_01J0000000000000000000045K";
 pub(super) const REWIND_ADVANCE_A: &str = "doc_01J0000000000000000000044G";
 pub(super) const REWIND_ADVANCE_B: &str = "doc_01J0000000000000000000044H";
 pub(super) const REWIND_SHIPMENT: &str = "doc_01J0000000000000000000044J";
@@ -125,6 +130,10 @@ doc_01J0000000000000000000042D|vat_purchase_22|P-USD-REV|2026-04-12|USD|127|28
 doc_01J0000000000000000000042G|vat_advance_22|A-USD-2|2026-04-11|USD|123|22
 doc_01J0000000000000000000042H|vat_advance_22|A-USD-3|2026-04-11|USD|123|22
 doc_01J0000000000000000000042J|vat_shipment_22|S-FX-1|2026-04-20|RUB|4500|990
+doc_01J0000000000000000000045G|vat_advance_22|A-RC-1|2026-04-11|USD|123|22
+doc_01J0000000000000000000045H|vat_advance_22|A-RC-2|2026-04-21|USD|123|22
+doc_01J0000000000000000000045J|vat_shipment_22|S-RC-1|2026-04-20|RUB|4500|990
+doc_01J0000000000000000000045K|vat_shipment_22|S-RC-0|2026-04-19|RUB|9100|2002
 doc_01J0000000000000000000044G|vat_advance_22|A-RW-1|2026-04-11|USD|123|22
 doc_01J0000000000000000000044H|vat_advance_22|A-RW-2|2026-04-11|USD|123|22
 doc_01J0000000000000000000044J|vat_shipment_22|S-RW-1|2026-04-20|RUB|4500|990
@@ -250,6 +259,7 @@ INSERT INTO regc_package(id,created_at,version,channel,scope,content_schema_vers
 INSERT INTO party_party(id,org_id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path) VALUES('{BUYER_PARTY}','{org}',1000,'legal_entity','Buyer LLC','Buyer LLC','{{}}',{bt},{bf},'/') ON CONFLICT(org_id,id) DO NOTHING;
 INSERT INTO party_party(id,org_id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path) VALUES('{SELLER_PARTY}','{org}',1000,'legal_entity','Seller IP','Seller IP','{{}}',{bt},{bf},'/') ON CONFLICT(org_id,id) DO NOTHING;
 INSERT INTO cat_contract(id,org_id,created_at,party_id,contract_number,contract_date,currency,is_active) VALUES('{BUYER_CONTRACT}','{org}',1000,'{BUYER_PARTY}','BUY-2025/01','2025-10-01','RUB',{bt}) ON CONFLICT(org_id,id) DO NOTHING;
+INSERT INTO cat_contract(id,org_id,created_at,party_id,contract_number,contract_date,currency,is_active) VALUES('{RECLASS_CONTRACT}','{org}',1000,'{BUYER_PARTY}','VAT-RECLASS','2026-01-01','USD',{bt}) ON CONFLICT(org_id,id) DO NOTHING;
 INSERT INTO cat_contract(id,org_id,created_at,party_id,contract_number,contract_date,currency,is_active) VALUES('{REWIND_CONTRACT}','{org}',1000,'{BUYER_PARTY}','VAT-REWIND','2026-01-01','USD',{bt}) ON CONFLICT(org_id,id) DO NOTHING;
 INSERT INTO fin_account(id,org_id,code,book_scope,created_at,kind,currency,opened_on) VALUES('acc_01J00000000000000000000428','{org}','FX.SPOT','MGMT',1000,'active','RUB','2024-01-01') ON CONFLICT(org_id,id) DO NOTHING;
 INSERT INTO fin_account_version(id,org_id,account_id,code,created_at,account_class,account_kind,is_postable,is_tax_tracked_nu,name_i18n,parent_path,valid_from,recorded_at) VALUES('acv_01J00000000000000000000428','{org}','acc_01J00000000000000000000428','FX.SPOT',1000,'balance','active',{bt},{bf},'{{}}','/','2024-01-01',1000) ON CONFLICT(org_id,id) DO NOTHING;",
@@ -257,6 +267,8 @@ INSERT INTO fin_account_version(id,org_id,account_id,code,created_at,account_cla
     );
     for (suffix, doc, date, book, foreign, rate) in [
         ("G", FX_ADVANCE_A, "2026-04-11", "RSBU", 123, 90),
+        ("P", RECLASS_ADVANCE_A, "2026-04-11", "RSBU", 123, 90),
+        ("Q", RECLASS_ADVANCE_B, "2026-04-21", "RSBU", 123, 90),
         ("K", REWIND_ADVANCE_A, "2026-04-11", "RSBU", 123, 90),
         ("M", REWIND_ADVANCE_B, "2026-04-11", "RSBU", 123, 90),
         ("H", FX_ADVANCE_B, "2026-04-11", "RSBU", 123, 90),
@@ -280,6 +292,7 @@ INSERT INTO fin_account_version(id,org_id,account_id,code,created_at,account_cla
         ("G", "2026-04-11", 90_i64),
         ("J", "2026-04-20", 92),
         ("K", "2026-04-19", 92),
+        ("Q", "2026-04-21", 90),
     ] {
         let ms = aifina_core::BusinessDate::parse(date)
             .and_then(aifina_core::BusinessDate::to_utc_midnight_ms)

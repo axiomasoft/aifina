@@ -20,7 +20,12 @@ impl<D: VatSqlDriver> SqlRuVatRepo<D> {
         let sql = "SELECT DISTINCT p.filing_unit_id,p.vat_period FROM fin_settlement_leg l \
             JOIN ru_vat_advance_clear c ON c.org_id=l.org_id AND c.id=l.id \
             JOIN ru_vat_purchase_book p ON p.org_id=c.org_id AND p.id=c.purchase_book_id \
-            WHERE l.org_id=$1 AND l.batch_id=$2";
+            WHERE l.org_id=$1 AND l.batch_id=$2 \
+            UNION SELECT p.filing_unit_id,p.vat_period FROM fin_settlement_batch b \
+            JOIN fin_settlement_leg l ON l.org_id=b.org_id AND l.batch_id=b.id \
+            JOIN ru_vat_sales_book p ON p.org_id=l.org_id AND p.source_entry_id=b.vat_deduction_entry_id \
+                AND p.allocation_key=l.id AND p.corrects_row_id IS NOT NULL \
+            WHERE b.org_id=$1 AND b.id=$2 AND b.allocation_mode='retro_reclass'";
         let org = self.0.org_id().clone();
         let rows = self
             .0

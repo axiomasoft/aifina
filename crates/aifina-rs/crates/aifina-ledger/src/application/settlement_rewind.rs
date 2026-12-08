@@ -128,7 +128,11 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
             if matches!(sheet, Some((_, VatSheetKind::AdditionalSheet))) {
                 return Ok(SettlementReplay::default());
             }
-            if let Some(slice) = PriorAllocation::from_batch(b, &items_by_id, sheet.is_some())? {
+            if let Some(slice) = PriorAllocation::from_batch(
+                b,
+                &items_by_id,
+                b.batch.allocation_mode == AllocationMode::ClearingEntry && sheet.is_some(),
+            )? {
                 allocations.push(slice);
             }
         }
@@ -405,13 +409,8 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                     self.repo.insert_settlement_batch(&batch, &legs).await?;
                     if let Some(old) = original
                         && vat_slice.minor > 0
+                        && mode == AllocationMode::ClearingEntry
                     {
-                        if mode != AllocationMode::ClearingEntry {
-                            return Err(invalid_settlement(
-                                "aifina.ledger.booked_vat_reclassification",
-                                "reclassifying a booked advance deduction requires a statutory correction",
-                            ));
-                        }
                         self.repo
                             .rebook_settlement_vat(&old, &batch_id, now_ms)
                             .await?;

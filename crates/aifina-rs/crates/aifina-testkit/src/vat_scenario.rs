@@ -9,6 +9,7 @@ pub mod foreign_invoice;
 /// Historical FX deduction sealed using the original conversion of document VAT.
 pub mod foreign_purchase_history;
 mod fx_advances;
+mod fx_reclassification;
 mod fx_rewind;
 /// Settlement unallocation and its statutory VAT book inverse across both stores.
 pub mod fx_unallocation;

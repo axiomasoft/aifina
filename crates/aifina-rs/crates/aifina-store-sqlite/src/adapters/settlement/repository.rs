@@ -365,14 +365,7 @@ impl SettlementRepository for SqliteSettlementRepository<'_> {
         legs: &[SettlementLeg],
     ) -> Result<(), ProblemDetails> {
         super::repo_helpers::insert_settlement_batch(self.conn, batch, legs)?;
-        if let (Some(original), Some(storno)) =
-            (&batch.reversal_of_batch_id, &batch.vat_deduction_entry_id)
-        {
-            self.vat_repo()
-                .restore_settled_advance(original, storno, batch.created_at_ms)
-                .await?;
-        }
-        Ok(())
+        self.vat_repo().project_settlement_vat(batch).await
     }
 
     async fn verify_scope_ownership(
