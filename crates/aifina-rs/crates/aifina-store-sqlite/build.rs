@@ -16,6 +16,9 @@ use extra_tables::{ColKind, EXTRA_TABLES};
 fn col_expr(prefix: &str, name: &str, kind: ColKind, nullable: bool) -> String {
     match kind {
         ColKind::Text => format!("{prefix}.{name}"),
+        ColKind::Blob => format!(
+            r"CASE WHEN {prefix}.{name} IS NULL THEN NULL ELSE '\x' || lower(hex({prefix}.{name})) END"
+        ),
         ColKind::Int => {
             if nullable {
                 format!(
@@ -150,6 +153,7 @@ fn emit_cdc_triggers(
     nullable_org: bool,
     update_diff_only: bool,
 ) {
+    let replace_legacy_blob_encoding = cols.iter().any(|(_, k, _)| matches!(k, ColKind::Blob));
     let new_obj = json_obj_expr("NEW", cols);
     let old_obj = json_obj_expr("OLD", cols);
     let pk_new = pk_obj_expr("NEW", table, pk_cols);
@@ -204,6 +208,9 @@ fn emit_cdc_triggers(
         } else {
             ""
         };
+        if replace_legacy_blob_encoding {
+            let _ = writeln!(out, "DROP TRIGGER IF EXISTS trg_{table}_cdc_{suffix};");
+        }
         let _ = writeln!(
             out,
             "CREATE TRIGGER IF NOT EXISTS trg_{table}_cdc_{suffix}\n\
@@ -251,6 +258,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|c| {
                 let kind = match c.ty {
                     LogicalType::BoolFlag => ColKind::Bool,
+                    LogicalType::DigestBlob => ColKind::Blob,
                     LogicalType::MoneyMinorI64
                     | LogicalType::QtyMicroI64
                     | LogicalType::UnixEpochMsI64 => ColKind::Int,
@@ -260,8 +268,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     | LogicalType::SignedJcsText
                     | LogicalType::SearchableJson
                     | LogicalType::CanonicalText
-                    | LogicalType::SnapshotXid
-                    | LogicalType::DigestBlob => ColKind::Text,
+                    | LogicalType::SnapshotXid => ColKind::Text,
                 };
                 (c.name, kind, c.nullable)
             })

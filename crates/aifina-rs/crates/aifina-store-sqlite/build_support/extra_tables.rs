@@ -1,6 +1,7 @@
 #[derive(Clone, Copy)]
 pub(super) enum ColKind {
     Text,
+    Blob,
     Int,
     Bool,
 }
