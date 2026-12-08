@@ -230,4 +230,3 @@ CREATE TABLE IF NOT EXISTS pii_vault_destruction_act (
 ) STRICT;
 
 CREATE VIEW IF NOT EXISTS pii_destruction_act AS SELECT * FROM pii_vault_destruction_act;
-
