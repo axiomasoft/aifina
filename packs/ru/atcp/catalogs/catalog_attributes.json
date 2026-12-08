@@ -1,0 +1,98 @@
+{
+  "usn_year": {
+    "2026": {
+      "exemption_minor": "2000000000",
+      "legal_source_ref": "425-FZ:2025-11-28 + 176-FZ:2024-07-12",
+      "deflator_num": "1090",
+      "deflator_den": "1000",
+      "ip_fixed_minor": "5739000",
+      "ip_max_minor": "32181800",
+      "prior_exemption_minor": "2000000000",
+      "prior_five_minor": "25000000000",
+      "prior_hard_minor": "45000000000"
+    },
+    "2027": {
+      "exemption_minor": "2000000000",
+      "legal_source_ref": "228-FZ:2026-07-04",
+      "deflator_num": "1153",
+      "deflator_den": "1000",
+      "ip_fixed_minor": "6115400",
+      "ip_max_minor": "34292300",
+      "prior_exemption_minor": "2000000000",
+      "prior_five_minor": "27250000000",
+      "prior_hard_minor": "49050000000"
+    },
+    "2028": {
+      "exemption_minor": "2000000000",
+      "legal_source_ref": "228-FZ:2026-07-04"
+    },
+    "2029": {
+      "exemption_minor": "2000000000",
+      "legal_source_ref": "228-FZ:2026-07-04"
+    }
+  },
+  "usn_vat_mode": {
+    "EXEMPT_145": {
+      "rate_num": "0",
+      "rate_den": "1",
+      "deduction_mode": "NO_CREDIT"
+    },
+    "USN_VAT_5": {
+      "rate_num": "5",
+      "rate_den": "105",
+      "deduction_mode": "NO_CREDIT"
+    },
+    "USN_VAT_7": {
+      "rate_num": "7",
+      "rate_den": "107",
+      "deduction_mode": "NO_CREDIT"
+    },
+    "GENERAL_22": {
+      "rate_num": "22",
+      "rate_den": "122",
+      "deduction_mode": "FULL_CREDIT"
+    },
+    "OSNO": {
+      "rate_num": "22",
+      "rate_den": "122",
+      "deduction_mode": "FULL_CREDIT"
+    }
+  },
+  "usn": {
+    "policy": {
+      "currency": "RUB",
+      "rounding_mode": "HALF_UP",
+      "cap_rounding_mode": "FLOOR",
+      "five_base_minor": "25000000000",
+      "hard_base_minor": "45000000000",
+      "asset_base_minor": "20000000000",
+      "headcount_limit": "130",
+      "lock_quarters": "12",
+      "first_exit_quarters": "4",
+      "relocation_years": "3",
+      "rate_den": "100",
+      "income_rate_num": "6",
+      "profit_rate_num": "15",
+      "income_regional_floor_num": "1",
+      "profit_regional_floor_num": "5",
+      "minimum_num": "1",
+      "ip_additional_num": "1",
+      "ip_floor_minor": "30000000",
+      "employee_limit_num": "50",
+      "short_life_months": "36",
+      "medium_life_months": "180",
+      "recapture_years": "3",
+      "long_recapture_years": "10",
+      "single_year_weights": "1",
+      "medium_year_weights": "50 30 20",
+      "long_year_weights": "1 1 1 1 1 1 1 1 1 1"
+    }
+  },
+  "okved_4176r": {
+    "classes": {
+      "codes": "01 02 03 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 35 36 37 38 39 41 42 43 45 46 47 49 50 51 52 53 55 56 58 59 60 61 62 63 64 65 66 68 69 70 71 72 73 74 75 77 78 79 80 81 82 84 85 86 87 88 90 91 92 93 94 95 96 97 98 99",
+      "exclusions": "64.92.6 65.11 65.30 92.1",
+      "source": "4176-r:2025-12-30"
+    }
+  }
+}

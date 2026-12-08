@@ -22,6 +22,7 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 pub mod json;
 /// Checked integer arithmetic, explicit rounding modes, and Hamilton allocation.
 pub mod math;
+mod usn;
 /// Pure RU VAT period procedures.
 pub mod vat;
 
@@ -31,6 +32,17 @@ use alloc::vec::Vec;
 
 use crate::json::{JVal, parse_json};
 use crate::math::PackErr;
+
+/// Execute one country procedure against a host-prefetched snapshot (native or WIT).
+pub fn dispatch_procedure(code: &str, snapshot: &str) -> Result<Vec<vat::DeltaOut>, PackErr> {
+    match code {
+        "RU_USN_THRESHOLD_EVAL"
+        | "RU_USN_TAX_AND_IP_CALC"
+        | "RU_USN_KUDIR_LATTICE"
+        | "ru.kudir.evaluate_lattice" => usn::run(code, snapshot),
+        _ => vat::dispatch_procedure(code, snapshot),
+    }
+}
 
 /// Pure return compilation shared between compact and streaming exports.
 pub fn compile_return_xml(
@@ -125,8 +137,8 @@ mod wit_export {
             procedure_code: String,
             batch_snapshot_jcs: String,
         ) -> Result<Vec<LedgerDelta>, PackError> {
-            let deltas = crate::vat::dispatch_procedure(&procedure_code, &batch_snapshot_jcs)
-                .map_err(map_err)?;
+            let deltas =
+                crate::dispatch_procedure(&procedure_code, &batch_snapshot_jcs).map_err(map_err)?;
             Ok(deltas
                 .into_iter()
                 .map(|d| LedgerDelta {

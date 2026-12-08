@@ -32,16 +32,7 @@ fn resolve_wasm_path() -> PathBuf {
 }
 
 #[test]
-fn signed_atcp_manifest_matches_data_and_wasm_component_passes_zero_float_policy() {
-    let wasm = std::fs::read(resolve_wasm_path()).expect("compiled wasm32-wasip2 component");
-    validate_wasm_policy(&wasm, 16 << 20, true).expect("0-float & zero-IO WASI 0.2 policy");
-    let wasm_sha = hex::encode(Sha256::digest(&wasm));
-
-    let raw: serde_json::Value = serde_json::from_str(BUNDLED_MANIFEST_JCS).expect("json");
-    assert_eq!(
-        canonicalize_jcs_bytes(&raw).expect("jcs"),
-        BUNDLED_MANIFEST_JCS.as_bytes()
-    );
+fn atcp_manifest_has_trusted_publisher_signature() {
     let pub_bytes: [u8; 32] = hex::decode(RU_PACK_PUBLISHER_PUBKEY_HEX)
         .expect("hex")
         .try_into()
@@ -59,7 +50,22 @@ fn signed_atcp_manifest_matches_data_and_wasm_component_passes_zero_float_policy
     let sig = Signature::from_slice(BUNDLED_MANIFEST_SIG).expect("sig");
     vk.verify_strict(BUNDLED_MANIFEST_JCS.as_bytes(), &sig)
         .expect("ed25519 verify");
+    let mut altered = BUNDLED_MANIFEST_JCS.as_bytes().to_vec();
+    altered.push(b' ');
+    assert!(vk.verify_strict(&altered, &sig).is_err());
+}
 
+#[test]
+fn atcp_inventory_matches_data_and_wasm_component_passes_zero_float_policy() {
+    let wasm = std::fs::read(resolve_wasm_path()).expect("compiled wasm32-wasip2 component");
+    validate_wasm_policy(&wasm, 16 << 20, true).expect("0-float & zero-IO WASI 0.2 policy");
+    let wasm_sha = hex::encode(Sha256::digest(&wasm));
+
+    let raw: serde_json::Value = serde_json::from_str(BUNDLED_MANIFEST_JCS).expect("json");
+    assert_eq!(
+        canonicalize_jcs_bytes(&raw).expect("jcs"),
+        BUNDLED_MANIFEST_JCS.as_bytes()
+    );
     let archive = bundled_archive(Some(wasm));
     let inv = raw["files"].as_array().expect("files");
     assert_eq!(inv.len(), archive.files.len());
@@ -87,7 +93,9 @@ fn signed_atcp_manifest_matches_data_and_wasm_component_passes_zero_float_policy
         ("pack.ru.vat.2026", "RU", Some(wasm_sha.as_str()))
     );
     assert!(
-        (d.rules.len(), d.presets.len()) == (14, 3)
+        d.presets.iter().any(|p| p.code == "ru_osno_vat_22")
+            && d.presets.iter().any(|p| p.code == "ru_usn_vat_7_2027")
+            && d.catalog_attrs.contains_key("usn_year")
             && d.forms.contains_key("KND1151001")
             && d.rules
                 .iter()
@@ -199,4 +207,129 @@ fn wasmtime_batch_host_executes_art170_transition_agent_fiscal_and_streaming() {
                 .contains(r#""allocated_ohr_exempt_minor":"10""#)
     );
     assert!(gd[3].metadata_json.contains(r#""credit_account":"19.04""#));
+}
+
+#[test]
+fn usn_component_matches_native_deltas_for_each_batch_entrypoint() {
+    use serde_json::json;
+    let wasm = std::fs::read(resolve_wasm_path()).expect("wasm");
+    let sha = hex::encode(Sha256::digest(&wasm));
+    let mut host =
+        TaxPackHost::from_verified_source(&wasm, &sha, ORG, 1_770_000_000_000).expect("WIT host");
+    let archive = bundled_archive(None);
+    let (_, parsed) = archive.parse().expect("pack inventory and CEL");
+    let amount = |minor: &str| json!({"minor":minor,"currency":"RUB"});
+    let lot = json!({"category":"GOODS_RESALE","root_cost_lot_id":"tax_01J00000000000000000000001",
+        "event_date":"2026-10-22","is_received_in_stock":true,"qty_rec_micro":"10",
+        "sold_qty_cum_micro":"8","written_off_qty_micro":"0","cost_net":amount("10000000"),
+        "input_vat":amount("2200000"),"paid_cum":amount("6100000"),"recognized_net":amount("0"),
+        "recognized_vat":amount("0"),"vat_kudir_mode":"SEPARATE_KUDIR_LINE","cut_to_full_credit":false});
+    for (code, mut batch, expected) in [
+        (
+            "RU_USN_THRESHOLD_EVAL",
+            json!({"event_date":"2026-10-22","operation":"ASSESS",
+            "current_vat_mode":"USN_VAT_5","chosen_vat_mode":"USN_VAT_5","headcount":1,
+            "ytd_before_receipt":amount("2000000001"),"cash_receipt":amount("10500000"),
+            "residual_assets":amount("0")}),
+            vec![(10_000_000, 500_000)],
+        ),
+        (
+            "RU_USN_TAX_AND_IP_CALC",
+            json!({"tax_year":2026,"period":"Q1","basis":"INCOME",
+            "ytd_income":amount("10000"),"ytd_expense":amount("0"),"prior_advances":amount("0"),
+            "employee_contributions_paid":amount("0"),"additional_carry_in":amount("0"),
+            "individual_entrepreneur":false,"has_employees":false}),
+            vec![(0, 600)],
+        ),
+        (
+            "RU_USN_KUDIR_LATTICE",
+            json!({"rows":[lot]}),
+            vec![(5_000_000, 0), (1_100_000, 0)],
+        ),
+        (
+            "ru.kudir.evaluate_lattice",
+            json!({"rows":[lot]}),
+            vec![(5_000_000, 0), (1_100_000, 0)],
+        ),
+    ] {
+        batch["catalog_attrs"] = json!(parsed.catalog_attrs);
+        let wire = String::from_utf8(canonicalize_jcs_bytes(&batch).expect("canonical input"))
+            .expect("UTF-8");
+        let native = aifina_pack_ru_wasm::dispatch_procedure(code, &wire).expect("native");
+        let guest = host
+            .run_period_procedure(code, &wire)
+            .expect("real WASI component");
+        assert_eq!(
+            guest
+                .iter()
+                .map(|d| (d.base_minor, d.tax_minor))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(native.len(), guest.len());
+        for (n, g) in native.iter().zip(guest) {
+            assert_eq!(
+                (
+                    &n.entry_kind,
+                    n.sign,
+                    &n.tags,
+                    &n.gl_account_code,
+                    &n.metadata_json
+                ),
+                (
+                    &g.entry_kind,
+                    g.sign,
+                    &g.tags,
+                    &g.gl_account_code,
+                    &g.metadata_json
+                )
+            );
+            let metadata: serde_json::Value =
+                serde_json::from_str(&g.metadata_json).expect("metadata");
+            assert_eq!(
+                canonicalize_jcs_bytes(&metadata).expect("JCS"),
+                g.metadata_json.as_bytes()
+            );
+        }
+    }
+}
+
+#[test]
+fn dated_onboarding_presets_run_with_confirmed_income_windows() {
+    use aifina_tax::domain::cel::Predicate;
+    let (_, pack) = bundled_archive(None).parse().expect("parsed pack");
+    for (preset, year, prior, current, expected) in [
+        ("ru_usn_vat_5", 2026, None, None, false),
+        ("ru_usn_vat_5", 2026, None, Some(2_000_000_000_i64), false),
+        ("ru_usn_vat_5", 2026, None, Some(2_400_000_000), true),
+        (
+            "ru_usn_vat_general",
+            2026,
+            Some(2_400_000_000_i64),
+            None,
+            true,
+        ),
+        ("ru_usn_vat_7_2027", 2027, Some(28_000_000_000), None, true),
+        ("ru_usn_vat_5_2027", 2027, Some(28_000_000_000), None, false),
+        ("ru_usn_vat_5", 2027, None, Some(2_400_000_000), false),
+    ] {
+        let p = pack
+            .presets
+            .iter()
+            .find(|p| p.code == preset)
+            .expect("preset");
+        let facts = BTreeMap::from([
+            ("tax_year".into(), i64::from(year).into()),
+            ("has_current".into(), current.is_some().into()),
+            ("has_prior".into(), prior.is_some().into()),
+            ("current_income_minor".into(), current.unwrap_or(0).into()),
+            ("prior_income_minor".into(), prior.unwrap_or(0).into()),
+        ]);
+        let rule = Predicate::compile(&p.eligibility).expect("signed CEL program");
+        assert_eq!(
+            rule.evaluate(&facts, Default::default(), p.exponent, || || false)
+                .expect("eligibility"),
+            expected
+        );
+    }
 }

@@ -10,12 +10,15 @@
     "currency": "RUB",
     "exponent": 2,
     "coa_profile": "rsbu_94n",
-    "threshold": { "minor": "2000000000", "currency": "RUB" },
+    "threshold": {
+      "minor": "2000000000",
+      "currency": "RUB"
+    },
     "threshold_rule": "ru.vat.0.export"
   },
   {
     "code": "ru_usn_vat_5",
-    "eligibility": "turnover_minor > 2000000000 && turnover_minor <= 25000000000",
+    "eligibility": "tax_year == 2026 && ((has_current && current_income_minor > 2000000000) || (has_prior && prior_income_minor > 2000000000)) && (!has_current || current_income_minor <= 27250000000) && (!has_prior || prior_income_minor <= 25000000000)",
     "name": "USN Special VAT 5% (No Credit)",
     "tax_family": "INDIRECT_VAT_GST",
     "accounting_basis": "ACCRUAL",
@@ -24,12 +27,15 @@
     "currency": "RUB",
     "exponent": 2,
     "coa_profile": "rsbu_94n",
-    "threshold": { "minor": "25000000000", "currency": "RUB" },
+    "threshold": {
+      "minor": "27250000000",
+      "currency": "RUB"
+    },
     "threshold_rule": "ru.vat.5.direct"
   },
   {
     "code": "ru_usn_vat_7",
-    "eligibility": "turnover_minor > 25000000000 && turnover_minor <= 45000000000",
+    "eligibility": "tax_year == 2026 && ((has_current && current_income_minor > 27250000000) || (has_prior && prior_income_minor > 25000000000)) && (!has_current || current_income_minor <= 49050000000) && (!has_prior || prior_income_minor <= 45000000000)",
     "name": "USN Special VAT 7% (No Credit)",
     "tax_family": "INDIRECT_VAT_GST",
     "accounting_basis": "ACCRUAL",
@@ -38,7 +44,112 @@
     "currency": "RUB",
     "exponent": 2,
     "coa_profile": "rsbu_94n",
-    "threshold": { "minor": "45000000000", "currency": "RUB" },
+    "threshold": {
+      "minor": "49050000000",
+      "currency": "RUB"
+    },
     "threshold_rule": "ru.vat.7.direct"
+  },
+  {
+    "code": "ru_usn_vat_general",
+    "eligibility": "tax_year == 2026 && ((has_current && current_income_minor > 2000000000) || (has_prior && prior_income_minor > 2000000000)) && (!has_current || current_income_minor <= 49050000000) && (!has_prior || prior_income_minor <= 45000000000)",
+    "name": "USN general VAT",
+    "tax_family": "INDIRECT_VAT_GST",
+    "accounting_basis": "ACCRUAL",
+    "deduction_mode": "FULL_CREDIT",
+    "filing_cadence": "QUARTERLY",
+    "currency": "RUB",
+    "exponent": 2,
+    "coa_profile": "rsbu_94n",
+    "threshold": {
+      "minor": "49050000000",
+      "currency": "RUB"
+    },
+    "threshold_rule": "ru.vat.22.direct"
+  },
+  {
+    "code": "ru_usn_vat_exempt",
+    "eligibility": "tax_year == 2026 && (!has_current || current_income_minor <= 2000000000) && (!has_prior || prior_income_minor <= 2000000000)",
+    "name": "USN automatic exemption",
+    "tax_family": "INDIRECT_VAT_GST",
+    "accounting_basis": "ACCRUAL",
+    "deduction_mode": "NO_CREDIT",
+    "filing_cadence": "QUARTERLY",
+    "currency": "RUB",
+    "exponent": 2,
+    "coa_profile": "rsbu_94n",
+    "threshold": {
+      "minor": "2000000000",
+      "currency": "RUB"
+    },
+    "threshold_rule": "ru.vat.0.export"
+  },
+  {
+    "code": "ru_usn_vat_5_2027",
+    "eligibility": "tax_year == 2027 && ((has_current && current_income_minor > 2000000000) || (has_prior && prior_income_minor > 2000000000)) && (!has_current || current_income_minor <= 28825000000) && (!has_prior || prior_income_minor <= 27250000000)",
+    "name": "USN Special VAT 5% (No Credit)",
+    "tax_family": "INDIRECT_VAT_GST",
+    "accounting_basis": "ACCRUAL",
+    "deduction_mode": "NO_CREDIT",
+    "filing_cadence": "QUARTERLY",
+    "currency": "RUB",
+    "exponent": 2,
+    "coa_profile": "rsbu_94n",
+    "threshold": {
+      "minor": "28825000000",
+      "currency": "RUB"
+    },
+    "threshold_rule": "ru.vat.5.direct"
+  },
+  {
+    "code": "ru_usn_vat_7_2027",
+    "eligibility": "tax_year == 2027 && ((has_current && current_income_minor > 28825000000) || (has_prior && prior_income_minor > 27250000000)) && (!has_current || current_income_minor <= 51885000000) && (!has_prior || prior_income_minor <= 49050000000)",
+    "name": "USN Special VAT 7% (No Credit)",
+    "tax_family": "INDIRECT_VAT_GST",
+    "accounting_basis": "ACCRUAL",
+    "deduction_mode": "NO_CREDIT",
+    "filing_cadence": "QUARTERLY",
+    "currency": "RUB",
+    "exponent": 2,
+    "coa_profile": "rsbu_94n",
+    "threshold": {
+      "minor": "51885000000",
+      "currency": "RUB"
+    },
+    "threshold_rule": "ru.vat.7.direct"
+  },
+  {
+    "code": "ru_usn_vat_general_2027",
+    "eligibility": "tax_year == 2027 && ((has_current && current_income_minor > 2000000000) || (has_prior && prior_income_minor > 2000000000)) && (!has_current || current_income_minor <= 51885000000) && (!has_prior || prior_income_minor <= 49050000000)",
+    "name": "USN general VAT",
+    "tax_family": "INDIRECT_VAT_GST",
+    "accounting_basis": "ACCRUAL",
+    "deduction_mode": "FULL_CREDIT",
+    "filing_cadence": "QUARTERLY",
+    "currency": "RUB",
+    "exponent": 2,
+    "coa_profile": "rsbu_94n",
+    "threshold": {
+      "minor": "51885000000",
+      "currency": "RUB"
+    },
+    "threshold_rule": "ru.vat.22.direct"
+  },
+  {
+    "code": "ru_usn_vat_exempt_2027",
+    "eligibility": "tax_year == 2027 && (!has_current || current_income_minor <= 2000000000) && (!has_prior || prior_income_minor <= 2000000000)",
+    "name": "USN automatic exemption",
+    "tax_family": "INDIRECT_VAT_GST",
+    "accounting_basis": "ACCRUAL",
+    "deduction_mode": "NO_CREDIT",
+    "filing_cadence": "QUARTERLY",
+    "currency": "RUB",
+    "exponent": 2,
+    "coa_profile": "rsbu_94n",
+    "threshold": {
+      "minor": "2000000000",
+      "currency": "RUB"
+    },
+    "threshold_rule": "ru.vat.0.export"
   }
 ]

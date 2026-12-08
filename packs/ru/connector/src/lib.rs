@@ -44,6 +44,10 @@ pub const BUNDLED_MANIFEST_SIG: &[u8] = include_bytes!("../../atcp/manifest.jcs.
 pub fn bundled_archive(module: Option<Vec<u8>>) -> Archive {
     let files = [
         (
+            "catalogs/catalog_attributes.json",
+            include_str!("../../atcp/catalogs/catalog_attributes.json"),
+        ),
+        (
             "catalogs/coverage_registry.json",
             include_str!("../../atcp/catalogs/coverage_registry.json"),
         ),
