@@ -63,6 +63,7 @@ impl ApiState {
             clock_fn,
         ));
         Self {
+            edo: None,
             bank: None,
             config,
             ready: AtomicBool::new(true),
@@ -215,6 +216,7 @@ impl ApiState {
             ),
         );
         Self {
+            edo: None,
             bank: None,
             config,
             ready: AtomicBool::new(true),

@@ -4033,7 +4033,7 @@ CREATE TABLE IF NOT EXISTS doc_edo_envelope (
     org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
     operator_code TEXT NOT NULL COLLATE BINARY CHECK (length(trim(operator_code)) > 0),
     box_id TEXT NOT NULL COLLATE BINARY CHECK (length(trim(box_id)) > 0),
-    document_id TEXT NOT NULL COLLATE BINARY CHECK (length(document_id) BETWEEN 30 AND 31),
+    document_id TEXT COLLATE BINARY CHECK ((document_id IS NULL OR (length(document_id) BETWEEN 30 AND 31))),
     counterparty_participant_id TEXT NOT NULL COLLATE BINARY,
     message_id TEXT COLLATE BINARY,
     entity_id TEXT COLLATE BINARY CHECK ((message_id IS NULL) = (entity_id IS NULL)),
@@ -4042,6 +4042,29 @@ CREATE TABLE IF NOT EXISTS doc_edo_envelope (
     FOREIGN KEY (org_id, document_id) REFERENCES doc_primary_header (org_id, id)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS doc_edo_envelope_entity_uq ON doc_edo_envelope (org_id, operator_code, box_id, message_id, entity_id);
+
+-- Table: doc_edo_artifact
+CREATE TABLE IF NOT EXISTS doc_edo_artifact (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    edo_state TEXT NOT NULL COLLATE BINARY,
+    custody_refs_jcs TEXT NOT NULL COLLATE BINARY,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, id) REFERENCES doc_edo_envelope (org_id, id)
+) STRICT;
+
+-- Table: doc_edo_delivery
+CREATE TABLE IF NOT EXISTS doc_edo_delivery (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    delivery_key TEXT NOT NULL COLLATE BINARY,
+    effect_jcs TEXT NOT NULL COLLATE BINARY,
+    state TEXT NOT NULL COLLATE BINARY CHECK (state IN ('PENDING','DONE')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS doc_edo_delivery_key_uq ON doc_edo_delivery (org_id, delivery_key);
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

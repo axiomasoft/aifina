@@ -51,6 +51,8 @@ pub(crate) fn admit(
     now: i64,
 ) -> Result<(), ProblemDetails> {
     let ability = match template {
+        super::edo::LIST => "edo.envelope.read",
+        super::edo::SYNC | super::edo::REPLY => "edo.envelope.stage_reply",
         ROOT => "doc.primary.draft",
         ONE | RENDER => "doc.primary.read",
         POST => "doc.primary.post",
@@ -63,14 +65,19 @@ pub(crate) fn admit(
     {
         return Err(p);
     }
-    if template == POST {
+    if matches!(template, POST | super::edo::REPLY) {
+        let field = if template == POST {
+            "docId"
+        } else {
+            "envelopeId"
+        };
         let id =
             DocumentId::parse(path.split('/').rev().nth(1).unwrap_or_default()).map_err(bad)?;
         let obj = body
             .as_object_mut()
-            .ok_or_else(|| bad("posting fields required"))?;
+            .ok_or_else(|| bad("expected command object"))?;
         if obj
-            .insert("docId".into(), json!(id))
+            .insert(field.into(), json!(id))
             .is_some_and(|v| v != json!(id))
         {
             return Err(bad("document identity conflicts with path"));

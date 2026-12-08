@@ -433,18 +433,18 @@ async fn bank_smoke_router_queue_ticket_webhook_and_refresh_cas() -> Result<(), 
     Ok(())
 }
 
+#[path = "acquiring_smoke.rs"]
+mod acquiring;
 #[path = "payment_order_smoke.rs"]
 mod payment_orders;
 #[path = "statement_smoke.rs"]
 mod statements;
-
-#[path = "acquiring_smoke.rs"]
-mod acquiring;
 #[path = "treasury_smoke.rs"]
 mod treasury;
 
+#[path = "edo_smoke.rs"]
+mod edo;
 #[path = "forecast_smoke.rs"]
 mod forecast;
-
 #[path = "primary_doc_smoke.rs"]
 mod primary_docs;

@@ -4,8 +4,14 @@
 //! 0 hardcoded tax rates or account codes — all parameters load from signed `packs/ru/atcp/`).
 
 #![forbid(unsafe_code)]
+pub mod diadoc_v8_adapter;
+pub mod edo_commands;
+pub mod edo_sync_worker;
+mod gis_epd_adapter;
 pub mod law_watch;
+mod offline_zip_edo_adapter;
 pub mod primary_print;
+pub mod saby_4tuple_adapter;
 pub mod universal_message_cutoff_policy;
 pub mod universal_messages_us;
 pub mod upd_503_ukd_502;

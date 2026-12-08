@@ -210,3 +210,22 @@ fn apply_local_schema(
 
 #[cfg(test)]
 mod law_watch;
+
+impl LocalCoreEngine {
+    async fn deliver_edo(
+        &self,
+        ctx: &aifina_core::TenantCtx,
+        key: &str,
+    ) -> Result<(), aifina_core::ProblemDetails> {
+        use aifina_core::ProblemDetails;
+        use aifina_store_sqlite::edo_repo::SqliteEdoStore;
+        let relay = crate::EDO_CONNECTOR.try_with(Arc::clone).map_err(|_| {
+            ProblemDetails::from_code("aifina.edo.unavailable", "native EDO unavailable")
+                .with_status(503)
+        })?;
+        let store = SqliteEdoStore(self.host.clone(), self.authority.clone());
+        relay
+            .deliver(ctx, key, &store, &self.cas, jiff::Timestamp::now())
+            .await
+    }
+}

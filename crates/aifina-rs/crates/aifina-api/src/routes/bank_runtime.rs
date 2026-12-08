@@ -20,7 +20,7 @@ pub(crate) fn unavailable() -> ProblemDetails {
     )
     .with_status(503)
 }
-struct Gateway(PayrollGateway);
+pub(super) struct Gateway(pub(super) PayrollGateway);
 impl EgressPort for Gateway {
     fn send_signed_or_pinned_request<'a>(
         &'a self,

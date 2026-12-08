@@ -25,6 +25,11 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
         &aifina_schema_gen::primary_doc_tables::upgrade_sql(true)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?,
     );
+    ddl.push_str(
+        &aifina_schema_gen::edo_tables::upgrade_sql(true)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?,
+    );
+    ddl.push_str("ALTER TABLE doc_edo_envelope ALTER COLUMN document_id DROP NOT NULL;");
     ddl.push_str(super::ru_tks::MIGRATION);
     ddl.push_str(&aifina_schema_gen::bank_tables::acquiring_pg_upgrade());
     ddl.push_str(crate::treasury::MIGRATION);
@@ -42,15 +47,18 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
 
 pub(crate) mod transaction;
 use aifina_pack_ru_bank::storage as bank;
+use aifina_pack_ru_connector::edo_commands as edo;
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
     super::primary_docs::command_ability(key)
+        .or_else(|| edo::command_ability(key))
         .or_else(|| bank::command_ability(key))
         .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::command_ability(key))
 }
 /// Semantic views served by this transaction adapter.
 pub fn query_ability(key: &str) -> Option<&'static str> {
     aifina_docs::storage::query_ability(key)
+        .or_else(|| edo::query_ability(key))
         .or_else(|| bank::query_ability(key))
         .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::query_ability(key))
 }
@@ -79,6 +87,23 @@ pub async fn command(
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
     if super::primary_docs::command_ability(key).is_some() {
         return super::primary_docs::command(conn, ctx, key, &raw, idempotency, now).await;
+    }
+    if edo::command_ability(key).is_some() {
+        if crate::current_pg_sandbox_mode() {
+            return Err(ProblemDetails::from_code(
+                "aifina.authz.access_denied",
+                "EDO requires a live organization",
+            )
+            .with_status(403));
+        }
+        return edo::enqueue(
+            &mut transaction::Transaction(conn),
+            ctx,
+            key,
+            payload,
+            idempotency,
+        )
+        .await;
     }
     if bank::command_ability(key).is_some() {
         return bank::enqueue(
@@ -121,6 +146,9 @@ pub async fn query(
             now,
         )
         .await;
+    }
+    if edo::query_ability(key).is_some() {
+        return edo::envelopes(&mut transaction::Transaction(conn), ctx).await;
     }
     if bank::query_ability(key).is_some() {
         let filters =

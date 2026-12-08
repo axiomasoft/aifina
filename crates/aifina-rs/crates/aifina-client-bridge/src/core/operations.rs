@@ -208,6 +208,9 @@ impl LocalCoreEngine {
         } else {
             None
         };
+        let edo_key =
+            aifina_pack_ru_connector::edo_commands::command_ability(&envelope.command_type)
+                .map(|_| envelope.idempotency_key.clone());
         let bank_key = matches!(
             envelope.command_type.as_str(),
             aifina_pack_ru_bank::storage::QR
@@ -245,6 +248,11 @@ impl LocalCoreEngine {
             }
             .map_err(problem_from_core)?;
 
+            if let Some(key) = edo_key {
+                self.deliver_edo(&ctx, &key)
+                    .await
+                    .map_err(problem_from_core)?;
+            }
             if let Some(key) = bank_key
                 && let Ok(proxy) = crate::BANK_CONNECTOR.try_with(std::sync::Arc::clone)
             {

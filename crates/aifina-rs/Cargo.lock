@@ -107,6 +107,7 @@ dependencies = [
  "aifina-testkit",
  "aifina-treasury",
  "aifina-wasm-host",
+ "aifina-xml-xsd",
  "arc-swap",
  "axum",
  "axum-range",
@@ -521,6 +522,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "url",
  "zip",
 ]
 

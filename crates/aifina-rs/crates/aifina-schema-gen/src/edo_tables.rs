@@ -8,6 +8,18 @@ use crate::{
 const CURSOR: &str = "doc_edo_sync_cursor";
 const ENVELOPE: &str = "doc_edo_envelope";
 
+/// Install mailbox projections and delivery records using the same definitions as the baseline.
+pub fn upgrade_sql(pg: bool) -> Result<String, crate::SchemaGenError> {
+    tables()
+        .iter()
+        .map(if pg {
+            crate::DualDbDdlCompiler::compile_pg19
+        } else {
+            crate::DualDbDdlCompiler::compile_sqlite_strict
+        })
+        .collect()
+}
+
 pub(crate) fn tables() -> Vec<TableSpec> {
     let policy = MutabilityPolicy::MutableTenant {
         allow_delete: false,
@@ -25,7 +37,7 @@ pub(crate) fn tables() -> Vec<TableSpec> {
     ]);
     let mut envelope = mailbox.to_vec();
     envelope.extend([
-        req("document_id", Id),
+        opt("document_id", Id),
         req("counterparty_participant_id", Text),
         opt("message_id", Text),
         opt("entity_id", Text).with_check("(message_id IS NULL) = (entity_id IS NULL)"),
@@ -55,12 +67,37 @@ pub(crate) fn tables() -> Vec<TableSpec> {
                 ],
             )],
         ),
+        tbl(
+            "doc_edo_artifact",
+            vec![req("edo_state", Text), req("custody_refs_jcs", Text)],
+            policy,
+            vec![],
+        ),
+        tbl(
+            "doc_edo_delivery",
+            vec![
+                req("delivery_key", Text),
+                req("effect_jcs", Text),
+                req("state", Text).with_check("state IN ('PENDING','DONE')"),
+            ],
+            policy,
+            vec![uq(
+                "doc_edo_delivery_key_uq",
+                vec!["org_id", "delivery_key"],
+            )],
+        ),
     ]
 }
 
 pub(crate) fn append_foreign_keys(table: &str, ddl: &mut String) {
-    if matches!(table, CURSOR | ENVELOPE) {
+    if matches!(
+        table,
+        CURSOR | ENVELOPE | "doc_edo_delivery" | "doc_edo_artifact"
+    ) {
         ddl.push_str(",\n    FOREIGN KEY (org_id) REFERENCES core_organization (id)");
+    }
+    if table == "doc_edo_artifact" {
+        ddl.push_str(",\n    FOREIGN KEY (org_id, id) REFERENCES doc_edo_envelope (org_id, id)");
     }
     if table == ENVELOPE {
         ddl.push_str(

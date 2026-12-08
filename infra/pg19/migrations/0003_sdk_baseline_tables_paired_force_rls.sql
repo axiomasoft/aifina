@@ -5013,7 +5013,7 @@ CREATE TABLE IF NOT EXISTS public.doc_edo_envelope (
     org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     operator_code TEXT COLLATE "C" NOT NULL CHECK (length(trim(operator_code)) > 0),
     box_id TEXT COLLATE "C" NOT NULL CHECK (length(trim(box_id)) > 0),
-    document_id TEXT COLLATE "C" NOT NULL CHECK (document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    document_id TEXT COLLATE "C" CHECK ((document_id IS NULL OR (document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     counterparty_participant_id TEXT COLLATE "C" NOT NULL,
     message_id TEXT COLLATE "C",
     entity_id TEXT COLLATE "C" CHECK ((message_id IS NULL) = (entity_id IS NULL)),
@@ -5025,6 +5025,35 @@ CREATE UNIQUE INDEX IF NOT EXISTS doc_edo_envelope_entity_uq ON public.doc_edo_e
 CALL axioma.install_paired_force_rls('public', 'doc_edo_envelope', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_doc_edo_envelope_trunc ON public.doc_edo_envelope;
 CREATE TRIGGER trg_worm_doc_edo_envelope_trunc BEFORE TRUNCATE ON public.doc_edo_envelope FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.doc_edo_artifact
+CREATE TABLE IF NOT EXISTS public.doc_edo_artifact (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    edo_state TEXT COLLATE "C" NOT NULL,
+    custody_refs_jcs TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, id) REFERENCES doc_edo_envelope (org_id, id)
+);
+CALL axioma.install_paired_force_rls('public', 'doc_edo_artifact', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_edo_artifact_trunc ON public.doc_edo_artifact;
+CREATE TRIGGER trg_worm_doc_edo_artifact_trunc BEFORE TRUNCATE ON public.doc_edo_artifact FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.doc_edo_delivery
+CREATE TABLE IF NOT EXISTS public.doc_edo_delivery (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    delivery_key TEXT COLLATE "C" NOT NULL,
+    effect_jcs TEXT COLLATE "C" NOT NULL,
+    state TEXT COLLATE "C" NOT NULL CHECK (state IN ('PENDING','DONE')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_edo_delivery_key_uq ON public.doc_edo_delivery (org_id, delivery_key);
+CALL axioma.install_paired_force_rls('public', 'doc_edo_delivery', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_edo_delivery_trunc ON public.doc_edo_delivery;
+CREATE TRIGGER trg_worm_doc_edo_delivery_trunc BEFORE TRUNCATE ON public.doc_edo_delivery FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

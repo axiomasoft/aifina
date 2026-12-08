@@ -34,6 +34,7 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     crate::treasury::upgrade_acquiring(conn).map_err(backend)?;
     sql.push_str(crate::treasury::MIGRATION);
     conn.execute_batch(&sql).map_err(backend)?;
+    crate::edo_repo::upgrade(conn)?;
     let has_earmark:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('bnk_connection') WHERE name='igk_contract_id')",[],|row|row.get(0)).map_err(backend)?;
     if !has_earmark {
         conn.execute_batch("ALTER TABLE bnk_connection ADD COLUMN igk_contract_id TEXT CHECK(igk_contract_id IS NULL OR length(igk_contract_id) BETWEEN 30 AND 31)").map_err(backend)?;
@@ -47,15 +48,18 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
 
 pub(crate) mod transaction;
 use aifina_pack_ru_bank::storage as bank;
+use aifina_pack_ru_connector::edo_commands as edo;
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
     super::primary_docs::command_ability(key)
+        .or_else(|| edo::command_ability(key))
         .or_else(|| bank::command_ability(key))
         .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::command_ability(key))
 }
 /// Semantic views served by this transaction adapter.
 pub fn query_ability(key: &str) -> Option<&'static str> {
     aifina_docs::storage::query_ability(key)
+        .or_else(|| edo::query_ability(key))
         .or_else(|| bank::query_ability(key))
         .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::query_ability(key))
 }
@@ -84,6 +88,16 @@ pub fn command(
         super::primary_docs::command(conn, ctx, key, &raw, idempotency, now)
             .now_or_never()
             .ok_or_else(|| failure("SQLite command yielded"))??
+    } else if edo::command_ability(key).is_some() {
+        edo::enqueue(
+            &mut transaction::Transaction(conn),
+            ctx,
+            key,
+            payload,
+            idempotency,
+        )
+        .now_or_never()
+        .ok_or_else(|| failure("SQLite EDO command yielded"))??
     } else if bank::command_ability(key).is_some() {
         bank::enqueue(
             &mut transaction::Transaction(conn),
@@ -144,6 +158,11 @@ pub fn query(
         )
         .now_or_never()
         .ok_or_else(|| failure("SQLite query yielded"))?;
+    }
+    if edo::query_ability(key).is_some() {
+        return edo::envelopes(&mut transaction::Transaction(conn), ctx)
+            .now_or_never()
+            .ok_or_else(|| failure("SQLite EDO query yielded"))?;
     }
     if bank::query_ability(key).is_some() {
         let filters =

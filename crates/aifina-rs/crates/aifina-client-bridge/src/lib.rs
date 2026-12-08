@@ -35,3 +35,8 @@ tokio::task_local! {
     /// A native host binds its configured Proxyma gateway around an online bank command.
     pub static BANK_CONNECTOR: std::sync::Arc<aifina_pack_ru_bank::proxyma::Proxyma>;
 }
+
+tokio::task_local! {
+    /// Native EDO operator configuration for the current host dispatch.
+    pub static EDO_CONNECTOR: std::sync::Arc<aifina_pack_ru_connector::edo_sync_worker::EdoRuntime>;
+}

@@ -2,7 +2,7 @@
 
 use aifina_core::{canonicalize_jcs_string, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use utoipa::{OpenApi, ToSchema};
 /// Canonical wire representation of Money (`minor` strictly `type: "string"`, NO `format`!).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -245,6 +245,9 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::bank_acquiring::reconcile,
         crate::routes::bank_acquiring::batch,
         crate::routes::treasury::create,
+        crate::routes::edo::envelopes,
+        crate::routes::edo::sync,
+        crate::routes::edo::reply,
         crate::routes::primary_docs::create,
         crate::routes::primary_docs::get,
         crate::routes::primary_docs::post_doc,
@@ -429,10 +432,7 @@ pub fn build_canonical_openapi_document() -> Value {
 
     let schema_hash = jcs_sha256_hex(&doc).unwrap_or_default();
     if let Some(obj) = doc.as_object_mut() {
-        let info = obj
-            .entry("info".to_owned())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if let Some(info_obj) = info.as_object_mut() {
+        if let Some(info_obj) = obj.get_mut("info").and_then(Value::as_object_mut) {
             info_obj.insert(
                 "x-aifina-schema-hash".to_owned(),
                 Value::String(schema_hash.clone()),
