@@ -428,3 +428,7 @@ Applies starting from `P4.3+` (`P4.3..P12.6`) to deliver a real, compiling, L0-c
    - **Scope:** Execute full `§6` / `§6-PASS2` hardening per card: exhaustive edge-case/boundary/negative coverage, PG19 + SQLite3MC restart/upgrade (`PRAGMA foreign_key_list`), Paired FORCE RLS isolation, concurrency/idempotency matrices, and full `tools/bin/card-gate.sh`.
    - **Isolation:** Parallel `PASS-2` branches (`refactor/audit-*`) MUST use `CARGO_TARGET_DIR="$STATE_DIR/cargo-target-audit"` to avoid cache/lock contention with `PASS-1`.
    - **Closure:** Close all `[PASS-2]` items for the card in `TECH_DEBT.md`, pass full `PASS-2` independent review, merge, and promote the card in `PROGRESS.md` from `[PASS-1: CORE]` to `[PASS-2: HARDENED]`.
+
+### External Dependency Gate: Billium Rust (`P9.1` FinBridge)
+- Billing core & FinBridge producer (`billium.accounting.fact.v1` + `payment.observation.v1` + thin Laravel bridge) are developed in the separate repository **`axiomasoft/billium-rust`** (`/home/vostrikov/projects/billium-rust`).
+- Before starting **`P9.1`** (`aifina-bridges::finbridge`), verify that `axiomasoft/billium-rust` is ready and sync against its canonical `billium.accounting.fact.v1` contract & JCS test vectors.
