@@ -102,3 +102,8 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 
 - [PASS-2] P4.7b · `packs/ru/connector/src/tks/delivery.rs:1` — exercise E2E-11 against operator sandboxes and certified SKZI, six authoritative XSDs, MChD authority/expiry, XXE/CEL/AI refusals, retention and primary outage with lost ACK.
 - [PASS-2] P4.7b · `crates/aifina-rs/crates/aifina-store-pg/src/adapters/ru_tks/mod.rs:1` and the SQLite counterpart — populated upgrade/restart, FK inspection, paired RLS across tenants, concurrent claims/replay and writer handover with an unresolved operator receipt.
+
+### P4.7b (TKS Submission Outbox, HumanActorProof, PDF417 & ENS Wiring) — [PASS-1: CORE] Deferred [PASS-2] Notes
+- `[PASS-2]` `packs/ru/connector/src/tks/{delivery.rs,submission_orchestrator.rs}`: run full E2E-11 (6 official FNS XSDs + uppsala shadow diff, Astral->Kontur 503 failover, inbound demand persistence/dedup, MChD/SKZI & XXE negative matrix).
+- `[PASS-2]` `crates/aifina-rs/crates/aifina-store-{pg,sqlite}/src/adapters/ru_tks/mod.rs`: run live PG19 Paired FORCE RLS (`axioma_app`) + SQLite3MC populated upgrade/restart, FK check, concurrent claim/replay, and writer-handover lost-ACK suites.
+- `[PASS-2]` `packs/ru`: refresh legacy AUSN test expected WASM digest after P4.7a WASM rebuild.
