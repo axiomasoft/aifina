@@ -303,6 +303,8 @@ pub fn assemble_pinned_close_policy(
         normative_fot_rounding: rules["NORMATIVE_4PCT_FOT"].rounding,
         normative_rev_rounding: rules["NORMATIVE_1PCT_REV"].rounding,
         special_tax_regime: elections.special_tax_regime,
+        vat_5pct_rule_enabled: elections.vat_5pct_rule_enabled,
+        vat_os_monthly_proportion: elections.vat_os_monthly_proportion,
         pack_sha256: pack_sha.to_owned(),
         rule_snapshot_hash,
         roles,

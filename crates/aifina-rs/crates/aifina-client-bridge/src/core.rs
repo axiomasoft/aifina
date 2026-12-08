@@ -199,6 +199,7 @@ fn apply_local_schema(
     apply_settlement_migration(conn)?;
     apply_month_close_migration(conn)?;
     adapters::tax::migrate(conn)?;
+    adapters::ru_vat::migrate(conn)?;
     licensing::apply_sqlite_licensing_migrations(conn)
         .map_err(|p| SqliteOpenError::Backend(p.detail))
 }

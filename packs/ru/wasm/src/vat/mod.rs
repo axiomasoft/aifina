@@ -56,10 +56,27 @@ pub fn dispatch_procedure(
         "RU_VAT_FISCAL_RECONCILE" | "ru.vat.fiscal_reconcile" => {
             fiscal_reconciler::run_procedure(batch_snapshot_jcs)
         }
+        "ru.vat.knd1151001_rollup" | "RU_VAT_KND1151001_ROLLUP" => {
+            run_knd1151001_rollup(batch_snapshot_jcs)
+        }
         _ => Err(PackErr::new(
             "aifina.tax.unknown_procedure",
             format!("unknown RU VAT procedure `{procedure_code}`"),
-            "Use one of ru.vat.art170_5pct, RU_VAT_TRANSITION, RU_VAT_TAX_AGENT_161, RU_VAT_FISCAL_RECONCILE",
+            "Use one of ru.vat.art170_5pct, ru.vat.knd1151001_rollup, RU_VAT_TRANSITION, RU_VAT_TAX_AGENT_161, RU_VAT_FISCAL_RECONCILE",
         )),
     }
+}
+
+/// Validates a host-prefetched `filing_batch::Batch` JCS snapshot for `KND1151001` return compilation.
+///
+/// All committed VAT event legs are already aggregated in `boxes`/`cells` by the universal tax engine;
+/// returning zero additional deltas avoids duplicating ledger rows while enforcing strict JCS shape.
+fn run_knd1151001_rollup(batch_snapshot_jcs: &str) -> Result<Vec<DeltaOut>, PackErr> {
+    let val = crate::json::parse_json(batch_snapshot_jcs)?;
+    let root = crate::json::as_obj(&val, "filing_batch")?;
+    let _ = crate::json::req_arr(root, "rows")?;
+    let _ = crate::json::req_obj(root, "boxes")?;
+    let _ = crate::json::req_obj(root, "cells")?;
+    let _ = crate::json::req_arr(root, "history")?;
+    Ok(Vec::new())
 }

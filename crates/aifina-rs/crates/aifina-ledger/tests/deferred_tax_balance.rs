@@ -372,6 +372,7 @@ fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), St
             total_aggregate_cost_minor: 1_000_000,
             zero_revenue_policy_basis: None,
             zero_cost_policy_basis: None,
+            ..Vat170Input::default()
         };
         let vp = plan_stage_6v_vat_proportion("2026-Q1", &vin, &p, cur).map_err(|e| e.detail)?;
         assert_eq!(

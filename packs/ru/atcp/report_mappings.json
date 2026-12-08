@@ -1,6 +1,6 @@
 {
   "KND1151001": {
-    "procedure": "ru.vat.art170_5pct",
+    "procedure": "ru.vat.knd1151001_rollup",
     "version": "5.12",
     "schema": "schemas/knd1151001_5_12.xsd",
     "cells": {

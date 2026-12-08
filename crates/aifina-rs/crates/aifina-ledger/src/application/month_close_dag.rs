@@ -23,7 +23,7 @@ use crate::domain::month_close::stages_tax::{
 };
 use crate::domain::month_close::{
     CloseRunStatus, CloseStage, MonthCloseFingerprintInput, StageDependencyGuard, gen_close_id,
-    month_close_err, period_end_date, sum_minor,
+    month_close_err, period_end_date, quarter_for_period, sum_minor,
 };
 use crate::domain::settlement::PeriodLockState;
 use crate::ports::fx::RunFxRevaluationCommand;
@@ -238,19 +238,16 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         pc.post(self.repo, &s1a, false).await?;
         self.mark_stage(&mut g, &rid, CloseStage::Stage1aAssets)
             .await?;
-
         let s1b = plan_stage_1b_prepaid_deferred(&sd.prepaids, &pol.roles, cur)?;
         pc.post(self.repo, &s1b, false).await?;
         self.mark_stage(&mut g, &rid, CloseStage::Stage1bPrepaidDeferred)
             .await?;
-
         if let Some(ref v) = sd.vacation_reserve {
             let s1c = plan_stage_1c_vacation_reserve(v, &pol.roles, cur)?;
             pc.post(self.repo, &s1c, false).await?;
         }
         self.mark_stage(&mut g, &rid, CloseStage::Stage1cVacationReserve)
             .await?;
-
         if let Some(ref a) = sd.avco_true_up {
             let s1d = plan_stage_1d_avco_true_up(a, &pol.roles, cur)?;
             pc.post(self.repo, &s1d, false).await?;
@@ -293,7 +290,18 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         self.mark_stage(&mut g, &rid, CloseStage::Stage4NormativeExpenses)
             .await?;
 
-        if let Some(vp) = vat_plan {
+        if let Some(fallback_vp) = vat_plan
+            && let Some(vi) = sd.vat_170.as_ref()
+        {
+            let qtr = quarter_for_period(pp)?;
+            let vp = match self
+                .repo
+                .resolve_stage_6v_vat_plan(&qtr, vi, &pol, cur)
+                .await?
+            {
+                Some(plan) => plan,
+                None => fallback_vp,
+            };
             let last = pc.post(self.repo, &vp.entries, false).await?;
             self.repo
                 .persist_vat_170_snapshot(&rid, &vp.snapshot, last.as_ref(), now)

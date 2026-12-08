@@ -28,6 +28,8 @@ fn test_elections(regime: Option<&str>) -> OrgClosePolicyElections {
         transit_max_business_days: 3,
         special_tax_regime: false,
         tax_regime_code: regime.map(str::to_owned),
+        vat_5pct_rule_enabled: true,
+        vat_os_monthly_proportion: true,
     }
 }
 

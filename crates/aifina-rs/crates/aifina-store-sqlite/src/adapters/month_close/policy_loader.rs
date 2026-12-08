@@ -72,6 +72,8 @@ fn load_org_pack_binding(
              WHERE u.org_id = ?1 AND u.effective_from <= ?2 \
                AND (u.effective_to IS NULL OR u.effective_to > ?2) \
                AND u.superseded_at_ms IS NULL AND i.status = 'ACTIVE' \
+               AND EXISTS (SELECT 1 FROM regc_package rp JOIN tax_rule tr ON tr.content_package_id = rp.id \
+                           WHERE rp.manifest_hash = i.content_sha256 AND tr.tax_code = 'PROFIT_TAX') \
              ORDER BY (u.parent_filing_unit_id IS NULL) DESC, u.effective_from DESC, u.recorded_at_ms DESC, u.id DESC LIMIT 1",
             params![org, as_of_s],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -85,8 +87,11 @@ fn load_org_pack_binding(
     if binding.pack_sha256.is_none() {
         binding.pack_sha256 = conn
             .query_row(
-                "SELECT content_sha256 FROM tax_pack_install \
-                 WHERE org_id = ?1 AND status = 'ACTIVE' ORDER BY installed_at_ms DESC, id DESC LIMIT 1",
+                "SELECT i.content_sha256 FROM tax_pack_install i \
+                 WHERE i.org_id = ?1 AND i.status = 'ACTIVE' \
+                   AND EXISTS (SELECT 1 FROM regc_package rp JOIN tax_rule tr ON tr.content_package_id = rp.id \
+                               WHERE rp.manifest_hash = i.content_sha256 AND tr.tax_code = 'PROFIT_TAX') \
+                 ORDER BY i.installed_at_ms DESC, i.id DESC LIMIT 1",
                 params![org],
                 |r| r.get(0),
             )
@@ -204,7 +209,12 @@ pub(super) fn resolve_policy_from_pack(
         .map_err(db_err)?
         .collect::<Result<_, _>>()
         .map_err(db_err)?;
-    assemble_pinned_close_policy(as_of, elections, roles, &binding, &candidates)
+    let mut pol = assemble_pinned_close_policy(as_of, elections, roles, &binding, &candidates)?;
+    if let Some(ru_sha) = crate::adapters::ru_vat::stage_6v::active_ru_pack_sha256(conn, org)? {
+        pol.pack_sha256 = jcs_sha256_hex(&(&pol.pack_sha256, &ru_sha)).map_err(db_err)?;
+    }
+    pol.validate()?;
+    Ok(pol)
 }
 
 pub(super) fn load_close_bundle(

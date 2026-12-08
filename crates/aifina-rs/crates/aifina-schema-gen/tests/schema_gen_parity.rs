@@ -346,6 +346,7 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
         "cum_deducted_minor <= orig_vat_minor",
         "vat_deducted_minor + vat_to_cost_minor = pool_19_total_minor",
         "ERR_RU_VAT_CAP_HEADER_IMMUTABLE",
+        "ERR_RU_VAT_FILING_UNIT_MISMATCH",
         "ERR_TAX_PERIOD_LOCKED",
     ] {
         assert!(pg1.contains(token), "PG migration missing `{token}`");
@@ -355,11 +356,13 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
     let up_sq = aifina_schema_gen::ru_vat_tables::upgrade_sql(false)?;
     assert!(
         up_pg.contains("ru_vat_invoice")
+            && up_pg.contains("ERR_RU_VAT_FILING_UNIT_MISMATCH")
             && up_pg.contains("l.filing_unit_id = NEW.filing_unit_id")
             && up_pg.contains("ERR_TAX_PERIOD_LOCKED")
     );
     assert!(
         up_sq.contains("ru_vat_invoice")
+            && up_sq.contains("ERR_RU_VAT_FILING_UNIT_MISMATCH")
             && up_sq.contains("l.filing_unit_id = NEW.filing_unit_id")
             && up_sq.contains("ERR_TAX_PERIOD_LOCKED")
     );

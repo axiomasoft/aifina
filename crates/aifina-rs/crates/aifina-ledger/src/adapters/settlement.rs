@@ -9,7 +9,7 @@ use crate::application::settlement_commands::{
 };
 use crate::domain::settlement::{PinnedAdvanceVatCoordinator, invalid_settlement};
 use crate::ports::fx::FxValuationRepository;
-use crate::ports::settlement::SettlementRepository;
+use crate::ports::settlement::{AdvanceVatCoordinatorPort, SettlementRepository};
 
 /// Authorization capability required by each registered settlement or FX command.
 #[must_use]
@@ -52,14 +52,33 @@ pub async fn dispatch<R: SettlementRepository>(
     now_ms: i64,
     config: SettlementConfig,
 ) -> Result<Option<String>, ProblemDetails> {
+    dispatch_with_coordinator(
+        repo,
+        &PinnedAdvanceVatCoordinator,
+        key,
+        payload_jcs,
+        now_ms,
+        config,
+    )
+    .await
+}
+
+/// Decodes and dispatches a registered settlement command with a caller-supplied [`AdvanceVatCoordinatorPort`].
+pub async fn dispatch_with_coordinator<R: SettlementRepository, V: AdvanceVatCoordinatorPort>(
+    repo: &mut R,
+    vat: &V,
+    key: &str,
+    payload_jcs: &str,
+    now_ms: i64,
+    config: SettlementConfig,
+) -> Result<Option<String>, ProblemDetails> {
     if ability(key).is_none() || fx::ability(key).is_some() {
         return Ok(None);
     }
     scan_json_strict(payload_jcs.as_bytes()).map_err(|e| {
         invalid_settlement("aifina.validation.invalid_payload", format!("{key}: {e}"))
     })?;
-    let vat = PinnedAdvanceVatCoordinator;
-    let mut engine = SettlementAllocationEngine::new(repo, &vat, config);
+    let mut engine = SettlementAllocationEngine::new(repo, vat, config);
     if key == "settlement.accounts.configure" {
         let cmd: ConfigureSettlementAccountsCommand = serde_json::from_str(payload_jcs)
             .map_err(|e| invalid_settlement("aifina.validation.invalid_payload", e.to_string()))?;
@@ -108,6 +127,29 @@ pub async fn dispatch_with_fx<R: FxValuationRepository>(
     now_ms: i64,
     config: SettlementConfig,
 ) -> Result<Option<String>, ProblemDetails> {
+    dispatch_with_fx_and_coordinator(
+        repo,
+        &PinnedAdvanceVatCoordinator,
+        key,
+        payload_jcs,
+        now_ms,
+        config,
+    )
+    .await
+}
+
+/// Decodes and dispatches registered settlement and FX commands with a caller-supplied [`AdvanceVatCoordinatorPort`].
+pub async fn dispatch_with_fx_and_coordinator<
+    R: FxValuationRepository,
+    V: AdvanceVatCoordinatorPort,
+>(
+    repo: &mut R,
+    vat: &V,
+    key: &str,
+    payload_jcs: &str,
+    now_ms: i64,
+    config: SettlementConfig,
+) -> Result<Option<String>, ProblemDetails> {
     if let Some(res) = fx::dispatch(repo, key, payload_jcs, now_ms).await? {
         return Ok(Some(res));
     }
@@ -117,8 +159,7 @@ pub async fn dispatch_with_fx<R: FxValuationRepository>(
     scan_json_strict(payload_jcs.as_bytes()).map_err(|e| {
         invalid_settlement("aifina.validation.invalid_payload", format!("{key}: {e}"))
     })?;
-    let vat = PinnedAdvanceVatCoordinator;
-    let mut engine = SettlementAllocationEngine::new(repo, &vat, config);
+    let mut engine = SettlementAllocationEngine::new(repo, vat, config);
     if key == "settlement.accounts.configure" {
         return canonicalize_jcs_string(
             &engine

@@ -86,7 +86,13 @@ fn signed_atcp_manifest_matches_data_and_wasm_component_passes_zero_float_policy
         ),
         ("pack.ru.vat.2026", "RU", Some(wasm_sha.as_str()))
     );
-    assert!((d.rules.len(), d.presets.len()) == (13, 3) && d.forms.contains_key("KND1151001"));
+    assert!(
+        (d.rules.len(), d.presets.len()) == (14, 3)
+            && d.forms.contains_key("KND1151001")
+            && d.rules
+                .iter()
+                .any(|r| r.rule_code == "ru.vat.22.rate_topup")
+    );
     assert!(matches!(
         d.coverage.get("RU"),
         Some(Coverage::VerifiedRateActive)
@@ -139,6 +145,11 @@ fn wasmtime_batch_host_executes_art170_transition_agent_fiscal_and_streaming() {
         tag_code: "RU:VAT:S3:L010:TAX".into(),
         total_minor: 2_200_000,
     }];
+    let knd_batch = r#"{"boxes":{"RU:VAT:S3:L010:TAX":{"currency":"RUB","minor":"2200000"}},"cells":{"S3":{"L010":{"currency":"RUB","minor":"2200000"}}},"history":[],"rows":[]}"#;
+    let knd_deltas = host
+        .run_period_procedure("ru.vat.knd1151001_rollup", knd_batch)
+        .expect("knd1151001_rollup");
+    assert!(knd_deltas.is_empty());
     let compact = host
         .compile_return("KND1151001", "5.12", "2026-Q1", &boxes, "[1,2,3]")
         .expect("c");

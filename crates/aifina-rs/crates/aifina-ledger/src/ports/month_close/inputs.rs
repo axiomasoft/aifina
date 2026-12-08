@@ -163,6 +163,8 @@ impl MonthCloseInputs {
                         total_aggregate_cost_minor: amount(s.total_aggregate_cost_minor)?,
                         zero_revenue_policy_basis: s.zero_revenue_policy_basis,
                         zero_cost_policy_basis: s.zero_cost_policy_basis,
+                        monthly_revenues: s.monthly_revenues,
+                        object_items: s.object_items,
                     })
                 })
                 .transpose()?,

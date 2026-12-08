@@ -22,7 +22,7 @@ use crate::domain::month_close::inputs::{
     VacationReserveInput, Vat170Input,
 };
 use crate::domain::month_close::precheck::PrecheckReport;
-use crate::domain::month_close::stages_tax::Vat170ProportionSnapshot;
+use crate::domain::month_close::stages_tax::{Vat170Plan, Vat170ProportionSnapshot};
 use crate::domain::month_close::{CloseRunStatus, CloseStage};
 use crate::domain::periods::statutory_policy::{
     MonthCloseAccountRoles, OrgClosePolicyElections, PinnedMonthClosePolicy,
@@ -361,6 +361,16 @@ pub trait MonthCloseRepository: FxValuationRepository + PeriodRoutingRepository 
         &mut self,
         prior_run_id: &PrefixedUlid,
     ) -> Result<(), ProblemDetails>;
+    /// Optional country-pack Stage 6V VAT proportion evaluator (`Ok(None)` keeps default domain calculator).
+    async fn resolve_stage_6v_vat_plan(
+        &mut self,
+        _qtr: &str,
+        _input: &Vat170Input,
+        _pol: &PinnedMonthClosePolicy,
+        _cur: CurrencyCode,
+    ) -> Result<Option<Vat170Plan>, ProblemDetails> {
+        Ok(None)
+    }
     /// Persists WORM `tax_vat_170_proportion_snap`.
     async fn persist_vat_170_snapshot(
         &mut self,

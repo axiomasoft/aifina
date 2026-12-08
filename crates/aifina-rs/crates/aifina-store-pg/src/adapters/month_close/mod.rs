@@ -196,6 +196,10 @@ pub async fn dispatch_or_payroll(
             .await
             .map(Some);
     }
+    if crate::adapters::ru_vat::command_ability(key).is_some() {
+        return crate::adapters::ru_vat::command(conn, ctx, key, payload, idempotency, now_ms)
+            .await;
+    }
     if let Some(res) = dispatch(
         conn,
         ctx,

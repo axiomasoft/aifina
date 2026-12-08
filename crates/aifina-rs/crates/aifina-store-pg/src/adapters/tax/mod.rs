@@ -24,7 +24,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
     tx.commit().await.map_err(backend)
 }
 
-mod transaction;
+pub(crate) mod transaction;
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 pub use aifina_tax::adapters::dispatch::{check_receipt, command_ability, query_ability};

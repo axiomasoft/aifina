@@ -21,7 +21,7 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     crate::standalone_db_opener::verify_foreign_keys_barrier(conn)
 }
 
-mod transaction;
+pub(crate) mod transaction;
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 pub use aifina_tax::adapters::dispatch::{

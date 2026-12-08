@@ -153,7 +153,7 @@ pub fn plan_stage_6v_vat_proportion(
         }
         false
     } else {
-        ex * i128::from(thr.den) <= tot * i128::from(thr.num)
+        pol.vat_5pct_rule_enabled && ex * i128::from(thr.den) <= tot * i128::from(thr.num)
     };
     let ppm = if tot == 0 {
         0

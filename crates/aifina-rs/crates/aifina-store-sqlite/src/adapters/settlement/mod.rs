@@ -88,10 +88,16 @@ pub fn dispatch(
     let config = SettlementConfig::new(1000, 5_000)?;
     let request_hash = jcs_sha256_hex(payload).map_err(db_err)?;
     let raw_jcs = canonicalize_jcs_string(payload).map_err(db_err)?;
+    let ru_coord =
+        crate::adapters::ru_vat::load_optional_ru_coordinator(conn, ctx.org_id.as_str())?;
     let mut repo = SqliteSettlementRepository::new(conn, ctx, now_ms, request_hash, idempotency);
-    let result = settlement::dispatch_with_fx(&mut repo, key, &raw_jcs, now_ms, config)
-        .now_or_never()
-        .ok_or_else(|| db_err("SQLite settlement operation yielded"))??;
+    let fut = if let Some(ref vat) = ru_coord {
+        settlement::dispatch_with_fx_and_coordinator(&mut repo, vat, key, &raw_jcs, now_ms, config)
+            .now_or_never()
+    } else {
+        settlement::dispatch_with_fx(&mut repo, key, &raw_jcs, now_ms, config).now_or_never()
+    };
+    let result = fut.ok_or_else(|| db_err("SQLite settlement operation yielded"))??;
     if let Some(raw) = &result {
         let receipt: Value = serde_json::from_str(raw).map_err(db_err)?;
         let entry = receipt["entryId"].as_str().unwrap_or(ctx.org_id.as_str());

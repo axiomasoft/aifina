@@ -267,7 +267,7 @@ fn allocate_all_buckets(
             if item.pool != Account19Pool::SharedOverhead || item.vat_minor == 0 {
                 continue;
             }
-            let monthly = item.is_os_nma && snap.policy.os_monthly_proportion;
+            let monthly = (item.is_os_nma || item.is_nma) && snap.policy.os_monthly_proportion;
             match (monthly, item.month_in_quarter) {
                 (true, 1) => b_m1.push(idx),
                 (true, 2) => b_m2.push(idx),

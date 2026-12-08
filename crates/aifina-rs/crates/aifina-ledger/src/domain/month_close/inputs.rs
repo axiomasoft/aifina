@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub use super::inputs_tax::{
     BalanceNature, CostPoolLedgerBalances, DeferredTaxObjectInput, PayrollCloseSummary,
     Pbu18Origin, PnlAndTaxLedgerFacts, PrecheckFacts, PriorDeferredTaxBalance, Vat170Input,
+    Vat170MonthlyRevenueInput, Vat170ObjectItemInput, Vat170PoolKind,
 };
 use super::wire_i64;
 
