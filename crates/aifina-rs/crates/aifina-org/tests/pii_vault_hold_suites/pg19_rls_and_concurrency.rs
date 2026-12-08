@@ -14,9 +14,9 @@ use jiff::ToSpan;
 use zeroize::Zeroizing;
 
 use crate::pii_vault_hold_helpers::{
-    PgGuardCheckCtx, bootstrap_pg19_pii_vault, default_operator, default_signer_mode,
-    default_signers, human_authz, make_cas as make_custody, now_utc_secs, seed_pg_org,
-    shared_pg19_pii, verify_pg19_worm_view_and_slot_guards,
+    bootstrap_pg19_pii_vault, default_operator, default_signer_mode, default_signers, human_authz,
+    make_cas as make_custody, now_utc_secs, seed_pg_org, shared_pg19_pii,
+    storage_guards::{PgGuardCheckCtx, verify_pg19_worm_view_and_slot_guards},
 };
 
 #[tokio::test]
