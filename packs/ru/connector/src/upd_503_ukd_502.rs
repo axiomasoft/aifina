@@ -118,7 +118,7 @@ impl Xml {
         Ok(())
     }
 }
-fn validate(
+pub(super) fn validate(
     validator: &dyn XsdValidator,
     schema: &str,
     bytes: &[u8],
@@ -256,10 +256,10 @@ pub(super) fn upd(
     let utf8 = String::from_utf8(x.0.into_inner()).map_err(invalid)?;
     original(&t.file_id, encode(&utf8)?, Title::UpdSeller, validator)
 }
-fn encode(text: &str) -> Result<Vec<u8>, ProblemDetails> {
+pub(super) fn encode(text: &str) -> Result<Vec<u8>, ProblemDetails> {
     let (encoded, _, errors) = WINDOWS_1251.encode(text);
     if errors {
-        return Err(invalid("title contains characters outside Windows-1251"));
+        return Err(invalid("XML contains characters outside Windows-1251"));
     }
     Ok(encoded.into_owned())
 }

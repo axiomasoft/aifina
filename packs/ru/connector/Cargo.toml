@@ -22,6 +22,7 @@ aifina-ledger.workspace = true
 aifina-pack-ru-wasm.workspace = true
 aifina-ports.workspace = true
 aifina-tax.workspace = true
+aifina-xml-xsd.workspace = true
 encoding_rs.workspace = true
 quick-xml.workspace = true
 hex.workspace = true

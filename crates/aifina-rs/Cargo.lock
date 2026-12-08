@@ -507,6 +507,7 @@ dependencies = [
  "aifina-render",
  "aifina-tax",
  "aifina-wasm-host",
+ "aifina-xml-xsd",
  "base64 0.22.1",
  "cel",
  "ed25519-dalek",

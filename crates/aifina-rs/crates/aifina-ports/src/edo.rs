@@ -14,13 +14,26 @@ pub struct EdoBoxId(pub String);
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum UniversalMessageCode {
     /// УС 1999: Technological receipt confirmation.
-    Us1999,
+    #[serde(rename = "US1999", alias = "US1999_RECEIPT")]
+    Us1999Receipt,
     /// УС 2007: MChD 003 hold / rejection upon verified cryptographic violation.
     Us2007MchdHold,
     /// УС 2999: Clarification request.
     Us2999Clarify,
     /// УС 3999: Rejection.
     Us3999Reject,
+    /// УС 4002: Informational message.
+    Us4002Info,
+    /// УС 4003: Structured message.
+    Us4003Structured,
+    /// BLRAPN: Belarus roaming response.
+    BlrapnBelarus,
+}
+
+impl UniversalMessageCode {
+    /// Original Rust spelling for a technological receipt.
+    #[expect(non_upper_case_globals, reason = "Existing public variant spelling")]
+    pub const Us1999: Self = Self::Us1999Receipt;
 }
 
 /// Counterparty routing and roaming preflight result.
@@ -147,7 +160,7 @@ pub trait EdoProviderPort: Send + Sync {
         package: &'a OutboundEdoPackage,
     ) -> BoxFuture<'a, Result<EdoDispatchReceipt, ProblemDetails>>;
 
-    /// Sends a technological Universal Message (`1999`, `2007`, `2999`, `3999`).
+    /// Sends a technological Universal Message for the referenced operator envelope.
     fn send_universal_message<'a>(
         &'a self,
         org_id: &'a OrgId,
@@ -156,4 +169,46 @@ pub trait EdoProviderPort: Send + Sync {
         code: UniversalMessageCode,
         reason_text: Option<&'a str>,
     ) -> BoxFuture<'a, Result<EdoDispatchReceipt, ProblemDetails>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aifina_core::canonicalize_jcs_bytes;
+
+    #[test]
+    fn edo_port_and_us_codec_roundtrip() {
+        // Check the production trait signature without constructing a proof or sending a title.
+        fn check_signature<P: EdoProviderPort + ?Sized>() {
+            type SignedDispatch<P> =
+                for<'a> fn(
+                    &'a P,
+                    &'a OrgId,
+                    &'a PrefixedUlid,
+                    &'a HumanActorProof,
+                    &'a OutboundEdoPackage,
+                )
+                    -> BoxFuture<'a, Result<EdoDispatchReceipt, ProblemDetails>>;
+            let _: SignedDispatch<P> = P::send_signed_upd;
+        }
+        check_signature::<dyn EdoProviderPort>();
+
+        for (wire, code) in [
+            ("US1999", UniversalMessageCode::Us1999Receipt),
+            ("US2007_MCHD_HOLD", UniversalMessageCode::Us2007MchdHold),
+            ("US2999_CLARIFY", UniversalMessageCode::Us2999Clarify),
+            ("US3999_REJECT", UniversalMessageCode::Us3999Reject),
+        ] {
+            let bytes = format!("\"{wire}\"").into_bytes();
+            assert_eq!(
+                serde_json::from_slice::<UniversalMessageCode>(&bytes).expect("legacy code"),
+                code
+            );
+            assert_eq!(canonicalize_jcs_bytes(&code).expect("JCS code"), bytes);
+        }
+        assert_eq!(
+            UniversalMessageCode::Us1999,
+            UniversalMessageCode::Us1999Receipt
+        );
+    }
 }

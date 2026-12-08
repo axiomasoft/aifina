@@ -4014,6 +4014,35 @@ CREATE TABLE IF NOT EXISTS doc_line_marking_trace (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS doc_marking_no_uq ON doc_line_marking_trace (org_id, line_id, trace_no);
 
+-- Table: doc_edo_sync_cursor
+CREATE TABLE IF NOT EXISTS doc_edo_sync_cursor (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    operator_code TEXT NOT NULL COLLATE BINARY CHECK (length(trim(operator_code)) > 0),
+    box_id TEXT NOT NULL COLLATE BINARY CHECK (length(trim(box_id)) > 0),
+    cursor_token TEXT NOT NULL COLLATE BINARY,
+    overlap_window_seconds INTEGER NOT NULL DEFAULT 60 CHECK (overlap_window_seconds BETWEEN 0 AND 4294967295),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS doc_edo_cursor_mailbox_uq ON doc_edo_sync_cursor (org_id, operator_code, box_id);
+
+-- Table: doc_edo_envelope
+CREATE TABLE IF NOT EXISTS doc_edo_envelope (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    operator_code TEXT NOT NULL COLLATE BINARY CHECK (length(trim(operator_code)) > 0),
+    box_id TEXT NOT NULL COLLATE BINARY CHECK (length(trim(box_id)) > 0),
+    document_id TEXT NOT NULL COLLATE BINARY CHECK (length(document_id) BETWEEN 30 AND 31),
+    counterparty_participant_id TEXT NOT NULL COLLATE BINARY,
+    message_id TEXT COLLATE BINARY,
+    entity_id TEXT COLLATE BINARY CHECK ((message_id IS NULL) = (entity_id IS NULL)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, document_id) REFERENCES doc_primary_header (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS doc_edo_envelope_entity_uq ON doc_edo_envelope (org_id, operator_code, box_id, message_id, entity_id);
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party

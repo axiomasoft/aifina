@@ -4991,6 +4991,41 @@ CALL axioma.install_paired_force_rls('public', 'doc_line_marking_trace', 'org_id
 DROP TRIGGER IF EXISTS trg_worm_doc_line_marking_trace_trunc ON public.doc_line_marking_trace;
 CREATE TRIGGER trg_worm_doc_line_marking_trace_trunc BEFORE TRUNCATE ON public.doc_line_marking_trace FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.doc_edo_sync_cursor
+CREATE TABLE IF NOT EXISTS public.doc_edo_sync_cursor (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    operator_code TEXT COLLATE "C" NOT NULL CHECK (length(trim(operator_code)) > 0),
+    box_id TEXT COLLATE "C" NOT NULL CHECK (length(trim(box_id)) > 0),
+    cursor_token TEXT COLLATE "C" NOT NULL,
+    overlap_window_seconds BIGINT NOT NULL DEFAULT 60 CHECK (overlap_window_seconds BETWEEN 0 AND 4294967295),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_edo_cursor_mailbox_uq ON public.doc_edo_sync_cursor (org_id, operator_code, box_id);
+CALL axioma.install_paired_force_rls('public', 'doc_edo_sync_cursor', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_edo_sync_cursor_trunc ON public.doc_edo_sync_cursor;
+CREATE TRIGGER trg_worm_doc_edo_sync_cursor_trunc BEFORE TRUNCATE ON public.doc_edo_sync_cursor FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.doc_edo_envelope
+CREATE TABLE IF NOT EXISTS public.doc_edo_envelope (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    operator_code TEXT COLLATE "C" NOT NULL CHECK (length(trim(operator_code)) > 0),
+    box_id TEXT COLLATE "C" NOT NULL CHECK (length(trim(box_id)) > 0),
+    document_id TEXT COLLATE "C" NOT NULL CHECK (document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    counterparty_participant_id TEXT COLLATE "C" NOT NULL,
+    message_id TEXT COLLATE "C",
+    entity_id TEXT COLLATE "C" CHECK ((message_id IS NULL) = (entity_id IS NULL)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, document_id) REFERENCES doc_primary_header (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_edo_envelope_entity_uq ON public.doc_edo_envelope (org_id, operator_code, box_id, message_id, entity_id);
+CALL axioma.install_paired_force_rls('public', 'doc_edo_envelope', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_edo_envelope_trunc ON public.doc_edo_envelope;
+CREATE TRIGGER trg_worm_doc_edo_envelope_trunc BEFORE TRUNCATE ON public.doc_edo_envelope FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;
