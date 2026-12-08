@@ -2,9 +2,13 @@
 #![forbid(unsafe_code)]
 
 pub mod alfa;
+pub mod bic_key_515;
 pub mod modulbank;
+pub mod order_58n_builder;
+pub mod order_58n_loader;
 pub mod proxyma;
 pub mod ru_categorizer_rules;
+pub mod ru_preflight_checks;
 pub mod sber_gost;
 pub mod statement;
 pub mod storage;
@@ -17,7 +21,7 @@ use aifina_core::{BusinessDate, JcsError, Money, PaymentId, canonicalize_jcs_byt
 use aifina_ports::{
     BankStatementEntryStatus, RawBankStatementEntry, SbpDynamicQrTicket, ValidatedPaymentOrder58n,
 };
-use aifina_treasury::BankConnectorRouter;
+use aifina_treasury::{BankConnectorRouter, payments::draft_only_enforcer::DraftStatus};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -193,10 +197,13 @@ impl BankProfile {
             order: &'a ValidatedPaymentOrder58n,
         }
         let status = match self {
-            Self::Modulbank | Self::Tochka | Self::Alfa => "for-sign",
-            Self::SberGost | Self::VtbCbrFapi | Self::Tbank => "CREATED",
+            Self::Modulbank | Self::Tochka | Self::Alfa => DraftStatus::ForSign,
+            Self::SberGost | Self::VtbCbrFapi | Self::Tbank => DraftStatus::Created,
         };
-        Ok(canonicalize_jcs_bytes(&Draft { status, order })?)
+        Ok(canonicalize_jcs_bytes(&Draft {
+            status: status.as_str(),
+            order,
+        })?)
     }
 }
 

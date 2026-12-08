@@ -1,5 +1,8 @@
 //! Bank connections, accounts and dynamic QR tickets shared by both stores.
 
+#[path = "payment_order_table.rs"]
+mod payment_order_table;
+
 use crate::{
     LogicalType::{CanonicalText as Text, MoneyMinorI64, PrefixedUlid, UnixEpochMsI64 as Int},
     MutabilityPolicy, TableSpec,
@@ -85,6 +88,7 @@ pub fn tables() -> Vec<TableSpec> {
         ),
     ];
     tables.extend(crate::bank_statement_tables::tables());
+    tables.push(payment_order_table::table());
     tables
 }
 
@@ -101,6 +105,7 @@ pub(crate) fn append_constraints(name: &str, ddl: &mut String, postgres: bool) {
             });
         }
         QR => ddl.push_str(",\n    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT"),
+        payment_order_table::NAME => payment_order_table::append_constraints(ddl),
         _ if crate::bank_statement_tables::append_constraints(name, ddl) => (),
         _ => return,
     }
