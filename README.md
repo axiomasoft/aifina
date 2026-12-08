@@ -4,7 +4,7 @@
 
 ## Сборка Rust на Linux
 
-Из корня репозитория закрепите версию Rust и общий кеш. В сессии супервизора используйте уже экспортированные значения.
+Из корня репозитория закрепите версию Rust и общий кеш. В сессии супервизора используйте уже экспортированные значения. Если среда разрешает запись только в checkout, перед следующим блоком выполните `export CARGO_TARGET_DIR="$(pwd -P)/crates/aifina-rs/target"` в основном дереве и передайте полученный абсолютный путь каждому worktree.
 
 ```bash
 export RUSTUP_TOOLCHAIN=1.99.1
@@ -12,26 +12,33 @@ rustup toolchain install "$RUSTUP_TOOLCHAIN" --component clippy --component rust
 export AIFINA_SUPERVISOR_STATE_DIR="${AIFINA_SUPERVISOR_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/aifina-supervisor}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$AIFINA_SUPERVISOR_STATE_DIR/cargo-target}"
 mkdir -p "$CARGO_TARGET_DIR"
+export AIFINA_BUILD_LOCK="${AIFINA_BUILD_LOCK:-$CARGO_TARGET_DIR/.audit-build.lock}"
+aifina_cargo() { flock -s "$AIFINA_BUILD_LOCK" cargo "$@"; }
 ```
 
-Если доступны только пути проекта, задайте `CARGO_TARGET_DIR` равным абсолютному пути `crates/aifina-rs/target` в основном checkout. Передайте этот же путь каждому worktree. В профилях workspace отключены incremental и отладочные символы для dev/test. Для параллельной работы используйте общую блокировку сборки и эксклюзивную блокировку для уборки истёкших артефактов. [Правила оркестратора](plan/EXECUTION-ROSTER-AND-ORCHESTRATOR-PROMPT.md)
+Все исполнители и процесс уборки должны использовать один и тот же файл блокировки. Если супервизор уже использует свой файл, задайте `AIFINA_BUILD_LOCK` равным его абсолютному пути. `aifina_cargo` берёт общую блокировку `flock` из util-linux. Уборка берёт эксклюзивную блокировку после мержа и удаляет истёкшие артефакты, сохраняя активные сборки. Профили workspace отключают incremental и отладочные символы для dev/test. Общий прогон тестов с rustdoc запускайте после завершения правок и адресных Cargo-сборок. Параллельная пересборка изменившегося крейта может заменить его метаданные между запуском тестов и rustdoc. [Правила оркестратора](plan/EXECUTION-ROSTER-AND-ORCHESTRATOR-PROMPT.md)
 
-Для закреплённой сборки установите `cmake`, C-компилятор, `make`, `patch`, `tar` и `xz-utils`. Поместите официальный релиз GNOME в общий vendor-cache, сверьте SHA-256 и соберите XSD. Build script применяет патчи проекта и проверяет отключённые возможности препроцессором. [Контрольная сумма GNOME](https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.sha256sum)
+Для закреплённой сборки установите `cmake`, C-компилятор, `make`, `patch`, `tar` и `xz-utils`. Поместите официальный релиз GNOME в общий vendor-cache, сверьте SHA-256 и соберите XSD. При ограничении записи каталогом проекта предварительно установите `export AIFINA_LIBXML2_VENDOR_CACHE="$CARGO_TARGET_DIR/vendor-cache"`. Build script применяет патчи проекта и проверяет отключённые возможности препроцессором. [Контрольная сумма GNOME](https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.sha256sum)
 
 ```bash
-vendor_cache="$AIFINA_SUPERVISOR_STATE_DIR/vendor-cache"
+vendor_cache="${AIFINA_LIBXML2_VENDOR_CACHE:-$AIFINA_SUPERVISOR_STATE_DIR/vendor-cache}"
 mkdir -p "$vendor_cache"
 export AIFINA_LIBXML2_TARBALL="$vendor_cache/libxml2-2.15.4.tar.xz"
 (
     set -eu
     cd "$vendor_cache"
-    curl -fL -o libxml2-2.15.4.tar.xz.part https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz
-    echo '98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821  libxml2-2.15.4.tar.xz.part' | sha256sum -c -
-    mv libxml2-2.15.4.tar.xz.part libxml2-2.15.4.tar.xz
-) && cargo build --manifest-path crates/aifina-rs/Cargo.toml -p aifina-xml-xsd
+    flock -x 9
+    archive=libxml2-2.15.4.tar.xz
+    digest=98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821
+    if ! echo "$digest  $archive" | sha256sum --check --status; then
+        curl -fL -o "$archive.part" "https://download.gnome.org/sources/libxml2/2.15/$archive"
+        echo "$digest  $archive.part" | sha256sum --check
+        mv "$archive.part" "$archive"
+    fi
+) 9>"$vendor_cache/.libxml2.lock" && aifina_cargo build --manifest-path crates/aifina-rs/Cargo.toml -p aifina-xml-xsd
 ```
 
-В изолированной среде тот же проверенный архив можно передать с машины супервизора. Для существующего gzip-архива укажите его абсолютный путь в `AIFINA_LIBXML2_TARBALL` и сверьте контрольную сумму именно этого файла с поставщиком. Для общего кеша, доступного только внутри checkout, используйте `vendor_cache="$CARGO_TARGET_DIR/vendor-cache"`.
+В изолированной среде тот же проверенный архив можно передать с машины супервизора. Для существующего gzip-архива укажите его абсолютный путь в `AIFINA_LIBXML2_TARBALL` и сверьте контрольную сумму именно этого файла с поставщиком.
 
 Для локальной разработки с системной libxml2 сборка поддерживает `pkg-config`. В Ubuntu установите `pkg-config` и `libxml2-dev` или распакуйте пакеты в общий кеш без прав администратора. Для второго варианта выполните из корня репозитория:
 
@@ -46,14 +53,15 @@ multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
 libdir="$CARGO_TARGET_DIR/libxml-dev/usr/lib/$multiarch"
 export PKG_CONFIG_PATH="$libdir/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export LIBRARY_PATH="$libdir${LIBRARY_PATH:+:$LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 pkg-config --modversion libxml-2.0
-cargo check --manifest-path crates/aifina-rs/Cargo.toml -p aifina-api -p aifina-client-bridge
+aifina_cargo check --manifest-path crates/aifina-rs/Cargo.toml -p aifina-api -p aifina-client-bridge
 ```
 
 При системной сборке действует версия и профиль поставщика ОС. Подтверждение проектного профиля XSD требует сборки из закреплённого архива. Для проверки налоговых пакетов на чистом кеше заранее соберите worker в том же профиле. Дочерний процесс запускается рядом с тестовым бинарём или по явному пути.
 
 ```bash
-cargo build --manifest-path crates/aifina-rs/Cargo.toml -p aifina-parser-sandbox --bin aifina-parser-worker
+aifina_cargo build --manifest-path crates/aifina-rs/Cargo.toml -p aifina-parser-sandbox --bin aifina-parser-worker
 export AIFINA_PARSER_WORKER_BIN="$CARGO_TARGET_DIR/debug/aifina-parser-worker"
 ```
 
@@ -61,7 +69,7 @@ PG19 restart-тесты запускают Docker и поднимают собс
 
 ## Подключение payroll к шлюзу ФНС и СФР
 
-Для команд `payroll.npd.confirm_receipt` и `hr.efs1.submit_signed` серверу нужен управляемый egress-шлюз организации. До запуска `aifina-server` получите у администратора HTTPS-адрес шлюза, PEM его отдельного доверенного CA, клиентский сертификат с приватным ключом в одном PEM и действующие SHA-256 pins конечных провайдеров. Шлюз должен авторизовать клиентский сертификат для нужных организаций. Ограничьте доступ к файлу с приватным ключом учётной записью сервиса.
+Для команд `payroll.npd.confirm_receipt` и `hr.efs1.submit_signed` серверу нужен управляемый egress-шлюз организации. В HTTP API обе команды доступны через `POST /api/v1/metadata/commands/{key}` с активной персоной `hr_payroll` (встроенная роль `builtin.payroll_specialist`) и заголовком `Idempotency-Key`. Свежий запрос подтверждения НПД требует серверного MFA-доказательства для `payroll.run.post` в `X-Human-Actor-Proof` либо `humanProofToken`. Для отправки ЕФС-1 вложите в `humanActorProof` выданное хостом доказательство для конкретного события и ссылки на подписанный контейнер. До запуска `aifina-server` получите у администратора HTTPS-адрес шлюза, PEM его отдельного доверенного CA, клиентский сертификат с приватным ключом в одном PEM и действующие SHA-256 pins конечных провайдеров. Шлюз должен авторизовать клиентский сертификат для нужных организаций. Ограничьте доступ к файлу с приватным ключом учётной записью сервиса.
 
 Задайте `AIFINA_PAYROLL_EGRESS_CONFIG=/etc/aifina/payroll-gateway.json`. Ниже шаблон. Оба значения в угловых скобках нужно заменить 64 шестнадцатеричными цифрами. Относительные пути PEM отсчитываются от каталога JSON.
 
