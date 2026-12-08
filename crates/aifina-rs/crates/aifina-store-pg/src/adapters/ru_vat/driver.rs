@@ -17,7 +17,7 @@ use crate::adapters::coa::PgCoaRepository;
 use crate::adapters::journal::Repository as PgJournalRepo;
 use crate::adapters::tax::transaction::Transaction as PgTaxTx;
 
-pub(super) struct PgVatDriver<'a> {
+pub(crate) struct PgVatDriver<'a> {
     pub(super) conn: &'a mut PgConnection,
     pub(super) org: OrgId,
     pub(super) ctx: Option<&'a TenantCtx>,
@@ -25,7 +25,7 @@ pub(super) struct PgVatDriver<'a> {
 }
 
 impl<'a> PgVatDriver<'a> {
-    pub(super) fn with_ctx(
+    pub(crate) fn with_ctx(
         conn: &'a mut PgConnection,
         ctx: &'a TenantCtx,
         idempotency: &'a str,
@@ -56,6 +56,7 @@ fn bind_all<'q>(
             SqlParam::Text(s) => q.bind(s),
             SqlParam::OptText(s) => q.bind(s),
             SqlParam::Int(v) => q.bind(v),
+            SqlParam::OptInt(v) => q.bind(v),
             SqlParam::Bool(v) => q.bind(v),
         };
     }

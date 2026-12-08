@@ -5,6 +5,8 @@ pub mod metadata;
 pub mod month_close;
 pub mod payroll;
 pub mod periods;
+/// RU OSNO 25%, AUSN 8%/20%, PSN, tourist & corporate property CQRS adapters, Stage 8 WASM, and migrations.
+pub mod ru_regimes;
 /// RU VAT 2026 operational books, `76.AV` coordinator, Stage 6V WASM, and migrations.
 pub mod ru_vat;
 pub mod settlement;

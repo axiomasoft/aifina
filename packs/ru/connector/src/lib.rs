@@ -7,6 +7,8 @@
 
 /// Typed domain records, signed `.atcp` pack configuration, and outbound storage port.
 pub mod ports;
+/// RU OSNO 25% + PBU 18/02, AUSN 8%/20%, PSN, municipal tourist & corporate property coordinators.
+pub mod regimes;
 /// Simplified-tax book and onboarding coordinators.
 pub mod usn;
 /// VAT 2026 application services: `76.AV` coordinator and Books 1137 / PP No. 26 service.

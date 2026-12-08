@@ -1,6 +1,6 @@
 //! PostgreSQL 19 RU VAT 2026 operational books, `76.AV` coordinator, Stage 6V WASM, and migrations.
 
-mod driver;
+pub(crate) mod driver;
 mod migration;
 pub(crate) mod stage_6v;
 

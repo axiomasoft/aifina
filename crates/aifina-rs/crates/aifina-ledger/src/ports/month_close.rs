@@ -22,7 +22,9 @@ use crate::domain::month_close::inputs::{
     VacationReserveInput, Vat170Input,
 };
 use crate::domain::month_close::precheck::PrecheckReport;
-use crate::domain::month_close::stages_tax::{Vat170Plan, Vat170ProportionSnapshot};
+use crate::domain::month_close::stages_tax::{
+    CurrentProfitTaxPlan, Vat170Plan, Vat170ProportionSnapshot,
+};
 use crate::domain::month_close::{CloseRunStatus, CloseStage};
 use crate::domain::periods::statutory_policy::{
     MonthCloseAccountRoles, OrgClosePolicyElections, PinnedMonthClosePolicy,
@@ -369,6 +371,18 @@ pub trait MonthCloseRepository: FxValuationRepository + PeriodRoutingRepository 
         _pol: &PinnedMonthClosePolicy,
         _cur: CurrencyCode,
     ) -> Result<Option<Vat170Plan>, ProblemDetails> {
+        Ok(None)
+    }
+    /// Optional country-pack Stage 8 current profit tax evaluator (`Ok(None)` keeps default domain calculator).
+    async fn resolve_stage_8_current_tax_plan(
+        &mut self,
+        _period: &str,
+        _pnl: &PnlAndTaxLedgerFacts,
+        _ebt_nu: i64,
+        _avail_loss: i64,
+        _pol: &PinnedMonthClosePolicy,
+        _cur: CurrencyCode,
+    ) -> Result<Option<CurrentProfitTaxPlan>, ProblemDetails> {
         Ok(None)
     }
     /// Persists WORM `tax_vat_170_proportion_snap`.

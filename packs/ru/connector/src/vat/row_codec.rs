@@ -22,6 +22,8 @@ pub enum SqlParam {
     OptText(Option<String>),
     /// 64-bit integer.
     Int(i64),
+    /// Nullable 64-bit integer.
+    OptInt(Option<i64>),
     /// Boolean (`BOOL` on PG, `0/1` on SQLite).
     Bool(bool),
 }

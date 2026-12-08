@@ -17,7 +17,7 @@ use crate::adapters::coa::SqliteCoaRepository;
 use crate::adapters::journal::Repository as SqliteJournalRepo;
 use crate::adapters::tax::transaction::Transaction as SqliteTaxTx;
 
-pub(super) struct SqliteVatDriver<'a> {
+pub(crate) struct SqliteVatDriver<'a> {
     pub(super) conn: &'a Connection,
     pub(super) org: OrgId,
     pub(super) ctx: Option<&'a TenantCtx>,
@@ -25,7 +25,7 @@ pub(super) struct SqliteVatDriver<'a> {
 }
 
 impl<'a> SqliteVatDriver<'a> {
-    pub(super) fn with_ctx(conn: &'a Connection, ctx: &'a TenantCtx, idempotency: &'a str) -> Self {
+    pub(crate) fn with_ctx(conn: &'a Connection, ctx: &'a TenantCtx, idempotency: &'a str) -> Self {
         Self {
             conn,
             org: ctx.org_id.clone(),
@@ -56,6 +56,8 @@ fn to_val(p: SqlParam) -> SqliteValue {
         SqlParam::OptText(Some(s)) => SqliteValue::Text(s),
         SqlParam::OptText(None) => SqliteValue::Null,
         SqlParam::Int(v) => SqliteValue::Integer(v),
+        SqlParam::OptInt(Some(v)) => SqliteValue::Integer(v),
+        SqlParam::OptInt(None) => SqliteValue::Null,
         SqlParam::Bool(v) => SqliteValue::Integer(i64::from(v)),
     }
 }

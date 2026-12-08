@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+pub use crate::regimes::{AusnOutboxRelayStore, LoadedRegimesPack, RuRegimesDriver};
+
 use aifina_core::{
     BusinessDate, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid, ProblemDetails,
     RoundingMode, TaxId,
