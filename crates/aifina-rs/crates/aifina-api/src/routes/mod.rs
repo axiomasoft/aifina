@@ -4,6 +4,7 @@ pub(crate) mod bank_connections;
 pub(crate) mod bank_runtime;
 #[cfg(test)]
 mod bank_smoke;
+pub(crate) mod bank_statements;
 pub mod entitlements;
 pub mod partner;
 pub mod personas;

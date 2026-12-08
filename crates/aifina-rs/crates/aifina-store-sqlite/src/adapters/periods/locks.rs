@@ -72,6 +72,16 @@ pub(crate) fn apply(
 
     let cmd: LockCommand = serde_json::from_str(raw).map_err(|e| err(e.to_string()))?;
     cmd.validate(key, ctx)?;
+    if key == "ledger.period.hard_close" {
+        use futures_util::FutureExt;
+        aifina_pack_ru_bank::statement::check_close(
+            &mut crate::adapters::tax::transaction::Transaction(conn),
+            ctx,
+            cmd.period_date,
+        )
+        .now_or_never()
+        .ok_or_else(|| db_err("asynchronous SQLite read"))??;
+    }
     let book = cmd.book_code.as_str();
     let date = cmd.period_date.to_string();
     let period = &date[..7];

@@ -326,15 +326,34 @@ where
     }
     tx_guard.arm_ambiguous();
 
-    if let Err(prob) = with_human_proof_ctx(
+    let receipt = match with_human_proof_ctx(
         pctx.human_actor_proof.clone(),
         state.command_bus.dispatch(&pctx.tenant_ctx, cmd_env),
     )
     .await
     {
-        return jcs_problem_response(&prob);
-    }
-
+        Ok(receipt) => receipt,
+        Err(prob) => return jcs_problem_response(&prob),
+    };
+    let frozen_jcs = if matches!(
+        logical_cmd,
+        aifina_pack_ru_bank::statement::IMPORT | aifina_pack_ru_bank::statement::CATEGORIZE
+    ) {
+        match canonicalize_jcs_string(&SuccessEnvelope {
+            data: receipt.data,
+            meta: orig_env.meta,
+        }) {
+            Ok(raw) => raw,
+            Err(e) => {
+                return jcs_problem_response(&ProblemDetails::from_code(
+                    "aifina.bank.invalid_receipt",
+                    e.to_string(),
+                ));
+            }
+        }
+    } else {
+        frozen_jcs
+    };
     let commit_res = state.idempotency.commit_cas(
         pctx.tenant_ctx.org_id.as_str(),
         &claim.command_key,

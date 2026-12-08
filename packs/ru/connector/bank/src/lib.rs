@@ -6,6 +6,7 @@ pub mod modulbank;
 pub mod proxyma;
 pub mod ru_categorizer_rules;
 pub mod sber_gost;
+pub mod statement;
 pub mod storage;
 pub mod tbank;
 pub mod tochka;

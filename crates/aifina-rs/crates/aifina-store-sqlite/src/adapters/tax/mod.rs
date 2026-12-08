@@ -118,8 +118,10 @@ pub fn query(
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
-    if key == bank::CONNECTIONS {
-        let raw = bank::connections(&mut transaction::Transaction(conn), ctx)
+    if bank::query_ability(key).is_some() {
+        let filters =
+            canonicalize_jcs_string(filters).map_err(aifina_tax::adapters::storage::failure)?;
+        let raw = bank::query(&mut transaction::Transaction(conn), ctx, key, &filters)
             .now_or_never()
             .ok_or_else(|| failure("asynchronous SQLite read"))??;
         return Ok(aifina_ports::QueryPage {

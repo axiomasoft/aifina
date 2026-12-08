@@ -132,3 +132,7 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-xml-xsd/src/iso20022_camt_pain.rs:171`: extract `RltdPties` counterparty name/tax ID from `TxDtls` and add vendor XML/encoding boundary matrix.
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-treasury/src/dedup.rs:85`: exercise incremental partial-batch `occurrence_seq` seeding against persisted prior rows and `EXPIRED_HOLD` persistence mapping.
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-schema-gen/src/bank_statement_tables.rs:17`: execute live PG19 `axioma_app` Paired FORCE RLS, SQLite3MC upgrade/restart/FK, and concurrent replay suites.
+
+- [PASS-2] P5.2b §6b.4–5 — `packs/ru/connector/bank/src/statement/mod.rs:1`. Run E2E-13 (88,510,000 minor), PG19 and SQLite3MC restart/upgrade, indexes/FKs, two-org RLS, concurrent poll/file, rollback and lost-ack matrices. Cover partial poll occurrence ordering and cross-date holds with the slice-a engine.
+- [PASS-2] P5.2b — `crates/aifina-rs/crates/aifina-parser-sandbox/src/bank_statement_worker.rs:1`. Extend closed-day evidence beyond single-day 1C account balances to multi-day files and CAMT OPBD/CLBD. Check ledger mapping and multi-currency reconciliation on both engines.
+- [PASS-2] P5.2b — `packs/ru/connector/bank/src/statement/model.rs:1`. Exercise deployed classifier compatibility, malformed replies, timeout and changing approvals across transports.

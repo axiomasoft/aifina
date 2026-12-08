@@ -34,6 +34,14 @@ pub(crate) async fn apply(
     }
     let cmd: LockCommand = serde_json::from_str(raw).map_err(parse_err)?;
     cmd.validate(key, ctx)?;
+    if key == "ledger.period.hard_close" {
+        aifina_pack_ru_bank::statement::check_close(
+            &mut crate::adapters::tax::transaction::Transaction(conn),
+            ctx,
+            cmd.period_date,
+        )
+        .await?;
+    }
     sqlx::query(include_str!("../../../sql/periods/lock_command.sql"))
         .bind(key)
         .bind(cmd.book_code.as_str())

@@ -206,6 +206,12 @@ fn dispatch_worker_request(
     schema_dir: &Path,
 ) -> (WorkerResponse, Vec<u8>) {
     match req {
+        WorkerRequest::ParseBankStatement { catalog } => {
+            match crate::bank_statement_worker::parse(&catalog, body) {
+                Ok(file) => ok_body_response(&file),
+                Err(problem) => err_response(&problem.code, problem.detail),
+            }
+        }
         WorkerRequest::PreflightProbe => ok_body_response(&serde_json::json!({
             "ok": true,
             "sandbox": "aifina-parser-worker",

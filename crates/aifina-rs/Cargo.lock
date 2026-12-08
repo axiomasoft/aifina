@@ -462,6 +462,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-authz",
  "aifina-core",
+ "aifina-parser-sandbox",
  "aifina-ports",
  "aifina-tax",
  "aifina-treasury",

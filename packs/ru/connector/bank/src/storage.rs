@@ -9,7 +9,7 @@ use aifina_treasury::{
 };
 use serde::Serialize;
 
-use crate::webhook_verifier::Notice;
+use crate::{statement, webhook_verifier::Notice};
 
 /// CQRS key for unsigned draft upload.
 pub const DRAFT: &str = "bank.push_payment_order_draft";
@@ -25,23 +25,27 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
     match key {
         DRAFT => Some("bank.draft.push_unsigned"),
         QR => Some("bank.draft.create"),
-        NOTICE => Some("bank.statement.import_match"),
+        statement::CATEGORIZE => Some("bank.statement.post"),
+        statement::IMPORT | statement::SYNC | NOTICE => Some("bank.statement.import_match"),
         _ => None,
     }
 }
 /// Capability protecting the connection projection.
 pub fn query_ability(key: &str) -> Option<&'static str> {
-    (key == CONNECTIONS).then_some("bank.statement.read")
+    if key == statement::model::PREVIEW {
+        return Some("bank.statement.post");
+    }
+    matches!(key, CONNECTIONS | statement::TRANSACTIONS).then_some("bank.statement.read")
 }
 
-fn invalid(_: impl std::fmt::Display) -> ProblemDetails {
+pub(crate) fn invalid(_: impl std::fmt::Display) -> ProblemDetails {
     ProblemDetails::from_code(
         "aifina.bank.invalid_request",
         "invalid bank request or unavailable connection",
     )
     .with_status(422)
 }
-fn encode(v: &impl Serialize) -> Result<String, ProblemDetails> {
+pub(crate) fn encode(v: &impl Serialize) -> Result<String, ProblemDetails> {
     canonicalize_jcs_string(v).map_err(invalid)
 }
 /// Organization-wide operations require full direction visibility.
@@ -55,7 +59,10 @@ pub fn full_scope(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
     }
     Ok(())
 }
-async fn scope(db: &mut impl TaxStorePort, ctx: &TenantCtx) -> Result<(), ProblemDetails> {
+pub(crate) async fn scope(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+) -> Result<(), ProblemDetails> {
     full_scope(ctx)?;
     verify_org(db, ctx).await
 }
@@ -75,7 +82,7 @@ pub async fn connections(
 }
 /// Validate the account or verified notification and insert a durable unit of work.
 pub async fn enqueue(
-    db: &mut impl TaxStorePort,
+    db: &mut impl statement::StatementStore,
     ctx: &TenantCtx,
     key: &str,
     raw: &str,
@@ -85,6 +92,34 @@ pub async fn enqueue(
     scope(db, ctx).await?;
     let org = ctx.org_id.as_str();
     let (kind, sql, args, body) = match key {
+        statement::IMPORT => return statement::import_file(db, ctx, raw).await,
+        statement::CATEGORIZE => return statement::categorize(db, ctx, raw, now).await,
+        statement::SYNC => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Sync {
+                connection_id: PaymentId,
+                account20: String,
+                period: aifina_core::DateRange,
+            }
+            let sync: Sync = serde_json::from_str(raw).map_err(invalid)?;
+            let period =
+                aifina_core::DateRange::new(sync.period.start, sync.period.end).map_err(invalid)?;
+            let poll = StatementPoll {
+                account20: sync.account20,
+                period,
+            };
+            (
+                "STATEMENT",
+                "SELECT connection_id FROM bnk_account WHERE org_id=$1 AND connection_id=$2 AND account_20=$3",
+                vec![
+                    org.into(),
+                    sync.connection_id.as_str().into(),
+                    poll.account20.as_str().into(),
+                ],
+                encode(&poll)?,
+            )
+        }
         QR => {
             let qr: QrRequest = serde_json::from_str(raw).map_err(invalid)?;
             if qr.amount.minor <= 0 || qr.ttl_seconds == 0 || qr.payment_purpose.trim().is_empty() {
@@ -203,7 +238,12 @@ async fn claim(
         } else if s("job_kind")? == "QR" {
             Operation::Qr(serde_json::from_str(s("request_jcs")?).map_err(invalid)?)
         } else {
-            Operation::Statement(serde_json::from_str(s("request_jcs")?).map_err(invalid)?)
+            let raw = s("request_jcs")?;
+            if raw.starts_with('{') {
+                Operation::Poll(serde_json::from_str(raw).map_err(invalid)?)
+            } else {
+                Operation::Statement(serde_json::from_str(raw).map_err(invalid)?)
+            }
         }
     };
     Ok(Progress::Ready(Box::new(Reservation {
@@ -221,7 +261,7 @@ async fn claim(
 
 /// Perform a worker transition under the caller's short writer-fenced transaction.
 pub async fn transition(
-    db: &mut impl TaxStorePort,
+    db: &mut impl statement::StatementStore,
     ctx: &TenantCtx,
     step: Transition,
     now: i64,
@@ -244,13 +284,26 @@ pub async fn transition(
             db.execute("UPDATE bnk_connection SET expires_at_ms=0 WHERE org_id=$1 AND id=$2 AND token_generation=$3 AND fencing_token_seq=$4",vec![org.into(),w.connection.as_str().into(),generation.into(),fence.into()]).await?;
             db.execute("UPDATE bnk_sync_job SET state='QUEUED' WHERE org_id=$1 AND id=$2 AND state='DISPATCHING'",vec![org.into(),w.job.as_str().into()]).await?
         }
-        Transition::Complete(w, reply @ (Reply::Statement(_) | Reply::Draft(_))) => {
-            let result = match (&w.operation, reply) {
-                (Operation::Statement(_), Reply::Statement(v)) => encode(&v)?,
-                (Operation::Draft(_), Reply::Draft(v)) => encode(&v)?,
-                _ => return Err(invalid("reply")),
-            };
-            db.execute("UPDATE bnk_sync_job SET state='DONE',request_jcs=$1 WHERE org_id=$2 AND id=$3 AND state='DISPATCHING'",vec![result.into(),org.into(),w.job.as_str().into()]).await?
+        Transition::Complete(w,Reply::Statement(batch))=>{
+            match &w.operation {
+                Operation::Statement(_)=>(),
+                Operation::Poll(poll) if poll.account20==batch.account20 && poll.period==batch.period=>(),
+                _=>return Err(invalid("unexpected statement scope")),
+            }
+            // Win the reservation before applying any rows; import failure rolls the CAS back.
+            let (generation,fence)=numbers(&w)?;
+            let changed=db.execute(
+                "UPDATE bnk_sync_job SET state='DONE' WHERE org_id=$1 AND id=$2 AND connection_id=$3 AND state='DISPATCHING'
+                 AND EXISTS (SELECT 1 FROM bnk_connection WHERE org_id=$1 AND id=$3 AND token_generation=$4 AND fencing_token_seq=$5)",
+                vec![org.into(),w.job.as_str().into(),w.connection.as_str().into(),generation.into(),fence.into()],
+            ).await?;
+            if changed==0 {return Ok(Progress::Idle);}
+            let receipt=statement::import_poll(db,ctx,&w.connection,&batch).await?;
+            db.execute("UPDATE bnk_sync_job SET request_jcs=$1 WHERE org_id=$2 AND id=$3",
+                vec![receipt.into(),org.into(),w.job.as_str().into()]).await?
+        }
+        Transition::Complete(w,Reply::Draft(draft)) if matches!(w.operation,Operation::Draft(_))=>{
+            db.execute("UPDATE bnk_sync_job SET state='DONE',request_jcs=$1 WHERE org_id=$2 AND id=$3 AND state='DISPATCHING'",vec![encode(&draft)?.into(),org.into(),w.job.as_str().into()]).await?
         }
         Transition::Complete(w, Reply::Ticket(t)) => {
             let Operation::Qr(q) = w.operation else {
@@ -282,4 +335,22 @@ fn numbers(w: &Reservation) -> Result<(i64, i64), ProblemDetails> {
         i64::try_from(w.lease.expected_generation).map_err(invalid)?,
         i64::try_from(w.lease.fencing_token_seq).map_err(invalid)?,
     ))
+}
+
+/// Route a bank projection using the caller's current store snapshot.
+pub async fn query(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    key: &str,
+    filters: &str,
+) -> Result<String, ProblemDetails> {
+    match key {
+        CONNECTIONS => connections(db, ctx).await,
+        statement::TRANSACTIONS => statement::transactions(db, ctx).await,
+        statement::model::PREVIEW => {
+            scope(db, ctx).await?;
+            statement::model::preview(db, ctx, filters).await
+        }
+        _ => Err(invalid(key)),
+    }
 }

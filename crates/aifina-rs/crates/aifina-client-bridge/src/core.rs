@@ -27,6 +27,8 @@ mod tks_approval;
 #[path = "../tests/support/journal_host.rs"]
 mod journal_host;
 #[cfg(test)]
+mod statement_smoke;
+#[cfg(test)]
 mod tks_smoke;
 
 use crate::api::ProblemDetailsDto;

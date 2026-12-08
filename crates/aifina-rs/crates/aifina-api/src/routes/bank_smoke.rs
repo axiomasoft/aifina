@@ -79,6 +79,12 @@ impl EgressPort for Gateway {
                 Some("qr.register") => {
                     json!({"amount":body["data"]["amount"],"qrcId":"Q17","payloadUrl":"https://qr.nspk.ru/Q17","expiresAtEpochSeconds":4_000_000_000_i64})
                 }
+                Some("statement.fetch") => json!({
+                    "account20":body["data"]["account20"],"period":body["data"]["period"],
+                    "entries":[{"externalEntryId":"posted-17","status":"POSTED_SETTLED","bookingDate":"2026-04-14",
+                    "amount":{"minor":"215","currency":"RUB"},"isCredit":true,"counterpartyInn":"321","counterpartyName":"Supplier",
+                    "purpose":"Invoice 17","occurrenceSeq":0}]
+                }),
                 _ => {
                     return Err(aifina_core::ProblemDetails::from_code(
                         "aifina.bank.ambiguous",
@@ -101,6 +107,16 @@ async fn call(
     body: Option<&Value>,
     sig: &str,
 ) -> Result<(u16, Vec<u8>), Error> {
+    call_with_key(app, path, body, sig, "bank-registration-0001").await
+}
+
+async fn call_with_key(
+    app: &Router,
+    path: &str,
+    body: Option<&Value>,
+    sig: &str,
+    key: &str,
+) -> Result<(u16, Vec<u8>), Error> {
     let builder = if body.is_some() {
         Request::post(path)
     } else {
@@ -108,7 +124,7 @@ async fn call(
     };
     let request = builder
         .header("Authorization", "Bearer operator")
-        .header("Idempotency-Key", "bank-registration-0001")
+        .header("Idempotency-Key", key)
         .header("X-Proxyma-Signature", sig)
         .header("Content-Type", "application/json")
         .body(Body::from(
@@ -144,8 +160,18 @@ async fn wait_for(host: &SqliteLifecycleHost, sql: &'static str) -> Result<(), E
     Ok(())
 }
 
-#[tokio::test]
-async fn bank_smoke_router_queue_ticket_webhook_and_refresh_cas() -> Result<(), Error> {
+struct BankFixture {
+    _dir: tempfile::TempDir,
+    app: Router,
+    host: Arc<SqliteLifecycleHost>,
+    local: Arc<Local>,
+    store: Arc<SqliteBankStore>,
+    sk: SigningKey,
+    org: OrgId,
+    conn: PaymentId,
+    account: PaymentId,
+}
+async fn setup() -> Result<BankFixture, Error> {
     let dir = tempfile::tempdir()?;
     let db_dir = dir.path().join("db");
     std::fs::create_dir(&db_dir)?;
@@ -234,6 +260,32 @@ async fn bank_smoke_router_queue_ticket_webhook_and_refresh_cas() -> Result<(), 
     )?;
     state.register_bearer_session("operator", session);
     let app = build_router(Arc::new(state));
+    Ok(BankFixture {
+        _dir: dir,
+        app,
+        host,
+        local,
+        store,
+        sk,
+        org,
+        conn,
+        account,
+    })
+}
+
+#[tokio::test]
+async fn bank_smoke_router_queue_ticket_webhook_and_refresh_cas() -> Result<(), Error> {
+    let BankFixture {
+        _dir,
+        app,
+        host,
+        local,
+        store,
+        sk,
+        org,
+        conn,
+        account,
+    } = setup().await?;
     let draft_path = format!("/api/v1/bank/payment-orders/{account}/push-draft");
     assert_eq!(call(&app, &draft_path, Some(&json!({})), "").await?.0, 403);
     let (status, raw) = call(&app, "/api/v1/bank/connections", None, "").await?;
@@ -309,3 +361,6 @@ async fn bank_smoke_router_queue_ticket_webhook_and_refresh_cas() -> Result<(), 
     assert_eq!(db.query_row("SELECT token_generation FROM bnk_connection WHERE refresh_pending=0 AND proxyma_secret_ref='sec_01J00000000000000000000002'",[],|r|r.get::<_,i64>(0))?,1);
     Ok(())
 }
+
+#[path = "statement_smoke.rs"]
+mod statements;

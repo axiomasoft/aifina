@@ -102,8 +102,10 @@ pub async fn query(
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), false)?;
-    if key == bank::CONNECTIONS {
-        let raw = bank::connections(&mut transaction::Transaction(conn), ctx).await?;
+    if bank::query_ability(key).is_some() {
+        let filters =
+            canonicalize_jcs_string(filters).map_err(aifina_tax::adapters::storage::failure)?;
+        let raw = bank::query(&mut transaction::Transaction(conn), ctx, key, &filters).await?;
         return Ok(aifina_ports::QueryPage {
             data: serde_json::from_str(&raw).map_err(aifina_tax::adapters::storage::failure)?,
             next_cursor: None,

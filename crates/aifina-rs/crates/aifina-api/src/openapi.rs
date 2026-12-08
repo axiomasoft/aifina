@@ -258,6 +258,10 @@ fn openapi_finbridge_wakeup() {}
         openapi_org_current,
         openapi_ws_ticket,
         crate::routes::tax_regcontent::apply_bundle,
+        crate::routes::bank_statements::sync,
+        crate::routes::bank_statements::import_file,
+        crate::routes::bank_statements::transactions,
+        crate::routes::bank_statements::categorize,
         crate::routes::bank_connections::connections,
         crate::routes::bank_connections::qr,
         crate::routes::bank_connections::webhook,
@@ -388,8 +392,6 @@ pub fn build_canonical_openapi_document() -> Value {
     let mut doc = serde_json::to_value(AifinaOpenApi::openapi()).unwrap_or_else(|_| json!({}));
     if let Some(obj) = doc.as_object_mut() {
         obj.insert("openapi".to_owned(), Value::String("3.1.0".to_owned()));
-
-        // Enforce MoneyDto.minor has strictly `type: "string"` and NO `format` key.
         if let Some(minor_prop) = obj
             .get_mut("components")
             .and_then(|c| c.get_mut("schemas"))
@@ -402,7 +404,6 @@ pub fn build_canonical_openapi_document() -> Value {
             minor_prop.remove("format");
         }
 
-        // Attach canonical `x-aifina-idempotency` class to every mutating path operation.
         if let Some(paths) = obj.get_mut("paths").and_then(Value::as_object_mut) {
             for (path, item) in paths.iter_mut() {
                 if let Some(item_obj) = item.as_object_mut() {
@@ -445,6 +446,5 @@ pub fn build_canonical_openapi_document() -> Value {
 /// Returns the canonical RFC 8785 JCS string of the OpenAPI 3.1.0 specification.
 #[must_use]
 pub fn build_canonical_openapi_jcs() -> String {
-    let doc = build_canonical_openapi_document();
-    canonicalize_jcs_string(&doc).unwrap_or_else(|_| "{}".to_owned())
+    canonicalize_jcs_string(&build_canonical_openapi_document()).unwrap_or_else(|_| "{}".to_owned())
 }

@@ -59,8 +59,20 @@ pub enum Operation {
     Qr(QrRequest),
     /// Retrieve the statement identified by the signed notification.
     Statement(String),
+    /// Pull an account statement for a verified booking interval.
+    Poll(StatementPoll),
     /// Unsigned, interactively authorized order.
     Draft(Box<aifina_ports::ValidatedPaymentOrder58n>),
+}
+
+/// Scoped provider request for an explicit statement pull.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StatementPoll {
+    /// Registered bank account number.
+    pub account20: String,
+    /// Requested inclusive interval.
+    pub period: aifina_core::DateRange,
 }
 
 /// QR command accepted by either host.

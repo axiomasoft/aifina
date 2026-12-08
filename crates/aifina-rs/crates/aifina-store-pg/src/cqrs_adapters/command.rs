@@ -30,6 +30,9 @@ impl CommandBus for PgCommandBus {
                 &cmd.payload,
                 jiff::Timestamp::now().as_second(),
             )?;
+            if aifina_pack_ru_bank::storage::command_ability(&cmd.command_key).is_some() {
+                aifina_pack_ru_bank::storage::full_scope(ctx)?;
+            }
             if let Some(ability) = crate::adapters::tax::command_ability(&cmd.command_key)
                 .or_else(|| crate::adapters::ru_vat::command_ability(&cmd.command_key))
                 .or_else(|| crate::adapters::ru_regimes::command_ability(&cmd.command_key))

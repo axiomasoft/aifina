@@ -13,6 +13,9 @@ impl CommandBus for SqliteLocalCommandBus {
         cmd: PortsCommandEnvelope,
     ) -> BoxFuture<'a, Result<PortsCommandReceipt, ProblemDetails>> {
         Box::pin(async move {
+            if aifina_pack_ru_bank::storage::command_ability(&cmd.command_key).is_some() {
+                aifina_pack_ru_bank::storage::full_scope(ctx)?;
+            }
             if let Some(ability) =
                 aifina_store_sqlite::adapters::tax::command_ability(&cmd.command_key)
                     .or_else(|| {

@@ -45,6 +45,11 @@ pub enum WorkerRequest {
         /// Maximum ZIP compression ratio allowed.
         max_zip_ratio: u32,
     },
+    /// Parse a bank statement against the authenticated account catalog.
+    ParseBankStatement {
+        /// Trusted account currencies and requested booking interval.
+        catalog: aifina_ports::tabular::BankFileCatalog,
+    },
     /// Lightweight liveness & `/run`-empty preflight check inside sandbox.
     PreflightProbe,
     /// Security self-test probe executed inside sandbox to verify OS enforcement.

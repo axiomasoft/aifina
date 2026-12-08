@@ -8,6 +8,7 @@
 //!   (sole `#[allow(unsafe_code)]` FFI boundary in `win_appcontainer_runner.rs`).
 //! - IPC: `AFSB` v1 length-prefixed binary `stdin`/`stdout` framing (zero base64).
 
+mod bank_statement_worker;
 pub mod bwrap_runner;
 pub mod ipc;
 pub mod seatbelt_runner;

@@ -190,6 +190,7 @@ impl BankTransport for Proxyma {
                 }
                 Operation::Refresh=>c.call("oauth.refresh",&serde_json::json!({"generation":work.lease.expected_generation,"fence":work.lease.fencing_token_seq})).await?,
                 Operation::Qr(q)=>c.call("qr.register",q).await?,
+                Operation::Poll(poll)=>c.call("statement.fetch",poll).await?,
                 Operation::Statement(event)=>c.call("statement.fetch",&serde_json::json!({"eventId":event})).await?,
             };
             if response.status_code == 401 {
@@ -203,7 +204,9 @@ impl BankTransport for Proxyma {
                         .into_ticket(q.amount, now / 1000)
                         .map_err(|_| upstream())?,
                 ),
-                Operation::Statement(_) => Reply::Statement(Box::new(decode(&response)?)),
+                Operation::Statement(_) | Operation::Poll(_) => {
+                    Reply::Statement(Box::new(decode(&response)?))
+                }
             })
         })
     }

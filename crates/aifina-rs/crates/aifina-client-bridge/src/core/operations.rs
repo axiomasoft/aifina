@@ -192,8 +192,23 @@ impl LocalCoreEngine {
         } else {
             None
         };
-        let bank_key = (envelope.command_type == aifina_pack_ru_bank::storage::QR)
-            .then(|| envelope.idempotency_key.clone());
+        let bank_key = matches!(
+            envelope.command_type.as_str(),
+            aifina_pack_ru_bank::storage::QR | aifina_pack_ru_bank::statement::SYNC
+        )
+        .then(|| envelope.idempotency_key.clone());
+        let prediction = if envelope.command_type == aifina_pack_ru_bank::statement::CATEGORIZE
+            && let Some(id) = payload_val["txId"].as_str().and_then(|s| s.parse().ok())
+        {
+            aifina_pack_ru_bank::statement::model::Prediction::request(
+                &crate::adapters::NativeSemanticQuery(self.host.clone()),
+                &ctx,
+                &id,
+            )
+            .await
+        } else {
+            None
+        };
         let dispatch = self.command_bus.dispatch(
             &ctx,
             PortsCommandEnvelope {
@@ -204,7 +219,10 @@ impl LocalCoreEngine {
         );
         let receipt = match approval {
             Some(a) => a.run(dispatch).await,
-            None => dispatch.await,
+            None => match prediction {
+                Some(prediction) => prediction.run(dispatch).await,
+                None => dispatch.await,
+            },
         }
         .map_err(problem_from_core)?;
 

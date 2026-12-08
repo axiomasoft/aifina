@@ -43,3 +43,23 @@ impl BankWorkStore for PgBankStore {
         })
     }
 }
+
+impl aifina_pack_ru_bank::statement::StatementStore for Transaction<'_> {
+    async fn account_balance(
+        &mut self,
+        org: &str,
+        code: &str,
+        currency: aifina_core::CurrencyCode,
+        day: aifina_core::BusinessDate,
+    ) -> Result<i64, ProblemDetails> {
+        sqlx::query_scalar(include_str!("../../sql/fx_revaluation/spot_balance.sql"))
+            .bind(org)
+            .bind("RSBU")
+            .bind(code)
+            .bind(currency.as_str())
+            .bind(day.to_string())
+            .fetch_one(&mut *self.0)
+            .await
+            .map_err(aifina_tax::adapters::storage::failure)
+    }
+}

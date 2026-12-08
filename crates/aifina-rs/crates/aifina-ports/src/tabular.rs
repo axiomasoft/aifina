@@ -124,3 +124,46 @@ pub trait TabularParserPort: Send + Sync {
         quota: &SandboxQuota,
     ) -> Result<Vec<ParsedTabularSheet>, ProblemDetails>;
 }
+
+/// Parser selection and trusted account catalog supplied to the isolated worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BankFileCatalog {
+    /// Input grammar.
+    pub format: BankFileFormat,
+    /// Expected booking interval.
+    pub period: aifina_core::DateRange,
+    /// Account number to currency and ISO minor-unit exponent.
+    pub accounts: std::collections::BTreeMap<String, (aifina_core::CurrencyCode, u8)>,
+}
+
+/// Supported bank file grammars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BankFileFormat {
+    /// Client-bank exchange text file.
+    ClientBank,
+    /// ISO 20022 statement or notification.
+    Camt,
+}
+
+/// Account sections normalized by the isolated parser.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedBankFile {
+    /// Batches for accounts present in the caller's catalog.
+    pub batches: Vec<crate::RawBankStatementBatch>,
+    /// Opening and closing bank balances for complete daily account sections.
+    pub daily_balances: std::collections::BTreeMap<String, [aifina_core::WireMoney; 2]>,
+    /// Unregistered accounts for operator review.
+    pub unknown_accounts: Vec<String>,
+}
+
+/// Typed bank extension to the sandboxed tabular parser.
+pub trait BankStatementParserPort: TabularParserPort {
+    /// Parse one bounded file in an isolated OS worker.
+    fn parse_statement(
+        &self,
+        catalog: &BankFileCatalog,
+        bytes: &[u8],
+    ) -> Result<ParsedBankFile, ProblemDetails>;
+}

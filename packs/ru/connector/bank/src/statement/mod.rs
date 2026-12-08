@@ -1,0 +1,230 @@
+//! Bank command and query adapters shared by the PostgreSQL and standalone writers.
+mod balance;
+mod draft;
+pub mod model;
+mod rows;
+
+use crate::storage::{encode, invalid};
+use aifina_core::{
+    CurrencyCode, DateRange, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex,
+};
+use aifina_parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
+use aifina_ports::{
+    RawBankStatementBatch,
+    tabular::{BankFileCatalog, BankFileFormat, BankStatementParserPort},
+};
+use aifina_tax::ports::TaxStorePort;
+use aifina_treasury::dedup::{StatementDedupEngine, StatementScope};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Reuse the ledger's currency-specific sealed account balance on the active transaction.
+pub trait StatementStore: TaxStorePort {
+    /// Read the statutory account's signed foreign-currency balance through the given day.
+    fn account_balance(
+        &mut self,
+        org: &str,
+        code: &str,
+        currency: CurrencyCode,
+        day: aifina_core::BusinessDate,
+    ) -> impl std::future::Future<Output = Result<i64, ProblemDetails>> + Send;
+}
+
+/// Import a sandboxed file into the authenticated organization.
+pub const IMPORT: &str = "bank.statements.import_file";
+/// Queue a pull from a registered connection.
+pub const SYNC: &str = "bank.connections.sync";
+/// Create an accounting draft for a settled transaction.
+pub const CATEGORIZE: &str = "bank.transactions.categorize";
+/// Scoped statement transaction projection.
+pub const TRANSACTIONS: &str = "bank.transactions";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ImportFile {
+    connection_id: PaymentId,
+    format: BankFileFormat,
+    period: DateRange,
+    file_base64: String,
+}
+
+struct Account {
+    id: PrefixedUlid,
+    currency: CurrencyCode,
+    exponent: u8,
+}
+
+async fn accounts(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    connection: &PaymentId,
+) -> Result<BTreeMap<String, Account>, ProblemDetails> {
+    let mut result = BTreeMap::new();
+    let registered = db
+        .rows(
+            "SELECT a.id,a.account_20,a.currency_code,CAST(c.minor_exponent AS TEXT) AS exponent
+         FROM bnk_account a JOIN ref_currency c ON c.code=a.currency_code
+         WHERE a.org_id=$1 AND a.connection_id=$2",
+            vec![ctx.org_id.as_str().into(), connection.as_str().into()],
+        )
+        .await?;
+    for row in registered {
+        let get = |key| row.get(key).ok_or_else(|| invalid("account catalog"));
+        let account = Account {
+            id: get("id")?.parse().map_err(invalid)?,
+            currency: get("currency_code")?.parse().map_err(invalid)?,
+            exponent: get("exponent")?.parse().map_err(invalid)?,
+        };
+        if result.insert(get("account_20")?.clone(), account).is_some() {
+            return Err(invalid("ambiguous account"));
+        }
+    }
+    if result.is_empty() {
+        return Err(invalid("unknown connection or currency"));
+    }
+    Ok(result)
+}
+
+pub(crate) async fn import_file(
+    db: &mut impl StatementStore,
+    ctx: &TenantCtx,
+    raw: &str,
+) -> Result<String, ProblemDetails> {
+    let cmd: ImportFile = serde_json::from_str(raw).map_err(invalid)?;
+    DateRange::new(cmd.period.start, cmd.period.end).map_err(invalid)?;
+    let catalog = accounts(db, ctx, &cmd.connection_id).await?;
+    let request = BankFileCatalog {
+        format: cmd.format,
+        period: cmd.period,
+        accounts: catalog
+            .iter()
+            .map(|(n, a)| (n.clone(), (a.currency, a.exponent)))
+            .collect(),
+    };
+    if cmd.file_base64.len() > aifina_parser_sandbox::ipc::MAX_IPC_FRAME_BYTES.div_ceil(3) * 4 {
+        return Err(invalid("statement exceeds worker capacity"));
+    }
+    let worker = resolve_parser_worker_binary().ok_or_else(|| {
+        ProblemDetails::from_code("aifina.parser.unavailable", "parser worker unavailable")
+            .with_status(503)
+    })?;
+    let file = SandboxedParserHost::new(worker, None).parse_statement(
+        &request,
+        &STANDARD.decode(cmd.file_base64).map_err(invalid)?,
+    )?;
+    let mut imports = Vec::new();
+    let mut batches = file.batches;
+    batches.sort_by(|a, b| a.account20.cmp(&b.account20));
+    for batch in batches {
+        let account = catalog
+            .get(&batch.account20)
+            .ok_or_else(|| invalid("unknown account"))?;
+        let closing = file
+            .daily_balances
+            .get(&format!("{}:{}", batch.account20, batch.period.end));
+        imports.push(merge(db, ctx, account, &batch, closing).await?);
+    }
+    encode(
+        &serde_json::json!({"aggregateId":cmd.connection_id,"imports":imports,"unknownAccounts":file.unknown_accounts}),
+    )
+}
+
+pub(crate) async fn import_poll(
+    db: &mut impl StatementStore,
+    ctx: &TenantCtx,
+    connection: &PaymentId,
+    batch: &RawBankStatementBatch,
+) -> Result<String, ProblemDetails> {
+    let catalog = accounts(db, ctx, connection).await?;
+    let account = catalog
+        .get(&batch.account20)
+        .ok_or_else(|| invalid("provider returned a foreign account"))?;
+    encode(&merge(db, ctx, account, batch, None).await?)
+}
+
+async fn merge(
+    db: &mut impl StatementStore,
+    ctx: &TenantCtx,
+    account: &Account,
+    batch: &RawBankStatementBatch,
+    closing: Option<&[aifina_core::WireMoney; 2]>,
+) -> Result<PaymentId, ProblemDetails> {
+    let org = ctx.org_id.as_str();
+    let id = account.id.as_str();
+    DateRange::new(batch.period.start, batch.period.end).map_err(invalid)?;
+    let mut days = BTreeSet::from([batch.period.start, batch.period.end]);
+    for e in &batch.entries {
+        if e.booking_date < batch.period.start
+            || e.booking_date > batch.period.end
+            || e.amount.currency != account.currency
+        {
+            return Err(invalid("inconsistent statement"));
+        }
+        days.insert(e.booking_date);
+    }
+    // Serialize cross-day hold promotion as well as natural day slots.
+    db.lock(org, id).await?;
+    for day in &days {
+        db.lock(org, &format!("{id}:{day}")).await?;
+    }
+    let digest = jcs_sha256_hex(&(batch, closing)).map_err(invalid)?;
+    let prev=db.rows("SELECT id FROM bnk_statement_import WHERE org_id=$1 AND account_id=$2 AND source_sha256=$3",vec![org.into(),id.into(),digest.as_str().into()]).await?;
+    let scope = StatementScope {
+        org: ctx.org_id.clone(),
+        account: account.id.clone(),
+    };
+    let prior = rows::load(db, ctx, "AND account_id=$2", vec![org.into(), id.into()]).await?;
+    let stored_balances = balance::stored(db, &scope, batch.period).await?;
+    if let Some(old) = prev.first().and_then(|r| r.get("id")) {
+        for (day, balances) in stored_balances {
+            balance::reconcile(db, &scope, day, &balances, &prior).await?;
+        }
+        return old.parse().map_err(invalid);
+    }
+    let receipt = PaymentId::generate();
+    let mut updated = StatementDedupEngine::merge(&scope, &prior, &batch.entries, || {
+        PaymentId::generate().into()
+    })
+    .map_err(invalid)?;
+    for (day, balances) in stored_balances {
+        if closing.is_none() || day != batch.period.end {
+            balance::reconcile(db, &scope, day, &balances, &updated).await?;
+        }
+    }
+    if let Some(balances) = closing {
+        StatementDedupEngine::close_day(&scope, batch.period.end, &mut updated);
+        balance::reconcile(db, &scope, batch.period.end, balances, &updated).await?;
+    }
+    db.execute("INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end) VALUES($1,$2,$3,$4,$5,$6)",vec![org.into(),receipt.as_str().into(),id.into(),digest.into(),batch.period.start.to_string().into(),batch.period.end.to_string().into()]).await?;
+    for (i, row) in updated.iter().enumerate() {
+        if prior.get(i) != Some(row) {
+            rows::save(db, row, &receipt).await?;
+        }
+    }
+    Ok(receipt)
+}
+
+/// Project the authenticated organization's transactions using canonical money.
+pub(crate) async fn transactions(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+) -> Result<String, ProblemDetails> {
+    crate::storage::scope(db, ctx).await?;
+    let list = rows::load(db, ctx, "", vec![ctx.org_id.as_str().into()]).await?;
+    encode(&list.iter().map(rows::view).collect::<Vec<_>>())
+}
+
+/// Guard a book hard close against both stored bank variances in its month.
+pub async fn check_close(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    date: aifina_core::BusinessDate,
+) -> Result<(), ProblemDetails> {
+    let month = &date.to_string()[..7];
+    if !db.rows("SELECT id FROM bnk_daily_balance WHERE org_id=$1 AND substr(balance_date,1,7)=$2 AND (movement_variance_minor<>0 OR variance_minor<>0) LIMIT 1",vec![ctx.org_id.as_str().into(),month.into()]).await?.is_empty(){
+        return Err(ProblemDetails::from_code("aifina.ledger.period_close_blocked_by_bank_gap","Unreconciled bank balance in closing month").with_status(409));
+    }
+    Ok(())
+}
+pub(crate) use draft::categorize;

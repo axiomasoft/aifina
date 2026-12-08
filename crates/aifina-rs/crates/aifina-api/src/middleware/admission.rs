@@ -107,7 +107,7 @@ pub(super) async fn execute_barriers_2_to_9(
         ("POST", crate::routes::bank_connections::QR) => Some("bank.draft.create"),
         ("POST", crate::routes::bank_connections::WEBHOOK) => Some("bank.statement.import_match"),
         ("GET", "/api/v1/bank/connections") => Some("bank.statement.read"),
-        _ => None,
+        (m, p) => crate::routes::bank_statements::ability(m, p),
     } {
         let auth = state
             .authz

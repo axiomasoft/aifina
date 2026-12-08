@@ -32,3 +32,23 @@ impl BankWorkStore for SqliteBankStore {
         })
     }
 }
+
+impl aifina_pack_ru_bank::statement::StatementStore for Transaction<'_> {
+    fn account_balance(
+        &mut self,
+        org: &str,
+        code: &str,
+        currency: aifina_core::CurrencyCode,
+        day: aifina_core::BusinessDate,
+    ) -> impl Future<Output = Result<i64, ProblemDetails>> + Send {
+        std::future::ready(
+            self.0
+                .query_row(
+                    include_str!("../../sql/fx_revaluation/spot_balance.sql"),
+                    rusqlite::params![org, "RSBU", code, currency.as_str(), day.to_string()],
+                    |r| r.get(0),
+                )
+                .map_err(failure),
+        )
+    }
+}
