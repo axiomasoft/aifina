@@ -11,7 +11,7 @@ use aifina_ledger::domain::month_close::stages_tax::combine_rates;
 use aifina_ledger::domain::periods::statutory_policy::{
     MonthCloseAccountRoles, OrgClosePolicyElections, PinnedMonthClosePolicy,
 };
-use aifina_ledger::ports::month_close::{LoadedCloseBundle, MonthCloseStageData};
+use aifina_ledger::ports::month_close::{LoadedCloseBundle, MonthCloseInputs};
 use sqlx::{PgConnection, Row};
 
 use super::db_err;
@@ -78,27 +78,6 @@ pub(super) async fn load_org_currency(
     })?;
     CurrencyCode::parse(&s)
         .map_err(|e| err_422("aifina.ledger.missing_org_currency", e.to_string()))
-}
-
-pub(super) async fn load_license_admission_epoch(
-    conn: &mut PgConnection,
-    org: &str,
-    admitted: Option<i64>,
-) -> Result<i64, ProblemDetails> {
-    if let Some(ep) = admitted {
-        return Ok(ep);
-    }
-    let seq: Option<i64> = sqlx::query_scalar(
-        "SELECT s.last_accepted_envelope_seq \
-         FROM public.lic_org_scope_binding b \
-         JOIN public.lic_scope_state s ON s.scope_key = b.scope_key \
-         WHERE b.org_id = $1 LIMIT 1",
-    )
-    .bind(org)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(db_err)?;
-    Ok(seq.unwrap_or(1))
 }
 
 pub(super) async fn resolve_policy_from_pack(
@@ -235,6 +214,7 @@ pub(super) async fn resolve_policy_from_pack(
     let pol = PinnedMonthClosePolicy {
         force_period_cost_from: fsbu10_from,
         direct_costing_enabled: elections.direct_costing_enabled,
+        vat_fallbacks: elections.vat_fallbacks,
         transit_max_business_days: elections.transit_max_business_days,
         vat_barrier_threshold: rules["VAT_170_BARRIER"].rate,
         loss_carryforward_cap: rules["LOSS_CARRYFORWARD_CAP"].rate,
@@ -347,9 +327,8 @@ pub(super) async fn load_close_bundle(
             format!("month-close inputs missing for {}/{period}", book.as_str()),
         )
     })?;
-    let stage_data: MonthCloseStageData = serde_json::from_str(&sd_str).map_err(db_err)?;
+    let stage_data: MonthCloseInputs = serde_json::from_str(&sd_str).map_err(db_err)?;
     let live_precheck = load_live_precheck_facts(conn, org, book, period, end_ms, cur).await?;
-    let epoch = load_license_admission_epoch(conn, org, admitted_epoch).await?;
     Ok(LoadedCloseBundle {
         functional_currency: cur,
         coa_profile_sha256: coa_sha,
@@ -363,6 +342,6 @@ pub(super) async fn load_close_bundle(
         },
         stage_data,
         live_precheck,
-        license_admission_epoch: epoch,
+        license_admission_epoch: admitted_epoch,
     })
 }

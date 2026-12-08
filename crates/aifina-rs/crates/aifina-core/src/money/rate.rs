@@ -1,5 +1,5 @@
-use serde::{Deserialize, Serialize};
 use super::MoneyError;
+use serde::{Deserialize, Serialize};
 
 /// Exact rational tax/calculation rate (`num / den`, strictly `den > 0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

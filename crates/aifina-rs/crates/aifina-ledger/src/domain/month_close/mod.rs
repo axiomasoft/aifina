@@ -23,6 +23,27 @@ use std::collections::BTreeSet;
 
 use crate::domain::coa::BookScope;
 
+fn amount_overflow() -> ProblemDetails {
+    month_close_err(
+        "aifina.ledger.overflow",
+        "amount exceeds signed 64-bit minor units",
+        422,
+    )
+}
+
+pub(crate) fn sum_minor(values: impl IntoIterator<Item = i64>) -> Result<i64, ProblemDetails> {
+    let total: i128 = values.into_iter().map(i128::from).sum();
+    i64::try_from(total).map_err(|_| amount_overflow())
+}
+
+fn sub_minor(left: i64, right: i64) -> Result<i64, ProblemDetails> {
+    left.checked_sub(right).ok_or_else(amount_overflow)
+}
+
+fn abs_minor(value: i64) -> Result<i64, ProblemDetails> {
+    value.checked_abs().ok_or_else(amount_overflow)
+}
+
 /// Ordered nodes of the idempotent `MonthCloseDAG` (`Stage 6V` runs after 4 and before 5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

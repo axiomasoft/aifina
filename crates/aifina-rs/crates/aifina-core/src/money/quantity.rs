@@ -1,5 +1,5 @@
-use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 use super::validate_canonical_int_string;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 /// Primary document quantity scaled by `10^11` (`i128`), serialized strictly as a decimal string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

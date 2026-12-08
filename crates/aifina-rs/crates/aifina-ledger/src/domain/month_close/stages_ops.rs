@@ -12,7 +12,7 @@ use super::inputs::{
     AssetScheduleInput, AvcoTrueUpInput, DoubtfulDebtInput, NormativeExpenseInput,
     PrepaidDeferredInput, VacationReserveInput,
 };
-use super::{CloseStage, PlannedCloseEntry, month_close_err};
+use super::{CloseStage, PlannedCloseEntry, abs_minor, month_close_err, sub_minor, sum_minor};
 use crate::domain::periods::statutory_policy::{MonthCloseAccountRoles, PinnedMonthClosePolicy};
 
 /// Result of Stage 4 YTD normative expense evaluation for one normative rule.
@@ -95,23 +95,34 @@ pub(super) fn push_signed_bu_nu(
     cur: CurrencyCode,
     orig: Option<&str>,
     diff: Option<&str>,
-) {
+) -> Result<(), ProblemDetails> {
     if bu == 0 && nu == 0 {
-        return;
+        return Ok(());
     }
     if bu >= 0 && nu >= 0 {
         out.push(pe(st, pos_pair.0, pos_pair.1, bu, nu, cur).with_tax(orig, diff));
     } else if bu <= 0 && nu <= 0 {
-        out.push(pe(st, neg_pair.0, neg_pair.1, bu.abs(), nu.abs(), cur).with_tax(orig, diff));
+        out.push(
+            pe(
+                st,
+                neg_pair.0,
+                neg_pair.1,
+                abs_minor(bu)?,
+                abs_minor(nu)?,
+                cur,
+            )
+            .with_tax(orig, diff),
+        );
     } else if bu > 0 {
         // BU positive, NU negative -> separate balanced groups so neither leg is clamped!
         out.push(pe(st, pos_pair.0, pos_pair.1, bu, 0, cur).with_tax(orig, diff));
-        out.push(pe(st, neg_pair.0, neg_pair.1, 0, nu.abs(), cur).with_tax(orig, diff));
+        out.push(pe(st, neg_pair.0, neg_pair.1, 0, abs_minor(nu)?, cur).with_tax(orig, diff));
     } else {
         // BU negative, NU positive -> separate balanced groups!
-        out.push(pe(st, neg_pair.0, neg_pair.1, bu.abs(), 0, cur).with_tax(orig, diff));
+        out.push(pe(st, neg_pair.0, neg_pair.1, abs_minor(bu)?, 0, cur).with_tax(orig, diff));
         out.push(pe(st, pos_pair.0, pos_pair.1, 0, nu, cur).with_tax(orig, diff));
     }
+    Ok(())
 }
 
 /// Stage 1A: depreciation (`02.01`/`05.01`) and lease interest (`91.02 <-> 76.07.5`).
@@ -193,8 +204,8 @@ pub fn plan_stage_1b_prepaid_deferred(
             nc
         };
         let (bd, nd) = (
-            bt - it.already_recognized_bu_minor,
-            nt - it.already_recognized_nu_minor,
+            sub_minor(bt, it.already_recognized_bu_minor)?,
+            sub_minor(nt, it.already_recognized_nu_minor)?,
         );
         if bd <= 0 && nd <= 0 {
             continue;
@@ -224,8 +235,8 @@ pub fn plan_stage_1c_vacation_reserve(
     cur: CurrencyCode,
 ) -> Result<Vec<PlannedCloseEntry>, ProblemDetails> {
     let (db, dn) = (
-        v.target_bu_minor - v.current_bu_minor,
-        v.target_nu_minor - v.current_nu_minor,
+        sub_minor(v.target_bu_minor, v.current_bu_minor)?,
+        sub_minor(v.target_nu_minor, v.current_nu_minor)?,
     );
     let mut out = Vec::new();
     push_signed_bu_nu(
@@ -238,7 +249,7 @@ pub fn plan_stage_1c_vacation_reserve(
         cur,
         Some("pnl_99"),
         (db != dn).then_some("TEMP_CARRYING_DIFF"),
-    );
+    )?;
     Ok(out)
 }
 
@@ -259,7 +270,7 @@ pub fn plan_stage_1d_avco_true_up(
         cur,
         Some("pnl_99"),
         (a.bu_delta_minor != a.nu_delta_minor).then_some("TEMP_CARRYING_DIFF"),
-    );
+    )?;
     Ok(out)
 }
 
@@ -282,11 +293,11 @@ pub fn plan_stage_3_doubtful_debt(
             return Err(bad("Stage 3 < 0"));
         }
         let bt = apply_rational_rate(it.overdue_ar_minor, it.bu_rate, rnd).map_err(rate_err)?;
-        let nb = it.overdue_ar_minor.saturating_sub(it.counter_ap_minor);
+        let nb = (it.overdue_ar_minor - it.counter_ap_minor).max(0);
         let nt = apply_rational_rate(nb, it.nu_rate, rnd).map_err(rate_err)?;
         let (db, dn) = (
-            bt - it.current_bu_reserve_minor,
-            nt - it.current_nu_reserve_minor,
+            sub_minor(bt, it.current_bu_reserve_minor)?,
+            sub_minor(nt, it.current_nu_reserve_minor)?,
         );
         push_signed_bu_nu(
             &mut out,
@@ -298,7 +309,7 @@ pub fn plan_stage_3_doubtful_debt(
             cur,
             Some("pnl_99"),
             (db != dn).then_some("TEMP_CARRYING_DIFF"),
-        );
+        )?;
     }
     Ok(out)
 }
@@ -344,7 +355,7 @@ pub fn evaluate_stage_4_normative_expenses(
         let nu_adj = period_adm
             .checked_sub(it.period_booked_nu_minor)
             .ok_or_else(|| rate_err("Stage 4 nu_adj overflow"))?;
-        let exc = it.ytd_actual_bu_minor.saturating_sub(ytd_adm);
+        let exc = sub_minor(it.ytd_actual_bu_minor, ytd_adm)?;
         if nu_adj != 0 {
             let (dr, cr) = if nu_adj > 0 { (oe, clr) } else { (clr, oe) };
             let entry = PlannedCloseEntry::new(
@@ -352,7 +363,7 @@ pub fn evaluate_stage_4_normative_expenses(
                 dr,
                 cr,
                 0,
-                nu_adj.abs(),
+                abs_minor(nu_adj)?,
                 cur,
                 Some(it.norm_code.clone()),
                 format!("Stage4 {} NU adj", it.norm_code),
@@ -360,8 +371,8 @@ pub fn evaluate_stage_4_normative_expenses(
             .with_tax(Some("pnl_99"), Some("PERM_ART264_CAP_EXCESS"));
             entries.push(entry);
         }
-        tot_adm = tot_adm.saturating_add(period_adm);
-        tot_exc = tot_exc.saturating_add(exc);
+        tot_adm = sum_minor([tot_adm, period_adm])?;
+        tot_exc = sum_minor([tot_exc, exc])?;
         outcomes.push(NormativeCapOutcome {
             norm_code: it.norm_code.clone(),
             ytd_cap_minor: cap,

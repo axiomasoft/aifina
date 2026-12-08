@@ -214,6 +214,7 @@ impl MonthCloseScenario {
         let vs = vat["snapshots"].as_array().ok_or("missing vat snaps")?;
         assert_eq!(vs.len(), 1);
         assert_eq!(vs[0]["barrier5pctPassed"], json!(false));
+        assert_eq!(vs[0]["totalAggregateCost"], rub_json(0));
         assert_eq!(vs[0]["deductible6802"], rub_json(80_000));
         assert_eq!(vs[0]["capitalizedCost"], rub_json(20_000));
 
@@ -235,14 +236,83 @@ impl MonthCloseScenario {
             json!({"closeRunId": self.second_run_id}),
         )
         .await?;
-        assert_eq!(bals["balances"].as_array().map(Vec::len), Some(3));
-        assert_eq!(bals["balances"][0]["targetOno77"]["currency"], json!("RUB"));
+        let balances = bals["balances"]
+            .as_array()
+            .ok_or("missing deferred balances")?;
+        assert_eq!(balances.len(), 3);
+        let mut seen_entries = std::collections::BTreeSet::new();
+        for balance in balances {
+            let id = balance["postedEntryId"]
+                .as_str()
+                .ok_or("missing deferred entry")?;
+            assert!(
+                seen_entries.insert(id),
+                "different snapshots reference the same posting"
+            );
+            let journal = query("fin.journal_entry", json!({"entryId": id})).await?;
+            let entry = &journal["posting"]["entries"][0];
+            let lines = entry["lines"]
+                .as_array()
+                .ok_or("missing deferred journal lines")?;
+            assert!(
+                lines
+                    .iter()
+                    .all(|l| l["pbu18Origin"] == balance["pbu18Origin"])
+            );
+            let pairs = entry["pairs"]
+                .as_array()
+                .ok_or("missing deferred correspondences")?;
+            let expected: Vec<_> = [
+                ("deltaOna09", "09", "debitLineNo"),
+                ("deltaOno77", "77", "creditLineNo"),
+            ]
+            .into_iter()
+            .filter(|(field, _, _)| balance[field]["minor"] != "0")
+            .collect();
+            assert_eq!(pairs.len(), expected.len());
+            for (pair, (field, code, endpoint)) in pairs.iter().zip(expected) {
+                assert_eq!(pair["baseAmount"], balance[field]);
+                let line_no = pair[endpoint]
+                    .as_u64()
+                    .ok_or("missing deferred line number")?;
+                let line = lines
+                    .get(usize::try_from(line_no - 1).map_err(|e| e.to_string())?)
+                    .ok_or("missing deferred endpoint")?;
+                assert_eq!(line["leg"]["accountVersionId"], self.account_versions[code]);
+                assert_eq!(line["leg"]["baseAmount"], balance[field]);
+            }
+            if balance["pbu18Origin"] == "oci_83" {
+                assert_eq!(balance["deltaOna09"], rub_json(100));
+                assert_eq!(balance["deltaOno77"], rub_json(2_500_100));
+                assert_eq!(pairs.len(), 2);
+            }
+        }
+        let december = query(
+            "fin.deferred_tax_balance",
+            json!({"closeRunId": self.dec_run_id}),
+        )
+        .await?;
+        let balances = december["balances"]
+            .as_array()
+            .ok_or("missing December balances")?;
+        assert_eq!(balances.len(), 3);
+        for balance in balances {
+            if balance["pbu18Origin"] == "oci_83" {
+                assert_eq!(balance["deltaOna09"], rub_json(-100));
+                assert_eq!(balance["deltaOno77"], rub_json(-100));
+                assert!(balance["postedEntryId"].is_string());
+            } else {
+                assert_eq!(balance["deltaOna09"], rub_json(0));
+                assert_eq!(balance["deltaOno77"], rub_json(0));
+                assert!(balance["postedEntryId"].is_null());
+            }
+        }
         let items = query(
             "fin.deferred_tax_items",
             json!({"closeRunId": self.second_run_id}),
         )
         .await?;
-        assert_eq!(items["items"].as_array().map(Vec::len), Some(3));
+        assert_eq!(items["items"].as_array().map(Vec::len), Some(4));
         assert!(items["items"][0]["deferredTax"]["minor"].is_string());
 
         // Close command replay & conflict!

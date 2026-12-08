@@ -268,37 +268,37 @@ pub fn primary_memo_payload(
     body
 }
 
-/// March (`2026-03`) stage schedules (strict L0 decimal-string wire minor units; live GL drives Stages 5..9).
+/// March (`2026-03`) stage schedules (L0 currency-tagged monetary inputs; live GL drives Stages 5..9).
 pub fn march_stage_data(dir: &str, art: &str, obj_ids: &[String; 3]) -> Result<Value, String> {
     let asset_id = new_id("ast")?;
     Ok(json!({
         "assets": [{
             "objectId": asset_id,
             "kind": "FA_DEPR",
-            "buMinor": "0",
-            "nuMinor": "2500000",
+            "buMinor": rub_json(0),
+            "nuMinor": rub_json(2500000),
             "schedulePresent": true
         }],
         "normativeExpenses": [{
             "normCode": "NORMATIVE_4PCT_FOT",
-            "ytdActualBuMinor": "100000",
-            "ytdBaseMinor": "1000000",
-            "alreadyAdmittedNuMinor": "0",
-            "periodBookedNuMinor": "0"
+            "ytdActualBuMinor": rub_json(100000),
+            "ytdBaseMinor": rub_json(1000000),
+            "alreadyAdmittedNuMinor": rub_json(0),
+            "periodBookedNuMinor": rub_json(0)
         }],
         "vat170": {
-            "taxableOnlyVatMinor": "10000",
-            "exemptOnlyVatMinor": "5000",
-            "mixedPoolVatMinor": "100000",
-            "taxableRevenueMinor": "800000",
-            "exemptRevenueMinor": "200000",
-            "directExemptCostMinor": "60000",
-            "allocatedOhrExemptMinor": "0",
-            "totalAggregateCostMinor": "1000000"
+            "taxableOnlyVatMinor": rub_json(10000),
+            "exemptOnlyVatMinor": rub_json(5000),
+            "mixedPoolVatMinor": rub_json(100000),
+            "taxableRevenueMinor": rub_json(800000),
+            "exemptRevenueMinor": rub_json(200000),
+            "directExemptCostMinor": rub_json(60000),
+            "allocatedOhrExemptMinor": rub_json(0),
+            "totalAggregateCostMinor": rub_json(1000000)
         },
         "costAllocation": {
-            "unsoldInventoryMinor": "0",
-            "totalMerchandiseBaseMinor": "0",
+            "unsoldInventoryMinor": rub_json(0),
+            "totalMerchandiseBaseMinor": rub_json(0),
             "targets": [
                 {"targetKey": "ord_1", "revenueWeight": "1", "directLaborWeight": "1", "directMaterialWeight": "1"},
                 {"targetKey": "ord_2", "revenueWeight": "1", "directLaborWeight": "1", "directMaterialWeight": "1"},
@@ -309,19 +309,25 @@ pub fn march_stage_data(dir: &str, art: &str, obj_ids: &[String; 3]) -> Result<V
             {
                 "pbu18Category": "FA_DEPR", "pbu18Origin": "pnl_99",
                 "objectKind": "FA_ASSET", "balanceNature": "ASSET", "objectUlid": obj_ids[0],
-                "carryingBuMinor": "2500000", "carryingNuMinor": "0", "openingTdMinor": "0",
+                "carryingBuMinor": rub_json(2500000), "carryingNuMinor": rub_json(0), "openingTdMinor": rub_json(0),
                 "rate": {"num": 25, "den": 100}
             },
             {
                 "pbu18Category": "FA_REVAL", "pbu18Origin": "oci_83",
                 "objectKind": "FA_ASSET", "balanceNature": "ASSET", "objectUlid": obj_ids[1],
-                "carryingBuMinor": "10000000", "carryingNuMinor": "0", "openingTdMinor": "0",
+                "carryingBuMinor": rub_json(10000400), "carryingNuMinor": rub_json(0), "openingTdMinor": rub_json(0),
+                "rate": {"num": 25, "den": 100}
+            },
+            {
+                "pbu18Category": "FA_REVAL", "pbu18Origin": "oci_83",
+                "objectKind": "FA_ASSET", "balanceNature": "ASSET", "objectUlid": asset_id,
+                "carryingBuMinor": rub_json(0), "carryingNuMinor": rub_json(400), "openingTdMinor": rub_json(0),
                 "rate": {"num": 25, "den": 100}
             },
             {
                 "pbu18Category": "RETRO_PBU22", "pbu18Origin": "equity_84",
                 "objectKind": "FA_ASSET", "balanceNature": "ASSET", "objectUlid": obj_ids[2],
-                "carryingBuMinor": "4000000", "carryingNuMinor": "0", "openingTdMinor": "0",
+                "carryingBuMinor": rub_json(4000000), "carryingNuMinor": rub_json(0), "openingTdMinor": rub_json(0),
                 "rate": {"num": 25, "den": 100}
             }
         ],
@@ -331,41 +337,41 @@ pub fn march_stage_data(dir: &str, art: &str, obj_ids: &[String; 3]) -> Result<V
 }
 
 /// December (`2026-12`) stage schedules carrying forward the 3 PBU 18 objects and a `> 2^53`
-/// `taxableRevenueMinor` (`"9007199254740993"`) to prove exact L0 string-wire round-trip.
+/// `taxableRevenueMinor` to prove the full-i64 aggregate round trip.
 pub fn december_stage_data(dir: &str, art: &str, obj_ids: &[String; 3]) -> Value {
     json!({
         "vat170": {
-            "taxableOnlyVatMinor": "0",
-            "exemptOnlyVatMinor": "0",
-            "mixedPoolVatMinor": "0",
-            "taxableRevenueMinor": ABOVE_2_POW_53_MINOR.to_string(),
-            "exemptRevenueMinor": "0",
-            "directExemptCostMinor": "0",
-            "allocatedOhrExemptMinor": "0",
-            "totalAggregateCostMinor": "1000000"
+            "taxableOnlyVatMinor": rub_json(0),
+            "exemptOnlyVatMinor": rub_json(0),
+            "mixedPoolVatMinor": rub_json(0),
+            "taxableRevenueMinor": rub_json(ABOVE_2_POW_53_MINOR),
+            "exemptRevenueMinor": rub_json(0),
+            "directExemptCostMinor": rub_json(0),
+            "allocatedOhrExemptMinor": rub_json(0),
+            "totalAggregateCostMinor": rub_json(1000000)
         },
         "costAllocation": {
-            "unsoldInventoryMinor": "0",
-            "totalMerchandiseBaseMinor": "0",
+            "unsoldInventoryMinor": rub_json(0),
+            "totalMerchandiseBaseMinor": rub_json(0),
             "targets": []
         },
         "deferredTaxObjects": [
             {
                 "pbu18Category": "FA_DEPR", "pbu18Origin": "pnl_99",
                 "objectKind": "FA_ASSET", "balanceNature": "ASSET", "objectUlid": obj_ids[0],
-                "carryingBuMinor": "2500000", "carryingNuMinor": "0", "openingTdMinor": "2500000",
+                "carryingBuMinor": rub_json(2500000), "carryingNuMinor": rub_json(0), "openingTdMinor": rub_json(2500000),
                 "rate": {"num": 25, "den": 100}
             },
             {
                 "pbu18Category": "FA_REVAL", "pbu18Origin": "oci_83",
                 "objectKind": "FA_ASSET", "balanceNature": "ASSET", "objectUlid": obj_ids[1],
-                "carryingBuMinor": "10000000", "carryingNuMinor": "0", "openingTdMinor": "10000000",
+                "carryingBuMinor": rub_json(10000000), "carryingNuMinor": rub_json(0), "openingTdMinor": rub_json(10000000),
                 "rate": {"num": 25, "den": 100}
             },
             {
                 "pbu18Category": "RETRO_PBU22", "pbu18Origin": "equity_84",
                 "objectKind": "FA_ASSET", "balanceNature": "ASSET", "objectUlid": obj_ids[2],
-                "carryingBuMinor": "4000000", "carryingNuMinor": "0", "openingTdMinor": "4000000",
+                "carryingBuMinor": rub_json(4000000), "carryingNuMinor": rub_json(0), "openingTdMinor": rub_json(4000000),
                 "rate": {"num": 25, "den": 100}
             }
         ],

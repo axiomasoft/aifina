@@ -1,21 +1,17 @@
 //! PostgreSQL 19 named-column `SemanticQuery` readers for month-close preflight, runs, VAT 170, and PBU 18.
 //! All external monetary fields strictly emit L0 wire objects `{ "currency": "...", "minor": "..." }`.
 
-use aifina_core::{CurrencyCode, ProblemDetails, TenantCtx};
+use aifina_core::{ProblemDetails, TenantCtx, WireMoney};
 use aifina_ledger::adapters::month_close::MonthCloseQuery;
 use aifina_ledger::domain::month_close::period_end_date;
 use aifina_ledger::domain::month_close::precheck::PrecheckAuditEngine;
-use aifina_ledger::ports::month_close::MonthCloseStageData;
+use aifina_ledger::ports::month_close::MonthCloseInputs;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 
 use super::db_err;
 use super::ledger_facts::load_live_precheck_facts;
 use super::policy_loader::{end_epoch_ms, load_org_currency, resolve_policy_from_pack};
-
-fn wire_money(minor: i64, cur: CurrencyCode) -> Value {
-    json!({ "currency": cur.as_str(), "minor": minor.to_string() })
-}
 
 pub(crate) async fn query(
     conn: &mut PgConnection,
@@ -53,7 +49,9 @@ pub(crate) async fn query(
                 )
                 .with_status(422)
             })?;
-            let sd: MonthCloseStageData = serde_json::from_str(&sd_str).map_err(db_err)?;
+            let sd = serde_json::from_str::<MonthCloseInputs>(&sd_str)
+                .map_err(db_err)?
+                .into_minor_units(cur)?;
             let live = load_live_precheck_facts(
                 conn,
                 org,
@@ -63,26 +61,13 @@ pub(crate) async fn query(
                 cur,
             )
             .await?;
-            let mut merged = sd.precheck.clone();
-            for (k, v) in live.negative_disallowed_balances {
-                merged.negative_disallowed_balances.insert(k, v);
-            }
-            merged.trial_balance_imbalance_minor += live.trial_balance_imbalance_minor;
-            for d in live.non_working_dates {
-                if !merged.non_working_dates.contains(&d) {
-                    merged.non_working_dates.push(d);
-                }
-            }
-            for c in live.missing_fx_quote_currencies {
-                if !merged.missing_fx_quote_currencies.contains(&c) {
-                    merged.missing_fx_quote_currencies.push(c);
-                }
-            }
-            let rep = PrecheckAuditEngine::evaluate(
+            let rep = PrecheckAuditEngine::from_sources(
                 &posting_period,
                 end,
                 pol.transit_max_business_days,
-                &merged,
+                &sd.precheck,
+                live,
+                &sd.assets,
             );
             serde_json::to_value(rep).map_err(db_err)
         }
@@ -119,7 +104,7 @@ pub(crate) async fn query(
                         "precheckReportJcs": r.try_get::<String, _>("precheck_36_report_jcs").map_err(db_err)?,
                         "completedStagesJcs": r.try_get::<String, _>("completed_stages_jcs").map_err(db_err)?,
                         "pbu18RoundedTermsCount": r.try_get::<i64, _>("pbu18_rounded_terms_count").map_err(db_err)?,
-                        "pbu18IdentityResidual": wire_money(res, cur),
+                        "pbu18IdentityResidual": WireMoney::new(res, cur),
                         "status": r.try_get::<String, _>("status").map_err(db_err)?,
                         "startedAt": r.try_get::<i64, _>("started_at").map_err(db_err)?,
                         "completedAt": r.try_get::<Option<i64>, _>("completed_at").map_err(db_err)?,
@@ -155,16 +140,16 @@ pub(crate) async fn query(
                         "id": r.try_get::<String, _>("id").map_err(db_err)?,
                         "closeRunId": r.try_get::<String, _>("close_run_id").map_err(db_err)?,
                         "vatPeriod": r.try_get::<String, _>("vat_period").map_err(db_err)?,
-                        "taxableRevenue": wire_money(r.try_get("taxable_revenue_minor").map_err(db_err)?, cur),
-                        "exemptRevenue149": wire_money(r.try_get("exempt_revenue_149_minor").map_err(db_err)?, cur),
-                        "directExemptCost": wire_money(r.try_get("direct_exempt_cost_minor").map_err(db_err)?, cur),
-                        "allocatedOhrExempt": wire_money(r.try_get("allocated_ohr_exempt_minor").map_err(db_err)?, cur),
-                        "totalAggregateCost": wire_money(r.try_get("total_aggregate_cost_minor").map_err(db_err)?, cur),
+                        "taxableRevenue": WireMoney::new(r.try_get("taxable_revenue_minor").map_err(db_err)?, cur),
+                        "exemptRevenue149": WireMoney::new(r.try_get("exempt_revenue_149_minor").map_err(db_err)?, cur),
+                        "directExemptCost": WireMoney::new(r.try_get("direct_exempt_cost_minor").map_err(db_err)?, cur),
+                        "allocatedOhrExempt": WireMoney::new(r.try_get("allocated_ohr_exempt_minor").map_err(db_err)?, cur),
+                        "totalAggregateCost": WireMoney::new(r.try_get("total_aggregate_cost_minor").map_err(db_err)?, cur),
                         "exemptCostSharePpm": r.try_get::<i64, _>("exempt_cost_share_ppm").map_err(db_err)?,
                         "barrier5pctPassed": r.try_get::<bool, _>("barrier_5pct_passed").map_err(db_err)?,
-                        "mixedPoolVat19": wire_money(r.try_get("mixed_pool_vat_19_minor").map_err(db_err)?, cur),
-                        "deductible6802": wire_money(r.try_get("deductible_6802_minor").map_err(db_err)?, cur),
-                        "capitalizedCost": wire_money(r.try_get("capitalized_cost_minor").map_err(db_err)?, cur),
+                        "mixedPoolVat19": WireMoney::new(r.try_get("mixed_pool_vat_19_minor").map_err(db_err)?, cur),
+                        "deductible6802": WireMoney::new(r.try_get("deductible_6802_minor").map_err(db_err)?, cur),
+                        "capitalizedCost": WireMoney::new(r.try_get("capitalized_cost_minor").map_err(db_err)?, cur),
                         "postedEntryId": r.try_get::<Option<String>, _>("posted_entry_id").map_err(db_err)?,
                     }))
                 })
@@ -192,17 +177,17 @@ pub(crate) async fn query(
                         "id": r.try_get::<String, _>("id").map_err(db_err)?,
                         "pbu18Category": r.try_get::<String, _>("pbu18_category").map_err(db_err)?,
                         "pbu18Origin": r.try_get::<String, _>("pbu18_origin").map_err(db_err)?,
-                        "carryingBu": wire_money(r.try_get("carrying_bu_minor").map_err(db_err)?, cur),
-                        "carryingNu": wire_money(r.try_get("carrying_nu_minor").map_err(db_err)?, cur),
-                        "taxableTdSum": wire_money(r.try_get("taxable_td_sum_minor").map_err(db_err)?, cur),
-                        "deductibleTdSum": wire_money(r.try_get("deductible_td_sum_minor").map_err(db_err)?, cur),
+                        "carryingBu": WireMoney::new(r.try_get("carrying_bu_minor").map_err(db_err)?, cur),
+                        "carryingNu": WireMoney::new(r.try_get("carrying_nu_minor").map_err(db_err)?, cur),
+                        "taxableTdSum": WireMoney::new(r.try_get("taxable_td_sum_minor").map_err(db_err)?, cur),
+                        "deductibleTdSum": WireMoney::new(r.try_get("deductible_td_sum_minor").map_err(db_err)?, cur),
                         "rateNum": r.try_get::<i64, _>("profit_tax_rate_num").map_err(db_err)?,
                         "rateDen": r.try_get::<i64, _>("profit_tax_rate_den").map_err(db_err)?,
-                        "targetOna09": wire_money(r.try_get("target_ona_09_minor").map_err(db_err)?, cur),
-                        "targetOno77": wire_money(r.try_get("target_ono_77_minor").map_err(db_err)?, cur),
-                        "deltaOna09": wire_money(r.try_get("delta_ona_09_minor").map_err(db_err)?, cur),
-                        "deltaOno77": wire_money(r.try_get("delta_ono_77_minor").map_err(db_err)?, cur),
-                        "rateChangeRemeasure": wire_money(r.try_get("rate_change_remeasure_minor").map_err(db_err)?, cur),
+                        "targetOna09": WireMoney::new(r.try_get("target_ona_09_minor").map_err(db_err)?, cur),
+                        "targetOno77": WireMoney::new(r.try_get("target_ono_77_minor").map_err(db_err)?, cur),
+                        "deltaOna09": WireMoney::new(r.try_get("delta_ona_09_minor").map_err(db_err)?, cur),
+                        "deltaOno77": WireMoney::new(r.try_get("delta_ono_77_minor").map_err(db_err)?, cur),
+                        "rateChangeRemeasure": WireMoney::new(r.try_get("rate_change_remeasure_minor").map_err(db_err)?, cur),
                         "postedEntryId": r.try_get::<Option<String>, _>("posted_entry_id").map_err(db_err)?,
                     }))
                 })
@@ -232,13 +217,13 @@ pub(crate) async fn query(
                         "objectKind": r.try_get::<String, _>("object_kind").map_err(db_err)?,
                         "balanceNature": r.try_get::<String, _>("balance_nature").map_err(db_err)?,
                         "objectUlid": r.try_get::<String, _>("object_ulid").map_err(db_err)?,
-                        "carryingBu": wire_money(r.try_get("carrying_bu_minor").map_err(db_err)?, cur),
-                        "carryingNu": wire_money(r.try_get("carrying_nu_minor").map_err(db_err)?, cur),
-                        "openingTd": wire_money(r.try_get("opening_td_minor").map_err(db_err)?, cur),
-                        "originatedTd": wire_money(r.try_get("originated_td_minor").map_err(db_err)?, cur),
-                        "settledTd": wire_money(r.try_get("settled_td_minor").map_err(db_err)?, cur),
-                        "closingTd": wire_money(r.try_get("closing_td_minor").map_err(db_err)?, cur),
-                        "deferredTax": wire_money(r.try_get("deferred_tax_minor").map_err(db_err)?, cur),
+                        "carryingBu": WireMoney::new(r.try_get("carrying_bu_minor").map_err(db_err)?, cur),
+                        "carryingNu": WireMoney::new(r.try_get("carrying_nu_minor").map_err(db_err)?, cur),
+                        "openingTd": WireMoney::new(r.try_get("opening_td_minor").map_err(db_err)?, cur),
+                        "originatedTd": WireMoney::new(r.try_get("originated_td_minor").map_err(db_err)?, cur),
+                        "settledTd": WireMoney::new(r.try_get("settled_td_minor").map_err(db_err)?, cur),
+                        "closingTd": WireMoney::new(r.try_get("closing_td_minor").map_err(db_err)?, cur),
+                        "deferredTax": WireMoney::new(r.try_get("deferred_tax_minor").map_err(db_err)?, cur),
                     }))
                 })
                 .collect::<Result<_, ProblemDetails>>()?;

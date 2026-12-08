@@ -92,24 +92,14 @@ pub async fn exercise_month_close_and_payroll(
         .is_err(),
         "missing stage inputs must fail closed"
     );
-    // Mismatched caller currency must fail closed against core_organization!
-    assert!(
-        dispatch(Call::new(
-            "ledger.month_close.run",
-            "mc-run-bad-ccy",
-            json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "functionalCurrency": "USD"}),
-        ))
-        .await
-        .is_err(),
-        "caller currency differing from core_organization must be rejected"
-    );
-
     // Resolve account version IDs and post real live GL primary documents for `2026-03`!
     let mut avs = BTreeMap::new();
     for (book, codes) in [
         (
             "RSBU",
-            &["62.01", "60.01", "90.01.1", "25.01", "26", "91.02", "19.04"][..],
+            &[
+                "62.01", "60.01", "90.01.1", "25.01", "26", "91.02", "19.04", "09", "77",
+            ][..],
         ),
         (
             "MGMT",
@@ -203,22 +193,92 @@ pub async fn exercise_month_close_and_payroll(
     }
 
     let obj_ids = [new_id("ast")?, new_id("ast")?, new_id("ast")?];
-    let mut bad_num_stage = march_stage_data(&dir, &art, &obj_ids)?;
-    bad_num_stage["vat170"]["taxableOnlyVatMinor"] = json!(10_000);
+    let mut march = march_stage_data(&dir, &art, &obj_ids)?;
+    march["vat170"]["directExemptCostMinor"] = rub_json(0);
+    march["vat170"]["totalAggregateCostMinor"] = rub_json(0);
+    march["vat170"]["zeroCostPolicyBasis"] = json!("POLICY_REVENUE_PROPORTION");
+    for (tag, bad_amount) in [
+        ("raw-number", json!(10_000)),
+        ("bare-string", json!("10000")),
+        (
+            "foreign-currency",
+            json!({"minor": "10000", "currency": "USD"}),
+        ),
+    ] {
+        let mut stage = march.clone();
+        stage["vat170"]["taxableOnlyVatMinor"] = bad_amount;
+        assert!(
+            dispatch(Call::new(
+                "ledger.month_close.inputs.set",
+                &format!("mc-inputs-{tag}"),
+                json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "stageData": stage}),
+            ))
+            .await
+            .is_err(),
+            "accepted invalid schedule amount {tag}"
+        );
+    }
+    let mut missing = march.clone();
+    missing["assets"][0]["schedulePresent"] = json!(false);
+    dispatch(Call::new(
+        "ledger.month_close.inputs.set",
+        "mc-inputs-incomplete",
+        json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "stageData": missing}),
+    ))
+    .await?;
+    let pre = query(
+        "fin.month_close_preflight",
+        json!({"bookCode": "RSBU", "postingPeriod": "2026-03"}),
+    )
+    .await?;
+    let findings = pre["findings"]
+        .as_array()
+        .ok_or("missing preflight findings")?;
+    assert_eq!(pre["passed"], false);
     assert!(
-        dispatch(Call::new(
-            "ledger.month_close.inputs.set",
-            "mc-inputs-bad-num",
-            json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "stageData": bad_num_stage})
-        ))
-        .await
-        .is_err(),
-        "raw JSON numeric minor units must be rejected on wire"
+        findings
+            .iter()
+            .any(|f| f["ruleCode"] == "MC-34" && f["objectRef"] == march["assets"][0]["objectId"])
     );
+
     dispatch(Call::new(
         "ledger.month_close.inputs.set",
         "mc-inputs-mar",
-        json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "stageData": march_stage_data(&dir, &art, &obj_ids)?}),
+        json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "stageData": march}),
+    ))
+    .await?;
+
+    // Mismatched caller currency must fail closed against core_organization!
+    assert!(
+        dispatch(Call::new(
+            "ledger.month_close.run",
+            "mc-run-bad-ccy",
+            json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "functionalCurrency": "USD"}),
+        ))
+        .await
+        .is_err(),
+        "caller currency differing from core_organization must be rejected"
+    );
+
+    let unapproved = dispatch(Call::new(
+        "ledger.month_close.run",
+        "mc-run-unapproved-vat",
+        json!({"bookCode":"RSBU", "postingPeriod":"2026-03"}),
+    ))
+    .await
+    .err()
+    .ok_or("VAT zero-cost fallback without a policy election")?;
+    assert!(
+        unapproved.contains("vat170_missing_base")
+            || unapproved.contains("ERR_VAT170_MISSING_BASE"),
+        "{unapproved}"
+    );
+    let mut elections = close_elections_json();
+    elections["vatFallbacks"] = json!({"revenueProportion":true});
+    dispatch(Call::new(
+        "ledger.month_close.policy.configure",
+        "mc-policy-vat-fallback",
+        json!({"effectiveOn":"2026-03-31","elections":elections}),
     ))
     .await?;
 

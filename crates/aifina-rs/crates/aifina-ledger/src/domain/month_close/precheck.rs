@@ -4,7 +4,7 @@ use aifina_core::{BusinessDate, ProblemDetails, canonicalize_jcs_string};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-use super::inputs::PrecheckFacts;
+use super::inputs::{AssetScheduleInput, PrecheckFacts};
 use super::month_close_err;
 
 /// Severity of one precheck audit finding.
@@ -82,6 +82,56 @@ impl PrecheckReport {
 pub struct PrecheckAuditEngine;
 
 impl PrecheckAuditEngine {
+    /// Evaluate the same live-ledger and schedule facts for read-only preflight and execution.
+    pub fn from_sources(
+        period: &str,
+        end: BusinessDate,
+        max_transit_days: u16,
+        schedules: &PrecheckFacts,
+        live: PrecheckFacts,
+        assets: &[AssetScheduleInput],
+    ) -> PrecheckReport {
+        let mut facts = schedules.clone();
+        facts
+            .negative_disallowed_balances
+            .extend(live.negative_disallowed_balances);
+        facts.unclosed_ar_advances.extend(live.unclosed_ar_advances);
+        facts.unclosed_ap_advances.extend(live.unclosed_ap_advances);
+        facts
+            .advance_vat_mismatches
+            .extend(live.advance_vat_mismatches);
+        // A schedule can report an imbalance, but it cannot cancel an observed GL imbalance.
+        if live.trial_balance_imbalance_minor != 0 {
+            facts.trial_balance_imbalance_minor = live.trial_balance_imbalance_minor;
+        }
+        merge_facts(
+            &mut facts.missing_subkonto_lines,
+            live.missing_subkonto_lines,
+        );
+        merge_facts(&mut facts.bank_51_gap_refs, live.bank_51_gap_refs);
+        merge_facts(
+            &mut facts.open_finbridge_quarantines,
+            live.open_finbridge_quarantines,
+        );
+        merge_facts(&mut facts.open_transit_5701, live.open_transit_5701);
+        merge_facts(&mut facts.non_working_dates, live.non_working_dates);
+        merge_facts(
+            &mut facts.missing_fx_quote_currencies,
+            live.missing_fx_quote_currencies,
+        );
+        facts.missing_object_schedules.extend(
+            assets
+                .iter()
+                .filter(|a| !a.schedule_present)
+                .map(|a| a.object_id.to_string()),
+        );
+        merge_facts(
+            &mut facts.missing_object_schedules,
+            live.missing_object_schedules,
+        );
+        Self::evaluate(period, end, max_transit_days, &facts)
+    }
+
     /// Evaluates all blocking invariants prior to first close posting.
     #[must_use]
     pub fn evaluate(
@@ -192,4 +242,10 @@ pub fn count_business_days_between(
         cursor = next;
     }
     count
+}
+
+fn merge_facts<T: Ord>(target: &mut Vec<T>, live: Vec<T>) {
+    target.extend(live);
+    target.sort_unstable();
+    target.dedup();
 }

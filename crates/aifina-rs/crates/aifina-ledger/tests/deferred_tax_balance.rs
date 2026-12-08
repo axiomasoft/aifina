@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "support/month_close_policy.rs"]
+mod close_policy;
+
 use std::collections::BTreeMap;
 
 use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid, RationalRate, RoundingMode};
@@ -19,36 +22,8 @@ use aifina_ledger::domain::month_close::stages_ops::{
 use aifina_ledger::domain::month_close::stages_tax::{
     plan_stage_6v_vat_proportion, plan_stage_8_current_tax, plan_stage_11_year_reformation,
 };
-use aifina_ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
+use close_policy::policy;
 
-const POLICY_JSON: &str = r#"{
-  "forcePeriodCostFrom":"2026-01-01","directCostingEnabled":false,"transitMaxBusinessDays":3,
-  "vatBarrierThreshold":{"num":5,"den":100},"lossCarryforwardCap":{"num":50,"den":100},
-  "profitTaxFbRate":{"num":8,"den":100},"profitTaxRbRate":{"num":17,"den":100},
-  "normativeFotCapRate":{"num":4,"den":100},"normativeRevCapRate":{"num":1,"den":100},
-  "rounding":"HALF_UP","specialTaxRegime":false,
-  "packSha256":"1111111111111111111111111111111111111111111111111111111111111111",
-  "ruleSnapshotHash":"2222222222222222222222222222222222222222222222222222222222222222",
-  "roles":{"bindings":{
-    "fa_depreciation":"02.01","intangible_amort":"05.01","lease_interest":"76.07.5",
-    "prepaid_expense":"97.21","deferred_revenue":"98.01","vacation_reserve":"96.01",
-    "inventory":"41.01","doubtful_debt":"63.01","service_pool":"29.01",
-    "auxiliary_pool":"23.01","manufacturing_overhead":"25.01","main_production":"20.01",
-    "admin_overhead":"26","selling_expense":"44.01","revenue":"90.01.1",
-    "cogs":"90.02.1","selling_close":"90.07.1","admin_close":"90.08.1",
-    "sales_pnl_hub":"90.09","other_income":"91.01","other_expense":"91.02",
-    "other_pnl_hub":"91.09","profit_summary":"99.01.1","special_regime_pnl":"99.01.2",
-    "current_tax_expense":"99.02.Т","deferred_tax_pnl":"99.02.О","year_reformation_hub":"99.09",
-    "profit_tax_payable":"68.04.1","special_tax_payable":"68.12","vat_payable":"68.02",
-    "vat_input_pool":"19.04","deferred_tax_asset":"09","deferred_tax_liability":"77",
-    "deferred_tax_oci":"83.09","retained_earnings":"84.01","uncovered_loss":"84.02",
-    "cash_in_transit":"57.01","tax_norm_clearing":"76.02"
-  }}
-}"#;
-
-fn pol() -> PinnedMonthClosePolicy {
-    serde_json::from_str(POLICY_JSON).unwrap_or_else(|_| unreachable!())
-}
 fn rr(n: i64, d: i64) -> RationalRate {
     RationalRate::new(n, d).unwrap_or_else(|_| unreachable!())
 }
@@ -120,7 +95,7 @@ fn tgt(k: &str, rv: i64, lb: i64, mt: i64) -> CostAllocationTarget {
 
 #[test]
 fn golden_e2e_05_and_06_month_close_three_channel_pbu18_and_reformation() -> Result<(), String> {
-    let (p, cur) = (pol(), CurrencyCode::RUB);
+    let (p, cur) = (policy(), CurrencyCode::RUB);
     let cin = CostClosingInput {
         overhead_25_bu_minor: 1_000_000,
         overhead_25_nu_minor: 1_000_000,
@@ -264,7 +239,7 @@ fn golden_e2e_05_and_06_month_close_three_channel_pbu18_and_reformation() -> Res
 
 #[test]
 fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), String> {
-    let (p, cur) = (pol(), CurrencyCode::RUB);
+    let (p, cur) = (policy(), CurrencyCode::RUB);
     let mix = [
         dt_obj(
             "M",
@@ -289,8 +264,8 @@ fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), St
         .map_err(|e| e.detail)?;
     assert_eq!(
         (
-            mp.balances[0].target_ono_77_minor,
-            mp.balances[0].target_ona_09_minor
+            mp.balances[0].snapshot.target_ono_77_minor,
+            mp.balances[0].snapshot.target_ona_09_minor
         ),
         (25, 25)
     );
@@ -313,7 +288,7 @@ fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), St
     let sum_i: i64 = fp.items.iter().map(|i| i.deferred_tax_minor).sum();
     assert_eq!(
         (
-            fp.balances[0].target_ono_77_minor,
+            fp.balances[0].snapshot.target_ono_77_minor,
             sum_i,
             fp.rounded_terms_count
         ),
@@ -328,7 +303,7 @@ fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), St
         cur,
     )
     .map_err(|e| e.detail)?;
-    assert_eq!(dis.balances[0].delta_ono_77_minor, -250_050);
+    assert_eq!(dis.balances[0].snapshot.delta_ono_77_minor, -250_050);
 
     let rco = [
         dt_obj(
@@ -369,7 +344,7 @@ fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), St
     assert!(
         rcp.balances
             .iter()
-            .all(|b| b.rate_change_remeasure_minor == 50_000)
+            .all(|b| b.snapshot.rate_change_remeasure_minor == 50_000)
     );
 
     let c = |r| Pbu18BalanceService::compute(&[], &[], r, &p, cur);

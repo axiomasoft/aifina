@@ -1,21 +1,17 @@
 //! SQLite 3.54+ STRICT named-column `SemanticQuery` readers for month-close preflight, runs, VAT 170, and PBU 18.
 //! All external monetary fields strictly emit L0 wire objects `{ "currency": "...", "minor": "..." }`.
 
-use aifina_core::{CurrencyCode, ProblemDetails, TenantCtx};
+use aifina_core::{ProblemDetails, TenantCtx, WireMoney};
 use aifina_ledger::adapters::month_close::MonthCloseQuery;
 use aifina_ledger::domain::month_close::period_end_date;
 use aifina_ledger::domain::month_close::precheck::PrecheckAuditEngine;
-use aifina_ledger::ports::month_close::MonthCloseStageData;
+use aifina_ledger::ports::month_close::MonthCloseInputs;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::db_err;
 use super::ledger_facts::load_live_precheck_facts;
 use super::policy_loader::{end_epoch_ms, load_org_currency, resolve_policy_from_pack};
-
-fn wire_money(minor: i64, cur: CurrencyCode) -> Value {
-    json!({ "currency": cur.as_str(), "minor": minor.to_string() })
-}
 
 pub(crate) fn query(
     conn: &Connection,
@@ -53,7 +49,9 @@ pub(crate) fn query(
                 )
                 .with_status(422)
             })?;
-            let sd: MonthCloseStageData = serde_json::from_str(&sd_str).map_err(db_err)?;
+            let sd = serde_json::from_str::<MonthCloseInputs>(&sd_str)
+                .map_err(db_err)?
+                .into_minor_units(cur)?;
             let live = load_live_precheck_facts(
                 conn,
                 org,
@@ -62,26 +60,13 @@ pub(crate) fn query(
                 end_epoch_ms(end)?,
                 cur,
             )?;
-            let mut merged = sd.precheck.clone();
-            for (k, v) in live.negative_disallowed_balances {
-                merged.negative_disallowed_balances.insert(k, v);
-            }
-            merged.trial_balance_imbalance_minor += live.trial_balance_imbalance_minor;
-            for d in live.non_working_dates {
-                if !merged.non_working_dates.contains(&d) {
-                    merged.non_working_dates.push(d);
-                }
-            }
-            for c in live.missing_fx_quote_currencies {
-                if !merged.missing_fx_quote_currencies.contains(&c) {
-                    merged.missing_fx_quote_currencies.push(c);
-                }
-            }
-            let rep = PrecheckAuditEngine::evaluate(
+            let rep = PrecheckAuditEngine::from_sources(
                 &posting_period,
                 end,
                 pol.transit_max_business_days,
-                &merged,
+                &sd.precheck,
+                live,
+                &sd.assets,
             );
             serde_json::to_value(rep).map_err(db_err)
         }
@@ -113,7 +98,7 @@ pub(crate) fn query(
                         "precheckReportJcs": r.get::<_, String>("precheck_36_report_jcs")?,
                         "completedStagesJcs": r.get::<_, String>("completed_stages_jcs")?,
                         "pbu18RoundedTermsCount": r.get::<_, i64>("pbu18_rounded_terms_count")?,
-                        "pbu18IdentityResidual": wire_money(res, cur),
+                        "pbu18IdentityResidual": WireMoney::new(res, cur),
                         "status": r.get::<_, String>("status")?,
                         "startedAt": r.get::<_, i64>("started_at")?,
                         "completedAt": r.get::<_, Option<i64>>("completed_at")?,
@@ -151,16 +136,16 @@ pub(crate) fn query(
                             "id": r.get::<_, String>("id")?,
                             "closeRunId": r.get::<_, String>("close_run_id")?,
                             "vatPeriod": r.get::<_, String>("vat_period")?,
-                            "taxableRevenue": wire_money(r.get::<_, i64>("taxable_revenue_minor")?, cur),
-                            "exemptRevenue149": wire_money(r.get::<_, i64>("exempt_revenue_149_minor")?, cur),
-                            "directExemptCost": wire_money(r.get::<_, i64>("direct_exempt_cost_minor")?, cur),
-                            "allocatedOhrExempt": wire_money(r.get::<_, i64>("allocated_ohr_exempt_minor")?, cur),
-                            "totalAggregateCost": wire_money(r.get::<_, i64>("total_aggregate_cost_minor")?, cur),
+                            "taxableRevenue": WireMoney::new(r.get::<_, i64>("taxable_revenue_minor")?, cur),
+                            "exemptRevenue149": WireMoney::new(r.get::<_, i64>("exempt_revenue_149_minor")?, cur),
+                            "directExemptCost": WireMoney::new(r.get::<_, i64>("direct_exempt_cost_minor")?, cur),
+                            "allocatedOhrExempt": WireMoney::new(r.get::<_, i64>("allocated_ohr_exempt_minor")?, cur),
+                            "totalAggregateCost": WireMoney::new(r.get::<_, i64>("total_aggregate_cost_minor")?, cur),
                             "exemptCostSharePpm": r.get::<_, i64>("exempt_cost_share_ppm")?,
                             "barrier5pctPassed": r.get::<_, i64>("barrier_5pct_passed")? != 0,
-                            "mixedPoolVat19": wire_money(r.get::<_, i64>("mixed_pool_vat_19_minor")?, cur),
-                            "deductible6802": wire_money(r.get::<_, i64>("deductible_6802_minor")?, cur),
-                            "capitalizedCost": wire_money(r.get::<_, i64>("capitalized_cost_minor")?, cur),
+                            "mixedPoolVat19": WireMoney::new(r.get::<_, i64>("mixed_pool_vat_19_minor")?, cur),
+                            "deductible6802": WireMoney::new(r.get::<_, i64>("deductible_6802_minor")?, cur),
+                            "capitalizedCost": WireMoney::new(r.get::<_, i64>("capitalized_cost_minor")?, cur),
                             "postedEntryId": r.get::<_, Option<String>>("posted_entry_id")?,
                         }))
                     },
@@ -187,17 +172,17 @@ pub(crate) fn query(
                         "id": r.get::<_, String>("id")?,
                         "pbu18Category": r.get::<_, String>("pbu18_category")?,
                         "pbu18Origin": r.get::<_, String>("pbu18_origin")?,
-                        "carryingBu": wire_money(r.get::<_, i64>("carrying_bu_minor")?, cur),
-                        "carryingNu": wire_money(r.get::<_, i64>("carrying_nu_minor")?, cur),
-                        "taxableTdSum": wire_money(r.get::<_, i64>("taxable_td_sum_minor")?, cur),
-                        "deductibleTdSum": wire_money(r.get::<_, i64>("deductible_td_sum_minor")?, cur),
+                        "carryingBu": WireMoney::new(r.get::<_, i64>("carrying_bu_minor")?, cur),
+                        "carryingNu": WireMoney::new(r.get::<_, i64>("carrying_nu_minor")?, cur),
+                        "taxableTdSum": WireMoney::new(r.get::<_, i64>("taxable_td_sum_minor")?, cur),
+                        "deductibleTdSum": WireMoney::new(r.get::<_, i64>("deductible_td_sum_minor")?, cur),
                         "rateNum": r.get::<_, i64>("profit_tax_rate_num")?,
                         "rateDen": r.get::<_, i64>("profit_tax_rate_den")?,
-                        "targetOna09": wire_money(r.get::<_, i64>("target_ona_09_minor")?, cur),
-                        "targetOno77": wire_money(r.get::<_, i64>("target_ono_77_minor")?, cur),
-                        "deltaOna09": wire_money(r.get::<_, i64>("delta_ona_09_minor")?, cur),
-                        "deltaOno77": wire_money(r.get::<_, i64>("delta_ono_77_minor")?, cur),
-                        "rateChangeRemeasure": wire_money(r.get::<_, i64>("rate_change_remeasure_minor")?, cur),
+                        "targetOna09": WireMoney::new(r.get::<_, i64>("target_ona_09_minor")?, cur),
+                        "targetOno77": WireMoney::new(r.get::<_, i64>("target_ono_77_minor")?, cur),
+                        "deltaOna09": WireMoney::new(r.get::<_, i64>("delta_ona_09_minor")?, cur),
+                        "deltaOno77": WireMoney::new(r.get::<_, i64>("delta_ono_77_minor")?, cur),
+                        "rateChangeRemeasure": WireMoney::new(r.get::<_, i64>("rate_change_remeasure_minor")?, cur),
                         "postedEntryId": r.get::<_, Option<String>>("posted_entry_id")?,
                     }))
                 })
@@ -225,13 +210,13 @@ pub(crate) fn query(
                         "objectKind": r.get::<_, String>("object_kind")?,
                         "balanceNature": r.get::<_, String>("balance_nature")?,
                         "objectUlid": r.get::<_, String>("object_ulid")?,
-                        "carryingBu": wire_money(r.get::<_, i64>("carrying_bu_minor")?, cur),
-                        "carryingNu": wire_money(r.get::<_, i64>("carrying_nu_minor")?, cur),
-                        "openingTd": wire_money(r.get::<_, i64>("opening_td_minor")?, cur),
-                        "originatedTd": wire_money(r.get::<_, i64>("originated_td_minor")?, cur),
-                        "settledTd": wire_money(r.get::<_, i64>("settled_td_minor")?, cur),
-                        "closingTd": wire_money(r.get::<_, i64>("closing_td_minor")?, cur),
-                        "deferredTax": wire_money(r.get::<_, i64>("deferred_tax_minor")?, cur),
+                        "carryingBu": WireMoney::new(r.get::<_, i64>("carrying_bu_minor")?, cur),
+                        "carryingNu": WireMoney::new(r.get::<_, i64>("carrying_nu_minor")?, cur),
+                        "openingTd": WireMoney::new(r.get::<_, i64>("opening_td_minor")?, cur),
+                        "originatedTd": WireMoney::new(r.get::<_, i64>("originated_td_minor")?, cur),
+                        "settledTd": WireMoney::new(r.get::<_, i64>("settled_td_minor")?, cur),
+                        "closingTd": WireMoney::new(r.get::<_, i64>("closing_td_minor")?, cur),
+                        "deferredTax": WireMoney::new(r.get::<_, i64>("deferred_tax_minor")?, cur),
                     }))
                 })
                 .map_err(db_err)?

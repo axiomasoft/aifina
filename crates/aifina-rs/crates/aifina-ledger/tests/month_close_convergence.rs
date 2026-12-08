@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "support/month_close_policy.rs"]
+mod close_policy;
 #[path = "month_close_convergence/harness.rs"]
 mod harness;
 

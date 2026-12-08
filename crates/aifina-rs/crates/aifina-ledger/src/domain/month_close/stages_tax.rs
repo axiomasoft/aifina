@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use super::inputs::Vat170Input;
 use super::stages_ops::{bad, pe, rate_err};
-use super::{CloseStage, PlannedCloseEntry, month_close_err};
+use super::{CloseStage, PlannedCloseEntry, abs_minor, month_close_err, sub_minor, sum_minor};
 use crate::domain::periods::statutory_policy::{MonthCloseAccountRoles, PinnedMonthClosePolicy};
 
 /// WORM quarterly VAT 170 proportion snapshot (`tax_vat_170_proportion_snap`).
@@ -120,9 +120,8 @@ pub fn plan_stage_6v_vat_proportion(
     let thr = pol.vat_barrier_threshold;
     let pass = if tot == 0 {
         if v.mixed_pool_vat_minor > 0
-            && v.zero_cost_policy_basis
-                .as_deref()
-                .is_none_or(|b| b.trim().is_empty())
+            && (!pol.vat_fallbacks.revenue_proportion
+                || v.zero_cost_policy_basis.as_deref() != Some("POLICY_REVENUE_PROPORTION"))
         {
             return Err(month_close_err(
                 "aifina.ledger.vat170_missing_base",
@@ -149,9 +148,8 @@ pub fn plan_stage_6v_vat_proportion(
             i128::from(v.exempt_revenue_minor),
         );
         if tr + er == 0 {
-            if v.zero_revenue_policy_basis
-                .as_deref()
-                .is_none_or(|b| b.trim().is_empty())
+            if !pol.vat_fallbacks.capitalize_without_revenue
+                || v.zero_revenue_policy_basis.as_deref() != Some("POLICY_CAPITALIZE")
             {
                 return Err(month_close_err(
                     "aifina.ledger.vat170_missing_base",
@@ -168,8 +166,8 @@ pub fn plan_stage_6v_vat_proportion(
         }
     };
     let (tot_ded, tot_cap) = (
-        v.taxable_only_vat_minor + ded,
-        v.exempt_only_vat_minor + cap,
+        sum_minor([v.taxable_only_vat_minor, ded])?,
+        sum_minor([v.exempt_only_vat_minor, cap])?,
     );
     let mut entries = Vec::new();
     let s6v = CloseStage::Stage6vVatProportion;
@@ -226,11 +224,11 @@ pub fn plan_stage_8_current_tax(
         return Err(bad("loss < 0"));
     }
     let comb = combine_rates(pol.profit_tax_fb_rate, pol.profit_tax_rb_rate)?;
-    let ytd_pos = (prior_base + ebt_nu).max(0);
+    let ytd_pos = sum_minor([prior_base, ebt_nu])?.max(0);
     let ytd_base = if !pol.special_tax_regime && ytd_pos > 0 {
         let cap = apply_rational_rate(ytd_pos, pol.loss_carryforward_cap, pol.rounding)
             .map_err(rate_err)?;
-        ytd_pos - avail_loss.min(cap)
+        sub_minor(ytd_pos, avail_loss.min(cap))?
     } else {
         ytd_pos
     };
@@ -242,7 +240,7 @@ pub fn plan_stage_8_current_tax(
     } else {
         (0, 0)
     };
-    let delta = ytd_tax - prior_tax;
+    let delta = sub_minor(ytd_tax, prior_tax)?;
     let mut entries = Vec::new();
     let s8 = CloseStage::Stage8CurrentTax;
     let (fb, rb) = if delta == 0 {
@@ -253,7 +251,7 @@ pub fn plan_stage_8_current_tax(
             pol.roles.code("special_tax_payable")?,
         );
         let (dr, cr) = if delta > 0 { (e, p) } else { (p, e) };
-        entries.push(pe(s8, dr, cr, delta.abs(), 0, cur).with_tax(Some("pnl_99"), None));
+        entries.push(pe(s8, dr, cr, abs_minor(delta)?, 0, cur).with_tax(Some("pnl_99"), None));
         (delta, 0)
     } else {
         let fw = i128::from(pol.profit_tax_fb_rate.num) * i128::from(pol.profit_tax_rb_rate.den);
@@ -305,7 +303,7 @@ pub fn plan_stage_11_year_reformation(
     let mut bals = subaccounts.clone();
     let mut entries = Vec::new();
     for (pfx, hub) in [("90.", h90), ("91.", h91)] {
-        close_group(&mut bals, &mut entries, pfx, hub, cur);
+        close_group(&mut bals, &mut entries, pfx, hub, cur)?;
         let rem = bals.get(hub).copied().unwrap_or(0);
         if rem != 0 {
             let msg = format!("{hub} rem {rem}");
@@ -316,7 +314,7 @@ pub fn plan_stage_11_year_reformation(
             ));
         }
     }
-    close_group(&mut bals, &mut entries, "99.", h99, cur);
+    close_group(&mut bals, &mut entries, "99.", h99, cur)?;
     let net = bals.get(h99).copied().unwrap_or(0);
     if net != 0 {
         let (dr, cr, eq) = if net > 0 {
@@ -328,12 +326,13 @@ pub fn plan_stage_11_year_reformation(
             CloseStage::Stage11YearReformation,
             dr,
             cr,
-            net.abs(),
+            abs_minor(net)?,
             0,
             cur,
         ));
         *bals.entry(h99.to_owned()).or_insert(0) = 0;
-        *bals.entry(eq.to_owned()).or_insert(0) += net;
+        let equity = bals.entry(eq.to_owned()).or_default();
+        *equity = sum_minor([*equity, net])?;
     }
     Ok(YearReformationPlan {
         entries,
@@ -348,7 +347,7 @@ fn close_group(
     pfx: &str,
     hub: &str,
     cur: CurrencyCode,
-) {
+) -> Result<(), ProblemDetails> {
     let leaves: Vec<_> = bals
         .iter()
         .filter(|(k, v)| k.starts_with(pfx) && k.as_str() != hub && **v != 0)
@@ -364,11 +363,13 @@ fn close_group(
             CloseStage::Stage11YearReformation,
             dr,
             cr,
-            sc.abs(),
+            abs_minor(sc)?,
             0,
             cur,
         ));
-        *bals.entry(leaf).or_insert(0) -= sc;
-        *bals.entry(hub.to_owned()).or_insert(0) += sc;
+        bals.insert(leaf, 0);
+        let balance = bals.entry(hub.to_owned()).or_default();
+        *balance = sum_minor([*balance, sc])?;
     }
+    Ok(())
 }
