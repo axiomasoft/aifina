@@ -41,6 +41,13 @@ Before writing any new struct, helper, SQL wrapper, mapper, or test fixture, cli
 | "Clippy complained; I'll add `#[allow(...)]`." | Fix the code; only use `#[expect(..., reason = "...")]` for genuine architectural exceptions. |
 | "I'll run `cargo test --workspace` to be safe." | Forbidden on single cards — run scoped `tools/bin/card-gate.sh -p <touched_crates>` only. |
 
+## Fast-Loop Compilation & 3-Minute Pre-Commit Self-Audit
+- **Fast-Loop Compilation (`incremental = false`):** Iterate exclusively with `cargo check -p <domain_crate>` and fast domain unit/proptests (`< 2s`). Compile and run heavy crates (`aifina-api`, `aifina-client-bridge`, `aifina-wasm-host`, PG19/SQLite restart E2E) **once at the end** when all edits are complete — never thrash heavy recompiles per small tweak.
+- **3-Minute Pre-Commit Self-Audit (R1 APPROVED Guard):** Before committing, re-read every active `§6` check and verify:
+  1. **Zero/Empty-Base & Boundary Guards:** Check zero revenue / zero cost / missing policy / empty batch cases BEFORE election or percentage shortcuts.
+  2. **Error Precedence & Parity:** Verify lock/auth/security errors (`403`/`409`) fire BEFORE validation (`422`), and PG19 + SQLite map DB trigger errors to identical `AppError` / HTTP status codes.
+  3. **Exact Persisted Assertions:** Assert hand-calculated post-rule amounts, currencies, and accounts (never just original input basis or non-empty array checks), plus negative/cross-tenant/currency-mismatch cases.
+
 ## Mandatory Pre-Handoff Verification Loop
 1. Run `tools/bin/card-gate.sh -p <touched_crates> [--max-added-loc <budget>]` (plus `flutter analyze --fatal-infos --fatal-warnings && flutter test` ONLY if `apps/aifina-client` changed, or `tsc --noEmit` ONLY if `apps/aifina-web` changed).
 2. If any new file exceeds `480 LOC`, clone check fails, or diff-scoped `aifina-ci lint` fails, fix and re-run until green.
