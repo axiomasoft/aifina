@@ -2245,9 +2245,10 @@ where
             .unwrap_or_else(|_| Response::new(Body::empty()));
     }
 
-    if aifina_ledger::adapters::journal::ability(logical_cmd).is_some()
-        || aifina_ledger::adapters::settlement::ability(logical_cmd).is_some()
-        || aifina_ledger::adapters::periods::routing_ability(logical_cmd).is_some()
+    if state.production_fail_closed.load(Ordering::Acquire)
+        && (aifina_ledger::adapters::journal::ability(logical_cmd).is_some()
+            || aifina_ledger::adapters::settlement::ability(logical_cmd).is_some()
+            || aifina_ledger::adapters::periods::routing_ability(logical_cmd).is_some())
     {
         return jcs_problem_response(
             &ProblemDetails::from_code(

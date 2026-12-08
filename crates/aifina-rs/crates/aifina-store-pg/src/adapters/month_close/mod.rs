@@ -204,6 +204,11 @@ pub async fn dispatch_or_payroll(
     now_ms: i64,
     license_admission_epoch: Option<i64>,
 ) -> Result<Option<String>, ProblemDetails> {
+    if crate::adapters::tax::command_ability(key).is_some() {
+        return crate::adapters::tax::command(conn, ctx, key, payload, idempotency, now_ms)
+            .await
+            .map(Some);
+    }
     if let Some(res) = dispatch(
         conn,
         ctx,

@@ -20,12 +20,20 @@ pub fn write_test_axlic_keys(
 
 /// Sign a test accounting entitlement.
 pub fn signed_license(sk: &ed25519_dalek::SigningKey) -> Result<String, String> {
+    signed_license_until(sk, 1, "2029-12-31T23:59:59Z")
+}
+/// Sign a chosen sequence and regulatory update cutoff with the test publisher's real key.
+pub fn signed_license_until(
+    sk: &ed25519_dalek::SigningKey,
+    seq: i64,
+    cutoff: &str,
+) -> Result<String, String> {
     use base64::Engine as _;
     use ed25519_dalek::Signer as _;
     let payload = serde_json::json!({
         "schema": "axioma.entitlement.envelope.v1",
         "envelopeId": "env_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
-        "envelopeSeq": 1,
+        "envelopeSeq": seq,
         "accountId": "acc_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
         "issuedAt": "2026-01-01T00:00:00Z",
         "planeAInstance": {
@@ -41,7 +49,7 @@ pub fn signed_license(sk: &ed25519_dalek::SigningKey) -> Result<String, String> 
         },
         "planeBRegcontent": {
             "channels": ["stable"],
-            "updatesUntil": "2029-12-31T23:59:59Z",
+            "updatesUntil": cutoff,
             "lawWatchDeltasEnabled": true,
             "tksSubmissionProvider": "astral_oem_primary",
             "tksSubmissionOrgsQuota": 10,

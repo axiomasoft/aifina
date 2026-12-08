@@ -1,0 +1,111 @@
+//! Transactional upgrade from the previous shared rule catalog.
+use crate::PgStoreError;
+use sqlx::{AssertSqlSafe, PgPool};
+
+/// Upgrade existing catalog rows and install the tax tables under the migration role.
+pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
+    let backend = |e: sqlx::Error| PgStoreError::Backend(e.to_string());
+    let mut tx = pool.begin().await.map_err(backend)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(7320040101)")
+        .execute(&mut *tx)
+        .await
+        .map_err(backend)?;
+    let legacy:bool=sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='tax_rule' AND column_name='rule_key') AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='tax_rule' AND column_name='org_id')").fetch_one(&mut *tx).await.map_err(backend)?;
+    let ddl = aifina_schema_gen::tax_tables::upgrade_sql(true, legacy)
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    sqlx::raw_sql(AssertSqlSafe(ddl))
+        .execute(&mut *tx)
+        .await
+        .map_err(backend)?;
+    sqlx::raw_sql(crate::ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL)
+        .execute(&mut *tx)
+        .await
+        .map_err(backend)?;
+    tx.commit().await.map_err(backend)
+}
+
+mod transaction;
+
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+pub use aifina_tax::adapters::dispatch::{check_receipt, command_ability, query_ability};
+use serde_json::Value;
+pub(crate) async fn verify_org(
+    conn: &mut sqlx::PgConnection,
+    ctx: &TenantCtx,
+) -> Result<(), PgStoreError> {
+    aifina_tax::adapters::dispatch::verify_org(&mut transaction::Transaction(conn), ctx)
+        .await
+        .map_err(PgStoreError::Metadata)
+}
+/// Dispatch using the authenticated writer's existing connection.
+pub async fn command(
+    conn: &mut sqlx::PgConnection,
+    ctx: &TenantCtx,
+    key: &str,
+    payload: &Value,
+    idempotency: &str,
+    now: i64,
+) -> Result<String, ProblemDetails> {
+    aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
+    let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
+    aifina_tax::adapters::dispatch::command(
+        &mut transaction::Transaction(conn),
+        &aifina_wasm_host::tax_pack_host::CountryPackHost,
+        ctx,
+        key,
+        &raw,
+        idempotency,
+        now,
+    )
+    .await
+}
+/// Return a consistent tax read to the semantic query transport.
+pub async fn query(
+    conn: &mut sqlx::PgConnection,
+    ctx: &TenantCtx,
+    key: &str,
+    filters: &Value,
+    now: i64,
+) -> Result<aifina_ports::QueryPage, ProblemDetails> {
+    aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), false)?;
+    let raw = canonicalize_jcs_string(filters).map_err(aifina_tax::adapters::storage::failure)?;
+    let result = aifina_tax::adapters::dispatch::query(
+        &mut transaction::Transaction(conn),
+        ctx,
+        key,
+        &raw,
+        now,
+    )
+    .await?;
+    Ok(aifina_ports::QueryPage {
+        data: serde_json::from_str(&result).map_err(aifina_tax::adapters::storage::failure)?,
+        next_cursor: None,
+    })
+}
+
+/// Persist a committed tax refusal as the same RFC 9457 response on replay.
+pub(crate) fn response(
+    key: &str,
+    status: i32,
+    raw: String,
+) -> Result<(i32, String), crate::PgStoreError> {
+    if command_ability(key).is_some() {
+        let v: Value =
+            serde_json::from_str(&raw).map_err(|e| crate::PgStoreError::Backend(e.to_string()))?;
+        let data = v.get("data").unwrap_or(&v);
+        if let Err(problem) = check_receipt(key, &data.to_string()) {
+            let body = canonicalize_jcs_string(&problem)
+                .map_err(|e| crate::PgStoreError::Backend(e.to_string()))?;
+            return Ok((i32::from(problem.status), body));
+        }
+    }
+    Ok((status, raw))
+}
+pub(crate) fn check_response(key: &str, raw: &str) -> Result<(), ProblemDetails> {
+    if command_ability(key).is_some()
+        && let Ok(problem) = serde_json::from_str::<ProblemDetails>(raw)
+    {
+        return Err(problem);
+    }
+    Ok(())
+}

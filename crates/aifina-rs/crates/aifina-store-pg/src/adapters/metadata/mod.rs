@@ -138,6 +138,7 @@ pub fn command_ability(key: &str, sandbox: bool) -> Option<&'static str> {
         _ => crate::adapters::coa::command_ability(key)
             .or_else(|| aifina_ledger::adapters::ability(key))
             .or_else(|| aifina_ledger::adapters::month_close::ability(key))
-            .or_else(|| crate::adapters::payroll::command_ability(key)),
+            .or_else(|| crate::adapters::payroll::command_ability(key))
+            .or_else(|| crate::adapters::tax::command_ability(key)),
     }
 }

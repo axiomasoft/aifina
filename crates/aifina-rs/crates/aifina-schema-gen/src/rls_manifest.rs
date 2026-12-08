@@ -25,6 +25,13 @@ pub enum RlsTableCategory {
 /// before `fin_journal_entry`).
 #[must_use]
 pub fn baseline_table_specs() -> Vec<TableSpec> {
+    let mut specs = pre_tax_table_specs();
+    crate::tax_tables::extend(&mut specs);
+    specs
+}
+
+/// Catalog immediately preceding the universal tax tables, for migrations and upgrade fixtures.
+pub fn pre_tax_table_specs() -> Vec<TableSpec> {
     let mut specs = Vec::with_capacity(96);
     specs.extend(tables::core_and_authz_tables());
     specs.extend(tables::party_doc_ext_imp_tables());
@@ -94,5 +101,12 @@ pub fn worm_table_names() -> Vec<&'static str> {
             )
         })
         .map(|t| t.name)
+        .collect()
+}
+
+pub(crate) fn legacy_tax_catalogs() -> Vec<TableSpec> {
+    tables::ledger_tax_queue_tables()
+        .into_iter()
+        .filter(|t| matches!(t.name, "tax_regime" | "tax_rule"))
         .collect()
 }

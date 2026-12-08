@@ -17,6 +17,9 @@ name = "aifina-parser-worker"
 path = "src/bin/aifina-parser-worker.rs"
 
 [dependencies]
+sha2.workspace = true
+hex.workspace = true
+quick-xml.workspace = true
 aifina-core = { workspace = true }
 aifina-ports = { workspace = true }
 aifina-xml-xsd = { workspace = true }
@@ -45,6 +48,9 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+jiff.workspace = true
+ed25519-dalek.workspace = true
+aifina-testkit.workspace = true
 zip = { workspace = true }
 
 [lints.rust]
@@ -62,3 +68,8 @@ lossy_float_literal = "deny"
 result_large_err = "allow"
 todo = "warn"
 undocumented_unsafe_blocks = "deny"
+
+[dependencies.aifina-tax]
+workspace = true
+[dependencies.base64]
+workspace = true

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use aifina_core::PrefixedUlid;
 use aifina_schema_gen::{
-    DualDbDdlCompiler, baseline_table_specs, month_close_tables, payroll_tables,
+    DualDbDdlCompiler, month_close_tables, payroll_tables, rls_manifest::pre_tax_table_specs,
 };
 use serde_json::{Value, json};
 
@@ -49,7 +49,7 @@ pub fn seed_month_close_tax_pack_sql() -> String {
 /// Periods, and FX Revaluation tables, excluding ONLY the 10 new P3.7 MonthClose + HR/Payroll tables).
 pub fn predecessor_p36_schema(postgres: bool) -> Result<String, String> {
     let mut ddl = String::new();
-    for table in baseline_table_specs() {
+    for table in pre_tax_table_specs() {
         if month_close_tables::is_month_close_table(table.name)
             || payroll_tables::is_payroll_table(table.name)
         {

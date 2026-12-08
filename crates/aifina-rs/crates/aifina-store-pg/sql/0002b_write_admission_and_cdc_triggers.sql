@@ -112,6 +112,9 @@ BEGIN
         RETURN NULL;
     END IF;
     PERFORM axioma.assert_write_admission(axioma.current_org_id());
+    IF TG_LEVEL = 'ROW' THEN
+        RETURN NEW;
+    END IF;
     RETURN NULL;
 END;
 $$;
@@ -319,11 +322,26 @@ BEGIN
     LOOP
         IF v_tbl <> 'sys_external_effect_intent' THEN
             EXECUTE format('DROP TRIGGER IF EXISTS trg_%I_write_admission ON public.%I', v_tbl, v_tbl);
-            EXECUTE format(
-                'CREATE TRIGGER trg_%I_write_admission BEFORE INSERT OR UPDATE OR DELETE ON public.%I '
-                'FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_write_admission_stmt_guard()',
-                v_tbl, v_tbl
-            );
+            IF v_tbl IN ('tax_rule', 'tax_regime') THEN
+                -- Publisher catalog inserts have no tenant. RLS rejects such inserts from tenant roles.
+                EXECUTE format('DROP TRIGGER IF EXISTS trg_%I_insert_admission ON public.%I', v_tbl, v_tbl);
+                EXECUTE format(
+                    'CREATE TRIGGER trg_%I_insert_admission BEFORE INSERT ON public.%I '
+                    'FOR EACH ROW WHEN (NEW.org_id IS NOT NULL) EXECUTE FUNCTION axioma.fn_write_admission_stmt_guard()',
+                    v_tbl, v_tbl
+                );
+                EXECUTE format(
+                    'CREATE TRIGGER trg_%I_write_admission BEFORE UPDATE OR DELETE ON public.%I '
+                    'FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_write_admission_stmt_guard()',
+                    v_tbl, v_tbl
+                );
+            ELSE
+                EXECUTE format(
+                    'CREATE TRIGGER trg_%I_write_admission BEFORE INSERT OR UPDATE OR DELETE ON public.%I '
+                    'FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_write_admission_stmt_guard()',
+                    v_tbl, v_tbl
+                );
+            END IF;
         END IF;
 
         EXECUTE format('DROP TRIGGER IF EXISTS trg_%I_cdc_capture ON public.%I', v_tbl, v_tbl);

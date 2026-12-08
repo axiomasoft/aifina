@@ -126,11 +126,18 @@ impl PinnedPolicyRepository for SqlitePeriodRoutingRepo<'_> {
         tax_code: &str,
         tax_point_date: BusinessDate,
     ) -> Result<PinnedTaxRate, ProblemDetails> {
+        let policy = self.load_statutory_policy(tax_point_date).await?;
         let row = self
             .conn
             .query_row(
                 include_str!("../../../sql/periods/queries/resolve_tax_rate.sql"),
-                params![tax_code, tax_point_date.to_string()],
+                params![
+                    tax_code,
+                    tax_point_date.to_string(),
+                    self.ctx.org_id.as_str(),
+                    policy.pack_sha256,
+                    self.now_ms
+                ],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,

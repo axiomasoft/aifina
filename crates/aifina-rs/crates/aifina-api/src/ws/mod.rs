@@ -679,10 +679,7 @@ async fn drive_ws_session(
                                 match hub.resume_for_org(&my_org_id, &last_event_id) {
                                     RingBufferResume::Resumed(events) => {
                                         for (replay_idx, ev) in events.into_iter().enumerate() {
-                                            if ev.seq <= last_sent_seq {
-                                                continue;
-                                            }
-                                            last_sent_seq = ev.seq;
+                                            last_sent_seq = last_sent_seq.max(ev.seq);
                                             if let Ok(frame) = canonicalize_jcs_string(&serde_json::json!({
                                                 "type": "intent",
                                                 "replayed": true,
