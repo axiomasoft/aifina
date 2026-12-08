@@ -7,3 +7,13 @@
 ### P3.6 (FX, Multicurrency Revaluation, UE Contracts, KUDIR Outbox) — R2 ACCEPTED (MAX_ROUNDS=2) Notes
 - `crates/aifina-rs/crates/aifina-ledger/src/domain/fx/valuation.rs:284`: in `evaluate_settlement` `FIXED_RATE` branch, book terminal 1-kopeck rounding residual when multiple sub-unit UE invoices (e.g. 2× USD 0.01 @ 90.50 HALF_UP = 182 vs 181 kopecks) clear against a single combined payment.
 - `crates/aifina-rs/crates/aifina-core/src/money.rs:451`: trim 1+ lines to stay strictly `<= 450 LOC`.
+
+### P3.7 (Month-Close DAG, PBU 18/02, M1 HR-Lite) — R2 ACCEPTED (MAX_ROUNDS=2) Notes
+- `crates/aifina-rs/crates/aifina-api/src/production.rs:444`: inject configured `EgressPort` into `PayrollHandler::new` in production wiring (currently `None` -> `503` for NPD/EFS-1).
+- `configs/payroll/src/application/egress_verify.rs:347,404`: enforce uniqueness on `(org_id, fns_receipt_uuid)` for NPD confirmation replay/consumption; atomically claim `QUEUED` EFS-1 row before external egress delivery.
+- `crates/aifina-rs/crates/aifina-ledger/src/domain/month_close/cost_allocation.rs:49,128`: select allocation basis independently of BU amount so tax-only overhead applies order WIP retention.
+- `crates/aifina-rs/crates/aifina-ledger/src/domain/month_close/stages_tax.rs:122`: validate `zero_cost_policy_basis` against pinned policy rather than accepting any non-blank string.
+- `crates/aifina-rs/crates/aifina-ledger/src/application/month_close_post.rs:253`: preserve Stage 9 deferred-tax journal references per `(category, channel, measure)` rather than passing last entry to all snapshots.
+- `crates/aifina-rs/crates/aifina-store-pg/src/cqrs_adapters.rs:779`: require captured `license_admission_epoch` on write path (no `1` fallback when `admitted: None`).
+- `crates/aifina-rs/crates/aifina-ledger/src/ports/month_close.rs:189`: migrate `ledger.month_close.inputs.set` money fields from bare decimal strings to shared `Money { minor, currency }` wire type.
+- See full R2 audit log at `$STATE_DIR/logs/launch.fuPuau4Z/P3.7.review.r2.out` for residual items 1–3 and test hardening M2/M3.
