@@ -22,3 +22,8 @@
 - [PASS-2] P4.3a §6a.4 — `packs/ru/wasm/tests/kudir_lattice.rs:80`. Extend the six receipt/payment/sale replays with 24 four-event permutations and a seeded 1,000-lot oracle covering half-minor ties, retroactive discounts, returns and both directions of VAT regime change.
 - [PASS-2] P4.3a §6a.2–5 — `packs/ru/wasm/tests/usn_thresholds.rs:43`. Complete the cross-period advance, relocation, lock and error-precedence matrix, including carry-forwards and asset disposal anniversaries.
 - [PASS-2] P4.3a — `packs/ru/atcp/manifest.jcs.sig` is signed with a deterministic dev publisher key (`RU_PACK_PUBLISHER_PUBKEY_HEX`) and must be re-signed by the release HSM publisher key before production release.
+
+### P4.3a (USN 20M / 5-7% / Commutative KUDIR Lattice) — [PASS-1: CORE] Deferred [PASS-2] Notes
+- `[PASS-2]` `packs/ru/wasm/tests/kudir_lattice.rs:80` & `kudir_category_lattice.rs:110`: add 24 4-event permutations and seeded 1,000-lot oracle (half-minor ties, retro-UKD, post-cut returns, reverse VAT transition).
+- `[PASS-2]` `packs/ru/wasm/tests/usn_thresholds.rs:43` & `threshold_state_machine.rs:145`: complete cross-period advance/carry-forward, FA disposal anniversary, and lock error matrix.
+- `[PASS-2]` `packs/ru/atcp/manifest.jcs.sig` & `onboarding_presets.json`: re-sign with release HSM publisher key before production.
