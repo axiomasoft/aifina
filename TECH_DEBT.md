@@ -27,3 +27,9 @@
 - `[PASS-2]` `packs/ru/wasm/tests/kudir_lattice.rs:80` & `kudir_category_lattice.rs:110`: add 24 4-event permutations and seeded 1,000-lot oracle (half-minor ties, retro-UKD, post-cut returns, reverse VAT transition).
 - `[PASS-2]` `packs/ru/wasm/tests/usn_thresholds.rs:43` & `threshold_state_machine.rs:145`: complete cross-period advance/carry-forward, FA disposal anniversary, and lock error matrix.
 - `[PASS-2]` `packs/ru/atcp/manifest.jcs.sig` & `onboarding_presets.json`: re-sign with release HSM publisher key before production.
+
+### P4.3b USN and KUDIR persistence
+
+- [PASS-2] P4.3b §6b.1,5,6 · `crates/aifina-rs/crates/aifina-schema-gen/src/ru_usn_tables.rs:10`. Run the populated predecessor upgrade, role isolation, fault/rollback, concurrent natural-key and host restart matrices against PG19 and encrypted SQLite3MC.
+- [PASS-2] P4.3b §6b.3 · `packs/ru/connector/src/usn/cash.rs:17`. Extend effective-dated book decisions to universal filing-unit supersession and the catch-up invoice work queue on loss of USN. Cover backdated reassessment, non-exempt cash refunds, special-election exit, multi-period and overlay histories.
+- [PASS-2] P4.3b §6b.3–4 · `packs/ru/connector/src/usn/lot.rs:112`. Exercise the automatic all-lot transition, reverse VAT restoration, four-event and 1,000-lot batches, quarter-end asset scheduling and period locks. PASS-1 applies the forward VAT cut on its posted source line through the purchase-book writer.

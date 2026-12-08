@@ -38,7 +38,31 @@ fn run_cli() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let repo_root = discover_repo_root()?;
 
-    if args.iter().any(|a| a == "--check") {
+    let check = args.iter().any(|a| a == "--check");
+    if check || args.is_empty() || args.iter().any(|a| a == "--emit-migrations") {
+        for (dialect, pg) in [("pg", true), ("sqlite", false)] {
+            let path = repo_root
+                .join("packs/ru/connector/migrations")
+                .join(dialect)
+                .join(aifina_schema_gen::ru_usn_tables::MIGRATION);
+            let ddl =
+                aifina_schema_gen::ru_usn_tables::upgrade_sql(pg).map_err(|e| e.to_string())?;
+            if check {
+                if std::fs::read_to_string(&path).map_err(|e| e.to_string())? != ddl {
+                    return Err(format!("schema drift in {}", path.display()));
+                }
+            } else {
+                std::fs::create_dir_all(
+                    repo_root
+                        .join("packs/ru/connector/migrations")
+                        .join(dialect),
+                )
+                .map_err(|e| e.to_string())?;
+                std::fs::write(path, ddl).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    if check {
         let specs = baseline_table_specs();
         let expected_pg = compile_all_pg19_migration(&specs).map_err(|e| e.to_string())?;
         let expected_sqlite = compile_all_sqlite_migration(&specs).map_err(|e| e.to_string())?;

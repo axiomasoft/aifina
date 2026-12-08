@@ -75,3 +75,27 @@ pub(crate) async fn load_optional_ru_coordinator(
         None => Ok(None),
     }
 }
+
+impl aifina_pack_ru_connector::usn::UsnStore for super::tax::transaction::Transaction<'_> {
+    async fn purchase_claim(
+        &mut self,
+        ctx: &TenantCtx,
+        raw: &str,
+        key: &str,
+        now: i64,
+    ) -> Result<(), ProblemDetails> {
+        let mut repo = SqlRuVatRepo(PgVatDriver::with_ctx(self.0, ctx, key));
+        let claim = aifina_pack_ru_connector::vat::dispatch::dispatch(
+            &mut repo,
+            &ctx.org_id,
+            "ru.vat.purchase_book.claim",
+            raw,
+            key,
+            now,
+        );
+        claim
+            .await?
+            .ok_or_else(|| map_db_error("missing VAT claim handler"))?;
+        Ok(())
+    }
+}

@@ -27,6 +27,7 @@ pub enum RlsTableCategory {
 pub fn baseline_table_specs() -> Vec<TableSpec> {
     let mut specs = pre_ru_vat_table_specs();
     crate::ru_vat_tables::extend(&mut specs);
+    specs.extend(crate::ru_usn_tables::tables());
     specs
 }
 

@@ -134,3 +134,17 @@ fn unknown() -> Response<Body> {
         .with_status(404),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{command_ability, query_ability};
+
+    #[test]
+    fn simplified_tax_metadata_uses_tax_capabilities() {
+        assert_eq!(
+            command_ability("tax.usn.record_lot_event"),
+            Some("tax.calculation.run")
+        );
+        assert_eq!(query_ability("tax.usn.kudir"), Some("tax.register.read"));
+    }
+}

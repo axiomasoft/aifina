@@ -417,6 +417,7 @@ dependencies = [
  "aifina-ports",
  "aifina-tax",
  "aifina-wasm-host",
+ "cel",
  "ed25519-dalek",
  "hex",
  "jiff 0.2.46",

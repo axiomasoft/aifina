@@ -15,18 +15,21 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
             .map_err(backend)?;
     }
     let legacy:bool=conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('tax_rule') WHERE name='rule_key') AND NOT EXISTS (SELECT 1 FROM pragma_table_info('tax_rule') WHERE name='org_id') AS legacy",[],|row|row.get("legacy")).map_err(backend)?;
-    let sql = aifina_schema_gen::tax_tables::upgrade_sql(false, legacy)
+    let mut sql = aifina_schema_gen::tax_tables::upgrade_sql(false, legacy)
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
+    sql.push_str(
+        &aifina_schema_gen::ru_usn_tables::upgrade_sql(false)
+            .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
+    );
     conn.execute_batch(&sql).map_err(backend)?;
     crate::standalone_db_opener::verify_foreign_keys_barrier(conn)
 }
 
 pub(crate) mod transaction;
+pub use aifina_pack_ru_connector::usn::{command_ability, query_ability};
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-pub use aifina_tax::adapters::dispatch::{
-    authorize, check_receipt, command_ability, query_ability,
-};
+pub use aifina_tax::adapters::dispatch::{authorize, check_receipt};
 use aifina_tax::adapters::storage::failure;
 use futures_util::FutureExt;
 use serde_json::Value;
@@ -44,7 +47,7 @@ pub fn command(
     }
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(failure)?;
-    let result = aifina_tax::adapters::dispatch::command(
+    let result = aifina_pack_ru_connector::usn::command(
         &mut transaction::Transaction(conn),
         &aifina_wasm_host::tax_pack_host::CountryPackHost,
         ctx,
@@ -81,7 +84,7 @@ pub fn query(
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
     let raw = canonicalize_jcs_string(filters).map_err(failure)?;
-    let result = aifina_tax::adapters::dispatch::query(
+    let result = aifina_pack_ru_connector::usn::query(
         &mut transaction::Transaction(conn),
         ctx,
         key,

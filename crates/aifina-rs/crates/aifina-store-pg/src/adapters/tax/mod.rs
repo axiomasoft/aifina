@@ -11,8 +11,12 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
         .await
         .map_err(backend)?;
     let legacy:bool=sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='tax_rule' AND column_name='rule_key') AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='tax_rule' AND column_name='org_id')").fetch_one(&mut *tx).await.map_err(backend)?;
-    let ddl = aifina_schema_gen::tax_tables::upgrade_sql(true, legacy)
+    let mut ddl = aifina_schema_gen::tax_tables::upgrade_sql(true, legacy)
         .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    ddl.push_str(
+        &aifina_schema_gen::ru_usn_tables::upgrade_sql(true)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?,
+    );
     sqlx::raw_sql(AssertSqlSafe(ddl))
         .execute(&mut *tx)
         .await
@@ -25,9 +29,10 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
 }
 
 pub(crate) mod transaction;
+pub use aifina_pack_ru_connector::usn::{command_ability, query_ability};
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-pub use aifina_tax::adapters::dispatch::{check_receipt, command_ability, query_ability};
+pub use aifina_tax::adapters::dispatch::check_receipt;
 use serde_json::Value;
 pub(crate) async fn verify_org(
     conn: &mut sqlx::PgConnection,
@@ -48,7 +53,7 @@ pub async fn command(
 ) -> Result<String, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
-    aifina_tax::adapters::dispatch::command(
+    aifina_pack_ru_connector::usn::command(
         &mut transaction::Transaction(conn),
         &aifina_wasm_host::tax_pack_host::CountryPackHost,
         ctx,
@@ -69,7 +74,7 @@ pub async fn query(
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), false)?;
     let raw = canonicalize_jcs_string(filters).map_err(aifina_tax::adapters::storage::failure)?;
-    let result = aifina_tax::adapters::dispatch::query(
+    let result = aifina_pack_ru_connector::usn::query(
         &mut transaction::Transaction(conn),
         ctx,
         key,

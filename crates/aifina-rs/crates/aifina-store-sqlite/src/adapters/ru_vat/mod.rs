@@ -94,3 +94,30 @@ pub(crate) fn load_optional_ru_coordinator(
         None => Ok(None),
     }
 }
+
+impl aifina_pack_ru_connector::usn::UsnStore for super::tax::transaction::Transaction<'_> {
+    fn purchase_claim(
+        &mut self,
+        ctx: &TenantCtx,
+        raw: &str,
+        key: &str,
+        now: i64,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
+        let mut repo = SqlRuVatRepo(SqliteVatDriver::with_ctx(self.0, ctx, key));
+        let claim = aifina_pack_ru_connector::vat::dispatch::dispatch(
+            &mut repo,
+            &ctx.org_id,
+            "ru.vat.purchase_book.claim",
+            raw,
+            key,
+            now,
+        );
+        std::future::ready(
+            claim
+                .now_or_never()
+                .ok_or_else(|| db_err("asynchronous SQLite VAT claim"))
+                .and_then(|res| res?.ok_or_else(|| db_err("missing VAT claim handler")))
+                .map(|_| ()),
+        )
+    }
+}

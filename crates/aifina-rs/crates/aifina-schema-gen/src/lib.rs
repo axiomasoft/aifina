@@ -77,6 +77,8 @@ pub use settlement_tables::is_settlement_table;
 
 pub mod period_tables;
 
+/// Simplified-tax book and lot journal schema.
+pub mod ru_usn_tables;
 pub mod ru_vat_tables;
 pub mod tax_tables;
 pub use ru_vat_tables::is_ru_vat_table;

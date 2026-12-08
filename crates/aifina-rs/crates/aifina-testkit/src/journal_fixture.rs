@@ -23,6 +23,8 @@ pub struct JournalFixture<'a> {
     date: &'a str,
     debit: &'a str,
     credit: &'a str,
+    /// Primary document linked to the sealed posting, when present.
+    pub document: Option<aifina_core::DocumentId>,
     /// ISO currency of both legs and the posting group.
     pub currency: &'a str,
     /// Positive transaction and base amount in minor units per leg.
@@ -97,6 +99,7 @@ impl<'a> JournalFixture<'a> {
             date,
             debit,
             credit,
+            document: None,
             currency: "RUB",
             amount: 10_000,
             description: "Journal fixture",
@@ -188,7 +191,7 @@ impl<'a> JournalFixture<'a> {
             identities,
             force_sensitive: self.sensitive,
             posting: PostingGroup {
-                document_id: None,
+                document_id: self.document.clone(),
                 economic_date: date,
                 doc_signed_on: date,
                 edo_received_on: None,
@@ -216,6 +219,10 @@ impl<'a> JournalFixture<'a> {
         let actor = literal(self.actor);
         let currency = literal(posting.functional_currency.as_str());
         let description = literal(self.description);
+        let document = self
+            .document
+            .as_ref()
+            .map_or_else(|| "NULL".into(), |d| literal(d.as_str()));
         let seq = format!("(SELECT committed_seq FROM fin_journal_sequence WHERE org_id={org})");
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
@@ -232,8 +239,8 @@ VALUES ('{group}',{org},{timestamp},'{initial_id}',{seq},'{date}',{payload},'{br
             let book = entry.book_code;
             let id = &keys.id;
             let seal = literal(self.borrowed_seal.unwrap_or(id.as_str()));
-            writeln!(sql.headers,"INSERT INTO fin_journal_entry (id,org_id,created_at,seal_entry_id,book_code,occurred_on,posting_period,posted_at,description,entry_kind,is_red_storno,posted_by,functional_currency,posting_group_id,recon_bridge_code,economic_date,doc_signed_on,sequence,group_count,request_hash,exact_emissions,idempotency_key,is_sensitive_entry)
-VALUES ('{id}',{org},{timestamp},{seal},'{book}','{date}','{period}',{timestamp},{description},'regular',FALSE,{actor},{currency},'{group}','{bridge}','{date}','{date}',{seq},{count},'{digest}',{emissions},'{group}',{sensitive});")?;
+            writeln!(sql.headers,"INSERT INTO fin_journal_entry (id,org_id,created_at,seal_entry_id,document_id,book_code,occurred_on,posting_period,posted_at,description,entry_kind,is_red_storno,posted_by,functional_currency,posting_group_id,recon_bridge_code,economic_date,doc_signed_on,sequence,group_count,request_hash,exact_emissions,idempotency_key,is_sensitive_entry)
+VALUES ('{id}',{org},{timestamp},{seal},{document},'{book}','{date}','{period}',{timestamp},{description},'regular',FALSE,{actor},{currency},'{group}','{bridge}','{date}','{date}',{seq},{count},'{digest}',{emissions},'{group}',{sensitive});")?;
             for (index, line) in entry.lines.iter().enumerate() {
                 let number = index + 1;
                 let side = match line.leg.side {

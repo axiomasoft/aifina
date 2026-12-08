@@ -9,16 +9,16 @@ use T::{
     PrefixedUlid as Id, SignedJcsText as Jcs, UnixEpochMsI64 as Int,
 };
 
-const fn req(n: &'static str, ty: T) -> C {
+pub(crate) const fn req(n: &'static str, ty: T) -> C {
     C::not_null(n, ty)
 }
-const fn opt(n: &'static str, ty: T) -> C {
+pub(crate) const fn opt(n: &'static str, ty: T) -> C {
     C::nullable(n, ty)
 }
 const fn zmin(n: &'static str) -> C {
     C::not_null(n, Minor).with_default("0", "0")
 }
-const fn ccy() -> C {
+pub(crate) const fn ccy() -> C {
     C::not_null("currency_code", Text)
         .with_default("'RUB'", "'RUB'")
         .with_check("length(currency_code) = 3")
@@ -36,16 +36,21 @@ fn idx(
         where_clause,
     }
 }
-fn uq(n: &'static str, c: Vec<&'static str>) -> IndexSpec {
+pub(crate) fn uq(n: &'static str, c: Vec<&'static str>) -> IndexSpec {
     idx(n, c, true, None)
 }
-fn ix(n: &'static str, c: Vec<&'static str>) -> IndexSpec {
+pub(crate) fn ix(n: &'static str, c: Vec<&'static str>) -> IndexSpec {
     idx(n, c, false, None)
 }
-fn uqw(n: &'static str, c: Vec<&'static str>, w: &'static str) -> IndexSpec {
+pub(crate) fn uqw(n: &'static str, c: Vec<&'static str>, w: &'static str) -> IndexSpec {
     idx(n, c, true, Some(w))
 }
-fn tbl(name: &'static str, rest: Vec<C>, mutability: Policy, indexes: Vec<IndexSpec>) -> TableSpec {
+pub(crate) fn tbl(
+    name: &'static str,
+    rest: Vec<C>,
+    mutability: Policy,
+    indexes: Vec<IndexSpec>,
+) -> TableSpec {
     let mut columns = vec![req("id", Id), req("org_id", Id)];
     columns.extend(rest);
     TableSpec {
