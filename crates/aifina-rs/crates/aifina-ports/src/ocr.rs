@@ -33,6 +33,37 @@ pub struct OcrCellBox {
     pub height_milli: u16,
 }
 
+impl OcrCellBox {
+    /// Canonical cell provenance for the ocr_bbox_json storage field.
+    pub fn ocr_bbox_json(&self) -> Result<String, aifina_core::JcsError> {
+        aifina_core::canonicalize_jcs_string(self)
+    }
+}
+
+/// A sanitized OCR page. RGB pixels are row-major, with no row padding.
+#[derive(Debug)]
+pub struct OcrPage {
+    /// Raster width in pixels.
+    pub width: u32,
+    /// Raster height in pixels.
+    pub height: u32,
+    /// Visible raster after stamp removal.
+    pub pixels: Vec<[u8; 3]>,
+    /// Visible text spans in reading order.
+    pub text: Vec<String>,
+}
+
+/// Trusted read-only counterparty catalog, scoped by both tenant and supplier.
+pub trait BankAccountValidationPort: Send + Sync {
+    /// Does this exact settlement account belong to this supplier?
+    fn is_registered(
+        &self,
+        org: &OrgId,
+        supplier: &aifina_core::PartyId,
+        account: &str,
+    ) -> Result<bool, ProblemDetails>;
+}
+
 /// Extracted cell with text, confidence in `rate_nano`, and coordinates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,8 +115,25 @@ impl OcrExtractionResult {
     }
 }
 
+/// Result from a page-only OCR adapter. The staging service binds it to the custody source.
+pub struct PreparedOcrExtraction {
+    /// Extracted fields with their page coordinates.
+    pub cells: Vec<OcrExtractedCell>,
+    /// Flags detected in visible content.
+    pub security_flags: BTreeSet<OcrSecurityFlag>,
+    /// Digest of the normalized text before field extraction.
+    pub raw_text_hash_sha256: String,
+}
+
 /// Port 8: Structured OCR extraction over immutable custody blobs (never posts directly).
 pub trait OcrPort: Send + Sync {
+    /// Extract exclusively from sanitized pages under the supplied decoder quotas.
+    fn extract_prepared<'a>(
+        &'a self,
+        pages: &'a [OcrPage],
+        limits: &'a crate::SandboxQuota,
+    ) -> BoxFuture<'a, Result<PreparedOcrExtraction, ProblemDetails>>;
+
     /// Extracts structured fields and cell coordinates from `request.blob_ref`.
     fn extract_structured_document<'a>(
         &'a self,

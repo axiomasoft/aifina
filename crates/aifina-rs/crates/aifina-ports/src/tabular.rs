@@ -77,6 +77,19 @@ pub struct SandboxQuota {
 }
 
 impl SandboxQuota {
+    /// Reject decoded spreadsheet/OCR work exceeding either hard ceiling.
+    pub fn check_document_size(bytes: u64, cells: u64) -> Result<(), ProblemDetails> {
+        let limits = Self::default_spreadsheet();
+        if bytes > limits.max_uncompressed_bytes || cells > limits.max_cells {
+            return Err(ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                "document exceeds decoded byte or cell limit",
+            )
+            .with_status(413));
+        }
+        Ok(())
+    }
+
     /// Default hardened quota for spreadsheet (`calamine`) parsing.
     #[must_use]
     pub const fn default_spreadsheet() -> Self {
@@ -116,6 +129,16 @@ pub struct ParsedTabularSheet {
 
 /// Port 7: Bounded sandboxed parser for spreadsheets and 1C migration containers.
 pub trait TabularParserPort: Send + Sync {
+    /// Parse an OCR document with the hard spreadsheet byte and cell ceilings.
+    fn parse_document(
+        &self,
+        format: TabularInputFormat,
+        raw_bytes: &[u8],
+    ) -> Result<Vec<ParsedTabularSheet>, ProblemDetails> {
+        SandboxQuota::check_document_size(raw_bytes.len() as u64, 0)?;
+        self.parse_sandboxed(format, raw_bytes, &SandboxQuota::default_spreadsheet())
+    }
+
     /// Parses `raw_bytes` in `format` inside an isolated OS worker enforcing `quota`.
     fn parse_sandboxed(
         &self,

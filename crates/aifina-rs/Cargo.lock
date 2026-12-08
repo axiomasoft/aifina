@@ -316,12 +316,16 @@ dependencies = [
 name = "aifina-docs"
 version = "0.1.0"
 dependencies = [
+ "aifina-authz",
  "aifina-core",
  "aifina-ledger",
  "aifina-ports",
+ "aifina-render",
  "aifina-tax",
+ "blake3",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

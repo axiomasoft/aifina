@@ -3,6 +3,7 @@
 
 pub mod commands;
 pub mod model;
+pub mod ocr;
 pub mod ports;
 pub mod posting;
 pub mod scaled_qty_price;
@@ -31,7 +32,7 @@ mod tests {
         Money::new(n, CurrencyCode::RUB).expect("fixture amount")
     }
 
-    fn document() -> PrimaryDocument {
+    pub(super) fn document() -> PrimaryDocument {
         let totals = Amounts {
             net: money(12_200),
             vat: money(2_684),

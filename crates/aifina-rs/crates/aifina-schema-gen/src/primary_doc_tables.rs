@@ -6,12 +6,13 @@ use crate::{
         QtyScaled11 as Scaled, UnixEpochMsI64 as Int,
     },
     MutabilityPolicy, TableSpec,
-    ru_vat_tables::{opt, req, tbl, uq},
+    ru_vat_tables::{ix, opt, req, tbl, uq},
 };
 
 const HEADER: &str = "doc_primary_header";
 const LINE: &str = "doc_primary_line";
 const ADVANCE: &str = "doc_advance_invoice_link";
+const DEDUP: &str = "doc_primary_dedup_idx";
 const TRACE: &str = "doc_line_marking_trace";
 
 /// Compile the primary extension for a fresh or previously initialized data plane.
@@ -65,6 +66,38 @@ pub(crate) fn tables() -> Vec<TableSpec> {
     let policy = MutabilityPolicy::MutableTenant { allow_delete: true };
     vec![
         tbl(HEADER, header, policy, vec![]),
+        TableSpec::supplier_item_map(),
+        tbl(
+            DEDUP,
+            vec![
+                req("supplier_party_id", Id),
+                req("document_number", Text).with_check("length(trim(document_number)) > 0"),
+                req("document_date", Date),
+                req("currency_code", Text),
+                req("gross_minor", Minor),
+                req("line_count", Int).with_check("line_count >= 0"),
+                req("original_source", Text).with_check("original_source IN ('SCAN','EDO')"),
+                req("deal_fingerprint_sha256", Text)
+                    .with_check("length(deal_fingerprint_sha256) = 64"),
+            ],
+            policy,
+            vec![
+                ix(
+                    "doc_primary_fingerprint_idx",
+                    vec!["org_id", "deal_fingerprint_sha256"],
+                ),
+                ix(
+                    "doc_primary_supplier_date_idx",
+                    vec![
+                        "org_id",
+                        "supplier_party_id",
+                        "document_number",
+                        "currency_code",
+                        "document_date",
+                    ],
+                ),
+            ],
+        ),
         tbl(
             LINE,
             line,
@@ -113,6 +146,9 @@ pub(crate) fn tables() -> Vec<TableSpec> {
 
 pub(crate) fn append_constraints(table: &str, ddl: &mut String) {
     let parent = match table {
+        "doc_supplier_item_map" | DEDUP => {
+            "FOREIGN KEY (org_id, supplier_party_id) REFERENCES party_party (org_id, id)"
+        }
         HEADER => "FOREIGN KEY (org_id, id) REFERENCES doc_header (org_id, id)",
         LINE | ADVANCE => {
             "FOREIGN KEY (org_id, document_id) REFERENCES doc_primary_header (org_id, id)"
@@ -122,7 +158,10 @@ pub(crate) fn append_constraints(table: &str, ddl: &mut String) {
     };
     ddl.push_str(",\n    FOREIGN KEY (org_id) REFERENCES core_organization (id),\n    ");
     ddl.push_str(parent);
-    if table == HEADER {
+    if table == DEDUP {
+        ddl.push_str(",\n    FOREIGN KEY (org_id, id) REFERENCES doc_primary_header (org_id, id)");
+    }
+    if matches!(table, HEADER | DEDUP) {
         ddl.push_str(",\n    FOREIGN KEY (currency_code) REFERENCES ref_currency (code)");
     }
     if table == ADVANCE {
@@ -139,6 +178,46 @@ pub(crate) fn append_constraints(table: &str, ddl: &mut String) {
 mod tests {
     use super::*;
     use crate::{DualDbDdlCompiler, SchemaGenError, baseline_table_specs};
+
+    #[test]
+    fn ocr_schema_gen_supplier_map_and_dedup_ddl() -> Result<(), SchemaGenError> {
+        let baseline = baseline_table_specs();
+        for table in ["doc_supplier_item_map", DEDUP] {
+            let spec = baseline
+                .iter()
+                .find(|t| t.name == table)
+                .expect("registered OCR table");
+            let pg = DualDbDdlCompiler::compile_pg19(spec)?;
+            let sqlite = DualDbDdlCompiler::compile_sqlite_strict(spec)?;
+            assert!(sqlite.contains(") STRICT;"));
+            assert!(pg.contains(&format!(
+                "CALL axioma.install_paired_force_rls('public', '{table}', 'org_id'"
+            )));
+            for ddl in [pg, sqlite] {
+                assert!(ddl.contains(
+                    "FOREIGN KEY (org_id, supplier_party_id) REFERENCES party_party (org_id, id)"
+                ));
+                if table == DEDUP {
+                    assert!(ddl.contains("doc_primary_fingerprint_idx"));
+                    assert!(ddl.contains("(org_id, deal_fingerprint_sha256)"));
+                } else {
+                    assert!(ddl.contains(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS doc_supplier_item_map_alias_uq"
+                    ));
+                    assert!(ddl.contains(
+                        "(org_id, supplier_party_id, raw_name_blake3_hex, okei_group_code)"
+                    ));
+                }
+            }
+        }
+        let installer = include_str!(
+            "../../../../../infra/pg19/migrations/0002_8guc_initplan_helpers_and_paired_rls_installer.sql"
+        );
+        assert!(installer.contains("AS RESTRICTIVE FOR ALL TO axioma_app"));
+        assert!(installer.contains("AS PERMISSIVE FOR INSERT TO axioma_app"));
+        assert!(installer.contains("ALTER TABLE %s FORCE ROW LEVEL SECURITY"));
+        Ok(())
+    }
 
     #[test]
     fn primary_doc_ddl_and_rls_smoke() -> Result<(), SchemaGenError> {

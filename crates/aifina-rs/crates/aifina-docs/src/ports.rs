@@ -1,7 +1,12 @@
-//! Transaction boundary implemented by each primary-document store.
+//! Transaction and OCR boundaries for primary documents.
 use crate::model::PrimaryDocument;
+use crate::ocr::pdf_hidden_span_sanitizer::DecodedPage;
+use aifina_authz::bank_memo::UntrustedData;
 use aifina_core::{DocumentId, ProblemDetails, TenantCtx};
-use aifina_ports::{BoxFuture, CommandReceipt};
+use aifina_ports::{
+    BoxFuture, CommandReceipt, CustodyBlobRef, FileCustodyPort, OcrExtractionRequest,
+    OcrSecurityFlag, SandboxQuota,
+};
 
 /// Tenant-scoped document writes and single-document projection.
 pub trait PrimaryDocumentRepository: Send + Sync {
@@ -20,4 +25,41 @@ pub trait PrimaryDocumentRepository: Send + Sync {
         ctx: &'a TenantCtx,
         id: &'a DocumentId,
     ) -> BoxFuture<'a, Result<Option<PrimaryDocument>, ProblemDetails>>;
+}
+
+/// Custody adapter with a trusted malware-scan record for the exact tenant and immutable blob.
+pub trait OcrFileCustodyPort: FileCustodyPort {
+    /// Return the attested byte length only for a CLEAN blob. Reject unknown or pending status.
+    fn clean_size<'a>(
+        &'a self,
+        org: &'a aifina_core::OrgId,
+        source: &'a CustodyBlobRef,
+    ) -> BoxFuture<'a, Result<u64, ProblemDetails>>;
+}
+
+/// Sandboxed format decoder; quotas apply during decoding, before allocation.
+pub trait OcrDecoderPort: Send + Sync {
+    /// Decode a QR symbol from the source, if present.
+    fn qr_payload(
+        &self,
+        bytes: &UntrustedData<Vec<u8>>,
+        limits: &SandboxQuota,
+    ) -> Result<Option<String>, ProblemDetails>;
+    /// Decode displayed RGB pages and PDF display-list text with effective paint attributes.
+    fn pages(
+        &self,
+        bytes: &UntrustedData<Vec<u8>>,
+        limits: &SandboxQuota,
+    ) -> Result<Vec<DecodedPage>, ProblemDetails>;
+}
+
+/// Append a tenant-scoped security event without recording the hidden instructions.
+pub trait OcrAuditPort: Send + Sync {
+    /// Record the suppressed span count before exposing the page to extraction.
+    fn record(
+        &self,
+        request: &OcrExtractionRequest,
+        flag: OcrSecurityFlag,
+        count: usize,
+    ) -> Result<(), ProblemDetails>;
 }

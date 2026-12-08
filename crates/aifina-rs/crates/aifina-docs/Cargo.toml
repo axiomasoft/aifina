@@ -9,12 +9,18 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aifina-authz.workspace = true
+aifina-render.workspace = true
+blake3.workspace = true
 aifina-tax.workspace = true
 aifina-core.workspace = true
 aifina-ports.workspace = true
 aifina-ledger.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
 
 [lints]
 workspace = true
