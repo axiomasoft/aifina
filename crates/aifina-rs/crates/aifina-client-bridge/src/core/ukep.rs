@@ -33,7 +33,7 @@ impl LocalCoreEngine {
                 ctx,
                 &env.command_type,
                 body,
-                (&NativeSemanticQuery(self.host.clone()), &self.cas),
+                (&NativeSemanticQuery(self.host.clone()), self.cas.as_ref()),
                 Some(&factors),
                 true,
             )

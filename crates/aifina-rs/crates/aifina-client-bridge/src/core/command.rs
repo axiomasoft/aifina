@@ -136,6 +136,17 @@ impl CommandBus for SqliteLocalCommandBus {
                 now_ms,
             )
             .await?;
+            let prepared_payload = if cmd.command_key == aifina_pack_ru_connector::ocr::INTAKE {
+                use aifina_pack_ru_connector::ocr;
+                let facts =
+                    ocr::prepare(self.cas.as_ref(), &ocr::receipt_root()?, ctx, &payload_jcs)
+                        .await?;
+                Some(serde_json::to_value(facts).map_err(|e| {
+                    ProblemDetails::from_code("aifina.core.invalid_payload", e.to_string())
+                })?)
+            } else {
+                prepared_payload
+            };
             let dispatch_payload = prepared_payload.as_ref().unwrap_or(user_payload);
 
             // 4. Execute inside a serialized `BEGIN IMMEDIATE` SQLite transaction.
@@ -236,7 +247,11 @@ impl CommandBus for SqliteLocalCommandBus {
                         conn,
                         ctx,
                         &cmd.command_key,
-                        user_payload,
+                        if cmd.command_key == aifina_pack_ru_connector::ocr::INTAKE {
+                            dispatch_payload
+                        } else {
+                            user_payload
+                        },
                         &cmd.idempotency_key,
                         now_ms,
                     )?;

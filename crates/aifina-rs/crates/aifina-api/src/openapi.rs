@@ -71,7 +71,6 @@ pub struct PostManualMemoDto {
     /// Optional memo description.
     pub description: Option<String>,
 }
-
 /// Request payload for issuing a one-time WebSocket upgrade ticket (`POST /api/v1/personas/ws-ticket`).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -248,6 +247,8 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::ukep::validate,
         crate::routes::ukep::mandates,
         crate::routes::primary_docs::create,
+        crate::routes::primary_docs::intake,
+        crate::routes::primary_docs::draft,
         crate::routes::primary_docs::get,
         crate::routes::primary_docs::post_doc,
         crate::routes::primary_docs::render,

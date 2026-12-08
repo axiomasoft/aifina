@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 const ROOT: &str = "/api/v1/docs/primary";
+const INTAKE: &str = "/api/v1/docs/ocr/intake";
+const DRAFT: &str = "/api/v1/docs/ocr/drafts/{docId}";
 const ONE: &str = "/api/v1/docs/primary/{docId}";
 const POST: &str = "/api/v1/docs/primary/{docId}/post";
 const RENDER: &str = "/api/v1/docs/primary/{docId}/render-pdf";
@@ -37,6 +39,8 @@ fn document_query(key: &str, id: &str) -> QueryRequest {
 }
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
+        .route(INTAKE, post(intake))
+        .route(DRAFT, axum::routing::get(draft))
         .route(ROOT, post(create))
         .route(ONE, axum::routing::get(get))
         .route(POST, post(post_doc))
@@ -55,8 +59,8 @@ pub(crate) fn admit(
         super::ukep::VALIDATE => "edo.mchd.manage",
         super::ukep::MANDATES | super::edo::LIST => "edo.envelope.read",
         super::edo::SYNC | super::edo::REPLY => "edo.envelope.stage_reply",
-        ROOT => "doc.primary.draft",
-        ONE | RENDER => "doc.primary.read",
+        ROOT | INTAKE => "doc.primary.draft",
+        ONE | RENDER | DRAFT => "doc.primary.read",
         POST => "doc.primary.post",
         _ => return Ok(()),
     };
@@ -166,4 +170,28 @@ pub(crate) async fn render(
         Ok(bytes) => serve_artifact(s, headers, c, bytes, "application/pdf").await,
         Err(p) => jcs_problem_response(&p),
     }
+}
+
+#[utoipa::path(post,path="/api/v1/docs/ocr/intake",tag="primary-docs",request_body(content=Object,description="Immutable custody blobRef and optional supplierPartyId"),params(("Idempotency-Key"=String,Header)),responses((status=201,description="Draft identity and SHA-256 confirmation facts hash")))]
+pub(crate) async fn intake(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    dispatch_idempotent_command(
+        s,
+        c,
+        aifina_pack_ru_connector::ocr::INTAKE,
+        StatusCode::CREATED,
+        |_| json!({}),
+    )
+    .await
+}
+#[utoipa::path(get,path="/api/v1/docs/ocr/drafts/{docId}",tag="primary-docs",params(("docId"=String,Path)),responses((status=200,description="Organization-scoped OCR draft and confirmation facts")))]
+pub(crate) async fn draft(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    Path(id): Path<String>,
+) -> Response {
+    super::personas::execute_query_view(s, c, aifina_pack_ru_connector::ocr::GET, json!({"id":id}))
+        .await
 }

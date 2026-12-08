@@ -77,31 +77,52 @@ pub async fn stage_ocr_document(
     let size = custody
         .clean_size(&request.org_id, &request.blob_ref)
         .await?;
+    let bytes = read_clean_blob(custody, &request.org_id, &request.blob_ref, size).await?;
+    extract_clean_document(request, &bytes, decoder, ocr, audit).await
+}
+
+/// Freeze draft-only authority before reading the attested byte range from tenant custody.
+pub async fn read_clean_blob(
+    custody: &dyn aifina_ports::FileCustodyPort,
+    org: &aifina_core::OrgId,
+    blob: &aifina_ports::CustodyBlobRef,
+    size: u64,
+) -> Result<UntrustedData<Vec<u8>>, ProblemDetails> {
     SandboxQuota::check_document_size(size, 0)?;
     if size == 0 {
         return Err(crate::invalid("empty OCR source"));
     }
-    let source = UntrustedData::external(&request.blob_ref);
+    let source = UntrustedData::external(blob);
     let bytes = custody
-        .get_blob_stream(&request.org_id, source.data(), Some(0), Some(size))
+        .get_blob_stream(org, source.data(), Some(0), Some(size - 1))
         .await?;
     if bytes.len() as u64 != size {
         return Err(crate::invalid("CLEAN receipt size mismatch"));
     }
-    let bytes = source.derived(bytes);
+    Ok(source.derived(bytes))
+}
+
+/// Extract from bytes already bound to a verified custody receipt and frozen draft scope.
+pub async fn extract_clean_document(
+    request: &OcrExtractionRequest,
+    bytes: &UntrustedData<Vec<u8>>,
+    decoder: &dyn OcrDecoderPort,
+    ocr: &dyn OcrPort,
+    audit: &dyn OcrAuditPort,
+) -> Result<UntrustedData<StagedDocument>, ProblemDetails> {
     let limits = SandboxQuota::default_spreadsheet();
     if let Some(qr) = decoder
-        .qr_payload(&bytes, &limits)?
+        .qr_payload(bytes, &limits)?
         .filter(|s| supported_qr(s))
     {
-        return Ok(source.derived(StagedDocument::Qr(qr)));
+        return Ok(bytes.derived(StagedDocument::Qr(qr)));
     }
     let mut pages = Vec::new();
     let mut removed = 0;
     let mut decoded_bytes = 0_u64;
     let mut spans = 0_u64;
     let mut remaining_mask_bytes = limits.max_uncompressed_bytes;
-    for page in decoder.pages(&bytes, &limits)? {
+    for page in decoder.pages(bytes, &limits)? {
         let pixels = page.pixels.len() as u64;
         decoded_bytes = decoded_bytes.saturating_add(pixels.saturating_mul(3));
         spans += page.spans.len() as u64;
@@ -142,7 +163,7 @@ pub async fn stage_ocr_document(
             .security_flags
             .insert(OcrSecurityFlag::PromptInjectionAttempt);
     }
-    Ok(source.derived(StagedDocument::Ocr(OcrExtractionResult {
+    Ok(bytes.derived(StagedDocument::Ocr(OcrExtractionResult {
         blob_ref: request.blob_ref.clone(),
         cells: result.cells,
         security_flags: result.security_flags,

@@ -293,3 +293,5 @@ impl TabularParserPort for SandboxedParserHost {
     }
 }
 pub mod atcp_archive;
+
+pub mod ocr_raster;

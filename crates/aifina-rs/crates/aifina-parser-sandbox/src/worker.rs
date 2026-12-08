@@ -13,8 +13,7 @@ use std::path::{Path, PathBuf};
 
 use aifina_ports::ParsedTabularSheet;
 use aifina_xml_xsd::{
-    AfmigUnpackPolicy, CalamineParseOptions, CellValue, Libxml2XsdValidator, parse_calamine_bytes,
-    unpack_afmig_bytes,
+    AfmigUnpackPolicy, CalamineParseOptions, CellValue, Libxml2XsdValidator, unpack_afmig_bytes,
 };
 
 use crate::ipc::{MAX_IPC_FRAME_BYTES, WorkerRequest, WorkerResponse, read_frame, write_frame};
@@ -206,6 +205,8 @@ fn dispatch_worker_request(
     schema_dir: &Path,
 ) -> (WorkerResponse, Vec<u8>) {
     match req {
+        WorkerRequest::DecodeRaster => crate::ocr_raster::decode(body)
+            .unwrap_or_else(|e| err_response("aifina.validation.invalid_payload", e)),
         WorkerRequest::ParseAcquiring { format, quota } => {
             match aifina_xml_xsd::acquiring_registry_parser::parse(format, body, &quota) {
                 Ok(registry) => ok_body_response(&registry),
@@ -250,15 +251,22 @@ fn dispatch_worker_request(
         }
         WorkerRequest::ParseSpreadsheet {
             format: _,
-            max_uncompressed_bytes: _,
+            max_uncompressed_bytes,
             max_cells,
-            max_zip_ratio: _,
+            max_zip_ratio,
         } => {
+            let hard = aifina_ports::SandboxQuota::default_spreadsheet();
+            let policy = aifina_xml_xsd::zip_bomb_guard::ZipGuardPolicy {
+                max_unpacked_bytes: max_uncompressed_bytes.min(hard.max_uncompressed_bytes),
+                max_compression_ratio: u64::from(max_zip_ratio.min(hard.max_zip_ratio)),
+                ..aifina_xml_xsd::zip_bomb_guard::ZipGuardPolicy::spreadsheet_strict()
+            };
             let opts = CalamineParseOptions {
-                max_cells: usize::try_from(max_cells).unwrap_or(500_000),
+                max_cells: usize::try_from(max_cells.min(hard.max_cells)).unwrap_or(500_000),
                 ..CalamineParseOptions::default()
             };
-            match parse_calamine_bytes(body, &opts) {
+            match aifina_xml_xsd::spreadsheet_calamine::parse_calamine_bounded(body, &opts, policy)
+            {
                 Ok(parsed) => {
                     let sheets: Vec<ParsedTabularSheet> = parsed
                         .sheets
@@ -369,5 +377,53 @@ fn run_sandbox_self_test(action: &str) -> WorkerResponse {
             detail: Some(format!("unknown self-test action `{other}`")),
             payload: serde_json::json!({}),
         },
+    }
+}
+
+#[cfg(test)]
+mod ocr_tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+    #[test]
+    fn ocr_worker_enforces_stream_and_cell_ceiling() -> Result<(), Box<dyn std::error::Error>> {
+        let limits = aifina_ports::SandboxQuota::default_spreadsheet();
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (path, xml) in [
+            (
+                "xl/workbook.xml",
+                r#"<workbook><sheets><sheet name="Items" r:id="r1"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<Relationships><Relationship Id="r1" Target="worksheets/sheet.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/worksheets/sheet.xml",
+                r#"<worksheet><dimension ref="A1:B250001"/><sheetData/></worksheet>"#,
+            ),
+        ] {
+            archive.start_file(path, zip::write::SimpleFileOptions::default())?;
+            archive.write_all(xml.as_bytes())?;
+        }
+        let bytes = archive.finish()?.into_inner();
+        for (ceiling, detail) in [(5, "byte"), (limits.max_uncompressed_bytes, "500000")] {
+            let request = WorkerRequest::ParseSpreadsheet {
+                format: "xlsx".into(),
+                max_cells: u64::MAX,
+                max_uncompressed_bytes: ceiling,
+                max_zip_ratio: limits.max_zip_ratio,
+            };
+            let (reply, _) = dispatch_worker_request(request, &bytes, Path::new("/schemas"));
+            assert_eq!(
+                reply.problem_code.as_deref(),
+                Some("aifina.parser.tabular_bomb_rejected")
+            );
+            assert!(
+                reply.detail.as_deref().is_some_and(|s| s.contains(detail)),
+                "{:?}",
+                reply.detail
+            );
+        }
+        Ok(())
     }
 }

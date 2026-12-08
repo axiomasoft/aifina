@@ -164,6 +164,24 @@ pub fn parse_calamine_bytes(
     workbook_bytes: &[u8],
     options: &CalamineParseOptions,
 ) -> Result<ParsedSpreadsheet, XmlXsdError> {
+    parse_calamine_bounded(
+        workbook_bytes,
+        options,
+        ZipGuardPolicy::spreadsheet_strict(),
+    )
+}
+
+/// Apply the worker's stricter streaming quotas before materializing any worksheet.
+pub fn parse_calamine_bounded(
+    workbook_bytes: &[u8],
+    options: &CalamineParseOptions,
+    mut policy: ZipGuardPolicy,
+) -> Result<ParsedSpreadsheet, XmlXsdError> {
+    if workbook_bytes.len() as u64 > policy.max_unpacked_bytes {
+        return Err(XmlXsdError::InvalidInput(
+            "spreadsheet exceeds input byte ceiling".into(),
+        ));
+    }
     if workbook_bytes.is_empty() {
         return Err(XmlXsdError::InvalidInput(
             "empty spreadsheet payload".to_owned(),
@@ -174,7 +192,6 @@ pub fn parse_calamine_bytes(
     let max_cells = options.max_cells.min(MAX_SPREADSHEET_CELLS);
 
     if is_zip_magic(workbook_bytes) {
-        let mut policy = ZipGuardPolicy::spreadsheet_strict();
         policy.forbid_macros = options.forbid_macros;
         let summary = inspect_zip_archive(workbook_bytes, &policy)?;
 

@@ -88,6 +88,21 @@ impl CommandBus for PgCommandBus {
                     now_ms,
                 )
                 .await?;
+            let dispatch_payload = if cmd.command_key == aifina_pack_ru_connector::ocr::INTAKE {
+                use aifina_pack_ru_connector::ocr;
+                let custody =
+                    crate::PgFileCustody::new(self.router.clone(), self.admission.clone());
+                let root = ocr::receipt_root()?;
+                let facts = crate::with_pg_custody_context(
+                    ctx.clone(),
+                    self.pre_admitted_shared,
+                    ocr::prepare(&custody, &root, ctx, &payload_jcs),
+                )
+                .await?;
+                serde_json::to_value(facts).map_err(aifina_tax::adapters::storage::failure)?
+            } else {
+                dispatch_payload
+            };
             let event_id = CommandReceiptId::generate();
             let event = OutboxEvent {
                 event_id: event_id.clone().into(),

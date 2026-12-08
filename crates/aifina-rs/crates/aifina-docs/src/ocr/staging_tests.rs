@@ -80,7 +80,7 @@ impl FileCustodyPort for Recorder {
         end: Option<u64>,
     ) -> BoxFuture<'a, Result<Vec<u8>, ProblemDetails>> {
         self.record_call("read");
-        assert_eq!((start, end), (Some(0), Some(1)));
+        assert_eq!((start, end), (Some(0), Some(0)));
         Box::pin(async { Ok(vec![17]) })
     }
 }

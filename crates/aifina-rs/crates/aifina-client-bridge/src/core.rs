@@ -134,6 +134,7 @@ fn problem_from_core(p: ProblemDetails) -> ProblemDetailsDto {
 ///   `idempotency_replayed: true`, or HTTP `409` on payload/command conflict).
 /// - Atomic monotonic `effect_seq` advancement in SQLite + Ed25519 re-signing of external `seal.jcs`.
 pub(crate) struct SqliteLocalCommandBus {
+    cas: Arc<LocalVaultCasAdapter>,
     host: Arc<SqliteLifecycleHost>,
     authority: Arc<RwLock<LocalAuthorityAnchor>>,
     authority_signing_key: Option<SigningKey>,
@@ -142,12 +143,14 @@ pub(crate) struct SqliteLocalCommandBus {
 
 impl SqliteLocalCommandBus {
     pub(crate) fn new(
+        cas: Arc<LocalVaultCasAdapter>,
         host: Arc<SqliteLifecycleHost>,
         authority: Arc<RwLock<LocalAuthorityAnchor>>,
         authority_signing_key: Option<SigningKey>,
         entitlement_store: Option<Arc<aifina_store_sqlite::licensing::SqliteEntitlementStore>>,
     ) -> Self {
         Self {
+            cas,
             host,
             authority,
             authority_signing_key,
@@ -172,7 +175,7 @@ pub(crate) struct LocalCoreEngine {
     host: Arc<SqliteLifecycleHost>,
     authority: Arc<RwLock<LocalAuthorityAnchor>>,
     command_bus: Arc<dyn CommandBus>,
-    cas: LocalVaultCasAdapter,
+    cas: Arc<LocalVaultCasAdapter>,
 }
 
 impl LocalCoreEngine {
@@ -226,7 +229,7 @@ impl LocalCoreEngine {
         })?;
         let store = SqliteEdoStore(self.host.clone(), self.authority.clone());
         relay
-            .deliver(ctx, key, &store, &self.cas, jiff::Timestamp::now())
+            .deliver(ctx, key, &store, self.cas.as_ref(), jiff::Timestamp::now())
             .await
     }
 }

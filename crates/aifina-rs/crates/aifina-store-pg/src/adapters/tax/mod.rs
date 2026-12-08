@@ -47,10 +47,12 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
 
 pub(crate) mod transaction;
 use aifina_pack_ru_bank::storage as bank;
-use aifina_pack_ru_connector::{edo_commands as edo, ukep};
+use aifina_pack_ru_connector::{edo_commands as edo, ocr, ukep};
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
-    super::primary_docs::command_ability(key)
+    (key == ocr::INTAKE)
+        .then_some("doc.primary.draft")
+        .or_else(|| super::primary_docs::command_ability(key))
         .or_else(|| ukep::command_ability(key))
         .or_else(|| edo::command_ability(key))
         .or_else(|| bank::command_ability(key))
@@ -58,7 +60,9 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 }
 /// Semantic views served by this transaction adapter.
 pub fn query_ability(key: &str) -> Option<&'static str> {
-    aifina_docs::storage::query_ability(key)
+    (key == ocr::GET)
+        .then_some("doc.primary.read")
+        .or_else(|| aifina_docs::storage::query_ability(key))
         .or_else(|| ukep::query_ability(key))
         .or_else(|| edo::query_ability(key))
         .or_else(|| bank::query_ability(key))
@@ -87,6 +91,16 @@ pub async fn command(
 ) -> Result<String, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
+    if key == ocr::INTAKE {
+        if crate::current_pg_sandbox_mode() {
+            return Err(ProblemDetails::from_code(
+                "aifina.authz.access_denied",
+                "OCR requires a live organization",
+            )
+            .with_status(403));
+        }
+        return ocr::storage::save(&mut transaction::Transaction(conn), ctx, &raw, now).await;
+    }
     if super::primary_docs::command_ability(key).is_some() {
         return super::primary_docs::command(conn, ctx, key, &raw, idempotency, now).await;
     }
@@ -142,6 +156,14 @@ pub async fn query(
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), false)?;
+    if key == ocr::GET {
+        return ocr::storage::get(
+            &mut transaction::Transaction(conn),
+            ctx,
+            filters["id"].as_str(),
+        )
+        .await;
+    }
     if aifina_docs::storage::query_ability(key).is_some() {
         return aifina_pack_ru_connector::primary_print::query(
             &mut transaction::Transaction(conn),

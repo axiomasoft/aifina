@@ -62,3 +62,162 @@ async fn primary_doc_http_post_read_and_render() -> Result<(), Error> {
     assert!(pdf.starts_with(b"%PDF-"));
     Ok(())
 }
+
+struct CustodyBus {
+    local: Arc<Local>,
+    cas: Arc<aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter>,
+    receipts: std::path::PathBuf,
+}
+impl CommandBus for CustodyBus {
+    fn dispatch<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        mut cmd: CommandEnvelope,
+    ) -> BoxFuture<'a, Result<CommandReceipt, aifina_core::ProblemDetails>> {
+        Box::pin(async move {
+            use aifina_pack_ru_connector::ocr;
+            assert_eq!(cmd.command_key, ocr::INTAKE);
+            let input =
+                aifina_core::canonicalize_jcs_string(&cmd.payload).expect("canonical request");
+            let facts = ocr::prepare(self.cas.as_ref(), &self.receipts, ctx, &input).await?;
+            cmd.payload = serde_json::to_value(facts).expect("typed OCR facts");
+            self.local.dispatch(ctx, cmd).await
+        })
+    }
+}
+
+#[tokio::test]
+async fn ocr_clean_qr_http_draft_replay_and_org_isolation() -> Result<(), Error> {
+    use aifina_pack_ru_connector::ocr;
+    use aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
+    let f = setup_schema(false, true).await?;
+    let session = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;
+    let dir = f._dir.path();
+    let cas = Arc::new(LocalVaultCasAdapter::new(
+        dir.join("vault"),
+        Zeroizing::new([7; 32]),
+    )?);
+    let qr = include_bytes!("../../../aifina-testkit/fixtures/primary_document/fiscal_qr.png");
+    let receipt = cas
+        .put_immutable_blob(&f.org, qr, "image/png", "fixture-custody-qr")
+        .await?;
+    let receipts = dir.join("receipts");
+    let scan_dir = receipts
+        .join(session.tenant_id.as_str())
+        .join(f.org.as_str());
+    std::fs::create_dir_all(&scan_dir)?;
+    let mut state = ApiState::new(ApiConfig::default(), Default::default());
+    state.authz = f.state.authz.clone();
+    state.register_bearer_session("operator", session.clone());
+    state.command_bus = Arc::new(CustodyBus {
+        local: f.local.clone(),
+        cas: cas.clone(),
+        receipts,
+    });
+    state.semantic_query = f.local.clone();
+    let app = build_router(Arc::new(state));
+    let path = "/api/v1/docs/ocr/intake";
+    let input = json!({"blobRef":receipt.blob_ref});
+    let (status, _) = call_with_key(&app, path, Some(&input), "", "ocr-no-scan-000001").await?;
+    assert_eq!(status, 422);
+    std::fs::write(
+        scan_dir.join(format!("{}.json", receipt.sha256_hex)),
+        canonicalize_jcs_bytes(
+            &json!({"engine":"ClamAV","version":[1,5,5],"verdict":"CLEAN","sizeBytes":qr.len(),"mimeType":"image/png"}),
+        )?,
+    )?;
+    let mut id = String::new();
+    for key in [
+        "ocr-http-replay-0001",
+        "ocr-http-replay-0001",
+        "ocr-same-blob-000002",
+    ] {
+        let (status, bytes) = call_with_key(&app, path, Some(&input), "", key).await?;
+        assert_eq!(status, 201, "{}", String::from_utf8_lossy(&bytes));
+        let result = serde_json::from_slice::<Value>(&bytes)?;
+        let saved = result["data"]["aggregateId"]
+            .as_str()
+            .ok_or("missing draft")?;
+        if !id.is_empty() {
+            assert_eq!(id, saved)
+        }
+        id = saved.to_owned();
+    }
+    let (status, body) = call(&app, &format!("/api/v1/docs/ocr/drafts/{id}"), None, "").await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let mut draft = serde_json::from_slice::<Value>(&body)?["data"].clone();
+    assert_eq!(draft["orgId"], json!(f.org));
+    assert_eq!(
+        draft["facts"]["amount"],
+        json!({"minor":"24400000","currency":"RUB"})
+    );
+    assert_eq!(draft["becQuarantineHold"], false);
+    let hash = draft
+        .as_object_mut()
+        .ok_or("draft")?
+        .remove("factsHash")
+        .ok_or("hash")?;
+    assert_eq!(hash, aifina_core::jcs_sha256_hex(&draft)?);
+    let mut other = f.local.1.get().ok_or("query context")?.clone();
+    other.org_id = OrgId::generate();
+    let tx = f.host.begin_immediate_write().await?;
+    let db = tx.conn()?;
+    db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,0,'other','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",[other.org_id.as_str(),session.tenant_id.as_str()])?;
+    let counts:(i64,i64,i64,i64)=db.query_row("SELECT (SELECT count(*) FROM doc_draft_entry WHERE org_id=?1 AND status='DRAFT' AND journal_entry_id IS NULL),(SELECT count(*) FROM sys_audit_record WHERE org_id=?1 AND action='OCR_DRAFT_STAGED'),(SELECT count(*) FROM fin_journal_entry),(SELECT count(*) FROM bnk_payment_order_58n)",[f.org.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    assert_eq!(counts, (1, 1, 0, 0));
+    tx.commit()?;
+    let denied = f
+        .local
+        .execute(
+            &other,
+            QueryRequest {
+                view_key: ocr::GET.into(),
+                filters: json!({"id":id}),
+                cursor: None,
+                limit: 1,
+            },
+        )
+        .await
+        .expect_err("foreign draft");
+    assert_eq!(denied.status, 404);
+    let bank_qr=b"ST00012|Name=Vendor|PersonalAcc=00000000000000000001|BankName=Bank|BIC=000000001|CorrespAcc=00000000000000000002|Sum=1350";
+    let bank = cas
+        .put_immutable_blob(&f.org, bank_qr, "text/plain", "fixture-bank-qr")
+        .await?;
+    std::fs::write(
+        scan_dir.join(format!("{}.json", bank.sha256_hex)),
+        canonicalize_jcs_bytes(
+            &json!({"engine":"ClamAV","version":[1,5,5],"verdict":"CLEAN","sizeBytes":bank_qr.len(),"mimeType":"text/plain"}),
+        )?,
+    )?;
+    let (status, response) = call_with_key(
+        &app,
+        path,
+        Some(&json!({"blobRef":bank.blob_ref})),
+        "",
+        "ocr-unverified-bank-0001",
+    )
+    .await?;
+    assert_eq!(status, 201);
+    let response: Value = serde_json::from_slice(&response)?;
+    let held_id = response["data"]["aggregateId"]
+        .as_str()
+        .ok_or("missing held draft")?;
+    let (status, response) = call(
+        &app,
+        &format!("/api/v1/docs/ocr/drafts/{held_id}"),
+        None,
+        "",
+    )
+    .await?;
+    assert_eq!(status, 200);
+    let response: Value = serde_json::from_slice(&response)?;
+    assert_eq!(response["data"]["block"], "BEC_BANK_ACCOUNT_MISMATCH");
+    assert_eq!(response["data"]["becQuarantineHold"], true);
+
+    assert_eq!(
+        crate::build_canonical_openapi_jcs(),
+        include_str!("../../../../../../contracts/openapi/aifina-v1.openapi.json").trim_end()
+    );
+    Ok(())
+}

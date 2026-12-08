@@ -212,7 +212,7 @@ async fn ukep_custody_challenge_staging_and_incoming_receipt()
                 &c,
                 key,
                 body,
-                (&query, &engine.cas),
+                (&query, engine.cas.as_ref()),
                 Some(&factors),
                 true,
                 services.as_ref(),

@@ -17,6 +17,8 @@ name = "aifina-parser-worker"
 path = "src/bin/aifina-parser-worker.rs"
 
 [dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png","jpeg"] }
+rxing = { workspace = true, features = ["decoders","qrcode"] }
 sha2.workspace = true
 hex.workspace = true
 quick-xml.workspace = true

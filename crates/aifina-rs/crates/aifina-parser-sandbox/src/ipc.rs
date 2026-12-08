@@ -19,6 +19,8 @@ pub const MAX_IPC_FRAME_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkerRequest {
+    /// Decode a quota-bounded raster and look for a QR symbol.
+    DecodeRaster,
     /// Validate raw XML body against a schema (either named in `/schemas` or inline UTF-8 `xsd_xml`).
     ValidateXsd {
         /// Logical schema identifier.

@@ -5,7 +5,7 @@ use aifina_ports::ocr::OcrPage;
 use std::ops::Range;
 
 /// Coordinates in milli-points, aligned to the displayed raster after page rotation.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
 pub struct Rect {
     /// Left edge.
     pub left: i32,
@@ -25,7 +25,7 @@ impl Rect {
 }
 
 /// Text and effective paint attributes supplied by the PDF decoder.
-#[derive(Debug)]
+#[derive(Debug, serde::Deserialize)]
 pub struct PdfSpan {
     /// Text of this run.
     pub text: String,

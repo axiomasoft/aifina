@@ -4930,6 +4930,50 @@ CALL axioma.install_paired_force_rls('public', 'doc_primary_header', 'org_id', N
 DROP TRIGGER IF EXISTS trg_worm_doc_primary_header_trunc ON public.doc_primary_header;
 CREATE TRIGGER trg_worm_doc_primary_header_trunc BEFORE TRUNCATE ON public.doc_primary_header FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.doc_supplier_item_map
+CREATE TABLE IF NOT EXISTS public.doc_supplier_item_map (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    supplier_party_id TEXT COLLATE "C" NOT NULL CHECK (supplier_party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    item_id TEXT COLLATE "C" NOT NULL CHECK (item_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    supplier_sku TEXT COLLATE "C",
+    gtin TEXT COLLATE "C",
+    raw_name TEXT COLLATE "C" NOT NULL,
+    raw_name_blake3_hex TEXT COLLATE "C" NOT NULL CHECK (length(raw_name_blake3_hex) = 64),
+    okei_group_code TEXT COLLATE "C" NOT NULL CHECK (length(trim(okei_group_code)) > 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, supplier_party_id) REFERENCES party_party (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_supplier_item_map_alias_uq ON public.doc_supplier_item_map (org_id, supplier_party_id, raw_name_blake3_hex, okei_group_code);
+CALL axioma.install_paired_force_rls('public', 'doc_supplier_item_map', 'org_id', NULL, NULL, false, true, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_supplier_item_map_trunc ON public.doc_supplier_item_map;
+CREATE TRIGGER trg_worm_doc_supplier_item_map_trunc BEFORE TRUNCATE ON public.doc_supplier_item_map FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.doc_primary_dedup_idx
+CREATE TABLE IF NOT EXISTS public.doc_primary_dedup_idx (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    supplier_party_id TEXT COLLATE "C" NOT NULL CHECK (supplier_party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    document_number TEXT COLLATE "C" NOT NULL CHECK (length(trim(document_number)) > 0),
+    document_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(document_date)),
+    currency_code TEXT COLLATE "C" NOT NULL,
+    gross_minor BIGINT NOT NULL,
+    line_count BIGINT NOT NULL CHECK (line_count >= 0),
+    original_source TEXT COLLATE "C" NOT NULL CHECK (original_source IN ('SCAN','EDO')),
+    deal_fingerprint_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(deal_fingerprint_sha256) = 64),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, supplier_party_id) REFERENCES party_party (org_id, id),
+    FOREIGN KEY (org_id, id) REFERENCES doc_primary_header (org_id, id),
+    FOREIGN KEY (currency_code) REFERENCES ref_currency (code)
+);
+CREATE INDEX IF NOT EXISTS doc_primary_fingerprint_idx ON public.doc_primary_dedup_idx (org_id, deal_fingerprint_sha256);
+CREATE INDEX IF NOT EXISTS doc_primary_supplier_date_idx ON public.doc_primary_dedup_idx (org_id, supplier_party_id, document_number, currency_code, document_date);
+CALL axioma.install_paired_force_rls('public', 'doc_primary_dedup_idx', 'org_id', NULL, NULL, false, true, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_primary_dedup_idx_trunc ON public.doc_primary_dedup_idx;
+CREATE TRIGGER trg_worm_doc_primary_dedup_idx_trunc BEFORE TRUNCATE ON public.doc_primary_dedup_idx FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.doc_primary_line
 CREATE TABLE IF NOT EXISTS public.doc_primary_line (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),

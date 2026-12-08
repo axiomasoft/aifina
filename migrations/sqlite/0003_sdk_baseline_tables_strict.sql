@@ -3962,6 +3962,44 @@ CREATE TABLE IF NOT EXISTS doc_primary_header (
     CHECK (net_minor + vat_minor = gross_minor)
 ) STRICT;
 
+-- Table: doc_supplier_item_map
+CREATE TABLE IF NOT EXISTS doc_supplier_item_map (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    supplier_party_id TEXT NOT NULL COLLATE BINARY CHECK (length(supplier_party_id) BETWEEN 30 AND 31),
+    item_id TEXT NOT NULL COLLATE BINARY CHECK (length(item_id) BETWEEN 30 AND 31),
+    supplier_sku TEXT COLLATE BINARY,
+    gtin TEXT COLLATE BINARY,
+    raw_name TEXT NOT NULL COLLATE BINARY,
+    raw_name_blake3_hex TEXT NOT NULL COLLATE BINARY CHECK (length(raw_name_blake3_hex) = 64),
+    okei_group_code TEXT NOT NULL COLLATE BINARY CHECK (length(trim(okei_group_code)) > 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, supplier_party_id) REFERENCES party_party (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS doc_supplier_item_map_alias_uq ON doc_supplier_item_map (org_id, supplier_party_id, raw_name_blake3_hex, okei_group_code);
+
+-- Table: doc_primary_dedup_idx
+CREATE TABLE IF NOT EXISTS doc_primary_dedup_idx (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    supplier_party_id TEXT NOT NULL COLLATE BINARY CHECK (length(supplier_party_id) BETWEEN 30 AND 31),
+    document_number TEXT NOT NULL COLLATE BINARY CHECK (length(trim(document_number)) > 0),
+    document_date TEXT NOT NULL COLLATE BINARY CHECK (length(document_date) = 10 AND date(document_date, '+0 days') IS document_date),
+    currency_code TEXT NOT NULL COLLATE BINARY,
+    gross_minor INTEGER NOT NULL,
+    line_count INTEGER NOT NULL CHECK (line_count >= 0),
+    original_source TEXT NOT NULL COLLATE BINARY CHECK (original_source IN ('SCAN','EDO')),
+    deal_fingerprint_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(deal_fingerprint_sha256) = 64),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, supplier_party_id) REFERENCES party_party (org_id, id),
+    FOREIGN KEY (org_id, id) REFERENCES doc_primary_header (org_id, id),
+    FOREIGN KEY (currency_code) REFERENCES ref_currency (code)
+) STRICT;
+CREATE INDEX IF NOT EXISTS doc_primary_fingerprint_idx ON doc_primary_dedup_idx (org_id, deal_fingerprint_sha256);
+CREATE INDEX IF NOT EXISTS doc_primary_supplier_date_idx ON doc_primary_dedup_idx (org_id, supplier_party_id, document_number, currency_code, document_date);
+
 -- Table: doc_primary_line
 CREATE TABLE IF NOT EXISTS doc_primary_line (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
