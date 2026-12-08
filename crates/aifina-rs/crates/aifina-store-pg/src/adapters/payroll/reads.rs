@@ -111,6 +111,9 @@ pub async fn query(
     filters: &Value,
     now_ms: i64,
 ) -> Result<QueryPage, ProblemDetails> {
+    if crate::adapters::tax::query_ability(key).is_some() {
+        return crate::adapters::tax::query(conn, ctx, key, filters, now_ms).await;
+    }
     let org = ctx.org_id.as_str();
     let data = match key {
         "hr.person.read" => {

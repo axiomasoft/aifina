@@ -1545,20 +1545,6 @@ CREATE TABLE IF NOT EXISTS tax_tax (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS tax_tax_code_uq ON tax_tax (code);
 
--- Table: tax_regime
-CREATE TABLE IF NOT EXISTS tax_regime (
-    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
-    created_at INTEGER NOT NULL,
-    code TEXT NOT NULL COLLATE BINARY,
-    name_i18n TEXT NOT NULL CHECK (json_valid(name_i18n) = 1),
-    payer_kinds TEXT NOT NULL CHECK (json_valid(payer_kinds) = 1),
-    experiment_until TEXT COLLATE BINARY CHECK ((experiment_until IS NULL OR (length(experiment_until) = 10 AND date(experiment_until, '+0 days') IS experiment_until))),
-    freeze_until TEXT COLLATE BINARY CHECK ((freeze_until IS NULL OR (length(freeze_until) = 10 AND date(freeze_until, '+0 days') IS freeze_until))),
-    compatible_with TEXT NOT NULL CHECK (json_valid(compatible_with) = 1),
-    PRIMARY KEY (id)
-) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS tax_regime_code_uq ON tax_regime (code);
-
 -- Table: tax_rate_schedule
 CREATE TABLE IF NOT EXISTS tax_rate_schedule (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
@@ -1584,40 +1570,6 @@ CREATE TABLE IF NOT EXISTS tax_bracket (
     max_minor INTEGER,
     PRIMARY KEY (id)
 ) STRICT;
-
--- Table: tax_rule
-CREATE TABLE IF NOT EXISTS tax_rule (
-    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
-    created_at INTEGER NOT NULL,
-    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
-    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to))),
-    recorded_at INTEGER NOT NULL,
-    superseded_by_id TEXT COLLATE BINARY CHECK ((superseded_by_id IS NULL OR (length(superseded_by_id) BETWEEN 30 AND 31))),
-    superseded_at INTEGER,
-    rule_key TEXT NOT NULL COLLATE BINARY,
-    tax_code TEXT NOT NULL COLLATE BINARY,
-    regime_code TEXT COLLATE BINARY,
-    rule_kind TEXT NOT NULL COLLATE BINARY,
-    jurisdiction_id TEXT NOT NULL COLLATE BINARY CHECK (length(jurisdiction_id) BETWEEN 30 AND 31),
-    applicability TEXT NOT NULL COLLATE BINARY,
-    date_basis TEXT NOT NULL COLLATE BINARY,
-    rate_num INTEGER,
-    rate_den INTEGER CHECK ((rate_den IS NULL OR rate_den > 0)),
-    schedule_id TEXT COLLATE BINARY CHECK ((schedule_id IS NULL OR (length(schedule_id) BETWEEN 30 AND 31))),
-    formula TEXT COLLATE BINARY,
-    rounding_mode TEXT NOT NULL COLLATE BINARY CHECK (rounding_mode IN ('HALF_UP', 'HALF_EVEN', 'FLOOR', 'CEIL', 'WHOLE_UNIT_HALF_UP')),
-    priority INTEGER NOT NULL,
-    legal_source_id TEXT NOT NULL COLLATE BINARY CHECK (length(legal_source_id) BETWEEN 30 AND 31),
-    freeze_until TEXT COLLATE BINARY CHECK ((freeze_until IS NULL OR (length(freeze_until) = 10 AND date(freeze_until, '+0 days') IS freeze_until))),
-    content_package_id TEXT NOT NULL COLLATE BINARY CHECK (length(content_package_id) BETWEEN 30 AND 31),
-    PRIMARY KEY (id),
-    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
-    CHECK (valid_to IS NULL OR valid_to > valid_from),
-    FOREIGN KEY (superseded_by_id) REFERENCES tax_rule (id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_tax_rule_no_overlap BEFORE INSERT ON tax_rule FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM tax_rule e WHERE e.rule_key = NEW.rule_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_tax_rule_supersede_only BEFORE UPDATE ON tax_rule FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.rule_key IS NOT OLD.rule_key OR NEW.tax_code IS NOT OLD.tax_code OR NEW.regime_code IS NOT OLD.regime_code OR NEW.rule_kind IS NOT OLD.rule_kind OR NEW.jurisdiction_id IS NOT OLD.jurisdiction_id OR NEW.applicability IS NOT OLD.applicability OR NEW.date_basis IS NOT OLD.date_basis OR NEW.rate_num IS NOT OLD.rate_num OR NEW.rate_den IS NOT OLD.rate_den OR NEW.schedule_id IS NOT OLD.schedule_id OR NEW.formula IS NOT OLD.formula OR NEW.rounding_mode IS NOT OLD.rounding_mode OR NEW.priority IS NOT OLD.priority OR NEW.legal_source_id IS NOT OLD.legal_source_id OR NEW.freeze_until IS NOT OLD.freeze_until OR NEW.content_package_id IS NOT OLD.content_package_id BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_rule_del BEFORE DELETE ON tax_rule BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
 -- Table: tax_deadline_rule
 CREATE TABLE IF NOT EXISTS tax_deadline_rule (
@@ -2597,6 +2549,380 @@ CREATE TABLE IF NOT EXISTS pay_calc_register (
 CREATE UNIQUE INDEX IF NOT EXISTS pay_calc_displace_uq ON pay_calc_register (org_id, displaces_entry_id, in_period_month) WHERE (displaces_entry_id IS NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS pay_calc_import_key_uq ON pay_calc_register (org_id, source_import_key) WHERE (source_import_key IS NOT NULL);
 CREATE INDEX IF NOT EXISTS pay_calc_person_periods_idx ON pay_calc_register (org_id, person_id, in_period_month, for_period_month);
+
+-- Table: tax_jurisdiction
+CREATE TABLE IF NOT EXISTS tax_jurisdiction (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    parent_id TEXT COLLATE BINARY CHECK ((parent_id IS NULL OR (length(parent_id) BETWEEN 30 AND 31))),
+    iso_code TEXT NOT NULL COLLATE BINARY,
+    level TEXT NOT NULL COLLATE BINARY CHECK (level IN ( 'SUPRANATIONAL','COUNTRY','STATE_REGION','COUNTY', 'MUNICIPALITY','SPECIAL_DISTRICT','FREE_ZONE' )),
+    name TEXT NOT NULL COLLATE BINARY,
+    authority_code TEXT COLLATE BINARY,
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3),
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to))),
+    PRIMARY KEY (id),
+    FOREIGN KEY (parent_id) REFERENCES tax_jurisdiction (id) ON DELETE RESTRICT
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_jurisdiction_upd BEFORE UPDATE ON tax_jurisdiction BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_jurisdiction_del BEFORE DELETE ON tax_jurisdiction BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: tax_pack_install
+CREATE TABLE IF NOT EXISTS tax_pack_install (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    pack_code TEXT NOT NULL COLLATE BINARY,
+    jurisdiction_id TEXT NOT NULL COLLATE BINARY CHECK (length(jurisdiction_id) BETWEEN 30 AND 31),
+    semver TEXT NOT NULL COLLATE BINARY,
+    content_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(content_sha256) = 64),
+    signature_ed25519 TEXT NOT NULL COLLATE BINARY,
+    plugin_abi_version TEXT COLLATE BINARY,
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('STAGED','ACTIVE','SUPERSEDED','ROLLED_BACK')),
+    installed_at_ms INTEGER NOT NULL,
+    activated_at_ms INTEGER,
+    package_id TEXT NOT NULL COLLATE BINARY CHECK (length(package_id) BETWEEN 30 AND 31),
+    manifest_jcs TEXT NOT NULL CHECK (json_valid(manifest_jcs) = 1),
+    pack_data_jcs TEXT NOT NULL CHECK (json_valid(pack_data_jcs) = 1),
+    module_bytes BLOB,
+    pack_bytes BLOB NOT NULL,
+    trust_state_jcs TEXT NOT NULL CHECK (json_valid(trust_state_jcs) = 1),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (jurisdiction_id) REFERENCES tax_jurisdiction (id) ON DELETE RESTRICT,
+    FOREIGN KEY (package_id) REFERENCES regc_package (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tax_pack_install ON tax_pack_install (org_id, pack_code, semver);
+CREATE UNIQUE INDEX IF NOT EXISTS tax_active_pack_uq ON tax_pack_install (org_id, pack_code) WHERE (status = 'ACTIVE');
+CREATE UNIQUE INDEX IF NOT EXISTS tax_install_jurisdiction_uq ON tax_pack_install (org_id, id, jurisdiction_id);
+
+-- Table: tax_regime
+CREATE TABLE IF NOT EXISTS tax_regime (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    created_at INTEGER NOT NULL,
+    code TEXT NOT NULL COLLATE BINARY,
+    name_i18n TEXT NOT NULL CHECK (json_valid(name_i18n) = 1),
+    payer_kinds TEXT NOT NULL CHECK (json_valid(payer_kinds) = 1),
+    experiment_until TEXT COLLATE BINARY CHECK ((experiment_until IS NULL OR (length(experiment_until) = 10 AND date(experiment_until, '+0 days') IS experiment_until))),
+    freeze_until TEXT COLLATE BINARY CHECK ((freeze_until IS NULL OR (length(freeze_until) = 10 AND date(freeze_until, '+0 days') IS freeze_until))),
+    compatible_with TEXT NOT NULL CHECK (json_valid(compatible_with) = 1),
+    org_id TEXT COLLATE BINARY CHECK ((org_id IS NULL OR (length(org_id) BETWEEN 30 AND 31))),
+    pack_install_id TEXT COLLATE BINARY CHECK ((pack_install_id IS NULL OR (length(pack_install_id) BETWEEN 30 AND 31))),
+    jurisdiction_id TEXT COLLATE BINARY CHECK ((jurisdiction_id IS NULL OR (length(jurisdiction_id) BETWEEN 30 AND 31))),
+    name TEXT COLLATE BINARY,
+    tax_family TEXT COLLATE BINARY CHECK (tax_family IN ( 'INDIRECT_VAT_GST','SALES_USE','TURNOVER_SIMPLIFIED', 'CORPORATE_INCOME','WITHHOLDING','LOCAL_EXCISE','PAYROLL' )),
+    accounting_basis TEXT COLLATE BINARY CHECK (accounting_basis IN ('ACCRUAL','CASH','HYBRID')),
+    deduction_mode TEXT COLLATE BINARY CHECK (deduction_mode IN ( 'FULL_CREDIT','PROPORTIONAL_CREDIT','NO_CREDIT','EXPENSE_DEDUCTION','NONE' )),
+    filing_cadence TEXT COLLATE BINARY CHECK (filing_cadence IN ('MONTHLY','QUARTERLY','ANNUAL','REALTIME')),
+    valid_from TEXT COLLATE BINARY CHECK ((valid_from IS NULL OR (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from))),
+    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to))),
+    recorded_at_ms INTEGER,
+    superseded_at_ms INTEGER,
+    superseded_by_id TEXT COLLATE BINARY CHECK ((superseded_by_id IS NULL OR (length(superseded_by_id) BETWEEN 30 AND 31))),
+    config_json TEXT CHECK ((config_json IS NULL OR (json_valid(config_json) = 1))),
+    PRIMARY KEY (id),
+    UNIQUE (org_id, id),
+    FOREIGN KEY (org_id, pack_install_id) REFERENCES tax_pack_install (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (jurisdiction_id) REFERENCES tax_jurisdiction (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES tax_regime (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CHECK (org_id IS NULL OR (id IS NOT NULL AND pack_install_id IS NOT NULL AND jurisdiction_id IS NOT NULL AND code IS NOT NULL AND name IS NOT NULL AND tax_family IS NOT NULL AND accounting_basis IS NOT NULL AND deduction_mode IS NOT NULL AND filing_cadence IS NOT NULL AND valid_from IS NOT NULL AND recorded_at_ms IS NOT NULL AND config_json IS NOT NULL)),
+    FOREIGN KEY (org_id, pack_install_id, jurisdiction_id) REFERENCES tax_pack_install (org_id, id, jurisdiction_id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS tax_regime_code_uq ON tax_regime (code) WHERE (org_id IS NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS tax_regime_version_uq ON tax_regime (org_id, code, valid_from, recorded_at_ms);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_shared_global_tax_regime_upd BEFORE UPDATE ON tax_regime FOR EACH ROW WHEN OLD.org_id IS NULL BEGIN SELECT RAISE(ABORT, 'ERR_SHARED_GLOBAL_ROW_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_shared_global_tax_regime_del BEFORE DELETE ON tax_regime FOR EACH ROW WHEN OLD.org_id IS NULL BEGIN SELECT RAISE(ABORT, 'ERR_SHARED_GLOBAL_ROW_IMMUTABLE'); END;
+
+-- Table: tax_filing_unit
+CREATE TABLE IF NOT EXISTS tax_filing_unit (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    parent_filing_unit_id TEXT COLLATE BINARY CHECK ((parent_filing_unit_id IS NULL OR (length(parent_filing_unit_id) BETWEEN 30 AND 31))),
+    jurisdiction_id TEXT NOT NULL COLLATE BINARY CHECK (length(jurisdiction_id) BETWEEN 30 AND 31),
+    regime_id TEXT NOT NULL COLLATE BINARY CHECK (length(regime_id) BETWEEN 30 AND 31),
+    tax_registration_no TEXT COLLATE BINARY,
+    reporting_currency TEXT NOT NULL COLLATE BINARY CHECK (length(reporting_currency) = 3),
+    reporting_exponent INTEGER NOT NULL CHECK (reporting_exponent BETWEEN 0 AND 6),
+    adapter_ref TEXT COLLATE BINARY,
+    effective_from TEXT NOT NULL COLLATE BINARY CHECK (length(effective_from) = 10 AND date(effective_from, '+0 days') IS effective_from),
+    effective_to TEXT COLLATE BINARY CHECK ((effective_to IS NULL OR (length(effective_to) = 10 AND date(effective_to, '+0 days') IS effective_to))),
+    recorded_at_ms INTEGER NOT NULL,
+    superseded_at_ms INTEGER,
+    superseded_by_id TEXT COLLATE BINARY CHECK ((superseded_by_id IS NULL OR (length(superseded_by_id) BETWEEN 30 AND 31))),
+    coa_profile_ref TEXT NOT NULL COLLATE BINARY,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, parent_filing_unit_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (jurisdiction_id) REFERENCES tax_jurisdiction (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, regime_id) REFERENCES tax_regime (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+
+-- Table: tax_rule
+CREATE TABLE IF NOT EXISTS tax_rule (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    created_at INTEGER NOT NULL,
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to))),
+    recorded_at INTEGER NOT NULL,
+    superseded_by_id TEXT COLLATE BINARY CHECK ((superseded_by_id IS NULL OR (length(superseded_by_id) BETWEEN 30 AND 31))),
+    superseded_at INTEGER,
+    rule_key TEXT NOT NULL COLLATE BINARY,
+    tax_code TEXT NOT NULL COLLATE BINARY,
+    regime_code TEXT COLLATE BINARY,
+    rule_kind TEXT NOT NULL COLLATE BINARY CHECK (org_id IS NULL OR (rule_kind IN ( 'TAXABILITY','RATE','THRESHOLD','REPARTITION', 'REPORT_BOX','CONTROL_RATIO','SOURCING','EXEMPTION','PENALTY_TIER' ))),
+    jurisdiction_id TEXT NOT NULL COLLATE BINARY CHECK (length(jurisdiction_id) BETWEEN 30 AND 31),
+    applicability TEXT NOT NULL COLLATE BINARY,
+    date_basis TEXT NOT NULL COLLATE BINARY,
+    rate_num INTEGER,
+    rate_den INTEGER CHECK ((rate_den IS NULL OR rate_den > 0)),
+    schedule_id TEXT COLLATE BINARY CHECK ((schedule_id IS NULL OR (length(schedule_id) BETWEEN 30 AND 31))),
+    formula TEXT COLLATE BINARY,
+    rounding_mode TEXT NOT NULL COLLATE BINARY CHECK (rounding_mode IN ('HALF_UP', 'HALF_EVEN', 'FLOOR', 'CEIL', 'WHOLE_UNIT_HALF_UP')),
+    priority INTEGER NOT NULL,
+    legal_source_id TEXT NOT NULL COLLATE BINARY CHECK (length(legal_source_id) BETWEEN 30 AND 31),
+    freeze_until TEXT COLLATE BINARY CHECK ((freeze_until IS NULL OR (length(freeze_until) = 10 AND date(freeze_until, '+0 days') IS freeze_until))),
+    content_package_id TEXT NOT NULL COLLATE BINARY CHECK (length(content_package_id) BETWEEN 30 AND 31),
+    org_id TEXT COLLATE BINARY CHECK ((org_id IS NULL OR (length(org_id) BETWEEN 30 AND 31))),
+    pack_install_id TEXT COLLATE BINARY CHECK ((pack_install_id IS NULL OR (length(pack_install_id) BETWEEN 30 AND 31))),
+    regime_id TEXT COLLATE BINARY CHECK ((regime_id IS NULL OR (length(regime_id) BETWEEN 30 AND 31))),
+    rule_code TEXT COLLATE BINARY,
+    tax_behavior TEXT COLLATE BINARY CHECK (tax_behavior IN ( 'EXCLUSIVE','INCLUSIVE','REVERSE_CHARGE','EXEMPT','ZERO_RATED','OUT_OF_SCOPE' )),
+    min_amount_minor INTEGER,
+    max_amount_minor INTEGER,
+    condition_cel TEXT COLLATE BINARY,
+    rule_jcs TEXT CHECK ((rule_jcs IS NULL OR (json_valid(rule_jcs) = 1))),
+    gl_account_code TEXT COLLATE BINARY,
+    repartition_json TEXT CHECK ((repartition_json IS NULL OR (json_valid(repartition_json) = 1))),
+    legal_source_ref TEXT COLLATE BINARY,
+    recorded_at_ms INTEGER,
+    superseded_at_ms INTEGER,
+    PRIMARY KEY (id),
+    UNIQUE (org_id, id),
+    FOREIGN KEY (org_id, pack_install_id) REFERENCES tax_pack_install (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, regime_id) REFERENCES tax_regime (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES tax_rule (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CHECK (org_id IS NULL OR (id IS NOT NULL AND pack_install_id IS NOT NULL AND jurisdiction_id IS NOT NULL AND rule_code IS NOT NULL AND rule_kind IS NOT NULL AND priority IS NOT NULL AND rate_num IS NOT NULL AND rate_den IS NOT NULL AND rounding_mode IS NOT NULL AND condition_cel IS NOT NULL AND repartition_json IS NOT NULL AND legal_source_ref IS NOT NULL AND valid_from IS NOT NULL AND recorded_at_ms IS NOT NULL)),
+    FOREIGN KEY (org_id, pack_install_id, jurisdiction_id) REFERENCES tax_pack_install (org_id, id, jurisdiction_id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (superseded_by_id) REFERENCES tax_rule (id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_tax_rule_bitemp ON tax_rule (org_id, jurisdiction_id, regime_id, rule_kind, valid_from, valid_to) WHERE (superseded_at IS NULL);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_tax_rule_no_overlap BEFORE INSERT ON tax_rule FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM tax_rule e WHERE e.org_id IS NEW.org_id AND e.rule_key = NEW.rule_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_tax_rule_supersede_only BEFORE UPDATE ON tax_rule FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.rule_key IS NOT OLD.rule_key OR NEW.tax_code IS NOT OLD.tax_code OR NEW.regime_code IS NOT OLD.regime_code OR NEW.rule_kind IS NOT OLD.rule_kind OR NEW.jurisdiction_id IS NOT OLD.jurisdiction_id OR NEW.applicability IS NOT OLD.applicability OR NEW.date_basis IS NOT OLD.date_basis OR NEW.rate_num IS NOT OLD.rate_num OR NEW.rate_den IS NOT OLD.rate_den OR NEW.schedule_id IS NOT OLD.schedule_id OR NEW.formula IS NOT OLD.formula OR NEW.rounding_mode IS NOT OLD.rounding_mode OR NEW.priority IS NOT OLD.priority OR NEW.legal_source_id IS NOT OLD.legal_source_id OR NEW.freeze_until IS NOT OLD.freeze_until OR NEW.content_package_id IS NOT OLD.content_package_id OR NEW.org_id IS NOT OLD.org_id OR NEW.pack_install_id IS NOT OLD.pack_install_id OR NEW.regime_id IS NOT OLD.regime_id OR NEW.rule_code IS NOT OLD.rule_code OR NEW.tax_behavior IS NOT OLD.tax_behavior OR NEW.min_amount_minor IS NOT OLD.min_amount_minor OR NEW.max_amount_minor IS NOT OLD.max_amount_minor OR NEW.condition_cel IS NOT OLD.condition_cel OR NEW.rule_jcs IS NOT OLD.rule_jcs OR NEW.gl_account_code IS NOT OLD.gl_account_code OR NEW.repartition_json IS NOT OLD.repartition_json OR NEW.legal_source_ref IS NOT OLD.legal_source_ref OR NEW.recorded_at_ms IS NOT OLD.recorded_at_ms OR NEW.superseded_at_ms IS NOT OLD.superseded_at_ms BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_rule_del BEFORE DELETE ON tax_rule BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_shared_global_tax_rule_upd BEFORE UPDATE ON tax_rule FOR EACH ROW WHEN OLD.org_id IS NULL BEGIN SELECT RAISE(ABORT, 'ERR_SHARED_GLOBAL_ROW_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_shared_global_tax_rule_del BEFORE DELETE ON tax_rule FOR EACH ROW WHEN OLD.org_id IS NULL BEGIN SELECT RAISE(ABORT, 'ERR_SHARED_GLOBAL_ROW_IMMUTABLE'); END;
+
+-- Table: tax_period_lock
+CREATE TABLE IF NOT EXISTS tax_period_lock (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    filing_unit_id TEXT NOT NULL COLLATE BINARY CHECK (length(filing_unit_id) BETWEEN 30 AND 31),
+    reporting_period TEXT NOT NULL COLLATE BINARY,
+    period_start TEXT NOT NULL COLLATE BINARY CHECK (length(period_start) = 10 AND date(period_start, '+0 days') IS period_start),
+    period_end TEXT NOT NULL COLLATE BINARY CHECK (length(period_end) = 10 AND date(period_end, '+0 days') IS period_end),
+    lock_status TEXT NOT NULL COLLATE BINARY CHECK (lock_status IN ('OPEN','SOFT_CLOSED','FILED_LOCKED','AMENDED')),
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256) = 64),
+    rule_snapshot_hash TEXT NOT NULL COLLATE BINARY CHECK (length(rule_snapshot_hash) = 64),
+    filing_hash_sha256 TEXT COLLATE BINARY CHECK (length(filing_hash_sha256) = 64),
+    declaration_ref TEXT COLLATE BINARY,
+    locked_at_ms INTEGER,
+    locked_by TEXT COLLATE BINARY CHECK ((locked_by IS NULL OR (length(locked_by) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tax_period_lock ON tax_period_lock (org_id, filing_unit_id, reporting_period);
+
+-- Table: tax_event
+CREATE TABLE IF NOT EXISTS tax_event (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    filing_unit_id TEXT NOT NULL COLLATE BINARY CHECK (length(filing_unit_id) BETWEEN 30 AND 31),
+    idempotency_key TEXT NOT NULL COLLATE BINARY,
+    source_doc_type TEXT NOT NULL COLLATE BINARY,
+    source_doc_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_doc_id) BETWEEN 30 AND 31),
+    event_status TEXT NOT NULL COLLATE BINARY CHECK (event_status IN ('QUOTED','COMMITTED','REVERSED','ADJUSTED')),
+    reverses_event_id TEXT COLLATE BINARY CHECK ((reverses_event_id IS NULL OR (length(reverses_event_id) BETWEEN 30 AND 31))),
+    economic_date TEXT NOT NULL COLLATE BINARY CHECK (length(economic_date) = 10 AND date(economic_date, '+0 days') IS economic_date),
+    tax_point_date TEXT NOT NULL COLLATE BINARY CHECK (length(tax_point_date) = 10 AND date(tax_point_date, '+0 days') IS tax_point_date),
+    reporting_period TEXT NOT NULL COLLATE BINARY,
+    recorded_at_ms INTEGER NOT NULL,
+    pack_semver TEXT NOT NULL COLLATE BINARY,
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256) = 64),
+    rule_snapshot_hash TEXT NOT NULL COLLATE BINARY CHECK (length(rule_snapshot_hash) = 64),
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3),
+    currency_exponent INTEGER NOT NULL CHECK (currency_exponent BETWEEN 0 AND 6),
+    fx_rate_num INTEGER NOT NULL,
+    fx_rate_den INTEGER NOT NULL CHECK (fx_rate_den > 0),
+    supply_jurisdiction_id TEXT COLLATE BINARY CHECK ((supply_jurisdiction_id IS NULL OR (length(supply_jurisdiction_id) BETWEEN 30 AND 31))),
+    taxability_reason TEXT NOT NULL COLLATE BINARY,
+    reporting_basis_minor INTEGER NOT NULL,
+    context_snapshot_jcs TEXT NOT NULL CHECK (json_valid(context_snapshot_jcs) = 1),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, reverses_event_id) REFERENCES tax_event (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (supply_jurisdiction_id) REFERENCES tax_jurisdiction (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tax_event ON tax_event (org_id, idempotency_key);
+CREATE UNIQUE INDEX IF NOT EXISTS tax_reversal_uq ON tax_event (org_id, reverses_event_id) WHERE (reverses_event_id IS NOT NULL);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_event_upd BEFORE UPDATE ON tax_event BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_event_del BEFORE DELETE ON tax_event BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: tax_ledger_entry
+CREATE TABLE IF NOT EXISTS tax_ledger_entry (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    event_id TEXT NOT NULL COLLATE BINARY CHECK (length(event_id) BETWEEN 30 AND 31),
+    filing_unit_id TEXT NOT NULL COLLATE BINARY CHECK (length(filing_unit_id) BETWEEN 30 AND 31),
+    jurisdiction_id TEXT NOT NULL COLLATE BINARY CHECK (length(jurisdiction_id) BETWEEN 30 AND 31),
+    rule_id TEXT COLLATE BINARY CHECK ((rule_id IS NULL OR (length(rule_id) BETWEEN 30 AND 31))),
+    entry_kind TEXT NOT NULL COLLATE BINARY CHECK (entry_kind IN ( 'TAX_BASE','TAX_OUTPUT','TAX_INPUT','TAX_ADVANCE', 'TAX_REVERSE_CHARGE','TAX_WITHHELD', 'BOOK_TAX_DIFF_TEMP','BOOK_TAX_DIFF_PERM','LOSS_CARRYFORWARD', 'TREASURY_LIABILITY','TREASURY_PAYMENT','PENALTY_ACCRUAL','TURNOVER_BASIS' )),
+    sign INTEGER NOT NULL CHECK (sign IN (-1, 1)),
+    base_amount_minor INTEGER NOT NULL CHECK (base_amount_minor BETWEEN -999999999999999 AND 999999999999999),
+    tax_amount_minor INTEGER NOT NULL CHECK (tax_amount_minor BETWEEN -999999999999999 AND 999999999999999),
+    reporting_base_minor INTEGER NOT NULL CHECK (reporting_base_minor BETWEEN -999999999999999 AND 999999999999999),
+    reporting_tax_minor INTEGER NOT NULL CHECK (reporting_tax_minor BETWEEN -999999999999999 AND 999999999999999),
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3),
+    reporting_currency TEXT NOT NULL COLLATE BINARY CHECK (length(reporting_currency) = 3),
+    gl_account_code TEXT COLLATE BINARY,
+    tax_point_date TEXT NOT NULL COLLATE BINARY CHECK (length(tax_point_date) = 10 AND date(tax_point_date, '+0 days') IS tax_point_date),
+    reporting_period TEXT NOT NULL COLLATE BINARY,
+    recorded_at_ms INTEGER NOT NULL,
+    metadata_json TEXT NOT NULL CHECK (json_valid(metadata_json) = 1),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, event_id) REFERENCES tax_event (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (jurisdiction_id) REFERENCES tax_jurisdiction (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, rule_id) REFERENCES tax_rule (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_tax_ledger_period ON tax_ledger_entry (org_id, filing_unit_id, reporting_period, entry_kind);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_ledger_entry_upd BEFORE UPDATE ON tax_ledger_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_ledger_entry_del BEFORE DELETE ON tax_ledger_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: tax_entry_tag
+CREATE TABLE IF NOT EXISTS tax_entry_tag (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    ledger_entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(ledger_entry_id) BETWEEN 30 AND 31),
+    tag_code TEXT NOT NULL COLLATE BINARY,
+    tag_sign INTEGER NOT NULL CHECK (tag_sign IN (-1, 1)),
+    PRIMARY KEY (ledger_entry_id, tag_code),
+    FOREIGN KEY (org_id, ledger_entry_id) REFERENCES tax_ledger_entry (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_tax_tag_agg ON tax_entry_tag (org_id, tag_code, ledger_entry_id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_entry_tag_upd BEFORE UPDATE ON tax_entry_tag BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_entry_tag_del BEFORE DELETE ON tax_entry_tag BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: tax_threshold_state
+CREATE TABLE IF NOT EXISTS tax_threshold_state (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    filing_unit_id TEXT NOT NULL COLLATE BINARY CHECK (length(filing_unit_id) BETWEEN 30 AND 31),
+    jurisdiction_id TEXT NOT NULL COLLATE BINARY CHECK (length(jurisdiction_id) BETWEEN 30 AND 31),
+    rule_id TEXT NOT NULL COLLATE BINARY CHECK (length(rule_id) BETWEEN 30 AND 31),
+    window_key TEXT NOT NULL COLLATE BINARY,
+    gross_amount_minor INTEGER NOT NULL,
+    tx_count INTEGER NOT NULL,
+    threshold_minor INTEGER NOT NULL,
+    threshold_tx_count INTEGER,
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('BELOW','WARNING','BREACHED','REGISTERED')),
+    breached_at_ms INTEGER,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (jurisdiction_id) REFERENCES tax_jurisdiction (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, rule_id) REFERENCES tax_rule (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tax_threshold_state ON tax_threshold_state (org_id, filing_unit_id, jurisdiction_id, rule_id, window_key);
+
+-- Table: tax_return_snapshot
+CREATE TABLE IF NOT EXISTS tax_return_snapshot (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    filing_unit_id TEXT NOT NULL COLLATE BINARY CHECK (length(filing_unit_id) BETWEEN 30 AND 31),
+    form_code TEXT NOT NULL COLLATE BINARY,
+    reporting_period TEXT NOT NULL COLLATE BINARY,
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('DRAFT_CHECKED','REJECTED','READY_FOR_SIGN','FILED_LOCKED')),
+    cel_critical_refusal_count INTEGER NOT NULL CHECK (cel_critical_refusal_count >= 0 AND (status IN ('DRAFT_CHECKED','REJECTED') OR cel_critical_refusal_count = 0)),
+    pack_id TEXT NOT NULL COLLATE BINARY CHECK (length(pack_id) BETWEEN 30 AND 31),
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256) = 64),
+    rule_snapshot_hash TEXT NOT NULL COLLATE BINARY CHECK (length(rule_snapshot_hash) = 64),
+    regional_overlays_jcs TEXT NOT NULL CHECK (json_valid(regional_overlays_jcs) = 1),
+    engine_version TEXT NOT NULL COLLATE BINARY,
+    xsd_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(xsd_sha256) = 64),
+    cel_rules_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(cel_rules_sha256) = 64),
+    knowledge_cutoff_at INTEGER NOT NULL,
+    input_snapshot_jcs TEXT NOT NULL CHECK (json_valid(input_snapshot_jcs) = 1),
+    input_snapshot_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(input_snapshot_sha256) = 64),
+    base_snapshot_id TEXT COLLATE BINARY CHECK ((base_snapshot_id IS NULL OR (length(base_snapshot_id) BETWEEN 30 AND 31))),
+    exported_stale_pack INTEGER NOT NULL CHECK (exported_stale_pack IN (0, 1)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, pack_id) REFERENCES tax_pack_install (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, base_snapshot_id) REFERENCES tax_return_snapshot (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_return_snapshot_upd BEFORE UPDATE ON tax_return_snapshot BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_return_snapshot_del BEFORE DELETE ON tax_return_snapshot BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: tax_return_file
+CREATE TABLE IF NOT EXISTS tax_return_file (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    snapshot_id TEXT NOT NULL COLLATE BINARY CHECK (length(snapshot_id) BETWEEN 30 AND 31),
+    encoding TEXT NOT NULL COLLATE BINARY,
+    content_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(content_sha256) = 64),
+    payload BLOB NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, snapshot_id) REFERENCES tax_return_snapshot (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_return_file_upd BEFORE UPDATE ON tax_return_file BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_return_file_del BEFORE DELETE ON tax_return_file BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: tax_control_finding
+CREATE TABLE IF NOT EXISTS tax_control_finding (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    snapshot_id TEXT NOT NULL COLLATE BINARY CHECK (length(snapshot_id) BETWEEN 30 AND 31),
+    rule_code TEXT NOT NULL COLLATE BINARY,
+    severity TEXT NOT NULL COLLATE BINARY,
+    detail TEXT NOT NULL COLLATE BINARY,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, snapshot_id) REFERENCES tax_return_snapshot (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_control_finding_upd BEFORE UPDATE ON tax_control_finding BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_control_finding_del BEFORE DELETE ON tax_control_finding BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: tax_pack_apply_log
+CREATE TABLE IF NOT EXISTS tax_pack_apply_log (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    pack_code TEXT NOT NULL COLLATE BINARY,
+    semver TEXT NOT NULL COLLATE BINARY,
+    content_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(content_sha256) = 64),
+    golden_passed INTEGER NOT NULL CHECK (golden_passed IN (0, 1)),
+    recorded_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_pack_apply_log_upd BEFORE UPDATE ON tax_pack_apply_log BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_pack_apply_log_del BEFORE DELETE ON tax_pack_apply_log BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: tax_amendment_proposal
+CREATE TABLE IF NOT EXISTS tax_amendment_proposal (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    event_id TEXT NOT NULL COLLATE BINARY CHECK (length(event_id) BETWEEN 30 AND 31),
+    period_lock_id TEXT NOT NULL COLLATE BINARY CHECK (length(period_lock_id) BETWEEN 30 AND 31),
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256) = 64),
+    rule_snapshot_hash TEXT NOT NULL COLLATE BINARY CHECK (length(rule_snapshot_hash) = 64),
+    proposed_snapshot_hash TEXT NOT NULL COLLATE BINARY CHECK (length(proposed_snapshot_hash) = 64),
+    recorded_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, event_id) REFERENCES tax_event (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, period_lock_id) REFERENCES tax_period_lock (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_amendment_proposal_upd BEFORE UPDATE ON tax_amendment_proposal BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_amendment_proposal_del BEFORE DELETE ON tax_amendment_proposal BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
@@ -3615,3 +3941,20 @@ BEFORE DELETE ON pay_calc_register FOR EACH ROW BEGIN
     SELECT RAISE(ABORT, 'ERR_PAY_REGISTER_IMMUTABLE');
 END;
 
+CREATE TRIGGER IF NOT EXISTS trg_tax_ledger_block_locked BEFORE INSERT ON tax_ledger_entry
+WHEN NOT EXISTS (SELECT 1 FROM tax_period_lock WHERE org_id = NEW.org_id
+    AND filing_unit_id = NEW.filing_unit_id AND reporting_period = NEW.reporting_period AND lock_status <> 'FILED_LOCKED')
+OR EXISTS (SELECT 1 FROM fin_tax_period_lock WHERE org_id = NEW.org_id AND filing_unit_id = NEW.filing_unit_id
+    AND period_id = NEW.reporting_period AND lock_status <> 'OPEN')
+BEGIN SELECT RAISE(ABORT,'aifina.tax.period_locked'); END;
+CREATE TRIGGER IF NOT EXISTS trg_tax_filed_immutable BEFORE UPDATE ON tax_period_lock
+WHEN OLD.lock_status='FILED_LOCKED' BEGIN SELECT RAISE(ABORT,'aifina.tax.period_locked'); END;
+CREATE TRIGGER IF NOT EXISTS trg_tax_lock_no_delete BEFORE DELETE ON tax_period_lock
+BEGIN SELECT RAISE(ABORT,'aifina.tax.period_locked'); END;
+CREATE TRIGGER IF NOT EXISTS trg_tax_pack_install_no_delete BEFORE DELETE ON tax_pack_install
+BEGIN SELECT RAISE(ABORT,'aifina.tax.pack_immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_tax_pack_content_immutable
+BEFORE UPDATE OF id,org_id,tenant_id,pack_code,jurisdiction_id,semver,content_sha256,
+    signature_ed25519,plugin_abi_version,installed_at_ms,package_id,manifest_jcs,pack_data_jcs,
+    module_bytes,pack_bytes,trust_state_jcs ON tax_pack_install
+BEGIN SELECT RAISE(ABORT,'aifina.tax.pack_immutable'); END;

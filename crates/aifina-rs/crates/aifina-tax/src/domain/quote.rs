@@ -1,0 +1,273 @@
+//! Reproducible quote over the effective rule slice and posted document bases.
+use super::{
+    calculator::calculate,
+    cel::{Aggregates, Predicate},
+};
+use aifina_core::{
+    BusinessDate, CurrencyCode, Money, MoneyAllocation, ProblemDetails, RationalRate, RoundingMode,
+    TaxId, jcs_sha256_hex,
+};
+use cel::{Interrupt, Value as CelValue};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// Data-owned rate and repartition, preserved verbatim in the rule snapshot.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    /// Stable natural key used for temporal selection.
+    pub rule_code: String,
+    /// Inclusive beginning of the validity interval.
+    pub valid_from: BusinessDate,
+    /// Exclusive end of the validity interval.
+    pub valid_to: Option<BusinessDate>,
+    /// Signed numerator.
+    pub rate_num: i64,
+    /// Strictly positive denominator.
+    pub rate_den: i64,
+    /// Mandatory rounding policy from the signed rule.
+    pub rounding_mode: RoundingMode,
+    /// Predicate over the document and server-supplied facts.
+    pub condition_cel: String,
+    /// Minimum absolute tax in the document currency.
+    pub minimum: Option<Money>,
+    /// Maximum absolute tax in the document currency.
+    pub maximum: Option<Money>,
+    /// Repartition weights keyed by filing tag.
+    pub repartition: BTreeMap<String, i64>,
+    /// Reference into the active chart of accounts.
+    pub gl_role: String,
+    /// Binding to the rule's source of law.
+    pub legal_source_ref: String,
+}
+/// Posted amount and functional valuation, both supplied by the store.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Basis {
+    /// Taxable base in the document currency.
+    pub amount: Money,
+    /// Base using the effective conversion pinned at posting.
+    pub reporting_amount: Money,
+    /// Minor-unit exponent for the input currency.
+    pub exponent: u8,
+    /// Minor-unit exponent for the filing currency.
+    pub reporting_exponent: u8,
+}
+/// One allocated filing tag and its provenance.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Leg {
+    /// Immutable rule ID.
+    pub rule_id: TaxId,
+    /// Tag from the signed repartition.
+    pub tag: String,
+    /// GL role resolved by the store before committing.
+    pub gl_role: String,
+    /// Allocated document basis.
+    pub base: Money,
+    /// Allocated functional basis.
+    pub reporting_base: Money,
+    /// Signed document amount.
+    pub tax: Money,
+    /// Signed reporting amount.
+    pub reporting_tax: Money,
+}
+/// Signed amounts, tags and hashes for one calculation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Quote {
+    /// Input basis.
+    pub basis: Basis,
+    /// Exact rules and versions selected by the store.
+    pub rule_snapshot_hash: String,
+    /// One row per matched rule and tag.
+    pub legs: Vec<Leg>,
+}
+pub(crate) fn invalid(e: impl ToString) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.tax.invalid_rule", e.to_string()).with_status(422)
+}
+impl Rule {
+    /// Validate the stored rate, intervals, bounds and static predicate at staging time.
+    pub fn validate(&self) -> Result<Predicate, ProblemDetails> {
+        RationalRate::new(self.rate_num, self.rate_den).map_err(invalid)?;
+        if self.rule_code.is_empty()
+            || self.legal_source_ref.is_empty()
+            || self.gl_role.is_empty()
+            || self.valid_to.is_some_and(|d| d <= self.valid_from)
+            || self.repartition.is_empty()
+            || self.repartition.values().any(|w| *w < 0)
+            || !self.repartition.values().any(|w| *w > 0)
+            || self
+                .minimum
+                .iter()
+                .chain(&self.maximum)
+                .any(|m| m.minor < 0)
+            || matches!((self.minimum,self.maximum),(Some(a),Some(b)) if a.currency!=b.currency || a.minor>b.minor)
+        {
+            return Err(invalid(
+                "invalid tax rule interval, repartition or monetary bounds",
+            ));
+        }
+        Predicate::compile(&self.condition_cel).map_err(super::cel::RuleError::problem)
+    }
+    fn tax(&self, base: Money, exp: u8) -> Result<Money, ProblemDetails> {
+        let mut tax = calculate(
+            base,
+            RationalRate {
+                num: self.rate_num,
+                den: self.rate_den,
+            },
+            self.rounding_mode,
+            exp,
+        )
+        .map_err(invalid)?;
+        for bound in self.minimum.iter().chain(&self.maximum) {
+            if bound.currency != base.currency {
+                return Err(invalid("bound currency mismatch"));
+            }
+        }
+        if base.minor != 0 {
+            let sign = base.minor.signum() * self.rate_num.signum();
+            let abs = tax
+                .minor
+                .abs()
+                .max(self.minimum.map_or(0, |m| m.minor))
+                .min(self.maximum.map_or(i64::MAX, |m| m.minor));
+            tax.minor = abs * sign;
+        }
+        Ok(tax)
+    }
+}
+
+/// Compute a quote using server-selected rule IDs. Stable ordering fixes the hash and Hamilton ties.
+pub fn quote<I: Interrupt>(
+    basis: Basis,
+    date: BusinessDate,
+    rules: &BTreeMap<TaxId, Rule>,
+    facts: &BTreeMap<String, CelValue>,
+    deadline: impl Fn() -> I,
+) -> Result<Quote, ProblemDetails> {
+    let amount = basis.amount;
+    quote_lines(basis, date, rules, &[(amount, facts.clone())], deadline)
+}
+
+/// Evaluate eligibility on each source line and round once per rule over its matched basis.
+pub fn quote_lines<I: Interrupt>(
+    basis: Basis,
+    date: BusinessDate,
+    rules: &BTreeMap<TaxId, Rule>,
+    lines: &[(Money, BTreeMap<String, CelValue>)],
+    deadline: impl Fn() -> I,
+) -> Result<Quote, ProblemDetails> {
+    if total(basis.amount.currency, lines.iter().map(|(value, _)| *value))? != basis.amount {
+        return Err(invalid("line amounts differ from document basis"));
+    }
+    let convert = |m: Money| -> Result<Money, ProblemDetails> {
+        if m.currency != basis.amount.currency {
+            return Err(invalid("bound currency mismatch"));
+        }
+        if m.currency == basis.reporting_amount.currency {
+            if basis.amount != basis.reporting_amount {
+                return Err(invalid("inconsistent posted valuation"));
+            }
+            return Ok(m);
+        }
+        if m == basis.amount {
+            return Ok(basis.reporting_amount);
+        }
+        let den = i128::from(basis.amount.minor);
+        let num = i128::from(m.minor) * i128::from(basis.reporting_amount.minor);
+        let minor = aifina_core::div_rounded(num * den.signum(), den.abs(), RoundingMode::HalfEven)
+            .map_err(invalid)?;
+        Money::new(
+            i64::try_from(minor).map_err(invalid)?,
+            basis.reporting_amount.currency,
+        )
+        .map_err(invalid)
+    };
+    let mut legs = Vec::new();
+    if rules.is_empty() {
+        return Err(invalid("no effective rule"));
+    }
+    for (id, rule) in rules {
+        if date < rule.valid_from || rule.valid_to.is_some_and(|d| date >= d) {
+            return Err(invalid("rule outside valid interval"));
+        }
+        let p = rule.validate()?;
+        let mut matched = None;
+        let aggregates = Arc::new(Aggregates::default());
+        for (value, facts) in lines {
+            if p.evaluate(facts, aggregates.clone(), basis.exponent, &deadline())
+                .map_err(super::cel::RuleError::problem)?
+            {
+                matched = Some(
+                    matched
+                        .unwrap_or(Money::zero(basis.amount.currency))
+                        .checked_add(*value)
+                        .map_err(invalid)?,
+                );
+            }
+        }
+        let Some(matched) = matched else { continue };
+        let functional = convert(matched)?;
+        let amount = rule.tax(matched, basis.exponent)?;
+        let reporting_rule = Rule {
+            minimum: rule.minimum.map(convert).transpose()?,
+            maximum: rule.maximum.map(convert).transpose()?,
+            ..rule.clone()
+        };
+        let report = reporting_rule.tax(functional, basis.reporting_exponent)?;
+        let weights = rule
+            .repartition
+            .iter()
+            .map(|(k, w)| (k.as_str(), i128::from(*w)))
+            .collect::<Vec<_>>();
+        let bases = MoneyAllocation::allocate_keyed(matched, &weights).map_err(invalid)?;
+        let reporting_bases =
+            MoneyAllocation::allocate_keyed(functional, &weights).map_err(invalid)?;
+        let reporting = MoneyAllocation::allocate_keyed(report, &weights).map_err(invalid)?;
+        for (tag, tax) in MoneyAllocation::allocate_keyed(amount, &weights).map_err(invalid)? {
+            legs.push(Leg {
+                base: *bases.get(&tag).ok_or_else(|| invalid("missing base tag"))?,
+                reporting_base: *reporting_bases
+                    .get(&tag)
+                    .ok_or_else(|| invalid("missing reporting base tag"))?,
+                rule_id: id.clone(),
+                reporting_tax: *reporting
+                    .get(&tag)
+                    .ok_or_else(|| invalid("missing allocated tag"))?,
+                tag,
+                gl_role: rule.gl_role.clone(),
+                tax,
+            });
+        }
+    }
+    Ok(Quote {
+        basis,
+        rule_snapshot_hash: rule_hash(rules.values())?,
+        legs,
+    })
+}
+
+/// Hash effective signed rule content independently of local database identifiers.
+pub fn rule_hash<'a>(rules: impl IntoIterator<Item = &'a Rule>) -> Result<String, ProblemDetails> {
+    let mut sorted = BTreeMap::new();
+    for rule in rules {
+        if sorted
+            .insert((&rule.rule_code, rule.valid_from), rule)
+            .is_some()
+        {
+            return Err(invalid("duplicate effective rule"));
+        }
+    }
+    jcs_sha256_hex(&sorted.into_values().collect::<Vec<_>>()).map_err(invalid)
+}
+
+/// Checked aggregate total in the caller's expected currency.
+pub fn total(
+    currency: CurrencyCode,
+    amounts: impl IntoIterator<Item = Money>,
+) -> Result<Money, ProblemDetails> {
+    amounts
+        .into_iter()
+        .try_fold(Money::zero(currency), |sum, m| sum.checked_add(m))
+        .map_err(invalid)
+}

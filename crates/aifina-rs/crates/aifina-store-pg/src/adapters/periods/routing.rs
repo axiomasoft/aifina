@@ -122,6 +122,7 @@ impl PinnedPolicyRepository for PgPeriodRoutingRepo<'_> {
         tax_code: &str,
         tax_point_date: BusinessDate,
     ) -> Result<PinnedTaxRate, ProblemDetails> {
+        let policy = self.load_statutory_policy(tax_point_date).await?;
         type Row = (
             String,
             i64,
@@ -137,6 +138,9 @@ impl PinnedPolicyRepository for PgPeriodRoutingRepo<'_> {
         ))
         .bind(tax_code)
         .bind(tax_point_date.to_string())
+        .bind(self.ctx.org_id.as_str())
+        .bind(&policy.pack_sha256)
+        .bind(self.now_ms)
         .fetch_optional(&mut *self.conn)
         .await
         .map_err(db_err)?;

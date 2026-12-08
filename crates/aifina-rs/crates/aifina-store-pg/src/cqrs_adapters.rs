@@ -267,6 +267,9 @@ impl CommandBus for PgCommandBus {
         cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         Box::pin(async move {
+            if let Some(ability) = crate::adapters::tax::command_ability(&cmd.command_key) {
+                aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
+            }
             // Non-disableable Art. 86 NK RF (`SOD-08` cross-INN batch signing ban +
             // `ClientDirectEgressPolicy` + live `cp_partner_client_grant` MChD 003 check)
             // enforced directly at the CommandBus boundary regardless of caller transport!
@@ -695,6 +698,7 @@ impl CommandBus for PgCommandBus {
                 };
 
                 bridge.record_committed(receipt_id_str.clone(), post_lsn.clone());
+                crate::adapters::tax::check_response(&cmd.command_key, &cached_response_jcs)?;
                 let receipt_id =
                     CommandReceiptId::parse(&receipt_id_str).unwrap_or_else(|_| event_id.clone());
                 let mut data: Value = serde_json::from_str(&cached_response_jcs)
@@ -738,6 +742,9 @@ impl CommandBus for PgCommandBus {
                         let ctx_inner = ctx_for_direct.clone();
                         let pl_inner = payload_for_direct.clone();
                         Box::pin(async move {
+                            if crate::adapters::tax::command_ability(&ck).is_some() {
+                                crate::adapters::tax::verify_org(tx.conn(), &ctx_inner).await?;
+                            }
                             let claim = claim_idempotency_lease_pg19(
                                 tx.conn(),
                                 &oid,
@@ -867,12 +874,18 @@ impl CommandBus for PgCommandBus {
                                         eh(tx).await?;
                                     }
                                     enqueue_outbox_event_on_conn(tx.conn(), &ev).await?;
+                                    let (status, stored_result_jcs) =
+                                        crate::adapters::tax::response(
+                                            &ck,
+                                            201,
+                                            stored_result_jcs,
+                                        )?;
                                     let completed_id = complete_cmd_receipt_cas_pg19(
                                         tx.conn(),
                                         &oid,
                                         &ik,
                                         &lease_token,
-                                        201,
+                                        status,
                                         &stored_result_jcs,
                                     )
                                     .await?;
@@ -886,7 +899,7 @@ impl CommandBus for PgCommandBus {
                                         },
                                         ev.occurred_at_utc_ms,
                                     );
-                                    Ok((completed_id, 201, stored_result_jcs, false))
+                                    Ok((completed_id, status, stored_result_jcs, false))
                                 }
                             }
                         })
@@ -920,6 +933,7 @@ impl CommandBus for PgCommandBus {
             };
 
             let (receipt_id_str, status_code, stored_jcs, replayed) = tx_outcome;
+            crate::adapters::tax::check_response(&cmd.command_key, &stored_jcs)?;
             if !replayed {
                 self.router
                     .persist_cmd_receipt_wal_lsn_best_effort(ctx, &cmd.idempotency_key, &post_lsn)
@@ -999,7 +1013,9 @@ impl SemanticQuery for PgSemanticQuery {
                 })?;
             let metadata_query =
                 aifina_ledger::adapters::queries::query(&query.view_key, &filters_json)?;
-            if crate::adapters::payroll::reads::query_ability(&query.view_key).is_some() {
+            if crate::adapters::payroll::reads::query_ability(&query.view_key).is_some()
+                || crate::adapters::tax::query_ability(&query.view_key).is_some()
+            {
                 return crate::adapters::payroll::reads::execute_routed_query(
                     &self.router,
                     ctx,

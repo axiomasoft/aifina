@@ -1986,25 +1986,6 @@ GRANT SELECT ON TABLE public.tax_tax TO axioma_app, axioma_ledger_guard;
 DROP TRIGGER IF EXISTS trg_worm_tax_tax_trunc ON public.tax_tax;
 CREATE TRIGGER trg_worm_tax_tax_trunc BEFORE TRUNCATE ON public.tax_tax FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
--- Table: public.tax_regime
-CREATE TABLE IF NOT EXISTS public.tax_regime (
-    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    created_at BIGINT NOT NULL,
-    code TEXT COLLATE "C" NOT NULL,
-    name_i18n TEXT COLLATE "C" NOT NULL CHECK ((name_i18n::jsonb IS NOT NULL)),
-    payer_kinds TEXT COLLATE "C" NOT NULL CHECK ((payer_kinds::jsonb IS NOT NULL)),
-    experiment_until TEXT COLLATE "C" CHECK ((experiment_until IS NULL OR (axioma.is_valid_iso_date(experiment_until)))),
-    freeze_until TEXT COLLATE "C" CHECK ((freeze_until IS NULL OR (axioma.is_valid_iso_date(freeze_until)))),
-    compatible_with TEXT COLLATE "C" NOT NULL CHECK ((compatible_with::jsonb IS NOT NULL)),
-    PRIMARY KEY (id)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS tax_regime_code_uq ON public.tax_regime (code);
-ALTER TABLE public.tax_regime OWNER TO aifina_owner;
-REVOKE ALL ON TABLE public.tax_regime FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
-GRANT SELECT ON TABLE public.tax_regime TO axioma_app, axioma_ledger_guard;
-DROP TRIGGER IF EXISTS trg_worm_tax_regime_trunc ON public.tax_regime;
-CREATE TRIGGER trg_worm_tax_regime_trunc BEFORE TRUNCATE ON public.tax_regime FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
-
 -- Table: public.tax_rate_schedule
 CREATE TABLE IF NOT EXISTS public.tax_rate_schedule (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
@@ -2040,47 +2021,6 @@ REVOKE ALL ON TABLE public.tax_bracket FROM PUBLIC, axioma_app, axioma_ledger_gu
 GRANT SELECT ON TABLE public.tax_bracket TO axioma_app, axioma_ledger_guard;
 DROP TRIGGER IF EXISTS trg_worm_tax_bracket_trunc ON public.tax_bracket;
 CREATE TRIGGER trg_worm_tax_bracket_trunc BEFORE TRUNCATE ON public.tax_bracket FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
-
--- Table: public.tax_rule
-CREATE TABLE IF NOT EXISTS public.tax_rule (
-    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    created_at BIGINT NOT NULL,
-    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
-    valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to)))),
-    recorded_at BIGINT NOT NULL,
-    superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
-    superseded_at BIGINT,
-    rule_key TEXT COLLATE "C" NOT NULL,
-    tax_code TEXT COLLATE "C" NOT NULL,
-    regime_code TEXT COLLATE "C",
-    rule_kind TEXT COLLATE "C" NOT NULL,
-    jurisdiction_id TEXT COLLATE "C" NOT NULL CHECK (jurisdiction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    applicability TEXT COLLATE "C" NOT NULL,
-    date_basis TEXT COLLATE "C" NOT NULL,
-    rate_num BIGINT,
-    rate_den BIGINT CHECK ((rate_den IS NULL OR rate_den > 0)),
-    schedule_id TEXT COLLATE "C" CHECK ((schedule_id IS NULL OR (schedule_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
-    formula TEXT COLLATE "C",
-    rounding_mode TEXT COLLATE "C" NOT NULL CHECK (rounding_mode IN ('HALF_UP', 'HALF_EVEN', 'FLOOR', 'CEIL', 'WHOLE_UNIT_HALF_UP')),
-    priority BIGINT NOT NULL,
-    legal_source_id TEXT COLLATE "C" NOT NULL CHECK (legal_source_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    freeze_until TEXT COLLATE "C" CHECK ((freeze_until IS NULL OR (axioma.is_valid_iso_date(freeze_until)))),
-    content_package_id TEXT COLLATE "C" NOT NULL CHECK (content_package_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    PRIMARY KEY (id),
-    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
-    CHECK (valid_to IS NULL OR valid_to > valid_from),
-    FOREIGN KEY (superseded_by_id) REFERENCES public.tax_rule (id) DEFERRABLE INITIALLY DEFERRED,
-    CONSTRAINT excl_tax_rule_active_slice EXCLUDE USING gist (rule_key WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
-);
-ALTER TABLE public.tax_rule OWNER TO aifina_owner;
-REVOKE ALL ON TABLE public.tax_rule FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
-GRANT SELECT ON TABLE public.tax_rule TO axioma_app, axioma_ledger_guard;
-DROP TRIGGER IF EXISTS trg_tax_rule_supersede_only ON public.tax_rule;
-CREATE TRIGGER trg_tax_rule_supersede_only BEFORE UPDATE ON public.tax_rule FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
-DROP TRIGGER IF EXISTS trg_worm_tax_rule_del ON public.tax_rule;
-CREATE TRIGGER trg_worm_tax_rule_del BEFORE DELETE ON public.tax_rule FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
-DROP TRIGGER IF EXISTS trg_worm_tax_rule_trunc ON public.tax_rule;
-CREATE TRIGGER trg_worm_tax_rule_trunc BEFORE TRUNCATE ON public.tax_rule FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 -- Table: public.tax_deadline_rule
 CREATE TABLE IF NOT EXISTS public.tax_deadline_rule (
@@ -3283,6 +3223,485 @@ CREATE INDEX IF NOT EXISTS pay_calc_person_periods_idx ON public.pay_calc_regist
 CALL axioma.install_paired_force_rls('public', 'pay_calc_register', 'org_id', 'direction_id', 'is_sensitive_entry', false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_pay_calc_register_trunc ON public.pay_calc_register;
 CREATE TRIGGER trg_worm_pay_calc_register_trunc BEFORE TRUNCATE ON public.pay_calc_register FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_jurisdiction
+CREATE TABLE IF NOT EXISTS public.tax_jurisdiction (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    parent_id TEXT COLLATE "C" CHECK ((parent_id IS NULL OR (parent_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    iso_code TEXT COLLATE "C" NOT NULL,
+    level TEXT COLLATE "C" NOT NULL CHECK (level IN ( 'SUPRANATIONAL','COUNTRY','STATE_REGION','COUNTY', 'MUNICIPALITY','SPECIAL_DISTRICT','FREE_ZONE' )),
+    name TEXT COLLATE "C" NOT NULL,
+    authority_code TEXT COLLATE "C",
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3),
+    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to)))),
+    PRIMARY KEY (id),
+    FOREIGN KEY (parent_id) REFERENCES tax_jurisdiction (id) ON DELETE RESTRICT
+);
+ALTER TABLE public.tax_jurisdiction OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.tax_jurisdiction FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT ON TABLE public.tax_jurisdiction TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_worm_tax_jurisdiction ON public.tax_jurisdiction;
+CREATE TRIGGER trg_worm_tax_jurisdiction BEFORE UPDATE OR DELETE ON public.tax_jurisdiction FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_jurisdiction_stmt ON public.tax_jurisdiction;
+CREATE TRIGGER trg_worm_tax_jurisdiction_stmt BEFORE UPDATE OR DELETE ON public.tax_jurisdiction FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_jurisdiction_trunc ON public.tax_jurisdiction;
+CREATE TRIGGER trg_worm_tax_jurisdiction_trunc BEFORE TRUNCATE ON public.tax_jurisdiction FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_pack_install
+CREATE TABLE IF NOT EXISTS public.tax_pack_install (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    pack_code TEXT COLLATE "C" NOT NULL,
+    jurisdiction_id TEXT COLLATE "C" NOT NULL CHECK (jurisdiction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    semver TEXT COLLATE "C" NOT NULL,
+    content_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(content_sha256) = 64),
+    signature_ed25519 TEXT COLLATE "C" NOT NULL,
+    plugin_abi_version TEXT COLLATE "C",
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('STAGED','ACTIVE','SUPERSEDED','ROLLED_BACK')),
+    installed_at_ms BIGINT NOT NULL,
+    activated_at_ms BIGINT,
+    package_id TEXT COLLATE "C" NOT NULL CHECK (package_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    manifest_jcs TEXT COLLATE "C" NOT NULL CHECK ((manifest_jcs::jsonb IS NOT NULL)),
+    pack_data_jcs TEXT COLLATE "C" NOT NULL CHECK ((pack_data_jcs::jsonb IS NOT NULL)),
+    module_bytes BYTEA,
+    pack_bytes BYTEA NOT NULL,
+    trust_state_jcs TEXT COLLATE "C" NOT NULL CHECK ((trust_state_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (jurisdiction_id) REFERENCES tax_jurisdiction (id) ON DELETE RESTRICT,
+    FOREIGN KEY (package_id) REFERENCES regc_package (id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tax_pack_install ON public.tax_pack_install (org_id, pack_code, semver);
+CREATE UNIQUE INDEX IF NOT EXISTS tax_active_pack_uq ON public.tax_pack_install (org_id, pack_code) WHERE (status = 'ACTIVE');
+CREATE UNIQUE INDEX IF NOT EXISTS tax_install_jurisdiction_uq ON public.tax_pack_install (org_id, id, jurisdiction_id);
+CALL axioma.install_paired_force_rls('public', 'tax_pack_install', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_pack_install_trunc ON public.tax_pack_install;
+CREATE TRIGGER trg_worm_tax_pack_install_trunc BEFORE TRUNCATE ON public.tax_pack_install FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_regime
+CREATE TABLE IF NOT EXISTS public.tax_regime (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    created_at BIGINT NOT NULL,
+    code TEXT COLLATE "C" NOT NULL,
+    name_i18n TEXT COLLATE "C" NOT NULL CHECK ((name_i18n::jsonb IS NOT NULL)),
+    payer_kinds TEXT COLLATE "C" NOT NULL CHECK ((payer_kinds::jsonb IS NOT NULL)),
+    experiment_until TEXT COLLATE "C" CHECK ((experiment_until IS NULL OR (axioma.is_valid_iso_date(experiment_until)))),
+    freeze_until TEXT COLLATE "C" CHECK ((freeze_until IS NULL OR (axioma.is_valid_iso_date(freeze_until)))),
+    compatible_with TEXT COLLATE "C" NOT NULL CHECK ((compatible_with::jsonb IS NOT NULL)),
+    org_id TEXT COLLATE "C" CHECK ((org_id IS NULL OR (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    pack_install_id TEXT COLLATE "C" CHECK ((pack_install_id IS NULL OR (pack_install_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    jurisdiction_id TEXT COLLATE "C" CHECK ((jurisdiction_id IS NULL OR (jurisdiction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    name TEXT COLLATE "C",
+    tax_family TEXT COLLATE "C" CHECK (tax_family IN ( 'INDIRECT_VAT_GST','SALES_USE','TURNOVER_SIMPLIFIED', 'CORPORATE_INCOME','WITHHOLDING','LOCAL_EXCISE','PAYROLL' )),
+    accounting_basis TEXT COLLATE "C" CHECK (accounting_basis IN ('ACCRUAL','CASH','HYBRID')),
+    deduction_mode TEXT COLLATE "C" CHECK (deduction_mode IN ( 'FULL_CREDIT','PROPORTIONAL_CREDIT','NO_CREDIT','EXPENSE_DEDUCTION','NONE' )),
+    filing_cadence TEXT COLLATE "C" CHECK (filing_cadence IN ('MONTHLY','QUARTERLY','ANNUAL','REALTIME')),
+    valid_from TEXT COLLATE "C" CHECK ((valid_from IS NULL OR (axioma.is_valid_iso_date(valid_from)))),
+    valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to)))),
+    recorded_at_ms BIGINT,
+    superseded_at_ms BIGINT,
+    superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    config_json JSONB,
+    PRIMARY KEY (id),
+    UNIQUE (org_id, id),
+    FOREIGN KEY (org_id, pack_install_id) REFERENCES tax_pack_install (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (jurisdiction_id) REFERENCES tax_jurisdiction (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES tax_regime (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CHECK (org_id IS NULL OR (id IS NOT NULL AND pack_install_id IS NOT NULL AND jurisdiction_id IS NOT NULL AND code IS NOT NULL AND name IS NOT NULL AND tax_family IS NOT NULL AND accounting_basis IS NOT NULL AND deduction_mode IS NOT NULL AND filing_cadence IS NOT NULL AND valid_from IS NOT NULL AND recorded_at_ms IS NOT NULL AND config_json IS NOT NULL)),
+    FOREIGN KEY (org_id, pack_install_id, jurisdiction_id) REFERENCES tax_pack_install (org_id, id, jurisdiction_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tax_regime_code_uq ON public.tax_regime (code) WHERE (org_id IS NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS tax_regime_version_uq ON public.tax_regime (org_id, code, valid_from, recorded_at_ms);
+ALTER TABLE public.tax_regime OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.tax_regime FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.tax_regime TO axioma_app;
+GRANT SELECT ON TABLE public.tax_regime TO axioma_ledger_guard;
+ALTER TABLE public.tax_regime ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.tax_regime FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS axg_tenant ON public.tax_regime;
+DROP POLICY IF EXISTS axg_scope_select ON public.tax_regime;
+DROP POLICY IF EXISTS axg_scope_insert ON public.tax_regime;
+DROP POLICY IF EXISTS axg_scope_update ON public.tax_regime;
+DROP POLICY IF EXISTS axg_scope_delete ON public.tax_regime;
+DROP POLICY IF EXISTS axg_guard_tenant ON public.tax_regime;
+DROP POLICY IF EXISTS axg_guard_scope ON public.tax_regime;
+CREATE POLICY axg_tenant ON public.tax_regime AS RESTRICTIVE FOR ALL TO axioma_app USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
+CREATE POLICY axg_scope_select ON public.tax_regime AS PERMISSIVE FOR SELECT TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL);
+CREATE POLICY axg_scope_insert ON public.tax_regime AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_update ON public.tax_regime AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL) WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
+CREATE POLICY axg_scope_delete ON public.tax_regime AS PERMISSIVE FOR DELETE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
+CREATE POLICY axg_guard_tenant ON public.tax_regime AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
+CREATE POLICY axg_guard_scope ON public.tax_regime AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_org_id()) IS NOT NULL) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
+DROP TRIGGER IF EXISTS trg_shared_global_immutable_tax_regime ON public.tax_regime;
+CREATE TRIGGER trg_shared_global_immutable_tax_regime BEFORE UPDATE OR DELETE ON public.tax_regime FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_shared_global_row_immutable();
+DROP TRIGGER IF EXISTS trg_worm_tax_regime_trunc ON public.tax_regime;
+CREATE TRIGGER trg_worm_tax_regime_trunc BEFORE TRUNCATE ON public.tax_regime FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_filing_unit
+CREATE TABLE IF NOT EXISTS public.tax_filing_unit (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    parent_filing_unit_id TEXT COLLATE "C" CHECK ((parent_filing_unit_id IS NULL OR (parent_filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    jurisdiction_id TEXT COLLATE "C" NOT NULL CHECK (jurisdiction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    regime_id TEXT COLLATE "C" NOT NULL CHECK (regime_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tax_registration_no TEXT COLLATE "C",
+    reporting_currency TEXT COLLATE "C" NOT NULL CHECK (length(reporting_currency) = 3),
+    reporting_exponent BIGINT NOT NULL CHECK (reporting_exponent BETWEEN 0 AND 6),
+    adapter_ref TEXT COLLATE "C",
+    effective_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(effective_from)),
+    effective_to TEXT COLLATE "C" CHECK ((effective_to IS NULL OR (axioma.is_valid_iso_date(effective_to)))),
+    recorded_at_ms BIGINT NOT NULL,
+    superseded_at_ms BIGINT,
+    superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    coa_profile_ref TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, parent_filing_unit_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (jurisdiction_id) REFERENCES tax_jurisdiction (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, regime_id) REFERENCES tax_regime (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CALL axioma.install_paired_force_rls('public', 'tax_filing_unit', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_filing_unit_trunc ON public.tax_filing_unit;
+CREATE TRIGGER trg_worm_tax_filing_unit_trunc BEFORE TRUNCATE ON public.tax_filing_unit FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_rule
+CREATE TABLE IF NOT EXISTS public.tax_rule (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    created_at BIGINT NOT NULL,
+    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to)))),
+    recorded_at BIGINT NOT NULL,
+    superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    superseded_at BIGINT,
+    rule_key TEXT COLLATE "C" NOT NULL,
+    tax_code TEXT COLLATE "C" NOT NULL,
+    regime_code TEXT COLLATE "C",
+    rule_kind TEXT COLLATE "C" NOT NULL CHECK (org_id IS NULL OR (rule_kind IN ( 'TAXABILITY','RATE','THRESHOLD','REPARTITION', 'REPORT_BOX','CONTROL_RATIO','SOURCING','EXEMPTION','PENALTY_TIER' ))),
+    jurisdiction_id TEXT COLLATE "C" NOT NULL CHECK (jurisdiction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    applicability TEXT COLLATE "C" NOT NULL,
+    date_basis TEXT COLLATE "C" NOT NULL,
+    rate_num BIGINT,
+    rate_den BIGINT CHECK ((rate_den IS NULL OR rate_den > 0)),
+    schedule_id TEXT COLLATE "C" CHECK ((schedule_id IS NULL OR (schedule_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    formula TEXT COLLATE "C",
+    rounding_mode TEXT COLLATE "C" NOT NULL CHECK (rounding_mode IN ('HALF_UP', 'HALF_EVEN', 'FLOOR', 'CEIL', 'WHOLE_UNIT_HALF_UP')),
+    priority BIGINT NOT NULL,
+    legal_source_id TEXT COLLATE "C" NOT NULL CHECK (legal_source_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    freeze_until TEXT COLLATE "C" CHECK ((freeze_until IS NULL OR (axioma.is_valid_iso_date(freeze_until)))),
+    content_package_id TEXT COLLATE "C" NOT NULL CHECK (content_package_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" CHECK ((org_id IS NULL OR (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    pack_install_id TEXT COLLATE "C" CHECK ((pack_install_id IS NULL OR (pack_install_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    regime_id TEXT COLLATE "C" CHECK ((regime_id IS NULL OR (regime_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    rule_code TEXT COLLATE "C",
+    tax_behavior TEXT COLLATE "C" CHECK (tax_behavior IN ( 'EXCLUSIVE','INCLUSIVE','REVERSE_CHARGE','EXEMPT','ZERO_RATED','OUT_OF_SCOPE' )),
+    min_amount_minor BIGINT,
+    max_amount_minor BIGINT,
+    condition_cel TEXT COLLATE "C",
+    rule_jcs TEXT COLLATE "C" CHECK ((rule_jcs IS NULL OR ((rule_jcs::jsonb IS NOT NULL)))),
+    gl_account_code TEXT COLLATE "C",
+    repartition_json JSONB,
+    legal_source_ref TEXT COLLATE "C",
+    recorded_at_ms BIGINT,
+    superseded_at_ms BIGINT,
+    PRIMARY KEY (id),
+    UNIQUE (org_id, id),
+    FOREIGN KEY (org_id, pack_install_id) REFERENCES tax_pack_install (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, regime_id) REFERENCES tax_regime (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES tax_rule (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CHECK (org_id IS NULL OR (id IS NOT NULL AND pack_install_id IS NOT NULL AND jurisdiction_id IS NOT NULL AND rule_code IS NOT NULL AND rule_kind IS NOT NULL AND priority IS NOT NULL AND rate_num IS NOT NULL AND rate_den IS NOT NULL AND rounding_mode IS NOT NULL AND condition_cel IS NOT NULL AND repartition_json IS NOT NULL AND legal_source_ref IS NOT NULL AND valid_from IS NOT NULL AND recorded_at_ms IS NOT NULL)),
+    FOREIGN KEY (org_id, pack_install_id, jurisdiction_id) REFERENCES tax_pack_install (org_id, id, jurisdiction_id),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (superseded_by_id) REFERENCES public.tax_rule (id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_tax_rule_active_slice EXCLUDE USING gist (COALESCE(org_id, '') WITH =, rule_key WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_tax_rule_bitemp ON public.tax_rule (org_id, jurisdiction_id, regime_id, rule_kind, valid_from, valid_to) WHERE (superseded_at IS NULL);
+ALTER TABLE public.tax_rule OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.tax_rule FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.tax_rule TO axioma_app;
+GRANT SELECT ON TABLE public.tax_rule TO axioma_ledger_guard;
+ALTER TABLE public.tax_rule ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.tax_rule FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS axg_tenant ON public.tax_rule;
+DROP POLICY IF EXISTS axg_scope_select ON public.tax_rule;
+DROP POLICY IF EXISTS axg_scope_insert ON public.tax_rule;
+DROP POLICY IF EXISTS axg_scope_update ON public.tax_rule;
+DROP POLICY IF EXISTS axg_scope_delete ON public.tax_rule;
+DROP POLICY IF EXISTS axg_guard_tenant ON public.tax_rule;
+DROP POLICY IF EXISTS axg_guard_scope ON public.tax_rule;
+CREATE POLICY axg_tenant ON public.tax_rule AS RESTRICTIVE FOR ALL TO axioma_app USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
+CREATE POLICY axg_scope_select ON public.tax_rule AS PERMISSIVE FOR SELECT TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL);
+CREATE POLICY axg_scope_insert ON public.tax_rule AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_update ON public.tax_rule AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL) WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
+CREATE POLICY axg_scope_delete ON public.tax_rule AS PERMISSIVE FOR DELETE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()) AND org_id IS NOT NULL);
+CREATE POLICY axg_guard_tenant ON public.tax_rule AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (org_id IS NULL OR org_id = (SELECT axioma.current_org_id())) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
+CREATE POLICY axg_guard_scope ON public.tax_rule AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_org_id()) IS NOT NULL) WITH CHECK (org_id IS NOT NULL AND org_id = (SELECT axioma.current_org_id()));
+DROP TRIGGER IF EXISTS trg_shared_global_immutable_tax_rule ON public.tax_rule;
+CREATE TRIGGER trg_shared_global_immutable_tax_rule BEFORE UPDATE OR DELETE ON public.tax_rule FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_shared_global_row_immutable();
+DROP TRIGGER IF EXISTS trg_tax_rule_supersede_only ON public.tax_rule;
+CREATE TRIGGER trg_tax_rule_supersede_only BEFORE UPDATE ON public.tax_rule FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_tax_rule_del ON public.tax_rule;
+CREATE TRIGGER trg_worm_tax_rule_del BEFORE DELETE ON public.tax_rule FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_rule_trunc ON public.tax_rule;
+CREATE TRIGGER trg_worm_tax_rule_trunc BEFORE TRUNCATE ON public.tax_rule FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_period_lock
+CREATE TABLE IF NOT EXISTS public.tax_period_lock (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    filing_unit_id TEXT COLLATE "C" NOT NULL CHECK (filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    reporting_period TEXT COLLATE "C" NOT NULL,
+    period_start TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(period_start)),
+    period_end TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(period_end)),
+    lock_status TEXT COLLATE "C" NOT NULL CHECK (lock_status IN ('OPEN','SOFT_CLOSED','FILED_LOCKED','AMENDED')),
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256) = 64),
+    rule_snapshot_hash TEXT COLLATE "C" NOT NULL CHECK (length(rule_snapshot_hash) = 64),
+    filing_hash_sha256 TEXT COLLATE "C" CHECK (length(filing_hash_sha256) = 64),
+    declaration_ref TEXT COLLATE "C",
+    locked_at_ms BIGINT,
+    locked_by TEXT COLLATE "C" CHECK ((locked_by IS NULL OR (locked_by ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tax_period_lock ON public.tax_period_lock (org_id, filing_unit_id, reporting_period);
+CALL axioma.install_paired_force_rls('public', 'tax_period_lock', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_period_lock_trunc ON public.tax_period_lock;
+CREATE TRIGGER trg_worm_tax_period_lock_trunc BEFORE TRUNCATE ON public.tax_period_lock FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_event
+CREATE TABLE IF NOT EXISTS public.tax_event (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    filing_unit_id TEXT COLLATE "C" NOT NULL CHECK (filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    idempotency_key TEXT COLLATE "C" NOT NULL,
+    source_doc_type TEXT COLLATE "C" NOT NULL,
+    source_doc_id TEXT COLLATE "C" NOT NULL CHECK (source_doc_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    event_status TEXT COLLATE "C" NOT NULL CHECK (event_status IN ('QUOTED','COMMITTED','REVERSED','ADJUSTED')),
+    reverses_event_id TEXT COLLATE "C" CHECK ((reverses_event_id IS NULL OR (reverses_event_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    economic_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(economic_date)),
+    tax_point_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(tax_point_date)),
+    reporting_period TEXT COLLATE "C" NOT NULL,
+    recorded_at_ms BIGINT NOT NULL,
+    pack_semver TEXT COLLATE "C" NOT NULL,
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256) = 64),
+    rule_snapshot_hash TEXT COLLATE "C" NOT NULL CHECK (length(rule_snapshot_hash) = 64),
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3),
+    currency_exponent BIGINT NOT NULL CHECK (currency_exponent BETWEEN 0 AND 6),
+    fx_rate_num BIGINT NOT NULL,
+    fx_rate_den BIGINT NOT NULL CHECK (fx_rate_den > 0),
+    supply_jurisdiction_id TEXT COLLATE "C" CHECK ((supply_jurisdiction_id IS NULL OR (supply_jurisdiction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    taxability_reason TEXT COLLATE "C" NOT NULL,
+    reporting_basis_minor BIGINT NOT NULL,
+    context_snapshot_jcs TEXT COLLATE "C" NOT NULL CHECK ((context_snapshot_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, reverses_event_id) REFERENCES tax_event (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (supply_jurisdiction_id) REFERENCES tax_jurisdiction (id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tax_event ON public.tax_event (org_id, idempotency_key);
+CREATE UNIQUE INDEX IF NOT EXISTS tax_reversal_uq ON public.tax_event (org_id, reverses_event_id) WHERE (reverses_event_id IS NOT NULL);
+CALL axioma.install_paired_force_rls('public', 'tax_event', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_event ON public.tax_event;
+CREATE TRIGGER trg_worm_tax_event BEFORE UPDATE OR DELETE ON public.tax_event FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_event_stmt ON public.tax_event;
+CREATE TRIGGER trg_worm_tax_event_stmt BEFORE UPDATE OR DELETE ON public.tax_event FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_event_trunc ON public.tax_event;
+CREATE TRIGGER trg_worm_tax_event_trunc BEFORE TRUNCATE ON public.tax_event FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_ledger_entry
+CREATE TABLE IF NOT EXISTS public.tax_ledger_entry (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    event_id TEXT COLLATE "C" NOT NULL CHECK (event_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    filing_unit_id TEXT COLLATE "C" NOT NULL CHECK (filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    jurisdiction_id TEXT COLLATE "C" NOT NULL CHECK (jurisdiction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    rule_id TEXT COLLATE "C" CHECK ((rule_id IS NULL OR (rule_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    entry_kind TEXT COLLATE "C" NOT NULL CHECK (entry_kind IN ( 'TAX_BASE','TAX_OUTPUT','TAX_INPUT','TAX_ADVANCE', 'TAX_REVERSE_CHARGE','TAX_WITHHELD', 'BOOK_TAX_DIFF_TEMP','BOOK_TAX_DIFF_PERM','LOSS_CARRYFORWARD', 'TREASURY_LIABILITY','TREASURY_PAYMENT','PENALTY_ACCRUAL','TURNOVER_BASIS' )),
+    sign BIGINT NOT NULL CHECK (sign IN (-1, 1)),
+    base_amount_minor BIGINT NOT NULL CHECK (base_amount_minor BETWEEN -999999999999999 AND 999999999999999),
+    tax_amount_minor BIGINT NOT NULL CHECK (tax_amount_minor BETWEEN -999999999999999 AND 999999999999999),
+    reporting_base_minor BIGINT NOT NULL CHECK (reporting_base_minor BETWEEN -999999999999999 AND 999999999999999),
+    reporting_tax_minor BIGINT NOT NULL CHECK (reporting_tax_minor BETWEEN -999999999999999 AND 999999999999999),
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3),
+    reporting_currency TEXT COLLATE "C" NOT NULL CHECK (length(reporting_currency) = 3),
+    gl_account_code TEXT COLLATE "C",
+    tax_point_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(tax_point_date)),
+    reporting_period TEXT COLLATE "C" NOT NULL,
+    recorded_at_ms BIGINT NOT NULL,
+    metadata_json JSONB NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, event_id) REFERENCES tax_event (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (jurisdiction_id) REFERENCES tax_jurisdiction (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, rule_id) REFERENCES tax_rule (org_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS idx_tax_ledger_period ON public.tax_ledger_entry (org_id, filing_unit_id, reporting_period, entry_kind);
+CALL axioma.install_paired_force_rls('public', 'tax_ledger_entry', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_ledger_entry ON public.tax_ledger_entry;
+CREATE TRIGGER trg_worm_tax_ledger_entry BEFORE UPDATE OR DELETE ON public.tax_ledger_entry FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_ledger_entry_stmt ON public.tax_ledger_entry;
+CREATE TRIGGER trg_worm_tax_ledger_entry_stmt BEFORE UPDATE OR DELETE ON public.tax_ledger_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_ledger_entry_trunc ON public.tax_ledger_entry;
+CREATE TRIGGER trg_worm_tax_ledger_entry_trunc BEFORE TRUNCATE ON public.tax_ledger_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_entry_tag
+CREATE TABLE IF NOT EXISTS public.tax_entry_tag (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    ledger_entry_id TEXT COLLATE "C" NOT NULL CHECK (ledger_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tag_code TEXT COLLATE "C" NOT NULL,
+    tag_sign BIGINT NOT NULL CHECK (tag_sign IN (-1, 1)),
+    PRIMARY KEY (ledger_entry_id, tag_code),
+    FOREIGN KEY (org_id, ledger_entry_id) REFERENCES tax_ledger_entry (org_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS idx_tax_tag_agg ON public.tax_entry_tag (org_id, tag_code, ledger_entry_id);
+CALL axioma.install_paired_force_rls('public', 'tax_entry_tag', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_entry_tag ON public.tax_entry_tag;
+CREATE TRIGGER trg_worm_tax_entry_tag BEFORE UPDATE OR DELETE ON public.tax_entry_tag FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_entry_tag_stmt ON public.tax_entry_tag;
+CREATE TRIGGER trg_worm_tax_entry_tag_stmt BEFORE UPDATE OR DELETE ON public.tax_entry_tag FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_entry_tag_trunc ON public.tax_entry_tag;
+CREATE TRIGGER trg_worm_tax_entry_tag_trunc BEFORE TRUNCATE ON public.tax_entry_tag FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_threshold_state
+CREATE TABLE IF NOT EXISTS public.tax_threshold_state (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    filing_unit_id TEXT COLLATE "C" NOT NULL CHECK (filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    jurisdiction_id TEXT COLLATE "C" NOT NULL CHECK (jurisdiction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    rule_id TEXT COLLATE "C" NOT NULL CHECK (rule_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    window_key TEXT COLLATE "C" NOT NULL,
+    gross_amount_minor BIGINT NOT NULL,
+    tx_count BIGINT NOT NULL,
+    threshold_minor BIGINT NOT NULL,
+    threshold_tx_count BIGINT,
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('BELOW','WARNING','BREACHED','REGISTERED')),
+    breached_at_ms BIGINT,
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (jurisdiction_id) REFERENCES tax_jurisdiction (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, rule_id) REFERENCES tax_rule (org_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tax_threshold_state ON public.tax_threshold_state (org_id, filing_unit_id, jurisdiction_id, rule_id, window_key);
+CALL axioma.install_paired_force_rls('public', 'tax_threshold_state', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_threshold_state_trunc ON public.tax_threshold_state;
+CREATE TRIGGER trg_worm_tax_threshold_state_trunc BEFORE TRUNCATE ON public.tax_threshold_state FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_return_snapshot
+CREATE TABLE IF NOT EXISTS public.tax_return_snapshot (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    filing_unit_id TEXT COLLATE "C" NOT NULL CHECK (filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    form_code TEXT COLLATE "C" NOT NULL,
+    reporting_period TEXT COLLATE "C" NOT NULL,
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('DRAFT_CHECKED','REJECTED','READY_FOR_SIGN','FILED_LOCKED')),
+    cel_critical_refusal_count BIGINT NOT NULL CHECK (cel_critical_refusal_count >= 0 AND (status IN ('DRAFT_CHECKED','REJECTED') OR cel_critical_refusal_count = 0)),
+    pack_id TEXT COLLATE "C" NOT NULL CHECK (pack_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256) = 64),
+    rule_snapshot_hash TEXT COLLATE "C" NOT NULL CHECK (length(rule_snapshot_hash) = 64),
+    regional_overlays_jcs TEXT COLLATE "C" NOT NULL CHECK ((regional_overlays_jcs::jsonb IS NOT NULL)),
+    engine_version TEXT COLLATE "C" NOT NULL,
+    xsd_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(xsd_sha256) = 64),
+    cel_rules_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(cel_rules_sha256) = 64),
+    knowledge_cutoff_at BIGINT NOT NULL,
+    input_snapshot_jcs TEXT COLLATE "C" NOT NULL CHECK ((input_snapshot_jcs::jsonb IS NOT NULL)),
+    input_snapshot_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(input_snapshot_sha256) = 64),
+    base_snapshot_id TEXT COLLATE "C" CHECK ((base_snapshot_id IS NULL OR (base_snapshot_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    exported_stale_pack BOOLEAN NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, pack_id) REFERENCES tax_pack_install (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, base_snapshot_id) REFERENCES tax_return_snapshot (org_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CALL axioma.install_paired_force_rls('public', 'tax_return_snapshot', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_return_snapshot ON public.tax_return_snapshot;
+CREATE TRIGGER trg_worm_tax_return_snapshot BEFORE UPDATE OR DELETE ON public.tax_return_snapshot FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_return_snapshot_stmt ON public.tax_return_snapshot;
+CREATE TRIGGER trg_worm_tax_return_snapshot_stmt BEFORE UPDATE OR DELETE ON public.tax_return_snapshot FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_return_snapshot_trunc ON public.tax_return_snapshot;
+CREATE TRIGGER trg_worm_tax_return_snapshot_trunc BEFORE TRUNCATE ON public.tax_return_snapshot FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_return_file
+CREATE TABLE IF NOT EXISTS public.tax_return_file (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    snapshot_id TEXT COLLATE "C" NOT NULL CHECK (snapshot_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    encoding TEXT COLLATE "C" NOT NULL,
+    content_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(content_sha256) = 64),
+    payload BYTEA NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, snapshot_id) REFERENCES tax_return_snapshot (org_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CALL axioma.install_paired_force_rls('public', 'tax_return_file', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_return_file ON public.tax_return_file;
+CREATE TRIGGER trg_worm_tax_return_file BEFORE UPDATE OR DELETE ON public.tax_return_file FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_return_file_stmt ON public.tax_return_file;
+CREATE TRIGGER trg_worm_tax_return_file_stmt BEFORE UPDATE OR DELETE ON public.tax_return_file FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_return_file_trunc ON public.tax_return_file;
+CREATE TRIGGER trg_worm_tax_return_file_trunc BEFORE TRUNCATE ON public.tax_return_file FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_control_finding
+CREATE TABLE IF NOT EXISTS public.tax_control_finding (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    snapshot_id TEXT COLLATE "C" NOT NULL CHECK (snapshot_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    rule_code TEXT COLLATE "C" NOT NULL,
+    severity TEXT COLLATE "C" NOT NULL,
+    detail TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, snapshot_id) REFERENCES tax_return_snapshot (org_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CALL axioma.install_paired_force_rls('public', 'tax_control_finding', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_control_finding ON public.tax_control_finding;
+CREATE TRIGGER trg_worm_tax_control_finding BEFORE UPDATE OR DELETE ON public.tax_control_finding FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_control_finding_stmt ON public.tax_control_finding;
+CREATE TRIGGER trg_worm_tax_control_finding_stmt BEFORE UPDATE OR DELETE ON public.tax_control_finding FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_control_finding_trunc ON public.tax_control_finding;
+CREATE TRIGGER trg_worm_tax_control_finding_trunc BEFORE TRUNCATE ON public.tax_control_finding FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_pack_apply_log
+CREATE TABLE IF NOT EXISTS public.tax_pack_apply_log (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    pack_code TEXT COLLATE "C" NOT NULL,
+    semver TEXT COLLATE "C" NOT NULL,
+    content_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(content_sha256) = 64),
+    golden_passed BOOLEAN NOT NULL,
+    recorded_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id)
+);
+CALL axioma.install_paired_force_rls('public', 'tax_pack_apply_log', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_pack_apply_log ON public.tax_pack_apply_log;
+CREATE TRIGGER trg_worm_tax_pack_apply_log BEFORE UPDATE OR DELETE ON public.tax_pack_apply_log FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_pack_apply_log_stmt ON public.tax_pack_apply_log;
+CREATE TRIGGER trg_worm_tax_pack_apply_log_stmt BEFORE UPDATE OR DELETE ON public.tax_pack_apply_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_pack_apply_log_trunc ON public.tax_pack_apply_log;
+CREATE TRIGGER trg_worm_tax_pack_apply_log_trunc BEFORE TRUNCATE ON public.tax_pack_apply_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_amendment_proposal
+CREATE TABLE IF NOT EXISTS public.tax_amendment_proposal (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    event_id TEXT COLLATE "C" NOT NULL CHECK (event_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    period_lock_id TEXT COLLATE "C" NOT NULL CHECK (period_lock_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256) = 64),
+    rule_snapshot_hash TEXT COLLATE "C" NOT NULL CHECK (length(rule_snapshot_hash) = 64),
+    proposed_snapshot_hash TEXT COLLATE "C" NOT NULL CHECK (length(proposed_snapshot_hash) = 64),
+    recorded_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, event_id) REFERENCES tax_event (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (org_id, period_lock_id) REFERENCES tax_period_lock (org_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CALL axioma.install_paired_force_rls('public', 'tax_amendment_proposal', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_amendment_proposal ON public.tax_amendment_proposal;
+CREATE TRIGGER trg_worm_tax_amendment_proposal BEFORE UPDATE OR DELETE ON public.tax_amendment_proposal FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_amendment_proposal_stmt ON public.tax_amendment_proposal;
+CREATE TRIGGER trg_worm_tax_amendment_proposal_stmt BEFORE UPDATE OR DELETE ON public.tax_amendment_proposal FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_amendment_proposal_trunc ON public.tax_amendment_proposal;
+CREATE TRIGGER trg_worm_tax_amendment_proposal_trunc BEFORE TRUNCATE ON public.tax_amendment_proposal FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
@@ -5033,4 +5452,32 @@ CREATE TRIGGER trg_guard_pay_calc_register
     BEFORE INSERT OR UPDATE OR DELETE ON public.pay_calc_register
     FOR EACH ROW EXECUTE FUNCTION axioma.guard_pay_calc_register();
 
+CREATE OR REPLACE FUNCTION axioma.tax_check_posting_period() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+DECLARE state text;
+BEGIN
+    SELECT lock_status INTO STRICT state FROM public.tax_period_lock
+    WHERE org_id = NEW.org_id AND filing_unit_id = NEW.filing_unit_id
+        AND reporting_period = NEW.reporting_period FOR SHARE;
+    IF state = 'FILED_LOCKED' OR EXISTS (
+        SELECT 1 FROM public.fin_tax_period_lock WHERE org_id = NEW.org_id
+        AND filing_unit_id = NEW.filing_unit_id AND period_id = NEW.reporting_period AND lock_status <> 'OPEN'
+    ) THEN RAISE EXCEPTION 'aifina.tax.period_locked' USING ERRCODE='23514'; END IF;
+    RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS trg_tax_ledger_block_locked ON tax_ledger_entry;
+CREATE TRIGGER trg_tax_ledger_block_locked BEFORE INSERT ON tax_ledger_entry
+FOR EACH ROW EXECUTE FUNCTION axioma.tax_check_posting_period();
+DROP TRIGGER IF EXISTS trg_tax_filed_immutable ON tax_period_lock;
+CREATE TRIGGER trg_tax_filed_immutable BEFORE UPDATE OR DELETE ON tax_period_lock
+FOR EACH ROW WHEN (OLD.lock_status='FILED_LOCKED') EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_tax_pack_install_no_delete ON tax_pack_install;
+CREATE TRIGGER trg_tax_pack_install_no_delete BEFORE DELETE ON tax_pack_install
+FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_tax_pack_content_immutable ON tax_pack_install;
+CREATE TRIGGER trg_tax_pack_content_immutable
+BEFORE UPDATE OF id,org_id,tenant_id,pack_code,jurisdiction_id,semver,content_sha256,
+    signature_ed25519,plugin_abi_version,installed_at_ms,package_id,manifest_jcs,pack_data_jcs,
+    module_bytes,pack_bytes,trust_state_jcs ON tax_pack_install
+FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 COMMIT;

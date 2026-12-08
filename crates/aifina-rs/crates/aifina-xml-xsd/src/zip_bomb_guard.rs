@@ -347,6 +347,11 @@ where
         XmlXsdError::ZipBombOrPathTraversal(format!("invalid ZIP container: {err}"))
     })?;
 
+    if archive.has_duplicate_names() {
+        return Err(XmlXsdError::ZipBombOrPathTraversal(
+            "duplicate archive entry name".into(),
+        ));
+    }
     let entry_count = archive.len();
     if entry_count > policy.max_entries {
         return Err(XmlXsdError::ZipBombOrPathTraversal(format!(

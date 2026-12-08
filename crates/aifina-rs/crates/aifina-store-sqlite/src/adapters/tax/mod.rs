@@ -1,0 +1,97 @@
+//! Tax catalog upgrade on the already-fenced standalone writer.
+use crate::standalone_db_opener::SqliteOpenError;
+use rusqlite::Connection;
+/// Apply the same table specs used by the server, preserving all historical rows.
+pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
+    if conn.is_autocommit() {
+        return Err(SqliteOpenError::Backend(
+            "tax upgrade requires an active writer transaction".into(),
+        ));
+    }
+    let backend = |e: rusqlite::Error| SqliteOpenError::Backend(e.to_string());
+    let upgrade_receipt:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='local_cmd_receipt') AND NOT EXISTS(SELECT 1 FROM pragma_table_info('local_cmd_receipt') WHERE name='result_jcs') AS required",[],|row|row.get("required")).map_err(backend)?;
+    if upgrade_receipt {
+        conn.execute_batch("ALTER TABLE local_cmd_receipt ADD COLUMN result_jcs TEXT")
+            .map_err(backend)?;
+    }
+    let legacy:bool=conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('tax_rule') WHERE name='rule_key') AND NOT EXISTS (SELECT 1 FROM pragma_table_info('tax_rule') WHERE name='org_id') AS legacy",[],|row|row.get("legacy")).map_err(backend)?;
+    let sql = aifina_schema_gen::tax_tables::upgrade_sql(false, legacy)
+        .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
+    conn.execute_batch(&sql).map_err(backend)?;
+    crate::standalone_db_opener::verify_foreign_keys_barrier(conn)
+}
+
+mod transaction;
+
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+pub use aifina_tax::adapters::dispatch::{
+    authorize, check_receipt, command_ability, query_ability,
+};
+use aifina_tax::adapters::storage::failure;
+use futures_util::FutureExt;
+use serde_json::Value;
+/// Dispatch inside the caller's LocalImmediateTx.
+pub fn command(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    key: &str,
+    payload: &Value,
+    idempotency: &str,
+    now: i64,
+) -> Result<String, ProblemDetails> {
+    if conn.is_autocommit() {
+        return Err(failure("active transaction required"));
+    }
+    aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
+    let raw = canonicalize_jcs_string(payload).map_err(failure)?;
+    let result = aifina_tax::adapters::dispatch::command(
+        &mut transaction::Transaction(conn),
+        &aifina_wasm_host::tax_pack_host::CountryPackHost,
+        ctx,
+        key,
+        &raw,
+        idempotency,
+        now,
+    )
+    .now_or_never()
+    .ok_or_else(|| failure("unexpected asynchronous storage call"))??;
+    let item: Value = serde_json::from_str(&result).map_err(failure)?;
+    conn.execute(
+        include_str!("../../../sql/queries/metadata/enqueue_effect.sql"),
+        rusqlite::params![
+            ctx.org_id.as_str(),
+            ctx.correlation_id.as_str(),
+            now,
+            idempotency,
+            key,
+            item["aggregateId"].as_str(),
+            result
+        ],
+    )
+    .map_err(failure)?;
+    Ok(result)
+}
+/// Read in a single standalone snapshot.
+pub fn query(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    key: &str,
+    filters: &Value,
+    now: i64,
+) -> Result<aifina_ports::QueryPage, ProblemDetails> {
+    aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
+    let raw = canonicalize_jcs_string(filters).map_err(failure)?;
+    let result = aifina_tax::adapters::dispatch::query(
+        &mut transaction::Transaction(conn),
+        ctx,
+        key,
+        &raw,
+        now,
+    )
+    .now_or_never()
+    .ok_or_else(|| failure("unexpected asynchronous read"))??;
+    Ok(aifina_ports::QueryPage {
+        data: serde_json::from_str(&result).map_err(failure)?,
+        next_cursor: None,
+    })
+}

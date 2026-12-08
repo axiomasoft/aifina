@@ -1381,6 +1381,8 @@ impl PlacementRouter {
                     let hook = std::sync::Arc::clone(&hook_arc);
                     Box::pin(async move {
                         let r = hook(tx).await?.unwrap_or(r);
+                        let (status_code, r) =
+                            crate::adapters::tax::response(&ev.topic, status_code, r)?;
                         enqueue_outbox_event_on_conn(tx.conn(), &ev).await?;
                         let receipt_id =
                             complete_cmd_receipt_cas_pg19(tx.conn(), &org, &k, &t, status_code, &r)

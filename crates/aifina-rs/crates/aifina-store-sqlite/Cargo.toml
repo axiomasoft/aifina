@@ -13,6 +13,8 @@ default = ["storage-safety-gate"]
 storage-safety-gate = []
 
 [dependencies]
+aifina-tax.workspace = true
+aifina-wasm-host.workspace = true
 aifina-ledger.workspace = true
 aifina-parties.workspace = true
 aifina-studio.workspace = true

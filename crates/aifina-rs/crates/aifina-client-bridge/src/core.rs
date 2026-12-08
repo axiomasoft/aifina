@@ -651,6 +651,11 @@ impl CommandBus for SqliteLocalCommandBus {
         cmd: PortsCommandEnvelope,
     ) -> BoxFuture<'a, Result<PortsCommandReceipt, ProblemDetails>> {
         Box::pin(async move {
+            if let Some(ability) =
+                aifina_store_sqlite::adapters::tax::command_ability(&cmd.command_key)
+            {
+                aifina_store_sqlite::adapters::tax::authorize(ctx, Some(ability), true)?;
+            }
             // 1. Authority write-admission gate BEFORE opening any write transaction (`ADR-015`).
             {
                 let anchor = self.authority.read().unwrap_or_else(|e| e.into_inner());
@@ -766,6 +771,7 @@ impl CommandBus for SqliteLocalCommandBus {
                 String,
                 String,
                 i64,
+                Option<String>,
             )> = {
                 let conn = tx.conn().map_err(|e| {
                     ProblemDetails::from_code("aifina.infra.sqlite_write_failed", e.to_string())
@@ -773,7 +779,7 @@ impl CommandBus for SqliteLocalCommandBus {
                 })?;
                 let mut stmt = conn
                     .prepare(
-                        "SELECT cmd_receipt_id, aggregate_id, expected_version, new_version, command_type, payload_jcs, committed_at_utc_ms
+                        "SELECT cmd_receipt_id, aggregate_id, expected_version, new_version, command_type, payload_jcs, committed_at_utc_ms, result_jcs
                          FROM local_cmd_receipt
                          WHERE org_id = ?1 AND idempotency_key = ?2;",
                     )
@@ -837,12 +843,18 @@ impl CommandBus for SqliteLocalCommandBus {
                             )
                             .with_status(500)
                         })?,
-                        row.get(6).map_err(|e| {
+                        row.get("committed_at_utc_ms").map_err(|e| {
                             ProblemDetails::from_code(
                                 "aifina.infra.sqlite_read_failed",
                                 e.to_string(),
                             )
                             .with_status(500)
+                        })?,
+                        row.get("result_jcs").map_err(|e| {
+                            ProblemDetails::from_code(
+                                "aifina.infra.sqlite_read_failed",
+                                e.to_string(),
+                            )
                         })?,
                     ))
                 } else {
@@ -858,6 +870,7 @@ impl CommandBus for SqliteLocalCommandBus {
                 stored_cmd_type,
                 stored_payload_jcs,
                 stored_committed_ms,
+                stored_result,
             )) = existing
             {
                 // Drop transaction cleanly without mutating DB or authority high-water marks.
@@ -882,11 +895,15 @@ impl CommandBus for SqliteLocalCommandBus {
                 return Ok(PortsCommandReceipt {
                     cmd_receipt_id: parsed_receipt_id,
                     status_code: 200,
-                    data: serde_json::json!({
-                        "aggregateId": stored_aggregate_id,
-                        "newVersion": u64::try_from(stored_version).unwrap_or(0),
-                        "committedAtUtcMs": stored_committed_ms,
-                    }),
+                    data: crate::adapters::receipt_data(
+                        &cmd.command_key,
+                        stored_result.as_deref(),
+                        serde_json::json!({
+                            "aggregateId": stored_aggregate_id,
+                            "newVersion": u64::try_from(stored_version).unwrap_or(0),
+                            "committedAtUtcMs": stored_committed_ms,
+                        }),
+                    )?,
                     idempotency_replayed: true,
                 });
             }
@@ -1060,6 +1077,7 @@ impl CommandBus for SqliteLocalCommandBus {
             }
 
             // 6. New command: stage receipt & monotonic `_aifina_authority_state.effect_seq` inside tx.
+            let mut tax_result = None;
             let mut aggregate_id = user_payload
                 .get("docId")
                 .and_then(serde_json::Value::as_str)
@@ -1137,6 +1155,30 @@ impl CommandBus for SqliteLocalCommandBus {
                         .or_else(|| parsed.get("lotId"))
                         .and_then(serde_json::Value::as_str)
                         .map_or_else(|| ctx.org_id.to_string(), str::to_owned);
+                } else if aifina_store_sqlite::adapters::tax::command_ability(&cmd.command_key)
+                    .is_some()
+                {
+                    let result = aifina_store_sqlite::adapters::tax::command(
+                        conn,
+                        ctx,
+                        &cmd.command_key,
+                        user_payload,
+                        &cmd.idempotency_key,
+                        now_ms,
+                    )?;
+                    let value: serde_json::Value = serde_json::from_str(&result).map_err(|e| {
+                        ProblemDetails::from_code("aifina.tax.invalid_receipt", e.to_string())
+                    })?;
+                    aggregate_id = value["aggregateId"]
+                        .as_str()
+                        .ok_or_else(|| {
+                            ProblemDetails::from_code(
+                                "aifina.tax.invalid_receipt",
+                                "no aggregate ID",
+                            )
+                        })?
+                        .to_owned();
+                    tax_result = Some(result);
                 } else if let Some(result) =
                     aifina_store_sqlite::adapters::month_close::dispatch_or_payroll(
                         host_secret_bytes
@@ -1178,8 +1220,8 @@ impl CommandBus for SqliteLocalCommandBus {
                 }
                 conn.execute(
                     "INSERT INTO local_cmd_receipt
-                     (org_id, idempotency_key, cmd_receipt_id, aggregate_id, expected_version, new_version, command_type, payload_jcs, committed_at_utc_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);",
+                     (org_id, idempotency_key, cmd_receipt_id, aggregate_id, expected_version, new_version, command_type, payload_jcs, committed_at_utc_ms,result_jcs)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,?10);",
                     aifina_store_sqlite::rusqlite::params![
                         &org_id_str,
                         &cmd.idempotency_key,
@@ -1189,7 +1231,7 @@ impl CommandBus for SqliteLocalCommandBus {
                         new_version_i64,
                         &cmd.command_key,
                         &receipt_payload_jcs,
-                        now_ms
+                        now_ms, tax_result.as_deref()
                     ],
                 )
                 .map_err(|e| {
@@ -1283,11 +1325,15 @@ impl CommandBus for SqliteLocalCommandBus {
             Ok(PortsCommandReceipt {
                 cmd_receipt_id: ctx.correlation_id.clone(),
                 status_code: 200,
-                data: serde_json::json!({
-                    "aggregateId": aggregate_id,
-                    "newVersion": new_version,
-                    "committedAtUtcMs": now_ms,
-                }),
+                data: crate::adapters::receipt_data(
+                    &cmd.command_key,
+                    tax_result.as_deref(),
+                    serde_json::json!({
+                        "aggregateId": aggregate_id,
+                        "newVersion": new_version,
+                        "committedAtUtcMs": now_ms,
+                    }),
+                )?,
                 idempotency_replayed: false,
             })
         })
@@ -1614,6 +1660,7 @@ impl LocalCoreEngine {
                 aifina_store_sqlite::apply_journal_migration(conn)?;
                 aifina_store_sqlite::apply_settlement_migration(conn)?;
                 aifina_store_sqlite::apply_month_close_migration(conn)?;
+                aifina_store_sqlite::adapters::tax::migrate(conn)?;
                 aifina_store_sqlite::licensing::apply_sqlite_licensing_migrations(conn).map_err(
                     |p| {
                         aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
@@ -1962,6 +2009,7 @@ impl LocalCoreEngine {
                     aifina_store_sqlite::apply_journal_migration(c)?;
                     aifina_store_sqlite::apply_settlement_migration(c)?;
                     aifina_store_sqlite::apply_month_close_migration(c)?;
+                    aifina_store_sqlite::adapters::tax::migrate(c)?;
                     aifina_store_sqlite::licensing::apply_sqlite_licensing_migrations(c).map_err(
                         |p| {
                             aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(

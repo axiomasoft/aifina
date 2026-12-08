@@ -1,0 +1,235 @@
+//! Return compilation from one immutable period batch and a verified country component.
+use super::{
+    install::subscribed,
+    storage::{amount, field, insert, missing, one},
+};
+use crate::{
+    domain::{
+        cel::Predicate,
+        pack::{Manifest, PackData},
+    },
+    ports::{CountryTaxPackRunner, Param, TaxStorePort},
+};
+use aifina_core::{
+    CurrencyCode, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
+};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+pub use crate::ports::contracts::{ReturnReceipt, ReturnRequest};
+/// Compile, validate and record a return inside the writer transaction.
+pub async fn compile<R: CountryTaxPackRunner>(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    input: &ReturnRequest,
+    now: i64,
+    runner: impl FnOnce(&[u8], &str) -> Result<R, ProblemDetails>,
+    validate: impl Fn(&str, &str, &[u8]) -> Result<(), ProblemDetails>,
+) -> Result<ReturnReceipt, ProblemDetails> {
+    let org = ctx.org_id.as_str();
+    let unit = input.filing_unit_id.as_str();
+    db.lock(org, unit).await?;
+    let pack = if let Some(replay) = &input.base_snapshot_id {
+        one(db,"SELECT i.id,i.pack_data_jcs,i.manifest_jcs,i.content_sha256,s.rule_snapshot_hash,u.reporting_currency,CAST(u.reporting_exponent AS TEXT) AS exponent,s.input_snapshot_jcs,s.input_snapshot_sha256,f.content_sha256 AS file_digest,CAST(s.cel_critical_refusal_count AS TEXT) AS refusals FROM tax_return_snapshot s JOIN tax_filing_unit u ON u.org_id=s.org_id AND u.id=s.filing_unit_id JOIN tax_pack_install i ON i.org_id=s.org_id AND i.id=s.pack_id JOIN tax_return_file f ON f.org_id=s.org_id AND f.snapshot_id=s.id WHERE s.org_id=$1 AND u.tenant_id=$2 AND s.id=$3 AND s.filing_unit_id=$4 AND s.reporting_period=$5 AND s.form_code=$6",vec![org.into(),ctx.tenant_id.as_str().into(),replay.as_str().into(),unit.into(),input.period.as_str().into(),input.form_code.as_str().into()]).await?
+    } else {
+        one(db,"SELECT i.id,i.pack_data_jcs,i.manifest_jcs,i.content_sha256,i.semver,l.period_end,l.id AS lock_id,u.jurisdiction_id,l.lock_status,l.rule_snapshot_hash,u.reporting_currency,CAST(u.reporting_exponent AS TEXT) AS exponent FROM tax_period_lock l JOIN tax_filing_unit u ON u.org_id=l.org_id AND u.id=l.filing_unit_id JOIN tax_pack_install i ON i.org_id=l.org_id AND i.content_sha256=l.pack_sha256 WHERE l.org_id=$1 AND u.tenant_id=$2 AND l.filing_unit_id=$3 AND l.reporting_period=$4",vec![org.into(),ctx.tenant_id.as_str().into(),unit.into(),input.period.as_str().into()]).await?
+    };
+    let pack_id = field(&pack, "id")?;
+    let data: PackData = serde_json::from_str(field(&pack, "pack_data_jcs")?).map_err(missing)?;
+    let manifest: Manifest =
+        serde_json::from_str(field(&pack, "manifest_jcs")?).map_err(missing)?;
+    let form = data
+        .forms
+        .get(&input.form_code)
+        .ok_or_else(|| missing("unknown form"))?;
+    let schema = data
+        .schemas
+        .get(&form.schema)
+        .ok_or_else(|| missing("schema absent"))?;
+    let currency = CurrencyCode::parse(field(&pack, "reporting_currency")?).map_err(missing)?;
+    let (snapshot, batch) = if let Some(raw) = pack.get("input_snapshot_jcs") {
+        if hex::encode(Sha256::digest(raw.as_bytes())) != field(&pack, "input_snapshot_sha256")? {
+            return Err(missing("stored batch digest mismatch"));
+        }
+        (
+            raw.clone(),
+            serde_json::from_str::<super::filing_batch::Batch>(raw).map_err(missing)?,
+        )
+    } else {
+        let batch = super::filing_batch::prefetch(db, org, input, now, currency, form).await?;
+        (canonicalize_jcs_string(&batch).map_err(missing)?, batch)
+    };
+    let mut aggregates = batch.aggregates(input, &data)?;
+    let digest = manifest
+        .wasm_module_sha256
+        .as_deref()
+        .or_else(|| data.parent.as_ref()?.component_digest.as_deref())
+        .ok_or_else(|| missing("form requires a signed component"))?;
+    let bytes = db
+        .module(
+            org,
+            data.parent
+                .as_ref()
+                .map_or(pack_id, |p| p.install_id.as_str()),
+        )
+        .await?;
+    let mut component = runner(&bytes, digest)?;
+    let deltas = component.run_period_procedure(&form.procedure, &snapshot)?;
+    let deltas: Vec<super::procedure::Delta> = serde_json::from_str(&deltas).map_err(missing)?;
+    for delta in &deltas {
+        delta.accumulate(&mut aggregates.tags, currency, &data)?;
+    }
+    let aggregates = Arc::new(aggregates);
+    let batch = canonicalize_jcs_string(&serde_json::json!({"input":batch,"deltas":deltas}))
+        .map_err(missing)?;
+    let file = component.compile_return(
+        &input.form_code,
+        &form.version,
+        &input.period,
+        &aggregates
+            .tags
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect::<Vec<_>>(),
+        &batch,
+    )?;
+    validate(&form.schema, schema, &file)?;
+    let id = TaxId::generate();
+    let facts = BTreeMap::new();
+    let mut findings = Vec::new();
+    let exp = u8::try_from(amount(&pack, "exponent")?).map_err(missing)?;
+    for (code, expr) in &form.controls {
+        let live = super::live_deadline();
+        let interrupt =
+            || input.base_snapshot_id.is_none() && cel::Interrupt::is_interrupted(&live);
+        if !Predicate::compile(expr)
+            .map_err(crate::domain::cel::RuleError::problem)?
+            .evaluate(&facts, aggregates.clone(), exp, &interrupt)
+            .map_err(crate::domain::cel::RuleError::problem)?
+        {
+            findings.push(code);
+        }
+    }
+    let sha = hex::encode(Sha256::digest(&file));
+    if let Some(replay) = &input.base_snapshot_id {
+        if sha != field(&pack, "file_digest")?
+            || amount(&pack, "refusals")? != i64::try_from(findings.len()).map_err(missing)?
+        {
+            return Err(missing("pinned return is not reproducible"));
+        }
+        return Ok(ReturnReceipt {
+            aggregate_id: replay.clone(),
+            outcome: if findings.is_empty() {
+                "ReadyForSign"
+            } else {
+                "CriticalRefused"
+            }
+            .into(),
+            content_sha256: sha,
+        });
+    }
+    if findings.is_empty() {
+        super::procedure::Procedure {
+            input,
+            code: &form.procedure,
+            pack: &pack,
+            currency,
+            snapshot: &snapshot,
+        }
+        .persist(db, ctx, &deltas, now)
+        .await?;
+    }
+    let pack_digest = field(&pack, "content_sha256")?;
+    let overlays = data.parent.iter().map(|p| serde_json::json!({"packId":manifest.pack_id,"sha256":pack_digest,"baseSha256":p.digest})).collect::<Vec<_>>();
+    let stale = !subscribed(db, org, &manifest.channel, now).await?;
+    insert(
+        db,
+        "tax_return_snapshot",
+        vec![
+            ("id", id.as_str().into()),
+            ("org_id", org.into()),
+            ("filing_unit_id", unit.into()),
+            ("form_code", input.form_code.as_str().into()),
+            ("reporting_period", input.period.as_str().into()),
+            (
+                "status",
+                if findings.is_empty() {
+                    "READY_FOR_SIGN"
+                } else {
+                    "REJECTED"
+                }
+                .into(),
+            ),
+            (
+                "cel_critical_refusal_count",
+                i64::try_from(findings.len()).map_err(missing)?.into(),
+            ),
+            ("pack_id", pack_id.into()),
+            ("pack_sha256", field(&pack, "content_sha256")?.into()),
+            (
+                "rule_snapshot_hash",
+                field(&pack, "rule_snapshot_hash")?.into(),
+            ),
+            (
+                "regional_overlays_jcs",
+                canonicalize_jcs_string(&overlays).map_err(missing)?.into(),
+            ),
+            ("engine_version", env!("CARGO_PKG_VERSION").into()),
+            (
+                "xsd_sha256",
+                hex::encode(Sha256::digest(schema.as_bytes())).into(),
+            ),
+            (
+                "cel_rules_sha256",
+                jcs_sha256_hex(&form.controls).map_err(missing)?.into(),
+            ),
+            ("knowledge_cutoff_at", now.into()),
+            (
+                "input_snapshot_sha256",
+                hex::encode(Sha256::digest(snapshot.as_bytes())).into(),
+            ),
+            ("input_snapshot_jcs", snapshot.into()),
+            ("exported_stale_pack", Param::Bool(stale)),
+        ],
+    )
+    .await?;
+    insert(
+        db,
+        "tax_return_file",
+        vec![
+            ("id", TaxId::generate().to_string().into()),
+            ("org_id", org.into()),
+            ("snapshot_id", id.as_str().into()),
+            ("encoding", "binary".into()),
+            ("content_sha256", sha.as_str().into()),
+            ("payload", Param::Bytes(file)),
+        ],
+    )
+    .await?;
+    for code in &findings {
+        insert(
+            db,
+            "tax_control_finding",
+            vec![
+                ("id", TaxId::generate().to_string().into()),
+                ("org_id", org.into()),
+                ("snapshot_id", id.as_str().into()),
+                ("rule_code", code.as_str().into()),
+                ("severity", "CRITICAL".into()),
+                ("detail", "signed control failed".into()),
+            ],
+        )
+        .await?;
+    }
+    Ok(ReturnReceipt {
+        aggregate_id: id,
+        outcome: if findings.is_empty() {
+            "ReadyForSign"
+        } else {
+            "CriticalRefused"
+        }
+        .into(),
+        content_sha256: sha,
+    })
+}

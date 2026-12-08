@@ -167,7 +167,11 @@ impl SemanticQuery for NativeSemanticQuery {
         Box::pin(async move {
             let map_err =
                 |e: aifina_store_sqlite::rusqlite::Error| SqliteOpenError::Backend(e.to_string());
-            if aifina_store_sqlite::adapters::payroll::reads::query_ability(&q.view_key).is_some() {
+            let tax = aifina_store_sqlite::adapters::tax::query_ability(&q.view_key).is_some();
+            if tax
+                || aifina_store_sqlite::adapters::payroll::reads::query_ability(&q.view_key)
+                    .is_some()
+            {
                 let (ctx_c, key, filters) = (ctx.clone(), q.view_key.clone(), q.filters.clone());
                 let now_ms = jiff::Timestamp::now().as_millisecond();
                 if key == "hr.pii_vault.reveal" {
@@ -194,9 +198,12 @@ impl SemanticQuery for NativeSemanticQuery {
                     .0
                     .with_reader(move |conn| {
                         let tx = conn.unchecked_transaction().map_err(map_err)?;
-                        let page = aifina_store_sqlite::adapters::payroll::reads::query(
-                            &tx, &ctx_c, &key, &filters, now_ms,
-                        );
+                        let read = if tax {
+                            aifina_store_sqlite::adapters::tax::query
+                        } else {
+                            aifina_store_sqlite::adapters::payroll::reads::query
+                        };
+                        let page = read(&tx, &ctx_c, &key, &filters, now_ms);
                         tx.commit().map_err(map_err)?;
                         Ok(page)
                     })
@@ -232,4 +239,20 @@ impl SemanticQuery for NativeSemanticQuery {
                 })?
         })
     }
+}
+
+pub(crate) fn receipt_data(
+    key: &str,
+    raw: Option<&str>,
+    mut metadata: serde_json::Value,
+) -> Result<serde_json::Value, ProblemDetails> {
+    if let Some(raw) = raw {
+        aifina_store_sqlite::adapters::tax::check_receipt(key, raw)?;
+        let result: serde_json::Map<String, serde_json::Value> = serde_json::from_str(raw)
+            .map_err(|e| ProblemDetails::from_code("aifina.tax.invalid_receipt", e.to_string()))?;
+        if let Some(fields) = metadata.as_object_mut() {
+            fields.extend(result);
+        }
+    }
+    Ok(metadata)
 }

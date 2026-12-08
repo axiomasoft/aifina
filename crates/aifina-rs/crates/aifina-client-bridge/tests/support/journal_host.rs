@@ -66,11 +66,20 @@ pub(super) async fn initialize() -> Result<
     )
     .await
     .map_err(|e| e.to_string())?;
-    let mut activation = envelope(
-        &org,
-        Call::new("lic.envelope.override", "license", Value::Null),
-    )?;
-    activation.payload_jcs = signed_license(&sk)?;
+    let activation = license_envelope(&org, "license", signed_license(&sk)?)?;
+    dispatch_command(&init.core, activation)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((root, dir, seal, org, init))
+}
+
+pub(super) fn license_envelope(
+    org: &OrgId,
+    key: &str,
+    raw: String,
+) -> Result<CommandEnvelopeDto, String> {
+    let mut activation = envelope(org, Call::new("lic.envelope.override", key, Value::Null))?;
+    activation.payload_jcs = raw;
     activation.actor_proof = Some(HumanActorProofDto {
         challenge_id: "metadata-test".into(),
         key_id: "key".into(),
@@ -79,8 +88,5 @@ pub(super) async fn initialize() -> Result<
         signature_b64: "c2ln".into(),
         attestation_level: "HardwareBacked".into(),
     });
-    dispatch_command(&init.core, activation)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok((root, dir, seal, org, init))
+    Ok(activation)
 }

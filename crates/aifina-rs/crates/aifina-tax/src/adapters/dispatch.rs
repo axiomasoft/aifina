@@ -1,0 +1,192 @@
+//! Typed command and query selection shared by both production transports.
+use super::storage::one;
+use super::{events, install, provision, records, returns, storage::missing, thresholds};
+pub use crate::ports::contracts::InstallRequest;
+use crate::ports::contracts::{AsOf, Reverse};
+use crate::{
+    domain::pack::Archive,
+    ports::{CountryTaxPackRunner, TaxStorePort},
+};
+use aifina_core::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
+use serde::{Deserialize, de::DeserializeOwned};
+/// Registered ability for each tax write operation.
+pub fn command_ability(k: &str) -> Option<&'static str> {
+    match k {
+        "tax.install_pack" => Some("studio.package.publish_prod"),
+        "tax.provision_filing_unit" | "tax.commit" | "tax.reverse" | "tax.compile_return" => {
+            Some("tax.calculation.run")
+        }
+        _ => None,
+    }
+}
+/// Registered ability for each tax query.
+pub fn query_ability(k: &str) -> Option<&'static str> {
+    matches!(k, "tax.quote" | "tax.evaluate_thresholds").then_some("tax.register.read")
+}
+/// Check the verified active role on direct transports before touching tenant facts.
+pub fn authorize(
+    ctx: &TenantCtx,
+    ability: Option<&str>,
+    standalone: bool,
+) -> Result<(), ProblemDetails> {
+    if standalone && ctx.active_role_id == "standalone_owner" {
+        return Ok(());
+    }
+    let persona = aifina_authz::PersonaId::parse(&ctx.active_role_id);
+    if let Some((persona, spec)) = persona.zip(ability.and_then(aifina_authz::lookup_ability))
+        && persona.spec().ability_mask.contains_bit(spec.bit_index)
+    {
+        return Ok(());
+    }
+    Err(
+        ProblemDetails::from_code("aifina.authz.access_denied", "role lacks tax capability")
+            .with_status(403),
+    )
+}
+fn parse<T: DeserializeOwned>(s: &str) -> Result<T, ProblemDetails> {
+    serde_json::from_str(s).map_err(missing)
+}
+/// Load archives, validate XML and instantiate digest-pinned components outside the domain.
+pub trait PackHost {
+    /// Concrete component instance.
+    type Runner: CountryTaxPackRunner;
+    /// Read bounded data archive.
+    fn archive(&self, req: &InstallRequest) -> Result<Archive, ProblemDetails>;
+    /// Worker-validated XML.
+    fn validate(&self, name: &str, xsd: &str, xml: &[u8]) -> Result<(), ProblemDetails>;
+    /// Load digest-checked component.
+    fn component(
+        &self,
+        module: &[u8],
+        digest: &str,
+        org: &str,
+        now: i64,
+    ) -> Result<Self::Runner, ProblemDetails>;
+}
+/// Bind a verified tenant to the organization before fetching a cached or new result.
+pub async fn verify_org(db: &mut impl TaxStorePort, ctx: &TenantCtx) -> Result<(), ProblemDetails> {
+    one(db,"SELECT id FROM core_organization WHERE id=$1 AND (tenant_account_id=$2 OR (tenant_account_id IS NULL AND substr(id,5)=substr($2,5)))",vec![ctx.org_id.as_str().into(),ctx.tenant_id.as_str().into()]).await.map(|_|()).map_err(|_|ProblemDetails::from_code("aifina.authz.access_denied","organization outside verified tenant").with_status(403))
+}
+/// Select one write after the transport has checked capabilities and reserved the idempotency key.
+pub async fn command(
+    db: &mut impl TaxStorePort,
+    host: &impl PackHost,
+    ctx: &TenantCtx,
+    key: &str,
+    payload: &str,
+    idempotency: &str,
+    now: i64,
+) -> Result<String, ProblemDetails> {
+    verify_org(db, ctx).await?;
+    let result = match key {
+        "tax.install_pack" => {
+            let req: InstallRequest = parse(payload)?;
+            canonicalize_jcs_string(
+                &install::install(
+                    db,
+                    ctx,
+                    host.archive(&req)?,
+                    &req.metadata,
+                    &req.target,
+                    now,
+                    |n, s, x| host.validate(n, s, x),
+                )
+                .await?,
+            )
+        }
+        "tax.provision_filing_unit" => {
+            let id = provision::provision(db, ctx, &parse(payload)?, now).await?;
+            canonicalize_jcs_string(&serde_json::json!({"aggregateId":id}))
+        }
+        "tax.commit" => {
+            let req: crate::application::engine::CommitRequest = parse(payload)?;
+            canonicalize_jcs_string(
+                &events::commit(
+                    db,
+                    ctx,
+                    &req.input,
+                    idempotency,
+                    req.reporting_period.as_deref(),
+                    now,
+                )
+                .await?,
+            )
+        }
+        "tax.reverse" => canonicalize_jcs_string(
+            &events::reverse(
+                db,
+                ctx,
+                &parse::<Reverse>(payload)?.event_id,
+                idempotency,
+                now,
+            )
+            .await?,
+        ),
+        "tax.compile_return" => canonicalize_jcs_string(
+            &returns::compile(
+                db,
+                ctx,
+                &parse(payload)?,
+                now,
+                |b, d| host.component(b, d, ctx.org_id.as_str(), now),
+                |n, s, x| host.validate(n, s, x),
+            )
+            .await?,
+        ),
+        _ => return Err(missing("unknown tax command")),
+    };
+    result.map_err(missing)
+}
+/// Read a tax view using the transaction's stable knowledge cutoff.
+pub async fn query(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    key: &str,
+    payload: &str,
+    now: i64,
+) -> Result<String, ProblemDetails> {
+    verify_org(db, ctx).await?;
+    match key {
+        "tax.quote" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct HistoricalQuote {
+                filing_unit_id: TaxId,
+                source_doc_id: aifina_core::DocumentId,
+                knowledge_cutoff_at: Option<i64>,
+            }
+            let req: HistoricalQuote = parse(payload)?;
+            let cutoff = req.knowledge_cutoff_at.unwrap_or(now);
+            if cutoff > now {
+                return Err(missing("knowledge cutoff exceeds server time"));
+            }
+            canonicalize_jcs_string(
+                &records::quote_document(
+                    db,
+                    ctx,
+                    &records::TaxContext {
+                        filing_unit_id: req.filing_unit_id,
+                        source_doc_id: req.source_doc_id,
+                    },
+                    cutoff,
+                )
+                .await?,
+            )
+        }
+        "tax.evaluate_thresholds" => canonicalize_jcs_string(
+            &thresholds::evaluate(db, ctx, parse::<AsOf>(payload)?.as_of_date).await?,
+        ),
+        _ => return Err(missing("unknown tax view")),
+    }
+    .map_err(missing)
+}
+/// Translate persisted refusals only for their own operation, including receipt replay.
+pub fn check_receipt(command: &str, raw: &str) -> Result<(), ProblemDetails> {
+    let value: serde_json::Value = parse(raw)?;
+    let code = match (command, value.get("outcome").and_then(|v| v.as_str())) {
+        ("tax.install_pack", Some("GoldenRefused")) => "aifina.tax.atcp_golden_dry_run_failed",
+        ("tax.compile_return", Some("CriticalRefused")) => "aifina.tax.ks_critical_refusal",
+        _ => return Ok(()),
+    };
+    Err(ProblemDetails::from_code(code, "refusal recorded in the tax audit log").with_status(422))
+}
