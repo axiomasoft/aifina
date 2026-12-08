@@ -21,6 +21,7 @@ biometric-proof = []
 test-hooks = []
 
 [dependencies]
+aifina-config-payroll = { workspace = true }
 aifina-ledger.workspace = true
 aifina-core = { workspace = true }
 aifina-licensing = { workspace = true }

@@ -102,6 +102,17 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "fin_vat_register_entry",
     "fin_lot_lineage_edge",
     "fin_storno_ceiling",
+    "fin_month_close_run",
+    "tax_vat_170_proportion_snap",
+    "tax_deferred_item_snap",
+    "tax_deferred_balance_snap",
+    // HR & Payroll (FK order: vault -> person -> slot -> employment -> efs1 & register)
+    "hr_pii_vault",
+    "hr_person",
+    "hr_staffing_slot",
+    "hr_employment",
+    "hr_efs1_outbox",
+    "pay_calc_register",
     // Tax, RegC, Sync, Fiscal, Print
     "tax_obligation",
     "tax_payer_state",

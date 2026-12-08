@@ -64,6 +64,8 @@ pub enum MetadataQuery {
     Coa(CoaQuery),
     /// Settlement open items, N-ary batches, allocations view, and account turnovers.
     Settlement(super::settlement_queries::SettlementQuery),
+    /// Month-close runs, preflight reports, VAT 170 proportion, and PBU 18 snapshots.
+    MonthClose(super::month_close::MonthCloseQuery),
 }
 /// Decode supported views, preserving legacy dispatch for other keys.
 pub fn query(key: &str, filters_json: &str) -> Result<Option<MetadataQuery>, ProblemDetails> {
@@ -72,6 +74,9 @@ pub fn query(key: &str, filters_json: &str) -> Result<Option<MetadataQuery>, Pro
     }
     if let Some(q) = super::settlement_queries::parse_query(key, filters_json)? {
         return Ok(Some(MetadataQuery::Settlement(q)));
+    }
+    if let Some(q) = super::month_close::parse_query(key, filters_json)? {
+        return Ok(Some(MetadataQuery::MonthClose(q)));
     }
     if let Some(coa) = crate::adapters::coa::parse_query(key, filters_json)? {
         return Ok(Some(MetadataQuery::Coa(coa)));

@@ -17,17 +17,18 @@ use super::codec::{batch_from_row, leg_from_row, open_item_from_row, rounding_mo
 use super::db_err;
 use super::locks::verify_writer_lock;
 
-pub(super) struct SqliteSettlementRepository<'a> {
-    pub(super) conn: &'a Connection,
-    pub(super) ctx: &'a TenantCtx,
-    pub(super) now_ms: i64,
-    pub(super) request_hash: String,
-    pub(super) idempotency_key: &'a str,
+pub(crate) struct SqliteSettlementRepository<'a> {
+    pub(crate) conn: &'a Connection,
+    pub(crate) ctx: &'a TenantCtx,
+    pub(crate) now_ms: i64,
+    pub(crate) request_hash: String,
+    pub(crate) idempotency_key: &'a str,
     pub(super) group_seq: u32,
+    pub(crate) active_close_run_id: Option<PrefixedUlid>,
 }
 
 impl<'a> SqliteSettlementRepository<'a> {
-    pub(super) fn new(
+    pub(crate) fn new(
         conn: &'a Connection,
         ctx: &'a TenantCtx,
         now_ms: i64,
@@ -41,6 +42,7 @@ impl<'a> SqliteSettlementRepository<'a> {
             request_hash,
             idempotency_key,
             group_seq: 0,
+            active_close_run_id: None,
         }
     }
 

@@ -196,3 +196,143 @@ pub struct AmendedTaxDeltaRecord {
     /// Commit timestamp in UTC milliseconds.
     pub created_at_ms: i64,
 }
+
+/// Pinned Chart-of-Accounts bindings for `MonthCloseDAG` (`Stage 0..11`), keyed by role name.
+///
+/// Resolved exclusively from the organization's CoA profile; caller overrides are rejected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MonthCloseAccountRoles {
+    /// Required map `role_key -> postable account code` (e.g. `"admin_overhead" -> "26"`).
+    pub bindings: std::collections::BTreeMap<String, String>,
+}
+
+/// Mandatory close role keys validated before first GL movement.
+pub const REQUIRED_CLOSE_ROLES: [&str; 25] = [
+    "fa_depreciation",
+    "intangible_amort",
+    "lease_interest",
+    "prepaid_expense",
+    "deferred_revenue",
+    "vacation_reserve",
+    "inventory",
+    "doubtful_debt",
+    "service_pool",
+    "auxiliary_pool",
+    "manufacturing_overhead",
+    "main_production",
+    "admin_overhead",
+    "selling_expense",
+    "revenue",
+    "cogs",
+    "selling_close",
+    "admin_close",
+    "sales_pnl_hub",
+    "other_income",
+    "other_expense",
+    "other_pnl_hub",
+    "profit_summary",
+    "current_tax_expense",
+    "deferred_tax_pnl",
+];
+
+/// Additional tax/equity/year-end close roles.
+pub const EXTRA_CLOSE_ROLES: [&str; 12] = [
+    "special_regime_pnl",
+    "year_reformation_hub",
+    "profit_tax_payable",
+    "special_tax_payable",
+    "vat_payable",
+    "vat_input_pool",
+    "deferred_tax_asset",
+    "deferred_tax_liability",
+    "deferred_tax_oci",
+    "retained_earnings",
+    "uncovered_loss",
+    "cash_in_transit",
+];
+
+impl MonthCloseAccountRoles {
+    /// Looks up a pinned role code, failing closed if absent.
+    pub fn code(&self, role: &str) -> Result<&str, ProblemDetails> {
+        self.bindings
+            .get(role)
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.ledger.missing_close_role",
+                    format!("missing close account role `{role}`"),
+                )
+                .with_status(422)
+            })
+    }
+
+    /// Returns all configured account codes for CoA verification.
+    #[must_use]
+    pub fn all_codes(&self) -> Vec<&str> {
+        self.bindings.values().map(String::as_str).collect()
+    }
+
+    /// Validates that every mandatory close role binding is present and non-empty.
+    pub fn validate(&self) -> Result<(), ProblemDetails> {
+        for r in REQUIRED_CLOSE_ROLES.into_iter().chain(EXTRA_CLOSE_ROLES) {
+            let _ = self.code(r)?;
+        }
+        Ok(())
+    }
+
+    /// Builds a role map from `(role, code)` pairs.
+    #[must_use]
+    pub fn from_pairs(pairs: &[(&str, &str)]) -> Self {
+        Self {
+            bindings: pairs
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect(),
+        }
+    }
+}
+
+/// Pinned month-close policy snapshot persisted in `org_setting` (`ledger.month_close_policy`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PinnedMonthClosePolicy {
+    /// Effective date from which admin overhead is forced to period cost (`FSBU 10`).
+    pub force_period_cost_from: BusinessDate,
+    /// Whether direct costing is enabled prior to `force_period_cost_from`.
+    pub direct_costing_enabled: bool,
+    /// Maximum allowed business days for stale cash-in-transit items (`57.01`).
+    pub transit_max_business_days: u16,
+    /// Exact rational threshold for separate-VAT de-minimis barrier (`5/100`).
+    pub vat_barrier_threshold: RationalRate,
+    /// Exact rational cap on prior-year tax loss carryforward (`50/100`).
+    pub loss_carryforward_cap: RationalRate,
+    /// Federal budget share of total profit tax rate.
+    pub profit_tax_fb_rate: RationalRate,
+    /// Regional budget share of total profit tax rate.
+    pub profit_tax_rb_rate: RationalRate,
+    /// Explicit rounding mode for all tax/close calculations.
+    pub rounding: RoundingMode,
+    /// Whether special simplified tax regime applies instead of general profit tax.
+    #[serde(default)]
+    pub special_tax_regime: bool,
+    /// Verified content package SHA-256 hex digest.
+    pub pack_sha256: String,
+    /// Canonical JCS SHA-256 digest of this pinned policy snapshot.
+    pub rule_snapshot_hash: String,
+    /// Pinned month-close CoA account roles.
+    pub roles: MonthCloseAccountRoles,
+}
+
+impl PinnedMonthClosePolicy {
+    /// Validates every parameter, digest, and role binding before execution.
+    pub fn validate(&self) -> Result<(), ProblemDetails> {
+        if self.transit_max_business_days == 0 {
+            return Err(invalid("transitMaxBusinessDays must be >= 1"));
+        }
+        require_sha256_hex("packSha256", &self.pack_sha256)?;
+        require_sha256_hex("ruleSnapshotHash", &self.rule_snapshot_hash)?;
+        self.roles.validate()
+    }
+}

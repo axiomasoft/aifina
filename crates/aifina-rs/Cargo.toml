@@ -43,6 +43,9 @@ members = [
     "crates/aifina-licensing",
     "crates/aifina-partners",
     "crates/aifina-migration",
+
+    # --- Layer 8: Industry Configurations ---
+    "../../configs/payroll",
 ]
 
 [workspace.package]
@@ -114,6 +117,7 @@ aifina-parties        = { path = "crates/aifina-parties", default-features = fal
 aifina-ledger         = { path = "crates/aifina-ledger", default-features = false }
 aifina-studio         = { path = "crates/aifina-studio", default-features = false }
 aifina-testkit        = { path = "crates/aifina-testkit", default-features = false }
+aifina-config-payroll = { path = "../../configs/payroll", default-features = false }
 
 # 1. Runtime, Time (`jiff 0.2`), HTTP/WS Server, OpenAPI 3.1 & Stateless MCP
 tokio              = { version = "1.43", features = ["full"] }

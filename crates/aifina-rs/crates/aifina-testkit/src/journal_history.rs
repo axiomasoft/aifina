@@ -16,6 +16,8 @@ pub fn predecessor_schema(postgres: bool) -> Result<String, String> {
         if new.contains(table.name)
             || settlement_tables::is_settlement_table(table.name)
             || aifina_schema_gen::fx_revaluation_tables::is_fx_revaluation_table(table.name)
+            || aifina_schema_gen::month_close_tables::is_month_close_table(table.name)
+            || aifina_schema_gen::payroll_tables::is_payroll_table(table.name)
         {
             continue;
         }

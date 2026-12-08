@@ -1114,6 +1114,32 @@ impl CommandBus for SqliteLocalCommandBus {
                         .or_else(|| parsed.get("lotId"))
                         .and_then(serde_json::Value::as_str)
                         .map_or_else(|| ctx.org_id.to_string(), str::to_owned);
+                } else if let Some(result) =
+                    aifina_store_sqlite::adapters::month_close::dispatch_or_payroll(
+                        self.authority_signing_key
+                            .as_ref()
+                            .map(|sk| crate::adapters::build_payroll_handler(&sk.to_bytes()))
+                            .as_deref(),
+                        conn,
+                        ctx,
+                        &cmd.command_key,
+                        user_payload,
+                        &cmd.idempotency_key,
+                        now_ms,
+                    )?
+                {
+                    let parsed: serde_json::Value = serde_json::from_str(&result).map_err(|e| {
+                        ProblemDetails::from_code("aifina.ledger.invalid_receipt", e.to_string())
+                    })?;
+                    aggregate_id = parsed
+                        .get("closeRunId")
+                        .or_else(|| parsed.get("registerRowId"))
+                        .or_else(|| parsed.get("employmentId"))
+                        .or_else(|| parsed.get("staffingSlotId"))
+                        .or_else(|| parsed.get("efs1OutboxId"))
+                        .or_else(|| parsed.get("importKey"))
+                        .and_then(serde_json::Value::as_str)
+                        .map_or_else(|| ctx.org_id.to_string(), str::to_owned);
                 } else {
                     aifina_store_sqlite::adapters::metadata::dispatch(
                         conn,
@@ -1562,6 +1588,7 @@ impl LocalCoreEngine {
                 aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(conn)?;
                 aifina_store_sqlite::apply_journal_migration(conn)?;
                 aifina_store_sqlite::apply_settlement_migration(conn)?;
+                aifina_store_sqlite::apply_month_close_migration(conn)?;
                 aifina_store_sqlite::licensing::apply_sqlite_licensing_migrations(conn).map_err(
                     |p| {
                         aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
@@ -1909,6 +1936,7 @@ impl LocalCoreEngine {
                     aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(c)?;
                     aifina_store_sqlite::apply_journal_migration(c)?;
                     aifina_store_sqlite::apply_settlement_migration(c)?;
+                    aifina_store_sqlite::apply_month_close_migration(c)?;
                     aifina_store_sqlite::licensing::apply_sqlite_licensing_migrations(c).map_err(
                         |p| {
                             aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(

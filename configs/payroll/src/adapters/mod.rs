@@ -1,0 +1,162 @@
+//! Host-injectable [`PayrollCommandHandler`] adapter bridging `configs/payroll` into PG & SQLite.
+
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::BoxFuture;
+use aifina_ports::ports::payroll::{
+    DynAsyncPayrollRepo, DynSyncPayrollRepo, PayrollCommandHandler,
+};
+use futures_util::FutureExt;
+
+use crate::application::hr::{
+    CreateStaffingSlotCommand, HireEmploymentCommand, HrVaultKeys, SubmitSignedEfs1Command,
+    TerminateEmploymentCommand, create_staffing_slot, hire_employment, submit_signed_efs1,
+    terminate_employment,
+};
+use crate::application::payroll::{
+    ImportZupReflectionCommand, PostPayrollLiteCommand, calculate_salary_only,
+    import_zup_reflection, post_payroll_lite,
+};
+use crate::domain::{SalaryProrationInput, payroll_err};
+use crate::ports::{AsyncRepoAdapter, PayrollRepo, SyncRepoAdapter};
+
+/// Production payroll command handler assembled by `aifina-api` and `aifina-client-bridge`.
+#[derive(Clone)]
+pub struct PayrollHandler {
+    keys: HrVaultKeys,
+}
+
+impl PayrollHandler {
+    /// Creates a handler bound to host-provisioned HR vault keys.
+    #[must_use]
+    pub fn new(keys: HrVaultKeys) -> Self {
+        Self { keys }
+    }
+}
+
+/// Static ability map for HR & payroll write commands.
+#[must_use]
+pub fn payroll_command_ability(key: &str) -> Option<&'static str> {
+    match key {
+        "hr.staffing_slot.create"
+        | "hr.order.hire"
+        | "hr.order.terminate"
+        | "hr.efs1.submit_signed" => Some("hr.order.manage"),
+        "payroll.run.calculate" => Some("payroll.run.calculate"),
+        "payroll.run.post" | "payroll.zup.import_reflection" => Some("payroll.run.post"),
+        _ => None,
+    }
+}
+
+/// Static query ability map for HR & payroll read views.
+#[must_use]
+pub fn payroll_query_ability(key: &str) -> Option<&'static str> {
+    match key {
+        "hr.person.read" | "hr.employment.list" | "hr.efs1.outbox" => Some("hr.employee.read"),
+        "payroll.summary.read" => Some("payroll.summary.read"),
+        "payroll.register.read" | "hr.pii_vault.reveal" => Some("payroll.sensitive.read"),
+        _ => None,
+    }
+}
+
+fn parse<T: serde::de::DeserializeOwned>(raw: &str, k: &str) -> Result<T, ProblemDetails> {
+    serde_json::from_str(raw).map_err(|e| {
+        payroll_err(
+            "aifina.validation.invalid_payload",
+            format!("{k}: {e}"),
+            422,
+        )
+    })
+}
+
+async fn dispatch_inner<R: PayrollRepo>(
+    keys: &HrVaultKeys,
+    ctx: &TenantCtx,
+    repo: &mut R,
+    key: &str,
+    raw: &str,
+    now: i64,
+) -> Result<Option<String>, ProblemDetails> {
+    let out = match key {
+        "hr.staffing_slot.create" => {
+            let id = create_staffing_slot(repo, parse::<CreateStaffingSlotCommand>(raw, key)?, now)
+                .await?;
+            canonicalize_jcs_string(&serde_json::json!({"staffingSlotId": id}))
+        }
+        "hr.order.hire" => {
+            let r = hire_employment(
+                repo,
+                ctx,
+                keys,
+                parse::<HireEmploymentCommand>(raw, key)?,
+                now,
+            )
+            .await?;
+            canonicalize_jcs_string(&r)
+        }
+        "hr.order.terminate" => {
+            let id =
+                terminate_employment(repo, parse::<TerminateEmploymentCommand>(raw, key)?, now)
+                    .await?;
+            canonicalize_jcs_string(&serde_json::json!({"efs1OutboxId": id}))
+        }
+        "hr.efs1.submit_signed" => {
+            let id =
+                submit_signed_efs1(repo, ctx, parse::<SubmitSignedEfs1Command>(raw, key)?, now)
+                    .await?;
+            canonicalize_jcs_string(
+                &serde_json::json!({"efs1OutboxId": id, "status": "SIGNED_SENT"}),
+            )
+        }
+        "payroll.run.calculate" => {
+            canonicalize_jcs_string(&calculate_salary_only(&parse::<SalaryProrationInput>(
+                raw, key,
+            )?)?)
+        }
+        "payroll.run.post" => {
+            let r = post_payroll_lite(repo, ctx, parse::<PostPayrollLiteCommand>(raw, key)?, now)
+                .await?;
+            canonicalize_jcs_string(&r)
+        }
+        "payroll.zup.import_reflection" => {
+            let r =
+                import_zup_reflection(repo, parse::<ImportZupReflectionCommand>(raw, key)?, now)
+                    .await?;
+            canonicalize_jcs_string(&r)
+        }
+        _ => return Ok(None),
+    };
+    out.map(Some)
+        .map_err(|e| payroll_err("aifina.payroll.serialize_failed", e.to_string(), 500))
+}
+
+impl PayrollCommandHandler for PayrollHandler {
+    fn ability(&self, key: &str) -> Option<&'static str> {
+        payroll_command_ability(key)
+    }
+    fn dispatch_async<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        repo: &'a mut dyn DynAsyncPayrollRepo,
+        key: &'a str,
+        raw: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, Result<Option<String>, ProblemDetails>> {
+        Box::pin(async move {
+            let mut ad = AsyncRepoAdapter(repo);
+            dispatch_inner(&self.keys, ctx, &mut ad, key, raw, now).await
+        })
+    }
+    fn dispatch_sync(
+        &self,
+        ctx: &TenantCtx,
+        repo: &mut dyn DynSyncPayrollRepo,
+        key: &str,
+        raw: &str,
+        now: i64,
+    ) -> Result<Option<String>, ProblemDetails> {
+        let mut ad = SyncRepoAdapter(repo);
+        dispatch_inner(&self.keys, ctx, &mut ad, key, raw, now)
+            .now_or_never()
+            .ok_or_else(|| payroll_err("aifina.payroll.sync_yield", "sync yield", 500))?
+    }
+}

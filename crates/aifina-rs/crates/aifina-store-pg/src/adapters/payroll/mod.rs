@@ -1,0 +1,262 @@
+//! PostgreSQL 19 dependency-inverted `DynAsyncPayrollRepo` implementation for `configs/payroll`.
+
+mod mutations;
+pub mod reads;
+
+use aifina_core::{
+    BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
+};
+use aifina_ports::BoxFuture;
+use aifina_ports::ports::payroll::{
+    DynAsyncPayrollRepo, HrEmploymentRecord, HrPersonRecord, PayrollCommandHandler,
+    PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery, PayrollRepoReceipt,
+};
+use serde_json::Value;
+use sqlx::{PgConnection, Row};
+
+pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
+    let detail = error.to_string();
+    let (code, status) = if detail.contains("ERR_HR_SLOT_FTE_EXCEEDED")
+        || detail.contains("hr_efs1_signed_event_uq")
+        || detail.contains("hr_person_snils_uq")
+        || detail.contains("hr_person_inn_dedup_uq")
+        || detail.contains("pay_calc_import_key_uq")
+        || detail.contains("excl_pay_calc_active_time_overlap")
+        || detail.contains("ERR_PAY_PERIOD_CLOSED")
+        || detail.contains("ERR_PAY_REGISTER_IMMUTABLE")
+    {
+        ("aifina.payroll.conflict", 409)
+    } else if detail.contains("ERR_PAY_M1_RETRO_FORBIDDEN")
+        || detail.contains("ERR_HR_INVALID_DATE_RANGE")
+        || detail.contains("ERR_HR_SLOT_NOT_FOUND")
+        || detail.contains("pay_calc_register_org_id_employment_id_person_id_fkey")
+        || detail.contains("foreign key constraint")
+        || detail.contains("check constraint")
+    {
+        ("aifina.payroll.validation_failed", 422)
+    } else {
+        ("aifina.payroll.storage_error", 500)
+    };
+    ProblemDetails::from_code(code, detail).with_status(status)
+}
+
+/// Static capability map for HR / payroll write commands (mirrors `configs/payroll`).
+#[must_use]
+pub fn command_ability(key: &str) -> Option<&'static str> {
+    match key {
+        "hr.staffing_slot.create"
+        | "hr.order.hire"
+        | "hr.order.terminate"
+        | "hr.efs1.submit_signed" => Some("hr.order.manage"),
+        "payroll.run.calculate" => Some("payroll.run.calculate"),
+        "payroll.run.post" | "payroll.zup.import_reflection" => Some("payroll.run.post"),
+        _ => None,
+    }
+}
+
+/// Dispatches an HR / payroll command inside PG TX2 via the host-injected [`PayrollCommandHandler`].
+pub async fn dispatch(
+    handler: Option<&dyn PayrollCommandHandler>,
+    conn: &mut PgConnection,
+    ctx: &TenantCtx,
+    key: &str,
+    payload: &Value,
+    idempotency: &str,
+    now_ms: i64,
+) -> Result<Option<String>, ProblemDetails> {
+    if command_ability(key).is_none() {
+        return Ok(None);
+    }
+    let Some(h) = handler else {
+        return Err(ProblemDetails::from_code(
+            "aifina.payroll.handler_not_configured",
+            "payroll handler not registered on PgCommandBus",
+        )
+        .with_status(503));
+    };
+    let req_hash = jcs_sha256_hex(payload).map_err(db_err)?;
+    let raw = canonicalize_jcs_string(payload).map_err(db_err)?;
+    let mut repo = PgPayrollRepo {
+        conn,
+        ctx,
+        req_hash,
+        idempotency,
+        group_seq: 0,
+    };
+    h.dispatch_async(ctx, &mut repo, key, &raw, now_ms).await
+}
+
+pub(super) struct PgPayrollRepo<'a> {
+    pub(super) conn: &'a mut PgConnection,
+    pub(super) ctx: &'a TenantCtx,
+    pub(super) req_hash: String,
+    pub(super) idempotency: &'a str,
+    pub(super) group_seq: u32,
+}
+
+fn emp_from_row(r: &sqlx::postgres::PgRow) -> Result<HrEmploymentRecord, ProblemDetails> {
+    Ok(HrEmploymentRecord {
+        id: PrefixedUlid::parse(&r.try_get::<String, _>("id").map_err(db_err)?).map_err(db_err)?,
+        person_id: PrefixedUlid::parse(&r.try_get::<String, _>("person_id").map_err(db_err)?)
+            .map_err(db_err)?,
+        staffing_slot_id: r
+            .try_get::<Option<String>, _>("staffing_slot_id")
+            .map_err(db_err)?
+            .map(|s| PrefixedUlid::parse(&s))
+            .transpose()
+            .map_err(db_err)?,
+        direction_id: PrefixedUlid::parse(&r.try_get::<String, _>("direction_id").map_err(db_err)?)
+            .map_err(db_err)?,
+        employment_kind: r.try_get("employment_kind").map_err(db_err)?,
+        fte_fraction_bps: r.try_get("fte_fraction_bps").map_err(db_err)?,
+        rk_statutory_bps: r.try_get("rk_statutory_bps").map_err(db_err)?,
+        sn_statutory_bps: r.try_get("sn_statutory_bps").map_err(db_err)?,
+        is_executive_secret: r.try_get("is_executive_secret").map_err(db_err)?,
+        hired_on: BusinessDate::parse(&r.try_get::<String, _>("hired_on").map_err(db_err)?)
+            .map_err(db_err)?,
+        terminated_on: r
+            .try_get::<Option<String>, _>("terminated_on")
+            .map_err(db_err)?
+            .map(|s| BusinessDate::parse(&s))
+            .transpose()
+            .map_err(db_err)?,
+    })
+}
+
+impl DynAsyncPayrollRepo for PgPayrollRepo<'_> {
+    fn query<'a>(
+        &'a mut self,
+        q: PayrollRepoQuery,
+    ) -> BoxFuture<'a, Result<PayrollRepoAnswer, ProblemDetails>> {
+        Box::pin(async move {
+            let org = self.ctx.org_id.as_str();
+            match q {
+                PayrollRepoQuery::FindPersonByBlindIdx { snils, inn } => {
+                    let row = sqlx::query(
+                        "SELECT id,hr_pii_vault_id,snils_blind_idx,inn_blind_idx,tax_residency_kind,\
+                                is_eio_director,children_deduction_spec_jcs \
+                         FROM public.hr_person \
+                         WHERE org_id=$1 AND (snils_blind_idx=$2 OR ($3::text IS NOT NULL AND inn_blind_idx=$3)) LIMIT 1",
+                    )
+                    .bind(org).bind(&snils).bind(&inn)
+                    .fetch_optional(&mut *self.conn).await.map_err(db_err)?;
+                    let person = row
+                        .map(|r| {
+                            Ok(HrPersonRecord {
+                                id: PrefixedUlid::parse(
+                                    &r.try_get::<String, _>("id").map_err(db_err)?,
+                                )
+                                .map_err(db_err)?,
+                                hr_pii_vault_id: PrefixedUlid::parse(
+                                    &r.try_get::<String, _>("hr_pii_vault_id").map_err(db_err)?,
+                                )
+                                .map_err(db_err)?,
+                                snils_blind_idx: r.try_get("snils_blind_idx").map_err(db_err)?,
+                                inn_blind_idx: r.try_get("inn_blind_idx").map_err(db_err)?,
+                                tax_residency_kind: r
+                                    .try_get("tax_residency_kind")
+                                    .map_err(db_err)?,
+                                is_eio_director: r.try_get("is_eio_director").map_err(db_err)?,
+                                children_deduction_spec_jcs: r
+                                    .try_get("children_deduction_spec_jcs")
+                                    .map_err(db_err)?,
+                            })
+                        })
+                        .transpose()?;
+                    Ok(PayrollRepoAnswer::Person(person))
+                }
+                PayrollRepoQuery::LoadPersonEmployments(pid) => {
+                    let rows = sqlx::query(
+                        "SELECT id,person_id,staffing_slot_id,direction_id,employment_kind,\
+                                fte_fraction_bps,rk_statutory_bps,sn_statutory_bps,is_executive_secret,\
+                                hired_on,terminated_on \
+                         FROM public.hr_employment WHERE org_id=$1 AND person_id=$2 ORDER BY hired_on, id",
+                    )
+                    .bind(org).bind(pid.as_str())
+                    .fetch_all(&mut *self.conn).await.map_err(db_err)?;
+                    Ok(PayrollRepoAnswer::Employments(
+                        rows.iter().map(emp_from_row).collect::<Result<_, _>>()?,
+                    ))
+                }
+                PayrollRepoQuery::LoadEmployment(eid) => {
+                    let row = sqlx::query(
+                        "SELECT id,person_id,staffing_slot_id,direction_id,employment_kind,\
+                                fte_fraction_bps,rk_statutory_bps,sn_statutory_bps,is_executive_secret,\
+                                hired_on,terminated_on \
+                         FROM public.hr_employment WHERE org_id=$1 AND id=$2",
+                    )
+                    .bind(org).bind(eid.as_str())
+                    .fetch_optional(&mut *self.conn).await.map_err(db_err)?;
+                    Ok(PayrollRepoAnswer::Employment(
+                        row.as_ref().map(emp_from_row).transpose()?,
+                    ))
+                }
+                PayrollRepoQuery::LoadNonWorkingDates(from, to) => {
+                    let rows = sqlx::query(
+                        "SELECT cal_date FROM public.ref_production_calendar \
+                         WHERE superseded_by_id IS NULL AND cal_date >= $1 AND cal_date <= $2 \
+                           AND day_kind IN ('WEEKEND','HOLIDAY','NON_WORKING')",
+                    )
+                    .bind(from.to_string())
+                    .bind(to.to_string())
+                    .fetch_all(&mut *self.conn)
+                    .await
+                    .map_err(db_err)?;
+                    let dates = rows
+                        .iter()
+                        .map(|r| {
+                            BusinessDate::parse(
+                                &r.try_get::<String, _>("cal_date").map_err(db_err)?,
+                            )
+                            .map_err(db_err)
+                        })
+                        .collect::<Result<_, _>>()?;
+                    Ok(PayrollRepoAnswer::Dates(dates))
+                }
+                PayrollRepoQuery::LoadEngineMode => {
+                    let m: Option<String> = sqlx::query_scalar(
+                        "SELECT value::jsonb->>'mode' FROM public.org_setting WHERE org_id=$1 AND key='payroll.engine_mode'",
+                    )
+                    .bind(org).fetch_optional(&mut *self.conn).await.map_err(db_err)?;
+                    Ok(PayrollRepoAnswer::EngineMode(
+                        m.unwrap_or_else(|| "M1_LITE".into()),
+                    ))
+                }
+                PayrollRepoQuery::HasReflectionConflict {
+                    person_id,
+                    month,
+                    is_zup,
+                } => {
+                    let sql = if is_zup {
+                        "SELECT EXISTS(SELECT 1 FROM public.pay_calc_register WHERE org_id=$1 AND person_id=$2 AND in_period_month=$3 AND source_import_key IS NULL)"
+                    } else {
+                        "SELECT EXISTS(SELECT 1 FROM public.pay_calc_register WHERE org_id=$1 AND person_id=$2 AND in_period_month=$3 AND source_import_key IS NOT NULL)"
+                    };
+                    let exists: bool = sqlx::query_scalar(sql)
+                        .bind(org)
+                        .bind(person_id.as_str())
+                        .bind(&month)
+                        .fetch_one(&mut *self.conn)
+                        .await
+                        .map_err(db_err)?;
+                    Ok(PayrollRepoAnswer::Bool(exists))
+                }
+                PayrollRepoQuery::FindImportDigest(key) => {
+                    let dig: Option<String> = sqlx::query_scalar(
+                        "SELECT source_import_digest FROM public.pay_calc_register WHERE org_id=$1 AND source_import_key=$2 LIMIT 1",
+                    )
+                    .bind(org).bind(&key).fetch_optional(&mut *self.conn).await.map_err(db_err)?;
+                    Ok(PayrollRepoAnswer::OptString(dig))
+                }
+            }
+        })
+    }
+
+    fn mutate<'a>(
+        &'a mut self,
+        m: PayrollRepoMutation,
+        now_ms: i64,
+    ) -> BoxFuture<'a, Result<PayrollRepoReceipt, ProblemDetails>> {
+        Box::pin(mutations::execute_mutation(self, m, now_ms))
+    }
+}

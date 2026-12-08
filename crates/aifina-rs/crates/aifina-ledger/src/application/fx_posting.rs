@@ -54,6 +54,7 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
         p: &RevalPlan,
     ) -> Result<(PrefixedUlid, Option<JournalEntryId>, Option<JournalEntryId>), ProblemDetails>
     {
+        let cid = &fc.close_run_id;
         let (bu, nu) = if !p.separate_bu_nu_entries
             && p.delta_bu_minor != 0
             && p.delta_bu_minor == p.delta_nu_realized_minor
@@ -61,6 +62,7 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
             let eid = self
                 .post_fx_entry(
                     ec,
+                    cid.clone(),
                     p.delta_bu_minor,
                     p.delta_bu_minor.abs(),
                     p.delta_nu_realized_minor.abs(),
@@ -75,6 +77,7 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
                 Some(
                     self.post_fx_entry(
                         ec,
+                        cid.clone(),
                         p.delta_bu_minor,
                         p.delta_bu_minor.abs(),
                         0,
@@ -95,6 +98,7 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
                 Some(
                     self.post_fx_entry(
                         &nu_ec,
+                        cid.clone(),
                         p.delta_nu_realized_minor,
                         0,
                         p.delta_nu_realized_minor.abs(),
@@ -156,6 +160,7 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
     async fn post_fx_entry(
         &mut self,
         ec: &EntryCtx<'_>,
+        close_run_id: Option<PrefixedUlid>,
         signed: i64,
         base_abs: i64,
         nu_abs: i64,
@@ -247,10 +252,11 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
                 pairs: vec![make_pair(dr, cr, base_m, nu_m)],
             }],
         };
-        let sealed = PostingPipeline::commit_fx_revaluation(
+        let sealed = PostingPipeline::commit_fx_revaluation_for_close(
             self.repo,
             group,
             Some("fx_revaluation".into()),
+            close_run_id,
             ec.now_ms,
         )
         .await?;
@@ -274,6 +280,36 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
         Ok(())
     }
 
+    /// Reverses all active Stage 2 FX revaluation facts emitted by `prior_close_run_id`.
+    pub async fn reverse_by_close_run(
+        &mut self,
+        book: BookScope,
+        eval_date: BusinessDate,
+        prior_close_run_id: &PrefixedUlid,
+        new_close_run_id: Option<PrefixedUlid>,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<Vec<JournalEntryId>, ProblemDetails> {
+        let mut out = Vec::new();
+        for f in self
+            .repo
+            .load_active_stage2_revaluations(book, eval_date, Some(prior_close_run_id))
+            .await?
+        {
+            let (bu, nu) = self
+                .reverse_fact_with_close_run(
+                    &f,
+                    eval_date,
+                    reason,
+                    new_close_run_id.clone(),
+                    now_ms,
+                )
+                .await?;
+            push_unique(&mut out, bu, nu);
+        }
+        Ok(out)
+    }
+
     pub(crate) async fn reverse_fact(
         &mut self,
         f: &FxRevaluationRecord,
@@ -281,7 +317,20 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
         reason: &str,
         now_ms: i64,
     ) -> Result<(), ProblemDetails> {
-        let mk_rev = |eid: JournalEntryId| ReverseCommand {
+        self.reverse_fact_with_close_run(f, occurred_on, reason, None, now_ms)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn reverse_fact_with_close_run(
+        &mut self,
+        f: &FxRevaluationRecord,
+        occurred_on: BusinessDate,
+        reason: &str,
+        close_run_id: Option<PrefixedUlid>,
+        now_ms: i64,
+    ) -> Result<(Option<JournalEntryId>, Option<JournalEntryId>), ProblemDetails> {
+        let mk = |eid| ReverseCommand {
             entry_id: eid,
             occurred_on,
             reason: reason.to_owned(),
@@ -291,31 +340,37 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
             vat_period: None,
             vat_sheet_kind: None,
         };
-        let rev_bu = match &f.bu_entry_id {
-            Some(eid) => Some(
-                RedStornoService::reverse(self.repo, mk_rev(eid.clone()), now_ms)
-                    .await?
-                    .identities[0]
-                    .id
-                    .clone(),
-            ),
-            None => None,
+        let rev_bu = if let Some(eid) = &f.bu_entry_id {
+            let s = RedStornoService::reverse_with_close_run(
+                self.repo,
+                mk(eid.clone()),
+                close_run_id.clone(),
+                now_ms,
+            )
+            .await?;
+            Some(s.identities[0].id.clone())
+        } else {
+            None
         };
         let rev_nu = match &f.nu_entry_id {
             Some(eid) if f.bu_entry_id.as_ref() == Some(eid) => rev_bu.clone(),
-            Some(eid) => Some(
-                RedStornoService::reverse(self.repo, mk_rev(eid.clone()), now_ms)
-                    .await?
-                    .identities[0]
-                    .id
-                    .clone(),
-            ),
+            Some(eid) => {
+                let s = RedStornoService::reverse_with_close_run(
+                    self.repo,
+                    mk(eid.clone()),
+                    close_run_id.clone(),
+                    now_ms,
+                )
+                .await?;
+                Some(s.identities[0].id.clone())
+            }
             None => None,
         };
         let fc = f.functional_currency;
         let inv = FxRevaluationRecord {
             id: gen_fx_id("fxr")?,
             eval_date: occurred_on,
+            close_run_id,
             source_id: format!("rev:{}", f.id),
             reversal_of_id: Some(f.id.clone()),
             prev_rate_nano: f.new_rate_nano,
@@ -327,12 +382,13 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
             delta_nu_base: money(-f.delta_nu_base.minor, fc)?,
             settled_nu_hist: Money::zero(fc),
             delta_nu_realized: money(-f.delta_nu_realized.minor, fc)?,
-            bu_entry_id: rev_bu,
-            nu_entry_id: rev_nu,
+            bu_entry_id: rev_bu.clone(),
+            nu_entry_id: rev_nu.clone(),
             created_at_ms: now_ms,
             ..f.clone()
         };
-        self.repo.insert_fx_revaluation(&inv).await
+        self.repo.insert_fx_revaluation(&inv).await?;
+        Ok((rev_bu, rev_nu))
     }
 }
 

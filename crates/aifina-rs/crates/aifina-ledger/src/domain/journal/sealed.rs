@@ -19,6 +19,10 @@ pub enum JournalEntryKind {
     CostAdjustment,
     /// Multi-mode foreign-exchange revaluation (`fx_revaluation`).
     FxRevaluation,
+    /// Month-close DAG posting (`month_close`).
+    MonthClose,
+    /// Year-end balance reformation (`year_reformation`).
+    YearReformation,
 }
 
 impl JournalEntryKind {
@@ -32,6 +36,8 @@ impl JournalEntryKind {
             Self::SettlementReclass => "settlement_reclass",
             Self::CostAdjustment => "cost_adjustment",
             Self::FxRevaluation => "fx_revaluation",
+            Self::MonthClose => "month_close",
+            Self::YearReformation => "year_reformation",
         }
     }
 }
@@ -64,6 +70,9 @@ pub struct EntryIdentity {
     /// Per-line reversal links for `settlement_reclass` (empty for regular/storno entries).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub line_reversals: Vec<Option<LineReversalRef>>,
+    /// Month-close run identity when emitted or reversed by `MonthCloseDAG`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_run_id: Option<PrefixedUlid>,
 }
 /// Tenant-owned immutable group with all identities needed for replay and reversal.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -77,4 +86,7 @@ pub struct SealedGroup {
     pub posting: PostingGroup,
     /// Header and line identities in emission order.
     pub identities: Vec<EntryIdentity>,
+    /// Forces dual-leg `is_sensitive_entry = true` for payroll postings regardless of article slot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force_sensitive: bool,
 }

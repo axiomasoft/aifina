@@ -136,6 +136,8 @@ pub fn command_ability(key: &str, sandbox: bool) -> Option<&'static str> {
         }),
         "info.version.supersede" | "calc.accrual.record" => Some("ledger.entry.post"),
         _ => crate::adapters::coa::command_ability(key)
-            .or_else(|| aifina_ledger::adapters::ability(key)),
+            .or_else(|| aifina_ledger::adapters::ability(key))
+            .or_else(|| aifina_ledger::adapters::month_close::ability(key))
+            .or_else(|| crate::adapters::payroll::command_ability(key)),
     }
 }

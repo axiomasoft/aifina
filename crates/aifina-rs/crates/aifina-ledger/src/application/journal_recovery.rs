@@ -186,6 +186,7 @@ pub fn recover_group(
             reversal,
             entry_kind: None,
             line_reversals: Vec::new(),
+            close_run_id: None,
         });
         posting.entries.push(JournalEntry {
             book_code: header.book,
@@ -200,5 +201,6 @@ pub fn recover_group(
         reason: None,
         posting,
         identities,
+        force_sensitive: false,
     })
 }

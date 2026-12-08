@@ -67,6 +67,22 @@ impl JournalRepository for Repository<'_> {
         }
         if self.soft_override {
             crate::adapters::periods::admission::admit(self.conn, self.ctx, group)?;
+        } else {
+            for (entry, ident) in group.posting.entries.iter().zip(&group.identities) {
+                if let Some(ref run_id) = ident.close_run_id {
+                    let occurred = entry.occurred_on.unwrap_or(group.posting.occurred_on);
+                    let d = occurred.inner();
+                    let period = format!("{:04}-{:02}", d.year(), d.month());
+                    crate::adapters::periods::admission::admit_close_run_entry(
+                        self.conn,
+                        self.ctx,
+                        run_id.as_str(),
+                        entry.book_code.as_str(),
+                        &period,
+                        ident.id.as_str(),
+                    )?;
+                }
+            }
         }
         let emitted_books: Vec<&str> = group
             .posting

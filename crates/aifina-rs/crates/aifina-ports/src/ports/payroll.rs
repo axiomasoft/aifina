@@ -1,0 +1,345 @@
+//! Dependency-inverted payroll & HR port contracts (`0` runtime/DB/config dependencies).
+//!
+//! `aifina-store-pg` and `aifina-store-sqlite` implement [`DynAsyncPayrollRepo`] /
+//! [`DynSyncPayrollRepo`], while `configs/payroll` implements [`PayrollCommandHandler`].
+
+use aifina_core::{
+    BusinessDate, CurrencyCode, JournalEntryId, OrgId, PrefixedUlid, ProblemDetails, TenantCtx,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::BoxFuture;
+
+/// Fiscal-year payroll register projection row for `StickyPayrollRouter`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FiscalYearPayrollRow {
+    /// Owning organization ID.
+    pub org_id: OrgId,
+    /// Posting period (`YYYY-MM`).
+    pub in_period_month: String,
+    /// Optional department / CFD ID.
+    pub direction_id: Option<String>,
+    /// Cost account code (`20`/`25`/`26`/`44`).
+    pub cost_account: String,
+    /// Canonical person ID.
+    pub person_id: String,
+    /// Gross minor units.
+    pub gross_minor: i64,
+    /// Executive secret flag.
+    pub is_executive_secret: bool,
+}
+
+/// Dual-slot encrypted HR PII vault row (`hr_pii_vault`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HrPiiVaultRecord {
+    /// Vault row ULID (`hpv_...`).
+    pub id: PrefixedUlid,
+    /// Subject ULID (`sub_...`).
+    pub subject_id: PrefixedUlid,
+    /// 64-hex tenant-keyed SNILS blind index.
+    pub snils_hmac_sha256_hex: String,
+    /// Optional 64-hex tenant-keyed INN blind index.
+    pub inn_hmac_sha256_hex: Option<String>,
+    /// Operational PII AEAD ciphertext.
+    pub operational_pii_ciphertext: Option<Vec<u8>>,
+    /// Statutory 125-FZ archive PII AEAD ciphertext.
+    pub statutory_archive_ciphertext: Vec<u8>,
+    /// Archive lock state (`ACTIVE_HR`, ...).
+    pub archive_lock_state: String,
+}
+
+/// Canonical deduplicated natural person (`hr_person`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HrPersonRecord {
+    /// Person ULID (`pty_...`).
+    pub id: PrefixedUlid,
+    /// Vault row ULID.
+    pub hr_pii_vault_id: PrefixedUlid,
+    /// SNILS blind index.
+    pub snils_blind_idx: String,
+    /// Optional INN blind index.
+    pub inn_blind_idx: Option<String>,
+    /// Tax residency kind.
+    pub tax_residency_kind: String,
+    /// Sole executive body director flag.
+    pub is_eio_director: bool,
+    /// Canonical JCS children deduction spec.
+    pub children_deduction_spec_jcs: String,
+}
+
+/// Staffing slot (`hr_staffing_slot`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HrStaffingSlotRecord {
+    /// Slot ULID (`hsl_...`).
+    pub id: PrefixedUlid,
+    /// Department / CFD ULID.
+    pub direction_id: PrefixedUlid,
+    /// Position title.
+    pub position_title: String,
+    /// 5-char OKZ code.
+    pub okz_code_5: String,
+    /// SOUT hazard class.
+    pub sout_hazard_class: String,
+    /// FTE capacity (`10000 = 1.00 FTE`).
+    pub fte_limit_bps: i64,
+    /// Monthly base salary in minor units.
+    pub base_salary_minor: i64,
+    /// Active flag.
+    pub is_active: bool,
+}
+
+/// Individual employment or civil contract (`hr_employment`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HrEmploymentRecord {
+    /// Employment ULID (`emp_...`).
+    pub id: PrefixedUlid,
+    /// Owning `hr_person.id`.
+    pub person_id: PrefixedUlid,
+    /// Optional staffing slot.
+    pub staffing_slot_id: Option<PrefixedUlid>,
+    /// Department / CFD.
+    pub direction_id: PrefixedUlid,
+    /// Employment kind (`PRIMARY_TD`, `INTERNAL_CONCURRENT`, `GPH_SERVICE`, ...).
+    pub employment_kind: String,
+    /// FTE fraction (`0..=10000`).
+    pub fte_fraction_bps: i64,
+    /// Regional coefficient bps (`10000 = 1.00`).
+    pub rk_statutory_bps: i64,
+    /// Northern allowance bps.
+    pub sn_statutory_bps: i64,
+    /// Executive secret flag.
+    pub is_executive_secret: bool,
+    /// Hire date.
+    pub hired_on: BusinessDate,
+    /// Optional termination date.
+    pub terminated_on: Option<BusinessDate>,
+}
+
+/// Atomic EFS-1 outbox record (`hr_efs1_outbox`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HrEfs1OutboxRecord {
+    /// Outbox ULID (`efs_...`).
+    pub id: PrefixedUlid,
+    /// Employment ULID.
+    pub employment_id: PrefixedUlid,
+    /// Signed order ID.
+    pub signed_event_id: String,
+    /// Event code (`HIRE`, `TERMINATION`, `GPH_START`, `GPH_END`, ...).
+    pub event_code: String,
+    /// GPH trauma insurance flag.
+    pub gph_trauma_insured: bool,
+    /// Event date.
+    pub event_date: BusinessDate,
+    /// Statutory deadline epoch ms.
+    pub statutory_deadline_ts: i64,
+    /// Lifecycle status (`QUEUED`, `SIGNED_SENT`, ...).
+    pub status: String,
+    /// Optional custody XML reference.
+    pub xml_vaulter_ref: Option<String>,
+}
+
+/// Append-only payroll register record (`pay_calc_register`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PayCalcRegisterRecord {
+    /// Register ULID (`pcr_...`).
+    pub id: PrefixedUlid,
+    /// Person ULID.
+    pub person_id: PrefixedUlid,
+    /// Employment ULID.
+    pub employment_id: PrefixedUlid,
+    /// Optional department / CFD.
+    pub direction_id: Option<PrefixedUlid>,
+    /// Accounting posting period (`YYYY-MM`).
+    pub in_period_month: String,
+    /// Economic period (`YYYY-MM`).
+    pub for_period_month: String,
+    /// Inclusive start date.
+    pub for_start_date: BusinessDate,
+    /// Inclusive end date.
+    pub for_end_date: BusinessDate,
+    /// Component class (`TIME_BASED`, `LUMP_SUM`, ...).
+    pub component_class: String,
+    /// Component code.
+    pub component_code: String,
+    /// Priority band.
+    pub priority_band: i32,
+    /// PIT income code (`2000`, ...).
+    pub pit_income_code: String,
+    /// PIT base group (`RES_MAIN_5STEP`, `EXEMPT`, ...).
+    pub pit_base_group: String,
+    /// Retro delta flag (must be `false` in M1 Lite).
+    pub is_retro_delta: bool,
+    /// Optional retro reason.
+    pub retro_reason: Option<String>,
+    /// Superseded flag.
+    pub is_superseded: bool,
+    /// Optional displaced entry ID.
+    pub displaces_entry_id: Option<PrefixedUlid>,
+    /// Worked units in thousandths.
+    pub worked_days_milli: i64,
+    /// Signed amount in minor units.
+    pub amount_minor: i64,
+    /// Mandatory sensitive flag (`true`).
+    pub is_sensitive_entry: bool,
+    /// External ZUP import key if imported.
+    pub source_import_key: Option<String>,
+    /// External ZUP import JCS SHA-256 digest.
+    pub source_import_digest: Option<String>,
+    /// Linked journal entry ID.
+    pub posted_entry_id: Option<JournalEntryId>,
+}
+
+/// Sensitive payroll GL posting payload (`is_sensitive_entry = true` on both legs & pairs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SensitivePayrollPosting {
+    /// Posting date.
+    pub occurred_on: BusinessDate,
+    /// Functional currency.
+    pub currency: CurrencyCode,
+    /// Debit account code.
+    pub debit_account_code: String,
+    /// Credit account code.
+    pub credit_account_code: String,
+    /// Positive amount in minor units.
+    pub amount_minor: i64,
+    /// Optional department / CFD (`None` for executive secret rollups).
+    pub direction_id: Option<PrefixedUlid>,
+    /// Optional article hot slot.
+    pub article_id: Option<PrefixedUlid>,
+    /// Audit description (zero raw PII).
+    pub description: String,
+}
+
+/// Typed read query sent from `configs/payroll` to Dual-DB store repositories.
+#[derive(Debug, Clone)]
+pub enum PayrollRepoQuery {
+    /// Deduplicates `hr_person` by SNILS or INN blind index.
+    FindPersonByBlindIdx {
+        /// SNILS blind index.
+        snils: String,
+        /// Optional INN blind index.
+        inn: Option<String>,
+    },
+    /// Loads all employments belonging to `person_id`.
+    LoadPersonEmployments(PrefixedUlid),
+    /// Loads a single employment by ID.
+    LoadEmployment(PrefixedUlid),
+    /// Loads non-working calendar dates in `[from, to]`.
+    LoadNonWorkingDates(BusinessDate, BusinessDate),
+    /// Reads active `payroll.engine_mode` (`M1_LITE` | `ZUP_FULL`).
+    LoadEngineMode,
+    /// Checks whether opposing reflection source already posted for `(person_id, month)`.
+    HasReflectionConflict {
+        /// Person ULID.
+        person_id: PrefixedUlid,
+        /// Posting month (`YYYY-MM`).
+        month: String,
+        /// `true` if caller is ZUP import, `false` if local M1 Lite.
+        is_zup: bool,
+    },
+    /// Looks up prior ZUP import digest by `import_key`.
+    FindImportDigest(String),
+}
+
+/// Typed read answer returned by Dual-DB store repositories.
+#[derive(Debug, Clone)]
+pub enum PayrollRepoAnswer {
+    /// Result of `FindPersonByBlindIdx`.
+    Person(Option<HrPersonRecord>),
+    /// Result of `LoadPersonEmployments`.
+    Employments(Vec<HrEmploymentRecord>),
+    /// Result of `LoadEmployment`.
+    Employment(Option<HrEmploymentRecord>),
+    /// Result of `LoadNonWorkingDates`.
+    Dates(Vec<BusinessDate>),
+    /// Result of `LoadEngineMode`.
+    EngineMode(String),
+    /// Result of `HasReflectionConflict`.
+    Bool(bool),
+    /// Result of `FindImportDigest`.
+    OptString(Option<String>),
+}
+
+/// Typed transactional mutation sent from `configs/payroll` to Dual-DB store repositories.
+#[derive(Debug, Clone)]
+pub enum PayrollRepoMutation {
+    /// Atomically inserts `hr_pii_vault` and `hr_person`.
+    InsertVaultAndPerson(HrPiiVaultRecord, HrPersonRecord),
+    /// Inserts `hr_staffing_slot`.
+    InsertStaffingSlot(HrStaffingSlotRecord),
+    /// Atomically inserts `hr_employment` and `hr_efs1_outbox`.
+    InsertEmploymentAndEfs1(HrEmploymentRecord, HrEfs1OutboxRecord),
+    /// Terminates employment and queues `hr_efs1_outbox`.
+    TerminateEmploymentAndEfs1(PrefixedUlid, BusinessDate, HrEfs1OutboxRecord),
+    /// Inserts one WORM `pay_calc_register` row.
+    InsertPayRegisterRow(PayCalcRegisterRecord),
+    /// Posts one sealed sensitive GL entry (`is_sensitive_entry = true`).
+    PostSensitiveEntry(SensitivePayrollPosting),
+    /// Marks EFS-1 outbox row `SIGNED_SENT`.
+    MarkEfs1SignedSent(PrefixedUlid, String),
+}
+
+/// Typed mutation receipt returned by Dual-DB store repositories.
+#[derive(Debug, Clone)]
+pub enum PayrollRepoReceipt {
+    /// Void acknowledgement.
+    Ack,
+    /// Sealed sensitive journal entry ID.
+    Entry(JournalEntryId),
+}
+
+/// Async (`Send`) store repository for PG TX2 execution.
+pub trait DynAsyncPayrollRepo: Send {
+    /// Executes one typed read query inside the open PG TX.
+    fn query<'a>(
+        &'a mut self,
+        q: PayrollRepoQuery,
+    ) -> BoxFuture<'a, Result<PayrollRepoAnswer, ProblemDetails>>;
+    /// Executes one typed write mutation inside the open PG TX.
+    fn mutate<'a>(
+        &'a mut self,
+        m: PayrollRepoMutation,
+        now_ms: i64,
+    ) -> BoxFuture<'a, Result<PayrollRepoReceipt, ProblemDetails>>;
+}
+
+/// Sync store repository for SQLite `BEGIN IMMEDIATE` execution.
+pub trait DynSyncPayrollRepo {
+    /// Executes one typed read query inside the open SQLite TX.
+    fn query(&mut self, q: PayrollRepoQuery) -> Result<PayrollRepoAnswer, ProblemDetails>;
+    /// Executes one typed write mutation inside the open SQLite TX.
+    fn mutate(
+        &mut self,
+        m: PayrollRepoMutation,
+        now_ms: i64,
+    ) -> Result<PayrollRepoReceipt, ProblemDetails>;
+}
+
+/// Host-injected payroll command dispatcher implemented by `configs/payroll`.
+pub trait PayrollCommandHandler: Send + Sync {
+    /// Returns the required RBAC ability for `key`, or `None` if not a payroll/HR command.
+    fn ability(&self, key: &str) -> Option<&'static str>;
+    /// Dispatches a payroll/HR command inside an async PG TX2.
+    fn dispatch_async<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        repo: &'a mut dyn DynAsyncPayrollRepo,
+        key: &'a str,
+        raw_json: &'a str,
+        now_ms: i64,
+    ) -> BoxFuture<'a, Result<Option<String>, ProblemDetails>>;
+    /// Dispatches a payroll/HR command inside a sync SQLite TX.
+    fn dispatch_sync(
+        &self,
+        ctx: &TenantCtx,
+        repo: &mut dyn DynSyncPayrollRepo,
+        key: &str,
+        raw_json: &str,
+        now_ms: i64,
+    ) -> Result<Option<String>, ProblemDetails>;
+}

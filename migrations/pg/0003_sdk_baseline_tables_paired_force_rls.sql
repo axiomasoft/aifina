@@ -3008,6 +3008,280 @@ CREATE TRIGGER trg_worm_fin_lot_lineage_edge_stmt BEFORE UPDATE OR DELETE ON pub
 DROP TRIGGER IF EXISTS trg_worm_fin_lot_lineage_edge_trunc ON public.fin_lot_lineage_edge;
 CREATE TRIGGER trg_worm_fin_lot_lineage_edge_trunc BEFORE TRUNCATE ON public.fin_lot_lineage_edge FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.fin_month_close_run
+CREATE TABLE IF NOT EXISTS public.fin_month_close_run (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    book_code TEXT COLLATE "C" NOT NULL CHECK (book_code IN ('RSBU', 'MGMT', 'MGMT_ELIM')),
+    posting_period TEXT COLLATE "C" NOT NULL CHECK (length(posting_period) = 7),
+    is_year_reformation BOOLEAN NOT NULL DEFAULT FALSE,
+    license_admission_epoch BIGINT NOT NULL DEFAULT 1,
+    input_fingerprint TEXT COLLATE "C" NOT NULL CHECK (length(input_fingerprint) = 64),
+    superseded_run_id TEXT COLLATE "C" CHECK ((superseded_run_id IS NULL OR (superseded_run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    precheck_36_report_jcs TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((precheck_36_report_jcs::jsonb IS NOT NULL)),
+    pbu18_rounded_terms_count BIGINT NOT NULL DEFAULT 0 CHECK (pbu18_rounded_terms_count >= 0),
+    pbu18_identity_residual_minor BIGINT NOT NULL DEFAULT 0,
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('RUNNING', 'SUCCEEDED', 'SUPERSEDED', 'FAILED_ROLLED_BACK')),
+    started_at BIGINT NOT NULL,
+    completed_at BIGINT,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, superseded_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
+    CHECK (ABS(pbu18_identity_residual_minor) <= ((pbu18_rounded_terms_count + 1) / 2))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_month_close_active_succeeded_uq ON public.fin_month_close_run (org_id, book_code, posting_period) WHERE (status = 'SUCCEEDED');
+CALL axioma.install_paired_force_rls('public', 'fin_month_close_run', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_month_close_run_trunc ON public.fin_month_close_run;
+CREATE TRIGGER trg_worm_fin_month_close_run_trunc BEFORE TRUNCATE ON public.fin_month_close_run FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_vat_170_proportion_snap
+CREATE TABLE IF NOT EXISTS public.tax_vat_170_proportion_snap (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    close_run_id TEXT COLLATE "C" NOT NULL CHECK (close_run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    vat_period TEXT COLLATE "C" NOT NULL CHECK (length(vat_period) = 7),
+    taxable_revenue_minor BIGINT NOT NULL CHECK (taxable_revenue_minor >= 0),
+    exempt_revenue_149_minor BIGINT NOT NULL CHECK (exempt_revenue_149_minor >= 0),
+    direct_exempt_cost_minor BIGINT NOT NULL CHECK (direct_exempt_cost_minor >= 0),
+    allocated_ohr_exempt_minor BIGINT NOT NULL CHECK (allocated_ohr_exempt_minor >= 0),
+    total_aggregate_cost_minor BIGINT NOT NULL CHECK (total_aggregate_cost_minor >= 0),
+    exempt_cost_share_ppm BIGINT NOT NULL CHECK (exempt_cost_share_ppm BETWEEN 0 AND 1000000),
+    barrier_5pct_passed BOOLEAN NOT NULL,
+    mixed_pool_vat_19_minor BIGINT NOT NULL DEFAULT 0 CHECK (mixed_pool_vat_19_minor >= 0),
+    deductible_6802_minor BIGINT NOT NULL DEFAULT 0 CHECK (deductible_6802_minor >= 0),
+    capitalized_cost_minor BIGINT NOT NULL DEFAULT 0 CHECK (capitalized_cost_minor >= 0),
+    posted_entry_id TEXT COLLATE "C" CHECK ((posted_entry_id IS NULL OR (posted_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, close_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    CHECK (total_aggregate_cost_minor = 0 OR barrier_5pct_passed = ((direct_exempt_cost_minor::numeric + allocated_ohr_exempt_minor) * 100 <= total_aggregate_cost_minor::numeric * 5)),
+    CHECK (NOT barrier_5pct_passed OR capitalized_cost_minor = 0),
+    CHECK (deductible_6802_minor + capitalized_cost_minor = mixed_pool_vat_19_minor)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tax_vat_170_run_period_uq ON public.tax_vat_170_proportion_snap (org_id, close_run_id, vat_period);
+CALL axioma.install_paired_force_rls('public', 'tax_vat_170_proportion_snap', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_vat_170_proportion_snap ON public.tax_vat_170_proportion_snap;
+CREATE TRIGGER trg_worm_tax_vat_170_proportion_snap BEFORE UPDATE OR DELETE ON public.tax_vat_170_proportion_snap FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_vat_170_proportion_snap_stmt ON public.tax_vat_170_proportion_snap;
+CREATE TRIGGER trg_worm_tax_vat_170_proportion_snap_stmt BEFORE UPDATE OR DELETE ON public.tax_vat_170_proportion_snap FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_vat_170_proportion_snap_trunc ON public.tax_vat_170_proportion_snap;
+CREATE TRIGGER trg_worm_tax_vat_170_proportion_snap_trunc BEFORE TRUNCATE ON public.tax_vat_170_proportion_snap FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_deferred_item_snap
+CREATE TABLE IF NOT EXISTS public.tax_deferred_item_snap (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    close_run_id TEXT COLLATE "C" NOT NULL CHECK (close_run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    pbu18_category TEXT COLLATE "C" NOT NULL,
+    pbu18_origin TEXT COLLATE "C" NOT NULL CHECK (pbu18_origin IN ('pnl_99', 'oci_83', 'equity_84')),
+    profit_tax_rate_num BIGINT NOT NULL CHECK (profit_tax_rate_num >= 0),
+    profit_tax_rate_den BIGINT NOT NULL CHECK (profit_tax_rate_den > 0),
+    object_kind TEXT COLLATE "C" NOT NULL CHECK (object_kind IN ('FA_ASSET','LEASE_ROU','LEASE_LIABILITY','OPEN_ITEM_FX','DOUBTFUL_DEBT','WIP_CONTRACT_PBU2','LOSS_LOT_283','PROVISION_96','INVENTORY_LOT','CESSION_LOSS_LOT')),
+    balance_nature TEXT COLLATE "C" NOT NULL CHECK (balance_nature IN ('ASSET', 'LIABILITY', 'CONTRA_ASSET')),
+    object_ulid TEXT COLLATE "C" NOT NULL CHECK (object_ulid ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    carrying_bu_minor BIGINT NOT NULL,
+    carrying_nu_minor BIGINT NOT NULL,
+    opening_td_minor BIGINT NOT NULL DEFAULT 0,
+    originated_td_minor BIGINT NOT NULL DEFAULT 0,
+    settled_td_minor BIGINT NOT NULL DEFAULT 0,
+    closing_td_minor BIGINT NOT NULL,
+    deferred_tax_minor BIGINT NOT NULL,
+    source_document_id TEXT COLLATE "C" CHECK ((source_document_id IS NULL OR (source_document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, close_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
+    CHECK (opening_td_minor + originated_td_minor - settled_td_minor = closing_td_minor),
+    CHECK (closing_td_minor = CASE WHEN balance_nature = 'ASSET' THEN carrying_bu_minor - carrying_nu_minor ELSE carrying_nu_minor - carrying_bu_minor END)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tax_deferred_item_unique_uq ON public.tax_deferred_item_snap (org_id, close_run_id, pbu18_category, pbu18_origin, profit_tax_rate_num, profit_tax_rate_den, object_kind, object_ulid);
+CREATE INDEX IF NOT EXISTS tax_deferred_item_object_idx ON public.tax_deferred_item_snap (org_id, object_kind, object_ulid, close_run_id);
+CALL axioma.install_paired_force_rls('public', 'tax_deferred_item_snap', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_deferred_item_snap ON public.tax_deferred_item_snap;
+CREATE TRIGGER trg_worm_tax_deferred_item_snap BEFORE UPDATE OR DELETE ON public.tax_deferred_item_snap FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_deferred_item_snap_stmt ON public.tax_deferred_item_snap;
+CREATE TRIGGER trg_worm_tax_deferred_item_snap_stmt BEFORE UPDATE OR DELETE ON public.tax_deferred_item_snap FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_deferred_item_snap_trunc ON public.tax_deferred_item_snap;
+CREATE TRIGGER trg_worm_tax_deferred_item_snap_trunc BEFORE TRUNCATE ON public.tax_deferred_item_snap FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_deferred_balance_snap
+CREATE TABLE IF NOT EXISTS public.tax_deferred_balance_snap (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    close_run_id TEXT COLLATE "C" NOT NULL CHECK (close_run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    posting_period TEXT COLLATE "C" NOT NULL,
+    pbu18_category TEXT COLLATE "C" NOT NULL,
+    pbu18_origin TEXT COLLATE "C" NOT NULL CHECK (pbu18_origin IN ('pnl_99', 'oci_83', 'equity_84')),
+    carrying_bu_minor BIGINT NOT NULL,
+    carrying_nu_minor BIGINT NOT NULL,
+    taxable_td_sum_minor BIGINT NOT NULL DEFAULT 0 CHECK (taxable_td_sum_minor >= 0),
+    deductible_td_sum_minor BIGINT NOT NULL DEFAULT 0 CHECK (deductible_td_sum_minor >= 0),
+    profit_tax_rate_num BIGINT NOT NULL CHECK (profit_tax_rate_num >= 0),
+    profit_tax_rate_den BIGINT NOT NULL CHECK (profit_tax_rate_den > 0),
+    target_ona_09_minor BIGINT NOT NULL CHECK (target_ona_09_minor >= 0),
+    target_ono_77_minor BIGINT NOT NULL CHECK (target_ono_77_minor >= 0),
+    delta_ona_09_minor BIGINT NOT NULL,
+    delta_ono_77_minor BIGINT NOT NULL,
+    rate_change_remeasure_minor BIGINT NOT NULL DEFAULT 0,
+    posted_entry_id TEXT COLLATE "C" CHECK ((posted_entry_id IS NULL OR (posted_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, close_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tax_deferred_balance_unique_uq ON public.tax_deferred_balance_snap (org_id, close_run_id, pbu18_category, pbu18_origin, profit_tax_rate_num, profit_tax_rate_den);
+CALL axioma.install_paired_force_rls('public', 'tax_deferred_balance_snap', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_tax_deferred_balance_snap ON public.tax_deferred_balance_snap;
+CREATE TRIGGER trg_worm_tax_deferred_balance_snap BEFORE UPDATE OR DELETE ON public.tax_deferred_balance_snap FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_deferred_balance_snap_stmt ON public.tax_deferred_balance_snap;
+CREATE TRIGGER trg_worm_tax_deferred_balance_snap_stmt BEFORE UPDATE OR DELETE ON public.tax_deferred_balance_snap FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_deferred_balance_snap_trunc ON public.tax_deferred_balance_snap;
+CREATE TRIGGER trg_worm_tax_deferred_balance_snap_trunc BEFORE TRUNCATE ON public.tax_deferred_balance_snap FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.hr_pii_vault
+CREATE TABLE IF NOT EXISTS public.hr_pii_vault (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    subject_id TEXT COLLATE "C" NOT NULL CHECK (subject_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    snils_hmac_sha256_hex TEXT COLLATE "C" NOT NULL CHECK (length(snils_hmac_sha256_hex) = 64),
+    inn_hmac_sha256_hex TEXT COLLATE "C" CHECK (inn_hmac_sha256_hex IS NULL OR length(inn_hmac_sha256_hex) = 64),
+    operational_pii_ciphertext BYTEA,
+    statutory_archive_ciphertext BYTEA NOT NULL,
+    archive_lock_state TEXT COLLATE "C" NOT NULL DEFAULT 'ACTIVE_HR' CHECK (archive_lock_state IN ('ACTIVE_HR','ARCHIVED_LOCKED_125FZ_50Y','ARCHIVED_LOCKED_125FZ_75Y')),
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS hr_pii_vault_snils_uq ON public.hr_pii_vault (org_id, snils_hmac_sha256_hex);
+CALL axioma.install_paired_force_rls('public', 'hr_pii_vault', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_hr_pii_vault_trunc ON public.hr_pii_vault;
+CREATE TRIGGER trg_worm_hr_pii_vault_trunc BEFORE TRUNCATE ON public.hr_pii_vault FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.hr_person
+CREATE TABLE IF NOT EXISTS public.hr_person (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    hr_pii_vault_id TEXT COLLATE "C" NOT NULL CHECK (hr_pii_vault_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    snils_blind_idx TEXT COLLATE "C" NOT NULL CHECK (length(snils_blind_idx) = 64),
+    inn_blind_idx TEXT COLLATE "C" CHECK (inn_blind_idx IS NULL OR length(inn_blind_idx) = 64),
+    tax_residency_kind TEXT COLLATE "C" NOT NULL DEFAULT 'RESIDENT_RF' CHECK (tax_residency_kind IN ('RESIDENT_RF','NONRES_EAEU_PRIV','NONRES_REMOTE_TD','NONRES_VKS','NONRES_FLAT30','FOREIGN_AGENT_30')),
+    is_eio_director BOOLEAN NOT NULL DEFAULT FALSE,
+    children_deduction_spec_jcs TEXT COLLATE "C" NOT NULL DEFAULT '[]' CHECK ((children_deduction_spec_jcs::jsonb IS NOT NULL)),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, hr_pii_vault_id) REFERENCES hr_pii_vault (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS hr_person_vault_uq ON public.hr_person (org_id, hr_pii_vault_id);
+CREATE UNIQUE INDEX IF NOT EXISTS hr_person_snils_uq ON public.hr_person (org_id, snils_blind_idx);
+CREATE UNIQUE INDEX IF NOT EXISTS hr_person_inn_dedup_uq ON public.hr_person (org_id, inn_blind_idx) WHERE (inn_blind_idx IS NOT NULL);
+CALL axioma.install_paired_force_rls('public', 'hr_person', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_hr_person_trunc ON public.hr_person;
+CREATE TRIGGER trg_worm_hr_person_trunc BEFORE TRUNCATE ON public.hr_person FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.hr_staffing_slot
+CREATE TABLE IF NOT EXISTS public.hr_staffing_slot (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    position_title TEXT COLLATE "C" NOT NULL CHECK (length(trim(position_title)) > 0),
+    okz_code_5 TEXT COLLATE "C" NOT NULL CHECK (length(okz_code_5) = 5),
+    sout_hazard_class TEXT COLLATE "C" NOT NULL DEFAULT 'CLASS_2_PERMISSIBLE' CHECK (sout_hazard_class IN ('CLASS_1_OPTIMAL','CLASS_2_PERMISSIBLE','CLASS_3_1','CLASS_3_2','CLASS_3_3','CLASS_3_4','CLASS_4_DANGEROUS')),
+    fte_limit_bps BIGINT NOT NULL CHECK (fte_limit_bps > 0),
+    base_salary_minor BIGINT NOT NULL CHECK (base_salary_minor >= 0),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT
+);
+CALL axioma.install_paired_force_rls('public', 'hr_staffing_slot', 'org_id', 'direction_id', NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_hr_staffing_slot_trunc ON public.hr_staffing_slot;
+CREATE TRIGGER trg_worm_hr_staffing_slot_trunc BEFORE TRUNCATE ON public.hr_staffing_slot FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.hr_employment
+CREATE TABLE IF NOT EXISTS public.hr_employment (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    staffing_slot_id TEXT COLLATE "C" CHECK ((staffing_slot_id IS NULL OR (staffing_slot_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_kind TEXT COLLATE "C" NOT NULL CHECK (employment_kind IN ('PRIMARY_TD','INTERNAL_CONCURRENT','EXTERNAL_CONCURRENT','GPH_SERVICE','NPD_SELF_EMPLOYED','EIO_NO_CONTRACT')),
+    fte_fraction_bps BIGINT NOT NULL DEFAULT 10000 CHECK (fte_fraction_bps BETWEEN 0 AND 10000),
+    rk_statutory_bps BIGINT NOT NULL DEFAULT 10000,
+    sn_statutory_bps BIGINT NOT NULL DEFAULT 0,
+    is_executive_secret BOOLEAN NOT NULL DEFAULT FALSE,
+    hired_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(hired_on)),
+    terminated_on TEXT COLLATE "C" CHECK ((terminated_on IS NULL OR (axioma.is_valid_iso_date(terminated_on)))),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, staffing_slot_id) REFERENCES hr_staffing_slot (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS hr_employment_org_id_person_uq ON public.hr_employment (org_id, id, person_id);
+CALL axioma.install_paired_force_rls('public', 'hr_employment', 'org_id', 'direction_id', NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_hr_employment_trunc ON public.hr_employment;
+CREATE TRIGGER trg_worm_hr_employment_trunc BEFORE TRUNCATE ON public.hr_employment FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.hr_efs1_outbox
+CREATE TABLE IF NOT EXISTS public.hr_efs1_outbox (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    signed_event_id TEXT COLLATE "C" NOT NULL CHECK (length(trim(signed_event_id)) > 0),
+    event_code TEXT COLLATE "C" NOT NULL CHECK (event_code IN ('HIRE','TERMINATION','TRANSFER','SUSPEND','RESUME','GPH_START','GPH_END','ETK_CHOICE')),
+    gph_trauma_insured BOOLEAN NOT NULL DEFAULT FALSE,
+    event_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(event_date)),
+    statutory_deadline_ts BIGINT NOT NULL,
+    status TEXT COLLATE "C" NOT NULL DEFAULT 'QUEUED' CHECK (status IN ('QUEUED','SIGNED_SENT','ACCEPTED_SFR','REJECTED')),
+    xml_vaulter_ref TEXT COLLATE "C",
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS hr_efs1_signed_event_uq ON public.hr_efs1_outbox (org_id, signed_event_id, employment_id, event_code);
+CALL axioma.install_paired_force_rls('public', 'hr_efs1_outbox', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_hr_efs1_outbox_trunc ON public.hr_efs1_outbox;
+CREATE TRIGGER trg_worm_hr_efs1_outbox_trunc BEFORE TRUNCATE ON public.hr_efs1_outbox FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_calc_register
+CREATE TABLE IF NOT EXISTS public.pay_calc_register (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" CHECK ((direction_id IS NULL OR (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    in_period_month TEXT COLLATE "C" NOT NULL CHECK (length(in_period_month) = 7),
+    for_period_month TEXT COLLATE "C" NOT NULL CHECK (length(for_period_month) = 7),
+    for_start_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(for_start_date)),
+    for_end_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(for_end_date)),
+    component_class TEXT COLLATE "C" NOT NULL DEFAULT 'TIME_BASED' CHECK (component_class IN ('TIME_BASED','LUMP_SUM','DEDUCTION')),
+    component_code TEXT COLLATE "C" NOT NULL,
+    priority_band BIGINT NOT NULL,
+    pit_income_code TEXT COLLATE "C" NOT NULL,
+    pit_base_group TEXT COLLATE "C" NOT NULL CHECK (pit_base_group IN ('RES_MAIN_5STEP','RES_RKSN_2STEP','RES_DIV_2STEP','NONRES_PRIV_5STEP','NONRES_30','EXEMPT')),
+    is_retro_delta BOOLEAN NOT NULL DEFAULT FALSE,
+    retro_reason TEXT COLLATE "C" CHECK (retro_reason IS NULL OR retro_reason IN ('ERROR_CORRECTION','RECALC_CURRENT')),
+    is_superseded BOOLEAN NOT NULL DEFAULT FALSE,
+    displaces_entry_id TEXT COLLATE "C" CHECK ((displaces_entry_id IS NULL OR (displaces_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    worked_days_milli BIGINT NOT NULL DEFAULT 0,
+    amount_minor BIGINT NOT NULL,
+    is_sensitive_entry BOOLEAN NOT NULL DEFAULT TRUE,
+    source_import_key TEXT COLLATE "C",
+    source_import_digest TEXT COLLATE "C",
+    posted_entry_id TEXT COLLATE "C" CHECK ((posted_entry_id IS NULL OR (posted_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, employment_id, person_id) REFERENCES hr_employment (org_id, id, person_id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, displaces_entry_id) REFERENCES pay_calc_register (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    CHECK (for_start_date <= for_end_date)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_calc_displace_uq ON public.pay_calc_register (org_id, displaces_entry_id, in_period_month) WHERE (displaces_entry_id IS NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_calc_import_key_uq ON public.pay_calc_register (org_id, source_import_key) WHERE (source_import_key IS NOT NULL);
+CREATE INDEX IF NOT EXISTS pay_calc_person_periods_idx ON public.pay_calc_register (org_id, person_id, in_period_month, for_period_month);
+CALL axioma.install_paired_force_rls('public', 'pay_calc_register', 'org_id', 'direction_id', 'is_sensitive_entry', false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_calc_register_trunc ON public.pay_calc_register;
+CREATE TRIGGER trg_worm_pay_calc_register_trunc BEFORE TRUNCATE ON public.pay_calc_register FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;
@@ -4272,8 +4546,8 @@ IF EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=NEW.org_id AND l.entry
 IF EXISTS(SELECT 1 FROM fin_journal_entry h JOIN fin_journal_line o ON o.org_id=h.org_id AND o.entry_id=h.reversal_of_id WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.storno_scope='full' AND NOT EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id AND l.storno_of_line_id=o.id AND abs(l.amount_minor)=o.amount_minor AND abs(l.base_amount_minor)=o.base_amount_minor AND abs(l.nu_amount_minor)=o.nu_amount_minor AND abs(l.qty_micro)=o.qty_micro)) THEN RAISE EXCEPTION 'ERR_FULL_STORNO_INCOMPLETE' USING ERRCODE='23514'; END IF;
 IF EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND (
  NOT (
-  (h.exact_emissions='["RSBU"]' AND h.group_count=1 AND h.recon_bridge_code IN ('TAX_TEMPORARY_DIFF','VALUATION_POLICY_DIFF')
-   AND (h.entry_kind='fx_revaluation' OR (h.reversal_of_id IS NOT NULL AND EXISTS(SELECT 1 FROM fin_journal_entry o WHERE o.org_id=h.org_id AND o.id=h.reversal_of_id AND o.entry_kind='fx_revaluation'))))
+  (h.exact_emissions='["RSBU"]' AND h.group_count=1 AND h.recon_bridge_code IN ('CURRENT_PROFIT_TAX','TAX_TEMPORARY_DIFF','VALUATION_POLICY_DIFF')
+   AND (h.entry_kind IN ('fx_revaluation','month_close','year_reformation') OR (h.entry_kind='regular' AND h.is_sensitive_entry) OR (h.reversal_of_id IS NOT NULL AND EXISTS(SELECT 1 FROM fin_journal_entry o WHERE o.org_id=h.org_id AND o.id=h.reversal_of_id AND (o.entry_kind IN ('fx_revaluation','month_close','year_reformation') OR o.is_sensitive_entry)))))
   OR (
    h.exact_emissions=CASE h.recon_bridge_code WHEN 'SCOPE_MGMT_ONLY' THEN '["MGMT"]' WHEN 'INTERCOMPANY_ELIMINATION' THEN '["MGMT_ELIM"]' ELSE '["RSBU","MGMT"]' END
    AND h.group_count=CASE WHEN h.recon_bridge_code IN ('SCOPE_MGMT_ONLY','INTERCOMPANY_ELIMINATION') THEN 1 ELSE 2 END
@@ -4336,5 +4610,261 @@ REVOKE ALL ON FUNCTION axioma.journal_seal_group() FROM PUBLIC;
 
 CREATE OR REPLACE VIEW public.fx_revaluation_schema_version AS SELECT 1 AS version;
 GRANT SELECT ON public.fx_revaluation_schema_version TO axioma_app, axioma_ledger_guard;
+
+-- PostgreSQL 19 guards for MonthCloseDAG (`fin_month_close_run` finalization & soft-post admission).
+
+CREATE OR REPLACE FUNCTION axioma.guard_month_close_run() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'ERR_MONTH_CLOSE_RUN_IMMUTABLE' USING ERRCODE = '23514';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status <> 'RUNNING' THEN
+            RAISE EXCEPTION 'ERR_MONTH_CLOSE_MUST_START_RUNNING' USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
+    -- UPDATE: only RUNNING -> SUCCEEDED | FAILED_ROLLED_BACK, RUNNING -> RUNNING (precheck update), or SUCCEEDED -> SUPERSEDED
+    IF OLD.status = 'RUNNING' AND NEW.status = 'RUNNING' THEN
+        IF NEW.org_id IS DISTINCT FROM OLD.org_id
+           OR NEW.book_code IS DISTINCT FROM OLD.book_code
+           OR NEW.posting_period IS DISTINCT FROM OLD.posting_period
+           OR NEW.input_fingerprint IS DISTINCT FROM OLD.input_fingerprint THEN
+            RAISE EXCEPTION 'ERR_MONTH_CLOSE_IMMUTABLE_KEY' USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF OLD.status = 'RUNNING' AND NEW.status IN ('SUCCEEDED', 'FAILED_ROLLED_BACK') THEN
+        IF NEW.status = 'SUCCEEDED' THEN
+            IF NEW.completed_at IS NULL
+               OR ABS(NEW.pbu18_identity_residual_minor) > ((NEW.pbu18_rounded_terms_count + 1) / 2)
+               OR COALESCE(current_setting('axioma.month_close_finalizing', true), '') <> NEW.id THEN
+                RAISE EXCEPTION 'ERR_MONTH_CLOSE_FINALIZE_GUARD' USING ERRCODE = '23514';
+            END IF;
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF OLD.status = 'SUCCEEDED' AND NEW.status = 'SUPERSEDED' THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'ERR_MONTH_CLOSE_INVALID_TRANSITION' USING ERRCODE = '23514';
+END $$;
+ALTER FUNCTION axioma.guard_month_close_run() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.guard_month_close_run() FROM PUBLIC;
+DROP TRIGGER IF EXISTS trg_guard_month_close_run ON public.fin_month_close_run;
+CREATE TRIGGER trg_guard_month_close_run
+    BEFORE INSERT OR UPDATE OR DELETE ON public.fin_month_close_run
+    FOR EACH ROW EXECUTE FUNCTION axioma.guard_month_close_run();
+
+CREATE OR REPLACE FUNCTION axioma.admit_close_run_entry(
+    p_close_run_id text,
+    p_book_code text,
+    p_period_id text,
+    p_entry_id text
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    v_org text := current_setting('axioma.org_id');
+    v_actor text := current_setting('axioma.actor_id');
+    v_epoch bigint;
+    v_status text;
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM public.fin_month_close_run
+        WHERE org_id = v_org AND id = p_close_run_id AND status = 'RUNNING'
+          AND book_code = p_book_code AND posting_period = p_period_id
+    ) THEN
+        RAISE EXCEPTION 'ERR_CLOSE_RUN_NOT_RUNNING' USING ERRCODE = '23514';
+    END IF;
+    SELECT lock_status, lock_epoch INTO v_status, v_epoch
+    FROM public.fin_period_lock
+    WHERE org_id = v_org AND book_code = p_book_code AND period_id = p_period_id
+    FOR SHARE;
+    IF v_status = 'SOFT_CLOSED' THEN
+        INSERT INTO public.fin_soft_post_admission
+            (org_id, entry_id, book_code, period_id, actor_id, lock_epoch, close_run_id, override_reason)
+        VALUES
+            (v_org, p_entry_id, p_book_code, p_period_id, v_actor, v_epoch, p_close_run_id, NULL)
+        ON CONFLICT (org_id, entry_id) DO NOTHING;
+    ELSIF v_status IN ('HARD_CLOSED', 'BFO_APPROVED_SEALED') THEN
+        RAISE EXCEPTION 'ERR_PERIOD_CLOSED' USING ERRCODE = '23514';
+    END IF;
+END $$;
+ALTER FUNCTION axioma.admit_close_run_entry(text, text, text, text) OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.admit_close_run_entry(text, text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.admit_close_run_entry(text, text, text, text) TO axioma_app;
+
+CREATE OR REPLACE FUNCTION axioma.finalize_month_close_run(
+    p_run_id text,
+    p_rounded_terms integer,
+    p_residual_minor bigint,
+    p_completed_at bigint
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    v_org text := current_setting('axioma.org_id');
+    v_item_sum bigint;
+    v_bal_sum bigint;
+BEGIN
+    IF ABS(p_residual_minor) > ((p_rounded_terms + 1) / 2) THEN
+        RAISE EXCEPTION 'ERR_PBU18_RECONCILIATION_MISMATCH' USING ERRCODE = '23514';
+    END IF;
+    SELECT COALESCE(SUM(deferred_tax_minor), 0) INTO v_item_sum
+    FROM public.tax_deferred_item_snap WHERE org_id = v_org AND close_run_id = p_run_id;
+    SELECT COALESCE(SUM(target_ono_77_minor - target_ona_09_minor), 0) INTO v_bal_sum
+    FROM public.tax_deferred_balance_snap WHERE org_id = v_org AND close_run_id = p_run_id;
+    IF v_item_sum <> v_bal_sum THEN
+        RAISE EXCEPTION 'ERR_PBU18_AGGREGATE_MISMATCH' USING ERRCODE = '23514';
+    END IF;
+    PERFORM set_config('axioma.month_close_finalizing', p_run_id, true);
+    UPDATE public.fin_month_close_run
+    SET status = 'SUCCEEDED',
+        pbu18_rounded_terms_count = p_rounded_terms,
+        pbu18_identity_residual_minor = p_residual_minor,
+        completed_at = p_completed_at
+    WHERE org_id = v_org AND id = p_run_id AND status = 'RUNNING';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'ERR_MONTH_CLOSE_FINALIZE_GUARD' USING ERRCODE = '23514';
+    END IF;
+END $$;
+ALTER FUNCTION axioma.finalize_month_close_run(text, integer, bigint, bigint) OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.finalize_month_close_run(text, integer, bigint, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.finalize_month_close_run(text, integer, bigint, bigint) TO axioma_app;
+
+CREATE OR REPLACE FUNCTION axioma.ensure_period_soft_closed_from_run(
+    p_run_id text,
+    p_book_code text,
+    p_period_id text,
+    p_now_ms bigint
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    v_org text := current_setting('axioma.org_id');
+    v_actor text := current_setting('axioma.actor_id');
+    v_status text;
+    v_epoch bigint;
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM public.fin_month_close_run
+        WHERE org_id = v_org AND id = p_run_id AND status = 'RUNNING'
+          AND book_code = p_book_code AND posting_period = p_period_id
+    ) THEN
+        RAISE EXCEPTION 'ERR_CLOSE_RUN_NOT_RUNNING' USING ERRCODE = '23514';
+    END IF;
+    INSERT INTO public.fin_period_lock
+        (org_id, book_code, period_id, lock_status, lock_epoch, updated_by, updated_at)
+    VALUES (v_org, p_book_code, p_period_id, 'OPEN', 1, v_actor, p_now_ms)
+    ON CONFLICT (org_id, book_code, period_id) DO NOTHING;
+    SELECT lock_status, lock_epoch INTO v_status, v_epoch
+    FROM public.fin_period_lock
+    WHERE org_id = v_org AND book_code = p_book_code AND period_id = p_period_id
+    FOR UPDATE;
+    IF v_status = 'OPEN' THEN
+        UPDATE public.fin_period_lock
+        SET lock_status = 'SOFT_CLOSED', lock_epoch = v_epoch + 1, updated_by = v_actor, updated_at = p_now_ms
+        WHERE org_id = v_org AND book_code = p_book_code AND period_id = p_period_id;
+    ELSIF v_status IN ('HARD_CLOSED', 'BFO_APPROVED_SEALED') THEN
+        RAISE EXCEPTION 'ERR_PERIOD_CLOSED' USING ERRCODE = '23514';
+    END IF;
+END $$;
+ALTER FUNCTION axioma.ensure_period_soft_closed_from_run(text, text, text, bigint) OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.ensure_period_soft_closed_from_run(text, text, text, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.ensure_period_soft_closed_from_run(text, text, text, bigint) TO axioma_app;
+
+-- PostgreSQL 19 guards for HR staffing slots, employment dates, and EFS-1 outbox.
+
+CREATE OR REPLACE FUNCTION axioma.guard_hr_employment() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    v_limit integer;
+    v_used integer;
+BEGIN
+    IF NEW.terminated_on IS NOT NULL AND NEW.terminated_on < NEW.hired_on THEN
+        RAISE EXCEPTION 'ERR_HR_INVALID_DATE_RANGE' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.staffing_slot_id IS NOT NULL AND NEW.terminated_on IS NULL THEN
+        SELECT fte_limit_bps INTO v_limit
+        FROM public.hr_staffing_slot
+        WHERE org_id = NEW.org_id AND id = NEW.staffing_slot_id
+        FOR UPDATE;
+        IF v_limit IS NULL THEN
+            RAISE EXCEPTION 'ERR_HR_SLOT_NOT_FOUND' USING ERRCODE = '23514';
+        END IF;
+        SELECT COALESCE(SUM(fte_fraction_bps), 0) INTO v_used
+        FROM public.hr_employment
+        WHERE org_id = NEW.org_id AND staffing_slot_id = NEW.staffing_slot_id
+          AND terminated_on IS NULL AND id <> NEW.id;
+        IF v_used + NEW.fte_fraction_bps > v_limit THEN
+            RAISE EXCEPTION 'ERR_HR_SLOT_FTE_EXCEEDED' USING ERRCODE = '23514';
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.guard_hr_employment() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.guard_hr_employment() FROM PUBLIC;
+DROP TRIGGER IF EXISTS trg_guard_hr_employment ON public.hr_employment;
+CREATE TRIGGER trg_guard_hr_employment
+    BEFORE INSERT OR UPDATE ON public.hr_employment
+    FOR EACH ROW EXECUTE FUNCTION axioma.guard_hr_employment();
+
+-- PostgreSQL 19 guards for `pay_calc_register`: GiST overlap exclusion, M1 retro ban, closed-month immutability.
+
+DO $$ BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'excl_pay_calc_active_time_overlap'
+    ) THEN
+        ALTER TABLE public.pay_calc_register
+        ADD CONSTRAINT excl_pay_calc_active_time_overlap
+        EXCLUDE USING gist (
+            org_id WITH =,
+            employment_id WITH =,
+            priority_band WITH =,
+            daterange(axioma.parse_iso_date(for_start_date), axioma.parse_iso_date(for_end_date), '[]') WITH &&
+        ) WHERE (component_class = 'TIME_BASED' AND NOT is_retro_delta AND NOT is_superseded);
+    END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION axioma.guard_pay_calc_register() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    v_month text;
+    v_org text;
+    v_mode text;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'ERR_PAY_REGISTER_IMMUTABLE' USING ERRCODE = '23514';
+    END IF;
+    v_org := COALESCE(NEW.org_id, OLD.org_id);
+    v_month := COALESCE(OLD.in_period_month, NEW.in_period_month);
+    IF EXISTS (
+        SELECT 1 FROM public.fin_period_lock
+        WHERE org_id = v_org AND book_code = 'RSBU' AND period_id = v_month
+          AND lock_status IN ('SOFT_CLOSED', 'HARD_CLOSED', 'BFO_APPROVED_SEALED')
+    ) THEN
+        RAISE EXCEPTION 'ERR_PAY_PERIOD_CLOSED' USING ERRCODE = '23514';
+    END IF;
+    IF TG_OP = 'UPDATE' THEN
+        IF OLD.in_period_month <> NEW.in_period_month OR OLD.amount_minor <> NEW.amount_minor THEN
+            RAISE EXCEPTION 'ERR_PAY_REGISTER_IMMUTABLE' USING ERRCODE = '23514';
+        END IF;
+    END IF;
+    -- M1 Lite mode rejects retro deltas & displacements; Phase 11 enables them via org_setting without DDL!
+    SELECT value::jsonb->>'mode' INTO v_mode
+    FROM public.org_setting
+    WHERE org_id = v_org AND key = 'payroll.engine_mode';
+    IF COALESCE(v_mode, 'M1_LITE') = 'M1_LITE' THEN
+        IF NEW.is_retro_delta OR NEW.displaces_entry_id IS NOT NULL OR NEW.in_period_month <> NEW.for_period_month THEN
+            RAISE EXCEPTION 'ERR_PAY_M1_RETRO_FORBIDDEN' USING ERRCODE = '23514';
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+ALTER FUNCTION axioma.guard_pay_calc_register() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.guard_pay_calc_register() FROM PUBLIC;
+DROP TRIGGER IF EXISTS trg_guard_pay_calc_register ON public.pay_calc_register;
+CREATE TRIGGER trg_guard_pay_calc_register
+    BEFORE INSERT OR UPDATE OR DELETE ON public.pay_calc_register
+    FOR EACH ROW EXECUTE FUNCTION axioma.guard_pay_calc_register();
 
 COMMIT;

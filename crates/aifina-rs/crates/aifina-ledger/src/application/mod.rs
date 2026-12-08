@@ -149,6 +149,8 @@ pub fn totals(
     Ok((money(amount)?, money(tax)?))
 }
 pub mod journal_recovery;
+pub mod month_close_dag;
+mod month_close_post;
 pub mod posting_pipeline;
 pub mod profit_reconciliation_bridge_metric;
 pub mod red_storno_service;

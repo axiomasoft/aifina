@@ -8,7 +8,7 @@ use crate::{
     },
     ports::journal::JournalRepository,
 };
-use aifina_core::{BusinessDate, JournalEntryId, ProblemDetails};
+use aifina_core::{BusinessDate, JournalEntryId, PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 /// Explicit partial reversal and original line correspondence.
 #[derive(Deserialize, Serialize)]
@@ -52,6 +52,16 @@ impl RedStornoService {
         cmd: ReverseCommand,
         now: i64,
     ) -> Result<SealedGroup, ProblemDetails> {
+        Self::reverse_with_close_run(repo, cmd, None, now).await
+    }
+
+    /// Commit a full or partial reversal bound to an admitted month-close run.
+    pub async fn reverse_with_close_run<R: JournalRepository>(
+        repo: &mut R,
+        cmd: ReverseCommand,
+        close_run_id: Option<PrefixedUlid>,
+        now: i64,
+    ) -> Result<SealedGroup, ProblemDetails> {
         if cmd.reason.trim().is_empty() {
             return Err(invalid("reversal reason is required"));
         }
@@ -79,8 +89,15 @@ impl RedStornoService {
             return Err(invalid("missing partial book"));
         }
         let mut parts = cmd.partial.into_iter().flatten();
-        let is_fx = original.identities.iter().any(|id| {
-            id.entry_kind == Some(crate::domain::journal::sealed::JournalEntryKind::FxRevaluation)
+        let is_single_book = original.identities.iter().any(|id| {
+            matches!(
+                id.entry_kind,
+                Some(
+                    crate::domain::journal::sealed::JournalEntryKind::FxRevaluation
+                        | crate::domain::journal::sealed::JournalEntryKind::MonthClose
+                        | crate::domain::journal::sealed::JournalEntryKind::YearReformation
+                )
+            )
         });
         let mut links = Vec::new();
         for (entry, identity) in posting.entries.iter_mut().zip(original.identities) {
@@ -105,10 +122,26 @@ impl RedStornoService {
             *entry = new;
             links.push(Some(link));
         }
-        if is_fx {
-            PostingPipeline::commit_fx_reversal(repo, posting, links, Some(cmd.reason), now).await
+        if is_single_book {
+            PostingPipeline::commit_single_book_reversal(
+                repo,
+                posting,
+                links,
+                Some(cmd.reason),
+                close_run_id,
+                now,
+            )
+            .await
         } else {
-            PostingPipeline::commit(repo, posting, links, Some(cmd.reason), now).await
+            PostingPipeline::commit_with_close_run(
+                repo,
+                posting,
+                links,
+                Some(cmd.reason),
+                close_run_id,
+                now,
+            )
+            .await
         }
     }
 }

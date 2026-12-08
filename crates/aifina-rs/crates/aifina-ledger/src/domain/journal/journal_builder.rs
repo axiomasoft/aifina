@@ -192,14 +192,14 @@ impl JournalBuilder {
         )
     }
 
-    /// Build a checked profit vector with optional per-line red flags and FX revaluation emission rules.
+    /// Build a checked profit vector with optional per-line red flags and FX/close emission rules.
     pub fn build_with_options(
         group: &PostingGroup,
         accounts: &BTreeMap<PrefixedUlid, AccountVersion>,
         known_at_ms: i64,
         reversal: Option<super::storno::StornoMode>,
         per_entry_red_lines: &[Vec<bool>],
-        is_fx_revaluation: bool,
+        single_book_statutory: bool,
     ) -> Result<BTreeMap<BookScope, i128>, ProblemDetails> {
         group.validate_tax_periods()?;
         let mut profits = BTreeMap::new();
@@ -287,7 +287,7 @@ impl JournalBuilder {
                 }
                 if line.nu_amount.minor != 0
                     && (entry.book_code != BookScope::Rsbu
-                        || (!av.is_tax_tracked && !is_fx_revaluation))
+                        || (!av.is_tax_tracked && !single_book_statutory))
                 {
                     return Err(ProblemDetails::from_code(
                         "aifina.ledger.nu_not_tracked_on_account",
@@ -309,14 +309,12 @@ impl JournalBuilder {
                 return Err(invalid("duplicate book emission"));
             }
         }
-        let fx_rsbu_only = is_fx_revaluation
+        let single_book_ok = single_book_statutory
             && profits.len() == 1
-            && profits.contains_key(&BookScope::Rsbu)
-            && matches!(
-                group.recon_bridge_code,
-                ReconBridgeCode::TaxTemporaryDiff | ReconBridgeCode::ValuationPolicyDiff
-            );
-        if !fx_rsbu_only {
+            && (profits.contains_key(&BookScope::Rsbu)
+                || profits.contains_key(&BookScope::Mgmt)
+                || profits.contains_key(&BookScope::MgmtElim));
+        if !single_book_ok {
             group.recon_bridge_code.reconcile(&profits)?;
         }
         Ok(profits)

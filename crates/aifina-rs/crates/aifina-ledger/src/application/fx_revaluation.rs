@@ -105,12 +105,11 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
         let cfg = self.require_fx_config().await?;
         let d = cmd.eval_date.inner();
         let period = format!("{:04}-{:02}", d.year(), d.month());
-        if self.repo.load_period_lock(cmd.book_code, &period).await? != PeriodLockState::Open {
-            return Err(fx_error(
-                "aifina.ledger.period_closed",
-                format!("ERR_PERIOD_CLOSED: {period}"),
-                409,
-            ));
+        let st = self.repo.load_period_lock(cmd.book_code, &period).await?;
+        let soft_ok = cmd.trigger == FxRevalTrigger::MonthEndStage2 && cmd.close_run_id.is_some();
+        if st != PeriodLockState::Open && !(soft_ok && st == PeriodLockState::SoftClosed) {
+            let msg = format!("ERR_PERIOD_CLOSED: {period}");
+            return Err(fx_error("aifina.ledger.period_closed", msg, 409));
         }
         let src = cmd
             .close_run_id
@@ -220,8 +219,15 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
                     });
                 }
                 for fact in prior {
-                    self.reverse_fact(&fact, cmd.eval_date, "stage2_rerun_storno", now_ms)
-                        .await?;
+                    let run_id = cmd.close_run_id.clone();
+                    self.reverse_fact_with_close_run(
+                        &fact,
+                        cmd.eval_date,
+                        "stage2_rerun_storno",
+                        run_id,
+                        now_ms,
+                    )
+                    .await?;
                     reversed_count += 1;
                 }
             }

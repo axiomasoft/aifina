@@ -97,8 +97,8 @@ SELECT RAISE(ABORT,'ERR_CORR_PAIR_SUM_MISMATCH') WHERE EXISTS(SELECT 1 FROM fin_
 SELECT RAISE(ABORT,'ERR_FULL_STORNO_INCOMPLETE') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h JOIN fin_journal_line o ON o.org_id=h.org_id AND o.entry_id=h.reversal_of_id WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.storno_scope='full' AND NOT EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id AND l.storno_of_line_id=o.id AND abs(l.amount_minor)=o.amount_minor AND abs(l.base_amount_minor)=o.base_amount_minor AND abs(l.nu_amount_minor)=o.nu_amount_minor AND abs(l.qty_micro)=o.qty_micro));
 SELECT RAISE(ABORT,'ERR_RECON_BRIDGE_VIOLATION') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND (
  NOT (
-  (h.exact_emissions='["RSBU"]' AND h.group_count=1 AND h.recon_bridge_code IN ('TAX_TEMPORARY_DIFF','VALUATION_POLICY_DIFF')
-   AND (h.entry_kind='fx_revaluation' OR (h.reversal_of_id IS NOT NULL AND EXISTS(SELECT 1 FROM fin_journal_entry o WHERE o.org_id=h.org_id AND o.id=h.reversal_of_id AND o.entry_kind='fx_revaluation'))))
+  (h.exact_emissions='["RSBU"]' AND h.group_count=1 AND h.recon_bridge_code IN ('CURRENT_PROFIT_TAX','TAX_TEMPORARY_DIFF','VALUATION_POLICY_DIFF')
+   AND (h.entry_kind IN ('fx_revaluation','month_close','year_reformation') OR (h.entry_kind='regular' AND h.is_sensitive_entry=1) OR (h.reversal_of_id IS NOT NULL AND EXISTS(SELECT 1 FROM fin_journal_entry o WHERE o.org_id=h.org_id AND o.id=h.reversal_of_id AND (o.entry_kind IN ('fx_revaluation','month_close','year_reformation') OR o.is_sensitive_entry=1)))))
   OR (
    h.exact_emissions=CASE h.recon_bridge_code WHEN 'SCOPE_MGMT_ONLY' THEN '["MGMT"]' WHEN 'INTERCOMPANY_ELIMINATION' THEN '["MGMT_ELIM"]' ELSE '["RSBU","MGMT"]' END
    AND h.group_count=CASE WHEN h.recon_bridge_code IN ('SCOPE_MGMT_ONLY','INTERCOMPANY_ELIMINATION') THEN 1 ELSE 2 END

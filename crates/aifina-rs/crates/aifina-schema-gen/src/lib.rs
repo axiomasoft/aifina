@@ -66,9 +66,13 @@ pub fn is_metadata_table(name: &str) -> bool {
     )
 }
 pub mod fx_revaluation_tables;
+pub mod month_close_tables;
+pub mod payroll_tables;
 pub mod settlement_tables;
 pub mod universal_journal_tables;
 pub use fx_revaluation_tables::is_fx_revaluation_table;
+pub use month_close_tables::is_month_close_table;
+pub use payroll_tables::is_payroll_table;
 pub use settlement_tables::is_settlement_table;
 
 pub mod period_tables;

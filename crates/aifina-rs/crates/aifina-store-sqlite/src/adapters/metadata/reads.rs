@@ -204,6 +204,9 @@ impl Repository<'_> {
             MetadataQuery::Settlement(q) => {
                 crate::adapters::settlement::query(self.conn, self.ctx, q)
             }
+            MetadataQuery::MonthClose(q) => {
+                crate::adapters::month_close::query(self.conn, self.ctx, q)
+            }
         }
     }
 }

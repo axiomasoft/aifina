@@ -10,6 +10,7 @@ use aifina_core::{
     CommandReceiptId, OrgId, ProblemDetails, ProblemViolation, TenantCtx, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
+use aifina_ports::ports::payroll::PayrollCommandHandler;
 use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, OutboxEvent, QueryPage, QueryRequest,
     SemanticQuery,
@@ -210,6 +211,7 @@ pub struct PgCommandBus {
     admission: Arc<PerOrgTokenBucket>,
     pre_admitted_shared: bool,
     entitlement_store: Option<Arc<PgEntitlementStore>>,
+    payroll_handler: Option<Arc<dyn PayrollCommandHandler>>,
 }
 
 impl PgCommandBus {
@@ -221,6 +223,7 @@ impl PgCommandBus {
             admission,
             pre_admitted_shared: false,
             entitlement_store: None,
+            payroll_handler: None,
         }
     }
 
@@ -237,6 +240,7 @@ impl PgCommandBus {
             admission,
             pre_admitted_shared: true,
             entitlement_store: None,
+            payroll_handler: None,
         }
     }
 
@@ -245,6 +249,13 @@ impl PgCommandBus {
     #[must_use]
     pub fn with_entitlement_store(mut self, store: Arc<PgEntitlementStore>) -> Self {
         self.entitlement_store = Some(store);
+        self
+    }
+
+    /// Attaches a host-provided [`PayrollCommandHandler`] (`configs/payroll`).
+    #[must_use]
+    pub fn with_payroll_handler(mut self, handler: Arc<dyn PayrollCommandHandler>) -> Self {
+        self.payroll_handler = Some(handler);
         self
     }
 }
@@ -502,6 +513,7 @@ impl CommandBus for PgCommandBus {
                 let idempotency_for_bridge = idemp_key.clone();
                 let extra_for_bridge = extra_hook.clone();
                 let lic_for_bridge = self.entitlement_store.clone();
+                let pay_for_bridge = self.payroll_handler.clone();
                 let cp_for_bridge = self.router.cp_pool().cloned();
                 let ctx_for_bridge = ctx.clone();
                 let cmd_key_for_bridge = command_key.clone();
@@ -524,6 +536,7 @@ impl CommandBus for PgCommandBus {
                             let hook = tx_hook.clone();
                             let extra = extra_for_bridge.clone();
                             let lic = lic_for_bridge.clone();
+                            let pay_h = pay_for_bridge.clone();
                             let cp_opt = cp_for_bridge.clone();
                             let ctx_inner = ctx_for_bridge.clone();
                             let ck_inner = cmd_key_for_bridge.clone();
@@ -581,7 +594,26 @@ impl CommandBus for PgCommandBus {
                                 } else {
                                     None
                                 };
-                                let domain_result = journal.or(settlement).or(period_routing);
+                                let extra_domain = if journal.is_none()
+                                    && settlement.is_none()
+                                    && period_routing.is_none()
+                                {
+                                    crate::adapters::month_close::dispatch_or_payroll(
+                                        pay_h.as_deref(),
+                                        tx.conn(),
+                                        &ctx_inner,
+                                        &ck_inner,
+                                        &pl_inner,
+                                        &idempotency,
+                                        now_ms,
+                                    )
+                                    .await
+                                    .map_err(PgStoreError::Metadata)?
+                                } else {
+                                    None
+                                };
+                                let domain_result =
+                                    journal.or(settlement).or(period_routing).or(extra_domain);
                                 if domain_result.is_none()
                                     && crate::adapters::coa::dispatch(
                                         tx.conn(),
@@ -665,6 +697,7 @@ impl CommandBus for PgCommandBus {
 
             let extra_for_direct = extra_hook;
             let lic_for_direct = self.entitlement_store.clone();
+            let pay_for_direct = self.payroll_handler.clone();
             let cp_for_direct = self.router.cp_pool().cloned();
             let ctx_for_direct = ctx.clone();
             let payload_for_direct = cmd.payload.clone();
@@ -685,6 +718,7 @@ impl CommandBus for PgCommandBus {
                         let rjcs = result_jcs_to_store.clone();
                         let extra = extra_for_direct.clone();
                         let lic = lic_for_direct.clone();
+                        let pay_direct = pay_for_direct.clone();
                         let cp_opt = cp_for_direct.clone();
                         let ctx_inner = ctx_for_direct.clone();
                         let pl_inner = payload_for_direct.clone();
@@ -770,6 +804,20 @@ impl CommandBus for PgCommandBus {
                                     )
                                     .await
                                     .map_err(PgStoreError::Metadata)?
+                                    {
+                                        result
+                                    } else if let Some(result) =
+                                        crate::adapters::month_close::dispatch_or_payroll(
+                                            pay_direct.as_deref(),
+                                            tx.conn(),
+                                            &ctx_inner,
+                                            &ck,
+                                            &pl_inner,
+                                            &ik,
+                                            now_ms,
+                                        )
+                                        .await
+                                        .map_err(PgStoreError::Metadata)?
                                     {
                                         result
                                     } else if let Some(coa_jcs) = crate::adapters::coa::dispatch(
@@ -934,6 +982,17 @@ impl SemanticQuery for PgSemanticQuery {
             let metadata_query =
                 aifina_ledger::adapters::queries::query(&query.view_key, &filters_json)?;
             if let Some((db_path, dek)) = self.router.sqlite_pod_for(&route.pod_id) {
+                if crate::adapters::payroll::reads::query_ability(&query.view_key).is_some() {
+                    return crate::adapters::payroll::reads::execute_routed_query(
+                        &self.router,
+                        ctx,
+                        &query.view_key,
+                        &query.filters,
+                        explicit_lsn.as_deref(),
+                        self.wait_timeout_ms,
+                    )
+                    .await;
+                }
                 if let Some(selector) = metadata_query {
                     let ctx = ctx.clone();
                     let sandbox = current_pg_sandbox_mode();
@@ -981,6 +1040,17 @@ impl SemanticQuery for PgSemanticQuery {
                 });
             }
 
+            if crate::adapters::payroll::reads::query_ability(&query.view_key).is_some() {
+                return crate::adapters::payroll::reads::execute_routed_query(
+                    &self.router,
+                    ctx,
+                    &query.view_key,
+                    &query.filters,
+                    explicit_lsn.as_deref(),
+                    self.wait_timeout_ms,
+                )
+                .await;
+            }
             if let Some(selector) = metadata_query {
                 let ctx_copy = ctx.clone();
                 let (page, _) = self

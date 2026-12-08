@@ -249,6 +249,58 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
         assert!(sq1.contains(token), "SQLite migration missing `{token}`");
     }
 
+    // MonthCloseDAG, Stage 6V VAT 170, 3-channel PBU 18/02, and M1 HR Lite tables + paired FORCE RLS
+    for tbl in [
+        "fin_month_close_run",
+        "tax_vat_170_proportion_snap",
+        "tax_deferred_item_snap",
+        "tax_deferred_balance_snap",
+        "hr_pii_vault",
+        "hr_person",
+        "hr_staffing_slot",
+        "hr_employment",
+        "hr_efs1_outbox",
+        "pay_calc_register",
+    ] {
+        assert!(
+            tenant_scoped_table_names().contains(&tbl),
+            "missing `{tbl}`"
+        );
+        assert!(
+            pg1.contains(&format!(
+                "CALL axioma.install_paired_force_rls('public', '{tbl}', 'org_id',"
+            )),
+            "`{tbl}` must install paired FORCE RLS"
+        );
+    }
+    for worm_tbl in [
+        "tax_vat_170_proportion_snap",
+        "tax_deferred_item_snap",
+        "tax_deferred_balance_snap",
+    ] {
+        assert!(
+            worm_table_names().contains(&worm_tbl),
+            "`{worm_tbl}` must be WORM"
+        );
+    }
+    for token in [
+        "fin_month_close_active_succeeded_uq",
+        "tax_vat_170_run_period_uq",
+        "tax_deferred_item_unique_uq",
+        "tax_deferred_balance_unique_uq",
+        "hr_employment_org_id_person_uq",
+        "hr_efs1_signed_event_uq",
+        "pay_calc_displace_uq",
+        "ERR_MONTH_CLOSE_FINALIZE_GUARD",
+        "ERR_PAY_M1_RETRO_FORBIDDEN",
+        "ERR_HR_SLOT_FTE_EXCEEDED",
+    ] {
+        assert!(pg1.contains(token), "PG migration missing `{token}`");
+        assert!(sq1.contains(token), "SQLite migration missing `{token}`");
+    }
+    assert!(pg1.contains("excl_pay_calc_active_time_overlap"));
+    assert!(sq1.contains("ERR_PAY_TIME_OVERLAP"));
+
     Ok(())
 }
 

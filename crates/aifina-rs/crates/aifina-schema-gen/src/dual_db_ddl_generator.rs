@@ -457,6 +457,10 @@ impl DualDbDdlCompiler {
         out.push_str(crate::settlement_tables::table_checks(t.name));
         out.push_str(crate::fx_revaluation_tables::foreign_keys(t.name));
         out.push_str(crate::fx_revaluation_tables::table_checks(t.name));
+        out.push_str(crate::month_close_tables::foreign_keys(t.name));
+        out.push_str(crate::month_close_tables::pg_table_checks(t.name));
+        out.push_str(crate::payroll_tables::foreign_keys(t.name));
+        out.push_str(crate::payroll_tables::table_checks(t.name));
 
         if let MutabilityPolicy::LedgerSealedHeader = t.mutability {
             out.push_str(&format!(
@@ -649,6 +653,10 @@ impl DualDbDdlCompiler {
         out.push_str(crate::settlement_tables::table_checks(t.name));
         out.push_str(crate::fx_revaluation_tables::foreign_keys(t.name));
         out.push_str(crate::fx_revaluation_tables::table_checks(t.name));
+        out.push_str(crate::month_close_tables::foreign_keys(t.name));
+        out.push_str(crate::month_close_tables::sqlite_table_checks(t.name));
+        out.push_str(crate::payroll_tables::foreign_keys(t.name));
+        out.push_str(crate::payroll_tables::table_checks(t.name));
 
         if let MutabilityPolicy::LedgerSealedHeader = t.mutability {
             out.push_str(

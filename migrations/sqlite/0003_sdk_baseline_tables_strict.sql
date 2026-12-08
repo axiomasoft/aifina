@@ -2358,6 +2358,244 @@ CREATE TABLE IF NOT EXISTS fin_lot_lineage_edge (
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_lot_lineage_edge_upd BEFORE UPDATE ON fin_lot_lineage_edge BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_lot_lineage_edge_del BEFORE DELETE ON fin_lot_lineage_edge BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: fin_month_close_run
+CREATE TABLE IF NOT EXISTS fin_month_close_run (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    book_code TEXT NOT NULL COLLATE BINARY CHECK (book_code IN ('RSBU', 'MGMT', 'MGMT_ELIM')),
+    posting_period TEXT NOT NULL COLLATE BINARY CHECK (length(posting_period) = 7),
+    is_year_reformation INTEGER NOT NULL DEFAULT 0 CHECK (is_year_reformation IN (0, 1)),
+    license_admission_epoch INTEGER NOT NULL DEFAULT 1,
+    input_fingerprint TEXT NOT NULL COLLATE BINARY CHECK (length(input_fingerprint) = 64),
+    superseded_run_id TEXT COLLATE BINARY CHECK ((superseded_run_id IS NULL OR (length(superseded_run_id) BETWEEN 30 AND 31))),
+    precheck_36_report_jcs TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(precheck_36_report_jcs) = 1),
+    pbu18_rounded_terms_count INTEGER NOT NULL DEFAULT 0 CHECK (pbu18_rounded_terms_count >= 0),
+    pbu18_identity_residual_minor INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('RUNNING', 'SUCCEEDED', 'SUPERSEDED', 'FAILED_ROLLED_BACK')),
+    started_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, superseded_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
+    CHECK (ABS(pbu18_identity_residual_minor) <= ((pbu18_rounded_terms_count + 1) / 2))
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS fin_month_close_active_succeeded_uq ON fin_month_close_run (org_id, book_code, posting_period) WHERE (status = 'SUCCEEDED');
+
+-- Table: tax_vat_170_proportion_snap
+CREATE TABLE IF NOT EXISTS tax_vat_170_proportion_snap (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    close_run_id TEXT NOT NULL COLLATE BINARY CHECK (length(close_run_id) BETWEEN 30 AND 31),
+    vat_period TEXT NOT NULL COLLATE BINARY CHECK (length(vat_period) = 7),
+    taxable_revenue_minor INTEGER NOT NULL CHECK (taxable_revenue_minor >= 0),
+    exempt_revenue_149_minor INTEGER NOT NULL CHECK (exempt_revenue_149_minor >= 0),
+    direct_exempt_cost_minor INTEGER NOT NULL CHECK (direct_exempt_cost_minor >= 0),
+    allocated_ohr_exempt_minor INTEGER NOT NULL CHECK (allocated_ohr_exempt_minor >= 0),
+    total_aggregate_cost_minor INTEGER NOT NULL CHECK (total_aggregate_cost_minor >= 0),
+    exempt_cost_share_ppm INTEGER NOT NULL CHECK (exempt_cost_share_ppm BETWEEN 0 AND 1000000),
+    barrier_5pct_passed INTEGER NOT NULL CHECK (barrier_5pct_passed IN (0, 1)),
+    mixed_pool_vat_19_minor INTEGER NOT NULL DEFAULT 0 CHECK (mixed_pool_vat_19_minor >= 0),
+    deductible_6802_minor INTEGER NOT NULL DEFAULT 0 CHECK (deductible_6802_minor >= 0),
+    capitalized_cost_minor INTEGER NOT NULL DEFAULT 0 CHECK (capitalized_cost_minor >= 0),
+    posted_entry_id TEXT COLLATE BINARY CHECK ((posted_entry_id IS NULL OR (length(posted_entry_id) BETWEEN 30 AND 31))),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, close_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    CHECK (total_aggregate_cost_minor = 0 OR barrier_5pct_passed = (((direct_exempt_cost_minor + allocated_ohr_exempt_minor) * 100) <= (total_aggregate_cost_minor * 5))),
+    CHECK (NOT barrier_5pct_passed OR capitalized_cost_minor = 0),
+    CHECK (deductible_6802_minor + capitalized_cost_minor = mixed_pool_vat_19_minor)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS tax_vat_170_run_period_uq ON tax_vat_170_proportion_snap (org_id, close_run_id, vat_period);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_vat_170_proportion_snap_upd BEFORE UPDATE ON tax_vat_170_proportion_snap BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_vat_170_proportion_snap_del BEFORE DELETE ON tax_vat_170_proportion_snap BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: tax_deferred_item_snap
+CREATE TABLE IF NOT EXISTS tax_deferred_item_snap (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    close_run_id TEXT NOT NULL COLLATE BINARY CHECK (length(close_run_id) BETWEEN 30 AND 31),
+    pbu18_category TEXT NOT NULL COLLATE BINARY,
+    pbu18_origin TEXT NOT NULL COLLATE BINARY CHECK (pbu18_origin IN ('pnl_99', 'oci_83', 'equity_84')),
+    profit_tax_rate_num INTEGER NOT NULL CHECK (profit_tax_rate_num >= 0),
+    profit_tax_rate_den INTEGER NOT NULL CHECK (profit_tax_rate_den > 0),
+    object_kind TEXT NOT NULL COLLATE BINARY CHECK (object_kind IN ('FA_ASSET','LEASE_ROU','LEASE_LIABILITY','OPEN_ITEM_FX','DOUBTFUL_DEBT','WIP_CONTRACT_PBU2','LOSS_LOT_283','PROVISION_96','INVENTORY_LOT','CESSION_LOSS_LOT')),
+    balance_nature TEXT NOT NULL COLLATE BINARY CHECK (balance_nature IN ('ASSET', 'LIABILITY', 'CONTRA_ASSET')),
+    object_ulid TEXT NOT NULL COLLATE BINARY CHECK (length(object_ulid) BETWEEN 30 AND 31),
+    carrying_bu_minor INTEGER NOT NULL,
+    carrying_nu_minor INTEGER NOT NULL,
+    opening_td_minor INTEGER NOT NULL DEFAULT 0,
+    originated_td_minor INTEGER NOT NULL DEFAULT 0,
+    settled_td_minor INTEGER NOT NULL DEFAULT 0,
+    closing_td_minor INTEGER NOT NULL,
+    deferred_tax_minor INTEGER NOT NULL,
+    source_document_id TEXT COLLATE BINARY CHECK ((source_document_id IS NULL OR (length(source_document_id) BETWEEN 30 AND 31))),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, close_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
+    CHECK (opening_td_minor + originated_td_minor - settled_td_minor = closing_td_minor),
+    CHECK (closing_td_minor = CASE WHEN balance_nature = 'ASSET' THEN carrying_bu_minor - carrying_nu_minor ELSE carrying_nu_minor - carrying_bu_minor END)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS tax_deferred_item_unique_uq ON tax_deferred_item_snap (org_id, close_run_id, pbu18_category, pbu18_origin, profit_tax_rate_num, profit_tax_rate_den, object_kind, object_ulid);
+CREATE INDEX IF NOT EXISTS tax_deferred_item_object_idx ON tax_deferred_item_snap (org_id, object_kind, object_ulid, close_run_id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_deferred_item_snap_upd BEFORE UPDATE ON tax_deferred_item_snap BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_deferred_item_snap_del BEFORE DELETE ON tax_deferred_item_snap BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: tax_deferred_balance_snap
+CREATE TABLE IF NOT EXISTS tax_deferred_balance_snap (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    close_run_id TEXT NOT NULL COLLATE BINARY CHECK (length(close_run_id) BETWEEN 30 AND 31),
+    posting_period TEXT NOT NULL COLLATE BINARY,
+    pbu18_category TEXT NOT NULL COLLATE BINARY,
+    pbu18_origin TEXT NOT NULL COLLATE BINARY CHECK (pbu18_origin IN ('pnl_99', 'oci_83', 'equity_84')),
+    carrying_bu_minor INTEGER NOT NULL,
+    carrying_nu_minor INTEGER NOT NULL,
+    taxable_td_sum_minor INTEGER NOT NULL DEFAULT 0 CHECK (taxable_td_sum_minor >= 0),
+    deductible_td_sum_minor INTEGER NOT NULL DEFAULT 0 CHECK (deductible_td_sum_minor >= 0),
+    profit_tax_rate_num INTEGER NOT NULL CHECK (profit_tax_rate_num >= 0),
+    profit_tax_rate_den INTEGER NOT NULL CHECK (profit_tax_rate_den > 0),
+    target_ona_09_minor INTEGER NOT NULL CHECK (target_ona_09_minor >= 0),
+    target_ono_77_minor INTEGER NOT NULL CHECK (target_ono_77_minor >= 0),
+    delta_ona_09_minor INTEGER NOT NULL,
+    delta_ono_77_minor INTEGER NOT NULL,
+    rate_change_remeasure_minor INTEGER NOT NULL DEFAULT 0,
+    posted_entry_id TEXT COLLATE BINARY CHECK ((posted_entry_id IS NULL OR (length(posted_entry_id) BETWEEN 30 AND 31))),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, close_run_id) REFERENCES fin_month_close_run (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS tax_deferred_balance_unique_uq ON tax_deferred_balance_snap (org_id, close_run_id, pbu18_category, pbu18_origin, profit_tax_rate_num, profit_tax_rate_den);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_deferred_balance_snap_upd BEFORE UPDATE ON tax_deferred_balance_snap BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_deferred_balance_snap_del BEFORE DELETE ON tax_deferred_balance_snap BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: hr_pii_vault
+CREATE TABLE IF NOT EXISTS hr_pii_vault (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    subject_id TEXT NOT NULL COLLATE BINARY CHECK (length(subject_id) BETWEEN 30 AND 31),
+    snils_hmac_sha256_hex TEXT NOT NULL COLLATE BINARY CHECK (length(snils_hmac_sha256_hex) = 64),
+    inn_hmac_sha256_hex TEXT COLLATE BINARY CHECK (inn_hmac_sha256_hex IS NULL OR length(inn_hmac_sha256_hex) = 64),
+    operational_pii_ciphertext BLOB,
+    statutory_archive_ciphertext BLOB NOT NULL,
+    archive_lock_state TEXT NOT NULL COLLATE BINARY DEFAULT 'ACTIVE_HR' CHECK (archive_lock_state IN ('ACTIVE_HR','ARCHIVED_LOCKED_125FZ_50Y','ARCHIVED_LOCKED_125FZ_75Y')),
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS hr_pii_vault_snils_uq ON hr_pii_vault (org_id, snils_hmac_sha256_hex);
+
+-- Table: hr_person
+CREATE TABLE IF NOT EXISTS hr_person (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    hr_pii_vault_id TEXT NOT NULL COLLATE BINARY CHECK (length(hr_pii_vault_id) BETWEEN 30 AND 31),
+    snils_blind_idx TEXT NOT NULL COLLATE BINARY CHECK (length(snils_blind_idx) = 64),
+    inn_blind_idx TEXT COLLATE BINARY CHECK (inn_blind_idx IS NULL OR length(inn_blind_idx) = 64),
+    tax_residency_kind TEXT NOT NULL COLLATE BINARY DEFAULT 'RESIDENT_RF' CHECK (tax_residency_kind IN ('RESIDENT_RF','NONRES_EAEU_PRIV','NONRES_REMOTE_TD','NONRES_VKS','NONRES_FLAT30','FOREIGN_AGENT_30')),
+    is_eio_director INTEGER NOT NULL DEFAULT 0 CHECK (is_eio_director IN (0, 1)),
+    children_deduction_spec_jcs TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(children_deduction_spec_jcs) = 1),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, hr_pii_vault_id) REFERENCES hr_pii_vault (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS hr_person_vault_uq ON hr_person (org_id, hr_pii_vault_id);
+CREATE UNIQUE INDEX IF NOT EXISTS hr_person_snils_uq ON hr_person (org_id, snils_blind_idx);
+CREATE UNIQUE INDEX IF NOT EXISTS hr_person_inn_dedup_uq ON hr_person (org_id, inn_blind_idx) WHERE (inn_blind_idx IS NOT NULL);
+
+-- Table: hr_staffing_slot
+CREATE TABLE IF NOT EXISTS hr_staffing_slot (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    position_title TEXT NOT NULL COLLATE BINARY CHECK (length(trim(position_title)) > 0),
+    okz_code_5 TEXT NOT NULL COLLATE BINARY CHECK (length(okz_code_5) = 5),
+    sout_hazard_class TEXT NOT NULL COLLATE BINARY DEFAULT 'CLASS_2_PERMISSIBLE' CHECK (sout_hazard_class IN ('CLASS_1_OPTIMAL','CLASS_2_PERMISSIBLE','CLASS_3_1','CLASS_3_2','CLASS_3_3','CLASS_3_4','CLASS_4_DANGEROUS')),
+    fte_limit_bps INTEGER NOT NULL CHECK (fte_limit_bps > 0),
+    base_salary_minor INTEGER NOT NULL CHECK (base_salary_minor >= 0),
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT
+) STRICT;
+
+-- Table: hr_employment
+CREATE TABLE IF NOT EXISTS hr_employment (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    staffing_slot_id TEXT COLLATE BINARY CHECK ((staffing_slot_id IS NULL OR (length(staffing_slot_id) BETWEEN 30 AND 31))),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    employment_kind TEXT NOT NULL COLLATE BINARY CHECK (employment_kind IN ('PRIMARY_TD','INTERNAL_CONCURRENT','EXTERNAL_CONCURRENT','GPH_SERVICE','NPD_SELF_EMPLOYED','EIO_NO_CONTRACT')),
+    fte_fraction_bps INTEGER NOT NULL DEFAULT 10000 CHECK (fte_fraction_bps BETWEEN 0 AND 10000),
+    rk_statutory_bps INTEGER NOT NULL DEFAULT 10000,
+    sn_statutory_bps INTEGER NOT NULL DEFAULT 0,
+    is_executive_secret INTEGER NOT NULL DEFAULT 0 CHECK (is_executive_secret IN (0, 1)),
+    hired_on TEXT NOT NULL COLLATE BINARY CHECK (length(hired_on) = 10 AND date(hired_on, '+0 days') IS hired_on),
+    terminated_on TEXT COLLATE BINARY CHECK ((terminated_on IS NULL OR (length(terminated_on) = 10 AND date(terminated_on, '+0 days') IS terminated_on))),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, staffing_slot_id) REFERENCES hr_staffing_slot (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS hr_employment_org_id_person_uq ON hr_employment (org_id, id, person_id);
+
+-- Table: hr_efs1_outbox
+CREATE TABLE IF NOT EXISTS hr_efs1_outbox (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    signed_event_id TEXT NOT NULL COLLATE BINARY CHECK (length(trim(signed_event_id)) > 0),
+    event_code TEXT NOT NULL COLLATE BINARY CHECK (event_code IN ('HIRE','TERMINATION','TRANSFER','SUSPEND','RESUME','GPH_START','GPH_END','ETK_CHOICE')),
+    gph_trauma_insured INTEGER NOT NULL DEFAULT 0 CHECK (gph_trauma_insured IN (0, 1)),
+    event_date TEXT NOT NULL COLLATE BINARY CHECK (length(event_date) = 10 AND date(event_date, '+0 days') IS event_date),
+    statutory_deadline_ts INTEGER NOT NULL,
+    status TEXT NOT NULL COLLATE BINARY DEFAULT 'QUEUED' CHECK (status IN ('QUEUED','SIGNED_SENT','ACCEPTED_SFR','REJECTED')),
+    xml_vaulter_ref TEXT COLLATE BINARY,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS hr_efs1_signed_event_uq ON hr_efs1_outbox (org_id, signed_event_id, employment_id, event_code);
+
+-- Table: pay_calc_register
+CREATE TABLE IF NOT EXISTS pay_calc_register (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
+    in_period_month TEXT NOT NULL COLLATE BINARY CHECK (length(in_period_month) = 7),
+    for_period_month TEXT NOT NULL COLLATE BINARY CHECK (length(for_period_month) = 7),
+    for_start_date TEXT NOT NULL COLLATE BINARY CHECK (length(for_start_date) = 10 AND date(for_start_date, '+0 days') IS for_start_date),
+    for_end_date TEXT NOT NULL COLLATE BINARY CHECK (length(for_end_date) = 10 AND date(for_end_date, '+0 days') IS for_end_date),
+    component_class TEXT NOT NULL COLLATE BINARY DEFAULT 'TIME_BASED' CHECK (component_class IN ('TIME_BASED','LUMP_SUM','DEDUCTION')),
+    component_code TEXT NOT NULL COLLATE BINARY,
+    priority_band INTEGER NOT NULL,
+    pit_income_code TEXT NOT NULL COLLATE BINARY,
+    pit_base_group TEXT NOT NULL COLLATE BINARY CHECK (pit_base_group IN ('RES_MAIN_5STEP','RES_RKSN_2STEP','RES_DIV_2STEP','NONRES_PRIV_5STEP','NONRES_30','EXEMPT')),
+    is_retro_delta INTEGER NOT NULL DEFAULT 0 CHECK (is_retro_delta IN (0, 1)),
+    retro_reason TEXT COLLATE BINARY CHECK (retro_reason IS NULL OR retro_reason IN ('ERROR_CORRECTION','RECALC_CURRENT')),
+    is_superseded INTEGER NOT NULL DEFAULT 0 CHECK (is_superseded IN (0, 1)),
+    displaces_entry_id TEXT COLLATE BINARY CHECK ((displaces_entry_id IS NULL OR (length(displaces_entry_id) BETWEEN 30 AND 31))),
+    worked_days_milli INTEGER NOT NULL DEFAULT 0,
+    amount_minor INTEGER NOT NULL,
+    is_sensitive_entry INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive_entry IN (0, 1)),
+    source_import_key TEXT COLLATE BINARY,
+    source_import_digest TEXT COLLATE BINARY,
+    posted_entry_id TEXT COLLATE BINARY CHECK ((posted_entry_id IS NULL OR (length(posted_entry_id) BETWEEN 30 AND 31))),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, employment_id, person_id) REFERENCES hr_employment (org_id, id, person_id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, displaces_entry_id) REFERENCES pay_calc_register (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    CHECK (for_start_date <= for_end_date)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_calc_displace_uq ON pay_calc_register (org_id, displaces_entry_id, in_period_month) WHERE (displaces_entry_id IS NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_calc_import_key_uq ON pay_calc_register (org_id, source_import_key) WHERE (source_import_key IS NOT NULL);
+CREATE INDEX IF NOT EXISTS pay_calc_person_periods_idx ON pay_calc_register (org_id, person_id, in_period_month, for_period_month);
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party
@@ -3052,8 +3290,8 @@ SELECT RAISE(ABORT,'ERR_CORR_PAIR_SUM_MISMATCH') WHERE EXISTS(SELECT 1 FROM fin_
 SELECT RAISE(ABORT,'ERR_FULL_STORNO_INCOMPLETE') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h JOIN fin_journal_line o ON o.org_id=h.org_id AND o.entry_id=h.reversal_of_id WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND h.storno_scope='full' AND NOT EXISTS(SELECT 1 FROM fin_journal_line l WHERE l.org_id=h.org_id AND l.entry_id=h.id AND l.storno_of_line_id=o.id AND abs(l.amount_minor)=o.amount_minor AND abs(l.base_amount_minor)=o.base_amount_minor AND abs(l.nu_amount_minor)=o.nu_amount_minor AND abs(l.qty_micro)=o.qty_micro));
 SELECT RAISE(ABORT,'ERR_RECON_BRIDGE_VIOLATION') WHERE EXISTS(SELECT 1 FROM fin_journal_entry h WHERE h.org_id=NEW.org_id AND h.id=NEW.entry_id AND (
  NOT (
-  (h.exact_emissions='["RSBU"]' AND h.group_count=1 AND h.recon_bridge_code IN ('TAX_TEMPORARY_DIFF','VALUATION_POLICY_DIFF')
-   AND (h.entry_kind='fx_revaluation' OR (h.reversal_of_id IS NOT NULL AND EXISTS(SELECT 1 FROM fin_journal_entry o WHERE o.org_id=h.org_id AND o.id=h.reversal_of_id AND o.entry_kind='fx_revaluation'))))
+  (h.exact_emissions='["RSBU"]' AND h.group_count=1 AND h.recon_bridge_code IN ('CURRENT_PROFIT_TAX','TAX_TEMPORARY_DIFF','VALUATION_POLICY_DIFF')
+   AND (h.entry_kind IN ('fx_revaluation','month_close','year_reformation') OR (h.entry_kind='regular' AND h.is_sensitive_entry=1) OR (h.reversal_of_id IS NOT NULL AND EXISTS(SELECT 1 FROM fin_journal_entry o WHERE o.org_id=h.org_id AND o.id=h.reversal_of_id AND (o.entry_kind IN ('fx_revaluation','month_close','year_reformation') OR o.is_sensitive_entry=1)))))
   OR (
    h.exact_emissions=CASE h.recon_bridge_code WHEN 'SCOPE_MGMT_ONLY' THEN '["MGMT"]' WHEN 'INTERCOMPANY_ELIMINATION' THEN '["MGMT_ELIM"]' ELSE '["RSBU","MGMT"]' END
    AND h.group_count=CASE WHEN h.recon_bridge_code IN ('SCOPE_MGMT_ONLY','INTERCOMPANY_ELIMINATION') THEN 1 ELSE 2 END
@@ -3109,5 +3347,119 @@ SELECT RAISE(ABORT,'ERR_JOURNAL_SNAPSHOT') WHERE EXISTS(SELECT 1 FROM fin_journa
     AND p.debit_line_no=CAST(v.value ->> 'debitLineNo' AS integer) AND p.credit_line_no=CAST(v.value ->> 'creditLineNo' AS integer)
     AND CAST(p.base_amount_minor AS text)=v.value -> 'baseAmount' ->> 'minor' AND CAST(p.nu_amount_minor AS text)=v.value -> 'nuAmount' ->> 'minor'))
 ));
+END;
+
+-- SQLite STRICT guards for MonthCloseDAG (`fin_month_close_run` transitions & snapshot integrity).
+
+DROP TRIGGER IF EXISTS trg_sqlite_month_close_run_ins;
+CREATE TRIGGER trg_sqlite_month_close_run_ins
+BEFORE INSERT ON fin_month_close_run FOR EACH ROW BEGIN
+    SELECT RAISE(ABORT, 'ERR_MONTH_CLOSE_MUST_START_RUNNING') WHERE NEW.status <> 'RUNNING';
+END;
+
+DROP TRIGGER IF EXISTS trg_sqlite_month_close_run_upd;
+CREATE TRIGGER trg_sqlite_month_close_run_upd
+BEFORE UPDATE ON fin_month_close_run FOR EACH ROW BEGIN
+    SELECT RAISE(ABORT, 'ERR_MONTH_CLOSE_IMMUTABLE_KEY')
+    WHERE NEW.org_id IS NOT OLD.org_id
+       OR NEW.book_code IS NOT OLD.book_code
+       OR NEW.posting_period IS NOT OLD.posting_period
+       OR NEW.input_fingerprint IS NOT OLD.input_fingerprint;
+    SELECT RAISE(ABORT, 'ERR_MONTH_CLOSE_INVALID_TRANSITION')
+    WHERE NOT (
+        (OLD.status = 'RUNNING' AND NEW.status IN ('RUNNING', 'SUCCEEDED', 'FAILED_ROLLED_BACK'))
+        OR (OLD.status = 'SUCCEEDED' AND NEW.status = 'SUPERSEDED')
+    );
+    SELECT RAISE(ABORT, 'ERR_MONTH_CLOSE_FINALIZE_GUARD')
+    WHERE NEW.status = 'SUCCEEDED'
+      AND (
+          NEW.completed_at IS NULL
+          OR ABS(NEW.pbu18_identity_residual_minor) > ((NEW.pbu18_rounded_terms_count + 1) / 2)
+          OR COALESCE((SELECT SUM(deferred_tax_minor) FROM tax_deferred_item_snap WHERE org_id = NEW.org_id AND close_run_id = NEW.id), 0)
+             <> COALESCE((SELECT SUM(target_ono_77_minor - target_ona_09_minor) FROM tax_deferred_balance_snap WHERE org_id = NEW.org_id AND close_run_id = NEW.id), 0)
+      );
+END;
+
+DROP TRIGGER IF EXISTS trg_sqlite_month_close_run_del;
+CREATE TRIGGER trg_sqlite_month_close_run_del
+BEFORE DELETE ON fin_month_close_run FOR EACH ROW BEGIN
+    SELECT RAISE(ABORT, 'ERR_MONTH_CLOSE_RUN_IMMUTABLE');
+END;
+
+-- SQLite STRICT guards for HR staffing slots and employment dates.
+
+DROP TRIGGER IF EXISTS trg_sqlite_hr_employment_ins;
+CREATE TRIGGER trg_sqlite_hr_employment_ins
+BEFORE INSERT ON hr_employment FOR EACH ROW BEGIN
+    SELECT RAISE(ABORT, 'ERR_HR_INVALID_DATE_RANGE')
+    WHERE NEW.terminated_on IS NOT NULL AND NEW.terminated_on < NEW.hired_on;
+    SELECT RAISE(ABORT, 'ERR_HR_SLOT_FTE_EXCEEDED')
+    WHERE NEW.staffing_slot_id IS NOT NULL AND NEW.terminated_on IS NULL
+      AND (
+          COALESCE((SELECT SUM(fte_fraction_bps) FROM hr_employment
+                    WHERE org_id = NEW.org_id AND staffing_slot_id = NEW.staffing_slot_id
+                      AND terminated_on IS NULL), 0) + NEW.fte_fraction_bps
+          > (SELECT fte_limit_bps FROM hr_staffing_slot WHERE org_id = NEW.org_id AND id = NEW.staffing_slot_id)
+      );
+END;
+
+DROP TRIGGER IF EXISTS trg_sqlite_hr_employment_upd;
+CREATE TRIGGER trg_sqlite_hr_employment_upd
+BEFORE UPDATE ON hr_employment FOR EACH ROW BEGIN
+    SELECT RAISE(ABORT, 'ERR_HR_INVALID_DATE_RANGE')
+    WHERE NEW.terminated_on IS NOT NULL AND NEW.terminated_on < NEW.hired_on;
+    SELECT RAISE(ABORT, 'ERR_HR_SLOT_FTE_EXCEEDED')
+    WHERE NEW.staffing_slot_id IS NOT NULL AND NEW.terminated_on IS NULL
+      AND (
+          COALESCE((SELECT SUM(fte_fraction_bps) FROM hr_employment
+                    WHERE org_id = NEW.org_id AND staffing_slot_id = NEW.staffing_slot_id
+                      AND terminated_on IS NULL AND id <> NEW.id), 0) + NEW.fte_fraction_bps
+          > (SELECT fte_limit_bps FROM hr_staffing_slot WHERE org_id = NEW.org_id AND id = NEW.staffing_slot_id)
+      );
+END;
+
+-- SQLite STRICT guards for `pay_calc_register`: interval overlap, closed-month ban, M1 retro ban.
+
+DROP TRIGGER IF EXISTS trg_sqlite_pay_calc_ins;
+CREATE TRIGGER trg_sqlite_pay_calc_ins
+BEFORE INSERT ON pay_calc_register FOR EACH ROW BEGIN
+    SELECT RAISE(ABORT, 'ERR_PAY_PERIOD_CLOSED')
+    WHERE EXISTS (
+        SELECT 1 FROM fin_period_lock
+        WHERE org_id = NEW.org_id AND book_code = 'RSBU' AND period_id = NEW.in_period_month
+          AND lock_status IN ('SOFT_CLOSED', 'HARD_CLOSED', 'BFO_APPROVED_SEALED')
+    );
+    SELECT RAISE(ABORT, 'ERR_PAY_M1_RETRO_FORBIDDEN')
+    WHERE COALESCE((SELECT json_extract(value, '$.mode') FROM org_setting
+                    WHERE org_id = NEW.org_id AND key = 'payroll.engine_mode'), 'M1_LITE') = 'M1_LITE'
+      AND (NEW.is_retro_delta <> 0 OR NEW.displaces_entry_id IS NOT NULL OR NEW.in_period_month <> NEW.for_period_month);
+    SELECT RAISE(ABORT, 'ERR_PAY_TIME_OVERLAP')
+    WHERE NEW.component_class = 'TIME_BASED' AND NEW.is_retro_delta = 0 AND NEW.is_superseded = 0
+      AND EXISTS (
+          SELECT 1 FROM pay_calc_register r
+          WHERE r.org_id = NEW.org_id AND r.employment_id = NEW.employment_id
+            AND r.priority_band = NEW.priority_band
+            AND r.component_class = 'TIME_BASED' AND r.is_retro_delta = 0 AND r.is_superseded = 0
+            AND r.for_start_date <= NEW.for_end_date AND NEW.for_start_date <= r.for_end_date
+      );
+END;
+
+DROP TRIGGER IF EXISTS trg_sqlite_pay_calc_upd;
+CREATE TRIGGER trg_sqlite_pay_calc_upd
+BEFORE UPDATE ON pay_calc_register FOR EACH ROW BEGIN
+    SELECT RAISE(ABORT, 'ERR_PAY_PERIOD_CLOSED')
+    WHERE EXISTS (
+        SELECT 1 FROM fin_period_lock
+        WHERE org_id = OLD.org_id AND book_code = 'RSBU' AND period_id = OLD.in_period_month
+          AND lock_status IN ('SOFT_CLOSED', 'HARD_CLOSED', 'BFO_APPROVED_SEALED')
+    );
+    SELECT RAISE(ABORT, 'ERR_PAY_REGISTER_IMMUTABLE')
+    WHERE OLD.in_period_month <> NEW.in_period_month OR OLD.amount_minor <> NEW.amount_minor;
+END;
+
+DROP TRIGGER IF EXISTS trg_sqlite_pay_calc_del;
+CREATE TRIGGER trg_sqlite_pay_calc_del
+BEFORE DELETE ON pay_calc_register FOR EACH ROW BEGIN
+    SELECT RAISE(ABORT, 'ERR_PAY_REGISTER_IMMUTABLE');
 END;
 

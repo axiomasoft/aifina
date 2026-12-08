@@ -64,6 +64,7 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
     crate::adapters::coa::apply_coa_dimensions_migration(admin_pool).await?;
     crate::apply_journal_migration(admin_pool).await?;
     crate::apply_settlement_migration(admin_pool).await?;
+    crate::apply_month_close_migration(admin_pool).await?;
     Ok(())
 }
 

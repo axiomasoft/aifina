@@ -24,7 +24,8 @@ pub fn ability(key: &str) -> Option<&'static str> {
         "doc.register.reverse" => Some("ledger.entry.reverse"),
         _ => journal::ability(key)
             .or_else(|| settlement::ability(key))
-            .or_else(|| periods::ability(key)),
+            .or_else(|| periods::ability(key))
+            .or_else(|| month_close::ability(key)),
     }
 }
 /// Decode and dispatch a registered command inside the existing unit of work.
@@ -80,4 +81,5 @@ pub mod journal_queries;
 pub mod settlement;
 pub mod settlement_queries;
 
+pub mod month_close;
 pub mod periods;

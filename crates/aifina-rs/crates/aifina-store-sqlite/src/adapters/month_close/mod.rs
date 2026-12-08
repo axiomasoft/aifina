@@ -1,0 +1,125 @@
+//! SQLite 3.54+ STRICT transaction-bound month-close repository, migration, and query dispatch.
+
+mod period_bridge;
+mod reads;
+mod repo;
+mod snapshots;
+
+pub(crate) use reads::query;
+
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ledger::adapters::month_close;
+use aifina_schema_gen::{DualDbDdlCompiler, month_close_tables, payroll_tables};
+use futures_util::FutureExt;
+use rusqlite::Connection;
+use serde_json::Value;
+
+use crate::adapters::settlement::SqliteSettlementRepository;
+use crate::standalone_db_opener::SqliteOpenError;
+
+pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
+    let detail = error.to_string();
+    let (code, status) = if detail.contains("ERR_MONTH_CLOSE_FINALIZE_GUARD")
+        || detail.contains("ERR_PBU18_RECONCILIATION_MISMATCH")
+        || detail.contains("ERR_PBU18_AGGREGATE_MISMATCH")
+    {
+        ("aifina.ledger.pbu18_reconciliation_mismatch", 422)
+    } else if detail.contains("ERR_MONTH_CLOSE_INVALID_TRANSITION")
+        || detail.contains("ERR_MONTH_CLOSE_MUST_START_RUNNING")
+        || detail.contains("ERR_MONTH_CLOSE_IMMUTABLE")
+        || detail.contains("ERR_MONTH_CLOSE_RUN_IMMUTABLE")
+        || detail.contains("ERR_CLOSE_RUN_NOT_RUNNING")
+        || detail.contains("fin_month_close_active_succeeded_uq")
+        || detail.contains("UNIQUE constraint failed: fin_month_close_run")
+    {
+        ("aifina.ledger.invalid_period_transition", 409)
+    } else if detail.contains("ERR_PERIOD_CLOSED") || detail.contains("ERR_TAX_PERIOD_CLOSED") {
+        ("aifina.ledger.period_closed", 409)
+    } else if detail.contains("ERR_SEALED_BFO_IMMUTABLE") {
+        ("aifina.ledger.sealed_bfo_immutable", 409)
+    } else if detail.contains("ERR_LEDGER_IMMUTABLE") {
+        ("aifina.ledger.immutable", 409)
+    } else {
+        ("aifina.ledger.storage_error", 500)
+    };
+    ProblemDetails::from_code(code, detail).with_status(status)
+}
+
+/// Dispatches a registered month-close write command inside the caller's active `BEGIN IMMEDIATE` TX.
+pub fn dispatch(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    key: &str,
+    payload: &Value,
+    idempotency: &str,
+    now_ms: i64,
+) -> Result<Option<String>, ProblemDetails> {
+    if month_close::ability(key).is_none() {
+        return Ok(None);
+    }
+    if conn.is_autocommit() {
+        return Err(db_err(
+            "month-close write requires an active BEGIN IMMEDIATE transaction",
+        ));
+    }
+    let request_hash = jcs_sha256_hex(payload).map_err(db_err)?;
+    let raw_jcs = canonicalize_jcs_string(payload).map_err(db_err)?;
+    let mut repo = SqliteSettlementRepository::new(conn, ctx, now_ms, request_hash, idempotency);
+    let result = month_close::dispatch(&mut repo, key, &raw_jcs, now_ms)
+        .now_or_never()
+        .ok_or_else(|| db_err("SQLite month-close operation yielded"))??;
+    if let Some(raw) = &result {
+        let receipt: Value = serde_json::from_str(raw).map_err(db_err)?;
+        let agg = receipt["closeRunId"]
+            .as_str()
+            .unwrap_or(ctx.org_id.as_str());
+        conn.execute(
+            include_str!("../../../sql/queries/metadata/enqueue_effect.sql"),
+            rusqlite::params![
+                ctx.org_id.as_str(),
+                ctx.correlation_id.as_str(),
+                now_ms,
+                idempotency,
+                key,
+                agg,
+                raw
+            ],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(result)
+}
+
+/// Dispatches month-close or host-injected payroll commands inside an active SQLite TX.
+pub fn dispatch_or_payroll(
+    handler: Option<&dyn aifina_ports::ports::payroll::PayrollCommandHandler>,
+    conn: &Connection,
+    ctx: &TenantCtx,
+    key: &str,
+    payload: &Value,
+    idempotency: &str,
+    now_ms: i64,
+) -> Result<Option<String>, ProblemDetails> {
+    if let Some(res) = dispatch(conn, ctx, key, payload, idempotency, now_ms)? {
+        return Ok(Some(res));
+    }
+    crate::adapters::payroll::dispatch(handler, conn, ctx, key, payload, idempotency, now_ms)
+}
+
+/// Applies month-close & M1 HR Lite SQLite STRICT tables, FKs, and guards idempotently.
+pub fn apply_month_close_migration(conn: &Connection) -> Result<(), SqliteOpenError> {
+    let err = SqliteOpenError::Backend;
+    for table in month_close_tables::new_tables()
+        .into_iter()
+        .chain(payroll_tables::new_tables())
+    {
+        let sql =
+            DualDbDdlCompiler::compile_sqlite_strict(&table).map_err(|e| err(e.to_string()))?;
+        conn.execute_batch(&sql).map_err(|e| err(e.to_string()))?;
+    }
+    conn.execute_batch(month_close_tables::SQLITE_GUARDS)
+        .map_err(|e| err(e.to_string()))?;
+    conn.execute_batch(payroll_tables::SQLITE_GUARDS)
+        .map_err(|e| err(e.to_string()))?;
+    Ok(())
+}

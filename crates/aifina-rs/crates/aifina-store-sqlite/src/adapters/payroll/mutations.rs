@@ -1,0 +1,277 @@
+//! SQLite 3.54+ STRICT write mutations and sensitive GL posting for `configs/payroll`.
+
+use std::collections::BTreeMap;
+
+use aifina_core::{Money, PrefixedUlid, ProblemDetails, QtyMicro, domain::temporal::TemporalSlice};
+use aifina_ledger::application::posting_pipeline::PostingPipeline;
+use aifina_ledger::domain::coa::{AccountVersion, BookScope, LegInput, LegSide};
+use aifina_ledger::domain::dimensions::HotDimensionSlots;
+use aifina_ledger::domain::journal::{
+    JournalEntry, JournalLine, JournalPair, PostingGroup, ReconBridgeCode,
+};
+use aifina_ledger::ports::coa::CoaRepository;
+use aifina_ports::ports::payroll::{
+    PayrollRepoMutation, PayrollRepoReceipt, SensitivePayrollPosting,
+};
+use futures_util::FutureExt;
+use rusqlite::params;
+
+use crate::adapters::coa::SqliteCoaRepository;
+use crate::adapters::journal::Repository as SqliteJournalRepo;
+
+use super::{SqlitePayrollRepo, db_err};
+
+fn post_sensitive_gl(
+    repo: &mut SqlitePayrollRepo<'_>,
+    p: &SensitivePayrollPosting,
+    now_ms: i64,
+) -> Result<PayrollRepoReceipt, ProblemDetails> {
+    let sl = TemporalSlice {
+        valid_on: p.occurred_on,
+        known_at_ms: now_ms,
+    };
+    let mut coa = SqliteCoaRepository::new(repo.conn);
+    let dr_v = coa
+        .resolve_account_by_code(repo.ctx, BookScope::Rsbu, &p.debit_account_code, sl)
+        .now_or_never()
+        .ok_or_else(|| db_err("sync yield"))??
+        .ok_or_else(|| {
+            db_err(format!(
+                "missing payroll debit account `{}`",
+                p.debit_account_code
+            ))
+        })?;
+    let cr_v = coa
+        .resolve_account_by_code(repo.ctx, BookScope::Rsbu, &p.credit_account_code, sl)
+        .now_or_never()
+        .ok_or_else(|| db_err("sync yield"))??
+        .ok_or_else(|| {
+            db_err(format!(
+                "missing payroll credit account `{}`",
+                p.credit_account_code
+            ))
+        })?;
+    let m = Money::new(p.amount_minor, p.currency).map_err(db_err)?;
+    let nu_m = if dr_v.is_tax_tracked && cr_v.is_tax_tracked {
+        m
+    } else {
+        Money::new(0, p.currency).map_err(db_err)?
+    };
+    let d = p.occurred_on.inner();
+    let qtr = format!("{:04}-Q{}", d.year(), (d.month() - 1) / 3 + 1);
+    let slots = HotDimensionSlots {
+        direction_id: p.direction_id.clone(),
+        article_id: p.article_id.clone(),
+        ..HotDimensionSlots::default()
+    };
+    let mk = |av: &AccountVersion, side: LegSide| JournalLine {
+        leg: LegInput {
+            account_version_id: av.id.clone(),
+            side,
+            amount: m,
+            base_amount: m,
+            hot_slots: slots.clone(),
+            extra_dims: BTreeMap::new(),
+        },
+        nu_amount: nu_m,
+        qty_micro: QtyMicro(0),
+        dimension_set_id: None,
+        pbu18_origin: None,
+        tax_diff_code: None,
+        tax_calculation_id: None,
+    };
+    let group = PostingGroup {
+        document_id: None,
+        economic_date: p.occurred_on,
+        doc_signed_on: p.occurred_on,
+        edo_received_on: None,
+        occurred_on: p.occurred_on,
+        tax_period_nu: (nu_m.minor != 0).then_some(qtr),
+        vat_period: None,
+        vat_sheet_kind: None,
+        functional_currency: p.currency,
+        recon_bridge_code: ReconBridgeCode::ValuationPolicyDiff,
+        entries: vec![JournalEntry {
+            book_code: BookScope::Rsbu,
+            occurred_on: None,
+            lines: vec![mk(&dr_v, LegSide::Debit), mk(&cr_v, LegSide::Credit)],
+            pairs: vec![JournalPair {
+                debit_line_no: 1,
+                credit_line_no: 2,
+                base_amount: m,
+                nu_amount: nu_m,
+            }],
+        }],
+    };
+    repo.group_seq += 1;
+    let entry_key = format!("{}:{}", repo.idempotency, repo.group_seq);
+    let mut jrepo = SqliteJournalRepo {
+        conn: repo.conn,
+        ctx: repo.ctx,
+        now: now_ms,
+        soft_override: false,
+        request_hash: repo.req_hash.clone(),
+        key: &entry_key,
+    };
+    let sealed = PostingPipeline::commit_sensitive_payroll(
+        &mut jrepo,
+        group,
+        Some(p.description.clone()),
+        now_ms,
+    )
+    .now_or_never()
+    .ok_or_else(|| db_err("sync yield"))??;
+    Ok(PayrollRepoReceipt::Entry(sealed.identities[0].id.clone()))
+}
+
+pub(super) fn execute_mutation(
+    repo: &mut SqlitePayrollRepo<'_>,
+    m: PayrollRepoMutation,
+    now_ms: i64,
+) -> Result<PayrollRepoReceipt, ProblemDetails> {
+    let org = repo.ctx.org_id.as_str();
+    match m {
+        PayrollRepoMutation::InsertVaultAndPerson(v, p) => {
+            repo.conn
+                .execute(
+                    "INSERT INTO hr_pii_vault (id,org_id,subject_id,snils_hmac_sha256_hex,\
+                     inn_hmac_sha256_hex,operational_pii_ciphertext,statutory_archive_ciphertext,\
+                     archive_lock_state,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    params![
+                        v.id.as_str(),
+                        org,
+                        v.subject_id.as_str(),
+                        v.snils_hmac_sha256_hex,
+                        v.inn_hmac_sha256_hex,
+                        v.operational_pii_ciphertext,
+                        v.statutory_archive_ciphertext,
+                        v.archive_lock_state,
+                        now_ms,
+                    ],
+                )
+                .map_err(db_err)?;
+            repo.conn
+                .execute(
+                    "INSERT INTO hr_person (id,org_id,hr_pii_vault_id,snils_blind_idx,\
+                     inn_blind_idx,tax_residency_kind,is_eio_director,children_deduction_spec_jcs,created_at) \
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    params![
+                        p.id.as_str(), org, p.hr_pii_vault_id.as_str(), p.snils_blind_idx,
+                        p.inn_blind_idx, p.tax_residency_kind, i64::from(p.is_eio_director),
+                        p.children_deduction_spec_jcs, now_ms,
+                    ],
+                )
+                .map_err(db_err)?;
+            Ok(PayrollRepoReceipt::Ack)
+        }
+        PayrollRepoMutation::InsertStaffingSlot(s) => {
+            repo.conn
+                .execute(
+                    "INSERT INTO hr_staffing_slot (id,org_id,direction_id,position_title,\
+                     okz_code_5,sout_hazard_class,fte_limit_bps,base_salary_minor,is_active,created_at) \
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                    params![
+                        s.id.as_str(), org, s.direction_id.as_str(), s.position_title,
+                        s.okz_code_5, s.sout_hazard_class, s.fte_limit_bps, s.base_salary_minor,
+                        i64::from(s.is_active), now_ms,
+                    ],
+                )
+                .map_err(db_err)?;
+            Ok(PayrollRepoReceipt::Ack)
+        }
+        PayrollRepoMutation::InsertEmploymentAndEfs1(e, f) => {
+            repo.conn
+                .execute(
+                    "INSERT INTO hr_employment (id,org_id,person_id,staffing_slot_id,direction_id,\
+                     employment_kind,fte_fraction_bps,rk_statutory_bps,sn_statutory_bps,\
+                     is_executive_secret,hired_on,terminated_on,created_at) \
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                    params![
+                        e.id.as_str(),
+                        org,
+                        e.person_id.as_str(),
+                        e.staffing_slot_id.as_ref().map(PrefixedUlid::as_str),
+                        e.direction_id.as_str(),
+                        e.employment_kind,
+                        e.fte_fraction_bps,
+                        e.rk_statutory_bps,
+                        e.sn_statutory_bps,
+                        i64::from(e.is_executive_secret),
+                        e.hired_on.to_string(),
+                        e.terminated_on.map(|d| d.to_string()),
+                        now_ms,
+                    ],
+                )
+                .map_err(db_err)?;
+            repo.conn
+                .execute(
+                    "INSERT INTO hr_efs1_outbox (id,org_id,employment_id,signed_event_id,\
+                     event_code,gph_trauma_insured,event_date,statutory_deadline_ts,status,xml_vaulter_ref,created_at) \
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                    params![
+                        f.id.as_str(), org, f.employment_id.as_str(), f.signed_event_id,
+                        f.event_code, i64::from(f.gph_trauma_insured), f.event_date.to_string(),
+                        f.statutory_deadline_ts, f.status, f.xml_vaulter_ref, now_ms,
+                    ],
+                )
+                .map_err(db_err)?;
+            Ok(PayrollRepoReceipt::Ack)
+        }
+        PayrollRepoMutation::TerminateEmploymentAndEfs1(eid, term, f) => {
+            repo.conn
+                .execute(
+                    "UPDATE hr_employment SET terminated_on=?3 WHERE org_id=?1 AND id=?2",
+                    params![org, eid.as_str(), term.to_string()],
+                )
+                .map_err(db_err)?;
+            repo.conn
+                .execute(
+                    "INSERT INTO hr_efs1_outbox (id,org_id,employment_id,signed_event_id,\
+                     event_code,gph_trauma_insured,event_date,statutory_deadline_ts,status,xml_vaulter_ref,created_at) \
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                    params![
+                        f.id.as_str(), org, f.employment_id.as_str(), f.signed_event_id,
+                        f.event_code, i64::from(f.gph_trauma_insured), f.event_date.to_string(),
+                        f.statutory_deadline_ts, f.status, f.xml_vaulter_ref, now_ms,
+                    ],
+                )
+                .map_err(db_err)?;
+            Ok(PayrollRepoReceipt::Ack)
+        }
+        PayrollRepoMutation::InsertPayRegisterRow(r) => {
+            repo.conn
+                .execute(
+                    "INSERT INTO pay_calc_register (id,org_id,person_id,employment_id,direction_id,\
+                     in_period_month,for_period_month,for_start_date,for_end_date,component_class,\
+                     component_code,priority_band,pit_income_code,pit_base_group,is_retro_delta,\
+                     retro_reason,is_superseded,displaces_entry_id,worked_days_milli,amount_minor,\
+                     is_sensitive_entry,source_import_key,source_import_digest,posted_entry_id,created_at) \
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
+                    params![
+                        r.id.as_str(), org, r.person_id.as_str(), r.employment_id.as_str(),
+                        r.direction_id.as_ref().map(PrefixedUlid::as_str),
+                        r.in_period_month, r.for_period_month, r.for_start_date.to_string(),
+                        r.for_end_date.to_string(), r.component_class, r.component_code,
+                        i64::from(r.priority_band), r.pit_income_code, r.pit_base_group,
+                        i64::from(r.is_retro_delta), r.retro_reason, i64::from(r.is_superseded),
+                        r.displaces_entry_id.as_ref().map(PrefixedUlid::as_str),
+                        r.worked_days_milli, r.amount_minor, i64::from(r.is_sensitive_entry),
+                        r.source_import_key, r.source_import_digest,
+                        r.posted_entry_id.as_ref().map(|e| e.as_str().to_owned()), now_ms,
+                    ],
+                )
+                .map_err(db_err)?;
+            Ok(PayrollRepoReceipt::Ack)
+        }
+        PayrollRepoMutation::PostSensitiveEntry(p) => post_sensitive_gl(repo, &p, now_ms),
+        PayrollRepoMutation::MarkEfs1SignedSent(fid, vref) => {
+            repo.conn
+                .execute(
+                    "UPDATE hr_efs1_outbox SET status='SIGNED_SENT', xml_vaulter_ref=?3 WHERE org_id=?1 AND id=?2",
+                    params![org, fid.as_str(), vref],
+                )
+                .map_err(db_err)?;
+            Ok(PayrollRepoReceipt::Ack)
+        }
+    }
+}

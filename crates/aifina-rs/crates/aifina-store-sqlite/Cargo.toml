@@ -17,6 +17,7 @@ aifina-ledger.workspace = true
 aifina-parties.workspace = true
 aifina-studio.workspace = true
 futures-util.workspace = true
+aifina-authz = { workspace = true }
 aifina-core = { workspace = true }
 aifina-licensing = { workspace = true }
 aifina-org = { workspace = true }

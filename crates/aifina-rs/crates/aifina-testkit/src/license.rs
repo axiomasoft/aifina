@@ -51,7 +51,7 @@ pub fn signed_license(sk: &ed25519_dalek::SigningKey) -> Result<String, String> 
             "assignmentRevisionId": "trf_rev_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
             "tarifflerPolicyEpoch": 1,
             "fundingMode": "direct",
-            "activeSlots": ["app:accounting", "addon:ai_autopilot"],
+            "activeSlots": ["app:accounting", "addon:ai_autopilot", "conf:payroll_zup"],
             "airgapLocalAiEd25519Pub": null,
             "quotas": {
                 "maxActiveOrgs": 10,

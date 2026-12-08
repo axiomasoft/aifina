@@ -1262,6 +1262,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         )
         .merge(crate::routes::entitlements::entitlements_router())
         .merge(crate::adapters::fx::router())
+        .merge(crate::adapters::month_close::router())
         .merge(crate::adapters::metadata::router())
         .merge(crate::routes::partner::partner_router())
         .merge(crate::routes::personas::personas_router())

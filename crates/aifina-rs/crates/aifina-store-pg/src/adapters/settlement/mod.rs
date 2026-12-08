@@ -11,13 +11,12 @@ mod repository;
 
 pub use migration::apply_settlement_migration;
 pub(crate) use reads::query;
+pub(crate) use repository::PgSettlementRepository;
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
 use aifina_ledger::adapters::settlement;
 use aifina_ledger::application::settlement_commands::SettlementConfig;
 use serde_json::Value;
-
-use repository::PgSettlementRepository;
 
 pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     let detail = error.to_string();

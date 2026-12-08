@@ -17,7 +17,43 @@ impl PostingPipeline {
         now: i64,
     ) -> Result<SealedGroup, ProblemDetails> {
         let reversals = vec![None; posting.entries.len()];
-        Self::commit_extended(repo, posting, reversals, None, None, Vec::new(), false, now).await
+        Self::commit_extended(
+            repo,
+            posting,
+            reversals,
+            None,
+            None,
+            Vec::new(),
+            false,
+            None,
+            now,
+        )
+        .await
+    }
+
+    /// Commit a sensitive payroll posting (`is_sensitive_entry = true` on all legs and pairs).
+    pub async fn commit_sensitive_payroll<R: JournalRepository>(
+        repo: &mut R,
+        posting: PostingGroup,
+        reason: Option<String>,
+        now: i64,
+    ) -> Result<SealedGroup, ProblemDetails> {
+        let rev = vec![None; posting.entries.len()];
+        let mut g = Self::commit_inner(
+            repo,
+            posting,
+            rev,
+            reason,
+            Some(JournalEntryKind::Regular),
+            Vec::new(),
+            true,
+            None,
+            true,
+            now,
+        )
+        .await?;
+        g.force_sensitive = true;
+        Ok(g)
     }
 
     /// Commit a settlement clearing group (`entry_kind = 'settlement_clearing'`).
@@ -35,6 +71,7 @@ impl PostingPipeline {
             Some(JournalEntryKind::SettlementClearing),
             Vec::new(),
             false,
+            None,
             now,
         )
         .await
@@ -57,6 +94,7 @@ impl PostingPipeline {
             Some(JournalEntryKind::SettlementReclass),
             per_entry_line_reversals,
             false,
+            None,
             now,
         )
         .await
@@ -78,6 +116,76 @@ impl PostingPipeline {
             Some(JournalEntryKind::FxRevaluation),
             Vec::new(),
             true,
+            None,
+            now,
+        )
+        .await
+    }
+
+    /// Commit a multi-mode FX revaluation group bound to an optional month-close run.
+    pub async fn commit_fx_revaluation_for_close<R: JournalRepository>(
+        repo: &mut R,
+        posting: PostingGroup,
+        reason: Option<String>,
+        close_run_id: Option<PrefixedUlid>,
+        now: i64,
+    ) -> Result<SealedGroup, ProblemDetails> {
+        let reversals = vec![None; posting.entries.len()];
+        Self::commit_extended(
+            repo,
+            posting,
+            reversals,
+            reason,
+            Some(JournalEntryKind::FxRevaluation),
+            Vec::new(),
+            true,
+            close_run_id,
+            now,
+        )
+        .await
+    }
+
+    /// Commit a month-close posting group (`entry_kind = 'month_close'`).
+    pub async fn commit_month_close<R: JournalRepository>(
+        repo: &mut R,
+        posting: PostingGroup,
+        close_run_id: PrefixedUlid,
+        reason: Option<String>,
+        now: i64,
+    ) -> Result<SealedGroup, ProblemDetails> {
+        let reversals = vec![None; posting.entries.len()];
+        Self::commit_extended(
+            repo,
+            posting,
+            reversals,
+            reason,
+            Some(JournalEntryKind::MonthClose),
+            Vec::new(),
+            true,
+            Some(close_run_id),
+            now,
+        )
+        .await
+    }
+
+    /// Commit a year-end reformation group (`entry_kind = 'year_reformation'`).
+    pub async fn commit_year_reformation<R: JournalRepository>(
+        repo: &mut R,
+        posting: PostingGroup,
+        close_run_id: PrefixedUlid,
+        reason: Option<String>,
+        now: i64,
+    ) -> Result<SealedGroup, ProblemDetails> {
+        let reversals = vec![None; posting.entries.len()];
+        Self::commit_extended(
+            repo,
+            posting,
+            reversals,
+            reason,
+            Some(JournalEntryKind::YearReformation),
+            Vec::new(),
+            true,
+            Some(close_run_id),
             now,
         )
         .await
@@ -99,6 +207,7 @@ impl PostingPipeline {
             Some(JournalEntryKind::CostAdjustment),
             Vec::new(),
             false,
+            None,
             now,
         )
         .await
@@ -120,6 +229,7 @@ impl PostingPipeline {
             None,
             Vec::new(),
             false,
+            None,
             now,
         )
         .await
@@ -132,6 +242,17 @@ impl PostingPipeline {
         reason: Option<String>,
         now: i64,
     ) -> Result<SealedGroup, ProblemDetails> {
+        Self::commit_with_close_run(repo, posting, reversals, reason, None, now).await
+    }
+
+    pub(super) async fn commit_with_close_run<R: JournalRepository>(
+        repo: &mut R,
+        posting: PostingGroup,
+        reversals: Vec<Option<Reversal>>,
+        reason: Option<String>,
+        close_run_id: Option<PrefixedUlid>,
+        now: i64,
+    ) -> Result<SealedGroup, ProblemDetails> {
         Self::commit_extended(
             repo,
             posting,
@@ -140,16 +261,18 @@ impl PostingPipeline {
             None,
             Vec::new(),
             false,
+            close_run_id,
             now,
         )
         .await
     }
 
-    pub(super) async fn commit_fx_reversal<R: JournalRepository>(
+    pub(super) async fn commit_single_book_reversal<R: JournalRepository>(
         repo: &mut R,
         posting: PostingGroup,
         reversals: Vec<Option<Reversal>>,
         reason: Option<String>,
+        close_run_id: Option<PrefixedUlid>,
         now: i64,
     ) -> Result<SealedGroup, ProblemDetails> {
         Self::commit_extended(
@@ -160,6 +283,7 @@ impl PostingPipeline {
             None,
             Vec::new(),
             true,
+            close_run_id,
             now,
         )
         .await
@@ -176,7 +300,39 @@ impl PostingPipeline {
         reason: Option<String>,
         entry_kind: Option<JournalEntryKind>,
         per_entry_line_reversals: Vec<Vec<Option<LineReversalRef>>>,
-        is_fx_revaluation: bool,
+        single_book_statutory: bool,
+        close_run_id: Option<PrefixedUlid>,
+        now: i64,
+    ) -> Result<SealedGroup, ProblemDetails> {
+        Self::commit_inner(
+            repo,
+            posting,
+            reversals,
+            reason,
+            entry_kind,
+            per_entry_line_reversals,
+            single_book_statutory,
+            close_run_id,
+            false,
+            now,
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal posting pipeline commit helper"
+    )]
+    async fn commit_inner<R: JournalRepository>(
+        repo: &mut R,
+        posting: PostingGroup,
+        reversals: Vec<Option<Reversal>>,
+        reason: Option<String>,
+        entry_kind: Option<JournalEntryKind>,
+        per_entry_line_reversals: Vec<Vec<Option<LineReversalRef>>>,
+        single_book_statutory: bool,
+        close_run_id: Option<PrefixedUlid>,
+        force_sensitive: bool,
         now: i64,
     ) -> Result<SealedGroup, ProblemDetails> {
         let mut accounts = BTreeMap::new();
@@ -200,7 +356,7 @@ impl PostingPipeline {
             now,
             reversals.first().and_then(Option::as_ref).map(|r| r.mode),
             &red_flags,
-            is_fx_revaluation,
+            single_book_statutory,
         )?;
         let identities = posting
             .entries
@@ -231,6 +387,7 @@ impl PostingPipeline {
                     reversal,
                     entry_kind,
                     line_reversals,
+                    close_run_id: close_run_id.clone(),
                 })
             })
             .collect::<Result<_, ProblemDetails>>()?;
@@ -239,6 +396,7 @@ impl PostingPipeline {
             id: JournalEntryId::generate(),
             posting,
             identities,
+            force_sensitive,
         };
         repo.seal_group(&group).await?;
         Ok(group)

@@ -440,9 +440,12 @@ impl ApiState {
         ));
 
         let admission = Arc::new(PerOrgTokenBucket::new());
+        let payroll_handler =
+            crate::adapters::month_close::build_payroll_handler(&cp_issuer_sk.to_bytes());
         let command_bus: Arc<dyn CommandBus> = Arc::new(
             PgCommandBus::new_pre_admitted(Arc::clone(&router), Arc::clone(&admission))
-                .with_entitlement_store(Arc::clone(&entitlement_store)),
+                .with_entitlement_store(Arc::clone(&entitlement_store))
+                .with_payroll_handler(payroll_handler),
         );
         let semantic_query: Arc<dyn SemanticQuery> =
             Arc::new(PgSemanticQuery::new(Arc::clone(&router)));

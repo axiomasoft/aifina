@@ -172,6 +172,7 @@ pub fn omitted_tax_line(
                     reversal: None,
                     entry_kind: None,
                     line_reversals: Vec::new(),
+                    close_run_id: None,
                 });
             }
             Ok(ids)

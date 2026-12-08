@@ -35,6 +35,8 @@ pub fn baseline_table_specs() -> Vec<TableSpec> {
     crate::universal_journal_tables::extend(&mut specs);
     crate::settlement_tables::extend(&mut specs);
     crate::fx_revaluation_tables::extend(&mut specs);
+    crate::month_close_tables::extend(&mut specs);
+    crate::payroll_tables::extend(&mut specs);
     specs
 }
 
