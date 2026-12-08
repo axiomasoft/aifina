@@ -454,6 +454,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-pack-ru-bank"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ports",
+ "aifina-treasury",
+ "base64 0.22.1",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "aifina-pack-ru-connector"
 version = "0.1.0"
 dependencies = [
@@ -768,6 +783,10 @@ dependencies = [
  "wit-parser 0.263.0",
  "zip",
 ]
+
+[[package]]
+name = "aifina-treasury"
+version = "0.1.0"
 
 [[package]]
 name = "aifina-wasm-host"

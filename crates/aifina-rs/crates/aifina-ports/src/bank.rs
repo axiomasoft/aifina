@@ -19,12 +19,34 @@ pub enum BankStatementEntryStatus {
     PostedSettled,
 }
 
+/// Settlement network reported by the provider for a posted entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SettledRail {
+    /// Faster payments network.
+    Sbp,
+    /// Central bank digital ruble platform.
+    DigitalRuble,
+}
+
 /// Single bank statement line for 5-level `StatementDedup`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RawBankStatementEntry {
     /// Bank-assigned entry/document ID.
     pub external_entry_id: String,
+    /// Provider can replace this ID between the preliminary and final statement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provider_tx_id_mutable: bool,
+    /// Retrieval reference number, preserving leading zeros.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rrn: Option<String>,
+    /// Faster payments transaction identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sbp_trx_id: Option<String>,
+    /// Settlement network, when identified by the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_rail: Option<SettledRail>,
     /// Intraday hold vs posted settled.
     pub status: BankStatementEntryStatus,
     /// Booking date.

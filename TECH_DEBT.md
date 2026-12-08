@@ -107,3 +107,8 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 - `[PASS-2]` `packs/ru/connector/src/tks/{delivery.rs,submission_orchestrator.rs}`: run full E2E-11 (6 official FNS XSDs + uppsala shadow diff, Astral->Kontur 503 failover, inbound demand persistence/dedup, MChD/SKZI & XXE negative matrix).
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-store-{pg,sqlite}/src/adapters/ru_tks/mod.rs`: run live PG19 Paired FORCE RLS (`axioma_app`) + SQLite3MC populated upgrade/restart, FK check, concurrent claim/replay, and writer-handover lost-ACK suites.
 - `[PASS-2]` `packs/ru`: refresh legacy AUSN test expected WASM digest after P4.7a WASM rebuild.
+
+### P5.1a — Bank connectors and treasury
+
+- [PASS-2] P5.1a · `crates/aifina-rs/crates/aifina-schema-gen/src/bank_tables.rs:14` — verify populated upgrades, cross-tenant enforcement and restart on PostgreSQL 19 and SQLite3MC when the store adapters land in P5.1b.
+- [PASS-2] P5.1a · `crates/aifina-rs/crates/aifina-treasury/src/oauth_fencing.rs:4` and `packs/ru/connector/bank/src/lib.rs:1` — exercise refresh races with persisted leases/CAS and check provider wire fixtures, webhook verification and egress through the production adapters in P5.1b.

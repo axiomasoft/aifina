@@ -26,6 +26,7 @@ pub use rls_manifest::{
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-schema-gen";
 
+pub mod bank_tables;
 mod coa_dimensions_tables;
 mod metadata_tables;
 

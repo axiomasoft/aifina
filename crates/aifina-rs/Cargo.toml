@@ -36,6 +36,7 @@ members = [
     "crates/aifina-parties",
     "crates/aifina-ledger",
     "crates/aifina-tax",
+    "crates/aifina-treasury",
     "crates/aifina-studio",
     "crates/aifina-testkit",
 
@@ -51,6 +52,7 @@ members = [
     "../../packs/ae/wasm",
     "../../packs/ru/connector",
     "../../packs/ru/connector/worker",
+    "../../packs/ru/connector/bank",
 ]
 
 [workspace.package]
@@ -120,6 +122,7 @@ aifina-migration      = { path = "crates/aifina-migration", default-features = f
 
 aifina-parties        = { path = "crates/aifina-parties", default-features = false }
 aifina-ledger         = { path = "crates/aifina-ledger", default-features = false }
+aifina-treasury       = { path = "crates/aifina-treasury", default-features = false }
 aifina-tax            = { path = "crates/aifina-tax", default-features = false }
 aifina-studio         = { path = "crates/aifina-studio", default-features = false }
 aifina-testkit        = { path = "crates/aifina-testkit", default-features = false }

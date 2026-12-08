@@ -1,0 +1,140 @@
+//! Bank connections, accounts and dynamic QR tickets shared by both stores.
+
+use crate::{
+    LogicalType::{CanonicalText as Text, MoneyMinorI64, PrefixedUlid, UnixEpochMsI64 as Int},
+    MutabilityPolicy, TableSpec,
+    ru_vat_tables::{req, tbl, uq},
+};
+
+const CONNECTION: &str = "bnk_connection";
+const ACCOUNT: &str = "bnk_account";
+const QR: &str = "bnk_sbp_qr";
+
+/// Bank tables in parent-first installation order.
+pub fn tables() -> Vec<TableSpec> {
+    let policy = MutabilityPolicy::MutableTenant {
+        allow_delete: false,
+    };
+    let currency = req("currency_code", Text)
+        .with_check("length(currency_code) = 3 AND upper(currency_code) = currency_code");
+    vec![
+        tbl(
+            CONNECTION,
+            vec![
+                req("provider_code", Text).with_check("length(trim(provider_code)) > 0"),
+                req("proxyma_secret_ref", Text).with_check("length(trim(proxyma_secret_ref)) > 0"),
+                req("token_generation", Int)
+                    .with_check("token_generation >= 0")
+                    .with_default("0", "0"),
+                req("fencing_token_seq", Int)
+                    .with_check("fencing_token_seq >= 0")
+                    .with_default("0", "0"),
+            ],
+            policy,
+            vec![],
+        ),
+        tbl(
+            ACCOUNT,
+            vec![
+                req("connection_id", PrefixedUlid),
+                req("account_20", Text).with_check("length(account_20) = 20"),
+                req("bik_9", Text).with_check("length(bik_9) = 9"),
+                currency.clone(),
+            ],
+            policy,
+            vec![uq(
+                "bnk_account_number_uq",
+                vec!["org_id", "account_20", "bik_9"],
+            )],
+        ),
+        tbl(
+            QR,
+            vec![
+                req("account_id", PrefixedUlid),
+                req("qrc_id", Text).with_check("length(trim(qrc_id)) > 0"),
+                req("payload_url", Text),
+                req("amount_minor", MoneyMinorI64)
+                    .with_check("amount_minor BETWEEN 1 AND 999999999999999"),
+                currency,
+                req("expires_at_ms", Int).with_check("expires_at_ms > 0"),
+            ],
+            policy,
+            vec![uq("bnk_sbp_qr_qrc_uq", vec!["org_id", "qrc_id"])],
+        ),
+    ]
+}
+
+pub(crate) fn append_constraints(name: &str, ddl: &mut String, postgres: bool) {
+    match name {
+        CONNECTION => (),
+        ACCOUNT => {
+            ddl.push_str(",\n    FOREIGN KEY (org_id, connection_id) REFERENCES bnk_connection (org_id, id) ON DELETE RESTRICT");
+            ddl.push_str(if postgres {
+                ",\n    CHECK (account_20 ~ '^[0-9]{20}$' AND bik_9 ~ '^[0-9]{9}$')"
+            } else {
+                ",\n    CHECK (account_20 NOT GLOB '*[^0-9]*' AND length(CAST(account_20 AS BLOB)) = 20 AND bik_9 NOT GLOB '*[^0-9]*' AND length(CAST(bik_9 AS BLOB)) = 9)"
+            });
+        }
+        QR => ddl.push_str(",\n    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT"),
+        _ => return,
+    }
+    ddl.push_str(
+        ",\n    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT",
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DualDbDdlCompiler, SchemaGenError, baseline_table_specs};
+
+    #[test]
+    fn bank_smoke_dual_db_ddl_and_rls() -> Result<(), SchemaGenError> {
+        let baseline = baseline_table_specs();
+        for table in tables() {
+            assert!(baseline.contains(&table));
+            let pg = DualDbDdlCompiler::compile_pg19(&table)?;
+            let sqlite = DualDbDdlCompiler::compile_sqlite_strict(&table)?;
+            assert!(pg.contains(&format!("CALL axioma.install_paired_force_rls('public', '{}', 'org_id', NULL, NULL, false, false, false)", table.name)));
+            assert!(sqlite.contains(") STRICT;"));
+            for ddl in [pg, sqlite] {
+                assert!(ddl.contains("FOREIGN KEY (org_id) REFERENCES core_organization (id)"));
+                assert!(ddl.contains("PRIMARY KEY (org_id, id)"));
+                if table.name == CONNECTION {
+                    assert!(ddl.contains("proxyma_secret_ref TEXT"));
+                    assert!(ddl.contains("CHECK (fencing_token_seq >= 0)"));
+                    assert_eq!(
+                        table.columns.iter().map(|c| c.name).collect::<Vec<_>>(),
+                        [
+                            "id",
+                            "org_id",
+                            "provider_code",
+                            "proxyma_secret_ref",
+                            "token_generation",
+                            "fencing_token_seq"
+                        ]
+                    );
+                } else {
+                    let (column, parent, index, keys) = if table.name == ACCOUNT {
+                        (
+                            "connection_id",
+                            CONNECTION,
+                            "bnk_account_number_uq",
+                            "org_id, account_20, bik_9",
+                        )
+                    } else {
+                        ("account_id", ACCOUNT, "bnk_sbp_qr_qrc_uq", "org_id, qrc_id")
+                    };
+                    assert!(ddl.contains(&format!(
+                        "FOREIGN KEY (org_id, {column}) REFERENCES {parent} (org_id, id)"
+                    )));
+                    assert!(ddl.lines().any(|l| {
+                        l.contains(&format!("CREATE UNIQUE INDEX IF NOT EXISTS {index} ON "))
+                            && l.ends_with(&format!("({keys});"))
+                    }));
+                }
+            }
+        }
+        Ok(())
+    }
+}
