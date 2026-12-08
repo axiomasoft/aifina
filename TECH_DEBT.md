@@ -142,3 +142,7 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 - `[PASS-2]` `crates/aifina-rs/crates/aifina-parser-sandbox/src/bank_statement_worker.rs:52` & `packs/ru/connector/bank/src/statement/draft.rs:83`: extend closed-day balance extraction to multi-day 1C and CAMT OPBD/CLBD, plus full `RuleFacts` priority 10–50 pack wiring and classifier fault/timeout matrix.
 
 - [PASS-2] P5.3a — `packs/ru/connector/bank/src/order_58n_builder.rs:180` (payment smoke test) and `crates/aifina-rs/crates/aifina-schema-gen/src/payment_order_table.rs:61` (DDL smoke test). Extend checksum, withholding and edited-order boundary coverage and verify live tenant isolation and upgrade/restart behavior when the store and transport adapters land.
+
+### P5.3a (Payment Orders 58n, Draft-Only Enforcer, Payee Preflight & Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
+- `[PASS-2]` `packs/ru/connector/bank/src/order_58n_builder.rs:83`: expand non-ENP/SFR custom 102/105/22 overrides, field-24 length/multi-marker prefix boundaries, and SQL digit-regex checks.
+- `[PASS-2]` `crates/aifina-rs/crates/aifina-schema-gen/src/payment_order_table.rs:12`: verify live PG19 Paired FORCE RLS + SQLite3MC upgrade/restart/FK and runtime `BankConnectorPort` egress wiring.
