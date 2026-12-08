@@ -133,6 +133,46 @@ impl TelescopicVatAllocator {
         Ok(slice)
     }
 
+    /// Allocates a slice of a pinned measure by subtracting the rounded cumulative boundaries.
+    /// The sum of any complete sequence of tranches equals the original measure in its own currency.
+    pub fn allocate_cumulative_slice(
+        original: Money,
+        original_measure: Money,
+        already_allocated: Money,
+        take: Money,
+        rounding: RoundingMode,
+    ) -> Result<Money, ProblemDetails> {
+        if original.currency != already_allocated.currency || original.currency != take.currency {
+            return Err(invalid_settlement(
+                "aifina.ledger.currency_mismatch",
+                "mixed allocation currencies",
+            ));
+        }
+        let amount_error = |e: aifina_core::MoneyError| {
+            invalid_settlement("aifina.ledger.amount_overflow", e.to_string())
+        };
+        let next = already_allocated.checked_add(take).map_err(amount_error)?;
+        if original.minor <= 0
+            || original_measure.minor < 0
+            || already_allocated.minor < 0
+            || take.minor <= 0
+            || next.minor > original.minor
+        {
+            return Err(invalid_settlement(
+                "aifina.ledger.invalid_telescopic_slice",
+                "slice outside original balance",
+            ));
+        }
+        let previous_measure = if already_allocated.minor == 0 {
+            Money::zero(original_measure.currency)
+        } else {
+            Self::allocate_measure_slice(already_allocated, original, original_measure, rounding)?
+        };
+        Self::allocate_measure_slice(next, original, original_measure, rounding)?
+            .checked_sub(previous_measure)
+            .map_err(amount_error)
+    }
+
     /// Distributes a total cleared share across multiple recipients using keyed Hamilton
     /// largest-remainder allocation `(remainder DESC, weight DESC, id ASC)`.
     pub fn allocate_batch_shares(

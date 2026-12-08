@@ -58,6 +58,38 @@ impl PinnedAdvanceVatCoordinator {
         format!("{:04}-Q{q}", d.year())
     }
 
+    /// Functional share of a taxable advance fixed at opening and released at cumulative VAT boundaries.
+    pub fn functional_vat_slice(advance: &OpenItem, take: Money) -> Result<Money, ProblemDetails> {
+        if advance.orig_amount == advance.orig_bu_base {
+            return Ok(take);
+        }
+        let missing = || {
+            err(
+                "aifina.ledger.missing_advance_vat_basis",
+                "foreign advance lacks its original VAT rate or rounding",
+            )
+        };
+        let num = advance.vat_rate_num.ok_or_else(missing)?;
+        let den = advance.vat_rate_den.ok_or_else(missing)?;
+        let rounding = advance.vat_rounding_mode.ok_or_else(missing)?;
+        let rate = aifina_core::RationalRate::new(num, den).map_err(|e| {
+            invalid_settlement("aifina.ledger.invalid_advance_vat_basis", e.to_string())
+        })?;
+        let original_base_vat =
+            AccountPolicyValidator::allocate_monetary_share(advance.orig_bu_base, rate, rounding)?;
+        let used = advance
+            .orig_vat
+            .checked_sub(advance.open_vat)
+            .map_err(ovf)?;
+        TelescopicVatAllocator::allocate_cumulative_slice(
+            advance.orig_vat,
+            original_base_vat,
+            used,
+            take,
+            rounding,
+        )
+    }
+
     fn build_clearing_plan(
         advance: &OpenItem,
         vat_slice: Money,
