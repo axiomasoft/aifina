@@ -1,4 +1,4 @@
-//! Hardened XML/XSD validation (`libxml2 2.15.4` + 5 CVE patches, `<= 200 LOC` FFI wrapper),
+//! Offline XML/XSD validation with a verified vendored or system `libxml2` build,
 //! deterministic CP1251 transcoder, anti-Zip-bomb guard, bounded `calamine >= 0.39.0` spreadsheet
 //! parser, and `.afmig` / `EnterpriseData` 1C unpacker.
 //!
@@ -72,13 +72,20 @@ impl XmlXsdError {
     }
 }
 
-/// Hardened `libxml2 2.15.4` XSD validator implementing [`aifina_ports::XsdValidator`].
+/// Offline `libxml2` XSD validator implementing [`aifina_ports::XsdValidator`].
 #[derive(Debug, Default, Clone)]
 pub struct Libxml2XsdValidator {
     schemas: BTreeMap<String, Vec<u8>>,
 }
 
 impl Libxml2XsdValidator {
+    /// Identifies the linked libxml2 build in validation reports.
+    pub const ENGINE: &'static str = if cfg!(aifina_vendored_libxml2) {
+        "libxml2-2.15.4-patched"
+    } else {
+        "libxml2-system"
+    };
+
     /// Creates an empty schema registry.
     #[must_use]
     pub fn new() -> Self {
@@ -90,7 +97,7 @@ impl Libxml2XsdValidator {
         self.schemas.insert(schema_id.into(), xsd_bytes);
     }
 
-    /// Validates `xml_bytes` against `xsd_bytes` directly using patched `libxml2 2.15.4`.
+    /// Validates `xml_bytes` against `xsd_bytes` directly using the linked libxml2 build.
     pub fn validate_with_xsd_bytes(
         xml_bytes: &[u8],
         xsd_bytes: &[u8],
@@ -137,7 +144,7 @@ impl Libxml2XsdValidator {
         Ok(XsdValidationReport {
             valid: violations.is_empty(),
             schema_id: schema_id.to_owned(),
-            engine: "libxml2-2.15.4-patched".to_owned(),
+            engine: Self::ENGINE.to_owned(),
             elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
             violations,
         })

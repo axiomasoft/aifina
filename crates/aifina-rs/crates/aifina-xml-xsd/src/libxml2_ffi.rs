@@ -1,4 +1,4 @@
-//! Thin (`<= 200 LOC`) hardened FFI wrapper over statically-linked `libxml2 2.15.4`.
+//! Thin (`<= 200 LOC`) hardened FFI wrapper over the configured `libxml2` build.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -127,7 +127,7 @@ pub fn precheck_xml_safety(bytes: &[u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Validates UTF-8 `xml` against `xsd` via statically-linked `libxml2 2.15.4`.
+/// Validates UTF-8 `xml` against `xsd` via the linked `libxml2` library.
 #[allow(unsafe_code)]
 pub fn validate_xml_against_xsd_libxml2(
     xml: &[u8],

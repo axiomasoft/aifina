@@ -25,7 +25,8 @@ pub struct XsdValidationReport {
     pub valid: bool,
     /// Schema identifier validated against.
     pub schema_id: String,
-    /// Validator engine label (`"libxml2-2.15.4-patched"` | `"uppsala-0.12.1-shadow"`).
+    /// `libxml2-2.15.4-patched` identifies the verified vendored build,
+    /// `libxml2-system` the system library, and `uppsala-0.12.1-shadow` the CI validator.
     pub engine: String,
     /// Validation latency in milliseconds.
     pub elapsed_ms: u64,

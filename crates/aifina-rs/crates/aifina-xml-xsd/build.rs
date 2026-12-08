@@ -17,36 +17,11 @@ fn fail(msg: &str) -> ! {
     std::process::exit(1);
 }
 
-fn verify_xmlversion_hardening(build_dir: &Path, vendor_include: &Path, out_dir: &Path) {
-    const FORBIDDEN_MACROS: &[&str] = &[
-        "LIBXML_READER_ENABLED",
-        "LIBXML_SCHEMATRON_ENABLED",
-        "LIBXML_XINCLUDE_ENABLED",
-        "LIBXML_HTTP_ENABLED",
-        "LIBXML_FTP_ENABLED",
-        "LIBXML_CATALOG_ENABLED",
-        "LIBXML_XPATH_ENABLED",
-        "LIBXML_RELAXNG_ENABLED",
-    ];
-    let mut probe = String::from("#include <libxml/xmlversion.h>\n");
-    for m in FORBIDDEN_MACROS {
-        probe.push_str(&format!(
-            "#ifdef {m}\n#error \"SECURITY GATE FAIL: {m}\"\n#endif\n"
-        ));
-    }
-    probe.push_str(
-        "#ifndef LIBXML_SCHEMAS_ENABLED\n#error \"LIBXML_SCHEMAS_ENABLED required\"\n#endif\n",
-    );
-    probe.push_str("int aifina_xmlversion_probe(void) { return 0; }\n");
-
-    let path = out_dir.join("xmlversion_probe.c");
-    if let Err(e) = fs::write(&path, probe) {
-        fail(&format!("cannot write xmlversion probe: {e}"));
-    }
+fn verify_xmlversion_hardening(build_dir: &Path, vendor_include: &Path) {
     if let Err(e) = cc::Build::new()
         .include(build_dir)
         .include(vendor_include)
-        .file(&path)
+        .file("build_support/xmlversion_probe.c")
         .try_compile("xmlversion_probe")
     {
         fail(&format!("libxml2 hardening gate failed: {e}"));
@@ -83,6 +58,7 @@ fn compute_stamp(tarball_path: &Path, patches: &[PathBuf]) -> String {
     let mut digest = Sha256::new();
     digest.update(include_bytes!("build.rs"));
     digest.update(include_bytes!("build_support/vendor_patch.rs"));
+    digest.update(include_bytes!("build_support/xmlversion_probe.c"));
     for input in std::iter::once(tarball_path).chain(patches.iter().map(PathBuf::as_path)) {
         let mut file = fs::File::open(input)
             .unwrap_or_else(|e| fail(&format!("cannot open {}: {e}", input.display())));
@@ -266,7 +242,7 @@ fn build_static_from_tarball(tarball_path: &Path, manifest_dir: &Path, out_dir: 
     }
 
     // Verify xmlversion.h via real C preprocessor probe (catches any accidental feature enablement).
-    verify_xmlversion_hardening(&build_dir, &vendor_src.join("include"), out_dir);
+    verify_xmlversion_hardening(&build_dir, &vendor_src.join("include"));
 
     println!("cargo::rustc-link-search=native={}", build_dir.display());
     if cfg!(target_env = "msvc") {
@@ -278,6 +254,7 @@ fn build_static_from_tarball(tarball_path: &Path, manifest_dir: &Path, out_dir: 
     } else {
         println!("cargo::rustc-link-lib=static=xml2");
     }
+    println!("cargo::rustc-cfg=aifina_vendored_libxml2");
 }
 
 fn link_system_pkg_config() {
@@ -328,6 +305,8 @@ fn main() {
     }
 
     println!("cargo::rerun-if-changed=build_support/vendor_patch.rs");
+    println!("cargo::rerun-if-changed=build_support/xmlversion_probe.c");
+    println!("cargo::rustc-check-cfg=cfg(aifina_vendored_libxml2)");
     println!("cargo::rerun-if-env-changed=AIFINA_LIBXML2_TARBALL");
     println!(
         "cargo::rerun-if-changed={}",
