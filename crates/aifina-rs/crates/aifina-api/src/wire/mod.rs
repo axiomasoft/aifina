@@ -61,7 +61,12 @@ pub struct SuccessEnvelope<T: Serialize> {
     pub meta: ResponseMeta,
 }
 
-const STATIC_JCS_PROBLEM_500: &[u8] = br#"{"category":"infra","code":"aifina.infra.upstream_unavailable","detail":"JCS serialization failed","retryable":false,"status":500,"title":"JCS Serialization Error","type":"urn:aifina:problem:infra:upstream-unavailable"}"#;
+tokio::task_local! {
+    pub(crate) static REQUEST_CORRELATION_ID: CommandReceiptId;
+}
+
+const INTERNAL_ERROR_DETAIL: &str = "Internal server error";
+const STATIC_JCS_PROBLEM_500: &[u8] = br#"{"category":"infra","code":"aifina.infra.upstream_unavailable","detail":"Internal server error","retryable":false,"status":500,"title":"JCS Serialization Error","type":"urn:aifina:problem:infra:upstream-unavailable"}"#;
 
 fn build_static_500_problem_response(body_bytes: Vec<u8>) -> Response<Body> {
     let mut resp = Response::new(Body::from(body_bytes));
@@ -73,11 +78,10 @@ fn build_static_500_problem_response(body_bytes: Vec<u8>) -> Response<Body> {
     resp
 }
 
-fn jcs_serialization_error_response(err_detail: &str) -> Response<Body> {
-    tracing::error!(detail = %err_detail, "JCS response serialization failed");
-    let problem =
-        ProblemDetails::from_code("aifina.infra.upstream_unavailable", INTERNAL_ERROR_DETAIL)
-            .with_status(500);
+fn wire_error_response(err: impl std::fmt::Display) -> Response<Body> {
+    let mut problem =
+        ProblemDetails::from_code("aifina.infra.upstream_unavailable", err.to_string());
+    redact_internal_detail(&mut problem);
     let bytes =
         canonicalize_jcs_bytes(&problem).unwrap_or_else(|_| STATIC_JCS_PROBLEM_500.to_vec());
     build_static_500_problem_response(bytes)
@@ -96,7 +100,7 @@ pub fn jcs_json_response<T: Serialize>(
 ) -> Response<Body> {
     let bytes = match canonicalize_jcs_bytes(payload) {
         Ok(b) => b,
-        Err(err) => return jcs_serialization_error_response(&err.to_string()),
+        Err(err) => return wire_error_response(err),
     };
     let mut builder = Response::builder()
         .status(status)
@@ -108,24 +112,24 @@ pub fn jcs_json_response<T: Serialize>(
     }
     builder
         .body(Body::from(bytes))
-        .unwrap_or_else(|_| build_static_500_problem_response(STATIC_JCS_PROBLEM_500.to_vec()))
+        .unwrap_or_else(wire_error_response)
 }
 
-/// Detail sent to clients for every HTTP 500.
-const INTERNAL_ERROR_DETAIL: &str = "Internal server error";
-
-/// A 500 detail carries driver and SQL messages, file paths and row values from the store
-/// adapters. Keep it in the server log, keyed by code and correlation id, not in the response.
-fn redact_internal_detail(problem: &ProblemDetails) -> ProblemDetails {
+/// Keep driver diagnostics in the server log under the same ID the client receives.
+fn redact_internal_detail(problem: &mut ProblemDetails) {
+    let correlation_id = problem.correlation_id.get_or_insert_with(|| {
+        REQUEST_CORRELATION_ID
+            .try_with(ToString::to_string)
+            .unwrap_or_else(|_| next_correlation_id().to_string())
+    });
     tracing::error!(
         code = %problem.code,
-        correlation_id = ?problem.correlation_id,
+        correlation_id = %correlation_id,
         detail = %problem.detail,
         "internal error returned to client"
     );
-    let mut redacted = problem.clone();
-    redacted.detail = INTERNAL_ERROR_DETAIL.to_owned();
-    redacted
+    problem.status = 500;
+    problem.detail = INTERNAL_ERROR_DETAIL.to_owned();
 }
 
 /// Serializes a [`ProblemDetails`] strictly via RFC 8785 JCS as `application/problem+json; charset=utf-8`.
@@ -142,16 +146,17 @@ pub fn jcs_problem_response_with_headers(
     allow_header: Option<&str>,
 ) -> Response<Body> {
     let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let redacted;
+    let mut redacted;
     let problem = if status == StatusCode::INTERNAL_SERVER_ERROR {
-        redacted = redact_internal_detail(problem);
+        redacted = problem.clone();
+        redact_internal_detail(&mut redacted);
         &redacted
     } else {
         problem
     };
     let bytes = match canonicalize_jcs_bytes(problem) {
         Ok(b) => b,
-        Err(err) => return jcs_serialization_error_response(&err.to_string()),
+        Err(err) => return wire_error_response(err),
     };
     let mut builder = Response::builder()
         .status(status)
@@ -168,7 +173,7 @@ pub fn jcs_problem_response_with_headers(
     }
     builder
         .body(Body::from(bytes))
-        .unwrap_or_else(|_| build_static_500_problem_response(STATIC_JCS_PROBLEM_500.to_vec()))
+        .unwrap_or_else(wire_error_response)
 }
 
 /// Runs the strict lexical JSON scanner BEFORE `serde_json` deserialization (`P1.5 §3.4`).
@@ -238,24 +243,44 @@ mod problem_response_tests {
         );
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let body = body_json(response).await?;
-        assert_eq!(body["detail"], INTERNAL_ERROR_DETAIL);
+        assert_eq!(body["detail"], "Internal server error");
+        assert!(
+            body["correlationId"]
+                .as_str()
+                .is_some_and(|id| CommandReceiptId::parse(id).is_ok())
+        );
         assert_eq!(body["code"], "aifina.ledger.storage_error");
         Ok(())
     }
 
     #[tokio::test]
-    async fn client_error_detail_is_preserved() -> Result<(), Box<dyn std::error::Error>> {
-        let response = jcs_problem_response(
-            &ProblemDetails::from_code(
+    async fn non_internal_problem_responses_preserve_details_and_headers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (code, status, detail) in [
+            (
                 "aifina.validation.invalid_payload",
+                422,
                 "amount must be a string",
-            )
-            .with_status(422),
-        );
-        assert_eq!(
-            body_json(response).await?["detail"],
-            "amount must be a string"
-        );
+            ),
+            (
+                "aifina.infra.upstream_unavailable",
+                503,
+                "OS vault unavailable",
+            ),
+        ] {
+            let problem = ProblemDetails::from_code(code, detail).with_status(status);
+            let retry_after = (status == 503).then_some(5);
+            let response = jcs_problem_response_with_headers(&problem, retry_after, None);
+            assert_eq!(response.status().as_u16(), status);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok()),
+                retry_after.map(|_| "5")
+            );
+            assert_eq!(body_json(response).await?, serde_json::to_value(problem)?);
+        }
         Ok(())
     }
 }
