@@ -274,6 +274,27 @@ void main() {
     );
   });
 
+  test('http_transport_refuses_cleartext_remote_base_uris', () {
+    expect(
+      () => HttpWsTransport(baseUri: Uri.parse('http://cloud.aifina.local')),
+      throwsArgumentError,
+    );
+    expect(
+      () => HttpWsTransport(baseUri: Uri.parse('https://cloud.aifina.local')),
+      returnsNormally,
+    );
+    expect(
+      () => HttpWsTransport(baseUri: Uri.parse('http://127.0.0.1:8080')),
+      returnsNormally,
+    );
+  });
+
+  test('http_transport_maps_non_json_gateway_errors_to_status_only_problem', () async {
+    // TestWidgetsFlutterBinding replaces every HttpClient with a stub that answers 400, so this
+    // test talks to its loopback server through the real dart:io client.
+    await HttpOverrides.runWithHttpOverrides(_gatewayErrorRoundTrip, _RealHttpOverrides());
+  });
+
   test('transport_parity_money_dto_rfc9457_and_panic_containment', () async {
     final _FakeNativeInvoker invoker = _FakeNativeInvoker();
     final FrbNativeTransport offline = FrbNativeTransport(invoker);
@@ -631,4 +652,35 @@ String? _locateCompiledBridgeLibrary() {
     }
   }
   return null;
+}
+
+// The base class creates real dart:io clients without consulting the test binding.
+final class _RealHttpOverrides extends HttpOverrides {}
+
+Future<void> _gatewayErrorRoundTrip() async {
+  final HttpServer server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  server.listen((HttpRequest request) async {
+    request.response
+      ..statusCode = HttpStatus.badGateway
+      ..headers.contentType = ContentType.html
+      ..write('<html>upstream 10.0.0.7:8443 refused connection</html>');
+    await request.response.close();
+  });
+  final HttpWsTransport transport = HttpWsTransport(
+    baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+  );
+  try {
+    await expectLater(
+      transport.fetchUiSchemaV2('ledger.manual_memo'),
+      throwsA(
+        isA<ProblemDetails>()
+            .having((ProblemDetails e) => e.status, 'status', 502)
+            .having((ProblemDetails e) => e.code, 'code', 'aifina.client.invalid_response')
+            .having((ProblemDetails e) => e.detail, 'detail', isNot(contains('10.0.0.7'))),
+      ),
+    );
+  } finally {
+    await transport.dispose();
+    await server.close(force: true);
+  }
 }

@@ -14,6 +14,7 @@ serde_json = { workspace = true }
 serde_json_canonicalizer = { workspace = true }
 jiff = { workspace = true }
 sha2 = { workspace = true }
+getrandom = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
 

@@ -10,6 +10,19 @@ pub(super) async fn open(
     std::fs::write(&cp_auth_key_path, "01".repeat(32)).map_err(|e| e.to_string())?;
     let partner_assertion_key_path = kr_base.join("partner_assertion.key");
     std::fs::write(&partner_assertion_key_path, "02".repeat(32)).map_err(|e| e.to_string())?;
+    // The pods host the PII vault schema, so the server verifies the external WORM destruction
+    // history before it opens traffic. A fresh deployment starts with an empty signed history.
+    let worm_key_path = kr_base.join("external_worm/worm_signing.key");
+    let worm_history_path = kr_base.join("external_worm/destruction_history.jcs");
+    std::fs::create_dir_all(kr_base.join("external_worm")).map_err(|e| e.to_string())?;
+    std::fs::write(&worm_key_path, "03".repeat(32)).map_err(|e| e.to_string())?;
+    aifina_org::pii_vault::SignedWormActHistory::build_signed(
+        0,
+        &[],
+        &ed25519_dalek::SigningKey::from_bytes(&[3; 32]),
+    )
+    .and_then(|history| history.save_atomic_jcs(&worm_history_path))
+    .map_err(|e| e.to_string())?;
     let lic_seed = *b"axioma-lic-ed25519-2026-q4-test1";
     let lic_sk = ed25519_dalek::SigningKey::from_bytes(&lic_seed);
     use base64::Engine as _;
@@ -31,8 +44,8 @@ pub(super) async fn open(
         default_pod_migrator_dsn: None,
         pii_retention_keyring_path: Some(kr_base.join("external_custody/retention.jcs")),
         pii_db_data_dir: Some(kr_base.join("pg_data")),
-        pii_worm_history_path: None,
-        pii_worm_signing_key_path: None,
+        pii_worm_history_path: Some(worm_history_path),
+        pii_worm_signing_key_path: Some(worm_key_path),
         pii_operator: None,
         pii_signers_config_path: None,
         pii_retention_mandates_path: None,

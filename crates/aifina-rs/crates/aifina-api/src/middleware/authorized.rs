@@ -369,7 +369,7 @@ pub(super) async fn dispatch(
         .headers()
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "))
+        .and_then(super::strip_bearer_scheme)
         .and_then(|tok| state.lookup_partner_session_binding(tok));
     let partner_context = ctx.partner_context.clone();
     let valid_until_ms = partner_context

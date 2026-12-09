@@ -157,7 +157,7 @@ impl FrozenPlanBounds {
         }
         if proposal.revision == 0
             || proposal.preview.before.currency != proposal.preview.after.currency
-            || proposal.preview.rate.is_some_and(|r| r.den <= 0)
+            || proposal.preview.rate.is_some_and(|r| r.den() <= 0)
         {
             return Err(invalid("Invalid plan revision, currency or rate"));
         }

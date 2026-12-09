@@ -4,8 +4,7 @@ use aifina_core::{CurrencyCode, Money, PrefixedUlid};
 use aifina_migration::ingest::*;
 use serde_json::{Value, json};
 
-#[path = "common/extractor_archive.rs"]
-mod extractor_archive;
+use aifina_testkit::extractor_archive;
 use extractor_archive::{afmig, archive};
 
 type Error = Box<dyn std::error::Error>;

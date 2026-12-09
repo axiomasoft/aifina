@@ -39,7 +39,9 @@ pub fn create_backup_archive(
             .map_err(|e| BackupError::Io(e.to_string()))?
             .filter_map(Result::ok)
             .map(|e| e.path())
-            .filter(|p| p.is_file())
+            // Only sealed blobs belong in the archive; the per-blob `<sha>.lock` files that
+            // `LocalVaultCasAdapter` leaves beside them are runtime state, not content.
+            .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "enc"))
             .collect();
         entries.sort();
         for blob_file in entries {

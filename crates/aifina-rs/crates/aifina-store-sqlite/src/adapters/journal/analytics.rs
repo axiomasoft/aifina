@@ -157,7 +157,7 @@ pub fn query(
         p.partial_page(amount)?
     } else {
         let mut stmt = conn
-            .prepare(include_str!(
+            .prepare_cached(include_str!(
                 "../../../sql/universal_journal/queries/analytics_turnover.sql"
             ))
             .map_err(backend)?;

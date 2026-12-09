@@ -108,7 +108,11 @@ mod tests {
     use super::*;
     #[test]
     fn law_watch_pinned_worker_receives_only_its_request() -> Result<()> {
-        let executable = std::path::PathBuf::from("/usr/bin/cat");
+        // A script, not /usr/bin/cat itself: on Ubuntu 25.10+ cat is the uutils multicall
+        // binary, which picks its tool from argv[0] and so fails when mounted as /provider.
+        let mut script = tempfile::NamedTempFile::new()?;
+        script.write_all(b"#!/usr/bin/sh\nexec /usr/bin/cat\n")?;
+        let executable = script.path().to_path_buf();
         let mut tool = Tool {
             provider: "reader".into(),
             sha256: crate::hash(&std::fs::read(&executable)?),

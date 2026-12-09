@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn test_r2_regression_cgroup_fail_closed_and_large_spreadsheet_body_over_64kib()
 -> Result<(), String> {
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_aifina-parser-worker"));
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_aifina-parser-sandbox-probe"));
     let quota = default_quota();
 
     // 1. Blocker 4: Host without writable cgroup v2 delegation MUST fail closed (never run worker!).

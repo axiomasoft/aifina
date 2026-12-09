@@ -8,7 +8,7 @@ mod quantity;
 mod rate;
 mod wire;
 
-pub use calendar::{BusinessDate, DateRange};
+pub use calendar::{BusinessDate, DateRange, OrgTimeZone};
 pub use quantity::{QtyMicro, QtyScaled11};
 pub use rate::{RationalRate, RoundingMode, apply_rational_rate, div_rounded};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -47,6 +47,9 @@ pub enum MoneyError {
     /// Invalid ISO 8601 `YYYY-MM-DD` business date or inverted date range.
     #[error("invalid business date or range: {0}")]
     InvalidDate(String),
+    /// Value is not a known IANA time zone name (e.g. `Europe/Moscow`).
+    #[error("unknown IANA time zone `{0}`")]
+    InvalidTimeZone(String),
 }
 
 /// 3-character uppercase ASCII ISO 4217 currency code (e.g. `RUB`, `KZT`, `AED`, `USD`, `EUR`).

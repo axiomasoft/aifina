@@ -23,7 +23,7 @@ fn request(body: &serde_json::Value) -> Result<QueryRequest, ProblemDetails> {
     }
     Ok(q)
 }
-#[utoipa::path(post,path="/api/v1/reports/query",tag="reports",request_body(content=Object,description="Report viewKey, limit, cursor and scoped filters"),responses((status=200,description="Canonical report rows and pinnedWatermark"),(status=403,description="Report or drilldown scope denied")))]
+#[utoipa::path(post,path="/api/v1/reports/query", operation_id="reports_query",tag="reports",request_body(content=Object,description="Report viewKey, limit, cursor and scoped filters"),responses((status=200,description="Canonical report rows and pinnedWatermark"),(status=403,description="Report or drilldown scope denied")))]
 pub(crate) async fn query(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
@@ -116,7 +116,7 @@ async fn export(s: Arc<ApiState>, c: PipelineRequestContext, h: HeaderMap, pdf: 
     }
 }
 
-#[utoipa::path(post,path="/api/v1/reports/export/reconciliation",tag="reports",request_body(content=Object,description="reports.reconciliation query and legal title metadata"),responses((status=200,description="Validated sender XML, format 5.01")))]
+#[utoipa::path(post,path="/api/v1/reports/export/reconciliation", operation_id="reports_export_reconciliation",tag="reports",request_body(content=Object,description="reports.reconciliation query and legal title metadata"),responses((status=200,description="Validated sender XML, format 5.01")))]
 pub(crate) async fn reconciliation(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,

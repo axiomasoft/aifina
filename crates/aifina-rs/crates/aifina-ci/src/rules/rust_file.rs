@@ -9,12 +9,13 @@ use syntax::*;
 pub(super) struct RustFileContext {
     is_bindgen: bool,
     is_xlsx_adapter: bool,
+    is_colour_math: bool,
     is_test_file: bool,
     is_domain_core: bool,
     is_strict_domain: bool,
     is_tax_or_country_banned: bool,
     is_api_or_bridge: bool,
-    is_store_crate: bool,
+    allows_sql_client: bool,
     is_analytics_crate: bool,
     is_wasm_host: bool,
     is_studio: bool,
@@ -27,6 +28,10 @@ impl RustFileContext {
         let is_canary = scanning_canary;
         let is_bindgen = lower.contains("aifina-libsqlite3-sys") && lower.contains("bindgen");
         let is_xlsx_adapter = lower.ends_with("aifina-render/src/xlsx_writer.rs");
+        // Scoped L01 exception: OKLab/OKLCH conversion needs cube roots and sRGB gamma
+        // powers, which have no exact integer form. The file must keep floats out of its
+        // public contract; that rework is tracked in QUALITY-PROPOSALS.md.
+        let is_colour_math = lower.ends_with("aifina-partners/src/oklch_brand_compiler.rs");
         let is_test_file = !is_canary && (lower.contains("/tests/") || lower.ends_with("_test.rs"));
         let is_domain_core = CORE_DOMAIN_CRATES.iter().any(|c| lower.contains(c))
             || lower.starts_with("packs/")
@@ -59,12 +64,15 @@ impl RustFileContext {
         Self {
             is_bindgen,
             is_xlsx_adapter,
+            is_colour_math,
             is_test_file,
             is_domain_core,
             is_strict_domain,
             is_tax_or_country_banned,
             is_api_or_bridge,
-            is_store_crate,
+            // Shared PG bootstrap fixture initializes the same schemas as store tests.
+            allows_sql_client: is_store_crate
+                || rel == "crates/aifina-rs/crates/aifina-testkit/src/metadata_database.rs",
             is_analytics_crate,
             is_wasm_host,
             is_studio,
@@ -254,6 +262,7 @@ impl<'a> RustAstVisitor<'a> {
                 if !self.in_test_item
                     && !self.ctx.is_bindgen
                     && !self.ctx.is_xlsx_adapter
+                    && !self.ctx.is_colour_math
                     && (last_seg == "f32" || last_seg == "f64")
                 {
                     self.push(
@@ -298,5 +307,20 @@ impl<'a> RustAstVisitor<'a> {
             Type::Ptr(p) => self.check_type_for_violations(&p.elem, check_public_value),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RustFileContext;
+
+    #[test]
+    fn colour_math_exception_covers_only_the_oklch_compiler() {
+        let partners = "crates/aifina-rs/crates/aifina-partners/src";
+        let compiler =
+            RustFileContext::from_rel(&format!("{partners}/oklch_brand_compiler.rs"), false);
+        let sibling = RustFileContext::from_rel(&format!("{partners}/lib.rs"), false);
+        assert!(compiler.is_colour_math);
+        assert!(!sibling.is_colour_math);
     }
 }

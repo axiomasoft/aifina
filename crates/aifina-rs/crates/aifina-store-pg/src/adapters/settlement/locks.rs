@@ -3,7 +3,7 @@
 use aifina_core::ProblemDetails;
 use sqlx::PgConnection;
 
-use super::db_err;
+use super::pg_err;
 
 /// Acquires `pg_advisory_xact_lock(hashtextextended($1, 0))` for each key in strict C-order.
 /// Zero session-level advisory locks are ever issued.
@@ -18,7 +18,7 @@ pub(crate) async fn acquire_contract_advisory_locks(
         .bind(key)
         .execute(&mut *conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
     }
     Ok(())
 }

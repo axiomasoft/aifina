@@ -3,7 +3,7 @@
 //!   unsupported version, non-zero reserved bytes (all checked strictly BEFORE allocation)
 //! - `test_sandbox_profile_and_contract_hardening`: Linux `bwrap` mandatory flags, macOS Seatbelt
 //!   `(deny default)` profile, Windows `AppContainer + JobObject` contract
-//! - Live Linux `bwrap` + 2-stage `seccomp-bpf` (`aifina-parser-worker` via `CARGO_BIN_EXE`):
+//! - Live Linux `bwrap` + 2-stage `seccomp-bpf` (`aifina-parser-sandbox-probe` via `CARGO_BIN_EXE`):
 //!   - `PreflightProbe` succeeds inside isolated `--unshare-all --unshare-net --as-pid-1` namespace
 //!   - `test_sandbox_kills_network_and_fork_syscalls`: `socket` and `fork` killed by kernel (`SIGSYS`)
 //!   - `test_sandbox_enforces_512mib_and_5s_limits`: `oom_600mib` fails under `RLIMIT_AS=512MiB`,
@@ -46,7 +46,7 @@ fn default_quota() -> SandboxQuota {
 }
 
 fn worker_host() -> SandboxedParserHost {
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_aifina-parser-worker"));
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_aifina-parser-sandbox-probe"));
     SandboxedParserHost::new(bin, None)
 }
 
@@ -219,7 +219,7 @@ fn test_r3_m4_desktop_schema_dir_argv_cli_and_live_worker_lookup() -> Result<(),
 </xs:schema>"#;
     std::fs::write(xsd_dir.join("CUSTOM_M4_DOC.xsd"), xsd).map_err(|e| e.to_string())?;
 
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_aifina-parser-worker"));
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_aifina-parser-sandbox-probe"));
     let mut child = std::process::Command::new(&bin)
         .arg("--schema-dir")
         .arg(&xsd_dir)
@@ -311,7 +311,7 @@ fn test_r3_b4_spoofed_ordinary_fs_cgroup_dir_rejected_without_creating_files() -
     );
 
     // 3. Full `SandboxedParserHost` execution against spoofed dir MUST fail closed.
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_aifina-parser-worker"));
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_aifina-parser-sandbox-probe"));
     let host = SandboxedParserHost::new(bin, None).with_cgroup_leaf_base(spoof_dir.clone());
     let host_err = host
         .execute_raw(&default_quota(), &WorkerRequest::PreflightProbe, &[])

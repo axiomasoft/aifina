@@ -15,7 +15,7 @@ use crate::pii_checksums::{PiiTag, SpanMatch, floor_char_boundary, scan_structur
 pub const MCP_MIN_PAYROLL_PEOPLE: usize = 3;
 
 /// Session-local reversible token store (never shared across sessions).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PiiScrubber {
     dictionary: SessionDictionary,
     name_matcher: Option<AhoCorasick>,
@@ -59,6 +59,14 @@ pub struct ScrubbedOutput {
     pub text: String,
     /// Number of replacements performed.
     pub replacements: usize,
+}
+
+impl std::fmt::Debug for PiiScrubber {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.debug_struct("PiiScrubber")
+            .field("dictionary", &self.dictionary)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PiiScrubber {
@@ -262,13 +270,21 @@ impl PiiScrubber {
 }
 
 /// Chunk-boundary-safe streaming wrapper around [`PiiScrubber`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct StreamingPiiScrubber {
     scrubber: PiiScrubber,
     buffer: String,
     start: usize,
     holdback_bytes: usize,
     total_replacements: usize,
+}
+
+impl std::fmt::Debug for StreamingPiiScrubber {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.debug_struct("StreamingPiiScrubber")
+            .field("total_replacements", &self.total_replacements)
+            .finish_non_exhaustive()
+    }
 }
 
 impl StreamingPiiScrubber {
@@ -328,6 +344,18 @@ pub fn guard_mcp_payroll_sample(distinct_people: usize) -> Result<(), ProblemDet
 mod assistant_metering {
     use super::*;
     use aifina_core::canonicalize_jcs_bytes;
+
+    #[test]
+    fn debug_omits_plaintext_dictionary_and_pending_chunks() -> Result<(), ProblemDetails> {
+        let literal = "private-session-literal";
+        let mut scrubber = PiiScrubber::new(SessionId::generate(), &[literal])?;
+        scrubber.scrub_str(literal);
+        assert!(!format!("{scrubber:?}").contains(literal));
+        let mut stream = scrubber.into_streaming();
+        stream.push_chunk("private-buffer");
+        assert!(!format!("{stream:?}").contains("private-buffer"));
+        Ok(())
+    }
 
     #[test]
     fn streamed_identifiers_round_trip_only_in_their_session()

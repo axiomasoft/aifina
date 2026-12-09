@@ -23,7 +23,7 @@ impl PgSettlementRepository<'_> {
             close_period(&mut db, &self.ctx.org_id, end, self.now_ms).await?;
             aifina_pack_ru_connector::usn::asset_quarter::accrue(
                 &mut db,
-                &aifina_wasm_host::tax_pack_host::CountryPackHost,
+                &aifina_tax_host::CountryPackHost,
                 self.ctx,
                 end,
                 self.now_ms,

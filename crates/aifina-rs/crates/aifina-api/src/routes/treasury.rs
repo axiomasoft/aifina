@@ -100,7 +100,7 @@ pub(crate) async fn command(
         dispatch.await
     }
 }
-#[utoipa::path(post,path="/api/v1/treasury/requests",tag="treasury",params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="id, limitId, payerAccountId, payeeId, payeeAccount, plannedDay, statutoryPriority21, priorityBucket, amount and optional unsigned payment form"),responses((status=201,description="Payment request saved")))]
+#[utoipa::path(post,path="/api/v1/treasury/requests", operation_id="treasury_request_create",tag="treasury",params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="id, limitId, payerAccountId, payeeId, payeeAccount, plannedDay, statutoryPriority21, priorityBucket, amount and optional unsigned payment form"),responses((status=201,description="Payment request saved")))]
 pub(crate) async fn create(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,

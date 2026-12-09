@@ -17,6 +17,9 @@ pub use columnar_io::read_parquet_file;
 pub use columnar_io::validate_schema_no_floats;
 pub use columnar_io::write_arrow_ipc_stream;
 pub use columnar_io::write_parquet_zstd_bytes;
+pub use columnar_io::{
+    InputLimits, MAX_INPUT_DECODED_BYTES, MAX_INPUT_ROWS, read_parquet_bytes_with_limits,
+};
 mod output;
 use output::build_rollup_output_ipc;
 use output::extract_key_cell;

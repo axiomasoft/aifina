@@ -15,6 +15,17 @@ pub fn query_metadata(
     sandbox: bool,
     query: MetadataQuery,
 ) -> Result<QueryPage, ProblemDetails> {
+    // Settlement lists are keyset-paginated, so they return the cursor along with the rows.
+    let query = match query {
+        MetadataQuery::Settlement(q) => {
+            let page = crate::adapters::settlement::query(conn, ctx, q)?;
+            return Ok(QueryPage {
+                data: page.data,
+                next_cursor: page.next_cursor,
+            });
+        }
+        other => other,
+    };
     let mut repo = Repository {
         conn,
         ctx,
@@ -37,7 +48,7 @@ impl Repository<'_> {
             MetadataQuery::DirectionTree(id) => {
                 let ids = self
                     .conn
-                    .prepare(include_str!(
+                    .prepare_cached(include_str!(
                         "../../../sql/queries/metadata/direction_tree.sql"
                     ))
                     .map_err(db)?
@@ -83,7 +94,7 @@ impl Repository<'_> {
                 let currency = CurrencyCode::parse(&ccy).map_err(invalid)?;
                 let lines = self
                     .conn
-                    .prepare(include_str!(
+                    .prepare_cached(include_str!(
                         "../../../sql/queries/metadata/read_line_ids.sql"
                     ))
                     .map_err(db)?
@@ -175,7 +186,7 @@ impl Repository<'_> {
                     .map_err(invalid)?;
                 let rows = self
                     .conn
-                    .prepare(include_str!(
+                    .prepare_cached(include_str!(
                         "../../../sql/queries/metadata/movement_tail.sql"
                     ))
                     .map_err(db)?
@@ -213,7 +224,7 @@ impl Repository<'_> {
             MetadataQuery::Journal(q) => crate::adapters::journal::query(self.conn, self.ctx, q),
             MetadataQuery::Coa(q) => crate::adapters::coa::query_coa(self.conn, self.ctx, q),
             MetadataQuery::Settlement(q) => {
-                crate::adapters::settlement::query(self.conn, self.ctx, q)
+                crate::adapters::settlement::query(self.conn, self.ctx, q).map(|page| page.data)
             }
             MetadataQuery::MonthClose(q) => {
                 crate::adapters::month_close::query(self.conn, self.ctx, q)

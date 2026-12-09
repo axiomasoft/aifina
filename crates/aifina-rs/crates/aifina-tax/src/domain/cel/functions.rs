@@ -81,7 +81,8 @@ pub(super) fn register(
             .map_err(|e| ExecutionError::function_error("mul_rational", e))?;
         calculate(
             Money { minor: a, currency },
-            RationalRate { num: n, den: d },
+            RationalRate::new(n, d)
+                .map_err(|e| ExecutionError::function_error("mul_rational", e))?,
             mode,
             exp,
         )

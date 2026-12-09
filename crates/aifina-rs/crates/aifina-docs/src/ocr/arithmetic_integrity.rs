@@ -39,7 +39,7 @@ impl ArithmeticIntegrityChecker {
             && doc
                 .lines
                 .iter()
-                .any(|line| i128::from(line.vat_rate.num) * 5 == i128::from(line.vat_rate.den))
+                .any(|line| i128::from(line.vat_rate.num()) * 5 == i128::from(line.vat_rate.den()))
         {
             return Err(crate::invalid("LEGACY_VAT_20_IN_2026"));
         }

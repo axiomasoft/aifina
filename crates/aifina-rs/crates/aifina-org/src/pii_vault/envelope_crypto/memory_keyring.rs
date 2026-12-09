@@ -7,11 +7,22 @@ pub struct InMemoryExternalRetentionKeyring {
     state: Mutex<InMemoryKeyringState>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct InMemoryKeyringState {
     buckets: BTreeMap<String, Zeroizing<[u8; 32]>>,
     subject_slots: BTreeMap<String, Zeroizing<[u8; 32]>>,
     revoked_slots: BTreeSet<String>,
+}
+
+/// `Debug` prints only slot counts: the derived form would dump every data key via `Zeroizing`.
+impl std::fmt::Debug for InMemoryKeyringState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InMemoryKeyringState")
+            .field("buckets", &self.buckets.len())
+            .field("subject_slots", &self.subject_slots.len())
+            .field("revoked_slots", &self.revoked_slots.len())
+            .finish()
+    }
 }
 
 fn slot_key_matches_subject_slot(canonical_key: &str, slot: &SubjectKeySlotRef) -> bool {
@@ -183,5 +194,20 @@ impl ExternalRetentionKeyringPort for InMemoryExternalRetentionKeyring {
             .map_err(|_| RetentionKeyringError::Io("keyring lock poisoned".to_owned()))?;
         Ok(g.revoked_slots.contains(&slot.canonical_id())
             || g.revoked_slots.contains(&slot.subject_slot_identity()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_never_contains_key_bytes() {
+        let keyring = InMemoryExternalRetentionKeyring::new();
+        let key = keyring.get_or_create_bucket_key("2026-Q4").unwrap();
+        let printed = format!("{keyring:?} {keyring:#?}");
+        assert!(!printed.contains(&format!("{:?}", *key)));
+        assert!(!printed.contains(&hex::encode(*key)));
+        assert!(printed.contains("buckets: 1"));
     }
 }

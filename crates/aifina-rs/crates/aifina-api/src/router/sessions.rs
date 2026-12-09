@@ -7,6 +7,8 @@ use aifina_core::{ActorId, OrgId, ProblemDetails, SessionId};
 use aifina_ports::{EntitlementMode, HumanActorProof};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+/// Upper bound on retained tax hygiene advisories (oldest are dropped first).
+const MAX_RETAINED_TAX_HYGIENE_ADVISORIES: usize = 1_024;
 
 impl ApiState {
     /// Registers an authenticated OAuth 2.1 Bearer token session.
@@ -326,6 +328,11 @@ impl ApiState {
             && let Ok(mut guard) = self.tax_hygiene_advisories.lock()
         {
             guard.push(sig.clone());
+            // Nothing drains this list in production, so keep only the most recent signals.
+            if guard.len() > MAX_RETAINED_TAX_HYGIENE_ADVISORIES {
+                let excess = guard.len() - MAX_RETAINED_TAX_HYGIENE_ADVISORIES;
+                guard.drain(..excess);
+            }
         }
         signal
     }

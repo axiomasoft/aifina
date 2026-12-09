@@ -105,3 +105,5 @@ pub(crate) async fn commit_document(
 
 #[cfg(test)]
 mod analytics_smoke;
+#[cfg(test)]
+mod visibility_parity;

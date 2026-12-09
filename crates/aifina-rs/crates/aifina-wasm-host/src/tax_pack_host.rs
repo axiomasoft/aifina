@@ -95,11 +95,11 @@ impl TaxPackHost {
             runtime,
             &component,
             org,
-            u64::try_from(now).map_err(problem)?,
+            u64::try_from(now).map_err(component_failed)?,
             [0; 32],
             Arc::new(AtomicU8::new(0)),
         )
-        .map_err(problem)
+        .map_err(component_failed)
     }
     /// Stream a large return through the guest resource; reset limits before every guest entry.
     #[expect(
@@ -173,21 +173,27 @@ impl TaxPackHost {
         result
     }
 }
-fn problem(e: impl ToString) -> aifina_core::ProblemDetails {
+/// Map a guest or host failure to the `aifina.tax.component_failed` problem (HTTP 422).
+pub fn component_failed(e: impl ToString) -> aifina_core::ProblemDetails {
     aifina_core::ProblemDetails::from_code("aifina.tax.component_failed", e.to_string())
         .with_status(422)
 }
-impl aifina_tax::ports::CountryTaxPackRunner for TaxPackHost {
-    fn run_period_procedure(
+
+impl TaxPackHost {
+    /// Run a period procedure and return its ledger deltas as one JCS array.
+    pub fn run_period_procedure_jcs(
         &mut self,
         code: &str,
         batch: &str,
     ) -> Result<String, aifina_core::ProblemDetails> {
-        let deltas = self.run_period_procedure(code, batch).map_err(problem)?;
+        let deltas = self
+            .run_period_procedure(code, batch)
+            .map_err(component_failed)?;
         let values=deltas.into_iter().map(|d|serde_json::json!({"entryKind":d.entry_kind,"sign":d.sign,"baseMinor":d.base_minor.to_string(),"taxMinor":d.tax_minor.to_string(),"account":d.gl_account_code,"tags":d.tags,"metadata":d.metadata_json})).collect::<Vec<_>>();
-        aifina_core::canonicalize_jcs_string(&values).map_err(problem)
+        aifina_core::canonicalize_jcs_string(&values).map_err(component_failed)
     }
-    fn compile_return(
+    /// Compile a filing, streaming its input rows in 2000-row chunks when there are more than 2000.
+    pub fn compile_filing(
         &mut self,
         form: &str,
         version: &str,
@@ -202,16 +208,17 @@ impl aifina_tax::ports::CountryTaxPackRunner for TaxPackHost {
                 total_minor: *total_minor,
             })
             .collect::<Vec<_>>();
-        let mut filing: serde_json::Value = serde_json::from_str(batch).map_err(problem)?;
+        let mut filing: serde_json::Value =
+            serde_json::from_str(batch).map_err(component_failed)?;
         if let Some(input) = filing.get_mut("input")
             && input["rows"]
                 .as_array()
                 .is_some_and(|rows| rows.len() > 2000)
         {
             let serde_json::Value::Array(rows) = input["rows"].take() else {
-                return Err(problem("expected filing rows"));
+                return Err(component_failed("expected filing rows"));
             };
-            let header = aifina_core::canonicalize_jcs_string(&filing).map_err(problem)?;
+            let header = aifina_core::canonicalize_jcs_string(&filing).map_err(component_failed)?;
             let mut payload = Vec::new();
             self.stream_chunks(
                 form,
@@ -229,51 +236,15 @@ impl aifina_tax::ports::CountryTaxPackRunner for TaxPackHost {
                     Ok(())
                 },
             )
-            .map_err(problem)?;
+            .map_err(component_failed)?;
             return Ok(payload);
         }
         let output = self
             .compile_return(form, version, period, &boxes, batch)
-            .map_err(problem)?;
+            .map_err(component_failed)?;
         if output.form_code != form || output.format_version != version {
-            return Err(problem("incorrect return format"));
+            return Err(component_failed("incorrect return format"));
         }
         Ok(output.payload_bytes)
-    }
-}
-
-/// Production adapters for verified pack data, worker-validated schemas and batch computations.
-pub struct CountryPackHost;
-impl aifina_tax::adapters::dispatch::PackHost for CountryPackHost {
-    type Runner = TaxPackHost;
-    fn archive(
-        &self,
-        req: &aifina_tax::adapters::dispatch::InstallRequest,
-    ) -> Result<aifina_tax::domain::pack::Archive, aifina_core::ProblemDetails> {
-        let pack = aifina_parser_sandbox::atcp_archive::decode_archive(
-            &req.archive,
-            req.module.as_deref(),
-        )?;
-        if let Some(module) = &pack.module {
-            crate::validate_wasm_policy(module, 16 << 20, true).map_err(problem)?;
-        }
-        Ok(pack)
-    }
-    fn validate(
-        &self,
-        name: &str,
-        xsd: &str,
-        xml: &[u8],
-    ) -> Result<(), aifina_core::ProblemDetails> {
-        aifina_parser_sandbox::atcp_archive::validate_schema(name, xsd, xml)
-    }
-    fn component(
-        &self,
-        module: &[u8],
-        digest: &str,
-        org: &str,
-        now: i64,
-    ) -> Result<TaxPackHost, aifina_core::ProblemDetails> {
-        TaxPackHost::from_verified_source(module, digest, org, now)
     }
 }

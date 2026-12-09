@@ -1,0 +1,22 @@
+# Known workspace boundary violations for `aifina-ci workspace-boundaries` (R1..R8).
+#
+# Shrink-only: the gate fails on any violation missing here and on any line here that no
+# longer occurs. When you remove an edge, delete its line in the same commit. Never add a
+# line to make a new violation pass; fix the code or change the rule in review.
+# Rules and the reasoning behind each group are in QUALITY-PROPOSALS.md (proposals 10-16).
+
+# R1: adapters and the API wire the RU pack and the payroll configuration directly instead
+# of loading them through the composition layer (aifina-server).
+R1 aifina-api -> aifina-config-payroll
+R1 aifina-api -> aifina-pack-ru-bank
+R1 aifina-api -> aifina-pack-ru-connector
+R1 aifina-client-bridge -> aifina-config-payroll
+R1 aifina-client-bridge -> aifina-pack-ru-bank
+R1 aifina-client-bridge -> aifina-pack-ru-connector
+R1 aifina-store-pg -> aifina-pack-ru-bank
+R1 aifina-store-pg -> aifina-pack-ru-connector
+R1 aifina-store-sqlite -> aifina-pack-ru-bank
+R1 aifina-store-sqlite -> aifina-pack-ru-connector
+R1 aifina-testkit -> aifina-pack-ru-connector
+# R1: the PG adapter reuses SQLite adapter code; the shared part belongs below both.
+R1 aifina-store-pg -> aifina-store-sqlite

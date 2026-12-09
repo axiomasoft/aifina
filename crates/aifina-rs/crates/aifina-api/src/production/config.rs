@@ -4,7 +4,7 @@ use aifina_org::pii_vault::Rkn179EntityDetails;
 use std::{collections::BTreeMap, path::PathBuf};
 
 /// Fail-closed PostgreSQL runtime configuration for production [`crate::router::ApiState::new_production_pg`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PgServerConfig {
     /// Optional JSON configuration of the mTLS payroll egress gateway.
     pub payroll_egress_config_path: Option<PathBuf>,
@@ -62,6 +62,85 @@ pub struct PgServerConfig {
     pub partner_assertion_verifying_keys_path: Option<PathBuf>,
     /// Optional inline JSON alternative to `partner_assertion_verifying_keys_path`.
     pub partner_assertion_verifying_keys_json: Option<String>,
+}
+
+/// Placeholder printed instead of connection strings, which embed database passwords.
+const REDACTED: &str = "<redacted>";
+
+/// `Debug` is written by hand so that a stray `{:?}` of the configuration can never
+/// write a database DSN, and the password inside it, to the logs.
+impl std::fmt::Debug for PgServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgServerConfig")
+            .field(
+                "payroll_egress_config_path",
+                &self.payroll_egress_config_path,
+            )
+            .field("cp_dsn", &REDACTED)
+            .field("default_pod_id", &self.default_pod_id)
+            .field(
+                "default_pod_rw_dsn",
+                &self.default_pod_rw_dsn.as_ref().map(|_| REDACTED),
+            )
+            .field(
+                "default_pod_ro_dsn",
+                &self.default_pod_ro_dsn.as_ref().map(|_| REDACTED),
+            )
+            .field(
+                "default_pod_worker_dsn",
+                &self.default_pod_worker_dsn.as_ref().map(|_| REDACTED),
+            )
+            .field(
+                "default_pod_migrator_dsn",
+                &self.default_pod_migrator_dsn.as_ref().map(|_| REDACTED),
+            )
+            .field(
+                "pii_retention_keyring_path",
+                &self.pii_retention_keyring_path,
+            )
+            .field("pii_db_data_dir", &self.pii_db_data_dir)
+            .field("pii_worm_history_path", &self.pii_worm_history_path)
+            .field("pii_worm_signing_key_path", &self.pii_worm_signing_key_path)
+            .field("pii_operator", &self.pii_operator)
+            .field("pii_signers_config_path", &self.pii_signers_config_path)
+            .field(
+                "pii_retention_mandates_path",
+                &self.pii_retention_mandates_path,
+            )
+            .field(
+                "cp_authority_signing_key_path",
+                &self.cp_authority_signing_key_path,
+            )
+            .field("cp_authority_key_id", &self.cp_authority_key_id)
+            .field("axlic_verifying_keys_path", &self.axlic_verifying_keys_path)
+            .field("axlic_verifying_keys_json", &self.axlic_verifying_keys_json)
+            .field("axlic_schema_path", &self.axlic_schema_path)
+            .field("local_instance_id", &self.local_instance_id)
+            .field("local_hw_traits", &self.local_hw_traits)
+            .field(
+                "axlic_issuer_signing_key_path",
+                &self.axlic_issuer_signing_key_path,
+            )
+            .field("axlic_issuer_key_id", &self.axlic_issuer_key_id)
+            .field(
+                "tariffler_verifying_keys_path",
+                &self.tariffler_verifying_keys_path,
+            )
+            .field(
+                "partner_assertion_signing_key_path",
+                &self.partner_assertion_signing_key_path,
+            )
+            .field("partner_assertion_key_id", &self.partner_assertion_key_id)
+            .field(
+                "partner_assertion_verifying_keys_path",
+                &self.partner_assertion_verifying_keys_path,
+            )
+            .field(
+                "partner_assertion_verifying_keys_json",
+                &self.partner_assertion_verifying_keys_json,
+            )
+            .finish()
+    }
 }
 
 impl PgServerConfig {
@@ -218,4 +297,55 @@ pub(super) fn load_verifying_key_ring(
         .with_status(503));
     };
     TrustedKeyRing::from_json_str(&raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_never_contains_database_passwords() {
+        let config = PgServerConfig {
+            payroll_egress_config_path: None,
+            cp_dsn: "postgres://cp_user:cp-secret@db:5432/cp".to_owned(),
+            default_pod_id: Some("pod-1".to_owned()),
+            default_pod_rw_dsn: Some("postgres://rt:rw-secret@db:6432/dp".to_owned()),
+            default_pod_ro_dsn: Some("postgres://rt:ro-secret@db:6433/dp".to_owned()),
+            default_pod_worker_dsn: Some("postgres://wk:worker-secret@db/dp".to_owned()),
+            default_pod_migrator_dsn: Some("postgres://mg:migrator-secret@db/dp".to_owned()),
+            pii_retention_keyring_path: None,
+            pii_db_data_dir: None,
+            pii_worm_history_path: None,
+            pii_worm_signing_key_path: None,
+            pii_operator: None,
+            pii_signers_config_path: None,
+            pii_retention_mandates_path: None,
+            cp_authority_signing_key_path: None,
+            cp_authority_key_id: None,
+            axlic_verifying_keys_path: None,
+            axlic_verifying_keys_json: None,
+            axlic_schema_path: None,
+            local_instance_id: None,
+            local_hw_traits: None,
+            axlic_issuer_signing_key_path: None,
+            axlic_issuer_key_id: None,
+            tariffler_verifying_keys_path: None,
+            partner_assertion_signing_key_path: None,
+            partner_assertion_key_id: None,
+            partner_assertion_verifying_keys_path: None,
+            partner_assertion_verifying_keys_json: None,
+        };
+        let printed = format!("{config:?} {config:#?}");
+        for secret in [
+            "cp-secret",
+            "rw-secret",
+            "ro-secret",
+            "worker-secret",
+            "migrator-secret",
+        ] {
+            assert!(!printed.contains(secret), "{secret} leaked: {printed}");
+        }
+        assert!(printed.contains("pod-1"));
+        assert!(printed.contains("<redacted>"));
+    }
 }

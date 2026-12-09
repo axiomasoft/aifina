@@ -189,7 +189,7 @@ final class HttpWsTransport implements AifinaTransport, ManagedFormTransport, Co
     String apiVersion = '2026-10-01',
     HttpJsonExecutor? httpExecutor,
     Stream<IntentEvent>? intentStream,
-  })  : _baseUri = baseUri,
+  })  : _baseUri = _requireSecureBase(baseUri),
         _apiVersion = apiVersion,
         _httpExecutor = httpExecutor,
         _intentStream = intentStream;
@@ -198,7 +198,24 @@ final class HttpWsTransport implements AifinaTransport, ManagedFormTransport, Co
   final String _apiVersion;
   final HttpJsonExecutor? _httpExecutor;
   final Stream<IntentEvent>? _intentStream;
-  final HttpClient _client = HttpClient();
+  final HttpClient _client = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 15);
+
+  /// Every request carries the bearer token, so a cleartext base is refused unless it is loopback
+  /// (local development server).
+  static Uri _requireSecureBase(Uri baseUri) {
+    final bool loopback = baseUri.host == 'localhost' ||
+        baseUri.host == '127.0.0.1' ||
+        baseUri.host == '::1';
+    if (baseUri.scheme == 'https' || (baseUri.scheme == 'http' && loopback)) {
+      return baseUri;
+    }
+    throw ArgumentError.value(
+      baseUri.scheme,
+      'baseUri.scheme',
+      'must be https (http is accepted for loopback hosts only)',
+    );
+  }
 
   Future<({int statusCode, Map<String, Object?> body})> _sendJson({
     required String method,
@@ -229,9 +246,30 @@ final class HttpWsTransport implements AifinaTransport, ManagedFormTransport, Co
     if (bodyJson != null) {
       req.write(bodyJson);
     }
-    final HttpClientResponse res = await req.close();
-    final String text = await utf8.decodeStream(res);
-    final Object? decoded = text.isEmpty ? <String, Object?>{} : jsonDecode(text);
+    final HttpClientResponse res;
+    final String text;
+    try {
+      res = await req.close().timeout(const Duration(seconds: 60));
+      text = await utf8.decodeStream(res).timeout(const Duration(seconds: 60));
+    } on TimeoutException {
+      // `Future.timeout` only stops waiting; abort so the socket is not held open by a stalled peer.
+      req.abort();
+      rethrow;
+    }
+    final Object? decoded;
+    try {
+      decoded = text.isEmpty ? <String, Object?>{} : jsonDecode(text);
+    } on FormatException {
+      // A proxy/gateway error page is not JSON. Surface the status only: the raw FormatException
+      // message quotes the response body, and the caller would otherwise lose the HTTP status.
+      throw ProblemDetails(
+        type: 'urn:aifina:problem:client:invalid-response',
+        code: 'aifina.client.invalid_response',
+        status: res.statusCode,
+        title: 'Invalid server response',
+        detail: 'HTTP ${res.statusCode}: response body was not valid JSON',
+      );
+    }
     final Map<String, Object?> map =
         decoded is Map<String, Object?> ? decoded : <String, Object?>{};
     return (statusCode: res.statusCode, body: map);

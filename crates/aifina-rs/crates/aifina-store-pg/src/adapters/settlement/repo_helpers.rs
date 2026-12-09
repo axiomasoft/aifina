@@ -2,10 +2,50 @@
 
 use aifina_core::{JournalEntryId, PartyId, PrefixedUlid, ProblemDetails};
 use aifina_ledger::domain::coa::BookScope;
-use aifina_ledger::domain::settlement::{SettlementAccountMap, SettlementBatch, SettlementLeg};
+use aifina_ledger::domain::settlement::{
+    SettlementAccountMap, SettlementBatch, SettlementBatchWithLegs, SettlementLeg,
+};
 use sqlx::{PgConnection, Row};
+use std::collections::BTreeMap;
 
-use super::db_err;
+use super::codec::leg_from_row;
+use super::{db_err, pg_err};
+
+/// Attaches legs to `batches` with one round trip instead of one query per batch.
+pub(super) async fn attach_legs(
+    conn: &mut PgConnection,
+    org: &str,
+    batches: Vec<(SettlementBatch, bool)>,
+) -> Result<Vec<SettlementBatchWithLegs>, ProblemDetails> {
+    if batches.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<&str> = batches.iter().map(|(b, _)| b.id.as_str()).collect();
+    let rows = sqlx::query(include_str!(
+        "../../../sql/settlement/queries/select_legs_for_batches.sql"
+    ))
+    .bind(org)
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(pg_err)?;
+    let mut by_batch: BTreeMap<String, Vec<SettlementLeg>> = BTreeMap::new();
+    for row in &rows {
+        let leg = leg_from_row(row)?;
+        by_batch
+            .entry(leg.batch_id.as_str().to_owned())
+            .or_default()
+            .push(leg);
+    }
+    Ok(batches
+        .into_iter()
+        .map(|(batch, is_unallocated)| SettlementBatchWithLegs {
+            legs: by_batch.remove(batch.id.as_str()).unwrap_or_default(),
+            batch,
+            is_unallocated,
+        })
+        .collect())
+}
 
 pub(super) async fn verify_scope_ownership(
     conn: &mut PgConnection,
@@ -24,7 +64,7 @@ pub(super) async fn verify_scope_ownership(
     .bind(party_id.as_str())
     .fetch_one(&mut *conn)
     .await
-    .map_err(db_err)?;
+    .map_err(pg_err)?;
     if !party_ok {
         return Err(foreign("party does not belong to current organization"));
     }
@@ -36,7 +76,7 @@ pub(super) async fn verify_scope_ownership(
     .bind(party_id.as_str())
     .fetch_one(&mut *conn)
     .await
-    .map_err(db_err)?;
+    .map_err(pg_err)?;
     if !contract_ok {
         return Err(foreign(
             "contract does not belong to party in current organization",
@@ -50,7 +90,7 @@ pub(super) async fn verify_scope_ownership(
         .bind(principal.as_str())
         .fetch_one(&mut *conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         if !principal_ok {
             return Err(foreign(
                 "agency principal party does not belong to current organization",
@@ -72,7 +112,7 @@ pub(super) async fn group_id_for_entry(
     .bind(entry_id.as_str())
     .fetch_one(&mut *conn)
     .await
-    .map_err(db_err)?;
+    .map_err(pg_err)?;
     JournalEntryId::parse(&raw).map_err(db_err)
 }
 
@@ -86,7 +126,7 @@ pub(super) async fn load_settlement_account_map(
     .bind(org)
     .fetch_all(&mut *conn)
     .await
-    .map_err(db_err)?;
+    .map_err(pg_err)?;
     if rows.is_empty() {
         return Ok(None);
     }
@@ -120,7 +160,7 @@ pub(super) async fn save_settlement_account_map(
         .bind(updated_at_ms)
         .execute(&mut *conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
     }
     Ok(())
 }
@@ -137,7 +177,7 @@ pub(super) async fn load_reclass_restorations(
     .bind(open_item_id.as_str())
     .fetch_all(&mut *conn)
     .await
-    .map_err(db_err)?;
+    .map_err(pg_err)?;
     rows.iter()
         .map(|r| {
             let clr_raw: String = r.try_get("clearing_entry_id").map_err(db_err)?;
@@ -165,7 +205,7 @@ pub(super) async fn load_line_storno_used(
     .bind(line_id.as_str())
     .fetch_optional(&mut *conn)
     .await
-    .map_err(db_err)?;
+    .map_err(pg_err)?;
     match row {
         Some(r) => Ok((
             r.try_get::<i64, _>("cum_amount_minor").map_err(db_err)?,
@@ -212,7 +252,7 @@ pub(super) async fn insert_settlement_batch(
     .bind(batch.created_at_ms)
     .execute(&mut *conn)
     .await
-    .map_err(db_err)?;
+    .map_err(pg_err)?;
 
     for leg in legs {
         sqlx::query(include_str!(
@@ -231,12 +271,12 @@ pub(super) async fn insert_settlement_batch(
         .bind(leg.created_at_ms)
         .execute(&mut *conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
     }
 
     sqlx::raw_sql("SET CONSTRAINTS fk_batch_requires_last_leg, trg_fin_settlement_batch_conservation IMMEDIATE; SET CONSTRAINTS fk_batch_requires_last_leg, trg_fin_settlement_batch_conservation DEFERRED")
         .execute(&mut *conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
     Ok(())
 }

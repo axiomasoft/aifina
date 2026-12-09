@@ -26,16 +26,13 @@ pub mod ausn {
 pub mod bfo_fsbu4;
 /// Statutory declaration compilers for compact and streaming filings.
 pub mod declarations;
+pub use aifina_pack_common_wasm::{json, math};
 pub use declarations::compile_return_xml;
-/// Strict zero-float JSON parser and RFC 8785 JCS serializer.
-pub mod json;
 /// Municipal tourist tax and corporate property tax verification engines.
 pub mod local_taxes {
     /// Four-state `TerritoryCoverageState` tourist tax and 425-FZ corporate property verifier.
     pub mod tourist_and_property;
 }
-/// Checked integer arithmetic, explicit rounding modes, and Hamilton allocation.
-pub mod math;
 /// Corporate profit tax (`25%` / IT `5%`), PBU 18/02 No. 121n, and Appendix 5 branch allocator.
 pub mod osno;
 /// Patent tax system (`PSN 6%`) and asymmetric `USN + PSN` cross-limit engine.

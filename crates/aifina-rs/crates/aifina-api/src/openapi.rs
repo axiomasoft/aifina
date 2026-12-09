@@ -1,19 +1,9 @@
 //! OpenAPI 3.1 with JCS, a SHA-256 schemaHash and explicit mutation idempotency.
 use aifina_core::{canonicalize_jcs_string, jcs_sha256_hex};
+pub use aifina_ports::wire::MoneyDto;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::{OpenApi, ToSchema};
-/// Canonical wire representation of Money (`minor` strictly `type: "string"`, NO `format`!).
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MoneyDto {
-    /// 3-character uppercase ISO 4217 currency code (e.g. `"RUB"`).
-    #[schema(example = "RUB")]
-    pub currency: String,
-    /// Signed integer minor units encoded strictly as canonical decimal string (zero floats, no format).
-    #[schema(value_type = String, example = "1250050")]
-    pub minor: String,
-}
 /// Canonical RFC 9457 Problem Details schema with AI/UI remediation `hint`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -390,6 +380,91 @@ fn openapi_ru_vat_view() {}
 )]
 pub struct RuVatOpenApi;
 
+const SCHEME_BEARER: &str = "bearerAuth";
+const SCHEME_SIBLING: &str = "siblingToken";
+const SCHEME_WIRE: &str = "wireSignature";
+const SCHEME_PROXYMA: &str = "proxymaSignature";
+
+/// Security schemes that mirror `authenticate_and_verify_persona` and the bank webhook check.
+fn security_schemes() -> Value {
+    json!({
+        SCHEME_BEARER: {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "OAuth 2.1 Bearer session token (`Authorization: Bearer <token>`)."
+        },
+        SCHEME_SIBLING: {
+            "type": "apiKey",
+            "in": "header",
+            "name": "X-Flex-Sibling-Token",
+            "description": "FlexCRM Ed25519 JWS (`<= 45s` TTL, single-use `jti`)."
+        },
+        SCHEME_WIRE: {
+            "type": "apiKey",
+            "in": "header",
+            "name": "X-Axioma-Wire-Signature",
+            "description": "`ed25519;kid=<id>;ts=<unix>;nonce=<id>;sig=<b64url>` over method, target, timestamp, nonce and the RFC 8785 JCS body (`±30s` skew, single-use nonce)."
+        },
+        SCHEME_PROXYMA: {
+            "type": "apiKey",
+            "in": "header",
+            "name": "X-Proxyma-Signature",
+            "description": "Bank notification signature, required in addition to the normal credentials."
+        }
+    })
+}
+
+/// Security requirements of `path`, matching the authentication path the middleware takes.
+fn security_requirements(path: &str) -> Value {
+    let by = |schemes: &[&str]| -> Value {
+        Value::Object(
+            schemes
+                .iter()
+                .map(|name| ((*name).to_owned(), json!([])))
+                .collect(),
+        )
+    };
+    if crate::middleware::is_public_route(path) {
+        json!([])
+    } else if path.starts_with("/api/v1/seams/flexcrm/") {
+        json!([by(&[SCHEME_SIBLING])])
+    } else if path.starts_with("/api/v1/seams/") {
+        json!([by(&[SCHEME_WIRE])])
+    } else if path == crate::routes::bank_connections::WEBHOOK {
+        json!([
+            by(&[SCHEME_BEARER, SCHEME_PROXYMA]),
+            by(&[SCHEME_SIBLING, SCHEME_PROXYMA])
+        ])
+    } else {
+        json!([by(&[SCHEME_BEARER]), by(&[SCHEME_SIBLING])])
+    }
+}
+
+/// Declares the security schemes and attaches the matching requirement to every operation.
+fn apply_security(doc: &mut Value) {
+    let Some(obj) = doc.as_object_mut() else {
+        return;
+    };
+    if let Some(components) = obj.get_mut("components").and_then(Value::as_object_mut) {
+        components.insert("securitySchemes".to_owned(), security_schemes());
+    }
+    let Some(paths) = obj.get_mut("paths").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for (path, item) in paths.iter_mut() {
+        let Some(item_obj) = item.as_object_mut() else {
+            continue;
+        };
+        for method in [
+            "get", "put", "post", "delete", "options", "head", "patch", "trace",
+        ] {
+            if let Some(op) = item_obj.get_mut(method).and_then(Value::as_object_mut) {
+                op.insert("security".to_owned(), security_requirements(path));
+            }
+        }
+    }
+}
+
 /// Canonical OpenAPI document with idempotency metadata and a JCS schema digest.
 #[must_use]
 pub fn build_canonical_openapi_document() -> Value {
@@ -431,6 +506,8 @@ pub fn build_canonical_openapi_document() -> Value {
         }
     }
 
+    apply_security(&mut doc);
+
     let schema_hash = jcs_sha256_hex(&doc).unwrap_or_default();
     if let Some(obj) = doc.as_object_mut() {
         if let Some(info_obj) = obj.get_mut("info").and_then(Value::as_object_mut) {
@@ -448,4 +525,82 @@ pub fn build_canonical_openapi_document() -> Value {
 #[must_use]
 pub fn build_canonical_openapi_jcs() -> String {
     canonicalize_jcs_string(&build_canonical_openapi_document()).unwrap_or_else(|_| "{}".to_owned())
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::build_canonical_openapi_document;
+    use serde_json::Value;
+    use std::collections::BTreeSet;
+
+    const METHODS: [&str; 8] = [
+        "get", "put", "post", "delete", "options", "head", "patch", "trace",
+    ];
+
+    fn operations(doc: &Value) -> Vec<(&str, &str, &Value)> {
+        let mut out = Vec::new();
+        if let Some(paths) = doc["paths"].as_object() {
+            for (path, item) in paths {
+                for method in METHODS {
+                    if let Some(op) = item.get(method) {
+                        out.push((path.as_str(), method, op));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_operation_id_is_present_and_unique() {
+        let doc = build_canonical_openapi_document();
+        let mut seen = BTreeSet::new();
+        for (path, method, op) in operations(&doc) {
+            let id = op["operationId"].as_str().unwrap_or_default();
+            assert!(!id.is_empty(), "{method} {path} has no operationId");
+            assert!(
+                seen.insert(id.to_owned()),
+                "duplicate operationId `{id}` at {method} {path}"
+            );
+        }
+        assert!(seen.len() > 50);
+    }
+
+    #[test]
+    fn every_operation_declares_security_with_known_schemes() {
+        let doc = build_canonical_openapi_document();
+        let schemes: BTreeSet<&str> = doc["components"]["securitySchemes"]
+            .as_object()
+            .map(|m| m.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        assert!(schemes.contains("bearerAuth") && schemes.contains("wireSignature"));
+        for (path, method, op) in operations(&doc) {
+            let reqs = op["security"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{method} {path} has no security"));
+            for req in reqs {
+                for name in req.as_object().into_iter().flat_map(|m| m.keys()) {
+                    assert!(
+                        schemes.contains(name.as_str()),
+                        "{path}: unknown scheme {name}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn security_matches_the_authentication_path_of_each_route() {
+        let doc = build_canonical_openapi_document();
+        let sec = |path: &str, method: &str| doc["paths"][path][method]["security"].clone();
+        assert_eq!(sec("/healthz", "get"), serde_json::json!([]));
+        assert_eq!(
+            sec("/api/v1/seams/finbridge/wakeup", "post"),
+            serde_json::json!([{"wireSignature": []}])
+        );
+        assert_eq!(
+            sec("/api/v1/ledger/manual-operations", "post"),
+            serde_json::json!([{"bearerAuth": []}, {"siblingToken": []}])
+        );
+    }
 }

@@ -1,12 +1,14 @@
 //! Canonical RFC 8785 JCS HTTP wire responses, RFC 9457 Problem Details, lexical JSON scanner,
 //! recursive Boundary-Free Payload Law, `X-Flex-Sibling-Token` (Ed25519 JWS 45s + JTI replay),
-//! and `X-Axioma-Wire-Signature` (Ed25519 over JCS).
+//! and `X-Axioma-Wire-Signature` (Ed25519 over method, target, timestamp, nonce and JCS body).
 
 mod signatures;
 pub use signatures::JtiReplayStore;
 pub use signatures::SiblingJwsClaims;
 pub use signatures::SiblingJwsHeader;
 pub use signatures::VerifiedSiblingIdentity;
+pub use signatures::WIRE_SIGNATURE_MAX_SKEW_SECS;
+pub use signatures::WireSignatureInput;
 pub use signatures::verify_axioma_wire_signature;
 pub use signatures::verify_flex_sibling_token;
 

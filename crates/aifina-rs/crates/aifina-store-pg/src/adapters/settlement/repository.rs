@@ -15,9 +15,10 @@ use aifina_ledger::ports::settlement::{SettlementRepository, SettlementScopeFilt
 use aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo;
 use sqlx::PgConnection;
 
-use super::codec::{batch_from_row, leg_from_row, open_item_from_row, rounding_mode_as_str};
-use super::db_err;
+use super::codec::{batch_from_row, open_item_from_row, rounding_mode_as_str};
 use super::locks::acquire_contract_advisory_locks;
+use super::repo_helpers::attach_legs;
+use super::{db_err, pg_err};
 
 pub(crate) struct PgSettlementRepository<'a> {
     pub(crate) conn: &'a mut PgConnection,
@@ -100,7 +101,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         )
         .fetch_all(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         rows.iter().map(open_item_from_row).collect()
     }
 
@@ -115,7 +116,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         .bind(id.as_str())
         .fetch_optional(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         row.as_ref().map(open_item_from_row).transpose()
     }
 
@@ -139,29 +140,12 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         )
         .fetch_all(&mut *self.conn)
         .await
-        .map_err(db_err)?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let (batch, is_unallocated) = batch_from_row(row)?;
-            let leg_rows = sqlx::query(include_str!(
-                "../../../sql/settlement/queries/select_batch_legs.sql"
-            ))
-            .bind(self.ctx.org_id.as_str())
-            .bind(batch.id.as_str())
-            .fetch_all(&mut *self.conn)
-            .await
-            .map_err(db_err)?;
-            let legs = leg_rows
-                .iter()
-                .map(leg_from_row)
-                .collect::<Result<Vec<_>, _>>()?;
-            out.push(SettlementBatchWithLegs {
-                batch,
-                legs,
-                is_unallocated,
-            });
-        }
-        Ok(out)
+        .map_err(pg_err)?;
+        let batches = rows
+            .iter()
+            .map(batch_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        attach_legs(&mut *self.conn, self.ctx.org_id.as_str(), batches).await
     }
 
     async fn load_batch(
@@ -175,28 +159,16 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         .bind(id.as_str())
         .fetch_optional(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         let Some(row) = row else {
             return Ok(None);
         };
-        let (batch, is_unallocated) = batch_from_row(&row)?;
-        let leg_rows = sqlx::query(include_str!(
-            "../../../sql/settlement/queries/select_batch_legs.sql"
-        ))
-        .bind(self.ctx.org_id.as_str())
-        .bind(batch.id.as_str())
-        .fetch_all(&mut *self.conn)
-        .await
-        .map_err(db_err)?;
-        let legs = leg_rows
-            .iter()
-            .map(leg_from_row)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Some(SettlementBatchWithLegs {
-            batch,
-            legs,
-            is_unallocated,
-        }))
+        let batch = batch_from_row(&row)?;
+        Ok(
+            attach_legs(&mut *self.conn, self.ctx.org_id.as_str(), vec![batch])
+                .await?
+                .pop(),
+        )
     }
 
     async fn load_period_lock(
@@ -212,7 +184,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         .bind(period_id)
         .fetch_optional(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         match raw {
             Some(s) => PeriodLockState::parse(&s),
             None => Ok(PeriodLockState::Open),
@@ -232,7 +204,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         .bind(period_id)
         .fetch_optional(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         match raw {
             Some(s) => TaxPeriodLockState::parse(&s),
             None => Ok(TaxPeriodLockState::Open),
@@ -251,7 +223,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         .bind(book.as_str())
         .fetch_all(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         let closed_set: BTreeSet<String> = closed.into_iter().collect();
         let d = on_or_after.inner();
         let mut year = i32::from(d.year());
@@ -314,7 +286,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         .bind(item.updated_at_ms)
         .execute(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         Ok(())
     }
 

@@ -11,22 +11,66 @@ use thiserror::Error;
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 struct MonotonicUlidState {
-    last_ms: u64,
+    last_ms: Option<u64>,
     last_hi: u16,
     last_lo: u64,
-    seed_counter: u64,
 }
 
-static MONO_STATE: Mutex<MonotonicUlidState> = Mutex::new(MonotonicUlidState {
-    last_ms: 0,
-    last_hi: 0,
-    last_lo: 0,
-    seed_counter: 1,
-});
+impl MonotonicUlidState {
+    const fn new() -> Self {
+        Self {
+            last_ms: None,
+            last_hi: 0,
+            last_lo: 0,
+        }
+    }
+
+    /// Returns the next `(timestamp, rand_hi, rand_lo)` triple. A new millisecond draws fresh
+    /// OS entropy so replicas sharing a PID (containers run as PID 1) and start time cannot emit
+    /// the same IDs; within one millisecond the 80-bit part is incremented for monotonicity.
+    fn advance(&mut self, now_ms: u64) -> Result<(u64, u16, u64), UlidError> {
+        let mut timestamp = self.last_ms.unwrap_or(now_ms);
+        if self.last_ms.is_none_or(|last| now_ms > last) {
+            let (hi, lo) = fresh_entropy()?;
+            timestamp = now_ms;
+            // Keep the top bit clear so at least 2^79 monotonic increments fit in one millisecond.
+            self.last_hi = hi & 0x7FFF;
+            self.last_lo = lo;
+        } else {
+            let (next_lo, carry) = self.last_lo.overflowing_add(1);
+            self.last_lo = next_lo;
+            if carry {
+                let (next_hi, hi_carry) = self.last_hi.overflowing_add(1);
+                self.last_hi = next_hi;
+                if hi_carry {
+                    timestamp = timestamp.saturating_add(1) & 0x0000_FFFF_FFFF_FFFF;
+                }
+            }
+        }
+        self.last_ms = Some(timestamp);
+        Ok((timestamp, self.last_hi, self.last_lo))
+    }
+}
+
+fn fresh_entropy() -> Result<(u16, u64), UlidError> {
+    let mut buf = [0u8; 10];
+    getrandom::fill(&mut buf).map_err(|_| UlidError::EntropyUnavailable)?;
+    let [h0, h1, l0, l1, l2, l3, l4, l5, l6, l7] = buf;
+    Ok((
+        u16::from_le_bytes([h0, h1]),
+        u64::from_le_bytes([l0, l1, l2, l3, l4, l5, l6, l7]),
+    ))
+}
+
+static MONO_STATE: Mutex<MonotonicUlidState> = Mutex::new(MonotonicUlidState::new());
 
 /// Errors returned when constructing or parsing a [`PrefixedUlid`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum UlidError {
+    /// The OS could not seed a globally unique identifier.
+    #[error("OS entropy unavailable for ULID generation")]
+    EntropyUnavailable,
+
     /// Invalid prefix format (must be 3-4 lowercase ASCII letters).
     #[error("invalid ULID prefix `{0}`: must be 3..=4 lowercase ASCII letters")]
     InvalidPrefix(String),
@@ -46,8 +90,23 @@ pub enum UlidError {
 }
 
 fn is_valid_prefix(prefix: &str) -> bool {
+    is_valid_prefix_const(prefix)
+}
+
+/// Compile-time capable prefix check, used to reject bad typed-ID prefixes at build time.
+const fn is_valid_prefix_const(prefix: &str) -> bool {
     let bytes = prefix.as_bytes();
-    (3..=4).contains(&bytes.len()) && bytes.iter().all(u8::is_ascii_lowercase)
+    if bytes.len() < 3 || bytes.len() > 4 {
+        return false;
+    }
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_lowercase() {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 fn is_valid_ulid_body(body: &str) -> bool {
@@ -77,7 +136,8 @@ fn encode_ulid_body(timestamp_ms: u64, rand_hi: u16, rand_lo: u64) -> String {
         let idx = ((r80 >> shift) & 0x1F) as usize;
         *slot = CROCKFORD[idx];
     }
-    String::from_utf8(out.to_vec()).unwrap_or_else(|_| "00000000000000000000000000".to_owned())
+    // Every byte comes from the ASCII `CROCKFORD` alphabet.
+    out.iter().map(|&b| char::from(b)).collect()
 }
 
 /// Monotonically sortable prefixed ULID (`org_01J...`, `doc_01J...`, `cmd_01J...`).
@@ -119,45 +179,37 @@ impl PrefixedUlid {
         if !is_valid_prefix(prefix) {
             return Err(UlidError::InvalidPrefix(prefix.to_owned()));
         }
+        Self::generate_valid(prefix)
+    }
+
+    /// Generation for a prefix the caller has already validated (typed IDs check theirs at
+    /// compile time). OS entropy failures propagate before the state advances.
+    fn generate_valid(prefix: &str) -> Result<Self, UlidError> {
+        debug_assert!(is_valid_prefix(prefix));
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0u64, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
             & 0x0000_FFFF_FFFF_FFFF;
 
-        let (ts_ms, rand_hi, rand_lo) = {
-            let mut state = MONO_STATE
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if now_ms > state.last_ms {
-                state.last_ms = now_ms;
-                state.seed_counter = state.seed_counter.wrapping_add(1);
-                let pid = u64::from(std::process::id());
-                let mixed_lo = state
-                    .seed_counter
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(pid.rotate_left(17))
-                    ^ now_ms.rotate_left(31);
-                // Keep top bit clear so at least 2^79 monotonic increments fit in one millisecond.
-                let mixed_hi =
-                    (((state.seed_counter >> 48) as u16) ^ ((pid & 0x7FFF) as u16)) & 0x7FFF;
-                state.last_hi = mixed_hi;
-                state.last_lo = mixed_lo;
-            } else {
-                let (next_lo, carry) = state.last_lo.overflowing_add(1);
-                state.last_lo = next_lo;
-                if carry {
-                    let (next_hi, hi_carry) = state.last_hi.overflowing_add(1);
-                    state.last_hi = next_hi;
-                    if hi_carry {
-                        state.last_ms = state.last_ms.saturating_add(1) & 0x0000_FFFF_FFFF_FFFF;
-                    }
-                }
-            }
-            (state.last_ms, state.last_hi, state.last_lo)
-        };
+        let (ts_ms, rand_hi, rand_lo) = MONO_STATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .advance(now_ms)?;
 
-        let body = encode_ulid_body(ts_ms, rand_hi, rand_lo);
-        Ok(Self(format!("{prefix}_{body}")))
+        Ok(Self::from_valid_parts(prefix, ts_ms, rand_hi, rand_lo))
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "typed generate cannot report entropy failure; issuing a duplicate financial ID is unsafe"
+    )]
+    fn generate_typed(prefix: &str) -> Self {
+        Self::generate_valid(prefix).expect("OS entropy required for a typed ULID")
+    }
+
+    fn from_valid_parts(prefix: &str, timestamp_ms: u64, rand_hi: u16, rand_lo: u64) -> Self {
+        let body = encode_ulid_body(timestamp_ms, rand_hi, rand_lo);
+        Self(format!("{prefix}_{body}"))
     }
 
     /// Constructs a deterministic prefixed ULID from explicit timestamp and entropy (for tests/VOPR).
@@ -170,8 +222,12 @@ impl PrefixedUlid {
         if !is_valid_prefix(prefix) {
             return Err(UlidError::InvalidPrefix(prefix.to_owned()));
         }
-        let body = encode_ulid_body(timestamp_ms, rand_hi, rand_lo);
-        Ok(Self(format!("{prefix}_{body}")))
+        Ok(Self::from_valid_parts(
+            prefix,
+            timestamp_ms,
+            rand_hi,
+            rand_lo,
+        ))
     }
 
     /// Returns the prefix before `_` (e.g. `"org"`).
@@ -226,6 +282,9 @@ macro_rules! define_typed_id {
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name(PrefixedUlid);
 
+        // A malformed literal prefix fails the build instead of yielding placeholder IDs.
+        const _: () = assert!(is_valid_prefix_const($prefix), "invalid typed ID prefix");
+
         impl $name {
             /// Canonical prefix for this identifier type.
             pub const PREFIX: &'static str = $prefix;
@@ -236,27 +295,23 @@ macro_rules! define_typed_id {
             }
 
             /// Generates a new monotonic identifier with this type's prefix.
+            ///
+            /// # Panics
+            /// If the OS cannot supply entropy for a fresh timestamp.
             #[must_use]
             pub fn generate() -> Self {
-                match PrefixedUlid::generate(Self::PREFIX) {
-                    Ok(id) => Self(id),
-                    Err(_) => Self(PrefixedUlid(format!(
-                        "{}_00000000000000000000000000",
-                        Self::PREFIX
-                    ))),
-                }
+                Self(PrefixedUlid::generate_typed(Self::PREFIX))
             }
 
             /// Constructs a deterministic identifier from explicit parts.
             #[must_use]
             pub fn from_parts(timestamp_ms: u64, rand_hi: u16, rand_lo: u64) -> Self {
-                match PrefixedUlid::from_parts(Self::PREFIX, timestamp_ms, rand_hi, rand_lo) {
-                    Ok(id) => Self(id),
-                    Err(_) => Self(PrefixedUlid(format!(
-                        "{}_00000000000000000000000000",
-                        Self::PREFIX
-                    ))),
-                }
+                Self(PrefixedUlid::from_valid_parts(
+                    Self::PREFIX,
+                    timestamp_ms,
+                    rand_hi,
+                    rand_lo,
+                ))
             }
 
             /// Returns the underlying [`PrefixedUlid`].
@@ -407,5 +462,33 @@ mod tests {
             );
             prev = next;
         }
+    }
+
+    #[test]
+    fn independent_generators_in_same_millisecond_do_not_collide() -> Result<(), UlidError> {
+        // Two replicas with the same PID, start time and counter must still diverge.
+        let now_ms = 1_767_225_600_000;
+        let a = MonotonicUlidState::new().advance(now_ms)?;
+        let b = MonotonicUlidState::new().advance(now_ms)?;
+        assert_eq!(a.0, b.0);
+        assert_ne!(
+            (a.1, a.2),
+            (b.1, b.2),
+            "entropy must come from the OS CSPRNG"
+        );
+        assert!(a.1 <= 0x7FFF && b.1 <= 0x7FFF);
+        Ok(())
+    }
+
+    #[test]
+    fn typed_ids_always_carry_their_prefix_and_never_a_placeholder_body() {
+        let id = OrgId::generate();
+        assert!(id.as_str().starts_with("org_"));
+        assert_ne!(id.as_prefixed().ulid_body(), "00000000000000000000000000");
+        assert_eq!(OrgId::parse(id.as_str()).as_ref(), Ok(&id));
+        let det = OrgId::from_parts(1_700_000_000_000, 0, 7);
+        assert_eq!(OrgId::parse(det.as_str()).as_ref(), Ok(&det));
+        assert!(PrefixedUlid::generate("Org").is_err());
+        assert!(PrefixedUlid::generate("toolong").is_err());
     }
 }

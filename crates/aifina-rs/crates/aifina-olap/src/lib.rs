@@ -12,9 +12,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use arrow_rollup::{
-    ArrowRollupOutput, ArrowRollupPlan, MAX_DECIMAL128_38, MONETARY_DECIMAL_PRECISION,
-    MONETARY_DECIMAL_SCALE, RollupGroupRow, format_decimal128_exact, read_arrow_ipc_stream,
-    read_arrow_or_parquet_bytes, read_parquet_bytes, read_parquet_file, rollup_arrow_ipc_stream,
+    ArrowRollupOutput, ArrowRollupPlan, InputLimits, MAX_DECIMAL128_38, MAX_INPUT_DECODED_BYTES,
+    MAX_INPUT_ROWS, MONETARY_DECIMAL_PRECISION, MONETARY_DECIMAL_SCALE, RollupGroupRow,
+    format_decimal128_exact, read_arrow_ipc_stream, read_arrow_or_parquet_bytes,
+    read_parquet_bytes, read_parquet_bytes_with_limits, read_parquet_file, rollup_arrow_ipc_stream,
     rollup_batches, validate_decimal128_precision_bound, validate_schema_no_floats,
     write_arrow_ipc_stream, write_parquet_zstd_bytes,
 };
@@ -43,6 +44,10 @@ pub enum OlapError {
     #[error("numeric overflow in OLAP aggregation: {0}")]
     NumericOverflow(String),
 
+    /// Input exceeds the row or decoded-size limit.
+    #[error("OLAP input too large: {0}")]
+    InputTooLarge(String),
+
     /// Arrow/Parquet execution error.
     #[error("OLAP query failed: {0}")]
     QueryFailed(String),
@@ -54,9 +59,10 @@ impl OlapError {
     pub const fn ffi_status_code(&self) -> i32 {
         match self {
             Self::InvalidInput(_) => AIFINA_RS_ERR_INVALID_JCS_INPUT,
-            Self::FloatColumnForbidden(_) | Self::NumericOverflow(_) | Self::QueryFailed(_) => {
-                AIFINA_RS_ERR_OLAP_QUERY_FAILED
-            }
+            Self::FloatColumnForbidden(_)
+            | Self::NumericOverflow(_)
+            | Self::QueryFailed(_)
+            | Self::InputTooLarge(_) => AIFINA_RS_ERR_OLAP_QUERY_FAILED,
         }
     }
 }

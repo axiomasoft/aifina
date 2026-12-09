@@ -50,7 +50,7 @@ impl Art54ProfitTaxBarrier {
                 .any(|base| base.currency != expense.currency)
             || [self.original_rate, self.current_rate]
                 .iter()
-                .any(|rate| rate.den <= 0 || rate.num < 0)
+                .any(|rate| rate.den() <= 0 || rate.num() < 0)
         {
             return Err(invalid("invalid prior-year assessment facts"));
         }
@@ -58,8 +58,8 @@ impl Art54ProfitTaxBarrier {
         if expense.minor > 0
             && self.original_base.minor > 0
             && self.current_base.minor > 0
-            && i128::from(self.current_rate.num) * i128::from(self.original_rate.den)
-                <= i128::from(self.original_rate.num) * i128::from(self.current_rate.den)
+            && i128::from(self.current_rate.num()) * i128::from(self.original_rate.den())
+                <= i128::from(self.original_rate.num()) * i128::from(self.current_rate.den())
             && (self.paid_on..=expires).contains(&detected)
         {
             return Ok(TaxTreatment::CurrentExpense(expense));

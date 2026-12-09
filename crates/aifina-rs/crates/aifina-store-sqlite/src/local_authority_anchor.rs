@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static SEAL_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 pub use crate::authority_keychain::{
@@ -120,7 +120,7 @@ impl SignedAuthoritySeal {
         let jcs = canonicalize_jcs_bytes(&self.payload())
             .map_err(|e| AuthorityAnchorError::Serialization(e.to_string()))?;
         verifying_key
-            .verify(&jcs, &sig)
+            .verify_strict(&jcs, &sig)
             .map_err(|_| AuthorityAnchorError::InvalidSignature)
     }
 }

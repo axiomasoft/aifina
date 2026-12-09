@@ -54,10 +54,10 @@ fn wide_product(a: u128, b: u128) -> [u128; 2] {
 }
 
 pub(super) fn annual(rate: RationalRate) -> Result<i128> {
-    if rate.num < 0 {
+    if rate.num() < 0 {
         return Err(AssetError::Invalid("negative annual yield"));
     }
-    mul_div_i128(i128::from(rate.num), SCALE, i128::from(rate.den))
+    mul_div_i128(i128::from(rate.num()), SCALE, i128::from(rate.den()))
 }
 
 // ln(1+r) = k ln(2) + 2 atanh((x-1)/(x+1)), with 1 <= x < 2.

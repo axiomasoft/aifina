@@ -87,6 +87,49 @@ pub(super) async fn verify_p34_fx_upgrade(admin: &PgPool, c: &TenantCtx) -> Resu
     Ok(())
 }
 
+/// Keep the first rule write uncommitted while an independent writer enters the same contract.
+pub(super) async fn verify_contract_rule_lock(
+    pool: &PgPool,
+    c: &TenantCtx,
+    contract: &str,
+) -> Result<(), String> {
+    use aifina_store_pg::adapters::settlement::dispatch;
+
+    let payload = json!({"rule": {"contractId":contract,"clauseMode":"FIXED_RATE","fixedRateNano":89_000_000_000_i64,"validFrom":"2027-01-01"}});
+    let now = jiff::Timestamp::now().as_millisecond();
+    let mut first = begin(pool, c).await?;
+    let key = "ledger.fx.contract_rule.upsert";
+    let saved = dispatch(first.conn(), c, key, &payload, "fx-lock-first", now)
+        .await
+        .map_err(|e| e.to_string())?;
+    assert!(saved.is_some());
+    let mut second = begin(pool, c).await?;
+    let available: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("fxrule:{}:{contract}", c.org_id))
+            .fetch_one(second.conn())
+            .await
+            .map_err(|e| e.to_string())?;
+    assert!(
+        !available,
+        "rule write must hold the contract advisory lock until TX end"
+    );
+    sqlx::query("SET LOCAL lock_timeout = '100ms'")
+        .execute(second.conn())
+        .await
+        .map_err(|e| e.to_string())?;
+    let failure = dispatch(second.conn(), c, key, &payload, "fx-lock-second", now)
+        .await
+        .err()
+        .ok_or("competing rule write unexpectedly succeeded")?;
+    assert_eq!(
+        (failure.status, failure.code.as_str()),
+        (409, "aifina.ledger.lock_timeout")
+    );
+    second.rollback().await.map_err(|e| e.to_string())?;
+    first.rollback().await.map_err(|e| e.to_string())
+}
+
 pub(super) async fn verify_pg_fx_guards(
     admin: &PgPool,
     pool: &PgPool,

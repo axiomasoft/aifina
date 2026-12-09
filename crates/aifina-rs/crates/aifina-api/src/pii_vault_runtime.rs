@@ -205,64 +205,69 @@ pub fn load_or_init_external_signing_key(
     path: &Path,
     create_if_missing: bool,
 ) -> Result<SigningKey, PiiVaultError> {
-    if path.exists() {
-        let raw = Zeroizing::new(fs::read(path).map_err(|e| {
+    if create_if_missing
+        && !path
+            .try_exists()
+            .map_err(|e| PiiVaultError::Storage(e.to_string()))?
+    {
+        initialize_signing_key(path)?;
+    }
+    let raw = Zeroizing::new(fs::read(path).map_err(|e| {
+        PiiVaultError::Storage(format!(
+            "failed to read external signing key '{}': {e}",
+            path.display()
+        ))
+    })?);
+    let mut seed = Zeroizing::new([0u8; 32]);
+    if raw.len() == 32 {
+        seed.copy_from_slice(&raw);
+    } else {
+        let trimmed = Zeroizing::new(String::from_utf8_lossy(&raw).trim().to_owned());
+        let decoded = Zeroizing::new(hex::decode(trimmed.as_str()).map_err(|_| {
             PiiVaultError::Storage(format!(
-                "failed to read external signing key '{}': {e}",
+                "external signing key '{}' must be 32 raw bytes or 64 hex chars",
                 path.display()
             ))
         })?);
-        let mut seed = Zeroizing::new([0u8; 32]);
-        if raw.len() == 32 {
-            seed.copy_from_slice(&raw);
-        } else {
-            let trimmed = Zeroizing::new(String::from_utf8_lossy(&raw).trim().to_owned());
-            let decoded = Zeroizing::new(hex::decode(trimmed.as_str()).map_err(|_| {
-                PiiVaultError::Storage(format!(
-                    "external signing key '{}' must be 32 raw bytes or 64 hex chars",
-                    path.display()
-                ))
-            })?);
-            if decoded.len() != 32 {
-                return Err(PiiVaultError::Storage(format!(
-                    "external signing key '{}' decoded length != 32",
-                    path.display()
-                )));
-            }
-            seed.copy_from_slice(&decoded);
+        if decoded.len() != 32 {
+            return Err(PiiVaultError::Storage(format!(
+                "external signing key '{}' decoded length != 32",
+                path.display()
+            )));
         }
-        return Ok(SigningKey::from_bytes(&seed));
+        seed.copy_from_slice(&decoded);
     }
+    Ok(SigningKey::from_bytes(&seed))
+}
 
-    if !create_if_missing {
-        return Err(PiiVaultError::Storage(format!(
-            "external signing key '{}' is missing",
-            path.display()
-        )));
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-    }
+fn initialize_signing_key(path: &Path) -> Result<(), PiiVaultError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let storage = |e: std::io::Error| {
+        PiiVaultError::Storage(format!("initialize signing key '{}': {e}", path.display()))
+    };
+    fs::create_dir_all(parent).map_err(storage)?;
     let mut seed = Zeroizing::new([0u8; 32]);
     getrandom::fill(seed.as_mut())
         .map_err(|e| PiiVaultError::Crypto(format!("CSPRNG key init failed: {e}")))?;
     let hex_seed = Zeroizing::new(hex::encode(seed.as_slice()));
-    let tmp = path.with_extension("key.tmp");
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(fs::Permissions::from_mode(0o600))
-                .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-        }
-        f.write_all(hex_seed.as_bytes())
-            .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-        f.sync_all()
-            .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
+    // The temp file is private from creation. Concurrent initializers must all read
+    // the same published key before issuing signatures against persistent WORM history.
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(storage)?;
+    tmp.write_all(hex_seed.as_bytes()).map_err(storage)?;
+    tmp.as_file().sync_all().map_err(storage)?;
+    match tmp.persist_noclobber(path) {
+        Ok(_) => {}
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(storage(e.error)),
     }
-    fs::rename(&tmp, path).map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-    Ok(SigningKey::from_bytes(&seed))
+    #[cfg(unix)]
+    fs::File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(storage)?;
+    Ok(())
 }
 
 impl PiiVaultRuntime {
@@ -325,17 +330,13 @@ impl PiiVaultRuntime {
 
     /// Switches the runtime store to a static PostgreSQL 19 `FORCE RLS` store (`aifina_runtime`).
     pub fn configure_pg_store(&self, pg: Arc<PgPiiVaultStore>) {
-        if let Ok(mut g) = self.store.lock() {
-            *g = ServerPiiVaultStore::Pg(pg);
-        }
+        *lock_ignoring_poison(&self.store) = ServerPiiVaultStore::Pg(pg);
     }
 
     /// Switches the runtime store to a dynamically routed PostgreSQL 19 `FORCE RLS` store backed
     /// by [`PlacementRouter`] (`Blocker 1` production PG persistence across restarts).
     pub fn configure_pg_routed(&self, router: Arc<PlacementRouter>) {
-        if let Ok(mut g) = self.store.lock() {
-            *g = ServerPiiVaultStore::PgRouted(router);
-        }
+        *lock_ignoring_poison(&self.store) = ServerPiiVaultStore::PgRouted(router);
     }
 
     /// Returns `true` iff this runtime is backed by PostgreSQL (static or routed).
@@ -364,19 +365,26 @@ impl PiiVaultRuntime {
 
     /// Replaces the external retention keyring adapter (e.g., `FileExternalRetentionKeyring` or KMS).
     pub fn set_keyring(&self, keyring: Arc<dyn ExternalRetentionKeyringPort>) {
-        if let Ok(mut g) = self.keyring.lock() {
-            *g = keyring;
-        }
+        *lock_ignoring_poison(&self.keyring) = keyring;
     }
 
     /// Returns the active external retention keyring port.
     #[must_use]
     pub fn keyring(&self) -> Arc<dyn ExternalRetentionKeyringPort> {
-        self.keyring
-            .lock()
-            .map(|g| Arc::clone(&g))
-            .unwrap_or_else(|_| Arc::new(InMemoryExternalRetentionKeyring::new()))
+        Arc::clone(&lock_ignoring_poison(&self.keyring))
     }
+}
+
+/// Locks `mutex` even when a panicking thread poisoned it.
+///
+/// The guarded values here are whole `Arc`/enum handles that are only ever replaced, never
+/// updated in place, so a poisoned lock cannot hide a half-written state. Skipping the update
+/// or substituting a fresh in-memory keyring instead would silently put new PII data keys into
+/// a keyring that is lost on restart.
+fn lock_ignoring_poison<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn persist_mandates_atomic_jcs(
@@ -413,4 +421,61 @@ fn persist_mandates_atomic_jcs(
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_signing_key_initialization_publishes_one_key()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("signer.key");
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let callers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        load_or_init_external_signing_key(&path, true).map(|sk| sk.verifying_key())
+                    })
+                })
+                .collect();
+            for caller in callers {
+                let key = caller.join().map_err(|_| "key initializer panicked")??;
+                assert_eq!(
+                    key,
+                    load_or_init_external_signing_key(&path, false)?.verifying_key()
+                );
+            }
+            Ok(())
+        })
+    }
+
+    fn poison<T: Send>(mutex: &Mutex<T>) {
+        std::thread::scope(|scope| {
+            let joined = scope
+                .spawn(|| {
+                    let _guard = mutex.lock();
+                    std::panic::resume_unwind(Box::new("poison the lock"));
+                })
+                .join();
+            assert!(joined.is_err());
+        });
+        assert!(mutex.is_poisoned());
+    }
+
+    #[test]
+    fn keyring_survives_a_poisoned_lock_without_falling_back_to_memory() {
+        let runtime = PiiVaultRuntime::new_standalone_sqlite();
+        poison(&runtime.keyring);
+        let replacement: Arc<dyn ExternalRetentionKeyringPort> =
+            Arc::new(InMemoryExternalRetentionKeyring::new());
+        runtime.set_keyring(Arc::clone(&replacement));
+        assert!(
+            Arc::ptr_eq(&runtime.keyring(), &replacement),
+            "set_keyring must take effect and keyring() must return it after a poisoned lock"
+        );
+    }
 }

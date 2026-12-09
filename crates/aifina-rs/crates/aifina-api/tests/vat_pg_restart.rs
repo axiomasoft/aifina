@@ -13,8 +13,7 @@ use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use utoipa::OpenApi;
 
-#[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
-mod database;
+use aifina_testkit::metadata_database as database;
 #[expect(dead_code, reason = "shared journal_host test fixtures")]
 #[path = "support/journal_host.rs"]
 mod journal_host;
@@ -118,11 +117,13 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
         licensed_bus::activate_license(&bus, org, 1).await?;
     }
     drop(bus);
-    let ev = vat_scenario::exercise(
+    // The scenario futures are boxed: inlined into the test future they overflowed the
+    // 2 MiB test thread stack that `#[tokio::test]` polls them on in debug builds.
+    let ev = Box::pin(vat_scenario::exercise(
         async |call: Call| http_cmd(&app1, sess_for(call.key), call).await,
         async |k: &str, v: Value| http_view(&app1, "chief-sess", k, v).await,
         &rel,
-    )
+    ))
     .await?;
     vat_rollback::verify(&admin, &app1, &c.org_id, &ev.filing_unit_id).await?;
     let owner = TenantPrologueCtx::from_verified_tenant_ctx(&c, 1, false)?;
@@ -144,28 +145,26 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
     hp1.close().await;
 
     let (hp2, app2, _) = open_http(pg, HISTORY_DB, placement, &[&c, &sib], &sessions).await?;
-    ev.historic_purchase
-        .complete(
-            &async |call: Call| http_cmd(&app2, "chief-sess", call).await,
-            &mut async |k, v| http_view(&app2, "chief-sess", k, v).await,
-        )
-        .await?;
-    vat_scenario::verify_after_restart(
+    Box::pin(ev.historic_purchase.complete(
+        &async |call: Call| http_cmd(&app2, "chief-sess", call).await,
+        &mut async |k, v| http_view(&app2, "chief-sess", k, v).await,
+    ))
+    .await?;
+    Box::pin(vat_scenario::verify_after_restart(
         async |k: &str, v: Value| http_view(&app2, "chief-sess", k, v).await,
         &ev,
-    )
+    ))
     .await?;
     assert_eq!(
         http_cmd(&app2, "chief-sess", ev.replay_advance_call.clone()).await?,
         (ev.replay_advance_id.clone(), true)
     );
 
-    let expected_rates = ev
-        .unallocate_open_advances(
-            &async |call| http_cmd(&app2, "chief-sess", call).await,
-            &mut async |k, v| http_view(&app2, "chief-sess", k, v).await,
-        )
-        .await?;
+    let expected_rates = Box::pin(ev.unallocate_open_advances(
+        &async |call| http_cmd(&app2, "chief-sess", call).await,
+        &mut async |k, v| http_view(&app2, "chief-sess", k, v).await,
+    ))
+    .await?;
 
     // Concurrent cap race over HTTP: 2x 700,000 against 1,100,000 remaining cap in open 2026-Q3.
     let (fu, inv) = (&ev.filing_unit_id, &ev.partial_cap_invoice_id);
@@ -219,10 +218,10 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
     }
     ltx.commit().await?;
 
-    ev.unallocate_filed_advance(
+    Box::pin(ev.unallocate_filed_advance(
         &async |call| http_cmd(&app2, "chief-sess", call).await,
         &mut async |k, v| http_view(&app2, "chief-sess", k, v).await,
-    )
+    ))
     .await?;
     let rates = sqlx::query_scalar::<_, String>(vat_scenario::fx_unallocation::INVERSE_RATES)
         .bind(c.org_id.as_str())
@@ -238,17 +237,17 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
         ["RUB/1437/363", "RUB/3055/635", "USD/-50/-11", "USD/50/11"]
     );
 
-    books::verify_locked_precedence(
+    Box::pin(books::verify_locked_precedence(
         &async |call| http_cmd(&app2, "chief-sess", call).await,
         &ev,
         "pg-lk",
-    )
+    ))
     .await?;
     let pb_before =
         http_view(&app2, "chief-sess", "ru.vat.purchase_book", json!({})).await?["rows"]
             .as_array()
             .map(Vec::len);
-    books::verify_sibling_isolation(
+    Box::pin(books::verify_sibling_isolation(
         &async |call: Call| {
             let t = if call.key == "tax.install_pack" {
                 "sib-admin"
@@ -261,7 +260,7 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
         &rel,
         ev.historic_purchase.invoice_id(),
         "pg-sib",
-    )
+    ))
     .await?;
     assert_eq!(
         http_view(

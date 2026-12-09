@@ -10,16 +10,24 @@ pub mod journal_scenario;
 pub mod number_scenario;
 mod register_scenario;
 
+#[cfg(feature = "migration-archive")]
+pub mod extractor_archive;
 pub mod journal_fixture;
 pub mod journal_grid;
 pub mod journal_history;
 pub mod journal_probe;
+pub mod journal_visibility;
+#[cfg(feature = "pg")]
+pub mod metadata_database;
 pub mod month_close_fixtures;
 pub mod month_close_scenario;
 pub mod payroll_egress;
 pub mod period_scenario;
+#[cfg(feature = "wasm-guest")]
+pub mod posting_guest;
 pub mod settlement_scenario;
 pub mod tax_bundle;
+pub mod tax_guards;
 pub mod tax_history;
 pub mod tax_reconcile;
 pub mod tax_scenario;

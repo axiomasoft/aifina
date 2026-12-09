@@ -53,7 +53,7 @@ pub fn chess(
     let mut facts = Vec::new();
     for row in merge.merge(rollup.iter().map(at), tail.iter().map(at)) {
         if snapshot.contains(&row.org, row.book, row.committed_seq)?
-            && (period.start..=period.end).contains(&row.occurred_on)
+            && (period.start()..=period.end()).contains(&row.occurred_on)
             && (options.include_internal_reclass || !row.internal_reclass)
         {
             facts.push(PivotFact {

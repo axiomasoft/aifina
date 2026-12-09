@@ -55,6 +55,7 @@ impl<R: PartyRepository> PartyService<'_, R> {
         v: PartyVersion,
         now: i64,
     ) -> Result<(), ProblemDetails> {
+        v.attributes.validate()?;
         if !v.valid.is_valid() || self.0.active_kind(&v.party_id).await? == "person" {
             return Err(invalid(
                 "invalid legal interval or private person attributes",

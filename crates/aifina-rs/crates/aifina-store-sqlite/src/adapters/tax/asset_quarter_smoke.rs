@@ -3,8 +3,8 @@ use super::transaction::Transaction;
 use aifina_core::*;
 use aifina_ledger::{domain::coa::BookScope, ports::month_close::MonthCloseRepository};
 use aifina_pack_ru_connector::usn::command;
+use aifina_tax_host::CountryPackHost;
 use aifina_testkit::{usn_scenario, vat_scenario::fixtures};
-use aifina_wasm_host::tax_pack_host::CountryPackHost;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 

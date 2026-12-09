@@ -1,0 +1,503 @@
+# Routine CI for the AiFina monorepo. Tier 1 is the fast quality gate (workflow lint,
+# rustfmt, clippy, cargo-deny, the aifina-ci invariant gates, Flutter analyze and the
+# strict web typecheck). Tier 2 runs the test and build jobs in parallel once the gate
+# they depend on is green. "CI gate" closes the graph and is the one required check.
+# The commands are the ones tools/bin/aifina-gate.sh runs, split into separate jobs.
+name: ci
+
+# Always create the required check. The changes job scopes pull requests by path.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "10"
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: short
+  MANIFEST: crates/aifina-rs/Cargo.toml
+  FLUTTER_VERSION: "3.50.2"
+  NODE_VERSION: "26.14.0"
+  # Same image the Rust PG19 fixtures start (aifina-testkit TestPg19); pinned by digest.
+  PG19_IMAGE: postgres:19.0-trixie
+  PG19_DIGEST: sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+
+jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ github.event_name != 'pull_request' || steps.filter.outputs.rust == 'true' }}
+      flutter: ${{ github.event_name != 'pull_request' || steps.filter.outputs.flutter == 'true' }}
+      web: ${{ github.event_name != 'pull_request' || steps.filter.outputs.web == 'true' }}
+      pg: ${{ github.event_name != 'pull_request' || steps.filter.outputs.pg == 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+      # Pushes and manual runs test everything; only pull requests are scoped by path.
+      - id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            rust:
+              - "crates/**"
+              - "packs/**"
+              - "configs/**"
+              - "migrations/**"
+              - "infra/**"
+              - "tools/**"
+              - "contracts/**"
+              - "architecture/**"
+              - "plan/examples/**"
+              - "plan/phases/**"
+              - ".cargo/**"
+              - "apps/**"
+              - ".github/**"
+            flutter:
+              - "apps/aifina-client/**"
+              - "crates/**"
+              - "configs/**"
+              - "packs/**"
+              - "migrations/**"
+              - ".cargo/**"
+              - ".github/actions/setup-rust/**"
+              - "analysis_options.yaml"
+              - ".github/workflows/ci.yml"
+            web:
+              - "apps/aifina-web/**"
+              - ".github/workflows/ci.yml"
+            pg:
+              - "infra/pg19/**"
+              - "migrations/pg/**"
+              - ".github/scripts/pg19-migrations-smoke.sh"
+              - ".github/workflows/ci.yml"
+
+  workflow-lint:
+    name: lint (workflows)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+      - name: zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          inputs: .github
+          online-audits: "false"
+          advanced-security: "false"
+          annotations: "true"
+          version: "1.33.1"
+          persona: regular
+
+  rust-fmt:
+    name: lint (rustfmt)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          components: rustfmt
+          libxml2: "false"
+      - run: cargo fmt --manifest-path "$MANIFEST" --all -- --check
+
+  clippy:
+    name: lint (clippy)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          components: clippy
+          cache-key: clippy
+      - run: cargo clippy --manifest-path "$MANIFEST" --locked --workspace --all-targets -- -D warnings
+
+  deny:
+    name: lint (dependencies)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          libxml2: "false"
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-deny@0.22.3,cargo-machete@0.10.1
+      # Advisories, licenses, bans and sources from crates/aifina-rs/deny.toml.
+      - run: cargo deny --manifest-path "$MANIFEST" check
+      # Unused dependencies in every manifest, including packs/ and configs/.
+      # Deliberate keeps are listed in [package.metadata.cargo-machete] with a reason.
+      - run: cargo machete
+
+  repo-gates:
+    name: lint (aifina-ci gates)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check that existing workspace exceptions only shrink
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: .github/scripts/check-boundary-exceptions.sh "$BASE"
+      - uses: $/.github/actions/setup-rust
+        with:
+          cache-key: gates
+      - name: Build the gate binaries
+        run: cargo build --manifest-path "$MANIFEST" --locked -p aifina-ci -p aifina-ctx -p aifina-schema-gen
+      # Uploaded before the gates run, so the zero-skip job can still check test logs when
+      # an invariant gate fails.
+      - name: Keep aifina-ci for the zero-skip check
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aifina-ci
+          path: crates/aifina-rs/target/debug/aifina-ci
+          retention-days: 1
+          if-no-files-found: error
+      - name: Gate scripts parse
+        run: |
+          for script in tools/bin/*.sh tools/build-cache-lock.sh .github/scripts/*.sh; do
+            bash -n "$script"
+          done
+      - name: Test shards cover every workspace member
+        run: .github/scripts/rust-test-shard.sh --check "$MANIFEST"
+      - name: Canary gate (exit 11 on a silent rule)
+        run: crates/aifina-rs/target/debug/aifina-ci canary-gate --expect=17
+      - name: Anti-decay lint L01..L17, country tokens, Reuse First, Thin UI
+        run: crates/aifina-rs/target/debug/aifina-ci lint-workspace
+      - name: Statutory corpus lock
+        run: crates/aifina-rs/target/debug/aifina-ci verify-corpus-lock --manifest=tools/statutory_harness/vectors.lock.json
+      - name: DDL parity
+        run: crates/aifina-rs/target/debug/aifina-ci ddl-parity --check-idempotent
+      - name: Transaction pooler lint (T13)
+        run: crates/aifina-rs/target/debug/aifina-ci pooler-tx-lint
+      # Layering, platform independence, manifest inheritance, lint tables, dev-only
+      # testkit and #[path] escapes; known cases in tools/ci/workspace-boundaries.allow.
+      - name: Workspace boundaries (R1..R8)
+        run: crates/aifina-rs/target/debug/aifina-ci workspace-boundaries
+      - name: JSON Schema Draft 2020-12 gate
+        run: crates/aifina-rs/target/debug/aifina-ci json-schema-gate
+      - name: RFC 8785 JCS vectors
+        run: crates/aifina-rs/target/debug/aifina-ci jcs-gate --vectors=440
+      - name: Generated migrations match aifina-schema-gen
+        run: crates/aifina-rs/target/debug/aifina-schema-gen --check
+      - name: Context slicer facts are fresh
+        run: crates/aifina-rs/target/debug/aifina-ctx verify-freshness
+
+  flutter-lint:
+    name: lint (flutter)
+    needs: changes
+    if: needs.changes.outputs.flutter == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: apps/aifina-client
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      # No dart format check yet: the client has never been run through dart format, and
+      # the one-off reformat (23 files) is left to the owner so it lands between UI changes.
+      - run: flutter analyze --fatal-infos --fatal-warnings
+
+  web-lint:
+    name: lint (web typecheck)
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: apps/aifina-web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+
+  # Tests wait for the compile-level gate (rustfmt, clippy) only: the aifina-ci invariant
+  # gates and cargo-deny are policy checks that do not change whether a test is valid, and
+  # CI gate still requires them.
+  rust-test:
+    name: test (rust ${{ matrix.shard }})
+    needs: [changes, rust-fmt, clippy]
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [domain, storage, api, packs]
+    env:
+      AIFINA_PARSER_WORKER_BIN: ${{ github.workspace }}/crates/aifina-rs/target/debug/aifina-parser-worker
+      AIFINA_CGROUP_LEAF_BASE: /sys/fs/cgroup/aifina-ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          targets: wasm32-wasip2
+          cache-key: test-${{ matrix.shard }}
+      - name: Prepare the parser sandbox host
+        run: .github/scripts/sandbox-host.sh
+      - name: Pull the pinned PG19 image for the Docker test fixtures
+        run: |
+          docker pull "$PG19_IMAGE@$PG19_DIGEST"
+          docker tag "$PG19_IMAGE@$PG19_DIGEST" "$PG19_IMAGE"
+      - name: Build the parser worker the sandbox tests spawn
+        run: cargo build --manifest-path "$MANIFEST" --locked -p aifina-parser-sandbox -p aifina-parser-worker --bins
+      # The tax pack fixtures load the RU guest component from
+      # target/wasm32-wasip2/release (aifina-testkit vat_scenario::fixtures).
+      - name: Build the RU WASI guest component
+        run: cargo build --manifest-path "$MANIFEST" --locked --release --target wasm32-wasip2 -p aifina-pack-ru-wasm
+      # CI is the reference builder for the RU component: the runner path and the
+      # toolchain are fixed, so its bytes are what the publisher key holder signs
+      # (QUALITY-PROPOSALS.md section 21). Only the packs shard publishes them.
+      - name: Publish the RU component digest for release signing
+        if: matrix.shard == 'packs'
+        run: |
+          wasm=crates/aifina-rs/target/wasm32-wasip2/release/aifina_pack_ru_wasm.wasm
+          pinned=$(jq -r .wasm_module_sha256 packs/ru/atcp/manifest.jcs.json)
+          built=$(sha256sum "$wasm" | cut -d' ' -f1)
+          {
+            echo "### RU WASI component"
+            echo "- built: \`$built\`"
+            echo "- signed pin: \`$pinned\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$built" != "$pinned" ]; then
+            echo "::warning::RU component $built differs from the signed pin $pinned; the release needs re-signing (QUALITY-PROPOSALS.md section 21)"
+          fi
+      - name: Keep the RU component for release signing
+        if: matrix.shard == 'packs'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ru-wasm-component
+          path: crates/aifina-rs/target/wasm32-wasip2/release/aifina_pack_ru_wasm.wasm
+          retention-days: 7
+          if-no-files-found: error
+      # --no-fail-fast runs every test binary of the shard, so one failure does not hide
+      # the rest.
+      - name: cargo test
+        id: tests
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -o pipefail
+          .github/scripts/sandbox-host.sh --enter
+          read -r -a packages <<< "$(.github/scripts/rust-test-shard.sh "$SHARD")"
+          cargo test --manifest-path "$MANIFEST" --locked --no-fail-fast "${packages[@]}" 2>&1 | tee "$RUNNER_TEMP/cargo-test-$SHARD.log"
+      - name: Keep the test log for the zero-skip check
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-test-${{ matrix.shard }}
+          path: ${{ runner.temp }}/cargo-test-${{ matrix.shard }}.log
+          retention-days: 1
+          if-no-files-found: error
+
+  zero-skip:
+    name: test (rust zero-skip)
+    needs: [changes, repo-gates, rust-test]
+    if: always() && needs.rust-test.result == 'success'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # aifina-ci zero-skip also scans the sources for #[ignore], skip: and test.skip.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/artifacts
+      - name: Zero-skip per shard (exit 12 on ignored tests or an empty suite)
+        env:
+          ARTIFACTS: ${{ runner.temp }}/artifacts
+        run: |
+          chmod +x "$ARTIFACTS/aifina-ci/aifina-ci"
+          for shard in domain storage api packs; do
+            log="$ARTIFACTS/cargo-test-$shard/cargo-test-$shard.log"
+            echo "zero-skip: ${log##*/}"
+            "$ARTIFACTS/aifina-ci/aifina-ci" zero-skip --cargo-report "$log"
+          done
+
+  # Applies the committed SQL; whether it matches aifina-schema-gen is the repo-gates check.
+  pg-migrations:
+    name: test (pg19 migrations)
+    needs: changes
+    if: needs.changes.outputs.pg == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Apply infra/pg19 migrations twice as aifina_migrator
+        run: .github/scripts/pg19-migrations-smoke.sh "$PG19_IMAGE@$PG19_DIGEST"
+
+  flutter-test:
+    name: test (flutter)
+    needs: [changes, flutter-lint]
+    if: needs.changes.outputs.flutter == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      AIFINA_NATIVE_BRIDGE_LIB: ${{ github.workspace }}/crates/aifina-rs/target/debug/libaifina_client_bridge.so
+    defaults:
+      run:
+        working-directory: apps/aifina-client
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # window_manager's native-assets hook (cnativeapi) compiles against GTK 3, X11 and Xi.
+      - name: Install the Flutter Linux build dependencies
+        working-directory: .
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang libgtk-3-dev libx11-dev libxi-dev pkg-config
+      - uses: $/.github/actions/setup-rust
+        with:
+          cache-key: flutter-bridge
+      # thin_client_transport_test drives the real FRB C-ABI through this library.
+      - name: Build the native client bridge
+        working-directory: .
+        run: cargo build --manifest-path "$MANIFEST" --locked -p aifina-client-bridge
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      # The bridge hook skips Cargo unless AIFINA_BUILD_NATIVE_RUST=1; the FRB round-trip
+      # test loads the library built above through AIFINA_NATIVE_BRIDGE_LIB instead.
+      - run: flutter test --no-pub
+
+  web-test:
+    name: test (web)
+    needs: [changes, web-lint]
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: apps/aifina-web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+
+  ci-gate:
+    name: CI gate
+    if: always()
+    needs:
+      - changes
+      - workflow-lint
+      - rust-fmt
+      - clippy
+      - deny
+      - repo-gates
+      - flutter-lint
+      - web-lint
+      - rust-test
+      - zero-skip
+      - pg-migrations
+      - flutter-test
+      - web-test
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify the result of every in-scope job
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '
+            . as $jobs | .changes.outputs as $scope |
+            def passed($names; $enabled):
+              all($names[]; $jobs[.].result == (if $enabled then "success" else "skipped" end));
+            passed(["changes", "workflow-lint"]; true) and
+            passed(["rust-fmt", "clippy", "deny", "repo-gates", "rust-test", "zero-skip"]; $scope.rust == "true") and
+            passed(["flutter-lint", "flutter-test"]; $scope.flutter == "true") and
+            passed(["web-lint", "web-test"]; $scope.web == "true") and
+            passed(["pg-migrations"]; $scope.pg == "true")
+          ' <<< "$JOBS"

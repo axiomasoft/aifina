@@ -29,6 +29,78 @@ fn reject_float_datatype(field_name: &str, dt: &DataType) -> Result<(), OlapErro
     }
 }
 
+/// Default ceiling on rows decoded from one Arrow IPC or Parquet input.
+pub const MAX_INPUT_ROWS: u64 = 50_000_000;
+/// Default ceiling on the in-memory size of all decoded batches of one input (`2 GiB`).
+pub const MAX_INPUT_DECODED_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
+/// Row and decoded-size ceilings for one input. A small file can inflate enormously (ZSTD, run
+/// length or dictionary encoding), so the limits apply to what is decoded, not to the file size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputLimits {
+    /// Maximum total rows.
+    pub max_rows: u64,
+    /// Maximum total decoded Arrow memory in bytes.
+    pub max_decoded_bytes: usize,
+}
+
+impl InputLimits {
+    /// The limits used by the plain `read_*` functions.
+    pub const DEFAULT: Self = Self {
+        max_rows: MAX_INPUT_ROWS,
+        max_decoded_bytes: MAX_INPUT_DECODED_BYTES,
+    };
+}
+
+/// Running total checked against [`InputLimits`] while batches are decoded.
+struct BatchBudget {
+    limits: InputLimits,
+    rows: u64,
+    bytes: usize,
+}
+
+impl BatchBudget {
+    fn new(limits: InputLimits) -> Self {
+        Self {
+            limits,
+            rows: 0,
+            bytes: 0,
+        }
+    }
+
+    fn admit(&mut self, batch: &RecordBatch) -> Result<(), OlapError> {
+        self.rows = self
+            .rows
+            .saturating_add(u64::try_from(batch.num_rows()).unwrap_or(u64::MAX));
+        self.bytes = self.bytes.saturating_add(batch.get_array_memory_size());
+        if self.rows > self.limits.max_rows {
+            return Err(OlapError::InputTooLarge(format!(
+                "more than {} rows",
+                self.limits.max_rows
+            )));
+        }
+        if self.bytes > self.limits.max_decoded_bytes {
+            return Err(OlapError::InputTooLarge(format!(
+                "decoded size exceeds {} bytes",
+                self.limits.max_decoded_bytes
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Rejects a Parquet file whose footer already declares more rows than allowed, before any decode.
+fn check_declared_rows(declared: i64, limits: InputLimits) -> Result<(), OlapError> {
+    let declared = u64::try_from(declared).unwrap_or(u64::MAX);
+    if declared > limits.max_rows {
+        return Err(OlapError::InputTooLarge(format!(
+            "Parquet footer declares {declared} rows, limit is {}",
+            limits.max_rows
+        )));
+    }
+    Ok(())
+}
+
 /// Reads an Arrow 54.2 IPC stream (`ipc` + `ipc_compression`), validating zero float columns.
 pub fn read_arrow_ipc_stream(bytes: &[u8]) -> Result<(SchemaRef, Vec<RecordBatch>), OlapError> {
     if bytes.is_empty() {
@@ -41,18 +113,29 @@ pub fn read_arrow_ipc_stream(bytes: &[u8]) -> Result<(SchemaRef, Vec<RecordBatch
     let schema = reader.schema();
     validate_schema_no_floats(&schema)?;
 
+    let mut budget = BatchBudget::new(InputLimits::DEFAULT);
     let mut batches = Vec::new();
     for batch_res in reader {
         let batch = batch_res.map_err(|err| {
             OlapError::QueryFailed(format!("Arrow IPC batch decode error: {err}"))
         })?;
+        budget.admit(&batch)?;
         batches.push(batch);
     }
     Ok((schema, batches))
 }
 
-/// Reads an in-memory Parquet (ZSTD / uncompressed) byte slice, validating zero float columns.
+/// Reads an in-memory Parquet (ZSTD / uncompressed) byte slice, validating zero float columns
+/// and enforcing [`InputLimits::DEFAULT`].
 pub fn read_parquet_bytes(bytes: &[u8]) -> Result<(SchemaRef, Vec<RecordBatch>), OlapError> {
+    read_parquet_bytes_with_limits(bytes, InputLimits::DEFAULT)
+}
+
+/// [`read_parquet_bytes`] with explicit row and decoded-size limits.
+pub fn read_parquet_bytes_with_limits(
+    bytes: &[u8],
+    limits: InputLimits,
+) -> Result<(SchemaRef, Vec<RecordBatch>), OlapError> {
     if bytes.len() < 8 || &bytes[..4] != b"PAR1" || &bytes[bytes.len() - 4..] != b"PAR1" {
         return Err(OlapError::QueryFailed(
             "Parquet payload missing PAR1 magic header/footer".to_owned(),
@@ -64,14 +147,17 @@ pub fn read_parquet_bytes(bytes: &[u8]) -> Result<(SchemaRef, Vec<RecordBatch>),
         })?;
     let schema = Arc::clone(builder.schema());
     validate_schema_no_floats(&schema)?;
+    check_declared_rows(builder.metadata().file_metadata().num_rows(), limits)?;
 
     let reader = builder
         .build()
         .map_err(|err| OlapError::QueryFailed(format!("Parquet reader build failed: {err}")))?;
+    let mut budget = BatchBudget::new(limits);
     let mut batches = Vec::new();
     for batch_res in reader {
         let batch = batch_res
             .map_err(|err| OlapError::QueryFailed(format!("Parquet batch read failed: {err}")))?;
+        budget.admit(&batch)?;
         batches.push(batch);
     }
     Ok((schema, batches))
@@ -161,6 +247,7 @@ pub fn write_parquet_zstd_bytes(
 
 /// Reads a Parquet (ZSTD) file from disk, validating zero float columns.
 pub fn read_parquet_file(path: &Path) -> Result<(SchemaRef, Vec<RecordBatch>), OlapError> {
+    let limits = InputLimits::DEFAULT;
     let file = File::open(path).map_err(|err| {
         OlapError::QueryFailed(format!(
             "failed to open Parquet file '{}': {err}",
@@ -171,14 +258,17 @@ pub fn read_parquet_file(path: &Path) -> Result<(SchemaRef, Vec<RecordBatch>), O
         .map_err(|err| OlapError::QueryFailed(format!("Parquet reader init failed: {err}")))?;
     let schema = Arc::clone(builder.schema());
     validate_schema_no_floats(&schema)?;
+    check_declared_rows(builder.metadata().file_metadata().num_rows(), limits)?;
 
     let reader = builder
         .build()
         .map_err(|err| OlapError::QueryFailed(format!("Parquet reader build failed: {err}")))?;
+    let mut budget = BatchBudget::new(limits);
     let mut batches = Vec::new();
     for batch_res in reader {
         let batch = batch_res
             .map_err(|err| OlapError::QueryFailed(format!("Parquet batch read failed: {err}")))?;
+        budget.admit(&batch)?;
         batches.push(batch);
     }
     Ok((schema, batches))

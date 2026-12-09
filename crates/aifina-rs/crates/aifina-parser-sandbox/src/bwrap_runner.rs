@@ -118,8 +118,7 @@ pub fn assert_bwrap_argv_hardened(argv: &[OsString]) -> Result<(), String> {
 #[cfg(target_os = "linux")]
 fn set_cloexec(fd: &std::os::fd::OwnedFd) -> Result<(), String> {
     use nix::fcntl::{FcntlArg, FdFlag, fcntl};
-    use std::os::fd::AsRawFd;
-    fcntl(fd.as_raw_fd(), FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))
+    fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))
         .map(|_| ())
         .map_err(|e| format!("fcntl(F_SETFD, FD_CLOEXEC) failed: {e}"))
 }

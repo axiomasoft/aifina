@@ -87,17 +87,26 @@ pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
             opt("valid_to", Int)
                 .with_check("valid_to IS NULL OR valid_to > COALESCE(valid_from, created_at)"),
         ]);
-        identity.indexes = vec![unique(
-            "ext_identity_window_uq",
-            &[
-                "org_id",
-                "external_system",
-                "entity_kind",
-                "external_id",
-                "valid_from",
-            ],
-            None,
-        )];
+        identity.indexes = vec![
+            unique(
+                "ext_identity_window_uq",
+                &[
+                    "org_id",
+                    "external_system",
+                    "entity_kind",
+                    "external_id",
+                    "valid_from",
+                ],
+                None,
+            ),
+            // Reverse lookup (internal entity -> its external links) used by ownership checks.
+            IndexSpec {
+                name: "ext_identity_internal_idx",
+                columns: vec!["org_id", "entity_kind", "internal_id"],
+                unique: false,
+                where_clause: None,
+            },
+        ];
         identity.mutability = Worm;
     }
     let mut alias = table(

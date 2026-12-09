@@ -171,8 +171,8 @@ pub async fn enqueue(
                 period: aifina_core::DateRange,
             }
             let sync: Sync = serde_json::from_str(raw).map_err(invalid)?;
-            let period =
-                aifina_core::DateRange::new(sync.period.start, sync.period.end).map_err(invalid)?;
+            let period = aifina_core::DateRange::new(sync.period.start(), sync.period.end())
+                .map_err(invalid)?;
             let poll = StatementPoll {
                 account20: sync.account20,
                 period,

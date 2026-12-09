@@ -48,7 +48,7 @@ pub(super) async fn resolve(
             .ok_or_else(|| missing("rate scale overflow"))?;
         let rate = aifina_core::RationalRate::new(amount(&pinned, "numerator")?, denominator)
             .map_err(missing)?;
-        if rate.num <= 0 {
+        if rate.num() <= 0 {
             return Err(missing("invalid pinned rate"));
         }
         let functional = Money::new(

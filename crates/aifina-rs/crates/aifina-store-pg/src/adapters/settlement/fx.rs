@@ -19,7 +19,7 @@ use serde_json::Value;
 use sqlx::{PgConnection, Row};
 
 use super::{
-    codec::open_item_from_row, db_err, locks::acquire_contract_advisory_locks,
+    codec::open_item_from_row, db_err, locks::acquire_contract_advisory_locks, pg_err,
     repository::PgSettlementRepository,
 };
 use crate::adapters::coa::PgCoaRepository;
@@ -34,7 +34,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
                 .bind(FX_POLICY_KEY)
                 .fetch_optional(&mut *self.conn)
                 .await
-                .map_err(db_err)?;
+                .map_err(pg_err)?;
         raw.map(|s| serde_json::from_str(&s).map_err(db_err))
             .transpose()
     }
@@ -54,7 +54,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
              ON CONFLICT (org_id,key) DO UPDATE SET value=EXCLUDED.value,declaration_version=public.org_setting.declaration_version+1,updated_at=EXCLUDED.updated_at",
         )
         .bind(id.as_str()).bind(self.ctx.org_id.as_str()).bind(now_ms).bind(FX_POLICY_KEY).bind(jcs)
-        .execute(&mut *self.conn).await.map_err(db_err)?;
+        .execute(&mut *self.conn).await.map_err(pg_err)?;
         Ok(())
     }
 
@@ -64,7 +64,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
                 .bind(ccy.as_str())
                 .fetch_optional(&mut *self.conn)
                 .await
-                .map_err(db_err)?
+                .map_err(pg_err)?
                 .ok_or_else(|| {
                     fx_error(
                         "aifina.ledger.missing_currency",
@@ -103,7 +103,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
              WHERE currency_from=$1 AND currency_to=$2 AND rate_date<=$3 ORDER BY rate_date DESC,created_at DESC LIMIT 1",
         )
         .bind(from.as_str()).bind(to.as_str()).bind(date_to_epoch_ms(on_or_before)?)
-        .fetch_optional(&mut *self.conn).await.map_err(db_err)?
+        .fetch_optional(&mut *self.conn).await.map_err(pg_err)?
         .ok_or_else(|| fx_error("aifina.ledger.missing_exchange_rate", format!("missing {from}->{to} <= {on_or_before}"), 422))?;
         Ok(ExchangeQuote {
             rate_ref: r.try_get("id").map_err(db_err)?,
@@ -141,7 +141,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
              FROM public.cat_contract c WHERE c.org_id=$1 AND c.id=$2",
         )
         .bind(org).bind(contract_id.as_str()).bind(as_of.to_string())
-        .fetch_optional(&mut *self.conn).await.map_err(db_err)?
+        .fetch_optional(&mut *self.conn).await.map_err(pg_err)?
         .ok_or_else(|| fx_error("aifina.ledger.foreign_scope_ref", "contract not found", 422))?;
         let rule: ContractFxRule = serde_json::from_str(&rule_json).map_err(db_err)?;
         Ok((CurrencyCode::parse(&ccy_s).map_err(db_err)?, rule))
@@ -156,6 +156,11 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
             self.ctx.org_id.as_str(),
             rule.id.clone().unwrap_or(gen_fx_id("fxr")?),
         );
+        // Serialize read-modify-write of one contract's active rule set: without it two saves
+        // both read the same active rows, and the loser dies on the exclusion constraint
+        // instead of superseding the winner's rule.
+        acquire_contract_advisory_locks(self.conn, &[format!("fxrule:{org}:{}", rule.contract_id)])
+            .await?;
         let raw_active: Vec<(String, i64)> = sqlx::query_as(
             "SELECT jsonb_build_object('id',id,'contractId',contract_id,'clauseMode',fx_clause_mode,\
                'rateDateShiftDays',rate_date_shift_days,'spreadBps',spread_bps,\
@@ -163,7 +168,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
                'fixedRateNano',fixed_rate_nano,'validFrom',valid_from,'validTo',valid_to)::text, recorded_at \
              FROM public.fin_contract_fx_rule WHERE org_id=$1 AND contract_id=$2 AND superseded_by_id IS NULL",
         )
-        .bind(org).bind(rule.contract_id.as_str()).fetch_all(&mut *self.conn).await.map_err(db_err)?;
+        .bind(org).bind(rule.contract_id.as_str()).fetch_all(&mut *self.conn).await.map_err(pg_err)?;
         let active: Vec<(ContractFxRule, i64)> = raw_active
             .into_iter()
             .map(|(j, rec)| Ok((serde_json::from_str(&j).map_err(db_err)?, rec)))
@@ -179,7 +184,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
         for pid in &superseded_ids {
             sqlx::query("UPDATE public.fin_contract_fx_rule SET superseded_by_id=$3,superseded_at=$4 WHERE org_id=$1 AND id=$2")
                 .bind(org).bind(pid.as_str()).bind(new_id.as_str()).bind(eff_now_ms)
-                .execute(&mut *self.conn).await.map_err(db_err)?;
+                .execute(&mut *self.conn).await.map_err(pg_err)?;
         }
         insert_pg_contract_rule(self.conn, org, &new_id, rule, eff_now_ms).await?;
         for slice in &split_slices {
@@ -234,7 +239,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
                 .bind(eval_date.to_string())
                 .fetch_one(&mut *self.conn)
                 .await
-                .map_err(db_err)?;
+                .map_err(pg_err)?;
         Ok(SpotAccountBalance {
             foreign_minor: f_m,
             bu_base_minor: bu_m,
@@ -264,7 +269,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
                 .bind(Option::<&str>::None)
                 .fetch_all(&mut *self.conn)
                 .await
-                .map_err(db_err)?;
+                .map_err(pg_err)?;
         rows.iter()
             .map(|s| serde_json::from_str(s).map_err(db_err))
             .collect()
@@ -284,7 +289,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
                 .bind(Some(source_id))
                 .fetch_all(&mut *self.conn)
                 .await
-                .map_err(db_err)?;
+                .map_err(pg_err)?;
         rows.iter()
             .map(|s| serde_json::from_str(s).map_err(db_err))
             .collect()
@@ -299,7 +304,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
             .bind(&jcs)
             .execute(&mut *self.conn)
             .await
-            .map_err(db_err)?;
+            .map_err(pg_err)?;
         Ok(())
     }
 
@@ -318,7 +323,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
         )
         .bind(id.as_str()).bind(self.ctx.org_id.as_str()).bind(now_ms)
         .bind(format!("kudir:fx_spread:{}", event.source_id)).bind(&event.source_id).bind(&payload)
-        .execute(&mut *self.conn).await.map_err(db_err)?;
+        .execute(&mut *self.conn).await.map_err(pg_err)?;
         Ok(())
     }
 }
@@ -339,7 +344,7 @@ async fn insert_pg_contract_rule(
            j->>'validFrom',j->>'validTo',$4,$4 FROM d",
     )
     .bind(id.as_str()).bind(org).bind(&jcs).bind(recorded_at)
-    .execute(&mut *conn).await.map_err(db_err)?;
+    .execute(&mut *conn).await.map_err(pg_err)?;
     Ok(())
 }
 
@@ -357,7 +362,7 @@ async fn load_basis(
         .bind(item_id.map(PrefixedUlid::as_str))
         .fetch_all(&mut *conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
         let item = open_item_from_row(row)?;
@@ -401,7 +406,7 @@ pub(super) async fn query_fx_revaluations(
             .bind(f.eval_date.map(|d| d.to_string()))
             .fetch_all(&mut *conn)
             .await
-            .map_err(db_err)?;
+            .map_err(pg_err)?;
     let list: Vec<FxRevaluationRecord> = rows
         .iter()
         .map(|s| serde_json::from_str(s).map_err(db_err))

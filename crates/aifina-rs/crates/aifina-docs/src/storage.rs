@@ -159,8 +159,8 @@ pub(crate) async fn save(
                 .map(|q| q.raw().to_string())
                 .unwrap_or_default()
                 .into(),
-            l.vat_rate.num.into(),
-            l.vat_rate.den.into(),
+            l.vat_rate.num().into(),
+            l.vat_rate.den().into(),
             tag(l.rounding)?.into(),
             l.totals.net.minor.into(),
             l.totals.vat.minor.into(),

@@ -289,9 +289,19 @@ pub(super) async fn load_close_bundle(
         let id: String = r.try_get("id").map_err(db_err)?;
         let m: String = r.try_get("in_period_month").map_err(db_err)?;
         let a: i64 = r.try_get("amount_minor").map_err(db_err)?;
-        ytd = ytd.saturating_add(a);
+        ytd = ytd.checked_add(a).ok_or_else(|| {
+            err_422(
+                "aifina.ledger.amount_overflow",
+                "payroll register sum overflows i64",
+            )
+        })?;
         if m == period {
-            per = per.saturating_add(a);
+            per = per.checked_add(a).ok_or_else(|| {
+                err_422(
+                    "aifina.ledger.amount_overflow",
+                    "payroll register sum overflows i64",
+                )
+            })?;
         }
         pvec.push((id, m, a));
     }

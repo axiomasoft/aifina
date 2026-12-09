@@ -235,7 +235,7 @@ pub fn verify_hw_quorum(
 // =============================================================================
 
 /// 33-byte big-endian share over `GF(2^256 + 297)` (`index` in `1..=5`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShamirShare {
     /// Non-zero x-coordinate (`1..=5`).
@@ -246,6 +246,16 @@ pub struct ShamirShare {
         deserialize_with = "deserialize_be33"
     )]
     pub value_be: [u8; 33],
+}
+
+/// `Debug` never prints the share value: a stray `{:?}` must not write key material to logs.
+impl std::fmt::Debug for ShamirShare {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShamirShare")
+            .field("index", &self.index)
+            .field("value_be", &"<redacted>")
+            .finish()
+    }
 }
 
 impl Drop for ShamirShare {
@@ -328,10 +338,13 @@ pub fn reconstruct_secret_3_of_5(
     let mut seen = BTreeSet::new();
     let mut chosen = Vec::with_capacity(3);
     for sh in shares {
-        if sh.index == 0 {
+        if !(1..=HW_QUORUM_TOTAL_N).contains(&sh.index) {
             return Err(ProblemDetails::from_code(
                 "aifina.validation.invalid_payload",
-                "Shamir share index 0 is forbidden",
+                format!(
+                    "Shamir share index {} is outside 1..={HW_QUORUM_TOTAL_N}",
+                    sh.index
+                ),
             ));
         }
         if !seen.insert(sh.index) {
@@ -372,4 +385,42 @@ pub fn reconstruct_secret_3_of_5(
     })?;
     acc.zeroize();
     Ok(Zeroizing::new(recovered))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_shares() -> [ShamirShare; 5] {
+        split_secret_3_of_5_deterministic(&[0xAB; 32], [7; 32])
+    }
+
+    #[test]
+    fn debug_output_redacts_the_share_value() {
+        let shares = sample_shares();
+        let printed = format!("{:?} {:#?}", shares[0], shares[0]);
+        assert!(printed.contains("<redacted>"));
+        assert!(printed.contains("index"));
+        // Neither the decimal list nor the hex of the raw bytes may appear.
+        let decimal_list = format!("{:?}", shares[0].value_be);
+        assert!(!printed.contains(&decimal_list));
+        assert!(!printed.contains(&hex::encode(shares[0].value_be)));
+    }
+
+    #[test]
+    fn reconstruction_rejects_indices_outside_the_five_share_range() {
+        let shares = sample_shares();
+        let mut bad = shares[2].clone();
+        bad.index = HW_QUORUM_TOTAL_N + 1;
+        let attempt = [shares[0].clone(), shares[1].clone(), bad];
+        assert!(reconstruct_secret_3_of_5(&attempt).is_err());
+        let mut zero = shares[2].clone();
+        zero.index = 0;
+        assert!(reconstruct_secret_3_of_5(&[shares[0].clone(), shares[1].clone(), zero]).is_err());
+        assert_eq!(
+            *reconstruct_secret_3_of_5(&[shares[0].clone(), shares[1].clone(), shares[2].clone()])
+                .unwrap(),
+            [0xAB; 32]
+        );
+    }
 }

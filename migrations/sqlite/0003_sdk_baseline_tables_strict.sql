@@ -485,6 +485,7 @@ CREATE TABLE IF NOT EXISTS ext_identity_link (
     PRIMARY KEY (org_id, id)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS ext_identity_window_uq ON ext_identity_link (org_id, external_system, entity_kind, external_id, valid_from);
+CREATE INDEX IF NOT EXISTS ext_identity_internal_idx ON ext_identity_link (org_id, entity_kind, internal_id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ext_identity_link_upd BEFORE UPDATE ON ext_identity_link BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ext_identity_link_del BEFORE DELETE ON ext_identity_link BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -533,6 +534,7 @@ CREATE TABLE IF NOT EXISTS doc_line (
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id,document_id) REFERENCES doc_header(org_id,id) ON DELETE RESTRICT
 ) STRICT;
+CREATE INDEX IF NOT EXISTS doc_line_org_document_idx ON doc_line (org_id, document_id, line_no, id);
 
 -- Table: doc_draft_entry
 CREATE TABLE IF NOT EXISTS doc_draft_entry (
@@ -1324,6 +1326,8 @@ CREATE TABLE IF NOT EXISTS fin_open_item (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS fin_open_item_org_book_id_uq ON fin_open_item (org_id, book_code, id);
 CREATE INDEX IF NOT EXISTS fin_open_item_active_fifo_idx ON fin_open_item (org_id, book_code, party_id, contract_id, item_kind, economic_date, id) WHERE (status = 'OPEN');
+CREATE INDEX IF NOT EXISTS fin_open_item_party_date_idx ON fin_open_item (org_id, party_id, economic_date, id);
+CREATE INDEX IF NOT EXISTS fin_open_item_org_date_idx ON fin_open_item (org_id, economic_date, id);
 
 -- Table: fin_journal_line
 CREATE TABLE IF NOT EXISTS fin_journal_line (
@@ -1362,8 +1366,8 @@ CREATE TABLE IF NOT EXISTS fin_journal_line (
     FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, book_code, open_item_id) REFERENCES fin_open_item (org_id, book_code, id) ON DELETE RESTRICT
 ) STRICT;
-CREATE INDEX IF NOT EXISTS fin_journal_line_org_entry_idx ON fin_journal_line (org_id, entry_id, line_no);
 CREATE UNIQUE INDEX IF NOT EXISTS fin_line_number_uq ON fin_journal_line (org_id, entry_id, line_no);
+CREATE INDEX IF NOT EXISTS fin_journal_line_party_contract_idx ON fin_journal_line (org_id, party_id, contract_id, entry_id) WHERE (party_id IS NOT NULL);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_line_upd BEFORE UPDATE ON fin_journal_line BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_line_del BEFORE DELETE ON fin_journal_line BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_line_no_post_after_seal BEFORE INSERT ON fin_journal_line FOR EACH ROW WHEN EXISTS (SELECT 1 FROM fin_entry_seal s WHERE s.org_id = NEW.org_id AND s.entry_id = NEW.entry_id) BEGIN SELECT RAISE(ABORT, 'ERR_ENTRY_ALREADY_SEALED'); END;
@@ -1395,6 +1399,7 @@ CREATE TABLE IF NOT EXISTS fin_settlement_batch (
     CHECK ((batch_kind = 'WRITE_OFF') = (write_off_reason IS NOT NULL AND length(trim(write_off_reason)) > 0))
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_batch_reversal_uq ON fin_settlement_batch (org_id, reversal_of_batch_id) WHERE (reversal_of_batch_id IS NOT NULL);
+CREATE INDEX IF NOT EXISTS fin_settlement_batch_org_created_idx ON fin_settlement_batch (org_id, created_at, id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_settlement_batch_upd BEFORE UPDATE ON fin_settlement_batch BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_settlement_batch_del BEFORE DELETE ON fin_settlement_batch BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -1418,6 +1423,7 @@ CREATE TABLE IF NOT EXISTS fin_settlement_leg (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_leg_batch_leg_no_uq ON fin_settlement_leg (org_id, batch_id, leg_no);
 CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_leg_batch_item_uq ON fin_settlement_leg (org_id, batch_id, open_item_id);
+CREATE INDEX IF NOT EXISTS fin_settlement_leg_item_idx ON fin_settlement_leg (org_id, open_item_id, batch_id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_settlement_leg_upd BEFORE UPDATE ON fin_settlement_leg BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_settlement_leg_del BEFORE DELETE ON fin_settlement_leg BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -1628,6 +1634,7 @@ CREATE TABLE IF NOT EXISTS tax_payer_state (
     rebuilt_at INTEGER NOT NULL,
     PRIMARY KEY (org_id, id)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS tax_payer_state_metric_idx ON tax_payer_state (org_id, metric_key, period_year, rebuilt_at, id);
 
 -- Table: tax_calculation
 CREATE TABLE IF NOT EXISTS tax_calculation (
@@ -2845,6 +2852,7 @@ CREATE TABLE IF NOT EXISTS tax_ledger_entry (
     FOREIGN KEY (org_id, rule_id) REFERENCES tax_rule (org_id, id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_tax_ledger_period ON tax_ledger_entry (org_id, filing_unit_id, reporting_period, entry_kind);
+CREATE INDEX IF NOT EXISTS idx_tax_ledger_event ON tax_ledger_entry (org_id, event_id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_ledger_entry_upd BEFORE UPDATE ON tax_ledger_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_ledger_entry_del BEFORE DELETE ON tax_ledger_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -5357,6 +5365,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS fin_open_item_org_book_id_uq
 CREATE INDEX IF NOT EXISTS fin_open_item_active_fifo_idx
     ON fin_open_item (org_id, book_code, party_id, contract_id, item_kind, economic_date, id)
     WHERE status = 'OPEN';
+
+-- Balances of one counterparty/contract. Created here as well because `fin_journal_line` predates
+-- settlement, so upgraded databases never see the generated table DDL.
+CREATE INDEX IF NOT EXISTS fin_journal_line_party_contract_idx
+    ON fin_journal_line (org_id, party_id, contract_id, entry_id)
+    WHERE party_id IS NOT NULL;
 
 DROP TRIGGER IF EXISTS trg_sqlite_fin_open_item_init_guard;
 CREATE TRIGGER trg_sqlite_fin_open_item_init_guard

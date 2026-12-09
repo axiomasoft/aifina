@@ -1,3 +1,5 @@
+use crate::tenant_tx::{TenantTxPrologue, apply_1rtt_8guc_prologue};
+
 use super::{
     Arc, BoxFuture, Mutex, OutboxEvent, OutboxPort, PgConnection, PgPool, PgStoreError,
     PoolConnection, Postgres, ProblemDetails, TenantCtx, TenantPrologueCtx,
@@ -14,8 +16,10 @@ pub struct PgCommandUnitOfWork {
 }
 
 impl PgCommandUnitOfWork {
-    /// Opens a write transaction on one pooled connection with 8-GUC prologue,
-    /// `pg_advisory_xact_lock_shared`, and `axioma.assert_write_admission`.
+    /// Opens a write transaction on one pooled connection with the shared 1-RTT 8-GUC prologue
+    /// (including `pg_advisory_xact_lock_shared` and `axioma.authz_valid_until`), then
+    /// `axioma.assert_write_admission`. A unit of work must commit within the 15 s OLTP budget
+    /// or the authorization deadline scoped by the caller, whichever is earlier.
     pub async fn begin_write(
         pool: &PgPool,
         prologue: &TenantPrologueCtx,
@@ -26,54 +30,23 @@ impl PgCommandUnitOfWork {
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
 
-        sqlx::query("BEGIN")
+        sqlx::query("BEGIN ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *conn)
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
 
+        // Same prologue as `TenantTx`: GUCs, `statement_timeout`, the shared `org:` lock and
+        // `axioma.authz_valid_until` in one round trip, so the deferred commit guard also covers
+        // `sys_outbox` and `cmd_receipt` writes made through this unit of work.
+        let tx_prologue = TenantTxPrologue::write(prologue.clone());
         let init_res: Result<(), PgStoreError> = async {
-            sqlx::query("SET LOCAL statement_timeout = '15000ms'")
-                .execute(&mut *conn)
-                .await
-                .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-
-            let read_sens = if prologue.read_sensitive {
-                "true"
-            } else {
-                "false"
-            };
-            let sandbox = if prologue.sandbox { "true" } else { "false" };
-            let epoch_s = prologue.placement_epoch.to_string();
-
-            sqlx::query(
-                "SELECT
-                    set_config('axioma.tenant_id',             $1, true),
-                    set_config('axioma.org_id',                $2, true),
-                    set_config('axioma.actor_id',              $3, true),
-                    set_config('axioma.active_persona',        $4, true),
-                    set_config('axioma.visible_direction_ids', $5, true),
-                    set_config('axioma.read_sensitive',        $6, true),
-                    set_config('axioma.sandbox',               $7, true),
-                    set_config('axioma.placement_epoch',       $8, true)",
-            )
-            .bind(&prologue.tenant_id)
-            .bind(&prologue.org_id)
-            .bind(&prologue.actor_id)
-            .bind(&prologue.active_persona)
-            .bind(&prologue.visible_direction_ids)
-            .bind(read_sens)
-            .bind(sandbox)
-            .bind(epoch_s)
-            .execute(&mut *conn)
-            .await
-            .map_err(|e| crate::tenant_tx::map_sqlx_error(e, &prologue.org_id))?;
-
+            apply_1rtt_8guc_prologue(&mut conn, &tx_prologue, true).await?;
+            // Separate statement: its snapshot must follow the shared lock acquisition.
             sqlx::query("SELECT axioma.assert_write_admission($1)")
                 .bind(&prologue.org_id)
                 .execute(&mut *conn)
                 .await
                 .map_err(|e| crate::tenant_tx::map_sqlx_error(e, &prologue.org_id))?;
-
             Ok(())
         }
         .await;

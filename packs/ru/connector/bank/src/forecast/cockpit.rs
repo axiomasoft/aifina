@@ -5,10 +5,12 @@ use aifina_core::{BusinessDate, CurrencyCode};
 use aifina_studio::{
     axf_compiler::{AxfCompiler, ShellPersona},
     personas::owner_cockpit_schema::{
-        OwnerAnalytics, OwnerMeasures, liquidity, owner_cockpit_schema,
+        CashOutlook, OwnerAnalytics, OwnerMeasures, owner_cockpit_schema,
     },
 };
-use aifina_treasury::forecast::ForecastInputs;
+use aifina_treasury::forecast::{
+    ForecastInputs, OwnerLiquidity, owner_liquidity, owner_liquidity::liquidity,
+};
 
 pub(crate) const VIEW: &str = "studio.owner_cockpit";
 
@@ -126,8 +128,29 @@ pub(crate) async fn read(
     encode(&owner_cockpit_schema(
         &compiler,
         &ctx.org_id,
-        &q,
-        &inputs,
+        &outlook(owner_liquidity(&ctx.org_id, &q, &inputs)?),
         &analytics,
     )?)
+}
+
+/// Studio renders the cockpit from neutral figures; the treasury projection supplies them.
+fn outlook(liquidity: OwnerLiquidity) -> CashOutlook {
+    let OwnerLiquidity {
+        as_of_day,
+        currency,
+        free_cash,
+        tax_reserve,
+        tax_reserve_short,
+        forecast_minimum,
+        narrative_ru,
+    } = liquidity;
+    CashOutlook {
+        as_of_day,
+        currency,
+        free_cash,
+        tax_reserve,
+        tax_reserve_short,
+        forecast_minimum,
+        narrative_ru,
+    }
 }

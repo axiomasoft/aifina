@@ -22,7 +22,7 @@ impl<'ast> Visit<'ast> for RustAstVisitor<'_> {
 
         // L08: Raw SQL outside stores
         if !self.in_test_item
-            && !self.ctx.is_store_crate
+            && !self.ctx.allows_sql_client
             && (tree_str == "sqlx"
                 || tree_str.starts_with("sqlx::")
                 || tree_str == "rusqlite"

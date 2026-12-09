@@ -124,7 +124,14 @@ pub(crate) fn current_epoch_secs(state: &ApiState) -> i64 {
         .map_or(0i64, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-fn is_public_route(path: &str) -> bool {
+/// Extracts the credentials of an `Authorization: Bearer <token>` header. The scheme name is
+/// case-insensitive (RFC 9110 §11.1), so `bearer` and `BEARER` are accepted too.
+pub(crate) fn strip_bearer_scheme(header_value: &str) -> Option<&str> {
+    let (scheme, rest) = header_value.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("Bearer").then_some(rest)
+}
+
+pub(crate) fn is_public_route(path: &str) -> bool {
     path == "/healthz"
         || matches!(
             path,
@@ -292,13 +299,14 @@ pub async fn nine_barrier_pipeline(
         );
 
     let deadline = Duration::from_millis(state.config.request_deadline_ms);
-    let fut = execute_barriers_2_to_9(
+    // Boxed so the barrier future lives on the heap rather than in this frame.
+    let fut = Box::pin(execute_barriers_2_to_9(
         Arc::clone(&state),
         req,
         next,
         correlation_id.clone(),
         traceparent.clone(),
-    );
+    ));
 
     let mut resp = match tokio::time::timeout(deadline, fut).await {
         Ok(r) => r,
@@ -321,4 +329,18 @@ pub async fn nine_barrier_pipeline(
         resp.headers_mut().insert("traceparent", hv);
     }
     resp
+}
+
+#[cfg(test)]
+mod bearer_scheme_tests {
+    use super::strip_bearer_scheme;
+
+    #[test]
+    fn scheme_is_case_insensitive_and_token_is_kept_verbatim() {
+        assert_eq!(strip_bearer_scheme("Bearer abc.DEF"), Some("abc.DEF"));
+        assert_eq!(strip_bearer_scheme("bearer abc"), Some("abc"));
+        assert_eq!(strip_bearer_scheme("BEARER abc"), Some("abc"));
+        assert_eq!(strip_bearer_scheme("Basic abc"), None);
+        assert_eq!(strip_bearer_scheme("Bearerabc"), None);
+    }
 }

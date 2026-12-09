@@ -1,11 +1,10 @@
 //! Exercise native custody, isolated worker, command receipt and durable staging together.
-#[path = "../../../aifina-migration/tests/common/extractor_archive.rs"]
-mod extractor_archive;
 use super::journal_host::{envelope, initialize};
 use aifina_core::CommandReceiptId;
 use aifina_migration::ingest::staging::INGEST;
 use aifina_ports::FileCustodyPort;
 use aifina_testkit::document_scenario::Call;
+use aifina_testkit::extractor_archive;
 use serde_json::json;
 
 #[tokio::test]

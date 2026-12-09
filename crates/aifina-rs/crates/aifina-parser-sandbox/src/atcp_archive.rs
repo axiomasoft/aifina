@@ -201,11 +201,18 @@ pub fn read_pack(bytes: &[u8]) -> Result<PackArchive, ProblemDetails> {
     })
 }
 
+/// Base64-decoded pack bytes with their checked archive and optional component.
+pub struct DecodedPack {
+    /// Original container bytes.
+    pub bytes: Vec<u8>,
+    /// Digest-checked archive read from `bytes`.
+    pub archive: PackArchive,
+    /// Independently delivered WASM component, if any.
+    pub module: Option<Vec<u8>>,
+}
+
 /// Resolve a transport-encoded archive and independently delivered component.
-pub fn decode_archive(
-    encoded: &str,
-    module: Option<&str>,
-) -> Result<aifina_tax::domain::pack::Archive, ProblemDetails> {
+pub fn decode_archive(encoded: &str, module: Option<&str>) -> Result<DecodedPack, ProblemDetails> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     fn decode(encoded: &str) -> Result<Vec<u8>, ProblemDetails> {
         if encoded.len() > ((16_usize << 20).div_ceil(3) * 4) {
@@ -215,11 +222,9 @@ pub fn decode_archive(
     }
     let bytes = decode(encoded)?;
     let archive = read_pack(&bytes)?;
-    Ok(aifina_tax::domain::pack::Archive {
+    Ok(DecodedPack {
         bytes,
-        manifest: archive.manifest,
-        signature: archive.signature,
-        files: archive.files,
+        archive,
         module: module.map(decode).transpose()?,
     })
 }

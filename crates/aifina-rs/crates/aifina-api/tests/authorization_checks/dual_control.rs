@@ -32,6 +32,29 @@ pub(super) async fn approve_once(
             bound_account: None,
         },
     );
+    // A client-supplied delegation field is a boundary violation before any authz decision.
+    let (st_spoof, v_spoof, _) = send_http(
+        addr,
+        Method::POST,
+        "/api/v1/bank/payment-orders/batch-sign",
+        &[
+            ("Authorization", "Bearer tok_own"),
+            ("Idempotency-Key", "idem-r2-b3-spoof-001"),
+            ("X-Human-Actor-Proof", "mfa_own_sign"),
+        ],
+        Some(json!({
+            "resourceId": "pay_b3_1",
+            "onBehalfOf": "usr_spoofed_first",
+            "targets": [{ "documentId": "doc_1", "inn": "7707083893" }]
+        })),
+    )
+    .await?;
+    assert_eq!(st_spoof, StatusCode::BAD_REQUEST, "got {v_spoof}");
+    assert_eq!(
+        v_spoof["code"],
+        json!("aifina.validation.boundary_arg_forbidden")
+    );
+
     // Omitting `requiresDualControl` MUST STILL trigger 428 in CONTROLLED_MATRIX!
     let (st_428, v_428, _) = send_http(
         addr,
@@ -44,7 +67,6 @@ pub(super) async fn approve_once(
         ],
         Some(json!({
             "resourceId": "pay_b3_1",
-            "onBehalfOf": "usr_spoofed_first",
             "targets": [{ "documentId": "doc_1", "inn": "7707083893" }]
         })),
     )
@@ -84,7 +106,8 @@ pub(super) async fn approve_once(
     let apr_id = apr["approvalId"].as_str().ok_or("missing apr_id")?;
     let op_digest = apr["operationDigest"].as_str().ok_or("missing digest")?;
 
-    // B2: Same authenticated owner spoofing onBehalfOf/initiatorUserId on decide MUST be blocked (403 SoD)!
+    // B2: the same authenticated owner deciding its own approval MUST be blocked (403 SoD).
+    // Spoofed onBehalfOf/initiatorUserId fields are now rejected at the boundary instead.
     state.register_human_actor_proof(HumanActorProof {
         actor_user_id: usr_owner.clone(),
         session_id: ses_owner.clone(),
@@ -103,9 +126,7 @@ pub(super) async fn approve_once(
         ],
         Some(json!({
             "operationDigest": op_digest,
-            "decision": "approve",
-            "onBehalfOf": "usr_spoofed_second",
-            "initiatorUserId": "usr_spoofed_second"
+            "decision": "approve"
         })),
     )
     .await?;
@@ -146,7 +167,6 @@ pub(super) async fn approve_once(
         ],
         Some(json!({
             "resourceId": "pay_b3_1",
-            "onBehalfOf": "usr_spoofed_first",
             "approvalId": apr_id,
             "targets": [{ "documentId": "doc_TAMPERED", "inn": "7707083893" }]
         })),
@@ -158,7 +178,6 @@ pub(super) async fn approve_once(
     // Exact approved payload succeeds ONCE (201), then second use fails (409 one-time consumption)!
     let exact_body = json!({
         "resourceId": "pay_b3_1",
-        "onBehalfOf": "usr_spoofed_first",
         "approvalId": apr_id,
         "targets": [{ "documentId": "doc_1", "inn": "7707083893" }]
     });

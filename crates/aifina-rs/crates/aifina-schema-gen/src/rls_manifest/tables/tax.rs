@@ -145,7 +145,12 @@ pub(in super::super) fn tax_tables() -> Vec<TableSpec> {
             ],
             mut_no_del,
             RlsConfig::tenant(),
-            vec![],
+            vec![IndexSpec {
+                name: "tax_payer_state_metric_idx",
+                columns: vec!["org_id", "metric_key", "period_year", "rebuilt_at", "id"],
+                unique: false,
+                where_clause: None,
+            }],
         ),
         std_tenant(
             "tax_calculation",

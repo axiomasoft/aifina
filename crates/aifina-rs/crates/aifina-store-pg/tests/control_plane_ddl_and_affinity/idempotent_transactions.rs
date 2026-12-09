@@ -381,3 +381,85 @@ async fn sqlx_4423_cancel_race_and_t14_idempotency() -> Result<(), String> {
 
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unit_of_work_outbox_write_is_rejected_after_its_authz_deadline() -> Result<(), String> {
+    let _fn_read_guard = wal_lsn_fn_lock().read().await;
+    let pg = shared_pg19()?;
+    let su = bootstrap_pg19(pg).await?;
+
+    let ctx = make_ctx(1, 310);
+    sqlx::query(
+        "INSERT INTO public.core_organization
+             (id, created_at, name, country_jurisdiction_id, functional_currency, placement_epoch, write_fence_state)
+         VALUES ($1, 1000, 'UoW Deadline Org', 'jur_01J00000000000000000000001', 'RUB', 1, 'ACTIVE')
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(ctx.org_id.as_str())
+    .execute(&su)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
+        dsn: pg.dsn("aifina_runtime", "aifina_runtime_dev"),
+        profile: PoolProfile::HttpOltp,
+        max_connections: 2,
+        acquire_timeout_ms: 3_000,
+        enable_migrations: false,
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let prologue =
+        TenantPrologueCtx::from_tenant_ctx(&ctx, 1, "*", true, false).map_err(|e| e.to_string())?;
+
+    // A deadline in the past is inherited from the caller's scope, like for `TenantTx`.
+    let uow = aifina_store_pg::with_authz_valid_until_ms(
+        Some(1),
+        PgCommandUnitOfWork::begin_write(&pool, &prologue),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    uow.bound_outbox()
+        .enqueue_event(
+            &ctx,
+            OutboxEvent {
+                event_id: PrefixedUlid::from_parts("cmd", 1_775_100_000_000, 0, 310)
+                    .map_err(|e| e.to_string())?,
+                org_id: ctx.org_id.clone(),
+                topic: "ledger.entry_posted".to_owned(),
+                payload_jcs: r#"{"amount":"1"}"#.to_owned(),
+                occurred_at_utc_ms: 1_775_100_000_000,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    // Deferred constraint triggers run at COMMIT; forcing them now exercises the same guard.
+    let guard_result = uow
+        .execute_on_tx(|conn| {
+            Box::pin(async move {
+                sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+                    .execute(conn)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| PgStoreError::Backend(e.to_string()))
+            })
+        })
+        .await;
+    uow.rollback().await.map_err(|e| e.to_string())?;
+    let err = guard_result
+        .err()
+        .ok_or("an expired authz deadline must reject the outbox write")?;
+    assert!(
+        err.to_string().contains("ERR_AUTHZ_VALID_UNTIL_EXPIRED"),
+        "unexpected error: {err}"
+    );
+
+    let outbox_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM public.sys_outbox WHERE org_id = $1")
+            .bind(ctx.org_id.as_str())
+            .fetch_one(&su)
+            .await
+            .map_err(|e| e.to_string())?;
+    assert_eq!(outbox_rows, 0);
+    Ok(())
+}

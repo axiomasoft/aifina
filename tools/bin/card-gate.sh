@@ -21,6 +21,12 @@ SKIP_TESTS=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    -p|--base|--max-added-loc|--max-file-loc)
+      if [[ $# -lt 2 ]]; then
+        echo "Missing value for $1" >&2
+        exit 2
+      fi
+      ;;&
     -p) PKGS+=("-p" "$2"); shift 2 ;;
     --base) BASE_REF="$2"; shift 2 ;;
     --max-added-loc) MAX_ADDED_LOC="$2"; shift 2 ;;
@@ -68,7 +74,8 @@ while IFS= read -r f; do
   fi
 done <<< "$ALL_RS"
 
-TRACKED_ADDED=$(git diff --numstat "$BASE_REF" -- '*.rs' 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {s+=$1} END {print s+0}')
+# Generated bindings are exempt here exactly as they are for untracked files below.
+TRACKED_ADDED=$(git diff --numstat "$BASE_REF" -- '*.rs' ':(exclude)*frb_generated.rs' ':(exclude)*/generated/*' 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {s+=$1} END {print s+0}')
 UNTRACKED_ADDED=0
 while IFS= read -r f; do
   [[ -z "$f" || ! -f "$f" ]] && continue

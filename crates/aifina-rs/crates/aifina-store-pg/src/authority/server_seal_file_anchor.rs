@@ -133,12 +133,19 @@ impl ServerSealFileAnchor {
                 "DB lineage `{db_lineage_id}` != seal `{}`",
                 seal.active_lineage_id
             ));
-        } else if (db_writer_epoch as u64) < seal.expected_writer_epoch {
+        } else if u64::try_from(db_writer_epoch)
+            // A negative DB counter is corrupt; `as u64` would wrap it to a huge value and pass.
+            .ok()
+            .is_none_or(|epoch| epoch < seal.expected_writer_epoch)
+        {
             fence_reason = Some(format!(
                 "DB writer_epoch {db_writer_epoch} < seal {}",
                 seal.expected_writer_epoch
             ));
-        } else if (db_effect_seq as u64) < seal.high_water_effect_seq {
+        } else if u64::try_from(db_effect_seq)
+            .ok()
+            .is_none_or(|seq| seq < seal.high_water_effect_seq)
+        {
             fence_reason = Some(format!(
                 "DB effect_seq {db_effect_seq} < seal {}",
                 seal.high_water_effect_seq
@@ -364,4 +371,67 @@ fn write_seal_atomic_fsync(
         let _ = dir.sync_all();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use aifina_store_sqlite::os_secret_store::InMemoryOsSecretStore;
+
+    use super::*;
+
+    fn load(db_epoch: i64, db_seq: i64, dir: &Path) -> Result<ServerSealFileAnchor, String> {
+        let key = SigningKey::from_bytes(&[0x42; 32]);
+        let vault = Arc::new(InMemoryOsSecretStore::new());
+        let payload = AuthoritySealPayload {
+            origin_lineage_id: "lin".to_owned(),
+            active_lineage_id: "lin".to_owned(),
+            expected_writer_epoch: 3,
+            high_water_effect_seq: 5,
+            high_water_doc_numbers: BTreeMap::new(),
+        };
+        let pg = dir.join("pgdata");
+        let seal = dir.join("vault").join("seal.jcs");
+        ServerSealFileAnchor::initialize_new(
+            "org",
+            seal.clone(),
+            &pg,
+            Arc::clone(&vault) as Arc<dyn OsSecretStorePort>,
+            payload,
+            &key,
+        )
+        .map_err(|e| e.to_string())?;
+        ServerSealFileAnchor::load_and_verify(
+            "org",
+            seal,
+            &pg,
+            vault as Arc<dyn OsSecretStorePort>,
+            key.verifying_key(),
+            "lin",
+            db_epoch,
+            db_seq,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn negative_db_counters_fence_instead_of_wrapping_to_huge_values() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("aifina-seal-neg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+        let ok = load(3, 5, &dir)?;
+        assert_eq!(ok.mode(), InstanceWriteMode::ActiveWriter);
+        let neg_epoch = load(-1, 5, &dir)?;
+        assert_eq!(
+            neg_epoch.mode(),
+            InstanceWriteMode::FencedReconciliationMode
+        );
+        let neg_seq = load(3, -1, &dir)?;
+        assert_eq!(neg_seq.mode(), InstanceWriteMode::FencedReconciliationMode);
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

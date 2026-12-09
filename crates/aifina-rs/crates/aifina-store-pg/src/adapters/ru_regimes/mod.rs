@@ -17,7 +17,6 @@ use aifina_pack_ru_connector::vat::{
     sql_repo::VatSqlDriver,
 };
 use aifina_ports::{OutboxEvent, QueryPage};
-use aifina_tax::ports::CountryTaxPackRunner;
 use aifina_wasm_host::tax_pack_host::TaxPackHost;
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgConnection, PgPool};
@@ -92,7 +91,7 @@ impl RuRegimesDriver for PgRegimesDriver<'_> {
         now: i64,
     ) -> Result<String, ProblemDetails> {
         let mut h = TaxPackHost::from_verified_source(wasm, digest, self.ctx.org_id.as_str(), now)?;
-        CountryTaxPackRunner::run_period_procedure(&mut h, proc_code, batch)
+        h.run_period_procedure_jcs(proc_code, batch)
             .map_err(|e| map_regime_wasm_err(&e.detail))
     }
 }

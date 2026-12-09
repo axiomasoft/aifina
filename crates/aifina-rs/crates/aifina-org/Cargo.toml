@@ -25,7 +25,7 @@ thiserror = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-aifina-testkit = { path = "../aifina-testkit" }
+aifina-testkit = { workspace = true }
 aifina-render = { workspace = true }
 aifina-store-pg = { workspace = true }
 aifina-store-sqlite = { workspace = true }

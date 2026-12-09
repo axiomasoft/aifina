@@ -1,0 +1,74 @@
+name: Set up the AiFina Rust workspace
+description: >-
+  Installs the toolchain pinned in crates/aifina-rs/rust-toolchain.toml, fetches the
+  checksum-verified libxml2 release that aifina-xml-xsd builds statically, and restores
+  the Cargo cache. Jobs run Cargo from the repository root (as tools/bin/*-gate.sh do)
+  so the root .cargo/config.toml applies; rustup only reads rust-toolchain.toml from the
+  working directory upwards, so the pinned channel becomes the runner default.
+
+inputs:
+  components:
+    description: Extra rustup components, space separated (for example "clippy").
+    default: ""
+  targets:
+    description: Extra rustup targets, space separated (for example "wasm32-wasip2").
+    default: ""
+  cache-key:
+    description: Cargo cache key; jobs that compile the same crate set share it. Empty skips the cache.
+    default: ""
+  libxml2:
+    description: Provide the pinned libxml2 tarball for aifina-xml-xsd.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned Rust toolchain
+      shell: bash
+      env:
+        COMPONENTS: ${{ inputs.components }}
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        set -euo pipefail
+        channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/aifina-rs/rust-toolchain.toml)
+        [[ -n "$channel" ]] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+        args=(--profile minimal)
+        for component in $COMPONENTS; do args+=(--component "$component"); done
+        for target in $TARGETS; do args+=(--target "$target"); done
+        rustup toolchain install "$channel" "${args[@]}"
+        rustup default "$channel"
+        rustc --version --verbose
+
+    # Same archive and digest as README.md "Сборка Rust на Linux". The aifina-xml-xsd build
+    # script finds it in the default supervisor vendor-cache, so no env variable is needed.
+    - name: Restore the libxml2 release archive
+      if: inputs.libxml2 == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.local/state/aifina-supervisor/vendor-cache
+        key: libxml2-2.15.4-98087fd181d9
+
+    - name: Verify the libxml2 release archive
+      if: inputs.libxml2 == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        cache="$HOME/.local/state/aifina-supervisor/vendor-cache"
+        archive=libxml2-2.15.4.tar.xz
+        digest=98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821
+        mkdir -p "$cache"
+        if ! echo "$digest  $cache/$archive" | sha256sum --check --status; then
+          curl -fsSL --proto '=https' --retry 3 -o "$cache/$archive.part" \
+            "https://download.gnome.org/sources/libxml2/2.15/$archive"
+          echo "$digest  $cache/$archive.part" | sha256sum --check
+          mv "$cache/$archive.part" "$cache/$archive"
+        fi
+
+    - name: Restore the Cargo cache
+      if: inputs.cache-key != ''
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: crates/aifina-rs -> target
+        shared-key: ${{ inputs.cache-key }}
+        # Pull requests only read the cache, so a branch cannot poison what main restores.
+        save-if: ${{ github.event_name != 'pull_request' }}

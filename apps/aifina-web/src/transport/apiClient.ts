@@ -1,6 +1,8 @@
 // Thin React 19 / TypeScript transport client for AiFina 2.0 (`crates/aifina-api`).
 // STRICT: tsc --strict, noUncheckedIndexedAccess, exactOptionalPropertyTypes, 0 `any`, 0 `number` for money.
 
+import { fetchWithTimeout } from './http';
+
 export type MinorUnitsStr = string & { readonly __brand: 'MinorUnitsI64' };
 export type CurrencyCode = string & { readonly __brand: 'Iso4217Currency' };
 export type PrefixedUlid = string & { readonly __brand: 'PrefixedUlid' };
@@ -226,7 +228,7 @@ export class AifinaApiClient {
   ) {}
 
   async fetchUiSchemaV2(schemaId: string, signal?: AbortSignal): Promise<UiSchemaV2> {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `${this.baseUrl}/api/v1/ui/screens/${encodeURIComponent(schemaId)}`,
       {
         method: 'GET',
@@ -252,7 +254,7 @@ export class AifinaApiClient {
     idempotencyKey: string,
     signal?: AbortSignal,
   ): Promise<TResp> {
-    const res = await fetch(`${this.baseUrl}${path}`, {
+    const res = await fetchWithTimeout(`${this.baseUrl}${path}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

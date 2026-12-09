@@ -259,6 +259,8 @@ pub async fn list_pending_outbox_dynamic(
     Ok(items)
 }
 
+/// Returns the number of `INSERT` chunks executed (not the number of rows).
+///
 /// Inserts a batch of [`OutboxEvent`]s using `sea-query = 1.0.2` in T07-safe chunks
 /// (`<= 500` rows AND `<= 16_000` bind parameters).
 ///

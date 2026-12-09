@@ -254,8 +254,8 @@ pub fn assemble_pinned_close_policy(
     let fb = &rules["PROFIT_TAX_FB"];
     let rb = &rules["PROFIT_TAX_RB"];
     let sum_r = combine_rates(fb.rate, rb.rate)?;
-    if i128::from(sum_r.num) * i128::from(pt.rate.den)
-        != i128::from(pt.rate.num) * i128::from(sum_r.den)
+    if i128::from(sum_r.num()) * i128::from(pt.rate.den())
+        != i128::from(pt.rate.num()) * i128::from(sum_r.den())
     {
         return Err(err_422(
             "aifina.ledger.invalid_tax_pack_rule",
@@ -277,8 +277,8 @@ pub fn assemble_pinned_close_policy(
                     v.cand.valid_from.as_str(),
                 ),
                 (
-                    v.rate.num,
-                    v.rate.den,
+                    v.rate.num(),
+                    v.rate.den(),
                     v.cand.rounding_mode.as_str(),
                     v.cand.pack_sha256.as_str(),
                 ),

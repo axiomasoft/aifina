@@ -120,6 +120,19 @@ pub fn new_tables() -> Vec<TableSpec> {
                 unique: false,
                 where_clause: Some("status = 'OPEN'"),
             },
+            // Keyset order of `fin.open_items`: one counterparty, or the whole organization.
+            IndexSpec {
+                name: "fin_open_item_party_date_idx",
+                columns: vec!["org_id", "party_id", "economic_date", "id"],
+                unique: false,
+                where_clause: None,
+            },
+            IndexSpec {
+                name: "fin_open_item_org_date_idx",
+                columns: vec!["org_id", "economic_date", "id"],
+                unique: false,
+                where_clause: None,
+            },
         ],
     };
 
@@ -149,12 +162,21 @@ pub fn new_tables() -> Vec<TableSpec> {
         primary_key: vec!["org_id", "id"],
         mutability: worm,
         rls: RlsConfig::tenant(),
-        indexes: vec![IndexSpec {
-            name: "fin_settlement_batch_reversal_uq",
-            columns: vec!["org_id", "reversal_of_batch_id"],
-            unique: true,
-            where_clause: Some("reversal_of_batch_id IS NOT NULL"),
-        }],
+        indexes: vec![
+            IndexSpec {
+                name: "fin_settlement_batch_reversal_uq",
+                columns: vec!["org_id", "reversal_of_batch_id"],
+                unique: true,
+                where_clause: Some("reversal_of_batch_id IS NOT NULL"),
+            },
+            // Keyset order of `fin.settlement_batches` and `fin.settlement_allocations`.
+            IndexSpec {
+                name: "fin_settlement_batch_org_created_idx",
+                columns: vec!["org_id", "created_at", "id"],
+                unique: false,
+                where_clause: None,
+            },
+        ],
     };
 
     let leg = TableSpec {
@@ -190,6 +212,12 @@ pub fn new_tables() -> Vec<TableSpec> {
                 unique: true,
                 where_clause: None,
             },
+            IndexSpec {
+                name: "fin_settlement_leg_item_idx",
+                columns: vec!["org_id", "open_item_id", "batch_id"],
+                unique: false,
+                where_clause: None,
+            },
         ],
     };
 
@@ -204,6 +232,17 @@ pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
     let batch = all.pop();
     let open_item = all.pop();
     let account_role = all.pop();
+
+    // `fin.settlement_balances` of one counterparty/contract: only a few percent of journal lines
+    // carry a party, so the partial index stays small and spares the read a scan of every line.
+    if let Some(line) = specs.iter_mut().find(|t| t.name == "fin_journal_line") {
+        line.indexes.push(IndexSpec {
+            name: "fin_journal_line_party_contract_idx",
+            columns: vec!["org_id", "party_id", "contract_id", "entry_id"],
+            unique: false,
+            where_clause: Some("party_id IS NOT NULL"),
+        });
+    }
 
     if let Some(ar) = account_role {
         let pos = specs

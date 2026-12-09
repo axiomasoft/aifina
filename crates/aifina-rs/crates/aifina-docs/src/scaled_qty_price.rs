@@ -74,8 +74,8 @@ impl DocPrimaryLine {
         )?;
         let tax = if self.rounding == RoundingMode::WholeUnitHalfUp && minor_exponent != 2 {
             minor_rounded(
-                i128::from(net.minor) * i128::from(self.vat_rate.num),
-                i128::from(self.vat_rate.den),
+                i128::from(net.minor) * i128::from(self.vat_rate.num()),
+                i128::from(self.vat_rate.den()),
                 10_i128.pow(u32::from(minor_exponent)),
                 self.rounding,
             )?
@@ -126,7 +126,7 @@ pub fn validate_document(doc: &PrimaryDocument) -> Result<(), ProblemDetails> {
     let mut sums = [0_i128; 3];
     let mut partial = false;
     for line in &doc.lines {
-        if !ids.insert(&line.id) || line.price_scaled_11.raw() < 0 || line.vat_rate.num < 0 {
+        if !ids.insert(&line.id) || line.price_scaled_11.raw() < 0 || line.vat_rate.num() < 0 {
             return Err(crate::invalid("invalid line identity, price or rate"));
         }
         for trace in &line.traces {

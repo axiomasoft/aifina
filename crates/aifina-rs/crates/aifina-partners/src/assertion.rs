@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use aifina_core::canonicalize_jcs_bytes;
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use crate::PartnerError;
@@ -192,10 +192,62 @@ impl PartnerAssertionVerifier {
         })?;
         let sig = Signature::from_bytes(&sig_arr);
         let jcs_bytes = signed.payload.to_jcs_bytes()?;
-        vk.verify(&jcs_bytes, &sig).map_err(|e| {
+        vk.verify_strict(&jcs_bytes, &sig).map_err(|e| {
             PartnerError::InvalidAssertion(format!("Ed25519 signature verification failed: {e}"))
         })?;
         signed.payload.validate_bounds(now_secs)?;
         Ok(&signed.payload)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn payload(now: i64) -> PartnerContextAssertion {
+        PartnerContextAssertion {
+            partner_firm_id: "org_firm".to_owned(),
+            staff_id: "pst_1".to_owned(),
+            staff_identity_id: "usr_1".to_owned(),
+            staff_epoch: 1,
+            assignment_epoch: 1,
+            engagement_epoch: 1,
+            target_org_id: "org_client".to_owned(),
+            lane_role: ConveyorRole::BankOperator,
+            mchd_guid: None,
+            issued_at: now,
+            expires_at: now + 30,
+        }
+    }
+
+    #[test]
+    fn honest_signature_verifies_and_is_bound_to_the_payload() {
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        let signer = PartnerAssertionSigner::new("k1", sk).unwrap();
+        let mut verifier = PartnerAssertionVerifier::new();
+        verifier.register_key("k1", signer.verifying_key());
+        let mut signed = signer.sign(payload(1_000)).unwrap();
+        assert!(verifier.verify(&signed, 1_001).is_ok());
+        signed.payload.target_org_id = "org_other".to_owned();
+        assert!(verifier.verify(&signed, 1_001).is_err());
+    }
+
+    #[test]
+    fn small_order_key_with_the_identity_signature_is_rejected() {
+        // The identity point as public key and R = identity, S = 0 satisfies the plain Ed25519
+        // equation for every message; only strict verification refuses such a weak key.
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let weak_key = VerifyingKey::from_bytes(&identity).unwrap();
+        let mut forged_sig = [0u8; 64];
+        forged_sig[0] = 1;
+        let mut verifier = PartnerAssertionVerifier::new();
+        verifier.register_key("weak", weak_key);
+        let forged = SignedPartnerAssertion {
+            key_id: "weak".to_owned(),
+            payload: payload(1_000),
+            signature_hex: hex::encode(forged_sig),
+        };
+        assert!(verifier.verify(&forged, 1_001).is_err());
     }
 }

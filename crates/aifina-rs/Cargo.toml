@@ -24,6 +24,8 @@ members = [
     "crates/aifina-server",
     "crates/aifina-wasm-host",
     "crates/aifina-parser-sandbox",
+    "crates/aifina-parser-worker",
+    "crates/aifina-tax-host",
     "crates/aifina-render",
     "crates/aifina-xml-xsd",
     "crates/aifina-crypto-gost",
@@ -52,6 +54,7 @@ members = [
 
     # --- Layer 8: Industry Configurations & Country Packs ---
     "../../configs/payroll",
+    "../../packs/common/wasm",
     "../../packs/ru/wasm",
     "../../packs/ae/wasm",
     "../../packs/ru/connector",
@@ -81,6 +84,8 @@ libsqlite3-sys = { path = "crates/aifina-libsqlite3-sys" }
 unsafe_code = "forbid"
 missing_docs = "warn"
 unreachable_pub = "warn"
+# flutter_rust_bridge macros emit `cfg(frb_expand)` in aifina-client-bridge.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 
 [workspace.lints.clippy]
 correctness = { level = "deny", priority = -1 }
@@ -114,6 +119,8 @@ aifina-client-bridge  = { path = "crates/aifina-client-bridge", default-features
 aifina-api            = { path = "crates/aifina-api", default-features = false }
 aifina-wasm-host      = { path = "crates/aifina-wasm-host", default-features = false }
 aifina-parser-sandbox = { path = "crates/aifina-parser-sandbox", default-features = false }
+aifina-parser-worker  = { path = "crates/aifina-parser-worker", default-features = false }
+aifina-tax-host       = { path = "crates/aifina-tax-host", default-features = false }
 aifina-render         = { path = "crates/aifina-render", default-features = false }
 aifina-xml-xsd        = { path = "crates/aifina-xml-xsd", default-features = false }
 aifina-crypto-gost    = { path = "crates/aifina-crypto-gost", default-features = false }
@@ -134,6 +141,7 @@ aifina-tax            = { path = "crates/aifina-tax", default-features = false }
 aifina-studio         = { path = "crates/aifina-studio", default-features = false }
 aifina-testkit        = { path = "crates/aifina-testkit", default-features = false }
 aifina-config-payroll = { path = "../../configs/payroll", default-features = false }
+aifina-pack-common-wasm  = { path = "../../packs/common/wasm", default-features = false }
 aifina-pack-ru-wasm      = { path = "../../packs/ru/wasm", default-features = false }
 aifina-pack-ru-bank = { path = "../../packs/ru/connector/bank", default-features = false }
 aifina-pack-ru-connector = { path = "../../packs/ru/connector", default-features = false }
@@ -152,7 +160,7 @@ utoipa-axum        = "0.3.0"
 utoipa-scalar      = { version = "0.3", features = ["axum"] }
 rmcp               = { version = "=3.12.1", default-features = false, features = ["base64", "macros", "server", "transport-streamable-http-server", "transport-io"] }
 arc-swap           = "1.7"
-base64             = "0.22"
+base64             = "0.23"
 bytes              = "1"
 http-body-util     = "0.1"
 futures-util       = "0.3"
@@ -160,15 +168,18 @@ futures-util       = "0.3"
 # 2. Deterministic WASI 0.2 Plugin & Country Pack Sandbox (`aifina-wasm-host`)
 wasmtime           = { version = "=51.0.1", default-features = false, features = ["std", "runtime", "cranelift", "component-model", "pooling-allocator", "parallel-compilation"] }
 wasmtime-wasi      = { version = "=51.0.1", default-features = false, features = ["p2"] }
-wasmparser         = "0.228"
+wasmparser         = "0.263"
 wit-bindgen        = { version = "0.57.1", default-features = false, features = ["macros", "realloc"] }
+# Allocator and mem* intrinsics for the no_std country pack guests (packs/*/wasm).
+dlmalloc           = { version = "0.2", features = ["global"] }
+rlibc              = "1"
 
 # 3. Document Rendering (`aifina-render`): Typst 0.15.1 PDF/A-2u/3u + lopdf XMP + rust_xlsxwriter
 typst              = "=0.15.1"
 typst-layout       = "=0.15.1"
 typst-pdf          = "=0.15.1"
 comemo             = "0.4"
-lopdf              = "0.35"
+lopdf              = { version = "0.48", default-features = false }
 rust_xlsxwriter    = { version = "=0.105.0", default-features = false, features = ["constant_memory", "zmij"] }
 qrcode             = { version = "0.14", default-features = false, features = ["svg"] }
 rxing              = { version = "0.9", default-features = false, features = ["encoders", "pdf417", "encoding_rs"] }
@@ -183,8 +194,8 @@ calamine           = "0.39.0"
 zip                = { version = "9", default-features = false, features = ["deflate"] }
 
 # 5. Arrow / Parquet Vectorized Analytics (`aifina-olap` + `aifina-migration`)
-arrow              = { version = "54.2", default-features = false, features = ["ipc", "ipc_compression"] }
-parquet            = { version = "54.2", default-features = false, features = ["arrow", "zstd"] }
+arrow              = { version = "60.2", default-features = false, features = ["ipc", "ipc_compression"] }
+parquet            = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }
 
 # 6. Cryptography 63-FZ & PKI (`aifina-crypto-gost` behind `CryptoProvider`)
 cryptoki           = "0.12.1"
@@ -220,12 +231,12 @@ tracing                  = "0.1"
 tracing-subscriber       = { version = "0.3", features = ["env-filter", "json"] }
 
 # 8. OS Sandboxing (`aifina-parser-sandbox`), Keyring, SQLite3MC, FRB & TUF Launcher
-nix                          = { version = "0.29", features = ["process", "signal", "fs"] }
+nix                          = { version = "0.32", features = ["process", "signal", "fs"] }
 seccompiler                  = "0.5"
 libc                         = "0.2"
 rand_chacha                  = "0.9"
-getrandom                    = "0.3"
-windows-sys                  = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory"] }
+getrandom                    = "0.4"
+windows-sys                  = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory"] }
 apple-native-keyring-store   = { version = "1.0.3", features = ["protected", "keychain"] }
 security-framework           = "3.7.0"
 oo7                          = { version = "0.7.0", default-features = false, features = ["tokio", "native_crypto"] }
@@ -233,7 +244,7 @@ linux-keyutils-keyring-store = "1.0.0"
 android-native-keyring-store = "1.0.0"
 ndk-context                  = "=0.1.1"
 jni                          = "=0.21.1"
-rusqlite                     = { version = "=0.43.0", default-features = false, features = ["functions", "vtab", "backup", "blob", "limits", "modern_sqlite"] }
+rusqlite                     = { version = "=0.43.0", default-features = false, features = ["functions", "vtab", "backup", "blob", "limits", "modern_sqlite", "cache"] }
 libsqlite3-sys               = { version = "=0.40.0", default-features = false }
 sqlite3mc-src                = "=207.1.0"
 sqlcipher-src                = "=421.0.0"
@@ -248,6 +259,16 @@ tough                        = "0.24.0"
 semver                       = "1.0"
 url                          = "2.5"
 log                          = "0.4"
+keyring-core                 = "1.1"
+
+# 9. Test-only helpers shared by several crates
+tempfile                     = "3"
+hyper                        = { version = "1", features = ["client", "http1"] }
+hyper-util                   = { version = "0.1", features = ["tokio"] }
+tokio-tungstenite            = "0.26"
+wasm-encoder                 = "0.228"
+wit-component                = "0.263"
+wit-parser                   = "0.263"
 
 # -----------------------------------------------------------------------------
 # Crate Feature-Gate & Sandbox Matrix Metadata
@@ -308,6 +329,21 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.serde_json_canonicalizer]
+opt-level = 3
+
+# Cranelift compiles the 1.4 MiB RU pack component on its first use inside an HTTP write,
+# which the 4500 ms fenced-write ceiling bounds. At opt-level 0 that took about 1.5 s on
+# 8 cores (0.3 s optimized) and pushed vat_pg_restart past the ceiling on CI runners.
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 3
+
+[profile.dev.package.regalloc2]
+opt-level = 3
+
+[profile.dev.package.wasmtime-internal-cranelift]
 opt-level = 3
 
 # Exercise the CEL interpreter within the same 100 µs per-predicate budget as release builds.

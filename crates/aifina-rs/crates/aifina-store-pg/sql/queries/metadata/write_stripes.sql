@@ -1,0 +1,1 @@
+UPDATE inv_availability_slot s SET available_qty_micro=v.qty FROM unnest($5::bigint[],$6::bigint[]) AS v(slot_no,qty) WHERE s.org_id=$1 AND s.scope_kind=$2 AND s.warehouse_id=$3 AND s.item_variant_id=$4 AND s.slot_no=v.slot_no;

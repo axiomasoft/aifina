@@ -21,22 +21,22 @@ pub fn general_ledger_official(
     if snapshot.book != BookScope::Rsbu {
         return Err("ERR_STATUTORY_BOOK");
     }
-    let mut start = period.start;
+    let mut start = period.start();
     let mut months = BTreeMap::new();
-    while start <= period.end {
+    while start <= period.end() {
         let last = start.inner().last_of_month();
         let end = BusinessDate::new(last.year(), last.month(), last.day())
             .map_err(|_| "ERR_QUERY_PERIOD")?
-            .min(period.end);
+            .min(period.end());
         let osv = trial_balance_osv(
             snapshot,
-            DateRange { start, end },
+            DateRange::new(start, end).map_err(|_| "ERR_QUERY_PERIOD")?,
             AccountingLayer::Bu,
             grain,
             lines,
         )?;
         months.insert(start, osv.accounts);
-        if end == period.end {
+        if end == period.end() {
             break;
         }
         start = end.checked_add_days(1).map_err(|_| "ERR_QUERY_PERIOD")?;

@@ -227,7 +227,7 @@ pub(super) fn upd(
     x.element("ТаблСчФакт", &[], false)?;
     let (mut net, mut gross, mut vat) = (String::new(), String::new(), String::new());
     for (i, l) in doc.lines.iter().enumerate() {
-        let rate = match (l.vat_rate.num, l.vat_rate.den) {
+        let rate = match (l.vat_rate.num(), l.vat_rate.den()) {
             (n, 100) => format!("{n}%"),
             (n, d) if n.checked_add(100) == Some(d) => format!("{n}/{d}"),
             _ => return Err(invalid("unsupported UPD VAT fraction")),

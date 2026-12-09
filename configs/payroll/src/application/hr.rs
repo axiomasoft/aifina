@@ -1,7 +1,8 @@
 //! HR staffing slot, hire/concurrent (`hr_person != hr_employment`), terminate, and EFS-1 submit.
 
 use aifina_core::{
-    BusinessDate, Money, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
+    BusinessDate, Money, OrgTimeZone, PrefixedUlid, ProblemDetails, TenantCtx,
+    canonicalize_jcs_string,
 };
 use aifina_org::pii_vault::BlindIndexFieldKind;
 use aifina_ports::HumanActorProof;
@@ -173,6 +174,17 @@ pub struct HireEmploymentReceipt {
     pub efs1_deadline_ts: i64,
 }
 
+async fn load_org_time_zone<R: PayrollRepo>(repo: &mut R) -> Result<OrgTimeZone, ProblemDetails> {
+    match repo.query(PayrollRepoQuery::LoadOrgTimeZone).await? {
+        PayrollRepoAnswer::TimeZone(tz) => Ok(tz),
+        _ => Err(payroll_err(
+            "aifina.payroll.invalid_org_time_zone",
+            "repository did not answer the organisation time zone",
+            500,
+        )),
+    }
+}
+
 /// Executes `hr.staffing_slot.create`.
 pub async fn create_staffing_slot<R: PayrollRepo>(
     repo: &mut R,
@@ -293,7 +305,8 @@ pub async fn hire_employment<R: PayrollRepo>(
         PayrollRepoAnswer::Dates(d) => d,
         _ => Vec::new(),
     };
-    let ddl = compute_efs1_deadline_ms(&ev, cmd.hired_on, &nw)?;
+    let tz = load_org_time_zone(repo).await?;
+    let ddl = compute_efs1_deadline_ms(&ev, cmd.hired_on, &nw, &tz)?;
     let (eid, fid) = (gen_hr_id("emp")?, gen_hr_id("efs")?);
     let emp = HrEmploymentRecord {
         id: eid.clone(),
@@ -374,7 +387,8 @@ pub async fn terminate_employment<R: PayrollRepo>(
         PayrollRepoAnswer::Dates(d) => d,
         _ => Vec::new(),
     };
-    let ddl = compute_efs1_deadline_ms(&ev, cmd.terminated_on, &nw)?;
+    let tz = load_org_time_zone(repo).await?;
+    let ddl = compute_efs1_deadline_ms(&ev, cmd.terminated_on, &nw, &tz)?;
     let fid = gen_hr_id("efs")?;
     let efs = HrEfs1OutboxRecord {
         id: fid.clone(),

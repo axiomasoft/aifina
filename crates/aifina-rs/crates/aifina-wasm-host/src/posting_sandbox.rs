@@ -39,11 +39,15 @@ fn validate_imports(bytes: &[u8]) -> Result<(), PolicyViolation> {
         match payload.map_err(invalid)? {
             Payload::ComponentImportSection(imports) => {
                 for i in imports {
-                    check(i.map_err(invalid)?.name.0)?;
+                    let name = i.map_err(invalid)?.name;
+                    check(&name.full_name())?;
+                    if let Some(implements) = name.full_implements() {
+                        check(&implements)?;
+                    }
                 }
             }
             Payload::ImportSection(imports) => {
-                for i in imports {
+                for i in imports.into_imports() {
                     check(i.map_err(invalid)?.module)?;
                 }
             }
@@ -219,8 +223,7 @@ impl<'a> PostingSandbox<'a> {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/posting_guest.rs"]
-mod posting_guest;
+use aifina_testkit::posting_guest;
 
 #[cfg(test)]
 mod tests {

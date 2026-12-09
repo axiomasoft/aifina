@@ -166,10 +166,11 @@ pub async fn run() -> Result<()> {
         0,
         &bundle.target,
         &archive.bytes,
-        &archive.manifest,
-        &archive.signature,
+        &archive.archive.manifest,
+        &archive.archive.signature,
     )?;
-    let manifest: aifina_tax::domain::pack::Manifest = serde_json::from_slice(&archive.manifest)?;
+    let manifest: aifina_tax::domain::pack::Manifest =
+        serde_json::from_slice(&archive.archive.manifest)?;
     if manifest.wasm_module_sha256 != archive.module.as_deref().map(hash) {
         return Err("component digest mismatch".into());
     }

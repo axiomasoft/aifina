@@ -1,11 +1,10 @@
 //! Exercise the real native CommandBus, including its durable receipt and query path.
-#[path = "../../../aifina-wasm-host/tests/support/posting_guest.rs"]
-mod posting_guest;
 use super::journal_host::{envelope, initialize};
 use crate::api::{dispatch_command, query_metadata};
 use aifina_core::{PrefixedUlid, canonicalize_jcs_string};
 use aifina_pack_ru_bank::treasury_requests::{LIMITS, MANAGE};
 use aifina_testkit::document_scenario::Call;
+use aifina_testkit::posting_guest;
 use serde_json::{Value, json};
 
 #[tokio::test]

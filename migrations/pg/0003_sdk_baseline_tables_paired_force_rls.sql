@@ -642,6 +642,7 @@ CREATE TABLE IF NOT EXISTS public.ext_identity_link (
     PRIMARY KEY (org_id, id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ext_identity_window_uq ON public.ext_identity_link (org_id, external_system, entity_kind, external_id, valid_from);
+CREATE INDEX IF NOT EXISTS ext_identity_internal_idx ON public.ext_identity_link (org_id, entity_kind, internal_id);
 CALL axioma.install_paired_force_rls('public', 'ext_identity_link', 'org_id', NULL, NULL, true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_ext_identity_link ON public.ext_identity_link;
 CREATE TRIGGER trg_worm_ext_identity_link BEFORE UPDATE OR DELETE ON public.ext_identity_link FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -698,6 +699,7 @@ CREATE TABLE IF NOT EXISTS public.doc_line (
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id,document_id) REFERENCES doc_header(org_id,id) ON DELETE RESTRICT
 );
+CREATE INDEX IF NOT EXISTS doc_line_org_document_idx ON public.doc_line (org_id, document_id, line_no, id);
 CALL axioma.install_paired_force_rls('public', 'doc_line', 'org_id', NULL, NULL, false, true, false);
 DROP TRIGGER IF EXISTS trg_worm_doc_line_trunc ON public.doc_line;
 CREATE TRIGGER trg_worm_doc_line_trunc BEFORE TRUNCATE ON public.doc_line FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -1723,6 +1725,8 @@ CREATE TABLE IF NOT EXISTS public.fin_open_item (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS fin_open_item_org_book_id_uq ON public.fin_open_item (org_id, book_code, id);
 CREATE INDEX IF NOT EXISTS fin_open_item_active_fifo_idx ON public.fin_open_item (org_id, book_code, party_id, contract_id, item_kind, economic_date, id) WHERE (status = 'OPEN');
+CREATE INDEX IF NOT EXISTS fin_open_item_party_date_idx ON public.fin_open_item (org_id, party_id, economic_date, id);
+CREATE INDEX IF NOT EXISTS fin_open_item_org_date_idx ON public.fin_open_item (org_id, economic_date, id);
 CALL axioma.install_paired_force_rls('public', 'fin_open_item', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_open_item_trunc ON public.fin_open_item;
 CREATE TRIGGER trg_worm_fin_open_item_trunc BEFORE TRUNCATE ON public.fin_open_item FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -1764,8 +1768,8 @@ CREATE TABLE IF NOT EXISTS public.fin_journal_line (
     FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, book_code, open_item_id) REFERENCES fin_open_item (org_id, book_code, id) ON DELETE RESTRICT
 );
-CREATE INDEX IF NOT EXISTS fin_journal_line_org_entry_idx ON public.fin_journal_line (org_id, entry_id, line_no);
 CREATE UNIQUE INDEX IF NOT EXISTS fin_line_number_uq ON public.fin_journal_line (org_id, entry_id, line_no);
+CREATE INDEX IF NOT EXISTS fin_journal_line_party_contract_idx ON public.fin_journal_line (org_id, party_id, contract_id, entry_id) WHERE (party_id IS NOT NULL);
 CALL axioma.install_paired_force_rls('public', 'fin_journal_line', 'org_id', 'direction_id', 'is_sensitive_entry', true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_journal_line ON public.fin_journal_line;
 CREATE TRIGGER trg_worm_fin_journal_line BEFORE UPDATE OR DELETE ON public.fin_journal_line FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -1802,6 +1806,7 @@ CREATE TABLE IF NOT EXISTS public.fin_settlement_batch (
     CHECK ((batch_kind = 'WRITE_OFF') = (write_off_reason IS NOT NULL AND length(trim(write_off_reason)) > 0))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_batch_reversal_uq ON public.fin_settlement_batch (org_id, reversal_of_batch_id) WHERE (reversal_of_batch_id IS NOT NULL);
+CREATE INDEX IF NOT EXISTS fin_settlement_batch_org_created_idx ON public.fin_settlement_batch (org_id, created_at, id);
 CALL axioma.install_paired_force_rls('public', 'fin_settlement_batch', 'org_id', NULL, NULL, true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_settlement_batch ON public.fin_settlement_batch;
 CREATE TRIGGER trg_worm_fin_settlement_batch BEFORE UPDATE OR DELETE ON public.fin_settlement_batch FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -1830,6 +1835,7 @@ CREATE TABLE IF NOT EXISTS public.fin_settlement_leg (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_leg_batch_leg_no_uq ON public.fin_settlement_leg (org_id, batch_id, leg_no);
 CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_leg_batch_item_uq ON public.fin_settlement_leg (org_id, batch_id, open_item_id);
+CREATE INDEX IF NOT EXISTS fin_settlement_leg_item_idx ON public.fin_settlement_leg (org_id, open_item_id, batch_id);
 CALL axioma.install_paired_force_rls('public', 'fin_settlement_leg', 'org_id', NULL, NULL, true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_settlement_leg ON public.fin_settlement_leg;
 CREATE TRIGGER trg_worm_fin_settlement_leg BEFORE UPDATE OR DELETE ON public.fin_settlement_leg FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -2089,6 +2095,7 @@ CREATE TABLE IF NOT EXISTS public.tax_payer_state (
     rebuilt_at BIGINT NOT NULL,
     PRIMARY KEY (org_id, id)
 );
+CREATE INDEX IF NOT EXISTS tax_payer_state_metric_idx ON public.tax_payer_state (org_id, metric_key, period_year, rebuilt_at, id);
 CALL axioma.install_paired_force_rls('public', 'tax_payer_state', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_tax_payer_state_trunc ON public.tax_payer_state;
 CREATE TRIGGER trg_worm_tax_payer_state_trunc BEFORE TRUNCATE ON public.tax_payer_state FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -3601,6 +3608,7 @@ CREATE TABLE IF NOT EXISTS public.tax_ledger_entry (
     FOREIGN KEY (org_id, rule_id) REFERENCES tax_rule (org_id, id) DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX IF NOT EXISTS idx_tax_ledger_period ON public.tax_ledger_entry (org_id, filing_unit_id, reporting_period, entry_kind);
+CREATE INDEX IF NOT EXISTS idx_tax_ledger_event ON public.tax_ledger_entry (org_id, event_id);
 CALL axioma.install_paired_force_rls('public', 'tax_ledger_entry', 'org_id', NULL, NULL, true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_tax_ledger_entry ON public.tax_ledger_entry;
 CREATE TRIGGER trg_worm_tax_ledger_entry BEFORE UPDATE OR DELETE ON public.tax_ledger_entry FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -6987,6 +6995,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS fin_open_item_org_book_id_uq
 CREATE INDEX IF NOT EXISTS fin_open_item_active_fifo_idx
     ON public.fin_open_item (org_id, book_code, party_id, contract_id, item_kind, economic_date, id)
     WHERE status = 'OPEN';
+
+-- Balances of one counterparty/contract. Created here as well because `fin_journal_line` predates
+-- settlement, so upgraded databases never see the generated table DDL.
+CREATE INDEX IF NOT EXISTS fin_journal_line_party_contract_idx
+    ON public.fin_journal_line (org_id, party_id, contract_id, entry_id)
+    WHERE party_id IS NOT NULL;
 
 DO $$
 BEGIN

@@ -1,12 +1,10 @@
 //! Signed release and immutable posting evidence survive a runtime pool restart under FORCE RLS.
-#[path = "../../aifina-testkit/tests/support/tax_guards.rs"]
-mod tax_guards;
 use aifina_core::{PrefixedUlid, TenantCtx};
+use aifina_testkit::metadata_database as database;
+use aifina_testkit::tax_guards;
 use aifina_testkit::{TestPg19, document_scenario::Call, tax_reconcile::PackSet, tax_scenario};
 use sqlx::{AssertSqlSafe, Row};
 use std::sync::OnceLock;
-#[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
-mod database;
 #[path = "support/journal_host.rs"]
 mod journal_host;
 use journal_host::*;

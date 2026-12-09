@@ -1,10 +1,10 @@
 //! Static `wasmparser` policy scanner executed BEFORE `Validator` and BEFORE Cranelift compilation.
 
 use wasmparser::{
-    BlockType, ComponentDefinedType, ComponentType, ComponentTypeDeclaration, ComponentTypeRef,
-    ComponentValType, CompositeInnerType, CoreType, InstanceTypeDeclaration, ModuleTypeDeclaration,
-    Operator, Parser, Payload, PrimitiveValType, RecGroup, StorageType, TypeRef, ValType,
-    Validator, WasmFeatures,
+    BlockType, ComponentDefinedType, ComponentExternName, ComponentType, ComponentTypeDeclaration,
+    ComponentTypeRef, ComponentValType, CompositeInnerType, CoreType, InstanceTypeDeclaration,
+    ModuleTypeDeclaration, Operator, Parser, Payload, PrimitiveValType, RecGroup, StorageType,
+    TypeRef, ValType, Validator, WasmFeatures,
 };
 
 /// Maximum raw `.wasm` binary size for micro-hooks (`4 MiB`).
@@ -182,8 +182,12 @@ fn check_component_defined_type(def: &ComponentDefinedType<'_>) -> Result<(), Po
             }
             Ok(())
         }
-        ComponentDefinedType::List(ty) | ComponentDefinedType::Option(ty) => {
-            check_component_valtype(ty)
+        ComponentDefinedType::List(ty)
+        | ComponentDefinedType::Option(ty)
+        | ComponentDefinedType::FixedLengthList(ty, _) => check_component_valtype(ty),
+        ComponentDefinedType::Map(key, value) => {
+            check_component_valtype(key)?;
+            check_component_valtype(value)
         }
         ComponentDefinedType::Tuple(tys) => {
             for ty in tys.iter() {
@@ -268,6 +272,18 @@ fn check_import_name(name: &str) -> Result<(), PolicyViolation> {
     Ok(())
 }
 
+/// Checks the full import name and, for `(implements ...)` imports, the implemented
+/// interface too, so a forbidden interface cannot hide behind a neutral label.
+pub(crate) fn check_component_import_name(
+    name: &ComponentExternName<'_>,
+) -> Result<(), PolicyViolation> {
+    check_import_name(&name.full_name())?;
+    if let Some(implements) = name.full_implements() {
+        check_import_name(&implements)?;
+    }
+    Ok(())
+}
+
 /// Validates a raw `.wasm` module/component BEFORE Cranelift compilation:
 /// - Rejects non-`\0asm` payloads (e.g. untrusted `.cwasm`)
 /// - Runs policy scan FIRST (multi-memory, `br_table` cap, forbidden imports, 0-float)
@@ -309,7 +325,7 @@ pub fn validate_wasm_policy(
                 for import in reader {
                     let import =
                         import.map_err(|e| PolicyViolation::InvalidBinary(e.to_string()))?;
-                    check_import_name(import.name.0)?;
+                    check_component_import_name(&import.name)?;
                     if enforce_zero_float {
                         check_component_type_ref(&import.ty)?;
                     }
@@ -337,7 +353,7 @@ pub fn validate_wasm_policy(
                 }
             }
             Payload::ImportSection(reader) => {
-                for import in reader {
+                for import in reader.into_imports() {
                     let import =
                         import.map_err(|e| PolicyViolation::InvalidBinary(e.to_string()))?;
                     check_import_name(import.module)?;
