@@ -30,6 +30,14 @@ pub fn spawn_credit_lease_recovery_worker(
                 }
                 _ = ticker.tick() => {
                     if let Some(ref store) = state.entitlement_store {
+                        match store.assistant_recovery_contexts().await {
+                            Ok(contexts)=>for ctx in contexts{
+                                if let Err(p)=crate::copilots::assistant_provider::recover(&crate::mcp::McpServices::from_state(&state),&ctx).await{
+                                    tracing::warn!(org=%ctx.org_id, code=%p.code,"Assistant recovery query failed");
+                                }
+                            },
+                            Err(p)=>tracing::warn!(code=%p.code,"Assistant placement lookup failed")
+                        }
                         match store.expire_release_stale_credit_leases().await {
                             Ok(n) if n > 0 => {
                                 tracing::info!(released = n, "EXPIRE_RELEASE reclaimed stale AI credit leases");

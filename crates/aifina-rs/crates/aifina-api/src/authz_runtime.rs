@@ -188,7 +188,17 @@ impl AuthzInner {
         session_id: &SessionId,
         value: &Value,
     ) -> Result<Value, ProblemDetails> {
-        let ses_key = session_id.as_str().to_owned();
+        Ok(scrub_json_value(
+            self.session_scrubber(org_id, session_id)?,
+            value,
+        ))
+    }
+    pub(crate) fn session_scrubber(
+        &mut self,
+        org_id: &OrgId,
+        session_id: &SessionId,
+    ) -> Result<&mut PiiScrubber, ProblemDetails> {
+        let ses_key = format!("{org_id}:{session_id}");
         if !self.pii_scrubbers.contains_key(&ses_key) {
             let names: Vec<String> = self
                 .known_pii_names
@@ -199,13 +209,12 @@ impl AuthzInner {
             let scrubber = PiiScrubber::new(session_id.clone(), &name_refs)?;
             self.pii_scrubbers.insert(ses_key.clone(), scrubber);
         }
-        let scrubber = self.pii_scrubbers.get_mut(&ses_key).ok_or_else(|| {
+        self.pii_scrubbers.get_mut(&ses_key).ok_or_else(|| {
             ProblemDetails::from_code(
                 "aifina.infra.upstream_unavailable",
                 "session PII scrubber unavailable",
             )
-        })?;
-        Ok(scrub_json_value(scrubber, value))
+        })
     }
 }
 

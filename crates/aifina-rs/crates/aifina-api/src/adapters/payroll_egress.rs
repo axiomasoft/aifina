@@ -211,5 +211,22 @@ impl EgressPort for PayrollGateway {
     }
 }
 
+pub(crate) struct PinnedGateway(pub(crate) PayrollGateway);
+impl EgressPort for PinnedGateway {
+    fn send_signed_or_pinned_request<'a>(
+        &'a self,
+        r: &'a EgressRequest,
+    ) -> BoxFuture<'a, Result<EgressResponse, ProblemDetails>> {
+        Box::pin(self.0.forward(r))
+    }
+    fn lookup_delivery_receipt<'a>(
+        &'a self,
+        org: &'a aifina_core::OrgId,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<EgressResponse>, ProblemDetails>> {
+        self.0.lookup_delivery_receipt(org, key)
+    }
+}
+
 #[cfg(test)]
 mod tests;

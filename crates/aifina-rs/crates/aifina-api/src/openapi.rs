@@ -269,6 +269,7 @@ fn openapi_finbridge_wakeup() {}
         crate::router::payments::handle_push_payment_draft,
         crate::routes::bank_payment_orders::push_unsigned,
         crate::routes::reports::xlsx,
+        crate::mcp::services::direct_report,
         openapi_mcp_v1,
         openapi_finbridge_wakeup
     ),

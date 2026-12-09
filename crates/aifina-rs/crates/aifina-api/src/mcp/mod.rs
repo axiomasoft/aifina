@@ -16,7 +16,7 @@ pub mod disclosure;
 mod hitl;
 pub mod legacy_2025_11_25_shim;
 pub mod pagination;
-mod services;
+pub(crate) mod services;
 pub(crate) mod stateless_handler;
 mod tool_execution;
 pub use services::McpServices;
@@ -304,7 +304,8 @@ async fn dispatch(
                     | tool_execution::EXPORT,
                     _,
                 ) => Some(
-                    tool_execution::report(state, ctx, tool_name, &args, &id, key, now_secs).await,
+                    tool_execution::report(state, ctx, tool_name, &req.params, &id, key, now_secs)
+                        .await,
                 ),
                 _ => None,
             };

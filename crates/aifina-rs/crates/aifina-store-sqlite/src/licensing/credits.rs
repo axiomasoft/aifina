@@ -49,32 +49,43 @@ fn conflict_409(msg: impl Into<String>) -> ProblemDetails {
 }
 
 impl SqliteEntitlementStore {
-    /// Executes atomic `RESERVE` inside caller's `BEGIN IMMEDIATE` transaction.
+    /// Reserve inside the immediate writer. A journal-owned TX1 uses the signed account limit (None).
     pub fn reserve_ai_credits_on_conn(
         &self,
         conn: &Connection,
         ctx: &TenantCtx,
         req: &CreditReserveRequest,
-        limit_minor: i64,
+        limit: impl Into<Option<i64>>,
         now_secs: i64,
     ) -> Result<SqliteCreditReserveOutcome, ProblemDetails> {
-        self.enforce_command_on_conn(
-            conn,
-            ctx.org_id.as_str(),
-            "controllm.reserve",
-            &serde_json::Value::Null,
-            now_secs,
-        )
-        .map_err(|rej| match rej {
-            super::state::SqliteLicenseReject::Tamper { problem, .. }
-            | super::state::SqliteLicenseReject::Problem(problem) => problem,
-        })?;
+        let caller_limit = limit.into();
+        let admission = self
+            .command_entitlement(
+                conn,
+                ctx.org_id.as_str(),
+                "controllm.reserve",
+                &serde_json::Value::Null,
+                now_secs,
+            )
+            .map_err(|rej| match rej {
+                super::state::SqliteLicenseReject::Tamper { problem, .. }
+                | super::state::SqliteLicenseReject::Problem(problem) => problem,
+            })?;
 
+        let limit_minor = caller_limit
+            .or_else(|| admission.map(|(_, limit)| limit))
+            .ok_or_else(super::super::adapters::hitl::denied)?;
         let Some(ref tx1) = req.tx1_binding else {
             return Err(conflict_409(
                 "AI credit RESERVE requires an active durable TX1 lease binding",
             ));
         };
+        if caller_limit.is_none() {
+            let valid:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM cmd_receipt WHERE org_id=?1 AND id=?2 AND lease_token=?3 AND command_type='agent.provider_round' AND status='IN_PROGRESS' AND payload_sha256=?4 AND lease_until_epoch_secs>?5)",params![ctx.org_id.as_str(),tx1.cmd_receipt_id,tx1.lease_token,req.request_fingerprint,now_secs],|r|r.get(0)).map_err(sqlite_err)?;
+            if !valid {
+                return Err(conflict_409("Invalid assistant TX1"));
+            }
+        }
         if tx1.cmd_receipt_id.trim().is_empty() || tx1.lease_token.trim().is_empty() {
             return Err(conflict_409(
                 "TX1 lease binding requires non-empty cmd_receipt_id and lease_token",
@@ -117,7 +128,11 @@ impl SqliteEntitlementStore {
         getrandom::fill(&mut rnd).map_err(|e| {
             ProblemDetails::from_code("aifina.infra.upstream_unavailable", e.to_string())
         })?;
-        let token = format!("lt_{}", hex::encode(rnd));
+        let token = if caller_limit.is_none() {
+            format!("amt_{}", tx1.lease_token)
+        } else {
+            format!("lt_{}", hex::encode(rnd))
+        };
 
         conn.execute(
             r#"
@@ -177,7 +192,7 @@ impl SqliteEntitlementStore {
             if st == "SETTLED" {
                 return Err(conflict_409("AI credit operation already settled"));
             }
-            if st == "RESERVED" && exp_at > now_secs {
+            if st == "RESERVED" && (exp_at > now_secs || old_tok.starts_with("amt_")) {
                 if old_plan == req.plan_id
                     && old_step == req.step
                     && old_cid == tx1.cmd_receipt_id
@@ -204,7 +219,7 @@ impl SqliteEntitlementStore {
             }
         }
 
-        if reserved + spent + amount > eff_limit {
+        if i128::from(reserved) + i128::from(spent) + i128::from(amount) > i128::from(eff_limit) {
             conn.execute(
                 "UPDATE lic_ai_credit_budget SET reserved_minor = ?3, updated_at = ?4 WHERE org_id = ?1 AND period_ym = ?2",
                 params![ctx.org_id.as_str(), period_ym, reserved, now_secs],
@@ -219,6 +234,7 @@ impl SqliteEntitlementStore {
                 "aifina.license.slot_not_entitled",
                 "AI credits exhausted",
             )
+            .with_hint("Continue in Deterministic mode or replenish AI credits.")
             .with_status(402)
             .with_violations(vec![ProblemViolation {
                 field: "monthlyAiCreditsMinor".to_owned(),
@@ -319,7 +335,7 @@ impl SqliteEntitlementStore {
                 "AI credit lease invalid, already settled, or expired",
             ));
         }
-        if exp_at <= now_secs {
+        if exp_at <= now_secs && !tok.starts_with("amt_") {
             conn.execute(
                 "UPDATE lic_ai_credit_budget SET reserved_minor = MAX(reserved_minor - ?3, 0), updated_at = ?4 WHERE org_id = ?1 AND period_ym = ?2",
                 params![org_id, period_ym, res_minor, now_secs],
@@ -373,7 +389,7 @@ impl SqliteEntitlementStore {
             .prepare(
                 "SELECT org_id, period_ym, operation_key_uuid, reserved_minor
                  FROM lic_ai_credit_reservation
-                 WHERE state = 'RESERVED' AND lease_expires_at_epoch <= ?1",
+                 WHERE state = 'RESERVED' AND substr(lease_token,1,4)<>'amt_' AND lease_expires_at_epoch <= ?1",
             )
             .map_err(sqlite_err)?;
         let rows: Vec<(String, String, String, i64)> = stmt

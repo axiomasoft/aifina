@@ -86,6 +86,15 @@ impl SqliteLocalCommandBus {
             )
             .map(Some);
         }
+        if key == aifina_store_sqlite::adapters::assistant_metering::WRITE {
+            return aifina_store_sqlite::adapters::assistant_metering::sqlite(
+                tx,
+                ctx,
+                now,
+                self.entitlement_store.as_deref(),
+            )
+            .map(Some);
+        }
         if key == hitl::COMMAND {
             let action = hitl::Action::current()?;
             hitl::sqlite(
@@ -105,7 +114,7 @@ impl SqliteLocalCommandBus {
                 tx,
                 ctx,
                 d,
-                &self.migration_keyring,
+                self.migration_keyring.as_ref(),
                 now,
             )
             .map(Some);
@@ -113,7 +122,7 @@ impl SqliteLocalCommandBus {
         if aifina_migration::opening::command(key) {
             return aifina_store_sqlite::adapters::onec_import::write(
                 tx,
-                &self.migration_keyring,
+                self.migration_keyring.as_ref(),
                 self.cas.as_ref(),
                 ctx,
                 key,
@@ -136,6 +145,9 @@ pub(super) fn authorize_command(ctx: &TenantCtx, key: &str) -> Result<(), Proble
         aifina_store_sqlite::adapters::tax::authorize(ctx, Some(ability), true)?;
     }
     use aifina_store_sqlite::adapters::agent_events;
+    if key == aifina_store_sqlite::adapters::assistant_metering::WRITE {
+        aifina_store_sqlite::adapters::assistant_metering::authorize()?;
+    }
     if key == agent_events::RECORD {
         agent_events::Evidence::current(|_| ())?;
     }
