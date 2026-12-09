@@ -68,6 +68,19 @@ pub struct StickyPayrollRouter {
     rolled_up_keys: BTreeSet<(String, i32, String, String)>,
 }
 
+fn disclosable(contributions: impl Iterator<Item = i128> + Clone) -> bool {
+    let weights = contributions.filter(|v| *v != 0).map(i128::unsigned_abs);
+    weights.clone().count() >= MIN_K_ANONYMITY
+        && weights.clone().max().unwrap_or(0) <= weights.sum::<u128>() / 2
+}
+
+#[test]
+fn assistant_metering_payroll_disclosure() {
+    for (people, allowed) in [([1, 1, 0], false), ([6, 3, 1], false), ([5, 3, 2], true)] {
+        assert_eq!(disclosable(people.into_iter()), allowed);
+    }
+}
+
 impl StickyPayrollRouter {
     /// Aggregates payroll accruals per `(direction_id, cost_account)`, counting distinct people
     /// and aggregating gross per person using `i128` (`2 * max_gross > total_gross`).
@@ -75,6 +88,15 @@ impl StickyPayrollRouter {
     /// Once a `(direction_id, cost_account)` rolls up in `fiscal_year`, it stays sticky through
     /// year-end (`Dec 31` of `fiscal_year`) to defeat month-over-month subtraction attacks!
     pub fn aggregate_summary(&mut self, rows: &[PayrollAccrualInput]) -> Vec<PayrollPostingBucket> {
+        self.summary_for_egress(rows).0
+    }
+
+    /// Return the routed buckets and whether every disclosed subtotal passes contributor protection.
+    pub fn summary_for_egress(
+        &mut self,
+        rows: &[PayrollAccrualInput],
+    ) -> (Vec<PayrollPostingBucket>, bool) {
+        let mut allowed = true;
         type GroupKey = (String, i32, Option<String>, String);
         let mut grouped: BTreeMap<GroupKey, Vec<&PayrollAccrualInput>> = BTreeMap::new();
         for row in rows {
@@ -89,7 +111,8 @@ impl StickyPayrollRouter {
                 .push(row);
         }
 
-        let mut company_buckets: BTreeMap<String, (BTreeSet<String>, i128, bool)> = BTreeMap::new();
+        let mut company_buckets: BTreeMap<String, (BTreeMap<&str, i128>, i128, bool)> =
+            BTreeMap::new();
         let mut dept_buckets: Vec<PayrollPostingBucket> = Vec::new();
 
         for ((org_str, year, dir_opt, cost_acc), items) in grouped {
@@ -130,17 +153,16 @@ impl StickyPayrollRouter {
                 } else {
                     cost_acc
                 };
-                let entry = company_buckets
-                    .entry(target_acc)
-                    .or_insert_with(|| (BTreeSet::new(), 0, false));
-                for person in per_person.keys() {
-                    entry.0.insert((*person).to_owned());
+                let entry = company_buckets.entry(target_acc).or_default();
+                for (person, amount) in per_person {
+                    *entry.0.entry(person).or_default() += amount;
                 }
                 entry.1 += total_gross;
                 if dir_opt.is_some() {
                     entry.2 = true;
                 }
             } else {
+                allowed &= disclosable(per_person.values().copied());
                 dept_buckets.push(PayrollPostingBucket {
                     direction_id: dir_opt,
                     cost_account: cost_acc,
@@ -152,6 +174,7 @@ impl StickyPayrollRouter {
         }
 
         for (acc, (people, total, rolled)) in company_buckets {
+            allowed &= disclosable(people.values().copied());
             dept_buckets.push(PayrollPostingBucket {
                 direction_id: None,
                 cost_account: acc,
@@ -161,7 +184,7 @@ impl StickyPayrollRouter {
             });
         }
 
-        dept_buckets
+        (dept_buckets, allowed)
     }
 }
 

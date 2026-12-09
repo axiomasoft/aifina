@@ -51,6 +51,7 @@ pub fn classify_http_operation(method: &str, path: &str) -> OperationLicenseClas
     if path.starts_with("/api/v1/reports/export/")
         || path == "/api/v1/reports/semantic/query"
         || path == "/api/v1/reports/semantic/describe"
+        || path == "/api/v1/assistant/report"
         || path == "/api/v1/reports/fls-ledger"
         || path == "/api/v1/migration/mode/export-snapshot"
         || (path.starts_with("/api/v1/docs/primary/") && path.ends_with("/render-pdf"))
@@ -109,8 +110,10 @@ pub fn classify_command_operation(command_key: &str) -> OperationLicenseClass {
         | "personas.approvals.decide"
         | "authz.roles.clone"
         | "authz.roles.grant"
+        | "agent.meter_window"
         | "authority.claim_dr_writer" => OperationLicenseClass::ControlPlaneNonCommercial,
         "reports.export_xlsx"
+        | "agent.record_tool_result"
         | "reports.render_pdf"
         | "migration.mode.export_snapshot"
         | "doc.archive.export_93nk" => OperationLicenseClass::ReadOrExport,

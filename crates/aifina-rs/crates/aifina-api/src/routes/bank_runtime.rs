@@ -1,9 +1,10 @@
 //! Production bank wiring. Proxyma receives only fixed, pinned routes over mTLS.
+pub(super) use crate::adapters::payroll_egress::PinnedGateway as Gateway;
 use crate::{adapters::payroll_egress::PayrollGateway, router::ApiState};
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_licensing::TrustedKeyRing;
 use aifina_pack_ru_bank::proxyma::{DRAFT_APPROVAL, Proxyma, deliver};
-use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_ports::BoxFuture;
 use aifina_store_pg::treasury::PgBankStore;
 use aifina_treasury::sync_worker::{BankTransport, BankWorkStore, Reply, Reservation};
 use serde::Deserialize;
@@ -19,15 +20,6 @@ pub(crate) fn unavailable() -> ProblemDetails {
         "bank gateway configuration unavailable",
     )
     .with_status(503)
-}
-pub(super) struct Gateway(pub(super) PayrollGateway);
-impl EgressPort for Gateway {
-    fn send_signed_or_pinned_request<'a>(
-        &'a self,
-        r: &'a EgressRequest,
-    ) -> BoxFuture<'a, Result<EgressResponse, ProblemDetails>> {
-        Box::pin(self.0.forward(r))
-    }
 }
 pub(crate) struct BankRuntime {
     pub(crate) preflight_dir: PathBuf,

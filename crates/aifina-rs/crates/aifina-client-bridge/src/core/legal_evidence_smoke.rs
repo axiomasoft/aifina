@@ -199,6 +199,8 @@ async fn legal_evidence_native_command_custody_and_tools() -> Result<()> {
     let mut state = aifina_api::ApiState::new(Default::default(), Default::default());
     let now = 1_800_000_000;
     state.set_clock_override_epoch_secs(Some(now));
+    state.command_bus = engine.command_bus.clone();
+    state.custody = engine.cas.clone();
     state.semantic_query = Arc::new(NativeSemanticQuery(engine.host.clone()));
     let signer = SigningKey::from_bytes(&[55; 32]);
     state
@@ -235,6 +237,24 @@ async fn legal_evidence_native_command_custody_and_tools() -> Result<()> {
         },
     );
     let app = aifina_api::build_router(Arc::new(state));
+    let report =
+        json!({"name":"aifina_skd_close_export_osv_xlsx","arguments":{"period":"2026-03"}});
+    let direct = async || -> Result<Value> {
+        let req = Request::post("/api/v1/assistant/report")
+            .header("Authorization", "Bearer legal-reader")
+            .header("Content-Type", "application/json")
+            .header("Idempotency-Key", "assistant-march-report");
+        let reply = app
+            .clone()
+            .oneshot(req.body(Body::from(canonicalize_jcs_bytes(&report)?))?)
+            .await?;
+        Ok(serde_json::from_slice(
+            &to_bytes(reply.into_body(), 1 << 20).await?,
+        )?)
+    };
+    let first = direct().await?;
+    assert_eq!(first["result"]["isError"], false, "{first}");
+    assert_eq!(direct().await?, first);
     let search = json!({"query":"Clause","economic_date":"2026-03-01"});
     for (name, arguments, expected) in [
         (CHECK_TOOL, args.clone(), full.clone()),
