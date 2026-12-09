@@ -169,6 +169,10 @@ export interface UiNodeBase {
   readonly component: AfComponentKind;
   readonly title?: string;
   readonly label?: string;
+  readonly queryRef?: string;
+  readonly columns?: readonly {key:string; title:string}[];
+  readonly bind?:string;
+  readonly fieldKind?:string;
   readonly children?: readonly UiNodeBase[];
 }
 
@@ -186,6 +190,7 @@ export function validateUiSchemaCatalog(schema: UiSchemaV2): void {
   if (schema.schemaVersion !== 'aifina.ui/v2') {
     throw new Error('UNSUPPORTED_UI_SCHEMA_VERSION');
   }
+  if (schema.root.component !== "AfPage") throw new Error("UNALLOWED_PARENT");
   const seen = new Set<string>();
   const walk = (node: UiNodeBase, containerDepth: number): void => {
     if (seen.has(node.id)) {

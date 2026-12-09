@@ -27,6 +27,19 @@ export 'package:aifina_bridge/aifina_bridge.dart'
         isAifinaRustLibInitialized;
 export 'package:aifina_contracts/aifina_contracts.dart';
 
+/// Canonical key order for grid DTOs (strings, bounded integers, maps and null).
+String _formJson(Map<String,Object?> request) {
+  Object? order(Object? value) {
+    if(value is! Map<String,Object?>) return value;
+    return {for(final key in value.keys.toList()..sort()) key:order(value[key])};
+  }
+  return jsonEncode(order(request));
+}
+
+abstract interface class ManagedFormTransport {
+  Future<Map<String,Object?>> formRequest(bool edit, Map<String,Object?> input);
+}
+
 /// Unified transport abstraction eliminating `if (isOffline)` branches from UI widgets.
 abstract interface class AifinaTransport {
   /// Dispatches an idempotent mutating command envelope.
@@ -62,10 +75,14 @@ abstract interface class AifinaTransport {
 }
 
 /// Offline Native Desktop & Mobile transport backed by `flutter_rust_bridge =2.13.0`.
-final class FrbNativeTransport implements AifinaTransport {
+final class FrbNativeTransport implements AifinaTransport, ManagedFormTransport {
   FrbNativeTransport(this._invoker);
 
   final NativeRustBridgeInvoker _invoker;
+
+  @override
+  Future<Map<String,Object?>> formRequest(bool edit,Map<String,Object?> input) =>
+      (_invoker as FrbNativeRustBridgeInvoker).formRequest(edit,_formJson(input));
 
   @override
   Future<CommandReceipt> dispatchCommand(CommandEnvelope envelope) async {
@@ -158,7 +175,7 @@ typedef HttpJsonExecutor = Future<({int statusCode, Map<String, Object?> body})>
 });
 
 /// Cloud & On-Prem HTTPS + WebSocket transport communicating with `crates/aifina-api`.
-final class HttpWsTransport implements AifinaTransport {
+final class HttpWsTransport implements AifinaTransport, ManagedFormTransport {
   HttpWsTransport({
     required Uri baseUri,
     String apiVersion = '2026-10-01',
@@ -186,6 +203,7 @@ final class HttpWsTransport implements AifinaTransport {
       HttpHeaders.acceptHeader: 'application/json',
       'AiFina-Version': _apiVersion,
       if (bodyJson != null) HttpHeaders.contentTypeHeader: 'application/json; charset=utf-8',
+      if (Platform.environment['AIFINA_BEARER_TOKEN'] case final String token) HttpHeaders.authorizationHeader:'Bearer $token',
       ...extraHeaders,
     };
 
@@ -217,6 +235,13 @@ final class HttpWsTransport implements AifinaTransport {
       ...body,
       'status': body['status'] ?? statusCode,
     });
+  }
+
+  @override
+  Future<Map<String,Object?>> formRequest(bool edit,Map<String,Object?> input) async {
+    final reply=await _sendJson(method:'POST',path:edit?'/api/v1/ui/form-preview':'/api/v1/analytics/grid-window', bodyJson:_formJson(input));
+    _throwIfError(reply.statusCode,reply.body);
+    return reply.body;
   }
 
   @override

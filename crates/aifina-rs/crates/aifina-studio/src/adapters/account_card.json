@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "aifina.ui/v2",
+  "schemaId": "ledger.manual_memo",
+  "revisionId": "cst_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
+  "title": "Account card",
+  "entityRef": "ledger.manual_memo",
+  "brandOklch": ["0.62", "0.14", "245"],
+  "root": {"id":"page_root","component":"AfPage","children":[
+    {"id":"main_form","component":"AfForm","children":[
+      {"id":"amount_field","component":"AfField","bind":"/amount","fieldKind":"money","label":"Draft amount (minor units)"},
+      {"id":"entries","component":"AfDataGrid","queryRef":"reports.card","pinnedFooterRows":1,"columns":[
+        {"key":"date","title":"Date","kind":"date"},
+        {"key":"debit","title":"Debit","kind":"money"},
+        {"key":"credit","title":"Credit","kind":"money"}
+      ]}
+    ]}
+  ]}
+}

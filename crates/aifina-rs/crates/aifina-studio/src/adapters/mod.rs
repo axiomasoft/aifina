@@ -1,4 +1,5 @@
 //! Studio CQRS registration.
+pub mod grid_window;
 use crate::{
     application::{StudioConfig, StudioMetadataKernel},
     ports::StudioRepository,
@@ -31,3 +32,8 @@ pub async fn dispatch<R: StudioRepository>(
     }
     Ok(true)
 }
+
+pub mod form_edit;
+
+/// Built-in direct-entry and journal schema used by native and web bootstrap.
+pub const ACCOUNT_CARD_SCHEMA: &str = include_str!("account_card.json");

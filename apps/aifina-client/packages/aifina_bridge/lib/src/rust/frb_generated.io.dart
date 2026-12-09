@@ -6,6 +6,7 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api.dart';
+import 'api/grid.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -840,6 +841,35 @@ class AifinaRustLibWire implements BaseWire {
   late final _store_dart_post_cobject = _store_dart_post_cobjectPtr
       .asFunction<void Function(DartPostCObjectFnType)>();
 
+  void wire__crate__api__grid__apply_form_edit(
+    int port_,
+    ffi.Pointer<ffi.Uint8> ptr_,
+    int rust_vec_len_,
+    int data_len_,
+  ) {
+    return _wire__crate__api__grid__apply_form_edit(
+      port_,
+      ptr_,
+      rust_vec_len_,
+      data_len_,
+    );
+  }
+
+  late final _wire__crate__api__grid__apply_form_editPtr =
+      _lookup<
+        ffi.NativeFunction<
+          ffi.Void Function(
+            ffi.Int64,
+            ffi.Pointer<ffi.Uint8>,
+            ffi.Int32,
+            ffi.Int32,
+          )
+        >
+      >('frbgen_aifina_bridge_wire__crate__api__grid__apply_form_edit');
+  late final _wire__crate__api__grid__apply_form_edit =
+      _wire__crate__api__grid__apply_form_editPtr
+          .asFunction<void Function(int, ffi.Pointer<ffi.Uint8>, int, int)>();
+
   void wire__crate__api__authority_write_mode(
     int port_,
     ffi.Pointer<ffi.Uint8> ptr_,
@@ -896,6 +926,35 @@ class AifinaRustLibWire implements BaseWire {
       >('frbgen_aifina_bridge_wire__crate__api__dispatch_command');
   late final _wire__crate__api__dispatch_command =
       _wire__crate__api__dispatch_commandPtr
+          .asFunction<void Function(int, ffi.Pointer<ffi.Uint8>, int, int)>();
+
+  void wire__crate__api__grid__fetch_grid_window(
+    int port_,
+    ffi.Pointer<ffi.Uint8> ptr_,
+    int rust_vec_len_,
+    int data_len_,
+  ) {
+    return _wire__crate__api__grid__fetch_grid_window(
+      port_,
+      ptr_,
+      rust_vec_len_,
+      data_len_,
+    );
+  }
+
+  late final _wire__crate__api__grid__fetch_grid_windowPtr =
+      _lookup<
+        ffi.NativeFunction<
+          ffi.Void Function(
+            ffi.Int64,
+            ffi.Pointer<ffi.Uint8>,
+            ffi.Int32,
+            ffi.Int32,
+          )
+        >
+      >('frbgen_aifina_bridge_wire__crate__api__grid__fetch_grid_window');
+  late final _wire__crate__api__grid__fetch_grid_window =
+      _wire__crate__api__grid__fetch_grid_windowPtr
           .asFunction<void Function(int, ffi.Pointer<ffi.Uint8>, int, int)>();
 
   void wire__crate__api__fetch_ui_schema_v2(
@@ -1089,6 +1148,42 @@ class AifinaRustLibWire implements BaseWire {
   late final _wire__crate__api__open_local_core =
       _wire__crate__api__open_local_corePtr
           .asFunction<void Function(int, ffi.Pointer<ffi.Uint8>, int, int)>();
+
+  void wire__crate__api__query_metadata(
+    int port_,
+    int core,
+    ffi.Pointer<wire_cst_list_prim_u_8_strict> view_key,
+    ffi.Pointer<wire_cst_list_prim_u_8_strict> filters_jcs,
+  ) {
+    return _wire__crate__api__query_metadata(
+      port_,
+      core,
+      view_key,
+      filters_jcs,
+    );
+  }
+
+  late final _wire__crate__api__query_metadataPtr =
+      _lookup<
+        ffi.NativeFunction<
+          ffi.Void Function(
+            ffi.Int64,
+            ffi.UintPtr,
+            ffi.Pointer<wire_cst_list_prim_u_8_strict>,
+            ffi.Pointer<wire_cst_list_prim_u_8_strict>,
+          )
+        >
+      >('frbgen_aifina_bridge_wire__crate__api__query_metadata');
+  late final _wire__crate__api__query_metadata =
+      _wire__crate__api__query_metadataPtr
+          .asFunction<
+            void Function(
+              int,
+              int,
+              ffi.Pointer<wire_cst_list_prim_u_8_strict>,
+              ffi.Pointer<wire_cst_list_prim_u_8_strict>,
+            )
+          >();
 
   void wire__crate__api__render_document_pdf_a(
     int port_,

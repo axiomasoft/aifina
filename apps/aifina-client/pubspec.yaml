@@ -27,6 +27,7 @@ dependencies:
   aifina_bridge: any
   two_dimensional_scrollables: ^0.5.7
   window_manager: ^0.7.2
+  material_ui: ^1.13.0
 
 dev_dependencies:
   flutter_test:

@@ -4,48 +4,14 @@ import {
   formatMoneyDto,
   parseMoneyDto,
   parsePrefixedUlid,
-  validateUiSchemaCatalog,
-  type UiNodeBase,
   type UiSchemaV2,
 } from './transport/apiClient';
 
-const BOOTSTRAP_SCHEMA: UiSchemaV2 = {
-  schemaVersion: 'aifina.ui/v2',
-  schemaId: 'ledger.manual_memo',
-  revisionId: parsePrefixedUlid('cst_01J9Z8K4M2N6P8Q0R2S4T6V8W0'),
-  title: 'AiFina 2.0 Managed Forms Web Shell',
-  entityRef: 'ledger.manual_memo',
-  brandOklch: ['0.62', '0.14', '245'],
-  root: {
-    id: 'page_root',
-    component: 'AfPage',
-    children: [
-      {
-        id: 'main_form',
-        component: 'AfForm',
-        children: [
-          {
-            id: 'amount_field',
-            component: 'AfField',
-            label: 'Amount',
-          },
-        ],
-      },
-    ],
-  },
-};
+import schemaJson from '../../../crates/aifina-rs/crates/aifina-studio/src/adapters/account_card.json';
+import {AfFormRenderer} from './ui-schema/AfFormRenderer';
+import {apiTransport, type Filters,type FormTransport} from './grid/gridTransport';
 
-validateUiSchemaCatalog(BOOTSTRAP_SCHEMA);
-
-function renderUiNode(node: UiNodeBase): JSX.Element {
-  return (
-    <div key={node.id} data-af-component={node.component} data-af-node-id={node.id}>
-      {node.title !== undefined ? <h2>{node.title}</h2> : null}
-      {node.label !== undefined ? <span>{node.label}</span> : null}
-      {(node.children ?? []).map(renderUiNode)}
-    </div>
-  );
-}
+const BOOTSTRAP_SCHEMA = {...schemaJson,revisionId:parsePrefixedUlid(schemaJson.revisionId)} as unknown as UiSchemaV2;
 
 export interface AppBrandContext {
   readonly partnerFirmId: string | null;
@@ -54,7 +20,7 @@ export interface AppBrandContext {
   readonly mode?: 'light' | 'dark';
 }
 
-export function App(props?: { readonly brandContext?: AppBrandContext }): JSX.Element {
+export function App(props?: { readonly brandContext?: AppBrandContext; schema?:UiSchemaV2; transport?:FormTransport; initialFilters?:Filters }): JSX.Element {
   const sampleAmount = parseMoneyDto({ minor: '1250050', currency: 'RUB' });
   const ctx = props?.brandContext;
   const brand =
@@ -68,9 +34,9 @@ export function App(props?: { readonly brandContext?: AppBrandContext }): JSX.El
       : resetBrandTokens('light');
   return (
     <main data-af-red-storno={brand.redStorno} data-af-brand-accent={brand.accent}>
-      <h1>{BOOTSTRAP_SCHEMA.title}</h1>
+      <h1>{(props?.schema ?? BOOTSTRAP_SCHEMA).title}</h1>
       <p data-testid="money-preview">{formatMoneyDto(sampleAmount)}</p>
-      {renderUiNode(BOOTSTRAP_SCHEMA.root)}
+      <AfFormRenderer schema={props?.schema ?? BOOTSTRAP_SCHEMA} transport={props?.transport ?? apiTransport} initialFilters={props?.initialFilters}/>
     </main>
   );
 }

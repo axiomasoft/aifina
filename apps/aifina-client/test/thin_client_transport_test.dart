@@ -406,6 +406,7 @@ void main() {
     final Directory sealDir = Directory('${root.path}${Platform.pathSeparator}external_seal');
     await appDataDir.create(recursive: true);
     await sealDir.create(recursive: true);
+    await File('test/fixtures/axlic-verifying-keys.json').copy('${appDataDir.path}/axlic-verifying-keys.json');
 
     try {
       await initAifinaRustLib(libraryPath: libPath);
@@ -428,6 +429,16 @@ void main() {
 
       final FrbNativeTransport transport = FrbNativeTransport(init.invoker);
 
+      // Activate the signed aifina-testkit accounting fixture on this temporary store.
+      await transport.dispatchCommand(CommandEnvelope(
+        cmdId:'cmd_01J9Z8K4M2N6P8Q0R2S4T6V8AZ',orgId:orgId,idempotencyKey:'idem_flutter_entitlement_01',
+        commandType:'lic.envelope.override',payloadJcs:await File('test/fixtures/accounting-entitlement.json').readAsString(),
+        actorProof:const HumanActorProofDto(challengeId:'fixture',keyId:'test',algorithm:'Ed25519',
+          digestHex:'00',signatureB64:'c2ln',attestationLevel:'HardwareBacked')));
+      final ack=await transport.formRequest(true,{'clientOpId':'cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W0',
+        'rowId':'row_01J9Z8K4M2N6P8Q0R2S4T6V8W0','field':'amount','value':{'minor':'47','currency':'EUR'}});
+      expect(ack['ackClientOpId'],'cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W0');
+
       // 2. Fetch UiSchemaV2 & dispatch real CommandBus command into encrypted sqlite3mc.
       final UiSchemaV2 schema = await transport.fetchUiSchemaV2('ledger.manual_memo');
       expect(schema.schemaVersion, 'aifina.ui/v2');
@@ -436,8 +447,8 @@ void main() {
         cmdId: 'cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W0',
         idempotencyKey: 'idem_flutter_e2e_000000000001',
         orgId: orgId,
-        commandType: 'ledger.post_manual_memo',
-        payloadJcs: '{"amount":{"currency":"JPY","minor":"100"}}',
+        commandType: 'register.period.open',
+        payloadJcs: '{"date":"2026-03-01"}',
         expectedVersion: 0,
       );
       final CommandReceipt r1 = await transport.dispatchCommand(cmd1);
@@ -469,8 +480,8 @@ void main() {
             cmdId: 'cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W8',
             idempotencyKey: 'idem_flutter_e2e_000000000001',
             orgId: orgId,
-            commandType: 'ledger.post_manual_memo',
-            payloadJcs: '{"amount":{"currency":"JPY","minor":"100"}}',
+            commandType: 'register.period.open',
+            payloadJcs: '{"date":"2026-03-01"}',
             expectedVersion: 5,
           ),
         ),
@@ -491,7 +502,7 @@ void main() {
       expect(sd?.drainedCleanly, isTrue);
       expect(sd?.openSqliteConnections, 0);
 
-      // Snapshot DB at effect_seq=1 before advancing to effect_seq=2.
+      // Snapshot DB at effect_seq=2 before advancing to effect_seq=3.
       final File dbFile = File('${appDataDir.path}${Platform.pathSeparator}standalone.aifina');
       final File staleCopy = File('${root.path}${Platform.pathSeparator}stale.aifina');
       await dbFile.copy(staleCopy.path);
@@ -517,29 +528,29 @@ void main() {
           cmdId: 'cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W9',
           idempotencyKey: 'idem_flutter_e2e_000000000001',
           orgId: orgId,
-          commandType: 'ledger.post_manual_memo',
-          payloadJcs: '{"amount":{"currency":"JPY","minor":"100"}}',
+          commandType: 'register.period.open',
+          payloadJcs: '{"date":"2026-03-01"}',
           expectedVersion: 0,
         ),
       );
       expect(r1Replayed.idempotencyReplayed, isTrue);
       expect(r1Replayed.cmdReceiptId, r1.cmdReceiptId);
 
-      // Commit cmd2 (effect_seq=2 -> updates external seal.jcs) and shut down cleanly.
+      // Commit cmd2 (effect_seq=3 -> updates external seal.jcs) and shut down cleanly.
       await session.transport!.dispatchCommand(
         const CommandEnvelope(
           cmdId: 'cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W2',
           idempotencyKey: 'idem_flutter_e2e_000000000002',
           orgId: orgId,
-          commandType: 'ledger.post_manual_memo',
-          payloadJcs: '{"amount":{"currency":"RUB","minor":"50000"}}',
+          commandType: 'register.period.open',
+          payloadJcs: '{"date":"2026-04-01"}',
           expectedVersion: 1,
         ),
       );
       await session.transport!.shutdownGraceful(timeoutMs: 2500);
       session.lifecycle?.dispose();
 
-      // 6. Restore stale DB (effect_seq=1) -> open enters CLONED_INSTANCE_READ_ONLY and rejects writes (423)!
+      // 6. Restore stale DB (effect_seq=2) -> open enters CLONED_INSTANCE_READ_ONLY and rejects writes (423)!
       await staleCopy.copy(dbFile.path);
       final ({FrbNativeRustBridgeInvoker invoker, String writeMode}) cloned =
           await FrbNativeRustBridgeInvoker.openLocalCore(
@@ -557,7 +568,7 @@ void main() {
             cmdId: 'cmd_01J9Z8K4M2N6P8Q0R2S4T6V8W3',
             idempotencyKey: 'idem_flutter_e2e_000000000003',
             orgId: orgId,
-            commandType: 'ledger.post_manual_memo',
+            commandType: 'register.period.open',
             payloadJcs: '{"blocked":true}',
           ),
         ),

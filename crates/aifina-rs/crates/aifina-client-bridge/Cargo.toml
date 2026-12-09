@@ -21,6 +21,7 @@ biometric-proof = []
 test-hooks = []
 
 [dependencies]
+aifina-studio.workspace = true
 aifina-pack-ru-connector.workspace = true
 aifina-docs.workspace = true
 aifina-pack-ru-bank.workspace = true

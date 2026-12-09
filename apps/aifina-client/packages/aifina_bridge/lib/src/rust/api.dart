@@ -10,12 +10,10 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `MoneyDto`, `ShutdownMode`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `try_from`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `from_parts`, `master_password`, `os_vault`, `recovery_mnemonic`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
-/// Bootstraps a brand-new standalone encrypted Rust core with a user-supplied master password
-/// (`>= 12` bytes), external Ed25519 `seal.jcs` strictly outside `app_data_dir`, and returns the
-/// 24-word BIP-39 recovery mnemonic (ZERO hardcoded passwords!).
+/// Initializes encrypted storage with a master password (at least 12 bytes) and an external
+/// Ed25519 seal, and returns the 24-word recovery mnemonic.
 Future<InitializedLocalCore> initializeLocalCore({
   required String appDataDir,
   required String orgId,
@@ -58,6 +56,17 @@ Future<CommandReceiptDto> dispatchCommand({
 }) => AifinaRustLib.instance.api.crateApiDispatchCommand(
   core: core,
   envelope: envelope,
+);
+
+/// Execute a metadata view inside the active standalone organization.
+Future<String> queryMetadata({
+  required AifinaLocalCore core,
+  required String viewKey,
+  required String filtersJcs,
+}) => AifinaRustLib.instance.api.crateApiQueryMetadata(
+  core: core,
+  viewKey: viewKey,
+  filtersJcs: filtersJcs,
 );
 
 /// Fetches a canonical Managed Forms 2.0 `UiSchemaV2` JSON document (`#[frb(serialize)]` SSE).

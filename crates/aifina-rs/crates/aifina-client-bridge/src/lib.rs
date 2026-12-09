@@ -18,6 +18,7 @@ pub(crate) mod core;
     unreachable_pub
 )]
 mod frb_generated;
+mod grid_session;
 #[cfg(test)]
 mod p26_r2_tests;
 pub mod runtime;

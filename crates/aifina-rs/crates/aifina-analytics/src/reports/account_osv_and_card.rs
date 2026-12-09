@@ -41,7 +41,8 @@ pub struct CardPage<'a> {
     pub next_cursor: Option<String>,
 }
 
-fn key(line: &ReportLine, watermark: u64) -> KeysetCursor {
+/// Canonical account-card ordering key shared by both stores and grid consumers.
+pub fn key(line: &ReportLine, watermark: u64) -> KeysetCursor {
     KeysetCursor {
         sort_key: format!("{watermark}/{}/{:020}", line.occurred_on, line.entry_seq),
         ulid: line.line_id.clone(),

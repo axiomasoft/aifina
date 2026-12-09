@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueNom,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1033214410;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -101527513;
 
 // Section: executor
 
@@ -48,6 +48,41 @@ pub use crate::api::FLUTTER_RUST_BRIDGE_HANDLER;
 
 // Section: wire_funcs
 
+fn wire__crate__api__grid__apply_form_edit_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "apply_form_edit",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_session = <RustOpaqueNom<FormSession>>::sse_decode(&mut deserializer);
+            let api_request_jcs = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, crate::api::ProblemDetailsDto>((move || {
+                    let output_ok =
+                        crate::api::grid::apply_form_edit(&api_session, api_request_jcs)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__authority_write_mode_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -111,6 +146,45 @@ fn wire__crate__api__dispatch_command_impl(
                     (move || async move {
                         let output_ok =
                             crate::api::dispatch_command(&api_core, api_envelope).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__grid__fetch_grid_window_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "fetch_grid_window",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_session = <RustOpaqueNom<GridSession>>::sse_decode(&mut deserializer);
+            let api_request_jcs = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::ProblemDetailsDto>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::grid::fetch_grid_window(&api_session, api_request_jcs)
+                                .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -318,14 +392,14 @@ fn wire__crate__api__open_grid_session_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api__core = <RustOpaqueNom<AifinaLocalCore>>::sse_decode(&mut deserializer);
+            let api_core = <RustOpaqueNom<AifinaLocalCore>>::sse_decode(&mut deserializer);
             let api_view_key = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::ProblemDetailsDto>(
                     (move || async move {
                         let output_ok =
-                            crate::api::open_grid_session(&api__core, api_view_key).await?;
+                            crate::api::open_grid_session(&api_core, api_view_key).await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -374,6 +448,36 @@ fn wire__crate__api__open_local_core_impl(
                             api_authority_seal_dir,
                         )
                         .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__query_metadata_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    core: impl CstDecode<RustOpaqueNom<AifinaLocalCore>>,
+    view_key: impl CstDecode<String>,
+    filters_jcs: impl CstDecode<String>,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::DcoCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "query_metadata",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let api_core = core.cst_decode();
+            let api_view_key = view_key.cst_decode();
+            let api_filters_jcs = filters_jcs.cst_decode();
+            move |context| async move {
+                transform_result_dco::<_, _, crate::api::ProblemDetailsDto>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::query_metadata(&api_core, api_view_key, api_filters_jcs)
+                                .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -2060,6 +2164,16 @@ mod io {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn frbgen_aifina_bridge_wire__crate__api__grid__apply_form_edit(
+        port_: i64,
+        ptr_: *mut u8,
+        rust_vec_len_: i32,
+        data_len_: i32,
+    ) {
+        wire__crate__api__grid__apply_form_edit_impl(port_, ptr_, rust_vec_len_, data_len_)
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn frbgen_aifina_bridge_wire__crate__api__authority_write_mode(
         port_: i64,
         ptr_: *mut u8,
@@ -2077,6 +2191,16 @@ mod io {
         data_len_: i32,
     ) {
         wire__crate__api__dispatch_command_impl(port_, ptr_, rust_vec_len_, data_len_)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn frbgen_aifina_bridge_wire__crate__api__grid__fetch_grid_window(
+        port_: i64,
+        ptr_: *mut u8,
+        rust_vec_len_: i32,
+        data_len_: i32,
+    ) {
+        wire__crate__api__grid__fetch_grid_window_impl(port_, ptr_, rust_vec_len_, data_len_)
     }
 
     #[unsafe(no_mangle)]
@@ -2142,6 +2266,16 @@ mod io {
         data_len_: i32,
     ) {
         wire__crate__api__open_local_core_impl(port_, ptr_, rust_vec_len_, data_len_)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn frbgen_aifina_bridge_wire__crate__api__query_metadata(
+        port_: i64,
+        core: usize,
+        view_key: *mut wire_cst_list_prim_u_8_strict,
+        filters_jcs: *mut wire_cst_list_prim_u_8_strict,
+    ) {
+        wire__crate__api__query_metadata_impl(port_, core, view_key, filters_jcs)
     }
 
     #[unsafe(no_mangle)]

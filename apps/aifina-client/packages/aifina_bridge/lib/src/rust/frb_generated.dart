@@ -6,6 +6,7 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api.dart';
+import 'api/grid.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -77,7 +78,7 @@ class AifinaRustLib
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1033214410;
+  int get rustContentHash => -101527513;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -89,11 +90,21 @@ class AifinaRustLib
 }
 
 abstract class AifinaRustLibApi extends BaseApi {
+  Future<String> crateApiGridApplyFormEdit({
+    required FormSession session,
+    required String requestJcs,
+  });
+
   Future<String> crateApiAuthorityWriteMode({required AifinaLocalCore core});
 
   Future<CommandReceiptDto> crateApiDispatchCommand({
     required AifinaLocalCore core,
     required CommandEnvelopeDto envelope,
+  });
+
+  Future<String> crateApiGridFetchGridWindow({
+    required GridSession session,
+    required String requestJcs,
   });
 
   Future<String> crateApiFetchUiSchemaV2({
@@ -134,6 +145,12 @@ abstract class AifinaRustLibApi extends BaseApi {
     required String osVaultMode,
     required KeystoreUnlockCredential credential,
     required String authoritySealDir,
+  });
+
+  Future<String> crateApiQueryMetadata({
+    required AifinaLocalCore core,
+    required String viewKey,
+    required String filtersJcs,
   });
 
   Future<(BinaryDocumentMeta, Uint8List)> crateApiRenderDocumentPdfA({
@@ -197,6 +214,41 @@ class AifinaRustLibApiImpl extends AifinaRustLibApiImplPlatform
     required super.generalizedFrbRustBinding,
     required super.portManager,
   });
+
+  @override
+  Future<String> crateApiGridApplyFormEdit({
+    required FormSession session,
+    required String requestJcs,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_RustOpaque_FormSession(session, serializer);
+          sse_encode_String(requestJcs, serializer);
+          final raw_ = serializer.intoRaw();
+          return wire.wire__crate__api__grid__apply_form_edit(
+            port_,
+            raw_.ptr,
+            raw_.rustVecLen,
+            raw_.dataLen,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_problem_details_dto,
+        ),
+        constMeta: kCrateApiGridApplyFormEditConstMeta,
+        argValues: [session, requestJcs],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiGridApplyFormEditConstMeta => const TaskConstMeta(
+    debugName: "apply_form_edit",
+    argNames: ["session", "requestJcs"],
+  );
 
   @override
   Future<String> crateApiAuthorityWriteMode({required AifinaLocalCore core}) {
@@ -263,6 +315,42 @@ class AifinaRustLibApiImpl extends AifinaRustLibApiImplPlatform
     debugName: "dispatch_command",
     argNames: ["core", "envelope"],
   );
+
+  @override
+  Future<String> crateApiGridFetchGridWindow({
+    required GridSession session,
+    required String requestJcs,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_RustOpaque_GridSession(session, serializer);
+          sse_encode_String(requestJcs, serializer);
+          final raw_ = serializer.intoRaw();
+          return wire.wire__crate__api__grid__fetch_grid_window(
+            port_,
+            raw_.ptr,
+            raw_.rustVecLen,
+            raw_.dataLen,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_problem_details_dto,
+        ),
+        constMeta: kCrateApiGridFetchGridWindowConstMeta,
+        argValues: [session, requestJcs],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiGridFetchGridWindowConstMeta =>
+      const TaskConstMeta(
+        debugName: "fetch_grid_window",
+        argNames: ["session", "requestJcs"],
+      );
 
   @override
   Future<String> crateApiFetchUiSchemaV2({
@@ -536,6 +624,36 @@ class AifinaRustLibApiImpl extends AifinaRustLibApiImplPlatform
       "credential",
       "authoritySealDir",
     ],
+  );
+
+  @override
+  Future<String> crateApiQueryMetadata({
+    required AifinaLocalCore core,
+    required String viewKey,
+    required String filtersJcs,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final arg0 = cst_encode_RustOpaque_AifinaLocalCore(core);
+          final arg1 = cst_encode_String(viewKey);
+          final arg2 = cst_encode_String(filtersJcs);
+          return wire.wire__crate__api__query_metadata(port_, arg0, arg1, arg2);
+        },
+        codec: DcoCodec(
+          decodeSuccessData: dco_decode_String,
+          decodeErrorData: dco_decode_problem_details_dto,
+        ),
+        constMeta: kCrateApiQueryMetadataConstMeta,
+        argValues: [core, viewKey, filtersJcs],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiQueryMetadataConstMeta => const TaskConstMeta(
+    debugName: "query_metadata",
+    argNames: ["core", "viewKey", "filtersJcs"],
   );
 
   @override

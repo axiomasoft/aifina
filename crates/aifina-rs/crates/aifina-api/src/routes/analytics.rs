@@ -49,6 +49,58 @@ pub(crate) async fn query(
     }
 }
 
+#[utoipa::path(post,path="/api/v1/analytics/grid-window",tag="analytics",
+    request_body(content=Object,description="queryEpoch, account filters, optional composite cursor and limit (80–200)"),
+    responses((status=200,description="Canonical grid window with pinned footer"),(status=403,description="Report scope denied"),(status=422,description="Invalid window")))]
+pub(crate) async fn grid_window(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    use aifina_studio::adapters::grid_window::{WindowRequest, fetch_window};
+    let request: WindowRequest = match serde_json::from_value(c.parsed_body.clone()) {
+        Ok(request) => request,
+        Err(e) => {
+            return jcs_problem_response(
+                &ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+                    .with_status(422),
+            );
+        }
+    };
+    match fetch_window(s.semantic_query.as_ref(), &c.tenant_ctx, &request).await {
+        Ok(window) => crate::wire::jcs_json_response(axum::http::StatusCode::OK, &window, &[]),
+        Err(e) => jcs_problem_response(&e),
+    }
+}
+
+/// Compute a transient draft patch before a document is submitted to CommandBus.
+#[utoipa::path(post,path="/api/v1/ui/form-preview",tag="studio",request_body(content=Object,description="Direct-entry row, field, currency, minor and clientOpId"),
+responses((status=200,description="Acknowledged field patch"),(status=422,description="Invalid edit")))]
+pub(crate) async fn form_preview(Extension(c): Extension<PipelineRequestContext>) -> Response {
+    use aifina_studio::adapters::form_edit::DraftForm;
+    let result = serde_json::from_value(c.parsed_body)
+        .map_err(|e| {
+            ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+                .with_status(422)
+        })
+        .and_then(|input| DraftForm::edit(&mut None, input));
+    match result {
+        Ok(receipt) => crate::wire::jcs_json_response(axum::http::StatusCode::OK, &receipt, &[]),
+        Err(e) => jcs_problem_response(&e),
+    }
+}
+
+/// Serve the shared built-in screen through the authenticated pipeline.
+#[utoipa::path(get,path="/api/v1/ui/screens/ledger.manual_memo",tag="studio",responses((status=200,description="Managed form schema")))]
+pub(crate) async fn account_screen() -> Response {
+    match serde_json::from_str::<serde_json::Value>(aifina_studio::adapters::ACCOUNT_CARD_SCHEMA) {
+        Ok(schema) => crate::wire::jcs_json_response(axum::http::StatusCode::OK, &schema, &[]),
+        Err(e) => jcs_problem_response(
+            &ProblemDetails::from_code("aifina.studio.invalid_schema", e.to_string())
+                .with_status(500),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,9 +121,9 @@ mod tests {
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
-    #[tokio::test]
-    async fn analytics_smoke_report_smoke_http_dispatch_and_canonical_money()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn seeded_router(
+        seed: impl FnOnce(&rusqlite::Connection, &OrgId) -> Result<(), Box<dyn std::error::Error>>,
+    ) -> Result<(tempfile::TempDir, axum::Router), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("ledger.sqlite");
         let org = OrgId::generate();
@@ -81,19 +133,7 @@ mod tests {
             "../../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
         ))?;
         db.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,1,'Company','DE','EUR','LEGAL_ENTITY',1,'ACTIVE','{}')",[org.as_str()])?;
-        db.execute_batch(&cash_and_receivable_accounts(org.as_str(), "EUR"))?;
-        let entry = JournalEntryId::generate();
-        let mut f = JournalFixture::new(
-            org.as_str(),
-            "operator",
-            entry.as_str(),
-            "2026-03-06",
-            CASH_VERSION,
-            RECEIVABLE_VERSION,
-        );
-        f.amount = 51;
-        f.currency = "EUR";
-        db.execute_batch(&f.sql()?.complete())?;
+        seed(&db, &org)?;
         db.execute_batch("COMMIT")?;
         let pool = PgPool::connect_lazy("postgres://unused@localhost/unused")?;
         let router = Arc::new(PlacementRouter::new_empty());
@@ -147,7 +187,75 @@ mod tests {
                 read_sensitive: true,
             },
         );
-        let app = build_router(Arc::new(state));
+        Ok((dir, build_router(Arc::new(state))))
+    }
+
+    #[tokio::test]
+    async fn grid_window_smoke_http() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, app) = seeded_router(|db, org| {
+            db.execute_batch(&aifina_testkit::journal_grid::seed(org)?)?;
+            Ok(())
+        })?;
+        let url = "/api/v1/analytics/grid-window";
+        let denied = app
+            .clone()
+            .oneshot(Request::post(url).body(Body::empty())?)
+            .await?;
+        assert_eq!(denied.status(), 401);
+        let post = async |url: &str, q: Value| -> Result<_, Box<dyn std::error::Error>> {
+            let req = Request::post(url)
+                .header("Authorization", "Bearer reader")
+                .header("Content-Type", "application/json")
+                .body(Body::from(canonicalize_jcs_bytes(&q)?))?;
+            let reply = app.clone().oneshot(req).await?;
+            let status = reply.status();
+            let bytes = reply.into_body().collect().await?.to_bytes();
+            let value: Value = serde_json::from_slice(&bytes)?;
+            assert_eq!(bytes.as_ref(), canonicalize_jcs_bytes(&value)?);
+            Ok((status, value))
+        };
+        for limit in [79, 201] {
+            assert_eq!(
+                post(url, aifina_testkit::journal_grid::request(limit))
+                    .await?
+                    .0,
+                422
+            );
+        }
+        assert_eq!(
+            post(url, aifina_testkit::journal_grid::request(200))
+                .await?
+                .0,
+            200
+        );
+        aifina_testkit::journal_grid::verify(async |q| {
+            let (status, value) = post(url, q).await?;
+            assert_eq!(status, 200, "{value}");
+            Ok(value)
+        })
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn analytics_smoke_report_smoke_http_dispatch_and_canonical_money()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, app) = seeded_router(|db, org| {
+            db.execute_batch(&cash_and_receivable_accounts(org.as_str(), "EUR"))?;
+            let entry = JournalEntryId::generate();
+            let mut f = JournalFixture::new(
+                org.as_str(),
+                "operator",
+                entry.as_str(),
+                "2026-03-06",
+                CASH_VERSION,
+                RECEIVABLE_VERSION,
+            );
+            f.amount = 51;
+            f.currency = "EUR";
+            db.execute_batch(&f.sql()?.complete())?;
+            Ok(())
+        })?;
         let body = json!({"viewKey":VIEW,"limit":10,"filters":{"bookCode":"MGMT","currency":"EUR","period":{"start":"2026-03-01","end":"2026-03-31"}}});
         let request = Request::post("/api/v1/analytics/query")
             .header("Authorization", "Bearer reader")

@@ -62,7 +62,14 @@ pub(super) fn page(
         "reports.card" => {
             let page = account_card(s, &p.request, PeriodAccess::Scoped, account()?, lines)
                 .map_err(invalid)?;
-            rows.extend(page.lines.into_iter().map(detail));
+            rows.extend(page.lines.into_iter().map(|line| {
+                let mut row = detail(line);
+                row["sortKey"] =
+                    aifina_analytics::reports::account_osv_and_card::key(line, s.pinned_watermark)
+                        .sort_key
+                        .into();
+                row
+            }));
             next_cursor = page.next_cursor;
         }
         "reports.drilldown" => {

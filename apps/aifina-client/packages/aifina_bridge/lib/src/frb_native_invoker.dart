@@ -13,6 +13,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge.dart';
 
 import '../aifina_bridge.dart';
 import 'rust/api.dart' as frb_api;
+import 'rust/api/grid.dart' as grid_api;
 
 /// Initializes the generated FRB v2 entrypoint [`AifinaRustLib`] once per isolate.
 ///
@@ -175,6 +176,15 @@ final class FrbNativeRustBridgeInvoker implements NativeRustBridgeInvoker {
   Future<String> authorityWriteMode() =>
       _guardFrbCall(() => frb_api.authorityWriteMode(core: _core));
 
+  Future<frb_api.GridSession>? _grid;
+  Future<frb_api.FormSession>? _form;
+
+  Future<Map<String,Object?>> formRequest(bool edit, String request) => _guardFrbCall(() async {
+    final raw=edit ? await grid_api.applyFormEdit(session:await (_form ??= frb_api.openFormSession(core:_core,docType:'ledger.manual_memo')), requestJcs:request) :
+      await grid_api.fetchGridWindow(session:await (_grid ??= frb_api.openGridSession(core:_core,viewKey:'reports.card')), requestJcs:request);
+    return jsonDecode(raw) as Map<String,Object?>;
+  });
+
   /// Stores raw attachment bytes into Local CAS (`vault://sha256/...`) via FRB v2 CST+DCO.
   Future<String> storeAttachmentBytes(
     Uint8List bytes, {
@@ -326,6 +336,8 @@ final class FrbNativeRustBridgeInvoker implements NativeRustBridgeInvoker {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    unawaited(_grid?.then((session)=>session.dispose()));
+    unawaited(_form?.then((session)=>session.dispose()));
     _core.dispose();
   }
 }

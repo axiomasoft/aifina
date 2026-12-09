@@ -112,7 +112,7 @@ fn validate_master_password(password: &[u8]) -> Result<(), ProblemDetailsDto> {
     Ok(())
 }
 
-fn problem_from_core(p: ProblemDetails) -> ProblemDetailsDto {
+pub(crate) fn problem_from_core(p: ProblemDetails) -> ProblemDetailsDto {
     ProblemDetailsDto {
         r#type: p.problem_type,
         code: p.code,
@@ -245,3 +245,19 @@ impl LocalCoreEngine {
 
 #[cfg(test)]
 mod ukep_smoke;
+
+impl LocalCoreEngine {
+    pub(crate) async fn grid_window(
+        &self,
+        request: &aifina_studio::adapters::grid_window::WindowRequest,
+    ) -> Result<aifina_studio::domain::grid_window::GridWindowDto, ProblemDetailsDto> {
+        let ctx = self.local_tenant_context(aifina_core::CommandReceiptId::generate())?;
+        aifina_studio::adapters::grid_window::fetch_window(
+            &crate::adapters::NativeSemanticQuery(self.host.clone()),
+            &ctx,
+            request,
+        )
+        .await
+        .map_err(problem_from_core)
+    }
+}

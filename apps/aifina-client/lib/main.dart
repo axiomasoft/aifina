@@ -9,7 +9,8 @@ library;
 import 'dart:async';
 import 'dart:io';
 
-import 'package:aifina_ui/aifina_ui.dart';
+import 'src/ui_schema/af_form_renderer.dart';
+import 'src/grid/ax_windowed_grid_source.dart';
 import 'package:flutter/widgets.dart';
 
 import 'main_desktop.dart';
@@ -99,6 +100,8 @@ final class BootstrappedAifinaClient {
     this.transport,
     this.lifecycle,
     this.initialSchema,
+    this.formTransport,
+    this.initialFilters,
     this.writeMode,
     this.unlockProblem,
   });
@@ -106,6 +109,8 @@ final class BootstrappedAifinaClient {
   final AifinaTransport? transport;
   final AifinaLifecycleCoordinator? lifecycle;
   final UiSchemaV2? initialSchema;
+  final ManagedFormTransport? formTransport;
+  final Json? initialFilters;
   final String? writeMode;
   final ProblemDetails? unlockProblem;
 }
@@ -127,6 +132,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         transport: transport,
         lifecycle: lifecycle,
         initialSchema: schema,
+        formTransport: transport,
         writeMode: 'CLOUD',
       );
     } on ProblemDetails catch (problem) {
@@ -157,6 +163,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
       transport: transport,
       lifecycle: lifecycle,
       initialSchema: schema,
+        formTransport: transport,
       writeMode: opened.writeMode,
     );
   } on ProblemDetails catch (problem) {
@@ -208,11 +215,14 @@ final class _AifinaAppState extends State<AifinaApp> {
         : AfWhitelabelThemeConsumer.reset(brightness: brightness);
     final UiSchemaV2? schema = widget.session.initialSchema;
     if (schema != null) {
+      final forms=widget.session.formTransport;
       return AfWhitelabelThemeScope(
         theme: brandTheme,
-        child: ManagedFormShellView(
+        child: AfFormRenderer(
           schema: schema,
-          previewAmount: widget.previewAmount,
+          preview: widget.previewAmount, initialFilters:widget.session.initialFilters,
+          window: forms==null?null:(q)=>forms.formRequest(false,q),
+          edit: forms==null?null:(q)=>forms.formRequest(true,q),
         ),
       );
     }

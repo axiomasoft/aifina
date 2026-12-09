@@ -306,6 +306,18 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         .merge(crate::adapters::metadata::router())
         .merge(crate::routes::tax_regcontent::router())
         .route(
+            "/api/v1/ui/screens/ledger.manual_memo",
+            get(crate::routes::analytics::account_screen),
+        )
+        .route(
+            "/api/v1/ui/form-preview",
+            post(crate::routes::analytics::form_preview),
+        )
+        .route(
+            "/api/v1/analytics/grid-window",
+            post(crate::routes::analytics::grid_window),
+        )
+        .route(
             "/api/v1/analytics/query",
             post(crate::routes::analytics::query),
         )

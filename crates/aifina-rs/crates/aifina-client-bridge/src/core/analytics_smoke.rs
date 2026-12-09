@@ -148,3 +148,37 @@ async fn analytics_smoke_report_smoke_native_post_and_compact()
     assert!(next["nextCursor"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn grid_window_smoke_native() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::api::{fetch_grid_window, open_grid_session};
+    let (_root, _db, _seal, org, init) = initialize().await?;
+    let tx = init.core.engine.host.begin_immediate_write().await?;
+    tx.conn()?
+        .execute_batch(&aifina_testkit::journal_grid::seed(&org)?)?;
+    tx.commit()?;
+    let form = crate::api::open_form_session(&init.core, "ledger.manual_memo".into(), None).await?;
+    let op = json!({"rowId":"row_01J00000000000000000000051","field":"amount","clientOpId":"cmd_01J00000000000000000000051","value":{"minor":"47","currency":"EUR"}});
+    let ack: Value = serde_json::from_str(&crate::api::apply_form_edit(
+        &form,
+        canonicalize_jcs_string(&op)?,
+    )?)?;
+    assert_eq!(ack["ackClientOpId"], op["clientOpId"]);
+    assert_eq!(ack["patch"][0]["value"], op["value"]);
+    let handle = open_grid_session(&init.core, "reports.card".into()).await?;
+    let oversized = aifina_testkit::journal_grid::request(81);
+    assert_eq!(
+        fetch_grid_window(&handle, canonicalize_jcs_string(&oversized)?)
+            .await
+            .err()
+            .ok_or("oversized window accepted")?
+            .status,
+        422
+    );
+    aifina_testkit::journal_grid::verify(async |q| {
+        let wire = fetch_grid_window(&handle, canonicalize_jcs_string(&q)?).await?;
+        Ok(serde_json::from_str(&wire)?)
+    })
+    .await?;
+    Ok(())
+}

@@ -1,0 +1,68 @@
+import {useLayoutEffect, useRef, useState} from 'react';
+import {parseMoneyDto, validateUiSchemaCatalog, type UiNodeBase, type UiSchemaV2} from '../transport/apiClient';
+import {AfDataGrid} from '../grid/AfDataGrid';
+import {type Filters, type FormTransport} from '../grid/gridTransport';
+
+function MoneyInput({node, currency, rowId, transport, nextId}: {
+  node:UiNodeBase; currency:string; rowId:string; transport:FormTransport; nextId:()=>string;
+}) {
+  const [draft,setDraft]=useState('');
+  const [error,setError]=useState('');
+  const confirmed=useRef('');
+  const latest=useRef('');
+  const input=useRef<HTMLInputElement>(null);
+  const caret=useRef<[number,number] | null>(null);
+  useLayoutEffect(()=>{
+    if(caret.current && input.current===document.activeElement)
+      input.current?.setSelectionRange(...caret.current);
+    caret.current=null;
+  },[draft]);
+  const submit=async () => {
+    const id=nextId(); latest.current=id;
+    try {
+      const ack=await transport.edit({rowId,field:node.bind?.slice(1) ?? node.id,
+        value:{currency,minor:draft},clientOpId:id});
+      if(latest.current!==id || ack.ackClientOpId!==id) return;
+      const value=parseMoneyDto(ack.patch[0]?.value);
+      if(input.current) caret.current=[input.current.selectionStart ?? 0,input.current.selectionEnd ?? 0];
+      confirmed.current=value.minor; setDraft(value.minor); setError('');
+    } catch(e) {if(latest.current===id) setError(String(e));}
+  };
+  return <label>{node.label} <input ref={input} value={draft} onChange={e=>{
+    latest.current='';setDraft(e.target.value);
+  }} onKeyDown={e=>{
+    if(e.nativeEvent.isComposing)return;
+    if(e.key==='Enter'){e.preventDefault();void submit();}
+    if(e.key==='Escape'){latest.current='';setDraft(confirmed.current);setError('');}
+  }} onBlur={()=>{if(draft!==confirmed.current)void submit();}}/>{error && <span role="alert">{error}</span>}</label>;
+}
+
+export function AfFormRenderer({schema,transport,initialFilters}:{
+  schema:UiSchemaV2; transport:FormTransport; initialFilters?:Filters|undefined;
+}) {
+  validateUiSchemaCatalog(schema);
+  const [selection,setSelection]=useState({filters:initialFilters,epoch:0});
+  const seq=useRef(0);
+  function render(node:UiNodeBase):React.ReactNode {
+    if(node.component==='AfField' && node.fieldKind==='money') return <MoneyInput key={node.id} node={node}
+      currency={selection.filters?.currency ?? 'EUR'} rowId={schema.revisionId.replace(/^.*?_/, 'row_')}
+      transport={transport} nextId={()=> 'cmd_'+String(++seq.current).padStart(26,'0')}/>;
+    if(node.component==='AfDataGrid') return <section key={node.id}>
+      <form onSubmit={event=>{
+        event.preventDefault();const data=new FormData(event.currentTarget);
+        const field=(k:string)=>String(data.get(k) ?? '');
+        setSelection({epoch:selection.epoch+1,filters:{accountId:field('accountId'),currency:field('currency'),
+          bookCode:field('bookCode'),period:{start:field('start'),end:field('end')}}});
+      }}>
+        {(['accountId','bookCode','currency','start','end'] as const).map(k=><label key={k}>{k}
+          <input required name={k} type={k==='start'||k==='end'?'date':'text'}
+            defaultValue={k==='start'||k==='end'?initialFilters?.period[k]:initialFilters?.[k]}/></label>)}
+        <button>Apply filters</button>
+      </form>
+      {selection.filters && node.queryRef==='reports.card' && <AfDataGrid key={selection.epoch} columns={node.columns ?? []}
+        epoch={selection.epoch} filters={selection.filters} transport={transport}/>}
+    </section>;
+    return <div key={node.id} data-af-component={node.component}>{node.label}{node.title}{node.children?.map(render)}</div>;
+  }
+  return <>{render(schema.root)}</>;
+}

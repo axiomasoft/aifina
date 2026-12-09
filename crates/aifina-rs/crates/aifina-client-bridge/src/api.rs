@@ -2,6 +2,8 @@
 //! CST+DCO. The desktop and mobile hosts share a managed runtime and WAL checkpoint lifecycle.
 
 mod conversions;
+pub mod grid;
+pub use grid::{apply_form_edit, fetch_grid_window};
 mod standalone;
 
 use std::sync::atomic::AtomicBool;
@@ -224,16 +226,13 @@ pub struct AifinaLocalCore {
 
 /// Opaque handle for an active virtualized `AxDataGrid` keyset cursor session.
 pub struct GridSession {
-    /// Target logical view key.
-    pub view_key: String,
+    pub(crate) engine: Arc<crate::core::LocalCoreEngine>,
+    pub(crate) state: std::sync::Mutex<Option<crate::grid_session::GridState>>,
 }
 
-/// Opaque handle for an active Managed Forms 2.0 `FormSession`.
+/// Opaque handle for a transient direct-entry form.
 pub struct FormSession {
-    /// Target document type.
-    pub doc_type: String,
-    /// Optional existing document identifier.
-    pub doc_id: Option<String>,
+    pub(crate) state: std::sync::Mutex<Option<aifina_studio::adapters::form_edit::DraftForm>>,
 }
 
 /// Selector for which of the 3 independent keystore slots unlocks the standalone database.
@@ -354,10 +353,10 @@ pub async fn fetch_ui_schema_v2(
 /// Opens an explicit `RustOpaque<GridSession>` for `AxDataGrid` virtualized scrolling.
 #[frb(serialize)]
 pub async fn open_grid_session(
-    _core: &RustOpaque<AifinaLocalCore>,
+    core: &RustOpaque<AifinaLocalCore>,
     view_key: String,
 ) -> Result<RustOpaque<GridSession>, ProblemDetailsDto> {
-    Ok(RustOpaque::new(GridSession { view_key }))
+    crate::grid_session::open_grid(core, view_key)
 }
 
 /// Opens an explicit `RustOpaque<FormSession>` for Managed Forms 2.0 T0/T1 interaction.
@@ -367,7 +366,7 @@ pub async fn open_form_session(
     doc_type: String,
     doc_id: Option<String>,
 ) -> Result<RustOpaque<FormSession>, ProblemDetailsDto> {
-    Ok(RustOpaque::new(FormSession { doc_type, doc_id }))
+    crate::grid_session::open_form(doc_type, doc_id)
 }
 
 /// Renders a PDF/A binary artifact using default CST+DCO zero-copy `Vec<u8>` (NO `#[frb(serialize)]`).
