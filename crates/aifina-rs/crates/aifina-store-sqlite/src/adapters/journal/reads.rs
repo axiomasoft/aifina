@@ -69,7 +69,7 @@ pub(crate) fn query(
         }
         JournalQuery::Turnover(currency, grain) => {
             let rows = conn
-                .prepare(include_str!(
+                .prepare_cached(include_str!(
                     "../../../sql/universal_journal/queries/turnovers.sql"
                 ))
                 .map_err(db)?
@@ -106,7 +106,7 @@ pub(crate) fn query(
         }
         JournalQuery::Profit(currency) => {
             let rows = conn
-                .prepare(include_str!(
+                .prepare_cached(include_str!(
                     "../../../sql/universal_journal/queries/profit.sql"
                 ))
                 .map_err(db)?

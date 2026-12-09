@@ -53,7 +53,7 @@ impl Repository<'_> {
             // Prepared once: in-process SQLite has no per-row round trip, only parse cost.
             let mut init = self
                 .conn
-                .prepare(include_str!(
+                .prepare_cached(include_str!(
                     "../../../sql/queries/metadata/initialize_stripe.sql"
                 ))
                 .map_err(db)?;
@@ -70,7 +70,7 @@ impl Repository<'_> {
         }
         let rows = self
             .conn
-            .prepare(include_str!(
+            .prepare_cached(include_str!(
                 "../../../sql/queries/metadata/lock_stripes.sql"
             ))
             .map_err(db)?
@@ -98,7 +98,7 @@ impl Repository<'_> {
         }
         let mut write = self
             .conn
-            .prepare(include_str!(
+            .prepare_cached(include_str!(
                 "../../../sql/queries/metadata/write_stripe.sql"
             ))
             .map_err(db)?;

@@ -13,7 +13,7 @@ impl Repository<'_> {
     ) -> Result<Vec<PostingLine>, ProblemDetails> {
         let lines = self
             .conn
-            .prepare(include_str!(
+            .prepare_cached(include_str!(
                 "../../../sql/queries/metadata/movement_lines.sql"
             ))
             .map_err(db)?

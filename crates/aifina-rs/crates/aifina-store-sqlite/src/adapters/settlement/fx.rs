@@ -375,7 +375,7 @@ async fn load_basis(
     item_id: Option<&PrefixedUlid>,
 ) -> Result<Vec<FxOpenItemBasis>, ProblemDetails> {
     let mut st = conn
-        .prepare(include_str!("../../../sql/fx_revaluation/load_basis.sql"))
+        .prepare_cached(include_str!("../../../sql/fx_revaluation/load_basis.sql"))
         .map_err(db_err)?;
     let raw: Vec<_> = st
         .query_map(

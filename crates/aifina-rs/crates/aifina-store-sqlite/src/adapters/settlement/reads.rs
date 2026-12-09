@@ -23,7 +23,7 @@ pub(crate) fn query(
     match q {
         SettlementQuery::OpenItems(f) => {
             let mut stmt = conn
-                .prepare(include_str!(
+                .prepare_cached(include_str!(
                     "../../../sql/settlement/queries/select_open_items_query.sql"
                 ))
                 .map_err(db_err)?;
@@ -50,7 +50,7 @@ pub(crate) fn query(
         }
         SettlementQuery::Batches(f) => {
             let mut stmt = conn
-                .prepare(include_str!(
+                .prepare_cached(include_str!(
                     "../../../sql/settlement/queries/select_batches_query.sql"
                 ))
                 .map_err(db_err)?;
@@ -70,7 +70,7 @@ pub(crate) fn query(
             }
             let mut out = Vec::with_capacity(parsed.len());
             let mut leg_stmt = conn
-                .prepare(include_str!(
+                .prepare_cached(include_str!(
                     "../../../sql/settlement/queries/select_batch_legs.sql"
                 ))
                 .map_err(db_err)?;
@@ -94,7 +94,7 @@ pub(crate) fn query(
         }
         SettlementQuery::Allocations(f) => {
             let mut stmt = conn
-                .prepare(include_str!(
+                .prepare_cached(include_str!(
                     "../../../sql/settlement/queries/select_allocations_view.sql"
                 ))
                 .map_err(db_err)?;
@@ -166,7 +166,7 @@ pub(crate) fn query(
         }
         SettlementQuery::Balances(f) => {
             let mut stmt = conn
-                .prepare(include_str!(
+                .prepare_cached(include_str!(
                     "../../../sql/settlement/queries/select_settlement_balances.sql"
                 ))
                 .map_err(db_err)?;

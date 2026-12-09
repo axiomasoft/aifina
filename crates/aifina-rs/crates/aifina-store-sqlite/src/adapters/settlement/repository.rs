@@ -69,7 +69,7 @@ impl<'a> SqliteSettlementRepository<'a> {
     fn load_legs_for_batch(&self, batch_id: &str) -> Result<Vec<SettlementLeg>, ProblemDetails> {
         let mut stmt = self
             .conn
-            .prepare(include_str!(
+            .prepare_cached(include_str!(
                 "../../../sql/settlement/queries/select_batch_legs.sql"
             ))
             .map_err(db_err)?;
@@ -100,7 +100,7 @@ impl SettlementRepository for SqliteSettlementRepository<'_> {
     ) -> Result<Vec<OpenItem>, ProblemDetails> {
         let mut stmt = self
             .conn
-            .prepare(include_str!(
+            .prepare_cached(include_str!(
                 "../../../sql/settlement/queries/select_scope_open_items.sql"
             ))
             .map_err(db_err)?;
@@ -130,7 +130,7 @@ impl SettlementRepository for SqliteSettlementRepository<'_> {
     ) -> Result<Option<OpenItem>, ProblemDetails> {
         let mut stmt = self
             .conn
-            .prepare(include_str!(
+            .prepare_cached(include_str!(
                 "../../../sql/settlement/queries/select_open_item_by_id.sql"
             ))
             .map_err(db_err)?;
@@ -150,7 +150,7 @@ impl SettlementRepository for SqliteSettlementRepository<'_> {
     ) -> Result<Vec<SettlementBatchWithLegs>, ProblemDetails> {
         let mut stmt = self
             .conn
-            .prepare(include_str!(
+            .prepare_cached(include_str!(
                 "../../../sql/settlement/queries/select_active_batches_for_scope.sql"
             ))
             .map_err(db_err)?;
@@ -193,7 +193,7 @@ impl SettlementRepository for SqliteSettlementRepository<'_> {
     ) -> Result<Option<SettlementBatchWithLegs>, ProblemDetails> {
         let mut stmt = self
             .conn
-            .prepare(include_str!(
+            .prepare_cached(include_str!(
                 "../../../sql/settlement/queries/select_batch_by_id.sql"
             ))
             .map_err(db_err)?;
@@ -263,7 +263,7 @@ impl SettlementRepository for SqliteSettlementRepository<'_> {
     ) -> Result<BusinessDate, ProblemDetails> {
         let mut stmt = self
             .conn
-            .prepare(include_str!(
+            .prepare_cached(include_str!(
                 "../../../sql/settlement/queries/select_closed_periods.sql"
             ))
             .map_err(db_err)?;

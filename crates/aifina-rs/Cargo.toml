@@ -243,7 +243,7 @@ linux-keyutils-keyring-store = "1.0.0"
 android-native-keyring-store = "1.0.0"
 ndk-context                  = "=0.1.1"
 jni                          = "=0.21.1"
-rusqlite                     = { version = "=0.43.0", default-features = false, features = ["functions", "vtab", "backup", "blob", "limits", "modern_sqlite"] }
+rusqlite                     = { version = "=0.43.0", default-features = false, features = ["functions", "vtab", "backup", "blob", "limits", "modern_sqlite", "cache"] }
 libsqlite3-sys               = { version = "=0.40.0", default-features = false }
 sqlite3mc-src                = "=207.1.0"
 sqlcipher-src                = "=421.0.0"

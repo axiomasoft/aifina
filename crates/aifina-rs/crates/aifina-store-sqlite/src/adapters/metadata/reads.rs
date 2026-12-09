@@ -37,7 +37,7 @@ impl Repository<'_> {
             MetadataQuery::DirectionTree(id) => {
                 let ids = self
                     .conn
-                    .prepare(include_str!(
+                    .prepare_cached(include_str!(
                         "../../../sql/queries/metadata/direction_tree.sql"
                     ))
                     .map_err(db)?
@@ -83,7 +83,7 @@ impl Repository<'_> {
                 let currency = CurrencyCode::parse(&ccy).map_err(invalid)?;
                 let lines = self
                     .conn
-                    .prepare(include_str!(
+                    .prepare_cached(include_str!(
                         "../../../sql/queries/metadata/read_line_ids.sql"
                     ))
                     .map_err(db)?
@@ -175,7 +175,7 @@ impl Repository<'_> {
                     .map_err(invalid)?;
                 let rows = self
                     .conn
-                    .prepare(include_str!(
+                    .prepare_cached(include_str!(
                         "../../../sql/queries/metadata/movement_tail.sql"
                     ))
                     .map_err(db)?
