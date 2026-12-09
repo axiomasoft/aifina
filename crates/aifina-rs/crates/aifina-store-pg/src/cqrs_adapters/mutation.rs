@@ -67,6 +67,21 @@ impl TxCommand {
             .map(MutationReceipt::Domain)
             .map_err(PgStoreError::Metadata);
         }
+        if aifina_migration::opening::command(key) {
+            let raw = aifina_core::canonicalize_jcs_string(payload)
+                .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+            return crate::adapters::onec_import::write(
+                tx,
+                self.migration_keyring.as_deref(),
+                ctx,
+                key,
+                &raw,
+                *now_ms,
+            )
+            .await
+            .map(MutationReceipt::Domain)
+            .map_err(PgStoreError::Metadata);
+        }
         let conn = tx.conn();
         use aifina_studio::application::overlay_sandbox::{PREVIEW, PUBLISH, ROLLBACK};
         if matches!(key.as_str(), PREVIEW | PUBLISH | ROLLBACK) {

@@ -213,11 +213,24 @@ impl MigrationSourceAdapter for AfmigAdapter<'_> {
                         }
                         out.stage_osv((&meta.name, ordinal), osv, &record)?;
                     } else {
+                        let amounts = if role == Subledger::UsnPaidLots.role() {
+                            record
+                                .get("gross_tot_minor_str")
+                                .and_then(Value::as_str)
+                                .map(minor)
+                                .transpose()?
+                                .map(|n| aifina_core::Money::new(n, aifina_core::CurrencyCode::RUB))
+                                .transpose()
+                                .map_err(|_| invalid("invalid paid lot gross"))?
+                                .map(|amount| StagedAmounts::Document { amount })
+                        } else {
+                            None
+                        };
                         out.stage(
                             role,
                             (&meta.name, ordinal),
                             &record,
-                            &StagedAmounts::Empty {},
+                            &amounts.unwrap_or(StagedAmounts::Empty {}),
                         )?;
                     }
                 }

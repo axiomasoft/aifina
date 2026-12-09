@@ -98,21 +98,8 @@ impl FileCustodyPort for PgFileCustody {
         let data = bytes.to_vec();
         let ctype = content_type.to_owned();
         Box::pin(async move {
-            let sha = hex::encode(Sha256::digest(&data));
-            let blob_ref = CustodyBlobRef(format!("vault://sha256/{sha}"));
-            let size_bytes = u64::try_from(data.len()).unwrap_or(0);
-            let size_i64 = i64::try_from(data.len()).map_err(|_| {
-                ProblemDetails::from_code(
-                    "aifina.http.payload_too_large",
-                    "custody blob exceeds i64 size bound",
-                )
-            })?;
             let (ctx, held_permit) = Self::resolve_call_ctx(&org);
-            let org_str = org.as_str().to_owned();
-            let bref_str = blob_ref.0.clone();
-            let sha_c = sha.clone();
-
-            let (inserted, _lsn) = self
+            let (receipt, _) = self
                 .router
                 .execute_fenced_write_with_admission(
                     &ctx,
@@ -121,41 +108,13 @@ impl FileCustodyPort for PgFileCustody {
                     ctx.visible_direction_ids.as_str(),
                     ctx.read_sensitive,
                     move |tx| {
-                        let o = org_str.clone();
-                        let br = bref_str.clone();
-                        let s = sha_c.clone();
-                        let ct = ctype.clone();
-                        let payload = data.clone();
-                        Box::pin(async move {
-                            let row = sqlx::query(
-                                "INSERT INTO public.custody_blob
-                                     (org_id, blob_ref, sha256_hex, content_type, size_bytes, payload_bytes)
-                                 VALUES ($1, $2, $3, $4, $5, $6)
-                                 ON CONFLICT (org_id, blob_ref) DO NOTHING
-                                 RETURNING blob_ref",
-                            )
-                            .bind(&o)
-                            .bind(&br)
-                            .bind(&s)
-                            .bind(&ct)
-                            .bind(size_i64)
-                            .bind(&payload)
-                            .fetch_optional(tx.conn())
-                            .await
-                            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-                            Ok(row.is_some())
-                        })
+                        let (org, data, ctype) = (org.clone(), data.clone(), ctype.clone());
+                        Box::pin(async move { retain_in_tx(tx, &org, &data, &ctype).await })
                     },
                 )
                 .await
                 .map_err(|e| e.to_problem_details())?;
-
-            Ok(CustodyPutReceipt {
-                blob_ref,
-                sha256_hex: sha,
-                size_bytes,
-                deduplicated: !inserted,
-            })
+            Ok(receipt)
         })
     }
 
@@ -437,4 +396,23 @@ impl FileCustodyPort for PgFileCustody {
             Ok(())
         })
     }
+}
+
+pub(crate) async fn retain_in_tx(
+    tx: &mut crate::TenantTx<'_>,
+    org: &OrgId,
+    data: &[u8],
+    ctype: &str,
+) -> Result<CustodyPutReceipt, PgStoreError> {
+    let sha256_hex = hex::encode(Sha256::digest(data));
+    let blob_ref = CustodyBlobRef(format!("vault://sha256/{sha256_hex}"));
+    let size = i64::try_from(data.len()).map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    let inserted=sqlx::query("INSERT INTO public.custody_blob(org_id,blob_ref,sha256_hex,content_type,size_bytes,payload_bytes) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(org_id,blob_ref) DO NOTHING")
+ .bind(org.as_str()).bind(&blob_ref.0).bind(&sha256_hex).bind(ctype).bind(size).bind(data).execute(tx.conn()).await.map_err(|e|PgStoreError::Backend(e.to_string()))?.rows_affected();
+    Ok(CustodyPutReceipt {
+        blob_ref,
+        sha256_hex,
+        size_bytes: data.len() as u64,
+        deduplicated: inserted == 0,
+    })
 }

@@ -55,3 +55,53 @@ impl SqliteLocalCommandBus {
         }
     }
 }
+
+pub(super) fn built_in_screen(id: &str) -> Option<&'static str> {
+    match id {
+        "migration.wizard" => Some(aifina_migration::opening::WIZARD),
+        "ledger.manual_memo" => Some(aifina_studio::adapters::ACCOUNT_CARD_SCHEMA),
+        _ => None,
+    }
+}
+impl SqliteLocalCommandBus {
+    pub(super) fn write_intake(
+        &self,
+        tx: &aifina_store_sqlite::standalone_db_opener::LocalImmediateTx,
+        ctx: &TenantCtx,
+        key: &str,
+        raw: &str,
+        data: Option<&Prepared>,
+        now: i64,
+    ) -> Result<Option<String>, ProblemDetails> {
+        if let Some(d) = data {
+            return aifina_store_sqlite::adapters::migration_ingest::write(
+                tx,
+                ctx,
+                d,
+                &self.migration_keyring,
+                now,
+            )
+            .map(Some);
+        }
+        if aifina_migration::opening::command(key) {
+            return aifina_store_sqlite::adapters::onec_import::write(
+                tx,
+                &self.migration_keyring,
+                self.cas.as_ref(),
+                ctx,
+                key,
+                raw,
+                now,
+            )
+            .map(Some);
+        }
+        Ok(None)
+    }
+}
+
+pub(super) fn authorize_command(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
+    if aifina_migration::opening::command(key) {
+        aifina_migration::opening::admit(ctx, key, true)?;
+    }
+    aifina_pack_ru_connector::assets_repo::check_register_scope(ctx, key)
+}

@@ -48,8 +48,14 @@ pub(super) struct BalanceAmounts {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(super) enum StagedAmounts {
-    Document { amount: Money },
-    Balance { balances: BalanceAmounts },
+    Document {
+        amount: Money,
+    },
+    Balance {
+        account: Option<String>,
+        analytical: bool,
+        balances: BalanceAmounts,
+    },
     Empty {},
 }
 
@@ -132,7 +138,12 @@ impl NormalizedImport {
             "CONTROL_OSV",
             location,
             &identity,
-            &StagedAmounts::Balance { balances },
+            &StagedAmounts::Balance {
+                account: crate::mapper::ai_coa_mapper::prompt_code(&row.account)
+                    .then(|| row.account.clone()),
+                analytical: !row.subconto.is_empty(),
+                balances,
+            },
         )?;
         self.osv.push(row);
         Ok(())
