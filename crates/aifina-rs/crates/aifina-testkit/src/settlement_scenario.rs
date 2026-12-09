@@ -8,6 +8,7 @@ mod fx_clauses;
 mod fx_conversion_checks;
 pub(crate) mod fx_helpers;
 mod fx_post_restart;
+mod paging;
 mod post_restart;
 
 use crate::document_scenario::Call;

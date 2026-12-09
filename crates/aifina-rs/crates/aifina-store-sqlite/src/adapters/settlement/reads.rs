@@ -4,29 +4,76 @@ use aifina_core::{
     CurrencyCode, JournalEntryId, Money, PartyId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
 use aifina_ledger::adapters::settlement_queries::{
-    SettlementAccountTurnoverRow, SettlementAllocationViewRow, SettlementQuery,
+    AccountCursor, AllocationsAccess, BatchesAccess, CreatedCursor, OpenItemCursor,
+    OpenItemsAccess, PageSize, SettlementAccountTurnoverRow, SettlementAllocationViewRow,
+    SettlementQuery, trim_page,
 };
 use aifina_ledger::domain::coa::BookScope;
 use aifina_ledger::domain::settlement::SettlementBatchWithLegs;
+use aifina_ports::QueryPage;
 use rusqlite::Connection;
-use serde_json::Value;
 
 use super::codec::{batch_from_row, leg_from_row, open_item_from_row};
 use super::db_err;
+
+macro_rules! queries_sql {
+    ($($name:ident = $head:literal + $tail:literal;)*) => {$(
+        const $name: &str = concat!(
+            include_str!(concat!("../../../sql/settlement/queries/", $head)),
+            include_str!(concat!("../../../sql/settlement/queries/", $tail)),
+        );
+    )*};
+}
+
+// One static statement per index path (see `OpenItemsAccess` and friends): the driving filter is
+// a plain equality, so SQLite picks the matching index instead of scanning behind
+// `?n IS NULL OR ...`. Every variant takes the same binds, in the same order.
+queries_sql! {
+    OPEN_ITEMS_BY_ID = "open_items_head.sql" + "open_items_by_id.sql";
+    OPEN_ITEMS_BY_PARTY = "open_items_head.sql" + "open_items_by_party.sql";
+    OPEN_ITEMS_SCAN = "open_items_head.sql" + "open_items_scan.sql";
+    BATCHES_BY_ID = "batches_head.sql" + "batches_by_id.sql";
+    BATCHES_BY_OPEN_ITEM = "batches_head.sql" + "batches_by_open_item.sql";
+    BATCHES_SCAN = "batches_head.sql" + "batches_scan.sql";
+    ALLOCATIONS_BY_ID = "allocations_head.sql" + "allocations_by_id.sql";
+    ALLOCATIONS_SCAN = "allocations_head.sql" + "allocations_scan.sql";
+}
+
+/// SQLite `LIMIT`: a negative bound means no limit.
+fn limit(size: Option<PageSize>) -> i64 {
+    size.map_or(-1, PageSize::fetch_limit)
+}
+
+fn created_key(cursor: Option<&CreatedCursor>) -> (i64, String) {
+    cursor.map_or_else(
+        || (CreatedCursor::START.0, CreatedCursor::START.1.to_owned()),
+        |c| (c.created_at_ms(), c.id().to_owned()),
+    )
+}
 
 pub(crate) fn query(
     conn: &Connection,
     ctx: &TenantCtx,
     q: SettlementQuery,
-) -> Result<Value, ProblemDetails> {
+) -> Result<QueryPage, ProblemDetails> {
     let org = ctx.org_id.as_str();
     match q {
         SettlementQuery::OpenItems(f) => {
-            let mut stmt = conn
-                .prepare_cached(include_str!(
-                    "../../../sql/settlement/queries/select_open_items_query.sql"
-                ))
-                .map_err(db_err)?;
+            let sql = match f.access() {
+                OpenItemsAccess::ById => OPEN_ITEMS_BY_ID,
+                OpenItemsAccess::ByParty => OPEN_ITEMS_BY_PARTY,
+                OpenItemsAccess::Scan => OPEN_ITEMS_SCAN,
+            };
+            let (after_date, after_id) = f.cursor.as_ref().map_or_else(
+                || {
+                    (
+                        OpenItemCursor::START.0.to_owned(),
+                        OpenItemCursor::START.1.to_owned(),
+                    )
+                },
+                |c| (c.economic_date(), c.id().to_owned()),
+            );
+            let mut stmt = conn.prepare_cached(sql).map_err(db_err)?;
             let ccy = f.currency.map(|c| c.as_str().to_owned());
             let rows = stmt
                 .query_map(
@@ -38,6 +85,9 @@ pub(crate) fn query(
                         ccy,
                         f.status.map(|s| s.as_str()),
                         f.open_item_id.as_ref().map(PrefixedUlid::as_str),
+                        after_date,
+                        after_id,
+                        limit(f.page_size),
                     ],
                     |r| Ok(open_item_from_row(r)),
                 )
@@ -46,20 +96,28 @@ pub(crate) fn query(
             for r in rows {
                 items.push(r.map_err(db_err)??);
             }
-            serde_json::to_value(&items).map_err(db_err)
+            let next_cursor = trim_page(&mut items, f.page_size, |i| {
+                OpenItemCursor::new(i.economic_date, i.id.clone())
+            });
+            page(&items, next_cursor)
         }
         SettlementQuery::Batches(f) => {
-            let mut stmt = conn
-                .prepare_cached(include_str!(
-                    "../../../sql/settlement/queries/select_batches_query.sql"
-                ))
-                .map_err(db_err)?;
+            let sql = match f.access() {
+                BatchesAccess::ById => BATCHES_BY_ID,
+                BatchesAccess::ByOpenItem => BATCHES_BY_OPEN_ITEM,
+                BatchesAccess::Scan => BATCHES_SCAN,
+            };
+            let (after_ms, after_id) = created_key(f.cursor.as_ref());
+            let mut stmt = conn.prepare_cached(sql).map_err(db_err)?;
             let rows = stmt
                 .query_map(
                     rusqlite::params![
                         org,
                         f.batch_id.as_ref().map(PrefixedUlid::as_str),
                         f.open_item_id.as_ref().map(PrefixedUlid::as_str),
+                        after_ms,
+                        after_id,
+                        limit(f.page_size),
                     ],
                     |r| Ok(batch_from_row(r)),
                 )
@@ -68,6 +126,9 @@ pub(crate) fn query(
             for r in rows {
                 parsed.push(r.map_err(db_err)??);
             }
+            let next_cursor = trim_page(&mut parsed, f.page_size, |(b, _)| {
+                CreatedCursor::new(b.created_at_ms, b.id.clone())
+            });
             let mut out = Vec::with_capacity(parsed.len());
             let mut leg_stmt = conn
                 .prepare_cached(include_str!(
@@ -90,17 +151,24 @@ pub(crate) fn query(
                     is_unallocated,
                 });
             }
-            serde_json::to_value(&out).map_err(db_err)
+            page(&out, next_cursor)
         }
         SettlementQuery::Allocations(f) => {
-            let mut stmt = conn
-                .prepare_cached(include_str!(
-                    "../../../sql/settlement/queries/select_allocations_view.sql"
-                ))
-                .map_err(db_err)?;
+            let sql = match f.access() {
+                AllocationsAccess::ById => ALLOCATIONS_BY_ID,
+                AllocationsAccess::Scan => ALLOCATIONS_SCAN,
+            };
+            let (after_ms, after_id) = created_key(f.cursor.as_ref());
+            let mut stmt = conn.prepare_cached(sql).map_err(db_err)?;
             let rows = stmt
                 .query_map(
-                    rusqlite::params![org, f.batch_id.as_ref().map(PrefixedUlid::as_str)],
+                    rusqlite::params![
+                        org,
+                        f.batch_id.as_ref().map(PrefixedUlid::as_str),
+                        after_ms,
+                        after_id,
+                        limit(f.page_size),
+                    ],
                     |row| {
                         let ccy_s: String = row.get(12)?;
                         let fccy_s: String = row.get(13)?;
@@ -162,7 +230,10 @@ pub(crate) fn query(
                     created_at_ms: created,
                 });
             }
-            serde_json::to_value(&out).map_err(db_err)
+            let next_cursor = trim_page(&mut out, f.page_size, |a| {
+                CreatedCursor::new(a.created_at_ms, a.id.clone())
+            });
+            page(&out, next_cursor)
         }
         SettlementQuery::Balances(f) => {
             let mut stmt = conn
@@ -179,6 +250,10 @@ pub(crate) fn query(
                         f.period_id.as_deref(),
                         f.party_id.as_ref().map(PartyId::as_str),
                         f.contract_id.as_ref().map(PrefixedUlid::as_str),
+                        f.cursor
+                            .as_ref()
+                            .map_or(AccountCursor::START, AccountCursor::account_code),
+                        limit(f.page_size),
                     ],
                     |row| {
                         Ok((
@@ -204,8 +279,24 @@ pub(crate) fn query(
                     net_balance: Money::new(net, f.currency).map_err(db_err)?,
                 });
             }
-            serde_json::to_value(&out).map_err(db_err)
+            let next_cursor = trim_page(&mut out, f.page_size, |r| {
+                AccountCursor::new(&r.account_code)
+            });
+            page(&out, next_cursor)
         }
-        SettlementQuery::FxRevaluations(f) => super::fx::query_fx_revaluations(conn, ctx, f),
+        SettlementQuery::FxRevaluations(f) => Ok(QueryPage {
+            data: super::fx::query_fx_revaluations(conn, ctx, f)?,
+            next_cursor: None,
+        }),
     }
+}
+
+fn page<T: serde::Serialize>(
+    rows: &[T],
+    next_cursor: Option<String>,
+) -> Result<QueryPage, ProblemDetails> {
+    Ok(QueryPage {
+        data: serde_json::to_value(rows).map_err(db_err)?,
+        next_cursor,
+    })
 }

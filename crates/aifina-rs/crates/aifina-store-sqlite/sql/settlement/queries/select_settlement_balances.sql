@@ -1,3 +1,5 @@
+-- Keyset by account code. Period, party and contract stay residual checks: no fin_journal_line
+-- index leads with them, and the read aggregates the org's sealed lines of one book anyway.
 SELECT
     av.code AS account_code,
     e.book_code,
@@ -13,5 +15,7 @@ WHERE e.org_id = ?1
   AND (?4 IS NULL OR e.posting_period = ?4)
   AND (?5 IS NULL OR l.party_id = ?5)
   AND (?6 IS NULL OR l.contract_id = ?6)
+  AND av.code > ?7
 GROUP BY av.code, e.book_code
-ORDER BY av.code COLLATE BINARY ASC;
+ORDER BY av.code COLLATE BINARY ASC
+LIMIT ?8;

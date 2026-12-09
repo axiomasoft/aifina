@@ -6,6 +6,3 @@ SELECT
 FROM fin_settlement_allocation a
 JOIN fin_open_item oi ON oi.org_id = a.org_id AND oi.id = a.invoice_item_id
 JOIN fin_journal_entry e ON e.org_id = a.org_id AND e.id = a.clearing_entry_id
-WHERE a.org_id = ?1
-  AND (?2 IS NULL OR a.id = ?2)
-ORDER BY a.created_at ASC, a.id COLLATE BINARY ASC;

@@ -125,6 +125,44 @@ pub(crate) async fn query(
     .map_err(|e| e.to_string())
 }
 
+/// `QueryPage.next_cursor` carries the keyset position of the last row until the final page.
+async fn assert_next_cursor(q: &PgSemanticQuery, c: &TenantCtx) -> Result<(), String> {
+    let page = |filters: Value| {
+        q.execute(
+            c,
+            QueryRequest {
+                view_key: "fin.open_items".into(),
+                filters,
+                cursor: None,
+                limit: 1,
+            },
+        )
+    };
+    let all = page(json!({})).await.map_err(|e| e.to_string())?.data;
+    let rows = all.as_array().ok_or("open items")?;
+    let first = page(json!({"pageSize": 2}))
+        .await
+        .map_err(|e| e.to_string())?;
+    let expected = format!(
+        "{}|{}",
+        rows[1]["economicDate"].as_str().ok_or("economicDate")?,
+        rows[1]["id"].as_str().ok_or("id")?
+    );
+    if first.next_cursor.as_deref() != Some(expected.as_str()) {
+        return Err(format!(
+            "nextCursor {:?}, expected {expected}",
+            first.next_cursor
+        ));
+    }
+    let last = page(json!({"pageSize": rows.len()}))
+        .await
+        .map_err(|e| e.to_string())?;
+    if last.next_cursor.is_some() {
+        return Err("a page holding every row must not return a cursor".to_owned());
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn settlement_pg19_restart_rls_upgrade_http_and_concurrent_race() -> Result<(), String> {
     static INSTANCE: OnceLock<Result<TestPg19, String>> = OnceLock::new();
@@ -202,6 +240,7 @@ async fn settlement_pg19_restart_rls_upgrade_http_and_concurrent_race() -> Resul
             async |key: &str, v| query(&reads, &c, key, v).await,
         )
         .await?;
+    assert_next_cursor(&reads, &c).await?;
     fx_state
         .exercise_fx_after_restart(
             async |call| command(&bus, &c, call).await,

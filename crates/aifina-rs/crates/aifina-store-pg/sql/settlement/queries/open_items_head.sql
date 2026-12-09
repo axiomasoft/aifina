@@ -7,11 +7,3 @@ SELECT
     oi.advance_vat_invoice_id, oi.status, oi.created_at, oi.updated_at, e.functional_currency
 FROM public.fin_open_item oi
 JOIN public.fin_journal_entry e ON e.org_id = oi.org_id AND e.id = oi.source_entry_id
-WHERE oi.org_id = $1
-  AND ($2::TEXT IS NULL OR oi.book_code = $2)
-  AND ($3::TEXT IS NULL OR oi.party_id = $3)
-  AND ($4::TEXT IS NULL OR oi.contract_id = $4)
-  AND ($5::TEXT IS NULL OR oi.currency = $5)
-  AND ($6::TEXT IS NULL OR oi.status = $6)
-  AND ($7::TEXT IS NULL OR oi.id = $7)
-ORDER BY oi.economic_date ASC, oi.id COLLATE "C" ASC;

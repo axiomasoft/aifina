@@ -881,6 +881,7 @@ dependencies = [
  "hex",
  "jiff 0.2.46",
  "rust_xlsxwriter",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
