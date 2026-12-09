@@ -76,8 +76,10 @@ impl<'de> Deserialize<'de> for BusinessDate {
 }
 
 /// Inclusive calendar date interval `[start, end]` where `start <= end`.
+///
+/// Deserialization goes through [`DateRange::new`] so an inverted wire range is rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", try_from = "DateRangeWire")]
 pub struct DateRange {
     /// Inclusive start date.
     pub start: BusinessDate,
@@ -94,5 +96,20 @@ impl DateRange {
             )));
         }
         Ok(Self { start, end })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DateRangeWire {
+    start: BusinessDate,
+    end: BusinessDate,
+}
+
+impl TryFrom<DateRangeWire> for DateRange {
+    type Error = MoneyError;
+
+    fn try_from(raw: DateRangeWire) -> Result<Self, Self::Error> {
+        Self::new(raw.start, raw.end)
     }
 }
