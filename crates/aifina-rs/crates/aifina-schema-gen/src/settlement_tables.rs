@@ -120,6 +120,19 @@ pub fn new_tables() -> Vec<TableSpec> {
                 unique: false,
                 where_clause: Some("status = 'OPEN'"),
             },
+            // Keyset order of `fin.open_items`: one counterparty, or the whole organization.
+            IndexSpec {
+                name: "fin_open_item_party_date_idx",
+                columns: vec!["org_id", "party_id", "economic_date", "id"],
+                unique: false,
+                where_clause: None,
+            },
+            IndexSpec {
+                name: "fin_open_item_org_date_idx",
+                columns: vec!["org_id", "economic_date", "id"],
+                unique: false,
+                where_clause: None,
+            },
         ],
     };
 
@@ -149,12 +162,21 @@ pub fn new_tables() -> Vec<TableSpec> {
         primary_key: vec!["org_id", "id"],
         mutability: worm,
         rls: RlsConfig::tenant(),
-        indexes: vec![IndexSpec {
-            name: "fin_settlement_batch_reversal_uq",
-            columns: vec!["org_id", "reversal_of_batch_id"],
-            unique: true,
-            where_clause: Some("reversal_of_batch_id IS NOT NULL"),
-        }],
+        indexes: vec![
+            IndexSpec {
+                name: "fin_settlement_batch_reversal_uq",
+                columns: vec!["org_id", "reversal_of_batch_id"],
+                unique: true,
+                where_clause: Some("reversal_of_batch_id IS NOT NULL"),
+            },
+            // Keyset order of `fin.settlement_batches` and `fin.settlement_allocations`.
+            IndexSpec {
+                name: "fin_settlement_batch_org_created_idx",
+                columns: vec!["org_id", "created_at", "id"],
+                unique: false,
+                where_clause: None,
+            },
+        ],
     };
 
     let leg = TableSpec {

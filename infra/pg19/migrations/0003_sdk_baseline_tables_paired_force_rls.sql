@@ -1725,6 +1725,8 @@ CREATE TABLE IF NOT EXISTS public.fin_open_item (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS fin_open_item_org_book_id_uq ON public.fin_open_item (org_id, book_code, id);
 CREATE INDEX IF NOT EXISTS fin_open_item_active_fifo_idx ON public.fin_open_item (org_id, book_code, party_id, contract_id, item_kind, economic_date, id) WHERE (status = 'OPEN');
+CREATE INDEX IF NOT EXISTS fin_open_item_party_date_idx ON public.fin_open_item (org_id, party_id, economic_date, id);
+CREATE INDEX IF NOT EXISTS fin_open_item_org_date_idx ON public.fin_open_item (org_id, economic_date, id);
 CALL axioma.install_paired_force_rls('public', 'fin_open_item', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_open_item_trunc ON public.fin_open_item;
 CREATE TRIGGER trg_worm_fin_open_item_trunc BEFORE TRUNCATE ON public.fin_open_item FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -1803,6 +1805,7 @@ CREATE TABLE IF NOT EXISTS public.fin_settlement_batch (
     CHECK ((batch_kind = 'WRITE_OFF') = (write_off_reason IS NOT NULL AND length(trim(write_off_reason)) > 0))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_batch_reversal_uq ON public.fin_settlement_batch (org_id, reversal_of_batch_id) WHERE (reversal_of_batch_id IS NOT NULL);
+CREATE INDEX IF NOT EXISTS fin_settlement_batch_org_created_idx ON public.fin_settlement_batch (org_id, created_at, id);
 CALL axioma.install_paired_force_rls('public', 'fin_settlement_batch', 'org_id', NULL, NULL, true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_settlement_batch ON public.fin_settlement_batch;
 CREATE TRIGGER trg_worm_fin_settlement_batch BEFORE UPDATE OR DELETE ON public.fin_settlement_batch FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();

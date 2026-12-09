@@ -1326,6 +1326,8 @@ CREATE TABLE IF NOT EXISTS fin_open_item (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS fin_open_item_org_book_id_uq ON fin_open_item (org_id, book_code, id);
 CREATE INDEX IF NOT EXISTS fin_open_item_active_fifo_idx ON fin_open_item (org_id, book_code, party_id, contract_id, item_kind, economic_date, id) WHERE (status = 'OPEN');
+CREATE INDEX IF NOT EXISTS fin_open_item_party_date_idx ON fin_open_item (org_id, party_id, economic_date, id);
+CREATE INDEX IF NOT EXISTS fin_open_item_org_date_idx ON fin_open_item (org_id, economic_date, id);
 
 -- Table: fin_journal_line
 CREATE TABLE IF NOT EXISTS fin_journal_line (
@@ -1396,6 +1398,7 @@ CREATE TABLE IF NOT EXISTS fin_settlement_batch (
     CHECK ((batch_kind = 'WRITE_OFF') = (write_off_reason IS NOT NULL AND length(trim(write_off_reason)) > 0))
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_batch_reversal_uq ON fin_settlement_batch (org_id, reversal_of_batch_id) WHERE (reversal_of_batch_id IS NOT NULL);
+CREATE INDEX IF NOT EXISTS fin_settlement_batch_org_created_idx ON fin_settlement_batch (org_id, created_at, id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_settlement_batch_upd BEFORE UPDATE ON fin_settlement_batch BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_settlement_batch_del BEFORE DELETE ON fin_settlement_batch BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
