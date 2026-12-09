@@ -21,3 +21,6 @@ pub mod security {
 
 /// Shared request validation, disclosure and wire rows for journal turnover adapters.
 pub mod turnover;
+
+pub mod drilldown;
+pub mod reports;

@@ -141,4 +141,60 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn report_smoke_analytics_ddl_and_rls() -> Result<(), SchemaGenError> {
+        let baseline = baseline_table_specs();
+        let rollups: std::collections::BTreeSet<_> = baseline
+            .iter()
+            .filter(|s| s.name.starts_with("rpt_rollup_"))
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(rollups, ROLLUPS.map(|(name, _)| name).into());
+        for name in [
+            "rpt_rollup_account_day",
+            "rpt_rollup_corr_month",
+            "fin_journal_entry",
+            "fin_journal_line",
+        ] {
+            let specs: Vec<_> = baseline.iter().filter(|s| s.name == name).collect();
+            assert_eq!(specs.len(), 1);
+            let spec = specs[0];
+            let pg = DualDbDdlCompiler::compile_pg19(spec)?;
+            let sqlite = DualDbDdlCompiler::compile_sqlite_strict(spec)?;
+            assert!(sqlite.contains(") STRICT;"));
+            assert!(pg.contains(&format!(
+                "CALL axioma.install_paired_force_rls('public', '{name}', 'org_id'"
+            )));
+            if name.starts_with("rpt_") {
+                let key = if name == "rpt_rollup_corr_month" {
+                    "credit_account_ver_id"
+                } else {
+                    "slice_key"
+                };
+                for ddl in [&pg, &sqlite] {
+                    assert!(ddl.contains(&format!(
+                        "PRIMARY KEY (org_id, entry_id, account_version_id, {key})"
+                    )));
+                }
+                assert!(
+                    spec.indexes
+                        .iter()
+                        .all(|i| i.columns.first() == Some(&"org_id"))
+                );
+            }
+        }
+        let installer = include_str!(
+            "../../../../../infra/pg19/migrations/0002_8guc_initplan_helpers_and_paired_rls_installer.sql"
+        );
+        for clause in [
+            "ENABLE ROW LEVEL SECURITY",
+            "FORCE ROW LEVEL SECURITY",
+            "AS RESTRICTIVE FOR ALL TO axioma_app",
+            "AS PERMISSIVE FOR SELECT TO axioma_app",
+        ] {
+            assert!(installer.contains(clause));
+        }
+        Ok(())
+    }
 }
