@@ -6,10 +6,10 @@ use std::fs;
 use std::sync::Arc;
 
 use aifina_olap::{
-    AIFINA_RS_ERR_OLAP_QUERY_FAILED, ArrowRollupPlan, MAX_DECIMAL128_38,
+    AIFINA_RS_ERR_OLAP_QUERY_FAILED, ArrowRollupPlan, InputLimits, MAX_DECIMAL128_38,
     MONETARY_DECIMAL_PRECISION, MONETARY_DECIMAL_SCALE, OlapError, execute_olap_query,
-    read_arrow_ipc_stream, read_parquet_file, rollup_arrow_ipc_stream, rollup_batches,
-    write_arrow_ipc_stream, write_parquet_zstd_bytes,
+    read_arrow_ipc_stream, read_parquet_bytes, read_parquet_bytes_with_limits, read_parquet_file,
+    rollup_arrow_ipc_stream, rollup_batches, write_arrow_ipc_stream, write_parquet_zstd_bytes,
 };
 use arrow::array::{Array, Decimal128Array, Float64Array, Int64Array, RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
@@ -261,5 +261,48 @@ fn group_by_distinguishes_null_from_empty_string_in_jcs_and_arrow_ipc() -> Resul
     assert!(sub_col.is_null(0));
     assert!(!sub_col.is_null(1) && sub_col.value(1).is_empty());
     assert!(!sub_col.is_null(2) && sub_col.value(2) == "DOG-1");
+    Ok(())
+}
+
+#[test]
+fn parquet_input_over_the_row_or_size_limit_is_a_typed_error() -> Result<(), String> {
+    let schema = Arc::new(Schema::new(vec![Field::new(
+        "amount",
+        DataType::Int64,
+        false,
+    )]));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![Arc::new(Int64Array::from((0..1_000).collect::<Vec<i64>>()))],
+    )
+    .map_err(|e| e.to_string())?;
+    let bytes = write_parquet_zstd_bytes(&schema, &[batch]).map_err(|e| e.to_string())?;
+
+    let (_, ok) = read_parquet_bytes(&bytes).map_err(|e| e.to_string())?;
+    assert_eq!(ok.iter().map(RecordBatch::num_rows).sum::<usize>(), 1_000);
+
+    // The footer already declares the row count, so the row limit fires before decoding.
+    let rows = read_parquet_bytes_with_limits(
+        &bytes,
+        InputLimits {
+            max_rows: 999,
+            max_decoded_bytes: usize::MAX,
+        },
+    )
+    .err()
+    .ok_or("row limit must reject")?;
+    assert!(matches!(rows, OlapError::InputTooLarge(_)), "{rows}");
+    assert_eq!(rows.ffi_status_code(), AIFINA_RS_ERR_OLAP_QUERY_FAILED);
+
+    let size = read_parquet_bytes_with_limits(
+        &bytes,
+        InputLimits {
+            max_rows: u64::MAX,
+            max_decoded_bytes: 1_000,
+        },
+    )
+    .err()
+    .ok_or("decoded size limit must reject")?;
+    assert!(matches!(size, OlapError::InputTooLarge(_)), "{size}");
     Ok(())
 }
