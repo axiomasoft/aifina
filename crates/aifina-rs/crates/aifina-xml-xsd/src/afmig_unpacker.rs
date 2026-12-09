@@ -15,7 +15,7 @@ pub use manifest::AfmigManifest;
 pub use manifest::AfmigManifestFile;
 pub use manifest::AfmigUnpackPolicy;
 pub use manifest::AfmigUnpackReport;
-mod enterprise_data;
+pub(crate) mod enterprise_data;
 pub use enterprise_data::EnterpriseDataSummary;
 pub use enterprise_data::inspect_enterprise_data_xml;
 pub use enterprise_data::inspect_enterprise_data_xml_reader;

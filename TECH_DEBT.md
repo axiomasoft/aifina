@@ -224,3 +224,8 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 
 - [PASS-2] P7.6b §6b.4 — `aifina-store-sqlite/src/adapters/metadata/posting_hooks.rs` and the PG TenantTx adapter. Exercise F11, epoch retry with the same receipt key, FK/connection integrity, restart/upgrade, concurrent posting and two-tenant FORCE RLS on PG19 and file-backed SQLite3MC. Verify outbound circuit thresholds and recovery under concurrent requests.
 - [PASS-2] P7.6b §6b.5 — `aifina-studio/src/application/overlay_sandbox.rs`, `AfWebViewSlot.tsx` and `af_webview_slot.dart`. Extend forbidden-patch and PII tests, browser CSP/navigation/Tab matrices and native platform WebView confinement checks.
+
+## P7.7a · FAST_CORE
+
+- [PASS-2] P7.7a, `crates/aifina-rs/crates/aifina-migration/src/ingest/afmig_adapter.rs:1`. Slice b connects verified PII member references to custody and the encrypted vault, and exercises extractor and sandbox ingestion.
+- [PASS-2] P7.7a, `crates/aifina-rs/crates/aifina-migration/src/ingest/source_adapter.rs:1`. Slice b covers CommandBus persistence, bridge wiring, and tenant-local replay across SQLite and PG19 restarts.

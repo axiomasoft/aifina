@@ -16,33 +16,19 @@ pub struct EnterpriseDataSummary {
 /// Validates that an `EnterpriseData` version string is within `1.5..=1.20`.
 fn validate_enterprise_data_version(version: &str) -> Result<(), XmlXsdError> {
     let trimmed = version.trim();
-    let (major_str, minor_str) = trimmed.split_once('.').ok_or_else(|| {
-        XmlXsdError::AfmigContainerInvalid(format!(
-            "invalid EnterpriseData format version '{trimmed}'"
-        ))
-    })?;
-    let major: u32 = major_str.parse().map_err(|_| {
-        XmlXsdError::AfmigContainerInvalid(format!(
-            "invalid EnterpriseData major version '{trimmed}'"
-        ))
-    })?;
-    let minor_part = minor_str.split('.').next().unwrap_or(minor_str);
-    let minor: u32 = minor_part.parse().map_err(|_| {
-        XmlXsdError::AfmigContainerInvalid(format!(
-            "invalid EnterpriseData minor version '{trimmed}'"
-        ))
-    })?;
-    if major != 1 || !(5..=20).contains(&minor) {
+    let mut parts = trimmed.split('.');
+    let major = parts.next();
+    let minor = parts.next().and_then(|v| v.parse::<u32>().ok());
+    if major != Some("1")
+        || !matches!(minor, Some(5..=20))
+        || parts.any(|part| part.parse::<u32>().is_err())
+    {
         return Err(XmlXsdError::AfmigContainerInvalid(format!(
             "unsupported EnterpriseData version '{trimmed}' (supported: 1.5..=1.20)"
         )));
     }
     Ok(())
 }
-
-// ============================================================================
-// True O(1)-Memory Streaming 1C XML Transcoder & EnterpriseData Inspector
-// ============================================================================
 
 /// Detects encoding (`UTF-8` vs `windows-1251`) from a bounded initial XML peek buffer,
 /// handling deceptive `encoding="UTF-8"` declarations containing CP1251 Cyrillic bytes (`ADR-055`).
@@ -80,6 +66,7 @@ struct StreamingXml1cReader<R: Read> {
     peek_pos: usize,
     encoding: DetectedEncoding,
     cp1251_decoder: Option<Decoder>,
+    ascii_prefix: bool,
     in_buf: Vec<u8>,
     out_buf: Vec<u8>,
     out_pos: usize,
@@ -111,6 +98,7 @@ impl<R: Read> StreamingXml1cReader<R> {
 
         Ok(Self {
             inner,
+            ascii_prefix: encoding == DetectedEncoding::Utf8 && peek.is_ascii(),
             peek_buf: peek,
             peek_pos: skip_bom,
             encoding,
@@ -158,6 +146,14 @@ impl<R: Read> StreamingXml1cReader<R> {
             return Ok(());
         }
 
+        let chunk = &self.in_buf[..n];
+        if self.ascii_prefix && !chunk.is_ascii() {
+            self.ascii_prefix = false;
+            if std::str::from_utf8(chunk).is_err_and(|e| e.error_len().is_some()) {
+                self.encoding = DetectedEncoding::Windows1251;
+                self.cp1251_decoder = Some(WINDOWS_1251.new_decoder_without_bom_handling());
+            }
+        }
         if let Some(ref mut dec) = self.cp1251_decoder {
             // Each CP1251 byte expands to at most 2 UTF-8 bytes (3 for replacement).
             let mut decoded = vec![0u8; n.saturating_mul(3).saturating_add(16)];
@@ -224,10 +220,6 @@ impl<B> BoundedEventBufRead<B> {
     fn reset_event_budget(&mut self) {
         self.bytes_in_event = 0;
     }
-
-    fn into_inner(self) -> B {
-        self.inner
-    }
 }
 
 impl<B: Read> Read for BoundedEventBufRead<B> {
@@ -284,12 +276,17 @@ impl<B: BufRead> BufRead for BoundedEventBufRead<B> {
 pub fn inspect_enterprise_data_xml_reader<R: Read>(
     source: R,
 ) -> Result<EnterpriseDataSummary, XmlXsdError> {
+    visit_enterprise_data(source, |_, _| Ok(()))
+}
+
+pub(crate) fn visit_enterprise_data(
+    source: impl Read,
+    mut visit: impl FnMut(&Event<'_>, Option<usize>) -> Result<(), XmlXsdError>,
+) -> Result<EnterpriseDataSummary, XmlXsdError> {
     let xml_stream = StreamingXml1cReader::new(source)?;
-    let detected_encoding = xml_stream.encoding.as_label().to_owned();
     let buf_reader = BufReader::with_capacity(STREAM_CHUNK_BYTES, xml_stream);
     let bounded_reader = BoundedEventBufRead::new(buf_reader, MAX_XML_EVENT_BYTES);
     let mut reader = Reader::from_reader(bounded_reader);
-    reader.config_mut().trim_text(true);
 
     let mut event_buf = Vec::with_capacity(4096);
     let mut depth: usize = 0;
@@ -313,63 +310,33 @@ pub fn inspect_enterprise_data_xml_reader<R: Read>(
                 "EnterpriseData XML event exceeds hard 256 KiB ceiling".to_owned(),
             ));
         }
+        visit(&ev, in_body.then(|| depth - body_depth))?;
         match ev {
             Event::Start(ref e) => {
                 depth += 1;
+                if depth > crate::MAX_XML_DEPTH {
+                    return Err(XmlXsdError::XmlMalformedOrEncoding(
+                        "XML depth exceeded".into(),
+                    ));
+                }
                 let tag = local_name_from_bytes(e.name().as_ref())?;
-                if tag == "Format" {
+                if !in_body && tag == "Format" {
                     in_format = true;
-                } else if tag == "Body" {
+                } else if !in_body && tag == "Body" {
                     in_body = true;
                     body_depth = depth;
                 } else if in_body && depth == body_depth + 1 {
                     object_count = object_count.saturating_add(1);
                 }
-                for attr_res in e.attributes() {
-                    let attr = attr_res.map_err(|err| {
-                        XmlXsdError::XmlMalformedOrEncoding(format!(
-                            "malformed EnterpriseData attribute: {err}"
-                        ))
-                    })?;
-                    let key = local_name_from_bytes(attr.key.as_ref())?;
-                    if key == "FormatVersion" || key == "ВерсияФормата" {
-                        let val = attr
-                            .normalized_value(quick_xml::XmlVersion::default())
-                            .map_err(|err| {
-                                XmlXsdError::XmlMalformedOrEncoding(format!(
-                                    "invalid EnterpriseData attribute value: {err}"
-                                ))
-                            })?
-                            .into_owned();
-                        format_version = Some(val);
-                    }
+                if !in_body {
+                    read_version(e, &mut format_version)?;
                 }
             }
             Event::Empty(ref e) => {
-                let tag = local_name_from_bytes(e.name().as_ref())?;
                 if in_body && depth == body_depth {
                     object_count = object_count.saturating_add(1);
-                }
-                if tag == "Message" {
-                    for attr_res in e.attributes() {
-                        let attr = attr_res.map_err(|err| {
-                            XmlXsdError::XmlMalformedOrEncoding(format!(
-                                "malformed EnterpriseData attribute: {err}"
-                            ))
-                        })?;
-                        let key = local_name_from_bytes(attr.key.as_ref())?;
-                        if key == "FormatVersion" {
-                            let val = attr
-                                .normalized_value(quick_xml::XmlVersion::default())
-                                .map_err(|err| {
-                                    XmlXsdError::XmlMalformedOrEncoding(format!(
-                                        "invalid EnterpriseData attribute value: {err}"
-                                    ))
-                                })?
-                                .into_owned();
-                            format_version = Some(val);
-                        }
-                    }
+                } else if e.local_name().as_ref() == b"Message" {
+                    read_version(e, &mut format_version)?;
                 }
             }
             Event::Text(ref t) => {
@@ -408,17 +375,17 @@ pub fn inspect_enterprise_data_xml_reader<R: Read>(
                     "DOCTYPE forbidden in EnterpriseData XML".to_owned(),
                 ));
             }
+            Event::Eof if depth != 0 => {
+                return Err(XmlXsdError::XmlMalformedOrEncoding(
+                    "unclosed EnterpriseData element".into(),
+                ));
+            }
             Event::Eof => break,
             _ => {}
         }
     }
 
-    let sanitized_control_bytes = reader
-        .into_inner()
-        .into_inner()
-        .into_inner()
-        .sanitized_control_bytes;
-
+    let decoded = reader.into_inner().inner.into_inner();
     let version = format_version.ok_or_else(|| {
         XmlXsdError::AfmigContainerInvalid(
             "EnterpriseData XML missing Format / FormatVersion header".to_owned(),
@@ -428,15 +395,35 @@ pub fn inspect_enterprise_data_xml_reader<R: Read>(
 
     Ok(EnterpriseDataSummary {
         format_version: version,
-        detected_encoding,
+        detected_encoding: decoded.encoding.as_label().into(),
         object_count,
-        sanitized_control_bytes,
+        sanitized_control_bytes: decoded.sanitized_control_bytes,
     })
 }
 
 /// Inspects an `EnterpriseData 1.5..1.20` XML byte slice in streaming O(1) memory.
 pub fn inspect_enterprise_data_xml(raw_xml: &[u8]) -> Result<EnterpriseDataSummary, XmlXsdError> {
     inspect_enterprise_data_xml_reader(Cursor::new(raw_xml))
+}
+
+fn read_version(
+    tag: &quick_xml::events::BytesStart<'_>,
+    version: &mut Option<String>,
+) -> Result<(), XmlXsdError> {
+    for attr in tag.attributes() {
+        let attr = attr.map_err(|e| XmlXsdError::XmlMalformedOrEncoding(e.to_string()))?;
+        if matches!(
+            local_name_from_bytes(attr.key.as_ref())?.as_str(),
+            "FormatVersion" | "ВерсияФормата"
+        ) {
+            *version = Some(
+                attr.normalized_value(quick_xml::XmlVersion::default())
+                    .map_err(|e| XmlXsdError::XmlMalformedOrEncoding(e.to_string()))?
+                    .into_owned(),
+            );
+        }
+    }
+    Ok(())
 }
 
 fn local_name_from_bytes(raw: &[u8]) -> Result<String, XmlXsdError> {

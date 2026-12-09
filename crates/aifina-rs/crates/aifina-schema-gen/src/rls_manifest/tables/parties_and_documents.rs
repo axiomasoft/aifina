@@ -319,7 +319,10 @@ pub(in super::super) fn party_doc_ext_imp_tables() -> Vec<TableSpec> {
                 allow_in_sandbox: false,
                 shared_nullable_org: false,
             },
-            vec![],
+            vec![crate::ru_vat_tables::uq(
+                "imp_row_org_dedup_uq",
+                vec!["org_id", "dedup_hash"],
+            )],
         ),
     ]
 }
@@ -351,5 +354,25 @@ impl TableSpec {
                 ],
             )],
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{DualDbDdlCompiler, SchemaGenError};
+
+    #[test]
+    fn import_dedup_is_unique_within_the_tenant_on_both_engines() -> Result<(), SchemaGenError> {
+        let spec = super::party_doc_ext_imp_tables()
+            .into_iter()
+            .find(|t| t.name == "imp_row")
+            .expect("baseline import row");
+        for (ddl, table) in [
+            (DualDbDdlCompiler::compile_pg19(&spec)?, "public.imp_row"),
+            (DualDbDdlCompiler::compile_sqlite_strict(&spec)?, "imp_row"),
+        ] {
+            assert!(ddl.contains(&format!("CREATE UNIQUE INDEX IF NOT EXISTS imp_row_org_dedup_uq ON {table} (org_id, dedup_hash)")));
+        }
+        Ok(())
     }
 }

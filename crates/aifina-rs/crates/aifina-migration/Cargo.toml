@@ -10,11 +10,18 @@ publish.workspace = true
 
 [dependencies]
 aifina-core = { workspace = true }
+aifina-xml-xsd.workspace = true
+jsonschema.workspace = true
+zip.workspace = true
 aifina-olap = { workspace = true }
 arrow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+sha2.workspace = true
+rust_xlsxwriter.workspace = true
 
 [lints]
 workspace = true

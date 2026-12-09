@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ingest;
 pub mod mig_3gate_recon;
 
 pub use aifina_olap::OlapError;

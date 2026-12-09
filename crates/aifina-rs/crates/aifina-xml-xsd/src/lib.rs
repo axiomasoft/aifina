@@ -7,8 +7,10 @@
 
 pub mod afmig_unpacker;
 pub mod encoding_1c;
+pub mod enterprise_data_stream;
 pub mod iso20022_camt_pain;
 pub mod libxml2_ffi;
+pub mod onec_osv_xlsx_normalizer;
 pub mod spreadsheet_calamine;
 pub mod transcode;
 pub mod zip_bomb_guard;
