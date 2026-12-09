@@ -214,3 +214,38 @@ pub(super) async fn resource(
         json!({"contents":[{"uri":uri,"mimeType":"application/json","text":canonicalize_jcs_string(claim).map_err(invalid)?}]}),
     )
 }
+
+/// Tool 022 accepts one statement and the signed bank-source projection for that statement.
+pub(super) async fn categorize(
+    host: &McpServices<'_>,
+    ctx: &TenantCtx,
+    params: &Value,
+    key: Option<&str>,
+) -> Result<Value, ProblemDetails> {
+    let source = &params["_meta"]["bankScenario"];
+    JcsBudget::Arguments.encode(source).map_err(invalid)?;
+    let steps = source["plan"]["steps"]
+        .as_array()
+        .ok_or_else(|| invalid("signed bank scenario required"))?;
+    if steps.len() != 1 || steps[0]["txId"] != params["arguments"]["transaction_id"] {
+        return Err(invalid("signed statement differs from the tool target"));
+    }
+    let request = jcs_sha256_hex(&(scope(ctx)?, key, &source["plan"]["runId"])).map_err(invalid)?;
+    let receipt = host
+        .command_bus
+        .dispatch(
+            ctx,
+            aifina_ports::CommandEnvelope {
+                command_key: aifina_store_sqlite::adapters::scenario::START.into(),
+                idempotency_key: request,
+                payload: source.clone(),
+            },
+        )
+        .await?;
+    let result = host
+        .authz
+        .with_lock(|s| s.scrub_json_for_session(&ctx.org_id, &ctx.session_id, &receipt.data))?;
+    Ok(
+        json!({"content":[{"type":"text","text":canonicalize_jcs_string(&result).map_err(invalid)?}],"isError":false}),
+    )
+}

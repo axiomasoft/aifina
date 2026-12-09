@@ -5,7 +5,7 @@ use aifina_tax::ports::Param;
 use aifina_treasury::dedup::StatementRow;
 
 const PROJECTION: &str =
-    "SELECT id,account_id,booking_date,CAST(amount_minor AS TEXT) AS minor,currency_code,
+    "SELECT id,account_id,CAST(booking_date AS TEXT) AS booking_date,CAST(amount_minor AS TEXT) AS minor,currency_code,
     CASE WHEN is_credit THEN 'IN' ELSE 'OUT' END AS direction,provider_tx_id,
     CASE WHEN provider_tx_id_mutable THEN '1' ELSE '0' END AS mutable,rrn,sbp_trx_id,settled_rail,
     econ_fp_sha256,CAST(occurrence_seq AS TEXT) AS seq,dedup_slot_key,status,journal_entry_id,

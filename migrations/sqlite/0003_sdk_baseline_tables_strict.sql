@@ -4879,6 +4879,72 @@ CREATE TRIGGER IF NOT EXISTS agt_events_no_replace BEFORE INSERT ON agt_events
 WHEN EXISTS (SELECT 1 FROM agt_events WHERE org_id = NEW.org_id AND id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: agt_scenario_runs
+CREATE TABLE IF NOT EXISTS agt_scenario_runs (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    run_id TEXT NOT NULL COLLATE BINARY CHECK (length(run_id) BETWEEN 30 AND 31),
+    scenario_code TEXT NOT NULL COLLATE BINARY,
+    plan_jcs TEXT NOT NULL CHECK (json_valid(plan_jcs) = 1),
+    total_steps INTEGER NOT NULL CHECK (total_steps BETWEEN 1 AND 64),
+    completed_steps INTEGER NOT NULL CHECK (completed_steps BETWEEN 0 AND total_steps),
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('running','compensating','compensated','retrying','completed')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id)
+) STRICT;
+
+-- Table: agt_idempotency_records
+CREATE TABLE IF NOT EXISTS agt_idempotency_records (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    scenario_run_id TEXT NOT NULL COLLATE BINARY CHECK (length(scenario_run_id) BETWEEN 30 AND 31),
+    step_id TEXT NOT NULL COLLATE BINARY,
+    direction TEXT NOT NULL COLLATE BINARY CHECK (direction IN ('execute','compensate')),
+    idempotency_key TEXT NOT NULL COLLATE BINARY CHECK (length(idempotency_key) = 64),
+    receipt_id TEXT NOT NULL COLLATE BINARY CHECK (length(receipt_id) BETWEEN 30 AND 31),
+    lease_status TEXT NOT NULL COLLATE BINARY CHECK (lease_status IN ('executed','compensated_tombstone','reversed')),
+    entry_id TEXT COLLATE BINARY CHECK ((entry_id IS NULL OR (length(entry_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, scenario_run_id) REFERENCES agt_scenario_runs (org_id, id),
+    FOREIGN KEY (org_id, receipt_id) REFERENCES cmd_receipt (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS agt_step_key_uq ON agt_idempotency_records (org_id, idempotency_key);
+CREATE UNIQUE INDEX IF NOT EXISTS agt_step_receipt_uq ON agt_idempotency_records (org_id, receipt_id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_agt_idempotency_records_upd BEFORE UPDATE ON agt_idempotency_records BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_agt_idempotency_records_del BEFORE DELETE ON agt_idempotency_records BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS agt_idempotency_no_replace BEFORE INSERT ON agt_idempotency_records
+WHEN EXISTS (SELECT 1 FROM agt_idempotency_records WHERE org_id = NEW.org_id
+AND (id = NEW.id OR receipt_id = NEW.receipt_id OR idempotency_key = NEW.idempotency_key))
+BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: agt_bank_grant_terms
+CREATE TABLE IF NOT EXISTS agt_bank_grant_terms (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
+    grantor_id TEXT NOT NULL COLLATE BINARY CHECK (length(grantor_id) BETWEEN 30 AND 31),
+    authorization_jcs TEXT NOT NULL CHECK (json_valid(authorization_jcs) = 1),
+    expires_at_ms INTEGER NOT NULL,
+    revoked INTEGER NOT NULL CHECK (revoked IN (0, 1)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id)
+) STRICT;
+
+-- Table: org_categorization_memory
+CREATE TABLE IF NOT EXISTS org_categorization_memory (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    party_id TEXT NOT NULL COLLATE BINARY CHECK (length(party_id) BETWEEN 30 AND 31),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
+    category TEXT NOT NULL COLLATE BINARY,
+    purpose_key TEXT NOT NULL COLLATE BINARY,
+    confirmed_count INTEGER NOT NULL CHECK (confirmed_count >= 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS org_memory_pattern_uq ON org_categorization_memory (org_id, account_id, party_id, purpose_key, category);
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party

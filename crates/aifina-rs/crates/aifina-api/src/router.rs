@@ -326,6 +326,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         .merge(crate::routes::bank_connections::router())
         .merge(crate::routes::bank_payment_orders::router())
         .merge(crate::routes::bank_statements::router())
+        .merge(crate::routes::scenario::router())
         .merge(crate::routes::bank_acquiring::router())
         .route(
             "/api/v1/treasury/forecast",

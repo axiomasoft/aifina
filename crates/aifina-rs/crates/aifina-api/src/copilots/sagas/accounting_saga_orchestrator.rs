@@ -1,22 +1,13 @@
 //! Pre-step-zero validation and deterministic recovery for a committed prefix.
 use std::collections::BTreeSet;
 
-use aifina_core::{BusinessDate, JcsError, OrgId, PrefixedUlid, ProblemDetails, jcs_sha256_hex};
+use aifina_core::{BusinessDate, JcsError, OrgId, PrefixedUlid, ProblemDetails};
 use aifina_ledger::domain::settlement::PeriodLockState;
 use aifina_ports::scenario::{ScenarioSpec, ScenarioStep, StepSemantics};
-use serde::Serialize;
 
 use crate::mcp::catalog::ToolCatalog;
 
-/// Discriminator in the canonical idempotency preimage.
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Direction {
-    /// Forward invocation, including all retries.
-    Execute,
-    /// Reverse invocation, including all retries.
-    Compensate,
-}
+pub use aifina_ports::scenario::Direction;
 
 /// Pure recovery decision following a confirmed failure of the next step.
 #[derive(Debug, PartialEq, Eq)]
@@ -105,19 +96,7 @@ impl<'a> AccountingSagaOrchestrator<'a> {
         step_id: &str,
         direction: Direction,
     ) -> Result<String, JcsError> {
-        #[derive(Serialize)]
-        struct Preimage<'a> {
-            org_id: &'a OrgId,
-            scenario_run_id: &'a PrefixedUlid,
-            step_id: &'a str,
-            direction: Direction,
-        }
-        jcs_sha256_hex(&Preimage {
-            org_id: org,
-            scenario_run_id: run,
-            step_id,
-            direction,
-        })
+        aifina_ports::scenario::receipt_key(org, run, step_id, direction)
     }
 
     /// Decide from durable receipts. An ambiguous pivot must first be reconciled by its key.

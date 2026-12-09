@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[tokio::test]
-async fn hitl_primary_commit_and_replay() -> Result<()> {
+async fn scenario_runner_hitl_primary_commit_and_replay() -> Result<()> {
     let signing = SigningKey::from_bytes(&[71; 32]);
     if std::env::var_os("AIFINA_CONFIRMATION_SMOKE_CHILD").is_none() {
         let status = std::process::Command::new(std::env::current_exe()?)
@@ -52,6 +52,15 @@ async fn hitl_primary_commit_and_replay() -> Result<()> {
         let receipt = ctx.correlation_id.as_str();
         dispatch(conn, &ctx, &key, &v, receipt, 2000, false)?;
     }
+    let (_, party) = super::super::scenario_smoke::memory(conn, &org, "26")?;
+    conn.execute(
+        "UPDATE doc_header SET party_id=?3 WHERE org_id=?1 AND id=?2",
+        params![
+            org.as_str(),
+            doc.as_ref().ok_or("missing doc")?.as_str(),
+            party.as_str()
+        ],
+    )?;
     tx.commit()?;
     let sig = hex::encode(signing.sign(&canonicalize_jcs_bytes(&source)?).to_bytes());
     let bytes = canonicalize_jcs_bytes(&json!({"source":source,"signature":sig}))?;
@@ -105,6 +114,8 @@ async fn hitl_primary_commit_and_replay() -> Result<()> {
     assert_eq!(call(edit).await?, commit);
     let tx = engine.host.begin_immediate_write().await?;
     let db = tx.conn()?;
+    let streak:i64=db.query_row("SELECT confirmed_count FROM org_categorization_memory WHERE org_id=?1 AND party_id=?2 AND category='26'",[org.as_str(),party.as_str()],|r|r.get(0))?;
+    assert_eq!(streak, 0);
     let checks = include_str!("../tests/fixtures/confirmation_outcome.sql");
     let actual: String = db.query_row(checks, [org.as_str()], |r| r.get(0))?;
     assert_eq!(
