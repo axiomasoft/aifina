@@ -140,8 +140,10 @@ impl FileExternalRetentionKeyring {
     }
 
     fn save_doc(&self, doc: &RetentionKeyringDocument) -> Result<(), RetentionKeyringError> {
-        let jcs =
-            canonicalize_jcs_bytes(doc).map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
+        // The canonical document holds every key as hex, so the buffer is wiped on drop.
+        let jcs = Zeroizing::new(
+            canonicalize_jcs_bytes(doc).map_err(|e| RetentionKeyringError::Io(e.to_string()))?,
+        );
         let tmp = self.keyring_path.with_extension("keyring.tmp");
         {
             let mut f = File::create(&tmp).map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
@@ -156,7 +158,19 @@ impl FileExternalRetentionKeyring {
             f.sync_all()
                 .map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
         }
-        fs::rename(&tmp, &self.keyring_path).map_err(|e| RetentionKeyringError::Io(e.to_string()))
+        fs::rename(&tmp, &self.keyring_path)
+            .map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
+        // A revocation must survive power loss: without syncing the directory entry the old
+        // keyring, still holding a shredded key, could reappear after a crash.
+        #[cfg(unix)]
+        if let Some(parent) = self.keyring_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            File::open(parent)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
+        }
+        Ok(())
     }
 }
 
@@ -351,5 +365,31 @@ impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
         let doc = self.load_doc()?;
         Ok(doc.revoked_slots.contains(&slot.canonical_id())
             || doc.revoked_slots.contains(&slot.subject_slot_identity()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_keyring_is_private_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_dir = dir.path().join("db");
+        let keyring_path = dir.path().join("keys").join("retention.keyring");
+        let keyring =
+            FileExternalRetentionKeyring::open_outside_db_dir(keyring_path.clone(), &db_dir)
+                .unwrap();
+        let first = keyring.get_or_create_bucket_key("2026Q4").unwrap();
+        assert_eq!(*first, *keyring.get_bucket_key("2026Q4").unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&keyring_path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert!(!keyring_path.with_extension("keyring.tmp").exists());
+        keyring.shred_bucket("2026Q4").unwrap();
+        assert!(keyring.get_bucket_key("2026Q4").is_err());
     }
 }
