@@ -179,6 +179,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-bridges"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "jsonschema",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "aifina-ci"
 version = "0.1.0"
 dependencies = [
