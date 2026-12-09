@@ -399,6 +399,35 @@ impl SettlementAllocationsFilter {
     }
 }
 
+/// Index path of a `fin.settlement_balances` read.
+///
+/// A counterparty or period equality drives the join; the remaining filters stay residual checks.
+/// A contract without its party has no index of its own (the party always comes with the contract
+/// in practice), so it falls back to the period or the whole book.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BalancesAccess {
+    /// Lines of one counterparty (`fin_journal_line_party_contract_idx`).
+    ByParty,
+    /// Entries of one posting period (`fin_journal_entry_org_period_idx`).
+    ByPeriod,
+    /// Every sealed line of the book.
+    Scan,
+}
+
+impl SettlementBalancesFilter {
+    /// Chooses the query variant for the supplied filters.
+    #[must_use]
+    pub const fn access(&self) -> BalancesAccess {
+        if self.party_id.is_some() {
+            BalancesAccess::ByParty
+        } else if self.period_id.is_some() {
+            BalancesAccess::ByPeriod
+        } else {
+            BalancesAccess::Scan
+        }
+    }
+}
+
 /// Supported settlement and FX semantic queries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettlementQuery {
@@ -512,6 +541,30 @@ mod paging_tests {
             panic!("open items filter");
         };
         assert_eq!(paged.access(), OpenItemsAccess::Scan);
+        let Some(SettlementQuery::Balances(by_party)) = parse_query(
+            "fin.settlement_balances",
+            r#"{"bookCode":"RSBU","currency":"RUB","periodId":"2026-03","partyId":"pty_01J0000000000000000000000A"}"#,
+        )?
+        else {
+            panic!("balances filter");
+        };
+        assert_eq!(by_party.access(), BalancesAccess::ByParty);
+        let Some(SettlementQuery::Balances(by_period)) = parse_query(
+            "fin.settlement_balances",
+            r#"{"bookCode":"RSBU","currency":"RUB","periodId":"2026-03"}"#,
+        )?
+        else {
+            panic!("balances filter");
+        };
+        assert_eq!(by_period.access(), BalancesAccess::ByPeriod);
+        let Some(SettlementQuery::Balances(scan)) = parse_query(
+            "fin.settlement_balances",
+            r#"{"bookCode":"RSBU","currency":"RUB"}"#,
+        )?
+        else {
+            panic!("balances filter");
+        };
+        assert_eq!(scan.access(), BalancesAccess::Scan);
         assert!(parse(r#"{"pageSize":0}"#).is_err());
         assert!(parse(r#"{"cursor":"nope"}"#).is_err());
         Ok(())

@@ -1,5 +1,5 @@
--- Keyset by account code. Period, party and contract stay residual checks: no fin_journal_line
--- index leads with them, and the read aggregates the org's sealed lines of one book anyway.
+-- Keyset by account code over the sealed lines of one book and currency. One statement per index
+-- path (`BalancesAccess`): the driving filter is a plain equality, the other two stay residual.
 SELECT
     av.code AS account_code,
     e.book_code,
@@ -12,10 +12,3 @@ JOIN public.fin_account_version av ON av.org_id = l.org_id AND av.id = l.account
 WHERE e.org_id = $1
   AND e.book_code = $2
   AND e.functional_currency = $3
-  AND ($4::TEXT IS NULL OR e.posting_period = $4)
-  AND ($5::TEXT IS NULL OR l.party_id = $5)
-  AND ($6::TEXT IS NULL OR l.contract_id = $6)
-  AND av.code COLLATE "C" > $7::TEXT
-GROUP BY av.code, e.book_code
-ORDER BY av.code COLLATE "C" ASC
-LIMIT $8;

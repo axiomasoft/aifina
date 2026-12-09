@@ -4,7 +4,7 @@ use aifina_core::{
     CurrencyCode, JournalEntryId, Money, PartyId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
 use aifina_ledger::adapters::settlement_queries::{
-    AccountCursor, AllocationsAccess, BatchesAccess, CreatedCursor, OpenItemCursor,
+    AccountCursor, AllocationsAccess, BalancesAccess, BatchesAccess, CreatedCursor, OpenItemCursor,
     OpenItemsAccess, PageSize, SettlementAccountTurnoverRow, SettlementAllocationViewRow,
     SettlementQuery, trim_page,
 };
@@ -17,10 +17,10 @@ use super::db_err;
 use super::repo_helpers::attach_legs;
 
 macro_rules! queries_sql {
-    ($($name:ident = $head:literal + $tail:literal;)*) => {$(
+    ($($name:ident = $head:literal $(+ $tail:literal)+;)*) => {$(
         const $name: &str = concat!(
             include_str!(concat!("../../../sql/settlement/queries/", $head)),
-            include_str!(concat!("../../../sql/settlement/queries/", $tail)),
+            $(include_str!(concat!("../../../sql/settlement/queries/", $tail)),)+
         );
     )*};
 }
@@ -37,6 +37,9 @@ queries_sql! {
     BATCHES_SCAN = "batches_head.sql" + "batches_scan.sql";
     ALLOCATIONS_BY_ID = "allocations_head.sql" + "allocations_by_id.sql";
     ALLOCATIONS_SCAN = "allocations_head.sql" + "allocations_scan.sql";
+    BALANCES_BY_PARTY = "balances_head.sql" + "balances_by_party.sql" + "balances_foot.sql";
+    BALANCES_BY_PERIOD = "balances_head.sql" + "balances_by_period.sql" + "balances_foot.sql";
+    BALANCES_SCAN = "balances_head.sql" + "balances_scan.sql" + "balances_foot.sql";
 }
 
 pub(crate) async fn query(
@@ -195,24 +198,27 @@ pub(crate) async fn query(
             page(&out, next_cursor)
         }
         SettlementQuery::Balances(f) => {
-            let rows = sqlx::query(include_str!(
-                "../../../sql/settlement/queries/select_settlement_balances.sql"
-            ))
-            .bind(org)
-            .bind(f.book_code.as_str())
-            .bind(f.currency.as_str())
-            .bind(f.period_id.as_deref())
-            .bind(f.party_id.as_ref().map(PartyId::as_str))
-            .bind(f.contract_id.as_ref().map(PrefixedUlid::as_str))
-            .bind(
-                f.cursor
-                    .as_ref()
-                    .map_or(AccountCursor::START, AccountCursor::account_code),
-            )
-            .bind(f.page_size.map(PageSize::fetch_limit))
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(db_err)?;
+            let sql = match f.access() {
+                BalancesAccess::ByParty => BALANCES_BY_PARTY,
+                BalancesAccess::ByPeriod => BALANCES_BY_PERIOD,
+                BalancesAccess::Scan => BALANCES_SCAN,
+            };
+            let rows = sqlx::query(sql)
+                .bind(org)
+                .bind(f.book_code.as_str())
+                .bind(f.currency.as_str())
+                .bind(f.period_id.as_deref())
+                .bind(f.party_id.as_ref().map(PartyId::as_str))
+                .bind(f.contract_id.as_ref().map(PrefixedUlid::as_str))
+                .bind(
+                    f.cursor
+                        .as_ref()
+                        .map_or(AccountCursor::START, AccountCursor::account_code),
+                )
+                .bind(f.page_size.map(PageSize::fetch_limit))
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(db_err)?;
             let mut out = Vec::with_capacity(rows.len());
             for row in &rows {
                 let dr: i64 = row.try_get("turnover_dr").map_err(db_err)?;

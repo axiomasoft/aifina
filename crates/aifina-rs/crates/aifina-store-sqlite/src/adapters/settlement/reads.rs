@@ -4,7 +4,7 @@ use aifina_core::{
     CurrencyCode, JournalEntryId, Money, PartyId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
 use aifina_ledger::adapters::settlement_queries::{
-    AccountCursor, AllocationsAccess, BatchesAccess, CreatedCursor, OpenItemCursor,
+    AccountCursor, AllocationsAccess, BalancesAccess, BatchesAccess, CreatedCursor, OpenItemCursor,
     OpenItemsAccess, PageSize, SettlementAccountTurnoverRow, SettlementAllocationViewRow,
     SettlementQuery, trim_page,
 };
@@ -17,10 +17,10 @@ use super::codec::{batch_from_row, leg_from_row, open_item_from_row};
 use super::db_err;
 
 macro_rules! queries_sql {
-    ($($name:ident = $head:literal + $tail:literal;)*) => {$(
+    ($($name:ident = $head:literal $(+ $tail:literal)+;)*) => {$(
         const $name: &str = concat!(
             include_str!(concat!("../../../sql/settlement/queries/", $head)),
-            include_str!(concat!("../../../sql/settlement/queries/", $tail)),
+            $(include_str!(concat!("../../../sql/settlement/queries/", $tail)),)+
         );
     )*};
 }
@@ -37,6 +37,9 @@ queries_sql! {
     BATCHES_SCAN = "batches_head.sql" + "batches_scan.sql";
     ALLOCATIONS_BY_ID = "allocations_head.sql" + "allocations_by_id.sql";
     ALLOCATIONS_SCAN = "allocations_head.sql" + "allocations_scan.sql";
+    BALANCES_BY_PARTY = "balances_head.sql" + "balances_by_party.sql" + "balances_foot.sql";
+    BALANCES_BY_PERIOD = "balances_head.sql" + "balances_by_period.sql" + "balances_foot.sql";
+    BALANCES_SCAN = "balances_head.sql" + "balances_scan.sql" + "balances_foot.sql";
 }
 
 /// SQLite `LIMIT`: a negative bound means no limit.
@@ -237,9 +240,11 @@ pub(crate) fn query(
         }
         SettlementQuery::Balances(f) => {
             let mut stmt = conn
-                .prepare_cached(include_str!(
-                    "../../../sql/settlement/queries/select_settlement_balances.sql"
-                ))
+                .prepare_cached(match f.access() {
+                    BalancesAccess::ByParty => BALANCES_BY_PARTY,
+                    BalancesAccess::ByPeriod => BALANCES_BY_PERIOD,
+                    BalancesAccess::Scan => BALANCES_SCAN,
+                })
                 .map_err(db_err)?;
             let rows = stmt
                 .query_map(
