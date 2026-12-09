@@ -331,6 +331,21 @@ opt-level = 3
 [profile.dev.package.serde_json_canonicalizer]
 opt-level = 3
 
+# Cranelift compiles the 1.4 MiB RU pack component on its first use inside an HTTP write,
+# which the 4500 ms fenced-write ceiling bounds. At opt-level 0 that took about 1.5 s on
+# 8 cores (0.3 s optimized) and pushed vat_pg_restart past the ceiling on CI runners.
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 3
+
+[profile.dev.package.regalloc2]
+opt-level = 3
+
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 3
+
 # Exercise the CEL interpreter within the same 100 µs per-predicate budget as release builds.
 [profile.dev.package.cel]
 opt-level = 3
