@@ -7,6 +7,24 @@ struct Leg<'a> {
     vat: i64,
 }
 
+fn credit(item: &PrefixedUlid, gross: i64, vat: i64) -> Leg<'_> {
+    Leg {
+        item,
+        role: CREDIT,
+        gross: -gross,
+        vat: -vat,
+    }
+}
+
+fn obligation(item: &PrefixedUlid, gross: i64) -> Leg<'_> {
+    Leg {
+        item,
+        role: DEBIT,
+        gross: -gross,
+        vat: 0,
+    }
+}
+
 fn batch(
     case: &Case,
     clearing: &JournalEntryId,
@@ -54,20 +72,7 @@ async fn gross_only_settlement_links_and_unallocation() -> TestResult {
     let source = statutory_entry(&journal(case, &doc, [AR, REVENUE], 1, "ship").await?);
     let debt = item(case, "AR_INVOICE", &doc, &source, 1, 0, None)?;
     let gl = statutory_entry(&journal(case, &doc, [RECEIVABLE_VERSION, AR], 1, "allocate").await?);
-    let legs = [
-        Leg {
-            item: &c.item,
-            role: CREDIT,
-            gross: -1,
-            vat: 0,
-        },
-        Leg {
-            item: &debt,
-            role: DEBIT,
-            gross: -1,
-            vat: 0,
-        },
-    ];
+    let legs = [credit(&c.item, 1, 0), obligation(&debt, 1)];
     case.db.execute_batch("SAVEPOINT application")?;
     let bad = batch(case, &gl, Some(&gl), &legs)?;
     let body = shipment(
@@ -270,16 +275,10 @@ async fn mixed_settlement_claims_only_positive_deductions() -> TestResult {
     Ok(())
 }
 
-async fn mixed_settlement(numbers: &[&str]) -> TestResult {
-    let c = Capture::new().await?;
-    let case = &c.case;
-    let zero = c.open().await?;
-    let mut advances = Vec::new();
-    for number in numbers {
-        advances.push(positive_advance(case, number).await?);
-    }
-    let count = i64::try_from(numbers.len())?;
-    let gross = 1 + 122 * count;
+async fn clearing_shipment(
+    case: &Case,
+    gross: i64,
+) -> TestResult<(DocumentId, PrefixedUlid, JournalEntryId)> {
     let ship = document(case, "EXEMPT_SALE", "S-MIX", gross, 0)?;
     let obligation =
         statutory_entry(&journal(case, &ship, [AR, REVENUE], gross, "mixed-sale").await?);
@@ -294,6 +293,21 @@ async fn mixed_settlement(numbers: &[&str]) -> TestResult {
         )
         .await?,
     );
+    Ok((ship, debt, gl))
+}
+
+async fn mixed_settlement(numbers: &[&str]) -> TestResult {
+    let c = Capture::new().await?;
+    let case = &c.case;
+    let zero = c.open().await?;
+    let (_, partial, _) = positive_advance(case, "ADV-PARTIAL").await?;
+    let mut advances = Vec::new();
+    for number in numbers {
+        advances.push(positive_advance(case, number).await?);
+    }
+    let count = i64::try_from(numbers.len())?;
+    let gross = 1 + 1 + 122 * count;
+    let (ship, debt, gl) = clearing_shipment(case, gross).await?;
     let mut group = journal_group(case, &ship, [VAT_CR, VAT_DR], 22)?;
     if let [first, second] = advances.as_slice() {
         for book in &mut group.entries {
@@ -311,25 +325,11 @@ async fn mixed_settlement(numbers: &[&str]) -> TestResult {
     let ded =
         statutory_entry(&post(&case.db, &case.ctx, group, "mixed-deduction", case.now).await?);
     let mut legs = vec![
-        Leg {
-            item: &debt,
-            role: DEBIT,
-            gross: -gross,
-            vat: 0,
-        },
-        Leg {
-            item: &c.item,
-            role: CREDIT,
-            gross: -1,
-            vat: 0,
-        },
+        obligation(&debt, gross),
+        credit(&c.item, 1, 0),
+        credit(&partial, 1, 0),
     ];
-    legs.extend(advances.iter().map(|(_, item, _)| Leg {
-        item,
-        role: CREDIT,
-        gross: -122,
-        vat: -22,
-    }));
+    legs.extend(advances.iter().map(|(_, item, _)| credit(item, 122, 22)));
     let items = |id: &PrefixedUlid| {
         let mut items = vec![allocation(&zero.invoice_id, 0, id)];
         items.extend(
@@ -394,15 +394,7 @@ async fn mixed_settlement(numbers: &[&str]) -> TestResult {
                 .iter()
                 .any(|link| link["documentId"] == json!(doc) && link["number"] == **number)
         );
-        let ids:i64=case.db.query_row("SELECT COUNT(*) FROM ru_vat_purchase_book p
-            JOIN ru_vat_advance_clear c ON c.org_id=p.org_id AND c.purchase_book_id=p.id
-            JOIN fin_settlement_leg l ON l.org_id=c.org_id AND l.id=c.id AND l.open_item_id=?1 AND p.allocation_key=l.id
-            JOIN ru_vat_book_line_rate r ON r.org_id=p.org_id AND r.purchase_book_id=p.id
-            WHERE p.id=?2 AND p.vat_invoice_id=?3 AND p.source_entry_id=?4 AND p.kvo_code='22'
-            AND p.purchase_gross_minor=122 AND p.deductible_vat_minor=22 AND r.base_minor=100 AND r.vat_minor=22
-            AND r.vat_rate_code='22/122' AND p.col_7a_shipment_sf_ref=?5",
-            params![item.as_str(),purchase.as_str(),invoice.as_str(),ded.as_str(),res["col7aShipmentSfRef"].as_str()],|r|r.get(0))?;
-        assert_eq!(ids, 1);
+        assert_deduction(case, item, invoice, &ded, purchase, &res)?;
     }
     assert_eq!(res["col11aAdvanceSfLine5b"], references.join("; "));
     case.db.execute_batch("SAVEPOINT replay")?;
@@ -413,5 +405,75 @@ async fn mixed_settlement(numbers: &[&str]) -> TestResult {
     assert_eq!(c.count("ru_vat_purchase_book"), count);
     assert_eq!(c.count("ru_vat_advance_clear"), count);
     assert_eq!(c.balances()?, (0, 0));
+    Ok(())
+}
+
+fn assert_deduction(
+    case: &Case,
+    item: &PrefixedUlid,
+    invoice: &TaxId,
+    ded: &JournalEntryId,
+    purchase: &Value,
+    res: &Value,
+) -> TestResult {
+    assert_eq!(res["col7aShipmentSfRef"], "SF-SHIP от 2026-04-02");
+    let matches: i64 = case.db.query_row(
+        "SELECT COUNT(*) FROM ru_vat_purchase_book p
+            JOIN ru_vat_advance_clear c ON c.org_id=p.org_id AND c.purchase_book_id=p.id
+            JOIN fin_settlement_leg l ON l.org_id=c.org_id AND l.id=c.id AND l.open_item_id=?1 AND p.allocation_key=l.id
+            JOIN ru_vat_book_line_rate r ON r.org_id=p.org_id AND r.purchase_book_id=p.id
+            WHERE p.id=?2 AND p.vat_invoice_id=?3 AND p.source_entry_id=?4 AND p.kvo_code='22'
+            AND p.purchase_gross_minor=122 AND p.deductible_vat_minor=22 AND r.base_minor=100 AND r.vat_minor=22
+            AND r.vat_rate_code='22/122' AND p.col_7a_shipment_sf_ref='SF-SHIP от 2026-04-02'",
+        params![item.as_str(), purchase.as_str(), invoice.as_str(), ded.as_str()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(matches, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn positive_advance_with_zero_vat_tranche_preserves_other_deduction() -> TestResult {
+    let _host = PACK_TEST.lock().await;
+    let c = Capture::new().await?;
+    let case = &c.case;
+    let (_, full, invoice) = positive_advance(case, "ADV-FULL").await?;
+    let (_, partial, partial_invoice) = positive_advance(case, "ADV-PARTIAL").await?;
+    let (ship, debt, gl) = clearing_shipment(case, 123).await?;
+    let ded = statutory_entry(&journal(case, &ship, [VAT_CR, VAT_DR], 22, "deduction").await?);
+    let legs = [
+        obligation(&debt, 123),
+        credit(&full, 122, 22),
+        credit(&partial, 1, 0),
+    ];
+    let id = batch(case, &gl, Some(&ded), &legs)?;
+    let actual = allocation(&invoice, 22, &id);
+    let extra = shipment(
+        case,
+        &ship,
+        vec![actual.clone(), allocation(&partial_invoice, 0, &id)],
+    );
+    case.db.execute_batch("SAVEPOINT extra")?;
+    let err = vat_cmd(case, CLEAR, &extra, "claim-tranche").unwrap_err();
+    assert!(
+        err.detail
+            .contains("expected original rounded-zero advance"),
+        "{err}"
+    );
+    case.db.execute_batch("ROLLBACK TO extra; RELEASE extra")?;
+
+    let body = shipment(case, &ship, vec![actual]);
+    let res = vat_cmd(case, CLEAR, &body, "positive-clear")?;
+    assert_eq!(res["purchaseBookRowIds"], json!([res["purchaseBookRowId"]]));
+    assert_deduction(case, &full, &invoice, &ded, &res["purchaseBookRowId"], &res)?;
+    assert_eq!(c.count("ru_vat_purchase_book"), 1);
+    assert_eq!(c.count("ru_vat_advance_clear"), 1);
+    assert_eq!(res["advanceDeductedVat"]["minor"], "22");
+    let balance: (i64, i64) = case.db.query_row(
+        "SELECT open_amount_minor,open_vat_minor FROM fin_open_item WHERE org_id=?1 AND id=?2",
+        params![case.ctx.org_id.as_str(), partial.as_str()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!(balance, (121, 22));
     Ok(())
 }

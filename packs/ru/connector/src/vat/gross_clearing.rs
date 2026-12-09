@@ -31,7 +31,7 @@ pub struct GrossAllocation {
 pub trait GrossSettlementPort {
     /// Number of the posted supporting document.
     async fn document_number(&mut self, doc: &DocumentId) -> Result<String, ProblemDetails>;
-    /// Batches with a gross-only credit require every persisted credit on the shipment.
+    /// A batch with an originally zero-VAT advance must include every such leg and actual deduction.
     async fn verify_batch_credits(
         &mut self,
         batch: &PrefixedUlid,
@@ -80,20 +80,22 @@ impl<D: VatSqlDriver> GrossSettlementPort for SqlRuVatRepo<D> {
         let credits = self
             .0
             .fetch_all(
-                "SELECT id, delta_vat_minor FROM fin_settlement_leg
-             WHERE org_id=$1 AND batch_id=$2 AND leg_role='CREDIT_SETTLEMENT'",
+                "SELECT l.id, i.orig_vat_minor FROM fin_settlement_leg l
+                 JOIN fin_open_item i ON i.org_id=l.org_id AND i.id=l.open_item_id
+                 WHERE l.org_id=$1 AND l.batch_id=$2 AND l.leg_role='CREDIT_SETTLEMENT'
+                   AND (i.orig_vat_minor=0 OR l.delta_vat_minor<0)",
                 Args::default()
                     .ts(&[self.0.org_id().as_str(), batch.as_str()])
                     .0,
             )
             .await?;
-        let mut gross_only = false;
-        let mut persisted = BTreeSet::new();
+        let mut has_original_zero = false;
+        let mut required = BTreeSet::new();
         for row in credits {
-            gross_only |= row.i("delta_vat_minor")? == 0;
-            persisted.insert(row.text("id")?.parse().map_err(db_err)?);
+            has_original_zero |= row.i("orig_vat_minor")? == 0;
+            required.insert(row.text("id")?.parse().map_err(db_err)?);
         }
-        if gross_only && &persisted != submitted {
+        if has_original_zero && &required != submitted {
             return Err(mismatch("incomplete shipment settlement"));
         }
         Ok(())
