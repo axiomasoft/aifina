@@ -237,3 +237,17 @@ cargo +1.99.1 build --manifest-path crates/aifina-rs/Cargo.toml --locked \
 ## 27. Набор инструментов Rust
 
 В репозитории закреплён `1.99.1`, последняя стабильная версия `1.100.1`. CI берёт версию из `crates/aifina-rs/rust-toolchain.toml`, поэтому переход сводится к правке одного файла и `rust-version` в `[workspace.package]` и `aifina-libsqlite3-sys`, после чего нужен полный прогон clippy.
+
+## 28. `aifina-client-bridge` зависит от HTTP-сервера `aifina-api`
+
+Мост нативного клиента (`aifina-client-bridge`, собирается в приложение Flutter) тянет `aifina-api` целиком, то есть axum, tower и весь HTTP-стек. Нужно ему немногое: `mcp::McpServices`, `authz_queries::AuthzSemanticQuery` и `authz_runtime::AuthzRuntime` для встроенного MCP-транспорта (`mcp_loopback.rs`), `copilots::legal_registry` и, в тестах, `ApiState` с `build_router`. Правило раскладки по слоям эту связь не ловит, потому что у обоих крейтов нет ранга.
+
+Эти модули не отделить переносом файлов. `mcp/*` использует `ApiState`, `wire::jcs_*_response` и `router`, `authz_queries` использует `partner_runtime` и `adapters::metadata`, а `authz_runtime` хранит `partner_runtime::ActivePartnerContext`. Транспорт-независимое ядро MCP (каталог инструментов, claim-проверки, выполнение инструментов, PDP и scrubber) придётся отделить от axum-обработчиков.
+
+Предложение: новый крейт `aifina-mcp` с ядром без axum и `partner_runtime`, от которого зависят и `aifina-api` (HTTP-обработчики), и `aifina-client-bridge` (loopback). Это изменение границ публичного API, поэтому оно оставлено на решение владельца. Правило R1 после этого можно дополнить запретом `aifina-client-bridge -> aifina-api`.
+
+## 29. Цикл dev-зависимостей `aifina-testkit` ↔ `aifina-store-pg`
+
+Флаг `pg` в `aifina-testkit` (помощник `metadata_database`, коммит `159c017`) добавляет зависимость testkit → store-pg, тогда как `aifina-store-pg` подключает testkit как dev-зависимость. Cargo такой цикл допускает, интеграционные тесты линкуются с одной копией библиотеки, а в юнит-тестах `--lib` testkit получает не ту сборку store-pg, что тестируется. Сейчас это безопасно, потому что `--lib`-тесты store-pg берут из testkit только сценарии без типов store-pg.
+
+Предложение: вынести `apply_dp_ddl` и `seed_pg_org_and_accounts` в модуль `aifina-store-pg` за флагом `test-support` (его включают dev-зависимости `aifina-api` и сам store-pg), чтобы testkit больше не зависел от хранилищ.
