@@ -2951,6 +2951,7 @@ CREATE TABLE IF NOT EXISTS public.fin_vat_register_entry (
     CHECK (adjustment_kind<>'agreed_change_ukd' OR (vat_sheet_kind='main' AND tax_point_date_override IS NOT NULL AND buyer_consent_id IS NOT NULL)),
     UNIQUE (org_id,source_document_id,party_role,adjustment_kind,entry_role)
 );
+CREATE INDEX IF NOT EXISTS fin_vat_register_period_idx ON public.fin_vat_register_entry (org_id, vat_period, created_at_ms, id);
 CALL axioma.install_paired_force_rls('public', 'fin_vat_register_entry', 'org_id', NULL, NULL, true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_vat_register_entry ON public.fin_vat_register_entry;
 CREATE TRIGGER trg_worm_fin_vat_register_entry BEFORE UPDATE OR DELETE ON public.fin_vat_register_entry FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
