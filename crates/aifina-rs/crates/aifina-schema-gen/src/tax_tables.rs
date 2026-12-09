@@ -6,6 +6,17 @@ use T::{
     UnixEpochMsI64 as Int,
 };
 
+/// Shared first steps of the transactional tax catalog upgrade, in dependency order.
+pub fn catalog_upgrade_sql(
+    postgres: bool,
+    predecessor: bool,
+) -> Result<String, crate::SchemaGenError> {
+    let mut ddl = upgrade_sql(postgres, predecessor)?;
+    ddl.push_str(&crate::regcloud_tables::upgrade_sql(postgres)?);
+    ddl.push_str(&crate::ru_usn_tables::upgrade_sql(postgres)?);
+    Ok(ddl)
+}
+
 /// Named projections of sealed financial differences, period entries and prior filing evidence.
 pub const PERIOD_INPUTS: &str = include_str!("../sql/tax_period_inputs.sql");
 
