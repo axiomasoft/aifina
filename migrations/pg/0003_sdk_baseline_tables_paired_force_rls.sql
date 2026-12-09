@@ -1769,6 +1769,7 @@ CREATE TABLE IF NOT EXISTS public.fin_journal_line (
     FOREIGN KEY (org_id, book_code, open_item_id) REFERENCES fin_open_item (org_id, book_code, id) ON DELETE RESTRICT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS fin_line_number_uq ON public.fin_journal_line (org_id, entry_id, line_no);
+CREATE INDEX IF NOT EXISTS fin_journal_line_party_contract_idx ON public.fin_journal_line (org_id, party_id, contract_id, entry_id) WHERE (party_id IS NOT NULL);
 CALL axioma.install_paired_force_rls('public', 'fin_journal_line', 'org_id', 'direction_id', 'is_sensitive_entry', true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_journal_line ON public.fin_journal_line;
 CREATE TRIGGER trg_worm_fin_journal_line BEFORE UPDATE OR DELETE ON public.fin_journal_line FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -6754,6 +6755,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS fin_open_item_org_book_id_uq
 CREATE INDEX IF NOT EXISTS fin_open_item_active_fifo_idx
     ON public.fin_open_item (org_id, book_code, party_id, contract_id, item_kind, economic_date, id)
     WHERE status = 'OPEN';
+
+-- Balances of one counterparty/contract. Created here as well because `fin_journal_line` predates
+-- settlement, so upgraded databases never see the generated table DDL.
+CREATE INDEX IF NOT EXISTS fin_journal_line_party_contract_idx
+    ON public.fin_journal_line (org_id, party_id, contract_id, entry_id)
+    WHERE party_id IS NOT NULL;
 
 DO $$
 BEGIN

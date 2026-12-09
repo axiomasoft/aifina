@@ -26,9 +26,14 @@ pub fn predecessor_schema(postgres: bool) -> Result<String, String> {
         table
             .columns
             .retain(|c| !added.iter().any(|a| a.name == c.name));
-        table
-            .indexes
-            .retain(|i| !matches!(i.name, "fin_entry_anchor_uq" | "fin_line_number_uq"));
+        table.indexes.retain(|i| {
+            !matches!(
+                i.name,
+                "fin_entry_anchor_uq"
+                    | "fin_line_number_uq"
+                    | "fin_journal_line_party_contract_idx"
+            )
+        });
         if matches!(table.name, "fin_journal_entry" | "fin_posting_group") {
             table.rls.direction_column = None;
             table.rls.sensitive_column = None;

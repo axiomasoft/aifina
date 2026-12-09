@@ -1367,6 +1367,7 @@ CREATE TABLE IF NOT EXISTS fin_journal_line (
     FOREIGN KEY (org_id, book_code, open_item_id) REFERENCES fin_open_item (org_id, book_code, id) ON DELETE RESTRICT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS fin_line_number_uq ON fin_journal_line (org_id, entry_id, line_no);
+CREATE INDEX IF NOT EXISTS fin_journal_line_party_contract_idx ON fin_journal_line (org_id, party_id, contract_id, entry_id) WHERE (party_id IS NOT NULL);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_line_upd BEFORE UPDATE ON fin_journal_line BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_line_del BEFORE DELETE ON fin_journal_line BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_line_no_post_after_seal BEFORE INSERT ON fin_journal_line FOR EACH ROW WHEN EXISTS (SELECT 1 FROM fin_entry_seal s WHERE s.org_id = NEW.org_id AND s.entry_id = NEW.entry_id) BEGIN SELECT RAISE(ABORT, 'ERR_ENTRY_ALREADY_SEALED'); END;
@@ -5178,6 +5179,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS fin_open_item_org_book_id_uq
 CREATE INDEX IF NOT EXISTS fin_open_item_active_fifo_idx
     ON fin_open_item (org_id, book_code, party_id, contract_id, item_kind, economic_date, id)
     WHERE status = 'OPEN';
+
+-- Balances of one counterparty/contract. Created here as well because `fin_journal_line` predates
+-- settlement, so upgraded databases never see the generated table DDL.
+CREATE INDEX IF NOT EXISTS fin_journal_line_party_contract_idx
+    ON fin_journal_line (org_id, party_id, contract_id, entry_id)
+    WHERE party_id IS NOT NULL;
 
 DROP TRIGGER IF EXISTS trg_sqlite_fin_open_item_init_guard;
 CREATE TRIGGER trg_sqlite_fin_open_item_init_guard

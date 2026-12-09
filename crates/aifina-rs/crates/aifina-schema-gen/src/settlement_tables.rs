@@ -233,6 +233,17 @@ pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
     let open_item = all.pop();
     let account_role = all.pop();
 
+    // `fin.settlement_balances` of one counterparty/contract: only a few percent of journal lines
+    // carry a party, so the partial index stays small and spares the read a scan of every line.
+    if let Some(line) = specs.iter_mut().find(|t| t.name == "fin_journal_line") {
+        line.indexes.push(IndexSpec {
+            name: "fin_journal_line_party_contract_idx",
+            columns: vec!["org_id", "party_id", "contract_id", "entry_id"],
+            unique: false,
+            where_clause: Some("party_id IS NOT NULL"),
+        });
+    }
+
     if let Some(ar) = account_role {
         let pos = specs
             .iter()
