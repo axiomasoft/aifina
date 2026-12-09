@@ -1,18 +1,31 @@
 DO $advance$
 DECLARE
-    ledger oid := to_regclass('public.ru_vat_advance_ledger');
+    ledger oid := pg_catalog.to_regclass('public.ru_vat_advance_ledger');
+    cap oid := 'public.ru_vat_deduction_cap'::regclass;
     old_name name;
     current_check boolean;
 BEGIN
     IF ledger IS NULL THEN
-        RETURN; -- Pre-books store. The ordinary table install follows.
+        {fresh_ledger}
+        RETURN;
     END IF;
-    IF NOT EXISTS (SELECT FROM pg_class WHERE oid=ledger AND relrowsecurity AND relforcerowsecurity)
-       OR NOT EXISTS (SELECT FROM pg_policy WHERE polrelid=ledger AND polname='axg_tenant'
-           AND NOT polpermissive AND polcmd='*' AND polroles=ARRAY['axioma_app'::regrole::oid])
-       OR (SELECT count(*) FROM pg_policy WHERE polrelid=ledger AND polpermissive
-           AND polname IN ('axg_scope_select','axg_scope_insert','axg_scope_update','axg_scope_delete')
-           AND polroles=ARRAY['axioma_app'::regrole::oid]) <> 4 THEN
+    LOCK TABLE ONLY public.ru_vat_advance_ledger IN SHARE UPDATE EXCLUSIVE MODE;
+    -- The compiler just installed the same mutable, no-delete policy set on the cap.
+    -- Compare catalog expressions using each policy's own relation for column resolution.
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid=ledger AND relkind='r'
+           AND relowner='aifina_owner'::regrole AND relrowsecurity AND relforcerowsecurity)
+       OR (SELECT count(*) FROM pg_catalog.pg_policy WHERE polrelid=ledger) <> 7
+       OR (SELECT count(*) FROM pg_catalog.pg_policy actual
+           JOIN pg_catalog.pg_policy expected ON expected.polname=actual.polname
+           WHERE actual.polrelid=ledger AND expected.polrelid=cap
+             AND expected.polname IN ('axg_tenant','axg_scope_select','axg_scope_insert',
+                 'axg_scope_update','axg_scope_delete','axg_guard_tenant','axg_guard_scope')
+             AND (actual.polcmd, actual.polpermissive, actual.polroles) =
+                 (expected.polcmd, expected.polpermissive, expected.polroles)
+             AND pg_catalog.pg_get_expr(actual.polqual,ledger) IS NOT DISTINCT FROM
+                 pg_catalog.pg_get_expr(expected.polqual,cap)
+             AND pg_catalog.pg_get_expr(actual.polwithcheck,ledger) IS NOT DISTINCT FROM
+                 pg_catalog.pg_get_expr(expected.polwithcheck,cap)) <> 7 THEN
         RAISE EXCEPTION 'Unexpected ru_vat_advance_ledger FORCE RLS catalog';
     END IF;
     old_name := (SELECT c.conname FROM pg_constraint c
@@ -31,6 +44,6 @@ BEGIN
         RAISE EXCEPTION 'Unexpected ru_vat_advance_ledger original VAT CHECK';
     END IF;
     EXECUTE format('ALTER TABLE public.ru_vat_advance_ledger DROP CONSTRAINT %I',old_name);
-    ALTER TABLE public.ru_vat_advance_ledger ADD {} NOT VALID;
+    ALTER TABLE public.ru_vat_advance_ledger ADD {original_check} NOT VALID;
     ALTER TABLE public.ru_vat_advance_ledger VALIDATE CONSTRAINT ru_vat_advance_original_check;
 END $advance$;

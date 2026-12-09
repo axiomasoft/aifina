@@ -409,12 +409,8 @@ pub fn upgrade_sql(target: UpgradeTarget<'_>) -> Result<String, SchemaGenError> 
                    AND pg_get_constraintdef(oid) LIKE '%barrier_5pct_passed%') THEN
                  ALTER TABLE public.tax_vat_170_proportion_snap
                      DROP CONSTRAINT tax_vat_170_proportion_snap_check, ADD {};
-             END IF; END $vat$;\n{}",
-            crate::month_close_tables::VAT_BARRIER_CHECK,
-            format_args!(
-                include_str!("../sql/ru_vat_pg_advance_upgrade.sql"),
-                ADVANCE_ORIGINAL_CONSTRAINT
-            )
+             END IF; END $vat$;\n",
+            crate::month_close_tables::VAT_BARRIER_CHECK
         ),
         UpgradeTarget::Sqlite {
             legacy_snapshot_objects: Some(objects),
@@ -439,11 +435,11 @@ pub fn upgrade_sql(target: UpgradeTarget<'_>) -> Result<String, SchemaGenError> 
         if postgres && table.name == "ru_vat_advance_ledger" {
             // The baseline installer resets ACLs and policies. An installed ledger
             // keeps its relation and grants through the constraint-only upgrade.
-            sql.push_str(
-                "DO $install$ BEGIN IF to_regclass('public.ru_vat_advance_ledger') IS NULL THEN\n",
-            );
-            sql.push_str(&ddl);
-            sql.push_str("END IF; END $install$;\n");
+            sql.push_str(&format!(
+                include_str!("../sql/ru_vat_pg_advance_upgrade.sql"),
+                fresh_ledger = ddl,
+                original_check = ADVANCE_ORIGINAL_CONSTRAINT,
+            ));
         } else {
             sql.push_str(&ddl);
             sql.push('\n');

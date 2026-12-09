@@ -194,6 +194,51 @@ async fn values(db: &PgPool, old: bool) -> TestResult {
     Ok(())
 }
 
+async fn reject_policy_drift(db: &PgPool) -> TestResult {
+    for (policy, clause) in [
+        ("axg_tenant", "USING"),
+        ("axg_tenant", "WITH CHECK"),
+        ("axg_guard_tenant", "USING"),
+        ("axg_scope_update", "WITH CHECK"),
+    ] {
+        let predicate: String = sqlx::query_scalar(
+            "SELECT CASE WHEN $2='USING' THEN qual ELSE with_check END
+             FROM pg_catalog.pg_policies WHERE schemaname='public'
+             AND tablename='ru_vat_advance_ledger' AND policyname=$1",
+        )
+        .bind(policy)
+        .bind(clause)
+        .fetch_one(db)
+        .await?;
+        let alter = format!("ALTER POLICY {policy} ON public.ru_vat_advance_ledger {clause}");
+        sqlx::query(AssertSqlSafe(format!("{alter} (false)")))
+            .execute(db)
+            .await?;
+        let drifted = sqlx::query_scalar::<_, String>(CATALOG)
+            .fetch_all(db)
+            .await?;
+        let err = ru_vat::migrate(db)
+            .await
+            .err()
+            .ok_or("policy drift accepted")?;
+        assert!(
+            err.to_string()
+                .contains("Unexpected ru_vat_advance_ledger FORCE RLS catalog"),
+            "{err}"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(CATALOG)
+                .fetch_all(db)
+                .await?,
+            drifted
+        );
+        sqlx::query(AssertSqlSafe(format!("{alter} ({predicate})")))
+            .execute(db)
+            .await?;
+    }
+    Ok(())
+}
+
 async fn exercise(admin_dsn: &str, runtime_dsn: &str, old: bool) -> TestResult<Vec<String>> {
     let db = PgPool::connect(admin_dsn).await?;
     let app = PgPool::connect(runtime_dsn).await?;
@@ -215,6 +260,7 @@ async fn exercise(admin_dsn: &str, runtime_dsn: &str, old: bool) -> TestResult<V
         .fetch_all(&db)
         .await?;
     values(&app, old).await?;
+    reject_policy_drift(&db).await?;
     if old {
         // Fail between ADD NOT VALID and VALIDATE.
         sqlx::raw_sql("CREATE FUNCTION fail_advance_upgrade() RETURNS event_trigger LANGUAGE plpgsql AS $$
