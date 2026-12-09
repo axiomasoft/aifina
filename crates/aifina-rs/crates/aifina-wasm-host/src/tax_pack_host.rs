@@ -250,14 +250,24 @@ impl aifina_tax::adapters::dispatch::PackHost for CountryPackHost {
         &self,
         req: &aifina_tax::adapters::dispatch::InstallRequest,
     ) -> Result<aifina_tax::domain::pack::Archive, aifina_core::ProblemDetails> {
-        let pack = aifina_parser_sandbox::atcp_archive::decode_archive(
+        let aifina_parser_sandbox::atcp_archive::DecodedPack {
+            bytes,
+            archive,
+            module,
+        } = aifina_parser_sandbox::atcp_archive::decode_archive(
             &req.archive,
             req.module.as_deref(),
         )?;
-        if let Some(module) = &pack.module {
+        if let Some(module) = &module {
             crate::validate_wasm_policy(module, 16 << 20, true).map_err(problem)?;
         }
-        Ok(pack)
+        Ok(aifina_tax::domain::pack::Archive {
+            bytes,
+            manifest: archive.manifest,
+            signature: archive.signature,
+            files: archive.files,
+            module,
+        })
     }
     fn validate(
         &self,

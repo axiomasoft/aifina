@@ -1,10 +1,11 @@
 //! Host-side intake. The transport carries only references to org-owned immutable originals.
-use crate::{
+use crate::{NORMALIZE_MIGRATION, NormalizeMigration};
+use aifina_core::{OrgId, ProblemDetails, TenantCtx};
+use aifina_migration::ingest::staging::{Document, Intake, Prepared, Projection, Source};
+use aifina_parser_sandbox::{
     MAX_IPC_FRAME_BYTES, SandboxedParserHost, WorkerRequest, extract_worker_payload,
     resolve_parser_worker_binary,
 };
-use aifina_core::{OrgId, ProblemDetails, TenantCtx};
-use aifina_migration::ingest::staging::{Document, Intake, Prepared, Projection, Source};
 use aifina_ports::{CustodyBlobRef, FileCustodyPort, SandboxQuota};
 use sha2::{Digest, Sha256};
 
@@ -65,10 +66,14 @@ pub async fn prepare(
     let source = intake.source;
     let projection = tokio::task::spawn_blocking(move || {
         let run = |document, body: &[u8]| -> Result<Projection, ProblemDetails> {
-            let request = WorkerRequest::NormalizeMigration {
+            let params = NormalizeMigration {
                 org: org.clone(),
                 document,
                 topology,
+            };
+            let request = WorkerRequest::Extension {
+                kind: NORMALIZE_MIGRATION.to_owned(),
+                params: serde_json::to_value(params).map_err(invalid)?,
             };
             let outcome = host.execute_raw(&SandboxQuota::default_afmig(), &request, body)?;
             serde_json::from_value(extract_worker_payload(outcome)?).map_err(invalid)

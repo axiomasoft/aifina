@@ -24,6 +24,7 @@ members = [
     "crates/aifina-server",
     "crates/aifina-wasm-host",
     "crates/aifina-parser-sandbox",
+    "crates/aifina-parser-worker",
     "crates/aifina-render",
     "crates/aifina-xml-xsd",
     "crates/aifina-crypto-gost",
@@ -113,6 +114,7 @@ aifina-client-bridge  = { path = "crates/aifina-client-bridge", default-features
 aifina-api            = { path = "crates/aifina-api", default-features = false }
 aifina-wasm-host      = { path = "crates/aifina-wasm-host", default-features = false }
 aifina-parser-sandbox = { path = "crates/aifina-parser-sandbox", default-features = false }
+aifina-parser-worker  = { path = "crates/aifina-parser-worker", default-features = false }
 aifina-render         = { path = "crates/aifina-render", default-features = false }
 aifina-xml-xsd        = { path = "crates/aifina-xml-xsd", default-features = false }
 aifina-crypto-gost    = { path = "crates/aifina-crypto-gost", default-features = false }

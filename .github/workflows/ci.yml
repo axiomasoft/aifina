@@ -291,7 +291,7 @@ jobs:
           docker pull "$PG19_IMAGE@$PG19_DIGEST"
           docker tag "$PG19_IMAGE@$PG19_DIGEST" "$PG19_IMAGE"
       - name: Build the parser worker the sandbox tests spawn
-        run: cargo build --manifest-path "$MANIFEST" --locked -p aifina-parser-sandbox --bin aifina-parser-worker
+        run: cargo build --manifest-path "$MANIFEST" --locked -p aifina-parser-sandbox -p aifina-parser-worker --bins
       # The tax pack fixtures load the RU guest component from
       # target/wasm32-wasip2/release (aifina-testkit vat_scenario::fixtures).
       - name: Build the RU WASI guest component

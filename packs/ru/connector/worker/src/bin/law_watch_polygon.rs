@@ -114,11 +114,12 @@ fn main() -> Result<()> {
     let value: serde_json::Value = serde_json::from_slice(&buf)?;
     let req = Request::deserialize(&value)?;
     let target = decode_archive(&req.bundle.archive, req.bundle.module.as_deref())?;
-    let manifest: Manifest = serde_json::from_slice(&target.manifest)?;
+    let manifest: Manifest = serde_json::from_slice(&target.archive.manifest)?;
     if manifest.target_region_code.as_deref() != req.candidate.region {
         return Err("reviewed and signed territories differ".into());
     }
     let mut inventories = target
+        .archive
         .files
         .iter()
         .filter(|(k, _)| k.rsplit('/').next() == Some("rules.json"));

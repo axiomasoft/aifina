@@ -1,12 +1,32 @@
 //! Signed target linkage, ZIP inventory, and offline trust boundaries.
 use aifina_core::canonicalize_jcs_bytes;
-use aifina_parser_sandbox::atcp_archive::{decode_archive, read_pack};
-use aifina_tax::{adapters::dispatch::InstallRequest, application::trust::TrustState};
+use aifina_parser_sandbox::atcp_archive::{DecodedPack, read_pack};
+use aifina_tax::{
+    adapters::dispatch::InstallRequest, application::trust::TrustState, domain::pack::Archive,
+};
 use aifina_testkit::tax_bundle::release;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Write};
 use zip::{ZipWriter, write::SimpleFileOptions};
+/// The tax engine's archive view of a decoded transport pack.
+fn decode_archive(
+    encoded: &str,
+    module: Option<&str>,
+) -> Result<Archive, aifina_core::ProblemDetails> {
+    let DecodedPack {
+        bytes,
+        archive,
+        module,
+    } = aifina_parser_sandbox::atcp_archive::decode_archive(encoded, module)?;
+    Ok(Archive {
+        bytes,
+        manifest: archive.manifest,
+        signature: archive.signature,
+        files: archive.files,
+        module,
+    })
+}
 fn raw_zip(files: &[(&str, &[u8])]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut w = ZipWriter::new(Cursor::new(Vec::new()));
     for &(n, b) in files {

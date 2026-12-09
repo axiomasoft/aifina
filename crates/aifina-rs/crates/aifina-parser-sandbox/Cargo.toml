@@ -13,12 +13,10 @@ name = "aifina_parser_sandbox"
 path = "src/lib.rs"
 
 [[bin]]
-name = "aifina-parser-worker"
-path = "src/bin/aifina-parser-worker.rs"
+name = "aifina-parser-sandbox-probe"
+path = "src/bin/aifina-parser-sandbox-probe.rs"
 
 [dependencies]
-aifina-migration.workspace = true
-tokio.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["png","jpeg"] }
 rxing = { workspace = true, features = ["decoders","qrcode"] }
 sha2.workspace = true
@@ -50,6 +48,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+aifina-tax.workspace = true
 jiff.workspace = true
 ed25519-dalek.workspace = true
 aifina-testkit.workspace = true
@@ -78,7 +77,5 @@ result_large_err = "allow"
 todo = "warn"
 undocumented_unsafe_blocks = "deny"
 
-[dependencies.aifina-tax]
-workspace = true
 [dependencies.base64]
 workspace = true

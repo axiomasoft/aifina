@@ -217,7 +217,7 @@ dependencies = [
  "aifina-migration",
  "aifina-pack-ru-bank",
  "aifina-pack-ru-connector",
- "aifina-parser-sandbox",
+ "aifina-parser-worker",
  "aifina-ports",
  "aifina-render",
  "aifina-store-sqlite",
@@ -571,7 +571,6 @@ name = "aifina-parser-sandbox"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
- "aifina-migration",
  "aifina-ports",
  "aifina-tax",
  "aifina-testkit",
@@ -589,9 +588,23 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "tokio",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "aifina-parser-worker"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-migration",
+ "aifina-parser-sandbox",
+ "aifina-ports",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
 ]
 
 [[package]]
@@ -699,7 +712,7 @@ dependencies = [
  "aifina-org",
  "aifina-pack-ru-bank",
  "aifina-pack-ru-connector",
- "aifina-parser-sandbox",
+ "aifina-parser-worker",
  "aifina-parties",
  "aifina-partners",
  "aifina-ports",

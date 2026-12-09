@@ -11,6 +11,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use aifina_core::ProblemDetails;
 use aifina_ports::ParsedTabularSheet;
 use aifina_xml_xsd::{
     AfmigUnpackPolicy, CalamineParseOptions, CellValue, Libxml2XsdValidator, unpack_afmig_bytes,
@@ -142,6 +143,27 @@ pub fn run_worker_main_with_schema_dir(
     limits: WorkerRlimits,
     schema_dir: &Path,
 ) -> Result<(), String> {
+    run_worker_main_with_extensions(limits, schema_dir, &[])
+}
+
+/// Parser linked into a worker binary by a crate above the sandbox (for example the migration
+/// normalizer). It runs inside the same rlimits and seccomp filter as the built-in parsers.
+pub trait WorkerExtension: Sync {
+    /// Handle `WorkerRequest::Extension`. Returns `None` when `kind` belongs to another extension.
+    fn handle(
+        &self,
+        kind: &str,
+        params: &serde_json::Value,
+        body: &[u8],
+    ) -> Option<Result<serde_json::Value, ProblemDetails>>;
+}
+
+/// Same as [`run_worker_main_with_schema_dir`], with extension parsers the binary links in.
+pub fn run_worker_main_with_extensions(
+    limits: WorkerRlimits,
+    schema_dir: &Path,
+    extensions: &[&dyn WorkerExtension],
+) -> Result<(), String> {
     apply_worker_rlimits(limits)?;
     apply_stage2_seccomp()?;
 
@@ -149,7 +171,7 @@ pub fn run_worker_main_with_schema_dir(
     let (req, body): (WorkerRequest, Vec<u8>) =
         read_frame(&mut stdin).map_err(|e| format!("worker failed to read AFSB frame: {e}"))?;
 
-    let (resp, resp_body) = dispatch_worker_request(req, &body, schema_dir);
+    let (resp, resp_body) = dispatch_worker_request(req, &body, schema_dir, extensions);
     let mut stdout = io::stdout().lock();
     write_frame(&mut stdout, &resp, &resp_body)
         .map_err(|e| format!("worker failed to write AFSB response: {e}"))
@@ -203,6 +225,7 @@ fn dispatch_worker_request(
     req: WorkerRequest,
     body: &[u8],
     schema_dir: &Path,
+    extensions: &[&dyn WorkerExtension],
 ) -> (WorkerResponse, Vec<u8>) {
     match req {
         WorkerRequest::DecodeRaster => crate::ocr_raster::decode(body)
@@ -219,15 +242,15 @@ fn dispatch_worker_request(
                 Err(problem) => err_response(&problem.code, problem.detail),
             }
         }
-        WorkerRequest::NormalizeMigration {
-            org,
-            document,
-            topology,
-        } => match aifina_migration::ingest::staging::project(document, topology, &org, body) {
-            Ok(data) => ok_body_response(&data),
-            Err(_) => err_response(
+        WorkerRequest::Extension { kind, params } => match extensions
+            .iter()
+            .find_map(|extension| extension.handle(&kind, &params, body))
+        {
+            Some(Ok(data)) => ok_body_response(&data),
+            Some(Err(problem)) => err_response(&problem.code, problem.detail),
+            None => err_response(
                 "aifina.validation.invalid_payload",
-                "invalid migration source".into(),
+                format!("worker has no parser for `{kind}`"),
             ),
         },
         WorkerRequest::PreflightProbe => ok_body_response(&serde_json::json!({
@@ -424,7 +447,7 @@ mod ocr_tests {
                 max_uncompressed_bytes: ceiling,
                 max_zip_ratio: limits.max_zip_ratio,
             };
-            let (reply, _) = dispatch_worker_request(request, &bytes, Path::new("/schemas"));
+            let (reply, _) = dispatch_worker_request(request, &bytes, Path::new("/schemas"), &[]);
             assert_eq!(
                 reply.problem_code.as_deref(),
                 Some("aifina.parser.tabular_bomb_rejected")
