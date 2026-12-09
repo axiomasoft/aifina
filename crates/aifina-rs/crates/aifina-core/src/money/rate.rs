@@ -2,7 +2,11 @@ use super::MoneyError;
 use serde::{Deserialize, Serialize};
 
 /// Exact rational tax/calculation rate (`num / den`, strictly `den > 0`).
+///
+/// Deserialization goes through [`RationalRate::new`]: callers compare rates by
+/// cross-multiplication, which silently flips when a stored or wire `den` is not positive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "RationalRateWire")]
 pub struct RationalRate {
     /// Numerator (e.g. `22` for 22/100 or 22/122).
     pub num: i64,
@@ -17,6 +21,20 @@ impl RationalRate {
             return Err(MoneyError::NonPositiveDenominator(den));
         }
         Ok(Self { num, den })
+    }
+}
+
+#[derive(Deserialize)]
+struct RationalRateWire {
+    num: i64,
+    den: i64,
+}
+
+impl TryFrom<RationalRateWire> for RationalRate {
+    type Error = MoneyError;
+
+    fn try_from(raw: RationalRateWire) -> Result<Self, Self::Error> {
+        Self::new(raw.num, raw.den)
     }
 }
 
