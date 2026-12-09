@@ -15,6 +15,7 @@ pub mod ru_regimes;
 pub mod ru_tks;
 /// RU VAT 2026 operational books, `76.AV` coordinator, Stage 6V WASM, and migrations.
 pub mod ru_vat;
+pub(crate) mod scenario;
 pub mod settlement;
 /// Signed tax pack storage and upgrades.
 pub mod tax;

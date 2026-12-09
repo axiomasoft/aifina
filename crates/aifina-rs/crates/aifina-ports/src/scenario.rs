@@ -113,3 +113,35 @@ pub struct MorningPostHocReviewDigest {
     /// Stable receipt order for canonical serialization.
     pub postings: Vec<ReviewedPosting>,
 }
+
+/// Discriminator in the canonical idempotency preimage.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    /// Forward invocation, including all retries.
+    Execute,
+    /// Reverse invocation, including all retries.
+    Compensate,
+}
+
+/// Stable key shared by both stores and the validated plan.
+pub fn receipt_key(
+    org: &OrgId,
+    run: &PrefixedUlid,
+    step_id: &str,
+    direction: Direction,
+) -> Result<String, aifina_core::JcsError> {
+    #[derive(Serialize)]
+    struct Preimage<'a> {
+        org_id: &'a OrgId,
+        scenario_run_id: &'a PrefixedUlid,
+        step_id: &'a str,
+        direction: Direction,
+    }
+    aifina_core::jcs_sha256_hex(&Preimage {
+        org_id: org,
+        scenario_run_id: run,
+        step_id,
+        direction,
+    })
+}

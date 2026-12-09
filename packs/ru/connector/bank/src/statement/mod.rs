@@ -4,6 +4,22 @@ mod draft;
 pub mod model;
 pub(crate) mod rows;
 
+/// Resolve one persisted statement from the current organization's transaction.
+pub async fn statement_row(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    id: &PrefixedUlid,
+) -> Result<Option<aifina_treasury::dedup::StatementRow>, ProblemDetails> {
+    Ok(rows::load(
+        db,
+        ctx,
+        "AND id=$2",
+        vec![ctx.org_id.as_str().into(), id.as_str().into()],
+    )
+    .await?
+    .pop())
+}
+
 use crate::storage::{encode, invalid};
 use aifina_core::{
     CurrencyCode, DateRange, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex,

@@ -23,12 +23,12 @@ const LIST: &str = "/api/v1/bank/transactions";
 const CATEGORIZE: &str = "/api/v1/bank/transactions/{tx_id}/categorize";
 
 pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
-    match (method, path) {
+    super::scenario::ability(method, path).or(match (method, path) {
         ("POST", SYNC | IMPORT) => Some("bank.statement.import_match"),
         ("POST", CATEGORIZE | super::bank_acquiring::RECONCILE) => Some("bank.statement.post"),
         ("GET", LIST | super::bank_acquiring::BATCH) => Some("bank.statement.read"),
         _ => None,
-    }
+    })
 }
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()

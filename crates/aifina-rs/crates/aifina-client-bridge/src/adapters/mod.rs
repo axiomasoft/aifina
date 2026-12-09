@@ -202,6 +202,20 @@ impl SemanticQuery for NativeSemanticQuery {
         q: QueryRequest,
     ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
         Box::pin(async move {
+            if q.view_key == aifina_store_sqlite::adapters::scenario::DIGEST {
+                let ctx = ctx.clone();
+                let raw = aifina_core::canonicalize_jcs_string(&q.filters)
+                    .map_err(aifina_store_sqlite::adapters::hitl::invalid)?;
+                return self
+                    .0
+                    .with_reader(move |db| {
+                        Ok(aifina_store_sqlite::adapters::scenario::read(
+                            db, &ctx, &raw,
+                        ))
+                    })
+                    .await
+                    .map_err(aifina_store_sqlite::adapters::hitl::invalid)?;
+            }
             if q.view_key == aifina_store_sqlite::adapters::agent_events::LOOKUP {
                 aifina_store_sqlite::adapters::agent_events::authorize_lookup()?;
                 let ctx = ctx.clone();

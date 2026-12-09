@@ -43,6 +43,7 @@ pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
         return Some("ledger.entry.read");
     }
     match key {
+        aifina_store_sqlite::adapters::scenario::DIGEST => Some("bank.statement.read"),
         aifina_store_pg::adapters::journal::analytics::VIEW
         | "fin.period_lock"
         | "fin.tax_period_lock"

@@ -290,32 +290,23 @@ async fn dispatch(
             if let Err(e) = tool_execution::verify_claims(state, ctx, &args).await {
                 return crate::wire::jcs_problem_response(&e);
             }
-            if tool_name == aifina_store_sqlite::adapters::hitl::TOOL
-                && let Some(tool) = definition
-            {
-                return match hitl::invoke(state, ctx, tool, &req.params, &id, now_secs).await {
-                    Ok(v) => jcs_json_response(
+            let outcome = match (tool_name, definition) {
+                ("aifina_bank_post_tx_categorization", _) => {
+                    Some(tool_execution::categorize(state, ctx, &req.params, key).await)
+                }
+                (aifina_store_sqlite::adapters::hitl::TOOL, Some(tool)) => {
+                    Some(hitl::invoke(state, ctx, tool, &req.params, &id, now_secs).await)
+                }
+                (tool_execution::PREVIEW | tool_execution::EXPORT, _) => Some(
+                    tool_execution::report(state, ctx, tool_name, &args, &id, key, now_secs).await,
+                ),
+                _ => None,
+            };
+            if let Some(outcome) = outcome {
+                return match outcome {
+                    Ok(result) => jcs_json_response(
                         StatusCode::OK,
-                        &json!({"jsonrpc":"2.0","id":id,"result":v}),
-                        &[],
-                    ),
-                    Err(e) => crate::wire::jcs_problem_response(&e),
-                };
-            }
-            if matches!(tool_name, tool_execution::PREVIEW | tool_execution::EXPORT) {
-                return match tool_execution::report(
-                    state, ctx, tool_name, &args, &id, key, now_secs,
-                )
-                .await
-                {
-                    Ok(value) => jcs_json_response(
-                        StatusCode::OK,
-                        &McpJsonRpcResponse {
-                            jsonrpc: "2.0",
-                            id,
-                            result: Some(value),
-                            error: None,
-                        },
+                        &json!({"jsonrpc":"2.0","id":id,"result":result}),
                         &[],
                     ),
                     Err(e) => crate::wire::jcs_problem_response(&e),

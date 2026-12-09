@@ -1,5 +1,5 @@
 //! Native receipt ownership spans the independent TX1 and sealed writer TX2.
-use super::{COMMAND, denied, invalid};
+use super::{denied, invalid};
 use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};
 use aifina_ports::CommandEnvelope;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -17,9 +17,9 @@ pub fn claim(
     let changed=db.execute("INSERT INTO cmd_receipt(id,org_id,command_type,idempotency_key,payload_sha256,status,lease_token,lease_until_epoch_secs,created_at,updated_at)
       VALUES(?1,?2,?3,?4,?5,'IN_PROGRESS',?6,?7+30,?8,?8)
       ON CONFLICT(org_id,idempotency_key) DO UPDATE SET lease_token=excluded.lease_token,lease_until_epoch_secs=excluded.lease_until_epoch_secs,updated_at=excluded.updated_at
-      WHERE cmd_receipt.status='IN_PROGRESS' AND cmd_receipt.lease_until_epoch_secs<=?7 AND cmd_receipt.payload_sha256=?5 AND cmd_receipt.command_type=?3",params![ctx.correlation_id.as_str(),org,COMMAND,cmd.idempotency_key,hash,lease,now/1000,now]).map_err(invalid)?;
+      WHERE cmd_receipt.status='IN_PROGRESS' AND cmd_receipt.lease_until_epoch_secs<=?7 AND cmd_receipt.payload_sha256=?5 AND cmd_receipt.command_type=?3",params![ctx.correlation_id.as_str(),org,cmd.command_key,cmd.idempotency_key,hash,lease,now/1000,now]).map_err(invalid)?;
     if changed == 0 {
-        let complete=db.query_row("SELECT status FROM cmd_receipt WHERE org_id=?1 AND idempotency_key=?2 AND payload_sha256=?3 AND command_type=?4",params![org,cmd.idempotency_key,hash,COMMAND],|r|r.get::<_,String>(0)).optional().map_err(invalid)?;
+        let complete=db.query_row("SELECT status FROM cmd_receipt WHERE org_id=?1 AND idempotency_key=?2 AND payload_sha256=?3 AND command_type=?4",params![org,cmd.idempotency_key,hash,cmd.command_key],|r|r.get::<_,String>(0)).optional().map_err(invalid)?;
         if complete.as_deref() != Some("COMPLETED") {
             return Err(ProblemDetails::from_code(
                 "aifina.idempotency.in_flight",
