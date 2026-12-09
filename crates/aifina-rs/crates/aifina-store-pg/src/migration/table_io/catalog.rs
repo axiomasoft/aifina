@@ -189,6 +189,7 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "org_categorization_memory",
     "pty_due_diligence_check",
     "finbridge_stream",
+    "finbridge_economic_identity",
     "finbridge_quarantine",
     "finbridge_delivery",
     "finbridge_inbox_fact",

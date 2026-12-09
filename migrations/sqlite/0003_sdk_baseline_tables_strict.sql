@@ -5093,6 +5093,21 @@ CREATE TABLE IF NOT EXISTS finbridge_stream (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_stream_owner ON finbridge_stream (tenant_id, org_id, id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_subscription ON finbridge_stream (tenant_id, org_id, tenant_ref, installation_ref, environment, seller_ref, subscriber_ref);
 
+-- Table: finbridge_economic_identity
+CREATE TABLE IF NOT EXISTS finbridge_economic_identity (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    source_fact_ref TEXT NOT NULL COLLATE BINARY,
+    economic_content_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(economic_content_sha256) = 71 AND substr(economic_content_sha256,1,7) = 'sha256:'),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_identity_economic ON finbridge_economic_identity (org_id, source_fact_ref, economic_content_sha256);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_identity_owner ON finbridge_economic_identity (tenant_id, org_id, source_fact_ref, economic_content_sha256);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_economic_identity_upd BEFORE UPDATE ON finbridge_economic_identity BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_economic_identity_del BEFORE DELETE ON finbridge_economic_identity BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_finbridge_economic_identity_no_replace BEFORE INSERT ON finbridge_economic_identity WHEN EXISTS (SELECT 1 FROM finbridge_economic_identity WHERE org_id=NEW.org_id AND (id=NEW.id OR (source_fact_ref=NEW.source_fact_ref AND economic_content_sha256=NEW.economic_content_sha256))) BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: finbridge_quarantine
 CREATE TABLE IF NOT EXISTS finbridge_quarantine (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),
@@ -5116,11 +5131,14 @@ CREATE TABLE IF NOT EXISTS finbridge_quarantine (
     resolved_version INTEGER,
     resolved_cursor INTEGER,
     status TEXT NOT NULL COLLATE BINARY CHECK ((status='OPEN' AND resolved_at_utc_ms IS NULL AND resolved_version IS NULL AND resolved_cursor IS NULL) OR (status='REPLAYED_RESOLVED' AND resolved_at_utc_ms IS NOT NULL AND resolved_version IS NOT NULL AND resolved_version > effect_version AND resolved_cursor IS NOT NULL AND resolved_cursor >= cursor_seq)),
-    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id)
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id), CONSTRAINT fk_finbridge_economic_identity FOREIGN KEY (tenant_id,org_id,source_fact_ref,economic_content_sha256) REFERENCES finbridge_economic_identity(tenant_id,org_id,source_fact_ref,economic_content_sha256)
 ) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_quarantine_economic ON finbridge_quarantine (org_id, source_fact_ref, economic_content_sha256) WHERE (economic_content_sha256 IS NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_quarantine_active ON finbridge_quarantine (tenant_id, org_id, stream_id, source_fact_ref, economic_content_sha256) WHERE (economic_content_sha256 IS NOT NULL AND status = 'OPEN');
 CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_quarantine_stream_id ON finbridge_quarantine (tenant_id, org_id, stream_id, id);
 CREATE INDEX IF NOT EXISTS idx_finbridge_quarantine_open ON finbridge_quarantine (tenant_id, org_id, stream_id, cursor_seq) WHERE (status = 'OPEN');
+CREATE TRIGGER IF NOT EXISTS trg_finbridge_opening_update BEFORE UPDATE ON finbridge_quarantine WHEN OLD.status <> 'OPEN' OR NEW.status <> 'REPLAYED_RESOLVED' OR NEW.id IS DISTINCT FROM OLD.id OR NEW.org_id IS DISTINCT FROM OLD.org_id OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.stream_id IS DISTINCT FROM OLD.stream_id OR NEW.cursor_seq IS DISTINCT FROM OLD.cursor_seq OR NEW.source_fact_ref IS DISTINCT FROM OLD.source_fact_ref OR NEW.economic_content_sha256 IS DISTINCT FROM OLD.economic_content_sha256 OR NEW.raw_bytes_sha256 IS DISTINCT FROM OLD.raw_bytes_sha256 OR NEW.raw_envelope_jcs IS DISTINCT FROM OLD.raw_envelope_jcs OR NEW.signature_evidence_jcs IS DISTINCT FROM OLD.signature_evidence_jcs OR NEW.quarantine_reason_code IS DISTINCT FROM OLD.quarantine_reason_code OR NEW.currency IS DISTINCT FROM OLD.currency OR NEW.ar_delta_minor IS DISTINCT FROM OLD.ar_delta_minor OR NEW.cash_delta_minor IS DISTINCT FROM OLD.cash_delta_minor OR NEW.delta_basis_jcs IS DISTINCT FROM OLD.delta_basis_jcs OR NEW.opened_at_utc_ms IS DISTINCT FROM OLD.opened_at_utc_ms OR NEW.effect_version IS DISTINCT FROM OLD.effect_version BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_finbridge_opening_delete BEFORE DELETE ON finbridge_quarantine BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_finbridge_quarantine_no_replace BEFORE INSERT ON finbridge_quarantine WHEN EXISTS (SELECT 1 FROM finbridge_quarantine prior WHERE prior.org_id=NEW.org_id AND ((prior.id=NEW.id AND (prior.status <> 'OPEN' OR NEW.status <> 'REPLAYED_RESOLVED' OR NEW.id IS DISTINCT FROM prior.id OR NEW.org_id IS DISTINCT FROM prior.org_id OR NEW.tenant_id IS DISTINCT FROM prior.tenant_id OR NEW.stream_id IS DISTINCT FROM prior.stream_id OR NEW.cursor_seq IS DISTINCT FROM prior.cursor_seq OR NEW.source_fact_ref IS DISTINCT FROM prior.source_fact_ref OR NEW.economic_content_sha256 IS DISTINCT FROM prior.economic_content_sha256 OR NEW.raw_bytes_sha256 IS DISTINCT FROM prior.raw_bytes_sha256 OR NEW.raw_envelope_jcs IS DISTINCT FROM prior.raw_envelope_jcs OR NEW.signature_evidence_jcs IS DISTINCT FROM prior.signature_evidence_jcs OR NEW.quarantine_reason_code IS DISTINCT FROM prior.quarantine_reason_code OR NEW.currency IS DISTINCT FROM prior.currency OR NEW.ar_delta_minor IS DISTINCT FROM prior.ar_delta_minor OR NEW.cash_delta_minor IS DISTINCT FROM prior.cash_delta_minor OR NEW.delta_basis_jcs IS DISTINCT FROM prior.delta_basis_jcs OR NEW.opened_at_utc_ms IS DISTINCT FROM prior.opened_at_utc_ms OR NEW.effect_version IS DISTINCT FROM prior.effect_version)) OR (prior.tenant_id=NEW.tenant_id AND prior.stream_id=NEW.stream_id AND prior.source_fact_ref=NEW.source_fact_ref AND prior.economic_content_sha256=NEW.economic_content_sha256 AND prior.status='OPEN' AND NEW.status='OPEN'))) BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;
 
 -- Table: finbridge_delivery
 CREATE TABLE IF NOT EXISTS finbridge_delivery (
@@ -5136,10 +5154,12 @@ CREATE TABLE IF NOT EXISTS finbridge_delivery (
     outcome TEXT NOT NULL COLLATE BINARY CHECK (outcome IN ('POSTED','DUPLICATE','QUARANTINED') AND (outcome='QUARANTINED')=(quarantine_id IS NOT NULL) AND (source_fact_ref IS NOT NULL OR outcome='QUARANTINED')),
     PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id), FOREIGN KEY (tenant_id,org_id,stream_id,quarantine_id) REFERENCES finbridge_quarantine(tenant_id,org_id,stream_id,id)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS idx_finbridge_delivery_opening ON finbridge_delivery (tenant_id, org_id, stream_id, quarantine_id, cursor_seq) WHERE (quarantine_id IS NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_delivery_cursor ON finbridge_delivery (tenant_id, org_id, stream_id, cursor_seq);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_delivery_ref ON finbridge_delivery (tenant_id, org_id, stream_id, cursor_seq, source_fact_ref);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_delivery_upd BEFORE UPDATE ON finbridge_delivery BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_delivery_del BEFORE DELETE ON finbridge_delivery BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_finbridge_delivery_no_replace BEFORE INSERT ON finbridge_delivery WHEN EXISTS (SELECT 1 FROM finbridge_delivery WHERE org_id=NEW.org_id AND (id=NEW.id OR (tenant_id=NEW.tenant_id AND stream_id=NEW.stream_id AND cursor_seq=NEW.cursor_seq))) BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;
 
 -- Table: finbridge_inbox_fact
 CREATE TABLE IF NOT EXISTS finbridge_inbox_fact (

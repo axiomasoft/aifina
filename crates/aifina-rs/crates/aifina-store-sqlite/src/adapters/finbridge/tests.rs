@@ -10,6 +10,7 @@ use rusqlite::params;
 use zeroize::Zeroizing;
 pub(super) type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 mod fixtures;
+mod recovery;
 use fixtures::*;
 
 #[tokio::test]
@@ -432,7 +433,9 @@ async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances
             ack_receipt: Some("[1]".into())
         }
     );
-    store.resolve_quarantine(&qid, latest, 3, 21).await?;
+    store
+        .resolve_quarantine(&stream, &qid, latest, 3, 21)
+        .await?;
     store
         .set_progress(&stream, &progress, latest, latest, 3)
         .await?;

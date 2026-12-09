@@ -1,10 +1,10 @@
 use super::tests::TestResult;
 use rusqlite::Connection;
 use std::io::{Cursor, Read};
-const BASELINE: &str =
+pub(super) const BASELINE: &str =
     include_str!("../../../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql");
 
-fn objects(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+pub(super) fn objects(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     conn.prepare("SELECT sql FROM sqlite_schema WHERE tbl_name LIKE 'finbridge_%' AND sql IS NOT NULL ORDER BY name")?.query_map([],|r|r.get(0))?.collect()
 }
 #[test]

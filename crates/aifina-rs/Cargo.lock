@@ -818,6 +818,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

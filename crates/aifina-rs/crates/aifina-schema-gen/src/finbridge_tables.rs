@@ -46,7 +46,13 @@ fn digest() -> ColumnSpec {
 }
 /// Parent-first generated tables for both fresh installation and forward upgrade.
 pub fn tables() -> Vec<TableSpec> {
-    let mut tables = vec![subscription(), quarantine(), delivery(), inbox_fact()];
+    let mut tables = vec![
+        subscription(),
+        economic_identity(),
+        quarantine(),
+        delivery(),
+        inbox_fact(),
+    ];
     tables.extend(accounting::tables());
     tables
 }
@@ -60,6 +66,10 @@ pub(crate) fn append_constraints(t: &TableSpec, out: &mut String) {
         out.push_str(", FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id)");
     }
     match t.name {
+        "finbridge_quarantine" => {
+            out.push_str(", ");
+            out.push_str(ECONOMIC_FK);
+        }
         "finbridge_delivery" => out.push_str(", FOREIGN KEY (tenant_id,org_id,stream_id,quarantine_id) REFERENCES finbridge_quarantine(tenant_id,org_id,stream_id,id)"),
         "finbridge_inbox_fact" => out.push_str(", FOREIGN KEY (tenant_id,org_id,stream_id,cursor_seq,source_fact_ref) REFERENCES finbridge_delivery(tenant_id,org_id,stream_id,cursor_seq,source_fact_ref) DEFERRABLE INITIALLY DEFERRED, FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id)"),
         _ => accounting::constraints(t.name,out)
@@ -105,6 +115,32 @@ fn subscription() -> TableSpec {
     )
 }
 
+/// The opening references the immutable owner/ref/hash tuple directly on both engines.
+pub const ECONOMIC_FK: &str = "CONSTRAINT fk_finbridge_economic_identity FOREIGN KEY (tenant_id,org_id,source_fact_ref,economic_content_sha256) REFERENCES finbridge_economic_identity(tenant_id,org_id,source_fact_ref,economic_content_sha256)";
+
+fn economic_identity() -> TableSpec {
+    scoped(
+        "finbridge_economic_identity",
+        vec![source(), digest()],
+        Worm,
+        vec![
+            uq(
+                "uq_finbridge_identity_economic",
+                vec!["org_id", "source_fact_ref", "economic_content_sha256"],
+            ),
+            uq(
+                "uq_finbridge_identity_owner",
+                vec![
+                    "tenant_id",
+                    "org_id",
+                    "source_fact_ref",
+                    "economic_content_sha256",
+                ],
+            ),
+        ],
+    )
+}
+
 fn quarantine() -> TableSpec {
     const ECONOMIC_ID: &str = "economic_content_sha256 IS NULL OR (length(economic_content_sha256)=71 AND substr(economic_content_sha256,1,7)='sha256:' AND source_fact_ref IS NOT NULL)";
     const FINGERPRINT: &str = "(raw_bytes_sha256 IS NULL) <> (economic_content_sha256 IS NULL) AND (raw_bytes_sha256 IS NULL OR length(raw_bytes_sha256)=64)";
@@ -135,9 +171,15 @@ fn quarantine() -> TableSpec {
         MUTABLE,
         vec![
             uqw(
-                "uq_finbridge_quarantine_economic",
-                vec!["org_id", "source_fact_ref", "economic_content_sha256"],
-                "economic_content_sha256 IS NOT NULL",
+                "uq_finbridge_quarantine_active",
+                vec![
+                    "tenant_id",
+                    "org_id",
+                    "stream_id",
+                    "source_fact_ref",
+                    "economic_content_sha256",
+                ],
+                "economic_content_sha256 IS NOT NULL AND status = 'OPEN'",
             ),
             uq(
                 "uq_finbridge_quarantine_stream_id",
@@ -168,6 +210,18 @@ fn delivery() -> TableSpec {
         ],
         Worm,
         vec![
+            IndexSpec {
+                name: "idx_finbridge_delivery_opening",
+                columns: vec![
+                    "tenant_id",
+                    "org_id",
+                    "stream_id",
+                    "quarantine_id",
+                    "cursor_seq",
+                ],
+                unique: false,
+                where_clause: Some("quarantine_id IS NOT NULL"),
+            },
             uq(
                 "uq_finbridge_delivery_cursor",
                 vec!["tenant_id", "org_id", "stream_id", "cursor_seq"],
@@ -222,4 +276,53 @@ fn inbox_fact() -> TableSpec {
             ),
         ],
     )
+}
+
+// A resolution may set exactly its status and three cutoffs, once.
+pub(crate) fn append_history_guards(t: &TableSpec, out: &mut String, pg: bool) {
+    let n = t.name;
+    if n == "finbridge_quarantine" {
+        let immutable = t
+            .columns
+            .iter()
+            .filter(|c| {
+                !matches!(
+                    c.name,
+                    "status" | "resolved_at_utc_ms" | "resolved_version" | "resolved_cursor"
+                )
+            })
+            .map(|c| format!("NEW.{0} IS DISTINCT FROM OLD.{0}", c.name))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let invalid =
+            format!("OLD.status <> 'OPEN' OR NEW.status <> 'REPLAYED_RESOLVED' OR {immutable}");
+        if pg {
+            out.push_str(&format!(
+                "CREATE OR REPLACE TRIGGER trg_finbridge_opening_update BEFORE UPDATE ON public.{n} FOR EACH ROW WHEN ({invalid}) EXECUTE FUNCTION axioma.fn_worm_append_only_guard();\n\
+                 CREATE OR REPLACE TRIGGER trg_finbridge_opening_delete BEFORE DELETE ON public.{n} FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();\n"
+            ));
+        } else {
+            // CDC upserts supply the whole incoming row. Admit the same one-way transition
+            // on a PK conflict, even though its BEFORE INSERT trigger fires first.
+            let invalid_insert = invalid.replace("OLD.", "prior.");
+            out.push_str(&format!(
+                "CREATE TRIGGER IF NOT EXISTS trg_finbridge_opening_update BEFORE UPDATE ON {n} WHEN {invalid} BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;\n\
+                 CREATE TRIGGER IF NOT EXISTS trg_finbridge_opening_delete BEFORE DELETE ON {n} BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;\n\
+                 CREATE TRIGGER IF NOT EXISTS trg_{n}_no_replace BEFORE INSERT ON {n} WHEN EXISTS (SELECT 1 FROM {n} prior WHERE prior.org_id=NEW.org_id AND ((prior.id=NEW.id AND ({invalid_insert})) OR (prior.tenant_id=NEW.tenant_id AND prior.stream_id=NEW.stream_id AND prior.source_fact_ref=NEW.source_fact_ref AND prior.economic_content_sha256=NEW.economic_content_sha256 AND prior.status='OPEN' AND NEW.status='OPEN'))) BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;\n"
+            ));
+        }
+    }
+    // SQLite REPLACE can implicitly delete a conflicting row without running delete triggers.
+    if !pg {
+        let collision = match n {
+            "finbridge_economic_identity" => {
+                "source_fact_ref=NEW.source_fact_ref AND economic_content_sha256=NEW.economic_content_sha256"
+            }
+            "finbridge_delivery" => {
+                "tenant_id=NEW.tenant_id AND stream_id=NEW.stream_id AND cursor_seq=NEW.cursor_seq"
+            }
+            _ => return,
+        };
+        out.push_str(&format!("CREATE TRIGGER IF NOT EXISTS trg_{n}_no_replace BEFORE INSERT ON {n} WHEN EXISTS (SELECT 1 FROM {n} WHERE org_id=NEW.org_id AND (id=NEW.id OR ({collision}))) BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;\n"));
+    }
 }

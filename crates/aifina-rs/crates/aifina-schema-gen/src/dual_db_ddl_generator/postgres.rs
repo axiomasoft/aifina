@@ -262,6 +262,7 @@ impl DualDbDdlCompiler {
             ));
         }
 
+        crate::finbridge_tables::append_history_guards(t, &mut out, true);
         out.push_str(crate::agent_tables::guards(t.name, true));
         if t.name == "kk_legal_cross_ref_edges" {
             out.push_str(&crate::legal_tables::pg_installer());

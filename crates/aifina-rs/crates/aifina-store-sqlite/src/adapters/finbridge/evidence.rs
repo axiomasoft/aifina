@@ -36,7 +36,16 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
     pub async fn open_quarantine(&mut self, q: &Quarantine<'_>) -> Result<String> {
         let opaque_hash;
         let (reference, economic, raw) = match q.identity {
-            QuarantineIdentity::Economic(r, h) => (r, h, ""),
+            QuarantineIdentity::Economic(r, h) => {
+                let p = self.args([id()?.into(), q.stream.into(), r.into(), h.into()]);
+                self.db
+                    .execute(
+                        include_str!("../../../sql/finbridge/ensure_economic_identity.sql"),
+                        p,
+                    )
+                    .await?;
+                (r, h, "")
+            }
             QuarantineIdentity::Opaque => {
                 use sha2::{Digest, Sha256};
                 if q.adjustments.is_some() {
@@ -88,11 +97,20 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
         .await?
         .pop()
         .and_then(|mut r| r.remove("id"))
-        .ok_or_else(|| invalid("quarantine identity belongs to another subscription"))
+        .ok_or_else(|| invalid("missing active quarantine in subscription"))
+    }
+    /// Read all original deliveries for this opening in subscription order, including closed history.
+    pub async fn opening_deliveries(&mut self, stream: &str, key: &str) -> Result<Vec<Row>> {
+        self.rows(
+            include_str!("../../../sql/finbridge/opening_deliveries.sql"),
+            [stream.into(), key.into()],
+        )
+        .await
     }
     /// Close an opening without overwriting its original cutoff, evidence or adjustments.
     pub async fn resolve_quarantine(
         &mut self,
+        stream: &str,
         key: &str,
         cursor: i64,
         version: i64,
@@ -100,7 +118,13 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
     ) -> Result<()> {
         self.write(
             include_str!("../../../sql/finbridge/resolve_quarantine.sql"),
-            [key.into(), cursor.into(), version.into(), at_ms.into()],
+            [
+                key.into(),
+                cursor.into(),
+                version.into(),
+                at_ms.into(),
+                stream.into(),
+            ],
         )
         .await
     }

@@ -289,6 +289,7 @@ impl DualDbDdlCompiler {
             );
         }
 
+        crate::finbridge_tables::append_history_guards(t, &mut out, false);
         out.push_str(crate::agent_tables::guards(t.name, false));
         Ok(out)
     }

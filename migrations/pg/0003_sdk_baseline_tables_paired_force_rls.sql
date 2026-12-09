@@ -6314,6 +6314,27 @@ CREATE POLICY imp_tenant_scope ON public.finbridge_stream AS RESTRICTIVE FOR ALL
 DROP TRIGGER IF EXISTS trg_worm_finbridge_stream_trunc ON public.finbridge_stream;
 CREATE TRIGGER trg_worm_finbridge_stream_trunc BEFORE TRUNCATE ON public.finbridge_stream FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.finbridge_economic_identity
+CREATE TABLE IF NOT EXISTS public.finbridge_economic_identity (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_fact_ref TEXT COLLATE "C" NOT NULL,
+    economic_content_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(economic_content_sha256) = 71 AND substr(economic_content_sha256,1,7) = 'sha256:'),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_identity_economic ON public.finbridge_economic_identity (org_id, source_fact_ref, economic_content_sha256);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_identity_owner ON public.finbridge_economic_identity (tenant_id, org_id, source_fact_ref, economic_content_sha256);
+CALL axioma.install_paired_force_rls('public', 'finbridge_economic_identity', 'org_id', NULL, NULL, true, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_economic_identity;
+CREATE POLICY imp_tenant_scope ON public.finbridge_economic_identity AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_economic_identity ON public.finbridge_economic_identity;
+CREATE TRIGGER trg_worm_finbridge_economic_identity BEFORE UPDATE OR DELETE ON public.finbridge_economic_identity FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_economic_identity_stmt ON public.finbridge_economic_identity;
+CREATE TRIGGER trg_worm_finbridge_economic_identity_stmt BEFORE UPDATE OR DELETE ON public.finbridge_economic_identity FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_economic_identity_trunc ON public.finbridge_economic_identity;
+CREATE TRIGGER trg_worm_finbridge_economic_identity_trunc BEFORE TRUNCATE ON public.finbridge_economic_identity FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.finbridge_quarantine
 CREATE TABLE IF NOT EXISTS public.finbridge_quarantine (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
@@ -6337,9 +6358,9 @@ CREATE TABLE IF NOT EXISTS public.finbridge_quarantine (
     resolved_version BIGINT,
     resolved_cursor BIGINT,
     status TEXT COLLATE "C" NOT NULL CHECK ((status='OPEN' AND resolved_at_utc_ms IS NULL AND resolved_version IS NULL AND resolved_cursor IS NULL) OR (status='REPLAYED_RESOLVED' AND resolved_at_utc_ms IS NOT NULL AND resolved_version IS NOT NULL AND resolved_version > effect_version AND resolved_cursor IS NOT NULL AND resolved_cursor >= cursor_seq)),
-    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id)
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id), CONSTRAINT fk_finbridge_economic_identity FOREIGN KEY (tenant_id,org_id,source_fact_ref,economic_content_sha256) REFERENCES finbridge_economic_identity(tenant_id,org_id,source_fact_ref,economic_content_sha256)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_quarantine_economic ON public.finbridge_quarantine (org_id, source_fact_ref, economic_content_sha256) WHERE (economic_content_sha256 IS NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_quarantine_active ON public.finbridge_quarantine (tenant_id, org_id, stream_id, source_fact_ref, economic_content_sha256) WHERE (economic_content_sha256 IS NOT NULL AND status = 'OPEN');
 CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_quarantine_stream_id ON public.finbridge_quarantine (tenant_id, org_id, stream_id, id);
 CREATE INDEX IF NOT EXISTS idx_finbridge_quarantine_open ON public.finbridge_quarantine (tenant_id, org_id, stream_id, cursor_seq) WHERE (status = 'OPEN');
 CALL axioma.install_paired_force_rls('public', 'finbridge_quarantine', 'org_id', NULL, NULL, false, false, false);
@@ -6347,6 +6368,8 @@ DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_quarantine;
 CREATE POLICY imp_tenant_scope ON public.finbridge_quarantine AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
 DROP TRIGGER IF EXISTS trg_worm_finbridge_quarantine_trunc ON public.finbridge_quarantine;
 CREATE TRIGGER trg_worm_finbridge_quarantine_trunc BEFORE TRUNCATE ON public.finbridge_quarantine FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE OR REPLACE TRIGGER trg_finbridge_opening_update BEFORE UPDATE ON public.finbridge_quarantine FOR EACH ROW WHEN (OLD.status <> 'OPEN' OR NEW.status <> 'REPLAYED_RESOLVED' OR NEW.id IS DISTINCT FROM OLD.id OR NEW.org_id IS DISTINCT FROM OLD.org_id OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.stream_id IS DISTINCT FROM OLD.stream_id OR NEW.cursor_seq IS DISTINCT FROM OLD.cursor_seq OR NEW.source_fact_ref IS DISTINCT FROM OLD.source_fact_ref OR NEW.economic_content_sha256 IS DISTINCT FROM OLD.economic_content_sha256 OR NEW.raw_bytes_sha256 IS DISTINCT FROM OLD.raw_bytes_sha256 OR NEW.raw_envelope_jcs IS DISTINCT FROM OLD.raw_envelope_jcs OR NEW.signature_evidence_jcs IS DISTINCT FROM OLD.signature_evidence_jcs OR NEW.quarantine_reason_code IS DISTINCT FROM OLD.quarantine_reason_code OR NEW.currency IS DISTINCT FROM OLD.currency OR NEW.ar_delta_minor IS DISTINCT FROM OLD.ar_delta_minor OR NEW.cash_delta_minor IS DISTINCT FROM OLD.cash_delta_minor OR NEW.delta_basis_jcs IS DISTINCT FROM OLD.delta_basis_jcs OR NEW.opened_at_utc_ms IS DISTINCT FROM OLD.opened_at_utc_ms OR NEW.effect_version IS DISTINCT FROM OLD.effect_version) EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE OR REPLACE TRIGGER trg_finbridge_opening_delete BEFORE DELETE ON public.finbridge_quarantine FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 -- Table: public.finbridge_delivery
 CREATE TABLE IF NOT EXISTS public.finbridge_delivery (
@@ -6362,6 +6385,7 @@ CREATE TABLE IF NOT EXISTS public.finbridge_delivery (
     outcome TEXT COLLATE "C" NOT NULL CHECK (outcome IN ('POSTED','DUPLICATE','QUARANTINED') AND (outcome='QUARANTINED')=(quarantine_id IS NOT NULL) AND (source_fact_ref IS NOT NULL OR outcome='QUARANTINED')),
     PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id), FOREIGN KEY (tenant_id,org_id,stream_id,quarantine_id) REFERENCES finbridge_quarantine(tenant_id,org_id,stream_id,id)
 );
+CREATE INDEX IF NOT EXISTS idx_finbridge_delivery_opening ON public.finbridge_delivery (tenant_id, org_id, stream_id, quarantine_id, cursor_seq) WHERE (quarantine_id IS NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_delivery_cursor ON public.finbridge_delivery (tenant_id, org_id, stream_id, cursor_seq);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_delivery_ref ON public.finbridge_delivery (tenant_id, org_id, stream_id, cursor_seq, source_fact_ref);
 CALL axioma.install_paired_force_rls('public', 'finbridge_delivery', 'org_id', NULL, NULL, true, false, false);
