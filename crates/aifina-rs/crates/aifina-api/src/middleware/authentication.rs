@@ -42,7 +42,7 @@ fn authenticate_sibling_token(
 
 pub(super) async fn authenticate_and_verify_persona(
     state: &ApiState,
-    headers: &axum::http::HeaderMap,
+    parts: &axum::http::request::Parts,
     path: &str,
     raw_body: &[u8],
     correlation_id: CommandReceiptId,
@@ -54,6 +54,7 @@ pub(super) async fn authenticate_and_verify_persona(
     ),
     ProblemDetails,
 > {
+    let headers = &parts.headers;
     // Path A: Ecosystem seams enforce their MANDATORY cryptographic scheme (ZERO fallback to Bearer!).
     if path.starts_with("/api/v1/seams/") {
         if path.starts_with("/api/v1/seams/flexcrm/") {
@@ -61,7 +62,19 @@ pub(super) async fn authenticate_and_verify_persona(
             return Ok((ctx, None));
         }
         // FinBridge and all other wire seams strictly require `X-Axioma-Wire-Signature` over JCS!
-        let kid = verify_axioma_wire_signature(headers, raw_body, &state.wire_verifying_keys)?;
+        let target = parts
+            .uri
+            .query()
+            .map_or_else(|| path.to_owned(), |q| format!("{path}?{q}"));
+        let kid = verify_axioma_wire_signature(
+            headers,
+            parts.method.as_str(),
+            &target,
+            raw_body,
+            &state.wire_verifying_keys,
+            &state.jti_replay_store,
+            now_secs,
+        )?;
         let org_id = state.default_org_id.clone();
         return Ok((
             TenantCtx {

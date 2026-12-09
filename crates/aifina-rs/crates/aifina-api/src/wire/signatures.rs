@@ -54,6 +54,25 @@ impl JtiReplayStore {
 
     /// Records `jti` if unseen within the active 60-second window; returns `Err` on replay.
     pub fn check_and_insert(&self, jti: &str, now_epoch_secs: i64) -> Result<(), ProblemDetails> {
+        self.check_and_insert_within(jti, now_epoch_secs, Self::WINDOW_SECONDS)
+            .map_err(|_| {
+                ProblemDetails::from_code(
+                    "aifina.auth.unauthenticated",
+                    format!("X-Flex-Sibling-Token jti `{jti}` replayed within 60s window"),
+                )
+            })
+    }
+
+    /// Records `key` for `window_secs` seconds; returns `Err` when it is already recorded.
+    ///
+    /// Shared by every single-use credential (sibling `jti`, wire-signature nonces). Callers
+    /// must pick a window that covers the whole interval in which the credential still verifies.
+    pub fn check_and_insert_within(
+        &self,
+        key: &str,
+        now_epoch_secs: i64,
+        window_secs: i64,
+    ) -> Result<(), ProblemDetails> {
         let mut guard = self.seen.lock().map_err(|_| {
             ProblemDetails::from_code(
                 "aifina.infra.upstream_unavailable",
@@ -61,13 +80,13 @@ impl JtiReplayStore {
             )
         })?;
         guard.retain(|_, &mut expires_at| expires_at > now_epoch_secs);
-        if guard.contains_key(jti) {
+        if guard.contains_key(key) {
             return Err(ProblemDetails::from_code(
                 "aifina.auth.unauthenticated",
-                format!("X-Flex-Sibling-Token jti `{jti}` replayed within 60s window"),
+                "single-use credential replayed within its validity window",
             ));
         }
-        guard.insert(jti.to_owned(), now_epoch_secs + Self::WINDOW_SECONDS);
+        guard.insert(key.to_owned(), now_epoch_secs.saturating_add(window_secs));
         Ok(())
     }
 }
@@ -247,60 +266,148 @@ pub fn verify_flex_sibling_token(
     })
 }
 
-/// Verifies `X-Axioma-Wire-Signature: ed25519;kid=<id>;sig=<b64url>` over RFC 8785 JCS of `body`
-/// (`S03.02 §1`).
+/// Maximum accepted distance between a wire signature timestamp and the server clock.
+pub const WIRE_SIGNATURE_MAX_SKEW_SECS: i64 = 30;
+/// A nonce stays recorded long enough to cover every instant at which its signature still
+/// verifies: first use at `t` with `ts = t + skew` remains valid until `t + 2 * skew`.
+const WIRE_NONCE_WINDOW_SECS: i64 = 2 * WIRE_SIGNATURE_MAX_SKEW_SECS + 1;
+const WIRE_SIGNATURE_DOMAIN: &str = "AXIOMA-WIRE-V1";
+const WIRE_NONCE_LEN: std::ops::RangeInclusive<usize> = 16..=64;
+
+/// The exact byte string covered by `X-Axioma-Wire-Signature`. This is the only place that
+/// defines it, for both signing and verification.
+///
+/// Layout (`\n` separated): domain tag, upper-case HTTP method, request target (path plus
+/// `?query` when present), Unix timestamp in seconds, nonce, then the RFC 8785 JCS body.
+#[derive(Debug, Clone, Copy)]
+pub struct WireSignatureInput<'a> {
+    /// HTTP method, case-insensitive.
+    pub method: &'a str,
+    /// Request path, followed by `?query` when the request has one.
+    pub target: &'a str,
+    /// Signing time, Unix epoch seconds.
+    pub timestamp_secs: i64,
+    /// Single-use request nonce (16..=64 chars of `A-Za-z0-9_-`).
+    pub nonce: &'a str,
+    /// RFC 8785 JCS bytes of the body (`null` for an empty body).
+    pub jcs_body: &'a [u8],
+}
+
+impl WireSignatureInput<'_> {
+    /// Bytes that are signed and verified.
+    #[must_use]
+    pub fn signing_bytes(&self) -> Vec<u8> {
+        let mut out = format!(
+            "{WIRE_SIGNATURE_DOMAIN}\n{}\n{}\n{}\n{}\n",
+            self.method.to_ascii_uppercase(),
+            self.target,
+            self.timestamp_secs,
+            self.nonce
+        )
+        .into_bytes();
+        out.extend_from_slice(self.jcs_body);
+        out
+    }
+
+    /// Builds the `X-Axioma-Wire-Signature` header value signed by `key`.
+    #[must_use]
+    pub fn header_value(&self, kid: &str, key: &ed25519_dalek::SigningKey) -> String {
+        use ed25519_dalek::Signer as _;
+        let sig = key.sign(&self.signing_bytes());
+        format!(
+            "ed25519;kid={kid};ts={};nonce={};sig={}",
+            self.timestamp_secs,
+            self.nonce,
+            URL_SAFE_NO_PAD.encode(sig.to_bytes())
+        )
+    }
+}
+
+fn is_valid_wire_nonce(nonce: &str) -> bool {
+    WIRE_NONCE_LEN.contains(&nonce.len())
+        && nonce
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn wire_unauthenticated(detail: impl Into<String>) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.auth.unauthenticated", detail)
+}
+
+/// Verifies `X-Axioma-Wire-Signature: ed25519;kid=<id>;ts=<unix>;nonce=<id>;sig=<b64url>`.
+///
+/// The signature covers [`WireSignatureInput`]: method, request target, timestamp, nonce and the
+/// RFC 8785 JCS body (`S03.02 §1`). `ts` must be within [`WIRE_SIGNATURE_MAX_SKEW_SECS`] of
+/// `now_epoch_secs`, and each `(kid, nonce)` is accepted once within the replay window.
 pub fn verify_axioma_wire_signature(
     headers: &HeaderMap,
+    method: &str,
+    target: &str,
     raw_body: &[u8],
     verifying_keys: &HashMap<String, VerifyingKey>,
+    replay_store: &JtiReplayStore,
+    now_epoch_secs: i64,
 ) -> Result<String, ProblemDetails> {
     let header_val = headers
         .get("X-Axioma-Wire-Signature")
         .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| {
-            ProblemDetails::from_code(
-                "aifina.auth.unauthenticated",
-                "missing X-Axioma-Wire-Signature header",
-            )
-        })?;
+        .ok_or_else(|| wire_unauthenticated("missing X-Axioma-Wire-Signature header"))?;
 
-    let mut scheme = "";
-    let mut kid = "";
-    let mut sig_b64 = "";
+    let mut scheme = false;
+    let (mut kid, mut ts_raw, mut nonce, mut sig_b64) = ("", "", "", "");
     for part in header_val.split(';') {
         let p = part.trim();
-        if p == "ed25519" {
-            scheme = "ed25519";
+        let slot = if p == "ed25519" {
+            if scheme {
+                return Err(wire_unauthenticated(
+                    "duplicate field in X-Axioma-Wire-Signature",
+                ));
+            }
+            scheme = true;
+            continue;
         } else if let Some(v) = p.strip_prefix("kid=") {
-            kid = v;
+            (&mut kid, v)
+        } else if let Some(v) = p.strip_prefix("ts=") {
+            (&mut ts_raw, v)
+        } else if let Some(v) = p.strip_prefix("nonce=") {
+            (&mut nonce, v)
         } else if let Some(v) = p.strip_prefix("sig=") {
-            sig_b64 = v;
+            (&mut sig_b64, v)
+        } else {
+            continue;
+        };
+        if !slot.0.is_empty() {
+            return Err(wire_unauthenticated(
+                "duplicate field in X-Axioma-Wire-Signature",
+            ));
         }
+        *slot.0 = slot.1;
     }
-    if scheme != "ed25519" || kid.is_empty() || sig_b64.is_empty() {
-        return Err(ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "malformed X-Axioma-Wire-Signature (expected ed25519;kid=...;sig=...)",
+    let timestamp_secs = ts_raw.parse::<i64>().ok();
+    let (true, Some(timestamp_secs), false, false) =
+        (scheme, timestamp_secs, kid.is_empty(), sig_b64.is_empty())
+    else {
+        return Err(wire_unauthenticated(
+            "malformed X-Axioma-Wire-Signature (expected ed25519;kid=...;ts=...;nonce=...;sig=...)",
+        ));
+    };
+    if !is_valid_wire_nonce(nonce) {
+        return Err(wire_unauthenticated(
+            "X-Axioma-Wire-Signature nonce must be 16..=64 characters of A-Za-z0-9_-",
         ));
     }
     let Some(vk) = verifying_keys.get(kid) else {
-        return Err(ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            format!("unknown wire signature kid `{kid}`"),
-        ));
+        return Err(wire_unauthenticated(format!(
+            "unknown wire signature kid `{kid}`"
+        )));
     };
-    let sig_bytes = URL_SAFE_NO_PAD.decode(sig_b64).map_err(|_| {
-        ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "invalid base64url in X-Axioma-Wire-Signature",
-        )
-    })?;
-    let sig_arr: [u8; 64] = sig_bytes.as_slice().try_into().map_err(|_| {
-        ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "invalid Ed25519 signature byte length",
-        )
-    })?;
+    let sig_bytes = URL_SAFE_NO_PAD
+        .decode(sig_b64)
+        .map_err(|_| wire_unauthenticated("invalid base64url in X-Axioma-Wire-Signature"))?;
+    let sig_arr: [u8; 64] = sig_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| wire_unauthenticated("invalid Ed25519 signature byte length"))?;
     let sig = Signature::from_bytes(&sig_arr);
 
     // Canonicalize JSON payload via RFC 8785 JCS before verifying Ed25519 signature.
@@ -312,12 +419,194 @@ pub fn verify_axioma_wire_signature(
             ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
         })?
     };
-
-    vk.verify_strict(&canonical_bytes, &sig).map_err(|_| {
-        ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "X-Axioma-Wire-Signature Ed25519 verification failed over RFC 8785 JCS payload",
+    let signed = WireSignatureInput {
+        method,
+        target,
+        timestamp_secs,
+        nonce,
+        jcs_body: &canonical_bytes,
+    };
+    vk.verify_strict(&signed.signing_bytes(), &sig).map_err(|_| {
+        wire_unauthenticated(
+            "X-Axioma-Wire-Signature Ed25519 verification failed over method, target, timestamp, nonce and RFC 8785 JCS payload",
         )
     })?;
+
+    if timestamp_secs.abs_diff(now_epoch_secs) > WIRE_SIGNATURE_MAX_SKEW_SECS.unsigned_abs() {
+        return Err(wire_unauthenticated(format!(
+            "X-Axioma-Wire-Signature timestamp outside the ±{WIRE_SIGNATURE_MAX_SKEW_SECS}s clock skew"
+        )));
+    }
+    // Only authenticated requests may occupy replay-store entries.
+    replay_store
+        .check_and_insert_within(
+            &format!("wire:{kid}:{nonce}"),
+            now_epoch_secs,
+            WIRE_NONCE_WINDOW_SECS,
+        )
+        .map_err(|_| wire_unauthenticated("X-Axioma-Wire-Signature nonce already used"))?;
     Ok(kid.to_owned())
+}
+
+#[cfg(test)]
+mod wire_signature_tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+
+    const NOW: i64 = 1_800_000_000;
+    const NONCE: &str = "nonce-0123456789abcdef";
+    const BODY: &[u8] = br#"{"b":1,"a":2}"#;
+
+    fn key() -> SigningKey {
+        SigningKey::from_bytes(&[7u8; 32])
+    }
+
+    fn keys() -> HashMap<String, VerifyingKey> {
+        HashMap::from([("k1".to_owned(), key().verifying_key())])
+    }
+
+    fn header(method: &str, target: &str, ts: i64, nonce: &str) -> HeaderMap {
+        let jcs = br#"{"a":2,"b":1}"#;
+        let value = WireSignatureInput {
+            method,
+            target,
+            timestamp_secs: ts,
+            nonce,
+            jcs_body: jcs,
+        }
+        .header_value("k1", &key());
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "X-Axioma-Wire-Signature",
+            HeaderValue::from_str(&value).unwrap(),
+        );
+        headers
+    }
+
+    fn verify(
+        headers: &HeaderMap,
+        method: &str,
+        target: &str,
+        store: &JtiReplayStore,
+        now: i64,
+    ) -> Result<String, ProblemDetails> {
+        verify_axioma_wire_signature(headers, method, target, BODY, &keys(), store, now)
+    }
+
+    #[test]
+    fn accepts_a_fresh_request_and_canonicalizes_the_body() {
+        let store = JtiReplayStore::default();
+        let h = header("POST", "/api/v1/seams/finbridge/wakeup", NOW, NONCE);
+        let kid = verify(&h, "post", "/api/v1/seams/finbridge/wakeup", &store, NOW).unwrap();
+        assert_eq!(kid, "k1");
+    }
+
+    #[test]
+    fn rejects_a_replayed_nonce_even_inside_the_skew_window() {
+        let store = JtiReplayStore::default();
+        let h = header("POST", "/api/v1/seams/finbridge/wakeup", NOW, NONCE);
+        verify(&h, "POST", "/api/v1/seams/finbridge/wakeup", &store, NOW).unwrap();
+        let err = verify(
+            &h,
+            "POST",
+            "/api/v1/seams/finbridge/wakeup",
+            &store,
+            NOW + 5,
+        )
+        .unwrap_err();
+        assert!(err.detail.contains("nonce already used"), "{}", err.detail);
+    }
+
+    #[test]
+    fn nonce_stays_recorded_until_the_signature_can_no_longer_verify() {
+        let store = JtiReplayStore::default();
+        // Signed at the far edge of the future skew, so it verifies until NOW + 2 * skew.
+        let ts = NOW + WIRE_SIGNATURE_MAX_SKEW_SECS;
+        let h = header("POST", "/api/v1/seams/x", ts, NONCE);
+        verify(&h, "POST", "/api/v1/seams/x", &store, NOW).unwrap();
+        let last_valid = ts + WIRE_SIGNATURE_MAX_SKEW_SECS;
+        assert!(verify(&h, "POST", "/api/v1/seams/x", &store, last_valid).is_err());
+        let err = verify(&h, "POST", "/api/v1/seams/x", &store, last_valid + 1).unwrap_err();
+        assert!(err.detail.contains("clock skew"), "{}", err.detail);
+    }
+
+    #[test]
+    fn rejects_use_on_another_route_or_method() {
+        let store = JtiReplayStore::default();
+        let h = header("POST", "/api/v1/seams/finbridge/wakeup", NOW, NONCE);
+        assert!(verify(&h, "POST", "/api/v1/seams/other/wakeup", &store, NOW).is_err());
+        assert!(verify(&h, "PUT", "/api/v1/seams/finbridge/wakeup", &store, NOW).is_err());
+        assert!(
+            verify(
+                &h,
+                "POST",
+                "/api/v1/seams/finbridge/wakeup?a=1",
+                &store,
+                NOW
+            )
+            .is_err()
+        );
+        // Failed attempts must not burn the nonce of the legitimate request.
+        assert!(verify(&h, "POST", "/api/v1/seams/finbridge/wakeup", &store, NOW).is_ok());
+    }
+
+    #[test]
+    fn enforces_a_bounded_clock_skew_in_both_directions() {
+        let skew = WIRE_SIGNATURE_MAX_SKEW_SECS;
+        for (ts, ok) in [
+            (NOW - skew, true),
+            (NOW + skew, true),
+            (NOW - skew - 1, false),
+            (NOW + skew + 1, false),
+        ] {
+            let store = JtiReplayStore::default();
+            let h = header("POST", "/p", ts, NONCE);
+            assert_eq!(verify(&h, "POST", "/p", &store, NOW).is_ok(), ok, "ts={ts}");
+        }
+    }
+
+    #[test]
+    fn rejects_unsigned_timestamp_malformed_nonce_and_old_header_format() {
+        let store = JtiReplayStore::default();
+        // Timestamp changed after signing.
+        let tampered = header("POST", "/p", NOW, NONCE)
+            .get("X-Axioma-Wire-Signature")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replace(&format!("ts={NOW}"), &format!("ts={}", NOW + 1));
+        let mut h = HeaderMap::new();
+        h.insert(
+            "X-Axioma-Wire-Signature",
+            HeaderValue::from_str(&tampered).unwrap(),
+        );
+        assert!(verify(&h, "POST", "/p", &store, NOW).is_err());
+        // Nonce too short.
+        let h = header("POST", "/p", NOW, "short");
+        assert!(verify(&h, "POST", "/p", &store, NOW).is_err());
+        // Pre-binding format without ts/nonce.
+        let mut old = HeaderMap::new();
+        old.insert(
+            "X-Axioma-Wire-Signature",
+            HeaderValue::from_static("ed25519;kid=k1;sig=AAAA"),
+        );
+        assert!(verify(&old, "POST", "/p", &store, NOW).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_header_fields() {
+        let store = JtiReplayStore::default();
+        let value = header("POST", "/p", NOW, NONCE)
+            .get("X-Axioma-Wire-Signature")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let mut h = HeaderMap::new();
+        h.insert(
+            "X-Axioma-Wire-Signature",
+            HeaderValue::from_str(&format!("{value};nonce=another-nonce-0123456789")).unwrap(),
+        );
+        assert!(verify(&h, "POST", "/p", &store, NOW).is_err());
+    }
 }

@@ -49,7 +49,7 @@ pub(super) async fn execute_barriers_2_to_9(
     // --- BARRIER 3 & 4: AuthnContextLayer + PersonaContextLayer ---
     let (tenant_ctx, partner_context) = match authenticate_and_verify_persona(
         &state,
-        &parts.headers,
+        &parts,
         &path,
         &body_bytes,
         correlation_id.clone(),
