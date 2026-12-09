@@ -18,8 +18,6 @@ aifina-pack-ru-connector.workspace = true
 aifina-config-payroll = { workspace = true }
 aifina-analytics.workspace = true
 aifina-ledger.workspace = true
-aifina-tax.workspace = true
-cel.workspace = true
 aifina-core = { workspace = true }
 aifina-licensing = { workspace = true }
 aifina-partners = { workspace = true }
