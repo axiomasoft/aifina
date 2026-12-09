@@ -199,6 +199,14 @@ impl PrefixedUlid {
         Ok(Self::from_valid_parts(prefix, ts_ms, rand_hi, rand_lo))
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "typed generate cannot report entropy failure; issuing a duplicate financial ID is unsafe"
+    )]
+    fn generate_typed(prefix: &str) -> Self {
+        Self::generate_valid(prefix).expect("OS entropy required for a typed ULID")
+    }
+
     fn from_valid_parts(prefix: &str, timestamp_ms: u64, rand_hi: u16, rand_lo: u64) -> Self {
         let body = encode_ulid_body(timestamp_ms, rand_hi, rand_lo);
         Self(format!("{prefix}_{body}"))
@@ -291,9 +299,8 @@ macro_rules! define_typed_id {
             /// # Panics
             /// If the OS cannot supply entropy for a fresh timestamp.
             #[must_use]
-            #[expect(clippy::expect_used, reason = "typed generate is infallible; duplicate financial IDs are unsafe")]
             pub fn generate() -> Self {
-                Self(PrefixedUlid::generate_valid(Self::PREFIX).expect("OS entropy required for a typed ULID"))
+                Self(PrefixedUlid::generate_typed(Self::PREFIX))
             }
 
             /// Constructs a deterministic identifier from explicit parts.
