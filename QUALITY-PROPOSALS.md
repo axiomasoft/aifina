@@ -107,6 +107,8 @@
 1. Вынести не зависящие от СУБД функции `adapters::metadata` в `aifina-studio` (если это правила метаданных) или в новый `aifina-store-core` без `rusqlite` и `sqlx`.
 2. Чтение SQLite при переносе в облако (`migration_cdc`) оставить в `aifina-store-pg` за feature `sqlite-migration`, включённым только в инструменте миграции.
 
+Проверка шага 2 (не внесён): изолированно его не сделать. Модуль `aifina_store_pg::migration` используют обычные серверные пути, а не только инструмент миграции. `cqrs_adapters/query.rs` открывает SQLite-мигратор для чтения, `adapters/journal/analytics.rs` и `adapters/metadata/studio_index.rs` пишут через `open_sqlite_migrator`, `sync` реэкспортирует `migration_cdc::OfflineSyncOperation`. Флаг пришлось бы включать в самом сервере, и ребро `store-pg → store-sqlite` всё равно осталось бы из-за `adapters::metadata`, `agent_events`, `journal::analytics`, `tax` и `reports`. Сначала нужен шаг 1, после него флаг имеет смысл.
+
 ## 13. Модули `adapters` доменных крейтов фактически являются SPI
 
 `aifina_tax::adapters::{dispatch, storage, events}` и `aifina_ledger::adapters::{periods, month_close, settlement, journal, coa}` содержат трейты, которые реализуют `aifina-store-*`, `aifina-wasm-host` и `packs/ru/connector` (от 4 до 24 импортов на модуль). В гексагональной схеме это порты, а «адаптерами» называются реализации в хранилищах. Из-за имени непонятно, что является публичным контрактом домена, а что внутренностью.
