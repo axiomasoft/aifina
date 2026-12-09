@@ -82,7 +82,7 @@ impl SubsetSumShiftSolver {
         if candidates.len() > 24 || target.minor <= 0 {
             return Ok(SubsetMatch::DiscrepancyHold);
         }
-        candidates.sort_by_key(|s| (s.closed_on, &s.shift_id));
+        candidates.sort_unstable_by_key(|s| (s.closed_on, &s.shift_id));
         let mut ids = BTreeSet::new();
         let mut total = 0i64;
         for shift in &candidates {
@@ -96,13 +96,20 @@ impl SubsetSumShiftSolver {
         if total < target.minor {
             return Ok(SubsetMatch::DiscrepancyHold);
         }
+        // All nets are strictly positive. Only the full set can reach its total.
+        if total == target.minor {
+            return Ok(SubsetMatch::SubsetSumProvisional(
+                candidates.into_iter().map(|s| s.shift_id.clone()).collect(),
+            ));
+        }
+        candidates.retain(|s| s.net.minor <= target.minor);
         let mid = candidates.len() / 2;
-        let left = sums(&candidates[..mid])?;
-        let mut right = sums(&candidates[mid..])?;
+        let left = sums(&candidates[..mid], target.minor);
+        let mut right = sums(&candidates[mid..], target.minor);
         right.sort_unstable();
         let mut solution = None;
         for (sum, mask) in left {
-            let needed = target.minor.checked_sub(sum).ok_or(MoneyError::Overflow)?;
+            let needed = target.minor - sum;
             let pos = right.partition_point(|(value, _)| *value < needed);
             if let Some(&(found, other)) = right.get(pos)
                 && found == needed
@@ -128,19 +135,16 @@ impl SubsetSumShiftSolver {
 }
 
 /// Each subset retains its own mask, including subsets with equal totals.
-fn sums(shifts: &[&ShiftCandidate]) -> Result<Vec<(i64, u32)>, MoneyError> {
+fn sums(shifts: &[&ShiftCandidate], target: i64) -> Vec<(i64, u32)> {
     let mut sums = Vec::with_capacity(1 << shifts.len());
     sums.push((0i64, 0));
     for (i, shift) in shifts.iter().enumerate() {
         for j in 0..sums.len() {
             let (total, mask) = sums[j];
-            sums.push((
-                total
-                    .checked_add(shift.net.minor)
-                    .ok_or(MoneyError::Overflow)?,
-                mask | (1 << i),
-            ));
+            if total <= target - shift.net.minor {
+                sums.push((total + shift.net.minor, mask | (1 << i)));
+            }
         }
     }
-    Ok(sums)
+    sums
 }
