@@ -122,10 +122,7 @@ impl Rule {
     ) -> Result<Money, ProblemDetails> {
         let tax = calculate(
             base,
-            RationalRate {
-                num: self.rate_num,
-                den: self.rate_den,
-            },
+            RationalRate::new(self.rate_num, self.rate_den).map_err(invalid)?,
             self.rounding_mode,
             exp,
         )

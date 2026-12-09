@@ -11,15 +11,15 @@ pub fn calculate(
     exponent: u8,
 ) -> Result<Money, MoneyError> {
     Money::new(base.minor, base.currency)?;
-    RationalRate::new(rate.num, rate.den)?;
+    RationalRate::new(rate.num(), rate.den())?;
     if exponent > 6 {
         return Err(MoneyError::Overflow);
     }
     let minor = if mode == RoundingMode::WholeUnitHalfUp {
         let scale = 10_i128.pow(u32::from(exponent));
         let units = div_rounded(
-            i128::from(base.minor) * i128::from(rate.num),
-            i128::from(rate.den) * scale,
+            i128::from(base.minor) * i128::from(rate.num()),
+            i128::from(rate.den()) * scale,
             RoundingMode::HalfUp,
         )?;
         i64::try_from(units.checked_mul(scale).ok_or(MoneyError::Overflow)?)

@@ -73,12 +73,13 @@ fn encode(
     let (mut opening, mut debit, mut credit) = (0_i128, 0_i128, 0_i128);
     let mut docs = String::new();
     for line in lines {
-        if line.amount.currency != aifina_core::CurrencyCode::RUB || line.occurred_on > period.end {
+        if line.amount.currency != aifina_core::CurrencyCode::RUB || line.occurred_on > period.end()
+        {
             return Err(invalid("invalid settlement scope"));
         }
         let dr = line.side == aifina_ledger::domain::coa::LegSide::Debit;
         let n = i128::from(line.amount.minor);
-        if line.occurred_on < period.start {
+        if line.occurred_on < period.start() {
             opening += if dr { n } else { -n };
             continue;
         }
@@ -111,8 +112,8 @@ fn encode(
         escape(&t.file_id),
         date(t.date),
         escape(&t.time),
-        date(period.start),
-        date(period.end),
+        date(period.start()),
+        date(period.end()),
         escape(&t.number),
         t.sender.element("СвОтпр"),
         t.recipient.element("СвПол"),

@@ -204,7 +204,7 @@ pub(crate) mod tests {
         let grain = SettlementGrain::Party;
         let osv = trial_balance_osv(&scope, period, AccountingLayer::Bu, grain, &lines)?;
         let gl = general_ledger_official(&scope, period, grain, &lines)?;
-        assert_eq!(gl[&period.start], osv.accounts);
+        assert_eq!(gl[&period.start()], osv.accounts);
         let account_key = |id, c| (AccountId::from_parts(0, 0, id), Unit::Currency(c));
         let cash = &osv.accounts[&account_key(1, c)];
         let receivable = &osv.accounts[&account_key(2, c)];

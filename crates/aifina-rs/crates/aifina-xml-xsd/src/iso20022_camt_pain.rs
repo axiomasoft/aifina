@@ -233,7 +233,7 @@ pub fn parse_camt(
                 .collect::<Result<Vec<_>, _>>()?;
             if entries
                 .iter()
-                .any(|e| e.booking_date < period.start || e.booking_date > period.end)
+                .any(|e| e.booking_date < period.start() || e.booking_date > period.end())
             {
                 return Err(invalid("booking outside import period"));
             }

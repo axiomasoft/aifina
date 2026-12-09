@@ -361,7 +361,7 @@ fn domain_primitives_ulid_money_rates_qty_dates_problems_and_ring_buffer() -> Re
     let d1 = BusinessDate::parse("2026-01-01").map_err(|e| e.to_string())?;
     let d2 = BusinessDate::parse("2026-12-31").map_err(|e| e.to_string())?;
     let range = DateRange::new(d1, d2).map_err(|e| e.to_string())?;
-    assert!(range.start <= range.end);
+    assert!(range.start() <= range.end());
     assert!(DateRange::new(d2, d1).is_err());
 
     // 5. Full >= 40-code RFC 9457 ProblemDetails catalog + hint

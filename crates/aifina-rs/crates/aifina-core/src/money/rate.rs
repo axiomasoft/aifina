@@ -8,10 +8,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "RationalRateWire")]
 pub struct RationalRate {
-    /// Numerator (e.g. `22` for 22/100 or 22/122).
-    pub num: i64,
-    /// Strictly positive denominator (`den > 0`).
-    pub den: i64,
+    num: i64,
+    den: i64,
 }
 
 impl RationalRate {
@@ -21,6 +19,18 @@ impl RationalRate {
             return Err(MoneyError::NonPositiveDenominator(den));
         }
         Ok(Self { num, den })
+    }
+
+    /// Numerator (e.g. `22` for 22/100 or 22/122).
+    #[must_use]
+    pub const fn num(&self) -> i64 {
+        self.num
+    }
+
+    /// Strictly positive denominator (`den > 0`).
+    #[must_use]
+    pub const fn den(&self) -> i64 {
+        self.den
     }
 }
 

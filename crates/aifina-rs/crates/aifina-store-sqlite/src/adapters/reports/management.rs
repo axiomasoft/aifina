@@ -80,7 +80,7 @@ pub(super) fn statement(
                 *profits.entry(line.book).or_default() -= n;
             }
         } else {
-            let target = if line.occurred_on < p.f.period.start {
+            let target = if line.occurred_on < p.f.period.start() {
                 &mut opening
             } else {
                 &mut movements
@@ -137,7 +137,7 @@ pub(super) fn statement(
         }
         "reports.cashflow" => {
             let (mut operating, mut investing, mut financing) = (0_i128, 0_i128, 0_i128);
-            for pair in pairs.iter().filter(|r| r.occurred_on >= p.f.period.start) {
+            for pair in pairs.iter().filter(|r| r.occurred_on >= p.f.period.start()) {
                 let dr = role(&pair.debit)?;
                 let cr = role(&pair.credit)?;
                 let n = i128::from(pair.amount.minor);

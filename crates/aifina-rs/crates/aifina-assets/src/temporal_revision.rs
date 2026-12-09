@@ -48,8 +48,8 @@ pub fn supersede(old: &AssetRevision, command: ReviseAsset) -> Result<RevisionSp
             destination,
             tax_rate,
         } => {
-            if !(0..=tax_rate.den).contains(&tax_rate.num)
-                || tax_rate.den <= 0
+            if !(0..=tax_rate.den()).contains(&tax_rate.num())
+                || tax_rate.den() <= 0
                 || fair_value.minor < 0
             {
                 return Err(AssetError::Invalid("invalid revaluation"));

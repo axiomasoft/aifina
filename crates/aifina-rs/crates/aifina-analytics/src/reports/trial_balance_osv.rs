@@ -151,7 +151,7 @@ pub(super) fn scoped_osv(
     lines: &[ReportLine],
     account: Option<&AccountId>,
 ) -> Result<TrialBalance, &'static str> {
-    if period.is_some_and(|p| p.start > p.end) {
+    if period.is_some_and(|p| p.start() > p.end()) {
         return Err("ERR_QUERY_PERIOD");
     }
     let mut grouped = BTreeMap::new();
@@ -159,14 +159,14 @@ pub(super) fn scoped_osv(
     for line in lines {
         if !snapshot.contains(&line.org, line.book, line.committed_seq)?
             || account.is_some_and(|id| id != &line.account)
-            || period.is_some_and(|p| line.occurred_on > p.end)
+            || period.is_some_and(|p| line.occurred_on > p.end())
         {
             continue;
         }
         let Some((unit, n)) = line.measure(layer)? else {
             continue;
         };
-        let opening = period.is_some_and(|p| line.occurred_on < p.start);
+        let opening = period.is_some_and(|p| line.occurred_on < p.start());
         let off = matches!(
             line.kind,
             AccountKind::OffBalance | AccountKind::OffBalanceBridge

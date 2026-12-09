@@ -107,8 +107,8 @@ pub async fn resolve_stage_8_osno_plan<D: RuRegimesDriver>(
         .prior_ytd_tax_base_minor
         .checked_add(ebt_nu)
         .ok_or_else(|| bad_in("ytd ovf"))?;
-    let fw = i128::from(pol.profit_tax_fb_rate.num) * i128::from(pol.profit_tax_rb_rate.den);
-    let rw = i128::from(pol.profit_tax_rb_rate.num) * i128::from(pol.profit_tax_fb_rate.den);
+    let fw = i128::from(pol.profit_tax_fb_rate.num()) * i128::from(pol.profit_tax_rb_rate.den());
+    let rw = i128::from(pol.profit_tax_rb_rate.num()) * i128::from(pol.profit_tax_fb_rate.den());
     let (p_fb, p_rb) = if pnl.prior_ytd_current_tax_minor == 0 || (fw == 0 && rw == 0) {
         (0, 0)
     } else {

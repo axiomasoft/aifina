@@ -134,7 +134,7 @@ mod migration_core_smoke {
         assert!(entry.is_tax_tracked_nu);
         assert_eq!(
             entry.archive_vat,
-            Some(ArchiveVat::Eighteen.rule(RoundingMode::HalfUp))
+            Some(ArchiveVat::Eighteen.rule(RoundingMode::HalfUp)?)
         );
         let wire = canonicalize_jcs_string(entry)?;
         for required in [
@@ -146,9 +146,9 @@ mod migration_core_smoke {
             assert!(wire.contains(required));
         }
         for (rate, num) in [(ArchiveVat::Eighteen, 18), (ArchiveVat::Twenty, 20)] {
-            let (fraction, rounding) = rate.rule(RoundingMode::HalfUp);
+            let (fraction, rounding) = rate.rule(RoundingMode::HalfUp)?;
             assert_eq!(
-                (fraction.num, fraction.den, rounding),
+                (fraction.num(), fraction.den(), rounding),
                 (num, 100 + num, RoundingMode::HalfUp)
             );
         }

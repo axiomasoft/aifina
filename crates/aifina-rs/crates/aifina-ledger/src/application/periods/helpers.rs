@@ -99,8 +99,8 @@ pub(super) async fn evaluate_prior_year_nu<R: PeriodRoutingRepository>(
             rule_snapshot_hash: curr_rate.rule_snapshot_hash,
         }),
         TaxTreatment::Amended { base, tax } => {
-            let rate_increased = i128::from(curr_rate.rate.num) * i128::from(err_rate.rate.den)
-                > i128::from(err_rate.rate.num) * i128::from(curr_rate.rate.den);
+            let rate_increased = i128::from(curr_rate.rate.num()) * i128::from(err_rate.rate.den())
+                > i128::from(err_rate.rate.num()) * i128::from(curr_rate.rate.den());
             let tax_diff_code = (input.origin == CorrectionOrigin::ProfitAndLoss
                 && input.signed_net.minor > 0
                 && rate_increased)

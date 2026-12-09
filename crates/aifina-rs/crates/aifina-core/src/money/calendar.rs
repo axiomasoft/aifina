@@ -81,10 +81,8 @@ impl<'de> Deserialize<'de> for BusinessDate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "DateRangeWire")]
 pub struct DateRange {
-    /// Inclusive start date.
-    pub start: BusinessDate,
-    /// Inclusive end date.
-    pub end: BusinessDate,
+    start: BusinessDate,
+    end: BusinessDate,
 }
 
 impl DateRange {
@@ -96,6 +94,18 @@ impl DateRange {
             )));
         }
         Ok(Self { start, end })
+    }
+
+    /// Inclusive start date.
+    #[must_use]
+    pub const fn start(&self) -> BusinessDate {
+        self.start
+    }
+
+    /// Inclusive end date.
+    #[must_use]
+    pub const fn end(&self) -> BusinessDate {
+        self.end
     }
 }
 

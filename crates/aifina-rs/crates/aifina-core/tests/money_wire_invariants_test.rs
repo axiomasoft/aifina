@@ -22,8 +22,15 @@ fn rational_rate_wire_shape_round_trips() {
 fn date_range_rejects_inverted_interval_on_wire() {
     let ok: DateRange =
         serde_json::from_str(r#"{"start":"2026-01-01","end":"2026-03-31"}"#).unwrap();
-    assert_eq!(ok.start.to_string(), "2026-01-01");
+    assert_eq!(ok.start().to_string(), "2026-01-01");
     assert!(
         serde_json::from_str::<DateRange>(r#"{"start":"2026-03-31","end":"2026-01-01"}"#).is_err()
     );
+}
+
+#[test]
+fn accessors_expose_the_validated_values() {
+    let rate = RationalRate::new(18, 118).unwrap();
+    assert_eq!((rate.num(), rate.den()), (18, 118));
+    assert!(RationalRate::new(1, 0).is_err());
 }
