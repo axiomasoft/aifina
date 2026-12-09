@@ -100,10 +100,8 @@ impl Snapshot {
             advances: BTreeMap::new(),
         };
         for a in &d.settled_advance_refs {
-            tx.advances.insert(
-                (a.doc_no.clone(), a.doc_date, a.source_fact_ref.clone()),
-                rule("VAT_22_122", 22, 122),
-            );
+            tx.advances
+                .insert(a.document_key(), rule("VAT_22_122", 22, 122));
         }
         tx
     }
@@ -154,14 +152,7 @@ impl PostingReadPort for Snapshot {
             .cloned())
     }
     fn advance_rule(&self, advance: &SettledAdvance) -> Result<Option<VatRule>, ProjectionError> {
-        Ok(self
-            .advances
-            .get(&(
-                advance.doc_no.clone(),
-                advance.doc_date,
-                advance.source_fact_ref.clone(),
-            ))
-            .cloned())
+        Ok(self.advances.get(&advance.document_key()).cloned())
     }
     fn posting_state(&self, _: &ValidatedFact) -> Result<PostingState, ProjectionError> {
         Ok(self.state.clone())

@@ -2,8 +2,8 @@
 use aifina_core::UnitOfWork;
 
 use super::{
-    AccountingScope, OriginalEffect, PostingState, ProjectionError, SettledAdvance, ValidatedFact,
-    VatRule,
+    AccountingScope, AdvanceVatHints, OriginalEffect, PostingPlan, PostingState, ProjectionError,
+    SettledAdvance, ValidatedFact, VatRule,
 };
 
 /// Pinned applied receipt. Its VAT basis is available even after a lot is closed.
@@ -13,6 +13,18 @@ pub struct AppliedReceipt {
     pub economic_digest: String,
     /// Rule used for the posted fact.
     pub vat_rule: VatRule,
+    /// Accepted historical VAT hints for every linked advance, independent of delivery order.
+    pub advance_vat_hints: AdvanceVatHints,
+}
+
+impl From<&PostingPlan> for AppliedReceipt {
+    fn from(plan: &PostingPlan) -> Self {
+        Self {
+            economic_digest: plan.economic_digest.clone(),
+            vat_rule: plan.vat_rule.clone(),
+            advance_vat_hints: plan.advance_vat_hints.clone(),
+        }
+    }
 }
 
 /// All lookups use the same tenant/org transaction and its consistent read version.

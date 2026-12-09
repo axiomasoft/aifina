@@ -1,4 +1,6 @@
 //! Accounting inputs pinned by the tenant transaction and effects for a future posting.
+use std::collections::BTreeMap;
+
 use aifina_core::{
     BusinessDate, CurrencyCode, DateRange, DocumentId, Money, OrgId, PartyId, TenantId,
 };
@@ -25,6 +27,9 @@ pub struct VatRule {
     /// Donor hint codes corresponding to this rule (including historical aliases).
     pub hint_codes: Vec<String>,
 }
+
+/// Accepted VAT codes by settled advance (document number, date, optional source reference).
+pub type AdvanceVatHints = BTreeMap<(String, BusinessDate, Option<String>), Vec<String>>;
 
 /// Versioned ledger period, supplied by the accounting port.
 #[derive(Debug, Clone)]
@@ -59,8 +64,8 @@ pub enum OriginalEffect {
         vat: VatRule,
         /// Currency of the original journal.
         currency: CurrencyCode,
-        /// Whether the original credited deferred revenue.
-        deferred: bool,
+        /// Unrecognized installments by date, after earlier credits. None for immediate revenue.
+        pending_recognition: Option<BTreeMap<BusinessDate, Money>>,
         /// Period containing the original act.
         period: Period,
     },
@@ -197,6 +202,15 @@ pub struct Recognition {
     pub mgmt: Movement,
 }
 
+/// Subtract these amounts from the original invoice's pending installments in all three books.
+#[derive(Debug)]
+pub struct ScheduleReduction {
+    /// Source fact that created the schedule.
+    pub invoice_ref: String,
+    /// Net reductions by original recognition date.
+    pub installments: BTreeMap<BusinessDate, Money>,
+}
+
 /// Offline effects to apply atomically with the inbox receipt.
 #[derive(Debug)]
 pub struct PostingPlan {
@@ -226,6 +240,10 @@ pub struct PostingPlan {
     pub income: Option<DatedAmount>,
     /// Monthly postings planned for the service interval.
     pub schedule: Vec<Recognition>,
+    /// Reduction of an existing deferred schedule on open-period storno.
+    pub schedule_reduction: Option<ScheduleReduction>,
+    /// Historical hint evidence to retain with the receipt.
+    pub advance_vat_hints: AdvanceVatHints,
     /// Common settled-advance evidence for UPD lines 5, 5а, 5б and sales-book 11а.
     pub settled_advances: Vec<SettledAdvance>,
     /// Correction document format.

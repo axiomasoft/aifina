@@ -142,10 +142,13 @@ impl PostingPlan {
     fn credit_note(
         &mut self,
         gross: Money,
+        invoice_ref: &str,
         original: Option<&OriginalEffect>,
     ) -> Result<(), ProjectionError> {
         let Some(OriginalEffect::Invoice {
-            period, deferred, ..
+            period,
+            pending_recognition,
+            ..
         }) = original
         else {
             return Err(State("linked invoice required"));
@@ -157,7 +160,16 @@ impl PostingPlan {
         let vat = vat_amount(&self.vat_rule, gross)?;
         match period.state {
             PeriodLockState::Open => {
-                let (revenue, vat_debit) = if *deferred {
+                let (revenue, vat_debit) = if let Some(pending) = pending_recognition {
+                    let net = gross.checked_sub(vat)?;
+                    let (installments, recognized) =
+                        deferred_revenue::reduce_pending(net, pending)?;
+                    self.schedule_reduction = Some(ScheduleReduction {
+                        invoice_ref: invoice_ref.into(),
+                        installments,
+                    });
+                    // Reverse any credited revenue that has already left 98.01.
+                    self.pair("98.01", "90.01.1", negative(recognized)?);
                     ("98.01", "98.01")
                 } else {
                     ("90.01.1", "90.03")
@@ -187,10 +199,16 @@ pub(in crate::finbridge) fn plan(
     state: &PostingState,
     original: Option<&OriginalEffect>,
     rule: &VatRule,
+    advance_vat_hints: AdvanceVatHints,
 ) -> Result<PostingPlan, ProjectionError> {
     use FactType::*;
     let d = fact.details();
-    let gross = d.ledger_money()?;
+    let amount = d.ledger_money()?;
+    let gross = if d.fact_type == CreditNoteIssued && amount.minor < 0 {
+        negative(amount)?
+    } else {
+        amount
+    };
     if gross.currency != state.currency || gross.minor <= 0 {
         return Err(State(
             "positive fact magnitude in posting currency required",
@@ -237,6 +255,8 @@ pub(in crate::finbridge) fn plan(
         lot: None,
         income: None,
         schedule: Vec::new(),
+        schedule_reduction: None,
+        advance_vat_hints,
         settled_advances: Vec::new(),
         ukd_version: None,
         observation: None,
@@ -278,7 +298,13 @@ pub(in crate::finbridge) fn plan(
             }
         }
         InvoiceIssued => p.invoice(d, gross, state.individual_buyer)?,
-        CreditNoteIssued => p.credit_note(gross, original)?,
+        CreditNoteIssued => p.credit_note(
+            gross,
+            d.original_fact_ref
+                .as_deref()
+                .ok_or(State("linked invoice required"))?,
+            original,
+        )?,
         WriteOffRecorded => {
             p.pair(
                 if state.use_reserve { "63" } else { "91.02" },

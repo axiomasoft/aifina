@@ -1,4 +1,6 @@
 //! Inclusive calendar-month allocation for deferred revenue.
+use std::collections::BTreeMap;
+
 use aifina_core::{BusinessDate, Money, MoneyAllocation};
 
 use super::{
@@ -37,4 +39,33 @@ pub(super) fn schedule(
             }
         })
         .collect())
+}
+
+/// Allocate the credit over remaining installments and return any already-recognized excess.
+pub(super) fn reduce_pending(
+    net: Money,
+    pending: &BTreeMap<BusinessDate, Money>,
+) -> Result<(BTreeMap<BusinessDate, Money>, Money), ProjectionError> {
+    let mut total = Money::zero(net.currency);
+    let mut weights = Vec::with_capacity(pending.len());
+    for &amount in pending.values() {
+        if amount.minor < 0 {
+            return Err(ProjectionError::State("negative pending recognition"));
+        }
+        total = total.checked_add(amount)?;
+        weights.push(amount.minor);
+    }
+    let mut reductions = BTreeMap::new();
+    let reduction = Money::new(net.minor.min(total.minor), net.currency)?;
+    if reduction.minor > 0 {
+        let shares = MoneyAllocation::allocate_indexed(reduction, &weights)?;
+        reductions.extend(
+            pending
+                .keys()
+                .copied()
+                .zip(shares)
+                .filter(|(_, m)| m.minor > 0),
+        );
+    }
+    Ok((reductions, net.checked_sub(reduction)?))
 }

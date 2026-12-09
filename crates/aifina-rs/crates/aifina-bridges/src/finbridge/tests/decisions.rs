@@ -12,12 +12,9 @@ fn quarantine(result: Result<ProjectionDecision, ProjectionError>, code: &str) {
 fn applied_receipt_is_keyed_by_org_and_reference_and_rechecks_unhashed_hints() {
     let payment = signed(0, "146400", |_| {});
     let rate = rule("VAT_22_122", 22, 122);
-    let mut tx = Snapshot::new(&payment, rate.clone());
+    let mut tx = Snapshot::new(&payment, rate);
     let reference = &payment.details().source_fact_ref;
-    let receipt = AppliedReceipt {
-        economic_digest: payment.economic_content_sha256().into(),
-        vat_rule: rate,
-    };
+    let receipt = AppliedReceipt::from(&tx.plan(&payment));
     let other = OrgId::parse("org_01ARZ3NDEKTSV4RRFFQ69G5FAW").unwrap();
     tx.receipts
         .insert((other.clone(), reference.clone()), receipt.clone());
@@ -54,6 +51,42 @@ fn applied_receipt_is_keyed_by_org_and_reference_and_rechecks_unhashed_hints() {
         project(&payment, &tx),
         Err(ProjectionError::Scope)
     ));
+}
+
+#[test]
+fn invoice_replay_uses_the_receipts_hints_after_the_advances_are_gone() {
+    let invoice = |reverse: bool, code: &str| {
+        signed(2, "122000", |w| {
+            let refs = w["settledAdvanceRefs"].as_array_mut().unwrap();
+            refs[0]["vatRateCode"] = json!(code);
+            if reverse {
+                refs.reverse();
+            }
+        })
+    };
+    let fact = invoice(false, "VAT_5_105");
+    let mut tx = Snapshot::new(&fact, rule("VAT_22", 22, 122));
+    let first = &fact.details().settled_advance_refs[0];
+    tx.advances
+        .insert(first.document_key(), rule("VAT_5_105", 5, 105));
+    let receipt = AppliedReceipt::from(&tx.plan(&fact));
+    tx.receipts.insert(
+        (
+            tx.scope.org_id.clone(),
+            fact.details().source_fact_ref.clone(),
+        ),
+        receipt,
+    );
+    tx.advances.clear();
+    for replay in [&fact, &invoice(true, "VAT_5_105")] {
+        assert!(matches!(
+            project(replay, &tx),
+            Ok(ProjectionDecision::NoopAlreadyApplied)
+        ));
+    }
+    let wrong = invoice(true, "VAT_22_122");
+    assert!(fact.same_economic_content(&wrong));
+    quarantine(project(&wrong, &tx), "VAT_HINT_MISMATCH");
 }
 
 #[test]

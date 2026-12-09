@@ -195,6 +195,55 @@ fn act_quarter_vat_and_service_month_hamilton_match_three_books() {
 }
 
 #[test]
+fn open_credit_reduces_the_linked_deferred_installments_in_each_book() {
+    let invoice = signed(2, "74.42", |w| {
+        w["servicePeriod"] = json!({"startDate":"2026-05-01","endDate":"2026-06-30"});
+        w["settledAdvanceRefs"] = json!([]);
+    });
+    let rate = rule("VAT_22", 22, 122);
+    let issued = Snapshot::new(&invoice, rate.clone()).plan(&invoice);
+    let pending = issued.schedule.iter().map(|r| (r.date, r.rsbu.amount));
+    for (amount, gross, vat, remaining) in [
+        ("74.42", 7442, 1342, [0, 0]),
+        ("37.21", 3721, 671, [1550, 1500]),
+    ] {
+        let credit = signed(3, amount, |w| {
+            w["originalFactRef"] = json!(issued.source_fact_ref);
+            w["taxContext"]["vatRateCode"] = json!("VAT_22");
+        });
+        let mut tx = Snapshot::new(&credit, rate.clone());
+        tx.insert_original(
+            &credit,
+            OriginalEffect::Invoice {
+                vat: rate.clone(),
+                currency: money(0).currency,
+                pending_recognition: Some(pending.clone().collect()),
+                period: issued.target_period.clone(),
+            },
+        );
+        let plan = tx.plan(&credit);
+        assert_journal(
+            &plan,
+            &[("62.01", "98.01", -gross), ("98.01", "68.02", -vat)],
+        );
+        let reduction = plan.schedule_reduction.unwrap();
+        assert_eq!(reduction.invoice_ref, issued.source_fact_ref);
+        assert_eq!(reduction.installments.len(), 2);
+        for (row, left) in issued.schedule.iter().zip(remaining) {
+            assert!(row.date > plan.posting_date);
+            for book in [&row.rsbu, &row.nu, &row.mgmt] {
+                assert_eq!(
+                    book.amount
+                        .checked_sub(reduction.installments[&row.date])
+                        .unwrap(),
+                    money(left)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn immediate_act_and_historical_credit_notes_use_their_own_rules() {
     let invoice = signed(2, "122000", |w| {
         w["revenueRecognitionPolicy"] = json!("IMMEDIATE_ON_ISSUE")
@@ -227,6 +276,13 @@ fn immediate_act_and_historical_credit_notes_use_their_own_rules() {
         (
             current.clone(),
             ("2026-01-01", "2026-03-31"),
+            "-12200",
+            1_220_000,
+            220_000,
+        ),
+        (
+            current.clone(),
+            ("2026-01-01", "2026-03-31"),
             "12200",
             1_220_000,
             220_000,
@@ -243,7 +299,7 @@ fn immediate_act_and_historical_credit_notes_use_their_own_rules() {
                 OriginalEffect::Invoice {
                     vat: historical.clone(),
                     currency: money(0).currency,
-                    deferred: false,
+                    pending_recognition: None,
                     period,
                 },
             );
@@ -388,7 +444,7 @@ fn frozen_donor_envelopes_reach_the_offline_projector() {
                     OriginalEffect::Invoice {
                         vat: basis,
                         currency: money(0).currency,
-                        deferred: false,
+                        pending_recognition: None,
                         period: period("2025-10-01", "2025-12-31", PeriodLockState::Open),
                     },
                 );

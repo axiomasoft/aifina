@@ -1,7 +1,7 @@
 //! Offline replay and quarantine decisions over a single scoped read view.
 use crate::finbridge::{
-    FactError, FactValidator, PostingPlan, PostingReadPort, ProjectionError, TrustedSource,
-    ValidatedFact, VatRule, domain::accounting,
+    AdvanceVatHints, FactError, FactValidator, PostingPlan, PostingReadPort, ProjectionError,
+    SettledAdvance, TrustedSource, ValidatedFact, VatRule, domain::accounting,
 };
 
 /// Stable reasons consumed by the quarantine writer.
@@ -61,8 +61,8 @@ pub fn project_envelope(
 
 fn check_hints(
     fact: &ValidatedFact,
-    tx: &impl PostingReadPort,
     vat: &VatRule,
+    mut accepts_advance: impl FnMut(&SettledAdvance) -> Result<Option<bool>, ProjectionError>,
 ) -> Result<Option<QuarantineReason>, ProjectionError> {
     let details = fact.details();
     if let Some(code) = &details.tax_context.vat_rate_code
@@ -71,10 +71,10 @@ fn check_hints(
         return Ok(Some(QuarantineReason::VatHintMismatch));
     }
     for advance in &details.settled_advance_refs {
-        let Some(rule) = tx.advance_rule(advance)? else {
+        let Some(accepted) = accepts_advance(advance)? else {
             return Ok(Some(QuarantineReason::MissingOriginalFactRef));
         };
-        if !rule.hint_codes.contains(&advance.vat_rate_code) {
+        if !accepted {
             return Ok(Some(QuarantineReason::VatHintMismatch));
         }
     }
@@ -96,7 +96,16 @@ pub fn project(
         if receipt.economic_digest != fact.economic_content_sha256() {
             return Ok(Quarantine(PayloadConflictSameFactRef));
         }
-        return Ok(check_hints(fact, tx, &receipt.vat_rule)?.map_or(NoopAlreadyApplied, Quarantine));
+        let reason = check_hints(fact, &receipt.vat_rule, |advance| {
+            let codes = receipt
+                .advance_vat_hints
+                .get(&advance.document_key())
+                .ok_or(ProjectionError::State(
+                    "missing applied advance VAT evidence",
+                ))?;
+            Ok(Some(codes.contains(&advance.vat_rate_code)))
+        })?;
+        return Ok(reason.map_or(NoopAlreadyApplied, Quarantine));
     }
     let original = match &details.original_fact_ref {
         Some(reference) => match tx.original(reference)? {
@@ -108,7 +117,14 @@ pub fn project(
     };
     let state = tx.posting_state(fact)?;
     let rule = accounting::vat_basis(details, &state, original.as_ref())?;
-    if let Some(reason) = check_hints(fact, tx, rule)? {
+    let mut hints = AdvanceVatHints::new();
+    if let Some(reason) = check_hints(fact, rule, |advance| {
+        Ok(tx.advance_rule(advance)?.map(|rule| {
+            let accepted = rule.hint_codes.contains(&advance.vat_rate_code);
+            hints.insert(advance.document_key(), rule.hint_codes);
+            accepted
+        }))
+    })? {
         return Ok(Quarantine(reason));
     }
     Ok(Planned(Box::new(accounting::plan(
@@ -117,5 +133,6 @@ pub fn project(
         &state,
         original.as_ref(),
         rule,
+        hints,
     )?)))
 }

@@ -154,6 +154,16 @@ pub struct SettledAdvance {
     pub source_fact_ref: Option<String>,
 }
 
+impl SettledAdvance {
+    pub(super) fn document_key(&self) -> (String, BusinessDate, Option<String>) {
+        (
+            self.doc_no.clone(),
+            self.doc_date,
+            self.source_fact_ref.clone(),
+        )
+    }
+}
+
 /// Signed tax classification and optional donor rate hint.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
