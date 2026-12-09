@@ -3,10 +3,12 @@ pub mod ar_bayesian_scorer;
 pub mod b2c_projector;
 pub mod cash_gap_engine;
 pub mod free_cash_b0;
+pub mod owner_liquidity;
 pub mod query;
 pub mod tax_piggy_bank;
 
 pub use cash_gap_engine::CashGapForecastEngine;
+pub use owner_liquidity::{OwnerLiquidity, owner_liquidity};
 pub use query::{CashGapForecast, CashGapForecastQuery, ForecastInputPort, ForecastInputs};
 
 use aifina_core::{ProblemDetails, TenantCtx};
