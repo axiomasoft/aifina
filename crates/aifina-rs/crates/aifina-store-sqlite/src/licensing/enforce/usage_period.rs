@@ -23,12 +23,10 @@ fn str_id(payload: &Value, keys: &[&str]) -> Option<String> {
 }
 
 fn ym_prefix(raw: &str) -> Option<String> {
-    let t = raw.trim();
-    if t.len() >= 7 && parse_period_ym(&t[..7]).is_ok() {
-        Some(t[..7].to_owned())
-    } else {
-        None
-    }
+    // `get` instead of slicing: a multi-byte character inside the first seven bytes must
+    // yield None, not panic the request.
+    let prefix = raw.trim().get(..7)?;
+    parse_period_ym(prefix).is_ok().then(|| prefix.to_owned())
 }
 
 pub(super) fn resolve_authoritative_period_and_close_run_sqlite(
@@ -150,4 +148,16 @@ pub(super) fn resolve_authoritative_period_and_close_run_sqlite(
     };
 
     Ok((resolved, has_open))
+}
+
+#[cfg(test)]
+mod period_prefix_tests {
+    use super::ym_prefix;
+
+    #[test]
+    fn non_ascii_within_prefix_is_rejected_without_panicking() {
+        assert_eq!(ym_prefix("2026-03-15").as_deref(), Some("2026-03"));
+        assert_eq!(ym_prefix("2026-0й-01"), None);
+        assert_eq!(ym_prefix("202"), None);
+    }
 }
