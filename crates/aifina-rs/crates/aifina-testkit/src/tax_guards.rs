@@ -1,5 +1,6 @@
+//! SQL statements that must fail against a sealed and filed tax period.
 /// Forbidden operations against a sealed and filed period, all checked on real rows.
-pub(crate) const IMMUTABLE: &[&str] = &[
+pub const IMMUTABLE: &[&str] = &[
     "UPDATE tax_ledger_entry SET sign=-sign",
     "DELETE FROM tax_ledger_entry",
     "DELETE FROM tax_pack_install",

@@ -12,8 +12,7 @@ use aifina_testkit::TestPg19;
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
 
-#[path = "support/metadata_database.rs"]
-mod database;
+use aifina_testkit::metadata_database as database;
 
 const ADMIN_PW: &str = "meta_mig_admin";
 const MIG_PW: &str = "meta_mig_pw";

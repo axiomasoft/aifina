@@ -13,8 +13,7 @@ use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use utoipa::OpenApi;
 
-#[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
-mod database;
+use aifina_testkit::metadata_database as database;
 #[expect(dead_code, reason = "shared journal_host test fixtures")]
 #[path = "support/journal_host.rs"]
 mod journal_host;

@@ -4,7 +4,8 @@ use aifina_store_pg::{
     PG19_SDK_BASELINE_TABLES_RLS_SQL, apply_data_plane_p23_migrations,
 };
 use sqlx::{AssertSqlSafe, PgPool};
-pub(crate) async fn apply_dp_ddl(su: &PgPool) -> Result<(), String> {
+/// Apply the Data Plane DDL (RLS, SDK baseline, idempotency and placement migrations).
+pub async fn apply_dp_ddl(su: &PgPool) -> Result<(), String> {
     sqlx::raw_sql(AssertSqlSafe(PG19_8GUC_AND_PAIRED_RLS_DDL_SQL.to_owned()))
         .execute(su)
         .await
@@ -23,7 +24,8 @@ pub(crate) async fn apply_dp_ddl(su: &PgPool) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) async fn seed_pg_org_and_accounts(
+/// Seed one organization with its epoch, write fence, lineage and sync sequence.
+pub async fn seed_pg_org_and_accounts(
     su: &PgPool,
     ten_id: &str,
     org_id: &str,

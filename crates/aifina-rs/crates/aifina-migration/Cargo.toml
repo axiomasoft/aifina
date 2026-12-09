@@ -30,9 +30,8 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+aifina-testkit = { workspace = true, features = ["migration-archive"] }
 regex.workspace = true
-sha2.workspace = true
-rust_xlsxwriter.workspace = true
 
 [lints]
 workspace = true

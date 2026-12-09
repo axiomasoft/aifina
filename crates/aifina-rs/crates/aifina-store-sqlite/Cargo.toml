@@ -81,11 +81,7 @@ ndk-context = { workspace = true }
 jni = { workspace = true }
 
 [dev-dependencies]
-# wit-*/wasm-encoder serve the guest builder included with `#[path]` from aifina-wasm-host/tests/support.
-wit-parser = { workspace = true }
-wit-component = { workspace = true }
-wasm-encoder = { workspace = true }
-aifina-testkit.workspace = true
+aifina-testkit = { workspace = true, features = ["wasm-guest"] }
 tempfile = { workspace = true }
 [build-dependencies]
 aifina-schema-gen = { workspace = true }

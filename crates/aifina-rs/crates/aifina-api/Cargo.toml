@@ -57,7 +57,7 @@ aifina-xml-xsd.workspace = true
 rcgen = "0.14"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tempfile = { workspace = true }
-aifina-testkit.workspace = true
+aifina-testkit = { workspace = true, features = ["pg"] }
 aifina-ci = { workspace = true }
 aifina-schema-gen = { workspace = true }
 aifina-store-sqlite = { workspace = true }

@@ -110,8 +110,7 @@ pub(crate) async fn bootstrap_pg_src_and_dst(
     Ok((su_src, su_dst))
 }
 
-#[path = "../support/metadata_database.rs"]
-mod database;
+use aifina_testkit::metadata_database as database;
 use database::apply_dp_ddl;
 pub(crate) use database::seed_pg_org_and_accounts;
 

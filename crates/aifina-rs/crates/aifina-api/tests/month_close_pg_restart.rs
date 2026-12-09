@@ -41,8 +41,7 @@ use payroll_checks::exercise_pg_egress_and_direction_summary;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-#[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
-mod database;
+use aifina_testkit::metadata_database as database;
 #[path = "support/journal_host.rs"]
 mod journal_host;
 use journal_host::*;

@@ -1,3 +1,4 @@
+//! Signed 1C extractor archives and spreadsheets for migration-ingest tests.
 use aifina_core::canonicalize_jcs_bytes;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -5,7 +6,8 @@ use std::io::{Cursor, Write};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 type Error = Box<dyn std::error::Error>;
 
-pub(super) fn archive(files: &[(&str, &[u8])]) -> Result<Vec<u8>, Error> {
+/// Zip the given files uncompressed, in order.
+pub fn archive(files: &[(&str, &[u8])]) -> Result<Vec<u8>, Error> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, bytes) in files {
         zip.start_file(
@@ -17,9 +19,10 @@ pub(super) fn archive(files: &[(&str, &[u8])]) -> Result<Vec<u8>, Error> {
     Ok(zip.finish()?.into_inner())
 }
 
-pub(super) fn afmig(status: &str, tamper: bool, missing_metadata: bool) -> Result<Vec<u8>, Error> {
+/// Build an `.afmig` extractor archive with the given status, optionally tampered or without metadata.
+pub fn afmig(status: &str, tamper: bool, missing_metadata: bool) -> Result<Vec<u8>, Error> {
     let schema: Value = serde_json::from_str(include_str!(
-        "../../../../../../plan/examples/onec-extractor/extraction-manifest.v1.schema.json"
+        "../../../../../plan/examples/onec-extractor/extraction-manifest.v1.schema.json"
     ))?;
     let mut manifest = schema["examples"][0].clone();
     manifest["control_totals"]["control_osv_debit_minor_str"] = json!("10001");
@@ -77,7 +80,8 @@ pub(super) fn afmig(status: &str, tamper: bool, missing_metadata: bool) -> Resul
     archive(&files)
 }
 
-pub(super) fn workbook() -> Result<Vec<u8>, Error> {
+/// Build a small XLSX workbook for spreadsheet intake.
+pub fn workbook() -> Result<Vec<u8>, Error> {
     use rust_xlsxwriter::{Format, Workbook};
     let mut book = Workbook::new();
     let sheet = book.add_worksheet();

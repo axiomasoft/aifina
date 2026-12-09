@@ -25,5 +25,16 @@ serde_json.workspace = true
 base64.workspace = true
 ed25519-dalek.workspace = true
 
+rust_xlsxwriter = { workspace = true, optional = true }
+wasm-encoder = { workspace = true, optional = true }
+aifina-store-pg = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
+
+# Fixtures with heavy or cyclic-looking dependencies are opt-in for the crates that use them.
+[features]
+migration-archive = ["dep:rust_xlsxwriter"]
+pg = ["dep:aifina-store-pg", "dep:sqlx"]
+wasm-guest = ["dep:wasm-encoder"]
+
 [lints]
 workspace = true

@@ -24,21 +24,6 @@ R1 aifina-store-pg -> aifina-store-sqlite
 # R2: the WASM host knows the tax engine.
 R2 aifina-wasm-host -> aifina-tax
 
-# R8: test support shared across crates through #[path] instead of aifina-testkit.
-R8 crates/aifina-rs/crates/aifina-api/tests/coa_pg_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
-R8 crates/aifina-rs/crates/aifina-api/tests/journal_pg_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
-R8 crates/aifina-rs/crates/aifina-api/tests/metadata_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
-R8 crates/aifina-rs/crates/aifina-api/tests/month_close_pg_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
-R8 crates/aifina-rs/crates/aifina-api/tests/period_pg_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
-R8 crates/aifina-rs/crates/aifina-api/tests/settlement_pg_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
-R8 crates/aifina-rs/crates/aifina-api/tests/tax_pg_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
-R8 crates/aifina-rs/crates/aifina-api/tests/tax_pg_restart.rs #[path = "../../aifina-testkit/tests/support/tax_guards.rs"]
-R8 crates/aifina-rs/crates/aifina-api/tests/vat_pg_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
-R8 crates/aifina-rs/crates/aifina-client-bridge/tests/tax_sqlite_restart.rs #[path = "../../aifina-testkit/tests/support/tax_guards.rs"]
-R8 crates/aifina-rs/crates/aifina-store-sqlite/src/adapters/metadata/posting_hooks/tests.rs #[path = "../../../../../aifina-wasm-host/tests/support/posting_guest.rs"]
-# R8: production code that compiles another crate's test helpers.
-R8 crates/aifina-rs/crates/aifina-client-bridge/src/core/migration_ingest.rs #[path = "../../../aifina-migration/tests/common/extractor_archive.rs"]
-R8 crates/aifina-rs/crates/aifina-client-bridge/src/core/treasury_smoke.rs #[path = "../../../aifina-wasm-host/tests/support/posting_guest.rs"]
 # R8: the AE guest compiles RU guest modules; shared no_std helpers belong in one crate.
 R8 packs/ae/wasm/src/lib.rs #[path = "../../../ru/wasm/src/json.rs"]
 R8 packs/ae/wasm/src/lib.rs #[path = "../../../ru/wasm/src/math.rs"]

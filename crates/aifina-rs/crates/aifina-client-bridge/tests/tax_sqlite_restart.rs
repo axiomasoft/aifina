@@ -1,8 +1,7 @@
 //! Signed release, savepoint refusal and reversal on a reopened encrypted store.
-#[path = "../../aifina-testkit/tests/support/tax_guards.rs"]
-mod tax_guards;
 use aifina_client_bridge::api::*;
 use aifina_core::canonicalize_jcs_string;
+use aifina_testkit::tax_guards;
 use aifina_testkit::{document_scenario::Call, tax_reconcile::PackSet, tax_scenario};
 #[macro_use]
 #[path = "support/journal_host.rs"]

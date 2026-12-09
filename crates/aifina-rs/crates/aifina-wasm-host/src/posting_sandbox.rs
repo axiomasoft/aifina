@@ -210,8 +210,7 @@ impl<'a> PostingSandbox<'a> {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/posting_guest.rs"]
-mod posting_guest;
+use aifina_testkit::posting_guest;
 
 #[cfg(test)]
 mod tests {

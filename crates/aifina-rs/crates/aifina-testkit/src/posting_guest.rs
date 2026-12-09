@@ -8,7 +8,8 @@ use wasm_encoder as enc;
 
 // Canonical ABI guest: before-post checks the exact full-width total. On
 // mismatch it returns the document id as its hint. On-post returns two lines.
-pub(super) fn guest(total: i64, currency: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+/// Encode the posting component that expects `total` in `currency`.
+pub fn guest(total: i64, currency: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let accounts = [
         "acc_01J00000000000000000000051",
         "acc_01J00000000000000000000062",
@@ -106,7 +107,7 @@ pub(super) fn guest(total: i64, currency: &str) -> Result<Vec<u8>, Box<dyn std::
     let mut resolve = wit_parser::Resolve::default();
     let pkg = resolve.push_source(
         "aifina-docs.wit",
-        include_str!("../../../../../../contracts/wit/aifina-docs.wit"),
+        include_str!("../../../../../contracts/wit/aifina-docs.wit"),
     )?;
     let world = resolve.select_world(&[pkg], Some("doc-posting-hook"))?;
     wit_component::embed_component_metadata(

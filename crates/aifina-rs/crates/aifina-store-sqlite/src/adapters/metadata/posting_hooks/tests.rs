@@ -1,11 +1,10 @@
 //! Exercise the real metadata posting command, savepoint, ledger writer and outbox.
-#[path = "../../../../../aifina-wasm-host/tests/support/posting_guest.rs"]
-mod posting_guest;
 use crate::adapters::metadata::dispatch;
 use aifina_core::*;
 use aifina_testkit::journal_fixture::{
     CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
 };
+use aifina_testkit::posting_guest;
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Value, json};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

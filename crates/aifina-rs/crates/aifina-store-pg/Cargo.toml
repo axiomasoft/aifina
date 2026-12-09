@@ -50,7 +50,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-aifina-testkit.workspace = true
+aifina-testkit = { workspace = true, features = ["pg"] }
 aifina-api = { workspace = true }
 aifina-schema-gen = { workspace = true }
 axum = { workspace = true }
