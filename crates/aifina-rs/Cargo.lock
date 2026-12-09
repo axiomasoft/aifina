@@ -225,7 +225,7 @@ dependencies = [
  "tokio",
  "walkdir",
  "wasmparser 0.263.0",
- "wit-parser 0.247.0",
+ "wit-parser 0.263.0",
 ]
 
 [[package]]
